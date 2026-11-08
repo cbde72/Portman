@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% from "_ui.html" import status_badge %}
+{% set active = "imports_page" %}
+{% block head %}{% if job.state in ('queued', 'running') %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
+{% block title %}Tabellen-Vorschau{% endblock %}
+{% block content %}
+  <h1>Tabellen-Vorschau</h1>
+  <p class="banner">Importvorschau – noch nicht gebucht</p>
+  <p>{{ documents|join(", ") or "keine Datei" }} · Jobstatus {{ status_badge(job.state, status_labels.get(job.state, job.state)) }}
+     · <a href="{{ url_for('job_page', job_id=job.job_id) }}">Zur Prüfung und Übernahme</a></p>
+  {% if job.state in ('queued', 'running') %}
+    <p id="table-pending" role="status">Vorschau wird erstellt … {{ job.progress }} %. Diese Seite aktualisiert sich selbst.</p>
+  {% elif not rows %}
+    <p id="table-empty">Keine Buchungskandidaten in dieser Vorschau.</p>
+  {% else %}
+    <p id="table-summary">{{ candidates }} Kandidat{% if candidates != 1 %}en{% endif %} · {{ rows|length }} Bewegung{% if rows|length != 1 %}en{% endif %}{% if open_checks %} · <span class="check-point">{{ open_checks }} mit offenen Prüfpunkten</span>{% endif %}</p>
+    <table id="import-table">
+      <thead><tr><th>Nr.</th><th>Datum</th><th>Vorgang</th><th>Konto/Depot</th><th>Wertpapier</th><th class="amount">Betrag/Menge</th><th>Einheit</th><th>Status</th><th>Entscheidung</th><th>Prüfpunkte</th></tr></thead>
+      <tbody>
+        {% for row in rows %}
+          <tr{% if row.ignored %} class="inactive"{% endif %}>
+            <td class="number">{{ row.number }}</td>
+            <td>{{ row.date }}</td>
+            <td>{{ row.kind }}</td>
+            <td>{{ row.account }}</td>
+            <td>{{ row.instrument }}</td>
+            <td class="amount{% if row.tone %} amount-{{ row.tone }}{% endif %}">{{ row.amount }}</td>
+            <td>{{ row.unit }}</td>
+            <td>{{ status_badge(row.status, status_labels.get(row.status, row.status)) }}</td>
+            <td>{{ row.decision or "offen" }}</td>
+            <td>{% if row.checks %}<details class="checks"><summary class="check-point">{{ row.checks|length }} Prüfpunkt{% if row.checks|length != 1 %}e{% endif %}</summary><ul>{% for check in row.checks %}<li>{{ check }}</li>{% endfor %}</ul></details>{% else %}keine{% endif %}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p><small>Je Zeile eine Geld- oder Mengenbewegung; Gebühren- und Steuerdetails stehen auf der Prüfseite und zählen nicht doppelt. Unbekannte Werte werden als „Unbekannt“ angezeigt, nicht als 0.</small></p>
+  {% endif %}
+{% endblock %}

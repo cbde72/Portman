@@ -20,6 +20,7 @@
     <div class="field folder-choice" hidden><label for="pdf-folder">oder einen ganzen Ordner</label>
       <input id="pdf-folder" type="file" webkitdirectory multiple></div>
     <button id="upload-submit" type="submit">{{ icon("upload") }}Importvorschau starten</button>
+    <label class="inline-check" for="table-preview"><input id="table-preview" type="checkbox" name="table_preview" value="1"> Tabellen-Vorschau <small>(Buchungen tabellarisch in neuem Fenster)</small></label>
   </form>
   <p id="upload-status" class="upload-status" role="status" aria-live="polite">Keine Datei ausgewählt.</p>
   <progress id="upload-progress" max="1" value="0" hidden></progress>
@@ -33,6 +34,23 @@
       const fileInput = document.getElementById('pdf');
       const folderInput = document.getElementById('pdf-folder');
       const submit = document.getElementById('upload-submit');
+      const tableChoice = document.getElementById('table-preview');
+      let tableWindow = null;
+      // Das Fenster muss direkt beim Klick geöffnet werden, sonst blockiert der Browser es als Popup.
+      function openTableWindow() {
+        if (!tableChoice.checked) return;
+        tableWindow = window.open('', 'portman-import-table');
+        try {
+          if (tableWindow && tableWindow.location.href === 'about:blank') {
+            tableWindow.document.title = 'Tabellen-Vorschau · Portman V10';
+            tableWindow.document.body.textContent = 'Tabellen-Vorschau wird vorbereitet … Dateien werden hochgeladen.';
+          }
+        } catch (_) {}
+      }
+      function closeTableWindow() {
+        if (tableWindow && !tableWindow.closed) tableWindow.close();
+        tableWindow = null;
+      }
       const status = document.getElementById('upload-status');
       const progress = document.getElementById('upload-progress');
       const list = document.getElementById('upload-list');
@@ -186,11 +204,18 @@
         try {
           const response = await fetch(form.dataset.batchUrl, { method: 'POST', body, credentials: 'same-origin' });
           if (response.ok && new URL(response.url).pathname.startsWith('/jobs/')) {
-            window.location.assign(response.url);
+            const jobUrl = new URL(response.url);
+            if (tableChoice.checked) {
+              if (tableWindow && !tableWindow.closed) tableWindow.location.assign(`${jobUrl.pathname}/table`);
+              jobUrl.searchParams.set('table', '1');
+            }
+            window.location.assign(jobUrl.toString());
             return;
           }
+          closeTableWindow();
           setStatus(`${alertText(await response.text()) || `Import nicht gestartet (HTTP ${response.status}).`} Bitte erneut versuchen.`, true);
         } catch (_) {
+          closeTableWindow();
           setStatus('Netzwerkfehler beim Starten des Imports. Bitte Verbindung prüfen und erneut versuchen.', true);
         }
         uploading = false;
@@ -211,6 +236,7 @@
         }
         uploading = true;
         submit.disabled = true;
+        openTableWindow();
         document.getElementById('start-partial')?.remove();
         progress.hidden = false;
         progress.max = files.length;
@@ -229,6 +255,7 @@
         }
         uploading = false;
         submit.disabled = false;
+        closeTableWindow();
         if (!stored.length) {
           setStatus(`Keine der ${label(files.length)} konnte gespeichert werden – Meldungen siehe Liste. Bitte erneut versuchen.`, true);
           return;
@@ -239,6 +266,7 @@
         partial.id = 'start-partial';
         partial.textContent = `Import mit den ${label(stored.length)} starten`;
         partial.addEventListener('click', () => {
+          openTableWindow();
           uploading = true;
           submit.disabled = true;
           partial.disabled = true;

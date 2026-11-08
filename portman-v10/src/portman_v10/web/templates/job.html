@@ -32,6 +32,7 @@
     <p id="job-feedback" class="warning" role="status">Import abgebrochen bzw. Vorschau verworfen – es wurde nichts gebucht. Die Belege bleiben abgelegt und können erneut importiert werden.</p>
     <p><a class="retry-upload" href="{{ url_for('index') }}">Erneut versuchen (PDF neu auswählen)</a></p>
   {% endif %}
+  {% if show_table_link %}<p id="table-link"><a href="{{ url_for('import_table', job_id=job.job_id) }}" target="portman-import-table">Tabellen-Vorschau öffnen</a> <small>(neues Fenster; öffnet sich automatisch, sofern der Browser es nicht blockiert)</small></p>{% endif %}
   <p>Jobstatus: {{ status_badge(job.state, status_labels.get(job.state, job.state)) }}</p>
   <progress max="100" value="{{ job.progress }}">{{ job.progress }}%</progress>
   <p>{{ job.completed_documents }} von {{ job.document_count }} Dokumenten · {{ job.progress }} %</p>

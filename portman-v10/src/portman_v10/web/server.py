@@ -586,7 +586,8 @@ def create_app(
             job = workflow.start_import(ImportStart(tuple(document_ids)))
         except ApplicationError as error:
             return index_error(error.message, upload_status(error))
-        return redirect(url_for("job_page", job_id=job.job_id), code=303)
+        table = 1 if request.form.get("table_preview") == "1" else None
+        return redirect(url_for("job_page", job_id=job.job_id, table=table), code=303)
 
     @app.post("/documents")
     def stage_document():
@@ -623,6 +624,47 @@ def create_app(
     def job_page(job_id: str):
         return render_job(job_id)
 
+    @app.get("/jobs/<job_id>/table")
+    def import_table(job_id: str):
+        """Tabellarische Übersicht der Buchungskandidaten eines Imports; nur lesend, eigene Fensterseite."""
+        try:
+            job = workflow.get_job(job_id)
+            documents = workflow.get_import_document_results(job_id)
+        except ApplicationError as error:
+            abort(404, description=error.message)
+        preview = None
+        if job.state not in ("queued", "running"):
+            try:
+                preview = workflow.get_import_preview(job.import_id)
+            except ApplicationError as error:
+                if error.code != ErrorCode.NOT_FOUND:
+                    abort(500, description=error.message)
+        rows, open_checks = [], 0
+        presented = _present_preview(workflow, preview) if preview else ()
+        for number, item in enumerate(presented, start=1):
+            instrument = "; ".join(value["label"] for value in item["instruments"]) if item["instruments"] else ""
+            ignored = item["decision"] == "ignore"
+            if item["checks"]:
+                open_checks += 1
+            base = {"number": number, "kind": item["kind"], "status": item["status"], "decision": item["decision_status"],
+                    "checks": item["checks"], "ignored": ignored}
+            if not item["movements"]:
+                date_value = next((value["value"] for value in item["dates"]), "Unbekannt")
+                rows.append({**base, "date": date_value, "account": "–", "instrument": instrument or "–",
+                             "amount": "–", "unit": "", "tone": ""})
+                continue
+            for movement in item["movements"]:
+                quantity = movement["type"] == "Mengenbewegung"
+                rows.append({**base, "date": movement["date"], "account": movement["account"],
+                             "instrument": instrument if quantity else "",
+                             "amount": movement["amount"], "unit": movement["unit"],
+                             "tone": "" if quantity else amount_tone(movement["amount"])})
+        return render_template(
+            "import_table.html", job=job, documents=tuple(value.name for value in documents), rows=tuple(rows),
+            candidates=len(presented), open_checks=open_checks, status_labels=STATUS_LABELS,
+            branch=branch, commit=commit, profile=profile,
+        )
+
     def render_job(job_id: str, *, action_error: str | None = None, status: int = 200):
         try:
             job = workflow.get_job(job_id)
@@ -654,6 +696,7 @@ def create_app(
             summary=_preview_summary(preview) if preview else {"events": 0, "cash": 0, "quantity": 0, "unresolved": 0, "undecided": 0},
             commit_report=commit_report,
             stale_preview=stale_preview,
+            show_table_link=request.args.get("table") == "1",
             discard_available=discard_function() is not None,
             can_discard=bool(preview and not commit_report and job.state == "needs_review"),
             bulk=_bulk_summary(preview) if preview else {"ready": 0, "others": 0},

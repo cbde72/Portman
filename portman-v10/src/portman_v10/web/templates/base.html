@@ -113,6 +113,12 @@
     button.secondary { background: var(--surface); color: var(--accent); }
     button.secondary:hover { background: var(--accent-soft); color: var(--accent-strong); }
     .lookup-hint { margin: .5rem 0 0; }
+    .inline-check { display: inline-flex; align-items: center; gap: .4rem; margin: .5rem 0 .25rem; color: var(--text); font-weight: 500; }
+    #import-table td { white-space: nowrap; }
+    #import-table td:nth-child(3), #import-table td:nth-child(5), #import-table td:last-child { white-space: normal; }
+    #import-table th, #import-table td { padding: .32rem .65rem; }
+    #import-table details.checks { margin: 0; }
+    #import-table details.checks ul { margin: .3rem 0 0; padding-left: 1.1rem; min-width: 18rem; white-space: normal; }
     .icon-button { display: inline-flex; align-items: center; justify-content: center; width: 2.1rem; height: 2.1rem; padding: 0; margin: 0; border-radius: 999px; background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
     .icon-button:hover { background: var(--accent-soft); color: var(--accent-strong); border-color: var(--accent); }
     .icon-button .icon { margin: 0; width: 1.1rem; height: 1.1rem; }
