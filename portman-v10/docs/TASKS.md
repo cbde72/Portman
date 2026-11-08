@@ -113,7 +113,7 @@ Diese Aufgaben gehören zur Grundversion: V10-36 zusammen mit Suche/Oberfläche,
 | V10-11 | Konten/Instrumente in `SQLiteStore`, Migration 0003, manuelle Eröffnungen, `scripts/demo_master_data.py`; DTO-basierter Fake bleibt In-Memory | 13 SQLite-Stammdatentests plus 2 Fake-Vertragstests; Gesamtsuite 63 bestanden; Ruff und `git diff --check` bestanden; Terminalbeispiel vier Sollwerte/Neuöffnung OK | ausstehend |
 | V10-09 | `infrastructure/migrations/0001_initial.sql`, `infrastructure/sqlite_store.py`; Ruff als `.[dev]` deklariert | Migration frisch/erneut, DDL-Rollback, 4 Golden-Vorgänge nach Reopen, Präzision/Lotkosten, FK/CHECK und Herkunft geprüft | ausstehend |
 | V10-10 | unabhängige lesende Prüfung von Schema, Zahlformat und Modulgrenzen; Befunde in Migration/Prüfgrenzen umgesetzt bzw. dokumentiert | 48 V10-Tests; Ruff und Syntaxprüfung bestanden; unabhängiger Prüfer ohne offene Schema-/Zahlen-/Modulgrenzenbefunde | ausstehend |
-| V10-12 | Migration 0004, `document_storage.py`, `parser_adapter.py`; nur comdirect Wertpapierkauf | Sichere Ablage/Hashwiederverwendung/Öffnen nach Neustart; fest gepinnter Parser durch echtes synthetisches PDF mit exakten kanonischen `-126.5 EUR`, `0.125` und separater Gebühr durchlaufen | ausstehend |
+| V10-12 | Migration 0004, `document_storage.py`, `parser_adapter.py`; nur comdirect Wertpapierkauf | Sichere Ablage/Hashwiederverwendung/Öffnen nach Neustart; fest gepinnter Parser durch echtes synthetisches PDF mit exakten kanonischen `-126.‹Betrag›`, `0.125` und separater Gebühr durchlaufen | ausstehend |
 | V10-13 | `import_workflow.py`, `preview_codec.py`, Import-/Vorschau DTOs und `scripts/demo_import_preview.py` | 11 gezielte Ablaufprüfungen: Reopen/Versionsangaben, Entscheidung/Revision, widersprechende Kontovorgabe, Teilfehler, verschlüsselt/leere/ungültige Datei, unvollständiger Kauf, informationsneutraler MiFID, unsupported, gezielte Tempdatei-Bereinigung, queued/laufender Abbruch, Neustart ohne Retry; Vorschau ohne Event/Position | ausstehend |
 | V10-14 (Teil) | Gleicher Dateiinhalt nach erfolgter Kaufübernahme: Parserneulauf, Konfliktziel, explizite Verknüpfungsentscheidung | synthetische Parser-PDF; ein Vorgang/zwei Positionen bleiben bestehen, zwei Importbeiträge belegen den Wiederimport | ausstehend |
 | Vorschau Wertpapieridentität | Serverdarstellung nutzt bestehende `security_name`, `security_isin` und `security_wkn`; Stammdatenmatch bleibt separat; Konto-/Depot-Belegkennung steht nur in Details | gerenderte Vorschau mit gemapptem Kauf sowie echtem Parserdurchlauf ohne V10-Instrument; V-Präfix-Passthrough in gespeicherter Vorschau geprüft | ausstehend |
@@ -128,7 +128,7 @@ Keine Nutzerprüfung automatisch abhaken. Aktueller Paketstand: SQLite-Stammdate
 - [x] **Steuer-Parserlücke abgesichert:** Steuerereignis mit alleiniger Parser-Mengenbewegung und ohne tatsächliche Geldbewegung erzeugt keine V10-Position und bleibt mit konkretem Parsergrund offen.
 - [x] **Registryabdeckung erfasst:** 19 ausführbare Registryeinträge mit Parserstatus, V10-Wirkung, Einschränkung und Testnachweis in `docs/Parserpruefung.md` dokumentiert.
 - [x] **Automatikprüfung:** vollständige V10-Unittests 121 bestanden; Ruff über `src tests` bestanden; `git diff --check` bestanden; Parserpaket weiter 0.7.0 mit unverändertem Pin.
-- [ ] **Noch offen, nicht als implementiert gezählt:** PP-Aliasbewegungen, sichere Übernahme einzelner Finanzreportzeilen/Wiederimport als Zweitbeleg, weitere Kontobewegungs-/Steuerbewegungstypen und vollständiger Durchlauf des autorisierten A2H57N-Belegs nach Eintrag des passenden V10-Instruments/Kontos.
+- [ ] **Noch offen, nicht als implementiert gezählt:** PP-Aliasbewegungen, sichere Übernahme einzelner Finanzreportzeilen/Wiederimport als Zweitbeleg, weitere Kontobewegungs-/Steuerbewegungstypen und vollständiger Durchlauf des autorisierten ‹WKN›-Belegs nach Eintrag des passenden V10-Instruments/Kontos.
 - Nutzerprüfung bleibt ausstehend. Persönliche Referenz-PDFs wurden nicht versioniert.
 
 ### V10-16 Rücknahme – 7. November 2026
@@ -143,7 +143,7 @@ Keine Nutzerprüfung automatisch abhaken. Aktueller Paketstand: SQLite-Stammdate
 
 - **Implementierung:** V10 behandelt eine `user.comdirect-ertraege/investment_ausschuettung` ohne tatsächliche Geldbewegung als saldenneutrale Information. Die erkannte Stückzahl wird nicht als Bestand gebucht; erwartete Kauf-/Settlementfelder blockieren sie nicht. Der Parserquellstand ergänzt Identität und Identitätsquellen auf Steuerereignissen. V10-Pin `227eaafb4fb49e4357006546a0855ea7a0668c0a` bleibt unverändert; Parserquelländerung und installiertes Wheel sind verschiedene Stände.
 - **Automatische Prüfung:** Mit dem installierten V10-Pin scheitert `test_investment_distribution_tax_notice_preserves_identity_without_position`, weil der Parser keine ISIN liefert. Mit `portman-parsers/src` zuerst im `PYTHONPATH` besteht derselbe Vorschautest; zusätzlich bestehen die drei gezielten Parsermodule `test_comdirect.py`, `test_comdirect_evidence_pages.py` und `test_comdirect_security_identity.py` (74 Tests) sowie die vollständige V10-Suite (166 Tests). Der Parserpin bleibt unverändert; der Quelltest ist daher kein Nachweis für das installierte Wheel. Ruff `src tests` und `git diff --check` bestanden. Ruff auf dem Parsermodul meldet 144 vorhandene Pyflakes-Befunde aus dem breiten Altbestand der Datei; sie wurden nicht pauschal refaktoriert.
-- **Nutzerprüfung:** offen. SAP-Original vom 21.05.2024 und der rote Investment-Ausschüttungsbeleg fehlen im lokalen V10-Testprofil. Daher sind PDF-Lab-Auditvergleich derselben PDFs, SAP-Referenzprüfung, beidseitiger Wiederimport-/Steuerbeleg-Reihenfolgetest und Browserabnahme nicht bestanden oder behauptet.
+- **Nutzerprüfung:** offen. SAP-Original vom ‹Datum› und der rote Investment-Ausschüttungsbeleg fehlen im lokalen V10-Testprofil. Daher sind PDF-Lab-Auditvergleich derselben PDFs, SAP-Referenzprüfung, beidseitiger Wiederimport-/Steuerbeleg-Reihenfolgetest und Browserabnahme nicht bestanden oder behauptet.
 
 ### Parser-Update nach Merge – 7. November 2026
 
@@ -156,7 +156,7 @@ Keine Nutzerprüfung automatisch abhaken. Aktueller Paketstand: SQLite-Stammdate
 
 - **Implementierung:** Die Anwendungs-DTOs melden in der Vorschau `instrument_resolution` und `instrument_message`; Commit-Ergebnisse liefern `created_instrument_ids`. Neue Stammsätze erfordern eine gültige ISIN und einen belegten Wertpapiernamen. Der neutrale Typ `security` verhindert eine unbelegte Einordnung als Aktie/Fonds. ISIN/WKN werden im atomaren SQLite-Commit erneut abgeglichen; Instrument, Kennungen, Quellenbeitrag und Vorgang teilen dieselbe Transaktion. Keine Webserver-/Templateänderung in diesem Arbeitsschritt.
 - **Automatische Prüfung:** 137 V10-Unittests, Ruff `src tests` und `git diff --check` bestanden. Die gezielten Tests in `tests/test_import_workflow.py` sind `test_a2h57n_confirmed_import_creates_instrument_once_and_reuses_it`, `test_parallel_imports_for_same_new_isin_do_not_create_duplicate_instruments` und `test_failed_a2h57n_commit_rolls_back_new_instrument_with_event`. Übergabe-Befehl aus dem Paketordner: `$env:PYTHONPATH='src;tests'; .\.venv\Scripts\python.exe -m unittest discover -s tests -p test_import_workflow.py -v`.
-- **Temporärer Originalbeleglauf:** Die lokal vorhandenen Originale mit `A2H57N` aus `data/web-test` wurden in einer separaten temporären SQLite-Datenbank geprüft: Vorschau ohne Stammdatenänderung; bestätigter Erstimport mit genau einem Instrument und Kauf; identischer Wiederimport ohne zweite Buchung; zweiter Originalbeleg mit derselben ISIN verwendet dasselbe Instrument. Der Lauf gab keine persönlichen Kennungen aus.
+- **Temporärer Originalbeleglauf:** Die lokal vorhandenen Originale mit `‹WKN›` aus `data/web-test` wurden in einer separaten temporären SQLite-Datenbank geprüft: Vorschau ohne Stammdatenänderung; bestätigter Erstimport mit genau einem Instrument und Kauf; identischer Wiederimport ohne zweite Buchung; zweiter Originalbeleg mit derselben ISIN verwendet dasselbe Instrument. Der Lauf gab keine persönlichen Kennungen aus.
 - **Nutzerprüfung/Übergabe an Web-GUI:** noch ausstehend. Erwartete API-Anzeige vor Bestätigung: `instrument_resolution == "will_create"` und `instrument_message` beginnt mit „Neues Instrument wird angelegt“; nach Bestätigung enthält `CommitReport.created_instrument_ids` genau die neu angelegten Instrumente. In der Browservorschau bestätigen, dass noch nichts persistiert wird; erst nach ausdrücklicher Annahme erscheinen Instrument und Kauf. Die Web-GUI ist in diesem Arbeitsschritt nicht geändert.
 
 ### V10-19/20 Bestandsindex – 7. November 2026
@@ -171,3 +171,47 @@ Keine Nutzerprüfung automatisch abhaken. Aktueller Paketstand: SQLite-Stammdate
 - **Implementierung:** `ImportWorkflow.discard_import(import_id, expected_revision)` und derselbe Vertrag in `ApplicationService` verwerfen ausschließlich eine offene Vorschau. Der SQLite-Kern prüft Import-/Jobstatus und Vorschauversion unter einer Schreibtransaktion, setzt Import und Job auf `cancelled` und entfernt Vorschau sowie gespeicherte Entscheidungen. Importhistorie, Dokumentzuordnungen und Originaldateien bleiben erhalten; Buchungen und Bestände werden nicht verändert. Die bereits vorbereitete Schaltfläche auf Jobseite und Importliste ist damit an den Kern angebunden.
 - **Automatische Prüfung:** `tests/test_import_workflow.py` prüft Verwerfen, veraltete Revision, Schutz eines übernommenen Imports, erhaltenes Original und erneute Einreichung. `tests/test_web_imports_list.py` prüft Formular/CSRF-Route und Statusanzeige. Vollständige V10-Suite: 220 Tests bestanden, 2 übersprungen; Ruff `src tests` und `git diff --check` bestanden.
 - **Nutzerprüfung:** ausstehend. Im isolierten Testprofil eine offene Vorschau öffnen, „Vorschau verwerfen“ betätigen und bestätigen, dass der Job als abgebrochen erscheint, keine Buchung entsteht und derselbe Beleg erneut eingereicht werden kann.
+
+## Onlinedienste und offene Kernaufträge – 8. November 2026
+
+Regeln für jeden Onlinedienst stehen im Bauplan, Schritt 8 („Online-Stammdatenvorschläge“): abschaltbar, Abruf nur über den lokalen Server mit Zwischenspeicher im Profil, nach außen nur Kennungen (nie Bestände, Beträge, Konto- oder IBAN-Daten), Beleg hat Vorrang, Ergebnisse sind Vorschlag oder Gegenprüfung. `[Web]` = im GUI-Schreibbereich umsetzbar; `[Kern]` = eigener Auftrag an `application`/`infrastructure` mit Eintrag in `docs/Schnittstelle.md`.
+
+### Umgesetzte Onlinedienste
+
+#### Instrumentlogos (Elbstream)
+
+- **Implementierung:** Commit `a3e721e`. `web/logos.py` ruft Logos per ISIN ab und legt sie im Profil unter `logos/` ab (Logo 30 Tage, unbekannte ISIN 7 Tage, Netzfehler nicht gespeichert). Route `/instruments/logos/<ISIN>` mit eigener CSP (`sandbox`); Initialen-Ersatz ohne Logo; Quellenhinweis mit Link auf der Instrumentseite.
+- **Automatische Prüfung:** `tests/test_web_instrument_logos.py` (einmaliger Abruf, Ablauf, Weiterzeigen bei Netzfehler, unbekannte ISIN, abgelehnte Antworten und Pfade, kein Abruf beim Seitenaufbau). Webtests zum Commit: 133 bestanden, 3 übersprungen.
+- **Nutzerprüfung:** ausstehend. `/instruments` zweimal laden: Logos erscheinen, der zweite Aufruf fragt Elbstream nicht erneut, im Profilordner liegt `logos/`.
+
+#### Stammdaten-Vorschläge (OpenFIGI)
+
+- **Implementierung:** Commits `c8856e7` und `8070a69`. `web/openfigi.py` mit gebündeltem Abruf (10 Kennungen je Anfrage, mit Schlüssel 100), Zwischenspeicher `openfigi/`, Schalter `PORTMAN_V10_ONLINE_LOOKUP=0`, optional `PORTMAN_V10_OPENFIGI_KEY`. Vorschlag in der Instrumentmaske (automatisch aus der Importvorschau, sonst per Knopf) und Sammelabruf mit Prüfseite; Übernahme von Art, Name sowie FIGI/Ticker (`openfigi/FIGI`, `openfigi/ticker`, Kontext Börsenplatz) über `save_instrument` mit erwarteter Revision.
+- **Automatische Prüfung:** `tests/test_web_openfigi.py`, `tests/test_web_openfigi_bulk.py` mit Ersatzabruf ohne Netzverkehr; `create_app` ruft ohne ausdrückliche Übergabe nie online ab. Webtests: 152 bestanden, 3 übersprungen; Ruff und `git diff --check` bestanden. Echter Abruf und Übernahme im Browser mit separatem Scratchpad-Profil geprüft.
+- **Nutzerprüfung:** ausstehend. Im Web-Testprofil „OpenFIGI-Vorschläge für alle abrufen“, Vorschläge prüfen, Art und FIGI/Ticker übernehmen; Name bleibt ohne Haken unverändert, Import ordnet weiterhin über ISIN/WKN zu.
+
+### Geplante Onlinedienste
+
+- [ ] V10-39 `[Web]` **Schalter für den Logo-Abruf.** Fertig: Umgebungsvariable schaltet Elbstream ab, Seiten zeigen dann nur Initialen, kein Abruf; Test ohne Netzverkehr.
+- [ ] V10-40 `[Kern]` **EZB-Referenzkurse als Gegenprüfung.** Tageskurse der EZB (ohne Schlüssel; alternativ Frankfurter-API für einzelne Tage) zwischenspeichern; Vorschau vergleicht den Devisenkurs aus Fremdwährungsbelegen mit dem EZB-Kurs des Handels-/Valutatags und setzt bei Abweichung über einer dokumentierten Schwelle einen Prüfpunkt. Keine Buchungsänderung, kein Ersatz fehlender Belegwerte. Bewertung und Kursversorgung bleiben V10-34. Fertig: Vertrag und Doku, Tests mit Ersatzquelle, Schwellenwert begründet.
+- [ ] V10-41 `[Web]` **Bank und BIC aus der IBAN lokal vorausfüllen.** Bankleitzahlendatei der Bundesbank (vierteljährlich) als lokale Datei ins Profil laden; IBAN-Prüfziffer lokal rechnen. Kein IBAN-Onlinedienst. Fertig: Kontenmaske füllt Bank/BIC bei deutscher IBAN vor, eigene Eingabe hat Vorrang, Aktualisierung der Datei dokumentiert.
+- [ ] V10-42 `[Kern]` **Feiertage und Bankarbeitstage als Hinweis.** Feiertage je Land (z. B. Nager.Date) bzw. TARGET2-Kalender; Vorschau weist auf Valuta oder Handelstag an Wochenende/Feiertag hin. Fertig: Hinweis ohne Blockade, Kalender zwischengespeichert, Tests mit festen Daten.
+- [ ] V10-43 `[Kern]` **Emittent und Sitzland über GLEIF.** ISIN→LEI (Zuordnungsdatei oder API) und LEI-Stammdaten; Grundlage für die Plausibilität ausgewiesener Quellensteuer bei Dividenden. Voraussetzung: Dividendenimport. Fertig: Sitzland am Instrument als Kennung/Hinweis, keine Steuerberechnung.
+- [ ] V10-44 `[Kern]` **Kursquellen nur auf ausdrücklichen Auftrag (zu V10-34).** Kandidaten: Alpha Vantage, Twelve Data, Finnhub (kostenloser Schlüssel, enge Grenzen, europäische ETFs lückenhaft), Stooq (CSV, inoffiziell), CoinGecko für Krypto. Yahoo Finance ausgeschlossen (keine offizielle Schnittstelle). Vor Auftrag Lizenz, Grenzen und Abdeckung prüfen.
+- [ ] V10-45 `[Kern]` **Umsatzabruf per FinTS/HBCI – später.** Erst nach stabilem PDF-Pfad; erfordert sichere Ablage von Zugangsdaten, TAN-Verfahren und Dublettenabgleich mit PDF-Importen.
+- Fernzugriff auf die Weboberfläche bleibt V10-33 (Anmeldung, HTTPS, Prüfung von Formularschutz und Sitzungen).
+- Kein Onlinedienst nötig: Basiszins der Vorabpauschale (ein BMF-Wert je Jahr als Tabelle), Land einer ISIN (erste zwei Buchstaben).
+
+Empfohlene Reihenfolge: V10-40, V10-41, V10-39, V10-42, V10-43; V10-44/45 nur auf gesonderten Auftrag.
+
+### Offene Kernaufträge
+
+- [ ] V10-46 `[Kern]` **Importauswahl endgültig löschen abschließen.** Uncommittete Kernänderungen (`delete_imports`, Migration 0007, Lösch-Outbox, Bereinigung der Rücknahmeberichte) unabhängig prüfen (Schema/Rücknahme gemäß AGENTS.md) und committen. Die Web-GUI dazu ist in `a3e721e` enthalten und zeigt ohne Kernmethode nur einen Hinweis.
+- [ ] V10-47 `[Kern]` **Offene Vorschauen zählen.** Feld in `ImportPage` oder eigene Methode mit einer SQL-Abfrage. Danach: Zähler „n offen“ in der Navigation und exakte Kachel in der Übersicht ohne „mind.“ (heute nur unter den neuesten 100 Importen gezählt).
+- [ ] V10-48 `[Kern]` **OpenFIGI im Kern – nur bei fachlicher Nutzung.** Falls die automatische Instrumentanlage im Import statt `security` eine Art aus OpenFIGI übernehmen soll: Vertrag in `application`, Adapter nach `infrastructure`, Herkunft der Angabe kennzeichnen; der Web-Adapter nutzt dann denselben Vertrag.
+
+### Web-GUI 8. November 2026 (ohne Onlinebezug)
+
+- **Implementierung:** Commit `a3e721e`: Importe löschen (Oberfläche zu V10-46), Status-Abzeichen, gefärbte Beträge, leere Zustände, Übersicht mit Kennzahlenkacheln und „Zuletzt importiert“, Ziehen und Ablegen beim Upload, fester Tabellenkopf, SVG-Symbole, Hell/Dunkel-Schalter.
+- **Automatische Prüfung:** Webtests 133 bestanden, 3 übersprungen; Ruff und `git diff --check` bestanden. Ansichten im Browser mit separatem Profil gesichtet.
+- **Nutzerprüfung:** ausstehend. Offen insbesondere: echtes Ziehen und Ablegen von PDFs und Ordnern, Kacheln mit übernommenen Buchungen, Löschen nach Abschluss von V10-46.
