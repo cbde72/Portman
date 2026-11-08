@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_ui.html" import instrument_mark, empty_state %}
+{% from "_ui.html" import instrument_mark, empty_state, icon %}
 {% set active = "instruments_page" %}
 {% block title %}Instrumente{% endblock %}
 {% block content %}
@@ -59,8 +59,16 @@
       <div class="field"><label for="instrument-wkn">WKN</label><input id="instrument-wkn" name="wkn" value="{{ form.wkn }}" maxlength="6" autocomplete="off"></div>
       {% if form.kept_identifiers %}<p>Weitere Kennungen bleiben unverändert: {{ form.kept_identifiers|join(", ") }}</p>{% endif %}
       <p>ISIN oder WKN ist erforderlich. Der Import ordnet nur über diese Kennungen zu{% if form.return_to %}; nach dem Speichern geht es zurück zur Importseite – für die Zuordnung den Beleg danach erneut zur Vorschau einreichen{% endif %}.</p>
+      {% if lookup and lookup.suggestion %}{% set s = lookup.suggestion %}
+      <div class="notice" id="figi-suggestion" role="status">
+        <strong>Vorschlag von OpenFIGI</strong> für {{ s.identifier }}: {{ s.name }} · Art: {{ type_labels.get(s.asset_type, "nicht eindeutig – bitte wählen") if s.asset_type else "nicht eindeutig – bitte wählen" }}{% if s.ticker %} · Ticker {{ s.ticker }}{% endif %}{% if s.figi %} · FIGI {{ s.figi }}{% endif %}.
+        Nur leere Felder wurden vorausgefüllt; bitte prüfen und dann speichern.
+      </div>
+      {% elif lookup and lookup.message %}<p class="warning" id="figi-note" role="status">{{ lookup.message }}</p>{% endif %}
       <button type="submit">{{ "Änderung speichern" if form.instrument_id else "Anlegen" }}</button>
+      {% if lookup_enabled %}<button type="submit" class="secondary" formaction="{{ url_for('suggest_instrument') }}" formnovalidate>{{ icon("search") }}Vorschlag von OpenFIGI holen</button>{% endif %}
       {% if form.instrument_id or form.return_to %}<a href="{{ form.return_to or url_for('instruments_page') }}">Abbrechen</a>{% endif %}
+      {% if lookup_enabled %}<p class="lookup-hint"><small>Der Vorschlag sendet nur ISIN bzw. WKN an <a href="https://www.openfigi.com" rel="noopener noreferrer" target="_blank">OpenFIGI</a>; Antworten werden im Profil zwischengespeichert. Abschalten mit <code>PORTMAN_V10_ONLINE_LOOKUP=0</code>.</small></p>{% endif %}
     </fieldset>
   </form>
 {% endblock %}

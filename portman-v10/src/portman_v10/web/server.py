@@ -5,6 +5,7 @@ import hmac
 import os
 from pathlib import Path
 import secrets
+from dataclasses import replace as dataclass_replace
 import sqlite3
 import subprocess
 from urllib.parse import urlsplit
@@ -26,6 +27,7 @@ from portman_v10.web.instruments import (
     INSTRUMENT_TYPE_LABELS, InstrumentForm, InstrumentFormError, form_from_instrument, instrument_input_from_form, safe_return_path,
 )
 from portman_v10.web.logos import LogoCache, normalize_isin
+from portman_v10.web.openfigi import FigiLookup, lookup_enabled
 from portman_v10.web.instruments import form_from_request as instrument_form_from_request
 from portman_v10.web.openings import OpeningFormError, opening_input_from_form
 from portman_v10.web.overview import STEPS, parse_anchor, shift
@@ -380,6 +382,7 @@ def create_app(
     commit: str = "unbekannt",
     profile: str = "isoliertes Web-Testprofil",
     logo_cache: LogoCache | None = None,
+    figi_lookup: FigiLookup | None = None,
 ) -> Flask:
     app = Flask(__name__, template_folder="templates")
     app.config.update(
@@ -403,6 +406,8 @@ def create_app(
     app.jinja_env.globals["initials"] = initials
     # Logos liegen im selben Profilverzeichnis wie Datenbank und Belege.
     logos = logo_cache or LogoCache(workflow.storage.root / "logos")
+    # Ohne ausdrückliche Übergabe kein Online-Abruf; erst main() schaltet OpenFIGI nach Umgebung ein.
+    figi = figi_lookup or FigiLookup(workflow.storage.root / "openfigi", enabled=False)
 
     @app.after_request
     def security_headers(response):
@@ -497,6 +502,7 @@ def create_app(
                 "save_account": "Kontenpflege",
                 "save_instrument_type": "Instrumentpflege",
                 "save_instrument": "Instrumentpflege",
+                "suggest_instrument": "Instrumentpflege",
                 "deactivate_account": "Kontenpflege",
                 "record_opening": "Kontenpflege",
                 "preview_rollback_route": "Rücknahme",
@@ -940,7 +946,19 @@ def create_app(
         context["deleted"] = request.args.get("deleted", type=int)
         return render_template("imports.html", **context)
 
-    def render_instruments(*, error=None, saved=None, status=200, form=None):
+    def with_suggestion(form: InstrumentForm):
+        """OpenFIGI-Vorschlag holen und nur leere Felder vorausfüllen; Beleg und Eingabe haben Vorrang."""
+        result = figi.lookup(form.isin, form.wkn)
+        suggestion = result.suggestion
+        if suggestion:
+            form = dataclass_replace(
+                form,
+                name=form.name.strip() or suggestion.name,
+                asset_type=form.asset_type if form.asset_type else (suggestion.asset_type or ""),
+            )
+        return form, result
+
+    def render_instruments(*, error=None, saved=None, status=200, form=None, lookup=None):
         instruments = sorted(all_pages(workflow.store.list_instruments), key=lambda item: (item.name.casefold(), item.instrument_id))
         rows = tuple({
             "instrument_id": item.instrument_id,
@@ -955,7 +973,8 @@ def create_app(
         } for item in instruments)
         return render_template(
             "instruments.html", rows=rows, types=tuple(INSTRUMENT_TYPE_LABELS.items()), error=error, saved=saved,
-            form=form or InstrumentForm(),
+            form=form or InstrumentForm(), lookup=lookup, lookup_enabled=figi.enabled,
+            type_labels=INSTRUMENT_TYPE_LABELS,
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)), branch=branch, commit=commit, profile=profile,
         ), status
 
@@ -1133,8 +1152,26 @@ def create_app(
     @app.get("/instruments/new")
     def new_instrument():
         values = request.args
-        return render_instruments(form=InstrumentForm(name=values.get("name", ""), isin=values.get("isin", ""), wkn=values.get("wkn", ""),
-                                                      return_to=safe_return_path(values.get("return_to", "")) or ""))
+        form = InstrumentForm(name=values.get("name", ""), isin=values.get("isin", ""), wkn=values.get("wkn", ""),
+                              return_to=safe_return_path(values.get("return_to", "")) or "")
+        lookup = None
+        # Aus der Importvorschau mit Kennung geöffnet: Vorschlag gleich holen (abschaltbar).
+        if figi.enabled and (form.isin or form.wkn):
+            form, lookup = with_suggestion(form)
+        return render_instruments(form=form, lookup=lookup)
+
+    @app.post("/instruments/suggest")
+    def suggest_instrument():
+        """Nur lesend: Maske mit OpenFIGI-Vorschlag erneut anzeigen; gespeichert wird erst mit „Anlegen“."""
+        current = None
+        instrument_id = request.form.get("instrument_id", "").strip()
+        if instrument_id:
+            try:
+                current = workflow.store.get_instrument(instrument_id)
+            except ApplicationError as error:
+                abort(404, description=error.message)
+        form, lookup = with_suggestion(instrument_form_from_request(request.form, current))
+        return render_instruments(form=form, lookup=lookup)
 
     @app.get("/instruments/<instrument_id>/edit")
     def edit_instrument(instrument_id: str):
@@ -1392,7 +1429,9 @@ def main() -> None:
     branch = os.environ.get("PORTMAN_V10_BRANCH", _git_value("branch", "--show-current"))
     commit = os.environ.get("PORTMAN_V10_COMMIT", _git_value("rev-parse", "--short", "HEAD"))
     workflow = ImportWorkflow(SQLiteStore(data_dir / "v10.sqlite"), data_dir)
-    app = create_app(workflow, branch=branch, commit=commit, profile=f"isoliertes Web-Testprofil · {data_dir / 'v10.sqlite'}")
+    figi_lookup = FigiLookup(data_dir / "openfigi", enabled=lookup_enabled(), api_key=os.environ.get("PORTMAN_V10_OPENFIGI_KEY") or None)
+    app = create_app(workflow, branch=branch, commit=commit, profile=f"isoliertes Web-Testprofil · {data_dir / 'v10.sqlite'}",
+                     figi_lookup=figi_lookup)
     try:
         app.run(host="127.0.0.1", port=int(os.environ.get("PORTMAN_V10_WEB_PORT", "8765")), debug=False, use_reloader=False, threaded=True)
     finally:
