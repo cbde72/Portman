@@ -216,6 +216,37 @@ Empfohlene Reihenfolge: V10-40, V10-41, V10-39, V10-42, V10-43; V10-44/45 nur au
 - [ ] V10-53 `[Kern]` **Menge und Anschaffungskosten in Buchungsübersicht und Detail.** `TransactionSummary` um eine eindeutige Menge mit Instrument ergänzen (Depotbuchungen zeigen heute „siehe Details“); `TransactionDetail` um Anschaffungskosten/Lotbezug, soweit gespeichert. Fehlend bleibt unbekannt. Fertig: Vertrag, FakeService, SQLite und Doku konsistent; Webliste zeigt z. B. „‹n› Stück“ ohne zusätzliche Abfragen je Zeile.
 - [ ] V10-54 `[Kern]` **Dokumentmetadaten ohne Inhalt.** Methode für Name, Medientyp und Größe eines Belegs ohne Laden der PDF-Bytes; die Weboberfläche nutzt heute `get_document` nur für den Namen. Fertig: Vertrag/FakeService/SQLite, Test, Buchungsdetail lädt keine Dateiinhalte mehr.
 
+### Kernaufträge für spätere Ausbaustufen – 8. November 2026
+
+Grundlagen, damit spätere Funktionen (zentraler Betrieb V10-33, Bewertung V10-34, Performance V10-35, Steuern, Auswertungen) ohne nachträgliche Umbauten möglich sind. Jeder Auftrag erst nach der Grundversion und einzeln beauftragt; Kurse/Charts weiterhin nur auf ausdrücklichen Auftrag, keine generische Plugin- oder Regelplattform. Schema- und Buchungslogikänderungen brauchen vor Merge eine unabhängige Prüfung.
+
+**A. Betrieb über mehrere Geräte**
+
+- [ ] V10-55 `[Kern]` **JSON-Schnittstelle zum Anwendungsvertrag (Ausbau V10-25).** HTTP-Adapter für `ApplicationService` mit Versionsangabe, einheitlicher Fehlercodezuordnung, `request_id`-Wiederholung und exakten Dezimaltexten; Web-Oberfläche bleibt unverändert. Fertig: Vertragstests laufen gegen FakeService und SQLite auch über HTTP; nur Loopback, bis V10-33 Anmeldung und HTTPS liefert. Ermöglicht Handyansicht, zentrale Instanz, spätere React-Oberfläche.
+- [ ] V10-56 `[Kern]` **Änderungsfeed seit Datenrevision.** Abfrage geänderter Buchungen, Stammdaten und Importe seit Revision X, seitenweise und revisionsgleich. Fertig: Lücken- und Wiederholungsfälle getestet. Ermöglicht Clients mit Teilaktualisierung, Benachrichtigungen, spätere Offline-Zwischenspeicher.
+- [ ] V10-57 `[Kern]` **Änderungsprotokoll für manuelle Eingaben.** Wer/wann/was mit Gerät und Revision für Konten, Instrumente, Eröffnungen, Prüfentscheidungen und Korrekturen; Importherkunft besteht bereits. Fertig: Protokoll durchsuchbar, unveränderlich, in Rücknahme und Sicherung berücksichtigt.
+- [ ] V10-58 `[Kern]` **Integritätsprüfung.** Prüflauf ohne Schreibzugriff: Bestandsindex gegen Positionen, verwaiste oder fehlende Belegdateien, Kennungskonflikte, offene Outbox-Einträge. Fertig: Bericht über Anwendungsschnittstelle und Skript; nach Wiederherstellung aus V10-29 ausführbar; Tests mit gezielt beschädigten Testprofilen.
+
+**B. Bewertung und Performance**
+
+- [ ] V10-59 `[Kern]` **Kursreihen-Modell (Datenmodell zu V10-34).** Kurse je Instrument und Tag mit Quelle, Abrufzeit, Währung und Vollständigkeit, getrennt von Stammdaten; fehlender Kurs bleibt unbekannt. Kein Abruf in diesem Auftrag. Fertig: Speicherung, Stichtagsabfrage und Marktwert zum Stichtag mit Vollständigkeitsstatus getestet.
+- [ ] V10-60 `[Kern]` **Wechselkurs-Modell.** Kurse mit Quelle und Datum; Umrechnung nur ausdrücklich angefordert und als umgerechnet gekennzeichnet, Währungen sonst nie zusammenzählen. Anknüpfung an V10-40. Fertig: exakte Umrechnung ohne Float, Rundungsregel dokumentiert.
+- [ ] V10-61 `[Kern]` **Zahlungsstrom-Einordnung und interne Überträge.** Jede Geldbewegung als extern (Einzahlung/Entnahme), intern (Übertrag zwischen eigenen Konten, paarweise verknüpft) oder Ertrag/Kosten einordnen; Herkunft der Einordnung speichern, manuelle Einordnung hat Vorrang, Unklares bleibt offen. Fertig: Übertrag Giro→Verrechnung→Depot, Ertrag, Entnahme und unklare Bewegung getestet; Rücknahme entfernt nur importseitige Einordnungen. Voraussetzung für korrekte TWR/IRR (V10-35).
+- [ ] V10-62 `[Kern]` **Kapitalmaßnahmen.** Split, Reverse-Split, Umtausch, Fusion und Spin-off als eigene Vorgangsarten mit Mengen- und Kostenwirkung ohne Geldbewegung; Lotkosten exakt weitergeführt. Fertig: Bestände und Einstandswerte vor/nach Maßnahme, Rücknahme und Stichtagsindex getestet.
+
+**C. Steuern (aufbauend auf V10-23/24)**
+
+- [ ] V10-63 `[Kern]` **Verkaufszuordnung zu Lots und realisierte Ergebnisse.** Verkäufe den Anschaffungslots nach FIFO zuordnen (vorhandene Lot-Tabellen), realisiertes Ergebnis je Verkauf exakt mit Kostenherkunft; Abweichung zum Steuerausweis der Bank als Prüfpunkt, keine eigene Steuerberechnung. Fertig: Teilverkauf, mehrere Lots, Kapitalmaßnahme davor, Rücknahme getestet.
+- [ ] V10-64 `[Kern]` **Fondsmerkmale.** Teilfreistellungsquote und Fondstyp am Instrument mit Quelle und Gültigkeit; Grundlage für die Plausibilitätsprüfung von Vorabpauschale und Bankabrechnung. Umfassende Steuerberechnung bleibt ausgeschlossen. Fertig: Vertrag, Speicherung, Anzeige der Quelle.
+
+**D. Auswertungen**
+
+- [ ] V10-65 `[Kern]` **Kategorien und Zuordnungsregeln.** Eigene Kategorien für Kontobuchungen; einfache Regeln (z. B. Gegenpartei → Kategorie) als Vorschlag mit gespeicherter Herkunft; manuelle Zuordnung hat Vorrang. Keine generische Regelplattform. Voraussetzung: V10-52. Fertig: Regeländerung wirkt nachvollziehbar, Rücknahme eines Imports entfernt nur dessen Zuordnungen.
+- [ ] V10-66 `[Kern]` **Export.** Buchungen, Positionen und Bestände zum Stichtag als CSV und JSON über den Anwendungsvertrag, seitenweise und revisionsgleich, exakte Dezimaltexte, unbekannt bleibt leer statt 0. Fertig: Export großer Bestände ohne vollständiges Laden in den Speicher; Felder dokumentiert. Deckt auch „Kopieren aller Treffer“ aus V10-36 ab.
+- [ ] V10-67 `[Kern]` **Wiederkehrende Vorgänge erkennen.** Daueraufträge und Sparpläne aus der Historie als Vorschlag ableiten; keine automatische Buchung. Fertig: Erkennung mit Toleranzen dokumentiert, Hinweis auf erwartete, aber fehlende Belege.
+
+Empfohlene Reihenfolge nach Grundversion und V10-50/51: V10-61 → V10-58 → V10-62 und V10-63 → V10-55 mit V10-56, sobald V10-33 entschieden ist → V10-59 und V10-60 zusammen mit dem Auftrag zu V10-34. V10-57, V10-64 bis V10-67 nach Bedarf.
+
 ### Web-GUI 8. November 2026 (ohne Onlinebezug)
 
 - **Implementierung:** Commit `a3e721e`: Importe löschen (Oberfläche zu V10-46), Status-Abzeichen, gefärbte Beträge, leere Zustände, Übersicht mit Kennzahlenkacheln und „Zuletzt importiert“, Ziehen und Ablegen beim Upload, fester Tabellenkopf, SVG-Symbole, Hell/Dunkel-Schalter.
