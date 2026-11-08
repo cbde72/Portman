@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% from "_ui.html" import instrument_mark, empty_state, icon %}
+{% set active = "transactions_page" %}
+{% block title %}Alle Buchungen{% endblock %}
+{% block content %}
+  <h1>Alle Buchungen</h1>
+  <form method="get" action="{{ url_for('transactions_page') }}" id="transaction-filter" class="card filter-form">
+    <div class="filter-grid">
+      <label class="filter-wide">Suche<input type="search" name="q" value="{{ filters.text }}" placeholder="Text, Referenz, Beleg, Konto, Instrument, ISIN/WKN, IBAN"></label>
+      <label>Konto/Depot
+        <select name="account">
+          <option value="">alle</option>
+          {% for value, label in account_options %}<option value="{{ value }}"{% if value in filters.account_ids %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select></label>
+      <label>Instrument
+        <select name="instrument">
+          <option value="">alle</option>
+          {% for value, label in instrument_options %}<option value="{{ value }}"{% if value == filters.instrument_id %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select></label>
+      <label>Art
+        <select name="kind">
+          <option value="">alle</option>
+          {% for value, label in kind_options %}<option value="{{ value }}"{% if value == filters.kind %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select></label>
+      <label>Status
+        <select name="status">
+          <option value="">alle</option>
+          {% for value, label in completeness_options %}<option value="{{ value }}"{% if value == filters.completeness %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select></label>
+      <label>Von<input type="date" name="from" value="{{ filters.date_from }}"></label>
+      <label>Bis<input type="date" name="to" value="{{ filters.date_to }}"></label>
+      <label>Währung<input name="currency" value="{{ filters.currency }}" maxlength="3" size="4" placeholder="EUR" autocomplete="off"></label>
+      <label>Betrag ab<input name="min" value="{{ filters.minimum }}" inputmode="decimal" placeholder="-100"></label>
+      <label>Betrag bis<input name="max" value="{{ filters.maximum }}" inputmode="decimal" placeholder="1000,50"></label>
+      <label class="inline-check"><input type="checkbox" name="active_only" value="1"{% if filters.active_only %} checked{% endif %}> nur aktive Konten</label>
+    </div>
+    <button type="submit">{{ icon("search") }}Suchen</button>
+    {% if filters.active %}<a href="{{ url_for('transactions_page') }}">Filter zurücksetzen</a>{% endif %}
+    <p><small>Alle Filter sind kombinierbar. Der Betrag ist die Summe je Währung mit Vorzeichen (Belastung negativ). Deaktivierte Konten sind standardmäßig enthalten.</small></p>
+  </form>
+
+  {% if error %}<p class="error" role="alert">{{ error }} <a href="{{ url_for('transactions_page') }}">Neu laden</a></p>{% endif %}
+  {% if rows %}
+    <p>Sortiert nach Buchungsdatum, neueste zuerst.{% if is_continuation %} Fortsetzung – <a href="{{ url_for('transactions_page', **filters.query_args) }}">zum Anfang</a>.{% endif %}</p>
+    <table id="transaction-list">
+      <thead><tr><th>Datum</th><th>Art</th><th>Beschreibung</th><th>Konto/Depot</th><th>Instrument</th><th class="amount">Betrag</th><th>Status</th><th></th></tr></thead>
+      <tbody>
+        {% for row in rows %}
+          <tr{% if not row.active %} class="inactive"{% endif %}>
+            <td>{{ row.date }}</td>
+            <td>{{ row.kind }}</td>
+            <td>{{ row.description }}</td>
+            <td>{{ row.accounts|join(", ") }}{% if not row.active %} <small>(deaktiviert)</small>{% endif %}</td>
+            <td>{% for name, logo in row.instruments %}<span class="with-mark">{{ instrument_mark(name, logo) }}{{ name }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
+            <td class="amount{% if row.tone %} amount-{{ row.tone }}{% endif %}">{{ row.amount }}</td>
+            <td><span class="badge badge-{{ row.status_tone }}" data-status="{{ row.status_code }}">{{ row.status }}</span></td>
+            <td><a href="{{ url_for('transaction_detail', event_id=row.event_id) }}">Details</a></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% if next_cursor %}<p><a id="next-page" data-more-for="transaction-list" href="{{ url_for('transactions_page', cursor=next_cursor, **filters.query_args) }}">Weitere Buchungen</a></p>{% endif %}
+  {% elif not error %}
+    {% if filters.active %}
+      {{ empty_state("Keine Buchungen zu diesen Filtern.", url_for('transactions_page'), "Filter zurücksetzen") }}
+    {% else %}
+      {{ empty_state("Noch keine Buchungen im Testprofil.", url_for('index'), "Beleg importieren") }}
+    {% endif %}
+  {% endif %}
+{% endblock %}

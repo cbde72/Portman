@@ -29,6 +29,10 @@ from portman_v10.web.instruments import (
 )
 from portman_v10.web.logos import LogoCache, normalize_isin
 from portman_v10.web.openfigi import FigiLookup, lookup_enabled
+from portman_v10.web.openings import OpeningFormError as FilterInputError
+from portman_v10.web.transactions import (
+    COMPLETENESS_LABELS, COMPLETENESS_TONES, KIND_LABELS, filter_from_args, search_from_filter, short_description,
+)
 from portman_v10.web.instruments import form_from_request as instrument_form_from_request
 from portman_v10.web.openings import OpeningFormError, opening_input_from_form
 from portman_v10.web.overview import STEPS, parse_anchor, shift
@@ -1454,7 +1458,7 @@ def create_app(
         context["bookings"] = tuple({
             "date": item.booking_date.isoformat(),
             "kind": item.kind,
-            "description": item.description,
+            "description": short_description(item.description, item.kind)[0],
             "amount": item.amount.text if item.amount else "Unbekannt",
             "currency": item.currency or "",
             "tone": amount_tone(item.amount.text if item.amount else None),
@@ -1539,6 +1543,107 @@ def create_app(
                 return render_accounts(cash_form=entered, error=message, status=status)
             return render_accounts(depot_form=entered, error=message, status=status)
         return redirect(url_for("accounts_page", saved=saved.account_id), code=303)
+
+    def instrument_names():
+        """Name und Logo je Instrument (Stammdaten sind klein; alle Seiten über den Vertrag)."""
+        return {item.instrument_id: (item.name, url_for("instrument_logo", isin=normalize_isin(item.isin)) if normalize_isin(item.isin) else None)
+                for item in all_pages(workflow.store.list_instruments)}
+
+    @app.get("/transactions")
+    def transactions_page():
+        """Alle Buchungen: Suche, Filter, Sortierung und Seiten ausschließlich über search_transactions(Search)."""
+        filters = filter_from_args(request.args)
+        cursor = request.args.get("cursor") or None
+        accounts = {item.account_id: item for item in all_accounts()}
+        instruments = instrument_names()
+        context = {
+            "filters": filters, "rows": (), "next_cursor": None, "error": None, "is_continuation": cursor is not None,
+            "account_options": tuple((item.account_id, item.name + ("" if item.active else " (deaktiviert)"))
+                                     for item in sorted(accounts.values(), key=lambda value: (not value.active, value.name.casefold()))),
+            "instrument_options": tuple(sorted(((key, value[0]) for key, value in instruments.items()), key=lambda value: value[1].casefold())),
+            "kind_options": tuple(KIND_LABELS.items()),
+            "completeness_options": tuple(COMPLETENESS_LABELS.items()),
+            "branch": branch, "commit": commit, "profile": profile,
+        }
+        try:
+            page = workflow.search_transactions(search_from_filter(filters, cursor))
+        except (FilterInputError, ValueError) as error:
+            context["error"] = f"Filter ungültig: {error}"
+            return render_template("transactions.html", **context), 400
+        except ApplicationError as error:
+            stale = error.code == ErrorCode.STALE_REVISION
+            context["error"] = "Buchungen haben sich geändert; bitte von vorn laden." if stale else error.message
+            return render_template("transactions.html", **context), 409 if stale else 400
+        context["rows"] = tuple({
+            "event_id": item.event_id,
+            "date": item.booking_date.isoformat(),
+            "kind": KIND_LABELS.get(item.kind, item.kind),
+            "description": short_description(item.description, item.kind)[0],
+            "accounts": tuple(accounts[value].name if value in accounts else f"Konto {value[:8]}" for value in item.account_ids),
+            "instruments": tuple(instruments.get(value, (f"Instrument {value[:8]}", None)) for value in item.instrument_ids),
+            # Ohne eindeutige Geldsumme (mehrere Währungen oder nur Menge) steht der Wert im Detail; nicht „0“.
+            "amount": (f"{item.amount.text} {item.currency}" if item.amount else f"Unbekannt {item.currency}") if item.currency else "siehe Details",
+            "tone": amount_tone(item.amount.text) if item.amount and item.currency else "",
+            "status_code": item.completeness,
+            "status": COMPLETENESS_LABELS.get(item.completeness, item.completeness),
+            "status_tone": COMPLETENESS_TONES.get(item.completeness, "neutral"),
+            "active": item.active,
+        } for item in page.items)
+        context["next_cursor"] = page.next_cursor
+        return render_template("transactions.html", **context)
+
+    @app.get("/transactions/<event_id>")
+    def transaction_detail(event_id: str):
+        try:
+            detail = workflow.get_transaction(event_id)
+        except ApplicationError as error:
+            abort(404, description=error.message)
+        summary = detail.summary
+        description, whole_document = short_description(summary.description, summary.kind)
+        original_text = (summary.description or "").strip()
+        accounts = {item.account_id: item.name for item in all_accounts()}
+        instruments = instrument_names()
+        positions = []
+        for account_id, unit, value, currency, effective in detail.positions:
+            instrument = None if currency else instruments.get(unit, (f"Instrument {unit[:8]}", None))
+            text = value.text if value is not None else "Unbekannt"
+            positions.append({
+                "account_id": account_id, "account": accounts.get(account_id, f"Konto {account_id[:8]}"),
+                "unit": currency or "", "instrument": instrument[0] if instrument else None,
+                "logo_url": instrument[1] if instrument else None,
+                "amount": text, "tone": amount_tone(text) if currency else "",
+                "date": effective.isoformat() if effective else "Unbekannt",
+            })
+        documents = []
+        for document_id in detail.source_document_ids:
+            try:
+                name = workflow.get_document(document_id).metadata.name
+            except ApplicationError:
+                name = f"Beleg {document_id[:8]} (nicht verfügbar)"
+            documents.append({"document_id": document_id, "name": name})
+        referrer = request.referrer or ""
+        back = urlsplit(referrer)
+        back_url = (back.path + (f"?{back.query}" if back.query else "")
+                    if back.netloc == request.host and back.path == url_for("transactions_page") else url_for("transactions_page"))
+        return render_template(
+            "transaction.html",
+            summary={
+                "date": summary.booking_date.isoformat(), "kind": KIND_LABELS.get(summary.kind, summary.kind),
+                "description": description,
+                "amount": ((f"{summary.amount.text} {summary.currency}" if summary.amount else f"Unbekannt {summary.currency}")
+                           if summary.currency else "keine eindeutige Geldsumme – siehe Positionen"),
+                "tone": amount_tone(summary.amount.text) if summary.amount and summary.currency else "",
+                "status_code": summary.completeness, "status": COMPLETENESS_LABELS.get(summary.completeness, summary.completeness),
+                "status_tone": COMPLETENESS_TONES.get(summary.completeness, "neutral"), "active": summary.active,
+            },
+            positions=tuple(positions),
+            components=tuple({"kind": kind, "amount": value.text if value is not None else "Unbekannt", "currency": currency or ""}
+                             for kind, value, currency in detail.components),
+            documents=tuple(documents), revision=detail.revision, back_url=back_url,
+            original_text=original_text if original_text and original_text not in {summary.kind, description} else "",
+            whole_document=whole_document,
+            branch=branch, commit=commit, profile=profile,
+        )
 
     @app.get("/documents/<document_id>")
     def open_document(document_id: str):

@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% from "_ui.html" import instrument_mark %}
+{% set active = "transactions_page" %}
+{% block title %}Buchung {{ summary.date }}{% endblock %}
+{% block content %}
+  <p><a href="{{ back_url }}">← Alle Buchungen</a></p>
+  <h1>{{ summary.kind }} am {{ summary.date }}</h1>
+  <dl>
+    <dt>Beschreibung</dt><dd>{{ summary.description }}</dd>
+    <dt>Betrag</dt><dd class="{% if summary.tone %}amount-{{ summary.tone }}{% endif %}">{{ summary.amount }}</dd>
+    <dt>Status</dt><dd><span class="badge badge-{{ summary.status_tone }}" data-status="{{ summary.status_code }}">{{ summary.status }}</span>{% if not summary.active %} · Konto deaktiviert{% endif %} · Revision {{ revision }}</dd>
+  </dl>
+
+  <h2>Positionen</h2>
+  <p><small>Geld- und Mengenpositionen bestimmen die Bestände.</small></p>
+  <table id="position-list">
+    <thead><tr><th>Datum</th><th>Konto/Depot</th><th>Währung/Instrument</th><th class="amount">Betrag/Menge</th></tr></thead>
+    <tbody>
+      {% for position in positions %}
+        <tr>
+          <td>{{ position.date }}</td>
+          <td><a href="{{ url_for('account_detail', account_id=position.account_id) }}">{{ position.account }}</a></td>
+          <td>{% if position.instrument %}<span class="with-mark">{{ instrument_mark(position.instrument, position.logo_url) }}{{ position.instrument }}</span>{% else %}{{ position.unit }}{% endif %}</td>
+          <td class="amount{% if position.tone %} amount-{{ position.tone }}{% endif %}">{{ position.amount }}{% if position.instrument %} Stück{% endif %}</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  {% if components %}
+    <h2>Details</h2>
+    <p><small>Gebühren, Steuern und weitere Bestandteile – informativ, nicht zusätzlich bestandswirksam.</small></p>
+    <table id="component-list">
+      <thead><tr><th>Bestandteil</th><th class="amount">Betrag</th><th>Währung</th></tr></thead>
+      <tbody>
+        {% for component in components %}<tr><td>{{ component.kind }}</td><td class="amount">{{ component.amount }}</td><td>{{ component.currency }}</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+
+  {% if whole_document %}<p class="warning" id="document-text-note">Für diese Buchung ist nur der Text des ganzen Belegs gespeichert, nicht die einzelne Buchungszeile. Maßgeblich sind die Positionen oben.</p>{% endif %}
+
+  <h2>Belege</h2>
+  {% if documents %}
+    <ul id="document-list">{% for document in documents %}<li><a href="{{ url_for('open_document', document_id=document.document_id) }}" target="_blank" rel="noopener">{{ document.name }}</a></li>{% endfor %}</ul>
+  {% else %}
+    <p>Kein Beleg verknüpft (z. B. manuelle Buchung).</p>
+  {% endif %}
+  {% if original_text %}
+    <details id="original-text"><summary>Originaltext anzeigen ({{ original_text|length }} Zeichen)</summary><pre>{{ original_text }}</pre></details>
+  {% endif %}
+{% endblock %}

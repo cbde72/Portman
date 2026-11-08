@@ -113,6 +113,13 @@
     button.secondary { background: var(--surface); color: var(--accent); }
     button.secondary:hover { background: var(--accent-soft); color: var(--accent-strong); }
     .lookup-hint { margin: .5rem 0 0; }
+    .filter-form { margin: 0 0 1.25rem; }
+    .filter-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: .6rem .9rem; align-items: end; }
+    .filter-grid > label:not(.inline-check) { display: flex; flex-direction: column; gap: .2rem; font-size: .85rem; color: var(--muted); font-weight: 500; }
+    .filter-grid input:not([type="checkbox"]), .filter-grid select { width: 100%; }
+    .filter-wide { grid-column: span 2; }
+    @media (max-width: 40rem) { .filter-wide { grid-column: auto; } }
+    #transaction-list th, #transaction-list td { padding: .32rem .65rem; }
     .inline-check { display: inline-flex; align-items: center; gap: .4rem; margin: .5rem 0 .25rem; color: var(--text); font-weight: 500; }
     #import-table td { white-space: nowrap; }
     #import-table td:nth-child(3), #import-table td:nth-child(5), #import-table td:last-child { white-space: normal; }
@@ -208,6 +215,7 @@
       <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3.5 12.5V4.5a1 1 0 0 1 1-1h8l8 8-9 9z"/><circle cx="8" cy="8" r="1.5"/></symbol>
       <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></symbol>
       <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
+      <symbol id="i-rows" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M3.5 9h17M3.5 14h17M9 9v11"/></symbol>
       <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.4-4.4"/></symbol>
       <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
       <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></symbol>
@@ -216,8 +224,8 @@
       <symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></symbol>
     </defs>
   </svg>
-  {% set nav_items = [("index", "Import"), ("imports_page", "Importe"), ("overview_page", "Übersicht"), ("accounts_page", "Konten & Depots"), ("instruments_page", "Instrumente")] %}
-  {% set nav_icons = {"index": "upload", "imports_page": "list", "overview_page": "grid", "accounts_page": "wallet", "instruments_page": "tag"} %}
+  {% set nav_items = [("index", "Import"), ("imports_page", "Importe"), ("overview_page", "Übersicht"), ("transactions_page", "Buchungen"), ("accounts_page", "Konten & Depots"), ("instruments_page", "Instrumente")] %}
+  {% set nav_icons = {"index": "upload", "imports_page": "list", "overview_page": "grid", "transactions_page": "rows", "accounts_page": "wallet", "instruments_page": "tag"} %}
   <header class="app-header">
     <div class="app-header-inner">
       <a class="brand" href="{{ url_for('index') }}">Portman <span>V10</span></a>
