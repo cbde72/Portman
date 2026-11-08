@@ -22,13 +22,21 @@ WORLD = [{"data": [{"figi": "BBG000Q3SDT0", "name": "ISHARES CORE MSCI WORLD", "
 
 
 class FakeOpenFigi:
+    """Ersatz für eine gebündelte Anfrage: Antwortliste in Auftragsreihenfolge; ein Fehlerstatus gilt für das ganze Bündel."""
+
     def __init__(self):
         self.calls = []
-        self.answers = {"US0378331005": (200, APPLE), "IE00B4L5Y983": (200, WORLD), "865985": (200, APPLE)}
+        self.batches = []
+        self.answers = {"US0378331005": (200, APPLE[0]), "IE00B4L5Y983": (200, WORLD[0]), "865985": (200, APPLE[0])}
 
-    def __call__(self, id_type, value):
-        self.calls.append((id_type, value))
-        return self.answers.get(value, (200, [{"warning": "No identifier found."}]))
+    def __call__(self, jobs):
+        self.batches.append(len(jobs))
+        self.calls.extend(jobs)
+        answers = [self.answers.get(value, (200, {"warning": "No identifier found."})) for _id_type, value in jobs]
+        failed = next((status for status, _answer in answers if status != 200), None)
+        if failed is not None:
+            return failed, None
+        return 200, [answer for _status, answer in answers]
 
 
 class Clock:

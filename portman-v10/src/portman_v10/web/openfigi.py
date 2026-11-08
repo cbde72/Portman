@@ -20,7 +20,10 @@ from portman_v10.web.logos import normalize_isin
 OPENFIGI_URL = "https://api.openfigi.com/v3/mapping"
 FOUND_TTL_SECONDS = 30 * 24 * 3600
 MISSING_TTL_SECONDS = 7 * 24 * 3600
-FETCH_TIMEOUT_SECONDS = 5
+FETCH_TIMEOUT_SECONDS = 10
+# OpenFIGI-Grenzen je Anfrage: ohne Schlüssel 10 Kennungen, mit Schlüssel 100.
+JOBS_PER_REQUEST = 10
+JOBS_PER_REQUEST_WITH_KEY = 100
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 # Deutsche Handelsplätze zuerst, damit der Name zur hiesigen Notierung passt.
 PREFERRED_EXCHANGES = ("GR", "GY", "GF", "GD")
@@ -44,6 +47,7 @@ class Suggestion:
     figi: str | None
     security_type: str | None
     identifier: str  # „ISIN US0378331005“ bzw. „WKN 865985“
+    exch_code: str | None = None  # Börsenplatz des gewählten Eintrags, Kontext für FIGI/Ticker
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,15 +81,16 @@ def suggestion_from(data: list[dict], identifier: str) -> Suggestion | None:
         figi=chosen.get("figi"),
         security_type=chosen.get("securityType2") or chosen.get("securityType"),
         identifier=identifier,
+        exch_code=chosen.get("exchCode"),
     )
 
 
-def fetch_remote(id_type: str, value: str, api_key: str | None = None) -> tuple[int, object]:
-    """(HTTP-Status, JSON-Antwort); Status 0 bei Netzfehler."""
+def fetch_remote(jobs: list[tuple[str, str]], api_key: str | None = None) -> tuple[int, object]:
+    """Eine Anfrage mit mehreren Kennungen; (HTTP-Status, JSON-Liste in Auftragsreihenfolge), 0 bei Netzfehler."""
     headers = {"Content-Type": "application/json", "User-Agent": "portman-v10-web"}
     if api_key:
         headers["X-OPENFIGI-APIKEY"] = api_key
-    body = json.dumps([{"idType": id_type, "idValue": value}]).encode("ascii")
+    body = json.dumps([{"idType": id_type, "idValue": value} for id_type, value in jobs]).encode("ascii")
     try:
         with urlopen(Request(OPENFIGI_URL, data=body, headers=headers, method="POST"), timeout=FETCH_TIMEOUT_SECONDS) as response:  # noqa: S310 - feste https-Quelle
             raw = response.read(MAX_RESPONSE_BYTES + 1)
@@ -98,15 +103,22 @@ def fetch_remote(id_type: str, value: str, api_key: str | None = None) -> tuple[
         return 0, None
 
 
+UNREACHABLE = "OpenFIGI ist gerade nicht erreichbar; die Maske kann normal ausgefüllt werden."
+RATE_LIMITED = "OpenFIGI-Abrufgrenze erreicht (25 Anfragen je Minute ohne Schlüssel); bitte gleich erneut versuchen."
+
+
 class FigiLookup:
     def __init__(self, root: Path, fetcher=None, clock=time.time, enabled: bool = True, api_key: str | None = None):
         self.root = Path(root)
         self.enabled = enabled
-        self._fetch = fetcher or (lambda id_type, value: fetch_remote(id_type, value, api_key))
+        self._fetch = fetcher or (lambda jobs: fetch_remote(jobs, api_key))
+        self._chunk = JOBS_PER_REQUEST_WITH_KEY if api_key else JOBS_PER_REQUEST
         self._clock = clock
         self._lock = Lock()
 
-    def _key(self, isin: str | None, wkn: str | None) -> tuple[str, str, str] | None:
+    @staticmethod
+    def key(isin: str | None, wkn: str | None) -> tuple[str, str, str] | None:
+        """(idType, Wert, Anzeige) – ISIN hat Vorrang vor WKN."""
         if normalize_isin(isin):
             value = normalize_isin(isin)
             return "ID_ISIN", value, f"ISIN {value}"
@@ -115,16 +127,17 @@ class FigiLookup:
             return "ID_WERTPAPIER", value, f"WKN {value}"
         return None
 
+    def _path(self, key) -> Path:
+        return self.root / f"{key[0]}-{key[1]}.json"
+
     def _read(self, path: Path) -> dict | None:
         try:
-            if self._clock() - path.stat().st_mtime >= FOUND_TTL_SECONDS:
-                return None
+            age = self._clock() - path.stat().st_mtime
             stored = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
-        if stored.get("found") is False and self._clock() - path.stat().st_mtime >= MISSING_TTL_SECONDS:
-            return None
-        return stored
+        ttl = FOUND_TTL_SECONDS if stored.get("found") else MISSING_TTL_SECONDS
+        return stored if age < ttl else None
 
     def _write(self, path: Path, payload: dict) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -132,30 +145,64 @@ class FigiLookup:
             json.dump(payload, handle, ensure_ascii=False)
         os.replace(handle.name, path)
 
-    def lookup(self, isin: str | None, wkn: str | None) -> LookupResult:
-        if not self.enabled:
-            return LookupResult(message="Online-Abruf ist abgeschaltet (PORTMAN_V10_ONLINE_LOOKUP=0).")
-        key = self._key(isin, wkn)
-        if key is None:
-            return LookupResult(message="Für einen Vorschlag eine gültige ISIN oder WKN eingeben.")
-        id_type, value, identifier = key
-        path = self.root / f"{id_type}-{value}.json"
-        with self._lock:
-            stored = self._read(path)
-            if stored is None:
-                status, payload = self._fetch(id_type, value)
-                first = payload[0] if isinstance(payload, list) and payload and isinstance(payload[0], dict) else None
-                if status == 200 and first is not None and isinstance(first.get("data"), list):
-                    suggestion = suggestion_from(first["data"], identifier)
-                    stored = {"found": suggestion is not None, "suggestion": asdict(suggestion) if suggestion else None}
-                    self._write(path, stored)
-                elif status == 200 and first is not None and ("warning" in first or "error" in first):
-                    stored = {"found": False, "suggestion": None}
-                    self._write(path, stored)
-                elif status == 429:
-                    return LookupResult(message="OpenFIGI-Abrufgrenze erreicht (25 je Minute ohne Schlüssel); bitte gleich erneut versuchen.")
-                else:
-                    return LookupResult(message="OpenFIGI ist gerade nicht erreichbar; die Maske kann normal ausgefüllt werden.")
+    @staticmethod
+    def _result(stored: dict, identifier: str) -> LookupResult:
         if not stored.get("found") or not stored.get("suggestion"):
             return LookupResult(message=f"OpenFIGI kennt {identifier} nicht.")
         return LookupResult(suggestion=Suggestion(**stored["suggestion"]))
+
+    def _store_answer(self, key, answer) -> LookupResult | None:
+        """Antwort zu einer Kennung speichern; None, wenn die Antwort unbrauchbar ist (nicht vermerken)."""
+        if not isinstance(answer, dict):
+            return None
+        if isinstance(answer.get("data"), list):
+            suggestion = suggestion_from(answer["data"], key[2])
+            stored = {"found": suggestion is not None, "suggestion": asdict(suggestion) if suggestion else None}
+        elif "warning" in answer or "error" in answer:
+            stored = {"found": False, "suggestion": None}
+        else:
+            return None
+        self._write(self._path(key), stored)
+        return self._result(stored, key[2])
+
+    def lookup_many(self, items) -> list[LookupResult]:
+        """Mehrere (ISIN, WKN)-Paare; Zwischenspeicher zuerst, Rest gebündelt. Bei Abrufgrenze stoppt der Abruf."""
+        items = list(items)
+        if not self.enabled:
+            return [LookupResult(message="Online-Abruf ist abgeschaltet (PORTMAN_V10_ONLINE_LOOKUP=0).")] * len(items)
+        results: list[LookupResult | None] = [None] * len(items)
+        pending: dict[tuple, list[int]] = {}
+        with self._lock:
+            for index, (isin, wkn) in enumerate(items):
+                key = self.key(isin, wkn)
+                if key is None:
+                    results[index] = LookupResult(message="Für einen Vorschlag eine gültige ISIN oder WKN eingeben.")
+                    continue
+                stored = self._read(self._path(key))
+                if stored is not None:
+                    results[index] = self._result(stored, key[2])
+                else:
+                    pending.setdefault(key, []).append(index)
+            keys = list(pending)
+            stop_message = None
+            for start in range(0, len(keys), self._chunk):
+                chunk = keys[start:start + self._chunk]
+                if stop_message is None:
+                    status, payload = self._fetch([(key[0], key[1]) for key in chunk])
+                    if status == 429:
+                        stop_message = RATE_LIMITED
+                    elif status != 200 or not isinstance(payload, list) or len(payload) != len(chunk):
+                        stop_message = UNREACHABLE
+                    else:
+                        for key, answer in zip(chunk, payload):
+                            result = self._store_answer(key, answer) or LookupResult(message=UNREACHABLE)
+                            for index in pending[key]:
+                                results[index] = result
+                        continue
+                for key in chunk:
+                    for index in pending[key]:
+                        results[index] = LookupResult(message=stop_message)
+        return [result or LookupResult(message=UNREACHABLE) for result in results]
+
+    def lookup(self, isin: str | None, wkn: str | None) -> LookupResult:
+        return self.lookup_many([(isin, wkn)])[0]

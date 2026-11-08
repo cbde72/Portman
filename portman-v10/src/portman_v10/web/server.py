@@ -14,7 +14,8 @@ from flask import Flask, abort, g, redirect, render_template, request, send_file
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from portman_v10.application.contracts import (
-    ApplicationError, CommitImport, ConflictDecision, DocumentUpload, ErrorCode, ExecuteRollback, ImportStart, InstrumentInput,
+    ApplicationError, CommitImport, ConflictDecision, DocumentUpload, ErrorCode, ExecuteRollback, ImportStart, InstrumentIdentifier,
+    InstrumentInput,
     RollbackSelection, Search,
 )
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
@@ -503,6 +504,8 @@ def create_app(
                 "save_instrument_type": "Instrumentpflege",
                 "save_instrument": "Instrumentpflege",
                 "suggest_instrument": "Instrumentpflege",
+                "instrument_suggestions": "Instrumentpflege",
+                "apply_instrument_suggestions": "Instrumentpflege",
                 "deactivate_account": "Kontenpflege",
                 "record_opening": "Kontenpflege",
                 "preview_rollback_route": "Rücknahme",
@@ -958,7 +961,48 @@ def create_app(
             )
         return form, result
 
-    def render_instruments(*, error=None, saved=None, status=200, form=None, lookup=None):
+    def suggestion_rows():
+        """Alle Instrumente mit OpenFIGI-Vorschlag; Zwischenspeicher zuerst, Rest gebündelt abgerufen."""
+        instruments = sorted(all_pages(workflow.store.list_instruments), key=lambda item: (item.name.casefold(), item.instrument_id))
+        results = figi.lookup_many([(item.isin, item.wkn) for item in instruments])
+        rows, pending, pending_message = [], 0, None
+        for item, result in zip(instruments, results):
+            key = FigiLookup.key(item.isin, item.wkn)
+            suggestion = result.suggestion
+            row = {
+                "instrument_id": item.instrument_id, "revision": item.revision, "name": item.name,
+                "identifier": key[2] if key else None,
+                "logo_url": url_for("instrument_logo", isin=normalize_isin(item.isin)) if normalize_isin(item.isin) else None,
+                "type_label": INSTRUMENT_TYPE_LABELS.get(item.asset_type, f"{item.asset_type} (nicht festgelegt)"),
+                "suggestion": suggestion, "message": result.message, "changes": False,
+            }
+            if suggestion:
+                current_ids = {(value.identifier_type, value.context, value.value) for value in item.identifiers if value.provider == "openfigi"}
+                row["suggested_type_label"] = INSTRUMENT_TYPE_LABELS.get(suggestion.asset_type, "nicht eindeutig")
+                row["can_type"] = bool(suggestion.asset_type) and suggestion.asset_type != item.asset_type
+                # Art nur vorausgewählt, wenn bisher keine Art aus der Liste festgelegt ist.
+                row["default_type"] = row["can_type"] and item.asset_type not in INSTRUMENT_TYPE_LABELS
+                row["can_name"] = suggestion.name != item.name
+                row["can_ids"] = bool(figi_identifiers(suggestion)) and set(figi_identifiers(suggestion)) != current_ids
+                row["changes"] = row["can_type"] or row["can_name"] or row["can_ids"]
+            elif key and result.message and "kennt" not in result.message:
+                pending += 1
+                pending_message = result.message
+            rows.append(row)
+        return rows, pending, pending_message
+
+    def figi_identifiers(suggestion) -> tuple[tuple[str, str, str], ...]:
+        context = suggestion.exch_code or "global"
+        return tuple((kind, context, value) for kind, value in (("FIGI", suggestion.figi), ("ticker", suggestion.ticker)) if value)
+
+    def render_suggestions(*, error=None, status=200):
+        rows, pending, pending_message = suggestion_rows()
+        return render_template(
+            "instrument_suggestions.html", rows=rows, pending=pending, pending_message=pending_message, error=error,
+            csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)), branch=branch, commit=commit, profile=profile,
+        ), status
+
+    def render_instruments(*, error=None, saved=None, status=200, form=None, lookup=None, applied=None):
         instruments = sorted(all_pages(workflow.store.list_instruments), key=lambda item: (item.name.casefold(), item.instrument_id))
         rows = tuple({
             "instrument_id": item.instrument_id,
@@ -973,7 +1017,7 @@ def create_app(
         } for item in instruments)
         return render_template(
             "instruments.html", rows=rows, types=tuple(INSTRUMENT_TYPE_LABELS.items()), error=error, saved=saved,
-            form=form or InstrumentForm(), lookup=lookup, lookup_enabled=figi.enabled,
+            form=form or InstrumentForm(), lookup=lookup, lookup_enabled=figi.enabled, applied=applied,
             type_labels=INSTRUMENT_TYPE_LABELS,
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)), branch=branch, commit=commit, profile=profile,
         ), status
@@ -1147,7 +1191,62 @@ def create_app(
                 saved = workflow.store.get_instrument(request.args["saved"]).name
             except ApplicationError:
                 saved = None
-        return render_instruments(saved=saved)
+        return render_instruments(saved=saved, applied=request.args.get("applied", type=int))
+
+    @app.post("/instruments/suggestions")
+    def instrument_suggestions():
+        """Nur lesend für die Datenbank: Vorschläge für alle Instrumente holen und zur Prüfung zeigen."""
+        if not figi.enabled:
+            return render_instruments(error="Online-Abruf ist abgeschaltet (PORTMAN_V10_ONLINE_LOOKUP=0).", status=409)
+        return render_suggestions()
+
+    @app.post("/instruments/suggestions/apply")
+    def apply_instrument_suggestions():
+        """Angehakte Vorschläge je Instrument über save_instrument mit erwarteter Revision übernehmen."""
+        if not figi.enabled:
+            return render_instruments(error="Online-Abruf ist abgeschaltet (PORTMAN_V10_ONLINE_LOOKUP=0).", status=409)
+        applied, failures = 0, []
+        for instrument_id in dict.fromkeys(request.form.getlist("instrument_id")):
+            apply_name = request.form.get(f"apply_name_{instrument_id}") == "1"
+            apply_type = request.form.get(f"apply_type_{instrument_id}") == "1"
+            apply_ids = request.form.get(f"apply_ids_{instrument_id}") == "1"
+            if not (apply_name or apply_type or apply_ids):
+                continue
+            try:
+                expected = int(request.form.get(f"expected_revision_{instrument_id}", ""))
+                current = workflow.store.get_instrument(instrument_id)
+            except (ValueError, ApplicationError):
+                failures.append(f"{instrument_id[:8]}: nicht gefunden oder ohne gültige Revision")
+                continue
+            suggestion = figi.lookup(current.isin, current.wkn).suggestion
+            if suggestion is None:
+                failures.append(f"{current.name}: kein Vorschlag mehr verfügbar")
+                continue
+            # ISIN/WKN laufen über die eigenen Felder; frühere OpenFIGI-Kennungen werden ersetzt, alles andere bleibt.
+            kept = tuple(value for value in current.identifiers
+                         if value.provider != "openfigi" and not (value.provider == "instrument" and value.identifier_type in {"ISIN", "WKN"}))
+            figi_ids = tuple(value for value in current.identifiers if value.provider == "openfigi")
+            if apply_ids:
+                figi_ids = tuple(InstrumentIdentifier("openfigi", kind, context, value) for kind, context, value in figi_identifiers(suggestion))
+            try:
+                value = InstrumentInput(
+                    suggestion.name if apply_name else current.name,
+                    suggestion.asset_type if apply_type and suggestion.asset_type else current.asset_type,
+                    current.isin, current.wkn, current.instrument_id, kept + figi_ids,
+                )
+                workflow.store.save_instrument(value, expected)
+            except ApplicationError as error:
+                reason = "inzwischen geändert, bitte Vorschläge neu abrufen" if error.code == ErrorCode.STALE_REVISION else error.message
+                failures.append(f"{current.name}: {reason}")
+                continue
+            except ValueError as error:
+                failures.append(f"{current.name}: {error}")
+                continue
+            applied += 1
+        if failures:
+            prefix = f"{applied} übernommen. " if applied else ""
+            return render_suggestions(error=prefix + "Nicht übernommen: " + "; ".join(failures), status=409)
+        return redirect(url_for("instruments_page", applied=applied), code=303)
 
     @app.get("/instruments/new")
     def new_instrument():

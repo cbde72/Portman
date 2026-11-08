@@ -6,6 +6,14 @@
   <h1>Instrumente</h1>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   {% if saved %}<p class="notice" role="status">Art gespeichert: {{ saved }}</p>{% endif %}
+  {% if applied is not none %}<p class="notice" role="status" id="figi-applied">{{ applied }} Instrument{% if applied != 1 %}e{% endif %} mit OpenFIGI-Vorschlag aktualisiert.</p>{% endif %}
+  {% if lookup_enabled and rows %}
+    <form method="post" action="{{ url_for('instrument_suggestions') }}" class="toolbar" id="figi-all">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="secondary">{{ icon("search") }}OpenFIGI-Vorschläge für alle abrufen</button>
+      <small>Fragt nur ISIN bzw. WKN ab und zeigt die Vorschläge zur Prüfung; gespeichert wird erst nach Auswahl.</small>
+    </form>
+  {% endif %}
   <p>{{ rows|length }} Instrument{% if rows|length != 1 %}e{% endif %} im Testprofil. Die Art ist per Auswahl änderbar; Name und Kennungen bleiben unverändert. Import ordnet ausschließlich über ISIN bzw. eindeutige WKN zu.</p>
   {% if rows %}
     <table id="instrument-list">

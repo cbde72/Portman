@@ -90,7 +90,7 @@ Fertig, wenn eine Fake-Implementierung die geplanten Ansichten bedienen kann und
 
 Geldposition: genau ein Betrag in einer Währung. Mengenposition: genau eine Menge eines Instruments. CHECK-Regeln verhindern unzulässige Mischformen. Fremdschlüssel sichern Bezüge; keine Löschkaskade vom Dokument auf gemeinsam belegte Vorgänge.
 
-Beispiel Kauf: +2 Stück, −201 EUR Geldposition, 200 EUR Handelswert und 1 EUR Gebühr als Erklärung. Die Gebühr wird nicht nochmals abgezogen. Ausschüttung: +8 EUR Geldposition, 10 EUR brutto und 2 EUR Steuer als Erklärung. Spätere tatsächliche Steuerzahlung/-erstattung ist ein eigener verknüpfter Geldfluss.
+Beispiel Kauf: +‹n› Stück, ‹Betrag› Geldposition, ‹Betrag› Handelswert und ‹Betrag› Gebühr als Erklärung. Die Gebühr wird nicht nochmals abgezogen. Ausschüttung: ‹Betrag› Geldposition, ‹Betrag› brutto und ‹Betrag› Steuer als Erklärung. Spätere tatsächliche Steuerzahlung/-erstattung ist ein eigener verknüpfter Geldfluss.
 
 Zahlenentscheidung vor der ersten Migration: Decimal im Kern, persistentes Format nach kurzem Genauigkeits-/Abfragetest. Integer plus Skalierung mit Überlaufprüfung oder kanonische Decimal-Speicherung mit exakter Such-/Summenlogik. Kein SQLite REAL. Referenztest umfasst Kryptomengen mit mindestens 18 Nachkommastellen und große Bestände. API-Dezimalstrings bleiben unabhängig vom internen Format stabil.
 
@@ -179,6 +179,19 @@ Vier Bereiche: Kontenübersicht, Alle Buchungen, Import und Stammdaten. Import i
 Anzeigen: Datum, Konto/Depot, Art, Betrag/Währung, gegebenenfalls Instrument und Menge; Brutto/Netto/Gebühren/Steuern in Details; Originaltext und Dokumentzugriff; Importverlauf und Rücknahme. Währungen nie zusammenzählen. Fehlende Daten als unbekannt kennzeichnen.
 
 Fertig, wenn ein Nutzer ohne technische Parserkenntnisse importieren, Beträge vergleichen, suchen und zurücknehmen kann. Gleiche Aufrufe laufen mit FakeService und echtem Service.
+
+### Online-Stammdatenvorschläge (OpenFIGI)
+
+Entscheidung 8. November 2026: Die Weboberfläche darf Stammdaten für Instrumente bei OpenFIGI (`api.openfigi.com/v3/mapping`) nachschlagen. Zweck ist nur das Vorausfüllen und Ergänzen; der Beleg bleibt die Quelle.
+
+- Ort: Adapter `web/openfigi.py`, nicht `infrastructure`. Er liefert ausschließlich Vorschläge für Formulare; gespeichert wird allein über `save_instrument` mit erwarteter Revision. Domäne, Import, Commit und Zuordnung verwenden OpenFIGI nicht. Wird der Abruf später fachlich genutzt (etwa im Import), wandert er als Vertrag nach `application` und Adapter nach `infrastructure`.
+- Nach außen geht nur ISIN bzw. WKN (`ID_ISIN`, `ID_WERTPAPIER`), nie Bestände, Beträge oder Kontodaten. Der Browser spricht OpenFIGI nie direkt an.
+- Vorrang: Nur leere Felder werden vorausgefüllt. Im Sammelabruf ist der Name nie vorausgewählt; die Art nur, wenn bisher keine Art aus der Auswahlliste festgelegt ist. Unklare Wertpapiertypen bleiben offen statt geraten.
+- Hinterlegen: FIGI und Ticker als Kennungen `openfigi/FIGI` bzw. `openfigi/ticker` mit dem Börsenplatz (`exchCode`) als Kontext; frühere OpenFIGI-Kennungen werden ersetzt, andere Kennungen bleiben. Die Importzuordnung bleibt bei ISIN/WKN.
+- Zwischenspeicher im Profilverzeichnis unter `openfigi/`: Treffer 30 Tage, unbekannte Kennung 7 Tage, Netzfehler und Abrufgrenze werden nicht gespeichert. Bündel zu 10 Kennungen (mit Schlüssel 100); bei HTTP 429 stoppt der Abruf, bereits erhaltene Antworten bleiben gespeichert.
+- Schalter: `PORTMAN_V10_ONLINE_LOOKUP=0` schaltet den Abruf ab; optionaler Schlüssel in `PORTMAN_V10_OPENFIGI_KEY`. `create_app` ruft ohne ausdrückliche Übergabe nie online ab; erst der lokale Serverstart schaltet ihn nach Umgebung ein. Automatische Tests verwenden einen Ersatzabruf.
+
+Die Instrumentlogos (Elbstream, `web/logos.py`) folgen denselben Regeln zu Ort, Datensparsamkeit (nur ISIN) und Zwischenspeicher (`logos/`, Logo 30 Tage, unbekannte ISIN 7 Tage) mit sichtbarem Quellenhinweis. Ein eigener Schalter zum Abschalten der Logos fehlt noch.
 
 ## Schritt 9 – Einfache Zeitnavigation in der Kontenübersicht
 
