@@ -30,7 +30,7 @@ class WebLayoutAndScriptPolicyTests(unittest.TestCase):
     def test_upload_script_carries_the_nonce_the_csp_allows(self):
         html, nonce = self._home()
         scripts = re.findall(r"<script([^>]*)>", html)
-        self.assertEqual(scripts, [f' nonce="{nonce}"'] * 2, "jedes Skript braucht die Nonce, sonst blockiert die CSP es")
+        self.assertEqual(scripts, [f' nonce="{nonce}"'] * 3, "jedes Skript (Farbschema, Seite, Basis) braucht die Nonce, sonst blockiert die CSP es")
         self.assertIn("getElementById('upload-status')", html)
         self.assertIn("a[data-more-for]", html)
         self.assertNotIn("'unsafe-inline'", self.client.get("/", base_url=BASE_URL).headers["Content-Security-Policy"].split("style-src")[0])
@@ -53,7 +53,7 @@ class WebLayoutAndScriptPolicyTests(unittest.TestCase):
                             ("/accounts", "Konten &amp; Depots"), ("/instruments", "Instrumente")):
             with self.subTest(path=path):
                 html = self.client.get(path, base_url=BASE_URL).get_data(as_text=True)
-                self.assertEqual(re.findall(r'aria-current="page">([^<]+)<', html), [label])
+                self.assertEqual(re.findall(r'aria-current="page">(?:<svg[^>]*>.*?</svg>)?([^<]+)<', html), [label])
                 self.assertIn("Datenbankprofil: test-web", html)
 
 

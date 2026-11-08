@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_ui.html" import status_badge, empty_state %}
 {% set active = "accounts_page" %}
 {% block title %}Konten &amp; Depots{% endblock %}
 {% block content %}
@@ -19,7 +20,7 @@
             <td>{{ row.currency }}</td>
             <td>{% for value in row.identifiers %}{{ value }}{% if not loop.last %}<br>{% endif %}{% else %}keine{% endfor %}</td>
             <td>{{ row.reference }}</td>
-            <td>{{ "aktiv" if row.active else "deaktiviert" }}</td>
+            <td>{{ status_badge("active" if row.active else "inactive", "aktiv" if row.active else "deaktiviert") }}</td>
             <td>{{ row.revision }}</td>
             <td>{% if row.editable %}<a href="{{ url_for('edit_account', account_id=row.account_id) }}">Bearbeiten</a>{% else %}nicht in dieser Maske{% endif %}</td>
           </tr>
@@ -27,7 +28,7 @@
       </tbody>
     </table>
   {% else %}
-    <p>Noch keine Konten im Testprofil.</p>
+    {{ empty_state("Noch keine Konten im Testprofil.", "#new-account", "Erstes Konto anlegen") }}
   {% endif %}
 
   {% macro account_form(form, title) %}
@@ -72,7 +73,7 @@
     {{ account_form(edit_form, "Bestandskonto" if not edit_form.is_cash else "Geldkonto") }}
     <p><a href="{{ url_for('accounts_page') }}">Abbrechen</a></p>
   {% else %}
-    <h2>Neues Konto anlegen</h2>
+    <h2 id="new-account">Neues Konto anlegen</h2>
     <p>IBAN und Depotnummer werden mit der Bank als Kontext gespeichert. Bei einem späteren Import werden sie nur bei exakt eindeutiger Kennung zugeordnet.</p>
     {{ account_form(cash_form, "Geldkonto (Giro, Tagesgeld, Festgeld, Verrechnung)") }}
     {{ account_form(depot_form, "Bestandskonto (Depot oder Krypto)") }}

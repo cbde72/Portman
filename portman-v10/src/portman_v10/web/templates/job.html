@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_ui.html" import status_badge, icon %}
 {% set active = "index" %}
 {% block head %}{% if job.state in ('queued', 'running') %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
 {% block title %}Importvorschau{% endblock %}
@@ -31,7 +32,7 @@
     <p id="job-feedback" class="warning" role="status">Import abgebrochen bzw. Vorschau verworfen – es wurde nichts gebucht. Die Belege bleiben abgelegt und können erneut importiert werden.</p>
     <p><a class="retry-upload" href="{{ url_for('index') }}">Erneut versuchen (PDF neu auswählen)</a></p>
   {% endif %}
-  <p>Jobstatus: <strong>{{ status_labels.get(job.state, job.state) }}</strong></p>
+  <p>Jobstatus: {{ status_badge(job.state, status_labels.get(job.state, job.state)) }}</p>
   <progress max="100" value="{{ job.progress }}">{{ job.progress }}%</progress>
   <p>{{ job.completed_documents }} von {{ job.document_count }} Dokumenten · {{ job.progress }} %</p>
   {% if job.error_code %}<p class="error">{{ job.error_code.value }}</p>{% endif %}
@@ -40,7 +41,7 @@
   {% for document in documents %}
     <section>
       <h3>{{ document.name }}</h3>
-      <p>{{ document.document_type or "Dokumenttyp noch nicht erkannt" }} · {{ status_labels.get(document.status, document.status) }}</p>
+      <p>{{ document.document_type or "Dokumenttyp noch nicht erkannt" }} {{ status_badge(document.status, status_labels.get(document.status, document.status)) }}</p>
       <p>Parser: {{ document.parser_package_version or "Unbekannt" }} · Handler: {{ document.handler_id or "Keiner" }} · Schema: {{ document.parser_schema_version or "Unbekannt" }}</p>
       <p><a href="{{ url_for('open_document', document_id=document.document_id) }}" target="_blank" rel="noopener">Original-PDF öffnen</a></p>
       {% if document.status == "unsupported" %}<p class="warning">{% if "Parser noch nicht ausführbar" in document.warning_messages|join(" ") %}Parser noch nicht ausführbar; dieser Handler liefert nur Metadaten.{% else %}Dieser Dokumenttyp ist für die V10-Vorschau nicht freigegeben. Es wurde keine Bewegung erkannt oder erzeugt.{% endif %}</p>{% endif %}
@@ -65,7 +66,7 @@
   {% if preview %}
     {% for item in preview %}
       <section id="candidate-{{ item.candidate_id }}">
-        <h3>{{ item.kind }} · {{ status_labels.get(item.status, item.status) }}</h3>
+        <h3>{{ item.kind }} {{ status_badge(item.status, status_labels.get(item.status, item.status)) }}</h3>
         {% if item.decision_status %}<p id="review-status-{{ item.candidate_id }}" role="status"><strong>Prüfentscheidung gespeichert: {{ item.decision_status }}.</strong> Noch nicht gebucht; Übernahme erfolgt separat.</p>{% endif %}
         {% if item.instruments %}
           <p><strong>Wertpapier:</strong>
@@ -166,7 +167,7 @@
           <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
           <input type="hidden" name="discard_id" value="{{ job.import_id }}">
           <input type="hidden" name="expected_revision" value="{{ preview_revision }}">
-          <button type="submit">Vorschau verwerfen</button>
+          <button type="submit">{{ icon("x") }}Vorschau verwerfen</button>
           <small>Nicht übernehmen: Die Vorschau wird als verworfen markiert, Entscheidungen entfallen, Belege bleiben erhalten.</small>
         </form>
       {% else %}

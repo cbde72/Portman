@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_ui.html" import instrument_mark, empty_state %}
 {% set active = "instruments_page" %}
 {% block title %}Instrumente{% endblock %}
 {% block content %}
@@ -8,10 +9,11 @@
   <p>{{ rows|length }} Instrument{% if rows|length != 1 %}e{% endif %} im Testprofil. Die Art ist per Auswahl änderbar; Name und Kennungen bleiben unverändert. Import ordnet ausschließlich über ISIN bzw. eindeutige WKN zu.</p>
   {% if rows %}
     <table id="instrument-list">
-      <thead><tr><th>Name</th><th>Art</th><th>ISIN</th><th>WKN</th><th>Weitere Kennungen</th><th>Revision</th><th></th></tr></thead>
+      <thead><tr><th><span class="visually-hidden">Logo</span></th><th>Name</th><th>Art</th><th>ISIN</th><th>WKN</th><th>Weitere Kennungen</th><th>Revision</th><th></th></tr></thead>
       <tbody>
         {% for row in rows %}
           <tr id="instrument-{{ row.instrument_id }}">
+            <td class="logo-cell">{{ instrument_mark(row.name, row.logo_url) }}</td>
             <td>{{ row.name }}</td>
             <td>
               <form method="post" action="{{ url_for('save_instrument_type', instrument_id=row.instrument_id) }}">
@@ -34,8 +36,9 @@
         {% endfor %}
       </tbody>
     </table>
+    {% if rows|selectattr("logo_url")|list %}<p id="logo-attribution" class="attribution">Logos: <a href="https://elbstream.com/logos" rel="noopener noreferrer" target="_blank">Elbstream</a> (einmal je ISIN abgerufen und lokal im Profil zwischengespeichert)</p>{% endif %}
   {% else %}
-    <p>Noch keine Instrumente im Testprofil.</p>
+    {{ empty_state("Noch keine Instrumente im Testprofil.", "#instrument-form", "Instrument anlegen") }}
   {% endif %}
 
   <h2 id="instrument-form">{{ "Instrument bearbeiten" if form.instrument_id else "Neues Instrument anlegen" }}</h2>

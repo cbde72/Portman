@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_ui.html" import instrument_mark, empty_state, status_badge %}
 {% set active = "overview_page" %}
 {% block title %}Übersicht{% endblock %}
 {% block content %}
@@ -17,6 +18,55 @@
   </div>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   {% if notice %}<p class="warning" role="status">{{ notice }}</p>{% endif %}
+
+  <div class="tiles" id="overview-tiles">
+    {% for tile in cash_tiles %}
+      <a class="tile" href="{{ url_for('account_detail', account_id=tile.account_id) }}">
+        <span class="tile-label">{{ tile.name }}</span>
+        <span class="tile-value{% if tile.tone %} amount-{{ tile.tone }}{% endif %}">{{ tile.value }} <small>{{ tile.unit }}</small></span>
+        <span class="tile-note">{% if tile.flag %}<span class="check-point">{{ tile.completeness }}</span>{% else %}Stand am {{ as_of }}{% endif %}</span>
+      </a>
+    {% endfor %}
+    {% if position_tile %}
+      <div class="tile" id="tile-positions">
+        <span class="tile-label">Depotpositionen</span>
+        <span class="tile-value">{{ position_tile.count }}</span>
+        <span class="tile-note">in {{ position_tile.depots }} Depot{% if position_tile.depots != 1 %}s{% endif %}{% if position_tile.unknown %} · <span class="check-point">{{ position_tile.unknown }} nicht vollständig</span>{% endif %}</span>
+      </div>
+    {% endif %}
+    {% if imports_summary %}
+      <a class="tile{% if imports_summary.open_previews %} tile-attention{% endif %}" href="{{ url_for('imports_page') }}" id="tile-open-previews">
+        <span class="tile-label">Offene Vorschauen</span>
+        <span class="tile-value">{% if imports_summary.open_previews_at_least %}mind. {% endif %}{{ imports_summary.open_previews }}</span>
+        <span class="tile-note">{% if imports_summary.open_previews %}warten auf Prüfung und Übernahme{% else %}nichts offen{% endif %}{% if imports_summary.open_previews_at_least %} · unter den neuesten {{ imports_summary.window }}{% endif %}</span>
+      </a>
+      <a class="tile" href="{{ url_for('imports_page') }}" id="tile-last-import">
+        <span class="tile-label">Letzter Import</span>
+        <span class="tile-value tile-value-small">{{ imports_summary.last_started or "noch keiner" }}</span>
+        <span class="tile-note">{% if imports_summary.recent %}{{ imports_summary.recent[0].status }}{% else %}Beleg über „Import“ einreichen{% endif %}</span>
+      </a>
+    {% endif %}
+  </div>
+
+  {% if imports_summary and imports_summary.recent %}
+    <h2>Zuletzt importiert</h2>
+    <table id="recent-imports">
+      <thead><tr><th>Gestartet</th><th>Dateien</th><th>Status</th><th></th></tr></thead>
+      <tbody>
+        {% for row in imports_summary.recent %}
+          <tr>
+            <td>{{ row.started_at }}</td>
+            <td>{% for name in row.filenames %}{{ name }}{% if not loop.last %}, {% endif %}{% else %}keine Datei{% endfor %}</td>
+            <td>{{ status_badge(row.status_code, row.status) }}</td>
+            <td><a href="{{ url_for('job_page', job_id=row.job_id) }}">Öffnen</a></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p><a href="{{ url_for('imports_page') }}">Alle Importe</a></p>
+  {% endif %}
+
+  {% if data_revision is not none %}<h2>Stände je Konto</h2>{% endif %}
   {% if data_revision is not none %}
     {% for group in groups %}
       <h2{% if not group.active %} class="inactive"{% endif %}><a href="{{ url_for('account_detail', account_id=group.account_id) }}">{{ group.name }}</a> <small>{{ group.type }}{% if not group.active %} · deaktiviert{% endif %}</small></h2>
@@ -25,15 +75,15 @@
         <tbody>
           {% for line in group.lines %}
             <tr>
-              <td>{{ line.unit }}</td>
-              <td class="amount">{{ line.value }}{% if line.is_quantity and line.value != "Unbekannt" %} Stück{% endif %}</td>
+              <td>{% if line.is_quantity %}<span class="with-mark">{{ instrument_mark(line.unit, line.logo_url) }}{{ line.unit }}</span>{% else %}{{ line.unit }}{% endif %}</td>
+              <td class="amount{% if line.tone %} amount-{{ line.tone }}{% endif %}">{{ line.value }}{% if line.is_quantity and line.value != "Unbekannt" %} Stück{% endif %}</td>
               <td{% if line.flag %} class="check-point"{% endif %}>{{ line.completeness }}</td>
             </tr>
           {% endfor %}
         </tbody>
       </table>
     {% else %}
-      <p>Keine Stände zu diesem Stichtag.</p>
+      {{ empty_state("Keine Stände zu diesem Stichtag.", url_for('index'), "Beleg importieren") }}
     {% endfor %}
     <p>Datenrevision {{ data_revision }}. Stände stammen aus dem Bestandsindex; unbekannte Werte werden nicht als 0 angezeigt.</p>
   {% endif %}

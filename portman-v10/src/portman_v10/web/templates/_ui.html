@@ -1,0 +1,19 @@
+{# Gemeinsame Anzeigebausteine; nur Darstellung, keine Fachlogik. #}
+{% macro icon(name) -%}
+<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-{{ name }}"/></svg>
+{%- endmacro %}
+
+{% macro status_badge(code, label) -%}
+<span class="badge badge-{{ status_tone(code) }}" data-status="{{ code }}">{{ label }}</span>
+{%- endmacro %}
+
+{% macro instrument_mark(name, logo_url=None) -%}
+<span class="instrument-mark" aria-hidden="true"><span class="monogram">{{ initials(name) }}</span>{% if logo_url %}<img class="instrument-logo" src="{{ logo_url }}" alt="" width="28" height="28" loading="lazy">{% endif %}</span>
+{%- endmacro %}
+
+{% macro empty_state(text, action_url=None, action_label=None, id=None) -%}
+<div class="empty-state"{% if id %} id="{{ id }}"{% endif %}>
+  <p>{{ text }}</p>
+  {% if action_url %}<a class="button-link" href="{{ action_url }}">{{ action_label }}</a>{% endif %}
+</div>
+{%- endmacro %}

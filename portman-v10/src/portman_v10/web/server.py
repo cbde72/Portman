@@ -25,6 +25,7 @@ from portman_v10.web.accounts import (
 from portman_v10.web.instruments import (
     INSTRUMENT_TYPE_LABELS, InstrumentForm, InstrumentFormError, form_from_instrument, instrument_input_from_form, safe_return_path,
 )
+from portman_v10.web.logos import LogoCache, normalize_isin
 from portman_v10.web.instruments import form_from_request as instrument_form_from_request
 from portman_v10.web.openings import OpeningFormError, opening_input_from_form
 from portman_v10.web.overview import STEPS, parse_anchor, shift
@@ -46,6 +47,46 @@ STATUS_LABELS = {
     "unsupported": "Nicht unterstützt",
     "duplicate_file": "Identischer Dateiinhalt",
 }
+# Farbton der Status-Abzeichen; unbekannte Codes bleiben neutral.
+STATUS_TONES = {
+    "committed": "ok", "completed": "ok", "parsed": "ok", "complete_candidate": "ok", "active": "ok",
+    "preview": "info", "started": "info", "queued": "info", "running": "info", "information": "info",
+    "needs_review": "warn", "unsupported": "warn",
+    "failed": "danger", "error": "danger",
+    "cancelled": "muted", "rolled_back": "muted", "duplicate_file": "muted", "inactive": "muted",
+}
+
+
+def status_tone(code: str | None) -> str:
+    return STATUS_TONES.get(code or "", "neutral")
+
+
+def initials(name: str | None) -> str:
+    """Zwei Zeichen als Ersatz für ein fehlendes Logo, z. B. „iShares Core MSCI“ → „IC“."""
+    words = [word for word in "".join(ch if ch.isalnum() else " " for ch in (name or "")).split() if word]
+    if not words:
+        return "?"
+    letters = words[0][:2] if len(words) == 1 else words[0][0] + words[1][0]
+    return letters.upper()
+
+
+def amount_tone(text: str | None) -> str:
+    """Vorzeichen eines kanonischen Dezimaltexts für die Farbe; unbekannt bleibt neutral."""
+    if not text or text == "Unbekannt":
+        return ""
+    if text.startswith("-"):
+        return "negative"
+    return "" if text.strip("0.") == "" else "positive"
+
+
+def is_zero_text(text: str | None) -> bool:
+    """Kanonischer Dezimaltext gleich null; „Unbekannt“ ist nicht null."""
+    return bool(text) and text != "Unbekannt" and text.lstrip("-").strip("0.") == ""
+
+
+# Offene Vorschauen werden nur unter den neuesten Importen gezählt; ältere fallen als „mind.“ auf.
+RECENT_IMPORT_WINDOW = 100
+
 IMPORT_STATUS_LABELS = {
     "started": "Gestartet",
     "preview": "Vorschau, nicht übernommen",
@@ -54,6 +95,8 @@ IMPORT_STATUS_LABELS = {
     "failed": "Fehlgeschlagen",
     "rolled_back": "Zurückgenommen",
 }
+# Nur abgeschlossene Importe ohne Buchungswirkung sind löschbar; der Kern prüft den Status erneut.
+DELETABLE_IMPORT_STATUSES = frozenset({"cancelled", "failed", "rolled_back"})
 # Diese Kandidaten überspringt SQLiteStore.commit_import; alle übrigen brauchen eine Entscheidung.
 NO_DECISION_STATUSES = frozenset({"information", "error", "duplicate_file"})
 # Nicht freigegebene Vorgangstypen kann commit_import nicht buchen; sie lassen sich nur ignorieren.
@@ -336,6 +379,7 @@ def create_app(
     branch: str = "unbekannt",
     commit: str = "unbekannt",
     profile: str = "isoliertes Web-Testprofil",
+    logo_cache: LogoCache | None = None,
 ) -> Flask:
     app = Flask(__name__, template_folder="templates")
     app.config.update(
@@ -355,16 +399,37 @@ def create_app(
         return g.csp_nonce
 
     app.jinja_env.globals["csp_nonce"] = csp_nonce
+    app.jinja_env.globals["status_tone"] = status_tone
+    app.jinja_env.globals["initials"] = initials
+    # Logos liegen im selben Profilverzeichnis wie Datenbank und Belege.
+    logos = logo_cache or LogoCache(workflow.storage.root / "logos")
 
     @app.after_request
     def security_headers(response):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
         response.headers["Referrer-Policy"] = "no-referrer"
+        if request.endpoint == "instrument_logo":
+            # Fremdes SVG direkt geöffnet: keine Skripte, keine Nachladungen, isolierter Ursprung.
+            response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+            return response
         response.headers["Content-Security-Policy"] = (
             f"default-src 'self'; script-src 'self' 'nonce-{csp_nonce()}'; style-src 'self' 'unsafe-inline'; "
             "object-src 'self'; base-uri 'none'; form-action 'self'"
         )
+        return response
+
+    @app.get("/instruments/logos/<isin>")
+    def instrument_logo(isin: str):
+        """Logo aus dem lokalen Zwischenspeicher; nur beim ersten Abruf bzw. nach Ablauf fragt der Server Elbstream."""
+        if normalize_isin(isin) != isin:
+            abort(404)
+        found = logos.get(isin)
+        if found is None:
+            abort(404)
+        path, content_type = found
+        response = send_file(path, mimetype=content_type, max_age=86400, conditional=True)
+        response.headers["Cache-Control"] = "private, max-age=86400"
         return response
 
     @app.before_request
@@ -427,6 +492,7 @@ def create_app(
                 "commit_import": "Übernahme",
                 "accept_all_candidates": "Prüfentscheidung",
                 "discard_previews": "Importpflege",
+                "delete_imports_route": "Importlöschung",
                 "refresh_preview": "Übernahme",
                 "save_account": "Kontenpflege",
                 "save_instrument_type": "Instrumentpflege",
@@ -453,6 +519,7 @@ def create_app(
                 "Instrumentpflege": "Instrumentpflege abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
                 "Rücknahme": "Rücknahme abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
                 "Importpflege": "Verwerfen abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
+                "Importlöschung": "Löschen abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
                 "Upload": "Upload nur von der geöffneten lokalen V10-Seite erlaubt.",
             }
             abort(403, description=messages[action])
@@ -597,6 +664,15 @@ def create_app(
         if expected_revision is None:
             expected_revision = workflow.get_import_preview(import_id).revision
         discard_function()(import_id, expected_revision)
+
+    def delete_function():
+        """Kernvertrag delete_imports(import_ids, expected_data_revision) -> int (docs/Schnittstelle.md).
+
+        Löscht atomar Importhistorie, Job, Belegzuordnungen und Rücknahmeberichte zurückgenommener,
+        verworfener oder fehlgeschlagener Importe; interne Belegkopien nur ohne verbleibende Verweise.
+        Fehlt die Methode (älterer Kern), zeigt die Oberfläche nur einen Hinweis.
+        """
+        return getattr(workflow, "delete_imports", None)
 
     def current_data_revision(fallback: int) -> int:
         """Aktueller Datenstand über die Anwendungsschnittstelle; ohne Antwort keine Warnung."""
@@ -750,7 +826,8 @@ def create_app(
             "steps": tuple((value, label, url_for("overview_page", date=as_of.isoformat(), step=value, anchor=anchor)) for value, label in STEPS),
         }
         context = {"as_of": as_of.isoformat(), "step": step, "navigation": navigation, "error": date_error, "notice": None,
-                   "groups": (), "data_revision": None, "branch": branch, "commit": commit, "profile": profile}
+                   "groups": (), "data_revision": None, "branch": branch, "commit": commit, "profile": profile,
+                   "cash_tiles": (), "position_tile": None, "imports_summary": recent_imports_summary()}
         # Stände ausschließlich über get_overview(as_of) aus dem Anwendungsvertrag (Bestandsindex, V10-19 bis V10-21).
         get_overview = getattr(workflow.store, "get_overview", None)
         if get_overview is None:
@@ -767,9 +844,11 @@ def create_app(
         for line in overview.lines:
             if line.instrument_id and line.instrument_id not in instruments:
                 try:
-                    instruments[line.instrument_id] = workflow.store.get_instrument(line.instrument_id).name
+                    found = workflow.store.get_instrument(line.instrument_id)
+                    isin = normalize_isin(found.isin)
+                    instruments[line.instrument_id] = (found.name, url_for("instrument_logo", isin=isin) if isin else None)
                 except ApplicationError:
-                    instruments[line.instrument_id] = f"Instrument {line.instrument_id[:8]}"
+                    instruments[line.instrument_id] = (f"Instrument {line.instrument_id[:8]}", None)
             account = accounts.get(line.account_id)
             group = groups.setdefault(line.account_id, {
                 "account_id": line.account_id,
@@ -779,8 +858,11 @@ def create_app(
                 "lines": [],
             })
             group["lines"].append({
-                "unit": instruments[line.instrument_id] if line.instrument_id else (line.currency or ""),
+                "unit": instruments[line.instrument_id][0] if line.instrument_id else (line.currency or ""),
+                "logo_url": instruments[line.instrument_id][1] if line.instrument_id else None,
                 "is_quantity": line.instrument_id is not None,
+                # Nur negative Stände hervorheben; positive Bestände sind der Normalfall.
+                "tone": "negative" if line.value is not None and amount_tone(line.value.text) == "negative" else "",
                 # Fehlend ist unbekannt, nicht null.
                 "value": line.value.text if line.value is not None else "Unbekannt",
                 "completeness": {"complete": "vollständig", "incomplete": "unvollständig", "unknown": "unbekannt"}.get(line.completeness, line.completeness),
@@ -788,7 +870,41 @@ def create_app(
             })
         context["groups"] = tuple(sorted(groups.values(), key=lambda value: (not value["active"], value["name"].casefold())))
         context["data_revision"] = overview.data_revision
+        active_groups = [group for group in context["groups"] if group["active"]]
+        # Kacheln zeigen vorhandene Stände je Konto; keine Summen über Konten (keine Finanzregel in der Oberfläche).
+        context["cash_tiles"] = tuple(
+            {"account_id": group["account_id"], "name": group["name"], **line}
+            for group in active_groups for line in group["lines"] if not line["is_quantity"]
+        )
+        positions = [(group, line) for group in active_groups for line in group["lines"]
+                     if line["is_quantity"] and not is_zero_text(line["value"])]
+        if positions:
+            context["position_tile"] = {
+                "count": len(positions),
+                "depots": len({group["account_id"] for group, _line in positions}),
+                "unknown": sum(1 for _group, line in positions if line["flag"]),
+            }
         return render_template("overview.html", **context)
+
+    def recent_imports_summary():
+        """Neueste Importe und offene Vorschauen aus der ersten Seite der Importliste (begrenzt, keine Vollhistorie)."""
+        try:
+            page = workflow.store.list_imports(None, RECENT_IMPORT_WINDOW)
+        except (ApplicationError, sqlite3.Error):
+            return None
+        return {
+            "recent": tuple({
+                "job_id": item.job_id,
+                "started_at": item.started_at.replace("T", " ")[:16],
+                "filenames": item.filenames,
+                "status_code": item.import_status,
+                "status": IMPORT_STATUS_LABELS.get(item.import_status, item.import_status),
+            } for item in page.items[:5]),
+            "open_previews": sum(1 for item in page.items if item.import_status == "preview"),
+            "open_previews_at_least": page.next_cursor is not None,
+            "window": RECENT_IMPORT_WINDOW,
+            "last_started": page.items[0].started_at.replace("T", " ")[:16] if page.items else None,
+        }
 
     @app.get("/imports")
     def imports_page():
@@ -809,13 +925,19 @@ def create_app(
             "started_at": item.started_at.replace("T", " ")[:19],
             "filenames": item.filenames,
             "import_status": IMPORT_STATUS_LABELS.get(item.import_status, item.import_status),
+            "import_status_code": item.import_status,
             "job_status": STATUS_LABELS.get(item.job_status, item.job_status),
+            "job_status_code": item.job_status,
             "candidates": item.candidate_count,
             "rolled_back": item.import_status == "rolled_back",
+            "can_delete": item.import_status in DELETABLE_IMPORT_STATUSES,
         } for item in page.items)
         context["next_cursor"] = page.next_cursor
+        context["data_revision"] = page.data_revision
         context["discard_available"] = discard_function() is not None
         context["discarded"] = request.args.get("discarded", type=int)
+        context["delete_available"] = delete_function() is not None
+        context["deleted"] = request.args.get("deleted", type=int)
         return render_template("imports.html", **context)
 
     def render_instruments(*, error=None, saved=None, status=200, form=None):
@@ -826,6 +948,7 @@ def create_app(
             "asset_type": item.asset_type,
             "asset_type_known": item.asset_type in INSTRUMENT_TYPE_LABELS,
             "isin": item.isin or "–",
+            "logo_url": url_for("instrument_logo", isin=normalize_isin(item.isin)) if normalize_isin(item.isin) else None,
             "wkn": item.wkn or "–",
             "identifiers": tuple(f"{value.provider}/{value.identifier_type} {value.value} ({value.context})" for value in item.identifiers),
             "revision": item.revision,
@@ -921,6 +1044,37 @@ def create_app(
                 return render_imports_error(prefix + message, 409 if error.code == ErrorCode.STALE_REVISION else 400)
             done += 1
         return redirect(url_for("imports_page", discarded=done), code=303)
+
+    @app.post("/imports/delete")
+    def delete_imports_route():
+        """Zurückgenommene, verworfene oder fehlgeschlagene Importe endgültig löschen (über den Anwendungskern)."""
+        if delete_function() is None:
+            return render_imports_error("Importe löschen ist noch nicht verfügbar: Der Datenkern bietet delete_imports noch nicht an.", 501)
+        try:
+            expected = int(request.form.get("expected_data_revision", ""))
+        except ValueError:
+            abort(400, description="Ungültiger Datenstand")
+        if request.form.get("all_inactive") == "1":
+            if request.form.get("confirm_delete_all") != "1":
+                return render_imports_error("Für „alle löschen“ bitte die Bestätigung anhaken.", 400)
+            try:
+                import_ids = tuple(item.import_id for item in all_pages(workflow.store.list_imports)
+                                   if item.import_status in DELETABLE_IMPORT_STATUSES)
+            except ApplicationError as error:
+                return render_imports_error(error.message, 409 if error.code == ErrorCode.STALE_REVISION else 400)
+            if not import_ids:
+                return render_imports_error("Es gibt keine zurückgenommenen, verworfenen oder fehlgeschlagenen Importe zum Löschen.", 400)
+        else:
+            import_ids = tuple(dict.fromkeys(value for value in request.form.getlist("delete_id") if value.strip()))
+            if not import_ids:
+                return render_imports_error("Bitte mindestens einen zurückgenommenen, verworfenen oder fehlgeschlagenen Import zum Löschen auswählen.", 400)
+        try:
+            deleted = delete_function()(import_ids, expected)
+        except ApplicationError as error:
+            if error.code == ErrorCode.STALE_REVISION:
+                return render_imports_error("Der Datenstand hat sich seit dem Laden der Seite geändert; nichts gelöscht. Bitte neu prüfen.", 409)
+            return render_imports_error(f"Nichts gelöscht: {error.message}", 400)
+        return redirect(url_for("imports_page", deleted=deleted if isinstance(deleted, int) else len(import_ids)), code=303)
 
     @app.post("/rollbacks/preview")
     def preview_rollback_route():
@@ -1124,6 +1278,7 @@ def create_app(
             "description": item.description,
             "amount": item.amount.text if item.amount else "Unbekannt",
             "currency": item.currency or "",
+            "tone": amount_tone(item.amount.text if item.amount else None),
             "active": item.active,
         } for item in page.items)
         context["next_cursor"] = page.next_cursor

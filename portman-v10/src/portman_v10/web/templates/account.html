@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_ui.html" import status_badge, empty_state %}
 {% set active = "accounts_page" %}
 {% block title %}{{ account.name }}{% endblock %}
 {% block content %}
@@ -9,7 +10,7 @@
     <dt>Währung</dt><dd>{{ account.currency }}</dd>
     <dt>Kennungen</dt><dd>{% for value in account.identifiers %}{{ value }}{% if not loop.last %}<br>{% endif %}{% else %}keine{% endfor %}</dd>
     <dt>Referenzkonto</dt><dd>{{ account.reference }}</dd>
-    <dt>Status</dt><dd>{{ "aktiv" if account.active else "deaktiviert" }} · Revision {{ account.revision }}</dd>
+    <dt>Status</dt><dd>{{ status_badge("active" if account.active else "inactive", "aktiv" if account.active else "deaktiviert") }} · Revision {{ account.revision }}</dd>
   </dl>
   <p>{% if account.editable %}<a href="{{ url_for('edit_account', account_id=account.account_id) }}">Konto bearbeiten</a> · {% endif %}<a href="{{ url_for('accounts_page') }}">Zur Kontenliste</a></p>
   {% if action_error %}<p id="action-error" class="error" role="alert">{{ action_error }}</p>{% endif %}
@@ -64,14 +65,14 @@
               <td>{{ booking.date }}</td>
               <td>{{ booking.kind }}</td>
               <td>{{ booking.description }}</td>
-              <td class="amount">{{ booking.amount }} {{ booking.currency }}</td>
+              <td class="amount{% if booking.tone %} amount-{{ booking.tone }}{% endif %}">{{ booking.amount }} {{ booking.currency }}</td>
             </tr>
           {% endfor %}
         </tbody>
       </table>
       {% if next_cursor %}<p><a id="next-page" data-more-for="booking-list" href="{{ url_for('account_detail', account_id=account.account_id, cursor=next_cursor) }}">Weitere Buchungen</a></p>{% endif %}
     {% else %}
-      <p>Keine Buchungen für dieses Konto.</p>
+      {{ empty_state("Keine Buchungen für dieses Konto.", url_for('index'), "Beleg importieren") }}
     {% endif %}
   {% endif %}
 {% endblock %}

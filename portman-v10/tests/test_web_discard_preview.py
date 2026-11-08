@@ -130,7 +130,7 @@ class WebDiscardPreviewTests(unittest.TestCase):
         self.assertIn('type="button" data-select="import_id"', tools)
         nonce = re.search(r"script-src 'self' 'nonce-([^']+)'", self.client.get("/imports", base_url=BASE_URL).headers["Content-Security-Policy"])
         self.assertIsNotNone(nonce)
-        self.assertEqual(len(re.findall(r'<script nonce="[^"]+">', html)), 2, "Seiten- und Basisskript tragen die Nonce")
+        self.assertEqual(len(re.findall(r'<script nonce="[^"]+">', html)), 3, "Farbschema-, Seiten- und Basisskript tragen die Nonce")
 
     def test_discard_requires_selection_and_session_token(self):
         with self._with_core():

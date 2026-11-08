@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_ui.html" import icon %}
 {% set active = "index" %}
 {% block title %}Importvorschau{% endblock %}
 {% block content %}
@@ -9,11 +10,16 @@
   <form id="upload-form" action="{{ url_for('upload_import') }}" method="post" enctype="multipart/form-data"
         data-documents-url="{{ url_for('stage_document') }}" data-batch-url="{{ url_for('start_batch_import') }}" data-max-files="{{ max_batch_files or 200 }}">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <div id="drop-zone" class="drop-zone" role="button" tabindex="0" hidden aria-describedby="upload-status">
+      {{ icon("upload") }}
+      <span><strong>PDFs oder einen Ordner hierher ziehen</strong></span>
+      <span>oder klicken, um Dateien auszuwählen</span>
+    </div>
     <div class="field"><label for="pdf">PDF-Dateien (je max. 50 MiB, mehrere möglich)</label>
       <input id="pdf" name="pdf" type="file" accept="application/pdf,.pdf" multiple required></div>
     <div class="field folder-choice" hidden><label for="pdf-folder">oder einen ganzen Ordner</label>
       <input id="pdf-folder" type="file" webkitdirectory multiple></div>
-    <button id="upload-submit" type="submit">Importvorschau starten</button>
+    <button id="upload-submit" type="submit">{{ icon("upload") }}Importvorschau starten</button>
   </form>
   <p id="upload-status" class="upload-status" role="status" aria-live="polite">Keine Datei ausgewählt.</p>
   <progress id="upload-progress" max="1" value="0" hidden></progress>
@@ -88,6 +94,60 @@
         fileInput.required = false;
         choose(folderInput.files || []);
       });
+
+      // Ziehen und Ablegen: Dateien und ganze Ordner; ohne JavaScript bleibt die normale Auswahl.
+      const zone = document.getElementById('drop-zone');
+      zone.hidden = false;
+      zone.addEventListener('click', () => fileInput.click());
+      zone.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); fileInput.click(); }
+      });
+      async function droppedFiles(transfer) {
+        // Einträge müssen synchron im drop-Ereignis gelesen werden.
+        const entries = [...(transfer.items || [])].map((item) => item.webkitGetAsEntry && item.webkitGetAsEntry()).filter(Boolean);
+        if (!entries.length) return [...transfer.files];
+        const found = [];
+        async function walk(entry) {
+          if (entry.isFile) {
+            found.push(await new Promise((resolve, reject) => entry.file(resolve, reject)));
+          } else if (entry.isDirectory) {
+            const reader = entry.createReader();
+            let batch;
+            do {
+              batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+              for (const child of batch) await walk(child);
+            } while (batch.length);
+          }
+        }
+        for (const entry of entries) await walk(entry);
+        return found;
+      }
+      for (const type of ['dragenter', 'dragover']) {
+        zone.addEventListener(type, (event) => { event.preventDefault(); zone.classList.add('is-dragover'); });
+      }
+      zone.addEventListener('dragleave', (event) => {
+        if (!zone.contains(event.relatedTarget)) zone.classList.remove('is-dragover');
+      });
+      zone.addEventListener('drop', async (event) => {
+        event.preventDefault();
+        zone.classList.remove('is-dragover');
+        if (uploading) return;
+        const pending = droppedFiles(event.dataTransfer);
+        setStatus('Abgelegte Dateien werden gelesen …');
+        try {
+          const dropped = await pending;
+          fileInput.value = '';
+          folderInput.value = '';
+          fileInput.required = false;
+          choose(dropped);
+        } catch (_) {
+          setStatus('Abgelegte Dateien konnten nicht gelesen werden. Bitte über die Auswahl hinzufügen.', true);
+        }
+      });
+      // Daneben fallengelassene Dateien nicht im Browser öffnen (Seite bliebe sonst verlassen).
+      for (const type of ['dragover', 'drop']) {
+        document.addEventListener(type, (event) => { if (!zone.contains(event.target)) event.preventDefault(); });
+      }
 
       // Jede Datei einzeln ablegen: Fortschritt und Fehler je Datei, keine Gesamtgrenze pro Anfrage.
       function uploadOne(file, item) {
