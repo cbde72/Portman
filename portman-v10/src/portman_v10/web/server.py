@@ -18,6 +18,7 @@ from portman_v10.application.contracts import (
     InstrumentInput,
     RollbackSelection, Search, TransactionPage,
 )
+from portman_v10.application.contracts import AssignCashFlowCategory, CashFlowCategoryInput, CashFlowCategoryRuleInput
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.parser_adapter import _resolve_instrument
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
@@ -1936,6 +1937,15 @@ def create_app(
             return render_accounts(depot_form=entered, error=message, status=status)
         return redirect(url_for("accounts_page", saved=saved.account_id), code=303)
 
+    def category_options():
+        """Auswahl für den Kategoriefilter; ohne Kernfunktion leer."""
+        if not categories_available():
+            return ()
+        try:
+            return tuple((item.category_id, item.name) for item in all_categories()[0])
+        except ApplicationError:
+            return ()
+
     def instrument_names():
         """Name und Logo je Instrument (Stammdaten sind klein; alle Seiten über den Vertrag)."""
         return {item.instrument_id: (item.name, url_for("instrument_logo", isin=normalize_isin(item.isin)) if normalize_isin(item.isin) else None)
@@ -1955,6 +1965,7 @@ def create_app(
             "instrument_options": tuple(sorted(((key, value[0]) for key, value in instruments.items()), key=lambda value: value[1].casefold())),
             "kind_options": tuple(KIND_LABELS.items()),
             "completeness_options": tuple(COMPLETENESS_LABELS.items()),
+            "category_options": category_options(),
             "branch": branch, "commit": commit, "profile": profile,
         }
         try:
@@ -1979,6 +1990,7 @@ def create_app(
             "status_code": item.completeness,
             "status": COMPLETENESS_LABELS.get(item.completeness, item.completeness),
             "counterparty": getattr(item, "counterparty", None), "purpose": getattr(item, "purpose", None),
+            "category": category_label(item),
             "status_tone": COMPLETENESS_TONES.get(item.completeness, "neutral"),
             "active": item.active,
         } for item in page.items)
@@ -2032,16 +2044,137 @@ def create_app(
                 "tone": amount_tone(summary.amount.text) if summary.amount and summary.currency else "",
                 "status_code": summary.completeness, "status": COMPLETENESS_LABELS.get(summary.completeness, summary.completeness),
                 "status_tone": COMPLETENESS_TONES.get(summary.completeness, "neutral"), "active": summary.active,
+                "counterparty": getattr(summary, "counterparty", None), "purpose": getattr(summary, "purpose", None),
             },
             positions=tuple(positions),
             components=tuple({"kind": kind, "amount": value.text if value is not None else "Unbekannt", "currency": currency or ""}
-                "counterparty": getattr(summary, "counterparty", None), "purpose": getattr(summary, "purpose", None),
                              for kind, value, currency in detail.components),
             documents=tuple(documents), revision=detail.revision, back_url=back_url,
             original_text=original_text if original_text and original_text not in {summary.kind, description} else "",
             whole_document=whole_document,
+            category=category_panel(event_id, summary),
             branch=branch, commit=commit, profile=profile,
         )
+
+    # --- V10-65: Kategorien und Gegenparteiregeln (nur Anwendungsvertrag, keine eigene Zuordnungslogik) ---
+    CATEGORY_SOURCE_LABELS = {"manual": "manuell", "rule": "Regel"}
+
+    def categories_available() -> bool:
+        return hasattr(workflow, "list_cash_flow_categories")
+
+    def all_categories():
+        """Alle Kategorien und gemeinsame Datenrevision der zuletzt gelesenen Seite."""
+        items, cursor, revision = [], None, None
+        while True:
+            page = workflow.list_cash_flow_categories(cursor, 500)
+            items.extend(page.items)
+            revision = page.data_revision
+            cursor = page.next_cursor
+            if not cursor:
+                return tuple(sorted(items, key=lambda value: value.name.casefold())), revision
+
+    def category_label(item) -> dict | None:
+        name = getattr(item, "category_name", None)
+        if not name:
+            return None
+        source = getattr(item, "category_source", None)
+        return {"name": name, "source_code": source or "", "source": CATEGORY_SOURCE_LABELS.get(source, source or "")}
+
+    def safe_back(value: str, fallback: str) -> str:
+        """Nur Buchungsdetail oder Kategorienseite als Rücksprung (kein offener Redirect)."""
+        allowed = value.startswith(("/transactions/", "/categories")) and "//" not in value and "\\" not in value and "?" not in value
+        return value if allowed else fallback
+
+    def render_categories(*, error=None, status=200, form_name="", rule_counterparty="", rule_category=""):
+        categories, revision = (), None
+        if categories_available():
+            try:
+                categories, revision = all_categories()
+            except ApplicationError as failure:
+                error = error or failure.message
+        return render_template(
+            "categories.html", available=categories_available(), categories=categories, data_revision=revision, error=error,
+            saved=request.args.get("saved"), rule_saved=request.args.get("rule_saved"), form_name=form_name,
+            rule_counterparty=rule_counterparty, rule_category=rule_category,
+            csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
+            branch=branch, commit=commit, profile=profile), status
+
+    @app.get("/categories")
+    def categories_page():
+        return render_categories(rule_counterparty=request.args.get("counterparty", "").strip())
+
+    @app.post("/categories")
+    def save_category():
+        if not categories_available():
+            return render_categories(error="Kategorien sind im Datenkern noch nicht verfügbar.", status=501)
+        name = request.form.get("name", "").strip()
+        category_id = request.form.get("category_id", "").strip() or None
+        try:
+            expected = int(request.form["expected_revision"]) if category_id else None
+            saved = workflow.save_cash_flow_category(CashFlowCategoryInput(name, expected, category_id))
+        except (KeyError, ValueError):
+            return render_categories(error="Kategorie nicht gespeichert: Name fehlt oder Revision ungültig.", status=400, form_name=name)
+        except ApplicationError as failure:
+            stale = failure.code == ErrorCode.STALE_REVISION
+            message = "Die Kategorie wurde inzwischen geändert; bitte neu laden." if stale else failure.message
+            return render_categories(error=f"Kategorie nicht gespeichert: {message}", status=409 if stale else 400, form_name=name)
+        return redirect(url_for("categories_page", saved=saved.name), code=303)
+
+    @app.post("/categories/rules")
+    def save_category_rule():
+        if not categories_available():
+            return render_categories(error="Kategorien sind im Datenkern noch nicht verfügbar.", status=501)
+        counterparty = request.form.get("counterparty", "").strip()
+        category_id = request.form.get("category_id", "").strip()
+        back = safe_back(request.form.get("return_to", ""), url_for("categories_page"))
+        try:
+            workflow.save_cash_flow_category_rule(CashFlowCategoryRuleInput(counterparty, category_id))
+        except ValueError:
+            return render_categories(error="Regel nicht gespeichert: Gegenpartei und Kategorie angeben.", status=400,
+                                     rule_counterparty=counterparty, rule_category=category_id)
+        except ApplicationError as failure:
+            return render_categories(error=f"Regel nicht gespeichert: {failure.message}", status=400,
+                                     rule_counterparty=counterparty, rule_category=category_id)
+        separator = "&" if "?" in back else "?"
+        return redirect(f"{back}{separator}rule_saved=1", code=303)  # Gegenpartei nicht in die URL
+
+    @app.post("/transactions/<event_id>/category")
+    def assign_category(event_id: str):
+        if not categories_available():
+            abort(501, description="Kategorien sind im Datenkern noch nicht verfügbar.")
+        try:
+            expected = int(request.form.get("expected_data_revision", ""))
+            command = AssignCashFlowCategory(event_id, request.form.get("category_id", "").strip() or None, expected)
+        except ValueError:
+            abort(400, description="Ungültiger Datenstand")
+        try:
+            workflow.assign_cash_flow_category(command)
+        except ApplicationError as failure:
+            if failure.code == ErrorCode.NOT_FOUND:
+                abort(404, description=failure.message)
+            stale = failure.code == ErrorCode.STALE_REVISION
+            message = "Die Daten haben sich inzwischen geändert; bitte Seite neu laden und erneut zuordnen." if stale else failure.message
+            return redirect(url_for("transaction_detail", event_id=event_id, category_error=message), code=303)
+        return redirect(url_for("transaction_detail", event_id=event_id, category_saved=1), code=303)
+
+    def category_panel(event_id: str, summary):
+        """Kategorie im Buchungsdetail: aktuelle Zuordnung, Auswahl und Regelvorschlag aus der Gegenpartei."""
+        if not categories_available():
+            return None
+        try:
+            categories, revision = all_categories()
+        except ApplicationError as failure:
+            return {"error": failure.message, "categories": (), "current": None}
+        return {
+            "error": request.args.get("category_error"), "saved": request.args.get("category_saved") == "1",
+            "rule_saved": request.args.get("rule_saved"),
+            "categories": categories, "data_revision": revision, "current": category_label(summary),
+            "current_id": getattr(summary, "category_id", None), "manual": getattr(summary, "category_source", None) == "manual",
+            "counterparty": getattr(summary, "counterparty", None),
+            "has_cash": summary.currency is not None,
+            "return_to": url_for("transaction_detail", event_id=event_id),
+            "event_id": event_id, "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
+        }
 
     @app.get("/documents/<document_id>")
     def open_document(document_id: str):

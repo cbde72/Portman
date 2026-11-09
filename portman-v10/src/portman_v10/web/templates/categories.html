@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% from "_ui.html" import empty_state %}
+{% set active = "categories_page" %}
+{% block title %}Kategorien{% endblock %}
+{% block content %}
+  <h1>Kategorien und Regeln</h1>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if saved %}<p class="notice" role="status">Kategorie gespeichert: {{ saved }}</p>{% endif %}
+  {% if rule_saved %}<p class="notice" role="status" id="rule-saved">Regel gespeichert; Buchungen mit genau dieser Gegenpartei erhalten den Vorschlag.</p>{% endif %}
+  {% if not available %}
+    <p class="warning" id="categories-unavailable">Kategorien sind im Datenkern noch nicht verfügbar (V10-65).</p>
+  {% else %}
+    <p>Eigene Kategorien für Geldbuchungen. Eine Regel ordnet einer vollständigen Gegenpartei (Groß-/Kleinschreibung und Mehrfachleerzeichen egal, keine Teiltexte) eine Kategorie als Vorschlag zu; eine manuelle Zuordnung im Buchungsdetail hat Vorrang.</p>
+
+    <h2>Kategorien</h2>
+    {% if categories %}
+      <table id="category-list">
+        <thead><tr><th>Name</th><th>Revision</th><th></th></tr></thead>
+        <tbody>
+          {% for item in categories %}
+            <tr id="category-{{ item.category_id }}">
+              <td>
+                <form method="post" action="{{ url_for('save_category') }}" class="toolbar">
+                  <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+                  <input type="hidden" name="category_id" value="{{ item.category_id }}">
+                  <input type="hidden" name="expected_revision" value="{{ item.revision }}">
+                  <label class="visually-hidden" for="name-{{ item.category_id }}">Name von {{ item.name }}</label>
+                  <input id="name-{{ item.category_id }}" name="name" value="{{ item.name }}" required maxlength="200">
+                  <button type="submit">Umbenennen</button>
+                </form>
+              </td>
+              <td>{{ item.revision }}</td>
+              <td><a href="{{ url_for('transactions_page', category=item.category_id) }}">Buchungen</a></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      {{ empty_state("Noch keine Kategorien.", "#category-form", "Kategorie anlegen") }}
+    {% endif %}
+
+    <h2>Neue Kategorie</h2>
+    <form method="post" action="{{ url_for('save_category') }}" id="category-form" class="toolbar">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <label>Name <input name="name" value="{{ form_name }}" required maxlength="200" placeholder="z. B. Energie"></label>
+      <button type="submit">Anlegen</button>
+    </form>
+
+    <h2>Neue Gegenparteiregel</h2>
+    {% if categories %}
+      <form method="post" action="{{ url_for('save_category_rule') }}" id="rule-form" class="toolbar">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <label>Gegenpartei <input name="counterparty" value="{{ rule_counterparty }}" required placeholder="vollständiger Name wie im Beleg"></label>
+        <label>Kategorie
+          <select name="category_id" required>
+            <option value="">bitte wählen</option>
+            {% for item in categories %}<option value="{{ item.category_id }}"{% if item.category_id == rule_category %} selected{% endif %}>{{ item.name }}</option>{% endfor %}
+          </select></label>
+        <button type="submit">Regel anlegen</button>
+      </form>
+      <p><small>Je Gegenpartei ist eine Regel möglich. Bestehende Regeln lassen sich hier noch nicht auflisten oder ändern, weil der Datenkern dafür keine Lesefunktion anbietet.</small></p>
+    {% else %}
+      <p>Zuerst eine Kategorie anlegen.</p>
+    {% endif %}
+  {% endif %}
+{% endblock %}

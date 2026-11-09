@@ -14,6 +14,46 @@
   </dl>
 
   <h2>Positionen</h2>
+  {% if category %}
+    <h2 id="category">Kategorie</h2>
+    {% if category.saved %}<p class="notice" role="status">Kategorie gespeichert.</p>{% endif %}
+    {% if category.rule_saved %}<p class="notice" role="status" id="rule-saved">Regel gespeichert; Buchungen mit genau dieser Gegenpartei erhalten den Vorschlag.</p>{% endif %}
+    {% if category.error %}<p class="error" role="alert">{{ category.error }}</p>{% endif %}
+    {% if not category.has_cash %}
+      <p>Kategorien gelten nur für Vorgänge mit Geldposition.</p>
+    {% else %}
+      <p id="category-current">{% if category.current %}<strong>{{ category.current.name }}</strong> ({{ category.current.source }}{% if category.current.source_code == "rule" %} – Vorschlag aus Gegenparteiregel{% endif %}){% else %}Keine Kategorie{% endif %}</p>
+      {% if category.categories %}
+        <form method="post" action="{{ url_for('assign_category', event_id=category.event_id) }}" id="category-form" class="toolbar">
+          <input type="hidden" name="_csrf_token" value="{{ category.csrf_token }}">
+          <input type="hidden" name="expected_data_revision" value="{{ category.data_revision }}">
+          <label>Manuell zuordnen
+            <select name="category_id">
+              <option value="">{% if category.manual %}manuelle Zuordnung entfernen{% else %}– keine manuelle Kategorie –{% endif %}</option>
+              {% for item in category.categories %}<option value="{{ item.category_id }}"{% if category.manual and item.category_id == category.current_id %} selected{% endif %}>{{ item.name }}</option>{% endfor %}
+            </select></label>
+          <button type="submit">Speichern</button>
+          <small>Manuell hat Vorrang vor einem Regelvorschlag; ohne manuelle Zuordnung gilt wieder der Vorschlag.</small>
+        </form>
+        {% if category.counterparty %}
+          <form method="post" action="{{ url_for('save_category_rule') }}" id="category-rule-form" class="toolbar">
+            <input type="hidden" name="_csrf_token" value="{{ category.csrf_token }}">
+            <input type="hidden" name="counterparty" value="{{ category.counterparty }}">
+            <input type="hidden" name="return_to" value="{{ category.return_to }}">
+            <label>Regel: Gegenpartei „{{ category.counterparty }}“ immer
+              <select name="category_id" required>
+                <option value="">Kategorie wählen</option>
+                {% for item in category.categories %}<option value="{{ item.category_id }}">{{ item.name }}</option>{% endfor %}
+              </select></label>
+            <button type="submit">Regel anlegen</button>
+          </form>
+        {% endif %}
+      {% else %}
+        <p>Noch keine Kategorien. <a href="{{ url_for('categories_page') }}">Kategorie anlegen</a></p>
+      {% endif %}
+    {% endif %}
+  {% endif %}
+
   <p><small>Geld- und Mengenpositionen bestimmen die Bestände.</small></p>
   <table id="position-list">
     <thead><tr><th>Datum</th><th>Konto/Depot</th><th>Währung/Instrument</th><th class="amount">Betrag/Menge</th></tr></thead>

@@ -47,6 +47,7 @@ class TransactionFilter:
     completeness: str = ""
     counterparty: str = ""
     purpose: str = ""
+    category_id: str = ""
     date_from: str = ""
     date_to: str = ""
     currency: str = ""
@@ -57,7 +58,7 @@ class TransactionFilter:
 
     @property
     def active(self) -> bool:
-        return any((self.text, self.account_ids, self.instrument_id, self.kind, self.completeness, self.counterparty, self.purpose, self.date_from,
+        return any((self.text, self.account_ids, self.instrument_id, self.kind, self.completeness, self.counterparty, self.purpose, self.category_id, self.date_from,
                     self.date_to, self.currency, self.minimum, self.maximum, self.active_only))
 
 
@@ -70,6 +71,7 @@ def filter_from_args(args) -> TransactionFilter:
         "completeness": args.get("status", "").strip(),
         "counterparty": args.get("counterparty", "").strip(),
         "purpose": args.get("purpose", "").strip(),
+        "category_id": args.get("category", "").strip(),
         "date_from": args.get("from", "").strip(),
         "date_to": args.get("to", "").strip(),
         "currency": args.get("currency", "").strip().upper(),
@@ -81,7 +83,7 @@ def filter_from_args(args) -> TransactionFilter:
     query_args = {key: value for key, value in (
         ("q", values["text"]), ("account", list(values["account_ids"])), ("instrument", values["instrument_id"]),
         ("kind", values["kind"]), ("status", values["completeness"]), ("counterparty", values["counterparty"]),
-        ("purpose", values["purpose"]), ("from", values["date_from"]), ("to", values["date_to"]),
+        ("purpose", values["purpose"]), ("category", values["category_id"]), ("from", values["date_from"]), ("to", values["date_to"]),
         ("currency", values["currency"]), ("min", values["minimum"]), ("max", values["maximum"]),
         ("active_only", "1" if values["active_only"] else ""),
     ) if value}
@@ -103,6 +105,7 @@ def search_from_filter(value: TransactionFilter, cursor: str | None) -> Search:
         # V10-52: nur belegte Gegenpartei/Verwendungszweck werden durchsucht; der Kern filtert datenbankseitig.
         **({"counterparty": value.counterparty} if value.counterparty else {}),
         **({"purpose": value.purpose} if value.purpose else {}),
+        **({"category_id": value.category_id} if value.category_id else {}),
         date_from=date_from_text(value.date_from, "Von", required=False),
         date_to=date_from_text(value.date_to, "Bis", required=False),
         currency=value.currency or None,

@@ -3,6 +3,7 @@
 {% set active = "transactions_page" %}
 {% block title %}Alle Buchungen{% endblock %}
 {% block content %}
+  <p class="toolbar"><a href="{{ url_for('categories_page') }}" id="categories-link">Kategorien und Regeln</a></p>
   <h1>Alle Buchungen{% if total_count is not none %} <small id="transaction-total">{{ total_count }} {% if filters.active %}Treffer{% else %}Buchung{% if total_count != 1 %}en{% endif %}{% endif %}</small>{% endif %}</h1>
   <form method="get" action="{{ url_for('transactions_page') }}" id="transaction-filter" class="card filter-form">
     <div class="filter-grid">
@@ -29,6 +30,11 @@
         </select></label>
       <label>Gegenpartei<input name="counterparty" value="{{ filters.counterparty }}" placeholder="Name"></label>
       <label>Verwendungszweck<input name="purpose" value="{{ filters.purpose }}" placeholder="Text"></label>
+      {% if category_options %}<label>Kategorie
+        <select name="category">
+          <option value="">alle</option>
+          {% for value, label in category_options %}<option value="{{ value }}"{% if value == filters.category_id %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select></label>{% endif %}
       <label>Von<input type="date" name="from" value="{{ filters.date_from }}"></label>
       <label>Bis<input type="date" name="to" value="{{ filters.date_to }}"></label>
       <label>Währung<input name="currency" value="{{ filters.currency }}" maxlength="3" size="4" placeholder="EUR" autocomplete="off"></label>
@@ -51,7 +57,7 @@
           <tr{% if not row.active %} class="inactive"{% endif %}>
             <td>{{ row.date }}</td>
             <td>{{ row.kind }}</td>
-            <td>{{ row.description }}{% if row.counterparty %}<br><small class="counterparty">{{ row.counterparty }}</small>{% endif %}{% if row.purpose %}<br><small class="purpose">{{ row.purpose }}</small>{% endif %}</td>
+            <td>{{ row.description }}{% if row.counterparty %}<br><small class="counterparty">{{ row.counterparty }}</small>{% endif %}{% if row.purpose %}<br><small class="purpose">{{ row.purpose }}</small>{% endif %}{% if row.category %}<br><span class="badge badge-neutral category" data-category-source="{{ row.category.source_code }}">{{ row.category.name }}{% if row.category.source_code == "rule" %} · Regel{% endif %}</span>{% endif %}</td>
             <td>{{ row.accounts|join(", ") }}{% if not row.active %} <small>(deaktiviert)</small>{% endif %}</td>
             <td>{% for name, logo in row.instruments %}<span class="with-mark">{{ instrument_mark(name, logo) }}{{ name }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
             <td class="amount{% if row.tone %} amount-{{ row.tone }}{% endif %}">{{ row.amount }}</td>
