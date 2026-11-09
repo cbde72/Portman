@@ -16,7 +16,7 @@ from werkzeug.exceptions import RequestEntityTooLarge
 from portman_v10.application.contracts import (
     ApplicationError, CommitImport, ConflictDecision, DocumentUpload, ErrorCode, ExecuteRollback, ImportStart, InstrumentIdentifier,
     InstrumentInput,
-    RollbackSelection, Search,
+    RollbackSelection, Search, TransactionPage,
 )
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.parser_adapter import _resolve_instrument
@@ -94,6 +94,8 @@ def is_zero_text(text: str | None) -> bool:
 
 # „Zuletzt importiert“ liest nur die neuesten Importe; offene Importe zählt der Kern (ImportPage.open_count, V10-47).
 RECENT_IMPORT_WINDOW = 5
+# V10-71: Zähler nur abfragen, wenn der Anwendungsvertrag das Feld kennt; sonst kein Zusatzaufruf je Seite.
+TRANSACTION_COUNT_AVAILABLE = "total_count" in getattr(TransactionPage, "__dataclass_fields__", {})
 INSTRUMENT_BOOKING_LIMIT = 25  # Wertpapierseite zeigt die neuesten Buchungen; alle über „Alle Buchungen“
 
 IMPORT_STATUS_LABELS = {
@@ -1115,15 +1117,34 @@ def create_app(
 
     @app.context_processor
     def navigation_counts():
-        """V10-47: „n offen“ an „Importe“ aus ImportPage.open_count; ohne Kernwert kein Zähler statt einer 0."""
+        """V10-47: „n offen“ an „Importe“ aus ImportPage.open_count; V10-71: Buchungsanzahl aus TransactionPage.total_count.
+
+        Ohne Kernwert erscheint kein Zähler statt einer erfundenen 0.
+        """
         if request.endpoint in (None, "static", "health", "instrument_logo"):
             return {}
+        counts = {}
         if "open_imports" in g:
-            return {"nav_open_imports": g.open_imports}  # Seite hat die Importliste bereits gelesen
+            counts["nav_open_imports"] = g.open_imports  # Seite hat die Importliste bereits gelesen
+        else:
+            try:
+                counts["nav_open_imports"] = getattr(workflow.store.list_imports(None, 1), "open_count", None)
+            except (ApplicationError, sqlite3.Error, AttributeError):
+                pass
+        counts["nav_booking_count"] = booking_count()
+        return counts
+
+    def booking_count():
+        """Gesamtzahl aller Buchungen; nur wenn der Kern total_count liefert (V10-71), sonst keine Abfrage."""
+        if not TRANSACTION_COUNT_AVAILABLE:
+            return None
+        if "booking_count" in g:
+            return g.booking_count
         try:
-            return {"nav_open_imports": getattr(workflow.store.list_imports(None, 1), "open_count", None)}
+            g.booking_count = getattr(workflow.search_transactions(Search(limit=1)), "total_count", None)
         except (ApplicationError, sqlite3.Error, AttributeError):
-            return {}
+            g.booking_count = None
+        return g.booking_count
 
     def recent_imports_summary():
         """Neueste Importe aus der ersten Seite der Importliste (begrenzt, keine Vollhistorie) und Zahl offener Importe."""
@@ -1864,7 +1885,7 @@ def create_app(
         accounts = {item.account_id: item for item in all_accounts()}
         instruments = instrument_names()
         context = {
-            "filters": filters, "rows": (), "next_cursor": None, "error": None, "is_continuation": cursor is not None,
+            "filters": filters, "rows": (), "next_cursor": None, "error": None, "is_continuation": cursor is not None, "total_count": None,
             "account_options": tuple((item.account_id, item.name + ("" if item.active else " (deaktiviert)"))
                                      for item in sorted(accounts.values(), key=lambda value: (not value.active, value.name.casefold()))),
             "instrument_options": tuple(sorted(((key, value[0]) for key, value in instruments.items()), key=lambda value: value[1].casefold())),
@@ -1897,6 +1918,10 @@ def create_app(
             "active": item.active,
         } for item in page.items)
         context["next_cursor"] = page.next_cursor
+        # V10-71: Trefferzahl zum Filter aus dem Kern; ohne Feld keine Anzeige.
+        context["total_count"] = getattr(page, "total_count", None)
+        if not filters.active and context["total_count"] is not None:
+            g.booking_count = context["total_count"]  # ungefiltert = Gesamtzahl für die Navigation, keine zweite Abfrage
         return render_template("transactions.html", **context)
 
     @app.get("/transactions/<event_id>")
