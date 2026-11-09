@@ -147,6 +147,33 @@ def _account_label(workflow: ImportWorkflow, account_id: str | None) -> str:
     return account.name
 
 
+DEPOT_HOLDING_STATUS_LABELS = {
+    "reported": "Bankbestand (belegt)",
+    "calculated": "berechnet",
+    "bookings_only": "nur Buchungen",
+    "unknown": "unbekannt",
+}
+
+
+def _quantity_text(value) -> str:
+    """Exakte Mengen aus Anwendungsergebnissen anzeigen; fehlend bleibt unbekannt."""
+    if value is None:
+        return "Unbekannt"
+    if isinstance(getattr(value, "text", None), str):
+        return value.text
+    denominator = value.denominator
+    twos = fives = 0
+    while denominator % 2 == 0:
+        denominator //= 2
+        twos += 1
+    while denominator % 5 == 0:
+        denominator //= 5
+        fives += 1
+    if denominator == 1:
+        return value.display(max(twos, fives))
+    return f"{value.numerator}/{value.denominator}"
+
+
 BALANCE_TYPE_LABELS = {"opening": "Anfangssaldo", "closing": "Endsaldo"}
 BALANCE_STATUS_LABELS = {"matched": "stimmt mit Bestandsindex überein", "mismatch": "Abweichung", "unknown": "Saldenprüfung entfällt"}
 BALANCE_STATUS_TONES = {"matched": "ok", "mismatch": "danger", "unknown": "neutral"}
@@ -350,6 +377,32 @@ def _present_preview(workflow: ImportWorkflow, preview):
             target = link_targets[0]["label"] if link_targets else "vorhandene Buchung"
             auto_notice = (f"Einziger exakter Treffer: Diese Zeile wird beim Übernehmen automatisch als Zweitbeleg zugeordnet zu {target}. "
                            "Der Kern prüft die Zuordnung dabei erneut; keine neue Buchung.")
+        snapshot = getattr(item, "report_snapshot", None)
+        report_snapshot = None
+        if snapshot is not None:
+            snapshot_positions = []
+            for position in snapshot.positions:
+                instrument_name = position.security_name or "Wertpapier nicht erkannt"
+                if position.instrument_id:
+                    try:
+                        instrument_name = workflow.store.get_instrument(position.instrument_id).name
+                    except ApplicationError:
+                        pass
+                snapshot_positions.append({
+                    "name": instrument_name,
+                    "identifier": position.security_id or "",
+                    "quantity": _quantity_text(position.quantity),
+                    "mapped": bool(position.instrument_id),
+                    "evidence": ", ".join(position.evidence_ids),
+                })
+            report_snapshot = {
+                "as_of": snapshot.as_of.isoformat() if snapshot.as_of else "Unbekannt",
+                "account": _account_label(workflow, snapshot.depot_account_id),
+                "account_mapped": bool(snapshot.depot_account_id),
+                "complete": snapshot.complete,
+                "positions": tuple(snapshot_positions),
+                "document_url": url_for("open_document", document_id=item.document_id) if item.document_id else None,
+            }
         decision_status = decision_labels.get(decisions.get(item.candidate_id))
         if item.candidate_id in decided_targets:
             target = next((value["label"] for value in link_targets if value["event_id"] == decided_targets[item.candidate_id]), None)
@@ -385,6 +438,7 @@ def _present_preview(workflow: ImportWorkflow, preview):
             "references": tuple((key, value or "Unbekannt") for key, value in item.references),
             "evidence": evidence,
             "warnings": warnings,
+            "report_snapshot": report_snapshot,
             "missing": item.missing_fields,
             "checks": tuple(dict.fromkeys(checks)),
             "original_text": item.original_text or "",
@@ -1596,6 +1650,7 @@ def create_app(
             "all_bookings_url": url_for("transactions_page", instrument=instrument_id),
             "branch": branch, "commit": commit, "profile": profile,
         }
+        context["holdings"]["report_data"] = depot_report_data(as_of, instrument_id=instrument_id)
         accounts = {item.account_id: item for item in all_accounts()}
         try:
             overview = workflow.store.get_overview(as_of)
@@ -1821,6 +1876,66 @@ def create_app(
             result["next_url"] = url_for(request.endpoint, **args, date=as_of.isoformat(), history_cursor=page.next_cursor) + "#history"
         return result
 
+    def depot_report_data(as_of: date, account_ids=(), instrument_id=None):
+        """Reportbestände und Abstimmungen ausschließlich aus dem Anwendungskern."""
+        result = {"rows": (), "deviations": (), "error": None, "available": hasattr(workflow.store, "get_depot_holdings")}
+        getter = getattr(workflow.store, "get_depot_holdings", None)
+        if getter is None:
+            return result
+        try:
+            holdings = getter(as_of, tuple(account_ids))
+        except ApplicationError as error:
+            result["error"] = error.message
+            return result
+        accounts = {account.account_id: account for account in all_accounts()}
+        instruments = {}
+        def labels(account_id, target_instrument_id):
+            account = accounts.get(account_id)
+            if target_instrument_id not in instruments:
+                try:
+                    instruments[target_instrument_id] = workflow.store.get_instrument(target_instrument_id).name
+                except ApplicationError:
+                    instruments[target_instrument_id] = f"Instrument {target_instrument_id[:8]}"
+            return (account.name if account else f"Depot {account_id[:8]}", instruments[target_instrument_id])
+        visible = []
+        for item in holdings.items:
+            if instrument_id is not None and item.instrument_id != instrument_id:
+                continue
+            account_name, instrument_name = labels(item.account_id, item.instrument_id)
+            visible.append({
+                "account": account_name,
+                "instrument": instrument_name,
+                "account_id": item.account_id,
+                "instrument_id": item.instrument_id,
+                "report_as_of": item.report_as_of.isoformat() if item.report_as_of else "Kein Report",
+                "reported": _quantity_text(item.report_quantity),
+                "current": _quantity_text(item.current_quantity),
+                "status": DEPOT_HOLDING_STATUS_LABELS.get(item.status, item.status),
+                "status_code": item.status,
+                "difference": _quantity_text(item.report_difference),
+                "document_url": url_for("open_document", document_id=item.source_document_id) if item.source_document_id else None,
+                "transactions_url": url_for("transactions_page", account=item.account_id, instrument=item.instrument_id),
+            })
+        deviations = []
+        for item in getattr(holdings, "report_history", ()):
+            if instrument_id is not None and item.instrument_id != instrument_id:
+                continue
+            if item.difference is None or item.difference.numerator == 0:
+                continue
+            account_name, instrument_name = labels(item.account_id, item.instrument_id)
+            deviations.append({
+                "account": account_name,
+                "instrument": instrument_name,
+                "report_as_of": item.report_as_of.isoformat(),
+                "reported": _quantity_text(item.reported_quantity),
+                "expected": _quantity_text(item.expected_quantity),
+                "difference": _quantity_text(item.difference),
+                "document_url": url_for("open_document", document_id=item.source_document_id) if item.source_document_id else None,
+            })
+        result["rows"] = tuple(sorted(visible, key=lambda row: (row["account"].casefold(), row["instrument"].casefold())))
+        result["deviations"] = tuple(sorted(deviations, key=lambda row: (row["report_as_of"], row["account"].casefold(), row["instrument"].casefold()), reverse=True))
+        return result
+
     def depot_holdings(account):
         """Depotbestand und Referenzkonto zum Stichtag ausschließlich über get_overview(as_of, account_ids)."""
         as_of, date_error, navigation = as_of_navigation("account_detail", "#holdings", account_id=account.account_id)
@@ -1847,6 +1962,7 @@ def create_app(
                               "instrument_url": url_for("instrument_detail", instrument_id=line.instrument_id, date=as_of.isoformat()),
                               "transactions_url": url_for("transactions_page", account=account.account_id, instrument=line.instrument_id)})
         result["positions"] = tuple(sorted(positions, key=lambda value: value["name"].casefold()))
+        result["report_data"] = depot_report_data(as_of, (account.account_id,))
         result["history"] = balance_history(
             as_of, account_ids=(account.account_id,),
             unit_of=lambda point: instrument_label(point.instrument_id, cache)[0] if point.instrument_id else (point.currency or ""))

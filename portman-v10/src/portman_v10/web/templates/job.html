@@ -95,6 +95,24 @@
             </tbody>
           </table>
         {% else %}<p>Keine Geld- oder Mengenbewegung erkannt.</p>{% endif %}
+        {% if item.report_snapshot %}
+          <section class="report-snapshot" id="report-snapshot-{{ item.candidate_id }}">
+            <h4>Depotbestand laut Finanzreport</h4>
+            <p>Depot: {{ item.report_snapshot.account }} · Reportstichtag: {{ item.report_snapshot.as_of }} ·
+              Snapshot {% if item.report_snapshot.complete %}als vollständig markiert{% else %}nicht als vollständig markiert{% endif %}
+              {% if item.report_snapshot.document_url %}· <a href="{{ item.report_snapshot.document_url }}">Beleg öffnen</a>{% endif %}</p>
+            {% if not item.report_snapshot.account_mapped %}<p class="check-point">Depotzuordnung offen</p>{% endif %}
+            {% if item.report_snapshot.positions %}
+              <table class="report-snapshot-positions">
+                <thead><tr><th>Wertpapier</th><th>Kennung</th><th class="amount">Bankbestand</th><th>Zuordnung</th></tr></thead>
+                <tbody>{% for position in item.report_snapshot.positions %}<tr>
+                  <td>{{ position.name }}</td><td>{{ position.identifier or "keine" }}</td><td class="amount">{{ position.quantity }}{% if position.quantity != "Unbekannt" %} Stück{% endif %}</td>
+                  <td>{% if position.mapped %}zugeordnet{% else %}<span class="check-point">Wertpapierzuordnung offen</span>{% endif %}</td>
+                </tr>{% endfor %}</tbody>
+              </table>
+            {% else %}<p>Keine Positionen im Snapshot erkannt.</p>{% endif %}
+          </section>
+        {% endif %}
         {% if item.balance_checks %}
           <table class="balance-checks" id="balance-checks-{{ item.candidate_id }}">
             <caption>Saldenprüfung gegen Bestandsindex</caption>

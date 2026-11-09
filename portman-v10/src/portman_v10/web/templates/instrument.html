@@ -34,6 +34,32 @@
   {% elif not holdings.error %}
     <p id="instrument-no-holdings">Kein Bestand zu diesem Stichtag bekannt.</p>
   {% endif %}
+  {% if holdings.report_data %}
+    {% if holdings.report_data.error %}<p class="error" role="alert">Reportbestände: {{ holdings.report_data.error }}</p>{% endif %}
+    {% if holdings.report_data.rows %}
+      <h3>Bankbestand und Fortschreibung</h3>
+      <table id="instrument-report-holdings">
+        <thead><tr><th>Depot</th><th>Reportstichtag</th><th class="amount">Bankbestand</th><th class="amount">Bestand zum Abfragedatum</th><th>Status</th><th class="amount">Reportabweichung</th><th>Beleg</th></tr></thead>
+        <tbody>{% for row in holdings.report_data.rows %}<tr data-holding-status="{{ row.status_code }}">
+          <td><a href="{{ url_for('account_detail', account_id=row.account_id, date=holdings.as_of) }}#holdings">{{ row.account }}</a></td><td>{{ row.report_as_of }}</td>
+          <td class="amount">{{ row.reported }}{% if row.reported != "Unbekannt" %} Stück{% endif %}</td>
+          <td class="amount">{{ row.current }}{% if row.current != "Unbekannt" %} Stück{% endif %}</td><td>{{ row.status }}</td>
+          <td class="amount">{{ row.difference }}{% if row.difference != "Unbekannt" %} Stück{% endif %}</td>
+          <td>{% if row.document_url %}<a href="{{ row.document_url }}">Reportbeleg</a>{% else %}kein Beleglink{% endif %}</td>
+        </tr>{% endfor %}</tbody>
+      </table>
+      <p><small>Bestand und Differenz stammen aus dem Depotbestandsvertrag; die Oberfläche rechnet keine Stückzahlen nach.</small></p>
+    {% endif %}
+    {% if holdings.report_data.deviations %}
+      <h3 id="instrument-report-deviations">Abweichungen je Report</h3>
+      <table>
+        <thead><tr><th>Reportstichtag</th><th>Depot</th><th class="amount">Bankbestand</th><th class="amount">Erwartet laut Buchungen</th><th class="amount">Differenz</th><th>Beleg</th></tr></thead>
+        <tbody>{% for row in holdings.report_data.deviations %}<tr><td>{{ row.report_as_of }}</td><td>{{ row.account }}</td>
+          <td class="amount">{{ row.reported }} Stück</td><td class="amount">{{ row.expected }} Stück</td><td class="amount">{{ row.difference }} Stück</td>
+          <td>{% if row.document_url %}<a href="{{ row.document_url }}">Reportbeleg</a>{% else %}kein Beleglink{% endif %}</td></tr>{% endfor %}</tbody>
+      </table>
+    {% endif %}
+  {% endif %}
   {% if holdings.hidden_zero %}<p><small>{{ holdings.hidden_zero }} Depot{% if holdings.hidden_zero != 1 %}s{% endif %} mit Bestand 0 ausgeblendet.</small></p>{% endif %}
 
   {% if history and history.available %}

@@ -15,9 +15,11 @@ from portman_parsers.validation import validate_parsed_document
 from portman_v10.application.contracts import (
     ApplicationError, Conflict, ErrorCode, ImportDocumentResult, PreviewBalanceCheck, PreviewComponent,
     PreviewDate, PreviewEvidence, PreviewIssue, PreviewItem, PreviewMovement,
+    PreviewReportPosition, PreviewReportSnapshot,
 )
 from portman_v10.domain.values import ExactValue, canonical_decimal
 from portman_v10.application.bank_calendar import target_closing_reason
+from portman_v10.infrastructure.ecb_rates import EcbReferenceRateCache
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 
 V10_INFORMATION_HANDLERS = frozenset({("user.comdirect-ertraege", "kosteninformation_mifid_ii")})
@@ -31,9 +33,35 @@ V10_BOOKING_HANDLER_KINDS = {
     ("comdirect.finanzreport", "finanzreport"): frozenset({"CASH_BOOKING"}),
     ("baader.pdf", "wertpapierabrechnung"): frozenset({"BUY", "SELL"}),
 }
+V10_UNREFERENCED_CASH_INCOME_HANDLERS = frozenset({
+    ("user.comdirect-ertraege", "dividendengutschrift", "DIVIDEND"),
+    ("user.comdirect-ertraege", "ertragsgutschrift", "DIVIDEND"),
+})
 V10_EXECUTABLE_COMDIRECT_PLUGINS = frozenset({"user.comdirect-ertraege", "comdirect.finanzreport", "portfolio-performance.comdirect"})
-V10_ADDITIONAL_HANDLERS = frozenset({("baader.pdf", "wertpapierabrechnung")})
+# Diese Handler dürfen in V10 eine Vorschau erzeugen. Das ist keine pauschale
+# Buchungsfreigabe: Nicht explizit in V10_BOOKING_HANDLER_KINDS aufgeführte
+# Ereignisarten bleiben unten in needs_review.
+V10_ADDITIONAL_HANDLERS = frozenset({
+    ("baader.pdf", handler_id) for handler_id in (
+        "quartalsaufstellung", "jahresdepotauszug", "dividende", "vorabpauschale",
+        "depotuebertrag", "wertpapierabrechnung",
+    )
+}) | frozenset({
+    ("user.ing-wertpapiere", handler_id) for handler_id in (
+        "dividendengutschrift", "kauf", "verkauf", "vorabpauschale",
+        "steuerverrechnung", "jahresdepotauszug",
+    )
+}) | frozenset({("user.deka-quartalsbericht", "quartalsbericht")}) | frozenset({
+    ("fnz.finvesto", handler_id) for handler_id in ("umsatzabrechnung", "depotauszug")
+})
 V10_INFORMATION_TYPES = frozenset({"ADVANCE_TAX", "TAX_NOTICE", "MIFID_COST_INFORMATION", "POSITION_SNAPSHOT", "ACCOUNT_SNAPSHOT"})
+
+_PARSER_BANK_CONTEXT = {
+    "baader.pdf": "Baader Bank",
+    "user.ing-wertpapiere": "ING",
+    "user.deka-quartalsbericht": "Deka",
+    "fnz.finvesto": "FNZ",
+}
 
 
 def _handler_support(plugin_id: str, handler_id: str) -> tuple[bool, str | None]:
@@ -105,8 +133,9 @@ def _valid_isin(value: str | None) -> bool:
 
 
 class PortmanParserAdapter:
-    def __init__(self, store: SQLiteStore):
+    def __init__(self, store: SQLiteStore, ecb_rate_cache: EcbReferenceRateCache | None = None):
         self.store = store
+        self.ecb_rate_cache = ecb_rate_cache or EcbReferenceRateCache()
         self.registry = default_registry()
         self.package_version = self._installed_version()
         self.api_version = API_VERSION
@@ -176,6 +205,7 @@ class PortmanParserAdapter:
                                         tuple(issue.message for issue in (*warnings, warning)), ErrorCode.INCOMPLETE_RESULT,
                                         self.package_version, self.api_version, preparation_version), (), (*warnings, warning)
         candidate_items = []
+        candidate_parser_accounts = []
         relevant_document_issues = []
         for event in result.events:
             event_issues = tuple(issue for issue in issues if issue.event_id in {None, event.event_id})
@@ -188,7 +218,7 @@ class PortmanParserAdapter:
             relevant_document_issues.extend(relevant_issues)
             event_warnings = tuple(PreviewIssue(value.code, value.severity.value, value.message, value.evidence_id) for value in relevant_issues)
             item = self._event_preview(document_id, name, detection, result, event, evidence_by_id, event_warnings, account_hint,
-                                       preparation_version)
+                                       preparation_version, check_exchange_rates=handler_key in V10_BOOKING_HANDLER_KINDS and bool(event.trades))
             tax_quantity_gap = bool(event.tax_events and event.security_movements and not event.cash_movements and not saldo_neutral_tax)
             if tax_quantity_gap:
                 parser_gap = "Parserlücke: Steuerereignis enthält nur eine Parser-Mengenbewegung, aber keine tatsächliche Geldbewegung; kein Bestandszugang oder -abgang wird erzeugt."
@@ -205,6 +235,70 @@ class PortmanParserAdapter:
                 reason = "V10-Übernahme für diesen Handler/Vorgangstyp noch nicht implementiert."
                 item = replace(item, review_status="needs_review", missing_fields=tuple(dict.fromkeys((*item.missing_fields, reason))))
             candidate_items.append(item)
+            candidate_parser_accounts.append(tuple(dict.fromkeys(
+                movement.account_id for movement in event.cash_movements if movement.account_id
+            )))
+
+        for snapshot in result.depot_snapshots:
+            depot = next((value for value in result.depots if value.depot_id == snapshot.depot_id), None)
+            depot_number = _value(depot.depot_number.value) if depot else None
+            bank_name = _value(depot.bank_name.value) if depot else None
+            matched_depot = None
+            if depot_number:
+                matches = self.store.match_account_identifier("depot_number", str(bank_name).casefold() if bank_name else None, str(depot_number))
+                if len(matches) == 1:
+                    matched_depot = matches[0]
+            if not matched_depot and account_hint and self.store.account_kind(account_hint) == "position":
+                matched_depot = account_hint
+            snapshot_as_of = _value(snapshot.as_of.value)
+            report_positions = []
+            for position in snapshot.positions:
+                security_id = _value(position.security_id.value)
+                security_name = _value(position.security_name.value)
+                identifier = str(security_id) if security_id else None
+                instrument_id, _instrument_issue = _resolve_instrument(
+                    self.store, identifier if identifier and len(identifier) == 12 else None,
+                    identifier if identifier and len(identifier) != 12 else None, None,
+                )
+                quantity = _exact(_value(position.quantity.value))
+                report_positions.append(PreviewReportPosition(
+                    instrument_id, identifier, str(security_name) if security_name else None, quantity,
+                    tuple(position.quantity.evidence_ids) + tuple(position.security_id.evidence_ids),
+                ))
+            snapshot_evidence_ids = tuple(dict.fromkeys(evidence_id for position in snapshot.positions
+                                                        for evidence_id in position.quantity.evidence_ids + position.security_id.evidence_ids))
+            missing = []
+            if not snapshot_as_of:
+                missing.append("belegter Reportstichtag fehlt")
+            if handler_key != ("comdirect.finanzreport", "finanzreport"):
+                missing.append("Stichtagsübernahme ist nur für den Comdirect-Finanzreport freigegeben")
+            if not matched_depot:
+                missing.append("eindeutige Depotzuordnung fehlt")
+            if not report_positions:
+                missing.append("Der Parser lieferte keine Depotpositionen")
+            for position in report_positions:
+                if position.instrument_id is None:
+                    missing.append(f"Instrument nicht eindeutig zugeordnet: {position.security_id or 'Kennung fehlt'}")
+                if position.quantity is None or Decimal(position.quantity.text) < 0:
+                    missing.append(f"belegte positive Stückzahl fehlt: {position.security_id or 'Position'}")
+            preview_snapshot = PreviewReportSnapshot(snapshot.snapshot_id, matched_depot, str(depot_number) if depot_number else None,
+                                                    snapshot_as_of if isinstance(snapshot_as_of, date) else None,
+                                                    tuple(report_positions), False, snapshot_evidence_ids)
+            candidate_items.append(PreviewItem(
+                candidate_id=f"{document_id}:depot-report:{snapshot.snapshot_id}", kind="DEPOT_REPORT_SNAPSHOT",
+                disposition="unclassified", account_ids=(matched_depot,) if matched_depot else (),
+                instrument_ids=tuple(dict.fromkeys(p.instrument_id for p in report_positions if p.instrument_id)),
+                amounts=(), effective_dates=(preview_snapshot.as_of,), description="Depotbestand laut Finanzreport",
+                document_id=document_id, document_name=name, document_type=detection.document_type,
+                plugin_id=result.plugin_id, plugin_version=result.plugin_version, handler_id=result.handler_id,
+                parser_schema_version=result.schema_version, suggested_kind="depot_report_snapshot",
+                warnings=warnings, missing_fields=tuple(missing),
+                source_evidence=tuple(PreviewEvidence(item.evidence_id, item.page_number, item.field, item.excerpt, item.source_ref)
+                                      for evidence_id in snapshot_evidence_ids if (item := evidence_by_id.get(evidence_id)) is not None),
+                review_status="needs_review" if missing or warnings else "complete_candidate",
+                parser_package_version=self.package_version, parser_api_version=self.api_version,
+                extraction_preparation_version=preparation_version, report_snapshot=preview_snapshot,
+            ))
 
         balance_checks = ()
         if handler_key == ("comdirect.finanzreport", "finanzreport"):
@@ -243,8 +337,43 @@ class PortmanParserAdapter:
                 extraction_preparation_version=preparation_version,
             ))
         if balance_checks and candidate_items:
-            candidate_items[0] = replace(candidate_items[0], balance_checks=balance_checks)
+            candidate_items = list(self._attach_finanzreport_balance_checks(
+                tuple(candidate_items), tuple(candidate_parser_accounts), balance_checks, document_id, len(result.accounts) == 1,
+            ))
         return document_result, tuple(candidate_items), tuple(warnings)
+
+    @staticmethod
+    def _attach_finanzreport_balance_checks(candidate_items, candidate_parser_accounts, checks_by_account,
+                                            document_id, single_account):
+        assigned: dict[int, list[PreviewBalanceCheck]] = {}
+        unassigned: list[tuple[str, tuple[PreviewBalanceCheck, ...]]] = []
+        for parser_account_id, checks in checks_by_account.items():
+            target_index = next((index for index, account_ids in enumerate(candidate_parser_accounts)
+                                 if parser_account_id in account_ids), None)
+            if target_index is None and single_account:
+                # Konto-Snapshot ohne Buchungszeile: der einzelne Informationskandidat
+                # gehört eindeutig zu diesem Parserkonto.
+                target_index = 0
+            if target_index is None:
+                unassigned.append((parser_account_id, checks))
+            else:
+                assigned.setdefault(target_index, []).extend(checks)
+        result = list(candidate_items)
+        for index, checks in assigned.items():
+            result[index] = replace(result[index], balance_checks=tuple(checks))
+        for parser_account_id, checks in unassigned:
+            template = result[0]
+            result.append(replace(
+                template, candidate_id=f"{document_id}:balance:{len(result)}",
+                kind="information", suggested_kind="information", disposition="unclassified",
+                account_ids=tuple(sorted({check.account_id for check in checks if check.account_id})),
+                instrument_ids=(), amounts=(), effective_dates=(), movements=(), components=(), dates=(),
+                description=f"Finanzreport-Saldenprüfung ({parser_account_id})", conflicts=(), warnings=(),
+                missing_fields=(), review_status="information", balance_checks=checks,
+                source_evidence=tuple(dict.fromkeys(evidence for check in checks for evidence in check.source_evidence)),
+                original_text=None,
+            ))
+        return tuple(result)
 
     def _finanzreport_balance_checks(self, result, evidence_by_id, account_hint):
         """Stellt belegte Report-Salden dem unveränderten Bestandsindex gegenüber."""
@@ -252,58 +381,78 @@ class PortmanParserAdapter:
         for value in result.account_balances:
             key = (value.account_id, str(_value(value.balance_type.value) or "unknown").casefold())
             balances.setdefault(key, []).append(value)
-        checks = []
-        for account in result.accounts:
-            iban = _value(account.iban.value)
-            number = _value(account.account_number.value)
-            bank = _value(account.bank_name.value) or "comdirect"
-            matched_ids = set()
-            for identifier_type, identifier in (("iban", iban), ("account_number", number)):
-                if identifier:
-                    matched_ids.update(self.store.match_account_identifier(identifier_type, str(bank).casefold(), str(identifier).strip()))
-            if not matched_ids and account_hint and self.store.account_kind(account_hint) == "cash":
-                matched_ids.add(account_hint)
-            matched_account_id = next(iter(matched_ids)) if len(matched_ids) == 1 else None
-            if matched_account_id and self.store.account_kind(matched_account_id) != "cash":
-                matched_account_id = None
+        checks = {}
+        connection = self.store.connect()
+        try:
+            connection.execute("BEGIN")
+            data_revision = int(connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0])
+            stale_index = connection.execute(
+                "SELECT 1 FROM balance_index WHERE data_revision<>? LIMIT 1", (data_revision,)
+            ).fetchone() is not None
+            for account in result.accounts:
+                iban = _value(account.iban.value)
+                number = _value(account.account_number.value)
+                bank = _value(account.bank_name.value) or "comdirect"
+                matched_ids = set()
+                for identifier_type, identifier in (("iban", iban), ("account_number", number)):
+                    if identifier:
+                        matched_ids.update(row[0] for row in connection.execute(
+                            "SELECT DISTINCT ai.account_id FROM account_identifiers ai "
+                            "JOIN accounts a ON a.account_id=ai.account_id "
+                            "WHERE lower(ai.identifier_type)=lower(?) AND lower(ai.context)=lower(?) "
+                            "AND ai.value=? AND a.kind='cash'",
+                            (identifier_type, str(bank).casefold(), str(identifier).strip()),
+                        ))
+                matched_account_id = next(iter(matched_ids)) if len(matched_ids) == 1 else None
+                account_checks = []
+                for balance_type in ("opening", "closing"):
+                    records = balances.get((account.account_id, balance_type), ())
+                    record = records[0] if len(records) == 1 else None
+                    as_of = _value(record.as_of.value) if record else None
+                    amount = _exact(_value(record.amount.value)) if record else None
+                    currency = _value(record.currency.value) if record else _value(account.currency.value)
+                    evidence_ids = set()
+                    if record:
+                        evidence_ids.update(record.as_of.evidence_ids)
+                        evidence_ids.update(record.amount.evidence_ids)
+                        evidence_ids.update(record.currency.evidence_ids)
+                    source_evidence = tuple(
+                        PreviewEvidence(value.evidence_id, value.page_number, value.field, value.excerpt, value.source_ref)
+                        for evidence_id in sorted(evidence_ids)
+                        if (value := evidence_by_id.get(evidence_id)) is not None
+                    )
+                    indexed_amount = None
+                    status = "unknown"
+                    if (not stale_index and len(records) == 1 and matched_account_id
+                            and isinstance(as_of, date) and amount and currency):
+                        row = connection.execute(
+                            "SELECT b.value_decimal,b.completeness FROM balance_index_series s "
+                            "JOIN balance_index b ON b.account_id=s.account_id AND b.asset_key=s.asset_key "
+                            "WHERE s.account_id=? AND s.currency=? AND s.instrument_id IS NULL "
+                            "AND b.as_of=(SELECT MAX(p.as_of) FROM balance_index p WHERE p.account_id=s.account_id "
+                            "AND p.asset_key=s.asset_key AND p.as_of<=?)",
+                            (matched_account_id, currency, as_of.isoformat()),
+                        ).fetchone()
+                        if row and row["value_decimal"] is not None and row["completeness"] == "complete":
+                            indexed_amount = ExactValue(row["value_decimal"])
+                            status = "matched" if amount == indexed_amount else "mismatch"
 
-            for balance_type in ("opening", "closing"):
-                records = balances.get((account.account_id, balance_type), ())
-                record = records[0] if len(records) == 1 else None
-                as_of = _value(record.as_of.value) if record else None
-                amount = _exact(_value(record.amount.value)) if record else None
-                currency = _value(record.currency.value) if record else _value(account.currency.value)
-                evidence_ids = set()
-                if record:
-                    evidence_ids.update(record.as_of.evidence_ids)
-                    evidence_ids.update(record.amount.evidence_ids)
-                    evidence_ids.update(record.currency.evidence_ids)
-                source_evidence = tuple(
-                    PreviewEvidence(value.evidence_id, value.page_number, value.field, value.excerpt, value.source_ref)
-                    for evidence_id in sorted(evidence_ids)
-                    if (value := evidence_by_id.get(evidence_id)) is not None
-                )
-                indexed_amount = None
-                status = "unknown"
-                if len(records) == 1 and matched_account_id and isinstance(as_of, date) and amount and currency:
-                    overview = self.store.get_overview(as_of, (matched_account_id,))
-                    lines = tuple(line for line in overview.lines if line.currency == currency and line.instrument_id is None)
-                    if len(lines) == 1 and lines[0].value is not None and lines[0].completeness == "complete":
-                        indexed_amount = lines[0].value
-                        status = "matched" if amount == indexed_amount else "mismatch"
+                    if status == "matched":
+                        message = "Finanzreport-Saldo stimmt mit dem Bestandsindex überein."
+                    elif status == "mismatch":
+                        message = (f"Finanzreport-Saldo {amount.text} {currency} weicht am {as_of.isoformat()} "
+                                   f"vom Bestandsindex ({indexed_amount.text} {currency}) ab.")
+                    else:
+                        reason = "Saldo, Stichtag, eindeutige Kontokennung oder vollständiger Indexstand fehlt"
+                        message = f"Saldenprüfung entfällt: {reason}; Ergebnis bleibt unbekannt."
 
-                if status == "matched":
-                    message = "Finanzreport-Saldo stimmt mit dem Bestandsindex überein."
-                elif status == "mismatch":
-                    message = (f"Finanzreport-Saldo {amount.text} {currency} weicht am {as_of.isoformat()} "
-                               f"vom Bestandsindex ({indexed_amount.text} {currency}) ab.")
-                else:
-                    reason = "Saldo, Stichtag, eindeutige Kontozuordnung oder vollständiger Indexstand fehlt"
-                    message = f"Saldenprüfung entfällt: {reason}; Ergebnis bleibt unbekannt."
-
-                checks.append(PreviewBalanceCheck(balance_type, status, matched_account_id, as_of, amount,
-                                                  indexed_amount, currency, message, source_evidence))
-        return tuple(checks)
+                    account_checks.append(PreviewBalanceCheck(balance_type, status, matched_account_id, as_of, amount,
+                                                              indexed_amount, currency, message, source_evidence,
+                                                              data_revision))
+                checks[account.account_id] = tuple(account_checks)
+            return checks
+        finally:
+            connection.close()
 
     @staticmethod
     def _relevant_issues(event, issues):
@@ -313,16 +462,16 @@ class PortmanParserAdapter:
             return tuple(issue for issue in issues if issue.code not in codes)
         return issues
 
-    def _event_preview(self, document_id, name, detection, result, event, evidence_by_id, warnings, account_hint, preparation_version):
+    def _event_preview(self, document_id, name, detection, result, event, evidence_by_id, warnings, account_hint,
+                       preparation_version, check_exchange_rates=False):
         parsed_accounts = {account.account_id: account for account in result.accounts}
+        exchange_rates = getattr(event, "exchange_rates", ())
         movements = []
         account_ids = set()
         for movement in event.cash_movements:
             matched = None
             source_account = parsed_accounts.get(movement.account_id or "")
-            bank_context = _value(source_account.bank_name.value) if source_account else (
-                "Baader Bank" if detection.plugin_id == "baader.pdf" else "comdirect"
-            )
+            bank_context = _value(source_account.bank_name.value) if source_account else _PARSER_BANK_CONTEXT.get(detection.plugin_id, "comdirect")
             iban = _value(source_account.iban.value) if source_account else None
             if not iban and movement.account_ref and movement.account_ref.strip().upper().startswith(("DE", "AT", "CH", "FR", "NL", "BE", "LU", "GB")):
                 iban = "".join(movement.account_ref.split())
@@ -465,6 +614,41 @@ class PortmanParserAdapter:
                 value = _value(getattr(trade, field_name))
                 currency = _value(getattr(trade, "price_currency" if field_name in {"price", "market_value"} else "settlement_currency"))
                 components.append(PreviewComponent("trade_detail", field_name, _exact(value), currency, "printed_detail", False))
+        for exchange_rate in exchange_rates:
+            rate_as_of = _value(exchange_rate.rate_date)
+            rate_type = _value(exchange_rate.rate_type)
+            base_currency = _value(exchange_rate.base_currency)
+            quote_currency = _value(exchange_rate.quote_currency)
+            printed_rate = _value(exchange_rate.rate)
+            components.append(PreviewComponent(
+                "exchange_rate", "printed_rate", _exact(printed_rate), None, "printed_detail", False,
+                exchange_rate.exchange_rate_id,
+                source_evidence_ids=tuple(exchange_rate.evidence_ids),
+                rate_base_currency=base_currency,
+                rate_quote_currency=quote_currency,
+                rate_as_of=rate_as_of if isinstance(rate_as_of, date) else None,
+                rate_type=rate_type if isinstance(rate_type, str) else None,
+            ))
+            evidence_id = exchange_rate.evidence_ids[0] if exchange_rate.evidence_ids else None
+            if not check_exchange_rates:
+                continue
+            if not isinstance(rate_as_of, date):
+                warnings = (*warnings, PreviewIssue(
+                    "ECB_REFERENCE_DATE_MISSING", "WARNING",
+                    "EZB-Gegenprüfung entfällt: Der Beleg enthält kein eindeutiges Kursdatum.", evidence_id,
+                ))
+            elif isinstance(base_currency, str) and isinstance(quote_currency, str) and isinstance(printed_rate, Decimal):
+                check = self.ecb_rate_cache.compare(base_currency, quote_currency, rate_as_of, printed_rate)
+                if check.status == "deviation":
+                    warnings = (*warnings, PreviewIssue(
+                        "EXCHANGE_RATE_DEVIATION", "WARNING",
+                        "Der belegte Kurs weicht um mehr als 2 % vom EZB-Referenzkurs ab. Bitte den Beleg prüfen; der Referenzkurs ist kein Transaktionskurs.", evidence_id,
+                    ))
+                elif check.status == "unavailable":
+                    warnings = (*warnings, PreviewIssue(
+                        "ECB_REFERENCE_UNAVAILABLE", "WARNING",
+                        f"EZB-Referenzkurs für {base_currency}/{quote_currency} am {rate_as_of.isoformat()} nicht verfügbar; Gegenprüfung entfällt.", evidence_id,
+                    ))
 
         dates = [PreviewDate(event.event_date, "event_date", "not_found" if event.event_date is None else None)]
         for trade in event.trades:
@@ -506,6 +690,8 @@ class PortmanParserAdapter:
             evidence_ids.update(cost.evidence_ids)
         for trade in event.trades:
             evidence_ids.update(trade.evidence_ids)
+        for exchange_rate in exchange_rates:
+            evidence_ids.update(exchange_rate.evidence_ids)
         evidence = tuple(PreviewEvidence(item.evidence_id, item.page_number, item.field, item.excerpt, item.source_ref)
                          for key in sorted(evidence_ids) if (item := evidence_by_id.get(key)) is not None)
         def structured_text(field_name):
@@ -522,6 +708,12 @@ class PortmanParserAdapter:
         missing = []
         if not movements:
             missing.append("bestandswirksame Geld- oder Mengenposition")
+        if (detection.plugin_id, detection.handler_id, event.kind) == (
+                "user.comdirect-ertraege", "wertpapierverkauf", "SELL"):
+            quantities = tuple(movement for movement in movements if movement.movement_type == "quantity")
+            if (len(quantities) != 1 or quantities[0].amount is None
+                    or Decimal(quantities[0].amount.text) >= 0):
+                missing.append("Verkauf benötigt genau eine negative Stückbewegung")
         if movements and not account_ids:
             missing.append("eindeutige V10-Kontozuordnung")
         elif movements and any(movement.account_id is None for movement in movements):
@@ -538,7 +730,16 @@ class PortmanParserAdapter:
         conflict = ()
         if any(item.code == "ACCOUNT_HINT_CONFLICT" for item in warnings):
             conflict = (Conflict(ErrorCode.SOURCE_CONFLICT, "Kontovorgabe widerspricht Belegkennung", f"{document_id}:{event.event_id}"),)
-        status = "needs_review" if missing or warnings or conflict else "complete_candidate"
+        unreferenced_cash_income_ready = (
+            (detection.plugin_id, detection.handler_id, event.kind) in V10_UNREFERENCED_CASH_INCOME_HANDLERS
+            and not event.security_movements and len(movements) == 1
+            and movements[0].movement_type == "cash" and movements[0].status == "ACTUAL"
+            and movements[0].amount is not None and Decimal(movements[0].amount.text) > 0
+            and movements[0].currency and movements[0].account_id and movements[0].date
+            and missing == ["Bankreferenz fehlt oder ist nicht eindeutig; Dubletten können nicht sicher automatisch zugeordnet werden"]
+            and not warnings and not conflict
+        )
+        status = "needs_review" if (missing and not unreferenced_cash_income_ready) or warnings or conflict else "complete_candidate"
         # Ereignistexte bleiben auf die Fundstelle(n) dieses Ereignisses begrenzt.
         # Insbesondere liefert Finanzreport eine eigene "booking"-Fundstelle je Zeile.
         booking_excerpts = tuple(dict.fromkeys(item.excerpt.strip() for item in evidence

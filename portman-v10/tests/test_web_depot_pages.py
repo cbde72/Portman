@@ -6,13 +6,14 @@ import unittest
 from unittest.mock import patch
 
 from portman_v10.application.contracts import (
-    AccountInput, ApplicationError, BalanceHistoryPage, BalanceHistoryPoint, BalanceLine, Overview, ErrorCode, InstrumentIdentifier,
-    InstrumentInput, OpeningBalanceInput,
+    AccountInput, ApplicationError, BalanceHistoryPage, BalanceHistoryPoint, BalanceLine, DepotHolding, DepotHoldings,
+    DepotReportReconciliation, Overview, ErrorCode, InstrumentIdentifier, InstrumentInput, OpeningBalanceInput,
 )
+from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
-from portman_v10.web.server import create_app
+from portman_v10.web.server import _quantity_text, create_app
 
 BASE_URL = "http://127.0.0.1:8765"
 
@@ -123,6 +124,39 @@ class WebDepotPagesTests(unittest.TestCase):
         self.assertIn(f'href="/transactions?instrument={self.fund.instrument_id}"', html)
         early = self._get(f"/instruments/{self.fund.instrument_id}?date=2026-01-04")
         self.assertNotIn("Depot B", self._section(early, 'id="instrument-holdings"'), "Depot B erst ab 5. Januar")
+
+    def test_depot_and_instrument_pages_show_report_current_and_report_difference(self):
+        self.assertEqual(_quantity_text(RationalAmount(1, 3)), "1/3", "nicht terminierende Mengen werden exakt als Bruch gezeigt")
+        history = (
+            DepotReportReconciliation("report-1", self.depot.account_id, self.fund.instrument_id, date(2026, 1, 31),
+                                      RationalAmount.from_decimal("0.125"), RationalAmount.from_decimal("0.1"),
+                                      RationalAmount.from_decimal("0.025"), "report-document"),
+            DepotReportReconciliation("report-2", self.depot.account_id, self.fund.instrument_id, date(2026, 2, 1),
+                                      RationalAmount.from_decimal("0.125"), RationalAmount.from_decimal("0.125"),
+                                      RationalAmount.from_decimal("0"), "matching-report"),
+        )
+        holdings = DepotHoldings(date(2026, 2, 1), 10, (
+            DepotHolding(self.depot.account_id, self.fund.instrument_id, date(2026, 2, 1), date(2026, 1, 31),
+                         RationalAmount.from_decimal("0.125"), RationalAmount.from_decimal("0.125"), "reported",
+                         "report-document", RationalAmount.from_decimal("0.1"), RationalAmount.from_decimal("0.025")),
+        ), history)
+        with patch.object(SQLiteStore, "get_depot_holdings", return_value=holdings):
+            depot = self._get(f"/accounts/{self.depot.account_id}?date=2026-02-01")
+            instrument = self._get(f"/instruments/{self.fund.instrument_id}?date=2026-02-01")
+        for html, table in ((depot, 'id="depot-report-holdings"'), (instrument, 'id="instrument-report-holdings"')):
+            report = self._section(html, table)
+            self.assertIn("2026-01-31", report)
+            self.assertIn("0.125 Stück", report)
+            self.assertIn("Bankbestand (belegt)", report)
+            self.assertIn("0.025 Stück", report)
+            self.assertIn('/documents/report-document', report)
+        self.assertIn('id="depot-report-deviations"', depot)
+        self.assertIn('id="instrument-report-deviations"', instrument)
+        self.assertIn("0.1 Stück", depot)
+        self.assertIn("Erwartet laut Buchungen", depot)
+        deviations = depot[depot.index('id="depot-report-deviations"'):]
+        self.assertIn('/documents/report-document', deviations)
+        self.assertNotIn('/documents/matching-report', deviations, "stimmige Reportpositionen gehören nicht in die Abweichungsliste")
 
     def test_history_lists_change_days_up_to_the_as_of_date(self):
         """V10-69: Verlauf direkt aus list_balance_history, nur bis zum Stichtag."""

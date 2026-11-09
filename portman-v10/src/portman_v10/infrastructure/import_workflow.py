@@ -242,6 +242,24 @@ class ImportWorkflow:
     def list_audit_changes(self, entity_type=None, entity_id=None, cursor=None, limit=100):
         return self.store.list_audit_changes(entity_type, entity_id, cursor, limit)
 
+    def save_market_price(self, value):
+        return self.store.save_market_price(value)
+
+    def get_market_values(self, as_of, account_ids=()):
+        return self.store.get_market_values(as_of, account_ids)
+
+    def save_exchange_rate(self, value):
+        return self.store.save_exchange_rate(value)
+
+    def get_exchange_rate(self, rate_id):
+        return self.store.get_exchange_rate(rate_id)
+
+    def convert_currency(self, value):
+        return self.store.convert_currency(value)
+
+    def list_changes_since(self, since_revision, cursor=None, limit=100):
+        return self.store.list_changes_since(since_revision, cursor, limit)
+
     def get_transaction(self, event_id: str):
         return self.store.get_transaction(event_id)
 
@@ -250,6 +268,9 @@ class ImportWorkflow:
 
     def list_cash_flow_categories(self, cursor=None, limit=100):
         return self.store.list_cash_flow_categories(cursor, limit)
+
+    def list_cash_flow_category_rules(self, cursor=None, limit=100):
+        return self.store.list_cash_flow_category_rules(cursor, limit)
 
     def save_cash_flow_category(self, value):
         return self.store.save_cash_flow_category(value)
@@ -271,6 +292,10 @@ class ImportWorkflow:
     def get_overview(self, as_of, account_ids=()):
         """Liefert Bestände über den Anwendungsadapter aus dem persistenten Index."""
         return self.store.get_overview(as_of, account_ids)
+
+    def get_depot_holdings(self, as_of, account_ids=()):
+        """Liefert Bankbestand, Fortschreibung und Herkunft der Depotpositionen."""
+        return self.store.get_depot_holdings(as_of, account_ids)
 
     def _data_revision(self) -> int:
         connection = self.store.connect()
@@ -451,6 +476,51 @@ class ImportWorkflow:
                     ))))
                     continue
 
+            if ((item.plugin_id, item.handler_id, item.kind) in {
+                    ("user.comdirect-ertraege", "dividendengutschrift", "DIVIDEND"),
+                    ("user.comdirect-ertraege", "ertragsgutschrift", "DIVIDEND"),
+                }
+                    and not reference and reference_status != "RECOGNIZED" and len(item.movements) == 1):
+                movement = item.movements[0]
+                if (movement.movement_type == "cash" and movement.account_id and movement.currency and movement.amount
+                        and movement.date and movement.status == "ACTUAL" and movement.amount.text != "0"):
+                    connection = self.store.connect()
+                    try:
+                        exact = connection.execute(
+                            "SELECT DISTINCT e.event_id FROM positions p JOIN events e ON e.event_id=p.event_id "
+                            "WHERE p.account_id=? AND p.currency=? AND p.amount_decimal=? COLLATE PORTMAN_DECIMAL "
+                            "AND e.booking_date=? ORDER BY e.event_id",
+                            (movement.account_id, movement.currency, movement.amount.text, movement.date.isoformat()),
+                        ).fetchall()
+                        if exact:
+                            conflicts = tuple(Conflict(
+                                ErrorCode.POSSIBLE_DUPLICATE,
+                                "Möglicher Treffer: gleiche tatsächliche Geldbewegung am selben Buchungstag; vor Übernahme prüfen.",
+                                item.candidate_id, row["event_id"],
+                            ) for row in exact)
+                            result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, *conflicts)))
+                            continue
+                        nearby = connection.execute(
+                            "SELECT DISTINCT e.event_id FROM positions p JOIN events e ON e.event_id=p.event_id "
+                            "WHERE p.account_id=? AND p.currency=? AND p.amount_decimal=? COLLATE PORTMAN_DECIMAL "
+                            "AND e.booking_date BETWEEN ? AND ? AND e.booking_date<>? ORDER BY e.event_id",
+                            (movement.account_id, movement.currency, movement.amount.text,
+                             (movement.date - timedelta(days=3)).isoformat(), (movement.date + timedelta(days=3)).isoformat(),
+                             movement.date.isoformat()),
+                        ).fetchall()
+                    finally:
+                        connection.close()
+                    if nearby:
+                        conflicts = tuple(Conflict(
+                            ErrorCode.POSSIBLE_DUPLICATE,
+                            "Möglicher Treffer: gleiches Konto, gleiche Währung und gleicher Betrag innerhalb von drei Tagen, aber mit abweichendem Buchungstag; vor Übernahme prüfen.",
+                            item.candidate_id, row["event_id"],
+                        ) for row in nearby)
+                        result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, *conflicts)))
+                    else:
+                        result.append(item)
+                    continue
+
             if (item.plugin_id, item.handler_id, item.kind) in {
                 ("baader.pdf", "wertpapierabrechnung", "BUY"),
                 ("baader.pdf", "wertpapierabrechnung", "SELL"),
@@ -537,12 +607,30 @@ class ImportWorkflow:
             if self._business_signature(previous) != self._business_signature(item):
                 result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, Conflict(ErrorCode.SOURCE_CONFLICT, "Gleiche sichere Bankreferenz mit abweichenden Fachwerten", item.candidate_id, previous.candidate_id))))
             else:
+                field_conflicts = tuple(
+                    field_name for field_name in ("counterparty", "purpose")
+                    if getattr(previous, field_name) and getattr(item, field_name)
+                    and getattr(previous, field_name) != getattr(item, field_name)
+                )
+                if field_conflicts:
+                    labels = {"counterparty": "Gegenpartei", "purpose": "Verwendungszweck"}
+                    details = ", ".join(labels[value] for value in field_conflicts)
+                    result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, Conflict(
+                        ErrorCode.SOURCE_CONFLICT,
+                        f"Gleiche sichere Bankreferenz und Geldbewegung, aber abweichende Feldangabe(n): {details}",
+                        item.candidate_id, previous.candidate_id,
+                    ))))
+                    continue
                 # Gleiche Referenz+gleiche Transaktion: mehrere Belege gehören zu einem Kandidaten.
                 merged = replace(previous, document_id="|".join(sorted({previous.document_id, item.document_id})),
                                     document_name="; ".join(sorted({previous.document_name, item.document_name})),
                                     source_evidence=tuple(sorted(set((*previous.source_evidence, *item.source_evidence)), key=lambda value: (value.evidence_id, value.field or ""))),
                                     warnings=tuple(sorted(set((*previous.warnings, *item.warnings)), key=lambda value: (value.code, value.message))),
-                                    components=tuple(sorted(set((*previous.components, *item.components)), key=lambda value: (value.category, value.kind, value.amount.text if value.amount else "", value.currency or ""))))
+                                    components=tuple(sorted(set((*previous.components, *item.components)), key=lambda value: (value.category, value.kind, value.amount.text if value.amount else "", value.currency or ""))),
+                                    counterparty=previous.counterparty or item.counterparty,
+                                    purpose=previous.purpose or item.purpose,
+                                    counterparty_evidence_ids=tuple(sorted(set(previous.counterparty_evidence_ids + item.counterparty_evidence_ids))),
+                                    purpose_evidence_ids=tuple(sorted(set(previous.purpose_evidence_ids + item.purpose_evidence_ids))))
                 result[result.index(previous)] = merged
                 by_key[key] = merged
         ambiguous_rows = {}

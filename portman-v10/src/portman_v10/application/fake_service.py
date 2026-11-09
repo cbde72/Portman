@@ -11,7 +11,7 @@ from uuid import uuid4
 from portman_v10.application.contracts import (
     Account, AccountInput, AccountPage, ApplicationError, BalanceLine, BalanceHistoryPoint, BalanceHistoryPage, CommitImport,
     CashFlowClassification, CashFlowClassificationInput, CommitReport, ConflictDecision, Document, DocumentContent, ErrorCode, ExecuteRollback,
-    AssignCashFlowCategory, CashFlowCategory, CashFlowCategoryInput, CashFlowCategoryPage, CashFlowCategoryRule, CashFlowCategoryRuleInput,
+    AssignCashFlowCategory, CashFlowCategory, CashFlowCategoryInput, CashFlowCategoryPage, CashFlowCategoryRule, CashFlowCategoryRulePage, CashFlowCategoryRuleInput,
     ExemptionOrder, ExemptionOrderInput, ImportJob, ImportPage, ImportPreview, ImportStart, ImportSummary,
     Instrument, InstrumentInput, InstrumentPage, OpeningBalance, OpeningBalanceInput, Overview, PreviewItem, RollbackPreview,
     RollbackReport, RollbackSelection, Search, TaxConsumption, TaxSubjectPage, TaxSummary,
@@ -21,9 +21,11 @@ from portman_v10.application.contracts import (
     FundCharacteristic, FundCharacteristicInput,
     ExportPage,
     RecurringSuggestion,
-    AuditChange, AuditPage,
+    AuditChange, AuditPage, ChangeFeedItem, ChangeFeedPage, MarketPrice, MarketPriceInput, MarketValueLine, MarketValueReport,
+    ExchangeRate, ExchangeRateInput, CurrencyConversion, CurrencyConversionInput,
 )
 from portman_v10.domain.values import ExactValue, compare_decimal_text, sum_decimal_text
+from portman_v10.domain.rational import RationalAmount
 from portman_v10.application.exporting import BALANCE_FIELDS, TRANSACTION_FIELDS, export_cursor, render_export_page
 from portman_v10.application.recurring import CashOccurrence, detect_recurring
 
@@ -34,6 +36,7 @@ class FakeService:
     def __init__(self):
         self.data_revision = 1
         self.audit_changes: list[AuditChange] = []
+        self.change_feed: list[ChangeFeedItem] = []
         self.accounts = {
             "demo-giro": Account("demo-giro", "Demo-Giro", "cash", "checking", "Beispielbank", "EUR", None, True, 1),
             "demo-savings": Account("demo-savings", "Demo-Tagesgeld", "cash", "savings", "Beispielbank", "EUR", None, True, 1),
@@ -42,6 +45,8 @@ class FakeService:
         }
         self.instruments = {"demo-fund": Instrument("demo-fund", "Beispiel-Fonds", "fund", "DE000DEMO001", None)}
         self.fund_characteristics: dict[str, list[FundCharacteristic]] = {}
+        self.market_prices: dict[tuple[str, date, str], MarketPrice] = {}
+        self.exchange_rates: dict[str, ExchangeRate] = {}
         self.openings: dict[str, OpeningBalance] = {}
         self.transactions = {
             "synthetic-buy-001": TransactionSummary("synthetic-buy-001", date(2025, 11, 12), "buy", "Beispielkauf", ("demo-giro", "demo-depot"), ("demo-fund",), ExactValue("-201"), "EUR", quantity=ExactValue("2"), quantity_instrument_id="demo-fund"),
@@ -95,6 +100,30 @@ class FakeService:
         self.audit_changes.append(AuditChange(len(self.audit_changes) + 1, self.data_revision, datetime.now(timezone.utc).isoformat(),
                                               None, None, entity_type, entity_id, operation, serialize(before),
                                               serialize(after) if after is not None else "null"))
+        self.change_feed.append(ChangeFeedItem(self.data_revision, entity_type, entity_id))
+
+    def list_changes_since(self, since_revision: int, cursor: str | None = None, limit: int = 100) -> ChangeFeedPage:
+        if since_revision < 0 or not 1 <= limit <= 500:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "since_revision muss nichtnegativ und limit zwischen 1 und 500 sein")
+        if since_revision > self.data_revision:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "since_revision liegt hinter der aktuellen Datenrevision")
+        offset = 0
+        if cursor:
+            try:
+                raw_revision, raw_since, raw_offset = cursor.split(":", 2)
+                if int(raw_revision) != self.data_revision or int(raw_since) != since_revision:
+                    raise ApplicationError(ErrorCode.STALE_REVISION, "Änderungsfeed ist veraltet; Abfrage neu starten")
+                offset = int(raw_offset)
+                if offset < 0:
+                    raise ValueError("negativer Offset")
+            except ValueError as error:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Änderungsfeed-Cursor ungültig") from error
+        unique = {(item.revision, item.entity_type, item.entity_id): item for item in self.change_feed
+                  if since_revision < item.revision <= self.data_revision}
+        rows = tuple(unique[key] for key in sorted(unique))
+        items = rows[offset:offset + limit]
+        next_cursor = f"{self.data_revision}:{since_revision}:{offset + limit}" if offset + limit < len(rows) else None
+        return ChangeFeedPage(items, next_cursor, self.data_revision)
 
     def list_audit_changes(self, entity_type: str | None = None, entity_id: str | None = None,
                            cursor: str | None = None, limit: int = 100) -> AuditPage:
@@ -255,6 +284,89 @@ class FakeService:
         self.data_revision += 1
         self._record_audit("fund_characteristic", value.instrument_id, "update" if current else "create", current, saved)
         return saved
+
+    def save_market_price(self, value: MarketPriceInput) -> MarketPrice:
+        if value.instrument_id not in self.instruments:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Instrument für Kurs nicht gefunden")
+        key = (value.instrument_id,value.as_of,value.source.strip())
+        current = self.market_prices.get(key)
+        saved = MarketPrice(current.price_id if current else uuid4().hex,value.instrument_id,value.as_of,value.price,
+                            value.currency.strip().upper(),value.source.strip(),value.fetched_at,value.completeness,
+                            current.revision + 1 if current else 1)
+        self.market_prices[key] = saved
+        self.data_revision += 1
+        self._record_audit("market_price",saved.price_id,"update" if current else "create",current,saved)
+        return saved
+
+    def get_market_values(self, as_of: date, account_ids: tuple[str, ...] = ()) -> MarketValueReport:
+        if any(account_id not in self.accounts for account_id in account_ids):
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Mindestens ein Konto für die Marktwertabfrage wurde nicht gefunden")
+        holdings = [line for line in self.get_overview(as_of, account_ids).lines if line.instrument_id]
+        groups: dict[str, list[BalanceLine]] = {}
+        for line in holdings:
+            groups.setdefault(line.instrument_id, []).append(line)
+        result = []
+        for instrument_id, lines in sorted(groups.items()):
+            quantity_complete = all(line.value is not None and line.completeness == "complete" for line in lines)
+            quantity = ExactValue(sum_decimal_text(line.value.text for line in lines if line.value)) if quantity_complete else None
+            candidates = [price for price in self.market_prices.values()
+                          if price.instrument_id == instrument_id and price.as_of <= as_of]
+            price = None
+            if candidates:
+                latest = max(item.as_of for item in candidates)
+                latest_prices = [item for item in candidates if item.as_of == latest]
+                signatures = {(item.price.text if item.price else None,item.currency) for item in latest_prices}
+            else:
+                latest_prices, signatures = [], set()
+            sources = tuple(sorted(item.source for item in latest_prices))
+            currency = None
+            total = None
+            if not quantity_complete:
+                completeness = "incomplete" if any(line.completeness == "incomplete" for line in lines) else "unknown"
+            elif not latest_prices or any(item.price is None or item.completeness == "unknown" for item in latest_prices):
+                completeness = "unknown"
+            elif len(signatures) != 1:
+                completeness = "incomplete"
+            else:
+                text, currency = next(iter(signatures))
+                price = ExactValue(text)
+                completeness = "complete" if all(item.completeness == "complete" for item in latest_prices) else "incomplete"
+                total = RationalAmount.from_decimal(quantity.text) * RationalAmount.from_decimal(price.text)
+            result.append(MarketValueLine(instrument_id,quantity,price,latest_prices[0].as_of if price else None,currency,total,completeness,sources))
+        return MarketValueReport(as_of,tuple(result),self.data_revision)
+
+    def save_exchange_rate(self, value: ExchangeRateInput) -> ExchangeRate:
+        base, quote, source = value.base_currency.strip().upper(), value.quote_currency.strip().upper(), value.source.strip()
+        current = next((item for item in self.exchange_rates.values()
+                        if (item.base_currency,item.quote_currency,item.as_of,item.source)==(base,quote,value.as_of,source)),None)
+        saved = ExchangeRate(current.rate_id if current else uuid4().hex,base,quote,value.as_of,value.rate,source,value.fetched_at,
+                             value.completeness,current.revision + 1 if current else 1)
+        self.exchange_rates[saved.rate_id] = saved
+        self.data_revision += 1
+        self._record_audit("exchange_rate",saved.rate_id,"update" if current else "create",current,saved)
+        return saved
+
+    def get_exchange_rate(self, rate_id: str) -> ExchangeRate:
+        try:
+            return self.exchange_rates[rate_id]
+        except KeyError as error:
+            raise ApplicationError(ErrorCode.NOT_FOUND,"Wechselkurs nicht gefunden") from error
+
+    def convert_currency(self, value: CurrencyConversionInput) -> CurrencyConversion:
+        if value.expected_data_revision != self.data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION,"Wechselkursbestand wurde geändert; bitte neu prüfen")
+        rate = self.get_exchange_rate(value.rate_id)
+        if rate.completeness != "complete":
+            raise ApplicationError(ErrorCode.INCOMPLETE_RESULT,"Unvollständiger Wechselkurs kann nicht zur Umrechnung verwendet werden")
+        source, target = value.from_currency.strip().upper(), value.to_currency.strip().upper()
+        amount = RationalAmount.from_decimal(value.amount.text)
+        if (source,target)==(rate.base_currency,rate.quote_currency):
+            converted = amount * RationalAmount.from_decimal(rate.rate.text)
+        elif (source,target)==(rate.quote_currency,rate.base_currency):
+            converted = amount / RationalAmount.from_decimal(rate.rate.text)
+        else:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR,"Ausgewählter Wechselkurs passt nicht zur angeforderten Währungsrichtung")
+        return CurrencyConversion(value.amount,converted,source,target,rate.rate_id,rate.rate,rate.as_of,rate.source,True,self.data_revision)
 
     def get_fund_characteristic(self, instrument_id: str, as_of: date) -> FundCharacteristic | None:
         rows = [item for item in self.fund_characteristics.get(instrument_id,())
@@ -428,6 +540,8 @@ class FakeService:
                                         completed_documents=job.document_count)
         self.request_inputs[command.request_id] = (fingerprint, report)
         self.data_revision += 1
+        self.change_feed.append(ChangeFeedItem(self.data_revision, "import", command.import_id))
+        self.change_feed.extend(ChangeFeedItem(self.data_revision, "transaction", event_id) for event_id in event_ids)
         return report
 
     def preview_rollback(self, selection: RollbackSelection) -> RollbackPreview:
@@ -462,6 +576,8 @@ class FakeService:
         self.rolled_back[command.plan_id] = report
         self.request_inputs[command.request_id] = (fingerprint, report)
         self.data_revision += 1
+        self.change_feed.extend(ChangeFeedItem(self.data_revision, "import", import_id) for import_id in plan_import_ids)
+        self.change_feed.extend(ChangeFeedItem(self.data_revision, "transaction", event_id) for event_id in removed_events)
         return report
 
     def search_transactions(self, query: Search) -> TransactionPage:
@@ -617,6 +733,11 @@ class FakeService:
         offset, next_cursor = self._page(cursor, limit, len(rows))
         return CashFlowCategoryPage(tuple(rows[offset:offset + limit]), next_cursor, self.data_revision)
 
+    def list_cash_flow_category_rules(self, cursor: str | None = None, limit: int = 100) -> CashFlowCategoryRulePage:
+        rows = sorted(self.cash_flow_category_rules.values(), key=lambda item: (" ".join(item.counterparty.casefold().split()), item.rule_id))
+        offset, next_cursor = self._page(cursor, limit, len(rows))
+        return CashFlowCategoryRulePage(tuple(rows[offset:offset + limit]), next_cursor, self.data_revision)
+
     def save_cash_flow_category(self, value: CashFlowCategoryInput) -> CashFlowCategory:
         category_id = value.category_id or uuid4().hex
         current = self.cash_flow_categories.get(category_id)
@@ -699,6 +820,15 @@ class FakeService:
         if account_ids:
             lines = tuple(line for line in lines if line.account_id in account_ids)
         return Overview(as_of, self.data_revision, lines)
+
+    def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = ()):
+        from portman_v10.application.contracts import DepotHolding, DepotHoldings
+        from portman_v10.domain.rational import RationalAmount
+        holdings = (DepotHolding("demo-depot", "demo-fund", as_of, None, None,
+                                 RationalAmount.from_decimal("7"), "bookings_only"),)
+        if account_ids:
+            holdings = tuple(item for item in holdings if item.account_id in account_ids)
+        return DepotHoldings(as_of, self.data_revision, holdings)
 
     def list_balance_history(self, account_ids: tuple[str, ...] = (), instrument_id: str | None = None,
                              currency: str | None = None, date_from: date | None = None,

@@ -1,6 +1,6 @@
 """Feste transportneutrale Ein-/Ausgabeverträge der Anwendungsschicht."""
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Protocol, Literal
 from datetime import date as DateType
@@ -187,6 +187,146 @@ class FundCharacteristicInput:
             raise ValueError("Gültigkeitszeitraum ist ungültig")
         if self.expected_revision is not None and self.expected_revision < 1:
             raise ValueError("Erwartete Revision muss positiv sein")
+
+
+@dataclass(frozen=True, slots=True)
+class MarketPriceInput:
+    instrument_id: str
+    as_of: date
+    price: ExactValue | None
+    currency: str
+    source: str
+    fetched_at: str
+    completeness: Literal["complete", "incomplete", "unknown"]
+
+    def __post_init__(self):
+        _required(self.instrument_id, "instrument_id")
+        _required(self.currency, "currency")
+        _required(self.source, "source")
+        _required(self.fetched_at, "fetched_at")
+        try:
+            fetched = datetime.fromisoformat(self.fetched_at)
+        except ValueError as error:
+            raise ValueError("fetched_at muss ein ISO-Zeitstempel sein") from error
+        if fetched.tzinfo is None or fetched.utcoffset() is None:
+            raise ValueError("fetched_at benötigt eine Zeitzone")
+        if self.completeness not in {"complete", "incomplete", "unknown"}:
+            raise ValueError("Kursvollständigkeit muss complete, incomplete oder unknown sein")
+        if self.price is None and self.completeness != "unknown":
+            raise ValueError("Fehlender Kurs muss als unknown markiert sein")
+        if self.price is not None:
+            _decimal(self.price, "price", required=True)
+            if compare_decimal_text(self.price.text, "0") < 0:
+                raise ValueError("Kurs darf nicht negativ sein")
+
+
+@dataclass(frozen=True, slots=True)
+class MarketPrice:
+    price_id: str
+    instrument_id: str
+    as_of: date
+    price: ExactValue | None
+    currency: str
+    source: str
+    fetched_at: str
+    completeness: Literal["complete", "incomplete", "unknown"]
+    revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class MarketValueLine:
+    instrument_id: str
+    quantity: ExactValue | None
+    price: ExactValue | None
+    price_as_of: date | None
+    currency: str | None
+    value: RationalAmount | None
+    completeness: Literal["complete", "incomplete", "unknown"]
+    sources: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class MarketValueReport:
+    as_of: date
+    lines: tuple[MarketValueLine, ...]
+    data_revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class ExchangeRateInput:
+    base_currency: str
+    quote_currency: str
+    as_of: date
+    rate: ExactValue
+    source: str
+    fetched_at: str
+    completeness: Literal["complete", "incomplete", "unknown"] = "complete"
+
+    def __post_init__(self):
+        _required(self.base_currency, "base_currency")
+        _required(self.quote_currency, "quote_currency")
+        _required(self.source, "source")
+        _required(self.fetched_at, "fetched_at")
+        base, quote = self.base_currency.strip().upper(), self.quote_currency.strip().upper()
+        if len(base) != 3 or not base.isalpha() or len(quote) != 3 or not quote.isalpha() or base == quote:
+            raise ValueError("Wechselkurs benötigt zwei verschiedene dreistellige Währungscodes")
+        _decimal(self.rate, "rate", required=True)
+        if compare_decimal_text(self.rate.text, "0") <= 0:
+            raise ValueError("Wechselkurs muss positiv sein")
+        try:
+            fetched = datetime.fromisoformat(self.fetched_at)
+        except ValueError as error:
+            raise ValueError("fetched_at muss ein ISO-Zeitstempel sein") from error
+        if fetched.tzinfo is None or fetched.utcoffset() is None:
+            raise ValueError("fetched_at benötigt eine Zeitzone")
+        if self.completeness not in {"complete", "incomplete", "unknown"}:
+            raise ValueError("Kursvollständigkeit ungültig")
+
+
+@dataclass(frozen=True, slots=True)
+class ExchangeRate:
+    rate_id: str
+    base_currency: str
+    quote_currency: str
+    as_of: date
+    rate: ExactValue
+    source: str
+    fetched_at: str
+    completeness: Literal["complete", "incomplete", "unknown"]
+    revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class CurrencyConversionInput:
+    amount: ExactValue
+    from_currency: str
+    to_currency: str
+    rate_id: str
+    expected_data_revision: int
+
+    def __post_init__(self):
+        _decimal(self.amount, "amount", required=True)
+        _required(self.from_currency, "from_currency")
+        _required(self.to_currency, "to_currency")
+        _required(self.rate_id, "rate_id")
+        if self.expected_data_revision < 1:
+            raise ValueError("expected_data_revision muss positiv sein")
+        if self.from_currency.strip().upper() == self.to_currency.strip().upper():
+            raise ValueError("Umrechnung benötigt verschiedene Währungen")
+
+
+@dataclass(frozen=True, slots=True)
+class CurrencyConversion:
+    amount: ExactValue
+    converted_amount: RationalAmount
+    from_currency: str
+    to_currency: str
+    rate_id: str
+    rate: ExactValue
+    rate_as_of: date
+    source: str
+    converted: Literal[True] = True
+    data_revision: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -397,6 +537,27 @@ class PreviewItem:
     counterparty_evidence_ids: tuple[str, ...] = ()
     purpose: str | None = None
     purpose_evidence_ids: tuple[str, ...] = ()
+    report_snapshot: "PreviewReportSnapshot | None" = None
+
+
+@dataclass(frozen=True, slots=True)
+class PreviewReportPosition:
+    instrument_id: str | None
+    security_id: str | None
+    security_name: str | None
+    quantity: ExactValue | None
+    evidence_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PreviewReportSnapshot:
+    snapshot_id: str
+    depot_account_id: str | None
+    depot_number: str | None
+    as_of: date | None
+    positions: tuple[PreviewReportPosition, ...]
+    complete: bool
+    evidence_ids: tuple[str, ...] = ()
 
     def __post_init__(self):
         _required(self.candidate_id, "candidate_id")
@@ -434,6 +595,10 @@ class PreviewComponent:
     tax_account_id: str | None = None
     source_evidence_ids: tuple[str, ...] = ()
     tax_as_of: date | None = None
+    rate_base_currency: str | None = None
+    rate_quote_currency: str | None = None
+    rate_as_of: date | None = None
+    rate_type: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -471,6 +636,7 @@ class PreviewBalanceCheck:
     currency: str | None
     message: str
     source_evidence: tuple["PreviewEvidence", ...] = ()
+    data_revision: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -527,6 +693,7 @@ class CommitReport:
     created_event_ids: tuple[str, ...] = ()
     linked_event_ids: tuple[str, ...] = ()
     created_instrument_ids: tuple[str, ...] = ()
+    report_snapshot_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -647,6 +814,8 @@ class TransactionSummary:
     category_name: str | None = None
     category_source: Literal["manual", "rule"] | None = None
     category_rule_id: str | None = None
+    completeness_reasons: tuple[str, ...] = ()
+    notices: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -712,6 +881,13 @@ class CashFlowCategoryRule:
     category_id: str
     enabled: bool
     revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class CashFlowCategoryRulePage:
+    items: tuple[CashFlowCategoryRule, ...]
+    next_cursor: str | None
+    data_revision: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -824,6 +1000,40 @@ class Overview:
 
 
 @dataclass(frozen=True, slots=True)
+class DepotHolding:
+    account_id: str
+    instrument_id: str
+    as_of: date
+    report_as_of: date | None
+    report_quantity: RationalAmount | None
+    current_quantity: RationalAmount | None
+    status: Literal["reported", "calculated", "bookings_only", "unknown"]
+    source_document_id: str | None = None
+    expected_from_previous_report: RationalAmount | None = None
+    report_difference: RationalAmount | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DepotHoldings:
+    as_of: date
+    data_revision: int
+    items: tuple[DepotHolding, ...]
+    report_history: tuple["DepotReportReconciliation", ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class DepotReportReconciliation:
+    report_id: str
+    account_id: str
+    instrument_id: str
+    report_as_of: date
+    reported_quantity: RationalAmount
+    expected_quantity: RationalAmount | None
+    difference: RationalAmount | None
+    source_document_id: str
+
+
+@dataclass(frozen=True, slots=True)
 class BalanceHistoryPoint:
     account_id: str
     as_of: date
@@ -876,6 +1086,20 @@ class AuditChange:
 @dataclass(frozen=True, slots=True)
 class AuditPage:
     items: tuple[AuditChange, ...]
+    next_cursor: str | None
+    data_revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class ChangeFeedItem:
+    revision: int
+    entity_type: str
+    entity_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class ChangeFeedPage:
+    items: tuple[ChangeFeedItem, ...]
     next_cursor: str | None
     data_revision: int
 
@@ -1022,6 +1246,7 @@ class TaxSummary:
 class ApplicationService(Protocol):
     def check_integrity(self) -> IntegrityReport: ...
     def list_audit_changes(self, entity_type: str | None = None, entity_id: str | None = None, cursor: str | None = None, limit: int = 100) -> AuditPage: ...
+    def list_changes_since(self, since_revision: int, cursor: str | None = None, limit: int = 100) -> ChangeFeedPage: ...
     def apply_capital_action(self, value: CapitalActionInput) -> CapitalActionReport: ...
     def list_accounts(self, cursor: str | None = None, limit: int = 100) -> AccountPage: ...
     def list_imports(self, cursor: str | None = None, limit: int = 100) -> ImportPage: ...
@@ -1033,6 +1258,11 @@ class ApplicationService(Protocol):
     def list_instruments(self, cursor: str | None = None, limit: int = 100) -> InstrumentPage: ...
     def save_fund_characteristic(self, value: FundCharacteristicInput) -> FundCharacteristic: ...
     def get_fund_characteristic(self, instrument_id: str, as_of: date) -> FundCharacteristic | None: ...
+    def save_market_price(self, value: MarketPriceInput) -> MarketPrice: ...
+    def get_market_values(self, as_of: date, account_ids: tuple[str, ...] = ()) -> MarketValueReport: ...
+    def save_exchange_rate(self, value: ExchangeRateInput) -> ExchangeRate: ...
+    def get_exchange_rate(self, rate_id: str) -> ExchangeRate: ...
+    def convert_currency(self, value: CurrencyConversionInput) -> CurrencyConversion: ...
     def record_opening(self, value: OpeningBalanceInput) -> OpeningBalance: ...
     def get_opening(self, opening_id: str) -> OpeningBalance: ...
     def upload_document(self, upload: DocumentUpload) -> DocumentUploadResult: ...
@@ -1059,12 +1289,14 @@ class ApplicationService(Protocol):
     def get_transaction(self, event_id: str) -> TransactionDetail: ...
     def classify_cash_flow(self, value: CashFlowClassificationInput) -> CashFlowClassification: ...
     def list_cash_flow_categories(self, cursor: str | None = None, limit: int = 100) -> CashFlowCategoryPage: ...
+    def list_cash_flow_category_rules(self, cursor: str | None = None, limit: int = 100) -> CashFlowCategoryRulePage: ...
     def save_cash_flow_category(self, value: CashFlowCategoryInput) -> CashFlowCategory: ...
     def save_cash_flow_category_rule(self, value: CashFlowCategoryRuleInput) -> CashFlowCategoryRule: ...
     def assign_cash_flow_category(self, value: AssignCashFlowCategory) -> int: ...
     def get_document(self, document_id: str) -> DocumentContent: ...
     def get_document_metadata(self, document_id: str) -> Document: ...
     def get_overview(self, as_of: date, account_ids: tuple[str, ...] = ()) -> Overview: ...
+    def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = ()) -> DepotHoldings: ...
     def save_exemption_order(self, value: ExemptionOrderInput) -> ExemptionOrder: ...
     def save_tax_subject(self, value: TaxSubjectInput) -> TaxSubject: ...
     def get_tax_subject(self, tax_subject_id: str) -> TaxSubject: ...

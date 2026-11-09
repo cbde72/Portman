@@ -3,6 +3,8 @@ import sqlite3
 import tempfile
 import unittest
 import json
+import shutil
+from unittest.mock import patch
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -22,7 +24,7 @@ class SQLiteStoreTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="portman-v10-sqlite-")
         self.database = Path(self.temporary.name) / "test.sqlite"
         self.store = SQLiteStore(self.database)
-        self.assertEqual(self.store.migrate(), ("0001_initial.sql", "0002_opening_balances.sql", "0003_master_data_context.sql", "0004_import_workflow.sql", "0005_import_commit.sql", "0006_rollback_plans.sql", "0007_import_deletion_outbox.sql", "0008_acquisition_lot_provenance.sql", "0009_tax_history.sql", "0010_cash_flow_classifications.sql", "0011_corporate_actions.sql", "0012_manual_change_log.sql", "0013_balance_index_series.sql", "0014_event_party_purpose.sql", "0015_cash_flow_categories.sql"))
+        self.assertEqual(self.store.migrate(), ("0001_initial.sql", "0002_opening_balances.sql", "0003_master_data_context.sql", "0004_import_workflow.sql", "0005_import_commit.sql", "0006_rollback_plans.sql", "0007_import_deletion_outbox.sql", "0008_acquisition_lot_provenance.sql", "0009_tax_history.sql", "0010_cash_flow_classifications.sql", "0011_corporate_actions.sql", "0012_manual_change_log.sql", "0013_balance_index_series.sql", "0014_event_party_purpose.sql", "0015_cash_flow_categories.sql", "0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql"))
         self.assertEqual(self.store.migrate(), ())
         self._seed_reference_entities()
 
@@ -219,6 +221,40 @@ class SQLiteStoreTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_sale_fifo_preserves_decimal_quantities_beyond_eighteen_places(self):
+        self.store.record_opening(OpeningBalanceInput(
+            "fifo-sub-atto-opening", "demo-depot", date(2025, 1, 1), instrument_id="demo-fund",
+            quantity=ExactValue("0.0000000000000000003"), acquired_on=date(2020, 1, 1),
+            acquisition_cost=ExactValue("0.0000000000000000002"), cost_currency="EUR",
+        ))
+        position_id = "fifo-sub-atto-sale-position"
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO events(event_id,kind,booking_date,original_text,completeness,revision) VALUES('fifo-sub-atto-sale','SELL','2025-02-01','Sale','complete',1)")
+            connection.execute(
+                "INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date) "
+                "VALUES(?, 'fifo-sub-atto-sale','demo-depot',NULL,NULL,'demo-fund','-0.0000000000000000001','2025-02-01')",
+                (position_id,),
+            )
+            self.store._allocate_sale_lots(
+                connection, "fifo-sub-atto-sale", position_id, "demo-depot", "demo-fund",
+                "-0.0000000000000000001", "0.0000000000000000003", "EUR",
+            )
+        connection = self.store.connect()
+        try:
+            allocation = connection.execute(
+                "SELECT quantity_decimal,cost_rational,proceeds_rational,realized_result_rational "
+                "FROM sale_lot_allocations WHERE event_id='fifo-sub-atto-sale'",
+            ).fetchone()
+            consumption = connection.execute(
+                "SELECT quantity_decimal FROM lot_quantity_consumptions WHERE event_id='fifo-sub-atto-sale'",
+            ).fetchone()
+            self.assertEqual(allocation["quantity_decimal"], "0.0000000000000000001")
+            self.assertEqual(consumption["quantity_decimal"], "0.0000000000000000001")
+            self.assertEqual((allocation["cost_rational"], allocation["proceeds_rational"], allocation["realized_result_rational"]),
+                             ("1/15000000000000000000", "3/10000000000000000000", "7/30000000000000000000"))
+        finally:
+            connection.close()
+
     def test_integrity_check_detects_sale_result_tampering_without_repair(self):
         opening = self.store.record_opening(OpeningBalanceInput("integrity-sale-lot","demo-depot",date(2025,1,1),instrument_id="demo-fund",
             quantity=ExactValue("1"),acquired_on=date(2020,1,1),acquisition_cost=ExactValue("10"),cost_currency="EUR"))
@@ -289,6 +325,16 @@ class SQLiteStoreTests(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT count(*) FROM manual_change_log WHERE entity_id=?", (account.account_id,)).fetchone()[0], 3)
         finally:
             connection.close()
+
+    def test_audit_identity_defaults_to_local_windows_user_and_computer(self):
+        with patch("portman_v10.infrastructure.sqlite_store.getpass.getuser", return_value="  lokaler-user  "), \
+             patch("portman_v10.infrastructure.sqlite_store.socket.gethostname", return_value="  lokaler-rechner  "):
+            store = SQLiteStore(self.database)
+        self.assertEqual(store.actor_id, "lokaler-user")
+        self.assertEqual(store.device_id, "lokaler-rechner")
+        overridden = SQLiteStore(self.database, actor_id=" app-user ", device_id=" app-device ")
+        self.assertEqual(overridden.actor_id, "app-user")
+        self.assertEqual(overridden.device_id, "app-device")
 
     def _seed_reference_entities(self):
         connection = self.store.connect()
@@ -501,9 +547,43 @@ class SQLiteStoreTests(unittest.TestCase):
             self.assertTrue({"data_revision", "value_decimal", "value_rational", "as_of"}.issubset(index_columns))
             contribution_columns = {row["name"] for row in connection.execute("PRAGMA table_info(import_contributions)")}
             self.assertTrue({"import_id", "document_id", "source_kind", "field_name", "previous_value_text", "value_text"}.issubset(contribution_columns))
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 15)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 20)
         finally:
             connection.close()
+
+    def test_migration_marks_unrecoverable_incomplete_event_reason_unknown(self):
+        root = Path(self.temporary.name)
+        old_migrations = root / "schema-15"
+        old_migrations.mkdir()
+        current_migrations = Path(__file__).parents[1] / "src" / "portman_v10" / "infrastructure" / "migrations"
+        for migration in sorted(path for path in current_migrations.glob("*.sql") if path.name < "0016_"):
+            shutil.copyfile(migration, old_migrations / migration.name)
+        database = root / "old-schema.sqlite"
+        old_store = SQLiteStore(database, old_migrations)
+        old_store.migrate()
+        with old_store.transaction() as connection:
+            connection.execute("INSERT INTO events(event_id,kind,booking_date,completeness,revision) VALUES('legacy-incomplete','manual','2026-07-01','incomplete',1)")
+            connection.execute("INSERT INTO events(event_id,kind,booking_date,completeness,revision) VALUES('legacy-report','CASH_BOOKING','2026-07-01','incomplete',1)")
+            connection.execute("INSERT INTO imports(import_id,started_at,status,preview_revision) VALUES('legacy-import','2026-07-01T00:00:00+00:00','committed',1)")
+            connection.execute(
+                "INSERT INTO import_previews(import_id,revision,data_revision,normalized_preview_json,updated_at) VALUES('legacy-import',1,1,?,'2026-07-01T00:00:00+00:00')",
+                (json.dumps({"items": [{"candidate_id": "candidate-1", "missing_fields": ["Bankreferenz fehlt oder ist nicht eindeutig; Dubletten können nicht sicher automatisch zugeordnet werden"]}]}),),
+            )
+            connection.execute(
+                "INSERT INTO import_contributions(contribution_id,import_id,event_id,source_kind,target_type,field_name,action,value_text,created_at) VALUES('legacy-contribution','legacy-import','legacy-report','import','event','event','create','{\"candidate_id\":\"candidate-1\"}','2026-07-01T00:00:00+00:00')"
+            )
+
+        migrated = SQLiteStore(database, current_migrations)
+        self.assertEqual(migrated.migrate(), ("0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql"))
+        summary = migrated.get_transaction("legacy-incomplete").summary
+        self.assertEqual((summary.completeness, summary.completeness_reasons), ("incomplete", ("unbekannt",)))
+        report_summary = migrated.get_transaction("legacy-report").summary
+        self.assertEqual((report_summary.completeness, report_summary.completeness_reasons), ("complete", ()))
+        self.assertEqual(report_summary.notices, (
+            "Bankreferenz fehlt oder ist nicht eindeutig; Dubletten können nicht sicher automatisch zugeordnet werden",
+        ))
+        audit = migrated.list_audit_changes(entity_type="event_completeness", entity_id="legacy-incomplete")
+        self.assertEqual(len(audit.items), 1)
 
     def test_fixed_term_and_exemption_history_and_consumption_sources_persist(self):
         scenario = SCENARIOS[0]
