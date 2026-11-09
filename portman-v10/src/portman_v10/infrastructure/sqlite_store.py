@@ -2624,12 +2624,17 @@ class SQLiteStore:
                 if len(legs) != 1 or len(other) != 1:
                     raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Verknüpfte Überträge benötigen je Vorgang genau eine Geldbewegung")
                 left, right = legs[0], other[0]
-                if left["account_id"] == right["account_id"] or left["currency"] != right["currency"] or sum_decimal_text((left["amount_decimal"], right["amount_decimal"])) != "0":
+                if (left["account_id"] == right["account_id"] or left["currency"] != right["currency"]
+                        or compare_decimal_text(left["amount_decimal"], "0") == 0
+                        or compare_decimal_text(right["amount_decimal"], "0") == 0
+                        or sum_decimal_text((left["amount_decimal"], right["amount_decimal"])) != "0"):
                     raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Überträge benötigen verschiedene Geldkonten, dieselbe Währung und exakt entgegengesetzte Beträge")
             else:
                 currencies = {leg["currency"] for leg in legs}
                 accounts = {leg["account_id"] for leg in legs}
-                if len(legs) < 2 or len(currencies) != 1 or len(accounts) != len(legs) or sum_decimal_text([leg["amount_decimal"] for leg in legs]) != "0":
+                if (len(legs) < 2 or len(currencies) != 1 or len(accounts) != len(legs)
+                        or any(compare_decimal_text(leg["amount_decimal"], "0") == 0 for leg in legs)
+                        or sum_decimal_text([leg["amount_decimal"] for leg in legs]) != "0"):
                     raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Interner Übertrag benötigt ausgeglichene Geldpositionen auf verschiedenen Konten")
             return
         if len(legs) != 1:

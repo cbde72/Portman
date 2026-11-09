@@ -262,6 +262,34 @@ class SearchStoreTests(unittest.TestCase):
             self.store.classify_cash_flow(CashFlowClassificationInput("event-b", "income", revision))
         self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
 
+    def test_internal_transfers_reject_zero_value_legs(self):
+        self.store.save_event(PersistedEventInput(
+            EventInput("zero-transfer-in", "CASH_BOOKING", date(2026, 9, 3)),
+            (PositionInput("zero-transfer-in-leg", self.cash.account_id, date(2026, 9, 3), "EUR", ExactValue("0")),),
+        ))
+        self.store.save_event(PersistedEventInput(
+            EventInput("zero-transfer-out", "CASH_BOOKING", date(2026, 9, 3)),
+            (PositionInput("zero-transfer-out-leg", self.inactive.account_id, date(2026, 9, 3), "EUR", ExactValue("0")),),
+        ))
+        revision = self.store.search_transactions(Search()).data_revision
+        with self.assertRaises(ApplicationError):
+            self.store.classify_cash_flow(CashFlowClassificationInput(
+                "zero-transfer-in", "internal_transfer", revision, "zero-transfer-out",
+            ))
+
+        self.store.save_event(PersistedEventInput(
+            EventInput("zero-transfer-multileg", "CASH_BOOKING", date(2026, 9, 3)),
+            (
+                PositionInput("zero-transfer-multileg-a", self.cash.account_id, date(2026, 9, 3), "EUR", ExactValue("0")),
+                PositionInput("zero-transfer-multileg-b", self.inactive.account_id, date(2026, 9, 3), "EUR", ExactValue("0")),
+            ),
+        ))
+        revision = self.store.search_transactions(Search()).data_revision
+        with self.assertRaises(ApplicationError):
+            self.store.classify_cash_flow(CashFlowClassificationInput(
+                "zero-transfer-multileg", "internal_transfer", revision,
+            ))
+
     def test_transaction_detail_reads_event_and_account_status_from_one_snapshot(self):
         connection = self.store.connect()
         try:
