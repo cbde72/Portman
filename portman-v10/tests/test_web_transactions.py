@@ -5,10 +5,11 @@ import unittest
 from unittest.mock import patch
 
 from portman_v10.application.contracts import (
-    AccountInput, ApplicationError, ErrorCode, InstrumentInput, OpeningBalanceInput, TransactionDetail, TransactionPage,
+    AccountInput, ApplicationError, Document, ErrorCode, InstrumentInput, OpeningBalanceInput, TransactionDetail, TransactionPage,
     TransactionSummary,
 )
 from portman_v10.domain.values import ExactValue
+from portman_v10.domain.rational import RationalAmount
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from portman_v10.web.server import create_app
@@ -63,6 +64,7 @@ class WebTransactionsTests(unittest.TestCase):
         self.assertIn("(deaktiviert)", table)
         self.assertIn("Eröffnungsbestand", table)
         self.assertIn("Indexfonds", table)
+        self.assertIn("0.125 Stück", table)
 
     def test_filters_combine_and_are_kept_in_the_form(self):
         html = self._get(f"/transactions?q=giro&account={self.giro.account_id}&from=2026-01-01&to=2026-12-31&min=1000")
@@ -129,9 +131,11 @@ class WebTransactionsTests(unittest.TestCase):
         report = "Sehr geehrter Herr X,\nin Ihrem aktuellen Finanzreport finden Sie alle Informationen\n" + "Zeile\n" * 200
         summary = TransactionSummary("r1", date(2017, 11, 6), "CASH_BOOKING", report, (self.giro.account_id,),
                                      amount=ExactValue("-62.5"), currency="EUR", completeness="incomplete")
-        detail = TransactionDetail(summary, ((self.giro.account_id, "EUR", ExactValue("-62.5"), "EUR", date(2017, 11, 6)),), (), (), 1)
+        detail = TransactionDetail(summary, ((self.giro.account_id, "EUR", ExactValue("-62.5"), "EUR", date(2017, 11, 6)),), (), ("report-doc",), 1)
         with patch.object(SQLiteStore, "search_transactions", lambda _store, _query: TransactionPage((summary,), None, 1)), \
-                patch.object(SQLiteStore, "get_transaction", lambda _store, _event_id: detail):
+                patch.object(SQLiteStore, "get_transaction", lambda _store, _event_id: detail), \
+                patch.object(ImportWorkflow, "get_document", side_effect=AssertionError("Detailansicht darf Bytes nicht laden")), \
+                patch.object(ImportWorkflow, "get_document_metadata", return_value=Document("report-doc", "report.pdf", "application/pdf", 12, "a" * 64)):
             listing = self._list(self._get("/transactions"))
             html = self._get("/transactions/r1")
             account_page = self._get(f"/accounts/{self.giro.account_id}")
@@ -142,6 +146,7 @@ class WebTransactionsTests(unittest.TestCase):
         self.assertNotIn("Sehr geehrter", head, "Beschreibung oben ohne Belegtext")
         self.assertIn('class="amount amount-negative">-62.5</td>', html)
         self.assertIn('id="document-text-note"', html)
+        self.assertIn("report.pdf", html)
         self.assertLess(html.index('id="position-list"'), html.index('id="original-text"'))
         self.assertIn("<details id=\"original-text\"><summary>Originaltext anzeigen", html, "nur zugeklappt")
 
@@ -154,11 +159,25 @@ class WebTransactionsTests(unittest.TestCase):
         positions = html[html.index('id="position-list"'):html.index("</table>", html.index('id="position-list"'))]
         self.assertIn("Indexfonds", positions)
         self.assertIn("0.125 Stück", positions)
+        self.assertIn('id="acquisition-lots"', html)
+        self.assertIn("12.5", html)
         self.assertIn(f'href="/accounts/{self.depot.account_id}"', positions)
         self.assertIn("Kein Beleg verknüpft", html)
         foreign = self.client.get("/transactions/opening-event-d1", base_url=BASE_URL, headers={"Referer": "http://example.com/transactions?q=x"})
         self.assertIn('href="/transactions"', foreign.get_data(as_text=True), "fremde Herkunft nicht übernehmen")
         self._get("/transactions/gibt-es-nicht", status=404)
+
+    def test_sale_detail_shows_exact_fifo_result_and_unknown_cost_review(self):
+        summary = TransactionSummary("sale-demo",date(2026,1,4),"SELL","Verkauf",(self.depot.account_id,),
+                                     amount=ExactValue("60"),currency="EUR",quantity=ExactValue("-1"),quantity_instrument_id=self.fund.instrument_id)
+        detail = TransactionDetail(summary,(),(),(),1,sale_allocations=(("lot-demo",1,ExactValue("1"),RationalAmount(10),RationalAmount(60),RationalAmount(50),"EUR"),),
+                                   sale_review=("unknown_costs","Weitere Lotkosten unbekannt"))
+        with patch.object(SQLiteStore,"get_transaction",return_value=detail):
+            html=self._get("/transactions/sale-demo")
+        self.assertIn('id="sale-lot-allocations"',html)
+        self.assertIn("lot-demo",html)
+        self.assertIn("50.00 EUR",html)
+        self.assertIn("Weitere Lotkosten unbekannt",html)
 
 
 if __name__ == "__main__":

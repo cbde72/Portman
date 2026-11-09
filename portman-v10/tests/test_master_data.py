@@ -9,6 +9,7 @@ from portman_v10.application.contracts import (
     AccountInput,
     ApplicationError,
     ErrorCode,
+    FundCharacteristicInput,
     InstrumentIdentifier,
     InstrumentInput,
     OpeningBalanceInput,
@@ -137,9 +138,29 @@ class MasterDataTests(unittest.TestCase):
         finally:
             connection.close()
         upgraded = SQLiteStore(prior_database)
-        self.assertEqual(upgraded.migrate(), ("0003_master_data_context.sql", "0004_import_workflow.sql", "0005_import_commit.sql", "0006_rollback_plans.sql"))
+        self.assertEqual(upgraded.migrate(), ("0003_master_data_context.sql", "0004_import_workflow.sql", "0005_import_commit.sql", "0006_rollback_plans.sql", "0007_import_deletion_outbox.sql", "0008_acquisition_lot_provenance.sql", "0009_tax_history.sql", "0010_cash_flow_classifications.sql", "0011_corporate_actions.sql", "0012_manual_change_log.sql", "0013_balance_index_series.sql", "0014_event_party_purpose.sql", "0015_cash_flow_categories.sql"))
         migrated = upgraded.get_instrument("migration-instrument")
         self.assertEqual(migrated.identifiers, (InstrumentIdentifier("legacy-provider", "ticker", "unspecified", "ABC"),))
+
+    def test_fund_characteristic_requires_document_and_supports_revision_and_as_of(self):
+        fund = self.store.save_instrument(InstrumentInput("Demo Fund", "fund"), None)
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO documents(document_id,sha256,original_name,relative_path,media_type,imported_at) VALUES('fund-source',?,'fund-factsheet.pdf','documents/aa/fund.pdf','application/pdf','now')",("a"*64,))
+        value = FundCharacteristicInput(fund.instrument_id,"equity",ExactValue("0.3"),date(2025,1,1),date(2025,12,31),"fund-source",None)
+        saved = self.store.save_fund_characteristic(value)
+        self.assertEqual(saved.revision,1)
+        self.assertEqual(self.store.get_fund_characteristic(fund.instrument_id,date(2025,6,1)),saved)
+        self.assertIsNone(self.store.get_fund_characteristic(fund.instrument_id,date(2026,1,1)))
+        changed = self.store.save_fund_characteristic(FundCharacteristicInput(fund.instrument_id,"mixed",ExactValue("0.15"),date(2025,1,1),date(2025,12,31),"fund-source",1))
+        self.assertEqual(changed.revision,2)
+        with self.assertRaises(ApplicationError) as stale:
+            self.store.save_fund_characteristic(FundCharacteristicInput(fund.instrument_id,"equity",ExactValue("0.3"),date(2025,1,1),None,"fund-source",1))
+        self.assertEqual(stale.exception.code,ErrorCode.STALE_REVISION)
+        with self.assertRaises(ApplicationError) as missing:
+            self.store.save_fund_characteristic(FundCharacteristicInput(fund.instrument_id,"equity",ExactValue("0.3"),date(2026,1,1),None,"unknown-source",None))
+        self.assertEqual(missing.exception.code,ErrorCode.NOT_FOUND)
+        with self.assertRaises(ValueError):
+            FundCharacteristicInput(fund.instrument_id,"equity",ExactValue("1.01"),date(2025,1,1),None,"fund-source",None)
 
     def test_openings_round_trip_exact_money_known_and_unknown_costs(self):
         giro = self._account("Opening Giro")
@@ -236,6 +257,32 @@ class MasterDataTests(unittest.TestCase):
         reopened = SQLiteStore(self.database).get_overview(date(2025, 1, 3))
         self.assertEqual(reopened.data_revision, expected_revision)
         self.assertEqual({line.value for line in reopened.lines}, {ExactValue("115"), ExactValue("40")})
+
+    def test_balance_history_is_paged_filtered_and_revision_bound_to_change_days(self):
+        cash = self._account("History cash")
+        self.store.record_opening(OpeningBalanceInput("history-opening", cash.account_id, date(2025, 1, 1), currency="EUR", amount=ExactValue("100")))
+        for event_id, position_id, effective, amount in (
+            ("history-later", "history-later-position", date(2025, 1, 4), "5"),
+            ("history-backdated", "history-backdated-position", date(2025, 1, 2), "10"),
+        ):
+            self.store.save_event(PersistedEventInput(
+                EventInput(event_id, "manual_adjustment", effective),
+                (PositionInput(position_id, cash.account_id, effective, currency="EUR", amount=ExactValue(amount)),),
+            ))
+        first = self.store.list_balance_history((cash.account_id,), currency="EUR", limit=1)
+        self.assertEqual((first.items[0].as_of, first.items[0].value), (date(2025, 1, 1), ExactValue("100")))
+        self.assertIsNotNone(first.next_cursor)
+        second = self.store.list_balance_history((cash.account_id,), currency="EUR", cursor=first.next_cursor, limit=1)
+        self.assertEqual((second.items[0].as_of, second.items[0].value), (date(2025, 1, 2), ExactValue("110")))
+        self.assertEqual(second.data_revision, first.data_revision)
+        third = self.store.list_balance_history((cash.account_id,), currency="EUR", cursor=second.next_cursor, limit=1)
+        self.assertEqual((third.items[0].as_of, third.items[0].value), (date(2025, 1, 4), ExactValue("115")))
+        ranged = self.store.list_balance_history(currency="EUR", date_from=date(2025, 1, 2), date_to=date(2025, 1, 2))
+        self.assertEqual(tuple(item.as_of for item in ranged.items), (date(2025, 1, 2),))
+        self.store.save_event(PersistedEventInput(EventInput("history-new", "manual_adjustment", date(2025, 1, 5)), ()))
+        with self.assertRaises(ApplicationError) as stale:
+            self.store.list_balance_history((cash.account_id,), currency="EUR", cursor=first.next_cursor, limit=1)
+        self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
 
     def test_opening_resets_unknown_preopening_history(self):
         cash = self._account("Opening reset cash")

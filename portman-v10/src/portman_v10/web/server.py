@@ -1984,13 +1984,15 @@ def create_app(
             "description": short_description(item.description, item.kind)[0],
             "accounts": tuple(accounts[value].name if value in accounts else f"Konto {value[:8]}" for value in item.account_ids),
             "instruments": tuple(instruments.get(value, (f"Instrument {value[:8]}", None)) for value in item.instrument_ids),
-            # Ohne eindeutige Geldsumme (mehrere Währungen oder nur Menge) steht der Wert im Detail; nicht „0“.
-            "amount": (f"{item.amount.text} {item.currency}" if item.amount else f"Unbekannt {item.currency}") if item.currency else "siehe Details",
+            # Mengen erscheinen nur, wenn sie genau einem Instrument zugeordnet sind.
+            "amount": ((f"{item.amount.text} {item.currency}" if item.amount else f"Unbekannt {item.currency}") if item.currency
+                       else "siehe Details"),
+            "quantity": f"{item.quantity.text} Stück" if item.quantity is not None else None,
             "tone": amount_tone(item.amount.text) if item.amount and item.currency else "",
-            "status_code": item.completeness,
-            "status": COMPLETENESS_LABELS.get(item.completeness, item.completeness),
             "counterparty": getattr(item, "counterparty", None), "purpose": getattr(item, "purpose", None),
             "category": category_label(item),
+            "status_code": item.completeness,
+            "status": COMPLETENESS_LABELS.get(item.completeness, item.completeness),
             "status_tone": COMPLETENESS_TONES.get(item.completeness, "neutral"),
             "active": item.active,
         } for item in page.items)
@@ -2026,7 +2028,7 @@ def create_app(
         documents = []
         for document_id in detail.source_document_ids:
             try:
-                name = workflow.get_document(document_id).metadata.name
+                name = workflow.get_document_metadata(document_id).name
             except ApplicationError:
                 name = f"Beleg {document_id[:8]} (nicht verfügbar)"
             documents.append({"document_id": document_id, "name": name})
@@ -2041,12 +2043,22 @@ def create_app(
                 "description": description,
                 "amount": ((f"{summary.amount.text} {summary.currency}" if summary.amount else f"Unbekannt {summary.currency}")
                            if summary.currency else "keine eindeutige Geldsumme – siehe Positionen"),
+                "quantity": f"{summary.quantity.text} Stück" if summary.quantity is not None else None,
                 "tone": amount_tone(summary.amount.text) if summary.amount and summary.currency else "",
                 "status_code": summary.completeness, "status": COMPLETENESS_LABELS.get(summary.completeness, summary.completeness),
                 "status_tone": COMPLETENESS_TONES.get(summary.completeness, "neutral"), "active": summary.active,
                 "counterparty": getattr(summary, "counterparty", None), "purpose": getattr(summary, "purpose", None),
             },
             positions=tuple(positions),
+            acquisition_lots=tuple({"lot_id": lot_id, "quantity": quantity.text, "cost": cost.text if cost else "Unbekannt",
+                                    "currency": currency or "", "date": acquired.isoformat() if acquired else "Unbekannt"}
+                                   for lot_id, quantity, cost, currency, acquired in detail.acquisition_lots),
+            sale_allocations=tuple({"lot_id": lot_id, "order": order, "quantity": quantity.text,
+                                    "cost": cost.display(2) if cost else "Unbekannt",
+                                    "proceeds": proceeds.display(2) if proceeds else "Unbekannt",
+                                    "result": result.display(2) if result else "Unbekannt", "currency": currency or ""}
+                                   for lot_id, order, quantity, cost, proceeds, result, currency in detail.sale_allocations),
+            sale_review=detail.sale_review,
             components=tuple({"kind": kind, "amount": value.text if value is not None else "Unbekannt", "currency": currency or ""}
                              for kind, value, currency in detail.components),
             documents=tuple(documents), revision=detail.revision, back_url=back_url,

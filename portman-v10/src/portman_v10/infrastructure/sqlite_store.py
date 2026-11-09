@@ -6,6 +6,7 @@ from datetime import datetime
 from importlib.resources import files
 from hashlib import sha256
 import json
+from typing import Literal
 from pathlib import Path
 import re
 import sqlite3
@@ -13,14 +14,25 @@ from typing import Iterator
 from uuid import uuid4
 
 from portman_v10.domain.rational import RationalAmount
-from portman_v10.domain.values import ExactValue, canonical_decimal, sum_decimal_text
+from portman_v10.domain.values import ExactValue, canonical_decimal, compare_decimal_text, sum_decimal_text
 from portman_v10.infrastructure.sqlite_decimal import register_decimal_collation, register_rational_collation
 from portman_v10.application.contracts import (
     Account, AccountIdentifier, AccountInput, AccountPage, ApplicationError,
+    CapitalActionInput, CapitalActionReport,
+    FundCharacteristic, FundCharacteristicInput,
+    CashFlowClassification, CashFlowClassificationInput,
+    CashFlowCategory, CashFlowCategoryInput, CashFlowCategoryPage, CashFlowCategoryRule, CashFlowCategoryRuleInput, AssignCashFlowCategory,
     ErrorCode, Instrument, InstrumentIdentifier, InstrumentInput, InstrumentPage,
     OpeningBalance, OpeningBalanceInput, Document, ImportJob, ImportPage, ImportSummary, ImportDocumentResult,
-    BalanceLine, Overview,
+    BalanceLine, BalanceHistoryPoint, BalanceHistoryPage, Overview, ExemptionOrder, ExemptionOrderInput, TaxConsumption, TaxConsumptionInput,
+    TaxSubject, TaxSubjectInput, TaxSubjectPage, TaxSummary,
+    IntegrityFinding, IntegrityReport,
+    ExportPage, Search,
+    RecurringSuggestion,
+    AuditChange, AuditPage,
 )
+from portman_v10.application.exporting import BALANCE_FIELDS, TRANSACTION_FIELDS, export_cursor, render_export_page
+from portman_v10.application.recurring import CashOccurrence, detect_recurring
 
 
 def _valid_isin(value: str) -> bool:
@@ -45,6 +57,10 @@ class EventInput:
     value_date: date | None = None
     correction_of_event_id: str | None = None
     revision: int = 1
+    counterparty: str | None = None
+    purpose: str | None = None
+    counterparty_evidence_ids: tuple[str, ...] = ()
+    purpose_evidence_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +123,7 @@ class AcquisitionLotInput:
     acquired_on: date | None
     original_cost: ExactValue | None
     cost_currency: str | None
+    origin_position_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +134,30 @@ class LotAllocationInput:
     destination_account_id: str | None
     quantity: ExactValue
     cost: RationalAmount | None
+
+
+@dataclass(frozen=True, slots=True)
+class CorporateActionInput:
+    """Explizite, geldneutrale Umbuchung von Wertpapiermengen und Anschaffungskosten."""
+    event_id: str
+    kind: str
+    effective_date: date
+    source_account_id: str
+    source_instrument_id: str
+    destination_account_id: str
+    destination_instrument_id: str
+    source_quantity: ExactValue
+    destination_quantity: ExactValue
+    description: str
+    # Beim Spin-off je Quelllot explizit belegter Kostenanteil (0..100 %).
+    spin_off_cost_fractions: tuple[tuple[str, RationalAmount], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class CorporateActionReport:
+    event_id: str
+    created_lot_ids: tuple[str, ...]
+    data_revision: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +213,7 @@ class StoredLot:
     acquired_on: date | None
     original_cost: ExactValue | None
     cost_currency: str | None
+    origin_position_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,12 +237,116 @@ class StoredEvent:
     lot_allocations: tuple[StoredLotAllocation, ...]
 
 
+class _DecimalSum:
+    def __init__(self):
+        self.values = []
+
+    def step(self, value):
+        if value is not None:
+            self.values.append(value)
+
+    def finalize(self):
+        return sum_decimal_text(self.values) if self.values else None
+
+
 class SQLiteStore:
     """Versionierte SQLite-Datei mit schmalen Schreib-/Lesebelegen."""
 
-    def __init__(self, path: str | Path, migrations_dir: str | Path | None = None):
+    def __init__(self, path: str | Path, migrations_dir: str | Path | None = None, *, actor_id: str | None = None, device_id: str | None = None):
         self.path = Path(path)
         self.migrations_dir = Path(migrations_dir) if migrations_dir else Path(str(files("portman_v10.infrastructure.migrations")))
+        self.actor_id = actor_id.strip() if actor_id and actor_id.strip() else None
+        self.device_id = device_id.strip() if device_id and device_id.strip() else None
+
+    def _record_manual_change(self, connection: sqlite3.Connection, revision: int, entity_type: str, entity_id: str,
+                              operation: str, before: dict | None, after: dict | None) -> None:
+        connection.execute(
+            "INSERT INTO manual_change_log(data_revision,actor_id,device_id,entity_type,entity_id,operation,before_json,after_json) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (revision, self.actor_id, self.device_id, entity_type, entity_id, operation,
+             json.dumps(before, ensure_ascii=False, sort_keys=True, separators=(",", ":")) if before is not None else None,
+             json.dumps(after, ensure_ascii=False, sort_keys=True, separators=(",", ":"))),
+        )
+
+    @staticmethod
+    def _counterparty_key(value: str | None) -> str | None:
+        return " ".join(value.casefold().split()) if value and value.strip() else None
+
+    @staticmethod
+    def _account_audit_state(connection: sqlite3.Connection, account_id: str) -> dict | None:
+        row = connection.execute("SELECT * FROM accounts WHERE account_id=?", (account_id,)).fetchone()
+        if row is None:
+            return None
+        state = dict(row)
+        state["identifiers"] = [dict(item) for item in connection.execute(
+            "SELECT identifier_type,context,value FROM account_identifiers WHERE account_id=? ORDER BY identifier_type,context,value", (account_id,))]
+        return state
+
+    @staticmethod
+    def _instrument_audit_state(connection: sqlite3.Connection, instrument_id: str) -> dict | None:
+        row = connection.execute("SELECT * FROM instruments WHERE instrument_id=?", (instrument_id,)).fetchone()
+        if row is None:
+            return None
+        state = dict(row)
+        state["identifiers"] = [dict(item) for item in connection.execute(
+            "SELECT provider,identifier_type,context,value FROM instrument_identifiers WHERE instrument_id=? ORDER BY provider,identifier_type,context,value", (instrument_id,))]
+        return state
+
+    @staticmethod
+    def _event_audit_state(connection: sqlite3.Connection, event_id: str | None) -> dict | None:
+        if event_id is None:
+            return None
+        event = connection.execute("SELECT * FROM events WHERE event_id=?", (event_id,)).fetchone()
+        if event is None:
+            return None
+        return {
+            "event": dict(event),
+            "positions": [dict(row) for row in connection.execute("SELECT * FROM positions WHERE event_id=? ORDER BY position_id", (event_id,))],
+            "components": [dict(row) for row in connection.execute("SELECT * FROM event_components WHERE event_id=? ORDER BY component_id", (event_id,))],
+        }
+
+    def list_audit_changes(self, entity_type: str | None = None, entity_id: str | None = None,
+                           cursor: str | None = None, limit: int = 100) -> AuditPage:
+        if not 1 <= limit <= 500:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "limit muss zwischen 1 und 500 liegen")
+        connection = self.connect()
+        try:
+            connection.execute("BEGIN")
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            high_water = connection.execute("SELECT COALESCE(MAX(audit_id),0) FROM manual_change_log").fetchone()[0]
+            before_id = high_water + 1
+            if cursor:
+                try:
+                    cursor_revision, raw_before, raw_high = cursor.split(":", 2)
+                    if int(cursor_revision) != revision:
+                        raise ApplicationError(ErrorCode.STALE_REVISION, "Änderungsprotokoll wurde geändert; Liste neu starten")
+                    before_id, token_high = int(raw_before), int(raw_high)
+                    if before_id < 1 or token_high < before_id or token_high > high_water:
+                        raise ValueError("ungültiger Protokollcursor")
+                    high_water = token_high
+                except ValueError as error:
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Protokollcursor ungültig") from error
+            clauses = ["data_revision<=?"]
+            params: list[object] = [revision]
+            if entity_type is not None:
+                clauses.append("entity_type=?")
+                params.append(entity_type)
+            if entity_id is not None:
+                clauses.append("entity_id=?")
+                params.append(entity_id)
+            rows = connection.execute(
+                "SELECT * FROM manual_change_log WHERE " + " AND ".join(clauses) +
+                " AND audit_id<=? AND audit_id<? ORDER BY audit_id DESC LIMIT ?",
+                (*params, high_water, before_id, limit + 1),
+            ).fetchall()
+            more = len(rows) > limit
+            items = tuple(AuditChange(row["audit_id"], row["data_revision"], row["occurred_at"], row["actor_id"], row["device_id"],
+                                      row["entity_type"], row["entity_id"], row["operation"], row["before_json"], row["after_json"])
+                          for row in rows[:limit])
+            next_cursor = f"{revision}:{items[-1].audit_id}:{high_water}" if more and items else None
+            return AuditPage(items, next_cursor, revision)
+        finally:
+            connection.close()
 
     def connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, isolation_level=None)
@@ -208,6 +354,7 @@ class SQLiteStore:
         connection.create_function("portman_is_decimal", 1, self._is_canonical_decimal, deterministic=True)
         connection.create_function("portman_is_decimal_positive", 1, self._is_positive_decimal, deterministic=True)
         connection.create_function("portman_is_rational", 1, self._is_canonical_rational, deterministic=True)
+        connection.create_aggregate("portman_sum_decimal", 1, _DecimalSum)
         register_decimal_collation(connection)
         register_rational_collation(connection)
         connection.execute("PRAGMA foreign_keys = ON")
@@ -215,6 +362,168 @@ class SQLiteStore:
             connection.close()
             raise RuntimeError("SQLite-Fremdschlüssel konnten nicht aktiviert werden")
         return connection
+
+    def check_integrity(self) -> IntegrityReport:
+        """Vergleicht persistierte Kerndaten read-only; repariert oder schreibt nichts."""
+        uri = self.path.resolve().as_uri() + "?mode=ro"
+        connection = sqlite3.connect(uri, uri=True, isolation_level=None)
+        connection.row_factory = sqlite3.Row
+        connection.create_aggregate("portman_sum_decimal", 1, _DecimalSum)
+        register_decimal_collation(connection)
+        register_rational_collation(connection)
+        try:
+            connection.execute("BEGIN")
+            revision_row = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()
+            revision = int(revision_row[0]) if revision_row else 0
+            findings: list[IntegrityFinding] = []
+
+            stale_rows = connection.execute(
+                "SELECT count(*) FROM balance_index WHERE data_revision<>?", (revision,)).fetchone()[0]
+            expected = self._expected_balance_index(connection)
+            actual = {(row["account_id"], row["asset_key"], row["as_of"]):
+                      (row["value_decimal"], row["value_rational"], row["completeness"])
+                      for row in connection.execute("SELECT * FROM balance_index")}
+            mismatch_count = sum(actual.get(key) != value for key, value in expected.items())
+            mismatch_count += sum(key not in expected for key in actual)
+            if stale_rows or mismatch_count:
+                findings.append(IntegrityFinding("balance_index", "error",
+                    "Bestandsindex weicht von Positionen oder Datenrevision ab.", int(stale_rows) + mismatch_count))
+
+            document_rows = connection.execute("SELECT document_id,sha256,relative_path FROM documents").fetchall()
+            known_paths = set()
+            missing = 0
+            for row in document_rows:
+                relative = Path(row["relative_path"])
+                if relative.is_absolute() or ".." in relative.parts:
+                    missing += 1
+                    continue
+                candidate = self.path.parent / relative
+                try:
+                    candidate.resolve().relative_to((self.path.parent / "documents").resolve())
+                    known_paths.add(candidate.resolve())
+                    if candidate.is_symlink() or not candidate.is_file() or sha256(candidate.read_bytes()).hexdigest() != row["sha256"]:
+                        missing += 1
+                except (OSError, ValueError):
+                    missing += 1
+            if missing:
+                findings.append(IntegrityFinding("missing_document", "error", "Belegdatei fehlt, ist unsicher abgelegt oder stimmt nicht mit ihrem Hash überein.", missing))
+            docs_root = self.path.parent / "documents"
+            orphans = 0
+            if docs_root.is_dir() and not docs_root.is_symlink():
+                for candidate in docs_root.rglob("*"):
+                    if ".incoming" in candidate.parts:
+                        continue
+                    if candidate.is_symlink():
+                        orphans += 1
+                    elif candidate.is_file() and candidate.resolve() not in known_paths:
+                        orphans += 1
+            if orphans:
+                findings.append(IntegrityFinding("orphan_document", "warning", "Dateien in der Belegablage haben keinen Datenbankeintrag.", orphans))
+
+            conflicts = connection.execute(
+                "SELECT count(*) FROM (SELECT provider,identifier_type,context,value FROM instrument_identifiers "
+                "GROUP BY provider,identifier_type,context,value HAVING count(DISTINCT instrument_id)>1)").fetchone()[0]
+            if conflicts:
+                findings.append(IntegrityFinding("identifier_conflict", "error", "Eine Instrumentkennung ist mehreren Instrumenten zugeordnet.", int(conflicts)))
+            sale_groups = connection.execute(
+                "SELECT s.event_id,s.position_id,p.quantity_decimal,s.lot_id,s.allocation_order,s.quantity_decimal AS allocated_quantity,"
+                "s.cost_rational,s.proceeds_rational,s.realized_result_rational FROM sale_lot_allocations s "
+                "JOIN positions p ON p.position_id=s.position_id ORDER BY s.event_id,s.position_id,s.allocation_order").fetchall()
+            grouped_sales = {}
+            for row in sale_groups:
+                grouped_sales.setdefault((row["event_id"],row["position_id"]),[]).append(row)
+            sale_mismatches = 0
+            for (_event_id,_position_id),rows in grouped_sales.items():
+                allocated = sum_decimal_text([row["allocated_quantity"] for row in rows])
+                if rows[0]["quantity_decimal"] is None or compare_decimal_text(allocated, rows[0]["quantity_decimal"].lstrip("-")) != 0:
+                    sale_mismatches += 1
+                for row in rows:
+                    if row["realized_result_rational"] and row["cost_rational"] and row["proceeds_rational"]:
+                        result = RationalAmount.from_storage_text(row["realized_result_rational"])
+                        cost = RationalAmount.from_storage_text(row["cost_rational"])
+                        proceeds = RationalAmount.from_storage_text(row["proceeds_rational"])
+                        if result != proceeds - cost:
+                            sale_mismatches += 1
+            unexplained_sales = connection.execute(
+                "SELECT count(*) FROM positions p JOIN events e ON e.event_id=p.event_id "
+                "WHERE e.kind='SELL' AND p.quantity_decimal COLLATE PORTMAN_DECIMAL < '0' "
+                "AND NOT EXISTS (SELECT 1 FROM sale_lot_allocations a WHERE a.position_id=p.position_id) "
+                "AND NOT EXISTS (SELECT 1 FROM sale_lot_reviews r WHERE r.position_id=p.position_id)"
+            ).fetchone()[0]
+            sale_mismatches += int(unexplained_sales)
+            reviews = connection.execute(
+                "SELECT r.event_id AS review_event_id,r.position_id,r.sold_quantity_decimal,r.status,p.event_id,p.quantity_decimal,"
+                "EXISTS(SELECT 1 FROM sale_lot_allocations a WHERE a.position_id=p.position_id) AS has_allocations "
+                "FROM sale_lot_reviews r JOIN positions p ON p.position_id=r.position_id "
+                "JOIN events e ON e.event_id=p.event_id WHERE e.kind='SELL'"
+            ).fetchall()
+            for review in reviews:
+                if (review["review_event_id"] != review["event_id"]
+                        or review["quantity_decimal"] is None
+                        or review["quantity_decimal"].startswith("-") is False
+                        or compare_decimal_text(review["sold_quantity_decimal"], review["quantity_decimal"].lstrip("-")) != 0
+                        or review["status"] == "unmatched_lots" and review["has_allocations"]
+                        or review["status"] == "unknown_costs" and not review["has_allocations"]):
+                    sale_mismatches += 1
+            if sale_mismatches:
+                findings.append(IntegrityFinding("sale_lot_allocation", "error", "FIFO-Zuordnungen, Verkaufsmenge, Ergebnisanteile oder Lot-Prüfvermerke sind unvollständig.", int(sale_mismatches)))
+            audit_guard_count = connection.execute(
+                "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN ('manual_change_log_no_update','manual_change_log_no_delete')"
+            ).fetchone()[0]
+            future_audit_rows = connection.execute("SELECT count(*) FROM manual_change_log WHERE data_revision>?", (revision,)).fetchone()[0]
+            if audit_guard_count != 2 or future_audit_rows:
+                findings.append(IntegrityFinding("audit_log", "error", "Änderungsprotokoll-Schutz oder Revisionsbezug ist beschädigt.",
+                                                 int(2 - audit_guard_count) + int(future_audit_rows)))
+            pending = connection.execute("SELECT count(*) FROM document_delete_outbox").fetchone()[0]
+            if pending:
+                findings.append(IntegrityFinding("pending_outbox", "warning", "Dateilöschungen warten in der Outbox.", int(pending)))
+            connection.rollback()
+            return IntegrityReport(revision, tuple(findings))
+        finally:
+            connection.close()
+
+    @staticmethod
+    def _expected_balance_index(connection: sqlite3.Connection):
+        keys = connection.execute("SELECT DISTINCT p.account_id, p.currency, p.instrument_id FROM positions p").fetchall()
+        expected = {}
+        for key in keys:
+            account_id, currency, instrument_id = key["account_id"], key["currency"], key["instrument_id"]
+            asset_key = f"CURRENCY:{currency}" if currency else f"INSTRUMENT:{instrument_id}"
+            params = (account_id, currency, currency, instrument_id, instrument_id)
+            openings = connection.execute(
+                "SELECT o.effective_date,p.amount_decimal,p.quantity_decimal FROM opening_entries o JOIN positions p ON p.position_id=o.position_id "
+                "WHERE p.account_id=? AND ((? IS NOT NULL AND p.currency=?) OR (? IS NOT NULL AND p.instrument_id=?)) ORDER BY o.effective_date", params).fetchall()
+            positions = connection.execute(
+                "SELECT p.effective_date,p.amount_decimal,p.quantity_decimal,e.completeness,e.event_id FROM positions p JOIN events e ON e.event_id=p.event_id "
+                "LEFT JOIN opening_entries o ON o.event_id=e.event_id WHERE p.account_id=? AND o.event_id IS NULL "
+                "AND ((? IS NOT NULL AND p.currency=?) OR (? IS NOT NULL AND p.instrument_id=?)) ORDER BY p.effective_date,p.position_id", params).fetchall()
+            resets = connection.execute("SELECT effective_date,residual_quantity FROM corporate_action_resets WHERE account_id=? AND instrument_id=? ORDER BY effective_date", (account_id,instrument_id)).fetchall() if instrument_id else ()
+            by_date = {}
+            for row in openings:
+                by_date.setdefault(row["effective_date"], [[], []])[0].append(row)
+            for row in positions:
+                by_date.setdefault(row["effective_date"], [[], []])[1].append(row)
+            for row in resets:
+                by_date.setdefault(row["effective_date"], [[], []])[0].append(row)
+            running, known, complete = "0", False, True
+            for day in sorted(by_date):
+                opening_rows, position_rows = by_date[day]
+                if opening_rows:
+                    known, running, complete = True, "0", True
+                    reset_rows = [row for row in opening_rows if "residual_quantity" in row.keys()]
+                    if reset_rows:
+                        running = reset_rows[-1]["residual_quantity"]
+                        opening_rows = [row for row in opening_rows if "residual_quantity" not in row.keys()]
+                if resets and day in {row["effective_date"] for row in resets}:
+                    reset_event_ids = {row[0] for row in connection.execute("SELECT event_id FROM corporate_action_resets WHERE account_id=? AND instrument_id=? AND effective_date=?", (account_id,instrument_id,day))}
+                    position_rows = [row for row in position_rows if row["event_id"] not in reset_event_ids]
+                day_rows = (*opening_rows, *position_rows)
+                values = [row["amount_decimal"] if currency else row["quantity_decimal"] for row in day_rows]
+                if known:
+                    running = sum_decimal_text((running, *(value for value in values if value is not None)))
+                    complete = complete and all(value is not None and ("completeness" not in row.keys() or row["completeness"] == "complete") for row, value in zip(day_rows, values))
+                expected[(account_id, asset_key, day)] = (running if known else None, None, ("complete" if complete else "incomplete") if known else "unknown")
+        return expected
 
     def _stored_document_path(self, relative_path: str) -> Path:
         relative = Path(relative_path)
@@ -240,7 +549,9 @@ class SQLiteStore:
                 raise ValueError("Dokument muss vor den Metadaten atomar abgelegt sein")
             connection.execute("INSERT INTO documents(document_id, sha256, original_name, relative_path, media_type, imported_at) VALUES (?, ?, ?, ?, ?, ?)",
                                (document_id, digest, name, relative_path, media_type, imported_at))
-            self._bump_metadata_revision(connection, refresh_index_revision=False)
+            # Ein neuer Beleg ändert keine Bestände; der unveränderte Index bleibt
+            # fachlich gültig und muss nur auf die gemeinsame Datenrevision folgen.
+            self._bump_metadata_revision(connection)
             return Document(document_id, name, media_type or "application/pdf", file_path.stat().st_size, digest), False
 
     def find_document_by_hash(self, digest: str) -> Document | None:
@@ -441,8 +752,189 @@ class SQLiteStore:
                 row["document_count"], row["completed_documents"], False,
             )
 
+    def preview_delete_imports(self, import_ids: tuple[str, ...]):
+        """Liefert ohne Schreibzugriff Buchungsblocker und Instrumentherkünfte der Auswahl."""
+        from portman_v10.application.contracts import DeleteImportContribution, DeleteImportPreview
+
+        selected = tuple(sorted(set(value for value in import_ids if value)))
+        if not selected:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Mindestens ein Import muss ausgewählt sein")
+        connection = self.connect()
+        try:
+            connection.execute("BEGIN")
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            marks = ",".join("?" for _ in selected)
+            found = {row[0] for row in connection.execute(
+                f"SELECT import_id FROM imports WHERE import_id IN ({marks})", selected)}
+            if found != set(selected):
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Mindestens ein Import wurde nicht gefunden")
+            blocking = tuple(DeleteImportContribution(
+                row["import_id"], row["target_type"], row["target_id"],
+                "Buchungsbeitrag" if row["target_type"] in {"event", "account"} else "Nicht freigebbare Instrumentherkunft",
+            ) for row in connection.execute(
+                f"SELECT c.import_id,c.target_type,COALESCE(c.event_id,c.account_id,c.instrument_id) AS target_id "
+                f"FROM import_contributions c WHERE c.import_id IN ({marks}) AND NOT (c.target_type='instrument' AND c.action='create') "
+                "ORDER BY c.import_id,c.target_type,target_id", selected))
+            origins = []
+            for row in connection.execute(
+                f"SELECT c.import_id,c.instrument_id,i.name FROM import_contributions c JOIN instruments i ON i.instrument_id=c.instrument_id "
+                f"WHERE c.import_id IN ({marks}) AND c.target_type='instrument' AND c.action='create' ORDER BY c.import_id,c.instrument_id", selected):
+                used_position = connection.execute("SELECT 1 FROM positions WHERE instrument_id=? LIMIT 1", (row["instrument_id"],)).fetchone()
+                used_lot = connection.execute("SELECT 1 FROM acquisition_lots WHERE instrument_id=? LIMIT 1", (row["instrument_id"],)).fetchone()
+                active_origin = connection.execute(
+                    "SELECT 1 FROM import_contributions c JOIN imports i ON i.import_id=c.import_id "
+                    "WHERE c.instrument_id=? AND c.target_type='instrument' AND c.action='create' AND i.status='committed' LIMIT 1",
+                    (row["instrument_id"],)).fetchone()
+                reason = ("Instrument ist in einer Position verwendet" if used_position else
+                          "Instrument ist in einem Anschaffungslot verwendet" if used_lot else
+                          "Instrumentherkunft eines aktiven Imports" if active_origin else
+                          f"Instrumentherkunft kann freigegeben werden: {row['name']}")
+                origins.append(DeleteImportContribution(row["import_id"], "instrument", row["instrument_id"], reason, row["name"]))
+            connection.commit()
+            return DeleteImportPreview(selected, revision, blocking, tuple(origins))
+        finally:
+            connection.close()
+
+    def delete_imports(self, import_ids: tuple[str, ...], expected_data_revision: int, request_id: str | None = None,
+                       release_instrument_origins: bool = False) -> int:
+        """Löscht eine Auswahl atomar und plant nicht mehr referenzierte Dokumente zur Bereinigung ein."""
+        import_ids = tuple(sorted(set(value for value in import_ids if value)))
+        if not import_ids:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Mindestens ein Import muss ausgewählt sein")
+        input_hash = sha256(json.dumps({"import_ids": import_ids, "expected_data_revision": expected_data_revision,
+                                        "release_instrument_origins": release_instrument_origins},
+                                       sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        request_id = request_id or f"delete-imports-{input_hash}"
+        if not request_id.strip():
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "request_id darf nicht leer sein")
+        with self.transaction() as connection:
+            previous = connection.execute("SELECT command_type,input_hash,result_text FROM operations WHERE request_id=?", (request_id,)).fetchone()
+            if previous:
+                if previous["command_type"] != "delete_imports" or previous["input_hash"] != input_hash:
+                    raise ApplicationError(ErrorCode.REQUEST_ID_REUSED, "request_id wurde bereits für eine andere Eingabe verwendet")
+                return int(json.loads(previous["result_text"])["deleted_count"])
+            current_revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            if current_revision != expected_data_revision:
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Datenrevision ist veraltet")
+            placeholders = ",".join("?" for _ in import_ids)
+            rows = connection.execute(
+                f"SELECT i.import_id,i.status AS import_status,j.job_id,j.state AS job_status "
+                f"FROM imports i LEFT JOIN import_jobs j ON j.import_id=i.import_id "
+                f"WHERE i.import_id IN ({placeholders})", import_ids,
+            ).fetchall()
+            if len(rows) != len(import_ids):
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Mindestens ein Import wurde nicht gefunden")
+            for row in rows:
+                allowed = row["import_status"] in {"cancelled", "failed"} and row["job_status"] == row["import_status"]
+                allowed = allowed or (row["import_status"] == "rolled_back" and row["job_status"] == "completed")
+                if not allowed:
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Nur abgebrochene, fehlgeschlagene oder zurückgenommene Importe können gelöscht werden")
+            contribution_rows = connection.execute(
+                f"SELECT c.import_id,c.target_type,c.action,c.instrument_id,i.name "
+                f"FROM import_contributions c LEFT JOIN instruments i ON i.instrument_id=c.instrument_id "
+                f"WHERE c.import_id IN ({placeholders})", import_ids,
+            ).fetchall()
+            origins_to_release = []
+            for contribution in contribution_rows:
+                if contribution["target_type"] != "instrument" or contribution["action"] != "create":
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Mindestens ein Import hat noch Buchungsbeiträge; nichts wurde gelöscht")
+                instrument_id = contribution["instrument_id"]
+                if not release_instrument_origins:
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Mindestens ein Import hat noch eine verbliebene Instrumentherkunft; nichts wurde gelöscht")
+                if connection.execute("SELECT 1 FROM positions WHERE instrument_id=? LIMIT 1", (instrument_id,)).fetchone():
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, f"Instrumentherkunft {instrument_id} ist noch in einer Position verwendet; nichts wurde gelöscht")
+                if connection.execute("SELECT 1 FROM acquisition_lots WHERE instrument_id=? LIMIT 1", (instrument_id,)).fetchone():
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, f"Instrumentherkunft {instrument_id} ist noch in einem Anschaffungslot verwendet; nichts wurde gelöscht")
+                if connection.execute(
+                    "SELECT 1 FROM import_contributions c JOIN imports i ON i.import_id=c.import_id "
+                    "WHERE c.instrument_id=? AND c.import_id NOT IN (" + placeholders + ") "
+                    "AND c.target_type='instrument' AND c.action='create' AND i.status='committed' LIMIT 1",
+                    (instrument_id, *import_ids),
+                ).fetchone():
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, f"Instrumentherkunft {instrument_id} wird von einem aktiven Import verwendet; nichts wurde gelöscht")
+                origins_to_release.append((contribution["import_id"], instrument_id, contribution["name"]))
+            if origins_to_release:
+                revision_for_audit = current_revision + 1
+                for origin_import_id, instrument_id, instrument_name in origins_to_release:
+                    self._record_manual_change(connection, revision_for_audit, "instrument_origin", instrument_id,
+                                               "update", {"import_id": origin_import_id, "name": instrument_name},
+                                               {"origin_released": True})
+                connection.execute(
+                    f"DELETE FROM import_contributions WHERE import_id IN ({placeholders}) AND target_type='instrument' AND action='create'",
+                    import_ids,
+                )
+
+            connection.execute(f"DELETE FROM tax_consumption_sources WHERE import_id IN ({placeholders})", import_ids)
+            connection.execute("DELETE FROM tax_consumption_statements WHERE NOT EXISTS (SELECT 1 FROM tax_consumption_sources s WHERE s.statement_id=tax_consumption_statements.statement_id)")
+
+            document_ids = {row[0] for row in connection.execute(
+                f"SELECT document_id FROM import_documents WHERE import_id IN ({placeholders}) "
+                f"UNION SELECT jd.document_id FROM import_job_documents jd JOIN import_jobs j ON j.job_id=jd.job_id "
+                f"WHERE j.import_id IN ({placeholders})", (*import_ids, *import_ids))}
+            job_ids = tuple(row["job_id"] for row in rows if row["job_id"])
+            # Rücknahmeberichte sind gespeicherte Replay-Ergebnisse. Entferne ganze
+            # Berichte, die eine dauerhaft gelöschte Import-ID nennen.
+            connection.execute(
+                "DELETE FROM operations WHERE command_type='rollback_imports' AND request_id IN ("
+                "SELECT o.request_id FROM operations o, json_each(o.result_text,'$.removed_import_ids') r "
+                f"WHERE r.value IN ({placeholders}))", import_ids,
+            )
+            connection.execute(f"DELETE FROM import_review_decisions WHERE import_id IN ({placeholders})", import_ids)
+            connection.execute(f"DELETE FROM import_previews WHERE import_id IN ({placeholders})", import_ids)
+            if job_ids:
+                connection.execute(f"DELETE FROM import_job_documents WHERE job_id IN ({','.join('?' for _ in job_ids)})", job_ids)
+            connection.execute(f"DELETE FROM import_documents WHERE import_id IN ({placeholders})", import_ids)
+            connection.execute(f"DELETE FROM import_jobs WHERE import_id IN ({placeholders})", import_ids)
+            connection.execute(f"DELETE FROM imports WHERE import_id IN ({placeholders})", import_ids)
+
+            for document_id in document_ids:
+                referenced = connection.execute(
+                    "SELECT 1 FROM event_documents WHERE document_id=? "
+                    "UNION ALL SELECT 1 FROM import_documents WHERE document_id=? "
+                    "UNION ALL SELECT 1 FROM import_job_documents WHERE document_id=? "
+                    "UNION ALL SELECT 1 FROM import_contributions WHERE document_id=? "
+                    "UNION ALL SELECT 1 FROM tax_consumption_sources WHERE document_id=? LIMIT 1",
+                    (document_id, document_id, document_id, document_id, document_id),
+                ).fetchone()
+                if referenced:
+                    continue
+                document = connection.execute("SELECT relative_path FROM documents WHERE document_id=?", (document_id,)).fetchone()
+                if document is None:
+                    continue
+                connection.execute(
+                    "INSERT OR IGNORE INTO document_delete_outbox(document_id,relative_path,created_at) VALUES(?,?,?)",
+                    (document_id, document["relative_path"], datetime.now().astimezone().isoformat()),
+                )
+                connection.execute("DELETE FROM documents WHERE document_id=?", (document_id,))
+            revision = self._bump_metadata_revision(connection, refresh_index_revision=False)
+            connection.execute("DELETE FROM rollback_plans WHERE data_revision<>?", (revision,))
+            connection.execute("INSERT INTO operations(request_id,command_type,input_hash,result_text,completed_at) VALUES(?, 'delete_imports', ?, ?, ?)",
+                               (request_id, input_hash, json.dumps({"deleted_count": len(import_ids)}, sort_keys=True), datetime.now().astimezone().isoformat()))
+            return len(import_ids)
+
+    def process_document_delete_outbox(self, delete_file) -> int:
+        """Löscht Outboxdateien unter Schreibsperre; Fehler lassen den Auftrag wiederholbar stehen."""
+        removed = 0
+        while True:
+            try:
+                with self.transaction() as connection:
+                    row = connection.execute(
+                        "SELECT document_id,relative_path FROM document_delete_outbox ORDER BY created_at,document_id LIMIT 1"
+                    ).fetchone()
+                    if row is None:
+                        return removed
+                    if connection.execute("SELECT 1 FROM documents WHERE relative_path=? LIMIT 1", (row["relative_path"],)).fetchone():
+                        connection.execute("DELETE FROM document_delete_outbox WHERE document_id=?", (row["document_id"],))
+                        continue
+                    delete_file(row["relative_path"])
+                    connection.execute("DELETE FROM document_delete_outbox WHERE document_id=?", (row["document_id"],))
+                    removed += 1
+            except OSError:
+                return removed
+
     def save_review_decision(self, import_id: str, candidate_id: str, preview_revision: int, candidate_revision: int, decision_json: str, *, preview_json: str | None = None) -> None:
         with self.transaction() as connection:
+            previous = connection.execute("SELECT decision_json FROM import_review_decisions WHERE import_id=? AND candidate_id=? ORDER BY preview_revision DESC LIMIT 1", (import_id,candidate_id)).fetchone()
             current = connection.execute("SELECT revision FROM import_previews WHERE import_id=?", (import_id,)).fetchone()
             if current is None:
                 raise KeyError(import_id)
@@ -451,6 +943,9 @@ class SQLiteStore:
             connection.execute("INSERT INTO import_review_decisions(import_id, candidate_id, candidate_revision, preview_revision, decision_json, created_at) VALUES (?, ?, ?, ?, ?, ?)", (import_id, candidate_id, candidate_revision, preview_revision, decision_json, datetime.now().astimezone().isoformat()))
             connection.execute("UPDATE import_previews SET revision=revision+1, normalized_preview_json=COALESCE(?, normalized_preview_json) WHERE import_id=?", (preview_json, import_id))
             connection.execute("UPDATE imports SET preview_revision=preview_revision+1 WHERE import_id=?", (import_id,))
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            self._record_manual_change(connection, revision, "import_review_decision", f"{import_id}:{candidate_id}", "decision",
+                                       {"decision_json": previous[0]} if previous else None, {"decision_json": decision_json})
 
     def replace_import_preview_items(self, import_id: str, expected_revision: int, preview_json: str) -> None:
         with self.transaction() as connection:
@@ -497,8 +992,16 @@ class SQLiteStore:
                     continue
                 decision_record = latest_decisions.get(candidate_id)
                 if not decision_record:
-                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Jeder Buchungskandidat muss ausdrücklich angenommen oder ignoriert werden")
-                candidate_revision, decision_revision, decision = decision_record
+                    auto_link_target = self._auto_finanzreport_link_target(connection, item)
+                    if auto_link_target:
+                        decision = {"decision": "link", "target_id": auto_link_target}
+                    elif self._can_accept_unmatched_finanzreport(item):
+                        decision = {"decision": "accept"}
+                    else:
+                        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Jeder Buchungskandidat muss ausdrücklich angenommen oder ignoriert werden")
+                    candidate_revision, decision_revision = item.revision, stored["revision"]
+                else:
+                    candidate_revision, decision_revision, decision = decision_record
                 if candidate_revision != item.revision or decision_revision > stored["revision"]:
                     raise ApplicationError(ErrorCode.STALE_REVISION, "Kandidatenentscheidung ist nicht zur aktuellen Vorschau passend")
                 action = decision["decision"]
@@ -513,7 +1016,11 @@ class SQLiteStore:
                 if item.conflicts and not (action == "link" and all(value.code in {ErrorCode.POSSIBLE_DUPLICATE, ErrorCode.SOURCE_CONFLICT} for value in item.conflicts)) \
                         and not (action == "accept_unmatched" and self._can_accept_unmatched_finanzreport(item)):
                     raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Widersprüchliche Kandidaten können nicht übernommen werden")
-                unmatched_finanzreport = action == "accept_unmatched" and self._can_accept_unmatched_finanzreport(item)
+                unmatched_finanzreport = action in {"accept", "accept_unmatched"} and self._can_accept_unmatched_finanzreport(item)
+                baader_candidate = (item.plugin_id, item.handler_id, item.kind) in {
+                    ("baader.pdf", "wertpapierabrechnung", "BUY"),
+                    ("baader.pdf", "wertpapierabrechnung", "SELL"),
+                }
                 if unmatched_finanzreport:
                     movement = item.movements[0]
                     account = connection.execute("SELECT kind,currency FROM accounts WHERE account_id=?", (movement.account_id,)).fetchone()
@@ -521,13 +1028,32 @@ class SQLiteStore:
                         raise ApplicationError(ErrorCode.UNRESOLVED_ACCOUNT, "Finanzreport-Ziel muss ein Geldkonto mit derselben Währung sein")
                 linked_finanzreport_match = (
                     action == "link"
-                    and (item.plugin_id, item.handler_id, item.kind) == ("comdirect.finanzreport", "finanzreport", "CASH_BOOKING")
+                    and (
+                        (item.plugin_id, item.handler_id, item.kind) == ("comdirect.finanzreport", "finanzreport", "CASH_BOOKING")
+                        or (item.plugin_id, item.handler_id, item.kind) in {
+                            ("user.comdirect-ertraege", "wertpapierkauf", "BUY"),
+                            ("user.comdirect-ertraege", "wertpapierverkauf", "SELL"),
+                            ("user.comdirect-ertraege", "einloesung", "REDEMPTION"),
+                            ("user.comdirect-ertraege", "dividendengutschrift", "DIVIDEND"),
+                            ("user.comdirect-ertraege", "ertragsgutschrift", "DIVIDEND"),
+                        }
+                    )
                     and set(item.missing_fields) == {"Bankreferenz fehlt oder ist nicht eindeutig; Dubletten können nicht sicher automatisch zugeordnet werden"}
                     and item.review_status == "needs_review"
                     and decision.get("target_id")
                     and any(value.code == ErrorCode.POSSIBLE_DUPLICATE and value.related_event_id == decision.get("target_id") for value in item.conflicts)
                 )
-                if (item.missing_fields or item.review_status != "complete_candidate") and not (unmatched_finanzreport or linked_finanzreport_match):
+                target = connection.execute("SELECT kind FROM events WHERE event_id=?", (decision.get("target_id"),)).fetchone() if decision.get("target_id") else None
+                linked_baader_complement = (
+                    action == "link" and baader_candidate and not item.warnings
+                    and set(item.missing_fields) == {"Geldbewegung ist nur erwartet, noch nicht tatsächlich gebucht"}
+                    and item.review_status == "needs_review" and target is not None
+                    and self._can_link_finanzreport_evidence(connection, item, decision.get("target_id"), target["kind"])
+                    and any(value.code == ErrorCode.POSSIBLE_DUPLICATE and value.related_event_id == decision.get("target_id") for value in item.conflicts)
+                )
+                if baader_candidate and action != "link":
+                    raise ApplicationError(ErrorCode.UNSUPPORTED_DOCUMENT, "Baader-Wertpapierabrechnungen dürfen nur als Zweitbeleg zu einer tatsächlichen Kontobewegung verknüpft werden")
+                if (item.missing_fields or item.review_status != "complete_candidate") and not (unmatched_finanzreport or linked_finanzreport_match or linked_baader_complement):
                     raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Unvollständige Kandidaten können nicht übernommen werden")
                 booking_kinds = {
                     ("user.comdirect-ertraege", "wertpapierkauf"): {"BUY"},
@@ -536,6 +1062,7 @@ class SQLiteStore:
                     ("user.comdirect-ertraege", "dividendengutschrift"): {"DIVIDEND"},
                     ("user.comdirect-ertraege", "ertragsgutschrift"): {"DIVIDEND"},
                     ("comdirect.finanzreport", "finanzreport"): {"CASH_BOOKING"},
+                    ("baader.pdf", "wertpapierabrechnung"): {"BUY", "SELL"},
                 }
                 if item.plugin_id is not None and item.kind not in booking_kinds.get((item.plugin_id, item.handler_id), set()):
                     raise ApplicationError(ErrorCode.UNSUPPORTED_DOCUMENT, "Für diesen Parserhandler und Vorgangstyp ist noch kein sicherer V10-Übernahmepfad implementiert")
@@ -575,7 +1102,8 @@ class SQLiteStore:
                         raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Sichere Referenz zeigt auf ein anderes Ereignis als die Entscheidung")
                     event_id = target_id
                     stored_event = connection.execute("SELECT kind FROM events WHERE event_id=?", (event_id,)).fetchone()
-                    if stored_event is None or stored_event["kind"] != item.kind:
+                    if stored_event is None or (stored_event["kind"] != item.kind
+                                                and not self._can_link_finanzreport_evidence(connection, item, event_id, stored_event["kind"])):
                         raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Verknüpfungsziel fehlt oder hat einen anderen Vorgangstyp")
                     self._link_complement(connection, item, event_id, command.import_id, now)
                     linked.append(event_id)
@@ -597,6 +1125,7 @@ class SQLiteStore:
                     self._insert_import_event(connection, item, event_id, command.import_id, now, reference, context, import_row)
                     created.append(event_id)
 
+            self._persist_tax_consumption(connection, tuple(preview_items.values()), command.import_id)
             revision = self._bump_metadata_revision(connection, refresh_index_revision=False)
             self._refresh_touched_balance_index(connection, candidates, created, revision)
             report = CommitReport(command.import_id, tuple(dict.fromkeys((*created, *linked))), revision, False,
@@ -610,13 +1139,35 @@ class SQLiteStore:
                                (now, command.import_id))
             return report
 
+    def _persist_tax_consumption(self, connection, items, import_id):
+        for item in items:
+            if not item.document_id:
+                continue
+            source_documents = tuple(value for value in item.document_id.split("|") if value)
+            for component in item.components:
+                if component.category != "tax_detail" or component.kind != "exemption_order_used":
+                    continue
+                if not component.tax_year or not component.source_event_key or not component.tax_account_id:
+                    continue
+                subjects = tuple(row[0] for row in connection.execute(
+                    "SELECT tax_subject_id FROM tax_subject_accounts WHERE account_id=? ORDER BY tax_subject_id",
+                    (component.tax_account_id,)))
+                if len(subjects) != 1:
+                    continue
+                self._insert_tax_consumption(connection, TaxConsumptionInput(
+                    subjects[0], component.tax_year, component.amount, "individual", component.tax_as_of,
+                    "complete" if component.amount is not None else "unknown", component.source_event_key,
+                    source_documents, import_id,
+                ))
+
     @staticmethod
     def _can_accept_unmatched_finanzreport(item):
-        """Explizite Neuanlage ohne Bankreferenz, nur für belegte Einzel-Geldzeilen."""
+        """Automatische Neuanlage nur nach dokumentiertem Kein-Treffer und belegter Einzel-Geldzeile."""
         expected_missing = "Bankreferenz fehlt oder ist nicht eindeutig; Dubletten können nicht sicher automatisch zugeordnet werden"
         if (item.plugin_id, item.handler_id, item.kind) != ("comdirect.finanzreport", "finanzreport", "CASH_BOOKING"):
             return False
-        if item.warnings or item.review_status != "needs_review" or set(item.missing_fields) != {expected_missing}:
+        if (item.review_status != "needs_review" or set(item.missing_fields) != {expected_missing}
+                or len(item.warnings) != 1 or item.warnings[0].code != "FINANZREPORT_NO_MATCH"):
             return False
         if dict(item.references).get("bank_reference_status") == "RECOGNIZED" or dict(item.references).get("bank_reference"):
             return False
@@ -629,6 +1180,24 @@ class SQLiteStore:
                 or not movement.currency or not movement.account_id or not movement.date or movement.status != "ACTUAL"):
             return False
         return True
+
+    @staticmethod
+    def _auto_finanzreport_link_target(connection, item):
+        """Liefert nur ein einziges, in der Vorschau exakt geprüftes Verknüpfungsziel."""
+        expected_missing = "Bankreferenz fehlt oder ist nicht eindeutig; Dubletten können nicht sicher automatisch zugeordnet werden"
+        if ((item.plugin_id, item.handler_id, item.kind) != ("comdirect.finanzreport", "finanzreport", "CASH_BOOKING")
+                or item.review_status != "needs_review" or set(item.missing_fields) != {expected_missing}
+                or item.warnings or len(item.conflicts) != 1
+                or item.conflicts[0].code != ErrorCode.POSSIBLE_DUPLICATE
+                or not item.conflicts[0].related_event_id):
+            return None
+        if dict(item.references).get("bank_reference_status") == "RECOGNIZED" or dict(item.references).get("bank_reference"):
+            return None
+        target_id = item.conflicts[0].related_event_id
+        target = connection.execute("SELECT kind FROM events WHERE event_id=?", (target_id,)).fetchone()
+        if target is None or not SQLiteStore._can_link_finanzreport_evidence(connection, item, target_id, target["kind"]):
+            return None
+        return target_id
 
     def preview_rollback(self, selection):
         """Erstellt und speichert einen revisionsgebundenen, unverändernden Rücknahmeplan."""
@@ -682,6 +1251,10 @@ class SQLiteStore:
                 remaining = connection.execute(
                     f"SELECT 1 FROM import_contributions c LEFT JOIN imports i ON i.import_id=c.import_id WHERE c.event_id=? AND (c.source_kind='manual' OR (c.import_id NOT IN ({marks}) AND i.status='committed')) LIMIT 1",
                     (event_id, *import_ids)).fetchone()
+                if not remaining:
+                    remaining = connection.execute(
+                        "SELECT 1 FROM cash_flow_classifications WHERE event_id=? AND source_kind='manual' LIMIT 1", (event_id,)
+                    ).fetchone()
                 if remaining:
                     retained_events.add(event_id)
                     continue
@@ -691,18 +1264,29 @@ class SQLiteStore:
                 opening = connection.execute("SELECT 1 FROM opening_entries WHERE event_id=?", (event_id,)).fetchone()
                 correction = connection.execute("SELECT event_id FROM events WHERE correction_of_event_id=? ORDER BY event_id", (event_id,)).fetchall()
                 allocation = connection.execute("SELECT 1 FROM lot_allocations WHERE event_id=? LIMIT 1", (event_id,)).fetchone()
+                corporate_action = connection.execute("SELECT 1 FROM corporate_action_resets WHERE event_id=? LIMIT 1", (event_id,)).fetchone()
+                dependent_action = connection.execute("SELECT event_id FROM corporate_action_lot_sources WHERE lot_id IN (SELECT lot_id FROM corporate_action_lot_sources WHERE event_id=?) AND event_id<>? ORDER BY event_id LIMIT 1", (event_id,event_id)).fetchone() if corporate_action else None
                 manual = connection.execute(
                     f"SELECT 1 FROM import_contributions c LEFT JOIN imports i ON i.import_id=c.import_id WHERE c.event_id=? AND (c.source_kind='manual' OR (c.import_id NOT IN ({marks}) AND i.status='committed')) LIMIT 1",
                     (event_id, *import_ids)).fetchone()
+                if not manual:
+                    manual = connection.execute(
+                        "SELECT 1 FROM cash_flow_classifications WHERE event_id=? AND source_kind='manual' LIMIT 1", (event_id,)
+                    ).fetchone()
                 if opening:
                     dependencies.append(f"Vorgang {event_id}: manueller Eröffnungsbestand bleibt erhalten und blockiert die Löschung")
                 if correction:
                     dependencies.append(f"Vorgang {event_id}: wird von späterer Korrektur {correction[0][0]} referenziert")
                 if allocation:
                     dependencies.append(f"Vorgang {event_id}: besitzt Anschaffungstranchen-/Transferzuordnungen ohne selektive Provenienz")
+                if dependent_action:
+                    dependencies.append(f"Vorgang {event_id}: wird von späterer Kapitalmaßnahme {dependent_action[0]} verwendet")
+                sale_dependency = connection.execute("SELECT event_id FROM sale_lot_allocations WHERE lot_id IN (SELECT lot_id FROM acquisition_lots WHERE origin_position_id IN (SELECT position_id FROM positions WHERE event_id=?)) LIMIT 1", (event_id,)).fetchone()
+                if sale_dependency:
+                    dependencies.append(f"Vorgang {event_id}: Anschaffungslot wird von Verkauf {sale_dependency[0]} verwendet")
                 if manual:
                     dependencies.append(f"Vorgang {event_id}: enthält manuell oder durch verbleibende Quellen getragene Beiträge")
-                if not (opening or correction or allocation or manual):
+                if not (opening or correction or allocation or dependent_action or sale_dependency or manual):
                     removable_events.append(event_id)
 
         for contribution in contributions:
@@ -713,14 +1297,45 @@ class SQLiteStore:
                 f"SELECT 1 FROM import_contributions c LEFT JOIN imports i ON i.import_id=c.import_id WHERE c.event_id=? AND c.field_name=? AND (c.source_kind='manual' OR (c.import_id NOT IN ({marks}) AND i.status='committed')) LIMIT 1",
                 (contribution["event_id"], contribution["field_name"], *import_ids)).fetchone()
             if not remaining_position_source:
+                remaining_position_source = connection.execute(
+                    "SELECT 1 FROM cash_flow_classifications WHERE event_id=? AND source_kind='manual' LIMIT 1",
+                    (contribution["event_id"],),
+                ).fetchone()
+            if not remaining_position_source:
                 allocation = connection.execute("SELECT event_id FROM lot_allocations WHERE position_id=? LIMIT 1", (position_id,)).fetchone()
-                if allocation:
-                    dependencies.append(f"Position {position_id}: durch Anschaffungstranche/Transfer {allocation[0]} referenziert")
+                action_allocation = connection.execute("SELECT event_id FROM corporate_action_lot_sources WHERE source_position_id=? ORDER BY event_id LIMIT 1", (position_id,)).fetchone()
+                sale_allocation = connection.execute("SELECT event_id FROM sale_lot_allocations WHERE lot_id IN (SELECT lot_id FROM acquisition_lots WHERE origin_position_id=?) LIMIT 1", (position_id,)).fetchone()
+                if allocation or action_allocation or sale_allocation:
+                    dependency_event = allocation[0] if allocation else action_allocation[0] if action_allocation else sale_allocation[0]
+                    dependencies.append(f"Position {position_id}: durch Anschaffungstranche/Transfer {dependency_event} referenziert")
                 else:
                     remove_position_ids.add(position_id)
 
+        # Ein Kapitalmaßnahmen-Ereignis ist selbst Quelle der Folge-Lots.
+        # Seine Herkunftsposition darf nur entfallen, wenn das Event entfernbar ist.
         for event_id in removable_events:
             remove_position_ids.update(row[0] for row in connection.execute("SELECT position_id FROM positions WHERE event_id=?", (event_id,)))
+
+        for position_id in sorted(remove_position_ids):
+            removable_event_marks = ",".join("?" for _ in removable_events)
+            dependent_transfer = connection.execute(
+                f"SELECT a.event_id FROM acquisition_lots l JOIN lot_allocations a ON a.lot_id=l.lot_id "
+                f"WHERE l.origin_position_id=? AND a.event_id NOT IN ({removable_event_marks}) ORDER BY a.event_id LIMIT 1",
+                (position_id, *removable_events),
+            ).fetchone() if removable_events else connection.execute(
+                "SELECT a.event_id FROM acquisition_lots l JOIN lot_allocations a ON a.lot_id=l.lot_id "
+                "WHERE l.origin_position_id=? ORDER BY a.event_id LIMIT 1", (position_id,)
+            ).fetchone()
+            dependent_action = connection.execute(
+                "SELECT event_id FROM corporate_action_lot_sources WHERE source_position_id=? AND event_id NOT IN (" + removable_event_marks + ") ORDER BY event_id LIMIT 1",
+                (position_id, *removable_events),
+            ).fetchone() if removable_events else connection.execute(
+                "SELECT event_id FROM corporate_action_lot_sources WHERE source_position_id=? ORDER BY event_id LIMIT 1", (position_id,)
+            ).fetchone()
+            if dependent_transfer:
+                dependencies.append(f"Position {position_id}: Herkunftslot wird von späterem Transfer {dependent_transfer[0]} verwendet")
+            if dependent_action:
+                dependencies.append(f"Position {position_id}: wird von späterer Kapitalmaßnahme {dependent_action[0]} verwendet")
 
         # Migration 0006 kann auf Datenstände treffen, deren ältere Imports noch keine
         # positionspezifischen Beiträge geschrieben haben. In dem Fall schützt eine
@@ -742,6 +1357,10 @@ class SQLiteStore:
             manual_position_support = connection.execute(
                 "SELECT 1 FROM import_contributions WHERE event_id=? AND source_kind='manual' AND (field_name='event' OR field_name LIKE 'position:%') LIMIT 1",
                 (event_id,)).fetchone()
+            if not manual_position_support:
+                manual_position_support = connection.execute(
+                    "SELECT 1 FROM cash_flow_classifications WHERE event_id=? AND source_kind='manual' LIMIT 1", (event_id,)
+                ).fetchone()
             if not other_position_support and not manual_position_support:
                 remove_position_ids.update(row[0] for row in connection.execute("SELECT position_id FROM positions WHERE event_id=?", (event_id,)))
 
@@ -840,6 +1459,16 @@ class SQLiteStore:
                         f"WHERE c.event_id=? AND c.field_name=? AND (c.import_id IS NULL OR (c.import_id NOT IN ({placeholders}) AND i.status='committed')) LIMIT 1",
                         (event_id, field, *import_ids)).fetchone()
                     if remaining:
+                        if field in {"counterparty", "purpose"}:
+                            evidence_rows = connection.execute(
+                                f"SELECT c.source_evidence_ids_json FROM import_contributions c LEFT JOIN imports i ON i.import_id=c.import_id "
+                                f"WHERE c.event_id=? AND c.field_name=? AND (c.import_id IS NULL OR (c.import_id NOT IN ({placeholders}) AND i.status='committed'))",
+                                (event_id, field, *import_ids),
+                            ).fetchall()
+                            active_evidence = tuple(sorted({evidence_id for item in evidence_rows
+                                                            for evidence_id in json.loads(item[0] or "[]")}))
+                            connection.execute(f"UPDATE events SET {field}_evidence_ids_json=?,revision=revision+1 WHERE event_id=?",
+                                               (json.dumps(active_evidence), event_id))
                         continue
                     origins = connection.execute(
                         "SELECT * FROM import_contributions WHERE event_id=? AND field_name=? AND action IN ('create','set') AND value_text IS NOT NULL ORDER BY created_at DESC, contribution_id DESC",
@@ -847,13 +1476,19 @@ class SQLiteStore:
                     if not origins:
                         continue
                     origin = origins[0]
-                    if field in {"original_text", "bank_reference"}:
+                    if field in {"original_text", "bank_reference", "kind"}:
                         current_row = connection.execute(f"SELECT {field} FROM events WHERE event_id=?", (event_id,)).fetchone()
                         if current_row and current_row[0] == origin["value_text"]:
                             if field == "bank_reference":
                                 connection.execute("UPDATE events SET bank_reference=?,reference_context=NULL,revision=revision+1 WHERE event_id=?", (origin["previous_value_text"], event_id))
-                            else:
+                            elif field == "original_text":
                                 connection.execute("UPDATE events SET original_text=?,revision=revision+1 WHERE event_id=?", (origin["previous_value_text"], event_id))
+                            else:
+                                connection.execute("UPDATE events SET kind=?,revision=revision+1 WHERE event_id=?", (origin["previous_value_text"], event_id))
+                    elif field in {"counterparty", "purpose"}:
+                        current_row = connection.execute(f"SELECT {field} FROM events WHERE event_id=?", (event_id,)).fetchone()
+                        if current_row and current_row[0] == origin["value_text"]:
+                            connection.execute(f"UPDATE events SET {field}=NULL,{field}_evidence_ids_json='[]',revision=revision+1 WHERE event_id=?", (event_id,))
                     elif field.startswith("component:"):
                         component_id = field.split(":", 1)[1]
                         value = connection.execute("SELECT amount_decimal||'|'||currency FROM event_components WHERE component_id=?", (component_id,)).fetchone()
@@ -900,12 +1535,35 @@ class SQLiteStore:
 
                 # Nur Events ohne verbleibende Evidenz löschen. SQLite-FKs und explizite
                 # Abhängigkeitsprüfung verhindern das Entfernen manueller/gekoppelter Daten.
+                if details["removable_events"]:
+                    removable_marks = ",".join("?" for _ in details["removable_events"])
+                    # Allokationen eines gemeinsam zurückgenommenen Transfers lösen sich vor
+                    # den Positionen; Herkunftslots werden danach durch den FK mit entfernt.
+                    connection.execute(f"DELETE FROM lot_allocations WHERE event_id IN ({removable_marks})", details["removable_events"])
+                connection.execute(
+                    f"DELETE FROM cash_flow_classifications WHERE source_kind='import' AND import_id IN ({','.join('?' for _ in import_ids)})",
+                    import_ids,
+                )
+                connection.execute(
+                    f"DELETE FROM event_category_assignments WHERE source_kind='rule' AND import_id IN ({','.join('?' for _ in import_ids)})",
+                    import_ids,
+                )
                 for position_id in details["remove_position_ids"]:
                     connection.execute("DELETE FROM positions WHERE position_id=?", (position_id,))
                 for event_id in sorted(removed_events):
-                    remaining = connection.execute("SELECT 1 FROM import_contributions c LEFT JOIN imports i ON i.import_id=c.import_id WHERE c.event_id=? AND (c.source_kind='manual' OR i.status='committed') LIMIT 1", (event_id,)).fetchone()
+                    remaining = connection.execute("SELECT 1 FROM import_contributions c LEFT JOIN imports i ON i.import_id=c.import_id WHERE c.event_id=? AND (c.source_kind='manual' OR i.status='committed') UNION ALL SELECT 1 FROM cash_flow_classifications WHERE event_id=? AND source_kind='manual' UNION ALL SELECT 1 FROM event_category_assignments WHERE event_id=? AND source_kind='manual' LIMIT 1", (event_id, event_id, event_id)).fetchone()
                     if remaining:
                         continue
+                    action_sources = connection.execute(
+                        "SELECT lot_id,original_cost_decimal,cost_currency FROM corporate_action_lot_sources WHERE event_id=?", (event_id,)).fetchall()
+                    for action_source in action_sources:
+                        if action_source["original_cost_decimal"] is not None:
+                            connection.execute("UPDATE acquisition_lots SET original_cost_decimal=?,cost_currency=? WHERE lot_id=?",
+                                               (action_source["original_cost_decimal"],action_source["cost_currency"],action_source["lot_id"]))
+                        else:
+                            connection.execute("UPDATE acquisition_lots SET original_cost_decimal=NULL,cost_currency=NULL WHERE lot_id=?", (action_source["lot_id"],))
+                    connection.execute("DELETE FROM corporate_action_resets WHERE event_id=?", (event_id,))
+                    connection.execute("DELETE FROM corporate_action_lot_sources WHERE event_id=?", (event_id,))
                     connection.execute("DELETE FROM import_contributions WHERE event_id=?", (event_id,))
                     connection.execute("DELETE FROM event_documents WHERE event_id=?", (event_id,))
                     connection.execute("DELETE FROM event_components WHERE event_id=?", (event_id,))
@@ -926,6 +1584,8 @@ class SQLiteStore:
                     connection.execute("DELETE FROM instruments WHERE instrument_id=?", (instrument_id,))
                     removed_instruments.append(instrument_id)
 
+                connection.execute(f"DELETE FROM tax_consumption_sources WHERE import_id IN ({','.join('?' for _ in import_ids)})", import_ids)
+                connection.execute("DELETE FROM tax_consumption_statements WHERE NOT EXISTS (SELECT 1 FROM tax_consumption_sources s WHERE s.statement_id=tax_consumption_statements.statement_id)")
                 connection.execute(f"UPDATE imports SET status='rolled_back' WHERE import_id IN ({','.join('?' for _ in import_ids)})", import_ids)
                 revision = self._bump_metadata_revision(connection, refresh_index_revision=False)
                 self._rebuild_balance_index(connection, revision)
@@ -1039,12 +1699,15 @@ class SQLiteStore:
         if booking_date is None:
             raise ValueError("Übernommener Vorgang benötigt ein belegtes Buchungsdatum")
         completeness = "complete" if not item.missing_fields else "incomplete"
-        connection.execute("INSERT INTO events(event_id, kind, booking_date, trade_date, value_date, original_text, completeness, revision, bank_reference, reference_context) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
-                           (event_id, item.kind, booking_date.isoformat(), self._date(dates.get("trade_date")), self._date(dates.get("value_date")), item.original_text, completeness, reference.strip() if reference else None, context))
-        for field, value in (("original_text", item.original_text), ("bank_reference", reference.strip() if reference else None)):
+        connection.execute("INSERT INTO events(event_id,kind,booking_date,trade_date,value_date,original_text,completeness,revision,bank_reference,reference_context,counterparty,counterparty_key,purpose,counterparty_evidence_ids_json,purpose_evidence_ids_json) VALUES(?,?,?,?,?,?,?,1,?,?,?,?,?,?,?)",
+                           (event_id, item.kind, booking_date.isoformat(), self._date(dates.get("trade_date")), self._date(dates.get("value_date")), item.original_text, completeness, reference.strip() if reference else None, context,
+                            item.counterparty, self._counterparty_key(item.counterparty), item.purpose, json.dumps(item.counterparty_evidence_ids), json.dumps(item.purpose_evidence_ids)))
+        for field, value in (("original_text", item.original_text), ("bank_reference", reference.strip() if reference else None),
+                             ("counterparty", item.counterparty), ("purpose", item.purpose)):
             if value is not None:
-                connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,previous_value_text,value_text,created_at) VALUES(?,?,?,?,'import','event',?,'create',NULL,?,?)",
-                                   (uuid4().hex, import_id, event_id, item.document_id, field, value, now))
+                evidence_ids = getattr(item, f"{field}_evidence_ids", ()) if field in {"counterparty", "purpose"} else ()
+                connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,previous_value_text,value_text,created_at,source_evidence_ids_json) VALUES(?,?,?,?,'import','event',?,'create',NULL,?,?,?)",
+                                   (uuid4().hex, import_id, event_id, item.document_id, field, value, now, json.dumps(evidence_ids)))
         for movement in item.movements:
             if movement.account_id is None or movement.date is None or movement.amount is None:
                 raise ValueError("Unvollständige Bewegung trotz Übernahmefreigabe")
@@ -1061,6 +1724,10 @@ class SQLiteStore:
                          "effective_date": movement.date.isoformat()}
             connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) VALUES(?,?,?,?,'import','event',?,'create',?,?)",
                                (uuid4().hex, import_id, event_id, item.document_id, f"position:{position_id}", json.dumps(signature, sort_keys=True), now))
+            if (item.plugin_id, item.handler_id, item.kind) == ("user.comdirect-ertraege", "wertpapierverkauf", "SELL") and movement.movement_type == "quantity":
+                cash = next((value for value in item.movements if value.movement_type == "cash" and value.account_id == movement.account_id and value.currency), None)
+                self._allocate_sale_lots(connection, event_id, position_id, movement.account_id, movement.instrument_id,
+                                         movement.amount.text, cash.amount.text if cash else None, cash.currency if cash else None)
         for component in item.components:
             if component.category not in {"fee", "tax"}:
                 continue
@@ -1078,12 +1745,71 @@ class SQLiteStore:
                            (event_id, item.document_id, item.candidate_id, "primary"))
         connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) VALUES (?,?,?,?,'import','event','event','create',?,?)",
                            (uuid4().hex, import_id, event_id, item.document_id, json.dumps({"candidate_id": item.candidate_id}), now))
+        self._insert_import_cash_flow_classification(connection, item, event_id, import_id)
+        self._apply_category_rule_to_event(connection, event_id, import_id)
+
+    @classmethod
+    def _apply_category_rule_to_event(cls, connection, event_id: str, import_id: str | None) -> None:
+        row = connection.execute("SELECT counterparty_key FROM events WHERE event_id=?", (event_id,)).fetchone()
+        if row is None or not row["counterparty_key"]:
+            return
+        if connection.execute("SELECT 1 FROM positions WHERE event_id=? AND currency IS NOT NULL AND amount_decimal IS NOT NULL LIMIT 1", (event_id,)).fetchone() is None:
+            return
+        rule = connection.execute(
+            "SELECT rule_id,category_id FROM cash_flow_category_rules WHERE counterparty_key=? AND enabled=1",
+            (row["counterparty_key"],),
+        ).fetchone()
+        if rule is None:
+            return
+        revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+        connection.execute(
+            "INSERT OR IGNORE INTO event_category_assignments(assignment_id,event_id,category_id,source_kind,import_id,rule_id,revision,created_at) VALUES(?,?,?,'rule',?,?,?,?)",
+            (uuid4().hex, event_id, rule["category_id"], import_id, rule["rule_id"], revision, datetime.now().astimezone().isoformat()),
+        )
+
+    @classmethod
+    def _insert_import_cash_flow_classification(cls, connection, item, event_id: str, import_id: str) -> bool:
+        # Nur der strukturierte Dividendengutschrift-Handler belegt hier sicher einen Ertrag.
+        # Käufe, Verkäufe, Reportzeilen und sonstige Geldbewegungen bleiben offen.
+        if (item.plugin_id, item.handler_id, item.kind) not in {
+            ("user.comdirect-ertraege", "dividendengutschrift", "DIVIDEND"),
+            ("user.comdirect-ertraege", "ertragsgutschrift", "DIVIDEND"),
+        }:
+            return False
+        legs = cls._cash_flow_legs(connection, event_id)
+        if len(legs) != 1 or compare_decimal_text(legs[0]["amount_decimal"], "0") <= 0:
+            return False
+        revision = connection.execute(
+            "SELECT COALESCE(MAX(revision),0)+1 FROM cash_flow_classifications WHERE event_id=?", (event_id,)
+        ).fetchone()[0]
+        connection.execute(
+            "INSERT INTO cash_flow_classifications(classification_id,event_id,classification,source_kind,import_id,document_id,revision) VALUES(?,?,'income','import',?,?,?)",
+            (uuid4().hex, event_id, import_id, item.document_id, revision),
+        )
+        return True
+
+    def preview_complement_link(self, item, event_id: str, import_id: str) -> None:
+        """Prüft dieselbe Ergänzungslogik wie der Commit und rollt Probeänderungen zurück."""
+        connection = self.connect()
+        try:
+            connection.execute("SAVEPOINT preview_complement")
+            try:
+                self._link_complement(connection, item, event_id, import_id, datetime.now().astimezone().isoformat())
+            except Exception:
+                connection.execute("ROLLBACK TO preview_complement")
+                connection.execute("RELEASE preview_complement")
+                raise
+            connection.execute("ROLLBACK TO preview_complement")
+            connection.execute("RELEASE preview_complement")
+        finally:
+            connection.close()
 
     def _link_complement(self, connection, item, event_id, import_id, now):
         from portman_v10.application.contracts import ApplicationError, ErrorCode
 
-        event = connection.execute("SELECT kind, bank_reference, reference_context FROM events WHERE event_id=?", (event_id,)).fetchone()
-        if event is None or event["kind"] != item.kind:
+        event = connection.execute("SELECT * FROM events WHERE event_id=?", (event_id,)).fetchone()
+        if event is None or (event["kind"] != item.kind
+                             and not self._can_link_finanzreport_evidence(connection, item, event_id, event["kind"])):
             raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Ergänzungsbeleg passt nicht zum vorhandenen Vorgang")
         existing_documents = {row[0] for row in connection.execute("SELECT document_id FROM event_documents WHERE event_id=?", (event_id,))}
         existing_positions = connection.execute("SELECT position_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date FROM positions WHERE event_id=? ORDER BY position_id", (event_id,)).fetchall()
@@ -1096,6 +1822,37 @@ class SQLiteStore:
             by_dimension.setdefault(dimension, []).append(signature)
         seen_incoming = set()
         event_changed = False
+        for field in ("counterparty", "purpose"):
+            value = getattr(item, field)
+            if not value:
+                continue
+            current = event[field]
+            if current and current != value:
+                raise ApplicationError(ErrorCode.SOURCE_CONFLICT, f"Ergänzungsbeleg enthält eine abweichende Angabe für {field}")
+            action = "link" if current == value else "set"
+            evidence_ids = getattr(item, f"{field}_evidence_ids")
+            if action == "set":
+                connection.execute(f"UPDATE events SET {field}=?,{field}_evidence_ids_json=? WHERE event_id=?",
+                                   (value, json.dumps(evidence_ids), event_id))
+                event_changed = True
+            connection.execute(
+                "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,previous_value_text,value_text,created_at,source_evidence_ids_json) "
+                "VALUES(?,?,?,?,'import','event',?,?,NULL,?,?,?)",
+                (uuid4().hex, import_id, event_id, item.document_id, field, action, value, now, json.dumps(evidence_ids)),
+            )
+        if event["kind"] == "CASH_BOOKING" and (item.plugin_id, item.handler_id, item.kind) in {
+            ("user.comdirect-ertraege", "wertpapierkauf", "BUY"),
+            ("user.comdirect-ertraege", "wertpapierverkauf", "SELL"),
+            ("user.comdirect-ertraege", "einloesung", "REDEMPTION"),
+            ("user.comdirect-ertraege", "dividendengutschrift", "DIVIDEND"),
+            ("user.comdirect-ertraege", "ertragsgutschrift", "DIVIDEND"),
+        }:
+            connection.execute("UPDATE events SET kind=? WHERE event_id=?", (item.kind, event_id))
+            connection.execute(
+                "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,previous_value_text,value_text,created_at) VALUES(?,?,?,?,'import','event','kind','set',?,?,?)",
+                (uuid4().hex, import_id, event_id, item.document_id, event["kind"], item.kind, now),
+            )
+            event_changed = True
         for movement in item.movements:
             account_id = movement.account_id
             if not account_id or movement.amount is None or movement.date is None:
@@ -1158,9 +1915,8 @@ class SQLiteStore:
                                (event_id, item.document_id, item.candidate_id, "complement"))
         if item.original_text:
             current = connection.execute("SELECT original_text FROM events WHERE event_id=?", (event_id,)).fetchone()[0]
-            finanzreport_evidence = (item.plugin_id, item.handler_id, item.kind) == ("comdirect.finanzreport", "finanzreport", "CASH_BOOKING")
-            if current and current != item.original_text and not finanzreport_evidence:
-                raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Ergänzungsbeleg hat abweichenden Originaltext; keine automatische Überschreibung")
+            # Der Zeilentext ist beleggebundener Quellenkontext. Ein Ergänzungsbeleg
+            # darf einen abweichenden Text mitbringen, ohne den Primärtext zu ersetzen.
             if not current:
                 connection.execute("UPDATE events SET original_text=?, completeness='complete' WHERE event_id=?", (item.original_text, event_id))
                 connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,previous_value_text,value_text,created_at) VALUES(?,?,?,?,'import','event','original_text','set',NULL,?,?)",
@@ -1168,9 +1924,13 @@ class SQLiteStore:
                 event_changed = True
         if reference := dict(item.references).get("bank_reference"):
             context = event["reference_context"]
-            if event["bank_reference"] and event["bank_reference"] != reference:
-                raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Ergänzungsbeleg enthält eine abweichende Bankreferenz")
-            if not event["bank_reference"]:
+            if event["bank_reference"]:
+                if event["bank_reference"] != reference and item.plugin_id != "baader.pdf":
+                    raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Ergänzungsbeleg enthält eine abweichende Bankreferenz")
+                if event["bank_reference"] == reference:
+                    connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) VALUES(?,?,?,?,'import','event','bank_reference','link',?,?)",
+                                       (uuid4().hex, import_id, event_id, item.document_id, reference, now))
+            else:
                 cash_accounts = sorted({movement.account_id for movement in item.movements if movement.movement_type == "cash" and movement.account_id})
                 context = "|".join(cash_accounts) if cash_accounts else None
                 if context:
@@ -1178,13 +1938,95 @@ class SQLiteStore:
                     connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,previous_value_text,value_text,created_at) VALUES(?,?,?,?,'import','event','bank_reference','set',NULL,?,?)",
                                        (uuid4().hex, import_id, event_id, item.document_id, reference, now))
                     event_changed = True
-            else:
-                connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) VALUES(?,?,?,?,'import','event','bank_reference','link',?,?)",
-                                   (uuid4().hex, import_id, event_id, item.document_id, reference, now))
+        if self._insert_import_cash_flow_classification(connection, item, event_id, import_id):
+            event_changed = True
+        self._apply_category_rule_to_event(connection, event_id, import_id)
         if event_changed:
             connection.execute("UPDATE events SET revision=revision+1 WHERE event_id=?", (event_id,))
         connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) VALUES (?,?,?,?,'import','event','evidence','link',?,?)",
                            (uuid4().hex, import_id, event_id, item.document_id, json.dumps({"candidate_id": item.candidate_id}), now))
+
+    @staticmethod
+    def _can_link_finanzreport_evidence(connection, item, event_id, stored_kind):
+        """Erlaubt Zweitbelege nur bei exakt gleicher Kontobewegung und passender Belegherkunft."""
+        report_candidate = (item.plugin_id, item.handler_id, item.kind) == (
+            "comdirect.finanzreport", "finanzreport", "CASH_BOOKING",
+        )
+        supported_events = {
+            ("user.comdirect-ertraege", "wertpapierkauf", "BUY"),
+            ("user.comdirect-ertraege", "wertpapierverkauf", "SELL"),
+            ("user.comdirect-ertraege", "einloesung", "REDEMPTION"),
+            ("user.comdirect-ertraege", "dividendengutschrift", "DIVIDEND"),
+            ("user.comdirect-ertraege", "ertragsgutschrift", "DIVIDEND"),
+        }
+        baader_candidate = (item.plugin_id, item.handler_id, item.kind) in {
+            ("baader.pdf", "wertpapierabrechnung", "BUY"),
+            ("baader.pdf", "wertpapierabrechnung", "SELL"),
+        }
+        transaction_candidate = (item.plugin_id, item.handler_id, item.kind) in supported_events or baader_candidate
+        if report_candidate:
+            if stored_kind not in {value[2] for value in supported_events}:
+                return False
+            handler_ids = tuple(value[1] for value in supported_events if value[2] == stored_kind)
+            source_exists = connection.execute(
+                "SELECT 1 FROM event_documents ed JOIN import_job_documents jd ON jd.document_id=ed.document_id "
+                "WHERE ed.event_id=? AND jd.plugin_id='user.comdirect-ertraege' AND jd.handler_id IN (" +
+                ",".join("?" for _ in handler_ids) + ") LIMIT 1",
+                (event_id, *handler_ids),
+            ).fetchone()
+            if source_exists is None:
+                return False
+        elif transaction_candidate:
+            if baader_candidate and stored_kind != item.kind:
+                return False
+            if stored_kind == "CASH_BOOKING":
+                source_exists = connection.execute(
+                    "SELECT 1 FROM event_documents ed JOIN import_job_documents jd ON jd.document_id=ed.document_id "
+                    "WHERE ed.event_id=? AND jd.plugin_id='comdirect.finanzreport' AND jd.handler_id='finanzreport' LIMIT 1",
+                    (event_id,),
+                ).fetchone()
+            elif baader_candidate and stored_kind == item.kind:
+                source_handler = "wertpapierkauf" if item.kind == "BUY" else "wertpapierverkauf"
+                source_exists = connection.execute(
+                    "SELECT 1 FROM event_documents ed JOIN import_job_documents jd ON jd.document_id=ed.document_id "
+                    "WHERE ed.event_id=? AND ((jd.plugin_id='user.comdirect-ertraege' AND jd.handler_id=?) "
+                    "OR (jd.plugin_id='baader.pdf' AND jd.handler_id='wertpapierabrechnung')) LIMIT 1",
+                    (event_id, source_handler),
+                ).fetchone()
+            else:
+                return False
+            if source_exists is None:
+                return False
+        else:
+            return False
+
+        cash = tuple(movement for movement in item.movements if movement.movement_type == "cash")
+        required_cash_status = "EXPECTED" if baader_candidate else "ACTUAL"
+        if (len(cash) != 1 or cash[0].amount is None or not cash[0].account_id or not cash[0].currency
+                or not cash[0].date or cash[0].status != required_cash_status):
+            return False
+        if baader_candidate:
+            quantity = tuple(movement for movement in item.movements if movement.movement_type == "quantity")
+            if (len(quantity) != 1 or not quantity[0].account_id or not quantity[0].instrument_id
+                    or quantity[0].amount is None or not quantity[0].date):
+                return False
+        movement = cash[0]
+        rows = connection.execute(
+            "SELECT position_id FROM positions WHERE event_id=? AND account_id=? AND currency=? "
+            "AND amount_decimal=? COLLATE PORTMAN_DECIMAL AND effective_date=? ORDER BY position_id",
+            (event_id, movement.account_id, movement.currency, movement.amount.text, movement.date.isoformat()),
+        ).fetchall()
+        if len(rows) != 1:
+            return False
+        if baader_candidate:
+            quantity = next(movement for movement in item.movements if movement.movement_type == "quantity")
+            quantity_rows = connection.execute(
+                "SELECT position_id FROM positions WHERE event_id=? AND account_id=? AND instrument_id=? "
+                "AND quantity_decimal=? COLLATE PORTMAN_DECIMAL AND effective_date=? ORDER BY position_id",
+                (event_id, quantity.account_id, quantity.instrument_id, quantity.amount.text, quantity.date.isoformat()),
+            ).fetchall()
+            return len(quantity_rows) == 1
+        return True
 
     def _refresh_touched_balance_index(self, connection, candidates, created_event_ids, revision):
         touched = set()
@@ -1201,13 +2043,16 @@ class SQLiteStore:
         """Baut nur berührte Konten-/Währungs- oder Konten-/Instrumentreihen aus der Buchungsquelle neu."""
         for account_id, asset_key, currency, instrument_id in touched:
             opening_rows = connection.execute("SELECT o.effective_date,p.amount_decimal,p.quantity_decimal FROM opening_entries o JOIN positions p ON p.position_id=o.position_id WHERE p.account_id=? AND ((? IS NOT NULL AND p.currency=?) OR (? IS NOT NULL AND p.instrument_id=?)) ORDER BY o.effective_date", (account_id, currency, currency, instrument_id, instrument_id)).fetchall()
-            rows = connection.execute("SELECT p.effective_date,p.amount_decimal,p.quantity_decimal,e.completeness FROM positions p JOIN events e ON e.event_id=p.event_id LEFT JOIN opening_entries o ON o.event_id=e.event_id WHERE p.account_id=? AND o.event_id IS NULL AND ((? IS NOT NULL AND p.currency=?) OR (? IS NOT NULL AND p.instrument_id=?)) ORDER BY p.effective_date,p.position_id", (account_id, currency, currency, instrument_id, instrument_id)).fetchall()
-            dates = sorted({row["effective_date"] for row in (*opening_rows, *rows)})
+            rows = connection.execute("SELECT p.effective_date,p.amount_decimal,p.quantity_decimal,e.completeness,e.event_id FROM positions p JOIN events e ON e.event_id=p.event_id LEFT JOIN opening_entries o ON o.event_id=e.event_id WHERE p.account_id=? AND o.event_id IS NULL AND ((? IS NOT NULL AND p.currency=?) OR (? IS NOT NULL AND p.instrument_id=?)) ORDER BY p.effective_date,p.position_id", (account_id, currency, currency, instrument_id, instrument_id)).fetchall()
+            resets = connection.execute("SELECT effective_date,residual_quantity FROM corporate_action_resets WHERE account_id=? AND instrument_id=? ORDER BY effective_date", (account_id, instrument_id)).fetchall() if instrument_id else ()
+            dates = sorted({row["effective_date"] for row in (*opening_rows, *rows)} | {row["effective_date"] for row in resets})
             by_date = {}
             for row in opening_rows:
                 by_date.setdefault(row["effective_date"], {"openings": [], "positions": []})["openings"].append(row)
             for row in rows:
                 by_date.setdefault(row["effective_date"], {"openings": [], "positions": []})["positions"].append(row)
+            for row in resets:
+                by_date.setdefault(row["effective_date"], {"openings": [], "positions": []})["reset"] = row["residual_quantity"]
             connection.execute("DELETE FROM balance_index WHERE account_id=? AND asset_key=?", (account_id, asset_key))
             running = "0"
             known = False
@@ -1219,6 +2064,11 @@ class SQLiteStore:
                     known = True
                     running = "0"
                     complete = True
+                reset = by_date[day].get("reset")
+                if reset is not None:
+                    known, running, complete = True, reset, True
+                    reset_event_ids = {row[0] for row in connection.execute("SELECT event_id FROM corporate_action_resets WHERE account_id=? AND instrument_id=? AND effective_date=?", (account_id,instrument_id,day))}
+                    positions_for_day = [row for row in positions_for_day if row["event_id"] not in reset_event_ids]
                 day_rows = (*opening_rows_for_day, *positions_for_day)
                 day_values = [row["amount_decimal"] if currency else row["quantity_decimal"] for row in day_rows
                               if (row["amount_decimal"] if currency else row["quantity_decimal"]) is not None]
@@ -1235,6 +2085,785 @@ class SQLiteStore:
         # atomaren Update ebenfalls zur jetzt veröffentlichten Gesamtrevision.
         connection.execute("UPDATE balance_index SET data_revision=? WHERE data_revision<>?", (revision, revision))
 
+    def save_tax_subject(self, value: TaxSubjectInput) -> TaxSubject:
+        requested_id = value.tax_subject_id or uuid4().hex
+        account_ids = tuple(sorted(set(value.account_ids)))
+        with self.transaction() as connection:
+            row = connection.execute("SELECT * FROM tax_subjects WHERE tax_subject_id=?", (requested_id,)).fetchone()
+            if row is None and value.expected_revision is not None:
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Steuerbezug wurde geändert oder entfernt")
+            if row is not None and row["revision"] != value.expected_revision:
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Steuerbezug wurde geändert; bitte neu laden")
+            before = None if row is None else {
+                "bank_owner_context": row["bank_owner_context"], "owner_label": row["owner_label"],
+                "account_ids": [item[0] for item in connection.execute(
+                    "SELECT account_id FROM tax_subject_accounts WHERE tax_subject_id=? ORDER BY account_id", (requested_id,))],
+                "revision": row["revision"],
+            }
+            found = {row[0] for row in connection.execute(
+                f"SELECT account_id FROM accounts WHERE account_id IN ({','.join('?' for _ in account_ids)})", account_ids)}
+            if found != set(account_ids):
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Mindestens ein zugeordnetes Konto wurde nicht gefunden")
+            revision = 1 if row is None else row["revision"] + 1
+            if row is None:
+                connection.execute("INSERT INTO tax_subjects(tax_subject_id,bank_owner_context,owner_label,revision) VALUES(?,?,?,?)",
+                                   (requested_id, value.bank_owner_context.strip(), value.owner_label.strip(), revision))
+            else:
+                connection.execute("UPDATE tax_subjects SET bank_owner_context=?,owner_label=?,revision=? WHERE tax_subject_id=?",
+                                   (value.bank_owner_context.strip(), value.owner_label.strip(), revision, requested_id))
+                connection.execute("DELETE FROM tax_subject_accounts WHERE tax_subject_id=?", (requested_id,))
+            connection.executemany("INSERT INTO tax_subject_accounts(tax_subject_id,account_id) VALUES(?,?)",
+                                   ((requested_id, account_id) for account_id in account_ids))
+            data_revision = self._bump_metadata_revision(connection)
+            after = {"bank_owner_context": value.bank_owner_context.strip(), "owner_label": value.owner_label.strip(),
+                     "account_ids": list(account_ids), "revision": revision}
+            self._record_manual_change(connection, data_revision, "tax_subject", requested_id,
+                                       "update" if before else "create", before, after)
+            return TaxSubject(requested_id, value.bank_owner_context.strip(), value.owner_label.strip(), account_ids, revision)
+
+    def get_tax_subject(self, tax_subject_id: str) -> TaxSubject:
+        connection = self.connect()
+        try:
+            row = connection.execute("SELECT * FROM tax_subjects WHERE tax_subject_id=?", (tax_subject_id,)).fetchone()
+            if row is None:
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Steuerbezug nicht gefunden")
+            account_ids = tuple(item[0] for item in connection.execute(
+                "SELECT account_id FROM tax_subject_accounts WHERE tax_subject_id=? ORDER BY account_id", (tax_subject_id,)))
+            return TaxSubject(row["tax_subject_id"], row["bank_owner_context"], row["owner_label"], account_ids, row["revision"])
+        finally:
+            connection.close()
+
+    def list_tax_subjects(self, cursor: str | None = None, limit: int = 100) -> TaxSubjectPage:
+        """Listet Steuerbezüge stabil und revisionsgebunden mit ihren Kontenzuordnungen."""
+        if not 1 <= limit <= 500:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "limit muss zwischen 1 und 500 liegen")
+        connection = self.connect()
+        try:
+            connection.execute("BEGIN")
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            offset = 0
+            if cursor:
+                try:
+                    cursor_revision, raw_offset = cursor.split(":", 1)
+                    if int(cursor_revision) != revision:
+                        raise ApplicationError(ErrorCode.STALE_REVISION, "Steuerbezüge wurden geändert; Liste neu starten")
+                    offset = int(raw_offset)
+                    if offset < 0:
+                        raise ValueError("negativer Steuerbezugscursor")
+                except ValueError as error:
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Steuerbezugscursor ungültig") from error
+            rows = connection.execute(
+                "SELECT tax_subject_id,bank_owner_context,owner_label,revision FROM tax_subjects "
+                "ORDER BY bank_owner_context,owner_label,tax_subject_id LIMIT ? OFFSET ?", (limit + 1, offset),
+            ).fetchall()
+            more = len(rows) > limit
+            selected = rows[:limit]
+            account_ids: dict[str, list[str]] = {row["tax_subject_id"]: [] for row in selected}
+            if selected:
+                subject_ids = tuple(row["tax_subject_id"] for row in selected)
+                marks = ",".join("?" for _ in subject_ids)
+                for row in connection.execute(
+                    f"SELECT tax_subject_id,account_id FROM tax_subject_accounts WHERE tax_subject_id IN ({marks}) ORDER BY tax_subject_id,account_id",
+                    subject_ids,
+                ):
+                    account_ids[row["tax_subject_id"]].append(row["account_id"])
+            items = tuple(TaxSubject(row["tax_subject_id"], row["bank_owner_context"], row["owner_label"],
+                                     tuple(account_ids[row["tax_subject_id"]]), row["revision"]) for row in selected)
+            next_cursor = f"{revision}:{offset + limit}" if more else None
+            connection.commit()
+            return TaxSubjectPage(items, next_cursor, revision)
+        finally:
+            connection.close()
+
+    def save_exemption_order(self, value: ExemptionOrderInput) -> ExemptionOrder:
+        with self.transaction() as connection:
+            if connection.execute("SELECT 1 FROM tax_subjects WHERE tax_subject_id=?", (value.tax_subject_id,)).fetchone() is None:
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Steuerbezug nicht gefunden")
+            row = connection.execute("SELECT revision FROM exemption_orders WHERE tax_subject_id=? AND tax_year=? ORDER BY revision DESC LIMIT 1",
+                                     (value.tax_subject_id, value.tax_year)).fetchone()
+            current_revision = row["revision"] if row else None
+            if current_revision != value.expected_revision:
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Freistellungsauftrag wurde geändert; bitte neu laden")
+            revision = 1 if current_revision is None else current_revision + 1
+            before = None
+            if current_revision is not None:
+                previous = connection.execute(
+                    "SELECT valid_from,valid_to,amount_decimal,revision FROM exemption_orders WHERE tax_subject_id=? AND tax_year=? AND revision=?",
+                    (value.tax_subject_id, value.tax_year, current_revision),
+                ).fetchone()
+                before = {"valid_from": previous["valid_from"], "valid_to": previous["valid_to"],
+                          "amount": previous["amount_decimal"], "revision": previous["revision"]}
+            connection.execute("INSERT INTO exemption_orders(order_id,tax_subject_id,tax_year,valid_from,valid_to,amount_decimal,revision) VALUES(?,?,?,?,?,?,?)",
+                               (uuid4().hex, value.tax_subject_id, value.tax_year, value.valid_from.isoformat(),
+                                value.valid_to.isoformat() if value.valid_to else None, self._decimal(value.amount), revision))
+            data_revision = self._bump_metadata_revision(connection)
+            self._record_manual_change(connection, data_revision, "exemption_order", f"{value.tax_subject_id}:{value.tax_year}",
+                                       "update" if before else "create", before, {
+                                           "valid_from": value.valid_from.isoformat(),
+                                           "valid_to": value.valid_to.isoformat() if value.valid_to else None,
+                                           "amount": value.amount.text, "revision": revision,
+                                       })
+            return ExemptionOrder(value.tax_subject_id, value.tax_year, value.valid_from, value.valid_to, value.amount, revision)
+
+    def save_tax_consumption(self, value: TaxConsumptionInput) -> None:
+        """Speichert belegte Verbrauchsfakten; gleiche Ereignisfakten sind idempotent."""
+        with self.transaction() as connection:
+            statement_id = self._tax_consumption_statement_id(value)
+            before = self._tax_consumption_audit_state(connection, statement_id)
+            if self._insert_tax_consumption(connection, value):
+                data_revision = self._bump_metadata_revision(connection)
+                if value.import_id is None:
+                    self._record_manual_change(connection, data_revision, "tax_consumption", statement_id,
+                                               "update" if before else "create", before,
+                                               self._tax_consumption_audit_state(connection, statement_id))
+
+    def _tax_consumption_statement_id(self, value: TaxConsumptionInput) -> str:
+        facts = (value.tax_subject_id, value.tax_year, value.source_event_key, value.meaning, self._decimal(value.amount),
+                 value.as_of.isoformat() if value.as_of else None, value.completeness)
+        return sha256(json.dumps(facts, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _tax_consumption_audit_state(connection: sqlite3.Connection, statement_id: str) -> dict | None:
+        statement = connection.execute("SELECT * FROM tax_consumption_statements WHERE statement_id=?", (statement_id,)).fetchone()
+        if statement is None:
+            return None
+        sources = [dict(row) for row in connection.execute(
+            "SELECT document_id,import_id,source_role FROM tax_consumption_sources WHERE statement_id=? ORDER BY document_id,import_id,source_role",
+            (statement_id,),
+        )]
+        return {"tax_subject_id": statement["tax_subject_id"], "tax_year": statement["tax_year"],
+                "meaning": statement["meaning"], "amount": statement["amount_decimal"], "as_of": statement["as_of"],
+                "completeness": statement["completeness"], "source_event_key": statement["source_event_key"], "sources": sources}
+
+    def _insert_tax_consumption(self, connection: sqlite3.Connection, value: TaxConsumptionInput) -> bool:
+        if connection.execute("SELECT 1 FROM tax_subjects WHERE tax_subject_id=?", (value.tax_subject_id,)).fetchone() is None:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Steuerbezug nicht gefunden")
+        if value.import_id and connection.execute("SELECT 1 FROM imports WHERE import_id=?", (value.import_id,)).fetchone() is None:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Importquelle nicht gefunden")
+        amount = self._decimal(value.amount)
+        statement_id = self._tax_consumption_statement_id(value)
+        document_ids = tuple(sorted(set(value.source_document_ids)))
+        existing_docs = {row[0] for row in connection.execute(
+            f"SELECT document_id FROM documents WHERE document_id IN ({','.join('?' for _ in document_ids)})", document_ids)}
+        if existing_docs != set(document_ids):
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Mindestens ein Steuerbeleg wurde nicht gefunden")
+        cursor = connection.execute(
+            "INSERT OR IGNORE INTO tax_consumption_statements(statement_id,tax_subject_id,tax_year,meaning,amount_decimal,as_of,completeness,source_event_key) VALUES(?,?,?,?,?,?,?,?)",
+            (statement_id, value.tax_subject_id, value.tax_year, value.meaning, amount,
+             value.as_of.isoformat() if value.as_of else None, value.completeness, value.source_event_key))
+        changed = cursor.rowcount > 0
+        for document_id in document_ids:
+            source_id = sha256(f"{statement_id}|{document_id}|{value.import_id or ''}|primary".encode("utf-8")).hexdigest()
+            cursor = connection.execute(
+                "INSERT OR IGNORE INTO tax_consumption_sources(source_id,statement_id,document_id,import_id,source_role) VALUES(?,?,?,?, 'primary')",
+                (source_id, statement_id, document_id, value.import_id))
+            changed = changed or cursor.rowcount > 0
+        return changed
+
+    def get_tax_summary(self, tax_subject_id: str, tax_year: int, as_of: date | None = None) -> TaxSummary:
+        if tax_year < 1900:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Steuerjahr ungültig")
+        as_of = as_of or date(tax_year, 12, 31)
+        if as_of.year != tax_year:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Stichtag muss im abgefragten Steuerjahr liegen")
+        connection = self.connect()
+        try:
+            if connection.execute("SELECT 1 FROM tax_subjects WHERE tax_subject_id=?", (tax_subject_id,)).fetchone() is None:
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Steuerbezug nicht gefunden")
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            order_row = connection.execute(
+                "SELECT * FROM exemption_orders WHERE tax_subject_id=? AND tax_year=? AND valid_from<=? AND (valid_to IS NULL OR valid_to>=?) ORDER BY revision DESC LIMIT 1",
+                (tax_subject_id, tax_year, as_of.isoformat(), as_of.isoformat())).fetchone()
+            order = ExemptionOrder(tax_subject_id, tax_year, date.fromisoformat(order_row["valid_from"]),
+                                   date.fromisoformat(order_row["valid_to"]) if order_row["valid_to"] else None,
+                                   ExactValue(order_row["amount_decimal"]), order_row["revision"]) if order_row else None
+            rows = connection.execute(
+                "SELECT DISTINCT s.* FROM tax_consumption_statements s JOIN tax_consumption_sources src ON src.statement_id=s.statement_id "
+                "WHERE s.tax_subject_id=? AND s.tax_year=? AND (s.as_of IS NULL OR s.as_of<=?) ORDER BY s.as_of,s.statement_id",
+                (tax_subject_id, tax_year, as_of.isoformat())).fetchall()
+            source_dates = [date.fromisoformat(row["as_of"]) for row in rows if row["as_of"]]
+            source_as_of = max(source_dates) if source_dates else None
+            consumptions = []
+            grouped = {}
+            for row in rows:
+                sources = tuple(item[0] for item in connection.execute(
+                    "SELECT DISTINCT document_id FROM tax_consumption_sources WHERE statement_id=? ORDER BY document_id", (row["statement_id"],)))
+                value = TaxConsumption(ExactValue(row["amount_decimal"]) if row["amount_decimal"] is not None else None,
+                                       row["meaning"], date.fromisoformat(row["as_of"]) if row["as_of"] else None,
+                                       sources, row["completeness"])
+                consumptions.append(value)
+                grouped.setdefault((row["source_event_key"] or row["statement_id"], row["meaning"]), []).append(value)
+
+            facts = []
+            conflict = False
+            for observations in grouped.values():
+                signatures = {(item.amount.text if item.amount else None, item.as_of, item.completeness) for item in observations}
+                if len(signatures) > 1:
+                    conflict = True
+                    continue
+                facts.append(observations[0])
+            unknown = any(item.amount is None or item.as_of is None or item.completeness == "unknown" for item in facts)
+            partial = conflict or unknown or any(item.completeness == "incomplete" for item in facts)
+            cumulative = [item for item in facts if item.meaning == "cumulative"]
+            individual = [item for item in facts if item.meaning == "individual"]
+            used = None
+            unresolved_chronology = False
+            conflicting_baseline = False
+            if facts and not conflict and not unknown:
+                latest_date = max((item.as_of for item in cumulative if item.as_of), default=None)
+                baselines = [item for item in cumulative if item.as_of == latest_date]
+                if latest_date is None:
+                    baselines = cumulative
+                    unresolved_chronology = bool(cumulative and individual)
+                elif any(item.as_of is None for item in individual):
+                    unresolved_chronology = True
+                conflicting_baseline = len({item.amount.text for item in baselines if item.amount}) > 1
+                if conflicting_baseline or unresolved_chronology:
+                    partial = True
+                else:
+                    base = baselines[0].amount.text if baselines and baselines[0].amount else "0"
+                    additions = [item.amount.text for item in individual if latest_date is None or item.as_of is None or item.as_of > latest_date]
+                    used = ExactValue(sum_decimal_text((base, *additions)))
+            if not facts:
+                completeness = "unknown"
+            elif partial:
+                completeness = "incomplete"
+            else:
+                completeness = "complete"
+            available = None
+            if order and used is not None and completeness == "complete":
+                difference = sum_decimal_text((order.amount.text, "-" + used.text))
+                if not difference.startswith("-"):
+                    available = ExactValue(difference)
+                else:
+                    completeness = "incomplete"
+            return TaxSummary(tax_subject_id, tax_year, order, tuple(consumptions), used, available,
+                             source_as_of, completeness, revision)
+        finally:
+            connection.close()
+
+    def search_transactions(self, query, *, _connection: sqlite3.Connection | None = None):
+        from portman_v10.application.contracts import Search, TransactionPage, TransactionSummary
+
+        if not isinstance(query, Search):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Suchanfrage hat den falschen Vertragstyp")
+        owns_connection = _connection is None
+        connection = _connection or self.connect()
+        try:
+            if owns_connection:
+                connection.execute("BEGIN")
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            offset = 0
+            if query.cursor:
+                try:
+                    cursor_revision, cursor_offset = query.cursor.split(":", 1)
+                    if int(cursor_revision) != revision:
+                        raise ApplicationError(ErrorCode.STALE_REVISION, "Buchungssuche wurde geändert; Suche neu starten")
+                    offset = int(cursor_offset)
+                    if offset < 0:
+                        raise ValueError("negativer Suchcursor")
+                except ValueError as error:
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Suchcursor ungültig") from error
+
+            clauses = ["1=1"]
+            params = []
+            if query.text.strip():
+                needle = query.text.casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                pattern = f"%{needle}%"
+                clauses.append("(lower(e.kind || ' ' || COALESCE(e.original_text,'') || ' ' || COALESCE(e.bank_reference,'') || ' ' || COALESCE(e.counterparty,'') || ' ' || COALESCE(e.purpose,'')) LIKE ? ESCAPE '\\' "
+                               "OR EXISTS (SELECT 1 FROM event_documents ed JOIN documents d ON d.document_id=ed.document_id WHERE ed.event_id=e.event_id AND lower(d.original_name) LIKE ? ESCAPE '\\') "
+                               "OR EXISTS (SELECT 1 FROM positions p JOIN accounts a ON a.account_id=p.account_id WHERE p.event_id=e.event_id AND lower(a.name || ' ' || COALESCE(a.institution,'')) LIKE ? ESCAPE '\\') "
+                               "OR EXISTS (SELECT 1 FROM positions p JOIN instruments i ON i.instrument_id=p.instrument_id WHERE p.event_id=e.event_id AND lower(i.name) LIKE ? ESCAPE '\\') "
+                               "OR EXISTS (SELECT 1 FROM positions p JOIN instrument_identifiers ii ON ii.instrument_id=p.instrument_id WHERE p.event_id=e.event_id AND lower(ii.value) LIKE ? ESCAPE '\\') "
+                               "OR EXISTS (SELECT 1 FROM positions p JOIN account_identifiers ai ON ai.account_id=p.account_id WHERE p.event_id=e.event_id AND lower(ai.value) LIKE ? ESCAPE '\\') "
+                               "OR EXISTS (SELECT 1 FROM positions p WHERE p.event_id=e.event_id AND (lower(COALESCE(p.instrument_id,'')) LIKE ? ESCAPE '\\' OR lower(COALESCE(p.account_id,'')) LIKE ? ESCAPE '\\')))" )
+                params.extend((pattern,) * 8)
+            if query.account_ids:
+                marks = ",".join("?" for _ in query.account_ids)
+                clauses.append(f"EXISTS (SELECT 1 FROM positions p WHERE p.event_id=e.event_id AND p.account_id IN ({marks}))")
+                params.extend(query.account_ids)
+            if query.instrument_ids:
+                marks = ",".join("?" for _ in query.instrument_ids)
+                clauses.append(f"EXISTS (SELECT 1 FROM positions p WHERE p.event_id=e.event_id AND p.instrument_id IN ({marks}))")
+                params.extend(query.instrument_ids)
+            if query.kinds:
+                marks = ",".join("?" for _ in query.kinds)
+                clauses.append(f"e.kind IN ({marks})")
+                params.extend(query.kinds)
+            if query.completeness:
+                clauses.append("e.completeness=?")
+                params.append(query.completeness)
+            if query.category_id:
+                clauses.append(
+                    "EXISTS (SELECT 1 FROM event_category_assignments ca WHERE ca.event_id=e.event_id AND ca.category_id=? "
+                    "AND (ca.source_kind='manual' OR NOT EXISTS (SELECT 1 FROM event_category_assignments manual "
+                    "WHERE manual.event_id=e.event_id AND manual.source_kind='manual')))"
+                )
+                params.append(query.category_id)
+            for field in ("counterparty", "purpose"):
+                value = getattr(query, field)
+                if value and value.strip():
+                    clauses.append(f"lower(COALESCE(e.{field},'')) LIKE ? ESCAPE '\\'")
+                    params.append("%" + value.casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+            if query.date_from:
+                clauses.append("e.booking_date>=?")
+                params.append(query.date_from.isoformat())
+            if query.date_to:
+                clauses.append("e.booking_date<=?")
+                params.append(query.date_to.isoformat())
+            if not query.include_inactive_accounts:
+                clauses.append("NOT EXISTS (SELECT 1 FROM positions p JOIN accounts a ON a.account_id=p.account_id WHERE p.event_id=e.event_id AND a.active=0)")
+            if query.currency:
+                clauses.append("EXISTS (SELECT 1 FROM positions p WHERE p.event_id=e.event_id AND p.currency=? AND p.amount_decimal IS NOT NULL)")
+                params.append(query.currency)
+            if query.minimum or query.maximum:
+                amount_filters = []
+                amount_params = []
+                if query.minimum:
+                    amount_filters.append("portman_sum_decimal(p.amount_decimal) COLLATE PORTMAN_DECIMAL>=?")
+                    amount_params.append(query.minimum.text)
+                if query.maximum:
+                    amount_filters.append("portman_sum_decimal(p.amount_decimal) COLLATE PORTMAN_DECIMAL<=?")
+                    amount_params.append(query.maximum.text)
+                clauses.append("EXISTS (SELECT 1 FROM positions p WHERE p.event_id=e.event_id AND p.amount_decimal IS NOT NULL "
+                               + ("AND p.currency=? " if query.currency else "") + "GROUP BY p.currency HAVING " + " AND ".join(amount_filters) + ")")
+                if query.currency:
+                    params.append(query.currency)
+                params.extend(amount_params)
+            total_count = connection.execute(
+                "SELECT COUNT(*) FROM events e WHERE " + " AND ".join(clauses), tuple(params),
+            ).fetchone()[0]
+            rows = connection.execute(
+                "SELECT e.event_id,e.booking_date,e.kind,e.completeness,e.original_text,e.bank_reference,e.counterparty,e.purpose,e.counterparty_evidence_ids_json,e.purpose_evidence_ids_json "
+                "FROM events e WHERE " + " AND ".join(clauses) +
+                " ORDER BY e.booking_date DESC,e.event_id DESC LIMIT ? OFFSET ?",
+                (*params, query.limit + 1, offset),
+            ).fetchall()
+            has_more = len(rows) > query.limit
+            selected = rows[:query.limit]
+            event_ids = tuple(row["event_id"] for row in selected)
+            position_groups = {event_id: [] for event_id in event_ids}
+            classification_groups = {}
+            if event_ids:
+                marks = ",".join("?" for _ in event_ids)
+                for row in connection.execute(
+                    f"SELECT p.event_id,p.account_id,p.currency,p.amount_decimal,p.instrument_id,p.quantity_decimal,a.active "
+                    f"FROM positions p JOIN accounts a ON a.account_id=p.account_id WHERE p.event_id IN ({marks}) ORDER BY p.event_id,p.position_id",
+                    event_ids,
+                ):
+                    position_groups[row["event_id"]].append(row)
+                classification_groups = {row["event_id"]: row for row in connection.execute(
+                    f"SELECT event_id,classification,source_kind,linked_event_id FROM (SELECT event_id,classification,source_kind,linked_event_id,ROW_NUMBER() OVER(PARTITION BY event_id ORDER BY CASE source_kind WHEN 'manual' THEN 0 ELSE 1 END,revision DESC,classification_id DESC) AS row_number FROM cash_flow_classifications WHERE event_id IN ({marks})) WHERE row_number=1",
+                    event_ids,
+                )}
+                category_groups = {}
+                for category in connection.execute(
+                    f"SELECT a.event_id,a.category_id,c.name,a.source_kind,a.rule_id FROM event_category_assignments a "
+                    f"JOIN cash_flow_categories c ON c.category_id=a.category_id WHERE a.event_id IN ({marks}) "
+                    "ORDER BY a.event_id,CASE a.source_kind WHEN 'manual' THEN 0 ELSE 1 END,a.revision DESC,a.assignment_id",
+                    event_ids,
+                ):
+                    category_groups.setdefault(category["event_id"], category)
+            else:
+                category_groups = {}
+            summaries = []
+            for row in selected:
+                positions = position_groups[row["event_id"]]
+                accounts = tuple(sorted({item["account_id"] for item in positions}))
+                instruments = tuple(sorted({item["instrument_id"] for item in positions if item["instrument_id"]}))
+                currencies = {item["currency"] for item in positions if item["currency"] and item["amount_decimal"] is not None}
+                currency = next(iter(currencies)) if len(currencies) == 1 else None
+                money = [item["amount_decimal"] for item in positions if item["currency"] == currency and item["amount_decimal"] is not None] if currency else []
+                amount = ExactValue(sum_decimal_text(money)) if money else None
+                quantities = [(item["instrument_id"], item["quantity_decimal"]) for item in positions
+                              if item["instrument_id"] and item["quantity_decimal"] is not None]
+                quantity_instrument_id = None
+                quantity = None
+                if len({instrument_id for instrument_id, _ in quantities}) == 1 and quantities:
+                    instrument_id = quantities[0][0]
+                    values = [value for candidate_id, value in quantities if candidate_id == instrument_id]
+                    quantity = ExactValue(sum_decimal_text(values))
+                    quantity_instrument_id = instrument_id
+                summaries.append(TransactionSummary(
+                    row["event_id"], date.fromisoformat(row["booking_date"]), row["kind"],
+                    row["original_text"] or row["kind"], accounts, instruments, amount, currency,
+                    all(bool(item["active"]) for item in positions), row["completeness"], quantity, quantity_instrument_id,
+                    classification_groups[row["event_id"]]["classification"] if row["event_id"] in classification_groups else "unknown",
+                    classification_groups[row["event_id"]]["source_kind"] if row["event_id"] in classification_groups else None,
+                    classification_groups[row["event_id"]]["linked_event_id"] if row["event_id"] in classification_groups else None,
+                    row["counterparty"], row["purpose"], tuple(json.loads(row["counterparty_evidence_ids_json"])),
+                    tuple(json.loads(row["purpose_evidence_ids_json"])),
+                    category_groups[row["event_id"]]["category_id"] if row["event_id"] in category_groups else None,
+                    category_groups[row["event_id"]]["name"] if row["event_id"] in category_groups else None,
+                    category_groups[row["event_id"]]["source_kind"] if row["event_id"] in category_groups else None,
+                    category_groups[row["event_id"]]["rule_id"] if row["event_id"] in category_groups else None,
+                ))
+            cursor = f"{revision}:{offset + query.limit}" if has_more else None
+            return TransactionPage(tuple(summaries), cursor, revision, total_count)
+        finally:
+            if owns_connection:
+                connection.close()
+
+    def export_transactions(self, query: Search, format: Literal["csv", "json"] = "json") -> ExportPage:
+        """Exportiert Buchungspositionen einer Suchseite aus einem konsistenten Snapshot."""
+        from portman_v10.application.contracts import ApplicationError, ErrorCode
+        if format not in {"csv", "json"}:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Exportformat muss csv oder json sein")
+        connection = self.connect()
+        try:
+            connection.execute("BEGIN")
+            page = self.search_transactions(query, _connection=connection)
+            ids = tuple(item.event_id for item in page.items)
+            rows = []
+            positions = {event_id: [] for event_id in ids}
+            if ids:
+                marks = ",".join("?" for _ in ids)
+                for position in connection.execute(
+                    f"SELECT p.event_id,p.account_id,a.name account_name,p.currency,p.amount_decimal,p.instrument_id,i.name instrument_name,p.quantity_decimal "
+                    f"FROM positions p JOIN accounts a ON a.account_id=p.account_id LEFT JOIN instruments i ON i.instrument_id=p.instrument_id "
+                    f"WHERE p.event_id IN ({marks}) ORDER BY p.event_id,p.position_id", ids,
+                ):
+                    positions[position["event_id"]].append(position)
+            for item in page.items:
+                legs = positions[item.event_id] or [None]
+                for leg in legs:
+                    rows.append({
+                        "event_id": item.event_id, "booking_date": item.booking_date.isoformat(), "kind": item.kind,
+                        "description": item.description, "completeness": item.completeness,
+                        "cash_flow_classification": item.cash_flow_classification,
+                        "transfer_pair_event_id": item.transfer_pair_event_id,
+                        "account_id": leg["account_id"] if leg else None, "account": leg["account_name"] if leg else None,
+                        "currency": leg["currency"] if leg else None, "amount": leg["amount_decimal"] if leg else None,
+                        "instrument_id": leg["instrument_id"] if leg else None,
+                        "instrument": leg["instrument_name"] if leg else None,
+                        "quantity": leg["quantity_decimal"] if leg else None,
+                    })
+            return ExportPage(format, render_export_page(rows, format, TRANSACTION_FIELDS), page.next_cursor, page.data_revision, len(rows))
+        finally:
+            connection.close()
+
+    def export_balances(self, as_of: date, format: Literal["csv", "json"] = "json", cursor: str | None = None, limit: int = 100) -> ExportPage:
+        """Liest und serialisiert nur eine Stichtagsseite; Cursor bindet an Datenrevision."""
+        from portman_v10.application.contracts import ApplicationError, ErrorCode
+        if format not in {"csv", "json"}:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Exportformat muss csv oder json sein")
+        if not 1 <= limit <= 500:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "limit muss zwischen 1 und 500 liegen")
+        connection = self.connect()
+        try:
+            connection.execute("BEGIN")
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            offset = export_cursor(cursor, revision)
+            if connection.execute("SELECT 1 FROM balance_index WHERE data_revision<>? LIMIT 1", (revision,)).fetchone():
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Bestandsindex ist veraltet und muss neu aufgebaut werden")
+            rows = connection.execute(
+                "SELECT current.*,a.name account_name,i.name instrument_name FROM balance_index current "
+                "JOIN accounts a ON a.account_id=current.account_id LEFT JOIN instruments i ON i.instrument_id=current.instrument_id "
+                "WHERE current.as_of<=? AND NOT EXISTS (SELECT 1 FROM balance_index later WHERE later.account_id=current.account_id "
+                "AND later.asset_key=current.asset_key AND later.as_of<=? AND later.as_of>current.as_of) "
+                "ORDER BY current.account_id,current.asset_key LIMIT ? OFFSET ?",
+                (as_of.isoformat(), as_of.isoformat(), limit + 1, offset),
+            ).fetchall()
+            more = len(rows) > limit
+            selected = rows[:limit]
+            exported = [{
+                "as_of": as_of.isoformat(), "account_id": row["account_id"], "account": row["account_name"],
+                "asset_key": row["asset_key"], "currency": row["currency"], "instrument_id": row["instrument_id"],
+                "instrument": row["instrument_name"], "value": row["value_decimal"],
+                "rational_value": row["value_rational"],
+                "completeness": row["completeness"] if row["value_decimal"] is not None or row["value_rational"] is not None else "unknown",
+            } for row in selected]
+            next_cursor = f"{revision}:{offset + limit}" if more else None
+            return ExportPage(format, render_export_page(exported, format, BALANCE_FIELDS), next_cursor, revision, len(exported))
+        finally:
+            connection.close()
+
+    def suggest_recurring(self, as_of: date, minimum_occurrences: int = 3) -> tuple[RecurringSuggestion, ...]:
+        """Erkennt Muster aus Einzel-Geldpositionen; schreibt keine Buchungen."""
+        from portman_v10.application.contracts import ApplicationError, ErrorCode
+        if minimum_occurrences < 3:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Mindestens drei Vorkommen sind erforderlich")
+        connection = self.connect()
+        try:
+            connection.execute("BEGIN")
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            rows = connection.execute(
+                "SELECT p.account_id,a.name account_name,p.currency,p.amount_decimal,e.original_text,e.event_id,e.booking_date "
+                "FROM positions p JOIN events e ON e.event_id=p.event_id JOIN accounts a ON a.account_id=p.account_id "
+                "WHERE p.currency IS NOT NULL AND p.amount_decimal IS NOT NULL AND e.booking_date<=? "
+                "AND NOT EXISTS (SELECT 1 FROM positions other WHERE other.event_id=p.event_id AND other.currency IS NOT NULL "
+                "AND other.amount_decimal IS NOT NULL AND other.position_id<>p.position_id) "
+                "AND NOT EXISTS (SELECT 1 FROM opening_entries o WHERE o.event_id=e.event_id) "
+                "AND COALESCE(e.original_text,'')<>'' ORDER BY p.account_id,p.currency,p.amount_decimal,e.original_text,e.booking_date,e.event_id",
+                (as_of.isoformat(),),
+            ).fetchall()
+            occurrences = [CashOccurrence(row["account_id"], row["account_name"], row["currency"], row["amount_decimal"],
+                                          row["original_text"], row["event_id"], date.fromisoformat(row["booking_date"])) for row in rows]
+            return detect_recurring(occurrences, as_of, minimum_occurrences, revision)
+        finally:
+            connection.close()
+
+    @staticmethod
+    def _cash_flow_legs(connection: sqlite3.Connection, event_id: str):
+        return connection.execute(
+            "SELECT p.account_id,p.currency,p.amount_decimal FROM positions p JOIN accounts a ON a.account_id=p.account_id "
+            "WHERE p.event_id=? AND p.currency IS NOT NULL AND p.amount_decimal IS NOT NULL AND a.kind='cash' ORDER BY p.position_id",
+            (event_id,),
+        ).fetchall()
+
+    @classmethod
+    def _validate_cash_flow_classification(cls, connection: sqlite3.Connection, value: CashFlowClassificationInput) -> None:
+        legs = cls._cash_flow_legs(connection, value.event_id)
+        if not legs:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Vorgang enthält keine Geldbewegung")
+        if value.classification == "unknown":
+            return
+        if value.classification == "internal_transfer":
+            if value.linked_event_id:
+                other = cls._cash_flow_legs(connection, value.linked_event_id)
+                if len(legs) != 1 or len(other) != 1:
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Verknüpfte Überträge benötigen je Vorgang genau eine Geldbewegung")
+                left, right = legs[0], other[0]
+                if left["account_id"] == right["account_id"] or left["currency"] != right["currency"] or sum_decimal_text((left["amount_decimal"], right["amount_decimal"])) != "0":
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Überträge benötigen verschiedene Geldkonten, dieselbe Währung und exakt entgegengesetzte Beträge")
+            else:
+                currencies = {leg["currency"] for leg in legs}
+                accounts = {leg["account_id"] for leg in legs}
+                if len(legs) < 2 or len(currencies) != 1 or len(accounts) != len(legs) or sum_decimal_text([leg["amount_decimal"] for leg in legs]) != "0":
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Interner Übertrag benötigt ausgeglichene Geldpositionen auf verschiedenen Konten")
+            return
+        if len(legs) != 1:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ein-/Ausgang, Ertrag oder Kosten benötigen genau eine Geldbewegung")
+        comparison = compare_decimal_text(legs[0]["amount_decimal"], "0")
+        positive = value.classification in {"external_inflow", "income"}
+        negative = value.classification in {"external_outflow", "expense"}
+        if (positive and comparison <= 0) or (negative and comparison >= 0):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Einordnung passt nicht zum Vorzeichen der Geldbewegung")
+
+    def classify_cash_flow(self, value: CashFlowClassificationInput) -> CashFlowClassification:
+        if not isinstance(value, CashFlowClassificationInput):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Einordnung hat den falschen Vertragstyp")
+        with self.transaction() as connection:
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            if revision != value.expected_data_revision:
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; Einordnung neu laden")
+            if connection.execute("SELECT 1 FROM events WHERE event_id=?", (value.event_id,)).fetchone() is None:
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Vorgang nicht gefunden")
+            if connection.execute("SELECT 1 FROM positions WHERE event_id=? AND currency IS NOT NULL AND amount_decimal IS NOT NULL LIMIT 1", (value.event_id,)).fetchone() is None:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kategorien können nur Geldbuchungen zugeordnet werden")
+            if value.linked_event_id and connection.execute("SELECT 1 FROM events WHERE event_id=?", (value.linked_event_id,)).fetchone() is None:
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Verknüpfter Übertragsvorgang nicht gefunden")
+            self._validate_cash_flow_classification(connection, value)
+            previous = connection.execute("SELECT linked_event_id,source_kind FROM cash_flow_classifications WHERE event_id=? ORDER BY CASE source_kind WHEN 'manual' THEN 0 ELSE 1 END,revision DESC LIMIT 1", (value.event_id,)).fetchone()
+            affected = {value.event_id}
+            before_states = {}
+            row = connection.execute("SELECT classification,source_kind,linked_event_id,revision FROM cash_flow_classifications WHERE event_id=? ORDER BY CASE source_kind WHEN 'manual' THEN 0 ELSE 1 END,revision DESC,classification_id DESC LIMIT 1", (value.event_id,)).fetchone()
+            before_states[value.event_id] = dict(row) if row else None
+            if previous and previous["source_kind"] == "manual" and previous["linked_event_id"]:
+                affected.add(previous["linked_event_id"])
+                row = connection.execute("SELECT classification,source_kind,linked_event_id,revision FROM cash_flow_classifications WHERE event_id=? ORDER BY CASE source_kind WHEN 'manual' THEN 0 ELSE 1 END,revision DESC,classification_id DESC LIMIT 1", (previous["linked_event_id"],)).fetchone()
+                before_states[previous["linked_event_id"]] = dict(row) if row else None
+                connection.execute("DELETE FROM cash_flow_classifications WHERE event_id=? AND source_kind='manual'", (previous["linked_event_id"],))
+            if value.linked_event_id:
+                other = connection.execute("SELECT linked_event_id FROM cash_flow_classifications WHERE event_id=? ORDER BY CASE source_kind WHEN 'manual' THEN 0 ELSE 1 END,revision DESC,classification_id DESC LIMIT 1", (value.linked_event_id,)).fetchone()
+                if other and other["linked_event_id"] not in (None, value.event_id):
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Der zweite Vorgang ist bereits mit einem anderen Übertrag verknüpft")
+                affected.add(value.linked_event_id)
+                if value.linked_event_id not in before_states:
+                    row = connection.execute("SELECT classification,source_kind,linked_event_id,revision FROM cash_flow_classifications WHERE event_id=? ORDER BY CASE source_kind WHEN 'manual' THEN 0 ELSE 1 END,revision DESC,classification_id DESC LIMIT 1", (value.linked_event_id,)).fetchone()
+                    before_states[value.linked_event_id] = dict(row) if row else None
+            new_revision = self._bump_metadata_revision(connection)
+            connection.execute("UPDATE events SET revision=revision+1 WHERE event_id IN (" + ",".join("?" for _ in affected) + ")", tuple(affected))
+            def save(event_id: str, linked_event_id: str | None) -> None:
+                connection.execute("DELETE FROM cash_flow_classifications WHERE event_id=? AND source_kind='manual'", (event_id,))
+                classification_revision = connection.execute(
+                    "SELECT COALESCE(MAX(revision),0)+1 FROM cash_flow_classifications WHERE event_id=?", (event_id,)
+                ).fetchone()[0]
+                connection.execute(
+                    "INSERT INTO cash_flow_classifications(classification_id,event_id,classification,linked_event_id,source_kind,revision) VALUES(?,?,?,?,'manual',?)",
+                    (uuid4().hex, event_id, value.classification, linked_event_id, classification_revision),
+                )
+            save(value.event_id, value.linked_event_id)
+            if value.linked_event_id:
+                save(value.linked_event_id, value.event_id)
+            for event_id in affected:
+                row = connection.execute("SELECT classification,source_kind,linked_event_id,revision FROM cash_flow_classifications WHERE event_id=? ORDER BY CASE source_kind WHEN 'manual' THEN 0 ELSE 1 END,revision DESC,classification_id DESC LIMIT 1", (event_id,)).fetchone()
+                self._record_manual_change(connection, new_revision, "cash_flow_classification", event_id,
+                                           "update" if before_states[event_id] else "decision", before_states[event_id], dict(row) if row else None)
+            return CashFlowClassification(value.event_id, value.classification, "manual", value.linked_event_id, new_revision)
+
+    def list_cash_flow_categories(self, cursor: str | None = None, limit: int = 100) -> CashFlowCategoryPage:
+        if not 1 <= limit <= 500:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "limit muss zwischen 1 und 500 liegen")
+        connection = self.connect()
+        try:
+            connection.execute("BEGIN")
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            offset = 0
+            if cursor:
+                try:
+                    cursor_revision, raw_offset = cursor.split(":", 1)
+                    if int(cursor_revision) != revision:
+                        raise ApplicationError(ErrorCode.STALE_REVISION, "Kategorien wurden geändert; Liste neu starten")
+                    offset = int(raw_offset)
+                    if offset < 0:
+                        raise ValueError("negativer Kategoriekursor")
+                except ValueError as error:
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kategoriekursor ungültig") from error
+            rows = connection.execute("SELECT category_id,name,revision FROM cash_flow_categories ORDER BY name,category_id LIMIT ? OFFSET ?", (limit + 1, offset)).fetchall()
+            more = len(rows) > limit
+            items = tuple(CashFlowCategory(row["category_id"], row["name"], row["revision"]) for row in rows[:limit])
+            connection.commit()
+            return CashFlowCategoryPage(items, f"{revision}:{offset + limit}" if more else None, revision)
+        finally:
+            connection.close()
+
+    def save_cash_flow_category(self, value: CashFlowCategoryInput) -> CashFlowCategory:
+        requested_id = value.category_id or uuid4().hex
+        with self.transaction() as connection:
+            row = connection.execute("SELECT * FROM cash_flow_categories WHERE category_id=?", (requested_id,)).fetchone()
+            if (row is None and value.expected_revision is not None) or (row is not None and row["revision"] != value.expected_revision):
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Kategorie wurde geändert oder entfernt")
+            before = dict(row) if row else None
+            revision = 1 if row is None else row["revision"] + 1
+            try:
+                if row:
+                    connection.execute("UPDATE cash_flow_categories SET name=?,revision=? WHERE category_id=?", (value.name.strip(), revision, requested_id))
+                else:
+                    connection.execute("INSERT INTO cash_flow_categories(category_id,name,revision) VALUES(?,?,?)", (requested_id, value.name.strip(), revision))
+            except sqlite3.IntegrityError as error:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Der Kategoriename ist bereits vergeben") from error
+            data_revision = self._bump_metadata_revision(connection)
+            after = {"category_id": requested_id, "name": value.name.strip(), "revision": revision}
+            self._record_manual_change(connection, data_revision, "cash_flow_category", requested_id,
+                                       "update" if before else "create", before, after)
+            return CashFlowCategory(requested_id, value.name.strip(), revision)
+
+    def save_cash_flow_category_rule(self, value: CashFlowCategoryRuleInput) -> CashFlowCategoryRule:
+        rule_id = value.rule_id or uuid4().hex
+        counterparty = " ".join(value.counterparty.split())
+        counterparty_key = self._counterparty_key(counterparty)
+        with self.transaction() as connection:
+            if connection.execute("SELECT 1 FROM cash_flow_categories WHERE category_id=?", (value.category_id,)).fetchone() is None:
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Kategorie nicht gefunden")
+            row = connection.execute("SELECT * FROM cash_flow_category_rules WHERE rule_id=?", (rule_id,)).fetchone()
+            if (row is None and value.expected_revision is not None) or (row is not None and row["revision"] != value.expected_revision):
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Kategorienregel wurde geändert oder entfernt")
+            before = dict(row) if row else None
+            revision = 1 if row is None else row["revision"] + 1
+            try:
+                if row:
+                    connection.execute("UPDATE cash_flow_category_rules SET counterparty=?,counterparty_key=?,category_id=?,enabled=?,revision=? WHERE rule_id=?",
+                                       (counterparty, counterparty_key, value.category_id, int(value.enabled), revision, rule_id))
+                else:
+                    connection.execute("INSERT INTO cash_flow_category_rules(rule_id,counterparty,counterparty_key,category_id,enabled,revision) VALUES(?,?,?,?,?,?)",
+                                       (rule_id, counterparty, counterparty_key, value.category_id, int(value.enabled), revision))
+            except sqlite3.IntegrityError as error:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Für diese Gegenpartei besteht bereits eine Regel") from error
+            data_revision = self._bump_metadata_revision(connection)
+            connection.execute("DELETE FROM event_category_assignments WHERE rule_id=?", (rule_id,))
+            if value.enabled:
+                events = connection.execute("SELECT event_id FROM events WHERE counterparty_key=? ORDER BY event_id", (counterparty_key,)).fetchall()
+                for event in events:
+                    imports = tuple(row[0] for row in connection.execute(
+                        "SELECT DISTINCT c.import_id FROM import_contributions c JOIN imports i ON i.import_id=c.import_id "
+                        "WHERE c.event_id=? AND c.field_name='counterparty' AND i.status='committed' ORDER BY c.import_id",
+                        (event["event_id"],)))
+                    sources = imports or (None,)
+                    for import_id in sources:
+                        connection.execute(
+                            "INSERT OR IGNORE INTO event_category_assignments(assignment_id,event_id,category_id,source_kind,import_id,rule_id,revision,created_at) VALUES(?,?,?,'rule',?,?,?,?)",
+                            (uuid4().hex, event["event_id"], value.category_id, import_id, rule_id, data_revision, datetime.now().astimezone().isoformat()),
+                        )
+            after = {"rule_id": rule_id, "counterparty": counterparty, "counterparty_key": counterparty_key,
+                     "category_id": value.category_id, "enabled": value.enabled, "revision": revision}
+            self._record_manual_change(connection, data_revision, "cash_flow_category_rule", rule_id,
+                                       "update" if before else "create", before, after)
+            return CashFlowCategoryRule(rule_id, counterparty, value.category_id, value.enabled, revision)
+
+    def assign_cash_flow_category(self, value: AssignCashFlowCategory) -> int:
+        with self.transaction() as connection:
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            if revision != value.expected_data_revision:
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; Kategorie neu laden")
+            if connection.execute("SELECT 1 FROM events WHERE event_id=?", (value.event_id,)).fetchone() is None:
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Vorgang nicht gefunden")
+            if value.category_id is not None and connection.execute("SELECT 1 FROM cash_flow_categories WHERE category_id=?", (value.category_id,)).fetchone() is None:
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Kategorie nicht gefunden")
+            previous = connection.execute("SELECT category_id FROM event_category_assignments WHERE event_id=? AND source_kind='manual'", (value.event_id,)).fetchone()
+            data_revision = self._bump_metadata_revision(connection)
+            connection.execute("DELETE FROM event_category_assignments WHERE event_id=? AND source_kind='manual'", (value.event_id,))
+            if value.category_id is not None:
+                connection.execute("INSERT INTO event_category_assignments(assignment_id,event_id,category_id,source_kind,revision,created_at) VALUES(?,?,?,'manual',?,?)",
+                                   (uuid4().hex, value.event_id, value.category_id, data_revision, datetime.now().astimezone().isoformat()))
+            connection.execute("UPDATE events SET revision=revision+1 WHERE event_id=?", (value.event_id,))
+            self._record_manual_change(connection, data_revision, "event_category", value.event_id,
+                                       "update" if previous else "create", dict(previous) if previous else None,
+                                       {"category_id": value.category_id})
+            return data_revision
+
+    def get_transaction(self, event_id: str):
+        from portman_v10.application.contracts import TransactionDetail, TransactionSummary
+
+        connection = self.connect()
+        try:
+            connection.execute("BEGIN")
+            event = self.load_event(event_id, connection=connection)
+            if event is None:
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Buchung nicht gefunden")
+            account_ids = tuple(sorted({item.account_id for item in event.positions}))
+            active_by_account = {}
+            if account_ids:
+                marks = ",".join("?" for _ in account_ids)
+                active_by_account = {row["account_id"]: bool(row["active"]) for row in connection.execute(
+                    f"SELECT account_id,active FROM accounts WHERE account_id IN ({marks})", account_ids)}
+            cash_currencies = {item.currency for item in event.positions if item.currency and item.amount is not None}
+            cash_flow_classification = connection.execute(
+                "SELECT classification,source_kind,linked_event_id FROM cash_flow_classifications WHERE event_id=? ORDER BY CASE source_kind WHEN 'manual' THEN 0 ELSE 1 END,revision DESC,classification_id DESC LIMIT 1", (event_id,)
+            ).fetchone()
+            category = connection.execute(
+                "SELECT a.category_id,c.name,a.source_kind,a.rule_id FROM event_category_assignments a "
+                "JOIN cash_flow_categories c ON c.category_id=a.category_id WHERE a.event_id=? "
+                "ORDER BY CASE a.source_kind WHEN 'manual' THEN 0 ELSE 1 END,a.revision DESC,a.assignment_id LIMIT 1",
+                (event_id,),
+            ).fetchone()
+            currency = next(iter(cash_currencies)) if len(cash_currencies) == 1 else None
+            cash_amounts = [item.amount.text for item in event.positions if item.currency == currency and item.amount is not None] if currency else []
+            summary = TransactionSummary(
+                event_id, event.event.booking_date, event.event.kind, event.event.original_text or event.event.kind,
+                account_ids, tuple(sorted({item.instrument_id for item in event.positions if item.instrument_id})),
+                ExactValue(sum_decimal_text(cash_amounts)) if cash_amounts else None, currency,
+                all(active_by_account.values()), event.event.completeness,
+                (ExactValue(sum_decimal_text([item.quantity.text for item in event.positions if item.instrument_id == next(iter({p.instrument_id for p in event.positions if p.instrument_id})) and item.quantity is not None]))
+                 if len({p.instrument_id for p in event.positions if p.instrument_id and p.quantity is not None}) == 1 else None),
+                (next(iter({p.instrument_id for p in event.positions if p.instrument_id and p.quantity is not None}))
+                 if len({p.instrument_id for p in event.positions if p.instrument_id and p.quantity is not None}) == 1 else None),
+                cash_flow_classification["classification"] if cash_flow_classification else "unknown",
+                cash_flow_classification["source_kind"] if cash_flow_classification else None,
+                cash_flow_classification["linked_event_id"] if cash_flow_classification else None,
+                event.event.counterparty, event.event.purpose,
+                event.event.counterparty_evidence_ids, event.event.purpose_evidence_ids,
+                category["category_id"] if category else None, category["name"] if category else None,
+                category["source_kind"] if category else None, category["rule_id"] if category else None,
+            )
+            positions = tuple((item.account_id, item.currency or item.instrument_id or "", item.amount or item.quantity,
+                               item.currency, item.effective_date) for item in event.positions
+                              if item.amount is not None or item.quantity is not None)
+            components = tuple((item.component_type, item.amount, item.currency) for item in event.components)
+            lots = tuple((lot.lot_id, lot.quantity, lot.original_cost, lot.cost_currency, lot.acquired_on) for lot in event.lots)
+            allocations = tuple((allocation.position_id, allocation.lot_id, allocation.quantity, allocation.cost)
+                               for allocation in event.lot_allocations)
+            sale_allocations = tuple((item["lot_id"],item["allocation_order"],ExactValue(item["quantity_decimal"]),
+                                      RationalAmount.from_storage_text(item["cost_rational"]) if item["cost_rational"] else None,
+                                      RationalAmount.from_storage_text(item["proceeds_rational"]) if item["proceeds_rational"] else None,
+                                      RationalAmount.from_storage_text(item["realized_result_rational"]) if item["realized_result_rational"] else None,
+                                      item["cost_currency"]) for item in connection.execute("SELECT * FROM sale_lot_allocations WHERE event_id=? ORDER BY position_id,allocation_order",(event_id,)))
+            sale_review_row = connection.execute("SELECT status,note FROM sale_lot_reviews WHERE event_id=? ORDER BY position_id LIMIT 1",(event_id,)).fetchone()
+            sale_review = (sale_review_row["status"],sale_review_row["note"]) if sale_review_row else None
+            return TransactionDetail(summary, positions, components, event.document_ids, event.event.revision, lots, allocations, sale_allocations, sale_review)
+        finally:
+            connection.close()
+
     def get_overview(self, as_of: date, account_ids: tuple[str, ...] = ()) -> Overview:
         """Liest je Konto und Anlage die letzte gültige Indexzeile am oder vor dem Stichtag."""
         connection = self.connect()
@@ -1243,21 +2872,87 @@ class SQLiteStore:
             stale = connection.execute("SELECT 1 FROM balance_index WHERE data_revision<>? LIMIT 1", (revision,)).fetchone()
             if stale:
                 raise ApplicationError(ErrorCode.STALE_REVISION, "Bestandsindex ist veraltet und muss neu aufgebaut werden")
-            params = [as_of.isoformat(), as_of.isoformat()]
+            params = [as_of.isoformat()]
             account_filter = ""
             if account_ids:
-                account_filter = " AND current.account_id IN (" + ",".join("?" for _ in account_ids) + ")"
+                account_filter = " AND series.account_id IN (" + ",".join("?" for _ in account_ids) + ")"
                 params.extend(account_ids)
             rows = connection.execute(
-                "SELECT current.* FROM balance_index current WHERE current.as_of<=? AND NOT EXISTS ("
-                "SELECT 1 FROM balance_index later WHERE later.account_id=current.account_id AND later.asset_key=current.asset_key "
-                "AND later.as_of<=? AND later.as_of>current.as_of)" + account_filter +
-                " ORDER BY current.account_id,current.asset_key", params).fetchall()
+                "SELECT current.* FROM balance_index_series series CROSS JOIN balance_index current "
+                "WHERE current.account_id=series.account_id AND current.asset_key=series.asset_key AND current.as_of=("
+                "SELECT point.as_of FROM balance_index point WHERE point.account_id=series.account_id "
+                "AND point.asset_key=series.asset_key AND point.as_of<=? ORDER BY point.as_of DESC LIMIT 1) "
+                + account_filter + " ORDER BY current.account_id,current.asset_key", params).fetchall()
             lines = tuple(BalanceLine(
                 row["account_id"], ExactValue(row["value_decimal"]) if row["value_decimal"] is not None else None,
                 row["currency"], row["instrument_id"], row["completeness"] if row["value_decimal"] is not None else "unknown",
             ) for row in rows)
             return Overview(as_of, revision, lines)
+        finally:
+            connection.close()
+
+    def list_balance_history(self, account_ids: tuple[str, ...] = (), instrument_id: str | None = None,
+                             currency: str | None = None, date_from: date | None = None,
+                             date_to: date | None = None, cursor: str | None = None,
+                             limit: int = 100) -> BalanceHistoryPage:
+        """Liest ausschließlich gespeicherte Änderungstage des Bestandsindex."""
+        if not 1 <= limit <= 500:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "limit muss zwischen 1 und 500 liegen")
+        if instrument_id and currency:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "instrument_id und currency können nicht gemeinsam gesetzt werden")
+        if date_from and date_to and date_from > date_to:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "date_from darf date_to nicht überschreiten")
+        connection = self.connect()
+        try:
+            connection.execute("BEGIN")
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            if connection.execute("SELECT 1 FROM balance_index WHERE data_revision<>? LIMIT 1", (revision,)).fetchone():
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Bestandsindex ist veraltet und muss neu aufgebaut werden")
+            offset = 0
+            if cursor:
+                try:
+                    cursor_revision, raw_offset = cursor.split(":", 1)
+                    if int(cursor_revision) != revision:
+                        raise ApplicationError(ErrorCode.STALE_REVISION, "Bestandsverlauf wurde geändert; Liste neu starten")
+                    offset = int(raw_offset)
+                    if offset < 0:
+                        raise ValueError("negativer Verlaufscursor")
+                except ValueError as error:
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Verlaufscursor ungültig") from error
+            clauses = ["1=1"]
+            params = []
+            if account_ids:
+                clauses.append("account_id IN (" + ",".join("?" for _ in account_ids) + ")")
+                params.extend(tuple(sorted(set(account_ids))))
+            if instrument_id:
+                clauses.append("instrument_id=?")
+                params.append(instrument_id)
+            if currency:
+                clauses.append("currency=?")
+                params.append(currency)
+            if date_from:
+                clauses.append("as_of>=?")
+                params.append(date_from.isoformat())
+            if date_to:
+                clauses.append("as_of<=?")
+                params.append(date_to.isoformat())
+            rows = connection.execute(
+                "SELECT account_id,as_of,value_decimal,value_rational,currency,instrument_id,completeness "
+                "FROM balance_index WHERE " + " AND ".join(clauses) +
+                " ORDER BY as_of,account_id,asset_key LIMIT ? OFFSET ?",
+                (*params, limit + 1, offset),
+            ).fetchall()
+            more = len(rows) > limit
+            selected = rows[:limit]
+            items = tuple(BalanceHistoryPoint(
+                row["account_id"], date.fromisoformat(row["as_of"]),
+                ExactValue(row["value_decimal"]) if row["value_decimal"] is not None else None,
+                RationalAmount.from_storage_text(row["value_rational"]) if row["value_rational"] is not None else None,
+                row["currency"], row["instrument_id"], row["completeness"],
+            ) for row in selected)
+            next_cursor = f"{revision}:{offset + limit}" if more else None
+            connection.commit()
+            return BalanceHistoryPage(items, next_cursor, revision)
         finally:
             connection.close()
 
@@ -1411,7 +3106,9 @@ class SQLiteStore:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "limit muss zwischen 1 und 500 liegen")
         connection = self.connect()
         try:
+            connection.execute("BEGIN")
             revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton = 1").fetchone()[0]
+            open_count = connection.execute("SELECT count(*) FROM imports WHERE status IN ('started','preview')").fetchone()[0]
             offset = 0
             if cursor:
                 try:
@@ -1438,7 +3135,7 @@ class SQLiteStore:
                 row["import_status"] in {"committed", "rolled_back"},
             ) for row in rows[:limit])
             next_cursor = f"{revision}:{offset + limit}" if has_more else None
-            return ImportPage(items, next_cursor, revision)
+            return ImportPage(items, next_cursor, revision, open_count)
         finally:
             connection.close()
 
@@ -1460,6 +3157,7 @@ class SQLiteStore:
         account_id = value.account_id or uuid4().hex
         with self.transaction() as connection:
             existing = connection.execute("SELECT * FROM accounts WHERE account_id = ?", (account_id,)).fetchone()
+            before = self._account_audit_state(connection, account_id)
             if existing is None and expected_revision is not None:
                 raise ApplicationError(ErrorCode.STALE_REVISION, "Neues Konto darf keine erwartete Revision haben")
             if existing is not None and expected_revision != existing["revision"]:
@@ -1482,7 +3180,9 @@ class SQLiteStore:
                 connection.execute("UPDATE accounts SET name=?, kind=?, subtype=?, institution=?, currency=?, reference_account_id=?, revision=? WHERE account_id=?", (value.name, value.kind, value.subtype, value.institution, value.currency, value.reference_account_id, revision, account_id))
             connection.execute("DELETE FROM account_identifiers WHERE account_id = ?", (account_id,))
             connection.executemany("INSERT INTO account_identifiers(identifier_id, account_id, identifier_type, context, value) VALUES (?, ?, ?, ?, ?)", ((uuid4().hex, account_id, item.identifier_type, item.context, item.value) for item in value.identifiers))
-            self._bump_metadata_revision(connection)
+            data_revision = self._bump_metadata_revision(connection)
+            after = self._account_audit_state(connection, account_id)
+            self._record_manual_change(connection, data_revision, "account", account_id, "update" if before else "create", before, after)
             row = connection.execute("SELECT * FROM accounts WHERE account_id = ?", (account_id,)).fetchone()
             return self._account_from_row(connection, row)
 
@@ -1494,8 +3194,11 @@ class SQLiteStore:
             if expected_revision != row["revision"]:
                 raise ApplicationError(ErrorCode.STALE_REVISION, "Konto-Revision ist veraltet")
             if row["active"]:
+                before = self._account_audit_state(connection, account_id)
                 connection.execute("UPDATE accounts SET active = 0, revision = revision + 1 WHERE account_id = ?", (account_id,))
-                self._bump_metadata_revision(connection)
+                data_revision = self._bump_metadata_revision(connection)
+                self._record_manual_change(connection, data_revision, "account", account_id, "deactivate", before,
+                                           self._account_audit_state(connection, account_id))
             updated = connection.execute("SELECT * FROM accounts WHERE account_id = ?", (account_id,)).fetchone()
             return self._account_from_row(connection, updated)
 
@@ -1533,10 +3236,48 @@ class SQLiteStore:
         finally:
             connection.close()
 
+    def save_fund_characteristic(self, value: FundCharacteristicInput) -> FundCharacteristic:
+        if not isinstance(value, FundCharacteristicInput):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Fondsmerkmal hat den falschen Vertragstyp")
+        with self.transaction() as connection:
+            if connection.execute("SELECT 1 FROM instruments WHERE instrument_id=?", (value.instrument_id,)).fetchone() is None:
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Instrument nicht gefunden")
+            if connection.execute("SELECT 1 FROM documents WHERE document_id=?", (value.source_document_id,)).fetchone() is None:
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Belegquelle für Fondsmerkmal nicht gefunden")
+            row = connection.execute("SELECT characteristic_id,revision FROM fund_characteristics WHERE instrument_id=? AND valid_from=? AND source_document_id=? ORDER BY revision DESC LIMIT 1",
+                                     (value.instrument_id,value.valid_from.isoformat(),value.source_document_id)).fetchone()
+            if (row is None and value.expected_revision is not None) or (row is not None and row["revision"] != value.expected_revision):
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Fondsmerkmal-Revision ist veraltet")
+            revision = row["revision"] + 1 if row else 1
+            characteristic_id = row["characteristic_id"] if row else uuid4().hex
+            before = dict(connection.execute("SELECT * FROM fund_characteristics WHERE characteristic_id=?", (characteristic_id,)).fetchone()) if row else None
+            if row:
+                connection.execute("UPDATE fund_characteristics SET fund_type=?,partial_exemption_rate=?,valid_to=?,revision=? WHERE characteristic_id=?",
+                                   (value.fund_type,value.partial_exemption_rate.text,value.valid_to.isoformat() if value.valid_to else None,revision,characteristic_id))
+            else:
+                connection.execute("INSERT INTO fund_characteristics(characteristic_id,instrument_id,fund_type,partial_exemption_rate,valid_from,valid_to,source_document_id,revision) VALUES(?,?,?,?,?,?,?,?)",
+                                   (characteristic_id,value.instrument_id,value.fund_type,value.partial_exemption_rate.text,value.valid_from.isoformat(),value.valid_to.isoformat() if value.valid_to else None,value.source_document_id,revision))
+            data_revision = self._bump_metadata_revision(connection)
+            after = dict(connection.execute("SELECT * FROM fund_characteristics WHERE characteristic_id=?", (characteristic_id,)).fetchone())
+            self._record_manual_change(connection, data_revision, "fund_characteristic", characteristic_id, "update" if before else "create", before, after)
+            return FundCharacteristic(value.instrument_id,value.fund_type,value.partial_exemption_rate,value.valid_from,value.valid_to,value.source_document_id,revision)
+
+    def get_fund_characteristic(self, instrument_id: str, as_of: date) -> FundCharacteristic | None:
+        connection = self.connect()
+        try:
+            row = connection.execute("SELECT * FROM fund_characteristics WHERE instrument_id=? AND valid_from<=? AND (valid_to IS NULL OR valid_to>=?) ORDER BY valid_from DESC,revision DESC,characteristic_id DESC LIMIT 1",
+                                     (instrument_id,as_of.isoformat(),as_of.isoformat())).fetchone()
+            if row is None:
+                return None
+            return FundCharacteristic(row["instrument_id"],row["fund_type"],ExactValue(row["partial_exemption_rate"]),date.fromisoformat(row["valid_from"]),date.fromisoformat(row["valid_to"]) if row["valid_to"] else None,row["source_document_id"],row["revision"])
+        finally:
+            connection.close()
+
     def save_instrument(self, value: InstrumentInput, expected_revision: int | None = None) -> Instrument:
         instrument_id = value.instrument_id or uuid4().hex
         with self.transaction() as connection:
             existing = connection.execute("SELECT * FROM instruments WHERE instrument_id = ?", (instrument_id,)).fetchone()
+            before = self._instrument_audit_state(connection, instrument_id)
             if value.instrument_id is not None and existing is None:
                 raise ApplicationError(ErrorCode.NOT_FOUND, "Instrument nicht gefunden")
             if value.instrument_id is None and expected_revision is not None:
@@ -1557,7 +3298,9 @@ class SQLiteStore:
             if value.wkn:
                 identifiers.append(InstrumentIdentifier("instrument", "WKN", "standard", value.wkn))
             connection.executemany("INSERT INTO instrument_identifiers(identifier_id, instrument_id, provider, identifier_type, context, value) VALUES (?, ?, ?, ?, ?, ?)", ((uuid4().hex, instrument_id, item.provider, item.identifier_type, item.context, item.value) for item in identifiers))
-            self._bump_metadata_revision(connection)
+            data_revision = self._bump_metadata_revision(connection)
+            self._record_manual_change(connection, data_revision, "instrument", instrument_id, "update" if before else "create",
+                                       before, self._instrument_audit_state(connection, instrument_id))
             row = connection.execute("SELECT * FROM instruments WHERE instrument_id = ?", (instrument_id,)).fetchone()
             return self._instrument_from_row(connection, row)
 
@@ -1587,7 +3330,312 @@ class SQLiteStore:
             revision = self._bump_metadata_revision(connection, refresh_index_revision=False)
             asset_key = f"CURRENCY:{value.currency}" if money else f"INSTRUMENT:{value.instrument_id}"
             self._refresh_balance_index_assets(connection, ((value.account_id, asset_key, value.currency, value.instrument_id),), revision)
+            self._record_manual_change(connection, revision, "opening", value.opening_id, "create", None, {
+                "account_id": value.account_id, "effective_date": value.effective_date.isoformat(), "currency": value.currency,
+                "amount": self._decimal(value.amount), "instrument_id": value.instrument_id, "quantity": self._decimal(value.quantity),
+                "acquired_on": self._date(value.acquired_on), "acquisition_cost": self._decimal(value.acquisition_cost),
+                "cost_currency": value.cost_currency, "note": value.note,
+            })
             return OpeningBalance(value.opening_id, event_id, position_id, lot_id, value.account_id, value.effective_date, value.amount, value.quantity, value.currency, value.instrument_id, basis, value.acquired_on, value.acquisition_cost, value.cost_currency, value.note, "manual", "starting_balance")
+
+    def apply_corporate_action(self, value: CorporateActionInput, expected_data_revision: int | None = None) -> CorporateActionReport:
+        """Speichert eine geldneutrale Kapitalmaßnahme inkl. exakter Lotkosten."""
+        kinds = {"split", "reverse_split", "exchange", "merger", "spin_off"}
+        if not isinstance(value, CorporateActionInput):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kapitalmaßnahme hat den falschen Vertragstyp")
+        if value.kind not in kinds or not value.event_id.strip() or not value.description.strip():
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kapitalmaßnahme oder Beschreibung ist ungültig")
+        if compare_decimal_text(value.source_quantity.text, "0") <= 0 or compare_decimal_text(value.destination_quantity.text, "0") <= 0:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kapitalmaßnahmen benötigen positive Quell- und Zielmengen")
+        if value.kind in {"split", "reverse_split"} and value.source_instrument_id != value.destination_instrument_id:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Split und Reverse-Split behalten dasselbe Instrument")
+        if value.kind != "spin_off" and value.spin_off_cost_fractions:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kostenanteile sind ausschließlich für Spin-offs zulässig")
+        if value.kind == "spin_off" and value.source_instrument_id == value.destination_instrument_id:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Spin-off benötigt ein anderes Zielinstrument")
+        fraction_map = dict(value.spin_off_cost_fractions)
+        if len(fraction_map) != len(value.spin_off_cost_fractions):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Spin-off-Kostenanteile dürfen nicht doppelt sein")
+        if any(fraction < RationalAmount(0) or RationalAmount(1) < fraction for fraction in fraction_map.values()):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Spin-off-Kostenanteil muss zwischen 0 und 1 liegen")
+
+        with self.transaction() as connection:
+            current_revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            if expected_data_revision is not None and current_revision != expected_data_revision:
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; Kapitalmaßnahme neu prüfen")
+            if connection.execute("SELECT 1 FROM events WHERE event_id=?", (value.event_id,)).fetchone():
+                raise ApplicationError(ErrorCode.POSSIBLE_DUPLICATE, "Kapitalmaßnahmen-ID ist bereits vergeben")
+            account_rows = connection.execute(
+                "SELECT account_id,kind FROM accounts WHERE account_id IN (?,?)",
+                (value.source_account_id, value.destination_account_id)).fetchall()
+            accounts = {row["account_id"]: row["kind"] for row in account_rows}
+            if accounts.get(value.source_account_id) != "position" or accounts.get(value.destination_account_id) != "position":
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kapitalmaßnahmen benötigen Bestandskonten")
+            for instrument_id in {value.source_instrument_id, value.destination_instrument_id}:
+                if connection.execute("SELECT 1 FROM instruments WHERE instrument_id=?", (instrument_id,)).fetchone() is None:
+                    raise ApplicationError(ErrorCode.NOT_FOUND, "Instrument der Kapitalmaßnahme nicht gefunden")
+
+            reset_row = connection.execute(
+                "SELECT event_id,effective_date,residual_quantity FROM corporate_action_resets WHERE account_id=? AND instrument_id=? "
+                "AND effective_date<=? ORDER BY effective_date DESC LIMIT 1",
+                (value.source_account_id,value.source_instrument_id,value.effective_date.isoformat())).fetchone()
+            later_action = connection.execute(
+                "SELECT event_id,effective_date FROM corporate_action_resets WHERE account_id=? AND instrument_id=? "
+                "AND effective_date>? ORDER BY effective_date LIMIT 1",
+                (value.source_account_id,value.source_instrument_id,value.effective_date.isoformat())).fetchone()
+            if later_action:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Rückdatierte Kapitalmaßnahmen vor späteren Maßnahmen müssen chronologisch neu aufgebaut werden")
+            source_rows = connection.execute(
+                "SELECT l.*, p.effective_date FROM acquisition_lots l LEFT JOIN positions p ON p.position_id=l.origin_position_id "
+                "WHERE l.account_id=? AND l.instrument_id=? AND (p.effective_date IS NULL OR p.effective_date<=?) "
+                "ORDER BY COALESCE(l.acquired_on,'9999-12-31'),l.lot_id",
+                (value.source_account_id, value.source_instrument_id, value.effective_date.isoformat())).fetchall()
+            prior_actions = connection.execute(
+                "SELECT s.source_position_id,s.allocation_quantity FROM corporate_action_lot_sources s "
+                "JOIN events e ON e.event_id=s.event_id WHERE s.account_id=? AND s.instrument_id=? AND e.kind<>'capital_spin_off'",
+                (value.source_account_id,value.source_instrument_id)).fetchall()
+            if value.kind in {"split", "reverse_split"} and value.source_account_id != value.destination_account_id:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Split und Reverse-Split müssen im selben Depot erfolgen")
+            if value.kind in {"exchange", "merger", "spin_off"} and value.source_account_id != value.destination_account_id:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Instrumentmaßnahmen müssen innerhalb desselben Depots erfolgen")
+            allocations = connection.execute(
+                "SELECT la.lot_id,la.quantity_decimal,la.event_id FROM lot_allocations la JOIN events e ON e.event_id=la.event_id "
+                "WHERE la.source_account_id=? AND e.booking_date<=? AND e.kind<>'capital_spin_off' AND la.lot_id IN "
+                "(SELECT lot_id FROM acquisition_lots WHERE account_id=? AND instrument_id=?)",
+                (value.source_account_id,value.effective_date.isoformat(),value.source_account_id, value.source_instrument_id)).fetchall()
+            allocated_by_lot: dict[str, str] = {}
+            for item in allocations:
+                allocated_by_lot[item["lot_id"]] = sum_decimal_text((allocated_by_lot.get(item["lot_id"], "0"), item["quantity_decimal"]))
+            sold_by_lot: dict[str, str] = {}
+            if source_rows:
+                lot_marks = ",".join("?" for _ in source_rows)
+                for item in connection.execute(
+                    "SELECT c.lot_id,portman_sum_decimal(c.quantity_decimal) sold FROM lot_quantity_consumptions c "
+                    "JOIN positions p ON p.position_id=c.position_id WHERE p.effective_date<=? "
+                    f"AND c.lot_id IN ({lot_marks}) GROUP BY c.lot_id",
+                    (value.effective_date.isoformat(), *(row["lot_id"] for row in source_rows)),
+                ):
+                    sold_by_lot[item["lot_id"]] = item["sold"]
+            action_consumed: dict[str, str] = {}
+            for item in (() if reset_row else prior_actions):
+                if item["source_position_id"].startswith("legacy-lot:"):
+                    legacy_lot_id = item["source_position_id"].removeprefix("legacy-lot:")
+                    action_consumed[legacy_lot_id] = sum_decimal_text((action_consumed.get(legacy_lot_id,"0"),item["allocation_quantity"]))
+                else:
+                    action_consumed[item["source_position_id"]] = sum_decimal_text((action_consumed.get(item["source_position_id"],"0"),item["allocation_quantity"]))
+            remaining = []
+            for lot in source_rows:
+                if lot["origin_position_id"] is None and lot["lot_id"].startswith("opening-lot-"):
+                    opening_key = lot["lot_id"].removeprefix("opening-lot-")
+                    opening_row = connection.execute("SELECT position_id FROM opening_entries WHERE opening_id=?", (opening_key,)).fetchone()
+                    if opening_row:
+                        lot = dict(lot)
+                        lot["origin_position_id"] = opening_row["position_id"]
+                qty = sum_decimal_text((lot["original_quantity_decimal"], "-" + allocated_by_lot.get(lot["lot_id"], "0"),
+                                        "-" + action_consumed.get(lot["origin_position_id"] or lot["lot_id"], "0"),
+                                        "-" + sold_by_lot.get(lot["lot_id"], "0")))
+                if compare_decimal_text(qty, "0") > 0:
+                    remaining.append((lot, qty))
+            if not remaining:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Für das Quellinstrument sind keine belegten Lotmengen verfügbar")
+            available = sum_decimal_text([quantity for _lot, quantity in remaining])
+            if reset_row:
+                later_sales = connection.execute(
+                    "SELECT COALESCE(portman_sum_decimal(c.quantity_decimal),'0') FROM lot_quantity_consumptions c "
+                    "JOIN positions p ON p.position_id=c.position_id WHERE p.effective_date>? AND p.effective_date<=? "
+                    "AND c.lot_id IN (SELECT lot_id FROM acquisition_lots WHERE account_id=? AND instrument_id=?)",
+                    (reset_row["effective_date"], value.effective_date.isoformat(), value.source_account_id, value.source_instrument_id),
+                ).fetchone()[0]
+                expected_quantity = sum_decimal_text((reset_row["residual_quantity"], "-" + later_sales))
+                if available != expected_quantity:
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Lotrest stimmt nicht mit Kapitalmaßnahme und späteren Verkäufen überein")
+            if available != value.source_quantity.text:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Quellmenge muss exakt dem nachgewiesenen Lotrest entsprechen")
+            if fraction_map and set(fraction_map) != {lot["lot_id"] for lot, _quantity in remaining}:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Spin-off benötigt je vorhandenem Quelllot genau einen Kostenanteil")
+            if value.kind == "spin_off" and not fraction_map:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Spin-off benötigt belegte Kostenanteile je Quelllot")
+            if value.kind == "spin_off" and any(lot["original_cost_decimal"] is None for lot, _ in remaining):
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Spin-off-Kostenanteil kann bei unbekannten Quellkosten nicht zugeordnet werden")
+            source_position_id = f"{value.event_id}:source"
+            destination_position_id = f"{value.event_id}:destination"
+            created_lot_ids = []
+            event = EventInput(value.event_id, f"capital_{value.kind}", value.effective_date, "complete", value.description)
+            positions = (
+                PositionInput(source_position_id, value.source_account_id, value.effective_date,
+                              instrument_id=value.source_instrument_id, quantity=ExactValue("-" + value.source_quantity.text)),
+                PositionInput(destination_position_id, value.destination_account_id, value.effective_date,
+                              instrument_id=value.destination_instrument_id, quantity=value.destination_quantity),
+            )
+            connection.execute(
+                "INSERT INTO events(event_id,kind,booking_date,original_text,completeness,revision,counterparty,purpose,counterparty_evidence_ids_json,purpose_evidence_ids_json) VALUES(?,?,?,?,?,1,?,?,?,?)",
+                (event.event_id,event.kind,event.booking_date.isoformat(),event.original_text,event.completeness,event.counterparty,event.purpose,json.dumps(event.counterparty_evidence_ids),json.dumps(event.purpose_evidence_ids)))
+            connection.execute("INSERT INTO import_contributions(contribution_id,source_kind,target_type,event_id,field_name,action,created_at,value_text) VALUES(?, 'manual','event',?,'event','create',?,?)",
+                               (uuid4().hex,event.event_id,datetime.now().astimezone().isoformat(),event.kind))
+            for position in positions:
+                connection.execute("INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date) VALUES(?,?,?,NULL,NULL,?,?,?)",
+                                   (position.position_id,event.event_id,position.account_id,position.instrument_id,position.quantity.text,position.effective_date.isoformat()))
+            for index, (lot, quantity) in enumerate(remaining):
+                ratio = RationalAmount.from_decimal(quantity) / RationalAmount.from_decimal(value.source_quantity.text)
+                target_quantity = RationalAmount.from_decimal(value.destination_quantity.text) * ratio
+                if value.kind != "spin_off":
+                    transferred_cost = RationalAmount.from_decimal(lot["original_cost_decimal"]) if lot["original_cost_decimal"] is not None else None
+                    residual_cost = None
+                else:
+                    fraction = fraction_map[lot["lot_id"]]
+                    original_cost = RationalAmount.from_decimal(lot["original_cost_decimal"]) if lot["original_cost_decimal"] is not None else None
+                    transferred_cost = original_cost * fraction if original_cost is not None else None
+                    residual_cost = original_cost * (RationalAmount(1) - fraction) if original_cost is not None else None
+                    if original_cost is not None and lot["cost_currency"] is None:
+                        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kostenwährung des Spin-off-Quelllots fehlt")
+                    if residual_cost is not None:
+                        connection.execute("UPDATE acquisition_lots SET original_cost_decimal=? WHERE lot_id=?",
+                                           (self._rational_decimal_text(residual_cost), lot["lot_id"]))
+                if not target_quantity.is_exact_at_scale(18):
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ergebnis-Mengenverhältnis ist nicht endlich darstellbar; Maßnahme muss in Teilmengen erfasst werden")
+                rendered_quantity = target_quantity.display(18)
+                target_quantity_text = rendered_quantity.rstrip("0").rstrip(".") if "." in rendered_quantity else rendered_quantity
+                target_quantity_text = canonical_decimal(target_quantity_text)
+                target_cost_text = self._rational_decimal_text(transferred_cost) if transferred_cost is not None else None
+                new_lot_id = f"{value.event_id}:lot:{index}"
+                created_lot_ids.append(new_lot_id)
+                acquisition_date = date.fromisoformat(lot["acquired_on"]) if lot["acquired_on"] else value.effective_date
+                connection.execute("INSERT INTO acquisition_lots(lot_id,instrument_id,account_id,original_quantity_decimal,acquired_on,original_cost_decimal,cost_currency,origin_position_id) VALUES(?,?,?,?,?,?,?,?)",
+                                   (new_lot_id,value.destination_instrument_id,value.destination_account_id,target_quantity_text,
+                                    acquisition_date.isoformat(),target_cost_text,
+                                    lot["cost_currency"] if transferred_cost is not None else None,destination_position_id))
+                connection.execute("INSERT INTO lot_allocations(event_id,position_id,lot_id,source_account_id,destination_account_id,quantity_decimal,cost_rational) VALUES(?,?,?,?,?,?,?)",
+                                   (event.event_id,source_position_id,lot["lot_id"],value.source_account_id,
+                                    value.destination_account_id if value.destination_account_id != value.source_account_id else None,
+                                    quantity,transferred_cost.to_storage_text() if transferred_cost is not None else None))
+                connection.execute("INSERT INTO corporate_action_lot_sources(event_id,lot_id,account_id,instrument_id,source_position_id,allocation_quantity,allocated_cost_rational,retained_cost_rational,original_cost_decimal,cost_currency) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                                   (event.event_id,lot["lot_id"],value.source_account_id,value.source_instrument_id,
+                                    lot["origin_position_id"] or f"legacy-lot:{lot['lot_id']}",quantity,
+                                    transferred_cost.to_storage_text() if transferred_cost is not None else None,
+                                    residual_cost.to_storage_text() if residual_cost is not None else None,
+                                    lot["original_cost_decimal"],lot["cost_currency"]))
+            connection.execute("INSERT INTO corporate_action_resets(event_id,account_id,instrument_id,effective_date,residual_quantity) VALUES(?,?,?,?,?)",
+                               (event.event_id,value.source_account_id,value.source_instrument_id,value.effective_date.isoformat(),
+                                "0" if value.kind in {"exchange","merger"} else available if value.kind == "spin_off" else value.destination_quantity.text))
+            if value.kind == "spin_off":
+                connection.execute("INSERT INTO corporate_action_resets(event_id,account_id,instrument_id,effective_date,residual_quantity) VALUES(?,?,?,?,?)",
+                                   (event.event_id,value.destination_account_id,value.destination_instrument_id,value.effective_date.isoformat(),value.destination_quantity.text))
+            connection.execute("INSERT INTO import_contributions(contribution_id,source_kind,target_type,event_id,field_name,action,created_at,value_text) VALUES(?, 'manual','event',?,'capital_action','create',?,?)",
+                               (uuid4().hex,event.event_id,datetime.now().astimezone().isoformat(),value.kind))
+            revision = self._bump_metadata_revision(connection, refresh_index_revision=False)
+            touched = {
+                (value.source_account_id, f"INSTRUMENT:{value.source_instrument_id}", None, value.source_instrument_id),
+                (value.destination_account_id, f"INSTRUMENT:{value.destination_instrument_id}", None, value.destination_instrument_id),
+            }
+            self._refresh_balance_index_assets(connection, touched, revision)
+            self._record_manual_change(connection, revision, "capital_action", value.event_id, "create", None, {
+                "kind": value.kind, "effective_date": value.effective_date.isoformat(),
+                "source_account_id": value.source_account_id, "source_instrument_id": value.source_instrument_id,
+                "destination_account_id": value.destination_account_id, "destination_instrument_id": value.destination_instrument_id,
+                "source_quantity": value.source_quantity.text, "destination_quantity": value.destination_quantity.text,
+                "description": value.description, "created_lot_ids": created_lot_ids,
+            })
+            return CorporateActionReport(value.event_id, tuple(created_lot_ids), revision)
+
+    def apply_capital_action(self, value: CapitalActionInput) -> CapitalActionReport:
+        if not isinstance(value, CapitalActionInput):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kapitalmaßnahme hat den falschen Vertragstyp")
+        if value.kind == "spin_off":
+            try:
+                fractions = tuple((lot_id, RationalAmount.from_decimal(fraction)) for lot_id, fraction in value.spin_off_cost_fractions)
+            except (ValueError, TypeError) as error:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Spin-off-Kostenanteile müssen exakte Dezimalwerte sein") from error
+        else:
+            fractions = ()
+        command = CorporateActionInput(
+            value.event_id,value.kind,value.effective_date,value.source_account_id,value.source_instrument_id,
+            value.destination_account_id,value.destination_instrument_id,value.source_quantity,value.destination_quantity,
+            value.description,fractions)
+        report = self.apply_corporate_action(command,value.expected_data_revision)
+        return CapitalActionReport(report.event_id,report.created_lot_ids,report.data_revision)
+
+    @staticmethod
+    def _allocate_sale_lots(connection: sqlite3.Connection, event_id: str, position_id: str,
+                            account_id: str, instrument_id: str, quantity_text: str,
+                            proceeds_text: str | None, currency: str | None):
+        """Ordnet einen Verkauf FIFO zu; bei ungedeckter Menge werden keine Teilwerte veröffentlicht."""
+        requested = RationalAmount.from_decimal(quantity_text.lstrip("-"))
+        rows = connection.execute(
+            "SELECT l.* FROM acquisition_lots l "
+            "WHERE l.account_id=? AND l.instrument_id=? ORDER BY COALESCE(l.acquired_on,'9999-12-31'),l.lot_id",
+            (account_id,instrument_id)).fetchall()
+        candidates = []
+        for row in rows:
+            consumed = RationalAmount(0)
+            for allocation in connection.execute(
+                "SELECT a.quantity_decimal FROM lot_allocations a JOIN events e ON e.event_id=a.event_id "
+                "WHERE a.lot_id=? AND e.kind<>'capital_spin_off' UNION ALL "
+                "SELECT quantity_decimal FROM lot_quantity_consumptions WHERE lot_id=?",
+                (row["lot_id"],row["lot_id"])):
+                consumed += RationalAmount.from_decimal(allocation[0])
+            for allocation in connection.execute(
+                "SELECT s.allocation_quantity FROM corporate_action_lot_sources s JOIN events e ON e.event_id=s.event_id "
+                "WHERE s.lot_id=? AND e.kind<>'capital_spin_off'", (row["lot_id"],)):
+                consumed += RationalAmount.from_decimal(allocation[0])
+            remaining = RationalAmount.from_decimal(row["original_quantity_decimal"]) - consumed
+            if remaining.numerator > 0:
+                candidates.append((row,remaining))
+        if sum((qty for _,qty in candidates),RationalAmount(0)) < requested:
+            connection.execute("INSERT INTO sale_lot_reviews(event_id,position_id,account_id,instrument_id,sold_quantity_decimal,status,note) VALUES(?,?,?,?,?,'unmatched_lots',?)",
+                               (event_id,position_id,account_id,instrument_id,requested.display(18).rstrip("0").rstrip("."),"Keine vollständige Erwerbslotdeckung; realisiertes Ergebnis bleibt unbekannt."))
+            return
+        allocations = []
+        remaining = requested
+        known_total_cost = RationalAmount(0)
+        all_costs_known = True
+        for row, available in candidates:
+            if remaining.numerator == 0:
+                break
+            used = available if available < remaining else remaining
+            remaining -= used
+            basis = RationalAmount.from_decimal(row["original_cost_decimal"]) if row["original_cost_decimal"] is not None else None
+            if basis is not None and row["cost_currency"] == currency:
+                allocated_cost = basis * (used / RationalAmount.from_decimal(row["original_quantity_decimal"]))
+                known_total_cost += allocated_cost
+            else:
+                allocated_cost = None
+                all_costs_known = False
+            allocations.append((row,used,allocated_cost))
+        if remaining.numerator:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Verkauf konnte nicht vollständig Lots zugeordnet werden")
+        if not all_costs_known:
+            connection.execute("INSERT INTO sale_lot_reviews(event_id,position_id,account_id,instrument_id,sold_quantity_decimal,status,note) VALUES(?,?,?,?,?,'unknown_costs',?)",
+                               (event_id,position_id,account_id,instrument_id,requested.display(18).rstrip("0").rstrip("."),"Mindestens ein FIFO-Lot hat keine Kosten in der Verkaufwährung; Ergebnis bleibt unbekannt."))
+        for index,(row,used,cost) in enumerate(allocations):
+            allocated_proceeds = RationalAmount.from_decimal(proceeds_text)*(used/requested) if proceeds_text is not None else None
+            connection.execute(
+                "INSERT INTO sale_lot_allocations(event_id,position_id,lot_id,allocation_order,quantity_decimal,cost_rational,proceeds_rational,realized_result_rational,cost_currency) VALUES(?,?,?,?,?,?,?,?,?)",
+                (event_id,position_id,row["lot_id"],index+1,used.display(18).rstrip("0").rstrip("."),
+                 cost.to_storage_text() if cost is not None else None,
+                 allocated_proceeds.to_storage_text() if allocated_proceeds is not None else None,
+                 (allocated_proceeds-cost).to_storage_text() if allocated_proceeds is not None and cost is not None else None,
+                 row["cost_currency"] if cost is not None else None))
+            quantity_text = used.display(18).rstrip("0").rstrip(".")
+            connection.execute("INSERT INTO lot_quantity_consumptions(event_id,position_id,lot_id,quantity_decimal) VALUES(?,?,?,?)",
+                               (event_id,position_id,row["lot_id"],quantity_text))
+
+    @staticmethod
+    def _rational_decimal_text(value: RationalAmount) -> str:
+        denominator = value.denominator
+        twos = fives = 0
+        while denominator % 2 == 0:
+            denominator //= 2
+            twos += 1
+        while denominator % 5 == 0:
+            denominator //= 5
+            fives += 1
+        if denominator != 1:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Anschaffungskosten sind nicht endlich dezimal darstellbar")
+        scale = max(twos, fives)
+        coefficient = value.numerator * (2 ** (scale - twos)) * (5 ** (scale - fives))
+        sign = "-" if coefficient < 0 else ""
+        digits = str(abs(coefficient)).rjust(scale + 1, "0")
+        return canonical_decimal(sign + (digits if not scale else f"{digits[:-scale]}.{digits[-scale:]}"))
 
     def get_opening(self, opening_id: str) -> OpeningBalance:
         connection = self.connect()
@@ -1602,9 +3650,10 @@ class SQLiteStore:
     def save_event(self, record: PersistedEventInput) -> None:
         event = record.event
         with self.transaction() as connection:
+            correction_before = self._event_audit_state(connection, event.correction_of_event_id) if event.correction_of_event_id else None
             connection.execute(
-                "INSERT INTO events(event_id, kind, booking_date, trade_date, value_date, original_text, completeness, correction_of_event_id, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (event.event_id, event.kind, event.booking_date.isoformat(), self._date(event.trade_date), self._date(event.value_date), event.original_text, event.completeness, event.correction_of_event_id, event.revision),
+                "INSERT INTO events(event_id,kind,booking_date,trade_date,value_date,original_text,completeness,correction_of_event_id,revision,counterparty,counterparty_key,purpose,counterparty_evidence_ids_json,purpose_evidence_ids_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (event.event_id, event.kind, event.booking_date.isoformat(), self._date(event.trade_date), self._date(event.value_date), event.original_text, event.completeness, event.correction_of_event_id, event.revision, event.counterparty, self._counterparty_key(event.counterparty), event.purpose, json.dumps(event.counterparty_evidence_ids), json.dumps(event.purpose_evidence_ids)),
             )
             for position in record.positions:
                 connection.execute(
@@ -1613,8 +3662,8 @@ class SQLiteStore:
                 )
             for lot in record.lots:
                 connection.execute(
-                    "INSERT INTO acquisition_lots(lot_id, instrument_id, account_id, original_quantity_decimal, acquired_on, original_cost_decimal, cost_currency) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (lot.lot_id, lot.instrument_id, lot.account_id, self._decimal(lot.quantity), self._date(lot.acquired_on), self._decimal(lot.original_cost), lot.cost_currency),
+                    "INSERT INTO acquisition_lots(lot_id, instrument_id, account_id, original_quantity_decimal, acquired_on, original_cost_decimal, cost_currency, origin_position_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (lot.lot_id, lot.instrument_id, lot.account_id, self._decimal(lot.quantity), self._date(lot.acquired_on), self._decimal(lot.original_cost), lot.cost_currency, lot.origin_position_id),
                 )
             for allocation in record.lot_allocations:
                 connection.execute(
@@ -1650,23 +3699,29 @@ class SQLiteStore:
                 asset_key = f"CURRENCY:{position.currency}" if position.currency else f"INSTRUMENT:{position.instrument_id}"
                 touched.add((position.account_id, asset_key, position.currency, position.instrument_id))
             self._refresh_balance_index_assets(connection, touched, revision)
+            self._apply_category_rule_to_event(connection, event.event_id, None)
+            if event.correction_of_event_id and not any(item.source_kind == "import" for item in record.contributions):
+                self._record_manual_change(connection, revision, "correction", event.event_id, "create", correction_before,
+                                           self._event_audit_state(connection, event.event_id))
 
-    def load_event(self, event_id: str) -> StoredEvent | None:
-        connection = self.connect()
+    def load_event(self, event_id: str, *, connection: sqlite3.Connection | None = None) -> StoredEvent | None:
+        owns_connection = connection is None
+        connection = connection or self.connect()
         try:
             row = connection.execute("SELECT * FROM events WHERE event_id = ?", (event_id,)).fetchone()
             if row is None:
                 return None
-            event = EventInput(row["event_id"], row["kind"], date.fromisoformat(row["booking_date"]), row["completeness"], row["original_text"], date.fromisoformat(row["trade_date"]) if row["trade_date"] else None, date.fromisoformat(row["value_date"]) if row["value_date"] else None, row["correction_of_event_id"], row["revision"])
+            event = EventInput(row["event_id"], row["kind"], date.fromisoformat(row["booking_date"]), row["completeness"], row["original_text"], date.fromisoformat(row["trade_date"]) if row["trade_date"] else None, date.fromisoformat(row["value_date"]) if row["value_date"] else None, row["correction_of_event_id"], row["revision"], row["counterparty"], row["purpose"], tuple(json.loads(row["counterparty_evidence_ids_json"])), tuple(json.loads(row["purpose_evidence_ids_json"])))
             positions = tuple(StoredPosition(item["position_id"], item["account_id"], item["currency"], ExactValue(item["amount_decimal"]) if item["amount_decimal"] is not None else None, item["instrument_id"], ExactValue(item["quantity_decimal"]) if item["quantity_decimal"] is not None else None, date.fromisoformat(item["effective_date"])) for item in connection.execute("SELECT * FROM positions WHERE event_id = ? ORDER BY position_id", (event_id,)))
             components = tuple(StoredComponent(item["component_id"], item["component_type"], ExactValue(item["amount_decimal"]) if item["amount_decimal"] is not None else None, item["currency"]) for item in connection.execute("SELECT * FROM event_components WHERE event_id = ? ORDER BY component_id", (event_id,)))
             documents = tuple(item[0] for item in connection.execute("SELECT document_id FROM event_documents WHERE event_id = ? ORDER BY document_id", (event_id,)))
             contributions = tuple(StoredContribution(item["contribution_id"], item["import_id"], item["document_id"], item["source_kind"], item["target_type"], item["field_name"], item["action"], item["previous_value_text"], item["value_text"]) for item in connection.execute("SELECT * FROM import_contributions WHERE event_id = ? ORDER BY contribution_id", (event_id,)))
-            lots = tuple(StoredLot(item["lot_id"], item["account_id"], item["instrument_id"], ExactValue(item["original_quantity_decimal"]), date.fromisoformat(item["acquired_on"]) if item["acquired_on"] else None, ExactValue(item["original_cost_decimal"]) if item["original_cost_decimal"] is not None else None, item["cost_currency"]) for item in connection.execute("SELECT l.* FROM acquisition_lots l JOIN lot_allocations a ON a.lot_id = l.lot_id WHERE a.event_id = ? GROUP BY l.lot_id ORDER BY l.lot_id", (event_id,)))
+            lots = tuple(StoredLot(item["lot_id"], item["account_id"], item["instrument_id"], ExactValue(item["original_quantity_decimal"]), date.fromisoformat(item["acquired_on"]) if item["acquired_on"] else None, ExactValue(item["original_cost_decimal"]) if item["original_cost_decimal"] is not None else None, item["cost_currency"], item["origin_position_id"]) for item in connection.execute("SELECT l.* FROM acquisition_lots l WHERE l.origin_position_id IN (SELECT position_id FROM positions WHERE event_id=?) OR l.lot_id IN (SELECT lot_id FROM lot_allocations WHERE event_id=?) OR l.lot_id IN (SELECT lot_id FROM opening_entries WHERE position_id IN (SELECT position_id FROM positions WHERE event_id=?)) ORDER BY l.lot_id", (event_id, event_id, event_id)))
             lot_allocations = tuple(StoredLotAllocation(item["position_id"], item["lot_id"], item["source_account_id"], item["destination_account_id"], ExactValue(item["quantity_decimal"]), RationalAmount.from_storage_text(item["cost_rational"]) if item["cost_rational"] else None) for item in connection.execute("SELECT * FROM lot_allocations WHERE event_id = ? ORDER BY lot_id, position_id", (event_id,)))
             return StoredEvent(event, positions, components, documents, contributions, lots, lot_allocations)
         finally:
-            connection.close()
+            if owns_connection:
+                connection.close()
 
     def put_balance_index(self, *, account_id: str, currency: str | None, instrument_id: str | None, as_of: date, value: ExactValue | None, rational_value: RationalAmount | None, completeness: str, data_revision: int) -> None:
         if (currency is None) == (instrument_id is None):

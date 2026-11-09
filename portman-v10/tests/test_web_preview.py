@@ -81,7 +81,7 @@ class ImportWebPreviewTests(unittest.TestCase):
         self.assertIn("0.125", html)
         self.assertIn("1.5 EUR", html)
         self.assertIn("Exakte Kennung", html)
-        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertNotIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
         self.assertNotIn("<script>alert(1)</script>", html)
         self.assertNotIn("<img src=x onerror=alert(1)>", html)
         self.assertNotIn("<td>Unbekannt</td>", html)

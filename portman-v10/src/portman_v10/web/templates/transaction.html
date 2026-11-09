@@ -10,10 +10,10 @@
     {% if summary.purpose %}<dt>Verwendungszweck</dt><dd id="purpose">{{ summary.purpose }}</dd>{% endif %}
     <dt>Beschreibung</dt><dd>{{ summary.description }}</dd>
     <dt>Betrag</dt><dd class="{% if summary.tone %}amount-{{ summary.tone }}{% endif %}">{{ summary.amount }}</dd>
+    {% if summary.quantity %}<dt>Menge</dt><dd>{{ summary.quantity }}</dd>{% endif %}
     <dt>Status</dt><dd><span class="badge badge-{{ summary.status_tone }}" data-status="{{ summary.status_code }}">{{ summary.status }}</span>{% if not summary.active %} · Konto deaktiviert{% endif %} · Revision {{ revision }}</dd>
   </dl>
 
-  <h2>Positionen</h2>
   {% if category %}
     <h2 id="category">Kategorie</h2>
     {% if category.saved %}<p class="notice" role="status">Kategorie gespeichert.</p>{% endif %}
@@ -54,6 +54,7 @@
     {% endif %}
   {% endif %}
 
+  <h2>Positionen</h2>
   <p><small>Geld- und Mengenpositionen bestimmen die Bestände.</small></p>
   <table id="position-list">
     <thead><tr><th>Datum</th><th>Konto/Depot</th><th>Währung/Instrument</th><th class="amount">Betrag/Menge</th></tr></thead>
@@ -68,6 +69,26 @@
       {% endfor %}
     </tbody>
   </table>
+
+  {% if acquisition_lots %}
+    <h2>Anschaffungskosten</h2>
+    <table id="acquisition-lots">
+      <thead><tr><th>Erworben am</th><th class="amount">Menge</th><th class="amount">Kostenbasis</th><th>Währung</th></tr></thead>
+      <tbody>{% for lot in acquisition_lots %}<tr><td>{{ lot.date }}</td><td class="amount">{{ lot.quantity }} Stück</td><td class="amount">{{ lot.cost }}</td><td>{{ lot.currency }}</td></tr>{% endfor %}</tbody>
+    </table>
+  {% endif %}
+
+  {% if sale_allocations or sale_review %}
+    <h2>Verkaufsergebnis nach FIFO</h2>
+    {% if sale_review %}<p class="warning" id="sale-lot-review">Prüfung offen: {{ sale_review[1] }}</p>{% endif %}
+    {% if sale_allocations %}
+      <table id="sale-lot-allocations">
+        <thead><tr><th>FIFO</th><th>Erwerbslot</th><th class="amount">Verkaufte Menge</th><th class="amount">Kostenanteil</th><th class="amount">Erlösanteil</th><th class="amount">Ergebnis</th></tr></thead>
+        <tbody>{% for allocation in sale_allocations %}<tr><td>{{ allocation.order }}</td><td>{{ allocation.lot_id }}</td><td class="amount">{{ allocation.quantity }} Stück</td><td class="amount">{{ allocation.cost }} {{ allocation.currency }}</td><td class="amount">{{ allocation.proceeds }} {{ allocation.currency }}</td><td class="amount">{{ allocation.result }} {{ allocation.currency }}</td></tr>{% endfor %}</tbody>
+      </table>
+      <p><small>Exakte Werte aus der Lotzuordnung; Anzeige auf zwei Dezimalstellen gerundet. Keine Steuerberechnung.</small></p>
+    {% endif %}
+  {% endif %}
 
   {% if components %}
     <h2>Details</h2>

@@ -32,12 +32,6 @@ class DocumentStorage:
         if len(upload.content) > 50 * 1024 * 1024:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "PDF überschreitet die Uploadgrenze von 50 MiB")
         digest = sha256(upload.content).hexdigest()
-        try:
-            known = self.store.find_document_by_hash(digest)
-        except (OSError, sqlite3.Error, ValueError) as error:
-            raise ApplicationError(ErrorCode.STORAGE_ERROR, "Dokumentmetadaten konnten nicht gelesen werden") from error
-        if known is not None:
-            return known, True
         shard = self.documents_dir / digest[:2]
         try:
             shard.mkdir(parents=True, exist_ok=True)
@@ -89,6 +83,10 @@ class DocumentStorage:
             raise ApplicationError(ErrorCode.STORAGE_ERROR, "Dokumentinhalt stimmt nicht mit den gespeicherten Metadaten überein")
         return DocumentContent(metadata, content)
 
+    def metadata(self, document_id: str) -> Document:
+        metadata, _candidate = self.internal_path(document_id)
+        return metadata
+
     def internal_path(self, document_id: str) -> tuple[Document, Path]:
         try:
             record = self.store.document_record(document_id)
@@ -121,6 +119,25 @@ class DocumentStorage:
                 path.unlink()
                 removed += 1
         return removed
+
+    def cleanup_deletion_outbox(self) -> int:
+        """Verarbeitet ausstehende Dateilöschungen; Fehler bleiben wiederholbar vorgemerkt."""
+        return self.store.process_document_delete_outbox(self._delete_stored_path)
+
+    def _delete_stored_path(self, relative_path: str) -> None:
+        if self.documents_dir.is_symlink():
+            raise OSError("V10-Dokumentordner darf kein symbolischer Link sein")
+        relative = Path(relative_path)
+        if relative.is_absolute() or ".." in relative.parts:
+            raise OSError("Ungültiger Pfad in Dokumentlösch-Outbox")
+        candidate = self.root / relative
+        try:
+            candidate.resolve().relative_to(self.documents_dir.resolve())
+        except ValueError as error:
+            raise OSError("Dokumentpfad verlässt die V10-Ablage") from error
+        if candidate.is_symlink():
+            raise OSError("Dokumentdatei darf kein symbolischer Link sein")
+        candidate.unlink(missing_ok=True)
 
 
 def _safe_display_name(name: str) -> str:

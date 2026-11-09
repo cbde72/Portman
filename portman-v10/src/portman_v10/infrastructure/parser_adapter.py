@@ -13,10 +13,11 @@ from portman_parsers.registry import AmbiguousDetectionError, default_registry
 from portman_parsers.validation import validate_parsed_document
 
 from portman_v10.application.contracts import (
-    ApplicationError, Conflict, ErrorCode, ImportDocumentResult, PreviewComponent,
+    ApplicationError, Conflict, ErrorCode, ImportDocumentResult, PreviewBalanceCheck, PreviewComponent,
     PreviewDate, PreviewEvidence, PreviewIssue, PreviewItem, PreviewMovement,
 )
 from portman_v10.domain.values import ExactValue, canonical_decimal
+from portman_v10.application.bank_calendar import target_closing_reason
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 
 V10_INFORMATION_HANDLERS = frozenset({("user.comdirect-ertraege", "kosteninformation_mifid_ii")})
@@ -28,13 +29,16 @@ V10_BOOKING_HANDLER_KINDS = {
     ("user.comdirect-ertraege", "dividendengutschrift"): frozenset({"DIVIDEND"}),
     ("user.comdirect-ertraege", "ertragsgutschrift"): frozenset({"DIVIDEND"}),
     ("comdirect.finanzreport", "finanzreport"): frozenset({"CASH_BOOKING"}),
+    ("baader.pdf", "wertpapierabrechnung"): frozenset({"BUY", "SELL"}),
 }
 V10_EXECUTABLE_COMDIRECT_PLUGINS = frozenset({"user.comdirect-ertraege", "comdirect.finanzreport", "portfolio-performance.comdirect"})
+V10_ADDITIONAL_HANDLERS = frozenset({("baader.pdf", "wertpapierabrechnung")})
 V10_INFORMATION_TYPES = frozenset({"ADVANCE_TAX", "TAX_NOTICE", "MIFID_COST_INFORMATION", "POSITION_SNAPSHOT", "ACCOUNT_SNAPSHOT"})
 
 
 def _handler_support(plugin_id: str, handler_id: str) -> tuple[bool, str | None]:
-    if plugin_id not in V10_EXECUTABLE_COMDIRECT_PLUGINS:
+    handler_key = plugin_id, handler_id
+    if plugin_id not in V10_EXECUTABLE_COMDIRECT_PLUGINS and handler_key not in V10_ADDITIONAL_HANDLERS:
         return False, None
     registry = default_registry()
     metadata = next((item for item in registry.metadata() if item.plugin_id == plugin_id), None)
@@ -144,7 +148,7 @@ class PortmanParserAdapter:
         handler_key = (detection.plugin_id, detection.handler_id)
         supported, hold_reason = _handler_support(*handler_key)
         if not supported:
-            message = hold_reason or "Erkannter Handler liegt außerhalb des ausführbaren comdirect-Umfangs."
+            message = hold_reason or "Erkannter Handler liegt außerhalb des ausdrücklich freigegebenen V10-Umfangs."
             issue = PreviewIssue("PARSER_HANDLER_UNAVAILABLE", "WARNING", message)
             return ImportDocumentResult(document_id, name, "unsupported", detection.document_type, detection.plugin_id,
                                         detection.plugin_version, detection.handler_id, None, (message,), ErrorCode.UNSUPPORTED_DOCUMENT,
@@ -184,7 +188,7 @@ class PortmanParserAdapter:
             relevant_document_issues.extend(relevant_issues)
             event_warnings = tuple(PreviewIssue(value.code, value.severity.value, value.message, value.evidence_id) for value in relevant_issues)
             item = self._event_preview(document_id, name, detection, result, event, evidence_by_id, event_warnings, account_hint,
-                                       "\n".join(page.text for page in document.pages)[:12000], preparation_version)
+                                       preparation_version)
             tax_quantity_gap = bool(event.tax_events and event.security_movements and not event.cash_movements and not saldo_neutral_tax)
             if tax_quantity_gap:
                 parser_gap = "Parserlücke: Steuerereignis enthält nur eine Parser-Mengenbewegung, aber keine tatsächliche Geldbewegung; kein Bestandszugang oder -abgang wird erzeugt."
@@ -201,6 +205,10 @@ class PortmanParserAdapter:
                 reason = "V10-Übernahme für diesen Handler/Vorgangstyp noch nicht implementiert."
                 item = replace(item, review_status="needs_review", missing_fields=tuple(dict.fromkeys((*item.missing_fields, reason))))
             candidate_items.append(item)
+
+        balance_checks = ()
+        if handler_key == ("comdirect.finanzreport", "finanzreport"):
+            balance_checks = self._finanzreport_balance_checks(result, evidence_by_id, account_hint)
 
         information = information_handler
         relevant_issues = tuple(dict.fromkeys((*relevant_document_issues, *(issue for issue in issues if issue.event_id is None))))
@@ -234,7 +242,68 @@ class PortmanParserAdapter:
                 parser_package_version=self.package_version, parser_api_version=self.api_version,
                 extraction_preparation_version=preparation_version,
             ))
+        if balance_checks and candidate_items:
+            candidate_items[0] = replace(candidate_items[0], balance_checks=balance_checks)
         return document_result, tuple(candidate_items), tuple(warnings)
+
+    def _finanzreport_balance_checks(self, result, evidence_by_id, account_hint):
+        """Stellt belegte Report-Salden dem unveränderten Bestandsindex gegenüber."""
+        balances = {}
+        for value in result.account_balances:
+            key = (value.account_id, str(_value(value.balance_type.value) or "unknown").casefold())
+            balances.setdefault(key, []).append(value)
+        checks = []
+        for account in result.accounts:
+            iban = _value(account.iban.value)
+            number = _value(account.account_number.value)
+            bank = _value(account.bank_name.value) or "comdirect"
+            matched_ids = set()
+            for identifier_type, identifier in (("iban", iban), ("account_number", number)):
+                if identifier:
+                    matched_ids.update(self.store.match_account_identifier(identifier_type, str(bank).casefold(), str(identifier).strip()))
+            if not matched_ids and account_hint and self.store.account_kind(account_hint) == "cash":
+                matched_ids.add(account_hint)
+            matched_account_id = next(iter(matched_ids)) if len(matched_ids) == 1 else None
+            if matched_account_id and self.store.account_kind(matched_account_id) != "cash":
+                matched_account_id = None
+
+            for balance_type in ("opening", "closing"):
+                records = balances.get((account.account_id, balance_type), ())
+                record = records[0] if len(records) == 1 else None
+                as_of = _value(record.as_of.value) if record else None
+                amount = _exact(_value(record.amount.value)) if record else None
+                currency = _value(record.currency.value) if record else _value(account.currency.value)
+                evidence_ids = set()
+                if record:
+                    evidence_ids.update(record.as_of.evidence_ids)
+                    evidence_ids.update(record.amount.evidence_ids)
+                    evidence_ids.update(record.currency.evidence_ids)
+                source_evidence = tuple(
+                    PreviewEvidence(value.evidence_id, value.page_number, value.field, value.excerpt, value.source_ref)
+                    for evidence_id in sorted(evidence_ids)
+                    if (value := evidence_by_id.get(evidence_id)) is not None
+                )
+                indexed_amount = None
+                status = "unknown"
+                if len(records) == 1 and matched_account_id and isinstance(as_of, date) and amount and currency:
+                    overview = self.store.get_overview(as_of, (matched_account_id,))
+                    lines = tuple(line for line in overview.lines if line.currency == currency and line.instrument_id is None)
+                    if len(lines) == 1 and lines[0].value is not None and lines[0].completeness == "complete":
+                        indexed_amount = lines[0].value
+                        status = "matched" if amount == indexed_amount else "mismatch"
+
+                if status == "matched":
+                    message = "Finanzreport-Saldo stimmt mit dem Bestandsindex überein."
+                elif status == "mismatch":
+                    message = (f"Finanzreport-Saldo {amount.text} {currency} weicht am {as_of.isoformat()} "
+                               f"vom Bestandsindex ({indexed_amount.text} {currency}) ab.")
+                else:
+                    reason = "Saldo, Stichtag, eindeutige Kontozuordnung oder vollständiger Indexstand fehlt"
+                    message = f"Saldenprüfung entfällt: {reason}; Ergebnis bleibt unbekannt."
+
+                checks.append(PreviewBalanceCheck(balance_type, status, matched_account_id, as_of, amount,
+                                                  indexed_amount, currency, message, source_evidence))
+        return tuple(checks)
 
     @staticmethod
     def _relevant_issues(event, issues):
@@ -244,14 +313,16 @@ class PortmanParserAdapter:
             return tuple(issue for issue in issues if issue.code not in codes)
         return issues
 
-    def _event_preview(self, document_id, name, detection, result, event, evidence_by_id, warnings, account_hint, source_text, preparation_version):
+    def _event_preview(self, document_id, name, detection, result, event, evidence_by_id, warnings, account_hint, preparation_version):
         parsed_accounts = {account.account_id: account for account in result.accounts}
         movements = []
         account_ids = set()
         for movement in event.cash_movements:
             matched = None
             source_account = parsed_accounts.get(movement.account_id or "")
-            bank_context = _value(source_account.bank_name.value) if source_account else "comdirect"
+            bank_context = _value(source_account.bank_name.value) if source_account else (
+                "Baader Bank" if detection.plugin_id == "baader.pdf" else "comdirect"
+            )
             iban = _value(source_account.iban.value) if source_account else None
             if not iban and movement.account_ref and movement.account_ref.strip().upper().startswith(("DE", "AT", "CH", "FR", "NL", "BE", "LU", "GB")):
                 iban = "".join(movement.account_ref.split())
@@ -262,6 +333,10 @@ class PortmanParserAdapter:
             account_number = _value(source_account.account_number.value) if source_account else None
             if not account_number and not matched and movement.account_ref:
                 account_number = movement.account_ref.strip()
+                if detection.plugin_id == "baader.pdf":
+                    baader_account = re.fullmatch(r"Baader\s+Konto\s+(.+)", account_number, re.IGNORECASE)
+                    if baader_account:
+                        account_number = baader_account.group(1).strip()
             if not matched and account_number:
                 matches = self.store.match_account_identifier("account_number", str(bank_context).casefold() if bank_context else "comdirect", account_number)
                 if len(matches) == 1:
@@ -278,9 +353,16 @@ class PortmanParserAdapter:
                     assignment = "user_hint"
                     account_ids.add(matched)
             account_reference = iban or (_value(source_account.account_number.value) if source_account else None) or movement.account_ref or None
+            movement_date = event.event_date
+            movement_date_meaning = "event_date"
+            if detection.plugin_id == "baader.pdf" and len(event.trades) == 1:
+                value_date = _value(event.trades[0].value_date)
+                if isinstance(value_date, date):
+                    movement_date = value_date
+                    movement_date_meaning = "value_date"
             movements.append(PreviewMovement("cash", _exact(movement.amount), movement.currency,
                                              account_id=matched, account_reference=account_reference,
-                                             date=event.event_date, date_meaning="event_date",
+                                             date=movement_date, date_meaning=movement_date_meaning,
                                              status=movement.status.value, direction=movement.movement_type.value,
                                              account_assignment=assignment))
         instrument_ids = set()
@@ -328,20 +410,53 @@ class PortmanParserAdapter:
                     matched_account = account_hint
                     assignment = "user_hint"
                     account_ids.add(matched_account)
+            movement_date = event.event_date
+            movement_date_meaning = "event_date"
+            if detection.plugin_id == "baader.pdf" and len(event.trades) == 1:
+                trade_date = _value(event.trades[0].trade_date)
+                if isinstance(trade_date, date):
+                    movement_date = trade_date
+                    movement_date_meaning = "trade_date"
             movements.append(PreviewMovement("quantity", _exact(movement.quantity), instrument_id=instrument,
                                              instrument_name=parsed_name, account_id=matched_account, account_reference=depot_number,
-                                             date=event.event_date, date_meaning="event_date", direction="security_movement",
+                                             date=movement_date, date_meaning=movement_date_meaning, direction="security_movement",
                                              account_assignment=assignment))
 
         components = []
         for fee in event.fee_events:
             components.append(PreviewComponent("fee", fee.subcategory, _exact(fee.amount), fee.currency, fee.effect.value, False))
         for tax in event.tax_events:
+            tax_account = parsed_accounts.get(tax.account_id or "")
+            tax_bank_context = _value(tax_account.bank_name.value) if tax_account else tax.bank_id or None
+            tax_identifiers = []
+            tax_iban = _value(tax_account.iban.value) if tax_account else None
+            tax_account_number = _value(tax_account.account_number.value) if tax_account else None
+            if tax_iban:
+                matches = self.store.match_account_identifier("iban", str(tax_bank_context).casefold() if tax_bank_context else None,
+                                                               "".join(str(tax_iban).split()))
+                if len(matches) == 1:
+                    tax_identifiers.append(matches[0])
+            if tax_account_number:
+                matches = self.store.match_account_identifier("account_number", str(tax_bank_context).casefold() if tax_bank_context else None,
+                                                               str(tax_account_number).strip())
+                if len(matches) == 1:
+                    tax_identifiers.append(matches[0])
+            depot = parsed_depots.get(tax.depot_id or "")
+            depot_number = _value(depot.depot_number.value) if depot else None
+            if depot_number:
+                depot_context = _value(depot.bank_name.value) if depot else None
+                matches = self.store.match_account_identifier("depot_number", str(depot_context).casefold() if depot_context else None,
+                                                               str(depot_number).strip())
+                if len(matches) == 1:
+                    tax_identifiers.append(matches[0])
+            tax_account_id = tax_identifiers[0] if tax_identifiers and len(set(tax_identifiers)) == 1 else None
+            tax_as_of = tax.accrual_date or (_value(tax.booking_date) if isinstance(_value(tax.booking_date), date) else event.event_date)
             for component in tax.components:
                 components.append(PreviewComponent("tax", component.kind, _exact(component.amount), component.currency, "explanatory", False))
             for field_name in ("assessment_basis", "advance_before_partial_exemption", "taxable_amount", "stated_tax_liability", "actually_withheld_tax", "distributions", "exemption_order_used", "loss_offset_used"):
                 value = _value(getattr(tax, field_name))
-                components.append(PreviewComponent("tax_detail", field_name, _exact(value), tax.currency, "explanatory", False))
+                components.append(PreviewComponent("tax_detail", field_name, _exact(value), tax.currency, "explanatory", False,
+                                                   tax.tax_event_id, tax.tax_year, tax_account_id, tuple(tax.evidence_ids), tax_as_of))
         for cost in event.cost_events:
             components.append(PreviewComponent("cost", cost.kind, _exact(cost.amount), cost.currency,
                                                 "informational" if cost.informational else "explanatory", False))
@@ -359,9 +474,28 @@ class PortmanParserAdapter:
                 reason = raw_value.value.casefold() if isinstance(raw_value, MissingValue) else "not_found" if value is None else None
                 dates.append(PreviewDate(value if isinstance(value, date) else None, meaning, reason))
 
+        calendar_warnings = []
+        seen_calendar_dates = set()
+        for item in dates:
+            if item.meaning not in {"trade_date", "value_date"} or item.value is None or (item.meaning, item.value) in seen_calendar_dates:
+                continue
+            seen_calendar_dates.add((item.meaning, item.value))
+            closure = target_closing_reason(item.value)
+            if closure:
+                label = "Handelstag" if item.meaning == "trade_date" else "Valuta"
+                calendar_warnings.append(PreviewIssue(
+                    "BANKING_NON_BUSINESS_DAY", "WARNING",
+                    f"{label} {item.value.isoformat()} liegt auf {closure} (TARGET geschlossen); bitte Belegangabe prüfen.",
+                ))
+        warnings = (*warnings, *calendar_warnings)
+
         evidence_ids = set(event.evidence_ids)
         evidence_ids.update(event.security_identity_evidence_ids)
         evidence_ids.update(event.bank_reference_evidence_ids)
+        for field_name in ("counterparty", "purpose"):
+            field_value = getattr(event, field_name, None)
+            evidence_ids.update(getattr(field_value, "evidence_ids", ()))
+            evidence_ids.update(getattr(event, f"{field_name}_evidence_ids", ()))
         for movement in (*event.cash_movements, *event.security_movements):
             evidence_ids.update(movement.evidence_ids)
         for fee in event.fee_events:
@@ -374,6 +508,17 @@ class PortmanParserAdapter:
             evidence_ids.update(trade.evidence_ids)
         evidence = tuple(PreviewEvidence(item.evidence_id, item.page_number, item.field, item.excerpt, item.source_ref)
                          for key in sorted(evidence_ids) if (item := evidence_by_id.get(key)) is not None)
+        def structured_text(field_name):
+            field = getattr(event, field_name, None)
+            value = _value(field)
+            if not isinstance(value, str) or not value.strip():
+                return None, ()
+            field_ids = tuple(sorted({*getattr(field, "evidence_ids", ()), *getattr(event, f"{field_name}_evidence_ids", ())}
+                                     & evidence_by_id.keys()))
+            return (value.strip(), field_ids) if field_ids else (None, ())
+
+        counterparty, counterparty_evidence_ids = structured_text("counterparty")
+        purpose, purpose_evidence_ids = structured_text("purpose")
         missing = []
         if not movements:
             missing.append("bestandswirksame Geld- oder Mengenposition")
@@ -394,7 +539,12 @@ class PortmanParserAdapter:
         if any(item.code == "ACCOUNT_HINT_CONFLICT" for item in warnings):
             conflict = (Conflict(ErrorCode.SOURCE_CONFLICT, "Kontovorgabe widerspricht Belegkennung", f"{document_id}:{event.event_id}"),)
         status = "needs_review" if missing or warnings or conflict else "complete_candidate"
-        original = source_text or None
+        # Ereignistexte bleiben auf die Fundstelle(n) dieses Ereignisses begrenzt.
+        # Insbesondere liefert Finanzreport eine eigene "booking"-Fundstelle je Zeile.
+        booking_excerpts = tuple(dict.fromkeys(item.excerpt.strip() for item in evidence
+                                               if item.field == "booking" and item.excerpt.strip()))
+        event_excerpts = tuple(dict.fromkeys(item.excerpt.strip() for item in evidence if item.excerpt.strip()))
+        original = "\n".join(booking_excerpts or event_excerpts) or None
         return PreviewItem(
             candidate_id=f"{document_id}:{event.event_id}", kind=event.kind, disposition="conflict" if conflict else "unclassified",
             account_ids=tuple(sorted(account_ids)), instrument_ids=tuple(sorted(instrument_ids)), amounts=(),
@@ -410,4 +560,6 @@ class PortmanParserAdapter:
             instrument_resolution=instrument_resolution,
             instrument_message=(f"Neues Instrument wird angelegt: {parsed_name} ({parsed_isin})"
                                 if instrument_resolution == "will_create" else None),
+            counterparty=counterparty, counterparty_evidence_ids=counterparty_evidence_ids,
+            purpose=purpose, purpose_evidence_ids=purpose_evidence_ids,
         )

@@ -2,19 +2,30 @@
 
 Er prüft DTO-/Anwendungsabläufe, aber keine persistente Transaktion und keine Finanzlogik.
 """
-from dataclasses import replace
-from datetime import date, datetime
+from dataclasses import asdict, is_dataclass, replace
+from datetime import date, datetime, timezone
 from hashlib import sha256
+import json
+from uuid import uuid4
 
 from portman_v10.application.contracts import (
-    Account, AccountInput, AccountPage, ApplicationError, BalanceLine, CommitImport,
-    CommitReport, ConflictDecision, Document, DocumentContent, ErrorCode, ExecuteRollback,
+    Account, AccountInput, AccountPage, ApplicationError, BalanceLine, BalanceHistoryPoint, BalanceHistoryPage, CommitImport,
+    CashFlowClassification, CashFlowClassificationInput, CommitReport, ConflictDecision, Document, DocumentContent, ErrorCode, ExecuteRollback,
+    AssignCashFlowCategory, CashFlowCategory, CashFlowCategoryInput, CashFlowCategoryPage, CashFlowCategoryRule, CashFlowCategoryRuleInput,
     ExemptionOrder, ExemptionOrderInput, ImportJob, ImportPage, ImportPreview, ImportStart, ImportSummary,
     Instrument, InstrumentInput, InstrumentPage, OpeningBalance, OpeningBalanceInput, Overview, PreviewItem, RollbackPreview,
-    RollbackReport, RollbackSelection, Search, TaxConsumption, TaxSummary,
-    TransactionDetail, TransactionPage, TransactionSummary,
+    RollbackReport, RollbackSelection, Search, TaxConsumption, TaxSubjectPage, TaxSummary,
+    TaxSubject, TaxSubjectInput, TaxConsumptionInput, TransactionDetail, TransactionPage, TransactionSummary,
+    IntegrityReport,
+    CapitalActionInput, CapitalActionReport,
+    FundCharacteristic, FundCharacteristicInput,
+    ExportPage,
+    RecurringSuggestion,
+    AuditChange, AuditPage,
 )
-from portman_v10.domain.values import ExactValue, compare_decimal_text
+from portman_v10.domain.values import ExactValue, compare_decimal_text, sum_decimal_text
+from portman_v10.application.exporting import BALANCE_FIELDS, TRANSACTION_FIELDS, export_cursor, render_export_page
+from portman_v10.application.recurring import CashOccurrence, detect_recurring
 
 
 class FakeService:
@@ -22,6 +33,7 @@ class FakeService:
 
     def __init__(self):
         self.data_revision = 1
+        self.audit_changes: list[AuditChange] = []
         self.accounts = {
             "demo-giro": Account("demo-giro", "Demo-Giro", "cash", "checking", "Beispielbank", "EUR", None, True, 1),
             "demo-savings": Account("demo-savings", "Demo-Tagesgeld", "cash", "savings", "Beispielbank", "EUR", None, True, 1),
@@ -29,15 +41,21 @@ class FakeService:
             "demo-old-depot": Account("demo-old-depot", "Demo-Altdepot", "position", "depot", "Beispielbank", None, None, False, 1),
         }
         self.instruments = {"demo-fund": Instrument("demo-fund", "Beispiel-Fonds", "fund", "DE000DEMO001", None)}
+        self.fund_characteristics: dict[str, list[FundCharacteristic]] = {}
         self.openings: dict[str, OpeningBalance] = {}
         self.transactions = {
-            "synthetic-buy-001": TransactionSummary("synthetic-buy-001", date(2025, 11, 12), "buy", "Beispielkauf", ("demo-giro", "demo-depot"), ("demo-fund",), ExactValue("-201"), "EUR"),
+            "synthetic-buy-001": TransactionSummary("synthetic-buy-001", date(2025, 11, 12), "buy", "Beispielkauf", ("demo-giro", "demo-depot"), ("demo-fund",), ExactValue("-201"), "EUR", quantity=ExactValue("2"), quantity_instrument_id="demo-fund"),
             "synthetic-dividend-001": TransactionSummary("synthetic-dividend-001", date(2025, 3, 25), "dividend", "Beispielausschüttung", ("demo-giro",), ("demo-fund",), ExactValue("8"), "EUR"),
             "synthetic-transfer-001": TransactionSummary("synthetic-transfer-001", date(2025, 4, 2), "own_transfer", "Eigener Transfer", ("demo-giro", "demo-savings"), (), ExactValue("-100"), "EUR"),
             "synthetic-inactive-001": TransactionSummary("synthetic-inactive-001", date(2024, 8, 1), "interest", "Buchung deaktiviertes Konto", ("demo-old-depot",), (), ExactValue("0.01"), "EUR", False),
         }
+        self.cash_flow_classifications: dict[str, CashFlowClassification] = {}
+        self.cash_flow_categories: dict[str, CashFlowCategory] = {}
+        self.cash_flow_category_rules: dict[str, CashFlowCategoryRule] = {}
+        self.event_category_assignments: dict[str, tuple[str, str, str | None]] = {}
         self.details = {
-            "synthetic-buy-001": TransactionDetail(self.transactions["synthetic-buy-001"], (("demo-depot", "demo-fund", ExactValue("2"), None, date(2025, 11, 10)), ("demo-giro", "EUR", ExactValue("-201"), "EUR", date(2025, 11, 12))), (("trade_value", ExactValue("200"), "EUR"), ("fee", ExactValue("1"), "EUR")), ("demo-buy-note",), 1),
+            "synthetic-buy-001": TransactionDetail(self.transactions["synthetic-buy-001"], (("demo-depot", "demo-fund", ExactValue("2"), None, date(2025, 11, 10)), ("demo-giro", "EUR", ExactValue("-201"), "EUR", date(2025, 11, 12))), (("trade_value", ExactValue("200"), "EUR"), ("fee", ExactValue("1"), "EUR")), ("demo-buy-note",), 1,
+                (("demo-lot-buy-001", ExactValue("2"), ExactValue("200"), "EUR", date(2025, 11, 10)),)),
             "synthetic-dividend-001": TransactionDetail(self.transactions["synthetic-dividend-001"], (("demo-giro", "EUR", ExactValue("8"), "EUR", date(2025, 3, 25)),), (("gross", ExactValue("10"), "EUR"), ("tax", ExactValue("2"), "EUR")), ("demo-dividend-note",), 1),
         }
         content = b"synthetic,non-sensitive,reference-document\n"
@@ -48,11 +66,17 @@ class FakeService:
         self.import_started_at: dict[str, str] = {}
         self.import_documents: dict[str, tuple[str, ...]] = {}
         self.committed: dict[str, CommitReport] = {}
+        self.deleted_import_operations: dict[str, tuple[str, int]] = {}
         self.discarded: set[str] = set()
         self.rolled_back: dict[str, RollbackReport] = {}
         self.rollback_plans: dict[str, tuple[str, ...]] = {}
         self.request_inputs: dict[str, tuple[str, object]] = {}
         self.orders: dict[tuple[str, int], ExemptionOrder] = {}
+        self.order_history: dict[tuple[str, int], list[ExemptionOrder]] = {}
+        self.tax_subjects: dict[str, TaxSubject] = {
+            "demo-tax-subject": TaxSubject("demo-tax-subject", "Beispielbank:Demo", "Demo-Inhaber", ("demo-giro",), 1)
+        }
+        self.tax_consumptions: dict[tuple[str, int], list[TaxConsumptionInput]] = {}
         self.tax_summaries: dict[tuple[str, int], TaxSummary] = {
             ("demo-tax-subject", 2025): TaxSummary(
                 "demo-tax-subject", 2025, None,
@@ -60,6 +84,43 @@ class FakeService:
                 ExactValue("2"), None, date(2025, 12, 31), "incomplete", 1,
             )
         }
+
+    def _record_audit(self, entity_type: str, entity_id: str, operation: str, before, after) -> None:
+        def serialize(value):
+            if value is None:
+                return None
+            raw = asdict(value) if is_dataclass(value) else value
+            return json.dumps(raw, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+                              default=lambda item: item.isoformat() if hasattr(item, "isoformat") else str(item))
+        self.audit_changes.append(AuditChange(len(self.audit_changes) + 1, self.data_revision, datetime.now(timezone.utc).isoformat(),
+                                              None, None, entity_type, entity_id, operation, serialize(before),
+                                              serialize(after) if after is not None else "null"))
+
+    def list_audit_changes(self, entity_type: str | None = None, entity_id: str | None = None,
+                           cursor: str | None = None, limit: int = 100) -> AuditPage:
+        if not 1 <= limit <= 500:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "limit muss zwischen 1 und 500 liegen")
+        high_water = len(self.audit_changes)
+        before_id = high_water + 1
+        if cursor:
+            try:
+                raw_revision, raw_before, raw_high = cursor.split(":", 2)
+                if int(raw_revision) != self.data_revision:
+                    raise ApplicationError(ErrorCode.STALE_REVISION, "Änderungsprotokoll wurde geändert; Liste neu starten")
+                before_id, token_high = int(raw_before), int(raw_high)
+                if before_id < 1 or token_high < before_id or token_high > high_water:
+                    raise ValueError("ungültiger Protokollcursor")
+                high_water = token_high
+            except ValueError as error:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Protokollcursor ungültig") from error
+        rows = [item for item in self.audit_changes if (entity_type is None or item.entity_type == entity_type)
+                and (entity_id is None or item.entity_id == entity_id)
+                and item.audit_id <= high_water and item.audit_id < before_id]
+        selected = tuple(reversed(rows[-(limit + 1):]))
+        more = len(selected) > limit
+        selected = selected[:limit]
+        next_cursor = f"{self.data_revision}:{selected[-1].audit_id}:{high_water}" if more and selected else None
+        return AuditPage(selected, next_cursor, self.data_revision)
 
     def _page(self, cursor: str | None, limit: int, count: int) -> tuple[int, str | None]:
         if not 1 <= limit <= 500:
@@ -78,6 +139,12 @@ class FakeService:
         next_offset = offset + limit
         return offset, f"{self.data_revision}:{next_offset}" if next_offset < count else None
 
+    def check_integrity(self) -> IntegrityReport:
+        return IntegrityReport(self.data_revision, ())
+
+    def apply_capital_action(self, value: CapitalActionInput) -> CapitalActionReport:
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Synthetischer Dienst unterstützt Kapitalmaßnahmen noch nicht")
+
     def list_accounts(self, cursor: str | None = None, limit: int = 100) -> AccountPage:
         ordered = tuple(sorted(self.accounts.values(), key=lambda row: row.account_id))
         offset, next_cursor = self._page(cursor, limit, len(ordered))
@@ -94,7 +161,8 @@ class FakeService:
             len(self.previews[job.import_id].items) if job.import_id in self.previews else 0,
             job.import_id in self.committed or job.import_id not in self.committed and any(job.import_id in report.removed_import_ids for report in self.rolled_back.values()),
         ) for job in ordered_jobs[offset:offset + limit])
-        return ImportPage(summaries, next_cursor, self.data_revision)
+        open_count = sum(job.state in {"queued", "running", "needs_review"} for job in self.jobs.values())
+        return ImportPage(summaries, next_cursor, self.data_revision, open_count)
 
     def get_account(self, account_id: str) -> Account:
         try:
@@ -127,6 +195,7 @@ class FakeService:
         saved = Account(account_id, value.name, value.kind, value.subtype, value.institution, value.currency, value.reference_account_id, current.active if current else True, (current.revision + 1) if current else 1, value.identifiers)
         self.accounts[account_id] = saved
         self.data_revision += 1
+        self._record_audit("account", account_id, "update" if current else "create", current, saved)
         return saved
 
     def deactivate_account(self, account_id: str, expected_revision: int) -> Account:
@@ -137,6 +206,7 @@ class FakeService:
             updated = replace(account, active=False, revision=account.revision + 1)
             self.accounts[account_id] = updated
             self.data_revision += 1
+            self._record_audit("account", account_id, "deactivate", account, updated)
             return updated
         return account
 
@@ -165,7 +235,31 @@ class FakeService:
         saved = Instrument(instrument_id, value.name, value.asset_type, value.isin, value.wkn, existing.revision + 1 if existing else 1, value.identifiers)
         self.instruments[instrument_id] = saved
         self.data_revision += 1
+        self._record_audit("instrument", instrument_id, "update" if existing else "create", existing, saved)
         return saved
+
+    def save_fund_characteristic(self, value: FundCharacteristicInput) -> FundCharacteristic:
+        if value.instrument_id not in self.instruments:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Instrument nicht gefunden")
+        if value.source_document_id not in self.documents:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Belegquelle für Fondsmerkmal nicht gefunden")
+        records = self.fund_characteristics.setdefault(value.instrument_id, [])
+        current = next((item for item in records if item.valid_from == value.valid_from and item.source_document_id == value.source_document_id), None)
+        if (current is None and value.expected_revision is not None) or (current is not None and current.revision != value.expected_revision):
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Fondsmerkmal-Revision ist veraltet")
+        saved = FundCharacteristic(value.instrument_id,value.fund_type,value.partial_exemption_rate,value.valid_from,value.valid_to,
+                                   value.source_document_id,current.revision+1 if current else 1)
+        if current:
+            records.remove(current)
+        records.append(saved)
+        self.data_revision += 1
+        self._record_audit("fund_characteristic", value.instrument_id, "update" if current else "create", current, saved)
+        return saved
+
+    def get_fund_characteristic(self, instrument_id: str, as_of: date) -> FundCharacteristic | None:
+        rows = [item for item in self.fund_characteristics.get(instrument_id,())
+                if item.valid_from <= as_of and (item.valid_to is None or item.valid_to >= as_of)]
+        return max(rows,key=lambda item:(item.valid_from,item.revision),default=None)
 
     def record_opening(self, value: OpeningBalanceInput) -> OpeningBalance:
         account = self.accounts.get(value.account_id)
@@ -189,6 +283,7 @@ class FakeService:
         )
         self.openings[value.opening_id] = saved
         self.data_revision += 1
+        self._record_audit("opening", value.opening_id, "create", None, saved)
         return saved
 
     def get_opening(self, opening_id: str) -> OpeningBalance:
@@ -243,6 +338,58 @@ class FakeService:
         self.discarded.add(import_id)
         return updated
 
+    def preview_delete_imports(self, import_ids: tuple[str, ...]):
+        from portman_v10.application.contracts import DeleteImportPreview
+        selected = tuple(sorted(set(import_ids)))
+        if not selected:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Mindestens ein Import muss ausgewählt sein")
+        known = {job.import_id for job in self.jobs.values()}
+        if not set(selected).issubset(known):
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Mindestens ein Import wurde nicht gefunden")
+        return DeleteImportPreview(selected, self.data_revision, (), ())
+
+    def delete_imports(self, import_ids: tuple[str, ...], expected_data_revision: int, request_id: str | None = None,
+                       release_instrument_origins: bool = False) -> int:
+        selected = tuple(sorted(set(import_ids)))
+        if not selected:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Mindestens ein Import muss ausgewählt sein")
+        input_hash = sha256(repr((selected, expected_data_revision, release_instrument_origins)).encode("utf-8")).hexdigest()
+        request_id = request_id or f"delete-imports-{input_hash}"
+        if not request_id.strip():
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "request_id darf nicht leer sein")
+        previous = self.deleted_import_operations.get(request_id)
+        if previous:
+            if previous[0] != input_hash:
+                raise ApplicationError(ErrorCode.REQUEST_ID_REUSED, "request_id wurde bereits für eine andere Eingabe verwendet")
+            return previous[1]
+        if self.data_revision != expected_data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Datenrevision ist veraltet")
+        job_by_import = {job.import_id: (job_id, job) for job_id, job in self.jobs.items()}
+        if any(import_id not in job_by_import for import_id in selected):
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Mindestens ein Import wurde nicht gefunden")
+        rolled_back = {item for report in self.rolled_back.values() for item in report.removed_import_ids}
+        if any(
+            (job_by_import[item][1].state not in {"cancelled", "failed"} and not (item in rolled_back and job_by_import[item][1].state == "completed"))
+            or (item in self.committed and item not in rolled_back)
+            for item in selected
+        ):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Nur abgebrochene, verworfene oder zurückgenommene Importe ohne Buchungsbeiträge oder verbliebene Instrumentherkunft können gelöscht werden")
+        for import_id in selected:
+            job_id, _ = job_by_import[import_id]
+            self.jobs.pop(job_id)
+            self.previews.pop(import_id, None)
+            self.discarded.discard(import_id)
+            self.import_documents.pop(import_id, None)
+            self.import_started_at.pop(import_id, None)
+        self._remove_tax_sources(selected)
+        self.rollback_plans = {plan_id: ids for plan_id, ids in self.rollback_plans.items() if not set(ids).intersection(selected)}
+        for request_id, report in tuple(self.rolled_back.items()):
+            if set(report.removed_import_ids).intersection(selected):
+                self.rolled_back.pop(request_id)
+        self.data_revision += 1
+        self.deleted_import_operations[request_id] = (input_hash, len(selected))
+        return len(selected)
+
     def resolve_import_item(self, import_id: str, decision: ConflictDecision, expected_revision: int) -> ImportPreview:
         preview = self.get_import_preview(import_id)
         if preview.revision != expected_revision:
@@ -256,6 +403,7 @@ class FakeService:
             raise ApplicationError(ErrorCode.UNRESOLVED_ACCOUNT, "Zielkonto unbekannt")
         updated = replace(preview, revision=preview.revision + 1)
         self.previews[import_id] = updated
+        self._record_audit("import_review_decision", f"{import_id}:{decision.candidate_id}", "decision", None, decision)
         return updated
 
     @staticmethod
@@ -310,6 +458,7 @@ class FakeService:
         report = RollbackReport(plan_import_ids, retained, self.data_revision + 1, False)
         for import_id in plan_import_ids:
             del self.committed[import_id]
+        self._remove_tax_sources(deltas)
         self.rolled_back[command.plan_id] = report
         self.request_inputs[command.request_id] = (fingerprint, report)
         self.data_revision += 1
@@ -319,13 +468,23 @@ class FakeService:
         rows = list(self.transactions.values())
         if query.text:
             needle = query.text.casefold()
-            rows = [row for row in rows if needle in (row.description + " " + row.kind + " " + row.event_id).casefold()]
+            rows = [row for row in rows if needle in (row.description + " " + row.kind + " " + row.event_id + " " + (row.counterparty or "") + " " + (row.purpose or "")).casefold()]
+        if query.counterparty:
+            needle = query.counterparty.casefold()
+            rows = [row for row in rows if row.counterparty and needle in row.counterparty.casefold()]
+        if query.purpose:
+            needle = query.purpose.casefold()
+            rows = [row for row in rows if row.purpose and needle in row.purpose.casefold()]
+        if query.category_id:
+            rows = [row for row in rows if self.event_category_assignments.get(row.event_id, (None, None, None, None))[0] == query.category_id]
         if query.account_ids:
             rows = [row for row in rows if set(query.account_ids).intersection(row.account_ids)]
         if query.instrument_ids:
             rows = [row for row in rows if set(query.instrument_ids).intersection(row.instrument_ids)]
         if query.kinds:
             rows = [row for row in rows if row.kind in query.kinds]
+        if query.completeness:
+            rows = [row for row in rows if row.completeness == query.completeness]
         if query.date_from:
             rows = [row for row in rows if row.booking_date >= query.date_from]
         if query.date_to:
@@ -340,20 +499,195 @@ class FakeService:
             rows = [row for row in rows if row.active]
         ordered = sorted(rows, key=lambda row: (row.booking_date, row.event_id), reverse=True)
         offset, next_cursor = self._page(query.cursor, query.limit, len(ordered))
-        return TransactionPage(tuple(ordered[offset:offset + query.limit]), next_cursor, self.data_revision)
+        classified = tuple(replace(row,
+                                   category_id=self.event_category_assignments[row.event_id][0] if row.event_id in self.event_category_assignments else None,
+                                   category_name=self.cash_flow_categories[self.event_category_assignments[row.event_id][0]].name if row.event_id in self.event_category_assignments and self.event_category_assignments[row.event_id][0] in self.cash_flow_categories else None,
+                                   category_source=self.event_category_assignments[row.event_id][1] if row.event_id in self.event_category_assignments else None,
+                                   category_rule_id=self.event_category_assignments[row.event_id][2] if row.event_id in self.event_category_assignments else None,
+                                   cash_flow_classification=(self.cash_flow_classifications[row.event_id].classification if row.event_id in self.cash_flow_classifications else "unknown"),
+                                   cash_flow_source=(self.cash_flow_classifications[row.event_id].source_kind if row.event_id in self.cash_flow_classifications else None),
+                                   transfer_pair_event_id=(self.cash_flow_classifications[row.event_id].linked_event_id if row.event_id in self.cash_flow_classifications else None))
+                           for row in ordered[offset:offset + query.limit])
+        return TransactionPage(classified, next_cursor, self.data_revision, len(ordered))
 
     def get_transaction(self, event_id: str) -> TransactionDetail:
+        assignment = self.event_category_assignments.get(event_id)
+        category = self.cash_flow_categories.get(assignment[0]) if assignment else None
         if event_id in self.details:
-            return self.details[event_id]
+            detail = self.details[event_id]
+            if assignment:
+                detail = replace(detail, summary=replace(detail.summary, category_id=assignment[0], category_name=category.name if category else None,
+                                                        category_source=assignment[1], category_rule_id=assignment[2]))
+            classification = self.cash_flow_classifications.get(event_id)
+            if classification:
+                summary = replace(detail.summary, cash_flow_classification=classification.classification,
+                                  cash_flow_source=classification.source_kind, transfer_pair_event_id=classification.linked_event_id)
+                return replace(detail, summary=summary)
+            return detail
         summary = self.transactions.get(event_id)
         if summary is None:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Vorgang nicht gefunden")
+        classification = self.cash_flow_classifications.get(event_id)
+        if assignment:
+            summary = replace(summary, category_id=assignment[0], category_name=category.name if category else None,
+                              category_source=assignment[1], category_rule_id=assignment[2])
+        if classification:
+            summary = replace(summary, cash_flow_classification=classification.classification,
+                              cash_flow_source=classification.source_kind, transfer_pair_event_id=classification.linked_event_id)
         return TransactionDetail(summary, (), (), (), self.data_revision)
+
+    def suggest_recurring(self, as_of: date, minimum_occurrences: int = 3) -> tuple[RecurringSuggestion, ...]:
+        occurrences = []
+        for event_id, detail in self.details.items():
+            money_positions = [position for position in detail.positions if position[3] and position[2]]
+            if len(money_positions) != 1:
+                continue
+            account_id, _unit, amount, currency, effective_date = money_positions[0]
+            occurrences.append(CashOccurrence(account_id, self.accounts[account_id].name, currency, amount.text,
+                                              detail.summary.description, event_id, effective_date))
+        return detect_recurring(occurrences, as_of, minimum_occurrences, self.data_revision)
+
+    def export_transactions(self, query: Search, format: str = "json") -> ExportPage:
+        page = self.search_transactions(query)
+        rows = []
+        for item in page.items:
+            detail = self.get_transaction(item.event_id)
+            legs = detail.positions or (None,)
+            for leg in legs:
+                account_id, unit, amount, currency, _effective_date = leg if leg else (None, None, None, None, None)
+                instrument = self.instruments.get(unit) if unit and unit != currency else None
+                rows.append({
+                    "event_id": item.event_id, "booking_date": item.booking_date.isoformat(), "kind": item.kind,
+                    "description": item.description, "completeness": item.completeness,
+                    "cash_flow_classification": item.cash_flow_classification,
+                    "transfer_pair_event_id": item.transfer_pair_event_id,
+                    "account_id": account_id, "account": self.accounts[account_id].name if account_id in self.accounts else None,
+                    "currency": currency, "amount": amount.text if amount else None,
+                    "instrument_id": unit if instrument else None, "instrument": instrument.name if instrument else None,
+                    "quantity": amount.text if instrument and amount else None,
+                })
+        return ExportPage(format, render_export_page(rows, format, TRANSACTION_FIELDS), page.next_cursor, page.data_revision, len(rows))
+
+    def classify_cash_flow(self, value: CashFlowClassificationInput) -> CashFlowClassification:
+        if value.expected_data_revision != self.data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; Einordnung neu laden")
+        if value.event_id not in self.transactions:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Vorgang nicht gefunden")
+        current = self.transactions[value.event_id]
+        if current.currency is None or current.amount is None:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Vorgang enthält keine Geldbewegung")
+        if value.linked_event_id:
+            other = self.transactions.get(value.linked_event_id)
+            current = self.transactions[value.event_id]
+            if other is None or not current.currency or current.currency != other.currency or current.amount is None or other.amount is None:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Übertrag benötigt zwei Geldvorgänge derselben Währung")
+            if set(current.account_ids).intersection(other.account_ids) or current.amount.text == "0" or other.amount.text == "0" or compare_decimal_text(current.amount.text, "0") == compare_decimal_text(other.amount.text, "0") or sum_decimal_text((current.amount.text, other.amount.text)) != "0":
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Übertrag benötigt gleich hohe entgegengesetzte Geldbewegungen")
+        elif value.classification == "internal_transfer":
+            detail = self.details.get(value.event_id)
+            legs = [(unit, amount) for _account, unit, amount, currency, _date in detail.positions if currency and amount] if detail else []
+            if len(legs) < 2 or len({currency for currency, _amount in legs}) != 1 or sum_decimal_text([amount.text for _currency, amount in legs]) != "0":
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Interner Übertrag benötigt ausgeglichene Geldpositionen")
+        elif value.classification in {"external_inflow", "income"} and compare_decimal_text(current.amount.text, "0") <= 0:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Einordnung passt nicht zum Vorzeichen")
+        elif value.classification in {"external_outflow", "expense"} and compare_decimal_text(current.amount.text, "0") >= 0:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Einordnung passt nicht zum Vorzeichen")
+        if value.linked_event_id:
+            existing_pair = self.cash_flow_classifications.get(value.linked_event_id)
+            if existing_pair and existing_pair.linked_event_id not in (None, value.event_id):
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Der zweite Vorgang ist bereits mit einem anderen Übertrag verknüpft")
+        previous = self.cash_flow_classifications.get(value.event_id)
+        previous_pair = self.cash_flow_classifications.get(previous.linked_event_id) if previous and previous.linked_event_id else None
+        next_pair = self.cash_flow_classifications.get(value.linked_event_id) if value.linked_event_id else None
+        self.data_revision += 1
+        saved = CashFlowClassification(value.event_id, value.classification, "manual", value.linked_event_id, self.data_revision)
+        self.cash_flow_classifications[value.event_id] = saved
+        self._record_audit("cash_flow_classification", value.event_id, "update" if previous else "decision", previous, saved)
+        if previous and previous.linked_event_id and previous.linked_event_id != value.linked_event_id:
+            self.cash_flow_classifications.pop(previous.linked_event_id, None)
+            self._record_audit("cash_flow_classification", previous.linked_event_id, "update", previous_pair, None)
+        if value.linked_event_id:
+            pair = CashFlowClassification(value.linked_event_id, value.classification, "manual", value.event_id, self.data_revision)
+            self.cash_flow_classifications[value.linked_event_id] = pair
+            self._record_audit("cash_flow_classification", value.linked_event_id, "update" if next_pair else "decision", next_pair, pair)
+        return saved
+
+    def list_cash_flow_categories(self, cursor: str | None = None, limit: int = 100) -> CashFlowCategoryPage:
+        rows = sorted(self.cash_flow_categories.values(), key=lambda item: (item.name.casefold(), item.category_id))
+        offset, next_cursor = self._page(cursor, limit, len(rows))
+        return CashFlowCategoryPage(tuple(rows[offset:offset + limit]), next_cursor, self.data_revision)
+
+    def save_cash_flow_category(self, value: CashFlowCategoryInput) -> CashFlowCategory:
+        category_id = value.category_id or uuid4().hex
+        current = self.cash_flow_categories.get(category_id)
+        if (current is None and value.expected_revision is not None) or (current and current.revision != value.expected_revision):
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Kategorie wurde geändert oder entfernt")
+        if any(item.category_id != category_id and item.name.casefold() == value.name.strip().casefold()
+               for item in self.cash_flow_categories.values()):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Der Kategoriename ist bereits vergeben")
+        self.data_revision += 1
+        saved = CashFlowCategory(category_id, value.name.strip(), 1 if current is None else current.revision + 1)
+        self.cash_flow_categories[category_id] = saved
+        self._record_audit("cash_flow_category", category_id, "update" if current else "create", current, saved)
+        return saved
+
+    def save_cash_flow_category_rule(self, value: CashFlowCategoryRuleInput) -> CashFlowCategoryRule:
+        if value.category_id not in self.cash_flow_categories:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Kategorie nicht gefunden")
+        rule_id = value.rule_id or uuid4().hex
+        current = self.cash_flow_category_rules.get(rule_id)
+        if (current is None and value.expected_revision is not None) or (current and current.revision != value.expected_revision):
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Kategorienregel wurde geändert oder entfernt")
+        key = " ".join(value.counterparty.casefold().split())
+        if any(item.rule_id != rule_id and " ".join(item.counterparty.casefold().split()) == key
+               for item in self.cash_flow_category_rules.values()):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Für diese Gegenpartei besteht bereits eine Regel")
+        self.data_revision += 1
+        saved = CashFlowCategoryRule(rule_id, " ".join(value.counterparty.split()), value.category_id, value.enabled,
+                                     1 if current is None else current.revision + 1)
+        self.cash_flow_category_rules[rule_id] = saved
+        for event_id, summary in self.transactions.items():
+            if " ".join((summary.counterparty or "").casefold().split()) != key:
+                continue
+            if value.enabled:
+                prior = self.event_category_assignments.get(event_id)
+                if prior and prior[1] == "manual":
+                    continue
+                self.event_category_assignments[event_id] = (value.category_id, "rule", rule_id, None)
+            elif self.event_category_assignments.get(event_id, (None, None, None, None))[2] == rule_id:
+                self.event_category_assignments.pop(event_id, None)
+        self._record_audit("cash_flow_category_rule", rule_id, "update" if current else "create", current, saved)
+        return saved
+
+    def assign_cash_flow_category(self, value: AssignCashFlowCategory) -> int:
+        if value.expected_data_revision != self.data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; Kategorie neu laden")
+        row = self.transactions.get(value.event_id)
+        if row is None:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Vorgang nicht gefunden")
+        if row.amount is None or row.currency is None:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kategorien können nur Geldbuchungen zugeordnet werden")
+        if value.category_id is not None and value.category_id not in self.cash_flow_categories:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Kategorie nicht gefunden")
+        previous = self.event_category_assignments.get(value.event_id)
+        self.data_revision += 1
+        if value.category_id is None:
+            self.event_category_assignments.pop(value.event_id, None)
+        else:
+            self.event_category_assignments[value.event_id] = (value.category_id, "manual", None, None)
+        self._record_audit("event_category", value.event_id, "update" if previous else "create", previous,
+                           {"category_id": value.category_id})
+        return self.data_revision
 
     def get_document(self, document_id: str) -> DocumentContent:
         if document_id not in self.documents:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Dokument nicht gefunden")
         return self.documents[document_id]
+
+    def get_document_metadata(self, document_id: str) -> Document:
+        if document_id not in self.documents:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Dokument nicht gefunden")
+        return self.documents[document_id].metadata
 
     def get_overview(self, as_of: date, account_ids: tuple[str, ...] = ()) -> Overview:
         lines = (
@@ -366,22 +700,161 @@ class FakeService:
             lines = tuple(line for line in lines if line.account_id in account_ids)
         return Overview(as_of, self.data_revision, lines)
 
+    def list_balance_history(self, account_ids: tuple[str, ...] = (), instrument_id: str | None = None,
+                             currency: str | None = None, date_from: date | None = None,
+                             date_to: date | None = None, cursor: str | None = None,
+                             limit: int = 100) -> BalanceHistoryPage:
+        if instrument_id and currency:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "instrument_id und currency können nicht gemeinsam gesetzt werden")
+        if date_from and date_to and date_from > date_to:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "date_from darf date_to nicht überschreiten")
+        points = (
+            BalanceHistoryPoint("demo-giro", date(2025, 1, 1), ExactValue("900"), None, "EUR", None, "complete"),
+            BalanceHistoryPoint("demo-giro", date(2025, 3, 25), ExactValue("908"), None, "EUR", None, "complete"),
+            BalanceHistoryPoint("demo-giro", date(2025, 11, 12), ExactValue("707"), None, "EUR", None, "complete"),
+            BalanceHistoryPoint("demo-savings", date(2025, 4, 2), ExactValue("250"), None, "EUR", None, "complete"),
+            BalanceHistoryPoint("demo-depot", date(2025, 11, 12), ExactValue("7"), None, None, "demo-fund", "complete"),
+            BalanceHistoryPoint("demo-old-depot", date(2024, 8, 1), None, None, None, "demo-fund", "unknown"),
+        )
+        selected = tuple(item for item in points
+                         if (not account_ids or item.account_id in account_ids)
+                         and (not instrument_id or item.instrument_id == instrument_id)
+                         and (not currency or item.currency == currency)
+                         and (date_from is None or item.as_of >= date_from)
+                         and (date_to is None or item.as_of <= date_to))
+        selected = tuple(sorted(selected, key=lambda item: (item.as_of, item.account_id, item.currency or item.instrument_id or "")))
+        offset, next_cursor = self._page(cursor, limit, len(selected))
+        return BalanceHistoryPage(selected[offset:offset + limit], next_cursor, self.data_revision)
+
+    def export_balances(self, as_of: date, format: str = "json", cursor: str | None = None, limit: int = 100) -> ExportPage:
+        lines = self.get_overview(as_of).lines
+        offset = export_cursor(cursor, self.data_revision)
+        if not 1 <= limit <= 500:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "limit muss zwischen 1 und 500 liegen")
+        selected = lines[offset:offset + limit]
+        rows = [{
+            "as_of": as_of.isoformat(), "account_id": line.account_id,
+            "account": self.accounts[line.account_id].name if line.account_id in self.accounts else None,
+            "asset_key": f"CURRENCY:{line.currency}" if line.currency else f"INSTRUMENT:{line.instrument_id}",
+            "currency": line.currency, "instrument_id": line.instrument_id,
+            "instrument": self.instruments[line.instrument_id].name if line.instrument_id in self.instruments else None,
+            "value": line.value.text if line.value else None, "rational_value": None,
+            "completeness": line.completeness,
+        } for line in selected]
+        next_cursor = f"{self.data_revision}:{offset + limit}" if offset + limit < len(lines) else None
+        return ExportPage(format, render_export_page(rows, format, BALANCE_FIELDS), next_cursor, self.data_revision, len(rows))
+
     def save_exemption_order(self, value: ExemptionOrderInput) -> ExemptionOrder:
+        if value.tax_subject_id not in self.tax_subjects:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Steuerbezug nicht gefunden")
         key = (value.tax_subject_id, value.tax_year)
         current = self.orders.get(key)
         if current and value.expected_revision != current.revision:
             raise ApplicationError(ErrorCode.STALE_REVISION, "Freistellungsauftrag ist veraltet")
         if not current and value.expected_revision is not None:
             raise ApplicationError(ErrorCode.STALE_REVISION, "Neuer Auftrag darf keine erwartete Revision haben")
+        before = current
         saved = ExemptionOrder(value.tax_subject_id, value.tax_year, value.valid_from, value.valid_to, value.amount, current.revision + 1 if current else 1)
         self.orders[key] = saved
+        self.order_history.setdefault(key, []).append(saved)
         self.data_revision += 1
+        self._record_audit("exemption_order", f"{value.tax_subject_id}:{value.tax_year}", "update" if before else "create", before, saved)
         return saved
 
-    def get_tax_summary(self, tax_subject_id: str, tax_year: int) -> TaxSummary:
+    def save_tax_subject(self, value: TaxSubjectInput) -> TaxSubject:
+        if any(account_id not in self.accounts for account_id in value.account_ids):
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Mindestens ein zugeordnetes Konto wurde nicht gefunden")
+        subject_id = value.tax_subject_id or uuid4().hex
+        current = self.tax_subjects.get(subject_id)
+        if current is None and value.expected_revision is not None or current and current.revision != value.expected_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Steuerbezug wurde geändert; bitte neu laden")
+        saved = TaxSubject(subject_id, value.bank_owner_context.strip(), value.owner_label.strip(),
+                           tuple(sorted(value.account_ids)), current.revision + 1 if current else 1)
+        self.tax_subjects[subject_id] = saved
+        self.data_revision += 1
+        self._record_audit("tax_subject", subject_id, "update" if current else "create", current, saved)
+        return saved
+
+    def get_tax_subject(self, tax_subject_id: str) -> TaxSubject:
+        try:
+            return self.tax_subjects[tax_subject_id]
+        except KeyError as error:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Steuerbezug nicht gefunden") from error
+
+    def list_tax_subjects(self, cursor: str | None = None, limit: int = 100) -> TaxSubjectPage:
+        rows = sorted(self.tax_subjects.values(), key=lambda item: (item.bank_owner_context, item.owner_label, item.tax_subject_id))
+        offset, next_cursor = self._page(cursor, limit, len(rows))
+        return TaxSubjectPage(tuple(rows[offset:offset + limit]), next_cursor, self.data_revision)
+
+    def save_tax_consumption(self, value: TaxConsumptionInput) -> None:
+        if value.tax_subject_id not in self.tax_subjects:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Steuerbezug nicht gefunden")
+        if value.tax_year < 1900:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Steuerjahr ungültig")
+        if any(document_id not in self.documents for document_id in value.source_document_ids):
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Mindestens ein Steuerbeleg wurde nicht gefunden")
+        if value.import_id and value.import_id not in {job.import_id for job in self.jobs.values()}:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Importquelle nicht gefunden")
+        key = (value.tax_subject_id, value.tax_year)
+        values = self.tax_consumptions.setdefault(key, [])
+        signature = (value.source_event_key, value.meaning, value.amount, value.as_of, value.completeness,
+                     value.source_document_ids, value.import_id)
+        if not any((item.source_event_key, item.meaning, item.amount, item.as_of, item.completeness,
+                    item.source_document_ids, item.import_id) == signature for item in values):
+            before = tuple(item for item in values if item.source_event_key == value.source_event_key and item.meaning == value.meaning)
+            values.append(value)
+            self.data_revision += 1
+            if value.import_id is None:
+                identity = (value.tax_subject_id, value.tax_year, value.source_event_key, value.meaning,
+                            value.amount.text if value.amount else None, value.as_of.isoformat() if value.as_of else None,
+                            value.completeness)
+                entity_id = sha256(json.dumps(identity, separators=(",", ":")).encode("utf-8")).hexdigest()
+                after = tuple(item for item in values if item.source_event_key == value.source_event_key and item.meaning == value.meaning)
+                self._record_audit("tax_consumption", entity_id, "update" if before else "create", before or None, after)
+
+    def get_tax_summary(self, tax_subject_id: str, tax_year: int, as_of: date | None = None) -> TaxSummary:
         key = (tax_subject_id, tax_year)
+        as_of = as_of or date(tax_year, 12, 31)
+        values = [value for value in self.tax_consumptions.get(key, ()) if value.as_of is None or value.as_of <= as_of]
+        if values:
+            grouped = {}
+            for value in values:
+                grouped.setdefault((value.source_event_key, value.meaning), value)
+            facts = tuple(grouped.values())
+            cumulative = [value for value in facts if value.meaning == "cumulative"]
+            individuals = [value for value in facts if value.meaning == "individual"]
+            latest = max((value.as_of for value in cumulative if value.as_of), default=None)
+            bases = [value for value in cumulative if value.as_of == latest] if latest else cumulative
+            unknown = any(value.amount is None or value.completeness == "unknown" for value in facts)
+            conflict = len({value.amount.text for value in bases if value.amount}) > 1
+            used = None
+            if not unknown and not conflict:
+                baseline = bases[0].amount.text if bases and bases[0].amount else "0"
+                additions = [value.amount.text for value in individuals if latest is None or value.as_of is None or value.as_of > latest]
+                used = ExactValue(sum_decimal_text((baseline, *additions)))
+            order = next((item for item in reversed(self.order_history.get(key, ()))
+                          if item.valid_from <= as_of and (item.valid_to is None or item.valid_to >= as_of)), self.orders.get(key))
+            available = ExactValue(sum_decimal_text((order.amount.text, "-" + used.text))) if order and used and compare_decimal_text(order.amount.text, used.text) >= 0 else None
+            completeness = "incomplete" if conflict or unknown or any(value.completeness == "incomplete" for value in facts) or order and used and available is None else "complete"
+            consumptions = tuple(TaxConsumption(value.amount, value.meaning, value.as_of, value.source_document_ids, value.completeness) for value in facts)
+            source_dates = [value.as_of for value in facts if value.as_of]
+            return TaxSummary(tax_subject_id, tax_year, order, consumptions, used, available,
+                              max(source_dates) if source_dates else None, completeness, self.data_revision)
         existing = self.tax_summaries.get(key)
         if existing:
-            order = self.orders.get(key, existing.order)
+            order = next((item for item in reversed(self.order_history.get(key, ()))
+                          if item.valid_from <= as_of and (item.valid_to is None or item.valid_to >= as_of)),
+                         self.orders.get(key, existing.order))
             return replace(existing, order=order, data_revision=self.data_revision)
-        return TaxSummary(tax_subject_id, tax_year, self.orders.get(key), (), None, None, None, "unknown", self.data_revision)
+        order = next((item for item in reversed(self.order_history.get(key, ()))
+                      if item.valid_from <= as_of and (item.valid_to is None or item.valid_to >= as_of)), self.orders.get(key))
+        return TaxSummary(tax_subject_id, tax_year, order, (), None, None, None, "unknown", self.data_revision)
+
+    def _remove_tax_sources(self, import_ids):
+        selected = set(import_ids)
+        for key, values in tuple(self.tax_consumptions.items()):
+            remaining = [value for value in values if value.import_id not in selected]
+            if remaining:
+                self.tax_consumptions[key] = remaining
+            else:
+                self.tax_consumptions.pop(key)

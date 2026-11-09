@@ -4,7 +4,7 @@ from datetime import date
 import json
 
 from portman_v10.application.contracts import (
-    Conflict, ConflictDecision, ErrorCode, ImportDocumentResult, ImportPreview,
+    Conflict, ConflictDecision, ErrorCode, ImportDocumentResult, ImportPreview, PreviewBalanceCheck,
     PreviewComponent, PreviewDate, PreviewEvidence, PreviewIssue, PreviewItem,
     PreviewMovement, RecordedDecision,
 )
@@ -34,17 +34,29 @@ def decode_preview(payload: str, *, revision: int | None = None, data_revision: 
     items = []
     for item in raw["items"]:
         movements = tuple(PreviewMovement(**{**m, "amount": _exact(m["amount"]), "date": date.fromisoformat(m["date"]) if m["date"] else None}) for m in item.get("movements", ()))
-        components = tuple(PreviewComponent(**{**c, "amount": _exact(c["amount"])}) for c in item.get("components", ()))
+        components = tuple(PreviewComponent(**{**c, "amount": _exact(c["amount"]),
+                                               "tax_as_of": date.fromisoformat(c["tax_as_of"]) if c.get("tax_as_of") else None,
+                                               "source_evidence_ids": tuple(c.get("source_evidence_ids", ()))})
+                           for c in item.get("components", ()))
         dates = tuple(PreviewDate(date.fromisoformat(d["value"]) if d["value"] else None, d["meaning"], d.get("unknown_reason")) for d in item.get("dates", ()))
         evidence = tuple(PreviewEvidence(**e) for e in item.get("source_evidence", ()))
         warnings = tuple(PreviewIssue(**w) for w in item.get("warnings", ()))
+        balance_checks = tuple(PreviewBalanceCheck(
+            **{**check, "as_of": date.fromisoformat(check["as_of"]) if check.get("as_of") else None,
+               "reported_amount": _exact(check.get("reported_amount")),
+               "indexed_amount": _exact(check.get("indexed_amount")),
+               "source_evidence": tuple(PreviewEvidence(**e) for e in check.get("source_evidence", ()))})
+            for check in item.get("balance_checks", ()))
         conflicts = tuple(Conflict(ErrorCode(c["code"]), c["message"], c["candidate_id"], c.get("related_event_id")) for c in item.get("conflicts", ()))
         amounts = tuple((a[0], _exact(a[1]), a[2]) for a in item.get("amounts", ()))
         items.append(PreviewItem(**{**item, "movements": movements, "components": components, "dates": dates,
                                     "source_evidence": evidence, "warnings": warnings, "conflicts": conflicts,
+                                    "balance_checks": balance_checks,
                                     "amounts": amounts, "account_ids": tuple(item["account_ids"]),
                                     "instrument_ids": tuple(item["instrument_ids"]),
                                     "references": tuple(tuple(pair) for pair in item.get("references", ())),
+                                    "counterparty_evidence_ids": tuple(item.get("counterparty_evidence_ids", ())),
+                                    "purpose_evidence_ids": tuple(item.get("purpose_evidence_ids", ())),
                                     "missing_fields": tuple(item.get("missing_fields", ())),
                                     "effective_dates": tuple(date.fromisoformat(d) if d else None for d in item["effective_dates"])}))
     documents = tuple(ImportDocumentResult(**{**d, "error_code": ErrorCode(d["error_code"]) if d["error_code"] else None,

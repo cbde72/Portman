@@ -1,19 +1,27 @@
 from io import BytesIO
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Event
+from threading import Barrier, Event
 from tempfile import TemporaryDirectory
 from datetime import date
 import unittest
+import json
+from importlib.metadata import version as installed_version
+from unittest.mock import patch
+from uuid import uuid4
 
 from pypdf import PdfWriter
 
 from portman_v10.application.contracts import (
-    AccountIdentifier, AccountInput, ApplicationError, CommitImport, Conflict, ConflictDecision, OpeningBalanceInput,
-    DocumentUpload, ErrorCode, ExecuteRollback, ImportDocumentResult, ImportJob, ImportStart, RollbackSelection,
-    InstrumentInput,
+    AccountIdentifier, AccountInput, ApplicationError, CashFlowClassificationInput, CommitImport, Conflict, ConflictDecision, OpeningBalanceInput,
+    CapitalActionInput, DocumentUpload, ErrorCode, ExecuteRollback, ExemptionOrderInput, ImportDocumentResult, ImportJob, ImportStart, Search,
+    RollbackSelection, TaxSubjectInput, InstrumentInput, PreviewEvidence,
 )
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
-from portman_v10.infrastructure.sqlite_store import SQLiteStore
+from portman_v10.infrastructure.sqlite_store import (
+    AcquisitionLotInput, EventDocumentInput, EventInput, LotAllocationInput, PersistedEventInput,
+    PositionInput, SQLiteStore,
+)
 from portman_v10.domain.values import ExactValue
 from synthetic_pdf import make_text_pdf
 
@@ -49,6 +57,68 @@ class ImportWorkflowTests(unittest.TestCase):
 
     def _upload(self, text=COMDIRECT_BUY, name="comdirect.pdf"):
         return self.workflow.upload_document(DocumentUpload(name, make_text_pdf(text)))
+
+    def test_workflow_exposes_audit_export_and_recurrence_contracts(self):
+        audit = self.workflow.list_audit_changes(entity_type="account", entity_id=self.cash.account_id)
+        self.assertEqual(audit.items[0].operation, "create")
+        exported = self.workflow.export_transactions(Search(), "json")
+        self.assertEqual(exported.row_count, 0)
+        balances = self.workflow.export_balances(date(2026, 12, 31), "csv")
+        self.assertIn("as_of,account_id", balances.content)
+        self.assertEqual(self.workflow.suggest_recurring(date(2026, 12, 31)), ())
+
+    def test_target_closed_value_date_is_a_nonblocking_preview_warning(self):
+        source = COMDIRECT_BUY.replace("Valuta 01.07.2026", "Valuta 04.07.2026")
+        _, job, preview = self._ready_preview(source, "weekend-value-date.pdf")
+        self.assertEqual(job.state, "needs_review")
+        self.assertTrue(any(issue.code == "BANKING_NON_BUSINESS_DAY" and "Wochenende" in issue.message for issue in preview.items[0].warnings))
+
+    def test_imported_counterparty_and_purpose_keep_field_evidence_and_support_search(self):
+        from portman_v10.application.contracts import CashFlowCategoryInput, CashFlowCategoryRuleInput
+        category = self.store.save_cash_flow_category(CashFlowCategoryInput("Regelvorschlag", None))
+        rule = self.store.save_cash_flow_category_rule(CashFlowCategoryRuleInput("Beispiel GmbH", category.category_id))
+        _, job, preview = self._ready_preview(name="structured-party-purpose.pdf")
+        from dataclasses import replace
+        item = replace(
+            preview.items[0], counterparty="Beispiel GmbH", purpose="Sparplan",
+            counterparty_evidence_ids=("counterparty-evidence",), purpose_evidence_ids=("purpose-evidence",),
+            source_evidence=(PreviewEvidence("counterparty-evidence", 1, "counterparty", "Beispiel GmbH", "page 1"),
+                             PreviewEvidence("purpose-evidence", 1, "purpose", "Sparplan", "page 1")),
+        )
+        from portman_v10.infrastructure.preview_codec import encode_preview
+        self.store.replace_import_preview_items(job.import_id, preview.revision, encode_preview(replace(preview, items=(item,))))
+        updated = self.workflow.get_import_preview(job.import_id)
+        self.assertEqual(updated.items[0].counterparty_evidence_ids, ("counterparty-evidence",))
+        report = self.workflow.commit_import(CommitImport(job.import_id, updated.revision, "structured-party-purpose"))
+        event_id = report.created_event_ids[0]
+        summary = self.workflow.get_transaction(event_id).summary
+        self.assertEqual((summary.counterparty, summary.purpose), ("Beispiel GmbH", "Sparplan"))
+        self.assertEqual(summary.counterparty_evidence_ids, ("counterparty-evidence",))
+        self.assertEqual((summary.category_id, summary.category_source, summary.category_rule_id),
+                         (category.category_id, "rule", rule.rule_id))
+        result = self.workflow.search_transactions(Search(counterparty="Beispiel", purpose="Sparplan"))
+        self.assertEqual(tuple(row.event_id for row in result.items), (event_id,))
+        connection = self.store.connect()
+        try:
+            self.assertEqual(json.loads(connection.execute(
+                "SELECT source_evidence_ids_json FROM import_contributions WHERE import_id=? AND field_name='counterparty'",
+                (job.import_id,),
+            ).fetchone()[0]), ["counterparty-evidence"])
+            self.assertEqual(connection.execute(
+                "SELECT count(*) FROM event_category_assignments WHERE import_id=? AND rule_id=?",
+                (job.import_id, rule.rule_id),
+            ).fetchone()[0], 1)
+        finally:
+            connection.close()
+        plan = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "rollback-category-import"))
+        connection = self.store.connect()
+        try:
+            self.assertEqual(connection.execute(
+                "SELECT count(*) FROM event_category_assignments WHERE import_id=?", (job.import_id,),
+            ).fetchone()[0], 0)
+        finally:
+            connection.close()
 
     def _ready_preview(self, text=COMDIRECT_BUY, name="comdirect.pdf"):
         uploaded = self._upload(text, name)
@@ -99,24 +169,38 @@ class ImportWorkflowTests(unittest.TestCase):
 
     def test_list_imports_summary_sorting_and_revisioned_cursor(self):
         uploaded_a, job_a, preview_a = self._ready_preview(name="first-source.pdf")
-        uploaded_b, job_b, _ = self._ready_preview(name="second-source.pdf")
+        uploaded_b, job_b, preview_b = self._ready_preview(name="second-source.pdf")
+        uploaded_c, job_c, preview_c = self._ready_preview(name="third-source.pdf")
         self.workflow.commit_import(CommitImport(job_a.import_id, preview_a.revision, "list-imports-commit"))
 
         first_page = self.workflow.list_imports(limit=1)
-        self.assertEqual(first_page.items[0].import_id, job_b.import_id)
-        self.assertEqual(first_page.items[0].job_id, job_b.job_id)
-        self.assertEqual(first_page.items[0].filenames, (uploaded_b.document.name,))
+        self.assertEqual(first_page.items[0].import_id, job_c.import_id)
+        self.assertEqual(first_page.items[0].job_id, job_c.job_id)
+        self.assertEqual(first_page.items[0].filenames, (uploaded_c.document.name,))
         self.assertEqual(first_page.items[0].candidate_count, 1)
         self.assertEqual(first_page.items[0].import_status, "preview")
         self.assertFalse(first_page.items[0].committed)
+        self.assertEqual(first_page.open_count, 2)
         self.assertIsNotNone(first_page.next_cursor)
 
         second_page = self.workflow.list_imports(first_page.next_cursor, limit=1)
-        self.assertEqual(second_page.items[0].import_id, job_a.import_id)
-        self.assertEqual(second_page.items[0].filenames, (uploaded_a.document.name,))
-        self.assertTrue(second_page.items[0].committed)
-        self.assertEqual(second_page.items[0].import_status, "committed")
-        self.assertEqual(second_page.items[0].job_status, "completed")
+        self.assertEqual(second_page.items[0].import_id, job_b.import_id)
+        self.assertEqual(second_page.items[0].filenames, (uploaded_b.document.name,))
+        self.assertFalse(second_page.items[0].committed)
+        self.assertEqual(second_page.items[0].import_status, "preview")
+        self.assertEqual(second_page.open_count, 2)
+
+        third_page = self.workflow.list_imports(second_page.next_cursor, limit=1)
+        self.assertEqual(third_page.items[0].import_id, job_a.import_id)
+        self.assertEqual(third_page.items[0].filenames, (uploaded_a.document.name,))
+        self.assertTrue(third_page.items[0].committed)
+        self.assertEqual(third_page.items[0].import_status, "committed")
+        self.assertEqual(third_page.items[0].job_status, "completed")
+
+        self.workflow.discard_import(job_b.import_id, preview_b.revision)
+        self.assertEqual(self.workflow.list_imports(limit=1).open_count, 1)
+        self.workflow.discard_import(job_c.import_id, preview_c.revision)
+        self.assertEqual(self.workflow.list_imports(limit=1).open_count, 0)
 
         stale_page = self.workflow.list_imports(limit=1)
         self.store.save_instrument(InstrumentInput("Indexfonds angepasst", "fund", isin="DE0008474511", instrument_id=self.instrument.instrument_id), self.instrument.revision)
@@ -146,6 +230,14 @@ class ImportWorkflowTests(unittest.TestCase):
         self.workflow.wait(reimport.job_id, 10)
         self.assertEqual(self.workflow.get_import_preview(reimport.import_id).items[0].document_id, uploaded.document.document_id)
 
+    def test_document_metadata_does_not_open_or_read_document_bytes(self):
+        uploaded = self.workflow.upload_document(DocumentUpload("metadata-only.pdf", make_text_pdf(COMDIRECT_BUY)))
+        with patch.object(self.workflow.storage, "open", side_effect=AssertionError("PDF-Bytes dürfen nicht geladen werden")):
+            metadata = self.workflow.get_document_metadata(uploaded.document.document_id)
+        self.assertEqual(metadata.name, "metadata-only.pdf")
+        self.assertEqual(metadata.media_type, "application/pdf")
+        self.assertEqual(metadata.size_bytes, len(make_text_pdf(COMDIRECT_BUY)))
+
     def test_discard_preview_rejects_stale_revision_and_committed_import(self):
         _, job, preview = self._ready_preview()
         with self.assertRaises(ApplicationError) as stale:
@@ -156,6 +248,304 @@ class ImportWorkflowTests(unittest.TestCase):
         with self.assertRaises(ApplicationError) as committed:
             self.workflow.discard_import(job.import_id, current.revision)
         self.assertEqual(committed.exception.code, ErrorCode.VALIDATION_ERROR)
+
+    def _cancel_for_deletion(self, name):
+        uploaded, job, preview = self._ready_preview(name=name)
+        self.workflow.discard_import(job.import_id, preview.revision)
+        return uploaded, job
+
+    def test_delete_imports_is_atomic_and_removes_saved_rollback_report(self):
+        uploaded, job = self._cancel_for_deletion("delete-final.pdf")
+        path = self.root / self.store.document_record(uploaded.document.document_id)[1]
+        with self.store.transaction() as connection:
+            connection.execute(
+                "INSERT INTO operations(request_id,command_type,input_hash,result_text,completed_at) VALUES(?,?,?,?,?)",
+                ("delete-report", "rollback_imports", "0" * 64,
+                 json.dumps({"removed_import_ids": [job.import_id], "removed_event_ids": []}), "2026-11-08T00:00:00+01:00"),
+            )
+        revision_before = self.workflow.list_imports().data_revision
+
+        self.assertEqual(self.workflow.delete_imports((job.import_id, job.import_id), revision_before, "delete-final-once"), 1)
+        self.assertEqual(self.workflow.delete_imports((job.import_id,), revision_before, "delete-final-once"), 1)
+        with self.assertRaises(ApplicationError) as reused:
+            self.workflow.delete_imports(("different-import",), revision_before, "delete-final-once")
+        self.assertEqual(reused.exception.code, ErrorCode.REQUEST_ID_REUSED)
+        remaining = self.workflow.list_imports()
+        self.assertNotIn(job.import_id, {item.import_id for item in remaining.items})
+        self.assertGreater(remaining.data_revision, revision_before)
+        self.assertFalse(path.exists())
+        connection = self.store.connect()
+        try:
+            for table, column in (("imports", "import_id"), ("import_jobs", "import_id"),
+                                  ("import_documents", "import_id"), ("import_previews", "import_id"),
+                                  ("import_review_decisions", "import_id")):
+                self.assertEqual(connection.execute(f"SELECT count(*) FROM {table} WHERE {column}=?", (job.import_id,)).fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT count(*) FROM operations WHERE request_id='delete-report'").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT count(*) FROM operations WHERE request_id='delete-final-once' AND command_type='delete_imports'").fetchone()[0], 1)
+            self.assertEqual(connection.execute("SELECT count(*) FROM document_delete_outbox").fetchone()[0], 0)
+        finally:
+            connection.close()
+        with self.assertRaises(ApplicationError) as old_rollback:
+            self.workflow.execute_rollback(ExecuteRollback(
+                "deleted-rollback-plan", remaining.data_revision, "delete-report",
+            ))
+        self.assertEqual(old_rollback.exception.code, ErrorCode.STALE_REVISION)
+
+    def test_delete_import_request_replays_after_workflow_reopen(self):
+        _, job = self._cancel_for_deletion("delete-replay-restart.pdf")
+        revision = self.workflow.list_imports().data_revision
+        request_id = "delete-replay-after-restart"
+        self.assertEqual(self.workflow.delete_imports((job.import_id,), revision, request_id), 1)
+        self.workflow.close()
+        self.workflow = ImportWorkflow(SQLiteStore(self.root / "v10.sqlite"), self.root)
+        # The saved result is returned before the now-stale revision is checked.
+        self.assertEqual(self.workflow.delete_imports((job.import_id,), revision, request_id), 1)
+        with self.assertRaises(ApplicationError) as reused:
+            self.workflow.delete_imports(("different-import",), revision, request_id)
+        self.assertEqual(reused.exception.code, ErrorCode.REQUEST_ID_REUSED)
+
+    def test_concurrent_delete_requests_with_same_id_delete_import_once(self):
+        uploaded, job = self._cancel_for_deletion("delete-concurrent.pdf")
+        revision = self.workflow.list_imports().data_revision
+        request_id = "delete-concurrent-replay"
+        barrier = Barrier(8)
+
+        def delete_once(_):
+            barrier.wait(timeout=10)
+            return self.workflow.delete_imports((job.import_id,), revision, request_id)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = tuple(pool.map(delete_once, range(8)))
+        self.assertEqual(results, (1,) * 8)
+        self.assertNotIn(job.import_id, {item.import_id for item in self.workflow.list_imports().items})
+        self.assertIsNone(self.store.document_record(uploaded.document.document_id))
+        connection = self.store.connect()
+        try:
+            self.assertEqual(connection.execute(
+                "SELECT count(*) FROM operations WHERE request_id=? AND command_type='delete_imports'",
+                (request_id,),
+            ).fetchone()[0], 1)
+        finally:
+            connection.close()
+
+    def test_concurrent_delete_requests_with_different_ids_reject_stale_revisions(self):
+        imports = tuple(self._cancel_for_deletion(f"delete-concurrent-{index}.pdf") for index in range(8))
+        revision = self.workflow.list_imports().data_revision
+        barrier = Barrier(len(imports))
+
+        def delete_once(index):
+            uploaded, job = imports[index]
+            barrier.wait(timeout=10)
+            try:
+                deleted = self.workflow.delete_imports((job.import_id,), revision, f"delete-concurrent-{index}")
+                return "deleted", uploaded.document.document_id, job.import_id, deleted
+            except ApplicationError as error:
+                return error.code, uploaded.document.document_id, job.import_id, 0
+
+        with ThreadPoolExecutor(max_workers=len(imports)) as pool:
+            results = tuple(pool.map(delete_once, range(len(imports))))
+        self.assertEqual(sum(result[0] == "deleted" for result in results), 1)
+        self.assertEqual(sum(result[0] == ErrorCode.STALE_REVISION for result in results), len(imports) - 1)
+        self.assertEqual(len({result[1] for result in results}), 1)
+        self.assertIsNotNone(self.store.document_record(results[0][1]))
+        for status, document_id, import_id, deleted in results:
+            self.assertEqual(deleted, 1 if status == "deleted" else 0)
+            self.assertEqual(import_id in {item.import_id for item in self.workflow.list_imports().items}, status != "deleted")
+
+    def test_upload_interleaved_with_import_deletion_fails_closed_if_file_was_removed(self):
+        uploaded, old_job = self._cancel_for_deletion("delete-upload-race.pdf")
+        duplicate_bytes = self.workflow.storage.open(uploaded.document.document_id).content
+        original_add = self.workflow.storage.add
+
+        def add_then_delete(upload):
+            result = original_add(upload)
+            self.workflow.delete_imports(
+                (old_job.import_id,), self.workflow.list_imports().data_revision, "delete-upload-race-old",
+            )
+            return result
+
+        with patch.object(self.workflow.storage, "add", side_effect=add_then_delete):
+            raced = self.workflow.upload_document(DocumentUpload("same-upload.pdf", duplicate_bytes))
+        with self.assertRaises(ApplicationError):
+            self.workflow.start_import(ImportStart((raced.document.document_id,)))
+        self.assertIsNone(self.store.document_record(raced.document.document_id))
+
+    def test_document_outbox_path_guards_reject_traversal_and_absolute_paths(self):
+        outside = self.root.parent / f"outside-{uuid4().hex}.pdf"
+        outside.write_bytes(b"must remain untouched")
+        self.addCleanup(outside.unlink, missing_ok=True)
+        for malicious in ("documents/../../" + outside.name, str(outside)):
+            with self.subTest(path=malicious), self.assertRaises(OSError):
+                self.workflow.storage._delete_stored_path(malicious)
+        self.assertEqual(outside.read_bytes(), b"must remain untouched")
+
+    def test_delete_imports_is_all_or_none_for_stale_status_and_remaining_contributions(self):
+        _, cancelled = self._cancel_for_deletion("delete-atomic-cancelled.pdf")
+        _, live, _ = self._ready_preview(name="delete-atomic-live.pdf")
+        revision = self.workflow.list_imports().data_revision
+        with self.assertRaises(ApplicationError) as stale:
+            self.workflow.delete_imports((cancelled.import_id,), revision - 1)
+        self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
+        with self.assertRaises(ApplicationError) as mixed:
+            self.workflow.delete_imports((cancelled.import_id, live.import_id), revision)
+        self.assertEqual(mixed.exception.code, ErrorCode.VALIDATION_ERROR)
+        self.assertEqual({item.import_id for item in self.workflow.list_imports().items}, {cancelled.import_id, live.import_id})
+
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO events(event_id,kind,booking_date,completeness,revision) VALUES('delete-contribution-event','manual','2026-11-08','complete',1)")
+            connection.execute(
+                "INSERT INTO import_contributions(contribution_id,import_id,event_id,source_kind,target_type,field_name,action,created_at) "
+                "VALUES('delete-contribution',?,'delete-contribution-event','import','event','event','create','2026-11-08T00:00:00+01:00')",
+                (cancelled.import_id,),
+            )
+        with self.assertRaises(ApplicationError) as contribution:
+            self.workflow.delete_imports((cancelled.import_id,), self.workflow.list_imports().data_revision)
+        self.assertEqual(contribution.exception.code, ErrorCode.VALIDATION_ERROR)
+        self.assertIn(cancelled.import_id, {item.import_id for item in self.workflow.list_imports().items})
+
+    def test_delete_import_releases_unused_instrument_origin_only_with_explicit_switch(self):
+        _, job = self._cancel_for_deletion("delete-instrument-origin.pdf")
+        edited = self.store.save_instrument(InstrumentInput("Manuell angepasst", "fund"), None)
+        edited = self.store.save_instrument(InstrumentInput("Manuell angepasst II", "fund", instrument_id=edited.instrument_id), edited.revision)
+        with self.store.transaction() as connection:
+            connection.execute(
+                "INSERT INTO import_contributions(contribution_id,import_id,instrument_id,source_kind,target_type,field_name,action,value_text,created_at) "
+                "VALUES('origin-contribution',?,?,'import','instrument','instrument','create','ursprünglicher Name','2026-11-09T00:00:00+01:00')",
+                (job.import_id, edited.instrument_id),
+            )
+            connection.execute("UPDATE imports SET status='rolled_back' WHERE import_id=?", (job.import_id,))
+            connection.execute("UPDATE import_jobs SET state='completed' WHERE import_id=?", (job.import_id,))
+        preview = self.workflow.preview_delete_imports((job.import_id,))
+        self.assertEqual(preview.blocking_contributions, ())
+        self.assertEqual(preview.instrument_origins[0].target_id, edited.instrument_id)
+        self.assertEqual(preview.instrument_origins[0].name, "Manuell angepasst II")
+        self.assertIn("freigegeben", preview.instrument_origins[0].reason)
+        revision = self.workflow.list_imports().data_revision
+        with self.assertRaisesRegex(ApplicationError, "Instrumentherkunft"):
+            self.workflow.delete_imports((job.import_id,), revision, "origin-no-release", False)
+        audit_before = len(self.store.list_audit_changes("instrument_origin", edited.instrument_id).items)
+        self.assertEqual(self.workflow.delete_imports((job.import_id,), revision, "origin-release", True), 1)
+        self.assertEqual(self.workflow.delete_imports((job.import_id,), revision, "origin-release", True), 1)
+        audit = self.store.list_audit_changes("instrument_origin", edited.instrument_id)
+        self.assertEqual(len(audit.items), audit_before + 1)
+        self.assertEqual(audit.items[0].operation, "update")
+        with self.assertRaises(ApplicationError) as switched:
+            self.workflow.delete_imports((job.import_id,), revision, "origin-release", False)
+        self.assertEqual(switched.exception.code, ErrorCode.REQUEST_ID_REUSED)
+        self.assertEqual(self.store.get_instrument(edited.instrument_id).name, "Manuell angepasst II")
+
+    def test_delete_import_refuses_instrument_origin_still_used_by_a_lot(self):
+        _, job = self._cancel_for_deletion("delete-used-instrument-origin.pdf")
+        instrument = self.store.save_instrument(InstrumentInput("Lot Fund", "fund"), None)
+        with self.store.transaction() as connection:
+            connection.execute(
+                "INSERT INTO acquisition_lots(lot_id,instrument_id,account_id,original_quantity_decimal,acquired_on,original_cost_decimal,cost_currency) "
+                "VALUES('origin-lot',?,?,'1','2026-01-01',NULL,NULL)",
+                (instrument.instrument_id, self.depot.account_id),
+            )
+            connection.execute(
+                "INSERT INTO import_contributions(contribution_id,import_id,instrument_id,source_kind,target_type,field_name,action,value_text,created_at) "
+                "VALUES('origin-lot-contribution',?,?,'import','instrument','instrument','create','Lot Fund','2026-11-09T00:00:00+01:00')",
+                (job.import_id, instrument.instrument_id),
+            )
+            connection.execute("UPDATE imports SET status='rolled_back' WHERE import_id=?", (job.import_id,))
+            connection.execute("UPDATE import_jobs SET state='completed' WHERE import_id=?", (job.import_id,))
+        preview = self.workflow.preview_delete_imports((job.import_id,))
+        self.assertIn("Anschaffungslot", preview.instrument_origins[0].reason)
+        with self.assertRaisesRegex(ApplicationError, "Anschaffungslot"):
+            self.workflow.delete_imports((job.import_id,), self.workflow.list_imports().data_revision,
+                                         "origin-lot-delete", True)
+
+    def test_delete_import_refuses_instrument_origin_used_by_position_or_active_import(self):
+        _, job = self._cancel_for_deletion("delete-position-origin.pdf")
+        instrument = self.store.save_instrument(InstrumentInput("Position Fund", "fund"), None)
+        self.store.save_event(PersistedEventInput(
+            EventInput("origin-position-event", "buy", date(2026, 11, 1)),
+            (PositionInput("origin-position", self.depot.account_id, date(2026, 11, 1), instrument_id=instrument.instrument_id, quantity=ExactValue("1")),),
+        ))
+        with self.store.transaction() as connection:
+            connection.execute(
+                "INSERT INTO import_contributions(contribution_id,import_id,instrument_id,source_kind,target_type,field_name,action,value_text,created_at) "
+                "VALUES('origin-position-contribution',?,?,'import','instrument','instrument','create','Position Fund','2026-11-09T00:00:00+01:00')",
+                (job.import_id, instrument.instrument_id),
+            )
+            connection.execute("UPDATE imports SET status='rolled_back' WHERE import_id=?", (job.import_id,))
+            connection.execute("UPDATE import_jobs SET state='completed' WHERE import_id=?", (job.import_id,))
+        preview = self.workflow.preview_delete_imports((job.import_id,))
+        self.assertIn("Position", preview.instrument_origins[0].reason)
+        with self.assertRaisesRegex(ApplicationError, "Position"):
+            self.workflow.delete_imports((job.import_id,), self.workflow.list_imports().data_revision,
+                                         "origin-position-delete", True)
+
+        _, active_job = self._cancel_for_deletion("delete-active-origin.pdf")
+        active_instrument = self.store.save_instrument(InstrumentInput("Active Fund", "fund"), None)
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE imports SET status='committed' WHERE import_id=?", (active_job.import_id,))
+            connection.execute("UPDATE import_jobs SET state='completed' WHERE import_id=?", (active_job.import_id,))
+            connection.execute(
+                "INSERT INTO import_contributions(contribution_id,import_id,instrument_id,source_kind,target_type,field_name,action,value_text,created_at) "
+                "VALUES('active-origin-contribution',?,?,'import','instrument','instrument','create','Position Fund','2026-11-09T00:00:00+01:00')",
+                (active_job.import_id, active_instrument.instrument_id),
+            )
+        _, retired_job = self._cancel_for_deletion("delete-retired-origin.pdf")
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE imports SET status='rolled_back' WHERE import_id=?", (retired_job.import_id,))
+            connection.execute("UPDATE import_jobs SET state='completed' WHERE import_id=?", (retired_job.import_id,))
+            connection.execute(
+                "INSERT INTO import_contributions(contribution_id,import_id,instrument_id,source_kind,target_type,field_name,action,value_text,created_at) "
+                "VALUES('retired-origin-contribution',?,?,'import','instrument','instrument','create','Active Fund','2026-11-09T00:00:00+01:00')",
+                (retired_job.import_id, active_instrument.instrument_id),
+            )
+        with self.assertRaisesRegex(ApplicationError, "aktiven Import"):
+            self.workflow.delete_imports((retired_job.import_id,), self.workflow.list_imports().data_revision,
+                                         "origin-active-delete", True)
+
+    def test_delete_imports_keeps_shared_document_and_any_document_linked_to_a_booking(self):
+        uploaded, first = self._cancel_for_deletion("delete-shared.pdf")
+        second_start = self.workflow.start_import(ImportStart((uploaded.document.document_id,)))
+        second = self.workflow.wait(second_start.job_id, 10)
+        self.workflow.discard_import(second.import_id, self.workflow.get_import_preview(second.import_id).revision)
+        path = self.root / self.store.document_record(uploaded.document.document_id)[1]
+
+        self.workflow.delete_imports((first.import_id,), self.workflow.list_imports().data_revision)
+        self.assertTrue(path.exists())
+        self.assertIsNotNone(self.store.document_record(uploaded.document.document_id))
+        self.store.save_event(PersistedEventInput(
+            EventInput("manual-evidence-event", "manual", date(2026, 11, 8)), (),
+            event_documents=(EventDocumentInput(uploaded.document.document_id, "primary"),),
+        ))
+        self.workflow.delete_imports((second.import_id,), self.workflow.list_imports().data_revision)
+        self.assertTrue(path.exists())
+        self.assertIsNotNone(self.store.document_record(uploaded.document.document_id))
+
+    def test_document_delete_outbox_retries_file_system_failure(self):
+        uploaded, job = self._cancel_for_deletion("delete-retry.pdf")
+        path = self.root / self.store.document_record(uploaded.document.document_id)[1]
+        with patch.object(self.workflow.storage, "_delete_stored_path", side_effect=OSError("temporär gesperrt")):
+            self.assertEqual(self.workflow.delete_imports((job.import_id,), self.workflow.list_imports().data_revision), 1)
+        self.assertTrue(path.exists())
+        connection = self.store.connect()
+        try:
+            self.assertEqual(connection.execute("SELECT count(*) FROM document_delete_outbox").fetchone()[0], 1)
+        finally:
+            connection.close()
+        self.workflow.close()
+        self.workflow = ImportWorkflow(SQLiteStore(self.root / "v10.sqlite"), self.root)
+        self.assertFalse(path.exists())
+        connection = self.workflow.store.connect()
+        try:
+            self.assertEqual(connection.execute("SELECT count(*) FROM document_delete_outbox").fetchone()[0], 0)
+        finally:
+            connection.close()
+
+    def test_upload_does_not_return_metadata_from_a_stale_hash_lookup(self):
+        uploaded, job = self._cancel_for_deletion("stale-hash.pdf")
+        self.workflow.delete_imports((job.import_id,), self.workflow.list_imports().data_revision, "stale-hash-delete")
+        with patch.object(self.store, "find_document_by_hash", return_value=uploaded.document):
+            replacement = self.workflow.upload_document(DocumentUpload("same-bytes-again.pdf", make_text_pdf(COMDIRECT_BUY)))
+        self.assertNotEqual(replacement.document.document_id, uploaded.document.document_id)
+        self.assertFalse(replacement.identical_content_already_stored)
+        self.assertEqual(self.workflow.get_document(replacement.document.document_id).content, make_text_pdf(COMDIRECT_BUY))
 
     def test_identical_real_purchases_without_safe_reference_remain_separate(self):
         first, job_a, preview_a = self._ready_preview(name="first.pdf")
@@ -278,6 +668,10 @@ class ImportWorkflowTests(unittest.TestCase):
         mismatched = replace(item_b, movements=tuple(wrong_cash if value == cash_b else value for value in item_b.movements),
                              disposition="complement",
                              conflicts=(Conflict(ErrorCode.POSSIBLE_DUPLICATE, "gleicher Vorgang", item_b.candidate_id, event_id),))
+        classified = self.workflow._classify_candidates((mismatched,), job_b.import_id)[0]
+        self.assertEqual(classified.disposition, "conflict")
+        self.assertTrue(any(value.code == ErrorCode.SOURCE_CONFLICT and "abweichenden Geld-/Stückbetrag" in value.message
+                            for value in classified.conflicts))
         self.store.replace_import_preview_items(job_b.import_id, preview_b.revision,
                                                 encode_preview(replace(preview_b, items=(mismatched,))))
         preview_b = self.workflow.get_import_preview(job_b.import_id)
@@ -437,6 +831,9 @@ class ImportWorkflowTests(unittest.TestCase):
                                                (self.depot.account_id, f"INSTRUMENT:{self.instrument.instrument_id}", "5")})
         finally:
             connection.close()
+        history_after_rollback = self.store.list_balance_history((self.cash.account_id,), currency="EUR")
+        self.assertEqual(tuple((point.as_of, point.value) for point in history_after_rollback.items),
+                         ((date(2026, 1, 1), ExactValue("1000")),))
         self.assertTrue(self.workflow.execute_rollback(command).replayed)
         with self.assertRaises(ApplicationError) as reused:
             self.workflow.execute_rollback(ExecuteRollback("different-plan", plan.revision, "rollback-source-once"))
@@ -636,6 +1033,8 @@ Referenz: A2HALL0001"""
         self.assertEqual(set(report.removed_event_ids), set((*committed.created_event_ids, *committed_b.created_event_ids)))
         self.assertIsNotNone(self.store.load_event(opening.event_id))
         self.assertEqual(self.store.get_opening(opening.opening_id).source_kind, "manual")
+        opening_audit = self.store.list_audit_changes(entity_type="opening", entity_id=opening.opening_id)
+        self.assertEqual(len(opening_audit.items), 1)
         self.assertIsNotNone(self.store.get_account(self.cash.account_id))
         self.assertIsNotNone(self.store.get_instrument(self.instrument.instrument_id))
         self.assertEqual(self.store.match_instrument_identifier("ISIN", "standard", "LU1681041973"), ())
@@ -651,6 +1050,128 @@ Referenz: A2HALL0001"""
             self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "dependency-rollback"))
         self.assertEqual(blocked.exception.code, ErrorCode.DEPENDENCY_CONFLICT)
         self.assertIsNotNone(self.store.load_event(committed.created_event_ids[0]))
+
+    def test_rollback_detects_transfer_using_lot_from_imported_acquisition(self):
+        _, job, preview = self._ready_preview()
+        report = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "lot-origin-commit"))
+        acquisition = self.store.load_event(report.created_event_ids[0])
+        source_position = next(value for value in acquisition.positions if value.instrument_id)
+        destination = self.store.save_account(AccountInput("Zieldepot", "position", "depot", "comdirect"), None)
+        self.store.save_event(PersistedEventInput(
+            EventInput("manual-lot-registration", "manual", date(2026, 7, 1)), (),
+            lots=(AcquisitionLotInput("derived-lot", source_position.account_id, source_position.instrument_id,
+                                      source_position.quantity, source_position.effective_date, None, None,
+                                      source_position.position_id),),
+        ))
+        self.store.save_event(PersistedEventInput(
+            EventInput("later-transfer", "transfer", date(2026, 8, 1)),
+            (PositionInput("transfer-position", destination.account_id, date(2026, 8, 1),
+                           instrument_id=source_position.instrument_id, quantity=source_position.quantity),),
+            lot_allocations=(LotAllocationInput("transfer-position", "derived-lot", source_position.account_id,
+                                                destination.account_id, source_position.quantity, None),),
+        ))
+
+        plan = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.assertTrue(any("Herkunftslot wird von späterem Transfer later-transfer verwendet" in value
+                            for value in plan.unresolved_dependencies))
+        with self.assertRaises(ApplicationError) as conflict:
+            self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "lot-origin-rollback"))
+        self.assertEqual(conflict.exception.code, ErrorCode.DEPENDENCY_CONFLICT)
+        self.assertEqual(self.store.load_event("later-transfer").lot_allocations[0].lot_id, "derived-lot")
+
+    def test_capital_action_dependency_blocks_rollback_of_origin_and_full_rollback_restores_lot(self):
+        uploaded, job, preview = self._ready_preview()
+        committed = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "capital-source-commit"))
+        source_event = committed.created_event_ids[0]
+        position = next(item for item in self.store.load_event(source_event).positions if item.instrument_id)
+        target = self.store.save_instrument(InstrumentInput("Kapitalmaßnahme Ziel", "equity"))
+        lot = f"capital-action-lot:{position.position_id}"
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO acquisition_lots(lot_id,instrument_id,account_id,original_quantity_decimal,acquired_on,original_cost_decimal,cost_currency,origin_position_id) VALUES(?,?,?,?,?,?,?,?)",
+                               (lot,position.instrument_id,position.account_id,position.quantity.text,position.effective_date.isoformat(),"100","EUR",position.position_id))
+        self.store.apply_capital_action(CapitalActionInput("capital-source-action", "spin_off", date(2026,8,1),
+            self.depot.account_id, position.instrument_id, self.depot.account_id, target.instrument_id,
+            position.quantity, ExactValue("1"), "Synthetischer Spin-off", self.store.check_integrity().data_revision,
+            ((lot, "0.1"),)))
+        plan = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.assertEqual(plan.affected_event_ids, (source_event,))
+        connection = self.store.connect()
+        try:
+            persisted_lots = [tuple(row) for row in connection.execute("SELECT lot_id,event_id,source_position_id FROM corporate_action_lot_sources")]
+        finally:
+            connection.close()
+        self.assertEqual(persisted_lots[0][1], "capital-source-action")
+        self.assertTrue(any("späterer Kapitalmaßnahme capital-source-action" in item for item in plan.unresolved_dependencies))
+        with self.assertRaises(ApplicationError) as blocked:
+            self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "capital-source-blocked"))
+        self.assertEqual(blocked.exception.code, ErrorCode.DEPENDENCY_CONFLICT)
+
+    def test_sale_lot_allocation_blocks_rollback_of_origin_purchase(self):
+        _, buy_job, buy_preview = self._ready_preview(name="fifo-buy-origin.pdf")
+        buy = self.workflow.commit_import(CommitImport(buy_job.import_id,buy_preview.revision,"fifo-buy-commit"))
+        event_id = buy.created_event_ids[0]
+        position = next(item for item in self.store.load_event(event_id).positions if item.instrument_id)
+        lot_id = "fifo-purchased-lot"
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO acquisition_lots(lot_id,instrument_id,account_id,original_quantity_decimal,acquired_on,original_cost_decimal,cost_currency,origin_position_id) VALUES(?,?,?,?,?,?,?,?)",
+                               (lot_id,position.instrument_id,position.account_id,"0.125",position.effective_date.isoformat(),"125","EUR",position.position_id))
+        sale_text = """comdirect
+Wertpapierverkauf
+Depotnummer: 123456
+Stk. 0,050 Fonds, WKN / ISIN: ABC123 / DE0008474511
+IBAN DE00000000000000000001
+Zu Ihren Gunsten EUR 60,00
+Valuta 02.07.2026
+Referenz: FIFOSELL0001"""
+        uploaded_sale = self._upload(sale_text,"fifo-sale.pdf")
+        sale_job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded_sale.document.document_id,))).job_id,10)
+        sale_preview = self.workflow.get_import_preview(sale_job.import_id)
+        sale_item = sale_preview.items[0]
+        self.workflow.resolve_import_item(sale_job.import_id,ConflictDecision(sale_item.candidate_id,"accept",candidate_revision=sale_item.revision),sale_preview.revision)
+        sale_preview = self.workflow.get_import_preview(sale_job.import_id)
+        sale = self.workflow.commit_import(CommitImport(sale_job.import_id,sale_preview.revision,"fifo-sale-commit"))
+        detail = self.store.get_transaction(sale.created_event_ids[0])
+        self.assertEqual(len(detail.sale_allocations),1)
+        self.assertEqual(detail.sale_allocations[0][0:3],(lot_id,1,ExactValue("0.05")))
+        self.assertIsNone(detail.sale_allocations[0][3])
+        self.assertEqual(detail.sale_review[0],"unknown_costs")
+        rollback = self.workflow.preview_rollback(RollbackSelection((buy_job.import_id,)))
+        self.assertTrue(any("Verkauf" in value for value in rollback.unresolved_dependencies))
+        with self.assertRaises(ApplicationError) as conflict:
+            self.workflow.execute_rollback(ExecuteRollback(rollback.plan_id,rollback.revision,"fifo-buy-rollback"))
+        self.assertEqual(conflict.exception.code,ErrorCode.DEPENDENCY_CONFLICT)
+
+    def test_rollback_keeps_manually_classified_imported_booking(self):
+        _, job, preview = self._ready_preview()
+        committed = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "manual-flow-commit"))
+        event_id = committed.created_event_ids[0]
+        revision = self.workflow.list_imports().data_revision
+        self.workflow.classify_cash_flow(CashFlowClassificationInput(event_id, "expense", revision))
+        plan = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.assertEqual(plan.unresolved_dependencies, ())
+        report = self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "manual-flow-rollback"))
+        self.assertEqual(report.retained_event_ids, (event_id,))
+        self.assertIsNotNone(self.store.load_event(event_id))
+        self.assertGreater(len(self.store.load_event(event_id).positions), 0)
+        self.assertEqual(self.store.get_transaction(event_id).summary.cash_flow_classification, "expense")
+
+    def test_rollback_retains_manual_transfer_pair_when_imported_leg_is_selected(self):
+        _, job, preview = self._ready_preview()
+        committed = self.workflow.commit_import(CommitImport(job.import_id,preview.revision,"transfer-pair-origin"))
+        event_id = committed.created_event_ids[0]
+        with self.store.transaction() as connection:
+            position = connection.execute("SELECT position_id,account_id,effective_date FROM positions WHERE event_id=? AND currency IS NOT NULL",(event_id,)).fetchone()
+            connection.execute("UPDATE positions SET amount_decimal='-126.5' WHERE position_id=?",(position["position_id"],))
+        other_cash = self.store.save_account(AccountInput("Übertrag Ziel", "cash", "checking", "comdirect", "EUR"), None)
+        self.store.save_event(PersistedEventInput(EventInput("transfer-pair-out","CASH_BOOKING",date(2026,7,1)),
+            (PositionInput("transfer-pair-out-position",other_cash.account_id,date(2026,7,1),"EUR",ExactValue("126.5")),)))
+        self.workflow.classify_cash_flow(CashFlowClassificationInput(event_id,"internal_transfer",self.store.check_integrity().data_revision,"transfer-pair-out"))
+        rollback = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.assertEqual(rollback.unresolved_dependencies,())
+        report = self.workflow.execute_rollback(ExecuteRollback(rollback.plan_id,rollback.revision,"transfer-pair-rollback"))
+        self.assertEqual(report.retained_event_ids,(event_id,))
+        self.assertEqual(self.store.get_transaction(event_id).summary.transfer_pair_event_id,"transfer-pair-out")
+        self.assertEqual(self.store.get_transaction("transfer-pair-out").summary.transfer_pair_event_id,event_id)
 
     def test_rollback_keeps_manually_changed_field_but_removes_import_positions(self):
         source = """comdirect
@@ -682,6 +1203,7 @@ Referenz: A2HMANUALFIELD"""
         self.assertEqual(self.store.match_instrument_identifier("ISIN", "standard", "LU1681041973"), ())
 
     def test_real_pinned_comdirect_handler_upload_preview_and_reopen(self):
+        parser_version = installed_version("portman-parsers")
         other_context = self.store.save_account(AccountInput(
             "Unrelated identifier context", "cash", "checking", "another bank", "EUR",
             identifiers=(AccountIdentifier("iban", "another-bank", "DE00000000000000000001"),),
@@ -694,15 +1216,15 @@ Referenz: A2HMANUALFIELD"""
         self.assertEqual(done.completed_documents, 1)
         preview = self.workflow.get_import_preview(job.import_id)
         self.assertEqual(preview.documents[0].handler_id, "wertpapierkauf")
-        self.assertEqual(preview.documents[0].parser_package_version, "0.7.0")
-        self.assertEqual(preview.documents[0].parser_api_version, "0.6")
+        self.assertEqual(preview.documents[0].parser_package_version, parser_version)
+        self.assertEqual(preview.documents[0].parser_api_version, "0.7")
         self.assertTrue(preview.documents[0].extraction_preparation_version)
         item = preview.items[0]
         self.assertEqual(item.document_name, "purchase.pdf")
         self.assertEqual(item.plugin_version, "2.0")
-        self.assertEqual(item.parser_schema_version, "1.6.0")
-        self.assertEqual(item.parser_package_version, "0.7.0")
-        self.assertEqual(item.parser_api_version, "0.6")
+        self.assertEqual(item.parser_schema_version, "1.7.0")
+        self.assertEqual(item.parser_package_version, parser_version)
+        self.assertEqual(item.parser_api_version, "0.7")
         self.assertEqual(set(item.account_ids), {self.cash.account_id, self.depot.account_id})
         self.assertNotIn(other_context.account_id, item.account_ids)
         self.assertEqual(item.instrument_ids, (self.instrument.instrument_id,))
@@ -711,7 +1233,7 @@ Referenz: A2HMANUALFIELD"""
         self.assertEqual([(c.kind, c.amount.text, c.counts_as_movement) for c in item.components if c.amount is not None], [("provision", "1.5", False), ("settlement_amount", "126.5", False)])
         self.assertTrue(any(component.kind == "price" and component.amount is None for component in item.components))
         self.assertEqual(next(value for value in item.dates if value.meaning == "trade_date").unknown_reason, "not_found")
-        self.assertTrue(item.original_text and "Wertpapierkauf" in item.original_text)
+        self.assertEqual(set(item.original_text.splitlines()), {"Zu Ihren Lasten EUR 126,50", "DE0008474511"})
         self.assertTrue(item.source_evidence)
         self.assertEqual(item.review_status, "needs_review")
 
@@ -857,13 +1379,31 @@ Referenz: DIVREF0001"""
         self.assertEqual([(value.movement_type, value.amount.text) for value in item.movements], [("cash", "3.68")])
         self.workflow.resolve_import_item(job.import_id, ConflictDecision(item.candidate_id, "accept", candidate_revision=item.revision), preview.revision)
         current = self.workflow.get_import_preview(job.import_id)
-        self.workflow.commit_import(CommitImport(job.import_id, current.revision, "real-parser-dividend"))
+        committed = self.workflow.commit_import(CommitImport(job.import_id, current.revision, "real-parser-dividend"))
+        event_id = committed.created_event_ids[0]
+        summary = self.workflow.get_transaction(event_id).summary
+        self.assertEqual((summary.cash_flow_classification, summary.cash_flow_source), ("income", "import"))
+        revision = self.workflow.list_imports().data_revision
+        self.workflow.classify_cash_flow(CashFlowClassificationInput(event_id, "external_inflow", revision))
         connection = self.store.connect()
         try:
             rows = connection.execute("SELECT currency,amount_decimal,instrument_id,quantity_decimal FROM positions").fetchall()
             self.assertEqual([(row[0], row[1], row[2], row[3]) for row in rows], [("EUR", "3.68", None, None)])
         finally:
             connection.close()
+        rollback = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        removed = self.workflow.execute_rollback(ExecuteRollback(rollback.plan_id, rollback.revision, "rollback-imported-income"))
+        self.assertEqual(removed.retained_event_ids, (event_id,))
+        connection = self.store.connect()
+        try:
+            classifications = connection.execute(
+                "SELECT classification,source_kind,import_id FROM cash_flow_classifications WHERE event_id=?", (event_id,)
+            ).fetchall()
+            self.assertEqual([(row["classification"], row["source_kind"], row["import_id"]) for row in classifications],
+                             [("external_inflow", "manual", None)])
+        finally:
+            connection.close()
+        self.assertEqual(self.workflow.get_transaction(event_id).summary.cash_flow_classification, "external_inflow")
 
     def test_real_parser_redemption_and_income_interest_handlers_have_distinct_effects(self):
         samples = (
@@ -963,7 +1503,9 @@ Referenz: A2HBUY000001"""
         self.assertEqual(repeated_report.created_instrument_ids, ())
         self.assertEqual(repeated_report.linked_event_ids, committed.created_event_ids)
 
-        second_source = source.replace("02.05.2025", "03.05.2025").replace("A2HBUY000001", "A2HBUY000002")
+        # Einen anderen TARGET-Bankarbeitstag verwenden, damit diese Wiederverwendungsprüfung
+        # nicht zusätzlich den unabhängigen Wochenendhinweis auslöst.
+        second_source = source.replace("02.05.2025", "05.05.2025").replace("A2HBUY000001", "A2HBUY000002")
         _, second_job, second_preview = preview_for(second_source, "a2h57n-second.pdf")
         second_item = second_preview.items[0]
         self.assertEqual(second_item.instrument_resolution, "existing")
@@ -1073,6 +1615,50 @@ Zu Ihren Lasten EUR 49,92"""
         self.assertFalse(preview.items[0].movements)
         self.assertTrue(any(item.category == "tax_detail" and item.kind == "taxable_amount" for item in preview.items[0].components))
 
+    def test_confirmed_tax_information_import_persists_only_supported_exemption_use(self):
+        subject = self.workflow.save_tax_subject(TaxSubjectInput(
+            "comdirect:single-owner", "Testperson", (self.cash.account_id, self.depot.account_id), None,
+        ))
+        self.workflow.save_exemption_order(ExemptionOrderInput(
+            subject.tax_subject_id, 2026, date(2026, 1, 1), None, ExactValue("1000"), None,
+        ))
+        source = ("comdirect\nSteuerliche Behandlung: Vorabpauschale\nSteuerlicher Zufluss 20.05.2026\n"
+                  "Vorabpauschale EUR 5,00\nSteuerbemessungsgrundlage EUR 4,00\nKapitalertragsteuer EUR 1,00\n"
+                  "Freistellungsauftrag EUR 2,00\nIBAN DE00000000000000000001\nDepotnummer: 123456")
+        uploaded = self._upload(source, "tax-consumption.pdf")
+        job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 10)
+        preview = self.workflow.get_import_preview(job.import_id)
+        tax_component = next(value for value in preview.items[0].components
+                             if value.category == "tax_detail" and value.kind == "exemption_order_used")
+        self.assertEqual(tax_component.amount, ExactValue("2"))
+        self.assertEqual(tax_component.tax_account_id, self.depot.account_id)
+        self.assertIsNone(self.workflow.get_tax_summary(subject.tax_subject_id, 2026).used)
+
+        report = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "tax-info-commit"))
+        self.assertEqual(report.event_ids, ())
+        summary = self.workflow.get_tax_summary(subject.tax_subject_id, 2026)
+        self.assertEqual(summary.used, ExactValue("2"))
+        self.assertEqual(summary.available, ExactValue("998"))
+        self.assertEqual(summary.source_as_of, date(2026, 5, 20))
+        self.assertEqual(summary.consumptions[0].source_document_ids, (uploaded.document.document_id,))
+        connection = self.store.connect()
+        try:
+            self.assertEqual(connection.execute("SELECT count(*) FROM events").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT count(*) FROM positions").fetchone()[0], 0)
+        finally:
+            connection.close()
+
+        repeat = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 10)
+        repeat_preview = self.workflow.get_import_preview(repeat.import_id)
+        self.workflow.commit_import(CommitImport(repeat.import_id, repeat_preview.revision, "tax-info-repeat"))
+        self.assertEqual(self.workflow.get_tax_summary(subject.tax_subject_id, 2026).used, ExactValue("2"))
+        rollback = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(rollback.plan_id, rollback.revision, "tax-info-rollback"))
+        self.assertEqual(self.workflow.get_tax_summary(subject.tax_subject_id, 2026).used, ExactValue("2"))
+        repeat_rollback = self.workflow.preview_rollback(RollbackSelection((repeat.import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(repeat_rollback.plan_id, repeat_rollback.revision, "tax-info-repeat-rollback"))
+        self.assertEqual(self.workflow.get_tax_summary(subject.tax_subject_id, 2026).completeness, "unknown")
+
     def test_tax_statement_parser_quantity_without_cash_is_held_as_parser_gap(self):
         source = """comdirect
 Steuerliche Behandlung: Fiktiver Verkauf Investmentfonds w. Investmentsteuerref.
@@ -1166,26 +1752,108 @@ Depotnummer: 123456"""
         self.assertEqual(preview.items[0].review_status, "information")
         self.assertFalse(preview.items[0].movements)
 
+    def test_finanzreport_balances_match_index_and_survive_import_commit(self):
+        self.store.record_opening(OpeningBalanceInput(
+            "balance-check-opening", self.cash.account_id, date(2026, 6, 1), currency="EUR", amount=ExactValue("100"),
+        ))
+        source = ("comdirect\nFinanzreport Nr. 126 per 01.07.2026\nGirokonto DE00000000000000000001\n"
+                  "Alter Saldo 01.06.2026 100,00\n01.07.2026 01.07.2026 Gutschrift +10,00\n"
+                  "Neuer Saldo 01.07.2026 110,00")
+        uploaded = self._upload(source, "finanzreport-balance-match.pdf")
+        job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 10)
+        preview = self.workflow.get_import_preview(job.import_id)
+        booking = next(item for item in preview.items if item.movements)
+        self.assertEqual([check.status for check in booking.balance_checks], ["matched", "mismatch"])
+        self.assertEqual([check.indexed_amount.text for check in booking.balance_checks], ["100", "100"])
+        self.assertTrue(all(check.source_evidence for check in booking.balance_checks))
+
+        updated = self.workflow.resolve_import_item(
+            job.import_id, ConflictDecision(booking.candidate_id, "accept_unmatched", candidate_revision=booking.revision),
+            preview.revision,
+        )
+        self.workflow.commit_import(CommitImport(job.import_id, updated.revision, "balance-check-commit"))
+        persisted = self.workflow.get_import_preview(job.import_id)
+        restored = next(item for item in persisted.items if item.candidate_id == booking.candidate_id)
+        self.assertEqual([check.status for check in restored.balance_checks], ["matched", "mismatch"])
+        self.assertEqual(self.store.get_overview(date(2026, 7, 1), (self.cash.account_id,)).lines[0].value.text, "110")
+
+    def test_finanzreport_balance_mismatch_is_visible_and_missing_balance_stays_unknown(self):
+        self.store.record_opening(OpeningBalanceInput(
+            "balance-check-mismatch-opening", self.cash.account_id, date(2026, 6, 1), currency="EUR", amount=ExactValue("100"),
+        ))
+        mismatch_source = ("comdirect\nFinanzreport Nr. 127 per 01.07.2026\nGirokonto DE00000000000000000001\n"
+                           "Alter Saldo 01.06.2026 100,00\nNeuer Saldo 01.07.2026 101,00")
+        mismatch_upload = self._upload(mismatch_source, "finanzreport-balance-mismatch.pdf")
+        mismatch_job = self.workflow.wait(self.workflow.start_import(ImportStart((mismatch_upload.document.document_id,))).job_id, 10)
+        mismatch_preview = self.workflow.get_import_preview(mismatch_job.import_id)
+        checks = mismatch_preview.items[0].balance_checks
+        self.assertEqual([check.status for check in checks], ["matched", "mismatch"])
+        self.assertEqual(checks[1].indexed_amount.text, "100")
+        self.assertIn("weicht", checks[1].message)
+        self.assertFalse(mismatch_preview.items[0].movements)
+
+        missing_source = "comdirect\nFinanzreport Nr. 128 per 01.07.2026\nGirokonto DE00000000000000000001"
+        missing_upload = self._upload(missing_source, "finanzreport-balance-missing.pdf")
+        missing_job = self.workflow.wait(self.workflow.start_import(ImportStart((missing_upload.document.document_id,))).job_id, 10)
+        missing_preview = self.workflow.get_import_preview(missing_job.import_id)
+        missing_checks = missing_preview.items[0].balance_checks
+        self.assertEqual([check.status for check in missing_checks], ["unknown", "unknown"])
+        self.assertTrue(all(check.reported_amount is None and "Saldenprüfung entfällt" in check.message for check in missing_checks))
+
     def test_real_pinned_comdirect_finanzreport_keeps_each_booking_row_separate(self):
-        source = "comdirect\nFinanzreport Nr. 124 per 01.07.2026\nGirokonto DE00000000000000000001\nAlter Saldo 01.06.2026 100,00\n01.07.2026 01.07.2026 Habenzinsen +10,00\n01.07.2026 01.07.2026 Kartenzahlung -2,50\nNeuer Saldo 01.07.2026 107,50"
+        source = "comdirect\nFinanzreport Nr. 124 per 01.07.2026\nGirokonto DE00000000000000000001\nAlter Saldo 01.06.2026 100,00\n01.07.2026 01.07.2026 Habenzinsen Tagesgeld Zinsgutschrift +10,00\n01.07.2026 01.07.2026 Kartenzahlung Supermarkt Lebensmittel Einkauf -2,50\nNeuer Saldo 01.07.2026 107,50"
         uploaded = self._upload(source, "finanzreport-lines.pdf")
         job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 10)
         preview = self.workflow.get_import_preview(job.import_id)
         self.assertEqual(preview.documents[0].handler_id, "finanzreport")
         self.assertEqual(len(preview.items), 2)
         by_source = {item.source_evidence[0].excerpt: item for item in preview.items}
-        self.assertEqual(set(by_source), {"01.07.2026 01.07.2026 Habenzinsen +10,00", "01.07.2026 01.07.2026 Kartenzahlung -2,50"})
-        self.assertEqual(by_source["01.07.2026 01.07.2026 Habenzinsen +10,00"].movements[0].amount.text, "10")
-        self.assertEqual(by_source["01.07.2026 01.07.2026 Kartenzahlung -2,50"].movements[0].amount.text, "-2.5")
+        self.assertEqual(set(by_source), {"01.07.2026 01.07.2026 Habenzinsen Tagesgeld Zinsgutschrift +10,00", "01.07.2026 01.07.2026 Kartenzahlung Supermarkt Lebensmittel Einkauf -2,50"})
+        self.assertEqual(by_source["01.07.2026 01.07.2026 Habenzinsen Tagesgeld Zinsgutschrift +10,00"].movements[0].amount.text, "10")
+        self.assertEqual(by_source["01.07.2026 01.07.2026 Kartenzahlung Supermarkt Lebensmittel Einkauf -2,50"].movements[0].amount.text, "-2.5")
         self.assertEqual({item.movements[0].account_id for item in preview.items}, {self.cash.account_id})
         self.assertEqual([item.review_status for item in preview.items], ["needs_review", "needs_review"])
         self.assertTrue(all(item.source_evidence and item.source_evidence[0].excerpt for item in preview.items))
+        for item in preview.items:
+            self.assertEqual(item.original_text, item.source_evidence[0].excerpt)
+            self.assertNotIn("Neuer Saldo", item.original_text)
         self.assertTrue(all(item.missing_fields == (
             "Bankreferenz fehlt oder ist nicht eindeutig; Dubletten können nicht sicher automatisch zugeordnet werden",
         ) for item in preview.items))
 
+    def test_finanzreport_duplicate_matching_uses_booking_date(self):
+        with self.store.transaction() as connection:
+            connection.execute(
+                "INSERT INTO events(event_id,kind,booking_date,completeness,revision) VALUES('booking-date-near','manual','2026-06-26','complete',1)"
+            )
+            connection.execute(
+                "INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,effective_date) "
+                "VALUES('booking-date-near-position','booking-date-near',?,'EUR','10','2026-07-01')",
+                (self.cash.account_id,),
+            )
+            connection.execute(
+                "INSERT INTO events(event_id,kind,booking_date,completeness,revision) VALUES('booking-date-exact','CASH_BOOKING','2026-07-01','complete',1)"
+            )
+            connection.execute(
+                "INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,effective_date) "
+                "VALUES('booking-date-exact-position','booking-date-exact',?,'EUR','-2.5','2026-06-26')",
+                (self.cash.account_id,),
+            )
+
+        source = ("comdirect\nFinanzreport Nr. 129 per 01.07.2026\nGirokonto DE00000000000000000001\n"
+                  "01.07.2026 01.07.2026 Habenzinsen +10,00\n01.07.2026 01.07.2026 Kartenzahlung -2,50")
+        uploaded = self._upload(source, "finanzreport-booking-date.pdf")
+        job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 10)
+        preview = self.workflow.get_import_preview(job.import_id)
+        by_amount = {item.movements[0].amount.text: item for item in preview.items}
+
+        self.assertIn("FINANZREPORT_NO_MATCH", {warning.code for warning in by_amount["10"].warnings},
+                         "Gleiches Positionsdatum zählt nicht, wenn das Buchungsdatum außerhalb des Prüfzeitraums liegt")
+        self.assertEqual(by_amount["-2.5"].conflicts[0].related_event_id, "booking-date-exact",
+                         "Gleiches Buchungsdatum zählt auch bei abweichendem Positionsdatum als exakter Treffer")
+
     def test_finanzreport_cash_rows_need_explicit_unmatched_acceptance_and_reimport_links_each_row(self):
-        source = "comdirect\nFinanzreport Nr. 124 per 01.07.2026\nGirokonto DE00000000000000000001\nAlter Saldo 01.06.2026 100,00\n01.07.2026 01.07.2026 Habenzinsen +10,00\n01.07.2026 01.07.2026 Kartenzahlung -2,50\nNeuer Saldo 01.07.2026 107,50"
+        source = "comdirect\nFinanzreport Nr. 124 per 01.07.2026\nGirokonto DE00000000000000000001\nAlter Saldo 01.06.2026 100,00\n01.07.2026 01.07.2026 Habenzinsen Tagesgeld Zinsgutschrift +10,00\n01.07.2026 01.07.2026 Kartenzahlung Supermarkt Lebensmittel Einkauf -2,50\nNeuer Saldo 01.07.2026 107,50"
         self.store.record_opening(OpeningBalanceInput("finanzreport-opening", self.cash.account_id, date(2026, 6, 30), currency="EUR", amount=ExactValue("100")))
         uploaded = self._upload(source, "finanzreport-explicit-acceptance.pdf")
         first_job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 10)
@@ -1204,10 +1872,20 @@ Depotnummer: 123456"""
             )
         first_report = self.workflow.commit_import(CommitImport(first_job.import_id, preview.revision, "finanzreport-first"))
         self.assertEqual(len(first_report.created_event_ids), 2)
+        rollback_preview = self.workflow.preview_rollback(RollbackSelection(import_ids=(first_job.import_id,)))
+        self.assertEqual(set(rollback_preview.affected_event_ids), set(first_report.created_event_ids))
+        search_result = self.store.search_transactions(Search(text="Supermarkt"))
+        self.assertEqual(len(search_result.items), 1)
+        self.assertEqual(search_result.items[0].description, "01.07.2026 01.07.2026 Kartenzahlung Supermarkt Lebensmittel Einkauf -2,50")
+        self.assertEqual(self.store.search_transactions(Search(text="Lebensmittel")).items[0].event_id, search_result.items[0].event_id)
+        detail = self.store.get_transaction(search_result.items[0].event_id)
+        self.assertEqual(detail.summary.description, search_result.items[0].description)
+        self.assertEqual(detail.source_document_ids, (uploaded.document.document_id,))
+        self.assertNotIn("Neuer Saldo", detail.summary.description)
         overview = self.store.get_overview(date(2026, 7, 1), (self.cash.account_id,))
         self.assertEqual(overview.lines[0].value.text, "107.5")
 
-        overlapping_source = "comdirect\nFinanzreport Nr. 125 per 01.07.2026\nGirokonto DE00000000000000000001\n01.07.2026 01.07.2026 Habenzinsen +10,00"
+        overlapping_source = "comdirect\nFinanzreport Nr. 125 per 01.07.2026\nGirokonto DE00000000000000000001\n01.07.2026 01.07.2026 Habenzinsen Tagesgeld Zinsgutschrift +10,00"
         overlapping_upload = self._upload(overlapping_source, "finanzreport-overlap.pdf")
         overlapping_job = self.workflow.wait(self.workflow.start_import(ImportStart((overlapping_upload.document.document_id,))).job_id, 10)
         overlapping_preview = self.workflow.get_import_preview(overlapping_job.import_id)
@@ -1256,6 +1934,126 @@ Depotnummer: 123456"""
                 "SELECT count(*) FROM positions p JOIN events e ON e.event_id=p.event_id WHERE p.account_id=? AND e.kind='CASH_BOOKING'",
                 (self.cash.account_id,),
             ).fetchone()[0], 2)
+        finally:
+            connection.close()
+
+    def test_finanzreport_links_as_second_evidence_to_existing_purchase_and_each_import_rolls_back(self):
+        purchase_upload, purchase_job, purchase_preview = self._ready_preview(COMDIRECT_BUY, "purchase-primary.pdf")
+        purchase_report = self.workflow.commit_import(CommitImport(purchase_job.import_id, purchase_preview.revision, "purchase-primary-commit"))
+        event_id = purchase_report.created_event_ids[0]
+        report_source = ("comdirect\nFinanzreport Nr. 130 per 01.07.2026\nGirokonto DE00000000000000000001\n"
+                         "Alter Saldo 30.06.2026 500,00\n01.07.2026 01.07.2026 Wertpapierkauf -126,50\n"
+                         "Neuer Saldo 01.07.2026 373,50")
+        report_upload = self._upload(report_source, "purchase-second-evidence.pdf")
+        report_job = self.workflow.wait(self.workflow.start_import(ImportStart((report_upload.document.document_id,))).job_id, 10)
+        preview = self.workflow.get_import_preview(report_job.import_id)
+        item = next(value for value in preview.items if value.movements)
+        targets = {conflict.related_event_id for conflict in item.conflicts if conflict.related_event_id}
+        self.assertEqual(item.disposition, "conflict")
+        self.assertEqual(targets, {event_id})
+        self.workflow.resolve_import_item(report_job.import_id,
+                                          ConflictDecision(item.candidate_id, "link", target_id=event_id, candidate_revision=item.revision),
+                                          preview.revision)
+        linked_preview = self.workflow.get_import_preview(report_job.import_id)
+        linked = self.workflow.commit_import(CommitImport(report_job.import_id, linked_preview.revision, "purchase-report-link"))
+        self.assertEqual(linked.created_event_ids, ())
+        self.assertEqual(linked.linked_event_ids, (event_id,))
+        self.assertEqual(len(self.store.load_event(event_id).positions), 2)
+        self.assertEqual(set(self.store.load_event(event_id).document_ids), {purchase_upload.document.document_id, report_upload.document.document_id})
+
+        rollback_report = self.workflow.preview_rollback(RollbackSelection((report_job.import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(rollback_report.plan_id, rollback_report.revision, "rollback-report-evidence"))
+        self.assertEqual(self.store.load_event(event_id).document_ids, (purchase_upload.document.document_id,))
+        rollback_purchase = self.workflow.preview_rollback(RollbackSelection((purchase_job.import_id,)))
+        removed = self.workflow.execute_rollback(ExecuteRollback(rollback_purchase.plan_id, rollback_purchase.revision, "rollback-purchase-primary"))
+        self.assertEqual(removed.removed_event_ids, (event_id,))
+
+    def test_finanzreport_first_then_purchase_adds_missing_quantity_to_same_event(self):
+        report_source = ("comdirect\nFinanzreport Nr. 131 per 01.07.2026\nGirokonto DE00000000000000000001\n"
+                         "Alter Saldo 30.06.2026 500,00\n01.07.2026 01.07.2026 Wertpapierkauf -126,50\n"
+                         "Neuer Saldo 01.07.2026 373,50")
+        report_upload = self._upload(report_source, "purchase-report-primary.pdf")
+        report_job = self.workflow.wait(self.workflow.start_import(ImportStart((report_upload.document.document_id,))).job_id, 10)
+        report_preview = self.workflow.get_import_preview(report_job.import_id)
+        report_item = next(value for value in report_preview.items if value.movements)
+        self.workflow.resolve_import_item(report_job.import_id,
+                                          ConflictDecision(report_item.candidate_id, "accept_unmatched", candidate_revision=report_item.revision),
+                                          report_preview.revision)
+        report_preview = self.workflow.get_import_preview(report_job.import_id)
+        report = self.workflow.commit_import(CommitImport(report_job.import_id, report_preview.revision, "report-primary-commit"))
+        event_id = report.created_event_ids[0]
+
+        purchase_upload = self._upload(COMDIRECT_BUY, "purchase-second-evidence.pdf")
+        purchase_job = self.workflow.wait(self.workflow.start_import(ImportStart((purchase_upload.document.document_id,))).job_id, 10)
+        purchase_preview = self.workflow.get_import_preview(purchase_job.import_id)
+        purchase_item = next(value for value in purchase_preview.items if value.movements)
+        self.assertEqual(purchase_item.disposition, "conflict")
+        self.assertIn(event_id, {conflict.related_event_id for conflict in purchase_item.conflicts})
+        self.workflow.resolve_import_item(purchase_job.import_id,
+                                          ConflictDecision(purchase_item.candidate_id, "link", target_id=event_id, candidate_revision=purchase_item.revision),
+                                          purchase_preview.revision)
+        purchase_preview = self.workflow.get_import_preview(purchase_job.import_id)
+        linked = self.workflow.commit_import(CommitImport(purchase_job.import_id, purchase_preview.revision, "purchase-report-primary-link"))
+        self.assertEqual(linked.linked_event_ids, (event_id,))
+        stored = self.store.load_event(event_id)
+        self.assertEqual(stored.event.kind, "BUY")
+        self.assertEqual(len(stored.positions), 2)
+        self.assertEqual(set(stored.document_ids), {purchase_upload.document.document_id, report_upload.document.document_id})
+
+        rollback_purchase = self.workflow.preview_rollback(RollbackSelection((purchase_job.import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(rollback_purchase.plan_id, rollback_purchase.revision, "rollback-purchase-evidence"))
+        self.assertEqual(len(self.store.load_event(event_id).positions), 1)
+        self.assertEqual(self.store.load_event(event_id).event.kind, "CASH_BOOKING")
+        self.assertEqual(self.store.load_event(event_id).document_ids, (report_upload.document.document_id,))
+        rollback_report = self.workflow.preview_rollback(RollbackSelection((report_job.import_id,)))
+        removed = self.workflow.execute_rollback(ExecuteRollback(rollback_report.plan_id, rollback_report.revision, "rollback-report-primary"))
+        self.assertEqual(removed.removed_event_ids, (event_id,))
+
+    def test_finanzreport_links_to_existing_income_credit_by_exact_cash_leg(self):
+        income_source = ("comdirect\nAbrechnung Ertragsgutschrift\nZinsgutschrift EUR 5,00\n"
+                         "Zu Ihren Gunsten EUR 5,00\nIBAN DE00000000000000000001\nValuta 01.07.2026")
+        income_upload, income_job, income_preview = self._ready_preview(income_source, "income-primary.pdf")
+        income = self.workflow.commit_import(CommitImport(income_job.import_id, income_preview.revision, "income-primary-commit"))
+        event_id = income.created_event_ids[0]
+        report_source = ("comdirect\nFinanzreport Nr. 133 per 01.07.2026\nGirokonto DE00000000000000000001\n"
+                         "Alter Saldo 30.06.2026 100,00\n01.07.2026 01.07.2026 Ertragsgutschrift +5,00\n"
+                         "Neuer Saldo 01.07.2026 105,00")
+        report_upload = self._upload(report_source, "income-report-evidence.pdf")
+        report_job = self.workflow.wait(self.workflow.start_import(ImportStart((report_upload.document.document_id,))).job_id, 10)
+        preview = self.workflow.get_import_preview(report_job.import_id)
+        item = next(value for value in preview.items if value.movements)
+        self.assertIn(event_id, {value.related_event_id for value in item.conflicts})
+        self.workflow.resolve_import_item(report_job.import_id,
+                                          ConflictDecision(item.candidate_id, "link", target_id=event_id, candidate_revision=item.revision),
+                                          preview.revision)
+        preview = self.workflow.get_import_preview(report_job.import_id)
+        linked = self.workflow.commit_import(CommitImport(report_job.import_id, preview.revision, "income-report-link"))
+        self.assertEqual(linked.linked_event_ids, (event_id,))
+        self.assertEqual(len(self.store.load_event(event_id).positions), 1)
+        self.assertEqual(set(self.store.load_event(event_id).document_ids), {income_upload.document.document_id, report_upload.document.document_id})
+
+    def test_two_identical_purchases_remain_separate_and_report_match_stays_ambiguous(self):
+        first_source = COMDIRECT_BUY + "\nReferenz: ORDER-IDENTICAL-001"
+        second_source = COMDIRECT_BUY + "\nReferenz: ORDER-IDENTICAL-002"
+        _, first_job, first_preview = self._ready_preview(first_source, "identical-buy-1.pdf")
+        first = self.workflow.commit_import(CommitImport(first_job.import_id, first_preview.revision, "identical-buy-1"))
+        _, second_job, second_preview = self._ready_preview(second_source, "identical-buy-2.pdf")
+        second = self.workflow.commit_import(CommitImport(second_job.import_id, second_preview.revision, "identical-buy-2"))
+        self.assertNotEqual(first.created_event_ids, second.created_event_ids)
+
+        report_source = ("comdirect\nFinanzreport Nr. 132 per 01.07.2026\nGirokonto DE00000000000000000001\n"
+                         "Alter Saldo 30.06.2026 1000,00\n01.07.2026 01.07.2026 Wertpapierkauf -126,50\n"
+                         "Neuer Saldo 01.07.2026 873,50")
+        upload = self._upload(report_source, "identical-buys-report.pdf")
+        job = self.workflow.wait(self.workflow.start_import(ImportStart((upload.document.document_id,))).job_id, 10)
+        preview = self.workflow.get_import_preview(job.import_id)
+        report_item = next(value for value in preview.items if value.movements)
+        targets = {conflict.related_event_id for conflict in report_item.conflicts if conflict.related_event_id}
+        self.assertEqual(targets, {first.created_event_ids[0], second.created_event_ids[0]})
+        self.assertEqual(report_item.disposition, "conflict")
+        connection = self.store.connect()
+        try:
+            self.assertEqual(connection.execute("SELECT count(*) FROM events WHERE kind='BUY'").fetchone()[0], 2)
         finally:
             connection.close()
 

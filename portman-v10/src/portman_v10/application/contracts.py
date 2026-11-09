@@ -6,6 +6,7 @@ from typing import Protocol, Literal
 from datetime import date as DateType
 
 from portman_v10.domain.values import ExactValue, canonical_decimal, compare_decimal_text
+from portman_v10.domain.rational import RationalAmount
 
 
 class ErrorCode(StrEnum):
@@ -154,6 +155,41 @@ class InstrumentInput:
 
 
 @dataclass(frozen=True, slots=True)
+class FundCharacteristic:
+    instrument_id: str
+    fund_type: Literal["equity", "mixed", "real_estate", "other"]
+    partial_exemption_rate: ExactValue
+    valid_from: date
+    valid_to: date | None
+    source_document_id: str
+    revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class FundCharacteristicInput:
+    instrument_id: str
+    fund_type: Literal["equity", "mixed", "real_estate", "other"]
+    partial_exemption_rate: ExactValue
+    valid_from: date
+    valid_to: date | None
+    source_document_id: str
+    expected_revision: int | None
+
+    def __post_init__(self):
+        _required(self.instrument_id, "instrument_id")
+        _required(self.source_document_id, "source_document_id")
+        _decimal(self.partial_exemption_rate, "partial_exemption_rate", required=True)
+        if self.fund_type not in {"equity", "mixed", "real_estate", "other"}:
+            raise ValueError("Fondstyp ungültig")
+        if compare_decimal_text(self.partial_exemption_rate.text, "0") < 0 or compare_decimal_text(self.partial_exemption_rate.text, "1") > 0:
+            raise ValueError("Teilfreistellungsquote muss zwischen 0 und 1 liegen")
+        if self.valid_to is not None and self.valid_to < self.valid_from:
+            raise ValueError("Gültigkeitszeitraum ist ungültig")
+        if self.expected_revision is not None and self.expected_revision < 1:
+            raise ValueError("Erwartete Revision muss positiv sein")
+
+
+@dataclass(frozen=True, slots=True)
 class OpeningBalanceInput:
     opening_id: str
     account_id: str
@@ -241,6 +277,24 @@ class ImportPage:
     items: tuple[ImportSummary, ...]
     next_cursor: str | None
     data_revision: int
+    open_count: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class DeleteImportContribution:
+    import_id: str
+    target_type: str
+    target_id: str
+    reason: str
+    name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DeleteImportPreview:
+    import_ids: tuple[str, ...]
+    data_revision: int
+    blocking_contributions: tuple[DeleteImportContribution, ...]
+    instrument_origins: tuple[DeleteImportContribution, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -330,6 +384,7 @@ class PreviewItem:
     original_text: str | None = None
     source_evidence: tuple["PreviewEvidence", ...] = ()
     warnings: tuple["PreviewIssue", ...] = ()
+    balance_checks: tuple["PreviewBalanceCheck", ...] = ()
     missing_fields: tuple[str, ...] = ()
     review_status: Literal["complete_candidate", "needs_review", "error", "information", "duplicate_file"] = "needs_review"
     revision: int = 1
@@ -338,6 +393,10 @@ class PreviewItem:
     extraction_preparation_version: str | None = None
     instrument_resolution: Literal["not_applicable", "existing", "will_create", "unresolved"] = "not_applicable"
     instrument_message: str | None = None
+    counterparty: str | None = None
+    counterparty_evidence_ids: tuple[str, ...] = ()
+    purpose: str | None = None
+    purpose_evidence_ids: tuple[str, ...] = ()
 
     def __post_init__(self):
         _required(self.candidate_id, "candidate_id")
@@ -370,6 +429,11 @@ class PreviewComponent:
     currency: str | None
     effect: str
     counts_as_movement: bool = False
+    source_event_key: str | None = None
+    tax_year: int | None = None
+    tax_account_id: str | None = None
+    source_evidence_ids: tuple[str, ...] = ()
+    tax_as_of: date | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -394,6 +458,19 @@ class PreviewIssue:
     severity: str
     message: str
     evidence_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PreviewBalanceCheck:
+    balance_type: Literal["opening", "closing"]
+    status: Literal["matched", "mismatch", "unknown"]
+    account_id: str | None
+    as_of: date | None
+    reported_amount: ExactValue | None
+    indexed_amount: ExactValue | None
+    currency: str | None
+    message: str
+    source_evidence: tuple["PreviewEvidence", ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -517,6 +594,10 @@ class Search:
     account_ids: tuple[str, ...] = ()
     instrument_ids: tuple[str, ...] = ()
     kinds: tuple[str, ...] = ()
+    completeness: str | None = None
+    counterparty: str | None = None
+    purpose: str | None = None
+    category_id: str | None = None
     date_from: date | None = None
     date_to: date | None = None
     currency: str | None = None
@@ -535,6 +616,8 @@ class Search:
                 raise ValueError("minimum darf maximum nicht überschreiten")
         if self.date_from and self.date_to and self.date_from > self.date_to:
             raise ValueError("date_from darf date_to nicht überschreiten")
+        if self.completeness not in (None, "complete", "incomplete", "unknown"):
+            raise ValueError("completeness muss complete, incomplete oder unknown sein")
         if not 1 <= self.limit <= 500:
             raise ValueError("limit muss zwischen 1 und 500 liegen")
 
@@ -550,6 +633,112 @@ class TransactionSummary:
     amount: ExactValue | None = None
     currency: str | None = None
     active: bool = True
+    completeness: str = "complete"
+    quantity: ExactValue | None = None
+    quantity_instrument_id: str | None = None
+    cash_flow_classification: Literal["external_inflow", "external_outflow", "internal_transfer", "income", "expense", "unknown"] = "unknown"
+    cash_flow_source: Literal["manual", "import"] | None = None
+    transfer_pair_event_id: str | None = None
+    counterparty: str | None = None
+    purpose: str | None = None
+    counterparty_evidence_ids: tuple[str, ...] = ()
+    purpose_evidence_ids: tuple[str, ...] = ()
+    category_id: str | None = None
+    category_name: str | None = None
+    category_source: Literal["manual", "rule"] | None = None
+    category_rule_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CashFlowClassificationInput:
+    event_id: str
+    classification: Literal["external_inflow", "external_outflow", "internal_transfer", "income", "expense", "unknown"]
+    expected_data_revision: int
+    linked_event_id: str | None = None
+
+    def __post_init__(self):
+        _required(self.event_id, "event_id")
+        if self.classification not in {"external_inflow", "external_outflow", "internal_transfer", "income", "expense", "unknown"}:
+            raise ValueError("Ungültige Zahlungsstrom-Einordnung")
+        if self.expected_data_revision < 1:
+            raise ValueError("expected_data_revision muss positiv sein")
+        if self.linked_event_id is not None:
+            _required(self.linked_event_id, "linked_event_id")
+            if self.linked_event_id == self.event_id:
+                raise ValueError("Ein Vorgang kann nicht mit sich selbst verknüpft werden")
+        if self.classification != "internal_transfer" and self.linked_event_id is not None:
+            raise ValueError("Nur interne Überträge dürfen mit einem zweiten Vorgang verknüpft werden")
+
+
+@dataclass(frozen=True, slots=True)
+class CashFlowClassification:
+    event_id: str
+    classification: Literal["external_inflow", "external_outflow", "internal_transfer", "income", "expense", "unknown"]
+    source_kind: Literal["manual", "import"] | None
+    linked_event_id: str | None
+    revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class CashFlowCategory:
+    category_id: str
+    name: str
+    revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class CashFlowCategoryPage:
+    items: tuple[CashFlowCategory, ...]
+    next_cursor: str | None
+    data_revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class CashFlowCategoryInput:
+    name: str
+    expected_revision: int | None
+    category_id: str | None = None
+
+    def __post_init__(self):
+        _required(self.name, "name")
+        if self.expected_revision is not None and self.expected_revision < 1:
+            raise ValueError("expected_revision muss positiv sein")
+
+
+@dataclass(frozen=True, slots=True)
+class CashFlowCategoryRule:
+    rule_id: str
+    counterparty: str
+    category_id: str
+    enabled: bool
+    revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class CashFlowCategoryRuleInput:
+    counterparty: str
+    category_id: str
+    expected_revision: int | None = None
+    rule_id: str | None = None
+    enabled: bool = True
+
+    def __post_init__(self):
+        _required(self.counterparty, "counterparty")
+        _required(self.category_id, "category_id")
+        if self.expected_revision is not None and self.expected_revision < 1:
+            raise ValueError("expected_revision muss positiv sein")
+
+
+@dataclass(frozen=True, slots=True)
+class AssignCashFlowCategory:
+    event_id: str
+    category_id: str | None
+    expected_data_revision: int
+
+    def __post_init__(self):
+        _required(self.event_id, "event_id")
+        if self.expected_data_revision < 1:
+            raise ValueError("expected_data_revision muss positiv sein")
 
 
 @dataclass(frozen=True, slots=True)
@@ -559,12 +748,41 @@ class TransactionDetail:
     components: tuple[tuple[str, ExactValue | None, str | None], ...]
     source_document_ids: tuple[str, ...]
     revision: int
+    acquisition_lots: tuple[tuple[str, ExactValue, ExactValue | None, str | None, date | None], ...] = ()
+    lot_allocations: tuple[tuple[str, str, ExactValue, RationalAmount | None], ...] = ()
+    sale_allocations: tuple[tuple[str, int, ExactValue, RationalAmount | None, RationalAmount | None, RationalAmount | None, str | None], ...] = ()
+    sale_review: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class TransactionPage:
     items: tuple[TransactionSummary, ...]
     next_cursor: str | None
+    data_revision: int
+    total_count: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ExportPage:
+    format: Literal["csv", "json"]
+    content: str
+    next_cursor: str | None
+    data_revision: int
+    row_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class RecurringSuggestion:
+    account_id: str
+    account_name: str
+    currency: str
+    amount: ExactValue
+    description: str
+    frequency: Literal["weekly", "monthly", "quarterly", "yearly"]
+    event_ids: tuple[str, ...]
+    last_seen: date
+    expected_next: date
+    missing: bool
     data_revision: int
 
 
@@ -606,6 +824,96 @@ class Overview:
 
 
 @dataclass(frozen=True, slots=True)
+class BalanceHistoryPoint:
+    account_id: str
+    as_of: date
+    value: ExactValue | None
+    rational_value: RationalAmount | None
+    currency: str | None
+    instrument_id: str | None
+    completeness: Literal["complete", "incomplete", "unknown"]
+
+
+@dataclass(frozen=True, slots=True)
+class BalanceHistoryPage:
+    items: tuple[BalanceHistoryPoint, ...]
+    next_cursor: str | None
+    data_revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class IntegrityFinding:
+    code: Literal["balance_index", "missing_document", "orphan_document", "identifier_conflict", "pending_outbox", "sale_lot_allocation", "audit_log"]
+    severity: Literal["error", "warning"]
+    message: str
+    count: int = 1
+
+
+@dataclass(frozen=True, slots=True)
+class IntegrityReport:
+    data_revision: int
+    findings: tuple[IntegrityFinding, ...]
+
+    @property
+    def is_clean(self) -> bool:
+        return not self.findings
+
+
+@dataclass(frozen=True, slots=True)
+class AuditChange:
+    audit_id: int
+    data_revision: int
+    occurred_at: str
+    actor_id: str | None
+    device_id: str | None
+    entity_type: str
+    entity_id: str
+    operation: Literal["create", "update", "deactivate", "decision"]
+    before_json: str | None
+    after_json: str
+
+
+@dataclass(frozen=True, slots=True)
+class AuditPage:
+    items: tuple[AuditChange, ...]
+    next_cursor: str | None
+    data_revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class CapitalActionInput:
+    event_id: str
+    kind: Literal["split", "reverse_split", "exchange", "merger", "spin_off"]
+    effective_date: date
+    source_account_id: str
+    source_instrument_id: str
+    destination_account_id: str
+    destination_instrument_id: str
+    source_quantity: ExactValue
+    destination_quantity: ExactValue
+    description: str
+    expected_data_revision: int
+    spin_off_cost_fractions: tuple[tuple[str, str], ...] = ()
+
+    def __post_init__(self):
+        for value, name in ((self.event_id,"event_id"),(self.source_account_id,"source_account_id"),
+                            (self.source_instrument_id,"source_instrument_id"),(self.destination_account_id,"destination_account_id"),
+                            (self.destination_instrument_id,"destination_instrument_id"),(self.description,"description")):
+            _required(value,name)
+        _decimal(self.source_quantity,"source_quantity",required=True)
+        _decimal(self.destination_quantity,"destination_quantity",required=True)
+        if self.expected_data_revision < 1 or compare_decimal_text(self.source_quantity.text,"0") <= 0 or compare_decimal_text(self.destination_quantity.text,"0") <= 0:
+            raise ValueError("Kapitalmaßnahme benötigt positive Mengen und Datenrevision")
+
+
+@dataclass(frozen=True, slots=True)
+class CapitalActionReport:
+    event_id: str
+    created_lot_ids: tuple[str, ...]
+    data_revision: int
+
+
+@dataclass(frozen=True, slots=True)
 class ExemptionOrder:
     tax_subject_id: str
     tax_year: int
@@ -634,6 +942,62 @@ class ExemptionOrderInput:
 
 
 @dataclass(frozen=True, slots=True)
+class TaxSubject:
+    tax_subject_id: str
+    bank_owner_context: str
+    owner_label: str
+    account_ids: tuple[str, ...]
+    revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class TaxSubjectPage:
+    items: tuple[TaxSubject, ...]
+    next_cursor: str | None
+    data_revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class TaxSubjectInput:
+    bank_owner_context: str
+    owner_label: str
+    account_ids: tuple[str, ...]
+    expected_revision: int | None
+    tax_subject_id: str | None = None
+
+    def __post_init__(self):
+        _required(self.bank_owner_context, "bank_owner_context")
+        _required(self.owner_label, "owner_label")
+        if not self.account_ids or len(set(self.account_ids)) != len(self.account_ids):
+            raise ValueError("Steuerbezug benötigt eine nichtleere, eindeutige Kontenauswahl")
+        if self.tax_subject_id is None and self.expected_revision is not None:
+            raise ValueError("Neuer Steuerbezug darf keine erwartete Revision haben")
+
+
+@dataclass(frozen=True, slots=True)
+class TaxConsumptionInput:
+    tax_subject_id: str
+    tax_year: int
+    amount: ExactValue | None
+    meaning: Literal["individual", "cumulative"]
+    as_of: date | None
+    completeness: Literal["complete", "incomplete", "unknown"]
+    source_event_key: str
+    source_document_ids: tuple[str, ...]
+    import_id: str | None = None
+
+    def __post_init__(self):
+        _required(self.tax_subject_id, "tax_subject_id")
+        _required(self.source_event_key, "source_event_key")
+        if self.tax_year < 1900 or not self.source_document_ids:
+            raise ValueError("Steuerverbrauch benötigt Steuerjahr und mindestens einen Beleg")
+        if self.amount is None and self.completeness != "unknown":
+            raise ValueError("Fehlender Steuerbetrag muss als unbekannt markiert sein")
+        if self.amount is not None and self.amount.text.startswith("-"):
+            raise ValueError("Steuerverbrauch darf nicht negativ sein")
+
+
+@dataclass(frozen=True, slots=True)
 class TaxConsumption:
     amount: ExactValue | None
     meaning: Literal["individual", "cumulative"]
@@ -656,6 +1020,9 @@ class TaxSummary:
 
 
 class ApplicationService(Protocol):
+    def check_integrity(self) -> IntegrityReport: ...
+    def list_audit_changes(self, entity_type: str | None = None, entity_id: str | None = None, cursor: str | None = None, limit: int = 100) -> AuditPage: ...
+    def apply_capital_action(self, value: CapitalActionInput) -> CapitalActionReport: ...
     def list_accounts(self, cursor: str | None = None, limit: int = 100) -> AccountPage: ...
     def list_imports(self, cursor: str | None = None, limit: int = 100) -> ImportPage: ...
     def save_account(self, value: AccountInput, expected_revision: int | None) -> Account: ...
@@ -664,6 +1031,8 @@ class ApplicationService(Protocol):
     def save_instrument(self, value: InstrumentInput, expected_revision: int | None) -> Instrument: ...
     def get_instrument(self, instrument_id: str) -> Instrument: ...
     def list_instruments(self, cursor: str | None = None, limit: int = 100) -> InstrumentPage: ...
+    def save_fund_characteristic(self, value: FundCharacteristicInput) -> FundCharacteristic: ...
+    def get_fund_characteristic(self, instrument_id: str, as_of: date) -> FundCharacteristic | None: ...
     def record_opening(self, value: OpeningBalanceInput) -> OpeningBalance: ...
     def get_opening(self, opening_id: str) -> OpeningBalance: ...
     def upload_document(self, upload: DocumentUpload) -> DocumentUploadResult: ...
@@ -673,13 +1042,32 @@ class ApplicationService(Protocol):
     def cancel_job(self, job_id: str, expected_revision: int) -> ImportJob: ...
     def get_import_preview(self, import_id: str) -> ImportPreview: ...
     def discard_import(self, import_id: str, expected_revision: int) -> ImportJob: ...
+    def preview_delete_imports(self, import_ids: tuple[str, ...]) -> DeleteImportPreview: ...
+    def delete_imports(self, import_ids: tuple[str, ...], expected_data_revision: int, request_id: str | None = None, release_instrument_origins: bool = False) -> int: ...
     def resolve_import_item(self, import_id: str, decision: ConflictDecision, expected_revision: int) -> ImportPreview: ...
     def commit_import(self, command: CommitImport) -> CommitReport: ...
     def preview_rollback(self, selection: RollbackSelection) -> RollbackPreview: ...
     def execute_rollback(self, command: ExecuteRollback) -> RollbackReport: ...
     def search_transactions(self, query: Search) -> TransactionPage: ...
+    def list_balance_history(self, account_ids: tuple[str, ...] = (), instrument_id: str | None = None,
+                             currency: str | None = None, date_from: date | None = None,
+                             date_to: date | None = None, cursor: str | None = None,
+                             limit: int = 100) -> BalanceHistoryPage: ...
+    def export_transactions(self, query: Search, format: Literal["csv", "json"] = "json") -> ExportPage: ...
+    def export_balances(self, as_of: date, format: Literal["csv", "json"] = "json", cursor: str | None = None, limit: int = 100) -> ExportPage: ...
+    def suggest_recurring(self, as_of: date, minimum_occurrences: int = 3) -> tuple[RecurringSuggestion, ...]: ...
     def get_transaction(self, event_id: str) -> TransactionDetail: ...
+    def classify_cash_flow(self, value: CashFlowClassificationInput) -> CashFlowClassification: ...
+    def list_cash_flow_categories(self, cursor: str | None = None, limit: int = 100) -> CashFlowCategoryPage: ...
+    def save_cash_flow_category(self, value: CashFlowCategoryInput) -> CashFlowCategory: ...
+    def save_cash_flow_category_rule(self, value: CashFlowCategoryRuleInput) -> CashFlowCategoryRule: ...
+    def assign_cash_flow_category(self, value: AssignCashFlowCategory) -> int: ...
     def get_document(self, document_id: str) -> DocumentContent: ...
+    def get_document_metadata(self, document_id: str) -> Document: ...
     def get_overview(self, as_of: date, account_ids: tuple[str, ...] = ()) -> Overview: ...
     def save_exemption_order(self, value: ExemptionOrderInput) -> ExemptionOrder: ...
-    def get_tax_summary(self, tax_subject_id: str, tax_year: int) -> TaxSummary: ...
+    def save_tax_subject(self, value: TaxSubjectInput) -> TaxSubject: ...
+    def get_tax_subject(self, tax_subject_id: str) -> TaxSubject: ...
+    def list_tax_subjects(self, cursor: str | None = None, limit: int = 100) -> TaxSubjectPage: ...
+    def save_tax_consumption(self, value: TaxConsumptionInput) -> None: ...
+    def get_tax_summary(self, tax_subject_id: str, tax_year: int, as_of: date | None = None) -> TaxSummary: ...

@@ -2,9 +2,10 @@ import unittest
 from datetime import date
 
 from portman_v10.application.contracts import (
-    AccountInput, ApplicationError, CommitImport, ConflictDecision, ErrorCode,
+    AccountInput, ApplicationError, CashFlowClassificationInput, CommitImport, ConflictDecision, ErrorCode,
     ExecuteRollback, ExemptionOrderInput, ImportStart, InstrumentIdentifier, InstrumentInput, RollbackSelection,
-    OpeningBalanceInput, Search, ExactValue,
+    OpeningBalanceInput, Search, ExactValue, TaxConsumptionInput, TaxSubjectInput, FundCharacteristicInput,
+    TransactionDetail, TransactionSummary,
 )
 from portman_v10.application.fake_service import FakeService
 
@@ -27,12 +28,67 @@ class ApplicationContractTests(unittest.TestCase):
         self.assertEqual(detail.components[1][1], ExactValue("1"))
         document = self.service.get_document("demo-buy-note")
         self.assertTrue(document.content.startswith(b"synthetic"))
+        metadata = self.service.get_document_metadata("demo-buy-note")
+        self.assertEqual(metadata, document.metadata)
         overview = self.service.get_overview(date(2025, 12, 31))
         self.assertEqual(overview.data_revision, accounts.data_revision)
         self.assertEqual({line.account_id for line in overview.lines}, set(self.service.accounts))
         tax = self.service.get_tax_summary("demo-tax-subject", 2025)
         self.assertEqual(tax.consumptions[0].meaning, "cumulative")
         self.assertIsNone(tax.available)
+
+    def test_fake_transaction_total_count_ignores_page_and_cursor_but_tracks_filter(self):
+        first = self.service.search_transactions(Search(limit=1))
+        self.assertEqual(first.total_count, len(self.service.transactions))
+        self.assertIsNotNone(first.next_cursor)
+        second = self.service.search_transactions(Search(limit=1, cursor=first.next_cursor))
+        self.assertEqual(second.total_count, first.total_count)
+        self.assertEqual(second.data_revision, first.data_revision)
+        filtered = self.service.search_transactions(Search(kinds=("DIVIDEND",), limit=1))
+        self.assertEqual(filtered.total_count, sum(row.kind == "DIVIDEND" for row in self.service.transactions.values()))
+
+    def test_fake_search_filters_counterparty_and_purpose(self):
+        row = TransactionSummary("field-search", date(2026, 1, 1), "TRANSFER", "Übertrag", counterparty="Beispiel GmbH", purpose="Sparplan")
+        self.service.transactions[row.event_id] = row
+        result = self.service.search_transactions(Search(counterparty="beispiel", purpose="sparplan"))
+        self.assertEqual(tuple(item.event_id for item in result.items), (row.event_id,))
+        self.assertEqual(result.total_count, 1)
+
+    def test_fake_category_rules_are_provenanced_and_manual_assignment_wins(self):
+        from portman_v10.application.contracts import (
+            AssignCashFlowCategory, CashFlowCategoryInput, CashFlowCategoryRuleInput,
+        )
+        income = self.service.save_cash_flow_category(CashFlowCategoryInput("Einnahmen", None))
+        spending = self.service.save_cash_flow_category(CashFlowCategoryInput("Haushalt", None))
+        summary = TransactionSummary("categorized-fake", date(2026, 2, 1), "CREDIT", "Gutschrift", amount=ExactValue("5"),
+                                     currency="EUR", counterparty="Example GmbH")
+        self.service.transactions[summary.event_id] = summary
+        rule = self.service.save_cash_flow_category_rule(CashFlowCategoryRuleInput("example gmbh", income.category_id))
+        suggested, = self.service.search_transactions(Search(category_id=income.category_id)).items
+        self.assertEqual((suggested.category_source, suggested.category_rule_id), ("rule", rule.rule_id))
+        self.service.assign_cash_flow_category(AssignCashFlowCategory(summary.event_id, spending.category_id, self.service.data_revision))
+        manual, = self.service.search_transactions(Search(category_id=spending.category_id)).items
+        self.assertEqual((manual.category_id, manual.category_source), (spending.category_id, "manual"))
+
+    def test_fake_balance_history_is_filtered_and_paged(self):
+        first = self.service.list_balance_history(currency="EUR", limit=1)
+        self.assertEqual((first.items[0].account_id, first.items[0].currency), ("demo-giro", "EUR"))
+        self.assertIsNotNone(first.next_cursor)
+        second = self.service.list_balance_history(currency="EUR", cursor=first.next_cursor, limit=1)
+        self.assertEqual(second.data_revision, first.data_revision)
+        self.assertEqual(len(second.items), 1)
+
+    def test_fake_tax_subject_list_exposes_revision_bound_page(self):
+        first = self.service.list_tax_subjects(limit=1)
+        self.assertEqual(first.items[0].tax_subject_id, "demo-tax-subject")
+        self.assertEqual(first.items[0].account_ids, ("demo-giro",))
+        self.assertIsNone(first.next_cursor)
+        self.assertEqual(first.data_revision, self.service.data_revision)
+
+    def test_fake_integrity_report_is_clean_and_revisioned(self):
+        report = self.service.check_integrity()
+        self.assertTrue(report.is_clean)
+        self.assertEqual(report.data_revision, self.service.data_revision)
 
     def test_fake_import_list_exposes_summary_and_stable_page_contract(self):
         job = self.service.start_import(ImportStart(("demo-buy-note",)))
@@ -42,11 +98,110 @@ class ApplicationContractTests(unittest.TestCase):
         self.assertEqual(page.items[0].filenames, ("Beispielkauf.txt",))
         self.assertEqual(page.items[0].candidate_count, 1)
         self.assertFalse(page.items[0].committed)
+        self.assertEqual(page.open_count, 1)
         preview = self.service.get_import_preview(job.import_id)
         self.service.commit_import(CommitImport(job.import_id, preview.revision, "fake-import-list-commit"))
         committed = self.service.list_imports().items[0]
         self.assertTrue(committed.committed)
         self.assertEqual(committed.job_status, "completed")
+        self.assertEqual(self.service.list_imports().open_count, 0)
+
+    def test_fake_delete_imports_replays_with_stable_request_id(self):
+        job, preview = self._ready_import()
+        self.service.discard_import(job.import_id, preview.revision)
+        revision = self.service.data_revision
+        self.assertEqual(self.service.delete_imports((job.import_id,), revision, "fake-delete"), 1)
+        self.assertEqual(self.service.delete_imports((job.import_id,), revision, "fake-delete"), 1)
+        with self.assertRaises(ApplicationError) as reused:
+            self.service.delete_imports(("other-import",), revision, "fake-delete")
+        self.assertEqual(reused.exception.code, ErrorCode.REQUEST_ID_REUSED)
+
+    def test_fake_cash_flow_classification_is_manual_and_revision_checked(self):
+        saved = self.service.classify_cash_flow(CashFlowClassificationInput(
+            "synthetic-dividend-001", "income", self.service.data_revision,
+        ))
+        self.assertEqual(saved.source_kind, "manual")
+        summary = next(item for item in self.service.search_transactions(Search()).items if item.event_id == saved.event_id)
+        self.assertEqual(summary.cash_flow_classification, "income")
+        self.assertEqual(summary.cash_flow_source, "manual")
+        with self.assertRaises(ApplicationError) as stale:
+            self.service.classify_cash_flow(CashFlowClassificationInput(
+                "synthetic-dividend-001", "income", saved.revision - 1,
+            ))
+        self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
+
+    def test_fake_transfer_pair_audit_records_both_link_and_unlink_sides(self):
+        day = date(2026, 5, 1)
+        outgoing = TransactionSummary("fake-pair-out", day, "CASH_BOOKING", "Übertrag raus", ("demo-giro",), (), ExactValue("-5"), "EUR")
+        incoming = TransactionSummary("fake-pair-in", day, "CASH_BOOKING", "Übertrag rein", ("demo-savings",), (), ExactValue("5"), "EUR")
+        self.service.transactions[outgoing.event_id] = outgoing
+        self.service.transactions[incoming.event_id] = incoming
+        self.service.details[outgoing.event_id] = TransactionDetail(outgoing, (("demo-giro", "EUR", ExactValue("-5"), "EUR", day),), (), (), self.service.data_revision)
+        self.service.details[incoming.event_id] = TransactionDetail(incoming, (("demo-savings", "EUR", ExactValue("5"), "EUR", day),), (), (), self.service.data_revision)
+        linked = self.service.classify_cash_flow(CashFlowClassificationInput(
+            outgoing.event_id, "internal_transfer", self.service.data_revision, incoming.event_id,
+        ))
+        self.assertIn('"linked_event_id":"fake-pair-out"', self.service.list_audit_changes(
+            "cash_flow_classification", incoming.event_id,
+        ).items[0].after_json)
+        self.service.classify_cash_flow(CashFlowClassificationInput(
+            outgoing.event_id, "external_outflow", linked.revision,
+        ))
+        incoming_audit = self.service.list_audit_changes("cash_flow_classification", incoming.event_id)
+        self.assertEqual(len(incoming_audit.items), 2)
+        self.assertEqual(incoming_audit.items[0].after_json, "null")
+
+    def test_fake_audit_log_tracks_account_changes_and_filters_by_entity(self):
+        account = self.service.save_account(AccountInput("Audit Demo", "cash", "checking", currency="EUR"), None)
+        self.service.save_account(AccountInput("Audit Demo 2", "cash", "checking", currency="EUR"), None)
+        page = self.service.list_audit_changes("account", account.account_id)
+        self.assertEqual(len(page.items), 1)
+        self.assertEqual(page.items[0].operation, "create")
+        self.assertIn("Audit Demo", page.items[0].after_json)
+        first = self.service.list_audit_changes(entity_type="account", limit=1)
+        self.service._record_audit("account", "synthetic-late-change", "create", None, {"name": "late"})
+        second = self.service.list_audit_changes(entity_type="account", cursor=first.next_cursor, limit=1)
+        self.assertEqual(second.items[0].entity_id, account.account_id)
+
+    def test_fake_audit_log_tracks_manual_tax_data_but_not_imported_facts(self):
+        subject = self.service.save_tax_subject(TaxSubjectInput(
+            "example:owner", "Testinhaber", ("demo-giro",), None,
+        ))
+        order = self.service.save_exemption_order(ExemptionOrderInput(
+            subject.tax_subject_id, 2026, date(2026, 1, 1), None, ExactValue("1000"), None,
+        ))
+        self.service.save_exemption_order(ExemptionOrderInput(
+            subject.tax_subject_id, 2026, date(2026, 7, 1), None, ExactValue("750"), order.revision,
+        ))
+        manual = TaxConsumptionInput(subject.tax_subject_id, 2026, ExactValue("20"), "individual", date(2026, 4, 1),
+                                     "complete", "manual-fact", ("demo-buy-note",))
+        self.service.save_tax_consumption(manual)
+        self.service.save_tax_consumption(manual)
+        # FakeService only accepts an import id that belongs to an actual job.
+        job = self.service.start_import(ImportStart(("demo-buy-note",)))
+        imported = TaxConsumptionInput(subject.tax_subject_id, 2026, ExactValue("30"), "individual", date(2026, 5, 1),
+                                       "complete", "imported-fact", ("demo-buy-note",), job.import_id)
+        self.service.save_tax_consumption(imported)
+        self.assertEqual(len(self.service.list_audit_changes("tax_subject", subject.tax_subject_id).items), 1)
+        self.assertEqual(len(self.service.list_audit_changes("exemption_order", f"{subject.tax_subject_id}:2026").items), 2)
+        consumption_changes = self.service.list_audit_changes("tax_consumption").items
+        self.assertEqual(len(consumption_changes), 1)
+        self.assertIn("manual-fact", consumption_changes[0].after_json)
+        self.assertNotIn("imported-fact", consumption_changes[0].after_json)
+
+    def test_fake_recurring_suggestions_are_read_only_and_need_three_monthly_occurrences(self):
+        for event_id, day in (("fake-rent-1", date(2026, 1, 10)), ("fake-rent-2", date(2026, 2, 10)), ("fake-rent-3", date(2026, 3, 10))):
+            summary = TransactionSummary(event_id, day, "DEBIT", "Miete Beispiel", ("demo-giro",), amount=ExactValue("-500"), currency="EUR")
+            self.service.transactions[event_id] = summary
+            self.service.details[event_id] = TransactionDetail(
+                summary, (("demo-giro", "EUR", ExactValue("-500"), "EUR", day),), (), (), self.service.data_revision,
+            )
+        revision = self.service.data_revision
+        suggestions = self.service.suggest_recurring(date(2026, 4, 20))
+        self.assertEqual(len(suggestions), 1)
+        self.assertEqual(suggestions[0].frequency, "monthly")
+        self.assertTrue(suggestions[0].missing)
+        self.assertEqual(self.service.data_revision, revision)
 
     def test_save_account_and_order_use_expected_revision(self):
         saved = self.service.save_account(AccountInput("Neues Demo", "cash", "checking", currency="EUR"), None)
@@ -56,6 +211,32 @@ class ApplicationContractTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, ErrorCode.STALE_REVISION)
         order = self.service.save_exemption_order(ExemptionOrderInput("demo-tax-subject", 2026, date(2026, 1, 1), None, ExactValue("1000"), None))
         self.assertEqual(order.revision, 1)
+
+    def test_fake_tax_subject_order_and_evidenced_consumption(self):
+        subject = self.service.save_tax_subject(TaxSubjectInput(
+            "demo-bank:owner", "Synthetischer Inhaber", ("demo-giro", "demo-depot"), None,
+        ))
+        self.service.save_exemption_order(ExemptionOrderInput(
+            subject.tax_subject_id, 2026, date(2026, 1, 1), None, ExactValue("100"), None,
+        ))
+        self.service.save_tax_consumption(TaxConsumptionInput(
+            subject.tax_subject_id, 2026, ExactValue("3"), "individual", date(2026, 5, 1), "complete",
+            "demo-tax-event", ("demo-dividend-note",),
+        ))
+        summary = self.service.get_tax_summary(subject.tax_subject_id, 2026)
+        self.assertEqual(summary.used, ExactValue("3"))
+        self.assertEqual(summary.available, ExactValue("97"))
+        self.assertEqual(summary.consumptions[0].source_document_ids, ("demo-dividend-note",))
+
+    def test_fake_fund_characteristic_is_evidenced_revisioned_and_as_of(self):
+        value = FundCharacteristicInput("demo-fund","equity",ExactValue("0.3"),date(2026,1,1),None,"demo-buy-note",None)
+        saved = self.service.save_fund_characteristic(value)
+        self.assertEqual(saved.revision,1)
+        self.assertEqual(self.service.get_fund_characteristic("demo-fund",date(2026,12,31)),saved)
+        self.assertIsNone(self.service.get_fund_characteristic("demo-fund",date(2025,12,31)))
+        with self.assertRaises(ApplicationError) as stale:
+            self.service.save_fund_characteristic(FundCharacteristicInput("demo-fund","equity",ExactValue("0.25"),date(2026,1,1),None,"demo-buy-note",None))
+        self.assertEqual(stale.exception.code,ErrorCode.STALE_REVISION)
 
     def test_master_data_names_and_symbols_are_not_identity_keys_in_fake(self):
         first_account = self.service.save_account(AccountInput("Same label", "cash", "checking", currency="EUR"), None)

@@ -5,12 +5,13 @@ import json
 from pathlib import Path
 import sqlite3
 from threading import Event, RLock
+from datetime import timedelta
 from uuid import uuid4
 
 from portman_v10.application.contracts import (
     ApplicationError, CommitImport, Conflict, ConflictDecision, DocumentUpload, DocumentUploadResult,
     ErrorCode, ImportDocumentResult, ImportJob, ImportPage, ImportPreview, ImportStart,
-    RecordedDecision,
+    PreviewIssue, RecordedDecision,
 )
 from portman_v10.infrastructure.document_storage import DocumentStorage
 from portman_v10.infrastructure.parser_adapter import PortmanParserAdapter
@@ -34,6 +35,7 @@ class ImportWorkflow:
         self._lock = RLock()
         self._cancel: dict[str, Event] = {}
         self._futures: dict[str, Future] = {}
+        self.storage.cleanup_deletion_outbox()
         self.store.mark_interrupted_import_jobs()
 
     def upload_document(self, upload: DocumentUpload) -> DocumentUploadResult:
@@ -42,6 +44,9 @@ class ImportWorkflow:
 
     def get_document(self, document_id: str):
         return self.storage.open(document_id)
+
+    def get_document_metadata(self, document_id: str):
+        return self.storage.metadata(document_id)
 
     def cleanup_temporary_files(self) -> int:
         return self.storage.cleanup_temporary()
@@ -189,6 +194,72 @@ class ImportWorkflow:
         """Verwirft eine offene Vorschau über den Anwendungskern."""
         return self.store.discard_import(import_id, expected_revision)
 
+    def preview_delete_imports(self, import_ids: tuple[str, ...]):
+        """Liefert eine lesende Löschvorschau ohne Dokumentbereinigung."""
+        return self.store.preview_delete_imports(import_ids)
+
+    def delete_imports(self, import_ids: tuple[str, ...], expected_data_revision: int, request_id: str | None = None,
+                       release_instrument_origins: bool = False) -> int:
+        """Löscht eine Importauswahl atomar und verarbeitet danach die Dokumentlösch-Outbox."""
+        deleted = self.store.delete_imports(import_ids, expected_data_revision, request_id, release_instrument_origins)
+        self.storage.cleanup_deletion_outbox()
+        return deleted
+
+    def save_tax_subject(self, value):
+        return self.store.save_tax_subject(value)
+
+    def get_tax_subject(self, tax_subject_id: str):
+        return self.store.get_tax_subject(tax_subject_id)
+
+    def list_tax_subjects(self, cursor=None, limit=100):
+        return self.store.list_tax_subjects(cursor, limit)
+
+    def save_exemption_order(self, value):
+        return self.store.save_exemption_order(value)
+
+    def save_tax_consumption(self, value):
+        return self.store.save_tax_consumption(value)
+
+    def get_tax_summary(self, tax_subject_id: str, tax_year: int, as_of=None):
+        return self.store.get_tax_summary(tax_subject_id, tax_year, as_of)
+
+    def search_transactions(self, query):
+        return self.store.search_transactions(query)
+
+    def export_transactions(self, query, format="json"):
+        return self.store.export_transactions(query, format)
+
+    def export_balances(self, as_of, format="json", cursor=None, limit=100):
+        return self.store.export_balances(as_of, format, cursor, limit)
+
+    def list_balance_history(self, account_ids=(), instrument_id=None, currency=None, date_from=None,
+                             date_to=None, cursor=None, limit=100):
+        return self.store.list_balance_history(account_ids, instrument_id, currency, date_from, date_to, cursor, limit)
+
+    def suggest_recurring(self, as_of, minimum_occurrences=3):
+        return self.store.suggest_recurring(as_of, minimum_occurrences)
+
+    def list_audit_changes(self, entity_type=None, entity_id=None, cursor=None, limit=100):
+        return self.store.list_audit_changes(entity_type, entity_id, cursor, limit)
+
+    def get_transaction(self, event_id: str):
+        return self.store.get_transaction(event_id)
+
+    def classify_cash_flow(self, value):
+        return self.store.classify_cash_flow(value)
+
+    def list_cash_flow_categories(self, cursor=None, limit=100):
+        return self.store.list_cash_flow_categories(cursor, limit)
+
+    def save_cash_flow_category(self, value):
+        return self.store.save_cash_flow_category(value)
+
+    def save_cash_flow_category_rule(self, value):
+        return self.store.save_cash_flow_category_rule(value)
+
+    def assign_cash_flow_category(self, value):
+        return self.store.assign_cash_flow_category(value)
+
     def preview_rollback(self, selection):
         """Anwendungsschnittstelle für einzelne, ausgewählte oder ausdrücklich alle Importe."""
         return self.store.preview_rollback(selection)
@@ -272,7 +343,7 @@ class ImportWorkflow:
                     job = latest[0]
                 job = replace(job, progress=min(99, int((index + 1) * 100 / len(document_ids))), revision=job.revision + 1,
                               completed_documents=index + 1, cancel_requested=self._cancel_requested(job.job_id, cancel))
-                partial = ImportPreview(job.import_id, 1, self._data_revision(), tuple(self._classify_candidates(items)), tuple(results))
+                partial = ImportPreview(job.import_id, 1, self._data_revision(), tuple(self._classify_candidates(items, job.import_id)), tuple(results))
                 self.store.save_import_progress(job, tuple(results), encode_preview(partial), partial.data_revision)
         was_cancelled = self._cancel_requested(job.job_id, cancel)
         state = "cancelled" if was_cancelled else "needs_review" if any(r.status in {"parsed", "needs_review", "information", "unsupported", "duplicate_file"} for r in results) else "failed"
@@ -283,11 +354,11 @@ class ImportWorkflow:
                 job = latest[0]
             final = replace(job, state=state, progress=100, revision=job.revision + 1,
                             completed_documents=len(results), cancel_requested=was_cancelled, error_code=error_code)
-            preview = ImportPreview(final.import_id, 1, self._data_revision(), tuple(self._classify_candidates(items)), tuple(results))
+            preview = ImportPreview(final.import_id, 1, self._data_revision(), tuple(self._classify_candidates(items, job.import_id)), tuple(results))
             self.store.save_import_progress(final, tuple(results), encode_preview(preview), preview.data_revision)
 
-    def _classify_candidates(self, items):
-        """Sichere Referenzen und exakte Finanzreport-Bewegungstreffer klassifizieren."""
+    def _classify_candidates(self, items, import_id=None):
+        """Sichere Referenzen und exakte Belegergänzungen zu vorhandenen Bewegungen klassifizieren."""
         by_key = {}
         result = []
         for item in sorted(items, key=lambda value: (value.document_id, value.candidate_id)):
@@ -334,17 +405,122 @@ class ImportWorkflow:
                         rows = connection.execute(
                             "SELECT DISTINCT e.event_id,e.kind FROM positions p JOIN events e ON e.event_id=p.event_id "
                             "WHERE p.account_id=? AND p.currency=? AND p.amount_decimal=? COLLATE PORTMAN_DECIMAL "
-                            "AND p.effective_date=? ORDER BY e.event_id",
+                            "AND e.booking_date=? ORDER BY e.event_id",
                             (movement.account_id, movement.currency, movement.amount.text, movement.date.isoformat()),
                         ).fetchall()
                     finally:
                         connection.close()
                     if rows:
-                        related = rows[0]["event_id"] if len(rows) == 1 and rows[0]["kind"] == item.kind else None
-                        message = ("Gleiche Konto-/Währungs-/Betrags-/Datumsposition gefunden; Vorgang prüfen und gezielt verknüpfen"
-                                   if related else "Mögliche Dublette anhand gleicher Konto-/Währungs-/Betrags-/Datumsposition; Treffer sind mehrdeutig oder haben einen anderen Vorgangstyp")
-                        result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, Conflict(
-                            ErrorCode.POSSIBLE_DUPLICATE, message, item.candidate_id, related))))
+                        eligible = tuple(row for row in rows if row["kind"] in {"CASH_BOOKING", "BUY", "SELL", "REDEMPTION", "DIVIDEND"})
+                        if eligible:
+                            conflicts = tuple(Conflict(
+                                ErrorCode.POSSIBLE_DUPLICATE,
+                                "Gleiche belegte Geldbewegung im eindeutigen Konto gefunden; Zweitbeleg vor Übernahme ausdrücklich prüfen",
+                                item.candidate_id, row["event_id"],
+                            ) for row in eligible)
+                        else:
+                            conflicts = (Conflict(
+                                ErrorCode.POSSIBLE_DUPLICATE,
+                                "Gleiche Konto-/Währungs-/Betrags-/Datumsposition gefunden; keine sichere Zweitbelegzuordnung",
+                                item.candidate_id,
+                            ),)
+                        result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, *conflicts)))
+                        continue
+                    connection = self.store.connect()
+                    try:
+                        nearby = connection.execute(
+                            "SELECT DISTINCT e.event_id,e.kind FROM positions p JOIN events e ON e.event_id=p.event_id "
+                            "WHERE p.account_id=? AND p.currency=? AND p.amount_decimal=? COLLATE PORTMAN_DECIMAL "
+                            "AND e.booking_date BETWEEN ? AND ? AND e.booking_date<>? ORDER BY e.event_id",
+                            (movement.account_id, movement.currency, movement.amount.text,
+                             (movement.date - timedelta(days=3)).isoformat(), (movement.date + timedelta(days=3)).isoformat(),
+                             movement.date.isoformat()),
+                        ).fetchall()
+                    finally:
+                        connection.close()
+                    if nearby:
+                        conflicts = tuple(Conflict(
+                            ErrorCode.POSSIBLE_DUPLICATE,
+                            "Möglicher Treffer mit gleichem Konto, gleicher Währung und gleichem Betrag, aber abweichendem Datum; bitte fachlich prüfen. Keine automatische Zuordnung oder Neuanlage.",
+                            item.candidate_id, row["event_id"],
+                        ) for row in nearby)
+                        result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, *conflicts)))
+                        continue
+                    result.append(replace(item, warnings=(*item.warnings, PreviewIssue(
+                        "FINANZREPORT_NO_MATCH", "WARNING", "Kein Treffer: keine gleiche oder mögliche bestehende Geldbewegung gefunden; bei vollständigen Pflichtangaben legt V10 beim Commit eine neue Buchung an.",
+                    ))))
+                    continue
+
+            if (item.plugin_id, item.handler_id, item.kind) in {
+                ("baader.pdf", "wertpapierabrechnung", "BUY"),
+                ("baader.pdf", "wertpapierabrechnung", "SELL"),
+            }:
+                cash_movements = tuple(value for value in item.movements if value.movement_type == "cash")
+                quantity_movements = tuple(value for value in item.movements if value.movement_type == "quantity")
+                cash = cash_movements[0] if len(cash_movements) == 1 else None
+                quantity = quantity_movements[0] if len(quantity_movements) == 1 else None
+                if (cash and quantity and cash.account_id and cash.currency and cash.amount and cash.date
+                        and cash.status == "EXPECTED" and quantity.account_id
+                        and quantity.instrument_id
+                        and quantity.amount and quantity.date):
+                    comdirect_handler = "wertpapierkauf" if item.kind == "BUY" else "wertpapierverkauf"
+                    connection = self.store.connect()
+                    try:
+                        rows = connection.execute(
+                            "SELECT DISTINCT e.event_id FROM positions p JOIN events e ON e.event_id=p.event_id "
+                            "WHERE p.account_id=? AND p.currency=? AND p.amount_decimal=? COLLATE PORTMAN_DECIMAL "
+                            "AND p.effective_date=? AND e.kind=? AND EXISTS (SELECT 1 FROM positions qp "
+                            "WHERE qp.event_id=e.event_id AND qp.account_id=? AND qp.instrument_id=? "
+                            "AND qp.quantity_decimal=? COLLATE PORTMAN_DECIMAL AND qp.effective_date=?) "
+                            "AND EXISTS (SELECT 1 FROM event_documents ed "
+                            "JOIN import_job_documents jd ON jd.document_id=ed.document_id WHERE ed.event_id=e.event_id "
+                            "AND ((jd.plugin_id='user.comdirect-ertraege' AND jd.handler_id=?) OR "
+                            "(jd.plugin_id='baader.pdf' AND jd.handler_id='wertpapierabrechnung'))) ORDER BY e.event_id",
+                            (cash.account_id, cash.currency, cash.amount.text, cash.date.isoformat(), item.kind,
+                             quantity.account_id, quantity.instrument_id, quantity.amount.text, quantity.date.isoformat(), comdirect_handler),
+                        ).fetchall()
+                    finally:
+                        connection.close()
+                    if rows:
+                        conflicts = tuple(Conflict(
+                            ErrorCode.POSSIBLE_DUPLICATE,
+                            "Gleiche tatsächliche Kontobewegung gefunden; Baader-Handelsbeleg als Zweitbeleg ausdrücklich zuordnen",
+                            item.candidate_id, row["event_id"],
+                        ) for row in rows)
+                        result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, *conflicts)))
+                        continue
+
+            if (item.plugin_id, item.handler_id, item.kind) in {
+                ("user.comdirect-ertraege", "wertpapierkauf", "BUY"),
+                ("user.comdirect-ertraege", "wertpapierverkauf", "SELL"),
+                ("user.comdirect-ertraege", "einloesung", "REDEMPTION"),
+                ("user.comdirect-ertraege", "dividendengutschrift", "DIVIDEND"),
+                ("user.comdirect-ertraege", "ertragsgutschrift", "DIVIDEND"),
+            }:
+                cash_movements = tuple(value for value in item.movements if value.movement_type == "cash")
+                movement = cash_movements[0] if len(cash_movements) == 1 else None
+                if (movement and movement.account_id and movement.currency and movement.amount
+                        and movement.date and movement.status == "ACTUAL"):
+                    connection = self.store.connect()
+                    try:
+                        rows = connection.execute(
+                            "SELECT DISTINCT e.event_id FROM positions p JOIN events e ON e.event_id=p.event_id "
+                            "JOIN event_documents ed ON ed.event_id=e.event_id "
+                            "JOIN import_job_documents jd ON jd.document_id=ed.document_id "
+                            "WHERE p.account_id=? AND p.currency=? AND p.amount_decimal=? COLLATE PORTMAN_DECIMAL "
+                            "AND p.effective_date=? AND e.kind='CASH_BOOKING' "
+                            "AND jd.plugin_id='comdirect.finanzreport' AND jd.handler_id='finanzreport' ORDER BY e.event_id",
+                            (movement.account_id, movement.currency, movement.amount.text, movement.date.isoformat()),
+                        ).fetchall()
+                    finally:
+                        connection.close()
+                    if rows:
+                        conflicts = tuple(Conflict(
+                            ErrorCode.POSSIBLE_DUPLICATE,
+                            "Gleiche belegte Finanzreport-Geldbewegung gefunden; Zweitbeleg vor Übernahme ausdrücklich prüfen",
+                            item.candidate_id, row["event_id"],
+                        ) for row in rows)
+                        result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, *conflicts)))
                         continue
             reference = dict(item.references).get("bank_reference")
             reference_status = dict(item.references).get("bank_reference_status")
@@ -389,6 +565,27 @@ class ImportWorkflow:
                     "Mehrere Finanzreportzeilen haben dasselbe Konto, dieselbe Währung, denselben Betrag und dasselbe Datum; einzeln fachlich prüfen",
                     item.candidate_id,
                 )))
+        if import_id:
+            checked = []
+            for item in result:
+                targets = {value.related_event_id for value in item.conflicts
+                           if value.code == ErrorCode.POSSIBLE_DUPLICATE and value.related_event_id}
+                for target_id in sorted(targets):
+                    connection = self.store.connect()
+                    try:
+                        exists = connection.execute("SELECT 1 FROM events WHERE event_id=?", (target_id,)).fetchone()
+                    finally:
+                        connection.close()
+                    if not exists:
+                        continue
+                    try:
+                        self.store.preview_complement_link(item, target_id, import_id)
+                    except ApplicationError as error:
+                        item = replace(item, disposition="conflict", conflicts=(*item.conflicts, Conflict(
+                            ErrorCode.SOURCE_CONFLICT, f"Ergänzung vorab geprüft: {error.message}", item.candidate_id, target_id)))
+                        break
+                checked.append(item)
+            result = checked
         return tuple(sorted(result, key=lambda value: (value.document_id, value.candidate_id)))
 
     @staticmethod
