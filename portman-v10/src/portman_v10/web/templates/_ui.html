@@ -40,3 +40,43 @@
   {% if action_url %}<a class="button-link" href="{{ action_url }}">{{ action_label }}</a>{% endif %}
 </div>
 {%- endmacro %}
+
+{# V10-79: Bankbestand aus Finanzreports, Fortschreibung und Abweichungen; Werte unverändert aus get_depot_holdings. #}
+{% set _report_tones = {"reported": "ok", "calculated": "info", "bookings_only": "muted", "unknown": "warn"} %}
+{% macro _qty(value) -%}{{ value }}{% if value != "Unbekannt" %} Stück{% endif %}{%- endmacro %}
+{% macro _diff(value) -%}<span class="{% if value not in ('0', 'Unbekannt') %}check-point{% endif %}">{{ _qty(value) }}</span>{%- endmacro %}
+{% macro depot_report(data, per, as_of, table_id, deviations_id) -%}
+{% if data %}
+  {% if data.error %}<p class="error" role="alert">Reportbestände: {{ data.error }}</p>{% endif %}
+  {% if data.rows %}
+    <h3>Depotbestand laut Bank und Fortschreibung</h3>
+    <table id="{{ table_id }}">
+      <thead><tr><th>{{ "Wertpapier" if per == "instrument" else "Depot" }}</th><th>Reportstichtag</th><th class="amount">Bankbestand</th><th class="amount">Bestand am {{ as_of }}</th><th>Status</th><th class="amount">Abweichung beim Report</th><th>Beleg</th><th></th></tr></thead>
+      <tbody>{% for row in data.rows %}
+        <tr data-holding-status="{{ row.status_code }}">
+          <td>{% if per == "instrument" %}<a href="{{ url_for('instrument_detail', instrument_id=row.instrument_id, date=as_of) }}#holdings">{{ row.instrument }}</a>{% else %}<a href="{{ url_for('account_detail', account_id=row.account_id, date=as_of) }}#holdings">{{ row.account }}</a>{% endif %}</td>
+          <td>{{ row.report_as_of }}</td>
+          <td class="amount">{{ _qty(row.reported) }}</td>
+          <td class="amount">{{ _qty(row.current) }}</td>
+          <td><span class="badge badge-{{ _report_tones.get(row.status_code, 'muted') }}" data-status="{{ row.status_code }}">{{ row.status }}</span></td>
+          <td class="amount">{{ _diff(row.difference) }}</td>
+          <td>{% if row.document_url %}<a href="{{ row.document_url }}" target="_blank" rel="noopener">Reportbeleg</a>{% else %}kein Beleg{% endif %}</td>
+          <td><a href="{{ row.transactions_url }}">Buchungen</a></td>
+        </tr>
+      {% endfor %}</tbody>
+    </table>
+    <p><small>„Bankbestand (belegt)“: Stand laut Finanzreport am Reportstichtag. „berechnet“: letzter Bankbestand plus Stückbewegungen nach dem Reportstichtag. „nur Buchungen“: noch kein Finanzreport. Die Abweichung vergleicht den Report mit dem aus dem Vorreport fortgeschriebenen Bestand; sie erzeugt keine Korrekturbuchung.</small></p>
+  {% endif %}
+  {% if data.deviations %}
+    <h3 id="{{ deviations_id }}">Abweichungen je Report</h3>
+    <table class="report-deviations">
+      <thead><tr><th>Reportstichtag</th><th>{{ "Wertpapier" if per == "instrument" else "Depot" }}</th><th class="amount">Bankbestand</th><th class="amount">Laut Buchungen</th><th class="amount">Differenz</th><th>Beleg</th></tr></thead>
+      <tbody>{% for row in data.deviations %}<tr>
+        <td>{{ row.report_as_of }}</td><td>{{ row.instrument if per == "instrument" else row.account }}</td>
+        <td class="amount">{{ _qty(row.reported) }}</td><td class="amount">{{ _qty(row.expected) }}</td><td class="amount">{{ _diff(row.difference) }}</td>
+        <td>{% if row.document_url %}<a href="{{ row.document_url }}" target="_blank" rel="noopener">Reportbeleg</a>{% else %}kein Beleg{% endif %}</td>
+      </tr>{% endfor %}</tbody>
+    </table>
+  {% endif %}
+{% endif %}
+{%- endmacro %}

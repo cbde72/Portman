@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_ui.html" import instrument_mark, as_of_toolbar %}
+{% from "_ui.html" import instrument_mark, as_of_toolbar, depot_report %}
 {% set active = "instruments_page" %}
 {% block title %}{{ instrument.name }}{% endblock %}
 {% block content %}
@@ -16,7 +16,9 @@
   <h2 id="holdings">Bestand am {{ holdings.as_of }}</h2>
   {{ as_of_toolbar(holdings, url_for('instrument_detail', instrument_id=instrument.instrument_id) ~ "#holdings") }}
   {% if holdings.error %}<p class="error" role="alert">{{ holdings.error }}</p>{% endif %}
+  {{ depot_report(holdings.report_data, "account", holdings.as_of, "instrument-report-holdings", "instrument-report-deviations") }}
   {% if holdings.rows %}
+    {% if holdings.report_data and holdings.report_data.rows %}<h3 id="instrument-bookings-heading">Stückbestand laut Buchungen</h3>{% endif %}
     <table id="instrument-holdings">
       <thead><tr><th>Depot</th><th class="amount">Bestand</th><th>Vollständigkeit</th><th></th></tr></thead>
       <tbody>
@@ -33,32 +35,6 @@
     <p><small>Je Depot getrennt aus dem Bestandsindex; keine Summe über Depots, keine Kurse.</small></p>
   {% elif not holdings.error %}
     <p id="instrument-no-holdings">Kein Bestand zu diesem Stichtag bekannt.</p>
-  {% endif %}
-  {% if holdings.report_data %}
-    {% if holdings.report_data.error %}<p class="error" role="alert">Reportbestände: {{ holdings.report_data.error }}</p>{% endif %}
-    {% if holdings.report_data.rows %}
-      <h3>Bankbestand und Fortschreibung</h3>
-      <table id="instrument-report-holdings">
-        <thead><tr><th>Depot</th><th>Reportstichtag</th><th class="amount">Bankbestand</th><th class="amount">Bestand zum Abfragedatum</th><th>Status</th><th class="amount">Reportabweichung</th><th>Beleg</th></tr></thead>
-        <tbody>{% for row in holdings.report_data.rows %}<tr data-holding-status="{{ row.status_code }}">
-          <td><a href="{{ url_for('account_detail', account_id=row.account_id, date=holdings.as_of) }}#holdings">{{ row.account }}</a></td><td>{{ row.report_as_of }}</td>
-          <td class="amount">{{ row.reported }}{% if row.reported != "Unbekannt" %} Stück{% endif %}</td>
-          <td class="amount">{{ row.current }}{% if row.current != "Unbekannt" %} Stück{% endif %}</td><td>{{ row.status }}</td>
-          <td class="amount">{{ row.difference }}{% if row.difference != "Unbekannt" %} Stück{% endif %}</td>
-          <td>{% if row.document_url %}<a href="{{ row.document_url }}">Reportbeleg</a>{% else %}kein Beleglink{% endif %}</td>
-        </tr>{% endfor %}</tbody>
-      </table>
-      <p><small>Bestand und Differenz stammen aus dem Depotbestandsvertrag; die Oberfläche rechnet keine Stückzahlen nach.</small></p>
-    {% endif %}
-    {% if holdings.report_data.deviations %}
-      <h3 id="instrument-report-deviations">Abweichungen je Report</h3>
-      <table>
-        <thead><tr><th>Reportstichtag</th><th>Depot</th><th class="amount">Bankbestand</th><th class="amount">Erwartet laut Buchungen</th><th class="amount">Differenz</th><th>Beleg</th></tr></thead>
-        <tbody>{% for row in holdings.report_data.deviations %}<tr><td>{{ row.report_as_of }}</td><td>{{ row.account }}</td>
-          <td class="amount">{{ row.reported }} Stück</td><td class="amount">{{ row.expected }} Stück</td><td class="amount">{{ row.difference }} Stück</td>
-          <td>{% if row.document_url %}<a href="{{ row.document_url }}">Reportbeleg</a>{% else %}kein Beleglink{% endif %}</td></tr>{% endfor %}</tbody>
-      </table>
-    {% endif %}
   {% endif %}
   {% if holdings.hidden_zero %}<p><small>{{ holdings.hidden_zero }} Depot{% if holdings.hidden_zero != 1 %}s{% endif %} mit Bestand 0 ausgeblendet.</small></p>{% endif %}
 

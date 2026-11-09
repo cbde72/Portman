@@ -153,7 +153,7 @@ class WebDepotPagesTests(unittest.TestCase):
         self.assertIn('id="depot-report-deviations"', depot)
         self.assertIn('id="instrument-report-deviations"', instrument)
         self.assertIn("0.1 Stück", depot)
-        self.assertIn("Erwartet laut Buchungen", depot)
+        self.assertIn("Laut Buchungen", depot)
         deviations = depot[depot.index('id="depot-report-deviations"'):]
         self.assertIn('/documents/report-document', deviations)
         self.assertNotIn('/documents/matching-report', deviations, "stimmige Reportpositionen gehören nicht in die Abweichungsliste")
