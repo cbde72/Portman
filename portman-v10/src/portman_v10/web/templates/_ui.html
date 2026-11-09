@@ -11,6 +11,18 @@
 <span class="instrument-mark" aria-hidden="true"><span class="monogram">{{ initials(name) }}</span>{% if logo_url %}<img class="instrument-logo" src="{{ logo_url }}" alt="" width="28" height="28" loading="lazy">{% endif %}</span>
 {%- endmacro %}
 
+{% macro as_of_toolbar(nav, action) -%}
+<div class="toolbar as-of-toolbar">
+  <a class="as-of-previous" href="{{ nav.previous }}">← Monat zurück</a>
+  <a class="as-of-next" href="{{ nav.next }}">Monat vor →</a>
+  <a class="as-of-today" href="{{ nav.today }}">Heute</a>
+  <form method="get" action="{{ action }}">
+    <label>Stichtag <input type="date" name="date" value="{{ nav.as_of }}"></label>
+    <button type="submit">Anzeigen</button>
+  </form>
+</div>
+{%- endmacro %}
+
 {% macro empty_state(text, action_url=None, action_label=None, id=None) -%}
 <div class="empty-state"{% if id %} id="{{ id }}"{% endif %}>
   <p>{{ text }}</p>

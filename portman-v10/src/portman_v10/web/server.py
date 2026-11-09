@@ -36,6 +36,7 @@ from portman_v10.web.transactions import (
 from portman_v10.web.instruments import form_from_request as instrument_form_from_request
 from portman_v10.web.openings import OpeningFormError, opening_input_from_form
 from portman_v10.web.overview import STEPS, parse_anchor, shift
+from portman_v10.web.holdings import is_zero, line_view, parse_as_of
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_REQUEST_BYTES = MAX_UPLOAD_BYTES + 64 * 1024
@@ -93,6 +94,7 @@ def is_zero_text(text: str | None) -> bool:
 
 # Offene Vorschauen werden nur unter den neuesten Importen gezählt; ältere fallen als „mind.“ auf.
 RECENT_IMPORT_WINDOW = 100
+INSTRUMENT_BOOKING_LIMIT = 25  # Wertpapierseite zeigt die neuesten Buchungen; alle über „Alle Buchungen“
 
 IMPORT_STATUS_LABELS = {
     "started": "Gestartet",
@@ -1327,6 +1329,69 @@ def create_app(
             abort(404, description=error.message)
         return render_instruments(form=form_from_instrument(instrument))
 
+    @app.get("/instruments/<instrument_id>")
+    def instrument_detail(instrument_id: str):
+        """Wertpapierseite: Stammdaten, Bestand je Depot zum Stichtag (get_overview) und Buchungen (search_transactions)."""
+        try:
+            instrument = workflow.store.get_instrument(instrument_id)
+        except ApplicationError as error:
+            abort(404, description=error.message)
+        isin = normalize_isin(instrument.isin)
+        as_of, date_error, navigation = as_of_navigation("instrument_detail", "#holdings", instrument_id=instrument_id)
+        context = {
+            "instrument": {
+                "instrument_id": instrument_id, "name": instrument.name, "revision": instrument.revision,
+                "type": INSTRUMENT_TYPE_LABELS.get(instrument.asset_type, instrument.asset_type),
+                "isin": instrument.isin or "–", "wkn": instrument.wkn or "–",
+                "logo_url": url_for("instrument_logo", isin=isin) if isin else None,
+                "identifiers": tuple(f"{value.provider}/{value.identifier_type} {value.value} ({value.context})"
+                                     for value in instrument.identifiers),
+            },
+            "holdings": {**navigation, "error": date_error, "rows": (), "hidden_zero": 0},
+            "bookings": None, "bookings_error": None, "more_bookings": False,
+            "all_bookings_url": url_for("transactions_page", instrument=instrument_id),
+            "branch": branch, "commit": commit, "profile": profile,
+        }
+        accounts = {item.account_id: item for item in all_accounts()}
+        try:
+            overview = workflow.store.get_overview(as_of)
+        except ApplicationError as error:
+            context["holdings"]["error"] = error.message
+        else:
+            rows = []
+            for line in overview.lines:
+                if line.instrument_id != instrument_id:
+                    continue
+                if is_zero(line):
+                    context["holdings"]["hidden_zero"] += 1
+                    continue
+                account = accounts.get(line.account_id)
+                rows.append({**line_view(line, "Stück"), "name": account.name if account else f"Konto {line.account_id[:8]}",
+                             "active": account.active if account else True,
+                             "account_url": url_for("account_detail", account_id=line.account_id, date=as_of.isoformat()) + "#holdings",
+                             "transactions_url": url_for("transactions_page", account=line.account_id, instrument=instrument_id)})
+            context["holdings"]["rows"] = tuple(sorted(rows, key=lambda value: (not value["active"], value["name"].casefold())))
+        search = getattr(workflow, "search_transactions", None)
+        try:
+            if search is None:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Buchungsanzeige noch nicht verfügbar: Die Buchungssuche (V10-27) fehlt im Datenkern.")
+            page = search(Search(instrument_ids=(instrument_id,), limit=INSTRUMENT_BOOKING_LIMIT))
+        except ApplicationError as error:
+            context["bookings_error"] = error.message
+        else:
+            context["more_bookings"] = page.next_cursor is not None
+            context["bookings"] = tuple({
+                "event_id": item.event_id, "date": item.booking_date.isoformat(), "kind": KIND_LABELS.get(item.kind, item.kind),
+                "accounts": tuple(accounts[value].name if value in accounts else f"Konto {value[:8]}" for value in item.account_ids),
+                "amount": ((f"{item.amount.text} {item.currency}" if item.amount else f"Unbekannt {item.currency}")
+                           if item.currency else "siehe Details"),
+                # Menge nur, wenn der Kern sie genau diesem Instrument zuordnet (V10-53; ältere Kerne liefern keine).
+                "quantity": (f"{item.quantity.text} Stück" if getattr(item, "quantity", None) is not None
+                             and getattr(item, "quantity_instrument_id", None) == instrument_id else None),
+                "tone": amount_tone(item.amount.text) if item.amount and item.currency else "",
+            } for item in page.items)
+        return render_template("instrument.html", **context)
+
     @app.post("/instruments")
     def save_instrument():
         instrument_id = request.form.get("instrument_id", "").strip()
@@ -1445,6 +1510,7 @@ def create_app(
                                                 for item in all_pages(workflow.store.list_instruments)), key=lambda value: value[1].casefold()))
                    if account.kind == "position" else (),
                    "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))}
+        context["holdings"] = depot_holdings(account) if account.kind == "position" else None
         # Buchungen ausschließlich über den Anwendungsvertrag search_transactions(Search); keine eigene SQL-Abfrage.
         search = getattr(workflow.store, "search_transactions", None)
         if search is None:
@@ -1466,6 +1532,65 @@ def create_app(
         } for item in page.items)
         context["next_cursor"] = page.next_cursor
         return render_template("account.html", **context), status
+
+    def instrument_label(instrument_id: str, cache: dict) -> tuple[str, str | None]:
+        if instrument_id not in cache:
+            try:
+                found = workflow.store.get_instrument(instrument_id)
+                isin = normalize_isin(found.isin)
+                cache[instrument_id] = (found.name, url_for("instrument_logo", isin=isin) if isin else None)
+            except ApplicationError:
+                cache[instrument_id] = (f"Instrument {instrument_id[:8]}", None)
+        return cache[instrument_id]
+
+    def as_of_navigation(endpoint: str, anchor: str, **values):
+        """Stichtag aus ?date= und Monatsschritte; nur Datumslogik."""
+        today = date.today()
+        as_of, error = parse_as_of(request.args.get("date") if request.method == "GET" else None, today)
+
+        def link(value: date) -> str:
+            return url_for(endpoint, date=value.isoformat(), **values) + anchor
+        return as_of, error, {"as_of": as_of.isoformat(), "previous": link(shift(as_of, "month", -1)),
+                              "next": link(shift(as_of, "month", 1)), "today": link(today)}
+
+    def depot_holdings(account):
+        """Depotbestand und Referenzkonto zum Stichtag ausschließlich über get_overview(as_of, account_ids)."""
+        as_of, date_error, navigation = as_of_navigation("account_detail", "#holdings", account_id=account.account_id)
+        result = {**navigation, "error": date_error, "positions": (), "hidden_zero": 0, "reference": None}
+        reference_id = account.reference_account_id
+        try:
+            overview = workflow.store.get_overview(as_of, (account.account_id,) + ((reference_id,) if reference_id else ()))
+        except ApplicationError as error:
+            result["error"] = error.message
+            return result
+        cache, positions = {}, []
+        for line in overview.lines:
+            if line.account_id != account.account_id:
+                continue
+            if is_zero(line):
+                result["hidden_zero"] += 1
+                continue
+            if line.instrument_id is None:
+                positions.append({**line_view(line, line.currency or ""), "name": line.currency or "Geld", "logo_url": None,
+                                  "instrument_url": None, "transactions_url": url_for("transactions_page", account=account.account_id)})
+                continue
+            name, logo = instrument_label(line.instrument_id, cache)
+            positions.append({**line_view(line, "Stück"), "name": name, "logo_url": logo,
+                              "instrument_url": url_for("instrument_detail", instrument_id=line.instrument_id, date=as_of.isoformat()),
+                              "transactions_url": url_for("transactions_page", account=account.account_id, instrument=line.instrument_id)})
+        result["positions"] = tuple(sorted(positions, key=lambda value: value["name"].casefold()))
+        if reference_id:
+            try:
+                reference = workflow.store.get_account(reference_id)
+                reference_name = reference.name
+            except ApplicationError:
+                reference_name = "Konto nicht verfügbar"
+            result["reference"] = {
+                "name": reference_name, "url": url_for("account_detail", account_id=reference_id, date=as_of.isoformat()),
+                "lines": tuple(line_view(line, line.currency or "") for line in overview.lines
+                               if line.account_id == reference_id and line.instrument_id is None),
+            }
+        return result
 
     @app.post("/accounts/<account_id>/deactivate")
     def deactivate_account(account_id: str):

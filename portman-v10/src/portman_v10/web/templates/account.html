@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_ui.html" import status_badge, empty_state %}
+{% from "_ui.html" import status_badge, empty_state, instrument_mark, as_of_toolbar %}
 {% set active = "accounts_page" %}
 {% block title %}{{ account.name }}{% endblock %}
 {% block content %}
@@ -16,6 +16,36 @@
   {% if action_error %}<p id="action-error" class="error" role="alert">{{ action_error }}</p>{% endif %}
   {% if deactivated %}<p class="notice" role="status">Konto deaktiviert. Es bleibt mit allen Buchungen lesbar und durchsuchbar.</p>{% endif %}
   {% if opened %}<p class="notice" role="status">Eröffnungsbestand gespeichert: {{ opened.date }} · {{ opened.value }}{% if opened.cost %} · {{ opened.cost }}{% endif %}</p>{% endif %}
+
+  {% if holdings %}
+    <h2 id="holdings">Bestand am {{ holdings.as_of }}</h2>
+    {{ as_of_toolbar(holdings, url_for('account_detail', account_id=account.account_id) ~ "#holdings") }}
+    {% if holdings.error %}<p class="error" role="alert">{{ holdings.error }}</p>{% endif %}
+    {% if holdings.positions %}
+      <table id="depot-positions">
+        <thead><tr><th>Wertpapier</th><th class="amount">Bestand</th><th>Vollständigkeit</th><th></th></tr></thead>
+        <tbody>
+          {% for row in holdings.positions %}
+            <tr>
+              <td><span class="with-mark">{{ instrument_mark(row.name, row.logo_url) }}{% if row.instrument_url %}<a href="{{ row.instrument_url }}">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}</span></td>
+              <td class="amount{% if row.tone %} amount-{{ row.tone }}{% endif %}">{{ row.value }}{% if row.value != "Unbekannt" %} {{ row.unit }}{% endif %}</td>
+              <td{% if row.flag %} class="check-point"{% endif %}>{{ row.completeness }}</td>
+              <td><a href="{{ row.transactions_url }}">Buchungen</a></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% elif not holdings.error %}
+      <p id="depot-empty">Kein Bestand zu diesem Stichtag bekannt.</p>
+    {% endif %}
+    {% if holdings.hidden_zero %}<p><small>{{ holdings.hidden_zero }} ausgebuchte Position{% if holdings.hidden_zero != 1 %}en{% endif %} (Bestand 0) ausgeblendet.</small></p>{% endif %}
+    {% if holdings.reference %}
+      <p id="depot-reference">Referenzkonto <a href="{{ holdings.reference.url }}">{{ holdings.reference.name }}</a>:
+        {% for line in holdings.reference.lines %}<span class="amount{% if line.tone %} amount-{{ line.tone }}{% endif %}">{{ line.value }}{% if line.value != "Unbekannt" %} {{ line.unit }}{% endif %}</span>{% if line.flag %} <span class="check-point">({{ line.completeness }})</span>{% endif %}{% if not loop.last %} · {% endif %}{% else %}<span class="check-point">Stand unbekannt</span>{% endfor %}
+      </p>
+    {% endif %}
+    <p><small>Stände aus dem Bestandsindex; unbekannte Werte werden nicht als 0 angezeigt. Keine Kurse oder Marktwerte.</small></p>
+  {% endif %}
 
   <h2>Eröffnungsbestand erfassen</h2>
   <p>Ein expliziter Startbestand zum Stichtag – keine erfundene Kauf- oder Gegenbuchung. Frühere Historie gilt damit nicht als belegt.</p>

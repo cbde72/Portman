@@ -22,7 +22,7 @@
         {% for row in rows %}
           <tr id="instrument-{{ row.instrument_id }}">
             <td class="logo-cell">{{ instrument_mark(row.name, row.logo_url) }}</td>
-            <td>{{ row.name }}</td>
+            <td><a href="{{ url_for('instrument_detail', instrument_id=row.instrument_id) }}">{{ row.name }}</a></td>
             <td>
               <form method="post" action="{{ url_for('save_instrument_type', instrument_id=row.instrument_id) }}">
                 <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">

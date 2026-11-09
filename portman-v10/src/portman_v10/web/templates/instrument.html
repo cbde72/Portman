@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% from "_ui.html" import instrument_mark, as_of_toolbar %}
+{% set active = "instruments_page" %}
+{% block title %}{{ instrument.name }}{% endblock %}
+{% block content %}
+  <h1><span class="with-mark">{{ instrument_mark(instrument.name, instrument.logo_url) }}{{ instrument.name }}</span></h1>
+  <dl id="instrument-master-data">
+    <dt>Art</dt><dd>{{ instrument.type }}</dd>
+    <dt>ISIN</dt><dd>{{ instrument.isin }}</dd>
+    <dt>WKN</dt><dd>{{ instrument.wkn }}</dd>
+    <dt>Weitere Kennungen</dt><dd>{% for value in instrument.identifiers %}{{ value }}{% if not loop.last %}<br>{% endif %}{% else %}keine{% endfor %}</dd>
+    <dt>Revision</dt><dd>{{ instrument.revision }}</dd>
+  </dl>
+  <p><a href="{{ url_for('edit_instrument', instrument_id=instrument.instrument_id) }}">Stammdaten bearbeiten</a> · <a href="{{ url_for('instruments_page') }}">Zur Instrumentliste</a></p>
+
+  <h2 id="holdings">Bestand am {{ holdings.as_of }}</h2>
+  {{ as_of_toolbar(holdings, url_for('instrument_detail', instrument_id=instrument.instrument_id) ~ "#holdings") }}
+  {% if holdings.error %}<p class="error" role="alert">{{ holdings.error }}</p>{% endif %}
+  {% if holdings.rows %}
+    <table id="instrument-holdings">
+      <thead><tr><th>Depot</th><th class="amount">Bestand</th><th>Vollständigkeit</th><th></th></tr></thead>
+      <tbody>
+        {% for row in holdings.rows %}
+          <tr{% if not row.active %} class="inactive"{% endif %}>
+            <td><a href="{{ row.account_url }}">{{ row.name }}</a>{% if not row.active %} <small>(deaktiviert)</small>{% endif %}</td>
+            <td class="amount{% if row.tone %} amount-{{ row.tone }}{% endif %}">{{ row.value }}{% if row.value != "Unbekannt" %} {{ row.unit }}{% endif %}</td>
+            <td{% if row.flag %} class="check-point"{% endif %}>{{ row.completeness }}</td>
+            <td><a href="{{ row.transactions_url }}">Buchungen</a></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p><small>Je Depot getrennt aus dem Bestandsindex; keine Summe über Depots, keine Kurse.</small></p>
+  {% elif not holdings.error %}
+    <p id="instrument-no-holdings">Kein Bestand zu diesem Stichtag bekannt.</p>
+  {% endif %}
+  {% if holdings.hidden_zero %}<p><small>{{ holdings.hidden_zero }} Depot{% if holdings.hidden_zero != 1 %}s{% endif %} mit Bestand 0 ausgeblendet.</small></p>{% endif %}
+
+  <h2>Buchungen</h2>
+  {% if bookings_error %}<p class="error" role="alert">{{ bookings_error }}</p>{% endif %}
+  {% if bookings %}
+    <p>Neueste zuerst{% if more_bookings %}; weitere über „Alle Buchungen“{% endif %}.</p>
+    <table id="instrument-bookings">
+      <thead><tr><th>Datum</th><th>Art</th><th>Konten</th><th class="amount">Betrag</th><th></th></tr></thead>
+      <tbody>
+        {% for row in bookings %}
+          <tr>
+            <td>{{ row.date }}</td>
+            <td>{{ row.kind }}</td>
+            <td>{{ row.accounts|join(", ") }}</td>
+            <td class="amount{% if row.tone %} amount-{{ row.tone }}{% endif %}">{{ row.amount }}{% if row.quantity %}<br><small>{{ row.quantity }}</small>{% endif %}</td>
+            <td><a href="{{ url_for('transaction_detail', event_id=row.event_id) }}">Details</a></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% elif bookings is not none %}
+    <p id="instrument-no-bookings">Keine Buchungen zu diesem Wertpapier.</p>
+  {% endif %}
+  <p><a id="instrument-all-bookings" href="{{ all_bookings_url }}">Alle Buchungen zu diesem Wertpapier</a></p>
+{% endblock %}
