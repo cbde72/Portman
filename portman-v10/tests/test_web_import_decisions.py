@@ -67,12 +67,17 @@ class ImportDecisionFeedbackTests(unittest.TestCase):
         return self.client.post(f"/imports/{self.import_id}/commit", base_url=BASE_URL, headers=self.headers,
                                 data={"_csrf_token": self.token, "preview_revision": revision, "request_id": request_id})
 
-    def test_undecided_candidate_is_marked_and_blocks_commit_button(self):
+    def test_ready_candidate_is_collapsed_as_automatic_and_does_not_block_commit(self):
+        """Nutzerentscheidung 9. November 2026: vollständige Kandidaten brauchen keinen Klick, sie stehen eingeklappt unter „Automatisch“."""
         html = self.client.get(self.job_url, base_url=BASE_URL).get_data(as_text=True)
-        self.assertIn("Prüfen: Entscheidung fehlt", html)
-        self.assertIn('id="undecided-hint"', html)
-        self.assertIn("Noch 1 Kandidat ohne Entscheidung", html)
-        self.assertIn("disabled>Übernehmen</button>", html)
+        self.assertNotIn('id="undecided-hint"', html)
+        self.assertNotIn('id="open-candidates"', html)
+        self.assertIn('id="nothing-to-decide"', html)
+        auto = html[html.index('id="candidates-auto"'):html.index("</details>\n", html.index('id="candidates-auto"'))]
+        self.assertIn("Automatisch – wird ohne Eingriff übernommen (1)", auto)
+        self.assertIn(f'id="candidate-{self.item.candidate_id}"', auto)
+        self.assertIn('<button type="submit" >Übernehmen</button>', html)
+        self.assertIn("1 vollständige Kandidat wird beim Übernehmen automatisch angenommen.", html)
 
     def _review(self, candidate, decision):
         return self.client.post(f"/imports/{self.import_id}/review", base_url=BASE_URL, headers=self.headers, data={
@@ -87,7 +92,8 @@ class ImportDecisionFeedbackTests(unittest.TestCase):
         self.assertIn("noch nicht zur Übernahme freigegeben", html)
         self.assertIn("Vorgangstyp nicht freigegeben; „Ignorieren“ wählen", html)
         self.assertIn("Ignorieren (nicht buchen)", html)
-        self.assertIn("Noch 2 Kandidaten ohne Entscheidung", html)
+        self.assertIn("Noch 1 Kandidat ohne Entscheidung", html, "der bereite Kandidat zählt nicht mehr als offen")
+        self.assertIn("disabled>Übernehmen</button>", html)
 
         refused = self._review(blocked, "accept")
         self.assertEqual(refused.status_code, 400)
@@ -107,16 +113,42 @@ class ImportDecisionFeedbackTests(unittest.TestCase):
         self.assertEqual(committed.status_code, 303, committed.get_data(as_text=True))
         self.assertEqual(self._events(), 1)
 
-    def test_commit_without_decision_reports_on_same_import_page_and_books_nothing(self):
+    def test_commit_accepts_ready_candidate_automatically_and_books_it(self):
+        response = self._commit("web-auto-accept")
+        self.assertEqual(response.status_code, 303, response.get_data(as_text=True))
+        self.assertEqual(self._events(), 1)
+        replay = self._commit("web-auto-accept")
+        self.assertEqual(self._events(), 1, "erneutes Absenden bucht nicht doppelt")
+        self.assertIn(replay.status_code, (303, 409))
+
+    def test_information_row_does_not_block_commit(self):
+        """Saldennachweis/Information bucht nichts und braucht keine Entscheidung."""
+        current = self.workflow.get_import_preview(self.import_id)
+        info = replace(self.item, candidate_id=self.item.candidate_id + "-i", review_status="information")
+        self.store.replace_import_preview_items(self.import_id, current.revision, encode_preview(replace(current, items=(self.item, info))))
+        html = self.client.get(self.job_url, base_url=BASE_URL).get_data(as_text=True)
+        self.assertIn("offene Konflikte/Zuordnungen 0", html)
+        self.assertIn('<button type="submit" >Übernehmen</button>', html)
+        self.assertIn("Informationen – keine Buchung (1)", html)
+
+    def test_commit_with_remaining_undecided_candidate_books_nothing_and_explains(self):
+        current = self.workflow.get_import_preview(self.import_id)
+        blocked = replace(self.item, candidate_id=self.item.candidate_id + "-nr", review_status="needs_review")
+        self.store.replace_import_preview_items(self.import_id, current.revision, encode_preview(replace(current, items=(self.item, blocked))))
         response = self._commit("web-no-decision")
         html = response.get_data(as_text=True)
         self.assertEqual(response.status_code, 400)
         self.assertNotIn("Bad Request", html)
-        self.assertIn('id="action-error"', html)
         self.assertIn("Übernahme nicht ausgeführt: Jeder Buchungskandidat muss ausdrücklich angenommen oder ignoriert werden", html)
         self.assertIn("Noch 1 Kandidat ohne Entscheidung – unten rot markiert.", html)
-        self.assertIn("Importprüfung", html)
-        self.assertIn("Kandidat prüfen / annehmen", html)
+        self.assertEqual(self._events(), 0)
+
+    def test_commit_from_outdated_page_does_not_accept_anything(self):
+        stale_revision = self.workflow.get_import_preview(self.import_id).revision + 7  # Seite zeigt eine andere Vorschauversion
+        response = self.client.post(f"/imports/{self.import_id}/commit", base_url=BASE_URL, headers=self.headers,
+                                    data={"_csrf_token": self.token, "preview_revision": stale_revision, "request_id": "web-stale"})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.workflow.get_import_preview(self.import_id).decisions, ())
         self.assertEqual(self._events(), 0)
 
     def _reimport_same_pdf(self):
@@ -187,8 +219,7 @@ class ImportDecisionFeedbackTests(unittest.TestCase):
         ready, missing, blocked = self._with_extra_candidates()
         self._review(ready, "ignore")
         html = self.client.get(self.job_url, base_url=BASE_URL).get_data(as_text=True)
-        self.assertIn("Alle 1 bereiten Kandidaten annehmen", html)
-        self.assertIn("2 weitere Kandidaten brauchen eine Einzelentscheidung", html)
+        self.assertNotIn("bereiten Kandidaten annehmen", html, "Schaltfläche entfällt; Übernehmen nimmt bereite Kandidaten an")
 
         response = self._accept_all()
         self.assertEqual(response.status_code, 303, response.get_data(as_text=True))
@@ -239,9 +270,9 @@ class ImportDecisionFeedbackTests(unittest.TestCase):
         self._review(ready, "ignore")
         html = self.client.get(self.job_url, base_url=BASE_URL).get_data(as_text=True)
         bar = html[html.index('id="open-candidates"'):html.index("</nav>", html.index('id="open-candidates"'))]
-        self.assertIn("3 offen:", bar)
+        self.assertIn("2 offen:", bar)
         links = re.findall(r'href="#candidate-([^"]+)"[^>]*>#(\d+)', bar)
-        self.assertEqual(links, [(self.item.candidate_id, "1"), (missing.candidate_id, "3"), (blocked.candidate_id, "4")])
+        self.assertEqual(links, [(missing.candidate_id, "3"), (blocked.candidate_id, "4")], "bereiter Kandidat #1 ist automatisch")
         self.assertNotIn(ready.candidate_id + '"', bar, "ignorierter Kandidat ist nicht offen")
         self.assertIn('id="next-open"', html)
         self.assertIn(f'id="candidate-{missing.candidate_id}" class="candidate candidate-open"', html)

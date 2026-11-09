@@ -1,0 +1,137 @@
+{# Eine Kandidatenkarte der Importvorschau; erwartet item, number und den Kontext von job.html. #}
+{% from "_ui.html" import status_badge, link_target_choice %}
+<section id="candidate-{{ item.candidate_id }}" class="candidate{% if item.candidate_id in open_candidates %} candidate-open{% endif %}"{% if item.candidate_id in open_candidates %} data-open="{{ open_candidates[item.candidate_id] }}"{% endif %}>
+  <h3><span class="candidate-number">#{{ number }}</span> {{ item.kind }} {{ status_badge(item.status, status_labels.get(item.status, item.status)) }}{% if item.candidate_id in open_candidates %} <span class="badge badge-danger">{{ open_candidates[item.candidate_id] }}</span>{% endif %}</h3>
+  {% if item.decision_status %}<p id="review-status-{{ item.candidate_id }}" role="status"><strong>Prüfentscheidung gespeichert: {{ item.decision_status }}.</strong> Noch nicht gebucht; Übernahme erfolgt separat.</p>{% endif %}
+  {% if item.counterparty or item.purpose %}
+    <p class="party-purpose">{% if item.counterparty %}<strong>Gegenpartei:</strong> {{ item.counterparty }}{% endif %}{% if item.counterparty and item.purpose %} · {% endif %}{% if item.purpose %}<strong>Verwendungszweck:</strong> {{ item.purpose }}{% endif %}</p>
+  {% endif %}
+  {% if item.instruments %}
+    <p><strong>Wertpapier:</strong>
+      {% for instrument in item.instruments %}
+        {{ instrument.label }} · Stammdatenzuordnung: {{ instrument.mapping }}{% if instrument.create %} · <a class="create-instrument" href="{{ url_for('new_instrument', return_to=url_for('job_page', job_id=job.job_id), **instrument.create) }}#instrument-form">Instrument anlegen</a>{% endif %}{% if instrument.issue %}<br><span class="check-point">{{ instrument.issue }}</span>{% endif %}{% if not loop.last %}; {% endif %}
+      {% endfor %}
+    </p>
+  {% endif %}
+  {% if item.movements %}
+    <table>
+      <thead><tr><th>Bewegung</th><th>Datum</th><th>Konto/Depot</th><th>Betrag oder Stückzahl</th><th>Zuordnung</th></tr></thead>
+      <tbody>
+        {% for movement in item.movements %}
+          <tr>
+            <td>{{ movement.type }}</td>
+            <td>{{ movement.date }}</td>
+            <td>{{ movement.account }}</td>
+            <td>{{ movement.amount }} {{ movement.unit }}</td>
+            <td>{{ movement.assignment }}{% for check in movement.checks %}<br><span class="check-point">{{ check }}</span>{% endfor %}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}<p>Keine Geld- oder Mengenbewegung erkannt.</p>{% endif %}
+  {% if item.report_snapshot %}
+    <section class="report-snapshot" id="report-snapshot-{{ item.candidate_id }}">
+      <h4>Depotbestand laut Finanzreport</h4>
+      <p>Depot: {{ item.report_snapshot.account }} · Reportstichtag: {{ item.report_snapshot.as_of }} ·
+        Snapshot {% if item.report_snapshot.complete %}als vollständig markiert{% else %}nicht als vollständig markiert{% endif %}
+        {% if item.report_snapshot.document_url %}· <a href="{{ item.report_snapshot.document_url }}">Beleg öffnen</a>{% endif %}</p>
+      {% if not item.report_snapshot.account_mapped %}<p class="check-point">Depotzuordnung offen</p>{% endif %}
+      {% if item.report_snapshot.positions %}
+        <table class="report-snapshot-positions">
+          <thead><tr><th>Wertpapier</th><th>Kennung</th><th class="amount">Bankbestand</th><th>Zuordnung</th></tr></thead>
+          <tbody>{% for position in item.report_snapshot.positions %}<tr>
+            <td>{{ position.name }}</td><td>{{ position.identifier or "keine" }}</td><td class="amount">{{ position.quantity }}{% if position.quantity != "Unbekannt" %} Stück{% endif %}</td>
+            <td>{% if position.mapped %}zugeordnet{% else %}<span class="check-point">Wertpapierzuordnung offen</span>{% endif %}</td>
+          </tr>{% endfor %}</tbody>
+        </table>
+      {% else %}<p>Keine Positionen im Snapshot erkannt.</p>{% endif %}
+    </section>
+  {% endif %}
+  {% if item.depot_assignment and not commit_report %}
+    <div class="depot-assign" id="depot-assign-{{ item.candidate_id }}">
+    {% if not item.depot_assignment.context %}
+      <p class="check-point">Depotnummer {{ item.depot_assignment.number }} ist keinem Depot zugeordnet. Für diesen Belegtyp liefert die Vorschau keinen Bankkontext; bitte das Depot unter „Konten &amp; Depots“ mit dieser Nummer pflegen.</p>
+    {% elif depot_options %}
+      <form method="post" action="{{ url_for('assign_depot', import_id=job.import_id) }}">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="candidate_id" value="{{ item.candidate_id }}">
+        <label>Depotnummer <strong>{{ item.depot_assignment.number }}</strong> gehört zu
+          <select name="depot" required>
+            <option value="">Depot wählen</option>
+            {% for option in depot_options %}<option value="{{ option.value }}">{{ option.label }}{% if option.numbers %} (bisher {{ option.numbers }}){% endif %}</option>{% endfor %}
+          </select></label>
+        <button type="submit">Depot zuordnen und merken</button>
+      </form>
+      <p><small>Die Nummer wird am gewählten Depot als weitere Kennung ({{ item.depot_assignment.context }}) gespeichert; künftige Belege mit dieser Nummer werden automatisch zugeordnet. Danach wird die Vorschau mit dem neuen Stand neu erstellt; bisherige Entscheidungen dort bitte erneut treffen.</small></p>
+    {% else %}
+      <p class="check-point">Depotnummer {{ item.depot_assignment.number }} ist keinem Depot zugeordnet. Zuerst unter <a href="{{ url_for('accounts_page') }}">Konten &amp; Depots</a> ein Depot anlegen.</p>
+    {% endif %}
+    </div>
+  {% endif %}
+  {% if item.balance_checks %}
+    <table class="balance-checks" id="balance-checks-{{ item.candidate_id }}">
+      <caption>Saldenprüfung gegen Bestandsindex</caption>
+      <thead><tr><th>Saldo</th><th>Stichtag</th><th>Konto</th><th class="amount">laut Beleg</th><th class="amount">laut Index</th><th>Ergebnis</th></tr></thead>
+      <tbody>
+        {% for check in item.balance_checks %}
+          <tr data-balance-status="{{ check.status_code }}">
+            <td>{{ check.type }}</td>
+            <td>{{ check.as_of }}</td>
+            <td>{{ check.account }}</td>
+            <td class="amount">{{ check.reported }} {{ check.currency }}</td>
+            <td class="amount">{{ check.indexed }}{% if check.indexed != "Unbekannt" %} {{ check.currency }}{% endif %}</td>
+            <td><span class="badge badge-{{ check.tone }}">{{ check.status }}</span>{% if check.message %}<br><small{% if check.status_code == "mismatch" %} class="check-point"{% endif %}>{{ check.message }}</small>{% endif %}{% for source in check.evidence %}<br><small>{{ source }}</small>{% endfor %}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p><small>Nur Nachweis: Eine Abweichung ändert keine Buchung und erzeugt keine Korrektur.</small></p>
+  {% endif %}
+  {% for check in item.checks %}<p class="check-point">{{ check }}</p>{% endfor %}
+  {% if item.status == "information" %}<p><strong>Information – keine Buchung.</strong></p>{% elif item.finanzreport %}<p><strong>Referenzlose Reportzeile:</strong> Der Finanzreport liefert keine Bankreferenz. V10 bucht ohne Treffer automatisch neu und ordnet einen einzigen exakten Treffer automatisch zu; mögliche oder mehrere Treffer bleiben prüfpflichtig. Gebucht wird erst mit „Übernehmen“ unten.</p>
+  {% if item.auto_notice %}<p class="notice auto-action" id="auto-action-{{ item.candidate_id }}" data-auto-action="{{ item.auto_action }}" role="status"><strong>Automatisch:</strong> {{ item.auto_notice }}</p>{% endif %}
+  {% if item.unmatched_blocker and not item.auto_action %}<p class="check-point">{{ item.unmatched_blocker }}</p>{% endif %}
+  <form method="post" action="{{ url_for('review_item', import_id=job.import_id) }}">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="candidate_id" value="{{ item.candidate_id }}">
+    <input type="hidden" name="candidate_revision" value="{{ item.candidate_revision }}">
+    {% if not item.unmatched_blocker and not item.auto_action and item.decision != "accept_unmatched" %}<button name="decision" value="accept_unmatched" type="submit">Als neue Buchung übernehmen (ohne Bankreferenz)</button>{% endif %}
+    {% if item.link_targets and item.decision != "link" %}{{ link_target_choice(item) }}<button name="decision" value="link" type="submit">Bestehender Buchung zuordnen</button>{% endif %}
+    {% if item.decision != "ignore" %}<button name="decision" value="ignore" type="submit">Ignorieren (nicht buchen)</button>{% endif %}
+  </form>{% elif item.baader %}<p><strong>Baader-Abrechnung:</strong> Erwartetes Settlement, keine nachgewiesene Kontobuchung. Sie bucht nicht selbst und lässt sich nur als Zweitbeleg einer vorhandenen Kauf-/Verkaufsbuchung mit gleicher Geld- und Stückposition zuordnen.</p>
+  {% if not item.decision_status or item.decision != "ignore" %}<form method="post" action="{{ url_for('review_item', import_id=job.import_id) }}">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="candidate_id" value="{{ item.candidate_id }}">
+    <input type="hidden" name="candidate_revision" value="{{ item.candidate_revision }}">
+    {% if item.baader_linkable and item.decision != "link" %}{{ link_target_choice(item) }}<button name="decision" value="link" type="submit">Als Zweitbeleg zuordnen</button>{% endif %}
+    {% if item.decision != "ignore" %}<button name="decision" value="ignore" type="submit">Ignorieren (nicht buchen)</button>{% endif %}
+  </form>{% endif %}{% elif item.status == "needs_review" %}<p><strong>Prüfung nötig – dieser Vorgangstyp ist noch nicht zur Übernahme freigegeben.</strong></p>{% if not item.decision_status %}<form method="post" action="{{ url_for('review_item', import_id=job.import_id) }}">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="candidate_id" value="{{ item.candidate_id }}">
+    <input type="hidden" name="candidate_revision" value="{{ item.candidate_revision }}">
+    <button name="decision" value="ignore" type="submit">Ignorieren (nicht buchen)</button>
+  </form>{% endif %}{% else %}<form method="post" action="{{ url_for('review_item', import_id=job.import_id) }}">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="candidate_id" value="{{ item.candidate_id }}">
+    <input type="hidden" name="candidate_revision" value="{{ item.candidate_revision }}">
+    <button name="decision" value="accept" type="submit">Kandidat prüfen / annehmen</button>
+    {% if item.link_targets %}{{ link_target_choice(item) }}<button name="decision" value="link" type="submit">Als Ergänzungsbeleg zuordnen</button>{% endif %}
+    <button name="decision" value="ignore" type="submit">Ignorieren</button>
+  </form>{% endif %}
+  <details>
+    <summary>Details, Referenzen, Quellen und Warnungen</summary>
+    <h4>Datumsangaben</h4>
+    <ul>{% for value in item.dates %}<li>{{ value.meaning }}: {{ value.value }}{% if value.reason %} ({{ value.reason }}){% endif %}</li>{% else %}<li>Keine weiteren Datumsangaben</li>{% endfor %}</ul>
+    <h4>Gebühren, Steuern und weitere Details</h4>
+    <ul>{% for value in item.components %}<li>{{ value.category }}/{{ value.kind }}: {{ value.amount }} {{ value.currency }} · {{ value.effect }} · keine zusätzliche Bewegung</li>{% else %}<li>Keine Detailkomponenten</li>{% endfor %}</ul>
+    <h4>Referenzen</h4>
+    <ul>{% for key, value in item.references %}<li>{{ key }}: {{ value }}</li>{% else %}<li>Keine Referenzen</li>{% endfor %}</ul>
+    <h4>Konto-/Depot-Belegkennungen</h4>
+    <ul>{% for movement_type, value in item.account_references %}<li>{{ movement_type }}: {{ value }}</li>{% else %}<li>Keine separate Konto-/Depot-Belegkennung</li>{% endfor %}</ul>
+    <h4>Quellen</h4>
+    <ul>{% for value in item.evidence %}<li>Seite {{ value.page }} · {{ value.field }}: {{ value.excerpt }}</li>{% else %}<li>Keine Quellenangaben</li>{% endfor %}</ul>
+    <h4>Warnungen</h4>
+    <ul>{% for value in item.warnings %}<li>{{ value.severity }}/{{ value.code }}: {{ value.message }}</li>{% else %}<li>Keine Warnungen</li>{% endfor %}</ul>
+    {% if item.original_text %}<h4>Erkannter Originaltext</h4><pre>{{ item.original_text }}</pre>{% endif %}
+  </details>
+</section>

@@ -615,10 +615,11 @@ def _open_candidates(preview, auto=None) -> dict[str, str]:
     """Kandidaten, die die Übernahme noch blockieren, in Vorschaureihenfolge: ID → Grund (nur Anzeige)."""
     auto = auto or {}
     decisions = {value.candidate_id: value.decision.decision for value in preview.decisions}
+    ready = {item.candidate_id for item in _bulk_acceptable(preview)}
     result = {}
     for item in preview.items:
-        if item.review_status in NO_DECISION_STATUSES:
-            continue  # Information, Fehler, Dateidublette: keine Entscheidung möglich
+        if item.review_status in NO_DECISION_STATUSES or item.candidate_id in ready:
+            continue  # Information/Fehler/Dateidublette: keine Entscheidung; bereite Kandidaten nimmt „Übernehmen“ an
         decision = decisions.get(item.candidate_id)
         if decision is None and item.candidate_id not in auto:
             result[item.candidate_id] = "ohne Entscheidung"
@@ -627,16 +628,41 @@ def _open_candidates(preview, auto=None) -> dict[str, str]:
     return result
 
 
+def _candidate_groups(preview, auto=None) -> dict[str, str]:
+    """Anzeigegruppe je Kandidat: action (Eingriff nötig), auto (automatisch), done (entschieden), info (keine Buchung)."""
+    auto = auto or {}
+    decided = {value.candidate_id for value in preview.decisions}
+    open_ids = _open_candidates(preview, auto)
+    ready = {item.candidate_id for item in _bulk_acceptable(preview)}
+    groups = {}
+    for item in preview.items:
+        if item.candidate_id in open_ids:
+            groups[item.candidate_id] = "action"
+        elif item.review_status in NO_DECISION_STATUSES:
+            groups[item.candidate_id] = "info"
+        elif item.candidate_id in decided:
+            groups[item.candidate_id] = "done"
+        elif item.candidate_id in ready or item.candidate_id in auto:
+            groups[item.candidate_id] = "auto"
+        else:
+            groups[item.candidate_id] = "done"
+    return groups
+
+
 def _preview_summary(preview, auto=None):
     auto = auto or {}
     cash = sum(1 for item in preview.items for movement in item.movements if movement.movement_type == "cash")
     quantity = sum(1 for item in preview.items for movement in item.movements if movement.movement_type == "quantity")
     decisions = {value.candidate_id: value.decision.decision for value in preview.decisions}
     decided = set(decisions)
-    unresolved = sum(1 for item in preview.items if not _resolved(item, decisions.get(item.candidate_id), auto.get(item.candidate_id)))
+    # Information, Fehler und Dateidubletten buchen nichts und brauchen keine Entscheidung; sie blockieren die Übernahme nicht.
+    unresolved = sum(1 for item in preview.items if item.review_status not in NO_DECISION_STATUSES
+                     and not _resolved(item, decisions.get(item.candidate_id), auto.get(item.candidate_id)))
     undecided = sum(1 for item in preview.items if item.review_status not in NO_DECISION_STATUSES and item.candidate_id not in decided
                     and item.candidate_id not in auto)
-    return {"events": len(preview.items), "cash": cash, "quantity": quantity, "unresolved": unresolved, "undecided": undecided}
+    auto_accept = len(_bulk_acceptable(preview))
+    return {"events": len(preview.items), "cash": cash, "quantity": quantity, "unresolved": unresolved, "undecided": undecided,
+            "auto_accept": auto_accept, "pending": undecided - auto_accept}
 
 
 def create_app(
@@ -957,7 +983,9 @@ def create_app(
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
             has_preview=preview is not None,
             preview_revision=preview.revision if preview else 0,
-            summary=_preview_summary(preview, auto) if preview else {"events": 0, "cash": 0, "quantity": 0, "unresolved": 0, "undecided": 0},
+            summary=_preview_summary(preview, auto) if preview else {"events": 0, "cash": 0, "quantity": 0, "unresolved": 0, "undecided": 0,
+                                                                     "auto_accept": 0, "pending": 0},
+            groups=_candidate_groups(preview, auto) if preview and not commit_report else {},
             open_candidates=_open_candidates(preview, auto) if preview and not commit_report else {},
             depot_options=depot_options() if preview and not commit_report else (),
             commit_report=commit_report,
@@ -1092,7 +1120,16 @@ def create_app(
     @app.post("/imports/<import_id>/commit")
     def commit_import(import_id: str):
         try:
-            workflow.commit_import(CommitImport(import_id, int(request.form.get("preview_revision", "0")), request.form.get("request_id", "")))
+            revision = int(request.form.get("preview_revision", "0"))
+            preview = workflow.get_import_preview(import_id)
+            if preview.revision == revision:
+                # Nutzerentscheidung 9. November 2026: vollständige, konfliktfreie Kandidaten ohne Entscheidung beim Übernehmen
+                # automatisch annehmen; jede Annahme läuft über resolve_import_item, der Kern prüft beim Buchen erneut.
+                for candidate in _bulk_acceptable(preview):
+                    preview = workflow.resolve_import_item(
+                        import_id, ConflictDecision(candidate.candidate_id, "accept", candidate_revision=candidate.revision), preview.revision)
+                revision = preview.revision
+            workflow.commit_import(CommitImport(import_id, revision, request.form.get("request_id", "")))
             return redirect(url_for("job_by_import", import_id=import_id), code=303)
         except (ValueError, ApplicationError) as error:
             if isinstance(error, ApplicationError) and error.code == ErrorCode.NOT_FOUND:

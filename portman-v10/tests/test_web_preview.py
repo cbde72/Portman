@@ -298,7 +298,8 @@ IBAN DE00000000000000000001"""
         self.assertIn("xhr.status", html)
 
     def test_parser_availability_and_information_wording_are_present(self):
-        template = (Path(__file__).parents[1] / "src" / "portman_v10" / "web" / "templates" / "job.html").read_text(encoding="utf-8")
+        templates = Path(__file__).parents[1] / "src" / "portman_v10" / "web" / "templates"
+        template = "".join((templates / name).read_text(encoding="utf-8") for name in ("job.html", "_candidate.html"))
         self.assertIn("Parser noch nicht ausführbar", template)
         self.assertIn("Information – keine Buchung", template)
         self.assertIn("Prüfung nötig", template)
