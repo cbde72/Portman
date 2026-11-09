@@ -112,16 +112,24 @@
           <p><small>Nur Nachweis: Eine Abweichung ändert keine Buchung und erzeugt keine Korrektur.</small></p>
         {% endif %}
         {% for check in item.checks %}<p class="check-point">{{ check }}</p>{% endfor %}
-        {% if item.status == "information" %}<p><strong>Information – keine Buchung.</strong></p>{% elif item.finanzreport %}<p><strong>Referenzlose Reportzeile:</strong> Der Finanzreport liefert keine Bankreferenz, Dubletten sind deshalb nicht automatisch erkennbar. Nur als neue Buchung übernehmen, wenn diese Zeile noch nicht gebucht ist; gebucht wird erst mit „Übernehmen“ unten.</p>
-        {% if item.unmatched_blocker %}<p class="check-point">{{ item.unmatched_blocker }}</p>{% endif %}
+        {% if item.status == "information" %}<p><strong>Information – keine Buchung.</strong></p>{% elif item.finanzreport %}<p><strong>Referenzlose Reportzeile:</strong> Der Finanzreport liefert keine Bankreferenz. V10 bucht ohne Treffer automatisch neu und ordnet einen einzigen exakten Treffer automatisch zu; mögliche oder mehrere Treffer bleiben prüfpflichtig. Gebucht wird erst mit „Übernehmen“ unten.</p>
+        {% if item.auto_notice %}<p class="notice auto-action" id="auto-action-{{ item.candidate_id }}" data-auto-action="{{ item.auto_action }}" role="status"><strong>Automatisch:</strong> {{ item.auto_notice }}</p>{% endif %}
+        {% if item.unmatched_blocker and not item.auto_action %}<p class="check-point">{{ item.unmatched_blocker }}</p>{% endif %}
         <form method="post" action="{{ url_for('review_item', import_id=job.import_id) }}">
           <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
           <input type="hidden" name="candidate_id" value="{{ item.candidate_id }}">
           <input type="hidden" name="candidate_revision" value="{{ item.candidate_revision }}">
-          {% if not item.unmatched_blocker and item.decision != "accept_unmatched" %}<button name="decision" value="accept_unmatched" type="submit">Als neue Buchung übernehmen (ohne Bankreferenz)</button>{% endif %}
+          {% if not item.unmatched_blocker and not item.auto_action and item.decision != "accept_unmatched" %}<button name="decision" value="accept_unmatched" type="submit">Als neue Buchung übernehmen (ohne Bankreferenz)</button>{% endif %}
           {% if item.link_targets and item.decision != "link" %}{{ link_target_choice(item) }}<button name="decision" value="link" type="submit">Bestehender Buchung zuordnen</button>{% endif %}
           {% if item.decision != "ignore" %}<button name="decision" value="ignore" type="submit">Ignorieren (nicht buchen)</button>{% endif %}
-        </form>{% elif item.status == "needs_review" %}<p><strong>Prüfung nötig – dieser Vorgangstyp ist noch nicht zur Übernahme freigegeben.</strong></p>{% if not item.decision_status %}<form method="post" action="{{ url_for('review_item', import_id=job.import_id) }}">
+        </form>{% elif item.baader %}<p><strong>Baader-Abrechnung:</strong> Erwartetes Settlement, keine nachgewiesene Kontobuchung. Sie bucht nicht selbst und lässt sich nur als Zweitbeleg einer vorhandenen Kauf-/Verkaufsbuchung mit gleicher Geld- und Stückposition zuordnen.</p>
+        {% if not item.decision_status or item.decision != "ignore" %}<form method="post" action="{{ url_for('review_item', import_id=job.import_id) }}">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="candidate_id" value="{{ item.candidate_id }}">
+          <input type="hidden" name="candidate_revision" value="{{ item.candidate_revision }}">
+          {% if item.baader_linkable and item.decision != "link" %}{{ link_target_choice(item) }}<button name="decision" value="link" type="submit">Als Zweitbeleg zuordnen</button>{% endif %}
+          {% if item.decision != "ignore" %}<button name="decision" value="ignore" type="submit">Ignorieren (nicht buchen)</button>{% endif %}
+        </form>{% endif %}{% elif item.status == "needs_review" %}<p><strong>Prüfung nötig – dieser Vorgangstyp ist noch nicht zur Übernahme freigegeben.</strong></p>{% if not item.decision_status %}<form method="post" action="{{ url_for('review_item', import_id=job.import_id) }}">
           <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
           <input type="hidden" name="candidate_id" value="{{ item.candidate_id }}">
           <input type="hidden" name="candidate_revision" value="{{ item.candidate_revision }}">

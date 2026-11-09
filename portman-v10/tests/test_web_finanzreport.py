@@ -5,22 +5,28 @@ import re
 from tempfile import TemporaryDirectory
 import unittest
 
-from portman_v10.application.contracts import AccountIdentifier, AccountInput
+from portman_v10.application.contracts import AccountIdentifier, AccountInput, Conflict, ErrorCode, InstrumentInput, Search
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.preview_codec import encode_preview
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from portman_v10.web.server import create_app
 from synthetic_pdf import make_text_pdf
+from test_web_import_decisions import PURCHASE_TEXT
 
 BASE_URL = "http://127.0.0.1:8765"
 REPORT = ("comdirect\nFinanzreport Nr. 124 per 01.07.2026\nGirokonto DE00000000000000000001\nAlter Saldo 01.06.2026 100,00\n"
           "01.07.2026 01.07.2026 Habenzinsen +10,00\n01.07.2026 01.07.2026 Kartenzahlung -2,50\nNeuer Saldo 01.07.2026 107,50")
 OVERLAP = "comdirect\nFinanzreport Nr. 125 per 01.07.2026\nGirokonto DE00000000000000000001\n01.07.2026 01.07.2026 Habenzinsen +10,00"
+OVERLAP_WITH_SALDO = ("comdirect\nFinanzreport Nr. 125 per 01.07.2026\nGirokonto DE00000000000000000001\nAlter Saldo 01.06.2026 100,00\n"
+                      "01.07.2026 01.07.2026 Habenzinsen +10,00\nNeuer Saldo 01.07.2026 110,00")
+PURCHASE_REPORT = ("comdirect\nFinanzreport Nr. 126 per 01.07.2026\nGirokonto DE00000000000000000001\nAlter Saldo 01.06.2026 200,00\n"
+                   "01.07.2026 01.07.2026 Wertpapierkauf -126,50\nNeuer Saldo 01.07.2026 73,50")
 UNMATCHED_BUTTON = 'value="accept_unmatched"'
 
 
 class WebFinanzreportTests(unittest.TestCase):
-    """accept_unmatched laut Schnittstelle.md: ausdrückliche Entscheidung je Zeile, danach ausdrücklich übernehmen."""
+    """Referenzlose Reportzeilen laut Schnittstelle.md: Kein Treffer → automatische Neuanlage, einziger exakter Treffer →
+    automatische Zuordnung beim Commit; mögliche/mehrere Treffer und unvollständige Zeilen bleiben prüfpflichtig."""
 
     def setUp(self):
         temporary = TemporaryDirectory()
@@ -63,79 +69,141 @@ class WebFinanzreportTests(unittest.TestCase):
         finally:
             connection.close()
 
-    def test_rows_offer_explicit_unmatched_acceptance_and_commit_stays_locked_until_decided(self):
+    def test_no_match_rows_are_shown_as_automatic_and_booked_on_commit(self):
         job_url, import_id = self._upload(REPORT, "finanzreport.pdf")
         items = self.workflow.get_import_preview(import_id).items
         self.assertEqual(len(items), 2)
         html = self._page(job_url)
-        self.assertEqual(html.count(UNMATCHED_BUTTON), 2)
-        self.assertIn("Referenzlose Reportzeile", html)
-        self.assertIn("Alle 2 referenzlosen Reportzeilen als neue Buchung übernehmen", html)
-        self.assertIn("disabled>Übernehmen</button>", html)
-
-        self.assertEqual(self._review(import_id, items[0], "accept_unmatched").status_code, 303)
-        html = self._page(job_url)
-        self.assertIn("Prüfentscheidung gespeichert: Als neue Buchung ohne Bankreferenz vorgemerkt", html)
-        self.assertEqual(html.count(UNMATCHED_BUTTON), 1, "entschiedene Zeile bietet den Knopf nicht erneut an")
-        self.assertIn("disabled>Übernehmen</button>", html, "zweite Zeile ist noch offen")
-
-        self.assertEqual(self._review(import_id, items[1], "accept_unmatched").status_code, 303)
-        html = self._page(job_url)
-        self.assertIn("offene Konflikte/Zuordnungen 0", html)
+        self.assertEqual(html.count('data-auto-action="create"'), 2)
+        self.assertIn("wird beim Übernehmen automatisch als neue Buchung angelegt", html)
+        self.assertNotIn(UNMATCHED_BUTTON, html, "automatische Neuanlage braucht keine eigene Entscheidung")
+        self.assertNotIn("Entscheidung fehlt", html)
+        self.assertNotIn("Prüfen: Kein Treffer", html, "Hinweis steht bei der automatischen Aktion, nicht als Prüfpunkt")
         self.assertNotIn("Prüfen: Bankreferenz fehlt", html)
+        self.assertEqual(html.count("Ignorieren (nicht buchen)</button>"), 2, "Ignorieren bleibt möglich")
+        self.assertIn("offene Konflikte/Zuordnungen 0", html)
         self.assertIn('<button type="submit" >Übernehmen</button>', html)
-        self.assertEqual(self._events(), 0, "Entscheidung bucht noch nichts")
+        self.assertEqual(self._events(), 0, "Vorschau bucht noch nichts")
 
         committed = self._commit(import_id, "web-finanzreport")
         self.assertEqual(committed.status_code, 303, committed.get_data(as_text=True))
         self.assertEqual(self._events(), 2)
 
-    def test_bulk_unmatched_marks_all_rows_then_commit_books_them(self):
+    def test_ignored_no_match_row_is_not_booked(self):
         job_url, import_id = self._upload(REPORT, "finanzreport.pdf")
-        revision = self.workflow.get_import_preview(import_id).revision
-        response = self.client.post(f"/imports/{import_id}/accept-all", base_url=BASE_URL, headers=self.headers,
-                                    data={"_csrf_token": self.token, "preview_revision": revision, "mode": "unmatched"})
-        self.assertEqual(response.status_code, 303, response.get_data(as_text=True))
-        self.assertIn("accepted=2", response.headers["Location"])
-        decisions = {value.decision.decision for value in self.workflow.get_import_preview(import_id).decisions}
-        self.assertEqual(decisions, {"accept_unmatched"})
-        self.assertEqual(self._events(), 0)
-        self.assertEqual(self._commit(import_id, "web-finanzreport-bulk").status_code, 303)
-        self.assertEqual(self._events(), 2)
-
-    def test_overlapping_row_is_not_offered_as_new_but_can_be_linked(self):
-        _, first = self._upload(REPORT, "finanzreport.pdf")
-        for item in self.workflow.get_import_preview(first).items:
-            self.assertEqual(self._review(first, item, "accept_unmatched").status_code, 303)
-        self.assertEqual(self._commit(first, "web-first").status_code, 303)
-
-        job_url, second = self._upload(OVERLAP, "finanzreport-125.pdf")
-        item = self.workflow.get_import_preview(second).items[0]
-        self.assertTrue(item.conflicts)
+        items = self.workflow.get_import_preview(import_id).items
+        self.assertEqual(self._review(import_id, items[0], "ignore").status_code, 303)
         html = self._page(job_url)
-        self.assertNotIn(UNMATCHED_BUTTON, html)
-        self.assertIn("nicht neu buchen, sondern zuordnen oder ignorieren", html)
-        self.assertNotIn("referenzlosen Reportzeilen als neue Buchung", html)
+        self.assertEqual(html.count('data-auto-action="create"'), 1)
+        self.assertNotIn("Alle 2 referenzlosen Reportzeilen", html)
+        self.assertEqual(self._commit(import_id, "web-finanzreport-ignore").status_code, 303)
+        self.assertEqual(self._events(), 1)
 
-        refused = self._review(second, item, "accept_unmatched")
+    def _book_purchase(self):
+        """Echter comdirect-Kaufbeleg, wie in test_web_import_decisions vervollständigt und übernommen."""
+        self.store.save_account(AccountInput("Depot", "position", "depot", "comdirect", reference_account_id=self.cash.account_id,
+                                             identifiers=(AccountIdentifier("depot_number", "comdirect", "123456"),)), None)
+        self.store.save_instrument(InstrumentInput("Indexfonds", "fund", isin="DE0008474511"), None)
+        _, import_id = self._upload(PURCHASE_TEXT, "kauf.pdf")
+        preview = self.workflow.get_import_preview(import_id)
+        item = replace(preview.items[0], review_status="complete_candidate", missing_fields=(), warnings=(), conflicts=())
+        self.store.replace_import_preview_items(import_id, preview.revision, encode_preview(replace(preview, items=(item,))))
+        self.assertEqual(self._review(import_id, self.workflow.get_import_preview(import_id).items[0], "accept").status_code, 303)
+        self.assertEqual(self._commit(import_id, "web-kauf").status_code, 303)
+        self.assertEqual(self._events(), 1)
+
+    def test_single_exact_match_to_purchase_is_shown_as_automatic_link(self):
+        self._book_purchase()
+        job_url, report = self._upload(PURCHASE_REPORT, "finanzreport-kauf.pdf")
+        item = self.workflow.get_import_preview(report).items[0]
+        self.assertEqual(len(item.conflicts), 1)
+        html = self._page(job_url)
+        self.assertIn('data-auto-action="link"', html)
+        self.assertIn("automatisch als Zweitbeleg zugeordnet zu 2026-07-01 · Kauf · -126.5 EUR", html)
+        self.assertNotIn(UNMATCHED_BUTTON, html)
+        self.assertNotIn("Entscheidung fehlt", html)
+        self.assertNotIn("Prüfen: Gleiche belegte Geldbewegung", html, "Hinweis steht bei der automatischen Aktion")
+        self.assertIn('<button type="submit" >Übernehmen</button>', html)
+
+        refused = self._review(report, item, "accept_unmatched")
         self.assertEqual(refused.status_code, 400)
         self.assertIn("nicht neu buchen", refused.get_data(as_text=True))
 
-        self.assertEqual(self._review(second, item, "link").status_code, 303)
-        html = self._page(job_url)
-        self.assertIn("offene Konflikte/Zuordnungen 0", html)
-        self.assertEqual(self._commit(second, "web-link").status_code, 303)
-        self.assertEqual(self._events(), 2, "zugeordnete Wiederholung erzeugt keinen neuen Vorgang")
+        committed = self._commit(report, "web-auto-link")
+        self.assertEqual(committed.status_code, 303, committed.get_data(as_text=True))
+        self.assertEqual(self._events(), 1, "Reportzeile ergänzt den Kauf, keine zweite Buchung")
 
-    def test_row_without_cash_account_explains_why_it_cannot_be_booked(self):
+    def test_baader_settlement_can_only_be_linked_as_second_document(self):
+        """V10-31: Baader-Abrechnung (erwartetes Settlement) nur als Zweitbeleg; Vorschau wie vom Kern geliefert nachgestellt."""
+        self._book_purchase()
+        target = self.store.search_transactions(Search()).items[0].event_id
+        job_url, import_id = self._upload(PURCHASE_REPORT, "baader.pdf")
+        preview = self.workflow.get_import_preview(import_id)
+        baader = replace(preview.items[0], plugin_id="baader.pdf", handler_id="wertpapierabrechnung", kind="BUY", suggested_kind="BUY",
+                         review_status="needs_review", warnings=(), missing_fields=("Geldbewegung ist nur erwartet, noch nicht tatsächlich gebucht",),
+                         conflicts=(Conflict(ErrorCode.POSSIBLE_DUPLICATE, "Gleiche tatsächliche Kontobewegung gefunden; Baader-Handelsbeleg als "
+                                             "Zweitbeleg ausdrücklich zuordnen", preview.items[0].candidate_id, target),))
+        self.store.replace_import_preview_items(import_id, preview.revision, encode_preview(replace(preview, items=(baader,))))
+        item = self.workflow.get_import_preview(import_id).items[0]
+        html = self._page(job_url)
+        self.assertIn("Baader-Abrechnung:", html)
+        self.assertIn("Baader-Abrechnung nur als Zweitbeleg", html)
+        self.assertIn(f'name="target_id" value="{target}"', html)
+        self.assertIn('value="link" type="submit">Als Zweitbeleg zuordnen', html)
+        self.assertNotIn('value="accept" type="submit"', html)
+        self.assertNotIn("data-auto-action", html, "Baader wird nie automatisch zugeordnet")
+        self.assertIn("disabled>Übernehmen</button>", html)
+
+        refused = self._review(import_id, item, "accept")
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("nur als Zweitbeleg", refused.get_data(as_text=True))
+        linked = self.client.post(f"/imports/{import_id}/review", base_url=BASE_URL, headers=self.headers, data={
+            "_csrf_token": self.token, "candidate_id": item.candidate_id, "candidate_revision": item.revision,
+            "decision": "link", "target_id": target})
+        self.assertEqual(linked.status_code, 303, linked.get_data(as_text=True))
+        html = self._page(job_url)
+        self.assertIn("Als Ergänzungsbeleg zugeordnet: 2026-07-01 · Kauf", html)
+        self.assertNotIn("Prüfen: Geldbewegung ist nur erwartet", html)
+        self.assertIn("offene Konflikte/Zuordnungen 0", html)
+        self.assertIn('<button type="submit" >Übernehmen</button>', html)
+
+    def test_exact_match_to_other_report_row_is_not_automatic(self):
+        """Report → Report verknüpft der Kern nicht automatisch; die GUI verlangt dann eine Entscheidung."""
+        _, first = self._upload(REPORT, "finanzreport.pdf")
+        self.assertEqual(self._commit(first, "web-first").status_code, 303)
+        job_url, second = self._upload(OVERLAP_WITH_SALDO, "finanzreport-125.pdf")
+        html = self._page(job_url)
+        self.assertNotIn("data-auto-action", html)
+        self.assertIn("Entscheidung fehlt", html)
+        self.assertIn("disabled>Übernehmen</button>", html)
+        self.assertEqual(self._events(), 2)
+
+    def test_exact_match_with_warning_needs_explicit_link(self):
+        """Mit zusätzlicher Warnung (hier fehlender Saldo) ordnet der Kern nicht automatisch zu."""
+        _, first = self._upload(REPORT, "finanzreport.pdf")
+        self.assertEqual(self._commit(first, "web-first").status_code, 303)
+        job_url, second = self._upload(OVERLAP, "finanzreport-125.pdf")
+        item = self.workflow.get_import_preview(second).items[0]
+        html = self._page(job_url)
+        self.assertNotIn("data-auto-action", html)
+        self.assertIn("Entscheidung fehlt", html)
+        self.assertIn("nicht neu buchen, sondern zuordnen oder ignorieren", html)
+        self.assertIn("disabled>Übernehmen</button>", html)
+        self.assertEqual(self._review(second, item, "link").status_code, 303)
+        self.assertIn("offene Konflikte/Zuordnungen 0", self._page(job_url))
+        self.assertEqual(self._commit(second, "web-link").status_code, 303)
+        self.assertEqual(self._events(), 2)
+
+    def test_row_without_cash_account_is_not_automatic_and_blocks_commit(self):
         job_url, import_id = self._upload(REPORT, "finanzreport.pdf")
         preview = self.workflow.get_import_preview(import_id)
         unassigned = replace(preview.items[0], movements=(replace(preview.items[0].movements[0], account_id=None, account_assignment="unresolved"),))
         self.store.replace_import_preview_items(import_id, preview.revision, encode_preview(replace(preview, items=(unassigned, preview.items[1]))))
         html = self._page(job_url)
-        self.assertEqual(html.count(UNMATCHED_BUTTON), 1)
+        self.assertEqual(html.count('data-auto-action="create"'), 1, "nur die zugeordnete Zeile wird automatisch gebucht")
         self.assertIn("Geldkonto nicht zugeordnet", html)
-        self.assertIn("Alle 1 referenzlosen Reportzeilen", html)
+        self.assertIn("Entscheidung fehlt", html)
+        self.assertIn("disabled>Übernehmen</button>", html)
         refused = self._review(import_id, self.workflow.get_import_preview(import_id).items[0], "accept_unmatched")
         self.assertEqual(refused.status_code, 400)
         self.assertEqual(self.workflow.get_import_preview(import_id).decisions, ())

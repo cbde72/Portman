@@ -255,6 +255,7 @@ def _present_preview(workflow: ImportWorkflow, preview):
     presented = []
     decisions = {value.candidate_id: value.decision.decision for value in preview.decisions}
     decided_targets = {value.candidate_id: value.decision.target_id for value in preview.decisions if value.decision.decision == "link"}
+    auto = _auto_actions(workflow, preview)
     decision_labels = {"accept": "Kandidat angenommen", "link": "Als Ergänzungsbeleg zugeordnet", "ignore": "Kandidat ignoriert",
                        "accept_unmatched": "Als neue Buchung ohne Bankreferenz vorgemerkt"}
     for item in preview.items:
@@ -298,14 +299,20 @@ def _present_preview(workflow: ImportWorkflow, preview):
         } for value in item.warnings)
         finanzreport = _is_finanzreport_row(item)
         unmatched_blocker = _unmatched_blocker(item) if finanzreport else None
-        waived = finanzreport and decisions.get(item.candidate_id) in FINANZREPORT_DECISIONS
-        checks = list(f"Prüfen: {value}" for value in item.missing_fields if not (waived and _is_bank_reference_point(value)))
+        auto_action = auto.get(item.candidate_id)
+        baader = _is_baader_trade(item)
+        waived = finanzreport and (decisions.get(item.candidate_id) in FINANZREPORT_DECISIONS or auto_action is not None)
+        baader_linked = baader and decisions.get(item.candidate_id) == "link" and _baader_linkable(item)
+        checks = list(f"Prüfen: {value}" for value in item.missing_fields
+                      if not (waived and _is_bank_reference_point(value)) and not (baader_linked and value == EXPECTED_ONLY_MISSING))
         linked = _link_resolves_conflicts(item, decisions.get(item.candidate_id))
-        if not linked:
+        if not linked and auto_action != "link":
             # Nach „Als Ergänzungsbeleg zuordnen“ ist der Dublettenhinweis geklärt; die Entscheidung steht darüber.
             checks.extend(f"Prüfen: {value.message}" for value in item.conflicts)
-        checks.extend(f"Prüfen: {value['message']}" for value in warnings if value["severity"] in {"WARNING", "ERROR"})
-        decision_missing = item.review_status not in NO_DECISION_STATUSES and item.candidate_id not in decisions
+        # Der Kein-Treffer-Hinweis begründet die automatische Neuanlage; er steht dort statt als Prüfpunkt.
+        checks.extend(f"Prüfen: {value['message']}" for value in warnings if value["severity"] in {"WARNING", "ERROR"}
+                      and not (auto_action == "create" and value["code"] == "FINANZREPORT_NO_MATCH"))
+        decision_missing = item.review_status not in NO_DECISION_STATUSES and item.candidate_id not in decisions and auto_action is None
         ignored = decisions.get(item.candidate_id) == "ignore"
         if ignored:
             # Ignorierte Kandidaten bucht commit_import nicht; ihre Prüfpunkte blockieren die Übernahme nicht mehr.
@@ -314,6 +321,10 @@ def _present_preview(workflow: ImportWorkflow, preview):
             checks.insert(0, "Prüfen: Entscheidung fehlt – referenzlose Reportzeile: als neue Buchung übernehmen, zuordnen oder ignorieren"
                           if unmatched_blocker is None or item.conflicts else
                           "Prüfen: Entscheidung fehlt – Zeile kann so nicht gebucht werden; „Ignorieren“ wählen oder Ursache beheben")
+        elif decision_missing and baader:
+            checks.insert(0, "Prüfen: Entscheidung fehlt – Baader-Abrechnung nur als Zweitbeleg einer vorhandenen Kauf-/Verkaufsbuchung zuordnen oder ignorieren"
+                          if _baader_linkable(item) else
+                          "Prüfen: Entscheidung fehlt – keine passende vorhandene Kauf-/Verkaufsbuchung; Baader-Abrechnung bucht nicht selbst, „Ignorieren“ wählen")
         elif decision_missing and item.review_status in IGNORE_ONLY_STATUSES:
             checks.insert(0, "Prüfen: Entscheidung fehlt – Vorgangstyp nicht freigegeben; „Ignorieren“ wählen, um die übrigen Kandidaten zu übernehmen")
         elif decision_missing:
@@ -324,6 +335,14 @@ def _present_preview(workflow: ImportWorkflow, preview):
         balance_checks = _balance_checks(workflow, item)
         if not ignored:
             checks.extend(f"Prüfen: Saldenabweichung – {value['message']}" for value in balance_checks if value["status_code"] == "mismatch")
+        auto_notice = None
+        if auto_action == "create":
+            auto_notice = ("Kein Treffer: Diese Zeile wird beim Übernehmen automatisch als neue Buchung angelegt. "
+                           "Ist sie bereits gebucht, „Ignorieren“ oder einer Buchung zuordnen.")
+        elif auto_action == "link":
+            target = link_targets[0]["label"] if link_targets else "vorhandene Buchung"
+            auto_notice = (f"Einziger exakter Treffer: Diese Zeile wird beim Übernehmen automatisch als Zweitbeleg zugeordnet zu {target}. "
+                           "Der Kern prüft die Zuordnung dabei erneut; keine neue Buchung.")
         decision_status = decision_labels.get(decisions.get(item.candidate_id))
         if item.candidate_id in decided_targets:
             target = next((value["label"] for value in link_targets if value["event_id"] == decided_targets[item.candidate_id]), None)
@@ -334,6 +353,10 @@ def _present_preview(workflow: ImportWorkflow, preview):
             "status": item.review_status,
             "decision_missing": decision_missing,
             "decision_status": decision_status,
+            "auto_action": auto_action,
+            "auto_notice": auto_notice,
+            "baader": baader,
+            "baader_linkable": _baader_linkable(item),
             "link_targets": link_targets,
             "balance_checks": balance_checks,
             "candidate_id": item.candidate_id,
@@ -380,6 +403,72 @@ def _is_bank_reference_point(text: str) -> bool:
     return text.startswith("Bankreferenz fehlt")
 
 
+BANK_REFERENCE_MISSING = "Bankreferenz fehlt oder ist nicht eindeutig; Dubletten können nicht sicher automatisch zugeordnet werden"
+EXPECTED_ONLY_MISSING = "Geldbewegung ist nur erwartet, noch nicht tatsächlich gebucht"
+BAADER_TRADES = frozenset({("baader.pdf", "wertpapierabrechnung", "BUY"), ("baader.pdf", "wertpapierabrechnung", "SELL")})
+
+
+def _no_match_warning(item) -> bool:
+    return len(item.warnings) == 1 and item.warnings[0].code == "FINANZREPORT_NO_MATCH"
+
+
+# Automatisch zuordenbar ist eine Reportzeile nur als Zweitbeleg zu einer bestätigten Wertpapier-/Ertragsbuchung (SQLiteStore).
+AUTO_LINK_TARGET_KINDS = frozenset({"BUY", "SELL", "REDEMPTION", "DIVIDEND"})
+
+
+def _event_kind(workflow: ImportWorkflow, event_id: str) -> str | None:
+    try:
+        return workflow.get_transaction(event_id).summary.kind
+    except (ApplicationError, AttributeError):
+        return None
+
+
+def _auto_actions(workflow: ImportWorkflow, preview) -> dict[str, str]:
+    """Automatische Commit-Aktion je unentschiedenem Kandidaten; einmal je Seitenaufbau berechnet."""
+    decided = {value.candidate_id for value in preview.decisions}
+    result = {}
+    for item in preview.items:
+        if item.candidate_id in decided:
+            continue
+        action = _auto_action(item, lambda event_id: _event_kind(workflow, event_id))
+        if action:
+            result[item.candidate_id] = action
+    return result
+
+
+def _auto_action(item, kind_of=None) -> str | None:
+    """Was commit_import ohne Entscheidung tut: "create" (Kein Treffer) oder "link" (einziger exakter Treffer).
+
+    Spiegelt nur die sichtbaren Vorschaubedingungen aus SQLiteStore (Schnittstelle.md); Belegherkunft des Ziels prüft
+    erst der Commit verbindlich. Ohne kind_of wird keine automatische Zuordnung angenommen.
+    """
+    references = dict(item.references)
+    if (not _is_finanzreport_row(item) or set(item.missing_fields) != {BANK_REFERENCE_MISSING}
+            or references.get("bank_reference_status") == "RECOGNIZED" or references.get("bank_reference")):
+        return None
+    if _no_match_warning(item) and not item.conflicts and len(item.movements) == 1:
+        movement = item.movements[0]
+        if (movement.movement_type == "cash" and movement.amount is not None and movement.amount.text != "0" and movement.currency
+                and movement.account_id and movement.date and movement.status == "ACTUAL"):
+            return "create"
+    if (kind_of is not None and not item.warnings and len(item.conflicts) == 1
+            and item.conflicts[0].code == ErrorCode.POSSIBLE_DUPLICATE and item.conflicts[0].related_event_id
+            and kind_of(item.conflicts[0].related_event_id) in AUTO_LINK_TARGET_KINDS):
+        return "link"
+    return None
+
+
+def _is_baader_trade(item) -> bool:
+    return (item.plugin_id, item.handler_id, item.kind) in BAADER_TRADES
+
+
+def _baader_linkable(item) -> bool:
+    """V10-31: Baader-Abrechnung nur als Zweitbeleg zu einer vorhandenen Kauf-/Verkaufsbuchung zuordenbar."""
+    return (_is_baader_trade(item) and item.review_status == "needs_review" and not item.warnings
+            and set(item.missing_fields) == {EXPECTED_ONLY_MISSING}
+            and any(value.code == ErrorCode.POSSIBLE_DUPLICATE and value.related_event_id for value in item.conflicts))
+
+
 def _unmatched_blocker(item) -> str | None:
     """Grund, warum „Als neue Buchung übernehmen“ hier nicht angeboten wird; None = anbieten.
 
@@ -392,14 +481,20 @@ def _unmatched_blocker(item) -> str | None:
     if not item.movements[0].account_id:
         return ("Geldkonto nicht zugeordnet – Konto mit passender Kennung unter „Konten & Depots“ anlegen bzw. ergänzen "
                 "und die Vorschau neu erstellen, oder die Zeile ignorieren.")
-    if any(not _is_bank_reference_point(value) for value in item.missing_fields) or item.warnings:
+    if any(not _is_bank_reference_point(value) for value in item.missing_fields) or (item.warnings and not _no_match_warning(item)):
         return "Außer der fehlenden Bankreferenz sind weitere Angaben offen."
+    if not _no_match_warning(item):
+        return "Die Vorschau enthält keine Kein-Treffer-Prüfung – „Vorschau aktualisieren“ wählen oder die Zeile ignorieren."
     return None
 
 
-def _resolved(item, decision: str | None) -> bool:
+def _resolved(item, decision: str | None, auto_action: str | None = None) -> bool:
     """Blockiert dieser Kandidat die Übernahme nicht mehr? Spiegelt nur die Entscheidungswirkung; commit_import prüft verbindlich."""
     if decision == "ignore":
+        return True
+    if decision is None and auto_action:
+        return True  # commit_import entscheidet selbst (Kein Treffer bzw. einziger exakter Treffer)
+    if decision == "link" and _baader_linkable(item) and _link_resolves_conflicts(item, decision):
         return True
     missing = item.missing_fields
     status_ok = item.review_status == "complete_candidate"
@@ -411,11 +506,11 @@ def _resolved(item, decision: str | None) -> bool:
     return not missing and status_ok and conflicts_ok
 
 
-def _bulk_unmatched(preview):
+def _bulk_unmatched(preview, auto=None):
     """Referenzlose Finanzreportzeilen, die „Alle als neue Buchung übernehmen“ erfassen darf."""
     decided = {value.candidate_id for value in preview.decisions}
     return tuple(item for item in preview.items if item.candidate_id not in decided
-                 and _is_finanzreport_row(item) and _unmatched_blocker(item) is None)
+                 and _is_finanzreport_row(item) and _unmatched_blocker(item) is None and item.candidate_id not in (auto or {}))
 
 
 def _bulk_acceptable(preview):
@@ -425,19 +520,21 @@ def _bulk_acceptable(preview):
                  and not item.missing_fields and not item.conflicts)
 
 
-def _bulk_summary(preview):
+def _bulk_summary(preview, auto=None):
     ready = len(_bulk_acceptable(preview))
-    unmatched = len(_bulk_unmatched(preview))
-    return {"ready": ready, "unmatched": unmatched, "others": _preview_summary(preview)["undecided"] - ready - unmatched}
+    unmatched = len(_bulk_unmatched(preview, auto))
+    return {"ready": ready, "unmatched": unmatched, "others": _preview_summary(preview, auto)["undecided"] - ready - unmatched}
 
 
-def _preview_summary(preview):
+def _preview_summary(preview, auto=None):
+    auto = auto or {}
     cash = sum(1 for item in preview.items for movement in item.movements if movement.movement_type == "cash")
     quantity = sum(1 for item in preview.items for movement in item.movements if movement.movement_type == "quantity")
     decisions = {value.candidate_id: value.decision.decision for value in preview.decisions}
     decided = set(decisions)
-    unresolved = sum(1 for item in preview.items if not _resolved(item, decisions.get(item.candidate_id)))
-    undecided = sum(1 for item in preview.items if item.review_status not in NO_DECISION_STATUSES and item.candidate_id not in decided)
+    unresolved = sum(1 for item in preview.items if not _resolved(item, decisions.get(item.candidate_id), auto.get(item.candidate_id)))
+    undecided = sum(1 for item in preview.items if item.review_status not in NO_DECISION_STATUSES and item.candidate_id not in decided
+                    and item.candidate_id not in auto)
     return {"events": len(preview.items), "cash": cash, "quantity": quantity, "unresolved": unresolved, "undecided": undecided}
 
 
@@ -758,13 +855,13 @@ def create_app(
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
             has_preview=preview is not None,
             preview_revision=preview.revision if preview else 0,
-            summary=_preview_summary(preview) if preview else {"events": 0, "cash": 0, "quantity": 0, "unresolved": 0, "undecided": 0},
+            summary=_preview_summary(preview, _auto_actions(workflow, preview)) if preview else {"events": 0, "cash": 0, "quantity": 0, "unresolved": 0, "undecided": 0},
             commit_report=commit_report,
             stale_preview=stale_preview,
             show_table_link=request.args.get("table") == "1",
             discard_available=discard_function() is not None,
             can_discard=bool(preview and not commit_report and job.state == "needs_review"),
-            bulk=_bulk_summary(preview) if preview else {"ready": 0, "others": 0},
+            bulk=_bulk_summary(preview, _auto_actions(workflow, preview)) if preview else {"ready": 0, "others": 0},
             bulk_accepted=request.args.get("accepted", type=int),
             action_error=action_error,
             status_labels=STATUS_LABELS,
@@ -827,7 +924,11 @@ def create_app(
                     return render_import_error(import_id, f"Prüfentscheidung nicht gespeichert: {blocker}", 400)
             elif _is_finanzreport_row(candidate) and action == "link" and not candidate.conflicts:
                 return render_import_error(import_id, "Prüfentscheidung nicht gespeichert: Für diese Zeile gibt es keinen bestehenden Vorgang zum Zuordnen.", 400)
-            elif candidate.review_status in IGNORE_ONLY_STATUSES and action != "ignore" and not (_is_finanzreport_row(candidate) and action == "link"):
+            elif _is_baader_trade(candidate) and action != "ignore" and not (action == "link" and _baader_linkable(candidate)):
+                return render_import_error(import_id, "Prüfentscheidung nicht gespeichert: Eine Baader-Abrechnung lässt sich nur als Zweitbeleg "
+                                           "einer passenden vorhandenen Kauf-/Verkaufsbuchung zuordnen oder ignorieren.", 400)
+            elif candidate.review_status in IGNORE_ONLY_STATUSES and action != "ignore" and not (_is_finanzreport_row(candidate) and action == "link") \
+                    and not _is_baader_trade(candidate):
                 return render_import_error(import_id, "Prüfentscheidung nicht gespeichert: Dieser Vorgangstyp ist nicht zur Übernahme freigegeben und kann nur ignoriert werden.", 400)
             target_id = None
             if action == "link":
@@ -864,7 +965,7 @@ def create_app(
         unmatched = request.form.get("mode") == "unmatched"
         decision = "accept_unmatched" if unmatched else "accept"
         accepted = 0
-        for candidate in (_bulk_unmatched(preview) if unmatched else _bulk_acceptable(preview)):
+        for candidate in (_bulk_unmatched(preview, _auto_actions(workflow, preview)) if unmatched else _bulk_acceptable(preview)):
             try:
                 preview = workflow.resolve_import_item(import_id, ConflictDecision(candidate.candidate_id, decision, candidate_revision=candidate.revision), preview.revision)
             except ApplicationError as error:
