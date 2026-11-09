@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_ui.html" import status_badge, icon %}
+{% from "_ui.html" import status_badge, icon, link_target_choice %}
 {% set active = "index" %}
 {% block head %}{% if job.state in ('queued', 'running') %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
 {% block title %}Importvorschau{% endblock %}
@@ -92,6 +92,25 @@
             </tbody>
           </table>
         {% else %}<p>Keine Geld- oder Mengenbewegung erkannt.</p>{% endif %}
+        {% if item.balance_checks %}
+          <table class="balance-checks" id="balance-checks-{{ item.candidate_id }}">
+            <caption>Saldenprüfung gegen Bestandsindex</caption>
+            <thead><tr><th>Saldo</th><th>Stichtag</th><th>Konto</th><th class="amount">laut Beleg</th><th class="amount">laut Index</th><th>Ergebnis</th></tr></thead>
+            <tbody>
+              {% for check in item.balance_checks %}
+                <tr data-balance-status="{{ check.status_code }}">
+                  <td>{{ check.type }}</td>
+                  <td>{{ check.as_of }}</td>
+                  <td>{{ check.account }}</td>
+                  <td class="amount">{{ check.reported }} {{ check.currency }}</td>
+                  <td class="amount">{{ check.indexed }}{% if check.indexed != "Unbekannt" %} {{ check.currency }}{% endif %}</td>
+                  <td><span class="badge badge-{{ check.tone }}">{{ check.status }}</span>{% if check.message %}<br><small{% if check.status_code == "mismatch" %} class="check-point"{% endif %}>{{ check.message }}</small>{% endif %}{% for source in check.evidence %}<br><small>{{ source }}</small>{% endfor %}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+          <p><small>Nur Nachweis: Eine Abweichung ändert keine Buchung und erzeugt keine Korrektur.</small></p>
+        {% endif %}
         {% for check in item.checks %}<p class="check-point">{{ check }}</p>{% endfor %}
         {% if item.status == "information" %}<p><strong>Information – keine Buchung.</strong></p>{% elif item.finanzreport %}<p><strong>Referenzlose Reportzeile:</strong> Der Finanzreport liefert keine Bankreferenz, Dubletten sind deshalb nicht automatisch erkennbar. Nur als neue Buchung übernehmen, wenn diese Zeile noch nicht gebucht ist; gebucht wird erst mit „Übernehmen“ unten.</p>
         {% if item.unmatched_blocker %}<p class="check-point">{{ item.unmatched_blocker }}</p>{% endif %}
@@ -100,7 +119,7 @@
           <input type="hidden" name="candidate_id" value="{{ item.candidate_id }}">
           <input type="hidden" name="candidate_revision" value="{{ item.candidate_revision }}">
           {% if not item.unmatched_blocker and item.decision != "accept_unmatched" %}<button name="decision" value="accept_unmatched" type="submit">Als neue Buchung übernehmen (ohne Bankreferenz)</button>{% endif %}
-          {% if item.related_event and item.decision != "link" %}<button name="decision" value="link" type="submit">Bestehender Buchung zuordnen</button>{% endif %}
+          {% if item.link_targets and item.decision != "link" %}{{ link_target_choice(item) }}<button name="decision" value="link" type="submit">Bestehender Buchung zuordnen</button>{% endif %}
           {% if item.decision != "ignore" %}<button name="decision" value="ignore" type="submit">Ignorieren (nicht buchen)</button>{% endif %}
         </form>{% elif item.status == "needs_review" %}<p><strong>Prüfung nötig – dieser Vorgangstyp ist noch nicht zur Übernahme freigegeben.</strong></p>{% if not item.decision_status %}<form method="post" action="{{ url_for('review_item', import_id=job.import_id) }}">
           <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
@@ -112,7 +131,7 @@
           <input type="hidden" name="candidate_id" value="{{ item.candidate_id }}">
           <input type="hidden" name="candidate_revision" value="{{ item.candidate_revision }}">
           <button name="decision" value="accept" type="submit">Kandidat prüfen / annehmen</button>
-          {% if item.related_event %}<button name="decision" value="link" type="submit">Als Ergänzungsbeleg zuordnen</button>{% endif %}
+          {% if item.link_targets %}{{ link_target_choice(item) }}<button name="decision" value="link" type="submit">Als Ergänzungsbeleg zuordnen</button>{% endif %}
           <button name="decision" value="ignore" type="submit">Ignorieren</button>
         </form>{% endif %}
         <details>

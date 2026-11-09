@@ -92,8 +92,8 @@ def is_zero_text(text: str | None) -> bool:
     return bool(text) and text != "Unbekannt" and text.lstrip("-").strip("0.") == ""
 
 
-# Offene Vorschauen werden nur unter den neuesten Importen gezählt; ältere fallen als „mind.“ auf.
-RECENT_IMPORT_WINDOW = 100
+# „Zuletzt importiert“ liest nur die neuesten Importe; offene Importe zählt der Kern (ImportPage.open_count, V10-47).
+RECENT_IMPORT_WINDOW = 5
 INSTRUMENT_BOOKING_LIMIT = 25  # Wertpapierseite zeigt die neuesten Buchungen; alle über „Alle Buchungen“
 
 IMPORT_STATUS_LABELS = {
@@ -138,6 +138,51 @@ def _account_label(workflow: ImportWorkflow, account_id: str | None) -> str:
     except ApplicationError:
         return "Konto nicht verfügbar"
     return account.name
+
+
+BALANCE_TYPE_LABELS = {"opening": "Anfangssaldo", "closing": "Endsaldo"}
+BALANCE_STATUS_LABELS = {"matched": "stimmt mit Bestandsindex überein", "mismatch": "Abweichung", "unknown": "Saldenprüfung entfällt"}
+BALANCE_STATUS_TONES = {"matched": "ok", "mismatch": "danger", "unknown": "neutral"}
+
+
+def _balance_checks(workflow: ImportWorkflow, item):
+    """V10-50: Belegsaldo und Bestandsindex nur anzeigen; keine Korrektur, kein Nachrechnen in der Oberfläche."""
+    return tuple({
+        "type": BALANCE_TYPE_LABELS.get(value.balance_type, value.balance_type),
+        "as_of": value.as_of.isoformat() if value.as_of else "Unbekannt",
+        "account": _account_label(workflow, value.account_id),
+        "reported": value.reported_amount.text if value.reported_amount is not None else "Unbekannt",
+        "indexed": value.indexed_amount.text if value.indexed_amount is not None else "Unbekannt",
+        "currency": value.currency or "",
+        "status_code": value.status,
+        "status": BALANCE_STATUS_LABELS.get(value.status, value.status),
+        "tone": BALANCE_STATUS_TONES.get(value.status, "neutral"),
+        "message": value.message,
+        "evidence": tuple(f"S. {source.page_number or '?'}: {source.excerpt}" for source in value.source_evidence if source.excerpt),
+    } for value in getattr(item, "balance_checks", ()))
+
+
+def _link_target_ids(item) -> tuple[str, ...]:
+    """Alle möglichen Zielvorgänge aus den Konflikten, in Kernreihenfolge, ohne Doppelte."""
+    return tuple(dict.fromkeys(value.related_event_id for value in item.conflicts if value.related_event_id))
+
+
+def _link_targets(workflow: ImportWorkflow, item):
+    """V10-51: Zielvorgänge zur ausdrücklichen Auswahl; Anzeige aus get_transaction, ohne eigene Trefferregel."""
+    targets = []
+    for event_id in _link_target_ids(item):
+        label = f"Vorgang {event_id[:8]}"
+        try:
+            summary = workflow.get_transaction(event_id).summary
+        except (ApplicationError, AttributeError):
+            summary = None
+        if summary is not None:
+            amount = f"{summary.amount.text} {summary.currency}" if summary.amount is not None and summary.currency else "Betrag siehe Details"
+            label = " · ".join(value for value in (
+                summary.booking_date.isoformat(), KIND_LABELS.get(summary.kind, summary.kind), amount,
+                short_description(summary.description, summary.kind)[0]) if value)
+        targets.append({"event_id": event_id, "label": label})
+    return tuple(targets)
 
 
 def _instrument_summaries(workflow: ImportWorkflow, item):
@@ -209,6 +254,7 @@ def _create_params(item, name, isin, wkn):
 def _present_preview(workflow: ImportWorkflow, preview):
     presented = []
     decisions = {value.candidate_id: value.decision.decision for value in preview.decisions}
+    decided_targets = {value.candidate_id: value.decision.target_id for value in preview.decisions if value.decision.decision == "link"}
     decision_labels = {"accept": "Kandidat angenommen", "link": "Als Ergänzungsbeleg zugeordnet", "ignore": "Kandidat ignoriert",
                        "accept_unmatched": "Als neue Buchung ohne Bankreferenz vorgemerkt"}
     for item in preview.items:
@@ -272,11 +318,24 @@ def _present_preview(workflow: ImportWorkflow, preview):
             checks.insert(0, "Prüfen: Entscheidung fehlt – Vorgangstyp nicht freigegeben; „Ignorieren“ wählen, um die übrigen Kandidaten zu übernehmen")
         elif decision_missing:
             checks.insert(0, "Prüfen: Entscheidung fehlt – „Kandidat prüfen / annehmen“ oder „Ignorieren“ wählen")
+        link_targets = _link_targets(workflow, item)
+        if decision_missing and len(link_targets) > 1:
+            checks.append(f"Prüfen: {len(link_targets)} mögliche Zielbuchungen – beim Zuordnen genau eine auswählen")
+        balance_checks = _balance_checks(workflow, item)
+        if not ignored:
+            checks.extend(f"Prüfen: Saldenabweichung – {value['message']}" for value in balance_checks if value["status_code"] == "mismatch")
+        decision_status = decision_labels.get(decisions.get(item.candidate_id))
+        if item.candidate_id in decided_targets:
+            target = next((value["label"] for value in link_targets if value["event_id"] == decided_targets[item.candidate_id]), None)
+            if target:
+                decision_status = f"{decision_status}: {target}"
         presented.append({
             "kind": item.suggested_kind or item.kind,
             "status": item.review_status,
             "decision_missing": decision_missing,
-            "decision_status": decision_labels.get(decisions.get(item.candidate_id)),
+            "decision_status": decision_status,
+            "link_targets": link_targets,
+            "balance_checks": balance_checks,
             "candidate_id": item.candidate_id,
             "candidate_revision": item.revision,
             "decision": decisions.get(item.candidate_id),
@@ -770,8 +829,17 @@ def create_app(
                 return render_import_error(import_id, "Prüfentscheidung nicht gespeichert: Für diese Zeile gibt es keinen bestehenden Vorgang zum Zuordnen.", 400)
             elif candidate.review_status in IGNORE_ONLY_STATUSES and action != "ignore" and not (_is_finanzreport_row(candidate) and action == "link"):
                 return render_import_error(import_id, "Prüfentscheidung nicht gespeichert: Dieser Vorgangstyp ist nicht zur Übernahme freigegeben und kann nur ignoriert werden.", 400)
-            related = next((value.related_event_id for value in candidate.conflicts if value.related_event_id), None)
-            workflow.resolve_import_item(import_id, ConflictDecision(candidate_id, "link" if action == "link" else action, target_id=related if action == "link" else None, candidate_revision=candidate.revision), preview.revision)
+            target_id = None
+            if action == "link":
+                # V10-51: nur ein angebotenes Ziel; bei mehreren muss der Nutzer ausdrücklich wählen.
+                targets = _link_target_ids(candidate)
+                chosen = request.form.get("target_id", "").strip()
+                if chosen and chosen not in targets:
+                    return render_import_error(import_id, "Prüfentscheidung nicht gespeichert: Die gewählte Zielbuchung gehört nicht zu diesem Kandidaten.", 400)
+                if not chosen and len(targets) > 1:
+                    return render_import_error(import_id, "Prüfentscheidung nicht gespeichert: Mehrere mögliche Zielbuchungen – bitte genau eine auswählen.", 400)
+                target_id = chosen or (targets[0] if targets else None)
+            workflow.resolve_import_item(import_id, ConflictDecision(candidate_id, action, target_id=target_id, candidate_revision=candidate.revision), preview.revision)
             # Zurück an die Stelle des entschiedenen Kandidaten statt an den Seitenanfang.
             return redirect(url_for("job_by_import", import_id=import_id, _anchor=f"candidate-{candidate_id}"), code=303)
         except ApplicationError as error:
@@ -944,12 +1012,25 @@ def create_app(
             }
         return render_template("overview.html", **context)
 
+    @app.context_processor
+    def navigation_counts():
+        """V10-47: „n offen“ an „Importe“ aus ImportPage.open_count; ohne Kernwert kein Zähler statt einer 0."""
+        if request.endpoint in (None, "static", "health", "instrument_logo"):
+            return {}
+        if "open_imports" in g:
+            return {"nav_open_imports": g.open_imports}  # Seite hat die Importliste bereits gelesen
+        try:
+            return {"nav_open_imports": getattr(workflow.store.list_imports(None, 1), "open_count", None)}
+        except (ApplicationError, sqlite3.Error, AttributeError):
+            return {}
+
     def recent_imports_summary():
-        """Neueste Importe und offene Vorschauen aus der ersten Seite der Importliste (begrenzt, keine Vollhistorie)."""
+        """Neueste Importe aus der ersten Seite der Importliste (begrenzt, keine Vollhistorie) und Zahl offener Importe."""
         try:
             page = workflow.store.list_imports(None, RECENT_IMPORT_WINDOW)
         except (ApplicationError, sqlite3.Error):
             return None
+        g.open_imports = getattr(page, "open_count", None)  # älterer Kern ohne Zähler: unbekannt, nicht 0
         return {
             "recent": tuple({
                 "job_id": item.job_id,
@@ -957,10 +1038,9 @@ def create_app(
                 "filenames": item.filenames,
                 "status_code": item.import_status,
                 "status": IMPORT_STATUS_LABELS.get(item.import_status, item.import_status),
-            } for item in page.items[:5]),
-            "open_previews": sum(1 for item in page.items if item.import_status == "preview"),
-            "open_previews_at_least": page.next_cursor is not None,
-            "window": RECENT_IMPORT_WINDOW,
+            } for item in page.items),
+            # V10-47: exakter Kernzähler (started/preview) unabhängig von der gelesenen Seite.
+            "open_previews": g.open_imports,
             "last_started": page.items[0].started_at.replace("T", " ")[:16] if page.items else None,
         }
 
@@ -972,6 +1052,7 @@ def create_app(
                    "branch": branch, "commit": commit, "profile": profile}
         try:
             page = workflow.store.list_imports(cursor, 100)
+            g.open_imports = getattr(page, "open_count", None)  # älterer Kern ohne Zähler: unbekannt, nicht 0
         except ApplicationError as error:
             context["error"] = "Importliste hat sich geändert; bitte von vorn laden." if error.code == ErrorCode.STALE_REVISION else error.message
             return render_template("imports.html", **context), 409 if error.code == ErrorCode.STALE_REVISION else 400

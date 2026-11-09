@@ -100,20 +100,26 @@ class OverviewTileTests(unittest.TestCase):
         self.assertIn('data-status="preview"', recent)
         self.assertIn(f'href="{job_url.replace(BASE_URL, "")}"', recent)
 
-    def test_open_preview_count_is_bounded_and_marked(self):
+    def test_open_count_comes_from_core_independent_of_page(self):
+        """V10-47: Kachel und Navigation zeigen ImportPage.open_count, nicht die Treffer der gelesenen Seite."""
         calls = []
         real = SQLiteStore.list_imports
 
-        def bounded(store, cursor=None, limit=100):
+        def counted(store, cursor=None, limit=100):
             calls.append(limit)
             page = real(store, cursor, limit)
-            return ImportPage(page.items, "7:100", page.data_revision)
-        with patch.object(SQLiteStore, "list_imports", bounded):
+            return ImportPage(page.items, "7:100", page.data_revision, open_count=7)
+        with patch.object(SQLiteStore, "list_imports", counted):
             html = self._overview(())
-        self.assertEqual(calls, [RECENT_IMPORT_WINDOW], "nur eine begrenzte Seite, keine Vollhistorie")
-        self.assertIn("mind. 0", html)
-        self.assertIn(f"unter den neuesten {RECENT_IMPORT_WINDOW}", html)
+        self.assertTrue(calls and max(calls) <= RECENT_IMPORT_WINDOW, "nur begrenzte Seiten, keine Vollhistorie")
+        tile = html[html.index('id="tile-open-previews"'):]
+        self.assertIn('<span class="tile-value">7</span>', tile)
+        self.assertNotIn("mind.", html)
+        self.assertIn('id="nav-open-imports"', html)
+        self.assertIn(">7 offen</span>", html)
 
+    def test_navigation_has_no_counter_without_open_imports(self):
+        self.assertNotIn('id="nav-open-imports"', self._overview(()))
 
 if __name__ == "__main__":
     unittest.main()

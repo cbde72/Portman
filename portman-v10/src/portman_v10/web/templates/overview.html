@@ -37,8 +37,8 @@
     {% if imports_summary %}
       <a class="tile{% if imports_summary.open_previews %} tile-attention{% endif %}" href="{{ url_for('imports_page') }}" id="tile-open-previews">
         <span class="tile-label">Offene Vorschauen</span>
-        <span class="tile-value">{% if imports_summary.open_previews_at_least %}mind. {% endif %}{{ imports_summary.open_previews }}</span>
-        <span class="tile-note">{% if imports_summary.open_previews %}warten auf Prüfung und Übernahme{% else %}nichts offen{% endif %}{% if imports_summary.open_previews_at_least %} · unter den neuesten {{ imports_summary.window }}{% endif %}</span>
+        <span class="tile-value">{{ "Unbekannt" if imports_summary.open_previews is none else imports_summary.open_previews }}</span>
+        <span class="tile-note">{% if imports_summary.open_previews is none %}Zähler im Datenkern nicht verfügbar{% elif imports_summary.open_previews %}laufen noch oder warten auf Prüfung und Übernahme{% else %}nichts offen{% endif %}</span>
       </a>
       <a class="tile" href="{{ url_for('imports_page') }}" id="tile-last-import">
         <span class="tile-label">Letzter Import</span>

@@ -23,6 +23,17 @@
 </div>
 {%- endmacro %}
 
+{% macro link_target_choice(item) -%}
+{% if item.link_targets|length == 1 %}{% set target = item.link_targets[0] %}
+<p class="link-target"><input type="hidden" name="target_id" value="{{ target.event_id }}">Zielbuchung: <a href="{{ url_for('transaction_detail', event_id=target.event_id) }}" target="_blank" rel="noopener">{{ target.label }}</a></p>
+{% else %}
+<fieldset class="link-targets" id="link-targets-{{ item.candidate_id }}">
+  <legend>Mögliche Zielbuchungen – genau eine auswählen (keine automatische Zuordnung)</legend>
+  {% for target in item.link_targets %}<label><input type="radio" name="target_id" value="{{ target.event_id }}"> {{ target.label }}</label> <a href="{{ url_for('transaction_detail', event_id=target.event_id) }}" target="_blank" rel="noopener">ansehen</a><br>{% endfor %}
+</fieldset>
+{% endif %}
+{%- endmacro %}
+
 {% macro empty_state(text, action_url=None, action_label=None, id=None) -%}
 <div class="empty-state"{% if id %} id="{{ id }}"{% endif %}>
   <p>{{ text }}</p>
