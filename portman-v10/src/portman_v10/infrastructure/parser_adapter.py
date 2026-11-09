@@ -599,13 +599,23 @@ class PortmanParserAdapter:
                 if len(matches) == 1:
                     tax_identifiers.append(matches[0])
             tax_account_id = tax_identifiers[0] if tax_identifiers and len(set(tax_identifiers)) == 1 else None
-            tax_as_of = tax.accrual_date or (_value(tax.booking_date) if isinstance(_value(tax.booking_date), date) else event.event_date)
+            tax_accrual_date = _value(tax.accrual_date)
+            tax_as_of = tax_accrual_date if isinstance(tax_accrual_date, date) else None
             for component in tax.components:
                 components.append(PreviewComponent("tax", component.kind, _exact(component.amount), component.currency, "explanatory", False))
             for field_name in ("assessment_basis", "advance_before_partial_exemption", "taxable_amount", "stated_tax_liability", "actually_withheld_tax", "distributions", "exemption_order_used", "loss_offset_used"):
                 value = _value(getattr(tax, field_name))
+                evidence_attribute = f"{field_name}_evidence_ids"
+                has_field_evidence = hasattr(tax, evidence_attribute)
+                field_evidence_ids = tuple(getattr(tax, evidence_attribute, ()))
+                if field_name == "exemption_order_used" and field_evidence_ids:
+                    # The persisted consumption uses amount, tax year and accrual date together.
+                    field_evidence_ids += tuple(getattr(tax, "tax_year_evidence_ids", ()))
+                    field_evidence_ids += tuple(getattr(tax, "accrual_date_evidence_ids", ()))
+                if not has_field_evidence and not field_evidence_ids:
+                    field_evidence_ids = tuple(tax.evidence_ids)
                 components.append(PreviewComponent("tax_detail", field_name, _exact(value), tax.currency, "explanatory", False,
-                                                   tax.tax_event_id, tax.tax_year, tax_account_id, tuple(tax.evidence_ids), tax_as_of))
+                                                   tax.tax_event_id, tax.tax_year, tax_account_id, field_evidence_ids, tax_as_of))
         for cost in event.cost_events:
             components.append(PreviewComponent("cost", cost.kind, _exact(cost.amount), cost.currency,
                                                 "informational" if cost.informational else "explanatory", False))
@@ -686,6 +696,8 @@ class PortmanParserAdapter:
             evidence_ids.update(fee.evidence_ids)
         for tax in event.tax_events:
             evidence_ids.update(tax.evidence_ids)
+            for field_name in ("tax_year", "accrual_date", "exemption_order_used"):
+                evidence_ids.update(getattr(tax, f"{field_name}_evidence_ids", ()))
         for cost in event.cost_events:
             evidence_ids.update(cost.evidence_ids)
         for trade in event.trades:

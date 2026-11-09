@@ -1526,14 +1526,14 @@ Referenz: A2HMANUALFIELD"""
         preview = self.workflow.get_import_preview(job.import_id)
         self.assertEqual(preview.documents[0].handler_id, "wertpapierkauf")
         self.assertEqual(preview.documents[0].parser_package_version, parser_version)
-        self.assertEqual(preview.documents[0].parser_api_version, "0.7")
+        self.assertEqual(preview.documents[0].parser_api_version, "0.8")
         self.assertTrue(preview.documents[0].extraction_preparation_version)
         item = preview.items[0]
         self.assertEqual(item.document_name, "purchase.pdf")
         self.assertEqual(item.plugin_version, "2.0")
-        self.assertEqual(item.parser_schema_version, "1.7.0")
+        self.assertEqual(item.parser_schema_version, "1.8.0")
         self.assertEqual(item.parser_package_version, parser_version)
-        self.assertEqual(item.parser_api_version, "0.7")
+        self.assertEqual(item.parser_api_version, "0.8")
         self.assertEqual(set(item.account_ids), {self.cash.account_id, self.depot.account_id})
         self.assertNotIn(other_context.account_id, item.account_ids)
         self.assertEqual(item.instrument_ids, (self.instrument.instrument_id,))
@@ -1542,7 +1542,9 @@ Referenz: A2HMANUALFIELD"""
         self.assertEqual([(c.kind, c.amount.text, c.counts_as_movement) for c in item.components if c.amount is not None], [("provision", "1.5", False), ("settlement_amount", "126.5", False)])
         self.assertTrue(any(component.kind == "price" and component.amount is None for component in item.components))
         self.assertEqual(next(value for value in item.dates if value.meaning == "trade_date").unknown_reason, "not_found")
-        self.assertEqual(set(item.original_text.splitlines()), {"Zu Ihren Lasten EUR 126,50", "DE0008474511"})
+        self.assertEqual(set(item.original_text.splitlines()), {
+            "Zu Ihren Lasten EUR 126,50", "DE0008474511", "Valuta 01.07.2026",
+        })
         self.assertTrue(item.source_evidence)
         self.assertEqual(item.review_status, "needs_review")
 
@@ -2046,6 +2048,9 @@ Zu Ihren Lasten EUR 49,92"""
         self.assertEqual(preview.items[0].review_status, "information")
         self.assertFalse(preview.items[0].movements)
         self.assertTrue(any(item.category == "tax_detail" and item.kind == "taxable_amount" for item in preview.items[0].components))
+        exemption_use = next(item for item in preview.items[0].components
+                             if item.category == "tax_detail" and item.kind == "exemption_order_used")
+        self.assertIsNone(exemption_use.amount)
 
     def test_confirmed_tax_information_import_persists_only_supported_exemption_use(self):
         subject = self.workflow.save_tax_subject(TaxSubjectInput(
@@ -2056,7 +2061,7 @@ Zu Ihren Lasten EUR 49,92"""
         ))
         source = ("comdirect\nSteuerliche Behandlung: Vorabpauschale\nSteuerlicher Zufluss 20.05.2026\n"
                   "Vorabpauschale EUR 5,00\nSteuerbemessungsgrundlage EUR 4,00\nKapitalertragsteuer EUR 1,00\n"
-                  "Freistellungsauftrag EUR 2,00\nIBAN DE00000000000000000001\nDepotnummer: 123456")
+                  "Verbrauch des Freistellungsauftrags EUR 2,00\nIBAN DE00000000000000000001\nDepotnummer: 123456")
         uploaded = self._upload(source, "tax-consumption.pdf")
         job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 10)
         preview = self.workflow.get_import_preview(job.import_id)
@@ -2064,6 +2069,14 @@ Zu Ihren Lasten EUR 49,92"""
                              if value.category == "tax_detail" and value.kind == "exemption_order_used")
         self.assertEqual(tax_component.amount, ExactValue("2"))
         self.assertEqual(tax_component.tax_account_id, self.depot.account_id)
+        self.assertEqual(tax_component.tax_year, 2026)
+        self.assertEqual(tax_component.tax_as_of, date(2026, 5, 20))
+        self.assertTrue(tax_component.source_evidence_ids)
+        evidence_by_id = {item.evidence_id: item for item in preview.items[0].source_evidence}
+        self.assertTrue(any(evidence_by_id[value].field == "exemption_order_consumed"
+                            for value in tax_component.source_evidence_ids))
+        self.assertTrue(any(evidence_by_id[value].field in {"tax_year", "accrual_date"}
+                            for value in tax_component.source_evidence_ids))
         self.assertIsNone(self.workflow.get_tax_summary(subject.tax_subject_id, 2026).used)
 
         report = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "tax-info-commit"))
@@ -2090,6 +2103,20 @@ Zu Ihren Lasten EUR 49,92"""
         repeat_rollback = self.workflow.preview_rollback(RollbackSelection((repeat.import_id,)))
         self.workflow.execute_rollback(ExecuteRollback(repeat_rollback.plan_id, repeat_rollback.revision, "tax-info-repeat-rollback"))
         self.assertEqual(self.workflow.get_tax_summary(subject.tax_subject_id, 2026).completeness, "unknown")
+
+    def test_tax_consumption_does_not_use_booking_or_document_date_as_accrual_date(self):
+        source = ("comdirect\nSteuerliche Behandlung: Vorabpauschale\nSteuerjahr 2026\n"
+                  "Buchungstag 02.07.2026\nDokumentdatum 03.07.2026\n"
+                  "Vorabpauschale EUR 5,00\nSteuerbemessungsgrundlage EUR 4,00\n"
+                  "Kapitalertragsteuer EUR 1,00\nVerbrauch des Freistellungsauftrags EUR 2,00\n"
+                  "IBAN DE00000000000000000001\nDepotnummer: 123456")
+        uploaded = self._upload(source, "tax-no-accrual-date.pdf")
+        job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 10)
+        preview = self.workflow.get_import_preview(job.import_id)
+        tax_component = next(value for value in preview.items[0].components
+                             if value.category == "tax_detail" and value.kind == "exemption_order_used")
+        self.assertEqual(tax_component.tax_year, 2026)
+        self.assertIsNone(tax_component.tax_as_of)
 
     def test_tax_consumption_on_shared_account_is_not_assigned_to_either_owner(self):
         first = self.workflow.save_tax_subject(TaxSubjectInput(
@@ -2154,7 +2181,7 @@ Freistellungsauftrag EUR 0,00"""
 
     def test_real_pinned_comdirect_tax_notice_handlers_keep_bases_out_of_cash_movements(self):
         samples = (
-            ("investment_ausschuettung", "comdirect\nSteuerliche Behandlung: Investment-Ausschüttung\nBruttoertrag EUR 5,00\nKapitalertragsteuer EUR 1,00\nSteuerbemessungsgrundlage EUR 4,00\nFreistellungsauftrag EUR 2,00\nIBAN DE00000000000000000001\nDepotnummer: 123456", {"taxable_amount": "4", "exemption_order_used": "2"}),
+            ("investment_ausschuettung", "comdirect\nSteuerliche Behandlung: Investment-Ausschüttung\nBruttoertrag EUR 5,00\nKapitalertragsteuer EUR 1,00\nSteuerbemessungsgrundlage EUR 4,00\nVerbrauch des Freistellungsauftrags EUR 2,00\nIBAN DE00000000000000000001\nDepotnummer: 123456", {"taxable_amount": "4", "exemption_order_used": "2"}),
             ("dividende_steuer_inland", "comdirect\nSteuerliche Behandlung: Dividende\nBruttoertrag EUR 5,00\nKapitalertragsteuer EUR 1,00\nKirchensteuer EUR 0,10\nSteuerbemessungsgrundlage EUR 4,00\nIBAN DE00000000000000000001\nDepotnummer: 123456", {"taxable_amount": "4", "actually_withheld_tax": "1.1"}),
         )
         for handler, source, expected_details in samples:
