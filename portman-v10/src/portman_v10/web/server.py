@@ -35,6 +35,8 @@ from portman_v10.web.transactions import (
     COMPLETENESS_LABELS, COMPLETENESS_TONES, KIND_LABELS, filter_from_args, search_from_filter, short_description,
 )
 from portman_v10.web.transactions import completeness_details
+from portman_v10.web.tax import TaxFormError, parse_year as parse_tax_year, summary_view as tax_summary_view
+from portman_v10.web.tax import order_input_from_form as exemption_order_input, subject_input_from_form as tax_subject_input
 from portman_v10.web.instruments import form_from_request as instrument_form_from_request
 from portman_v10.web.openings import OpeningFormError, opening_input_from_form
 from portman_v10.web.overview import STEPS, parse_anchor, shift
@@ -2172,7 +2174,8 @@ def create_app(
             message = "Die Regel wurde inzwischen geändert; bitte neu laden." if stale else failure.message
             return render_categories(error=f"Regel nicht gespeichert: {message}", status=409 if stale else 400, **retry)
         separator = "&" if "?" in back else "?"
-        return redirect(f"{back}{separator}rule_saved=1", code=303)  # Gegenpartei nicht in die URL
+        outcome = "changed" if rule_id else "1"
+        return redirect(f"{back}{separator}rule_saved={outcome}", code=303)  # Gegenpartei nicht in die URL
 
     @app.post("/transactions/<event_id>/category")
     def assign_category(event_id: str):
@@ -2211,6 +2214,93 @@ def create_app(
             "return_to": url_for("transaction_detail", event_id=event_id),
             "event_id": event_id, "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
         }
+
+    # --- V10-70/23/24: Steuerbezüge und Freistellungsaufträge (Rechnung nur im Kern) ---
+    def tax_available() -> bool:
+        return hasattr(workflow, "list_tax_subjects")
+
+    def account_names() -> dict[str, str]:
+        return {account.account_id: account.name for account in all_accounts()}
+
+    def tax_csrf() -> str:
+        return session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))
+
+    def render_tax_list(*, error=None, status=200, form=None):
+        year = parse_tax_year(request.args.get("year"), date.today())
+        rows, accounts = [], ()
+        if tax_available():
+            try:
+                accounts = all_accounts()
+                names = {account.account_id: account.name for account in accounts}
+                for subject in all_pages(workflow.list_tax_subjects):
+                    rows.append({"subject": subject, "accounts": tuple(names.get(item, item) for item in subject.account_ids),
+                                 "summary": tax_summary_view(workflow.get_tax_summary(subject.tax_subject_id, year))})
+            except ApplicationError as failure:
+                error = error or failure.message
+        return render_template(
+            "tax.html", available=tax_available(), rows=tuple(rows), accounts=accounts, year=year, error=error,
+            form=form or {}, saved=request.args.get("saved"), csrf_token=tax_csrf(),
+            branch=branch, commit=commit, profile=profile), status
+
+    def render_tax_subject(tax_subject_id: str, *, error=None, status=200, order_form=None, subject_form=None):
+        year = parse_tax_year(request.args.get("year") or (order_form or {}).get("tax_year"), date.today())
+        try:
+            subject = workflow.get_tax_subject(tax_subject_id)
+            summary = tax_summary_view(workflow.get_tax_summary(tax_subject_id, year))
+            accounts = all_accounts()
+        except ApplicationError as failure:
+            if failure.code == ErrorCode.NOT_FOUND:
+                abort(404, description=failure.message)
+            raise
+        names = {account.account_id: account.name for account in accounts}
+        return render_template(
+            "tax_subject.html", subject=subject, summary=summary, year=year, accounts=accounts,
+            subject_accounts=tuple(names.get(item, item) for item in subject.account_ids),
+            error=error, saved=request.args.get("saved"), order_form=order_form or {}, subject_form=subject_form,
+            csrf_token=tax_csrf(), branch=branch, commit=commit, profile=profile), status
+
+    @app.get("/tax")
+    def tax_page():
+        return render_tax_list()
+
+    @app.post("/tax")
+    def save_tax_subject():
+        if not tax_available():
+            return render_tax_list(error="Steuerbezüge sind im Datenkern noch nicht verfügbar.", status=501)
+        subject_id = request.form.get("tax_subject_id", "").strip()
+        form = {"bank_owner_context": request.form.get("bank_owner_context", ""), "owner_label": request.form.get("owner_label", ""),
+                "account_ids": tuple(request.form.getlist("account_ids"))}
+        retry = (lambda message, code: render_tax_subject(subject_id, error=message, status=code, subject_form=form)) if subject_id \
+            else (lambda message, code: render_tax_list(error=message, status=code, form=form))
+        try:
+            saved = workflow.save_tax_subject(tax_subject_input(request.form))
+        except TaxFormError as failure:
+            return retry(f"Steuerbezug nicht gespeichert: {failure}", 400)
+        except ApplicationError as failure:
+            stale = failure.code == ErrorCode.STALE_REVISION
+            message = "Der Steuerbezug wurde inzwischen geändert; bitte neu laden." if stale else failure.message
+            return retry(f"Steuerbezug nicht gespeichert: {message}", 409 if stale else 400)
+        return redirect(url_for("tax_subject_page", tax_subject_id=saved.tax_subject_id, saved="subject"), code=303)
+
+    @app.get("/tax/<tax_subject_id>")
+    def tax_subject_page(tax_subject_id: str):
+        return render_tax_subject(tax_subject_id)
+
+    @app.post("/tax/<tax_subject_id>/order")
+    def save_exemption_order(tax_subject_id: str):
+        form = {key: request.form.get(key, "") for key in ("tax_year", "valid_from", "valid_to", "amount", "expected_revision")}
+        try:
+            order = workflow.save_exemption_order(exemption_order_input(request.form, tax_subject_id))
+        except TaxFormError as failure:
+            return render_tax_subject(tax_subject_id, error=f"Freistellungsauftrag nicht gespeichert: {failure}", status=400, order_form=form)
+        except ApplicationError as failure:
+            if failure.code == ErrorCode.NOT_FOUND:
+                abort(404, description=failure.message)
+            stale = failure.code == ErrorCode.STALE_REVISION
+            message = "Der Auftrag wurde inzwischen geändert; bitte neu laden." if stale else failure.message
+            return render_tax_subject(tax_subject_id, error=f"Freistellungsauftrag nicht gespeichert: {message}",
+                                      status=409 if stale else 400, order_form=form)
+        return redirect(url_for("tax_subject_page", tax_subject_id=tax_subject_id, year=order.tax_year, saved="order"), code=303)
 
     @app.get("/documents/<document_id>")
     def open_document(document_id: str):

@@ -135,6 +135,7 @@ class WebCategoryTests(unittest.TestCase):
         changed = self._post("/categories/rules", rule_id=rule.rule_id, expected_revision=str(rule.revision),
                              counterparty=rule.counterparty, category_id=water.category_id)  # Häkchen fehlt → deaktiviert
         self.assertEqual(changed.status_code, 303)
+        self.assertIn("Regel geändert.", self._get(changed.headers["Location"].replace(BASE_URL, "")))
         current = self.workflow.list_cash_flow_category_rules().items[0]
         self.assertEqual((current.category_id, current.enabled, current.revision), (water.category_id, False, rule.revision + 1))
         self.assertIn('data-enabled="0"', self._get("/categories"))

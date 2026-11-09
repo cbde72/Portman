@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% from "_ui.html" import empty_state %}
+{% set active = "tax_page" %}
+{% block title %}Freistellungsaufträge{% endblock %}
+{% block content %}
+  <h1>Freistellungsaufträge {{ year }}</h1>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if not available %}
+    <p class="warning" id="tax-unavailable">Steuerbezüge sind im Datenkern noch nicht verfügbar (V10-70).</p>
+  {% else %}
+    <nav class="toolbar" aria-label="Steuerjahr">
+      <a id="previous-year" href="{{ url_for('tax_page', year=year - 1) }}">← {{ year - 1 }}</a>
+      <a id="next-year" href="{{ url_for('tax_page', year=year + 1) }}">{{ year + 1 }} →</a>
+    </nav>
+    <p>Ein Steuerbezug fasst die Konten und Depots zusammen, für die bei einer Bank ein Freistellungsauftrag gilt. Gleiche Banknamen werden nicht zusammengelegt. Verbrauch und Rest berechnet der Datenkern aus den belegten Steuerbescheinigungen; fehlende Belege bleiben „Unbekannt“.</p>
+
+    {% if rows %}
+      <table id="tax-subject-list">
+        <thead><tr><th>Bank/Inhaberbezug</th><th>Konten</th><th class="amount">Auftrag</th><th class="amount">Verbraucht</th><th class="amount">Verfügbar</th><th>Quellenstand</th><th>Status</th></tr></thead>
+        <tbody>
+          {% for row in rows %}
+            <tr id="tax-{{ row.subject.tax_subject_id }}">
+              <td><a href="{{ url_for('tax_subject_page', tax_subject_id=row.subject.tax_subject_id, year=year) }}">{{ row.subject.bank_owner_context }}</a><br><small>{{ row.subject.owner_label }}</small></td>
+              <td>{{ row.accounts | join(", ") }}</td>
+              <td class="amount">{% if row.summary.order %}{{ row.summary.order.amount }} EUR{% else %}<span class="inactive">kein Auftrag</span>{% endif %}</td>
+              <td class="amount">{{ row.summary.used }}{% if row.summary.used != "Unbekannt" %} EUR{% endif %}</td>
+              <td class="amount">{{ row.summary.available }}{% if row.summary.available != "Unbekannt" %} EUR{% endif %}</td>
+              <td>{{ row.summary.source_as_of }}</td>
+              <td><span class="badge badge-{{ row.summary.tone }}" data-status="{{ row.summary.completeness_code }}">{{ row.summary.completeness }}</span></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      {{ empty_state("Noch keine Steuerbezüge.", "#tax-subject-form", "Steuerbezug anlegen") }}
+    {% endif %}
+
+    <h2>Neuer Steuerbezug</h2>
+    {% if accounts %}
+      <form method="post" action="{{ url_for('save_tax_subject') }}" id="tax-subject-form" class="card">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <div class="field"><label for="bank-owner">Bank/Inhaberbezug</label><input id="bank-owner" name="bank_owner_context" value="{{ form.bank_owner_context or '' }}" required maxlength="200" placeholder="z. B. comdirect – Einzelperson"></div>
+        <div class="field"><label for="owner-label">Bezeichnung</label><input id="owner-label" name="owner_label" value="{{ form.owner_label or '' }}" required maxlength="200" placeholder="z. B. Max Muster"></div>
+        <fieldset>
+          <legend>Konten und Depots</legend>
+          {% for account in accounts %}
+            <label class="inline-check"><input type="checkbox" name="account_ids" value="{{ account.account_id }}"{% if account.account_id in (form.account_ids or ()) %} checked{% endif %}> {{ account.name }}</label><br>
+          {% endfor %}
+        </fieldset>
+        <button type="submit">Steuerbezug anlegen</button>
+      </form>
+    {% else %}
+      <p>Zuerst unter „Konten &amp; Depots“ ein Konto oder Depot anlegen.</p>
+    {% endif %}
+  {% endif %}
+{% endblock %}

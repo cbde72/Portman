@@ -6,7 +6,8 @@
   <h1>Kategorien und Regeln</h1>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   {% if saved %}<p class="notice" role="status">Kategorie gespeichert: {{ saved }}</p>{% endif %}
-  {% if rule_saved %}<p class="notice" role="status" id="rule-saved">Regel gespeichert; Buchungen mit genau dieser Gegenpartei erhalten den Vorschlag.</p>{% endif %}
+  {% if rule_saved == "changed" %}<p class="notice" role="status" id="rule-saved">Regel geändert.</p>
+  {% elif rule_saved %}<p class="notice" role="status" id="rule-saved">Regel gespeichert; Buchungen mit genau dieser Gegenpartei erhalten den Vorschlag.</p>{% endif %}
   {% if not available %}
     <p class="warning" id="categories-unavailable">Kategorien sind im Datenkern noch nicht verfügbar (V10-65).</p>
   {% else %}
