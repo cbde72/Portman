@@ -54,7 +54,7 @@ class WebTransactionsTests(unittest.TestCase):
     def test_navigation_and_all_bookings_newest_first_including_deactivated(self):
         html = self._get("/transactions")
         self.assertIn('aria-current="page">', html)
-        self.assertIn(">Buchungen</a>", html)
+        self.assertRegex(html, r'>Buchungen( <span class="nav-count nav-count-neutral" id="nav-booking-count"[^>]*>\d+</span>)?</a>')
         table = self._list(html)
         self.assertLess(table.index("2026-01-03"), table.index("2026-01-02"))
         self.assertLess(table.index("2026-01-02"), table.index("2025-06-01"))

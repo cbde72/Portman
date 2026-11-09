@@ -69,6 +69,9 @@
       <section id="candidate-{{ item.candidate_id }}">
         <h3>{{ item.kind }} {{ status_badge(item.status, status_labels.get(item.status, item.status)) }}</h3>
         {% if item.decision_status %}<p id="review-status-{{ item.candidate_id }}" role="status"><strong>Prüfentscheidung gespeichert: {{ item.decision_status }}.</strong> Noch nicht gebucht; Übernahme erfolgt separat.</p>{% endif %}
+        {% if item.counterparty or item.purpose %}
+          <p class="party-purpose">{% if item.counterparty %}<strong>Gegenpartei:</strong> {{ item.counterparty }}{% endif %}{% if item.counterparty and item.purpose %} · {% endif %}{% if item.purpose %}<strong>Verwendungszweck:</strong> {{ item.purpose }}{% endif %}</p>
+        {% endif %}
         {% if item.instruments %}
           <p><strong>Wertpapier:</strong>
             {% for instrument in item.instruments %}

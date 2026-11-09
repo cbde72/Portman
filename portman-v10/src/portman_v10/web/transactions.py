@@ -45,6 +45,8 @@ class TransactionFilter:
     instrument_id: str = ""
     kind: str = ""
     completeness: str = ""
+    counterparty: str = ""
+    purpose: str = ""
     date_from: str = ""
     date_to: str = ""
     currency: str = ""
@@ -55,7 +57,7 @@ class TransactionFilter:
 
     @property
     def active(self) -> bool:
-        return any((self.text, self.account_ids, self.instrument_id, self.kind, self.completeness, self.date_from,
+        return any((self.text, self.account_ids, self.instrument_id, self.kind, self.completeness, self.counterparty, self.purpose, self.date_from,
                     self.date_to, self.currency, self.minimum, self.maximum, self.active_only))
 
 
@@ -66,6 +68,8 @@ def filter_from_args(args) -> TransactionFilter:
         "instrument_id": args.get("instrument", "").strip(),
         "kind": args.get("kind", "").strip(),
         "completeness": args.get("status", "").strip(),
+        "counterparty": args.get("counterparty", "").strip(),
+        "purpose": args.get("purpose", "").strip(),
         "date_from": args.get("from", "").strip(),
         "date_to": args.get("to", "").strip(),
         "currency": args.get("currency", "").strip().upper(),
@@ -76,7 +80,8 @@ def filter_from_args(args) -> TransactionFilter:
     # Dieselben Parameter für „Weitere Buchungen“ (Cursor kommt hinzu).
     query_args = {key: value for key, value in (
         ("q", values["text"]), ("account", list(values["account_ids"])), ("instrument", values["instrument_id"]),
-        ("kind", values["kind"]), ("status", values["completeness"]), ("from", values["date_from"]), ("to", values["date_to"]),
+        ("kind", values["kind"]), ("status", values["completeness"]), ("counterparty", values["counterparty"]),
+        ("purpose", values["purpose"]), ("from", values["date_from"]), ("to", values["date_to"]),
         ("currency", values["currency"]), ("min", values["minimum"]), ("max", values["maximum"]),
         ("active_only", "1" if values["active_only"] else ""),
     ) if value}
@@ -95,6 +100,9 @@ def search_from_filter(value: TransactionFilter, cursor: str | None) -> Search:
         instrument_ids=(value.instrument_id,) if value.instrument_id else (),
         kinds=(value.kind,) if value.kind else (),
         completeness=value.completeness or None,
+        # V10-52: nur belegte Gegenpartei/Verwendungszweck werden durchsucht; der Kern filtert datenbankseitig.
+        **({"counterparty": value.counterparty} if value.counterparty else {}),
+        **({"purpose": value.purpose} if value.purpose else {}),
         date_from=date_from_text(value.date_from, "Von", required=False),
         date_to=date_from_text(value.date_to, "Bis", required=False),
         currency=value.currency or None,

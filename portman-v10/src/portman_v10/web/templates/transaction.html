@@ -6,6 +6,8 @@
   <p><a href="{{ back_url }}">← Alle Buchungen</a></p>
   <h1>{{ summary.kind }} am {{ summary.date }}</h1>
   <dl>
+    {% if summary.counterparty %}<dt>Gegenpartei</dt><dd id="counterparty">{{ summary.counterparty }}</dd>{% endif %}
+    {% if summary.purpose %}<dt>Verwendungszweck</dt><dd id="purpose">{{ summary.purpose }}</dd>{% endif %}
     <dt>Beschreibung</dt><dd>{{ summary.description }}</dd>
     <dt>Betrag</dt><dd class="{% if summary.tone %}amount-{{ summary.tone }}{% endif %}">{{ summary.amount }}</dd>
     <dt>Status</dt><dd><span class="badge badge-{{ summary.status_tone }}" data-status="{{ summary.status_code }}">{{ summary.status }}</span>{% if not summary.active %} · Konto deaktiviert{% endif %} · Revision {{ revision }}</dd>

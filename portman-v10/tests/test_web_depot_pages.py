@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import patch
 
 from portman_v10.application.contracts import (
-    AccountInput, ApplicationError, BalanceLine, Overview, ErrorCode, InstrumentIdentifier, InstrumentInput, OpeningBalanceInput,
+    AccountInput, ApplicationError, BalanceHistoryPage, BalanceHistoryPoint, BalanceLine, Overview, ErrorCode, InstrumentIdentifier,
+    InstrumentInput, OpeningBalanceInput,
 )
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
@@ -122,6 +123,41 @@ class WebDepotPagesTests(unittest.TestCase):
         self.assertIn(f'href="/transactions?instrument={self.fund.instrument_id}"', html)
         early = self._get(f"/instruments/{self.fund.instrument_id}?date=2026-01-04")
         self.assertNotIn("Depot B", self._section(early, 'id="instrument-holdings"'), "Depot B erst ab 5. Januar")
+
+    def test_history_lists_change_days_up_to_the_as_of_date(self):
+        """V10-69: Verlauf direkt aus list_balance_history, nur bis zum Stichtag."""
+        html = self._get(f"/instruments/{self.fund.instrument_id}?date=2026-02-01")
+        history = self._section(html, 'id="balance-history"')
+        self.assertLess(history.index("2026-01-03"), history.index("2026-01-05"), "älteste zuerst")
+        self.assertIn("Depot A", history)
+        self.assertIn("0.125 Stück", history)
+        self.assertIn("Depot B", history)
+        early = self._section(self._get(f"/instruments/{self.fund.instrument_id}?date=2026-01-04"), 'id="balance-history"')
+        self.assertNotIn("2026-01-05", early)
+        depot = self._section(self._get(f"/accounts/{self.depot.account_id}?date=2026-02-01"), 'id="balance-history"')
+        self.assertIn("2026-01-03", depot)
+        self.assertIn("Indexfonds", depot)
+        self.assertNotIn("Depot B", depot, "nur das eigene Depot")
+        before = self._get(f"/accounts/{self.depot.account_id}?date=2026-01-01")
+        self.assertIn('id="history-empty"', before)
+
+    def test_history_pages_and_reports_stale_cursor(self):
+        point = BalanceHistoryPoint(self.depot.account_id, date(2026, 1, 3), None, None, None, self.fund.instrument_id, "unknown")
+        calls = []
+
+        def history(_workflow, **arguments):
+            calls.append(arguments)
+            if arguments["cursor"] == "alt":
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Cursor veraltet")
+            return BalanceHistoryPage((point,), "c2", 9)
+        with patch.object(ImportWorkflow, "list_balance_history", history):
+            html = self._get(f"/instruments/{self.fund.instrument_id}?date=2026-02-01")
+            stale = self._get(f"/instruments/{self.fund.instrument_id}?date=2026-02-01&history_cursor=alt")
+        self.assertEqual((calls[0]["instrument_id"], calls[0]["date_to"]), (self.fund.instrument_id, date(2026, 2, 1)))
+        self.assertIn(f'href="/instruments/{self.fund.instrument_id}?date=2026-02-01&history_cursor=c2#history"', html)
+        row = self._section(html, 'id="balance-history"')
+        self.assertIn("Unbekannt</td>", row, "unbekannt bleibt ohne Einheit und nicht 0")
+        self.assertIn("Bestandsverlauf hat sich geändert", stale)
 
     def test_instrument_list_links_detail_and_unknown_instrument_is_404(self):
         self.assertIn(f'href="/instruments/{self.fund.instrument_id}"', self._get("/instruments"))

@@ -35,6 +35,8 @@ class WebAccountBookingTests(unittest.TestCase):
         pages = list(pages)
 
         def search(_store, query):
+            if not query.account_ids and query.limit == 1:
+                return TransactionPage((), None, 1)  # Navigationszähler (V10-71), nicht Teil dieser Prüfung
             self.queries.append(query)
             result = pages.pop(0)
             if isinstance(result, Exception):

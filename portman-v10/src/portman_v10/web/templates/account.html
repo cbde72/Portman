@@ -45,6 +45,20 @@
       </p>
     {% endif %}
     <p><small>Stände aus dem Bestandsindex; unbekannte Werte werden nicht als 0 angezeigt. Keine Kurse oder Marktwerte.</small></p>
+    {% set history = holdings.history %}
+  {% if history and history.available %}
+    <h3 id="history">Bestandsverlauf bis {{ holdings.as_of }}</h3>
+    {% if history.error %}<p class="error" role="alert">{{ history.error }}</p>{% endif %}
+    {% if history.rows %}
+      <table class="balance-history" id="balance-history">
+        <thead><tr><th>Änderungstag</th><th>Wertpapier</th><th class="amount">Bestand danach</th><th>Vollständigkeit</th></tr></thead>
+        <tbody>{% for row in history.rows %}<tr><td>{{ row.date }}</td><td>{{ row.unit_of }}</td><td class="amount{% if row.tone %} amount-{{ row.tone }}{% endif %}">{{ row.value }}{% if row.value != "Unbekannt" %} {{ row.unit }}{% endif %}</td><td{% if row.flag %} class="check-point"{% endif %}>{{ row.completeness }}</td></tr>{% endfor %}</tbody>
+      </table>
+      <p><small>Nur Tage mit Bestandsänderung, älteste zuerst, direkt aus dem Bestandsindex.</small>{% if history.next_url %} <a id="history-next" href="{{ history.next_url }}">Weitere Änderungstage</a>{% endif %}</p>
+    {% elif not history.error %}
+      <p id="history-empty">Keine Änderungstage bis zu diesem Stichtag.</p>
+    {% endif %}
+  {% endif %}
   {% endif %}
 
   <h2>Eröffnungsbestand erfassen</h2>

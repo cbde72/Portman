@@ -96,7 +96,8 @@ def is_zero_text(text: str | None) -> bool:
 RECENT_IMPORT_WINDOW = 5
 # V10-71: Zähler nur abfragen, wenn der Anwendungsvertrag das Feld kennt; sonst kein Zusatzaufruf je Seite.
 TRANSACTION_COUNT_AVAILABLE = "total_count" in getattr(TransactionPage, "__dataclass_fields__", {})
-INSTRUMENT_BOOKING_LIMIT = 25  # Wertpapierseite zeigt die neuesten Buchungen; alle über „Alle Buchungen“
+INSTRUMENT_BOOKING_LIMIT = 25
+HISTORY_PAGE_SIZE = 100  # Änderungstage je Seite im Bestandsverlauf (V10-69)  # Wertpapierseite zeigt die neuesten Buchungen; alle über „Alle Buchungen“
 
 IMPORT_STATUS_LABELS = {
     "started": "Gestartet",
@@ -355,6 +356,8 @@ def _present_preview(workflow: ImportWorkflow, preview):
             "status": item.review_status,
             "decision_missing": decision_missing,
             "decision_status": decision_status,
+            "counterparty": getattr(item, "counterparty", None),
+            "purpose": getattr(item, "purpose", None),
             "auto_action": auto_action,
             "auto_notice": auto_notice,
             "baader": baader,
@@ -1142,7 +1145,7 @@ def create_app(
             return g.booking_count
         try:
             g.booking_count = getattr(workflow.search_transactions(Search(limit=1)), "total_count", None)
-        except (ApplicationError, sqlite3.Error, AttributeError):
+        except Exception:  # noqa: BLE001 – ein Navigationszähler darf keine Seite abbrechen; ohne Wert keine Anzeige
             g.booking_count = None
         return g.booking_count
 
@@ -1199,6 +1202,7 @@ def create_app(
         context["discarded"] = request.args.get("discarded", type=int)
         context["delete_available"] = delete_function() is not None
         context["deleted"] = request.args.get("deleted", type=int)
+        context["released"] = request.args.get("released") == "1"
         return render_template("imports.html", **context)
 
     def with_suggestion(form: InstrumentForm):
@@ -1383,13 +1387,46 @@ def create_app(
             import_ids = tuple(dict.fromkeys(value for value in request.form.getlist("delete_id") if value.strip()))
             if not import_ids:
                 return render_imports_error("Bitte mindestens einen zurückgenommenen, verworfenen oder fehlgeschlagenen Import zum Löschen auswählen.", 400)
+        release = request.form.get("release_instrument_origins") == "1"
+        if release and request.form.get("confirm_release") != "1":
+            return render_imports_error("Bitte bestätigen, dass die Importherkunft der aufgeführten Instrumente gelöst werden soll.", 400)
+        preview_delete = getattr(workflow, "preview_delete_imports", None)
+        if preview_delete is not None and not release:
+            # V10-68: erst lesend prüfen; verbliebene Instrumentherkunft nur nach ausdrücklicher Rückfrage lösen.
+            try:
+                plan = preview_delete(import_ids)
+            except ApplicationError as error:
+                return render_imports_error(f"Nichts gelöscht: {error.message}", 409 if error.code == ErrorCode.STALE_REVISION else 400)
+            if plan.data_revision != expected:
+                return render_imports_error("Der Datenstand hat sich seit dem Laden der Seite geändert; nichts gelöscht. Bitte neu prüfen.", 409)
+            if plan.blocking_contributions or plan.instrument_origins:
+                return render_delete_confirmation(plan)
         try:
-            deleted = delete_function()(import_ids, expected)
+            options = {"request_id": request.form.get("request_id") or None, "release_instrument_origins": True} if release else {}
+            deleted = delete_function()(import_ids, expected, **options)
         except ApplicationError as error:
             if error.code == ErrorCode.STALE_REVISION:
                 return render_imports_error("Der Datenstand hat sich seit dem Laden der Seite geändert; nichts gelöscht. Bitte neu prüfen.", 409)
             return render_imports_error(f"Nichts gelöscht: {error.message}", 400)
-        return redirect(url_for("imports_page", deleted=deleted if isinstance(deleted, int) else len(import_ids)), code=303)
+        return redirect(url_for("imports_page", deleted=deleted if isinstance(deleted, int) else len(import_ids),
+                                released=1 if release else None), code=303)
+
+    def render_delete_confirmation(plan):
+        """Rückfrage aus preview_delete_imports: Buchungsbeiträge blockieren, Instrumentherkunft lässt sich lösen."""
+        labels = {import_id: import_label(import_id) for import_id in plan.import_ids}
+        instruments = {}
+        for value in plan.instrument_origins:
+            entry = instruments.setdefault(value.target_id, {"instrument_id": value.target_id,
+                                                             "name": value.name or f"Instrument {value.target_id[:8]}",
+                                                             "reason": value.reason, "imports": []})
+            entry["imports"].append(labels.get(value.import_id, value.import_id[:8]))
+        return render_template(
+            "delete_imports.html", import_ids=plan.import_ids, imports=tuple(labels.values()), data_revision=plan.data_revision,
+            blockers=tuple({"import": labels.get(value.import_id, value.import_id[:8]), "target": f"{value.target_type} {value.target_id[:8]}",
+                            "reason": value.reason} for value in plan.blocking_contributions),
+            instruments=tuple(sorted(instruments.values(), key=lambda value: value["name"].casefold())),
+            request_id=secrets.token_hex(16), csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
+            branch=branch, commit=commit, profile=profile), 409 if plan.blocking_contributions else 200
 
     @app.post("/rollbacks/preview")
     def preview_rollback_route():
@@ -1551,7 +1588,7 @@ def create_app(
                                      for value in instrument.identifiers),
             },
             "holdings": {**navigation, "error": date_error, "rows": (), "hidden_zero": 0},
-            "bookings": None, "bookings_error": None, "more_bookings": False,
+            "bookings": None, "bookings_error": None, "more_bookings": False, "history": None,
             "all_bookings_url": url_for("transactions_page", instrument=instrument_id),
             "branch": branch, "commit": commit, "profile": profile,
         }
@@ -1574,6 +1611,9 @@ def create_app(
                              "account_url": url_for("account_detail", account_id=line.account_id, date=as_of.isoformat()) + "#holdings",
                              "transactions_url": url_for("transactions_page", account=line.account_id, instrument=instrument_id)})
             context["holdings"]["rows"] = tuple(sorted(rows, key=lambda value: (not value["active"], value["name"].casefold())))
+        context["history"] = balance_history(
+            as_of, instrument_id=instrument_id,
+            unit_of=lambda point: accounts[point.account_id].name if point.account_id in accounts else f"Konto {point.account_id[:8]}")
         search = getattr(workflow, "search_transactions", None)
         try:
             if search is None:
@@ -1756,6 +1796,27 @@ def create_app(
         return as_of, error, {"as_of": as_of.isoformat(), "previous": link(shift(as_of, "month", -1)),
                               "next": link(shift(as_of, "month", 1)), "today": link(today)}
 
+    def balance_history(as_of: date, *, account_ids=(), instrument_id=None, unit_of=None):
+        """V10-69: Änderungstage bis zum Stichtag aus list_balance_history; kein Nachrechnen, unbekannt bleibt unbekannt."""
+        result = {"rows": (), "next_url": None, "error": None, "available": hasattr(workflow, "list_balance_history")}
+        if not result["available"]:
+            return result
+        cursor = request.args.get("history_cursor") or None
+        try:
+            page = workflow.list_balance_history(account_ids=account_ids, instrument_id=instrument_id, date_to=as_of,
+                                                 cursor=cursor, limit=HISTORY_PAGE_SIZE)
+        except ApplicationError as error:
+            stale = error.code == ErrorCode.STALE_REVISION
+            result["error"] = "Bestandsverlauf hat sich geändert; bitte von vorn laden." if stale and cursor else error.message
+            return result
+        result["rows"] = tuple({"date": point.as_of.isoformat(), "unit_of": unit_of(point) if unit_of else "",
+                                **line_view(point, "Stück" if point.instrument_id else (point.currency or ""))}
+                               for point in page.items)
+        if page.next_cursor:
+            args = {key: value for key, value in request.view_args.items()}
+            result["next_url"] = url_for(request.endpoint, **args, date=as_of.isoformat(), history_cursor=page.next_cursor) + "#history"
+        return result
+
     def depot_holdings(account):
         """Depotbestand und Referenzkonto zum Stichtag ausschließlich über get_overview(as_of, account_ids)."""
         as_of, date_error, navigation = as_of_navigation("account_detail", "#holdings", account_id=account.account_id)
@@ -1782,6 +1843,9 @@ def create_app(
                               "instrument_url": url_for("instrument_detail", instrument_id=line.instrument_id, date=as_of.isoformat()),
                               "transactions_url": url_for("transactions_page", account=account.account_id, instrument=line.instrument_id)})
         result["positions"] = tuple(sorted(positions, key=lambda value: value["name"].casefold()))
+        result["history"] = balance_history(
+            as_of, account_ids=(account.account_id,),
+            unit_of=lambda point: instrument_label(point.instrument_id, cache)[0] if point.instrument_id else (point.currency or ""))
         if reference_id:
             try:
                 reference = workflow.store.get_account(reference_id)
@@ -1914,6 +1978,7 @@ def create_app(
             "tone": amount_tone(item.amount.text) if item.amount and item.currency else "",
             "status_code": item.completeness,
             "status": COMPLETENESS_LABELS.get(item.completeness, item.completeness),
+            "counterparty": getattr(item, "counterparty", None), "purpose": getattr(item, "purpose", None),
             "status_tone": COMPLETENESS_TONES.get(item.completeness, "neutral"),
             "active": item.active,
         } for item in page.items)
@@ -1970,6 +2035,7 @@ def create_app(
             },
             positions=tuple(positions),
             components=tuple({"kind": kind, "amount": value.text if value is not None else "Unbekannt", "currency": currency or ""}
+                "counterparty": getattr(summary, "counterparty", None), "purpose": getattr(summary, "purpose", None),
                              for kind, value, currency in detail.components),
             documents=tuple(documents), revision=detail.revision, back_url=back_url,
             original_text=original_text if original_text and original_text not in {summary.kind, description} else "",

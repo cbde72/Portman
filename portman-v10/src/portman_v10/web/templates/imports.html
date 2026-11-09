@@ -5,7 +5,7 @@
 {% block content %}
   <h1>Importe</h1>
   {% if discarded %}<p class="notice" role="status">{{ discarded }} Vorschau{% if discarded != 1 %}en{% endif %} verworfen. Gebucht wurde nichts.</p>{% endif %}
-  {% if deleted %}<p class="notice" role="status">{{ deleted }} Import{% if deleted != 1 %}e{% endif %} gelöscht. Buchungen wurden nicht verändert.</p>{% endif %}
+  {% if deleted %}<p class="notice" role="status">{{ deleted }} Import{% if deleted != 1 %}e{% endif %} gelöscht. Buchungen wurden nicht verändert.{% if released %} Die Importherkunft der bestätigten Instrumente wurde gelöst; die Instrumente bleiben als Stammdaten erhalten.{% endif %}</p>{% endif %}
   {% if error %}<p class="error" role="alert">{{ error }} <a href="{{ url_for('imports_page') }}">Neu laden</a></p>{% endif %}
   {% if rows %}
     <p>Neueste zuerst.{% if is_continuation %} Fortsetzung – <a href="{{ url_for('imports_page') }}">zum Anfang</a>.{% endif %}</p>
