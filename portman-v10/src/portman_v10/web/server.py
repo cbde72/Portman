@@ -19,6 +19,7 @@ from portman_v10.application.contracts import (
     RollbackSelection, Search, TransactionPage,
 )
 from portman_v10.application.contracts import AssignCashFlowCategory, CashFlowCategoryInput, CashFlowCategoryRuleInput
+from portman_v10.application.contracts import AccountIdentifier, AccountInput
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.parser_adapter import _resolve_instrument
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
@@ -439,6 +440,7 @@ def _present_preview(workflow: ImportWorkflow, preview):
             "evidence": evidence,
             "warnings": warnings,
             "report_snapshot": report_snapshot,
+            "depot_assignment": _depot_assignment(item),
             "missing": item.missing_fields,
             "checks": tuple(dict.fromkeys(checks)),
             "original_text": item.original_text or "",
@@ -587,6 +589,26 @@ def _bulk_summary(preview, auto=None):
     ready = len(_bulk_acceptable(preview))
     unmatched = len(_bulk_unmatched(preview, auto))
     return {"ready": ready, "unmatched": unmatched, "others": _preview_summary(preview, auto)["undecided"] - ready - unmatched}
+
+
+# Bankkontext der Depotkennung, wie ihn der Parser setzt (comdirect: bank_name fest „comdirect“). Andere Plugins
+# liefern den Kontext nicht in der Vorschau; dort keine Zuordnung anbieten, statt den Kontext zu raten.
+DEPOT_CONTEXT_BY_PLUGIN = {"user.comdirect-ertraege": "comdirect", "comdirect.finanzreport": "comdirect"}
+
+
+def _depot_assignment(item) -> dict | None:
+    """Unbekannte Depotnummer eines Kandidaten (aus Vorschau, nie aus dem Formular) samt Bankkontext."""
+    number = None
+    snapshot = getattr(item, "report_snapshot", None)
+    if snapshot is not None and not snapshot.depot_account_id and snapshot.depot_number:
+        number = snapshot.depot_number
+    if number is None:
+        number = next((movement.account_reference for movement in item.movements
+                       if movement.movement_type == "quantity" and not movement.account_id and movement.account_reference), None)
+    if not number:
+        return None
+    context = DEPOT_CONTEXT_BY_PLUGIN.get(item.plugin_id or "")
+    return {"number": number, "context": context}
 
 
 def _open_candidates(preview, auto=None) -> dict[str, str]:
@@ -937,6 +959,7 @@ def create_app(
             preview_revision=preview.revision if preview else 0,
             summary=_preview_summary(preview, auto) if preview else {"events": 0, "cash": 0, "quantity": 0, "unresolved": 0, "undecided": 0},
             open_candidates=_open_candidates(preview, auto) if preview and not commit_report else {},
+            depot_options=depot_options() if preview and not commit_report else (),
             commit_report=commit_report,
             stale_preview=stale_preview,
             show_table_link=request.args.get("table") == "1",
@@ -1079,6 +1102,57 @@ def create_app(
             if isinstance(error, ApplicationError) and error.code == ErrorCode.STALE_REVISION:
                 message = f"{STALE_PREVIEW_TEXT} ({message})"
             return render_import_error(import_id, f"Übernahme nicht ausgeführt: {message}", status)
+
+    def depot_options():
+        """Aktive Depots zur Auswahl; Wert trägt die erwartete Revision für save_account."""
+        return tuple(
+            {"value": f"{account.account_id}|{account.revision}", "label": account.name + (f" · {account.institution}" if account.institution else ""),
+             "numbers": ", ".join(item.value for item in account.identifiers if item.identifier_type.casefold() == "depot_number")}
+            for account in sorted(all_accounts(), key=lambda value: value.name.casefold())
+            if account.kind == "position" and account.subtype == "depot" and account.active)
+
+    @app.post("/imports/<import_id>/assign-depot")
+    def assign_depot(import_id: str):
+        """Belegte Depotnummer dauerhaft am gewählten Depot speichern (Kennung) und Vorschau neu erstellen."""
+        try:
+            job_id = workflow.store.find_job_by_import(import_id)
+        except Exception:
+            job_id = None
+        if not job_id:
+            abort(404, description="Import nicht gefunden")
+        candidate_id = request.form.get("candidate_id", "")
+        raw = request.form.get("depot", "")
+        try:
+            preview = workflow.get_import_preview(import_id)
+        except ApplicationError as error:
+            return render_job(job_id, action_error=f"Depot nicht zugeordnet: {error.message}", status=400)
+        item = next((value for value in preview.items if value.candidate_id == candidate_id), None)
+        target = _depot_assignment(item) if item is not None else None
+        if target is None or not target["context"]:
+            return render_job(job_id, action_error="Depot nicht zugeordnet: Dieser Kandidat hat keine zuordenbare Depotnummer.", status=400)
+        account_id, _, raw_revision = raw.partition("|")
+        try:
+            expected = int(raw_revision)
+            account = workflow.store.get_account(account_id)
+        except (ValueError, ApplicationError):
+            return render_job(job_id, action_error="Depot nicht zugeordnet: Bitte ein vorhandenes Depot auswählen.", status=400)
+        if account.kind != "position" or account.subtype != "depot" or not account.active:
+            return render_job(job_id, action_error="Depot nicht zugeordnet: Nur aktive Depots sind auswählbar.", status=400)
+        owners = workflow.store.match_account_identifier("depot_number", target["context"], target["number"])
+        if any(owner != account.account_id for owner in owners):
+            return render_job(job_id, action_error="Depot nicht zugeordnet: Diese Depotnummer gehört bereits zu einem anderen Konto.", status=409)
+        if not owners:
+            identifier = AccountIdentifier("depot_number", target["context"], target["number"])
+            try:
+                workflow.store.save_account(AccountInput(
+                    account.name, account.kind, account.subtype, account.institution, account.currency,
+                    account.reference_account_id, account.account_id, tuple(dict.fromkeys((*account.identifiers, identifier))),
+                ), expected)
+            except ApplicationError as error:
+                stale = error.code == ErrorCode.STALE_REVISION
+                message = "Das Depot wurde inzwischen geändert; bitte Seite neu laden." if stale else error.message
+                return render_job(job_id, action_error=f"Depot nicht zugeordnet: {message}", status=409 if stale else 400)
+        return refresh_preview(import_id)
 
     @app.post("/imports/<import_id>/refresh")
     def refresh_preview(import_id: str):

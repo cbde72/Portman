@@ -145,6 +145,27 @@
             {% else %}<p>Keine Positionen im Snapshot erkannt.</p>{% endif %}
           </section>
         {% endif %}
+        {% if item.depot_assignment and not commit_report %}
+          <div class="depot-assign" id="depot-assign-{{ item.candidate_id }}">
+          {% if not item.depot_assignment.context %}
+            <p class="check-point">Depotnummer {{ item.depot_assignment.number }} ist keinem Depot zugeordnet. Für diesen Belegtyp liefert die Vorschau keinen Bankkontext; bitte das Depot unter „Konten &amp; Depots“ mit dieser Nummer pflegen.</p>
+          {% elif depot_options %}
+            <form method="post" action="{{ url_for('assign_depot', import_id=job.import_id) }}">
+              <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="candidate_id" value="{{ item.candidate_id }}">
+              <label>Depotnummer <strong>{{ item.depot_assignment.number }}</strong> gehört zu
+                <select name="depot" required>
+                  <option value="">Depot wählen</option>
+                  {% for option in depot_options %}<option value="{{ option.value }}">{{ option.label }}{% if option.numbers %} (bisher {{ option.numbers }}){% endif %}</option>{% endfor %}
+                </select></label>
+              <button type="submit">Depot zuordnen und merken</button>
+            </form>
+            <p><small>Die Nummer wird am gewählten Depot als weitere Kennung ({{ item.depot_assignment.context }}) gespeichert; künftige Belege mit dieser Nummer werden automatisch zugeordnet. Danach wird die Vorschau mit dem neuen Stand neu erstellt; bisherige Entscheidungen dort bitte erneut treffen.</small></p>
+          {% else %}
+            <p class="check-point">Depotnummer {{ item.depot_assignment.number }} ist keinem Depot zugeordnet. Zuerst unter <a href="{{ url_for('accounts_page') }}">Konten &amp; Depots</a> ein Depot anlegen.</p>
+          {% endif %}
+          </div>
+        {% endif %}
         {% if item.balance_checks %}
           <table class="balance-checks" id="balance-checks-{{ item.candidate_id }}">
             <caption>Saldenprüfung gegen Bestandsindex</caption>
