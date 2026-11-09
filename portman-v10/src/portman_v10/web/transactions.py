@@ -16,6 +16,52 @@ KIND_LABELS = {
 COMPLETENESS_LABELS = {"complete": "vollständig", "incomplete": "unvollständig", "unknown": "unbekannt"}
 COMPLETENESS_TONES = {"complete": "ok", "incomplete": "warn", "unknown": "muted"}
 PAGE_SIZE = 100
+
+# V10-72: Abhilfe je vom Kern gelieferten Grund (nur Anzeigetext, keine Bewertung). Schlüssel = Textanfang aus parser_adapter.
+COMPLETENESS_HINTS = (
+    ("bestandswirksame Geld- oder Mengenposition",
+     "Der Beleg enthält keine buchbare Geld- oder Stückbewegung. Abrechnung bzw. Kontoauszug mit der Bewegung als Zweitbeleg importieren."),
+    ("eindeutige V10-Kontozuordnung",
+     "Konto bzw. Depot mit der Kennung aus dem Beleg (IBAN, Depotnummer) unter „Konten & Depots“ anlegen oder ergänzen, "
+     "dann den Import zurücknehmen und erneut einreichen."),
+    ("eindeutige V10-Zuordnung für jede Geld-/Mengenposition",
+     "Fehlendes Konto bzw. Depot mit der Belegkennung anlegen oder ergänzen, dann den Import zurücknehmen und erneut einreichen."),
+    ("Keine eindeutige V10-Instrumentzuordnung",
+     "Wertpapier unter „Instrumente“ mit ISIN bzw. WKN aus dem Beleg anlegen, dann den Import zurücknehmen und erneut einreichen."),
+    ("Geldbewegung ist nur erwartet",
+     "Die Geldbewegung ist nur angekündigt. Kontoauszug oder Finanzreport mit der tatsächlichen Buchung importieren und zuordnen."),
+    ("Storno-/Korrekturbezug",
+     "Stornos werden noch nicht unterstützt. Buchung fachlich prüfen; bei Bedarf den Import zurücknehmen."),
+    ("Bankreferenz fehlt",
+     "Nur Hinweis: Der Beleg enthält keine Bankreferenz; Dubletten werden über Konto, Betrag und Datum geprüft. Keine Aktion nötig."),
+)
+DEFAULT_COMPLETENESS_HINT = ("Angabe fehlt im Beleg. Einen Beleg mit dieser Angabe als Zweitbeleg importieren "
+                             "oder den Import zurücknehmen und nach Korrektur erneut einreichen.")
+
+
+def completeness_hint(reason: str) -> str:
+    return next((hint for prefix, hint in COMPLETENESS_HINTS if reason.startswith(prefix)), DEFAULT_COMPLETENESS_HINT)
+
+
+def completeness_details(summary) -> dict:
+    """Gründe und Abhilfe aus TransactionSummary.completeness_reasons/notices (V10-72); ohne Kernfeld kein Raten."""
+    reasons = getattr(summary, "completeness_reasons", None)
+    notices = tuple(getattr(summary, "notices", None) or ())
+    lines = tuple({"reason": reason, "hint": completeness_hint(reason)} for reason in (reasons or ()))
+    notice_lines = tuple({"reason": notice, "hint": completeness_hint(notice)} for notice in notices)
+    if summary.completeness == "complete" and not notice_lines:
+        title = "Vollständig: alle für die Buchung nötigen Angaben sind belegt."
+    elif summary.completeness == "complete":
+        title = "Vollständig. Hinweise:"
+    elif reasons is None:
+        title = ("Unvollständig: Die Gründe liefert der Datenkern noch nicht (V10-72)." if summary.completeness == "incomplete"
+                 else "Unbekannt: Vollständigkeit ist nicht belegt.")
+    elif not lines:
+        title = "Unvollständig: kein Grund gespeichert."
+    else:
+        title = "Unvollständig:"
+    text = "\n".join([title, *(f"• {line['reason']} → {line['hint']}" for line in lines + notice_lines)])
+    return {"reasons": lines, "notices": notice_lines, "title": text, "known": reasons is not None}
 # Längere Texte sind ganze Belege (z. B. Finanzreport mit Anschreiben), keine Buchungszeile.
 DOCUMENT_TEXT_THRESHOLD = 400
 DESCRIPTION_MAX = 160

@@ -11,8 +11,23 @@
     <dt>Beschreibung</dt><dd>{{ summary.description }}</dd>
     <dt>Betrag</dt><dd class="{% if summary.tone %}amount-{{ summary.tone }}{% endif %}">{{ summary.amount }}</dd>
     {% if summary.quantity %}<dt>Menge</dt><dd>{{ summary.quantity }}</dd>{% endif %}
-    <dt>Status</dt><dd><span class="badge badge-{{ summary.status_tone }}" data-status="{{ summary.status_code }}">{{ summary.status }}</span>{% if not summary.active %} · Konto deaktiviert{% endif %} · Revision {{ revision }}</dd>
+    <dt>Status</dt><dd><span class="badge badge-{{ summary.status_tone }} status-tip" data-status="{{ summary.status_code }}" title="{{ status_details.title }}" tabindex="0">{{ summary.status }}</span>{% if not summary.active %} · Konto deaktiviert{% endif %} · Revision {{ revision }}</dd>
   </dl>
+
+  {% if status_details and (status_details.reasons or status_details.notices or (summary.status_code != "complete" and not status_details.known)) %}
+    <div id="completeness-details" class="card">
+      {% if status_details.reasons %}
+        <p><strong>Warum unvollständig – und was hilft</strong></p>
+        <ul id="completeness-reasons">{% for line in status_details.reasons %}<li><strong>{{ line.reason }}</strong><br>{{ line.hint }}</li>{% endfor %}</ul>
+      {% elif not status_details.known %}
+        <p id="completeness-unknown"><small>Gründe für den Status liefert der Datenkern noch nicht (V10-72).</small></p>
+      {% endif %}
+      {% if status_details.notices %}
+        <p><strong>Hinweise</strong></p>
+        <ul id="completeness-notices">{% for line in status_details.notices %}<li>{{ line.reason }}<br><small>{{ line.hint }}</small></li>{% endfor %}</ul>
+      {% endif %}
+    </div>
+  {% endif %}
 
   {% if category %}
     <h2 id="category">Kategorie</h2>

@@ -61,7 +61,7 @@
             <td>{{ row.accounts|join(", ") }}{% if not row.active %} <small>(deaktiviert)</small>{% endif %}</td>
             <td>{% for name, logo in row.instruments %}<span class="with-mark">{{ instrument_mark(name, logo) }}{{ name }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
             <td class="amount{% if row.tone %} amount-{{ row.tone }}{% endif %}">{{ row.amount }}{% if row.quantity %}<br><small>{{ row.quantity }}</small>{% endif %}</td>
-            <td><span class="badge badge-{{ row.status_tone }}" data-status="{{ row.status_code }}">{{ row.status }}</span></td>
+            <td><span class="badge badge-{{ row.status_tone }} status-tip" data-status="{{ row.status_code }}" title="{{ row.status_details.title }}" tabindex="0">{{ row.status }}{% if row.status_details.reasons or row.status_details.notices %} ⓘ{% endif %}</span></td>
             <td><a href="{{ url_for('transaction_detail', event_id=row.event_id) }}">Details</a></td>
           </tr>
         {% endfor %}

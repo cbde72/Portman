@@ -34,6 +34,7 @@ from portman_v10.web.openings import OpeningFormError as FilterInputError
 from portman_v10.web.transactions import (
     COMPLETENESS_LABELS, COMPLETENESS_TONES, KIND_LABELS, filter_from_args, search_from_filter, short_description,
 )
+from portman_v10.web.transactions import completeness_details
 from portman_v10.web.instruments import form_from_request as instrument_form_from_request
 from portman_v10.web.openings import OpeningFormError, opening_input_from_form
 from portman_v10.web.overview import STEPS, parse_anchor, shift
@@ -1991,6 +1992,7 @@ def create_app(
             "tone": amount_tone(item.amount.text) if item.amount and item.currency else "",
             "counterparty": getattr(item, "counterparty", None), "purpose": getattr(item, "purpose", None),
             "category": category_label(item),
+            "status_details": completeness_details(item),
             "status_code": item.completeness,
             "status": COMPLETENESS_LABELS.get(item.completeness, item.completeness),
             "status_tone": COMPLETENESS_TONES.get(item.completeness, "neutral"),
@@ -2065,6 +2067,7 @@ def create_app(
             original_text=original_text if original_text and original_text not in {summary.kind, description} else "",
             whole_document=whole_document,
             category=category_panel(event_id, summary),
+            status_details=completeness_details(summary),
             branch=branch, commit=commit, profile=profile,
         )
 
