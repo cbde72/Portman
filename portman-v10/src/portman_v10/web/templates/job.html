@@ -1,7 +1,30 @@
 {% extends "base.html" %}
 {% from "_ui.html" import status_badge, icon, link_target_choice %}
 {% set active = "index" %}
-{% block head %}{% if job.state in ('queued', 'running') %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
+{% block head %}{% if job.state in ('queued', 'running') %}<meta http-equiv="refresh" content="2">{% endif %}
+  <style>
+    /* Kompakte Kandidatenkarten: mehr Kandidaten pro Bildschirm, schneller scrollen. */
+    .candidate { padding: .5rem .8rem; margin: 0 0 .5rem; }
+    .candidate h3 { font-size: .95rem; margin: 0 0 .25rem; display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+    .candidate p { margin: .2rem 0; }
+    .candidate table { margin: .25rem 0 .35rem; font-size: .88rem; box-shadow: none; }
+    .candidate th, .candidate td { padding: .22rem .5rem; }
+    .candidate form { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; margin: .25rem 0; }
+    .candidate form button { margin: 0; padding: .3rem .75rem; font-size: .88rem; }
+    .candidate details { margin: .25rem 0 0; font-size: .88rem; }
+    .candidate-number { color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
+    .candidate-open { border-left: .35rem solid var(--danger); }
+    .jump-bar { position: sticky; top: var(--header-offset, 3.4rem); z-index: 5; display: flex; flex-wrap: wrap; gap: .3rem; align-items: center;
+                padding: .4rem .6rem; margin: 0 0 .75rem; background: var(--danger-soft); border: 1px solid var(--danger); border-radius: var(--radius); font-size: .85rem; }
+    .jump-bar a { padding: .1rem .5rem; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); text-decoration: none; white-space: nowrap; }
+    .jump-bar a:hover { border-color: var(--danger); }
+    .next-open { position: fixed; right: 1rem; bottom: 1rem; z-index: 20; padding: .5rem .9rem; border-radius: 999px; background: var(--danger);
+                 color: #fff; font-weight: 600; text-decoration: none; box-shadow: 0 2px 6px rgba(0,0,0,.25); }
+    .next-open:hover { color: #fff; filter: brightness(1.1); }
+    #document-list section { padding: .4rem .8rem; margin: 0 0 .4rem; }
+    #document-list section p, #document-list section h3 { margin: .15rem 0; }
+  </style>
+{% endblock %}
 {% block title %}Importvorschau{% endblock %}
 {% block content %}
   <h1>Importprüfung</h1>
@@ -38,7 +61,8 @@
   <p>{{ job.completed_documents }} von {{ job.document_count }} Dokumenten · {{ job.progress }} %</p>
   {% if job.error_code %}<p class="error">{{ job.error_code.value }}</p>{% endif %}
 
-  <h2>Belege</h2>
+  <details id="document-list"{% if documents|length <= 3 %} open{% endif %}>
+  <summary><h2 style="display:inline">Belege ({{ documents|length }})</h2></summary>
   {% for document in documents %}
     <section>
       <h3>{{ document.name }}</h3>
@@ -52,6 +76,7 @@
   {% else %}
     <p>Noch keine Dokumentergebnisse.</p>
   {% endfor %}
+  </details>
 
   <h2>Erkannte Vorschauwerte</h2>
   {% if has_preview %}<p>Prüfsumme: Vorschauversion {{ preview_revision }} · Kandidaten {{ summary.events }} · Geldbewegungen {{ summary.cash }} · Mengenbewegungen {{ summary.quantity }} · offene Konflikte/Zuordnungen {{ summary.unresolved }}</p>{% endif %}
@@ -64,10 +89,17 @@
       <small>Nimmt nur vollständige Kandidaten ohne Konflikt und ohne bisherige Entscheidung an; gebucht wird erst mit „Übernehmen“ unten. Einzelne vorher ignorieren oder danach umentscheiden ist möglich.{% if bulk.others %} {{ bulk.others }} weitere{% if bulk.others == 1 %}r Kandidat braucht{% else %} Kandidaten brauchen{% endif %} eine Einzelentscheidung.{% endif %}</small>
     </form>
   {% endif %}
+  {% if open_candidates %}
+    <nav id="open-candidates" class="jump-bar" aria-label="Offene Kandidaten">
+      <strong>{{ open_candidates|length }} offen:</strong>
+      {% for item in preview %}{% if item.candidate_id in open_candidates %}<a href="#candidate-{{ item.candidate_id }}" title="{{ open_candidates[item.candidate_id] }}">#{{ loop.index }} {{ item.kind }}{% if item.movements %} · {{ item.movements[0].date }} · {{ item.movements[0].amount }} {{ item.movements[0].unit }}{% endif %}</a>{% endif %}{% endfor %}
+    </nav>
+    <a id="next-open" class="next-open" href="#open-candidates">Nächster offener ↓</a>
+  {% endif %}
   {% if preview %}
     {% for item in preview %}
-      <section id="candidate-{{ item.candidate_id }}">
-        <h3>{{ item.kind }} {{ status_badge(item.status, status_labels.get(item.status, item.status)) }}</h3>
+      <section id="candidate-{{ item.candidate_id }}" class="candidate{% if item.candidate_id in open_candidates %} candidate-open{% endif %}"{% if item.candidate_id in open_candidates %} data-open="{{ open_candidates[item.candidate_id] }}"{% endif %}>
+        <h3><span class="candidate-number">#{{ loop.index }}</span> {{ item.kind }} {{ status_badge(item.status, status_labels.get(item.status, item.status)) }}{% if item.candidate_id in open_candidates %} <span class="badge badge-danger">{{ open_candidates[item.candidate_id] }}</span>{% endif %}</h3>
         {% if item.decision_status %}<p id="review-status-{{ item.candidate_id }}" role="status"><strong>Prüfentscheidung gespeichert: {{ item.decision_status }}.</strong> Noch nicht gebucht; Übernahme erfolgt separat.</p>{% endif %}
         {% if item.counterparty or item.purpose %}
           <p class="party-purpose">{% if item.counterparty %}<strong>Gegenpartei:</strong> {{ item.counterparty }}{% endif %}{% if item.counterparty and item.purpose %} · {% endif %}{% if item.purpose %}<strong>Verwendungszweck:</strong> {{ item.purpose }}{% endif %}</p>
@@ -205,7 +237,7 @@
       <input type="hidden" name="request_id" value="web-{{ job.import_id }}-{{ preview_revision }}">
       <button type="submit" {% if stale_preview or summary.unresolved or summary.undecided or summary.events == 0 %}disabled{% endif %}>Übernehmen</button>
       {% if summary.unresolved %}<p class="warning">Vor der Übernahme müssen alle unvollständigen Kandidaten, offenen Zuordnungen und Konflikte geklärt sein.</p>{% endif %}
-      {% if summary.undecided %}<p id="undecided-hint" class="check-point">Noch {{ summary.undecided }} Kandidat{% if summary.undecided != 1 %}en{% endif %} ohne Entscheidung: Bei jedem rot markierten Kandidaten „Kandidat prüfen / annehmen“ oder „Ignorieren“ wählen, dann übernehmen.</p>{% endif %}
+      {% if summary.undecided %}<p id="undecided-hint" class="check-point">Noch {{ summary.undecided }} Kandidat{% if summary.undecided != 1 %}en{% endif %} ohne Entscheidung: Bei jedem rot markierten Kandidaten „Kandidat prüfen / annehmen“ oder „Ignorieren“ wählen, dann übernehmen.{% if open_candidates %} <a href="#open-candidates">Zu den offenen Kandidaten</a>{% endif %}</p>{% endif %}
     </form>
     </div>
   {% endif %}
@@ -225,4 +257,23 @@
     </div>
   {% endif %}
   <p><a href="{{ url_for('index') }}">Weiteres PDF prüfen</a></p>
+{% endblock %}
+{% block scripts %}
+  {% if open_candidates %}
+  <script nonce="{{ csp_nonce() }}">
+    // „Nächster offener“: springt zum ersten offenen Kandidaten unterhalb der aktuellen Position, am Ende wieder zum ersten.
+    (() => {
+      const button = document.getElementById('next-open');
+      const open = Array.from(document.querySelectorAll('.candidate-open'));
+      if (!button || !open.length) return;
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        const offset = 130;
+        const next = open.find((section) => section.getBoundingClientRect().top > offset + 5) || open[0];
+        next.scrollIntoView({ block: 'start' });
+        history.replaceState(null, '', '#' + next.id);
+      });
+    })();
+  </script>
+  {% endif %}
 {% endblock %}

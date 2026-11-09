@@ -231,7 +231,30 @@ class ImportDecisionFeedbackTests(unittest.TestCase):
                 location = response.headers["Location"]
                 self.assertTrue(location.endswith(f"#candidate-{candidate.candidate_id}"), location)
                 page = self.client.get(location.split("#", 1)[0], base_url=BASE_URL, follow_redirects=True).get_data(as_text=True)
-                self.assertIn(f'<section id="candidate-{candidate.candidate_id}">', page)
+                self.assertIn(f'<section id="candidate-{candidate.candidate_id}" class="candidate"', page)
+
+    def test_jump_bar_links_only_open_candidates_in_preview_order(self):
+        """Schnell zu offenen Kandidaten springen: Leiste oben, Nummer je Karte, rote Markierung nur bei offenen."""
+        ready, missing, blocked = self._with_extra_candidates()
+        self._review(ready, "ignore")
+        html = self.client.get(self.job_url, base_url=BASE_URL).get_data(as_text=True)
+        bar = html[html.index('id="open-candidates"'):html.index("</nav>", html.index('id="open-candidates"'))]
+        self.assertIn("3 offen:", bar)
+        links = re.findall(r'href="#candidate-([^"]+)"[^>]*>#(\d+)', bar)
+        self.assertEqual(links, [(self.item.candidate_id, "1"), (missing.candidate_id, "3"), (blocked.candidate_id, "4")])
+        self.assertNotIn(ready.candidate_id + '"', bar, "ignorierter Kandidat ist nicht offen")
+        self.assertIn('id="next-open"', html)
+        self.assertIn(f'id="candidate-{missing.candidate_id}" class="candidate candidate-open"', html)
+        self.assertIn(f'id="candidate-{ready.candidate_id}" class="candidate"', html)
+        self.assertIn('<span class="candidate-number">#5</span>', html, "Information ist nummeriert, aber nicht offen")
+        self.assertIn('href="#open-candidates">Zu den offenen Kandidaten</a>', html)
+
+    def test_no_jump_bar_when_everything_is_decided(self):
+        self._review(self.item, "accept")
+        html = self.client.get(self.job_url, base_url=BASE_URL).get_data(as_text=True)
+        self.assertNotIn('id="open-candidates"', html)
+        self.assertNotIn('id="next-open"', html)
+        self.assertNotIn('class="candidate candidate-open"', html)
 
     def test_accepted_candidate_clears_hint_and_enables_commit(self):
         accepted = self.client.post(f"/imports/{self.import_id}/review", base_url=BASE_URL, headers=self.headers, data={

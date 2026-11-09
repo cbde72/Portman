@@ -589,6 +589,22 @@ def _bulk_summary(preview, auto=None):
     return {"ready": ready, "unmatched": unmatched, "others": _preview_summary(preview, auto)["undecided"] - ready - unmatched}
 
 
+def _open_candidates(preview, auto=None) -> dict[str, str]:
+    """Kandidaten, die die Übernahme noch blockieren, in Vorschaureihenfolge: ID → Grund (nur Anzeige)."""
+    auto = auto or {}
+    decisions = {value.candidate_id: value.decision.decision for value in preview.decisions}
+    result = {}
+    for item in preview.items:
+        if item.review_status in NO_DECISION_STATUSES:
+            continue  # Information, Fehler, Dateidublette: keine Entscheidung möglich
+        decision = decisions.get(item.candidate_id)
+        if decision is None and item.candidate_id not in auto:
+            result[item.candidate_id] = "ohne Entscheidung"
+        elif not _resolved(item, decision, auto.get(item.candidate_id)):
+            result[item.candidate_id] = "ungeklärt"
+    return result
+
+
 def _preview_summary(preview, auto=None):
     auto = auto or {}
     cash = sum(1 for item in preview.items for movement in item.movements if movement.movement_type == "cash")
@@ -908,6 +924,7 @@ def create_app(
             commit_report = raw_report
         except (sqlite3.Error, NameError):
             commit_report = None
+        auto = _auto_actions(workflow, preview) if preview else {}
         stale_preview = bool(preview and not commit_report and job.state == "needs_review"
                              and preview.data_revision != current_data_revision(preview.data_revision))
         return render_template(
@@ -918,13 +935,14 @@ def create_app(
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
             has_preview=preview is not None,
             preview_revision=preview.revision if preview else 0,
-            summary=_preview_summary(preview, _auto_actions(workflow, preview)) if preview else {"events": 0, "cash": 0, "quantity": 0, "unresolved": 0, "undecided": 0},
+            summary=_preview_summary(preview, auto) if preview else {"events": 0, "cash": 0, "quantity": 0, "unresolved": 0, "undecided": 0},
+            open_candidates=_open_candidates(preview, auto) if preview and not commit_report else {},
             commit_report=commit_report,
             stale_preview=stale_preview,
             show_table_link=request.args.get("table") == "1",
             discard_available=discard_function() is not None,
             can_discard=bool(preview and not commit_report and job.state == "needs_review"),
-            bulk=_bulk_summary(preview, _auto_actions(workflow, preview)) if preview else {"ready": 0, "others": 0},
+            bulk=_bulk_summary(preview, auto) if preview else {"ready": 0, "others": 0},
             bulk_accepted=request.args.get("accepted", type=int),
             action_error=action_error,
             status_labels=STATUS_LABELS,
