@@ -280,6 +280,13 @@ class ImportDecisionFeedbackTests(unittest.TestCase):
         self.assertIn('<span class="candidate-number">#5</span>', html, "Information ist nummeriert, aber nicht offen")
         self.assertIn('href="#open-candidates">Zu den offenen Kandidaten</a>', html)
 
+    def test_jump_bar_scrolls_with_page_and_does_not_cover_candidates(self):
+        """Nutzerrückmeldung 9. November 2026: die Leiste der offenen Kandidaten darf nicht dauerhaft oben stehen."""
+        html = self.client.get(self.job_url, base_url=BASE_URL).get_data(as_text=True)
+        rule = re.search(r"\.jump-bar \{([^}]*)\}", html).group(1)
+        self.assertNotIn("sticky", rule)
+        self.assertNotIn("fixed", rule)
+
     def test_no_jump_bar_when_everything_is_decided(self):
         self._review(self.item, "accept")
         html = self.client.get(self.job_url, base_url=BASE_URL).get_data(as_text=True)
