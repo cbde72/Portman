@@ -46,6 +46,43 @@
       <button type="submit">Anlegen</button>
     </form>
 
+    <h2>Gegenparteiregeln</h2>
+    {% if rules is none %}
+      <p><small>Bestehende Regeln kann der Datenkern noch nicht auflisten (V10-73).</small></p>
+    {% elif rules %}
+      <table id="rule-list">
+        <thead><tr><th>Gegenpartei</th><th>Kategorie</th><th>Aktiv</th><th>Revision</th><th></th></tr></thead>
+        <tbody>
+          {% for row in rules %}
+            {% set rule = row.rule %}
+            <tr id="rule-{{ rule.rule_id }}" data-enabled="{{ 1 if rule.enabled else 0 }}">
+              <td>{{ rule.counterparty }}</td>
+              <td>{{ row.category }}</td>
+              <td>{{ "ja" if rule.enabled else "nein" }}</td>
+              <td>{{ rule.revision }}</td>
+              <td>
+                <form method="post" action="{{ url_for('save_category_rule') }}" class="toolbar">
+                  <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+                  <input type="hidden" name="rule_id" value="{{ rule.rule_id }}">
+                  <input type="hidden" name="expected_revision" value="{{ rule.revision }}">
+                  <input type="hidden" name="counterparty" value="{{ rule.counterparty }}">
+                  <label class="visually-hidden" for="rule-category-{{ rule.rule_id }}">Kategorie für {{ rule.counterparty }}</label>
+                  <select id="rule-category-{{ rule.rule_id }}" name="category_id" required>
+                    {% for item in categories %}<option value="{{ item.category_id }}"{% if item.category_id == rule.category_id %} selected{% endif %}>{{ item.name }}</option>{% endfor %}
+                  </select>
+                  <label><input type="checkbox" name="enabled" value="1"{% if rule.enabled %} checked{% endif %}> aktiv</label>
+                  <button type="submit">Speichern</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <p><small>Eine deaktivierte Regel macht keine neuen Vorschläge; manuelle Zuordnungen bleiben unverändert.</small></p>
+    {% else %}
+      <p id="rule-empty">Noch keine Regeln.</p>
+    {% endif %}
+
     <h2>Neue Gegenparteiregel</h2>
     {% if categories %}
       <form method="post" action="{{ url_for('save_category_rule') }}" id="rule-form" class="toolbar">
@@ -58,7 +95,7 @@
           </select></label>
         <button type="submit">Regel anlegen</button>
       </form>
-      <p><small>Je Gegenpartei ist eine Regel möglich. Bestehende Regeln lassen sich hier noch nicht auflisten oder ändern, weil der Datenkern dafür keine Lesefunktion anbietet.</small></p>
+      <p><small>Je Gegenpartei ist eine Regel möglich; vorhandene Regeln oben ändern.</small></p>
     {% else %}
       <p>Zuerst eine Kategorie anlegen.</p>
     {% endif %}

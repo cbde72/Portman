@@ -1,31 +1,25 @@
+from dataclasses import replace
 from datetime import date
 from html import unescape
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from portman_v10.application.contracts import AccountInput, TransactionDetail, TransactionPage, TransactionSummary
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
-from portman_v10.infrastructure.sqlite_store import SQLiteStore
+from portman_v10.infrastructure.sqlite_store import BANK_REFERENCE_NOTICE, SQLiteStore
 from portman_v10.web.server import create_app
 from portman_v10.web.transactions import completeness_hint
 
 BASE_URL = "http://127.0.0.1:8765"
 NO_ACCOUNT = "eindeutige V10-Kontozuordnung"
 EXPECTED_ONLY = "Geldbewegung ist nur erwartet, noch nicht tatsächlich gebucht"
-NO_REFERENCE = "Bankreferenz fehlt oder ist nicht eindeutig; Dubletten können nicht sicher automatisch zugeordnet werden"
-
-
-def with_fields(summary, **extra):
-    """TransactionSummary mit den künftigen V10-72-Feldern nachstellen (Kern liefert sie noch nicht)."""
-    return SimpleNamespace(**{**{name: getattr(summary, name) for name in summary.__dataclass_fields__}, **extra})
 
 
 class WebStatusTooltipTests(unittest.TestCase):
-    """V10-72 vorbereitet: Tooltip und Detailliste nur aus completeness_reasons/notices; ohne Kernfeld kein Raten."""
+    """V10-72: Tooltip und Detailliste nur aus completeness_reasons/notices des Kerns; keine geratenen Gründe."""
 
     def setUp(self):
         temporary = TemporaryDirectory()
@@ -56,7 +50,7 @@ class WebStatusTooltipTests(unittest.TestCase):
             return self._get("/transactions/evt-1")
 
     def test_reasons_appear_line_by_line_with_remedy_in_tooltip_and_detail(self):
-        summary = with_fields(self.base, completeness_reasons=(NO_ACCOUNT, EXPECTED_ONLY), notices=())
+        summary = replace(self.base, completeness_reasons=(NO_ACCOUNT, EXPECTED_ONLY))
         table = self._list(summary)
         title = table[table.index('title="') + 7:table.index('" tabindex')]
         lines = title.split("\n")
@@ -71,7 +65,7 @@ class WebStatusTooltipTests(unittest.TestCase):
         self.assertIn("Kontoauszug oder Finanzreport mit der tatsächlichen Buchung", reasons)
 
     def test_missing_bank_reference_is_shown_as_notice_on_complete_booking(self):
-        summary = with_fields(self.base, completeness="complete", completeness_reasons=(), notices=(NO_REFERENCE,))
+        summary = replace(self.base, completeness="complete", notices=(BANK_REFERENCE_NOTICE,))
         table = self._list(summary)
         self.assertIn("Vollständig. Hinweise:\n• Bankreferenz fehlt", table)
         self.assertIn("Keine Aktion nötig", table)
@@ -79,19 +73,19 @@ class WebStatusTooltipTests(unittest.TestCase):
         self.assertIn('id="completeness-notices"', detail)
         self.assertNotIn('id="completeness-reasons"', detail)
 
-    def test_without_core_field_status_is_explained_but_no_reason_is_invented(self):
+    def test_status_without_stored_reason_is_explained_but_no_reason_is_invented(self):
         table = self._list(self.base)
-        self.assertIn('title="Unvollständig: Die Gründe liefert der Datenkern noch nicht (V10-72)."', table)
+        self.assertIn('title="Unvollständig: kein Grund gespeichert."', table)
         self.assertNotIn("ⓘ", table)
-        detail = self._detail(self.base)
-        self.assertIn('id="completeness-unknown"', detail)
-        complete = self._list(TransactionSummary("evt-2", date(2026, 7, 2), "CASH_BOOKING", "Gutschrift", (self.giro.account_id,),
-                                                 amount=ExactValue("5"), currency="EUR"))
+        self.assertIn('id="completeness-unknown"', self._detail(self.base))
+        unknown = self._list(replace(self.base, completeness="unknown"))
+        self.assertIn('title="Unbekannt: Vollständigkeit ist nicht belegt."', unknown)
+        complete = self._list(replace(self.base, completeness="complete"))
         self.assertIn('title="Vollständig: alle für die Buchung nötigen Angaben sind belegt."', complete)
 
     def test_unknown_reason_gets_generic_remedy(self):
-        self.assertIn("als Zweitbeleg importieren", completeness_hint("Neuer, unbekannter Grund"))
-        self.assertIn("Keine Aktion nötig", completeness_hint(NO_REFERENCE))
+        self.assertIn("als Zweitbeleg importieren", completeness_hint("unbekannt"))
+        self.assertIn("Keine Aktion nötig", completeness_hint(BANK_REFERENCE_NOTICE))
 
 
 if __name__ == "__main__":

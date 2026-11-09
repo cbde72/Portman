@@ -2088,6 +2088,18 @@ def create_app(
             if not cursor:
                 return tuple(sorted(items, key=lambda value: value.name.casefold())), revision
 
+    def all_rules():
+        """V10-73: alle Gegenparteiregeln in Kernreihenfolge; leer, solange der Kern keine Lesefunktion bietet."""
+        if not hasattr(workflow, "list_cash_flow_category_rules"):
+            return None
+        items, cursor = [], None
+        while True:
+            page = workflow.list_cash_flow_category_rules(cursor, 500)
+            items.extend(page.items)
+            cursor = page.next_cursor
+            if not cursor:
+                return tuple(items)
+
     def category_label(item) -> dict | None:
         name = getattr(item, "category_name", None)
         if not name:
@@ -2101,14 +2113,19 @@ def create_app(
         return value if allowed else fallback
 
     def render_categories(*, error=None, status=200, form_name="", rule_counterparty="", rule_category=""):
-        categories, revision = (), None
+        categories, revision, rules = (), None, None
         if categories_available():
             try:
                 categories, revision = all_categories()
+                rules = all_rules()
             except ApplicationError as failure:
                 error = error or failure.message
+        names = {item.category_id: item.name for item in categories}
+        rule_rows = None if rules is None else tuple(
+            {"rule": rule, "category": names.get(rule.category_id, "Unbekannte Kategorie")} for rule in rules)
         return render_template(
             "categories.html", available=categories_available(), categories=categories, data_revision=revision, error=error,
+            rules=rule_rows,
             saved=request.args.get("saved"), rule_saved=request.args.get("rule_saved"), form_name=form_name,
             rule_counterparty=rule_counterparty, rule_category=rule_category,
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
@@ -2141,15 +2158,19 @@ def create_app(
             return render_categories(error="Kategorien sind im Datenkern noch nicht verfügbar.", status=501)
         counterparty = request.form.get("counterparty", "").strip()
         category_id = request.form.get("category_id", "").strip()
+        rule_id = request.form.get("rule_id", "").strip() or None
         back = safe_back(request.form.get("return_to", ""), url_for("categories_page"))
+        retry = {} if rule_id else {"rule_counterparty": counterparty, "rule_category": category_id}
         try:
-            workflow.save_cash_flow_category_rule(CashFlowCategoryRuleInput(counterparty, category_id))
-        except ValueError:
-            return render_categories(error="Regel nicht gespeichert: Gegenpartei und Kategorie angeben.", status=400,
-                                     rule_counterparty=counterparty, rule_category=category_id)
+            expected = int(request.form["expected_revision"]) if rule_id else None
+            enabled = request.form.get("enabled") == "1" if rule_id else True
+            workflow.save_cash_flow_category_rule(CashFlowCategoryRuleInput(counterparty, category_id, expected, rule_id, enabled))
+        except (KeyError, ValueError):
+            return render_categories(error="Regel nicht gespeichert: Gegenpartei und Kategorie angeben.", status=400, **retry)
         except ApplicationError as failure:
-            return render_categories(error=f"Regel nicht gespeichert: {failure.message}", status=400,
-                                     rule_counterparty=counterparty, rule_category=category_id)
+            stale = failure.code == ErrorCode.STALE_REVISION
+            message = "Die Regel wurde inzwischen geändert; bitte neu laden." if stale else failure.message
+            return render_categories(error=f"Regel nicht gespeichert: {message}", status=409 if stale else 400, **retry)
         separator = "&" if "?" in back else "?"
         return redirect(f"{back}{separator}rule_saved=1", code=303)  # Gegenpartei nicht in die URL
 

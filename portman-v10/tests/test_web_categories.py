@@ -118,6 +118,33 @@ class WebCategoryTests(unittest.TestCase):
         self.assertEqual(duplicate.status_code, 400)
         self.assertIn("bereits eine Regel", duplicate.get_data(as_text=True))
 
+    def test_rule_list_change_category_disable_and_stale_revision(self):
+        """V10-73: Regeln werden gelistet; Kategorie/Aktiv-Status nur mit erwarteter Revision änderbar."""
+        energy, water = self._category(), self._category("Wasser")
+        self.assertIn('id="rule-empty"', self._get("/categories"))
+        self.assertEqual(self._post("/categories/rules", counterparty="Stadtwerke Nord", category_id=energy.category_id).status_code, 303)
+        rule = self.workflow.list_cash_flow_category_rules().items[0]
+
+        html = self._get("/categories")
+        row = html[html.index(f'id="rule-{rule.rule_id}"'):html.index("</tr>", html.index(f'id="rule-{rule.rule_id}"'))]
+        self.assertIn("<td>Stadtwerke Nord</td>", row)
+        self.assertIn("<td>Energie</td>", row)
+        self.assertIn('data-enabled="1"', row)
+        self.assertIn(f'name="expected_revision" value="{rule.revision}"', row)
+
+        changed = self._post("/categories/rules", rule_id=rule.rule_id, expected_revision=str(rule.revision),
+                             counterparty=rule.counterparty, category_id=water.category_id)  # Häkchen fehlt → deaktiviert
+        self.assertEqual(changed.status_code, 303)
+        current = self.workflow.list_cash_flow_category_rules().items[0]
+        self.assertEqual((current.category_id, current.enabled, current.revision), (water.category_id, False, rule.revision + 1))
+        self.assertIn('data-enabled="0"', self._get("/categories"))
+
+        stale = self._post("/categories/rules", rule_id=rule.rule_id, expected_revision=str(rule.revision),
+                           counterparty=rule.counterparty, category_id=energy.category_id, enabled="1")
+        self.assertEqual(stale.status_code, 409)
+        self.assertIn("inzwischen geändert", stale.get_data(as_text=True))
+        self.assertEqual(self.workflow.list_cash_flow_category_rules().items[0].category_id, water.category_id)
+
     def test_foreign_return_path_is_not_followed(self):
         category = self._category()
         response = self._post("/categories/rules", counterparty="Bäcker", category_id=category.category_id, return_to="https://example.com/x")

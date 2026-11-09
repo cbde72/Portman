@@ -44,24 +44,18 @@ def completeness_hint(reason: str) -> str:
 
 
 def completeness_details(summary) -> dict:
-    """Gründe und Abhilfe aus TransactionSummary.completeness_reasons/notices (V10-72); ohne Kernfeld kein Raten."""
-    reasons = getattr(summary, "completeness_reasons", None)
-    notices = tuple(getattr(summary, "notices", None) or ())
-    lines = tuple({"reason": reason, "hint": completeness_hint(reason)} for reason in (reasons or ()))
-    notice_lines = tuple({"reason": notice, "hint": completeness_hint(notice)} for notice in notices)
-    if summary.completeness == "complete" and not notice_lines:
-        title = "Vollständig: alle für die Buchung nötigen Angaben sind belegt."
-    elif summary.completeness == "complete":
-        title = "Vollständig. Hinweise:"
-    elif reasons is None:
-        title = ("Unvollständig: Die Gründe liefert der Datenkern noch nicht (V10-72)." if summary.completeness == "incomplete"
-                 else "Unbekannt: Vollständigkeit ist nicht belegt.")
-    elif not lines:
-        title = "Unvollständig: kein Grund gespeichert."
+    """Gründe und Abhilfe aus TransactionSummary.completeness_reasons/notices (V10-72); keine eigenen Gründe raten."""
+    reasons = tuple(getattr(summary, "completeness_reasons", ()))  # getattr: Commit-Stand vor dem V10-72-Kern
+    lines = tuple({"reason": reason, "hint": completeness_hint(reason)} for reason in reasons)
+    notice_lines = tuple({"reason": notice, "hint": completeness_hint(notice)} for notice in getattr(summary, "notices", ()))
+    if summary.completeness == "complete":
+        title = "Vollständig. Hinweise:" if notice_lines else "Vollständig: alle für die Buchung nötigen Angaben sind belegt."
+    elif summary.completeness == "incomplete":
+        title = "Unvollständig:" if lines else "Unvollständig: kein Grund gespeichert."
     else:
-        title = "Unvollständig:"
+        title = "Unbekannt:" if lines else "Unbekannt: Vollständigkeit ist nicht belegt."
     text = "\n".join([title, *(f"• {line['reason']} → {line['hint']}" for line in lines + notice_lines)])
-    return {"reasons": lines, "notices": notice_lines, "title": text, "known": reasons is not None}
+    return {"reasons": lines, "notices": notice_lines, "title": text}
 # Längere Texte sind ganze Belege (z. B. Finanzreport mit Anschreiben), keine Buchungszeile.
 DOCUMENT_TEXT_THRESHOLD = 400
 DESCRIPTION_MAX = 160
