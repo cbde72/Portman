@@ -33,6 +33,7 @@ def validate_parsed_document(result: ParsedDocument) -> tuple[Issue, ...]:
         issues.extend(validate_event(event))
         evidence_issues(f"Event {event.event_id}", event.event_id, event.evidence_ids)
         evidence_issues(f"Event {event.event_id} date", event.event_id, event.event_date_evidence_ids)
+        evidence_issues(f"Event {event.event_id} value date", event.event_id, event.value_date_evidence_ids)
         if event.reversal_details is not None:
             details = event.reversal_details
             for label, evidence_ids in (
@@ -61,6 +62,9 @@ def validate_parsed_document(result: ParsedDocument) -> tuple[Issue, ...]:
             evidence_issues(f"Trade {trade.trade_id} booking date", event.event_id, trade.booking_date_evidence_ids)
         for movement in (*event.cash_movements, *event.security_movements):
             evidence_issues(f"Movement {movement.movement_id}", event.event_id, movement.evidence_ids)
+            if hasattr(movement, "original_amount_evidence_ids"):
+                evidence_issues(f"Movement {movement.movement_id} original amount", event.event_id,
+                                movement.original_amount_evidence_ids)
         for tax in event.tax_events:
             evidence_issues(f"Tax event {tax.tax_event_id}", event.event_id, tax.evidence_ids)
             evidence_issues(f"Tax event {tax.tax_event_id} tax year", event.event_id, tax.tax_year_evidence_ids)

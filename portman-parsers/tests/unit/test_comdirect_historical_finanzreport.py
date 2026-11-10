@@ -3,8 +3,9 @@
 Alle Daten sind synthetisch (keine echten IBANs, Namen oder Beträge).
 """
 from decimal import Decimal
+import json
 
-from portman_parsers.api import PdfDocument, PdfPage
+from portman_parsers.api import AccountType, CashMovementType, PdfDocument, PdfPage, normalize_result_payload
 from portman_parsers.plugins import ComdirectFinanzreportPlugin
 
 IBAN_GIRO = "DE00 0000 0000 0000 0000 01"
@@ -149,6 +150,102 @@ Neuer Saldo 31.01.2010 +15,00
     assert [event.cash_movements[0].amount for event in result.events] == [Decimal("5.00")]
     assert len(result.account_balances) == 2
     assert not result.issues
+
+
+def test_finanzreport_visa_card_section_and_foreign_currency_are_structured():
+    text = """comdirect
+Ihre Kontonummer: 4764924
+Bankleitzahl: 200 411 33
+Finanzreport Nr. 9 per 04.10.2016
+Visa-Karte **** 3756
+Buchungstag
+Valuta
+Alter Saldo 01.09.2016 0,00
+02.09.2016
+02.09.2016
+Barauszahlung
+Betrag: -203,00 USD Kurs: 1 EUR = 1,1335 USD
+-182,31
+03.09.2016
+03.09.2016
+Auslandsentgelt -0,43
+04.09.2016
+04.09.2016
+Visa-Umsatz
+Betrag: -27,44 USD Kurs: 1 EUR = 1,1355 USD
+-24,64
+Neuer Saldo 30.09.2016 -207,38
+"""
+    result = _parse(text)
+    card = next(account for account in result.accounts if account.account_type.value == AccountType.CREDIT_CARD)
+    assert card.account_number.value == "**** 3756"
+    assert card.iban.value.value == "UNKNOWN"
+    card_events = [event for event in result.events if event.cash_movements[0].account_id == card.account_id]
+    assert [event.cash_movements[0].amount for event in card_events] == [
+        Decimal("-182.31"), Decimal("-0.43"), Decimal("-24.64")]
+    first = card_events[0]
+    assert first.event_date.isoformat() == "2016-09-02"
+    assert first.value_date.isoformat() == "2016-09-02"
+    movement = first.cash_movements[0]
+    assert movement.movement_type == CashMovementType.CARD_PAYMENT
+    assert movement.original_amount == Decimal("-203.00")
+    assert movement.original_currency == "USD"
+    assert movement.original_amount_evidence_ids
+    assert first.exchange_rates[0].base_currency == "EUR"
+    assert first.exchange_rates[0].quote_currency == "USD"
+    assert first.exchange_rates[0].rate == Decimal("1.1335")
+    assert len(result.account_balances) == 2
+    payload = result.to_dict()
+    serialized = next(item for event in payload["events"] for item in event["cash_movements"]
+                      if item["original_currency"] == "USD")
+    assert serialized["original_amount"] == "-203.00"
+    assert serialized["original_amount_evidence_ids"]
+    restored = normalize_result_payload(json.loads(result.to_json()))
+    restored_event = next(event for event in restored["events"] if event["cash_movements"][0]["original_currency"] == "USD")
+    assert restored_event["cash_movements"][0]["original_amount"] == "-203.00"
+    assert restored_event["value_date"] == "2016-09-02"
+    assert not result.issues
+
+
+def test_visa_card_rate_without_direction_is_not_guessed():
+    text = """comdirect
+Ihre Kontonummer: 4764924
+Bankleitzahl: 200 411 33
+Finanzreport Nr. 9 per 04.10.2016
+Visa-Karte **** 3756
+Buchungstag
+Valuta
+Alter Saldo 01.09.2016 0,00
+02.09.2016
+02.09.2016
+Barauszahlung
+Betrag: -203,00 USD Kurs: 1,1335
+-182,31
+Neuer Saldo 30.09.2016 -182,31
+"""
+    result = _parse(text)
+    event = result.events[0]
+    assert event.cash_movements[0].original_amount == Decimal("-203.00")
+    assert event.cash_movements[0].original_currency == "USD"
+    assert not event.exchange_rates
+    assert any(issue.code == "COMDIRECT_CARD_FX_DIRECTION_UNKNOWN" for issue in result.issues)
+
+
+def test_unknown_credit_card_section_is_reported_instead_of_silently_dropped():
+    text = """comdirect
+Ihre Kontonummer: 4764924
+Bankleitzahl: 200 411 33
+Finanzreport Nr. 9 per 04.10.2016
+Kreditkartenkonto **** 3756
+Buchungstag Valuta
+Alter Saldo 01.09.2016 0,00
+Neuer Saldo 30.09.2016 -1,00
+"""
+    result = _parse(text)
+    issue = next(issue for issue in result.issues if issue.code == "ACCOUNT_SECTION_UNRECOGNIZED")
+    assert issue.severity.value == "ERROR"
+    assert issue.evidence_id
+    assert not result.events
 
 
 def test_kompakter_dispositionskredit_beginnt_eigenen_giroabschnitt():

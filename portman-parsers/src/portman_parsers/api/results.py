@@ -17,8 +17,8 @@ from .issues import Issue
 from .values import FieldValue, MissingValue
 
 
-SCHEMA_VERSION = "1.11.0"
-LEGACY_SCHEMA_VERSIONS = frozenset({"1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0"})
+SCHEMA_VERSION = "1.12.0"
+LEGACY_SCHEMA_VERSIONS = frozenset({"1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0"})
 
 
 def normalize_result_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -34,6 +34,11 @@ def normalize_result_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
         raise ValueError(f"unsupported parser result schema: {version}")
     for event in result.get("events", ()):
         if isinstance(event, dict):
+            for movement in event.get("cash_movements", ()):
+                if isinstance(movement, dict):
+                    movement.setdefault("original_amount", MissingValue.UNKNOWN.value)
+                    movement.setdefault("original_currency", MissingValue.UNKNOWN.value)
+                    movement.setdefault("original_amount_evidence_ids", [])
             event.setdefault("security_name", MissingValue.UNKNOWN.value)
             event.setdefault("security_wkn", MissingValue.UNKNOWN.value)
             event.setdefault("security_isin", MissingValue.UNKNOWN.value)
@@ -48,6 +53,8 @@ def normalize_result_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
             event.setdefault("purpose_evidence_ids", [])
             event.setdefault("event_date_type", MissingValue.UNKNOWN.value)
             event.setdefault("event_date_evidence_ids", [])
+            event.setdefault("value_date", MissingValue.UNKNOWN.value)
+            event.setdefault("value_date_evidence_ids", [])
             event.setdefault("reversal_details", None)
             for trade in event.get("trades", ()):
                 if isinstance(trade, dict):

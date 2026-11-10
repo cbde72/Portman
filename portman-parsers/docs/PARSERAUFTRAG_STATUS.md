@@ -147,3 +147,28 @@ Wheel `portman_parsers-0.8.11-py3-none-any.whl` wurde in der lokalen V10-`.venv`
 installiert und durch `direct_url.json` bestätigt. SHA-256:
 `0bd51bda9b6b23783ed56bc3cd7294396232328cf15da4eb33df1edd9f21940b`.
 API `0.10` und Ergebnisschema `1.11.0` bleiben unverändert.
+
+## Abschnitt 4.15 – Finanzreport 2016–2022
+
+Parser 0.9.0 / API 0.11 / Schema 1.12.0 ergänzt den Kreditkartenkontotyp und
+die belegten Originalbetragsfelder an Geldbewegungen. Ein- und zweizeilige
+Vorgangsreferenzen werden in den Finanzreportzeilen erkannt; die Teile einer
+zweizeiligen Referenz werden mit Leerzeichen verbunden und beim Wertpapier
+nicht als Name ausgegeben. Visa-Kartenabschnitte werden im historischen und
+IBAN-basierten Finanzreportpfad als eigenes Konto geparst, mit Buchungs- und
+Valutadatum, Salden und Kartenbewegungen. Fremdwährungsbetrag und Währung
+bleiben getrennt vom EUR-Buchungsbetrag. Ein Wechselkurs wird nur bei
+explizitem Währungspaar und expliziter Richtung ausgegeben; ein bloßer Kurswert
+erzeugt einen konkreten Hinweis statt einer geratenen Richtung. Unbekannte
+Kreditkartenabschnitte erzeugen `ACCOUNT_SECTION_UNRECOGNIZED`.
+
+Synthetische Prüfungen: Layoutmuster 2016/2019/2022, Visa-Karte historisch und
+im Kernlayout, ungerichteter Kurs, Kontosalden, zweizeilige Referenz, Name/WKN/
+ISIN, JSON-Roundtrip und Regressionen. Wheel
+`portman_parsers-0.9.0-py3-none-any.whl`, SHA-256
+`686ba50f8b4f57644fb59222ce63d58053fab5cdf932b3553816acd88b3c36ee`.
+Isolierte Installation und vollständige Parsersuite: 365 Tests bestanden;
+Ruff und `git diff --check` sauber. Das Wheel wurde am 10. November 2026 in
+die V10-`.venv` installiert; der Import bestätigt Paket 0.9.0, API 0.11 und
+Schema 1.12.0. Die erforderliche V10-Integration für API 0.11 / Schema 1.12.0
+und die Prüfung mit Originalbelegen bleiben offen.

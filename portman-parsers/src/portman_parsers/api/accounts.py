@@ -14,6 +14,7 @@ class AccountType(StrEnum):
     GIRO = "GIRO"
     TAGESGELD = "TAGESGELD"
     FESTGELD = "FESTGELD"
+    CREDIT_CARD = "CREDIT_CARD"
     OTHER = "OTHER"
 
 

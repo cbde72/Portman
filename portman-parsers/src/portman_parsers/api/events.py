@@ -137,6 +137,9 @@ class CashMovement:
     movement_type: CashMovementType = CashMovementType.OTHER
     transfer_id: str | None = None
     counterpart_movement_id: str | None = None
+    original_amount: Decimal | MissingValue = MissingValue.UNKNOWN
+    original_currency: str | MissingValue = MissingValue.UNKNOWN
+    original_amount_evidence_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.movement_id or not self.event_id:
@@ -144,6 +147,15 @@ class CashMovement:
         object.__setattr__(self, "amount", _decimal(self.amount))
         object.__setattr__(self, "currency", _currency(self.currency))
         object.__setattr__(self, "evidence_ids", tuple(self.evidence_ids))
+        object.__setattr__(self, "original_amount_evidence_ids", tuple(self.original_amount_evidence_ids))
+        if isinstance(self.original_amount, Decimal):
+            object.__setattr__(self, "original_amount", _decimal(self.original_amount))
+        if isinstance(self.original_currency, str) and not isinstance(self.original_currency, MissingValue):
+            object.__setattr__(self, "original_currency", _currency(self.original_currency))
+        if (self.original_amount is MissingValue.UNKNOWN) != (self.original_currency is MissingValue.UNKNOWN):
+            raise ValueError("original amount and currency must be known together")
+        if self.original_amount is not MissingValue.UNKNOWN and not self.original_amount_evidence_ids:
+            raise ValueError("original amount requires evidence")
 
 
 @dataclass(frozen=True, slots=True)
@@ -504,6 +516,8 @@ class FinancialEvent:
     event_date_type: str | MissingValue = MissingValue.UNKNOWN
     event_date_evidence_ids: tuple[str, ...] = ()
     reversal_details: ReversalDetails | None = None
+    value_date: date | MissingValue = MissingValue.UNKNOWN
+    value_date_evidence_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.event_id or not self.document_id or not self.kind:
@@ -515,10 +529,15 @@ class FinancialEvent:
             raise ValueError("invalid bank reference status")
         object.__setattr__(self, "bank_reference_evidence_ids", tuple(self.bank_reference_evidence_ids))
         object.__setattr__(self, "event_date_evidence_ids", tuple(self.event_date_evidence_ids))
+        object.__setattr__(self, "value_date_evidence_ids", tuple(self.value_date_evidence_ids))
         if self.event_date_type is not MissingValue.UNKNOWN and self.event_date_type not in {"booking_date", "value_date"}:
             raise ValueError("event date type must be booking_date, value_date or UNKNOWN")
         if self.event_date is None and (self.event_date_type is not MissingValue.UNKNOWN or self.event_date_evidence_ids):
             raise ValueError("unknown event date cannot carry type or evidence")
+        if self.value_date is MissingValue.UNKNOWN and self.value_date_evidence_ids:
+            raise ValueError("unknown value date cannot carry evidence")
+        if self.value_date is not MissingValue.UNKNOWN and not self.value_date_evidence_ids:
+            raise ValueError("known value date requires evidence")
         for name in ("counterparty", "purpose"):
             value = getattr(self, name)
             evidence_name = f"{name}_evidence_ids"

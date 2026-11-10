@@ -99,6 +99,63 @@ IE00B3RBWM25
     assert not event.security_movements
 
 
+def test_finanzreport_two_line_reference_is_joined_and_excluded_from_security_name():
+    result = parse_report("""02.11.2022
+02.11.2022
+Wertpapiere
+0Y5C1EPA0AVQ
+5ZLK/2
+ISH.S.EUROP.MID 200 U.ETF
+WPKNR: A1JX52 ISIN: DE0005933998
+-49,98""")
+    event = result.events[0]
+    assert event.bank_reference == "0Y5C1EPA0AVQ 5ZLK/2"
+    assert event.bank_reference_status == "RECOGNIZED"
+    assert event.security_name == "ISH.S.EUROP.MID 200 U.ETF"
+    assert event.security_wkn == "A1JX52"
+    assert event.security_isin == "DE0005933998"
+    evidence = next(item for item in result.evidence if item.evidence_id == event.bank_reference_evidence_ids[0])
+    assert evidence.excerpt == "0Y5C1EPA0AVQ\n5ZLK/2"
+
+
+def test_finanzreport_2019_transfer_reference_parts_are_joined():
+    result = parse_report("""01.11.2019
+01.11.2019
+Übertrag / Überweisung
+IO2192ABCDEF
+066/45165
+Empfänger: Beispiel GmbH
+Umbuchung
++24,00""")
+    event = result.events[0]
+    assert event.bank_reference == "IO2192ABCDEF 066/45165"
+    assert event.bank_reference_status == "RECOGNIZED"
+    assert event.counterparty == "Beispiel GmbH"
+    assert event.purpose == "Umbuchung"
+
+
+def test_finanzreport_core_layout_recognizes_visa_account():
+    text = """comdirect
+Finanzreport Nr. 10 per 01.11.2022
+Girokonto DE89370400440532013000
+Alter Saldo 01.10.2022 0,00
+Neuer Saldo 01.11.2022 0,00
+Visa-Karte **** 3756
+Buchungstag
+Valuta
+Alter Saldo 01.10.2022 0,00
+02.10.2022 03.10.2022 Visa-Umsatz Betrag: -27,44 USD Kurs: 1 EUR = 1,1355 USD -24,64
+Neuer Saldo 01.11.2022 -24,64"""
+    source = PdfDocument("synthetic-visa-core", "7" * 64, (PdfPage(1, text),))
+    plugin = ComdirectFinanzreportPlugin()
+    result = plugin.parse(source, plugin.detect(source)[0])
+    card = next(item for item in result.accounts if item.account_type.value == "CREDIT_CARD")
+    event = next(item for item in result.events if item.cash_movements[0].account_id == card.account_id)
+    assert event.cash_movements[0].amount == Decimal("-24.64")
+    assert event.cash_movements[0].original_amount == Decimal("-27.44")
+    assert event.value_date.isoformat() == "2022-10-03"
+
+
 def test_finanzreport_invalid_isin_is_omitted_but_wkn_retained():
     result = parse_report("""02.09.2015
 03.09.2015

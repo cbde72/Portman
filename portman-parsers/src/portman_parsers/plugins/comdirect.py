@@ -720,6 +720,7 @@ FR_ACCOUNT_LINE=re.compile(r"^("+"|".join(FR_NAMES)+r")\s+(DE(?:\s*\d){20})(?:\s
 # Historische Layouts nennen die IBANs je Konto nur im Hinweisblock "Für Ihre Überweisungen ...".
 FR_LABELLED_IBAN=re.compile(r"^-?\s*(Girokonto|Tagesgeld PLUS(?:-Konto)?|Tagesgeldkonto|Verrechnungskonto|O&F-Konto)\s*:\s*Konto\s+\d+\s+IBAN\s+(DE(?:\s*\d){20})")
 FR_HEADING=re.compile(r"^(Girokonto|Tagesgeld(?: PLUS(?:-Konto)?)?|Tagesgeldkonto|Verrechnungskonto|O&F-Konto)(?:\s+(?:Dispositionskredit|ec|girocard)(?=\b|EUR).*)?$")
+FR_VISA_HEADING=re.compile(r"^(Visa-Karte\s+(.+?))\s*$",re.I)
 FR_SECTION_PREAMBLE=re.compile(r"^(?:EUR(?:\s|$)|Umsätze EUR$|(?:Visa|ec|girocard)\s+Tages|Dispositionskredit(?:\b|EUR))")
 FR_SALDO=re.compile(r"^(Alter|Neuer)\s+Saldo\s+("+D+r")(?:\s+([+-]?"+A+r"))?$",re.I)
 FR_AMOUNT=re.compile(r"^[+-]?"+A+r"$")
@@ -818,12 +819,25 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
  heading_positions = []
  for index, (page, offset, line) in enumerate(lines):
   heading = FR_HEADING.match(line)
-  if heading:
+  visa_heading=FR_VISA_HEADING.match(line)
+  section_name=heading.group(1) if heading else visa_heading.group(1) if visa_heading else None
+  if section_name:
    tail=lines[index+1:index+15]
-   name=heading.group(1)
+   name=section_name
    if any(item[2].startswith("Buchungstag") for item in tail) and name not in {item[3] for item in heading_positions}:
     heading_positions.append((index, page, offset, name))
+ unknown_cards=[]
+ for index,(page,offset,line) in enumerate(lines):
+  if re.match(r"^(?:Visa-Karte|Kreditkarte|Kreditkartenkonto)\b",line,re.I) and (
+      not FR_VISA_HEADING.match(line) or not any(item[0]==index for item in heading_positions)):
+   tail=lines[index+1:index+25]
+   if any(item[2].startswith(("Buchungstag","Alter Saldo","Neuer Saldo")) for item in tail):
+    unknown_cards.append((line,offset))
  if not heading_positions:
+  if unknown_cards:
+   excerpt,offset=unknown_cards[0]; evidence_id=ev("account_section_unrecognized",excerpt,offset=offset)
+   issue=Issue(stable_id("issue",document.document_id,"unrecognized-card",offset),"ACCOUNT_SECTION_UNRECOGNIZED",IssueSeverity.ERROR,"Kreditkartenabschnitt ist nicht erkannt; Buchungen oder Salden wurden nicht übernommen.",evidence_id=evidence_id,nature=IssueNature.MISSING_INFORMATION)
+   return ParsedDocument(stable_id("result",document.document_id,plugin.metadata.version),document.document_id,plugin.metadata.plugin_id,plugin.metadata.version,detection.handler_id,issues=(issue,),evidence=tuple(evidence),attributes={"document_number":FR_REPORT_HEADER.search(text).group(1) if FR_REPORT_HEADER.search(text) else MissingValue.NOT_FOUND,"report_date":report_date or MissingValue.NOT_FOUND,"layout_path":"legacy"})
   return None
  for section_index,(start_index,_page,_offset,_name) in enumerate(heading_positions):
   stop_index=heading_positions[section_index+1][0] if section_index+1<len(heading_positions) else len(lines)
@@ -832,6 +846,9 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
  if any(re.search(r"(?:Girokonto|Tagesgeld(?:\s+PLUS(?:-Konto)?)?|Tagesgeldkonto|Verrechnungskonto)\s+DE(?:\s*\d){20}", row[2], re.I) for row in lines):
   return None
  accounts=[]; balances=[]; events=[]; issues=[]; events_seen=set()
+ for excerpt,offset in unknown_cards:
+  evidence_id=ev("account_section_unrecognized",excerpt,offset=offset)
+  issues.append(Issue(stable_id("issue",document.document_id,"unrecognized-card",offset),"ACCOUNT_SECTION_UNRECOGNIZED",IssueSeverity.ERROR,"Kreditkartenabschnitt ist nicht erkannt; Buchungen oder Salden wurden nicht übernommen.",evidence_id=evidence_id,nature=IssueNature.MISSING_INFORMATION))
  account_ids={}
  for _index,page,offset,name in heading_positions:
   aid=stable_id("account","comdirect-legacy",account_number,name)
@@ -841,15 +858,17 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
   section_text="\n".join(item[2] for item in lines[_index:section_end])
   subaccount_match=FR_INTEREST_HEAD.search(re.sub(r"\s+", "", section_text))
   subaccount_number=subaccount_match.group(1) if subaccount_match else None
-  account_iban=primary_iban if name=="Girokonto" else (_comdirect_iban(bank_code,subaccount_number) if bank_code and subaccount_number else None)
+  is_visa=bool(FR_VISA_HEADING.match(name))
+  account_iban=None if is_visa else primary_iban if name=="Girokonto" else (_comdirect_iban(bank_code,subaccount_number) if bank_code and subaccount_number else None)
   if name=="Girokonto" and header_iban:
    if _valid_german_iban(header_iban) and account_iban==header_iban: account_iban=header_iban
    else:
     account_iban=None
     issues.append(Issue(stable_id("issue",aid,"iban-mismatch"),"ACCOUNT_IBAN_MISMATCH",IssueSeverity.ERROR,"Die IBAN im Reportkopf stimmt nicht mit der IBAN aus Kontonummer und BLZ überein.",nature=IssueNature.UNSECURED_ASSIGNMENT))
   account_ev=ev("account", f"{name} – Kontonummer {account_number}"+(f" / IBAN {account_iban}" if account_iban else ""), offset=offset)
-  account_type,function=_account_kind(name)
-  accounts.append(Account(aid,bank_name=fv("comdirect",account_ev),account_name=fv(name,account_ev),account_type=fv(account_type,account_ev),account_number=fv(subaccount_number or account_number,account_ev),iban=fv(account_iban,account_ev) if account_iban else FieldValue.unknown(),currency=fv("EUR",account_ev),functions=(FieldValue.manual(function),)))
+  account_type,function=(AccountType.CREDIT_CARD,AccountFunction.PAYMENT) if is_visa else _account_kind(name)
+  card_number=FR_VISA_HEADING.match(name).group(2).strip() if is_visa else None
+  accounts.append(Account(aid,bank_name=fv("comdirect",account_ev),account_name=fv(name,account_ev),account_type=fv(account_type,account_ev),account_number=fv(card_number or subaccount_number or account_number,account_ev),iban=fv(account_iban,account_ev) if account_iban else FieldValue.unknown(),currency=fv("EUR",account_ev),functions=(FieldValue.manual(function),)))
  for section_index,(start_index,_page,_offset,name) in enumerate(heading_positions):
   if name not in account_ids: continue
   stop_index=heading_positions[section_index+1][0] if section_index+1<len(heading_positions) else len(lines)
@@ -875,8 +894,36 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
    event_id=stable_id("event",*key)
    excerpt="\n".join([*booking_dates,*body_lines,amount_line]).strip()
    evidence_id=ev("booking",excerpt,offset=row_offset)
-   movement=CashMovement(stable_id("cash",event_id),event_id,amount,"EUR",CashStatus.ACTUAL,account_id=aid,evidence_ids=(evidence_id,),movement_type=CashMovementType.INTEREST_CREDIT if re.search(r"Zinsgutschrift|Habenzins|Kontoabschluss",purpose,re.I) else CashMovementType.OTHER)
-   events.append(FinancialEvent(event_id,document.document_id,"CASH_BOOKING",booked,(movement,),evidence_ids=(evidence_id,)))
+   is_visa=bool(FR_VISA_HEADING.match(name))
+   original_amount=MissingValue.UNKNOWN; original_currency=MissingValue.UNKNOWN
+   original_ev=None; exchange_rates=()
+   reference_candidates=[line.strip() for line in body_lines if re.fullmatch(r"[A-Z0-9]{8,32}/\d{1,8}",re.sub(r"\s+","",line.strip()),re.I)]
+   reference=reference_candidates[0] if len(reference_candidates)==1 else None
+   if is_visa:
+    foreign=re.search(r"Betrag\s*:\s*([+-]?"+A+r")\s+([A-Z]{3})",purpose,re.I)
+    if foreign:
+     original_amount=dec(foreign.group(1)); original_currency=foreign.group(2).upper()
+     original_ev=ev("card_original_amount",foreign.group(0))
+    explicit_rate=EXPLICIT_FX_PAIR.search(purpose)
+    if explicit_rate:
+     rate_ev=ev("exchange_rate",explicit_rate.group(0))
+     exchange_rates=(ExchangeRate(stable_id("exchange-rate",event_id),event_id,dec(explicit_rate.group("rate")),explicit_rate.group("base").upper(),explicit_rate.group("quote").upper(),rate_date=date(explicit_rate.group("date")) if explicit_rate.group("date") else MissingValue.UNKNOWN,evidence_ids=(rate_ev,)),)
+    elif foreign:
+     fx_ev=ev("card_exchange_rate_unoriented",re.search(r"Kurs\s*:?\s*"+A+r"",purpose,re.I).group(0)) if re.search(r"Kurs\s*:?\s*"+A+r"",purpose,re.I) else original_ev
+     issues.append(Issue(stable_id("issue",event_id,"card-fx-direction"),"COMDIRECT_CARD_FX_DIRECTION_UNKNOWN",IssueSeverity.WARNING,"Fremdwährungsbetrag erkannt, aber Kursrichtung ist im Beleg nicht eindeutig; kein gerichteter Wechselkurs ausgegeben.",evidence_id=fx_ev,event_id=event_id,nature=IssueNature.MISSING_INFORMATION))
+   movement=CashMovement(stable_id("cash",event_id),event_id,amount,"EUR",CashStatus.ACTUAL,account_id=aid,evidence_ids=(evidence_id,),movement_type=CashMovementType.CARD_PAYMENT if is_visa else CashMovementType.INTEREST_CREDIT if re.search(r"Zinsgutschrift|Habenzins|Kontoabschluss",purpose,re.I) else CashMovementType.OTHER,
+                         original_amount=original_amount,original_currency=original_currency,original_amount_evidence_ids=(original_ev,) if original_ev else ())
+   body_text=" ".join(line for line in body_lines if not re.search(r"(?:Betrag|Kurs)\s*:",line,re.I)
+                       and re.sub(r"\s+","",line.strip()) not in {re.sub(r"\s+","",item) for item in reference_candidates})
+   reference_evidence=ev("bank_reference",next(line for line in body_lines if line.strip() in reference_candidates)) if reference else None
+   purpose_evidence=ev("purpose",body_text,offset=row_offset) if body_text.strip() else None
+   events.append(FinancialEvent(event_id,document.document_id,"CASH_BOOKING",booked,(movement,),evidence_ids=(evidence_id,),
+                                bank_reference=reference or MissingValue.UNKNOWN,bank_reference_status="RECOGNIZED" if reference else "MISSING",
+                                bank_reference_evidence_ids=(reference_evidence,) if reference_evidence else (),
+                                purpose=body_text.strip() or MissingValue.UNKNOWN,purpose_evidence_ids=(purpose_evidence,) if purpose_evidence else (),
+                                event_date_type="booking_date",event_date_evidence_ids=(evidence_id,),
+                                value_date=date(booking_dates[1]),value_date_evidence_ids=(ev("value_date",booking_dates[1]),),
+                                exchange_rates=exchange_rates))
   cursor=0
   while cursor<len(section):
    page,offset,line=section[cursor]; cursor+=1
@@ -909,6 +956,9 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
     if len(dates)==2:
      flush_booking()
     dates.append(line)
+    continue
+   if FR_VISA_HEADING.match(name) and re.search(r"(?:Betrag|Kurs)\s*:",line,re.I):
+    description.append(line)
     continue
    amount_matches=list(FR_HISTORICAL_AMOUNT.finditer(line))
    if len(amount_matches)==1:
@@ -950,7 +1000,7 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
   if legacy_result is not None: return legacy_result
   issues=[]; accounts=[]; by_iban={}; names={}; overview={}; depot_expected=None
   events=[]; balances=[]; seen=set(); opened={}; closed={}; section_accounts=set()
-  current=None; depot_mode=False; depot_done=False
+  current=None; depot_mode=False; depot_done=False; card_account_ids=set()
   pending=None
   positions=[]; pos=None; depot_values=[]; depot_total_excerpt=None; depot_total_offset=None
   depot_section_evidence=None; unrecognized_position_rows=[]
@@ -998,7 +1048,22 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
    custody=bool(re.search(r"Verwahrentgelt",purpose,re.I)) and block["amount"]<0
    transfer=bool(re.search(r"Übertrag\s*/\s*Überweisung",purpose,re.I))
    expense=bool(re.search(r"^Entgelte\b",purpose,re.I))
-   movement=CashMovement(stable_id("cash",event_id),event_id,block["amount"],"EUR",CashStatus.ACTUAL,account_id=current,evidence_ids=(be,),movement_type=CashMovementType.INTEREST_CREDIT if interest else CashMovementType.TRANSFER if transfer else CashMovementType.FEE_DEBIT if custody or expense else CashMovementType.OTHER)
+   is_card=current in card_account_ids
+   original_amount=MissingValue.UNKNOWN; original_currency=MissingValue.UNKNOWN; original_ev=None; exchange_rates=()
+   if is_card:
+    foreign=re.search(r"Betrag\s*:\s*([+-]?"+A+r")\s+([A-Z]{3})",purpose,re.I)
+    if foreign:
+     original_amount=dec(foreign.group(1)); original_currency=foreign.group(2).upper(); original_ev=ev("card_original_amount",foreign.group(0))
+     rate_pair=EXPLICIT_FX_PAIR.search(purpose)
+     if rate_pair:
+      rate_ev=ev("exchange_rate",rate_pair.group(0))
+      exchange_rates=(ExchangeRate(stable_id("exchange-rate",event_id),event_id,dec(rate_pair.group("rate")),rate_pair.group("base").upper(),rate_pair.group("quote").upper(),rate_date=date(rate_pair.group("date")) if rate_pair.group("date") else MissingValue.UNKNOWN,evidence_ids=(rate_ev,)),)
+     else:
+      rate_match=re.search(r"Kurs\s*:?\s*"+A,purpose,re.I)
+      issue_ev=ev("card_exchange_rate_unoriented",rate_match.group(0)) if rate_match else original_ev
+      issues.append(Issue(stable_id("issue",event_id,"card-fx-direction"),"COMDIRECT_CARD_FX_DIRECTION_UNKNOWN",IssueSeverity.WARNING,"Fremdwährungsbetrag erkannt, aber Kursrichtung ist im Beleg nicht eindeutig; kein gerichteter Wechselkurs ausgegeben.",evidence_id=issue_ev,event_id=event_id,nature=IssueNature.MISSING_INFORMATION))
+   movement=CashMovement(stable_id("cash",event_id),event_id,block["amount"],"EUR",CashStatus.ACTUAL,account_id=current,evidence_ids=(be,),movement_type=CashMovementType.CARD_PAYMENT if is_card else CashMovementType.INTEREST_CREDIT if interest else CashMovementType.TRANSFER if transfer else CashMovementType.FEE_DEBIT if custody or expense else CashMovementType.OTHER,
+                         original_amount=original_amount,original_currency=original_currency,original_amount_evidence_ids=(original_ev,) if original_ev else ())
    # Eine vorhandene Kontobelastung ist die einzige Cash-Bewegung; FeeEvent ist mit ihr verknüpft.
    fees=(FeeEvent(stable_id("fee",event_id),"custody","verwahrentgelt",abs(block["amount"]),"EUR",date(block["booked"]),FeeEffect.ACTUAL_BOOKED,doc.document_id,"comdirect",account_id=current,transaction_id=event_id,cash_movement_id=movement.movement_id,evidence_ids=(be,)),) if custody else ()
    # Die Reportreferenz steht nach der Vorgangsart; nur das belegte enge
@@ -1007,6 +1072,14 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
    reference=FR_DIRECT_DEBIT_REFERENCE.match("\n".join(body_lines))
    reference_value=re.sub(r"\s+","",reference.group(1)) if reference else None
    reference_lines=[line for line in body_lines if FR_BANK_BOOKING_REFERENCE.fullmatch(re.sub(r"\s+","",line))]
+   reference_pair=None
+   for pair_index in range(len(body_lines)-1):
+    first_ref=re.sub(r"\s+","",body_lines[pair_index]).upper()
+    second_ref=re.sub(r"\s+","",body_lines[pair_index+1]).upper()
+    if (re.fullmatch(r"(?=.*[A-Z])(?=.*\d)[A-Z0-9]{8,32}",first_ref)
+        and re.fullmatch(r"[A-Z0-9]{2,8}/\d{1,8}",second_ref)):
+     reference_pair=(body_lines[pair_index],body_lines[pair_index+1],first_ref+" "+second_ref)
+     break
    transaction_header=next((i for i,line in enumerate(body_lines)
                             if re.search(r"Übertrag\s*/\s*Überweisung|^Entgelte\b",line,re.I)),None)
    if transaction_header is not None and not reference_lines:
@@ -1017,10 +1090,13 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
    reference_line=reference_lines[0] if len(reference_lines)==1 else None
    if reference is None and reference_line is not None:
     reference_value=re.sub(r"\s+","",reference_line)
+   if reference is None and reference_pair is not None:
+    reference_value=reference_pair[2]
    body_rows=block.get("body_rows",())
    def body_offset(line):
     return next((row_offset for row_line,row_offset in body_rows if row_line==line),block["offset"])
-   reference_evidence=ev("bank_reference",reference_line,offset=body_offset(reference_line)) if reference_line else be if reference else None
+   reference_evidence=(ev("bank_reference","\n".join(reference_pair[:2]),offset=body_offset(reference_pair[0]))
+                      if reference_pair else ev("bank_reference",reference_line,offset=body_offset(reference_line)) if reference_line else be if reference else None)
    security_name=MissingValue.UNKNOWN; security_wkn=MissingValue.UNKNOWN; security_isin=MissingValue.UNKNOWN
    identity_evidence=[]
    invalid_reference_evidence=None
@@ -1034,8 +1110,10 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
      issues.append(Issue(stable_id("issue",event_id,"reference-invalid"),"COMDIRECT_BANK_REFERENCE_INVALID",IssueSeverity.WARNING,"Mögliche Buchungsreferenz im Finanzreport hat ein nicht eindeutiges Format.",invalid_reference_evidence,event_id,IssueNature.UNSECURED_ASSIGNMENT))
    if marker_index is not None and label_index is not None and label_index>marker_index:
     label=FR_SECURITY_LABEL.match(body_lines[label_index]); wkn=label.group("wkn").upper()
+    reference_pair_lines=set(reference_pair[:2]) if reference_pair else set()
     name_lines=[line.strip() for line in body_lines[marker_index+1:label_index]
                 if line.strip() and not FR_BANK_BOOKING_REFERENCE.fullmatch(re.sub(r"\s+","",line))
+                and line not in reference_pair_lines
                 and not ("/" in line and line.strip()==(body_lines[marker_index+1].strip() if marker_index+1<len(body_lines) else ""))]
     if name_lines:
      security_name=" ".join(name_lines)
@@ -1055,7 +1133,7 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
      invalid_ev=ev("security_isin_invalid",body_lines[isin_line_index],offset=body_offset(body_lines[isin_line_index]))
      issues.append(Issue(stable_id("issue",event_id,"security-isin"),"COMDIRECT_SECURITY_ISIN_INVALID",IssueSeverity.WARNING,"ISIN im Finanzreport ist ungültig und wurde nicht übernommen.",invalid_ev,event_id,IssueNature.MISSING_INFORMATION))
    status="MISSING"
-   if len(reference_lines)>1:
+   if len(reference_lines)>1 and reference_pair is None:
     status="AMBIGUOUS"; reference_value=None
     ref_ev=ev("bank_reference_ambiguous","\n".join(reference_lines),offset=body_offset(reference_lines[0]))
     issues.append(Issue(stable_id("issue",event_id,"reference"),"COMDIRECT_BANK_REFERENCE_AMBIGUOUS",IssueSeverity.WARNING,"Mehrere mögliche Buchungsreferenzen im Finanzreport.",ref_ev,event_id,IssueNature.UNSECURED_ASSIGNMENT))
@@ -1076,6 +1154,8 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
    if transfer or expense:
     header_line=next((line for line in body_lines if re.search(r"Übertrag\s*/\s*Überweisung|^Entgelte\b",line,re.I)),None)
     excluded={header_line, reference_line}
+    if reference_pair:
+     excluded.update(reference_pair[:2])
     if reference_line is None and reference_lines:
      excluded.add(reference_lines[0])
     text_lines=[line.strip() for line in body_lines if line.strip() and line not in excluded
@@ -1100,7 +1180,8 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
     if text_lines:
      structured_purpose=" ".join(text_lines)
      purpose_evidence=ev("purpose","\n".join(text_lines),offset=body_offset(text_lines[0]))
-   events.append(FinancialEvent(event_id,doc.document_id,"CASH_BOOKING",date(block["booked"]),(movement,),tax_events=taxes,fee_events=fees,evidence_ids=(be,),
+   value_date=date(block["valuta"]) if block.get("valuta") else MissingValue.UNKNOWN
+   events.append(FinancialEvent(event_id,doc.document_id,"CASH_BOOKING",date(block["booked"]),(movement,),tax_events=taxes,fee_events=fees,evidence_ids=(be,),exchange_rates=exchange_rates,
                                 security_name=security_name,security_wkn=security_wkn,security_isin=security_isin,
                                 security_identity_evidence_ids=tuple(identity_evidence),
                                 bank_reference=reference_value or MissingValue.UNKNOWN,bank_reference_status=status,
@@ -1110,7 +1191,8 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
                                 purpose=structured_purpose,
                                 purpose_evidence_ids=(purpose_evidence,) if purpose_evidence else (),
                                 event_date_type="value_date" if block.get("valuta") else "booking_date",
-                                event_date_evidence_ids=(be,)))
+                                event_date_evidence_ids=(be,),value_date=value_date,
+                                value_date_evidence_ids=(ev("value_date",block["valuta"]),) if block.get("valuta") else ()))
   def flush_position():
    nonlocal pos
    if pos is None: return
@@ -1173,6 +1255,26 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
     elif index<len(lines) and FR_AMOUNT.fullmatch(lines[index][2]) and not FR_SALDO.match(lines[index][2]):
      overview[iban]=dec(lines[index][2]); index+=1
     continue
+   visa=FR_VISA_HEADING.match(line)
+   if visa:
+    flush_historical(); historical_leading_dates.clear(); historical_leading_body.clear(); historical_unanchored.clear(); flush_booking(); flush_position()
+    tail=lines[index:index+20]
+    if any(item[2].startswith(("Buchungstag","Alter Saldo")) for item in tail):
+     name=visa.group(1).strip(); card_number=visa.group(2).strip(); account_ev=ev("account",line,offset=offset)
+     aid=stable_id("account","comdirect-card",card_number)
+     accounts.append(Account(aid,bank_name=fv("comdirect",account_ev),account_name=fv(name,account_ev),
+                             account_type=fv(AccountType.CREDIT_CARD,account_ev),account_number=fv(card_number,account_ev),
+                             currency=fv("EUR",account_ev),functions=(FieldValue.manual(AccountFunction.PAYMENT),)))
+     current=aid; card_account_ids.add(aid); section_accounts.add(aid); depot_mode=False; depot_done=False
+    else:
+     section_ev=ev("account_section_unrecognized",line,offset=offset)
+     issues.append(Issue(stable_id("issue",doc.document_id,"unrecognized-card",offset),"ACCOUNT_SECTION_UNRECOGNIZED",IssueSeverity.ERROR,"Kreditkartenabschnitt ist nicht erkannt; Buchungen oder Salden wurden nicht übernommen.",evidence_id=section_ev,nature=IssueNature.MISSING_INFORMATION))
+     current=None
+    continue
+   if re.match(r"^(?:Visa-Karte|Kreditkarte|Kreditkartenkonto)\b",line,re.I):
+    section_ev=ev("account_section_unrecognized",line,offset=offset)
+    issues.append(Issue(stable_id("issue",doc.document_id,"unrecognized-card",offset),"ACCOUNT_SECTION_UNRECOGNIZED",IssueSeverity.ERROR,"Kreditkartenabschnitt ist nicht erkannt; Buchungen oder Salden wurden nicht übernommen.",evidence_id=section_ev,nature=IssueNature.MISSING_INFORMATION))
+    current=None; continue
    heading=FR_HEADING.match(line)
    if heading:
     if heading.group(1)=="Tagesgeld" and index<len(lines) and lines[index][2].startswith("PLUS-Konto"):
@@ -1311,13 +1413,15 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
    if row and not FR_DATE_LINE.fullmatch(line):
     flush_booking()
     pending={"booked":row.group(1),"valuta":row.group(2),"body":[row.group(3)],"body_rows":[(row.group(3),offset)],"raw":[line],"amount":dec(row.group(4)),"offset":offset,"page":page}
-    flush_booking(); continue
+    if current not in card_account_ids: flush_booking()
+    continue
    row=FR_ROW_TYPE_FIRST.match(line)
    if row:
     # Historisches Layout: Vorgangsart zuerst, danach Buchungstag, Valuta und Betrag.
     flush_booking()
     pending={"booked":row.group(2),"valuta":row.group(3),"body":[row.group(1)],"body_rows":[(row.group(1),offset)],"raw":[line],"amount":dec(row.group(4)),"offset":offset,"page":page}
-    flush_booking(); continue
+    if current not in card_account_ids: flush_booking()
+    continue
    if FR_DATE_LINE.fullmatch(line):
     if pending is None or pending["amount"] is not None:
      flush_booking(); pending={"booked":line,"valuta":None,"body":[],"body_rows":[],"raw":[line],"amount":None,"offset":offset,"page":page}

@@ -18,6 +18,7 @@ from portman_parsers.api import (
     ParsedDocument,
     ReversalDetails,
     normalize_result_payload,
+    to_json_compatible,
     TaxEvent,
     PdfDocument,
     PdfPage,
@@ -25,10 +26,10 @@ from portman_parsers.api import (
 
 
 def test_api_and_schema_are_versioned():
-    assert __version__ == "0.8.11"
+    assert __version__ == "0.9.0"
     assert version("portman-parsers") == __version__
-    assert API_VERSION == "0.10"
-    assert SCHEMA_VERSION == "1.11.0"
+    assert API_VERSION == "0.11"
+    assert SCHEMA_VERSION == "1.12.0"
 
 
 def test_pdf_document_orders_pages_without_binary_payload():
@@ -47,6 +48,22 @@ def test_currency_is_explicit_and_normalized():
     assert movement.currency == "EUR"
     with pytest.raises(ValueError, match="currency"):
         CashMovement("cash-2", "event-1", Decimal("1"), "EU", CashStatus.ACTUAL)
+
+
+def test_cash_movement_preserves_original_foreign_amount_with_evidence():
+    movement = CashMovement("cash-fx", "event-fx", Decimal("-182.31"), "EUR", CashStatus.ACTUAL,
+                            original_amount=Decimal("-203.00"), original_currency="USD",
+                            original_amount_evidence_ids=("ev-original",))
+    payload = json.loads(json.dumps(to_json_compatible(movement)))
+    assert payload["original_amount"] == "-203.00"
+    assert payload["original_currency"] == "USD"
+    assert payload["original_amount_evidence_ids"] == ["ev-original"]
+
+
+def test_cash_movement_original_amount_requires_pair_and_evidence():
+    with pytest.raises(ValueError, match="known together"):
+        CashMovement("cash-fx", "event-fx", Decimal("-1"), "EUR", CashStatus.ACTUAL,
+                     original_amount=Decimal("-1"), original_currency=MissingValue.UNKNOWN)
 
 
 def test_unknown_null_and_numeric_zero_are_distinct_in_json():
@@ -95,7 +112,7 @@ def test_tax_field_evidence_ids_are_serialized_and_legacy_schema_gets_defaults()
     }
     from portman_parsers.api import normalize_result_payload
     normalized = normalize_result_payload(legacy)
-    assert normalized["schema_version"] == "1.11.0"
+    assert normalized["schema_version"] == "1.12.0"
     assert normalized["events"][0]["tax_events"][0]["tax_year_evidence_ids"] == []
     assert normalized["events"][0]["tax_events"][0]["accrual_date_evidence_ids"] == []
     assert normalized["events"][0]["tax_events"][0]["exemption_order_used_evidence_ids"] == []
@@ -108,7 +125,7 @@ def test_previous_schema_gets_unknown_custody_type_default():
     }
     normalized = normalize_result_payload(legacy)
 
-    assert normalized["schema_version"] == "1.11.0"
+    assert normalized["schema_version"] == "1.12.0"
     assert normalized["depot_snapshots"][0]["positions"][0]["gain_loss_currency"]["value"] == "UNKNOWN"
     assert normalized["depot_snapshots"][0]["positions"][0]["accrued_interest_currency"]["value"] == "UNKNOWN"
     assert normalized["depot_snapshots"][0]["positions"][0]["market_value_currency"]["value"] == "UNKNOWN"
