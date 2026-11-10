@@ -2,7 +2,9 @@
 
 ## Aktueller Versions- und Prüfnachweis
 
-Die lokale V10-`.venv` verwendet das ParserLab-Wheel `portman_parsers-0.8.11-py3-none-any.whl`; SHA-256 `0BD51BDA9B6B23783ED56BC3CD7294396232328CF15DA4EB33DF1EDD9F21940B`. Paket/API/Ergebnisschema sind `0.8.11` / `0.10` / `1.11.0`. Der portable Pin in `requirements-parser.txt` bleibt separat auf dem veröffentlichten Stand 0.7.0.
+Die lokale V10-`.venv` verwendet das ParserLab-Wheel `portman_parsers-0.9.0-py3-none-any.whl`; SHA-256 `686ba50f8b4f57644fb59222ce63d58053fab5cdf932b3553816acd88b3c36ee`. Paket/API/Ergebnisschema sind `0.9.0` / `0.11` / `1.12.0`. Der portable Pin in `requirements-parser.txt` bleibt separat auf dem veröffentlichten Stand 0.7.0.
+
+Am 10. November 2026 wurde das Wheel aus `requirements-parser-local.txt` in die V10-`.venv` installiert. Der Import bestätigt Version 0.9.0, API 0.11 und Schema 1.12.0. Im Parserrepository bestanden 365 Tests gegen das Wheel; diese Prüfung ersetzt keine V10-End-to-End-Integration der neuen API-/Schemafelder. Originalbelege wurden nicht geprüft.
 
 Am 10. November 2026 bestand die ParserSuite gegen Wheel 0.8.11 mit `PYTHONPATH=<Wheel-Installationsziel>;src`: 357 Tests. Ruff über `portman-parsers/src` und `portman-parsers/tests` bestand. Eine frühere Prüfung gegen die veraltete ParserLab-`.venv`-Installation wird dadurch ersetzt.
 
