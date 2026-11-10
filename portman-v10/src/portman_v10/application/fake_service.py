@@ -9,11 +9,12 @@ import json
 from uuid import uuid4
 
 from portman_v10.application.contracts import (
-    Account, AccountInput, AccountPage, ApplicationError, BalanceLine, BalanceHistoryPoint, BalanceHistoryPage, CommitImport,
-    CashFlowClassification, CashFlowClassificationInput, TransferSuggestion, TransferSuggestionLeg, TransferSuggestionPage, CommitReport, ConflictDecision, Document, DocumentContent, ErrorCode, ExecuteRollback,
+    Account, AccountIdentifier, AccountInput, AccountPage, ApplicationError, BalanceLine, BalanceHistoryPoint, BalanceHistoryPage, CandidateReviewState, CommitImport,
+    DepotCashAccountLink, DepotCashAccountLinkInput,
+    CashFlowClassification, CashFlowClassificationInput, TransferSuggestion, TransferSuggestionLeg, TransferSuggestionPage, CommitReport, ConflictDecision, Document, DocumentContent, DocumentUpload, DocumentUploadResult, ErrorCode, ExecuteRollback,
     AssignCashFlowCategory, CashFlowCategory, CashFlowCategoryInput, CashFlowCategoryPage, CashFlowCategoryRule, CashFlowCategoryRulePage, CashFlowCategoryRuleInput,
-    ExemptionOrder, ExemptionOrderInput, ImportJob, ImportPage, ImportPreview, ImportStart, ImportSummary,
-    Instrument, InstrumentInput, InstrumentPage, OpeningBalance, OpeningBalanceInput, Overview, PreviewItem, RollbackPreview,
+    ExemptionOrder, ExemptionOrderInput, ImportDocumentResult, ImportJob, ImportPage, ImportPreview, ImportReviewState, ImportStart, ImportSummary,
+    Instrument, InstrumentIdentifier, InstrumentInput, InstrumentPage, OpenFigiLookupResult, OpenFigiSuggestion, OpeningBalance, OpeningBalanceInput, Overview, PreviewItem, RollbackPreview,
     RollbackReport, RollbackSelection, Search, TaxConsumption, TaxSubjectPage, TaxSummary,
     TaxSubject, TaxSubjectInput, TaxConsumptionInput, TransactionDetail, TransactionPage, TransactionSummary,
     IntegrityReport,
@@ -43,6 +44,7 @@ class FakeService:
             "demo-depot": Account("demo-depot", "Demo-Depot", "position", "depot", "Beispielbank", None, "demo-giro", True, 1),
             "demo-old-depot": Account("demo-old-depot", "Demo-Altdepot", "position", "depot", "Beispielbank", None, None, False, 1),
         }
+        self.depot_cash_links = {"legacy-demo-depot": DepotCashAccountLink("legacy-demo-depot", "demo-depot", "demo-giro", "settlement", None, None, True, 1)}
         self.instruments = {"demo-fund": Instrument("demo-fund", "Beispiel-Fonds", "fund", "DE000DEMO001", None)}
         self.fund_characteristics: dict[str, list[FundCharacteristic]] = {}
         self.market_prices: dict[tuple[str, date, str], MarketPrice] = {}
@@ -182,6 +184,12 @@ class FakeService:
         offset, next_cursor = self._page(cursor, limit, len(ordered))
         return AccountPage(ordered[offset:offset + limit], next_cursor, self.data_revision)
 
+    def find_accounts_by_identifier(self, kind: str, context: str | None, value: str) -> tuple[str, ...]:
+        return tuple(sorted(account.account_id for account in self.accounts.values()
+                            if any(identifier.identifier_type == kind and identifier.value == value
+                                    and (context is None or identifier.context == context)
+                                    for identifier in account.identifiers)))
+
     def list_imports(self, cursor: str | None = None, limit: int = 100) -> ImportPage:
         ordered_jobs = tuple(sorted(self.jobs.values(), key=lambda job: (self.import_started_at[job.import_id], job.import_id), reverse=True))
         offset, next_cursor = self._page(cursor, limit, len(ordered_jobs))
@@ -230,6 +238,71 @@ class FakeService:
         self._record_audit("account", account_id, "update" if current else "create", current, saved)
         return saved
 
+    def rename_account(self, account_id: str, name: str, expected_revision: int) -> Account:
+        account = self.get_account(account_id)
+        if expected_revision != account.revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Konto-Revision ist veraltet")
+        return self.save_account(AccountInput(
+            name, account.kind, account.subtype, account.institution, account.currency,
+            account.reference_account_id, account.account_id, account.identifiers,
+        ), expected_revision)
+
+    def delete_account(self, account_id: str, expected_revision: int) -> None:
+        account = self.get_account(account_id)
+        if expected_revision != account.revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Konto-Revision ist veraltet")
+        used = (any(account_id in transaction.account_ids for transaction in self.transactions.values())
+                or any(other.reference_account_id == account_id for other in self.accounts.values())
+                or any(link.cash_account_id == account_id for link in self.depot_cash_links.values())
+                or any(account_id in subject.account_ids for subject in self.tax_subjects.values()))
+        if used:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Konto wird noch fachlich verwendet und kann nicht gelöscht werden")
+        before = account
+        self.accounts.pop(account_id)
+        self.depot_cash_links = {key: value for key, value in self.depot_cash_links.items()
+                                 if value.depot_account_id != account_id}
+        self.data_revision += 1
+        self._record_audit("account", account_id, "delete", before, None)
+
+    def list_depot_cash_account_links(self, depot_account_id: str) -> tuple[DepotCashAccountLink, ...]:
+        self.get_account(depot_account_id)
+        return tuple(sorted((link for link in self.depot_cash_links.values() if link.depot_account_id == depot_account_id),
+                            key=lambda link: (link.role, link.valid_from or "", link.link_id)))
+
+    def save_depot_cash_account_link(self, value: DepotCashAccountLinkInput, expected_revision: int | None) -> DepotCashAccountLink:
+        from uuid import uuid4
+        link_id = value.link_id or uuid4().hex
+        current = self.depot_cash_links.get(link_id)
+        if (current is None and expected_revision is not None) or (current is not None and current.revision != expected_revision):
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Depot-Kontobezug wurde geändert")
+        depot, cash = self.get_account(value.depot_account_id), self.get_account(value.cash_account_id)
+        if depot.kind != "position" or cash.kind != "cash":
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Depotverknüpfung benötigt ein Depot und ein Geldkonto")
+        if value.is_default:
+            start, end = value.valid_from or "0000-01-01", value.valid_to or "9999-12-31"
+            for other in self.depot_cash_links.values():
+                if other.depot_account_id == value.depot_account_id and other.is_default and other.link_id != link_id:
+                    if start <= (other.valid_to or "9999-12-31") and (other.valid_from or "0000-01-01") <= end:
+                        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Standard-Verrechnungskonto überschneidet sich zeitlich")
+        saved = DepotCashAccountLink(link_id, value.depot_account_id, value.cash_account_id, value.role, value.valid_from,
+                                    value.valid_to, value.is_default, current.revision + 1 if current else 1)
+        self.depot_cash_links[link_id] = saved
+        self.data_revision += 1
+        return saved
+
+    def close_depot_cash_account_link(self, link_id: str, valid_to: str, expected_revision: int) -> DepotCashAccountLink:
+        current = self.depot_cash_links.get(link_id)
+        if current is None:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Depot-Kontobezug nicht gefunden")
+        if current.revision != expected_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Depot-Kontobezug wurde geändert")
+        if current.valid_from and valid_to < current.valid_from:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Gültigkeitsende liegt vor dem Beginn")
+        saved = replace(current, valid_to=valid_to, revision=current.revision + 1)
+        self.depot_cash_links[link_id] = saved
+        self.data_revision += 1
+        return saved
+
     def deactivate_account(self, account_id: str, expected_revision: int) -> Account:
         account = self.get_account(account_id)
         if account.revision != expected_revision:
@@ -269,6 +342,47 @@ class FakeService:
         self.data_revision += 1
         self._record_audit("instrument", instrument_id, "update" if existing else "create", existing, saved)
         return saved
+
+    def suggest_instrument(self, instrument_id: str | None = None, isin: str | None = None,
+                           wkn: str | None = None) -> OpenFigiLookupResult:
+        instrument = self.get_instrument(instrument_id) if instrument_id else None
+        if instrument and (isin is not None or wkn is not None):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Bei einer Instrument-ID werden ISIN/WKN aus dem gespeicherten Instrument gelesen")
+        return OpenFigiLookupResult(instrument.instrument_id if instrument else None,
+                                    instrument.revision if instrument else None,
+                                    message="Online-Abruf ist im FakeService abgeschaltet.")
+
+    def list_instrument_suggestions(self) -> tuple[OpenFigiLookupResult, ...]:
+        return tuple(OpenFigiLookupResult(item.instrument_id, item.revision,
+                                          message="Online-Abruf ist im FakeService abgeschaltet.")
+                     for item in sorted(self.instruments.values(), key=lambda value: value.instrument_id))
+
+    def apply_instrument_suggestion(self, instrument_id: str, expected_revision: int,
+                                    suggestion: OpenFigiSuggestion, accepted_fields: tuple[str, ...]) -> Instrument:
+        allowed_fields = {"name", "asset_type", "figi", "ticker"}
+        if not accepted_fields or len(set(accepted_fields)) != len(accepted_fields) or not set(accepted_fields) <= allowed_fields:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Vorschlagsfelder müssen einzeln und ausdrücklich ausgewählt werden")
+        current = self.get_instrument(instrument_id)
+        if current.revision != expected_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Instrument wurde zwischenzeitlich geändert; bitte Vorschlag erneut prüfen")
+        context = suggestion.exch_code or "global"
+        identifiers = list(current.identifiers)
+        for field_name, identifier_type, identifier_value in (("figi", "FIGI", suggestion.figi), ("ticker", "ticker", suggestion.ticker)):
+            if field_name not in accepted_fields:
+                continue
+            if not identifier_value:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, f"Ausgewähltes Vorschlagsfeld {field_name} ist leer")
+            identifiers = [item for item in identifiers
+                           if not (item.provider == "openfigi" and item.identifier_type == identifier_type)]
+            identifiers.append(InstrumentIdentifier("openfigi", identifier_type, context, identifier_value))
+        if "asset_type" in accepted_fields and suggestion.asset_type is None:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "OpenFIGI-Instrumentart ist nicht eindeutig und kann nicht übernommen werden")
+        value = InstrumentInput(
+            suggestion.name if "name" in accepted_fields else current.name,
+            suggestion.asset_type if "asset_type" in accepted_fields else current.asset_type,
+            current.isin, current.wkn, current.instrument_id, tuple(identifiers),
+        )
+        return self.save_instrument(value, expected_revision)
 
     def save_fund_characteristic(self, value: FundCharacteristicInput) -> FundCharacteristic:
         if value.instrument_id not in self.instruments:
@@ -433,6 +547,22 @@ class FakeService:
         except KeyError as error:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Importjob nicht gefunden") from error
 
+    def get_job_for_import(self, import_id: str) -> ImportJob:
+        job = next((value for value in self.jobs.values() if value.import_id == import_id), None)
+        if job is None:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Importjob nicht gefunden")
+        return job
+
+    def get_import_document_results(self, job_id: str) -> tuple[ImportDocumentResult, ...]:
+        job = self.get_job(job_id)
+        status = "needs_review" if job.state == "needs_review" else "parsed"
+        return tuple(ImportDocumentResult(document_id, self.documents[document_id].metadata.name,
+                                          status, None, None, None, None, None)
+                     for document_id in self.import_documents[job.import_id])
+
+    def get_commit_report(self, import_id: str) -> CommitReport | None:
+        return self.committed.get(import_id)
+
     def cancel_job(self, job_id: str, expected_revision: int) -> ImportJob:
         job = self.get_job(job_id)
         if job.revision != expected_revision:
@@ -446,6 +576,110 @@ class FakeService:
             return self.previews[import_id]
         except KeyError as error:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Importvorschau nicht gefunden") from error
+
+    def assign_depot_number(self, import_id: str, candidate_id: str, account_id: str, expected_revision: int) -> Account:
+        job = self.get_job_for_import(import_id)
+        if job.state != "needs_review" or self.get_commit_report(import_id) is not None:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Depotnummer kann nur einem offenen Import zugeordnet werden")
+        preview = self.get_import_preview(import_id)
+        item = next((value for value in preview.items if value.candidate_id == candidate_id), None)
+        if item is None:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Vorschaukandidat nicht gefunden")
+        number = item.report_snapshot.depot_number if item.report_snapshot and not item.report_snapshot.depot_account_id else None
+        if number is None:
+            number = next((movement.account_reference for movement in item.movements
+                           if movement.movement_type == "quantity" and not movement.account_id and movement.account_reference), None)
+        context = {"user.comdirect-ertraege": "comdirect", "comdirect.finanzreport": "comdirect"}.get(item.plugin_id or "")
+        if not number or not context:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Dieser Kandidat enthält keine zuordenbare Depotnummer mit Bankkontext")
+        account = self.get_account(account_id)
+        if account.kind != "position" or account.subtype != "depot" or not account.active:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Nur aktive Depots sind auswählbar")
+        if account.revision != expected_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Depot-Revision ist veraltet")
+        owners = self.find_accounts_by_identifier("depot_number", context, number)
+        if any(owner != account_id for owner in owners):
+            raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Diese Depotnummer gehört bereits zu einem anderen Konto")
+        if account_id in owners:
+            return account
+        identifier = AccountIdentifier("depot_number", context, number)
+        value = AccountInput(account.name, account.kind, account.subtype, account.institution, account.currency,
+                             account.reference_account_id, account.account_id,
+                             tuple(dict.fromkeys((*account.identifiers, identifier))))
+        return self.save_account(value, expected_revision)
+
+    def assign_report_section(self, import_id: str, candidate_id: str, account_id: str, expected_revision: int) -> Account:
+        job = self.get_job_for_import(import_id)
+        if job.state != "needs_review" or self.get_commit_report(import_id) is not None:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kontoabschnitt kann nur in einem offenen Import zugeordnet werden")
+        item = next((value for value in self.get_import_preview(import_id).items if value.candidate_id == candidate_id), None)
+        if item is None:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Vorschaukandidat nicht gefunden")
+        movement = next((value for value in item.movements if value.movement_type == "cash" and value.report_section
+                         and value.account_context and value.account_assignment == "unresolved"), None)
+        if movement is None:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Dieser Kandidat enthält keinen offenen Kontoabschnitt mit Bankkontext")
+        account = self.get_account(account_id)
+        if account.kind != "cash":
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ein Kontoabschnitt kann nur einem Geldkonto zugeordnet werden")
+        if account.revision != expected_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Konto-Revision ist veraltet")
+        owners = self.find_accounts_by_identifier("report_section", movement.account_context, movement.report_section)
+        if any(owner != account_id for owner in owners):
+            raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Dieser Kontoabschnitt ist bereits einem anderen Konto zugeordnet")
+        if account_id in owners:
+            return account
+        identifier = AccountIdentifier("report_section", movement.account_context, movement.report_section)
+        value = AccountInput(account.name, account.kind, account.subtype, account.institution, account.currency,
+                             account.reference_account_id, account.account_id,
+                             tuple(dict.fromkeys((*account.identifiers, identifier))))
+        return self.save_account(value, expected_revision)
+
+    def get_import_review_state(self, import_id: str) -> ImportReviewState:
+        preview = self.get_import_preview(import_id)
+        commit_blocker_code = None
+        commit_blocker_message = None
+        if import_id in self.committed:
+            commit_blocker_code = "IMPORT_NOT_READY"
+            commit_blocker_message = "Dieser Import ist nicht mehr übernahmebereit"
+        elif preview.data_revision != self.data_revision:
+            commit_blocker_code = "STALE_REVISION"
+            commit_blocker_message = "Vorschau oder Datenbestand hat sich geändert; Importvorschau bitte neu erstellen"
+        decisions = {item.candidate_id: item.decision for item in preview.decisions
+                     if item.preview_revision <= preview.revision}
+        states = []
+        for item in preview.items:
+            saved = decisions.get(item.candidate_id)
+            decision = saved.decision if saved and saved.candidate_revision == item.revision else None
+            terminal = item.review_status in {"information", "error", "duplicate_file"}
+            allowed = ["ignore"]
+            if not terminal and item.review_status == "complete_candidate" and not item.missing_fields and not item.warnings and not item.conflicts:
+                allowed.append("accept")
+            if not terminal and item.conflicts and all(value.related_event_id for value in item.conflicts):
+                allowed.append("link")
+            if not terminal and any(movement.account_id is None for movement in item.movements):
+                allowed.append("assign_account")
+            resolved = terminal or decision is not None
+            group = "info" if terminal else "done" if resolved else "action"
+            code = next(iter(item.missing_codes), None)
+            message = item.missing_fields[0] if item.missing_fields else None
+            if code is None and item.conflicts:
+                code, message = item.conflicts[0].code.value, item.conflicts[0].message
+            states.append(CandidateReviewState(item.candidate_id, item.revision, decision, tuple(allowed), None, None,
+                                                code, message, resolved, group, "accept" in allowed, "accept_unmatched" in allowed))
+        active = tuple(item for item in preview.items if item.review_status not in {"information", "error", "duplicate_file"})
+        unresolved = sum(not item.resolved for item in states)
+        undecided = sum(item.decision is None for item, original in zip(states, preview.items)
+                        if original.review_status not in {"information", "error", "duplicate_file"})
+        return ImportReviewState(preview.import_id, preview.revision, tuple(states), len(active),
+                                 sum(movement.movement_type == "cash" for item in active for movement in item.movements),
+                                 sum(movement.movement_type == "quantity" for item in active for movement in item.movements),
+                                 unresolved, undecided, 0, sum(item.group == "action" for item in states),
+                                 unresolved == 0 and commit_blocker_code is None,
+                                 commit_blocker_code, commit_blocker_message)
+
+    def list_dividend_reversal_targets(self, import_id: str, candidate_id: str):
+        return tuple()
 
     def discard_import(self, import_id: str, expected_revision: int) -> ImportJob:
         preview = self.get_import_preview(import_id)
@@ -765,7 +999,7 @@ class FakeService:
                 counts[event_id] = counts.get(event_id, 0) + 1
         def leg(item):
             return TransferSuggestionLeg(item.event_id, item.account_ids[0], item.booking_date, item.amount, item.currency,
-                                         item.counterparty or item.purpose or item.kind)
+                                         item.counterparty or item.purpose or item.kind, f"fake:{item.event_id}")
         return TransferSuggestionPage(tuple(TransferSuggestion(leg(outflow), leg(inflow), abs((inflow.booking_date - outflow.booking_date).days),
                                                                counts[outflow.event_id] > 1 or counts[inflow.event_id] > 1)
                                             for outflow, inflow in pairs), self.data_revision, truncated)
@@ -849,12 +1083,21 @@ class FakeService:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Dokument nicht gefunden")
         return self.documents[document_id]
 
+    def upload_document(self, upload: DocumentUpload) -> DocumentUploadResult:
+        digest = sha256(upload.content).hexdigest()
+        existing = next((content.metadata for content in self.documents.values() if content.metadata.sha256 == digest), None)
+        if existing is not None:
+            return DocumentUploadResult(existing, True)
+        document = Document(uuid4().hex, upload.original_name, "application/pdf", len(upload.content), digest)
+        self.documents[document.document_id] = DocumentContent(document, upload.content)
+        return DocumentUploadResult(document, False)
+
     def get_document_metadata(self, document_id: str) -> Document:
         if document_id not in self.documents:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Dokument nicht gefunden")
         return self.documents[document_id].metadata
 
-    def get_overview(self, as_of: date, account_ids: tuple[str, ...] = ()) -> Overview:
+    def get_overview(self, as_of: date, account_ids: tuple[str, ...] = (), *, include_zero: bool = True) -> Overview:
         lines = (
             BalanceLine("demo-giro", ExactValue("1000"), "EUR", None, "complete"),
             BalanceLine("demo-savings", ExactValue("250"), "EUR", None, "complete"),
@@ -863,7 +1106,10 @@ class FakeService:
         )
         if account_ids:
             lines = tuple(line for line in lines if line.account_id in account_ids)
-        return Overview(as_of, self.data_revision, lines)
+        zero_lines = tuple(line for line in lines if line.value is not None and line.value.decimal == 0)
+        if not include_zero:
+            lines = tuple(line for line in lines if line not in zero_lines)
+        return Overview(as_of, self.data_revision, lines, 0 if include_zero else len(zero_lines))
 
     def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = ()):
         from portman_v10.application.contracts import DepotHolding, DepotHoldings
@@ -873,6 +1119,10 @@ class FakeService:
         if account_ids:
             holdings = tuple(item for item in holdings if item.account_id in account_ids)
         return DepotHoldings(as_of, self.data_revision, holdings)
+
+    def get_depot_activity(self, account_id: str, instrument_id: str, as_of: date, date_from: date | None = None):
+        from portman_v10.application.contracts import DepotActivitySummary
+        return DepotActivitySummary(account_id, instrument_id, as_of, date_from, self.data_revision, (), 0, "unknown")
 
     def list_balance_history(self, account_ids: tuple[str, ...] = (), instrument_id: str | None = None,
                              currency: str | None = None, date_from: date | None = None,

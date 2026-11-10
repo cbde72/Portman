@@ -81,6 +81,36 @@ V10_ADDITIONAL_HANDLERS = frozenset({
 })
 V10_INFORMATION_TYPES = frozenset({"ADVANCE_TAX", "TAX_NOTICE", "MIFID_COST_INFORMATION", "POSITION_SNAPSHOT", "ACCOUNT_SNAPSHOT"})
 
+
+def _missing_codes(messages: tuple[str, ...]) -> tuple[str, ...]:
+    """Mappt bekannte Prüfgründe auf stabile V10-Codes; unbekannte Gründe bleiben markiert."""
+    codes = []
+    for message in messages:
+        lowered = message.casefold()
+        if "bankreferenz fehlt" in lowered:
+            code = "BANK_REFERENCE_MISSING"
+        elif "nur erwartet" in lowered:
+            code = "CASH_EXPECTED_ONLY"
+        elif "kontozuordnung" in lowered or "zuordnung für jede geld-/mengenposition" in lowered:
+            code = "ACCOUNT_UNASSIGNED"
+        elif "instrumentzuordnung" in lowered or "instrument für isin" in lowered or "widersprüchliche isin" in lowered:
+            code = "INSTRUMENT_UNRESOLVED"
+        elif "buchungsdatum fehlt" in lowered:
+            code = "BOOKING_DATE_MISSING"
+        elif "verkauf benötigt genau eine negative stückbewegung" in lowered:
+            code = "SALE_QUANTITY_INVALID"
+        elif "storno" in lowered or "korrekturbezug" in lowered:
+            code = "REVERSAL_UNSUPPORTED"
+        elif "vorgangsart" in lowered or "handler" in lowered or "freigegeben" in lowered:
+            code = "HANDLER_NOT_RELEASED"
+        elif "position" in lowered or "bewegung" in lowered:
+            code = "POSITION_MISSING"
+        else:
+            code = "UNKNOWN"
+        if code not in codes:
+            codes.append(code)
+    return tuple(codes)
+
 _PARSER_BANK_CONTEXT = {
     "baader.pdf": "Baader Bank",
     "user.ing-wertpapiere": "ING",
@@ -105,6 +135,21 @@ def _handler_support(plugin_id: str, handler_id: str) -> tuple[bool, str | None]
 
 def _value(value: Any) -> Any:
     return None if isinstance(value, MissingValue) else value
+
+
+# Parser-Kontoart → passende V10-Unterart für Kontovorschläge historischer Finanzreportabschnitte.
+REPORT_SECTION_SUBTYPES = {"GIRO": "checking", "TAGESGELD": "savings", "OTHER": "settlement"}
+
+
+def _account_type(account) -> str | None:
+    value = _value(account.account_type.value)
+    value = getattr(value, "value", value)
+    return str(value).upper() if value else None
+
+
+def _german_bban(iban: str | None) -> str | None:
+    compact = "".join(str(iban or "").split()).upper()
+    return compact[4:] if re.fullmatch(r"DE\d{20}", compact) else None
 
 
 def _resolve_instrument(store: SQLiteStore, parsed_isin: str | None, parsed_wkn: str | None, movement_security_id: str | None):
@@ -137,6 +182,17 @@ def _resolve_instrument(store: SQLiteStore, parsed_isin: str | None, parsed_wkn:
             return wkn_matches[0], None
         return None, f"Kein V10-Instrument für WKN {wkn} vorhanden"
     return None, "Parserergebnis enthält keine ISIN oder WKN für die Instrumentzuordnung"
+
+
+def _resolve_movement_instrument(store: SQLiteStore, parsed_isin: str | None, parsed_wkn: str | None,
+                                 movement_security_id: str | None):
+    """Löst die Kennung dieser Mengenbewegung auf und prüft sie gegen Vorgangskennungen."""
+    wkn = parsed_wkn
+    if movement_security_id and len(movement_security_id) == 6:
+        if parsed_wkn and parsed_wkn != movement_security_id:
+            return None, "Widersprüchliche WKN im Vorgang und in der Mengenbewegung"
+        wkn = movement_security_id
+    return _resolve_instrument(store, parsed_isin, wkn, movement_security_id)
 
 
 def _exact(value: Any) -> ExactValue | None:
@@ -254,6 +310,7 @@ class PortmanParserAdapter:
                                         self.package_version, self.api_version, preparation_version, warnings), (), (*warnings, warning)
         candidate_items = []
         candidate_parser_accounts = []
+        self._report_section_memo = {}
         for event in result.events:
             event_issues = tuple(issue for issue in issues if issue.event_id == event.event_id)
             parser_account_ids = {movement.account_id for movement in event.cash_movements if movement.account_id}
@@ -275,7 +332,7 @@ class PortmanParserAdapter:
                 quantity_facts = "; ".join(f"{movement.quantity} {movement.security_id}" for movement in event.security_movements)
                 references = (*item.references, ("unbooked_security_movements", quantity_facts))
                 item = replace(item, kind="parserluecke_steuerereignis", suggested_kind="parserluecke_steuerereignis",
-                               movements=(), account_ids=(), instrument_ids=(), missing_fields=(parser_gap,),
+                               movements=(), account_ids=(), instrument_ids=(), missing_fields=(parser_gap,), missing_codes=("PARSER_GAP",),
                                review_status="needs_review", references=references, disposition="unclassified")
             information_event = (event.kind in V10_INFORMATION_TYPES or saldo_neutral_tax) and not event.cash_movements
             if not tax_quantity_gap and (information_event or handler_key in V10_INFORMATION_HANDLERS):
@@ -283,7 +340,9 @@ class PortmanParserAdapter:
                                movements=(), account_ids=(), instrument_ids=(), missing_fields=(), conflicts=(), disposition="unclassified")
             if not tax_quantity_gap and event.kind not in V10_BOOKING_HANDLER_KINDS.get(handler_key, ()) and item.review_status != "information":
                 reason = "V10-Übernahme für diesen Handler/Vorgangstyp noch nicht implementiert."
-                item = replace(item, review_status="needs_review", missing_fields=tuple(dict.fromkeys((*item.missing_fields, reason))))
+                missing_fields = tuple(dict.fromkeys((*item.missing_fields, reason)))
+                item = replace(item, review_status="needs_review", missing_fields=missing_fields,
+                               missing_codes=_missing_codes(missing_fields))
             candidate_items.append(item)
             candidate_parser_accounts.append(tuple(dict.fromkeys(
                 movement.account_id for movement in event.cash_movements if movement.account_id
@@ -311,6 +370,15 @@ class PortmanParserAdapter:
                     identifier if identifier and len(identifier) != 12 else None, None,
                 )
                 quantity = _exact(_value(position.quantity.value))
+                # Letzter Kurs und Kursdatum wie belegt; der Parser gibt den Kurs nur mit eindeutiger Kurswährung aus.
+                price_field = getattr(position, "price", None)
+                price = _exact(_value(price_field.value)) if price_field is not None else None
+                price_date_field = getattr(position, "price_date", None)
+                price_date = _value(price_date_field.value) if price_date_field is not None else None
+                price_currency_field = getattr(position, "price_currency", None)
+                price_currency = _value(price_currency_field.value) if price_currency_field is not None else None
+                custody_type_field = getattr(position, "custody_type", None)
+                custody_type = _value(custody_type_field.value) if custody_type_field is not None else None
                 market_value = _exact(_value(position.market_value.value))
                 market_value_currency_field = getattr(position, "market_value_currency", None)
                 market_value_currency = (_value(market_value_currency_field.value)
@@ -329,6 +397,9 @@ class PortmanParserAdapter:
                     ("purchase_value", (position.purchase_value, position.purchase_value_currency)),
                     ("gain_loss", (position.gain_loss, gain_loss_currency_field)),
                     ("accrued_interest", (position.accrued_interest, accrued_interest_currency_field)),
+                    ("price", (price_field, price_currency_field)),
+                    ("price_date", (price_date_field,)),
+                    ("custody_type", (custody_type_field,)),
                 )
                 financial_evidence_ids = tuple(dict.fromkeys(
                     evidence_id for _field_name, field_values in evidence_fields
@@ -349,7 +420,12 @@ class PortmanParserAdapter:
                 )
                 report_positions.append(PreviewReportPosition(
                     instrument_id, identifier, str(security_name) if security_name else None, quantity,
-                    tuple(position.quantity.evidence_ids) + tuple(position.security_id.evidence_ids),
+                    tuple(dict.fromkeys(tuple(position.quantity.evidence_ids) + tuple(position.security_id.evidence_ids)
+                                        + tuple(price_field.evidence_ids if price_field is not None and price is not None else ())
+                                        + tuple(price_date_field.evidence_ids if price_date_field is not None and price_date else ()))),
+                    price=price, price_currency=str(price_currency) if price_currency else None,
+                    price_date=price_date if isinstance(price_date, date) else None,
+                    custody_type=str(custody_type) if custody_type else None,
                     market_value=market_value,
                     market_value_currency=str(market_value_currency) if market_value_currency else None,
                     purchase_value=purchase_value,
@@ -391,7 +467,7 @@ class PortmanParserAdapter:
                     missing.append(f"belegte positive Stückzahl fehlt: {position.security_id or 'Position'}")
             preview_snapshot = PreviewReportSnapshot(snapshot.snapshot_id, matched_depot, str(depot_number) if depot_number else None,
                                                     snapshot_as_of if isinstance(snapshot_as_of, date) else None,
-                                                    tuple(report_positions), False, snapshot_evidence_ids)
+                                                    tuple(report_positions), not missing, snapshot_evidence_ids)
             candidate_items.append(PreviewItem(
                 candidate_id=f"{document_id}:depot-report:{snapshot.snapshot_id}", kind="DEPOT_REPORT_SNAPSHOT",
                 disposition="unclassified", account_ids=(matched_depot,) if matched_depot else (),
@@ -400,7 +476,7 @@ class PortmanParserAdapter:
                 document_id=document_id, document_name=name, document_type=detection.document_type,
                 plugin_id=result.plugin_id, plugin_version=result.plugin_version, handler_id=result.handler_id,
                 parser_schema_version=result.schema_version, suggested_kind="depot_report_snapshot",
-                warnings=snapshot_warnings, missing_fields=tuple(missing),
+                warnings=snapshot_warnings, missing_fields=tuple(missing), missing_codes=_missing_codes(tuple(missing)),
                 source_evidence=tuple(PreviewEvidence(item.evidence_id, item.page_number, item.field, item.excerpt, item.source_ref)
                                       for evidence_id in snapshot_evidence_ids if (item := evidence_by_id.get(evidence_id)) is not None),
                 review_status="needs_review" if missing or warnings else "complete_candidate",
@@ -475,9 +551,10 @@ class PortmanParserAdapter:
                 account_ids=tuple(sorted({check.account_id for check in checks if check.account_id})),
                 instrument_ids=(), amounts=(), effective_dates=(), movements=(), components=(), dates=(),
                 description=f"Finanzreport-Saldenprüfung ({parser_account_id})", conflicts=(), warnings=(),
-                missing_fields=(), review_status="information", balance_checks=checks,
+                missing_fields=(), missing_codes=(), review_status="information", balance_checks=checks,
                 source_evidence=tuple(dict.fromkeys(evidence for check in checks for evidence in check.source_evidence)),
-                original_text=None,
+                original_text=None, references=(), counterparty=None, counterparty_evidence_ids=(),
+                purpose=None, purpose_evidence_ids=(),
             ))
         return tuple(result)
 
@@ -560,6 +637,55 @@ class PortmanParserAdapter:
         finally:
             connection.close()
 
+    def _report_section(self, result, source_account, bank_context):
+        """Kontoabschnitt eines historischen Finanzreports ohne Konto-IBAN: gemerkte Zuordnung oder Vorschläge.
+
+        Kennung ist „<Stammnummer>/<Abschnittsname>“ laut Beleg. Vorschläge sind V10-Geldkonten derselben Bank, deren
+        IBAN dieselbe Stammnummer (und, sofern im Beleg über eine andere IBAN belegt, dieselbe BLZ) enthält und deren
+        Unterart zur Kontoart des Abschnitts passt. Es wird nichts automatisch zugeordnet, nur vorgeschlagen.
+        """
+        memo = getattr(self, "_report_section_memo", None)
+        if memo is None:
+            memo = self._report_section_memo = {}
+        key = (id(result), source_account.account_id)
+        if key in memo:
+            return memo[key]
+        number = "".join(str(_value(source_account.account_number.value) or "").split())
+        name = " ".join(str(_value(source_account.account_name.value) or "").split())
+        context = str(bank_context or "").casefold()
+        if not re.fullmatch(r"\d{1,8}", number) or not name or not context:
+            memo[key] = (None, None, ())
+            return memo[key]
+        section = f"{number}/{name}"
+        owners = self.store.match_account_identifier("report_section", context, section)
+        if len(owners) == 1:
+            memo[key] = (section, owners[0], ())
+            return memo[key]
+        stem = number.zfill(8)
+        report_bbans = {bban for account in result.accounts if (bban := _german_bban(_value(account.iban.value)))}
+        bank_codes = {bban[:8] for bban in report_bbans if bban[8:16] == stem}
+        wanted_subtype = REPORT_SECTION_SUBTYPES.get(_account_type(source_account) or "")
+        suggestions = set()
+        connection = self.store.connect()
+        try:
+            rows = connection.execute(
+                "SELECT a.account_id,a.subtype,ai.identifier_type,ai.context,ai.value FROM accounts a "
+                "JOIN account_identifiers ai ON ai.account_id=a.account_id WHERE a.kind='cash'").fetchall()
+        finally:
+            connection.close()
+        taken = {row[0] for row in rows if str(row[2]).casefold() == "report_section"
+                 and str(row[3]).casefold() == context and str(row[4]).partition("/")[0] == number}
+        for account_id, subtype, identifier_type, identifier_context, value in rows:
+            if str(identifier_type).casefold() != "iban" or str(identifier_context).casefold() != context:
+                continue
+            bban = _german_bban(value)
+            if (not bban or bban[8:16] != stem or bban in report_bbans or account_id in taken
+                    or (bank_codes and bban[:8] not in bank_codes) or (wanted_subtype and subtype != wanted_subtype)):
+                continue
+            suggestions.add(account_id)
+        memo[key] = (section, None, tuple(sorted(suggestions)))
+        return memo[key]
+
     @staticmethod
     def _relevant_issues(event, issues):
         codes = {"COMDIRECT_SECURITY_MISSING", "COMDIRECT_QUANTITY_MISSING", "COMDIRECT_SETTLEMENT_MISSING",
@@ -586,6 +712,14 @@ class PortmanParserAdapter:
                 if len(matches) == 1:
                     matched = matches[0]
             account_number = _value(source_account.account_number.value) if source_account else None
+            report_section, account_suggestions = None, ()
+            if not matched and not iban and source_account and detection.plugin_id == "comdirect.finanzreport":
+                report_section, section_match, account_suggestions = self._report_section(result, source_account, bank_context)
+                if section_match:
+                    matched = section_match
+                elif report_section and _account_type(source_account) != "GIRO":
+                    # Bei Nicht-Girokonto-Abschnitten ist die belegte Kontonummer nur die Stammnummer des Kunden.
+                    account_number = None
             if not account_number and not matched and movement.account_ref:
                 account_number = movement.account_ref.strip()
                 if detection.plugin_id == "baader.pdf":
@@ -620,21 +754,25 @@ class PortmanParserAdapter:
                                              account_id=matched, account_reference=account_reference,
                                              date=movement_date, date_meaning=movement_date_meaning,
                                              status=movement.status.value, direction=movement.movement_type.value,
-                                             account_assignment=assignment))
+                                             account_assignment=assignment,
+                                             account_context=str(bank_context).casefold() if report_section and bank_context else None,
+                                             report_section=report_section,
+                                             account_suggestions=account_suggestions if assignment == "unresolved" else ()))
         instrument_ids = set()
         instrument_issues = []
         instrument_resolution = "not_applicable"
         parsed_depots = {depot.depot_id: depot for depot in result.depots}
         parsed_isin = _value(event.security_isin)
-        if not parsed_isin:
-            parsed_isin = next((movement.security_id for movement in event.security_movements
-                                if movement.security_id and len(movement.security_id) == 12), None)
         parsed_wkn = _value(event.security_wkn)
         parsed_name = _value(event.security_name)
         if not parsed_name:
             parsed_name = next((_value(trade.security_name) for trade in event.trades if _value(trade.security_name)), None)
+        depot_issues = []
         for movement in event.security_movements:
-            instrument, instrument_issue = _resolve_instrument(self.store, parsed_isin, parsed_wkn, movement.security_id)
+            movement_security_id = movement.security_id if isinstance(movement.security_id, str) else None
+            instrument, instrument_issue = _resolve_movement_instrument(
+                self.store, parsed_isin, parsed_wkn, movement_security_id,
+            )
             if instrument:
                 instrument_ids.add(instrument)
                 instrument_resolution = "existing"
@@ -651,13 +789,18 @@ class PortmanParserAdapter:
             assignment = "unresolved"
             depot = parsed_depots.get(movement.depot_id or "")
             depot_number = _value(depot.depot_number.value) if depot else None
+            depot_bank_context = _value(depot.bank_name.value) if depot else None
+            depot_issue = None
             if depot_number:
-                bank_context = _value(depot.bank_name.value) if depot else None
-                depot_accounts = self.store.match_account_identifier("depot_number", str(bank_context).casefold() if bank_context else None, depot_number)
+                depot_accounts = self.store.match_account_identifier("depot_number", str(depot_bank_context).casefold() if depot_bank_context else None, depot_number)
                 if len(depot_accounts) == 1:
                     matched_account = depot_accounts[0]
                     assignment = "exact_identifier"
                     account_ids.add(matched_account)
+                else:
+                    context_label = f" bei {depot_bank_context}" if depot_bank_context else ""
+                    match_label = "mehrere V10-Depots gefunden" if depot_accounts else "kein V10-Depot gefunden"
+                    depot_issue = f"Depotnummer {depot_number}{context_label}: {match_label}; bitte Depot zuordnen"
             if account_hint and self.store.account_kind(account_hint) == "position":
                 if matched_account and matched_account != account_hint:
                     assignment = "conflict"
@@ -666,6 +809,8 @@ class PortmanParserAdapter:
                     matched_account = account_hint
                     assignment = "user_hint"
                     account_ids.add(matched_account)
+            if matched_account is None and depot_issue:
+                depot_issues.append(depot_issue)
             movement_date = _value(event.event_date)
             movement_date = movement_date if isinstance(movement_date, date) else None
             movement_date_meaning = "event_date"
@@ -676,12 +821,24 @@ class PortmanParserAdapter:
                     movement_date_meaning = "trade_date"
             movements.append(PreviewMovement("quantity", _exact(movement.quantity), instrument_id=instrument,
                                              instrument_name=parsed_name, account_id=matched_account, account_reference=depot_number,
+                                             account_context=str(depot_bank_context) if depot_bank_context else None,
                                              date=movement_date, date_meaning=movement_date_meaning, direction="security_movement",
                                              account_assignment=assignment))
 
+        if not event.security_movements and (parsed_isin or parsed_wkn):
+            # Ertragsbelege können das Wertpapier belegen, obwohl sie nur eine Geldbewegung enthalten.
+            instrument, instrument_issue = _resolve_instrument(self.store, parsed_isin, parsed_wkn, None)
+            if instrument:
+                instrument_ids.add(instrument)
+                instrument_resolution = "existing"
+            elif instrument_issue:
+                instrument_issues.append(instrument_issue)
+                instrument_resolution = "unresolved"
+
         components = []
         for fee in event.fee_events:
-            components.append(PreviewComponent("fee", fee.subcategory, _exact(fee.amount), fee.currency, fee.effect.value, False))
+            components.append(PreviewComponent("fee", fee.subcategory, _exact(fee.amount), fee.currency, fee.effect.value, False,
+                                               source_evidence_ids=tuple(fee.evidence_ids)))
         for tax in event.tax_events:
             tax_account = parsed_accounts.get(tax.account_id or "")
             tax_bank_context = _value(tax_account.bank_name.value) if tax_account else tax.bank_id or None
@@ -849,6 +1006,7 @@ class PortmanParserAdapter:
         if event.security_movements:
             missing.extend(instrument_issues or ([] if instrument_ids or instrument_resolution == "will_create"
                                                   else ["Keine eindeutige V10-Instrumentzuordnung möglich"]))
+            missing.extend(depot_issues)
         if movements and event.bank_reference_status != "RECOGNIZED":
             missing.append("Bankreferenz fehlt oder ist nicht eindeutig; Dubletten können nicht sicher automatisch zugeordnet werden")
         if any(movement.status != "ACTUAL" for movement in event.cash_movements):
@@ -884,7 +1042,8 @@ class PortmanParserAdapter:
             components=tuple(components), dates=tuple(dates),
             references=(("bank_reference", _value(event.bank_reference)), ("bank_reference_status", event.bank_reference_status), ("security_name", parsed_name), ("security_isin", _value(event.security_isin)), ("security_wkn", _value(event.security_wkn)),
                         *_reversal_references(event)),
-            original_text=original, source_evidence=evidence, warnings=tuple(warnings), missing_fields=tuple(dict.fromkeys(missing)), review_status=status,
+            original_text=original, source_evidence=evidence, warnings=tuple(warnings), missing_fields=tuple(dict.fromkeys(missing)),
+            missing_codes=_missing_codes(tuple(dict.fromkeys(missing))), review_status=status,
             parser_package_version=self.package_version, parser_api_version=self.api_version,
             extraction_preparation_version=preparation_version,
             instrument_resolution=instrument_resolution,

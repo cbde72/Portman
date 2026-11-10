@@ -86,7 +86,7 @@ class ProfileBackupTests(unittest.TestCase):
             restored = ProfileBackup.restore(bundle, root / "restored")
             connection = restored.connect()
             try:
-                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 23)
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 32)
             finally:
                 connection.close()
 
@@ -101,7 +101,7 @@ class ProfileBackupTests(unittest.TestCase):
             database = bundle / "portman.sqlite3"
             connection = sqlite3.connect(database)
             try:
-                connection.execute("PRAGMA user_version=24")
+                connection.execute("PRAGMA user_version=29")
             finally:
                 connection.close()
             manifest_path = bundle / "manifest.json"

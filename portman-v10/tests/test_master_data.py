@@ -1,4 +1,5 @@
 import sqlite3
+import shutil
 import tempfile
 import unittest
 from datetime import date
@@ -8,6 +9,7 @@ from portman_v10.application.contracts import (
     AccountIdentifier,
     AccountInput,
     ApplicationError,
+    DepotCashAccountLinkInput,
     ErrorCode,
     FundCharacteristicInput,
     InstrumentIdentifier,
@@ -56,6 +58,83 @@ class MasterDataTests(unittest.TestCase):
         self.assertFalse(reopened.get_account(savings.account_id).active)
         self.assertIn(savings.account_id, {item.account_id for item in reopened.list_accounts().items})
 
+    def test_depot_cash_links_preserve_multiple_accounts_and_revision_rules(self):
+        giro = self._account("Verrechnung Giro")
+        savings = self._account("Ertragskonto", subtype="savings")
+        depot = self._account("Mehrkonten-Depot", "position", "depot", None, reference_account_id=giro.account_id)
+        legacy = self.store.list_depot_cash_account_links(depot.account_id)
+        self.assertEqual([(item.cash_account_id, item.role, item.is_default) for item in legacy], [(giro.account_id, "settlement", True)])
+        income = self.store.save_depot_cash_account_link(DepotCashAccountLinkInput(
+            depot.account_id, savings.account_id, "income_credit", "2025-01-01", None, False), None)
+        self.assertEqual(len(self.store.list_depot_cash_account_links(depot.account_id)), 2)
+        with self.assertRaises(ApplicationError) as conflict:
+            self.store.save_depot_cash_account_link(DepotCashAccountLinkInput(
+                depot.account_id, savings.account_id, "settlement", "2025-01-01", None, True), None)
+        self.assertEqual(conflict.exception.code, ErrorCode.VALIDATION_ERROR)
+        closed = self.store.close_depot_cash_account_link(income.link_id, "2025-12-31", income.revision)
+        self.assertEqual((closed.valid_to, closed.revision), ("2025-12-31", income.revision + 1))
+        with self.assertRaises(ApplicationError) as stale:
+            self.store.close_depot_cash_account_link(income.link_id, "2025-12-30", income.revision)
+        self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
+
+    def test_depot_cash_link_rejects_non_cash_account(self):
+        depot = self._account("Depot", "position", "depot", None)
+        other_depot = self._account("Anderes Depot", "position", "depot", None)
+        with self.assertRaises(ApplicationError) as invalid:
+            self.store.save_depot_cash_account_link(DepotCashAccountLinkInput(depot.account_id, other_depot.account_id, "settlement"), None)
+        self.assertEqual(invalid.exception.code, ErrorCode.VALIDATION_ERROR)
+
+    def test_finanzreport_link_matching_uses_depot_cash_accounts_valid_on_booking_day(self):
+        first = self._account("Erstes Verrechnungskonto")
+        second = self._account("Zweites Verrechnungskonto", subtype="savings")
+        depot = self._account("Depot", "position", "depot", None)
+        instrument = self.store.save_instrument(InstrumentInput("Testpapier", "equity"), None)
+        self.store.save_depot_cash_account_link(DepotCashAccountLinkInput(depot.account_id, first.account_id, "settlement", "2025-01-01", "2025-12-31", True), None)
+        self.store.save_depot_cash_account_link(DepotCashAccountLinkInput(depot.account_id, second.account_id, "settlement", "2025-01-01", "2025-12-31", False), None)
+        day = date(2025, 6, 1)
+        self.store.save_event(PersistedEventInput(
+            EventInput("linked-depot-event", "BUY", day),
+            (PositionInput("linked-cash-position", first.account_id, day, currency="EUR", amount=ExactValue("-10")),
+             PositionInput("linked-quantity-position", depot.account_id, day, instrument_id=instrument.instrument_id, quantity=ExactValue("1"))),
+        ))
+        self.store.save_event(PersistedEventInput(
+            EventInput("linked-cash-only-event", "CASH_BOOKING", day),
+            (PositionInput("linked-cash-only-position", first.account_id, day, currency="EUR", amount=ExactValue("-10")),),
+        ))
+        connection = self.store.connect()
+        try:
+            self.assertTrue(self.store._cash_accounts_share_depot_link(
+                connection, "linked-depot-event", second.account_id, first.account_id, day, (depot.account_id,)))
+            self.assertTrue(self.store._cash_accounts_share_depot_link(
+                connection, "linked-cash-only-event", second.account_id, first.account_id, day, (depot.account_id,)))
+            self.assertFalse(self.store._cash_accounts_share_depot_link(
+                connection, "linked-depot-event", second.account_id, first.account_id, date(2026, 1, 1), (depot.account_id,)))
+        finally:
+            connection.close()
+
+    def test_depot_cash_link_migration_backfills_legacy_reference_account(self):
+        root = Path(self.temporary.name)
+        old_migrations = root / "old-migrations"
+        old_migrations.mkdir()
+        current_migrations = Path(__file__).parents[1] / "src" / "portman_v10" / "infrastructure" / "migrations"
+        for migration in sorted(current_migrations.glob("*.sql")):
+            if migration.name < "0029_":
+                shutil.copyfile(migration, old_migrations / migration.name)
+        old_store = SQLiteStore(root / "old.sqlite", old_migrations)
+        old_store.migrate()
+        connection = old_store.connect()
+        try:
+            connection.execute("INSERT INTO accounts(account_id,name,kind,subtype,currency,active,revision) VALUES ('legacy-cash','Altes Geldkonto','cash','checking','EUR',1,1)")
+            connection.execute("INSERT INTO accounts(account_id,name,kind,subtype,reference_account_id,active,revision) VALUES ('legacy-depot','Altes Depot','position','depot','legacy-cash',1,1)")
+        finally:
+            connection.close()
+        upgraded = SQLiteStore(root / "old.sqlite")
+        self.assertEqual(upgraded.migrate(), ("0029_depot_cash_account_links.sql", "0030_credit_card_account_subtype.sql", "0031_account_hard_delete_audit.sql", "0032_capital_action_fee_provenance.sql", "0033_dividend_reversal_links.sql"))
+        links = upgraded.list_depot_cash_account_links("legacy-depot")
+        self.assertEqual(len(links), 1)
+        self.assertEqual((links[0].cash_account_id, links[0].role, links[0].is_default, links[0].valid_from, links[0].valid_to),
+                         ("legacy-cash", "settlement", True, None, None))
+
     def test_each_account_subtype_is_paired_with_its_agreed_kind(self):
         cash = ("checking", "savings", "fixed_term", "settlement")
         positions = ("depot", "crypto")
@@ -73,6 +152,56 @@ class MasterDataTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 invalid()
+
+    def test_credit_card_is_a_cash_subtype_and_matches_only_its_card_identifier(self):
+        card = self._account("Comdirect Visa", subtype="credit_card", identifiers=(
+            AccountIdentifier("card_number", "comdirect", "CARD-0001"),
+        ))
+        self.assertEqual((card.kind, card.subtype, card.currency), ("cash", "credit_card", "EUR"))
+        self.assertEqual(self.store.match_account_identifier("card_number", "comdirect", "CARD-0001"), (card.account_id,))
+        reopened = SQLiteStore(self.database)
+        self.assertEqual(reopened.get_account(card.account_id).subtype, "credit_card")
+        with self.assertRaises(ValueError):
+            AccountInput("Karte ohne Kennung", "cash", "credit_card", currency="EUR")
+
+    def test_account_rename_preserves_identifiers_and_hard_delete_requires_an_unused_account(self):
+        account = self._account("Altes Giro", identifiers=(AccountIdentifier("account_number", "testbank", "ACCT-OLD"),))
+        renamed = self.store.rename_account(account.account_id, "Neuer Name", account.revision)
+        self.assertEqual((renamed.name, renamed.revision, renamed.identifiers),
+                         ("Neuer Name", account.revision + 1, account.identifiers))
+        with self.assertRaises(ApplicationError) as stale:
+            self.store.rename_account(account.account_id, "Veraltet", account.revision)
+        self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
+        with self.assertRaises(ApplicationError) as stale_delete:
+            self.store.delete_account(account.account_id, account.revision)
+        self.assertEqual(stale_delete.exception.code, ErrorCode.STALE_REVISION)
+        self.store.delete_account(account.account_id, renamed.revision)
+        with self.assertRaises(ApplicationError) as missing:
+            self.store.get_account(account.account_id)
+        self.assertEqual(missing.exception.code, ErrorCode.NOT_FOUND)
+        self.assertEqual(self.store.match_account_identifier("account_number", "testbank", "ACCT-OLD"), ())
+        connection = self.store.connect()
+        try:
+            deletion = connection.execute(
+                "SELECT operation,before_json,after_json FROM manual_change_log WHERE entity_type='account' AND entity_id=? ORDER BY audit_id DESC LIMIT 1",
+                (account.account_id,),
+            ).fetchone()
+            self.assertEqual(deletion["operation"], "delete")
+            self.assertIn("Neuer Name", deletion["before_json"])
+            self.assertIsNone(deletion["after_json"])
+        finally:
+            connection.close()
+
+        used = self._account("Historisches Konto")
+        day = date(2026, 7, 1)
+        self.store.save_event(PersistedEventInput(
+            EventInput("account-delete-blocker", "CASH_BOOKING", day),
+            (PositionInput("account-delete-position", used.account_id, day, currency="EUR", amount=ExactValue("1")),),
+        ))
+        with self.assertRaises(ApplicationError) as blocked:
+            self.store.delete_account(used.account_id, used.revision)
+        self.assertEqual(blocked.exception.code, ErrorCode.VALIDATION_ERROR)
+        self.assertEqual(self.store.get_account(used.account_id), used)
 
     def test_reference_account_must_exist_be_cash_and_remain_cash(self):
         with self.assertRaises(ApplicationError) as raised:
@@ -138,7 +267,7 @@ class MasterDataTests(unittest.TestCase):
         finally:
             connection.close()
         upgraded = SQLiteStore(prior_database)
-        self.assertEqual(upgraded.migrate(), ("0003_master_data_context.sql", "0004_import_workflow.sql", "0005_import_commit.sql", "0006_rollback_plans.sql", "0007_import_deletion_outbox.sql", "0008_acquisition_lot_provenance.sql", "0009_tax_history.sql", "0010_cash_flow_classifications.sql", "0011_corporate_actions.sql", "0012_manual_change_log.sql", "0013_balance_index_series.sql", "0014_event_party_purpose.sql", "0015_cash_flow_categories.sql", "0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql", "0021_depot_report_index.sql"))
+        self.assertEqual(upgraded.migrate(), ("0003_master_data_context.sql", "0004_import_workflow.sql", "0005_import_commit.sql", "0006_rollback_plans.sql", "0007_import_deletion_outbox.sql", "0008_acquisition_lot_provenance.sql", "0009_tax_history.sql", "0010_cash_flow_classifications.sql", "0011_corporate_actions.sql", "0012_manual_change_log.sql", "0013_balance_index_series.sql", "0014_event_party_purpose.sql", "0015_cash_flow_categories.sql", "0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql", "0021_depot_report_index.sql", "0022_depot_report_financial_values.sql", "0023_depot_field_provenance.sql", "0024_depot_report_price.sql", "0025_depot_custody_price_currency.sql", "0026_event_instrument_attributions.sql", "0027_fifo_fee_allocations.sql", "0028_component_tax_detail.sql", "0029_depot_cash_account_links.sql", "0030_credit_card_account_subtype.sql", "0031_account_hard_delete_audit.sql", "0032_capital_action_fee_provenance.sql", "0033_dividend_reversal_links.sql"))
         migrated = upgraded.get_instrument("migration-instrument")
         self.assertEqual(migrated.identifiers, (InstrumentIdentifier("legacy-provider", "ticker", "unspecified", "ABC"),))
 
@@ -331,6 +460,25 @@ class MasterDataTests(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):
             with self.store.transaction() as connection:
                 connection.execute("DELETE FROM accounts WHERE account_id=?", (cash.account_id,))
+
+    def test_overview_core_zero_filter_keeps_unknown_and_counts_hidden_zero(self):
+        zero_cash = self._account("Zero overview account")
+        unknown_cash = self._account("Unknown overview account")
+        self.store.record_opening(OpeningBalanceInput(
+            "zero-overview-opening", zero_cash.account_id, date(2025, 1, 1), currency="EUR", amount=ExactValue("0"),
+        ))
+        self.store.save_event(PersistedEventInput(
+            EventInput("unknown-overview-event", "manual_adjustment", date(2025, 1, 1)),
+            (PositionInput("unknown-overview-position", unknown_cash.account_id, date(2025, 1, 1), currency="EUR", amount=ExactValue("4")),),
+        ))
+
+        overview = self.store.get_overview(date(2025, 1, 1), include_zero=False)
+
+        self.assertEqual(overview.hidden_zero_count, 1)
+        self.assertEqual(len(overview.lines), 1)
+        self.assertEqual(overview.lines[0].account_id, unknown_cash.account_id)
+        self.assertIsNone(overview.lines[0].value)
+        self.assertEqual(overview.lines[0].completeness, "unknown")
 
 
 if __name__ == "__main__":

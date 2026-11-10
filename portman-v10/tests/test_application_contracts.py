@@ -1,19 +1,77 @@
 import unittest
 from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from portman_v10.application.contracts import (
-    AccountInput, ApplicationError, CashFlowClassificationInput, CommitImport, ConflictDecision, ErrorCode,
+    AccountIdentifier, AccountInput, ApplicationError, ApplicationService, CashFlowClassificationInput, CommitImport,
+    ConflictDecision, ErrorCode,
     ExecuteRollback, ExemptionOrderInput, ImportStart, InstrumentIdentifier, InstrumentInput, RollbackSelection,
     OpeningBalanceInput, Search, ExactValue, TaxConsumptionInput, TaxSubjectInput, FundCharacteristicInput, MarketPriceInput,
     ExchangeRateInput, CurrencyConversionInput,
     TransactionDetail, TransactionSummary,
 )
 from portman_v10.application.fake_service import FakeService
+from portman_v10.infrastructure.import_workflow import ImportWorkflow
+from portman_v10.infrastructure.sqlite_store import SQLiteStore
 
 
 class ApplicationContractTests(unittest.TestCase):
     def setUp(self):
         self.service = FakeService()
+
+    def test_application_service_adapters_expose_master_data_and_import_lookups(self):
+        with TemporaryDirectory(prefix="portman-v10-app-service-") as temporary:
+            root = Path(temporary)
+            workflow = ImportWorkflow(SQLiteStore(root / "v10.sqlite"), root)
+            self.addCleanup(workflow.close)
+            account = workflow.save_account(AccountInput(
+                "Adapter-Konto", "cash", "checking", "Testbank", "EUR",
+                identifiers=(AccountIdentifier("iban", "testbank", "DE02120300000000202051"),),
+            ), None)
+            self.assertEqual(workflow.get_account(account.account_id), account)
+            self.assertEqual(workflow.find_accounts_by_identifier("iban", "testbank", "DE02120300000000202051"),
+                             (account.account_id,))
+            self.assertIn(account, workflow.list_accounts().items)
+            self.assertIsNone(workflow.get_commit_report("unknown-import"))
+            with self.assertRaises(ApplicationError) as missing:
+                workflow.get_job_for_import("unknown-import")
+            self.assertEqual(missing.exception.code, ErrorCode.NOT_FOUND)
+
+    def test_fake_application_adapter_supports_same_lookup_methods(self):
+        job, _preview = self._ready_import()
+        review = self.service.get_import_review_state(job.import_id)
+        self.assertEqual((review.import_id, review.preview_revision), (job.import_id, 1))
+        self.assertEqual(len(review.items), len(_preview.items))
+        self.assertEqual(self.service.get_job_for_import(job.import_id), job)
+        self.assertIsNone(self.service.get_commit_report(job.import_id))
+        account = self.service.save_account(AccountInput(
+            "Lookup-Konto", "cash", "checking", "Testbank", "EUR",
+            identifiers=(AccountIdentifier("iban", "testbank", "DE02120300000000202051"),),
+        ), None)
+        self.assertEqual(self.service.find_accounts_by_identifier("iban", "testbank", "DE02120300000000202051"),
+                         (account.account_id,))
+
+    def test_fake_review_reports_stale_data_and_completed_import_blockers(self):
+        job, preview = self._ready_import("demo-buy-note")
+        self.assertNotEqual(self.service.get_import_review_state(job.import_id).commit_blocker_code, "STALE_REVISION")
+        self.service.save_account(AccountInput("Revisionstest", "cash", "checking", "Testbank", "EUR"), None)
+        stale = self.service.get_import_review_state(job.import_id)
+        self.assertFalse(stale.commit_ready)
+        self.assertEqual(stale.commit_blocker_code, "STALE_REVISION")
+
+        completed_job, completed_preview = self._ready_import("demo-buy-note")
+        self.service.commit_import(CommitImport(completed_job.import_id, completed_preview.revision, "fake-review-commit"))
+        completed = self.service.get_import_review_state(completed_job.import_id)
+        self.assertFalse(completed.commit_ready)
+        self.assertEqual(completed.commit_blocker_code, "IMPORT_NOT_READY")
+
+    def test_workflow_and_fake_implement_every_application_protocol_method(self):
+        methods = tuple(name for name, value in vars(ApplicationService).items()
+                        if callable(value) and not name.startswith("_") and name != "__subclasshook__")
+        for service_type in (FakeService, ImportWorkflow):
+            missing = tuple(name for name in methods if not callable(getattr(service_type, name, None)))
+            self.assertEqual(missing, (), f"{service_type.__name__} fehlen Protocol-Methoden")
 
     def _ready_import(self, document_id="demo-buy-note"):
         job = self.service.start_import(ImportStart((document_id,)))
@@ -258,6 +316,24 @@ class ApplicationContractTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, ErrorCode.STALE_REVISION)
         order = self.service.save_exemption_order(ExemptionOrderInput("demo-tax-subject", 2026, date(2026, 1, 1), None, ExactValue("1000"), None))
         self.assertEqual(order.revision, 1)
+
+    def test_fake_account_rename_preserves_identifiers_and_delete_blocks_history(self):
+        created = self.service.save_account(AccountInput(
+            "Karte", "cash", "credit_card", currency="EUR",
+            identifiers=(AccountIdentifier("card_number", "comdirect", "CARD-0001"),),
+        ), None)
+        renamed = self.service.rename_account(created.account_id, "Visa privat", created.revision)
+        self.assertEqual((renamed.name, renamed.subtype, renamed.identifiers),
+                         ("Visa privat", "credit_card", created.identifiers))
+        self.service.delete_account(renamed.account_id, renamed.revision)
+        with self.assertRaises(ApplicationError) as deleted:
+            self.service.get_account(renamed.account_id)
+        self.assertEqual(deleted.exception.code, ErrorCode.NOT_FOUND)
+
+        historical = self.service.get_account("demo-old-depot")
+        with self.assertRaises(ApplicationError) as blocked:
+            self.service.delete_account(historical.account_id, historical.revision)
+        self.assertEqual(blocked.exception.code, ErrorCode.VALIDATION_ERROR)
 
     def test_fake_tax_subject_order_and_evidenced_consumption(self):
         subject = self.service.save_tax_subject(TaxSubjectInput(

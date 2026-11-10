@@ -85,6 +85,28 @@ class TransferSuggestionTests(unittest.TestCase):
         ))
         self.assertEqual(self.store.list_transfer_suggestions().items, ())
 
+    def test_multi_cash_position_events_propose_exact_legs_and_mark_ambiguity(self):
+        day = date(2026, 3, 2)
+        other = self.store.save_account(AccountInput("Drittes Giro", "cash", "checking", "Bank C", "EUR"), None).account_id
+        self.store.save_event(PersistedEventInput(
+            EventInput("multi-out", "CASH_BOOKING", day),
+            (PositionInput("multi-out-70", self.giro, day, "EUR", ExactValue("-70")),
+             PositionInput("multi-out-5", self.savings, day, "EUR", ExactValue("-5"))),
+        ))
+        self.store.save_event(PersistedEventInput(
+            EventInput("multi-in", "CASH_BOOKING", day),
+            (PositionInput("multi-in-70", self.savings, day, "EUR", ExactValue("70")),
+             PositionInput("multi-in-5", other, day, "EUR", ExactValue("5"))),
+        ))
+
+        suggestions = self.store.list_transfer_suggestions().items
+        by_amount = {(item.outflow.amount.text, item.inflow.amount.text): item for item in suggestions
+                     if (item.outflow.event_id, item.inflow.event_id) == ("multi-out", "multi-in")}
+        self.assertEqual(set(by_amount), {("-70", "70"), ("-5", "5")})
+        self.assertEqual((by_amount[("-70", "70")].outflow.position_id,
+                          by_amount[("-70", "70")].inflow.position_id), ("multi-out-70", "multi-in-70"))
+        self.assertTrue(all(item.ambiguous for item in by_amount.values()))
+
     def test_limit_marks_truncation_and_bounds_are_validated(self):
         for index in range(3):
             self._cash(f"out-{index}", self.giro, date(2026, 3, 2 + index), "-10")

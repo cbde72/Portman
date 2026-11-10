@@ -4,7 +4,7 @@ from datetime import date
 import json
 
 from portman_v10.application.contracts import (
-    Conflict, ConflictDecision, ErrorCode, ImportDocumentResult, ImportPreview, PreviewBalanceCheck,
+    Conflict, ConflictDecision, ErrorCode, ImportDocumentResult, ImportPreview, LinkTarget, PreviewBalanceCheck,
     FieldEvidence, PreviewComponent, PreviewDate, PreviewEvidence, PreviewIssue, PreviewItem,
     PreviewMovement, PreviewReportPosition, PreviewReportSnapshot, RecordedDecision,
 )
@@ -33,7 +33,8 @@ def decode_preview(payload: str, *, revision: int | None = None, data_revision: 
     raw = json.loads(payload)
     items = []
     for item in raw["items"]:
-        movements = tuple(PreviewMovement(**{**m, "amount": _exact(m["amount"]), "date": date.fromisoformat(m["date"]) if m["date"] else None}) for m in item.get("movements", ()))
+        movements = tuple(PreviewMovement(**{**m, "amount": _exact(m["amount"]), "date": date.fromisoformat(m["date"]) if m["date"] else None,
+                                             "account_suggestions": tuple(m.get("account_suggestions", ()))}) for m in item.get("movements", ()))
         components = tuple(PreviewComponent(**{**c, "amount": _exact(c["amount"]),
                                                "tax_as_of": date.fromisoformat(c["tax_as_of"]) if c.get("tax_as_of") else None,
                                                "source_evidence_ids": tuple(c.get("source_evidence_ids", ()))})
@@ -48,6 +49,10 @@ def decode_preview(payload: str, *, revision: int | None = None, data_revision: 
                "source_evidence": tuple(PreviewEvidence(**e) for e in check.get("source_evidence", ()))})
             for check in item.get("balance_checks", ()))
         conflicts = tuple(Conflict(ErrorCode(c["code"]), c["message"], c["candidate_id"], c.get("related_event_id")) for c in item.get("conflicts", ()))
+        link_targets = tuple(LinkTarget(target["event_id"], target["kind"], date.fromisoformat(target["booking_date"]),
+                                        _exact(target.get("amount")), target.get("currency"),
+                                        tuple(target.get("account_ids", ())), target["reason"])
+                             for target in item.get("link_targets", ()))
         amounts = tuple((a[0], _exact(a[1]), a[2]) for a in item.get("amounts", ()))
         snapshot_raw = item.get("report_snapshot")
         snapshot = None
@@ -57,6 +62,10 @@ def decode_preview(payload: str, *, revision: int | None = None, data_revision: 
                 date.fromisoformat(snapshot_raw["as_of"]) if snapshot_raw.get("as_of") else None,
                 tuple(PreviewReportPosition(p.get("instrument_id"), p.get("security_id"), p.get("security_name"),
                                             _exact(p.get("quantity")), tuple(p.get("evidence_ids", ())),
+                                            price=_exact(p.get("price")),
+                                            price_currency=p.get("price_currency"),
+                                            price_date=date.fromisoformat(p["price_date"]) if p.get("price_date") else None,
+                                            custody_type=p.get("custody_type"),
                                             market_value=_exact(p.get("market_value")),
                                             market_value_currency=p.get("market_value_currency"),
                                             purchase_value=_exact(p.get("purchase_value")),
@@ -75,6 +84,7 @@ def decode_preview(payload: str, *, revision: int | None = None, data_revision: 
         items.append(PreviewItem(**{**item, "movements": movements, "components": components, "dates": dates,
                                     "source_evidence": evidence, "warnings": warnings, "conflicts": conflicts,
                                     "balance_checks": balance_checks,
+                                    "link_targets": link_targets,
                                     "amounts": amounts, "account_ids": tuple(item["account_ids"]),
                                     "instrument_ids": tuple(item["instrument_ids"]),
                                     "references": tuple(tuple(pair) for pair in item.get("references", ())),
@@ -82,6 +92,7 @@ def decode_preview(payload: str, *, revision: int | None = None, data_revision: 
                                     "purpose_evidence_ids": tuple(item.get("purpose_evidence_ids", ())),
                                     "report_snapshot": snapshot,
                                     "missing_fields": tuple(item.get("missing_fields", ())),
+                                    "missing_codes": tuple(item.get("missing_codes", ())),
                                     "effective_dates": tuple(date.fromisoformat(d) if d else None for d in item["effective_dates"])}))
     documents = tuple(ImportDocumentResult(**{**d, "error_code": ErrorCode(d["error_code"]) if d["error_code"] else None,
                                               "warning_messages": tuple(d["warning_messages"]),

@@ -24,7 +24,7 @@ class SQLiteStoreTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="portman-v10-sqlite-")
         self.database = Path(self.temporary.name) / "test.sqlite"
         self.store = SQLiteStore(self.database)
-        self.assertEqual(self.store.migrate(), ("0001_initial.sql", "0002_opening_balances.sql", "0003_master_data_context.sql", "0004_import_workflow.sql", "0005_import_commit.sql", "0006_rollback_plans.sql", "0007_import_deletion_outbox.sql", "0008_acquisition_lot_provenance.sql", "0009_tax_history.sql", "0010_cash_flow_classifications.sql", "0011_corporate_actions.sql", "0012_manual_change_log.sql", "0013_balance_index_series.sql", "0014_event_party_purpose.sql", "0015_cash_flow_categories.sql", "0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql", "0021_depot_report_index.sql", "0022_depot_report_financial_values.sql", "0023_depot_field_provenance.sql"))
+        self.assertEqual(self.store.migrate(), ("0001_initial.sql", "0002_opening_balances.sql", "0003_master_data_context.sql", "0004_import_workflow.sql", "0005_import_commit.sql", "0006_rollback_plans.sql", "0007_import_deletion_outbox.sql", "0008_acquisition_lot_provenance.sql", "0009_tax_history.sql", "0010_cash_flow_classifications.sql", "0011_corporate_actions.sql", "0012_manual_change_log.sql", "0013_balance_index_series.sql", "0014_event_party_purpose.sql", "0015_cash_flow_categories.sql", "0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql", "0021_depot_report_index.sql", "0022_depot_report_financial_values.sql", "0023_depot_field_provenance.sql", "0024_depot_report_price.sql", "0025_depot_custody_price_currency.sql", "0026_event_instrument_attributions.sql", "0027_fifo_fee_allocations.sql", "0028_component_tax_detail.sql", "0029_depot_cash_account_links.sql", "0030_credit_card_account_subtype.sql", "0031_account_hard_delete_audit.sql", "0032_capital_action_fee_provenance.sql", "0033_dividend_reversal_links.sql"))
         self.assertEqual(self.store.migrate(), ())
         self._seed_reference_entities()
 
@@ -81,11 +81,17 @@ class SQLiteStoreTests(unittest.TestCase):
         self.store.record_opening(OpeningBalanceInput(
             "opening-split", "demo-depot", date(2025, 1, 1), instrument_id="demo-fund",
             quantity=ExactValue("10"), acquired_on=date(2020, 1, 1), acquisition_cost=ExactValue("103"), cost_currency="EUR"))
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE acquisition_lots SET fee_decimal='3',fee_currency='EUR' WHERE lot_id='opening-lot-opening-split'")
         split = self.store.apply_capital_action(CapitalActionInput(
             "split-2-1", "split", date(2025, 2, 1), "demo-depot", "demo-fund", "demo-depot", "demo-fund",
             ExactValue("10"), ExactValue("20"), "2:1 Split", self.store.check_integrity().data_revision))
         after_split = self.store.get_overview(__import__("datetime").date(2025, 2, 1), ("demo-depot",))
         self.assertEqual(next(line.value.text for line in after_split.lines if line.instrument_id == "demo-fund"), "20")
+        split_holding, = self.store.get_depot_holdings(date(2025, 2, 1), ("demo-depot",)).items
+        self.assertEqual((split_holding.fifo_cost_status, split_holding.fifo_cost_basis.to_storage_text(),
+                          split_holding.fifo_cost_currency), ("known", "103/1", "EUR"))
+        self.assertEqual((split_holding.fifo_fees.to_storage_text(), split_holding.fifo_fee_currency), ("3/1", "EUR"))
         split_lot = self.store.connect()
         try:
             row = split_lot.execute("SELECT original_quantity_decimal,original_cost_decimal FROM acquisition_lots WHERE lot_id=?", (split.created_lot_ids[0],)).fetchone()
@@ -99,11 +105,17 @@ class SQLiteStoreTests(unittest.TestCase):
         after_reverse = self.store.get_overview(__import__("datetime").date(2025, 3, 1), ("demo-depot",))
         self.assertEqual(next(line.value.text for line in after_reverse.lines if line.instrument_id == "demo-fund"), "10")
         self.assertEqual(after_reverse.data_revision, reverse.data_revision)
+        reverse_holding, = self.store.get_depot_holdings(date(2025, 3, 1), ("demo-depot",)).items
+        self.assertEqual((reverse_holding.fifo_cost_status, reverse_holding.fifo_cost_basis.to_storage_text(),
+                          reverse_holding.fifo_cost_currency), ("known", "103/1", "EUR"))
+        self.assertEqual((reverse_holding.fifo_fees.to_storage_text(), reverse_holding.fifo_fee_currency), ("3/1", "EUR"))
 
     def test_capital_action_costs_follow_remaining_lot_after_partial_sale(self):
         self.store.record_opening(OpeningBalanceInput(
             "opening-action-after-sale", "demo-depot", date(2025, 1, 1), instrument_id="demo-fund",
             quantity=ExactValue("10"), acquired_on=date(2020, 1, 1), acquisition_cost=ExactValue("100"), cost_currency="EUR"))
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE acquisition_lots SET fee_decimal='10',fee_currency='EUR' WHERE lot_id='opening-lot-opening-action-after-sale'")
         with self.store.transaction() as connection:
             connection.execute("INSERT INTO events(event_id,kind,booking_date,original_text,completeness,revision) VALUES('action-prior-sale','SELL','2025-01-15','Verkauf','complete',1)")
             connection.execute("INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date) VALUES('action-prior-sale-position','action-prior-sale','demo-depot',NULL,NULL,'demo-fund','-2','2025-01-15')")
@@ -119,15 +131,22 @@ class SQLiteStoreTests(unittest.TestCase):
         finally:
             split_connection.close()
 
+        split_holding, = self.store.get_depot_holdings(date(2025, 2, 1), ("demo-depot",)).items
+        self.assertEqual((split_holding.fifo_cost_status, split_holding.fifo_cost_basis.to_storage_text()),
+                         ("known", "80/1"))
+        self.assertEqual((split_holding.fifo_fees.to_storage_text(), split_holding.fifo_fee_currency), ("8/1", "EUR"))
+
         spin_off = self.store.apply_capital_action(CapitalActionInput(
             "action-after-sale-spin-off", "spin_off", date(2025, 3, 1), "demo-depot", "demo-fund", "demo-depot", target.instrument_id,
             ExactValue("16"), ExactValue("4"), "Spin-off nach Teilverkauf", self.store.check_integrity().data_revision,
             ((split.created_lot_ids[0], "0.25"),)))
         connection = self.store.connect()
         try:
-            source_cost = connection.execute("SELECT original_cost_decimal FROM acquisition_lots WHERE lot_id=?", (split.created_lot_ids[0],)).fetchone()[0]
-            destination_cost = connection.execute("SELECT original_cost_decimal FROM acquisition_lots WHERE lot_id=?", (spin_off.created_lot_ids[0],)).fetchone()[0]
+            source_cost, source_fee = connection.execute("SELECT original_cost_decimal,fee_decimal FROM acquisition_lots WHERE lot_id=?", (split.created_lot_ids[0],)).fetchone()
+            destination_cost, destination_fee, destination_fee_currency = connection.execute(
+                "SELECT original_cost_decimal,fee_decimal,fee_currency FROM acquisition_lots WHERE lot_id=?", (spin_off.created_lot_ids[0],)).fetchone()
             self.assertEqual((source_cost, destination_cost), ("60", "20"))
+            self.assertEqual((source_fee, destination_fee, destination_fee_currency), ("6", "2", "EUR"))
         finally:
             connection.close()
 
@@ -145,6 +164,8 @@ class SQLiteStoreTests(unittest.TestCase):
         self.store.record_opening(OpeningBalanceInput(
             "opening-spinoff", "demo-depot", date(2025, 1, 1), instrument_id="demo-fund",
             quantity=ExactValue("10"), acquired_on=date(2020, 1, 1), acquisition_cost=ExactValue("103"), cost_currency="EUR"))
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE acquisition_lots SET fee_decimal='10',fee_currency='EUR' WHERE lot_id='opening-lot-opening-spinoff'")
         target_instrument = self.store.save_instrument(InstrumentInput("Zielaktie", "equity"))
         result = self.store.apply_capital_action(CapitalActionInput(
             "spinoff-1", "spin_off", date(2025, 2, 1), "demo-depot", "demo-fund", "demo-depot", target_instrument.instrument_id,
@@ -153,13 +174,20 @@ class SQLiteStoreTests(unittest.TestCase):
         connection = self.store.connect()
         try:
             source_cost = connection.execute("SELECT original_cost_decimal FROM acquisition_lots WHERE lot_id='opening-lot-opening-spinoff'").fetchone()[0]
-            target = connection.execute("SELECT original_quantity_decimal,original_cost_decimal,cost_currency FROM acquisition_lots WHERE lot_id=?", (result.created_lot_ids[0],)).fetchone()
-            self.assertEqual((source_cost, *tuple(target)), ("82.4", "2", "20.6", "EUR"))
+            source = connection.execute("SELECT original_cost_decimal,fee_decimal,fee_currency FROM acquisition_lots WHERE lot_id='opening-lot-opening-spinoff'").fetchone()
+            target = connection.execute("SELECT original_quantity_decimal,original_cost_decimal,cost_currency,fee_decimal,fee_currency FROM acquisition_lots WHERE lot_id=?", (result.created_lot_ids[0],)).fetchone()
+            self.assertEqual((source_cost, tuple(source)), ("82.4", ("82.4", "8", "EUR")))
+            self.assertEqual(tuple(target), ("2", "20.6", "EUR", "2", "EUR"))
         finally:
             connection.close()
         overview = self.store.get_overview(date(2025, 2, 1), ("demo-depot",))
         quantities = {line.instrument_id: line.value.text for line in overview.lines if line.value is not None}
         self.assertEqual(quantities, {"demo-fund": "10", target_instrument.instrument_id: "2"})
+        holdings = {item.instrument_id: item for item in self.store.get_depot_holdings(date(2025, 2, 1), ("demo-depot",)).items}
+        self.assertEqual((holdings["demo-fund"].fifo_cost_basis.to_storage_text(), holdings["demo-fund"].fifo_fees.to_storage_text()),
+                         ("412/5", "8/1"))
+        self.assertEqual((holdings[target_instrument.instrument_id].fifo_cost_basis.to_storage_text(),
+                          holdings[target_instrument.instrument_id].fifo_fees.to_storage_text()), ("103/5", "2/1"))
         self.store.record_opening(OpeningBalanceInput("opening-sale-after-spin", "demo-depot", date(2025,2,2), instrument_id=target_instrument.instrument_id,
             quantity=ExactValue("1"), acquired_on=date(2019,1,1), acquisition_cost=ExactValue("10.3"), cost_currency="EUR"))
         position_id = "sale-after-spin-position"
@@ -173,6 +201,41 @@ class SQLiteStoreTests(unittest.TestCase):
             self.assertEqual(tuple(sale),("103/10","47/10"))
         finally:
             connection.close()
+
+    def test_spin_off_allocates_costs_and_fees_per_source_lot(self):
+        first = self.store.record_opening(OpeningBalanceInput(
+            "opening-spin-lot-a", "demo-depot", date(2025,1,1), instrument_id="demo-fund",
+            quantity=ExactValue("4"), acquired_on=date(2020,1,1), acquisition_cost=ExactValue("40"), cost_currency="EUR"))
+        second = self.store.record_opening(OpeningBalanceInput(
+            "opening-spin-lot-b", "demo-depot", date(2025,1,2), instrument_id="demo-fund",
+            quantity=ExactValue("6"), acquired_on=date(2021,1,1), acquisition_cost=ExactValue("90"), cost_currency="EUR"))
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE acquisition_lots SET fee_decimal='4',fee_currency='EUR' WHERE lot_id=?", (first.lot_id,))
+            connection.execute("UPDATE acquisition_lots SET fee_decimal='12',fee_currency='EUR' WHERE lot_id=?", (second.lot_id,))
+        target = self.store.save_instrument(InstrumentInput("Mehrlot-Spin-off", "equity"))
+        action = self.store.apply_capital_action(CapitalActionInput(
+            "multi-lot-spin-off", "spin_off", date(2025,2,1), "demo-depot", "demo-fund", "demo-depot", target.instrument_id,
+            ExactValue("10"), ExactValue("5"), "Quelllotanteile 25% und 50%", self.store.check_integrity().data_revision,
+            ((first.lot_id, "0.25"), (second.lot_id, "0.5"))))
+        connection = self.store.connect()
+        try:
+            source_values = {
+                row["lot_id"]: (row["original_cost_decimal"], row["fee_decimal"], row["fee_currency"])
+                for row in connection.execute("SELECT lot_id,original_cost_decimal,fee_decimal,fee_currency FROM acquisition_lots WHERE lot_id IN (?,?)",
+                                              (first.lot_id, second.lot_id))
+            }
+            destination_values = [tuple(row) for row in connection.execute(
+                "SELECT original_quantity_decimal,original_cost_decimal,cost_currency,fee_decimal,fee_currency "
+                "FROM acquisition_lots WHERE lot_id IN (?,?) ORDER BY lot_id", action.created_lot_ids)]
+            self.assertEqual(source_values, {first.lot_id: ("30", "3", "EUR"), second.lot_id: ("45", "6", "EUR")})
+            self.assertEqual(set(destination_values), {("2", "10", "EUR", "1", "EUR"), ("3", "45", "EUR", "6", "EUR")})
+        finally:
+            connection.close()
+        holdings = {item.instrument_id: item for item in self.store.get_depot_holdings(date(2025,2,1), ("demo-depot",)).items}
+        self.assertEqual((holdings["demo-fund"].fifo_cost_basis.to_storage_text(), holdings["demo-fund"].fifo_fees.to_storage_text()),
+                         ("75/1", "9/1"))
+        self.assertEqual((holdings[target.instrument_id].fifo_cost_basis.to_storage_text(), holdings[target.instrument_id].fifo_fees.to_storage_text()),
+                         ("55/1", "7/1"))
 
     def test_spin_off_source_lot_remains_sellable_and_later_actions_use_remaining_quantity(self):
         self.store.record_opening(OpeningBalanceInput(
@@ -215,16 +278,38 @@ class SQLiteStoreTests(unittest.TestCase):
     def test_exchange_and_merger_keep_lot_cost_exact_and_reverse_date_is_refused(self):
         self.store.record_opening(OpeningBalanceInput("opening-exchange", "demo-depot", date(2025,1,1), instrument_id="demo-fund",
             quantity=ExactValue("3"), acquired_on=date(2020,1,1), acquisition_cost=ExactValue("99.99"), cost_currency="EUR"))
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE acquisition_lots SET fee_decimal='7.5',fee_currency='EUR' WHERE lot_id='opening-lot-opening-exchange'")
         target = self.store.save_instrument(InstrumentInput("Fusionsthema", "equity"))
         exchange = self.store.apply_capital_action(CapitalActionInput("exchange-event", "exchange", date(2025,2,1),
             "demo-depot", "demo-fund", "demo-depot", target.instrument_id, ExactValue("3"), ExactValue("6"), "2 zu 1 Tausch",
             self.store.check_integrity().data_revision))
         connection = self.store.connect()
         try:
-            row = connection.execute("SELECT original_quantity_decimal,original_cost_decimal,cost_currency FROM acquisition_lots WHERE lot_id=?", (exchange.created_lot_ids[0],)).fetchone()
-            self.assertEqual(tuple(row), ("6", "99.99", "EUR"))
+            row = connection.execute("SELECT original_quantity_decimal,original_cost_decimal,cost_currency,fee_decimal,fee_currency FROM acquisition_lots WHERE lot_id=?", (exchange.created_lot_ids[0],)).fetchone()
+            self.assertEqual(tuple(row), ("6", "99.99", "EUR", "7.5", "EUR"))
         finally:
             connection.close()
+        self.store.record_opening(OpeningBalanceInput("opening-merger", "demo-depot", date(2025,2,2), instrument_id=target.instrument_id,
+            quantity=ExactValue("1"), acquired_on=date(2021,1,1), acquisition_cost=ExactValue("3"), cost_currency="EUR"))
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE acquisition_lots SET fee_decimal='0.3',fee_currency='EUR' WHERE lot_id='opening-lot-opening-merger'")
+        final_target = self.store.save_instrument(InstrumentInput("Fusionsergebnis", "equity"))
+        merger = self.store.apply_capital_action(CapitalActionInput("merger-event", "merger", date(2025,3,1), "demo-depot", target.instrument_id,
+            "demo-depot", final_target.instrument_id, ExactValue("7"), ExactValue("14"), "Fusion mit Umtauschverhältnis 2:1",
+            self.store.check_integrity().data_revision))
+        connection = self.store.connect()
+        try:
+            rows = connection.execute("SELECT original_quantity_decimal,original_cost_decimal,cost_currency,fee_decimal,fee_currency FROM acquisition_lots WHERE lot_id IN (?,?) ORDER BY lot_id",
+                                      merger.created_lot_ids).fetchall()
+            self.assertEqual({tuple(row) for row in rows}, {("12", "99.99", "EUR", "7.5", "EUR"), ("2", "3", "EUR", "0.3", "EUR")})
+        finally:
+            connection.close()
+        merger_holding = next(item for item in self.store.get_depot_holdings(date(2025,3,1), ("demo-depot",)).items
+                              if item.instrument_id == final_target.instrument_id)
+        self.assertEqual(merger_holding.instrument_id, final_target.instrument_id)
+        self.assertEqual((merger_holding.fifo_cost_basis.to_storage_text(), merger_holding.fifo_fees.to_storage_text()),
+                         ("10299/100", "39/5"))
         with self.assertRaises(ApplicationError):
             self.store.apply_capital_action(CapitalActionInput("late-event", "merger", date(2025,1,15), "demo-depot", target.instrument_id,
                 "demo-depot", target.instrument_id, ExactValue("1"), ExactValue("1"), "Rückdatierte Fusion", self.store.check_integrity().data_revision))
@@ -605,6 +690,38 @@ class SQLiteStoreTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_capital_action_fee_migration_backfills_existing_action_sources(self):
+        legacy_migrations = Path(self.temporary.name) / "legacy-migrations"
+        legacy_migrations.mkdir()
+        for migration in self.store.migrations_dir.glob("[0-9][0-9][0-9][0-9]_*.sql"):
+            if migration.name < "0032_capital_action_fee_provenance.sql":
+                shutil.copyfile(migration, legacy_migrations / migration.name)
+        legacy = SQLiteStore(Path(self.temporary.name) / "legacy.sqlite", legacy_migrations)
+        legacy.migrate()
+        account = legacy.save_account(AccountInput("Altes Depot", "position", "depot"), None)
+        instrument = legacy.save_instrument(InstrumentInput("Altbestand", "equity"), None)
+        opening = legacy.record_opening(OpeningBalanceInput(
+            "legacy-fee-lot", account.account_id, date(2025,1,1), instrument_id=instrument.instrument_id,
+            quantity=ExactValue("2"), acquisition_cost=ExactValue("10"), cost_currency="EUR"))
+        with legacy.transaction() as connection:
+            connection.execute("UPDATE acquisition_lots SET fee_decimal='1.5',fee_currency='EUR' WHERE lot_id=?", (opening.lot_id,))
+            connection.execute("INSERT INTO events(event_id,kind,booking_date,original_text,completeness,revision) VALUES('legacy-capital-action','capital_spin_off','2025-02-01','Alte Abspaltung','complete',1)")
+            connection.execute(
+                "INSERT INTO corporate_action_lot_sources(event_id,lot_id,account_id,instrument_id,source_position_id,allocation_quantity,allocated_cost_rational,retained_cost_rational,original_cost_decimal,cost_currency) "
+                "VALUES('legacy-capital-action',?,?,?,'legacy-source-position','2','10/1','0/1','10','EUR')",
+                (opening.lot_id, account.account_id, instrument.instrument_id),
+            )
+        legacy.migrations_dir = self.store.migrations_dir
+        self.assertEqual(legacy.migrate(), ("0032_capital_action_fee_provenance.sql", "0033_dividend_reversal_links.sql"))
+        connection = legacy.connect()
+        try:
+            row = connection.execute(
+                "SELECT original_fee_decimal,original_fee_currency FROM corporate_action_lot_sources WHERE event_id='legacy-capital-action'"
+            ).fetchone()
+            self.assertEqual(tuple(row), ("1.5", "EUR"))
+        finally:
+            connection.close()
+
     def test_schema_has_durable_operation_key_and_shared_revision_index(self):
         connection = self.store.connect()
         try:
@@ -616,7 +733,7 @@ class SQLiteStoreTests(unittest.TestCase):
             self.assertTrue({"data_revision", "value_decimal", "value_rational", "as_of"}.issubset(index_columns))
             contribution_columns = {row["name"] for row in connection.execute("PRAGMA table_info(import_contributions)")}
             self.assertTrue({"import_id", "document_id", "source_kind", "field_name", "previous_value_text", "value_text"}.issubset(contribution_columns))
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 23)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 33)
         finally:
             connection.close()
 
@@ -643,7 +760,7 @@ class SQLiteStoreTests(unittest.TestCase):
             )
 
         migrated = SQLiteStore(database, current_migrations)
-        self.assertEqual(migrated.migrate(), ("0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql", "0021_depot_report_index.sql", "0022_depot_report_financial_values.sql", "0023_depot_field_provenance.sql"))
+        self.assertEqual(migrated.migrate(), ("0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql", "0021_depot_report_index.sql", "0022_depot_report_financial_values.sql", "0023_depot_field_provenance.sql", "0024_depot_report_price.sql", "0025_depot_custody_price_currency.sql", "0026_event_instrument_attributions.sql", "0027_fifo_fee_allocations.sql", "0028_component_tax_detail.sql", "0029_depot_cash_account_links.sql", "0030_credit_card_account_subtype.sql", "0031_account_hard_delete_audit.sql", "0032_capital_action_fee_provenance.sql", "0033_dividend_reversal_links.sql"))
         summary = migrated.get_transaction("legacy-incomplete").summary
         self.assertEqual((summary.completeness, summary.completeness_reasons), ("incomplete", ("unbekannt",)))
         report_summary = migrated.get_transaction("legacy-report").summary

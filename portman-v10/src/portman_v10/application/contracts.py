@@ -64,7 +64,7 @@ class Account:
     account_id: str
     name: str
     kind: Literal["cash", "position"]
-    subtype: Literal["checking", "savings", "fixed_term", "settlement", "depot", "crypto"]
+    subtype: Literal["checking", "savings", "fixed_term", "settlement", "credit_card", "depot", "crypto"]
     institution: str | None
     currency: str | None
     reference_account_id: str | None
@@ -87,7 +87,7 @@ class Account:
 class AccountInput:
     name: str
     kind: Literal["cash", "position"]
-    subtype: Literal["checking", "savings", "fixed_term", "settlement", "depot", "crypto"]
+    subtype: Literal["checking", "savings", "fixed_term", "settlement", "credit_card", "depot", "crypto"]
     institution: str | None = None
     currency: str | None = None
     reference_account_id: str | None = None
@@ -97,7 +97,7 @@ class AccountInput:
     def __post_init__(self):
         _required(self.name, "name")
         if self.kind == "cash":
-            if self.subtype not in ("checking", "savings", "fixed_term", "settlement") or not self.currency:
+            if self.subtype not in ("checking", "savings", "fixed_term", "settlement", "credit_card") or not self.currency:
                 raise ValueError("Geldkonto benötigt passende Unterart und Währung")
         elif self.kind == "position":
             if self.subtype not in ("depot", "crypto") or self.currency is not None:
@@ -108,6 +108,46 @@ class AccountInput:
             raise ValueError("Ein Konto darf nicht sich selbst als Referenzkonto haben")
         if any(not item.identifier_type.strip() or not item.context.strip() or not item.value.strip() for item in self.identifiers):
             raise ValueError("Kontokennungen benötigen Typ, Kontext und Wert")
+        if self.subtype == "credit_card" and not any(item.identifier_type == "card_number" for item in self.identifiers):
+            raise ValueError("Kreditkartenkonto benötigt eine Kartennummer-Kennung")
+
+
+@dataclass(frozen=True, slots=True)
+class DepotCashAccountLink:
+    link_id: str
+    depot_account_id: str
+    cash_account_id: str
+    role: Literal["settlement", "income_credit"]
+    valid_from: str | None
+    valid_to: str | None
+    is_default: bool
+    revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class DepotCashAccountLinkInput:
+    depot_account_id: str
+    cash_account_id: str
+    role: Literal["settlement", "income_credit"]
+    valid_from: str | None = None
+    valid_to: str | None = None
+    is_default: bool = False
+    link_id: str | None = None
+
+    def __post_init__(self):
+        _required(self.depot_account_id, "depot_account_id")
+        _required(self.cash_account_id, "cash_account_id")
+        if self.role not in ("settlement", "income_credit"):
+            raise ValueError("Unbekannte Depot-Kontorolle")
+        for value in (self.valid_from, self.valid_to):
+            if value is not None:
+                try:
+                    if date.fromisoformat(value).isoformat() != value:
+                        raise ValueError
+                except ValueError as exc:
+                    raise ValueError("Gültigkeitsdaten müssen ISO-Daten sein") from exc
+        if self.valid_from and self.valid_to and self.valid_from > self.valid_to:
+            raise ValueError("Gültigkeitsende liegt vor dem Beginn")
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +192,29 @@ class InstrumentInput:
             raise ValueError("Instrumentkennungen dürfen nicht doppelt angegeben werden")
         if any(item.provider == "instrument" and item.identifier_type in {"ISIN", "WKN"} for item in self.identifiers):
             raise ValueError("ISIN/WKN werden über die dedizierten Felder angegeben")
+
+
+@dataclass(frozen=True, slots=True)
+class OpenFigiSuggestion:
+    name: str
+    asset_type: str | None
+    ticker: str | None
+    figi: str | None
+    security_type: str | None
+    identifier: str
+    exch_code: str | None = None
+
+    def __post_init__(self):
+        _required(self.name, "name")
+        _required(self.identifier, "identifier")
+
+
+@dataclass(frozen=True, slots=True)
+class OpenFigiLookupResult:
+    instrument_id: str | None
+    instrument_revision: int | None
+    suggestion: OpenFigiSuggestion | None = None
+    message: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -500,6 +563,35 @@ class Conflict:
 
 
 @dataclass(frozen=True, slots=True)
+class LinkTarget:
+    event_id: str
+    kind: str
+    booking_date: date
+    amount: ExactValue | None
+    currency: str | None
+    account_ids: tuple[str, ...]
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class DividendReversalTarget:
+    """Ein bestätigbares Paar aus ursprünglicher Gutschrift und tatsächlicher Kontobelastung."""
+
+    original_event_id: str
+    original_booking_date: date
+    original_amount: ExactValue
+    original_currency: str
+    original_account_id: str
+    instrument_id: str
+    cash_event_id: str
+    cash_booking_date: date
+    cash_amount: ExactValue
+    cash_currency: str
+    cash_account_id: str
+    match_reason: str
+
+
+@dataclass(frozen=True, slots=True)
 class PreviewItem:
     candidate_id: str
     kind: str
@@ -527,6 +619,7 @@ class PreviewItem:
     warnings: tuple["PreviewIssue", ...] = ()
     balance_checks: tuple["PreviewBalanceCheck", ...] = ()
     missing_fields: tuple[str, ...] = ()
+    missing_codes: tuple[str, ...] = ()
     review_status: Literal["complete_candidate", "needs_review", "error", "information", "duplicate_file"] = "needs_review"
     revision: int = 1
     parser_package_version: str | None = None
@@ -539,6 +632,7 @@ class PreviewItem:
     purpose: str | None = None
     purpose_evidence_ids: tuple[str, ...] = ()
     report_snapshot: "PreviewReportSnapshot | None" = None
+    link_targets: tuple[LinkTarget, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -567,6 +661,10 @@ class PreviewReportPosition:
     accrued_interest_currency: str | None = None
     financial_evidence_ids: tuple[str, ...] = ()
     financial_evidence: tuple[FieldEvidence, ...] = ()
+    price: ExactValue | None = None
+    price_currency: str | None = None
+    price_date: date | None = None
+    custody_type: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -598,6 +696,11 @@ class PreviewMovement:
     status: str | None = None
     direction: str | None = None
     account_assignment: Literal["exact_identifier", "user_hint", "unresolved", "conflict"] = "unresolved"
+    account_context: str | None = None
+    # Historischer Finanzreport ohne Konto-IBAN: Kennung „<Stammnummer>/<Abschnittsname>“ des Kontoabschnitts
+    # und vorgeschlagene V10-Geldkonten (gleiche BLZ/Stammnummer in der IBAN, passende Kontoart).
+    report_section: str | None = None
+    account_suggestions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -668,6 +771,39 @@ class ImportPreview:
 
 
 @dataclass(frozen=True, slots=True)
+class CandidateReviewState:
+    candidate_id: str
+    candidate_revision: int
+    decision: str | None
+    allowed_actions: tuple[str, ...]
+    automatic_action: str | None
+    automatic_target_id: str | None
+    blocker_code: str | None
+    blocker_message: str | None
+    resolved: bool
+    group: str
+    bulk_acceptable: bool
+    bulk_unmatched: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ImportReviewState:
+    import_id: str
+    preview_revision: int
+    items: tuple[CandidateReviewState, ...]
+    events: int
+    cash_movements: int
+    quantity_movements: int
+    unresolved: int
+    undecided: int
+    auto_accept: int
+    pending: int
+    commit_ready: bool
+    commit_blocker_code: str | None = None
+    commit_blocker_message: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class RecordedDecision:
     candidate_id: str
     candidate_revision: int
@@ -682,6 +818,7 @@ class ConflictDecision:
     target_id: str | None = None
     account_id: str | None = None
     candidate_revision: int = 1
+    related_event_id: str | None = None
 
     def __post_init__(self):
         _required(self.candidate_id, "candidate_id")
@@ -868,7 +1005,7 @@ class CashFlowClassification:
 
 @dataclass(frozen=True, slots=True)
 class TransferSuggestionLeg:
-    """Eine Seite eines vorgeschlagenen Übertrags: genau eine Geldbewegung auf einem Geldkonto."""
+    """Eine Seite eines vorgeschlagenen Übertrags: eine einzelne Geldposition auf einem Geldkonto."""
 
     event_id: str
     account_id: str
@@ -876,6 +1013,7 @@ class TransferSuggestionLeg:
     amount: ExactValue
     currency: str
     description: str
+    position_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -975,6 +1113,9 @@ class TransactionDetail:
     lot_allocations: tuple[tuple[str, str, ExactValue, RationalAmount | None], ...] = ()
     sale_allocations: tuple[tuple[str, int, ExactValue, RationalAmount | None, RationalAmount | None, RationalAmount | None, str | None], ...] = ()
     sale_review: tuple[str, str] | None = None
+    acquisition_lot_fees: tuple[tuple[str, ExactValue, str], ...] = ()
+    sale_fee_allocations: tuple[tuple[str, int, RationalAmount, str], ...] = ()
+    component_details: tuple[tuple[str, str | None, ExactValue | None, str | None, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1044,6 +1185,7 @@ class Overview:
     as_of: date
     data_revision: int
     lines: tuple[BalanceLine, ...]
+    hidden_zero_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -1068,6 +1210,17 @@ class DepotHolding:
     accrued_interest_currency: str | None = None
     financial_evidence_ids: tuple[str, ...] = ()
     financial_evidence: tuple[FieldEvidence, ...] = ()
+    price: ExactValue | None = None
+    price_currency: str | None = None
+    price_date: date | None = None
+    custody_type: str | None = None
+    entry_price: RationalAmount | None = None
+    entry_price_currency: str | None = None
+    fifo_cost_basis: RationalAmount | None = None
+    fifo_cost_currency: str | None = None
+    fifo_cost_status: Literal["known", "unknown", "not_applicable"] = "not_applicable"
+    fifo_fees: RationalAmount | None = None
+    fifo_fee_currency: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1076,6 +1229,28 @@ class DepotHoldings:
     data_revision: int
     items: tuple[DepotHolding, ...]
     report_history: tuple["DepotReportReconciliation", ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class DepotActivityLine:
+    category: Literal["gross", "net", "tax", "fee"]
+    subtype: str | None
+    currency: str | None
+    amount: ExactValue | None
+    booking_count: int
+    completeness: Literal["complete", "incomplete", "unknown"]
+
+
+@dataclass(frozen=True, slots=True)
+class DepotActivitySummary:
+    account_id: str
+    instrument_id: str
+    as_of: date
+    date_from: date | None
+    data_revision: int
+    lines: tuple[DepotActivityLine, ...]
+    booking_count: int
+    completeness: Literal["complete", "incomplete", "unknown"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1306,13 +1481,26 @@ class ApplicationService(Protocol):
     def list_changes_since(self, since_revision: int, cursor: str | None = None, limit: int = 100) -> ChangeFeedPage: ...
     def apply_capital_action(self, value: CapitalActionInput) -> CapitalActionReport: ...
     def list_accounts(self, cursor: str | None = None, limit: int = 100) -> AccountPage: ...
+    def find_accounts_by_identifier(self, kind: str, context: str | None, value: str) -> tuple[str, ...]: ...
+    def get_job_for_import(self, import_id: str) -> ImportJob: ...
+    def get_commit_report(self, import_id: str) -> CommitReport | None: ...
     def list_imports(self, cursor: str | None = None, limit: int = 100) -> ImportPage: ...
     def save_account(self, value: AccountInput, expected_revision: int | None) -> Account: ...
+    def rename_account(self, account_id: str, name: str, expected_revision: int) -> Account: ...
+    def delete_account(self, account_id: str, expected_revision: int) -> None: ...
     def get_account(self, account_id: str) -> Account: ...
+    def list_depot_cash_account_links(self, depot_account_id: str) -> tuple[DepotCashAccountLink, ...]: ...
+    def save_depot_cash_account_link(self, value: DepotCashAccountLinkInput, expected_revision: int | None) -> DepotCashAccountLink: ...
+    def close_depot_cash_account_link(self, link_id: str, valid_to: str, expected_revision: int) -> DepotCashAccountLink: ...
     def deactivate_account(self, account_id: str, expected_revision: int) -> Account: ...
     def save_instrument(self, value: InstrumentInput, expected_revision: int | None) -> Instrument: ...
     def get_instrument(self, instrument_id: str) -> Instrument: ...
     def list_instruments(self, cursor: str | None = None, limit: int = 100) -> InstrumentPage: ...
+    def suggest_instrument(self, instrument_id: str | None = None, isin: str | None = None,
+                           wkn: str | None = None) -> OpenFigiLookupResult: ...
+    def list_instrument_suggestions(self) -> tuple[OpenFigiLookupResult, ...]: ...
+    def apply_instrument_suggestion(self, instrument_id: str, expected_revision: int,
+                                    suggestion: OpenFigiSuggestion, accepted_fields: tuple[str, ...]) -> Instrument: ...
     def save_fund_characteristic(self, value: FundCharacteristicInput) -> FundCharacteristic: ...
     def get_fund_characteristic(self, instrument_id: str, as_of: date) -> FundCharacteristic | None: ...
     def save_market_price(self, value: MarketPriceInput) -> MarketPrice: ...
@@ -1328,6 +1516,10 @@ class ApplicationService(Protocol):
     def get_import_document_results(self, job_id: str) -> tuple[ImportDocumentResult, ...]: ...
     def cancel_job(self, job_id: str, expected_revision: int) -> ImportJob: ...
     def get_import_preview(self, import_id: str) -> ImportPreview: ...
+    def get_import_review_state(self, import_id: str) -> ImportReviewState: ...
+    def list_dividend_reversal_targets(self, import_id: str, candidate_id: str) -> tuple[DividendReversalTarget, ...]: ...
+    def assign_depot_number(self, import_id: str, candidate_id: str, account_id: str, expected_revision: int) -> Account: ...
+    def assign_report_section(self, import_id: str, candidate_id: str, account_id: str, expected_revision: int) -> Account: ...
     def discard_import(self, import_id: str, expected_revision: int) -> ImportJob: ...
     def preview_delete_imports(self, import_ids: tuple[str, ...]) -> DeleteImportPreview: ...
     def delete_imports(self, import_ids: tuple[str, ...], expected_data_revision: int, request_id: str | None = None, release_instrument_origins: bool = False) -> int: ...
@@ -1353,8 +1545,9 @@ class ApplicationService(Protocol):
     def assign_cash_flow_category(self, value: AssignCashFlowCategory) -> int: ...
     def get_document(self, document_id: str) -> DocumentContent: ...
     def get_document_metadata(self, document_id: str) -> Document: ...
-    def get_overview(self, as_of: date, account_ids: tuple[str, ...] = ()) -> Overview: ...
+    def get_overview(self, as_of: date, account_ids: tuple[str, ...] = (), *, include_zero: bool = True) -> Overview: ...
     def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = ()) -> DepotHoldings: ...
+    def get_depot_activity(self, account_id: str, instrument_id: str, as_of: date, date_from: date | None = None) -> DepotActivitySummary: ...
     def save_exemption_order(self, value: ExemptionOrderInput) -> ExemptionOrder: ...
     def save_tax_subject(self, value: TaxSubjectInput) -> TaxSubject: ...
     def get_tax_subject(self, tax_subject_id: str) -> TaxSubject: ...
