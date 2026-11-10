@@ -3,7 +3,7 @@ from portman_parsers.utilities import stable_id
 
 from .cashflows import validate_event
 from .fees import deduplicate_fees, validate_fee
-from .references import possible_duplicate_events
+from .references import possible_duplicate_event_details
 from .taxes import deduplicate_tax_events
 
 
@@ -74,10 +74,10 @@ def validate_parsed_document(result: ParsedDocument) -> tuple[Issue, ...]:
                                 allocation.evidence_ids)
         for cost in event.cost_events:
             evidence_issues(f"Cost event {cost.cost_event_id}", event.event_id, cost.evidence_ids)
-    for first, second in possible_duplicate_events(result.events):
+    for first, second, reason in possible_duplicate_event_details(result.events):
         issues.append(Issue(
             stable_id("issue", first, second), "POSSIBLE_DUPLICATE", IssueSeverity.WARNING,
-            f"Events {first} and {second} have the same economic signature.", event_id=second))
+            f"Events {first} and {second} have the same economic signature; {reason}.", event_id=second))
     account_ids = {item.account_id for item in result.accounts}
     depot_ids = {item.depot_id for item in result.depots}
     for fee in all_fees:

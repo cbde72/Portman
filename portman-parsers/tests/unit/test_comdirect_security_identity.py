@@ -117,7 +117,7 @@ def test_liquidationsnachzahlung_mit_zweiter_kennung_bleibt_mehrdeutig():
     ("Storno-Abrechnung Dividendengutschrift", "Lasten", "REVERSAL", Decimal("-4.25"),
      {"COMDIRECT_DIVIDEND_REVERSAL_UNLINKED"}),
     ("Storno-Abrechnung Ertragsgutschrift", "Gunsten", "REVERSAL", None,
-     {"COMDIRECT_DIVIDEND_REVERSAL_UNLINKED", "COMDIRECT_SETTLEMENT_MISSING"}),
+     {"COMDIRECT_DIVIDEND_REVERSAL_UNLINKED", "COMDIRECT_SETTLEMENT_MISSING", "COMDIRECT_REVERSAL_CASH_UNCONFIRMED"}),
     ("Abrechnung Dividendengutschrift", "Lasten", "DIVIDEND", Decimal("-4.25"), {"DIVIDEND_CASH_SIGN"}),
 ])
 def test_dividendenstorno_verlangt_expliziten_belegtitel_und_belastung(title, direction, kind, amount, issues):
@@ -171,7 +171,7 @@ def test_dividendenstorno_verlangt_expliziten_belegtitel_und_belastung(title, di
         assert event.tax_events[0].components[0].amount == Decimal("1.00")
         if cash is not None:
             assert event.event_date == date(2022, 6, 13)
-            assert cash.status.value == "EXPECTED" and cash.movement_type.value == "REVERSAL"
+            assert cash.status.value == "ACTUAL" and cash.movement_type.value == "REVERSAL"
         assert any(item.field == "dividend_reversal" and item.excerpt == title for item in result.evidence)
     else:
         assert event.reversal_details is None
@@ -202,6 +202,25 @@ def test_dividendenstorno_without_original_reference_does_not_reuse_own_referenc
     assert event.reversal_details is not None
     assert event.reversal_details.original_reference is MissingValue.UNKNOWN
     assert not event.reversal_details.original_reference_evidence_ids
+
+
+@pytest.mark.parametrize(("account_line", "movement_line", "account_present", "missing"), [
+    ("Verrechnung über Konto (IBAN) Valuta Zu Ihren Lasten vor Steuern\n",
+     "EUR 13.06.2022 EUR 4,25", False, "Kontokennung"),
+    ("Verrechnung über Konto (IBAN) Zu Ihren Lasten vor Steuern\n",
+     "EUR 4,25", True, "Valuta oder Buchungstag"),
+])
+def test_dividendenstorno_cash_stays_expected_when_account_or_date_is_missing(account_line, movement_line, account_present, missing):
+    document = _document("comdirect\nStorno-Abrechnung Dividendengutschrift\n" + account_line
+                         + ("DE00 0000 0000 0000 0000 01 " if account_present else "") + movement_line)
+    plugin = ComdirectPlugin()
+    result = plugin.parse(document, plugin.detect(document)[0])
+    event, = result.events
+    cash, = event.cash_movements
+    assert cash.status.value == "EXPECTED"
+    issue = next(item for item in result.issues if item.code == "COMDIRECT_REVERSAL_CASH_UNCONFIRMED")
+    assert missing in issue.message
+    assert issue.evidence_id
 
 
 def test_wkn_only_block_is_partial_and_does_not_invent_an_isin():

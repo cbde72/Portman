@@ -146,6 +146,50 @@ Arbeitgeber GmbH
     assert event.security_isin is MissingValue.UNKNOWN
 
 
+def test_finanzreport_transfer_and_fee_rows_expose_reference_text_and_type():
+    result = parse_report("""03.10.2025
+03.10.2025
+Übertrag / Überweisung
+1M2C345678901234
+Empfänger: Beispiel GmbH
+Uebertrag auf Verrechnungskonto
+End-to-End-Ref.: nicht angegeben
+-0,57
+03.10.2025
+02.10.2025
+Entgelte
+132C345678901234
+Verwahrentgelt Xetra Gold, WKN A1JX52, gem. Abrechnung
+-0,57""")
+
+    transfer, fee = result.events
+    assert transfer.bank_reference == "1M2C345678901234"
+    assert transfer.bank_reference_status == "RECOGNIZED"
+    assert transfer.counterparty == "Beispiel GmbH"
+    assert transfer.purpose == "Uebertrag auf Verrechnungskonto"
+    assert transfer.cash_movements[0].movement_type.value == "TRANSFER"
+    assert transfer.event_date_type == "value_date"
+    assert fee.bank_reference == "132C345678901234"
+    assert fee.purpose == "Verwahrentgelt Xetra Gold, WKN A1JX52, gem. Abrechnung"
+    assert fee.cash_movements[0].movement_type.value == "FEE_DEBIT"
+    evidence_by_id = {item.evidence_id: item for item in result.evidence}
+    assert evidence_by_id[transfer.bank_reference_evidence_ids[0]].excerpt == "1M2C345678901234"
+    assert "Empfänger" in evidence_by_id[transfer.counterparty_evidence_ids[0]].excerpt
+    assert "Uebertrag auf Verrechnungskonto" in evidence_by_id[transfer.purpose_evidence_ids[0]].excerpt
+
+
+def test_finanzreport_unlabelled_transfer_party_is_not_guessed():
+    result = parse_report("""03.10.2025
+03.10.2025
+Übertrag / Überweisung
+1M2C345678901234
+Müller GmbH
+-0,57""")
+    event = result.events[0]
+    assert event.counterparty is MissingValue.UNKNOWN
+    assert event.purpose == "Müller GmbH"
+
+
 def test_finanzreport_malformed_security_reference_is_invalid_and_evidenced():
     result = parse_report("""02.09.2015
 03.09.2015
@@ -282,7 +326,12 @@ Depotgesamtwert 20,00 EUR"""
     assert position.purchase_value.value == Decimal("15.00")
     assert position.purchase_value_currency.value == "EUR"
     assert position.gain_loss.value == Decimal("5.00")
+    assert position.gain_loss_currency.value == "EUR"
     assert position.accrued_interest.value == Decimal("0.00")
+    assert position.accrued_interest_currency.value == "EUR"
+    assert position.market_value_currency.value == "EUR"
+    assert position.gain_loss_currency.evidence_ids
+    assert position.accrued_interest_currency.evidence_ids
     assert position.accrued_interest.evidence_ids
     evidence_by_id = {item.evidence_id: item for item in result.evidence}
     assert evidence_by_id[position.purchase_value.evidence_ids[0]].excerpt == "15,00 +5,00"

@@ -74,26 +74,76 @@ Importregeln und Weboberfläche sind nicht geändert.
 - [x] **API-/Schema-Versionierung:** Paket/API `0.8.8` / `0.10`, Ergebnis-
   schema `1.10.0`; ältere Ergebnis-Schemata `1.5.0` bis `1.9.0` werden
   rückwärts normalisiert.
-- [ ] **V10-Integration:** Parserpin, V10-Allowlist, Importregeln und Web-UI
-  sind nicht geändert und bleiben separate V10-Arbeiten.
+- [x] **V10-87 Vertragsnachbesserung:** `DepotPosition` hat explizite
+  Währungsfelder für Kurswert, Kaufwert, Gewinn/Verlust und Stückzinsen.
+  Feldzugeordnete Fundstellen mit Seite, Auszug und Quelle bleiben je Bankwert
+  im JSON erhalten. Alte Schema-1.10-Ergebnisse übernehmen die frühere
+  `currency` als `market_value_currency`; übrige neue Angaben bleiben ohne
+  Beleg unbekannt. Schema 1.11.0 ist abwärtslesend normalisiert.
+- [~] **V10-Integration:** Lokaler V10-Parserpin 0.8.10 und End-to-End-Import
+  der vier Reportwerte samt Währungen/Fundstellen sind geprüft. Portable
+  Veröffentlichung/Pin und Webanzeige bleiben getrennte V10-Arbeiten.
+
+## Nachträge zu Parserauftrag 4.12 und 4.13 (10. November 2026)
+
+- [x] **V10-74 / Abschnitt 4.12:** Ein ausdrücklich belegter Dividendenstorno
+  wird als `ACTUAL` ausgegeben, wenn Belastungsbetrag/-richtung, Währung,
+  Kontokennung und Valuta oder Buchungstag erkennbar sind. Fehlt etwas, bleibt
+  der Cashstatus `EXPECTED` und `COMDIRECT_REVERSAL_CASH_UNCONFIRMED` benennt
+  die fehlende Information mit Fundstelle. Meldung zur offenen
+  Ursprungsverknüpfung und das `REVERSAL`-Ereignis bleiben bestehen.
+- [x] **V10-97 / Abschnitt 4.13:** Gleich-signierte Ereignisse werden bei
+  beidseitig belegten, unterschiedlichen sicheren Referenzen oder bei
+  unterschiedlich belegtem Zweck-/Gegenpartei-Text nicht als Dublette gewarnt.
+  Textvergleich nutzt NFKC, zusammengefasste Leerzeichen und `casefold`;
+  fehlende Angaben bleiben unbekannt. Warnungen benennen den erkannten Grund.
+- Paketversion: `0.8.10`; API `0.10` und Ergebnisschema `1.11.0` bleiben
+  unverändert, da keine DTO-Felder hinzugekommen sind.
 
 ## Prüfung und Wheel
 
-Prüfstand am 9. November 2026:
+Prüfstand am 10. November 2026:
 
-- Parsersuite: `340 passed`.
+- Parsersuite: `341 passed`.
 - Ruff: `python -m ruff check src tests` – sauber.
 - `git diff --check` – sauber.
-- Wheel gebaut: `portman_parsers-0.8.8-py3-none-any.whl`.
+- Wheel gebaut: `portman_parsers-0.8.9-py3-none-any.whl`.
 - Wheel in getrenntes Zielverzeichnis installiert; Import dort bestätigt
-  Paket `0.8.8`, API `0.10`, Schema `1.10.0` sowie Kaufwert-, Gewinn/Verlust-
-  und Stückzinsfelder.
-- SHA-256: `0eadb036c97229d357bb2704dcc8850fbfd0b30d8ba5e099289982efc6a5431f`.
+  Paket `0.8.9`, API `0.10`, Schema `1.11.0` sowie explizite Währungen und
+  feldzugeordnete Fundstellen für die Finanzwerte.
+- SHA-256: `ad35f51576064034f926c2607ac9c5901d951be470af097771e2f84ab9f7e6f9`.
 
 ## Übergabegrenze
 
 Keine echten Belege wurden hinzugefügt. Die synthetischen Ergebnisse belegen nur
 die ausdrücklich genannten Textmuster, nicht alle comdirect-Layoutvarianten.
-V10s dokumentierter Parserpin `0.7.0` / API `0.6` / Schema `1.6.0` muss separat
-mit Paket `0.8.8` / API `0.10` / Schema `1.10.0` abgeglichen werden.
-Die V10-Integration ist daher ausdrücklich kein abgeschlossener ParserLab-Schritt.
+Der portable Parserpin `0.7.0` / API `0.6` / Schema `1.6.0` bleibt unverändert;
+die neue Version ist nur als lokales V10-Wheel installiert. Die Testbelege sind
+synthetisch und ersetzen keine Prüfung eines bereinigten Originalreports.
+
+## Abschluss der neuen Parseraufträge – 10. November 2026
+
+Parser 0.8.10 wurde als Wheel gebaut und lokal für V10 installiert. `API_VERSION` 0.10 und Schema 1.11.0 bleiben unverändert. ParserSuite mit installiertem Wheel: 352 Tests bestanden; `python -m ruff check src tests`: sauber. Wheel-SHA-256: `00ed879042e190df0d05edb4aa10687cb424200d95e7297d5d26e8d0908fefac`.
+
+Abschnitt 4.12 gibt belegte Storno-Geldbewegungen nur bei erkennbarem Betrag/Richtung, Währung, Konto und Valuta/Buchungstag als `ACTUAL` aus; andernfalls bleibt `EXPECTED` samt konkretem Hinweis. Abschnitt 4.13 unterdrückt `POSSIBLE_DUPLICATE` nur bei beidseitig belegten, abweichenden Referenzen oder Buchungstexten; unbekannte Angaben bleiben ungeklärt.
+
+Die V10-Kernarbeit zu V10-97 ist separat in `docs/Parserpruefung.md` dokumentiert. Der portable Pin bleibt bis zu einer gesonderten Veröffentlichung auf 0.7.0.
+
+## Abschnitt 4.14 – Finanzreport-Dublettenabgleich
+
+Umgesetzt am 10. November 2026: Die Signatur vergleicht je Geldbewegung
+`account_id` (ersatzweise `account_ref`), Betrag, Währung und Buchungsart sowie
+die belegte Datumsart. Im Comdirect-Finanzreport werden Referenzzeilen der
+Vorgänge „Übertrag / Überweisung“ und „Entgelte“ strukturiert ausgegeben;
+Verwendungszweck und ausdrücklich beschrifteter Überweisungsempfänger erhalten
+eigene Fundstellen. Die Referenz wird nur bei genau einem isolierten
+alphanumerischen Token im passenden Vorgangsblock übernommen. Entgelte werden
+als `FEE_DEBIT`, Überweisungen als `TRANSFER` typisiert. Synthetische Tests
+prüfen verschiedene Konten, Buchungsarten und Datumsarten sowie gleiche und
+abweichende Referenzen/Texte. Parsersuite: 357 bestanden; Ruff und
+`git diff --check` sauber. Keine Originalbelege geprüft.
+
+Wheel `portman_parsers-0.8.11-py3-none-any.whl` wurde in der lokalen V10-`.venv`
+installiert und durch `direct_url.json` bestätigt. SHA-256:
+`0bd51bda9b6b23783ed56bc3cd7294396232328cf15da4eb33df1edd9f21940b`.
+API `0.10` und Ergebnisschema `1.11.0` bleiben unverändert.

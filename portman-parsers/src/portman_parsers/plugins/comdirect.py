@@ -615,6 +615,14 @@ class ComdirectPlugin:
   if reversal:
    reversal_ev=ev("dividend_reversal",reversal)
    event_evidence+=(reversal_ev,)
+   missing_reversal_cash=[]
+   if not settlement: missing_reversal_cash.append("Belastungsbetrag/-richtung oder Währung")
+   if not iban: missing_reversal_cash.append("Kontokennung")
+   if not event_date: missing_reversal_cash.append("Valuta oder Buchungstag")
+   if missing_reversal_cash:
+    issues.append(Issue(stable_id("issue",event_id,"reversal-cash-unconfirmed"),"COMDIRECT_REVERSAL_CASH_UNCONFIRMED",IssueSeverity.WARNING,
+                        "Storno-Geldbewegung bleibt erwartet; nicht eindeutig belegt: "+", ".join(missing_reversal_cash)+".",
+                        evidence_id=reversal_ev,event_id=event_id,nature=IssueNature.MISSING_INFORMATION))
    issues.append(Issue(stable_id("issue",event_id,"dividend-reversal"),"COMDIRECT_DIVIDEND_REVERSAL_UNLINKED",
                        IssueSeverity.WARNING,"Dividendenstorno: Originalbuchung und gebuchten Endbetrag separat abgleichen.",
                        evidence_id=reversal_ev,event_id=event_id,nature=IssueNature.UNSECURED_ASSIGNMENT))
@@ -635,7 +643,7 @@ class ComdirectPlugin:
   security=()
   if settlement:
     sign=-1 if kind=="BUY" or (settlement.group("dir") or "").lower()=="lasten" else 1
-    cash_status=CashStatus.ACTUAL if account_id and not (adjustment or reversal) else CashStatus.EXPECTED
+    cash_status=CashStatus.ACTUAL if account_id and (not reversal or event_date is not None) and not adjustment else CashStatus.EXPECTED
     movement_type=(CashMovementType.REVERSAL if reversal else CashMovementType.OTHER if adjustment else CashMovementType.SECURITY_BUY if kind=="BUY" else
                    CashMovementType.SECURITY_SELL if kind in {"SELL","REDEMPTION"} else CashMovementType.DIVIDEND_CREDIT)
     cash=(CashMovement(stable_id("cash",event_id),event_id,dec(settlement.group("a"))*sign,settlement.group("cur"),cash_status,
@@ -988,7 +996,9 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
     if net is not None and abs(gross-withheld-net)>Decimal("0.01"):
      issues.append(Issue(stable_id("issue",event_id,"interest"),"INTEREST_RECONCILIATION",IssueSeverity.ERROR,"Zinsabschluss ist nicht abgestimmt (Brutto %.2f, Steuern %.2f, Netto %.2f)."%(gross,withheld,net),be,event_id,IssueNature.MATHEMATICAL_INCONSISTENCY))
    custody=bool(re.search(r"Verwahrentgelt",purpose,re.I)) and block["amount"]<0
-   movement=CashMovement(stable_id("cash",event_id),event_id,block["amount"],"EUR",CashStatus.ACTUAL,account_id=current,evidence_ids=(be,),movement_type=CashMovementType.INTEREST_CREDIT if interest else CashMovementType.FEE_DEBIT if custody else CashMovementType.OTHER)
+   transfer=bool(re.search(r"Übertrag\s*/\s*Überweisung",purpose,re.I))
+   expense=bool(re.search(r"^Entgelte\b",purpose,re.I))
+   movement=CashMovement(stable_id("cash",event_id),event_id,block["amount"],"EUR",CashStatus.ACTUAL,account_id=current,evidence_ids=(be,),movement_type=CashMovementType.INTEREST_CREDIT if interest else CashMovementType.TRANSFER if transfer else CashMovementType.FEE_DEBIT if custody or expense else CashMovementType.OTHER)
    # Eine vorhandene Kontobelastung ist die einzige Cash-Bewegung; FeeEvent ist mit ihr verknüpft.
    fees=(FeeEvent(stable_id("fee",event_id),"custody","verwahrentgelt",abs(block["amount"]),"EUR",date(block["booked"]),FeeEffect.ACTUAL_BOOKED,doc.document_id,"comdirect",account_id=current,transaction_id=event_id,cash_movement_id=movement.movement_id,evidence_ids=(be,)),) if custody else ()
    # Die Reportreferenz steht nach der Vorgangsart; nur das belegte enge
@@ -997,6 +1007,13 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
    reference=FR_DIRECT_DEBIT_REFERENCE.match("\n".join(body_lines))
    reference_value=re.sub(r"\s+","",reference.group(1)) if reference else None
    reference_lines=[line for line in body_lines if FR_BANK_BOOKING_REFERENCE.fullmatch(re.sub(r"\s+","",line))]
+   transaction_header=next((i for i,line in enumerate(body_lines)
+                            if re.search(r"Übertrag\s*/\s*Überweisung|^Entgelte\b",line,re.I)),None)
+   if transaction_header is not None and not reference_lines:
+    report_refs=[line for line in body_lines[transaction_header+1:]
+                 if re.fullmatch(r"(?=.*[A-Z])(?=.*\d)[A-Z0-9]{8,32}",re.sub(r"\s+","",line),re.I)]
+    if len(report_refs)==1:
+     reference_lines=report_refs
    reference_line=reference_lines[0] if len(reference_lines)==1 else None
    if reference is None and reference_line is not None:
     reference_value=re.sub(r"\s+","",reference_line)
@@ -1054,11 +1071,46 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
      ref_ev=ev("bank_reference_invalid",labelled_ref.group(0),offset=body_offset(labelled_ref.group(0)))
      issues.append(Issue(stable_id("issue",event_id,"reference"),"COMDIRECT_BANK_REFERENCE_INVALID",IssueSeverity.WARNING,"Buchungsreferenz im Finanzreport hat ein nicht unterstütztes Format.",ref_ev,event_id,IssueNature.UNSECURED_ASSIGNMENT))
      reference_evidence=ref_ev
+   structured_purpose=MissingValue.UNKNOWN; purpose_evidence=None
+   structured_counterparty=MissingValue.UNKNOWN; counterparty_evidence=None
+   if transfer or expense:
+    header_line=next((line for line in body_lines if re.search(r"Übertrag\s*/\s*Überweisung|^Entgelte\b",line,re.I)),None)
+    excluded={header_line, reference_line}
+    if reference_line is None and reference_lines:
+     excluded.add(reference_lines[0])
+    text_lines=[line.strip() for line in body_lines if line.strip() and line not in excluded
+                and not re.search(r"End-to-End-Ref\.?:\s*nicht angegeben",line,re.I)]
+    # Bei Überweisungen Empfänger nur aus ausdrücklich bezeichneten Feldern
+    # übernehmen; IBAN/BIC oder bloße Nachbarzeilen sind keine Gegenpartei.
+    if transfer:
+     party_lines=[]
+     purpose_lines=[]
+     for line in text_lines:
+      match=re.match(r"(?:Empfänger|Begünstigter|Zahlungsempfänger)\s*:\s*(.+)",line,re.I)
+      if match:
+       party_lines.append((line,match.group(1).strip()))
+      elif re.match(r"(?:IBAN|BIC)\s*:",line,re.I):
+       continue
+      else:
+       purpose_lines.append(line)
+     if len(party_lines)==1:
+      structured_counterparty=party_lines[0][1]
+      counterparty_evidence=ev("counterparty",party_lines[0][0],offset=body_offset(party_lines[0][0]))
+     text_lines=purpose_lines
+    if text_lines:
+     structured_purpose=" ".join(text_lines)
+     purpose_evidence=ev("purpose","\n".join(text_lines),offset=body_offset(text_lines[0]))
    events.append(FinancialEvent(event_id,doc.document_id,"CASH_BOOKING",date(block["booked"]),(movement,),tax_events=taxes,fee_events=fees,evidence_ids=(be,),
                                 security_name=security_name,security_wkn=security_wkn,security_isin=security_isin,
                                 security_identity_evidence_ids=tuple(identity_evidence),
                                 bank_reference=reference_value or MissingValue.UNKNOWN,bank_reference_status=status,
-                                bank_reference_evidence_ids=(reference_evidence,) if reference_evidence else ()))
+                                bank_reference_evidence_ids=(reference_evidence,) if reference_evidence else (),
+                                counterparty=structured_counterparty,
+                                counterparty_evidence_ids=(counterparty_evidence,) if counterparty_evidence else (),
+                                purpose=structured_purpose,
+                                purpose_evidence_ids=(purpose_evidence,) if purpose_evidence else (),
+                                event_date_type="value_date" if block.get("valuta") else "booking_date",
+                                event_date_evidence_ids=(be,)))
   def flush_position():
    nonlocal pos
    if pos is None: return
@@ -1377,7 +1429,19 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
      interest_value=None
      if len(block["rest"])>=3: interest_value=dec(block["rest"][0][0])
      interest_ev=rest_evidence(interest_value) if interest_value is not None else None
-     dto_positions.append(DepotPosition(stable_id("position",did,block["wkn"]),fv(block["wkn"],security_ev),fv(block["quantity"],quantity_ev),security_name=fv(block["name"],name_ev) if block["name"] and name_ev else FieldValue.unknown(),market_value=fv(block["value"],market_value_ev),currency=fv("EUR",currency_ev),price=price_field,price_date=fv(price_date,price_date_ev) if price_date_ev else FieldValue.unknown(),custody_type=fv(block["custody_type"],custody_ev) if custody_ev else FieldValue.unknown(),purchase_value=fv(block["cost"],cost_ev) if block["cost"] is not None and cost_ev else FieldValue.unknown(),purchase_value_currency=fv("EUR",cost_ev) if cost_ev else FieldValue.unknown(),gain_loss=fv(block["profit"],profit_ev) if block["profit"] is not None and profit_ev else FieldValue.unknown(),accrued_interest=fv(interest_value,interest_ev) if interest_value is not None and interest_ev else FieldValue.unknown()))
+     dto_positions.append(DepotPosition(
+      stable_id("position",did,block["wkn"]), fv(block["wkn"],security_ev), fv(block["quantity"],quantity_ev),
+      security_name=fv(block["name"],name_ev) if block["name"] and name_ev else FieldValue.unknown(),
+      market_value=fv(block["value"],market_value_ev), currency=fv("EUR",currency_ev),
+      market_value_currency=fv("EUR",currency_ev), price=price_field,
+      price_date=fv(price_date,price_date_ev) if price_date_ev else FieldValue.unknown(),
+      custody_type=fv(block["custody_type"],custody_ev) if custody_ev else FieldValue.unknown(),
+      purchase_value=fv(block["cost"],cost_ev) if block["cost"] is not None and cost_ev else FieldValue.unknown(),
+      purchase_value_currency=fv("EUR",cost_ev) if cost_ev else FieldValue.unknown(),
+      gain_loss=fv(block["profit"],profit_ev) if block["profit"] is not None and profit_ev else FieldValue.unknown(),
+      gain_loss_currency=fv("EUR",currency_ev) if block["profit"] is not None and profit_ev else FieldValue.unknown(),
+      accrued_interest=fv(interest_value,interest_ev) if interest_value is not None and interest_ev else FieldValue.unknown(),
+      accrued_interest_currency=fv("EUR",currency_ev) if interest_value is not None and interest_ev else FieldValue.unknown()))
     snapshots.append(DepotSnapshot(stable_id("snapshot",did,asof,doc.document_id),did,fv(asof,snapshot_date_ev) if snapshot_date_ev else FieldValue.unknown(),tuple(dto_positions),total_value,fv("EUR",te) if te else FieldValue.unknown()))
     reported=depot_values[0] if depot_values else (dec(total.group(1)) if (total:=re.search(r"Depotgesamtwert\s+("+A+r")\s+EUR",text,re.I)) else None)
     if reported is not None:

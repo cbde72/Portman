@@ -45,7 +45,10 @@ class DepotPosition:
     purchase_value: FieldValue[Decimal] = field(default_factory=FieldValue.unknown)
     purchase_value_currency: FieldValue[str] = field(default_factory=FieldValue.unknown)
     gain_loss: FieldValue[Decimal] = field(default_factory=FieldValue.unknown)
+    gain_loss_currency: FieldValue[str] = field(default_factory=FieldValue.unknown)
     accrued_interest: FieldValue[Decimal] = field(default_factory=FieldValue.unknown)
+    accrued_interest_currency: FieldValue[str] = field(default_factory=FieldValue.unknown)
+    market_value_currency: FieldValue[str] = field(default_factory=FieldValue.unknown)
 
     def __post_init__(self) -> None:
         if not self.position_id:
@@ -53,6 +56,12 @@ class DepotPosition:
         for item in (self.quantity, self.market_value, self.price, self.purchase_value, self.gain_loss, self.accrued_interest):
             if not isinstance(item.value, (Decimal, MissingValue)):
                 raise TypeError("known position amounts and quantities must use Decimal")
+        for item in (self.currency, self.purchase_value_currency, self.gain_loss_currency,
+                     self.accrued_interest_currency, self.market_value_currency):
+            if not isinstance(item.value, (str, MissingValue)):
+                raise TypeError("known position currencies must use strings")
+        if isinstance(self.market_value_currency.value, MissingValue) and not isinstance(self.currency.value, MissingValue):
+            object.__setattr__(self, "market_value_currency", self.currency)
 
 
 @dataclass(frozen=True, slots=True)
