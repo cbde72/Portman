@@ -2,9 +2,9 @@
 
 ## Aktueller Versions- und Prüfnachweis
 
-Die lokale V10-`.venv` verwendet das ParserLab-Wheel `portman_parsers-0.8.9-py3-none-any.whl`; `direct_url.json` bestätigt Datei und SHA-256 `ad35f51576064034f926c2607ac9c5901d951be470af097771e2f84ab9f7e6f9`. Paket/API/Ergebnisschema sind `0.8.9` / `0.10` / `1.11.0`. Der portable Pin in `requirements-parser.txt` bleibt separat auf dem veröffentlichten Stand 0.7.0.
+Die lokale V10-`.venv` verwendet das ParserLab-Wheel `portman_parsers-0.8.11-py3-none-any.whl`; SHA-256 `0BD51BDA9B6B23783ED56BC3CD7294396232328CF15DA4EB33DF1EDD9F21940B`. Paket/API/Ergebnisschema sind `0.8.11` / `0.10` / `1.11.0`. Der portable Pin in `requirements-parser.txt` bleibt separat auf dem veröffentlichten Stand 0.7.0.
 
-Am 10. November 2026 bestand die ParserSuite gegen den aktuellen Parserquellstand mit der V10-Pythonumgebung: 341 Tests. Ruff über `portman-parsers/src` und `portman-parsers/tests` bestand. Das Wheel-METADATA meldet Version 0.8.9. Die ParserLab-`.venv` hat dagegen noch Distributionsmetadaten 0.8.6; dort scheitert deshalb der Versionsvertragstest, obwohl der importierte Quellcode 0.8.9 meldet. Das ist eine veraltete lokale Testinstallation und kein Fehler im geprüften Wheel.
+Am 10. November 2026 bestand die ParserSuite gegen Wheel 0.8.11 mit `PYTHONPATH=<Wheel-Installationsziel>;src`: 357 Tests. Ruff über `portman-parsers/src` und `portman-parsers/tests` bestand. Eine frühere Prüfung gegen die veraltete ParserLab-`.venv`-Installation wird dadurch ersetzt.
 
 Die aktuelle Parserlieferung samt V10-81/83/Parseranteilen von V10-82/85 sowie V10-86/94 ist in `PortmanParserLab/portman-parsers/docs/PARSERAUFTRAG_STATUS.md` dokumentiert. Die Abdeckung ist synthetisch; daraus folgt keine allgemeine Freigabe für nicht geprüfte Originallayouts. V10-Kernintegration und Nutzerprüfung bleiben separat.
 
@@ -284,3 +284,23 @@ Nach dem ParserLab-Commit `48e409e` wurde das Wheel 0.8.8 lokal für V10 gebaut 
 ## Parservertrag Depotwerte 0.8.9 – 10. November 2026
 
 Ergebnis-Schema 1.11.0 führt explizite Währungen für Marktwert, Kaufwert, Gewinn/Verlust und Stückzinsen ein; die ältere allgemeine `currency` bleibt kompatibel. Feldzugeordnete Fundstellenbündel werden über JSON transportiert. Parservertragssuite: 341 Tests bestanden. V10-End-to-Endtest bestätigt alle vier Werte samt Währungen und Fundstellen in Vorschau und `get_depot_holdings()`; vier gezielte V10-Tests und Ruff bestanden.
+
+## Parservertrag und V10-97 – 10. November 2026
+
+Parserauftrag 4.12/4.13 wurde umgesetzt. Wheel `portman_parsers-0.8.10-py3-none-any.whl`, API `0.10`, Ergebnisschema `1.11.0`; SHA-256 `00ed879042e190df0d05edb4aa10687cb424200d95e7297d5d26e8d0908fefac`. Die V10-`.venv` bindet exakt dieses Wheel laut `direct_url.json`. ParserLab-Suite: 352 Tests bestanden; Ruff sauber.
+
+V10-97 berücksichtigt Referenz- und strukturierten Zweck-/Gegenpartei-Textvergleich bei exaktem Konto-, Währungs-, Betrags- und Buchungstag. Textnormalisierung: NFKC, Leerzeichen zusammenfassen, Ränder trimmen und `casefold`. Unterschiedliche bekannte Angaben heben den Dublettenhinweis auf; fehlende Angaben bleiben unbestimmt. Abweichende Buchungstage und Zweitbelegzuordnung zwischen Report und Handels-/Ertragsbeleg behalten die bisherige Prüfung.
+
+V10-Prüfung: `tests/test_import_workflow.py` — 116 Tests und 31 Subtests bestanden; Ruff für Importworkflow und Regressionen sauber. Unabhängige Prüfung der Dubletten-/Buchungslogik und Nutzerprüfung sind noch offen. Der portable Parserpin `requirements-parser.txt` bleibt auf 0.7.0.
+
+## Parserauftrag 4.14 – lokales Wheel 0.8.11
+
+Das Wheel `portman_parsers-0.8.11-py3-none-any.whl` wurde aus Parsercommit
+`52cf35a` gebaut und in der V10-`.venv` installiert. `direct_url.json`
+bestätigt den lokalen Wheelpfad; SHA-256
+`0bd51bda9b6b23783ed56bc3cd7294396232328cf15da4eb33df1edd9f21940b`.
+Paket/API/Schema: `0.8.11` / `0.10` / `1.11.0`. Die installierte Version wurde
+direkt aus der V10-Umgebung importiert. ParserSuite mit dem installierten
+Wheel: 357 bestanden; Ruff und `git diff --check` sauber. Abschnitt 4.14
+ergänzt Konten-, Buchungsart- und Datumsartvergleich sowie strukturierte
+Referenz-/Textfelder für die benannten Finanzreportzeilen.
