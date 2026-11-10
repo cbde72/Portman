@@ -1624,8 +1624,32 @@ class SQLiteStore:
 
     @staticmethod
     def _validate_import_candidate_targets(connection, item):
-        """Prüft vor Annahme, ob die Bewegungen auf Konten der passenden Bestandsart zeigen."""
+        """Prüft die verpflichtenden Bewegungsfakten und Kontoziele vor Review und Commit."""
+        if item.report_snapshot is None and not item.movements:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Bestandswirksame Geld- oder Mengenbewegung fehlt")
         for movement in item.movements:
+            if movement.movement_type not in {"cash", "quantity"}:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Bewegungsart ist unbekannt")
+            if movement.amount is None:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Bewegung hat keinen belegten Betrag oder keine belegte Menge")
+            if movement.date is None:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Bewegung hat kein belegtes Buchungsdatum")
+            if movement.movement_type == "cash" and not movement.currency:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Geldbewegung hat keine belegte Währung")
+            if movement.movement_type == "quantity" and not movement.instrument_id:
+                references = dict(item.references)
+                can_create_instrument = (
+                    item.instrument_resolution == "will_create"
+                    and (item.plugin_id, item.handler_id, item.kind) in {
+                        ("user.comdirect-ertraege", "wertpapierkauf", "BUY"),
+                        ("user.comdirect-ertraege", "wertpapierverkauf", "SELL"),
+                        ("user.comdirect-ertraege", "einloesung", "REDEMPTION"),
+                    }
+                    and _valid_isin(references.get("security_isin"))
+                    and bool((references.get("security_name") or "").strip())
+                )
+                if not can_create_instrument:
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Mengenbewegung hat keine eindeutige Instrumentzuordnung")
             if not movement.account_id:
                 continue  # Fehlende Zuordnung wird separat als Kandidatenblocker behandelt.
             account = connection.execute("SELECT kind,currency FROM accounts WHERE account_id=?", (movement.account_id,)).fetchone()

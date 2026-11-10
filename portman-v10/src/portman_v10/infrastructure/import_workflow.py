@@ -397,7 +397,15 @@ class ImportWorkflow:
                 blocker_code = commit_blocker_code
                 blocker_message = commit_blocker_message
             if blocker_code is None and target_error is not None:
-                blocker_code = "ACCOUNT_TARGET_INVALID"
+                target_message = target_error.message.casefold()
+                if "buchungsdatum" in target_message:
+                    blocker_code = "BOOKING_DATE_MISSING"
+                elif "instrumentzuordnung" in target_message:
+                    blocker_code = "INSTRUMENT_UNRESOLVED"
+                elif "bewegung" in target_message or "betrag" in target_message or "währung" in target_message:
+                    blocker_code = "POSITION_MISSING"
+                else:
+                    blocker_code = "ACCOUNT_TARGET_INVALID"
                 blocker_message = target_error.message
             if blocker_code is None and item.conflicts:
                 blocker_code = item.conflicts[0].code.value

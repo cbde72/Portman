@@ -502,6 +502,36 @@ class ImportWorkflowTests(unittest.TestCase):
             self.workflow.commit_import(CommitImport(job.import_id, current.revision, "invalid-cash-account-commit"))
         self.assertEqual(commit.exception.code, ErrorCode.VALIDATION_ERROR)
 
+    def test_review_and_commit_block_missing_required_movement_facts(self):
+        from portman_v10.infrastructure.preview_codec import encode_preview
+
+        cases = (
+            ("missing-movement-amount", lambda item: replace(
+                item, movements=(replace(item.movements[0], amount=None), *item.movements[1:])) , "POSITION_MISSING"),
+            ("missing-one-movement-date", lambda item: replace(
+                item, movements=(replace(item.movements[0], date=None), *item.movements[1:])), "BOOKING_DATE_MISSING"),
+            ("missing-all-movements", lambda item: replace(item, movements=()), "POSITION_MISSING"),
+        )
+        for name, transform, blocker in cases:
+            with self.subTest(name=name):
+                _, job, preview = self._ready_preview(name=f"{name}.pdf")
+                item = transform(preview.items[0])
+                self.store.replace_import_preview_items(
+                    job.import_id, preview.revision,
+                    encode_preview(replace(preview, items=(item,))),
+                )
+                current = self.workflow.get_import_preview(job.import_id)
+                before_count = self.workflow.search_transactions(Search()).total_count
+                review = self.workflow.get_import_review_state(job.import_id)
+                state = review.items[0]
+                self.assertNotIn("accept", state.allowed_actions)
+                self.assertFalse(review.commit_ready)
+                self.assertEqual(state.blocker_code, blocker)
+                with self.assertRaises(ApplicationError) as rejected:
+                    self.workflow.commit_import(CommitImport(job.import_id, current.revision, f"{name}-commit"))
+                self.assertEqual(rejected.exception.code, ErrorCode.VALIDATION_ERROR)
+                self.assertEqual(self.workflow.search_transactions(Search()).total_count, before_count)
+
     def test_review_allows_commit_of_complete_candidate_with_nonblocking_warning(self):
         from dataclasses import replace
         from portman_v10.infrastructure.preview_codec import encode_preview
