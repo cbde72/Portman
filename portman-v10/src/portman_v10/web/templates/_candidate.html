@@ -2,7 +2,7 @@
 {% from "_ui.html" import status_badge, link_target_choice %}
 <section id="candidate-{{ item.candidate_id }}" class="candidate{% if item.candidate_id in open_candidates %} candidate-open{% endif %}"{% if item.candidate_id in open_candidates %} data-open="{{ open_candidates[item.candidate_id] }}"{% endif %}>
   <h3><span class="candidate-number">#{{ number }}</span> {{ item.kind }} {{ status_badge(item.status, status_labels.get(item.status, item.status)) }}{% if item.candidate_id in open_candidates %} <span class="badge badge-danger">{{ open_candidates[item.candidate_id] }}</span>{% endif %}</h3>
-  {% if item.event_number %}<p class="event-number">Event: <code>{{ item.event_number }}</code></p>{% endif %}
+  {% if item.event_number or item.source_name %}<p class="event-number">{% if item.event_number %}Event: <code>{{ item.event_number }}</code>{% endif %}{% if item.event_number and item.source_name %} · {% endif %}{% if item.source_name %}<span class="candidate-source">Quelle: {% if item.source_url %}<a href="{{ item.source_url }}">{{ item.source_name }}</a>{% else %}{{ item.source_name }}{% endif %}</span>{% endif %}</p>{% endif %}
   {% if item.reversal %}<div class="reversal-reference" id="reversal-{{ item.candidate_id }}">
     <p><strong>Storno – belegter Ursprungsbezug.</strong> V10 verknüpft Stornos noch nicht automatisch mit dem Ursprungsvorgang.{% if item.reversal.search_url %} <a href="{{ item.reversal.search_url }}">Ursprungsvorgang in den Buchungen suchen</a>{% endif %}</p>
     <ul>{% for label, value in item.reversal.facts %}<li>{{ label }}: {{ value }}</li>{% endfor %}</ul>

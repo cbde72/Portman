@@ -3,7 +3,7 @@ import unittest
 
 import test_web_import_table as base
 
-COLUMNS = ("Nr.", "Datum", "Vorgang", "Konto/Depot", "Wertpapier", "Betrag/Menge", "Einheit", "Status", "Entscheidung", "Prüfpunkte")
+COLUMNS = ("Nr.", "Datum", "Vorgang", "Konto/Depot", "Wertpapier", "Betrag/Menge", "Einheit", "Status", "Entscheidung", "Quelle", "Prüfpunkte")
 
 
 class WebImportTableSortTests(unittest.TestCase):
@@ -29,6 +29,7 @@ class WebImportTableSortTests(unittest.TestCase):
         if nonce:
             self.assertEqual(script.group(1), nonce.group(1))
         self.assertNotIn("parseFloat", html)
+        self.assertIn('<td class="source">report.pdf</td>', body, "PDF-Quelle je Zeile")
 
 
 if __name__ == "__main__":

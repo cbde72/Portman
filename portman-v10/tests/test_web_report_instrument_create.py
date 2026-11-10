@@ -71,6 +71,18 @@ class WebReportInstrumentCreateTests(unittest.TestCase):
         self.assertIn("zugeordnet", table)
         self.assertNotIn("create-instrument", table)
 
+    def test_report_snapshot_shows_report_date_in_card_and_table(self):
+        html, job_url = self._submit_report("finanzreport-stichtag.pdf")
+        self.assertIn("Reportstichtag: 2026-01-31", html)
+        card = html[html.index(":depot-report:"):]
+        dates = card[card.index("<h4>Datumsangaben</h4>"):card.index("<h4>Gebühren")]
+        self.assertIn("<li>Reportstichtag: 2026-01-31</li>", dates)
+        job_id = job_url.rstrip("/").rsplit("/", 1)[-1]
+        table = unescape(self.client.get(f"/jobs/{job_id}/table", base_url=BASE_URL).get_data(as_text=True))
+        rows = table[table.index("<tbody>"):table.index("</tbody>")]
+        snapshot_row = next(row for row in rows.split("<tr") if "depot_report_snapshot" in row)
+        self.assertRegex(snapshot_row, r'data-sort-value="\d+">\d+</td>\s*<td>2026-01-31</td>\s*<td>depot_report_snapshot</td>')
+
 
 if __name__ == "__main__":
     unittest.main()

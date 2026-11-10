@@ -400,6 +400,10 @@ def _present_preview(workflow: ImportWorkflow, preview):
             "value": value.value.isoformat() if value.value else "Unbekannt",
             "reason": value.unknown_reason or "",
         } for value in item.dates)
+        report_as_of = getattr(getattr(item, "report_snapshot", None), "as_of", None)
+        if not dates and report_as_of:
+            # Depot-Snapshot: der belegte Reportstichtag ist das Datum des Kandidaten (Karte und Tabellen-Vorschau).
+            dates = ({"meaning": "Reportstichtag", "value": report_as_of.isoformat(), "reason": ""},)
         components = tuple({
             "category": value.category,
             "kind": value.kind,
@@ -522,6 +526,8 @@ def _present_preview(workflow: ImportWorkflow, preview):
             "balance_checks": balance_checks,
             "candidate_id": item.candidate_id,
             "event_number": _parser_event_number(item.candidate_id),
+            "source_name": (item.document_name or "").strip() or None,
+            "source_url": url_for("open_document", document_id=item.document_id) if item.document_id else None,
             "reversal": _reversal_summary(item),
             "candidate_revision": item.revision,
             "decision": decisions.get(item.candidate_id),
@@ -1039,6 +1045,7 @@ def create_app(
             if item["checks"]:
                 open_checks += 1
             base = {"number": number, "kind": item["kind"], "status": item["status"], "decision": item["decision_status"],
+                    "source": item["source_name"] or "",
                     "checks": item["checks"], "ignored": ignored}
             if not item["movements"]:
                 date_value = next((value["value"] for value in item["dates"]), "Unbekannt")

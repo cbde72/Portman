@@ -39,6 +39,12 @@ class PreviewEventNumberAndDefaultTests(unittest.TestCase):
         self.assertIn('class="secondary"', ignore)
         self.assertIn("Vorgewählt: annehmen", card)
 
+    def test_card_shows_pdf_source_with_link(self):
+        job, url = self._submit(filename="kauf-juli.pdf")
+        item = self.workflow.get_import_preview(job.import_id).items[0]
+        card = self._card(self.client.get(url).get_data(as_text=True), item.candidate_id)
+        self.assertIn(f'Quelle: <a href="/documents/{item.document_id}">kauf-juli.pdf</a>', card)
+
     def test_after_decision_no_preselection(self):
         job, url, item = self._complete_candidate()
         response = self.client.post(f"/imports/{job.import_id}/review", base_url=self.base_url,

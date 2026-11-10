@@ -21,6 +21,7 @@ Erweitere den Parservertrag so, dass V10 Informationen verwenden kann, die bishe
 10. Comdirect-Finanzreport: Kaufwert und Gewinn/Verlust je Depotposition belegt ausgeben (V10-86).
 11. Comdirect-Finanzreport Layout 2017: Depotpositionen und Depotwert der Kontoübersicht erkennen; nicht erkannten Depotbestand melden statt still verwerfen (V10-94).
 12. Comdirect-Dividendenstorno: belegte Kontobelastung als tatsächliche Geldbewegung (`ACTUAL`) ausgeben, statt sie wegen der fehlenden Verknüpfung zur Originalgutschrift auf `EXPECTED` zu setzen (Folge zu V10-74, siehe 4.12).
+13. Dublettenwarnung `POSSIBLE_DUPLICATE` nur bei gleicher Signatur einschließlich Bankreferenz und Buchungstext; unterschiedliche belegte Referenz oder unterschiedlicher Buchungstext ist keine Dublette (V10-97, siehe 4.13).
 
 Der Parser extrahiert und belegt Angaben. Er entscheidet nicht über finanzielle Buchungswirkung, Übernahme, Dubletten, Speicherung oder Nutzeroberfläche. Diese Verantwortung liegt bei V10. Die Oberfläche bearbeitet ein anderer Agent und ist nicht Teil dieses Auftrags.
 
@@ -255,6 +256,24 @@ Der Handler soll:
 Zusätzliche Parserprüfungen (synthetische Fixtures): Storno mit „Zu Ihren Lasten“, IBAN und Valuta ergibt `ACTUAL`; Storno ohne Kontokennung oder ohne Valuta bleibt `EXPECTED` mit Meldung; die Meldung `COMDIRECT_DIVIDEND_REVERSAL_UNLINKED` bleibt erhalten; normale Dividendengutschrift unverändert (Regression); JSON-Roundtrip.
 
 **V10-Seite nach Lieferung (eigener Auftrag):** Die Vorschau zeigt den belegten Ursprungsbezug bereits an (`reversal_*`-Referenzen). Die Kernverknüpfung Storno → Ursprungsvorgang (eigene Buchung mit Gegenvorzeichen und Verweis, Auflösung über die Originalreferenz, Rücknahmeschutz) und die Aufhebung des Blockers „Storno-/Korrekturbezug fachlich nicht unterstützt“ folgen erst, wenn der Parser buchbare Stornos liefert.
+
+### 4.13 Dublettenwarnung: Referenz und Buchungstext berücksichtigen (V10-97)
+
+**Befund am installierten Parser (`.venv`, API 0.10/Schema 1.10.0, 10. November 2026, nur gelesen):** `validate_parsed_document` meldet `POSSIBLE_DUPLICATE` (Schwere `WARNING`, am zweiten Ereignis), wenn zwei Ereignisse **desselben Dokuments** dieselbe Signatur haben (`validation/references.py`, `possible_duplicate_events`): Ereignisart, Ereignisdatum, Geldbewegungen (Betrag, Währung, `account_ref`) und Wertpapier/Stückzahl. Bankreferenz, Verwendungszweck und Gegenpartei gehen nicht ein. Zwei echte, gleich hohe Buchungen am selben Tag (z. B. zwei Sparplan-Lastschriften oder zwei Kartenzahlungen im Finanzreport) werden dadurch als mögliche Dublette gemeldet. V10 setzt jeden Kandidaten mit Parserwarnung auf `needs_review`.
+
+**Nutzerentscheidung (10. November 2026):** Sind Buchungstag und Betrag gleich, aber Vorgangsreferenz oder Buchungstext verschieden, handelt es sich nicht um eine Dublette.
+
+Die Prüfung soll:
+
+- die bestehende Signatur beibehalten und zusätzlich vergleichen: `bank_reference` sowie den Buchungstext, bestehend aus `purpose` und `counterparty`;
+- **keine** Warnung ausgeben, wenn beide Ereignisse eine belegte Bankreferenz mit Status `RECOGNIZED` haben und diese verschieden sind;
+- **keine** Warnung ausgeben, wenn beide Ereignisse einen belegten Buchungstext haben und dieser nach Normalisierung verschieden ist. Normalisierung: Unicode NFKC, Leerraum zu einem Leerzeichen zusammenfassen, Ränder entfernen, `casefold`; kein Teiltext- oder Ähnlichkeitsvergleich;
+- die Warnung **beibehalten**, wenn Referenz und Buchungstext gleich sind oder wenn eine der Angaben auf einer Seite fehlt bzw. unbekannt ist. Fehlend ist unbekannt, nicht verschieden;
+- die Meldung so ergänzen, dass sie die verglichenen Merkmale nennt (z. B. „gleiche Signatur, gleiche Referenz“ bzw. „gleiche Signatur, Referenz/Text unbekannt“).
+
+Voraussetzung: Die Handler liefern Referenz und Buchungstext je Zeile strukturiert (Finanzreport: 4.2 und 4.8). Kein Rückgriff auf Freitext außerhalb dieser Felder.
+
+Zusätzliche Parserprüfungen (synthetische Fixtures): zwei Finanzreportzeilen mit gleichem Tag und Betrag, aber verschiedener Referenz → keine Warnung; gleiche Referenz fehlt beidseitig, verschiedener Verwendungszweck → keine Warnung; Texte unterscheiden sich nur in Groß-/Kleinschreibung oder Leerraum → Warnung bleibt; Referenz auf einer Seite unbekannt und Text gleich → Warnung bleibt; vollständig gleiche Zeilen → Warnung bleibt (Regression); JSON-Roundtrip der Meldung.
 
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 
