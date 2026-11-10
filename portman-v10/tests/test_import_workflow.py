@@ -510,6 +510,13 @@ class ImportWorkflowTests(unittest.TestCase):
                 item, movements=(replace(item.movements[0], amount=None), *item.movements[1:])) , "POSITION_MISSING"),
             ("missing-one-movement-date", lambda item: replace(
                 item, movements=(replace(item.movements[0], date=None), *item.movements[1:])), "BOOKING_DATE_MISSING"),
+            ("missing-cash-currency", lambda item: replace(
+                item, movements=(replace(item.movements[0], currency=None), *item.movements[1:])), "POSITION_MISSING"),
+            ("unknown-movement-type", lambda item: replace(
+                item, movements=(replace(item.movements[0], movement_type="other"), *item.movements[1:])), "POSITION_MISSING"),
+            ("unresolved-quantity-instrument", lambda item: replace(
+                item, movements=(replace(item.movements[0], movement_type="quantity", instrument_id=None, account_id=None),
+                                 *item.movements[1:])), "INSTRUMENT_UNRESOLVED"),
             ("missing-all-movements", lambda item: replace(item, movements=()), "POSITION_MISSING"),
         )
         for name, transform, blocker in cases:
