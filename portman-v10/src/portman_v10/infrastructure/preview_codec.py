@@ -5,7 +5,7 @@ import json
 
 from portman_v10.application.contracts import (
     Conflict, ConflictDecision, ErrorCode, ImportDocumentResult, ImportPreview, PreviewBalanceCheck,
-    PreviewComponent, PreviewDate, PreviewEvidence, PreviewIssue, PreviewItem,
+    FieldEvidence, PreviewComponent, PreviewDate, PreviewEvidence, PreviewIssue, PreviewItem,
     PreviewMovement, PreviewReportPosition, PreviewReportSnapshot, RecordedDecision,
 )
 from portman_v10.domain.values import ExactValue
@@ -57,10 +57,18 @@ def decode_preview(payload: str, *, revision: int | None = None, data_revision: 
                 date.fromisoformat(snapshot_raw["as_of"]) if snapshot_raw.get("as_of") else None,
                 tuple(PreviewReportPosition(p.get("instrument_id"), p.get("security_id"), p.get("security_name"),
                                             _exact(p.get("quantity")), tuple(p.get("evidence_ids", ())),
-                                            _exact(p.get("market_value")), p.get("market_value_currency"),
-                                            _exact(p.get("purchase_value")), p.get("purchase_value_currency"),
-                                            _exact(p.get("gain_loss")), _exact(p.get("accrued_interest")),
-                                            tuple(p.get("financial_evidence_ids", ())))
+                                            market_value=_exact(p.get("market_value")),
+                                            market_value_currency=p.get("market_value_currency"),
+                                            purchase_value=_exact(p.get("purchase_value")),
+                                            purchase_value_currency=p.get("purchase_value_currency"),
+                                            gain_loss=_exact(p.get("gain_loss")),
+                                            gain_loss_currency=p.get("gain_loss_currency"),
+                                            accrued_interest=_exact(p.get("accrued_interest")),
+                                            accrued_interest_currency=p.get("accrued_interest_currency"),
+                                            financial_evidence_ids=tuple(p.get("financial_evidence_ids", ())),
+                                            financial_evidence=tuple(FieldEvidence(
+                                                entry["field_name"], tuple(PreviewEvidence(**e) for e in entry.get("evidence", ()))
+                                            ) for entry in p.get("financial_evidence", ())))
                       for p in snapshot_raw.get("positions", ())),
                 snapshot_raw["complete"], tuple(snapshot_raw.get("evidence_ids", ())),
             )

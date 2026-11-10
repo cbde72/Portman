@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% set active = "transfers_page" %}
+{% block title %}Überträge{% endblock %}
+{% block content %}
+  <h1>Überträge zwischen eigenen Konten</h1>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if confirmed %}<p class="notice" role="status" id="transfer-confirmed">Übertrag verknüpft; beide Buchungen sind jetzt als interner Übertrag eingeordnet.</p>{% endif %}
+  <p>Vorschläge, kein automatischer Abgleich: je Seite genau eine Geldbuchung auf einem Geldkonto, verschiedene Konten, gleiche Währung, exakt entgegengesetzter Betrag, Wirksamkeitstage höchstens {{ max_day_difference }} Tage auseinander. Bereits verknüpfte oder bewusst anders eingeordnete Buchungen erscheinen nicht. Erst „Als Übertrag verknüpfen“ ordnet beide Buchungen ein.</p>
+  {% if page is not none %}
+    {% if rows %}
+      {% if page.truncated %}<p class="warning" id="transfers-truncated">Es gibt weitere Vorschläge; nach dem Verknüpfen werden sie nachgeladen.</p>{% endif %}
+      <table id="transfer-suggestions">
+        <thead><tr><th>Ausgang</th><th>Eingang</th><th class="amount">Betrag</th><th>Abstand</th><th></th></tr></thead>
+        <tbody>
+          {% for row in rows %}{% set item = row.suggestion %}
+            <tr id="transfer-{{ item.outflow.event_id }}-{{ item.inflow.event_id }}">
+              <td>{{ item.outflow.effective_date.isoformat() }} · {{ row.outflow_account }}<br><a href="{{ url_for('transaction_detail', event_id=item.outflow.event_id) }}">{{ item.outflow.description }}</a></td>
+              <td>{{ item.inflow.effective_date.isoformat() }} · {{ row.inflow_account }}<br><a href="{{ url_for('transaction_detail', event_id=item.inflow.event_id) }}">{{ item.inflow.description }}</a></td>
+              <td class="amount">{{ item.inflow.amount.text }} {{ item.inflow.currency }}</td>
+              <td>{{ item.day_difference }} Tag{% if item.day_difference != 1 %}e{% endif %}{% if item.ambiguous %}<br><span class="check-point">mehrdeutig: weitere Kandidaten</span>{% endif %}</td>
+              <td>
+                <form method="post" action="{{ url_for('confirm_transfer') }}">
+                  <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+                  <input type="hidden" name="outflow_event_id" value="{{ item.outflow.event_id }}">
+                  <input type="hidden" name="inflow_event_id" value="{{ item.inflow.event_id }}">
+                  <input type="hidden" name="data_revision" value="{{ page.data_revision }}">
+                  <button type="submit">Als Übertrag verknüpfen</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p id="transfers-empty">Keine offenen Übertragsvorschläge.</p>
+    {% endif %}
+  {% endif %}
+{% endblock %}

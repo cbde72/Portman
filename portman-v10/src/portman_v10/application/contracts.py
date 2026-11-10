@@ -542,6 +542,15 @@ class PreviewItem:
 
 
 @dataclass(frozen=True, slots=True)
+class FieldEvidence:
+    field_name: str
+    evidence: tuple["PreviewEvidence", ...] = ()
+
+    def __post_init__(self):
+        _required(self.field_name, "field_name")
+
+
+@dataclass(frozen=True, slots=True)
 class PreviewReportPosition:
     instrument_id: str | None
     security_id: str | None
@@ -553,8 +562,11 @@ class PreviewReportPosition:
     purchase_value: ExactValue | None = None
     purchase_value_currency: str | None = None
     gain_loss: ExactValue | None = None
+    gain_loss_currency: str | None = None
     accrued_interest: ExactValue | None = None
+    accrued_interest_currency: str | None = None
     financial_evidence_ids: tuple[str, ...] = ()
+    financial_evidence: tuple[FieldEvidence, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -855,6 +867,35 @@ class CashFlowClassification:
 
 
 @dataclass(frozen=True, slots=True)
+class TransferSuggestionLeg:
+    """Eine Seite eines vorgeschlagenen Übertrags: genau eine Geldbewegung auf einem Geldkonto."""
+
+    event_id: str
+    account_id: str
+    effective_date: date
+    amount: ExactValue
+    currency: str
+    description: str
+
+
+@dataclass(frozen=True, slots=True)
+class TransferSuggestion:
+    """Vorschlag für einen internen Übertrag; wird erst durch classify_cash_flow bestätigt, nie automatisch."""
+
+    outflow: TransferSuggestionLeg
+    inflow: TransferSuggestionLeg
+    day_difference: int
+    ambiguous: bool
+
+
+@dataclass(frozen=True, slots=True)
+class TransferSuggestionPage:
+    items: tuple[TransferSuggestion, ...]
+    data_revision: int
+    truncated: bool
+
+
+@dataclass(frozen=True, slots=True)
 class CashFlowCategory:
     category_id: str
     name: str
@@ -1022,8 +1063,11 @@ class DepotHolding:
     purchase_value: ExactValue | None = None
     purchase_value_currency: str | None = None
     gain_loss: ExactValue | None = None
+    gain_loss_currency: str | None = None
     accrued_interest: ExactValue | None = None
+    accrued_interest_currency: str | None = None
     financial_evidence_ids: tuple[str, ...] = ()
+    financial_evidence: tuple[FieldEvidence, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1301,6 +1345,7 @@ class ApplicationService(Protocol):
     def suggest_recurring(self, as_of: date, minimum_occurrences: int = 3) -> tuple[RecurringSuggestion, ...]: ...
     def get_transaction(self, event_id: str) -> TransactionDetail: ...
     def classify_cash_flow(self, value: CashFlowClassificationInput) -> CashFlowClassification: ...
+    def list_transfer_suggestions(self, max_day_difference: int = 3, limit: int = 100) -> TransferSuggestionPage: ...
     def list_cash_flow_categories(self, cursor: str | None = None, limit: int = 100) -> CashFlowCategoryPage: ...
     def list_cash_flow_category_rules(self, cursor: str | None = None, limit: int = 100) -> CashFlowCategoryRulePage: ...
     def save_cash_flow_category(self, value: CashFlowCategoryInput) -> CashFlowCategory: ...

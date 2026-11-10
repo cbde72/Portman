@@ -24,7 +24,7 @@ class SQLiteStoreTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="portman-v10-sqlite-")
         self.database = Path(self.temporary.name) / "test.sqlite"
         self.store = SQLiteStore(self.database)
-        self.assertEqual(self.store.migrate(), ("0001_initial.sql", "0002_opening_balances.sql", "0003_master_data_context.sql", "0004_import_workflow.sql", "0005_import_commit.sql", "0006_rollback_plans.sql", "0007_import_deletion_outbox.sql", "0008_acquisition_lot_provenance.sql", "0009_tax_history.sql", "0010_cash_flow_classifications.sql", "0011_corporate_actions.sql", "0012_manual_change_log.sql", "0013_balance_index_series.sql", "0014_event_party_purpose.sql", "0015_cash_flow_categories.sql", "0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql", "0021_depot_report_index.sql", "0022_depot_report_financial_values.sql"))
+        self.assertEqual(self.store.migrate(), ("0001_initial.sql", "0002_opening_balances.sql", "0003_master_data_context.sql", "0004_import_workflow.sql", "0005_import_commit.sql", "0006_rollback_plans.sql", "0007_import_deletion_outbox.sql", "0008_acquisition_lot_provenance.sql", "0009_tax_history.sql", "0010_cash_flow_classifications.sql", "0011_corporate_actions.sql", "0012_manual_change_log.sql", "0013_balance_index_series.sql", "0014_event_party_purpose.sql", "0015_cash_flow_categories.sql", "0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql", "0021_depot_report_index.sql", "0022_depot_report_financial_values.sql", "0023_depot_field_provenance.sql"))
         self.assertEqual(self.store.migrate(), ())
         self._seed_reference_entities()
 
@@ -616,7 +616,7 @@ class SQLiteStoreTests(unittest.TestCase):
             self.assertTrue({"data_revision", "value_decimal", "value_rational", "as_of"}.issubset(index_columns))
             contribution_columns = {row["name"] for row in connection.execute("PRAGMA table_info(import_contributions)")}
             self.assertTrue({"import_id", "document_id", "source_kind", "field_name", "previous_value_text", "value_text"}.issubset(contribution_columns))
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 22)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 23)
         finally:
             connection.close()
 
@@ -643,7 +643,7 @@ class SQLiteStoreTests(unittest.TestCase):
             )
 
         migrated = SQLiteStore(database, current_migrations)
-        self.assertEqual(migrated.migrate(), ("0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql", "0021_depot_report_index.sql", "0022_depot_report_financial_values.sql"))
+        self.assertEqual(migrated.migrate(), ("0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql", "0021_depot_report_index.sql", "0022_depot_report_financial_values.sql", "0023_depot_field_provenance.sql"))
         summary = migrated.get_transaction("legacy-incomplete").summary
         self.assertEqual((summary.completeness, summary.completeness_reasons), ("incomplete", ("unbekannt",)))
         report_summary = migrated.get_transaction("legacy-report").summary

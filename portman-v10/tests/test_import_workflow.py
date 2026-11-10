@@ -2395,6 +2395,54 @@ Depotgesamtwert 100,00 EUR"""
         integrity = self.store.check_integrity()
         self.assertTrue(integrity.is_clean, integrity.findings)
 
+    @patch("portman_v10.infrastructure.document_storage.os.link",
+           side_effect=lambda source, destination: Path(destination).write_bytes(Path(source).read_bytes()))
+    def test_finanzreport_financial_values_and_field_evidence_reach_depot_holding(self, _link):
+        instrument = self.store.save_instrument(InstrumentInput("Muster ETF Welt", "fund", wkn="A1JX52"), None)
+        source = """comdirect
+Finanzreport Nr. 7 per 31.01.2026
+Depotnummer: 123456
+Depot
+A1JX52 / Girosammelverwahrung
+Muster ETF Welt
+2,000 10,00 EUR 20,00
++0,00
+15,00 +5,00
+Depotgesamtwert 20,00 EUR"""
+        uploaded = self._upload(source, "depot-financial-fields.pdf")
+        job = self.workflow.wait(self.workflow.start_import(
+            ImportStart((uploaded.document.document_id,), account_hint=self.depot.account_id)).job_id, 10)
+        preview = self.workflow.get_import_preview(job.import_id)
+        snapshot = next(item for item in preview.items if item.report_snapshot is not None)
+        self.assertFalse(snapshot.missing_fields)
+        position = snapshot.report_snapshot.positions[0]
+        self.assertEqual(position.instrument_id, instrument.instrument_id)
+        self.assertEqual((position.market_value, position.market_value_currency), (ExactValue("20"), "EUR"))
+        self.assertEqual((position.purchase_value, position.purchase_value_currency), (ExactValue("15"), "EUR"))
+        self.assertEqual((position.gain_loss, position.gain_loss_currency), (ExactValue("5"), "EUR"))
+        self.assertEqual((position.accrued_interest, position.accrued_interest_currency), (ExactValue("0"), "EUR"))
+        evidence_fields = {item.field_name: item.evidence for item in position.financial_evidence}
+        self.assertEqual(set(evidence_fields), {"market_value", "purchase_value", "gain_loss", "accrued_interest"})
+        self.assertTrue(all(evidence_fields[field] for field in evidence_fields))
+
+        accepted = self.workflow.resolve_import_item(
+            job.import_id, ConflictDecision(snapshot.candidate_id, "accept", candidate_revision=snapshot.revision), preview.revision)
+        self.workflow.commit_import(CommitImport(job.import_id, accepted.revision, "financial-fields-roundtrip"))
+        holding = self.workflow.get_depot_holdings(date(2026, 1, 31), (self.depot.account_id,)).items[0]
+        self.assertEqual(holding.report_as_of, date(2026, 1, 31))
+        self.assertEqual((holding.market_value, holding.market_value_currency), (ExactValue("20"), "EUR"))
+        self.assertEqual((holding.purchase_value, holding.purchase_value_currency), (ExactValue("15"), "EUR"))
+        self.assertEqual((holding.gain_loss, holding.gain_loss_currency), (ExactValue("5"), "EUR"))
+        self.assertEqual((holding.accrued_interest, holding.accrued_interest_currency), (ExactValue("0"), "EUR"))
+        stored_evidence_fields = {item.field_name: item.evidence for item in holding.financial_evidence}
+        self.assertEqual(set(stored_evidence_fields), set(evidence_fields))
+        self.assertTrue(all(stored_evidence_fields[field] for field in stored_evidence_fields))
+        rollback = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(rollback.plan_id, rollback.revision, "rollback-financial-fields"))
+        rolled_back = self.workflow.get_depot_holdings(date(2026, 1, 31), (self.depot.account_id,))
+        self.assertFalse(rolled_back.items)
+        self.assertFalse(rolled_back.report_history)
+
     def test_conflicting_depot_reports_for_same_date_are_not_arbitrarily_selected(self):
         def import_report(report_number, quantity, filename):
             source = (f"comdirect\nFinanzreport Nr. {report_number} per 31.01.2026\nDepotnummer: 123456\nDepot\n"

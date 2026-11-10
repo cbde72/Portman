@@ -1,6 +1,6 @@
 """Kleine SQLite-Migrations- und Persistenzbasis; kein vollständiger Importservice."""
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import date
 from datetime import datetime
 from decimal import Decimal
@@ -23,13 +23,13 @@ from portman_v10.application.contracts import (
     Account, AccountIdentifier, AccountInput, AccountPage, ApplicationError,
     CapitalActionInput, CapitalActionReport,
     FundCharacteristic, FundCharacteristicInput,
-    CashFlowClassification, CashFlowClassificationInput,
+    CashFlowClassification, CashFlowClassificationInput, TransferSuggestion, TransferSuggestionLeg, TransferSuggestionPage,
     CashFlowCategory, CashFlowCategoryInput, CashFlowCategoryPage, CashFlowCategoryRule, CashFlowCategoryRulePage, CashFlowCategoryRuleInput, AssignCashFlowCategory,
     MarketPrice, MarketPriceInput, MarketValueLine, MarketValueReport,
     ExchangeRate, ExchangeRateInput, CurrencyConversion, CurrencyConversionInput,
     ErrorCode, Instrument, InstrumentIdentifier, InstrumentInput, InstrumentPage,
     OpeningBalance, OpeningBalanceInput, Document, ImportJob, ImportPage, ImportSummary, ImportDocumentResult,
-    BalanceLine, BalanceHistoryPoint, BalanceHistoryPage, Overview, DepotHolding, DepotHoldings, DepotReportReconciliation, ExemptionOrder, ExemptionOrderInput, TaxConsumption, TaxConsumptionInput,
+    BalanceLine, BalanceHistoryPoint, BalanceHistoryPage, Overview, DepotHolding, DepotHoldings, DepotReportReconciliation, FieldEvidence, PreviewEvidence, ExemptionOrder, ExemptionOrderInput, TaxConsumption, TaxConsumptionInput,
     TaxSubject, TaxSubjectInput, TaxSubjectPage, TaxSummary,
     IntegrityFinding, IntegrityReport,
     ExportPage, Search,
@@ -1247,16 +1247,22 @@ class SQLiteStore:
                         stored_positions = {(row["instrument_id"], row["quantity_decimal"], row["market_value_decimal"],
                                              row["market_value_currency"], row["purchase_value_decimal"],
                                              row["purchase_value_currency"], row["gain_loss_decimal"],
-                                             row["accrued_interest_decimal"], row["financial_evidence_ids_json"])
+                                             row["accrued_interest_decimal"], row["financial_evidence_ids_json"],
+                                             row["gain_loss_currency"], row["accrued_interest_currency"],
+                                             row["financial_evidence_json"])
                                             for row in connection.execute(
                             "SELECT instrument_id,quantity_decimal,market_value_decimal,market_value_currency,purchase_value_decimal,"
-                            "purchase_value_currency,gain_loss_decimal,accrued_interest_decimal,financial_evidence_ids_json "
+                            "purchase_value_currency,gain_loss_decimal,accrued_interest_decimal,financial_evidence_ids_json,"
+                            "gain_loss_currency,accrued_interest_currency,financial_evidence_json "
                             "FROM depot_report_positions WHERE report_id=?", (report_id,))}
                         incoming_positions = {(position.instrument_id, position.quantity.text,
                                                self._decimal(position.market_value), position.market_value_currency,
                                                self._decimal(position.purchase_value), position.purchase_value_currency,
                                                self._decimal(position.gain_loss), self._decimal(position.accrued_interest),
-                                               json.dumps(position.financial_evidence_ids)) for position in snapshot.positions}
+                                               json.dumps(position.financial_evidence_ids), position.gain_loss_currency,
+                                               position.accrued_interest_currency,
+                                               json.dumps([asdict(evidence) for evidence in position.financial_evidence], sort_keys=True))
+                                              for position in snapshot.positions}
                         if (stored_snapshot["depot_account_id"] != snapshot.depot_account_id
                                 or stored_snapshot["as_of"] != snapshot.as_of.isoformat()
                                 or stored_positions != incoming_positions):
@@ -1275,14 +1281,17 @@ class SQLiteStore:
                         if not prior:
                             connection.execute(
                                 "INSERT INTO depot_report_positions(report_id,instrument_id,source_position_id,security_id,security_name,quantity_decimal,evidence_ids_json,"
-                                "market_value_decimal,market_value_currency,purchase_value_decimal,purchase_value_currency,gain_loss_decimal,accrued_interest_decimal,financial_evidence_ids_json) "
-                                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                                "market_value_decimal,market_value_currency,purchase_value_decimal,purchase_value_currency,gain_loss_decimal,accrued_interest_decimal,financial_evidence_ids_json,"
+                                "gain_loss_currency,accrued_interest_currency,financial_evidence_json) "
+                                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                                 (report_id, position.instrument_id, f"{snapshot.snapshot_id}:{position_index}", position.security_id,
                                  position.security_name, position.quantity.text, json.dumps(position.evidence_ids),
                                  self._decimal(position.market_value), position.market_value_currency,
                                  self._decimal(position.purchase_value), position.purchase_value_currency,
                                  self._decimal(position.gain_loss), self._decimal(position.accrued_interest),
-                                 json.dumps(position.financial_evidence_ids)),
+                                 json.dumps(position.financial_evidence_ids), position.gain_loss_currency,
+                                 position.accrued_interest_currency,
+                                 json.dumps([asdict(evidence) for evidence in position.financial_evidence], sort_keys=True)),
                             )
                     report_snapshot_ids.append(report_id)
                     continue
@@ -3058,6 +3067,58 @@ class SQLiteStore:
                                            "update" if before_states[event_id] else "decision", before_states[event_id], dict(row) if row else None)
             return CashFlowClassification(value.event_id, value.classification, "manual", value.linked_event_id, new_revision)
 
+    def list_transfer_suggestions(self, max_day_difference: int = 3, limit: int = 100) -> TransferSuggestionPage:
+        """Mögliche interne Überträge: je Seite genau eine Geldposition auf einem Geldkonto, verschiedene Konten,
+        gleiche Währung, exakt entgegengesetzter Betrag, Wirksamkeitstage höchstens max_day_difference auseinander.
+
+        Nur Vorschläge; nichts wird verknüpft. Vorgänge mit Übertragsverknüpfung oder bewusster manueller Einordnung
+        entfallen. ambiguous markiert Vorgänge, die in mehr als einem Vorschlag vorkommen.
+        """
+        if not 0 <= max_day_difference <= 31:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "max_day_difference muss zwischen 0 und 31 liegen")
+        if not 1 <= limit <= 500:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "limit muss zwischen 1 und 500 liegen")
+        connection = self.connect()
+        try:
+            connection.execute("BEGIN")
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            rows = connection.execute(
+                "WITH single AS (SELECT event_id FROM positions GROUP BY event_id HAVING count(*)=1), "
+                "legs AS (SELECT p.event_id,p.account_id,p.currency,p.amount_decimal,p.effective_date,"
+                "COALESCE(e.counterparty,e.purpose,e.kind) AS description "
+                "FROM positions p JOIN single s ON s.event_id=p.event_id JOIN accounts a ON a.account_id=p.account_id "
+                "JOIN events e ON e.event_id=p.event_id "
+                "WHERE a.kind='cash' AND p.currency IS NOT NULL AND p.amount_decimal IS NOT NULL "
+                "AND NOT EXISTS (SELECT 1 FROM cash_flow_classifications c WHERE c.event_id=p.event_id "
+                "AND (c.linked_event_id IS NOT NULL OR (c.source_kind='manual' AND c.classification<>'unknown')))) "
+                "SELECT o.event_id AS o_event,o.account_id AS o_account,o.currency AS currency,o.amount_decimal AS o_amount,"
+                "o.effective_date AS o_date,o.description AS o_description,i.event_id AS i_event,i.account_id AS i_account,"
+                "i.amount_decimal AS i_amount,i.effective_date AS i_date,i.description AS i_description,"
+                "CAST(abs(julianday(i.effective_date)-julianday(o.effective_date)) AS INTEGER) AS days "
+                "FROM legs o JOIN legs i ON i.currency=o.currency AND i.account_id<>o.account_id AND i.event_id<>o.event_id "
+                "AND o.amount_decimal LIKE '-%' AND i.amount_decimal=substr(o.amount_decimal,2) "
+                "AND abs(julianday(i.effective_date)-julianday(o.effective_date))<=? "
+                "ORDER BY o.effective_date DESC,o.event_id,i.effective_date,i.event_id LIMIT ?",
+                (max_day_difference, limit + 1),
+            ).fetchall()
+            connection.commit()
+        finally:
+            connection.close()
+        truncated = len(rows) > limit
+        rows = rows[:limit]
+        occurrences: dict[str, int] = {}
+        for row in rows:
+            for event_id in (row["o_event"], row["i_event"]):
+                occurrences[event_id] = occurrences.get(event_id, 0) + 1
+        items = tuple(TransferSuggestion(
+            TransferSuggestionLeg(row["o_event"], row["o_account"], date.fromisoformat(row["o_date"]), ExactValue(row["o_amount"]),
+                                  row["currency"], row["o_description"]),
+            TransferSuggestionLeg(row["i_event"], row["i_account"], date.fromisoformat(row["i_date"]), ExactValue(row["i_amount"]),
+                                  row["currency"], row["i_description"]),
+            row["days"], occurrences[row["o_event"]] > 1 or occurrences[row["i_event"]] > 1,
+        ) for row in rows)
+        return TransferSuggestionPage(items, revision, truncated)
+
     def list_cash_flow_categories(self, cursor: str | None = None, limit: int = 100) -> CashFlowCategoryPage:
         if not 1 <= limit <= 500:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "limit muss zwischen 1 und 500 liegen")
@@ -3299,7 +3360,10 @@ class SQLiteStore:
                 "CASE WHEN COUNT(DISTINCT p.market_value_currency)=1 THEN MIN(p.market_value_currency) END market_value_currency, "
                 "portman_sum_decimal(p.purchase_value_decimal) purchase_value_decimal, "
                 "CASE WHEN COUNT(DISTINCT p.purchase_value_currency)=1 THEN MIN(p.purchase_value_currency) END purchase_value_currency, "
-                "portman_sum_decimal(p.gain_loss_decimal) gain_loss_decimal,portman_sum_decimal(p.accrued_interest_decimal) accrued_interest_decimal, "
+                "portman_sum_decimal(p.gain_loss_decimal) gain_loss_decimal, "
+                "CASE WHEN COUNT(DISTINCT p.gain_loss_currency)=1 THEN MIN(p.gain_loss_currency) END gain_loss_currency, "
+                "portman_sum_decimal(p.accrued_interest_decimal) accrued_interest_decimal, "
+                "CASE WHEN COUNT(DISTINCT p.accrued_interest_currency)=1 THEN MIN(p.accrued_interest_currency) END accrued_interest_currency, "
                 "(SELECT COUNT(DISTINCT report_total.quantity_decimal) FROM (SELECT portman_sum_decimal(p3.quantity_decimal) quantity_decimal "
                 "FROM depot_report_snapshots s3 JOIN depot_report_positions p3 ON p3.report_id=s3.report_id "
                 "WHERE s3.depot_account_id=s.depot_account_id AND s3.as_of=s.as_of AND p3.instrument_id=p.instrument_id GROUP BY s3.report_id) report_total) report_variants "
@@ -3347,12 +3411,19 @@ class SQLiteStore:
                 expected_from_previous = (RationalAmount.from_decimal(reconciliation["expected_quantity_decimal"])
                                           if not report_conflict and reconciliation and reconciliation["expected_quantity_decimal"] is not None else None)
                 difference = report_quantity - expected_from_previous if expected_from_previous is not None else None
-                financial_evidence_ids = tuple(dict.fromkeys(
-                    evidence_id for evidence_row in connection.execute(
-                        "SELECT financial_evidence_ids_json FROM depot_report_positions WHERE report_id=? AND instrument_id=?",
+                evidence_rows = connection.execute(
+                        "SELECT financial_evidence_json,financial_evidence_ids_json FROM depot_report_positions WHERE report_id=? AND instrument_id=?",
                         (report["report_id"], instrument_id),
-                    ) for evidence_id in json.loads(evidence_row["financial_evidence_ids_json"])
-                ))
+                    ).fetchall()
+                financial_evidence = tuple(FieldEvidence(
+                    entry["field_name"], tuple(PreviewEvidence(**raw_evidence) for raw_evidence in entry.get("evidence", ()))
+                ) for evidence_row in evidence_rows for entry in json.loads(evidence_row["financial_evidence_json"]))
+                financial_evidence_ids = tuple(dict.fromkeys((
+                    *(evidence_id for evidence_row in evidence_rows
+                      for evidence_id in json.loads(evidence_row["financial_evidence_ids_json"])),
+                    *(evidence.evidence_id for field_evidence in financial_evidence
+                      for evidence in field_evidence.evidence),
+                )))
                 if report_conflict:
                     report_quantity = projected = None
                     status = "conflict"
@@ -3363,13 +3434,16 @@ class SQLiteStore:
                     status = "calculated" if projected is not None else "unknown"
                 items.append(DepotHolding(account_id, instrument_id, as_of, report_day, report_quantity, projected,
                                           status, report["document_id"], expected_from_previous, difference,
-                                          ExactValue(report["market_value_decimal"]) if report["market_value_decimal"] is not None else None,
-                                          report["market_value_currency"],
-                                          ExactValue(report["purchase_value_decimal"]) if report["purchase_value_decimal"] is not None else None,
-                                          report["purchase_value_currency"],
-                                          ExactValue(report["gain_loss_decimal"]) if report["gain_loss_decimal"] is not None else None,
-                                          ExactValue(report["accrued_interest_decimal"]) if report["accrued_interest_decimal"] is not None else None,
-                                          financial_evidence_ids))
+                                          market_value=ExactValue(report["market_value_decimal"]) if report["market_value_decimal"] is not None else None,
+                                          market_value_currency=report["market_value_currency"],
+                                          purchase_value=ExactValue(report["purchase_value_decimal"]) if report["purchase_value_decimal"] is not None else None,
+                                          purchase_value_currency=report["purchase_value_currency"],
+                                          gain_loss=ExactValue(report["gain_loss_decimal"]) if report["gain_loss_decimal"] is not None else None,
+                                          gain_loss_currency=report["gain_loss_currency"],
+                                          accrued_interest=ExactValue(report["accrued_interest_decimal"]) if report["accrued_interest_decimal"] is not None else None,
+                                          accrued_interest_currency=report["accrued_interest_currency"],
+                                          financial_evidence_ids=financial_evidence_ids,
+                                          financial_evidence=financial_evidence))
             history_params = [as_of.isoformat()]
             history_filter = ""
             if account_ids:

@@ -15,24 +15,79 @@
   {% else %}
     <p id="table-summary">{{ candidates }} Kandidat{% if candidates != 1 %}en{% endif %} · {{ rows|length }} Bewegung{% if rows|length != 1 %}en{% endif %}{% if open_checks %} · <span class="check-point">{{ open_checks }} mit offenen Prüfpunkten</span>{% endif %}</p>
     <table id="import-table">
-      <thead><tr><th>Nr.</th><th>Datum</th><th>Vorgang</th><th>Konto/Depot</th><th>Wertpapier</th><th class="amount">Betrag/Menge</th><th>Einheit</th><th>Status</th><th>Entscheidung</th><th>Prüfpunkte</th></tr></thead>
+      <thead><tr><th data-sort-type="number" aria-sort="none"><button type="button" class="sort-header">Nr.</button></th><th data-sort-type="text" aria-sort="none"><button type="button" class="sort-header">Datum</button></th><th data-sort-type="text" aria-sort="none"><button type="button" class="sort-header">Vorgang</button></th><th data-sort-type="text" aria-sort="none"><button type="button" class="sort-header">Konto/Depot</button></th><th data-sort-type="text" aria-sort="none"><button type="button" class="sort-header">Wertpapier</button></th><th class="amount" data-sort-type="decimal" aria-sort="none"><button type="button" class="sort-header">Betrag/Menge</button></th><th data-sort-type="text" aria-sort="none"><button type="button" class="sort-header">Einheit</button></th><th data-sort-type="text" aria-sort="none"><button type="button" class="sort-header">Status</button></th><th data-sort-type="text" aria-sort="none"><button type="button" class="sort-header">Entscheidung</button></th><th data-sort-type="number" aria-sort="none"><button type="button" class="sort-header">Prüfpunkte</button></th></tr></thead>
       <tbody>
         {% for row in rows %}
           <tr{% if row.ignored %} class="inactive"{% endif %}>
-            <td class="number">{{ row.number }}</td>
+            <td class="number" data-sort-value="{{ row.number }}">{{ row.number }}</td>
             <td>{{ row.date }}</td>
             <td>{{ row.kind }}</td>
             <td>{{ row.account }}</td>
             <td>{{ row.instrument }}</td>
-            <td class="amount{% if row.tone %} amount-{{ row.tone }}{% endif %}">{{ row.amount }}</td>
+            <td class="amount{% if row.tone %} amount-{{ row.tone }}{% endif %}" data-sort-value="{{ row.amount }}">{{ row.amount }}</td>
             <td>{{ row.unit }}</td>
             <td>{{ status_badge(row.status, status_labels.get(row.status, row.status)) }}</td>
             <td>{{ row.decision or "offen" }}</td>
-            <td>{% if row.checks %}<details class="checks"><summary class="check-point">{{ row.checks|length }} Prüfpunkt{% if row.checks|length != 1 %}e{% endif %}</summary><ul>{% for check in row.checks %}<li>{{ check }}</li>{% endfor %}</ul></details>{% else %}keine{% endif %}</td>
+            <td data-sort-value="{{ row.checks|length }}">{% if row.checks %}<details class="checks"><summary class="check-point">{{ row.checks|length }} Prüfpunkt{% if row.checks|length != 1 %}e{% endif %}</summary><ul>{% for check in row.checks %}<li>{{ check }}</li>{% endfor %}</ul></details>{% else %}keine{% endif %}</td>
           </tr>
         {% endfor %}
       </tbody>
     </table>
+    <p><small>Spaltenkopf anklicken sortiert aufsteigend, erneutes Anklicken absteigend. Unbekannte Werte stehen immer am Ende. Nur Anzeige; die Prüfreihenfolge auf der Prüfseite bleibt unverändert.</small></p>
     <p><small>Je Zeile eine Geld- oder Mengenbewegung; Gebühren- und Steuerdetails stehen auf der Prüfseite und zählen nicht doppelt. Unbekannte Werte werden als „Unbekannt“ angezeigt, nicht als 0.</small></p>
   {% endif %}
+  <script nonce="{{ csp_nonce() }}">
+  (function () {
+    var table = document.getElementById("import-table");
+    if (!table) return;
+    var body = table.tBodies[0];
+    Array.prototype.forEach.call(body.rows, function (row, index) { row.dataset.originalIndex = index; });
+    function cellValue(row, column) {
+      var cell = row.cells[column];
+      if (!cell) return "";
+      return (cell.dataset.sortValue !== undefined ? cell.dataset.sortValue : cell.textContent).trim();
+    }
+    var decimal = /^-?\d+(\.\d+)?$/;
+    function compareUnsigned(a, b) {  // exakter Vergleich nicht-negativer Dezimaltexte, ohne Gleitkomma
+      var ai = a.split(".")[0].replace(/^0+(?=\d)/, ""), bi = b.split(".")[0].replace(/^0+(?=\d)/, "");
+      if (ai.length !== bi.length) return ai.length < bi.length ? -1 : 1;
+      if (ai !== bi) return ai < bi ? -1 : 1;
+      var af = a.split(".")[1] || "", bf = b.split(".")[1] || "", width = Math.max(af.length, bf.length);
+      af = af.padEnd(width, "0"); bf = bf.padEnd(width, "0");
+      return af === bf ? 0 : (af < bf ? -1 : 1);
+    }
+    function compareDecimal(a, b) {
+      var an = a.charAt(0) === "-", bn = b.charAt(0) === "-";
+      if (an !== bn) return an ? -1 : 1;
+      var result = compareUnsigned(an ? a.slice(1) : a, bn ? b.slice(1) : b);
+      return an ? -result : result;
+    }
+    function known(type, value) {
+      if (type === "decimal" || type === "number") return decimal.test(value);
+      return value !== "" && value !== "–" && value !== "Unbekannt" && value !== "None";
+    }
+    function compare(type, a, b) {
+      if (type === "decimal" || type === "number") return compareDecimal(a, b);
+      return a.localeCompare(b, "de", { numeric: true, sensitivity: "base" });
+    }
+    var headers = table.tHead.rows[0].cells;
+    Array.prototype.forEach.call(headers, function (header, column) {
+      header.querySelector("button").addEventListener("click", function () {
+        var direction = header.getAttribute("aria-sort") === "ascending" ? "descending" : "ascending";
+        var type = header.dataset.sortType;
+        Array.prototype.forEach.call(headers, function (other) { other.setAttribute("aria-sort", "none"); });
+        header.setAttribute("aria-sort", direction);
+        var rows = Array.prototype.slice.call(body.rows);
+        rows.sort(function (left, right) {
+          var a = cellValue(left, column), b = cellValue(right, column);
+          var ak = known(type, a), bk = known(type, b);
+          var result = ak && bk ? compare(type, a, b) : (ak === bk ? 0 : (ak ? -1 : 1) * (direction === "ascending" ? 1 : -1));
+          if (direction === "descending") result = -result;
+          return result || (left.dataset.originalIndex - right.dataset.originalIndex);
+        });
+        rows.forEach(function (row) { body.appendChild(row); });
+      });
+    });
+  })();
+  </script>
 {% endblock %}

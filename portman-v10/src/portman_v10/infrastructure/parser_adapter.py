@@ -13,7 +13,7 @@ from portman_parsers.registry import AmbiguousDetectionError, default_registry
 from portman_parsers.validation import validate_parsed_document
 
 from portman_v10.application.contracts import (
-    ApplicationError, Conflict, ErrorCode, ImportDocumentResult, PreviewBalanceCheck, PreviewComponent,
+    ApplicationError, Conflict, ErrorCode, FieldEvidence, ImportDocumentResult, PreviewBalanceCheck, PreviewComponent,
     PreviewDate, PreviewEvidence, PreviewIssue, PreviewItem, PreviewMovement,
     PreviewReportPosition, PreviewReportSnapshot,
 )
@@ -21,6 +21,30 @@ from portman_v10.domain.values import ExactValue, canonical_decimal
 from portman_v10.application.bank_calendar import target_closing_reason
 from portman_v10.infrastructure.ecb_rates import EcbReferenceRateCache
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
+
+# Belegter Stornobezug (Parser-API 0.10): nur Anzeige in der Vorschau, keine Verknüpfung oder Buchungswirkung.
+REVERSAL_DETAIL_FIELDS = ("original_reference", "original_ex_date", "original_payment_date", "original_business_date",
+                          "original_value_date", "original_booking_date", "quantity")
+
+
+def _reversal_references(event) -> tuple[tuple[str, str], ...]:
+    """Ursprungsbezug eines Stornos als Vorschau-Referenzen; fehlende Angaben entfallen statt geraten zu werden."""
+    references = []
+    source_event_id = getattr(event, "reversal_of_event_id", None)
+    if isinstance(source_event_id, str) and source_event_id.strip():
+        references.append(("reversal_of_source_event_id", source_event_id.strip()))
+    details = getattr(event, "reversal_details", None)
+    if details is not None:
+        for field_name in REVERSAL_DETAIL_FIELDS:
+            value = _value(getattr(details, field_name, None))
+            if isinstance(value, date):
+                references.append((f"reversal_{field_name}", value.isoformat()))
+            elif isinstance(value, Decimal):
+                references.append((f"reversal_{field_name}", canonical_decimal(format(value, "f"))))
+            elif isinstance(value, str) and value.strip():
+                references.append((f"reversal_{field_name}", value.strip()))
+    return tuple(references)
+
 
 V10_INFORMATION_HANDLERS = frozenset({("user.comdirect-ertraege", "kosteninformation_mifid_ii")})
 V10_SALDO_NEUTRAL_TAX_HANDLERS = frozenset({("user.comdirect-ertraege", "investment_ausschuettung")})
@@ -288,30 +312,65 @@ class PortmanParserAdapter:
                 )
                 quantity = _exact(_value(position.quantity.value))
                 market_value = _exact(_value(position.market_value.value))
-                market_value_currency = _value(position.currency.value)
+                market_value_currency_field = getattr(position, "market_value_currency", None)
+                market_value_currency = (_value(market_value_currency_field.value)
+                                         if market_value_currency_field else None) or _value(position.currency.value)
                 purchase_value = _exact(_value(position.purchase_value.value))
                 purchase_value_currency = _value(position.purchase_value_currency.value)
                 gain_loss = _exact(_value(position.gain_loss.value))
                 accrued_interest = _exact(_value(position.accrued_interest.value))
+                gain_loss_currency_field = getattr(position, "gain_loss_currency", None)
+                accrued_interest_currency_field = getattr(position, "accrued_interest_currency", None)
+                gain_loss_currency = _value(gain_loss_currency_field.value) if gain_loss_currency_field else None
+                accrued_interest_currency = _value(accrued_interest_currency_field.value) if accrued_interest_currency_field else None
+                market_currency_evidence = market_value_currency_field or position.currency
+                evidence_fields = (
+                    ("market_value", (position.market_value, market_currency_evidence)),
+                    ("purchase_value", (position.purchase_value, position.purchase_value_currency)),
+                    ("gain_loss", (position.gain_loss, gain_loss_currency_field)),
+                    ("accrued_interest", (position.accrued_interest, accrued_interest_currency_field)),
+                )
                 financial_evidence_ids = tuple(dict.fromkeys(
-                    evidence_id for field_value in (position.market_value, position.currency, position.purchase_value,
-                                                    position.purchase_value_currency, position.gain_loss, position.accrued_interest)
+                    evidence_id for _field_name, field_values in evidence_fields
+                    for field_value in field_values if field_value is not None
                     for evidence_id in field_value.evidence_ids
                 ))
+                financial_evidence_by_field = tuple(
+                    FieldEvidence(field_name, tuple(
+                        PreviewEvidence(item.evidence_id, item.page_number, item.field, item.excerpt, item.source_ref)
+                        for evidence_id in field_evidence_ids
+                        if (item := evidence_by_id.get(evidence_id)) is not None
+                    ))
+                    for field_name, field_values in evidence_fields
+                    if (field_evidence_ids := tuple(dict.fromkeys(
+                        evidence_id for field_value in field_values if field_value is not None
+                        for evidence_id in field_value.evidence_ids
+                    )))
+                )
                 report_positions.append(PreviewReportPosition(
                     instrument_id, identifier, str(security_name) if security_name else None, quantity,
                     tuple(position.quantity.evidence_ids) + tuple(position.security_id.evidence_ids),
-                    market_value, str(market_value_currency) if market_value_currency else None,
-                    purchase_value, str(purchase_value_currency) if purchase_value_currency else None,
-                    gain_loss, accrued_interest, financial_evidence_ids,
+                    market_value=market_value,
+                    market_value_currency=str(market_value_currency) if market_value_currency else None,
+                    purchase_value=purchase_value,
+                    purchase_value_currency=str(purchase_value_currency) if purchase_value_currency else None,
+                    gain_loss=gain_loss,
+                    gain_loss_currency=str(gain_loss_currency) if gain_loss_currency else None,
+                    accrued_interest=accrued_interest,
+                    accrued_interest_currency=str(accrued_interest_currency) if accrued_interest_currency else None,
+                    financial_evidence_ids=financial_evidence_ids,
+                    financial_evidence=financial_evidence_by_field,
                 ))
             snapshot_evidence_ids = tuple(dict.fromkeys((
                 *snapshot.total_value.evidence_ids,
                 *(evidence_id for position in snapshot.positions
-                  for field_value in (position.security_id, position.security_name, position.quantity, position.market_value,
+                for field_value in (position.security_id, position.security_name, position.quantity, position.market_value,
                                       position.currency, position.price, position.price_date, position.custody_type,
                                       position.purchase_value, position.purchase_value_currency, position.gain_loss,
-                                      position.accrued_interest)
+                                      position.accrued_interest, getattr(position, "market_value_currency", None),
+                                      getattr(position, "gain_loss_currency", None),
+                                      getattr(position, "accrued_interest_currency", None))
+                  if field_value is not None
                   for evidence_id in field_value.evidence_ids),
             )))
             snapshot_warnings = tuple(PreviewIssue(issue.code, issue.severity.value, issue.message, issue.evidence_id)
@@ -753,6 +812,10 @@ class PortmanParserAdapter:
             evidence_ids.update(cost.evidence_ids)
         for trade in event.trades:
             evidence_ids.update(trade.evidence_ids)
+        details = getattr(event, "reversal_details", None)
+        if details is not None:
+            for field_name in REVERSAL_DETAIL_FIELDS:
+                evidence_ids.update(getattr(details, f"{field_name}_evidence_ids", ()))
         for exchange_rate in exchange_rates:
             evidence_ids.update(exchange_rate.evidence_ids)
         evidence = tuple(PreviewEvidence(item.evidence_id, item.page_number, item.field, item.excerpt, item.source_ref)
@@ -819,7 +882,8 @@ class PortmanParserAdapter:
             plugin_id=result.plugin_id, plugin_version=result.plugin_version, handler_id=result.handler_id,
             parser_schema_version=result.schema_version, suggested_kind=event.kind, movements=tuple(movements),
             components=tuple(components), dates=tuple(dates),
-            references=(("bank_reference", _value(event.bank_reference)), ("bank_reference_status", event.bank_reference_status), ("security_name", parsed_name), ("security_isin", _value(event.security_isin)), ("security_wkn", _value(event.security_wkn))),
+            references=(("bank_reference", _value(event.bank_reference)), ("bank_reference_status", event.bank_reference_status), ("security_name", parsed_name), ("security_isin", _value(event.security_isin)), ("security_wkn", _value(event.security_wkn)),
+                        *_reversal_references(event)),
             original_text=original, source_evidence=evidence, warnings=tuple(warnings), missing_fields=tuple(dict.fromkeys(missing)), review_status=status,
             parser_package_version=self.package_version, parser_api_version=self.api_version,
             extraction_preparation_version=preparation_version,

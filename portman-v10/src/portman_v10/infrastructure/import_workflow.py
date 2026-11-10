@@ -270,6 +270,9 @@ class ImportWorkflow:
     def classify_cash_flow(self, value):
         return self.store.classify_cash_flow(value)
 
+    def list_transfer_suggestions(self, max_day_difference=3, limit=100):
+        return self.store.list_transfer_suggestions(max_day_difference, limit)
+
     def list_cash_flow_categories(self, cursor=None, limit=100):
         return self.store.list_cash_flow_categories(cursor, limit)
 

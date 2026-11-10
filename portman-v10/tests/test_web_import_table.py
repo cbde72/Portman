@@ -65,10 +65,10 @@ class WebImportTableTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         html = response.get_data(as_text=True)
         table = html[html.index('id="import-table"'):html.index("</table>")]
-        rows = re.findall(r"<tr[^>]*>\s*<td class=\"number\">", table)
+        rows = re.findall(r"<tr[^>]*>\s*<td class=\"number\"[^>]*>", table)
         self.assertEqual(len(rows), 1, "eine Bewegung aus dem Finanzreport")
         self.assertIn("2026-07-01", table)
-        self.assertIn('class="amount amount-positive">10</td>', table, "kanonischer Dezimaltext unverändert")
+        self.assertIn('class="amount amount-positive" data-sort-value="10">10</td>', table, "kanonischer Dezimaltext unverändert")
         self.assertIn("<td>EUR</td>", table)
         self.assertIn("Giro", table)
         self.assertRegex(table, r'<summary class="check-point">\d+ Prüfpunkte?</summary>')

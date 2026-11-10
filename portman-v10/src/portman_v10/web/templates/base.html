@@ -128,6 +128,10 @@
     #import-table td:nth-child(3), #import-table td:nth-child(5), #import-table td:last-child { white-space: normal; }
     #import-table th, #import-table td { padding: .32rem .65rem; }
     #import-table details.checks { margin: 0; }
+    #import-table th .sort-header { all: unset; cursor: pointer; font-weight: 600; }
+    #import-table th .sort-header:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    #import-table th[aria-sort="ascending"] .sort-header::after { content: " ▲"; }
+    #import-table th[aria-sort="descending"] .sort-header::after { content: " ▼"; }
     #import-table details.checks ul { margin: .3rem 0 0; padding-left: 1.1rem; min-width: 18rem; white-space: normal; }
     .icon-button { display: inline-flex; align-items: center; justify-content: center; width: 2.1rem; height: 2.1rem; padding: 0; margin: 0; border-radius: 999px; background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
     .icon-button:hover { background: var(--accent-soft); color: var(--accent-strong); border-color: var(--accent); }
@@ -177,6 +181,9 @@
     button { font: inherit; font-weight: 600; cursor: pointer; padding: .45rem 1rem; margin: .5rem .5rem .25rem 0; border-radius: .45rem; border: 1px solid var(--accent); background: var(--accent); color: var(--on-accent); }
     button:hover { background: var(--accent-strong); border-color: var(--accent-strong); }
     button:disabled { cursor: not-allowed; opacity: .45; }
+    button.default-choice { box-shadow: 0 0 0 3px var(--accent-soft); }
+    .default-choice-hint { color: var(--muted); font-size: .85em; }
+    .event-number { margin: .1rem 0 .4rem; color: var(--muted); font-size: .85em; }
     button[value="ignore"], td form button { background: var(--surface); color: var(--accent); }
     button[value="ignore"]:hover, td form button:hover { background: var(--accent-soft); }
     .danger-zone button, #deactivate-form button { background: var(--danger); border-color: var(--danger); color: var(--on-accent); }
@@ -227,8 +234,8 @@
       <symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></symbol>
     </defs>
   </svg>
-  {% set nav_items = [("index", "Import"), ("imports_page", "Importe"), ("overview_page", "Übersicht"), ("transactions_page", "Buchungen"), ("accounts_page", "Konten & Depots"), ("instruments_page", "Instrumente"), ("categories_page", "Kategorien"), ("tax_page", "Freistellung")] %}
-  {% set nav_icons = {"index": "upload", "imports_page": "list", "overview_page": "grid", "transactions_page": "rows", "accounts_page": "wallet", "instruments_page": "tag", "categories_page": "list", "tax_page": "wallet"} %}
+  {% set nav_items = [("index", "Import"), ("imports_page", "Importe"), ("overview_page", "Übersicht"), ("transactions_page", "Buchungen"), ("accounts_page", "Konten & Depots"), ("instruments_page", "Instrumente"), ("categories_page", "Kategorien"), ("transfers_page", "Überträge"), ("tax_page", "Freistellung")] %}
+  {% set nav_icons = {"index": "upload", "imports_page": "list", "overview_page": "grid", "transactions_page": "rows", "accounts_page": "wallet", "instruments_page": "tag", "categories_page": "list", "transfers_page": "rows", "tax_page": "wallet"} %}
   <header class="app-header">
     <div class="app-header-inner">
       <a class="brand" href="{{ url_for('index') }}">Portman <span>V10</span></a>

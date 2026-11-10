@@ -2,9 +2,9 @@
 
 ## Aktueller Versions- und Prüfnachweis
 
-Die lokale V10-`.venv` verwendet das ParserLab-Wheel `portman_parsers-0.8.8-py3-none-any.whl`; `direct_url.json` bestätigt Datei und SHA-256 `0eadb036c97229d357bb2704dcc8850fbfd0b30d8ba5e099289982efc6a5431f`. Paket/API/Ergebnisschema sind `0.8.8` / `0.10` / `1.10.0`. Der portable Pin in `requirements-parser.txt` bleibt separat auf dem veröffentlichten Stand 0.7.0.
+Die lokale V10-`.venv` verwendet das ParserLab-Wheel `portman_parsers-0.8.9-py3-none-any.whl`; `direct_url.json` bestätigt Datei und SHA-256 `ad35f51576064034f926c2607ac9c5901d951be470af097771e2f84ab9f7e6f9`. Paket/API/Ergebnisschema sind `0.8.9` / `0.10` / `1.11.0`. Der portable Pin in `requirements-parser.txt` bleibt separat auf dem veröffentlichten Stand 0.7.0.
 
-Am 10. November 2026 bestand die ParserSuite gegen den aktuellen Parserquellstand mit der V10-Pythonumgebung: 340 Tests. Ruff über `portman-parsers/src` und `portman-parsers/tests` bestand. Das Wheel-METADATA meldet Version 0.8.8. Die ParserLab-`.venv` hat dagegen noch Distributionsmetadaten 0.8.6; dort scheitert deshalb der Versionsvertragstest, obwohl der importierte Quellcode 0.8.8 meldet. Das ist eine veraltete lokale Testinstallation und kein Fehler im geprüften Wheel.
+Am 10. November 2026 bestand die ParserSuite gegen den aktuellen Parserquellstand mit der V10-Pythonumgebung: 341 Tests. Ruff über `portman-parsers/src` und `portman-parsers/tests` bestand. Das Wheel-METADATA meldet Version 0.8.9. Die ParserLab-`.venv` hat dagegen noch Distributionsmetadaten 0.8.6; dort scheitert deshalb der Versionsvertragstest, obwohl der importierte Quellcode 0.8.9 meldet. Das ist eine veraltete lokale Testinstallation und kein Fehler im geprüften Wheel.
 
 Die aktuelle Parserlieferung samt V10-81/83/Parseranteilen von V10-82/85 sowie V10-86/94 ist in `PortmanParserLab/portman-parsers/docs/PARSERAUFTRAG_STATUS.md` dokumentiert. Die Abdeckung ist synthetisch; daraus folgt keine allgemeine Freigabe für nicht geprüfte Originallayouts. V10-Kernintegration und Nutzerprüfung bleiben separat.
 
@@ -269,7 +269,7 @@ Der lokale V10-Pin zeigt auf das ParserLab-Wheel 0.8.6. Die globale Python-Insta
 - V10-Prüfung mit `.venv\Scripts\python.exe -m pytest tests/test_import_workflow.py tests/test_tax_store.py -p no:cacheprovider --basetemp="C:\Users\chris\AppData\Local\Temp\opencode\pt-v10-core-final2" -q`: 115 Tests und 31 Subtests bestanden.
 - Die synthetischen Fälle verwenden die explizite Bezeichnung `Verbrauch des Freistellungsauftrags`; eine bloße Zeile `Freistellungsauftrag EUR …` wird nicht als tatsächlicher Verbrauch übernommen.
 
-## Aktueller lokaler Parser-Pin 0.8.8 – 9. November 2026
+## Vorheriger lokaler Parser-Pin 0.8.8 – 9. November 2026
 
 Nach dem ParserLab-Commit `48e409e` wurde das Wheel 0.8.8 lokal für V10 gebaut und installiert. Der lokale Pin ist reproduzierbar; der portable Pin `requirements-parser.txt` auf den veröffentlichten Stand 0.7.0 bleibt unverändert.
 
@@ -279,3 +279,8 @@ Nach dem ParserLab-Commit `48e409e` wurde das Wheel 0.8.8 lokal für V10 gebaut 
 - Lokaler reproduzierbarer Pin: `requirements-parser-local.txt`; Installation nicht-editierbar in `.venv`.
 - Gegen das Wheel bestanden: `.venv\Scripts\python.exe -m pytest tests/test_import_workflow.py tests/test_tax_store.py -p no:cacheprovider --basetemp="C:\Users\chris\AppData\Local\Temp\opencode\pt-v10-parser088b" -q` — 119 Tests und 31 Subtests.
 - ParserLab-Commit des Wheels: `48e409e` (ParserLab-Änderungen separat committet).
+
+
+## Parservertrag Depotwerte 0.8.9 – 10. November 2026
+
+Ergebnis-Schema 1.11.0 führt explizite Währungen für Marktwert, Kaufwert, Gewinn/Verlust und Stückzinsen ein; die ältere allgemeine `currency` bleibt kompatibel. Feldzugeordnete Fundstellenbündel werden über JSON transportiert. Parservertragssuite: 341 Tests bestanden. V10-End-to-Endtest bestätigt alle vier Werte samt Währungen und Fundstellen in Vorschau und `get_depot_holdings()`; vier gezielte V10-Tests und Ruff bestanden.

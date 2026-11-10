@@ -2,6 +2,11 @@
 {% from "_ui.html" import status_badge, link_target_choice %}
 <section id="candidate-{{ item.candidate_id }}" class="candidate{% if item.candidate_id in open_candidates %} candidate-open{% endif %}"{% if item.candidate_id in open_candidates %} data-open="{{ open_candidates[item.candidate_id] }}"{% endif %}>
   <h3><span class="candidate-number">#{{ number }}</span> {{ item.kind }} {{ status_badge(item.status, status_labels.get(item.status, item.status)) }}{% if item.candidate_id in open_candidates %} <span class="badge badge-danger">{{ open_candidates[item.candidate_id] }}</span>{% endif %}</h3>
+  {% if item.event_number %}<p class="event-number">Event: <code>{{ item.event_number }}</code></p>{% endif %}
+  {% if item.reversal %}<div class="reversal-reference" id="reversal-{{ item.candidate_id }}">
+    <p><strong>Storno – belegter Ursprungsbezug.</strong> V10 verknüpft Stornos noch nicht automatisch mit dem Ursprungsvorgang.{% if item.reversal.search_url %} <a href="{{ item.reversal.search_url }}">Ursprungsvorgang in den Buchungen suchen</a>{% endif %}</p>
+    <ul>{% for label, value in item.reversal.facts %}<li>{{ label }}: {{ value }}</li>{% endfor %}</ul>
+  </div>{% endif %}
   {% if item.decision_status %}<p id="review-status-{{ item.candidate_id }}" role="status"><strong>Prüfentscheidung gespeichert: {{ item.decision_status }}.</strong> Noch nicht gebucht; Übernahme erfolgt separat.</p>{% endif %}
   {% if item.counterparty or item.purpose %}
     <p class="party-purpose">{% if item.counterparty %}<strong>Gegenpartei:</strong> {{ item.counterparty }}{% endif %}{% if item.counterparty and item.purpose %} · {% endif %}{% if item.purpose %}<strong>Verwendungszweck:</strong> {{ item.purpose }}{% endif %}</p>
@@ -114,9 +119,11 @@
     <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="candidate_id" value="{{ item.candidate_id }}">
     <input type="hidden" name="candidate_revision" value="{{ item.candidate_revision }}">
-    <button name="decision" value="accept" type="submit">Kandidat prüfen / annehmen</button>
-    {% if item.link_targets %}{{ link_target_choice(item) }}<button name="decision" value="link" type="submit">Als Ergänzungsbeleg zuordnen</button>{% endif %}
-    <button name="decision" value="ignore" type="submit">Ignorieren</button>
+    {% set default_accept = item.status == "complete_candidate" and not item.decision %}
+    <button name="decision" value="accept" type="submit"{% if default_accept %} class="default-choice" aria-describedby="default-choice-{{ item.candidate_id }}"{% endif %}>Kandidat prüfen / annehmen</button>
+    {% if item.link_targets %}{{ link_target_choice(item) }}<button name="decision" value="link" type="submit"{% if default_accept %} class="secondary"{% endif %}>Als Ergänzungsbeleg zuordnen</button>{% endif %}
+    <button name="decision" value="ignore" type="submit"{% if default_accept %} class="secondary"{% endif %}>Ignorieren</button>
+    {% if default_accept %}<span class="default-choice-hint" id="default-choice-{{ item.candidate_id }}">Vorgewählt: annehmen</span>{% endif %}
   </form>{% endif %}
   <details>
     <summary>Details, Referenzen, Quellen und Warnungen</summary>

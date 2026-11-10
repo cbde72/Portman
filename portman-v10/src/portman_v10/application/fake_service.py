@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from portman_v10.application.contracts import (
     Account, AccountInput, AccountPage, ApplicationError, BalanceLine, BalanceHistoryPoint, BalanceHistoryPage, CommitImport,
-    CashFlowClassification, CashFlowClassificationInput, CommitReport, ConflictDecision, Document, DocumentContent, ErrorCode, ExecuteRollback,
+    CashFlowClassification, CashFlowClassificationInput, TransferSuggestion, TransferSuggestionLeg, TransferSuggestionPage, CommitReport, ConflictDecision, Document, DocumentContent, ErrorCode, ExecuteRollback,
     AssignCashFlowCategory, CashFlowCategory, CashFlowCategoryInput, CashFlowCategoryPage, CashFlowCategoryRule, CashFlowCategoryRulePage, CashFlowCategoryRuleInput,
     ExemptionOrder, ExemptionOrderInput, ImportJob, ImportPage, ImportPreview, ImportStart, ImportSummary,
     Instrument, InstrumentInput, InstrumentPage, OpeningBalance, OpeningBalanceInput, Overview, PreviewItem, RollbackPreview,
@@ -737,6 +737,38 @@ class FakeService:
             self.cash_flow_classifications[value.linked_event_id] = pair
             self._record_audit("cash_flow_classification", value.linked_event_id, "update" if next_pair else "decision", next_pair, pair)
         return saved
+
+    def list_transfer_suggestions(self, max_day_difference: int = 3, limit: int = 100) -> TransferSuggestionPage:
+        if not 0 <= max_day_difference <= 31 or not 1 <= limit <= 500:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ungültige Grenzen für Übertragsvorschläge")
+        def open_leg(item):
+            current = self.cash_flow_classifications.get(item.event_id)
+            blocked = current is not None and (current.linked_event_id is not None or current.classification != "unknown")
+            return (not blocked and len(item.account_ids) == 1 and item.amount is not None and item.currency
+                    and item.quantity is None and item.amount.text != "0")
+        legs = sorted((item for item in self.transactions.values() if open_leg(item)), key=lambda item: (item.booking_date, item.event_id))
+        pairs = []
+        for outflow in legs:
+            if not outflow.amount.text.startswith("-"):
+                continue
+            for inflow in legs:
+                if (inflow.currency == outflow.currency and inflow.account_ids != outflow.account_ids
+                        and inflow.amount.text == outflow.amount.text[1:]
+                        and abs((inflow.booking_date - outflow.booking_date).days) <= max_day_difference):
+                    pairs.append((outflow, inflow))
+        pairs.sort(key=lambda pair: (-pair[0].booking_date.toordinal(), pair[0].event_id, pair[1].booking_date, pair[1].event_id))
+        truncated = len(pairs) > limit
+        pairs = pairs[:limit]
+        counts: dict[str, int] = {}
+        for outflow, inflow in pairs:
+            for event_id in (outflow.event_id, inflow.event_id):
+                counts[event_id] = counts.get(event_id, 0) + 1
+        def leg(item):
+            return TransferSuggestionLeg(item.event_id, item.account_ids[0], item.booking_date, item.amount, item.currency,
+                                         item.counterparty or item.purpose or item.kind)
+        return TransferSuggestionPage(tuple(TransferSuggestion(leg(outflow), leg(inflow), abs((inflow.booking_date - outflow.booking_date).days),
+                                                               counts[outflow.event_id] > 1 or counts[inflow.event_id] > 1)
+                                            for outflow, inflow in pairs), self.data_revision, truncated)
 
     def list_cash_flow_categories(self, cursor: str | None = None, limit: int = 100) -> CashFlowCategoryPage:
         rows = sorted(self.cash_flow_categories.values(), key=lambda item: (item.name.casefold(), item.category_id))

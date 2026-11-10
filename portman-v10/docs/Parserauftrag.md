@@ -20,6 +20,7 @@ Erweitere den Parservertrag so, dass V10 Informationen verwenden kann, die bishe
 9. Parsermeldungen im Finanzreport nur dem belegten Ereignis bzw. Kontobereich zuordnen und Depot-Snapshotdaten samt Fundstellen nachvollziehbar ausgeben (Parseranteile V10-82 und V10-85).
 10. Comdirect-Finanzreport: Kaufwert und Gewinn/Verlust je Depotposition belegt ausgeben (V10-86).
 11. Comdirect-Finanzreport Layout 2017: Depotpositionen und Depotwert der Kontoübersicht erkennen; nicht erkannten Depotbestand melden statt still verwerfen (V10-94).
+12. Comdirect-Dividendenstorno: belegte Kontobelastung als tatsächliche Geldbewegung (`ACTUAL`) ausgeben, statt sie wegen der fehlenden Verknüpfung zur Originalgutschrift auf `EXPECTED` zu setzen (Folge zu V10-74, siehe 4.12).
 
 Der Parser extrahiert und belegt Angaben. Er entscheidet nicht über finanzielle Buchungswirkung, Übernahme, Dubletten, Speicherung oder Nutzeroberfläche. Diese Verantwortung liegt bei V10. Die Oberfläche bearbeitet ein anderer Agent und ist nicht Teil dieses Auftrags.
 
@@ -210,7 +211,7 @@ Der Vertrag soll je Position zusätzlich, jeweils als `FieldValue` mit Fundstell
 
 Keine Neuberechnung von Kaufwert aus Kurswert minus Gewinn im Parser; die vorhandene Abstimmungsprüfung bleibt Meldung. Versionsregel beachten (neue optionale Felder, Minor-Version).
 
-Zusätzliche Parserprüfungen (synthetische Fixtures): Position mit allen Spalten liefert Kaufwert, Gewinn/Verlust, Kurswert mit Fundstellen; Position ohne Kaufwertspalte (älteres Layout bzw. `FR_POSITION_ROW`) lässt Kaufwert unbekannt; USD-Kurs ändert die EUR-Spalten nicht; Abstimmungsfehler bleibt Meldung und ändert keine Werte; JSON-Roundtrip.
+Parser 0.8.9 / Ergebnisschema 1.11.0 ergänzt explizite Währungsfelder `market_value_currency`, `purchase_value_currency`, `gain_loss_currency` und `accrued_interest_currency`. Die bisherige allgemeine `currency` bleibt aus Kompatibilitätsgründen erhalten; V10 verwendet sie nur als Fallback für ältere Parserergebnisse. Jede der vier Bankangaben erhält ein eigenes Evidenzbündel (Fundstelle, Seite, Auszug und Quellbezug), das V10 separat speichert und über `get_depot_holdings()` zurückgibt. Unbekannte Beträge oder Währungen bleiben unbekannt. Regressionen prüfen Werte, Währungen, JSON-Roundtrip und V10-Import bis zum Holding-DTO.
 
 ### 4.11 Finanzreport Layout 2017: Depotbestand wird still verworfen (V10-94)
 
@@ -237,6 +238,23 @@ Der Handler soll:
 - Depotnummer wie bisher (Depot- oder Kundennummer); Stichtag aus „per <Datum>“.
 
 Zusätzliche Parserprüfungen (synthetische Fixtures): Layout 2017 mit EUR- und USD-Position liefert Snapshot mit beiden Positionen, Stückzahl, Kurswert und Fundstellen; Positionssumme stimmt mit `Gesamtkurswert` und `Depot <Betrag>` überein; abweichende Summe ergibt die bestehende Abstimmungsmeldung; Depotabschnitt mit unbekanntem Positionsformat ergibt `DEPOT_POSITIONS_UNRECOGNIZED` statt leerem Ergebnis; bisherige Layouts (`<WKN> / Verwahrart`, `FR_POSITION_ROW`, Layout 2015) unverändert (Regression); JSON-Roundtrip.
+
+### 4.12 Dividendenstorno: Status der Geldbewegung (Folge zu V10-74)
+
+**Befund am installierten Parser (`.venv`, API 0.10/Schema 1.10.0, 10. November 2026, nur gelesen):** Der Comdirect-Ertragshandler erkennt „Storno – Abrechnung Dividenden-/Ertragsgutschrift“, gibt das Ereignis als `REVERSAL` mit `reversal_details` (Originalreferenz, Bezugsdaten, Stückzahl, jeweils mit Fundstelle) aus und meldet `COMDIRECT_DIVIDEND_REVERSAL_UNLINKED`. Die Geldbewegung erhält aber `CashMovementType.REVERSAL` mit `CashStatus.EXPECTED`, auch wenn der Beleg die Belastung („Zu Ihren Lasten“, Konto, Valuta) ausdrücklich ausweist. Ursache ist die fehlende Verknüpfung zur Originalgutschrift (`cash_status=ACTUAL if account_id and not (adjustment or reversal)`).
+
+Die fehlende Verknüpfung betrifft den Bezug, nicht die Tatsache der Kontobuchung. V10 übersteuert keinen Parserstatus und blockiert erwartete Geldbewegungen; ein belegter Storno ist deshalb heute nicht übernehmbar.
+
+Der Handler soll:
+
+- die Storno-Geldbewegung als `ACTUAL` ausgeben, wenn Belastungsrichtung, Betrag mit Währung, Kontokennung und Valuta bzw. Buchungstag im Beleg eindeutig belegt sind – unter denselben Regeln wie bei der normalen Dividendengutschrift;
+- `EXPECTED` nur behalten, wenn eine dieser Angaben fehlt oder mehrdeutig ist, und dann den fehlenden Punkt als Meldung mit Fundstelle nennen;
+- `COMDIRECT_DIVIDEND_REVERSAL_UNLINKED` als Hinweis auf die fehlende Ursprungsverknüpfung beibehalten, ohne den Geldstatus daran zu koppeln;
+- Art `REVERSAL`, `reversal_details` und Fundstellen unverändert lassen; keine Suche nach der Originalgutschrift und keine Verrechnung im Parser.
+
+Zusätzliche Parserprüfungen (synthetische Fixtures): Storno mit „Zu Ihren Lasten“, IBAN und Valuta ergibt `ACTUAL`; Storno ohne Kontokennung oder ohne Valuta bleibt `EXPECTED` mit Meldung; die Meldung `COMDIRECT_DIVIDEND_REVERSAL_UNLINKED` bleibt erhalten; normale Dividendengutschrift unverändert (Regression); JSON-Roundtrip.
+
+**V10-Seite nach Lieferung (eigener Auftrag):** Die Vorschau zeigt den belegten Ursprungsbezug bereits an (`reversal_*`-Referenzen). Die Kernverknüpfung Storno → Ursprungsvorgang (eigene Buchung mit Gegenvorzeichen und Verweis, Auflösung über die Originalreferenz, Rücknahmeschutz) und die Aufhebung des Blockers „Storno-/Korrekturbezug fachlich nicht unterstützt“ folgen erst, wenn der Parser buchbare Stornos liefert.
 
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 

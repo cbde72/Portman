@@ -14,7 +14,7 @@ from flask import Flask, abort, g, redirect, render_template, request, send_file
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from portman_v10.application.contracts import (
-    ApplicationError, CommitImport, ConflictDecision, DocumentUpload, ErrorCode, ExecuteRollback, ImportStart, InstrumentIdentifier,
+    ApplicationError, CashFlowClassificationInput, CommitImport, ConflictDecision, DocumentUpload, ErrorCode, ExecuteRollback, ImportStart, InstrumentIdentifier,
     InstrumentInput,
     RollbackSelection, Search, TransactionPage,
 )
@@ -286,6 +286,39 @@ def _create_params(item, name, isin, wkn):
     return {key: value for key, value in (("name", name), ("isin", isin), ("wkn", wkn)) if value}
 
 
+# Übertragsvorschläge: Wirksamkeitstage höchstens 3 Tage auseinander (Nutzerentscheidung 10. November 2026).
+TRANSFER_MAX_DAY_DIFFERENCE = 3
+TRANSFER_SUGGESTION_LIMIT = 200
+
+
+REVERSAL_REFERENCE_LABELS = (
+    ("reversal_original_reference", "Referenz der ursprünglichen Abrechnung"),
+    ("reversal_original_ex_date", "Ursprünglicher Ex-Tag"),
+    ("reversal_original_payment_date", "Ursprünglicher Zahltag"),
+    ("reversal_original_business_date", "Ursprünglicher Geschäftstag"),
+    ("reversal_original_value_date", "Ursprüngliche Valuta"),
+    ("reversal_original_booking_date", "Ursprünglicher Buchungstag"),
+    ("reversal_quantity", "Ursprüngliche Stückzahl"),
+    ("reversal_of_source_event_id", "Parser-Event des Ursprungs"),
+)
+
+
+def _reversal_summary(item) -> dict | None:
+    """Belegter Stornobezug aus den Vorschau-Referenzen; nur Anzeige, V10 verknüpft noch nicht automatisch."""
+    references = dict(item.references)
+    facts = tuple((label, references[key]) for key, label in REVERSAL_REFERENCE_LABELS if references.get(key))
+    if not facts:
+        return None
+    original = references.get("reversal_original_reference")
+    return {"facts": facts, "search_url": url_for("transactions_page", q=original) if original else None}
+
+
+def _parser_event_number(candidate_id: str) -> str | None:
+    """Parser-Ereigniskennung (z. B. „event-2b3f…“) aus der Kandidaten-ID „<Dokument>:<Ereignis>“; nur Anzeige."""
+    _document, _separator, event_id = candidate_id.partition(":")
+    return event_id if event_id.startswith("event-") else None
+
+
 def _report_position_create_params(position):
     """Vorbelegung „Instrument anlegen“ für eine Finanzreport-Depotposition ohne Stammsatz.
 
@@ -488,6 +521,8 @@ def _present_preview(workflow: ImportWorkflow, preview):
             "link_targets": link_targets,
             "balance_checks": balance_checks,
             "candidate_id": item.candidate_id,
+            "event_number": _parser_event_number(item.candidate_id),
+            "reversal": _reversal_summary(item),
             "candidate_revision": item.revision,
             "decision": decisions.get(item.candidate_id),
             "finanzreport": finanzreport,
@@ -863,6 +898,7 @@ def create_app(
                 "apply_instrument_suggestions": "Instrumentpflege",
                 "deactivate_account": "Kontenpflege",
                 "record_opening": "Kontenpflege",
+                "confirm_transfer": "Buchungspflege",
                 "preview_rollback_route": "Rücknahme",
                 "execute_rollback_route": "Rücknahme",
             }.get(request.endpoint, "Upload")
@@ -884,6 +920,7 @@ def create_app(
                 "Rücknahme": "Rücknahme abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
                 "Importpflege": "Verwerfen abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
                 "Importlöschung": "Löschen abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
+                "Buchungspflege": "Übertrag nicht verknüpft: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
                 "Upload": "Upload nur von der geöffneten lokalen V10-Seite erlaubt.",
             }
             abort(403, description=messages[action])
@@ -2446,6 +2483,45 @@ def create_app(
             rule_counterparty=rule_counterparty, rule_category=rule_category,
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
             branch=branch, commit=commit, profile=profile), status
+
+    def render_transfers(*, error=None, status=200, confirmed=None):
+        """V10: Übertragsvorschläge aus list_transfer_suggestions; bestätigt wird nur per classify_cash_flow."""
+        page = None
+        try:
+            page = workflow.list_transfer_suggestions(TRANSFER_MAX_DAY_DIFFERENCE, TRANSFER_SUGGESTION_LIMIT)
+        except ApplicationError as failure:
+            error = error or failure.message
+        rows = ()
+        if page is not None:
+            rows = tuple({
+                "suggestion": item,
+                "outflow_account": _account_label(workflow, item.outflow.account_id),
+                "inflow_account": _account_label(workflow, item.inflow.account_id),
+            } for item in page.items)
+        return render_template(
+            "transfers.html", rows=rows, page=page, error=error, confirmed=confirmed,
+            max_day_difference=TRANSFER_MAX_DAY_DIFFERENCE, branch=branch, commit=commit, profile=profile,
+            csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
+        ), status
+
+    @app.get("/transfers")
+    def transfers_page():
+        return render_transfers(confirmed=request.args.get("confirmed") or None)
+
+    @app.post("/transfers/confirm")
+    def confirm_transfer():
+        outflow = request.form.get("outflow_event_id", "").strip()
+        inflow = request.form.get("inflow_event_id", "").strip()
+        try:
+            expected = int(request.form["data_revision"])
+            workflow.classify_cash_flow(CashFlowClassificationInput(outflow, "internal_transfer", expected, inflow))
+        except (KeyError, ValueError):
+            return render_transfers(error="Übertrag nicht verknüpft: Vorgänge oder Datenstand fehlen.", status=400)
+        except ApplicationError as failure:
+            stale = failure.code == ErrorCode.STALE_REVISION
+            message = "Die Daten wurden inzwischen geändert; Vorschläge sind neu geladen." if stale else failure.message
+            return render_transfers(error=f"Übertrag nicht verknüpft: {message}", status=409 if stale else 400)
+        return redirect(url_for("transfers_page", confirmed=outflow), code=303)
 
     @app.get("/categories")
     def categories_page():
