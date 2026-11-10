@@ -391,6 +391,7 @@ class ImportWorkflowTests(unittest.TestCase):
         report = self.workflow.commit_import(CommitImport(job.import_id, linked.revision, "dividend-reversal-commit"))
         self.assertEqual(report.created_event_ids, ())
         self.assertEqual(set(report.linked_event_ids), {original_id, debit_id})
+        self.assertEqual(self.store.dividend_reversal_targets(item), ())
         after_index = self.workflow.get_overview(debit_day, (self.cash.account_id,))
         self.assertEqual(before_index.lines, after_index.lines)
         connection = self.store.connect()

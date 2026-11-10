@@ -1526,7 +1526,11 @@ class SQLiteStore:
         original_value_date = references.get("reversal_original_value_date")
         if not original_value_date:
             original_value_date = references.get("reversal_original_payment_date")
-        reference_evidenced = any(value.field == "reversal_original_reference" for value in item.source_evidence)
+        reference_evidenced = any(
+            value.field == "reversal_original_reference"
+            and value.excerpt.strip() == original_reference.strip()
+            for value in item.source_evidence
+        ) if original_reference and original_reference.strip() else False
         reversal_bank_reference = references.get("bank_reference")
         reversal_reference_recognized = references.get("bank_reference_status") == "RECOGNIZED"
         if (len(cash_movements) != 1 or len(instrument_ids) != 1 or not reference_evidenced
@@ -1544,6 +1548,7 @@ class SQLiteStore:
             "(SELECT count(*) FROM positions cp WHERE cp.event_id=e.event_id AND cp.currency IS NOT NULL) AS cash_count "
             "FROM events e JOIN positions p ON p.event_id=e.event_id "
             "WHERE e.kind='CASH_BOOKING' AND p.currency IS NOT NULL AND p.account_id=? AND p.currency=? "
+            "AND NOT EXISTS (SELECT 1 FROM dividend_reversal_links r WHERE r.cash_event_id=e.event_id) "
             "ORDER BY e.booking_date,e.event_id",
             (movement.account_id, movement.currency),
         ).fetchall()
@@ -1561,7 +1566,7 @@ class SQLiteStore:
             reversal_debits.append((row, effective_date, day_difference))
 
         original_rows = connection.execute(
-            "SELECT DISTINCT e.event_id,e.booking_date,e.value_date,e.bank_reference,p.account_id,p.currency,p.amount_decimal,p.effective_date,"
+            "SELECT DISTINCT e.event_id,e.booking_date,e.value_date,e.bank_reference,e.reference_context,p.account_id,p.currency,p.amount_decimal,p.effective_date,"
             "a.instrument_id,(SELECT count(*) FROM positions cp WHERE cp.event_id=e.event_id AND cp.currency IS NOT NULL) AS cash_count "
             "FROM events e JOIN positions p ON p.event_id=e.event_id "
             "JOIN event_instrument_attributions a ON a.event_id=e.event_id "
@@ -1573,7 +1578,8 @@ class SQLiteStore:
         for row in original_rows:
             if (row["cash_count"] != 1 or row["amount_decimal"] is None
                     or compare_decimal_text(row["amount_decimal"], "0") <= 0
-                    or row["bank_reference"] != original_reference):
+                    or row["bank_reference"] != original_reference
+                    or row["reference_context"] != movement.account_id):
                 continue
             if original_booking_date and row["booking_date"] != original_booking_date:
                 continue
