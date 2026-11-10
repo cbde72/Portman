@@ -1,2 +1,2 @@
-# Lokaler, nicht-editabler Pin auf das geprüfte ParserLab-Wheel 0.8.0.
-portman-parsers @ file:///C:/Users/chris/Desktop/programming/PortmanParserLab/portman-parsers/dist/portman_parsers-0.8.0-py3-none-any.whl
+# Lokaler, nicht-editabler Pin auf das geprüfte ParserLab-Wheel 0.8.8.
+portman-parsers @ file:///C:/Users/chris/Desktop/programming/PortmanParserLab/portman-parsers/dist/portman_parsers-0.8.8-py3-none-any.whl

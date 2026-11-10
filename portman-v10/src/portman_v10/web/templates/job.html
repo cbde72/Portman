@@ -88,6 +88,13 @@
       <small>Gebucht wird erst mit „Übernehmen“ unten. Einzelne vorher ignorieren oder danach umentscheiden ist möglich.</small>
     </form>
   {% endif %}
+  {% for doc in document_warnings %}
+    <section class="document-warnings" id="document-warnings-{{ loop.index }}">
+      <h3>Meldungen zum Beleg {{ doc.document_name }}</h3>
+      <p><small>Der Parser meldet diese Punkte für den ganzen Beleg ohne Bezug zu einer einzelnen Buchung; sie hängen an allen {{ doc.candidates }} Kandidaten und stehen deshalb nur hier.</small></p>
+      <ul>{% for value in doc.messages %}<li{% if value.severity == "ERROR" %} class="check-point"{% endif %}>{{ value.severity }}/{{ value.code }}: {{ value.message }}{% if value.count > 1 %} ({{ value.count }}×){% endif %}</li>{% endfor %}</ul>
+    </section>
+  {% endfor %}
   {% if open_candidates %}
     <nav id="open-candidates" class="jump-bar" aria-label="Offene Kandidaten">
       <strong>{{ open_candidates|length }} offen:</strong>

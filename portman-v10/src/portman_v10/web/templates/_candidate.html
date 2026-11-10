@@ -41,7 +41,7 @@
           <thead><tr><th>Wertpapier</th><th>Kennung</th><th class="amount">Bankbestand</th><th>Zuordnung</th></tr></thead>
           <tbody>{% for position in item.report_snapshot.positions %}<tr>
             <td>{{ position.name }}</td><td>{{ position.identifier or "keine" }}</td><td class="amount">{{ position.quantity }}{% if position.quantity != "Unbekannt" %} Stück{% endif %}</td>
-            <td>{% if position.mapped %}zugeordnet{% else %}<span class="check-point">Wertpapierzuordnung offen</span>{% endif %}</td>
+            <td>{% if position.mapped %}zugeordnet{% else %}<span class="check-point">Wertpapierzuordnung offen</span>{% if position.create %} · <a class="create-instrument" href="{{ url_for('new_instrument', return_to=url_for('job_page', job_id=job.job_id), **position.create) }}#instrument-form">Instrument anlegen</a>{% endif %}{% endif %}</td>
           </tr>{% endfor %}</tbody>
         </table>
       {% else %}<p>Keine Positionen im Snapshot erkannt.</p>{% endif %}
@@ -90,7 +90,7 @@
   {% for check in item.checks %}<p class="check-point">{{ check }}</p>{% endfor %}
   {% if item.status == "information" %}<p><strong>Information – keine Buchung.</strong></p>{% elif item.finanzreport %}<p><strong>Referenzlose Reportzeile:</strong> Der Finanzreport liefert keine Bankreferenz. V10 bucht ohne Treffer automatisch neu und ordnet einen einzigen exakten Treffer automatisch zu; mögliche oder mehrere Treffer bleiben prüfpflichtig. Gebucht wird erst mit „Übernehmen“ unten.</p>
   {% if item.auto_notice %}<p class="notice auto-action" id="auto-action-{{ item.candidate_id }}" data-auto-action="{{ item.auto_action }}" role="status"><strong>Automatisch:</strong> {{ item.auto_notice }}</p>{% endif %}
-  {% if item.unmatched_blocker and not item.auto_action %}<p class="check-point">{{ item.unmatched_blocker }}</p>{% endif %}
+  {% if item.unmatched_blocker and not item.auto_action and not item.blocker_in_checks %}<p class="check-point">{{ item.unmatched_blocker }}</p>{% endif %}
   <form method="post" action="{{ url_for('review_item', import_id=job.import_id) }}">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="candidate_id" value="{{ item.candidate_id }}">

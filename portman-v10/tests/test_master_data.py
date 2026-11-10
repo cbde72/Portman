@@ -138,7 +138,7 @@ class MasterDataTests(unittest.TestCase):
         finally:
             connection.close()
         upgraded = SQLiteStore(prior_database)
-        self.assertEqual(upgraded.migrate(), ("0003_master_data_context.sql", "0004_import_workflow.sql", "0005_import_commit.sql", "0006_rollback_plans.sql", "0007_import_deletion_outbox.sql", "0008_acquisition_lot_provenance.sql", "0009_tax_history.sql", "0010_cash_flow_classifications.sql", "0011_corporate_actions.sql", "0012_manual_change_log.sql", "0013_balance_index_series.sql", "0014_event_party_purpose.sql", "0015_cash_flow_categories.sql"))
+        self.assertEqual(upgraded.migrate(), ("0003_master_data_context.sql", "0004_import_workflow.sql", "0005_import_commit.sql", "0006_rollback_plans.sql", "0007_import_deletion_outbox.sql", "0008_acquisition_lot_provenance.sql", "0009_tax_history.sql", "0010_cash_flow_classifications.sql", "0011_corporate_actions.sql", "0012_manual_change_log.sql", "0013_balance_index_series.sql", "0014_event_party_purpose.sql", "0015_cash_flow_categories.sql", "0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql", "0021_depot_report_index.sql"))
         migrated = upgraded.get_instrument("migration-instrument")
         self.assertEqual(migrated.identifiers, (InstrumentIdentifier("legacy-provider", "ticker", "unspecified", "ABC"),))
 
@@ -156,6 +156,13 @@ class MasterDataTests(unittest.TestCase):
         with self.assertRaises(ApplicationError) as stale:
             self.store.save_fund_characteristic(FundCharacteristicInput(fund.instrument_id,"equity",ExactValue("0.3"),date(2025,1,1),None,"fund-source",1))
         self.assertEqual(stale.exception.code,ErrorCode.STALE_REVISION)
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO documents(document_id,sha256,original_name,relative_path,media_type,imported_at) VALUES('fund-source-b',?,'fund-second-factsheet.pdf','documents/bb/fund.pdf','application/pdf','now')",("b"*64,))
+        conflicting = self.store.save_fund_characteristic(FundCharacteristicInput(fund.instrument_id,"equity",ExactValue("0.3"),date(2025,1,1),date(2025,12,31),"fund-source-b",None))
+        self.assertEqual(conflicting.revision,1)
+        self.assertIsNone(self.store.get_fund_characteristic(fund.instrument_id,date(2025,6,1)))
+        self.store.save_fund_characteristic(FundCharacteristicInput(fund.instrument_id,"mixed",ExactValue("0.15"),date(2025,1,1),date(2025,12,31),"fund-source-b",1))
+        self.assertEqual(self.store.get_fund_characteristic(fund.instrument_id,date(2025,6,1)),changed)
         with self.assertRaises(ApplicationError) as missing:
             self.store.save_fund_characteristic(FundCharacteristicInput(fund.instrument_id,"equity",ExactValue("0.3"),date(2026,1,1),None,"unknown-source",None))
         self.assertEqual(missing.exception.code,ErrorCode.NOT_FOUND)

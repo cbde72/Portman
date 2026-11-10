@@ -4,7 +4,8 @@ from datetime import date
 from portman_v10.application.contracts import (
     AccountInput, ApplicationError, CashFlowClassificationInput, CommitImport, ConflictDecision, ErrorCode,
     ExecuteRollback, ExemptionOrderInput, ImportStart, InstrumentIdentifier, InstrumentInput, RollbackSelection,
-    OpeningBalanceInput, Search, ExactValue, TaxConsumptionInput, TaxSubjectInput, FundCharacteristicInput,
+    OpeningBalanceInput, Search, ExactValue, TaxConsumptionInput, TaxSubjectInput, FundCharacteristicInput, MarketPriceInput,
+    ExchangeRateInput, CurrencyConversionInput,
     TransactionDetail, TransactionSummary,
 )
 from portman_v10.application.fake_service import FakeService
@@ -47,6 +48,36 @@ class ApplicationContractTests(unittest.TestCase):
         filtered = self.service.search_transactions(Search(kinds=("DIVIDEND",), limit=1))
         self.assertEqual(filtered.total_count, sum(row.kind == "DIVIDEND" for row in self.service.transactions.values()))
 
+    def test_fake_change_feed_paging_and_stale_revision(self):
+        self.service.save_account(AccountInput("Änderungsfeed 1", "cash", "checking", "Beispielbank", "EUR"), None)
+        self.service.save_account(AccountInput("Änderungsfeed 2", "cash", "savings", "Beispielbank", "EUR"), None)
+        first = self.service.list_changes_since(1, limit=1)
+        self.assertEqual(len(first.items), 1)
+        self.assertIsNotNone(first.next_cursor)
+        second = self.service.list_changes_since(1, cursor=first.next_cursor, limit=1)
+        self.assertNotEqual(first.items, second.items)
+        self.service.save_account(AccountInput("Änderungsfeed 3", "cash", "checking", "Beispielbank", "EUR"), None)
+        with self.assertRaises(ApplicationError) as stale:
+            self.service.list_changes_since(1, cursor=first.next_cursor, limit=1)
+        self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
+
+    def test_fake_market_value_uses_exact_rational_arithmetic(self):
+        self.service.save_market_price(MarketPriceInput(
+            "demo-fund", date(2025, 12, 31), ExactValue("10.25"), "EUR", "synthetic", "2025-12-31T18:00:00+00:00", "complete",
+        ))
+        line, = self.service.get_market_values(date(2025, 12, 31), ("demo-depot",)).lines
+        self.assertEqual((line.quantity, line.price, line.value.to_storage_text(), line.completeness),
+                         (ExactValue("7"), ExactValue("10.25"), "287/4", "complete"))
+
+    def test_fake_currency_conversion_is_explicit(self):
+        rate = self.service.save_exchange_rate(ExchangeRateInput(
+            "EUR", "USD", date(2025, 12, 31), ExactValue("1.1"), "synthetic", "2025-12-31T18:00:00+00:00",
+        ))
+        result = self.service.convert_currency(CurrencyConversionInput(
+            ExactValue("3"), "EUR", "USD", rate.rate_id, self.service.data_revision,
+        ))
+        self.assertEqual((result.converted, result.converted_amount.to_storage_text()), (True, "33/10"))
+
     def test_fake_search_filters_counterparty_and_purpose(self):
         row = TransactionSummary("field-search", date(2026, 1, 1), "TRANSFER", "Übertrag", counterparty="Beispiel GmbH", purpose="Sparplan")
         self.service.transactions[row.event_id] = row
@@ -63,9 +94,21 @@ class ApplicationContractTests(unittest.TestCase):
         summary = TransactionSummary("categorized-fake", date(2026, 2, 1), "CREDIT", "Gutschrift", amount=ExactValue("5"),
                                      currency="EUR", counterparty="Example GmbH")
         self.service.transactions[summary.event_id] = summary
+        security_only = TransactionSummary("categorized-fake-security", date(2026, 2, 1), "BUY", "Wertpapierkauf",
+                                           account_ids=("demo-depot",), instrument_ids=("demo-fund",),
+                                           quantity=ExactValue("1"), quantity_instrument_id="demo-fund",
+                                           counterparty="Example GmbH")
+        self.service.transactions[security_only.event_id] = security_only
         rule = self.service.save_cash_flow_category_rule(CashFlowCategoryRuleInput("example gmbh", income.category_id))
+        listed_rules = self.service.list_cash_flow_category_rules(limit=1)
+        self.assertEqual(listed_rules.items, (rule,))
+        self.assertEqual(listed_rules.data_revision, self.service.data_revision)
         suggested, = self.service.search_transactions(Search(category_id=income.category_id)).items
         self.assertEqual((suggested.category_source, suggested.category_rule_id), ("rule", rule.rule_id))
+        self.assertNotIn(security_only.event_id, self.service.event_category_assignments)
+        with self.assertRaises(ApplicationError):
+            self.service.assign_cash_flow_category(AssignCashFlowCategory(
+                security_only.event_id, income.category_id, self.service.data_revision))
         self.service.assign_cash_flow_category(AssignCashFlowCategory(summary.event_id, spending.category_id, self.service.data_revision))
         manual, = self.service.search_transactions(Search(category_id=spending.category_id)).items
         self.assertEqual((manual.category_id, manual.category_source), (spending.category_id, "manual"))
@@ -159,6 +202,10 @@ class ApplicationContractTests(unittest.TestCase):
         self.assertEqual(page.items[0].operation, "create")
         self.assertIn("Audit Demo", page.items[0].after_json)
         first = self.service.list_audit_changes(entity_type="account", limit=1)
+        with self.assertRaises(ApplicationError) as changed_filter:
+            self.service.list_audit_changes(entity_type="account", entity_id="different-account",
+                                            cursor=first.next_cursor, limit=1)
+        self.assertEqual(changed_filter.exception.code, ErrorCode.STALE_REVISION)
         self.service._record_audit("account", "synthetic-late-change", "create", None, {"name": "late"})
         second = self.service.list_audit_changes(entity_type="account", cursor=first.next_cursor, limit=1)
         self.assertEqual(second.items[0].entity_id, account.account_id)
@@ -234,6 +281,13 @@ class ApplicationContractTests(unittest.TestCase):
         self.assertEqual(saved.revision,1)
         self.assertEqual(self.service.get_fund_characteristic("demo-fund",date(2026,12,31)),saved)
         self.assertIsNone(self.service.get_fund_characteristic("demo-fund",date(2025,12,31)))
+        conflicting = self.service.save_fund_characteristic(FundCharacteristicInput(
+            "demo-fund","mixed",ExactValue("0.15"),date(2026,1,1),None,"demo-dividend-note",None))
+        self.assertEqual(conflicting.revision,1)
+        self.assertIsNone(self.service.get_fund_characteristic("demo-fund",date(2026,12,31)))
+        self.service.save_fund_characteristic(FundCharacteristicInput(
+            "demo-fund","equity",ExactValue("0.3"),date(2026,1,1),None,"demo-dividend-note",1))
+        self.assertEqual(self.service.get_fund_characteristic("demo-fund",date(2026,12,31)),saved)
         with self.assertRaises(ApplicationError) as stale:
             self.service.save_fund_characteristic(FundCharacteristicInput("demo-fund","equity",ExactValue("0.25"),date(2026,1,1),None,"demo-buy-note",None))
         self.assertEqual(stale.exception.code,ErrorCode.STALE_REVISION)

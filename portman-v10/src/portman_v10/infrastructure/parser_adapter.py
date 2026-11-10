@@ -37,6 +37,7 @@ V10_UNREFERENCED_CASH_INCOME_HANDLERS = frozenset({
     ("user.comdirect-ertraege", "dividendengutschrift", "DIVIDEND"),
     ("user.comdirect-ertraege", "ertragsgutschrift", "DIVIDEND"),
 })
+ACCOUNT_BALANCE_ISSUES = frozenset({"BALANCE_MISMATCH", "OVERVIEW_BALANCE_MISMATCH"})
 V10_EXECUTABLE_COMDIRECT_PLUGINS = frozenset({"user.comdirect-ertraege", "comdirect.finanzreport", "portfolio-performance.comdirect"})
 # Diese Handler dürfen in V10 eine Vorschau erzeugen. Das ist keine pauschale
 # Buchungsfreigabe: Nicht explizit in V10_BOOKING_HANDLER_KINDS aufgeführte
@@ -191,9 +192,32 @@ class PortmanParserAdapter:
             raise ApplicationError(ErrorCode.PARSER_ERROR, "Ausgewählter Parserhandler ist fehlgeschlagen") from error
 
         validation_issues = tuple(validate_parsed_document(result))
-        issues = tuple((*result.issues, *validation_issues))
+        issues = tuple(dict.fromkeys((*result.issues, *validation_issues)))
         evidence_by_id = {item.evidence_id: item for item in result.evidence}
-        warnings = tuple(PreviewIssue(item.code, item.severity.value, item.message, item.evidence_id) for item in issues)
+        known_event_ids = {event.event_id for event in result.events}
+        document_issues = tuple(issue for issue in issues if issue.event_id is None or issue.event_id not in known_event_ids)
+        account_by_evidence: dict[str, set[str]] = {}
+        for account in result.accounts:
+            for field_name in ("iban", "account_number", "currency", "account_name"):
+                field_value = getattr(account, field_name, None)
+                for evidence_id in getattr(field_value, "evidence_ids", ()):
+                    account_by_evidence.setdefault(evidence_id, set()).add(account.account_id)
+        for balance in result.account_balances:
+            for field_name in ("as_of", "amount", "currency"):
+                for evidence_id in getattr(getattr(balance, field_name, None), "evidence_ids", ()):
+                    account_by_evidence.setdefault(evidence_id, set()).add(balance.account_id)
+        scoped_document_issues: dict[str, list] = {}
+        unscoped_balance_errors = []
+        for issue in document_issues:
+            if issue.severity.value != "ERROR" or issue.code not in ACCOUNT_BALANCE_ISSUES:
+                continue
+            affected_accounts = account_by_evidence.get(issue.evidence_id, set()) if issue.evidence_id else set()
+            if len(affected_accounts) == 1:
+                account_id = next(iter(affected_accounts))
+                scoped_document_issues.setdefault(account_id, []).append(issue)
+            else:
+                unscoped_balance_errors.append(issue)
+        warnings = tuple(PreviewIssue(item.code, item.severity.value, item.message, item.evidence_id) for item in document_issues)
         information_handler = handler_key in V10_INFORMATION_HANDLERS or bool(result.events) and all(
             event.kind in V10_INFORMATION_TYPES and not event.cash_movements and not (event.tax_events and event.security_movements)
             for event in result.events
@@ -203,19 +227,21 @@ class PortmanParserAdapter:
             return ImportDocumentResult(document_id, name, "needs_review", detection.document_type, result.plugin_id,
                                         result.plugin_version, result.handler_id, result.schema_version,
                                         tuple(issue.message for issue in (*warnings, warning)), ErrorCode.INCOMPLETE_RESULT,
-                                        self.package_version, self.api_version, preparation_version), (), (*warnings, warning)
+                                        self.package_version, self.api_version, preparation_version, warnings), (), (*warnings, warning)
         candidate_items = []
         candidate_parser_accounts = []
-        relevant_document_issues = []
         for event in result.events:
-            event_issues = tuple(issue for issue in issues if issue.event_id in {None, event.event_id})
+            event_issues = tuple(issue for issue in issues if issue.event_id == event.event_id)
+            parser_account_ids = {movement.account_id for movement in event.cash_movements if movement.account_id}
+            account_issues = tuple(issue for account_id in parser_account_ids for issue in scoped_document_issues.get(account_id, ()))
+            blocking_issues = tuple((*account_issues, *unscoped_balance_errors))
+            scoped_issues = tuple(dict.fromkeys((*event_issues, *blocking_issues)))
             saldo_neutral_tax = handler_key in V10_SALDO_NEUTRAL_TAX_HANDLERS and not event.cash_movements
-            relevant_issues = self._relevant_issues(event, event_issues)
+            relevant_issues = self._relevant_issues(event, scoped_issues)
             if saldo_neutral_tax:
                 transaction_requirements = {"COMDIRECT_SECURITY_MISSING", "COMDIRECT_QUANTITY_MISSING", "COMDIRECT_SETTLEMENT_MISSING",
                                             "COMDIRECT_TRADE_VALUES_UNRESOLVED", "PP_SECURITY_MISSING", "PP_QUANTITY_MISSING", "PP_SETTLEMENT_MISSING"}
                 relevant_issues = tuple(issue for issue in relevant_issues if issue.code not in transaction_requirements)
-            relevant_document_issues.extend(relevant_issues)
             event_warnings = tuple(PreviewIssue(value.code, value.severity.value, value.message, value.evidence_id) for value in relevant_issues)
             item = self._event_preview(document_id, name, detection, result, event, evidence_by_id, event_warnings, account_hint,
                                        preparation_version, check_exchange_rates=handler_key in V10_BOOKING_HANDLER_KINDS and bool(event.trades))
@@ -261,12 +287,35 @@ class PortmanParserAdapter:
                     identifier if identifier and len(identifier) != 12 else None, None,
                 )
                 quantity = _exact(_value(position.quantity.value))
+                market_value = _exact(_value(position.market_value.value))
+                market_value_currency = _value(position.currency.value)
+                purchase_value = _exact(_value(position.purchase_value.value))
+                purchase_value_currency = _value(position.purchase_value_currency.value)
+                gain_loss = _exact(_value(position.gain_loss.value))
+                accrued_interest = _exact(_value(position.accrued_interest.value))
+                financial_evidence_ids = tuple(dict.fromkeys(
+                    evidence_id for field_value in (position.market_value, position.currency, position.purchase_value,
+                                                    position.purchase_value_currency, position.gain_loss, position.accrued_interest)
+                    for evidence_id in field_value.evidence_ids
+                ))
                 report_positions.append(PreviewReportPosition(
                     instrument_id, identifier, str(security_name) if security_name else None, quantity,
                     tuple(position.quantity.evidence_ids) + tuple(position.security_id.evidence_ids),
+                    market_value, str(market_value_currency) if market_value_currency else None,
+                    purchase_value, str(purchase_value_currency) if purchase_value_currency else None,
+                    gain_loss, accrued_interest, financial_evidence_ids,
                 ))
-            snapshot_evidence_ids = tuple(dict.fromkeys(evidence_id for position in snapshot.positions
-                                                        for evidence_id in position.quantity.evidence_ids + position.security_id.evidence_ids))
+            snapshot_evidence_ids = tuple(dict.fromkeys((
+                *snapshot.total_value.evidence_ids,
+                *(evidence_id for position in snapshot.positions
+                  for field_value in (position.security_id, position.security_name, position.quantity, position.market_value,
+                                      position.currency, position.price, position.price_date, position.custody_type,
+                                      position.purchase_value, position.purchase_value_currency, position.gain_loss,
+                                      position.accrued_interest)
+                  for evidence_id in field_value.evidence_ids),
+            )))
+            snapshot_warnings = tuple(PreviewIssue(issue.code, issue.severity.value, issue.message, issue.evidence_id)
+                                      for issue in document_issues if issue.evidence_id in set(snapshot_evidence_ids))
             missing = []
             if not snapshot_as_of:
                 missing.append("belegter Reportstichtag fehlt")
@@ -292,7 +341,7 @@ class PortmanParserAdapter:
                 document_id=document_id, document_name=name, document_type=detection.document_type,
                 plugin_id=result.plugin_id, plugin_version=result.plugin_version, handler_id=result.handler_id,
                 parser_schema_version=result.schema_version, suggested_kind="depot_report_snapshot",
-                warnings=warnings, missing_fields=tuple(missing),
+                warnings=snapshot_warnings, missing_fields=tuple(missing),
                 source_evidence=tuple(PreviewEvidence(item.evidence_id, item.page_number, item.field, item.excerpt, item.source_ref)
                                       for evidence_id in snapshot_evidence_ids if (item := evidence_by_id.get(evidence_id)) is not None),
                 review_status="needs_review" if missing or warnings else "complete_candidate",
@@ -305,13 +354,11 @@ class PortmanParserAdapter:
             balance_checks = self._finanzreport_balance_checks(result, evidence_by_id, account_hint)
 
         information = information_handler
-        relevant_issues = tuple(dict.fromkeys((*relevant_document_issues, *(issue for issue in issues if issue.event_id is None))))
-        warnings = tuple(PreviewIssue(item.code, item.severity.value, item.message, item.evidence_id) for item in relevant_issues)
-        status = "information" if information else "needs_review" if relevant_issues or not result.events or any(item.review_status == "needs_review" for item in candidate_items) else "parsed"
+        status = "information" if information else "needs_review" if document_issues or not result.events or any(item.review_status == "needs_review" for item in candidate_items) else "parsed"
         document_result = ImportDocumentResult(document_id, name, status, detection.document_type, result.plugin_id,
                                                result.plugin_version, result.handler_id, result.schema_version,
-                                               tuple(issue.message for issue in warnings), None, self.package_version,
-                                               self.api_version, preparation_version)
+                                               tuple(dict.fromkeys(issue.message for issue in document_issues)), None, self.package_version,
+                                               self.api_version, preparation_version, warnings)
         if information and not candidate_items:
             # Snapshots and account/depot reports describe a state, never a purchase or cash booking.
             candidate_items.append(PreviewItem(
@@ -320,7 +367,7 @@ class PortmanParserAdapter:
                 document_id=document_id, document_name=name, document_type=detection.document_type,
                 plugin_id=result.plugin_id, plugin_version=result.plugin_version, handler_id=result.handler_id,
                 parser_schema_version=result.schema_version, suggested_kind="information",
-                review_status="information", warnings=warnings,
+                review_status="information", warnings=(),
                 original_text="\n".join(page.text for page in document.pages)[:12000],
                 parser_package_version=self.package_version, parser_api_version=self.api_version,
                 extraction_preparation_version=preparation_version,
@@ -332,7 +379,7 @@ class PortmanParserAdapter:
                 document_id=document_id, document_name=name, document_type=detection.document_type,
                 plugin_id=result.plugin_id, plugin_version=result.plugin_version, handler_id=result.handler_id,
                 parser_schema_version=result.schema_version, suggested_kind="information", review_status="information",
-                warnings=warnings, original_text="\n".join(page.text for page in document.pages)[:12000],
+                warnings=(), original_text="\n".join(page.text for page in document.pages)[:12000],
                 parser_package_version=self.package_version, parser_api_version=self.api_version,
                 extraction_preparation_version=preparation_version,
             ))
@@ -502,7 +549,8 @@ class PortmanParserAdapter:
                     assignment = "user_hint"
                     account_ids.add(matched)
             account_reference = iban or (_value(source_account.account_number.value) if source_account else None) or movement.account_ref or None
-            movement_date = event.event_date
+            movement_date = _value(event.event_date)
+            movement_date = movement_date if isinstance(movement_date, date) else None
             movement_date_meaning = "event_date"
             if detection.plugin_id == "baader.pdf" and len(event.trades) == 1:
                 value_date = _value(event.trades[0].value_date)
@@ -559,7 +607,8 @@ class PortmanParserAdapter:
                     matched_account = account_hint
                     assignment = "user_hint"
                     account_ids.add(matched_account)
-            movement_date = event.event_date
+            movement_date = _value(event.event_date)
+            movement_date = movement_date if isinstance(movement_date, date) else None
             movement_date_meaning = "event_date"
             if detection.plugin_id == "baader.pdf" and len(event.trades) == 1:
                 trade_date = _value(event.trades[0].trade_date)
@@ -660,7 +709,9 @@ class PortmanParserAdapter:
                         f"EZB-Referenzkurs für {base_currency}/{quote_currency} am {rate_as_of.isoformat()} nicht verfügbar; Gegenprüfung entfällt.", evidence_id,
                     ))
 
-        dates = [PreviewDate(event.event_date, "event_date", "not_found" if event.event_date is None else None)]
+        event_date = _value(event.event_date)
+        dates = [PreviewDate(event_date if isinstance(event_date, date) else None, "event_date",
+                             "not_found" if not isinstance(event_date, date) else None)]
         for trade in event.trades:
             for key, meaning in (("trade_date", "trade_date"), ("execution_date", "execution_date"), ("value_date", "value_date")):
                 raw_value = getattr(trade, key)
@@ -720,6 +771,8 @@ class PortmanParserAdapter:
         missing = []
         if not movements:
             missing.append("bestandswirksame Geld- oder Mengenposition")
+        if movements and not any(value.value is not None for value in dates) and not any(movement.date is not None for movement in movements):
+            missing.append("belegtes Buchungsdatum fehlt")
         if (detection.plugin_id, detection.handler_id, event.kind) == (
                 "user.comdirect-ertraege", "wertpapierverkauf", "SELL"):
             quantities = tuple(movement for movement in movements if movement.movement_type == "quantity")

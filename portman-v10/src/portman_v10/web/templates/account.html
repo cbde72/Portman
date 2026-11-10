@@ -43,8 +43,10 @@
     {% if holdings.hidden_zero %}<p><small>{{ holdings.hidden_zero }} ausgebuchte Position{% if holdings.hidden_zero != 1 %}en{% endif %} (Bestand 0) ausgeblendet.</small></p>{% endif %}
     {% if holdings.reference %}
       <p id="depot-reference">Referenzkonto <a href="{{ holdings.reference.url }}">{{ holdings.reference.name }}</a>:
-        {% for line in holdings.reference.lines %}<span class="amount{% if line.tone %} amount-{{ line.tone }}{% endif %}">{{ line.value }}{% if line.value != "Unbekannt" %} {{ line.unit }}{% endif %}</span>{% if line.flag %} <span class="check-point">({{ line.completeness }})</span>{% endif %}{% if not loop.last %} · {% endif %}{% else %}<span class="check-point">Stand unbekannt</span>{% endfor %}
+        {% set ns = namespace(no_start=not holdings.reference.lines) %}
+        {% for line in holdings.reference.lines %}{% if line.no_start %}{% set ns.no_start = true %}<span class="check-point">Saldo{% if line.unit %} {{ line.unit }}{% endif %} unbekannt</span>{% else %}<span class="amount{% if line.tone %} amount-{{ line.tone }}{% endif %}">{{ line.value }}{% if line.value != "Unbekannt" %} {{ line.unit }}{% endif %}</span>{% if line.flag %} <span class="check-point">({{ line.completeness }})</span>{% endif %}{% endif %}{% if not loop.last %} · {% endif %}{% else %}<span class="check-point">Stand unbekannt</span>{% endfor %}
       </p>
+      {% if ns.no_start %}<p id="reference-no-start"><small>Für das Referenzkonto ist vor diesem Stichtag kein Ausgangsstand belegt; ohne Eröffnungsbestand bleibt der Saldo unbekannt statt 0, auch wenn Buchungen vorhanden sind. <a href="{{ holdings.reference.opening_url }}">Eröffnungsbestand erfassen</a> (z. B. „Alter Saldo“ aus dem ersten Finanzreport) oder einen späteren Stichtag wählen.</small></p>{% endif %}
     {% endif %}
     <p><small>Stände aus dem Bestandsindex; unbekannte Werte werden nicht als 0 angezeigt. Keine Kurse oder Marktwerte.</small></p>
     {% set history = holdings.history %}

@@ -286,8 +286,60 @@ def _create_params(item, name, isin, wkn):
     return {key: value for key, value in (("name", name), ("isin", isin), ("wkn", wkn)) if value}
 
 
+def _report_position_create_params(position):
+    """Vorbelegung „Instrument anlegen“ für eine Finanzreport-Depotposition ohne Stammsatz.
+
+    Wie der Parseradapter: 12-stellige Kennung als ISIN, sonst als WKN. Nur belegte Werte, nichts ergänzt.
+    """
+    identifier = (position.security_id or "").strip()
+    if not identifier:
+        return None
+    key = "isin" if len(identifier) == 12 else "wkn"
+    name = (position.security_name or "").strip()
+    return {key: identifier, **({"name": name} if name else {})}
+
+
+def _shared_document_warnings(preview) -> dict[str, set]:
+    """Meldungen, die an jedem Kandidaten eines Belegs gleich hängen (Dokumentmeldungen des Parsers, V10-82).
+
+    Nur Darstellung: sie stehen einmal beim Beleg statt an jeder Karte; Inhalt und Sperrwirkung bleiben unverändert.
+    """
+    by_document: dict[str, list] = {}
+    for item in preview.items:
+        by_document.setdefault(item.document_id, []).append(item)
+    shared = {}
+    for document_id, items in by_document.items():
+        if len(items) < 2:
+            continue
+        common = set(items[0].warnings)
+        for item in items[1:]:
+            common &= set(item.warnings)
+        common = {value for value in common if value.code != "FINANZREPORT_NO_MATCH"}
+        if common:
+            shared[document_id] = common
+    return shared
+
+
+def _document_warning_views(preview) -> tuple[dict, ...]:
+    shared = _shared_document_warnings(preview)
+    views = []
+    for document_id, values in shared.items():
+        items = [item for item in preview.items if item.document_id == document_id]
+        first = items[0]
+        messages = sorted(({"severity": value.severity, "code": value.code, "message": value.message,
+                            "count": first.warnings.count(value)} for value in values),
+                          key=lambda value: (value["severity"] != "ERROR", value["code"]))
+        views.append({"document_name": first.document_name or document_id, "candidates": len(items), "messages": tuple(messages)})
+    return tuple(views)
+
+
+SHARED_WARNING_BLOCKER = ("Belegmeldungen (oben unter „Meldungen zum Beleg“) verhindern die automatische Neuanlage. "
+                          "Bereits gebucht? Bestehender Buchung zuordnen. Sonst „Ignorieren“ und den Beleg nach Klärung erneut importieren.")
+
+
 def _present_preview(workflow: ImportWorkflow, preview):
     presented = []
+    shared_warnings = _shared_document_warnings(preview)
     decisions = {value.candidate_id: value.decision.decision for value in preview.decisions}
     decided_targets = {value.candidate_id: value.decision.target_id for value in preview.decisions if value.decision.decision == "link"}
     auto = _auto_actions(workflow, preview)
@@ -334,28 +386,40 @@ def _present_preview(workflow: ImportWorkflow, preview):
         } for value in item.warnings)
         finanzreport = _is_finanzreport_row(item)
         unmatched_blocker = _unmatched_blocker(item) if finanzreport else None
+        document_shared = shared_warnings.get(item.document_id, set())
+        own_warnings = [value for value in item.warnings if value not in document_shared]
+        if (unmatched_blocker and document_shared and not item.conflicts and item.movements and all(m.account_id for m in item.movements)
+                and all(_is_bank_reference_point(value) for value in item.missing_fields)
+                and all(value.code == "FINANZREPORT_NO_MATCH" for value in own_warnings)):
+            unmatched_blocker = SHARED_WARNING_BLOCKER
         auto_action = auto.get(item.candidate_id)
         baader = _is_baader_trade(item)
         waived = finanzreport and (decisions.get(item.candidate_id) in FINANZREPORT_DECISIONS or auto_action is not None)
         baader_linked = baader and decisions.get(item.candidate_id) == "link" and _baader_linkable(item)
+        # Reportzeilen haben nie eine Bankreferenz; das erklärt der Hinweis „Referenzlose Reportzeile“ an der Karte.
         checks = list(f"Prüfen: {value}" for value in item.missing_fields
-                      if not (waived and _is_bank_reference_point(value)) and not (baader_linked and value == EXPECTED_ONLY_MISSING))
+                      if not ((waived or finanzreport) and _is_bank_reference_point(value)) and not (baader_linked and value == EXPECTED_ONLY_MISSING))
         linked = _link_resolves_conflicts(item, decisions.get(item.candidate_id))
         if not linked and auto_action != "link":
             # Nach „Als Ergänzungsbeleg zuordnen“ ist der Dublettenhinweis geklärt; die Entscheidung steht darüber.
             checks.extend(f"Prüfen: {value.message}" for value in item.conflicts)
         # Der Kein-Treffer-Hinweis begründet die automatische Neuanlage; er steht dort statt als Prüfpunkt.
-        checks.extend(f"Prüfen: {value['message']}" for value in warnings if value["severity"] in {"WARNING", "ERROR"}
-                      and not (auto_action == "create" and value["code"] == "FINANZREPORT_NO_MATCH"))
+        # Belegweite Meldungen stehen einmal beim Beleg; Kein-Treffer ist bei Reportzeilen Begründung, kein eigener Prüfpunkt.
+        checks.extend(f"Prüfen: {value.message}" for value in own_warnings if value.severity in {"WARNING", "ERROR"}
+                      and not ((auto_action == "create" or finanzreport) and value.code == "FINANZREPORT_NO_MATCH"))
         decision_missing = item.review_status not in NO_DECISION_STATUSES and item.candidate_id not in decisions and auto_action is None
         ignored = decisions.get(item.candidate_id) == "ignore"
         if ignored:
             # Ignorierte Kandidaten bucht commit_import nicht; ihre Prüfpunkte blockieren die Übernahme nicht mehr.
             checks = []
+        blocker_in_checks = False
         if decision_missing and finanzreport:
-            checks.insert(0, "Prüfen: Entscheidung fehlt – referenzlose Reportzeile: als neue Buchung übernehmen, zuordnen oder ignorieren"
-                          if unmatched_blocker is None or item.conflicts else
-                          "Prüfen: Entscheidung fehlt – Zeile kann so nicht gebucht werden; „Ignorieren“ wählen oder Ursache beheben")
+            if unmatched_blocker is None or item.conflicts:
+                checks.insert(0, "Prüfen: Entscheidung fehlt – referenzlose Reportzeile: als neue Buchung übernehmen, zuordnen oder ignorieren")
+            else:
+                # Eine Zeile statt Entscheidungshinweis plus gesondertem Sperrgrund.
+                checks.insert(0, f"Prüfen: Entscheidung fehlt – {unmatched_blocker}")
+                blocker_in_checks = True
         elif decision_missing and baader:
             checks.insert(0, "Prüfen: Entscheidung fehlt – Baader-Abrechnung nur als Zweitbeleg einer vorhandenen Kauf-/Verkaufsbuchung zuordnen oder ignorieren"
                           if _baader_linkable(item) else
@@ -394,6 +458,7 @@ def _present_preview(workflow: ImportWorkflow, preview):
                     "identifier": position.security_id or "",
                     "quantity": _quantity_text(position.quantity),
                     "mapped": bool(position.instrument_id),
+                    "create": _report_position_create_params(position) if not position.instrument_id else None,
                     "evidence": ", ".join(position.evidence_ids),
                 })
             report_snapshot = {
@@ -427,6 +492,7 @@ def _present_preview(workflow: ImportWorkflow, preview):
             "decision": decisions.get(item.candidate_id),
             "finanzreport": finanzreport,
             "unmatched_blocker": unmatched_blocker,
+            "blocker_in_checks": blocker_in_checks,
             "related_event": next((value.related_event_id for value in item.conflicts if value.related_event_id), None),
             "instruments": _instrument_summaries(workflow, item),
             "movements": tuple(movements),
@@ -980,6 +1046,7 @@ def create_app(
             job=job,
             documents=documents,
             preview=_present_preview(workflow, preview) if preview else (),
+            document_warnings=_document_warning_views(preview) if preview and not commit_report else (),
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
             has_preview=preview is not None,
             preview_revision=preview.revision if preview else 0,
@@ -2103,8 +2170,10 @@ def create_app(
                 reference_name = "Konto nicht verfügbar"
             result["reference"] = {
                 "name": reference_name, "url": url_for("account_detail", account_id=reference_id, date=as_of.isoformat()),
-                "lines": tuple(line_view(line, line.currency or "") for line in overview.lines
-                               if line.account_id == reference_id and line.instrument_id is None),
+                # Ohne Betrag und mit Status „unbekannt“ fehlt laut Schnittstelle.md der belegte Ausgangsstand (Eröffnung).
+                "lines": tuple({**line_view(line, line.currency or ""), "no_start": line.value is None and line.completeness == "unknown"}
+                               for line in overview.lines if line.account_id == reference_id and line.instrument_id is None),
+                "opening_url": url_for("account_detail", account_id=reference_id) + "#opening-form",
             }
         return result
 

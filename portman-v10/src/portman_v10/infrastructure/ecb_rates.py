@@ -1,0 +1,121 @@
+"""Lesender Abgleich belegter Wechselkurse mit EZB-Referenzwerten."""
+
+from __future__ import annotations
+
+import csv
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal, InvalidOperation
+from io import StringIO
+from threading import RLock
+from time import monotonic
+from typing import Callable, Literal
+from urllib.error import URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+
+ECB_DATA_URL = "https://data-api.ecb.europa.eu/service/data/EXR/"
+ECB_REFERENCE_THRESHOLD_PERCENT = Decimal("2")
+
+
+@dataclass(frozen=True, slots=True)
+class EcbRateCheck:
+    status: Literal["within_tolerance", "deviation", "unavailable"]
+
+
+class EcbReferenceRateCache:
+    """Hält Tageskurse nur im Prozess; ein Ausfall ändert keine Importdaten."""
+
+    def __init__(self, timeout_seconds: float = 6.0, cache_seconds: float = 21600.0,
+                 opener: Callable = urlopen):
+        if timeout_seconds <= 0 or cache_seconds <= 0:
+            raise ValueError("Zeitlimits müssen positiv sein")
+        self._timeout_seconds = timeout_seconds
+        self._cache_seconds = cache_seconds
+        self._opener = opener
+        self._cache: dict[tuple[date, str], tuple[Decimal | None, float]] = {}
+        self._lock = RLock()
+
+    def compare(self, base_currency: str, quote_currency: str, rate_date: date,
+                printed_rate: Decimal) -> EcbRateCheck:
+        base, quote = base_currency.strip().upper(), quote_currency.strip().upper()
+        if (len(base) != 3 or not base.isalpha() or len(quote) != 3 or not quote.isalpha()
+                or base == quote or not printed_rate.is_finite() or printed_rate <= 0):
+            return EcbRateCheck("unavailable")
+
+        euro_rates = self._get_euro_rates(rate_date, {base, quote} - {"EUR"})
+        if euro_rates is None:
+            return EcbRateCheck("unavailable")
+        base_per_eur = Decimal(1) if base == "EUR" else euro_rates.get(base)
+        quote_per_eur = Decimal(1) if quote == "EUR" else euro_rates.get(quote)
+        if base_per_eur is None or quote_per_eur is None:
+            return EcbRateCheck("unavailable")
+
+        # ECB gives quote-currency units per EUR. Cross-multiplication avoids
+        # rounding a potentially recurring cross-rate before applying the limit.
+        scaled_difference = abs(printed_rate * base_per_eur - quote_per_eur) * Decimal(100)
+        if scaled_difference > ECB_REFERENCE_THRESHOLD_PERCENT * quote_per_eur:
+            return EcbRateCheck("deviation")
+        return EcbRateCheck("within_tolerance")
+
+    def _get_euro_rates(self, rate_date: date, currencies: set[str]) -> dict[str, Decimal] | None:
+        if not currencies:
+            return {}
+        now = monotonic()
+        missing = set()
+        cached: dict[str, Decimal | None] = {}
+        with self._lock:
+            for currency in currencies:
+                entry = self._cache.get((rate_date, currency))
+                if entry is None or entry[1] <= now:
+                    missing.add(currency)
+                else:
+                    cached[currency] = entry[0]
+
+        if missing:
+            try:
+                fetched = self._fetch_euro_rates(rate_date, missing)
+            except (OSError, URLError, TimeoutError, ValueError, InvalidOperation, csv.Error):
+                fetched = None
+            expiry = now + min(self._cache_seconds, 60.0) if fetched is None else now + self._cache_seconds
+            with self._lock:
+                for currency in missing:
+                    value = fetched.get(currency) if fetched is not None else None
+                    self._cache[(rate_date, currency)] = (value, expiry)
+                    cached[currency] = value
+
+        if any(value is None for value in cached.values()):
+            return None
+        return {currency: value for currency, value in cached.items() if value is not None}
+
+    def _fetch_euro_rates(self, rate_date: date, currencies: set[str]) -> dict[str, Decimal]:
+        codes = sorted(currencies)
+        if any(len(code) != 3 or not code.isalpha() for code in codes):
+            raise ValueError("Ungültiger Währungscode")
+        series_key = f"D.{'+'.join(codes)}.EUR.SP00.A"
+        query = urlencode({"startPeriod": rate_date.isoformat(), "endPeriod": rate_date.isoformat(), "format": "csvdata"})
+        request = Request(
+            f"{ECB_DATA_URL}{series_key}?{query}",
+            headers={"Accept": "text/csv", "User-Agent": "PortmanV10/0.1"},
+        )
+        with self._opener(request, timeout=self._timeout_seconds) as response:
+            payload = response.read().decode("utf-8-sig")
+
+        result: dict[str, Decimal] = {}
+        ambiguous: set[str] = set()
+        for row in csv.DictReader(StringIO(payload)):
+            if row.get("TIME_PERIOD") != rate_date.isoformat():
+                continue
+            currency = (row.get("CURRENCY") or "").strip().upper()
+            if currency not in currencies or currency in ambiguous:
+                continue
+            value = Decimal((row.get("OBS_VALUE") or "").strip())
+            if not value.is_finite() or value <= 0:
+                continue
+            if currency in result and result[currency] != value:
+                result.pop(currency)
+                ambiguous.add(currency)
+                continue
+            result[currency] = value
+        return result

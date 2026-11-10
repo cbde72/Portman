@@ -2,6 +2,7 @@
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 import json
+import logging
 from pathlib import Path
 import sqlite3
 from threading import Event, RLock
@@ -17,6 +18,8 @@ from portman_v10.infrastructure.document_storage import DocumentStorage
 from portman_v10.infrastructure.parser_adapter import PortmanParserAdapter
 from portman_v10.infrastructure.preview_codec import decode_preview, encode_preview
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
+
+logger = logging.getLogger(__name__)
 
 
 class ImportWorkflow:
@@ -184,6 +187,7 @@ class ImportWorkflow:
         except ApplicationError:
             raise
         except Exception as error:
+            logger.exception("Unerwarteter Fehler beim Importcommit (import_id=%s)", command.import_id)
             raise ApplicationError(ErrorCode.STORAGE_ERROR, "Import konnte nicht atomar übernommen werden") from error
 
     def list_imports(self, cursor: str | None = None, limit: int = 100) -> ImportPage:

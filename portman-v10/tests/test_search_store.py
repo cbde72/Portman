@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 from portman_v10.application.contracts import (
     AccountInput, ApplicationError, AssignCashFlowCategory, CashFlowCategoryInput, CashFlowCategoryRuleInput,
-    CashFlowClassificationInput, ErrorCode, InstrumentInput, Search,
+    CashFlowClassificationInput, CurrencyConversionInput, ErrorCode, ExchangeRateInput, InstrumentInput,
+    MarketPriceInput, OpeningBalanceInput, Search,
 )
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.sqlite_store import (
@@ -69,6 +70,56 @@ class SearchStoreTests(unittest.TestCase):
         self.assertEqual(self.store.search_transactions(Search()).items[0].event_id, "event-c")
         visible_active = self.store.search_transactions(Search(include_inactive_accounts=False))
         self.assertEqual({item.event_id for item in visible_active.items}, {"event-a", "event-b", "event-incomplete"})
+
+    def test_change_feed_pages_manual_entity_changes_and_rejects_stale_cursor(self):
+        first = self.store.list_changes_since(1, limit=2)
+        self.assertEqual(len(first.items), 2)
+        self.assertIsNotNone(first.next_cursor)
+        self.assertTrue(all(item.revision <= first.data_revision for item in first.items))
+        next_page = self.store.list_changes_since(1, cursor=first.next_cursor, limit=2)
+        self.assertEqual(next_page.data_revision, first.data_revision)
+        self.assertNotEqual(first.items, next_page.items)
+
+        self.store.save_account(AccountInput("New feed account", "cash", "checking", "Bank C", "EUR"), None)
+        with self.assertRaises(ApplicationError) as stale:
+            self.store.list_changes_since(1, cursor=first.next_cursor, limit=2)
+        self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
+
+    def test_market_value_uses_exact_price_and_reports_source_conflict(self):
+        as_of = date(2026, 5, 1)
+        self.store.record_opening(OpeningBalanceInput(
+            "market-value-opening", self.depot.account_id, date(2026, 4, 30),
+            instrument_id=self.instrument.instrument_id, quantity=ExactValue("1"), acquired_on=date(2026, 4, 30),
+        ))
+        unknown = self.store.get_market_values(as_of, (self.depot.account_id,)).lines[0]
+        self.assertEqual((unknown.completeness, unknown.value), ("unknown", None))
+        self.store.save_market_price(MarketPriceInput(
+            self.instrument.instrument_id, as_of, ExactValue("12.25"), "EUR", "Quelle A", "2026-05-01T18:00:00+00:00", "complete",
+        ))
+        line = self.store.get_market_values(as_of, (self.depot.account_id,)).lines[0]
+        self.assertEqual((line.quantity, line.price, line.currency, line.value.to_storage_text()),
+                         (ExactValue("3"), ExactValue("12.25"), "EUR", "147/4"))
+        self.store.save_market_price(MarketPriceInput(
+            self.instrument.instrument_id, as_of, ExactValue("13"), "EUR", "Quelle B", "2026-05-01T18:05:00+00:00", "complete",
+        ))
+        conflict = self.store.get_market_values(as_of, (self.depot.account_id,)).lines[0]
+        self.assertEqual((conflict.completeness, conflict.value, set(conflict.sources)), ("incomplete", None, {"Quelle A", "Quelle B"}))
+
+    def test_currency_conversion_is_explicit_exact_and_revision_bound(self):
+        rate = self.store.save_exchange_rate(ExchangeRateInput(
+            "EUR", "USD", date(2026, 5, 1), ExactValue("1.1"), "Quelle FX", "2026-05-01T18:00:00+00:00",
+        ))
+        revision = self.store.list_changes_since(0).data_revision
+        converted = self.store.convert_currency(CurrencyConversionInput(ExactValue("3"), "EUR", "USD", rate.rate_id, revision))
+        self.assertEqual((converted.converted, converted.converted_amount.to_storage_text(), converted.to_currency), (True, "33/10", "USD"))
+        inverse = self.store.convert_currency(CurrencyConversionInput(ExactValue("3.3"), "USD", "EUR", rate.rate_id, revision))
+        self.assertEqual(inverse.converted_amount.to_storage_text(), "3/1")
+        self.store.save_exchange_rate(ExchangeRateInput(
+            "GBP", "USD", date(2026, 5, 1), ExactValue("1.2"), "Quelle FX", "2026-05-01T18:00:00+00:00",
+        ))
+        with self.assertRaises(ApplicationError) as stale:
+            self.store.convert_currency(CurrencyConversionInput(ExactValue("3"), "EUR", "USD", rate.rate_id, revision))
+        self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
 
     def test_stable_revision_cursor_and_transaction_detail(self):
         first = self.store.search_transactions(Search(limit=1))
@@ -142,6 +193,43 @@ class SearchStoreTests(unittest.TestCase):
         self.store.assign_cash_flow_category(AssignCashFlowCategory("categorized-event", None, revision))
         self.assertEqual(self.store.get_transaction("categorized-event").summary.category_id, expense.category_id)
 
+    def test_category_rule_added_later_does_not_categorize_quantity_only_events(self):
+        self.store.save_event(PersistedEventInput(
+            EventInput("security-only-party", "BUY", date(2026, 7, 1), counterparty="Example GmbH"),
+            (PositionInput("security-only-party-position", self.depot.account_id, date(2026, 7, 1),
+                           instrument_id=self.instrument.instrument_id, quantity=ExactValue("2")),),
+        ))
+        category = self.store.save_cash_flow_category(CashFlowCategoryInput("Investitionsausgaben", None))
+        self.store.save_cash_flow_category_rule(CashFlowCategoryRuleInput("Example GmbH", category.category_id))
+        self.assertIsNone(self.store.get_transaction("security-only-party").summary.category_id)
+        revision = self.store.search_transactions(Search()).data_revision
+        with self.assertRaises(ApplicationError) as rejected:
+            self.store.assign_cash_flow_category(AssignCashFlowCategory("security-only-party", category.category_id, revision))
+        self.assertEqual(rejected.exception.code, ErrorCode.VALIDATION_ERROR)
+
+    def test_category_rules_are_listed_in_stable_revision_bound_pages(self):
+        income = self.store.save_cash_flow_category(CashFlowCategoryInput("Einnahmen", None))
+        expense = self.store.save_cash_flow_category(CashFlowCategoryInput("Haushalt", None))
+        zebra = self.store.save_cash_flow_category_rule(CashFlowCategoryRuleInput("Zebra GmbH", expense.category_id))
+        alpha = self.store.save_cash_flow_category_rule(CashFlowCategoryRuleInput("Alpha AG", income.category_id, enabled=False))
+
+        first = self.store.list_cash_flow_category_rules(limit=1)
+        self.assertEqual(first.items, (alpha,))
+        self.assertEqual((first.items[0].category_id, first.items[0].enabled, first.items[0].revision),
+                         (income.category_id, False, 1))
+        self.assertIsNotNone(first.next_cursor)
+        second = self.store.list_cash_flow_category_rules(cursor=first.next_cursor, limit=1)
+        self.assertEqual(second.items, (zebra,))
+        self.assertEqual(second.data_revision, first.data_revision)
+        self.assertIsNone(second.next_cursor)
+
+        self.store.save_cash_flow_category_rule(CashFlowCategoryRuleInput(
+            "Alpha AG", expense.category_id, alpha.revision, alpha.rule_id,
+        ))
+        with self.assertRaises(ApplicationError) as stale:
+            self.store.list_cash_flow_category_rules(cursor=first.next_cursor, limit=1)
+        self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
+
     def test_transaction_export_pages_exact_position_values_and_revision(self):
         first = self.store.export_transactions(Search(limit=1), "json")
         self.assertEqual(first.row_count, 1)
@@ -208,10 +296,29 @@ class SearchStoreTests(unittest.TestCase):
             EventInput("unknown-quantity", "transfer", date(2026, 9, 2)),
             (),
         ))
+        self.store.save_event(PersistedEventInput(
+            EventInput("partial-same-instrument-quantity", "transfer", date(2026, 9, 3)),
+            (PositionInput("partial-known", self.depot.account_id, date(2026, 9, 3), instrument_id=self.instrument.instrument_id, quantity=ExactValue("2")),),
+        ))
+        connection = self.store.connect()
+        try:
+            connection.execute("PRAGMA ignore_check_constraints=ON")
+            connection.execute(
+                "INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date) "
+                "VALUES('partial-missing','partial-same-instrument-quantity',?,NULL,NULL,?,NULL,'2026-09-03')",
+                (self.depot.account_id, self.instrument.instrument_id),
+            )
+            connection.commit()
+        finally:
+            connection.close()
         page = self.store.search_transactions(Search())
         by_id = {item.event_id: item for item in page.items}
         self.assertIsNone(by_id["mixed-quantity"].quantity)
         self.assertIsNone(by_id["unknown-quantity"].quantity)
+        self.assertIsNone(by_id["partial-same-instrument-quantity"].quantity)
+        self.assertIsNone(by_id["partial-same-instrument-quantity"].quantity_instrument_id)
+        self.assertIsNone(self.store.get_transaction("partial-same-instrument-quantity").summary.quantity)
+        self.assertIsNone(self.store.get_transaction("partial-same-instrument-quantity").summary.quantity_instrument_id)
 
     def test_cash_flow_classification_tracks_manual_origin_and_pairs_exact_transfers(self):
         self.store.save_event(PersistedEventInput(

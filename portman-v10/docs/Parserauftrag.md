@@ -2,7 +2,7 @@
 
 **Zielrepository:** `portman-parsers`
 **Auftraggeber-Kontext:** Portman V10
-**Bezug:** V10-31, V10-40 und V10-52
+**Bezug:** V10-24, V10-31, V10-40, V10-52, V10-74, V10-76, V10-81, V10-82, V10-83 und V10-85
 **Status:** Arbeitsauftrag zur Übergabe; konkrete zusätzliche Dokumenttypen werden nach Sichtung der Bestandsaufnahme einzeln ausgewählt.
 
 ## 1. Ziel
@@ -12,6 +12,14 @@ Erweitere den Parservertrag so, dass V10 Informationen verwenden kann, die bishe
 1. Wechselkurse mit eindeutigem Währungspaar und eindeutiger Richtung für eine belegte Umrechnung (V10-40).
 2. Gegenpartei und Verwendungszweck als getrennte, strukturierte Ereignisfelder (V10-52).
 3. Eine belastbare Übersicht, welche weiteren Belegtypen bereits ausführbar sind und welche einzeln für V10 aktiviert werden könnten (V10-31).
+4. Steuerjahr und fachliches Datum für belegte Freistellungsauftrags-Verbräuche (V10-24).
+5. Comdirect-Dividendenstorno als eigenes Stornoereignis mit belegten Zuordnungsmerkmalen zur Originalgutschrift (V10-74).
+6. Belegtes Datum der Comdirect-Einlösung aus der Gutschriftszeile (V10-76).
+7. Comdirect-Finanzreport: Buchungen mit Betrag am Ende einer Textzeile nicht mit der Folgebuchung verschmelzen (V10-81).
+8. Comdirect-Finanzreport: Wertpapierangaben und Buchungsreferenz aus Buchungszeilen strukturiert ausgeben (V10-83).
+9. Parsermeldungen im Finanzreport nur dem belegten Ereignis bzw. Kontobereich zuordnen und Depot-Snapshotdaten samt Fundstellen nachvollziehbar ausgeben (Parseranteile V10-82 und V10-85).
+10. Comdirect-Finanzreport: Kaufwert und Gewinn/Verlust je Depotposition belegt ausgeben (V10-86).
+11. Comdirect-Finanzreport Layout 2017: Depotpositionen und Depotwert der Kontoübersicht erkennen; nicht erkannten Depotbestand melden statt still verwerfen (V10-94).
 
 Der Parser extrahiert und belegt Angaben. Er entscheidet nicht über finanzielle Buchungswirkung, Übernahme, Dubletten, Speicherung oder Nutzeroberfläche. Diese Verantwortung liegt bei V10. Die Oberfläche bearbeitet ein anderer Agent und ist nicht Teil dieses Auftrags.
 
@@ -41,7 +49,9 @@ Die Matrix muss zwischen „Handler ausführbar“ und „Formatqualität für �
 
 ### 4.1 Wechselkurs mit Semantik und Beleg (V10-40)
 
-Ergänze im vorhandenen Ereignis-/DTO-Modell eine optionale, strukturierte Wechselkursangabe. Nutze die bestehende Modellkonvention; der folgende Feldsatz beschreibt die erforderliche Bedeutung und schreibt keine Klassennamen vor:
+**Befund am aktuell installierten lokalen V10-Pin 0.8.5 (API 0.7, Schema 1.7.0):** Der öffentliche Vertrag enthält bereits `ExchangeRate` mit positiver `Decimal`-Rate, `base_currency`, `quote_currency`, der Konvention „1 Einheit Basiswährung entspricht `rate` Einheiten Kurswährung“, optionalem Kursdatum/-typ sowie Belegreferenzen. Der Parser-Handler `bank_of_scotland.kontoauszug` erzeugt solche DTOs aus expliziten Wechselkursangaben. Dieser Handler ist nicht in V10s aktuelle Allowlist aufgenommen. Der für V10 freigegebene Comdirect-Wertpapierhandler liefert dagegen nur `SecurityTrade.exchange_rate` neben Preis- und Settlementwährung und erzeugt derzeit kein strukturiertes `ExchangeRate`. Gegenprüfung mit `default_registry()`/`registry.parse` im lokalen Wheel 0.8.5: synthetischer comdirect-Kauf wurde als `user.comdirect-ertraege/wertpapierkauf` erkannt, `events.exchange_rates` blieb leer und `SecurityTrade.exchange_rate` war `NOT_FOUND`; der Reproduktionsfall ist in `docs/Parserpruefung.md` protokolliert. Daher soll der Parserauftrag die bestehende DTO-Struktur im ausgewählten Comdirect-Handler befüllen, nicht eine zweite Kursstruktur einführen oder Bank of Scotland implizit für V10 freigeben.
+
+Der Comdirect-Handler darf `ExchangeRate` nur ausgeben, wenn die erforderlichen Werte und ihre Belegstellen ausdrücklich aus dem Dokument hervorgehen. Nutze die bestehende Modellkonvention; der folgende Feldsatz beschreibt die erforderliche Bedeutung:
 
 - positiver Kurs als exakter `Decimal`-Wert, niemals `float`;
 - Basis- und Kurswährung als getrennte, validierte Währungscodes;
@@ -75,6 +85,159 @@ Erhalte `original_text`, Beschreibung, Referenzen und bestehende Fundstellen mit
 - Keine Parserabhängigkeit auf V10, GUI, PDF Lab, SQLite, HTTP oder Marktdatenanbieter hinzufügen.
 - Keine V10-Fachregeln implementieren: keine Freigabeentscheidungen, Kontozuordnung, Import-/Rücknahmelogik, Dublettenerkennung oder finanzielle Aggregation.
 
+### 4.4 Steuerjahr und Freistellungsauftrags-Verbrauch (V10-24)
+
+Für steuerliche Belege, die einen tatsächlich verwendeten Freistellungsauftrag ausweisen, muss V10 den belegten Verbrauch nur dem passenden Steuerjahr und Steuerbezug zuordnen können. Der Parser soll deshalb die vorhandene Steuerfakt-Struktur und deren Quellen ergänzen, soweit der Beleg diese Angaben eindeutig enthält:
+
+**Befund am aktuell installierten lokalen V10-Pin 0.8.5 (API 0.7, Schema 1.7.0):** `TaxEvent` enthält bereits `tax_year`, `accrual_date`, `tax_event_id`, `exemption_order_used` und `evidence_ids`. Der aktuelle Comdirect-Handler füllt Jahr und steuerliches Datum aus dem erkannten Zuflussdatum; ohne dieses Datum bleiben beide leer. Bei Steuerereignissen verweist `evidence_ids` jedoch auf den allgemeinen Belegtyp-Auszug (`field="document_type"`), nicht auf je ein Fundstellenobjekt für Steuerjahr, Zuflussdatum und Freistellungsauftragsverbrauch. Der Parserauftrag verlangt daher keine erneute Einführung der vorhandenen DTO-Felder, sondern die fachliche Absicherung der Extraktion und eine feldgenaue Belegzuordnung. Dieser Befund stammt aus dem installierten Wheel; Parsercode wurde in V10 nicht geändert.
+
+- Steuerjahr als eigene Ganzzahl, wenn es ausdrücklich im Beleg steht oder aus einem eindeutig belegten steuerlichen Zuflussdatum ableitbar ist; ein bloßes Dokument-/Buchungsdatum reicht nicht.
+- Steuerlicher Zufluss-/Wirksamkeitstag getrennt von Dokument-, Buchungs-, Handels- und Valutadatum; nur ausgeben, wenn der Beleg die steuerliche Bedeutung explizit trägt.
+- `exemption_order_used` nur für einen ausdrücklich ausgewiesenen Verbrauch, nicht für den beantragten Gesamtauftrag, ein verfügbares Restbudget oder einen kumulierten Jahresstand.
+- Feldfundstellen für Steuerjahr, steuerliches Datum und Verbrauchsbetrag. Bei mehreren Zeilen/Vorgängen muss jeder Wert dem richtigen Ereignis zugeordnet bleiben.
+- Falls die Parserstruktur `tax_event_id` oder entsprechende Referenzkennungen liefert, stabile, vorgangsbezogene Kennzeichnung beibehalten; nicht mehrere Verbrauchsvorgänge anhand des gleichen Betrags oder Textes verschmelzen.
+
+Kein Steuerjahr, Steuerdatum, Steuerbezug oder Verbrauch darf aus dem aktuellen Kalenderjahr, dem Dateinamen, dem Dokumentdatum, der Kontoinhaberschaft oder einem Gesamt-/Restbetrag erraten werden. Wenn das Jahr oder die Steuerzeile mehrdeutig ist, bleibt das betreffende Feld unbekannt. Die V10-Anwendung ordnet den erkannten Kontenbezug einem lokal gepflegten Steuerbezug zu und speichert den Verbrauch erst nach ausdrücklicher Bestätigung; der Parser erzeugt keine Geldbewegung und wählt keinen Steuerpflichtigen.
+
+Zusätzliche Parserprüfungen: explizites Steuerjahr mit und ohne steuerliches Datum; Jahr nur aus belegtem Zuflussdatum; Dokumentdatum ohne Steuerjahr darf kein Jahr erzeugen; mehrere Steuerjahre/Zeilen im selben Beleg bleiben getrennt; kumulierter Verbrauch wird nicht als Einzelverbrauch ausgegeben; fehlende oder mehrdeutige Steuerangaben bleiben unbekannt; JSON-Roundtrip erhält Jahr, Datum, Vorgangskennung und jeweilige Fundstellen.
+
+### 4.5 Dividendenstorno (V10-74)
+
+**Befund am lokalen Parserstand (9. November 2026, nur gelesen):** Der öffentliche Vertrag kennt bereits `EventKind.REVERSAL` und am Ereignis `reversal_of_event_id`; Gebührenstornos sind über `FeeEffect.REVERSAL` mit `reverses_fee_id` abgebildet. Kein Plugin – auch nicht der für V10 freigegebene Comdirect-Ertragshandler – erkennt bisher einen Dividendenstorno; ein solcher Beleg wird nicht als Storno ausgegeben. V10 markiert Ereignisse der Art `REVERSAL` heute als „Storno-/Korrekturbezug fachlich nicht unterstützt“.
+
+Der Comdirect-Ertragshandler soll einen Dividenden-/Ertragsstorno als eigenes Ereignis `REVERSAL` ausgeben, nur wenn der Beleg ihn ausdrücklich als Storno bzw. Stornierung einer Ertragsgutschrift ausweist. Da Originalgutschrift und Storno in getrennten Dokumenten stehen, kann `reversal_of_event_id` dokumentübergreifend nicht gesetzt werden; stattdessen liefert der Parser die belegten Zuordnungsmerkmale, jeweils mit Feldfundstelle:
+
+- Instrument (ISIN und/oder WKN) und Instrumentname wie im Beleg;
+- Bezugsdaten der stornierten Gutschrift (Ex-Tag, Zahltag, Geschäfts-/Valutadatum), jeweils nur mit belegter Bedeutung, keine Gleichsetzung der Datumsarten;
+- Stückzahl/Nominale als Zuordnungsangabe; der Parser erzeugt daraus keine Depotbewegung;
+- Storno-Belegbetrag mit Währung und Vorzeichen bzw. Richtung wie im Beleg, getrennt von gegebenenfalls ausgewiesenen Steuer-/Gebührenkorrekturen;
+- Referenz-, Abrechnungs- oder Ordnernummer der Originalgutschrift nur, wenn der Beleg sie ausdrücklich der stornierten Abrechnung zuordnet; eine Referenz des Stornobelegs selbst darf nicht als Referenz der Originalgutschrift ausgegeben werden;
+- Konto-/Depotkennung wie bei den übrigen Comdirect-Ertragsbelegen.
+
+Eine im Beleg genannte Neuabrechnung ist ein eigenes Ereignis bzw. ein eigener Beleg und wird nicht mit dem Storno verrechnet. Keine Zuordnung zur Originalgutschrift, keine Suche nach der Kontobelastung und keine Betragsabgleiche im Parser; das übernimmt V10 (V10-74). Fehlen Instrument oder Bezugsdatum oder sind sie mehrdeutig, bleibt das Feld leer und der Parser gibt einen Hinweis mit Belegstelle aus, statt ein vollständiges Stornoereignis vorzutäuschen.
+
+Zusätzliche Parserprüfungen (synthetische Fixtures, keine echten Belege): Dividendenstorno wird als `REVERSAL` mit allen belegten Merkmalen und Fundstellen erkannt; eine normale Dividendengutschrift bleibt unverändert (Regression); Storno ohne Originalreferenz liefert die übrigen Merkmale ohne erfundene Referenz; Stornobeleg mit genannter Neuabrechnung erzeugt keine verrechnete Nettobewegung; Steuerkorrekturen bleiben getrennt vom Belegbetrag; JSON-Roundtrip erhält Art, Beträge, Daten, Stückzahl und Fundstellen. API-/Schemaversion nach Versionsregel prüfen, falls neue Felder nötig sind.
+
+### 4.6 Datum der Comdirect-Einlösung (V10-76)
+
+**Befund (9. November 2026, Profilkopie, nur gelesen):** Ein Comdirect-Einlösungsbeleg (Handler `einloesung`, ETF-Einlösung mit Gutschrift und negativer Stückbewegung) liefert `event_date`, `trade_date`, `execution_date` und `value_date` jeweils mit `unknown_reason="not_found"`; auch die Geldbewegung hat kein Datum. Der Beleg weist das Datum in der Gutschriftszeile „Zu Ihren Gunsten vor Steuern“ zwischen Konto und Betrag aus, jedoch ohne die Beschriftung „Valuta“ bzw. „zahlbar ab“, die das Muster `VALUTA` verlangt. V10 kann den Vorgang daher nicht übernehmen.
+
+Der Handler soll dieses Datum nur dann ausgeben, wenn seine Bedeutung aus dem Layout belegt ist (z. B. Spaltenkopf der Gutschriftszeile wie Valuta/Buchungstag), und zwar als die belegte Datumsart samt Fundstelle; zusätzlich das Datum der zugehörigen Geldbewegung. Kein Datum aus Dokument-/Druckdatum, Dateiname oder benachbarten Zeilen ableiten; ist die Bedeutung nicht eindeutig, bleibt das Feld unbekannt und der Parser gibt einen Hinweis mit Belegstelle aus.
+
+Zusätzliche Parserprüfungen (synthetische Fixtures, keine echten Belege): Einlösung mit Datum in der Gutschriftszeile liefert belegte Datumsart, Bewegungsdatum und Fundstelle; vorhandene Layouts mit „Valuta“/„zahlbar ab“ bleiben unverändert (Regression); Gutschriftszeile ohne erkennbare Datumsbedeutung erzeugt kein geratenes Datum; JSON-Roundtrip erhält Datum und Fundstelle. Gleiches Muster für Kauf/Verkauf/Dividende prüfen und Befund dokumentieren.
+
+### 4.7 Finanzreport: verschmolzene Buchungen (V10-81)
+
+**Befund (9. November 2026, installiertes Paket in `.venv`, synthetisch nachgestellt, nur gelesen):** Im Plugin `comdirect.finanzreport` beginnt ein Buchungsblock mit Buchungstag- und Valutazeile; ein Betrag wird nur erkannt, wenn er allein auf einer Zeile steht (`FR_BOOKING_AMOUNT`) oder die Zeile mit dem Datum beginnt (`FR_ROW`). Im Layout 2015 steht der Betrag einer Lastschrift am Ende der letzten Verwendungszweckzeile:
+
+```
+‹Datum›
+‹Datum›
+Lastschrift/Belast.
+<Referenz>
+<Händler> EC <Terminal> <Kennung> ‹Betrag›
+‹Datum›
+‹Datum›
+Auszahlung GAA
+...
+EUR ‹Betrag› GEB.EUR 0,00
+‹Betrag›
+```
+
+Der erste Block bleibt ohne Betrag; Buchungstag und Valuta der Folgebuchung landen als Text in seinem Verwendungszweck, und erst `‹Betrag›` schließt ihn ab. Ergebnis: eine Buchung am ‹Datum› über ‹Betrag› mit vermischtem Text; die Lastschrift über ‹Betrag› fehlt, die Auszahlung trägt das falsche Datum. Gemeldet wird nur `BALANCE_MISMATCH` ohne Hinweis auf die betroffene Buchung.
+
+Der Handler soll:
+
+- in einem offenen Block ohne Betrag einen vorzeichenbehafteten Betrag am Zeilenende als Buchungsbetrag übernehmen und den Block abschließen; der Text davor bleibt Verwendungszweck. Unsignierte Beträge im Text (z. B. `EUR ‹Betrag› GEB.EUR 0,00`) bleiben Verwendungszweck;
+- zwei unmittelbar aufeinanderfolgende Datumszeilen innerhalb eines Blocks, der bereits Verwendungszweck enthält, als Beginn einer neuen Buchung behandeln; der offene Block ohne Betrag wird dann als `INCOMPLETE_BOOKING` mit Belegstelle gemeldet statt verschmolzen;
+- bei `BALANCE_MISMATCH` nichts nachträglich verrechnen oder ergänzen.
+
+Zusätzliche Parserprüfungen (synthetische Fixtures, keine echten Belege): obiger Ausschnitt ergibt zwei Buchungen (‹Datum› ‹Betrag› und ‹Datum›/Valuta ‹Datum› ‹Betrag›) mit getrennten Verwendungszwecken und stimmigem Saldo; Betrag allein auf eigener Zeile und `FR_ROW`-Zeilen bleiben unverändert (Regression); unsignierter Betrag im Verwendungszweck schließt keinen Block; Block ohne jeden Betrag vor neuem Datumspaar ergibt `INCOMPLETE_BOOKING` und keine verschmolzene Buchung; Evidenz je Buchung umfasst nur die eigenen Zeilen. Historisches Layout (`FR_ROW_TYPE_FIRST`, historischer Modus) auf dieselbe Ursache prüfen und Befund dokumentieren.
+
+### 4.8 Finanzreport: Wertpapierangaben und Buchungsreferenz (V10-83)
+
+**Befund (9. November 2026, Nutzerbeleg Layout 2015, Vorschau gelesen):** Eine Wertpapierkauf-Belastung im Finanzreport enthält Vorgang, Buchungsreferenz, Wertpapiername, WKN und ISIN:
+
+```
+‹Datum›
+‹Datum›
+Wertpapiere
+<Buchungsreferenz der Form 0ME…/2>
+<Wertpapiername>
+WPKNR: <WKN> ISIN:
+<ISIN>
+‹Betrag›
+```
+
+Der Parser gibt nur Betrag, Daten und Freitext aus; `security_name`, `security_wkn` und `security_isin` sind `Unbekannt`, `bank_reference` fehlt (`bank_reference_status: MISSING`). Dasselbe gilt für die übrigen Buchungen mit Referenzzeile (z. B. Gehaltsgutschrift `<Referenz>/5302`). Ohne diese Angaben kann V10 die Reportzeile nicht sicher der Kaufbuchung aus der Wertpapierabrechnung zuordnen und behandelt jede Reportzeile als referenzlos.
+
+Der Handler soll, jeweils mit Feldfundstelle:
+
+- bei Vorgang „Wertpapiere“ (und gleichartigen Vorgängen mit `WPKNR:`/`ISIN:`) Wertpapiername, WKN und ISIN wie im Beleg ausgeben; über Zeilen umbrochene Angaben zusammenführen; ISIN nur bei gültiger Prüfziffer;
+- die Referenzzeile unter dem Vorgang als Buchungsreferenz der Bank ausgeben und ihre Bedeutung dokumentieren (Buchungs-/Transaktionsreferenz, keine Order- oder Abrechnungsnummer); Status `RECOGNIZED` nur bei eindeutigem Format, sonst `AMBIGUOUS`/`INVALID` mit Hinweis;
+- keine Stückzahl, keinen Kurs und keine Depotbewegung aus der Reportzeile ableiten; die Reportzeile bleibt eine Geldbewegung.
+
+Zusätzliche Parserprüfungen (synthetische Fixtures): Wertpapierzeile liefert Name, WKN, ISIN und Referenz mit Fundstellen; Zeile ohne ISIN liefert WKN und lässt ISIN unbekannt; ungültige ISIN wird nicht ausgegeben; Gehalts-/Lastschriftzeilen liefern nur die Referenz; Layouts ohne Referenzzeile bleiben unverändert (Regression); JSON-Roundtrip. API-/Schemaversion nach Versionsregel prüfen.
+
+### 4.9 Finanzreport: Meldungs- und Snapshotbelege (Parseranteile V10-82 und V10-85)
+
+V10-82 ist überwiegend ein V10-Kernauftrag zur Zuordnung und Anzeige von Dokumentmeldungen. Der Parseranteil beschränkt sich darauf, den Bezug einer Meldung nicht zu verlieren oder zu erfinden:
+
+- Ereignisbezogene Meldungen erhalten weiterhin ihre `event_id` und die passenden `evidence_ids`; sie dürfen nicht als dokumentweite Meldung ausgegeben werden.
+- Eine dokument- oder kontobereichsbezogene Meldung (z. B. `BALANCE_MISMATCH`, `INCOMPLETE_BOOKING` oder ein nicht eindeutig aufgelöster Kontobereich) bleibt ohne `event_id`, sofern kein einzelnes Ereignis belegt ist. Wenn das Parser-DTO einen Kontobezug vorsieht, darf dieser nur gesetzt werden, wenn der betroffene Kontobereich aus dem Beleg eindeutig feststeht; die Meldung braucht dann eine Fundstelle in genau diesem Bereich.
+- Keine Meldung duplizieren, um sie künstlich jedem Buchungskandidaten zuzuordnen. Das einmalige Anzeigen von Dokumentmeldungen und die Entscheidung, welche Buchungen ein Kontofehler blockiert, bleiben V10-Verantwortung.
+
+V10-85 ist ein V10-Diagnoseauftrag zum fehlenden Depotbestand aus einem Finanzreport 2015. Der Parserteil der Diagnose soll am tatsächlichen Handleroutput nachvollziehen und dokumentieren:
+
+- ob für die synthetische, datenschutzgerechte Reproduktion ein `DEPOT_REPORT_SNAPSHOT`-Ereignis entsteht und welche `depot_position`-Fundstellen zu ihm gehören;
+- ob pro Position WKN/ISIN, Name, Verwahrart, Stückzahl und Währung/Kurswert mit getrennten, passenden Quellen ausgegeben werden; unbekannte oder mehrdeutige Instrumentkennungen bleiben unbekannt und werden nicht aus Nachbarpositionen übernommen;
+- ob ein USD-Kurs bzw. ein nicht verfügbarer Kurs die Positionserfassung unzulässig verhindert oder ob lediglich das optionale Preisfeld unbekannt bleibt. Der Parser darf weder Wechselkurse noch fehlende Kurse erraten.
+
+Diese beiden Diagnosepunkte erfordern zunächst keinen neuen DTO-Vertrag. Wird bei der Prüfung eine fehlende Zuordnungs- oder Fundstellenmöglichkeit im öffentlichen Parservertrag festgestellt, den konkreten Vertragsbedarf samt Beispieldaten und Versionsauswirkung dokumentieren und vor einer inkompatiblen Änderung rückkoppeln. Instrumentzuordnung, Kandidatenblockierung, Commit, Bestandsindex und Webanzeige bleiben V10-Verantwortung.
+
+Zusätzliche Parserprüfungen (synthetische Fixtures): Ereigniswarnung behält Ereignisbezug und Fundstelle; Kontobereichswarnung bleibt genau diesem Bereich zugeordnet, wenn dieser eindeutig belegt ist; mehrdeutiger Kontobereich erzeugt keinen geratenen Kontobezug; ein Depotreport liefert eine Snapshot-/Positionsbelegstruktur mit isolierten Quellen; WKN-only-Positionen bleiben ohne ISIN; USD-Positionen behalten ihren belegten Bestand auch bei unbekanntem Kurs. JSON-Roundtrip für Meldungsbezug, Snapshotpositionen und Fundstellen.
+
+### 4.10 Finanzreport: Kaufwert und Gewinn/Verlust je Depotposition (V10-86)
+
+**Befund (9. November 2026, installiertes Paket in `.venv`, nur gelesen):** Der Finanzreport weist je Position Kurswert, Stückzinsen, Kaufwert und Gewinn/Verlust aus (Beispielzeile: `<WKN> / Girosammelverwahrung <Name> ‹Betrag› 31,‹Betrag› ‹Betrag› ‹Betrag› ‹Betrag› ‹Betrag›`). Der Handler liest Kaufwert und Gewinn/Verlust bereits für die Abstimmungsprüfung `DEPOT_POSITION_MISMATCH`, das öffentliche `DepotPosition` enthält jedoch nur `security_id`, `quantity`, `security_name`, `market_value`, `currency`, `price` und `price_date`. V10 kann daher keinen Kaufwert laut Bank anzeigen.
+
+Der Vertrag soll je Position zusätzlich, jeweils als `FieldValue` mit Fundstelle, ausgeben:
+
+- Kaufwert laut Bank (Spalte „Kaufwert“) mit Währung; Bedeutung dokumentieren: Bankangabe, keine von V10 berechneten Anschaffungskosten, Methode der Bank unbekannt;
+- Gewinn/Verlust laut Bank mit Vorzeichen;
+- Stückzinsen nur, wenn belegt und von null verschieden bzw. ausdrücklich ausgewiesen;
+- bestehender Kurswert unverändert; bei fehlender Spalte bleibt das jeweilige Feld unbekannt, nicht null.
+
+Keine Neuberechnung von Kaufwert aus Kurswert minus Gewinn im Parser; die vorhandene Abstimmungsprüfung bleibt Meldung. Versionsregel beachten (neue optionale Felder, Minor-Version).
+
+Zusätzliche Parserprüfungen (synthetische Fixtures): Position mit allen Spalten liefert Kaufwert, Gewinn/Verlust, Kurswert mit Fundstellen; Position ohne Kaufwertspalte (älteres Layout bzw. `FR_POSITION_ROW`) lässt Kaufwert unbekannt; USD-Kurs ändert die EUR-Spalten nicht; Abstimmungsfehler bleibt Meldung und ändert keine Werte; JSON-Roundtrip.
+
+### 4.11 Finanzreport Layout 2017: Depotbestand wird still verworfen (V10-94)
+
+**Befund (9. November 2026, installiertes Paket in `.venv`, Nutzerbeleg „Finanzreport Nr. 10 per ‹Datum›“, nur Zeilenformen ausgewertet):** Ergebnis 18 Geldbuchungen, 0 Depots, 0 Snapshots, keine Meldung. Zwei Ursachen:
+
+1. Positionsbeginn: `FR_POSITION_HEAD` (`comdirect.py:706`) verlangt `<WKN> / Girosammelverwahrung|Wertpapierrechnung` als eigene Zeile. Im Layout 2017 steht nach dem Spaltenkopf (`Depotbestand EUR EUR EUR`, `Bezeichnung Anzahl/Nominal letzter`, `Kurs`, `Währung Kurswert`, `Stückzinsen`, `Kaufwert Gewinn/Verlust`) je Position:
+
+   ```
+   <WKN>
+   <Wertpapiername>
+   <Stück> <Kurs> <EUR|USD> <Kurswert>
+   +<Stückzinsen>
+   <Kaufwert> +<Gewinn/Verlust>
+   ```
+
+   Ohne Verwahrart beginnt keine Position; alle Folgezeilen werden übergangen.
+2. Kontoübersicht: Die Zeile `Depot +<Betrag>` wird nicht als Depotwert erkannt (`comdirect.py:1002–1006` erwartet `Depot` allein bzw. Betrag auf der Folgezeile). Damit fehlt auch `depot_expected`; der Handler legt kein Depot an und meldet nichts.
+
+Der Handler soll:
+
+- das Layout 2017 als eigene, belegte Variante erkennen (Spaltenkopf wie oben, WKN-Zeile gefolgt von Name und Wertezeile); Verwahrart bleibt unbekannt; Kurswährung wie belegt, Kurswert/Kaufwert in EUR laut Spaltenkopf; Kaufwert und Gewinn/Verlust nach 4.10;
+- `Depot <Betrag>` in der Kontoübersicht als Depotgesamtwert erkennen und mit `Gesamtkurswert` bzw. Positionssumme abstimmen (bestehende Prüfungen `DEPOT_TOTAL_MISMATCH`, `DEPOT_OVERVIEW_MISMATCH`);
+- eine Meldung (Schwere ERROR, z. B. `DEPOT_POSITIONS_UNRECOGNIZED`) mit Fundstelle ausgeben, wenn Kontoübersicht oder Depotabschnitt einen Depotbestand ausweisen, aber keine Position erkannt wurde; nie still verwerfen;
+- Depotnummer wie bisher (Depot- oder Kundennummer); Stichtag aus „per <Datum>“.
+
+Zusätzliche Parserprüfungen (synthetische Fixtures): Layout 2017 mit EUR- und USD-Position liefert Snapshot mit beiden Positionen, Stückzahl, Kurswert und Fundstellen; Positionssumme stimmt mit `Gesamtkurswert` und `Depot <Betrag>` überein; abweichende Summe ergibt die bestehende Abstimmungsmeldung; Depotabschnitt mit unbekanntem Positionsformat ergibt `DEPOT_POSITIONS_UNRECOGNIZED` statt leerem Ergebnis; bisherige Layouts (`<WKN> / Verwahrart`, `FR_POSITION_ROW`, Layout 2015) unverändert (Regression); JSON-Roundtrip.
+
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 
 Nach Auswahl eines konkreten Kandidaten:
@@ -86,6 +249,14 @@ Nach Auswahl eines konkreten Kandidaten:
 5. Für jeden neuen unterstützten Ereignistyp Feldherkunft und Bedeutung dokumentieren, einschließlich Geldbewegung gegenüber Gebühren-/Steuerdetails, damit V10 keine Details als zusätzliche Bestandsbewegung missversteht.
 
 Eine Formatfreigabe ist jeweils auf die nachgewiesene Layoutvariante beschränkt. Andere Dateien derselben Bank oder desselben Dokumenttitels gelten dadurch nicht automatisch als unterstützt.
+
+### 5.1 Folgeauftrag nach Abschluss der offenen V10-Kernaufgaben: ING, Baader, Deka und FNZ
+
+Der Nutzer hat zusätzlich beauftragt, nach Abschluss der offenen V10-Kernaufgaben die Parserhandler für ING, Baader, Deka und FNZ/finvesto zu vervollständigen. Das ist ein nachgelagerter Parserauftrag; es ändert weder die aktuelle V10-Allowlist noch die bereits beschränkte V10-31-Freigabe für Baader-Wertpapierabrechnungen als BUY/SELL-Zweitbeleg.
+
+Erster Liefergegenstand dieses Folgeauftrags ist eine aktualisierte, reproduzierbare Bestandsmatrix aus dem tatsächlich gebundenen Parser-Wheel. Sie muss je gewünschter Quelle `plugin_id`, `handler_id`, ausführbaren Ereignistyp, erkannte Layoutvarianten, vorhandene synthetische Fixtures/Tests, aktuelle Datenfelder, V10-Nutzbarkeit und konkrete Lücken ausweisen. Bereits ausführbare Parserhandler sind nicht automatisch V10-freigegeben und werden nicht dupliziert. Besonders bei Baader bleibt das erwartete Settlement von einer tatsächlichen Kontobuchung getrennt.
+
+Die Matrix muss für ING, Baader, Deka und FNZ konkrete Kandidaten mit positiven und negativen Layoutnachweisen benennen. Danach werden Dokumenttyp und Layoutvariante jeweils einzeln zur Umsetzung ausgewählt; bis zu dieser Einzelentscheidung keine pauschale Implementierung, Handlergruppenfreigabe oder V10-Allowlist-Erweiterung. Falls eine Layoutvariante einen neuen DTO-Vertrag benötigt, gelten zusätzlich die Versions-, Quellenbeleg-, Rundtrip- und Regressionserfordernisse dieses Auftrags.
 
 ## 6. Datenschutz und Testdaten
 

@@ -76,8 +76,12 @@ class WebDepotPagesTests(unittest.TestCase):
         self.assertNotIn('id="depot-positions"', html)
         self.assertIn("Kein Bestand zu diesem Stichtag bekannt", html)
         reference = html[html.index('id="depot-reference"'):html.index("</p>", html.index('id="depot-reference"'))]
-        self.assertIn("Stand unbekannt", reference)
+        self.assertIn("unbekannt", reference)
+        self.assertNotIn("Unbekannt (unbekannt)", reference, "Nutzerrückmeldung 9. November 2026: kein doppeltes „unbekannt“")
         self.assertNotIn("0 EUR", reference)
+        hint = html[html.index('id="reference-no-start"'):html.index("</p>", html.index('id="reference-no-start"'))]
+        self.assertIn("kein Ausgangsstand belegt", hint)
+        self.assertIn(f'href="/accounts/{self.depot.reference_account_id}#opening-form"', hint)
 
     def test_invalid_date_falls_back_to_today_and_cash_account_has_no_depot_section(self):
         html = self._get(f"/accounts/{self.depot.account_id}?date=kein-datum")

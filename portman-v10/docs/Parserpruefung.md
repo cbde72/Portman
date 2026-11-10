@@ -1,8 +1,32 @@
-# Parserprüfung – 6. November 2026
+# Parserprüfung – Stand 10. November 2026
 
-## Versionierter Funktionsstand
+## Aktueller Versions- und Prüfnachweis
 
-V10 verwendet den vollständig geprüften Parserfunktionsstand aus
+Die lokale V10-`.venv` verwendet das ParserLab-Wheel `portman_parsers-0.8.8-py3-none-any.whl`; `direct_url.json` bestätigt Datei und SHA-256 `0eadb036c97229d357bb2704dcc8850fbfd0b30d8ba5e099289982efc6a5431f`. Paket/API/Ergebnisschema sind `0.8.8` / `0.10` / `1.10.0`. Der portable Pin in `requirements-parser.txt` bleibt separat auf dem veröffentlichten Stand 0.7.0.
+
+Am 10. November 2026 bestand die ParserSuite gegen den aktuellen Parserquellstand mit der V10-Pythonumgebung: 340 Tests. Ruff über `portman-parsers/src` und `portman-parsers/tests` bestand. Das Wheel-METADATA meldet Version 0.8.8. Die ParserLab-`.venv` hat dagegen noch Distributionsmetadaten 0.8.6; dort scheitert deshalb der Versionsvertragstest, obwohl der importierte Quellcode 0.8.8 meldet. Das ist eine veraltete lokale Testinstallation und kein Fehler im geprüften Wheel.
+
+Die aktuelle Parserlieferung samt V10-81/83/Parseranteilen von V10-82/85 sowie V10-86/94 ist in `PortmanParserLab/portman-parsers/docs/PARSERAUFTRAG_STATUS.md` dokumentiert. Die Abdeckung ist synthetisch; daraus folgt keine allgemeine Freigabe für nicht geprüfte Originallayouts. V10-Kernintegration und Nutzerprüfung bleiben separat.
+
+## V10-Adapter für ING, Baader, Deka und FNZ/finvesto – 9. November 2026
+
+Der V10-Adapter lässt die im lokalen Parser-Wheel ausführbaren Handler dieser
+vier Quellen bis zur Vorschauerzeugung zu. Dabei bleiben Handler-ID und
+Parserstatus maßgeblich: Fehlt die Implementierung oder meldet die Registry
+keine Ausführbarkeit, weist V10 das Dokument weiterhin zurück. Parsercode und
+Parser-Wheel wurden hierfür nicht geändert.
+
+Die Adapterfreigabe bedeutet ausdrücklich keine Buchungsfreigabe. Nur die
+separat in `parser_adapter.py` genannten Handler-/Ereignis-Kombinationen dürfen
+eine Buchung erzeugen. Andere Ereignisse erscheinen als prüfpflichtige
+Vorschaukandidaten; Stichtagsinformationen bleiben Informationen. Baader
+`wertpapierabrechnung` bleibt auf den bereits implementierten Zweitbelegpfad
+beschränkt. In diesem Adapter-Schritt wurden keine Belege erneut ausgewertet;
+Layoutqualität und manuelle Nutzerprüfung bleiben offen.
+
+## Historischer Funktionsstand 0.7.0 – 6. November 2026
+
+Am 6. November 2026 verwendete V10 den vollständig geprüften Parserfunktionsstand aus
 `bdc8eb82ea2bd68a760f62716546e898a30023a6`. Der geprüfte Parserdiff wurde auf
 `main` aufgesetzt und liegt im offenen PR #68 auf Branch
 `codex/portman-parsers-0.7.0-main`, Kopfcommit
@@ -72,7 +96,7 @@ Baader-PDFium-Test ist bestanden. Eine Prüfung mit autorisierten realen,
 beschädigten Baader-PDFs steht weiterhin aus; solche PDFs oder Kontodaten werden
 nicht in Git aufgenommen.
 
-## Prüfungen
+## Historische Prüfungen für Parser 0.7.0
 
 Im separaten Parser-Worktree wurde mit Python 3.14.3 in einer eigenen `.venv`
 ausgeführt:
@@ -113,7 +137,7 @@ Tabelle ausdrücklich freigegebenen Handler-/Ereigniskombinationen frei.
 | `user.comdirect-ertraege / dividende_steuer_inland` | `TAX_NOTICE`, tatsächliche Steuer-/Bemessungsfelder ohne Auszahlung | Information, keine Buchung | Synthetischer echter Parserlauf; Steuerkomponenten bleiben ohne zusätzliche Geldbewegung |
 | `user.comdirect-ertraege / vorabpauschale` | `ADVANCE_TAX`, Steuerberechnung/-mitteilung | Information, keine Buchung; nur tatsächlich gelieferte Steuerfelder | Synthetischer echter Parserlauf; Freistellungsverbrauch/Bemessungsbasis werden nicht als Geldbewegung gebucht |
 | `user.comdirect-ertraege / kosteninformation_mifid_ii` | Kosteninformation | Dokumentinformation, keine Buchung | Synthetischer echter Parser-PDF-Test; Kostenfelder zählen nicht als Position |
-| `comdirect.finanzreport / finanzreport` | Salden/Bestände oder einzelne `CASH_BOOKING`-Zeilen | Salden/Bestände Information; Zeilen können im Backend nur nach explizitem `accept_unmatched` übernommen werden. Eindeutige Konto-/Währungs-/Betrags-/Datums-Treffer und mehrdeutige Zeilen bleiben gesperrt. Webentscheidung noch nicht angebunden | Echte Parser-PDF-Zeilen mit `‹Betrag›` und `‹Betrag›`, getrennten Quellen und Kontoabgleich. Der konkrete Bericht hat 55 Zeilen; Testlauf ordnete 48 einem angelegten Geldkonto zu, 7 brauchen Klärung. Parser liefert keine Einzelreferenz; Betrag/Datum allein führt nie automatisch zusammen |
+| `comdirect.finanzreport / finanzreport` | Salden/Bestände oder einzelne `CASH_BOOKING`-Zeilen | Salden/Bestände Information. Eine echte Einzel-Geldbewegung mit eindeutigem Konto wird bei genau einem exakten Treffer auf Konto, Währung, signierten Betrag und Buchungstag automatisch verknüpft. Ohne exakten oder möglichen Treffer innerhalb ±3 Tagen mit denselben Geldmerkmalen wird bei fehlender sicherer Bankreferenz automatisch eine neue Buchung beim Commit angelegt; der Hinweis „Kein Treffer“ bleibt in der Vorschau. Abweichende Datums-/Mehrfachtreffer bleiben prüfpflichtig; keine automatische Zusammenführung. Webdarstellung liegt beim GUI-Agenten. | Echte Parser-PDF-Zeilen mit `‹Betrag›` und `‹Betrag›`, getrennten Quellen und Kontoabgleich. Der konkrete Bericht hat 55 Zeilen; Testlauf ordnete 48 einem angelegten Geldkonto zu, 7 brauchen Klärung. Parser liefert keine Einzelreferenz; Betrag/Datum allein führt nie automatisch zusammen |
 | `portfolio-performance.comdirect / wertpapierkauf` | PP-`BUY` | Zurückgehalten | Direkter öffentlicher Parservertrag liefert PP-Geldbewegung mit Status `EXPECTED`; V10 akzeptiert nur den präzisen user-Handler mit tatsächlicher Geldbewegung |
 | `portfolio-performance.comdirect / wertpapierverkauf` | PP-`SELL`, teils mit Steuerdaten | Zurückgehalten; Steuerfall ohne Geldbewegung als Parserlücke | Echte lokale Steuermitteilung wurde als PP-Verkauf erkannt und lieferte `−21,826` Parsermenge ohne Geldbewegung. V10 verwirft die Menge als Bestandswirkung und zeigt „Parserlücke … keine tatsächliche Geldbewegung“ |
 | `portfolio-performance.comdirect / einloesung` | PP-`REDEMPTION` | Zurückgehalten | Parserstatus/Settlement und tatsächliche Kontowirkung sind für den V10-Übernahmepfad nicht freigegeben |
@@ -142,11 +166,14 @@ Tabelle ausdrücklich freigegebenen Handler-/Ereigniskombinationen frei.
   temporären SQLite-Datenbanken. Die lokale ‹WKN›-PDF und die weiteren echten
   Referenzbelege blieben außerhalb des Repositories.
 
-Die V10-Übernahme der beiden PP-Finanzreport-Aliase, sichere Ergänzung eines
-Finanzreports zu Einzelbelegen und echte Kontoauszugszeilen sind weiterhin
-offen. Sie sind nicht als „alle comdirect-Dokumente funktionieren“ gewertet.
+Die V10-Übernahme der beiden PP-Finanzreport-Aliase und echter Kontoauszugszeilen
+ist weiterhin offen. Die sichere Ergänzung von Finanzreportzeilen ist für die
+ausdrücklich unterstützten Einzelbeleg-Handler implementiert; die Regeln
+automatischer Zuordnung/Neuanlage und der erhaltene „Kein Treffer“-Hinweis sind
+in `TASKS.md` unter V10-12 festgelegt. Keine dieser begrenzten Freigaben bedeutet,
+dass alle comdirect-Dokumente oder Finanzreport-Layouts unterstützt sind.
 
-## Ertragsabgleich – 7. November 2026
+## Historischer Ertragsabgleich – 7. November 2026
 
 Der PDF-Lab-Auditstand `70b2da1ecd6c717f9884843f1f444671369cc4de` und der in
 V10 installierte Parserstand sind verschieden. V10s `.venv` meldet
@@ -185,7 +212,7 @@ beiden Reihenfolgen mit Saldenvergleich sowie unabhängiges Review der
 Buchungs-/Dublettenlogik bleiben offen, bis die fehlenden Originale verfügbar
 sind. Es wurde kein Commit erstellt.
 
-## Pin nach Merge der Parserkorrektur – 7. November 2026
+## Historischer Pin nach Merge der Parserkorrektur – 7. November 2026
 
 PR #68 und der darauf gestapelte PR #70 wurden gemergt. V10 installiert jetzt
 den Parser aus Main-Commit `074c3404d08e082c5f9b2a987ed302cfcf929f13`;
@@ -198,20 +225,57 @@ bestanden mit dem installierten Wheel. Die vollständige V10-Suite bestand mit
 beschriebene Testlauf gegen den alten Pin ist historische Evidenz und kein
 aktueller Installationsstand.
 
-## Lokale Installation des Parservertrags 0.8.0 – 9. November 2026
+## Historische lokale Installation des Parservertrags 0.8.1 – 9. November 2026
 
 Für die lokale V10-Integration wurde das Wheel aus dem ParserLab installiert:
 
-- Datei: `C:\Users\chris\Desktop\programming\PortmanParserLab\portman-parsers\dist\portman_parsers-0.8.0-py3-none-any.whl`
-- SHA-256: `27c59f58d4cd645d12f43a8a55e3db2c707a077f57db24bdb302349ffa3486a2`
-- Paket/API/Schema: `0.8.0` / `0.7` / `1.7.0`
+- Datei: `C:\Users\chris\Desktop\programming\PortmanParserLab\portman-parsers\dist\portman_parsers-0.8.1-py3-none-any.whl`
+- SHA-256: `ba4879b3897df93568de01fbe93e76f8d3d52acfe96d857829668565ec068ece`
+- Paket/API/Schema: `0.8.1` / `0.7` / `1.7.0`
 - lokaler Pin: `requirements-parser-local.txt` bindet genau diese Wheel-Datei;
   es wird keine editable Installation verwendet.
 
-Der Installationsnachweis in der V10-`.venv` erfolgt über `direct_url.json` und
-die drei Versionswerte. `requirements-parser.txt` bleibt auf dem Remote-Commit
-`074c3404d08e082c5f9b2a987ed302cfcf929f13` (0.7.0), weil der neue lokale
-ParserLab-Commit `898d09f` noch nicht im Remote-Repository veröffentlicht ist.
-Der lokale V10-Prüfstand nutzt 0.8.0; eine portable Remote-Freigabe braucht
-zuerst die Veröffentlichung dieses Parsercommits und danach einen aktualisierten
-Remote-Pin.
+Der Installationsnachweis in der V10-`.venv` erfolgt über `direct_url.json`,
+den dort verzeichneten Wheel-SHA-256 und die drei Versionswerte. `requirements-parser.txt`
+bleibt auf dem Remote-Commit `074c3404d08e082c5f9b2a987ed302cfcf929f13` (0.7.0),
+weil die Wheel-Metadaten keinen Quellcommit ausweisen. Eine portable Remote-Freigabe
+braucht zuerst die Veröffentlichung und Verifikation des Quellcommits und danach
+einen aktualisierten Remote-Pin.
+
+## Historischer lokaler Parser-Pin 0.8.5 – 9. November 2026
+
+Der lokale V10-Pin wurde inzwischen auf das im ParserLab gebaute Wheel 0.8.5 gesetzt. Diese lokale Installation ersetzt nicht den portablen Remote-Pin.
+
+- Wheel: `C:\Users\chris\Desktop\programming\PortmanParserLab\portman-parsers\dist\portman_parsers-0.8.5-py3-none-any.whl`
+- SHA-256: `205e8275fa1736497218889800f9af082735b356da2f6ceecd4491960d46aa6d`
+- Paket/API/Schema: `0.8.5` / `0.7` / `1.7.0`
+- `requirements-parser-local.txt` verweist auf genau dieses Wheel; V10-`.venv` meldet denselben Pfad und SHA-256 in `direct_url.json`.
+- Gegen dieses Wheel bestanden die zwei synthetischen Baader-Zweitbelegtests (Verknüpfung nur nach ausdrücklicher Entscheidung; keine eigenständige Buchung) sowie die V10-24-Steuerteilmenge: `tests/test_tax_store.py tests/test_import_workflow.py -k "tax or exemption"` (17 Tests).
+- Synthetischer comdirect-Kauf mit `default_registry()`/`registry.parse`: Handler `user.comdirect-ertraege/wertpapierkauf` erkannt; Ergebnis enthält `events.exchange_rates=()` und `SecurityTrade.exchange_rate=NOT_FOUND` (Währungen sind nicht eindeutig belegt). Damit ist der V10-40-Parserbedarf im 0.8.5-Wheel weiterhin offen; V10 errät daraus kein Währungspaar.
+- Lokaler ParserLab-Quellstand des Wheel-Builds: Branch `codex/parser-pdf-lab`, Commit `e9dcc47094b52f7256738e2891ce4689e9553f8d` (0.8.5). Er baut auf dem Remote-Branch-Commit `614fd41d47ac1d657ad6d1d633788fed4383d9c7` (0.8.3) auf; dazwischen liegen die Commits 0.8.4 und 0.8.5. Read-only-Abgleich aller von GitHub angekündigten Refs am 9. November 2026: `main` ist `074c3404d08e082c5f9b2a987ed302cfcf929f13` (0.7.0), `codex/parser-pdf-lab` ist `614fd41...` (0.8.3), und der lokale 0.8.5-Commit `e9dcc47...` ist in keinem angekündigten Ref enthalten. `requirements-parser.txt` bleibt deshalb reproduzierbar beim Remote-Commit 0.7.0; für 0.8.5 muss der Quellstand erst auf einen Remote-Ref veröffentlicht werden.
+
+Parserquellcode wurde im V10-Auftrag nicht geändert.
+
+
+## Historischer lokaler Parser-Pin 0.8.6 – 9. November 2026
+
+Der lokale V10-Pin zeigt auf das ParserLab-Wheel 0.8.6. Die globale Python-Installation kann editierbar auf ParserLab zeigen; für V10-Prüfungen ist deshalb ausdrücklich die virtuelle Umgebung `.venv` zu verwenden. `direct_url.json` in dieser Umgebung bestätigt das konkrete Wheel. Der portable Pin `requirements-parser.txt` bleibt auf dem veröffentlichten Commit 0.7.0 und wird hiervon nicht geändert.
+
+- Wheel: `C:\Users\chris\Desktop\programming\PortmanParserLab\portman-parsers\dist\portman_parsers-0.8.6-py3-none-any.whl`
+- SHA-256 des Wheels und der installierten `.venv`-Distribution: `c4aa8c3d131a9295f6dd8930a96c77cbbe72cbc43ef95a809240fcb1b1798f2c`
+- Paket/API/Schema aus V10-`.venv`: `0.8.6` / `0.8` / `1.8.0`
+- ParserLab-Quellcommit: `0b4f248` (Änderungen ausschließlich im ParserLab-Repository).
+- V10-Adapter reicht feldbezogene `tax_year`, `accrual_date` und `exemption_order_used`-Evidence-IDs in Vorschaukomponenten und deren Belegliste durch. Die Freistellungsverbrauchskomponente verweist auf die Belege für Betrag, Steuerjahr und Zuflussdatum.
+- V10-Prüfung mit `.venv\Scripts\python.exe -m pytest tests/test_import_workflow.py tests/test_tax_store.py -p no:cacheprovider --basetemp="C:\Users\chris\AppData\Local\Temp\opencode\pt-v10-core-final2" -q`: 115 Tests und 31 Subtests bestanden.
+- Die synthetischen Fälle verwenden die explizite Bezeichnung `Verbrauch des Freistellungsauftrags`; eine bloße Zeile `Freistellungsauftrag EUR …` wird nicht als tatsächlicher Verbrauch übernommen.
+
+## Aktueller lokaler Parser-Pin 0.8.8 – 9. November 2026
+
+Nach dem ParserLab-Commit `48e409e` wurde das Wheel 0.8.8 lokal für V10 gebaut und installiert. Der lokale Pin ist reproduzierbar; der portable Pin `requirements-parser.txt` auf den veröffentlichten Stand 0.7.0 bleibt unverändert.
+
+- Wheel: `C:\Users\chris\Desktop\programming\PortmanParserLab\portman-parsers\dist\portman_parsers-0.8.8-py3-none-any.whl`
+- SHA-256 (Wheel und V10-`.venv` `direct_url.json`): `0eadb036c97229d357bb2704dcc8850fbfd0b30d8ba5e099289982efc6a5431f`
+- Paket/API/Schema aus V10-`.venv`: `0.8.8` / `0.10` / `1.10.0`
+- Lokaler reproduzierbarer Pin: `requirements-parser-local.txt`; Installation nicht-editierbar in `.venv`.
+- Gegen das Wheel bestanden: `.venv\Scripts\python.exe -m pytest tests/test_import_workflow.py tests/test_tax_store.py -p no:cacheprovider --basetemp="C:\Users\chris\AppData\Local\Temp\opencode\pt-v10-parser088b" -q` — 119 Tests und 31 Subtests.
+- ParserLab-Commit des Wheels: `48e409e` (ParserLab-Änderungen separat committet).

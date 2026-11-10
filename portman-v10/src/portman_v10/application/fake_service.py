@@ -129,13 +129,16 @@ class FakeService:
                            cursor: str | None = None, limit: int = 100) -> AuditPage:
         if not 1 <= limit <= 500:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "limit muss zwischen 1 und 500 liegen")
+        filter_hash = sha256(json.dumps((entity_type,entity_id), ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
         high_water = len(self.audit_changes)
         before_id = high_water + 1
         if cursor:
             try:
-                raw_revision, raw_before, raw_high = cursor.split(":", 2)
+                raw_revision, raw_before, raw_high, cursor_filter_hash = cursor.split(":", 3)
                 if int(raw_revision) != self.data_revision:
                     raise ApplicationError(ErrorCode.STALE_REVISION, "Änderungsprotokoll wurde geändert; Liste neu starten")
+                if cursor_filter_hash != filter_hash:
+                    raise ApplicationError(ErrorCode.STALE_REVISION, "Filter des Änderungsprotokolls wurden geändert; Liste neu starten")
                 before_id, token_high = int(raw_before), int(raw_high)
                 if before_id < 1 or token_high < before_id or token_high > high_water:
                     raise ValueError("ungültiger Protokollcursor")
@@ -148,7 +151,7 @@ class FakeService:
         selected = tuple(reversed(rows[-(limit + 1):]))
         more = len(selected) > limit
         selected = selected[:limit]
-        next_cursor = f"{self.data_revision}:{selected[-1].audit_id}:{high_water}" if more and selected else None
+        next_cursor = f"{self.data_revision}:{selected[-1].audit_id}:{high_water}:{filter_hash}" if more and selected else None
         return AuditPage(selected, next_cursor, self.data_revision)
 
     def _page(self, cursor: str | None, limit: int, count: int) -> tuple[int, str | None]:
@@ -371,7 +374,14 @@ class FakeService:
     def get_fund_characteristic(self, instrument_id: str, as_of: date) -> FundCharacteristic | None:
         rows = [item for item in self.fund_characteristics.get(instrument_id,())
                 if item.valid_from <= as_of and (item.valid_to is None or item.valid_to >= as_of)]
-        return max(rows,key=lambda item:(item.valid_from,item.revision),default=None)
+        if not rows:
+            return None
+        latest_valid_from = max(item.valid_from for item in rows)
+        latest = [item for item in rows if item.valid_from == latest_valid_from]
+        values = {(item.fund_type,item.partial_exemption_rate.text,item.valid_to) for item in latest}
+        if len(values) > 1:
+            return None
+        return min(latest,key=lambda item:item.source_document_id)
 
     def record_opening(self, value: OpeningBalanceInput) -> OpeningBalance:
         account = self.accounts.get(value.account_id)
@@ -770,6 +780,8 @@ class FakeService:
         for event_id, summary in self.transactions.items():
             if " ".join((summary.counterparty or "").casefold().split()) != key:
                 continue
+            if summary.currency is None:
+                continue
             if value.enabled:
                 prior = self.event_category_assignments.get(event_id)
                 if prior and prior[1] == "manual":
@@ -786,7 +798,7 @@ class FakeService:
         row = self.transactions.get(value.event_id)
         if row is None:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Vorgang nicht gefunden")
-        if row.amount is None or row.currency is None:
+        if value.category_id is not None and (row.amount is None or row.currency is None):
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kategorien können nur Geldbuchungen zugeordnet werden")
         if value.category_id is not None and value.category_id not in self.cash_flow_categories:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Kategorie nicht gefunden")

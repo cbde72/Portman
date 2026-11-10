@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import date
 from datetime import datetime
+from decimal import Decimal
 from importlib.resources import files
 from hashlib import sha256
 import getpass
@@ -327,6 +328,7 @@ class SQLiteStore:
                            cursor: str | None = None, limit: int = 100) -> AuditPage:
         if not 1 <= limit <= 500:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "limit muss zwischen 1 und 500 liegen")
+        filter_hash = sha256(json.dumps((entity_type,entity_id), ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
         connection = self.connect()
         try:
             connection.execute("BEGIN")
@@ -335,9 +337,11 @@ class SQLiteStore:
             before_id = high_water + 1
             if cursor:
                 try:
-                    cursor_revision, raw_before, raw_high = cursor.split(":", 2)
+                    cursor_revision, raw_before, raw_high, cursor_filter_hash = cursor.split(":", 3)
                     if int(cursor_revision) != revision:
                         raise ApplicationError(ErrorCode.STALE_REVISION, "Änderungsprotokoll wurde geändert; Liste neu starten")
+                    if cursor_filter_hash != filter_hash:
+                        raise ApplicationError(ErrorCode.STALE_REVISION, "Filter des Änderungsprotokolls wurden geändert; Liste neu starten")
                     before_id, token_high = int(raw_before), int(raw_high)
                     if before_id < 1 or token_high < before_id or token_high > high_water:
                         raise ValueError("ungültiger Protokollcursor")
@@ -361,7 +365,7 @@ class SQLiteStore:
             items = tuple(AuditChange(row["audit_id"], row["data_revision"], row["occurred_at"], row["actor_id"], row["device_id"],
                                       row["entity_type"], row["entity_id"], row["operation"], row["before_json"], row["after_json"])
                           for row in rows[:limit])
-            next_cursor = f"{revision}:{items[-1].audit_id}:{high_water}" if more and items else None
+            next_cursor = f"{revision}:{items[-1].audit_id}:{high_water}:{filter_hash}" if more and items else None
             return AuditPage(items, next_cursor, revision)
         finally:
             connection.close()
@@ -562,7 +566,11 @@ class SQLiteStore:
 
     @staticmethod
     def _expected_balance_index(connection: sqlite3.Connection):
-        keys = connection.execute("SELECT DISTINCT p.account_id, p.currency, p.instrument_id FROM positions p").fetchall()
+        keys = connection.execute(
+            "SELECT DISTINCT p.account_id,p.currency,p.instrument_id FROM positions p "
+            "UNION SELECT DISTINCT s.depot_account_id,NULL,p.instrument_id FROM depot_report_snapshots s "
+            "JOIN depot_report_positions p ON p.report_id=s.report_id"
+        ).fetchall()
         expected = {}
         for key in keys:
             account_id, currency, instrument_id = key["account_id"], key["currency"], key["instrument_id"]
@@ -576,16 +584,25 @@ class SQLiteStore:
                 "LEFT JOIN opening_entries o ON o.event_id=e.event_id WHERE p.account_id=? AND o.event_id IS NULL "
                 "AND ((? IS NOT NULL AND p.currency=?) OR (? IS NOT NULL AND p.instrument_id=?)) ORDER BY p.effective_date,p.position_id", params).fetchall()
             resets = connection.execute("SELECT effective_date,residual_quantity FROM corporate_action_resets WHERE account_id=? AND instrument_id=? ORDER BY effective_date", (account_id,instrument_id)).fetchall() if instrument_id else ()
+            reports = connection.execute(
+                "SELECT s.report_id,s.as_of,portman_sum_decimal(p.quantity_decimal) quantity_decimal FROM depot_report_snapshots s "
+                "JOIN depot_report_positions p ON p.report_id=s.report_id "
+                "WHERE s.depot_account_id=? AND p.instrument_id=? GROUP BY s.report_id,s.as_of ORDER BY s.as_of,s.report_id",
+                (account_id, instrument_id),
+            ).fetchall() if instrument_id else ()
             by_date = {}
             for row in openings:
-                by_date.setdefault(row["effective_date"], [[], []])[0].append(row)
+                by_date.setdefault(row["effective_date"], {"openings": [], "positions": [], "reports": []})["openings"].append(row)
             for row in positions:
-                by_date.setdefault(row["effective_date"], [[], []])[1].append(row)
+                by_date.setdefault(row["effective_date"], {"openings": [], "positions": [], "reports": []})["positions"].append(row)
             for row in resets:
-                by_date.setdefault(row["effective_date"], [[], []])[0].append(row)
+                by_date.setdefault(row["effective_date"], {"openings": [], "positions": [], "reports": []})["openings"].append(row)
+            for row in reports:
+                by_date.setdefault(row["as_of"], {"openings": [], "positions": [], "reports": []})["reports"].append(row)
             running, known, complete = "0", False, True
             for day in sorted(by_date):
-                opening_rows, position_rows = by_date[day]
+                opening_rows = by_date[day]["openings"]
+                position_rows = by_date[day]["positions"]
                 if opening_rows:
                     known, running, complete = True, "0", True
                     reset_rows = [row for row in opening_rows if "residual_quantity" in row.keys()]
@@ -600,6 +617,13 @@ class SQLiteStore:
                 if known:
                     running = sum_decimal_text((running, *(value for value in values if value is not None)))
                     complete = complete and all(value is not None and ("completeness" not in row.keys() or row["completeness"] == "complete") for row, value in zip(day_rows, values))
+                report_rows = by_date[day]["reports"]
+                if report_rows:
+                    report_quantities = {row["quantity_decimal"] for row in report_rows}
+                    if len(report_quantities) == 1:
+                        running, known, complete = next(iter(report_quantities)), True, True
+                    else:
+                        running, known, complete = "0", False, False
                 expected[(account_id, asset_key, day)] = (running if known else None, None, ("complete" if complete else "incomplete") if known else "unknown")
         return expected
 
@@ -1074,11 +1098,13 @@ class SQLiteStore:
                 latest_decisions[row["candidate_id"]] = (row["candidate_revision"], row["preview_revision"], json.loads(row["decision_json"]))
             preview_items = {item.candidate_id: item for item in preview.items}
             candidates = []
+            automatically_decided = set()
             for candidate_id, item in sorted(preview_items.items()):
                 if item.review_status in {"information", "error", "duplicate_file"}:
                     continue
                 decision_record = latest_decisions.get(candidate_id)
                 if not decision_record:
+                    automatically_decided.add(candidate_id)
                     auto_link_target = self._auto_finanzreport_link_target(connection, item)
                     if auto_link_target:
                         decision = {"decision": "link", "target_id": auto_link_target}
@@ -1106,6 +1132,12 @@ class SQLiteStore:
                         raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Depotbestand enthält eine nicht zugeordnete oder ungültige Position")
                     candidates.append((item, action, None))
                     continue
+                if (not any(value.value is not None for value in item.dates)
+                        and not any(movement.date is not None for movement in item.movements)):
+                    raise ApplicationError(
+                        ErrorCode.VALIDATION_ERROR,
+                        f"Kandidat {item.candidate_id}: belegtes Buchungsdatum fehlt",
+                    )
                 self._validate_comdirect_sale_quantity(item)
                 repeated_document_link = action == "link" and any(value.code == ErrorCode.POSSIBLE_DUPLICATE and value.related_event_id for value in item.conflicts) and connection.execute("SELECT 1 FROM event_documents WHERE event_id=? AND document_id=?", (decision.get("target_id"), item.document_id)).fetchone() is not None
                 if repeated_document_link:
@@ -1198,6 +1230,13 @@ class SQLiteStore:
             created, linked, created_instruments, report_snapshot_ids = [], [], [], []
             now = datetime.now().astimezone().isoformat()
             for candidate_index, (item, action, target_id) in enumerate(candidates):
+                automatic_notice = None
+                if item.candidate_id in automatically_decided:
+                    automatic_notice = (
+                        "Automatisch zugeordnet: eindeutiger passender Vorgang wurde als Zweitbeleg verknüpft."
+                        if action == "link" else
+                        "Automatisch angenommen: kein sicherer Treffer; neue Buchung angelegt."
+                    )
                 if item.report_snapshot is not None:
                     snapshot = item.report_snapshot
                     prior = connection.execute("SELECT report_id FROM depot_report_snapshots WHERE document_id=? AND parser_snapshot_id=?",
@@ -1205,9 +1244,19 @@ class SQLiteStore:
                     report_id = prior["report_id"] if prior else uuid4().hex
                     if prior:
                         stored_snapshot = connection.execute("SELECT depot_account_id,as_of FROM depot_report_snapshots WHERE report_id=?", (report_id,)).fetchone()
-                        stored_positions = {(row["instrument_id"], row["quantity_decimal"]) for row in connection.execute(
-                            "SELECT instrument_id,quantity_decimal FROM depot_report_positions WHERE report_id=?", (report_id,))}
-                        incoming_positions = {(position.instrument_id, position.quantity.text) for position in snapshot.positions}
+                        stored_positions = {(row["instrument_id"], row["quantity_decimal"], row["market_value_decimal"],
+                                             row["market_value_currency"], row["purchase_value_decimal"],
+                                             row["purchase_value_currency"], row["gain_loss_decimal"],
+                                             row["accrued_interest_decimal"], row["financial_evidence_ids_json"])
+                                            for row in connection.execute(
+                            "SELECT instrument_id,quantity_decimal,market_value_decimal,market_value_currency,purchase_value_decimal,"
+                            "purchase_value_currency,gain_loss_decimal,accrued_interest_decimal,financial_evidence_ids_json "
+                            "FROM depot_report_positions WHERE report_id=?", (report_id,))}
+                        incoming_positions = {(position.instrument_id, position.quantity.text,
+                                               self._decimal(position.market_value), position.market_value_currency,
+                                               self._decimal(position.purchase_value), position.purchase_value_currency,
+                                               self._decimal(position.gain_loss), self._decimal(position.accrued_interest),
+                                               json.dumps(position.financial_evidence_ids)) for position in snapshot.positions}
                         if (stored_snapshot["depot_account_id"] != snapshot.depot_account_id
                                 or stored_snapshot["as_of"] != snapshot.as_of.isoformat()
                                 or stored_positions != incoming_positions):
@@ -1225,9 +1274,15 @@ class SQLiteStore:
                             raise ApplicationError(ErrorCode.NOT_FOUND, "Depotbestand verweist auf ein nicht vorhandenes Instrument")
                         if not prior:
                             connection.execute(
-                                "INSERT INTO depot_report_positions(report_id,instrument_id,source_position_id,security_id,security_name,quantity_decimal,evidence_ids_json) VALUES(?,?,?,?,?,?,?)",
+                                "INSERT INTO depot_report_positions(report_id,instrument_id,source_position_id,security_id,security_name,quantity_decimal,evidence_ids_json,"
+                                "market_value_decimal,market_value_currency,purchase_value_decimal,purchase_value_currency,gain_loss_decimal,accrued_interest_decimal,financial_evidence_ids_json) "
+                                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                                 (report_id, position.instrument_id, f"{snapshot.snapshot_id}:{position_index}", position.security_id,
-                                 position.security_name, position.quantity.text, json.dumps(position.evidence_ids)),
+                                 position.security_name, position.quantity.text, json.dumps(position.evidence_ids),
+                                 self._decimal(position.market_value), position.market_value_currency,
+                                 self._decimal(position.purchase_value), position.purchase_value_currency,
+                                 self._decimal(position.gain_loss), self._decimal(position.accrued_interest),
+                                 json.dumps(position.financial_evidence_ids)),
                             )
                     report_snapshot_ids.append(report_id)
                     continue
@@ -1249,24 +1304,24 @@ class SQLiteStore:
                     if stored_event is None or (stored_event["kind"] != item.kind
                                                 and not self._can_link_finanzreport_evidence(connection, item, event_id, stored_event["kind"])):
                         raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Verknüpfungsziel fehlt oder hat einen anderen Vorgangstyp")
-                    self._link_complement(connection, item, event_id, command.import_id, now)
+                    self._link_complement(connection, item, event_id, command.import_id, now, automatic_notice)
                     linked.append(event_id)
                 elif item.disposition in {"conflict", "complement", "existing"} and action != "accept_unmatched":
                     related = next((value.related_event_id for value in item.conflicts if value.related_event_id), None)
                     if not related:
                         raise ApplicationError(ErrorCode.POSSIBLE_DUPLICATE, "Vorschau enthält einen ungeklärten Dublettenhinweis")
                     event_id = related
-                    self._link_complement(connection, item, event_id, command.import_id, now)
+                    self._link_complement(connection, item, event_id, command.import_id, now, automatic_notice)
                     linked.append(event_id)
                 elif existing:
-                    self._link_complement(connection, item, existing, command.import_id, now)
+                    self._link_complement(connection, item, existing, command.import_id, now, automatic_notice)
                     linked.append(existing)
                 else:
                     event_id = uuid4().hex
                     item, new_instruments = self._resolve_import_instruments(connection, item, command.import_id, now)
                     candidates[candidate_index] = (item, action, target_id)
                     created_instruments.extend(new_instruments)
-                    self._insert_import_event(connection, item, event_id, command.import_id, now, reference, context, import_row)
+                    self._insert_import_event(connection, item, event_id, command.import_id, now, reference, context, import_row, automatic_notice)
                     created.append(event_id)
 
             self._persist_tax_consumption(connection, tuple(preview_items.values()), command.import_id)
@@ -1800,7 +1855,10 @@ class SQLiteStore:
     def _rebuild_balance_index(connection, revision):
         """Rekonstruiert alle betroffenen Reihen aus den verbleibenden Positionen in derselben Transaktion."""
         touched = connection.execute(
-            "SELECT DISTINCT account_id,currency,instrument_id FROM positions UNION SELECT DISTINCT p.account_id,p.currency,p.instrument_id FROM opening_entries o JOIN positions p ON p.position_id=o.position_id").fetchall()
+            "SELECT DISTINCT account_id,currency,instrument_id FROM positions "
+            "UNION SELECT DISTINCT p.account_id,p.currency,p.instrument_id FROM opening_entries o JOIN positions p ON p.position_id=o.position_id "
+            "UNION SELECT DISTINCT s.depot_account_id,NULL,p.instrument_id FROM depot_report_snapshots s JOIN depot_report_positions p ON p.report_id=s.report_id "
+            "UNION SELECT DISTINCT account_id,currency,instrument_id FROM balance_index").fetchall()
         connection.execute("DELETE FROM balance_index")
         keys = {(row["account_id"], f"CURRENCY:{row['currency']}" if row["currency"] else f"INSTRUMENT:{row['instrument_id']}",
                  row["currency"], row["instrument_id"]) for row in touched}
@@ -1883,7 +1941,7 @@ class SQLiteStore:
         resolved = replace(item, movements=movements, instrument_ids=(instrument_id,), instrument_resolution="existing")
         return resolved, tuple(created)
 
-    def _insert_import_event(self, connection, item, event_id, import_id, now, reference, context, import_row):
+    def _insert_import_event(self, connection, item, event_id, import_id, now, reference, context, import_row, automatic_notice=None):
         dates = {date.meaning: date.value for date in item.dates}
         dates.update({"event_date": next((movement.date for movement in item.movements if movement.date), None)})
         booking_date = dates.get("event_date") or next((value for value in dates.values() if value), None)
@@ -1900,6 +1958,7 @@ class SQLiteStore:
                 "INSERT OR IGNORE INTO event_completeness_items(item_id,event_id,item_text,item_kind,source_import_id) VALUES(?,?,?,?,?)",
                 (uuid4().hex, event_id, value, item_kind, import_id),
             )
+        self._persist_import_notices(connection, item, event_id, import_id, automatic_notice)
         for field, value in (("original_text", item.original_text), ("bank_reference", reference.strip() if reference else None),
                              ("counterparty", item.counterparty), ("purpose", item.purpose)):
             if value is not None:
@@ -2034,7 +2093,7 @@ class SQLiteStore:
         finally:
             connection.close()
 
-    def _link_complement(self, connection, item, event_id, import_id, now):
+    def _link_complement(self, connection, item, event_id, import_id, now, automatic_notice=None):
         from portman_v10.application.contracts import ApplicationError, ErrorCode
 
         event = connection.execute("SELECT * FROM events WHERE event_id=?", (event_id,)).fetchone()
@@ -2181,12 +2240,28 @@ class SQLiteStore:
                 "UPDATE event_completeness_items SET resolved_by_import_id=? WHERE event_id=? AND item_kind='notice' AND item_text=? AND resolved_by_import_id IS NULL",
                 (import_id, event_id, BANK_REFERENCE_NOTICE),
             )
+        event_changed = self._persist_import_notices(connection, item, event_id, import_id, automatic_notice) or event_changed
         self._refresh_event_completeness(connection, event_id)
         self._apply_category_rule_to_event(connection, event_id, import_id)
         if event_changed:
             connection.execute("UPDATE events SET revision=revision+1 WHERE event_id=?", (event_id,))
         connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) VALUES (?,?,?,?,'import','event','evidence','link',?,?)",
                            (uuid4().hex, import_id, event_id, item.document_id, json.dumps({"candidate_id": item.candidate_id}), now))
+
+    @staticmethod
+    def _persist_import_notices(connection, item, event_id, import_id, automatic_notice=None):
+        notices = []
+        if automatic_notice:
+            notices.append(automatic_notice)
+        notices.extend(warning.message.strip() for warning in item.warnings if warning.message.strip())
+        inserted = False
+        for notice in dict.fromkeys(notices):
+            cursor = connection.execute(
+                "INSERT OR IGNORE INTO event_completeness_items(item_id,event_id,item_text,item_kind,source_import_id) VALUES(?,?,?,'notice',?)",
+                (uuid4().hex, event_id, notice, import_id),
+            )
+            inserted = inserted or cursor.rowcount > 0
+        return inserted
 
     @staticmethod
     def _can_link_finanzreport_evidence(connection, item, event_id, stored_kind):
@@ -2294,6 +2369,12 @@ class SQLiteStore:
                     continue
                 asset_key = f"CURRENCY:{movement.currency}" if movement.movement_type == "cash" else f"INSTRUMENT:{movement.instrument_id}"
                 touched.add((movement.account_id, asset_key, movement.currency if movement.movement_type == "cash" else None, movement.instrument_id if movement.movement_type == "quantity" else None))
+            if item.report_snapshot is not None:
+                snapshot = item.report_snapshot
+                if snapshot.depot_account_id:
+                    for position in snapshot.positions:
+                        if position.instrument_id:
+                            touched.add((snapshot.depot_account_id, f"INSTRUMENT:{position.instrument_id}", None, position.instrument_id))
         self._refresh_balance_index_assets(connection, touched, revision)
 
     @staticmethod
@@ -2303,18 +2384,28 @@ class SQLiteStore:
             opening_rows = connection.execute("SELECT o.effective_date,p.amount_decimal,p.quantity_decimal FROM opening_entries o JOIN positions p ON p.position_id=o.position_id WHERE p.account_id=? AND ((? IS NOT NULL AND p.currency=?) OR (? IS NOT NULL AND p.instrument_id=?)) ORDER BY o.effective_date", (account_id, currency, currency, instrument_id, instrument_id)).fetchall()
             rows = connection.execute("SELECT p.effective_date,p.amount_decimal,p.quantity_decimal,e.completeness,e.event_id FROM positions p JOIN events e ON e.event_id=p.event_id LEFT JOIN opening_entries o ON o.event_id=e.event_id WHERE p.account_id=? AND o.event_id IS NULL AND ((? IS NOT NULL AND p.currency=?) OR (? IS NOT NULL AND p.instrument_id=?)) ORDER BY p.effective_date,p.position_id", (account_id, currency, currency, instrument_id, instrument_id)).fetchall()
             resets = connection.execute("SELECT effective_date,residual_quantity FROM corporate_action_resets WHERE account_id=? AND instrument_id=? ORDER BY effective_date", (account_id, instrument_id)).fetchall() if instrument_id else ()
-            dates = sorted({row["effective_date"] for row in (*opening_rows, *rows)} | {row["effective_date"] for row in resets})
+            reports = connection.execute(
+                    "SELECT s.report_id,s.as_of,portman_sum_decimal(p.quantity_decimal) quantity_decimal FROM depot_report_snapshots s "
+                "JOIN depot_report_positions p ON p.report_id=s.report_id "
+                    "WHERE s.depot_account_id=? AND p.instrument_id=? GROUP BY s.report_id,s.as_of ORDER BY s.as_of,s.report_id",
+                (account_id, instrument_id),
+            ).fetchall() if instrument_id else ()
+            dates = sorted({row["effective_date"] for row in (*opening_rows, *rows)} | {row["effective_date"] for row in resets}
+                           | {row["as_of"] for row in reports})
             by_date = {}
             for row in opening_rows:
-                by_date.setdefault(row["effective_date"], {"openings": [], "positions": []})["openings"].append(row)
+                by_date.setdefault(row["effective_date"], {"openings": [], "positions": [], "reports": []})["openings"].append(row)
             for row in rows:
-                by_date.setdefault(row["effective_date"], {"openings": [], "positions": []})["positions"].append(row)
+                by_date.setdefault(row["effective_date"], {"openings": [], "positions": [], "reports": []})["positions"].append(row)
             for row in resets:
-                by_date.setdefault(row["effective_date"], {"openings": [], "positions": []})["reset"] = row["residual_quantity"]
+                by_date.setdefault(row["effective_date"], {"openings": [], "positions": [], "reports": []})["reset"] = row["residual_quantity"]
+            for row in reports:
+                by_date.setdefault(row["as_of"], {"openings": [], "positions": [], "reports": []})["reports"].append(row)
             connection.execute("DELETE FROM balance_index WHERE account_id=? AND asset_key=?", (account_id, asset_key))
             running = "0"
             known = False
             complete = True
+            has_prior_report = False
             for day in dates:
                 opening_rows_for_day = by_date[day]["openings"]
                 positions_for_day = by_date[day]["positions"]
@@ -2336,12 +2427,29 @@ class SQLiteStore:
                         (row["amount_decimal"] if currency else row["quantity_decimal"]) is not None
                         and ("completeness" not in row.keys() or row["completeness"] == "complete") for row in day_rows
                     )
+                report_rows = by_date[day]["reports"]
+                if report_rows:
+                    report_quantities = {row["quantity_decimal"] for row in report_rows}
+                    expected_quantity = running if has_prior_report and known and complete else None
+                    for report in report_rows:
+                        connection.execute(
+                            "INSERT INTO depot_report_reconciliations(report_id,expected_quantity_decimal,data_revision) VALUES(?,?,?) "
+                            "ON CONFLICT(report_id) DO UPDATE SET expected_quantity_decimal=excluded.expected_quantity_decimal,data_revision=excluded.data_revision",
+                            (report["report_id"], expected_quantity if len(report_quantities) == 1 else None, revision),
+                        )
+                    if len(report_quantities) == 1:
+                        running, known, complete = next(iter(report_quantities)), True, True
+                        has_prior_report = True
+                    else:
+                        running, known, complete = "0", False, False
+                        has_prior_report = False
                 value = running if known else None
                 status = ("complete" if complete else "incomplete") if known else "unknown"
                 connection.execute("INSERT INTO balance_index(account_id,asset_key,currency,instrument_id,as_of,value_decimal,value_rational,completeness,data_revision) VALUES (?,?,?,?,?,?,NULL,?,?)", (account_id, asset_key, currency, instrument_id, day, value, status, revision))
         # Nicht berührte Reihen bleiben fachlich gleich, gehören aber nach dem
         # atomaren Update ebenfalls zur jetzt veröffentlichten Gesamtrevision.
         connection.execute("UPDATE balance_index SET data_revision=? WHERE data_revision<>?", (revision, revision))
+        connection.execute("UPDATE depot_report_reconciliations SET data_revision=? WHERE data_revision<>?", (revision, revision))
 
     def save_tax_subject(self, value: TaxSubjectInput) -> TaxSubject:
         requested_id = value.tax_subject_id or uuid4().hex
@@ -3051,7 +3159,12 @@ class SQLiteStore:
             data_revision = self._bump_metadata_revision(connection)
             connection.execute("DELETE FROM event_category_assignments WHERE rule_id=?", (rule_id,))
             if value.enabled:
-                events = connection.execute("SELECT event_id FROM events WHERE counterparty_key=? ORDER BY event_id", (counterparty_key,)).fetchall()
+                events = connection.execute(
+                    "SELECT e.event_id FROM events e WHERE e.counterparty_key=? AND EXISTS ("
+                    "SELECT 1 FROM positions p WHERE p.event_id=e.event_id AND p.currency IS NOT NULL AND p.amount_decimal IS NOT NULL) "
+                    "ORDER BY e.event_id",
+                    (counterparty_key,),
+                ).fetchall()
                 for event in events:
                     imports = tuple(row[0] for row in connection.execute(
                         "SELECT DISTINCT c.import_id FROM import_contributions c JOIN imports i ON i.import_id=c.import_id "
@@ -3076,6 +3189,11 @@ class SQLiteStore:
                 raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; Kategorie neu laden")
             if connection.execute("SELECT 1 FROM events WHERE event_id=?", (value.event_id,)).fetchone() is None:
                 raise ApplicationError(ErrorCode.NOT_FOUND, "Vorgang nicht gefunden")
+            if value.category_id is not None and connection.execute(
+                "SELECT 1 FROM positions WHERE event_id=? AND currency IS NOT NULL AND amount_decimal IS NOT NULL LIMIT 1",
+                (value.event_id,),
+            ).fetchone() is None:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kategorien können nur Geldbuchungen zugeordnet werden")
             if value.category_id is not None and connection.execute("SELECT 1 FROM cash_flow_categories WHERE category_id=?", (value.category_id,)).fetchone() is None:
                 raise ApplicationError(ErrorCode.NOT_FOUND, "Kategorie nicht gefunden")
             previous = connection.execute("SELECT category_id FROM event_category_assignments WHERE event_id=? AND source_kind='manual'", (value.event_id,)).fetchone()
@@ -3176,7 +3294,15 @@ class SQLiteStore:
                 account_filter = " AND s.depot_account_id IN (" + ",".join("?" for _ in account_ids) + ")"
                 params.extend(account_ids)
             report_rows = connection.execute(
-                "SELECT s.report_id,s.depot_account_id,s.as_of,s.document_id,p.instrument_id,portman_sum_decimal(p.quantity_decimal) quantity_decimal "
+                "SELECT s.report_id,s.depot_account_id,s.as_of,s.document_id,p.instrument_id,portman_sum_decimal(p.quantity_decimal) quantity_decimal, "
+                "portman_sum_decimal(p.market_value_decimal) market_value_decimal, "
+                "CASE WHEN COUNT(DISTINCT p.market_value_currency)=1 THEN MIN(p.market_value_currency) END market_value_currency, "
+                "portman_sum_decimal(p.purchase_value_decimal) purchase_value_decimal, "
+                "CASE WHEN COUNT(DISTINCT p.purchase_value_currency)=1 THEN MIN(p.purchase_value_currency) END purchase_value_currency, "
+                "portman_sum_decimal(p.gain_loss_decimal) gain_loss_decimal,portman_sum_decimal(p.accrued_interest_decimal) accrued_interest_decimal, "
+                "(SELECT COUNT(DISTINCT report_total.quantity_decimal) FROM (SELECT portman_sum_decimal(p3.quantity_decimal) quantity_decimal "
+                "FROM depot_report_snapshots s3 JOIN depot_report_positions p3 ON p3.report_id=s3.report_id "
+                "WHERE s3.depot_account_id=s.depot_account_id AND s3.as_of=s.as_of AND p3.instrument_id=p.instrument_id GROUP BY s3.report_id) report_total) report_variants "
                 "FROM depot_report_snapshots s JOIN depot_report_positions p ON p.report_id=s.report_id "
                 "WHERE s.as_of<=?" + account_filter + " AND s.report_id=("
                 "SELECT s2.report_id FROM depot_report_snapshots s2 JOIN depot_report_positions p2 ON p2.report_id=s2.report_id "
@@ -3213,95 +3339,66 @@ class SQLiteStore:
                     continue
                 report_day = date.fromisoformat(report["as_of"])
                 report_quantity = RationalAmount.from_decimal(report["quantity_decimal"])
-                previous = connection.execute(
-                    "SELECT s.as_of,p.quantity_decimal FROM depot_report_snapshots s JOIN depot_report_positions p ON p.report_id=s.report_id "
-                    "WHERE s.depot_account_id=? AND p.instrument_id=? AND s.as_of<? ORDER BY s.as_of DESC,s.report_id DESC LIMIT 1",
-                    (account_id, instrument_id, report["as_of"]),
+                reconciliation = connection.execute(
+                    "SELECT expected_quantity_decimal FROM depot_report_reconciliations WHERE report_id=?",
+                    (report["report_id"],),
                 ).fetchone()
-                expected_from_previous = None
-                difference = None
-                if previous:
-                    previous_day = previous["as_of"]
-                    previous_quantity = RationalAmount.from_decimal(previous["quantity_decimal"])
-                    previous_index_row = connection.execute(
-                        "SELECT * FROM balance_index WHERE account_id=? AND asset_key=? AND as_of<=? ORDER BY as_of DESC LIMIT 1",
-                        (account_id, f"INSTRUMENT:{instrument_id}", previous_day),
-                    ).fetchone()
-                    report_index_row = connection.execute(
-                        "SELECT * FROM balance_index WHERE account_id=? AND asset_key=? AND as_of<=? ORDER BY as_of DESC LIMIT 1",
-                        (account_id, f"INSTRUMENT:{instrument_id}", report["as_of"]),
-                    ).fetchone()
-                    previous_index = self._index_quantity(previous_index_row)
-                    report_index = self._index_quantity(report_index_row)
-                    if previous_index_row is None and report_index_row is None:
-                        expected_from_previous = previous_quantity
-                    elif previous_index_row is None and report_index is not None:
-                        expected_from_previous = previous_quantity + report_index
-                    elif previous_index is not None and report_index is not None:
-                        expected_from_previous = previous_quantity + (report_index - previous_index)
-                    if expected_from_previous is not None:
-                        difference = report_quantity - expected_from_previous
-                if report_day == as_of:
+                report_conflict = report["report_variants"] > 1
+                expected_from_previous = (RationalAmount.from_decimal(reconciliation["expected_quantity_decimal"])
+                                          if not report_conflict and reconciliation and reconciliation["expected_quantity_decimal"] is not None else None)
+                difference = report_quantity - expected_from_previous if expected_from_previous is not None else None
+                financial_evidence_ids = tuple(dict.fromkeys(
+                    evidence_id for evidence_row in connection.execute(
+                        "SELECT financial_evidence_ids_json FROM depot_report_positions WHERE report_id=? AND instrument_id=?",
+                        (report["report_id"], instrument_id),
+                    ) for evidence_id in json.loads(evidence_row["financial_evidence_ids_json"])
+                ))
+                if report_conflict:
+                    report_quantity = projected = None
+                    status = "conflict"
+                elif report_day == as_of:
                     projected, status = report_quantity, "reported"
                 else:
-                    base_row = connection.execute(
-                        "SELECT * FROM balance_index WHERE account_id=? AND asset_key=? AND as_of<=? ORDER BY as_of DESC LIMIT 1",
-                        (account_id, f"INSTRUMENT:{instrument_id}", report["as_of"]),
-                    ).fetchone()
-                    base_quantity = self._index_quantity(base_row)
-                    if current_row is None and base_row is None:
-                        projected, status = report_quantity, "calculated"
-                    elif base_row is None and current_index is not None:
-                        projected, status = report_quantity + current_index, "calculated"
-                    elif current_index is None or base_quantity is None:
-                        projected, status = None, "unknown"
-                    else:
-                        projected = report_quantity + (current_index - base_quantity)
-                        status = "calculated"
+                    projected = current_index
+                    status = "calculated" if projected is not None else "unknown"
                 items.append(DepotHolding(account_id, instrument_id, as_of, report_day, report_quantity, projected,
-                                          status, report["document_id"], expected_from_previous, difference))
+                                          status, report["document_id"], expected_from_previous, difference,
+                                          ExactValue(report["market_value_decimal"]) if report["market_value_decimal"] is not None else None,
+                                          report["market_value_currency"],
+                                          ExactValue(report["purchase_value_decimal"]) if report["purchase_value_decimal"] is not None else None,
+                                          report["purchase_value_currency"],
+                                          ExactValue(report["gain_loss_decimal"]) if report["gain_loss_decimal"] is not None else None,
+                                          ExactValue(report["accrued_interest_decimal"]) if report["accrued_interest_decimal"] is not None else None,
+                                          financial_evidence_ids))
             history_params = [as_of.isoformat()]
             history_filter = ""
             if account_ids:
                 history_filter = " AND s.depot_account_id IN (" + ",".join("?" for _ in account_ids) + ")"
                 history_params.extend(account_ids)
             history_rows = connection.execute(
-                "SELECT s.report_id,s.depot_account_id,s.as_of,s.document_id,p.instrument_id,portman_sum_decimal(p.quantity_decimal) quantity_decimal "
+                "SELECT s.report_id,s.depot_account_id,s.as_of,s.document_id,p.instrument_id,portman_sum_decimal(p.quantity_decimal) quantity_decimal, "
+                "(SELECT COUNT(DISTINCT report_total.quantity_decimal) FROM (SELECT portman_sum_decimal(p3.quantity_decimal) quantity_decimal "
+                "FROM depot_report_snapshots s3 JOIN depot_report_positions p3 ON p3.report_id=s3.report_id "
+                "WHERE s3.depot_account_id=s.depot_account_id AND s3.as_of=s.as_of AND p3.instrument_id=p.instrument_id GROUP BY s3.report_id) report_total) report_variants "
                 "FROM depot_report_snapshots s JOIN depot_report_positions p ON p.report_id=s.report_id "
                 "WHERE s.as_of<=?" + history_filter + " GROUP BY s.report_id,s.depot_account_id,s.as_of,s.document_id,p.instrument_id "
                 "ORDER BY s.as_of,s.depot_account_id,p.instrument_id,s.report_id",
                 history_params,
             ).fetchall()
-            prior_reports = {}
             report_history = []
             for row in history_rows:
                 key = row["depot_account_id"], row["instrument_id"]
                 reported = RationalAmount.from_decimal(row["quantity_decimal"])
-                previous = prior_reports.get(key)
-                expected = None
-                if previous:
-                    previous_date, previous_quantity = previous
-                    before_row = connection.execute(
-                        "SELECT * FROM balance_index WHERE account_id=? AND asset_key=? AND as_of<=? ORDER BY as_of DESC LIMIT 1",
-                        (key[0], f"INSTRUMENT:{key[1]}", previous_date),
-                    ).fetchone()
-                    report_index_row = connection.execute(
-                        "SELECT * FROM balance_index WHERE account_id=? AND asset_key=? AND as_of<=? ORDER BY as_of DESC LIMIT 1",
-                        (key[0], f"INSTRUMENT:{key[1]}", row["as_of"]),
-                    ).fetchone()
-                    before_quantity = self._index_quantity(before_row)
-                    report_quantity_at_index = self._index_quantity(report_index_row)
-                    if before_row is None and report_index_row is None:
-                        expected = previous_quantity
-                    elif before_row is None and report_quantity_at_index is not None:
-                        expected = previous_quantity + report_quantity_at_index
-                    elif before_quantity is not None and report_quantity_at_index is not None:
-                        expected = previous_quantity + (report_quantity_at_index - before_quantity)
+                reconciliation = connection.execute(
+                    "SELECT expected_quantity_decimal FROM depot_report_reconciliations WHERE report_id=?",
+                    (row["report_id"],),
+                ).fetchone()
+                expected = (RationalAmount.from_decimal(reconciliation["expected_quantity_decimal"])
+                            if row["report_variants"] == 1 and reconciliation and reconciliation["expected_quantity_decimal"] is not None else None)
                 report_history.append(DepotReportReconciliation(
                     row["report_id"], key[0], key[1], date.fromisoformat(row["as_of"]), reported,
                     expected, reported - expected if expected is not None else None, row["document_id"],
                 ))
-                prior_reports[key] = row["as_of"], reported
             return DepotHoldings(as_of, revision, tuple(items), tuple(report_history))
         finally:
             connection.close()
@@ -3471,6 +3568,9 @@ class SQLiteStore:
                     raise RuntimeError(f"Unvollständiges SQL-Statement in {path.name}")
                 connection.execute("INSERT INTO schema_migrations(version, name, checksum) VALUES (?, ?, ?)", (version, path.name, checksum))
                 applied_now.append(path.name)
+            if "0021_depot_report_index.sql" in applied_now:
+                revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+                self._rebuild_balance_index(connection, revision)
         return tuple(applied_now)
 
     @staticmethod
@@ -3707,10 +3807,19 @@ class SQLiteStore:
     def get_fund_characteristic(self, instrument_id: str, as_of: date) -> FundCharacteristic | None:
         connection = self.connect()
         try:
-            row = connection.execute("SELECT * FROM fund_characteristics WHERE instrument_id=? AND valid_from<=? AND (valid_to IS NULL OR valid_to>=?) ORDER BY valid_from DESC,revision DESC,characteristic_id DESC LIMIT 1",
-                                     (instrument_id,as_of.isoformat(),as_of.isoformat())).fetchone()
-            if row is None:
+            rows = connection.execute(
+                "SELECT * FROM fund_characteristics WHERE instrument_id=? AND valid_from<=? "
+                "AND (valid_to IS NULL OR valid_to>=?) ORDER BY valid_from DESC,source_document_id,revision DESC,characteristic_id",
+                (instrument_id,as_of.isoformat(),as_of.isoformat()),
+            ).fetchall()
+            if not rows:
                 return None
+            latest_valid_from = rows[0]["valid_from"]
+            latest = [item for item in rows if item["valid_from"] == latest_valid_from]
+            distinct_values = {(item["fund_type"],item["partial_exemption_rate"],item["valid_to"]) for item in latest}
+            if len(distinct_values) > 1:
+                return None
+            row = latest[0]
             return FundCharacteristic(row["instrument_id"],row["fund_type"],ExactValue(row["partial_exemption_rate"]),date.fromisoformat(row["valid_from"]),date.fromisoformat(row["valid_to"]) if row["valid_to"] else None,row["source_document_id"],row["revision"])
         finally:
             connection.close()
@@ -4068,19 +4177,28 @@ class SQLiteStore:
             for index, (lot, quantity) in enumerate(remaining):
                 ratio = RationalAmount.from_decimal(quantity) / RationalAmount.from_decimal(value.source_quantity.text)
                 target_quantity = RationalAmount.from_decimal(value.destination_quantity.text) * ratio
+                original_quantity = RationalAmount.from_decimal(lot["original_quantity_decimal"])
+                remaining_cost = (
+                    RationalAmount.from_decimal(lot["original_cost_decimal"])
+                    * (RationalAmount.from_decimal(quantity) / original_quantity)
+                    if lot["original_cost_decimal"] is not None else None
+                )
                 if value.kind != "spin_off":
-                    transferred_cost = RationalAmount.from_decimal(lot["original_cost_decimal"]) if lot["original_cost_decimal"] is not None else None
+                    transferred_cost = remaining_cost
                     residual_cost = None
                 else:
                     fraction = fraction_map[lot["lot_id"]]
-                    original_cost = RationalAmount.from_decimal(lot["original_cost_decimal"]) if lot["original_cost_decimal"] is not None else None
-                    transferred_cost = original_cost * fraction if original_cost is not None else None
-                    residual_cost = original_cost * (RationalAmount(1) - fraction) if original_cost is not None else None
-                    if original_cost is not None and lot["cost_currency"] is None:
+                    transferred_cost = remaining_cost * fraction if remaining_cost is not None else None
+                    residual_cost = remaining_cost * (RationalAmount(1) - fraction) if remaining_cost is not None else None
+                    if remaining_cost is not None and lot["cost_currency"] is None:
                         raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kostenwährung des Spin-off-Quelllots fehlt")
                     if residual_cost is not None:
+                        # Verkaufte Stücke bleiben mit ihrem historischen Kostenanteil
+                        # gebucht. Den verbleibenden Kostenstand so skalieren, dass spätere
+                        # FIFO-Verkäufe weiterhin über original_quantity korrekt anteilig rechnen.
+                        normalized_residual = residual_cost * (original_quantity / RationalAmount.from_decimal(quantity))
                         connection.execute("UPDATE acquisition_lots SET original_cost_decimal=? WHERE lot_id=?",
-                                           (self._rational_decimal_text(residual_cost), lot["lot_id"]))
+                                           (self._rational_decimal_text(normalized_residual), lot["lot_id"]))
                 if not target_quantity.is_exact_at_scale(18):
                     raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ergebnis-Mengenverhältnis ist nicht endlich darstellbar; Maßnahme muss in Teilmengen erfasst werden")
                 rendered_quantity = target_quantity.display(18)
@@ -4153,10 +4271,20 @@ class SQLiteStore:
         if signed_quantity.numerator >= 0:
             raise ApplicationError(ErrorCode.INCOMPLETE_RESULT, "Verkaufsmenge muss negativ sein")
         requested = RationalAmount(-signed_quantity.numerator, signed_quantity.denominator)
+        sale_position = connection.execute(
+            "SELECT effective_date FROM positions WHERE position_id=? AND event_id=? AND account_id=? AND instrument_id=?",
+            (position_id,event_id,account_id,instrument_id),
+        ).fetchone()
+        if sale_position is None:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Verkaufsposition für die Lotzuordnung fehlt")
         rows = connection.execute(
             "SELECT l.* FROM acquisition_lots l "
-            "WHERE l.account_id=? AND l.instrument_id=? ORDER BY COALESCE(l.acquired_on,'9999-12-31'),l.lot_id",
-            (account_id,instrument_id)).fetchall()
+            "LEFT JOIN positions origin ON origin.position_id=l.origin_position_id "
+            "LEFT JOIN opening_entries opening ON opening.lot_id=l.lot_id "
+            "WHERE l.account_id=? AND l.instrument_id=? "
+            "AND COALESCE(origin.effective_date,opening.effective_date,l.acquired_on)<=? "
+            "ORDER BY COALESCE(l.acquired_on,'9999-12-31'),l.lot_id",
+            (account_id,instrument_id,sale_position["effective_date"])).fetchall()
         candidates = []
         for row in rows:
             consumed = RationalAmount(0)

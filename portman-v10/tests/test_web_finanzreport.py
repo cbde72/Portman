@@ -208,6 +208,28 @@ class WebFinanzreportTests(unittest.TestCase):
         self.assertEqual(refused.status_code, 400)
         self.assertEqual(self.workflow.get_import_preview(import_id).decisions, ())
 
+    def test_document_wide_parser_messages_are_shown_once_and_card_keeps_one_check(self):
+        """Nutzerrückmeldung 9. November 2026: Belegmeldungen ohne Buchungsbezug nicht an jeder Karte wiederholen (V10-82)."""
+        job_url, import_id = self._upload(REPORT.replace("Neuer Saldo 01.07.2026 107,50", "Neuer Saldo 01.07.2026 999,00"), "finanzreport.pdf")
+        items = self.workflow.get_import_preview(import_id).items
+        self.assertEqual(len(items), 2)
+        self.assertTrue(all(any(value.code == "BALANCE_MISMATCH" for value in item.warnings) for item in items), "Kern hängt die Meldung an jede Zeile")
+        html = self._page(job_url)
+        block = html[html.index('id="document-warnings-1"'):html.index("</section>", html.index('id="document-warnings-1"'))]
+        self.assertIn("ERROR/BALANCE_MISMATCH", block)
+        self.assertIn("allen 2 Kandidaten", block)
+        self.assertNotIn("Prüfen: Finanzreport balance is inconsistent", html)
+        self.assertNotIn("Prüfen: Kein Treffer", html)
+        self.assertNotIn("Prüfen: Bankreferenz fehlt", html)
+        self.assertNotIn("Außer der fehlenden Bankreferenz", html)
+        for item in items:
+            card = html[html.index(f'id="candidate-{item.candidate_id}"'):html.index("<details>", html.index(f'id="candidate-{item.candidate_id}"'))]
+            self.assertEqual(card.count('class="check-point"'), 1, card)
+            self.assertIn("Entscheidung fehlt – Belegmeldungen", card)
+            self.assertNotIn(UNMATCHED_BUTTON, card, "Sperrwirkung bleibt: keine Neuanlage bei Belegfehler")
+        self.assertIn("disabled>Übernehmen</button>", html)
+        self.assertEqual(self._events(), 0)
+
     def test_unmatched_is_refused_for_other_document_types(self):
         job_url, import_id = self._upload(REPORT, "finanzreport.pdf")
         preview = self.workflow.get_import_preview(import_id)

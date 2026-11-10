@@ -6,7 +6,7 @@
 
 ## Befund zur Parserbindung
 
-`requirements-parser.txt` bindet weiterhin den Remote-Parser `0.7.0` am Commit `074c3404d08e082c5f9b2a987ed302cfcf929f13`. Für die lokale V10-Integration ist `requirements-parser-local.txt` jetzt auf das ParserLab-Wheel `0.8.0` (API `0.7`, Schema `1.7.0`) gepinnt und in `.venv` installiert. Wheel-SHA-256: `27c59f58d4cd645d12f43a8a55e3db2c707a077f57db24bdb302349ffa3486a2`. Die nachfolgende Laufzeitübersicht beschreibt den lokal installierten Prüfkandidaten; der Remote-Pin bleibt bis zur Veröffentlichung des Parsercommits unverändert.
+`requirements-parser.txt` bindet weiterhin den Remote-Parser `0.7.0` am Commit `074c3404d08e082c5f9b2a987ed302cfcf929f13`. Für die lokale V10-Integration ist `requirements-parser-local.txt` jetzt auf das ParserLab-Wheel `0.8.1` (API `0.7`, Schema `1.7.0`) gepinnt und in `.venv` installiert. Wheel-SHA-256: `ba4879b3897df93568de01fbe93e76f8d3d52acfe96d857829668565ec068ece`. Die nachfolgende Laufzeitübersicht beschreibt den lokal installierten Prüfkandidaten; der Remote-Pin bleibt unverändert, bis der Quellcommit des Wheels veröffentlicht und verifiziert ist.
 
 ## Kandidaten
 
@@ -19,7 +19,7 @@
 
 ## Laufzeit- und Umfangsgrenze
 
-Die installierte Registry hat konkrete Pluginimplementierungen für comdirect, Baader, Deka, ING, FNZ/finvesto und Bank of Scotland. V10s Adapter lässt derzeit jedoch nur die drei comdirect-Plugins zur Verarbeitung zu. Eine Registry-Metadatenfreigabe allein ist keine V10-Importfreigabe.
+Die installierte Registry hat konkrete Pluginimplementierungen für comdirect, Baader, Deka, ING, FNZ/finvesto und Bank of Scotland. Der V10-Adapter lässt die ausführbaren Handler von Baader, Deka, ING und FNZ/finvesto nun ebenfalls bis zur Vorschauerzeugung zu. Das ist keine Buchungsfreigabe: Nur die in `V10_BOOKING_HANDLER_KINDS` aufgeführten Kombinationen können als Buchung übernommen werden; alle übrigen Vorgangstypen bleiben prüfpflichtig. Eine Registry-Metadatenfreigabe allein ist keine V10-Importfreigabe.
 
 Die Prüfaussage zur Parserqualität basiert hier auf den vorhandenen synthetischen Parserfällen und der konkreten DTO-Bedeutung. Es wurden in diesem Schritt keine echten Bank-/Depotbelege ausgewertet. Ein positives Ergebnis für synthetische Formate bestätigt nicht jedes historische Layout.
 
@@ -31,4 +31,4 @@ Die V10-Integration ist auf `baader.pdf/wertpapierabrechnung` für `BUY` und `SE
 
 Damit erzeugt die Baader-Abrechnung weder eine zweite Geldbewegung noch eine neue Stückposition oder ein neues Instrument. Erwartete Baader-Settlementdaten allein sind kein Nachweis einer Kontobuchung. Abweichende Gebühren-/Steuerwerte werden als Konflikt abgewiesen; übereinstimmende Angaben können als ergänzender Beleg verknüpft werden. Eine abweichende Baader-Referenz ersetzt nicht die Referenz der vorhandenen Buchung.
 
-Die Implementierung ist auf V10-Dateien begrenzt. Automatische und manuelle Nutzerprüfung sind noch offen; bis dahin ist V10-31 nicht als abgenommen markiert. Die lokale `.venv` verwendet jetzt Parser `0.8.0`; der portable Remote-Pin in `requirements-parser.txt` bleibt `0.7.0`, bis der neue Parsercommit remote verfügbar ist.
+Die Implementierung ist auf V10-Dateien begrenzt. Am 9. November 2026 bestanden zwei synthetische V10-Integrationstests mit dem installierten Parser-Wheel: gültige Baaderabrechnung wird erst nach ausdrücklicher Zielauswahl als Zweitbeleg übernommen und erzeugt weder ein zweites Event noch zusätzliche Positionen; ein Versuch, sie als neue Buchung zu committen, wird mit `UNSUPPORTED_DOCUMENT` abgewiesen. Automatische Kernprüfung ist damit erfolgt; manuelle Nutzerprüfung steht aus, daher ist V10-31 noch nicht abgenommen. Die lokale `.venv` verwendet Parser `0.8.1`; der portable Remote-Pin in `requirements-parser.txt` bleibt `0.7.0`, bis der Quellcommit dieses Wheels veröffentlicht und verifiziert ist.

@@ -56,7 +56,11 @@ def decode_preview(payload: str, *, revision: int | None = None, data_revision: 
                 snapshot_raw["snapshot_id"], snapshot_raw.get("depot_account_id"), snapshot_raw.get("depot_number"),
                 date.fromisoformat(snapshot_raw["as_of"]) if snapshot_raw.get("as_of") else None,
                 tuple(PreviewReportPosition(p.get("instrument_id"), p.get("security_id"), p.get("security_name"),
-                                            _exact(p.get("quantity")), tuple(p.get("evidence_ids", ())))
+                                            _exact(p.get("quantity")), tuple(p.get("evidence_ids", ())),
+                                            _exact(p.get("market_value")), p.get("market_value_currency"),
+                                            _exact(p.get("purchase_value")), p.get("purchase_value_currency"),
+                                            _exact(p.get("gain_loss")), _exact(p.get("accrued_interest")),
+                                            tuple(p.get("financial_evidence_ids", ())))
                       for p in snapshot_raw.get("positions", ())),
                 snapshot_raw["complete"], tuple(snapshot_raw.get("evidence_ids", ())),
             )
@@ -72,7 +76,9 @@ def decode_preview(payload: str, *, revision: int | None = None, data_revision: 
                                     "missing_fields": tuple(item.get("missing_fields", ())),
                                     "effective_dates": tuple(date.fromisoformat(d) if d else None for d in item["effective_dates"])}))
     documents = tuple(ImportDocumentResult(**{**d, "error_code": ErrorCode(d["error_code"]) if d["error_code"] else None,
-                                              "warning_messages": tuple(d["warning_messages"])}) for d in raw.get("documents", ()))
+                                              "warning_messages": tuple(d["warning_messages"]),
+                                              "parser_issues": tuple(PreviewIssue(**issue) for issue in d.get("parser_issues", ()))})
+                      for d in raw.get("documents", ()))
     decisions = tuple(RecordedDecision(d["candidate_id"], d["candidate_revision"], d["preview_revision"], ConflictDecision(**d["decision"])) for d in raw.get("decisions", ()))
     return ImportPreview(raw["import_id"], revision if revision is not None else raw["revision"],
                          data_revision if data_revision is not None else raw["data_revision"], tuple(items), documents, decisions)

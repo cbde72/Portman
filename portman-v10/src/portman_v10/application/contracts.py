@@ -488,6 +488,7 @@ class ImportDocumentResult:
     parser_package_version: str | None = None
     parser_api_version: str | None = None
     extraction_preparation_version: str | None = None
+    parser_issues: tuple["PreviewIssue", ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -547,6 +548,13 @@ class PreviewReportPosition:
     security_name: str | None
     quantity: ExactValue | None
     evidence_ids: tuple[str, ...] = ()
+    market_value: ExactValue | None = None
+    market_value_currency: str | None = None
+    purchase_value: ExactValue | None = None
+    purchase_value_currency: str | None = None
+    gain_loss: ExactValue | None = None
+    accrued_interest: ExactValue | None = None
+    financial_evidence_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -560,9 +568,7 @@ class PreviewReportSnapshot:
     evidence_ids: tuple[str, ...] = ()
 
     def __post_init__(self):
-        _required(self.candidate_id, "candidate_id")
-        if self.revision < 1:
-            raise ValueError("candidate revision muss positiv sein")
+        _required(self.snapshot_id, "snapshot_id")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1007,10 +1013,17 @@ class DepotHolding:
     report_as_of: date | None
     report_quantity: RationalAmount | None
     current_quantity: RationalAmount | None
-    status: Literal["reported", "calculated", "bookings_only", "unknown"]
+    status: Literal["reported", "calculated", "bookings_only", "unknown", "conflict"]
     source_document_id: str | None = None
     expected_from_previous_report: RationalAmount | None = None
     report_difference: RationalAmount | None = None
+    market_value: ExactValue | None = None
+    market_value_currency: str | None = None
+    purchase_value: ExactValue | None = None
+    purchase_value_currency: str | None = None
+    gain_loss: ExactValue | None = None
+    accrued_interest: ExactValue | None = None
+    financial_evidence_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

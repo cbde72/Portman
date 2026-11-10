@@ -10,7 +10,7 @@ from pathlib import Path
 
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue
-from portman_v10.application.contracts import AccountInput, ApplicationError, CapitalActionInput, InstrumentInput, OpeningBalanceInput
+from portman_v10.application.contracts import AccountInput, ApplicationError, CapitalActionInput, ErrorCode, InstrumentInput, OpeningBalanceInput
 from portman_v10.infrastructure.sqlite_store import (
     AcquisitionLotInput, ComponentInput, ContributionInput, DocumentInput, EventDocumentInput,
     EventInput, PersistedEventInput, PositionInput, SQLiteStore,
@@ -24,7 +24,7 @@ class SQLiteStoreTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="portman-v10-sqlite-")
         self.database = Path(self.temporary.name) / "test.sqlite"
         self.store = SQLiteStore(self.database)
-        self.assertEqual(self.store.migrate(), ("0001_initial.sql", "0002_opening_balances.sql", "0003_master_data_context.sql", "0004_import_workflow.sql", "0005_import_commit.sql", "0006_rollback_plans.sql", "0007_import_deletion_outbox.sql", "0008_acquisition_lot_provenance.sql", "0009_tax_history.sql", "0010_cash_flow_classifications.sql", "0011_corporate_actions.sql", "0012_manual_change_log.sql", "0013_balance_index_series.sql", "0014_event_party_purpose.sql", "0015_cash_flow_categories.sql", "0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql"))
+        self.assertEqual(self.store.migrate(), ("0001_initial.sql", "0002_opening_balances.sql", "0003_master_data_context.sql", "0004_import_workflow.sql", "0005_import_commit.sql", "0006_rollback_plans.sql", "0007_import_deletion_outbox.sql", "0008_acquisition_lot_provenance.sql", "0009_tax_history.sql", "0010_cash_flow_classifications.sql", "0011_corporate_actions.sql", "0012_manual_change_log.sql", "0013_balance_index_series.sql", "0014_event_party_purpose.sql", "0015_cash_flow_categories.sql", "0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql", "0021_depot_report_index.sql", "0022_depot_report_financial_values.sql"))
         self.assertEqual(self.store.migrate(), ())
         self._seed_reference_entities()
 
@@ -99,6 +99,47 @@ class SQLiteStoreTests(unittest.TestCase):
         after_reverse = self.store.get_overview(__import__("datetime").date(2025, 3, 1), ("demo-depot",))
         self.assertEqual(next(line.value.text for line in after_reverse.lines if line.instrument_id == "demo-fund"), "10")
         self.assertEqual(after_reverse.data_revision, reverse.data_revision)
+
+    def test_capital_action_costs_follow_remaining_lot_after_partial_sale(self):
+        self.store.record_opening(OpeningBalanceInput(
+            "opening-action-after-sale", "demo-depot", date(2025, 1, 1), instrument_id="demo-fund",
+            quantity=ExactValue("10"), acquired_on=date(2020, 1, 1), acquisition_cost=ExactValue("100"), cost_currency="EUR"))
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO events(event_id,kind,booking_date,original_text,completeness,revision) VALUES('action-prior-sale','SELL','2025-01-15','Verkauf','complete',1)")
+            connection.execute("INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date) VALUES('action-prior-sale-position','action-prior-sale','demo-depot',NULL,NULL,'demo-fund','-2','2025-01-15')")
+            self.store._allocate_sale_lots(connection, "action-prior-sale", "action-prior-sale-position", "demo-depot", "demo-fund", "-2", "30", "EUR")
+
+        split = self.store.apply_capital_action(CapitalActionInput(
+            "action-after-sale-split", "split", date(2025, 2, 1), "demo-depot", "demo-fund", "demo-depot", "demo-fund",
+            ExactValue("8"), ExactValue("16"), "Split nach Teilverkauf", self.store.check_integrity().data_revision))
+        target = self.store.save_instrument(InstrumentInput("Spin-off nach Teilverkauf", "equity"))
+        split_connection = self.store.connect()
+        try:
+            self.assertEqual(split_connection.execute("SELECT original_cost_decimal FROM acquisition_lots WHERE lot_id=?", (split.created_lot_ids[0],)).fetchone()[0], "80")
+        finally:
+            split_connection.close()
+
+        spin_off = self.store.apply_capital_action(CapitalActionInput(
+            "action-after-sale-spin-off", "spin_off", date(2025, 3, 1), "demo-depot", "demo-fund", "demo-depot", target.instrument_id,
+            ExactValue("16"), ExactValue("4"), "Spin-off nach Teilverkauf", self.store.check_integrity().data_revision,
+            ((split.created_lot_ids[0], "0.25"),)))
+        connection = self.store.connect()
+        try:
+            source_cost = connection.execute("SELECT original_cost_decimal FROM acquisition_lots WHERE lot_id=?", (split.created_lot_ids[0],)).fetchone()[0]
+            destination_cost = connection.execute("SELECT original_cost_decimal FROM acquisition_lots WHERE lot_id=?", (spin_off.created_lot_ids[0],)).fetchone()[0]
+            self.assertEqual((source_cost, destination_cost), ("60", "20"))
+        finally:
+            connection.close()
+
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO events(event_id,kind,booking_date,original_text,completeness,revision) VALUES('action-later-sale','SELL','2025-04-01','Verkauf nach Spin-off','complete',1)")
+            connection.execute("INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date) VALUES('action-later-sale-position','action-later-sale','demo-depot',NULL,NULL,'demo-fund','-4','2025-04-01')")
+            self.store._allocate_sale_lots(connection, "action-later-sale", "action-later-sale-position", "demo-depot", "demo-fund", "-4", "28", "EUR")
+        connection = self.store.connect()
+        try:
+            self.assertEqual(connection.execute("SELECT cost_rational FROM sale_lot_allocations WHERE event_id='action-later-sale'").fetchone()[0], "15/1")
+        finally:
+            connection.close()
 
     def test_spin_off_preserves_costs_across_source_and_destination_lots(self):
         self.store.record_opening(OpeningBalanceInput(
@@ -221,6 +262,24 @@ class SQLiteStoreTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_sale_before_depot_opening_does_not_use_future_position_lot(self):
+        opening = self.store.record_opening(OpeningBalanceInput(
+            "fifo-future-opening", "demo-depot", date(2025, 3, 1), instrument_id="demo-fund",
+            quantity=ExactValue("5"), acquired_on=date(2020, 1, 1), acquisition_cost=ExactValue("50"), cost_currency="EUR"))
+        position_id = "fifo-before-opening-sale-position"
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO events(event_id,kind,booking_date,original_text,completeness,revision) VALUES('fifo-before-opening-sale','SELL','2025-02-01','Verkauf vor Eröffnungsbestand','complete',1)")
+            connection.execute("INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date) VALUES(?, 'fifo-before-opening-sale','demo-depot',NULL,NULL,'demo-fund','-1','2025-02-01')", (position_id,))
+            self.store._allocate_sale_lots(connection, "fifo-before-opening-sale", position_id, "demo-depot", "demo-fund", "-1", "15", "EUR")
+        connection = self.store.connect()
+        try:
+            self.assertEqual(connection.execute("SELECT count(*) FROM sale_lot_allocations WHERE position_id=?", (position_id,)).fetchone()[0], 0)
+            review = connection.execute("SELECT status,sold_quantity_decimal FROM sale_lot_reviews WHERE position_id=?", (position_id,)).fetchone()
+            self.assertEqual(tuple(review), ("unmatched_lots", "1"))
+            self.assertEqual(connection.execute("SELECT count(*) FROM acquisition_lots WHERE lot_id=?", (opening.lot_id,)).fetchone()[0], 1)
+        finally:
+            connection.close()
+
     def test_sale_fifo_preserves_decimal_quantities_beyond_eighteen_places(self):
         self.store.record_opening(OpeningBalanceInput(
             "fifo-sub-atto-opening", "demo-depot", date(2025, 1, 1), instrument_id="demo-fund",
@@ -325,6 +384,16 @@ class SQLiteStoreTests(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT count(*) FROM manual_change_log WHERE entity_id=?", (account.account_id,)).fetchone()[0], 3)
         finally:
             connection.close()
+
+    def test_manual_change_cursor_is_bound_to_entity_filters(self):
+        self.store.save_account(AccountInput("Audit Cursor Account", "cash", "checking", currency="EUR"), None)
+        self.store.save_instrument(InstrumentInput("Audit Cursor Fund", "fund"))
+        first = self.store.list_audit_changes(limit=1)
+        self.assertIsNotNone(first.next_cursor)
+        with self.assertRaises(ApplicationError) as changed_filter:
+            self.store.list_audit_changes(entity_type="account", cursor=first.next_cursor, limit=1)
+        self.assertEqual(changed_filter.exception.code, ErrorCode.STALE_REVISION)
+        self.assertEqual(len(self.store.list_audit_changes(cursor=first.next_cursor, limit=1).items), 1)
 
     def test_audit_identity_defaults_to_local_windows_user_and_computer(self):
         with patch("portman_v10.infrastructure.sqlite_store.getpass.getuser", return_value="  lokaler-user  "), \
@@ -547,7 +616,7 @@ class SQLiteStoreTests(unittest.TestCase):
             self.assertTrue({"data_revision", "value_decimal", "value_rational", "as_of"}.issubset(index_columns))
             contribution_columns = {row["name"] for row in connection.execute("PRAGMA table_info(import_contributions)")}
             self.assertTrue({"import_id", "document_id", "source_kind", "field_name", "previous_value_text", "value_text"}.issubset(contribution_columns))
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 20)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 22)
         finally:
             connection.close()
 
@@ -574,7 +643,7 @@ class SQLiteStoreTests(unittest.TestCase):
             )
 
         migrated = SQLiteStore(database, current_migrations)
-        self.assertEqual(migrated.migrate(), ("0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql"))
+        self.assertEqual(migrated.migrate(), ("0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql", "0021_depot_report_index.sql", "0022_depot_report_financial_values.sql"))
         summary = migrated.get_transaction("legacy-incomplete").summary
         self.assertEqual((summary.completeness, summary.completeness_reasons), ("incomplete", ("unbekannt",)))
         report_summary = migrated.get_transaction("legacy-report").summary
