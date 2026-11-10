@@ -1758,6 +1758,11 @@ Referenz: A2HALL0001"""
             components=(ComponentInput("activity-advance-tax-component", "tax", ExactValue("1.25"), "EUR",
                                        "advance_tax", ("advance-tax-evidence",)),),
         )
+        dividend_reversal_cash = PersistedEventInput(
+            EventInput("activity-dividend-reversal-cash", "CASH_BOOKING", date(2026, 7, 2)),
+            (PositionInput("activity-dividend-reversal-position", self.cash.account_id, date(2026, 7, 2),
+                           currency="EUR", amount=ExactValue("-3")),),
+        )
         purchase = PersistedEventInput(
             EventInput("activity-purchase", "BUY", date(2026, 7, 1)),
             (PositionInput("activity-purchase-cash", self.cash.account_id, date(2026, 7, 1),
@@ -1769,9 +1774,15 @@ Referenz: A2HALL0001"""
         )
         self.store.save_event(dividend)
         self.store.save_event(advance_tax)
+        self.store.save_event(dividend_reversal_cash)
         self.store.save_event(purchase)
         _extra_upload, extra_job, _extra_preview = self._ready_preview(name="activity-attribution-second-import.pdf")
         with self.store.transaction() as connection:
+            reversal_document_id = connection.execute(
+                "SELECT d.document_id FROM import_job_documents d JOIN import_jobs j ON j.job_id=d.job_id "
+                "WHERE j.import_id=? ORDER BY d.document_id LIMIT 1",
+                (job.import_id,),
+            ).fetchone()[0]
             connection.executemany(
                 "INSERT OR IGNORE INTO event_instrument_attributions(event_id,import_id,depot_account_id,instrument_id) VALUES(?,?,?,?)",
                 ((event_id, job.import_id, self.depot.account_id, self.instrument.instrument_id)
@@ -1781,19 +1792,31 @@ Referenz: A2HALL0001"""
                 "INSERT INTO event_instrument_attributions(event_id,import_id,depot_account_id,instrument_id) VALUES(?,?,?,?)",
                 ("activity-dividend", extra_job.import_id, self.depot.account_id, self.instrument.instrument_id),
             )
+            connection.execute(
+                "INSERT INTO dividend_reversal_links(link_id,import_id,candidate_id,document_id,original_event_id,cash_event_id,source_evidence_ids_json,created_at) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                ("activity-dividend-reversal", job.import_id, "activity-reversal-candidate", reversal_document_id,
+                 "activity-dividend", "activity-dividend-reversal-cash", "[]", "2026-07-02T00:00:00+00:00"),
+            )
 
         summary = self.workflow.get_depot_activity(self.depot.account_id, self.instrument.instrument_id,
-                                                   date(2026, 7, 1), date_from=date(2026, 7, 1))
+                                                   date(2026, 7, 2), date_from=date(2026, 7, 1))
         lines = {(line.category, line.subtype, line.currency): line for line in summary.lines}
 
-        self.assertEqual(summary.booking_count, 3)
+        self.assertEqual(summary.booking_count, 4)
         self.assertEqual(summary.completeness, "complete")
         self.assertEqual(lines[("gross", "gross_amount", "EUR")].amount, ExactValue("10"))
-        self.assertEqual(lines[("net", None, "EUR")].amount, ExactValue("8"))
+        self.assertEqual(lines[("net", None, "EUR")].amount, ExactValue("5"))
+        self.assertEqual(lines[("net", None, "EUR")].booking_count, 2)
         self.assertEqual(lines[("tax", "withholding_tax", "EUR")].amount, ExactValue("1.5"))
         self.assertEqual(lines[("fee", "service_fee", "EUR")].amount, ExactValue("0.5"))
         self.assertEqual(lines[("tax", "advance_tax", "EUR")].amount, ExactValue("1.25"))
         self.assertEqual(lines[("fee", "order_commission", "EUR")].amount, ExactValue("0.3"))
+        reversal_only = self.workflow.get_depot_activity(
+            self.depot.account_id, self.instrument.instrument_id, date(2026, 7, 2), date_from=date(2026, 7, 2))
+        self.assertEqual(reversal_only.booking_count, 1)
+        self.assertEqual(reversal_only.lines[0].category, "net")
+        self.assertEqual(reversal_only.lines[0].amount, ExactValue("-3"))
 
     def test_rollback_blocks_partial_transfer_using_multiple_lots_from_imported_position(self):
         _, job, preview = self._ready_preview()

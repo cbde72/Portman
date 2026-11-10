@@ -4040,7 +4040,23 @@ class SQLiteStore:
                 "JOIN events e ON e.event_id=a.event_id WHERE a.depot_account_id=? AND a.instrument_id=?" + date_filter +
                 " ORDER BY e.booking_date,e.event_id", params,
             ).fetchall()
-            event_ids = tuple(row["event_id"] for row in event_rows)
+            reversal_params = [account_id, instrument_id, as_of.isoformat()]
+            reversal_date_filter = " AND cash.booking_date<=?"
+            if date_from is not None:
+                reversal_date_filter += " AND cash.booking_date>=?"
+                reversal_params.append(date_from.isoformat())
+            reversal_rows = connection.execute(
+                "SELECT DISTINCT cash.event_id,cash.kind FROM dividend_reversal_links r "
+                "JOIN event_instrument_attributions a ON a.event_id=r.original_event_id "
+                "JOIN events original ON original.event_id=r.original_event_id "
+                "JOIN events cash ON cash.event_id=r.cash_event_id "
+                "WHERE a.depot_account_id=? AND a.instrument_id=? AND original.kind='DIVIDEND'" + reversal_date_filter +
+                " ORDER BY cash.booking_date,cash.event_id", reversal_params,
+            ).fetchall()
+            reversal_event_ids = {row["event_id"] for row in reversal_rows}
+            event_rows_by_id = {row["event_id"]: row for row in (*event_rows, *reversal_rows)}
+            event_rows = tuple(event_rows_by_id[event_id] for event_id in sorted(event_rows_by_id))
+            event_ids = tuple(event_rows_by_id)
             if not event_ids:
                 return DepotActivitySummary(account_id, instrument_id, as_of, date_from, revision, (), 0, "unknown")
             marks = ",".join("?" for _ in event_ids)
@@ -4054,8 +4070,9 @@ class SQLiteStore:
                 components_by_event.setdefault(row["event_id"], []).append(row)
             income_events = {row["event_id"] for row in event_rows if row["kind"] in _INCOME_EVENT_KINDS}
             relevant_ids = {event_id for event_id in event_ids
-                             if event_id in income_events or any(row["component_type"] in {"fee", "tax"}
-                                                                 for row in components_by_event.get(event_id, ())) }
+                             if event_id in income_events or event_id in reversal_event_ids
+                             or any(row["component_type"] in {"fee", "tax"}
+                                    for row in components_by_event.get(event_id, ())) }
             if not relevant_ids:
                 return DepotActivitySummary(account_id, instrument_id, as_of, date_from, revision, (), 0, "unknown")
 
@@ -4082,10 +4099,11 @@ class SQLiteStore:
                     if component["component_type"] in {"gross", "tax", "fee"}:
                         add(component["component_type"], component["component_subtype"], component["currency"],
                             component["amount_decimal"], event_id)
-                if event_id in income_events:
-                    gross_facts = [component for component in event_components if component["component_type"] == "gross"]
-                    if not gross_facts:
-                        add("gross", None, None, None, event_id)
+                if event_id in income_events or event_id in reversal_event_ids:
+                    if event_id in income_events:
+                        gross_facts = [component for component in event_components if component["component_type"] == "gross"]
+                        if not gross_facts:
+                            add("gross", None, None, None, event_id)
                     cash_rows = connection.execute(
                         "SELECT p.amount_decimal,p.currency FROM positions p JOIN accounts a ON a.account_id=p.account_id "
                         "WHERE p.event_id=? AND a.kind='cash' ORDER BY p.position_id", (event_id,),
