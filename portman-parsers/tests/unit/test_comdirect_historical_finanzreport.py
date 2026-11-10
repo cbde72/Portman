@@ -99,6 +99,85 @@ Neuer Saldo 31.10.2009 +1,00
     assert result.accounts[0].iban.value == IBAN_TG.replace(" ", "")
 
 
+def test_alter_finanzreport_uses_stammnummer_for_depot_and_keeps_split_fx_booking():
+    text = """comdirect
+Ihre Kontonummer: 7654321
+Finanzreport Nr. 9 per 04.10.2013
+Girokonto DE89370400440532013000
+Alter Saldo 01.09.2013 0,00
+02.09.2013 02.09.2013 Lastschrift Einkauf -5,00
+Neuer Saldo 30.09.2013 -5,00
+Visa-Karte 4019 Visa Limit EUR 1.000/Woche
+Buchungstag
+Valuta
+Alter Saldo 01.09.2013 0,00
+02.09.2013
+02.09.2013
+Barauszahlung
+Betrag: -151500,00
+CRC Kurs: 653,4200
+-231,86
+03.09.2013
+03.09.2013
+Barauszahlung
+Betrag: -201500,00 CRC Kurs: 653,4200
+-308,38
+Neuer Saldo 30.09.2013 -540,24
+Depot +100,00
+"""
+    result = _parse(text)
+    depot = result.depots[0]
+    card = next(account for account in result.accounts if account.account_type.value == AccountType.CREDIT_CARD)
+    card_events = [event for event in result.events if event.cash_movements[0].account_id == card.account_id]
+
+    assert depot.depot_number.value == "7654321"
+    assert card.account_name.value == "Visa-Karte"
+    assert card.account_number.value == "4019"
+    assert [event.cash_movements[0].amount for event in card_events] == [Decimal("-231.86"), Decimal("-308.38")]
+    assert [(event.cash_movements[0].original_amount, event.cash_movements[0].original_currency)
+            for event in card_events] == [(Decimal("-151500.00"), "CRC"), (Decimal("-201500.00"), "CRC")]
+    assert any(event.cash_movements[0].amount == Decimal("-5.00") for event in result.events)
+    assert not any(issue.code == "DEPOT_NUMBER_MISSING" for issue in result.issues)
+
+
+def test_depot_without_any_number_is_reported_and_does_not_drop_account_bookings():
+    text = """comdirect
+Finanzreport Nr. 9 per 04.10.2013
+Girokonto DE89370400440532013000
+Alter Saldo 01.09.2013 0,00
+02.09.2013 02.09.2013 Lastschrift Einkauf -5,00
+Neuer Saldo 30.09.2013 -5,00
+Depot +100,00
+"""
+    result = _parse(text)
+
+    depot = result.depots[0]
+    issue = next(issue for issue in result.issues if issue.code == "DEPOT_NUMBER_MISSING")
+    assert depot.depot_number.value.value == "UNKNOWN"
+    assert issue.severity.value == "ERROR"
+    assert issue.evidence_id
+    assert len(result.events) == 1
+    assert result.events[0].cash_movements[0].amount == Decimal("-5.00")
+
+
+def test_old_visa_heading_keeps_only_card_identifier_and_drops_limit_and_balance():
+    text = """comdirect
+Ihre Kontonummer: 7654321
+Finanzreport Nr. 9 per 04.10.2013
+Visa-Karte NR. 1234567890123456 +0,00 Visa Limit EUR 1.000/Woche
+Buchungstag
+Valuta
+Alter Saldo 01.09.2013 0,00
+Neuer Saldo 30.09.2013 0,00
+Depot +100,00
+"""
+    result = _parse(text)
+    card = next(account for account in result.accounts if account.account_type.value == AccountType.CREDIT_CARD)
+
+    assert card.account_name.value == "Visa-Karte"
+    assert card.account_number.value == "1234567890123456"
+
+
 def test_fehlende_iban_wird_nicht_erfunden_und_als_issue_gemeldet():
     text = """comdirect\nFinanzreport Nr. 1 per 01.02.2007
 IBAN: DE00 0000 0000 0000 0000 01

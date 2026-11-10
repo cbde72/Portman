@@ -172,3 +172,23 @@ Ruff und `git diff --check` sauber. Das Wheel wurde am 10. November 2026 in
 die V10-`.venv` installiert; der Import bestätigt Paket 0.9.0, API 0.11 und
 Schema 1.12.0. Die erforderliche V10-Integration für API 0.11 / Schema 1.12.0
 und die Prüfung mit Originalbelegen bleiben offen.
+
+## Abschnitt 4.15 Ergänzung und 4.16 – historische Reports
+
+Parser 0.9.1 ergänzt den Umgang mit Finanzreports ohne Depot- oder
+Kundennummer: Die belegte Stammnummer aus „Ihre Kontonummer“ wird als
+Depotnummer verwendet. Fehlt auch diese, bleibt die Depotnummer unbekannt und
+`DEPOT_NUMBER_MISSING` mit Fundstelle wird ausgegeben; die Kontobuchungen
+bleiben erhalten. Fremdwährungsbeträge hinter „Betrag:“ werden auch dann als
+Originalbetrag erkannt, wenn Währung und Kurs in der Folgezeile stehen; der
+EUR-Buchungsbetrag wird weiter ausschließlich aus der abschließenden
+EUR-Betragszeile übernommen. Visa-Kontoname und -nummer enthalten weder Limit
+noch Saldo; eine Kartenkennung wird nur aus dem belegten Headerwert übernommen.
+
+Synthetische Regressionen: 2013er Depotübersicht mit/ohne Stammnummer,
+Kontobuchungen trotz fehlender Depotnummer, Visa-Kopfzeilen mit Kartenkennung
+und Limittext, Fremdwährungszeilen mit gemeinsamem bzw. getrenntem
+Währungs-/Kursumbruch. Wheel `portman_parsers-0.9.1-py3-none-any.whl`, SHA-256
+`30393b62061cbd67fc63e4d60939b032009bfc344ef5770cae9bcf8e99b80504`.
+Parsersuite: 368 bestanden; Ruff und `git diff --check` sauber. API 0.11 und
+Schema 1.12.0 bleiben unverändert.

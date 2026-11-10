@@ -720,7 +720,8 @@ FR_ACCOUNT_LINE=re.compile(r"^("+"|".join(FR_NAMES)+r")\s+(DE(?:\s*\d){20})(?:\s
 # Historische Layouts nennen die IBANs je Konto nur im Hinweisblock "Für Ihre Überweisungen ...".
 FR_LABELLED_IBAN=re.compile(r"^-?\s*(Girokonto|Tagesgeld PLUS(?:-Konto)?|Tagesgeldkonto|Verrechnungskonto|O&F-Konto)\s*:\s*Konto\s+\d+\s+IBAN\s+(DE(?:\s*\d){20})")
 FR_HEADING=re.compile(r"^(Girokonto|Tagesgeld(?: PLUS(?:-Konto)?)?|Tagesgeldkonto|Verrechnungskonto|O&F-Konto)(?:\s+(?:Dispositionskredit|ec|girocard)(?=\b|EUR).*)?$")
-FR_VISA_HEADING=re.compile(r"^(Visa-Karte\s+(.+?))\s*$",re.I)
+FR_VISA_HEADING=re.compile(r"^(Visa-Karte)(?:\s+(.+?))?\s*$",re.I)
+FR_VISA_IDENTITY=re.compile(r"^(?:NR\.?\s*)?((?:\*{2,}\s*\d{4})|\d{4,16}(?:\s+\d{2,4})*)(?=\s|$|\+)",re.I)
 FR_SECTION_PREAMBLE=re.compile(r"^(?:EUR(?:\s|$)|Umsätze EUR$|(?:Visa|ec|girocard)\s+Tages|Dispositionskredit(?:\b|EUR))")
 FR_SALDO=re.compile(r"^(Alter|Neuer)\s+Saldo\s+("+D+r")(?:\s+([+-]?"+A+r"))?$",re.I)
 FR_AMOUNT=re.compile(r"^[+-]?"+A+r"$")
@@ -767,6 +768,15 @@ def _comdirect_iban(bank_code, account_number):
  check_digits=98-remainder
  iban=f"DE{check_digits:02d}{bban}"
  return iban if int(bban+f"1314{check_digits:02d}")%97==1 else None
+
+
+def _visa_account_details(heading):
+ """Return a stable card label and only an evidenced card identifier."""
+ match=FR_VISA_HEADING.match(heading)
+ if not match: return None,None
+ tail=(match.group(2) or "").strip()
+ identity=FR_VISA_IDENTITY.match(tail)
+ return "Visa-Karte",identity.group(1).strip() if identity else None
 
 
 def _valid_german_iban(value):
@@ -820,7 +830,7 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
  for index, (page, offset, line) in enumerate(lines):
   heading = FR_HEADING.match(line)
   visa_heading=FR_VISA_HEADING.match(line)
-  section_name=heading.group(1) if heading else visa_heading.group(1) if visa_heading else None
+  section_name=heading.group(1) if heading else visa_heading.group(0) if visa_heading else None
   if section_name:
    tail=lines[index+1:index+15]
    name=section_name
@@ -851,7 +861,8 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
   issues.append(Issue(stable_id("issue",document.document_id,"unrecognized-card",offset),"ACCOUNT_SECTION_UNRECOGNIZED",IssueSeverity.ERROR,"Kreditkartenabschnitt ist nicht erkannt; Buchungen oder Salden wurden nicht übernommen.",evidence_id=evidence_id,nature=IssueNature.MISSING_INFORMATION))
  account_ids={}
  for _index,page,offset,name in heading_positions:
-  aid=stable_id("account","comdirect-legacy",account_number,name)
+  card_label,card_number=_visa_account_details(name)
+  aid=stable_id("account","comdirect-card",card_number) if card_number else stable_id("account","comdirect-legacy",account_number,name,offset)
   if name in account_ids: continue
   account_ids[name]=aid
   section_end=next((heading[0] for heading in heading_positions if heading[0]>_index),len(lines))
@@ -865,10 +876,11 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
    else:
     account_iban=None
     issues.append(Issue(stable_id("issue",aid,"iban-mismatch"),"ACCOUNT_IBAN_MISMATCH",IssueSeverity.ERROR,"Die IBAN im Reportkopf stimmt nicht mit der IBAN aus Kontonummer und BLZ überein.",nature=IssueNature.UNSECURED_ASSIGNMENT))
-  account_ev=ev("account", f"{name} – Kontonummer {account_number}"+(f" / IBAN {account_iban}" if account_iban else ""), offset=offset)
+  account_ev=ev("account", lines[_index][2], offset=offset)
   account_type,function=(AccountType.CREDIT_CARD,AccountFunction.PAYMENT) if is_visa else _account_kind(name)
-  card_number=FR_VISA_HEADING.match(name).group(2).strip() if is_visa else None
-  accounts.append(Account(aid,bank_name=fv("comdirect",account_ev),account_name=fv(name,account_ev),account_type=fv(account_type,account_ev),account_number=fv(card_number or subaccount_number or account_number,account_ev),iban=fv(account_iban,account_ev) if account_iban else FieldValue.unknown(),currency=fv("EUR",account_ev),functions=(FieldValue.manual(function),)))
+  display_name=card_label or name
+  account_number_value=card_number if is_visa else subaccount_number or account_number
+  accounts.append(Account(aid,bank_name=fv("comdirect",account_ev),account_name=fv(display_name,account_ev),account_type=fv(account_type,account_ev),account_number=fv(account_number_value,account_ev) if account_number_value else FieldValue.unknown(),iban=fv(account_iban,account_ev) if account_iban else FieldValue.unknown(),currency=fv("EUR",account_ev),functions=(FieldValue.manual(function),)))
  for section_index,(start_index,_page,_offset,name) in enumerate(heading_positions):
   if name not in account_ids: continue
   stop_index=heading_positions[section_index+1][0] if section_index+1<len(heading_positions) else len(lines)
@@ -1260,10 +1272,10 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
     flush_historical(); historical_leading_dates.clear(); historical_leading_body.clear(); historical_unanchored.clear(); flush_booking(); flush_position()
     tail=lines[index:index+20]
     if any(item[2].startswith(("Buchungstag","Alter Saldo")) for item in tail):
-     name=visa.group(1).strip(); card_number=visa.group(2).strip(); account_ev=ev("account",line,offset=offset)
-     aid=stable_id("account","comdirect-card",card_number)
+     name,card_number=_visa_account_details(line); account_ev=ev("account",line,offset=offset)
+     aid=stable_id("account","comdirect-card",card_number) if card_number else stable_id("account","comdirect-card-unidentified",doc.document_id,offset)
      accounts.append(Account(aid,bank_name=fv("comdirect",account_ev),account_name=fv(name,account_ev),
-                             account_type=fv(AccountType.CREDIT_CARD,account_ev),account_number=fv(card_number,account_ev),
+                             account_type=fv(AccountType.CREDIT_CARD,account_ev),account_number=fv(card_number,account_ev) if card_number else FieldValue.unknown(),
                              currency=fv("EUR",account_ev),functions=(FieldValue.manual(AccountFunction.PAYMENT),)))
      current=aid; card_account_ids.add(aid); section_accounts.add(aid); depot_mode=False; depot_done=False
     else:
@@ -1438,6 +1450,8 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
    if FR_BOOKING_AMOUNT.fullmatch(line) and pending is not None and pending["amount"] is None:
     pending["amount"]=dec(line); pending["raw"].append(line); flush_booking(); continue
    tail_amount=FR_BOOKING_AMOUNT_TAIL.fullmatch(line)
+   if current in card_account_ids and pending is not None and re.search(r"(?:Betrag|Kurs)\s*:",line,re.I):
+    pending["body"].append(line); pending["body_rows"].append((line,offset)); pending["raw"].append(line); continue
    if tail_amount and pending is not None and pending["amount"] is None and pending["valuta"] is not None:
     purpose_text=tail_amount.group("purpose").strip()
     if purpose_text:
@@ -1485,9 +1499,20 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
    depot_m=DEPOT.search(text); customer=FR_CUSTOMER.search(text)
    if depot_m: number,depot_excerpt=depot_m.group(1),depot_m
    elif customer: number,depot_excerpt=customer.group(1),customer
-   else: raise ValueError("Finanzreport: Depotzuordnung ohne Depot- oder Kundennummer.")
-   number=re.sub(r"\s","",number); de=ev("depot_number",depot_excerpt); did=stable_id("depot","comdirect",number)
-   depots.append(Depot(did,bank_name=fv("comdirect",de),depot_number=fv(number,de),base_currency=fv("EUR",de),depot_type=FieldValue.manual(DepotType.WERTPAPIER)))
+   else:
+    account_number=FR_ACCOUNT_NUMBER.search(text)
+    number,depot_excerpt=(account_number.group(1),account_number) if account_number else (None,None)
+   if number:
+    number=re.sub(r"\s","",number); de=ev("depot_number",depot_excerpt); did=stable_id("depot","comdirect",number)
+    depot_number=fv(number,de)
+   else:
+    depot_overview=re.search(r"Depot\s+[+-]?"+A,text)
+    depot_context=(depot_section_evidence[0] if depot_section_evidence else positions[0]["raw"][0] if positions else depot_overview.group(0))
+    depot_offset=depot_section_evidence[1] if depot_section_evidence else positions[0]["offset"] if positions else depot_overview.start()
+    de=ev("depot_number_missing",depot_context,offset=depot_offset); did=stable_id("depot","comdirect-unidentified",doc.document_id)
+    depot_number=FieldValue.unknown()
+    issues.append(Issue(stable_id("issue",doc.document_id,"depot-number-missing"),"DEPOT_NUMBER_MISSING",IssueSeverity.ERROR,"Depotbestand erkannt, aber Depot-, Kunden- und Stammnummer fehlen; Depotnummer bleibt unbekannt.",evidence_id=de,nature=IssueNature.MISSING_INFORMATION))
+   depots.append(Depot(did,bank_name=fv("comdirect",de),depot_number=depot_number,base_currency=fv("EUR",de),depot_type=FieldValue.manual(DepotType.WERTPAPIER)))
    if positions:
     position_dates=[block["price_date"] for block in positions if block.get("price_date")]
     if report_date is None and not position_dates:

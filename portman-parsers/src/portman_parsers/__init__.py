@@ -2,7 +2,7 @@
 
 from .api import API_VERSION, SCHEMA_VERSION
 
-__version__ = "0.9.0"
+__version__ = "0.9.1"
 
 __all__ = ["API_VERSION", "SCHEMA_VERSION", "__version__"]
 
