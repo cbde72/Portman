@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from portman_v10.application.contracts import (
-    AccountIdentifier, AccountInput, ApplicationError, ApplicationService, CashFlowClassificationInput, CommitImport,
+    AccountIdentifier, AccountInput, ApplicationError, ApplicationService, CashFlowClassificationInput, ClearCashFlowClassificationInput, CommitImport,
     ConflictDecision, ErrorCode,
     ExecuteRollback, ExemptionOrderInput, ImportStart, InstrumentIdentifier, InstrumentInput, RollbackSelection,
     OpeningBalanceInput, Search, ExactValue, TaxConsumptionInput, TaxSubjectInput, FundCharacteristicInput, MarketPriceInput,
@@ -230,6 +230,15 @@ class ApplicationContractTests(unittest.TestCase):
                 "synthetic-dividend-001", "income", saved.revision - 1,
             ))
         self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
+        cleared_revision = self.service.clear_cash_flow_classification(ClearCashFlowClassificationInput(
+            "synthetic-dividend-001", saved.revision,
+        ))
+        self.assertEqual(cleared_revision, saved.revision + 1)
+        summary = next(item for item in self.service.search_transactions(Search()).items if item.event_id == saved.event_id)
+        self.assertEqual(summary.cash_flow_classification, "unknown")
+        audit = self.service.list_audit_changes("cash_flow_classification", saved.event_id)
+        self.assertEqual(audit.items[0].operation, "delete")
+        self.assertEqual(audit.items[0].after_json, "null")
 
     def test_fake_transfer_pair_audit_records_both_link_and_unlink_sides(self):
         day = date(2026, 5, 1)

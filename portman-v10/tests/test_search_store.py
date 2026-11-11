@@ -71,6 +71,51 @@ class SearchStoreTests(unittest.TestCase):
         visible_active = self.store.search_transactions(Search(include_inactive_accounts=False))
         self.assertEqual({item.event_id for item in visible_active.items}, {"event-a", "event-b", "event-incomplete"})
 
+    def test_possible_duplicate_transactions_are_read_only_exact_and_revisioned(self):
+        day = date(2026, 8, 1)
+
+        def add_event(event_id, *, counterparty=None, purpose=None, reference=None):
+            self.store.save_event(PersistedEventInput(
+                EventInput(event_id, "CASH_BOOKING", day, counterparty=counterparty, purpose=purpose),
+                (PositionInput(f"{event_id}-cash", self.cash.account_id, day, "EUR", ExactValue("-25")),),
+            ))
+            if reference:
+                with self.store.transaction() as connection:
+                    connection.execute(
+                        "UPDATE events SET bank_reference=?,reference_context=? WHERE event_id=?",
+                        (reference, self.cash.account_id, event_id),
+                    )
+
+        add_event("duplicate-a", counterparty="Händler GmbH", purpose="Rechnung 4", reference="REF-4")
+        # The schema makes a bank reference unique per account, so a real exact
+        # duplicate cannot carry the same reference twice.
+        add_event("duplicate-b", counterparty="händler gmbh", purpose="Rechnung 4")
+        add_event("different-purpose", counterparty="Händler GmbH", purpose="Miete")
+        add_event("unknown-purpose-and-reference", counterparty="Händler GmbH")
+        before_page = self.store.search_transactions(Search())
+        before_count = before_page.total_count
+        before_revision = before_page.data_revision
+
+        first_page = self.store.list_possible_duplicate_transactions(limit=1)
+        self.assertGreater(first_page.total_count, 1)
+        self.assertIsNotNone(first_page.next_cursor)
+        all_pairs = self.store.list_possible_duplicate_transactions(limit=100)
+        by_ids = {item.event_ids: item for item in all_pairs.items}
+        self.assertIn(("duplicate-a", "duplicate-b"), by_ids)
+        self.assertEqual(by_ids[("duplicate-a", "duplicate-b")].uncertain_fields, ("bank_reference",))
+        self.assertEqual(by_ids[("duplicate-a", "duplicate-b")].positions[0].amount, ExactValue("-25"))
+        self.assertIn(("duplicate-a", "unknown-purpose-and-reference"), by_ids)
+        self.assertEqual(set(by_ids[("duplicate-a", "unknown-purpose-and-reference")].uncertain_fields), {"purpose", "bank_reference"})
+        self.assertNotIn(("duplicate-a", "different-purpose"), by_ids)
+        after_page = self.store.search_transactions(Search())
+        self.assertEqual(after_page.total_count, before_count)
+        self.assertEqual(after_page.data_revision, before_revision)
+
+        add_event("cursor-stale-change")
+        with self.assertRaises(ApplicationError) as stale:
+            self.store.list_possible_duplicate_transactions(first_page.next_cursor, limit=1)
+        self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
+
     def test_change_feed_pages_manual_entity_changes_and_rejects_stale_cursor(self):
         first = self.store.list_changes_since(1, limit=2)
         self.assertEqual(len(first.items), 2)
@@ -349,7 +394,8 @@ class SearchStoreTests(unittest.TestCase):
         self.assertIsNone(self.store.get_transaction("event-b").summary.transfer_pair_event_id)
         outgoing_audit = self.store.list_audit_changes("cash_flow_classification", "event-b")
         self.assertEqual(len(outgoing_audit.items), 2)
-        self.assertIsNone(json.loads(outgoing_audit.items[0].after_json))
+        self.assertEqual(outgoing_audit.items[0].operation, "delete")
+        self.assertIsNone(outgoing_audit.items[0].after_json)
         self.assertEqual(self.store.get_transaction("event-out").summary.cash_flow_classification, "external_outflow")
         self.assertEqual(unpaired.revision, self.store.get_overview(date(2026, 9, 3)).data_revision)
 

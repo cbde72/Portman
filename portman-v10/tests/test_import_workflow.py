@@ -14,7 +14,7 @@ from uuid import uuid4
 from pypdf import PdfWriter
 
 from portman_v10.application.contracts import (
-    AccountIdentifier, AccountInput, ApplicationError, CashFlowClassificationInput, CommitImport, Conflict, ConflictDecision, DepotCashAccountLinkInput, OpeningBalanceInput,
+    AccountIdentifier, AccountInput, ApplicationError, CashFlowClassificationInput, ClearCashFlowClassificationInput, CommitImport, Conflict, ConflictDecision, DepotCashAccountLinkInput, OpeningBalanceInput,
     CapitalActionInput, DocumentUpload, ErrorCode, ExemptionOrderInput, ImportDocumentResult, ImportJob, ImportStart, Search,
     ExecuteRollback, RollbackSelection, TaxSubjectInput, InstrumentInput, PreviewBalanceCheck, PreviewComponent, PreviewEvidence, PreviewIssue, PreviewItem, PreviewMovement,
     PreviewReportPosition, PreviewReportSnapshot,
@@ -2071,6 +2071,76 @@ Referenz: FIFOSELL0001"""
         self.assertEqual(self.store.get_transaction(event_id).summary.transfer_pair_event_id,"transfer-pair-out")
         self.assertEqual(self.store.get_transaction("transfer-pair-out").summary.transfer_pair_event_id,event_id)
 
+    def test_clear_manual_transfer_pair_then_re_rollback_removes_imported_event_and_rebuilds_index(self):
+        _, job, preview = self._ready_preview()
+        committed = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "clear-pair-commit"))
+        event_id = committed.created_event_ids[0]
+        with self.store.transaction() as connection:
+            position = connection.execute(
+                "SELECT position_id,account_id,effective_date FROM positions WHERE event_id=? AND currency IS NOT NULL", (event_id,)
+            ).fetchone()
+            connection.execute("UPDATE positions SET amount_decimal='-126.5' WHERE position_id=?", (position["position_id"],))
+        other_cash = self.store.save_account(AccountInput("Übertrag Ziel", "cash", "checking", "comdirect", "EUR"), None)
+        self.store.save_event(PersistedEventInput(EventInput("clear-pair-target", "CASH_BOOKING", date(2026, 7, 1)),
+            (PositionInput("clear-pair-target-position", other_cash.account_id, date(2026, 7, 1), "EUR", ExactValue("126.5")),)))
+        revision = self.store.check_integrity().data_revision
+        self.workflow.classify_cash_flow(CashFlowClassificationInput(event_id, "internal_transfer", revision, "clear-pair-target"))
+
+        first_plan = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        first_report = self.workflow.execute_rollback(ExecuteRollback(first_plan.plan_id, first_plan.revision, "clear-pair-first-rollback"))
+        self.assertEqual(first_report.retained_event_ids, (event_id,))
+        cleared_revision = self.workflow.clear_cash_flow_classification(ClearCashFlowClassificationInput(event_id, first_report.data_revision))
+        self.assertEqual(self.workflow.get_transaction("clear-pair-target").summary.cash_flow_classification, "unknown")
+        audit = self.store.list_audit_changes("cash_flow_classification", event_id)
+        self.assertEqual(audit.items[0].operation, "delete")
+        self.assertIsNone(audit.items[0].after_json)
+
+        second_plan = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.assertEqual(second_plan.revision, cleared_revision)
+        second_report = self.workflow.execute_rollback(ExecuteRollback(second_plan.plan_id, second_plan.revision, "clear-pair-final-rollback"))
+        self.assertEqual(second_report.removed_event_ids, (event_id,))
+        self.assertIsNone(self.store.load_event(event_id))
+        self.assertEqual(self.workflow.get_transaction("clear-pair-target").summary.transfer_pair_event_id, None)
+        history = self.store.list_balance_history((position["account_id"],), currency="EUR")
+        self.assertFalse(any(item.value.text != "0" for item in history.items))
+
+    def test_clear_manual_transfer_pair_preserves_other_manual_changes(self):
+        _, job, preview = self._ready_preview()
+        committed = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "clear-pair-shared-commit"))
+        event_id = committed.created_event_ids[0]
+        with self.store.transaction() as connection:
+            position = connection.execute("SELECT position_id,account_id FROM positions WHERE event_id=? AND currency IS NOT NULL", (event_id,)).fetchone()
+            connection.execute("UPDATE positions SET amount_decimal='-126.5' WHERE position_id=?", (position["position_id"],))
+            connection.execute(
+                "INSERT INTO import_contributions(contribution_id,import_id,event_id,source_kind,target_type,field_name,action,value_text,created_at) "
+                "VALUES('manual-purpose',NULL,?,'manual','event','purpose','set','Manuelle Notiz','2026-11-11T00:00:00+01:00')", (event_id,)
+            )
+            connection.execute("UPDATE events SET purpose='Manuelle Notiz' WHERE event_id=?", (event_id,))
+        other_cash = self.store.save_account(AccountInput("Übertrag geteilt", "cash", "checking", "comdirect", "EUR"), None)
+        self.store.save_event(PersistedEventInput(EventInput("clear-pair-shared-target", "CASH_BOOKING", date(2026, 7, 1)),
+            (PositionInput("clear-pair-shared-target-position", other_cash.account_id, date(2026, 7, 1), "EUR", ExactValue("126.5")),)))
+        self.workflow.classify_cash_flow(CashFlowClassificationInput(event_id, "internal_transfer", self.store.check_integrity().data_revision, "clear-pair-shared-target"))
+        first = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(first.plan_id, first.revision, "clear-pair-shared-first"))
+        current_revision = self.store.check_integrity().data_revision
+        self.workflow.clear_cash_flow_classification(ClearCashFlowClassificationInput(event_id, current_revision))
+        second = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.assertTrue(any("manueller Änderung" in reason for reason in second.retained_reasons))
+        retained = self.workflow.execute_rollback(ExecuteRollback(second.plan_id, second.revision, "clear-pair-shared-second"))
+        self.assertEqual(retained.retained_event_ids, (event_id,))
+        stored = self.store.load_event(event_id)
+        self.assertEqual(stored.event.purpose, "Manuelle Notiz")
+        self.assertEqual(stored.positions, ())
+
+    def test_clear_manual_classification_rejects_stale_revision(self):
+        _, job, preview = self._ready_preview()
+        event_id = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "clear-stale-commit")).created_event_ids[0]
+        revision = self.store.check_integrity().data_revision
+        self.workflow.classify_cash_flow(CashFlowClassificationInput(event_id, "expense", revision))
+        with self.assertRaises(ApplicationError) as stale:
+            self.workflow.clear_cash_flow_classification(ClearCashFlowClassificationInput(event_id, revision))
+        self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
+
     def test_rollback_keeps_manually_changed_field_but_removes_import_positions(self):
         source = """comdirect
 Wertpapierkauf
@@ -3172,12 +3242,22 @@ Depotgesamtwert 20,00 EUR"""
         accepted = self.workflow.resolve_import_item(
             job.import_id, ConflictDecision(snapshot.candidate_id, "accept", candidate_revision=snapshot.revision), preview.revision)
         self.workflow.commit_import(CommitImport(job.import_id, accepted.revision, "financial-fields-roundtrip"))
-        holding = self.workflow.get_depot_holdings(date(2026, 1, 31), (self.depot.account_id,)).items[0]
+        depot = self.workflow.get_depot_holdings(date(2026, 1, 31), (self.depot.account_id,))
+        holding = depot.items[0]
         self.assertEqual(holding.report_as_of, date(2026, 1, 31))
         self.assertEqual((holding.market_value, holding.market_value_currency), (ExactValue("20"), "EUR"))
         self.assertEqual((holding.purchase_value, holding.purchase_value_currency), (ExactValue("15"), "EUR"))
         self.assertEqual((holding.gain_loss, holding.gain_loss_currency), (ExactValue("5"), "EUR"))
         self.assertEqual((holding.accrued_interest, holding.accrued_interest_currency), (ExactValue("0"), "EUR"))
+        totals = {(item.metric, item.currency): item for item in depot.totals}
+        self.assertEqual((totals[("market_value", "EUR")].amount,
+                          totals[("market_value", "EUR")].completeness), (ExactValue("20"), "complete"))
+        self.assertEqual((totals[("purchase_value", "EUR")].amount,
+                          totals[("purchase_value", "EUR")].completeness), (ExactValue("15"), "complete"))
+        self.assertEqual((totals[("gain_loss", "EUR")].amount, totals[("gain_loss", "EUR")].completeness),
+                         (ExactValue("5"), "complete"))
+        self.assertEqual((totals[("accrued_interest", "EUR")].amount,
+                          totals[("accrued_interest", "EUR")].completeness), (ExactValue("0"), "complete"))
         stored_evidence_fields = {item.field_name: item.evidence for item in holding.financial_evidence}
         self.assertEqual(set(stored_evidence_fields), set(evidence_fields))
         self.assertTrue(all(stored_evidence_fields[field] for field in stored_evidence_fields))

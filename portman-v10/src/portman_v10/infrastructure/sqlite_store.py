@@ -9,6 +9,7 @@ from hashlib import sha256
 import getpass
 import json
 import socket
+import unicodedata
 from typing import Literal
 from pathlib import Path
 import re
@@ -24,7 +25,8 @@ from portman_v10.application.contracts import (
     DepotCashAccountLink, DepotCashAccountLinkInput,
     CapitalActionInput, CapitalActionReport,
     FundCharacteristic, FundCharacteristicInput,
-    CashFlowClassification, CashFlowClassificationInput, TransferSuggestion, TransferSuggestionLeg, TransferSuggestionPage,
+    CashFlowClassification, CashFlowClassificationInput, ClearCashFlowClassificationInput, TransferConfirmationSummary,
+    TransferSuggestion, TransferSuggestionLeg, TransferSuggestionPage,
     CashFlowCategory, CashFlowCategoryInput, CashFlowCategoryPage, CashFlowCategoryRule, CashFlowCategoryRulePage, CashFlowCategoryRuleInput, AssignCashFlowCategory,
     DividendReversalTarget,
     MarketPrice, MarketPriceInput, MarketValueLine, MarketValueReport,
@@ -34,10 +36,11 @@ from portman_v10.application.contracts import (
     BalanceLine, BalanceHistoryPoint, BalanceHistoryPage, Overview, DepotHolding, DepotHoldings, DepotReportReconciliation, FieldEvidence, PreviewEvidence, ExemptionOrder, ExemptionOrderInput, TaxConsumption, TaxConsumptionInput,
     TaxSubject, TaxSubjectInput, TaxSubjectPage, TaxSummary,
     IntegrityFinding, IntegrityReport,
-    ExportPage, Search,
+    DuplicatePositionFact, ExportPage, PossibleDuplicatePage, PossibleDuplicatePair, Search,
     RecurringSuggestion,
     AuditChange, AuditPage, ChangeFeedItem, ChangeFeedPage,
 )
+from portman_v10.application.depot_totals import depot_metric_totals
 from portman_v10.application.exporting import BALANCE_FIELDS, TRANSACTION_FIELDS, export_cursor, render_export_page
 from portman_v10.application.recurring import CashOccurrence, detect_recurring
 
@@ -1823,7 +1826,10 @@ class SQLiteStore:
                         row = connection.execute("SELECT status FROM imports WHERE import_id=?", (import_id,)).fetchone()
                         if row is None:
                             raise ApplicationError(ErrorCode.NOT_FOUND, f"Import nicht gefunden: {import_id}")
-                        if row[0] != "committed":
+                        has_contributions = connection.execute(
+                            "SELECT 1 FROM import_contributions WHERE import_id=? LIMIT 1", (import_id,)
+                        ).fetchone()
+                        if row[0] != "committed" and not (row[0] == "rolled_back" and has_contributions):
                             raise ApplicationError(ErrorCode.VALIDATION_ERROR, f"Import {import_id} ist nicht mehr übernahmeaktiv")
                 if not import_ids:
                     raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Die Rücknahmeauswahl enthält keine aktiven Importe")
@@ -1835,7 +1841,8 @@ class SQLiteStore:
                 return RollbackPreview(plan_id, revision, import_ids, details["events"], details["dependencies"],
                                        details["contributions"], details["document_links"], details["instruments"],
                                        details["balance_impacts"], details["removable_instruments"],
-                                       tuple(RollbackContribution(**value) for value in details["contribution_details"]))
+                                       tuple(RollbackContribution(**value) for value in details["contribution_details"]),
+                                       details["retained_reasons"])
         except ApplicationError:
             raise
         except sqlite3.Error as error:
@@ -1850,6 +1857,7 @@ class SQLiteStore:
         dependencies = []
         removable_events = []
         retained_events = set()
+        retained_reasons = []
         remove_position_ids = set()
         if events:
             for event_id in events:
@@ -1859,15 +1867,34 @@ class SQLiteStore:
                 remaining = connection.execute(
                     f"SELECT 1 FROM import_contributions c LEFT JOIN imports i ON i.import_id=c.import_id WHERE c.event_id=? AND (c.source_kind='manual' OR (c.import_id NOT IN ({marks}) AND i.status='committed')) LIMIT 1",
                     (event_id, *import_ids)).fetchone()
+                manual_classification = connection.execute(
+                    "SELECT 1 FROM cash_flow_classifications WHERE event_id=? AND source_kind='manual' LIMIT 1", (event_id,)
+                ).fetchone()
                 if not remaining:
-                    remaining = connection.execute(
-                        "SELECT 1 FROM cash_flow_classifications WHERE event_id=? AND source_kind='manual' LIMIT 1", (event_id,)
-                    ).fetchone()
+                    remaining = manual_classification
                 if remaining:
                     retained_events.add(event_id)
+                    manual_change = connection.execute(
+                        "SELECT 1 FROM import_contributions WHERE event_id=? AND source_kind='manual' LIMIT 1", (event_id,)
+                    ).fetchone()
+                    active_source = connection.execute(
+                        f"SELECT 1 FROM import_contributions c JOIN imports i ON i.import_id=c.import_id "
+                        f"WHERE c.event_id=? AND c.import_id NOT IN ({marks}) AND i.status='committed' LIMIT 1",
+                        (event_id, *import_ids),
+                    ).fetchone()
+                    reasons = []
+                    if manual_change:
+                        reasons.append("manueller Änderung")
+                    if active_source:
+                        reasons.append("weiterem aktivem Importbeleg")
+                    if manual_classification:
+                        reasons.append("manueller Einordnung")
+                    reason = " und ".join(reasons) or "verbleibender Herkunft"
+                    retained_reasons.append(f"Vorgang {event_id} bleibt wegen {reason} erhalten")
                     continue
                 if not selected_creation:
                     retained_events.add(event_id)
+                    retained_reasons.append(f"Vorgang {event_id} bleibt erhalten, weil die ausgewählten Importe ihn nicht angelegt haben")
                     continue
                 opening = connection.execute("SELECT 1 FROM opening_entries WHERE event_id=?", (event_id,)).fetchone()
                 correction = connection.execute("SELECT event_id FROM events WHERE correction_of_event_id=? ORDER BY event_id", (event_id,)).fetchall()
@@ -2035,6 +2062,7 @@ class SQLiteStore:
         from portman_v10.domain.values import sum_decimal_text
         balance_impacts = tuple(f"{account}|{asset}|{sum_decimal_text(values)}" for (account, asset), values in sorted(impacts.items()))
         return {"events": events, "removable_events": tuple(sorted(removable_events)), "dependencies": tuple(sorted(set(dependencies))),
+                "retained_reasons": tuple(sorted(set(retained_reasons))),
                 "remove_position_ids": tuple(sorted(remove_position_ids)),
                 "contributions": tuple(row["contribution_id"] for row in contributions),
                 "contribution_details": tuple({"contribution_id": row["contribution_id"], "import_id": row["import_id"],
@@ -3291,6 +3319,103 @@ class SQLiteStore:
         finally:
             connection.close()
 
+    def list_possible_duplicate_transactions(self, cursor: str | None = None, limit: int = 100):
+        """Listet mögliche bestehende Doppelbuchungen lesend auf; es wird nichts zusammengeführt oder gelöscht."""
+        from itertools import combinations
+        from portman_v10.application.contracts import ApplicationError, ErrorCode
+
+        if not isinstance(limit, int) or not 1 <= limit <= 500:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "limit muss zwischen 1 und 500 liegen")
+        connection = self.connect()
+        try:
+            connection.execute("BEGIN")
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            offset = 0
+            if cursor:
+                try:
+                    cursor_revision, cursor_offset = cursor.split(":", 1)
+                    if int(cursor_revision) != revision:
+                        raise ApplicationError(ErrorCode.STALE_REVISION, "Dublettenliste wurde geändert; Liste neu starten")
+                    offset = int(cursor_offset)
+                    if offset < 0:
+                        raise ValueError("negativer Dublettencursor")
+                except ValueError as error:
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Dubletten-Cursor ungültig") from error
+
+            rows = connection.execute(
+                "WITH candidate_groups AS ("
+                " SELECT kind,booking_date FROM events e WHERE EXISTS(SELECT 1 FROM positions p WHERE p.event_id=e.event_id)"
+                " GROUP BY kind,booking_date HAVING COUNT(*)>1) "
+                "SELECT e.event_id,e.kind,e.booking_date,e.bank_reference,e.reference_context,e.counterparty,e.purpose,"
+                "p.account_id,p.currency,p.amount_decimal,p.instrument_id,p.quantity_decimal,p.effective_date "
+                "FROM candidate_groups g JOIN events e ON e.kind=g.kind AND e.booking_date=g.booking_date "
+                "JOIN positions p ON p.event_id=e.event_id ORDER BY e.booking_date,e.kind,e.event_id,"
+                "p.account_id,p.currency,p.amount_decimal,p.instrument_id,p.quantity_decimal,p.effective_date"
+            ).fetchall()
+            events: dict[str, dict] = {}
+            for row in rows:
+                event = events.setdefault(row["event_id"], {
+                    "kind": row["kind"], "booking_date": row["booking_date"],
+                    "bank_reference": row["bank_reference"], "reference_context": row["reference_context"],
+                    "counterparty": row["counterparty"], "purpose": row["purpose"], "positions": [],
+                })
+                event["positions"].append((row["account_id"], row["currency"], row["amount_decimal"],
+                                            row["instrument_id"], row["quantity_decimal"], row["effective_date"]))
+
+            def normalized(value: str | None) -> str | None:
+                if not value or not value.strip():
+                    return None
+                return " ".join(unicodedata.normalize("NFKC", value).split()).casefold()
+
+            grouped: dict[tuple, list[tuple[str, dict]]] = {}
+            for event_id, event in events.items():
+                signature = (event["kind"], event["booking_date"], tuple(event["positions"]))
+                grouped.setdefault(signature, []).append((event_id, event))
+
+            pairs = []
+            for (kind, booking_date, position_signature), members in grouped.items():
+                if len(members) < 2:
+                    continue
+                for (first_id, first), (second_id, second) in combinations(sorted(members, key=lambda value: value[0]), 2):
+                    first_reference = ((first["reference_context"].strip(), first["bank_reference"].strip())
+                                       if first["reference_context"] and first["bank_reference"]
+                                       and first["reference_context"].strip() and first["bank_reference"].strip() else None)
+                    second_reference = ((second["reference_context"].strip(), second["bank_reference"].strip())
+                                        if second["reference_context"] and second["bank_reference"]
+                                        and second["reference_context"].strip() and second["bank_reference"].strip() else None)
+                    if first_reference and second_reference and first_reference != second_reference:
+                        continue
+                    known_text_differs = False
+                    uncertain = []
+                    for field, label in (("counterparty", "counterparty"), ("purpose", "purpose")):
+                        left, right = normalized(first[field]), normalized(second[field])
+                        if left is not None and right is not None and left != right:
+                            known_text_differs = True
+                            break
+                        if left is None or right is None:
+                            uncertain.append(label)
+                    if known_text_differs:
+                        continue
+                    if first_reference is None or second_reference is None:
+                        uncertain.append("bank_reference")
+                    facts = tuple(DuplicatePositionFact(
+                        account_id=account_id, currency=currency,
+                        amount=ExactValue(amount) if amount is not None else None,
+                        instrument_id=instrument_id,
+                        quantity=ExactValue(quantity) if quantity is not None else None,
+                        effective_date=date.fromisoformat(effective_date),
+                    ) for account_id, currency, amount, instrument_id, quantity, effective_date in position_signature)
+                    pairs.append(PossibleDuplicatePair(
+                        (first_id, second_id), date.fromisoformat(booking_date), kind, facts,
+                        tuple(dict.fromkeys(uncertain)),
+                    ))
+            pairs.sort(key=lambda item: (item.booking_date, item.event_ids[0], item.event_ids[1]))
+            page = pairs[offset:offset + limit]
+            next_cursor = f"{revision}:{offset + limit}" if offset + limit < len(pairs) else None
+            return PossibleDuplicatePage(tuple(page), next_cursor, revision, len(pairs))
+        finally:
+            connection.close()
+
     def search_transactions(self, query, *, _connection: sqlite3.Connection | None = None):
         from portman_v10.application.contracts import Search, TransactionPage, TransactionSummary
 
@@ -3637,9 +3762,115 @@ class SQLiteStore:
                 save(value.linked_event_id, value.event_id)
             for event_id in affected:
                 row = connection.execute("SELECT classification,source_kind,linked_event_id,revision FROM cash_flow_classifications WHERE event_id=? ORDER BY CASE source_kind WHEN 'manual' THEN 0 ELSE 1 END,revision DESC,classification_id DESC LIMIT 1", (event_id,)).fetchone()
+                operation = "delete" if row is None else "update" if before_states[event_id] else "decision"
                 self._record_manual_change(connection, new_revision, "cash_flow_classification", event_id,
-                                           "update" if before_states[event_id] else "decision", before_states[event_id], dict(row) if row else None)
+                                           operation, before_states[event_id], dict(row) if row else None)
             return CashFlowClassification(value.event_id, value.classification, "manual", value.linked_event_id, new_revision)
+
+    def clear_cash_flow_classification(self, value: ClearCashFlowClassificationInput) -> int:
+        """Hebt manuelle Einordnungen auf; ein manuell verknüpftes Paar wird gemeinsam gelöst."""
+        if not isinstance(value, ClearCashFlowClassificationInput):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Aufhebung hat den falschen Vertragstyp")
+        with self.transaction() as connection:
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            if revision != value.expected_data_revision:
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; Einordnung neu laden")
+            if connection.execute("SELECT 1 FROM events WHERE event_id=?", (value.event_id,)).fetchone() is None:
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Vorgang nicht gefunden")
+
+            current = connection.execute(
+                "SELECT classification,source_kind,linked_event_id,revision FROM cash_flow_classifications "
+                "WHERE event_id=? AND source_kind='manual' ORDER BY revision DESC,classification_id DESC LIMIT 1",
+                (value.event_id,),
+            ).fetchone()
+            if current is None:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Für den Vorgang gibt es keine manuelle Einordnung")
+
+            affected = {value.event_id}
+            if current["linked_event_id"]:
+                pair_id = current["linked_event_id"]
+                pair = connection.execute(
+                    "SELECT classification,source_kind,linked_event_id,revision FROM cash_flow_classifications "
+                    "WHERE event_id=? AND source_kind='manual' ORDER BY revision DESC,classification_id DESC LIMIT 1",
+                    (pair_id,),
+                ).fetchone()
+                if pair is None or pair["linked_event_id"] != value.event_id:
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Die manuelle Übertragsverknüpfung ist nicht symmetrisch")
+                affected.add(pair_id)
+
+            before = {}
+            for event_id in affected:
+                row = connection.execute(
+                    "SELECT classification,source_kind,linked_event_id,revision FROM cash_flow_classifications "
+                    "WHERE event_id=? AND source_kind='manual' ORDER BY revision DESC,classification_id DESC LIMIT 1",
+                    (event_id,),
+                ).fetchone()
+                before[event_id] = dict(row) if row else None
+            new_revision = self._bump_metadata_revision(connection)
+            marks = ",".join("?" for _ in affected)
+            connection.execute(f"UPDATE events SET revision=revision+1 WHERE event_id IN ({marks})", tuple(sorted(affected)))
+            connection.execute(
+                f"DELETE FROM cash_flow_classifications WHERE source_kind='manual' AND event_id IN ({marks})", tuple(sorted(affected))
+            )
+            for event_id in sorted(affected):
+                self._record_manual_change(connection, new_revision, "cash_flow_classification", event_id,
+                                           "delete", before[event_id], None)
+            return new_revision
+
+    def get_transfer_confirmation_summary(self) -> TransferConfirmationSummary:
+        connection = self.connect()
+        try:
+            row = connection.execute(
+                "SELECT COUNT(*) FROM cash_flow_classifications WHERE source_kind='manual' "
+                "AND classification='internal_transfer' AND linked_event_id IS NOT NULL AND event_id<linked_event_id"
+            ).fetchone()
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            return TransferConfirmationSummary(int(row[0]), revision)
+        finally:
+            connection.close()
+
+    def clear_all_transfer_confirmations(self, expected_data_revision: int) -> int:
+        """Löst alle manuell bestätigten, symmetrisch gespeicherten Übertragspaare atomar."""
+        if not isinstance(expected_data_revision, int) or isinstance(expected_data_revision, bool) or expected_data_revision < 1:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "expected_data_revision muss positiv sein")
+        with self.transaction() as connection:
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            if revision != expected_data_revision:
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; Übertragsbestätigungen neu laden")
+            pairs = connection.execute(
+                "SELECT event_id,linked_event_id FROM cash_flow_classifications WHERE source_kind='manual' "
+                "AND classification='internal_transfer' AND linked_event_id IS NOT NULL AND event_id<linked_event_id "
+                "ORDER BY event_id,linked_event_id"
+            ).fetchall()
+            if not pairs:
+                return 0
+
+            affected = tuple(sorted({event_id for pair in pairs for event_id in (pair["event_id"], pair["linked_event_id"])}))
+            before = {}
+            for event_id in affected:
+                row = connection.execute(
+                    "SELECT classification,source_kind,linked_event_id,revision FROM cash_flow_classifications "
+                    "WHERE event_id=? AND source_kind='manual' ORDER BY revision DESC,classification_id DESC LIMIT 1",
+                    (event_id,),
+                ).fetchone()
+                if row is None or row["classification"] != "internal_transfer":
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Übertragsbestätigung ist unvollständig; keine Bestätigung wurde aufgehoben")
+                before[event_id] = dict(row)
+            for pair in pairs:
+                left, right = pair["event_id"], pair["linked_event_id"]
+                if (before[left]["linked_event_id"] != right or before[right]["linked_event_id"] != left):
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Übertragspaar ist nicht symmetrisch; keine Bestätigung wurde aufgehoben")
+
+            new_revision = self._bump_metadata_revision(connection)
+            marks = ",".join("?" for _ in affected)
+            connection.execute(f"UPDATE events SET revision=revision+1 WHERE event_id IN ({marks})", affected)
+            connection.execute(
+                f"DELETE FROM cash_flow_classifications WHERE source_kind='manual' AND event_id IN ({marks})", affected,
+            )
+            for event_id in affected:
+                self._record_manual_change(connection, new_revision, "cash_flow_classification", event_id,
+                                           "delete", before[event_id], None)
+            return len(pairs)
 
     def list_transfer_suggestions(self, max_day_difference: int = 3, limit: int = 100) -> TransferSuggestionPage:
         """Mögliche interne Überträge: je Vorschlagsseite eine Geldposition auf einem Geldkonto, verschiedene Konten,
@@ -4301,7 +4532,8 @@ class SQLiteStore:
                     row["report_id"], key[0], key[1], date.fromisoformat(row["as_of"]), reported,
                     expected, reported - expected if expected is not None else None, row["document_id"],
                 ))
-            return DepotHoldings(as_of, revision, tuple(items), tuple(report_history))
+            holdings = tuple(items)
+            return DepotHoldings(as_of, revision, holdings, tuple(report_history), depot_metric_totals(holdings))
         finally:
             connection.close()
 

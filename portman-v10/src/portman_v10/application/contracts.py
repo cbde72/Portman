@@ -917,6 +917,7 @@ class RollbackPreview:
     balance_impacts: tuple[str, ...] = ()
     removable_instrument_ids: tuple[str, ...] = ()
     affected_contributions: tuple[RollbackContribution, ...] = ()
+    retained_reasons: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1026,6 +1027,23 @@ class CashFlowClassificationInput:
 
 
 @dataclass(frozen=True, slots=True)
+class ClearCashFlowClassificationInput:
+    event_id: str
+    expected_data_revision: int
+
+    def __post_init__(self):
+        _required(self.event_id, "event_id")
+        if self.expected_data_revision < 1:
+            raise ValueError("expected_data_revision muss positiv sein")
+
+
+@dataclass(frozen=True, slots=True)
+class TransferConfirmationSummary:
+    pair_count: int
+    data_revision: int
+
+
+@dataclass(frozen=True, slots=True)
 class CashFlowClassification:
     event_id: str
     classification: Literal["external_inflow", "external_outflow", "internal_transfer", "income", "expense", "unknown"]
@@ -1062,6 +1080,37 @@ class TransferSuggestionPage:
     items: tuple[TransferSuggestion, ...]
     data_revision: int
     truncated: bool
+
+
+@dataclass(frozen=True, slots=True)
+class DuplicatePositionFact:
+    """Eine identische, exakt belegte Position aus zwei möglichen Doppelbuchungen."""
+
+    account_id: str
+    effective_date: date
+    currency: str | None = None
+    amount: ExactValue | None = None
+    instrument_id: str | None = None
+    quantity: ExactValue | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PossibleDuplicatePair:
+    """Lesender Hinweis auf zwei Buchungen mit identischer wirtschaftlicher Positionierung."""
+
+    event_ids: tuple[str, str]
+    booking_date: date
+    kind: str
+    positions: tuple[DuplicatePositionFact, ...]
+    uncertain_fields: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PossibleDuplicatePage:
+    items: tuple[PossibleDuplicatePair, ...]
+    next_cursor: str | None
+    data_revision: int
+    total_count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -1255,11 +1304,22 @@ class DepotHolding:
 
 
 @dataclass(frozen=True, slots=True)
+class DepotMetricTotal:
+    metric: Literal["market_value", "purchase_value", "gain_loss", "accrued_interest"]
+    currency: str | None
+    amount: ExactValue | None
+    completeness: Literal["complete", "incomplete", "unknown"]
+    holding_count: int
+    unavailable_count: int
+
+
+@dataclass(frozen=True, slots=True)
 class DepotHoldings:
     as_of: date
     data_revision: int
     items: tuple[DepotHolding, ...]
     report_history: tuple["DepotReportReconciliation", ...] = ()
+    totals: tuple[DepotMetricTotal, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1559,6 +1619,7 @@ class ApplicationService(Protocol):
     def preview_rollback(self, selection: RollbackSelection) -> RollbackPreview: ...
     def execute_rollback(self, command: ExecuteRollback) -> RollbackReport: ...
     def search_transactions(self, query: Search) -> TransactionPage: ...
+    def list_possible_duplicate_transactions(self, cursor: str | None = None, limit: int = 100) -> PossibleDuplicatePage: ...
     def list_balance_history(self, account_ids: tuple[str, ...] = (), instrument_id: str | None = None,
                              currency: str | None = None, date_from: date | None = None,
                              date_to: date | None = None, cursor: str | None = None,
@@ -1568,6 +1629,9 @@ class ApplicationService(Protocol):
     def suggest_recurring(self, as_of: date, minimum_occurrences: int = 3) -> tuple[RecurringSuggestion, ...]: ...
     def get_transaction(self, event_id: str) -> TransactionDetail: ...
     def classify_cash_flow(self, value: CashFlowClassificationInput) -> CashFlowClassification: ...
+    def clear_cash_flow_classification(self, value: ClearCashFlowClassificationInput) -> int: ...
+    def get_transfer_confirmation_summary(self) -> TransferConfirmationSummary: ...
+    def clear_all_transfer_confirmations(self, expected_data_revision: int) -> int: ...
     def list_transfer_suggestions(self, max_day_difference: int = 3, limit: int = 100) -> TransferSuggestionPage: ...
     def list_cash_flow_categories(self, cursor: str | None = None, limit: int = 100) -> CashFlowCategoryPage: ...
     def list_cash_flow_category_rules(self, cursor: str | None = None, limit: int = 100) -> CashFlowCategoryRulePage: ...

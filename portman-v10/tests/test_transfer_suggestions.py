@@ -66,6 +66,42 @@ class TransferSuggestionTests(unittest.TestCase):
         self.assertEqual(self.store.list_transfer_suggestions().items, ())
         self.assertEqual(self.store.get_transaction("in").summary.transfer_pair_event_id, "out")
 
+    def test_clear_all_manual_transfer_confirmations_is_atomic_revisioned_and_pair_audited(self):
+        for event_id, account, amount in (
+            ("out-1", self.giro, "-10"), ("in-1", self.savings, "10"),
+            ("out-2", self.giro, "-20"), ("in-2", self.savings, "20"),
+            ("external", self.savings, "30"),
+        ):
+            self._cash(event_id, account, date(2026, 3, 2), amount)
+        revision = self._revision()
+        self.store.classify_cash_flow(CashFlowClassificationInput("out-1", "internal_transfer", revision, "in-1"))
+        revision = self._revision()
+        self.store.classify_cash_flow(CashFlowClassificationInput("out-2", "internal_transfer", revision, "in-2"))
+        revision = self._revision()
+        self.store.classify_cash_flow(CashFlowClassificationInput("external", "income", revision))
+
+        summary = self.store.get_transfer_confirmation_summary()
+        self.assertEqual(summary.pair_count, 2)
+        with self.assertRaises(ApplicationError) as stale:
+            self.store.clear_all_transfer_confirmations(summary.data_revision - 1)
+        self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
+        self.assertEqual(self.store.get_transfer_confirmation_summary().pair_count, 2)
+
+        cleared = self.store.clear_all_transfer_confirmations(summary.data_revision)
+        self.assertEqual(cleared, 2)
+        self.assertEqual(self.store.get_transfer_confirmation_summary().pair_count, 0)
+        for event_id in ("out-1", "in-1", "out-2", "in-2"):
+            detail = self.store.get_transaction(event_id).summary
+            self.assertEqual(detail.cash_flow_classification, "unknown")
+            self.assertIsNone(detail.transfer_pair_event_id)
+            audit = self.store.list_audit_changes("cash_flow_classification", event_id)
+            self.assertEqual(audit.items[0].operation, "delete")
+            self.assertIsNone(audit.items[0].after_json)
+        self.assertEqual(self.store.get_transaction("external").summary.cash_flow_classification, "income")
+        no_op_revision = self.store.get_transfer_confirmation_summary().data_revision
+        self.assertEqual(self.store.clear_all_transfer_confirmations(no_op_revision), 0)
+        self.assertEqual(self.store.get_transfer_confirmation_summary().data_revision, no_op_revision)
+
     def test_ambiguous_candidates_are_marked(self):
         self._cash("out", self.giro, date(2026, 3, 2), "-100")
         self._cash("in-1", self.savings, date(2026, 3, 2), "100")
@@ -133,6 +169,11 @@ class FakeTransferSuggestionTests(unittest.TestCase):
         self.assertNotIn(("fake-out", "fake-other"), pairs)
         service.classify_cash_flow(CashFlowClassificationInput("fake-out", "internal_transfer", service.data_revision, "fake-in"))
         self.assertNotIn(("fake-out", "fake-in"), [(item.outflow.event_id, item.inflow.event_id) for item in service.list_transfer_suggestions().items])
+        summary = service.get_transfer_confirmation_summary()
+        self.assertEqual(summary.pair_count, 1)
+        self.assertEqual(service.clear_all_transfer_confirmations(summary.data_revision), 1)
+        self.assertEqual(service.get_transfer_confirmation_summary().pair_count, 0)
+        self.assertIsNone(service.get_transaction("fake-in").summary.transfer_pair_event_id)
 
 
 if __name__ == "__main__":

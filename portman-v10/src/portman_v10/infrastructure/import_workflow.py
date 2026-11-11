@@ -735,6 +735,9 @@ class ImportWorkflow:
     def search_transactions(self, query):
         return self.store.search_transactions(query)
 
+    def list_possible_duplicate_transactions(self, cursor=None, limit=100):
+        return self.store.list_possible_duplicate_transactions(cursor, limit)
+
     def export_transactions(self, query, format="json"):
         return self.store.export_transactions(query, format)
 
@@ -774,6 +777,15 @@ class ImportWorkflow:
 
     def classify_cash_flow(self, value):
         return self.store.classify_cash_flow(value)
+
+    def clear_cash_flow_classification(self, value):
+        return self.store.clear_cash_flow_classification(value)
+
+    def get_transfer_confirmation_summary(self):
+        return self.store.get_transfer_confirmation_summary()
+
+    def clear_all_transfer_confirmations(self, expected_data_revision):
+        return self.store.clear_all_transfer_confirmations(expected_data_revision)
 
     def list_transfer_suggestions(self, max_day_difference=3, limit=100):
         return self.store.list_transfer_suggestions(max_day_difference, limit)

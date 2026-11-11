@@ -11,10 +11,11 @@ from uuid import uuid4
 from portman_v10.application.contracts import (
     Account, AccountIdentifier, AccountInput, AccountPage, ApplicationError, BalanceLine, BalanceHistoryPoint, BalanceHistoryPage, CandidateReviewState, CommitImport,
     DepotCashAccountLink, DepotCashAccountLinkInput,
-    CashFlowClassification, CashFlowClassificationInput, TransferSuggestion, TransferSuggestionLeg, TransferSuggestionPage, CommitReport, ConflictDecision, Document, DocumentContent, DocumentUpload, DocumentUploadResult, ErrorCode, ExecuteRollback,
+    CashFlowClassification, CashFlowClassificationInput, ClearCashFlowClassificationInput, TransferConfirmationSummary,
+    TransferSuggestion, TransferSuggestionLeg, TransferSuggestionPage, CommitReport, ConflictDecision, Document, DocumentContent, DocumentUpload, DocumentUploadResult, ErrorCode, ExecuteRollback,
     AssignCashFlowCategory, CashFlowCategory, CashFlowCategoryInput, CashFlowCategoryPage, CashFlowCategoryRule, CashFlowCategoryRulePage, CashFlowCategoryRuleInput,
     ExemptionOrder, ExemptionOrderInput, ImportDocumentResult, ImportJob, ImportPage, ImportPreview, ImportReviewState, ImportStart, ImportSummary,
-    Instrument, InstrumentIdentifier, InstrumentInput, InstrumentPage, OpenFigiLookupResult, OpenFigiSuggestion, OpeningBalance, OpeningBalanceInput, Overview, PreviewItem, RollbackPreview,
+    Instrument, InstrumentIdentifier, InstrumentInput, InstrumentPage, OpenFigiLookupResult, OpenFigiSuggestion, OpeningBalance, OpeningBalanceInput, Overview, PossibleDuplicatePage, PreviewItem, RollbackPreview,
     RollbackReport, RollbackSelection, Search, TaxConsumption, TaxSubjectPage, TaxSummary,
     TaxSubject, TaxSubjectInput, TaxConsumptionInput, TransactionDetail, TransactionPage, TransactionSummary,
     IntegrityReport,
@@ -25,6 +26,7 @@ from portman_v10.application.contracts import (
     AuditChange, AuditPage, ChangeFeedItem, ChangeFeedPage, MarketPrice, MarketPriceInput, MarketValueLine, MarketValueReport,
     ExchangeRate, ExchangeRateInput, CurrencyConversion, CurrencyConversionInput,
 )
+from portman_v10.application.depot_totals import depot_metric_totals
 from portman_v10.domain.values import ExactValue, compare_decimal_text, sum_decimal_text
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.application.exporting import BALANCE_FIELDS, TRANSACTION_FIELDS, export_cursor, render_export_page
@@ -790,10 +792,14 @@ class FakeService:
 
     def preview_rollback(self, selection: RollbackSelection) -> RollbackPreview:
         import_ids = tuple(sorted(self.committed)) if selection.all_imports else selection.import_ids
-        missing = [item for item in import_ids if item not in self.committed]
+        previously_retained = {item: set(report.retained_event_ids) for report in self.rolled_back.values() for item in report.removed_import_ids}
+        missing = [item for item in import_ids if item not in self.committed and not previously_retained.get(item)]
         if missing:
-            raise ApplicationError(ErrorCode.NOT_FOUND, f"Import nicht gefunden: {missing[0]}")
-        plan = RollbackPreview(f"demo-rollback-{self.data_revision}", self.data_revision, import_ids, tuple(event for item in import_ids for event in self.committed[item].event_ids), ())
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, f"Import nicht mehr rücknehmbar: {missing[0]}")
+        event_ids = tuple(sorted({event for item in import_ids for event in (
+            self.committed[item].event_ids if item in self.committed else tuple(previously_retained[item])
+        )}))
+        plan = RollbackPreview(f"demo-rollback-{self.data_revision}", self.data_revision, import_ids, event_ids, ())
         self.rollback_plans[plan.plan_id] = import_ids
         return plan
 
@@ -808,14 +814,23 @@ class FakeService:
             raise ApplicationError(ErrorCode.STALE_REVISION, "Rücknahmeplan ist veraltet")
         # Der Fake prüft nur die API-Wirkung; keine echte Beitrags-/Buchungsrücknahme.
         plan_import_ids = self.rollback_plans[command.plan_id]
-        if any(item not in self.committed for item in plan_import_ids):
-            raise ApplicationError(ErrorCode.STALE_REVISION, "Import wurde bereits zurückgenommen")
-        removed_events = {event for item in plan_import_ids for event in self.committed[item].event_ids}
-        deltas = {item for item in plan_import_ids}
-        retained = tuple(sorted(event for event in removed_events if any(event in report.event_ids for import_id, report in self.committed.items() if import_id not in deltas)))
-        report = RollbackReport(plan_import_ids, retained, self.data_revision + 1, False)
+        previously_retained = {item: set(report.retained_event_ids) for report in self.rolled_back.values() for item in report.removed_import_ids}
+        if any(item not in self.committed and not previously_retained.get(item) for item in plan_import_ids):
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Import wurde bereits vollständig zurückgenommen")
+        selected_events = {event for item in plan_import_ids for event in (
+            self.committed[item].event_ids if item in self.committed else tuple(previously_retained[item])
+        )}
+        other_sources = {event for import_id, source in self.committed.items() if import_id not in plan_import_ids for event in source.event_ids}
+        retained = tuple(sorted(selected_events & other_sources))
+        removed_events = tuple(sorted(selected_events - other_sources))
+        deltas = set(plan_import_ids)
+        report = RollbackReport(plan_import_ids, retained, self.data_revision + 1, False, removed_events)
         for import_id in plan_import_ids:
-            del self.committed[import_id]
+            self.committed.pop(import_id, None)
+        for event_id in removed_events:
+            self.transactions.pop(event_id, None)
+            self.details.pop(event_id, None)
+            self.cash_flow_classifications.pop(event_id, None)
         self._remove_tax_sources(deltas)
         self.rolled_back[command.plan_id] = report
         self.request_inputs[command.request_id] = (fingerprint, report)
@@ -869,6 +884,13 @@ class FakeService:
                                    transfer_pair_event_id=(self.cash_flow_classifications[row.event_id].linked_event_id if row.event_id in self.cash_flow_classifications else None))
                            for row in ordered[offset:offset + query.limit])
         return TransactionPage(classified, next_cursor, self.data_revision, len(ordered))
+
+    def list_possible_duplicate_transactions(self, cursor: str | None = None, limit: int = 100) -> PossibleDuplicatePage:
+        if not 1 <= limit <= 500:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "limit muss zwischen 1 und 500 liegen")
+        self._page(cursor, limit, 0)
+        # Die synthetischen Demoereignisse haben unterschiedliche Daten, Arten oder Beträge.
+        return PossibleDuplicatePage((), None, self.data_revision, 0)
 
     def get_transaction(self, event_id: str) -> TransactionDetail:
         assignment = self.event_category_assignments.get(event_id)
@@ -971,6 +993,57 @@ class FakeService:
             self.cash_flow_classifications[value.linked_event_id] = pair
             self._record_audit("cash_flow_classification", value.linked_event_id, "update" if next_pair else "decision", next_pair, pair)
         return saved
+
+    def clear_cash_flow_classification(self, value: ClearCashFlowClassificationInput) -> int:
+        if value.expected_data_revision != self.data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; Einordnung neu laden")
+        if value.event_id not in self.transactions:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Vorgang nicht gefunden")
+        previous = self.cash_flow_classifications.get(value.event_id)
+        if previous is None:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Für den Vorgang gibt es keine manuelle Einordnung")
+        affected = {value.event_id}
+        if previous.linked_event_id:
+            pair = self.cash_flow_classifications.get(previous.linked_event_id)
+            if pair is None or pair.linked_event_id != value.event_id:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Die manuelle Übertragsverknüpfung ist nicht symmetrisch")
+            affected.add(previous.linked_event_id)
+        self.data_revision += 1
+        for event_id in sorted(affected):
+            prior = self.cash_flow_classifications.pop(event_id, None)
+            if prior is not None:
+                self._record_audit("cash_flow_classification", event_id, "delete", prior, None)
+        return self.data_revision
+
+    def get_transfer_confirmation_summary(self) -> TransferConfirmationSummary:
+        pairs = {(event_id, item.linked_event_id) for event_id, item in self.cash_flow_classifications.items()
+                 if item.source_kind == "manual" and item.classification == "internal_transfer"
+                 and item.linked_event_id and event_id < item.linked_event_id}
+        return TransferConfirmationSummary(len(pairs), self.data_revision)
+
+    def clear_all_transfer_confirmations(self, expected_data_revision: int) -> int:
+        if expected_data_revision != self.data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; Übertragsbestätigungen neu laden")
+        pairs = sorted((event_id, item.linked_event_id) for event_id, item in self.cash_flow_classifications.items()
+                       if item.source_kind == "manual" and item.classification == "internal_transfer"
+                       and item.linked_event_id and event_id < item.linked_event_id)
+        affected = tuple(sorted({event_id for pair in pairs for event_id in pair}))
+        before = {}
+        for event_id in affected:
+            item = self.cash_flow_classifications.get(event_id)
+            if item is None or item.classification != "internal_transfer" or item.source_kind != "manual":
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Übertragsbestätigung ist unvollständig; keine Bestätigung wurde aufgehoben")
+            before[event_id] = item
+        for left, right in pairs:
+            if before[left].linked_event_id != right or before[right].linked_event_id != left:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Übertragspaar ist nicht symmetrisch; keine Bestätigung wurde aufgehoben")
+        if not pairs:
+            return 0
+        self.data_revision += 1
+        for event_id in affected:
+            self.cash_flow_classifications.pop(event_id, None)
+            self._record_audit("cash_flow_classification", event_id, "delete", before[event_id], None)
+        return len(pairs)
 
     def list_transfer_suggestions(self, max_day_difference: int = 3, limit: int = 100) -> TransferSuggestionPage:
         if not 0 <= max_day_difference <= 31 or not 1 <= limit <= 500:
@@ -1118,7 +1191,7 @@ class FakeService:
                                  RationalAmount.from_decimal("7"), "bookings_only"),)
         if account_ids:
             holdings = tuple(item for item in holdings if item.account_id in account_ids)
-        return DepotHoldings(as_of, self.data_revision, holdings)
+        return DepotHoldings(as_of, self.data_revision, holdings, totals=depot_metric_totals(holdings))
 
     def get_depot_activity(self, account_id: str, instrument_id: str, as_of: date, date_from: date | None = None):
         from portman_v10.application.contracts import DepotActivitySummary

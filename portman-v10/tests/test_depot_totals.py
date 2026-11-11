@@ -1,0 +1,58 @@
+from datetime import date
+import unittest
+
+from portman_v10.application.contracts import DepotHolding
+from portman_v10.application.depot_totals import depot_metric_totals
+from portman_v10.domain.values import ExactValue
+
+
+def holding(instrument_id, *, market=None, market_currency=None, purchase=None, purchase_currency=None,
+            gain=None, gain_currency=None, interest=None, interest_currency=None):
+    return DepotHolding(
+        "depot", instrument_id, date(2026, 1, 31), date(2026, 1, 31), None, None, "reported",
+        market_value=ExactValue(market) if market is not None else None,
+        market_value_currency=market_currency,
+        purchase_value=ExactValue(purchase) if purchase is not None else None,
+        purchase_value_currency=purchase_currency,
+        gain_loss=ExactValue(gain) if gain is not None else None,
+        gain_loss_currency=gain_currency,
+        accrued_interest=ExactValue(interest) if interest is not None else None,
+        accrued_interest_currency=interest_currency,
+    )
+
+
+class DepotTotalsTests(unittest.TestCase):
+    def test_totals_sum_exactly_per_metric_and_currency_without_mixing(self):
+        totals = depot_metric_totals((
+            holding("eur-a", market="0.1", market_currency="EUR", purchase="0.08", purchase_currency="EUR"),
+            holding("eur-b", market="0.2", market_currency="EUR", purchase="0.12", purchase_currency="EUR"),
+            holding("usd", market="5", market_currency="USD", purchase="4", purchase_currency="USD"),
+        ))
+        values = {(item.metric, item.currency): item for item in totals}
+        self.assertEqual((values[("market_value", "EUR")].amount, values[("market_value", "EUR")].completeness),
+                         (ExactValue("0.3"), "complete"))
+        self.assertEqual((values[("market_value", "USD")].amount, values[("market_value", "USD")].completeness),
+                         (ExactValue("5"), "complete"))
+        self.assertEqual(values[("purchase_value", "EUR")].amount, ExactValue("0.2"))
+        self.assertEqual(values[("purchase_value", "USD")].amount, ExactValue("4"))
+
+    def test_incomplete_and_unassigned_values_never_produce_partial_totals(self):
+        totals = depot_metric_totals((
+            holding("eur-known", market="10", market_currency="EUR", gain="2", gain_currency="EUR"),
+            holding("eur-missing", market=None, market_currency="EUR", gain=None, gain_currency="EUR"),
+            holding("currency-missing", market="7", market_currency=None, gain="1", gain_currency=None),
+        ))
+        values = {(item.metric, item.currency): item for item in totals}
+        market_eur = values[("market_value", "EUR")]
+        self.assertEqual((market_eur.amount, market_eur.completeness, market_eur.unavailable_count),
+                         (None, "incomplete", 1))
+        market_unknown = values[("market_value", None)]
+        self.assertEqual((market_unknown.amount, market_unknown.completeness, market_unknown.unavailable_count),
+                         (None, "unknown", 1))
+        gain_eur = values[("gain_loss", "EUR")]
+        self.assertEqual((gain_eur.amount, gain_eur.completeness), (None, "incomplete"))
+        self.assertEqual(values[("gain_loss", None)].completeness, "unknown")
+
+
+if __name__ == "__main__":
+    unittest.main()
