@@ -1,5 +1,5 @@
 """Einzige Grenze, an der portman-parsers-Objekte vorkommen."""
-from datetime import date
+from datetime import date, timedelta
 from dataclasses import replace
 from decimal import Decimal
 from importlib.util import find_spec
@@ -13,7 +13,7 @@ from portman_parsers.registry import AmbiguousDetectionError, default_registry
 from portman_parsers.validation import validate_parsed_document
 
 from portman_v10.application.contracts import (
-    ApplicationError, Conflict, ErrorCode, FieldEvidence, ImportDocumentResult, PreviewBalanceCheck, PreviewComponent,
+    ApplicationError, Conflict, ErrorCode, FieldEvidence, ImportDocumentResult, PreviewAccountSection, PreviewBalanceCheck, PreviewComponent,
     PreviewDate, PreviewEvidence, PreviewIssue, PreviewItem, PreviewMovement,
     PreviewReportPosition, PreviewReportSnapshot,
 )
@@ -493,7 +493,8 @@ class PortmanParserAdapter:
         document_result = ImportDocumentResult(document_id, name, status, detection.document_type, result.plugin_id,
                                                result.plugin_version, result.handler_id, result.schema_version,
                                                tuple(dict.fromkeys(issue.message for issue in document_issues)), None, self.package_version,
-                                               self.api_version, preparation_version, warnings)
+                                               self.api_version, preparation_version, warnings,
+                                               account_sections=self._preview_account_sections(result, result.plugin_id))
         if information and not candidate_items:
             # Snapshots and account/depot reports describe a state, never a purchase or cash booking.
             candidate_items.append(PreviewItem(
@@ -686,6 +687,96 @@ class PortmanParserAdapter:
         memo[key] = (section, None, tuple(sorted(suggestions)))
         return memo[key]
 
+    def _preview_account_sections(self, result, plugin_id):
+        accounts = {account.account_id: account for account in result.accounts}
+        previews = []
+        for section in getattr(result, "account_sections", ()):
+            account = accounts.get(section.account_id or "")
+            bank_context = (_value(account.bank_name.value) if account else None) or _PARSER_BANK_CONTEXT.get(plugin_id)
+            bank_context = str(bank_context).casefold() if bank_context else None
+            iban = _value(section.iban.value) or (_value(account.iban.value) if account else None)
+            account_id = None
+            if iban and bank_context:
+                matches = self.store.match_account_identifier("iban", bank_context, iban)
+                if len(matches) == 1:
+                    account_id = matches[0]
+            report_section, section_match, suggestions = (None, None, ())
+            if account and bank_context:
+                report_section, section_match, suggestions = self._report_section(result, account, bank_context)
+                account_id = account_id or section_match
+            currency = (_value(account.currency.value) if account else None)
+            if not currency:
+                currencies = {_value(movement.currency) for event in result.events for movement in event.cash_movements
+                              if movement.account_section_id == section.section_id}
+                currencies.discard(None)
+                currency = next(iter(currencies)) if len(currencies) == 1 else None
+            connected = self._section_balance_suggestions(_value(section.opening_date.value),
+                                                          _value(section.opening_balance.value), currency)
+            previews.append(PreviewAccountSection(
+                section.section_id, account_id, bank_context, report_section,
+                tuple(sorted(set(suggestions) | set(connected))),
+                _value(section.opening_date.value), _exact(_value(section.opening_balance.value)),
+                _value(section.closing_date.value), _exact(_value(section.closing_balance.value)), currency,
+                tuple(dict.fromkeys((*section.heading_evidence_ids, *section.evidence_ids))),
+            ))
+        return tuple(previews)
+
+    def _section_balance_suggestions(self, opening_date, opening_amount, currency) -> tuple[str, ...]:
+        """Schlägt nur Geldkonten vor, deren belegter Indexsaldo am Vortag exakt anschließt."""
+        if not isinstance(opening_date, date) or not isinstance(opening_amount, Decimal) or not currency:
+            return ()
+        overview = self.store.get_overview(opening_date - timedelta(days=1))
+        return tuple(sorted({line.account_id for line in overview.lines
+                             if line.completeness == "complete" and line.currency == currency and line.value is not None
+                             and line.value.text == _exact(opening_amount).text
+                             and self.store.account_kind(line.account_id) == "cash"}))
+
+    def _depot_suggestions(self, bank_context, depot_number) -> tuple[str, ...]:
+        """Vorschläge für eine nicht eindeutig zugeordnete comdirect-Depotnummer (nur Vorschlag, keine Zuordnung).
+
+        comdirect führt Depot und Konten unter einer Stammnummer; die Depotnummer erscheint mit oder ohne zweistellige
+        Unterkontonummer (4764924 bzw. 476492400). Vorgeschlagen werden Depots mit derselben Nummer in einer dieser
+        beiden Schreibweisen oder – ohne gepflegte Depotnummer – mit einem Referenzkonto, dessen IBAN die Stammnummer enthält.
+        """
+        context = str(bank_context or "").casefold()
+        number = "".join(str(depot_number or "").split())
+        if context != "comdirect" or not re.fullmatch(r"\d{6,10}", number):
+            return ()
+        memo = getattr(self, "_depot_suggestion_memo", None)
+        if memo is None:
+            memo = self._depot_suggestion_memo = {}
+        if (context, number) in memo:
+            return memo[(context, number)]
+        stems = {number} | ({number[:-2]} if len(number) > 8 else set())
+        connection = self.store.connect()
+        try:
+            depots = connection.execute(
+                "SELECT a.account_id,a.reference_account_id FROM accounts a WHERE a.kind='position' AND a.subtype='depot'").fetchall()
+            identifiers = connection.execute(
+                "SELECT account_id,identifier_type,context,value FROM account_identifiers").fetchall()
+        finally:
+            connection.close()
+        numbers, ibans = {}, {}
+        for account_id, identifier_type, identifier_context, value in identifiers:
+            if str(identifier_context).casefold() != context:
+                continue
+            kind = str(identifier_type).casefold()
+            if kind == "depot_number":
+                numbers.setdefault(account_id, set()).add("".join(str(value).split()))
+            elif kind == "iban":
+                ibans.setdefault(account_id, set()).add(_german_bban(value))
+        suggestions = set()
+        for account_id, reference_id in depots:
+            stored = numbers.get(account_id, set())
+            if stored:
+                if any(value in stems or (len(value) > 8 and value[:-2] in stems) for value in stored):
+                    suggestions.add(account_id)
+            elif reference_id and any(bban and bban[8:16] in {stem.zfill(8) for stem in stems if len(stem) <= 8}
+                                      for bban in ibans.get(reference_id, ())):
+                suggestions.add(account_id)
+        memo[(context, number)] = tuple(sorted(suggestions))
+        return memo[(context, number)]
+
     @staticmethod
     def _relevant_issues(event, issues):
         codes = {"COMDIRECT_SECURITY_MISSING", "COMDIRECT_QUANTITY_MISSING", "COMDIRECT_SETTLEMENT_MISSING",
@@ -697,12 +788,14 @@ class PortmanParserAdapter:
     def _event_preview(self, document_id, name, detection, result, event, evidence_by_id, warnings, account_hint,
                        preparation_version, check_exchange_rates=False):
         parsed_accounts = {account.account_id: account for account in result.accounts}
+        parsed_sections = {section.section_id: section for section in getattr(result, "account_sections", ())}
         exchange_rates = getattr(event, "exchange_rates", ())
         movements = []
         account_ids = set()
         for movement in event.cash_movements:
             matched = None
             source_account = parsed_accounts.get(movement.account_id or "")
+            source_section = parsed_sections.get(getattr(movement, "account_section_id", None))
             bank_context = _value(source_account.bank_name.value) if source_account else _PARSER_BANK_CONTEXT.get(detection.plugin_id, "comdirect")
             iban = _value(source_account.iban.value) if source_account else None
             if not iban and movement.account_ref and movement.account_ref.strip().upper().startswith(("DE", "AT", "CH", "FR", "NL", "BE", "LU", "GB")):
@@ -720,6 +813,12 @@ class PortmanParserAdapter:
                 elif report_section and _account_type(source_account) != "GIRO":
                     # Bei Nicht-Girokonto-Abschnitten ist die belegte Kontonummer nur die Stammnummer des Kunden.
                     account_number = None
+                if report_section and source_section:
+                    opening_date = _value(source_section.opening_date.value)
+                    opening_amount = _value(source_section.opening_balance.value)
+                    currency = _value(source_account.currency.value) or movement.currency
+                    connected = self._section_balance_suggestions(opening_date, opening_amount, currency)
+                    account_suggestions = tuple(sorted(set(account_suggestions) | set(connected)))
             if not account_number and not matched and movement.account_ref:
                 account_number = movement.account_ref.strip()
                 if detection.plugin_id == "baader.pdf":
@@ -757,7 +856,15 @@ class PortmanParserAdapter:
                                              account_assignment=assignment,
                                              account_context=str(bank_context).casefold() if report_section and bank_context else None,
                                              report_section=report_section,
-                                             account_suggestions=account_suggestions if assignment == "unresolved" else ()))
+                                              account_suggestions=account_suggestions if assignment == "unresolved" else (),
+                                              report_section_id=source_section.section_id if source_section else None,
+                                              section_opening_date=_value(source_section.opening_date.value) if source_section else None,
+                                              section_opening_balance=_exact(_value(source_section.opening_balance.value)) if source_section else None,
+                                              section_closing_date=_value(source_section.closing_date.value) if source_section else None,
+                                              section_closing_balance=_exact(_value(source_section.closing_balance.value)) if source_section else None,
+                                              section_currency=_value(source_account.currency.value) if source_account else None,
+                                              section_evidence_ids=tuple(dict.fromkeys((*source_section.heading_evidence_ids,
+                                                                                       *source_section.evidence_ids))) if source_section else ()))
         instrument_ids = set()
         instrument_issues = []
         instrument_resolution = "not_applicable"

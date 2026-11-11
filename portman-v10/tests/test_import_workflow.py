@@ -22,7 +22,7 @@ from portman_v10.application.contracts import (
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.parser_adapter import PortmanParserAdapter
 from portman_v10.infrastructure.sqlite_store import (
-    AcquisitionLotInput, ComponentInput, EventDocumentInput, EventInput, LotAllocationInput, PersistedEventInput,
+    AcquisitionLotInput, ComponentInput, EventDocumentInput, EventInput, LotAllocationInput, PersistedEventInput, _valid_isin,
     PositionInput, SQLiteStore,
 )
 from portman_v10.domain.values import ExactValue
@@ -40,6 +40,112 @@ DE00 0000 0000 0000 0000 01"""
 
 
 class ImportWorkflowTests(unittest.TestCase):
+    def test_review_isin_validation_treats_missing_identifier_as_unresolved(self):
+        self.assertFalse(_valid_isin(None))
+        self.assertFalse(_valid_isin(""))
+
+    def test_report_section_balance_chain_compares_prior_committed_close(self):
+        from datetime import datetime
+        from portman_v10.application.contracts import ImportDocumentResult, ImportPreview, PreviewAccountSection
+        from portman_v10.infrastructure.preview_codec import encode_preview
+
+        prior_movement = PreviewMovement(
+            "cash", ExactValue("10"), "EUR", account_id=self.cash.account_id,
+            report_section="123456/Girokonto", report_section_id="section-old",
+            section_closing_date=date(2026, 5, 31), section_closing_balance=ExactValue("100.00"),
+            section_currency="EUR",
+        )
+        prior_item = PreviewItem("old-candidate", "CASH_BOOKING", "unclassified", (self.cash.account_id,), (), (), (),
+                                 "Bericht", movements=(prior_movement,))
+        prior_section = PreviewAccountSection("section-old", self.cash.account_id, "comdirect", "123456/Girokonto",
+                                              closing_date=date(2026, 5, 31), closing_balance=ExactValue("100.00"),
+                                              currency="EUR")
+        prior_document = ImportDocumentResult("prior-document", "prior.pdf", "parsed", "statement", "comdirect",
+                                              "1", "handler", "1.13.0", account_sections=(prior_section,))
+        prior_preview = ImportPreview("prior", 1, 1, (prior_item,), (prior_document,))
+        connection = self.store.connect()
+        try:
+            connection.execute("INSERT INTO imports(import_id,started_at,status,preview_revision) VALUES(?,?,?,1)",
+                               ("prior", datetime.now().astimezone().isoformat(), "committed"))
+            connection.execute("INSERT INTO import_previews(import_id,revision,data_revision,normalized_preview_json,updated_at) VALUES(?,1,1,?,?)",
+                               ("prior", encode_preview(prior_preview), datetime.now().astimezone().isoformat()))
+            connection.commit()
+        finally:
+            connection.close()
+
+        current_movement = replace(prior_movement, report_section_id="section-new", section_closing_date=None,
+                                   section_closing_balance=None, section_opening_date=date(2026, 6, 1),
+                                   section_opening_balance=ExactValue("100"))
+        current_item = replace(prior_item, candidate_id="new-candidate", movements=(current_movement,))
+        current_section = PreviewAccountSection("section-new", self.cash.account_id, "comdirect", "123456/Girokonto",
+                                                opening_date=date(2026, 6, 1), opening_balance=ExactValue("100"),
+                                                currency="EUR")
+        current_document = replace(prior_document, document_id="current-document", account_sections=(current_section,))
+        result = self.workflow._attach_report_balance_chain((current_item,), (), "current")[0][0].movements[0]
+        self.assertEqual(result.section_chain_status, "matched")
+        self.assertEqual(result.section_previous_closing_date, date(2026, 5, 31))
+        self.assertEqual(result.section_previous_closing_balance, ExactValue("100.00"))
+        from portman_v10.infrastructure.preview_codec import decode_preview
+        preview = ImportPreview("current", 1, 1, (replace(current_item, movements=(result,)),))
+        restored = decode_preview(encode_preview(preview)).items[0].movements[0]
+        self.assertEqual(restored.section_chain_status, "matched")
+        self.assertEqual(restored.section_opening_balance, ExactValue("100"))
+        chained_document = self.workflow._attach_report_balance_chain((current_item,), (current_document,), "current")[1][0]
+        self.assertEqual(chained_document.account_sections[0].chain_status, "matched")
+
+        mismatch = replace(current_movement, section_opening_balance=ExactValue("99"))
+        mismatch_result = self.workflow._attach_report_balance_chain(
+            (replace(current_item, movements=(mismatch,)),), (), "mismatch")[0][0].movements[0]
+        self.assertEqual(mismatch_result.section_chain_status, "mismatch")
+        gap = replace(current_movement, section_opening_date=date(2026, 6, 3))
+        gap_result = self.workflow._attach_report_balance_chain(
+            (replace(current_item, movements=(gap,)),), (), "gap")[0][0].movements[0]
+        self.assertEqual(gap_result.section_chain_status, "gap")
+
+    def test_report_section_suggests_account_by_exact_previous_day_balance(self):
+        from decimal import Decimal
+
+        other = self.store.save_account(AccountInput("Tagesgeld", "cash", "savings", "comdirect", "EUR"), None)
+        self.store.record_opening(OpeningBalanceInput("section-link-giro", self.cash.account_id, date(2026, 6, 30),
+                                                      currency="EUR", amount=ExactValue("100")))
+        self.store.record_opening(OpeningBalanceInput("section-link-savings", other.account_id, date(2026, 6, 30),
+                                                      currency="EUR", amount=ExactValue("99")))
+        adapter = PortmanParserAdapter(self.store)
+        self.assertEqual(adapter._section_balance_suggestions(date(2026, 7, 1), Decimal("100.00"), "EUR"),
+                         (self.cash.account_id,))
+        self.assertEqual(adapter._section_balance_suggestions(date(2026, 7, 1), Decimal("100"), "USD"), ())
+
+    def test_review_decisions_accept_same_generation_then_are_idempotent_and_conflict_safe(self):
+        from portman_v10.infrastructure.preview_codec import encode_preview
+
+        _uploaded, _job, preview = self._ready_preview()
+        first = preview.items[0]
+        second = replace(first, candidate_id="second-candidate")
+        amended = replace(preview, items=(first, second))
+        self.store.replace_import_preview_items(preview.import_id, preview.revision, encode_preview(amended))
+        initial_revision = self.workflow.get_import_preview(preview.import_id).revision
+
+        first_decision = ConflictDecision(first.candidate_id, "ignore", candidate_revision=first.revision)
+        after_first = self.workflow.resolve_import_item(preview.import_id, first_decision, initial_revision)
+        second_decision = ConflictDecision(second.candidate_id, "ignore", candidate_revision=second.revision)
+        after_second = self.workflow.resolve_import_item(preview.import_id, second_decision, initial_revision)
+        self.assertEqual(after_second.revision, after_first.revision + 1)
+
+        repeated = self.workflow.resolve_import_item(preview.import_id, second_decision, initial_revision)
+        self.assertEqual(repeated.revision, after_second.revision)
+        conflicting = ConflictDecision(second.candidate_id, "accept", candidate_revision=second.revision)
+        with self.assertRaises(ApplicationError) as stale:
+            self.workflow.resolve_import_item(preview.import_id, conflicting, initial_revision)
+        self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
+
+        current = self.workflow.get_import_preview(preview.import_id)
+        self.store.rebuild_import_preview_items(preview.import_id, current.revision, encode_preview(current))
+        with self.assertRaises(ApplicationError) as rebuilt:
+            self.workflow.resolve_import_item(preview.import_id,
+                                              ConflictDecision("new-candidate", "ignore", candidate_revision=1),
+                                              initial_revision)
+        self.assertEqual(rebuilt.exception.code, ErrorCode.STALE_REVISION)
+
     def setUp(self):
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

@@ -271,6 +271,88 @@ class ImportWorkflow:
             decisions.append(RecordedDecision(candidate_id, candidate_revision, preview_revision, ConflictDecision(**raw)))
         return replace(preview, decisions=tuple(decisions))
 
+    def _attach_report_balance_chain(self, items, documents, current_import_id):
+        """Fügt Abschnittsreports den letzten früheren Abschluss desselben Kontos als reine Prüfung bei."""
+        connection = self.store.connect()
+        try:
+            rows = connection.execute(
+                "SELECT p.import_id,p.normalized_preview_json FROM import_previews p "
+                "JOIN imports i ON i.import_id=p.import_id WHERE i.status='committed' AND p.import_id<>?",
+                (current_import_id,),
+            ).fetchall()
+        finally:
+            connection.close()
+        history = {}
+        for row in rows:
+            try:
+                prior = decode_preview(row["normalized_preview_json"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            for item in prior.items:
+                for movement in item.movements:
+                    if (movement.movement_type == "cash" and movement.report_section_id and movement.account_id
+                            and movement.section_closing_date and movement.section_closing_balance and movement.section_currency):
+                        key = (movement.account_id, movement.section_currency)
+                        history.setdefault(key, []).append((movement.section_closing_date,
+                                                            movement.section_closing_balance, row["import_id"]))
+            for document in prior.documents:
+                for section in document.account_sections:
+                    if section.account_id and section.closing_date and section.closing_balance and section.currency:
+                        history.setdefault((section.account_id, section.currency), []).append(
+                            (section.closing_date, section.closing_balance, row["import_id"]))
+        updated_items = []
+        for item in items:
+            updated_movements = []
+            for movement in item.movements:
+                if (movement.movement_type != "cash" or not movement.report_section_id or not movement.account_id
+                        or not movement.section_opening_date or not movement.section_opening_balance or not movement.section_currency):
+                    updated_movements.append(movement)
+                    continue
+                earlier = [entry for entry in history.get((movement.account_id, movement.section_currency), ())
+                           if entry[0] < movement.section_opening_date]
+                if not earlier:
+                    updated_movements.append(replace(movement, section_chain_status="unknown",
+                                                     section_chain_message="Kein früherer zugeordneter Kontoabschnitt zum Abgleich vorhanden."))
+                    continue
+                previous_date, previous_balance, _source_import = max(earlier, key=lambda entry: entry[0])
+                matched = Decimal(previous_balance.text) == Decimal(movement.section_opening_balance.text)
+                has_gap = movement.section_opening_date - previous_date > timedelta(days=1)
+                status = "mismatch" if not matched else ("gap" if has_gap else "matched")
+                message = ("Alter Saldo stimmt mit dem vorherigen Abschnittsabschluss überein."
+                           if matched else "Alter Saldo weicht vom vorherigen Abschnittsabschluss ab.")
+                if has_gap:
+                    message += f" Zeitraumlücke zwischen {previous_date.isoformat()} und {movement.section_opening_date.isoformat()}."
+                updated_movements.append(replace(movement, section_previous_closing_date=previous_date,
+                                                 section_previous_closing_balance=previous_balance,
+                                                 section_chain_status=status, section_chain_message=message))
+            updated_items.append(replace(item, movements=tuple(updated_movements)))
+        updated_documents = []
+        for document in documents:
+            sections = []
+            for section in document.account_sections:
+                if not (section.account_id and section.opening_date and section.opening_balance and section.currency):
+                    sections.append(section)
+                    continue
+                earlier = [entry for entry in history.get((section.account_id, section.currency), ())
+                           if entry[0] < section.opening_date]
+                if not earlier:
+                    sections.append(replace(section, chain_status="unknown",
+                                            chain_message="Kein früherer zugeordneter Kontoabschnitt zum Abgleich vorhanden."))
+                    continue
+                previous_date, previous_balance, _source_import = max(earlier, key=lambda entry: entry[0])
+                matched = Decimal(previous_balance.text) == Decimal(section.opening_balance.text)
+                has_gap = section.opening_date - previous_date > timedelta(days=1)
+                status = "mismatch" if not matched else ("gap" if has_gap else "matched")
+                message = ("Alter Saldo stimmt mit dem vorherigen Abschnittsabschluss überein."
+                           if matched else "Alter Saldo weicht vom vorherigen Abschnittsabschluss ab.")
+                if has_gap:
+                    message += f" Zeitraumlücke zwischen {previous_date.isoformat()} und {section.opening_date.isoformat()}."
+                sections.append(replace(section, previous_closing_date=previous_date,
+                                        previous_closing_balance=previous_balance, chain_status=status,
+                                        chain_message=message))
+            updated_documents.append(replace(document, account_sections=tuple(sections)))
+        return tuple(updated_items), tuple(updated_documents)
+
     def get_import_review_state(self, import_id: str) -> ImportReviewState:
         preview = self.get_import_preview(import_id)
         guard = self.store.load_import_review_guard(import_id)
@@ -548,7 +630,7 @@ class ImportWorkflow:
 
     def resolve_import_item(self, import_id: str, decision: ConflictDecision, expected_revision: int) -> ImportPreview:
         preview = self.get_import_preview(import_id)
-        if preview.revision != expected_revision:
+        if not self.store.validate_review_generation(import_id, expected_revision):
             raise ApplicationError(ErrorCode.STALE_REVISION, "Vorschau-Revision ist veraltet")
         candidate = next((item for item in preview.items if item.candidate_id == decision.candidate_id), None)
         if candidate is None:
@@ -813,7 +895,9 @@ class ImportWorkflow:
                 job = latest[0]
             final = replace(job, state=state, progress=100, revision=job.revision + 1,
                             completed_documents=len(results), cancel_requested=was_cancelled, error_code=error_code)
-            preview = ImportPreview(final.import_id, 1, self._data_revision(), tuple(self._classify_candidates(items, job.import_id)), tuple(results))
+            prepared_items, prepared_documents = self._attach_report_balance_chain(
+                tuple(self._classify_candidates(items, job.import_id)), tuple(results), job.import_id)
+            preview = ImportPreview(final.import_id, 1, self._data_revision(), prepared_items, prepared_documents)
             self.store.save_import_progress(final, tuple(results), encode_preview(preview), preview.data_revision)
 
     @staticmethod

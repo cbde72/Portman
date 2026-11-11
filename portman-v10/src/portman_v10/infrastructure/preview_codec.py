@@ -4,7 +4,7 @@ from datetime import date
 import json
 
 from portman_v10.application.contracts import (
-    Conflict, ConflictDecision, ErrorCode, ImportDocumentResult, ImportPreview, LinkTarget, PreviewBalanceCheck,
+    Conflict, ConflictDecision, ErrorCode, ImportDocumentResult, ImportPreview, LinkTarget, PreviewAccountSection, PreviewBalanceCheck,
     FieldEvidence, PreviewComponent, PreviewDate, PreviewEvidence, PreviewIssue, PreviewItem,
     PreviewMovement, PreviewReportPosition, PreviewReportSnapshot, RecordedDecision,
 )
@@ -34,7 +34,18 @@ def decode_preview(payload: str, *, revision: int | None = None, data_revision: 
     items = []
     for item in raw["items"]:
         movements = tuple(PreviewMovement(**{**m, "amount": _exact(m["amount"]), "date": date.fromisoformat(m["date"]) if m["date"] else None,
-                                             "account_suggestions": tuple(m.get("account_suggestions", ()))}) for m in item.get("movements", ()))
+                                              "section_opening_date": date.fromisoformat(m["section_opening_date"]) if m.get("section_opening_date") else None,
+                                              "section_opening_balance": _exact(m.get("section_opening_balance")),
+                                              "section_closing_date": date.fromisoformat(m["section_closing_date"]) if m.get("section_closing_date") else None,
+                                              "section_closing_balance": _exact(m.get("section_closing_balance")),
+                                              "section_previous_closing_date": date.fromisoformat(m["section_previous_closing_date"]) if m.get("section_previous_closing_date") else None,
+                                              "section_previous_closing_balance": _exact(m.get("section_previous_closing_balance")),
+                                              "section_evidence_ids": tuple(m.get("section_evidence_ids", ())),
+                                             "account_suggestions": tuple(m.get("account_suggestions", ())),
+                                             "instrument_isin_evidence_ids": tuple(m.get("instrument_isin_evidence_ids", ())),
+                                             "instrument_wkn_evidence_ids": tuple(m.get("instrument_wkn_evidence_ids", ())),
+                                             "instrument_name_evidence_ids": tuple(m.get("instrument_name_evidence_ids", ()))})
+                          for m in item.get("movements", ()))
         components = tuple(PreviewComponent(**{**c, "amount": _exact(c["amount"]),
                                                "tax_as_of": date.fromisoformat(c["tax_as_of"]) if c.get("tax_as_of") else None,
                                                "source_evidence_ids": tuple(c.get("source_evidence_ids", ()))})
@@ -96,7 +107,18 @@ def decode_preview(payload: str, *, revision: int | None = None, data_revision: 
                                     "effective_dates": tuple(date.fromisoformat(d) if d else None for d in item["effective_dates"])}))
     documents = tuple(ImportDocumentResult(**{**d, "error_code": ErrorCode(d["error_code"]) if d["error_code"] else None,
                                               "warning_messages": tuple(d["warning_messages"]),
-                                              "parser_issues": tuple(PreviewIssue(**issue) for issue in d.get("parser_issues", ()))})
+                                              "parser_issues": tuple(PreviewIssue(**issue) for issue in d.get("parser_issues", ())),
+                                              "account_sections": tuple(PreviewAccountSection(**{
+                                                  **section,
+                                                  "opening_date": date.fromisoformat(section["opening_date"]) if section.get("opening_date") else None,
+                                                  "opening_balance": _exact(section.get("opening_balance")),
+                                                  "closing_date": date.fromisoformat(section["closing_date"]) if section.get("closing_date") else None,
+                                                  "closing_balance": _exact(section.get("closing_balance")),
+                                                  "previous_closing_date": date.fromisoformat(section["previous_closing_date"]) if section.get("previous_closing_date") else None,
+                                                  "previous_closing_balance": _exact(section.get("previous_closing_balance")),
+                                                  "account_suggestions": tuple(section.get("account_suggestions", ())),
+                                                  "evidence_ids": tuple(section.get("evidence_ids", ())),
+                                              }) for section in d.get("account_sections", ()))})
                       for d in raw.get("documents", ()))
     decisions = tuple(RecordedDecision(d["candidate_id"], d["candidate_revision"], d["preview_revision"], ConflictDecision(**d["decision"])) for d in raw.get("decisions", ()))
     return ImportPreview(raw["import_id"], revision if revision is not None else raw["revision"],

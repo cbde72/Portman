@@ -64,8 +64,8 @@ def _summarize_quantity(positions):
     return ExactValue(sum_decimal_text([value for _instrument, value in relevant])), next(iter(instruments))
 
 
-def _valid_isin(value: str) -> bool:
-    if not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", value):
+def _valid_isin(value: str | None) -> bool:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", value):
         return False
     expanded = "".join(str(ord(char) - 55) if char.isalpha() else char for char in value)
     checksum = 0
@@ -847,13 +847,25 @@ class SQLiteStore:
         connection = self.connect()
         try:
             row = connection.execute(
-                "SELECT i.status AS import_status,p.revision AS preview_revision,p.data_revision AS preview_data_revision,"
+                "SELECT i.status AS import_status,p.revision AS preview_revision,p.generation_started_revision,"
+                "p.data_revision AS preview_data_revision,"
                 "a.data_revision AS current_data_revision FROM imports i "
                 "JOIN import_previews p ON p.import_id=i.import_id "
                 "JOIN app_state a ON a.singleton=1 WHERE i.import_id=?",
                 (import_id,),
             ).fetchone()
             return dict(row) if row is not None else None
+        finally:
+            connection.close()
+
+    def validate_review_generation(self, import_id: str, expected_revision: int) -> bool:
+        """True, wenn die Clientrevision zur aktuellen Vorschaugeneration gehört."""
+        connection = self.connect()
+        try:
+            row = connection.execute(
+                "SELECT revision,generation_started_revision FROM import_previews WHERE import_id=?", (import_id,)
+            ).fetchone()
+            return row is not None and row["generation_started_revision"] <= expected_revision <= row["revision"]
         finally:
             connection.close()
 
@@ -1076,18 +1088,27 @@ class SQLiteStore:
 
     def save_review_decision(self, import_id: str, candidate_id: str, preview_revision: int, candidate_revision: int, decision_json: str, *, preview_json: str | None = None) -> None:
         with self.transaction() as connection:
-            previous = connection.execute("SELECT decision_json FROM import_review_decisions WHERE import_id=? AND candidate_id=? ORDER BY preview_revision DESC LIMIT 1", (import_id,candidate_id)).fetchone()
-            current = connection.execute("SELECT revision FROM import_previews WHERE import_id=?", (import_id,)).fetchone()
+            previous = connection.execute("SELECT candidate_revision,decision_json FROM import_review_decisions WHERE import_id=? AND candidate_id=? ORDER BY preview_revision DESC LIMIT 1", (import_id,candidate_id)).fetchone()
+            current = connection.execute("SELECT revision,generation_started_revision FROM import_previews WHERE import_id=?", (import_id,)).fetchone()
             if current is None:
                 raise KeyError(import_id)
-            if current[0] != preview_revision:
+            if not current["generation_started_revision"] <= preview_revision <= current["revision"]:
                 raise ValueError("stale preview revision")
-            connection.execute("INSERT INTO import_review_decisions(import_id, candidate_id, candidate_revision, preview_revision, decision_json, created_at) VALUES (?, ?, ?, ?, ?, ?)", (import_id, candidate_id, candidate_revision, preview_revision, decision_json, datetime.now().astimezone().isoformat()))
+            if previous is not None and previous["candidate_revision"] == candidate_revision:
+                try:
+                    same_decision = json.loads(previous["decision_json"]) == json.loads(decision_json)
+                except (TypeError, json.JSONDecodeError):
+                    same_decision = previous["decision_json"] == decision_json
+                if same_decision:
+                    return
+                if preview_revision < current["revision"]:
+                    raise ValueError("candidate decision was already changed")
+            connection.execute("INSERT INTO import_review_decisions(import_id, candidate_id, candidate_revision, preview_revision, decision_json, created_at) VALUES (?, ?, ?, ?, ?, ?)", (import_id, candidate_id, candidate_revision, current["revision"], decision_json, datetime.now().astimezone().isoformat()))
             connection.execute("UPDATE import_previews SET revision=revision+1, normalized_preview_json=COALESCE(?, normalized_preview_json) WHERE import_id=?", (preview_json, import_id))
             connection.execute("UPDATE imports SET preview_revision=preview_revision+1 WHERE import_id=?", (import_id,))
             revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
             self._record_manual_change(connection, revision, "import_review_decision", f"{import_id}:{candidate_id}", "decision",
-                                       {"decision_json": previous[0]} if previous else None, {"decision_json": decision_json})
+                                       {"decision_json": previous["decision_json"]} if previous else None, {"decision_json": decision_json})
 
     def replace_import_preview_items(self, import_id: str, expected_revision: int, preview_json: str) -> None:
         with self.transaction() as connection:

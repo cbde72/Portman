@@ -537,6 +537,25 @@ class ImportJob:
 
 
 @dataclass(frozen=True, slots=True)
+class PreviewAccountSection:
+    section_id: str
+    account_id: str | None
+    account_context: str | None
+    report_section: str | None
+    account_suggestions: tuple[str, ...] = ()
+    opening_date: date | None = None
+    opening_balance: ExactValue | None = None
+    closing_date: date | None = None
+    closing_balance: ExactValue | None = None
+    currency: str | None = None
+    evidence_ids: tuple[str, ...] = ()
+    previous_closing_date: date | None = None
+    previous_closing_balance: ExactValue | None = None
+    chain_status: Literal["matched", "mismatch", "gap", "unknown"] = "unknown"
+    chain_message: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ImportDocumentResult:
     document_id: str
     name: str
@@ -552,6 +571,7 @@ class ImportDocumentResult:
     parser_api_version: str | None = None
     extraction_preparation_version: str | None = None
     parser_issues: tuple["PreviewIssue", ...] = ()
+    account_sections: tuple[PreviewAccountSection, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -701,6 +721,17 @@ class PreviewMovement:
     # und vorgeschlagene V10-Geldkonten (gleiche BLZ/Stammnummer in der IBAN, passende Kontoart).
     report_section: str | None = None
     account_suggestions: tuple[str, ...] = ()
+    report_section_id: str | None = None
+    section_opening_date: DateType | None = None
+    section_opening_balance: ExactValue | None = None
+    section_closing_date: DateType | None = None
+    section_closing_balance: ExactValue | None = None
+    section_currency: str | None = None
+    section_evidence_ids: tuple[str, ...] = ()
+    section_previous_closing_date: DateType | None = None
+    section_previous_closing_balance: ExactValue | None = None
+    section_chain_status: Literal["matched", "mismatch", "gap", "unknown"] = "unknown"
+    section_chain_message: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
