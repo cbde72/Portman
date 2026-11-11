@@ -5,6 +5,8 @@ Alle Daten sind synthetisch (keine echten IBANs, Namen oder Beträge).
 from decimal import Decimal
 import json
 
+import pytest
+
 from portman_parsers.api import AccountType, CashMovementType, PdfDocument, PdfPage, normalize_result_payload
 from portman_parsers.plugins import ComdirectFinanzreportPlugin
 
@@ -231,6 +233,208 @@ Neuer Saldo 31.01.2010 +15,00
     assert not result.issues
 
 
+def test_legacy_booking_keeps_following_lines_as_searchable_purpose_across_page_break():
+    pages = [
+        """comdirect
+Finanzreport Nr. 1 per 31.12.2008
+""" + _hinweis(Girokonto=IBAN_GIRO) + """
+Girokonto ec Tages-/Wochenlimit
+EUR 100,-/EUR 200,-
+Dispositionskredit
+EUR 400,-
+Buchungstag
+Valuta
+Alter Saldo 01.12.2008 0,00
+Übertrag/Überweisung 02.12.2008 02.12.2008 -1.300,00
+""",
+        """comdirect
+Finanzreport Nr. 1 per 31.12.2008
+MAX MUSTER
+ÜBERTRAG AUF TAGESGELD PLUS
+Neuer Saldo 31.12.2008 -1.300,00
+""",
+    ]
+    result = _parse("", pages=pages)
+    event = result.events[0]
+    assert event.purpose == "MAX MUSTER ÜBERTRAG AUF TAGESGELD PLUS"
+    assert event.counterparty.value == "UNKNOWN"
+    assert event.cash_movements[0].movement_type.value == "TRANSFER"
+    assert event.value_date.isoformat() == "2008-12-02"
+    purpose_evidence = [item for item in result.evidence if item.evidence_id in event.purpose_evidence_ids]
+    assert [item.excerpt for item in purpose_evidence] == ["MAX MUSTER\nÜBERTRAG AUF TAGESGELD PLUS"]
+    booking_evidence = next(item for item in result.evidence if item.evidence_id == event.evidence_ids[0])
+    assert "MAX MUSTER\nÜBERTRAG AUF TAGESGELD PLUS" in booking_evidence.excerpt
+    assert not [issue for issue in result.issues if issue.severity.value == "ERROR"]
+
+
+def test_legacy_booking_without_followup_keeps_its_existing_purpose():
+    text = """comdirect
+Finanzreport Nr. 1 per 31.12.2008
+""" + _hinweis(Girokonto=IBAN_GIRO) + """
+Girokonto
+Buchungstag
+Valuta
+Alter Saldo 01.12.2008 0,00
+Gutschrift 02.12.2008 02.12.2008 +1,50
+Neuer Saldo 31.12.2008 +1,50
+"""
+    result = _parse(text)
+    assert result.events[0].purpose.value == "UNKNOWN"
+    assert not result.events[0].purpose_evidence_ids
+
+
+def test_type_first_followups_are_kept_for_giro_and_both_savings_account_layouts():
+    text = """comdirect
+Finanzreport Nr. 1 per 31.12.2008
+""" + _hinweis(Girokonto=IBAN_GIRO, Tagesgeld_PLUS=IBAN_TG, Tagesgeldkonto=IBAN_TGK) + """
+Girokonto ec Tages-/Wochenlimit
+EUR 100,-/EUR 200,-
+Dispositionskredit
+EUR 400,-
+Buchungstag
+Valuta
+Alter Saldo 01.12.2008 100,00
+Übertrag/Überweisung 02.12.2008 02.12.2008 -10,00
+MAX MUSTER
+AN TAGESGELD PLUS
+Neuer Saldo 31.12.2008 90,00
+Tagesgeld PLUS
+Buchungstag
+Valuta
+Alter Saldo 01.12.2008 20,00
+Übertrag/Überweisung 02.12.2008 02.12.2008 +10,00
+VON GIROKONTO
+GUTSCHRIFT ÜBERTRAG
+Neuer Saldo 31.12.2008 30,00
+Tagesgeldkonto
+Buchungstag
+Valuta
+Alter Saldo 01.12.2008 5,00
+Gutschrift 03.12.2008 03.12.2008 +1,00
+KONTOZINSEN
+Neuer Saldo 31.12.2008 6,00
+"""
+    result = _parse(text)
+    assert len(result.accounts) == 3
+    assert len(result.account_balances) == 6
+    assert [event.purpose for event in result.events] == [
+        "MAX MUSTER AN TAGESGELD PLUS", "VON GIROKONTO GUTSCHRIFT ÜBERTRAG", "KONTOZINSEN"]
+    assert not [issue for issue in result.issues if issue.severity.value == "ERROR"]
+    assert not result.issues
+
+
+def test_finanzreport_419_heading_words_in_giro_booking_text_do_not_start_sections():
+    pages = [
+        """comdirect
+Ihre Kontonummer: 7654321
+Finanzreport Nr. 12 per 31.12.2009
+Girokonto ec Tages-/Wochenlimit
+EUR 100,-/EUR 200,-
+Visa Tageslimit
+EUR 300,-
+Dispositionskredit
+EUR 400,-
+Buchungstag
+Valuta
+Alter Saldo 01.12.2009 +0,00
+02.12.2009
+02.12.2009
+Übertrag/Überweisung
+VISA-Lastschrift ****1234
++1,00
+03.12.2009
+03.12.2009
+Übertrag/Überweisung
+Monatliche Gutschrift fuer Ihr
+Girokonto
++5,00
+""",
+        """comdirect
+Umsätze (Fortsetzung)
+04.12.2009
+04.12.2009
+Lastschrift Einzug
+EINKAUF ****9876
+-2,00
+Neuer Saldo 31.12.2009 +4,00
+Tagesgeldkonto
+Umsätze EUR
+Buchungstag Valuta Soll / Haben
+Alter Saldo 01.12.2009 +20,00
+Gutschrift 05.12.2009 05.12.2009 +3,00
+Neuer Saldo 31.12.2009 +23,00
+Tagesgeld PLUS
+Umsätze
+Buchungstag Valuta Soll / Haben
+Alter Saldo 01.12.2009 +50,00
+Gutschrift 06.12.2009 06.12.2009 +7,00
+Neuer Saldo 31.12.2009 +57,00
+""",
+    ]
+    result = _parse("", pages=pages)
+
+    accounts = _by_name(result)
+    assert set(accounts) == {"Girokonto", "Tagesgeldkonto", "Tagesgeld PLUS"}
+    assert not [account for account in result.accounts if account.account_type.value == AccountType.CREDIT_CARD]
+    assert len(result.events) == 5
+    assert {event.cash_movements[0].account_id for event in result.events[:3]} == {accounts["Girokonto"].account_id}
+    assert {event.cash_movements[0].account_id for event in result.events[3:4]} == {accounts["Tagesgeldkonto"].account_id}
+    assert {event.cash_movements[0].account_id for event in result.events[4:]} == {accounts["Tagesgeld PLUS"].account_id}
+    assert "VISA-Lastschrift ****1234" in result.events[0].purpose
+    assert "Monatliche Gutschrift fuer Ihr Girokonto" in result.events[1].purpose
+    assert not [issue for issue in result.issues if issue.code == "ACCOUNT_SECTION_UNRECOGNIZED"]
+    assert {balance.amount.value for balance in result.account_balances if balance.balance_type.value == "closing"} == {
+        Decimal("4.00"), Decimal("23.00"), Decimal("57.00")}
+    normalized = normalize_result_payload(result.to_dict())
+    assert normalized["events"] == result.to_dict()["events"]
+
+
+def test_finanzreport_419_real_visa_cards_in_continued_giro_section_are_booking_text():
+    pages = [
+        """comdirect
+Ihre Kontonummer: 7654321
+Finanzreport Nr. 11 per 01.12.2009
+Girokonto ec Tages-/Wochenlimit
+EUR 100,-/EUR 200,-
+Visa Tageslimit
+EUR 300,-
+Dispositionskredit
+EUR 400,-
+Umsätze EUR
+Buchungstag Valuta Soll / Haben
+Alter Saldo 02.11.2009 +100,00
+Lastschrift Einzug 03.11.2009 03.11.2009 -10,00
+VISA-KARTE NR. 4263540103535000
+Lastschrift Einzug 04.11.2009 04.11.2009 -20,00
+VISA-KARTE NR. 4263540103535000
+""",
+        """comdirect
+Umsätze (Fortsetzung) Buchungstag Valuta Soll / Haben
+Lastschrift Einzug 05.11.2009 05.11.2009 -30,00
+VISA-KARTE NR. 4263540103535000
+Übertrag/Überweisung 27.11.2009 27.11.2009 +1,00
+Monatliche Gutschrift fuer Ihr
+Girokonto
+Übertrag/Überweisung 30.11.2009 30.11.2009 +59,00
+Neuer Saldo 01.12.2009 +100,00
+Tagesgeldkonto
+Umsätze EUR
+Buchungstag Valuta Soll / Haben
+Alter Saldo 02.11.2009 +20,00
+Neuer Saldo 01.12.2009 +20,00
+""",
+    ]
+    result = _parse("", pages=pages)
+    accounts = _by_name(result)
+
+    assert set(accounts) == {"Girokonto", "Tagesgeldkonto"}
+    assert not [account for account in result.accounts if account.account_type.value == AccountType.CREDIT_CARD]
+    assert len(result.events) == 5
+    assert all(event.cash_movements[0].account_id == accounts["Girokonto"].account_id for event in result.events)
+    assert sum((event.cash_movements[0].amount for event in result.events), Decimal()) == Decimal("0.00")
+    assert not [issue for issue in result.issues if issue.code == "ACCOUNT_SECTION_UNRECOGNIZED"]
+
+
 def test_finanzreport_visa_card_section_and_foreign_currency_are_structured():
     text = """comdirect
 Ihre Kontonummer: 4764924
@@ -325,6 +529,65 @@ Neuer Saldo 30.09.2016 -1,00
     assert issue.severity.value == "ERROR"
     assert issue.evidence_id
     assert not result.events
+
+
+def test_unbekannter_abschnitt_bleibt_neben_bekanntem_konto_sichtbar():
+    text = f"""comdirect
+Ihre Kontonummer: 4764924
+Bankleitzahl: 200 411 33
+Finanzreport Nr. 17 per 30.09.2019
+Girokonto {IBAN_GIRO} +10,00
+Girokonto
+Buchungstag
+Valuta
+Alter Saldo 01.09.2019 +5,00
+15.09.2019 15.09.2019 Gutschrift +5,00
+Neuer Saldo 30.09.2019 +10,00
+Sparkonto Sonder
+Umsätze EUR
+Buchungstag
+Alter Saldo 01.09.2019 +3,00
+unbekannte Position 88,00
+Neuer Saldo 30.09.2019 +3,00
+"""
+    result = _parse(text)
+    assert len(result.events) == 1
+    unknown_issue = next(issue for issue in result.issues if issue.code == "ACCOUNT_SECTION_UNRECOGNIZED")
+    unknown_section = next(section for section in result.account_sections if section.section_id == unknown_issue.account_section_id)
+    assert unknown_section.account_id is None
+    assert unknown_section.heading.value == "Sparkonto Sonder"
+    assert any(issue.code == "SECTION_UNCONSUMED_AMOUNT" and issue.account_section_id == unknown_section.section_id
+               for issue in result.issues)
+    assert result.events[0].cash_movements[0].account_section_id == result.account_sections[0].section_id
+
+
+def test_zwei_visa_abschnitte_mit_uebersicht_sind_je_ein_konto_und_limit_bleibt_aussen_vor():
+    text = """comdirect
+Ihre Kontonummer: 4764924
+Bankleitzahl: 200 411 33
+Finanzreport Nr. 20 per 01.06.2019
+Visa-Karte **** 1234 Visa Tageslimit EUR 500
+-10,00
+Visa-Karte **** 5678 Visa Tageslimit EUR 600
+-20,00
+Visa-Karte **** 1234
+Buchungstag Valuta
+Alter Saldo 01.05.2019 0,00
+15.05.2019 15.05.2019 Kartenzahlung -10,00
+Neuer Saldo 31.05.2019 -10,00
+Visa-Karte **** 5678
+Buchungstag Valuta
+Alter Saldo 01.05.2019 0,00
+15.05.2019 15.05.2019 Kartenzahlung -20,00
+Neuer Saldo 31.05.2019 -20,00
+"""
+    result = _parse(text)
+    cards = [account for account in result.accounts if account.account_type.value == AccountType.CREDIT_CARD]
+    assert len(cards) == 2
+    assert {account.account_number.value for account in cards} == {"**** 1234", "**** 5678"}
+    assert {section.card_last_four.value for section in result.account_sections if section.account_id in {a.account_id for a in cards}} == {"1234", "5678"}
+    assert len([event for event in result.events if event.cash_movements[0].account_id in {a.account_id for a in cards}]) == 2
+    assert not any(issue.code == "ACCOUNT_SECTION_UNRECOGNIZED" for issue in result.issues)
 
 
 def test_kompakter_dispositionskredit_beginnt_eigenen_giroabschnitt():
@@ -714,3 +977,28 @@ Neuer Saldo 0,00
     assert [event.cash_movements[0].amount for event in result.events] == [Decimal("10.00")]
     assert len(result.account_balances) == 4
     assert not result.issues
+
+@pytest.mark.parametrize(("year", "overview"), [(2008, False), (2014, True), (2019, True), (2026, True)])
+def test_account_section_contract_is_present_across_finanzreport_layout_families(year, overview):
+    if overview:
+        identity = f"Girokonto {IBAN_GIRO} +5,00\n"
+        header = f"Ihre Kontonummer: 4764924\nBankleitzahl: 200 411 33\nFinanzreport Nr. 7 per 31.12.{year}\n" + identity
+        body = ("Girokonto\nBuchungstag Valuta\nAlter Saldo 01.12.%d +0,00\n"
+                "15.12.%d 15.12.%d Gutschrift +5,00\nNeuer Saldo 31.12.%d +5,00\n" % (year, year, year, year))
+        text = "comdirect\n" + header + body
+    else:
+        text = ("comdirect\nIhre Kontonummer: 4764924\nBankleitzahl: 200 411 33\n"
+                "Finanzreport Nr. 7 per 31.12.2008\nGirokonto ec Tages-/Wochenlimit\n"
+                "Umsätze EUR\nBuchungstag Valuta Soll / Haben\nAlter Saldo 01.12.2008 +0,00\n"
+                "Gutschrift 15.12.2008 15.12.2008 +5,00\nNeuer Saldo 31.12.2008 +5,00\n")
+    result = _parse(text)
+    assert len(result.account_sections) == 1
+    section = result.account_sections[0]
+    movement = result.events[0].cash_movements[0]
+    assert movement.account_section_id == section.section_id
+    assert section.opening_balance.value == Decimal("0.00")
+    assert section.closing_balance.value == Decimal("5.00")
+    assert section.event_ids == (result.events[0].event_id,)
+    assert not any(issue.code == "BALANCE_MISMATCH" for issue in result.issues)
+    restored = normalize_result_payload(json.loads(result.to_json()))
+    assert restored["account_sections"][0]["section_id"] == section.section_id

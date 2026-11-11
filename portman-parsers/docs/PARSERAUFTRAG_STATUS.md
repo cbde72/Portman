@@ -192,3 +192,45 @@ Währungs-/Kursumbruch. Wheel `portman_parsers-0.9.1-py3-none-any.whl`, SHA-256
 `30393b62061cbd67fc63e4d60939b032009bfc344ef5770cae9bcf8e99b80504`.
 Parsersuite: 368 bestanden; Ruff und `git diff --check` sauber. API 0.11 und
 Schema 1.12.0 bleiben unverändert.
+
+## Parser 0.10.0 – Kontoabschnitte und Vollständigkeit (4.17)
+
+Parser 0.10.0 / API 0.12 / Schema 1.13.0 ergänzt `AccountSection`, führt
+wiederholte Kontoidentitäten zusammen und verknüpft Geldbewegungen sowie
+Abschnittsmeldungen. Ungelesene Betragszeilen und Saldenabweichungen werden
+abschnittsbezogen ausgewiesen. Der lokale Vergleich mit 238 synthetisch
+adressierten Originalreports gegen 0.9.1 ergab 0 Verschlechterungen und
+89 Verbesserungen; Originalbelege und Hashzuordnungen bleiben außerhalb des
+Repositories.
+
+## Parser 0.10.1 – historische Finanzreport-Folgezeilen (4.18)
+
+Aufbauend auf 0.10.0 hält der Finanzreport-Handler Buchungen im historischen
+Typ-zuerst-Layout bis zur nächsten Buchung, zum Saldo oder zum Abschnittsende
+offen. Nachfolgende Textzeilen bleiben dadurch im Buchungsausschnitt und werden
+als strukturierter Verwendungszweck ausgegeben. Seitenköpfe werden beim
+Zusammenführen übersprungen. Eine Gegenpartei wird weiterhin nur aus einem
+explizit bezeichneten Feld übernommen. Der DTO-Vertrag bleibt unverändert:
+API 0.12 / Schema 1.13.0.
+
+Synthetische Prüfungen decken zwei Folgezeilen, Seitenumbruch, Saldoabschluss
+und unveränderte Buchungen ohne Folgezeile ab. Vollständige Parsersuite,
+Korpusvergleich, Lint und Wheel-Build sind für die Übergabe auszuführen.
+
+
+## Parser 0.10.2 – vollständiger Abschnittsvertrag (4.17)
+
+Parser 0.10.2 schließt den bankübergreifenden `AccountSection`-Vertrag für
+Finanzreports ab. Übersicht und Umsatzteil derselben Karte werden zu einem
+Konto zusammengeführt; unbekannte Kontobereiche und nicht verbrauchte Beträge
+bleiben mit Abschnittsbezug sichtbar. Geldbewegungen und Saldenprüfungen sind
+mit dem jeweiligen Abschnitt verknüpft. Der Registry-Schutz wandelt auch
+`ValueError` aus dem comdirect-Finanzreporthandler in einen belegten
+`HANDLER_EXCEPTION` um; fachliche `ValueError` anderer Parser bleiben wie
+bisher sichtbar.
+
+Synthetische Fälle decken die Layoutfamilien 2008, 2014, 2019 und 2026,
+Mehrfachkarten, unbekannte Abschnitte, Betragsabdeckung, Limitzeilen, Salden
+und JSON-Roundtrip ab. Vollständige Parsersuite: 381 Tests bestanden. Der
+Korpusvergleich gegen Basis 0.9.1 wird mit dem finalen Wheel wiederholt und
+anschließend hier protokolliert. API 0.12 / Schema 1.13.0 bleiben stabil.

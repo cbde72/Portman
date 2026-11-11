@@ -1,6 +1,6 @@
 """Stable public data-transfer contracts."""
 
-from .accounts import Account, AccountBalance, AccountFunction, AccountType
+from .accounts import Account, AccountBalance, AccountFunction, AccountSection, AccountType
 from .depots import Depot, DepotAccountLink, DepotPosition, DepotSnapshot, DepotType
 from .detection import Detection
 from .documents import PdfDocument, PdfPage
@@ -30,19 +30,19 @@ from .events import (
     StatutoryBaseRate,
 )
 from .evidence import Evidence
-from .issues import Issue, IssueNature, IssueSeverity
+from .issues import Issue, IssueNature, IssueSeverity, ParserHandlerError
 from .results import MissingValue, ParsedDocument, SCHEMA_VERSION as RESULT_SCHEMA_VERSION, normalize_result_payload, to_json_compatible
 from .values import FieldValue, ReviewStatus, ValueSource
 
-API_VERSION = "0.11"
+API_VERSION = "0.12"
 SCHEMA_VERSION = RESULT_SCHEMA_VERSION
 
 __all__ = [
-    "API_VERSION", "SCHEMA_VERSION", "Account", "AccountBalance", "AccountFunction", "AccountType", "AdvanceTaxCalculation", "AdvanceTaxCarryforward", "AllocationStatus",
+    "API_VERSION", "SCHEMA_VERSION", "Account", "AccountBalance", "AccountFunction", "AccountSection", "AccountType", "AdvanceTaxCalculation", "AdvanceTaxCarryforward", "AllocationStatus",
     "CashMovement", "CashMovementType", "CashStatus", "CostEvent", "CostInformationType", "ExchangeRate",
     "Depot", "DepotAccountLink", "DepotPosition", "DepotSnapshot", "DepotType",
     "Detection", "Evidence", "FeeAllocation", "FeeEffect", "FeeEvent", "FinancialEvent",
-    "Issue", "IssueNature", "IssueSeverity",
+    "Issue", "IssueNature", "IssueSeverity", "ParserHandlerError",
     "FieldValue", "MissingValue", "ParsedDocument", "PdfDocument", "PdfPage", "Position",
     "ReviewStatus", "ValueSource",
     "PositionSnapshot", "ReversalDetails", "SecurityMovement", "SecurityTrade", "StatutoryBaseRate", "TaxApprovalStatus", "TaxComponent", "TaxEvent", "TaxRuleSet",

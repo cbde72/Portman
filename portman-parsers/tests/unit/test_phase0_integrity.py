@@ -57,7 +57,7 @@ def test_foreign_document_evidence_is_rejected_by_the_result_contract():
 def test_legacy_result_payload_gets_phase0_defaults_without_losing_values():
     legacy = {"schema_version": "1.5.0", "events": [{"event_id": "e", "amount": "1.25"}]}
     normalized = normalize_result_payload(legacy)
-    assert normalized["schema_version"] == "1.12.0"
+    assert normalized["schema_version"] == "1.13.0"
     assert normalized["events"][0]["amount"] == "1.25"
     assert normalized["events"][0]["bank_reference_status"] == "MISSING"
     assert normalized["events"][0]["bank_reference"] == "UNKNOWN"
@@ -70,10 +70,12 @@ def test_previous_current_schema_gets_additive_event_field_defaults():
     legacy = {"schema_version": "1.11.0", "events": [{"event_id": "e", "bank_reference": "R1",
                "cash_movements": [{"movement_id": "m"}]}]}
     normalized = normalize_result_payload(legacy)
-    assert normalized["schema_version"] == "1.12.0"
+    assert normalized["schema_version"] == "1.13.0"
     assert normalized["events"][0]["bank_reference"] == "R1"
     assert normalized["events"][0]["counterparty_evidence_ids"] == []
     assert normalized["events"][0]["cash_movements"][0]["original_amount"] == "UNKNOWN"
+    assert normalized["events"][0]["cash_movements"][0]["account_section_id"] is None
+    assert normalized["account_sections"] == []
 
 
 def test_new_event_fields_round_trip_as_json_without_changing_financial_amount():

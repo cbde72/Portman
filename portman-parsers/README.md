@@ -5,6 +5,14 @@ contains immutable DTOs, deterministic plugin selection, evidence tracking and
 bank-independent financial validation. It has no dependency on Portman V09,
 PDF Lab, GUI frameworks or persistence code.
 
+## Version 0.10.2
+
+Version `0.10.2` completes the evidence-linked `AccountSection` contract for
+financial reports. Repeated account/card identities are merged, cash movements
+and balance checks link to one section, and unconsumed amount lines or unknown
+sections remain explicit issues. Legacy schemas remain readable through the
+current schema adapter.
+
 ## Version 0.8.8
 
 Version `0.8.8` adds source-linked purchase value, gain/loss and accrued interest

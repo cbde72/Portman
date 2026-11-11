@@ -140,6 +140,7 @@ class CashMovement:
     original_amount: Decimal | MissingValue = MissingValue.UNKNOWN
     original_currency: str | MissingValue = MissingValue.UNKNOWN
     original_amount_evidence_ids: tuple[str, ...] = ()
+    account_section_id: str | None = None
 
     def __post_init__(self) -> None:
         if not self.movement_id or not self.event_id:

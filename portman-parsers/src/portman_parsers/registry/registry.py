@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Protocol, runtime_checkable
 
-from portman_parsers.api import Detection, ParsedDocument, PdfDocument
+from portman_parsers.api import Detection, Evidence, Issue, IssueNature, IssueSeverity, ParsedDocument, PdfDocument
 
 from .allowlist import APPROVED_PLUGINS, PluginMetadata
 
@@ -98,10 +98,37 @@ class PluginRegistry:
         if handler is None:
             raise UnknownPluginError(
                 f"unknown handler: {detection.plugin_id}/{detection.handler_id}")
-        if not handler.implemented:
+        if not handler.implemented or isinstance(plugin, MetadataOnlyPlugin):
             raise HandlerNotImplementedError(
                 f"NOT_IMPLEMENTED: {detection.plugin_id}/{detection.handler_id}")
-        return plugin.parse(document, detection)
+        try:
+            return plugin.parse(document, detection)
+        except ValueError as exc:
+            if detection.plugin_id != "comdirect.finanzreport":
+                raise
+            return self._handler_error_result(document, detection, plugin, exc)
+        except Exception as exc:
+            return self._handler_error_result(document, detection, plugin, exc)
+
+    @staticmethod
+    def _handler_error_result(document, detection, plugin, exc):
+        evidence_id = f"evidence-handler-error-{document.document_id}"
+        evidence = Evidence(
+            evidence_id, document.document_id, 1, "handler_error",
+            f"Handlerfehler: {type(exc).__name__}", document.pages[0].source_ref if document.pages else "",
+            document.source_hash, detection.plugin_id, detection.handler_id,
+            plugin.metadata.version,
+        )
+        return ParsedDocument(
+            f"result-handler-error-{document.document_id}", document.document_id,
+            detection.plugin_id, "unknown", detection.handler_id,
+            evidence=(evidence,),
+            issues=(Issue(
+                f"issue-handler-error-{document.document_id}", "HANDLER_EXCEPTION", IssueSeverity.ERROR,
+                "Parserhandler ist bei diesem Beleg fehlgeschlagen; nicht sicher zugeordnete Buchungen wurden nicht übernommen.",
+                evidence_id=evidence_id, nature=IssueNature.MISSING_INFORMATION,
+            ),),
+        )
 
 
 def metadata_registry() -> PluginRegistry:

@@ -7,12 +7,15 @@ import pytest
 
 from portman_parsers import __version__
 from portman_parsers.api import (
+    Account,
+    AccountType,
     API_VERSION,
     SCHEMA_VERSION,
     CashMovement,
     CashStatus,
     ExchangeRate,
     Evidence,
+    FieldValue,
     FinancialEvent,
     MissingValue,
     ParsedDocument,
@@ -26,10 +29,84 @@ from portman_parsers.api import (
 
 
 def test_api_and_schema_are_versioned():
-    assert __version__ == "0.9.1"
+    assert __version__ == "0.10.2"
     assert version("portman-parsers") == __version__
-    assert API_VERSION == "0.11"
-    assert SCHEMA_VERSION == "1.12.0"
+    assert API_VERSION == "0.12"
+    assert SCHEMA_VERSION == "1.13.0"
+
+
+def test_duplicate_account_definitions_become_one_account_section_with_all_heading_evidence():
+    first = Evidence("ev-card-overview", "doc-card", 1, "account", "Visa-Karte **** 1234", "page:1", "a" * 64)
+    second = Evidence("ev-card-activity", "doc-card", 2, "account", "Visa-Karte **** 1234", "page:2", "a" * 64)
+    booking = Evidence("ev-card-booking", "doc-card", 2, "booking", "-12.00", "page:2", "a" * 64)
+    first_account = Account("card-1234", bank_name=FieldValue.from_pdf("comdirect", 1, first.evidence_id),
+                            account_name=FieldValue.from_pdf("Visa-Karte", 1, first.evidence_id),
+                            account_type=FieldValue.from_pdf(AccountType.CREDIT_CARD, 1, first.evidence_id),
+                            account_number=FieldValue.from_pdf("**** 1234", 1, first.evidence_id))
+    second_account = Account("card-1234", bank_name=FieldValue.from_pdf("comdirect", 2, second.evidence_id),
+                             account_name=FieldValue.from_pdf("Visa-Karte", 2, second.evidence_id),
+                             account_type=FieldValue.from_pdf(AccountType.CREDIT_CARD, 2, second.evidence_id),
+                             account_number=FieldValue.from_pdf("**** 1234", 2, second.evidence_id))
+    movement = CashMovement("cash-card", "event-card", Decimal("-12"), "EUR", CashStatus.ACTUAL,
+                            account_id="card-1234", evidence_ids=(booking.evidence_id,))
+    event = FinancialEvent("event-card", "doc-card", "CASH_BOOKING", cash_movements=(movement,),
+                           evidence_ids=(booking.evidence_id,))
+    result = ParsedDocument("result-card", "doc-card", "demo", "1", "statement",
+                            events=(event,), evidence=(first, second, booking),
+                            accounts=(first_account, second_account))
+
+    assert len(result.accounts) == 1
+    assert len(result.account_sections) == 1
+    section = result.account_sections[0]
+    assert set(section.heading_evidence_ids) == {first.evidence_id, second.evidence_id}
+    assert (section.page_start, section.page_end) == (1, 2)
+    assert section.card_last_four.value == "1234"
+    assert section.event_ids == (event.event_id,)
+    assert result.events[0].cash_movements[0].account_section_id == section.section_id
+    assert json.loads(result.to_json())["account_sections"][0]["heading_evidence_ids"] == [first.evidence_id, second.evidence_id]
+
+
+def test_account_section_balance_mismatch_is_linked_to_section():
+    from portman_parsers.api import AccountBalance
+
+    account = Account("account-1")
+    opening = AccountBalance("balance-open", "account-1", FieldValue.manual(date(2025, 1, 1)),
+                             FieldValue.manual(Decimal("10")), FieldValue.manual("EUR"), FieldValue.manual("opening"))
+    closing = AccountBalance("balance-close", "account-1", FieldValue.manual(date(2025, 1, 31)),
+                             FieldValue.manual(Decimal("12")), FieldValue.manual("EUR"), FieldValue.manual("closing"))
+    movement = CashMovement("cash-1", "event-1", Decimal("1"), "EUR", CashStatus.ACTUAL, account_id="account-1")
+    event = FinancialEvent("event-1", "doc-1", "CASH_BOOKING", cash_movements=(movement,))
+    result = ParsedDocument("result-1", "doc-1", "demo", "1", "statement", events=(event,),
+                            accounts=(account,), account_balances=(opening, closing))
+
+    issue = next(issue for issue in result.issues if issue.code == "BALANCE_MISMATCH")
+    assert issue.account_section_id == result.account_sections[0].section_id
+
+
+def test_account_section_flags_unconsumed_amount_line_and_checks_overview_balance():
+    from portman_parsers.api import AccountBalance
+
+    evidence = Evidence("ev-unconsumed", "doc-section", 1, "amount_line", "99,00", "page:1:42", "b" * 64)
+    account = Account("account-section")
+    opening = AccountBalance("open-section", "account-section", FieldValue.manual(date(2025, 1, 1)),
+                             FieldValue.manual(Decimal("10")), FieldValue.manual("EUR"), FieldValue.manual("opening"))
+    closing = AccountBalance("close-section", "account-section", FieldValue.manual(date(2025, 1, 31)),
+                             FieldValue.manual(Decimal("10")), FieldValue.manual("EUR"), FieldValue.manual("closing"))
+    overview = AccountBalance("overview-section", "account-section", FieldValue.manual(date(2025, 1, 31)),
+                              FieldValue.manual(Decimal("11")), FieldValue.manual("EUR"), FieldValue.manual("overview"))
+    result = ParsedDocument("result-section", "doc-section", "demo", "1", "statement",
+                            evidence=(evidence,), accounts=(account,),
+                            account_balances=(opening, closing, overview))
+    result = ParsedDocument("result-section", "doc-section", "demo", "1", "statement",
+                            evidence=(evidence,), accounts=(account,),
+                            account_balances=(opening, closing, overview),
+                            section_unconsumed_lines=((result.account_sections[0].section_id, evidence.evidence_id),))
+
+    issues = {issue.code: issue for issue in result.issues}
+    assert issues["SECTION_UNCONSUMED_AMOUNT"].evidence_id == evidence.evidence_id
+    assert issues["SECTION_UNCONSUMED_AMOUNT"].account_section_id == result.account_sections[0].section_id
+    assert issues["OVERVIEW_BALANCE_MISMATCH"].account_section_id == result.account_sections[0].section_id
+    assert result.account_sections[0].line_start == 42
 
 
 def test_pdf_document_orders_pages_without_binary_payload():
@@ -112,7 +189,7 @@ def test_tax_field_evidence_ids_are_serialized_and_legacy_schema_gets_defaults()
     }
     from portman_parsers.api import normalize_result_payload
     normalized = normalize_result_payload(legacy)
-    assert normalized["schema_version"] == "1.12.0"
+    assert normalized["schema_version"] == "1.13.0"
     assert normalized["events"][0]["tax_events"][0]["tax_year_evidence_ids"] == []
     assert normalized["events"][0]["tax_events"][0]["accrual_date_evidence_ids"] == []
     assert normalized["events"][0]["tax_events"][0]["exemption_order_used_evidence_ids"] == []
@@ -125,7 +202,7 @@ def test_previous_schema_gets_unknown_custody_type_default():
     }
     normalized = normalize_result_payload(legacy)
 
-    assert normalized["schema_version"] == "1.12.0"
+    assert normalized["schema_version"] == "1.13.0"
     assert normalized["depot_snapshots"][0]["positions"][0]["gain_loss_currency"]["value"] == "UNKNOWN"
     assert normalized["depot_snapshots"][0]["positions"][0]["accrued_interest_currency"]["value"] == "UNKNOWN"
     assert normalized["depot_snapshots"][0]["positions"][0]["market_value_currency"]["value"] == "UNKNOWN"
