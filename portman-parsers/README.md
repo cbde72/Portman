@@ -5,6 +5,15 @@ contains immutable DTOs, deterministic plugin selection, evidence tracking and
 bank-independent financial validation. It has no dependency on Portman V09,
 PDF Lab, GUI frameworks or persistence code.
 
+## Version 0.10.3
+
+Version `0.10.3` reads all comdirect Finanzreport layouts 2007–2026: evidence
+excerpts across page breaks are recorded per page without page frame lines,
+amounts glued to the counterparty text and date lines inside booking text are
+handled, account/card headings only start a section at a real section head,
+one-line depot holdings (2008–2013) become snapshots, and card overview balances
+come from the account overview. API `0.12` and schema `1.13.0` are unchanged.
+
 ## Version 0.10.2
 
 Version `0.10.2` completes the evidence-linked `AccountSection` contract for

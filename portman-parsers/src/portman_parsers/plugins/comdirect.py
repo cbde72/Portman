@@ -392,23 +392,72 @@ def _original_excerpt(document,candidates):
       if start>=0: return page.text[positions[start]:positions[start+len(key)-1]+1]
   return None
 
+# Seitenrahmen (Kopf/Fuß und Fortsetzungskopf) gehört nie in einen Buchungsausschnitt.
+PAGE_FRAME_LINE=re.compile(r"^(?:Finanzreport\s+Nr\.?\s*\S+\s+(?:per|vom)\s+\S+\s*-\s*Seite\s+\d+|Kontonummer\s+\d+\s*/\s*BLZ\s*[\d ]+|Umsätze(?:\s+EUR)?\s*\(Fortsetzung\).*|comdirect bank AG\s+\S\s+25449 Quickborn\b.*|(?:Seite|Page)\s+\d+(?:\s+von\s+\d+)?)$")
+
+def _excerpt_page_parts(document,excerpt,offset=None,squashed_pages=None):
+  """Split a multi-line excerpt into consecutive per-page parts.
+
+  Each line is assigned to the first page (from the start page onwards) whose
+  text contains it; page frame lines are dropped.  Lines that cannot be located
+  stay with the current page part.  Returns ``[(page_number, part), ...]``.
+  """
+  squashed=squashed_pages or {page.number:_squash(page.text) for page in document.pages}
+  order=[page.number for page in document.pages]
+  lines=[line for line in str(excerpt).split("\n") if line.strip() and not PAGE_FRAME_LINE.match(" ".join(line.split()))]
+  position=order.index(_page_for_offset(document,offset)) if offset is not None and 0<=offset<=len(document.text) and order else None
+  parts=[]
+  for line in lines:
+    key=_squash(line)
+    if position is None:
+      position=next((index for index,number in enumerate(order) if key in squashed[number]),None)
+      if position is None: continue
+    elif key not in squashed[order[position]]:
+      later=next((index for index in range(position+1,len(order)) if key in squashed[order[index]]),None)
+      if later is not None: position=later
+    if parts and parts[-1][0]==order[position]: parts[-1][1].append(line)
+    else: parts.append((order[position],[line]))
+  return [(page,"\n".join(part)) for page,part in parts]
+
 def evidence_recorder(document,plugin_id,handler_id,plugin_version):
   """Evidence factory whose field values always share the evidence page.
 
   ``ev`` accepts a regex match (exact page via match offset) or a plain value
   (located per page).  ``fv`` builds a PDF FieldValue with the page of the
-  referenced Evidence, never a hardcoded page number.
+  referenced Evidence, never a hardcoded page number.  A multi-line excerpt
+  that runs over a page break is recorded as one Evidence per page (without
+  page frame lines); ``ev`` returns the first one and ``ev.with_continuations``
+  returns all of them.
   """
-  evidence=[]; pages={}
-  def ev(field,source,*alternatives,offset=None):
-    excerpt=source.group(0) if hasattr(source,"group") else str(source)
-    if offset is None and hasattr(source,"start"): offset=source.start()
-    page=evidence_page(document,excerpt,offset,alternatives)
+  evidence=[]; pages={}; continuations={}; squashed_pages={}
+  def squashed():
+    if not squashed_pages: squashed_pages.update({page.number:_squash(page.text) for page in document.pages})
+    return squashed_pages
+  def record(field,excerpt,page,offset):
     eid=stable_id("evidence",document.document_id,page,field,excerpt,len(evidence))
     line_ref=f"page:{page}"
     if offset is not None and 0<=offset<=len(document.text):
      line_ref+=f":{document.text.count(chr(10),0,offset)+1}"
     evidence.append(Evidence(eid,document.document_id,page,field,excerpt,line_ref,document.source_hash,plugin_id,handler_id,plugin_version)); pages[eid]=page; return eid
+  def ev(field,source,*alternatives,offset=None):
+    excerpt=source.group(0) if hasattr(source,"group") else str(source)
+    if offset is None and hasattr(source,"start"): offset=source.start()
+    try:
+      page=evidence_page(document,excerpt,offset,alternatives)
+    except ValueError:
+      page=None
+    if page is not None and ("\n" not in excerpt or _squash(excerpt) in squashed().get(page,"")):
+      return record(field,excerpt,page,offset)
+    parts=_excerpt_page_parts(document,excerpt,offset,squashed())
+    if not parts:
+      if page is None: raise ValueError(f"evidence excerpt does not occur in any PDF page: {excerpt[:60]!r}")
+      return record(field,excerpt,page,offset)
+    first=record(field,parts[0][1],parts[0][0],offset)
+    continuations[first]=tuple(record(field,part,part_page,None) for part_page,part in parts[1:])
+    return first
+  def with_continuations(eid):
+    return (eid,*continuations.get(eid,())) if eid else ()
+  ev.with_continuations=with_continuations
   def fv(value,eid,review_status=ReviewStatus.UNREVIEWED):
     return FieldValue.from_pdf(value,pages[eid],eid,review_status=review_status)
   return ev,fv,evidence
@@ -726,13 +775,17 @@ FR_HEADING=re.compile(r"^(Girokonto|Tagesgeld(?: PLUS(?:-Konto)?)?|Tagesgeldkont
 FR_VISA_HEADING=re.compile(r"^(Visa-Karte)(?:\s+(.+?))?\s*$",re.I)
 FR_VISA_IDENTITY=re.compile(r"^(?:NR\.?\s*)?((?:\*{2,}\s*\d{4})|\d{4,16}(?:\s+\d{2,4})*)(?=\s|$|\+)",re.I)
 FR_ACCOUNT_MARKER=re.compile(r"\b(?:Konto|Konten|Karte|Kartenkonto)\b",re.I)
-FR_SECTION_PREAMBLE=re.compile(r"^(?:EUR(?:\s|$)|Umsätze EUR$|(?:Visa|ec|girocard)\s+Tages|Dispositionskredit(?:\b|EUR))")
+FR_SECTION_PREAMBLE=re.compile(r"^(?:EUR(?:\s|$)|Umsätze EUR$|(?:Visa|ec|girocard)\s+Tages|Dispositionskredit(?:\b|EUR)|Visa\s+Limit\b|Verfügungslimit\b)")
+# Kontoübersicht 2012–2016: "Visa-Karte <Endziffern> <Saldo>" ist ein Übersichtssaldo, kein Abschnittskopf.
+FR_VISA_OVERVIEW=re.compile(r"^Visa-Karte\s+(\d{4})\s+([+-]?"+A+r")$")
 FR_SECTION_TURNOVER=re.compile(r"^Umsätze(?:\s+EUR)?(?:\s*\(Fortsetzung\))?$",re.I)
 FR_SECTION_TABLE=re.compile(r"^(?:Buchungstag\b|Alter Saldo\b)",re.I)
 FR_SALDO=re.compile(r"^(Alter|Neuer)\s+Saldo\s+("+D+r")(?:\s+([+-]?"+A+r"))?$",re.I)
 FR_AMOUNT=re.compile(r"^[+-]?"+A+r"$")
 FR_BOOKING_AMOUNT=re.compile(r"^[+-]"+A+r"$")
 FR_BOOKING_AMOUNT_TAIL=re.compile(r"^(?P<purpose>.+?)\s+(?P<amount>[+-]"+A+r")$")
+# Spaltenlayout 2010–2014: Betragsspalte ohne Leerzeichen am Empfängertext ("-46,00VISA-…").
+FR_BOOKING_AMOUNT_LEAD=re.compile(r"^(?P<amount>[+-]\d{1,3}(?:\.\d{3})*,\d{2})(?P<purpose>(?=.*[A-Za-zÄÖÜäöü%])[^\s,.].*)$")
 FR_BANK_BOOKING_REFERENCE=re.compile(r"^[A-Z0-9]{8,}/\d{1,8}$",re.I)
 FR_SECURITY_LABEL=re.compile(r"^WPKNR:\s*(?P<wkn>[A-Z0-9]{6})(?:\s+ISIN:\s*(?P<isin>.*))?$",re.I)
 FR_DATE_LINE=re.compile(r"^"+D+r"$")
@@ -742,11 +795,22 @@ FR_DIRECT_DEBIT_REFERENCE=re.compile(
  r"^Lastschrift\s*/\s*Belastung\s*"
  r"((?:[A-Z0-9]{16}|[A-Z0-9]{12}\s+[A-Z0-9]{4}|[A-Z0-9]{11}\s+[A-Z0-9]{5})/[0-9]{1,8})(?=\s|$)"
 )
-FR_HISTORICAL_AMOUNT=re.compile(r"(?<!\d)([+-]"+A+r")(?!\d)")
+# Buchungsbeträge haben genau zwei Nachkommastellen; direkt folgende Ziffern sind Text ("-0,991.50% ENTGELT").
+FR_HISTORICAL_AMOUNT=re.compile(r"(?<![\d,.])([+-]\d{1,3}(?:\.\d{3})*,\d{2})(?![,.]?\d*,\d)")
 FR_POSITION_HEAD=re.compile(r"^([A-Z0-9]{6})\s*/\s*(Girosammelverwahrung|Wertpapierrechnung)$")
 FR_POSITION_WKN_ONLY=re.compile(r"^[A-Z0-9]{6}$")
 FR_POSITION_VALUES=re.compile(r"^("+A+r")\s+("+A+r")(?:\s+([A-Z]{3}))?\s+("+A+r")$")
 FR_POSITION_REST=re.compile(r"^([+-]?"+A+r")(?:\s+([+-]"+A+r"))?$")
+# Depotbestand 2008–2013 einzeilig: "<WKN> <Anzahl> <Kurs> [EUR] <Kurswert> <Kaufwert> <G/V>", Name in der Folgezeile.
+FR_POSITION_LINE=re.compile(r"^([A-Z0-9]{6})\s+("+A+r")(?:\s+STK)?\s+("+A+r")\s+(?:([A-Z]{3})\s*)?("+A+r")(?:\s+("+A+r"|-{3,})\s+([+-]?"+A+r"|-{3,}))?$")
+
+def _one_line_position(match,page,offset,line):
+ """Position dict of the one-line depot layout; dashes keep Kaufwert/G-V unknown."""
+ rest=[(value,line,offset) for value in match.group(6,7) if value and not value.startswith("-" * 3)]
+ return {"wkn":match.group(1),"custody_type":None,"page":page,"offset":offset,"raw":[line],"rows":[(line,offset)],"name":"",
+         "quantity":dec(match.group(2)),"price":dec(match.group(3)),"price_currency":match.group(4),"value":dec(match.group(5)),
+         "cost":None,"profit":None,"rest":rest if len(rest)==2 else [],"require_name":True,"name_follows":True}
+
 FR_POSITION_ROW=re.compile(r"^([A-Z]{2}[A-Z0-9]{9}\d)\s+("+A+r")\s+("+A+r")\s+EUR\s+("+A+r")\s+EUR\s+("+D+r")$")
 FR_CUSTOMER=re.compile(r"Kundennummer:?\s*\d{3}\s+(\d+)")
 FR_INTEREST_HEAD=re.compile(r"AbschlussZinsenKto(\d+)EUR.*?von("+D+r")bis("+D+r").*?Habenzinsen",re.I)
@@ -803,6 +867,17 @@ def _section_has_table(lines, index, *, require_turnover=False, limit=24):
  return False
 
 
+def _starts_booking(lines, index):
+ """4.20 Punkt 3: Eine Buchung beginnt nur an zwei reinen Datumszeilen mit folgender Vorgangszeile.
+
+ Datumswerte innerhalb des Buchungstexts (z. B. Rechnungs- oder Abrechnungsdaten
+ als eigene Zeile) sind Text der laufenden Buchung.
+ """
+ if index+2>=len(lines): return False
+ if not (FR_DATE_LINE.fullmatch(lines[index][2]) and FR_DATE_LINE.fullmatch(lines[index+1][2])): return False
+ return bool(re.match(r"[A-Za-zÄÖÜäöü]",lines[index+2][2]))
+
+
 def _valid_german_iban(value):
  compact=re.sub(r"\s", "", value or "").upper()
  if not re.fullmatch(r"DE\d{20}", compact): return False
@@ -838,6 +913,136 @@ def _account_balance_evidence_id(account_balances, account_id):
  return next(iter(dict.fromkeys(identifiers)),None)
 
 
+def _finanzreport_depot_snapshot(doc,text,report_date,positions,depot_expected,depot_section_evidence,depot_values,depot_total_excerpt,depot_total_offset,unrecognized_position_rows,ev,fv,issues):
+  """Depot, Snapshot und Depotmeldungen aus erkannten Positionen (Haupt- und Legacy-Pfad)."""
+  depots=[]; snapshots=[]
+  if positions or depot_expected is not None or depot_section_evidence is not None:
+   depot_m=DEPOT.search(text); customer=FR_CUSTOMER.search(text)
+   if depot_m: number,depot_excerpt=depot_m.group(1),depot_m
+   elif customer: number,depot_excerpt=customer.group(1),customer
+   else:
+    account_number=FR_ACCOUNT_NUMBER.search(text)
+    number,depot_excerpt=(account_number.group(1),account_number) if account_number else (None,None)
+   if number:
+    number=re.sub(r"\s","",number); de=ev("depot_number",depot_excerpt); did=stable_id("depot","comdirect",number)
+    depot_number=fv(number,de)
+   else:
+    depot_overview=re.search(r"Depot\s+[+-]?"+A,text)
+    depot_context=(depot_section_evidence[0] if depot_section_evidence else positions[0]["raw"][0] if positions else depot_overview.group(0))
+    depot_offset=depot_section_evidence[1] if depot_section_evidence else positions[0]["offset"] if positions else depot_overview.start()
+    de=ev("depot_number_missing",depot_context,offset=depot_offset); did=stable_id("depot","comdirect-unidentified",doc.document_id)
+    depot_number=FieldValue.unknown()
+    issues.append(Issue(stable_id("issue",doc.document_id,"depot-number-missing"),"DEPOT_NUMBER_MISSING",IssueSeverity.ERROR,"Depotbestand erkannt, aber Depot-, Kunden- und Stammnummer fehlen; Depotnummer bleibt unbekannt.",evidence_id=de,nature=IssueNature.MISSING_INFORMATION))
+   depots.append(Depot(did,bank_name=fv("comdirect",de),depot_number=depot_number,base_currency=fv("EUR",de),depot_type=FieldValue.manual(DepotType.WERTPAPIER)))
+   if positions:
+    position_dates=[block["price_date"] for block in positions if block.get("price_date")]
+    if report_date is None and not position_dates:
+     raise ValueError("Finanzreport: eindeutiger Stichtag fehlt.")
+    asof=date(report_date) if report_date is not None else date(max(position_dates))
+    report_ev=ev("report_date",FR_REPORT_DATE.search(text)) if report_date is not None else None
+    snapshot_date_ev=report_ev
+    if snapshot_date_ev is None and position_dates:
+     latest_row=next((row_text,row_offset) for block in positions for row_text,row_offset in block.get("rows",())
+                     if (match:=FR_POSITION_ROW.match(row_text)) and match.group(5)==max(position_dates))
+     snapshot_date_ev=ev("snapshot_as_of",latest_row[0],offset=latest_row[1])
+    te=None; total_value=FieldValue.unknown()
+    if depot_values:
+     te=ev("depot_total","\n".join(depot_total_excerpt or ["Gesamtkurswert"]),offset=depot_total_offset)
+     total_value=fv(depot_values[0],te)
+    elif (total:=re.search(r"Depotgesamtwert\s+("+A+r")\s+EUR",text,re.I)):
+     te=ev("depot_total",total); total_value=fv(dec(total.group(1)),te)
+    dto_positions=[]
+    for block in positions:
+     position_rows=block.get("rows",((block["raw"][0],block["offset"]),))
+     row_for=lambda predicate: next(((row_text,row_offset) for row_text,row_offset in position_rows if predicate(row_text)),position_rows[0])
+     security_row=position_rows[0]
+     values_row=row_for(lambda value: bool(FR_POSITION_VALUES.match(value)) or bool(FR_POSITION_ROW.match(value)))
+     name_rows=[(row_text,row_offset) for row_text,row_offset in position_rows[1:] if block["name"] and row_text in block["name"]]
+     security_ev=ev("depot_position_security_id",security_row[0],offset=security_row[1])
+     custody_ev=ev("depot_position_custody_type",security_row[0],offset=security_row[1]) if block.get("custody_type") else None
+     quantity_ev=ev("depot_position_quantity",values_row[0],offset=values_row[1])
+     market_value_ev=ev("depot_position_market_value",values_row[0],offset=values_row[1])
+     currency_ev=ev("depot_position_currency",values_row[0],offset=values_row[1])
+     price_ev=ev("depot_position_price",values_row[0],offset=values_row[1])
+     name_ev=ev("depot_position_name","\n".join(row_text for row_text,_ in name_rows),offset=name_rows[0][1]) if name_rows else None
+     price_date=date(block.get("price_date") or (report_date if report_date is not None else max(position_dates)))
+     # Der Kurswert ist laut Spaltenkopf in EUR. Ohne Kurswährung ist nur ein
+     # expliziter Nullkurs in der gemeinsamen Währungseinheit darstellbar.
+     price,price_currency=block["price"],block["price_currency"]
+     price_field=fv(price,price_ev) if price_currency=="EUR" or (price_currency is None and price==0) else FieldValue.unknown()
+     price_date_ev=ev("depot_position_price_date",next((row_text for row_text,_ in position_rows if FR_POSITION_ROW.match(row_text)),position_rows[0][0]),offset=next((row_offset for row_text,row_offset in position_rows if FR_POSITION_ROW.match(row_text)),position_rows[0][1])) if block.get("price_date") else snapshot_date_ev
+     def rest_evidence(value):
+      item=next(((row_text,row_offset) for number,row_text,row_offset in block["rest"] if dec(number)==value),None)
+      return ev("depot_position_financial_detail",item[0],offset=item[1]) if item else None
+     cost_ev=rest_evidence(block["cost"]) if block["cost"] is not None else None
+     profit_ev=rest_evidence(block["profit"]) if block["profit"] is not None else None
+     interest_value=None
+     if len(block["rest"])>=3: interest_value=dec(block["rest"][0][0])
+     interest_ev=rest_evidence(interest_value) if interest_value is not None else None
+     dto_positions.append(DepotPosition(
+      stable_id("position",did,block["wkn"]), fv(block["wkn"],security_ev), fv(block["quantity"],quantity_ev),
+      security_name=fv(block["name"],name_ev) if block["name"] and name_ev else FieldValue.unknown(),
+      market_value=fv(block["value"],market_value_ev), currency=fv("EUR",currency_ev),
+      market_value_currency=fv("EUR",currency_ev), price=price_field,
+      price_date=fv(price_date,price_date_ev) if price_date_ev else FieldValue.unknown(),
+      custody_type=fv(block["custody_type"],custody_ev) if custody_ev else FieldValue.unknown(),
+      purchase_value=fv(block["cost"],cost_ev) if block["cost"] is not None and cost_ev else FieldValue.unknown(),
+      purchase_value_currency=fv("EUR",cost_ev) if cost_ev else FieldValue.unknown(),
+      gain_loss=fv(block["profit"],profit_ev) if block["profit"] is not None and profit_ev else FieldValue.unknown(),
+      gain_loss_currency=fv("EUR",currency_ev) if block["profit"] is not None and profit_ev else FieldValue.unknown(),
+      accrued_interest=fv(interest_value,interest_ev) if interest_value is not None and interest_ev else FieldValue.unknown(),
+      accrued_interest_currency=fv("EUR",currency_ev) if interest_value is not None and interest_ev else FieldValue.unknown()))
+    snapshots.append(DepotSnapshot(stable_id("snapshot",did,asof,doc.document_id),did,fv(asof,snapshot_date_ev) if snapshot_date_ev else FieldValue.unknown(),tuple(dto_positions),total_value,fv("EUR",te) if te else FieldValue.unknown()))
+    reported=depot_values[0] if depot_values else (dec(total.group(1)) if (total:=re.search(r"Depotgesamtwert\s+("+A+r")\s+EUR",text,re.I)) else None)
+    if reported is not None:
+     calculated=sum((block["value"] for block in positions),Decimal())
+     if calculated!=reported:
+      issues.append(Issue(stable_id("issue",did,"total"),"DEPOT_TOTAL_MISMATCH",IssueSeverity.ERROR,"Depot position sum differs from total.",te,nature=IssueNature.MATHEMATICAL_INCONSISTENCY))
+     if depot_expected is not None and reported!=depot_expected:
+      issues.append(Issue(stable_id("issue",did,"expected"),"DEPOT_OVERVIEW_MISMATCH",IssueSeverity.ERROR,"Kontoübersicht und Depotgesamtwert widersprechen sich.",te,nature=IssueNature.MATHEMATICAL_INCONSISTENCY))
+   if unrecognized_position_rows or (depot_section_evidence is not None and not positions):
+    excerpt,offset=unrecognized_position_rows[0] if unrecognized_position_rows else depot_section_evidence
+    position_ev=ev("depot_positions_unrecognized",excerpt,offset=offset)
+    issues.append(Issue(stable_id("issue",did,"positions-unrecognized"),"DEPOT_POSITIONS_UNRECOGNIZED",IssueSeverity.ERROR,"Depotbestand ist im Beleg ausgewiesen, aber mindestens eine Depotposition konnte nicht erkannt werden.",position_ev,nature=IssueNature.MISSING_INFORMATION))
+  return depots,snapshots
+
+
+def _legacy_depot_snapshot(document,text,lines,report_date,ev,fv,issues):
+ """Depotbestand im Legacy-Layout 2007–2009 (einzeilige Position, Name in der Folgezeile) als Snapshot."""
+ start=next((index for index,(_page,_offset,line) in enumerate(lines)
+             if line=="Depot" and index+1<len(lines) and lines[index+1][2].startswith("Depotbestand")),None)
+ overview=next((match for _page,_offset,line in lines if (match:=re.fullmatch(r"Depot\s+([+-]?"+A+r")",line))),None)
+ if start is None or report_date is None:
+  return (),()
+ positions=[]; pos=None; values=[]; total_excerpt=None; total_offset=None; unrecognized=[]
+ def flush():
+  nonlocal pos
+  if pos is None: return
+  block,pos=pos,None
+  if block["rest"]:
+   block["cost"],block["profit"]=dec(block["rest"][0][0]),dec(block["rest"][1][0])
+   if abs(block["value"]-block["cost"]-block["profit"])>Decimal("0.02"):
+    issues.append(Issue(stable_id("issue",document.document_id,"position",block["wkn"]),"DEPOT_POSITION_MISMATCH",IssueSeverity.ERROR,"Kurswert, Kaufwert und Gewinn/Verlust der Position %s sind nicht abgestimmt."%block["wkn"],nature=IssueNature.MATHEMATICAL_INCONSISTENCY))
+  positions.append(block)
+ for page,offset,line in lines[start+2:]:
+  if PAGE_FRAME_LINE.match(line) or line.startswith(("comdirect","Bezeichnung","Stückzinsen","Kaufwert","Verlust")) or line in FR_SKIP_EXACT:
+   if line.startswith("Stückzinsen gesamt"): break
+   continue
+  total=re.match(r"Gesamtkurswert\s+("+A+r")",line)
+  if total:
+   flush(); values.append(dec(total.group(1))); total_excerpt=[line]; total_offset=offset; break
+  row=FR_POSITION_LINE.match(line)
+  if row:
+   flush(); pos=_one_line_position(row,page,offset,line); continue
+  if pos is not None and not re.search(A,line):
+   pos["name"]=(pos["name"]+" "+line).strip(); pos["raw"].append(line); pos["rows"].append((line,offset)); continue
+  if re.search(A,line):
+   unrecognized.append((line,offset))
+ flush()
+ return _finanzreport_depot_snapshot(document,text,report_date,positions,dec(overview.group(1)) if overview else None,
+                                     (lines[start][2],lines[start][1]),values,total_excerpt,total_offset,unrecognized,ev,fv,issues)
+
+
 def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, evidence, ev, fv):
  """Parse Finanzreports ohne IBAN im getrennten Tabellenlayout älterer PDFs."""
  text = document.text
@@ -871,6 +1076,12 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
    issue=Issue(stable_id("issue",document.document_id,"unrecognized-card",offset),"ACCOUNT_SECTION_UNRECOGNIZED",IssueSeverity.ERROR,"Kreditkartenabschnitt ist nicht erkannt; Buchungen oder Salden wurden nicht übernommen.",evidence_id=evidence_id,nature=IssueNature.MISSING_INFORMATION)
    return ParsedDocument(stable_id("result",document.document_id,plugin.metadata.version),document.document_id,plugin.metadata.plugin_id,plugin.metadata.version,detection.handler_id,issues=(issue,),evidence=tuple(evidence),attributes={"document_number":FR_REPORT_HEADER.search(text).group(1) if FR_REPORT_HEADER.search(text) else MissingValue.NOT_FOUND,"report_date":report_date or MissingValue.NOT_FOUND,"layout_path":"legacy"})
   return None
+ # 4.20 Punkt 5: Nach "Depot"/"Depotbestand" und der Steuerübersicht stehen keine Kontobuchungen mehr.
+ block_starts=[index for index,(_page,_offset,line) in enumerate(lines)
+               if (line=="Depot" and index+1<len(lines) and lines[index+1][2].startswith("Depotbestand"))
+               or line.startswith(("Depotbestand","Steuerübersicht","Aufgelaufene Zinsabschlagsteuer"))]
+ def section_stop(start,stop):
+  return min([stop,*(index for index in block_starts if index>start)])
  for section_index,(start_index,_page,_offset,_name) in enumerate(heading_positions):
   stop_index=heading_positions[section_index+1][0] if section_index+1<len(heading_positions) else len(lines)
   if any(IBAN.search(row[2]) for row in lines[start_index:stop_index]):
@@ -888,6 +1099,7 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
   if name in account_ids: continue
   account_ids[name]=aid
   section_end=next((heading[0] for heading in heading_positions if heading[0]>_index),len(lines))
+  section_end=section_stop(_index,section_end)
   section_text="\n".join(item[2] for item in lines[_index:section_end])
   subaccount_match=FR_INTEREST_HEAD.search(re.sub(r"\s+", "", section_text))
   subaccount_number=subaccount_match.group(1) if subaccount_match else None
@@ -905,7 +1117,7 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
   accounts.append(Account(aid,bank_name=fv("comdirect",account_ev),account_name=fv(display_name,account_ev),account_type=fv(account_type,account_ev),account_number=fv(account_number_value,account_ev) if account_number_value else FieldValue.unknown(),iban=fv(account_iban,account_ev) if account_iban else FieldValue.unknown(),currency=fv("EUR",account_ev),functions=(FieldValue.manual(function),)))
  for section_index,(start_index,_page,_offset,name) in enumerate(heading_positions):
   if name not in account_ids: continue
-  stop_index=heading_positions[section_index+1][0] if section_index+1<len(heading_positions) else len(lines)
+  stop_index=section_stop(start_index,heading_positions[section_index+1][0] if section_index+1<len(heading_positions) else len(lines))
   section=lines[start_index+1:stop_index]
   if not any(row[2].startswith("Buchungstag") or row[2].startswith("Umsätze") for row in section): continue
   aid=account_ids[name]; dates=[]; description=[]; description_offsets=[]; pending_amount=None; pending_amount_line=None; pending_offset=None; pending_page=None; opening=None; closing=None
@@ -928,6 +1140,7 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
    event_id=stable_id("event",*key)
    excerpt="\n".join([*booking_dates,*body_lines,amount_line]).strip()
    evidence_id=ev("booking",excerpt,offset=row_offset)
+   booking_evidence_ids=ev.with_continuations(evidence_id)
    is_visa=bool(FR_VISA_HEADING.match(name))
    original_amount=MissingValue.UNKNOWN; original_currency=MissingValue.UNKNOWN
    original_ev=None; exchange_rates=()
@@ -945,7 +1158,7 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
     elif foreign:
      fx_ev=ev("card_exchange_rate_unoriented",re.search(r"Kurs\s*:?\s*"+A+r"",purpose,re.I).group(0)) if re.search(r"Kurs\s*:?\s*"+A+r"",purpose,re.I) else original_ev
      issues.append(Issue(stable_id("issue",event_id,"card-fx-direction"),"COMDIRECT_CARD_FX_DIRECTION_UNKNOWN",IssueSeverity.WARNING,"Fremdwährungsbetrag erkannt, aber Kursrichtung ist im Beleg nicht eindeutig; kein gerichteter Wechselkurs ausgegeben.",evidence_id=fx_ev,event_id=event_id,nature=IssueNature.MISSING_INFORMATION))
-   movement=CashMovement(stable_id("cash",event_id),event_id,amount,"EUR",CashStatus.ACTUAL,account_id=aid,evidence_ids=(evidence_id,),movement_type=CashMovementType.CARD_PAYMENT if is_visa else CashMovementType.INTEREST_CREDIT if re.search(r"Zinsgutschrift|Habenzins|Kontoabschluss",purpose,re.I) else CashMovementType.OTHER,
+   movement=CashMovement(stable_id("cash",event_id),event_id,amount,"EUR",CashStatus.ACTUAL,account_id=aid,evidence_ids=booking_evidence_ids,movement_type=CashMovementType.CARD_PAYMENT if is_visa else CashMovementType.INTEREST_CREDIT if re.search(r"Zinsgutschrift|Habenzins|Kontoabschluss",purpose,re.I) else CashMovementType.OTHER,
                          original_amount=original_amount,original_currency=original_currency,original_amount_evidence_ids=(original_ev,) if original_ev else ())
    body_text=" ".join(line for line in body_lines if not re.search(r"(?:Betrag|Kurs)\s*:",line,re.I)
                        and re.sub(r"\s+","",line.strip()) not in {re.sub(r"\s+","",item) for item in reference_candidates})
@@ -954,7 +1167,7 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
                   if line.strip() and not re.search(r"(?:Betrag|Kurs)\s*:",line,re.I)
                   and re.sub(r"\s+","",line.strip()) not in {re.sub(r"\s+","",item) for item in reference_candidates}]
    purpose_evidence_ids=tuple(ev("purpose",line,offset=line_offset) for line,line_offset in purpose_lines)
-   events.append(FinancialEvent(event_id,document.document_id,"CASH_BOOKING",booked,(movement,),evidence_ids=(evidence_id,),
+   events.append(FinancialEvent(event_id,document.document_id,"CASH_BOOKING",booked,(movement,),evidence_ids=booking_evidence_ids,
                                 bank_reference=reference or MissingValue.UNKNOWN,bank_reference_status="RECOGNIZED" if reference else "MISSING",
                                 bank_reference_evidence_ids=(reference_evidence,) if reference_evidence else (),
                                 purpose=body_text.strip() or MissingValue.UNKNOWN,purpose_evidence_ids=purpose_evidence_ids,
@@ -964,7 +1177,7 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
   cursor=0
   while cursor<len(section):
    page,offset,line=section[cursor]; cursor+=1
-   if line in {"Umsätze","Umsätze EUR","Umsätze (Fortsetzung)","Umsätze EUR (Fortsetzung)","EUR","Buchungstag","Buchungstag Valuta Soll / Haben","Valuta","Soll / Haben","Kto. / IBAN BLZ / BIC"} or line.startswith(("Finanzreport ","Kundennummer","comdirect","25449 Quickborn","USt-ID:","Gesamtsaldo")) or re.fullmatch(r"(?:Seite|Page)\s+\d+(?:\s+von\s+\d+)?",line,re.I): continue
+   if line in {"Umsätze","Umsätze EUR","Umsätze (Fortsetzung)","Umsätze EUR (Fortsetzung)","EUR","Buchungstag","Buchungstag Valuta Soll / Haben","Valuta","Soll / Haben","Kto. / IBAN BLZ / BIC"} or line.startswith(("Finanzreport ","Kundennummer","comdirect","25449 Quickborn","USt-ID:","Gesamtsaldo")) or PAGE_FRAME_LINE.match(line): continue
    saldo_inline=FR_SALDO.match(line)
    if line.startswith(("Alter Saldo","Neuer Saldo")):
     flush_booking()
@@ -1022,7 +1235,8 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
    if opening+total!=closing:
     mismatch_evidence=_account_balance_evidence_id(balances,aid)
     issues.append(Issue(stable_id("issue",aid,"balance"),"BALANCE_MISMATCH",IssueSeverity.ERROR,"Anfangssaldo plus Buchungen entspricht nicht dem Endsaldo.",evidence_id=mismatch_evidence,nature=IssueNature.MATHEMATICAL_INCONSISTENCY))
- return ParsedDocument(stable_id("result",document.document_id,plugin.metadata.version),document.document_id,plugin.metadata.plugin_id,plugin.metadata.version,detection.handler_id,events=tuple(events),evidence=tuple(evidence),issues=tuple(issues),attributes={"document_number":FR_REPORT_HEADER.search(text).group(1) if FR_REPORT_HEADER.search(text) else MissingValue.NOT_FOUND,"report_date":report_date or MissingValue.NOT_FOUND,"layout_path":"legacy"},accounts=tuple(accounts),account_balances=tuple(balances))
+ depots,snapshots=_legacy_depot_snapshot(document,text,lines,report_date,ev,fv,issues)
+ return ParsedDocument(stable_id("result",document.document_id,plugin.metadata.version),document.document_id,plugin.metadata.plugin_id,plugin.metadata.version,detection.handler_id,events=tuple(events),evidence=tuple(evidence),issues=tuple(issues),attributes={"document_number":FR_REPORT_HEADER.search(text).group(1) if FR_REPORT_HEADER.search(text) else MissingValue.NOT_FOUND,"report_date":report_date or MissingValue.NOT_FOUND,"layout_path":"legacy"},accounts=tuple(accounts),account_balances=tuple(balances),depots=tuple(depots),depot_snapshots=tuple(snapshots))
 
 
 class ComdirectFinanzreportPlugin(ComdirectPlugin):
@@ -1041,7 +1255,7 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
   issues=[]; accounts=[]; by_iban={}; names={}; overview={}; overview_evidence={}; depot_expected=None
   account_sections=[]; section_unconsumed_lines=[]; section_unconsumed_evidence_ids=[]
   events=[]; balances=[]; seen=set(); opened={}; closed={}; section_accounts=set()
-  current=None; depot_mode=False; depot_done=False; card_account_ids=set(); active_unknown_section=None
+  current=None; depot_mode=False; depot_done=False; card_account_ids=set(); active_unknown_section=None; card_overview={}
   pending=None
   positions=[]; pos=None; depot_values=[]; depot_total_excerpt=None; depot_total_offset=None
   depot_section_evidence=None; unrecognized_position_rows=[]
@@ -1077,14 +1291,22 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
     issues.append(Issue(stable_id("issue",event_id,"duplicate"),"DUPLICATE_BOOKING",IssueSeverity.WARNING,"Duplicate booking in Finanzreport.",evidence_id=duplicate_ev,event_id=event_id,nature=IssueNature.CONFIRMED_DEVIATION)); return
    seen.add(key)
    excerpt="\n".join(block["raw"])
+   booking_evidence_ids=()
    if block.get("historical"):
     evidence_page_number=evidence_page(doc,excerpt,block["offset"])
-    be=stable_id("evidence",doc.document_id,evidence_page_number,"booking",excerpt,event_id)
+    parts=[(evidence_page_number,excerpt)]
+    if _squash(excerpt) not in _squash(next(page.text for page in doc.pages if page.number==evidence_page_number)):
+     parts=_excerpt_page_parts(doc,excerpt,block["offset"]) or parts
     line_number=doc.text.count("\n",0,block["offset"])+1 if block.get("offset") is not None else None
-    source_ref=f"page:{evidence_page_number}:{line_number}" if line_number else f"page:{evidence_page_number}"
-    deferred_evidence.append(Evidence(be,doc.document_id,evidence_page_number,"booking",excerpt,source_ref,doc.source_hash,self.metadata.plugin_id,d.handler_id,self.metadata.version))
+    for part_index,(part_page,part) in enumerate(parts):
+     part_id=stable_id("evidence",doc.document_id,part_page,"booking",part,event_id,*((part_index,) if part_index else ()))
+     source_ref=f"page:{part_page}:{line_number}" if line_number and not part_index else f"page:{part_page}"
+     deferred_evidence.append(Evidence(part_id,doc.document_id,part_page,"booking",part,source_ref,doc.source_hash,self.metadata.plugin_id,d.handler_id,self.metadata.version))
+     booking_evidence_ids+=(part_id,)
+    be=booking_evidence_ids[0]
    else:
     be=ev("booking",excerpt,offset=block["offset"])
+    booking_evidence_ids=ev.with_continuations(be)
    interest=FR_INTEREST_HEAD.search(re.sub(r"\s+","",purpose))
    taxes=()
    if interest:
@@ -1113,7 +1335,7 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
       rate_match=re.search(r"Kurs\s*:?\s*"+A,purpose,re.I)
       issue_ev=ev("card_exchange_rate_unoriented",rate_match.group(0)) if rate_match else original_ev
       issues.append(Issue(stable_id("issue",event_id,"card-fx-direction"),"COMDIRECT_CARD_FX_DIRECTION_UNKNOWN",IssueSeverity.WARNING,"Fremdwährungsbetrag erkannt, aber Kursrichtung ist im Beleg nicht eindeutig; kein gerichteter Wechselkurs ausgegeben.",evidence_id=issue_ev,event_id=event_id,nature=IssueNature.MISSING_INFORMATION))
-   movement=CashMovement(stable_id("cash",event_id),event_id,block["amount"],"EUR",CashStatus.ACTUAL,account_id=current,evidence_ids=(be,),movement_type=CashMovementType.CARD_PAYMENT if is_card else CashMovementType.INTEREST_CREDIT if interest else CashMovementType.TRANSFER if transfer else CashMovementType.FEE_DEBIT if custody or expense else CashMovementType.OTHER,
+   movement=CashMovement(stable_id("cash",event_id),event_id,block["amount"],"EUR",CashStatus.ACTUAL,account_id=current,evidence_ids=booking_evidence_ids,movement_type=CashMovementType.CARD_PAYMENT if is_card else CashMovementType.INTEREST_CREDIT if interest else CashMovementType.TRANSFER if transfer else CashMovementType.FEE_DEBIT if custody or expense else CashMovementType.OTHER,
                          original_amount=original_amount,original_currency=original_currency,original_amount_evidence_ids=(original_ev,) if original_ev else ())
    # Eine vorhandene Kontobelastung ist die einzige Cash-Bewegung; FeeEvent ist mit ihr verknüpft.
    fees=(FeeEvent(stable_id("fee",event_id),"custody","verwahrentgelt",abs(block["amount"]),"EUR",date(block["booked"]),FeeEffect.ACTUAL_BOOKED,doc.document_id,"comdirect",account_id=current,transaction_id=event_id,cash_movement_id=movement.movement_id,evidence_ids=(be,)),) if custody else ()
@@ -1235,12 +1457,13 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
     # Im historischen Typ-zuerst-Layout steht nur der Vorgang vor den Datumswerten;
     # nachfolgende Zeilen sind Buchungstext und dürfen nicht als Gegenpartei geraten werden.
     operation_text=block["operation_text"].strip()
-    text_lines=[line.strip() for line in block["body"] if line.strip() and line.strip()!=operation_text]
+    excluded_lines={operation_text,*(line.strip() for line in reference_lines),*((item.strip() for item in reference_pair[:2]) if reference_pair else ())}
+    text_lines=[line.strip() for line in block["body"] if line.strip() and line.strip() not in excluded_lines]
     if text_lines:
      structured_purpose=" ".join(text_lines)
      purpose_evidence=ev("purpose","\n".join(text_lines),offset=body_offset(text_lines[0]))
    value_date=date(block["valuta"]) if block.get("valuta") else MissingValue.UNKNOWN
-   events.append(FinancialEvent(event_id,doc.document_id,"CASH_BOOKING",date(block["booked"]),(movement,),tax_events=taxes,fee_events=fees,evidence_ids=(be,),exchange_rates=exchange_rates,
+   events.append(FinancialEvent(event_id,doc.document_id,"CASH_BOOKING",date(block["booked"]),(movement,),tax_events=taxes,fee_events=fees,evidence_ids=booking_evidence_ids,exchange_rates=exchange_rates,
                                 security_name=security_name,security_wkn=security_wkn,security_isin=security_isin,
                                 security_identity_evidence_ids=tuple(identity_evidence),
                                 bank_reference=reference_value or MissingValue.UNKNOWN,bank_reference_status=status,
@@ -1271,7 +1494,7 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
    positions.append(block)
 
   # Namensbezogene IBANs aus dem historischen Hinweisblock; widersprüchliche Angaben gelten als nicht eindeutig.
-  labelled={}; labelled_conflicts=set(); historical_sections=set(); historical_incomplete=set(); historical_incomplete_evidence={}; historical_unassigned=set(); historical_modes={}; historical_pending=None; historical_leading_dates=[]; historical_leading_body=[]; historical_unanchored=[]
+  labelled={}; labelled_conflicts=set(); historical_sections=set(); historical_incomplete=set(); historical_incomplete_evidence={}; historical_unassigned=set(); historical_modes={}; historical_pending=None; historical_leading_dates=[]; historical_leading_start=[None]; historical_leading_body=[]; historical_unanchored=[]
   for _page,label_offset,label_line in lines:
    label=FR_LABELLED_IBAN.match(label_line)
    if not label: continue
@@ -1287,16 +1510,21 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
    if len(block["dates"])!=2 or not block["body"]:
     historical_incomplete.add(block["account"]); return
    pending={"booked":block["dates"][0],"valuta":block["dates"][1],"body":block["body"],"raw":block["raw"],"amount":block["amount"],"offset":block["offset"],"page":block["page"],"historical":True}
+   if len(block["body"])>1 and re.fullmatch(r"[A-Za-zÄÖÜäöü][^\d]*",block["body"][0].strip()):
+    # Spaltenlayout: erste Zeile nach dem Datumspaar ist der Vorgang, der Rest Buchungstext.
+    pending["operation_text"]=block["body"][0]
    flush_booking()
 
   index=0
-  continuation_pending=False
   while index<len(lines):
    page,offset,line=lines[index]
    index+=1
    if FR_SECTION_TURNOVER.fullmatch(line):
-    continuation_pending=True
     continue
+   if PAGE_FRAME_LINE.match(line):
+    continue
+   if line.startswith("Gesamtsaldo") and not re.search(A+r"\s*$",line) and index<len(lines) and FR_AMOUNT.fullmatch(lines[index][2]):
+    index+=1; continue  # Gesamtsaldo der Kontoübersicht mit Betrag in eigener Zeile
    if line.startswith(("Finanzreport ","Kundennummer","comdirect","25449 Quickborn","USt-ID:","Gesamtsaldo","Depotgesamtwert ","Die Kaufwerte")) or line in FR_SKIP_EXACT:
     continue
    depot_overview=re.fullmatch(r"Depot\s+([+-]?"+A+r")",line)
@@ -1325,22 +1553,38 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
      set_account_overview(aid,overview[iban],overview_evidence[iban])
     elif index<len(lines) and FR_AMOUNT.fullmatch(lines[index][2]) and not FR_SALDO.match(lines[index][2]):
      _overview_page,overview_offset,overview_line=lines[index]
+     index+=1  # Übersichtsbetrag der Kontozeile ist verbraucht, keine Abschnittsbuchung.
      overview[iban]=dec(overview_line)
      overview_evidence[iban]=ev("overview_balance",overview_line,offset=overview_offset)
      set_account_overview(aid,overview[iban],overview_evidence[iban])
     continue
-   visa=FR_VISA_HEADING.match(line)
+   # 4.19/4.20: Eine Konto-/Kartenüberschrift beginnt nur am belegten Abschnittskopf
+   # (optionale Limit-/Dispozeilen, dann "Umsätze …" bzw. Tabellenkopf). Innerhalb
+   # eines Abschnitts ist sie Buchungstext und läuft unten in die laufende Buchung.
+   visa_overview=FR_VISA_OVERVIEW.match(line)
+   if visa_overview and not _section_has_table(lines,index-1) and (current is None or (
+       (index<len(lines) and lines[index][2].startswith(("Visa-Karte","Gesamtsaldo"))) or
+       (index>=2 and (FR_VISA_OVERVIEW.match(lines[index-2][2]) or FR_ACCOUNT_LINE.match(lines[index-2][2]) or re.fullmatch(r"Depot\s+[+-]?"+A,lines[index-2][2]))))):
+    # Übersichtssaldo einer Karte; der Kartenabschnitt folgt später mit eigenem Kopf.
+    card_overview.setdefault(visa_overview.group(1),(dec(visa_overview.group(2)),visa_overview.group(2),offset+line.rfind(visa_overview.group(2))))
+    continue
+   heading_is_text=current is not None and not _section_has_table(lines,index-1)
+   visa=None if heading_is_text else FR_VISA_HEADING.match(line)
    if visa:
-    if current is not None and not _section_has_table(lines,index-1):
-     if pending is not None:
-      pending["body"].append(line); pending["body_rows"].append((line,offset)); pending["raw"].append(line)
-     continue
     active_unknown_section=None
     flush_historical(); historical_leading_dates.clear(); historical_leading_body.clear(); historical_unanchored.clear(); flush_booking(); flush_position()
     if _section_has_table(lines,index-1):
      tail=lines[index:index+20]
      name,card_number=_visa_account_details(line); account_ev=ev("account",line,offset=offset)
-     overview_match=next((item for item in tail if FR_AMOUNT.fullmatch(item[2]) and not FR_SALDO.match(item[2])),None)
+     # Übersichtssaldo nur aus dem Abschnittskopf (vor dem Tabellenkopf), nie aus Buchungen.
+     head_rows=[]
+     for item in tail:
+      if FR_SECTION_TABLE.match(item[2]) or FR_SECTION_TURNOVER.fullmatch(item[2]): break
+      head_rows.append(item)
+     overview_match=next((item for item in head_rows if FR_AMOUNT.fullmatch(item[2]) and not FR_SALDO.match(item[2])),None)
+     if card_number and card_number[-4:] in card_overview:
+      _amount,overview_text,overview_offset=card_overview[card_number[-4:]]
+      overview_match=(None,overview_offset,overview_text)
      if overview_match is not None:
       overview_ev=ev("overview_balance",overview_match[2],offset=overview_match[1])
      aid=stable_id("account","comdirect-card",card_number) if card_number else stable_id("account","comdirect-card-unidentified",doc.document_id,offset)
@@ -1354,24 +1598,20 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
      issues.append(Issue(stable_id("issue",doc.document_id,"unrecognized-card",offset),"ACCOUNT_SECTION_UNRECOGNIZED",IssueSeverity.ERROR,"Kreditkartenabschnitt ist nicht erkannt; Buchungen oder Salden wurden nicht übernommen.",evidence_id=section_ev,nature=IssueNature.MISSING_INFORMATION))
      current=None
     continue
-   if re.match(r"^(?:Visa-Karte|Kreditkarte|Kreditkartenkonto)\b",line,re.I):
+   if not heading_is_text and re.match(r"^(?:Visa-Karte|Kreditkarte|Kreditkartenkonto)\b",line,re.I):
     section_ev=ev("account_section_unrecognized",line,offset=offset)
     issues.append(Issue(stable_id("issue",doc.document_id,"unrecognized-card",offset),"ACCOUNT_SECTION_UNRECOGNIZED",IssueSeverity.ERROR,"Kreditkartenabschnitt ist nicht erkannt; Buchungen oder Salden wurden nicht übernommen.",evidence_id=section_ev,nature=IssueNature.MISSING_INFORMATION))
     current=None; continue
    heading=FR_HEADING.match(line)
+   if heading and heading.group(1)=="Tagesgeld" and index<len(lines) and lines[index][2].startswith("PLUS-Konto") and _section_has_table(lines,index):
+    line="Tagesgeld "+lines[index][2]; index+=1; heading=FR_HEADING.match(line); heading_is_text=False
+   if heading and heading_is_text:
+    heading=None
    if heading:
-    if heading.group(1)=="Tagesgeld" and index<len(lines) and lines[index][2].startswith("PLUS-Konto"):
-     line="Tagesgeld "+lines[index][2]; index+=1; heading=FR_HEADING.match(line)
     table_start=index
-    if continuation_pending and current is not None and not _section_has_table(lines,index-1):
-     if pending is not None:
-      pending["body"].append(line); pending["body_rows"].append((line,offset)); pending["raw"].append(line)
-     continuation_pending=False
-     continue
     while table_start<len(lines) and FR_SECTION_PREAMBLE.match(lines[table_start][2]):
      table_start+=1
     if table_start<len(lines) and FR_SECTION_TABLE.match(lines[table_start][2]):
-     continuation_pending=False
      name=heading.group(1)
      iban=names.get(name.lower())
      if iban is None and name in {"Tagesgeld PLUS","Tagesgeld PLUS-Konto"}:
@@ -1397,8 +1637,8 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
    # Unbekannter Kontoabschnitt beginnt nur mit einer eigenen Kopfzeile,
    # auf die unmittelbar ein tabellarischer Umsatzbereich folgt.
    if ((FR_ACCOUNT_MARKER.search(line) or re.search(r"^Sparkonto\b", line, re.I)) and len(line.split()) <= 5 and
-       not FR_AMOUNT.fullmatch(line) and not FR_DATE_LINE.fullmatch(line) and
-       any(item[2].startswith(("Buchungstag", "Alter Saldo", "Umsätze")) for item in lines[index:index+24])):
+       not FR_AMOUNT.fullmatch(line) and not FR_DATE_LINE.fullmatch(line) and not FR_HISTORICAL_AMOUNT.search(line) and
+       _section_has_table(lines,index-1)):
     heading_ev=ev("account_section_heading",line,offset=offset)
     unknown_id=stable_id("account-section-unrecognized",doc.document_id,offset,line)
     line_number=doc.text.count("\n",0,offset)+1
@@ -1415,6 +1655,8 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
      flush_position()
      if line.startswith("Gesamtkurswert"):
       depot_total_excerpt=[line]; depot_total_offset=offset
+      inline_total=re.match(r"Gesamtkurswert\s+("+A+r")",line)
+      if inline_total: depot_values.append(dec(inline_total.group(1)))
       while index<len(lines) and (FR_AMOUNT.fullmatch(lines[index][2]) or lines[index][2] in FR_SKIP_EXACT or lines[index][2].startswith(("Stückzinsen gesamt","Gesamtwert"))):
        if FR_AMOUNT.fullmatch(lines[index][2]): depot_values.append(dec(lines[index][2]))
        elif not lines[index][2].startswith(("Stückzinsen gesamt","Gesamtwert")): depot_total_excerpt.append(lines[index][2])
@@ -1424,6 +1666,9 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
     head=FR_POSITION_HEAD.match(line)
     if head:
      flush_position(); pos={"wkn":head.group(1),"custody_type":head.group(2),"page":page,"offset":offset,"raw":[line],"rows":[(line,offset)],"name":"","quantity":None,"price":None,"price_currency":None,"value":None,"cost":None,"profit":None,"rest":[],"require_name":True}; continue
+    one_line=FR_POSITION_LINE.match(line)
+    if one_line:
+     flush_position(); pos=_one_line_position(one_line,page,offset,line); continue
     if FR_POSITION_WKN_ONLY.fullmatch(line):
      flush_position(); pos={"wkn":line,"custody_type":None,"page":page,"offset":offset,"raw":[line],"rows":[(line,offset)],"name":"","quantity":None,"price":None,"price_currency":None,"value":None,"cost":None,"profit":None,"rest":[],"require_name":True}; continue
     if pos is not None:
@@ -1433,6 +1678,8 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
      rest=FR_POSITION_REST.match(line)
      if rest and pos["value"] is not None:
       pos["rest"].extend((value,line,offset) for value in rest.groups() if value); pos["raw"].append(line); pos["rows"].append((line,offset)); continue
+     if pos.get("name_follows") and not re.search(A,line):
+      pos["name"]=(pos["name"]+" "+line).strip(); pos["raw"].append(line); pos["rows"].append((line,offset)); continue
      if pos["value"] is None:
       if re.match(r"^[A-Z0-9]{6}(?: /| \d[\d.]*,)",line):
        raise ValueError("Finanzreport: nicht unterstützte Depotposition: "+line)
@@ -1518,19 +1765,23 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
     if FR_DATE_LINE.fullmatch(line):
      if historical_unanchored: historical_unassigned.add(current); historical_unanchored.clear()
      mode=historical_modes.get(current)
+     if mode=="dates-first" and historical_pending is not None and not historical_leading_dates and not _starts_booking(lines,index-1):
+      historical_pending["body"].append(line); historical_pending["raw"].append(line); continue
      if (len(historical_leading_dates)==2 and historical_leading_body and
          index<len(lines) and FR_DATE_LINE.fullmatch(lines[index][2])):
       incomplete_excerpt="\n".join([*historical_leading_dates,*historical_leading_body])
-      incomplete_ev=ev("incomplete_booking",incomplete_excerpt)
+      incomplete_ev=ev("incomplete_booking",incomplete_excerpt,offset=historical_leading_start[0])
       issues.append(Issue(stable_id("issue",current,"historical-incomplete",incomplete_ev),"INCOMPLETE_BOOKING",IssueSeverity.WARNING,"Historischer Buchungsblock ohne Betrag; Buchung wurde nicht übernommen.",incomplete_ev,nature=IssueNature.MISSING_INFORMATION))
       historical_incomplete_evidence[current]=incomplete_ev
       historical_incomplete.add(current)
       historical_leading_dates.clear(); historical_leading_body.clear()
      if mode=="dates-first":
       if historical_pending is not None: flush_historical()
+      if not historical_leading_dates: historical_leading_start[0]=offset
       historical_leading_dates.append(line)
       if len(historical_leading_dates)>2: historical_incomplete.add(current)
      elif historical_pending is None:
+      if not historical_leading_dates: historical_leading_start[0]=offset
       historical_leading_dates.append(line)
       if len(historical_leading_dates)>2: historical_incomplete.add(current)
      else:
@@ -1552,6 +1803,8 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
     pending={"booked":row.group(2),"valuta":row.group(3),"body":[row.group(1)],"body_rows":[(row.group(1),offset)],"raw":[line],"amount":dec(row.group(4)),"offset":offset,"page":page,"operation_text":row.group(1)}
     continue
    if FR_DATE_LINE.fullmatch(line):
+    if pending is not None and pending["valuta"] is not None and pending["body"] and not _starts_booking(lines,index-1):
+     pending["body"].append(line); pending["body_rows"].append((line,offset)); pending["raw"].append(line); continue
     if pending is None or pending["amount"] is not None:
      flush_booking(); pending={"booked":line,"valuta":None,"body":[],"body_rows":[],"raw":[line],"amount":None,"offset":offset,"page":page}
     elif pending["valuta"] is None and not pending["body"]:
@@ -1564,6 +1817,12 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
     else:
      pending["body"].append(line); pending["body_rows"].append((line,offset)); pending["raw"].append(line)
     continue
+   lead_amount=FR_BOOKING_AMOUNT_LEAD.match(line)
+   if lead_amount and pending is not None and pending["amount"] is None and pending["valuta"] is not None and pending["body"]:
+    # Führender Betrag in der ersten Textzeile nach Vorgang/Referenz; der Rest und
+    # die Folgezeilen bis zum nächsten Datumspaar bleiben Buchungstext.
+    pending["amount"]=dec(lead_amount.group("amount")); pending["body"].append(lead_amount.group("purpose").strip())
+    pending["body_rows"].append((lead_amount.group("purpose").strip(),offset)); pending["raw"].append(line); continue
    if FR_BOOKING_AMOUNT.fullmatch(line) and pending is not None and pending["amount"] is None:
     pending["amount"]=dec(line); pending["raw"].append(line); flush_booking(); continue
    tail_amount=FR_BOOKING_AMOUNT_TAIL.fullmatch(line)
@@ -1611,95 +1870,7 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
     overview_source=overview_evidence.get(iban)
     issues.append(Issue(stable_id("issue",aid,"overview"),"OVERVIEW_BALANCE_MISMATCH",IssueSeverity.ERROR,"Kontoübersicht und Endsaldo widersprechen sich.",evidence_id=overview_source,nature=IssueNature.MATHEMATICAL_INCONSISTENCY))
 
-  depots=[]; snapshots=[]
-  if positions or depot_expected is not None or depot_section_evidence is not None:
-   depot_m=DEPOT.search(text); customer=FR_CUSTOMER.search(text)
-   if depot_m: number,depot_excerpt=depot_m.group(1),depot_m
-   elif customer: number,depot_excerpt=customer.group(1),customer
-   else:
-    account_number=FR_ACCOUNT_NUMBER.search(text)
-    number,depot_excerpt=(account_number.group(1),account_number) if account_number else (None,None)
-   if number:
-    number=re.sub(r"\s","",number); de=ev("depot_number",depot_excerpt); did=stable_id("depot","comdirect",number)
-    depot_number=fv(number,de)
-   else:
-    depot_overview=re.search(r"Depot\s+[+-]?"+A,text)
-    depot_context=(depot_section_evidence[0] if depot_section_evidence else positions[0]["raw"][0] if positions else depot_overview.group(0))
-    depot_offset=depot_section_evidence[1] if depot_section_evidence else positions[0]["offset"] if positions else depot_overview.start()
-    de=ev("depot_number_missing",depot_context,offset=depot_offset); did=stable_id("depot","comdirect-unidentified",doc.document_id)
-    depot_number=FieldValue.unknown()
-    issues.append(Issue(stable_id("issue",doc.document_id,"depot-number-missing"),"DEPOT_NUMBER_MISSING",IssueSeverity.ERROR,"Depotbestand erkannt, aber Depot-, Kunden- und Stammnummer fehlen; Depotnummer bleibt unbekannt.",evidence_id=de,nature=IssueNature.MISSING_INFORMATION))
-   depots.append(Depot(did,bank_name=fv("comdirect",de),depot_number=depot_number,base_currency=fv("EUR",de),depot_type=FieldValue.manual(DepotType.WERTPAPIER)))
-   if positions:
-    position_dates=[block["price_date"] for block in positions if block.get("price_date")]
-    if report_date is None and not position_dates:
-     raise ValueError("Finanzreport: eindeutiger Stichtag fehlt.")
-    asof=date(report_date) if report_date is not None else date(max(position_dates))
-    report_ev=ev("report_date",FR_REPORT_DATE.search(text)) if report_date is not None else None
-    snapshot_date_ev=report_ev
-    if snapshot_date_ev is None and position_dates:
-     latest_row=next((row_text,row_offset) for block in positions for row_text,row_offset in block.get("rows",())
-                     if (match:=FR_POSITION_ROW.match(row_text)) and match.group(5)==max(position_dates))
-     snapshot_date_ev=ev("snapshot_as_of",latest_row[0],offset=latest_row[1])
-    te=None; total_value=FieldValue.unknown()
-    if depot_values:
-     te=ev("depot_total","\n".join(depot_total_excerpt or ["Gesamtkurswert"]),offset=depot_total_offset)
-     total_value=fv(depot_values[0],te)
-    elif (total:=re.search(r"Depotgesamtwert\s+("+A+r")\s+EUR",text,re.I)):
-     te=ev("depot_total",total); total_value=fv(dec(total.group(1)),te)
-    dto_positions=[]
-    for block in positions:
-     position_rows=block.get("rows",((block["raw"][0],block["offset"]),))
-     row_for=lambda predicate: next(((row_text,row_offset) for row_text,row_offset in position_rows if predicate(row_text)),position_rows[0])
-     security_row=position_rows[0]
-     values_row=row_for(lambda value: bool(FR_POSITION_VALUES.match(value)) or bool(FR_POSITION_ROW.match(value)))
-     name_rows=[(row_text,row_offset) for row_text,row_offset in position_rows[1:] if block["name"] and row_text in block["name"]]
-     security_ev=ev("depot_position_security_id",security_row[0],offset=security_row[1])
-     custody_ev=ev("depot_position_custody_type",security_row[0],offset=security_row[1]) if block.get("custody_type") else None
-     quantity_ev=ev("depot_position_quantity",values_row[0],offset=values_row[1])
-     market_value_ev=ev("depot_position_market_value",values_row[0],offset=values_row[1])
-     currency_ev=ev("depot_position_currency",values_row[0],offset=values_row[1])
-     price_ev=ev("depot_position_price",values_row[0],offset=values_row[1])
-     name_ev=ev("depot_position_name","\n".join(row_text for row_text,_ in name_rows),offset=name_rows[0][1]) if name_rows else None
-     price_date=date(block.get("price_date") or (report_date if report_date is not None else max(position_dates)))
-     # Der Kurswert ist laut Spaltenkopf in EUR. Ohne Kurswährung ist nur ein
-     # expliziter Nullkurs in der gemeinsamen Währungseinheit darstellbar.
-     price,price_currency=block["price"],block["price_currency"]
-     price_field=fv(price,price_ev) if price_currency=="EUR" or (price_currency is None and price==0) else FieldValue.unknown()
-     price_date_ev=ev("depot_position_price_date",next((row_text for row_text,_ in position_rows if FR_POSITION_ROW.match(row_text)),position_rows[0][0]),offset=next((row_offset for row_text,row_offset in position_rows if FR_POSITION_ROW.match(row_text)),position_rows[0][1])) if block.get("price_date") else snapshot_date_ev
-     def rest_evidence(value):
-      item=next(((row_text,row_offset) for number,row_text,row_offset in block["rest"] if dec(number)==value),None)
-      return ev("depot_position_financial_detail",item[0],offset=item[1]) if item else None
-     cost_ev=rest_evidence(block["cost"]) if block["cost"] is not None else None
-     profit_ev=rest_evidence(block["profit"]) if block["profit"] is not None else None
-     interest_value=None
-     if len(block["rest"])>=3: interest_value=dec(block["rest"][0][0])
-     interest_ev=rest_evidence(interest_value) if interest_value is not None else None
-     dto_positions.append(DepotPosition(
-      stable_id("position",did,block["wkn"]), fv(block["wkn"],security_ev), fv(block["quantity"],quantity_ev),
-      security_name=fv(block["name"],name_ev) if block["name"] and name_ev else FieldValue.unknown(),
-      market_value=fv(block["value"],market_value_ev), currency=fv("EUR",currency_ev),
-      market_value_currency=fv("EUR",currency_ev), price=price_field,
-      price_date=fv(price_date,price_date_ev) if price_date_ev else FieldValue.unknown(),
-      custody_type=fv(block["custody_type"],custody_ev) if custody_ev else FieldValue.unknown(),
-      purchase_value=fv(block["cost"],cost_ev) if block["cost"] is not None and cost_ev else FieldValue.unknown(),
-      purchase_value_currency=fv("EUR",cost_ev) if cost_ev else FieldValue.unknown(),
-      gain_loss=fv(block["profit"],profit_ev) if block["profit"] is not None and profit_ev else FieldValue.unknown(),
-      gain_loss_currency=fv("EUR",currency_ev) if block["profit"] is not None and profit_ev else FieldValue.unknown(),
-      accrued_interest=fv(interest_value,interest_ev) if interest_value is not None and interest_ev else FieldValue.unknown(),
-      accrued_interest_currency=fv("EUR",currency_ev) if interest_value is not None and interest_ev else FieldValue.unknown()))
-    snapshots.append(DepotSnapshot(stable_id("snapshot",did,asof,doc.document_id),did,fv(asof,snapshot_date_ev) if snapshot_date_ev else FieldValue.unknown(),tuple(dto_positions),total_value,fv("EUR",te) if te else FieldValue.unknown()))
-    reported=depot_values[0] if depot_values else (dec(total.group(1)) if (total:=re.search(r"Depotgesamtwert\s+("+A+r")\s+EUR",text,re.I)) else None)
-    if reported is not None:
-     calculated=sum((block["value"] for block in positions),Decimal())
-     if calculated!=reported:
-      issues.append(Issue(stable_id("issue",did,"total"),"DEPOT_TOTAL_MISMATCH",IssueSeverity.ERROR,"Depot position sum differs from total.",te,nature=IssueNature.MATHEMATICAL_INCONSISTENCY))
-     if depot_expected is not None and reported!=depot_expected:
-      issues.append(Issue(stable_id("issue",did,"expected"),"DEPOT_OVERVIEW_MISMATCH",IssueSeverity.ERROR,"Kontoübersicht und Depotgesamtwert widersprechen sich.",te,nature=IssueNature.MATHEMATICAL_INCONSISTENCY))
-   if unrecognized_position_rows or (depot_section_evidence is not None and not positions):
-    excerpt,offset=unrecognized_position_rows[0] if unrecognized_position_rows else depot_section_evidence
-    position_ev=ev("depot_positions_unrecognized",excerpt,offset=offset)
-    issues.append(Issue(stable_id("issue",did,"positions-unrecognized"),"DEPOT_POSITIONS_UNRECOGNIZED",IssueSeverity.ERROR,"Depotbestand ist im Beleg ausgewiesen, aber mindestens eine Depotposition konnte nicht erkannt werden.",position_ev,nature=IssueNature.MISSING_INFORMATION))
+  depots,snapshots=_finanzreport_depot_snapshot(doc,text,report_date,positions,depot_expected,depot_section_evidence,depot_values,depot_total_excerpt,depot_total_offset,unrecognized_position_rows,ev,fv,issues)
   links=[]; seen_links=set()
   if depots and accounts:
    for match in re.finditer(r"(?:Abrechnungs|Verrechnungs|Settlement)konto\s*:?[ \t]*(DE(?:\s*\d){20})",text,re.I):

@@ -262,8 +262,12 @@ Neuer Saldo 31.12.2008 -1.300,00
     assert event.value_date.isoformat() == "2008-12-02"
     purpose_evidence = [item for item in result.evidence if item.evidence_id in event.purpose_evidence_ids]
     assert [item.excerpt for item in purpose_evidence] == ["MAX MUSTER\nÜBERTRAG AUF TAGESGELD PLUS"]
-    booking_evidence = next(item for item in result.evidence if item.evidence_id == event.evidence_ids[0])
-    assert "MAX MUSTER\nÜBERTRAG AUF TAGESGELD PLUS" in booking_evidence.excerpt
+    # 4.20 Punkt 1: Der Buchungsausschnitt über den Seitenwechsel ist je Seite getrennt,
+    # der Seitenkopf gehört nicht dazu.
+    booking_evidence = [item for item in result.evidence if item.evidence_id in event.evidence_ids]
+    assert [item.page_number for item in booking_evidence] == [1, 2]
+    assert booking_evidence[1].excerpt == "MAX MUSTER\nÜBERTRAG AUF TAGESGELD PLUS"
+    assert all("Finanzreport Nr." not in item.excerpt for item in booking_evidence)
     assert not [issue for issue in result.issues if issue.severity.value == "ERROR"]
 
 

@@ -234,3 +234,96 @@ Mehrfachkarten, unbekannte Abschnitte, Betragsabdeckung, Limitzeilen, Salden
 und JSON-Roundtrip ab. Vollständige Parsersuite: 381 Tests bestanden. Der
 Korpusvergleich gegen Basis 0.9.1 wird mit dem finalen Wheel wiederholt und
 anschließend hier protokolliert. API 0.12 / Schema 1.13.0 bleiben stabil.
+
+## Parser 0.10.3 – comdirect-Finanzreports 2007–2026 (4.19 und 4.20)
+
+Paket `0.10.3`, API `0.12`, Ergebnisschema `1.13.0` (unverändert; keine neuen
+DTO-Felder). Umgesetzt im comdirect-Finanzreporthandler, jeweils mit synthetischen
+Fixtures in `tests/unit/test_comdirect_finanzreport_420.py`:
+
+- [x] **4.20 Punkt 1 – Belegausschnitt über Seitenwechsel:** Ein mehrzeiliger
+  Ausschnitt, der nicht vollständig auf einer Seite steht, wird je Seite als eigene
+  `Evidence` erfasst; Buchung und Geldbewegung verweisen auf alle Teile
+  (`evidence_ids` in Seitenreihenfolge). Seitenrahmen („comdirect bank AG • 25449
+  Quickborn …“, „Finanzreport Nr. … - Seite n“, „Kontonummer … / BLZ …“,
+  „Umsätze (Fortsetzung)“) ist weder Buchungstext noch Ausschnitt. Ein nicht
+  auffindbarer Ausschnitt verwirft den Beleg nicht mehr. Unvollständige Blöcke
+  tragen ihre Zeilenfundstelle.
+- [x] **4.20 Punkt 2 – Betrag direkt am Empfängertext:** Im Spaltenlayout
+  2010–2014 wird ein führender vorzeichenbehafteter Betrag mit genau zwei
+  Nachkommastellen („‹Betrag›VISA-…“, „-0,311.50% ENTGELT“, „-‹Betrag› MAIN ST“)
+  als Buchungsbetrag gelesen, der Rest und die Folgezeilen bleiben Buchungstext.
+  Beträge mit mehr als zwei Nachkommastellen werden nicht mehr gelesen.
+- [x] **4.20 Punkt 3 – Buchungsbeginn nur am Datumspaar:** Zwei reine
+  Datumszeilen beginnen nur dann eine Buchung, wenn eine Vorgangszeile folgt;
+  sonst sind sie Text der laufenden Buchung.
+- [x] **4.19 / 4.20 Punkt 4 – Kontoüberschrift nur am Abschnittskopf:** Konto-
+  und Kartenüberschriften beginnen einen Abschnitt nur, wenn nach optionalen
+  Limit-/Dispo-Kopfzeilen „Umsätze …“ oder der Tabellenkopf folgt. Innerhalb
+  eines Abschnitts sind „VISA-KARTE NR. …“, „Girokonto“, „Uebertrag auf
+  Tagesgeld PLUS-Konto“ und umbrochenes „PLUS-Konto“ Buchungstext. Kein
+  Scheinkonto „Visa-Karte“ mehr (2007–2011: 0 Kreditkartenkonten).
+- [x] **4.20 Punkt 5 – einzeiliges Depotbestandslayout 2008–2013:** „WKN Anzahl
+  Kurs [EUR] Kurswert Kaufwert G/V“ mit Namen in der Folgezeile (auch ohne
+  Währung bzw. mit „-----“ für unbekannten Kaufwert) wird als Depotsnapshot mit
+  Feldfundstellen ausgegeben; „Gesamtkurswert“ mit Werten in derselben Zeile ist
+  der Depotgesamtwert. Im Altlayout 2007–2009 enden Kontoabschnitte an
+  „Depot/Depotbestand“, „Steuerübersicht“ bzw. „Aufgelaufene
+  Zinsabschlagsteuer“; der Depotbestand wird dort ebenfalls als Snapshot
+  geliefert. Steuerübersichtszeilen sind keine Buchungen.
+- [x] **4.20 Punkt 6 – Visa-Abschnitte:** „Visa-Karte NNNN Saldo“ in der
+  Kontoübersicht ist ein Übersichtssaldo der Karte, kein Abschnitt; „Visa-Karte
+  NNNN Visa Limit“ mit getrennten Zeilen „EUR …/Woche“, „Verfügungslimit am
+  Geldautomat“, „EUR …/Tag“ ist ein Kreditkartenabschnitt mit vierstelliger
+  Kennung (`card_last_four` über `AccountSection`).
+- [x] **4.20 Punkt 7 – Detailzeilen von Bargeldauszahlungen:** „GA NR… BLZ… 0“,
+  „EUR x GEB.EUR y“, „KURS:“ bleiben Buchungstext. Im Spaltenlayout ist der Text
+  nach Vorgang und Referenz jetzt als `purpose` (mit Fundstelle) verfügbar.
+- [x] **4.20 Punkt 8 – `OVERVIEW_BALANCE_MISMATCH` 2014–2017:** Ursache am
+  Nachbau geklärt: Der Übersichtssaldo einer Karte wurde aus der ersten
+  Betragszeile der nächsten 20 Zeilen genommen (Buchungs- oder Kurswert). Jetzt
+  nur aus der Kontoübersicht („Visa-Karte NNNN Saldo“) oder aus Kopfzeilen vor
+  dem Tabellenkopf.
+- [x] **Kontoübersicht 2026:** Übersichtsbetrag in eigener Zeile nach Konto- bzw.
+  „Gesamtsaldo“-Zeile gilt als verbraucht (vorher `SECTION_UNCONSUMED_AMOUNT`).
+
+**Korpusvergleich** (238 eindeutige Original-Finanzreports des Nutzers, lokal,
+`portman-v10/scripts/parser_corpus.py`-Kennzahlen; 0.10.2 = Stand vor dieser
+Änderung): gegenüber 0.10.0 und 0.10.2 je Beleg **0 Verschlechterungen**.
+
+| Jahr | Ereignisse 0.10.0 / 0.10.2 / 0.10.3 | Abschnitte stimmig | ERROR | INCOMPLETE_BOOKING | HANDLER_EXCEPTION |
+|---|---|---|---|---|---|
+| 2007 | 141 / 150 / 150 | 29 / 36 / 36 | 9 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| 2008 | 241 / 242 / 242 | 27 / 36 / 36 | 11 / 4 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| 2009 | 248 / 314 / 314 | 30 / 35 / 36 | 39 / 23 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| 2010 | 76 / 45 / 335 | 26 / 13 / 36 | 38 / 39 / 0 | 0 / 0 / 0 | 0 / 6 / 0 |
+| 2011 | 82 / 74 / 240 | 28 / 16 / 36 | 26 / 14 / 0 | 0 / 0 / 0 | 0 / 6 / 0 |
+| 2012 | 114 / 90 / 332 | 33 / 24 / 45 | 32 / 28 / 1 | 18 / 0 / 0 | 0 / 4 / 0 |
+| 2013 | 94 / 91 / 678 | 35 / 27 / 60 | 36 / 42 / 0 | 330 / 279 / 0 | 0 / 3 / 0 |
+| 2014 | 228 / 356 / 569 | 42 / 42 / 55 | 34 / 25 / 0 | 111 / 54 / 0 | 0 / 2 / 0 |
+| 2015 | 289 / 399 / 410 | 50 / 54 / 60 | 13 / 25 / 0 | 11 / 6 / 0 | 0 / 0 / 0 |
+| 2016 | 391 / 415 / 415 | 57 / 60 / 60 | 3 / 3 / 0 | 3 / 0 / 0 | 0 / 0 / 0 |
+| 2017 | 345 / 362 / 372 | 64 / 57 / 65 | 2 / 19 / 0 | 1 / 6 / 0 | 0 / 0 / 0 |
+| 2018–2019 | 759 / 759 / 759 | 116 / 116 / 116 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| 2020 | 551 / 551 / 551 | 37 / 36 / 37 | 0 / 2 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| 2021–2022 | 1241 / 1241 / 1241 | 72 / 72 / 72 | 0 / 1 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| 2023 | 685 / 665 / 685 | 36 / 31 / 36 | 0 / 26 / 0 | 0 / 5 / 0 | 0 / 0 / 0 |
+| 2024 | 662 / 662 / 662 | 36 / 36 / 36 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| 2025 | 650 / 644 / 650 | 36 / 32 / 36 | 0 / 11 / 0 | 0 / 4 / 0 | 0 / 0 / 0 |
+| 2026 | 393 / 358 / 393 | 30 / 27 / 30 | 0 / 62 / 0 | 0 / 3 / 0 | 0 / 0 / 0 |
+| gesamt | 7190 / 7418 / 8998 | 784 / 750 / 888 | 243 / 324 / 1 | 474 / 357 / 0 | 0 / 21 / 0 |
+
+In 0.10.3 hat jeder Kontoabschnitt einen stimmigen Saldo (0 falsch, 0
+unbekannt) bis auf einen begründeten Fall: Ein Kartenabschnitt eines Reports
+2012 weist im Beleg selbst bei gleichem Alt- und Neusaldo genau eine
+Abrechnungsbuchung aus; er bleibt als `HISTORICAL_BOOKING_LAYOUT_UNSUPPORTED`
+(Saldenabweichung) gemeldet, seine Buchung wird nicht ausgegeben.
+`COMDIRECT_CARD_FX_DIRECTION_UNKNOWN` (Warnung, Punkt 9) tritt jetzt auch 2013
+auf, weil die dortigen Fremdwährungsbuchungen erstmals gelesen werden.
+
+**Bekannte Grenzen / V10-Folge:** Die neuen Depotsnapshots 2009–2013 enthalten
+Positionen nur mit WKN. Ist das Instrument im V10-Profil nicht vorhanden, sperrt
+die V10-Vorschau den Snapshot-Kandidaten („Instrument nicht eindeutig
+zugeordnet“, V10-Code `UNKNOWN`) und damit die Übernahme dieser Reports. Das ist
+eine V10-Entscheidung (Instrument anlegen oder Snapshot-Kandidat getrennt
+behandeln), keine Parseränderung.
