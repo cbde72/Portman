@@ -394,6 +394,20 @@ class _DecimalSum:
         return sum_decimal_text(self.values) if self.values else None
 
 
+def _elapsed_seconds(started_at: str | None, finished_at: str | None) -> int | None:
+    """Ganze Sekunden zwischen zwei gespeicherten ISO-Zeitpunkten; unbekannt bleibt None."""
+    if not started_at or not finished_at:
+        return None
+    try:
+        start, end = datetime.fromisoformat(started_at), datetime.fromisoformat(finished_at)
+        if (start.tzinfo is None) != (end.tzinfo is None):
+            return None
+        seconds = round((end - start).total_seconds())
+    except ValueError:
+        return None
+    return seconds if seconds >= 0 else None
+
+
 class SQLiteStore:
     """Versionierte SQLite-Datei mit schmalen Schreib-/Lesebelegen."""
 
@@ -902,8 +916,12 @@ class SQLiteStore:
                 raise ApplicationError(ErrorCode.NOT_FOUND, "Importjob nicht gefunden")
             if current[0] != job.revision - 1:
                 raise ApplicationError(ErrorCode.STALE_REVISION, "Importjob wurde parallel geändert")
-            connection.execute("UPDATE import_jobs SET state=?, progress=?, revision=?, completed_documents=?, cancel_requested=?, error_code=?, updated_at=? WHERE job_id=?",
-                               (job.state, job.progress, job.revision, job.completed_documents, int(job.cancel_requested), job.error_code.value if job.error_code else None, datetime.now().astimezone().isoformat(), job.job_id))
+            now = datetime.now().astimezone().isoformat()
+            # Erster Abschluss des Einlesens bleibt fest (Dauer); spätere Schritte ändern ihn nicht.
+            finished = now if job.state in {"needs_review", "failed", "cancelled", "completed"} else None
+            connection.execute("UPDATE import_jobs SET state=?, progress=?, revision=?, completed_documents=?, cancel_requested=?, error_code=?, updated_at=?, "
+                               "read_finished_at=COALESCE(read_finished_at, ?) WHERE job_id=?",
+                               (job.state, job.progress, job.revision, job.completed_documents, int(job.cancel_requested), job.error_code.value if job.error_code else None, now, finished, job.job_id))
             for index, document in enumerate(documents):
                 connection.execute("UPDATE import_job_documents SET status=?, document_type=?, plugin_id=?, plugin_version=?, parser_package_version=?, parser_api_version=?, handler_id=?, parser_schema_version=?, extraction_preparation_version=?, warning_messages_json=?, error_code=? WHERE job_id=? AND document_id=?",
                                    (document.status, document.document_type, document.plugin_id, document.plugin_version, document.parser_package_version, document.parser_api_version, document.handler_id, document.parser_schema_version, document.extraction_preparation_version, json.dumps(document.warning_messages, ensure_ascii=False), document.error_code.value if document.error_code else None, job.job_id, document.document_id))
@@ -919,11 +937,12 @@ class SQLiteStore:
     def load_import_job(self, job_id: str) -> tuple[ImportJob, tuple[ImportDocumentResult, ...]] | None:
         connection = self.connect()
         try:
-            row = connection.execute("SELECT * FROM import_jobs WHERE job_id=?", (job_id,)).fetchone()
+            row = connection.execute("SELECT j.*,i.started_at FROM import_jobs j LEFT JOIN imports i ON i.import_id=j.import_id WHERE j.job_id=?", (job_id,)).fetchone()
             if row is None:
                 return None
             from portman_v10.application.contracts import ErrorCode
-            job = ImportJob(row["job_id"], row["import_id"], row["state"], row["progress"], row["revision"], ErrorCode(row["error_code"]) if row["error_code"] else None, row["document_count"], row["completed_documents"], bool(row["cancel_requested"]))
+            job = ImportJob(row["job_id"], row["import_id"], row["state"], row["progress"], row["revision"], ErrorCode(row["error_code"]) if row["error_code"] else None, row["document_count"], row["completed_documents"], bool(row["cancel_requested"]),
+                            _elapsed_seconds(row["started_at"], row["read_finished_at"]))
             rows = connection.execute("SELECT d.document_id, f.original_name, d.status, d.document_type, d.plugin_id, d.plugin_version, d.parser_package_version, d.parser_api_version, d.handler_id, d.parser_schema_version, d.extraction_preparation_version, d.warning_messages_json, d.error_code FROM import_job_documents d JOIN documents f ON f.document_id=d.document_id WHERE d.job_id=? ORDER BY d.ordinal", (job_id,)).fetchall()
             results = tuple(ImportDocumentResult(r["document_id"], r["original_name"], r["status"], r["document_type"], r["plugin_id"], r["plugin_version"], r["handler_id"], r["parser_schema_version"], tuple(json.loads(r["warning_messages_json"])), ErrorCode(r["error_code"]) if r["error_code"] else None, r["parser_package_version"], r["parser_api_version"], r["extraction_preparation_version"]) for r in rows)
             return job, results
@@ -7607,7 +7626,7 @@ class SQLiteStore:
                 except ValueError as error:
                     raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Importcursor ungültig") from error
             rows = connection.execute(
-                "SELECT i.import_id,j.job_id,i.started_at,i.status AS import_status,j.state AS job_status,"
+                "SELECT i.import_id,j.job_id,i.started_at,j.read_finished_at,i.status AS import_status,j.state AS job_status,"
                 "COALESCE((SELECT json_array_length(p.normalized_preview_json,'$.items') FROM import_previews p WHERE p.import_id=i.import_id),0) AS candidate_count,"
                 "(SELECT json_group_array(files.original_name) FROM ("
                 "SELECT d.original_name FROM import_job_documents jd JOIN documents d ON d.document_id=jd.document_id "
@@ -7619,6 +7638,7 @@ class SQLiteStore:
                 row["import_id"], row["job_id"], row["started_at"], row["import_status"], row["job_status"],
                 tuple(json.loads(row["filenames"] or "[]")), row["candidate_count"],
                 row["import_status"] in {"committed", "rolled_back"},
+                _elapsed_seconds(row["started_at"], row["read_finished_at"]),
             ) for row in rows[:limit])
             next_cursor = f"{revision}:{offset + limit}" if has_more else None
             return ImportPage(items, next_cursor, revision, open_count)

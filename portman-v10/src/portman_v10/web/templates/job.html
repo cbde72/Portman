@@ -59,7 +59,7 @@
   {% if show_table_link %}<p id="table-link"><a href="{{ url_for('import_table', job_id=job.job_id) }}" target="portman-import-table">Tabellen-Vorschau öffnen</a> <small>(neues Fenster; öffnet sich automatisch, sofern der Browser es nicht blockiert)</small></p>{% endif %}
   <p>Jobstatus: {{ status_badge(job.state, status_labels.get(job.state, job.state)) }}</p>
   <progress max="100" value="{{ job.progress }}">{{ job.progress }}%</progress>
-  <p>{{ job.completed_documents }} von {{ job.document_count }} Dokumenten · {{ job.progress }} %</p>
+  <p>{{ job.completed_documents }} von {{ job.document_count }} Dokumenten · {{ job.progress }} %{% if job_duration %} · Einlesedauer {{ job_duration }}{% endif %}</p>
   {% if job.error_code %}<p class="error">{{ job.error_code.value }}</p>{% endif %}
 
   <details id="document-list"{% if documents|length <= 3 %} open{% endif %}>

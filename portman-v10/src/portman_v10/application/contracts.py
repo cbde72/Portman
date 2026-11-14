@@ -476,6 +476,8 @@ class ImportSummary:
     filenames: tuple[str, ...]
     candidate_count: int
     committed: bool
+    # Sekunden vom Start bis zum ersten Abschluss des Einlesens; None = noch laufend oder vor Migration 0047 unbekannt.
+    read_seconds: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -605,6 +607,8 @@ class ImportJob:
     document_count: int = 0
     completed_documents: int = 0
     cancel_requested: bool = False
+    # Sekunden vom Start bis zum ersten Abschluss des Einlesens; None = noch laufend oder unbekannt.
+    read_seconds: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

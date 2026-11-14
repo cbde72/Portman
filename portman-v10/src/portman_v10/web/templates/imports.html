@@ -71,12 +71,13 @@
       <span id="selection-count" role="status" aria-live="polite"></span>
     </p>
     <table id="import-list">
-      <thead><tr><th><span class="visually-hidden">Auswahl</span></th><th>Gestartet</th><th>Dateien</th><th>Import</th><th>Job</th><th>Kandidaten</th><th></th></tr></thead>
+      <thead><tr><th><span class="visually-hidden">Auswahl</span></th><th>Gestartet</th><th>Dauer</th><th>Dateien</th><th>Import</th><th>Job</th><th>Kandidaten</th><th></th></tr></thead>
       <tbody>
         {% for row in rows %}
           <tr{% if row.rolled_back %} class="rolled-back"{% endif %}>
             <td>{% if row.can_roll_back %}<input type="checkbox" name="import_id" value="{{ row.import_id }}" aria-label="Import vom {{ row.started_at }} auswählen">{% elif row.can_discard and discard_available %}<input type="checkbox" name="discard_id" value="{{ row.import_id }}" aria-label="Vorschau vom {{ row.started_at }} zum Verwerfen auswählen">{% elif row.can_delete and delete_available %}<input type="checkbox" name="delete_id" value="{{ row.import_id }}" aria-label="Import vom {{ row.started_at }} zum Löschen auswählen">{% endif %}</td>
             <td>{{ row.started_at }}</td>
+            <td class="number">{{ row.duration or "–" }}</td>
             <td>{% if row.filenames|length > 1 %}<details class="import-files"><summary>{{ row.filenames|length }} Dateien · {{ row.filenames[0] }} …</summary>{% for name in row.filenames %}{{ name }}{% if not loop.last %}<br>{% endif %}{% endfor %}</details>{% elif row.filenames %}{{ row.filenames[0] }}{% else %}keine Datei{% endif %}</td>
             <td>{{ status_badge(row.import_status_code, row.import_status) }}</td>
             <td>{{ status_badge(row.job_status_code, row.job_status) }}</td>

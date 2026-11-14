@@ -127,6 +127,19 @@ ASSIGNMENT_LABELS = {
 }
 
 
+def _duration_text(seconds: int | None) -> str:
+    """Anzeige der Einlesedauer: „53 s“, „2 min 05 s“, „1 h 02 min“; unbekannt bleibt leer."""
+    if seconds is None:
+        return ""
+    if seconds < 60:
+        return f"{seconds} s"
+    minutes, rest = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{minutes} min {rest:02d} s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} h {minutes:02d} min"
+
+
 def _git_value(*arguments: str) -> str:
     try:
         return subprocess.run(
@@ -1550,6 +1563,7 @@ def create_app(
         return render_template(
             "job.html",
             job=job,
+            job_duration=_duration_text(job.read_seconds),
             documents=documents,
             preview=_present_preview(workflow, preview) if preview else (),
             document_warnings=_document_warning_views(preview) if preview and not commit_report else (),
@@ -2226,6 +2240,7 @@ def create_app(
             "can_discard": item.import_status == "preview",
             "job_id": item.job_id,
             "started_at": item.started_at.replace("T", " ")[:19],
+            "duration": _duration_text(item.read_seconds),
             "filenames": item.filenames,
             "import_status": IMPORT_STATUS_LABELS.get(item.import_status, item.import_status),
             "import_status_code": item.import_status,
