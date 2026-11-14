@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Portman V10 – Offene Punkte</title>
+<!--
+  Übersicht offener Punkte und Prüfbefunde. Enthält bewusst keine echten Beträge, Belegnamen,
+  Konto- oder Depotnummern. Maßgeblich bleiben docs/TASKS.md und docs/Parserauftrag.md;
+  diese Seite fasst nur zusammen und verweist dorthin.
+-->
+<style>
+:root {
+  --bg: #f7f7f5; --surface: #ffffff; --text: #1d1d1b; --muted: #5f5f5a; --line: #deded8;
+  --accent: #2f5d8a; --hoch: #b42318; --mittel: #b54708; --niedrig: #475467; --ok: #067647;
+  --hoch-bg: #fef3f2; --mittel-bg: #fffaeb; --niedrig-bg: #f2f4f7; --ok-bg: #ecfdf3;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161615; --surface: #1f1f1d; --text: #ececea; --muted: #a3a39d; --line: #34342f;
+    --accent: #8db8e3; --hoch: #f97066; --mittel: #fdb022; --niedrig: #b0b8c4; --ok: #47cd89;
+    --hoch-bg: #3a1714; --mittel-bg: #36280c; --niedrig-bg: #262a30; --ok-bg: #0f2d1d;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161615; --surface: #1f1f1d; --text: #ececea; --muted: #a3a39d; --line: #34342f;
+  --accent: #8db8e3; --hoch: #f97066; --mittel: #fdb022; --niedrig: #b0b8c4; --ok: #47cd89;
+  --hoch-bg: #3a1714; --mittel-bg: #36280c; --niedrig-bg: #262a30; --ok-bg: #0f2d1d;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 900px; margin: 0 auto; padding: 32px 16px 64px; }
+h1 { font-size: 1.7rem; margin: 0 0 4px; }
+h2 { font-size: 1.25rem; margin: 40px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.05rem; margin: 0 0 6px; }
+p { margin: 0 0 10px; }
+.meta { color: var(--muted); font-size: .92rem; }
+nav { margin: 20px 0 0; display: flex; flex-wrap: wrap; gap: 8px; }
+nav a { color: var(--accent); text-decoration: none; border: 1px solid var(--line); border-radius: 999px;
+  padding: 3px 12px; font-size: .9rem; background: var(--surface); }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+  padding: 16px 18px; margin: 0 0 12px; }
+.card.decide { border-left: 4px solid var(--accent); }
+.tag { display: inline-block; font-size: .78rem; font-weight: 600; border-radius: 6px;
+  padding: 1px 8px; margin-right: 6px; vertical-align: 1px; }
+.t-hoch { color: var(--hoch); background: var(--hoch-bg); }
+.t-mittel { color: var(--mittel); background: var(--mittel-bg); }
+.t-niedrig { color: var(--niedrig); background: var(--niedrig-bg); }
+.t-ok { color: var(--ok); background: var(--ok-bg); }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 8px 0 0; }
+dt { color: var(--muted); font-size: .92rem; }
+dd { margin: 0; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 10px; overflow: hidden; font-size: .95rem; }
+th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: .85rem; color: var(--muted); font-weight: 600; }
+tr:last-child td { border-bottom: 0; }
+code { font: .88em ui-monospace, "Cascadia Code", Consolas, monospace; background: var(--niedrig-bg);
+  padding: 1px 5px; border-radius: 4px; }
+ul { margin: 4px 0 10px; padding-left: 20px; }
+li { margin: 2px 0; }
+@media (max-width: 560px) { dl { grid-template-columns: 1fr; } dt { margin-top: 6px; } }
+</style>
+</head>
+<body>
+<main>
+<h1>Portman V10 – Offene Punkte und Prüfbefunde</h1>
+<p class="meta">Stand 14. November 2026 · Branch <code>codex/portman-v10-foundation</code> · lokal committet, nicht gepusht.
+Maßgeblich bleiben <code>docs/TASKS.md</code> und <code>docs/Parserauftrag.md</code>; diese Seite fasst nur zusammen.</p>
+<nav>
+  <a href="#entscheidung">Deine Entscheidung</a>
+  <a href="#befunde">Review-Befunde</a>
+  <a href="#parser">Parseraufträge</a>
+  <a href="#kern">Nächste Kernaufgaben</a>
+  <a href="#browser">Browserprüfung</a>
+  <a href="#merge">Vor dem Merge</a>
+</nav>
+
+<h2 id="entscheidung">1. Wartet auf deine Entscheidung</h2>
+<div class="card decide">
+  <h3><span class="tag t-mittel">M2</span>Doppelzählung bei Übertrag aus einem eigenen Depot</h3>
+  <p><strong>Problem:</strong> Überträgst du Wertpapiere aus einem Depot, das du in V10 führst, zu Baader, nennt der
+  Baader-Einlieferungsbeleg das Quelldepot nicht. V10 bucht nur den Eingang im Baader-Depot. Im alten Depot bleiben
+  die Stücke stehen, bis dort eine Auslieferung gebucht wird – die Gesamtsumme ist bis dahin zu hoch.</p>
+  <p><strong>Vorschlag:</strong> Warnung in der Vorschau, wenn dieselbe ISIN am Vortag in einem anderen V10-Depot liegt
+  („Möglicherweise Übertrag aus Depot X – dort Auslieferung buchen“). Nur Hinweis: nichts wird automatisch ausgebucht,
+  keine Gegenstelle geraten.</p>
+  <p><strong>Grenze:</strong> Die Warnung kann auch bei einem echten Zukauf erscheinen, wenn das andere Depot dieselbe ISIN hält.</p>
+  <dl><dt>Aufgabe</dt><dd>V10-143</dd><dt>Benötigt</dt><dd>Dein OK zum Einbau</dd></dl>
+</div>
+
+<h2 id="befunde">2. Befunde der unabhängigen Prüfung (V10-143, Baader-Depoteingang)</h2>
+<p class="meta">Schweregrad: <span class="tag t-hoch">H</span> hoch · <span class="tag t-mittel">M</span> mittel ·
+<span class="tag t-niedrig">N</span> niedrig. Die Prüfung erfolgte am 14. November 2026 durch einen getrennten Prüfagenten.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Befund</th><th>Worum es geht</th><th>Stand</th></tr></thead>
+  <tbody>
+    <tr><td><span class="tag t-hoch">H1</span></td><td>Gleiche Übertragsreferenz für ein weiteres Wertpapier ließ den Import scheitern bzw. meldete eine falsche Dublette.</td><td><span class="tag t-ok">behoben</span></td></tr>
+    <tr><td><span class="tag t-hoch">H2</span></td><td>Zwei Wertpapiere mit gleicher Referenz im selben Import wurden still zu einer Buchung verschmolzen.</td><td><span class="tag t-ok">behoben</span></td></tr>
+    <tr><td><span class="tag t-mittel">M1</span></td><td>„Alle annehmen“ erfasste auch den einseitigen Depoteingang, obwohl er ausdrücklich bestätigt werden soll.</td><td><span class="tag t-ok">behoben</span></td></tr>
+    <tr><td><span class="tag t-mittel">M2</span></td><td>Doppelzählung bei Übertrag aus eigenem V10-Depot – siehe Abschnitt 1.</td><td><span class="tag t-mittel">offen</span></td></tr>
+    <tr><td><span class="tag t-niedrig">N1</span></td><td>Das Quelldepot wird nur Zeichen für Zeichen mit den V10-Depotnummern verglichen; andere Schreibweise (Leerzeichen, führende Nullen) findet das eigene Depot nicht. Derzeit ohne Wirkung, weil kein Parser die Gegenstelle liefert. Vorschlag: Nummern vor dem Vergleich vereinheitlichen, sobald ein Parser sie liefert.</td><td><span class="tag t-niedrig">offen, zurückgestellt</span></td></tr>
+    <tr><td><span class="tag t-niedrig">N2</span></td><td>Storno ohne Ursprungsbezug (V10-122): Parser setzt keinen geratenen Bezug mehr.</td><td><span class="tag t-ok">behoben</span></td></tr>
+    <tr><td><span class="tag t-niedrig">N3</span></td><td>Instrumentherkunft blieb nach Löschen eines Imports am Instrument hängen (V10-68).</td><td><span class="tag t-ok">behoben</span></td></tr>
+    <tr><td>Test</td><td>Echter Teilübertrag aus einem bereits vorhandenen Bestand ist nicht getestet.</td><td><span class="tag t-mittel">offen</span></td></tr>
+    <tr><td>Fachlich</td><td>Paarbildung mit einer erfassten Gegenbewegung – V10 hat noch keinen freigegebenen Abgangsbeleg (Auslieferung bleibt gesperrt).</td><td><span class="tag t-niedrig">offen</span></td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="parser">3. Offene Parseraufträge (PortmanParserLab, eigener Auftrag)</h2>
+<div class="card">
+  <h3><span class="tag t-mittel">neu</span>Kennung „ID … / …“ in alten Finanzreports</h3>
+  <p>Wiederkehrende Lastschriften tragen 2009 jeden Monat dieselbe Kennung. Der Parser liefert sie als erkannte
+  Bankreferenz (<code>RECOGNIZED</code>), obwohl sie keinen einzelnen Vorgang bezeichnet. V10 fängt das seit V10-132
+  ab (nur Finanzreport-Buchungen an verschiedenen Buchungstagen). Sauber wäre: der Parser gibt sie nicht als
+  Buchungsreferenz aus. <em>Noch nicht in <code>docs/Parserauftrag.md</code> eingetragen.</em></p>
+</div>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Auftrag</th><th>Inhalt</th><th>Stand</th></tr></thead>
+  <tbody>
+    <tr><td>4.15</td><td>Visa-Abrechnungen: Fremdwährungsbeträge</td><td>offen</td></tr>
+    <tr><td>4.23</td><td>Zahlungsstatus und Datumsfundstellen je Handler (ING, FNZ, Deka, Baader)</td><td>Vertrag in 0.11.0; Belegung je Handler teilweise</td></tr>
+    <tr><td>4.24</td><td>Baader-Depotübertrag: Richtung und Gegenstellen</td><td>umgesetzt in 0.12.0/0.12.1</td></tr>
+    <tr><td>4.25</td><td>Depotberichte: Stichtag, Positionen, Vollständigkeit</td><td>umgesetzt in 0.11.0/0.11.1</td></tr>
+    <tr><td>4.26</td><td>Steuerinformation: Steuerjahr und Zuordnungsbelege</td><td>teilweise (0.11.2)</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="kern">4. Nächste Kernaufgaben: weitere Banken</h2>
+<p class="meta">Grundlage sind die Korpusprüfungen V10-134 bis V10-137. Jeder Belegtyp wird einzeln freigegeben, nicht pauschal.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Aufgabe</th><th>Inhalt</th></tr></thead>
+  <tbody>
+    <tr><td>V10-138</td><td>ING: Kauf, Verkauf und Dividende als ergänzende Belege anbinden</td></tr>
+    <tr><td>V10-139</td><td>FNZ: Umsatzabrechnungen nur gegen tatsächliche Kontobewegungen verknüpfen</td></tr>
+    <tr><td>V10-140</td><td>Deka: Quartalsbericht als Zweitbeleg und Depotbestand anbinden</td></tr>
+    <tr><td>V10-141</td><td>Baader: Dividende und Storno nur an belegte Vorgänge anhängen</td></tr>
+    <tr><td>V10-142</td><td>Baader: Vorabpauschale als Steuerinformation speichern</td></tr>
+    <tr><td>V10-144</td><td>Baader: Quartals- und Jahresdepotauszüge als Stichtagsbestände</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="browser">5. Browserprüfung durch dich</h2>
+<p>Die Einzelschritte mit Belegbezug stehen lokal in <code>data/Pruefliste-Browser.md</code> (nicht versioniert, weil
+dort Daten aus dem echten Profil vorkommen). Ein Punkt gilt erst nach deiner Rückmeldung als bestanden.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Teil</th><th>Inhalt</th><th>Stand</th></tr></thead>
+  <tbody>
+    <tr><td>A – Muss</td><td>‹Wertpapier› (V10-122), Baader-Depoteingang (V10-143), Depotbestand laut Finanzreport (V10-153), Steuerübersicht nach Monaten (V10-147), Jahresstand der Bank (V10-148)</td><td>offen</td></tr>
+    <tr><td>B – Profil aufräumen</td><td>Auto-Zuordnung (V10-150), herrenlose Buchungen (V10-146), Steuermitteilungen (V10-145), Einlösungen (V10-149/151)</td><td>offen</td></tr>
+    <tr><td>C – Soll</td><td>Ältere umgesetzte Punkte: Import, Zuordnung, Instrumente, Übersicht/Depots, Übertragsvorschläge</td><td>offen</td></tr>
+    <tr><td>V10-132</td><td>Wiederkehrende Report-Referenz (Finanzreports 01/02 2009)</td><td><span class="tag t-ok">bestanden 14.11.</span></td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="merge">6. Vor dem Merge</h2>
+<ul>
+  <li><strong>Unabhängige Prüfung</strong> der Buchungslogik ist für V10-143 erfolgt; für die Korrektur der wiederkehrenden
+  Report-Referenz (V10-132, Dublettenerkennung) steht sie noch aus.</li>
+  <li>Offene Punkte M2 und Teilübertrag-Test klären oder bewusst zurückstellen.</li>
+  <li>Browserprüfung Teil A.</li>
+  <li>Push und Merge nur auf ausdrücklichen Auftrag.</li>
+</ul>
+</main>
+</body>
+</html>
