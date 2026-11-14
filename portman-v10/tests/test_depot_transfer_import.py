@@ -143,6 +143,34 @@ class DepotTransferImportTests(unittest.TestCase):
 
         self.assertEqual(self._quantities(), [])
 
+    def test_partial_inbound_adds_to_existing_holding_and_rollback_restores_it(self):
+        """Prüfbefund V10-143: echter Teilübertrag in ein Depot mit vorhandenem Bestand desselben Wertpapiers."""
+        from datetime import date
+
+        from portman_v10.application.contracts import OpeningBalanceInput
+        from portman_v10.domain.values import ExactValue
+
+        self.store.record_opening(OpeningBalanceInput("transfer-existing-holding", self.depot.account_id, date(2026, 6, 1),
+                                                      instrument_id=self.instrument.instrument_id, quantity=ExactValue("10")))
+
+        def holding(day):
+            items = self.workflow.get_depot_holdings(day, (self.depot.account_id,)).items
+            self.assertEqual([value.instrument_id for value in items], [self.instrument.instrument_id])
+            return items[0].current_quantity.to_storage_text()
+
+        self.assertEqual(holding(date(2026, 7, 1)), "10/1")
+        job, preview = self._preview(transfer_text(quantity="2,5"), "synthetic-partial-into-existing.pdf")
+        self.assertEqual(preview.items[0].instrument_resolution, "existing")
+        report = self._accept(job, preview, "transfer-into-existing")
+        self.assertEqual(report.created_instrument_ids, ())
+
+        self.assertEqual(holding(date(2026, 6, 30)), "10/1")  # vor dem Übertragstag unverändert
+        self.assertEqual(holding(date(2026, 7, 1)), "25/2")   # 10 + 2,5 exakt, kein zweites Instrument
+
+        plan = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "transfer-into-existing-rollback"))
+        self.assertEqual(holding(date(2026, 7, 1)), "10/1")  # Eröffnungsbestand bleibt, nur der Eingang ist weg
+
     def test_rollback_also_removes_index_created_instrument_and_notice(self):
         connection = self.store.connect()
         try:

@@ -105,7 +105,7 @@ Maßgeblich bleiben <code>docs/TASKS.md</code> und <code>docs/Parserauftrag.md</
     <tr><td><span class="tag t-niedrig">N1</span></td><td>Das Quelldepot wird nur Zeichen für Zeichen mit den V10-Depotnummern verglichen; andere Schreibweise (Leerzeichen, führende Nullen) findet das eigene Depot nicht. Derzeit ohne Wirkung, weil kein Parser die Gegenstelle liefert. Vorschlag: Nummern vor dem Vergleich vereinheitlichen, sobald ein Parser sie liefert.</td><td><span class="tag t-niedrig">offen, zurückgestellt</span></td></tr>
     <tr><td><span class="tag t-niedrig">N2</span></td><td>Storno ohne Ursprungsbezug (V10-122): Parser setzt keinen geratenen Bezug mehr.</td><td><span class="tag t-ok">behoben</span></td></tr>
     <tr><td><span class="tag t-niedrig">N3</span></td><td>Instrumentherkunft blieb nach Löschen eines Imports am Instrument hängen (V10-68).</td><td><span class="tag t-ok">behoben</span></td></tr>
-    <tr><td>Test</td><td>Echter Teilübertrag aus einem bereits vorhandenen Bestand ist nicht getestet.</td><td><span class="tag t-mittel">offen</span></td></tr>
+    <tr><td>Test</td><td>Echter Teilübertrag aus einem bereits vorhandenen Bestand.</td><td><span class="tag t-ok">getestet 14.11.</span></td></tr>
     <tr><td>Fachlich</td><td>Paarbildung mit einer erfassten Gegenbewegung – V10 hat noch keinen freigegebenen Abgangsbeleg (Auslieferung bleibt gesperrt).</td><td><span class="tag t-niedrig">offen</span></td></tr>
   </tbody>
 </table>
@@ -117,7 +117,7 @@ Maßgeblich bleiben <code>docs/TASKS.md</code> und <code>docs/Parserauftrag.md</
   <p>Wiederkehrende Lastschriften tragen 2009 jeden Monat dieselbe Kennung. Der Parser liefert sie als erkannte
   Bankreferenz (<code>RECOGNIZED</code>), obwohl sie keinen einzelnen Vorgang bezeichnet. V10 fängt das seit V10-132
   ab (nur Finanzreport-Buchungen an verschiedenen Buchungstagen). Sauber wäre: der Parser gibt sie nicht als
-  Buchungsreferenz aus. <em>Noch nicht in <code>docs/Parserauftrag.md</code> eingetragen.</em></p>
+  Buchungsreferenz aus. Eingetragen als Auftrag 4.27 in <code>docs/Parserauftrag.md</code>.</p>
 </div>
 <div class="table-wrap">
 <table>

@@ -512,6 +512,14 @@ Vorschläge in Umsetzungsreihenfolge (jeweils mit Feldfundstelle, synthetischen 
 
 **Stand Parser 0.11.0 (13. November 2026):** teilweise. `TaxComponent.evidence_ids` ergänzt, Baader setzt die Fundstelle je Steuerart. **Parser 0.11.2:** Baader liest „Zahltag“ als Zufluss: `accrual_date` und Steuerjahr mit eigener Fundstelle (ohne Zahltag bleibt das Steuerjahr der Vorabpauschale unbekannt); kein erfundener Buchungstag mehr. Lokal geprüft an 9 Vorabpauschalen und 49 Dividenden (Steuerjahr unverändert). Nicht übernommen: Baader-„Steuertöpfe vorher/nachher“ (unvollständig für `TaxYearState`) und Zahlungszeitraum.
 
+### 4.27 Finanzreport 2008/2009: Kennung „ID … / …“ ist keine Buchungsreferenz (offen, 14. November 2026)
+
+**Befund (Nutzerbefund V10-132, Finanzreports 01/02 2009):** Wiederkehrende Lastschriften tragen in alten Finanzreports jeden Monat dieselbe Kennung der Form „ID <Ziffern> / <Ziffern>“ (Mandats-/Gläubigerbezug). Der Parser liefert sie als `bank_reference` mit Status `RECOGNIZED`. Sie bezeichnet aber keinen einzelnen Vorgang; gleiche Kennung an verschiedenen Buchungstagen sind verschiedene Buchungen. V10 fängt das seit V10-132 ab (gleiche Referenz in Finanzreport-Buchungen an verschiedenen Buchungstagen gilt als nicht eindeutig).
+
+**Auftrag:** Diese Kennung nicht als vorgangsbezogene Buchungsreferenz mit `RECOGNIZED` ausgeben. Vorschlag: Text unverändert in `purpose`/Originaltext belassen und `bank_reference` unbekannt lassen, oder als eigene, klar typisierte Mandats-/Wiederholungskennung mit Fundstelle transportieren. Keine Ableitung einer Referenz aus Datum oder Betrag.
+
+**Prüfung/Abnahme:** synthetische Finanzreports mit derselben Kennung in zwei Monaten (zwei Buchungen, keine gemeinsame `RECOGNIZED`-Referenz), eine echte Buchungsreferenz späterer Layouts bleibt `RECOGNIZED`; Korpusvergleich 2007–2010 gegen den aktuellen Pin (nur Zählungen).
+
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 
 Nach Auswahl eines konkreten Kandidaten:
