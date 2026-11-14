@@ -13,7 +13,7 @@ import sqlite3
 import subprocess
 from urllib.parse import urlsplit
 
-from flask import Flask, Response, abort, current_app, flash, g, redirect, render_template, request, send_file, session, url_for
+from flask import Flask, Response, abort, current_app, flash, g, has_request_context, redirect, render_template, request, send_file, session, url_for
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from portman_v10.application.contracts import (
@@ -149,11 +149,31 @@ def _git_value(*arguments: str) -> str:
         return "unbekannt"
 
 
+def _request_memo(kind: str, key, load):
+    """Performance 14. November 2026: unveränderliche Stammdaten-/Buchungsabrufe je Anfrage nur einmal laden.
+
+    Die Prüfseite fragte sonst für hunderte Kandidaten dieselben Konten, Instrumente und Zielvorgänge einzeln ab
+    (jede Abfrage mit eigener Datenbankverbindung). Außerhalb einer Anfrage wird nicht zwischengespeichert."""
+    if not has_request_context():
+        return load()
+    memo = g.setdefault("lookup_memo", {})
+    slot = (kind, key)
+    if slot not in memo:
+        try:
+            memo[slot] = (True, load())
+        except ApplicationError as error:
+            memo[slot] = (False, error)
+    ok, value = memo[slot]
+    if not ok:
+        raise value
+    return value
+
+
 def _account_label(workflow: ImportWorkflow, account_id: str | None) -> str:
     if not account_id:
         return "Zuordnung offen"
     try:
-        account = workflow.get_account(account_id)
+        account = _request_memo("account", account_id, lambda: workflow.get_account(account_id))
     except ApplicationError:
         return "Konto nicht verfügbar"
     return account.name
@@ -192,14 +212,21 @@ def _link_target_ids(item) -> tuple[str, ...]:
 
 
 def _link_targets(workflow: ImportWorkflow, item):
-    """V10-51: Zielvorgänge zur ausdrücklichen Auswahl; Anzeige aus get_transaction, ohne eigene Trefferregel."""
+    """V10-51: Zielvorgänge zur ausdrücklichen Auswahl; Anzeige aus get_transaction, ohne eigene Trefferregel.
+
+    Performance 14. November 2026: Die Vorschau enthält die Zusammenfassung der Ziele bereits (Dublettenprüfung);
+    nur ältere Vorschauen ohne Beschreibung laden das Ziel einzeln nach."""
+    prepared = {target.event_id: target for target in getattr(item, "link_targets", ()) if target.description is not None}
     targets = []
     for event_id in _link_target_ids(item):
         label = f"Vorgang {event_id[:8]}"
-        try:
-            summary = workflow.get_transaction(event_id).summary
-        except (ApplicationError, AttributeError):
-            summary = None
+        if event_id in prepared:
+            summary = prepared[event_id]
+        else:
+            try:
+                summary = _request_memo("transaction", event_id, lambda: workflow.get_transaction(event_id)).summary
+            except (ApplicationError, AttributeError):
+                summary = None
         if summary is not None:
             amount = f"{summary.amount.text} {summary.currency}" if summary.amount is not None and summary.currency else "Betrag siehe Details"
             label = " · ".join(value for value in (
@@ -221,7 +248,8 @@ def _instrument_summaries(workflow: ImportWorkflow, item):
         master = None
         if movement.instrument_id:
             try:
-                master = workflow.get_instrument(movement.instrument_id)
+                instrument_id = movement.instrument_id
+                master = _request_memo("instrument", instrument_id, lambda: workflow.get_instrument(instrument_id))
             except ApplicationError:
                 master = None
         name = movement.instrument_name or (master.name if master else None)
@@ -256,7 +284,7 @@ def _instrument_summaries(workflow: ImportWorkflow, item):
         master = None
         if instrument_id:
             try:
-                master = workflow.get_instrument(instrument_id)
+                master = _request_memo("instrument", instrument_id, lambda: workflow.get_instrument(instrument_id))
             except ApplicationError:
                 master = None
         name = references.get("security_name") or (master.name if master else None)

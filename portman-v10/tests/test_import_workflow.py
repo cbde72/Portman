@@ -1467,6 +1467,15 @@ Verwahrart: Girosammelverwahrung"""
                          (target_summary.kind, target_summary.booking_date, target_summary.amount,
                           target_summary.currency, target_summary.account_ids))
         self.assertTrue(target.reason)
+        # Performance 14. November 2026: Beschreibung liegt in der Vorschau; die Prüfseite lädt Ziele nicht einzeln nach.
+        self.assertEqual(target.description, target_summary.description)
+        from unittest.mock import patch as mock_patch
+
+        from portman_v10.web.server import create_app
+        with mock_patch.object(self.workflow, "get_transaction", side_effect=AssertionError("Ziel einzeln geladen")):
+            page = create_app(self.workflow).test_client().get(f"/jobs/{job.job_id}", follow_redirects=True)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(event_id, page.get_data(as_text=True))
         review = self.workflow.get_import_review_state(job.import_id)
         self.assertFalse(review.commit_ready)
         self.assertIsNone(review.items[0].automatic_action)

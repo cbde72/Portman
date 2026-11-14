@@ -62,7 +62,7 @@ def decode_preview(payload: str, *, revision: int | None = None, data_revision: 
         conflicts = tuple(Conflict(ErrorCode(c["code"]), c["message"], c["candidate_id"], c.get("related_event_id")) for c in item.get("conflicts", ()))
         link_targets = tuple(LinkTarget(target["event_id"], target["kind"], date.fromisoformat(target["booking_date"]),
                                         _exact(target.get("amount")), target.get("currency"),
-                                        tuple(target.get("account_ids", ())), target["reason"])
+                                        tuple(target.get("account_ids", ())), target["reason"], target.get("description"))
                              for target in item.get("link_targets", ()))
         amounts = tuple((a[0], _exact(a[1]), a[2]) for a in item.get("amounts", ()))
         snapshot_raw = item.get("report_snapshot")

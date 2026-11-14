@@ -2234,37 +2234,37 @@ class SQLiteStore:
 
     def preview_auto_action(self, item) -> tuple[str | None, str | None]:
         """Gibt dieselbe automatische Aktion zurück, die commit_import ohne Nutzerwahl nutzt."""
-        connection = self.connect()
-        try:
-            already = self._already_imported_action(connection, item)
-            if already is not None:
-                return already
-            if self._is_advance_tax_notice(item):
-                # V10-123: Vorabpauschale ohne Geldbewegung wird Steuerinformation am Instrument (keine Buchung).
-                return ("accept", None) if self._advance_tax_notice_ready(item) else ("park", None)
-            if self._is_tax_information_candidate(item):
-                # Steuermitteilung: mit passender Ertragsbuchung ausdrücklich zuordnen, sonst offener Beleg (V10-117).
-                targets = self._tax_information_target_ids(connection, item)
-                if not targets:
-                    return "park", None
-                # Genau ein Ziel: Vorschlag „link“; die Probeverknüpfung prüft der Commit (sonst offener Beleg).
-                return ("link", targets[0]) if len(targets) == 1 else (None, None)
-            try:
-                self._validate_import_candidate_targets(connection, item)
-            except ApplicationError:
-                return None, None
-            target = self._auto_finanzreport_link_target(connection, item)
-            if target:
-                return "link", target
-            if self._can_park_document_candidate(item):
+        with self._review_reader() as connection:
+            return self._preview_auto_action_with(connection, item)
+
+    def _preview_auto_action_with(self, connection, item) -> tuple[str | None, str | None]:
+        already = self._already_imported_action(connection, item)
+        if already is not None:
+            return already
+        if self._is_advance_tax_notice(item):
+            # V10-123: Vorabpauschale ohne Geldbewegung wird Steuerinformation am Instrument (keine Buchung).
+            return ("accept", None) if self._advance_tax_notice_ready(item) else ("park", None)
+        if self._is_tax_information_candidate(item):
+            # Steuermitteilung: mit passender Ertragsbuchung ausdrücklich zuordnen, sonst offener Beleg (V10-117).
+            targets = self._tax_information_target_ids(connection, item)
+            if not targets:
                 return "park", None
-            if self._can_accept_unmatched_finanzreport(item) or self._can_accept_unreferenced_comdirect_income(item):
-                return "create", None
-            if self._can_auto_accept_with_store(connection, item):
-                return "accept", None
+            # Genau ein Ziel: Vorschlag „link“; die Probeverknüpfung prüft der Commit (sonst offener Beleg).
+            return ("link", targets[0]) if len(targets) == 1 else (None, None)
+        try:
+            self._validate_import_candidate_targets(connection, item)
+        except ApplicationError:
             return None, None
-        finally:
-            connection.close()
+        target = self._auto_finanzreport_link_target(connection, item)
+        if target:
+            return "link", target
+        if self._can_park_document_candidate(item):
+            return "park", None
+        if self._can_accept_unmatched_finanzreport(item) or self._can_accept_unreferenced_comdirect_income(item):
+            return "create", None
+        if self._can_auto_accept_with_store(connection, item):
+            return "accept", None
+        return None, None
 
     @staticmethod
     def _already_imported_action(connection, item):
@@ -2367,11 +2367,8 @@ class SQLiteStore:
         }
 
     def validate_import_candidate_targets(self, item) -> None:
-        connection = self.connect()
-        try:
+        with self._review_reader() as connection:
             self._validate_import_candidate_targets(connection, item)
-        finally:
-            connection.close()
 
     @staticmethod
     def _is_released_booking_candidate(item) -> bool:
@@ -4560,9 +4557,31 @@ class SQLiteStore:
             yield
         finally:
             state.depth -= 1
-            if state.depth == 0 and getattr(state, "connection", None) is not None:
-                state.connection.close()
-                state.connection = None
+            if state.depth == 0:
+                for name in ("connection", "reader"):
+                    if getattr(state, name, None) is not None:
+                        getattr(state, name).close()
+                        setattr(state, name, None)
+
+    @contextmanager
+    def _review_reader(self) -> Iterator[sqlite3.Connection]:
+        """Performance 14. November 2026: rein lesende Prüfhelfer teilen innerhalb eines Prüfdurchlaufs eine Verbindung.
+
+        Jede neue Verbindung kostet rund 2,5 ms (Schema einlesen); die Prüfseite öffnete sonst tausende. Die Verbindung
+        bleibt ohne Transaktion (Autocommit), sieht also stets den aktuellen Stand. Außerhalb einer Session wie bisher."""
+        state = self._complement_snapshot
+        if getattr(state, "depth", 0) > 0:
+            if getattr(state, "reader", None) is None:
+                state.reader = self.connect()
+            if state.reader.in_transaction:
+                state.reader.rollback()
+            yield state.reader
+            return
+        connection = self.connect()
+        try:
+            yield connection
+        finally:
+            connection.close()
 
     def _complement_snapshot_connection(self) -> tuple[sqlite3.Connection, bool]:
         """Liefert (Snapshotverbindung, gehört dem Aufrufer). Innerhalb einer Session wird sie wiederverwendet."""

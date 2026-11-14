@@ -1832,7 +1832,7 @@ class ImportWorkflow:
                 if summary is None:
                     continue
                 link_targets.append(LinkTarget(event_id, summary.kind, summary.booking_date, summary.amount,
-                                               summary.currency, summary.account_ids, reason))
+                                               summary.currency, summary.account_ids, reason, summary.description))
             enriched.append(replace(item, link_targets=tuple(link_targets)))
         result = enriched
         return tuple(sorted(result, key=lambda value: (value.document_id, value.candidate_id)))

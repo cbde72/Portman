@@ -667,6 +667,8 @@ class LinkTarget:
     currency: str | None
     account_ids: tuple[str, ...]
     reason: str
+    # Buchungsbeschreibung des Ziels (TransactionSummary.description); None in älteren Vorschauen.
+    description: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
