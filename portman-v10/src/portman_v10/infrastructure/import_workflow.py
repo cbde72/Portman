@@ -1241,6 +1241,8 @@ class ImportWorkflow:
         results: list[ImportDocumentResult] = []
         items = []
         warnings = []
+        partial_items = []
+        classified_count = 0
         for index, document_id in enumerate(document_ids):
             if self._cancel_requested(job.job_id, cancel):
                 for remaining in document_ids[index:]:
@@ -1265,7 +1267,13 @@ class ImportWorkflow:
                     job = latest[0]
                 job = replace(job, progress=min(99, int((index + 1) * 100 / len(document_ids))), revision=job.revision + 1,
                               completed_documents=index + 1, cancel_requested=self._cancel_requested(job.job_id, cancel))
-                partial = ImportPreview(job.import_id, 1, self._data_revision(), tuple(self._classify_candidates(items, job.import_id)), tuple(results))
+                # Performance 14. November 2026: Der Zwischenstand ist nur Fortschrittsanzeige. Nur neu gelesene Kandidaten
+                # klassifizieren und anhängen (vorher alle bisherigen nach jedem Beleg: quadratischer Aufwand).
+                # Belegübergreifende Zusammenführung und alle verbindlichen Prüfungen folgen in der Endklassifikation unten.
+                partial_items.extend(self._classify_candidates(tuple(items[classified_count:]), job.import_id))
+                classified_count = len(items)
+                partial_items.sort(key=lambda value: (value.document_id, value.candidate_id))
+                partial = ImportPreview(job.import_id, 1, self._data_revision(), tuple(partial_items), tuple(results))
                 self.store.save_import_progress(job, tuple(results), encode_preview(partial), partial.data_revision)
         was_cancelled = self._cancel_requested(job.job_id, cancel)
         state = "cancelled" if was_cancelled else "needs_review" if any(r.status in {"parsed", "needs_review", "information", "unsupported", "duplicate_file"} for r in results) else "failed"
@@ -1376,16 +1384,21 @@ class ImportWorkflow:
             return self._classify_candidates_in_session(items, import_id)
 
     def _classify_candidates_in_session(self, items, import_id=None):
+        # Performance 14. November 2026: eine Leseverbindung je Durchlauf statt je Abfrage (jede neue Verbindung liest
+        # zuerst das gesamte Schema ein) und Buchungszusammenfassungen je Ziel nur einmal laden.
+        reader = self.store.connect()
+        try:
+            return self._classify_candidates_with(reader, items, import_id)
+        finally:
+            reader.close()
+
+    def _classify_candidates_with(self, reader, items, import_id=None):
         by_key = {}
         result = []
         # Wiederkehrende Reportreferenz an verschiedenen Tagen: keine Zusammenführung über die Referenz.
         recurring_references = self.store._recurring_report_reference_candidates(tuple(items))
         for item in sorted(items, key=lambda value: (value.document_id, value.candidate_id)):
-            connection = self.store.connect()
-            try:
-                linked_events = connection.execute("SELECT event_id,page_or_entry FROM event_documents WHERE document_id=? ORDER BY event_id", (item.document_id,)).fetchall()
-            finally:
-                connection.close()
+            linked_events = reader.execute("SELECT event_id,page_or_entry FROM event_documents WHERE document_id=? ORDER BY event_id", (item.document_id,)).fetchall()
             if linked_events:
                 matching = tuple(value[0] for value in linked_events if value[1] == item.candidate_id)
                 if len(matching) == 1:
@@ -1790,11 +1803,7 @@ class ImportWorkflow:
                 targets = {value.related_event_id for value in item.conflicts
                            if value.code == ErrorCode.POSSIBLE_DUPLICATE and value.related_event_id}
                 for target_id in sorted(targets):
-                    connection = self.store.connect()
-                    try:
-                        exists = connection.execute("SELECT 1 FROM events WHERE event_id=?", (target_id,)).fetchone()
-                    finally:
-                        connection.close()
+                    exists = reader.execute("SELECT 1 FROM events WHERE event_id=?", (target_id,)).fetchone()
                     if not exists:
                         continue
                     try:
@@ -1806,6 +1815,7 @@ class ImportWorkflow:
                 checked.append(item)
             result = checked
         enriched = []
+        summaries = {}
         for item in result:
             reasons = {}
             for conflict in item.conflicts:
@@ -1813,9 +1823,13 @@ class ImportWorkflow:
                     reasons.setdefault(conflict.related_event_id, conflict.message)
             link_targets = []
             for event_id, reason in sorted(reasons.items()):
-                try:
-                    summary = self.store.get_transaction(event_id).summary
-                except ApplicationError:
+                if event_id not in summaries:
+                    try:
+                        summaries[event_id] = self.store.get_transaction(event_id).summary
+                    except ApplicationError:
+                        summaries[event_id] = None
+                summary = summaries[event_id]
+                if summary is None:
                     continue
                 link_targets.append(LinkTarget(event_id, summary.kind, summary.booking_date, summary.amount,
                                                summary.currency, summary.account_ids, reason))
