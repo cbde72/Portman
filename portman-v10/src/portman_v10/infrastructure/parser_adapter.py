@@ -144,6 +144,15 @@ def _missing_codes(messages: tuple[str, ...]) -> tuple[str, ...]:
         codes.append(code)
     return tuple(codes)
 
+def _iban_from_reference(reference: str | None) -> str | None:
+    """IBAN aus der Kontoreferenz einer Geldbewegung; eine vorangestellte Beschriftung „IBAN“ (z. B. ING „IBAN DE…“)
+    gehört nicht zur Kennung. Andere Referenzen (Kontonummern) bleiben unberührt."""
+    text = re.sub(r"^IBAN[:\s]*", "", reference.strip(), flags=re.IGNORECASE) if reference else ""
+    if text.upper().startswith(("DE", "AT", "CH", "FR", "NL", "BE", "LU", "GB")):
+        return "".join(text.split())
+    return None
+
+
 _PARSER_BANK_CONTEXT = {
     "baader.pdf": "Baader Bank",
     "user.ing-wertpapiere": "ING",
@@ -950,8 +959,8 @@ class PortmanParserAdapter:
             raw_card_last_four = _value(source_section.card_last_four.value) if source_section else None
             card_last_four = str(raw_card_last_four) if raw_card_last_four is not None else None
             iban = _value(source_account.iban.value) if source_account else None
-            if not iban and movement.account_ref and movement.account_ref.strip().upper().startswith(("DE", "AT", "CH", "FR", "NL", "BE", "LU", "GB")):
-                iban = "".join(movement.account_ref.split())
+            if not iban:
+                iban = _iban_from_reference(movement.account_ref)
             if iban:
                 matches = self.store.match_account_identifier("iban", str(bank_context).casefold() if bank_context else None, iban)
                 if len(matches) == 1:
