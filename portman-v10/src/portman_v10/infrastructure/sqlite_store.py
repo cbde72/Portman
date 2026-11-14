@@ -1770,7 +1770,8 @@ class SQLiteStore:
                     context = None
                 existing = None
                 if reference and context:
-                    rows = connection.execute("SELECT event_id FROM events WHERE reference_context=? AND bank_reference=? ORDER BY event_id", (context, reference.strip())).fetchall()
+                    rows = connection.execute("SELECT event_id,kind,booking_date FROM events WHERE reference_context=? AND bank_reference=? ORDER BY event_id", (context, reference.strip())).fetchall()
+                    rows = self._report_reference_rows_same_day(item, rows)
                     if len(rows) > 1:
                         raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Bankreferenz ist im Kontokontext nicht eindeutig")
                     existing = rows[0][0] if rows else None
@@ -1809,7 +1810,7 @@ class SQLiteStore:
                     if item.candidate_id in ambiguous_references:
                         connection.execute(
                             "INSERT OR IGNORE INTO event_completeness_items(item_id,event_id,item_text,item_kind,source_import_id) VALUES(?,?,?,'notice',?)",
-                            (uuid4().hex, event_id, "Bankreferenz ist im Beleg mehrfach vergeben (verschiedene Beträge); "
+                            (uuid4().hex, event_id, "Bankreferenz ist mehrfach vergeben (verschiedene Beträge oder Buchungstage); "
                              "sie wird nicht zur Dublettenerkennung genutzt", command.import_id))
                     created.append(event_id)
 
@@ -2532,14 +2533,47 @@ class SQLiteStore:
         return grouped
 
     @staticmethod
+    def _is_report_cash_booking(item) -> bool:
+        return (item.plugin_id, item.handler_id, item.kind) == ("comdirect.finanzreport", "finanzreport", "CASH_BOOKING")
+
+    @staticmethod
+    def _report_reference_rows_same_day(item, rows):
+        """Nutzerbefund 14.11.: Wiederkehrende Lastschriften (2009) tragen jeden Monat dieselbe Kennung „ID … / …“.
+
+        Dieselbe Reportbuchung erscheint in einem weiteren Report immer mit demselben Buchungstag. Für eine
+        Finanzreport-Buchung zählt eine vorhandene Reportbuchung mit gleicher Referenz, aber anderem Buchungstag,
+        daher nicht als derselbe Vorgang. Andere Vorgangsarten (Zweitbelege mit Handels-/Valutadatum) bleiben unberührt."""
+        if not SQLiteStore._is_report_cash_booking(item):
+            return tuple(rows)
+        days = {movement.date.isoformat() for movement in item.movements if movement.movement_type == "cash" and movement.date}
+        return tuple(row for row in rows if row["kind"] != "CASH_BOOKING" or row["booking_date"] in days)
+
+    @staticmethod
+    def _recurring_report_reference_candidates(items) -> frozenset[str]:
+        """Finanzreport-Buchungen mit gleicher Referenz an paarweise verschiedenen Buchungstagen (Nutzerbefund 14.11.)."""
+        result = set()
+        for group in SQLiteStore._bank_reference_groups(items).values():
+            if len(group) < 2 or not all(SQLiteStore._is_report_cash_booking(item) for item in group):
+                continue
+            days = [tuple(sorted({movement.date for movement in item.movements
+                                  if movement.movement_type == "cash" and movement.date})) for item in group]
+            if all(len(value) == 1 for value in days) and len(set(days)) == len(group):
+                result.update(item.candidate_id for item in group)
+        return frozenset(result)
+
+    @staticmethod
     def _ambiguous_document_reference_candidates(items) -> frozenset[str]:
         """Nutzerbefund 13.11.: Die Bank vergibt dieselbe Referenz mehrfach im selben Beleg (z. B. zwei Lastschriften).
 
         Gleiche Referenz, gleicher Beleg, paarweise verschiedene Geldbewegungen → zwei Vorgänge; die Referenz ist dann
-        nicht eindeutig und wird nicht zur Dublettenerkennung genutzt."""
+        nicht eindeutig und wird nicht zur Dublettenerkennung genutzt. Ebenso (Nutzerbefund 14.11.) gleiche Referenz
+        in Finanzreport-Buchungen an paarweise verschiedenen Buchungstagen (wiederkehrende Lastschrift)."""
         result = set()
         for group in SQLiteStore._bank_reference_groups(items).values():
-            if len(group) < 2 or len({item.document_id for item in group}) != 1:
+            if len(group) < 2:
+                continue
+            recurring = SQLiteStore._recurring_report_reference_candidates(group)
+            if len({item.document_id for item in group}) != 1 and not recurring:
                 continue
             signatures = [tuple(sorted((movement.account_id, movement.currency, movement.amount.text if movement.amount else None,
                                         movement.date.isoformat() if movement.date else None)

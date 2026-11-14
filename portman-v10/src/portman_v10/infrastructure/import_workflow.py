@@ -1370,6 +1370,8 @@ class ImportWorkflow:
         """Sichere Referenzen und exakte Belegergänzungen zu vorhandenen Bewegungen klassifizieren."""
         by_key = {}
         result = []
+        # Wiederkehrende Reportreferenz an verschiedenen Tagen: keine Zusammenführung über die Referenz.
+        recurring_references = self.store._recurring_report_reference_candidates(tuple(items))
         for item in sorted(items, key=lambda value: (value.document_id, value.candidate_id)):
             connection = self.store.connect()
             try:
@@ -1405,7 +1407,8 @@ class ImportWorkflow:
             if key is not None:
                 connection = self.store.connect()
                 try:
-                    rows = connection.execute("SELECT event_id,kind,bank_reference,counterparty,purpose FROM events WHERE reference_context=? AND bank_reference=?", (key[0], key[1])).fetchall()
+                    rows = connection.execute("SELECT event_id,kind,booking_date,bank_reference,counterparty,purpose FROM events WHERE reference_context=? AND bank_reference=?", (key[0], key[1])).fetchall()
+                    rows = self.store._report_reference_rows_same_day(item, rows)
                     if rows and (item.plugin_id, item.handler_id, item.kind) == ("comdirect.finanzreport", "finanzreport", "CASH_BOOKING") and len(item.movements) == 1:
                         movement = item.movements[0]
                         if movement.movement_type == "cash" and movement.amount and movement.currency and movement.date:
@@ -1713,7 +1716,7 @@ class ImportWorkflow:
             reference_status = dict(item.references).get("bank_reference_status")
             cash_accounts = sorted(self.store._reference_context_accounts(item))
             key = (cash_accounts[0], reference.strip()) if reference and reference_status == "RECOGNIZED" and len(cash_accounts) == 1 else None
-            if key is None:
+            if key is None or item.candidate_id in recurring_references:
                 result.append(item)
                 continue
             previous = by_key.get(key)

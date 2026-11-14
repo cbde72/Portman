@@ -5292,6 +5292,46 @@ Depotgesamtwert 20,00 EUR"""
         for event_id in committed.created_event_ids:
             self.assertTrue(any("mehrfach vergeben" in notice for notice in self.workflow.get_transaction(event_id).summary.notices))
 
+    def test_recurring_report_reference_on_different_days_books_each_month(self):
+        """Nutzerbefund 14.11.: Monatliche Lastschrift 2009 trägt in jedem Finanzreport dieselbe Kennung „ID … / …“."""
+        from dataclasses import replace
+        from portman_v10.infrastructure.preview_codec import encode_preview
+
+        def report_item(base, document_id, day, suffix):
+            cash = next(value for value in base.movements if value.movement_type == "cash")
+            return replace(base, candidate_id=f"{document_id}:recurring-{suffix}", document_id=document_id,
+                           plugin_id="comdirect.finanzreport", handler_id="finanzreport", kind="CASH_BOOKING",
+                           suggested_kind="CASH_BOOKING", review_status="complete_candidate", missing_fields=(), missing_codes=(),
+                           warnings=(), conflicts=(), disposition="unclassified", instrument_ids=(), instrument_resolution="not_applicable",
+                           movements=(replace(cash, amount=ExactValue("-12"), date=day, status="ACTUAL",
+                                              account_assignment="exact_identifier"),),
+                           references=(("bank_reference", "ID 100000001 / 2000001"), ("bank_reference_status", "RECOGNIZED")))
+
+        def run(names_days, request_id):
+            uploads = [self._upload(COMDIRECT_BUY + f"\nMonat {name}", name) for name, _day in names_days]
+            job = self.workflow.wait(self.workflow.start_import(ImportStart(tuple(value.document.document_id for value in uploads))).job_id, 10)
+            preview = self.workflow.get_import_preview(job.import_id)
+            base = preview.items[0]
+            items = tuple(report_item(base, upload.document.document_id, day, index)
+                          for index, (upload, (_name, day)) in enumerate(zip(uploads, names_days)))
+            self.store.replace_import_preview_items(job.import_id, preview.revision, encode_preview(replace(preview, items=items)))
+            preview = self.workflow.get_import_preview(job.import_id)
+            self.assertFalse(any(item.conflicts for item in preview.items), [item.conflicts for item in preview.items])
+            current = preview.revision
+            for item in preview.items:
+                current = self.workflow.resolve_import_item(
+                    job.import_id, ConflictDecision(item.candidate_id, "accept", candidate_revision=item.revision), current).revision
+            review = self.workflow.get_import_review_state(job.import_id)
+            self.assertTrue(review.commit_ready, [state.blocker_message for state in review.items])
+            return self.workflow.commit_import(CommitImport(job.import_id, current, request_id))
+
+        committed = run((("report-2009-02.pdf", date(2009, 2, 2)), ("report-2009-03.pdf", date(2009, 3, 2))), "recurring-1")
+        self.assertEqual(len(committed.created_event_ids), 2, "zwei Monate, zwei Buchungen")
+        # Ein späterer Monat allein wird nicht als Zweitbeleg einer früheren Monatsbuchung behandelt.
+        later = run((("report-2009-04.pdf", date(2009, 4, 1)),), "recurring-2")
+        self.assertEqual(len(later.created_event_ids), 1)
+        self.assertEqual(later.linked_event_ids, ())
+
     @patch("portman_v10.infrastructure.document_storage.os.link",
            side_effect=lambda source, destination: Path(destination).write_bytes(Path(source).read_bytes()))
     def test_review_link_resolution_checks_the_selected_target(self, _link):
