@@ -378,6 +378,10 @@ class ImportWorkflow:
         return tuple(updated_items), tuple(updated_documents)
 
     def get_import_review_state(self, import_id: str) -> ImportReviewState:
+        with self.store.complement_preview_session():
+            return self._get_import_review_state(import_id)
+
+    def _get_import_review_state(self, import_id: str) -> ImportReviewState:
         preview = self.get_import_preview(import_id)
         guard = self.store.load_import_review_guard(import_id)
         commit_blocker_code = None
@@ -1368,6 +1372,10 @@ class ImportWorkflow:
 
     def _classify_candidates(self, items, import_id=None):
         """Sichere Referenzen und exakte Belegergänzungen zu vorhandenen Bewegungen klassifizieren."""
+        with self.store.complement_preview_session():
+            return self._classify_candidates_in_session(items, import_id)
+
+    def _classify_candidates_in_session(self, items, import_id=None):
         by_key = {}
         result = []
         # Wiederkehrende Reportreferenz an verschiedenen Tagen: keine Zusammenführung über die Referenz.

@@ -9,6 +9,7 @@ from hashlib import sha256
 import getpass
 import json
 import socket
+import threading
 import unicodedata
 from typing import Literal
 from pathlib import Path
@@ -399,6 +400,8 @@ class SQLiteStore:
     def __init__(self, path: str | Path, migrations_dir: str | Path | None = None, *, actor_id: str | None = None, device_id: str | None = None):
         self.path = Path(path)
         self.migrations_dir = Path(migrations_dir) if migrations_dir else Path(str(files("portman_v10.infrastructure.migrations")))
+        # Je Thread: Datenbankkopie für Ergänzungsprobeläufe innerhalb eines Prüfdurchlaufs (complement_preview_session).
+        self._complement_snapshot = threading.local()
         local_actor = getpass.getuser().strip() or None
         local_device = socket.gethostname().strip() or None
         self.actor_id = actor_id.strip() if actor_id and actor_id.strip() else local_actor
@@ -4525,12 +4528,46 @@ class SQLiteStore:
             updated = connection.execute("SELECT * FROM document_assignments WHERE assignment_id=?", (command.assignment_id,)).fetchone()
             return self._assignment_record(connection, updated, self._decode_assignment_item(updated["candidate_json"]))
 
-    def preview_complement_link(self, item, event_id: str, import_id: str) -> None:
-        """Prüft dieselbe Ergänzungslogik wie der Commit auf einem temporären Datenbanksnapshot."""
+    @contextmanager
+    def complement_preview_session(self) -> Iterator[None]:
+        """Performance 14. November 2026: Ein Datenbanksnapshot je Prüfdurchlauf statt je Kandidat.
+
+        Vorher kopierte jeder Ergänzungsprobelauf die gesamte Datenbank in den Speicher (bei 600 Kandidaten
+        mehrere tausend Kopien). Jeder Probelauf wird per Savepoint vollständig zurückgerollt; die Kopie bleibt
+        daher unverändert und kann innerhalb des Durchlaufs wiederverwendet werden. Verschachtelung ist erlaubt."""
+        state = self._complement_snapshot
+        state.depth = getattr(state, "depth", 0) + 1
+        try:
+            yield
+        finally:
+            state.depth -= 1
+            if state.depth == 0 and getattr(state, "connection", None) is not None:
+                state.connection.close()
+                state.connection = None
+
+    def _complement_snapshot_connection(self) -> tuple[sqlite3.Connection, bool]:
+        """Liefert (Snapshotverbindung, gehört dem Aufrufer). Innerhalb einer Session wird sie wiederverwendet."""
+        state = self._complement_snapshot
+        if getattr(state, "depth", 0) > 0 and getattr(state, "connection", None) is not None:
+            return state.connection, False
         source = self.connect()
         connection = self._configure_connection(sqlite3.connect(":memory:", isolation_level=None))
         try:
             source.backup(connection)
+        except BaseException:
+            connection.close()
+            raise
+        finally:
+            source.close()
+        if getattr(state, "depth", 0) > 0:
+            state.connection = connection
+            return connection, False
+        return connection, True
+
+    def preview_complement_link(self, item, event_id: str, import_id: str) -> None:
+        """Prüft dieselbe Ergänzungslogik wie der Commit auf einem temporären Datenbanksnapshot."""
+        connection, owned = self._complement_snapshot_connection()
+        try:
             connection.execute("SAVEPOINT preview_complement")
             try:
                 item = self._align_income_to_text_target(connection, item, event_id)
@@ -4542,8 +4579,8 @@ class SQLiteStore:
             connection.execute("ROLLBACK TO preview_complement")
             connection.execute("RELEASE preview_complement")
         finally:
-            source.close()
-            connection.close()
+            if owned:
+                connection.close()
 
     def can_link_candidate(self, item, event_id: str, import_id: str) -> bool:
         """Prüft, ob der Commit die Ergänzung dieses Kandidaten an genau dieses Ereignis akzeptiert."""

@@ -853,7 +853,18 @@ def _review_items(workflow: ImportWorkflow, preview) -> dict:
 
     Gehört der Zustand zu einer anderen Vorschaurevision oder ist er nicht lesbar, liefert die Funktion nichts; die
     Oberfläche bietet dann nur die vorsichtigen Standardaktionen an, verbindlich bleibt der Commit.
+
+    Performance 14. November 2026: Innerhalb einer Anfrage wird der Zustand je Import, Vorschau- und Datenrevision
+    nur einmal berechnet (die Prüfseite fragte ihn sonst mehrfach ab).
     """
+    cache = g.setdefault("review_items_cache", {})
+    key = (preview.import_id, preview.revision, getattr(preview, "data_revision", None))
+    if key not in cache:
+        cache[key] = _load_review_items(workflow, preview)
+    return cache[key]
+
+
+def _load_review_items(workflow: ImportWorkflow, preview) -> dict:
     try:
         review = workflow.get_import_review_state(preview.import_id)
     except ApplicationError:

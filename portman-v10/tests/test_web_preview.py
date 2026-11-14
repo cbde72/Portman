@@ -66,6 +66,18 @@ class ImportWebPreviewTests(unittest.TestCase):
         self.assertIsNotNone(match)
         return match.group(1)
 
+    def test_review_page_computes_core_review_state_once_per_request(self):
+        """Performance 14. November 2026: Die Prüfseite berechnet den Kern-Prüfzustand nur einmal je Anfrage."""
+        from unittest.mock import patch
+
+        job, job_url = self._submit()
+        self.assertEqual(job.state, "needs_review")
+        original = self.workflow.get_import_review_state
+        with patch.object(self.workflow, "get_import_review_state", side_effect=original) as spy:
+            page = self.client.get(job_url, follow_redirects=True)
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(spy.call_count, 1)
+
     def test_upload_job_preview_original_and_no_booking(self):
         source = make_text_pdf(PURCHASE_TEXT + "\n<script>alert(1)</script>")
         job, job_url = self._submit(source, "<img src=x onerror=alert(1)>.pdf")
