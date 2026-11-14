@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Portman V10 – Bedienungsanleitung</title>
+<!--
+  Bedienungsanleitung der lokalen Web-Testoberfläche. Enthält keine echten Beträge, Belegnamen,
+  Konto-, Karten- oder Depotnummern. Beschriftungen entsprechen den Vorlagen unter
+  src/portman_v10/web/templates (Stand 14. November 2026).
+-->
+<style>
+:root {
+  --bg: #f7f7f5; --surface: #ffffff; --text: #1d1d1b; --muted: #5f5f5a; --line: #deded8;
+  --accent: #2f5d8a; --accent-bg: #eaf1f8; --ok: #067647; --ok-bg: #ecfdf3;
+  --warn: #b54708; --warn-bg: #fffaeb; --off: #475467; --off-bg: #f2f4f7;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161615; --surface: #1f1f1d; --text: #ececea; --muted: #a3a39d; --line: #34342f;
+    --accent: #8db8e3; --accent-bg: #1c2a38; --ok: #47cd89; --ok-bg: #0f2d1d;
+    --warn: #fdb022; --warn-bg: #36280c; --off: #b0b8c4; --off-bg: #262a30;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161615; --surface: #1f1f1d; --text: #ececea; --muted: #a3a39d; --line: #34342f;
+  --accent: #8db8e3; --accent-bg: #1c2a38; --ok: #47cd89; --ok-bg: #0f2d1d;
+  --warn: #fdb022; --warn-bg: #36280c; --off: #b0b8c4; --off-bg: #262a30;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 880px; margin: 0 auto; padding: 32px 16px 64px; }
+h1 { font-size: 1.75rem; margin: 0 0 4px; }
+h2 { font-size: 1.25rem; margin: 44px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.03rem; margin: 22px 0 6px; }
+p { margin: 0 0 10px; }
+.meta { color: var(--muted); font-size: .92rem; }
+nav.toc { margin: 20px 0 0; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; }
+nav.toc ol { margin: 0; padding-left: 22px; columns: 2; column-gap: 28px; }
+nav.toc a { color: var(--accent); text-decoration: none; }
+@media (max-width: 560px) { nav.toc ol { columns: 1; } }
+ol.steps { padding-left: 22px; margin: 6px 0 12px; }
+ol.steps li { margin: 4px 0; }
+ul { margin: 4px 0 10px; padding-left: 20px; }
+li { margin: 2px 0; }
+.btn { display: inline-block; font-size: .88em; font-weight: 600; color: var(--accent); background: var(--accent-bg);
+  border-radius: 6px; padding: 0 7px; white-space: nowrap; }
+.note { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--accent);
+  border-radius: 8px; padding: 10px 14px; margin: 10px 0; }
+.note.warn { border-left-color: var(--warn); }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line); font-size: .94rem; margin: 6px 0 12px; }
+th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: .85rem; color: var(--muted); font-weight: 600; }
+tr:last-child td { border-bottom: 0; }
+code { font: .87em ui-monospace, "Cascadia Code", Consolas, monospace; background: var(--off-bg); padding: 1px 5px; border-radius: 4px; }
+.tag { display: inline-block; font-size: .78rem; font-weight: 600; border-radius: 6px; padding: 1px 8px; white-space: nowrap; }
+.t-ok { color: var(--ok); background: var(--ok-bg); }
+.t-warn { color: var(--warn); background: var(--warn-bg); }
+.t-off { color: var(--off); background: var(--off-bg); }
+dl.faq dt { font-weight: 600; margin-top: 14px; }
+dl.faq dd { margin: 4px 0 0; }
+</style>
+</head>
+<body>
+<main>
+<h1>Portman V10 – Bedienungsanleitung</h1>
+<p class="meta">Lokale Web-Testoberfläche · Stand 14. November 2026. Schaltflächen sind so
+<span class="btn">hervorgehoben</span> wie sie in der Oberfläche heißen. Siehe auch
+<a href="Gesamtueberblick.html">Gesamtüberblick</a> und <a href="Offene-Punkte.html">Offene Punkte</a>.</p>
+
+<nav class="toc" aria-label="Inhalt"><ol>
+  <li><a href="#start">Starten</a></li>
+  <li><a href="#navigation">Navigation</a></li>
+  <li><a href="#konten">Konten und Depots anlegen</a></li>
+  <li><a href="#import">Belege importieren</a></li>
+  <li><a href="#pruefen">Vorschau prüfen</a></li>
+  <li><a href="#uebernehmen">Übernehmen</a></li>
+  <li><a href="#belege">Belege nachträglich zuordnen</a></li>
+  <li><a href="#storno">Storno zuordnen</a></li>
+  <li><a href="#uebertraege">Überträge</a></li>
+  <li><a href="#buchungen">Buchungen suchen</a></li>
+  <li><a href="#bestand">Übersicht und Depots</a></li>
+  <li><a href="#instrumente">Instrumente</a></li>
+  <li><a href="#steuern">Freistellung und Steuern</a></li>
+  <li><a href="#kategorien">Kategorien und Regeln</a></li>
+  <li><a href="#ruecknahme">Rücknehmen und Löschen</a></li>
+  <li><a href="#probleme">Häufige Meldungen</a></li>
+</ol></nav>
+
+<h2 id="start">1. Starten</h2>
+<ol class="steps">
+  <li>PowerShell im Paketordner <code>portman-v10</code> öffnen.</li>
+  <li><code>.\start_v10_web.ps1</code> ausführen. Der Server läuft nur lokal auf <code>127.0.0.1:8765</code>;
+  der Browser öffnet sich, sobald der Server bereit ist.</li>
+  <li>Oben auf jeder Seite prüfen: Branch, Commit und Datenbankprofil. Das Profil liegt unter <code>data/</code>
+  und ist von echten Daten anderer Programme getrennt.</li>
+  <li>Beenden mit <kbd>Strg</kbd>+<kbd>C</kbd> im PowerShell-Fenster. Nach Code-Änderungen den Server neu starten.</li>
+</ol>
+<div class="note warn">Ein Neustart während eines laufenden Imports bricht diesen ab (Status „Fehlgeschlagen“, Fehlercode <code>JOB_INTERRUPTED</code>).
+Den Import danach einfach erneut starten.</div>
+
+<h2 id="navigation">2. Navigation</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th>Menüpunkt</th><th>Wofür</th></tr></thead>
+  <tbody>
+    <tr><td>Import</td><td>PDFs oder Ordner auswählen und Importvorschau starten</td></tr>
+    <tr><td>Importe</td><td>Alle Importe mit Status; Vorschauen öffnen, verwerfen, zurücknehmen, löschen, nachträglich auswerten</td></tr>
+    <tr><td>Übersicht</td><td>Kontostände an einem Stichtag, zuletzt importierte Belege</td></tr>
+    <tr><td>Buchungen</td><td>Alle Buchungen durchsuchen und filtern</td></tr>
+    <tr><td>Depots</td><td>Depotübersicht am Stichtag: Bank-, berechneter Bestand, Abweichung, Wert</td></tr>
+    <tr><td>Konten &amp; Depots</td><td>Konten anlegen, bearbeiten, umbenennen, deaktivieren, löschen</td></tr>
+    <tr><td>Instrumente</td><td>Wertpapiere pflegen, OpenFIGI-Vorschläge, Kosten und Ergebnis</td></tr>
+    <tr><td>Kategorien</td><td>Eigene Kategorien und Gegenparteiregeln</td></tr>
+    <tr><td>Überträge</td><td>Vorschläge für Umbuchungen zwischen eigenen Konten</td></tr>
+    <tr><td>Belege</td><td>Zweitbelege (Abrechnung, Steuermitteilung) Buchungen zuordnen</td></tr>
+    <tr><td>Freistellung</td><td>Steuerbezüge, Freistellungsaufträge, Steuerübersicht je Jahr</td></tr>
+  </tbody>
+</table></div>
+<p>Eine rote Zahl am Menüpunkt zeigt offene Arbeit an, etwa ungeprüfte Belege.</p>
+
+<h2 id="konten">3. Konten und Depots anlegen</h2>
+<p>Am besten vor dem ersten Import, damit Belege automatisch zugeordnet werden.</p>
+<ol class="steps">
+  <li><strong>Konten &amp; Depots</strong> → Bereich „Neues Konto anlegen“.</li>
+  <li><strong>Geldkonto</strong> (Giro, Verrechnung, Tagesgeld …): Name, Bank, Typ, Währung und IBAN. Bank und BIC
+  werden aus der IBAN vorgeschlagen, wenn die Bankleitzahlendatei im Profil liegt.</li>
+  <li><strong>Kreditkarte</strong>: wie ein Geldkonto, statt IBAN die Kartennummer (es genügen die letzten vier Ziffern zur Zuordnung).</li>
+  <li><strong>Depot</strong>: Name, Bank, Depotnummer und Referenzkonto (das Verrechnungs- bzw. Girokonto).</li>
+  <li><span class="btn">Anlegen</span>. Weitere Verrechnungskonten später auf der Kontoseite mit
+  <span class="btn">Verrechnungskonto hinzufügen</span>; eines davon <span class="btn">Als Standard</span>.</li>
+</ol>
+<h3>Auf der Kontoseite</h3>
+<ul>
+  <li><span class="btn">Eröffnungsbestand erfassen</span> – Startsaldo oder Startbestand zu einem Datum. Ohne Eröffnung
+  oder Finanzreport zeigt V10 den Bestand als „unbekannt“, nicht als null.</li>
+  <li><span class="btn">Konto umbenennen</span> – jederzeit möglich.</li>
+  <li><span class="btn">Konto deaktivieren</span> – Konto verschwindet aus der Auswahl, Buchungen bleiben durchsuchbar.</li>
+  <li><span class="btn">Konto endgültig löschen</span> – nur möglich, wenn nichts daran hängt (keine Buchungen, Eröffnungen, Reportbestände).</li>
+</ul>
+
+<h2 id="import">4. Belege importieren</h2>
+<ol class="steps">
+  <li><strong>Import</strong> öffnen.</li>
+  <li>PDF-Dateien wählen (je max. 50 MiB, mehrere möglich) oder <em>Ordner hinzufügen</em> – mehrfach möglich, jeder Ordner wird ein eigener Import. Dateien lassen sich auch hineinziehen.</li>
+  <li><span class="btn">Importvorschau starten</span>. Der Fortschritt erscheint auf der Importseite; danach öffnet sich die Prüfung.</li>
+</ol>
+<p>Ist ein Beleg schon importiert, fragt V10 nach: <span class="btn">Neuen Import überspringen</span> oder
+<span class="btn">Alten Import inklusive Buchungen überschreiben</span>.</p>
+<div class="note">Gebucht werden derzeit comdirect (Finanzreport, Kauf, Verkauf, Einlösung, Erträge, Steuermitteilung)
+und Baader (Kauf/Verkauf, Depoteinlieferung). ING, FNZ, Deka und weitere Baader-Belege erscheinen nur in der Vorschau.</div>
+
+<h2 id="pruefen">5. Vorschau prüfen</h2>
+<p>Die Seite <strong>Importprüfung</strong> zeigt jeden erkannten Vorgang als Kandidat mit Datum, Konto/Depot, Wertpapier,
+Betrag/Menge, Status und Prüfpunkten. Die <em>Tabellen-Vorschau</em> zeigt alles kompakt; ein Klick öffnet das Original-PDF.</p>
+<h3>Status eines Kandidaten</h3>
+<div class="table-wrap"><table>
+  <thead><tr><th>Anzeige</th><th>Bedeutung</th><th>Was tun</th></tr></thead>
+  <tbody>
+    <tr><td><span class="tag t-ok">automatisch: neue Buchung</span> / <span class="tag t-ok">Kandidat angenommen</span></td><td>Ohne Warnung – automatisch bzw. von dir angenommen</td><td>nichts</td></tr>
+    <tr><td><span class="tag t-ok">Als Ergänzungsbeleg zugeordnet</span></td><td>Dublette oder Ergänzung einer vorhandenen Buchung</td><td>nichts; wird als Beleg angehängt</td></tr>
+    <tr><td><span class="tag t-warn">Prüfung nötig</span></td><td>Warnung, z. B. Abweichung, einseitiger Depoteingang, mehrfach vergebene Referenz</td><td>Prüfpunkte lesen, dann annehmen oder ignorieren</td></tr>
+    <tr><td><span class="tag t-off">Zuordnung offen</span> bzw. Sperrgrund in den Prüfpunkten</td><td>z. B. Konto nicht zugeordnet, Instrument unbekannt, Datum fehlt</td><td>Ursache beheben (Konto zuordnen, Instrument anlegen) oder ignorieren</td></tr>
+    <tr><td><span class="tag t-off">Kandidat ignoriert</span></td><td>Wird nicht gebucht</td><td>–</td></tr>
+  </tbody>
+</table></div>
+<h3>Entscheidungen</h3>
+<ul>
+  <li><span class="btn">Kandidat annehmen</span> bzw. <span class="btn">Bestand annehmen</span> (Depotbestand laut Report).</li>
+  <li><span class="btn">Ignorieren (nicht buchen)</span> – der Vorgang wird nicht übernommen.</li>
+  <li><span class="btn">Bestehender Buchung zuordnen</span> / <span class="btn">Als Zweitbeleg zuordnen</span> – Beleg ergänzt eine vorhandene Buchung statt sie zu verdoppeln.</li>
+  <li><span class="btn">Als neue Buchung übernehmen (ohne Bankreferenz)</span> – für Reportzeilen ohne Treffer.</li>
+  <li><span class="btn">Konto zuordnen und merken</span> / <span class="btn">Depot zuordnen und merken</span> – für Kontoabschnitte
+  ohne IBAN (alte Finanzreports) oder unbekannte Depotnummern; V10 merkt sich die Zuordnung für spätere Belege.</li>
+</ul>
+<h3>Sammelaktionen</h3>
+<p><span class="btn">Alle Kandidaten annehmen</span>, <span class="btn">Alle ignorieren</span>,
+<span class="btn">Alle … Depotbestände laut Report annehmen</span>,
+<span class="btn">Alle … referenzlosen Reportzeilen als neue Buchung übernehmen</span>.
+Ein einseitiger Depoteingang wird nie per Sammelaktion angenommen – nur einzeln.</p>
+<p>Die <strong>Saldenkette</strong> je Konto zeigt, ob der neue Saldo eines Belegs zum alten Saldo des nächsten passt
+(Übereinstimmung, Abweichung, Lücke).</p>
+
+<h2 id="uebernehmen">6. Übernehmen</h2>
+<ol class="steps">
+  <li>Sind alle Kandidaten entschieden, wird <span class="btn">Übernehmen</span> aktiv.</li>
+  <li>Klicken. Buchungen, Belegherkunft und Bestände werden in einem Schritt geschrieben.</li>
+  <li>Der <strong>Übernahmebericht</strong> zeigt neue, ergänzte und übersprungene Vorgänge.</li>
+</ol>
+<p>Hat sich zwischenzeitlich der Datenstand geändert (anderer Import übernommen), bietet V10
+<span class="btn">Vorschau mit aktuellem Datenstand neu erstellen</span> an. Entscheidungen bleiben erhalten, soweit möglich.</p>
+
+<h2 id="belege">7. Belege nachträglich zuordnen</h2>
+<p>Unter <strong>Belege</strong> stehen Zweitbelege (Wertpapierabrechnung, Steuermitteilung, Ertragsgutschrift), die
+noch keiner Buchung zugeordnet sind, mit Vorschlägen.</p>
+<ul>
+  <li><span class="btn">Zuordnen</span> – Vorschlag übernehmen. <span class="btn">Verwerfen</span> – Vorschlag ablehnen.</li>
+  <li><span class="btn">Vorschläge aktualisieren</span> – neu suchen, z. B. nachdem der passende Finanzreport importiert wurde.</li>
+  <li><span class="btn">Gewählte Zuordnungen auflösen</span> / <span class="btn">Alle automatischen Zuordnungen auflösen</span> – falsche Zuordnung rückgängig machen.</li>
+</ul>
+
+<h2 id="storno">8. Storno zuordnen</h2>
+<p>Ein Storno (z. B. Dividendenstorno) zeigt in der Vorschau <span class="btn">Storno zuordnen</span>. Du wählst die
+Originalgutschrift und die tatsächliche Belastung; V10 bietet nur belegbare Paare an.</p>
+<div class="note">Liegt die Originalgutschrift im <em>selben</em> Import, meldet V10 das mit Dateinamen. Dann: Storno
+ignorieren, übernehmen, danach den Storno-Beleg erneut einreichen und zuordnen.</div>
+
+<h2 id="uebertraege">9. Überträge zwischen eigenen Konten</h2>
+<p><strong>Überträge</strong> schlägt Paare vor (Abgang auf Konto A, Zugang auf Konto B, gleicher Betrag, nahes Datum).
+<span class="btn">Als Übertrag verknüpfen</span> oder <span class="btn">Alle Überträge annehmen</span>. Bestätigungen lassen sich mit
+<span class="btn">Bestätigung aufheben</span> wieder lösen.</p>
+<p><strong>Depotübertrag (Baader-Einlieferung):</strong> wird als einseitiger Eingang mit Hinweis gebucht. Kommen die
+Stücke aus einem Depot, das du in V10 führst, dort die Auslieferung gesondert erfassen – sonst stehen die Stücke doppelt.</p>
+
+<h2 id="buchungen">10. Buchungen suchen</h2>
+<p><strong>Buchungen</strong> durchsucht alle Buchungen, auch die deaktivierter Konten. Filter lassen sich kombinieren:</p>
+<p>Freitext · Konto · Zeitraum von/bis · Betrag min/max · Währung · Art · Status · Gegenpartei · Verwendungszweck ·
+Wertpapier · Kategorie · nur aktive Konten.</p>
+<p>Die Liste lädt beim Scrollen automatisch nach. <span class="btn">Alle Treffer kopieren</span> kopiert das Ergebnis in die
+Zwischenablage. Ein Klick auf eine Buchung zeigt Details: Positionen, Belege mit Originaltext, Wertpapier,
+Anschaffungskosten bzw. Verkaufsergebnis nach FIFO, Kategorie und Zahlungsstrom-Einordnung.</p>
+
+<h2 id="bestand">11. Übersicht und Depots</h2>
+<ul>
+  <li><strong>Übersicht</strong>: Stände je Konto am gewählten Tag. Blättern per Tag, Woche, Monat, Jahr oder Datumsauswahl;
+  <em>Heute</em> springt zurück.</li>
+  <li><strong>Depots</strong>: je Depot und Wertpapier die Stückzahl <em>laut Bank</em> (letzter Report), <em>berechnet</em>
+  (fortgeschrieben mit Käufen/Verkäufen) und die <em>Abweichung</em>. Abweichungen werden nur angezeigt, nicht korrigiert.</li>
+</ul>
+
+<h2 id="instrumente">12. Instrumente</h2>
+<ul>
+  <li>Unbekannte Wertpapiere legt V10 beim Import aus ISIN/WKN automatisch an und markiert sie zur Prüfung.
+  Nach Kontrolle <span class="btn">Als geprüft markieren</span>.</li>
+  <li><span class="btn">Vorschlag von OpenFIGI holen</span> bzw. <span class="btn">OpenFIGI-Vorschläge für alle abrufen</span> –
+  Name und Art vorschlagen; mit <span class="btn">Ausgewählte Vorschläge übernehmen</span> bestätigen.</li>
+  <li>Die Instrumentseite zeigt Bestand am Stichtag, Buchungen sowie <em>Kosten und Ergebnis</em> je Depot.</li>
+</ul>
+
+<h2 id="steuern">13. Freistellung und Steuern</h2>
+<ol class="steps">
+  <li><span class="btn">Steuerbezug anlegen</span> (Bank und Inhaber).</li>
+  <li>Je Steuerjahr den Freistellungsauftrag erfassen: <span class="btn">Auftrag speichern</span>.</li>
+  <li>Die Seite zeigt den belegten Verbrauch laut Bank, den Quellenstand und die Steuerübersicht je Jahr und Monat
+  mit Abgleich zum Jahresstand der Bank.</li>
+</ol>
+
+<h2 id="kategorien">14. Kategorien und Regeln</h2>
+<p><strong>Kategorien</strong>: eigene Kategorien anlegen und umbenennen. Eine <em>Gegenparteiregel</em> ordnet Buchungen
+mit exakt dieser Gegenpartei künftig einer Kategorie zu; anlegen auch direkt aus einer Buchung mit
+<span class="btn">Regel anlegen</span>.</p>
+
+<h2 id="ruecknahme">15. Rücknehmen und Löschen</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th>Aktion</th><th>Wirkung</th></tr></thead>
+  <tbody>
+    <tr><td><span class="btn">Vorschau verwerfen</span></td><td>Noch nicht übernommene Vorschau verwerfen; nichts wurde gebucht.</td></tr>
+    <tr><td><span class="btn">Diesen Import zurücknehmen (Vorschau)</span></td><td>Zeigt erst die Auswirkungen, dann <span class="btn">Rücknahme ausführen</span>. Entfernt die Buchungen dieses Imports; manuelle Änderungen und anderweitig belegte Vorgänge bleiben.</td></tr>
+    <tr><td><span class="btn">Rücknahme der Auswahl prüfen</span> / <span class="btn">Rücknahme aller Importe prüfen</span></td><td>Wie oben für mehrere bzw. alle Importe. „Alle“ ist kein Datenbank-Reset: manuelle Daten bleiben.</td></tr>
+    <tr><td><span class="btn">Ausgewählte Importe löschen</span></td><td>Entfernt zurückgenommene oder abgebrochene Importe ganz aus der Liste. Danach kann der Beleg neu importiert werden.</td></tr>
+  </tbody>
+</table></div>
+<p>Hängen nach einer Rücknahme noch Buchungen am Import, bietet V10 <span class="btn">Verbliebene Buchungen zurücknehmen (Vorschau)</span> an.</p>
+
+<h2 id="probleme">16. Häufige Meldungen</h2>
+<dl class="faq">
+  <dt>„Übernehmen“ ist nicht aktiv</dt>
+  <dd>Es gibt noch unentschiedene oder gesperrte Kandidaten. Nach Status filtern; gesperrte Kandidaten ignorieren oder
+  die Ursache (Konto/Depot zuordnen, Instrument) beheben.</dd>
+  <dt>„Bankreferenz ist mehrfach vergeben … wird nicht zur Dublettenerkennung genutzt“</dt>
+  <dd>Nur ein Hinweis. Die Bank hat dieselbe Referenz mehrfach verwendet (im selben Beleg oder monatlich wiederkehrend);
+  beide Buchungen werden normal übernommen.</dd>
+  <dt>„Einseitiger Depoteingang“</dt>
+  <dd>Der Beleg nennt kein Quelldepot. Einzeln annehmen; ggf. die Auslieferung im Quelldepot selbst erfassen.</dd>
+  <dt>„Bestandsindex änderte sich während der Saldenprüfung“</dt>
+  <dd>Ein anderer Import wurde inzwischen übernommen. <span class="btn">Vorschau mit aktuellem Datenstand neu erstellen</span>, dann erneut übernehmen.</dd>
+  <dt>Import „Fehlgeschlagen“ mit <code>JOB_INTERRUPTED</code></dt>
+  <dd>Der Server wurde während des Imports beendet. Import erneut starten.</dd>
+  <dt>„Löschen nicht möglich“</dt>
+  <dd>Am Import hängen noch Buchungen oder Zuordnungen. Erst zurücknehmen bzw. verbliebene Buchungen zurücknehmen, dann löschen.</dd>
+  <dt>Bestand „unbekannt“</dt>
+  <dd>Für das Konto gibt es weder Eröffnungsbestand noch Finanzreport. Eröffnungsbestand erfassen oder Report importieren.</dd>
+</dl>
+</main>
+</body>
+</html>
