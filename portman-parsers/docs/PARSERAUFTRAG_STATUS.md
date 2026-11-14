@@ -327,3 +327,89 @@ die V10-Vorschau den Snapshot-Kandidaten („Instrument nicht eindeutig
 zugeordnet“, V10-Code `UNKNOWN`) und damit die Übernahme dieser Reports. Das ist
 eine V10-Entscheidung (Instrument anlegen oder Snapshot-Kandidat getrennt
 behandeln), keine Parseränderung.
+
+## Parser 0.11.0 – Vertragsprüfung 4.23–4.26 (13. November 2026)
+
+Paket `0.11.0`, API `0.13`, Ergebnisschema `1.15.0` (additiv; `1.14.0` und älter bleiben über
+`normalize_result_payload` lesbar). Synthetische Vertragstests: `tests/contract/test_payment_snapshot_contract.py`,
+`tests/unit/test_baader.py::test_advance_tax_components_carry_own_evidence_and_cash_stays_expected`.
+
+- [x] **4.23 Zahlungsstatus – Vertrag:** `CashStatus.UNKNOWN` ergänzt; `CashMovement.status_evidence_ids`,
+  `booking_date`/`value_date` mit je eigener Evidenz (bekannter Wert ohne Fundstelle bzw. Fundstelle ohne Wert
+  wird abgewiesen). Betrag (vorzeichenbehaftet = Richtung), Währung, `movement_type` und Gebühren/Steuern als
+  eigene `FeeEvent`/`TaxEvent`-Details bestanden bereits.
+  **Inventar Handlerausgaben:** `ACTUAL` – comdirect-Finanzreport/Kontoauszug, comdirect-Abrechnungen mit Konto
+  und Buchung (ohne Storno/Korrektur ohne Datum), comdirect_pp-Umsatzzeilen, Bank of Scotland; `EXPECTED` –
+  Baader (alle), ING Kauf/Verkauf/Dividende, FNZ-Umsatzabrechnung, Deka-Quartalsbericht, comdirect_pp-Abrechnung,
+  comdirect-Korrekturen/Stornos ohne belegte Buchung. Kein Handler gibt bisher `UNKNOWN` oder Status-/Datumsevidenz
+  je Geldbewegung aus; die Befüllung ist je Handler ein eigener Schritt (ING 5.1, FNZ V10-136, Deka V10-137).
+- [ ] **4.24 Baader-Depotübertrag – nur Befund:** Der Handler `depotuebertrag` liefert `TRANSFER_IN`/`TRANSFER_OUT`
+  mit Instrument (ISIN/WKN mit Fundstelle), Stückzahl, Valuta und stabiler Referenz (`EINLIEFERUNG-`/`AUSLIEFERUNG-`).
+  Lücken: Die Richtung stammt aus dem Text „Depoteinlieferung“ ohne eigene Fundstelle; Quell- und Zieldepot sind im
+  Vertrag nicht getrennt abbildbar (nur `depot_id` des eigenen Depots). Erweiterung erst nach der V10-Entscheidung
+  in V10-143 (einseitiger Eingang erlaubt oder Paar Pflicht).
+- [x] **4.25 Snapshot-Vollständigkeit – Vertrag:** `DepotSnapshot.completeness` (`SnapshotCompleteness`
+  `COMPLETE`/`INCOMPLETE`, sonst unbekannt) mit Pflichtfundstelle. Stichtag, Depotkennung, Positionen mit Kennung,
+  exakter Stückzahl und optionaler Bewertung trugen bereits Einzelfeldbelege. Alle Handler lassen die
+  Vollständigkeit vorerst unbekannt; die Befüllung (z. B. belegte Gesamtsumme über alle Positionen) ist je Layout
+  ein eigener Schritt.
+- [~] **4.26 Steuerinformation:** `TaxComponent.evidence_ids` ergänzt und im Baader-Handler je Steuerart gesetzt.
+  `TaxEvent` trägt Steuerjahr/Zuflusstag mit Evidenzfeldern, Instrument (ISIN) und Depot bereits. Offen im
+  Baader-Handler: Steuerjahr wird aus dem Valutajahr abgeleitet und ohne eigene Fundstelle ausgegeben,
+  `accrual_date` fehlt, Buchungstag = Valuta trotz `EXPECTED`; ein Storno einer Vorabpauschale wird mangels
+  geprüftem Originalbezug abgewiesen (kein Teilresultat). Korrektur erst nach Sichtung realer Layouts.
+
+Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff sauber. Wheel `0.11.0` gebaut.
+
+## Parser 0.11.1 – Snapshot-Vollständigkeit befüllt (4.25, 13. November 2026)
+
+- [x] comdirect-Finanzreport, Deka-Quartalsbericht, Baader-Quartalsaufstellung/Jahresdepotauszug setzen
+  `DepotSnapshot.completeness = COMPLETE`, Fundstelle ist die Gesamtwertzeile. Bedingung: ausgewiesener Gesamtwert =
+  exakte Positionssumme (Deka/Baader brechen bei Abweichung ohnehin ab); bei comdirect zusätzlich keine unerkannte
+  Positionszeile. Sonst bleibt die Aussage unbekannt (z. B. `DEPOT_TOTAL_MISMATCH`). `INCOMPLETE` gibt kein Handler aus,
+  weil kein Layout eine Teilliste ausdrücklich ausweist.
+- Lokaler Korpus (nur lesend, Kennzahlen): comdirect 183/183, Deka 35/35 (lose PDFs), Baader 13/13 Snapshots vollständig.
+- Prüfung: Parsersuite 417 bestanden (neue Assertions in `test_deka.py`, `test_baader.py`,
+  `test_comdirect_finanzreport_v10.py` inkl. Negativfall Summenabweichung); Ruff sauber; Wheel `0.11.1` gebaut.
+
+## Parser 0.12.1 – Baader-Dividendenstorno ohne fest eingetragene Belegdaten (14. November 2026)
+
+- [x] Die Tabelle `REVERSAL` im Baader-Plugin (ein geprüfter Echtbeleg mit Vorgangsnummer, Referenzen, ISIN, Stückzahl
+  und Beträgen) ist entfernt; der Regressionstest nutzt nur synthetische Werte. Hinweis: Die Werte bleiben in der
+  Git-Historie ab 0.7.0 enthalten; eine Historienbereinigung ist nicht erfolgt.
+- [x] Ein Baader-Storno ergibt immer `REVERSAL` mit umgekehrter Geldbewegung und belegter Stückzahl in
+  `reversal_details`. Der Beleg nennt keine Referenz des Originals; `reversal_of_event_id` bleibt daher leer (keine
+  geratene Verknüpfung). Nicht geprüfte Stornos werden nicht mehr abgewiesen. V10 nutzt die Verknüpfung nur zur Anzeige.
+- Lokaler Korpus (nur lesend): der einzige Baader-Dividendenstorno → `REVERSAL`, Belastung negativ, Stückzahl belegt,
+  keine Validierungsbefunde.
+- Prüfung: Parsersuite 432 bestanden; Ruff sauber; Wheel `0.12.1`.
+
+## Parser 0.12.0 – Depotübertrag: Richtung und Gegenstellen (4.24, 14. November 2026)
+
+- [x] Vertrag: `FinancialEvent.transfer_details` (`SecurityTransferDetails`) mit Richtung, Quell-/Zieldepot, ISIN,
+  vorzeichenloser Stückzahl, Übertragstag und Referenz – jede Angabe optional mit eigener Fundstelle. Unbekannte
+  Gegenstelle bleibt `UNKNOWN`; Richtung nie aus dem Vorzeichen; widersprechendes Stückvorzeichen, gleiche Quell-/
+  Zieldepotkennung und Angaben ohne Fundstelle werden abgewiesen. Schema 1.16.0 (1.15.0 → `transfer_details: null`),
+  API 0.14.
+- [x] Baader `depotuebertrag`: Richtung aus dem Titel („Depoteinlieferung“/„Depotauslieferung“, eigene Fundstelle);
+  das eigene Depot (Depot-Nr.) ist Ziel bzw. Quelle; die Gegenstelle nennt der Beleg nicht. Widersprüchliche Titel
+  werden abgewiesen. Übertragstag = Valuta, Referenz = „EINLIEFERUNG-/AUSLIEFERUNG-…“.
+- Fachliche Entscheidung V10 (V10-143, 14. November 2026): belegter einseitiger Eingang darf gespeichert werden; die
+  Buchungsregel bleibt im Verbraucher.
+- Lokaler Korpus (nur lesend): 1 Baader-Depoteinlieferung – Richtung INBOUND, Zieldepot, ISIN, Stückzahl, Übertragstag und Referenz belegt, Quelldepot unbekannt, keine Validierungsbefunde.
+- Nicht übernommen: Tabelle „Berücksichtigte Anschaffungsgeschäfte“ (Anschaffungskosten der Einlieferung) – kein
+  Vertragsfeld; nur bei konkretem V10-Bedarf.
+- Prüfung: Parsersuite 432 bestanden (synthetische Vertrags- und Handlertests); Wheel `0.12.0`.
+
+## Parser 0.11.2 – Baader-Steuerjahr und Zufluss (4.26, 13. November 2026)
+
+- [x] Baader `dividende`/`vorabpauschale`: „Zahltag: TT.MM.JJJJ“ ergibt `accrual_date` und `tax_year` (Jahr des Zuflusses)
+  mit eigener Fundstelle (`tax_accrual_date`), analog zur comdirect-Regel. Der „Zahlungszeitraum“ (Berechnungsjahr der
+  Vorabpauschale) ist nicht das Steuerjahr. Ohne Zahltag bleibt das Steuerjahr der Vorabpauschale unbekannt; Dividenden
+  behalten das bisherige Valutajahr ohne Fundstelle.
+- [x] `TaxEvent.booking_date` bleibt unbekannt (Beleg nennt keinen Buchungstag); `value_date` = Valuta.
+- Lokaler Korpus (nur lesend): 9 Vorabpauschalen, 49 Dividenden – alle mit belegtem Steuerjahr/Zufluss; Steuerjahr
+  unverändert gegenüber 0.11.1. Kein Storno einer Vorabpauschale im Korpus.
+- Nicht übernommen: Baader-Tabelle „Merkposten / Steuertöpfe vorher/nachher“ (nur einzelne Töpfe, `TaxYearState`
+  verlangt alle Werte) und der Zahlungszeitraum (kein Vertragsfeld). Beides nur bei konkretem V10-Bedarf.
+- Prüfung: Parsersuite bestanden; Ruff sauber; Wheel `0.11.2`.

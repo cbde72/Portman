@@ -2,7 +2,7 @@ from decimal import Decimal
 
 import pytest
 
-from portman_parsers.api import CashStatus, PdfDocument, PdfPage
+from portman_parsers.api import CashStatus, MissingValue, PdfDocument, PdfPage
 from portman_parsers.plugins import BaaderPlugin
 from portman_parsers.registry.registry import default_registry
 from portman_parsers.validation import validate_parsed_document
@@ -78,36 +78,42 @@ Depotwert 500,00 EUR
     assert snapshot.as_of.value.isoformat() == "2026-06-30"
     assert snapshot.positions[0].quantity.value == Decimal("10")
     assert snapshot.total_value.value == Decimal("500.00")
+    assert snapshot.completeness.value == "COMPLETE"
+    assert snapshot.completeness.evidence_ids == snapshot.total_value.evidence_ids
     with pytest.raises(ValueError, match="Positionssumme"):
         changed = document(text.replace("Depotwert 500,00", "Depotwert 501,00"), "changed")
         plugin.parse(changed, plugin.detect(changed)[0])
 
 
-def test_dividend_reversal_is_linked_and_unverified_change_rejected():
+def test_dividend_reversal_is_read_without_guessed_original_link():
+    """Ein Baader-Storno nennt keine Originalreferenz: REVERSAL mit belegter Stückzahl, ohne geratene Verknüpfung."""
     template = """Baader Bank AG
-Depot-Nr.: 3128164001
-Vorgangs-Nr.: 26172813
+Depot-Nr.: 1234567890
+Vorgangs-Nr.: 11112222
 Referenz-Nr.: {reference}
 Dividendenabrechnung {storno}
-Nominale ISIN: US0378331005 WKN: 865985 Ausschüttung
-STK 4,125 Apple Inc.  USD 0,24 p.STK
-US-Quellensteuer EUR 0,14 -
-Zu Gunsten Konto 3128164005 Valuta: 15.02.2024 EUR 0,78
+Nominale ISIN: DE000BASF111 WKN: BASF11 Ausschüttung
+STK 2,5 BASF SE  EUR 0,40 p.STK
+Kapitalertragsteuer EUR 0,10 -
+Zu Gunsten Konto 1234567005 Valuta: 15.02.2026 EUR 0,90
 """
     plugin = BaaderPlugin()
-    original = document(template.format(reference="524443206", storno=""), "original")
-    reversal = document(template.format(reference="526758625", storno="STORNO"), "reversal")
+    original = document(template.format(reference="100000001", storno=""), "original")
+    reversal = document(template.format(reference="100000002", storno="STORNO"), "reversal")
     first_result = plugin.parse(original, plugin.detect(original)[0])
-    assert first_result.attributes["quantity"] == "4.125"
+    assert first_result.attributes["quantity"] == "2.5"
     first = first_result.events[0]
-    second = plugin.parse(reversal, plugin.detect(reversal)[0]).events[0]
-    assert first.cash_movements[0].amount == Decimal("0.78")
-    assert second.cash_movements[0].amount == Decimal("-0.78")
-    assert second.reversal_of_event_id == first.event_id
-    changed = document(template.format(reference="526758625", storno="STORNO").replace("4,125", "4,126"), "changed")
-    with pytest.raises(ValueError, match="keinem vollständig geprüften"):
-        plugin.parse(changed, plugin.detect(changed)[0])
-
+    result = plugin.parse(reversal, plugin.detect(reversal)[0])
+    second = result.events[0]
+    assert (first.kind, second.kind) == ("DIVIDEND", "REVERSAL")
+    assert first.cash_movements[0].amount == Decimal("0.90")
+    assert second.cash_movements[0].amount == Decimal("-0.90")
+    assert second.reversal_of_event_id is None
+    assert second.reversal_details.quantity == Decimal("2.5") and second.reversal_details.quantity_evidence_ids
+    assert second.reversal_details.original_reference is MissingValue.UNKNOWN
+    assert second.event_id != first.event_id
+    changed = document(template.format(reference="100000003", storno="STORNO").replace("2,5", "2,6"), "changed")
+    assert plugin.parse(changed, plugin.detect(changed)[0]).events[0].reversal_details.quantity == Decimal("2.6")
 
 def test_transfer_has_only_documented_security_effect():
     text = """Baader Bank AG
@@ -123,6 +129,49 @@ EINLIEFERUNG-123.45
     event = plugin.parse(source, plugin.detect(source)[0]).events[0]
     assert event.kind == "TRANSFER_IN" and event.security_movements[0].quantity == 2
     assert not event.cash_movements
+    details = event.transfer_details
+    assert details.direction == "INBOUND" and details.target_depot_ref == "1234567890"
+    assert details.source_depot_ref is MissingValue.UNKNOWN and not details.source_depot_ref_evidence_ids
+    assert (details.security_isin, details.quantity, details.reference) == ("DE000BASF111", Decimal("2"), "123.45")
+    assert details.transfer_date.isoformat() == "2026-07-01"
+    result = plugin.parse(source, plugin.detect(source)[0])
+    excerpts = {item.evidence_id: item.excerpt for item in result.evidence}
+    assert excerpts[details.direction_evidence_ids[0]] == "Depoteinlieferung"
+    assert excerpts[details.target_depot_ref_evidence_ids[0]].startswith("Depot-Nr.:")
+
+
+def test_transfer_out_names_own_depot_as_source_and_leaves_target_unknown():
+    text = """Baader Bank AG
+Depot-Nr.: 1234567890
+Depotauslieferung
+Nominale ISIN: DE000BASF111 WKN: BASF11 Lieferung
+STK 0,5 BASF SE
+Lagerstelle: 123 Valuta: 01.07.2026
+AUSLIEFERUNG-123.46
+"""
+    plugin = BaaderPlugin()
+    source = document(text, "out")
+    event = plugin.parse(source, plugin.detect(source)[0]).events[0]
+    assert event.kind == "TRANSFER_OUT" and event.security_movements[0].quantity == Decimal("-0.5")
+    details = event.transfer_details
+    assert details.direction == "OUTBOUND" and details.quantity == Decimal("0.5")
+    assert details.source_depot_ref == "1234567890" and details.target_depot_ref is MissingValue.UNKNOWN
+
+
+def test_transfer_with_contradicting_titles_is_rejected():
+    text = """Baader Bank AG
+Depot-Nr.: 1234567890
+Depoteinlieferung
+Depotauslieferung
+Nominale ISIN: DE000BASF111 WKN: BASF11 Lieferung
+STK 2 BASF SE
+Lagerstelle: 123 Valuta: 01.07.2026
+EINLIEFERUNG-123.45
+"""
+    plugin = BaaderPlugin()
+    source = document(text, "both")
+    with pytest.raises(ValueError, match="Übertragsrichtung"):
+        plugin.parse(source, plugin.detect(source)[0])
 
 
 def test_krypto_document_is_not_selected():
@@ -209,7 +258,46 @@ Zu Lasten Konto 1234567005 Valuta: 03.07.2026 EUR 0,00
     assert event.tax_events[0].components == ()
     assert event.tax_events[0].taxable_basis == Decimal("1.40")
     assert event.tax_events[0].actually_withheld_tax == 0
-    assert event.tax_events[0].tax_year == 2026
+    # Ohne Zeile "Zahltag" ist der Zufluss nicht belegt: Steuerjahr bleibt unbekannt, kein Buchungstag erfunden.
+    assert event.tax_events[0].tax_year is None
+    assert event.tax_events[0].accrual_date is None
+    assert event.tax_events[0].booking_date is MissingValue.UNKNOWN
     basis_id = event.tax_events[0].evidence_ids[0]
     assert next(item for item in result.evidence if item.evidence_id == basis_id).excerpt.startswith("Bemessungsgrundlage")
+    assert not [issue for issue in validate_parsed_document(result) if issue.severity.value == "ERROR"]
+
+
+def test_advance_tax_components_carry_own_evidence_and_cash_stays_expected():
+    """Parserauftrag 4.26: Steuerbetrag je Steuerart mit eigener Fundstelle; keine Kontobuchung behauptet."""
+    source = document(
+        """Baader Bank AG
+Depot-Nr.: 1234567890
+Vorabpauschale
+Referenz-Nr.: 12345
+Nominale ISIN: DE000BASF111 WKN: BASF11
+STK 2 BASF SE
+Zahlungszeitraum: 01.01.2025 - 31.12.2025
+Zahltag: 02.01.2026
+Kapitalertragsteuer EUR 1,00
+Solidaritätszuschlag EUR 0,05
+Zu Lasten Konto 1234567005 Valuta: 02.01.2026 EUR 1,05
+""",
+        "advance-components",
+    )
+    plugin = BaaderPlugin()
+    result = plugin.parse(source, plugin.detect(source)[0])
+    event = result.events[0]
+    tax = event.tax_events[0]
+    excerpts = {item.evidence_id: item.excerpt for item in result.evidence}
+    assert [(item.kind, item.amount) for item in tax.components] == [
+        ("CAPITAL_GAINS_TAX", Decimal("1.00")), ("SOLIDARITY_SURCHARGE", Decimal("0.05"))]
+    assert [excerpts[item.evidence_ids[0]].split()[0] for item in tax.components] == [
+        "Kapitalertragsteuer", "Solidaritätszuschlag"]
+    assert event.cash_movements[0].status is CashStatus.EXPECTED
+    assert event.security_movements == ()
+    # 4.26: Steuerjahr und Zufluss aus "Zahltag" (nicht aus dem Zahlungszeitraum 2025), mit eigener Fundstelle.
+    assert (tax.tax_year, tax.accrual_date.isoformat()) == (2026, "2026-01-02")
+    assert tax.tax_year_evidence_ids == tax.accrual_date_evidence_ids
+    assert excerpts[tax.accrual_date_evidence_ids[0]].startswith("Zahltag:")
+    assert tax.booking_date is MissingValue.UNKNOWN
     assert not [issue for issue in validate_parsed_document(result) if issue.severity.value == "ERROR"]

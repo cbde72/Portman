@@ -204,6 +204,27 @@ def test_dividendenstorno_without_original_reference_does_not_reuse_own_referenc
     assert not event.reversal_details.original_reference_evidence_ids
 
 
+def test_dividendenstorno_names_date_of_original_credit_as_business_date():
+    """0.10.6: „Storno unserer Gutschrift vom TT.MM.JJJJ“ belegt den Geschäftstag der Ursprungsgutschrift (nicht Buchungstag)."""
+    document = _document(
+        "comdirect\nGutschrift fälliger Wertpapier-Erträge Storno unserer Gutschrift vom 13.06.2022\n"
+        "Storno-Abrechnung Dividendengutschrift\n"
+        "Verrechnung über Konto (IBAN) Valuta Zu Ihren Lasten vor Steuern\n"
+        "DE00 0000 0000 0000 0000 01 EUR 13.06.2022 EUR 4,25\n"
+        "Referenz-Nr. STORNO123456"
+    )
+    plugin = ComdirectPlugin()
+    result = plugin.parse(document, plugin.detect(document)[0])
+    event, = result.events
+    details = event.reversal_details
+    assert details.original_business_date == date(2022, 6, 13)
+    assert details.original_business_date_evidence_ids
+    evidence = {item.evidence_id: item for item in result.evidence}
+    assert "13.06.2022" in evidence[details.original_business_date_evidence_ids[0]].excerpt
+    assert details.original_booking_date is MissingValue.UNKNOWN
+    assert details.original_reference is MissingValue.UNKNOWN
+
+
 @pytest.mark.parametrize(("account_line", "movement_line", "account_present", "missing"), [
     ("Verrechnung über Konto (IBAN) Valuta Zu Ihren Lasten vor Steuern\n",
      "EUR 13.06.2022 EUR 4,25", False, "Kontokennung"),
@@ -567,3 +588,52 @@ def test_existing_standard_fixture_is_unchanged():
         "DE000A1B2C35",
     )
     assert identity.status == "RECOGNIZED"
+
+
+def _sale_tax_notice(treatment):
+    page1 = (
+        f"comdirect\nSteuerliche Behandlung: {treatment}\n"
+        "Stk. -16,471 iShares MSCI World , WKN / ISIN: A0H074 / DE000A0H0744\n"
+        "Depotnummer: 123456\nZu Ihren Gunsten vor Steuern:\nEUR 0,00\n"
+        "Gestundete Steuerbemessungsgrundlage (1)\nEUR 123,45\n"
+        "Kapitalertragsteuer\nEUR 0,00\nSolidaritätszuschlag\nEUR 0,00\nKirchensteuer\nEUR 0,00\n"
+        "Zu Ihren Gunsten nach Steuern:\nEUR 0,00"
+    )
+    page2 = "fiktiver Veräußerungserlös aus Anschaffungsvorgängen\nfiktives Veräußerungsergebnis"
+    plugin = ComdirectPlugin()
+    document = _document(page1, page2)
+    detection = plugin.detect(document)[0]
+    return detection, plugin.parse(document, detection)
+
+
+def test_422_fictional_fund_sale_is_a_tax_notice_without_cash_or_quantity():
+    detection, result = _sale_tax_notice("Fiktiver Verkauf Investmentfonds w. Investmentsteuerref.")
+    assert (detection.plugin_id, detection.handler_id) == ("user.comdirect-ertraege", "verkauf_investmentfonds_steuer")
+    event, = result.events
+    assert event.kind == "TAX_NOTICE"
+    assert not event.cash_movements and not event.security_movements and not event.trades
+    tax, = event.tax_events
+    assert tax.kind == "FICTIONAL_SALE"
+    assert tax.isin == "DE000A0H0744"
+    assert tax.taxable_amount == Decimal("123.45")
+    assert {component.kind: component.amount for component in tax.components}["CAPITAL_GAINS_TAX"] == Decimal("0.00")
+
+
+def test_422_reversal_and_real_sale_notices_are_distinguished():
+    for treatment, expected in (
+        ("Storno - Fiktiver Verkauf Investmentfonds w. Investmentsteuerref.", "FICTIONAL_SALE_REVERSAL"),
+        ("Fiktiver Verkauf wegen steuerfr. Fusion und neuen Anlagebed. vom 01.02.2019", "FICTIONAL_SALE"),
+        ("Verkauf Investmentfonds Nr. 12345 vom 01.02.2021", "SALE"),
+        ("Storno - Verkauf Investmentfonds Nr. 12345 vom 01.02.2021", "SALE_REVERSAL"),
+    ):
+        detection, result = _sale_tax_notice(treatment)
+        assert detection.handler_id == "verkauf_investmentfonds_steuer", treatment
+        event, = result.events
+        assert (event.kind, event.tax_events[0].kind) == ("TAX_NOTICE", expected), treatment
+        assert not event.cash_movements and not event.security_movements, treatment
+
+
+def test_422_real_sale_settlement_title_stays_with_sale_handler():
+    plugin = ComdirectPlugin()
+    document = _document("comdirect\nWertpapierverkauf\nDepotnummer: 123456", "Stk. 1,000 Fonds , WKN / ISIN: A0H074 / DE000A0H0744")
+    assert plugin.detect(document)[0].handler_id == "wertpapierverkauf"

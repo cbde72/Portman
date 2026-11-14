@@ -18,8 +18,9 @@ from .issues import Issue, IssueNature, IssueSeverity
 from .values import FieldValue, MissingValue
 
 
-SCHEMA_VERSION = "1.13.0"
-LEGACY_SCHEMA_VERSIONS = frozenset({"1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0"})
+SCHEMA_VERSION = "1.16.0"
+LEGACY_SCHEMA_VERSIONS = frozenset({"1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0",
+                                    "1.14.0", "1.15.0"})
 
 
 def _section_id(document_id: str, identity: str) -> str:
@@ -118,6 +119,11 @@ def normalize_result_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
                     movement.setdefault("original_amount", MissingValue.UNKNOWN.value)
                     movement.setdefault("original_currency", MissingValue.UNKNOWN.value)
                     movement.setdefault("original_amount_evidence_ids", [])
+                    movement.setdefault("status_evidence_ids", [])
+                    movement.setdefault("booking_date", MissingValue.UNKNOWN.value)
+                    movement.setdefault("booking_date_evidence_ids", [])
+                    movement.setdefault("value_date", MissingValue.UNKNOWN.value)
+                    movement.setdefault("value_date_evidence_ids", [])
             event.setdefault("security_name", MissingValue.UNKNOWN.value)
             event.setdefault("security_wkn", MissingValue.UNKNOWN.value)
             event.setdefault("security_isin", MissingValue.UNKNOWN.value)
@@ -135,6 +141,7 @@ def normalize_result_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
             event.setdefault("value_date", MissingValue.UNKNOWN.value)
             event.setdefault("value_date_evidence_ids", [])
             event.setdefault("reversal_details", None)
+            event.setdefault("transfer_details", None)
             for trade in event.get("trades", ()):
                 if isinstance(trade, dict):
                     trade.setdefault("booking_date", MissingValue.UNKNOWN.value)
@@ -144,8 +151,20 @@ def normalize_result_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
                     tax.setdefault("tax_year_evidence_ids", [])
                     tax.setdefault("accrual_date_evidence_ids", [])
                     tax.setdefault("exemption_order_used_evidence_ids", [])
+                    tax.setdefault("gross_income", MissingValue.UNKNOWN.value)
+                    tax.setdefault("year_state", None)
+                    for component in tax.get("components", ()):
+                        if isinstance(component, dict):
+                            component.setdefault("evidence_ids", [])
     for snapshot in result.get("depot_snapshots", ()):
         if isinstance(snapshot, dict):
+            snapshot.setdefault("completeness", {
+                "value": MissingValue.UNKNOWN.value,
+                "source": "NOT_PROVIDED",
+                "review_status": "UNREVIEWED",
+                "page_number": None,
+                "evidence_ids": [],
+            })
             for position in snapshot.get("positions", ()):
                 if isinstance(position, dict):
                     position.setdefault("custody_type", {

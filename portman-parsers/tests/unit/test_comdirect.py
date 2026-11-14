@@ -249,6 +249,141 @@ def test_mifid_components_are_informational_and_cash_neutral():
  assert all(x.informational and x.cash_movement_id is None for x in event.cost_events)
  assert not event.cash_movements
 
+TAX_NOTICE_0108 = """comdirect
+Depotnummer: 12345
+Steuerliche Behandlung: Ausländische Investment-Ausschüttung vom 18.02.2026
+Stk. 10 MUSTER ETF , WKN / ISIN: A1B2C3 / DE0008474511
+Zu Ihren Gunsten vor Steuern:
+EUR 28,55
+Steuerbemessungsgrundlage vor Verlustverrechnung (1)
+EUR 19,98
+in Anspruch genommener Freistellungsauftrag
+EUR 19,98
+Steuerbemessungsgrundlage nach Verlustverrechnung
+EUR 0,00
+Kapitalertragsteuer
+EUR 0,00
+Solidaritätszuschlag
+EUR 0,00
+Kirchensteuer
+EUR 0,00
+abgeführte Steuern
+EUR 0,00
+Zu Ihren Gunsten nach Steuern:
+EUR 28,55
+Bisher einbehaltene bzw. angerechnete Steuer in EUR (4)
+Verrechnungssalden in EUR (4)
+2026
+1,00
+1,00
+0,05
+0,05
+0,00
+0,00
+0,00
+0,00
+KEINE STEUERBESCHEINIGUNG
+2026
+in
+0,00
+0,00
+213,60
+233,58
+0,00
+0,00
+197,40
+177,42
+Hinweise zur Ermittlung der Steuerbemessungsgrundlage:
+Investment-Ausschüttung
+EUR 28,54
+Teilfreistellung (30%)
+EUR -8,56
+Steuerbemessungsgrundlage vor Verlustverrechnung
+EUR 19,98"""
+
+
+def _tax_notice(text):
+    source = PdfDocument("tax-0108", "2" * 64, (PdfPage(1, text),))
+    plugin = ComdirectPlugin()
+    result = plugin.parse(source, plugin.detect(source)[0])
+    return result, result.events[0].tax_events[0]
+
+
+def test_tax_notice_reads_basis_exemption_gross_and_year_state():
+    """0.10.8: Freistellung, Grundlagen vor/nach Verlustverrechnung, Ertrag brutto und Jahresstand (vor/nach)."""
+    result, tax = _tax_notice(TAX_NOTICE_0108)
+    assert (tax.gross_income, tax.assessment_basis, tax.exemption_order_used, tax.taxable_amount) == (
+        Decimal("28.55"), Decimal("19.98"), Decimal("19.98"), Decimal("0.00"))
+    assert tax.partial_exemption_rate == Decimal("0.30")
+    assert tax.loss_offset_used is MissingValue.UNKNOWN, "nicht gedruckt: unbekannt, nicht aus anderen Werten errechnet"
+    state = tax.year_state
+    assert state.tax_year == 2026
+    assert (state.capital_gains_tax_before, state.capital_gains_tax_after) == (Decimal("1.00"), Decimal("1.00"))
+    assert (state.solidarity_surcharge_before, state.solidarity_surcharge_after) == (Decimal("0.05"), Decimal("0.05"))
+    assert (state.other_balance_before, state.other_balance_after) == (Decimal("213.60"), Decimal("233.58"))
+    assert (state.exemption_available_before, state.exemption_available_after) == (Decimal("197.40"), Decimal("177.42"))
+    evidence = {item.evidence_id: item for item in result.evidence}
+    assert evidence[state.evidence_ids[0]].field == "tax_year_state"
+
+
+def test_old_tax_notice_layout_and_missing_table_stay_honest():
+    old = TAX_NOTICE_0108.replace("Steuerbemessungsgrundlage vor Verlustverrechnung (1)", "Steuerbemessungsgrundlage (1)")
+    old = old.replace("in Anspruch genommener Freistellungsauftrag\nEUR 19,98\n", "").replace(
+        "Steuerbemessungsgrundlage nach Verlustverrechnung\nEUR 0,00\n", "")
+    old = old[:old.index("Bisher einbehaltene")]
+    _result, tax = _tax_notice(old)
+    assert (tax.assessment_basis, tax.taxable_amount) == (Decimal("19.98"), Decimal("19.98")), "altes Layout: eine Grundlage"
+    assert tax.exemption_order_used is MissingValue.UNKNOWN
+    assert tax.year_state is None, "ohne Tabelle kein Jahresstand"
+
+    no_after = TAX_NOTICE_0108.replace("Steuerbemessungsgrundlage nach Verlustverrechnung\nEUR 0,00\n", "")
+    _result, tax = _tax_notice(no_after)
+    assert tax.taxable_amount is MissingValue.NOT_FOUND, "Freistellung genutzt, Rest nicht gedruckt: steuerpflichtig unbekannt"
+
+    broken = TAX_NOTICE_0108.replace("197,40\n177,42\n", "197,40\n")
+    _result, tax = _tax_notice(broken)
+    assert tax.year_state is None, "unvollständige Tabelle wird nicht geraten"
+
+
+def test_redemption_tax_notice_is_a_tax_notice_without_quantity_and_reads_valuta():
+    """0.10.9: „Steuerliche Behandlung: Einlösung“ ist eine Steuermitteilung (keine zweite Einlösung mit Stückbewegung);
+    älteres Layout: Grundlage aus dem Hauptteil, der Anhang „Hinweise zur Ermittlung“ zählt nicht als neues Layout."""
+    text = """comdirect
+Depotnummer: 12345
+Steuerliche Behandlung: Einlösung vom 27.01.2023
+Stk. -0,999 MUSTER FONDS NB , WKN / ISIN: A1B2C3 / DE0008474511
+Zu Ihren Gunsten vor Steuern:
+EUR 0,18
+Steuerbemessungsgrundlage (1)
+EUR 0,18
+Kapitalertragsteuer
+EUR -0,05
+Solidaritätszuschlag
+EUR 0,00
+Kirchensteuer
+EUR 0,00
+abgeführte Steuern
+EUR -0,05
+Zu Ihren Gunsten nach Steuern:
+EUR 0,13
+Die Gutschrift erfolgt mit Valuta 03.04.2023 auf Konto EUR mit der IBAN DE00 0000 0000 0000 0000 01
+Hinweise zur Ermittlung der Steuerbemessungsgrundlage:
+Steuerbemessungsgrundlage vor Verlustverrechnung
+EUR 0,18"""
+    source = PdfDocument("redemption-tax", "3" * 64, (PdfPage(1, text),))
+    plugin = ComdirectPlugin()
+    detection = plugin.detect(source)[0]
+    assert detection.handler_id == "einloesung_steuer"
+    result = plugin.parse(source, detection)
+    event = result.events[0]
+    assert event.kind == "TAX_NOTICE" and not event.security_movements and not event.cash_movements
+    tax = event.tax_events[0]
+    assert (tax.accrual_date, tax.value_date) == (date(2023, 1, 27), date(2023, 4, 3))
+    assert (tax.gross_income, tax.assessment_basis, tax.taxable_amount, tax.actually_withheld_tax) == (
+        Decimal("0.18"), Decimal("0.18"), Decimal("0.18"), Decimal("0.05"))
+    assert (event.security_wkn, event.security_isin) == ("A1B2C3", "DE0008474511"), "negative Stückzahl in der Steuerzeile"
+
+
 def test_advance_tax_has_calculation_and_never_cash_without_booking():
  text="""comdirect
 Steuerliche Behandlung: Vorabpauschale
@@ -272,6 +407,20 @@ Solidaritätszuschlag EUR 0,55"""
  assert evidence[tax.accrual_date_evidence_ids[0]].field=="tax_accrual_date"
  assert evidence[tax.exemption_order_used_evidence_ids[0]].field=="exemption_order_consumed"
  assert len(result.tax_calculations)==1 and len(result.tax_carryforwards)==1
+
+def test_tax_notice_treatment_date_is_accrual_date_when_no_explicit_inflow_is_stated():
+ """0.10.7: „Steuerliche Behandlung: … vom TT.MM.JJJJ“ belegt Zufluss und Steuerjahr; die Valuta der Gutschrift nicht."""
+ for treatment, expected in (("Inländische Investment-Ausschüttung vom 01.09.2016", date(2016, 9, 1)),
+                             ("Inländische Dividende vom 13.06.2022", date(2022, 6, 13)),
+                             ("Vorabpauschale Ausland vom 02.01.2025", date(2025, 1, 2))):
+  text=("comdirect\nSteuerliche Behandlung: "+treatment+"\nDepotnummer: 12345\nISIN DE0008474511\n"
+        "Kapitalertragsteuer EUR 1,00\nDie Gutschrift erfolgt mit Valuta 05.09.2016 auf Konto EUR")
+  source=PdfDocument("treatment-"+treatment[:5],"5"*64,(PdfPage(1,text),)); plugin=ComdirectPlugin(); result=plugin.parse(source,plugin.detect(source)[0])
+  tax=result.events[0].tax_events[0]
+  assert tax.accrual_date==expected and tax.tax_year==expected.year
+  evidence={item.evidence_id:item for item in result.evidence}
+  assert evidence[tax.accrual_date_evidence_ids[0]].field=="tax_accrual_date"
+  assert expected.strftime("%d.%m.%Y") in evidence[tax.accrual_date_evidence_ids[0]].excerpt
 
 def test_tax_year_can_come_only_from_explicit_tax_year_field():
  text="""comdirect

@@ -1,6 +1,6 @@
 """Economic event contracts with explicit cash and security effects."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import date
 from decimal import Decimal
 from enum import StrEnum
@@ -23,8 +23,17 @@ def _currency(value: str) -> str:
 
 
 class CashStatus(StrEnum):
+    """Zahlungssemantik einer Geldbewegung (Parserauftrag 4.23).
+
+    ``ACTUAL`` nur, wenn der Beleg eine ausgeführte Kontobuchung belegt (Kontoauszug, Finanzreport,
+    ausdrücklich gebuchte Gutschrift/Belastung). Abrechnungen, voraussichtliche Gutschriften,
+    Wiederanlagen und Settlement-Prognosen bleiben ``EXPECTED``. Ist die Semantik aus dem Beleg nicht
+    bestimmbar, gilt ``UNKNOWN`` – niemals implizit ``ACTUAL``.
+    """
+
     ACTUAL = "ACTUAL"
     EXPECTED = "EXPECTED"
+    UNKNOWN = "UNKNOWN"
 
 
 class CashMovementType(StrEnum):
@@ -141,10 +150,29 @@ class CashMovement:
     original_currency: str | MissingValue = MissingValue.UNKNOWN
     original_amount_evidence_ids: tuple[str, ...] = ()
     account_section_id: str | None = None
+    # 4.23: Fundstellen der Zahlungssemantik sowie Buchungs-/Valutadatum je Geldbewegung (nullable, eigene Evidenz).
+    status_evidence_ids: tuple[str, ...] = ()
+    booking_date: date | MissingValue = MissingValue.UNKNOWN
+    booking_date_evidence_ids: tuple[str, ...] = ()
+    value_date: date | MissingValue = MissingValue.UNKNOWN
+    value_date_evidence_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.movement_id or not self.event_id:
             raise ValueError("cash movement and event identities are required")
+        object.__setattr__(self, "status", CashStatus(self.status))
+        for name in ("status_evidence_ids", "booking_date_evidence_ids", "value_date_evidence_ids"):
+            object.__setattr__(self, name, tuple(getattr(self, name)))
+        for name in ("booking_date", "value_date"):
+            value = getattr(self, name)
+            evidence = getattr(self, f"{name}_evidence_ids")
+            if value is MissingValue.UNKNOWN:
+                if evidence:
+                    raise ValueError(f"unknown cash {name} cannot reference evidence")
+            elif not isinstance(value, date):
+                raise TypeError(f"cash {name} must be a date or UNKNOWN")
+            elif not evidence:
+                raise ValueError(f"cash {name} requires evidence")
         object.__setattr__(self, "amount", _decimal(self.amount))
         object.__setattr__(self, "currency", _currency(self.currency))
         object.__setattr__(self, "evidence_ids", tuple(self.evidence_ids))
@@ -272,10 +300,13 @@ class TaxComponent:
     kind: str
     amount: Decimal
     currency: str
+    # 4.26: Fundstelle je Steuerart (optional; ältere Ausgaben ohne Einzelbeleg bleiben lesbar).
+    evidence_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.kind:
             raise ValueError("tax component kind is required")
+        object.__setattr__(self, "evidence_ids", tuple(self.evidence_ids))
         object.__setattr__(self, "amount", _decimal(self.amount))
         object.__setattr__(self, "currency", _currency(self.currency))
         if self.amount < 0:
@@ -360,6 +391,42 @@ class AdvanceTaxCarryforward:
 
 
 @dataclass(frozen=True, slots=True)
+class TaxYearState:
+    """Jahresstand laut Steuermitteilung (Spalten „vor“/„nach“ Ermittlung); kumulierte Bankwerte, keine Einzelwerte.
+
+    Felder: bisher einbehaltene Steuern sowie Verrechnungssalden und verfügbarer Freistellungsauftrag, jeweils vor und
+    nach diesem Vorgang. Fehlt die Tabelle oder ist sie nicht eindeutig lesbar, liefert der Parser keinen Jahresstand."""
+
+    tax_year: int
+    capital_gains_tax_before: Decimal
+    capital_gains_tax_after: Decimal
+    solidarity_surcharge_before: Decimal
+    solidarity_surcharge_after: Decimal
+    church_tax_before: Decimal
+    church_tax_after: Decimal
+    credited_foreign_tax_before: Decimal
+    credited_foreign_tax_after: Decimal
+    stock_balance_before: Decimal
+    stock_balance_after: Decimal
+    other_balance_before: Decimal
+    other_balance_after: Decimal
+    creditable_foreign_tax_before: Decimal
+    creditable_foreign_tax_after: Decimal
+    exemption_available_before: Decimal
+    exemption_available_after: Decimal
+    currency: str = "EUR"
+    evidence_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        for item in fields(self):
+            value = getattr(self, item.name)
+            if isinstance(value, Decimal):
+                object.__setattr__(self, item.name, _decimal(value))
+        object.__setattr__(self, "currency", _currency(self.currency))
+        object.__setattr__(self, "evidence_ids", tuple(self.evidence_ids))
+
+
+@dataclass(frozen=True, slots=True)
 class TaxEvent:
     tax_event_id: str
     event_id: str
@@ -393,6 +460,8 @@ class TaxEvent:
     tax_year_evidence_ids: tuple[str, ...] = ()
     accrual_date_evidence_ids: tuple[str, ...] = ()
     exemption_order_used_evidence_ids: tuple[str, ...] = ()
+    gross_income: Decimal | MissingValue = MissingValue.UNKNOWN
+    year_state: TaxYearState | None = None
 
     def __post_init__(self) -> None:
         if not self.tax_event_id or not self.event_id or not self.kind:
@@ -406,7 +475,7 @@ class TaxEvent:
         object.__setattr__(self, "currency", _currency(self.currency))
         for name in ("assessment_basis", "advance_before_partial_exemption", "taxable_amount",
                      "stated_tax_liability", "actually_withheld_tax", "distributions", "start_value",
-                     "end_value", "partial_exemption_rate", "exemption_order_used", "loss_offset_used"):
+                     "end_value", "partial_exemption_rate", "exemption_order_used", "loss_offset_used", "gross_income"):
             value = getattr(self, name)
             if isinstance(value, Decimal):
                 object.__setattr__(self, name, _decimal(value))
@@ -454,6 +523,67 @@ class ReversalDetails:
                 raise ValueError(f"unknown {value_name} cannot reference evidence")
             if value is not MissingValue.UNKNOWN and not evidence:
                 raise ValueError(f"{value_name} requires evidence")
+
+
+class TransferDirection(StrEnum):
+    """Belegte Richtung eines Depotübertrags aus Sicht des belegten Depots (Parserauftrag 4.24)."""
+
+    INBOUND = "INBOUND"
+    OUTBOUND = "OUTBOUND"
+
+
+@dataclass(frozen=True, slots=True)
+class SecurityTransferDetails:
+    """Belegangaben eines Depotübertrags (Parserauftrag 4.24).
+
+    Jede Angabe ist optional und braucht eine eigene Fundstelle. Eine nicht im Beleg genannte Gegenstelle bleibt
+    unbekannt; Richtung, Quell- oder Zieldepot werden weder aus dem Vorzeichen noch aus Nachbartext geraten. Die
+    Stückzahl ist vorzeichenlos. Ob ein einseitiger Übertrag gebucht wird, entscheidet der Verbraucher.
+    """
+
+    direction: TransferDirection | MissingValue = MissingValue.UNKNOWN
+    direction_evidence_ids: tuple[str, ...] = ()
+    source_depot_ref: str | MissingValue = MissingValue.UNKNOWN
+    source_depot_ref_evidence_ids: tuple[str, ...] = ()
+    target_depot_ref: str | MissingValue = MissingValue.UNKNOWN
+    target_depot_ref_evidence_ids: tuple[str, ...] = ()
+    security_isin: str | MissingValue = MissingValue.UNKNOWN
+    security_isin_evidence_ids: tuple[str, ...] = ()
+    quantity: Decimal | MissingValue = MissingValue.UNKNOWN
+    quantity_evidence_ids: tuple[str, ...] = ()
+    transfer_date: date | MissingValue = MissingValue.UNKNOWN
+    transfer_date_evidence_ids: tuple[str, ...] = ()
+    reference: str | MissingValue = MissingValue.UNKNOWN
+    reference_evidence_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.direction is not MissingValue.UNKNOWN:
+            object.__setattr__(self, "direction", TransferDirection(self.direction))
+        if isinstance(self.quantity, Decimal):
+            object.__setattr__(self, "quantity", _decimal(self.quantity))
+            if self.quantity <= 0:
+                raise ValueError("transfer quantity is unsigned and positive; direction carries the sign")
+        elif self.quantity is not MissingValue.UNKNOWN:
+            raise TypeError("transfer quantity must be Decimal or UNKNOWN")
+        if self.transfer_date is not MissingValue.UNKNOWN and not isinstance(self.transfer_date, date):
+            raise TypeError("transfer date must be a date or UNKNOWN")
+        for name in ("source_depot_ref", "target_depot_ref", "security_isin", "reference"):
+            value = getattr(self, name)
+            if value is not MissingValue.UNKNOWN and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"transfer {name} must be a non-empty string or UNKNOWN")
+        for name in ("direction", "source_depot_ref", "target_depot_ref", "security_isin", "quantity",
+                     "transfer_date", "reference"):
+            evidence_name = f"{name}_evidence_ids"
+            evidence = tuple(getattr(self, evidence_name))
+            object.__setattr__(self, evidence_name, evidence)
+            value = getattr(self, name)
+            if value is MissingValue.UNKNOWN and evidence:
+                raise ValueError(f"unknown transfer {name} cannot reference evidence")
+            if value is not MissingValue.UNKNOWN and not evidence:
+                raise ValueError(f"transfer {name} requires evidence")
+        if (self.source_depot_ref is not MissingValue.UNKNOWN
+                and self.source_depot_ref == self.target_depot_ref):
+            raise ValueError("transfer source and target depot must differ")
 
 
 @dataclass(frozen=True, slots=True)
@@ -519,6 +649,7 @@ class FinancialEvent:
     reversal_details: ReversalDetails | None = None
     value_date: date | MissingValue = MissingValue.UNKNOWN
     value_date_evidence_ids: tuple[str, ...] = ()
+    transfer_details: SecurityTransferDetails | None = None
 
     def __post_init__(self) -> None:
         if not self.event_id or not self.document_id or not self.kind:
@@ -553,6 +684,11 @@ class FinancialEvent:
         children = (*self.cash_movements, *self.security_movements, *self.tax_events, *self.cost_events, *self.trades, *self.exchange_rates)
         if any(child.event_id != self.event_id for child in children):
             raise ValueError("all child records must reference their parent event")
+        details = self.transfer_details
+        if details is not None and details.direction is not MissingValue.UNKNOWN:
+            sign = 1 if details.direction is TransferDirection.INBOUND else -1
+            if any(movement.quantity * sign <= 0 for movement in self.security_movements):
+                raise ValueError("security movement sign contradicts the evidenced transfer direction")
 
 
 @dataclass(frozen=True, slots=True)

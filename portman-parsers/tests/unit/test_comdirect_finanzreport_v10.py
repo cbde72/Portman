@@ -118,6 +118,34 @@ WPKNR: A1JX52 ISIN: DE0005933998
     assert evidence.excerpt == "0Y5C1EPA0AVQ\n5ZLK/2"
 
 
+def test_finanzreport_wrapped_reference_digits_belong_to_the_reference():
+    """0.10.8: Spaltenumbruch – letzte Ziffern der Nummer allein in der Folgezeile; zwei Lastschriften bleiben unterscheidbar."""
+    result = parse_report("""08.05.2023
+08.05.2023
+Lastschrift /
+Belastung
+712C1ABCDEF
+WHOCT/12098
+7
+Muster Pflanzenhandel GmbH
+-15,99
+08.05.2023
+08.05.2023
+Lastschrift /
+Belastung
+712C1ABCDEF
+WHOCT/12098
+8
+Muster Pflanzenhandel GmbH
+-104,89""")
+    first, second = result.events
+    assert (first.bank_reference, second.bank_reference) == ("712C1ABCDEFWHOCT/120987", "712C1ABCDEFWHOCT/120988")
+    assert first.bank_reference_status == second.bank_reference_status == "RECOGNIZED"
+    evidence = next(item for item in result.evidence if item.evidence_id == first.bank_reference_evidence_ids[0])
+    assert evidence.excerpt == "712C1ABCDEF\nWHOCT/12098\n7"
+    assert "7" not in (first.counterparty if isinstance(first.counterparty, str) else "").split()
+
+
 def test_finanzreport_2019_transfer_reference_parts_are_joined():
     result = parse_report("""01.11.2019
 01.11.2019
@@ -429,6 +457,17 @@ Depotgesamtwert 20,00 EUR"""
     assert position.purchase_value.value == Decimal("15.00")
     assert position.gain_loss.value == Decimal("5.00")
     assert not any(issue.code == "DEPOT_OVERVIEW_MISMATCH" for issue in result.issues)
+    # 4.25: belegter Gesamtwert = Positionssumme -> vollständig, Fundstelle ist die Gesamtwertzeile.
+    snapshot = result.depot_snapshots[0]
+    assert snapshot.completeness.value == "COMPLETE"
+    assert snapshot.completeness.evidence_ids == snapshot.total_value.evidence_ids
+
+    mismatch = PdfDocument("synthetic-layout-2017-mismatch", "e" * 64,
+                           (PdfPage(1, text.replace("Depotgesamtwert 20,00", "Depotgesamtwert 25,00")),))
+    mismatched = plugin.parse(mismatch, plugin.detect(mismatch)[0])
+    assert any(issue.code == "DEPOT_TOTAL_MISMATCH" for issue in mismatched.issues)
+    assert mismatched.depot_snapshots[0].completeness.value is MissingValue.UNKNOWN
+    assert mismatched.depot_snapshots[0].completeness.evidence_ids == ()
 
 
 def test_finanzreport_depot_without_recognized_positions_is_reported():

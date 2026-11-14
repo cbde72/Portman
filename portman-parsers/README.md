@@ -5,6 +5,67 @@ contains immutable DTOs, deterministic plugin selection, evidence tracking and
 bank-independent financial validation. It has no dependency on Portman V09,
 PDF Lab, GUI frameworks or persistence code.
 
+## Version 0.12.1
+
+Version `0.12.1` removes the hard-coded Baader dividend-reversal table (one verified document with its process number, references, ISIN and amounts). A Baader reversal now always parses as `REVERSAL` with the reversed cash amount and the evidenced quantity in `reversal_details`; because the reversal document names no reference of the original, `reversal_of_event_id` stays empty instead of being guessed. Unverified reversals are no longer rejected. The regression test uses synthetic values only. Schema `1.16.0`, API `0.14` unchanged.
+
+## Version 0.12.0
+
+Version `0.12.0` (order 4.24) adds `FinancialEvent.transfer_details` (`SecurityTransferDetails`): direction (`TransferDirection.INBOUND`/`OUTBOUND`), source and target depot reference, ISIN, unsigned quantity, transfer date and reference, each optional with its own evidence. A counterpart the document does not name stays unknown; direction is never derived from the sign, and a security movement contradicting an evidenced direction is rejected. Baader `depotuebertrag` fills direction from the document title and its own depot as target (inbound) or source (outbound). Whether a one-sided transfer is booked is the consumer's decision. Schema `1.16.0` (1.15.0 normalizes to `transfer_details: null`), API `0.14`.
+
+## Version 0.11.2
+
+Version `0.11.2` (order 4.26) reads "Zahltag" on Baader dividend and advance-tax notices as the tax accrual: `TaxEvent.accrual_date` and `tax_year` (year of the accrual) with their own evidence. Without "Zahltag" an advance tax keeps the tax year unknown (dividends keep the former value-date year). Baader tax events no longer set `booking_date` to the value date; the notice states no booking day and the payment stays `EXPECTED`. Local read-only check: 9 advance-tax and 49 dividend notices, all with evidenced tax year and accrual, tax year unchanged. Schema `1.15.0`, API `0.13` unchanged.
+
+## Version 0.11.1
+
+Version `0.11.1` fills `DepotSnapshot.completeness` (order 4.25) for comdirect Finanzreport, Deka quarterly report and Baader quarterly/annual depot statements: `COMPLETE` with the depot total line as evidence, only when the stated total equals the exact sum of the position values (and, for comdirect, no position row stayed unrecognized); otherwise unknown. Local read-only corpus check: comdirect 183/183, Deka 35/35, Baader 13/13 snapshots complete. Schema `1.15.0`, API `0.13` unchanged.
+
+## Version 0.11.0
+
+Version `0.11.0` extends the contract for parser orders 4.23, 4.25 and 4.26 (additive; schema `1.15.0`, API `0.13`; `1.14.0` and older stay readable via `normalize_result_payload`):
+
+- `CashStatus.UNKNOWN`: the payment semantics cannot be determined from the document. `ACTUAL` only for an executed account booking; settlements, expected credits, reinvestments and settlement forecasts stay `EXPECTED`; unknown is never implicitly `ACTUAL`. `CashMovement` additionally carries `status_evidence_ids`, `booking_date`/`value_date` (each `UNKNOWN` or a date with its own evidence). Existing handlers are unchanged (no handler emits `UNKNOWN` yet).
+- `DepotSnapshot.completeness` (`FieldValue[SnapshotCompleteness]`: `COMPLETE`/`INCOMPLETE`, otherwise unknown): whether the document claims the complete depot list on the reporting date. A claim requires evidence; only `COMPLETE` makes a missing position interpretable as absent. Existing handlers leave it unknown.
+- `TaxComponent.evidence_ids`: evidence per tax kind. Baader dividend/advance-tax notices set it per component.
+
+Order 4.24 (Baader depot transfer: source/target depot) is inventoried only; see `docs/PARSERAUFTRAG_STATUS.md`.
+
+## Version 0.10.9
+
+Version `0.10.9` recognizes comdirect tax notices "Steuerliche Behandlung: Einlösung" as handler `einloesung_steuer` (a tax notice without cash or quantity movements; until 0.10.8 they were read as a second redemption with a quantity movement). Tax notices now carry `TaxEvent.value_date` from "Die Gutschrift/Belastung erfolgt mit Valuta …". Tax values are read from the main block only; the appendix "Hinweise zur Ermittlung der Steuerbemessungsgrundlage" no longer makes an older notice look like the new layout (local check of 354 notices: taxable amount known 349 instead of 292, all control sums consistent). The allowlist holds 44 handlers. Schema `1.14.0`, API `0.12` unchanged.
+
+## Version 0.10.8
+
+Version `0.10.8` reads the complete comdirect tax notice (layout survey of 357 local notices): `TaxEvent.gross_income` ("Zu Ihren Gunsten vor Steuern"), `assessment_basis` ("Steuerbemessungsgrundlage vor Verlustverrechnung" or the single basis of the older layout), `exemption_order_used` ("in Anspruch genommener Freistellungsauftrag"), `taxable_amount` ("nach Verlustverrechnung"; in the older layout without exemption/loss lines the single basis; otherwise not found), `actually_withheld_tax` ("abgeführte Steuern"), `partial_exemption_rate` ("Teilfreistellung (30%)") and the new `TaxEvent.year_state` (`TaxYearState`: cumulative values before/after the notice – withheld taxes, offsetting balances, available exemption order; evidence `tax_year_state`; no state when the table is not unambiguous). The loss pattern no longer matches "vor Verlustverrechnung". Without another stated year the table year is the tax year (fictional sale ‹Datum›). Advance-tax carryforwards keep using the basis before exemption. Finanzreport references whose last digits wrap into the next line ("WHOCT/12098" + "7") are joined (14 of 501 local reports affected, no other change). Schema `1.14.0` (additive; `1.13.0` stays readable), API `0.12` unchanged.
+
+## Version 0.10.7
+
+Version `0.10.7` takes the comdirect tax notice phrase "Steuerliche Behandlung: … vom TT.MM.JJJJ" as `TaxEvent.accrual_date` (with evidence `tax_accrual_date`, and the tax year derived from it) when no explicit "steuerlicher Zufluss"/"Zuflussdatum" is stated. The credit value date is not used as accrual date.
+
+## Version 0.10.6
+
+Version `0.10.6` reads the comdirect dividend/income reversal phrase "Storno unserer Gutschrift vom TT.MM.JJJJ" as `reversal_details.original_business_date` with evidence (date of the original credit, not its booking date). No other behaviour changes.
+
+## Version 0.10.5
+
+Version `0.10.5` adds the comdirect handler `verkauf_investmentfonds_steuer` for tax
+notices on fund sales: fictional sales of the 2018 investment tax reform, fictional
+sales after tax-neutral mergers, real fund sale tax notices and their reversals. They
+are `TAX_NOTICE` events without cash or quantity movements; the tax kind is
+`FICTIONAL_SALE`, `SALE` or the matching `_REVERSAL`, with the evidenced (deferred)
+tax base. Such documents were previously picked up by the Portfolio Performance sale
+handler as a sale with a quantity movement. The allowlist now holds 43 handlers.
+API `0.12` and schema `1.13.0` are unchanged.
+
+## Version 0.10.4
+
+Version `0.10.4` delivers the 15-digit card reference as a recognized
+`bank_reference` and the booking text as `purpose` for comdirect credit card
+sections in the 2012–2014 column layout. The operation line and the reference
+line are not part of the purpose; recognized foreign amount and rate lines stay
+structured. API `0.12` and schema `1.13.0` are unchanged.
+
 ## Version 0.10.3
 
 Version `0.10.3` reads all comdirect Finanzreport layouts 2007–2026: evidence

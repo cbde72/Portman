@@ -11,6 +11,7 @@ from portman_parsers.api import (
     Depot,
     DepotPosition,
     DepotSnapshot,
+    SnapshotCompleteness,
     DepotType,
     Detection,
     Evidence,
@@ -21,7 +22,11 @@ from portman_parsers.api import (
     ParsedDocument,
     SecurityMovement,
     SecurityTrade,
+    SecurityTransferDetails,
+    TransferDirection,
     TaxComponent,
+    MissingValue,
+    ReversalDetails,
     TaxEvent,
 )
 from portman_parsers.registry.allowlist import APPROVED_PLUGINS
@@ -31,10 +36,11 @@ NUM = r"\d[\d.]*(?:,\d+)?"
 DAY = r"\d{2}\.\d{2}\.\d{4}"
 DEPOT = re.compile(r"Depot-Nr\.:\s*(\d+)")
 REF = re.compile(r"Referenz-Nr\.:\s*(\d+)")
+# 4.26: "Zahltag" ist der steuerliche Zufluss (Vorabpauschale: erster Werktag nach dem Zahlungszeitraum).
+PAYDAY = re.compile(r"Zahltag:\s*(" + DAY + r")")
 SEC = re.compile(r"Nominale\s+ISIN:\s*([A-Z0-9]{12})\s+WKN:\s*(\w{6})[^\n]*\n\s*STK\s+(" + NUM + r")\s+([^\n]+)")
 POS = re.compile(r"(?m)^\s*Stück\s+(" + NUM + r")\s+WKN:\s*(\w{6})\s+([A-Z]{3})\s+(" + NUM + r")\s+(" + NUM + r")\s+(?:([A-Z]{3})\s*)?$")
 TOTAL = re.compile(r"Depotwert\s+(" + NUM + r")\s+EUR")
-REVERSAL = {"26172813": ("524443206", "526758625", "US0378331005", Decimal("4.125"), Decimal("0.78"), Decimal("0.14"))}
 CRYPTO_TITLE = re.compile(r"Abrechnung\s+über\s+den\s+Kauf\s+von\s+Kryptowerten", re.I)
 
 
@@ -181,6 +187,8 @@ class BaaderPlugin:
             tuple(positions),
             FieldValue.from_pdf(total, total_page, total_ev),
             FieldValue.from_pdf("EUR", total_page, total_ev),
+            # 4.25: Depotwert ausgewiesen und Positionssumme oben exakt abgestimmt.
+            FieldValue.from_pdf(SnapshotCompleteness.COMPLETE, total_page, total_ev),
         )
 
     def _event(self, document, handler, depot_id, ev):
@@ -193,7 +201,16 @@ class BaaderPlugin:
             raise ValueError("Ungültige ISIN oder Stückzahl im Baader-Ereignis")
         sec_ev, _ = ev("security", sec.group(0))
         if handler == "depotuebertrag":
-            inbound = "Depoteinlieferung" in text
+            # 4.24: Richtung nur aus dem Belegtitel; das eigene Depot ist Ziel (Einlieferung) bzw. Quelle
+            # (Auslieferung). Die Gegenstelle nennt der Beleg nicht – sie bleibt unbekannt.
+            titles = {match.group(1) for match in re.finditer(r"(?m)^\s*(Depoteinlieferung|Depotauslieferung)\s*$", text)}
+            if len(titles) != 1:
+                raise ValueError("Baader-Beleg: Übertragsrichtung fehlt oder ist widersprüchlich")
+            title = titles.pop()
+            inbound = title == "Depoteinlieferung"
+            title_ev, _ = ev("transfer_direction", title)
+            depot_match = DEPOT.search(text)
+            own_depot_ev, _ = ev("depot_number", depot_match.group(0))
             valued = required(r"Lagerstelle:\s*\d+\s+Valuta:\s*(" + DAY + r")", text, "Übertragsvaluta")
             referenced = required(r"(?:EINLIEFERUNG|AUSLIEFERUNG)-(\d+[.]\d+)", text, "Übertragsreferenz")
             when, reference = date(valued.group(1)), referenced.group(1)
@@ -201,13 +218,24 @@ class BaaderPlugin:
             ref_ev, _ = ev("reference", referenced.group(0))
             event_id = stable_id("event", "baader-transfer", reference, isin)
             movement = SecurityMovement(stable_id("security", event_id), event_id, isin, quantity if inbound else -quantity, (sec_ev, val_ev), depot_id)
+            own = {"target_depot_ref" if inbound else "source_depot_ref": depot_match.group(1),
+                   "target_depot_ref_evidence_ids" if inbound else "source_depot_ref_evidence_ids": (own_depot_ev,)}
+            details = SecurityTransferDetails(
+                direction=TransferDirection.INBOUND if inbound else TransferDirection.OUTBOUND,
+                direction_evidence_ids=(title_ev,),
+                security_isin=isin, security_isin_evidence_ids=(sec_ev,),
+                quantity=quantity, quantity_evidence_ids=(sec_ev,),
+                transfer_date=when, transfer_date_evidence_ids=(val_ev,),
+                reference=reference, reference_evidence_ids=(ref_ev,),
+                **own,
+            )
             return FinancialEvent(
                 event_id,
                 document.document_id,
                 "TRANSFER_IN" if inbound else "TRANSFER_OUT",
                 when,
                 security_movements=(movement,),
-                evidence_ids=(sec_ev, val_ev, ref_ev),
+                evidence_ids=(title_ev, sec_ev, val_ev, ref_ev),
                 security_name=name,
                 security_wkn=wkn,
                 security_isin=isin,
@@ -215,6 +243,7 @@ class BaaderPlugin:
                 bank_reference=reference,
                 bank_reference_status="RECOGNIZED",
                 bank_reference_evidence_ids=(ref_ev,),
+                transfer_details=details,
             )
         referenced = required(REF, text, "Referenznummer")
         reference = referenced.group(1)
@@ -232,19 +261,16 @@ class BaaderPlugin:
         ):
             match = re.search(r"(?m)^\s*(?:US-)?" + label + r"\s+EUR\s+(" + NUM + r")\s*-?\s*$", text)
             if match and money(match.group(1)):
-                components.append(TaxComponent(kind, money(match.group(1)), "EUR"))
-                tax_evs.append(ev("tax", match.group(0).strip())[0])
+                tax_ev = ev("tax", match.group(0).strip())[0]
+                components.append(TaxComponent(kind, money(match.group(1)), "EUR", (tax_ev,)))
+                tax_evs.append(tax_ev)
         tax_total = sum((item.amount for item in components), Decimal())
         if handler == "vorabpauschale" and abs(tax_total - amount) > Decimal("0.01"):
             raise ValueError("Baader-Steuerkomponenten passen nicht zur Vorabpauschalen-Belastung")
         reversal = bool(re.search(r"\bStorno\b|\bStornierung\b", text, re.I))
-        reversal_of = None
-        if reversal:
-            process = required(r"Vorgangs-Nr\.:\s*(\d+)", text, "Vorgangsnummer").group(1)
-            verified = REVERSAL.get(process)
-            if not verified or (reference, isin, quantity, amount, tax_total) != verified[1:]:
-                raise ValueError("Baader-Dividendenstorno ist keinem vollständig geprüften Originalbeleg zugeordnet")
-            reversal_of = stable_id("event", "baader-income", verified[0], isin)
+        # Ein Baader-Storno wiederholt die Abrechnung mit „STORNO“, nennt aber keine Referenz des Originals.
+        # Keine geratene Verknüpfung: reversal_of_event_id bleibt leer, belegt ist nur die stornierte Stückzahl.
+        reversal_details = ReversalDetails(quantity=quantity, quantity_evidence_ids=(sec_ev,)) if reversal else None
         event_id = stable_id("event", "baader-income" if handler == "dividende" else "baader-advance", reference, isin)
         signed = amount if handler == "dividende" else -amount
         if reversal:
@@ -260,6 +286,12 @@ class BaaderPlugin:
             evidence_ids=(settle_ev,),
             movement_type=CashMovementType.REVERSAL if reversal else CashMovementType.DIVIDEND_CREDIT if handler == "dividende" else CashMovementType.TAX_DEBIT,
         )
+        payday = PAYDAY.search(text)
+        payday_ev = ev("tax_accrual_date", payday.group(0))[0] if payday else None
+        accrual = date(payday.group(1)) if payday else None
+        # Steuerjahr = Jahr des belegten Zuflusses; ohne Zahltag bleibt es bei der Vorabpauschale unbekannt
+        # (Dividenden behalten das bisherige Valutajahr ohne eigene Fundstelle).
+        tax_year = accrual.year if accrual else (None if handler == "vorabpauschale" else when.year)
         bases = list(re.finditer(r"Bemessungsgrundlage\s+zur\s+Kapitalertragsteuer\s+EUR\s+(" + NUM + r")\s+EUR\s+(" + NUM + r")", text))
         basis_ev = ev("taxable_basis", bases[-1].group(0))[0] if bases else None
         taxes = (
@@ -274,8 +306,12 @@ class BaaderPlugin:
                     evidence_ids=tuple(x for x in (*tax_evs, basis_ev) if x) or (settle_ev,),
                     depot_id=depot_id,
                     isin=isin,
-                    tax_year=when.year,
-                    booking_date=when,
+                    tax_year=tax_year,
+                    tax_year_evidence_ids=(payday_ev,) if payday_ev else (),
+                    accrual_date=accrual,
+                    accrual_date_evidence_ids=(payday_ev,) if payday_ev else (),
+                    # Kein Buchungstag im Beleg (Zahlung nur erwartet); die Valuta bleibt Valuta.
+                    booking_date=MissingValue.UNKNOWN,
                     value_date=when,
                     bank_id="baader",
                     currency=currency,
@@ -292,8 +328,8 @@ class BaaderPlugin:
             when,
             cash_movements=(cash,),
             tax_events=taxes,
-            reversal_of_event_id=reversal_of,
-            evidence_ids=tuple(x for x in (sec_ev, settle_ev, ref_ev, basis_ev, *tax_evs) if x),
+            reversal_details=reversal_details,
+            evidence_ids=tuple(x for x in (sec_ev, settle_ev, ref_ev, basis_ev, payday_ev, *tax_evs) if x),
             security_name=name,
             security_wkn=wkn,
             security_isin=isin,

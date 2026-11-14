@@ -1,6 +1,6 @@
 """Depot master data, holdings snapshots and explicit account relationships."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from types import MappingProxyType
@@ -12,6 +12,17 @@ from .values import FieldValue, MissingValue
 
 class DepotType(StrEnum):
     WERTPAPIER = "WERTPAPIER"
+
+
+class SnapshotCompleteness(StrEnum):
+    """Beansprucht der Beleg die vollständige Depotliste zum Stichtag? (Parserauftrag 4.25)
+
+    Nur bei ``COMPLETE`` ist eine fehlende Position als Abwesenheit interpretierbar. Die Aussage braucht
+    eine eigene Fundstelle (z. B. Gesamtsumme über alle Positionen); ohne Beleg bleibt sie unbekannt.
+    """
+
+    COMPLETE = "COMPLETE"
+    INCOMPLETE = "INCOMPLETE"
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,10 +83,16 @@ class DepotSnapshot:
     positions: tuple[DepotPosition, ...] = ()
     total_value: FieldValue[Decimal] = field(default_factory=FieldValue.unknown)
     currency: FieldValue[str] = field(default_factory=FieldValue.unknown)
+    completeness: FieldValue[SnapshotCompleteness] = field(default_factory=FieldValue.unknown)
 
     def __post_init__(self) -> None:
         if not self.snapshot_id or not self.depot_id:
             raise ValueError("snapshot and depot identities are required")
+        if not isinstance(self.completeness.value, MissingValue):
+            object.__setattr__(self, "completeness", replace(
+                self.completeness, value=SnapshotCompleteness(self.completeness.value)))
+            if not self.completeness.evidence_ids:
+                raise ValueError("snapshot completeness requires evidence")
         object.__setattr__(self, "positions", tuple(self.positions))
         ids = [item.position_id for item in self.positions]
         if len(ids) != len(set(ids)):

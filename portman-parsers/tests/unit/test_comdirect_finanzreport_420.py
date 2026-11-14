@@ -353,3 +353,21 @@ def test_420_plugin_never_raises_on_unlocatable_cross_page_block():
     plugin = ComdirectFinanzreportPlugin()
     result = plugin.parse(document, plugin.detect(document)[0])
     assert "HANDLER_EXCEPTION" not in {issue.code for issue in result.issues}
+
+
+def test_421_card_section_2013_delivers_reference_and_purpose():
+    """4.21: Kartenabschnitt 2012–2014 liefert Kartenreferenz und Buchungstext ohne Vorgang und Referenz."""
+    result = _parse(_column_report())
+    card = _accounts(result)["Visa-Karte"]
+    evidence = {item.evidence_id: item for item in result.evidence}
+    events = [event for event in result.events if event.cash_movements[0].account_id == card.account_id]
+    assert [(event.bank_reference, event.bank_reference_status) for event in events] == [
+        ("123456789012345", "RECOGNIZED"), ("123456789012346", "RECOGNIZED"), ("123456789012347", "RECOGNIZED")]
+    assert [event.purpose for event in events] == [
+        "1 MAIN STREET NEW YORK 400", "1.50% ENTGELT AUSLAND", "SUMME WOCHENABRECHNUNG VISA"]
+    for event in events:
+        assert [evidence[item].excerpt for item in event.bank_reference_evidence_ids] == [event.bank_reference]
+        assert event.purpose_evidence_ids and "\n".join(evidence[item].excerpt for item in event.purpose_evidence_ids).replace("\n", " ") == event.purpose
+    # Fremdwährungs- und Kurszeilen bleiben strukturiert, nicht im Buchungstext.
+    assert events[0].cash_movements[0].original_amount == Decimal("-503.00")
+    assert "Betrag" not in events[0].purpose and "Kurs" not in events[0].purpose

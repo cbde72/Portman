@@ -40,6 +40,8 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("investment_ausschuettung", "comdirect Investment-Ausschüttung", True),
         HandlerMetadata("dividende_steuer_inland", "comdirect inländische Dividendensteuer", True),
         HandlerMetadata("vorabpauschale", "comdirect Vorabpauschale", True),
+        HandlerMetadata("verkauf_investmentfonds_steuer", "comdirect Steuermitteilung Verkauf/fiktiver Verkauf Investmentfonds", True),
+        HandlerMetadata("einloesung_steuer", "comdirect Steuermitteilung Einlösung", True),
         HandlerMetadata("wertpapierkauf", "comdirect Wertpapierkauf", True),
         HandlerMetadata("wertpapierverkauf", "comdirect Wertpapierverkauf", True),
     )),
@@ -105,8 +107,8 @@ def validate_allowlist() -> None:
     ids = [plugin.plugin_id for plugin in APPROVED_PLUGINS]
     if len(ids) != len(set(ids)):
         raise RuntimeError("duplicate plugin id in allowlist")
-    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 42:
-        raise RuntimeError("allowlist must contain exactly 42 handlers")
+    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 44:
+        raise RuntimeError("allowlist must contain exactly 44 handlers")
     if {plugin.group for plugin in APPROVED_PLUGINS} != {
         "comdirect", "Baader", "ING", "Deka", "FNZ / Finvesto", "Renault",
         "Bank of Scotland", "Generischer Dokument-Fallback",

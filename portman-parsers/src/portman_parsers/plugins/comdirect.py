@@ -7,15 +7,15 @@ import re
 from portman_parsers.api import (
     Account, AccountBalance, AccountFunction, AccountSection, AccountType, AdvanceTaxCalculation, AdvanceTaxCarryforward,
     CashMovement, CashMovementType, CashStatus, CostEvent, CostInformationType, Depot, DepotAccountLink, ExchangeRate,
-    DepotPosition, DepotSnapshot, DepotType, Detection, Evidence, FeeEffect, FeeEvent, FieldValue,
+    DepotPosition, DepotSnapshot, DepotType, SnapshotCompleteness, Detection, Evidence, FeeEffect, FeeEvent, FieldValue,
     FinancialEvent, Issue, IssueNature, IssueSeverity, MissingValue, ParsedDocument, ReviewStatus,
-    ReversalDetails, SecurityMovement, SecurityTrade, TaxApprovalStatus, TaxComponent, TaxEvent,
+    ReversalDetails, SecurityMovement, SecurityTrade, TaxApprovalStatus, TaxComponent, TaxEvent, TaxYearState,
 )
 from portman_parsers.registry.allowlist import APPROVED_PLUGINS
 from portman_parsers.utilities import stable_id
 
 A=r"\d[\d.]*,\d+"; D=r"\d{2}\.\d{2}\.\d{4}"
-TITLES=(("kosteninformation_mifid_ii",r"Kosteninformation\s+zum\s+Wertpapiergesch"),("vorabpauschale",r"Steuerliche\s+Behandlung:\s*Vorabpauschale"),("investment_ausschuettung",r"Steuerliche\s*Behandlung:.*Investment-Aussch"),("dividende_steuer_inland",r"Steuerliche\s*Behandlung:.*Dividende"),("dividendengutschrift",r"Abrechnung\s*Dividendengutschrift"),("ertragsgutschrift",r"Abrechnung\s*Ertragsgutschrift"),("einloesung",r"Abrechnung\s*Einl[öo]sung"),("wertpapierkauf",r"Wertpapierkauf"),("wertpapierverkauf",r"Wertpapierverkauf"))
+TITLES=(("kosteninformation_mifid_ii",r"Kosteninformation\s+zum\s+Wertpapiergesch"),("verkauf_investmentfonds_steuer",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?(?:Fiktiver\s+)?Verkauf\b"),("einloesung_steuer",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?Einl[öo]sung\b"),("vorabpauschale",r"Steuerliche\s+Behandlung:\s*Vorabpauschale"),("investment_ausschuettung",r"Steuerliche\s*Behandlung:.*Investment-Aussch"),("dividende_steuer_inland",r"Steuerliche\s*Behandlung:.*Dividende"),("dividendengutschrift",r"Abrechnung\s*Dividendengutschrift"),("ertragsgutschrift",r"Abrechnung\s*Ertragsgutschrift"),("einloesung",r"Abrechnung\s*Einl[öo]sung"),("wertpapierkauf",r"Wertpapierkauf"),("wertpapierverkauf",r"Wertpapierverkauf"))
 ISIN=re.compile(r"\b[A-Z]{2}[A-Z0-9]{9}\d\b"); IBAN=re.compile(r"DE(?:\s*\d){20}"); DEPOT=re.compile(r"Depot(?:nummer|nr\.)\s*:?\s*(\d+(?:\s+\d+)?)",re.I)
 # comdirect klebt Kennungen und Namen ohne Trennzeichen aneinander, z. B.
 # "A0H074iSh.DJ ..." oder "DE0007164600Inhaber-Aktien".  Deshalb werden
@@ -28,14 +28,27 @@ IDENTITY_ROW_PREFIX=re.compile(r"^\s*(?:p\s*e\s*r\s+\d{2}\.\d{2}\.\d{4}|(?:S\s*T
 IDENTITY_REASON={"PARTIAL":"nur WKN oder Name erkannt","AMBIGUOUS":"mehrere Kennungen im selben Wertpapierblock","INVALID":"ISIN-Prüfziffer oder ISIN-Format ungültig"}
 QTY=re.compile(r"(?:Stk\.?|STK)\s*("+A+r")",re.I); NENNWERT_QTY=re.compile(r"Nennwert\s*Zum\s*(?:Misch)?Kurs\s*von\s*(?:St\.?|Stk\.?)\s*("+A+r")",re.I); VALUTA=re.compile(r"(?:Valuta|zahlbar\s+ab)\s*("+D+r")",re.I)
 DIVIDEND_REVERSAL=re.compile(r"\bStorno\s*[-–]?\s*Abrechnung\s+(?:Dividenden|Ertrags)gutschrift\b",re.I)
+# 0.10.7: Steuermitteilungen ohne Zuflussangabe nennen den steuerlichen Vorgang mit Datum, z. B.
+# „Steuerliche Behandlung: Inländische Investment-Ausschüttung vom 01.09.2016“ oder „Vorabpauschale Ausland vom 02.01.2025“.
+TAX_TREATMENT_DATE=re.compile(r"Steuerliche\s*Behandlung:[^\n]*?\bvom\s*("+D+r")",re.I)
 ORIGINAL_REFERENCE=re.compile(r"\bReferenz\s+(?:der|zur)\s+ursprünglichen\s+(?:Abrechnung|Gutschrift)\s*:?\s*([A-Z0-9][A-Z0-9-]{5,39})",re.I)
 ORIGINAL_EX_DATE=re.compile(r"\bEx[- ]Tag(?:\s+der\s+ursprünglichen\s+(?:Dividenden-)?Gutschrift)?\s*:?\s*("+D+r")",re.I)
 ORIGINAL_PAYMENT_DATE=re.compile(r"\b(?:Zahlungs|Zahlungs-)tag(?:\s+der\s+ursprünglichen\s+(?:Dividenden-)?Gutschrift)?\s*:?\s*("+D+r")|\bZahltag(?:\s+der\s+ursprünglichen\s+(?:Dividenden-)?Gutschrift)?\s*:?\s*("+D+r")",re.I)
-ORIGINAL_BUSINESS_DATE=re.compile(r"\bGeschäftstag\s+der\s+ursprünglichen\s+(?:Abrechnung|Gutschrift)\s*:?\s*("+D+r")",re.I)
+ORIGINAL_BUSINESS_DATE=re.compile(r"\bGeschäftstag\s+der\s+ursprünglichen\s+(?:Abrechnung|Gutschrift)\s*:?\s*("+D+r")|\bStorno\s+unserer\s+(?:Gutschrift|Abrechnung)\s+vom\s+("+D+r")",re.I)  # 0.10.6: comdirect-Storno nennt das Datum der Ursprungsgutschrift
 ORIGINAL_VALUE_DATE=re.compile(r"\bValuta\s+der\s+ursprünglichen\s+(?:Abrechnung|Gutschrift)\s*:?\s*("+D+r")",re.I)
 ORIGINAL_BOOKING_DATE=re.compile(r"\bBuchungstag\s+der\s+ursprünglichen\s+(?:Abrechnung|Gutschrift)\s*:?\s*("+D+r")",re.I)
 ORIGINAL_QUANTITY=re.compile(r"\b(?:Stückzahl|Stück|Nominale)\s+der\s+ursprünglichen\s+Gutschrift\s*:?\s*(?:STK\s*)?("+A+r")",re.I)
 TAX_YEAR=re.compile(r"(?:Steuerjahr|Veranlagungsjahr)\s*:?\s*((?:19|20)\d{2})\b",re.I)
+# 0.10.8: Beschriftungen der comdirect-Steuermitteilung (Bestandsaufnahme über 357 echte Belege, nur lokal).
+TAX_GROSS=re.compile(r"Zu\s+Ihren\s+Gunsten\s+vor\s+Steuern\s*:?\s*(?:EUR)?\s*(-?"+r"\d[\d.]*,\d+"+r")",re.I)
+TAX_BASIS_BEFORE=re.compile(r"Steuerbemessungsgrundlage\s+vor\s+Verlustverrechnung(?:\s*\(\d+\))*\s*(?:EUR)?\s*(-?\d[\d.]*,\d+)",re.I)
+TAX_BASIS_AFTER=re.compile(r"Steuerbemessungsgrundlage\s+nach\s+Verlustverrechnung(?:\s*\(\d+\))*\s*(?:EUR)?\s*(-?\d[\d.]*,\d+)",re.I)
+TAX_BASIS_PLAIN=re.compile(r"(?<!Gestundete\s)Steuerbemessungsgrundlage(?:\s*\(\d+\))*\s*(?:EUR)?\s*(-?\d[\d.]*,\d+)",re.I)
+TAX_FSA_USED=re.compile(r"in\s+Anspruch\s+genommener\s+Freistellungsauftrag\s*(?:EUR)?\s*(-?\d[\d.]*,\d+)",re.I)
+TAX_LOSS_USED=re.compile(r"(?:verrechnete\s+(?:sonstige\s+|Aktien)?Verluste|(?m:^)\s*Verlustverrechnung)\s*(?:EUR)?\s*(-?\d[\d.]*,\d+)",re.I|re.M)
+TAX_WITHHELD=re.compile(r"abgef.hrte\s+Steuern\s*(?:EUR)?\s*(-?\d[\d.]*,\d+)",re.I)
+TAX_PARTIAL=re.compile(r"Teilfreistellung\s*\(?\s*(\d+(?:,\d+)?)\s*%",re.I)
+TAX_STATE_TOKEN=re.compile(r"(?<![\d,.])((?:19|20)\d{2})(?![\d,.])|(-?\d{1,3}(?:\.\d{3})*,\d{2})(?!\d)")
 FSA_CONSUMPTION=re.compile(r"(?:Verbrauch(?:ter)?\s+(?:des\s+)?Freistellungsauftrags|Freistellungsauftrag\s+(?:verbraucht|genutzt))\s*:?\s*(?:EUR\s*)?("+A+r")",re.I)
 WKN=re.compile(r"\bWKN\s*:?[ \t]*([A-Z0-9]{6})\b",re.I)
 BANK_REFERENCE=re.compile(r"\bReferenz(?!\s+(?:der|zur)\s+ursprünglichen)(?:\s*[- ]?\s*(?:Nr\.?|nummer))?\s*:?\s*([A-Z0-9][A-Z0-9\s]*?)(?=\s*(?:Referenz|Depotnummer|Depotnr|Kundennummer|comdirect)|[^A-Z0-9\s]|\n\s*\n|$)",re.I)
@@ -43,7 +56,7 @@ LIQUIDATION_ADJUSTMENT=re.compile(r"\bNachbesserung[ \t]+(?:Liquizlg\b\.?|Liquid
 SETTLEMENT_DATE=re.compile(r"\b("+D+r")\b")
 SETTLEMENT_COLUMNS=re.compile(r"Verrechnung\s+über\s+Konto\s*\(IBAN\)(?P<columns>[^\n]{0,180})",re.I)
 SETTLEMENT_ROW_DATE=re.compile(r"DE(?:\s*\d){20}\s+[A-Z]{3}\s+(?P<date>"+D+r")\s+[A-Z]{3}\s+[+-]?"+A,re.I)
-TRADE_LINE=re.compile(r"Stk\.?\s*(?P<qty>\d[\d.]*(?:,\d+)?)\s+(?P<name>.+?)\s*,?\s*WKN\s*/\s*ISIN\s*:\s*(?P<wkn>[A-Z0-9]{6})\s*/\s*(?P<isin>[A-Z]{2}[A-Z0-9]{9}\d)",re.I)
+TRADE_LINE=re.compile(r"Stk\.?\s*(?P<qty>-?\d[\d.]*(?:,\d+)?)\s+(?P<name>.+?)\s*,?\s*WKN\s*/\s*ISIN\s*:\s*(?P<wkn>[A-Z0-9]{6})\s*/\s*(?P<isin>[A-Z]{2}[A-Z0-9]{9}\d)",re.I)
 TRADE_EXECUTION=re.compile(r"Nennwert\s*Zum\s*(?:Misch)?Kurs\s*von\s*(?:St\.\s*(?P<qty>\d[\d.]*(?:,\d+)?)\s*)?EUR\s*(?P<price>\d[\d.]*(?:,\d+)?)\s*Kurswert\s*:?\s*EUR\s*(?P<market>"+A+r")",re.I)
 TRADE_DAY=re.compile(r"(?:Wertpapierkauf|Wertpapierverkauf|Gesch\.ftsvorgang)\s*Nr\.?\s*\d+\s*vom\s*("+D+r")",re.I)
 TRADE_DATE=re.compile(r"(?:Geschäftstag|Schlusstag)\s*:?[ \t]*("+D+r")",re.I)
@@ -463,6 +476,30 @@ def evidence_recorder(document,plugin_id,handler_id,plugin_version):
   return ev,fv,evidence
 
 def dec(v): return Decimal(v.replace(".","").replace(",","."))
+
+
+def _tax_year_state_rows(text):
+ """Jahresstand-Tabelle der Steuermitteilung: zwei Zeilen desselben Jahres mit je acht Werten (vor/nach).
+
+ Zeile 1: Kapitalertragsteuer, Solidaritätszuschlag, Kirchensteuer, angerechnete ausländische Quellensteuer.
+ Zeile 2: Verrechnungssalden Aktien, sonstige, anrechenbare ausländische Quellensteuer, verfügbarer Freistellungsauftrag.
+ Nicht eindeutig lesbar → None (kein geratener Stand)."""
+ start=text.find("Verrechnungssalden")
+ if start<0:
+  return None,None
+ end=text.find("Hinweise zur Ermittlung",start)
+ segment=text[start:end if end>=0 else len(text)]
+ tokens=[(m.group(1),m.group(2)) for m in TAX_STATE_TOKEN.finditer(segment)]
+ rows=[]; index=0
+ while index<len(tokens) and len(rows)<2:
+  year,_amount=tokens[index]
+  values=[value for _year,value in tokens[index+1:index+9]]
+  if year and len(values)==8 and all(values):
+   rows.append((int(year),[dec(value) for value in values])); index+=9; continue
+  index+=1
+ if len(rows)!=2 or rows[0][0]!=rows[1][0]:
+  return None,None
+ return rows,segment
 def date(v): return datetime.strptime(v,"%d.%m.%Y").date()
 
 def _settlement_column_date(text):
@@ -497,7 +534,7 @@ def _reversal_details(text,ev):
      original_ex_date_evidence_ids=(ex_date_id,) if ex_date_id else (),
      original_payment_date=date(next(value for value in payment_date.groups() if value)) if payment_date else MissingValue.UNKNOWN,
      original_payment_date_evidence_ids=(payment_date_id,) if payment_date_id else (),
-     original_business_date=date(business_date.group(1)) if business_date else MissingValue.UNKNOWN,
+     original_business_date=date(next(value for value in business_date.groups() if value)) if business_date else MissingValue.UNKNOWN,
      original_business_date_evidence_ids=(business_date_id,) if business_date_id else (),
      original_value_date=date(value_date.group(1)) if value_date else MissingValue.UNKNOWN,
      original_value_date_evidence_ids=(value_date_id,) if value_date_id else (),
@@ -561,11 +598,34 @@ class ComdirectPlugin:
    if not costs:
     values=[dec(x) for x in re.findall(r"("+A+r")\s*EUR",text)]; costs=[CostEvent(stable_id("cost",event_id),event_id,"MIFID_DISCLOSURE",sum(values,Decimal()),"EUR",informational=True,evidence_ids=(eid,),information_type=info_type,document_id=doc.document_id,bank_id="comdirect",depot_id=depot_id,security_id=isin)]
    return self.result(doc,d,evidence,(FinancialEvent(event_id,doc.document_id,"MIFID_COST_INFORMATION",cost_events=tuple(costs),evidence_ids=(eid,)),),depots)
-  if d.handler_id in {"vorabpauschale","investment_ausschuettung","dividende_steuer_inland"}:
+  if d.handler_id in {"vorabpauschale","investment_ausschuettung","dividende_steuer_inland","verkauf_investmentfonds_steuer","einloesung_steuer"}:
    event_id=stable_id("event",doc.document_id,d.handler_id,isin); comps=tuple(TaxComponent(k,dec(m.group(1)),"EUR") for k,p in TAX for m in [re.search(p,text,re.I)] if m)
-   advance=re.search(r"Vorabpauschale\s+EUR\s+("+A+r")",text,re.I); taxable=re.search(r"Steuerbemessungsgrundlage.*?EUR\s+("+A+r")",text,re.I|re.S); fsa=FSA_CONSUMPTION.search(text); stated_tax_year=TAX_YEAR.search(text)
-   loss=re.search(r"Verlustverrechnung[^\n]*?EUR\s+("+A+r")",text,re.I); partial=re.search(r"Teilfreistellung\s+("+A+r")\s*%",text,re.I); accrual=re.search(r"(?:steuerlicher Zufluss|Zuflussdatum)\s*("+D+r")",text,re.I); booking=re.search(r"Buchungstag\s*("+D+r")",text,re.I)
-   withheld=sum((x.amount for x in comps),Decimal())
+   # 4.22: Steuermitteilung zum (fiktiven) Fondsverkauf. Sie bewegt weder Geld noch Stücke; der Verkauf selbst
+   # (bzw. bei der Investmentsteuerreform 2018 der fiktive Verkauf zum 31.12.2017) ist nur steuerlich wirksam.
+   sale_notice=None
+   if d.handler_id=="verkauf_investmentfonds_steuer":
+    treatment=re.search(r"Steuerliche\s*Behandlung:\s*(Storno\s*-\s*)?(Fiktiver\s+)?Verkauf[^\n]*",text,re.I)
+    sale_notice=("FICTIONAL_SALE" if treatment and treatment.group(2) else "SALE")+("_REVERSAL" if treatment and treatment.group(1) else "")
+   # 0.10.9: Steuerwerte nur aus dem Hauptteil; der Anhang „Hinweise zur Ermittlung“ wiederholt Grundlagen (älteres Layout).
+   main_end=min([index for index in (text.find("Bisher einbehaltene"),text.find("Hinweise zur Ermittlung")) if index>=0] or [len(text)])
+   main=text[:main_end]
+   advance=re.search(r"Vorabpauschale\s+EUR\s+("+A+r")",text,re.I); fsa=TAX_FSA_USED.search(main) or FSA_CONSUMPTION.search(text); stated_tax_year=TAX_YEAR.search(text)
+   loss=TAX_LOSS_USED.search(main); basis_before=TAX_BASIS_BEFORE.search(main); basis_after=TAX_BASIS_AFTER.search(main); basis_plain=TAX_BASIS_PLAIN.search(main)
+   gross=TAX_GROSS.search(main); stated_withheld=TAX_WITHHELD.search(main); state_rows,state_segment=_tax_year_state_rows(text)
+   # Bemessungsgrundlage vor Verrechnung; steuerpflichtig = „nach Verlustverrechnung“, im alten Layout ohne
+   # Freistellungs-/Verlustzeile die einzige Grundlage. Sonst bleibt „steuerpflichtig“ unbekannt.
+   basis=basis_before or basis_plain
+   taxable=basis_after or (basis_plain if not basis_before and not fsa and not loss else None)
+   credit_valuta=re.search(r"(?:Gutschrift|Belastung)\s+erfolgt\s+mit\s+Valuta\s*("+D+r")",text,re.I)
+   partial=TAX_PARTIAL.search(text); accrual=re.search(r"(?:steuerlicher Zufluss|Zuflussdatum)\s*("+D+r")",text,re.I) or TAX_TREATMENT_DATE.search(text); booking=re.search(r"Buchungstag\s*("+D+r")",text,re.I)
+   if sale_notice:
+    # Bemessungsgrundlage: bei fiktivem Verkauf meist gestundet; nur ein belegter Betrag wird übernommen.
+    taxable=re.search(r"(?:Gestundete\s+)?Steuerbemessungsgrundlage(?:\s*\(\d+\))?\s*(?:EUR)?\s*(-?"+A+r")",text,re.I)
+   withheld=abs(dec(stated_withheld.group(1))) if stated_withheld else sum((x.amount for x in comps),Decimal())
+   year_state=None
+   if state_rows:
+    first,second=state_rows[0][1],state_rows[1][1]
+    year_state=TaxYearState(state_rows[0][0],*first,*second,evidence_ids=(ev("tax_year_state",state_segment.strip()),))
    identity_name_excerpt=_original_excerpt(doc,(identity.name_source,*identity.name_rows,security_name)) if security_name else None
    identity_wkn_excerpt=_original_excerpt(doc,(column_wkn,)) if column_wkn else None
    identity_isin_excerpt=_original_excerpt(doc,(isin,)) if isin else None
@@ -580,15 +640,23 @@ class ComdirectPlugin:
    tax_year_evidence=ev("tax_year",stated_tax_year) if stated_tax_year else ev("tax_year",accrual) if accrual else None
    consumption_evidence=ev("exemption_order_consumed",fsa) if fsa else None
    tax_year=int(stated_tax_year.group(1)) if stated_tax_year else date(accrual.group(1)).year if accrual else None
+   if tax_year is None and year_state is not None:
+    # 0.10.8: ohne andere Jahresangabe ist das Jahr der Jahresstand-Tabelle belegt (z. B. fiktiver Verkauf 31.12.2017).
+    tax_year=year_state.tax_year; tax_year_evidence=year_state.evidence_ids[0]
    tax=TaxEvent(
-       stable_id("tax",event_id),event_id,"ADVANCE_TAX" if d.handler_id=="vorabpauschale" else d.handler_id,
+       stable_id("tax",event_id),event_id,"ADVANCE_TAX" if d.handler_id=="vorabpauschale" else sale_notice or d.handler_id,
        comps,evidence_ids=(eid,),depot_id=depot_id,isin=isin,bank_id="comdirect",tax_year=tax_year,
        tax_year_evidence_ids=(tax_year_evidence,) if tax_year_evidence else (),
        accrual_date=date(accrual.group(1)) if accrual else None,
        accrual_date_evidence_ids=(accrual_evidence,) if accrual_evidence else (),
        booking_date=date(booking.group(1)) if booking else MissingValue.NOT_FOUND,
+       # 0.10.9: Valuta der Gutschrift/Belastung laut Mitteilung ("Die Gutschrift erfolgt mit Valuta TT.MM.JJJJ").
+       value_date=date(credit_valuta.group(1)) if credit_valuta else MissingValue.NOT_FOUND,
        advance_before_partial_exemption=dec(advance.group(1)) if advance else MissingValue.NOT_FOUND,
+       assessment_basis=dec(basis.group(1)) if basis else MissingValue.NOT_FOUND,
        taxable_amount=dec(taxable.group(1)) if taxable else MissingValue.NOT_FOUND,
+       gross_income=dec(gross.group(1)) if gross else MissingValue.NOT_FOUND,
+       year_state=year_state,
        exemption_order_used=dec(fsa.group(1)) if fsa else MissingValue.UNKNOWN,
        exemption_order_used_evidence_ids=(consumption_evidence,) if consumption_evidence else (),
        loss_offset_used=dec(loss.group(1)) if loss else MissingValue.UNKNOWN,
@@ -607,7 +675,9 @@ class ComdirectPlugin:
    calculations=(); carryforwards=()
    if d.handler_id=="vorabpauschale":
     calculations=(AdvanceTaxCalculation(tax.tax_event_id,MissingValue.UNKNOWN,MissingValue.UNKNOWN,MissingValue.UNKNOWN,tax.advance_before_partial_exemption,tax.taxable_amount,withheld,comps,approval_status=TaxApprovalStatus.SYNTHETIC_ONLY),)
-    if depot_id and isin and tax.tax_year and isinstance(tax.taxable_amount,Decimal): carryforwards=(AdvanceTaxCarryforward(stable_id("carryforward",tax.tax_event_id),tax.tax_event_id,depot_id,isin,tax.tax_year,tax.taxable_amount,(eid,)),)
+    # Vortrag = Bemessungsgrundlage vor Freistellung/Verlustverrechnung (wie bis 0.10.7), nicht der steuerpflichtige Rest.
+    carry=tax.assessment_basis if isinstance(tax.assessment_basis,Decimal) else tax.taxable_amount
+    if depot_id and isin and tax.tax_year and isinstance(carry,Decimal): carryforwards=(AdvanceTaxCarryforward(stable_id("carryforward",tax.tax_event_id),tax.tax_event_id,depot_id,isin,tax.tax_year,carry,(eid,)),)
    return self.result(doc,d,evidence,events,depots,issues=tuple(identity_issues),tax_calculations=calculations,tax_carryforwards=carryforwards)
   return self.transaction(doc,d,evidence,ev,fv,depots,depot_id,isin,eid,security_name,column_wkn,column_isin,identity)
  def transaction(self,doc,d,evidence,ev,fv,depots,depot_id,isin,eid,security_name=None,column_wkn=None,column_isin=None,identity=None):
@@ -793,7 +863,8 @@ FR_ROW=re.compile(r"^("+D+r")(?:\s+("+D+r"))?\s+(.*?)\s+([+-]"+A+r")$")
 FR_ROW_TYPE_FIRST=re.compile(r"^(\D.*?)\s+("+D+r")\s+("+D+r")\s+([+-]"+A+r")$")
 FR_DIRECT_DEBIT_REFERENCE=re.compile(
  r"^Lastschrift\s*/\s*Belastung\s*"
- r"((?:[A-Z0-9]{16}|[A-Z0-9]{12}\s+[A-Z0-9]{4}|[A-Z0-9]{11}\s+[A-Z0-9]{5})/[0-9]{1,8})(?=\s|$)"
+ # 0.10.8: Spaltenumbruch – die letzten Ziffern der Nummer stehen allein in der Folgezeile ("WHOCT/12098" + "7").
+ r"((?:[A-Z0-9]{16}|[A-Z0-9]{12}\s+[A-Z0-9]{4}|[A-Z0-9]{11}\s+[A-Z0-9]{5})/[0-9]{1,8}(?:\n[0-9]{1,3}(?=\n|$))?)(?=\s|$)"
 )
 # Buchungsbeträge haben genau zwei Nachkommastellen; direkt folgende Ziffern sind Text ("-0,991.50% ENTGELT").
 FR_HISTORICAL_AMOUNT=re.compile(r"(?<![\d,.])([+-]\d{1,3}(?:\.\d{3})*,\d{2})(?![,.]?\d*,\d)")
@@ -992,7 +1063,11 @@ def _finanzreport_depot_snapshot(doc,text,report_date,positions,depot_expected,d
       gain_loss_currency=fv("EUR",currency_ev) if block["profit"] is not None and profit_ev else FieldValue.unknown(),
       accrued_interest=fv(interest_value,interest_ev) if interest_value is not None and interest_ev else FieldValue.unknown(),
       accrued_interest_currency=fv("EUR",currency_ev) if interest_value is not None and interest_ev else FieldValue.unknown()))
-    snapshots.append(DepotSnapshot(stable_id("snapshot",did,asof,doc.document_id),did,fv(asof,snapshot_date_ev) if snapshot_date_ev else FieldValue.unknown(),tuple(dto_positions),total_value,fv("EUR",te) if te else FieldValue.unknown()))
+    # 4.25: vollständig nur bei belegtem Gesamtwert, exakt passender Positionssumme und ohne unerkannte Positionszeile.
+    complete=(te is not None and isinstance(total_value.value,Decimal) and not unrecognized_position_rows
+              and sum((block["value"] for block in positions),Decimal())==total_value.value)
+    snapshots.append(DepotSnapshot(stable_id("snapshot",did,asof,doc.document_id),did,fv(asof,snapshot_date_ev) if snapshot_date_ev else FieldValue.unknown(),tuple(dto_positions),total_value,fv("EUR",te) if te else FieldValue.unknown(),
+                                   fv(SnapshotCompleteness.COMPLETE,te) if complete else FieldValue.unknown()))
     reported=depot_values[0] if depot_values else (dec(total.group(1)) if (total:=re.search(r"Depotgesamtwert\s+("+A+r")\s+EUR",text,re.I)) else None)
     if reported is not None:
      calculated=sum((block["value"] for block in positions),Decimal())
@@ -1351,7 +1426,12 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
     second_ref=re.sub(r"\s+","",body_lines[pair_index+1]).upper()
     if (re.fullmatch(r"(?=.*[A-Z])(?=.*\d)[A-Z0-9]{8,32}",first_ref)
         and re.fullmatch(r"[A-Z0-9]{2,8}/\d{1,8}",second_ref)):
-     reference_pair=(body_lines[pair_index],body_lines[pair_index+1],first_ref+" "+second_ref)
+     reference_lines_used=[body_lines[pair_index],body_lines[pair_index+1]]
+     # 0.10.8: Spaltenumbruch – die letzten Ziffern der Nummer stehen allein in der Folgezeile ("WHOCT/12098" + "7").
+     following=body_lines[pair_index+2].strip() if pair_index+2<len(body_lines) else ""
+     if re.fullmatch(r"\d{1,3}",following) and len(second_ref.split("/",1)[1])+len(following)<=8:
+      second_ref+=following; reference_lines_used.append(body_lines[pair_index+2])
+     reference_pair=(*reference_lines_used[:2],first_ref+" "+second_ref,tuple(reference_lines_used))
      break
    transaction_header=next((i for i,line in enumerate(body_lines)
                             if re.search(r"Übertrag\s*/\s*Überweisung|^Entgelte\b",line,re.I)),None)
@@ -1361,6 +1441,11 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
     if len(report_refs)==1:
      reference_lines=report_refs
    reference_line=reference_lines[0] if len(reference_lines)==1 else None
+   if is_card and reference is None and reference_line is None and reference_pair is None:
+    # 4.21: Kartenabschnitte 2012–2014 führen eine 15-stellige Kartenreferenz in eigener Zeile nach dem Vorgang.
+    card_refs=[line for line in body_lines if re.fullmatch(r"\d{15}",line.strip())]
+    if len(card_refs)==1:
+     reference_lines=[card_refs[0]]; reference_line=card_refs[0]
    if reference is None and reference_line is not None:
     reference_value=re.sub(r"\s+","",reference_line)
    if reference is None and reference_pair is not None:
@@ -1368,7 +1453,7 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
    body_rows=block.get("body_rows",())
    def body_offset(line):
     return next((row_offset for row_line,row_offset in body_rows if row_line==line),block["offset"])
-   reference_evidence=(ev("bank_reference","\n".join(reference_pair[:2]),offset=body_offset(reference_pair[0]))
+   reference_evidence=(ev("bank_reference","\n".join(reference_pair[3]),offset=body_offset(reference_pair[0]))
                       if reference_pair else ev("bank_reference",reference_line,offset=body_offset(reference_line)) if reference_line else be if reference else None)
    security_name=MissingValue.UNKNOWN; security_wkn=MissingValue.UNKNOWN; security_isin=MissingValue.UNKNOWN
    identity_evidence=[]
@@ -1383,7 +1468,7 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
      issues.append(Issue(stable_id("issue",event_id,"reference-invalid"),"COMDIRECT_BANK_REFERENCE_INVALID",IssueSeverity.WARNING,"Mögliche Buchungsreferenz im Finanzreport hat ein nicht eindeutiges Format.",invalid_reference_evidence,event_id,IssueNature.UNSECURED_ASSIGNMENT))
    if marker_index is not None and label_index is not None and label_index>marker_index:
     label=FR_SECURITY_LABEL.match(body_lines[label_index]); wkn=label.group("wkn").upper()
-    reference_pair_lines=set(reference_pair[:2]) if reference_pair else set()
+    reference_pair_lines=set(reference_pair[3]) if reference_pair else set()
     name_lines=[line.strip() for line in body_lines[marker_index+1:label_index]
                 if line.strip() and not FR_BANK_BOOKING_REFERENCE.fullmatch(re.sub(r"\s+","",line))
                 and line not in reference_pair_lines
@@ -1428,7 +1513,7 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
     header_line=next((line for line in body_lines if re.search(r"Übertrag\s*/\s*Überweisung|^Entgelte\b",line,re.I)),None)
     excluded={header_line, reference_line}
     if reference_pair:
-     excluded.update(reference_pair[:2])
+     excluded.update(reference_pair[3])
     if reference_line is None and reference_lines:
      excluded.add(reference_lines[0])
     text_lines=[line.strip() for line in body_lines if line.strip() and line not in excluded
@@ -1457,8 +1542,22 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
     # Im historischen Typ-zuerst-Layout steht nur der Vorgang vor den Datumswerten;
     # nachfolgende Zeilen sind Buchungstext und dürfen nicht als Gegenpartei geraten werden.
     operation_text=block["operation_text"].strip()
-    excluded_lines={operation_text,*(line.strip() for line in reference_lines),*((item.strip() for item in reference_pair[:2]) if reference_pair else ())}
+    excluded_lines={operation_text,*(line.strip() for line in reference_lines),*((item.strip() for item in reference_pair[3]) if reference_pair else ())}
     text_lines=[line.strip() for line in block["body"] if line.strip() and line.strip() not in excluded_lines]
+    if text_lines:
+     structured_purpose=" ".join(text_lines)
+     purpose_evidence=ev("purpose","\n".join(text_lines),offset=body_offset(text_lines[0]))
+   elif is_card:
+    # 4.21: Im Kartenabschnitt sind Vorgang (Textzeile vor der Referenz) und Referenz kein Buchungstext;
+    # erkannte Fremdwährungs- und Kurszeilen sind strukturiert ausgegeben.
+    operation_text=None
+    if reference_line is not None:
+     ref_index=next((i for i,line in enumerate(body_lines) if line==reference_line),None)
+     if ref_index and re.fullmatch(r"[A-Za-zÄÖÜäöü][^\d]*",body_lines[ref_index-1].strip()):
+      operation_text=body_lines[ref_index-1].strip()
+    excluded_lines={*(line.strip() for line in reference_lines),*((operation_text,) if operation_text else ())}
+    text_lines=[line.strip() for line in body_lines if line.strip() and line.strip() not in excluded_lines
+                and not (foreign and re.match(r"(?:Betrag|Kurs)\s*:",line.strip(),re.I))]
     if text_lines:
      structured_purpose=" ".join(text_lines)
      purpose_evidence=ev("purpose","\n".join(text_lines),offset=body_offset(text_lines[0]))
