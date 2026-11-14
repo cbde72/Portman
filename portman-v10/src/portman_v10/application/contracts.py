@@ -1770,8 +1770,11 @@ class TaxConsumptionInput:
             raise ValueError("Steuerverbrauch benötigt Steuerjahr und mindestens einen Beleg")
         if self.amount is None and self.completeness != "unknown":
             raise ValueError("Fehlender Steuerbetrag muss als unbekannt markiert sein")
-        if self.amount is not None and self.amount.text.startswith("-"):
-            raise ValueError("Steuerverbrauch darf nicht negativ sein")
+        # Nutzerentscheidung 14. November 2026: Ein belegter negativer Einzelverbrauch ist eine Rückgabe bereits
+        # verbrauchten Freistellungsbetrags (z. B. Verlust aus fiktivem Fondsverkauf) und wird gespeichert.
+        # Ein kumulierter Verbrauchsstand kann nicht negativ sein.
+        if self.amount is not None and self.amount.text.startswith("-") and self.meaning != "individual":
+            raise ValueError("Kumulierter Steuerverbrauch darf nicht negativ sein")
 
 
 @dataclass(frozen=True, slots=True)

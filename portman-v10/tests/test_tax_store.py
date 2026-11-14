@@ -228,6 +228,25 @@ class TaxStoreTests(unittest.TestCase):
         self.store.save_tax_consumption(imported_fact)
         self.assertEqual(len(self.store.list_audit_changes("tax_consumption").items), 1)
 
+    def test_negative_individual_consumption_returns_exemption_and_cumulative_stays_non_negative(self):
+        """Nutzerentscheidung 14. November 2026: belegte Rückgabe (Verlust aus fiktivem Fondsverkauf) senkt den Verbrauch."""
+        subject = self._subject()
+        self.store.save_exemption_order(ExemptionOrderInput(subject.tax_subject_id, 2018, date(2018, 1, 1), None, ExactValue("801"), None))
+        self.store.save_tax_consumption(TaxConsumptionInput(subject.tax_subject_id, 2018, ExactValue("-82.47"), "individual", date(2018, 1, 31),
+                                                            "complete", "refund-only", ("tax-doc-1",)))
+        refund_only = self.store.get_tax_summary(subject.tax_subject_id, 2018)
+        self.assertEqual(refund_only.used.text, "-82.47")
+        self.assertIsNone(refund_only.available)  # vorheriger Verbrauch fehlt: kein erfundener Restbetrag
+        self.assertEqual(refund_only.completeness, "incomplete")
+        self.store.save_tax_consumption(TaxConsumptionInput(subject.tax_subject_id, 2018, ExactValue("200"), "individual", date(2018, 1, 15),
+                                                            "complete", "earlier-use", ("tax-doc-2",)))
+        summary = self.store.get_tax_summary(subject.tax_subject_id, 2018)
+        self.assertEqual(summary.used.text, "117.53")
+        self.assertEqual(summary.available.text, "683.47")
+        self.assertEqual(summary.completeness, "complete")
+        with self.assertRaises(ValueError):
+            TaxConsumptionInput(subject.tax_subject_id, 2018, ExactValue("-1"), "cumulative", date(2018, 2, 1), "complete", "bad", ("tax-doc-1",))
+
     def test_order_history_is_effective_by_date_and_data_revisioned(self):
         subject = self._subject()
         first = self.store.save_exemption_order(ExemptionOrderInput(

@@ -1479,8 +1479,9 @@ class FakeService:
                 used = ExactValue(sum_decimal_text((baseline, *additions)))
             order = next((item for item in reversed(self.order_history.get(key, ()))
                           if item.valid_from <= as_of and (item.valid_to is None or item.valid_to >= as_of)), self.orders.get(key))
-            available = ExactValue(sum_decimal_text((order.amount.text, "-" + used.text))) if order and used and compare_decimal_text(order.amount.text, used.text) >= 0 else None
-            completeness = "incomplete" if conflict or unknown or any(value.completeness == "incomplete" for value in facts) or order and used and available is None else "complete"
+            negative_used = bool(used and used.text.startswith("-"))  # nur Rückgaben belegt: vorheriger Verbrauch fehlt
+            available = ExactValue(sum_decimal_text((order.amount.text, "-" + used.text))) if order and used and not negative_used and compare_decimal_text(order.amount.text, used.text) >= 0 else None
+            completeness = "incomplete" if conflict or unknown or negative_used or any(value.completeness == "incomplete" for value in facts) or order and used and available is None else "complete"
             consumptions = tuple(TaxConsumption(value.amount, value.meaning, value.as_of, value.source_document_ids, value.completeness) for value in facts)
             source_dates = [value.as_of for value in facts if value.as_of]
             return TaxSummary(tax_subject_id, tax_year, order, consumptions, used, available,

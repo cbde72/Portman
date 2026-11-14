@@ -5872,6 +5872,9 @@ class SQLiteStore:
             else:
                 completeness = "complete"
             available = None
+            if used is not None and used.text.startswith("-"):
+                # Nur Rückgaben belegt (negativer Einzelverbrauch): der vorherige Verbrauch fehlt.
+                completeness = "incomplete"
             if order and used is not None and completeness == "complete":
                 difference = sum_decimal_text((order.amount.text, "-" + used.text))
                 if not difference.startswith("-"):
