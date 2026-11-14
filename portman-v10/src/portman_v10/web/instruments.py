@@ -50,7 +50,7 @@ def _normalize_code(value: str) -> str | None:
     return "".join(value.split()).upper() or None
 
 
-def instrument_input_from_form(form, current: Instrument | None, store) -> tuple[InstrumentInput, int | None]:
+def instrument_input_from_form(form, current: Instrument | None, service) -> tuple[InstrumentInput, int | None]:
     """Vollständiger Datensatzstand; weitere Kennungen eines bestehenden Instruments bleiben unverändert."""
     instrument_id = form.get("instrument_id", "").strip() or None
     expected_revision = None
@@ -71,7 +71,7 @@ def instrument_input_from_form(form, current: Instrument | None, store) -> tuple
     # Doppelte Standardkennungen machen die Importzuordnung mehrdeutig. Prüfung über die vorhandene Kennungssuche.
     for identifier_type, value in (("ISIN", isin), ("WKN", wkn)):
         if value:
-            others = [match for match in store.match_instrument_identifier(identifier_type, "standard", value) if match != instrument_id]
+            others = [match for match in service.find_instruments_by_identifier(identifier_type, "standard", value) if match != instrument_id]
             if others:
                 raise InstrumentFormError(f"{identifier_type} {value} gehört bereits zu einem anderen Instrument.")
     try:

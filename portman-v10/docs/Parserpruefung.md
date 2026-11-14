@@ -306,3 +306,26 @@ direkt aus der V10-Umgebung importiert. ParserSuite mit dem installierten
 Wheel: 357 bestanden; Ruff und `git diff --check` sauber. Abschnitt 4.14
 ergänzt Konten-, Buchungsart- und Datumsartvergleich sowie strukturierte
 Referenz-/Textfelder für die benannten Finanzreportzeilen.
+
+
+## Parser 0.10.0 – Abschnittsvertrag und lokaler Vergleich (10. November 2026)
+
+Das lokale Wheel `portman_parsers-0.10.0-py3-none-any.whl` (SHA-256 `2b95903f084d0b00a40dda0a94ff2a32cdce6756d0ae110555694ec3c9a7f290`) ist in der V10-`.venv` installiert; Paket/API/Schema: 0.10.0 / 0.12 / 1.13.0. Im ParserLab bestehen 372 Tests; Ruff für die geänderten API-/Registry-Dateien besteht. Der lokale Referenzbestand mit 238 PDFs ergab 0 Verschlechterungen und 89 Verbesserungen gegenüber 0.9.1. Jahreskennzahlen sind für diesen Vergleich nicht berichtet, da die temporären Prüfkopien hashbasiert umbenannt wurden. Parserbericht und Hash→Pfad-Zuordnung bleiben lokal unter `data/parser-corpus/` und sind nicht einzuchecken. `scripts/Run-Checks.ps1` führt den Vergleich vor der V10-Suite als Update-Sperre aus.
+
+Der Parserabschnittsvertrag vereinheitlicht doppelte Kontoidentitäten, erzeugt `AccountSection`, verknüpft Geldbewegungen, meldet Saldenabweichungen und unterstützt zeilenbezogene `SECTION_UNCONSUMED_AMOUNT`-Meldungen. Die Handler-Fangstelle greift ausschließlich bei `ParserHandlerError`; fachliche Validierungsfehler bleiben sichtbar. Originaldaten wurden nicht ins Repository übernommen.
+
+## Parser 0.10.1 – Installation in V10 (11. November 2026)
+
+Das lokal gegen 238 Reports geprüfte Wheel `portman_parsers-0.10.1-py3-none-any.whl` ist in der V10-`.venv` installiert und in `requirements-parser-local.txt` gepinnt. SHA-256: `c2f38b429ad62bd4b2ac046e1dcd11643be175cbc3d547fa2f818e6ff54d66e0`. Importprüfung aus `site-packages` bestätigt Paket 0.10.1, API 0.12 und Schema 1.13.0; `direct_url.json` bestätigt den Wheelpfad.
+
+
+## Parserauftrag 4.17 – Wheel 0.10.2 (11. November 2026)
+
+Das Wheel `portman_parsers-0.10.2-py3-none-any.whl` wurde gebaut und in die
+V10-`.venv` installiert; `requirements-parser-local.txt` pinnt genau dieses
+Wheel. Importprüfung bestätigt Paket 0.10.2, API 0.12 und Schema 1.13.0.
+
+Der lokale Korpusvergleich wurde gegen dieselben 238 Reports und Basis 0.9.1
+ausgeführt. Ergebnis mit Jahresgruppen und Gate-Kennzahlen ist lokal unter
+`data/parser-corpus/4.17-0.10.2.json` gespeichert; die lokale Hash-Pfad-Karte
+bleibt gitignoriert.

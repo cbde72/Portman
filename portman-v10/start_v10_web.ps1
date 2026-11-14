@@ -30,7 +30,7 @@ try {
     $commit = (& git rev-parse --short HEAD).Trim()
     if ($LASTEXITCODE -ne 0 -or -not $commit) { throw 'Git-Commit konnte nicht ermittelt werden.' }
 
-    $dataDir = Join-Path $PSScriptRoot 'data\web-test-neu-2026-11-07'
+    $dataDir = Join-Path $PSScriptRoot 'data\web-test-neu-2026-11-12'
     New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
     $env:PORTMAN_V10_WEB_DATA = $dataDir
 
@@ -48,7 +48,7 @@ try {
     if (-not $ready) { throw 'Lokaler Webserver wurde nicht rechtzeitig erreichbar; pruefen Sie die sichtbare Servermeldung oben.' }
 
     Write-Host "Web-Testoberfläche bereit: $uri"
-    Write-Host "Branch: $branch | Commit: $commit | Datenbankprofil: data/web-test-neu-2026-11-07"
+    Write-Host "Branch: $branch | Commit: $commit | Datenbankprofil: data/web-test-neu-2026-11-12"
     Start-Process $uri
     Write-Host 'Der Server laeuft. Mit Strg+C beenden.'
     Wait-Process -Id $server.Id

@@ -14,12 +14,6 @@ def parse_as_of(raw: str | None, today: date) -> tuple[date, str | None]:
         return today, "Ungültiges Datum; es wird heute angezeigt."
 
 
-def is_zero(line) -> bool:
-    """Bestand exakt null (ausgebucht); unbekannt ist nicht null."""
-    text = line.value.text if line.value is not None else None
-    return bool(text) and text.lstrip("-").strip("0.") == ""
-
-
 def line_view(line, unit: str) -> dict:
     """Eine Indexzeile zur Anzeige; fehlender Wert bleibt „Unbekannt“, nicht 0."""
     value = line.value.text if line.value is not None else None

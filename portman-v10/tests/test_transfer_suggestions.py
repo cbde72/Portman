@@ -147,11 +147,12 @@ class TransferSuggestionTests(unittest.TestCase):
         for index in range(3):
             self._cash(f"out-{index}", self.giro, date(2026, 3, 2 + index), "-10")
             self._cash(f"in-{index}", self.savings, date(2026, 3, 2 + index), "10")
+        self.assertEqual(len(self.store.list_transfer_suggestions(max_day_difference=0, limit=10_000).items), 3)
         page = self.store.list_transfer_suggestions(max_day_difference=0, limit=2)
         self.assertEqual(len(page.items), 2)
         self.assertTrue(page.truncated)
         self.assertEqual(page.items[0].outflow.event_id, "out-2")  # neueste zuerst
-        for kwargs in ({"max_day_difference": -1}, {"max_day_difference": 32}, {"limit": 0}, {"limit": 501}):
+        for kwargs in ({"max_day_difference": -1}, {"max_day_difference": 32}, {"limit": 0}, {"limit": 10_001}):
             with self.assertRaises(ApplicationError) as raised:
                 self.store.list_transfer_suggestions(**kwargs)
             self.assertEqual(raised.exception.code, ErrorCode.VALIDATION_ERROR)

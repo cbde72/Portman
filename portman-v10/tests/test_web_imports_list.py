@@ -39,14 +39,14 @@ class WebImportListTests(unittest.TestCase):
         return job_id
 
     def test_empty_profile(self):
-        html = self._get("/imports").get_data(as_text=True)
+        html = self._get("/imports?view=imports").get_data(as_text=True)
         self.assertIn("Noch keine Importe im Testprofil.", html)
         self.assertIn('href="/imports"', self._get("/").get_data(as_text=True))
 
     def test_real_uploads_are_listed_newest_first_with_link_to_import_page(self):
         first = self._upload("erster.pdf", "comdirect\nWertpapierkauf\nStk. 1 Fonds DE0008474511")
         second = self._upload("<i>zweiter.pdf", "Unbekanntes Dokument")
-        html = self._get("/imports").get_data(as_text=True)
+        html = self._get("/imports?view=imports").get_data(as_text=True)
         self.assertIn(f'href="/jobs/{first}"', html)
         self.assertIn(f'href="/jobs/{second}"', html)
         self.assertIn("&lt;i&gt;zweiter.pdf", html)
@@ -66,7 +66,7 @@ class WebImportListTests(unittest.TestCase):
             calls.append((cursor, limit))
             return pages.pop(0)
         with patch.object(SQLiteStore, "list_imports", fake_list):
-            html = self._get("/imports").get_data(as_text=True)
+            html = self._get("/imports?view=imports").get_data(as_text=True)
             self._get("/imports?cursor=5:100")
         self.assertIn("2026-11-07 10:00:00", html)
         self.assertIn("Zurückgenommen", html)

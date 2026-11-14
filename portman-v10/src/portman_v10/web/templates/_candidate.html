@@ -7,6 +7,27 @@
     <p><strong>Storno – belegter Ursprungsbezug.</strong> V10 verknüpft Stornos noch nicht automatisch mit dem Ursprungsvorgang.{% if item.reversal.search_url %} <a href="{{ item.reversal.search_url }}">Ursprungsvorgang in den Buchungen suchen</a>{% endif %}</p>
     <ul>{% for label, value in item.reversal.facts %}<li>{{ label }}: {{ value }}</li>{% endfor %}</ul>
   </div>{% endif %}
+  {% if item.reversal_targets and not commit_report and item.decision != "link" %}<div class="reversal-assign" id="reversal-assign-{{ item.candidate_id }}">
+    <h4>Storno zuordnen</h4>
+    {% if item.reversal_targets.pairs %}
+      <form method="post" action="{{ url_for('review_item', import_id=job.import_id) }}">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="candidate_id" value="{{ item.candidate_id }}">
+        <input type="hidden" name="candidate_revision" value="{{ item.candidate_revision }}">
+        <table class="reversal-pairs">
+          <thead><tr><th></th><th>Originalgutschrift</th><th>Tatsächliche Belastung</th><th>Grund</th></tr></thead>
+          <tbody>{% for pair in item.reversal_targets.pairs %}<tr>
+            <td><input type="radio" name="reversal_pair" value="{{ pair.value }}" required{% if item.reversal_targets.pairs|length == 1 %} checked{% endif %} aria-label="Paar {{ loop.index }} wählen"></td>
+            <td><a href="{{ pair.original.url }}">{{ pair.original.date }}</a> · <span class="amount">{{ pair.original.amount }}</span><br><small>{{ pair.original.account }} · {{ pair.instrument }}</small></td>
+            <td><a href="{{ pair.cash.url }}">{{ pair.cash.date }}</a> · <span class="amount">{{ pair.cash.amount }}</span><br><small>{{ pair.cash.account }}</small></td>
+            <td><small>{{ pair.reason }}</small></td>
+          </tr>{% endfor %}</tbody>
+        </table>
+        <p><small>Gebucht wird der Betrag der tatsächlichen Kontobelastung; der Stornobetrag im Beleg ist nur ein Hinweis.</small></p>
+        <button name="decision" value="link" type="submit">Storno zuordnen</button>
+      </form>
+    {% else %}<p class="check-point">{{ item.reversal_targets.message }}</p>{% endif %}
+  </div>{% endif %}
   {% if item.decision_status %}<p id="review-status-{{ item.candidate_id }}" role="status"><strong>Prüfentscheidung gespeichert: {{ item.decision_status }}.</strong> Noch nicht gebucht; Übernahme erfolgt separat.</p>{% endif %}
   {% if item.counterparty or item.purpose %}
     <p class="party-purpose">{% if item.counterparty %}<strong>Gegenpartei:</strong> {{ item.counterparty }}{% endif %}{% if item.counterparty and item.purpose %} · {% endif %}{% if item.purpose %}<strong>Verwendungszweck:</strong> {{ item.purpose }}{% endif %}</p>
@@ -62,8 +83,11 @@
         <input type="hidden" name="candidate_id" value="{{ item.candidate_id }}">
         <label>Depotnummer <strong>{{ item.depot_assignment.number }}</strong> gehört zu
           <select name="depot" required>
-            <option value="">Depot wählen</option>
-            {% for option in depot_options %}<option value="{{ option.value }}">{{ option.label }}{% if option.numbers %} (bisher {{ option.numbers }}){% endif %}</option>{% endfor %}
+            {% set suggested = item.depot_assignment.suggestions %}
+            {% set preselect = depot_options|selectattr("account_id", "in", suggested)|list if suggested|length == 1 else [] %}
+            <option value=""{% if not preselect %} selected{% endif %}>Depot wählen</option>
+            {% for option in depot_options|selectattr("account_id", "in", suggested) %}<option value="{{ option.value }}"{% if preselect %} selected{% endif %}>Vorschlag: {{ option.label }}{% if option.numbers %} (bisher {{ option.numbers }}){% endif %}</option>{% endfor %}
+            {% for option in depot_options|rejectattr("account_id", "in", suggested) %}<option value="{{ option.value }}">{{ option.label }}{% if option.numbers %} (bisher {{ option.numbers }}){% endif %}</option>{% endfor %}
           </select></label>
         <button type="submit">Depot zuordnen und merken</button>
       </form>
@@ -73,26 +97,8 @@
     {% endif %}
     </div>
   {% endif %}
-  {% if item.balance_checks %}
-    <table class="balance-checks" id="balance-checks-{{ item.candidate_id }}">
-      <caption>Saldenprüfung gegen Bestandsindex</caption>
-      <thead><tr><th>Saldo</th><th>Stichtag</th><th>Konto</th><th class="amount">laut Beleg</th><th class="amount">laut Index</th><th>Ergebnis</th></tr></thead>
-      <tbody>
-        {% for check in item.balance_checks %}
-          <tr data-balance-status="{{ check.status_code }}">
-            <td>{{ check.type }}</td>
-            <td>{{ check.as_of }}</td>
-            <td>{{ check.account }}</td>
-            <td class="amount">{{ check.reported }} {{ check.currency }}</td>
-            <td class="amount">{{ check.indexed }}{% if check.indexed != "Unbekannt" %} {{ check.currency }}{% endif %}</td>
-            <td><span class="badge badge-{{ check.tone }}">{{ check.status }}</span>{% if check.message %}<br><small{% if check.status_code == "mismatch" %} class="check-point"{% endif %}>{{ check.message }}</small>{% endif %}{% for source in check.evidence %}<br><small>{{ source }}</small>{% endfor %}</td>
-          </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    <p><small>Nur Nachweis: Eine Abweichung ändert keine Buchung und erzeugt keine Korrektur.</small></p>
-  {% endif %}
-  {% for check in item.checks %}<p class="check-point">{{ check }}</p>{% endfor %}
+  {% for notice in item.notices %}<p class="notice-line"><small>Hinweis: {{ notice }}</small></p>{% endfor %}
+  {% for check in item.checks %}<p class="check-point">{% if item.check_links and item.check_links.get(check) %}<a class="compare-link" href="{{ item.check_links[check] }}" target="portman-compare" title="Beide Events nebeneinander in eigenem Fenster anzeigen">{{ check }}</a>{% else %}{{ check }}{% endif %}</p>{% endfor %}
   {% if item.status == "information" %}<p><strong>Information – keine Buchung.</strong></p>{% elif item.finanzreport %}<p><strong>Referenzlose Reportzeile:</strong> Der Finanzreport liefert keine Bankreferenz. V10 bucht ohne Treffer automatisch neu und ordnet einen einzigen exakten Treffer automatisch zu; mögliche oder mehrere Treffer bleiben prüfpflichtig. Gebucht wird erst mit „Übernehmen“ unten.</p>
   {% if item.auto_notice %}<p class="notice auto-action" id="auto-action-{{ item.candidate_id }}" data-auto-action="{{ item.auto_action }}" role="status"><strong>Automatisch:</strong> {{ item.auto_notice }}</p>{% endif %}
   {% if item.unmatched_blocker and not item.auto_action and not item.blocker_in_checks %}<p class="check-point">{{ item.unmatched_blocker }}</p>{% endif %}
@@ -110,18 +116,19 @@
     <input type="hidden" name="candidate_revision" value="{{ item.candidate_revision }}">
     {% if item.baader_linkable and item.decision != "link" %}{{ link_target_choice(item) }}<button name="decision" value="link" type="submit">Als Zweitbeleg zuordnen</button>{% endif %}
     {% if item.decision != "ignore" %}<button name="decision" value="ignore" type="submit">Ignorieren (nicht buchen)</button>{% endif %}
-  </form>{% endif %}{% elif item.status == "needs_review" %}<p><strong>Prüfung nötig – dieser Vorgangstyp ist noch nicht zur Übernahme freigegeben.</strong></p>{% if not item.decision_status %}<form method="post" action="{{ url_for('review_item', import_id=job.import_id) }}">
+  </form>{% endif %}{% elif item.status == "needs_review" %}{% if item.auto_action in ("park", "accept", "link") and item.auto_notice %}<p class="notice auto-action" id="auto-action-{{ item.candidate_id }}" data-auto-action="{{ item.auto_action }}" role="status"><strong>Automatisch:</strong> {{ item.auto_notice }}</p>{% endif %}{% if item.core_accept %}<p><strong>{% if item.is_snapshot and item.auto_action == "accept" %}Depotbestand laut Finanzreport – ohne Warnung, wird beim Übernehmen automatisch als belegter Stand übernommen.{% elif item.is_snapshot %}Depotbestand laut Finanzreport – wird erst nach ausdrücklicher Annahme als belegter Stand übernommen.{% else %}Prüfung nötig – annehmen oder ignorieren.{% endif %}</strong></p>{% else %}<p><strong>Prüfung nötig – dieser Vorgangstyp ist noch nicht zur Übernahme freigegeben.</strong></p>{% endif %}{% if not item.decision_status %}<form method="post" action="{{ url_for('review_item', import_id=job.import_id) }}">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="candidate_id" value="{{ item.candidate_id }}">
     <input type="hidden" name="candidate_revision" value="{{ item.candidate_revision }}">
-    <button name="decision" value="ignore" type="submit">Ignorieren (nicht buchen)</button>
-  </form>{% endif %}{% else %}<form method="post" action="{{ url_for('review_item', import_id=job.import_id) }}">
+    {% if item.core_accept %}<button name="decision" value="accept" type="submit">{% if item.is_snapshot %}Bestand annehmen{% else %}Kandidat annehmen{% endif %}</button>{% endif %}
+    <button name="decision" value="ignore" type="submit"{% if item.core_accept %} class="secondary"{% endif %}>Ignorieren (nicht buchen)</button>
+  </form>{% endif %}{% else %}{% if item.auto_action in ("park", "accept", "link") and item.auto_notice %}<p class="notice auto-action" id="auto-action-{{ item.candidate_id }}" data-auto-action="{{ item.auto_action }}" role="status"><strong>Automatisch:</strong> {{ item.auto_notice }}</p>{% endif %}<form method="post" action="{{ url_for('review_item', import_id=job.import_id) }}">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="candidate_id" value="{{ item.candidate_id }}">
     <input type="hidden" name="candidate_revision" value="{{ item.candidate_revision }}">
-    {% set default_accept = item.status == "complete_candidate" and not item.decision %}
+    {% set default_accept = item.status == "complete_candidate" and not item.decision and item.auto_action not in ("park", "link") %}
     <button name="decision" value="accept" type="submit"{% if default_accept %} class="default-choice" aria-describedby="default-choice-{{ item.candidate_id }}"{% endif %}>Kandidat prüfen / annehmen</button>
-    {% if item.link_targets %}{{ link_target_choice(item) }}<button name="decision" value="link" type="submit"{% if default_accept %} class="secondary"{% endif %}>Als Ergänzungsbeleg zuordnen</button>{% endif %}
+    {% if item.link_targets %}{{ link_target_choice(item) }}<button name="decision" value="link" type="submit"{% if default_accept %} class="secondary"{% elif item.auto_action == "link" and not item.decision %} class="default-choice"{% endif %}>Als Ergänzungsbeleg zuordnen</button>{% endif %}
     <button name="decision" value="ignore" type="submit"{% if default_accept %} class="secondary"{% endif %}>Ignorieren</button>
     {% if default_accept %}<span class="default-choice-hint" id="default-choice-{{ item.candidate_id }}">Vorgewählt: annehmen</span>{% endif %}
   </form>{% endif %}

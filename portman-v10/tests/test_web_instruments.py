@@ -25,6 +25,26 @@ class WebInstrumentListTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         return response.get_data(as_text=True)
 
+    def test_instrument_page_shows_cost_and_result_per_depot_from_core(self):
+        """V10-125: Abschnitt „Kosten und Ergebnis“ zeigt Kernzeilen; unbekannt bleibt „Unbekannt“."""
+        from datetime import date
+        from unittest.mock import patch
+        from portman_v10.application.contracts import InstrumentDepotResult, InstrumentResult, InstrumentResultLine
+        from portman_v10.domain.rational import RationalAmount
+
+        instrument = self.store.save_instrument(InstrumentInput("Indexfonds", "fund", isin="DE0008474511"), None)
+        fake = InstrumentResult(instrument.instrument_id, date(2026, 1, 1), 1, (InstrumentDepotResult(None, (
+            InstrumentResultLine("acquisition_cost", None, "EUR", RationalAmount.from_decimal("126.5"), 1, "complete"),
+            InstrumentResultLine("income_gross", None, None, None, 2, "unknown"),
+        )),))
+        with patch.object(self.workflow, "get_instrument_result", return_value=fake):
+            html = self.client.get(f"/instruments/{instrument.instrument_id}").get_data(as_text=True)
+        self.assertIn("Kosten und Ergebnis", html)
+        self.assertIn("Depot offen", html)
+        self.assertIn("126.50 EUR", html)
+        self.assertIn("Erträge brutto", html)
+        self.assertIn("Unbekannt", html)
+
     def test_empty_profile_says_so(self):
         html = self._page()
         self.assertIn("Noch keine Instrumente im Testprofil.", html)

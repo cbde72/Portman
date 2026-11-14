@@ -24,7 +24,7 @@ class SQLiteStoreTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="portman-v10-sqlite-")
         self.database = Path(self.temporary.name) / "test.sqlite"
         self.store = SQLiteStore(self.database)
-        self.assertEqual(self.store.migrate(), ("0001_initial.sql", "0002_opening_balances.sql", "0003_master_data_context.sql", "0004_import_workflow.sql", "0005_import_commit.sql", "0006_rollback_plans.sql", "0007_import_deletion_outbox.sql", "0008_acquisition_lot_provenance.sql", "0009_tax_history.sql", "0010_cash_flow_classifications.sql", "0011_corporate_actions.sql", "0012_manual_change_log.sql", "0013_balance_index_series.sql", "0014_event_party_purpose.sql", "0015_cash_flow_categories.sql", "0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql", "0021_depot_report_index.sql", "0022_depot_report_financial_values.sql", "0023_depot_field_provenance.sql", "0024_depot_report_price.sql", "0025_depot_custody_price_currency.sql", "0026_event_instrument_attributions.sql", "0027_fifo_fee_allocations.sql", "0028_component_tax_detail.sql", "0029_depot_cash_account_links.sql", "0030_credit_card_account_subtype.sql", "0031_account_hard_delete_audit.sql", "0032_capital_action_fee_provenance.sql", "0033_dividend_reversal_links.sql"))
+        self.assertEqual(self.store.migrate(), ("0001_initial.sql", "0002_opening_balances.sql", "0003_master_data_context.sql", "0004_import_workflow.sql", "0005_import_commit.sql", "0006_rollback_plans.sql", "0007_import_deletion_outbox.sql", "0008_acquisition_lot_provenance.sql", "0009_tax_history.sql", "0010_cash_flow_classifications.sql", "0011_corporate_actions.sql", "0012_manual_change_log.sql", "0013_balance_index_series.sql", "0014_event_party_purpose.sql", "0015_cash_flow_categories.sql", "0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql", "0021_depot_report_index.sql", "0022_depot_report_financial_values.sql", "0023_depot_field_provenance.sql", "0024_depot_report_price.sql", "0025_depot_custody_price_currency.sql", "0026_event_instrument_attributions.sql", "0027_fifo_fee_allocations.sql", "0028_component_tax_detail.sql", "0029_depot_cash_account_links.sql", "0030_credit_card_account_subtype.sql", "0031_account_hard_delete_audit.sql", "0032_capital_action_fee_provenance.sql", "0033_dividend_reversal_links.sql", "0034_import_preview_generation.sql", "0035_instrument_review_status.sql", "0036_document_assignments.sql", "0037_instrument_attribution_open_depot.sql", "0038_instrument_tax_notices.sql", "0039_release_document_assignments.sql", "0040_document_assignment_origin.sql", "0041_orphan_rollback_contributions.sql", "0042_report_opening_balances.sql", "0043_import_document_folder.sql", "0044_tax_year_states.sql", "0045_reparse_runs.sql"))
         self.assertEqual(self.store.migrate(), ())
         self._seed_reference_entities()
 
@@ -53,7 +53,7 @@ class SQLiteStoreTests(unittest.TestCase):
         connection = self.store.connect()
         try:
             connection.execute("INSERT INTO instrument_identifiers(identifier_id,instrument_id,provider,identifier_type,context,value) VALUES ('id-a','demo-fund','x','ticker','main','SYN')")
-            connection.execute("INSERT INTO instruments VALUES ('demo-other','Beispielaktie','equity',1)")
+            connection.execute("INSERT INTO instruments VALUES ('demo-other','Beispielaktie','equity',1,'confirmed',NULL,NULL)")
             connection.execute("INSERT INTO instrument_identifiers(identifier_id,instrument_id,provider,identifier_type,context,value) VALUES ('id-b','demo-other','x','ticker','main','SYN')")
             connection.execute("INSERT INTO document_delete_outbox(document_id,relative_path,created_at) VALUES ('old-doc','documents/aa/dead.pdf','now')")
             connection.commit()
@@ -501,7 +501,7 @@ class SQLiteStoreTests(unittest.TestCase):
                 ("demo-depot-b", "position", "depot", None),
             ):
                 connection.execute("INSERT INTO accounts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (account_id, account_id, kind, subtype, "Synthetische Bank", currency, None, 1, 1))
-            connection.execute("INSERT INTO instruments VALUES ('demo-fund', 'Beispielfonds', 'fund', 1)")
+            connection.execute("INSERT INTO instruments VALUES ('demo-fund', 'Beispielfonds', 'fund', 1, 'confirmed', NULL, NULL)")
             connection.execute("INSERT INTO tax_subjects(tax_subject_id,bank_owner_context,owner_label) VALUES ('demo-owner', 'synthetic-context', 'Synthetische Person')")
             for account_id in ("demo-giro", "demo-savings", "demo-depot", "demo-depot-a", "demo-depot-b"):
                 connection.execute("INSERT INTO tax_subject_accounts VALUES ('demo-owner', ?)", (account_id,))
@@ -712,7 +712,7 @@ class SQLiteStoreTests(unittest.TestCase):
                 (opening.lot_id, account.account_id, instrument.instrument_id),
             )
         legacy.migrations_dir = self.store.migrations_dir
-        self.assertEqual(legacy.migrate(), ("0032_capital_action_fee_provenance.sql", "0033_dividend_reversal_links.sql"))
+        self.assertEqual(legacy.migrate(), ("0032_capital_action_fee_provenance.sql", "0033_dividend_reversal_links.sql", "0034_import_preview_generation.sql", "0035_instrument_review_status.sql", "0036_document_assignments.sql", "0037_instrument_attribution_open_depot.sql", "0038_instrument_tax_notices.sql", "0039_release_document_assignments.sql", "0040_document_assignment_origin.sql", "0041_orphan_rollback_contributions.sql", "0042_report_opening_balances.sql", "0043_import_document_folder.sql", "0044_tax_year_states.sql", "0045_reparse_runs.sql"))
         connection = legacy.connect()
         try:
             row = connection.execute(
@@ -733,7 +733,7 @@ class SQLiteStoreTests(unittest.TestCase):
             self.assertTrue({"data_revision", "value_decimal", "value_rational", "as_of"}.issubset(index_columns))
             contribution_columns = {row["name"] for row in connection.execute("PRAGMA table_info(import_contributions)")}
             self.assertTrue({"import_id", "document_id", "source_kind", "field_name", "previous_value_text", "value_text"}.issubset(contribution_columns))
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 33)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 45)
         finally:
             connection.close()
 
@@ -760,7 +760,7 @@ class SQLiteStoreTests(unittest.TestCase):
             )
 
         migrated = SQLiteStore(database, current_migrations)
-        self.assertEqual(migrated.migrate(), ("0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql", "0021_depot_report_index.sql", "0022_depot_report_financial_values.sql", "0023_depot_field_provenance.sql", "0024_depot_report_price.sql", "0025_depot_custody_price_currency.sql", "0026_event_instrument_attributions.sql", "0027_fifo_fee_allocations.sql", "0028_component_tax_detail.sql", "0029_depot_cash_account_links.sql", "0030_credit_card_account_subtype.sql", "0031_account_hard_delete_audit.sql", "0032_capital_action_fee_provenance.sql", "0033_dividend_reversal_links.sql"))
+        self.assertEqual(migrated.migrate(), ("0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql", "0021_depot_report_index.sql", "0022_depot_report_financial_values.sql", "0023_depot_field_provenance.sql", "0024_depot_report_price.sql", "0025_depot_custody_price_currency.sql", "0026_event_instrument_attributions.sql", "0027_fifo_fee_allocations.sql", "0028_component_tax_detail.sql", "0029_depot_cash_account_links.sql", "0030_credit_card_account_subtype.sql", "0031_account_hard_delete_audit.sql", "0032_capital_action_fee_provenance.sql", "0033_dividend_reversal_links.sql", "0034_import_preview_generation.sql", "0035_instrument_review_status.sql", "0036_document_assignments.sql", "0037_instrument_attribution_open_depot.sql", "0038_instrument_tax_notices.sql", "0039_release_document_assignments.sql", "0040_document_assignment_origin.sql", "0041_orphan_rollback_contributions.sql", "0042_report_opening_balances.sql", "0043_import_document_folder.sql", "0044_tax_year_states.sql", "0045_reparse_runs.sql"))
         summary = migrated.get_transaction("legacy-incomplete").summary
         self.assertEqual((summary.completeness, summary.completeness_reasons), ("incomplete", ("unbekannt",)))
         report_summary = migrated.get_transaction("legacy-report").summary

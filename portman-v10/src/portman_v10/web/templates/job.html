@@ -29,6 +29,7 @@
 {% block content %}
   <h1>Importprüfung</h1>
   <p class="banner">Importvorschau – noch nicht gebucht</p>
+  {% for message in get_flashed_messages() %}<p id="review-feedback" class="notice" role="status">{{ message }}</p>{% endfor %}
   {% if action_error %}<p id="action-error" class="error" role="alert"><strong>{{ action_error }}</strong>{% if summary.pending %}<br>Noch {{ summary.pending }} Kandidat{% if summary.pending != 1 %}en{% endif %} ohne Entscheidung – unten rot markiert.{% endif %}</p>{% endif %}
   {% if stale_preview %}
     <div id="stale-preview" class="warning" role="status">
@@ -80,11 +81,12 @@
 
   <h2>Erkannte Vorschauwerte</h2>
   {% if has_preview %}<p>Prüfsumme: Vorschauversion {{ preview_revision }} · Kandidaten {{ summary.events }} · Geldbewegungen {{ summary.cash }} · Mengenbewegungen {{ summary.quantity }} · offene Konflikte/Zuordnungen {{ summary.unresolved }}</p>{% endif %}
-  {% if bulk.unmatched and not commit_report and job.state == 'needs_review' and not stale_preview %}
+  {% if (bulk.unmatched or bulk.snapshots) and not commit_report and job.state == 'needs_review' and not stale_preview %}
     <form id="accept-all-form" class="card" method="post" action="{{ url_for('accept_all_candidates', import_id=job.import_id) }}">
       <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="preview_revision" value="{{ preview_revision }}">
       {% if bulk.unmatched %}<button type="submit" name="mode" value="unmatched" data-confirm-button="{{ bulk.unmatched }} referenzlose Reportzeilen als neue Buchungen vormerken? Nur bestätigen, wenn keine davon bereits gebucht ist.">Alle {{ bulk.unmatched }} referenzlosen Reportzeilen als neue Buchung übernehmen</button>{% endif %}
+      {% if bulk.snapshots %}<button type="submit" name="mode" value="snapshots" id="accept-all-snapshots" data-confirm-button="{{ bulk.snapshots }} Depotbestände laut Finanzreport als belegten Stand annehmen?">Alle {{ bulk.snapshots }} Depotbestände laut Report annehmen</button>{% endif %}
       <small>Gebucht wird erst mit „Übernehmen“ unten. Einzelne vorher ignorieren oder danach umentscheiden ist möglich.</small>
     </form>
   {% endif %}
@@ -95,6 +97,39 @@
       <ul>{% for value in doc.messages %}<li{% if value.severity == "ERROR" %} class="check-point"{% endif %}>{{ value.severity }}/{{ value.code }}: {{ value.message }}{% if value.count > 1 %} ({{ value.count }}×){% endif %}</li>{% endfor %}</ul>
     </section>
   {% endfor %}
+  {% if report_sections %}
+    <section class="report-sections" id="report-sections">
+      <h3>Kontoabschnitte ohne Kontozuordnung</h3>
+      <p><small>Der Finanzreport nennt für diese Abschnitte keine eigene IBAN, nur die Stammnummer. Vorgeschlagen werden angelegte Geldkonten derselben Bank, deren IBAN dieselbe Stammnummer enthält und deren Kontoart passt. Die Zuordnung wird am Konto als Kennung gespeichert; spätere Finanzreports ordnen den Abschnitt automatisch zu. Danach wird die Vorschau neu erstellt.</small></p>
+      {% for section in report_sections %}
+        <form method="post" action="{{ url_for('assign_section', import_id=job.import_id) }}" class="report-section-assign">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="candidate_id" value="{{ section.candidate_id }}">
+          <label>Abschnitt <strong>{{ section.section }}</strong> (Stammnummer {{ section.number }}, {{ section.bookings }} Buchung{% if section.bookings != 1 %}en{% endif %}, {{ section.document_name }}) gehört zu
+            <select name="account" required>
+              <option value=""{% if not section.preselect %} selected{% endif %}>Geldkonto wählen</option>
+              {% for option in section.options %}<option value="{{ option.value }}"{% if option.value == section.preselect %} selected{% endif %}>{% if option.suggested %}Vorschlag: {% endif %}{{ option.label }}{% if option.ibans %} ({{ option.ibans }}){% endif %}</option>{% endfor %}
+            </select></label>
+          <button type="submit">Konto zuordnen und merken</button>
+          {% if not section.suggestions %}<small class="check-point">Kein passendes angelegtes Konto gefunden; Konto unter <a href="{{ url_for('accounts_page') }}">Konten &amp; Depots</a> mit IBAN anlegen oder ein anderes wählen.</small>{% elif section.suggestions > 1 %}<small>{{ section.suggestions }} Vorschläge – bitte das richtige Konto wählen.</small>{% endif %}
+        </form>
+      {% endfor %}
+    </section>
+  {% endif %}
+  {% if account_section_chains %}
+    <section id="report-balance-chain" class="card">
+      <h3>Saldoanschluss der Finanzreports</h3>
+      <p><small>Der Kern vergleicht den belegten Eröffnungssaldo dieses Abschnitts mit dem letzten Abschluss desselben Kontos. Eine Abweichung oder Lücke erklärt die Reportfolge; hier wird nichts korrigiert oder neu gebucht.</small></p>
+      <table>
+        <thead><tr><th>Konto</th><th>Beleg</th><th>Vorheriger Schlusssaldo</th><th>Eröffnungssaldo</th><th>Prüfung</th></tr></thead>
+        <tbody>
+          {% for section in account_section_chains %}
+            <tr class="saldo-chain-{{ section.chain_status }}"><td>{{ section.account_name }}</td><td>{{ section.document_name }}</td><td>{{ section.previous_closing }}</td><td>{{ section.opening }}</td><td><strong>{{ section.status }}</strong>{% if section.message %}<br><small>{{ section.message }}</small>{% endif %}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </section>
+  {% endif %}
   {% if open_candidates %}
     <nav id="open-candidates" class="jump-bar" aria-label="Offene Kandidaten">
       <strong>{{ open_candidates|length }} offen:</strong>
@@ -103,13 +138,14 @@
     <a id="next-open" class="next-open" href="#open-candidates">Nächster offener ↓</a>
   {% endif %}
   {% if preview %}
-    {% set group_titles = {"auto": "Automatisch – wird ohne Eingriff übernommen", "done": "Bereits entschieden", "info": "Informationen – keine Buchung"} %}
+    {% set group_titles = {"auto": "Automatisch – wird ohne Eingriff übernommen", "done": "Bearbeitet", "info": "Informationen – keine Buchung"} %}
     {% set counts = {"action": 0, "auto": 0, "done": 0, "info": 0} %}
     {% for item in preview %}{% set _ = counts.update({(groups.get(item.candidate_id) or "done"): counts[groups.get(item.candidate_id) or "done"] + 1}) %}{% endfor %}
     {% if groups and not counts.action %}<p id="nothing-to-decide" class="notice" role="status">Keine Entscheidung nötig – alle Kandidaten werden automatisch übernommen bzw. sind entschieden. Unten „Übernehmen“ klicken.</p>{% endif %}
     {% for item in preview %}{% if not groups or groups.get(item.candidate_id) == "action" %}{% set number = loop.index %}{% include "_candidate.html" %}{% endif %}{% endfor %}
+    {% if counts.done %}<p id="decided-summary" class="notice" role="status">{{ counts.done }} Kandidat{% if counts.done != 1 %}en{% endif %} bearbeitet und aus der offenen Liste entfernt.</p>{% endif %}
     {% if groups %}
-      {% for group in ("auto", "done", "info") %}{% if counts[group] %}
+      {% for group in ("auto", "info") %}{% if counts[group] %}
         <details class="candidate-group" id="candidates-{{ group }}">
           <summary>{{ group_titles[group] }} ({{ counts[group] }})</summary>
           {% for item in preview %}{% if groups.get(item.candidate_id) == group %}{% set number = loop.index %}{% include "_candidate.html" %}{% endif %}{% endfor %}
@@ -125,16 +161,55 @@
   {% if commit_report %}
     <h2>Übernahmebericht</h2>
     <p>Gespeicherte Vorgänge: {{ commit_report.event_ids|join(", ") or "keine" }} · Datenrevision {{ commit_report.data_revision }}</p>
+    {% if retained is not none %}
+      <div id="retained-after-rollback" class="card">
+        {% if cleared is not none %}<p class="notice" role="status" id="classifications-cleared">{{ cleared }} Bestätigung{% if cleared != 1 %}en{% endif %} aufgehoben (Übertragspaare jeweils beidseitig).</p>{% endif %}
+        {% if retained.events %}
+          <p><strong>Import zurückgenommen, aber {{ retained.events|length }} Buchung{% if retained.events|length != 1 %}en{% endif %} sind geblieben.</strong>
+          {% if retained.manual %}{{ retained.manual }} davon {% if retained.manual == 1 %}ist{% else %}sind{% endif %} manuell eingeordnet (z. B. als interner Übertrag bestätigt) und dadurch vor der Rücknahme geschützt. Zuerst in der Buchung „Bestätigung aufheben“, dann erneut zurücknehmen.{% else %}Sie haben keine manuelle Einordnung mehr und lassen sich jetzt zurücknehmen.{% endif %}</p>
+          {% if retained.manual %}
+            <form method="post" action="{{ url_for('clear_import_classifications', import_id=job.import_id) }}" id="clear-all-classifications"
+                  data-confirm="Bei allen {{ retained.manual }} manuell eingeordneten Buchungen dieses Imports die Bestätigung aufheben? Übertragsverknüpfungen werden beidseitig gelöst; die Buchungen selbst bleiben, bis du sie zurücknimmst.">
+              <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="expected_data_revision" value="{{ data_revision }}">
+              <button type="submit">Alle Bestätigungen aufheben ({{ retained.manual }})</button>
+            </form>
+          {% endif %}
+          <details{% if retained.events|length <= 10 %} open{% endif %}><summary>Verbliebene Buchungen</summary>
+            <ul id="retained-events">{% for item in retained.events %}<li><a href="{{ url_for('transaction_detail', event_id=item.event_id) }}">{{ item.date }} · {{ item.description }}</a> – {{ item.classification }}{% if item.manual %} (manuell){% endif %}</li>{% endfor %}</ul>
+          </details>
+        {% else %}
+          <p id="retained-none">Import zurückgenommen; keine Buchungen dieses Imports mehr vorhanden.</p>
+        {% endif %}
+      </div>
+    {% endif %}
+    {% if retained is none or retained.events %}
     <form method="post" action="{{ url_for('preview_rollback_route') }}">
       <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="import_id" value="{{ job.import_id }}">
       <input type="hidden" name="return_to" value="{{ url_for('job_page', job_id=job.job_id) }}">
-      <button type="submit">Diesen Import zurücknehmen (Vorschau)</button>
+      <button type="submit">{% if retained is not none %}Verbliebene Buchungen zurücknehmen (Vorschau){% else %}Diesen Import zurücknehmen (Vorschau){% endif %}</button>
     </form>
+    {% endif %}
   {% elif has_preview and job.state == 'needs_review' %}
     <div id="commit-area">
     {% if bulk_accepted is not none %}<p id="bulk-accepted" class="notice" role="status">{{ bulk_accepted }} Kandidat{% if bulk_accepted != 1 %}en{% endif %} angenommen. Noch nicht gebucht – jetzt prüfen und übernehmen.</p>{% endif %}
-    <form method="post" action="{{ url_for('commit_import', import_id=job.import_id) }}">
+    {% if bulk_ignored is not none %}<p id="bulk-ignored" class="notice" role="status">{{ bulk_ignored }} Kandidat{% if bulk_ignored != 1 %}en{% endif %} ignoriert; sie werden nicht gebucht.</p>{% endif %}
+    {% if action_error %}<p id="commit-error" class="error" role="alert"><strong>{{ action_error }}</strong> <a href="#action-error">Zur Meldung oben</a></p>{% endif %}
+    {% if bulk.all_accept or bulk.all_ignore %}
+      <div id="bulk-candidate-actions" class="card">
+        <p><strong>Sammelentscheidungen</strong> ändern alle passenden offenen Kandidaten in einem Aufruf. Rote Sperren bleiben offen; Warnungen mit freigegebener Annahme können angenommen werden.</p>
+        {% if bulk.all_accept %}<form method="post" action="{{ url_for('accept_all_candidates', import_id=job.import_id) }}" class="inline-form" data-confirm="Alle {{ bulk.all_accept }} derzeit annehmbaren Kandidaten annehmen? Rote Sperren bleiben offen; es wird noch nichts gebucht.">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="preview_revision" value="{{ preview_revision }}">
+          <button type="submit" name="mode" value="all">Alle Kandidaten annehmen ({{ bulk.all_accept }})</button>
+        </form>{% endif %}
+        {% if bulk.all_ignore %}<form method="post" action="{{ url_for('accept_all_candidates', import_id=job.import_id) }}" class="inline-form" data-confirm="Alle {{ bulk.all_ignore }} noch nicht ignorierten Kandidaten ignorieren? Sie werden nicht gebucht.">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="preview_revision" value="{{ preview_revision }}">
+          <button type="submit" name="mode" value="ignore" class="secondary">Alle ignorieren ({{ bulk.all_ignore }})</button>
+        </form>{% endif %}
+      </div>
+    {% endif %}
+    <form method="post" action="{{ url_for('commit_import', import_id=job.import_id) }}" data-busy-label="Übernahme läuft – bei vielen Kandidaten einige Minuten, Seite bitte offen lassen …">
       <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="preview_revision" value="{{ preview_revision }}">
       <input type="hidden" name="request_id" value="web-{{ job.import_id }}-{{ preview_revision }}">

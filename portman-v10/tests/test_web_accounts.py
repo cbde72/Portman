@@ -1,3 +1,4 @@
+from html import unescape
 from io import BytesIO
 from pathlib import Path
 import re
@@ -174,6 +175,48 @@ class WebAccountTests(unittest.TestCase):
         self.assertEqual(changed.status_code, 303)
         self.assertEqual(self.store.get_account(tagesgeld.account_id).subtype, "fixed_term")
         self.assertEqual(self.client.get("/accounts/unbekannt/edit", base_url=BASE_URL).status_code, 404)
+
+    def test_account_list_is_grouped_by_bank_in_collapsible_sections(self):
+        self._create_linked_pair()
+        for fields in ({"account_type": "savings", "name": "Tagesgeld B", "institution": "Bank B", "currency": "EUR"},
+                       {"account_type": "savings", "name": "Tagesgeld b2", "institution": "bank b", "currency": "EUR"},
+                       {"account_type": "fixed_term", "name": "Ohne Bank", "currency": "EUR"}):
+            self.assertEqual(self._post(**fields).status_code, 303)
+        html = unescape(self.client.get("/accounts", base_url=BASE_URL).get_data(as_text=True))
+        listing = html[html.index('id="account-list"'):html.index('id="new-account"')]
+        summaries = re.findall(r"<summary><strong>([^<]+)</strong> · (\d+) Kont", listing)
+        self.assertEqual(summaries, [("Bank B", "2"), ("comdirect", "2"), ("Ohne Bank", "1")],
+                         "alphabetisch, Groß-/Kleinschreibung zusammengefasst, ohne Bank zuletzt")
+        self.assertEqual(listing.count('<details class="bank-group"'), 3)
+        self.assertEqual(listing.count(" open>"), 3, "standardmäßig aufgeklappt")
+        comdirect = listing[listing.index("<strong>comdirect</strong>"):listing.index("</details>", listing.index("<strong>comdirect</strong>"))]
+        self.assertIn(">comdirect Giro</a>", comdirect)
+        self.assertIn(">comdirect Depot</a>", comdirect)
+        self.assertNotIn("Tagesgeld B", comdirect)
+
+    def test_credit_card_account_requires_card_number_and_can_be_edited(self):
+        missing = self._post(account_type="credit_card", name="Visa", institution="comdirect", currency="EUR")
+        self.assertEqual(missing.status_code, 400)
+        self.assertIn('value="Visa"', missing.get_data(as_text=True))
+        self.assertEqual(self._accounts(), {}, "ohne Kartennummer nichts gespeichert (Regel aus AccountInput)")
+
+        created = self._post(account_type="credit_card", name="Visa", institution="comdirect", currency="eur", iban=" 4019 ")
+        self.assertEqual(created.status_code, 303, created.get_data(as_text=True))
+        card = self._accounts()["Visa"]
+        self.assertEqual((card.kind, card.subtype, card.currency), ("cash", "credit_card", "EUR"))
+        self.assertEqual(card.identifiers, (AccountIdentifier("card_number", "comdirect", "4019"),))
+
+        html = self.client.get("/accounts", base_url=BASE_URL).get_data(as_text=True)
+        self.assertIn("<td>Kreditkarte</td>", html)
+        self.assertIn("Kartennummer 4019 (comdirect)", html)
+        edit_html = self.client.get(f"/accounts/{card.account_id}/edit", base_url=BASE_URL).get_data(as_text=True)
+        self.assertIn('<option value="credit_card" selected>Kreditkarte</option>', edit_html)
+        self.assertIn('name="iban" value="4019"', edit_html)
+        self.assertIn(">Kartennummer</label>", edit_html)
+        renamed = self._post(account_type="credit_card", account_id=card.account_id, expected_revision=str(card.revision),
+                             name="Visa 4019", institution="comdirect", currency="EUR", iban="4019")
+        self.assertEqual(renamed.status_code, 303, renamed.get_data(as_text=True))
+        self.assertEqual(self.store.get_account(card.account_id).name, "Visa 4019")
 
 
 if __name__ == "__main__":

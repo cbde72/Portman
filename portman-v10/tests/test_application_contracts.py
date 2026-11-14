@@ -287,6 +287,7 @@ class ApplicationContractTests(unittest.TestCase):
         self.service.save_exemption_order(ExemptionOrderInput(
             subject.tax_subject_id, 2026, date(2026, 7, 1), None, ExactValue("750"), order.revision,
         ))
+        self.assertEqual(self.service.get_latest_exemption_order(subject.tax_subject_id, 2026).revision, 2)
         manual = TaxConsumptionInput(subject.tax_subject_id, 2026, ExactValue("20"), "individual", date(2026, 4, 1),
                                      "complete", "manual-fact", ("demo-buy-note",))
         self.service.save_tax_consumption(manual)

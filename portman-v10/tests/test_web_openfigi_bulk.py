@@ -6,9 +6,9 @@ import unittest
 from portman_v10.application.contracts import InstrumentIdentifier, InstrumentInput
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
-from portman_v10.web.openfigi import FigiLookup
+from portman_v10.infrastructure.openfigi import FigiLookup
 from portman_v10.web.server import create_app
-from test_web_openfigi import FakeOpenFigi
+from test_web_openfigi import UNKNOWN_ISIN, FakeOpenFigi, valid_isin
 
 BASE_URL = "http://127.0.0.1:8765"
 
@@ -21,7 +21,7 @@ class OpenFigiBatchTests(unittest.TestCase):
         self.lookup = FigiLookup(Path(temporary.name) / "openfigi", self.remote)
 
     def test_many_identifiers_are_bundled_and_duplicates_asked_once(self):
-        items = [(f"DE00000000{number:02d}", None) for number in range(25)] + [("US0378331005", None), ("US0378331005", None)]
+        items = [(valid_isin(f"DE0000000{number:02d}"), None) for number in range(25)] + [("US0378331005", None), ("US0378331005", None)]
         results = self.lookup.lookup_many(items)
         self.assertEqual(self.remote.batches, [10, 10, 6], "höchstens 10 Kennungen je Anfrage ohne Schlüssel")
         self.assertEqual(results[-1].suggestion.name, "APPLE INC")
@@ -30,13 +30,13 @@ class OpenFigiBatchTests(unittest.TestCase):
         self.assertEqual(len(self.remote.batches), 3, "zweiter Lauf nur aus dem Zwischenspeicher")
 
     def test_rate_limit_stops_and_keeps_received_answers(self):
-        items = [(f"DE00000000{number:02d}", None) for number in range(15)]
-        self.remote.answers["DE0000000012"] = (429, None)
+        items = [(valid_isin(f"DE0000000{number:02d}"), None) for number in range(15)]
+        self.remote.answers[valid_isin("DE000000012")] = (429, None)
         results = self.lookup.lookup_many(items)
         self.assertEqual(self.remote.batches, [10, 5])
         self.assertTrue(all("kennt" in result.message for result in results[:10]), "erstes Bündel gespeichert")
-        self.assertTrue(all("Abrufgrenze" in result.message for result in results[10:]))
-        del self.remote.answers["DE0000000012"]
+        self.assertTrue(all("Anfragegrenze" in result.message for result in results[10:]))
+        del self.remote.answers[valid_isin("DE000000012")]
         self.lookup.lookup_many(items)
         self.assertEqual(self.remote.batches, [10, 5, 5], "nur der Rest wird erneut gefragt")
 
@@ -51,12 +51,13 @@ class OpenFigiBulkWebTests(unittest.TestCase):
         self.apple = self.store.save_instrument(InstrumentInput("Apple (Beleg)", "security", isin="US0378331005",
                                                                 identifiers=(InstrumentIdentifier("comdirect", "code", "depot", "A1"),)), None)
         self.world = self.store.save_instrument(InstrumentInput("MSCI World", "ETF", isin="IE00B4L5Y983"), None)
-        self.unknown = self.store.save_instrument(InstrumentInput("Unbekannt AG", "stock", isin="DE0000000001"), None)
-        workflow = ImportWorkflow(self.store, data_dir)
-        self.addCleanup(workflow.close)
+        self.unknown = self.store.save_instrument(InstrumentInput("Unbekannt AG", "stock", isin=UNKNOWN_ISIN), None)
         self.remote = FakeOpenFigi()
         self.lookup = FigiLookup(data_dir / "openfigi", self.remote)
-        self.client = create_app(workflow, profile="test-web", figi_lookup=self.lookup).test_client()
+        # V10-102: der aktivierte Client wird dem Anwendungskern übergeben, nicht der Weboberfläche.
+        workflow = ImportWorkflow(self.store, data_dir, figi_lookup=self.lookup)
+        self.addCleanup(workflow.close)
+        self.client = create_app(workflow, profile="test-web").test_client()
         page = self.client.get("/instruments", base_url=BASE_URL).get_data(as_text=True)
         self.token = re.search(r'name="_csrf_token" value="([^"]+)"', page).group(1)
         self.page = page
@@ -85,7 +86,7 @@ class OpenFigiBulkWebTests(unittest.TestCase):
         self.assertIn("Ticker APC (GR)", apple)
         world = self._row(html, self.world)
         self.assertNotIn("apply_type_", world, "Art ist bereits ETF")
-        self.assertIn("kennt ISIN DE0000000001 nicht", self._row(html, self.unknown))
+        self.assertIn(f"kennt ISIN {UNKNOWN_ISIN} nicht", self._row(html, self.unknown))
 
     def test_apply_stores_type_and_identifiers_but_keeps_name_and_other_ids(self):
         response = self._post("/instruments/suggestions/apply", {

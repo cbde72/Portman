@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from portman_v10.application.contracts import ApplicationError, ErrorCode, InstrumentIdentifier, InstrumentInput
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
-from portman_v10.infrastructure.openfigi import FigiLookup, MAX_RESPONSE_BYTES, OPENFIGI_URL, fetch_remote
+from portman_v10.infrastructure.openfigi import FigiLookup, MAX_RESPONSE_BYTES, OPENFIGI_URL, RATE_LIMITED, fetch_remote
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 
 
@@ -77,6 +77,24 @@ class OpenFigiInfrastructureTests(unittest.TestCase):
         self.lookup.lookup("US0378331005", None)
         self.lookup.lookup(None, "000000")
         self.assertEqual(self.calls, [("ID_ISIN", "US0378331005"), ("ID_WERTPAPIER", "000000")])
+
+    def test_lookup_enforces_remote_request_quota_and_reopens_after_window(self):
+        now = [100.0]
+        calls = []
+
+        def fetch(jobs):
+            calls.append(tuple(jobs))
+            return 200, [{"warning": "not found"} for _ in jobs]
+
+        lookup = FigiLookup(self.root / "quota", fetcher=fetch, request_clock=lambda: now[0])
+        results = lookup.lookup_many((None, f"W{index:05d}") for index in range(260))
+
+        self.assertEqual(len(calls), 25)
+        self.assertTrue(all(result.message == RATE_LIMITED for result in results[250:]))
+        now[0] += 60
+        retried = lookup.lookup(None, "W00259")
+        self.assertEqual(len(calls), 26)
+        self.assertIn("kennt WKN W00259 nicht", retried.message)
 
     def test_disabled_lookup_never_calls_fetcher(self):
         disabled = FigiLookup(self.root / "disabled", fetcher=lambda jobs: self.fail("Netzwerk ist abgeschaltet"), enabled=False)

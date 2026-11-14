@@ -11,6 +11,7 @@ from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from portman_v10.web.server import create_app
 from synthetic_pdf import make_text_pdf
+from web_duplicate_choice import follow_duplicate_choice
 
 BASE_URL = "http://127.0.0.1:8765"
 HEADERS = {"Origin": BASE_URL, "Referer": BASE_URL + "/"}
@@ -43,6 +44,7 @@ class WebReportInstrumentCreateTests(unittest.TestCase):
         token = re.search(r'name="_csrf_token" value="([^"]+)"', html).group(1)
         response = self.client.post("/imports", base_url=BASE_URL, headers=HEADERS, content_type="multipart/form-data",
                                     data={"_csrf_token": token, "pdf": (BytesIO(make_text_pdf(REPORT_TEXT)), filename)})
+        response = follow_duplicate_choice(self.client, response, BASE_URL, HEADERS)
         self.assertEqual(response.status_code, 303, response.get_data(as_text=True))
         job_url = response.headers["Location"]
         self.workflow.wait(job_url.rsplit("/", 1)[-1], timeout=15)

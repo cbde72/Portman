@@ -3,17 +3,20 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 import json
 import logging
+import re
 from decimal import Decimal
 from pathlib import Path
 import sqlite3
 from threading import Event, RLock
-from datetime import timedelta
+from datetime import date, timedelta
 import unicodedata
 from uuid import uuid4
 
 from portman_v10.application.contracts import (
     AccountIdentifier, AccountInput, ApplicationError, CommitImport, Conflict, ConflictDecision, DocumentUpload, DocumentUploadResult,
     CandidateReviewState, ErrorCode, ImportDocumentResult, ImportJob, ImportPage, ImportPreview, ImportReviewState, ImportStart, LinkTarget,
+    DocumentAssignmentPage, DocumentAssignmentSuggestion, OverwriteReport, PreviousImport,
+    ClearCashFlowClassificationInput, ExecuteRollback, RollbackSelection,
     DividendReversalTarget,
     OpenFigiLookupResult, OpenFigiSuggestion, PreviewIssue, RecordedDecision, DepotCashAccountLinkInput, InstrumentInput, InstrumentIdentifier,
 )
@@ -25,6 +28,13 @@ from portman_v10.infrastructure.sqlite_store import SQLiteStore
 
 logger = logging.getLogger(__name__)
 
+
+INCOME_TEXT_MATCH_MESSAGE = ("Originalbuchungstext der Reportbuchung nennt Betrag und Wertpapier dieser Gutschrift "
+                             "(Steuerabzug höchstens 26,375 %); als Zweitbeleg zuordnen")
+
+
+PENDING_REVERSAL_ORIGINAL_MESSAGE = ("Originalgutschrift liegt in diesem Import ({document}) und ist noch nicht übernommen – "
+                                     "Storno jetzt ignorieren, Import übernehmen und den Storno-Beleg danach erneut einreichen")
 
 class ImportWorkflow:
     """Lokaler Adapter: Bytes ablegen, Hintergrundjob verarbeiten, Vorschau lesen."""
@@ -40,11 +50,13 @@ class ImportWorkflow:
         self.parser = PortmanParserAdapter(store)
         self.figi_lookup = figi_lookup or FigiLookup(Path(data_dir) / "openfigi", enabled=False)
         self.executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="portman-v10-import")
+        self._reparse_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="portman-v10-reparse")
         self._lock = RLock()
         self._cancel: dict[str, Event] = {}
         self._futures: dict[str, Future] = {}
         self.storage.cleanup_deletion_outbox()
         self.store.mark_interrupted_import_jobs()
+        self.store.repair_stale_balance_index()
 
     def upload_document(self, upload: DocumentUpload) -> DocumentUploadResult:
         document, duplicate = self.storage.add(upload)
@@ -73,7 +85,8 @@ class ImportWorkflow:
         job_id, import_id = uuid4().hex, uuid4().hex
         job = ImportJob(job_id, import_id, "queued", 0, 1, None, len(document_ids), 0, False)
         try:
-            self.store.create_import_job(job, document_ids, value.account_hint, self.parser.package_version, self.parser.api_version, self.parser.schema_version)
+            self.store.create_import_job(job, document_ids, value.account_hint, self.parser.package_version, self.parser.api_version, self.parser.schema_version,
+                                         dict(value.source_folders))
         except sqlite3.Error as error:
             raise ApplicationError(ErrorCode.STORAGE_ERROR, "Importjob konnte nicht dauerhaft angelegt werden") from error
         cancel = Event()
@@ -105,6 +118,10 @@ class ImportWorkflow:
 
     def find_accounts_by_identifier(self, kind: str, context: str | None, value: str):
         return self.store.match_account_identifier(kind, context, value)
+
+    def find_instruments_by_identifier(self, kind: str, context: str, value: str):
+        """Instrument-IDs mit genau dieser Kennung (z. B. ISIN/standard); für Dublettenhinweise der Oberfläche."""
+        return self.store.match_instrument_identifier(kind, context, value)
 
     def list_accounts(self, cursor=None, limit=100):
         return self.store.list_accounts(cursor, limit)
@@ -158,6 +175,10 @@ class ImportWorkflow:
             result = self.figi_lookup.lookup(isin, wkn)
         return self._openfigi_result(instrument, result)
 
+    def online_lookup_enabled(self) -> bool:
+        """Ob der Komponierer einen aktivierten OpenFIGI-Client übergeben hat (sonst bleibt alles offline)."""
+        return bool(self.figi_lookup.enabled)
+
     def list_instrument_suggestions(self) -> tuple[OpenFigiLookupResult, ...]:
         """Liefert je gespeichertem Instrument einen Vorschlag oder den Grund ohne Vorschlag."""
         instruments = []
@@ -201,6 +222,9 @@ class ImportWorkflow:
 
     def get_instrument(self, instrument_id: str):
         return self.store.get_instrument(instrument_id)
+
+    def confirm_instrument_review(self, instrument_id: str, expected_revision: int):
+        return self.store.confirm_instrument_review(instrument_id, expected_revision)
 
     def save_instrument(self, value, expected_revision=None):
         return self.store.save_instrument(value, expected_revision)
@@ -362,7 +386,8 @@ class ImportWorkflow:
             commit_blocker_code = "IMPORT_NOT_READY"
             commit_blocker_message = "Dieser Import ist nicht mehr übernahmebereit"
         elif (guard["preview_revision"] != preview.revision or guard["preview_data_revision"] != preview.data_revision
-              or guard["current_data_revision"] != preview.data_revision):
+              or guard["current_data_revision"] != preview.data_revision
+              or self._stale_balance_check_documents(preview.items, guard["current_data_revision"])):
             commit_blocker_code = "STALE_REVISION"
             commit_blocker_message = "Vorschau oder Datenbestand hat sich geändert; Importvorschau bitte neu erstellen"
         latest = {}
@@ -376,32 +401,50 @@ class ImportWorkflow:
             saved = latest.get(item.candidate_id)
             decision_stale = saved is not None and saved.candidate_revision != item.revision
             decision = saved.decision.decision if saved and not decision_stale else None
+            tax_information = self.store._is_tax_information_candidate(item)
             target_error = None
             try:
-                self.store.validate_import_candidate_targets(item)
+                if not tax_information:
+                    self.store.validate_import_candidate_targets(item)
             except ApplicationError as error:
                 target_error = error
             target_valid = target_error is None
             dividend_reversal = self.store._is_dividend_reversal_candidate(item)
             reversal_targets = self.store.dividend_reversal_targets(item) if dividend_reversal else ()
+            tax_targets = self.store.tax_information_targets(item) if tax_information else ()
             automatic_action, automatic_target = (self.store.preview_auto_action(item)
                                                    if target_valid and not decision_stale and commit_blocker_code is None
                                                    else (None, None))
-            terminal = item.review_status in {"information", "error", "duplicate_file"}
+            terminal = (item.review_status in {"information", "error", "duplicate_file"} and not tax_information)
             released_candidate = self.store._is_released_booking_candidate(item)
+            secondary_document = self.store._is_secondary_document_candidate(item)
             allowed = []
+            valid_link_targets = set()
+            link_targets = ()
             if terminal:
                 allowed.append("ignore")
             elif dividend_reversal:
                 allowed.append("ignore")
                 if reversal_targets:
                     allowed.append("link")
+            elif tax_information and self.store.advance_tax_notice_ready(item):
+                # V10-123: Vorabpauschale → Steuerinformation am Instrument (keine Buchung).
+                allowed.extend(("ignore", "accept", "park"))
+            elif tax_information:
+                allowed.append("ignore")
+                link_targets = tax_targets
+                valid_link_targets = {target_id for target_id in tax_targets
+                                      if self.store.can_link_tax_information(item, target_id, import_id)}
+                if valid_link_targets:
+                    allowed.append("link")
+                allowed.append("park")
             else:
                 allowed.append("ignore")
-                snapshot_ready = (item.report_snapshot is not None and item.report_snapshot.complete
+                snapshot_ready = (item.report_snapshot is not None
                                   and bool(item.report_snapshot.depot_account_id and item.report_snapshot.as_of and item.report_snapshot.positions)
                                   and (item.plugin_id, item.handler_id) == ("comdirect.finanzreport", "finanzreport")
-                                  and all(position.instrument_id and position.quantity and Decimal(position.quantity.text) >= 0
+                                  and all((position.instrument_id or (position.security_id and position.security_identifier_type in {"ISIN", "WKN"}))
+                                          and position.quantity and Decimal(position.quantity.text) >= 0
                                           for position in item.report_snapshot.positions))
                 date_ready = snapshot_ready or any(value.value is not None for value in item.dates) or any(
                     movement.date is not None for movement in item.movements)
@@ -411,13 +454,23 @@ class ImportWorkflow:
                 except ApplicationError:
                     sale_quantity_valid = False
                 snapshot_accept = snapshot_ready and target_valid and released_candidate
+                warning_only_review = (item.review_status == "needs_review" and bool(item.warnings)
+                                       and all(value.severity == "WARNING" for value in item.warnings)
+                                       and not item.missing_fields and not item.missing_codes
+                                       and not item.conflicts and item.disposition != "conflict")
                 ordinary_accept = (snapshot_accept or
-                                   (item.review_status == "complete_candidate" and not item.missing_fields and
+                                   (item.review_status in {"complete_candidate", "needs_review"}
+                                    and (item.review_status == "complete_candidate" or warning_only_review)
+                                    and not item.missing_fields and
                                     not item.conflicts and date_ready and sale_quantity_valid and target_valid
                                     and released_candidate and (item.report_snapshot is None or snapshot_ready)))
                 commit_complete_candidate = (item.review_status == "complete_candidate" and not item.missing_fields
                                              and date_ready and sale_quantity_valid and target_valid
                                              and released_candidate and (item.report_snapshot is None or snapshot_ready))
+                if secondary_document and target_valid and self.store._can_park_document_candidate(item):
+                    # V10-117: Zweitbeleg ohne sicheren Treffer wird standardmäßig offen abgelegt und später
+                    # zugeordnet; eine ausdrückliche Buchung bleibt als Einzelentscheidung möglich, nie als Sammelaktion.
+                    allowed.append("park")
                 if ordinary_accept:
                     allowed.append("accept")
                 if target_valid and date_ready and self.store._can_accept_unmatched_finanzreport(item):
@@ -426,7 +479,6 @@ class ImportWorkflow:
                     allowed.append("accept")
                 link_targets = tuple(dict.fromkeys(value.related_event_id for value in item.conflicts
                                                    if value.related_event_id and value.code in {ErrorCode.POSSIBLE_DUPLICATE, ErrorCode.SOURCE_CONFLICT}))
-                valid_link_targets = set()
                 if released_candidate and link_targets and all(value.related_event_id and value.code in {ErrorCode.POSSIBLE_DUPLICATE, ErrorCode.SOURCE_CONFLICT}
                                         for value in item.conflicts):
                     for target_id in link_targets:
@@ -436,7 +488,7 @@ class ImportWorkflow:
                             valid_link_targets.add(target_id)
                     if valid_link_targets:
                         allowed.append("link")
-                if any(movement.account_id is None for movement in item.movements):
+                if released_candidate and any(movement.account_id is None for movement in item.movements):
                     allowed.append("assign_account")
             if decision == "ignore":
                 resolved = True
@@ -444,6 +496,8 @@ class ImportWorkflow:
                 resolved = "accept" in allowed
             elif decision == "accept_unmatched":
                 resolved = "accept_unmatched" in allowed
+            elif decision == "park":
+                resolved = "park" in allowed
             elif decision == "link":
                 selected_target = saved.decision.target_id if saved else None
                 if dividend_reversal:
@@ -466,28 +520,28 @@ class ImportWorkflow:
             else:
                 group = "action"
             blocker_code = ("STALE_REVISION" if decision_stale else
-                            None if released_candidate or dividend_reversal else "HANDLER_NOT_RELEASED")
+                            None if released_candidate or dividend_reversal or tax_information
+                            else "HANDLER_NOT_RELEASED")
             blocker_message = ("Kandidatenentscheidung gehört zu einer älteren Kandidatenrevision; bitte erneut entscheiden"
                                if decision_stale else
                                "Für diesen Parserhandler und Vorgangstyp ist noch kein sicherer V10-Übernahmepfad implementiert"
-                               if not released_candidate and not dividend_reversal else (item.missing_fields[0] if item.missing_fields else None))
+                               if not released_candidate and not dividend_reversal and not tax_information
+                               else (item.missing_fields[0] if item.missing_fields else None))
             if dividend_reversal and not (decision == "ignore" or (decision == "link" and resolved)):
                 blocker_code = "REVERSAL_LINK_REQUIRED" if reversal_targets else "REVERSAL_TARGETS_MISSING"
+                pending_original = None if reversal_targets else self.pending_reversal_original(preview, item)
                 blocker_message = ("Originalgutschrift und tatsächliche Kontobelastung auswählen"
-                                   if reversal_targets else "Keine passende Originalgutschrift mit tatsächlicher Kontobelastung gefunden")
+                                   if reversal_targets else
+                                   PENDING_REVERSAL_ORIGINAL_MESSAGE.format(document=pending_original) if pending_original
+                                   else "Keine passende Originalgutschrift mit tatsächlicher Kontobelastung gefunden")
+            if tax_information and tax_targets and not valid_link_targets and decision not in {"ignore", "park"}:
+                blocker_code = "TAX_DETAIL_CONFLICT"
+                blocker_message = "Steuerdetails widersprechen einem vorhandenen Wert oder lassen sich nicht sicher zuordnen; bitte ignorieren"
             if blocker_code is None and commit_blocker_code == "STALE_REVISION":
                 blocker_code = commit_blocker_code
                 blocker_message = commit_blocker_message
             if blocker_code is None and target_error is not None:
-                target_message = target_error.message.casefold()
-                if "buchungsdatum" in target_message:
-                    blocker_code = "BOOKING_DATE_MISSING"
-                elif "instrumentzuordnung" in target_message:
-                    blocker_code = "INSTRUMENT_UNRESOLVED"
-                elif "bewegung" in target_message or "betrag" in target_message or "währung" in target_message:
-                    blocker_code = "POSITION_MISSING"
-                else:
-                    blocker_code = "ACCOUNT_TARGET_INVALID"
+                blocker_code = self._review_target_blocker_code(item, target_error)
                 blocker_message = target_error.message
             if blocker_code is None and item.conflicts:
                 blocker_code = item.conflicts[0].code.value
@@ -502,7 +556,8 @@ class ImportWorkflow:
             states.append(CandidateReviewState(
                 item.candidate_id, item.revision, decision, tuple(dict.fromkeys(allowed)),
                 automatic_action, automatic_target, blocker_code, blocker_message, resolved, group,
-                "accept" in allowed, "accept_unmatched" in allowed,
+                "accept" in allowed and not secondary_document
+                and not any(value.code == "TRANSFER_ONE_SIDED" for value in item.warnings), "accept_unmatched" in allowed,
             ))
         if commit_blocker_code == "STALE_REVISION":
             states = [replace(
@@ -555,6 +610,24 @@ class ImportWorkflow:
             commit_blocker_code, commit_blocker_message,
         )
 
+    @staticmethod
+    def _review_target_blocker_code(item, error: ApplicationError) -> str:
+        """Leitet den stabilen Reviewcode aus Kandidatenfakten statt Meldungstext ab."""
+        if error.code == ErrorCode.UNRESOLVED_ACCOUNT:
+            return "ACCOUNT_TARGET_INVALID"
+        if not item.movements and item.report_snapshot is None:
+            return "POSITION_MISSING"
+        for movement in item.movements:
+            if movement.date is None:
+                return "BOOKING_DATE_MISSING"
+            if movement.movement_type not in {"cash", "quantity"} or movement.amount is None:
+                return "POSITION_MISSING"
+            if movement.movement_type == "cash" and not movement.currency:
+                return "POSITION_MISSING"
+            if movement.movement_type == "quantity" and not movement.instrument_id:
+                return "INSTRUMENT_UNRESOLVED"
+        return "ACCOUNT_TARGET_INVALID"
+
     def list_dividend_reversal_targets(self, import_id: str, candidate_id: str) -> tuple[DividendReversalTarget, ...]:
         """Liefert ausdrücklich auswählbare Originalgutschrift-/Belastungspaare für ein Storno."""
         job = self.get_job_for_import(import_id)
@@ -565,6 +638,43 @@ class ImportWorkflow:
         if item is None:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Stornokandidat nicht gefunden")
         return self.store.dividend_reversal_targets(item)
+
+    @staticmethod
+    def pending_reversal_original(preview, item) -> str | None:
+        """Belegname einer Originalgutschrift, die erst mit diesem Import zur Dividende wird.
+
+        Nur ein Hinweis für die Meldung: gleiches Wertpapier, Konto und Währung, Betrag gleich dem Stornobetrag und
+        als Zweitbeleg zu einer vorhandenen Buchung vorgeschlagen. Die Zuordnung selbst bleibt unverändert.
+        """
+        if item.kind != "REVERSAL":
+            return None
+        debits = [value for value in item.movements if value.movement_type == "cash" and value.amount is not None]
+        if len(debits) != 1 or not debits[0].amount.text.startswith("-"):
+            return None
+        debit = debits[0]
+        references = dict(item.references)
+        business_day = references.get("reversal_original_business_date")
+        ignored = {value.candidate_id for value in preview.decisions if value.decision.decision == "ignore"}
+
+        def in_window(day):
+            if day is None or debit.date is None:
+                return False
+            if business_day:
+                return 0 <= (day - date.fromisoformat(business_day)).days <= 10
+            return abs((day - debit.date).days) <= 3
+
+        for other in preview.items:
+            if other.candidate_id == item.candidate_id or other.kind != "DIVIDEND" or other.candidate_id in ignored:
+                continue
+            if set(other.instrument_ids) != set(item.instrument_ids) or not item.instrument_ids:
+                continue
+            if not any(value.related_event_id for value in other.conflicts):
+                continue
+            if any(value.movement_type == "cash" and value.amount is not None and value.amount.text == debit.amount.text[1:]
+                   and value.account_id == debit.account_id and value.currency == debit.currency and in_window(value.date)
+                   for value in other.movements):
+                return other.document_name or other.document_id
+        return None
 
     def assign_depot_number(self, import_id: str, candidate_id: str, account_id: str, expected_revision: int):
         """Speichert eine aus dem aktuellen Beleg belegte Depotnummer am gewählten Depot."""
@@ -647,13 +757,34 @@ class ImportWorkflow:
                     raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Gewählte Stornoziele sind nicht mehr belegbar oder passen nicht zusammen")
             elif decision.related_event_id is not None:
                 raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ignorieren benötigt keine Stornoziele")
+        if self.store._is_tax_information_candidate(candidate):
+            if decision.decision not in {"ignore", "link"}:
+                raise ApplicationError(ErrorCode.UNSUPPORTED_DOCUMENT, "Steuerdetails können nur einer belegten Ertragsbuchung zugeordnet oder ignoriert werden")
+            if decision.decision == "link" and (not decision.target_id or not self.store.can_link_tax_information(
+                    candidate, decision.target_id, import_id)):
+                raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Steuerdetails können nicht sicher an dieses Ertragsereignis ergänzt werden")
         if decision.decision == "assign_account":
             if not decision.account_id or not self.store.account_exists(decision.account_id):
                 raise ApplicationError(ErrorCode.UNRESOLVED_ACCOUNT, "Zielkonto unbekannt")
-            remaining_missing = tuple(value for value in candidate.missing_fields if "Kontozuordnung" not in value and "Konto" not in value)
-            assigned = replace(candidate, movements=tuple(replace(value, account_id=decision.account_id, account_assignment="user_hint") if value.account_id is None else value for value in candidate.movements),
+            if len(candidate.missing_fields) == len(candidate.missing_codes):
+                remaining_fields = tuple((field, code) for field, code in zip(candidate.missing_fields, candidate.missing_codes)
+                                         if code != "ACCOUNT_UNASSIGNED")
+                remaining_missing = tuple(field for field, _code in remaining_fields)
+                remaining_codes = tuple(code for _field, code in remaining_fields)
+            else:
+                # Rückwärtskompatibel für gespeicherte Vorschauen ohne positionsgleiche Sperrcodes.
+                remaining_missing = tuple(value for value in candidate.missing_fields
+                                           if "Kontozuordnung" not in value and "Konto" not in value)
+                remaining_codes = tuple(value for value in candidate.missing_codes if value != "ACCOUNT_UNASSIGNED")
+            assigned_movements = tuple(replace(value, account_id=decision.account_id, account_assignment="user_hint")
+                                       if value.account_id is None else value for value in candidate.movements)
+            candidate_complete = (not remaining_missing and not remaining_codes and not candidate.conflicts
+                                  and all(movement.account_id or movement.movement_type not in {"cash", "quantity"}
+                                          for movement in assigned_movements))
+            assigned = replace(candidate, movements=assigned_movements,
                                missing_fields=remaining_missing,
-                               missing_codes=tuple(value for value in candidate.missing_codes if value != "ACCOUNT_UNASSIGNED"))
+                               missing_codes=remaining_codes,
+                               review_status="complete_candidate" if candidate_complete else candidate.review_status)
             preview = replace(preview, items=tuple(assigned if item.candidate_id == candidate.candidate_id else item for item in preview.items))
             from portman_v10.infrastructure.preview_codec import encode_preview
             try:
@@ -682,6 +813,56 @@ class ImportWorkflow:
             raise ApplicationError(ErrorCode.STORAGE_ERROR, "Prüfentscheidung konnte nicht gespeichert werden") from error
         return self.get_import_preview(import_id)
 
+    def resolve_import_items(self, import_id: str, decisions: tuple[ConflictDecision, ...], expected_revision: int) -> ImportPreview:
+        """Prüft und speichert mehrere Kandidatenentscheidungen in einem Datenbankaufruf."""
+        if not decisions:
+            return self.get_import_preview(import_id)
+        preview = self.get_import_preview(import_id)
+        if not self.store.validate_review_generation(import_id, expected_revision):
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Vorschau-Revision ist veraltet")
+        items = {item.candidate_id: item for item in preview.items}
+        payloads = []
+        for decision in decisions:
+            candidate = items.get(decision.candidate_id)
+            if candidate is None:
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Vorschaukandidat nicht gefunden")
+            if candidate.revision != decision.candidate_revision:
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Kandidatenrevision ist veraltet")
+            if decision.decision not in {"ignore", "accept", "accept_unmatched", "link", "assign_account", "park"}:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Unbekannte Prüfentscheidung")
+            if decision.decision == "park" and not self.store._can_park_document_candidate(candidate):
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR,
+                                       "Nur Wertpapierabrechnungen, Ertrags-/Dividendengutschriften und Steuermitteilungen können als offener Beleg abgelegt werden")
+            if decision.decision == "assign_account":
+                if not decision.account_id or not self.store.account_exists(decision.account_id):
+                    raise ApplicationError(ErrorCode.UNRESOLVED_ACCOUNT, "Zielkonto unbekannt")
+            if self.store._is_dividend_reversal_candidate(candidate):
+                if decision.decision not in {"ignore", "link"}:
+                    raise ApplicationError(ErrorCode.UNSUPPORTED_DOCUMENT, "Dividendenstorno kann nur verknüpft oder ignoriert werden")
+                if decision.decision == "link" and not any(
+                    target.original_event_id == decision.target_id and target.cash_event_id == decision.related_event_id
+                    for target in self.store.dividend_reversal_targets(candidate)
+                ):
+                    raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Gewählte Stornoziele sind nicht mehr belegbar")
+            if self.store._is_tax_information_candidate(candidate):
+                if decision.decision not in {"ignore", "link", "park"} or (
+                    decision.decision == "link" and (not decision.target_id or not self.store.can_link_tax_information(
+                        candidate, decision.target_id, import_id))
+                ):
+                    raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Steuerdetails können diesem Ziel nicht sicher zugeordnet werden")
+            payloads.append((decision.candidate_id, decision.candidate_revision, json.dumps({
+                "candidate_id": decision.candidate_id, "decision": decision.decision,
+                "target_id": decision.target_id, "account_id": decision.account_id,
+                "candidate_revision": decision.candidate_revision, "related_event_id": decision.related_event_id,
+            }, sort_keys=True)))
+        try:
+            self.store.save_review_decisions(import_id, expected_revision, tuple(payloads))
+        except ValueError as error:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Vorschau- oder Kandidatenrevision ist veraltet") from error
+        except sqlite3.Error as error:
+            raise ApplicationError(ErrorCode.STORAGE_ERROR, "Prüfentscheidungen konnten nicht gespeichert werden") from error
+        return self.get_import_preview(import_id)
+
     def commit_import(self, command: CommitImport):
         try:
             preview = self.get_import_preview(command.import_id)
@@ -694,6 +875,12 @@ class ImportWorkflow:
         except Exception as error:
             logger.exception("Unerwarteter Fehler beim Importcommit (import_id=%s)", command.import_id)
             raise ApplicationError(ErrorCode.STORAGE_ERROR, "Import konnte nicht atomar übernommen werden") from error
+
+    def list_import_folders(self):
+        return self.store.list_import_folders()
+
+    def list_import_folder_files(self, folder, cursor=None, limit=50):
+        return self.store.list_import_folder_files(folder, cursor, limit)
 
     def list_imports(self, cursor: str | None = None, limit: int = 100) -> ImportPage:
         """Listet Importläufe über den Anwendungsadapter mit stabiler Seitennavigation."""
@@ -725,6 +912,9 @@ class ImportWorkflow:
 
     def save_exemption_order(self, value):
         return self.store.save_exemption_order(value)
+
+    def get_latest_exemption_order(self, tax_subject_id, tax_year):
+        return self.store.get_latest_exemption_order(tax_subject_id, tax_year)
 
     def save_tax_consumption(self, value):
         return self.store.save_tax_consumption(value)
@@ -790,6 +980,157 @@ class ImportWorkflow:
     def list_transfer_suggestions(self, max_day_difference=3, limit=100):
         return self.store.list_transfer_suggestions(max_day_difference, limit)
 
+    def list_document_assignments(self, status="open", limit=200, assigned_by=None):
+        """Offene Belege (V10-117) mit Vorschlägen aus derselben Treffersuche wie die Importvorschau; rein lesend."""
+        records, data_revision, truncated = self.store.list_document_assignment_items(status, limit, assigned_by)
+        items = tuple(replace(record, suggestions=self._assignment_suggestions(record, item) if record.status == "open" else ())
+                      for record, item in records)
+        return DocumentAssignmentPage(items, data_revision, truncated)
+
+    def _assignment_suggestions(self, record, item):
+        suggestions = {}
+        if self.store._is_tax_information_candidate(item):
+            for target_id in self.store.tax_information_targets(item):
+                suggestions.setdefault(target_id, "tax")
+        else:
+            cash = next((movement for movement in item.movements if movement.movement_type == "cash" and movement.account_id
+                         and movement.currency and movement.amount and movement.date), None)
+            if cash is not None:
+                for event_id, _kind, booking_date in self.store.find_cash_booking_matches(
+                        cash.account_id, cash.currency, cash.amount.text, cash.date):
+                    suggestions.setdefault(event_id, "exact" if booking_date == cash.date else "nearby")
+            # V10-120: Buchungstext der Reportbuchung nennt Bruttobetrag und Wertpapier der Gutschrift; dieser
+            # Vorschlag steht vorn (vorausgewählt), auch wenn dieselbe Buchung zugleich betragsgleich ist.
+            for event_id in self.store.income_text_targets(item):
+                suggestions[event_id] = "text"
+            try:
+                classified, = self._classify_candidates((item,), record.import_id)
+            except ApplicationError:
+                classified = item
+            for conflict in classified.conflicts:
+                if conflict.related_event_id and conflict.code in {ErrorCode.POSSIBLE_DUPLICATE, ErrorCode.SOURCE_CONFLICT}:
+                    suggestions.setdefault(conflict.related_event_id,
+                                           "exact" if conflict.code == ErrorCode.POSSIBLE_DUPLICATE else "nearby")
+        result = []
+        for event_id, match in suggestions.items():
+            try:
+                stored = self.store.load_event(event_id)
+            except ApplicationError:
+                continue
+            cash = next((position for position in stored.positions
+                         if position.instrument_id is None and (record.account_id is None or position.account_id == record.account_id)), None)
+            if cash is None:
+                cash = next((position for position in stored.positions if position.instrument_id is None), None)
+            result.append(DocumentAssignmentSuggestion(
+                event_id, stored.event.kind, stored.event.booking_date,
+                cash.amount if cash else None, cash.currency if cash else None, cash.account_id if cash else None,
+                stored.event.original_text or "", match,
+            ))
+        return tuple(sorted(result, key=lambda value: ({"text": 0, "exact": 1, "tax": 2, "nearby": 3}[value.match], value.booking_date or date.min, value.event_id)))
+
+    def find_previous_imports(self, document_ids):
+        """Belege dieses Uploads, die schon übernommen oder in einer offenen Vorschau sind."""
+        return tuple(PreviousImport(row["document_id"], row["original_name"], row["import_id"], row["status"], row["event_count"])
+                     for row in self.store.previous_imports_for_documents(tuple(document_ids)))
+
+    def overwrite_previous_imports(self, document_ids, expected_data_revision):
+        """Alten Import inklusive Buchungen überschreiben: offene Vorschauen verwerfen, Übertrags- und andere manuelle
+        Einordnungen der Buchungen lösen, Importe zurücknehmen und endgültig löschen (samt PDF); danach liegen die
+        Belege neu bereit. Vorab geprüft: Hängen andere Importe oder manuelle Beiträge an den Buchungen, wird nichts verändert.
+        """
+        document_ids = tuple(dict.fromkeys(document_ids))
+        previous = self.find_previous_imports(document_ids)
+        if self._data_revision() != expected_data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden inzwischen geändert; bitte den Upload erneut prüfen")
+        if not previous:
+            return OverwriteReport((), (), (), document_ids)
+        committed = tuple(dict.fromkeys(value.import_id for value in previous if value.status == "committed"))
+        open_previews = tuple(dict.fromkeys(value.import_id for value in previous if value.status == "preview"))
+        dependencies = self.store.overwrite_dependencies(committed) if committed else ()
+        if dependencies:
+            raise ApplicationError(ErrorCode.DEPENDENCY_CONFLICT,
+                                   "Überschreiben nicht möglich, nichts wurde verändert: " + "; ".join(dependencies[:5])
+                                   + (f" (und {len(dependencies) - 5} weitere)" if len(dependencies) > 5 else ""))
+        contents = {}
+        for document_id in document_ids:
+            document = self.get_document(document_id)
+            contents[document_id] = (document.metadata.name, document.content)
+        for import_id in open_previews:
+            self.discard_import(import_id, self.get_import_preview(import_id).revision)
+        cleared = self.store.manual_classification_event_ids(committed) if committed else ()
+        for event_id in cleared:
+            try:
+                self.clear_cash_flow_classification(ClearCashFlowClassificationInput(event_id, self._data_revision()))
+            except ApplicationError as error:
+                if error.code != ErrorCode.NOT_FOUND:
+                    raise
+        removed_events = ()
+        if committed:
+            plan = self.preview_rollback(RollbackSelection(committed))
+            if plan.unresolved_dependencies:
+                raise ApplicationError(ErrorCode.DEPENDENCY_CONFLICT,
+                                       "Überschreiben abgebrochen: " + "; ".join(plan.unresolved_dependencies[:5]))
+            removed = self.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, f"overwrite-rollback-{plan.plan_id}"))
+            removed_events = tuple(removed.removed_event_ids)
+        to_delete = tuple(dict.fromkeys((*committed, *open_previews)))
+        self.delete_imports(to_delete, self._data_revision(), f"overwrite-delete-{uuid4().hex}", release_instrument_origins=True)
+        new_ids = tuple(self.upload_document(DocumentUpload(name, content)).document.document_id for name, content in contents.values())
+        return OverwriteReport(to_delete, removed_events, tuple(cleared), tuple(dict.fromkeys(new_ids)))
+
+    def assign_document(self, command):
+        return self.store.assign_document(command)
+
+    def dismiss_document_assignment(self, command):
+        return self.store.dismiss_document_assignment(command)
+
+    def release_document_assignments(self, command):
+        return self.store.release_document_assignments(command)
+
+    def refresh_document_assignments(self):
+        return self.store.refresh_document_assignments()
+
+    def get_tax_year_overview(self, tax_year, tax_subject_id=None, limit=500):
+        return self.store.get_tax_year_overview(tax_year, tax_subject_id, limit)
+
+    def get_latest_reparse(self):
+        return self.store.get_latest_reparse()
+
+    def start_reparse(self):
+        """Gespeicherte Belege übernommener Importe im Hintergrund mit dem aktuellen Parser nachträglich auswerten."""
+        documents = self.store.reparse_documents()
+        run_id = uuid4().hex
+        self.store.create_reparse_run(run_id, self.parser.package_version, len(documents))
+        with self._lock:
+            self._reparse_future = self._reparse_executor.submit(self._run_reparse, run_id, documents)
+        return self.store.get_latest_reparse()
+
+    def wait_reparse(self, timeout=None):
+        future = getattr(self, "_reparse_future", None)
+        if future is not None:
+            future.result(timeout=timeout)
+        return self.store.get_latest_reparse()
+
+    def _run_reparse(self, run_id, documents):
+        counts = {}
+        processed = 0
+        try:
+            for import_id, document_id in documents:
+                try:
+                    metadata, internal_path = self.storage.internal_path(document_id)
+                    _result, items, _warnings = self.parser.parse_path(document_id, str(internal_path), metadata.name, None)
+                    for key, value in self.store.enrich_document_from_reparse(import_id, document_id, tuple(items)).items():
+                        counts[key] = counts.get(key, 0) + value
+                except ApplicationError:
+                    counts["nicht lesbar"] = counts.get("nicht lesbar", 0) + 1
+                except (OSError, sqlite3.Error):
+                    counts["Fehler"] = counts.get("Fehler", 0) + 1
+                processed += 1
+                if processed % 10 == 0:
+                    self.store.update_reparse_run(run_id, processed, counts)
+            self.store.update_reparse_run(run_id, processed, counts, "completed")
+        except Exception as error:  # Lauf bleibt nachvollziehbar statt still abzubrechen
+            self.store.update_reparse_run(run_id, processed, counts, "failed", f"{type(error).__name__}")
+
     def list_cash_flow_categories(self, cursor=None, limit=100):
         return self.store.list_cash_flow_categories(cursor, limit)
 
@@ -810,8 +1151,28 @@ class ImportWorkflow:
         return self.store.preview_rollback(selection)
 
     def execute_rollback(self, command):
-        """Anwendungsschnittstelle; SQL bleibt im SQLiteStore gekapselt."""
-        return self.store.execute_rollback(command)
+        """Anwendungsschnittstelle; SQL bleibt im SQLiteStore gekapselt.
+
+        Danach werden Buchungen früher zurückgenommener Importe mit zurückgenommen, die durch diese Rücknahme herrenlos
+        geworden sind (gleiche Rücknahmeprüfung, je Import ein eigener Plan)."""
+        report = self.store.execute_rollback(command)
+        if not report.replayed:
+            self._complete_orphaned_rollbacks(command.request_id)
+        return report
+
+    def _complete_orphaned_rollbacks(self, request_id, rounds=3):
+        from portman_v10.application.contracts import ExecuteRollback, RollbackSelection
+
+        for _round in range(rounds):
+            orphaned = self.store.orphaned_rollback_imports()
+            if not orphaned:
+                return
+            for import_id in orphaned:
+                try:
+                    plan = self.store.preview_rollback(RollbackSelection((import_id,)))
+                    self.store.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, f"{request_id}:orphan:{import_id}"))
+                except ApplicationError:
+                    continue
 
     def get_overview(self, as_of, account_ids=(), *, include_zero=True):
         """Liefert Bestände über den Anwendungsadapter aus dem persistenten Index."""
@@ -824,6 +1185,10 @@ class ImportWorkflow:
     def get_depot_activity(self, account_id, instrument_id, as_of, date_from=None):
         """Liefert belegte Erträge, Steuern und Gebühren je Depotposition."""
         return self.store.get_depot_activity(account_id, instrument_id, as_of, date_from)
+
+    def get_instrument_result(self, instrument_id, as_of):
+        """V10-125: Kosten und Ergebnis je Instrument und Depot."""
+        return self.store.get_instrument_result(instrument_id, as_of)
 
     def _data_revision(self) -> int:
         connection = self.store.connect()
@@ -907,16 +1272,69 @@ class ImportWorkflow:
                 job = latest[0]
             final = replace(job, state=state, progress=100, revision=job.revision + 1,
                             completed_documents=len(results), cancel_requested=was_cancelled, error_code=error_code)
+            if not was_cancelled:
+                items, results = self._refresh_stale_balance_checks(items, results, account_hint)
             prepared_items, prepared_documents = self._attach_report_balance_chain(
                 tuple(self._classify_candidates(items, job.import_id)), tuple(results), job.import_id)
-            preview = ImportPreview(final.import_id, 1, self._data_revision(), prepared_items, prepared_documents)
+            current = self._data_revision()
+            check_revisions = [check.data_revision for item in prepared_items for check in item.balance_checks
+                               if check.data_revision is not None]
+            # Nie einen neueren Stand speichern als die älteste Saldenprüfung: sonst gilt die Vorschau fälschlich als aktuell.
+            preview = ImportPreview(final.import_id, 1, min([current, *check_revisions]), prepared_items, prepared_documents)
             self.store.save_import_progress(final, tuple(results), encode_preview(preview), preview.data_revision)
+
+    @staticmethod
+    def _stale_balance_check_documents(items, current_revision) -> frozenset:
+        return frozenset(item.document_id for item in items for check in item.balance_checks
+                         if check.data_revision is not None and check.data_revision != current_revision)
+
+    def _refresh_stale_balance_checks(self, items, results, account_hint, attempts=3):
+        """Während des Einlesens übernommene Importe ändern den Bestandsindex: betroffene Belege neu einlesen."""
+        for _attempt in range(attempts):
+            stale = self._stale_balance_check_documents(items, self._data_revision())
+            if not stale:
+                break
+            for document_id in sorted(stale):
+                try:
+                    metadata, internal_path = self.storage.internal_path(document_id)
+                    result, parsed_items, _warnings = self.parser.parse_path(document_id, str(internal_path), metadata.name, account_hint)
+                except (ApplicationError, OSError):
+                    continue
+                items = [item for item in items if item.document_id != document_id] + list(parsed_items)
+                results = [result if value.document_id == document_id else value for value in results]
+        return items, results
 
     @staticmethod
     def _duplicate_text_key(value):
         if not isinstance(value, str) or not value.strip():
             return None
         return " ".join(unicodedata.normalize("NFKC", value).split()).casefold()
+
+    _REPORT_ROW_KIND_WORDS = {
+        "BUY": r"wertpapierkauf|(?<![a-zäöü])kauf",
+        "SELL": r"wertpapierverkauf|(?<![a-zäöü])verkauf",
+        "REDEMPTION": r"einl[öo]sung|r[üu]ckzahlung|tilgung",
+        "DIVIDEND": r"dividende|ertrag|aussch[üu]ttung|zins|kupon|coupon",
+    }
+
+    @classmethod
+    def _report_row_matches_transaction_kind(cls, item, stored_kind) -> bool:
+        """Vorgangstext der Reportzeile nennt die Art der vorhandenen Abrechnung (Kauf, Verkauf, Ertrag ...)."""
+        pattern = cls._REPORT_ROW_KIND_WORDS.get(
+            "DIVIDEND" if stored_kind in {"DIVIDEND", "INTEREST", "DISTRIBUTION", "INCOME"} else stored_kind)
+        text = " ".join(value for value in (item.original_text, item.purpose, item.counterparty) if value)
+        return bool(pattern and re.search(pattern, text, re.I))
+
+    @staticmethod
+    def _report_row_names_other_instrument(connection, item, event_id) -> bool:
+        """Beide Seiten nennen ein Wertpapier, aber verschiedene (Reportzeile: WKN/ISIN im Text, V10-121/124)."""
+        named = set(item.instrument_ids) or SQLiteStore._instruments_named_in_text(connection, item.original_text)
+        if not named:
+            return False
+        stored = {row[0] for row in connection.execute(
+            "SELECT instrument_id FROM positions WHERE event_id=? AND instrument_id IS NOT NULL "
+            "UNION SELECT instrument_id FROM event_instrument_attributions WHERE event_id=?", (event_id, event_id))}
+        return bool(stored) and stored.isdisjoint(named)
 
     @classmethod
     def _duplicate_metadata_diff(cls, item, reference, counterparty, purpose):
@@ -970,9 +1388,19 @@ class ImportWorkflow:
                 else:
                     result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, Conflict(ErrorCode.POSSIBLE_DUPLICATE, "Dieser Beleg ist mehreren Vorgängen zugeordnet; Zielentscheidung erforderlich", item.candidate_id))))
                 continue
+            if self.store._is_tax_information_candidate(item):
+                tax_targets = self.store.tax_information_targets(item)
+                if tax_targets:
+                    conflicts = tuple(Conflict(
+                        ErrorCode.POSSIBLE_DUPLICATE,
+                        "Passende Ertragsbuchung am belegten Depot/Wertpapier und Steuerstichtag gefunden; Steuerdetails ausdrücklich zuordnen.",
+                        item.candidate_id, target_id,
+                    ) for target_id in tax_targets)
+                    result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, *conflicts)))
+                    continue
             reference = dict(item.references).get("bank_reference")
             reference_status = dict(item.references).get("bank_reference_status")
-            cash_accounts = sorted({movement.account_id for movement in item.movements if movement.movement_type == "cash" and movement.account_id})
+            cash_accounts = sorted(self.store._reference_context_accounts(item))
             key = (cash_accounts[0], reference.strip()) if reference and reference_status == "RECOGNIZED" and len(cash_accounts) == 1 else None
             if key is not None:
                 connection = self.store.connect()
@@ -990,9 +1418,9 @@ class ImportWorkflow:
                                     (row["event_id"], movement.account_id, movement.currency, movement.amount.text,
                                      movement.date.isoformat()),
                                 ).fetchone()
-                                if exact and row["kind"] == "CASH_BOOKING" and self._duplicate_metadata_diff(
-                                        item, row["bank_reference"], row["counterparty"], row["purpose"]):
-                                    continue
+                                # Eine erkannte Referenz plus identische Kontobewegung identifiziert
+                                # den Zweitbeleg. Abweichender Reporttext ist zusätzliche Quelle,
+                                # kein Gegenbeweis gegen den bereits belegten Vorgang.
                                 relevant.append(row)
                             rows = tuple(relevant)
                     if rows:
@@ -1004,6 +1432,17 @@ class ImportWorkflow:
                         continue
                 finally:
                     connection.close()
+            # V10-120: Gutschrift, deren Betrag und Wertpapier im Originalbuchungstext einer Reportbuchung stehen
+            # (Steuerabzug höchstens 26,375 %): diese Reportbuchung ist das Ziel, vor jedem bloßen Betragstreffer.
+            text_targets = self.store.income_text_targets(item) or self.store.purchase_instrument_targets(item)
+            if text_targets:
+                message = (INCOME_TEXT_MATCH_MESSAGE if item.kind == "DIVIDEND" else
+                           "Reportbuchung nennt das Wertpapier dieser Abrechnung; Konto, Währung und Betrag stimmen; als Zweitbeleg zuordnen")
+                conflicts = tuple(Conflict(ErrorCode.POSSIBLE_DUPLICATE, message, item.candidate_id, target_id)
+                                  for target_id in text_targets)
+                result.append(replace(item, disposition="complement" if len(text_targets) == 1 else "conflict",
+                                      conflicts=(*item.conflicts, *conflicts)))
+                continue
             if (item.plugin_id, item.handler_id, item.kind) == ("comdirect.finanzreport", "finanzreport", "CASH_BOOKING") and len(item.movements) == 1:
                 movement = item.movements[0]
                 if (movement.movement_type == "cash" and movement.account_id and movement.currency and movement.amount
@@ -1054,7 +1493,7 @@ class ImportWorkflow:
                     connection = self.store.connect()
                     try:
                         amount_mismatches = connection.execute(
-                            "SELECT DISTINCT e.event_id FROM positions p JOIN events e ON e.event_id=p.event_id "
+                            "SELECT DISTINCT e.event_id,e.kind FROM positions p JOIN events e ON e.event_id=p.event_id "
                             "WHERE p.account_id=? AND p.currency=? AND p.instrument_id IS NULL AND p.amount_decimal IS NOT NULL "
                             "AND p.effective_date=? AND p.amount_decimal<>? COLLATE PORTMAN_DECIMAL "
                             "AND e.kind IN ('BUY','SELL','REDEMPTION','DIVIDEND','INTEREST','DISTRIBUTION','INCOME') "
@@ -1064,6 +1503,13 @@ class ImportWorkflow:
                             "ORDER BY e.event_id",
                             (movement.account_id, movement.currency, movement.date.isoformat(), movement.amount.text),
                         ).fetchall()
+                        # Nur eine Reportzeile, deren Vorgangstext zur Abrechnungsart passt, kann dieselbe
+                        # Bewegung mit abweichendem Betrag sein. Überträge, Entgelte oder Einzahlungen am
+                        # selben Tag sind eigene Buchungen. Ein abweichend belegtes Wertpapier schließt aus.
+                        amount_mismatches = tuple(
+                            row for row in amount_mismatches
+                            if self._report_row_matches_transaction_kind(item, row["kind"])
+                            and not self._report_row_names_other_instrument(connection, item, row["event_id"]))
                     finally:
                         connection.close()
                     if amount_mismatches:
@@ -1077,7 +1523,7 @@ class ImportWorkflow:
                     connection = self.store.connect()
                     try:
                         nearby = connection.execute(
-                            "SELECT DISTINCT e.event_id,e.kind FROM positions p JOIN events e ON e.event_id=p.event_id "
+                            "SELECT DISTINCT e.event_id,e.kind,e.bank_reference,e.reference_context FROM positions p JOIN events e ON e.event_id=p.event_id "
                             "WHERE p.account_id=? AND p.currency=? AND p.amount_decimal=? COLLATE PORTMAN_DECIMAL "
                             "AND e.booking_date BETWEEN ? AND ? AND e.booking_date<>? ORDER BY e.event_id",
                             (movement.account_id, movement.currency, movement.amount.text,
@@ -1086,6 +1532,22 @@ class ImportWorkflow:
                         ).fetchall()
                     finally:
                         connection.close()
+                    if nearby and reference and reference_status == "RECOGNIZED":
+                        # Zwei sichere, verschiedene Bankreferenzen reiner Geldbuchungen sind zwei echte
+                        # Buchungen (z. B. wiederkehrende Zahlung am 1. und am 4.), kein Quellkonflikt.
+                        # Abrechnungen und Ertragsbelege tragen eine andere Referenzart und werden oft ein
+                        # bis drei Tage neben der Reportzeile gebucht; sie bleiben Prüffall (sonst Doppelbuchung).
+                        nearby = tuple(row for row in nearby
+                                       if not (row["kind"] == "CASH_BOOKING" and row["reference_context"] and row["bank_reference"]
+                                               and row["bank_reference"] != reference.strip()))
+                    if nearby:
+                        # V10-124: Sparplanraten gleicher Höhe für ein anderes Wertpapier sind keine Treffer.
+                        connection = self.store.connect()
+                        try:
+                            nearby = tuple(row for row in nearby
+                                           if not self._report_row_names_other_instrument(connection, item, row["event_id"]))
+                        finally:
+                            connection.close()
                     if nearby:
                         conflicts = tuple(Conflict(
                             ErrorCode.SOURCE_CONFLICT,
@@ -1249,7 +1711,7 @@ class ImportWorkflow:
                         continue
             reference = dict(item.references).get("bank_reference")
             reference_status = dict(item.references).get("bank_reference_status")
-            cash_accounts = sorted({movement.account_id for movement in item.movements if movement.movement_type == "cash" and movement.account_id})
+            cash_accounts = sorted(self.store._reference_context_accounts(item))
             key = (cash_accounts[0], reference.strip()) if reference and reference_status == "RECOGNIZED" and len(cash_accounts) == 1 else None
             if key is None:
                 result.append(item)
@@ -1352,7 +1814,12 @@ class ImportWorkflow:
 
     @staticmethod
     def _business_signature(item):
-        movements = tuple(sorted((value.movement_type, value.account_id, value.currency, value.instrument_id, value.amount.text if value.amount else None, value.date.isoformat() if value.date else None, value.direction) for value in item.movements))
+        references = dict(item.references)
+        security = references.get("security_isin") or references.get("security_wkn")
+        movements = tuple(sorted((value.movement_type, value.account_id, value.currency,
+                                  value.instrument_id or (security if value.movement_type == "quantity" else None),
+                                  value.amount.text if value.amount else None, value.date.isoformat() if value.date else None,
+                                  value.direction) for value in item.movements))
         return item.kind, movements
 
     def wait(self, job_id: str, timeout: float | None = None) -> ImportJob:
@@ -1363,3 +1830,4 @@ class ImportWorkflow:
 
     def close(self, *, wait: bool = True) -> None:
         self.executor.shutdown(wait=wait, cancel_futures=False)
+        self._reparse_executor.shutdown(wait=wait, cancel_futures=False)

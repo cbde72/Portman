@@ -5,10 +5,62 @@
 {% block content %}
   <h1>Importe</h1>
   {% if discarded %}<p class="notice" role="status">{{ discarded }} Vorschau{% if discarded != 1 %}en{% endif %} verworfen. Gebucht wurde nichts.</p>{% endif %}
+  {% if skipped %}<p class="notice" role="status" id="import-skipped">Neuer Import übersprungen: {{ skipped }} Beleg{% if skipped != 1 %}e sind{% else %} ist{% endif %} bereits importiert. Es wurde nichts verändert.</p>{% endif %}
   {% if deleted %}<p class="notice" role="status">{{ deleted }} Import{% if deleted != 1 %}e{% endif %} gelöscht. Buchungen wurden nicht verändert.{% if released %} Die Importherkunft der bestätigten Instrumente wurde gelöst; die Instrumente bleiben als Stammdaten erhalten.{% endif %}</p>{% endif %}
   {% if error %}<p class="error" role="alert">{{ error }} <a href="{{ url_for('imports_page') }}">Neu laden</a></p>{% endif %}
-  {% if rows %}
-    <p>Neueste zuerst.{% if is_continuation %} Fortsetzung – <a href="{{ url_for('imports_page') }}">zum Anfang</a>.{% endif %}</p>
+  {% for message in get_flashed_messages() %}<p class="error" role="alert">{{ message }}</p>{% endfor %}
+  {% if reparse and reparse.available %}
+    <details class="card" id="reparse-box"{% if reparse.run and reparse.run.running %} open{% endif %}>
+      <summary>Gespeicherte Belege mit aktuellem Parser nachträglich auswerten
+        {% if reparse.run %}<small> · letzter Lauf {{ reparse.run.started }}: {{ reparse.run.status }} ({{ reparse.run.processed }}/{{ reparse.run.total }})</small>{% endif %}</summary>
+      <p>Liest alle Belege übernommener Importe im Hintergrund neu ein und ergänzt nur, was bisher unbekannt war: Steuerdetails (z. B. genutzter Freistellungsauftrag, Ertrag brutto), Jahresstand laut Bank, Freistellungsverbrauch und abgeschnittene Bankreferenzen. Bekannte Werte und Buchungen bleiben unverändert; Ergänzungen gehören zum ursprünglichen Import und verschwinden mit dessen Rücknahme.</p>
+      {% if reparse.run %}
+        <p id="reparse-status">Parser {{ reparse.run.parser }} · {{ reparse.run.status }}{% if reparse.run.finished %} · beendet {{ reparse.run.finished }}{% endif %}{% if reparse.run.message %} · {{ reparse.run.message }}{% endif %}</p>
+        {% if reparse.run.counts %}<ul>{% for line in reparse.run.counts %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
+        {% if reparse.run.running %}<p><a href="{{ url_for('imports_page', view=view if view == 'imports' else None) }}">Stand aktualisieren</a></p>{% endif %}
+      {% endif %}
+      <form method="post" action="{{ url_for('start_reparse_route') }}">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="view" value="{{ view if view == 'imports' else '' }}">
+        <button type="submit"{% if reparse.run and reparse.run.running %} disabled{% endif %}>Nachträglich auswerten starten</button>
+      </form>
+    </details>
+  {% endif %}
+  <nav class="toolbar" aria-label="Ansicht" id="import-view-switch">
+    {% if view == "folders" %}<strong>Nach Ordnern</strong> · <a href="{{ url_for('imports_page', view='imports') }}" id="view-imports">Nach Import (Rücknahme, Verwerfen, Löschen)</a>
+    {% else %}<a href="{{ url_for('imports_page') }}" id="view-folders">Nach Ordnern</a> · <strong>Nach Import</strong>{% endif %}
+  </nav>
+  {% if view == "folders" %}
+    {% if folders %}
+      <p>Ordner der importierten Dateien (Pfad innerhalb des beim Hochladen gewählten Ordners). Zähler enthalten Unterordner; Aufklappen zeigt die Dateien direkt in diesem Ordner. Rücknahme, Verwerfen und Löschen wirken je Import – dafür „Nach Import“ wählen.</p>
+      <div id="import-folders">
+        {% for folder in folders %}
+          <details class="import-folder" id="folder-{{ loop.index }}" data-folder="{{ folder.key }}" style="margin-left: {{ folder.depth * 1.5 }}rem"{% if folder.is_open %} open{% endif %}>
+            <summary>
+              <strong>{{ folder.name }}</strong>
+              <span class="folder-counts">{{ folder.files }} Datei{% if folder.files != 1 %}en{% endif %}
+                {% if folder.committed %} · {{ folder.committed }} übernommen{% endif %}{% if folder.open %} · <span class="check-point">{{ folder.open }} offen</span>{% endif %}{% if folder.rolled_back %} · {{ folder.rolled_back }} zurückgenommen{% endif %}{% if folder.failed %} · <span class="check-point">{{ folder.failed }} fehlgeschlagen/abgebrochen</span>{% endif %}
+                {% if folder.last %} · zuletzt {{ folder.last }}{% endif %}</span>
+            </summary>
+            {% if folder.file_rows %}
+              <table class="folder-files">
+                <thead><tr><th>Datei</th><th>Import</th><th>Status</th><th>Beleg</th><th></th></tr></thead>
+                <tbody>{% for file in folder.file_rows %}
+                  <tr><td><a href="{{ file.pdf_url }}">{{ file.name }}</a></td><td>{{ file.started_at }}</td>
+                      <td>{{ status_badge(file.status_code, file.status) }}</td><td>{{ file.document_status }}</td>
+                      <td><a href="{{ file.job_url }}">Import öffnen</a></td></tr>
+                {% endfor %}</tbody>
+              </table>
+              {% if folder.more_url %}<p><a href="{{ folder.more_url }}">Weitere Dateien dieses Ordners</a></p>{% endif %}
+            {% elif not folder.direct %}<p><small>Nur Unterordner.</small></p>{% endif %}
+          </details>
+        {% endfor %}
+      </div>
+    {% elif not error %}
+      {{ empty_state("Noch keine Importe im Testprofil.", url_for('index'), "Ersten Beleg importieren") }}
+    {% endif %}
+  {% elif rows %}
+    <p>Neueste zuerst.{% if is_continuation %} Fortsetzung – <a href="{{ url_for('imports_page', view='imports') }}">zum Anfang</a>.{% endif %}</p>
     <form id="rollback-selection" method="post" action="{{ url_for('preview_rollback_route') }}">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="expected_data_revision" value="{{ data_revision }}">
@@ -25,7 +77,7 @@
           <tr{% if row.rolled_back %} class="rolled-back"{% endif %}>
             <td>{% if row.can_roll_back %}<input type="checkbox" name="import_id" value="{{ row.import_id }}" aria-label="Import vom {{ row.started_at }} auswählen">{% elif row.can_discard and discard_available %}<input type="checkbox" name="discard_id" value="{{ row.import_id }}" aria-label="Vorschau vom {{ row.started_at }} zum Verwerfen auswählen">{% elif row.can_delete and delete_available %}<input type="checkbox" name="delete_id" value="{{ row.import_id }}" aria-label="Import vom {{ row.started_at }} zum Löschen auswählen">{% endif %}</td>
             <td>{{ row.started_at }}</td>
-            <td>{% for name in row.filenames %}{{ name }}{% if not loop.last %}<br>{% endif %}{% else %}keine Datei{% endfor %}</td>
+            <td>{% if row.filenames|length > 1 %}<details class="import-files"><summary>{{ row.filenames|length }} Dateien · {{ row.filenames[0] }} …</summary>{% for name in row.filenames %}{{ name }}{% if not loop.last %}<br>{% endif %}{% endfor %}</details>{% elif row.filenames %}{{ row.filenames[0] }}{% else %}keine Datei{% endif %}</td>
             <td>{{ status_badge(row.import_status_code, row.import_status) }}</td>
             <td>{{ status_badge(row.job_status_code, row.job_status) }}</td>
             <td class="number">{{ row.candidates }}</td>

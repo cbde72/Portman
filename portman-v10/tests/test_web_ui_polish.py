@@ -55,7 +55,7 @@ class WebUiPolishTests(unittest.TestCase):
         return response.get_data(as_text=True)
 
     def test_empty_pages_offer_a_next_step(self):
-        self.assertIn('class="button-link" href="/">Ersten Beleg importieren</a>', self._get("/imports"))
+        self.assertIn('class="button-link" href="/">Ersten Beleg importieren</a>', self._get("/imports?view=imports"))
         accounts = self._get("/accounts")
         self.assertIn('href="#new-account">Erstes Konto anlegen</a>', accounts)
         self.assertIn('id="new-account"', accounts)
@@ -69,7 +69,7 @@ class WebUiPolishTests(unittest.TestCase):
                                     content_type="multipart/form-data", base_url=BASE_URL, headers={"Origin": BASE_URL})
         job_url = response.headers["Location"]
         self.workflow.wait(job_url.rsplit("/", 1)[-1], timeout=15)
-        listing = self._get("/imports")
+        listing = self._get("/imports?view=imports")
         self.assertIn('<span class="badge badge-info" data-status="preview">Vorschau, nicht übernommen</span>', listing)
         self.assertIn('<span class="badge badge-warn" data-status="needs_review">Prüfung nötig</span>', listing)
         job = self._get(job_url)

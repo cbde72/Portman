@@ -8,7 +8,7 @@
 {%- endmacro %}
 
 {% macro instrument_mark(name, logo_url=None) -%}
-<span class="instrument-mark" aria-hidden="true"><span class="monogram">{{ initials(name) }}</span>{% if logo_url %}<img class="instrument-logo" src="{{ logo_url }}" alt="" width="28" height="28" loading="lazy">{% endif %}</span>
+<span class="instrument-mark" aria-hidden="true"><span class="monogram">{{ initials(name) }}</span>{% if logo_url and logos_enabled %}<img class="instrument-logo" src="{{ logo_url }}" alt="" width="28" height="28" loading="lazy">{% endif %}</span>
 {%- endmacro %}
 
 {% macro as_of_toolbar(nav, action) -%}
@@ -45,6 +45,42 @@
 {% set _report_tones = {"reported": "ok", "calculated": "info", "bookings_only": "muted", "unknown": "warn"} %}
 {% macro _qty(value) -%}{{ value }}{% if value != "Unbekannt" %} Stück{% endif %}{%- endmacro %}
 {% macro _diff(value) -%}<span class="{% if value not in ('0', 'Unbekannt') %}check-point{% endif %}">{{ _qty(value) }}</span>{%- endmacro %}
+{% macro _money(value, missing="–") -%}
+{% if value %}<span class="amount-value{% if value.tone %} amount-{{ value.tone }}{% endif %}"{% if value.title %} title="{{ value.title }}"{% endif %}>{{ value.text }}</span>{% if value.currency %} {{ value.currency }}{% endif %}{% else %}<span class="unknown" title="nicht belegt">{{ missing }}</span>{% endif %}
+{%- endmacro %}
+{% macro depot_view(data, as_of, table_id="depot-view", heading="Depotansicht laut Finanzreport", note=True) -%}
+{% if data and data.rows %}
+  {% if heading %}<h3 id="{{ table_id }}-heading">{{ heading }}</h3>{% endif %}
+  <table id="{{ table_id }}" class="depot-view">
+    <thead><tr>
+      <th>WKN<br><small>Verwahrart</small></th>
+      <th>Bezeichnung<br><small>ISIN · Ticker</small></th>
+      <th class="amount">Anzahl / Nominal<br><small>Reportstichtag</small></th>
+      <th class="amount">letzter Kurs<br><small>Kursdatum</small></th>
+      <th>Währung</th>
+      <th class="amount">Kurswert<br><small>Stückzinsen</small></th>
+      <th class="amount">Kaufwert<br><small>Einstandskurs</small></th>
+      <th class="amount">Gewinn / Verlust</th>
+      <th></th>
+    </tr></thead>
+    <tbody>{% for row in data.rows %}
+      <tr data-holding-status="{{ row.status_code }}">
+        <td>{{ row.wkn or "–" }}<br><small{% if not row.custody_type %} class="unknown" title="nicht belegt"{% endif %}>{{ row.custody_type or "–" }}</small></td>
+        <td><a href="{{ url_for('instrument_detail', instrument_id=row.instrument_id, date=as_of) }}#holdings">{{ row.instrument }}</a><br><small>{{ row.isin or "ISIN unbekannt" }}{% if row.ticker %} · {{ row.ticker }}{% endif %}</small></td>
+        <td class="amount">{% if row.reported != "Unbekannt" %}{{ row.reported }}{% else %}–{% endif %}<br><small>{{ row.report_as_of }}</small></td>
+        <td class="amount">{{ _money(row.price) }}<br><small>{{ row.price_date or "–" }}</small></td>
+        <td>{{ row.market_value.currency if row.market_value else "–" }}</td>
+        <td class="amount">{{ _money(row.market_value) }}<br><small>{{ _money(row.accrued_interest) }}</small></td>
+        <td class="amount">{{ _money(row.purchase_value) }}<br><small>{{ _money(row.entry_price) }}</small></td>
+        <td class="amount">{{ _money(row.gain_loss) }}</td>
+        <td>{% if row.document_url %}<a href="{{ row.document_url }}" target="_blank" rel="noopener">Reportbeleg</a>{% endif %}</td>
+      </tr>
+    {% endfor %}</tbody>
+  </table>
+  {% if note %}<p><small>Werte wie im Finanzreport am jeweiligen Reportstichtag belegt; nach dem Stichtag gekaufte oder verkaufte Stücke sind hier nicht enthalten. „–“: im Beleg nicht vorhanden oder noch nicht übernommen. Einstandskurs aus dem Kern (Kaufwert ÷ Reportstückzahl); „≈“ markiert eine nur zur Anzeige gerundete Zahl.</small></p>{% endif %}
+{% endif %}
+{%- endmacro %}
+
 {% macro depot_report(data, per, as_of, table_id, deviations_id) -%}
 {% if data %}
   {% if data.error %}<p class="error" role="alert">Reportbestände: {{ data.error }}</p>{% endif %}

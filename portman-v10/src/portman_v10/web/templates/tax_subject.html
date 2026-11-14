@@ -19,9 +19,13 @@
       {% if summary.order %}<span class="tile-note">gültig {{ summary.order.valid_from }} bis {{ summary.order.valid_to }} · Revision {{ summary.order.revision }}</span>{% endif %}</div>
     <div class="tile"><span class="tile-label">Verbraucht</span><span class="tile-value" id="tax-used">{{ summary.used }}{% if summary.used != "Unbekannt" %} EUR{% endif %}</span></div>
     <div class="tile"><span class="tile-label">Verfügbar</span><span class="tile-value" id="tax-available">{{ summary.available }}{% if summary.available != "Unbekannt" %} EUR{% endif %}</span></div>
+    {% if summary.bank_available is not none %}<div class="tile" id="tax-bank"><span class="tile-label">Verfügbar laut Bank</span><span class="tile-value">{{ summary.bank_available }} EUR</span>
+      <span class="tile-note">Jahresstand der Mitteilung vom {{ summary.bank_as_of }}{% if summary.bank_document_id %} · <a href="{{ url_for('open_document', document_id=summary.bank_document_id) }}">PDF</a>{% endif %}</span></div>{% endif %}
     <div class="tile"><span class="tile-label">Quellenstand</span><span class="tile-value tile-value-small" id="tax-source">{{ summary.source_as_of }}</span>
       <span class="tile-note"><span class="badge badge-{{ summary.tone }}">{{ summary.completeness }}</span></span></div>
   </div>
+
+  {% include "_tax_year.html" %}
 
   <h2>Belegter Verbrauch {{ year }}</h2>
   {% if summary.consumptions %}

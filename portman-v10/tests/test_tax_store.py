@@ -36,6 +36,128 @@ class TaxStoreTests(unittest.TestCase):
     def _subject(self):
         return self.store.save_tax_subject(TaxSubjectInput("comdirect:owner-a", "Person A", ("giro-a", "depot-a"), None))
 
+    def test_tax_year_overview_sums_exactly_per_subject_and_keeps_missing_values_unknown(self):
+        """V10-129: Summen je Steuerjahr und Steuerbezug; fehlende Einzelwerte machen die Summe unvollständig, nie 0."""
+        from portman_v10.infrastructure.sqlite_store import ComponentInput, EventInput, PersistedEventInput, PositionInput
+
+        subject = self._subject()
+
+        def event(event_id, day, account_id, *components):
+            self.store.save_event(PersistedEventInput(
+                EventInput(event_id, "DIVIDEND", day),
+                (PositionInput(f"{event_id}-cash", account_id, day, currency="EUR", amount=ExactValue("10")),),
+                components=tuple(ComponentInput(f"{event_id}-{index}", kind, amount, "EUR", subtype, ())
+                                 for index, (kind, subtype, amount) in enumerate(components))))
+
+        event("tax-a1", date(2026, 3, 1), "giro-a", ("tax", "CAPITAL_GAINS_TAX", ExactValue("3.82")),
+              ("tax", "SOLIDARITY_SURCHARGE", ExactValue("0.21")), ("other", "exemption_order_used", None),
+              ("gross", "gross_amount", ExactValue("15.29")))
+        event("tax-a2", date(2026, 5, 1), "giro-a", ("tax", "CAPITAL_GAINS_TAX", ExactValue("1")),
+              ("other", "exemption_order_used", ExactValue("5")))
+        event("tax-b", date(2026, 6, 1), "giro-b", ("tax", "CAPITAL_GAINS_TAX", ExactValue("9")))
+        event("tax-a-old", date(2025, 12, 31), "giro-a", ("tax", "CAPITAL_GAINS_TAX", ExactValue("7")))
+        event("no-tax", date(2026, 7, 1), "giro-a", ("fee", "provision", ExactValue("1")))
+
+        overview = self.store.get_tax_year_overview(2026, subject.tax_subject_id)
+        totals = {(value.component_type, value.subtype): value for value in overview.totals}
+        self.assertEqual((totals[("tax", "CAPITAL_GAINS_TAX")].amount, totals[("tax", "CAPITAL_GAINS_TAX")].count,
+                          totals[("tax", "CAPITAL_GAINS_TAX")].completeness), (ExactValue("4.82"), 2, "complete"))
+        self.assertEqual((totals[("other", "exemption_order_used")].amount, totals[("other", "exemption_order_used")].completeness),
+                         (ExactValue("5"), "incomplete"), "fehlender Einzelwert wird nicht als 0 gezählt")
+        self.assertEqual(totals[("gross", "gross_amount")].amount, ExactValue("15.29"))
+        self.assertEqual([value.event_id for value in overview.notices], ["tax-a1", "tax-a2"], "nur Steuerbelege des Bezugs und Jahres")
+        # Monatsansicht: Monat des Zuflusses; fehlender Einzelwert bleibt unbekannt (nie 0), Bruttobestandteil „gross“ nicht enthalten.
+        months = {entry.month: {(value.component_type, value.subtype): value for value in entry.totals} for entry in overview.months}
+        self.assertEqual(sorted(months), [3, 5])
+        self.assertEqual((months[3][("tax", "CAPITAL_GAINS_TAX")].amount, months[5][("tax", "CAPITAL_GAINS_TAX")].amount),
+                         (ExactValue("3.82"), ExactValue("1")))
+        self.assertEqual((months[3][("other", "exemption_order_used")].amount, months[3][("other", "exemption_order_used")].completeness),
+                         (None, "unknown"))
+        self.assertEqual(months[5][("other", "exemption_order_used")].amount, ExactValue("5"))
+        self.assertNotIn(("gross", "gross_amount"), months[3])
+
+        everything = self.store.get_tax_year_overview(2026)
+        self.assertEqual({(value.component_type, value.subtype): value.amount for value in everything.totals}[("tax", "CAPITAL_GAINS_TAX")],
+                         ExactValue("13.82"))
+        limited = self.store.get_tax_year_overview(2026, limit=1)
+        self.assertEqual((len(limited.notices), limited.truncated), (1, True))
+        self.assertEqual({(value.component_type, value.subtype): value.count for value in limited.totals}[("tax", "CAPITAL_GAINS_TAX")], 3,
+                         "Summen laufen über alle Treffer, nicht nur die angezeigten")
+        with self.assertRaises(ApplicationError) as missing:
+            self.store.get_tax_year_overview(2026, "unknown-subject")
+        self.assertEqual(missing.exception.code, ErrorCode.NOT_FOUND)
+        with self.assertRaises(ApplicationError):
+            self.store.get_tax_year_overview(1800)
+
+    def _bank_state(self, state_id, document, as_of, before, after, cgt=("0", "0")):
+        import json
+        with self.store.transaction() as connection:
+            connection.execute("INSERT OR IGNORE INTO imports(import_id,started_at,status,preview_revision) VALUES('state-import','2026-01-01','committed',1)")
+            values = {f"{key}_{side}": "0" for key in ("capital_gains_tax", "solidarity_surcharge", "church_tax", "credited_foreign_tax",
+                                                     "stock_balance", "other_balance", "creditable_foreign_tax") for side in ("before", "after")}
+            values.update({"exemption_available_before": before, "exemption_available_after": after,
+                           "capital_gains_tax_before": cgt[0], "capital_gains_tax_after": cgt[1]})
+            connection.execute(
+                "INSERT INTO tax_year_states(state_id,import_id,document_id,source_event_key,tax_account_id,tax_year,as_of,currency,values_json,created_at) "
+                "VALUES(?, 'state-import', ?, ?, 'depot-a', 2026, ?, 'EUR', ?, ?)",
+                (state_id, document, state_id, as_of, json.dumps(values), f"2026-11-13T00:00:0{state_id[-1]}"))
+
+    def test_exemption_from_bank_year_state_and_gap_check(self):
+        """V10-148: verfügbar laut Bank (letzte Mitteilung), verbraucht = Auftrag − verfügbar; Lücke zwischen Mitteilungen gemeldet,
+        gleicher Tag in ungünstiger Reihenfolge ohne Fehlalarm."""
+        subject = self._subject()
+        self.store.save_exemption_order(ExemptionOrderInput(subject.tax_subject_id, 2026, date(2026, 1, 1), None, ExactValue("1000"), None))
+        self._bank_state("s1", "tax-doc-1", "2026-02-18", "1000", "980.02")
+        # gleicher Tag: s3 vor s2 eingefügt, Kette s2 → s3 schließt trotzdem
+        self._bank_state("s3", "tax-doc-3", "2026-03-15", "970.02", "960.02")
+        self._bank_state("s2", "tax-doc-2", "2026-03-15", "980.02", "970.02")
+        summary = self.store.get_tax_summary(subject.tax_subject_id, 2026)
+        self.assertEqual((summary.available, summary.used, summary.completeness, summary.bank_as_of),
+                         (ExactValue("960.02"), ExactValue("39.98"), "complete", date(2026, 3, 15)))
+        overview = self.store.get_tax_year_overview(2026, subject.tax_subject_id)
+        self.assertEqual((overview.checks, overview.checked_states), ((), 3), "lückenlos, Reihenfolge am selben Tag selbst gefunden")
+
+        self._bank_state("s4", "tax-doc-4", "2026-06-15", "940.02", "930.02")
+        checks = self.store.get_tax_year_overview(2026, subject.tax_subject_id).checks
+        self.assertEqual([check.kind for check in checks], ["gap"])
+        self.assertIn("(Differenz -20)", checks[0].message)
+        self.assertEqual(checks[0].document_ids, ("tax-doc-3", "tax-doc-4"))
+
+    def test_state_gap_explained_by_interest_closing_without_notice(self):
+        """V10-148: Zinsabschluss steht nur im Finanzreport. Entspricht seine Kapitalertragsteuer genau der Veränderung zwischen zwei
+        Mitteilungen, ist die Lücke erklärt (Hinweis „Erklärt“, keine Abweichung); ein anderer Steuerbetrag bleibt eine Lücke."""
+        from portman_v10.infrastructure.sqlite_store import ComponentInput, EventInput, PersistedEventInput, PositionInput
+
+        subject = self._subject()
+        self._bank_state("s1", "tax-doc-1", "2026-03-16", "0", "0", cgt=("10", "20"))
+        self._bank_state("s2", "tax-doc-2", "2026-04-15", "0", "0", cgt=("25", "30"))
+
+        def closing(event_id, tax):
+            self.store.save_event(PersistedEventInput(
+                EventInput(event_id, "CASH_BOOKING", date(2026, 3, 31), original_text="Abschluss Zinsen"),
+                (PositionInput(f"{event_id}-cash", "giro-a", date(2026, 3, 31), currency="EUR", amount=ExactValue("12")),),
+                components=(ComponentInput(f"{event_id}-tax", "tax", ExactValue(tax), "EUR", "CAPITAL_GAINS_TAX", ()),)))
+
+        closing("closing-other", "4")
+        self.assertEqual([check.kind for check in self.store.get_tax_year_overview(2026, subject.tax_subject_id).checks], ["gap"])
+        closing("closing-match", "5")
+        checks = self.store.get_tax_year_overview(2026, subject.tax_subject_id).checks
+        self.assertEqual([(check.kind, check.event_id) for check in checks], [("explained", "closing-match")])
+
+    def test_booking_check_compares_credit_with_gross_minus_withheld(self):
+        from portman_v10.infrastructure.sqlite_store import ComponentInput, EventInput, PersistedEventInput, PositionInput
+
+        subject = self._subject()
+        for event_id, credit in (("credit-ok", "7"), ("credit-off", "6.5")):
+            self.store.save_event(PersistedEventInput(
+                EventInput(event_id, "DIVIDEND", date(2026, 7, 1)),
+                (PositionInput(f"{event_id}-cash", "giro-a", date(2026, 7, 1), currency="EUR", amount=ExactValue(credit)),),
+                components=(ComponentInput(f"{event_id}-gross", "other", ExactValue("8"), "EUR", "gross_income", ()),
+                            ComponentInput(f"{event_id}-withheld", "other", ExactValue("1"), "EUR", "actually_withheld_tax", ()),
+                            ComponentInput(f"{event_id}-tax", "tax", ExactValue("1"), "EUR", "CAPITAL_GAINS_TAX", ()))))
+        checks = self.store.get_tax_year_overview(2026, subject.tax_subject_id).checks
+        self.assertEqual([(check.kind, check.event_id) for check in checks], [("booking_mismatch", "credit-off")])
+
     def test_tax_subjects_keep_owners_separate_and_revision_account_mapping(self):
         first = self._subject()
         second = self.store.save_tax_subject(TaxSubjectInput("comdirect:owner-a", "Person B", ("giro-b",), None))
@@ -125,6 +247,31 @@ class TaxStoreTests(unittest.TestCase):
                 subject.tax_subject_id, 2026, date(2026, 8, 1), None, ExactValue("500"), first.revision,
             ))
         self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
+
+    def test_latest_order_revision_is_readable_after_its_validity_ends(self):
+        subject = self._subject()
+        first = self.store.save_exemption_order(ExemptionOrderInput(
+            subject.tax_subject_id, 2026, date(2026, 1, 1), date(2026, 6, 30), ExactValue("1000"), None,
+        ))
+        second = self.store.save_exemption_order(ExemptionOrderInput(
+            subject.tax_subject_id, 2026, date(2026, 7, 1), date(2026, 9, 30), ExactValue("750"), first.revision,
+        ))
+        revision_before_read = self.store.get_tax_summary(subject.tax_subject_id, 2026).data_revision
+        self.assertIsNone(self.store.get_tax_summary(subject.tax_subject_id, 2026).order)
+        latest = self.store.get_latest_exemption_order(subject.tax_subject_id, 2026)
+        self.assertEqual(latest, second)
+        self.assertEqual(self.store.get_tax_summary(subject.tax_subject_id, 2026).data_revision, revision_before_read)
+        updated = self.store.save_exemption_order(ExemptionOrderInput(
+            subject.tax_subject_id, 2026, date(2026, 10, 1), None, ExactValue("500"), latest.revision,
+        ))
+        self.assertEqual(updated.revision, 3)
+        self.assertIsNone(self.store.get_latest_exemption_order(subject.tax_subject_id, 2027))
+        with self.assertRaises(ApplicationError) as invalid_year:
+            self.store.get_latest_exemption_order(subject.tax_subject_id, 1899)
+        self.assertEqual(invalid_year.exception.code, ErrorCode.VALIDATION_ERROR)
+        with self.assertRaises(ApplicationError) as missing_subject:
+            self.store.get_latest_exemption_order("missing", 2026)
+        self.assertEqual(missing_subject.exception.code, ErrorCode.NOT_FOUND)
 
     def test_summary_combines_individuals_after_cumulative_without_double_counting(self):
         subject = self._subject()

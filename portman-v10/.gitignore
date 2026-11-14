@@ -11,3 +11,7 @@ logs/
 *.sqlite*
 *.db
 .env
+
+# Lokale Dateien mit echten Konto-/Depotdaten (nie committen)
+/config.json
+/2026

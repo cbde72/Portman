@@ -90,11 +90,13 @@ class WebDepotPagesTests(unittest.TestCase):
         self.assertNotIn('id="holdings"', self._get(f"/accounts/{self.giro.account_id}"))
 
     def test_zero_position_is_hidden_but_counted(self):
-        overview = Overview(date(2026, 2, 1), 9, (
-            BalanceLine(self.depot.account_id, ExactValue("0"), None, self.other.instrument_id, "complete"),
-            BalanceLine(self.depot.account_id, None, None, self.fund.instrument_id, "unknown"),
-        ))
-        with patch.object(SQLiteStore, "get_overview", return_value=overview):
+        unknown = BalanceLine(self.depot.account_id, None, None, self.fund.instrument_id, "unknown")
+        zero = BalanceLine(self.depot.account_id, ExactValue("0"), None, self.other.instrument_id, "complete")
+
+        def overview(_store, as_of, account_ids=(), *, include_zero=True):
+            # Kernvertrag V10-103: ohne Nullbestände plus Anzahl der ausgeblendeten Zeilen.
+            return Overview(as_of, 9, (zero, unknown) if include_zero else (unknown,), 0 if include_zero else 1)
+        with patch.object(SQLiteStore, "get_overview", overview):
             html = self._get(f"/accounts/{self.depot.account_id}?date=2026-02-01")
         positions = self._section(html, 'id="depot-positions"')
         self.assertNotIn("Ausgebucht AG", positions)

@@ -4,6 +4,11 @@
 
 ## GUI-Auftrag: Konten & Depots
 
+**Status 12. November 2026:** Dieser GUI-Auftrag ist umgesetzt (Kontenliste und
+-maske in `web/accounts.py`, Tests `tests/test_web_accounts.py`); Browser-Nutzerprüfung
+steht aus. Der Schreibbereich unten gilt nur für GUI-Folgeaufträge. Aktueller Stand und
+nächste Schritte stehen in `docs/TASKS.md` (Fahrplan Abschluss comdirect-Import).
+
 Arbeite im vorhandenen PortmanV10-Worktree auf dem Branch
 `codex/portman-v10-foundation`. Verwende diesen Branch und Worktree
 für den gesamten Auftrag. Prüfe vor Beginn Branch, Startcommit und

@@ -171,6 +171,9 @@ class Instrument:
     wkn: str | None = None
     revision: int = 1
     identifiers: tuple[InstrumentIdentifier, ...] = ()
+    review_status: Literal["auto_created", "confirmed"] = "confirmed"
+    created_by_import_id: str | None = None
+    reviewed_at: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -445,7 +448,7 @@ class OpeningBalance:
     acquisition_cost: ExactValue | None = None
     cost_currency: str | None = None
     note: str | None = None
-    source_kind: Literal["manual"] = "manual"
+    source_kind: Literal["manual", "report"] = "manual"
     history_scope: Literal["starting_balance"] = "starting_balance"
 
 
@@ -484,6 +487,47 @@ class ImportPage:
 
 
 @dataclass(frozen=True, slots=True)
+class ImportFolderSummary:
+    """V10-130: ein Ordner der Importübersicht; Zähler enthalten Unterordner, direct_count nur eigene Dateien."""
+
+    folder: str | None
+    name: str
+    depth: int
+    file_count: int
+    direct_count: int
+    committed: int
+    open: int
+    rolled_back: int
+    failed: int
+    last_started_at: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ImportFolderPage:
+    items: tuple[ImportFolderSummary, ...]
+    data_revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class ImportFolderFile:
+    document_id: str
+    name: str
+    import_id: str
+    job_id: str
+    started_at: str
+    import_status: str
+    document_status: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ImportFolderFilePage:
+    folder: str | None
+    items: tuple[ImportFolderFile, ...]
+    next_cursor: str | None
+    data_revision: int
+
+
+@dataclass(frozen=True, slots=True)
 class DeleteImportContribution:
     import_id: str
     target_type: str
@@ -500,14 +544,41 @@ class DeleteImportPreview:
     instrument_origins: tuple[DeleteImportContribution, ...]
 
 
+def normalize_source_folder(value: str | None) -> str | None:
+    """V10-130: relativer Ordner eines hochgeladenen Belegs (ohne Dateiname); leer → None.
+
+    Schrägstriche vereinheitlicht, leere und „.“-Teile entfernt; „..“, Steuerzeichen und überlange Pfade sind ungültig."""
+    if value is None:
+        return None
+    parts = [part.strip() for part in str(value).replace("\\", "/").split("/")]
+    parts = [part for part in parts if part and part != "."]
+    if not parts:
+        return None
+    if any(part == ".." or len(part) > 200 or any(ord(char) < 32 for char in part) for part in parts):
+        raise ValueError("Ordnerangabe ist ungültig")
+    folder = "/".join(parts)
+    if len(folder) > 500:
+        raise ValueError("Ordnerangabe ist zu lang")
+    return folder
+
+
 @dataclass(frozen=True, slots=True)
 class ImportStart:
     document_ids: tuple[str, ...]
     account_hint: str | None = None
+    source_folders: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self):
         if not self.document_ids or any(not value.strip() for value in self.document_ids):
             raise ValueError("Mindestens eine Dokument-ID ist erforderlich")
+        normalized = {}
+        for document_id, folder in self.source_folders:
+            if document_id not in self.document_ids:
+                raise ValueError("Ordnerangabe für ein Dokument außerhalb des Imports")
+            value = normalize_source_folder(folder)
+            if value is not None:
+                normalized.setdefault(document_id, value)
+        object.__setattr__(self, "source_folders", tuple(normalized.items()))
 
 
 @dataclass(frozen=True, slots=True)
@@ -553,6 +624,7 @@ class PreviewAccountSection:
     previous_closing_balance: ExactValue | None = None
     chain_status: Literal["matched", "mismatch", "gap", "unknown"] = "unknown"
     chain_message: str | None = None
+    card_last_four: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -639,7 +711,7 @@ class PreviewItem:
     warnings: tuple["PreviewIssue", ...] = ()
     balance_checks: tuple["PreviewBalanceCheck", ...] = ()
     missing_fields: tuple[str, ...] = ()
-    missing_codes: tuple[str, ...] = ()
+    missing_codes: tuple[str, ...] = ()  # Code je missing_fields-Eintrag, gleiche Reihenfolge; alte DTOs dürfen leer sein.
     review_status: Literal["complete_candidate", "needs_review", "error", "information", "duplicate_file"] = "needs_review"
     revision: int = 1
     parser_package_version: str | None = None
@@ -685,6 +757,7 @@ class PreviewReportPosition:
     price_currency: str | None = None
     price_date: date | None = None
     custody_type: str | None = None
+    security_identifier_type: Literal["ISIN", "WKN"] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -696,6 +769,8 @@ class PreviewReportSnapshot:
     positions: tuple[PreviewReportPosition, ...]
     complete: bool
     evidence_ids: tuple[str, ...] = ()
+    # Bei nicht zugeordneter Depotnummer: vorgeschlagene V10-Depots (comdirect-Unterkontoregel oder Referenzkonto-IBAN).
+    depot_suggestions: tuple[str, ...] = ()
 
     def __post_init__(self):
         _required(self.snapshot_id, "snapshot_id")
@@ -708,6 +783,13 @@ class PreviewMovement:
     currency: str | None = None
     instrument_id: str | None = None
     instrument_name: str | None = None
+    instrument_isin: str | None = None
+    instrument_wkn: str | None = None
+    instrument_isin_evidence_ids: tuple[str, ...] = ()
+    instrument_wkn_evidence_ids: tuple[str, ...] = ()
+    instrument_name_evidence_ids: tuple[str, ...] = ()
+    instrument_resolution: Literal["not_applicable", "existing", "will_create", "unresolved"] = "not_applicable"
+    instrument_resolution_code: str | None = None
     account_id: str | None = None
     account_reference: str | None = None
     #date: date | None = None
@@ -845,7 +927,7 @@ class RecordedDecision:
 @dataclass(frozen=True, slots=True)
 class ConflictDecision:
     candidate_id: str
-    decision: Literal["accept", "accept_unmatched", "link", "ignore", "assign_account"]
+    decision: Literal["accept", "accept_unmatched", "link", "ignore", "assign_account", "park"]
     target_id: str | None = None
     account_id: str | None = None
     candidate_revision: int = 1
@@ -880,6 +962,7 @@ class CommitReport:
     linked_event_ids: tuple[str, ...] = ()
     created_instrument_ids: tuple[str, ...] = ()
     report_snapshot_ids: tuple[str, ...] = ()
+    parked_assignment_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1083,6 +1166,120 @@ class TransferSuggestionPage:
 
 
 @dataclass(frozen=True, slots=True)
+class PreviousImport:
+    """Ein Beleg dieses Uploads ist schon in einem übernommenen oder offenen Import enthalten."""
+
+    document_id: str
+    document_name: str
+    import_id: str
+    status: Literal["committed", "preview"]
+    event_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class OverwriteReport:
+    """Ergebnis von „Alten Import inklusive Buchungen überschreiben“; document_ids sind für den neuen Import bereit."""
+
+    removed_import_ids: tuple[str, ...]
+    removed_event_ids: tuple[str, ...]
+    cleared_classification_event_ids: tuple[str, ...]
+    document_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentAssignmentSuggestion:
+    """Vorgeschlagene vorhandene Buchung für einen offenen Beleg; verknüpft wird erst durch assign_document."""
+
+    event_id: str
+    kind: str
+    booking_date: date | None
+    amount: ExactValue | None
+    currency: str | None
+    account_id: str | None
+    description: str
+    match: Literal["exact", "text", "nearby", "tax"]
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentAssignment:
+    """Offener, zugeordneter oder verworfener Zweitbeleg (V10-117)."""
+
+    assignment_id: str
+    import_id: str
+    document_id: str
+    document_name: str
+    candidate_id: str
+    kind: str
+    status: Literal["open", "assigned", "dismissed"]
+    booking_date: date | None
+    amount: ExactValue | None
+    currency: str | None
+    account_id: str | None
+    instrument_id: str | None
+    security_name: str | None
+    revision: int
+    assigned_event_id: str | None = None
+    suggestions: tuple[DocumentAssignmentSuggestion, ...] = ()
+    assigned_by: Literal["auto", "manual"] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentAssignmentPage:
+    items: tuple[DocumentAssignment, ...]
+    data_revision: int
+    truncated: bool
+
+
+@dataclass(frozen=True, slots=True)
+class AssignDocument:
+    assignment_id: str
+    event_id: str
+    expected_revision: int
+
+    def __post_init__(self):
+        _required(self.assignment_id, "assignment_id")
+        _required(self.event_id, "event_id")
+        if self.expected_revision < 1:
+            raise ValueError("expected_revision muss positiv sein")
+
+
+@dataclass(frozen=True, slots=True)
+class ReleaseDocumentAssignments:
+    """V10-126: zugeordnete Zweitbelege lösen – ausgewählte oder ausdrücklich alle."""
+
+    expected_data_revision: int
+    assignment_ids: tuple[str, ...] = ()
+    all_assigned: bool = False
+    assigned_by: Literal["auto", "manual"] | None = None
+
+    def __post_init__(self):
+        if bool(self.assignment_ids) == self.all_assigned or any(not value.strip() for value in self.assignment_ids):
+            raise ValueError("Entweder Belege auswählen oder ausdrücklich alle Zuordnungen")
+        if self.assigned_by not in (None, "auto", "manual"):
+            raise ValueError("assigned_by muss auto, manual oder leer sein")
+        if self.expected_data_revision < 0:
+            raise ValueError("expected_data_revision darf nicht negativ sein")
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentAssignmentRelease:
+    released_assignment_ids: tuple[str, ...]
+    retained: tuple[tuple[str, str], ...]
+    data_revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class DismissDocumentAssignment:
+    assignment_id: str
+    expected_revision: int
+
+    def __post_init__(self):
+        _required(self.assignment_id, "assignment_id")
+        if self.expected_revision < 1:
+            raise ValueError("expected_revision muss positiv sein")
+
+
+@dataclass(frozen=True, slots=True)
 class DuplicatePositionFact:
     """Eine identische, exakt belegte Position aus zwei möglichen Doppelbuchungen."""
 
@@ -1196,6 +1393,8 @@ class TransactionDetail:
     acquisition_lot_fees: tuple[tuple[str, ExactValue, str], ...] = ()
     sale_fee_allocations: tuple[tuple[str, int, RationalAmount, str], ...] = ()
     component_details: tuple[tuple[str, str | None, ExactValue | None, str | None, tuple[str, ...]], ...] = ()
+    # V10-121: belegte Wertpapierzuordnung (instrument_id, depot_account_id oder None = „Depot offen“).
+    instrument_attributions: tuple[tuple[str, str | None], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1342,6 +1541,33 @@ class DepotActivitySummary:
     lines: tuple[DepotActivityLine, ...]
     booking_count: int
     completeness: Literal["complete", "incomplete", "unknown"]
+
+
+@dataclass(frozen=True, slots=True)
+class InstrumentResultLine:
+    """V10-125: eine Kosten-/Ergebniszeile je Depot, Kategorie, Unterart und Währung; exakt, nie geschätzt."""
+
+    category: Literal["acquisition_cost", "realized_result", "income_gross", "income_net", "tax", "fee",
+                      "advance_tax", "unclassified_cash"]
+    subtype: str | None
+    currency: str | None
+    amount: RationalAmount | None
+    count: int
+    completeness: Literal["complete", "incomplete", "unknown"]
+
+
+@dataclass(frozen=True, slots=True)
+class InstrumentDepotResult:
+    depot_account_id: str | None  # None = Wertpapierzuordnung ohne belegtes Depot („Depot offen“)
+    lines: tuple[InstrumentResultLine, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class InstrumentResult:
+    instrument_id: str
+    as_of: date
+    data_revision: int
+    depots: tuple[InstrumentDepotResult, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1564,6 +1790,113 @@ class TaxSummary:
     source_as_of: date | None
     completeness: Literal["complete", "incomplete", "unknown"]
     data_revision: int
+    bank_available: ExactValue | None = None
+    bank_as_of: date | None = None
+    bank_document_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TaxComponentValue:
+    """V10-129: ein Steuerbestandteil eines Belegs (tax = einbehaltene Steuer, other = Steuerdetail, gross = Ertrag brutto)."""
+
+    component_type: Literal["tax", "other", "gross"]
+    subtype: str | None
+    currency: str | None
+    amount: ExactValue | None
+
+
+@dataclass(frozen=True, slots=True)
+class TaxComponentTotal:
+    component_type: Literal["tax", "other", "gross", "advance_tax", "advance_detail"]
+    subtype: str | None
+    currency: str | None
+    amount: ExactValue | None
+    count: int
+    completeness: Literal["complete", "incomplete", "unknown"]
+
+
+@dataclass(frozen=True, slots=True)
+class TaxMonthTotal:
+    """Monatssummen der Steuerübersicht (Monat des Zuflusses bzw. der Vorabpauschale); dieselben Regeln wie die Jahressummen."""
+
+    month: int
+    totals: tuple[TaxComponentTotal, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class TaxNoticeEntry:
+    event_id: str
+    booking_date: date
+    kind: str
+    description: str
+    instrument_ids: tuple[str, ...]
+    account_ids: tuple[str, ...]
+    document_ids: tuple[str, ...]
+    components: tuple[TaxComponentValue, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class AdvanceTaxEntry:
+    notice_id: str
+    instrument_id: str
+    depot_account_id: str | None
+    accrual_date: date | None
+    document_id: str | None
+    components: tuple[TaxComponentValue, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ReparseRun:
+    """Nachträgliches Einlesen gespeicherter Belege mit dem aktuellen Parser (nur Ergänzungen, keine neuen Buchungen)."""
+
+    run_id: str
+    started_at: str
+    finished_at: str | None
+    status: Literal["running", "completed", "failed", "interrupted"]
+    parser_version: str | None
+    document_count: int
+    processed: int
+    counts: tuple[tuple[str, int], ...]
+    message: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TaxYearStateEntry:
+    """Parser 0.10.8: letzter Jahresstand laut Steuermitteilung (kumulierte Bankwerte nach dem Vorgang) je Steuerkonto."""
+
+    tax_account_id: str | None
+    as_of: date | None
+    document_id: str
+    currency: str
+    values: tuple[tuple[str, ExactValue], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class TaxCheck:
+    """V10-148: Abgleich mit dem Jahresstand der Bank (Hinweis, keine Korrektur)."""
+
+    kind: Literal["gap", "explained", "booking_mismatch"]
+    as_of: date | None
+    message: str
+    document_ids: tuple[str, ...] = ()
+    event_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TaxYearOverview:
+    """V10-129: Steuerjahr je Steuerbezug (oder über alle Konten): exakte Summen und Einzelbelege; fehlend = unbekannt."""
+
+    tax_year: int
+    tax_subject_id: str | None
+    totals: tuple[TaxComponentTotal, ...]
+    notices: tuple[TaxNoticeEntry, ...]
+    advance_taxes: tuple[AdvanceTaxEntry, ...]
+    truncated: bool
+    data_revision: int
+    bank_states: tuple[TaxYearStateEntry, ...] = ()
+    checks: tuple[TaxCheck, ...] = ()
+    checked_states: int = 0
+    months: tuple[TaxMonthTotal, ...] = ()
 
 
 class ApplicationService(Protocol):
@@ -1573,9 +1906,12 @@ class ApplicationService(Protocol):
     def apply_capital_action(self, value: CapitalActionInput) -> CapitalActionReport: ...
     def list_accounts(self, cursor: str | None = None, limit: int = 100) -> AccountPage: ...
     def find_accounts_by_identifier(self, kind: str, context: str | None, value: str) -> tuple[str, ...]: ...
+    def find_instruments_by_identifier(self, kind: str, context: str, value: str) -> tuple[str, ...]: ...
     def get_job_for_import(self, import_id: str) -> ImportJob: ...
     def get_commit_report(self, import_id: str) -> CommitReport | None: ...
     def list_imports(self, cursor: str | None = None, limit: int = 100) -> ImportPage: ...
+    def list_import_folders(self) -> ImportFolderPage: ...
+    def list_import_folder_files(self, folder: str | None, cursor: str | None = None, limit: int = 50) -> ImportFolderFilePage: ...
     def save_account(self, value: AccountInput, expected_revision: int | None) -> Account: ...
     def rename_account(self, account_id: str, name: str, expected_revision: int) -> Account: ...
     def delete_account(self, account_id: str, expected_revision: int) -> None: ...
@@ -1586,10 +1922,12 @@ class ApplicationService(Protocol):
     def deactivate_account(self, account_id: str, expected_revision: int) -> Account: ...
     def save_instrument(self, value: InstrumentInput, expected_revision: int | None) -> Instrument: ...
     def get_instrument(self, instrument_id: str) -> Instrument: ...
+    def confirm_instrument_review(self, instrument_id: str, expected_revision: int) -> Instrument: ...
     def list_instruments(self, cursor: str | None = None, limit: int = 100) -> InstrumentPage: ...
     def suggest_instrument(self, instrument_id: str | None = None, isin: str | None = None,
                            wkn: str | None = None) -> OpenFigiLookupResult: ...
     def list_instrument_suggestions(self) -> tuple[OpenFigiLookupResult, ...]: ...
+    def online_lookup_enabled(self) -> bool: ...
     def apply_instrument_suggestion(self, instrument_id: str, expected_revision: int,
                                     suggestion: OpenFigiSuggestion, accepted_fields: tuple[str, ...]) -> Instrument: ...
     def save_fund_characteristic(self, value: FundCharacteristicInput) -> FundCharacteristic: ...
@@ -1615,6 +1953,7 @@ class ApplicationService(Protocol):
     def preview_delete_imports(self, import_ids: tuple[str, ...]) -> DeleteImportPreview: ...
     def delete_imports(self, import_ids: tuple[str, ...], expected_data_revision: int, request_id: str | None = None, release_instrument_origins: bool = False) -> int: ...
     def resolve_import_item(self, import_id: str, decision: ConflictDecision, expected_revision: int) -> ImportPreview: ...
+    def resolve_import_items(self, import_id: str, decisions: tuple[ConflictDecision, ...], expected_revision: int) -> ImportPreview: ...
     def commit_import(self, command: CommitImport) -> CommitReport: ...
     def preview_rollback(self, selection: RollbackSelection) -> RollbackPreview: ...
     def execute_rollback(self, command: ExecuteRollback) -> RollbackReport: ...
@@ -1633,6 +1972,14 @@ class ApplicationService(Protocol):
     def get_transfer_confirmation_summary(self) -> TransferConfirmationSummary: ...
     def clear_all_transfer_confirmations(self, expected_data_revision: int) -> int: ...
     def list_transfer_suggestions(self, max_day_difference: int = 3, limit: int = 100) -> TransferSuggestionPage: ...
+    def list_document_assignments(self, status: str = "open", limit: int = 200,
+                                  assigned_by: str | None = None) -> DocumentAssignmentPage: ...
+    def find_previous_imports(self, document_ids: tuple[str, ...]) -> tuple[PreviousImport, ...]: ...
+    def overwrite_previous_imports(self, document_ids: tuple[str, ...], expected_data_revision: int) -> OverwriteReport: ...
+    def assign_document(self, command: AssignDocument) -> DocumentAssignment: ...
+    def dismiss_document_assignment(self, command: DismissDocumentAssignment) -> DocumentAssignment: ...
+    def release_document_assignments(self, command: ReleaseDocumentAssignments) -> DocumentAssignmentRelease: ...
+    def refresh_document_assignments(self) -> dict: ...
     def list_cash_flow_categories(self, cursor: str | None = None, limit: int = 100) -> CashFlowCategoryPage: ...
     def list_cash_flow_category_rules(self, cursor: str | None = None, limit: int = 100) -> CashFlowCategoryRulePage: ...
     def save_cash_flow_category(self, value: CashFlowCategoryInput) -> CashFlowCategory: ...
@@ -1643,9 +1990,14 @@ class ApplicationService(Protocol):
     def get_overview(self, as_of: date, account_ids: tuple[str, ...] = (), *, include_zero: bool = True) -> Overview: ...
     def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = ()) -> DepotHoldings: ...
     def get_depot_activity(self, account_id: str, instrument_id: str, as_of: date, date_from: date | None = None) -> DepotActivitySummary: ...
+    def get_instrument_result(self, instrument_id: str, as_of: date) -> InstrumentResult: ...
     def save_exemption_order(self, value: ExemptionOrderInput) -> ExemptionOrder: ...
+    def get_latest_exemption_order(self, tax_subject_id: str, tax_year: int) -> ExemptionOrder | None: ...
     def save_tax_subject(self, value: TaxSubjectInput) -> TaxSubject: ...
     def get_tax_subject(self, tax_subject_id: str) -> TaxSubject: ...
     def list_tax_subjects(self, cursor: str | None = None, limit: int = 100) -> TaxSubjectPage: ...
     def save_tax_consumption(self, value: TaxConsumptionInput) -> None: ...
     def get_tax_summary(self, tax_subject_id: str, tax_year: int, as_of: date | None = None) -> TaxSummary: ...
+    def get_tax_year_overview(self, tax_year: int, tax_subject_id: str | None = None, limit: int = 500) -> TaxYearOverview: ...
+    def start_reparse(self) -> ReparseRun: ...
+    def get_latest_reparse(self) -> ReparseRun | None: ...

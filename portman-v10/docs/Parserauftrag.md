@@ -5,6 +5,22 @@
 **Bezug:** V10-24, V10-31, V10-40, V10-52, V10-74, V10-76, V10-81, V10-82, V10-83 und V10-85
 **Status:** Arbeitsauftrag zur Übergabe; konkrete zusätzliche Dokumenttypen werden nach Sichtung der Bestandsaufnahme einzeln ausgewählt.
 
+## Aktuelle Aufgabenlage (10. November 2026)
+
+Die folgenden Vertragserweiterungen und konkreten Comdirect-Aufgaben sind laut Parserrepository bereits umgesetzt und geprüft: 4.1–4.7, 4.9–4.12 sowie 4.13 (Dublettenabgleich nach belegter Bankreferenz und Buchungstext). Sie bleiben unten als fachliche Abnahmespezifikation und Verlauf erhalten; sie sind keine offenen Implementierungsaufträge.
+
+**Vorrang (Nutzerentscheidung 10. November 2026): 4.17 Punkt 1 (kein Gesamtabbruch, u. a. doppelte Visa-Konten in Parser 0.9.1) zuerst, danach 4.17 insgesamt; 4.14–4.16 bauen darauf auf.** **Nächster Parserauftrag: 4.14 und 4.15 zusammen (Comdirect-Finanzreport).** Beide betreffen dieselbe Zeilenerkennung; 4.15 liefert die Referenz, die 4.14 für den Dublettenvergleich braucht. Übergabe:
+
+- **Ausgangsstand:** V10 pinnt Parser-Wheel 0.8.11 (V10-Commit `2ce96a2`). Befunde stammen aus Nutzerbelegen im Web-Testprofil; nur synthetische Fixtures verwenden, keine echten Belege, Referenzen, IBANs oder Kartennummern übernehmen.
+- **Reihenfolge:** (1) 4.15 Referenzzeile in allen Layouts (einzeilig bis etwa 2018, zweizeilig ab etwa 2019) als `bank_reference` mit Fundstelle; Wertpapiername ohne Referenz. (2) 4.14 Vorgang, Buchungstext und Gegenpartei für „Übertrag / Überweisung“ und „Entgelte“ strukturiert ausgeben; Dublettensignatur mit `account_id` (ersatzweise `account_ref`), `movement_type` und belegter Valuta. (3) 4.15 Abschnitt „Visa-Karte <Nummer>“ als eigenes Konto der Art Kreditkarte mit Salden, Buchungen, Fremdwährungsbetrag und `ExchangeRate` nach 4.1. (4) 4.15 nicht erkannte Konto-/Kartenabschnitte der Kontoübersicht als ERROR-Meldung mit Fundstelle statt still verwerfen.
+- **Nicht im Umfang:** Andere Banken und Dokumenttypen (5.1), Kurswährung im Depotbestand, Änderungen an V10.
+- **Abnahme:** Die in 4.14 und 4.15 genannten synthetischen Tests (Layouts 2016/2019/2022, zwei Konten am selben Tag, verschiedene Buchungsart, verschiedene Referenz, vollständig gleiche Zeilen weiter als Warnung, Kreditkarte mit EUR/USD, unbekannter Abschnitt) plus Regression bisheriger Layouts und JSON-Roundtrip; vollständige Parsersuite, Lint und Wheel-Build. Versions-/Schemaänderung dokumentieren.
+- **Übergabe an V10:** Branch/Commit, Paket-/API-/Schemaversion, ausgeführte Befehle und Ergebnisse, offene Fälle. V10 aktualisiert danach den Pin und prüft die Dublettenwarnungen im Web-Testprofil. Die Kreditkartenbuchungen übernimmt V10 erst nach der Entscheidung zu V10-104; wie V10 einen gelieferten Kreditkartenabschnitt bis dahin behandelt, klärt V10-104.
+
+**Stand 4.14 vor Umsetzung:** Abschnitt 4.14 ist nicht umgesetzt. Im aktuellen `possible_duplicate_event_details` wird die Dublettensignatur weiterhin aus `event.kind`, `event.event_date`, Geldbewegung `(amount, currency, account_ref)` und Wertpapierkennung/-menge gebildet. `CashMovement.account_id`, `movement_type` und Valuta/Datumsart werden nicht berücksichtigt. Der Comdirect-Finanzreport erzeugt weiterhin keine strukturierten `bank_reference`, `purpose` und `counterparty` für die betreffenden Geldzeilen; die Referenz-/Textvergleiche aus 4.13 können dort daher unbekannt bleiben. Dies ist relevant für Meldungen wie „same economic signature“ trotz unterschiedlichem Konto oder unterschiedlicher Buchungsart. Abschnitt 4.14 ist der nächste konkrete Parserauftrag; synthetische Regressionen und feldbezogene Fundstellen sind wie dort beschrieben erforderlich.
+
+Abschnitt 5.1 (ING, Baader, Deka, FNZ/finvesto) bleibt ein nachgelagerter Bestandsaufnahme- und Einzelauswahlauftrag. Keine breite Handlerfreigabe oder pauschale Layoutimplementierung.
+
 ## 1. Ziel
 
 Erweitere den Parservertrag so, dass V10 Informationen verwenden kann, die bisher höchstens in Fundstellen oder im Zeilentext enthalten sind:
@@ -22,6 +38,12 @@ Erweitere den Parservertrag so, dass V10 Informationen verwenden kann, die bishe
 11. Comdirect-Finanzreport Layout 2017: Depotpositionen und Depotwert der Kontoübersicht erkennen; nicht erkannten Depotbestand melden statt still verwerfen (V10-94).
 12. Comdirect-Dividendenstorno: belegte Kontobelastung als tatsächliche Geldbewegung (`ACTUAL`) ausgeben, statt sie wegen der fehlenden Verknüpfung zur Originalgutschrift auf `EXPECTED` zu setzen (Folge zu V10-74, siehe 4.12).
 13. Dublettenwarnung `POSSIBLE_DUPLICATE` nur bei gleicher Signatur einschließlich Bankreferenz und Buchungstext; unterschiedliche belegte Referenz oder unterschiedlicher Buchungstext ist keine Dublette (V10-97, siehe 4.13).
+14. Dublettenwarnung im Finanzreport: Konto über `account_id` vergleichen, Buchungsart berücksichtigen; Buchungsreferenz, Vorgang und Buchungstext der Zeilen „Übertrag / Überweisung“ und „Entgelte“ strukturiert ausgeben (V10-97, siehe 4.14).
+15. Comdirect-Finanzreport 2016–2022: Buchungsreferenz in allen Layoutvarianten ausgeben (nicht in den Wertpapiernamen übernehmen) und den Abschnitt der Visa-Kreditkarte samt Fremdwährungsangaben erkennen oder ausdrücklich melden (siehe 4.15).
+16. Comdirect-Finanzreport bis etwa 2013 mit Depotbestand: Report nicht mit `ValueError` abbrechen, sondern die belegte Stammnummer („Ihre Kontonummer“) als Depotnummer ausgeben bzw. eine Meldung liefern; Kreditkarten-Kontoname und -nummer ohne Saldo-/Limittext (siehe 4.16).
+17. Kontoabschnitte als Vertragsbaustein, Vollständigkeitsprüfungen und kein Gesamtabbruch – bankübergreifend, damit auch künftige Layouts sichtbar statt still fehlschlagen (siehe 4.17; vorrangig vor 4.14–4.16).
+18. Comdirect-Finanzreport 2012–2014, Kartenabschnitte: 15-stellige Kartenreferenz als `bank_reference` und Buchungstext als `purpose` ausgeben (siehe 4.21; umgesetzt in 0.10.4).
+19. Comdirect-Steuermitteilungen zum (fiktiven) Verkauf von Investmentfonds samt Storno als Steuermitteilung ohne Bestandswirkung ausgeben (siehe 4.22; umgesetzt in 0.10.5).
 
 Der Parser extrahiert und belegt Angaben. Er entscheidet nicht über finanzielle Buchungswirkung, Übernahme, Dubletten, Speicherung oder Nutzeroberfläche. Diese Verantwortung liegt bei V10. Die Oberfläche bearbeitet ein anderer Agent und ist nicht Teil dieses Auftrags.
 
@@ -275,6 +297,221 @@ Voraussetzung: Die Handler liefern Referenz und Buchungstext je Zeile strukturie
 
 Zusätzliche Parserprüfungen (synthetische Fixtures): zwei Finanzreportzeilen mit gleichem Tag und Betrag, aber verschiedener Referenz → keine Warnung; gleiche Referenz fehlt beidseitig, verschiedener Verwendungszweck → keine Warnung; Texte unterscheiden sich nur in Groß-/Kleinschreibung oder Leerraum → Warnung bleibt; Referenz auf einer Seite unbekannt und Text gleich → Warnung bleibt; vollständig gleiche Zeilen → Warnung bleibt (Regression); JSON-Roundtrip der Meldung.
 
+### 4.14 Finanzreport: Fehlalarm `POSSIBLE_DUPLICATE` bei verschiedenen Konten (V10-97)
+
+**Befund (10. November 2026, Nutzerbeleg „Finanzreport Nr. 10 per ‹Datum›“, Layout mit Buchungstag/Valuta/Vorgang/Referenz je Zeile; installierter Parser in `.venv`, nur gelesen):** Zwei Zeilen mit Buchungstag ‹Datum› und Betrag ‹Betrag› werden als mögliche Dublette gemeldet („… have the same economic signature; Referenz/Text unbekannt oder gleich.“). Sie sind verschieden:
+
+| Merkmal | Ereignis 1 | Ereignis 2 |
+|---|---|---|
+| Konto (`CashMovement.account_id`) | Girokonto (…2400) | Verrechnungskonto (…2440) |
+| `CashMovement.account_ref` | leer | leer |
+| `CashMovement.movement_type` | `OTHER` | `FEE_DEBIT` |
+| Valuta laut Zeile | ‹Datum› | ‹Datum› |
+| Vorgang laut Zeile | „Übertrag / Überweisung“ | „Entgelte“ |
+| Referenzzeile | 1M2C… | 132C… |
+| Buchungstext | „Uebertrag auf Verrechnungskonto“, Empfänger, IBAN, BIC | „Verwahrentgelt ‹Wertpapier›, WKN …, gem. Abrechnung“ |
+| `bank_reference` / `purpose` / `counterparty` | `MISSING` / unbekannt / unbekannt | `MISSING` / unbekannt / unbekannt |
+
+Ursachen:
+
+1. `possible_duplicate_events` vergleicht Geldbewegungen über `(amount, currency, account_ref)`. Bei Finanzreportzeilen ist `account_ref` leer, das zugeordnete Konto steht in `account_id`. Bewegungen auf **verschiedenen Konten** gelten dadurch als gleich.
+2. Buchungsart (`movement_type`) und Valuta gehen nicht in die Signatur ein.
+3. Für diese Zeilen werden Referenz, Verwendungszweck und Gegenpartei nicht strukturiert ausgegeben (Referenzzeile und Text stehen nur im Zeilentext). Die Regel aus 4.13 kann deshalb nichts vergleichen und behält die Warnung bei.
+
+Folge in V10: Jede Parserwarnung setzt den Kandidaten auf `needs_review`; eine referenzlose Reportzeile mit dieser Warnung kann weder automatisch noch über „Als neue Buchung übernehmen“ gebucht werden, sondern nur ignoriert oder zugeordnet – echte Buchungen gehen so verloren.
+
+Die Prüfung bzw. der Handler soll:
+
+- in der Signatur je Geldbewegung das Konto als `account_id`, ersatzweise `account_ref` verwenden; sind beide leer, bleibt das Konto unbekannt (Warnung möglich);
+- `movement_type` und – sofern belegt – Valuta bzw. `event_date_type` in die Signatur aufnehmen; verschiedene belegte Werte sind keine Dublette;
+- im Comdirect-Finanzreport je Zeile die Referenzzeile als `bank_reference` (Status nach 4.8) sowie Vorgang und Buchungstext nach 4.2 ausgeben, mindestens für „Übertrag / Überweisung“ (Empfänger/IBAN/BIC als Gegenpartei, Text als Verwendungszweck) und „Entgelte“ (Text als Verwendungszweck); „End-to-End-Ref.: nicht angegeben“ ist kein Verwendungszweck;
+- danach gilt 4.13 unverändert (verschiedene belegte Referenz oder verschiedener Buchungstext → keine Warnung; fehlend bleibt unbekannt).
+
+Zusätzliche Parserprüfungen (synthetische Fixtures nach dem Muster oben, keine echten Daten): gleiche Beträge am selben Tag auf zwei Konten → keine Warnung; gleiche Beträge, gleiches Konto, verschiedene Buchungsart → keine Warnung; gleiches Konto, gleiche Art, gleicher Tag, verschiedene Referenz → keine Warnung (4.13); vollständig gleiche Zeilen → Warnung bleibt (Regression); Referenz/Vorgang/Text der beiden Zeilenarten mit Fundstellen; JSON-Roundtrip.
+
+### 4.15 Finanzreport 2016–2022: Referenzzeile, Wertpapiername und Kreditkartenabschnitt
+
+**Befund (10. November 2026, Nutzerbelege im Web-Testprofil, installierter Parser 0.8.11, nur gelesen):** Die Buchungszeilen werden erkannt (Betrag, Datum, Konto), aber je nach Layoutjahr fehlen Referenz bzw. ganze Abschnitte:
+
+| Beleg | Zeile | Parserausgabe | Soll |
+|---|---|---|---|
+| Nr. 9 per ‹Datum› (Girokonto) | Wertpapiere, Referenz `1CE16278N5942251/2` in einer Zeile | `bank_reference` `RECOGNIZED` | (korrekt, Referenzfall) |
+| Nr. 10 per ‹Datum› (Girokonto) | Übertrag / Überweisung, Referenzzeilen `‹WKN›…` und `066/45165`, ‹Betrag› | Betrag erkannt, `bank_reference` `MISSING` | Referenz ausgeben |
+| Nr. 10 per ‹Datum› (Verrechnungskonto) | Wertpapiere, Referenzzeilen `0Y5C1EPA0AVQ` und `5ZLK/2`, ISIN ‹ISIN›, ‹Betrag› | `bank_reference` `MISSING`; `security_name` = „0Y5C1EPA0AVQ 5ZLK/2 ISH.S.EUROP.MID 200 U.ETF“ | Referenz ausgeben; Name ohne Referenz |
+| Nr. 9 per ‹Datum› (Visa-Karte 3756) | Barauszahlung ‹Betrag› (Betrag: ‹Betrag›, Kurs: 1,1335), Auslandsentgelt ‹Betrag› (Betrag in derselben Textzeile), Visa-Umsatz ‹Betrag› (‹Betrag›, Kurs 1,1355) | Abschnitt nicht erkannt, **keine** Buchung, **keine** Meldung; als Konten nur Giro, Tagesgeld, Verrechnung | Abschnitt erkennen oder mit Meldung ausweisen |
+
+Der Handler soll, jeweils mit Feldfundstelle:
+
+- **Referenz:** In allen Layoutvarianten die Referenzangabe unter „Vorgang“ als `bank_reference` ausgeben. Ab etwa 2019 steht sie auf zwei Zeilen (Buchungsreferenz und Kurzzeichen der Form `XXXX/n`); beide Teile in dokumentierter Form zusammenführen (z. B. mit Leerzeichen) und die Semantik nach 4.8 dokumentieren. Status `RECOGNIZED` nur bei eindeutigem Format, sonst `AMBIGUOUS`/`INVALID` mit Hinweis.
+- **Wertpapiername:** Referenzzeilen nie in `security_name` übernehmen; der Name beginnt nach der Referenz und endet vor `WPKNR:`.
+- **Kreditkartenabschnitt („Visa-Karte <Nummer>“):** Als eigenes `Account` mit Kartennummer (maskiert wie im Beleg), Kontoart Kreditkarte und Salden („Alter/Neuer Saldo“) ausgeben; Buchungen mit Buchungstag, Valuta, Vorgang, Referenz, Buchungstext und EUR-Betrag. Fremdwährungsangaben („Betrag: ‹Betrag› Kurs: 1,1335“) als Originalbetrag/-währung und `ExchangeRate` nach 4.1. Beträge am Ende einer Textzeile („… AUSLANDSENTGELT ‹Betrag›“) wie in 4.7 erkennen. **Aber:** Ein Betrag hinter „Betrag:“ ist der Fremdwährungsbetrag, nie der Buchungsbetrag – auch wenn er am Zeilenende steht und Währung/Kurs erst in der Folgezeile kommen. Befund im Report per ‹Datum› (Visa-Karte 4019, Barauszahlungen in CRC): „… COLON 436 Betrag: -‹Betrag›“ / „CRC Kurs: 653,4200“ / „‹Betrag›“ wird als Buchung −‹Betrag› **EUR** ausgegeben, der EUR-Betrag ‹Betrag› fehlt (ebenso −‹Betrag› statt ‹Betrag›); Folge `BALANCE_MISMATCH`. Steht die Währung in derselben Zeile („Betrag: ‹Betrag›“ bzw. „Betrag: -‹Betrag› CRC Kurs:“), stimmt der EUR-Betrag. Testfall: beide Zeilenumbrüche, Ergebnis jeweils EUR-Betrag aus der eigenen Betragszeile, Fremdbetrag/-währung und Kurs als Zusatzangaben.
+- **Nie still verwerfen:** Enthält die Kontoübersicht ein Konto oder eine Karte mit Saldo bzw. Umsätzen, deren Abschnitt nicht erkannt wird, eine Meldung (Schwere ERROR, z. B. `ACCOUNT_SECTION_UNRECOGNIZED`) mit Fundstelle ausgeben.
+
+Zusätzliche Parserprüfungen (synthetische Fixtures je Layoutjahr 2016/2019/2022): Referenz einzeilig und zweizeilig; Wertpapierzeile mit zweizeiliger Referenz liefert Name ohne Referenz, WKN, ISIN; Kreditkartenabschnitt mit EUR- und USD-Umsatz, Auslandsentgelt im Fließtext, Salden; unbekannter Kontoabschnitt ergibt Meldung statt leerem Ergebnis; bisherige Layouts unverändert (Regression); JSON-Roundtrip.
+
+**V10-Folge:** Kreditkartenkonten kennt das V10-Datenmodell noch nicht (Geldkonto-Unterarten nur Giro, Tagesgeld, Festgeld, Verrechnung); siehe V10-104.
+
+### 4.16 Finanzreport bis 2013: Abbruch bei Depotbestand ohne Depotnummer; Kreditkartenkennung
+
+**Befund (10. November 2026, 100 Original-Finanzreports 2007–2016 des Nutzers, installierter Parser 0.9.0, nur gelesen):**
+
+- **42 von 100 Reports brechen vollständig ab** mit `ValueError("Finanzreport: Depotzuordnung ohne Depot- oder Kundennummer.")` (`comdirect.py`, Depotblock nach der Saldenprüfung). Diese Reports enthalten einen Depotbestand und in der Kontoübersicht „Depot +<Betrag>“, aber weder `Depotnummer` noch `Kundennummer`; belegt sind nur „Ihre Kontonummer: <Stammnummer>“ im Kopf und „Kontonummer <Stammnummer> / BLZ <BLZ>“ in der Fußzeile. Folge in V10: Der ganze Beleg liefert keine Kandidaten, auch keine Kontobuchungen.
+- In den 27 Reports mit belegter Depotnummer ist diese gleich der Stammnummer (z. B. 7-stellig); V10 ordnet sie über die Depotkennung zu.
+- Kreditkartenabschnitte (`AccountType.CREDIT_CARD`) tragen in `account_name` und `account_number` Saldo- bzw. Limittext, z. B. Name „Visa-Karte <Nr> Visa LimitEUR 1.000/Woche …“ und Nummer „<Nr> ‹Betrag›“; ältere Layouts liefern als Nummer „NR.“ oder „NR. <vollständige Kartennummer>“. Die Kennung ist damit je Report verschieden und für eine Zuordnung unbrauchbar.
+
+Der Handler soll, jeweils mit Feldfundstelle:
+
+- **Depot:** Fehlen Depot- und Kundennummer, die im Kopf belegte Stammnummer („Ihre Kontonummer“) als `depot_number` ausgeben und ihre Semantik dokumentieren (comdirect führt Konten und Depot unter derselben Stammnummer). Ist auch diese nicht belegt, keine Ausnahme werfen: Depot ohne Nummer bzw. Meldung (Schwere ERROR, z. B. `DEPOT_NUMBER_MISSING`) mit Fundstelle ausgeben und die Kontobuchungen des Reports trotzdem liefern.
+- **Kreditkarte:** `account_name` als „Visa-Karte“ bzw. Kartenbezeichnung ohne Saldo/Limit, `account_number` nur als belegte (ggf. maskierte) Kartenkennung; Saldo und Limit in eigene Felder oder weglassen.
+
+Zusätzliche Parserprüfungen (synthetische Fixtures): Altreport mit Depotbestand und nur „Ihre Kontonummer“ liefert Depot mit Nummer und alle Kontobuchungen; Report ohne jede Nummer liefert Meldung statt Ausnahme; Kreditkartenabschnitte mit Limit- und Saldozeile liefern saubere Name/Nummer; Regression der Layouts mit Depotnummer; JSON-Roundtrip.
+
+**V10-Folge:** V10 schlägt bei nicht eindeutiger comdirect-Depotnummer Depots mit derselben Stammnummer (mit/ohne zweistellige Unterkontonummer) oder mit passendem Referenzkonto vor (V10-107); ohne Parserlieferung kommt der Beleg aber gar nicht bis zur Vorschau.
+
+### 4.17 Kontoabschnitte, Vollständigkeit und kein Gesamtabbruch (bankübergreifend)
+
+**Befund (10. November 2026, 238 Original-Finanzreports 2007–2026 des Nutzers, installierter Parser 0.9.1, nur gelesen, Prüfstand `scripts/parser_corpus.py`):** 89 Reports aus 2012–2020 liefern **gar kein Ergebnis**: `ParsedDocument` wirft `ValueError("account_id identities must be unique")`, weil die Abschnitte „Visa-Karte 3756“ und „Visa-Karte 4019“ je zweimal als `Account` ausgegeben werden (Kontoübersicht und Umsatzabschnitt). Damit fehlen auch alle Giro-, Tagesgeld- und Verrechnungsbuchungen dieser Reports. Bis 0.8.11 brachen stattdessen 42 Reports mit `Depotzuordnung ohne Depot- oder Kundennummer` ab (4.16). Ein einzelner unklarer Abschnitt darf nie den ganzen Beleg verwerfen.
+
+Ziel ist ein Vertrag, der die Abschnittslogik für alle Kontoauszugs-/Reportformate offenlegt, sodass Fehler eines neuen Layouts als konkrete Meldung erscheinen statt als fehlende oder falsche Buchungen.
+
+1. **Kein Gesamtabbruch.** Verletzungen von Eindeutigkeit oder Abschnittszuordnung werden je Abschnitt gemeldet (Schwere ERROR, Fundstelle), der Rest des Belegs wird geliefert. Konten/Karten, die in Kontoübersicht und Umsatzabschnitt erscheinen, sind **ein** `Account` (gleiche Kennung → gleiches Konto, Fundstellen aus beiden Stellen). Ausnahmen im Handler werden in eine Meldung mit Fundstelle umgesetzt, nicht an V10 durchgereicht.
+2. **Kontoabschnitt als DTO** (`AccountSection`, je Beleg und Konto/Karte genau einer): Überschrift im Original (mit Fundstelle), bereinigte Kennung (Kontoart, Name ohne Limit-/Dispo-/Saldotext, IBAN bzw. belegte Unterkontonummer, Karten-Endziffern), Seiten-/Zeilenbereich, Alter und Neuer Saldo (mit Datum), Liste der Ereignis-IDs. Jede Geldbewegung verweist auf genau einen Abschnitt. Zeilen wie „ec Tages-/Wochenlimit …“, „Visa Tageslimit …“, „Dispositionskredit …“ gehören zur Überschrift, nie zu Name oder Kontonummer. Ein Abschnitt reicht von seiner Überschrift bis zur nächsten Abschnittsüberschrift oder zum belegten Abschnittsende.
+3. **Zeilenabdeckung.** Jede Textzeile innerhalb eines Abschnitts ist entweder Teil einer Buchung, Kopf-/Fußzeile, Saldo- oder bekannter Hinweistext. Bleiben Zeilen mit Betrag übrig, Meldung `SECTION_UNCONSUMED_AMOUNT` mit Fundstelle je Zeile. Beträge hinter „Betrag:“ sind Fremdwährungsangaben (4.15), nie Buchungsbeträge.
+4. **Saldo je Abschnitt.** Alter Saldo + Summe der Abschnittsbuchungen = Neuer Saldo, exakt; Abweichung als `BALANCE_MISMATCH` mit Bezug auf **den Abschnitt** (nicht den Beleg).
+5. **Kontoübersicht gegen Abschnitte.** Jedes Konto bzw. jede Karte der Kontoübersicht hat einen Abschnitt (oder ist belegt umsatzlos), Saldo laut Übersicht = Neuer Saldo des Abschnitts; fehlende/zusätzliche Abschnitte als Meldung.
+
+Zusätzliche Parserprüfungen (synthetische Fixtures je Layoutfamilie 2008, 2014, 2019 und aktuelles Layout): zwei Karten in Übersicht und Umsatzteil ergeben je ein Konto; Abschnitt mit unbekannter Überschrift liefert Meldung und die übrigen Abschnitte vollständig; übrig gebliebene Betragszeile wird gemeldet; Saldoabweichung hängt am Abschnitt; Limitzeilen nicht im Namen; JSON-Roundtrip; Regression bisheriger Layouts.
+
+**Abnahme zusätzlich am lokalen Prüfstand:** `scripts/parser_corpus.py` gegen die Originale des Nutzers (lokal, nicht im Repository) darf gegenüber dem letzten Basislauf in keiner Kennzahl schlechter werden (gelesen, abgebrochen, Abschnitte mit stimmigem Saldo, Meldungen ERROR). Ergebnis als Übergabe (nur Kennzahlen je Jahr, keine Beträge oder Kennungen).
+
+**V10-Folge:** V10-108 (Prüfstand, Update-Sperre), V10-109 (Saldenkette je Konto über Belege), V10-110 (Zuordnung je Abschnitt statt je Buchung, Salden-Anschluss als Vorschlag).
+
+### 4.18 Finanzreport bis etwa 2013: Folgezeilen einer Buchung gehen verloren
+
+**Befund (11. November 2026, Layout laut Nutzer, synthetisch nachgebaut, installierter Parser 0.10.0, Pfad `layout_path = legacy`, nur gelesen):** Die Kontoabschnitte werden über die Überschrift korrekt erkannt („Girokonto ec Tages-/Wochenlimit“ mit Limit-/Dispozeilen, danach „Umsätze EUR“, „Buchungstag Valuta Soll / Haben“, „Alter Saldo“; ebenso „Tagesgeld PLUS“ und „Tagesgeldkonto“), Beträge und Konten stimmen. Die Buchung steht jedoch als
+
+```text
+Übertrag/Überweisung ‹Datum› ‹Datum› ‹Betrag›
+MAX MUSTER
+ÜBERTRAG AUF TAGESGELD PLUS
+```
+
+und die beiden Folgezeilen fehlen vollständig: `purpose` ist nur „Übertrag/Überweisung“, `counterparty` unbekannt, und der Belegausschnitt der Buchung enthält die Folgezeilen nicht. Damit ist der Originaltext weder erhalten noch durchsuchbar.
+
+Der Handler soll, jeweils mit Feldfundstelle:
+
+- **Folgezeilen zuordnen:** Zeilen nach einer Buchungszeile bis zur nächsten Buchungszeile, „Neuer Saldo“, der nächsten Abschnittsüberschrift oder einer Seitenkopf-/Fußzeile gehören zu dieser Buchung und stehen vollständig im Belegausschnitt.
+- **Vorgang, Gegenpartei, Text nach 4.2/4.14:** Die Zeilenart vor den Daten („Übertrag/Überweisung“, „Lastschrift Einzug“ …) als Vorgang; Folgezeilen als Buchungstext bzw. `purpose`; Gegenpartei nur, wenn sie im Layout eindeutig belegt ist, sonst unbekannt (nicht raten). Referenzzeilen nach 4.15.
+- **Abdeckung nach 4.17 Punkt 3:** Nicht zugeordnete Textzeilen innerhalb eines Abschnitts nicht still verwerfen.
+
+Zusätzliche Parserprüfungen (synthetische Fixtures, Platzhalternamen, keine echten Daten): Altlayout mit Girokonto-Kopf samt Limit-/Dispozeilen und je einer Buchung mit zwei Folgezeilen in Girokonto, „Tagesgeld PLUS“ und „Tagesgeldkonto“; Folgezeilen im `purpose` und im Belegausschnitt; Buchung ohne Folgezeile unverändert; umsatzloser Abschnitt (z. B. „Verrechnungskonto“ nur mit „Alter Saldo <Datum> ‹Betrag›“ / „Neuer Saldo <Datum> ‹Betrag›“) bleibt ein Konto mit beiden Salden, ohne Buchung und ohne Meldung (heute bereits korrekt, Regression); letzte Buchung vor „Neuer Saldo“ und vor einem Seitenwechsel; Saldo je Abschnitt stimmig; Regression der übrigen Layouts; JSON-Roundtrip.
+
+**V10-Folge:** Keine Codeänderung nötig; V10 übernimmt `purpose`, Gegenpartei und Belegausschnitt bereits. Nach Pin-Update Suche nach dem Buchungstext im Web-Testprofil prüfen.
+
+### 4.19 Finanzreport 2008/2009: Überschriften im Buchungstext beenden den Girokontoabschnitt
+
+**Befund (11. November 2026, Original-Reports Nr. 11 per ‹Datum› und Nr. 12 per ‹Datum› des Nutzers, installierter Parser 0.10.0, nur gelesen):** Der Parser erkennt Kontoüberschriften auch in Folgezeilen von Buchungen und wechselt dort den Abschnitt.
+
+- **Visa-Zeile im Buchungstext:** Im Girokonto stehen Kartenabrechnungen als Folgezeile der Form „VISA-… <Kartennummer>“ (Visa-Umsätze wurden damals vom Girokonto abgebucht; einen Visa-Abschnitt gibt es in diesen Reports nicht). Jede solche Zeile wird als Kreditkartenabschnitt gelesen: Report 2009 liefert ein Konto „Visa-Karte“ mit voller Kartennummer, fünfmal `ACCOUNT_SECTION_UNRECOGNIZED` mit verworfenen Girobuchungen, nur 6 statt aller Girobuchungen, und vier Girobuchungen (Übertrag ‹Betrag›, ‹Betrag›, ‹Betrag›, Auszahlung GAA ‹Betrag›) hängen am Konto „Visa-Karte“. Report 2008: 17 Girobuchungen am Konto „Visa-Karte“. Die Zeile „Visa Tageslimit“ im Girokonto-Kopf gehört ebenfalls nicht zu einer Karte.
+- **„Girokonto“ als Textfortsetzung:** „Übertrag/Überweisung ‹Datum› ‹Datum› ‹Betrag›“ / „Monatliche Gutschrift fuer Ihr“ / „Girokonto“ – die dritte Zeile wird als neue Girokonto-Überschrift gelesen.
+- Folge in V10: Diese Buchungen erscheinen mit „Geldkonto nicht zugeordnet“, weil das Scheinkonto „Visa-Karte“ keinem V10-Konto entspricht; die verworfenen Buchungen fehlen ganz.
+- **Umfang über alle 238 Original-Reports 2007–2026 (Parser 0.10.0, nur Kennzahlen):** Kein Abbruch. Scheinkonto „Visa-Karte“ mit voller Kartennummer in 2007 (6 Reports), 2008 (9), 2009 (5). Als Kreditkartenabschnitt verworfene Girobuchungen mit „VISA-…“-Zeile: 2007–2017, z. B. 2010: 15, 2011: 7, 2012: 8, 2013: 6, 2014: 27, 2015: 13, 2016: 3, 2017: 2 Buchungen. Zusätzlich `INCOMPLETE_BOOKING` (Buchungsblock ohne Betrag) gehäuft 2012: 18, 2013: 330, 2014: 111, 2015: 11; `BALANCE_MISMATCH` 2012: 1, 2013: 13, 2014: 2 Abschnitte; `HISTORICAL_BOOKING_LAYOUT_UNSUPPORTED` an Saldozeilen 2008–2014. **Ab 2018 keine dieser Meldungen.**
+
+Der Handler soll:
+
+- **Abschnittsbeginn nur am belegten Abschnittskopf:** Eine Kontoüberschrift (Girokonto, Tagesgeld PLUS, Tagesgeldkonto, Verrechnungskonto, Visa-Karte …) beginnt nur dann einen Abschnitt, wenn ihr – nach optionalen Kopfzeilen wie „ec Tages-/Wochenlimit“, „Visa Tageslimit“, „Dispositionskredit“ samt Betragszeilen – „Umsätze EUR“ bzw. „Umsätze“ folgt (danach „Buchungstag …“ oder „Alter Saldo“). Innerhalb eines Abschnitts sind solche Wörter Buchungstext und gehören nach 4.18 zur laufenden Buchung.
+- **Seitenwechsel:** „Umsätze (Fortsetzung)“ setzt den laufenden Abschnitt fort und beginnt keinen neuen.
+- **Kreditkarte nur mit eigenem Abschnitt:** Ein Kreditkartenkonto entsteht nur aus einem Visa-Abschnitt mit eigenem Kopf und Umsätzen, nie aus einer Buchungsfolgezeile; die Kartennummer bleibt dann Buchungstext (maskiert nach 4.16).
+- **Vollständigkeit nach 4.17:** Summe der Abschnittsbuchungen = Neuer Saldo − Alter Saldo; keine Buchung eines erkannten Abschnitts darf verworfen werden.
+
+Zusätzliche Parserprüfungen (synthetische Fixtures, Platzhalternamen, maskierte Kartennummer): Girokonto-Kopf mit Limit-/Visa-Tageslimit-/Dispozeilen; Buchung mit Folgezeile „VISA-… ****1234“; Buchung mit Folgezeilen „Monatliche Gutschrift fuer Ihr“ / „Girokonto“; Seitenwechsel mit „Umsätze (Fortsetzung)“; danach echte Abschnitte „Tagesgeldkonto“ und „Tagesgeld PLUS“. Erwartet: alle Buchungen im Girokonto, kein Kreditkartenkonto, keine `ACCOUNT_SECTION_UNRECOGNIZED`, Salden je Abschnitt stimmig; Regression der Layouts mit echtem Visa-Abschnitt (4.15); JSON-Roundtrip. Abnahme zusätzlich am lokalen Prüfstand (`scripts/parser_corpus.py`) ohne Verschlechterung.
+
+**V10-Folge:** Keine Codeänderung nötig. Nach Pin-Update Reports 2008/2009 erneut zur Vorschau einreichen: alle Girobuchungen über die gebildete Giro-IBAN zugeordnet, kein Abschnitt „Visa-Karte“.
+
+### 4.20 Alle Finanzreports 2007–2026 lesen und importierbar machen (Korpusanalyse Parser 0.10.2)
+
+**Befund (11. November 2026, 238 eindeutige Original-Finanzreports 2007–2026 des Nutzers, installierter Parser 0.10.2, nur gelesen; Auswertung nur als Kennzahlen und maskierte Muster):** Kein Gesamtabbruch durch eine Ausnahme nach außen, aber nur 2007, 2018, 2019, 2021 und 2024 sind vollständig ohne ERROR-Meldung. ERROR-Meldungen gesamt: 135 `SECTION_UNCONSUMED_AMOUNT`, 70 `ACCOUNT_SECTION_UNRECOGNIZED`, 46 `HISTORICAL_BOOKING_LAYOUT_UNSUPPORTED`, 25 `DEPOT_POSITIONS_UNRECOGNIZED`, 21 `HANDLER_EXCEPTION`, 17 `OVERVIEW_BALANCE_MISMATCH`, 10 `BALANCE_MISMATCH`; dazu 357 `INCOMPLETE_BOOKING` (Warnung, Buchung nicht übernommen). Gegenüber 0.10.0 weniger Buchungen in 2010, 2012, 2014, 2015, 2017, 2023 und 2025. Die V10-Vorschau ordnet die gelieferten Geldbewegungen bis auf 2 Fälle einem Konto zu; die Lücken entstehen im Parser.
+
+Vorschläge in Umsetzungsreihenfolge (jeweils mit Feldfundstelle, synthetischen Fixtures je Layoutfamilie und Korpusvergleich ohne Verschlechterung):
+
+1. **Belegausschnitt über Seitenwechsel (21 Reports 2010–2014 ganz verloren).** `HANDLER_EXCEPTION` entsteht ausschließlich in `evidence_page` (`comdirect.py`): Der Ausschnitt einer Buchung, die über einen Seitenwechsel läuft, kommt auf keiner einzelnen Seite vollständig vor („evidence excerpt does not occur in any PDF page“). Soll: Ausschnitt je Seite getrennt als mehrere Evidenzen (oder seitenübergreifende Evidenz mit Seitenbereich) bilden; Seitenkopf/-fuß („Kontonummer … / BLZ …“, „Umsätze (Fortsetzung)“) nicht in den Ausschnitt. Ein Evidenzfehler darf nie den ganzen Beleg verwerfen (4.17 Punkt 1).
+2. **Betrag direkt am Empfängertext (Spaltenlayout „Ausgang/Eingang“ 2010–2014, Schwerpunkt 2013).** Die Betragsspalte verschmilzt ohne Leerzeichen mit dem Empfänger: Zeilenmuster „<Betrag><Text>“, z. B. „‹Betrag›VISA-…“. Folge: 279 der 357 `INCOMPLETE_BOOKING` (2013), `ACCOUNT_SECTION_UNRECOGNIZED` mit Ausschnitt „<Betrag><Text>“ und unverbrauchte Beträge. Soll: führenden vorzeichenbehafteten Betrag (`^[+-]\d{1,3}(\.\d{3})*,\d{2}(?=\S)`) in der ersten Textzeile nach Vorgang/Referenz als Buchungsbetrag lesen, Rest als Empfänger-/Buchungstext; nur wenn die Buchung sonst keinen Betrag hat.
+3. **Buchungsbeginn nur am Datumspaar.** 56 Buchungen enthalten vor ihrem Betrag ein Datum im Text (z. B. „ABRECHNUNG <Datum>“, End-to-End-Referenz mit Datum, „<TT.MM>/<HH.MM>UHR“) und werden dort abgeschnitten. Soll: Eine Buchung beginnt nur mit zwei aufeinanderfolgenden reinen Datumszeilen (Buchungstag, Valuta) bzw. „Vorgang Datum Datum Betrag“ in einer Zeile, gefolgt von einer Vorgangszeile; Daten innerhalb von Textzeilen sind Text.
+4. **Kontoüberschriften nur am Abschnittskopf (4.19, erweitert).** Zusätzlich zu den VISA-Zeilen 2007–2014 wird „Uebertrag auf Tagesgeld PLUS-Konto“ als Verwendungszweck (20 Fälle 2017–2026) und eine umbrochene Zeile „PLUS-Konto“ (6 Fälle 2014–2015) als Kontobereich gelesen; die folgenden Beträge bleiben unverbraucht. Soll: Regel aus 4.19 in allen Layoutfamilien (Überschrift nur mit folgendem „Umsätze …“ bzw. Tabellenkopf).
+5. **Einzeiliges Depotbestandslayout 2009–2013.** Position steht als „<WKN> <Anzahl> <Kurs> EUR <Kurswert> <Kaufwert> <Gewinn/Verlust>“ mit Namen in der Folgezeile, danach „Gesamtkurswert …“, „Stückzinsen gesamt …“, „Gesamtwert …“ und die Steuerübersicht. Folge: 25 `DEPOT_POSITIONS_UNRECOGNIZED`; 2008–2009 werden Depot- und Steuerzeilen („Gesamtkurswert …“, „Gewinne/Verluste … (Verrechnungssaldo)“) als Buchungsblöcke gelesen (22 `HISTORICAL_BOOKING_LAYOUT_UNSUPPORTED`). Soll: Layout als Snapshot mit Positionen erkennen; nach „Depot“/„Depotbestand“ keine Kontobuchungen mehr suchen; Steuerübersicht als Information.
+6. **Visa-Abschnitte 2012–2013 und 2017–2020.** Köpfe „Visa-Karte <4 Ziffern> <Saldo>“ (11 Fälle 2012–2013) und „Visa-Karte <4 Ziffern> Visa Limit …“ (2017–2020) werden nicht als Kreditkartenabschnitt erkannt. Soll: nach 4.15/4.16 als Kreditkartenabschnitt mit `card_last_four`, Salden und Buchungen.
+7. **Detailzeilen von Bargeldauszahlungen 2010–2014.** „EUR <Betrag> GEB.EUR <Betrag>“, „GA … BLZ… 0 <Betrag>“, „EUR <Betrag> ENTGELT <Betrag>“, „KURS: …“ werden als unverbrauchte Betragszeilen gemeldet. Soll: als Buchungstext der laufenden Auszahlung (Originalbetrag/Entgelt höchstens als Zusatzangabe), nie als eigene Buchung.
+8. **Übersichtssaldo ≠ Abschnittssaldo 2014–2016 (17 Meldungen).** Tritt bei Girokonten mit Zeilen „Visa-Kartenabrechnung“ und „Auslandsentgelt“ auf; in V10 sperren diese Meldungen 376 Kandidaten. Ursache vor der Umsetzung an synthetischem Nachbau klären (vermutlich Abschnittsgrenze Giro/Visa oder Betrag der Abrechnungszeile dem falschen Abschnitt zugeordnet).
+9. **Kursrichtung Fremdwährung (39 Warnungen).** Bleibt nach 4.15; kein Datenverlust.
+
+**Abnahme:** `scripts/parser_corpus.py` gegen die 238 Originale ohne Verschlechterung in einer Kennzahl gegenüber 0.10.0 und 0.10.2; Ziel: keine `HANDLER_EXCEPTION`, keine `INCOMPLETE_BOOKING` mit belegtem Betrag, jeder Kontoabschnitt mit stimmigem Saldo oder begründeter Meldung. Ergebnis nur als Kennzahlen je Jahr.
+
+**V10-Folge (kein Parserauftrag):** Auch fehlerfrei gelesene Reports ab 2015 sind in V10 nicht ohne Eingriff übernahmebereit: Reportzeilen **mit** Bankreferenz ohne Treffer (`FINANZREPORT_NO_MATCH`, 4.403 Kandidaten) verlangen eine Einzel- oder Sammelentscheidung, weil der Kern nur referenzlose Zeilen automatisch anlegt. Ob eindeutig zugeordnete Reportzeilen mit Referenz ebenfalls automatisch angelegt werden sollen, ist eine Kernentscheidung.
+
+### 4.21 Kartenabschnitte 2012–2014: Kartenreferenz und Buchungstext (umgesetzt in Parser 0.10.4, 11. November 2026)
+
+**Befund (V10-Messlauf nach V10-97/Nahdatum-Korrektur, Parser 0.10.3):** Die verbleibenden `POSSIBLE_DUPLICATE`-Sperren (2009: 2, 2013: 25, 2014: 4, 2023: 2 Kandidaten) stammen aus Kreditkartenabschnitten im Spaltenlayout („Buchungstag / Umsatztag / Vorgang / Referenz / Buchungstext“). Der Parser lieferte dort weder `purpose` noch `bank_reference`, obwohl jede Buchung eine 15-stellige Kartenreferenz in eigener Zeile nach dem Vorgang trägt. Mehrere Buchungen mit gleichem Tag und Betrag (z. B. „Wechselgeld-Sparen“) waren in V10 deshalb nicht unterscheidbar.
+
+**Umsetzung (comdirect.py, `flush_booking`):** Für Buchungen in Kartenabschnitten wird eine einzelne Zeile aus genau 15 Ziffern als `bank_reference` mit Status `RECOGNIZED` und eigener Fundstelle ausgegeben, sofern keine andere Referenz erkannt wurde. Der Buchungstext (`purpose`) besteht aus den übrigen Textzeilen ohne Vorgangszeile (Textzeile unmittelbar vor der Referenz) und Referenz; erkannte Zeilen „Betrag: … <Währung>“ und „Kurs: …“ bleiben strukturiert (Originalbetrag, Wechselkurs) und gehören nicht zum Buchungstext. Andere Layouts, Girokonto-Buchungen und die Dublettensignatur bleiben unverändert.
+
+**Prüfung:** `tests/unit/test_comdirect_finanzreport_420.py::test_421_card_section_2013_delivers_reference_and_purpose` (synthetisches 2013-Fixture, maskierte Kartennummer); Parsersuite 394 bestanden, Ruff sauber, Wheel 0.10.4 gebaut. Originalreports 2013 und 2014: alle Kartenbuchungen mit Referenz und Text, keine Parsermeldungen; Reports 2012 enthalten in den geprüften Stichproben keinen Kartenabschnitt. Korpusvergleich gegen 0.10.2 siehe `data/parser-corpus/4.21-0.10.4.json` (lokal).
+
+### 4.22 Steuermitteilungen zum (fiktiven) Verkauf von Investmentfonds (umgesetzt in Parser 0.10.5, 12. November 2026)
+
+**Befund (Gesamtmesslauf 12. November 2026):** 41 comdirect-Steuermitteilungen erkannte nur der Portfolio-Performance-Handler `portfolio-performance.comdirect/wertpapierverkauf` – als Verkauf mit negativer Stückbewegung und ohne Geldbewegung. V10 sperrte sie als `HANDLER_NOT_RELEASED`. Fachlich sind es Steuermitteilungen ohne Bestandswirkung: 23 fiktive Verkäufe zur Investmentsteuerreform (‹Datum›), 2 fiktive Verkäufe ohne Stundung wegen Umwandlung, 1 fiktiver Verkauf wegen steuerfreier Fusion, 10 Stornos solcher Mitteilungen sowie 5 Steuermitteilungen zu echten Fondsverkäufen (einschließlich Storno). Die zugehörigen Verkaufsabrechnungen liegen im Belegordner nicht vor.
+
+**Umsetzung:** Neuer Handler `user.comdirect-ertraege/verkauf_investmentfonds_steuer` (Titel „Steuerliche Behandlung: [Storno -] [Fiktiver] Verkauf …“, vor den übrigen Steuertiteln geprüft). Ergebnis ist ein `TAX_NOTICE`-Ereignis ohne Geld- und Stückbewegung mit `TaxEvent.kind` `FICTIONAL_SALE`, `SALE` bzw. `…_REVERSAL`, Steuerbeträgen, ISIN/WKN samt Fundstellen und belegter (gestundeter) Steuerbemessungsgrundlage als `taxable_amount`. Echte Abrechnungen „Wertpapierverkauf“ bleiben beim Verkaufshandler. Die Allowlist enthält jetzt 43 Handler (Vertragstests angepasst); API `0.12`, Schema `1.13.0` unverändert.
+
+**Prüfung:** Parsersuite 397 Tests bestanden (neu: fiktiver Verkauf, Storno, Fusion, echter Verkauf, Abgrenzung zur Verkaufsabrechnung), Ruff sauber, Wheel 0.10.5 gebaut. Originalbelege: 41 von 41 vom neuen Handler erkannt. Korpusvergleich der Finanzreports gegen 0.10.4: `data/parser-corpus/4.22-0.10.5.json` (lokal).
+
+**V10-Folge (umgesetzt):** Pin auf 0.10.5. `SQLiteStore._is_tax_information_candidate` schließt den Handler aus: Die Mitteilungen sind reine Information, erzeugen weder Buchung noch Stückposition und werden nicht als offener Beleg (V10-117) abgelegt, weil es keine Ertragsbuchung als Ziel gibt. Regressionstest `test_fund_sale_tax_notice_is_information_without_booking_or_open_document`. Eine spätere Nutzung der gestundeten Bemessungsgrundlage bzw. der neuen fiktiven Anschaffungskosten für FIFO (V10-89) ist ein eigener Auftrag.
+
+### 4.23 Zahlungsstatus und Geldbewegungssemantik für ING, FNZ, Deka und Baader
+
+**Ziel:** V10-138–142 benötigen eine maschinenlesbare, quellenbelegte Unterscheidung zwischen tatsächlich gebuchter Kontobewegung und erwarteter Abrechnung. Der aktuelle Korpus zeigt bei ING/FNZ/Deka erwartete Beträge; Baader-Abrechnungen sind ebenfalls kein Nachweis einer Kontobuchung.
+
+**Auftrag:** Bestehende DTO-Felder und Handlerausgaben inventarisieren. Falls der Vertrag die Bedeutung nicht bereits eindeutig ausdrückt, ergänze ein gemeinsames typisiertes Zahlungsmerkmal mit mindestens `ACTUAL`/`EXPECTED`/`UNKNOWN`, Betrag, Währung, Vorzeichen/Richtung, Buchungs- und Valutadatum (jeweils nullable) sowie eigener Evidenz je Feld. `ACTUAL` darf nur ausgegeben werden, wenn der Beleg eine ausgeführte Kontobuchung belegt; Abrechnung, voraussichtliche Gutschrift, Wiederanlage oder Settlement-Prognose bleibt `EXPECTED`. Unbekannte Semantik bleibt `UNKNOWN`, niemals implizit `ACTUAL`. Gebühren und Steuern müssen als Details oder eigene belegte Bewegungen unterscheidbar sein und dürfen nicht stillschweigend ein zweites Mal in den Nettobetrag eingehen.
+
+**Abgrenzung:** keine bankspezifischen Fallbacks in V10 und keine Änderung der V10-Allowlist. Handler-/Layout-Erkennung und Bereitstellung tatsächlicher Kontoauszüge bleiben separate Parseraufträge (ING 5.1, FNZ V10-136, Deka V10-137, Baader Korpusklassifizierung). Kompatibilität für ältere DTO-/JSON-Daten dokumentieren.
+
+**Prüfung/Abnahme:** synthetische positive und negative Fälle für tatsächliche Kontobuchung, erwartetes Settlement, Wiederanlage, unbekannten Status, fehlende Währung/Valuta, Gebühren/Steuern und widersprüchliche Fundstellen; JSON-Rundlauf, exakte Dezimalwerte, Parserregressionen und Wheel-/Versionsnachweis. Keine echten Belege ins Parserrepository.
+
+**Stand Parser 0.11.0 (13. November 2026):** Vertrag umgesetzt – `CashStatus.UNKNOWN`, `CashMovement.status_evidence_ids` sowie `booking_date`/`value_date` mit je eigener Evidenz (Schema 1.15.0, API 0.13, additiv). Bestehende Handler unverändert; Inventar der Handlerausgaben in `portman-parsers/docs/PARSERAUFTRAG_STATUS.md`. Befüllung je Bank (ING/FNZ/Deka) bleibt in 5.1. V10 meldet `UNKNOWN` als eigenen, nicht tolerierten Prüfgrund `CASH_STATUS_UNKNOWN`.
+
+### 4.24 Baader-Depotübertrag: Richtung und bekannte Gegenstellen
+
+**Befund:** Im geprüften Baader-Korpus ist ein Ereignis `TRANSFER_IN` vorhanden; daraus sind weder ein vollständiges Depotpaar noch ein Abgang aus einem Quellbestand ableitbar.
+
+**Auftrag:** Prüfe den aktuellen Transfervertrag. Er muss Richtung sowie Quell- und Zieldepot als getrennte, jeweils belegte optionale Angaben abbilden können; ergänzt werden Instrumentkennung, Stückzahl, Übertragstag und stabile Vorgangsreferenz samt feldbezogener Evidenz. Nicht im Beleg genannte Gegenstelle bleibt unbekannt. Kein `TRANSFER_OUT` und kein zweites Depot darf aus `TRANSFER_IN`, Kontonummernähnlichkeit oder Nachbartext geraten werden. Falls die heutige DTO-Struktur ein Feld nicht ausdrücken kann, erweitere sie versioniert und mit rückwärtskompatiblem JSON-Rundlauf.
+
+**Abhängigkeit/Entscheidung:** Vor Parserfreigabe klärt V10 fachlich, ob ein belegter einseitiger Eingang gespeichert werden darf oder ob das vollständige Paar Pflicht ist (V10-143). Der Parservertrag muss beide belegten und unvollständigen Fälle verlustfrei transportieren, aber nicht die Buchungsregel entscheiden.
+
+**Prüfung/Abnahme:** synthetische Fälle für Ein- und Ausgang, internes Paar, extern unbekannte Gegenstelle, Teilangaben, Teilübertrag, mehrdeutige Depotkennung und fehlende Referenz; Richtung darf nicht aus Vorzeichen allein hergeleitet werden. Fundstellen- und JSON-Rundlauf sowie bestehende Transferhandler-Regressionen bestehen.
+
+**Stand Parser 0.11.0 (13. November 2026):** nur Befund. Richtung stammt aus dem Text „Depoteinlieferung“ ohne eigene Fundstelle; Quell-/Zieldepot sind nicht getrennt abbildbar. Vertragserweiterung erst nach der V10-Entscheidung in V10-143.
+
+**Stand Parser 0.12.0 (14. November 2026):** Entscheidung V10-143: belegter einseitiger Eingang darf gespeichert werden. Vertrag umgesetzt – `FinancialEvent.transfer_details` (`SecurityTransferDetails`) mit Richtung, Quell-/Zieldepot, ISIN, vorzeichenloser Stückzahl, Übertragstag und Referenz, je optional mit eigener Fundstelle (Schema 1.16.0, API 0.14, additiv). Baader befüllt Richtung aus dem Titel und das eigene Depot als Ziel bzw. Quelle; die nicht genannte Gegenstelle bleibt unbekannt. Buchung in V10 offen (V10-143).
+
+### 4.25 Depotberichte: Stichtag, Positionen und Vollständigkeit
+
+**Ziel:** V10-140 und V10-144 benötigen eine belastbare Trennung zwischen Stichtagsbestand und Buchungsereignis. Prüfe die vorhandenen `DepotSnapshot`-/Positionsfelder und ergänze nur fehlende Semantik.
+
+**Auftrag:** Der Parservertrag muss Reportstichtag mit Evidenz, Depotkennung, Positionen mit ISIN/WKN und exakter Stückzahl samt Einzelfeldbelegen transportieren. Bewertungsbetrag und Bewertungswährung sind optionale, unabhängig belegte Felder. Zusätzlich muss ausdrücklich erkennbar sein, ob der Beleg die vollständige Depotliste für diesen Stichtag beansprucht (`complete`/`incomplete`/`unknown`) und worauf diese Aussage beruht. Eine fehlende Position ist nur bei belegter Vollständigkeit als Abwesenheit interpretierbar; fehlende Felder bleiben unbekannt. Ein Snapshot ist kein Kauf, Verkauf oder Cashumsatz.
+
+**Prüfung/Abnahme:** synthetische Fälle mit vollständigem und partiellem Bericht, fehlendem Stichtag, unbekanntem Instrument, fehlender Stückzahl, mehreren Währungen und nicht ausgewiesener Position; kein Parserereignis darf aus Bewertungszeilen eine Buchung erzeugen. JSON-Rundlauf und Regression aller bisherigen Finanzreport-/Snapshot-Handler.
+
+**Stand Parser 0.11.0 (13. November 2026):** Vertrag umgesetzt – `DepotSnapshot.completeness` (`COMPLETE`/`INCOMPLETE`, sonst unbekannt) mit Pflichtfundstelle. **Parser 0.11.1:** comdirect-Finanzreport, Deka und Baader setzen `COMPLETE` mit der Gesamtwertzeile als Fundstelle, wenn Gesamtwert = exakte Positionssumme (comdirect zusätzlich ohne unerkannte Positionszeile); lokaler Korpus 183/35/13 vollständig. V10 übernimmt einen Stichtagsbestand nur noch bei `COMPLETE` (sonst Prüfgrund `DEPOT_LIST_COMPLETENESS_UNKNOWN`).
+
+### 4.26 Steuerinformation: Steuerjahr und Zuordnungsbelege
+
+**Ziel:** V10-142 benötigt für Baader-Vorabpauschalen stabile Steuerfakten, ohne eine Zahlung oder Stückbewegung zu erfinden.
+
+**Auftrag:** Bestehende Steuer-DTOs für Baader `ADVANCE_TAX` gegen V10-Vertrag abgleichen. Steuerjahr, Beleg-/Steuertag, Instrumentkennung, Steuerbetrag je Steuerart und optionale Depot-/Steuerbezugkennung müssen getrennt und mit Evidenz transportiert werden. Nicht ausgewiesene Werte bleiben nullable/unbekannt. Storno/Korrektur muss als Bezug auf den Ursprung oder als klar typisierte Umkehr mit stabiler Referenz erkennbar sein. Nur tatsächlich im Beleg enthaltene Steuerdetails ausgeben; keine Steuerberechnung oder Zuordnung zu einer benachbarten Ausschüttung.
+
+**Prüfung/Abnahme:** synthetische Fälle für Vorabpauschale, Korrektur/Storno, fehlendes Steuerjahr, fehlende/mehrdeutige ISIN/WKN, mehrere Steuerarten und fehlende Depotkennung; keine Geld- oder Stückbewegung, feldbezogene Evidenz, exakte Dezimalwerte und JSON-Rundlauf. Falls der bestehende Vertrag alle Felder schon mit dieser Semantik trägt, ist ein dokumentierter Nachweis statt einer unnötigen Schemaänderung ausreichend.
+
+**Stand Parser 0.11.0 (13. November 2026):** teilweise. `TaxComponent.evidence_ids` ergänzt, Baader setzt die Fundstelle je Steuerart. **Parser 0.11.2:** Baader liest „Zahltag“ als Zufluss: `accrual_date` und Steuerjahr mit eigener Fundstelle (ohne Zahltag bleibt das Steuerjahr der Vorabpauschale unbekannt); kein erfundener Buchungstag mehr. Lokal geprüft an 9 Vorabpauschalen und 49 Dividenden (Steuerjahr unverändert). Nicht übernommen: Baader-„Steuertöpfe vorher/nachher“ (unvollständig für `TaxYearState`) und Zahlungszeitraum.
+
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 
 Nach Auswahl eines konkreten Kandidaten:
@@ -289,11 +526,52 @@ Eine Formatfreigabe ist jeweils auf die nachgewiesene Layoutvariante beschränkt
 
 ### 5.1 Folgeauftrag nach Abschluss der offenen V10-Kernaufgaben: ING, Baader, Deka und FNZ
 
+#### Abgeleitete V10-Aufträge für Buchungs-Handler
+
+Die Korpusbefunde sind noch keine Freigabe. Die V10-Implementierung ist in [TASKS.md](TASKS.md) auf einzelne Vorgänge aufgeteilt: **V10-138** ING-Kauf/Verkauf/Dividende; **V10-139** FNZ-Abrechnungen mit tatsächlichem Kontoumsatz; **V10-140** Deka-Quartalsberichte und Snapshots; **V10-141** Baader-Dividenden/Storno; **V10-142** Baader-Vorabpauschale; **V10-143** Baader-Depotübertrag; **V10-144** Baader-Bestands-Snapshots. Die erforderliche Parser-Vertragsprüfung ist separat in **4.23–4.26** beschrieben (Zahlungsstatus, Übertragsrichtung, Snapshotvollständigkeit und Steuerbelege). Jeder V10-Auftrag trennt Implementierung, automatische Prüfung und Nutzerprüfung. Erwartete Cashbeträge (`EXPECTED`) dürfen nie als tatsächlich gebuchte Geldbewegung übernommen werden. Parserlücken und fachliche Vorbedingungen sind Sperren; vor abgeschlossener Prüfung wird keine Allowlist erweitert. Parser-Aufgaben in diesem Dokument bleiben davon getrennt.
+
+#### ING-Korpusbefund (13. November 2026, read-only)
+
+Ausgewertet wurde der Nutzerordner mit dem installierten Parser 0.10.8. Vorhanden: 558 PDFs, davon 451 unterschiedliche Inhalte (107 identische Kopien), eine CSV und keine Archive. 450 eindeutige PDFs ließen sich vollständig extrahieren und parsen. Eine Datei blockierte wiederholt länger als 60 Sekunden in der Extraktion und wurde isoliert: eine `Information_*.pdf`; ihr Inhalt wurde nicht geprüft. Von den 450 abgeschlossenen Dateien wurden 350 erkannt und 100 nicht erkannt. Handler/Ereignisse: `kauf` 228 BUY, `verkauf` 9 SELL, `dividendengutschrift` 107 DIVIDEND; 6 `jahresdepotauszug` ohne Ereignis. Aggregierte Parserhinweise: 56 `ING_ENTGELT_UEBERNOMMEN`, 14 `ING_WIEDERANLAGE`, 24 `ING_FX_ZWISCHENSUMME`, 24 `ING_FX_ABWEICHUNG`. Keine Parse-Ausnahmen auf den 450 abgeschlossenen Dateien. Diese Zählung ist keine semantische Abnahme; die CSV wurde nicht geprüft.
+
+Mindestens 20 Dateien, deren Name `Depotauszug` ausweist, sowie zwei `Bestandsveraenderung`-Belege, eine `Ertragsabrechnung`, eine `Wertpapier_Terminsache` und mehrere Girokontoauszüge wurden nicht erkannt. Weitere nicht erkannte PDFs haben undurchsichtige Postbox-Dateinamen und benötigen Inhaltsklassifizierung. V10 lässt ING-Kauf, Verkauf, Dividende, Vorabpauschale, Steuerverrechnung und Jahresdepotauszug in die Vorschau; keiner dieser Handler steht aktuell in `V10_BOOKING_HANDLER_KINDS`. Die Parserereignisse lösen daher keine Buchung aus.
+
+**Folgearbeit:** (a) Extraktionshänger diagnostizieren und sicherstellen, dass ein einzelner problematischer Beleg den Batch nicht stoppt; (b) nicht erkannte ING-Typen layoutbezogen klassifizieren, besonders Depot- und Giroauszüge; (c) für ausgewählte Typen tatsächliche Geldbewegung von erwarteter Abrechnung, Gebühren/Steuern und Stückbewegung trennen und V10-Zielbelege bestimmen; (d) Buchungsfreigabe und Rücknahme pro Dokumenttyp einzeln spezifizieren; (e) Warnungen zu Entgeltübernahme, Wiederanlage und Fremdwährungsbeträgen mit synthetischen positiven/negativen Fixtures prüfen. Bis zur Einzelentscheidung keine pauschale Allowlist-Freigabe. Originalbelege und Kontodaten bleiben außerhalb des Repositories.
+
+
 Der Nutzer hat zusätzlich beauftragt, nach Abschluss der offenen V10-Kernaufgaben die Parserhandler für ING, Baader, Deka und FNZ/finvesto zu vervollständigen. Das ist ein nachgelagerter Parserauftrag; es ändert weder die aktuelle V10-Allowlist noch die bereits beschränkte V10-31-Freigabe für Baader-Wertpapierabrechnungen als BUY/SELL-Zweitbeleg.
 
 Erster Liefergegenstand dieses Folgeauftrags ist eine aktualisierte, reproduzierbare Bestandsmatrix aus dem tatsächlich gebundenen Parser-Wheel. Sie muss je gewünschter Quelle `plugin_id`, `handler_id`, ausführbaren Ereignistyp, erkannte Layoutvarianten, vorhandene synthetische Fixtures/Tests, aktuelle Datenfelder, V10-Nutzbarkeit und konkrete Lücken ausweisen. Bereits ausführbare Parserhandler sind nicht automatisch V10-freigegeben und werden nicht dupliziert. Besonders bei Baader bleibt das erwartete Settlement von einer tatsächlichen Kontobuchung getrennt.
 
 Die Matrix muss für ING, Baader, Deka und FNZ konkrete Kandidaten mit positiven und negativen Layoutnachweisen benennen. Danach werden Dokumenttyp und Layoutvariante jeweils einzeln zur Umsetzung ausgewählt; bis zu dieser Einzelentscheidung keine pauschale Implementierung, Handlergruppenfreigabe oder V10-Allowlist-Erweiterung. Falls eine Layoutvariante einen neuen DTO-Vertrag benötigt, gelten zusätzlich die Versions-, Quellenbeleg-, Rundtrip- und Regressionserfordernisse dieses Auftrags.
+
+#### Deka-Korpusbefund (13. November 2026, read-only)
+
+Ausgewertet wurden 38 lose PDFs und 53 PDF-Einträge in zwei ZIP-Archiven (91 Vorkommen). Über Inhalts-Hashes dedupliziert blieben 69 PDF-Inhalte; 22 Vorkommen waren identische Wiederholungen. Der installierte Parser ist 0.10.8. 36 PDFs wurden als `user.deka-quartalsbericht/quartalsbericht` erkannt; 32 blieben ohne Handler. Eine Archiv-PDF ist passwortgeschützt und löste `PasswordProtectedPdfError` aus. Unter den erkannten Dokumenten enthielten 16 keine Ereignisse; die übrigen lieferten 85 `DIVIDEND` und 85 `REINVESTMENT`. Die 170 Geldbewegungen sind sämtlich `EXPECTED`; außerdem wurden 85 Stückbewegungen ausgegeben. Parsermeldungen: 52 `DEKA_TURNOVER_UNSUPPORTED`, 8 `DEKA_COST_INFORMATION_NOT_IMPORTED` und 1 `DEKA_QUANTITY_UNVERIFIED`. Gebühren- und Steuerkomponenten wurden nicht ausgegeben. CSV/XLSX-Dateien wurden nicht geparst; lokale Skripte im Ordner wurden nicht ausgeführt.
+
+V10 kann Deka-Quartalsberichte als Vorschau darstellen, hat dafür aber keine Buchungsfreigabe. Die erwarteten Geldbeträge sind keine bestätigten tatsächlichen Kontoumsätze. Besonders die Meldung `DEKA_TURNOVER_UNSUPPORTED` weist auf Umsatz-/Bewegungsinformationen hin, die nicht vollständig als Ereignisse verfügbar sind; fehlende Kosteninformationen können Gebühren- oder Steuerdetails verändern. Eine direkte Buchung aus dem Depotbericht wäre daher nicht sicher.
+
+**Folgearbeit:** (a) Warnungen `DEKA_TURNOVER_UNSUPPORTED`, `DEKA_COST_INFORMATION_NOT_IMPORTED` und `DEKA_QUANTITY_UNVERIFIED` anhand synthetischer Layoutfälle fachlich auflösen; (b) Ereignisse mit Quartalsbestand und echten Geldumsätzen abgleichen; (c) 32 nicht erkannte Dateien nach Typ/Layout klassifizieren, insbesondere Jahresabschlüsse und E-Postfach-Belege; (d) den passwortgeschützten Beleg als Einzelfehler behandeln und den restlichen Batch verarbeiten; (e) nur ausgewählte Parserlayoutvarianten und sichere V10-Zielverknüpfungen implementieren/freigeben, Rücknahme einschließen. Bis dahin keine pauschale Buchungs-Allowlist-Erweiterung. Echte Dokumente bleiben außerhalb des Repositories.
+
+#### FNZ/finvesto-Korpusbefund (13. November 2026, read-only)
+
+Installierter Parser: 0.10.8. Im Ordner liegen 22 lose PDFs und 4 ZIP-Postkörbe mit 241 PDF-Einträgen; insgesamt 263 PDF-Vorkommen. Bytehash-Deduplizierung über lose Dateien und Archive ergibt 150 unterschiedliche Inhalte (113 Wiederholungen). Alle 150 wurden extrahiert und verarbeitet; die vier ZIP-Dateien bestanden die ZIP-Prüfung. CSV-Dateien gibt es in diesem Ordner nicht.
+
+Erkannt wurden 38 `fnz.finvesto/umsatzabrechnung` und 20 `fnz.finvesto/depotauszug`. Die Umsatzabrechnungen ergaben 50 BUY, 21 DIVIDEND und 21 REINVESTMENT; 20 Depotauszüge hatten erwartungsgemäß kein Ereignis. 84 Inhalte wurden nicht erkannt: 37 Onlineauszüge, 5 Kosteninformationen, 4 VL-Informationen sowie 38 weitere bzw. per Dateiname nicht sicher klassifizierbare Dokumente. Acht PDFs brachen mit `FnzFinvestoParseError` ab. Dokumentmeldungen: 15 `DEPOT_TOTAL_MISSING` (WARNING), 6 `DEPOT_TOTAL_MISMATCH` (ERROR). Die erkannten Ereignisse enthalten 92 Geldbewegungen, alle mit Status `EXPECTED`, 71 Stückbewegungen, 32 Gebührenkomponenten und 3 Steuerkomponenten.
+
+V10 kann FNZ-Umsatzabrechnungen und Depotauszüge in der Vorschau darstellen, hat aber derzeit keine FNZ-Buchungsfreigabe. **Fachlich kritisch:** Die 92 Cash Movements sind `EXPECTED`, also keine bestätigten tatsächlichen Kontobewegungen. BUY, Dividendengutschrift und Wiederanlage dürfen nicht direkt als gebuchte Kontobewegung gebucht werden. Die Belege müssen mit tatsächlichen Kontoauszügen verknüpft werden; fehlende/abweichende Depotgesamtsummen brauchen layoutbezogene Ursachenanalyse.
+
+**Folgearbeit:** (a) acht Parseabbrüche nach Typ/Layout analysieren und fehlertolerant isolieren; (b) die 84 nicht erkannten Inhalte, besonders Onlineauszüge und sonstige Postkorbtypen, klassifizieren; (c) `DEPOT_TOTAL_MISSING`/`DEPOT_TOTAL_MISMATCH` anhand synthetischer positiver und negativer Layoutfixtures prüfen; (d) für jede Ereignisart erwartete Abrechnung und tatsächliche Kontobewegung trennen, Zielverknüpfung/Dublettenschutz und Rücknahme spezifizieren; (e) erst danach einzelne V10-Buchungsfreigaben erwägen. Keine pauschale Allowlist-Freigabe. Originale bleiben außerhalb des Repositories.
+
+#### Baader-Korpusbefund (13. November 2026, read-only)
+
+Ausgewertet wurde der Nutzerordner lokal mit dem installierten Parser-Wheel 0.10.7; Originaldateien wurden nicht ins Repository kopiert und es fand kein V10-Datenbankimport statt. Der Ordner enthält 844 lose PDFs, 8 ZIP-Dateien und 4 CSV-Dateien. Die 304 eindeutigen Inhalte der losen PDFs lieferten 253 Handlererkennungen: 181 `wertpapierabrechnung` (176 BUY, 5 SELL), 49 `dividende`, 9 `vorabpauschale`, 9 `quartalsaufstellung`, 4 `jahresdepotauszug` und 1 `depotuebertrag`. Daraus entstanden 240 Ereignisse (BUY 176, DIVIDEND 48, ADVANCE_TAX 9, SELL 5, TRANSFER_IN 1, REVERSAL 1); 13 Bestandsdokumente enthielten erwartungsgemäß kein Buchungsereignis. 51 eindeutige lose PDF-Inhalte blieben ohne Erkennung. Der Lauf meldete 0 Parser-Ausnahmen und 0 Validierungsprobleme; diese Kennzahlen sind kein Beleg für semantische Korrektheit.
+
+Die ZIP-Dateien enthalten zusätzlich 252 eindeutige PDF-Inhalte, die unter den losen PDFs fehlen. Alle blieben im gleichen Parserlauf ohne Erkennung. Die Dateititel deuten vor allem auf tägliche und monatliche Kontoauszüge, Zinsänderungen/-abrechnungen sowie Steuer- und Ertragsbelege. CSV-Dateien wurden nicht geprüft. 540 lose PDFs waren byteidentische Kopien und wurden für Parserkennzahlen dedupliziert.
+
+Im V10-Adapter dürfen die zusätzlichen Baader-Handler eine Vorschau erzeugen; als Buchungsereignisse sind aktuell nur `wertpapierabrechnung` BUY/SELL freigegeben. V10-31 behandelt diese Abrechnungen als ausdrückliche Zweitbelege bei übereinstimmender bereits vorhandener Geld- und Stückbewegung, nicht als selbständige Buchung. Aus dem Korpuslauf folgt daher keine Freigabe für Dividenden, Steuerbelege, Überträge oder Bestände.
+
+**Konkrete Folgearbeit:** (a) nicht erkannte lose und archivierte Layouts nach Dokumenttyp klassifizieren und den gewünschten Umfang festlegen; (b) für jeden ausgewählten Typ Buchungswirkung, Kontowährung, tatsächliche gegenüber erwarteter Zahlung, Depot-/Instrumentzuordnung und sichere V10-Zielverknüpfung getrennt spezifizieren; (c) nur ausgewählte Layoutlücken mit synthetischen positiven, negativen und mehrdeutigen Fixtures prüfen/implementieren; (d) optionales Lesen von PDFs aus ZIP-Archiven im Importwerkzeug separat spezifizieren, mit Inhalts-Deduplizierung gegen lose PDFs/andere Archive. CSV-Verarbeitung ist ein eigener Auswahlpunkt. Echte Baader-Originale dürfen nicht als Fixtures oder in die Doku übernommen werden.
 
 ## 6. Datenschutz und Testdaten
 

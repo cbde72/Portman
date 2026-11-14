@@ -132,6 +132,69 @@ class WebTaxTests(unittest.TestCase):
         self.assertIn('href="/documents/doc-b"', table)
         self.assertNotIn("0 EUR", table.replace("120.50 EUR", ""))
 
+    def test_tax_year_overview_shows_core_totals_notices_and_advance_tax(self):
+        """V10-129: Jahressummen, Einzelmitteilungen und Vorabpauschalen nur aus get_tax_year_overview; unbekannt bleibt sichtbar."""
+        from portman_v10.application.contracts import (
+            AdvanceTaxEntry, TaxComponentTotal, TaxComponentValue, TaxNoticeEntry, TaxYearOverview,
+        )
+
+        overview = TaxYearOverview(2026, None, (
+            TaxComponentTotal("tax", "CAPITAL_GAINS_TAX", "EUR", ExactValue("4.82"), 2, "complete"),
+            TaxComponentTotal("other", "taxable_amount", "EUR", ExactValue("19.98"), 2, "incomplete"),
+            TaxComponentTotal("other", "exemption_order_used", "EUR", None, 2, "unknown"),
+            TaxComponentTotal("advance_detail", "advance_before_partial_exemption", "EUR", ExactValue("37.75"), 1, "complete"),
+        ), (
+            TaxNoticeEntry("event-1", date(2026, 2, 18), "DIVIDEND", "Ertrag", (), (self.giro.account_id,), ("doc-1",), (
+                TaxComponentValue("tax", "CAPITAL_GAINS_TAX", "EUR", ExactValue("3.82")),
+                TaxComponentValue("other", "exemption_order_used", "EUR", None),
+            )),
+        ), (
+            AdvanceTaxEntry("notice-1", "instrument-x", self.depot.account_id, date(2026, 1, 2), None, (
+                TaxComponentValue("advance_detail", "advance_before_partial_exemption", "EUR", ExactValue("37.75")),
+            )),
+        ), False, 3)
+        with patch.object(self.workflow, "get_tax_year_overview", return_value=overview):
+            html = self._get("/tax?year=2026")
+        section = html[html.index('id="tax-year-overview"'):html.index("</section>")]
+        self.assertIn("Steuerübersicht 2026", section)
+        self.assertIn("Kapitalertragsteuer", section)
+        self.assertIn("4.82 EUR", section)
+        self.assertIn("unvollständig", section)
+        missing = section[section.index('id="tax-missing-details"'):]
+        self.assertIn("In Anspruch genommener Freistellungsauftrag", missing[:400], "durchgehend unbekannt: als Hinweis")
+        notices = section[section.index('id="tax-notices"'):]
+        self.assertIn("/transactions/event-1", notices)
+        self.assertIn("3.82 EUR", notices)
+        self.assertIn("unbekannt", notices)
+        advance = section[section.index('id="tax-advance"'):]
+        self.assertIn("Depot comdirect", advance)
+        self.assertIn("37.75 EUR", advance)
+
+    def test_tax_year_overview_shows_core_month_totals(self):
+        """Monatsansicht: Zeile je Monat aus TaxYearOverview.months; unbekannt/unvollständig sichtbar markiert, nie 0."""
+        from portman_v10.application.contracts import TaxComponentTotal, TaxMonthTotal, TaxYearOverview
+
+        overview = TaxYearOverview(2026, None, (TaxComponentTotal("tax", "CAPITAL_GAINS_TAX", "EUR", ExactValue("4.82"), 2, "complete"),),
+                                   (), (), False, 3, months=(
+            TaxMonthTotal(3, (TaxComponentTotal("tax", "CAPITAL_GAINS_TAX", "EUR", ExactValue("3.82"), 1, "complete"),
+                              TaxComponentTotal("other", "exemption_order_used", "EUR", None, 1, "unknown"))),
+            TaxMonthTotal(5, (TaxComponentTotal("other", "gross_income", "EUR", ExactValue("8"), 2, "incomplete"),)),
+        ))
+        with patch.object(self.workflow, "get_tax_year_overview", return_value=overview):
+            html = self._get("/tax?year=2026")
+        months = html[html.index('id="tax-months"'):]
+        months = months[:months.index("</table>")]
+        self.assertIn("Ertrag brutto", months)
+        march = months[months.index("März"):months.index("Mai")]
+        self.assertIn("3.82 EUR", march)
+        self.assertIn('<span class="check-point">unbekannt</span>', march)
+        self.assertIn("8 EUR (unvollständig)", months[months.index("Mai"):])
+        self.assertNotIn("Januar", months, "nur Monate mit Belegen")
+
+    def test_tax_year_overview_says_when_nothing_is_documented(self):
+        html = self._get("/tax?year=2026")
+        self.assertIn('id="tax-year-empty"', html)
+
     def test_year_navigation_and_unknown_subject(self):
         subject = self._subject()
         detail = self._get(f"/tax/{subject.tax_subject_id}?year=2025")

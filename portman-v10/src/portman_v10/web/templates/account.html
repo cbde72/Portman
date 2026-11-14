@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_ui.html" import status_badge, empty_state, instrument_mark, as_of_toolbar, depot_report %}
+{% from "_ui.html" import status_badge, empty_state, instrument_mark, as_of_toolbar, depot_report, depot_view %}
 {% set active = "accounts_page" %}
 {% block title %}{{ account.name }}{% endblock %}
 {% block content %}
@@ -21,6 +21,7 @@
     <h2 id="holdings">Bestand am {{ holdings.as_of }}</h2>
     {{ as_of_toolbar(holdings, url_for('account_detail', account_id=account.account_id) ~ "#holdings") }}
     {% if holdings.error %}<p class="error" role="alert">{{ holdings.error }}</p>{% endif %}
+    {{ depot_view(holdings.report_data, holdings.as_of) }}
     {{ depot_report(holdings.report_data, "instrument", holdings.as_of, "depot-report-holdings", "depot-report-deviations") }}
     {% if holdings.positions %}
       {% if holdings.report_data and holdings.report_data.rows %}<h3 id="depot-bookings-heading">Stückbestand laut Buchungen</h3>{% endif %}
@@ -47,6 +48,46 @@
         {% for line in holdings.reference.lines %}{% if line.no_start %}{% set ns.no_start = true %}<span class="check-point">Saldo{% if line.unit %} {{ line.unit }}{% endif %} unbekannt</span>{% else %}<span class="amount{% if line.tone %} amount-{{ line.tone }}{% endif %}">{{ line.value }}{% if line.value != "Unbekannt" %} {{ line.unit }}{% endif %}</span>{% if line.flag %} <span class="check-point">({{ line.completeness }})</span>{% endif %}{% endif %}{% if not loop.last %} · {% endif %}{% else %}<span class="check-point">Stand unbekannt</span>{% endfor %}
       </p>
       {% if ns.no_start %}<p id="reference-no-start"><small>Für das Referenzkonto ist vor diesem Stichtag kein Ausgangsstand belegt; ohne Eröffnungsbestand bleibt der Saldo unbekannt statt 0, auch wenn Buchungen vorhanden sind. <a href="{{ holdings.reference.opening_url }}">Eröffnungsbestand erfassen</a> (z. B. „Alter Saldo“ aus dem ersten Finanzreport) oder einen späteren Stichtag wählen.</small></p>{% endif %}
+    {% endif %}
+    {% set links = holdings.cash_links %}
+    {% if links %}
+      <section id="cash-links">
+        <h3>Verknüpfte Geldkonten</h3>
+        {% if linked %}<p class="notice" role="status">Verknüpfung gespeichert.</p>{% endif %}
+        {% if links.error %}<p class="error" role="alert">{{ links.error }}</p>{% endif %}
+        {% if links.rows %}
+          <table id="cash-link-table">
+            <thead><tr><th>Geldkonto</th><th>Rolle</th><th>Gültig ab</th><th>Gültig bis</th><th>Standard</th><th>Saldo am {{ holdings.as_of }}</th><th></th></tr></thead>
+            <tbody>{% for row in links.rows %}
+              <tr{% if not row.open %} class="inactive"{% endif %}>
+                <td><a href="{{ row.url }}">{{ row.name }}</a></td>
+                <td>{{ row.role }}</td><td>{{ row.valid_from }}</td><td>{{ row.valid_to }}</td>
+                <td>{% if row.default %}{{ status_badge("active", "Standard") }}{% elif row.open %}
+                  <form method="post" action="{{ url_for('save_depot_cash_link', account_id=account.account_id) }}">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+                    <input type="hidden" name="link_id" value="{{ row.link_id }}"><input type="hidden" name="expected_revision" value="{{ row.revision }}">
+                    <input type="hidden" name="cash_account_id" value="{{ row.cash_account_id }}"><input type="hidden" name="role" value="{{ row.role_code }}">
+                    <input type="hidden" name="valid_from" value="{{ row.raw_from or '' }}"><input type="hidden" name="valid_to" value="{{ row.raw_to or '' }}">
+                    <input type="hidden" name="is_default" value="1"><button type="submit" class="secondary">Als Standard</button>
+                  </form>{% else %}–{% endif %}</td>
+                <td>{% for line in row.balances %}{% if line.no_start %}<span class="check-point">unbekannt</span> <a href="{{ row.opening_url }}">Eröffnungsbestand erfassen</a>{% else %}<span class="amount{% if line.tone %} amount-{{ line.tone }}{% endif %}">{{ line.value }}{% if line.value != "Unbekannt" %} {{ line.unit }}{% endif %}</span>{% if line.flag %} <span class="check-point">({{ line.completeness }})</span>{% endif %}{% endif %}{% if not loop.last %} · {% endif %}{% else %}<span class="check-point">Stand unbekannt</span>{% endfor %}</td>
+                <td>{% if row.open %}
+                  <form method="post" action="{{ url_for('close_depot_cash_link', account_id=account.account_id, link_id=row.link_id) }}">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ row.revision }}">
+                    <label>Ende <input type="date" name="valid_to" required></label> <button type="submit" class="secondary">Gültigkeit beenden</button>
+                  </form>{% endif %}</td>
+              </tr>{% endfor %}</tbody>
+          </table>
+        {% else %}<p>Noch kein Geldkonto verknüpft.</p>{% endif %}
+        <form id="cash-link-form" method="post" action="{{ url_for('save_depot_cash_link', account_id=account.account_id) }}">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+          <div class="field"><label for="link-cash">Geldkonto</label><select id="link-cash" name="cash_account_id" required><option value="">Konto wählen</option>{% for value, label in links.options %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select></div>
+          <div class="field"><label for="link-role">Rolle</label><select id="link-role" name="role">{% for value, label in links.roles %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select></div>
+          <div class="field"><label for="link-from">Gültig ab (optional)</label><input id="link-from" type="date" name="valid_from"></div>
+          <label><input type="checkbox" name="is_default" value="1"> Standard für diese Rolle</label>
+          <button type="submit">Verrechnungskonto hinzufügen</button>
+        </form>
+      </section>
     {% endif %}
     <p><small>Stände aus dem Bestandsindex; unbekannte Werte werden nicht als 0 angezeigt. Keine Kurse oder Marktwerte.</small></p>
     {% set history = holdings.history %}
@@ -87,6 +128,24 @@
     {% endif %}
     <div class="field"><label for="opening-note">Notiz (optional)</label><input id="opening-note" name="note" value="{{ opening.note }}" maxlength="500"></div>
     <button type="submit">Eröffnungsbestand speichern</button>
+  </form>
+
+  {% if renamed %}<p class="notice" role="status">Konto umbenannt.</p>{% endif %}
+  <h2>Konto umbenennen</h2>
+  <form id="rename-form" method="post" action="{{ url_for('rename_account', account_id=account.account_id) }}">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="expected_revision" value="{{ account.revision }}">
+    <div class="field"><label for="rename-name">Neuer Name</label><input id="rename-name" name="name" value="{{ account.name }}" required maxlength="200"></div>
+    <button type="submit">Umbenennen</button>
+  </form>
+
+  <h2>Konto endgültig löschen</h2>
+  <form id="delete-account-form" method="post" action="{{ url_for('delete_account', account_id=account.account_id) }}">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="expected_revision" value="{{ account.revision }}">
+    <p><small>Nur möglich, wenn das Konto nie verwendet wurde (keine Buchungen, Eröffnungsbestände oder Verknüpfungen). Sonst lehnt V10 ab; dann deaktivieren.</small></p>
+    <label><input type="checkbox" name="confirm" value="1" required> Konto „{{ account.name }}“ endgültig löschen – das lässt sich nicht rückgängig machen.</label>
+    <button type="submit" class="danger">Endgültig löschen</button>
   </form>
 
   {% if account.active %}

@@ -60,7 +60,7 @@ class WebDiscardPreviewTests(unittest.TestCase):
         page = self.client.get(self.job_url, base_url=BASE_URL).get_data(as_text=True)
         self.assertIn("Vorschau verwerfen: noch nicht verfügbar", page)
         self.assertNotIn('name="discard_id"', page)
-        self.assertNotIn('name="discard_id"', self.client.get("/imports", base_url=BASE_URL).get_data(as_text=True))
+        self.assertNotIn('name="discard_id"', self.client.get("/imports?view=imports", base_url=BASE_URL).get_data(as_text=True))
         response = self._post({"discard_id": self.import_id})
         self.assertEqual(response.status_code, 501)
         self.assertIn("discard_import noch nicht an", response.get_data(as_text=True))
@@ -88,7 +88,7 @@ class WebDiscardPreviewTests(unittest.TestCase):
     def test_list_selects_only_open_previews_separately_from_rollback(self):
         _, second = self._upload("report-2.pdf", "Nr. 125")
         with self._with_core():
-            html = self.client.get("/imports", base_url=BASE_URL).get_data(as_text=True)
+            html = self.client.get("/imports?view=imports", base_url=BASE_URL).get_data(as_text=True)
             self.assertEqual(html.count('name="discard_id"'), 2)
             self.assertNotIn('name="import_id" value="', html.split('id="import-list"', 1)[1].split("</table>", 1)[0],
                              "offene Vorschauen sind keine Rücknahmeauswahl")
@@ -112,7 +112,7 @@ class WebDiscardPreviewTests(unittest.TestCase):
 
         self.assertEqual(self.workflow.get_job(job_id).state, "cancelled")
         self.assertEqual({item.document_id for item in self.workflow.get_import_document_results(job_id)}, documents)
-        listing = self.client.get("/imports", base_url=BASE_URL).get_data(as_text=True)
+        listing = self.client.get("/imports?view=imports", base_url=BASE_URL).get_data(as_text=True)
         self.assertIn("Abgebrochen/verworfen", listing)
         self.assertNotIn(f'name="discard_id" value="{self.import_id}"', listing)
         job_page = self.client.get(self.job_url, base_url=BASE_URL).get_data(as_text=True)
@@ -123,12 +123,12 @@ class WebDiscardPreviewTests(unittest.TestCase):
 
     def test_list_offers_select_all_buttons_only_with_javascript(self):
         with self._with_core():
-            html = self.client.get("/imports", base_url=BASE_URL).get_data(as_text=True)
+            html = self.client.get("/imports?view=imports", base_url=BASE_URL).get_data(as_text=True)
         tools = html[html.index('id="selection-tools"') - 10:html.index("</p>", html.index('id="selection-tools"'))]
         self.assertIn("hidden", tools, "ohne JavaScript bleibt die Einzelauswahl")
         self.assertIn('type="button" data-select="discard_id"', tools)
         self.assertIn('type="button" data-select="import_id"', tools)
-        nonce = re.search(r"script-src 'self' 'nonce-([^']+)'", self.client.get("/imports", base_url=BASE_URL).headers["Content-Security-Policy"])
+        nonce = re.search(r"script-src 'self' 'nonce-([^']+)'", self.client.get("/imports?view=imports", base_url=BASE_URL).headers["Content-Security-Policy"])
         self.assertIsNotNone(nonce)
         self.assertEqual(len(re.findall(r'<script nonce="[^"]+">', html)), 3, "Farbschema-, Seiten- und Basisskript tragen die Nonce")
 

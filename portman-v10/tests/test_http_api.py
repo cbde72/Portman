@@ -47,6 +47,17 @@ class JsonApiTests(unittest.TestCase):
         self.assertEqual(item["amount"]["text"], "0.01")
         self.assertEqual(result["body"]["result"]["data_revision"], self.service.data_revision)
 
+    def test_possible_duplicate_list_is_available_through_application_http_contract(self):
+        result = self.call_api("list_possible_duplicate_transactions", {
+            "api_version": API_VERSION,
+            "arguments": {"limit": 10},
+        })
+        self.assertEqual(result["status"], "200 OK")
+        self.assertEqual(result["body"]["result"]["items"], [])
+        self.assertIsNone(result["body"]["result"]["next_cursor"])
+        self.assertEqual(result["body"]["result"]["total_count"], 0)
+        self.assertEqual(result["body"]["result"]["data_revision"], self.service.data_revision)
+
     def test_version_and_unknown_method_have_stable_error_envelopes(self):
         wrong_version = self.call_api("check_integrity", {"api_version": "2", "arguments": {}})
         self.assertEqual(wrong_version["status"], "400 Bad Request")

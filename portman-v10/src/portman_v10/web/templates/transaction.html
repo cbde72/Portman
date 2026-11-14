@@ -29,6 +29,21 @@
     </div>
   {% endif %}
 
+  {% if cash_flow %}
+    <h2 id="cash-flow">Zahlungsstrom</h2>
+    {% if cash_flow.cleared %}<p class="notice" role="status" id="classification-cleared">Bestätigung aufgehoben. Bei einem Übertrag gilt das für beide Buchungen.</p>{% endif %}
+    {% if cash_flow.error %}<p class="error" role="alert" id="classification-error">{{ cash_flow.error }}</p>{% endif %}
+    <p id="cash-flow-current"><strong>{{ cash_flow.label }}</strong>{% if cash_flow.source %} ({{ cash_flow.source }}){% endif %}{% if cash_flow.pair_event_id %} · Gegenbuchung: <a href="{{ url_for('transaction_detail', event_id=cash_flow.pair_event_id) }}" id="transfer-pair">öffnen</a>{% endif %}</p>
+    {% if cash_flow.manual %}
+      <form method="post" action="{{ url_for('clear_classification', event_id=cash_flow.event_id) }}" id="clear-classification-form" class="toolbar">
+        <input type="hidden" name="_csrf_token" value="{{ cash_flow.csrf_token }}">
+        <input type="hidden" name="expected_data_revision" value="{{ cash_flow.data_revision }}">
+        <button type="submit" data-confirm-button="Manuelle Einordnung aufheben?{% if cash_flow.pair_event_id %} Die Verknüpfung wird für beide Buchungen gelöst.{% endif %}">Bestätigung aufheben</button>
+        <small>Hebt nur die manuelle Einordnung auf; die Buchung selbst bleibt. Danach schützt sie eine Rücknahme ihres Imports nicht mehr.</small>
+      </form>
+    {% endif %}
+  {% endif %}
+
   {% if category %}
     <h2 id="category">Kategorie</h2>
     {% if category.saved %}<p class="notice" role="status">Kategorie gespeichert.</p>{% endif %}
@@ -117,6 +132,11 @@
   {% endif %}
 
   {% if whole_document %}<p class="warning" id="document-text-note">Für diese Buchung ist nur der Text des ganzen Belegs gespeichert, nicht die einzelne Buchungszeile. Maßgeblich sind die Positionen oben.</p>{% endif %}
+
+  {% if instrument_links %}
+    <h2>Wertpapier</h2>
+    <ul id="instrument-links">{% for link in instrument_links %}<li><a href="{{ link.instrument_url }}">{{ link.instrument }}</a> · {% if link.depot %}{{ link.depot }}{% else %}<span class="warning">Depot offen</span>{% endif %}</li>{% endfor %}</ul>
+  {% endif %}
 
   <h2>Belege</h2>
   {% if documents %}

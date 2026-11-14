@@ -191,7 +191,9 @@ Entscheidung 8. November 2026: Die Weboberfläche darf Stammdaten für Instrumen
 - Zwischenspeicher im Profilverzeichnis unter `openfigi/`: Treffer 30 Tage, unbekannte Kennung 7 Tage, Netzfehler und Abrufgrenze werden nicht gespeichert. Bündel zu 10 Kennungen (mit Schlüssel 100); bei HTTP 429 stoppt der Abruf, bereits erhaltene Antworten bleiben gespeichert.
 - Schalter: `PORTMAN_V10_ONLINE_LOOKUP=0` schaltet den Abruf ab; optionaler Schlüssel in `PORTMAN_V10_OPENFIGI_KEY`. `create_app` ruft ohne ausdrückliche Übergabe nie online ab; erst der lokale Serverstart schaltet ihn nach Umgebung ein. Automatische Tests verwenden einen Ersatzabruf.
 
-Die Instrumentlogos (Elbstream, `web/logos.py`) folgen denselben Regeln zu Ort, Datensparsamkeit (nur ISIN) und Zwischenspeicher (`logos/`, Logo 30 Tage, unbekannte ISIN 7 Tage) mit sichtbarem Quellenhinweis. Ein eigener Schalter zum Abschalten der Logos fehlt noch.
+Die Instrumentlogos (Elbstream, `web/logos.py`) folgen denselben Regeln zu Ort, Datensparsamkeit (nur ISIN) und Zwischenspeicher (`logos/`, Logo 30 Tage, unbekannte ISIN 7 Tage) mit sichtbarem Quellenhinweis. Schalter: `PORTMAN_V10_LOGOS=0` (auch `false`/`nein`/`aus`/`off`) schaltet den Abruf ab; die Seiten zeigen dann nur Initialen, der Logo-Endpunkt antwortet 404 ohne Netzverkehr (V10-39).
+
+Bank und BIC aus der IBAN (V10-41) ohne Onlinedienst: Prüfziffer nach ISO 13616 lokal; Bank und BIC aus der Bankleitzahlendatei der Deutschen Bundesbank (Format „ungepackt“, feste Satzlänge, ISO-8859-1), die als `bankleitzahlen.txt` ins Profilverzeichnis gelegt wird. Aktualisierung: vierteljährlich die aktuelle Datei bei der Bundesbank herunterladen und die alte Datei ersetzen; V10 liest sie bei geänderter Dateizeit neu, ohne Neustart. Die Kontenmaske füllt nur eine leere Bank vor; Vorrang hat der Bankname eines vorhandenen Kontos derselben BLZ, sonst der Name aus der Datei, auf den Importkontext gebracht (z. B. „comdirect“), damit der Import die Kennung findet. Die Abfrage läuft als POST mit Formularschutz, damit die IBAN nicht in URL oder Zugriffsprotokoll erscheint.
 
 ## Schritt 9 – Einfache Zeitnavigation in der Kontenübersicht
 

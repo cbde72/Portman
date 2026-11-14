@@ -7,10 +7,24 @@ from unittest.mock import patch
 
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
-from portman_v10.web.openfigi import FOUND_TTL_SECONDS, FigiLookup, asset_type_from, lookup_enabled, normalize_wkn
+from portman_v10.infrastructure.openfigi import FOUND_TTL_SECONDS, FigiLookup, asset_type_from, lookup_enabled, normalize_wkn
 from portman_v10.web.server import create_app
 
 BASE_URL = "http://127.0.0.1:8765"
+
+
+def valid_isin(body: str) -> str:
+    """Synthetische ISIN mit korrekter Prüfziffer (Kern prüft sie, V10-102)."""
+    digits = "".join(str(int(char, 36)) for char in body)
+    total = 0
+    for index, char in enumerate(reversed(digits)):
+        value = int(char) * (2 if index % 2 == 0 else 1)
+        total += value // 10 + value % 10
+    return body + str((10 - total % 10) % 10)
+
+
+UNKNOWN_ISIN = valid_isin("DE000000000")
+ERROR_ISIN = valid_isin("DE000000001")
 APPLE = [{"data": [
     {"figi": "BBG000B9XRY4", "name": "APPLE INC", "ticker": "AAPL", "exchCode": "US", "securityType": "Common Stock",
      "securityType2": "Common Stock", "marketSector": "Equity"},
@@ -88,14 +102,14 @@ class OpenFigiAdapterTests(unittest.TestCase):
         self.assertEqual(self.remote.calls, [("ID_ISIN", "US0378331005"), ("ID_WERTPAPIER", "865985")])
 
     def test_unknown_is_remembered_but_temporary_errors_are_not(self):
-        self.assertIn("kennt ISIN DE0000000001 nicht", self.lookup.lookup("DE0000000001", None).message)
-        self.lookup.lookup("DE0000000001", None)
+        self.assertIn(f"kennt ISIN {UNKNOWN_ISIN} nicht", self.lookup.lookup(UNKNOWN_ISIN, None).message)
+        self.lookup.lookup(UNKNOWN_ISIN, None)
         self.assertEqual(len(self.remote.calls), 1)
-        self.remote.answers["DE0000000002"] = (429, None)
-        self.assertIn("Abrufgrenze", self.lookup.lookup("DE0000000002", None).message)
-        self.remote.answers["DE0000000002"] = (0, None)
-        self.assertIn("nicht erreichbar", self.lookup.lookup("DE0000000002", None).message)
-        self.assertEqual(self.remote.calls.count(("ID_ISIN", "DE0000000002")), 2, "Fehler nicht zwischengespeichert")
+        self.remote.answers[ERROR_ISIN] = (429, None)
+        self.assertIn("Anfragegrenze", self.lookup.lookup(ERROR_ISIN, None).message)
+        self.remote.answers[ERROR_ISIN] = (0, None)
+        self.assertIn("nicht erreichbar", self.lookup.lookup(ERROR_ISIN, None).message)
+        self.assertEqual(self.remote.calls.count(("ID_ISIN", ERROR_ISIN)), 2, "Fehler nicht zwischengespeichert")
 
 
 class OpenFigiWebTests(unittest.TestCase):
@@ -105,11 +119,12 @@ class OpenFigiWebTests(unittest.TestCase):
         data_dir = Path(temporary.name)
         store = SQLiteStore(data_dir / "v10.sqlite")
         store.migrate()
-        workflow = ImportWorkflow(store, data_dir)
-        self.addCleanup(workflow.close)
         self.remote = FakeOpenFigi()
         self.lookup = FigiLookup(data_dir / "openfigi", self.remote)
-        self.client = create_app(workflow, profile="test-web", figi_lookup=self.lookup).test_client()
+        # V10-102: der aktivierte Client wird dem Anwendungskern übergeben, nicht der Weboberfläche.
+        workflow = ImportWorkflow(store, data_dir, figi_lookup=self.lookup)
+        self.addCleanup(workflow.close)
+        self.client = create_app(workflow, profile="test-web").test_client()
         page = self.client.get("/instruments", base_url=BASE_URL).get_data(as_text=True)
         self.token = re.search(r'name="_csrf_token" value="([^"]+)"', page).group(1)
 
@@ -150,7 +165,7 @@ class OpenFigiWebTests(unittest.TestCase):
         workflow = ImportWorkflow(SQLiteStore(data_dir / "v10.sqlite"), data_dir)
         self.addCleanup(workflow.close)
         client = create_app(workflow, profile="test-web").test_client()
-        with patch("portman_v10.web.openfigi.urlopen", side_effect=AssertionError("Netzabruf in Tests")):
+        with patch("portman_v10.infrastructure.openfigi.urlopen", side_effect=AssertionError("Netzabruf in Tests")):
             html = client.get("/instruments/new?isin=US0378331005", base_url=BASE_URL).get_data(as_text=True)
         self.assertNotIn("Vorschlag von OpenFIGI holen", html)
 

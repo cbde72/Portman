@@ -17,9 +17,9 @@ class WebPreviewChecksTests(unittest.TestCase):
     _review = ImportDecisionFeedbackTests._review
     _reimport_same_pdf = ImportDecisionFeedbackTests._reimport_same_pdf
 
-    def _store_item(self, import_id, item):
+    def _store_item(self, import_id, item, *more):
         preview = self.workflow.get_import_preview(import_id)
-        self.store.replace_import_preview_items(import_id, preview.revision, encode_preview(replace(preview, items=(item,))))
+        self.store.replace_import_preview_items(import_id, preview.revision, encode_preview(replace(preview, items=(item, *more))))
         return self.workflow.get_import_preview(import_id).items[0]
 
     def _link(self, import_id, item, target=None):
@@ -39,7 +39,9 @@ class WebPreviewChecksTests(unittest.TestCase):
         self.assertIn("-126.5 EUR", choice)
         self.assertEqual(self._link(import_id, item, target).status_code, 303)
         after = self.client.get(job_url, base_url=BASE_URL).get_data(as_text=True)
-        self.assertIn("Als Ergänzungsbeleg zugeordnet: ", after)
+        # Entschiedene Kandidaten verlassen die offene Liste; die Rückmeldung bestätigt die Zuordnung.
+        self.assertIn("Prüfentscheidung gespeichert: Als Ergänzungsbeleg zugeordnet", after)
+        self.assertIn('id="decided-summary"', after)
         self.assertEqual(self.workflow.get_import_preview(import_id).decisions[0].decision.target_id, target)
 
     def test_several_targets_require_an_explicit_choice(self):
@@ -65,29 +67,21 @@ class WebPreviewChecksTests(unittest.TestCase):
         self.assertEqual(self._link(import_id, item, first).status_code, 303)
         self.assertEqual(self.workflow.get_import_preview(import_id).decisions[0].decision.target_id, first)
 
-    def test_balance_checks_show_reported_and_indexed_values_without_inventing_zero(self):
+    def test_balance_checks_are_not_shown_in_import_preview(self):
+        """Nutzerentscheidung 10. November 2026: Saldenprüfung beim Import nicht anzeigen (Kern liefert sie weiter)."""
         evidence = (PreviewEvidence("e1", 2, "closing_balance", "Neuer Saldo 1.000,00", None),)
         checks = (
             PreviewBalanceCheck("closing", "mismatch", None, date(2026, 6, 30), ExactValue("1000"), ExactValue("990.5"), "EUR",
                                 "Endsaldo weicht um 9.5 EUR vom Bestandsindex ab", evidence),
-            PreviewBalanceCheck("opening", "unknown", None, date(2026, 6, 1), ExactValue("800"), None, "EUR",
-                                "Saldenprüfung entfällt: kein vollständiger Indexstand"),
         )
-        self._store_item(self.import_id, replace(self.item, balance_checks=checks))
+        carrier = replace(self.item, candidate_id=f"{self.item.document_id}:balance:1", review_status="information",
+                          kind="information", movements=(), balance_checks=checks)
+        self._store_item(self.import_id, replace(self.item, balance_checks=checks), carrier)
         html = self.client.get(self.job_url, base_url=BASE_URL).get_data(as_text=True)
-        table = html[html.index(f'id="balance-checks-{self.item.candidate_id}"'):html.index("</table>", html.index("balance-checks-"))]
-        mismatch = table[table.index('data-balance-status="mismatch"'):table.index('data-balance-status="unknown"')]
-        self.assertIn("Endsaldo", mismatch)
-        self.assertIn("1000 EUR", mismatch)
-        self.assertIn("990.5 EUR", mismatch)
-        self.assertIn("Abweichung", mismatch)
-        self.assertIn("S. 2: Neuer Saldo 1.000,00", mismatch)
-        unknown = table[table.index('data-balance-status="unknown"'):]
-        self.assertIn("Anfangssaldo", unknown)
-        self.assertIn("Unbekannt</td>", unknown)
-        self.assertNotIn(">0 EUR", unknown)
-        self.assertIn("Prüfen: Saldenabweichung – Endsaldo weicht um 9.5 EUR", html)
-        self.assertIn("ändert keine Buchung", html)
+        self.assertIn(f'id="candidate-{self.item.candidate_id}"', html, "Buchung bleibt sichtbar")
+        for hidden in ("Saldenprüfung", "document-balances", "balance-checks", "balance-reference", "990.5",
+                       f'id="candidate-{carrier.candidate_id}"'):
+            self.assertNotIn(hidden, html)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ Der Client speichert keine Instrumente. Onlineabruf und Cachepfad werden vom Anw
 festgelegt; ohne explizit aktivierten Client bleibt die Anwendung offline.
 """
 from dataclasses import asdict, dataclass
+from collections import deque
 import json
 import os
 from pathlib import Path
@@ -23,6 +24,9 @@ FETCH_TIMEOUT_SECONDS = 10
 # OpenFIGI-Grenzen je Anfrage: ohne Schlüssel 10 Kennungen, mit Schlüssel 100.
 JOBS_PER_REQUEST = 10
 JOBS_PER_REQUEST_WITH_KEY = 100
+REQUESTS_PER_MINUTE = 25
+REQUESTS_PER_MINUTE_WITH_KEY = 250
+RATE_LIMIT_WINDOW_SECONDS = 60
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 # Deutsche Handelsplätze zuerst, damit der Name zur hiesigen Notierung passt.
 PREFERRED_EXCHANGES = ("GR", "GY", "GF", "GD")
@@ -103,17 +107,30 @@ def fetch_remote(jobs: list[tuple[str, str]], api_key: str | None = None) -> tup
 
 
 UNREACHABLE = "OpenFIGI ist gerade nicht erreichbar; die Maske kann normal ausgefüllt werden."
-RATE_LIMITED = "OpenFIGI-Abrufgrenze erreicht (25 Anfragen je Minute ohne Schlüssel); bitte gleich erneut versuchen."
+RATE_LIMITED = "OpenFIGI-Anfragegrenze erreicht; bitte nach Ablauf des 60-Sekunden-Fensters erneut versuchen."
 
 
 class FigiLookup:
-    def __init__(self, root: Path, fetcher=None, clock=time.time, enabled: bool = True, api_key: str | None = None):
+    def __init__(self, root: Path, fetcher=None, clock=time.time, enabled: bool = True, api_key: str | None = None,
+                 request_clock=time.monotonic):
         self.root = Path(root)
         self.enabled = enabled
         self._fetch = fetcher or (lambda jobs: fetch_remote(jobs, api_key))
         self._chunk = JOBS_PER_REQUEST_WITH_KEY if api_key else JOBS_PER_REQUEST
+        self._request_limit = REQUESTS_PER_MINUTE_WITH_KEY if api_key else REQUESTS_PER_MINUTE
         self._clock = clock
+        self._request_clock = request_clock
+        self._request_times = deque()
         self._lock = Lock()
+
+    def _take_request_slot(self) -> bool:
+        now = self._request_clock()
+        while self._request_times and now - self._request_times[0] >= RATE_LIMIT_WINDOW_SECONDS:
+            self._request_times.popleft()
+        if len(self._request_times) >= self._request_limit:
+            return False
+        self._request_times.append(now)
+        return True
 
     @staticmethod
     def key(isin: str | None, wkn: str | None) -> tuple[str, str, str] | None:
@@ -191,17 +208,20 @@ class FigiLookup:
             for start in range(0, len(keys), self._chunk):
                 chunk = keys[start:start + self._chunk]
                 if stop_message is None:
-                    status, payload = self._fetch([(key[0], key[1]) for key in chunk])
-                    if status == 429:
+                    if not self._take_request_slot():
                         stop_message = RATE_LIMITED
-                    elif status != 200 or not isinstance(payload, list) or len(payload) != len(chunk):
-                        stop_message = UNREACHABLE
                     else:
-                        for key, answer in zip(chunk, payload):
-                            result = self._store_answer(key, answer) or LookupResult(message=UNREACHABLE)
-                            for index in pending[key]:
-                                results[index] = result
-                        continue
+                        status, payload = self._fetch([(key[0], key[1]) for key in chunk])
+                        if status == 429:
+                            stop_message = RATE_LIMITED
+                        elif status != 200 or not isinstance(payload, list) or len(payload) != len(chunk):
+                            stop_message = UNREACHABLE
+                        else:
+                            for key, answer in zip(chunk, payload):
+                                result = self._store_answer(key, answer) or LookupResult(message=UNREACHABLE)
+                                for index in pending[key]:
+                                    results[index] = result
+                            continue
                 for key in chunk:
                     for index in pending[key]:
                         results[index] = LookupResult(message=stop_message)

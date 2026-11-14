@@ -71,7 +71,7 @@ class WebRollbackTests(unittest.TestCase):
 
     def test_select_preview_execute_and_replay_rollback_from_import_list(self):
         job = self._committed_import()
-        listing = self._get("/imports").get_data(as_text=True)
+        listing = self._get("/imports?view=imports").get_data(as_text=True)
         self.assertIn(f'name="import_id" value="{job.import_id}"', listing)
 
         preview = self._post("/rollbacks/preview", import_id=job.import_id)
@@ -94,7 +94,7 @@ class WebRollbackTests(unittest.TestCase):
         self.assertEqual(replayed.status_code, 200)
         self.assertIn("bereits ausgeführt", replayed.get_data(as_text=True))
 
-        listing = self._get("/imports").get_data(as_text=True)
+        listing = self._get("/imports?view=imports").get_data(as_text=True)
         self.assertIn("Zurückgenommen", listing)
         self.assertNotIn(f'name="import_id" value="{job.import_id}"', listing)
 

@@ -24,6 +24,14 @@ IMAGE_TYPES = {"image/svg+xml": ".svg", "image/png": ".png", "image/jpeg": ".jpg
 _ISIN = re.compile(r"[A-Z]{2}[A-Z0-9]{9}[0-9]")
 
 
+OFF_VALUES = {"0", "false", "nein", "aus", "off"}
+
+
+def logos_enabled(environ=os.environ) -> bool:
+    """V10-39: PORTMAN_V10_LOGOS=0 (bzw. false/nein/aus/off) schaltet den Elbstream-Abruf ab; Standard ist an."""
+    return environ.get("PORTMAN_V10_LOGOS", "1").strip().lower() not in OFF_VALUES
+
+
 def normalize_isin(value: str | None) -> str | None:
     """Formal gültige ISIN in Großschreibung, sonst None; nur sie darf in Pfad und Abruf-URL."""
     text = (value or "").strip().upper()
@@ -51,8 +59,9 @@ def fetch_remote(isin: str) -> FetchResult:
 
 
 class LogoCache:
-    def __init__(self, root: Path, fetcher=None, clock=time.time):
+    def __init__(self, root: Path, fetcher=None, clock=time.time, enabled: bool = True):
         self.root = Path(root)
+        self.enabled = enabled
         self._fetch = fetcher or fetch_remote
         self._clock = clock
         self._lock = Lock()
@@ -79,8 +88,8 @@ class LogoCache:
     def get(self, isin: str) -> tuple[Path, str] | None:
         """Pfad und Bildtyp des Logos; None, wenn unbekannt oder gerade nicht abrufbar."""
         isin = normalize_isin(isin)
-        if isin is None:
-            return None
+        if isin is None or not self.enabled:
+            return None  # abgeschaltet: kein Abruf, Seiten zeigen nur Initialen
         missing = self.root / f"{isin}.missing"
         with self._lock:
             cached = self._cached(isin)

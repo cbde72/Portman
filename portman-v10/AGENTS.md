@@ -24,7 +24,9 @@
 - PDF Lab bleibt separat; keine Laufzeitabhängigkeit zu PDF Lab oder V09.
 
 ## Datenregeln
-- Geldkonto oder Bestandskonto; Unterarten Giro/Tagesgeld/Festgeld/Verrechnung/Depot/Krypto.
+- Geldkonto oder Bestandskonto; Unterarten Giro/Tagesgeld/Festgeld/Verrechnung/Kreditkarte/Depot/Krypto.
+- Kreditkarten sind Geldkonten mit Kontowährung und einer kontextgebundenen Kartennummer-Kennung; Kartennummern sind sensible Kontodaten und dürfen nicht in Tests oder Doku als echte Werte stehen.
+- Konten dürfen umbenannt werden. Hard-Delete nur, wenn keine Buchungen, Eröffnungsbestände, Reportbestände oder anderen fachlichen Verknüpfungen existieren; bei verwendeten Konten bleibt Deaktivieren die nicht-destruktive Alternative.
 - Eine wirtschaftliche Bewegung einmal erfassen; mehrere Belege dürfen sie ergänzen.
 - Geldkonten: Geldpositionen bestimmen den Bestand. Gebühren-/Steuerdetails nicht doppelt zählen.
 - Depots: Der bestätigte Finanzreport ist der belegte Bestand am Reportstichtag (Bewegungen am Stichtag zählen zum Report). Danach Fortschreibung mit Stückbewegungen, als „berechnet“ gekennzeichnet. Beim nächsten Report Abweichung je Position zeigen; keine Korrekturbuchung. Ohne Report gelten nur die Stückbewegungen.

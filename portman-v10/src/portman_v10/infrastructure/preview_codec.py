@@ -88,9 +88,11 @@ def decode_preview(payload: str, *, revision: int | None = None, data_revision: 
                                             financial_evidence_ids=tuple(p.get("financial_evidence_ids", ())),
                                             financial_evidence=tuple(FieldEvidence(
                                                 entry["field_name"], tuple(PreviewEvidence(**e) for e in entry.get("evidence", ()))
-                                            ) for entry in p.get("financial_evidence", ())))
+                                            ) for entry in p.get("financial_evidence", ())),
+                                            security_identifier_type=p.get("security_identifier_type"))
                       for p in snapshot_raw.get("positions", ())),
                 snapshot_raw["complete"], tuple(snapshot_raw.get("evidence_ids", ())),
+                tuple(snapshot_raw.get("depot_suggestions", ())),
             )
         items.append(PreviewItem(**{**item, "movements": movements, "components": components, "dates": dates,
                                     "source_evidence": evidence, "warnings": warnings, "conflicts": conflicts,

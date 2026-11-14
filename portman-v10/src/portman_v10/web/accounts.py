@@ -9,6 +9,7 @@ FORM_TYPES = {
     "savings": ("cash", "savings", "Tagesgeld"),
     "fixed_term": ("cash", "fixed_term", "Festgeld"),
     "settlement": ("cash", "settlement", "Verrechnungskonto"),
+    "credit_card": ("cash", "credit_card", "Kreditkarte"),
     "depot": ("position", "depot", "Depot"),
     "crypto": ("position", "crypto", "Kryptokonto"),
 }
@@ -19,10 +20,12 @@ SUBTYPE_LABELS = {
     "savings": "Tagesgeld",
     "fixed_term": "Festgeld",
     "settlement": "Verrechnungskonto",
+    "credit_card": "Kreditkarte",
     "depot": "Depot",
     "crypto": "Kryptokonto",
 }
-IDENTIFIER_LABELS = {"iban": "IBAN", "depot_number": "Depotnummer", "account_number": "Kontonummer"}
+IDENTIFIER_LABELS = {"iban": "IBAN", "depot_number": "Depotnummer", "account_number": "Kontonummer", "card_number": "Kartennummer",
+                     "report_section": "Finanzreport-Abschnitt"}
 
 
 class AccountFormError(Exception):
@@ -49,8 +52,9 @@ class AccountForm:
 
 
 def primary_identifier_type(subtype: str) -> str:
-    # Depotnummer nutzt der Importadapter zur Zuordnung; Kryptokonten haben keine Depotnummer.
-    return {"depot": "depot_number", "crypto": "account_number"}.get(subtype, "iban")
+    # Depotnummer nutzt der Importadapter zur Zuordnung; Kryptokonten haben keine Depotnummer;
+    # Kreditkartenkonten verlangen laut Schnittstelle eine Kennung vom Typ card_number.
+    return {"depot": "depot_number", "crypto": "account_number", "credit_card": "card_number"}.get(subtype, "iban")
 
 
 def _split_identifiers(account: Account):
@@ -156,7 +160,7 @@ def account_input_from_form(form, current: Account | None) -> tuple[AccountInput
         reference_account_id = form.get("reference_account_id", "").strip() or None
     if primary_value:
         if not institution:
-            label = "IBAN" if kind == "cash" else "Depot-/Kontonummer"
+            label = ("Kartennummer" if subtype == "credit_card" else "IBAN") if kind == "cash" else "Depot-/Kontonummer"
             raise AccountFormError(f"Für die {label} wird die Bank als Kennungskontext benötigt.")
         # Kontext wie im Parseradapter: Bankname, Vergleich ohne Groß-/Kleinschreibung.
         identifiers.append(AccountIdentifier(primary_identifier_type(subtype), institution.casefold(), primary_value))
@@ -194,6 +198,19 @@ def account_rows(accounts: tuple[Account, ...]):
             "editable": form_type_of(account) is not None,
         })
     return tuple(rows)
+
+
+def account_groups(rows) -> tuple[dict, ...]:
+    """Kontenzeilen je Bank (Anzeige); Banken alphabetisch, Konten ohne Bank zuletzt, Reihenfolge innerhalb bleibt."""
+    groups: dict[str, dict] = {}
+    for row in rows:
+        bank = row["institution"]
+        key = "" if bank == "Unbekannt" else bank.casefold()
+        group = groups.setdefault(key, {"bank": "Ohne Bank" if not key else bank, "rows": [], "active": 0})
+        group["rows"].append(row)
+        group["active"] += 1 if row["active"] else 0
+    return tuple({**group, "rows": tuple(group["rows"]), "anchor": f"bank-{index}"}
+                 for index, (_key, group) in enumerate(sorted(groups.items(), key=lambda item: (not item[0], item[0])), start=1))
 
 
 def reference_options(accounts: tuple[Account, ...], exclude_id: str | None = None):

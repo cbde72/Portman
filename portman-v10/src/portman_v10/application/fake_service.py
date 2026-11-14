@@ -9,6 +9,8 @@ import json
 from uuid import uuid4
 
 from portman_v10.application.contracts import (
+    AssignDocument, DismissDocumentAssignment, DocumentAssignment, DocumentAssignmentPage, DocumentAssignmentRelease,
+    ReleaseDocumentAssignments, OverwriteReport, PreviousImport,
     Account, AccountIdentifier, AccountInput, AccountPage, ApplicationError, BalanceLine, BalanceHistoryPoint, BalanceHistoryPage, CandidateReviewState, CommitImport,
     DepotCashAccountLink, DepotCashAccountLinkInput,
     CashFlowClassification, CashFlowClassificationInput, ClearCashFlowClassificationInput, TransferConfirmationSummary,
@@ -49,6 +51,7 @@ class FakeService:
         self.depot_cash_links = {"legacy-demo-depot": DepotCashAccountLink("legacy-demo-depot", "demo-depot", "demo-giro", "settlement", None, None, True, 1)}
         self.instruments = {"demo-fund": Instrument("demo-fund", "Beispiel-Fonds", "fund", "DE000DEMO001", None)}
         self.fund_characteristics: dict[str, list[FundCharacteristic]] = {}
+        self.document_assignments: dict[str, DocumentAssignment] = {}
         self.market_prices: dict[tuple[str, date, str], MarketPrice] = {}
         self.exchange_rates: dict[str, ExchangeRate] = {}
         self.openings: dict[str, OpeningBalance] = {}
@@ -192,6 +195,21 @@ class FakeService:
                                     and (context is None or identifier.context == context)
                                     for identifier in account.identifiers)))
 
+    def find_instruments_by_identifier(self, kind: str, context: str, value: str) -> tuple[str, ...]:
+        kind = kind.upper()
+        return tuple(sorted(item.instrument_id for item in self.instruments.values()
+                            if context == "standard" and ((kind == "ISIN" and item.isin == value) or (kind == "WKN" and item.wkn == value))))
+
+    def list_import_folders(self):
+        from portman_v10.application.contracts import ImportFolderPage
+
+        return ImportFolderPage((), self.data_revision)
+
+    def list_import_folder_files(self, folder, cursor=None, limit=50):
+        from portman_v10.application.contracts import ImportFolderFilePage
+
+        return ImportFolderFilePage(folder, (), None, self.data_revision)
+
     def list_imports(self, cursor: str | None = None, limit: int = 100) -> ImportPage:
         ordered_jobs = tuple(sorted(self.jobs.values(), key=lambda job: (self.import_started_at[job.import_id], job.import_id), reverse=True))
         offset, next_cursor = self._page(cursor, limit, len(ordered_jobs))
@@ -323,6 +341,18 @@ class FakeService:
         except KeyError as error:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Instrument nicht gefunden") from error
 
+    def confirm_instrument_review(self, instrument_id: str, expected_revision: int) -> Instrument:
+        instrument = self.get_instrument(instrument_id)
+        if instrument.revision != expected_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Instrument-Revision ist veraltet")
+        if instrument.review_status == "confirmed":
+            return instrument
+        updated = replace(instrument, review_status="confirmed", reviewed_at="2026-11-11T00:00:00+01:00",
+                          revision=instrument.revision + 1)
+        self.instruments[instrument_id] = updated
+        self._record_audit("instrument", instrument_id, "review", instrument, updated)
+        return updated
+
     def list_instruments(self, cursor: str | None = None, limit: int = 100) -> InstrumentPage:
         ordered = tuple(sorted(self.instruments.values(), key=lambda row: row.instrument_id))
         offset, next_cursor = self._page(cursor, limit, len(ordered))
@@ -353,6 +383,9 @@ class FakeService:
         return OpenFigiLookupResult(instrument.instrument_id if instrument else None,
                                     instrument.revision if instrument else None,
                                     message="Online-Abruf ist im FakeService abgeschaltet.")
+
+    def online_lookup_enabled(self) -> bool:
+        return False
 
     def list_instrument_suggestions(self) -> tuple[OpenFigiLookupResult, ...]:
         return tuple(OpenFigiLookupResult(item.instrument_id, item.revision,
@@ -764,6 +797,27 @@ class FakeService:
         self._record_audit("import_review_decision", f"{import_id}:{decision.candidate_id}", "decision", None, decision)
         return updated
 
+    def resolve_import_items(self, import_id: str, decisions: tuple[ConflictDecision, ...], expected_revision: int) -> ImportPreview:
+        preview = self.get_import_preview(import_id)
+        if preview.revision != expected_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Vorschau ist veraltet")
+        items = {item.candidate_id: item for item in preview.items}
+        if len({value.candidate_id for value in decisions}) != len(decisions):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kandidat mehrfach in Sammelentscheidung")
+        for decision in decisions:
+            candidate = items.get(decision.candidate_id)
+            if candidate is None:
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Kandidat nicht gefunden")
+            if candidate.revision != decision.candidate_revision:
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Kandidatenrevision ist veraltet")
+            if decision.decision == "assign_account" and decision.account_id not in self.accounts:
+                raise ApplicationError(ErrorCode.UNRESOLVED_ACCOUNT, "Zielkonto unbekannt")
+        updated = replace(preview, revision=preview.revision + len(decisions))
+        self.previews[import_id] = updated
+        for decision in decisions:
+            self._record_audit("import_review_decision", f"{import_id}:{decision.candidate_id}", "decision", None, decision)
+        return updated
+
     @staticmethod
     def _fingerprint(command: object) -> str:
         return sha256(repr(command).encode("utf-8")).hexdigest()
@@ -1045,8 +1099,91 @@ class FakeService:
             self._record_audit("cash_flow_classification", event_id, "delete", before[event_id], None)
         return len(pairs)
 
+    def find_previous_imports(self, document_ids: tuple[str, ...]) -> tuple[PreviousImport, ...]:
+        return ()
+
+    def overwrite_previous_imports(self, document_ids: tuple[str, ...], expected_data_revision: int) -> OverwriteReport:
+        if expected_data_revision != self.data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden inzwischen geändert; bitte den Upload erneut prüfen")
+        return OverwriteReport((), (), (), tuple(document_ids))
+
+    def list_document_assignments(self, status: str = "open", limit: int = 200,
+                                  assigned_by: str | None = None) -> DocumentAssignmentPage:
+        if status not in {"open", "assigned", "dismissed"} or not 1 <= limit <= 1000:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ungültiger Status oder ungültige Grenze für offene Belege")
+        items = tuple(value for value in self.document_assignments.values() if value.status == status
+                      and (assigned_by is None or value.assigned_by == assigned_by))
+        return DocumentAssignmentPage(items[:limit], self.data_revision, len(items) > limit)
+
+    def assign_document(self, command: AssignDocument) -> DocumentAssignment:
+        current = self.document_assignments.get(command.assignment_id)
+        if current is None:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Offener Beleg nicht gefunden")
+        if current.revision != command.expected_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Der Beleg wurde zwischenzeitlich geändert; bitte neu laden")
+        if current.status != "open":
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Nur offene Belege können zugeordnet werden")
+        if command.event_id not in self.transactions:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Zielbuchung nicht gefunden")
+        self.data_revision += 1
+        updated = replace(current, status="assigned", assigned_event_id=command.event_id, revision=current.revision + 1, suggestions=(),
+                          assigned_by="manual")
+        self.document_assignments[command.assignment_id] = updated
+        return updated
+
+    def dismiss_document_assignment(self, command: DismissDocumentAssignment) -> DocumentAssignment:
+        current = self.document_assignments.get(command.assignment_id)
+        if current is None:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Offener Beleg nicht gefunden")
+        if current.revision != command.expected_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Der Beleg wurde zwischenzeitlich geändert; bitte neu laden")
+        if current.status != "open":
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Nur offene Belege können verworfen werden")
+        self.data_revision += 1
+        updated = replace(current, status="dismissed", revision=current.revision + 1, suggestions=())
+        self.document_assignments[command.assignment_id] = updated
+        return updated
+
+    def start_reparse(self):
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Nachträgliches Einlesen ist im Testdienst nicht verfügbar")
+
+    def get_latest_reparse(self):
+        return None
+
+    def get_tax_year_overview(self, tax_year: int, tax_subject_id: str | None = None, limit: int = 500):
+        from portman_v10.application.contracts import TaxYearOverview
+
+        if not 1900 <= tax_year <= 2100 or not 1 <= limit <= 2000:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ungültiges Steuerjahr oder ungültige Grenze")
+        return TaxYearOverview(tax_year, tax_subject_id, (), (), (), False, self.data_revision)
+
+    def refresh_document_assignments(self) -> dict:
+        return {"zugeordnet": 0, "offen": sum(1 for value in self.document_assignments.values() if value.status == "open")}
+
+    def release_document_assignments(self, command: ReleaseDocumentAssignments) -> DocumentAssignmentRelease:
+        if command.expected_data_revision != self.data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Die Daten haben sich geändert; bitte neu laden")
+        if command.all_assigned:
+            selected = tuple(key for key, value in self.document_assignments.items() if value.status == "assigned"
+                             and (command.assigned_by is None or value.assigned_by == command.assigned_by))
+        else:
+            selected = command.assignment_ids
+            for assignment_id in selected:
+                current = self.document_assignments.get(assignment_id)
+                if current is None:
+                    raise ApplicationError(ErrorCode.NOT_FOUND, "Beleg nicht gefunden")
+                if current.status != "assigned":
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Nur zugeordnete Belege können aufgelöst werden")
+        for assignment_id in selected:
+            current = self.document_assignments[assignment_id]
+            self.document_assignments[assignment_id] = replace(current, status="open", assigned_event_id=None,
+                                                               revision=current.revision + 1, assigned_by=None)
+        if selected:
+            self.data_revision += 1
+        return DocumentAssignmentRelease(tuple(selected), (), self.data_revision)
+
     def list_transfer_suggestions(self, max_day_difference: int = 3, limit: int = 100) -> TransferSuggestionPage:
-        if not 0 <= max_day_difference <= 31 or not 1 <= limit <= 500:
+        if not 0 <= max_day_difference <= 31 or not 1 <= limit <= 10_000:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ungültige Grenzen für Übertragsvorschläge")
         def open_leg(item):
             current = self.cash_flow_classifications.get(item.event_id)
@@ -1064,12 +1201,12 @@ class FakeService:
                         and abs((inflow.booking_date - outflow.booking_date).days) <= max_day_difference):
                     pairs.append((outflow, inflow))
         pairs.sort(key=lambda pair: (-pair[0].booking_date.toordinal(), pair[0].event_id, pair[1].booking_date, pair[1].event_id))
-        truncated = len(pairs) > limit
-        pairs = pairs[:limit]
         counts: dict[str, int] = {}
         for outflow, inflow in pairs:
             for event_id in (outflow.event_id, inflow.event_id):
                 counts[event_id] = counts.get(event_id, 0) + 1
+        truncated = len(pairs) > limit
+        pairs = pairs[:limit]
         def leg(item):
             return TransferSuggestionLeg(item.event_id, item.account_ids[0], item.booking_date, item.amount, item.currency,
                                          item.counterparty or item.purpose or item.kind, f"fake:{item.event_id}")
@@ -1193,6 +1330,10 @@ class FakeService:
             holdings = tuple(item for item in holdings if item.account_id in account_ids)
         return DepotHoldings(as_of, self.data_revision, holdings, totals=depot_metric_totals(holdings))
 
+    def get_instrument_result(self, instrument_id: str, as_of: date):
+        from portman_v10.application.contracts import InstrumentResult
+        return InstrumentResult(instrument_id, as_of, self.data_revision, ())
+
     def get_depot_activity(self, account_id: str, instrument_id: str, as_of: date, date_from: date | None = None):
         from portman_v10.application.contracts import DepotActivitySummary
         return DepotActivitySummary(account_id, instrument_id, as_of, date_from, self.data_revision, (), 0, "unknown")
@@ -1257,6 +1398,13 @@ class FakeService:
         self.data_revision += 1
         self._record_audit("exemption_order", f"{value.tax_subject_id}:{value.tax_year}", "update" if before else "create", before, saved)
         return saved
+
+    def get_latest_exemption_order(self, tax_subject_id: str, tax_year: int) -> ExemptionOrder | None:
+        if tax_year < 1900:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Steuerjahr ungültig")
+        if tax_subject_id not in self.tax_subjects:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Steuerbezug nicht gefunden")
+        return self.orders.get((tax_subject_id, tax_year))
 
     def save_tax_subject(self, value: TaxSubjectInput) -> TaxSubject:
         if any(account_id not in self.accounts for account_id in value.account_ids):

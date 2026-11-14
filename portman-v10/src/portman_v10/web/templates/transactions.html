@@ -46,6 +46,12 @@
     {% if filters.active %}<a href="{{ url_for('transactions_page') }}">Filter zurücksetzen</a>{% endif %}
     <p><small>Alle Filter sind kombinierbar. Der Betrag ist die Summe je Währung mit Vorzeichen (Belastung negativ). Deaktivierte Konten sind standardmäßig enthalten.</small></p>
   </form>
+  <p class="toolbar" id="transaction-export">
+    <a href="{{ url_for('export_transactions', format='csv', **filters.query_args) }}" download>Alle Treffer als CSV</a>
+    <button type="button" class="secondary" id="copy-all" data-url="{{ url_for('export_transactions', **filters.query_args) }}">Alle Treffer kopieren</button>
+    <small id="copy-status" role="status"></small>
+    <small>– umfasst alle Seiten des aktuellen Filters, nicht nur die geladenen Zeilen.</small>
+  </p>
 
   {% if error %}<p class="error" role="alert">{{ error }} <a href="{{ url_for('transactions_page') }}">Neu laden</a></p>{% endif %}
   {% if rows %}
@@ -75,4 +81,25 @@
       {{ empty_state("Noch keine Buchungen im Testprofil.", url_for('index'), "Beleg importieren") }}
     {% endif %}
   {% endif %}
+  <script nonce="{{ csp_nonce() }}">
+  // V10-36: alle Treffer über alle Seiten vom Server holen und als Tabulatortext in die Zwischenablage legen.
+  (function () {
+    const button = document.getElementById("copy-all");
+    const status = document.getElementById("copy-status");
+    if (!button || !navigator.clipboard) { if (button) button.hidden = true; return; }
+    button.addEventListener("click", async function () {
+      status.textContent = "Lade alle Treffer …";
+      try {
+        const response = await fetch(button.dataset.url, {credentials: "same-origin"});
+        if (!response.ok) throw new Error(String(response.status));
+        const text = await response.text();
+        await navigator.clipboard.writeText(text);
+        const rows = Math.max(0, text.split(/\r?\n/).filter(Boolean).length - 1);
+        status.textContent = rows + " Zeilen kopiert.";
+      } catch (error) {
+        status.textContent = "Kopieren fehlgeschlagen (" + error.message + ").";
+      }
+    });
+  })();
+  </script>
 {% endblock %}

@@ -6,13 +6,18 @@
   <h1>Konten &amp; Depots</h1>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   {% if saved %}<p class="notice" role="status">Gespeichert: {{ saved }}</p>{% endif %}
+  {% if deleted %}<p class="notice" role="status">Gelöscht: {{ deleted }}</p>{% endif %}
 
   <h2>Vorhandene Konten</h2>
   {% if rows %}
-    <table id="account-list">
+    <div id="account-list">
+    {% for group in groups %}
+    <details class="bank-group" id="{{ group.anchor }}" open>
+      <summary><strong>{{ group.bank }}</strong> · {{ group.rows|length }} Konto{% if group.rows|length != 1 %}en{% endif %}{% if group.active != group.rows|length %} ({{ group.rows|length - group.active }} deaktiviert){% endif %}</summary>
+    <table>
       <thead><tr><th>Name</th><th>Typ</th><th>Bank</th><th>Währung</th><th>Kennungen</th><th>Referenzkonto</th><th>Status</th><th>Revision</th><th></th></tr></thead>
       <tbody>
-        {% for row in rows %}
+        {% for row in group.rows %}
           <tr{% if not row.active %} class="inactive"{% endif %}>
             <td><a href="{{ url_for('account_detail', account_id=row.account_id) }}">{{ row.name }}</a></td>
             <td>{{ row.type }}</td>
@@ -27,6 +32,9 @@
         {% endfor %}
       </tbody>
     </table>
+    </details>
+    {% endfor %}
+    </div>
   {% else %}
     {{ empty_state("Noch keine Konten im Testprofil.", "#new-account", "Erstes Konto anlegen") }}
   {% endif %}
@@ -46,7 +54,7 @@
         <div class="field"><label for="bank-{{ form.form_type }}">Bank</label><input id="bank-{{ form.form_type }}" name="institution" value="{{ form.institution }}" list="known-banks" maxlength="200"></div>
         {% if form.is_cash %}
           <div class="field"><label for="currency-{{ form.form_type }}">Währung</label><input id="currency-{{ form.form_type }}" name="currency" value="{{ form.currency }}" required maxlength="3" pattern="[A-Za-z]{3}"></div>
-          <div class="field"><label for="iban-{{ form.form_type }}">IBAN</label><input id="iban-{{ form.form_type }}" name="iban" value="{{ form.iban }}" maxlength="42" autocomplete="off"></div>
+          <div class="field"><label for="iban-{{ form.form_type }}">{% if form.form_type == "credit_card" %}Kartennummer{% else %}IBAN{% endif %}</label><input id="iban-{{ form.form_type }}" name="iban" value="{{ form.iban }}" maxlength="42" autocomplete="off" aria-describedby="iban-hint-{{ form.form_type }}"><small id="iban-hint-{{ form.form_type }}">Bei Typ Kreditkarte: Kartennummer wie im Beleg (z. B. letzte vier Ziffern), Pflichtangabe. Bei deutscher IBAN wird eine leere Bank vorausgefüllt.</small><br><small class="bank-hint" data-bank-hint role="status"></small></div>
         {% else %}
           <div class="field"><label for="depot-number">Depot-/Kontonummer</label><input id="depot-number" name="depot_number" value="{{ form.depot_number }}" maxlength="64" autocomplete="off"></div>
           <div class="field"><label for="reference-account">Referenzkonto</label>
@@ -74,8 +82,46 @@
     <p><a href="{{ url_for('accounts_page') }}">Abbrechen</a></p>
   {% else %}
     <h2 id="new-account">Neues Konto anlegen</h2>
-    <p>IBAN und Depotnummer werden mit der Bank als Kontext gespeichert. Bei einem späteren Import werden sie nur bei exakt eindeutiger Kennung zugeordnet.</p>
-    {{ account_form(cash_form, "Geldkonto (Giro, Tagesgeld, Festgeld, Verrechnung)") }}
+    <p>IBAN, Kartennummer und Depotnummer werden mit der Bank als Kontext gespeichert. Bei einem späteren Import werden sie nur bei exakt eindeutiger Kennung zugeordnet.</p>
+    {{ account_form(cash_form, "Geldkonto (Giro, Tagesgeld, Festgeld, Verrechnung, Kreditkarte)") }}
     {{ account_form(depot_form, "Bestandskonto (Depot oder Krypto)") }}
   {% endif %}
+  <script nonce="{{ csp_nonce() }}">
+  // V10-41: Bank/BIC zur IBAN lokal nachschlagen; nur eine leere Bank wird vorausgefüllt, eigene Eingabe hat Vorrang.
+  (function () {
+    const url = {{ url_for('bank_code_lookup')|tojson }};
+    document.querySelectorAll('input[name="iban"]').forEach(function (input) {
+      const form = input.form;
+      const bank = form.querySelector('input[name="institution"]');
+      const type = form.querySelector('select[name="account_type"]');
+      const hint = form.querySelector('[data-bank-hint]');
+      const token = form.querySelector('input[name="_csrf_token"]');
+      let timer = null;
+      async function lookup() {
+        const value = input.value.replace(/\s+/g, "");
+        if (!hint || (type && type.value === "credit_card") || value.length < 15) { if (hint) hint.textContent = ""; return; }
+        const body = new URLSearchParams({iban: value, _csrf_token: token ? token.value : ""});
+        let data;
+        try {
+          const response = await fetch(url, {method: "POST", body: body, headers: {"Accept": "application/json"}, credentials: "same-origin"});
+          if (!response.ok) return;
+          data = await response.json();
+        } catch (error) { return; }
+        const parts = [];
+        if (data.checksum === false) parts.push("Prüfziffer der IBAN stimmt nicht.");
+        if (data.bank_code) parts.push("BLZ " + data.bank_code + (data.bic ? " · BIC " + data.bic : ""));
+        if (data.bank) parts.push("Bank: " + data.bank + (data.source ? " (" + data.source + ")" : ""));
+        else if (data.bank_code && !data.file) parts.push("Bankleitzahlendatei fehlt im Profil.");
+        hint.textContent = parts.join(" · ");
+        hint.classList.toggle("check-point", data.checksum === false);
+        if (data.bank && bank && (!bank.value.trim() || bank.dataset.autofilled === "1")) {
+          bank.value = data.bank;
+          bank.dataset.autofilled = "1";
+        }
+      }
+      if (bank) bank.addEventListener("input", function () { delete bank.dataset.autofilled; });
+      input.addEventListener("input", function () { clearTimeout(timer); timer = setTimeout(lookup, 300); });
+    });
+  })();
+  </script>
 {% endblock %}

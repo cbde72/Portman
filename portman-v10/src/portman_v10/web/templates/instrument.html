@@ -5,12 +5,21 @@
 {% block content %}
   <h1><span class="with-mark">{{ instrument_mark(instrument.name, instrument.logo_url) }}{{ instrument.name }}</span></h1>
   <dl id="instrument-master-data">
+    <dt>Prüfstatus</dt><dd>{{ "Automatisch angelegt – bitte prüfen" if instrument.review_status == "auto_created" else "Geprüft" }}</dd>
+    {% if instrument.created_by_import_id %}<dt>Erzeugender Import</dt><dd><a href="{{ url_for('job_by_import', import_id=instrument.created_by_import_id) }}">{{ instrument.created_by_import_id[:8] }}</a></dd>{% endif %}
     <dt>Art</dt><dd>{{ instrument.type }}</dd>
     <dt>ISIN</dt><dd>{{ instrument.isin }}</dd>
     <dt>WKN</dt><dd>{{ instrument.wkn }}</dd>
     <dt>Weitere Kennungen</dt><dd>{% for value in instrument.identifiers %}{{ value }}{% if not loop.last %}<br>{% endif %}{% else %}keine{% endfor %}</dd>
     <dt>Revision</dt><dd>{{ instrument.revision }}</dd>
   </dl>
+  {% if instrument.review_status == "auto_created" %}
+    <form method="post" action="{{ url_for('confirm_instrument_review', instrument_id=instrument.instrument_id) }}">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="expected_revision" value="{{ instrument.revision }}">
+      <button type="submit">Als geprüft markieren</button>
+    </form>
+  {% endif %}
   <p><a href="{{ url_for('edit_instrument', instrument_id=instrument.instrument_id) }}">Stammdaten bearbeiten</a> · <a href="{{ url_for('instruments_page') }}">Zur Instrumentliste</a></p>
 
   <h2 id="holdings">Bestand am {{ holdings.as_of }}</h2>
@@ -51,6 +60,19 @@
       <p id="history-empty">Keine Änderungstage bis zu diesem Stichtag.</p>
     {% endif %}
   {% endif %}
+
+  <h2 id="result">Kosten und Ergebnis{% if result.as_of %} bis {{ result.as_of }}{% endif %}</h2>
+  {% if result.error %}<p class="error" role="alert">{{ result.error }}</p>{% endif %}
+  {% if result.depots %}
+    <p><small>Exakte Summen der belegten Bestandteile; fehlende Einzelwerte machen eine Zeile unvollständig, sie werden nie als 0 gezählt.</small></p>
+    {% for depot in result.depots %}
+    <h3>{{ depot.name }}</h3>
+    <table class="instrument-result">
+      <thead><tr><th>Position</th><th>Art</th><th class="amount">Betrag</th><th class="amount">Vorgänge</th><th>Stand</th></tr></thead>
+      <tbody>{% for line in depot.lines %}<tr><td>{{ line.label }}</td><td>{{ line.subtype }}</td><td class="amount{% if line.tone %} amount-{{ line.tone }}{% endif %}">{{ line.amount }}</td><td class="amount">{{ line.count }}</td><td>{{ line.completeness }}</td></tr>{% endfor %}</tbody>
+    </table>
+    {% endfor %}
+  {% elif not result.error %}<p>Keine Kosten oder Erträge für dieses Wertpapier belegt.</p>{% endif %}
 
   <h2>Buchungen</h2>
   {% if bookings_error %}<p class="error" role="alert">{{ bookings_error }}</p>{% endif %}

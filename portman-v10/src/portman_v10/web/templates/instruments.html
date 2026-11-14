@@ -7,6 +7,7 @@
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   {% if saved %}<p class="notice" role="status">Art gespeichert: {{ saved }}</p>{% endif %}
   {% if applied is not none %}<p class="notice" role="status" id="figi-applied">{{ applied }} Instrument{% if applied != 1 %}e{% endif %} mit OpenFIGI-Vorschlag aktualisiert.</p>{% endif %}
+  <p><a href="{{ url_for('instruments_page', review='pending') }}">Automatisch angelegte Instrumente prüfen</a> · <a href="{{ url_for('instruments_page') }}">Alle Instrumente</a></p>
   {% if lookup_enabled and rows %}
     <form method="post" action="{{ url_for('instrument_suggestions') }}" class="toolbar" id="figi-all">
       <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
@@ -14,7 +15,7 @@
       <small>Fragt nur ISIN bzw. WKN ab und zeigt die Vorschläge zur Prüfung; gespeichert wird erst nach Auswahl.</small>
     </form>
   {% endif %}
-  <p>{{ rows|length }} Instrument{% if rows|length != 1 %}e{% endif %} im Testprofil. Die Art ist per Auswahl änderbar; Name und Kennungen bleiben unverändert. Import ordnet ausschließlich über ISIN bzw. eindeutige WKN zu.</p>
+  <p>{{ rows|length }} Instrument{% if rows|length != 1 %}e{% endif %}{% if review_filter %} zur Prüfung{% else %} im Testprofil{% endif %}. Die Art ist per Auswahl änderbar; Name und Kennungen bleiben unverändert. Import ordnet ausschließlich über ISIN bzw. eindeutige WKN zu.</p>
   {% if rows %}
     <table id="instrument-list">
       <thead><tr><th><span class="visually-hidden">Logo</span></th><th>Name</th><th>Art</th><th>ISIN</th><th>WKN</th><th>Weitere Kennungen</th><th>Revision</th><th></th></tr></thead>
@@ -22,7 +23,7 @@
         {% for row in rows %}
           <tr id="instrument-{{ row.instrument_id }}">
             <td class="logo-cell">{{ instrument_mark(row.name, row.logo_url) }}</td>
-            <td><a href="{{ url_for('instrument_detail', instrument_id=row.instrument_id) }}">{{ row.name }}</a></td>
+            <td><a href="{{ url_for('instrument_detail', instrument_id=row.instrument_id) }}">{{ row.name }}</a>{% if row.review_status == 'auto_created' %}<br><strong>Automatisch angelegt – bitte prüfen</strong>{% endif %}</td>
             <td>
               <form method="post" action="{{ url_for('save_instrument_type', instrument_id=row.instrument_id) }}">
                 <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">

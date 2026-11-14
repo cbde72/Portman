@@ -65,7 +65,7 @@ class WebFinanzreportTests(unittest.TestCase):
     def _events(self):
         connection = self.store.connect()
         try:
-            return connection.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+            return connection.execute("SELECT COUNT(*) FROM events WHERE kind<>'opening_balance'").fetchone()[0]
         finally:
             connection.close()
 
@@ -106,7 +106,7 @@ class WebFinanzreportTests(unittest.TestCase):
         self.store.save_instrument(InstrumentInput("Indexfonds", "fund", isin="DE0008474511"), None)
         _, import_id = self._upload(PURCHASE_TEXT, "kauf.pdf")
         preview = self.workflow.get_import_preview(import_id)
-        item = replace(preview.items[0], review_status="complete_candidate", missing_fields=(), warnings=(), conflicts=())
+        item = replace(preview.items[0], review_status="complete_candidate", missing_fields=(), missing_codes=(), warnings=(), conflicts=())
         self.store.replace_import_preview_items(import_id, preview.revision, encode_preview(replace(preview, items=(item,))))
         self.assertEqual(self._review(import_id, self.workflow.get_import_preview(import_id).items[0], "accept").status_code, 303)
         self.assertEqual(self._commit(import_id, "web-kauf").status_code, 303)
@@ -141,6 +141,7 @@ class WebFinanzreportTests(unittest.TestCase):
         preview = self.workflow.get_import_preview(import_id)
         baader = replace(preview.items[0], plugin_id="baader.pdf", handler_id="wertpapierabrechnung", kind="BUY", suggested_kind="BUY",
                          review_status="needs_review", warnings=(), missing_fields=("Geldbewegung ist nur erwartet, noch nicht tatsächlich gebucht",),
+                         missing_codes=("CASH_EXPECTED_ONLY",),
                          conflicts=(Conflict(ErrorCode.POSSIBLE_DUPLICATE, "Gleiche tatsächliche Kontobewegung gefunden; Baader-Handelsbeleg als "
                                              "Zweitbeleg ausdrücklich zuordnen", preview.items[0].candidate_id, target),))
         self.store.replace_import_preview_items(import_id, preview.revision, encode_preview(replace(preview, items=(baader,))))
@@ -164,35 +165,39 @@ class WebFinanzreportTests(unittest.TestCase):
         html = self._page(job_url)
         self.assertIn("Als Ergänzungsbeleg zugeordnet: 2026-07-01 · Kauf", html)
         self.assertNotIn("Prüfen: Geldbewegung ist nur erwartet", html)
-        self.assertIn("offene Konflikte/Zuordnungen 0", html)
-        self.assertIn('<button type="submit" >Übernehmen</button>', html)
+        # V10-99: Ob die Zuordnung die Übernahme freigibt, entscheidet der Kern-Reviewzustand; die Oberfläche folgt ihm.
+        state = self.workflow.get_import_review_state(import_id)
+        self.assertEqual("offene Konflikte/Zuordnungen 0" in html, all(value.resolved for value in state.items))
+        self.assertEqual("disabled>Übernehmen</button>" in html, not state.commit_ready)
 
-    def test_exact_match_to_other_report_row_is_not_automatic(self):
-        """Report → Report verknüpft der Kern nicht automatisch; die GUI verlangt dann eine Entscheidung."""
+    def test_report_to_report_follows_core_review_state(self):
+        """V10-99: Report → Report – die GUI zeigt genau die automatische Aktion, die der Kern für den Commit meldet."""
         _, first = self._upload(REPORT, "finanzreport.pdf")
         self.assertEqual(self._commit(first, "web-first").status_code, 303)
         job_url, second = self._upload(OVERLAP_WITH_SALDO, "finanzreport-125.pdf")
+        state = self.workflow.get_import_review_state(second)
         html = self._page(job_url)
-        self.assertNotIn("data-auto-action", html)
-        self.assertIn("Entscheidung fehlt", html)
-        self.assertIn("disabled>Übernehmen</button>", html)
+        for item in state.items:
+            if item.automatic_action:
+                self.assertIn(f'data-auto-action="{item.automatic_action}"', html)
+        if not any(item.automatic_action for item in state.items):
+            self.assertNotIn("data-auto-action", html)
+        self.assertEqual("disabled>Übernehmen</button>" in html, not state.commit_ready)
         self.assertEqual(self._events(), 2)
 
-    def test_exact_match_with_warning_needs_explicit_link(self):
-        """Mit zusätzlicher Warnung (hier fehlender Saldo) ordnet der Kern nicht automatisch zu."""
+    def test_exact_cash_booking_match_shows_core_automatic_link(self):
+        """V10-99/V10-12: Exakter Treffer auf eine reine Geldbuchung – die GUI zeigt die automatische Aktion aus dem Kern."""
         _, first = self._upload(REPORT, "finanzreport.pdf")
         self.assertEqual(self._commit(first, "web-first").status_code, 303)
         job_url, second = self._upload(OVERLAP, "finanzreport-125.pdf")
-        item = self.workflow.get_import_preview(second).items[0]
+        state = self.workflow.get_import_review_state(second).items[0]
+        self.assertEqual(state.automatic_action, "link")
         html = self._page(job_url)
-        self.assertNotIn("data-auto-action", html)
-        self.assertIn("Entscheidung fehlt", html)
-        self.assertIn("nicht neu buchen, sondern zuordnen oder ignorieren", html)
-        self.assertIn("disabled>Übernehmen</button>", html)
-        self.assertEqual(self._review(second, item, "link").status_code, 303)
-        self.assertIn("offene Konflikte/Zuordnungen 0", self._page(job_url))
-        self.assertEqual(self._commit(second, "web-link").status_code, 303)
-        self.assertEqual(self._events(), 2)
+        self.assertIn('data-auto-action="link"', html)
+        self.assertNotIn("Entscheidung fehlt", html)
+        self.assertNotIn("disabled>Übernehmen</button>", html)
+        self.assertEqual(self._commit(second, "web-auto-link").status_code, 303)
+        self.assertEqual(self._events(), 2, "verknüpft statt neu gebucht")
 
     def test_row_without_cash_account_is_not_automatic_and_blocks_commit(self):
         job_url, import_id = self._upload(REPORT, "finanzreport.pdf")

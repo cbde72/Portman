@@ -4,33 +4,36 @@ from io import BytesIO
 import hmac
 import os
 from pathlib import Path
+import re
 import secrets
 from dataclasses import replace as dataclass_replace
+import csv
+import io
 import sqlite3
 import subprocess
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, g, redirect, render_template, request, send_file, session, url_for
+from flask import Flask, Response, abort, current_app, flash, g, redirect, render_template, request, send_file, session, url_for
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from portman_v10.application.contracts import (
-    ApplicationError, CashFlowClassificationInput, CommitImport, ConflictDecision, DocumentUpload, ErrorCode, ExecuteRollback, ImportStart, InstrumentIdentifier,
-    InstrumentInput,
+    ApplicationError, CashFlowClassificationInput, CommitImport, ConflictDecision, DepotCashAccountLinkInput, DocumentUpload, ErrorCode, ExecuteRollback, ImportStart, InstrumentInput,
     RollbackSelection, Search, TransactionPage,
 )
 from portman_v10.application.contracts import AssignCashFlowCategory, CashFlowCategoryInput, CashFlowCategoryRuleInput
-from portman_v10.application.contracts import AccountIdentifier, AccountInput
-from portman_v10.infrastructure.import_workflow import ImportWorkflow
-from portman_v10.infrastructure.parser_adapter import _resolve_instrument
+from portman_v10.application.contracts import ClearCashFlowClassificationInput
+from portman_v10.application.contracts import AssignDocument, DismissDocumentAssignment, ReleaseDocumentAssignments
+from portman_v10.infrastructure.import_workflow import PENDING_REVERSAL_ORIGINAL_MESSAGE, ImportWorkflow, INCOME_TEXT_MATCH_MESSAGE
+from portman_v10.infrastructure.openfigi import FigiLookup, lookup_enabled
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from portman_v10.web.accounts import (
-    CASH_FORM_TYPES, POSITION_FORM_TYPES, SUBTYPE_LABELS, AccountForm, AccountFormError, account_input_from_form, account_rows, form_from_account, form_from_request, reference_options,
+    CASH_FORM_TYPES, POSITION_FORM_TYPES, SUBTYPE_LABELS, AccountForm, AccountFormError, account_groups, account_input_from_form, account_rows, form_from_account, form_from_request, reference_options,
 )
 from portman_v10.web.instruments import (
     INSTRUMENT_TYPE_LABELS, InstrumentForm, InstrumentFormError, form_from_instrument, instrument_input_from_form, safe_return_path,
 )
-from portman_v10.web.logos import LogoCache, normalize_isin
-from portman_v10.web.openfigi import FigiLookup, lookup_enabled
+from portman_v10.web.bank_codes import BANK_CODE_FILE, BankCodeDirectory, compact_iban, german_bank_code, iban_checksum_valid, import_bank_name
+from portman_v10.web.logos import LogoCache, logos_enabled, normalize_isin
 from portman_v10.web.openings import OpeningFormError as FilterInputError
 from portman_v10.web.transactions import (
     COMPLETENESS_LABELS, COMPLETENESS_TONES, KIND_LABELS, filter_from_args, search_from_filter, short_description,
@@ -41,7 +44,7 @@ from portman_v10.web.tax import order_input_from_form as exemption_order_input, 
 from portman_v10.web.instruments import form_from_request as instrument_form_from_request
 from portman_v10.web.openings import OpeningFormError, opening_input_from_form
 from portman_v10.web.overview import STEPS, parse_anchor, shift
-from portman_v10.web.holdings import is_zero, line_view, parse_as_of
+from portman_v10.web.holdings import line_view, parse_as_of
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_REQUEST_BYTES = MAX_UPLOAD_BYTES + 64 * 1024
@@ -92,11 +95,6 @@ def amount_tone(text: str | None) -> str:
     return "" if text.strip("0.") == "" else "positive"
 
 
-def is_zero_text(text: str | None) -> bool:
-    """Kanonischer Dezimaltext gleich null; „Unbekannt“ ist nicht null."""
-    return bool(text) and text != "Unbekannt" and text.lstrip("-").strip("0.") == ""
-
-
 # „Zuletzt importiert“ liest nur die neuesten Importe; offene Importe zählt der Kern (ImportPage.open_count, V10-47).
 RECENT_IMPORT_WINDOW = 5
 # V10-71: Zähler nur abfragen, wenn der Anwendungsvertrag das Feld kennt; sonst kein Zusatzaufruf je Seite.
@@ -142,7 +140,7 @@ def _account_label(workflow: ImportWorkflow, account_id: str | None) -> str:
     if not account_id:
         return "Zuordnung offen"
     try:
-        account = workflow.store.get_account(account_id)
+        account = workflow.get_account(account_id)
     except ApplicationError:
         return "Konto nicht verfügbar"
     return account.name
@@ -173,28 +171,6 @@ def _quantity_text(value) -> str:
     if denominator == 1:
         return value.display(max(twos, fives))
     return f"{value.numerator}/{value.denominator}"
-
-
-BALANCE_TYPE_LABELS = {"opening": "Anfangssaldo", "closing": "Endsaldo"}
-BALANCE_STATUS_LABELS = {"matched": "stimmt mit Bestandsindex überein", "mismatch": "Abweichung", "unknown": "Saldenprüfung entfällt"}
-BALANCE_STATUS_TONES = {"matched": "ok", "mismatch": "danger", "unknown": "neutral"}
-
-
-def _balance_checks(workflow: ImportWorkflow, item):
-    """V10-50: Belegsaldo und Bestandsindex nur anzeigen; keine Korrektur, kein Nachrechnen in der Oberfläche."""
-    return tuple({
-        "type": BALANCE_TYPE_LABELS.get(value.balance_type, value.balance_type),
-        "as_of": value.as_of.isoformat() if value.as_of else "Unbekannt",
-        "account": _account_label(workflow, value.account_id),
-        "reported": value.reported_amount.text if value.reported_amount is not None else "Unbekannt",
-        "indexed": value.indexed_amount.text if value.indexed_amount is not None else "Unbekannt",
-        "currency": value.currency or "",
-        "status_code": value.status,
-        "status": BALANCE_STATUS_LABELS.get(value.status, value.status),
-        "tone": BALANCE_STATUS_TONES.get(value.status, "neutral"),
-        "message": value.message,
-        "evidence": tuple(f"S. {source.page_number or '?'}: {source.excerpt}" for source in value.source_evidence if source.excerpt),
-    } for value in getattr(item, "balance_checks", ()))
 
 
 def _link_target_ids(item) -> tuple[str, ...]:
@@ -232,7 +208,7 @@ def _instrument_summaries(workflow: ImportWorkflow, item):
         master = None
         if movement.instrument_id:
             try:
-                master = workflow.store.get_instrument(movement.instrument_id)
+                master = workflow.get_instrument(movement.instrument_id)
             except ApplicationError:
                 master = None
         name = movement.instrument_name or (master.name if master else None)
@@ -250,7 +226,7 @@ def _instrument_summaries(workflow: ImportWorkflow, item):
         if key in seen:
             continue
         seen.add(key)
-        issue = next((value for value in item.missing_fields if any(word in value.casefold() for word in ("instrument", "isin", "wkn"))), None)
+        issue = next((value for value, code in _missing_pairs(item) if code == "INSTRUMENT_UNRESOLVED"), None)
         summaries.append({
             "label": label,
             "mapping": "Zuordnung offen" if movement.instrument_id is None else "Zugeordnet",
@@ -258,12 +234,16 @@ def _instrument_summaries(workflow: ImportWorkflow, item):
             "create": _create_params(item, name, parsed_isin, parsed_wkn) if movement.instrument_id is None else None,
         })
     if not summaries and (parsed_isin or parsed_wkn or references.get("security_name")):
-        movement_id = next((movement.security_id for movement in item.movements if movement.movement_type == "quantity"), None)
-        instrument_id, issue = _resolve_instrument(workflow.store, parsed_isin, parsed_wkn, movement_id)
+        # V10-100: Instrumentauflösung liefert die Vorschau (instrument_ids); die Oberfläche löst nicht selbst auf.
+        instrument_id = item.instrument_ids[0] if len(item.instrument_ids) == 1 else None
+        issue = None
+        if not instrument_id:
+            issue = next((value for value, code in _missing_pairs(item) if code == "INSTRUMENT_UNRESOLVED"),
+                         "mehrere Instrumente passen" if len(item.instrument_ids) > 1 else None)
         master = None
         if instrument_id:
             try:
-                master = workflow.store.get_instrument(instrument_id)
+                master = workflow.get_instrument(instrument_id)
             except ApplicationError:
                 master = None
         name = references.get("security_name") or (master.name if master else None)
@@ -289,6 +269,8 @@ def _create_params(item, name, isin, wkn):
 # Übertragsvorschläge: Wirksamkeitstage höchstens 3 Tage auseinander (Nutzerentscheidung 10. November 2026).
 TRANSFER_MAX_DAY_DIFFERENCE = 3
 TRANSFER_SUGGESTION_LIMIT = 200
+TRANSFER_BULK_SUGGESTION_LIMIT = 10_000
+ASSIGNMENT_LIMIT = 200
 
 
 REVERSAL_REFERENCE_LABELS = (
@@ -303,6 +285,39 @@ REVERSAL_REFERENCE_LABELS = (
 )
 
 
+def _reversal_targets(workflow: ImportWorkflow, preview, item) -> dict | None:
+    """V10-75: bestätigbare Paare (Originalgutschrift + tatsächliche Belastung) ausschließlich aus dem Kern."""
+    if item.kind != "REVERSAL":
+        return None
+    try:
+        targets = workflow.list_dividend_reversal_targets(preview.import_id, item.candidate_id)
+    except ApplicationError as error:
+        return {"pairs": (), "message": error.message}
+    pairs = []
+    for target in targets:
+        try:
+            instrument = workflow.get_instrument(target.instrument_id).name
+        except ApplicationError:
+            instrument = f"Instrument {target.instrument_id[:8]}"
+        pairs.append({
+            "value": f"{target.original_event_id}|{target.cash_event_id}",
+            "instrument": instrument,
+            "original": {"date": target.original_booking_date.isoformat(), "amount": f"{target.original_amount.text} {target.original_currency}",
+                         "account": _account_label(workflow, target.original_account_id),
+                         "url": url_for("transaction_detail", event_id=target.original_event_id)},
+            "cash": {"date": target.cash_booking_date.isoformat(), "amount": f"{target.cash_amount.text} {target.cash_currency}",
+                     "account": _account_label(workflow, target.cash_account_id),
+                     "url": url_for("transaction_detail", event_id=target.cash_event_id)},
+            "reason": target.match_reason,
+        })
+    pending_original = None if pairs else workflow.pending_reversal_original(preview, item)
+    message = (None if pairs else
+               PENDING_REVERSAL_ORIGINAL_MESSAGE.format(document=pending_original) + "." if pending_original else
+               "Keine bestätigbare Originalgutschrift mit tatsächlicher Kontobelastung gefunden – "
+               "Zuordnung gesperrt. Fehlende Belege zuerst importieren oder den Storno ignorieren.")
+    return {"pairs": tuple(pairs), "message": message}
+
+
 def _reversal_summary(item) -> dict | None:
     """Belegter Stornobezug aus den Vorschau-Referenzen; nur Anzeige, V10 verknüpft noch nicht automatisch."""
     references = dict(item.references)
@@ -311,6 +326,39 @@ def _reversal_summary(item) -> dict | None:
         return None
     original = references.get("reversal_original_reference")
     return {"facts": facts, "search_url": url_for("transactions_page", q=original) if original else None}
+
+
+def _instrument_identity(instrument) -> dict:
+    """ISIN, WKN und Ticker aus dem Instrumentstammsatz; nur gespeicherte Kennungen, nichts ergänzt."""
+    if instrument is None:
+        return {"isin": None, "wkn": None, "ticker": None}
+    tickers = sorted((value.value, value.context) for value in instrument.identifiers
+                     if value.identifier_type.casefold() == "ticker")
+    ticker = None
+    if tickers:
+        value, context = tickers[0]
+        ticker = value if context.casefold() in ("", "standard") else f"{value} ({context})"
+    return {"isin": instrument.isin, "wkn": instrument.wkn, "ticker": ticker}
+
+
+ENTRY_PRICE_DISPLAY_SCALE = 4
+
+
+def _rational_money_view(value, currency) -> dict | None:
+    """Exakter Kernwert (rational); nicht abbrechende Brüche nur zur Anzeige gerundet und mit „≈“ gekennzeichnet."""
+    if value is None:
+        return None
+    exact = _quantity_text(value)
+    if "/" in exact:
+        return {"text": "≈ " + value.display(ENTRY_PRICE_DISPLAY_SCALE), "currency": currency or "", "tone": "", "title": f"exakt {exact}"}
+    return {"text": exact, "currency": currency or "", "tone": ""}
+
+
+def _money_view(value, currency, *, signed=False) -> dict | None:
+    """Belegter Betrag laut Report als exakter Dezimaltext; fehlend bleibt None (Anzeige „unbekannt“), nie 0."""
+    if value is None:
+        return None
+    return {"text": value.text, "currency": currency or "", "tone": amount_tone(value.text) if signed else ""}
 
 
 def _parser_event_number(candidate_id: str) -> str | None:
@@ -366,8 +414,157 @@ def _document_warning_views(preview) -> tuple[dict, ...]:
     return tuple(views)
 
 
+EVENT_ID_PATTERN = re.compile(r"\bevent-[0-9a-f]{6,64}\b")
+
+
+def _duplicate_compare_links(preview, item, warnings) -> dict[str, str]:
+    """Prüfzeile → Vergleichsseite, wenn eine Dublettenmeldung genau zwei Kandidaten derselben Vorschau nennt.
+
+    Die Ereigniskennungen stammen aus der Parsermeldung; ohne zwei eindeutig vorhandene Kandidaten kein Link (nur Anzeige).
+    """
+    candidates = {value.candidate_id for value in preview.items}
+    links = {}
+    for value in warnings:
+        if value.code != "POSSIBLE_DUPLICATE":
+            continue
+        event_ids = tuple(dict.fromkeys(EVENT_ID_PATTERN.findall(value.message)))
+        if len(event_ids) != 2:
+            continue
+        pair = tuple(f"{item.document_id}:{event_id}" for event_id in event_ids)
+        if all(candidate in candidates for candidate in pair):
+            links[f"Prüfen: {value.message}"] = url_for("compare_candidates", import_id=preview.import_id, a=pair[0], b=pair[1])
+    return links
+
+
+COMPARE_FIELDS = (
+    ("event_number", "Event"), ("kind", "Vorgang"), ("status", "Prüfstatus"), ("decision_status", "Entscheidung"),
+    ("source_name", "Quelle"), ("counterparty", "Gegenpartei"), ("purpose", "Verwendungszweck"),
+)
+
+
+def _compare_rows(left: dict, right: dict) -> tuple[dict, ...]:
+    """Feldweise Gegenüberstellung zweier aufbereiteter Kandidaten; „differs“ nur zur Hervorhebung, keine Fachentscheidung."""
+    def text(value):
+        return "" if value is None else str(value)
+
+    def lines(values):
+        return "\n".join(values)
+
+    def movements(view):
+        return lines(f"{m['type']} · {m['date']} · {m['account']} · {m['amount']} {m['unit']}".strip() for m in view["movements"])
+
+    def dates(view):
+        return lines(f"{d['meaning']}: {d['value']}" for d in view["dates"])
+
+    def references(view):
+        return lines(f"{key}: {value}" for key, value in view["references"])
+
+    def components(view):
+        return lines(f"{c['category']}/{c['kind']}: {c['amount']} {c['currency']}".strip() for c in view["components"])
+
+    rows = [(label, text(left.get(key)), text(right.get(key))) for key, label in COMPARE_FIELDS]
+    rows += [
+        ("Bewegungen", movements(left), movements(right)),
+        ("Datumsangaben", dates(left), dates(right)),
+        ("Referenzen", references(left), references(right)),
+        ("Gebühren/Steuern/Details", components(left), components(right)),
+        ("Originaltext", text(left.get("original_text")), text(right.get("original_text"))),
+    ]
+    return tuple({"label": label, "left": a or "–", "right": b or "–", "differs": a != b} for label, a, b in rows)
+
+
+def _report_section_views(preview, accounts) -> tuple[dict, ...]:
+    """Offene Kontoabschnitte historischer Finanzreports je Beleg, einmal statt an jeder Buchung (nur Anzeige).
+
+    Vorschläge kommen aus der Vorschau (Anwendungslogik); hier werden sie nur benannt und zuerst gelistet.
+    """
+    by_key: dict[tuple, dict] = {}
+    for item in preview.items:
+        for movement in item.movements:
+            if (movement.movement_type != "cash" or movement.account_id or not movement.report_section
+                    or not movement.account_context or movement.account_assignment != "unresolved"):
+                continue
+            key = (item.document_id, movement.account_context, movement.report_section)
+            view = by_key.setdefault(key, {
+                "document_name": item.document_name or item.document_id, "candidate_id": item.candidate_id,
+                "number": movement.report_section.partition("/")[0], "section": movement.report_section.partition("/")[2],
+                "suggestions": dict.fromkeys(movement.account_suggestions), "bookings": set()})
+            view["bookings"].add(item.candidate_id)
+    if not by_key:
+        return ()
+    cash = sorted((value for value in accounts if value.kind == "cash"), key=lambda value: value.name.casefold())
+    views = []
+    for view in by_key.values():
+        suggested = [account for account in cash if account.account_id in view["suggestions"]]
+        others = [account for account in cash if account.account_id not in view["suggestions"]]
+        options = tuple({"value": f"{account.account_id}|{account.revision}",
+                         "label": account.name + (f" · {account.institution}" if account.institution else "")
+                                  + ("" if account.active else " · inaktiv"),
+                         "ibans": ", ".join(item.value for item in account.identifiers if item.identifier_type.casefold() == "iban"),
+                         "suggested": account in suggested}
+                        for account in (*suggested, *others))
+        views.append({"document_name": view["document_name"], "candidate_id": view["candidate_id"], "number": view["number"],
+                      "section": view["section"], "bookings": len(view["bookings"]), "options": options,
+                      "preselect": options[0]["value"] if len(suggested) == 1 else None,
+                      "suggestions": len(suggested)})
+    return tuple(views)
+
+
+def _account_section_chain_views(preview, accounts) -> tuple[dict, ...]:
+    """Bereitet Kern-Saldenketten für die Reportfolge auf, ohne Salden neu zu berechnen."""
+    account_names = {account.account_id: account.name for account in accounts}
+    document_names = {document.document_id: document.name for document in preview.documents}
+    status_labels = {
+        "matched": "Saldo passt",
+        "mismatch": "Saldoabweichung",
+        "gap": "Lücke in der Reportfolge",
+        "unknown": "Kein Vergleich verfügbar",
+    }
+    rows = []
+    for document in preview.documents:
+        for section in document.account_sections:
+            if not (section.opening_date or section.opening_balance or section.previous_closing_date
+                    or section.previous_closing_balance or section.chain_status != "unknown"):
+                continue
+            if section.card_last_four:
+                name = f"Kreditkarte ···· {section.card_last_four}"
+            elif section.account_id and section.account_id in account_names:
+                name = account_names[section.account_id]
+            elif section.report_section:
+                name = section.report_section.partition("/")[2] or section.report_section
+            else:
+                name = "Kontoabschnitt ohne Zuordnung"
+            previous = "Unbekannt"
+            if section.previous_closing_date or section.previous_closing_balance:
+                previous = " ".join(value for value in (
+                    section.previous_closing_date.isoformat() if section.previous_closing_date else None,
+                    section.previous_closing_balance.text if section.previous_closing_balance else None,
+                    section.currency,
+                ) if value)
+            opening = " ".join(value for value in (
+                section.opening_date.isoformat() if section.opening_date else None,
+                section.opening_balance.text if section.opening_balance else None,
+                section.currency,
+            ) if value) or "Unbekannt"
+            rows.append({
+                "document_name": document_names.get(document.document_id, document.document_id),
+                "account_name": name,
+                "previous_closing": previous,
+                "opening": opening,
+                "status": status_labels.get(section.chain_status, section.chain_status),
+                "message": section.chain_message or "",
+                "chain_status": section.chain_status,
+            })
+    return tuple(rows)
+
+
 SHARED_WARNING_BLOCKER = ("Belegmeldungen (oben unter „Meldungen zum Beleg“) verhindern die automatische Neuanlage. "
                           "Bereits gebucht? Bestehender Buchung zuordnen. Sonst „Ignorieren“ und den Beleg nach Klärung erneut importieren.")
+
+
+def _balance_only(item) -> bool:
+    """Informationskandidat, den der Parseradapter nur für die Saldenprüfung eines Kontos ohne Buchungen anlegt."""
+    return item.review_status == "information" and not item.movements and ":balance:" in item.candidate_id
 
 
 def _present_preview(workflow: ImportWorkflow, preview):
@@ -375,16 +572,22 @@ def _present_preview(workflow: ImportWorkflow, preview):
     shared_warnings = _shared_document_warnings(preview)
     decisions = {value.candidate_id: value.decision.decision for value in preview.decisions}
     decided_targets = {value.candidate_id: value.decision.target_id for value in preview.decisions if value.decision.decision == "link"}
-    auto = _auto_actions(workflow, preview)
+    review = _review_items(workflow, preview)
+    auto = _auto_actions(workflow, preview, review)
     decision_labels = {"accept": "Kandidat angenommen", "link": "Als Ergänzungsbeleg zugeordnet", "ignore": "Kandidat ignoriert",
                        "accept_unmatched": "Als neue Buchung ohne Bankreferenz vorgemerkt"}
     for item in preview.items:
+        if _balance_only(item):
+            continue  # reiner Träger der Saldenprüfung; die Saldenprüfung wird beim Import nicht angezeigt
         movements = []
         for movement in item.movements:
             movement_checks = ()
             if movement.account_id is None:
                 kind = "Depot" if movement.movement_type == "quantity" else "Geldkonto"
                 movement_checks = (f"Prüfen: {kind} nicht zugeordnet",)
+                if movement.movement_type == "cash" and movement.report_section and movement.account_context:
+                    movement_checks = (f"Prüfen: {kind} nicht zugeordnet – Abschnitt „{movement.report_section.partition('/')[2]}“ "
+                                       "oben unter „Kontoabschnitte ohne Kontozuordnung“ zuordnen",)
             movements.append({
                 "type": "Geldbewegung" if movement.movement_type == "cash" else "Mengenbewegung",
                 "date": movement.date.isoformat() if movement.date else "Unbekannt",
@@ -426,7 +629,7 @@ def _present_preview(workflow: ImportWorkflow, preview):
         document_shared = shared_warnings.get(item.document_id, set())
         own_warnings = [value for value in item.warnings if value not in document_shared]
         if (unmatched_blocker and document_shared and not item.conflicts and item.movements and all(m.account_id for m in item.movements)
-                and all(_is_bank_reference_point(value) for value in item.missing_fields)
+                and _missing_codes_of(item) <= {"BANK_REFERENCE_MISSING"}
                 and all(value.code == "FINANZREPORT_NO_MATCH" for value in own_warnings)):
             unmatched_blocker = SHARED_WARNING_BLOCKER
         auto_action = auto.get(item.candidate_id)
@@ -434,16 +637,30 @@ def _present_preview(workflow: ImportWorkflow, preview):
         waived = finanzreport and (decisions.get(item.candidate_id) in FINANZREPORT_DECISIONS or auto_action is not None)
         baader_linked = baader and decisions.get(item.candidate_id) == "link" and _baader_linkable(item)
         # Reportzeilen haben nie eine Bankreferenz; das erklärt der Hinweis „Referenzlose Reportzeile“ an der Karte.
-        checks = list(f"Prüfen: {value}" for value in item.missing_fields
-                      if not ((waived or finanzreport) and _is_bank_reference_point(value)) and not (baader_linked and value == EXPECTED_ONLY_MISSING))
+        checks = list(f"Prüfen: {value}" for value, code in _missing_pairs(item)
+                      if not ((waived or finanzreport) and code == "BANK_REFERENCE_MISSING")
+                      and not (baader_linked and code == "CASH_EXPECTED_ONLY"))
         linked = _link_resolves_conflicts(item, decisions.get(item.candidate_id))
         if not linked and auto_action != "link":
             # Nach „Als Ergänzungsbeleg zuordnen“ ist der Dublettenhinweis geklärt; die Entscheidung steht darüber.
             checks.extend(f"Prüfen: {value.message}" for value in item.conflicts)
         # Der Kein-Treffer-Hinweis begründet die automatische Neuanlage; er steht dort statt als Prüfpunkt.
         # Belegweite Meldungen stehen einmal beim Beleg; Kein-Treffer ist bei Reportzeilen Begründung, kein eigener Prüfpunkt.
-        checks.extend(f"Prüfen: {value.message}" for value in own_warnings if value.severity in {"WARNING", "ERROR"}
-                      and not ((auto_action == "create" or finanzreport) and value.code == "FINANZREPORT_NO_MATCH"))
+        core_state = review.get(item.candidate_id)
+        # V10-99: Ist der Kandidat laut Kern erledigt, sind Warnungen nur noch Hinweise (z. B. „Kein Treffer“ als
+        # Begründung der Neuanlage), keine roten Prüfpunkte.
+        core_resolved = core_state is not None and core_state.resolved and decisions.get(item.candidate_id) != "ignore"
+        relevant = [value for value in own_warnings if value.severity in {"WARNING", "ERROR"}
+                    and not ((auto_action == "create" or finanzreport) and value.code == "FINANZREPORT_NO_MATCH")]
+        # Ein offen abgelegter Zweitbeleg (V10-117) behält Dublettenhinweise als Prüfpunkt mit Vergleichsfenster.
+        notices = [value.message for value in relevant if core_resolved and value.severity == "WARNING"
+                   and not (auto_action == "park" and value.code == "POSSIBLE_DUPLICATE")]
+        checks.extend(f"Prüfen: {value.message}" for value in relevant if value.message not in notices)
+        if _core_blocked(core_state, item.candidate_id in decisions) and core_state.blocker_message and decisions.get(item.candidate_id) != "ignore" \
+                and not any(core_state.blocker_message in value for value in checks):
+            # V10-99: Sperrgrund, den nur der Kern kennt (z. B. gleiche Bankreferenz in mehreren Belegen dieses Imports).
+            checks.append(f"Prüfen: {core_state.blocker_message}")
+        check_links = _duplicate_compare_links(preview, item, own_warnings)
         decision_missing = item.review_status not in NO_DECISION_STATUSES and item.candidate_id not in decisions and auto_action is None
         ignored = decisions.get(item.candidate_id) == "ignore"
         if ignored:
@@ -462,23 +679,45 @@ def _present_preview(workflow: ImportWorkflow, preview):
                           if _baader_linkable(item) else
                           "Prüfen: Entscheidung fehlt – keine passende vorhandene Kauf-/Verkaufsbuchung; Baader-Abrechnung bucht nicht selbst, „Ignorieren“ wählen")
         elif decision_missing and item.review_status in IGNORE_ONLY_STATUSES:
-            checks.insert(0, "Prüfen: Entscheidung fehlt – Vorgangstyp nicht freigegeben; „Ignorieren“ wählen, um die übrigen Kandidaten zu übernehmen")
+            state = review.get(item.candidate_id)
+            if state is not None and "accept" in state.allowed_actions:
+                checks.insert(0, "Prüfen: Entscheidung fehlt – Depotbestand laut Report annehmen oder ignorieren"
+                              if _is_report_snapshot(item) else
+                              "Prüfen: Entscheidung fehlt – „Kandidat prüfen / annehmen“ oder „Ignorieren“ wählen")
+            else:
+                reason = (state.blocker_message if state is not None and state.blocker_code != "HANDLER_NOT_RELEASED"
+                          and state.blocker_message else "Vorgangstyp nicht freigegeben")
+                checks.insert(0, f"Prüfen: Entscheidung fehlt – {reason}; „Ignorieren“ wählen, um die übrigen Kandidaten zu übernehmen")
         elif decision_missing:
             checks.insert(0, "Prüfen: Entscheidung fehlt – „Kandidat prüfen / annehmen“ oder „Ignorieren“ wählen")
         link_targets = _link_targets(workflow, item)
         if decision_missing and len(link_targets) > 1:
             checks.append(f"Prüfen: {len(link_targets)} mögliche Zielbuchungen – beim Zuordnen genau eine auswählen")
-        balance_checks = _balance_checks(workflow, item)
-        if not ignored:
-            checks.extend(f"Prüfen: Saldenabweichung – {value['message']}" for value in balance_checks if value["status_code"] == "mismatch")
         auto_notice = None
         if auto_action == "create":
             auto_notice = ("Kein Treffer: Diese Zeile wird beim Übernehmen automatisch als neue Buchung angelegt. "
                            "Ist sie bereits gebucht, „Ignorieren“ oder einer Buchung zuordnen.")
+        elif auto_action == "link" and any(value.message.startswith("Diese Belegzeile ist bereits") for value in item.conflicts):
+            target = link_targets[0]["label"] if link_targets else "vorhandene Buchung"
+            auto_notice = (f"Bereits übernommen: Diese Zeile derselben Datei ist schon {target} zugeordnet. "
+                           "Beim Übernehmen wird nichts doppelt gebucht.")
+        elif auto_action == "link" and any(value.message == INCOME_TEXT_MATCH_MESSAGE for value in item.conflicts):
+            target = link_targets[0]["label"] if link_targets else "vorhandene Buchung"
+            auto_notice = (f"Buchungstext-Treffer: Betrag und Wertpapier dieser Gutschrift stehen im Originalbuchungstext von {target} "
+                           "(Steuerabzug höchstens 26,375 %). Beim Übernehmen wird der Beleg automatisch als Zweitbeleg zugeordnet; "
+                           "der gebuchte Betrag bleibt, keine neue Buchung.")
         elif auto_action == "link":
             target = link_targets[0]["label"] if link_targets else "vorhandene Buchung"
             auto_notice = (f"Einziger exakter Treffer: Diese Zeile wird beim Übernehmen automatisch als Zweitbeleg zugeordnet zu {target}. "
                            "Der Kern prüft die Zuordnung dabei erneut; keine neue Buchung.")
+        elif auto_action == "accept":
+            auto_notice = ("Ohne Warnung: Dieser Kandidat wird beim Übernehmen automatisch angenommen"
+                           + (" (Depotbestand laut Report)." if _is_report_snapshot(item) else ".")
+                           + " „Ignorieren“ verhindert die Übernahme.")
+        elif auto_action == "park":
+            auto_notice = ("Kein sicherer Treffer: Dieser Beleg wird beim Übernehmen nicht gebucht, sondern als offener Beleg abgelegt "
+                           "und unter „Belege“ einer Finanzreport-Buchung zugeordnet (V10-117). "
+                           "„Kandidat prüfen / annehmen“ bucht ihn ausnahmsweise direkt.")
         snapshot = getattr(item, "report_snapshot", None)
         report_snapshot = None
         if snapshot is not None:
@@ -487,7 +726,7 @@ def _present_preview(workflow: ImportWorkflow, preview):
                 instrument_name = position.security_name or "Wertpapier nicht erkannt"
                 if position.instrument_id:
                     try:
-                        instrument_name = workflow.store.get_instrument(position.instrument_id).name
+                        instrument_name = workflow.get_instrument(position.instrument_id).name
                     except ApplicationError:
                         pass
                 snapshot_positions.append({
@@ -523,14 +762,19 @@ def _present_preview(workflow: ImportWorkflow, preview):
             "baader": baader,
             "baader_linkable": _baader_linkable(item),
             "link_targets": link_targets,
-            "balance_checks": balance_checks,
             "candidate_id": item.candidate_id,
             "event_number": _parser_event_number(item.candidate_id),
+            "check_links": check_links,
+            "document_id": item.document_id,
             "source_name": (item.document_name or "").strip() or None,
             "source_url": url_for("open_document", document_id=item.document_id) if item.document_id else None,
             "reversal": _reversal_summary(item),
+            "reversal_targets": _reversal_targets(workflow, preview, item),
             "candidate_revision": item.revision,
             "decision": decisions.get(item.candidate_id),
+            # V10-99: Annehmen nur anbieten, wenn der Kern es für diesen Kandidaten erlaubt.
+            "core_accept": bool(review.get(item.candidate_id) and "accept" in review[item.candidate_id].allowed_actions),
+            "is_snapshot": _is_report_snapshot(item),
             "finanzreport": finanzreport,
             "unmatched_blocker": unmatched_blocker,
             "blocker_in_checks": blocker_in_checks,
@@ -550,6 +794,7 @@ def _present_preview(workflow: ImportWorkflow, preview):
             "depot_assignment": _depot_assignment(item),
             "missing": item.missing_fields,
             "checks": tuple(dict.fromkeys(checks)),
+            "notices": tuple(dict.fromkeys(notices)),
             "original_text": item.original_text or "",
         })
     return tuple(presented)
@@ -575,6 +820,22 @@ def _is_bank_reference_point(text: str) -> bool:
     return text.startswith("Bankreferenz fehlt")
 
 
+
+def _missing_pairs(item) -> tuple[tuple[str, str], ...]:
+    """V10-99: Prüfgrund mit stabilem Kerncode (PreviewItem.missing_codes); ältere Vorschauen ohne Codes werden nur für die
+    bekannten Fälle über den Text eingeordnet, alles andere bleibt UNKNOWN."""
+    fields = tuple(item.missing_fields)
+    codes = tuple(getattr(item, "missing_codes", ()) or ())
+    if len(codes) == len(fields) and codes:
+        return tuple(zip(fields, codes))
+    return tuple((text, "BANK_REFERENCE_MISSING" if _is_bank_reference_point(text)
+                  else "CASH_EXPECTED_ONLY" if text == EXPECTED_ONLY_MISSING else "UNKNOWN") for text in fields)
+
+
+def _missing_codes_of(item) -> set[str]:
+    return {code for _text, code in _missing_pairs(item)}
+
+
 BANK_REFERENCE_MISSING = "Bankreferenz fehlt oder ist nicht eindeutig; Dubletten können nicht sicher automatisch zugeordnet werden"
 EXPECTED_ONLY_MISSING = "Geldbewegung ist nur erwartet, noch nicht tatsächlich gebucht"
 BAADER_TRADES = frozenset({("baader.pdf", "wertpapierabrechnung", "BUY"), ("baader.pdf", "wertpapierabrechnung", "SELL")})
@@ -584,50 +845,44 @@ def _no_match_warning(item) -> bool:
     return len(item.warnings) == 1 and item.warnings[0].code == "FINANZREPORT_NO_MATCH"
 
 
-# Automatisch zuordenbar ist eine Reportzeile nur als Zweitbeleg zu einer bestätigten Wertpapier-/Ertragsbuchung (SQLiteStore).
-AUTO_LINK_TARGET_KINDS = frozenset({"BUY", "SELL", "REDEMPTION", "DIVIDEND"})
+AUTO_ACTION_TABLE_LABELS = {"create": "automatisch: neue Buchung", "link": "automatisch: Zweitbeleg"}
 
 
-def _event_kind(workflow: ImportWorkflow, event_id: str) -> str | None:
-    try:
-        return workflow.get_transaction(event_id).summary.kind
-    except (ApplicationError, AttributeError):
-        return None
+def _review_items(workflow: ImportWorkflow, preview) -> dict:
+    """V10-99: Kern-Reviewzustand je Kandidat (erlaubte Aktionen, automatische Aktion, Sperrgrund).
 
-
-def _auto_actions(workflow: ImportWorkflow, preview) -> dict[str, str]:
-    """Automatische Commit-Aktion je unentschiedenem Kandidaten; einmal je Seitenaufbau berechnet."""
-    decided = {value.candidate_id for value in preview.decisions}
-    result = {}
-    for item in preview.items:
-        if item.candidate_id in decided:
-            continue
-        action = _auto_action(item, lambda event_id: _event_kind(workflow, event_id))
-        if action:
-            result[item.candidate_id] = action
-    return result
-
-
-def _auto_action(item, kind_of=None) -> str | None:
-    """Was commit_import ohne Entscheidung tut: "create" (Kein Treffer) oder "link" (einziger exakter Treffer).
-
-    Spiegelt nur die sichtbaren Vorschaubedingungen aus SQLiteStore (Schnittstelle.md); Belegherkunft des Ziels prüft
-    erst der Commit verbindlich. Ohne kind_of wird keine automatische Zuordnung angenommen.
+    Gehört der Zustand zu einer anderen Vorschaurevision oder ist er nicht lesbar, liefert die Funktion nichts; die
+    Oberfläche bietet dann nur die vorsichtigen Standardaktionen an, verbindlich bleibt der Commit.
     """
-    references = dict(item.references)
-    if (not _is_finanzreport_row(item) or set(item.missing_fields) != {BANK_REFERENCE_MISSING}
-            or references.get("bank_reference_status") == "RECOGNIZED" or references.get("bank_reference")):
-        return None
-    if _no_match_warning(item) and not item.conflicts and len(item.movements) == 1:
-        movement = item.movements[0]
-        if (movement.movement_type == "cash" and movement.amount is not None and movement.amount.text != "0" and movement.currency
-                and movement.account_id and movement.date and movement.status == "ACTUAL"):
-            return "create"
-    if (kind_of is not None and not item.warnings and len(item.conflicts) == 1
-            and item.conflicts[0].code == ErrorCode.POSSIBLE_DUPLICATE and item.conflicts[0].related_event_id
-            and kind_of(item.conflicts[0].related_event_id) in AUTO_LINK_TARGET_KINDS):
-        return "link"
-    return None
+    try:
+        review = workflow.get_import_review_state(preview.import_id)
+    except ApplicationError:
+        return {}
+    except Exception:  # Kernfehler darf die Vorschauseite nicht abbrechen; Commit prüft weiter verbindlich.
+        current_app.logger.exception("get_import_review_state fehlgeschlagen; keine Kernaktionen angezeigt")
+        return {}
+    if review.preview_revision != preview.revision:
+        return {}
+    return {state.candidate_id: state for state in review.items}
+
+
+def _auto_actions(workflow: ImportWorkflow, preview, review: dict | None = None) -> dict[str, str]:
+    """V10-99: automatische Commit-Aktion je unentschiedenem Kandidaten aus get_import_review_state (Kernprädikate)."""
+    review = _review_items(workflow, preview) if review is None else review
+    return {state.candidate_id: state.automatic_action for state in review.values()
+            if state.automatic_action and state.decision is None}
+
+
+def _is_report_snapshot(item) -> bool:
+    return getattr(item, "report_snapshot", None) is not None
+
+
+def _bulk_snapshots(preview, review: dict) -> tuple:
+    """Depotbestände laut Report, die der Kern ohne weitere Klärung annehmen lässt (ausdrückliche Sammelannahme)."""
+    decided = {value.candidate_id for value in preview.decisions}
+    return tuple(item for item in preview.items if item.candidate_id not in decided and _is_report_snapshot(item)
+                 and item.candidate_id in review and "accept" in review[item.candidate_id].allowed_actions
+                 and not item.missing_fields and not item.conflicts)
 
 
 def _is_baader_trade(item) -> bool:
@@ -637,7 +892,7 @@ def _is_baader_trade(item) -> bool:
 def _baader_linkable(item) -> bool:
     """V10-31: Baader-Abrechnung nur als Zweitbeleg zu einer vorhandenen Kauf-/Verkaufsbuchung zuordenbar."""
     return (_is_baader_trade(item) and item.review_status == "needs_review" and not item.warnings
-            and set(item.missing_fields) == {EXPECTED_ONLY_MISSING}
+            and _missing_codes_of(item) == {"CASH_EXPECTED_ONLY"}
             and any(value.code == ErrorCode.POSSIBLE_DUPLICATE and value.related_event_id for value in item.conflicts))
 
 
@@ -653,15 +908,22 @@ def _unmatched_blocker(item) -> str | None:
     if not item.movements[0].account_id:
         return ("Geldkonto nicht zugeordnet – Konto mit passender Kennung unter „Konten & Depots“ anlegen bzw. ergänzen "
                 "und die Vorschau neu erstellen, oder die Zeile ignorieren.")
-    if any(not _is_bank_reference_point(value) for value in item.missing_fields) or (item.warnings and not _no_match_warning(item)):
+    if _missing_codes_of(item) - {"BANK_REFERENCE_MISSING"} or (item.warnings and not _no_match_warning(item)):
         return "Außer der fehlenden Bankreferenz sind weitere Angaben offen."
     if not _no_match_warning(item):
         return "Die Vorschau enthält keine Kein-Treffer-Prüfung – „Vorschau aktualisieren“ wählen oder die Zeile ignorieren."
     return None
 
 
-def _resolved(item, decision: str | None, auto_action: str | None = None) -> bool:
-    """Blockiert dieser Kandidat die Übernahme nicht mehr? Spiegelt nur die Entscheidungswirkung; commit_import prüft verbindlich."""
+def _resolved(item, decision: str | None, auto_action: str | None = None, state=None) -> bool:
+    """Blockiert dieser Kandidat die Übernahme nicht mehr? Spiegelt nur die Entscheidungswirkung; commit_import prüft verbindlich.
+
+    V10-99: Meldet der Kern-Reviewzustand den Kandidaten als erledigt (z. B. angenommener Depotbestand), gilt er als erledigt.
+    """
+    if state is not None and state.resolved:
+        return True
+    if _core_blocked(state, decision is not None):
+        return False  # Kern meldet einen Sperrgrund (z. B. gleiche Bankreferenz im selben Import); Commit würde ablehnen
     if decision == "ignore":
         return True
     if decision is None and auto_action:
@@ -672,7 +934,7 @@ def _resolved(item, decision: str | None, auto_action: str | None = None) -> boo
     status_ok = item.review_status == "complete_candidate"
     if _is_finanzreport_row(item) and decision in FINANZREPORT_DECISIONS:
         # Referenzlose Reportzeile: die ausdrückliche Entscheidung ersetzt die fehlende Bankreferenz.
-        missing = tuple(value for value in missing if not _is_bank_reference_point(value))
+        missing = tuple(value for value, code in _missing_pairs(item) if code != "BANK_REFERENCE_MISSING")
         status_ok = True
     conflicts_ok = not item.conflicts or _link_resolves_conflicts(item, decision)
     return not missing and status_ok and conflicts_ok
@@ -685,44 +947,100 @@ def _bulk_unmatched(preview, auto=None):
                  and _is_finanzreport_row(item) and _unmatched_blocker(item) is None and item.candidate_id not in (auto or {}))
 
 
-def _bulk_acceptable(preview):
-    """Kandidaten, die „Alle annehmen“ erfassen darf: vollständig, konfliktfrei, noch ohne Entscheidung."""
+def _core_blocked(state, decided: bool) -> bool:
+    """V10-99: Kern sperrt den Kandidaten trotz Entscheidung, oder er ist laut Kern eine mögliche Dublette im Import.
+
+    Bei unentschiedenen Kandidaten ist `blocker_code` sonst oft nur ein Hinweis (warum nicht automatisch); dann zählt
+    weiter die eigene Vollständigkeitsprüfung samt automatischer Annahme beim Übernehmen.
+    """
+    if state is None or state.resolved or not state.blocker_code or state.blocker_code == "STALE_REVISION":
+        return False
+    if state.blocker_code == "POSSIBLE_DUPLICATE":
+        return True
+    if "accept" in state.allowed_actions:
+        return False
+    return decided
+
+
+def _bulk_acceptable(preview, review=None):
+    """Kandidaten, die „Alle annehmen“ erfassen darf: vollständig, konfliktfrei, noch ohne Entscheidung, ohne Kern-Sperrgrund."""
     decided = {value.candidate_id for value in preview.decisions}
+    review = review or {}
+    # V10-117: offen abgelegte Zweitbelege (automatische Aktion „park“) nimmt „Alle annehmen“ nicht als Buchung an.
     return tuple(item for item in preview.items if item.candidate_id not in decided and item.review_status == "complete_candidate"
-                 and not item.missing_fields and not item.conflicts)
+                 and not item.missing_fields and not item.conflicts and not _core_blocked(review.get(item.candidate_id), False)
+                 and not (review.get(item.candidate_id) is not None and review[item.candidate_id].automatic_action == "park"))
 
 
-def _bulk_summary(preview, auto=None):
-    ready = len(_bulk_acceptable(preview))
+def _bulk_decisions(preview, review=None):
+    """Alle Kandidaten, die der Kern aktuell ausdrücklich annehmen lässt; sonst offene Kandidaten ignorieren."""
+    review = review or {}
+    existing = {value.candidate_id: value.decision.decision for value in preview.decisions}
+    decisions = []
+    for item in preview.items:
+        if item.review_status in NO_DECISION_STATUSES:
+            continue
+        state = review.get(item.candidate_id)
+        if (state is None or state.automatic_action == "park"
+                or _core_blocked(state, item.candidate_id in existing)):
+            continue
+        if any(value.code == "TRANSFER_ONE_SIDED" for value in item.warnings):
+            continue  # V10-143: einseitiger Depoteingang nur einzeln und ausdrücklich annehmen
+        action = "accept" if "accept" in state.allowed_actions else (
+            "accept_unmatched" if "accept_unmatched" in state.allowed_actions else None)
+        if action and existing.get(item.candidate_id) != action:
+            decisions.append((item, action))
+    return tuple(decisions)
+
+
+def _bulk_ignorable(preview):
+    """Nichtterminale Kandidaten, deren aktuelle Entscheidung noch nicht „ignorieren“ lautet."""
+    existing = {value.candidate_id: value.decision.decision for value in preview.decisions}
+    return tuple(item for item in preview.items if item.review_status not in NO_DECISION_STATUSES
+                 and existing.get(item.candidate_id) != "ignore")
+
+
+def _bulk_summary(preview, auto=None, review=None):
+    ready = len(_bulk_acceptable(preview, review))
     unmatched = len(_bulk_unmatched(preview, auto))
-    return {"ready": ready, "unmatched": unmatched, "others": _preview_summary(preview, auto)["undecided"] - ready - unmatched}
+    ready_ids = {item.candidate_id for item in _bulk_acceptable(preview, review)}
+    snapshots = sum(1 for item in _bulk_snapshots(preview, review or {}) if item.candidate_id not in ready_ids)
+    return {"ready": ready, "unmatched": unmatched, "snapshots": snapshots,
+            "others": max(0, _preview_summary(preview, auto, review)["undecided"] - ready - unmatched),
+            "all_accept": len(_bulk_decisions(preview, review)), "all_ignore": len(_bulk_ignorable(preview))}
 
 
 # Bankkontext der Depotkennung, wie ihn der Parser setzt (comdirect: bank_name fest „comdirect“). Andere Plugins
 # liefern den Kontext nicht in der Vorschau; dort keine Zuordnung anbieten, statt den Kontext zu raten.
+DEPOT_LINK_ROLES = {"settlement": "Verrechnungskonto", "income_credit": "Ertragsgutschrift"}
 DEPOT_CONTEXT_BY_PLUGIN = {"user.comdirect-ertraege": "comdirect", "comdirect.finanzreport": "comdirect"}
 
 
 def _depot_assignment(item) -> dict | None:
     """Unbekannte Depotnummer eines Kandidaten (aus Vorschau, nie aus dem Formular) samt Bankkontext."""
-    number = None
+    number, suggestions, context = None, (), None
     snapshot = getattr(item, "report_snapshot", None)
     if snapshot is not None and not snapshot.depot_account_id and snapshot.depot_number:
-        number = snapshot.depot_number
+        number, suggestions = snapshot.depot_number, snapshot.depot_suggestions
     if number is None:
-        number = next((movement.account_reference for movement in item.movements
-                       if movement.movement_type == "quantity" and not movement.account_id and movement.account_reference), None)
+        movement = next((movement for movement in item.movements
+                         if movement.movement_type == "quantity" and not movement.account_id and movement.account_reference), None)
+        if movement is not None:
+            # V10-100: Bankkontext der Depotnummer liefert die Vorschau je Mengenbewegung.
+            number, suggestions, context = movement.account_reference, movement.account_suggestions, movement.account_context
     if not number:
         return None
-    context = DEPOT_CONTEXT_BY_PLUGIN.get(item.plugin_id or "")
-    return {"number": number, "context": context}
+    # Der Report-Snapshot trägt noch keinen eigenen Kontext; dort nur zur Anzeige die Pluginzuordnung des Kerns spiegeln.
+    context = (context or DEPOT_CONTEXT_BY_PLUGIN.get(item.plugin_id or "") or None)
+    context = context.casefold() if context else None
+    return {"number": number, "context": context, "suggestions": tuple(suggestions)}
 
 
-def _open_candidates(preview, auto=None) -> dict[str, str]:
+def _open_candidates(preview, auto=None, review=None) -> dict[str, str]:
     """Kandidaten, die die Übernahme noch blockieren, in Vorschaureihenfolge: ID → Grund (nur Anzeige)."""
     auto = auto or {}
     decisions = {value.candidate_id: value.decision.decision for value in preview.decisions}
-    ready = {item.candidate_id for item in _bulk_acceptable(preview)}
+    ready = {item.candidate_id for item in _bulk_acceptable(preview, review)}
     result = {}
     for item in preview.items:
         if item.review_status in NO_DECISION_STATUSES or item.candidate_id in ready:
@@ -730,17 +1048,17 @@ def _open_candidates(preview, auto=None) -> dict[str, str]:
         decision = decisions.get(item.candidate_id)
         if decision is None and item.candidate_id not in auto:
             result[item.candidate_id] = "ohne Entscheidung"
-        elif not _resolved(item, decision, auto.get(item.candidate_id)):
+        elif not _resolved(item, decision, auto.get(item.candidate_id), (review or {}).get(item.candidate_id)):
             result[item.candidate_id] = "ungeklärt"
     return result
 
 
-def _candidate_groups(preview, auto=None) -> dict[str, str]:
+def _candidate_groups(preview, auto=None, review=None) -> dict[str, str]:
     """Anzeigegruppe je Kandidat: action (Eingriff nötig), auto (automatisch), done (entschieden), info (keine Buchung)."""
     auto = auto or {}
     decided = {value.candidate_id for value in preview.decisions}
-    open_ids = _open_candidates(preview, auto)
-    ready = {item.candidate_id for item in _bulk_acceptable(preview)}
+    open_ids = _open_candidates(preview, auto, review)
+    ready = {item.candidate_id for item in _bulk_acceptable(preview, review)}
     groups = {}
     for item in preview.items:
         if item.candidate_id in open_ids:
@@ -756,7 +1074,7 @@ def _candidate_groups(preview, auto=None) -> dict[str, str]:
     return groups
 
 
-def _preview_summary(preview, auto=None):
+def _preview_summary(preview, auto=None, review=None):
     auto = auto or {}
     cash = sum(1 for item in preview.items for movement in item.movements if movement.movement_type == "cash")
     quantity = sum(1 for item in preview.items for movement in item.movements if movement.movement_type == "quantity")
@@ -764,12 +1082,12 @@ def _preview_summary(preview, auto=None):
     decided = set(decisions)
     # Information, Fehler und Dateidubletten buchen nichts und brauchen keine Entscheidung; sie blockieren die Übernahme nicht.
     unresolved = sum(1 for item in preview.items if item.review_status not in NO_DECISION_STATUSES
-                     and not _resolved(item, decisions.get(item.candidate_id), auto.get(item.candidate_id)))
+                     and not _resolved(item, decisions.get(item.candidate_id), auto.get(item.candidate_id), (review or {}).get(item.candidate_id)))
     undecided = sum(1 for item in preview.items if item.review_status not in NO_DECISION_STATUSES and item.candidate_id not in decided
                     and item.candidate_id not in auto)
-    auto_accept = len(_bulk_acceptable(preview))
+    auto_accept = len(_bulk_acceptable(preview, review))
     return {"events": len(preview.items), "cash": cash, "quantity": quantity, "unresolved": unresolved, "undecided": undecided,
-            "auto_accept": auto_accept, "pending": undecided - auto_accept}
+            "auto_accept": auto_accept, "pending": undecided}
 
 
 def create_app(
@@ -779,7 +1097,6 @@ def create_app(
     commit: str = "unbekannt",
     profile: str = "isoliertes Web-Testprofil",
     logo_cache: LogoCache | None = None,
-    figi_lookup: FigiLookup | None = None,
 ) -> Flask:
     app = Flask(__name__, template_folder="templates")
     app.config.update(
@@ -802,9 +1119,46 @@ def create_app(
     app.jinja_env.globals["status_tone"] = status_tone
     app.jinja_env.globals["initials"] = initials
     # Logos liegen im selben Profilverzeichnis wie Datenbank und Belege.
-    logos = logo_cache or LogoCache(workflow.storage.root / "logos")
+    logos = logo_cache or LogoCache(workflow.storage.root / "logos", enabled=logos_enabled())
+    app.jinja_env.globals["logos_enabled"] = logos.enabled
     # Ohne ausdrückliche Übergabe kein Online-Abruf; erst main() schaltet OpenFIGI nach Umgebung ein.
-    figi = figi_lookup or FigiLookup(workflow.storage.root / "openfigi", enabled=False)
+
+    bank_codes = BankCodeDirectory(workflow.storage.root / BANK_CODE_FILE)
+
+    def bank_suggestion(iban: str | None) -> dict:
+        """V10-41: Bank/BIC zu einer deutschen IBAN – Prüfziffer lokal, Bankname wie bei vorhandenen Konten derselben BLZ,
+        sonst aus der Bankleitzahlendatei auf den Kontext des Imports gebracht (z. B. „comdirect“)."""
+        value = compact_iban(iban)
+        result = {"iban": value, "checksum": iban_checksum_valid(value) if value else None, "bank_code": None,
+                  "bank": None, "bic": None, "source": None, "file": bank_codes.available}
+        bank_code = german_bank_code(value)
+        if not bank_code:
+            return result
+        result["bank_code"] = bank_code
+        entry = bank_codes.lookup(bank_code)
+        if entry:
+            result["bic"] = entry.bic
+        existing = next((account.institution for account in all_accounts() if account.institution and any(
+            item.identifier_type.casefold() == "iban" and german_bank_code(item.value) == bank_code for item in account.identifiers)), None)
+        if existing:
+            result["bank"], result["source"] = existing, "vorhandenes Konto derselben Bankleitzahl"
+        elif entry:
+            result["bank"] = import_bank_name(entry.short_name) or import_bank_name(entry.name) or entry.short_name
+            result["source"] = f"Bankleitzahlendatei: {entry.name}"
+        return result
+
+    @app.post("/bank-codes/lookup")
+    def bank_code_lookup():
+        """Nur lesend, ohne Netzzugriff: Vorschlag für die Kontenmaske. POST mit Formularschutz, damit die IBAN
+        nicht in URL oder Zugriffsprotokoll landet."""
+        return bank_suggestion(request.form.get("iban", ""))
+
+    def find_job_id(import_id: str) -> str | None:
+        """Job zum Import über die Anwendungsschnittstelle; unbekannt ergibt None (V10-101)."""
+        try:
+            return workflow.get_job_for_import(import_id).job_id
+        except ApplicationError:
+            return None
 
     @app.after_request
     def security_headers(response):
@@ -891,18 +1245,24 @@ def create_app(
         if not valid:
             action = {
                 "review_item": "Prüfentscheidung",
+                "assign_section": "Kontenpflege",
                 "commit_import": "Übernahme",
                 "accept_all_candidates": "Prüfentscheidung",
                 "discard_previews": "Importpflege",
                 "delete_imports_route": "Importlöschung",
                 "refresh_preview": "Übernahme",
                 "save_account": "Kontenpflege",
+                "bank_code_lookup": "Kontenpflege",
                 "save_instrument_type": "Instrumentpflege",
                 "save_instrument": "Instrumentpflege",
                 "suggest_instrument": "Instrumentpflege",
                 "instrument_suggestions": "Instrumentpflege",
                 "apply_instrument_suggestions": "Instrumentpflege",
                 "deactivate_account": "Kontenpflege",
+                "rename_account": "Kontenpflege",
+                "save_depot_cash_link": "Kontenpflege",
+                "close_depot_cash_link": "Kontenpflege",
+                "delete_account": "Kontenpflege",
                 "record_opening": "Kontenpflege",
                 "confirm_transfer": "Buchungspflege",
                 "preview_rollback_route": "Rücknahme",
@@ -979,12 +1339,75 @@ def create_app(
             if message:
                 return index_error(message + (" Es wurde nichts importiert." if prefix else ""), status)
             contents.append((uploaded_file.filename, content))
+        table = 1 if request.form.get("table_preview") == "1" else None
         try:
-            document_ids = [workflow.upload_document(DocumentUpload(name, content)).document.document_id for name, content in contents]
-            job = workflow.start_import(ImportStart(tuple(document_ids)))
+            document_ids = tuple(dict.fromkeys(workflow.upload_document(DocumentUpload(name, content)).document.document_id
+                                               for name, content in contents))
+            choice = duplicate_choice(document_ids, table)
+            if choice is not None:
+                return choice
+            job = workflow.start_import(ImportStart(document_ids))
         except ApplicationError as error:
             return index_error(error.message, upload_status(error))
+        return redirect(url_for("job_page", job_id=job.job_id, table=table), code=303)
+
+    def folder_pairs(document_ids) -> tuple:
+        """V10-130: „Dokument-ID|relativer Ordner“ aus dem Formular; nur für Belege dieses Imports. Normalisiert der Vertrag."""
+        pairs = []
+        for value in request.form.getlist("folder_of"):
+            document_id, separator, folder = value.partition("|")
+            if separator and document_id.strip() in document_ids and folder.strip():
+                pairs.append((document_id.strip(), folder.strip()))
+        return tuple(pairs)
+
+    def duplicate_choice(document_ids, table=None, error=None, status=200):
+        """Bereits importierte Belege: Auswahl „Überspringen“ oder „Überschreiben“ statt eines stillen Doppelimports."""
+        previous = workflow.find_previous_imports(tuple(document_ids))
+        if not previous:
+            return None
+        previous_ids = {value.document_id for value in previous}
+        return render_template(
+            "duplicate_import.html", previous=previous, document_ids=document_ids, folders=folder_pairs(tuple(document_ids)),
+            fresh_count=sum(1 for value in document_ids if value not in previous_ids),
+            data_revision=current_data_revision(0), table=table, error=error,
+            branch=branch, commit=commit, profile=profile,
+            csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
+        ), status
+
+    @app.post("/imports/duplicates")
+    def resolve_duplicate_import():
+        """„Neuen Import überspringen“ oder „Alten Import inklusive Buchungen überschreiben“ (über den Anwendungskern)."""
+        document_ids = tuple(dict.fromkeys(value.strip() for value in request.form.getlist("document_id") if value.strip()))
         table = 1 if request.form.get("table_preview") == "1" else None
+        choice = request.form.get("choice")
+        if not document_ids or choice not in {"skip", "overwrite"}:
+            return index_error("Keine Auswahl getroffen; es wurde nichts importiert.", 400)
+        try:
+            expected = int(request.form["expected_data_revision"])
+        except (KeyError, ValueError):
+            return index_error("Datenstand fehlt; es wurde nichts importiert.", 400)
+        try:
+            if choice == "skip":
+                previous_ids = {value.document_id for value in workflow.find_previous_imports(document_ids)}
+                remaining = tuple(value for value in document_ids if value not in previous_ids)
+                if not remaining:
+                    return redirect(url_for("imports_page", skipped=len(document_ids)), code=303)
+                job = workflow.start_import(ImportStart(remaining, source_folders=folder_pairs(remaining)))
+            else:
+                report = workflow.overwrite_previous_imports(document_ids, expected)
+                job = workflow.start_import(ImportStart(report.document_ids, source_folders=folder_pairs(tuple(report.document_ids))))
+        except ApplicationError as error:
+            if error.code in {ErrorCode.STALE_REVISION, ErrorCode.DEPENDENCY_CONFLICT}:
+                retry = duplicate_choice(document_ids, table, error=error.message, status=409)
+                if retry is not None:
+                    return retry
+            return index_error(error.message, 409 if error.code == ErrorCode.STALE_REVISION else upload_status(error))
+        except sqlite3.OperationalError:
+            current_app.logger.exception("Überspringen/Überschreiben: Datenbank belegt")
+            message = ("Die Datenbank ist gerade belegt, vermutlich läuft noch ein Import. Bitte warten, bis er fertig ist, "
+                       "und dann erneut wählen. Bereits ausgeführte Schritte stehen auf der Importseite.")
+            retry = duplicate_choice(document_ids, table, error=message, status=503)
+            return retry if retry is not None else index_error(message, 503)
         return redirect(url_for("job_page", job_id=job.job_id, table=table), code=303)
 
     @app.post("/documents")
@@ -1011,8 +1434,14 @@ def create_app(
             return index_error("Keine gespeicherten PDF-Dateien für den Import übergeben.", 400)
         if len(document_ids) > MAX_BATCH_FILES:
             return index_error(f"Höchstens {MAX_BATCH_FILES} PDF-Dateien je Import.", 400)
+        table = 1 if request.form.get("table_preview") == "1" else None
         try:
-            job = workflow.start_import(ImportStart(document_ids))
+            choice = duplicate_choice(document_ids, table)
+            if choice is not None:
+                return choice
+            job = workflow.start_import(ImportStart(document_ids, source_folders=folder_pairs(document_ids)))
+        except ValueError as error:
+            return index_error(f"Import nicht gestartet: {error}", 400)
         except ApplicationError as error:
             status = 404 if error.code == ErrorCode.NOT_FOUND else upload_status(error)
             return index_error(f"Import nicht gestartet: {error.message}", status)
@@ -1021,6 +1450,24 @@ def create_app(
     @app.get("/jobs/<job_id>")
     def job_page(job_id: str):
         return render_job(job_id)
+
+    @app.get("/imports/<import_id>/compare")
+    def compare_candidates(import_id: str):
+        """Zwei Kandidaten derselben Vorschau nebeneinander; nur lesend, eigene Fensterseite."""
+        try:
+            preview = workflow.get_import_preview(import_id)
+        except ApplicationError as error:
+            abort(404, description=error.message)
+        wanted = (request.args.get("a", ""), request.args.get("b", ""))
+        presented = {view["candidate_id"]: view for view in _present_preview(workflow, preview)}
+        if wanted[0] == wanted[1] or not all(candidate in presented for candidate in wanted):
+            abort(404, description="Kandidaten nicht in dieser Vorschau gefunden")
+        left, right = (presented[candidate] for candidate in wanted)
+        rows = _compare_rows(left, right)
+        return render_template("compare.html", left=left, right=right, rows=rows, import_id=import_id,
+                               differences=sum(1 for row in rows if row["differs"]),
+                               job_id=find_job_id(import_id),
+                               branch=branch, commit=commit, profile=profile)
 
     @app.get("/jobs/<job_id>/table")
     def import_table(job_id: str):
@@ -1039,12 +1486,14 @@ def create_app(
                     abort(500, description=error.message)
         rows, open_checks = [], 0
         presented = _present_preview(workflow, preview) if preview else ()
+        auto = _auto_actions(workflow, preview) if preview else {}
         for number, item in enumerate(presented, start=1):
             instrument = "; ".join(value["label"] for value in item["instruments"]) if item["instruments"] else ""
             ignored = item["decision"] == "ignore"
             if item["checks"]:
                 open_checks += 1
-            base = {"number": number, "kind": item["kind"], "status": item["status"], "decision": item["decision_status"],
+            decision = item["decision_status"] or AUTO_ACTION_TABLE_LABELS.get(auto.get(item["candidate_id"]))
+            base = {"number": number, "kind": item["kind"], "status": item["status"], "decision": decision,
                     "source": item["source_name"] or "",
                     "checks": item["checks"], "ignored": ignored}
             if not item["movements"]:
@@ -1078,11 +1527,13 @@ def create_app(
             preview = None
         commit_report = None
         try:
-            raw_report = workflow.store.load_import_commit_report(job.import_id)
+            raw_report = workflow.get_commit_report(job.import_id)
             commit_report = raw_report
         except (sqlite3.Error, NameError):
             commit_report = None
-        auto = _auto_actions(workflow, preview) if preview else {}
+        retained = remaining_after_rollback(job.import_id, commit_report) if commit_report else None
+        review = _review_items(workflow, preview) if preview and not commit_report else {}
+        auto = _auto_actions(workflow, preview, review) if preview else {}
         stale_preview = bool(preview and not commit_report and job.state == "needs_review"
                              and preview.data_revision != current_data_revision(preview.data_revision))
         return render_template(
@@ -1094,18 +1545,24 @@ def create_app(
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
             has_preview=preview is not None,
             preview_revision=preview.revision if preview else 0,
-            summary=_preview_summary(preview, auto) if preview else {"events": 0, "cash": 0, "quantity": 0, "unresolved": 0, "undecided": 0,
+            summary=_preview_summary(preview, auto, review) if preview else {"events": 0, "cash": 0, "quantity": 0, "unresolved": 0, "undecided": 0,
                                                                      "auto_accept": 0, "pending": 0},
-            groups=_candidate_groups(preview, auto) if preview and not commit_report else {},
-            open_candidates=_open_candidates(preview, auto) if preview and not commit_report else {},
+            groups=_candidate_groups(preview, auto, review) if preview and not commit_report else {},
+            open_candidates=_open_candidates(preview, auto, review) if preview and not commit_report else {},
             depot_options=depot_options() if preview and not commit_report else (),
+            report_sections=_report_section_views(preview, all_accounts()) if preview and not commit_report else (),
+            account_section_chains=_account_section_chain_views(preview, all_accounts()) if preview and not commit_report else (),
             commit_report=commit_report,
+            retained=retained,
             stale_preview=stale_preview,
             show_table_link=request.args.get("table") == "1",
             discard_available=discard_function() is not None,
             can_discard=bool(preview and not commit_report and job.state == "needs_review"),
-            bulk=_bulk_summary(preview, auto) if preview else {"ready": 0, "others": 0},
+            bulk=_bulk_summary(preview, auto, review) if preview else {"ready": 0, "others": 0, "snapshots": 0, "unmatched": 0},
             bulk_accepted=request.args.get("accepted", type=int),
+            bulk_ignored=request.args.get("ignored", type=int),
+            cleared=request.args.get("cleared", type=int),
+            data_revision=current_data_revision(0) if retained and retained["manual"] else None,
             action_error=action_error,
             status_labels=STATUS_LABELS,
             branch=branch,
@@ -1131,6 +1588,31 @@ def create_app(
         """
         return getattr(workflow, "delete_imports", None)
 
+    def import_status(import_id: str) -> str | None:
+        """Aktueller Importstatus aus der Importliste der Anwendungsschnittstelle."""
+        return next((item.import_status for item in all_pages(workflow.list_imports) if item.import_id == import_id), None)
+
+    def remaining_after_rollback(import_id: str, report) -> dict | None:
+        """V10-112: Nach Rücknahme noch vorhandene Vorgänge des Imports (z. B. durch manuelle Einordnung geschützt)."""
+        try:
+            if import_status(import_id) != "rolled_back":
+                return None
+        except ApplicationError:
+            return None
+        events = []
+        # SQLite-Variante liefert den gespeicherten Bericht als Mapping, der Vertrag als CommitReport.
+        event_ids = report.get("event_ids", ()) if isinstance(report, dict) else report.event_ids
+        for event_id in event_ids:
+            try:
+                summary = workflow.get_transaction(event_id).summary
+            except ApplicationError:
+                continue
+            events.append({"event_id": event_id, "date": summary.booking_date.isoformat(),
+                           "description": short_description(summary.description, summary.kind)[0],
+                           "classification": CASH_FLOW_LABELS.get(summary.cash_flow_classification, summary.cash_flow_classification),
+                           "manual": getattr(summary, "cash_flow_source", None) == "manual"})
+        return {"events": tuple(events), "manual": sum(1 for item in events if item["manual"])}
+
     def current_data_revision(fallback: int) -> int:
         """Aktueller Datenstand über die Anwendungsschnittstelle; ohne Antwort keine Warnung."""
         try:
@@ -1141,7 +1623,7 @@ def create_app(
     def render_import_error(import_id: str, message: str, status: int):
         """Fehler einer Schreibaktion auf der Importseite selbst anzeigen statt als nackte Fehlerseite."""
         try:
-            job_id = workflow.store.find_job_by_import(import_id)
+            job_id = find_job_id(import_id)
         except Exception:
             job_id = None
         if not job_id:
@@ -1159,6 +1641,18 @@ def create_app(
             action = request.form.get("decision", "")
             if action not in {"accept", "accept_unmatched", "link", "ignore"}:
                 abort(400, description="Ungültige Prüfentscheidung")
+            pair = request.form.get("reversal_pair", "")
+            if action == "link" and pair:
+                # V10-75: Storno mit Originalgutschrift und tatsächlicher Belastung; Gültigkeit prüft der Kern erneut.
+                original_id, _, cash_id = pair.partition("|")
+                offered = {(value.original_event_id, value.cash_event_id)
+                           for value in workflow.list_dividend_reversal_targets(import_id, candidate_id)}
+                if (original_id, cash_id) not in offered:
+                    return render_import_error(import_id, "Prüfentscheidung nicht gespeichert: Das gewählte Paar ist nicht mehr bestätigbar.", 400)
+                resolve_without_race(import_id, preview, candidate, ConflictDecision(candidate_id, "link", target_id=original_id,
+                                                                                     candidate_revision=candidate.revision,
+                                                                                     related_event_id=cash_id))
+                return review_result_redirect(import_id)
             if action == "accept_unmatched":
                 if not _is_finanzreport_row(candidate):
                     return render_import_error(import_id, "Prüfentscheidung nicht gespeichert: „Als neue Buchung übernehmen“ gibt es nur für referenzlose Finanzreportzeilen.", 400)
@@ -1172,7 +1666,11 @@ def create_app(
                                            "einer passenden vorhandenen Kauf-/Verkaufsbuchung zuordnen oder ignorieren.", 400)
             elif candidate.review_status in IGNORE_ONLY_STATUSES and action != "ignore" and not (_is_finanzreport_row(candidate) and action == "link") \
                     and not _is_baader_trade(candidate):
-                return render_import_error(import_id, "Prüfentscheidung nicht gespeichert: Dieser Vorgangstyp ist nicht zur Übernahme freigegeben und kann nur ignoriert werden.", 400)
+                # V10-99: erlaubt ist, was der Kern-Reviewzustand anbietet; ohne lesbaren Zustand nur „Ignorieren“.
+                state = _review_items(workflow, preview).get(candidate_id)
+                if state is None or action not in state.allowed_actions:
+                    reason = state.blocker_message if state is not None and state.blocker_message else "Dieser Vorgangstyp ist nicht zur Übernahme freigegeben"
+                    return render_import_error(import_id, f"Prüfentscheidung nicht gespeichert: {reason}; nur „Ignorieren“ ist möglich.", 400)
             target_id = None
             if action == "link":
                 # V10-51: nur ein angebotenes Ziel; bei mehreren muss der Nutzer ausdrücklich wählen.
@@ -1183,13 +1681,65 @@ def create_app(
                 if not chosen and len(targets) > 1:
                     return render_import_error(import_id, "Prüfentscheidung nicht gespeichert: Mehrere mögliche Zielbuchungen – bitte genau eine auswählen.", 400)
                 target_id = chosen or (targets[0] if targets else None)
-            workflow.resolve_import_item(import_id, ConflictDecision(candidate_id, action, target_id=target_id, candidate_revision=candidate.revision), preview.revision)
-            # Zurück an die Stelle des entschiedenen Kandidaten statt an den Seitenanfang.
-            return redirect(url_for("job_by_import", import_id=import_id, _anchor=f"candidate-{candidate_id}"), code=303)
+            resolve_without_race(import_id, preview, candidate,
+                                 ConflictDecision(candidate_id, action, target_id=target_id, candidate_revision=candidate.revision))
+            return review_result_redirect(import_id)
         except ApplicationError as error:
             if error.code == ErrorCode.NOT_FOUND:
                 abort(404, description=error.message)
             return render_import_error(import_id, f"Prüfentscheidung nicht gespeichert: {error.message}", 409 if error.code == ErrorCode.STALE_REVISION else 400)
+
+    def review_result_redirect(import_id: str):
+        """Nach einer Entscheidung zur nächsten offenen Kachel springen; erledigte Kandidaten sind nicht mehr dargestellt."""
+        action = request.form.get("decision")
+        feedback = {
+            "accept": "Kandidat angenommen",
+            "accept_unmatched": "Als neue Buchung angenommen",
+            "ignore": "Kandidat ignoriert",
+            "link": "Als Ergänzungsbeleg zugeordnet",
+        }
+        message = f"Prüfentscheidung gespeichert: {feedback.get(action, 'Entscheidung gespeichert')}. Noch nicht gebucht; Übernahme erfolgt separat."
+        if action in {"accept", "accept_unmatched"}:
+            candidate_id = request.form.get("candidate_id", "")
+            candidate = next((item for item in workflow.get_import_preview(import_id).items
+                              if item.candidate_id == candidate_id), None)
+            warning_messages = tuple(value.message for value in candidate.warnings if value.severity == "WARNING") if candidate else ()
+            if warning_messages:
+                message += " Hinweis: " + " · ".join(warning_messages)
+        flash(message)
+        job_id = find_job_id(import_id)
+        preview = workflow.get_import_preview(import_id)
+        review = _review_items(workflow, preview)
+        open_ids = _open_candidates(preview, _auto_actions(workflow, preview, review), review)
+        next_candidate = next(iter(open_ids), None)
+        anchor = f"candidate-{next_candidate}" if next_candidate else "commit-area"
+        return redirect(url_for("job_page", job_id=job_id, _anchor=anchor), code=303)
+
+    def resolve_without_race(import_id: str, preview, candidate, decision: ConflictDecision) -> None:
+        """Prüfentscheidung speichern; eine gleichzeitige Entscheidung zu einem anderen Kandidaten führt nicht zum Fehler.
+
+        Die Vorschau-Revision ändert sich mit jeder Entscheidung. Wird sie zwischen Lesen und Speichern von einer anderen
+        Anfrage erhöht, liest die Route frisch: Dieselbe Entscheidung ist schon gespeichert → erledigt. Ist dieser Kandidat
+        unverändert (gleiche Kandidatenrevision, gleicher Datenstand, noch ohne Entscheidung), genau ein neuer Versuch;
+        der Kern prüft dabei erneut. Sonst bleibt die Ablehnung bestehen.
+        """
+        try:
+            workflow.resolve_import_item(import_id, decision, preview.revision)
+            return
+        except ApplicationError as error:
+            if error.code != ErrorCode.STALE_REVISION:
+                raise
+            fresh = workflow.get_import_preview(import_id)
+            existing = next((value.decision for value in fresh.decisions if value.candidate_id == decision.candidate_id), None)
+            if existing is not None:
+                if (existing.decision, existing.target_id, existing.related_event_id) == \
+                        (decision.decision, decision.target_id, decision.related_event_id):
+                    return
+                raise
+            current = next((item for item in fresh.items if item.candidate_id == decision.candidate_id), None)
+            if current is None or current.revision != candidate.revision or fresh.data_revision != preview.data_revision:
+                raise
+            workflow.resolve_import_item(import_id, decision, fresh.revision)
 
     @app.post("/imports/<import_id>/accept-all")
     def accept_all_candidates(import_id: str):
@@ -1205,23 +1755,45 @@ def create_app(
             raise
         if preview.revision != expected:
             return render_import_error(import_id, "Nicht angenommen: Die Vorschau hat sich seit dem Laden der Seite geändert. Bitte die Kandidaten erneut prüfen.", 409)
-        unmatched = request.form.get("mode") == "unmatched"
-        decision = "accept_unmatched" if unmatched else "accept"
-        accepted = 0
-        for candidate in (_bulk_unmatched(preview, _auto_actions(workflow, preview)) if unmatched else _bulk_acceptable(preview)):
-            try:
-                preview = workflow.resolve_import_item(import_id, ConflictDecision(candidate.candidate_id, decision, candidate_revision=candidate.revision), preview.revision)
-            except ApplicationError as error:
-                return render_import_error(import_id, f"Nach {accepted} angenommenen Kandidaten abgebrochen: {error.message}",
-                                           409 if error.code == ErrorCode.STALE_REVISION else 400)
-            accepted += 1
-        job_id = workflow.store.find_job_by_import(import_id)
-        return redirect(url_for("job_page", job_id=job_id, accepted=accepted, _anchor="commit-area"), code=303)
+        mode = request.form.get("mode")
+        unmatched = mode == "unmatched"
+        accepted = ignored = 0
+        review = _review_items(workflow, preview) if mode in {"all", "ignore"} else {}
+        if mode == "all":
+            decisions = tuple(ConflictDecision(candidate.candidate_id, action, candidate_revision=candidate.revision)
+                              for candidate, action in _bulk_decisions(preview, review))
+        elif mode == "ignore":
+            candidates = _bulk_ignorable(preview)
+            decisions = tuple(ConflictDecision(candidate.candidate_id, "ignore", candidate_revision=candidate.revision)
+                              for candidate in candidates)
+        elif unmatched:
+            candidates = _bulk_unmatched(preview, _auto_actions(workflow, preview))
+            decisions = tuple(ConflictDecision(candidate.candidate_id, "accept_unmatched", candidate_revision=candidate.revision)
+                              for candidate in candidates)
+        elif mode == "snapshots":
+            # V10-99: Depotbestände laut Report nur, soweit der Kern „Annehmen“ ohne weitere Klärung erlaubt.
+            candidates = _bulk_snapshots(preview, _review_items(workflow, preview))
+            decisions = tuple(ConflictDecision(candidate.candidate_id, "accept", candidate_revision=candidate.revision)
+                              for candidate in candidates)
+        else:
+            candidates = _bulk_acceptable(preview, _review_items(workflow, preview))
+            decisions = tuple(ConflictDecision(candidate.candidate_id, "accept", candidate_revision=candidate.revision)
+                              for candidate in candidates)
+        try:
+            if decisions:
+                preview = workflow.resolve_import_items(import_id, decisions, preview.revision)
+            accepted = sum(value.decision != "ignore" for value in decisions)
+            ignored = sum(value.decision == "ignore" for value in decisions)
+        except ApplicationError as error:
+            return render_import_error(import_id, f"Sammelannahme abgebrochen: {error.message}",
+                                       409 if error.code == ErrorCode.STALE_REVISION else 400)
+        job_id = find_job_id(import_id)
+        return redirect(url_for("job_page", job_id=job_id, accepted=accepted, ignored=ignored, _anchor="commit-area"), code=303)
 
     @app.get("/imports/<import_id>")
     def job_by_import(import_id: str):
         try:
-            row = workflow.store.find_job_by_import(import_id)
+            row = find_job_id(import_id)
         except Exception:
             row = None
         if not row:
@@ -1236,9 +1808,11 @@ def create_app(
             if preview.revision == revision:
                 # Nutzerentscheidung 9. November 2026: vollständige, konfliktfreie Kandidaten ohne Entscheidung beim Übernehmen
                 # automatisch annehmen; jede Annahme läuft über resolve_import_item, der Kern prüft beim Buchen erneut.
-                for candidate in _bulk_acceptable(preview):
-                    preview = workflow.resolve_import_item(
-                        import_id, ConflictDecision(candidate.candidate_id, "accept", candidate_revision=candidate.revision), preview.revision)
+                candidates = _bulk_acceptable(preview, _review_items(workflow, preview))
+                decisions = tuple(ConflictDecision(candidate.candidate_id, "accept", candidate_revision=candidate.revision)
+                                  for candidate in candidates)
+                if decisions:
+                    preview = workflow.resolve_import_items(import_id, decisions, preview.revision)
                 revision = preview.revision
             workflow.commit_import(CommitImport(import_id, revision, request.form.get("request_id", "")))
             return redirect(url_for("job_by_import", import_id=import_id), code=303)
@@ -1254,7 +1828,8 @@ def create_app(
     def depot_options():
         """Aktive Depots zur Auswahl; Wert trägt die erwartete Revision für save_account."""
         return tuple(
-            {"value": f"{account.account_id}|{account.revision}", "label": account.name + (f" · {account.institution}" if account.institution else ""),
+            {"value": f"{account.account_id}|{account.revision}", "account_id": account.account_id,
+             "label": account.name + (f" · {account.institution}" if account.institution else ""),
              "numbers": ", ".join(item.value for item in account.identifiers if item.identifier_type.casefold() == "depot_number")}
             for account in sorted(all_accounts(), key=lambda value: value.name.casefold())
             if account.kind == "position" and account.subtype == "depot" and account.active)
@@ -1263,7 +1838,7 @@ def create_app(
     def assign_depot(import_id: str):
         """Belegte Depotnummer dauerhaft am gewählten Depot speichern (Kennung) und Vorschau neu erstellen."""
         try:
-            job_id = workflow.store.find_job_by_import(import_id)
+            job_id = find_job_id(import_id)
         except Exception:
             job_id = None
         if not job_id:
@@ -1281,39 +1856,87 @@ def create_app(
         account_id, _, raw_revision = raw.partition("|")
         try:
             expected = int(raw_revision)
-            account = workflow.store.get_account(account_id)
-        except (ValueError, ApplicationError):
+        except ValueError:
             return render_job(job_id, action_error="Depot nicht zugeordnet: Bitte ein vorhandenes Depot auswählen.", status=400)
-        if account.kind != "position" or account.subtype != "depot" or not account.active:
-            return render_job(job_id, action_error="Depot nicht zugeordnet: Nur aktive Depots sind auswählbar.", status=400)
-        owners = workflow.store.match_account_identifier("depot_number", target["context"], target["number"])
-        if any(owner != account.account_id for owner in owners):
-            return render_job(job_id, action_error="Depot nicht zugeordnet: Diese Depotnummer gehört bereits zu einem anderen Konto.", status=409)
-        if not owners:
-            identifier = AccountIdentifier("depot_number", target["context"], target["number"])
+        try:
+            # V10-100: Nummer, Bankkontext, Depotart und Eindeutigkeit prüft die Anwendungsmethode.
+            workflow.assign_depot_number(import_id, candidate_id, account_id, expected)
+        except ApplicationError as error:
+            stale = error.code == ErrorCode.STALE_REVISION
+            message = "Das Depot wurde inzwischen geändert; bitte Seite neu laden." if stale else error.message
+            status = 409 if stale or error.code == ErrorCode.SOURCE_CONFLICT else 400
+            return render_job(job_id, action_error=f"Depot nicht zugeordnet: {message}", status=status)
+        return refresh_preview(import_id)
+
+    @app.post("/imports/<import_id>/clear-classifications")
+    def clear_import_classifications(import_id: str):
+        """V10-112: alle manuellen Einordnungen der nach Rücknahme verbliebenen Buchungen eines Imports aufheben.
+
+        Je Vorgang ein Kernaufruf mit dem jeweils zurückgegebenen Datenstand; der erste prüft den Stand der Seite.
+        Übertragspaare hebt der Kern beidseitig auf, deshalb wird vor jedem Aufruf neu gelesen.
+        """
+        if not hasattr(workflow, "clear_cash_flow_classification"):
+            abort(501, description="Einordnung aufheben ist im Datenkern noch nicht verfügbar.")
+        try:
+            expected = int(request.form.get("expected_data_revision", ""))
+        except ValueError:
+            abort(400, description="Ungültiger Datenstand")
+        job_id = find_job_id(import_id)
+        if not job_id:
+            abort(404, description="Import nicht gefunden")
+        report = workflow.get_commit_report(import_id)
+        retained = remaining_after_rollback(import_id, report) if report else None
+        if retained is None:
+            return render_job(job_id, action_error="Bestätigungen gesammelt aufheben geht nur bei zurückgenommenen Importen.", status=400)
+        cleared = 0
+        for item in retained["events"]:
             try:
-                workflow.store.save_account(AccountInput(
-                    account.name, account.kind, account.subtype, account.institution, account.currency,
-                    account.reference_account_id, account.account_id, tuple(dict.fromkeys((*account.identifiers, identifier))),
-                ), expected)
-            except ApplicationError as error:
-                stale = error.code == ErrorCode.STALE_REVISION
-                message = "Das Depot wurde inzwischen geändert; bitte Seite neu laden." if stale else error.message
-                return render_job(job_id, action_error=f"Depot nicht zugeordnet: {message}", status=409 if stale else 400)
+                if getattr(workflow.get_transaction(item["event_id"]).summary, "cash_flow_source", None) != "manual":
+                    continue  # z. B. als Gegenseite eines bereits aufgehobenen Übertrags miterledigt
+                expected = workflow.clear_cash_flow_classification(ClearCashFlowClassificationInput(item["event_id"], expected))
+            except ApplicationError as failure:
+                stale = failure.code == ErrorCode.STALE_REVISION
+                reason = "Die Daten haben sich inzwischen geändert; bitte Seite neu laden." if stale else failure.message
+                prefix = f"Nach {cleared} aufgehobenen Bestätigungen abgebrochen: " if cleared else "Keine Bestätigung aufgehoben: "
+                return render_job(job_id, action_error=prefix + reason, status=409 if stale else 400)
+            cleared += 1
+        return redirect(url_for("job_page", job_id=job_id, cleared=cleared) + "#retained-after-rollback", code=303)
+
+    @app.post("/imports/<import_id>/assign-section")
+    def assign_section(import_id: str):
+        """Kontoabschnitt eines historischen Finanzreports am gewählten Geldkonto merken und Vorschau neu erstellen."""
+        try:
+            job_id = find_job_id(import_id)
+        except Exception:
+            job_id = None
+        if not job_id:
+            abort(404, description="Import nicht gefunden")
+        account_id, _, raw_revision = request.form.get("account", "").partition("|")
+        try:
+            expected = int(raw_revision)
+        except ValueError:
+            return render_job(job_id, action_error="Konto nicht zugeordnet: Bitte ein vorhandenes Geldkonto auswählen.", status=400)
+        try:
+            workflow.assign_report_section(import_id, request.form.get("candidate_id", ""), account_id, expected)
+        except ApplicationError as error:
+            stale = error.code == ErrorCode.STALE_REVISION
+            message = "Das Konto wurde inzwischen geändert; bitte Seite neu laden." if stale else error.message
+            status = 409 if stale or error.code == ErrorCode.SOURCE_CONFLICT else 404 if error.code == ErrorCode.NOT_FOUND else 400
+            return render_job(job_id, action_error=f"Konto nicht zugeordnet: {message}", status=status)
         return refresh_preview(import_id)
 
     @app.post("/imports/<import_id>/refresh")
     def refresh_preview(import_id: str):
         """Dieselben gespeicherten Belege mit aktuellem Datenstand neu einlesen; der alte Import bleibt unverändert."""
         try:
-            job_id = workflow.store.find_job_by_import(import_id)
+            job_id = find_job_id(import_id)
         except Exception:
             job_id = None
         if not job_id:
             abort(404, description="Import nicht gefunden")
         try:
             job = workflow.get_job(job_id)
-            if workflow.store.load_import_commit_report(import_id) is not None or job.state != "needs_review":
+            if workflow.get_commit_report(import_id) is not None or job.state != "needs_review":
                 return render_job(job_id, action_error="Vorschau nicht neu erstellt: Dieser Import ist nicht mehr offen.", status=409)
             document_ids = tuple(dict.fromkeys(item.document_id for item in workflow.get_import_document_results(job_id) if item.document_id))
             if not document_ids:
@@ -1334,7 +1957,7 @@ def create_app(
                 return tuple(items)
 
     def all_accounts():
-        return all_pages(workflow.store.list_accounts)
+        return all_pages(workflow.list_accounts)
 
     @app.get("/overview")
     def overview_page():
@@ -1357,14 +1980,15 @@ def create_app(
         }
         context = {"as_of": as_of.isoformat(), "step": step, "navigation": navigation, "error": date_error, "notice": None,
                    "groups": (), "data_revision": None, "branch": branch, "commit": commit, "profile": profile,
-                   "cash_tiles": (), "position_tile": None, "imports_summary": recent_imports_summary()}
+                   "cash_tiles": (), "position_tile": None, "depot_tiles": (), "imports_summary": recent_imports_summary()}
         # Stände ausschließlich über get_overview(as_of) aus dem Anwendungsvertrag (Bestandsindex, V10-19 bis V10-21).
-        get_overview = getattr(workflow.store, "get_overview", None)
+        get_overview = getattr(workflow, "get_overview", None)
         if get_overview is None:
             context["notice"] = "Stichtagsübersicht noch nicht verfügbar: Der Bestandsindex (V10-19 bis V10-21) ist im Datenkern noch nicht umgesetzt."
             return render_template("overview.html", **context)
         try:
             overview = get_overview(as_of)
+            nonzero = get_overview(as_of, include_zero=False)
         except ApplicationError as error:
             context["error"] = error.message
             return render_template("overview.html", **context), 400
@@ -1374,7 +1998,7 @@ def create_app(
         for line in overview.lines:
             if line.instrument_id and line.instrument_id not in instruments:
                 try:
-                    found = workflow.store.get_instrument(line.instrument_id)
+                    found = workflow.get_instrument(line.instrument_id)
                     isin = normalize_isin(found.isin)
                     instruments[line.instrument_id] = (found.name, url_for("instrument_logo", isin=isin) if isin else None)
                 except ApplicationError:
@@ -1406,15 +2030,40 @@ def create_app(
             {"account_id": group["account_id"], "name": group["name"], **line}
             for group in active_groups for line in group["lines"] if not line["is_quantity"]
         )
-        positions = [(group, line) for group in active_groups for line in group["lines"]
-                     if line["is_quantity"] and not is_zero_text(line["value"])]
+        active_ids = {group["account_id"] for group in active_groups}
+        positions = [line for line in nonzero.lines if line.instrument_id is not None and line.account_id in active_ids]
         if positions:
             context["position_tile"] = {
                 "count": len(positions),
-                "depots": len({group["account_id"] for group, _line in positions}),
-                "unknown": sum(1 for _group, line in positions if line["flag"]),
+                "depots": len({line.account_id for line in positions}),
+                "unknown": sum(1 for line in positions if line.completeness != "complete"),
             }
+        context["depot_tiles"] = depot_value_tiles(as_of, tuple(dict.fromkeys(line.account_id for line in positions)), accounts)
         return render_template("overview.html", **context)
+
+    def depot_value_tiles(as_of: date, depot_ids: tuple, accounts: dict) -> tuple:
+        """Kurswert je Depot laut Finanzreport aus DepotHoldings.totals (keine Kurse, keine Rechnung in der GUI)."""
+        getter = getattr(workflow, "get_depot_holdings", None)
+        if getter is None:
+            return ()
+        tiles = []
+        for depot_id in depot_ids:
+            try:
+                holdings = getter(as_of, (depot_id,))
+            except ApplicationError:
+                continue
+            report_dates = [item.report_as_of for item in holdings.items if item.report_as_of]
+            for total in getattr(holdings, "totals", ()):
+                if total.metric != "market_value":
+                    continue
+                account = accounts.get(depot_id)
+                tiles.append({
+                    "account_id": depot_id, "name": account.name if account else f"Depot {depot_id[:8]}",
+                    "value": total.amount.text if total.amount is not None else "Unbekannt", "currency": total.currency or "",
+                    "report_as_of": max(report_dates).isoformat() if report_dates else None,
+                    "flag": total.completeness != "complete", "unavailable": total.unavailable_count,
+                })
+        return tuple(tiles)
 
     @app.context_processor
     def navigation_counts():
@@ -1429,7 +2078,7 @@ def create_app(
             counts["nav_open_imports"] = g.open_imports  # Seite hat die Importliste bereits gelesen
         else:
             try:
-                counts["nav_open_imports"] = getattr(workflow.store.list_imports(None, 1), "open_count", None)
+                counts["nav_open_imports"] = getattr(workflow.list_imports(None, 1), "open_count", None)
             except (ApplicationError, sqlite3.Error, AttributeError):
                 pass
         counts["nav_booking_count"] = booking_count()
@@ -1450,7 +2099,7 @@ def create_app(
     def recent_imports_summary():
         """Neueste Importe aus der ersten Seite der Importliste (begrenzt, keine Vollhistorie) und Zahl offener Importe."""
         try:
-            page = workflow.store.list_imports(None, RECENT_IMPORT_WINDOW)
+            page = workflow.list_imports(None, RECENT_IMPORT_WINDOW)
         except (ApplicationError, sqlite3.Error):
             return None
         g.open_imports = getattr(page, "open_count", None)  # älterer Kern ohne Zähler: unbekannt, nicht 0
@@ -1467,14 +2116,95 @@ def create_app(
             "last_started": page.items[0].started_at.replace("T", " ")[:16] if page.items else None,
         }
 
+    FOLDER_FILE_LIMIT = 50
+
+    def folder_view(open_folder=None):
+        """V10-130: Ordner mit Zählern aus list_import_folders; aufgeklappte Ordner zeigen die erste Dateiseite."""
+        page = workflow.list_import_folders()
+        folders = []
+        for item in page.items:
+            key = "" if item.folder is None else item.folder
+            files = workflow.list_import_folder_files(item.folder, None, FOLDER_FILE_LIMIT) if item.direct_count else None
+            folders.append({
+                "key": key, "name": item.name, "path": item.folder or "Ordner unbekannt", "depth": item.depth,
+                "files": item.file_count, "direct": item.direct_count, "committed": item.committed, "open": item.open,
+                "rolled_back": item.rolled_back, "failed": item.failed,
+                "last": (item.last_started_at or "").replace("T", " ")[:16],
+                "is_open": open_folder is not None and (key == open_folder or open_folder.startswith(key + "/")),
+                "file_rows": tuple({
+                    "name": value.name, "started_at": value.started_at.replace("T", " ")[:16],
+                    "status": IMPORT_STATUS_LABELS.get(value.import_status, value.import_status), "status_code": value.import_status,
+                    "document_status": value.document_status or "", "job_url": url_for("job_page", job_id=value.job_id),
+                    "pdf_url": url_for("open_document", document_id=value.document_id),
+                } for value in files.items) if files else (),
+                "more_url": url_for("import_folder_page", path=key, cursor=files.next_cursor) if files and files.next_cursor else None,
+            })
+        return tuple(folders)
+
+    REPARSE_STATUS = {"running": "läuft", "completed": "abgeschlossen", "failed": "fehlgeschlagen", "interrupted": "unterbrochen"}
+
+    def reparse_view():
+        getter = getattr(workflow, "get_latest_reparse", None)
+        run = getter() if getter else None
+        if run is None:
+            return {"available": getter is not None, "run": None}
+        return {"available": True, "run": {
+            "status": REPARSE_STATUS.get(run.status, run.status), "running": run.status == "running",
+            "started": run.started_at.replace("T", " ")[:16], "finished": (run.finished_at or "").replace("T", " ")[:16],
+            "processed": run.processed, "total": run.document_count, "parser": run.parser_version or "unbekannt",
+            "counts": tuple(f"{key}: {value}" for key, value in run.counts if value), "message": run.message}}
+
+    @app.post("/imports/reparse")
+    def start_reparse_route():
+        """Gespeicherte Belege mit aktuellem Parser nachträglich auswerten (Hintergrund; nur Ergänzungen)."""
+        try:
+            workflow.start_reparse()
+        except ApplicationError as error:
+            flash(f"Nachträgliches Einlesen nicht gestartet: {error.message}")
+        return redirect(url_for("imports_page", view=request.form.get("view") or None), code=303)
+
+    @app.get("/imports/folder")
+    def import_folder_page():
+        """V10-130: alle Dateien eines Ordners seitenweise (ohne Unterordner)."""
+        path = request.args.get("path", "")
+        cursor = request.args.get("cursor") or None
+        try:
+            page = workflow.list_import_folder_files(path or None, cursor, 100)
+        except ApplicationError as error:
+            abort(409 if error.code == ErrorCode.STALE_REVISION else 400, description=error.message)
+        return render_template(
+            "import_folder.html", path=page.folder or "Ordner unbekannt", key=path,
+            rows=tuple({
+                "name": value.name, "started_at": value.started_at.replace("T", " ")[:16],
+                "status": IMPORT_STATUS_LABELS.get(value.import_status, value.import_status), "status_code": value.import_status,
+                "document_status": value.document_status or "", "job_url": url_for("job_page", job_id=value.job_id),
+                "pdf_url": url_for("open_document", document_id=value.document_id),
+            } for value in page.items),
+            next_url=url_for("import_folder_page", path=path, cursor=page.next_cursor) if page.next_cursor else None,
+            branch=branch, commit=commit, profile=profile)
+
     @app.get("/imports")
     def imports_page():
         cursor = request.args.get("cursor") or None
+        view = "imports" if cursor or request.args.get("view") == "imports" else "folders"
         context = {"rows": (), "next_cursor": None, "error": None, "is_continuation": cursor is not None,
                    "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
-                   "branch": branch, "commit": commit, "profile": profile}
+                   "branch": branch, "commit": commit, "profile": profile, "view": view, "folders": (),
+                   "reparse": reparse_view()}
+        if view == "folders" and hasattr(workflow, "list_import_folders"):
+            try:
+                context["folders"] = folder_view(request.args.get("open"))
+                page = workflow.list_imports(None, 1)
+                g.open_imports = getattr(page, "open_count", None)
+            except ApplicationError as error:
+                context["error"] = error.message
+                return render_template("imports.html", **context), 400
+            for key in ("discarded", "deleted", "skipped"):
+                context[key] = request.args.get(key, type=int)
+            context["released"] = request.args.get("released") == "1"
+            return render_template("imports.html", **context)
         try:
-            page = workflow.store.list_imports(cursor, 100)
+            page = workflow.list_imports(cursor, 100)
             g.open_imports = getattr(page, "open_count", None)  # älterer Kern ohne Zähler: unbekannt, nicht 0
         except ApplicationError as error:
             context["error"] = "Importliste hat sich geändert; bitte von vorn laden." if error.code == ErrorCode.STALE_REVISION else error.message
@@ -1501,11 +2231,13 @@ def create_app(
         context["delete_available"] = delete_function() is not None
         context["deleted"] = request.args.get("deleted", type=int)
         context["released"] = request.args.get("released") == "1"
+        context["skipped"] = request.args.get("skipped", type=int)
         return render_template("imports.html", **context)
 
     def with_suggestion(form: InstrumentForm):
         """OpenFIGI-Vorschlag holen und nur leere Felder vorausfüllen; Beleg und Eingabe haben Vorrang."""
-        result = figi.lookup(form.isin, form.wkn)
+        # V10-102: Vorschlag über die Anwendungsmethode; Onlinezugriff nur mit vom Komponierer aktiviertem Client.
+        result = workflow.suggest_instrument(isin=form.isin or None, wkn=form.wkn or None)
         suggestion = result.suggestion
         if suggestion:
             form = dataclass_replace(
@@ -1517,15 +2249,18 @@ def create_app(
 
     def suggestion_rows():
         """Alle Instrumente mit OpenFIGI-Vorschlag; Zwischenspeicher zuerst, Rest gebündelt abgerufen."""
-        instruments = sorted(all_pages(workflow.store.list_instruments), key=lambda item: (item.name.casefold(), item.instrument_id))
-        results = figi.lookup_many([(item.isin, item.wkn) for item in instruments])
+        instruments = sorted(all_pages(workflow.list_instruments), key=lambda item: (item.name.casefold(), item.instrument_id))
+        results = {result.instrument_id: result for result in workflow.list_instrument_suggestions()}
         rows, pending, pending_message = [], 0, None
-        for item, result in zip(instruments, results):
-            key = FigiLookup.key(item.isin, item.wkn)
+        for item in instruments:
+            result = results.get(item.instrument_id)
+            if result is None:
+                continue
+            identifier = f"ISIN {item.isin}" if item.isin else (f"WKN {item.wkn}" if item.wkn else None)
             suggestion = result.suggestion
             row = {
                 "instrument_id": item.instrument_id, "revision": item.revision, "name": item.name,
-                "identifier": key[2] if key else None,
+                "identifier": identifier,
                 "logo_url": url_for("instrument_logo", isin=normalize_isin(item.isin)) if normalize_isin(item.isin) else None,
                 "type_label": INSTRUMENT_TYPE_LABELS.get(item.asset_type, f"{item.asset_type} (nicht festgelegt)"),
                 "suggestion": suggestion, "message": result.message, "changes": False,
@@ -1539,7 +2274,7 @@ def create_app(
                 row["can_name"] = suggestion.name != item.name
                 row["can_ids"] = bool(figi_identifiers(suggestion)) and set(figi_identifiers(suggestion)) != current_ids
                 row["changes"] = row["can_type"] or row["can_name"] or row["can_ids"]
-            elif key and result.message and "kennt" not in result.message:
+            elif identifier and result.message and "kennt" not in result.message:
                 pending += 1
                 pending_message = result.message
             rows.append(row)
@@ -1557,7 +2292,10 @@ def create_app(
         ), status
 
     def render_instruments(*, error=None, saved=None, status=200, form=None, lookup=None, applied=None):
-        instruments = sorted(all_pages(workflow.store.list_instruments), key=lambda item: (item.name.casefold(), item.instrument_id))
+        review_filter = request.args.get("review") == "pending"
+        instruments = sorted(all_pages(workflow.list_instruments), key=lambda item: (item.name.casefold(), item.instrument_id))
+        if review_filter:
+            instruments = [item for item in instruments if item.review_status == "auto_created"]
         rows = tuple({
             "instrument_id": item.instrument_id,
             "name": item.name,
@@ -1568,17 +2306,19 @@ def create_app(
             "wkn": item.wkn or "–",
             "identifiers": tuple(f"{value.provider}/{value.identifier_type} {value.value} ({value.context})" for value in item.identifiers),
             "revision": item.revision,
+            "review_status": item.review_status,
+            "created_by_import_id": item.created_by_import_id,
         } for item in instruments)
         return render_template(
             "instruments.html", rows=rows, types=tuple(INSTRUMENT_TYPE_LABELS.items()), error=error, saved=saved,
-            form=form or InstrumentForm(), lookup=lookup, lookup_enabled=figi.enabled, applied=applied,
-            type_labels=INSTRUMENT_TYPE_LABELS,
+            form=form or InstrumentForm(), lookup=lookup, lookup_enabled=workflow.online_lookup_enabled(), applied=applied,
+            type_labels=INSTRUMENT_TYPE_LABELS, review_filter=review_filter,
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)), branch=branch, commit=commit, profile=profile,
         ), status
 
     def import_label(import_id: str) -> str:
         try:
-            job_id = workflow.store.find_job_by_import(import_id)
+            job_id = find_job_id(import_id)
             names = [document.name for document in workflow.get_import_document_results(job_id)] if job_id else []
         except ApplicationError:
             names = []
@@ -1590,7 +2330,7 @@ def create_app(
         def account_name(account_id):
             if account_id not in accounts:
                 try:
-                    accounts[account_id] = workflow.store.get_account(account_id).name
+                    accounts[account_id] = workflow.get_account(account_id).name
                 except ApplicationError:
                     accounts[account_id] = f"Konto {account_id[:8]}"
             return accounts[account_id]
@@ -1598,7 +2338,7 @@ def create_app(
         def instrument_name(instrument_id):
             if instrument_id not in instruments:
                 try:
-                    instruments[instrument_id] = workflow.store.get_instrument(instrument_id).name
+                    instruments[instrument_id] = workflow.get_instrument(instrument_id).name
                 except ApplicationError:
                     instruments[instrument_id] = None
             return instruments[instrument_id]
@@ -1660,7 +2400,7 @@ def create_app(
                     return render_import_error(import_id, prefix + message, 409 if error.code == ErrorCode.STALE_REVISION else 400)
                 return render_imports_error(prefix + message, 409 if error.code == ErrorCode.STALE_REVISION else 400)
             done += 1
-        return redirect(url_for("imports_page", discarded=done), code=303)
+        return redirect(url_for("imports_page", view="imports", discarded=done), code=303)
 
     @app.post("/imports/delete")
     def delete_imports_route():
@@ -1675,7 +2415,7 @@ def create_app(
             if request.form.get("confirm_delete_all") != "1":
                 return render_imports_error("Für „alle löschen“ bitte die Bestätigung anhaken.", 400)
             try:
-                import_ids = tuple(item.import_id for item in all_pages(workflow.store.list_imports)
+                import_ids = tuple(item.import_id for item in all_pages(workflow.list_imports)
                                    if item.import_status in DELETABLE_IMPORT_STATUSES)
             except ApplicationError as error:
                 return render_imports_error(error.message, 409 if error.code == ErrorCode.STALE_REVISION else 400)
@@ -1706,7 +2446,7 @@ def create_app(
             if error.code == ErrorCode.STALE_REVISION:
                 return render_imports_error("Der Datenstand hat sich seit dem Laden der Seite geändert; nichts gelöscht. Bitte neu prüfen.", 409)
             return render_imports_error(f"Nichts gelöscht: {error.message}", 400)
-        return redirect(url_for("imports_page", deleted=deleted if isinstance(deleted, int) else len(import_ids),
+        return redirect(url_for("imports_page", view="imports", deleted=deleted if isinstance(deleted, int) else len(import_ids),
                                 released=1 if release else None), code=303)
 
     def render_delete_confirmation(plan):
@@ -1720,6 +2460,7 @@ def create_app(
             entry["imports"].append(labels.get(value.import_id, value.import_id[:8]))
         return render_template(
             "delete_imports.html", import_ids=plan.import_ids, imports=tuple(labels.values()), data_revision=plan.data_revision,
+            blocking_import_ids=tuple(dict.fromkeys(value.import_id for value in plan.blocking_contributions)),
             blockers=tuple({"import": labels.get(value.import_id, value.import_id[:8]), "target": f"{value.target_type} {value.target_id[:8]}",
                             "reason": value.reason} for value in plan.blocking_contributions),
             instruments=tuple(sorted(instruments.values(), key=lambda value: value["name"].casefold())),
@@ -1775,7 +2516,7 @@ def create_app(
         saved = None
         if request.args.get("saved"):
             try:
-                saved = workflow.store.get_instrument(request.args["saved"]).name
+                saved = workflow.get_instrument(request.args["saved"]).name
             except ApplicationError:
                 saved = None
         return render_instruments(saved=saved, applied=request.args.get("applied", type=int))
@@ -1783,14 +2524,14 @@ def create_app(
     @app.post("/instruments/suggestions")
     def instrument_suggestions():
         """Nur lesend für die Datenbank: Vorschläge für alle Instrumente holen und zur Prüfung zeigen."""
-        if not figi.enabled:
+        if not workflow.online_lookup_enabled():
             return render_instruments(error="Online-Abruf ist abgeschaltet (PORTMAN_V10_ONLINE_LOOKUP=0).", status=409)
         return render_suggestions()
 
     @app.post("/instruments/suggestions/apply")
     def apply_instrument_suggestions():
         """Angehakte Vorschläge je Instrument über save_instrument mit erwarteter Revision übernehmen."""
-        if not figi.enabled:
+        if not workflow.online_lookup_enabled():
             return render_instruments(error="Online-Abruf ist abgeschaltet (PORTMAN_V10_ONLINE_LOOKUP=0).", status=409)
         applied, failures = 0, []
         for instrument_id in dict.fromkeys(request.form.getlist("instrument_id")):
@@ -1801,27 +2542,23 @@ def create_app(
                 continue
             try:
                 expected = int(request.form.get(f"expected_revision_{instrument_id}", ""))
-                current = workflow.store.get_instrument(instrument_id)
+                current = workflow.get_instrument(instrument_id)
             except (ValueError, ApplicationError):
                 failures.append(f"{instrument_id[:8]}: nicht gefunden oder ohne gültige Revision")
                 continue
-            suggestion = figi.lookup(current.isin, current.wkn).suggestion
+            suggestion = workflow.suggest_instrument(instrument_id).suggestion
             if suggestion is None:
                 failures.append(f"{current.name}: kein Vorschlag mehr verfügbar")
                 continue
-            # ISIN/WKN laufen über die eigenen Felder; frühere OpenFIGI-Kennungen werden ersetzt, alles andere bleibt.
-            kept = tuple(value for value in current.identifiers
-                         if value.provider != "openfigi" and not (value.provider == "instrument" and value.identifier_type in {"ISIN", "WKN"}))
-            figi_ids = tuple(value for value in current.identifiers if value.provider == "openfigi")
-            if apply_ids:
-                figi_ids = tuple(InstrumentIdentifier("openfigi", kind, context, value) for kind, context, value in figi_identifiers(suggestion))
+            # V10-102: nur ausdrücklich angehakte Felder; Übernahme samt Revision und Kennungsersatz im Kern.
+            fields = tuple(name for name, chosen in (
+                ("name", apply_name), ("asset_type", apply_type and bool(suggestion.asset_type)),
+                ("figi", apply_ids and bool(suggestion.figi)), ("ticker", apply_ids and bool(suggestion.ticker))) if chosen)
+            if not fields:
+                failures.append(f"{current.name}: gewählte Angaben fehlen im Vorschlag")
+                continue
             try:
-                value = InstrumentInput(
-                    suggestion.name if apply_name else current.name,
-                    suggestion.asset_type if apply_type and suggestion.asset_type else current.asset_type,
-                    current.isin, current.wkn, current.instrument_id, kept + figi_ids,
-                )
-                workflow.store.save_instrument(value, expected)
+                workflow.apply_instrument_suggestion(instrument_id, expected, suggestion, fields)
             except ApplicationError as error:
                 reason = "inzwischen geändert, bitte Vorschläge neu abrufen" if error.code == ErrorCode.STALE_REVISION else error.message
                 failures.append(f"{current.name}: {reason}")
@@ -1842,7 +2579,7 @@ def create_app(
                               return_to=safe_return_path(values.get("return_to", "")) or "")
         lookup = None
         # Aus der Importvorschau mit Kennung geöffnet: Vorschlag gleich holen (abschaltbar).
-        if figi.enabled and (form.isin or form.wkn):
+        if workflow.online_lookup_enabled() and (form.isin or form.wkn):
             form, lookup = with_suggestion(form)
         return render_instruments(form=form, lookup=lookup)
 
@@ -1853,7 +2590,7 @@ def create_app(
         instrument_id = request.form.get("instrument_id", "").strip()
         if instrument_id:
             try:
-                current = workflow.store.get_instrument(instrument_id)
+                current = workflow.get_instrument(instrument_id)
             except ApplicationError as error:
                 abort(404, description=error.message)
         form, lookup = with_suggestion(instrument_form_from_request(request.form, current))
@@ -1862,7 +2599,7 @@ def create_app(
     @app.get("/instruments/<instrument_id>/edit")
     def edit_instrument(instrument_id: str):
         try:
-            instrument = workflow.store.get_instrument(instrument_id)
+            instrument = workflow.get_instrument(instrument_id)
         except ApplicationError as error:
             abort(404, description=error.message)
         return render_instruments(form=form_from_instrument(instrument))
@@ -1871,7 +2608,7 @@ def create_app(
     def instrument_detail(instrument_id: str):
         """Wertpapierseite: Stammdaten, Bestand je Depot zum Stichtag (get_overview) und Buchungen (search_transactions)."""
         try:
-            instrument = workflow.store.get_instrument(instrument_id)
+            instrument = workflow.get_instrument(instrument_id)
         except ApplicationError as error:
             abort(404, description=error.message)
         isin = normalize_isin(instrument.isin)
@@ -1884,6 +2621,7 @@ def create_app(
                 "logo_url": url_for("instrument_logo", isin=isin) if isin else None,
                 "identifiers": tuple(f"{value.provider}/{value.identifier_type} {value.value} ({value.context})"
                                      for value in instrument.identifiers),
+                "review_status": instrument.review_status, "created_by_import_id": instrument.created_by_import_id,
             },
             "holdings": {**navigation, "error": date_error, "rows": (), "hidden_zero": 0},
             "bookings": None, "bookings_error": None, "more_bookings": False, "history": None,
@@ -1893,16 +2631,17 @@ def create_app(
         context["holdings"]["report_data"] = depot_report_data(as_of, instrument_id=instrument_id)
         accounts = {item.account_id: item for item in all_accounts()}
         try:
-            overview = workflow.store.get_overview(as_of)
+            overview = workflow.get_overview(as_of, include_zero=False)
+            complete = workflow.get_overview(as_of)
         except ApplicationError as error:
             context["holdings"]["error"] = error.message
         else:
             rows = []
+            # V10-103: Nullbestände filtert der Kern; gezählt wird nur, was er für dieses Wertpapier zusätzlich liefert.
+            context["holdings"]["hidden_zero"] = (sum(1 for line in complete.lines if line.instrument_id == instrument_id)
+                                                  - sum(1 for line in overview.lines if line.instrument_id == instrument_id))
             for line in overview.lines:
                 if line.instrument_id != instrument_id:
-                    continue
-                if is_zero(line):
-                    context["holdings"]["hidden_zero"] += 1
                     continue
                 account = accounts.get(line.account_id)
                 rows.append({**line_view(line, "Stück"), "name": account.name if account else f"Konto {line.account_id[:8]}",
@@ -1932,7 +2671,47 @@ def create_app(
                              and getattr(item, "quantity_instrument_id", None) == instrument_id else None),
                 "tone": amount_tone(item.amount.text) if item.amount and item.currency else "",
             } for item in page.items)
+        context["result"] = instrument_result_panel(instrument_id, as_of, accounts)
         return render_template("instrument.html", **context)
+
+    RESULT_LABELS = {
+        "acquisition_cost": "Anschaffungskosten", "realized_result": "Realisiertes Ergebnis (Verkäufe)",
+        "income_gross": "Erträge brutto", "income_net": "Erträge netto (gutgeschrieben)", "tax": "Steuern",
+        "fee": "Gebühren/Provision", "advance_tax": "Vorabpauschale (Steuerinformation)",
+        "unclassified_cash": "Weitere Geldbuchungen mit Wertpapierbezug (nicht eingeordnet)",
+    }
+    RESULT_COMPLETENESS = {"complete": "vollständig", "incomplete": "unvollständig", "unknown": "unbekannt"}
+
+    def instrument_result_panel(instrument_id, as_of, accounts):
+        """V10-125: Kosten und Ergebnis je Depot ausschließlich aus get_instrument_result (keine eigene Finanzlogik)."""
+        getter = getattr(workflow, "get_instrument_result", None)
+        if getter is None or as_of is None:
+            return {"depots": (), "error": None}
+        try:
+            result = getter(instrument_id, as_of)
+        except ApplicationError as error:
+            return {"depots": (), "error": error.message}
+        return {"error": None, "as_of": as_of.isoformat(), "depots": tuple({
+            "name": (accounts[depot.depot_account_id].name if depot.depot_account_id in accounts
+                     else f"Depot {depot.depot_account_id[:8]}") if depot.depot_account_id else "Depot offen",
+            "lines": tuple({
+                "label": RESULT_LABELS.get(line.category, line.category), "subtype": line.subtype or "",
+                "amount": f"{line.amount.display(2)} {line.currency or ''}".strip() if line.amount is not None else "Unbekannt",
+                "tone": amount_tone(line.amount.display(2)) if line.amount is not None else "",
+                "count": line.count, "completeness": RESULT_COMPLETENESS.get(line.completeness, line.completeness),
+            } for line in depot.lines),
+        } for depot in result.depots)}
+
+    @app.post("/instruments/<instrument_id>/confirm-review")
+    def confirm_instrument_review(instrument_id: str):
+        try:
+            expected = int(request.form.get("expected_revision", "-1"))
+            workflow.confirm_instrument_review(instrument_id, expected)
+        except ValueError:
+            abort(400, description="Ungültige Instrumentrevision")
+        except ApplicationError as error:
+            return render_instruments(error=error.message, status=409)
+        return redirect(url_for("instrument_detail", instrument_id=instrument_id), code=303)
 
     @app.post("/instruments")
     def save_instrument():
@@ -1940,12 +2719,12 @@ def create_app(
         current = None
         if instrument_id:
             try:
-                current = workflow.store.get_instrument(instrument_id)
+                current = workflow.get_instrument(instrument_id)
             except ApplicationError as error:
                 abort(404, description=error.message)
         try:
-            value, expected_revision = instrument_input_from_form(request.form, current, workflow.store)
-            saved = workflow.store.save_instrument(value, expected_revision)
+            value, expected_revision = instrument_input_from_form(request.form, current, workflow)
+            saved = workflow.save_instrument(value, expected_revision)
         except (InstrumentFormError, ApplicationError) as error:
             message = error.message if isinstance(error, ApplicationError) else str(error)
             if isinstance(error, ApplicationError) and error.code == ErrorCode.STALE_REVISION:
@@ -1960,7 +2739,7 @@ def create_app(
     @app.post("/instruments/<instrument_id>/asset-type")
     def save_instrument_type(instrument_id: str):
         try:
-            current = workflow.store.get_instrument(instrument_id)
+            current = workflow.get_instrument(instrument_id)
         except ApplicationError as error:
             abort(404, description=error.message)
         asset_type = request.form.get("asset_type", "")
@@ -1972,7 +2751,7 @@ def create_app(
             return render_instruments(error="Erwartete Instrument-Revision fehlt oder ist ungültig.", status=400)
         try:
             # Vollständiger Datensatzstand: Name, ISIN/WKN und alle Kennungen unverändert übernehmen.
-            saved = workflow.store.save_instrument(InstrumentInput(
+            saved = workflow.save_instrument(InstrumentInput(
                 current.name, asset_type, current.isin, current.wkn, current.instrument_id, current.identifiers,
             ), expected_revision)
         except ValueError as error:
@@ -1982,13 +2761,14 @@ def create_app(
             return render_instruments(error=message, status=409 if error.code == ErrorCode.STALE_REVISION else 400)
         return redirect(url_for("instruments_page", saved=saved.instrument_id, _anchor=f"instrument-{saved.instrument_id}"), code=303)
 
-    def render_accounts(*, edit_form=None, cash_form=None, depot_form=None, error=None, saved=None, status=200):
+    def render_accounts(*, edit_form=None, cash_form=None, depot_form=None, error=None, saved=None, deleted=None, status=200):
         accounts = all_accounts()
         exclude = edit_form.account_id if edit_form else None
         banks = sorted({account.institution for account in accounts if account.institution} | {"comdirect"}, key=str.casefold)
         return render_template(
             "accounts.html",
             rows=account_rows(accounts),
+            groups=account_groups(account_rows(accounts)),
             cash_types=CASH_FORM_TYPES,
             position_types=POSITION_FORM_TYPES,
             references=reference_options(accounts, exclude),
@@ -1998,11 +2778,32 @@ def create_app(
             depot_form=depot_form or AccountForm("depot", currency=""),
             error=error,
             saved=saved,
+            deleted=deleted,
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
             branch=branch,
             commit=commit,
             profile=profile,
         ), status
+
+    @app.get("/depots")
+    def depots_page():
+        """V10-88: alle Depots zum Stichtag; Werte ausschließlich aus get_depot_holdings (laut Report) und Stammdaten."""
+        as_of, date_error, navigation = as_of_navigation("depots_page", "")
+        depots = sorted((item for item in all_accounts() if item.kind == "position"),
+                        key=lambda item: (not item.active, item.name.casefold()))
+        report = depot_report_data(as_of, tuple(item.account_id for item in depots)) if depots else {"rows": (), "deviations": (), "error": None}
+        rows_by_depot: dict[str, list] = {}
+        for row in report["rows"]:
+            rows_by_depot.setdefault(row["account_id"], []).append(row)
+        groups = tuple({
+            "account": item,
+            "url": url_for("account_detail", account_id=item.account_id, date=as_of.isoformat()) + "#holdings",
+            "data": {"rows": tuple(rows_by_depot.get(item.account_id, ())), "deviations": ()},
+            "positions": len(rows_by_depot.get(item.account_id, ())),
+            "totals": depot_totals_view(as_of, item.account_id) if rows_by_depot.get(item.account_id) else (),
+        } for item in depots)
+        return render_template("depots.html", nav=navigation, as_of=as_of.isoformat(), groups=groups,
+                               error=date_error or report.get("error"), branch=branch, commit=commit, profile=profile)
 
     @app.get("/accounts")
     def accounts_page():
@@ -2010,10 +2811,10 @@ def create_app(
         saved_id = request.args.get("saved")
         if saved_id:
             try:
-                saved = workflow.store.get_account(saved_id).name
+                saved = workflow.get_account(saved_id).name
             except ApplicationError:
                 saved = None
-        return render_accounts(saved=saved)
+        return render_accounts(saved=saved, deleted=request.args.get("deleted") or None)
 
     @app.get("/accounts/<account_id>")
     def account_detail(account_id: str):
@@ -2021,20 +2822,20 @@ def create_app(
 
     def render_account_detail(account_id: str, *, action_error=None, opening_values=None, status=200):
         try:
-            account = workflow.store.get_account(account_id)
+            account = workflow.get_account(account_id)
         except ApplicationError as error:
             abort(404, description=error.message)
         cursor = request.args.get("cursor") or None if request.method == "GET" else None
         row = account_rows((account,))[0]
         if account.reference_account_id:
             try:
-                row["reference"] = workflow.store.get_account(account.reference_account_id).name
+                row["reference"] = workflow.get_account(account.reference_account_id).name
             except ApplicationError:
                 row["reference"] = "Konto nicht verfügbar"
         opened = None
         if request.method == "GET" and request.args.get("opened"):
             try:
-                opened = workflow.store.get_opening(request.args["opened"])
+                opened = workflow.get_opening(request.args["opened"])
             except ApplicationError:
                 opened = None
         values = dict(opening_values or {})
@@ -2048,13 +2849,15 @@ def create_app(
                        "cost": {"known": "Anschaffungskosten bekannt", "unknown": "Anschaffungskosten unbekannt"}.get(opened.cost_basis_status, ""),
                    } if opened else None,
                    "deactivated": request.method == "GET" and request.args.get("deactivated") == "1",
+                   "renamed": request.method == "GET" and request.args.get("renamed") == "1",
+                   "linked": request.method == "GET" and request.args.get("linked") == "1",
                    "instruments": tuple(sorted(((item.instrument_id, f"{item.name} · {item.isin or item.wkn or 'ohne Kennung'}")
-                                                for item in all_pages(workflow.store.list_instruments)), key=lambda value: value[1].casefold()))
+                                                for item in all_pages(workflow.list_instruments)), key=lambda value: value[1].casefold()))
                    if account.kind == "position" else (),
                    "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))}
         context["holdings"] = depot_holdings(account) if account.kind == "position" else None
         # Buchungen ausschließlich über den Anwendungsvertrag search_transactions(Search); keine eigene SQL-Abfrage.
-        search = getattr(workflow.store, "search_transactions", None)
+        search = getattr(workflow, "search_transactions", None)
         if search is None:
             context["notice"] = "Buchungsanzeige noch nicht verfügbar: Die Buchungssuche (V10-27) ist im Datenkern noch nicht umgesetzt."
             return render_template("account.html", **context), status
@@ -2078,7 +2881,7 @@ def create_app(
     def instrument_label(instrument_id: str, cache: dict) -> tuple[str, str | None]:
         if instrument_id not in cache:
             try:
-                found = workflow.store.get_instrument(instrument_id)
+                found = workflow.get_instrument(instrument_id)
                 isin = normalize_isin(found.isin)
                 cache[instrument_id] = (found.name, url_for("instrument_logo", isin=isin) if isin else None)
             except ApplicationError:
@@ -2116,10 +2919,32 @@ def create_app(
             result["next_url"] = url_for(request.endpoint, **args, date=as_of.isoformat(), history_cursor=page.next_cursor) + "#history"
         return result
 
+    DEPOT_TOTAL_LABELS = {"market_value": "Kurswert", "purchase_value": "Kaufwert", "gain_loss": "Gewinn/Verlust",
+                          "accrued_interest": "Stückzinsen"}
+
+    def depot_totals_view(as_of: date, account_id: str) -> tuple:
+        """V10-88: Summen je Kennzahl und Währung eines Depots aus DepotHoldings.totals; keine Rechnung in der GUI."""
+        getter = getattr(workflow, "get_depot_holdings", None)
+        if getter is None:
+            return ()
+        try:
+            totals = getattr(getter(as_of, (account_id,)), "totals", ())
+        except ApplicationError:
+            return ()
+        rows = []
+        for total in totals:
+            rows.append({
+                "metric": DEPOT_TOTAL_LABELS.get(total.metric, total.metric), "metric_code": total.metric,
+                "currency": total.currency or "Währung unbekannt", "completeness": total.completeness,
+                "amount": _money_view(total.amount, total.currency, signed=True),
+                "holding_count": total.holding_count, "unavailable_count": total.unavailable_count,
+            })
+        return tuple(rows)
+
     def depot_report_data(as_of: date, account_ids=(), instrument_id=None):
         """Reportbestände und Abstimmungen ausschließlich aus dem Anwendungskern."""
-        result = {"rows": (), "deviations": (), "error": None, "available": hasattr(workflow.store, "get_depot_holdings")}
-        getter = getattr(workflow.store, "get_depot_holdings", None)
+        result = {"rows": (), "deviations": (), "error": None, "available": hasattr(workflow, "get_depot_holdings")}
+        getter = getattr(workflow, "get_depot_holdings", None)
         if getter is None:
             return result
         try:
@@ -2129,11 +2954,13 @@ def create_app(
             return result
         accounts = {account.account_id: account for account in all_accounts()}
         instruments = {}
+        masters = {}
         def labels(account_id, target_instrument_id):
             account = accounts.get(account_id)
             if target_instrument_id not in instruments:
                 try:
-                    instruments[target_instrument_id] = workflow.store.get_instrument(target_instrument_id).name
+                    masters[target_instrument_id] = workflow.get_instrument(target_instrument_id)
+                    instruments[target_instrument_id] = masters[target_instrument_id].name
                 except ApplicationError:
                     instruments[target_instrument_id] = f"Instrument {target_instrument_id[:8]}"
             return (account.name if account else f"Depot {account_id[:8]}", instruments[target_instrument_id])
@@ -2155,6 +2982,15 @@ def create_app(
                 "difference": _quantity_text(item.report_difference),
                 "document_url": url_for("open_document", document_id=item.source_document_id) if item.source_document_id else None,
                 "transactions_url": url_for("transactions_page", account=item.account_id, instrument=item.instrument_id),
+                **_instrument_identity(masters.get(item.instrument_id)),
+                "market_value": _money_view(getattr(item, "market_value", None), getattr(item, "market_value_currency", None)),
+                "purchase_value": _money_view(getattr(item, "purchase_value", None), getattr(item, "purchase_value_currency", None)),
+                "gain_loss": _money_view(getattr(item, "gain_loss", None), getattr(item, "gain_loss_currency", None), signed=True),
+                "accrued_interest": _money_view(getattr(item, "accrued_interest", None), getattr(item, "accrued_interest_currency", None)),
+                "price": _money_view(getattr(item, "price", None), getattr(item, "price_currency", None)),
+                "custody_type": getattr(item, "custody_type", None),
+                "entry_price": _rational_money_view(getattr(item, "entry_price", None), getattr(item, "entry_price_currency", None)),
+                "price_date": item.price_date.isoformat() if getattr(item, "price_date", None) else None,
             })
         deviations = []
         for item in getattr(holdings, "report_history", ()):
@@ -2182,16 +3018,16 @@ def create_app(
         result = {**navigation, "error": date_error, "positions": (), "hidden_zero": 0, "reference": None}
         reference_id = account.reference_account_id
         try:
-            overview = workflow.store.get_overview(as_of, (account.account_id,) + ((reference_id,) if reference_id else ()))
+            # V10-103: exakte Nullbestände blendet der Kern aus und zählt sie (hidden_zero_count).
+            overview = workflow.get_overview(as_of, (account.account_id,), include_zero=False)
+            reference_overview = workflow.get_overview(as_of, (reference_id,)) if reference_id else None
         except ApplicationError as error:
             result["error"] = error.message
             return result
+        result["hidden_zero"] = overview.hidden_zero_count
         cache, positions = {}, []
         for line in overview.lines:
             if line.account_id != account.account_id:
-                continue
-            if is_zero(line):
-                result["hidden_zero"] += 1
                 continue
             if line.instrument_id is None:
                 positions.append({**line_view(line, line.currency or ""), "name": line.currency or "Geld", "logo_url": None,
@@ -2208,7 +3044,7 @@ def create_app(
             unit_of=lambda point: instrument_label(point.instrument_id, cache)[0] if point.instrument_id else (point.currency or ""))
         if reference_id:
             try:
-                reference = workflow.store.get_account(reference_id)
+                reference = workflow.get_account(reference_id)
                 reference_name = reference.name
             except ApplicationError:
                 reference_name = "Konto nicht verfügbar"
@@ -2216,17 +3052,142 @@ def create_app(
                 "name": reference_name, "url": url_for("account_detail", account_id=reference_id, date=as_of.isoformat()),
                 # Ohne Betrag und mit Status „unbekannt“ fehlt laut Schnittstelle.md der belegte Ausgangsstand (Eröffnung).
                 "lines": tuple({**line_view(line, line.currency or ""), "no_start": line.value is None and line.completeness == "unknown"}
-                               for line in overview.lines if line.account_id == reference_id and line.instrument_id is None),
+                               for line in reference_overview.lines if line.account_id == reference_id and line.instrument_id is None),
                 "opening_url": url_for("account_detail", account_id=reference_id) + "#opening-form",
             }
+        result["cash_links"] = depot_cash_links(account, as_of)
         return result
+
+    def depot_cash_links(account, as_of):
+        """V10-93: verknüpfte Geldkonten des Depots mit Rolle, Gültigkeit, Standard und Saldo zum Stichtag (nur Kernwerte)."""
+        try:
+            links = workflow.list_depot_cash_account_links(account.account_id)
+        except ApplicationError as error:
+            return {"error": error.message, "rows": (), "options": ()}
+        accounts = {item.account_id: item for item in all_accounts()}
+        balances = {}
+        linked_ids = tuple(dict.fromkeys(link.cash_account_id for link in links))
+        if linked_ids:
+            try:
+                for line in workflow.get_overview(as_of, linked_ids).lines:
+                    if line.instrument_id is None:
+                        balances.setdefault(line.account_id, []).append(
+                            {**line_view(line, line.currency or ""), "no_start": line.value is None and line.completeness == "unknown"})
+            except ApplicationError:
+                balances = {}
+        rows = []
+        for link in sorted(links, key=lambda value: (value.valid_to is not None, value.role, value.valid_from or "")):
+            cash = accounts.get(link.cash_account_id)
+            rows.append({
+                "link_id": link.link_id, "revision": link.revision, "role": DEPOT_LINK_ROLES.get(link.role, link.role),
+                "role_code": link.role, "valid_from": link.valid_from or "unbegrenzt", "valid_to": link.valid_to or "offen",
+                "open": link.valid_to is None, "default": link.is_default, "cash_account_id": link.cash_account_id,
+                "raw_from": link.valid_from, "raw_to": link.valid_to,
+                "name": cash.name if cash else "Konto nicht verfügbar",
+                "url": url_for("account_detail", account_id=link.cash_account_id, date=as_of.isoformat()),
+                "opening_url": url_for("account_detail", account_id=link.cash_account_id) + "#opening-form",
+                "balances": tuple(balances.get(link.cash_account_id, ())),
+            })
+        options = tuple((item.account_id, item.name + ("" if item.active else " · deaktiviert"))
+                        for item in sorted(accounts.values(), key=lambda value: value.name.casefold()) if item.kind == "cash")
+        return {"error": None, "rows": tuple(rows), "options": options, "roles": tuple(DEPOT_LINK_ROLES.items())}
+
+    def depot_link_error(account_id: str, message: str, error: ApplicationError | None = None):
+        status = 400
+        if error is not None:
+            if error.code == ErrorCode.NOT_FOUND:
+                abort(404, description=error.message)
+            status = 409 if error.code == ErrorCode.STALE_REVISION else 400
+            message = f"{message}: " + ("Verknüpfung wurde inzwischen geändert; bitte neu laden." if status == 409 else error.message)
+        return render_account_detail(account_id, action_error=message, status=status)
+
+    @app.post("/accounts/<account_id>/cash-links")
+    def save_depot_cash_link(account_id: str):
+        """Geldkonto mit dem Depot verknüpfen oder bestehende Verknüpfung zum Standard machen (Revision, Formularschutz)."""
+        form = request.form
+        link_id = form.get("link_id") or None
+        try:
+            expected = int(form["expected_revision"]) if link_id else None
+            value = DepotCashAccountLinkInput(account_id, form.get("cash_account_id", ""), form.get("role", "settlement"),
+                                              form.get("valid_from") or None, form.get("valid_to") or None,
+                                              form.get("is_default") == "1", link_id)
+        except (KeyError, ValueError) as error:
+            return depot_link_error(account_id, f"Nicht gespeichert: {error}" if str(error) else "Nicht gespeichert: Eingabe unvollständig")
+        previous = ()
+        try:
+            if value.is_default:
+                # Standardwechsel: bisherigen offenen Standard derselben Rolle zuerst zurücknehmen; Überschneidungen prüft der Kern.
+                previous = tuple(link for link in workflow.list_depot_cash_account_links(account_id)
+                                 if link.is_default and link.role == value.role and link.valid_to is None and link.link_id != link_id)
+                for link in previous:
+                    workflow.save_depot_cash_account_link(DepotCashAccountLinkInput(
+                        link.depot_account_id, link.cash_account_id, link.role, link.valid_from, link.valid_to, False, link.link_id), link.revision)
+            workflow.save_depot_cash_account_link(value, expected)
+        except ApplicationError as error:
+            for link in previous:  # Standard wiederherstellen, falls die neue Verknüpfung abgelehnt wurde
+                try:
+                    current = next(item for item in workflow.list_depot_cash_account_links(account_id) if item.link_id == link.link_id)
+                    if not current.is_default:
+                        workflow.save_depot_cash_account_link(DepotCashAccountLinkInput(
+                            link.depot_account_id, link.cash_account_id, link.role, link.valid_from, link.valid_to, True, link.link_id),
+                            current.revision)
+                except (ApplicationError, StopIteration):
+                    pass
+            return depot_link_error(account_id, "Nicht gespeichert", error)
+        return redirect(url_for("account_detail", account_id=account_id, linked="1") + "#cash-links", code=303)
+
+    @app.post("/accounts/<account_id>/cash-links/<link_id>/close")
+    def close_depot_cash_link(account_id: str, link_id: str):
+        """Gültigkeit einer Verknüpfung beenden; die Verknüpfung bleibt als Historie erhalten."""
+        try:
+            expected = int(request.form.get("expected_revision", ""))
+        except ValueError:
+            return depot_link_error(account_id, "Nicht beendet: Erwartete Revision fehlt oder ist ungültig.")
+        try:
+            workflow.close_depot_cash_account_link(link_id, request.form.get("valid_to", ""), expected)
+        except ApplicationError as error:
+            return depot_link_error(account_id, "Nicht beendet", error)
+        return redirect(url_for("account_detail", account_id=account_id, linked="1") + "#cash-links", code=303)
+
+    @app.post("/accounts/<account_id>/rename")
+    def rename_account(account_id: str):
+        """V10-106: Umbenennen über die Anwendungsmethode, revisionsgeschützt."""
+        try:
+            workflow.rename_account(account_id, request.form.get("name", ""), int(request.form.get("expected_revision", "")))
+        except ValueError:
+            return render_account_detail(account_id, action_error="Erwartete Konto-Revision fehlt oder ist ungültig.", status=400)
+        except ApplicationError as error:
+            if error.code == ErrorCode.NOT_FOUND:
+                abort(404, description=error.message)
+            stale = error.code == ErrorCode.STALE_REVISION
+            message = "Konto wurde inzwischen geändert; bitte erneut prüfen." if stale else error.message
+            return render_account_detail(account_id, action_error=f"Nicht umbenannt: {message}", status=409 if stale else 400)
+        return redirect(url_for("account_detail", account_id=account_id, renamed="1"), code=303)
+
+    @app.post("/accounts/<account_id>/delete")
+    def delete_account(account_id: str):
+        """V10-106: hartes Löschen nur für unbenutzte Konten; die Prüfung liegt im Kern."""
+        if request.form.get("confirm") != "1":
+            return render_account_detail(account_id, action_error="Zum Löschen bitte die Bestätigung anhaken.", status=400)
+        try:
+            account = workflow.get_account(account_id)
+            workflow.delete_account(account_id, int(request.form.get("expected_revision", "")))
+        except ValueError:
+            return render_account_detail(account_id, action_error="Erwartete Konto-Revision fehlt oder ist ungültig.", status=400)
+        except ApplicationError as error:
+            if error.code == ErrorCode.NOT_FOUND:
+                abort(404, description=error.message)
+            stale = error.code == ErrorCode.STALE_REVISION
+            message = "Konto wurde inzwischen geändert; bitte erneut prüfen." if stale else error.message
+            return render_account_detail(account_id, action_error=f"Nicht gelöscht: {message}", status=409 if stale else 400)
+        return redirect(url_for("accounts_page", deleted=account.name), code=303)
 
     @app.post("/accounts/<account_id>/deactivate")
     def deactivate_account(account_id: str):
         if request.form.get("confirm") != "1":
             return render_account_detail(account_id, action_error="Zum Deaktivieren bitte die Bestätigung anhaken.", status=400)
         try:
-            workflow.store.deactivate_account(account_id, int(request.form.get("expected_revision", "")))
+            workflow.deactivate_account(account_id, int(request.form.get("expected_revision", "")))
         except ValueError:
             return render_account_detail(account_id, action_error="Erwartete Konto-Revision fehlt oder ist ungültig.", status=400)
         except ApplicationError as error:
@@ -2239,7 +3200,7 @@ def create_app(
     @app.post("/accounts/<account_id>/openings")
     def record_opening(account_id: str):
         try:
-            account = workflow.store.get_account(account_id)
+            account = workflow.get_account(account_id)
         except ApplicationError as error:
             abort(404, description=error.message)
         entered = {key: request.form.get(key, "") for key in ("opening_id", "effective_date", "amount", "instrument_id", "quantity",
@@ -2248,7 +3209,7 @@ def create_app(
         if opening_id:
             # Erneutes Absenden desselben Formulars legt keinen zweiten Startbestand an.
             try:
-                existing = workflow.store.get_opening(opening_id)
+                existing = workflow.get_opening(opening_id)
             except ApplicationError:
                 existing = None
             if existing is not None:
@@ -2256,7 +3217,7 @@ def create_app(
                     return render_account_detail(account_id, action_error="Formularkennung gehört zu einem anderen Konto; bitte Seite neu laden.", status=409)
                 return redirect(url_for("account_detail", account_id=account_id, opened=opening_id), code=303)
         try:
-            saved = workflow.store.record_opening(opening_input_from_form(request.form, account))
+            saved = workflow.record_opening(opening_input_from_form(request.form, account))
         except OpeningFormError as error:
             return render_account_detail(account_id, action_error=f"Eröffnung nicht gespeichert: {error}", opening_values=entered, status=400)
         except ApplicationError as error:
@@ -2267,7 +3228,7 @@ def create_app(
     @app.get("/accounts/<account_id>/edit")
     def edit_account(account_id: str):
         try:
-            account = workflow.store.get_account(account_id)
+            account = workflow.get_account(account_id)
         except ApplicationError as error:
             abort(404, description=error.message)
         try:
@@ -2281,16 +3242,23 @@ def create_app(
         current = None
         if account_id:
             try:
-                current = workflow.store.get_account(account_id)
+                current = workflow.get_account(account_id)
             except ApplicationError as error:
                 abort(404, description=error.message)
+        form = request.form
+        if not form.get("institution", "").strip() and form.get("iban", "").strip() and form.get("account_type") != "credit_card":
+            # V10-41: leere Bank aus der IBAN vorausfüllen (auch ohne JavaScript); eigene Eingabe hat Vorrang.
+            suggested = bank_suggestion(form.get("iban"))["bank"]
+            if suggested:
+                form = form.copy()
+                form["institution"] = suggested
         try:
-            value, expected_revision = account_input_from_form(request.form, current)
-            saved = workflow.store.save_account(value, expected_revision)
+            value, expected_revision = account_input_from_form(form, current)
+            saved = workflow.save_account(value, expected_revision)
         except (AccountFormError, ApplicationError) as error:
             message = error.message if isinstance(error, ApplicationError) else str(error)
             status = 409 if isinstance(error, ApplicationError) and error.code == ErrorCode.STALE_REVISION else 400
-            entered = form_from_request(request.form, current)
+            entered = form_from_request(form, current)
             if current is not None:
                 return render_accounts(edit_form=entered, error=message, status=status)
             if entered.is_cash:
@@ -2310,7 +3278,7 @@ def create_app(
     def instrument_names():
         """Name und Logo je Instrument (Stammdaten sind klein; alle Seiten über den Vertrag)."""
         return {item.instrument_id: (item.name, url_for("instrument_logo", isin=normalize_isin(item.isin)) if normalize_isin(item.isin) else None)
-                for item in all_pages(workflow.store.list_instruments)}
+                for item in all_pages(workflow.list_instruments)}
 
     @app.get("/transactions")
     def transactions_page():
@@ -2364,6 +3332,55 @@ def create_app(
         if not filters.active and context["total_count"] is not None:
             g.booking_count = context["total_count"]  # ungefiltert = Gesamtzahl für die Navigation, keine zweite Abfrage
         return render_template("transactions.html", **context)
+
+    EXPORT_LIMIT = 100_000
+
+    @app.get("/transactions/export")
+    def export_transactions():
+        """V10-36: alle Treffer des aktuellen Filters über alle Seiten (Cursor des Kerns), nicht nur die geladenen.
+
+        ``format=csv`` als Datei (Semikolon, UTF-8 mit BOM), sonst Tabulatortext für die Zwischenablage.
+        Beträge als exakter Dezimaltext; unbekannt bleibt „Unbekannt“.
+        """
+        filters = filter_from_args(request.args)
+        accounts = {item.account_id: item.name for item in all_accounts()}
+        instruments = instrument_names()
+        header = ("Datum", "Art", "Beschreibung", "Konten", "Wertpapiere", "Betrag", "Währung", "Menge", "Gegenpartei",
+                  "Verwendungszweck", "Kategorie", "Status")
+        rows, cursor = [], None
+        try:
+            while True:
+                page = workflow.search_transactions(search_from_filter(filters, cursor))
+                for item in page.items:
+                    category = category_label(item)
+                    rows.append((
+                        item.booking_date.isoformat(), KIND_LABELS.get(item.kind, item.kind),
+                        short_description(item.description, item.kind)[0] or "",
+                        ", ".join(accounts.get(value, value) for value in item.account_ids),
+                        ", ".join(instruments.get(value, (value, None))[0] for value in item.instrument_ids),
+                        (item.amount.text if item.amount else "Unbekannt") if item.currency else "",
+                        item.currency or "", item.quantity.text if item.quantity is not None else "",
+                        getattr(item, "counterparty", None) or "", getattr(item, "purpose", None) or "",
+                        category["name"] if category else "", COMPLETENESS_LABELS.get(item.completeness, item.completeness),
+                    ))
+                cursor = page.next_cursor
+                if cursor is None or len(rows) >= EXPORT_LIMIT:
+                    break
+        except (FilterInputError, ValueError) as error:
+            abort(400, description=f"Filter ungültig: {error}")
+        except ApplicationError as error:
+            if error.code == ErrorCode.STALE_REVISION:
+                abort(409, description="Buchungen haben sich während des Exports geändert; bitte erneut versuchen.")
+            abort(400, description=error.message)
+        buffer = io.StringIO()
+        csv_file = request.args.get("format") == "csv"
+        writer = csv.writer(buffer, delimiter=";" if csv_file else "\t", lineterminator="\r\n")
+        writer.writerow(header)
+        writer.writerows(rows)
+        if csv_file:
+            return Response("\ufeff" + buffer.getvalue(), mimetype="text/csv; charset=utf-8",
+                            headers={"Content-Disposition": "attachment; filename=buchungen.csv", "Cache-Control": "no-store"})
+        return Response(buffer.getvalue(), mimetype="text/plain; charset=utf-8", headers={"Cache-Control": "no-store"})
 
     @app.get("/transactions/<event_id>")
     def transaction_detail(event_id: str):
@@ -2424,9 +3441,15 @@ def create_app(
             components=tuple({"kind": kind, "amount": value.text if value is not None else "Unbekannt", "currency": currency or ""}
                              for kind, value, currency in detail.components),
             documents=tuple(documents), revision=detail.revision, back_url=back_url,
+            instrument_links=tuple(
+                {"instrument": instruments.get(instrument_id, (f"Instrument {instrument_id[:8]}", None))[0],
+                 "instrument_url": url_for("instrument_detail", instrument_id=instrument_id),
+                 "depot": (accounts.get(depot_id, f"Depot {depot_id[:8]}") if depot_id else None)}
+                for instrument_id, depot_id in getattr(detail, "instrument_attributions", ())),
             original_text=original_text if original_text and original_text not in {summary.kind, description} else "",
             whole_document=whole_document,
             category=category_panel(event_id, summary),
+            cash_flow=cash_flow_panel(event_id, summary),
             status_details=completeness_details(summary),
             branch=branch, commit=commit, profile=profile,
         )
@@ -2491,7 +3514,7 @@ def create_app(
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
             branch=branch, commit=commit, profile=profile), status
 
-    def render_transfers(*, error=None, status=200, confirmed=None):
+    def render_transfers(*, error=None, status=200, confirmed=None, bulk_confirmed=None, bulk_skipped=None):
         """V10: Übertragsvorschläge aus list_transfer_suggestions; bestätigt wird nur per classify_cash_flow."""
         page = None
         try:
@@ -2505,8 +3528,18 @@ def create_app(
                 "outflow_account": _account_label(workflow, item.outflow.account_id),
                 "inflow_account": _account_label(workflow, item.inflow.account_id),
             } for item in page.items)
+        confirmations = None
+        if hasattr(workflow, "get_transfer_confirmation_summary"):
+            try:
+                confirmations = workflow.get_transfer_confirmation_summary()
+            except ApplicationError as failure:
+                error = error or failure.message
         return render_template(
-            "transfers.html", rows=rows, page=page, error=error, confirmed=confirmed,
+            "transfers.html", rows=rows, page=page, error=error, confirmed=confirmed, confirmations=confirmations,
+            cleared_pairs=request.args.get("cleared_pairs", type=int),
+            bulk_confirmed=request.args.get("bulk_confirmed", type=int) if bulk_confirmed is None else bulk_confirmed,
+            bulk_skipped=request.args.get("bulk_skipped", type=int) if bulk_skipped is None else bulk_skipped,
+            bulk_transfer_count=sum(not item.ambiguous for item in page.items) if page is not None else 0,
             max_day_difference=TRANSFER_MAX_DAY_DIFFERENCE, branch=branch, commit=commit, profile=profile,
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
         ), status
@@ -2514,6 +3547,113 @@ def create_app(
     @app.get("/transfers")
     def transfers_page():
         return render_transfers(confirmed=request.args.get("confirmed") or None)
+
+    # V10-126: Reiter der Belegzuordnung → (Status, Herkunft der Zuordnung).
+    ASSIGNMENT_TABS = {"open": ("open", None), "auto": ("assigned", "auto"), "assigned": ("assigned", "manual"),
+                       "dismissed": ("dismissed", None)}
+
+    ASSIGNMENT_KIND_LABELS = {"BUY": "Wertpapierkauf", "SELL": "Wertpapierverkauf", "REDEMPTION": "Einlösung",
+                              "DIVIDEND": "Ertrag/Dividende", "information": "Steuermitteilung"}
+
+    def render_assignments(*, status=None, error=None, http_status=200, assigned=None, dismissed=None, released=None, retained=(),
+                           refreshed=None, still_open=None):
+        """V10-117: offene Belege aus list_document_assignments; verknüpft wird nur per assign_document."""
+        status = status or request.args.get("status", "open")
+        if status not in ASSIGNMENT_TABS:
+            status = "open"
+        page = None
+        try:
+            listed_status, assigned_by = ASSIGNMENT_TABS[status]
+            page = workflow.list_document_assignments(listed_status, ASSIGNMENT_LIMIT, assigned_by)
+        except ApplicationError as failure:
+            error = error or failure.message
+        rows = ()
+        if page is not None:
+            rows = tuple({
+                "assignment": item,
+                "account": _account_label(workflow, item.account_id),
+                "kind_label": ASSIGNMENT_KIND_LABELS.get(item.kind, item.kind),
+            } for item in page.items)
+        return render_template(
+            "assignments.html", rows=rows, page=page, status=status, error=error, assigned=assigned, dismissed=dismissed,
+            released=released, retained=retained, refreshed=refreshed, still_open=still_open,
+            branch=branch, commit=commit, profile=profile,
+            csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
+        ), http_status
+
+    @app.get("/assignments")
+    def assignments_page():
+        return render_assignments(assigned=request.args.get("assigned") or None, dismissed=request.args.get("dismissed") or None,
+                                  released=request.args.get("released") or None,
+                                  refreshed=request.args.get("refreshed"), still_open=request.args.get("still_open"))
+
+    @app.post("/assignments/refresh")
+    def refresh_assignments_route():
+        """„Vorschläge aktualisieren“: automatische Zuordnung offener Belege erneut ausführen (Regeln im Kern)."""
+        try:
+            result = workflow.refresh_document_assignments()
+        except ApplicationError as failure:
+            return render_assignments(error=f"Vorschläge nicht aktualisiert: {failure.message}", http_status=400)
+        return redirect(url_for("assignments_page", refreshed=result.get("zugeordnet", 0), still_open=result.get("offen", 0)), code=303)
+
+    @app.post("/assignments/release")
+    def release_assignments_route():
+        """V10-126: ausgewählte oder alle Zuordnungen lösen; Regeln und Rücknahme ausschließlich im Kern."""
+        mode = request.form.get("mode", "")
+        tab = request.form.get("tab", "assigned")
+        tab = tab if tab in {"auto", "assigned"} else "assigned"
+        selected = tuple(dict.fromkeys(value.strip() for value in request.form.getlist("assignment_id") if value.strip()))
+        if mode not in {"selected", "all"}:
+            return render_assignments(status=tab, error="Zuordnung nicht aufgelöst: unbekannte Aktion.", http_status=400)
+        if mode == "selected" and not selected:
+            return render_assignments(status=tab, error="Keine Zuordnung ausgewählt.", http_status=400)
+        try:
+            expected = int(request.form["data_revision"])
+            result = workflow.release_document_assignments(ReleaseDocumentAssignments(
+                expected, () if mode == "all" else selected, mode == "all",
+                ASSIGNMENT_TABS[tab][1] if mode == "all" else None))
+        except (KeyError, ValueError):
+            return render_assignments(status=tab, error="Zuordnung nicht aufgelöst: Datenstand fehlt.", http_status=400)
+        except ApplicationError as failure:
+            stale = failure.code == ErrorCode.STALE_REVISION
+            message = "Die Daten haben sich inzwischen geändert; die Liste ist neu geladen." if stale else failure.message
+            return render_assignments(status=tab, error=f"Zuordnung nicht aufgelöst: {message}", http_status=409 if stale else 400)
+        if result.retained:
+            names = {item.assignment_id: item.document_name
+                     for item in workflow.list_document_assignments("assigned", ASSIGNMENT_LIMIT).items}
+            return render_assignments(status=tab, released=str(len(result.released_assignment_ids)),
+                                      retained=tuple((names.get(assignment_id, assignment_id), reason)
+                                                     for assignment_id, reason in result.retained))
+        return redirect(url_for("assignments_page", status=tab, released=len(result.released_assignment_ids)), code=303)
+
+    @app.post("/assignments/assign")
+    def assign_document_route():
+        assignment_id = request.form.get("assignment_id", "").strip()
+        event_id = request.form.get("event_id", "").strip()
+        try:
+            expected = int(request.form["expected_revision"])
+            workflow.assign_document(AssignDocument(assignment_id, event_id, expected))
+        except (KeyError, ValueError):
+            return render_assignments(error="Beleg nicht zugeordnet: Zielbuchung oder Revision fehlt.", http_status=400)
+        except ApplicationError as failure:
+            stale = failure.code == ErrorCode.STALE_REVISION
+            message = "Der Beleg wurde inzwischen geändert; die Liste ist neu geladen." if stale else failure.message
+            return render_assignments(error=f"Beleg nicht zugeordnet: {message}", http_status=409 if stale else 400)
+        return redirect(url_for("assignments_page", assigned=assignment_id), code=303)
+
+    @app.post("/assignments/dismiss")
+    def dismiss_document_route():
+        assignment_id = request.form.get("assignment_id", "").strip()
+        try:
+            expected = int(request.form["expected_revision"])
+            workflow.dismiss_document_assignment(DismissDocumentAssignment(assignment_id, expected))
+        except (KeyError, ValueError):
+            return render_assignments(error="Beleg nicht verworfen: Revision fehlt.", http_status=400)
+        except ApplicationError as failure:
+            stale = failure.code == ErrorCode.STALE_REVISION
+            message = "Der Beleg wurde inzwischen geändert; die Liste ist neu geladen." if stale else failure.message
+            return render_assignments(error=f"Beleg nicht verworfen: {message}", http_status=409 if stale else 400)
+        return redirect(url_for("assignments_page", dismissed=assignment_id), code=303)
 
     @app.post("/transfers/confirm")
     def confirm_transfer():
@@ -2529,6 +3669,57 @@ def create_app(
             message = "Die Daten wurden inzwischen geändert; Vorschläge sind neu geladen." if stale else failure.message
             return render_transfers(error=f"Übertrag nicht verknüpft: {message}", status=409 if stale else 400)
         return redirect(url_for("transfers_page", confirmed=outflow), code=303)
+
+    @app.post("/transfers/confirm-all")
+    def confirm_all_transfers():
+        """Verknüpft alle aktuell eindeutigen Übertragsvorschläge; mehrdeutige bleiben unverändert offen."""
+        try:
+            expected = int(request.form["data_revision"])
+            page = workflow.list_transfer_suggestions(TRANSFER_MAX_DAY_DIFFERENCE, TRANSFER_BULK_SUGGESTION_LIMIT)
+        except (KeyError, ValueError):
+            return render_transfers(error="Überträge nicht angenommen: Datenrevision fehlt oder ist ungültig.", status=400)
+        except ApplicationError as failure:
+            return render_transfers(error=f"Überträge nicht angenommen: {failure.message}", status=400)
+        if page.data_revision != expected:
+            return render_transfers(error="Überträge nicht angenommen: Daten haben sich geändert; bitte die Vorschläge neu prüfen.", status=409)
+        if page.truncated:
+            return render_transfers(error="Überträge nicht angenommen: Es gibt mehr als 10.000 Vorschläge. Bitte die Auswahl eingrenzen und erneut prüfen.", status=409)
+        eligible = tuple(item for item in page.items if not item.ambiguous)
+        skipped = sum(item.ambiguous for item in page.items)
+        confirmed_count = 0
+        try:
+            revision = expected
+            for item in eligible:
+                workflow.classify_cash_flow(CashFlowClassificationInput(
+                    item.outflow.event_id, "internal_transfer", revision, item.inflow.event_id,
+                ))
+                confirmed_count += 1
+                if confirmed_count < len(eligible):
+                    revision = workflow.get_transfer_confirmation_summary().data_revision
+        except ApplicationError as failure:
+            return render_transfers(
+                error=f"{confirmed_count} Übertrag(e) wurden verknüpft; danach abgebrochen: {failure.message}",
+                status=409 if failure.code == ErrorCode.STALE_REVISION else 400,
+                bulk_confirmed=confirmed_count, bulk_skipped=skipped,
+            )
+        return redirect(url_for("transfers_page", bulk_confirmed=confirmed_count, bulk_skipped=skipped), code=303)
+
+    @app.post("/transfers/clear-all")
+    def clear_all_transfers():
+        """V10-112: alle bestätigten Übertragspaare atomar im Kern aufheben (clear_all_transfer_confirmations)."""
+        if not hasattr(workflow, "clear_all_transfer_confirmations"):
+            abort(501, description="Alle Bestätigungen aufheben ist im Datenkern noch nicht verfügbar.")
+        try:
+            expected = int(request.form["expected_data_revision"])
+        except (KeyError, ValueError):
+            return render_transfers(error="Nichts aufgehoben: Datenstand fehlt.", status=400)
+        try:
+            cleared = workflow.clear_all_transfer_confirmations(expected)
+        except ApplicationError as failure:
+            stale = failure.code == ErrorCode.STALE_REVISION
+            message = "Die Daten wurden inzwischen geändert; bitte erneut prüfen." if stale else failure.message
+            return render_transfers(error=f"Nichts aufgehoben: {message}", status=409 if stale else 400)
+        return redirect(url_for("transfers_page", cleared_pairs=cleared), code=303)
 
     @app.get("/categories")
     def categories_page():
@@ -2593,6 +3784,44 @@ def create_app(
             return redirect(url_for("transaction_detail", event_id=event_id, category_error=message), code=303)
         return redirect(url_for("transaction_detail", event_id=event_id, category_saved=1), code=303)
 
+    # --- V10-112: manuelle Zahlungsstrom-Einordnung anzeigen und aufheben (Regeln nur im Kern) ---
+    CASH_FLOW_LABELS = {"external_inflow": "Externer Zufluss", "external_outflow": "Externer Abfluss",
+                        "internal_transfer": "Interner Übertrag", "income": "Ertrag", "expense": "Aufwand", "unknown": "Nicht eingeordnet"}
+
+    def cash_flow_panel(event_id: str, summary):
+        """Nur Anzeige der Kerneinordnung; Aufheben nur bei manueller Einordnung und mit Datenstand."""
+        if summary.currency is None or not hasattr(workflow, "clear_cash_flow_classification"):
+            return None
+        code = getattr(summary, "cash_flow_classification", "unknown") or "unknown"
+        source = getattr(summary, "cash_flow_source", None)
+        return {
+            "label": CASH_FLOW_LABELS.get(code, code), "code": code, "manual": source == "manual",
+            "source": {"manual": "manuell bestätigt", "import": "aus dem Import"}.get(source or "", ""),
+            "pair_event_id": getattr(summary, "transfer_pair_event_id", None),
+            "data_revision": current_data_revision(0), "event_id": event_id,
+            "cleared": request.args.get("classification_cleared") == "1",
+            "error": request.args.get("classification_error"),
+            "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
+        }
+
+    @app.post("/transactions/<event_id>/clear-classification")
+    def clear_classification(event_id: str):
+        if not hasattr(workflow, "clear_cash_flow_classification"):
+            abort(501, description="Einordnung aufheben ist im Datenkern noch nicht verfügbar.")
+        try:
+            command = ClearCashFlowClassificationInput(event_id, int(request.form.get("expected_data_revision", "")))
+        except ValueError:
+            abort(400, description="Ungültiger Datenstand")
+        try:
+            workflow.clear_cash_flow_classification(command)
+        except ApplicationError as failure:
+            if failure.code == ErrorCode.NOT_FOUND:
+                abort(404, description=failure.message)
+            stale = failure.code == ErrorCode.STALE_REVISION
+            message = "Die Daten haben sich inzwischen geändert; bitte Seite neu laden und erneut aufheben." if stale else failure.message
+            return redirect(url_for("transaction_detail", event_id=event_id, classification_error=message, _anchor="cash-flow"), code=303)
+        return redirect(url_for("transaction_detail", event_id=event_id, classification_cleared=1, _anchor="cash-flow"), code=303)
+
     def category_panel(event_id: str, summary):
         """Kategorie im Buchungsdetail: aktuelle Zuordnung, Auswahl und Regelvorschlag aus der Gegenpartei."""
         if not categories_available():
@@ -2622,6 +3851,138 @@ def create_app(
     def tax_csrf() -> str:
         return session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))
 
+    TAX_LABELS = {
+        ("tax", "CAPITAL_GAINS_TAX"): "Kapitalertragsteuer", ("tax", "SOLIDARITY_SURCHARGE"): "Solidaritätszuschlag",
+        ("tax", "CHURCH_TAX"): "Kirchensteuer", ("gross", "gross_amount"): "Erträge brutto",
+        ("other", "actually_withheld_tax"): "Abgeführte Steuern laut Beleg",
+        ("other", "taxable_amount"): "Steuerbemessungsgrundlage",
+        ("other", "assessment_basis"): "Bemessungsgrundlage vor Verlustverrechnung",
+        ("other", "exemption_order_used"): "In Anspruch genommener Freistellungsauftrag",
+        ("other", "loss_offset_used"): "Verlustverrechnung", ("other", "distributions"): "Ausschüttungen",
+        ("other", "advance_before_partial_exemption"): "Vorabpauschale vor Teilfreistellung",
+        ("other", "stated_tax_liability"): "Ausgewiesene Steuerschuld",
+        ("other", "gross_income"): "Ertrag brutto laut Steuermitteilung",
+    }
+    TAX_STATE_COLUMNS = (("exemption_available_after", "Freistellungsauftrag verfügbar"),
+                         ("capital_gains_tax_after", "KapESt bisher"), ("solidarity_surcharge_after", "Soli bisher"),
+                         ("church_tax_after", "KiSt bisher"), ("other_balance_after", "Verrechnung sonstige"),
+                         ("stock_balance_after", "Verrechnung Aktien"))
+    TAX_HINTS = {
+        ("other", "taxable_amount"): "Bei Mitteilungen mit Freistellungsauftrag liefert der Parser derzeit den Wert vor Freistellung.",
+        ("other", "exemption_order_used"): "Liefert der Parser derzeit nicht (Parserauftrag offen).",
+        ("other", "assessment_basis"): "Liefert der Parser derzeit nicht (Parserauftrag offen).",
+    }
+    TAX_GROUPS = (("tax", "Einbehaltene Steuern", ("tax",)), ("details", "Erträge und Steuerdetails", ("gross", "other")),
+                  ("advance", "Vorabpauschale", ("advance_tax", "advance_detail")))
+    TAX_COLUMNS = (("other", "taxable_amount"), ("other", "exemption_order_used"), ("tax", "CAPITAL_GAINS_TAX"),
+                   ("tax", "SOLIDARITY_SURCHARGE"), ("tax", "CHURCH_TAX"), ("other", "actually_withheld_tax"))
+    TAX_ADVANCE_COLUMNS = (("advance_detail", "advance_before_partial_exemption"), ("advance_detail", "taxable_amount"),
+                           ("advance_tax", "CAPITAL_GAINS_TAX"), ("advance_tax", "SOLIDARITY_SURCHARGE"))
+    TAX_SHORT = {"taxable_amount": "Grundlage", "exemption_order_used": "Freistellung", "CAPITAL_GAINS_TAX": "KapESt",
+                 "SOLIDARITY_SURCHARGE": "Soli", "CHURCH_TAX": "KiSt", "actually_withheld_tax": "abgeführt",
+                 "advance_before_partial_exemption": "Vorabpauschale"}
+    TAX_MONTH_COLUMNS = (("other", "gross_income", "Ertrag brutto"), ("other", "exemption_order_used", "Freistellung"),
+                         ("tax", "CAPITAL_GAINS_TAX", "KapESt"), ("tax", "SOLIDARITY_SURCHARGE", "Soli"), ("tax", "CHURCH_TAX", "KiSt"),
+                         ("advance_tax", "CAPITAL_GAINS_TAX", "KapESt Vorabpauschale"))
+    MONTH_NAMES = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember")
+    TAX_KIND_LABELS = {"DIVIDEND": "Ertrag/Dividende", "INTEREST": "Zinsen", "SELL": "Verkauf", "BUY": "Kauf",
+                       "REDEMPTION": "Einlösung", "CASH_BOOKING": "Geldbuchung"}
+
+    def tax_year_view(year: int, tax_subject_id: str | None = None, scope: str | None = None) -> dict:
+        """V10-129: Steuerjahr ausschließlich aus get_tax_year_overview; Vorlage zeigt nur an."""
+        view = {"year": year, "scope": scope, "error": None, "groups": (), "notices": (), "advance": (), "truncated": False,
+                "bank_states": (), "state_columns": (), "checks": (), "checked_states": 0,
+                "columns": tuple(TAX_SHORT.get(subtype, subtype) for _type, subtype in TAX_COLUMNS),
+                "advance_columns": tuple(TAX_SHORT.get(subtype, subtype) for _type, subtype in TAX_ADVANCE_COLUMNS)}
+        getter = getattr(workflow, "get_tax_year_overview", None)
+        if getter is None:
+            return view
+        try:
+            overview = getter(year, tax_subject_id)
+        except ApplicationError as failure:
+            view["error"] = failure.message
+            return view
+        completeness = {"complete": "vollständig", "incomplete": "unvollständig", "unknown": "unbekannt"}
+        groups = []
+        for key, title, types in TAX_GROUPS:
+            lines = []
+            for total in overview.totals:
+                if total.component_type not in types:
+                    continue
+                label_key = ("tax" if total.component_type == "advance_tax" else "other" if total.component_type == "advance_detail"
+                             else total.component_type, total.subtype)
+                lines.append({
+                    "label": TAX_LABELS.get(label_key, total.subtype or total.component_type), "hint": TAX_HINTS.get(label_key),
+                    "amount": f"{total.amount.text} {total.currency or ''}".strip() if total.amount is not None else "unbekannt",
+                    "count": total.count, "completeness": completeness.get(total.completeness, total.completeness),
+                    "flag": total.completeness != "complete",
+                })
+            # Durchgehend unbekannte Positionen als Hinweis statt als Tabellenzeile (bleiben sichtbar, nie 0).
+            missing = tuple(line["label"] for line in lines if line["completeness"] == "unbekannt" and line["amount"] == "unbekannt")
+            shown = tuple(line for line in lines if line["label"] not in missing)
+            if lines:
+                groups.append({"key": key, "title": title, "lines": shown, "missing": missing})
+        view["groups"] = tuple(groups)
+        cache = {}
+
+        def cell(components, wanted):
+            found = [value for value in components if (value.component_type, value.subtype) == wanted]
+            if not found:
+                return "–"
+            if any(value.amount is None for value in found):
+                return "unbekannt"
+            return " · ".join(f"{value.amount.text} {value.currency or ''}".strip() for value in found)
+
+        view["notices"] = tuple({
+            "date": notice.booking_date.isoformat(), "url": url_for("transaction_detail", event_id=notice.event_id),
+            "instruments": ", ".join(instrument_label(value, cache)[0] for value in notice.instrument_ids) or "–",
+            "kind": TAX_KIND_LABELS.get(notice.kind, notice.kind),
+            "cells": tuple(cell(notice.components, wanted) for wanted in TAX_COLUMNS),
+            "documents": tuple(url_for("open_document", document_id=value) for value in notice.document_ids),
+        } for notice in overview.notices)
+        accounts = {account.account_id: account.name for account in all_accounts()}
+        view["advance"] = tuple({
+            "date": entry.accrual_date.isoformat() if entry.accrual_date else "unbekannt",
+            "instrument": instrument_label(entry.instrument_id, cache)[0],
+            "depot": accounts.get(entry.depot_account_id, "Depot offen") if entry.depot_account_id else "Depot offen",
+            "cells": tuple(cell(entry.components, wanted) for wanted in TAX_ADVANCE_COLUMNS),
+            "document": url_for("open_document", document_id=entry.document_id) if entry.document_id else None,
+        } for entry in overview.advance_taxes)
+        view["truncated"] = overview.truncated
+
+        def month_cell(totals, wanted):
+            # Werte aus dem Kern; je Währung eine Summe, unvollständig/unbekannt gekennzeichnet, nie 0.
+            found = [total for total in totals if (total.component_type, total.subtype) == wanted]
+            if not found:
+                return {"text": "–", "flag": False}
+            parts = [f"{total.amount.text} {total.currency or ''}".strip() if total.amount is not None else "unbekannt" for total in found]
+            incomplete = any(total.completeness != "complete" for total in found)
+            return {"text": " · ".join(parts) + (" (unvollständig)" if incomplete and any(total.amount is not None for total in found) else ""),
+                    "flag": incomplete}
+
+        view["month_columns"] = tuple(label for _type, _subtype, label in TAX_MONTH_COLUMNS)
+        view["months"] = tuple({
+            "name": MONTH_NAMES[entry.month - 1],
+            "cells": tuple(month_cell(entry.totals, (component_type, subtype)) for component_type, subtype, _label in TAX_MONTH_COLUMNS),
+        } for entry in getattr(overview, "months", ()))
+        view["state_columns"] = tuple(label for _key, label in TAX_STATE_COLUMNS)
+        view["checks"] = tuple({
+            "kind": {"gap": "Lücke", "explained": "Erklärt", "booking_mismatch": "Buchung"}.get(check.kind, check.kind),
+            "explained": check.kind == "explained", "message": check.message,
+            "documents": tuple(url_for("open_document", document_id=value) for value in check.document_ids),
+            "event_url": url_for("transaction_detail", event_id=check.event_id) if check.event_id else None,
+        } for check in getattr(overview, "checks", ()))
+        view["checked_states"] = getattr(overview, "checked_states", 0)
+        view["deviations"] = sum(1 for check in view["checks"] if not check["explained"])
+        view["bank_states"] = tuple({
+            "account": accounts.get(entry.tax_account_id, "Konto unbekannt") if entry.tax_account_id else "Konto unbekannt",
+            "as_of": entry.as_of.isoformat() if entry.as_of else "unbekannt",
+            "cells": tuple(f"{dict(entry.values)[key].text} {entry.currency}" if key in dict(entry.values) else "unbekannt"
+                           for key, _label in TAX_STATE_COLUMNS),
+            "document": url_for("open_document", document_id=entry.document_id),
+        } for entry in getattr(overview, "bank_states", ()))
+        return view
+
     def render_tax_list(*, error=None, status=200, form=None):
         year = parse_tax_year(request.args.get("year"), date.today())
         rows, accounts = [], ()
@@ -2636,6 +3997,7 @@ def create_app(
                 error = error or failure.message
         return render_template(
             "tax.html", available=tax_available(), rows=tuple(rows), accounts=accounts, year=year, error=error,
+            tax=tax_year_view(year, scope="alle Konten und Depots"),
             form=form or {}, saved=request.args.get("saved"), csrf_token=tax_csrf(),
             branch=branch, commit=commit, profile=profile), status
 
@@ -2652,6 +4014,7 @@ def create_app(
         names = {account.account_id: account.name for account in accounts}
         return render_template(
             "tax_subject.html", subject=subject, summary=summary, year=year, accounts=accounts,
+            tax=tax_year_view(year, tax_subject_id, scope=subject.bank_owner_context),
             subject_accounts=tuple(names.get(item, item) for item in subject.account_ids),
             error=error, saved=request.args.get("saved"), order_form=order_form or {}, subject_form=subject_form,
             csrf_token=tax_csrf(), branch=branch, commit=commit, profile=profile), status
@@ -2729,10 +4092,10 @@ def main() -> None:
     data_dir.mkdir(parents=True, exist_ok=True)
     branch = os.environ.get("PORTMAN_V10_BRANCH", _git_value("branch", "--show-current"))
     commit = os.environ.get("PORTMAN_V10_COMMIT", _git_value("rev-parse", "--short", "HEAD"))
-    workflow = ImportWorkflow(SQLiteStore(data_dir / "v10.sqlite"), data_dir)
+    # Kompositionswurzel: OpenFIGI-Client je nach Umgebung aktivieren und dem Anwendungskern übergeben (V10-102).
     figi_lookup = FigiLookup(data_dir / "openfigi", enabled=lookup_enabled(), api_key=os.environ.get("PORTMAN_V10_OPENFIGI_KEY") or None)
-    app = create_app(workflow, branch=branch, commit=commit, profile=f"isoliertes Web-Testprofil · {data_dir / 'v10.sqlite'}",
-                     figi_lookup=figi_lookup)
+    workflow = ImportWorkflow(SQLiteStore(data_dir / "v10.sqlite"), data_dir, figi_lookup=figi_lookup)
+    app = create_app(workflow, branch=branch, commit=commit, profile=f"isoliertes Web-Testprofil · {data_dir / 'v10.sqlite'}")
     try:
         app.run(host="127.0.0.1", port=int(os.environ.get("PORTMAN_V10_WEB_PORT", "8765")), debug=False, use_reloader=False, threaded=True)
     finally:

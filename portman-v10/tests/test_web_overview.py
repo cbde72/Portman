@@ -52,8 +52,8 @@ class WebOverviewTests(unittest.TestCase):
     def test_lines_show_exact_values_names_and_unknown_is_not_zero(self):
         calls = []
 
-        def overview(_store, as_of, account_ids=()):
-            calls.append((as_of, account_ids))
+        def overview(_store, as_of, account_ids=(), *, include_zero=True):
+            calls.append((as_of, account_ids, include_zero))
             return Overview(as_of, 42, (
                 BalanceLine(self.giro.account_id, ExactValue("1234.56"), "EUR", None, "complete"),
                 BalanceLine(self.depot.account_id, ExactValue("0.125"), None, self.fund.instrument_id, "incomplete"),
@@ -61,7 +61,8 @@ class WebOverviewTests(unittest.TestCase):
             ))
         with patch.object(SQLiteStore, "get_overview", overview, create=True):
             html = self._get("/overview?date=2024-01-31&step=month").get_data(as_text=True)
-        self.assertEqual(calls, [(date(2024, 1, 31), ())])
+        self.assertEqual(calls, [(date(2024, 1, 31), (), True), (date(2024, 1, 31), (), False)],
+                         "Kacheln nutzen die Kernantwort ohne Nullbestände (V10-103)")
         self.assertIn("Stände am 2024-01-31", html)
         self.assertIn("1234.56", html)
         self.assertIn("0.125 Stück", html)

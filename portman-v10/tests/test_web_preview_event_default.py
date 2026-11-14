@@ -33,11 +33,12 @@ class PreviewEventNumberAndDefaultTests(unittest.TestCase):
 
         card = self._card(self.client.get(url).get_data(as_text=True), item.candidate_id)
         self.assertIn(f"Event: <code>{event_number}</code>", card)
+        # V10-117: Eine Kaufabrechnung ohne Reportzeile wird automatisch offen abgelegt; „annehmen“ bleibt möglich,
+        # ist aber nicht mehr vorgewählt.
+        self.assertIn('data-auto-action="park"', card)
         accept = re.search(r'<button name="decision" value="accept"[^>]*>', card).group(0)
-        self.assertIn('class="default-choice"', accept)
-        ignore = re.search(r'<button name="decision" value="ignore"[^>]*>', card).group(0)
-        self.assertIn('class="secondary"', ignore)
-        self.assertIn("Vorgewählt: annehmen", card)
+        self.assertNotIn('class="default-choice"', accept)
+        self.assertNotIn("Vorgewählt: annehmen", card)
 
     def test_card_shows_pdf_source_with_link(self):
         job, url = self._submit(filename="kauf-juli.pdf")
@@ -52,8 +53,11 @@ class PreviewEventNumberAndDefaultTests(unittest.TestCase):
                                     data={"_csrf_token": self._csrf_token(), "candidate_id": item.candidate_id,
                                           "candidate_revision": item.revision, "decision": "ignore"})
         self.assertIn(response.status_code, (200, 303), response.get_data(as_text=True))
-        card = self._card(self.client.get(url).get_data(as_text=True), item.candidate_id)
-        self.assertNotIn("default-choice", card)
+        html = self.client.get(url).get_data(as_text=True)
+        # Entschiedene Kandidaten verlassen die offene Liste; es bleibt keine Vorauswahl stehen.
+        self.assertNotIn(f'id="candidate-{item.candidate_id}"', html)
+        self.assertIn('id="decided-summary"', html)
+        self.assertNotIn('class="default-choice"', html)
 
 
 if __name__ == "__main__":

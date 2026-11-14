@@ -71,8 +71,9 @@ class WebImportTableTests(unittest.TestCase):
         self.assertIn('class="amount amount-positive" data-sort-value="10">10</td>', table, "kanonischer Dezimaltext unverändert")
         self.assertIn("<td>EUR</td>", table)
         self.assertIn("Giro", table)
-        self.assertRegex(table, r'<summary class="check-point">\d+ Prüfpunkte?</summary>')
-        self.assertIn("<li>Prüfen: Entscheidung fehlt", table, "Prüftexte aufklappbar vorhanden")
+        # V10-99: referenzlose Reportzeile ohne Treffer legt der Kern automatisch an; die Tabelle zeigt das statt „offen“.
+        self.assertIn("<td>automatisch: neue Buchung</td>", table)
+        self.assertNotIn("<td>offen</td>", table)
         self.assertIn("noch nicht gebucht", html)
         self.assertIn("1 Kandidat · 1 Bewegung", html)
         self.assertNotIn('http-equiv="refresh"', html, "fertige Vorschau lädt nicht neu")

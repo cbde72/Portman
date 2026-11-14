@@ -2,7 +2,7 @@
 
 **Bezug:** V10-99 bis V10-103 (`docs/TASKS.md`)
 **Stand der Befunde:** 10. November 2026, Branch `codex/portman-v10-foundation` nach `839d9cd` (Arbeitsbaum). Zeilenangaben beziehen sich auf `src/portman_v10/web/server.py` zu diesem Stand und verschieben sich mit späteren Änderungen; maßgeblich sind die genannten Funktions- und Konstantennamen.
-**Status:** Kernteile A3, A1 und A2 teilweise umgesetzt: A3-Delegationen, A1-Reviewparität für mehrere Commit-Sonderfälle und A2-Depotkontext/Instrumentauflösung je Mengenbewegung sind ergänzt. Web-Anpassungen und Architekturtest bleiben offen; A1/A2 unabhängige Prüfungen stehen noch aus. Reihenfolge A3 → A1 → A2 → A4 → A5 bleibt maßgeblich.
+**Status:** Kernteile A3, A1 und A2 teilweise umgesetzt: A3-Delegationen, A1-Reviewparität für die nachfolgend charakterisierten Commit-Sonderfälle und A2-Depotkontext/Instrumentauflösung je Mengenbewegung sind ergänzt. Web-Anpassungen und Architekturtest bleiben offen; A1/A2 unabhängige Prüfungen stehen noch aus. Reihenfolge A3 → A1 → A2 → A4 → A5 bleibt maßgeblich.
 
 ## 1. Ausgangslage
 
@@ -117,6 +117,40 @@ Weitere A1-Korrektur 10. November 2026: Wenn die Datenrevision seit der Vorschau
 
 Gesamte Importworkflow-Suite nach den aktuellen Kernkorrekturen: 140 Tests bestanden (63,623 s) mit der maßgeblichen V10-.venv und Parser 0.8.11; V10-98 prüft die vom Parser strukturiert gelieferten Gewinn-/Stückzinsenwährungen samt EUR und Evidenz. Ruff über die geänderten Kern-/Testdateien sauber.
 
+**A1-Kernnachbesserung 10. November 2026:** Die vorhandenen echten Baader-Importregressionen vergleichen jetzt zusätzlich den Reviewzustand mit dem Commitpfad: Mit eindeutigem Kaufziel ist nur ausdrückliches Verknüpfen zulässig; ohne Ziel bleiben Annahme und Verknüpfung gesperrt. Eine zusätzliche Zustandsregression weist nach, dass Fehler- und Dateidublettenkandidaten als terminale Information gruppiert werden, nur „Ignorieren“ anbieten und die Übernahme nicht als Buchung ausweisen; reine Information war schon separat geprüft. Eine Reportregression prüft außerdem in beiden Importreihenfolgen die eindeutige Verknüpfung von Verkauf und Einlösung. `get_import_review_state` meldet für beide Richtungen denselben Link und dasselbe Ziel wie der Commit; die Übernahme gelingt ohne Einzelentscheidung und erzeugt keine zweite Buchung. Zusammen mit den bestehenden Kauf- und Dividendengutschriftfällen deckt sie alle vier unterstützten Ertrags-/Handelsarten ab. Diese gezielten Charakterisierungen bestanden; Ruff und `git diff --check` sauber. Die vollständige A1-Charakterisierung bleibt offen: Commit-Parität der verbleibenden Sonderpfade, darunter weitere Snapshot-/`needs_review`- und Konfliktfälle.
+
+**A1-Snapshot-Parität 10. November 2026:** Der vollständige Depotreport-End-to-End-Fall prüft jetzt die Reviewaktionen vor der Entscheidung und `commit_ready` nach ausdrücklicher Annahme; derselbe Commit legt den Reportbestand an und hält den Index konsistent. Ein zusätzlicher echter Parserfall mit nicht zugeordnetem Depot prüft, dass der unvollständige Snapshot keine `accept`-Aktion erhält und der Commit abgewiesen wird. Beide Regressionen bestanden. Übrige Snapshotkonflikte und sonstige Sonderpfade bleiben offen.
+
+**A1-Freigabeparität 10. November 2026:** Ein unbekannter Parserhandler mit bestandswirksamer Position und fehlendem Kontoziel bot zuvor zusätzlich `assign_account` an, obwohl der Commit jeden Buchungspfad dieses Handlers ablehnt. Der Reviewzustand bietet Kontozuordnung jetzt nur für freigegebene Kandidaten an. Regression prüft „Ignorieren“ als einzige Aktion, fehlende automatische Buchung, Ablehnung des Commits vor Ignorieren und wirkungsfreien Commit danach. Der reale unvollständige comdirect-Verkauf behält separat seine Kontozuordnung, weil sein Handler freigegeben ist. Beide gezielten Prüfungen bestanden.
+
+**A1-Code-/Textkorrektur 10. November 2026:** `missing_codes` ist jetzt positionsgleich zu `missing_fields` statt dedupliziert. Beim Commit klassifiziert der Store die Bankreferenzmeldung über `BANK_REFERENCE_MISSING` als Hinweis und andere Meldungen als Unvollständigkeitsgründe; alte Vorschauen ohne positionsgleiche Codes behalten den bisherigen Text-Rückfall. Eine Regression ändert den Anzeigetext, bestätigt identische Reviewaktionen/`commit_ready` und einen erfolgreichen vollständigen Commit, bei dem die neue Formulierung als Hinweis erhalten bleibt. Vollständige Importworkflow-Suite: 146 bestanden; Ruff und `git diff --check` sauber.
+
+**A1-Kein-Treffer-Parität 10. November 2026:** Der echte mehrzeilige Finanzreportfall prüft jetzt je referenzloser Einzelzeile `automatic_action=create`, `commit_ready=True` und erfolgreichen Commit ohne Einzelentscheidung; danach bleiben exakte Dublettenverknüpfung, Wiederimport und Bestandsindex geprüft. Regression bestanden.
+
+**A1-stabile Sperrcodes 10. November 2026:** Review klassifiziert Validierungsfehler nun aus Kandidatenfakten und `ErrorCode`, nie aus dem Meldungstext. Die Sechs-Fälle-Regression ändert den Zielvalidierungstext absichtlich und prüft unveränderte Codes, Commitablehnung und keine Buchungswirkung. Vollständige `tests/test_import_workflow.py`: 149 bestanden; Ruff bestanden.
+
+**A1-Snapshotkonflikt-Parität 10. November 2026:** Zwei vollständige Depotreports desselben Stichtags bleiben ausdrücklich anzunehmen und erzeugen keine automatische Entscheidung. Vor Annahme ist `commit_ready=False`, nach Annahme ist es `True`; Commit legt den Report an, und der widersprüchliche Indexwert bleibt unbekannt. Gezielte Regression und Ruff bestanden.
+
+**A1-Kontozuordnung-Parität 10. November 2026:** Die Zuweisung des einzigen fehlenden Kontoziels macht den Kandidaten nach erfolgreicher Vollständigkeitsprüfung ausdrücklich annehmbar. `assign_account` selbst setzt `commit_ready` nicht; erst die anschließende `accept`-Entscheidung ermöglicht den Commit. Ein echter Parser-End-to-End-Test prüft die gespeicherte Position. Gezielter Test und vollständige `tests/test_import_workflow.py` (149 Tests) bestanden.
+
+**A1-Stornoparität 10. November 2026:** Ein passendes Original-/Belastungspaar erfordert `link`; ohne Verknüpfung ist `commit_ready=False` und Commit wird abgewiesen. Nach ausdrücklicher Paarwahl wird `commit_ready=True` und der Commit erzeugt keine neue Buchung. Fehlt ein Ziel, bleibt der Commit auch nach einem Linkversuch gesperrt. Beide gezielten Review-/Commitregressionen bestanden.
+
+**A1-/V10-12-exakter CASH_BOOKING-Treffer 10. November 2026:** Eine einzelne reine Geldbuchung mit identischem Konto, Währung, signiertem Betrag und Ereignis-Buchungstag wird nun automatisch verknüpft. Bei Reportkandidaten wird die Positionszeile am Ereignis-Buchungsdatum geprüft; ein anderes Valutadatum verhindert den belegten Treffer nicht. Mehrere Treffer und mehrbeinige CASH_BOOKING-Ziele bleiben ohne automatische Zuordnung. Review-/Commitregressionen decken create, link und Nahdatumsperre ab. Drei gezielte Tests und die vollständige `tests/test_import_workflow.py`-Suite (150 Tests) bestanden; Ruff sauber.
+
+**A1-Reviewparität mehrdeutiger Reportzeilen 10. November 2026:** Zwei Kandidaten desselben Imports mit identischer Signatur und entweder normalisiert gleicher oder unbekannter Zweckangabe bleiben durch `POSSIBLE_DUPLICATE` ungeklärt. Die Review-API bietet keine automatische Aktion und meldet `commit_ready=False`; `commit_import` weist die Übernahme ohne ausdrückliche Entscheidung zurück. Vollständige Importworkflow-Suite: 150 Tests bestanden; Ruff sauber.
+
+Nach Snapshot- und Freigabeparitätsregressionen: vollständige `tests/test_import_workflow.py`-Suite mit der maßgeblichen V10-.venv außerhalb der Hardlink-Sandbox: 148 Tests bestanden. Ruff über die geänderten Kern- und Testdateien bestanden.
+
+**A1-Konfliktparität:** Beim Finanzreport-Nahdatumsfall (gleicher Betrag und Wertstellung, abweichendes Ereignis-Buchungsdatum) prüft die Regression jetzt zusätzlich den Reviewzustand: keine automatische Zuordnung, kein `link`, `commit_ready=False` und derselbe Konfliktcode wie im Kandidaten; der Commit bleibt abgewiesen. Gezielter Test bestanden.
+
+Eine gespeicherte Linkentscheidung auf ein ungültiges Ziel bleibt ebenfalls nicht commitfähig, selbst wenn ein anderes Konfliktziel gültig wäre: Review und Commit werden innerhalb desselben simulierten Zielchecks verglichen. Die Regression besteht.
+
+**A1-Betragskonfliktparität:** Bei abweichendem Report-/Handelsbetrag bleibt die Vorschau offen: keine automatische Aktion, weder `accept` noch `accept_unmatched`, aber nur ein gültiges explizites `link` ist möglich. Vor der Linkentscheidung weist der Commit ab; danach wird `commit_ready=True` und derselbe Commit verknüpft die Belege, ohne den belegten Handelsbetrag zu überschreiben. Regression bestanden.
+
+**A1-`needs_review`-Parität:** Der reale unvollständige comdirect-Kauf ohne Bewegungen hat ausschließlich „Ignorieren“, keine automatische Aktion und ist vor der Entscheidung nicht commitfähig. Nach „Ignorieren“ ist der Import commitfähig, erzeugt aber keine Buchung. Der gezielte Parser-/Review-/Committest besteht.
+
+**A1-Kerncharakterisierung abgeschlossen 10. November 2026:** Die geforderten Review-/Commitfälle sind mit der Reportzeilen-Mehrdeutigkeitsregression für bekannte normalisierte sowie unbekannte Zwecke vervollständigt; beide verhindern automatische Aktion und Commit ohne ausdrückliche Auflösung. Aktueller vollständiger Importworkflow-Lauf: 150 Tests bestanden; Ruff sauber. Offen bleiben Web-Anbindung und unabhängige Prüfung, die der Nutzer vorerst zurückgestellt hat.
+
 ### Abnahme
 `server.py` enthält keine der Funktionen/Konstanten aus der Befundtabelle mehr (Ausnahme: reine Beschriftungen); `rg "Bankreferenz fehlt|FINANZREPORT_ROW|BAADER_TRADES" src/portman_v10/web` liefert keinen Treffer. Unabhängige Prüfung der Übernahmelogik.
 
@@ -144,6 +178,8 @@ Welche vorhandene Buchung als Zweitbelegziel infrage kommt, welche Depotnummer m
 5. GUI-Funktionen aus der Befundtabelle entfernen.
 
 **Kernfortschritt 10. November 2026:** `PreviewItem.link_targets` wird im Anwendungsvorschau-DTO mit den Konfliktzielen aufgebaut und im Vorschaucodec gespeichert. Der Baader-Zweitbelegtest prüft die Angaben gegen die tatsächliche Buchungszusammenfassung und den Codec-Roundtrip. Der Kern liefert den Bankkontext der Depotkennung pro Mengenbewegung und einen konkreten Hinweis, wenn das Depot nicht eindeutig auflösbar ist. Wertpapierkennungen werden je Mengenbewegung mit WKN-Konfliktprüfung aufgelöst; das Kontextfeld ist im Vorschau-DTO enthalten. Ergänzt: `ApplicationService.assign_depot_number` übernimmt eine belegte Depotnummer aus dem aktuellen Kandidaten in ein aktives Depot, erhält vorhandene Kennungen und prüft Depotrevision sowie Mehrdeutigkeit; eine Regression prüft persistente Zuordnung und exakte Kennungssuche. Web-Anpassung und unabhängige Prüfung bleiben offen.
+
+**A2-Kernnachbesserung 10. November 2026:** Jede Mengenbewegung führt nun Instrument-ID, belegte ISIN/WKN/Name samt jeweils eigenen Evidenz-IDs sowie den Auflösungsstatus und einen stabilen Grundcode. Die Neuanlage wird als `INSTRUMENT_CREATION_PENDING` ausgewiesen; Mehrdeutigkeit, fehlende Kennung, nicht gefundene Kennung und Identitätskonflikt haben eigenständige Codes. Der Codec liest ältere Bewegungen ohne diese optionalen Felder rückwärtskompatibel. Gezielte Resolver-/E2E-/Codec-Regressionen und vollständige Importworkflow-Suite (150 Tests) bestanden; Ruff sauber.
 
 ### Nicht-Ziele
 Keine neue Zuordnungsheuristik; keine Änderung an V10-91 (Belegzusammenführung) oder V10-97.
@@ -209,6 +245,8 @@ Vorschlag mit Cachetreffer/-fehltreffer, abgeschaltet, Fehlerantwort, Mehrdeutig
 
 **Kernfortschritt A4 / V10-102, 10. November 2026:** `infrastructure/openfigi.py` enthält Client, Antwortauswahl und Profilcache; ISIN-Normalisierung kommt aus der Infrastruktur-GLEIF-Prüfung. `ApplicationService` bietet Einzel-/Listenabfrage sowie revisionierte Übernahme einzeln bestätigter Namens-, Anlageart-, FIGI- und Tickerfelder. Ohne ausdrücklich injizierten Client bleibt der Onlinezugriff aus; `FakeService` liefert die Methoden ebenfalls. Anwendungsschnittstelle und No-Netzwerk-Regressionen ergänzt. 39 Infrastruktur-/Anwendungskontrakttests bestanden, Ruff sauber. Offen: Webkomposition und Umstellung der GUI durch den Web-Agenten.
 
+**A4-Kernnachbesserung 10. November 2026:** Der OpenFIGI-Client begrenzt jetzt auch die lokalen Anfragen pro 60-Sekunden-Fenster: 25 ohne, 250 mit API-Schlüssel; überschüssige Kennungen erhalten einen Rate-Limit-Hinweis, ohne weitere HTTP-Anfrage. Fensteruhr und Fetcher sind injizierbar. Regression erschöpft das anonyme Kontingent, prüft die Blockade und den erneuten Abruf nach Fensterablauf. OpenFIGI-/Anwendungskontraktsuite: 42 Tests bestanden; Ruff sauber. Webintegration bleibt außerhalb dieser Kernänderung.
+
 ## A5 · V10-103 · Bestandsanzeige ohne eigene Rechenregeln
 
 ### Ziel
@@ -226,6 +264,8 @@ Die GUI rechnet keine Bestands- oder Wertgrößen; Filter und Summen liefert der
 Nullbestand ausgeblendet und gezählt; Bestand unbekannt bleibt sichtbar als „Unbekannt“ (nicht als 0 ausgeblendet); Webtests grün.
 
 **Kernfortschritt 10. November 2026:** Der Store und die Anwendungsschnittstelle unterstützen `include_zero=False` und liefern die Anzahl ausgeblendeter Nullreihen in `Overview.hidden_zero_count`. Der Test prüft, dass ein Nullbestand ausgeblendet und gezählt wird, während ein unbekannter Bestand sichtbar bleibt. Die Web-GUI muss die Filteroption noch nutzen.
+
+**A5/V10-98-Kernnachbesserung 10. November 2026:** `DepotHoldings.totals` liefert für Marktwert, Kaufwert, Gewinn/Verlust und Stückzinsen getrennte Summen je Währung. Addition erfolgt exakt; eine Gruppe mit fehlendem Betrag liefert keinen Teilbetrag (`incomplete`), eine fehlende Währung bleibt als `unknown` ohne Summe sichtbar. `SQLiteStore` und `FakeService` verwenden dieselbe Kernfunktion. Gezielte Summen-/Parser-/Codec-Regressionen und Depot-/Anwendungskontrakt-/Importworkflowtests: 213 bestanden; zusätzlich OpenFIGI-/Anwendungskontraktsuite: 42 Tests bestanden; Ruff sauber. Die Web-GUI-Anbindung bleibt beim zuständigen Agenten.
 
 ---
 

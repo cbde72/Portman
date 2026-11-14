@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 {% from "_ui.html" import empty_state %}
 {% set active = "tax_page" %}
-{% block title %}Freistellungsaufträge{% endblock %}
+{% block title %}Steuern{% endblock %}
 {% block content %}
-  <h1>Freistellungsaufträge {{ year }}</h1>
+  <h1>Steuern {{ year }}</h1>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   {% if not available %}
     <p class="warning" id="tax-unavailable">Steuerbezüge sind im Datenkern noch nicht verfügbar (V10-70).</p>
@@ -12,6 +12,9 @@
       <a id="previous-year" href="{{ url_for('tax_page', year=year - 1) }}">← {{ year - 1 }}</a>
       <a id="next-year" href="{{ url_for('tax_page', year=year + 1) }}">{{ year + 1 }} →</a>
     </nav>
+    {% include "_tax_year.html" %}
+
+    <h2>Freistellungsaufträge {{ year }}</h2>
     <p>Ein Steuerbezug fasst die Konten und Depots zusammen, für die bei einer Bank ein Freistellungsauftrag gilt. Gleiche Banknamen werden nicht zusammengelegt. Verbrauch und Rest berechnet der Datenkern aus den belegten Steuerbescheinigungen; fehlende Belege bleiben „Unbekannt“.</p>
 
     {% if rows %}

@@ -83,4 +83,8 @@ def summary_view(summary) -> dict:
             "tone": COMPLETENESS_TONE.get(item.completeness, "muted"),
         } for item in summary.consumptions),
         "data_revision": summary.data_revision,
+        # V10-148: Referenz laut Bank (Jahresstand der letzten Mitteilung).
+        "bank_available": _text(getattr(summary, "bank_available", None)) if getattr(summary, "bank_available", None) is not None else None,
+        "bank_as_of": summary.bank_as_of.isoformat() if getattr(summary, "bank_as_of", None) else None,
+        "bank_document_id": getattr(summary, "bank_document_id", None),
     }

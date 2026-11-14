@@ -9,6 +9,7 @@ from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from portman_v10.web.server import create_app
 from synthetic_pdf import make_text_pdf
+from web_duplicate_choice import follow_duplicate_choice
 
 
 PURCHASE_TEXT = """comdirect
@@ -52,6 +53,7 @@ class ImportWebPreviewTests(unittest.TestCase):
             base_url=self.base_url,
             headers={"Origin": "http://127.0.0.1:8765", "Referer": "http://127.0.0.1:8765/"},
         )
+        response = follow_duplicate_choice(self.client, response, self.base_url)
         self.assertEqual(response.status_code, 303, response.get_data(as_text=True))
         job_url = response.headers["Location"]
         job_id = job_url.rsplit("/", 1)[-1]
@@ -86,8 +88,11 @@ class ImportWebPreviewTests(unittest.TestCase):
         self.assertNotIn("<img src=x onerror=alert(1)>", html)
         self.assertNotIn("<td>Unbekannt</td>", html)
         self.assertNotIn("Belegkennung:", html)
-        self.assertIn('disabled>Übernehmen</button>', html)
-        self.assertIn("Vorschau bereit – Angaben müssen geprüft werden.", html)
+        # V10-117: Eine vollständige Kaufabrechnung ohne Treffer wird automatisch als offener Beleg abgelegt;
+        # die Übernahme ist dadurch möglich, gebucht wird nichts.
+        self.assertNotIn('disabled>Übernehmen</button>', html)
+        self.assertIn('data-auto-action="park"', html)
+        self.assertIn("als offener Beleg abgelegt", html)
 
     def test_review_decision_uses_session_csrf_and_does_not_book(self):
         from dataclasses import replace
@@ -100,7 +105,7 @@ class ImportWebPreviewTests(unittest.TestCase):
         self.store.replace_import_preview_items(job.import_id, preview.revision, encode_preview(preview))
         html = self.client.get(job_url).get_data(as_text=True)
         self.assertIn('name="_csrf_token"', html)
-        self.assertRegex(html, r'<form method="post" action="/imports/[^\"]+/commit">\s*<input type="hidden" name="_csrf_token"')
+        self.assertRegex(html, r'<form method="post" action="/imports/[^\"]+/commit"[^>]*>\s*<input type="hidden" name="_csrf_token"')
         token = self._csrf_token()
         origin_headers = {"Origin": self.base_url, "Referer": f"{self.base_url}/imports/{job.import_id}"}
         for form_data, headers in (
@@ -121,9 +126,9 @@ class ImportWebPreviewTests(unittest.TestCase):
             headers=origin_headers,
         )
         self.assertEqual(accepted.status_code, 303, accepted.get_data(as_text=True))
-        updated_redirect = self.client.get(accepted.headers["Location"], base_url=self.base_url)
-        self.assertEqual(updated_redirect.status_code, 302)
-        updated = self.client.get(updated_redirect.headers["Location"], base_url=self.base_url)
+        # Die Entscheidung leitet direkt zur Jobseite mit dem Übernahmebereich weiter.
+        self.assertIn(f"/jobs/{job.job_id}", accepted.headers["Location"])
+        updated = self.client.get(accepted.headers["Location"], base_url=self.base_url)
         self.assertEqual(updated.status_code, 200)
         updated_html = updated.get_data(as_text=True)
         self.assertIn("Prüfentscheidung gespeichert: Kandidat angenommen", updated_html)

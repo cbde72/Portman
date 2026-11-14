@@ -14,7 +14,15 @@
       <thead><tr><th>Import</th><th>Beitrag</th><th>Grund</th></tr></thead>
       <tbody>{% for value in blockers %}<tr><td>{{ value.import }}</td><td>{{ value.target }}</td><td>{{ value.reason }}</td></tr>{% endfor %}</tbody>
     </table>
-    <p><a href="{{ url_for('imports_page') }}">Zur Importliste</a></p>
+    {% if blocking_import_ids %}
+      <form method="post" action="{{ url_for('preview_rollback_route') }}" id="rollback-remaining" class="card">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        {% for import_id in blocking_import_ids %}<input type="hidden" name="import_id" value="{{ import_id }}">{% endfor %}
+        <p>Bei bereits zurückgenommenen Importen sind das Buchungen, die bei der Rücknahme wegen eines anderen Belegs bleiben mussten. Hängt inzwischen nichts mehr an ihnen, lassen sie sich jetzt zurücknehmen; die Rücknahmevorschau zeigt zuerst die Auswirkungen.</p>
+        <button type="submit">Verbliebene Buchungen zurücknehmen (Vorschau)</button>
+      </form>
+    {% endif %}
+    <p><a href="{{ url_for('imports_page', view='imports') }}">Zur Importliste</a></p>
   {% else %}
     <h2>Instrumente mit Importherkunft</h2>
     <p>An diesen Importen hängen keine Buchungen mehr, aber die Angabe, dass sie die folgenden Instrumente angelegt haben. Die Instrumente wurden danach bearbeitet oder werden noch gebraucht und blieben deshalb bei der Rücknahme erhalten.</p>
@@ -31,7 +39,7 @@
       {% for import_id in import_ids %}<input type="hidden" name="delete_id" value="{{ import_id }}">{% endfor %}
       <label><input type="checkbox" name="confirm_release" value="1" required> Herkunft von {{ instruments|length }} Instrument{% if instruments|length != 1 %}en{% endif %} lösen und {{ import_ids|length }} Import{% if import_ids|length != 1 %}e{% endif %} endgültig löschen.</label>
       <button type="submit">Importe löschen</button>
-      <a href="{{ url_for('imports_page') }}">Abbrechen</a>
+      <a href="{{ url_for('imports_page', view='imports') }}">Abbrechen</a>
     </form>
   {% endif %}
 {% endblock %}

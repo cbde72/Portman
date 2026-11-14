@@ -9,7 +9,7 @@ from portman_v10.application.contracts import AccountIdentifier, AccountInput, B
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
-from portman_v10.web.server import RECENT_IMPORT_WINDOW, create_app, is_zero_text
+from portman_v10.web.server import RECENT_IMPORT_WINDOW, create_app
 from synthetic_pdf import make_text_pdf
 
 BASE_URL = "http://127.0.0.1:8765"
@@ -38,8 +38,10 @@ class OverviewTileTests(unittest.TestCase):
         self.client = create_app(self.workflow, profile="test-web").test_client()
 
     def _overview(self, lines):
-        def overview(_store, as_of, account_ids=()):
-            return Overview(as_of, 7, lines)
+        def overview(_store, as_of, account_ids=(), *, include_zero=True):
+            # Wie der Kern: include_zero=False lässt exakte Nullbestände weg und zählt sie.
+            kept = tuple(line for line in lines if include_zero or line.value is None or line.value.text.lstrip("-").strip("0."))
+            return Overview(as_of, 7, kept, len(lines) - len(kept))
         with patch.object(SQLiteStore, "get_overview", overview, create=True):
             response = self.client.get("/overview?date=2026-07-31", base_url=BASE_URL)
         self.assertEqual(response.status_code, 200)
@@ -47,13 +49,6 @@ class OverviewTileTests(unittest.TestCase):
 
     def _tiles(self, html):
         return html[html.index('id="overview-tiles"'):html.index("Stände je Konto")]
-
-    def test_is_zero_text(self):
-        self.assertTrue(is_zero_text("0"))
-        self.assertTrue(is_zero_text("-0.000"))
-        self.assertFalse(is_zero_text("0.001"))
-        self.assertFalse(is_zero_text("Unbekannt"))
-        self.assertFalse(is_zero_text(None))
 
     def test_cash_tiles_per_active_account_without_summing(self):
         tiles = self._tiles(self._overview((
@@ -77,6 +72,26 @@ class OverviewTileTests(unittest.TestCase):
         self.assertIn('<span class="tile-value">2</span>', position, "Nullbestand zählt nicht, unbekannter schon")
         self.assertIn("in 1 Depot ·", position)
         self.assertIn("1 nicht vollständig", position)
+
+    def test_depot_tile_shows_market_value_from_core_totals_with_report_date(self):
+        """Depotkachel: Kurswert laut Finanzreport aus DepotHoldings.totals; Lücken werden markiert, nicht als 0 gezählt."""
+        from datetime import date
+        from portman_v10.application.contracts import DepotHolding, DepotHoldings, DepotMetricTotal
+
+        holding = DepotHolding(self.depot.account_id, self.fund.instrument_id, date(2026, 7, 31), date(2026, 7, 1), None, None, "reported")
+        holdings = DepotHoldings(date(2026, 7, 31), 7, (holding,), (), (
+            DepotMetricTotal("market_value", "EUR", ExactValue("55893.47"), "incomplete", 2, 1),
+            DepotMetricTotal("purchase_value", "EUR", ExactValue("100"), "complete", 2, 0),
+        ))
+        with patch.object(self.workflow, "get_depot_holdings", return_value=holdings, create=True):
+            tiles = self._tiles(self._overview((
+                BalanceLine(self.depot.account_id, ExactValue("0.125"), None, self.fund.instrument_id, "complete"),
+            )))
+        depot = tiles[tiles.index(f'id="tile-depot-{self.depot.account_id}"'):]
+        self.assertIn("55893.47 <small>EUR</small>", depot)
+        self.assertIn("Kurswert laut Finanzreport vom 2026-07-01", depot)
+        self.assertIn("1 Position ohne Kurswert", depot)
+        self.assertNotIn("100 <small>EUR</small>", depot, "nur der Kurswert, nicht der Einstandswert")
 
     def test_without_imports_tiles_say_so(self):
         tiles = self._tiles(self._overview(()))

@@ -54,7 +54,7 @@ class WebDeleteImportsTests(unittest.TestCase):
         return patch.object(ImportWorkflow, "delete_imports", lambda workflow, ids, revision: self._fake_delete(ids, revision), create=True)
 
     def _list(self):
-        return self.client.get("/imports", base_url=BASE_URL).get_data(as_text=True)
+        return self.client.get("/imports?view=imports", base_url=BASE_URL).get_data(as_text=True)
 
     def _revision(self, html):
         return re.search(r'name="expected_data_revision" value="(\d+)"', html).group(1)
