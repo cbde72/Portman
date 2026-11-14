@@ -4309,7 +4309,7 @@ class SQLiteStore:
             if target is None:
                 raise ApplicationError(ErrorCode.NOT_FOUND, "Zielbuchung nicht gefunden")
             if self._is_tax_information_candidate(item):
-                if not self._can_link_tax_information(connection, item, command.event_id, row["import_id"]):
+                if not self._can_link_tax_information(connection, item, command.event_id, row["import_id"], manual=True):
                     raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Steuerdetails passen nicht zu dieser Ertragsbuchung")
                 linked_item = replace(item, kind=target["kind"], review_status="complete_candidate", missing_fields=())
                 self._link_complement(connection, linked_item, command.event_id, row["import_id"], now)
@@ -4975,6 +4975,10 @@ class SQLiteStore:
         instruments = tuple(dict.fromkeys(item.instrument_ids))
         accounts = {component.tax_account_id for component in details}
         dates = {component.tax_as_of for component in details}
+        if (details and len(instruments) == 1 and instruments[0] and accounts == {None} and len(dates) == 1 and None not in dates
+                and not SQLiteStore._document_depot_ids(connection, dict(item.references))):
+            # Nutzerentscheidung 14. November 2026: Beleg ohne Depotnummer nur bei eindeutigem, exaktem Treffer zuordnen.
+            return SQLiteStore._tax_notice_targets_without_depot(connection, item, details, instruments[0], next(iter(dates)))
         if (not details or len(instruments) != 1 or not next(iter(instruments), None)
                 or len(accounts) != 1 or None in accounts or len(dates) != 1 or None in dates):
             return ()
@@ -5045,6 +5049,78 @@ class SQLiteStore:
         same_day = tuple(row["event_id"] for row in rows if row["booking_date"] == tax_date)
         return same_day or tuple(row["event_id"] for row in rows)
 
+    @staticmethod
+    def _tax_notice_credit_without_tax(item, details) -> str | None:
+        """Gutschriftsbetrag einer Steuermitteilung ohne Steuerabzug: alle Steuern belegt 0, abgeführt 0, dann gilt der
+        Bruttoertrag bzw. ersatzweise die Bemessungsgrundlage. Sonst unbekannt (keine Schätzung)."""
+        taxes = tuple(component for component in item.components if component.category == "tax")
+        values = {component.kind: component.amount.text for component in details if component.amount is not None}
+        if (not taxes or any(component.amount is None or compare_decimal_text(component.amount.text, "0") != 0 for component in taxes)
+                or "actually_withheld_tax" not in values or compare_decimal_text(values["actually_withheld_tax"], "0") != 0):
+            return None
+        credit = values.get("gross_income") or values.get("assessment_basis")
+        return credit if credit is not None and compare_decimal_text(credit, "0") > 0 else None
+
+    @staticmethod
+    def _tax_notice_targets_without_depot(connection, item, details, instrument_id, tax_day) -> tuple[str, ...]:
+        """Steuermitteilung ohne Depotnummer (Nutzerentscheidung 14. November 2026): genau eine Ertragsbuchung desselben
+        Wertpapiers am Zuflusstag oder bis zehn Tage danach, deren einzige Geldposition exakt der Gutschrift entspricht
+        (Steuer belegt 0). Mehrere oder keine Treffer: nichts zuordnen."""
+        credit = SQLiteStore._tax_notice_credit_without_tax(item, details)
+        if credit is None:
+            return ()
+        rows = connection.execute(
+            "SELECT DISTINCT e.event_id FROM event_instrument_attributions a JOIN events e ON e.event_id=a.event_id "
+            "WHERE a.instrument_id=? AND e.kind IN ('DIVIDEND','INTEREST','DISTRIBUTION','INCOME','CASH_BOOKING') "
+            "AND e.booking_date BETWEEN ? AND ? ORDER BY e.event_id",
+            (instrument_id, tax_day.isoformat(), (tax_day + timedelta(days=10)).isoformat()),
+        ).fetchall()
+        matches = []
+        for row in rows:
+            cash = connection.execute("SELECT amount_decimal FROM positions WHERE event_id=? AND instrument_id IS NULL "
+                                      "AND amount_decimal IS NOT NULL", (row[0],)).fetchall()
+            if len(cash) == 1 and compare_decimal_text(cash[0][0], credit) == 0:
+                matches.append(row[0])
+        return tuple(matches) if len(matches) == 1 else ()
+
+    @staticmethod
+    def _manual_tax_notice_target_ids(connection, item, limit: int = 15) -> tuple[str, ...]:
+        """Nutzerentscheidung 14. November 2026: Buchungen, die der Nutzer einer Steuermitteilung ausdrücklich zuordnen darf.
+
+        Positive Buchungen vom Zufluss-/Valutatag minus fünf bis 45 Tage nach dem späteren der beiden Tage, die demselben
+        Wertpapier zugeordnet sind oder Ertragsbuchungen ohne Wertpapierbezug sind; sortiert nach Abstand zum Valutatag (sonst Zuflusstag). Nur Auswahl;
+        die Verknüpfung prüft der Kern beim Zuordnen."""
+        if not SQLiteStore._is_tax_information_candidate(item):
+            return ()
+        instruments = tuple(dict.fromkeys(value for value in item.instrument_ids if value))
+        days = {component.tax_as_of for component in item.components if component.category == "tax_detail" and component.tax_as_of}
+        days.update(value.value for value in item.dates if value.meaning == "value_date" and value.value)
+        if len(instruments) != 1 or not days:
+            return ()
+        earliest, latest = min(days) - timedelta(days=5), max(days) + timedelta(days=45)
+        anchor = next((value.value for value in item.dates if value.meaning == "value_date" and value.value), min(days))
+        rows = connection.execute(
+            "SELECT e.event_id FROM events e WHERE e.kind IN ('DIVIDEND','INTEREST','DISTRIBUTION','INCOME','CASH_BOOKING') "
+            "AND e.booking_date BETWEEN ? AND ? "
+            "AND (SELECT count(*) FROM positions p WHERE p.event_id=e.event_id AND p.instrument_id IS NULL AND p.amount_decimal IS NOT NULL) = 1 "
+            "AND EXISTS (SELECT 1 FROM positions p WHERE p.event_id=e.event_id AND p.instrument_id IS NULL "
+            "AND p.amount_decimal IS NOT NULL AND p.amount_decimal NOT LIKE '-%' AND p.amount_decimal<>'0') "
+            # Nutzerbefund 14. November 2026: Gehalt/Überweisungen nicht anbieten. Zulässig sind Buchungen desselben Wertpapiers
+            # oder echte Ertragsbuchungen ohne Bezug zu einem anderen Wertpapier; reine Geldbuchungen ohne Wertpapierbezug nicht.
+            "AND (EXISTS (SELECT 1 FROM event_instrument_attributions a WHERE a.event_id=e.event_id AND a.instrument_id=?) "
+            "OR (e.kind<>'CASH_BOOKING' AND NOT EXISTS (SELECT 1 FROM event_instrument_attributions a WHERE a.event_id=e.event_id))) "
+            "ORDER BY abs(julianday(e.booking_date)-julianday(?)), e.booking_date, e.event_id LIMIT ?",
+            (earliest.isoformat(), latest.isoformat(), instruments[0], anchor.isoformat(), limit),
+        ).fetchall()
+        return tuple(row[0] for row in rows)
+
+    def manual_tax_notice_targets(self, item) -> tuple[str, ...]:
+        connection = self.connect()
+        try:
+            return self._manual_tax_notice_target_ids(connection, item)
+        finally:
+            connection.close()
+
     def tax_information_targets(self, item) -> tuple[str, ...]:
         if not self._is_tax_information_candidate(item):
             return ()
@@ -5072,10 +5148,13 @@ class SQLiteStore:
         finally:
             connection.close()
 
-    def _can_link_tax_information(self, connection, item, event_id: str, import_id: str) -> bool:
+    def _can_link_tax_information(self, connection, item, event_id: str, import_id: str, *, manual: bool = False) -> bool:
         from portman_v10.application.contracts import ApplicationError
 
-        if event_id not in self._tax_information_target_ids(connection, item):
+        allowed = self._tax_information_target_ids(connection, item)
+        if manual and event_id not in allowed:
+            allowed = self._manual_tax_notice_target_ids(connection, item)
+        if event_id not in allowed:
             return False
         try:
             row = connection.execute("SELECT kind FROM events WHERE event_id=?", (event_id,)).fetchone()

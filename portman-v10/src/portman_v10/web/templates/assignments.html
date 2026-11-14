@@ -50,6 +50,10 @@
               <td>{% if item.instrument_id %}<a href="{{ url_for('instrument_detail', instrument_id=item.instrument_id) }}">{{ item.security_name or item.instrument_id }}</a>{% else %}{{ item.security_name or "–" }}{% endif %}</td>
               <td>
                 {% if item.status == "open" %}
+                  {% set manual_only = item.suggestions and item.suggestions|selectattr("match", "equalto", "manual")|list|length == item.suggestions|length %}
+                  {% if manual_only %}
+                    <p class="hint" id="manual-hint-{{ item.assignment_id }}">Keine eindeutige automatische Zuordnung (Wertpapier, Tag und Betrag passen nicht eindeutig). Buchung bitte ausdrücklich wählen; der Kern prüft die Zuordnung.</p>
+                  {% endif %}
                   {% if item.suggestions %}
                     <form method="post" action="{{ url_for('assign_document_route') }}" id="assign-{{ item.assignment_id }}">
                       <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
@@ -57,17 +61,17 @@
                       <input type="hidden" name="expected_revision" value="{{ item.revision }}">
                       {% for suggestion in item.suggestions %}
                         <label class="suggestion">
-                          <input type="radio" name="event_id" value="{{ suggestion.event_id }}" {% if loop.first %}checked{% endif %}>
+                          <input type="radio" name="event_id" value="{{ suggestion.event_id }}" {% if loop.first and suggestion.match != "manual" %}checked{% endif %} required>
                           {{ suggestion.booking_date.isoformat() if suggestion.booking_date else "?" }} ·
                           {% if suggestion.amount %}{{ suggestion.amount.text }} {{ suggestion.currency }}{% endif %} ·
                           <a href="{{ url_for('transaction_detail', event_id=suggestion.event_id) }}">{{ suggestion.description or suggestion.kind }}</a>
-                          <span class="check-point">{{ {"exact": "exakt", "text": "Buchungstext", "nearby": "nahe", "tax": "Ertrag"}[suggestion.match] }}</span>
+                          <span class="check-point">{{ {"exact": "exakt", "text": "Buchungstext", "nearby": "nahe", "tax": "Ertrag", "manual": "manuell wählen"}[suggestion.match] }}</span>
                         </label><br>
                       {% endfor %}
                       <button type="submit">Zuordnen</button>
                     </form>
                   {% else %}
-                    <span id="no-suggestion-{{ item.assignment_id }}">Noch keine passende Buchung; zuerst den Finanzreport des Zeitraums importieren.</span>
+                    <span id="no-suggestion-{{ item.assignment_id }}">Keine Buchung im Zeitraum gefunden; ggf. zuerst den Finanzreport des Zeitraums importieren.</span>
                   {% endif %}
                 {% elif item.status == "assigned" and item.assigned_event_id %}
                   <a href="{{ url_for('transaction_detail', event_id=item.assigned_event_id) }}">zugeordnete Buchung</a>

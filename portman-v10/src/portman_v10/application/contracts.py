@@ -1203,7 +1203,8 @@ class DocumentAssignmentSuggestion:
     currency: str | None
     account_id: str | None
     description: str
-    match: Literal["exact", "text", "nearby", "tax"]
+    # "manual": keine automatische Zuordnung möglich; Buchung im Zeitraum zur ausdrücklichen Wahl (Steuermitteilung).
+    match: Literal["exact", "text", "nearby", "tax", "manual"]
 
 
 @dataclass(frozen=True, slots=True)

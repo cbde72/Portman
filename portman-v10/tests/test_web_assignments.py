@@ -63,7 +63,7 @@ class WebDocumentAssignmentTests(unittest.TestCase):
         assignment_id, = parked.parked_assignment_ids
         html = self._page()
         self.assertIn(f'id="assignment-{assignment_id}"', html)
-        self.assertIn("Noch keine passende Buchung", html)
+        self.assertIn("Keine Buchung im Zeitraum gefunden", html)
         self.assertIn('href="/transfers"', html)
         self.assertIn('href="/assignments"', html, "Navigation führt zur Belegzuordnung")
 

@@ -2993,6 +2993,64 @@ Referenz: SELLREF0002"""
         self.assertEqual(assigned.assigned_event_id, "report-net")
         self.assertEqual(self.workflow.refresh_document_assignments(), {"zugeordnet": 0, "offen": 0}, "wiederholt ohne Wirkung")
 
+    def _tax_notice_without_depot(self, preview, tax_day, credit="7", withheld="0"):
+        """Steuermitteilung ohne Depotnummer und ohne Steuerkonto (Layout 2017), Steuer laut Beleg 0."""
+        base = self._tax_notice_item(preview, tax_day)
+        details = tuple(PreviewComponent("tax_detail", kind, ExactValue(amount), "EUR", "explanatory", False, "tax-detail-event",
+                                         tax_day.year, None, ("evidence",), tax_day)
+                        for kind, amount in (("assessment_basis", credit), ("actually_withheld_tax", withheld)))
+        taxes = (PreviewComponent("tax", "CAPITAL_GAINS_TAX", ExactValue("0"), "EUR", "explanatory", False, "tax-detail-event",
+                                  tax_day.year, None, ("evidence",), tax_day),)
+        return replace(base, components=details + taxes)
+
+    def test_tax_notice_without_depot_number_links_only_unique_exact_income(self):
+        """Nutzerentscheidung 14. November 2026: ohne Depotnummer nur bei genau einer Ertragsbuchung mit gleichem Wertpapier,
+        Zuflusstag bis zehn Tage danach und exakt gleicher Gutschrift (Steuer 0)."""
+        _upload, seed, preview = self._ready_preview(name="no-depot-seed.pdf")
+        self._income_with_attribution("income-exact", date(2026, 7, 1), self.depot.account_id, seed.import_id)
+        item = self._tax_notice_without_depot(preview, date(2026, 7, 1))
+        self.assertEqual(self.store.tax_information_targets(item), ("income-exact",))
+        self.assertEqual(self.store.tax_information_targets(self._tax_notice_without_depot(preview, date(2026, 7, 1), credit="7.01")), (),
+                         "abweichender Betrag")
+        self.assertEqual(self.store.tax_information_targets(self._tax_notice_without_depot(preview, date(2026, 7, 1), withheld="1")), (),
+                         "mit Steuerabzug keine Gleichsetzung von Grundlage und Gutschrift")
+        self._income_with_attribution("income-exact-2", date(2026, 7, 3), None, seed.import_id)
+        self.assertEqual(self.store.tax_information_targets(item), (), "zwei gleiche Treffer: nichts zuordnen")
+
+    def test_tax_notice_without_automatic_target_offers_manual_choice_and_core_checks_it(self):
+        """Nutzerentscheidung 14. November 2026: Belegseite bietet Buchungen im Zeitraum zur ausdrücklichen Wahl."""
+        from portman_v10.application.contracts import AssignDocument
+        from portman_v10.infrastructure.preview_codec import encode_preview
+
+        _upload, seed, _seed_preview = self._ready_preview(name="manual-seed.pdf")
+        self._income_with_attribution("income-near", date(2026, 7, 15), None, seed.import_id)
+        self.store.save_event(PersistedEventInput(
+            EventInput("other-security-income", "DIVIDEND", date(2026, 7, 14), value_date=date(2026, 7, 14)),
+            (PositionInput("other-security-income-cash", self.cash.account_id, date(2026, 7, 14), currency="EUR", amount=ExactValue("3")),)))
+        self.store.save_event(PersistedEventInput(  # Gehalt: Geldbuchung ohne Wertpapierbezug wird nicht angeboten
+            EventInput("salary", "CASH_BOOKING", date(2026, 7, 15)),
+            (PositionInput("salary-cash", self.cash.account_id, date(2026, 7, 15), currency="EUR", amount=ExactValue("2500")),)))
+        other = self.store.save_instrument(InstrumentInput("Anderes Wertpapier", "security", isin="DE000BAY0017"), None)
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO event_instrument_attributions(event_id,import_id,depot_account_id,instrument_id) VALUES(?,?,?,?)",
+                               ("other-security-income", seed.import_id, None, other.instrument_id))
+        job, preview = self._undecided_preview("manual-notice.pdf")
+        item = self._tax_notice_without_depot(preview, date(2026, 6, 30), credit="18.95")  # Betrag passt zu keiner Gutschrift
+        self.store.replace_import_preview_items(job.import_id, preview.revision, encode_preview(replace(preview, items=(item,))))
+        report = self.workflow.commit_import(CommitImport(job.import_id, self.workflow.get_import_preview(job.import_id).revision, "manual-notice"))
+        self.assertEqual(len(report.parked_assignment_ids), 1)
+        record, = self.workflow.list_document_assignments("open").items
+        self.assertEqual([(value.event_id, value.match) for value in record.suggestions], [("income-near", "manual")],
+                         "Buchung eines anderen Wertpapiers und Gehalt werden nicht angeboten")
+        from portman_v10.web.server import create_app
+        html = create_app(self.workflow).test_client().get("/assignments").get_data(as_text=True)
+        self.assertIn(f'id="manual-hint-{record.assignment_id}"', html)
+        self.assertIn('value="income-near"  required>', html, "manuelle Auswahl ohne Vorauswahl")
+        with self.assertRaises(ApplicationError):
+            self.workflow.assign_document(AssignDocument(record.assignment_id, "other-security-income", record.revision))
+        assigned = self.workflow.assign_document(AssignDocument(record.assignment_id, "income-near", record.revision))
+        self.assertEqual((assigned.status, assigned.assigned_event_id, assigned.assigned_by), ("assigned", "income-near", "manual"))
+
     def test_tax_notice_links_to_income_booked_after_accrual_and_fills_open_depot(self):
         """V10-123: Zufluss 01.07., Ertrag am 04.07. mit „Depot offen“; Depotnummer der Mitteilung ergänzt das Depot."""
         from portman_v10.infrastructure.preview_codec import encode_preview

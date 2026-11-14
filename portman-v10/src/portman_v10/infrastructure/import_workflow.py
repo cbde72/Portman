@@ -996,6 +996,10 @@ class ImportWorkflow:
         if self.store._is_tax_information_candidate(item):
             for target_id in self.store.tax_information_targets(item):
                 suggestions.setdefault(target_id, "tax")
+            if not suggestions:
+                # Nutzerentscheidung 14. November 2026: ohne eindeutigen Treffer Buchungen im Zeitraum zur manuellen Wahl.
+                for target_id in self.store.manual_tax_notice_targets(item):
+                    suggestions.setdefault(target_id, "manual")
         else:
             cash = next((movement for movement in item.movements if movement.movement_type == "cash" and movement.account_id
                          and movement.currency and movement.amount and movement.date), None)
@@ -1030,7 +1034,11 @@ class ImportWorkflow:
                 cash.amount if cash else None, cash.currency if cash else None, cash.account_id if cash else None,
                 stored.event.original_text or "", match,
             ))
-        return tuple(sorted(result, key=lambda value: ({"text": 0, "exact": 1, "tax": 2, "nearby": 3}[value.match], value.booking_date or date.min, value.event_id)))
+        # Manuelle Kandidaten behalten die Kernreihenfolge (Abstand zum Valutatag), alle anderen nach Art und Datum.
+        order = {event_id: index for index, event_id in enumerate(suggestions)}
+        return tuple(sorted(result, key=lambda value: (
+            {"text": 0, "exact": 1, "tax": 2, "nearby": 3, "manual": 4}[value.match],
+            (order[value.event_id], date.min) if value.match == "manual" else (0, value.booking_date or date.min), value.event_id)))
 
     def find_previous_imports(self, document_ids):
         """Belege dieses Uploads, die schon übernommen oder in einer offenen Vorschau sind."""
