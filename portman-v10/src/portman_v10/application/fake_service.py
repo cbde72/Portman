@@ -1414,7 +1414,7 @@ class FakeService:
         if current is None and value.expected_revision is not None or current and current.revision != value.expected_revision:
             raise ApplicationError(ErrorCode.STALE_REVISION, "Steuerbezug wurde geändert; bitte neu laden")
         saved = TaxSubject(subject_id, value.bank_owner_context.strip(), value.owner_label.strip(),
-                           tuple(sorted(value.account_ids)), current.revision + 1 if current else 1)
+                           tuple(sorted(value.account_ids)), current.revision + 1 if current else 1, value.no_church_tax)
         self.tax_subjects[subject_id] = saved
         self.data_revision += 1
         self._record_audit("tax_subject", subject_id, "update" if current else "create", current, saved)
@@ -1504,3 +1504,110 @@ class FakeService:
                 self.tax_consumptions[key] = remaining
             else:
                 self.tax_consumptions.pop(key)
+
+    # --- V10-192/209 und Steuer zu Erträgen: synthetische In-Memory-Fassung ohne Bewertungslogik ---------------------
+    def get_performance_bridge(self, date_from: date, date_to: date, account_ids: tuple[str, ...] = (), currency: str = "EUR"):
+        """Fake ohne Bewertung: Anfangs-/Endwert unbekannt, keine Bewegungen; nur Vertragsform und Validierung."""
+        from portman_v10.application.contracts import PerformanceBridge, PerformanceBridgeCategory
+        from portman_v10.domain.rational import RationalAmount
+        if not date_from < date_to:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Anfangsstichtag muss vor dem Endstichtag liegen")
+        missing = [account_id for account_id in account_ids if account_id not in self.accounts]
+        if missing:
+            raise ApplicationError(ErrorCode.NOT_FOUND, f"Konto nicht gefunden: {missing[0]}")
+        zero = RationalAmount(0)
+        categories = (PerformanceBridgeCategory("initial_value", None, "unknown"),
+                      *(PerformanceBridgeCategory(name, zero, "complete") for name in (
+                          "capital_gains", "realized_capital_gains", "earnings", "fees", "taxes", "currency_gains",
+                          "neutral_transfers")),
+                      PerformanceBridgeCategory("final_value", None, "unknown"))
+        return PerformanceBridge(date_from, date_to, currency, tuple(sorted(account_ids or self.accounts)), self.data_revision,
+                                 categories, None, "unknown", None, None, (), ())
+
+    def get_income_tax_status(self, event_id: str):
+        from portman_v10.application.contracts import IncomeTaxStatus
+        summary = self.transactions.get(event_id)
+        if summary is None:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Buchung nicht gefunden")
+        confirmations = getattr(self, "income_tax_confirmations", {})
+        income = summary.kind in {"dividend", "interest"}
+        return IncomeTaxStatus(event_id, income, False, event_id in confirmations, confirmations.get(event_id), self.data_revision)
+
+    def set_income_tax_confirmation(self, event_id: str, confirmed: bool, expected_data_revision: int):
+        status = self.get_income_tax_status(event_id)
+        if confirmed and not status.is_income:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Bestätigung nur für Erträge möglich")
+        if expected_data_revision != self.data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; bitte neu laden")
+        confirmations = self.__dict__.setdefault("income_tax_confirmations", {})
+        if confirmed != (event_id in confirmations):
+            self.data_revision += 1
+            if confirmed:
+                confirmations[event_id] = datetime.now(timezone.utc).isoformat()
+                self._record_audit("income_tax_confirmation", event_id, "create", None, {"no_tax": True})
+            else:
+                confirmations.pop(event_id)
+                self._record_audit("income_tax_confirmation", event_id, "delete", {"no_tax": True}, None)
+        return self.get_income_tax_status(event_id)
+
+    def record_security_delivery(self, value):
+        """Fake: Stückbewegung ohne Bestands-/Tranchenprüfung; Revision, Dublette und Depotkonten werden geprüft."""
+        from portman_v10.application.contracts import SecurityDelivery, SecurityDeliveryInput
+        if not isinstance(value, SecurityDeliveryInput):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Lieferung hat den falschen Vertragstyp")
+        if value.expected_data_revision != self.data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; Lieferung neu prüfen")
+        deliveries = self.__dict__.setdefault("security_deliveries", {})
+        if value.delivery_id in deliveries:
+            raise ApplicationError(ErrorCode.POSSIBLE_DUPLICATE, "Lieferungs-ID ist bereits vergeben")
+        for account_id in filter(None, (value.account_id, value.destination_account_id)):
+            if account_id not in self.accounts or self.accounts[account_id].kind != "position":
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Lieferungen benötigen Depot- bzw. Bestandskonten")
+        if value.instrument_id not in self.instruments:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Wertpapier nicht gefunden")
+        self.data_revision += 1
+        delivery = SecurityDelivery(value.delivery_id, f"delivery-{value.delivery_id}", value.kind, value.account_id,
+                                    value.destination_account_id, value.instrument_id, value.quantity, value.effective_date,
+                                    (), None if value.kind == "inbound" else value.quantity,
+                                    "not_applicable" if value.kind == "outbound" else "unknown", value.note, self.data_revision)
+        deliveries[value.delivery_id] = delivery
+        self._record_audit("security_delivery", value.delivery_id, "create", None, delivery)
+        return delivery
+
+    def list_security_deliveries(self, account_id: str | None = None):
+        deliveries = getattr(self, "security_deliveries", {}).values()
+        return tuple(sorted((item for item in deliveries if account_id is None
+                             or account_id in (item.account_id, item.destination_account_id)),
+                            key=lambda item: (item.effective_date, item.delivery_id), reverse=True))
+
+    def delete_security_delivery(self, delivery_id: str, expected_data_revision: int) -> int:
+        deliveries = getattr(self, "security_deliveries", {})
+        if delivery_id not in deliveries:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Lieferung nicht gefunden")
+        if expected_data_revision != self.data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; Rücknahme neu prüfen")
+        self.data_revision += 1
+        before = deliveries.pop(delivery_id)
+        self._record_audit("security_delivery", delivery_id, "delete", before, None)
+        return self.data_revision
+
+    def list_transfer_legs(self, account_id: str | None = None):
+        """4.42: Die Fake-Schnittstelle kennt keine Importe; Belegseiten nur, wenn ein Test sie setzt."""
+        legs = getattr(self, "transfer_legs", ())
+        return tuple(item for item in legs if account_id is None or item.account_id == account_id)
+
+    def pair_transfer_legs(self) -> int:
+        return 0
+
+    def get_payments(self, date_from: date, date_to: date, mode: str = "earnings", granularity: str = "year",
+                     account_ids: tuple[str, ...] = (), currency: str = "EUR"):
+        """Fake ohne Einordnung: leere Zahlungsübersicht mit Vertragsform und Validierung."""
+        from portman_v10.application.contracts import PaymentsReport
+        if mode not in {"earnings", "fees", "taxes"} or granularity not in {"month", "quarter", "year"} or not date_from < date_to:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Art, Zeitraster oder Zeitraum ungültig")
+        return PaymentsReport(date_from, date_to, mode, granularity, currency, tuple(account_ids), self.data_revision,
+                              (), (), (), (), RationalAmount(0), "complete", ())
+
+    def list_unsupported_documents(self):
+        """Fake: keine abgelehnten Belege."""
+        return ()

@@ -89,7 +89,7 @@ class OverviewTileTests(unittest.TestCase):
             )))
         depot = tiles[tiles.index(f'id="tile-depot-{self.depot.account_id}"'):]
         self.assertIn("55893.47 <small>EUR</small>", depot)
-        self.assertIn("Kurswert laut Finanzreport vom 2026-07-01", depot)
+        self.assertIn("Kurswert laut Depotauszug vom 2026-07-01", depot)
         self.assertIn("1 Position ohne Kurswert", depot)
         self.assertNotIn("100 <small>EUR</small>", depot, "nur der Kurswert, nicht der Einstandswert")
 

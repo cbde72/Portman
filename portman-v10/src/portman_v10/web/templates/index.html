@@ -15,8 +15,8 @@
       <span><strong>PDFs oder einen Ordner hierher ziehen</strong></span>
       <span>oder klicken, um Dateien auszuwählen</span>
     </div>
-    <div class="field"><label for="pdf">PDF-Dateien (je max. 50 MiB, mehrere möglich)</label>
-      <input id="pdf" name="pdf" type="file" accept="application/pdf,.pdf" multiple required></div>
+    <div class="field"><label for="pdf">PDF-Dateien oder Depotübersichten von ING/comdirect (.csv; je max. 50 MiB, mehrere möglich)</label>
+      <input id="pdf" name="pdf" type="file" accept="application/pdf,.pdf,text/csv,.csv" multiple required></div>
     <div class="field folder-choice" hidden><label for="pdf-folder">Ordner hinzufügen (mehrfach möglich; jeder Ordner wird ein eigener Import)</label>
       <input id="pdf-folder" type="file" webkitdirectory multiple>
       <button type="button" id="clear-selection" class="secondary" hidden>Auswahl leeren</button></div>
@@ -139,7 +139,7 @@
 
       function choose(selected, groupLabel) {
         const all = [...selected];
-        const pdfs = all.filter((file) => file.name.toLowerCase().endsWith('.pdf'));
+        const pdfs = all.filter((file) => /\.(pdf|csv)$/.test(file.name.toLowerCase()));
         const fresh = pdfs.filter((file) => !seen.has(keyOf(file)));
         for (const file of fresh) seen.add(keyOf(file));
         if (fresh.length) groups.push({ label: groupLabel || 'Einzeldateien', files: fresh });

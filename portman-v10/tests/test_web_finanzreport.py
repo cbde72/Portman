@@ -235,6 +235,31 @@ class WebFinanzreportTests(unittest.TestCase):
         self.assertIn("disabled>Übernehmen</button>", html)
         self.assertEqual(self._events(), 0)
 
+    def test_equal_rows_in_one_statement_offer_accept_and_book_each_accepted_row(self):
+        # Nutzerauftrag 17. November 2026: „Annehmen (Beleg buchen)“ neben „Ignorieren“ bei gleichen Zeilen im selben Beleg.
+        job_url, import_id = self._upload(OVERLAP, "gleiche-zeilen.pdf")
+        preview = self.workflow.get_import_preview(import_id)
+        parsed, = preview.items
+        rows = tuple(replace(parsed, candidate_id=f"{parsed.candidate_id}-{index}", conflicts=(), disposition="new",
+                             warnings=tuple(value for value in parsed.warnings if value.code != "FINANZREPORT_NO_MATCH"))
+                     for index in range(2))
+        classified = self.workflow._classify_candidates(rows, import_id)
+        self.store.replace_import_preview_items(import_id, preview.revision, encode_preview(replace(preview, items=classified)))
+
+        html = self._page(job_url)
+        self.assertEqual(html.count(">Annehmen (Beleg buchen)</button>"), 2)
+        self.assertEqual(html.count("Ignorieren (nicht buchen)</button>"), 2)
+        self.assertIn("Gleiche Zeile mehrfach in diesem Beleg, keine vorhandene Buchung gefunden", html)
+        self.assertNotIn("Eine gleiche oder mehrdeutige Buchung ist bereits vorhanden", html)
+        self.assertNotIn(">Als neue Buchung übernehmen (ohne Bankreferenz)</button>", html)
+
+        first, second = self.workflow.get_import_preview(import_id).items
+        self.assertEqual(self._review(import_id, first, "accept_unmatched").status_code, 303)
+        self.assertEqual(self._review(import_id, self.workflow.get_import_preview(import_id).items[1], "accept_unmatched").status_code, 303)
+        committed = self._commit(import_id, "web-gleiche-zeilen")
+        self.assertEqual(committed.status_code, 303, committed.get_data(as_text=True))
+        self.assertEqual(self._events(), 2, "jede angenommene Zeile ist eine eigene Buchung")
+
     def test_unmatched_is_refused_for_other_document_types(self):
         job_url, import_id = self._upload(REPORT, "finanzreport.pdf")
         preview = self.workflow.get_import_preview(import_id)

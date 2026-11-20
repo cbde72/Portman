@@ -89,6 +89,37 @@ class TaxStoreTests(unittest.TestCase):
         with self.assertRaises(ApplicationError):
             self.store.get_tax_year_overview(1800)
 
+    def test_subject_without_church_tax_turns_missing_church_tax_into_zero(self):
+        """Nutzerentscheidung 20.11.2026: „keine Kirchensteuerpflicht“ am Steuerbezug → fehlende KiSt gilt als 0, nur dort."""
+        from portman_v10.infrastructure.sqlite_store import ComponentInput, EventInput, PersistedEventInput, PositionInput
+
+        subject = self.store.save_tax_subject(TaxSubjectInput("ing:owner-a", "Person A", ("giro-a",), None, no_church_tax=True))
+        self.assertTrue(self.store.get_tax_subject(subject.tax_subject_id).no_church_tax)
+        self.assertTrue(self.store.list_tax_subjects().items[0].no_church_tax)
+
+        def event(event_id, account_id, *components):
+            day = date(2026, 3, 1)
+            self.store.save_event(PersistedEventInput(
+                EventInput(event_id, "DIVIDEND", day),
+                (PositionInput(f"{event_id}-cash", account_id, day, currency="EUR", amount=ExactValue("10")),),
+                components=tuple(ComponentInput(f"{event_id}-{index}", kind, amount, "EUR", subtype, ())
+                                 for index, (kind, subtype, amount) in enumerate(components))))
+
+        event("kist-none", "giro-a", ("tax", "CAPITAL_GAINS_TAX", ExactValue("0")))
+        event("kist-stated", "giro-a", ("tax", "CHURCH_TAX", ExactValue("0.3")))
+        event("kist-other-bank", "giro-b", ("tax", "CAPITAL_GAINS_TAX", ExactValue("1")))
+        notices = {item.event_id: {(value.component_type, value.subtype): value.amount for value in item.components}
+                   for item in self.store.get_tax_year_overview(2026).notices}
+        self.assertEqual(notices["kist-none"][("tax", "CHURCH_TAX")], ExactValue("0"))
+        self.assertEqual(notices["kist-stated"][("tax", "CHURCH_TAX")], ExactValue("0.3"), "belegter Wert bleibt")
+        self.assertNotIn(("tax", "CHURCH_TAX"), notices["kist-other-bank"], "anderer Bezug: weiter unbekannt")
+        updated = self.store.save_tax_subject(TaxSubjectInput("ing:owner-a", "Person A", ("giro-a",), subject.revision,
+                                                              subject.tax_subject_id, no_church_tax=False))
+        self.assertFalse(updated.no_church_tax)
+        notices = {item.event_id: {(value.component_type, value.subtype) for value in item.components}
+                   for item in self.store.get_tax_year_overview(2026).notices}
+        self.assertNotIn(("tax", "CHURCH_TAX"), notices["kist-none"])
+
     def _bank_state(self, state_id, document, as_of, before, after, cgt=("0", "0")):
         import json
         with self.store.transaction() as connection:

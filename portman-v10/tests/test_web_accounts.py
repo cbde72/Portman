@@ -108,6 +108,30 @@ class WebAccountTests(unittest.TestCase):
         self.assertEqual(dropped.status_code, 303)
         self.assertEqual(self.store.get_account(giro.account_id).identifiers, (AccountIdentifier("iban", "comdirect", "DE00000000000000000001"),))
 
+    def test_edit_adds_further_identifier_with_bank_context_and_keeps_existing(self):
+        giro, _depot = self._create_linked_pair()
+        edit_html = self.client.get(f"/accounts/{giro.account_id}/edit", base_url=BASE_URL).get_data(as_text=True)
+        self.assertIn('name="extra_identifier_type"', edit_html)
+        self.assertIn('<option value="account_number">Kontonummer</option>', edit_html)
+        common = {"account_id": giro.account_id, "account_type": "checking", "name": "comdirect Giro", "currency": "EUR",
+                  "iban": "DE00000000000000000001"}
+        missing_bank = self._post(expected_revision=str(giro.revision), institution="", extra_identifier_type="account_number",
+                                  extra_identifier_value="1234567890", **common)
+        self.assertEqual(missing_bank.status_code, 400)
+        self.assertEqual(self.store.get_account(giro.account_id), giro)
+        wrong_type = self._post(expected_revision=str(giro.revision), institution="comdirect", extra_identifier_type="depot_number",
+                                extra_identifier_value="1", **common)
+        self.assertEqual(wrong_type.status_code, 400)
+        added = self._post(expected_revision=str(giro.revision), institution="comdirect", extra_identifier_type="account_number",
+                           extra_identifier_value=" 1234567890 ", **common)
+        self.assertEqual(added.status_code, 303, added.get_data(as_text=True))
+        updated = self.store.get_account(giro.account_id)
+        self.assertEqual(set(updated.identifiers), {AccountIdentifier("iban", "comdirect", "DE00000000000000000001"),
+                                                    AccountIdentifier("account_number", "comdirect", "1234567890")})
+        self.assertEqual(self.store.match_account_identifier("account_number", "comdirect", "1234567890"), (giro.account_id,))
+        html = self.client.get(f"/accounts/{giro.account_id}/edit", base_url=BASE_URL).get_data(as_text=True)
+        self.assertIn("Kontonummer 1234567890 (comdirect)", html)
+
     def test_stale_revision_is_rejected_without_change(self):
         giro, _depot = self._create_linked_pair()
         response = self._post(account_type="checking", account_id=giro.account_id, expected_revision=str(giro.revision - 1 or 99),

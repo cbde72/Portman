@@ -12,8 +12,6 @@
       <a id="previous-year" href="{{ url_for('tax_page', year=year - 1) }}">← {{ year - 1 }}</a>
       <a id="next-year" href="{{ url_for('tax_page', year=year + 1) }}">{{ year + 1 }} →</a>
     </nav>
-    {% include "_tax_year.html" %}
-
     <h2>Freistellungsaufträge {{ year }}</h2>
     <p>Ein Steuerbezug fasst die Konten und Depots zusammen, für die bei einer Bank ein Freistellungsauftrag gilt. Gleiche Banknamen werden nicht zusammengelegt. Verbrauch und Rest berechnet der Datenkern aus den belegten Steuerbescheinigungen; fehlende Belege bleiben „Unbekannt“.</p>
 
@@ -38,6 +36,22 @@
       {{ empty_state("Noch keine Steuerbezüge.", "#tax-subject-form", "Steuerbezug anlegen") }}
     {% endif %}
 
+    {% if unassigned %}
+      <p class="warning" id="tax-unassigned">Steuerwerte {{ year }} ohne Steuerbezug: {{ unassigned | join(", ") }}. Für eine Freistellung je Bank unten einen Steuerbezug für diese Konten/Depots anlegen.</p>
+    {% endif %}
+
+    {# Nutzerauftrag 20.11.2026: Freistellung und Steuermitteilungen je Steuerbezug (Bank/Inhaber), standardmäßig eingeklappt. #}
+    {% for row in rows %}
+      <details class="section-fold tax-subject-fold" id="tax-fold-{{ row.subject.tax_subject_id }}">
+        <summary><h2>{{ row.subject.bank_owner_context }} <small>{{ row.subject.owner_label }} · Freistellung {{ row.summary.used }}{% if row.summary.used != "Unbekannt" %} EUR{% endif %} verbraucht · {{ row.summary.completeness }}{% if row.subject.no_church_tax %} · keine KiSt{% endif %}</small></h2></summary>
+        {% with tax = row.tax %}{% include "_tax_year.html" %}{% endwith %}
+      </details>
+    {% endfor %}
+    <details class="section-fold" id="tax-fold-all">
+      <summary><h2>Alle Konten und Depots {{ year }}</h2></summary>
+      {% include "_tax_year.html" %}
+    </details>
+
     <h2>Neuer Steuerbezug</h2>
     {% if accounts %}
       <form method="post" action="{{ url_for('save_tax_subject') }}" id="tax-subject-form" class="card">
@@ -50,6 +64,7 @@
             <label class="inline-check"><input type="checkbox" name="account_ids" value="{{ account.account_id }}"{% if account.account_id in (form.account_ids or ()) %} checked{% endif %}> {{ account.name }}</label><br>
           {% endfor %}
         </fieldset>
+        <label class="inline-check"><input type="checkbox" name="no_church_tax" value="1"{% if form.no_church_tax %} checked{% endif %}> Keine Kirchensteuerpflicht (KiSt ohne Angabe im Beleg gilt als 0)</label>
         <button type="submit">Steuerbezug anlegen</button>
       </form>
     {% else %}

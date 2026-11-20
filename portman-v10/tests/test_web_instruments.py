@@ -45,6 +45,262 @@ class WebInstrumentListTests(unittest.TestCase):
         self.assertIn("Erträge brutto", html)
         self.assertIn("Unbekannt", html)
 
+    def test_instrument_page_shows_position_head_and_income_per_year_from_core(self):
+        """V10-176: Positionskopf und Erträge je Jahr nur aus Kernwerten; Jahre ohne Ertrag entfallen."""
+        from datetime import date
+        from unittest.mock import patch
+        from portman_v10.application.contracts import (
+            AccountInput, BalanceHistoryPage, BalanceHistoryPoint, DepotActivityLine, DepotActivitySummary, DepotHolding,
+            DepotHoldings, ExactValue, InstrumentDepotResult, InstrumentResult, InstrumentResultLine)
+        from portman_v10.domain.rational import RationalAmount
+
+        depot = self.store.save_account(AccountInput("Depot Test", "position", "depot", "Testbank"), None)
+        instrument = self.store.save_instrument(InstrumentInput("Indexfonds", "fund", isin="DE0008474511"), None)
+        as_of = date(2026, 6, 30)
+        result = InstrumentResult(instrument.instrument_id, as_of, 1, (InstrumentDepotResult(depot.account_id, (
+            InstrumentResultLine("realized_result", None, "EUR", RationalAmount.from_decimal("12.3"), 1, "complete"),
+            InstrumentResultLine("income_net", None, "EUR", RationalAmount.from_decimal("7.4"), 2, "complete"),
+            InstrumentResultLine("fee", None, "EUR", None, 1, "unknown"),
+        )),))
+        holding = DepotHolding(depot.account_id, instrument.instrument_id, as_of, date(2026, 3, 31),
+                               RationalAmount.from_decimal("10"), RationalAmount.from_decimal("10.5"), "calculated",
+                               price=ExactValue("101.25"), price_currency="EUR", price_date=date(2026, 3, 30),
+                               market_value=ExactValue("1012.5"), market_value_currency="EUR",
+                               entry_price=RationalAmount.from_decimal("95"), entry_price_currency="EUR",
+                               fifo_cost_basis=RationalAmount.from_decimal("997.5"), fifo_cost_currency="EUR")
+        history = BalanceHistoryPage((BalanceHistoryPoint(depot.account_id, date(2024, 2, 1), ExactValue("10"), None, None,
+                                                          instrument.instrument_id, "complete"),), None, 1)
+        calls = []
+
+        def activity(account_id, instrument_id, until, since=None):
+            calls.append((until, since))
+            lines = () if until.year == 2025 else (
+                DepotActivityLine("gross", None, "EUR", ExactValue(f"{until.year - 2020}.00"), 1, "complete"),
+                DepotActivityLine("net", None, "EUR", ExactValue("3.70"), 1, "complete"),
+                DepotActivityLine("tax", "kapitalertragsteuer", "EUR", None, 1, "unknown"))
+            return DepotActivitySummary(account_id, instrument_id, until, since, 1, lines, len(lines), "complete")
+
+        with patch.object(self.workflow, "get_instrument_result", return_value=result),                 patch.object(self.workflow, "get_depot_holdings", return_value=DepotHoldings(as_of, 1, (holding,))),                 patch.object(self.workflow, "list_balance_history", return_value=history),                 patch.object(self.workflow, "get_depot_activity", side_effect=activity):
+            html = self.client.get(f"/instruments/{instrument.instrument_id}?date=2026-06-30").get_data(as_text=True)
+        head = html[html.index('id="position"'):html.index('id="holdings"')]
+        self.assertIn("Depot Test", head)
+        self.assertIn("10.5", head)
+        self.assertIn("997.5</span> EUR", head)
+        self.assertIn("Ø-Kaufkurs <span>95</span> EUR", head)
+        self.assertIn("101.25</span> EUR", head)
+        self.assertIn("Kurs vom 2026-03-30", head)
+        self.assertIn("1012.5</span> EUR", head)
+        self.assertIn("12.30 EUR", head)
+        self.assertIn("7.40 EUR", head)
+        self.assertIn("unbekannt", head, "unbekannte Gebühr bleibt unbekannt, nie 0")
+        self.assertEqual(calls, [(as_of, date(2026, 1, 1)), (date(2025, 12, 31), date(2025, 1, 1)),
+                                 (date(2024, 12, 31), date(2024, 1, 1))])
+        table = html[html.index('id="instrument-income-years"'):]
+        table = table[:table.index("</table>")]
+        self.assertEqual(re.findall(r'data-year="(\d+)"', table), ["2026", "2024"], "Jahr ohne Ertrag entfällt")
+        self.assertIn("6.00 EUR", table)
+        self.assertIn("3.70 EUR", table)
+        self.assertIn("(kapitalertragsteuer)", table)
+        self.assertIn("unvollständig", table)
+
+    def _activity_page(self, instrument, depot, cursor=None):
+        from datetime import date
+        from portman_v10.application.contracts import ExactValue, InstrumentActivity, InstrumentActivityPage
+        from portman_v10.domain.rational import RationalAmount
+
+        buy = InstrumentActivity("event-buy", date(2026, 7, 1), "BUY", depot.account_id, None, ExactValue("4"),
+                                 ExactValue("-101.5"), "EUR", ExactValue("1.5"), None, None, RationalAmount.from_decimal("25"), 2, "complete")
+        dividend = InstrumentActivity("event-div", date(2026, 9, 1), "DIVIDEND", depot.account_id, None, None,
+                                      ExactValue("8"), "EUR", None, ExactValue("2"), ExactValue("10"), None, 1, "incomplete")
+        if cursor:
+            return InstrumentActivityPage((buy,), None, 1, 2)
+        return InstrumentActivityPage((dividend,), "1:1", 1, 2)
+
+    def test_instrument_page_lists_activities_with_filter_and_next_page_from_core(self):
+        """V10-177: Aktivitäten nur aus list_instrument_activities; Filter und Seitenzeiger gehen an den Kern."""
+        from unittest.mock import patch
+        from portman_v10.application.contracts import AccountInput
+
+        depot = self.store.save_account(AccountInput("Depot Test", "position", "depot", "Testbank"), None)
+        instrument = self.store.save_instrument(InstrumentInput("Indexfonds", "fund", isin="DE0008474511"), None)
+        calls = []
+
+        def activities(instrument_id, kinds, cursor, limit):
+            calls.append((kinds, cursor))
+            return self._activity_page(instrument, depot, cursor)
+
+        with patch.object(self.workflow, "list_instrument_activities", side_effect=activities):
+            html = self.client.get(f"/instruments/{instrument.instrument_id}").get_data(as_text=True)
+            table = html[html.index('id="instrument-bookings"'):]
+            table = table[:table.index("</table>")]
+            self.assertIn("Ertrag/Dividende", table)
+            self.assertIn("brutto 10 EUR", table)
+            self.assertIn("2 EUR", table, "Steuern")
+            self.assertIn("unvollständig", table)
+            self.assertIn("Aktivitäten <small>(2)</small>", html)
+            next_link = re.search(r'<a id="next-page" data-more-for="instrument-bookings" href="([^"]+)"', html).group(1)
+            self.assertIn("activity_cursor=1:1", next_link.replace("%3A", ":"))
+            more = self.client.get(next_link.replace("&amp;", "&")).get_data(as_text=True)
+            more_table = more[more.index('id="instrument-bookings"'):]
+            self.assertIn("25</span> EUR", more_table[:more_table.index("</table>")], "Kurs je Stück aus dem Kern")
+            self.assertIn("1.5 EUR", more_table)
+            self.assertIn("(2 Belege)", more_table)
+            self.assertNotIn('id="next-page"', more)
+            self.client.get(f"/instruments/{instrument.instrument_id}?activity=sell")
+            self.client.get(f"/instruments/{instrument.instrument_id}?activity=unbekannt")
+        self.assertEqual(calls, [((), None), ((), "1:1"), (("SELL", "REDEMPTION"), None), ((), None)])
+
+    def test_instrument_page_draws_report_history_chart_with_return_and_trade_markers(self):
+        """V10-178: Verlauf und Rendite nur aus get_instrument_report_history; Marken aus den Aktivitäten."""
+        from datetime import date
+        from unittest.mock import patch
+        from portman_v10.application.contracts import (
+            AccountInput, ExactValue, InstrumentReportHistory, InstrumentReportPoint)
+        from portman_v10.domain.rational import RationalAmount
+
+        depot = self.store.save_account(AccountInput("Depot Test", "position", "depot", "Testbank"), None)
+        instrument = self.store.save_instrument(InstrumentInput("Indexfonds", "fund", isin="DE0008474511"), None)
+
+        def point(day, market, purchase, gain, report_return):
+            return InstrumentReportPoint(depot.account_id, day, ExactValue("10"), ExactValue("50"), "EUR", day,
+                                         ExactValue(market), ExactValue(purchase) if purchase else None,
+                                         ExactValue(gain) if gain else None, "EUR", report_return)
+
+        history = InstrumentReportHistory(instrument.instrument_id, date(2026, 12, 31), 1, (
+            point(date(2026, 3, 31), "500", "400", "100", RationalAmount.from_decimal("0.25")),
+            point(date(2026, 9, 30), "450", None, None, None)))
+        with patch.object(self.workflow, "get_instrument_report_history", return_value=history), \
+                patch.object(self.workflow, "list_instrument_activities", return_value=self._activity_page(instrument, depot, "x")):
+            html = self.client.get(f"/instruments/{instrument.instrument_id}?date=2026-12-31").get_data(as_text=True)
+        chart = html[html.index('id="chart"'):html.index('id="holdings"')]
+        self.assertIn("<polyline", chart)
+        self.assertEqual(chart.count('class="chart-dot"'), 2)
+        self.assertIn("2026-03-31: 500 EUR", chart)
+        self.assertIn('class="chart-marker chart-buy"', chart, "Kauf am 2026-07-01 liegt im Verlauf")
+        self.assertIn("Letzter Report 2026-09-30", chart)
+        self.assertIn("25.00 %", chart)
+        self.assertIn("Rendite laut Report –", chart, "letzter Report ohne Kaufwert: keine Rendite")
+
+    def test_single_report_point_shows_table_but_no_chart(self):
+        from datetime import date
+        from unittest.mock import patch
+        from portman_v10.application.contracts import AccountInput, ExactValue, InstrumentReportHistory, InstrumentReportPoint
+
+        depot = self.store.save_account(AccountInput("Depot Test", "position", "depot", "Testbank"), None)
+        instrument = self.store.save_instrument(InstrumentInput("Indexfonds", "fund", isin="DE0008474511"), None)
+        history = InstrumentReportHistory(instrument.instrument_id, date(2026, 12, 31), 1, (InstrumentReportPoint(
+            depot.account_id, date(2026, 3, 31), ExactValue("10"), None, None, None, ExactValue("500"), None, None, "EUR", None),))
+        with patch.object(self.workflow, "get_instrument_report_history", return_value=history):
+            html = self.client.get(f"/instruments/{instrument.instrument_id}?date=2026-12-31").get_data(as_text=True)
+        self.assertNotIn("<polyline", html)
+        self.assertIn("mindestens zwei Reportstände", html)
+        self.assertIn("Reportstände (1)", html)
+
+    def test_income_page_shows_years_depots_instruments_and_totals_from_core(self):
+        """V10-179: Seite „Erträge“ nur aus get_income_overview; unbekannt/unvollständig sichtbar, keine GUI-Summen."""
+        from datetime import date
+        from unittest.mock import patch
+        from portman_v10.application.contracts import AccountInput, ExactValue, IncomeAmount, IncomeLine, IncomeOverview
+
+        depot = self.store.save_account(AccountInput("Depot Test", "position", "depot", "Testbank"), None)
+        instrument = self.store.save_instrument(InstrumentInput("Indexfonds", "fund", isin="DE0008474511"), None)
+        known = lambda text: IncomeAmount(ExactValue(text), "complete")  # noqa: E731
+        unknown = IncomeAmount(None, "unknown")
+        partial = IncomeAmount(ExactValue("10"), "incomplete")
+        overview = IncomeOverview(date(2026, 12, 31), 1,
+                                  (IncomeLine(2026, depot.account_id, instrument.instrument_id, "EUR", unknown, known("7.5"), 2),
+                                   IncomeLine(2025, depot.account_id, instrument.instrument_id, "EUR", known("10"), known("8"), 1)),
+                                  (IncomeLine(2026, depot.account_id, None, "EUR", unknown, known("7.5"), 2),
+                                   IncomeLine(2025, depot.account_id, None, "EUR", known("10"), known("8"), 1)),
+                                  (IncomeLine(2026, None, None, "EUR", unknown, known("7.5"), 2),
+                                   IncomeLine(2025, None, None, "EUR", known("10"), known("8"), 1)),
+                                  (IncomeLine(None, depot.account_id, None, "EUR", partial, known("15.5"), 3),),
+                                  (IncomeLine(None, None, None, "EUR", partial, known("15.5"), 3),))
+        with patch.object(self.workflow, "get_income_overview", return_value=overview) as getter:
+            response = self.client.get("/income?date=2026-12-31", base_url="http://127.0.0.1:8765")
+        self.assertEqual(response.status_code, 200)
+        getter.assert_called_once_with(date(2026, 12, 31))
+        html = response.get_data(as_text=True)
+        self.assertIn('href="/income"', html, "Navigation")
+        years = html[html.index('id="income-years"'):html.index("</table>")]
+        self.assertEqual(re.findall(r'<tr data-year="(\d+)"', years), ["2026", "2025"])
+        self.assertIn("Depot Test", years)
+        row_2026 = years[years.index('data-year="2026"'):years.index('data-year="2025"')]
+        self.assertIn("7.5</span> EUR", row_2026)
+        self.assertIn("unbekannt", row_2026, "unbekanntes Brutto nie als 0")
+        footer = years[years.index("<tfoot>"):]
+        self.assertIn("15.5</span> EUR", footer)
+        self.assertIn("unvollständig", footer)
+        details = html[html.index('id="income-year-2026"'):html.index('id="income-year-2025"')]
+        self.assertIn(" open>", details[:details.index(">") + 6], "neuestes Jahr aufgeklappt")
+        self.assertIn(f"/instruments/{instrument.instrument_id}?date=2026-12-31#income-years", details)
+        self.assertIn("Indexfonds", details)
+        self.assertIn("from=2026-01-01", details)
+
+    def test_income_page_without_income_says_so(self):
+        response = self.client.get("/income", base_url="http://127.0.0.1:8765")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('id="income-empty"', response.get_data(as_text=True))
+
+    def test_ter_is_saved_on_instrument_page_and_invalid_input_changes_nothing(self):
+        """V10-180: TER-Formular über set_instrument_ter; Komma und Prozentzeichen erlaubt, Unsinn abgelehnt."""
+        instrument = self.store.save_instrument(InstrumentInput("Indexfonds", "ETF", isin="DE0008474511"), None)
+        base = "http://127.0.0.1:8765"
+        page = self.client.get(f"/instruments/{instrument.instrument_id}", base_url=base).get_data(as_text=True)
+        self.assertIn("Für ETF/Fonds noch nicht gepflegt", page)
+        token = re.search(r'name="_csrf_token" value="([^"]+)"', page).group(1)
+        headers = {"Origin": base, "Referer": f"{base}/instruments"}
+        saved = self.client.post(f"/instruments/{instrument.instrument_id}/ter", base_url=base, headers=headers, data={
+            "_csrf_token": token, "expected_revision": instrument.revision, "ter_percent": "0,07 %"})
+        self.assertEqual(saved.status_code, 303)
+        self.assertEqual(self.workflow.get_instrument(instrument.instrument_id).ter_percent.text, "0.07")
+        after = self.client.get(saved.headers["Location"], base_url=base).get_data(as_text=True)
+        self.assertIn("TER gespeichert.", after)
+        self.assertIn('value="0,07"', after)
+        current = self.workflow.get_instrument(instrument.instrument_id)
+        for value in ("abc", "150"):
+            wrong = self.client.post(f"/instruments/{instrument.instrument_id}/ter", base_url=base, headers=headers, data={
+                "_csrf_token": token, "expected_revision": current.revision, "ter_percent": value})
+            self.assertIn("ter=invalid", wrong.headers["Location"])
+        stale = self.client.post(f"/instruments/{instrument.instrument_id}/ter", base_url=base, headers=headers, data={
+            "_csrf_token": token, "expected_revision": instrument.revision, "ter_percent": "0.3"})
+        self.assertIn("ter=stale", stale.headers["Location"])
+        self.assertEqual(self.workflow.get_instrument(instrument.instrument_id).ter_percent.text, "0.07")
+
+    def test_depot_page_shows_development_and_timeline_from_core(self):
+        """V10-180: Depotseite zeigt Entwicklung je Jahr und Zeitleiste nur aus Kernwerten."""
+        from datetime import date
+        from unittest.mock import patch
+        from portman_v10.application.contracts import (
+            AccountInput, DepotDevelopment, DepotYear, DepotYearFee, ExactValue, IncomeAmount, InstrumentActivity,
+            InstrumentActivityPage)
+
+        depot = self.store.save_account(AccountInput("Depot Test", "position", "depot", "Testbank"), None)
+        instrument = self.store.save_instrument(InstrumentInput("Indexfonds", "ETF", isin="DE0008474511"), None)
+        known = lambda text: IncomeAmount(ExactValue(text), "complete")  # noqa: E731
+        year = DepotYear(2026, "EUR", known("-101.5"), known("47.25"), known("8"), known("10"), known("5.25"), known("-50"),
+                         known("2.75"), (DepotYearFee("verwahrentgelt", known("1.2")),), IncomeAmount(ExactValue("0.90"), "incomplete"),
+                         (instrument.instrument_id,), known("850"), date(2026, 6, 30), IncomeAmount(None, "unknown"), 5)
+        development = DepotDevelopment(depot.account_id, date(2026, 12, 31), 1, (year,))
+        timeline = InstrumentActivityPage((InstrumentActivity(
+            "event-div", date(2026, 5, 2), "DIVIDEND", depot.account_id, None, None, ExactValue("8"), "EUR", None,
+            ExactValue("2"), ExactValue("10"), None, 1, "complete", instrument.instrument_id),), "1:1", 1, 2)
+        with patch.object(self.workflow, "get_depot_development", return_value=development), \
+                patch.object(self.workflow, "list_depot_activities", return_value=timeline) as lister:
+            html = self.client.get(f"/accounts/{depot.account_id}?date=2026-12-31", base_url="http://127.0.0.1:8765").get_data(as_text=True)
+        table = html[html.index('id="depot-development"'):]
+        table = table[:table.index("</table>")]
+        for expected in ("-101.5</span> EUR", "47.25</span> EUR", "-50</span> EUR", "brutto 10", "2.75</span> EUR",
+                         "Verwahrentgelt", "0.90</span> EUR", "TER fehlt bei 1", "850</span> EUR", "Report 2026-06-30", "unbekannt"):
+            self.assertIn(expected, table)
+        self.assertIn(f'href="/instruments/{instrument.instrument_id}#ter">Indexfonds</a>', html)
+        self.assertEqual(lister.call_args.args[:3], (depot.account_id, (), None))
+        rows = html[html.index('id="booking-list"'):]
+        self.assertIn("Ertrag/Dividende", rows)
+        self.assertIn(">Indexfonds</a>", rows)
+        self.assertIn('id="next-page" data-more-for="booking-list"', html)
+        self.assertIn("timeline_cursor=1:1", html.replace("%3A", ":"))
+
     def test_empty_profile_says_so(self):
         html = self._page()
         self.assertIn("Noch keine Instrumente im Testprofil.", html)
@@ -143,6 +399,22 @@ class WebInstrumentListTests(unittest.TestCase):
         self.assertEqual(stale.status_code, 409)
         self.assertIn("Instrument wurde inzwischen geändert", stale.get_data(as_text=True))
         self.assertEqual(self.store.get_instrument(instrument.instrument_id).name, "Neu")
+
+    def test_german_isin_offers_derived_wkn_only_as_marked_suggestion(self):
+        html = self.client.get("/instruments/new?name=BASF&isin=DE000BASF111", base_url="http://127.0.0.1:8765").get_data(as_text=True)
+        self.assertIn('name="wkn" value=""', html)
+        self.assertIn("WKN <strong>BASF11</strong> – aus der deutschen ISIN abgeleitet", html)
+        token = re.search(r'name="_csrf_token" value="([^"]+)"', html).group(1)
+        applied = self.client.post("/instruments/suggest", base_url="http://127.0.0.1:8765", headers={"Origin": "http://127.0.0.1:8765"},
+                                   data={"_csrf_token": token, "name": "BASF", "asset_type": "stock", "isin": "DE000BASF111", "wkn": "",
+                                         "apply_derived_wkn": "1"}).get_data(as_text=True)
+        self.assertIn('name="wkn" value="BASF11"', applied)
+        self.assertNotIn('id="derived-wkn"', applied)
+        self.assertEqual(self.store.list_instruments().items, ())
+        for isin in ("US0378331005", "DE000BASF112"):
+            with self.subTest(isin=isin):
+                other = self.client.get(f"/instruments/new?isin={isin}", base_url="http://127.0.0.1:8765").get_data(as_text=True)
+                self.assertNotIn('id="derived-wkn"', other)
 
     def test_prefilled_create_from_import_returns_only_to_local_import_page(self):
         html = self.client.get("/instruments/new?name=Fonds&isin=LU1681041973&return_to=/jobs/abc",

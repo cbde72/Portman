@@ -1,4 +1,5 @@
 """Serverseitige lokale Weboberfläche für den vorhandenen V10-Importworkflow."""
+from collections import Counter
 from datetime import date
 from io import BytesIO
 import hmac
@@ -20,14 +21,18 @@ from portman_v10.application.contracts import (
     ApplicationError, CashFlowClassificationInput, CommitImport, ConflictDecision, DepotCashAccountLinkInput, DocumentUpload, ErrorCode, ExecuteRollback, ImportStart, InstrumentInput,
     RollbackSelection, Search, TransactionPage,
 )
+from portman_v10.domain.values import ExactValue
 from portman_v10.application.contracts import AssignCashFlowCategory, CashFlowCategoryInput, CashFlowCategoryRuleInput
 from portman_v10.application.contracts import ClearCashFlowClassificationInput
+from portman_v10.application.contracts import STATEMENT_CASH_HANDLERS, TRANSFER_PAIR_WINDOW_DAYS
 from portman_v10.application.contracts import AssignDocument, DismissDocumentAssignment, ReleaseDocumentAssignments
 from portman_v10.infrastructure.import_workflow import PENDING_REVERSAL_ORIGINAL_MESSAGE, ImportWorkflow, INCOME_TEXT_MATCH_MESSAGE
+from portman_v10.domain.identifiers import wkn_from_german_isin
+from portman_v10.domain.rational import RationalAmount
 from portman_v10.infrastructure.openfigi import FigiLookup, lookup_enabled
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from portman_v10.web.accounts import (
-    CASH_FORM_TYPES, POSITION_FORM_TYPES, SUBTYPE_LABELS, AccountForm, AccountFormError, account_groups, account_input_from_form, account_rows, form_from_account, form_from_request, reference_options,
+    CASH_FORM_TYPES, EXTRA_IDENTIFIER_TYPES, POSITION_FORM_TYPES, SUBTYPE_LABELS, AccountForm, AccountFormError, account_groups, account_input_from_form, account_rows, form_from_account, form_from_request, reference_options,
 )
 from portman_v10.web.instruments import (
     INSTRUMENT_TYPE_LABELS, InstrumentForm, InstrumentFormError, form_from_instrument, instrument_input_from_form, safe_return_path,
@@ -43,6 +48,10 @@ from portman_v10.web.tax import TaxFormError, parse_year as parse_tax_year, summ
 from portman_v10.web.tax import order_input_from_form as exemption_order_input, subject_input_from_form as tax_subject_input
 from portman_v10.web.instruments import form_from_request as instrument_form_from_request
 from portman_v10.web.openings import OpeningFormError, opening_input_from_form
+from portman_v10.web.docs import find_doc, list_docs, render_markdown
+from portman_v10.web.performance import GRANULARITIES as GRANULARITY_LABELS, PAYMENT_MODES as PAYMENT_MODE_LABELS, bridge_view, payments_view, period_presets
+from portman_v10.web.labels import component_label
+from portman_v10.web.deliveries import DELIVERY_FIELDS, KIND_LABELS as DELIVERY_KIND_LABELS, delivery_input_from_form, delivery_rows
 from portman_v10.web.overview import STEPS, parse_anchor, shift
 from portman_v10.web.holdings import line_view, parse_as_of
 
@@ -99,7 +108,7 @@ def amount_tone(text: str | None) -> str:
 RECENT_IMPORT_WINDOW = 5
 # V10-71: Zähler nur abfragen, wenn der Anwendungsvertrag das Feld kennt; sonst kein Zusatzaufruf je Seite.
 TRANSACTION_COUNT_AVAILABLE = "total_count" in getattr(TransactionPage, "__dataclass_fields__", {})
-INSTRUMENT_BOOKING_LIMIT = 25
+INSTRUMENT_ACTIVITY_PAGE_SIZE = 50
 HISTORY_PAGE_SIZE = 100  # Änderungstage je Seite im Bestandsverlauf (V10-69)  # Wertpapierseite zeigt die neuesten Buchungen; alle über „Alle Buchungen“
 
 IMPORT_STATUS_LABELS = {
@@ -122,6 +131,7 @@ IGNORE_ONLY_STATUSES = frozenset({"needs_review"})
 ASSIGNMENT_LABELS = {
     "exact_identifier": "Exakte Kennung",
     "user_hint": "Vorgabe",
+    "depot_reference": "Referenzkonto des Depots",
     "unresolved": "Zuordnung offen",
     "conflict": "Widerspruch prüfen",
 }
@@ -418,7 +428,9 @@ def _report_position_create_params(position):
         return None
     key = "isin" if len(identifier) == 12 else "wkn"
     name = (position.security_name or "").strip()
-    return {key: identifier, **({"name": name} if name else {})}
+    # Parser 0.13.0: zusätzlich belegte WKN neben der ISIN ebenfalls vorschlagen.
+    wkn = (getattr(position, "security_wkn", None) or "").strip() if key == "isin" else ""
+    return {key: identifier, **({"wkn": wkn} if wkn else {}), **({"name": name} if name else {})}
 
 
 def _shared_document_warnings(preview) -> dict[str, set]:
@@ -601,6 +613,8 @@ def _account_section_chain_views(preview, accounts) -> tuple[dict, ...]:
 
 SHARED_WARNING_BLOCKER = ("Belegmeldungen (oben unter „Meldungen zum Beleg“) verhindern die automatische Neuanlage. "
                           "Bereits gebucht? Bestehender Buchung zuordnen. Sonst „Ignorieren“ und den Beleg nach Klärung erneut importieren.")
+IN_DOCUMENT_DUPLICATE_BLOCKER = ("Gleiche Zeile mehrfach in diesem Beleg, keine vorhandene Buchung gefunden. Jede Zeile einzeln "
+                                 "prüfen: echte eigene Buchung → „Annehmen (Beleg buchen)“, doppelt gelesen → „Ignorieren“.")
 
 
 def _balance_only(item) -> bool:
@@ -688,6 +702,11 @@ def _present_preview(workflow: ImportWorkflow, preview):
         # Der Kein-Treffer-Hinweis begründet die automatische Neuanlage; er steht dort statt als Prüfpunkt.
         # Belegweite Meldungen stehen einmal beim Beleg; Kein-Treffer ist bei Reportzeilen Begründung, kein eigener Prüfpunkt.
         core_state = review.get(item.candidate_id)
+        # Gleiche Zeile mehrfach im selben Beleg, ohne vorhandene Buchung: der Kern erlaubt die einzelne Annahme.
+        in_document_accept = bool(finanzreport and item.conflicts and core_state is not None
+                                  and "accept_unmatched" in core_state.allowed_actions)
+        if in_document_accept:
+            unmatched_blocker = IN_DOCUMENT_DUPLICATE_BLOCKER
         # V10-99: Ist der Kandidat laut Kern erledigt, sind Warnungen nur noch Hinweise (z. B. „Kein Treffer“ als
         # Begründung der Neuanlage), keine roten Prüfpunkte.
         core_resolved = core_state is not None and core_state.resolved and decisions.get(item.candidate_id) != "ignore"
@@ -815,9 +834,12 @@ def _present_preview(workflow: ImportWorkflow, preview):
             "decision": decisions.get(item.candidate_id),
             # V10-99: Annehmen nur anbieten, wenn der Kern es für diesen Kandidaten erlaubt.
             "core_accept": bool(review.get(item.candidate_id) and "accept" in review[item.candidate_id].allowed_actions),
+            # V10-138: Zweitbeleg mit Hinweis – Zuordnen nur anbieten, wenn der Kern es für ein Ziel erlaubt.
+            "core_link": bool(review.get(item.candidate_id) and "link" in review[item.candidate_id].allowed_actions and link_targets),
             "is_snapshot": _is_report_snapshot(item),
             "finanzreport": finanzreport,
             "unmatched_blocker": unmatched_blocker,
+            "in_document_accept": in_document_accept,
             "blocker_in_checks": blocker_in_checks,
             "related_event": next((value.related_event_id for value in item.conflicts if value.related_event_id), None),
             "instruments": _instrument_summaries(workflow, item),
@@ -849,12 +871,11 @@ def _link_resolves_conflicts(item, decision: str | None) -> bool:
     return decision == "link" and bool(item.conflicts) and all(value.code in LINK_RESOLVABLE_CONFLICTS for value in item.conflicts)
 
 
-FINANZREPORT_ROW = ("comdirect.finanzreport", "finanzreport", "CASH_BOOKING")
 FINANZREPORT_DECISIONS = frozenset({"accept_unmatched", "link"})
 
 
 def _is_finanzreport_row(item) -> bool:
-    return (item.plugin_id, item.handler_id, item.kind) == FINANZREPORT_ROW and item.review_status == "needs_review"
+    return item.kind == "CASH_BOOKING" and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS and item.review_status == "needs_review"
 
 
 def _is_bank_reference_point(text: str) -> bool:
@@ -1045,6 +1066,24 @@ def _bulk_decisions(preview, review=None):
     return tuple(decisions)
 
 
+def _bulk_links(preview, review=None):
+    """V10-174: Kandidaten für „Alle als Zweitbeleg zuordnen“ – nur unentschieden, vom Kern zum Zuordnen freigegeben und
+    mit genau einer Zielbuchung, die kein anderer Kandidat dieser Vorschau ebenfalls trifft; sonst einzeln entscheiden."""
+    review = review or {}
+    decided = {value.candidate_id for value in preview.decisions}
+    found = []
+    for item in preview.items:
+        state = review.get(item.candidate_id)
+        if (item.candidate_id in decided or state is None or state.resolved or state.automatic_action
+                or "link" not in state.allowed_actions):
+            continue
+        targets = _link_target_ids(item)
+        if len(targets) == 1:
+            found.append((item, targets[0]))
+    shared = Counter(target for item in preview.items for target in _link_target_ids(item))
+    return tuple((item, target) for item, target in found if shared[target] == 1)
+
+
 def _bulk_ignorable(preview):
     """Nichtterminale Kandidaten, deren aktuelle Entscheidung noch nicht „ignorieren“ lautet."""
     existing = {value.candidate_id: value.decision.decision for value in preview.decisions}
@@ -1059,7 +1098,8 @@ def _bulk_summary(preview, auto=None, review=None):
     snapshots = sum(1 for item in _bulk_snapshots(preview, review or {}) if item.candidate_id not in ready_ids)
     return {"ready": ready, "unmatched": unmatched, "snapshots": snapshots,
             "others": max(0, _preview_summary(preview, auto, review)["undecided"] - ready - unmatched),
-            "all_accept": len(_bulk_decisions(preview, review)), "all_ignore": len(_bulk_ignorable(preview))}
+            "all_accept": len(_bulk_decisions(preview, review)), "all_ignore": len(_bulk_ignorable(preview)),
+            "links": len(_bulk_links(preview, review))}
 
 
 # Bankkontext der Depotkennung, wie ihn der Parser setzt (comdirect: bank_name fest „comdirect“). Andere Plugins
@@ -1168,6 +1208,7 @@ def create_app(
         return g.csp_nonce
 
     app.jinja_env.globals["csp_nonce"] = csp_nonce
+    app.jinja_env.filters["component_label"] = component_label  # deutsche Beschriftung technischer Bestandteil-Kennungen
     app.jinja_env.globals["status_tone"] = status_tone
     app.jinja_env.globals["initials"] = initials
     # Logos liegen im selben Profilverzeichnis wie Datenbank und Belege.
@@ -1217,7 +1258,7 @@ def create_app(
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
         response.headers["Referrer-Policy"] = "no-referrer"
-        if request.endpoint == "instrument_logo":
+        if request.endpoint in ("instrument_logo", "doc_html"):
             # Fremdes SVG direkt geöffnet: keine Skripte, keine Nachladungen, isolierter Ursprung.
             response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
             return response
@@ -1316,7 +1357,12 @@ def create_app(
                 "close_depot_cash_link": "Kontenpflege",
                 "delete_account": "Kontenpflege",
                 "record_opening": "Kontenpflege",
+                "record_delivery": "Buchungspflege",
+                "reimport_unsupported_route": "Upload",
+                "delete_delivery": "Buchungspflege",
+                "pair_transfer_legs_route": "Buchungspflege",
                 "confirm_transfer": "Buchungspflege",
+                "set_income_tax": "Buchungspflege",
                 "preview_rollback_route": "Rücknahme",
                 "execute_rollback_route": "Rücknahme",
             }.get(request.endpoint, "Upload")
@@ -1353,6 +1399,34 @@ def create_app(
     def health():
         return "ok", 200, {"Content-Type": "text/plain; charset=utf-8"}
 
+    docs_root = PACKAGE_ROOT / "docs"
+
+    @app.get("/docs")
+    def docs_page():
+        """Projektdokumentation (nur lesend, nur Dateien direkt in docs/)."""
+        return render_template("docs.html", docs=list_docs(docs_root), doc=None,
+                               branch=branch, commit=commit, profile=profile)
+
+    @app.get("/docs/<name>")
+    def doc_page(name: str):
+        path = find_doc(docs_root, name)
+        if path is None:
+            abort(404, description="Dokument nicht gefunden")
+        if path.suffix.lower() == ".html":
+            return redirect(url_for("doc_html", name=name), code=302)
+        text = path.read_text(encoding="utf-8")
+        doc = {"name": name, "title": next((item["title"] for item in list_docs(docs_root) if item["name"] == name), name),
+               "html": render_markdown(text, lambda target: url_for("doc_page", name=target))}
+        return render_template("docs.html", docs=(), doc=doc, branch=branch, commit=commit, profile=profile)
+
+    @app.get("/docs/<name>/ansicht")
+    def doc_html(name: str):
+        """HTML-Dokument isoliert ausliefern: Sandbox-CSP ohne Skripte und Nachladungen (wie Fremd-Logos)."""
+        path = find_doc(docs_root, name)
+        if path is None or path.suffix.lower() != ".html":
+            abort(404, description="Dokument nicht gefunden")
+        return Response(path.read_bytes(), mimetype="text/html")
+
     @app.get("/")
     def index():
         token = session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))
@@ -1364,8 +1438,8 @@ def create_app(
 
     def read_pdf(uploaded_file, prefix: str = "") -> tuple[bytes | None, str | None, int]:
         """Prüft eine hochgeladene Datei; liefert Inhalt oder eine verständliche Meldung mit HTTP-Status."""
-        if Path(uploaded_file.filename.replace("\\", "/")).suffix.casefold() != ".pdf":
-            return None, f"{prefix}Bitte eine Datei mit der Endung .pdf auswählen.", 400
+        if Path(uploaded_file.filename.replace("\\", "/")).suffix.casefold() not in {".pdf", ".csv"}:
+            return None, f"{prefix}Bitte eine Datei mit der Endung .pdf oder .csv auswählen.", 400
         content = uploaded_file.stream.read(MAX_UPLOAD_BYTES + 1)
         if len(content) > MAX_UPLOAD_BYTES:
             return None, f"{prefix}PDF überschreitet die Grenze von 50 MiB.", 413
@@ -1611,7 +1685,7 @@ def create_app(
             show_table_link=request.args.get("table") == "1",
             discard_available=discard_function() is not None,
             can_discard=bool(preview and not commit_report and job.state == "needs_review"),
-            bulk=_bulk_summary(preview, auto, review) if preview else {"ready": 0, "others": 0, "snapshots": 0, "unmatched": 0},
+            bulk=_bulk_summary(preview, auto, review) if preview else {"ready": 0, "others": 0, "snapshots": 0, "unmatched": 0, "links": 0},
             bulk_accepted=request.args.get("accepted", type=int),
             bulk_ignored=request.args.get("ignored", type=int),
             cleared=request.args.get("cleared", type=int),
@@ -1710,6 +1784,11 @@ def create_app(
                 if not _is_finanzreport_row(candidate):
                     return render_import_error(import_id, "Prüfentscheidung nicht gespeichert: „Als neue Buchung übernehmen“ gibt es nur für referenzlose Finanzreportzeilen.", 400)
                 blocker = _unmatched_blocker(candidate)
+                if blocker and candidate.conflicts:
+                    # Gleiche Zeilen im selben Beleg: erlaubt ist, was der Kern ausdrücklich anbietet.
+                    state = _review_items(workflow, preview).get(candidate_id)
+                    if state is not None and "accept_unmatched" in state.allowed_actions:
+                        blocker = None
                 if blocker:
                     return render_import_error(import_id, f"Prüfentscheidung nicht gespeichert: {blocker}", 400)
             elif _is_finanzreport_row(candidate) and action == "link" and not candidate.conflicts:
@@ -1811,10 +1890,13 @@ def create_app(
         mode = request.form.get("mode")
         unmatched = mode == "unmatched"
         accepted = ignored = 0
-        review = _review_items(workflow, preview) if mode in {"all", "ignore"} else {}
+        review = _review_items(workflow, preview) if mode in {"all", "ignore", "link"} else {}
         if mode == "all":
             decisions = tuple(ConflictDecision(candidate.candidate_id, action, candidate_revision=candidate.revision)
                               for candidate, action in _bulk_decisions(preview, review))
+        elif mode == "link":
+            decisions = tuple(ConflictDecision(candidate.candidate_id, "link", target_id=target, candidate_revision=candidate.revision)
+                              for candidate, target in _bulk_links(preview, review))
         elif mode == "ignore":
             candidates = _bulk_ignorable(preview)
             decisions = tuple(ConflictDecision(candidate.candidate_id, "ignore", candidate_revision=candidate.revision)
@@ -2200,12 +2282,20 @@ def create_app(
         getter = getattr(workflow, "get_latest_reparse", None)
         run = getter() if getter else None
         if run is None:
-            return {"available": getter is not None, "run": None}
+            return {"available": getter is not None, "run": None, "unsupported": unsupported_count()}
         return {"available": True, "run": {
             "status": REPARSE_STATUS.get(run.status, run.status), "running": run.status == "running",
             "started": run.started_at.replace("T", " ")[:16], "finished": (run.finished_at or "").replace("T", " ")[:16],
             "processed": run.processed, "total": run.document_count, "parser": run.parser_version or "unbekannt",
-            "counts": tuple(f"{key}: {value}" for key, value in run.counts if value), "message": run.message}}
+            "counts": tuple(f"{key}: {value}" for key, value in run.counts if value), "message": run.message},
+            "unsupported": unsupported_count()}
+
+    def unsupported_count():
+        lister = getattr(workflow, "list_unsupported_documents", None)
+        try:
+            return len(lister()) if lister else 0
+        except ApplicationError:
+            return 0
 
     @app.post("/imports/reparse")
     def start_reparse_route():
@@ -2215,6 +2305,20 @@ def create_app(
         except ApplicationError as error:
             flash(f"Nachträgliches Einlesen nicht gestartet: {error.message}")
         return redirect(url_for("imports_page", view=request.form.get("view") or None), code=303)
+
+    @app.post("/imports/reimport-unsupported")
+    def reimport_unsupported_route():
+        """Bisher abgelehnte, gespeicherte Belege mit dem aktuellen Parser erneut einlesen (normale Prüfung und Übernahme)."""
+        documents = workflow.list_unsupported_documents()
+        if not documents:
+            flash("Keine bisher abgelehnten Belege vorhanden.")
+            return redirect(url_for("imports_page"), code=303)
+        try:
+            job = workflow.start_import(ImportStart(tuple(item.document_id for item in documents)))
+        except ApplicationError as error:
+            flash(f"Erneutes Einlesen nicht gestartet: {error.message}")
+            return redirect(url_for("imports_page"), code=303)
+        return redirect(url_for("job_page", job_id=job.job_id), code=303)
 
     @app.get("/imports/folder")
     def import_folder_page():
@@ -2363,9 +2467,12 @@ def create_app(
             "review_status": item.review_status,
             "created_by_import_id": item.created_by_import_id,
         } for item in instruments)
+        form = form or InstrumentForm()
+        # Nur Vorschlag: WKN aus deutscher ISIN („DE000“ + WKN), wenn das Feld leer ist; übernommen erst per Knopf und Speichern.
+        derived_wkn = wkn_from_german_isin(form.isin) if form.isin and not form.wkn.strip() else None
         return render_template(
             "instruments.html", rows=rows, types=tuple(INSTRUMENT_TYPE_LABELS.items()), error=error, saved=saved,
-            form=form or InstrumentForm(), lookup=lookup, lookup_enabled=workflow.online_lookup_enabled(), applied=applied,
+            form=form, lookup=lookup, derived_wkn=derived_wkn, lookup_enabled=workflow.online_lookup_enabled(), applied=applied,
             type_labels=INSTRUMENT_TYPE_LABELS, review_filter=review_filter,
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)), branch=branch, commit=commit, profile=profile,
         ), status
@@ -2453,6 +2560,14 @@ def create_app(
                 if single:
                     return render_import_error(import_id, prefix + message, 409 if error.code == ErrorCode.STALE_REVISION else 400)
                 return render_imports_error(prefix + message, 409 if error.code == ErrorCode.STALE_REVISION else 400)
+            except sqlite3.OperationalError:
+                current_app.logger.exception("Vorschau verwerfen: Datenbank belegt")
+                prefix = f"Nach {done} verworfenen Vorschauen abgebrochen: " if done else "Vorschau nicht verworfen: "
+                message = ("Die Datenbank ist gerade belegt (z. B. durch einen laufenden Import oder eine Rücknahme). "
+                           "Bitte kurz warten und erneut verwerfen.")
+                if single:
+                    return render_import_error(import_id, prefix + message, 503)
+                return render_imports_error(prefix + message, 503)
             done += 1
         return redirect(url_for("imports_page", view="imports", discarded=done), code=303)
 
@@ -2647,7 +2762,12 @@ def create_app(
                 current = workflow.get_instrument(instrument_id)
             except ApplicationError as error:
                 abort(404, description=error.message)
-        form, lookup = with_suggestion(instrument_form_from_request(request.form, current))
+        form = instrument_form_from_request(request.form, current)
+        if request.form.get("apply_derived_wkn") == "1":
+            # Abgeleitete WKN in die Maske übernehmen, ohne Onlineabruf; gespeichert wird erst mit „Anlegen“/„Speichern“.
+            derived = wkn_from_german_isin(form.isin) if form.isin and not form.wkn.strip() else None
+            return render_instruments(form=dataclass_replace(form, wkn=derived) if derived else form)
+        form, lookup = with_suggestion(form)
         return render_instruments(form=form, lookup=lookup)
 
     @app.get("/instruments/<instrument_id>/edit")
@@ -2676,9 +2796,15 @@ def create_app(
                 "identifiers": tuple(f"{value.provider}/{value.identifier_type} {value.value} ({value.context})"
                                      for value in instrument.identifiers),
                 "review_status": instrument.review_status, "created_by_import_id": instrument.created_by_import_id,
+                "ter_percent": instrument.ter_percent.text if getattr(instrument, "ter_percent", None) is not None else None,
+                "fund": instrument.asset_type in {"ETF", "fund"},
             },
+            "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
+            "ter_status": {"saved": "TER gespeichert.", "cleared": "TER entfernt (unbekannt).",
+                           "invalid": "TER nicht gespeichert: bitte eine Zahl zwischen 0 und 100 in Prozent angeben, z. B. 0,20.",
+                           "stale": "TER nicht gespeichert: Das Wertpapier wurde inzwischen geändert; bitte erneut eingeben."}.get(request.args.get("ter", "")),
             "holdings": {**navigation, "error": date_error, "rows": (), "hidden_zero": 0},
-            "bookings": None, "bookings_error": None, "more_bookings": False, "history": None,
+            "history": None,
             "all_bookings_url": url_for("transactions_page", instrument=instrument_id),
             "branch": branch, "commit": commit, "profile": profile,
         }
@@ -2706,27 +2832,286 @@ def create_app(
         context["history"] = balance_history(
             as_of, instrument_id=instrument_id,
             unit_of=lambda point: accounts[point.account_id].name if point.account_id in accounts else f"Konto {point.account_id[:8]}")
-        search = getattr(workflow, "search_transactions", None)
-        try:
-            if search is None:
-                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Buchungsanzeige noch nicht verfügbar: Die Buchungssuche (V10-27) fehlt im Datenkern.")
-            page = search(Search(instrument_ids=(instrument_id,), limit=INSTRUMENT_BOOKING_LIMIT))
-        except ApplicationError as error:
-            context["bookings_error"] = error.message
-        else:
-            context["more_bookings"] = page.next_cursor is not None
-            context["bookings"] = tuple({
-                "event_id": item.event_id, "date": item.booking_date.isoformat(), "kind": KIND_LABELS.get(item.kind, item.kind),
-                "accounts": tuple(accounts[value].name if value in accounts else f"Konto {value[:8]}" for value in item.account_ids),
-                "amount": ((f"{item.amount.text} {item.currency}" if item.amount else f"Unbekannt {item.currency}")
-                           if item.currency else "siehe Details"),
-                # Menge nur, wenn der Kern sie genau diesem Instrument zuordnet (V10-53; ältere Kerne liefern keine).
-                "quantity": (f"{item.quantity.text} Stück" if getattr(item, "quantity", None) is not None
-                             and getattr(item, "quantity_instrument_id", None) == instrument_id else None),
-                "tone": amount_tone(item.amount.text) if item.amount and item.currency else "",
-            } for item in page.items)
+        context.update(instrument_activities(instrument_id, accounts))
+        context["chart"] = instrument_chart(instrument_id, as_of, accounts)
         context["result"] = instrument_result_panel(instrument_id, as_of, accounts)
+        context["position_head"] = instrument_position_head(context["holdings"]["report_data"], context["result"])
+        context["income_years"] = instrument_income_years(instrument_id, as_of, context["result"])
         return render_template("instrument.html", **context)
+
+    ACTIVITY_FILTERS = {"": ("Alle", ()), "buy": ("Käufe", ("BUY",)), "sell": ("Verkäufe", ("SELL", "REDEMPTION")),
+                        "income": ("Erträge", ("DIVIDEND", "INTEREST", "DISTRIBUTION", "INCOME")),
+                        "cash": ("Kontobuchungen", ("CASH_BOOKING",))}
+
+    def instrument_activities(instrument_id, accounts):
+        """V10-177: Aktivitätenliste ausschließlich aus list_instrument_activities; Filter und Seiten im Kern."""
+        selected = request.args.get("activity", "")
+        if selected not in ACTIVITY_FILTERS:
+            selected = ""
+        cursor = request.args.get("activity_cursor") or None
+        result = {"activities": None, "activities_error": None, "activities_next": None, "activities_total": 0,
+                  "activity_filter": selected,
+                  "activity_filters": tuple((key, label) for key, (label, _kinds) in ACTIVITY_FILTERS.items())}
+        getter = getattr(workflow, "list_instrument_activities", None)
+        if getter is None:
+            return result
+        try:
+            page = getter(instrument_id, ACTIVITY_FILTERS[selected][1], cursor, INSTRUMENT_ACTIVITY_PAGE_SIZE)
+        except ApplicationError as error:
+            stale = error.code == ErrorCode.STALE_REVISION
+            result["activities_error"] = "Die Vorgänge haben sich geändert; bitte die Seite neu laden." if stale and cursor else error.message
+            return result
+
+        def name(account_id):
+            if not account_id:
+                return "–"
+            return accounts[account_id].name if account_id in accounts else f"Konto {account_id[:8]}"
+
+        def money(value, currency):
+            return {"text": value.text, "currency": currency or "", "tone": amount_tone(value.text)} if value is not None else None
+
+        result["activities_total"] = page.total_count
+        result["activities"] = tuple(activity_view(item, name) for item in page.items)
+        if page.next_cursor:
+            result["activities_next"] = url_for(request.endpoint, **request.view_args, date=request.args.get("date"),
+                                                activity=selected or None, activity_cursor=page.next_cursor) + "#activities"
+        return result
+
+    def activity_view(item, account_name, instrument_name=None):
+        """Eine Aktivitätenzeile (Wertpapierseite und Depot-Zeitleiste); Werte unverändert aus dem Kern."""
+        def money(value, currency):
+            return {"text": value.text, "currency": currency or "", "tone": amount_tone(value.text)} if value is not None else None
+
+        instrument_id = getattr(item, "instrument_id", None)
+        return {
+            "event_id": item.event_id, "date": item.booking_date.isoformat(), "kind": KIND_LABELS.get(item.kind, item.kind),
+            "kind_code": item.kind, "depot": account_name(item.depot_account_id), "cash_account": account_name(item.cash_account_id),
+            "instrument": instrument_name(instrument_id) if instrument_name and instrument_id else None,
+            "instrument_url": url_for("instrument_detail", instrument_id=instrument_id) if instrument_name and instrument_id else None,
+            "quantity": item.quantity.text if item.quantity is not None else None,
+            "quantity_tone": amount_tone(item.quantity.text) if item.quantity is not None else "",
+            "unit_price": _rational_money_view(item.unit_price, item.currency),
+            "amount": money(item.amount, item.currency), "gross": money(item.gross, item.currency),
+            "fees": item.fees.text if item.fees is not None else None,
+            "taxes": item.taxes.text if item.taxes is not None else None,
+            "currency": item.currency or "", "documents": item.document_count,
+            "completeness": COMPLETENESS_LABELS.get(item.completeness, item.completeness),
+            "incomplete": item.completeness != "complete",
+        }
+
+    def depot_timeline(account_id, accounts):
+        """V10-180: Zeitleiste des Depots aus list_depot_activities; Filter und Seiten im Kern."""
+        selected = request.args.get("activity", "")
+        if selected not in ACTIVITY_FILTERS:
+            selected = ""
+        cursor = request.args.get("timeline_cursor") or None
+        result = {"rows": None, "error": None, "next": None, "total": 0, "filter": selected,
+                  "filters": tuple((key, label) for key, (label, _kinds) in ACTIVITY_FILTERS.items())}
+        try:
+            page = workflow.list_depot_activities(account_id, ACTIVITY_FILTERS[selected][1], cursor, INSTRUMENT_ACTIVITY_PAGE_SIZE)
+        except ApplicationError as error:
+            stale = error.code == ErrorCode.STALE_REVISION
+            result["error"] = "Die Vorgänge haben sich geändert; bitte die Seite neu laden." if stale and cursor else error.message
+            return result
+        names = {}
+
+        def instrument_name(instrument_id):
+            if instrument_id not in names:
+                try:
+                    names[instrument_id] = workflow.get_instrument(instrument_id).name
+                except ApplicationError:
+                    names[instrument_id] = f"Instrument {instrument_id[:8]}"
+            return names[instrument_id]
+
+        def account_name(value):
+            if not value:
+                return "–"
+            return accounts[value].name if value in accounts else f"Konto {value[:8]}"
+
+        result["total"] = page.total_count
+        result["rows"] = tuple(activity_view(item, account_name, instrument_name) for item in page.items)
+        if page.next_cursor:
+            result["next"] = url_for("account_detail", account_id=account_id, date=request.args.get("date"),
+                                     activity=selected or None, timeline_cursor=page.next_cursor) + "#timeline"
+        return result
+
+    def amount_view(value, currency):
+        """Kernbetrag mit Vollständigkeit; unbekannt bleibt unbekannt."""
+        if value is None:
+            return None
+        return {"text": value.amount.text if value.amount is not None else None, "currency": currency,
+                "tone": amount_tone(value.amount.text) if value.amount is not None else "",
+                "flag": "unvollständig" if value.completeness == "incomplete" else None}
+
+    FEE_LABELS = {"provision": "Provision", "verwahrentgelt": "Verwahrentgelt", None: "Gebühr"}
+
+    def depot_development_view(account_id, as_of):
+        """V10-180: Entwicklung je Jahr ausschließlich aus get_depot_development; keine Rechnung in der GUI."""
+        result = {"years": (), "error": None, "ter_missing": ()}
+        if as_of is None:
+            return result
+        try:
+            development = workflow.get_depot_development(account_id, as_of)
+        except ApplicationError as error:
+            result["error"] = error.message
+            return result
+        missing = []
+        for year in development.years:
+            missing.extend(year.ter_missing_instrument_ids)
+        names = {}
+        for instrument_id in dict.fromkeys(missing):
+            try:
+                names[instrument_id] = workflow.get_instrument(instrument_id).name
+            except ApplicationError:
+                names[instrument_id] = f"Instrument {instrument_id[:8]}"
+        latest_missing = development.years[0].ter_missing_instrument_ids if development.years else ()
+        result["ter_missing"] = tuple({"name": names[value], "url": url_for("instrument_detail", instrument_id=value) + "#ter"}
+                                      for value in latest_missing)
+        result["years"] = tuple({
+            "year": year.year, "currency": year.currency, "count": year.booking_count,
+            "purchases": amount_view(year.purchases, year.currency), "sales": amount_view(year.sales, year.currency),
+            "other": amount_view(year.other_cash, year.currency), "cash_flow": amount_view(year.cash_flow, year.currency),
+            "income_net": amount_view(year.income_net, year.currency), "income_gross": amount_view(year.income_gross, year.currency),
+            "taxes": amount_view(year.taxes, year.currency),
+            "fees": tuple({"label": FEE_LABELS.get(fee.subtype, fee.subtype), "amount": amount_view(fee.amount, year.currency)}
+                          for fee in year.fees),
+            "ter": amount_view(year.ter_estimate, year.currency), "ter_missing": len(year.ter_missing_instrument_ids),
+            "market_value": amount_view(year.market_value_end, year.currency),
+            "market_value_as_of": year.market_value_as_of.isoformat() if year.market_value_as_of else None,
+            "change": amount_view(year.market_value_change, year.currency),
+        } for year in development.years)
+        return result
+
+    CHART_WIDTH, CHART_HEIGHT, CHART_PAD = 640, 220, 36
+    CHART_MARKER_LIMIT = 200  # neueste Käufe/Verkäufe als Marken; ältere fehlen im Bild, nicht in der Liste
+
+    def instrument_chart(instrument_id, as_of, accounts):
+        """V10-178: Marktwert je Depot an Finanzreport-Stichtagen als SVG; Kauf/Verkauf als Marken. Werte nur aus
+        get_instrument_report_history; Koordinaten sind reine Darstellung (Float nur für Pixel, nie für Beträge)."""
+        result = {"available": hasattr(workflow, "get_instrument_report_history"), "error": None, "depots": ()}
+        if not result["available"] or as_of is None:
+            return result
+        try:
+            history = workflow.get_instrument_report_history(instrument_id, as_of)
+        except ApplicationError as error:
+            result["error"] = error.message
+            return result
+        by_depot = {}
+        for point in history.points:
+            by_depot.setdefault(point.depot_account_id, []).append(point)
+        markers_source = []
+        trades = None
+        if any(len(points) >= 2 for points in by_depot.values()):  # Marken nur, wenn ein Verlauf gezeichnet werden kann
+            try:
+                trades = workflow.list_instrument_activities(instrument_id, ("BUY", "SELL", "REDEMPTION"), None, CHART_MARKER_LIMIT)
+            except (ApplicationError, AttributeError):
+                trades = None
+        for item in trades.items if trades else ():
+            markers_source.append({"date": item.booking_date.isoformat(), "kind_code": item.kind, "kind": KIND_LABELS.get(item.kind, item.kind),
+                                   "quantity": item.quantity.text if item.quantity is not None else None,
+                                   "depot_account_id": item.depot_account_id})
+        depots = []
+        for depot_id, points in by_depot.items():
+            name = accounts[depot_id].name if depot_id in accounts else f"Depot {depot_id[:8]}"
+            rows = tuple({
+                "date": point.as_of.isoformat(), "quantity": point.quantity.text if point.quantity is not None else "–",
+                "price": _money_view(point.price, point.price_currency), "price_date": point.price_date.isoformat() if point.price_date else None,
+                "market_value": _money_view(point.market_value, point.currency),
+                "purchase_value": _money_view(point.purchase_value, point.currency),
+                "gain_loss": _money_view(point.gain_loss, point.currency, signed=True),
+                "return": (f"{(point.report_return * RationalAmount(100)).display(2)} %" if point.report_return is not None else None),
+                "return_tone": amount_tone(point.report_return.display(4)) if point.report_return is not None else "",
+            } for point in reversed(points))
+            plotted = [point for point in points if point.market_value is not None and point.currency]
+            currencies = {point.currency for point in plotted}
+            svg = None
+            if len(plotted) >= 2 and len(currencies) == 1:
+                first, last = plotted[0].as_of, plotted[-1].as_of
+                span = max((last - first).days, 1)
+                values = [float(point.market_value.text) for point in plotted]
+                low, high = min(0.0, min(values)), max(values)
+                height = (high - low) or 1.0
+                inner_w = CHART_WIDTH - 2 * CHART_PAD
+                inner_h = CHART_HEIGHT - 2 * CHART_PAD
+
+                def x(day):
+                    return round(CHART_PAD + inner_w * (day - first).days / span, 1)
+
+                def y(value):
+                    return round(CHART_PAD + inner_h * (1 - (value - low) / height), 1)
+
+                line = " ".join(f"{x(point.as_of)},{y(value)}" for point, value in zip(plotted, values))
+                markers = tuple({
+                    "x": x(date.fromisoformat(value["date"])), "buy": value["kind_code"] == "BUY",
+                    "title": f'{value["date"]} {value["kind"]} {value["quantity"] or ""} Stück',
+                } for value in markers_source if value["depot_account_id"] == depot_id and first <= date.fromisoformat(value["date"]) <= last)
+                svg = {"width": CHART_WIDTH, "height": CHART_HEIGHT, "line": line, "markers": markers,
+                       "dots": tuple({"x": x(point.as_of), "y": y(value), "title": f"{point.as_of.isoformat()}: {point.market_value.text} {point.currency}"}
+                                     for point, value in zip(plotted, values)),
+                       "baseline": y(low), "top": CHART_PAD, "bottom": CHART_HEIGHT - CHART_PAD,
+                       "left": CHART_PAD, "right": CHART_WIDTH - CHART_PAD,
+                       "high": f"{plotted[values.index(high)].market_value.text} {plotted[0].currency}",
+                       "first": first.isoformat(), "last": last.isoformat(), "currency": plotted[0].currency}
+            depots.append({"name": name, "rows": rows, "svg": svg, "latest": rows[0] if rows else None})
+        result["depots"] = tuple(sorted(depots, key=lambda value: value["name"].casefold()))
+        return result
+
+    POSITION_HEAD_RESULTS = (("realized_result", "Realisiert"), ("income_net", "Erträge netto"),
+                             ("tax", "Steuern"), ("fee", "Gebühren"))
+
+    def instrument_position_head(report_data, result):
+        """V10-176: Positionskopf je Depot – nur Kernwerte aus Reportbestand und Kosten/Ergebnis, ohne eigene Rechnung."""
+        heads = {}
+        for row in report_data.get("rows", ()):
+            heads[row["account_id"]] = {
+                "name": row["account"], "quantity": row["current"], "fifo_cost": row["fifo_cost"],
+                "entry_price": row["entry_price"], "price": row["price"], "price_date": row["price_date"],
+                "market_value": row["market_value"], "gain_loss": row["gain_loss"],
+                "report_as_of": row["report_as_of"], "results": (),
+            }
+        for depot in result.get("depots", ()):
+            if not depot["depot_account_id"]:
+                continue
+            head = heads.setdefault(depot["depot_account_id"], {
+                "name": depot["name"], "quantity": None, "fifo_cost": None, "entry_price": None, "price": None,
+                "price_date": None, "market_value": None, "gain_loss": None, "report_as_of": None, "results": ()})
+            results = []
+            for category, label in POSITION_HEAD_RESULTS:
+                values = tuple(line for code, line in zip(depot["categories"], depot["lines"]) if code == category)
+                if values:
+                    results.append({"label": label, "values": values})
+            head["results"] = tuple(results)
+        return tuple(sorted(heads.values(), key=lambda value: value["name"].casefold()))
+
+    INCOME_YEAR_CATEGORIES = ("gross", "net", "tax", "fee")
+
+    def instrument_income_years(instrument_id, as_of, result):
+        """V10-176: Erträge je Kalenderjahr und Depot aus get_depot_activity (Kernsummen je Zeitraum); nur Jahre mit Ertrag."""
+        getter = getattr(workflow, "get_depot_activity", None)
+        history = getattr(workflow, "list_balance_history", None)
+        depots = tuple(depot for depot in result.get("depots", ()) if depot["depot_account_id"]
+                       and {"income_gross", "income_net"} & set(depot["categories"]))
+        if getter is None or history is None or as_of is None or not depots:
+            return {"rows": (), "error": None}
+        try:
+            first = history(instrument_id=instrument_id, date_to=as_of, limit=1).items
+            start = first[0].as_of.year if first else as_of.year
+            rows = []
+            for year in range(as_of.year, start - 1, -1):
+                for depot in depots:
+                    activity = getter(depot["depot_account_id"], instrument_id, min(as_of, date(year, 12, 31)), date(year, 1, 1))
+                    if not any(line.category in {"gross", "net"} for line in activity.lines):
+                        continue
+                    for currency in sorted({line.currency or "" for line in activity.lines}):
+                        cells = {category: tuple({
+                            "text": f"{line.amount.text} {line.currency}" if line.amount is not None else "Unbekannt",
+                            "subtype": component_label(line.subtype), "complete": line.completeness == "complete",
+                        } for line in activity.lines if line.category == category and (line.currency or "") == currency)
+                            for category in INCOME_YEAR_CATEGORIES}
+                        rows.append({"year": year, "depot": depot["name"], "currency": currency or "Währung unbekannt", **cells})
+        except ApplicationError as error:
+            return {"rows": (), "error": error.message}
+        return {"rows": tuple(rows), "error": None}
 
     RESULT_LABELS = {
         "acquisition_cost": "Anschaffungskosten", "realized_result": "Realisiertes Ergebnis (Verkäufe)",
@@ -2746,15 +3131,33 @@ def create_app(
         except ApplicationError as error:
             return {"depots": (), "error": error.message}
         return {"error": None, "as_of": as_of.isoformat(), "depots": tuple({
+            "depot_account_id": depot.depot_account_id,
+            "categories": tuple(line.category for line in depot.lines),
             "name": (accounts[depot.depot_account_id].name if depot.depot_account_id in accounts
                      else f"Depot {depot.depot_account_id[:8]}") if depot.depot_account_id else "Depot offen",
             "lines": tuple({
-                "label": RESULT_LABELS.get(line.category, line.category), "subtype": line.subtype or "",
+                "label": RESULT_LABELS.get(line.category, line.category), "subtype": component_label(line.subtype),
                 "amount": f"{line.amount.display(2)} {line.currency or ''}".strip() if line.amount is not None else "Unbekannt",
                 "tone": amount_tone(line.amount.display(2)) if line.amount is not None else "",
                 "count": line.count, "completeness": RESULT_COMPLETENESS.get(line.completeness, line.completeness),
             } for line in depot.lines),
         } for depot in result.depots)}
+
+    @app.post("/instruments/<instrument_id>/ter")
+    def save_instrument_ter(instrument_id: str):
+        """V10-180: TER-Satz über set_instrument_ter; leeres Feld = unbekannt."""
+        text = request.form.get("ter_percent", "").strip().replace(",", ".").rstrip("%").strip()
+        status = "saved" if text else "cleared"
+        try:
+            expected = int(request.form.get("expected_revision", ""))
+            workflow.set_instrument_ter(instrument_id, ExactValue(text) if text else None, expected)
+        except ValueError:
+            status = "invalid"
+        except ApplicationError as error:
+            if error.code == ErrorCode.NOT_FOUND:
+                abort(404, description=error.message)
+            status = "stale" if error.code == ErrorCode.STALE_REVISION else "invalid"
+        return redirect(url_for("instrument_detail", instrument_id=instrument_id, ter=status) + "#ter", code=303)
 
     @app.post("/instruments/<instrument_id>/confirm-review")
     def confirm_instrument_review(instrument_id: str):
@@ -2825,6 +3228,7 @@ def create_app(
             groups=account_groups(account_rows(accounts)),
             cash_types=CASH_FORM_TYPES,
             position_types=POSITION_FORM_TYPES,
+            extra_types=EXTRA_IDENTIFIER_TYPES,
             references=reference_options(accounts, exclude),
             banks=banks,
             edit_form=edit_form,
@@ -2838,6 +3242,151 @@ def create_app(
             commit=commit,
             profile=profile,
         ), status
+
+    INCOME_FLAGS = {"incomplete": ("unvollständig", "Summe der bekannten Einzelwerte; mindestens ein Wert fehlt")}
+
+    def income_amount(value, currency):
+        """Kernsumme anzeigen; unbekannt bleibt unbekannt, unvollständig wird markiert."""
+        flag, title = INCOME_FLAGS.get(value.completeness, (None, None))
+        return {"text": value.amount.text if value.amount is not None else None, "currency": currency,
+                "flag": flag, "flag_title": title}
+
+    @app.get("/performance")
+    def performance_page():
+        """V10-200: Berechnungsbrücke Anfangswert → Endwert; Werte ausschließlich aus get_performance_bridge."""
+        today = date.today()
+        presets = period_presets(today)
+        accounts = sorted(all_accounts(), key=lambda item: (item.kind != "position", not item.active, item.name.casefold()))
+        selected = tuple(value for value in request.args.getlist("account") if value)
+        error = None
+        try:
+            date_from = date.fromisoformat(request.args["from"]) if request.args.get("from") else presets[0]["from"]
+            date_to = date.fromisoformat(request.args["to"]) if request.args.get("to") else presets[0]["to"]
+        except ValueError:
+            date_from, date_to, error = presets[0]["from"], presets[0]["to"], "Datum bitte im Format JJJJ-MM-TT angeben."
+        context = {
+            "date_from": date_from.isoformat(), "date_to": date_to.isoformat(), "error": error, "view": None,
+            "selected": set(selected),
+            "presets": tuple({"label": item["label"], "url": url_for("performance_page", **{"from": item["from"].isoformat(),
+                                                                                      "to": item["to"].isoformat(), "account": list(selected)})}
+                             for item in presets),
+            "account_options": tuple({"id": item.account_id, "name": item.name + ("" if item.active else " (deaktiviert)"),
+                                      "kind": "Depot" if item.kind == "position" else "Geldkonto"} for item in accounts),
+        }
+        if error is None:
+            try:
+                bridge = workflow.get_performance_bridge(date_from, date_to, selected)
+            except ApplicationError as failure:
+                context["error"] = failure.message
+            else:
+                names = {item.account_id: item.name for item in accounts}
+                instruments = {key: value[0] for key, value in instrument_names().items()}
+                context["view"] = bridge_view(
+                    bridge, names, instruments,
+                    lambda account_id: url_for("account_detail", account_id=account_id),
+                    lambda instrument_id: url_for("instrument_detail", instrument_id=instrument_id),
+                    lambda event_id: url_for("transaction_detail", event_id=event_id))
+        return render_template("performance.html", **context, branch=branch, commit=commit, profile=profile)
+
+    @app.get("/payments")
+    def payments_page():
+        """Reiter „Zahlungen“: Erträge, Gebühren oder Steuern je Zeitraum; Werte nur aus get_payments (Brückenregeln)."""
+        today = date.today()
+        mode = request.args.get("mode") if request.args.get("mode") in PAYMENT_MODE_LABELS else "earnings"
+        granularity = request.args.get("by") if request.args.get("by") in GRANULARITY_LABELS else "year"
+        accounts = sorted(all_accounts(), key=lambda item: (item.kind != "position", not item.active, item.name.casefold()))
+        selected = tuple(value for value in request.args.getlist("account") if value)
+        default_from = date(today.year - 5, 12, 31)
+        error = None
+        try:
+            date_from = date.fromisoformat(request.args["from"]) if request.args.get("from") else default_from
+            date_to = date.fromisoformat(request.args["to"]) if request.args.get("to") else today
+        except ValueError:
+            date_from, date_to, error = default_from, today, "Datum bitte im Format JJJJ-MM-TT angeben."
+
+        def link(**changes):
+            params = {"mode": mode, "by": granularity, "from": date_from.isoformat(), "to": date_to.isoformat(),
+                      "account": list(selected)} | changes
+            return url_for("payments_page", **params)
+
+        context = {
+            "date_from": date_from.isoformat(), "date_to": date_to.isoformat(), "mode": mode, "by": granularity,
+            "error": error, "view": None, "selected": set(selected),
+            "modes": tuple({"code": code, "label": label, "url": link(mode=code), "active": code == mode}
+                           for code, label in PAYMENT_MODE_LABELS.items()),
+            "granularities": tuple({"code": code, "label": label, "url": link(by=code), "active": code == granularity}
+                                   for code, label in GRANULARITY_LABELS.items()),
+            "account_options": tuple({"id": item.account_id, "name": item.name + ("" if item.active else " (deaktiviert)"),
+                                      "kind": "Depot" if item.kind == "position" else "Geldkonto"} for item in accounts),
+        }
+        if error is None:
+            try:
+                report = workflow.get_payments(date_from, date_to, mode, granularity, selected)
+            except ApplicationError as failure:
+                context["error"] = failure.message
+            else:
+                context["view"] = payments_view(
+                    report, {item.account_id: item.name for item in accounts},
+                    {key: value[0] for key, value in instrument_names().items()},
+                    lambda account_id: url_for("account_detail", account_id=account_id),
+                    lambda instrument_id: url_for("instrument_detail", instrument_id=instrument_id),
+                    lambda event_id: url_for("transaction_detail", event_id=event_id))
+        return render_template("payments.html", **context, branch=branch, commit=commit, profile=profile)
+
+    @app.get("/income")
+    def income_page():
+        """V10-179: Erträge je Jahr, Depot und Wertpapier ausschließlich aus get_income_overview; keine Summen in der GUI."""
+        as_of, date_error, navigation = as_of_navigation("income_page", "")
+        context = {"as_of": as_of.isoformat() if as_of else "", "nav": navigation, "error": date_error,
+                   "years": (), "depots": (), "grand": ()}
+        if as_of is None:
+            return render_template("income.html", **context)
+        try:
+            overview = workflow.get_income_overview(as_of)
+        except ApplicationError as error:
+            context["error"] = error.message
+            return render_template("income.html", **context)
+        accounts = {item.account_id: item for item in all_accounts()}
+        names = {}
+
+        def instrument_name(instrument_id):
+            if instrument_id not in names:
+                try:
+                    names[instrument_id] = workflow.get_instrument(instrument_id).name
+                except ApplicationError:
+                    names[instrument_id] = f"Instrument {instrument_id[:8]}"
+            return names[instrument_id]
+
+        def depot_name(account_id):
+            return accounts[account_id].name if account_id in accounts else f"Depot {account_id[:8]}"
+
+        depot_ids = sorted({line.depot_account_id for line in overview.depot_totals},
+                           key=lambda value: depot_name(value).casefold())
+        context["depots"] = tuple({"name": depot_name(value), "url": url_for("account_detail", account_id=value)}
+                                  for value in depot_ids)
+
+        def cells(lines, total):
+            by_depot = {line.depot_account_id: line for line in lines}
+            return {"currency": total.currency,
+                    "total": {"net": income_amount(total.net, total.currency), "gross": income_amount(total.gross, total.currency)},
+                    "depots": tuple({"net": income_amount(by_depot[value].net, total.currency),
+                                     "gross": income_amount(by_depot[value].gross, total.currency)} if value in by_depot else None
+                                    for value in depot_ids)}
+
+        years = []
+        for year in sorted({line.year for line in overview.totals}, reverse=True):
+            rows = tuple(cells([line for line in overview.depots if line.year == year and line.currency == total.currency], total)
+                         for total in overview.totals if total.year == year)
+            instruments = tuple(sorted(({
+                "depot": depot_name(line.depot_account_id), "instrument": instrument_name(line.instrument_id),
+                "url": url_for("instrument_detail", instrument_id=line.instrument_id, date=as_of.isoformat()) + "#income-years",
+                "bookings_url": url_for("transactions_page", instrument=line.instrument_id, **{"from": f"{year}-01-01", "to": f"{year}-12-31"}),
+                "count": line.booking_count, "net": income_amount(line.net, line.currency), "gross": income_amount(line.gross, line.currency),
+            } for line in overview.instruments if line.year == year), key=lambda row: (row["depot"].casefold(), row["instrument"].casefold())))
+            years.append({"year": year, "rows": rows, "instruments": instruments})
+        context["years"] = tuple(years)
+        context["grand"] = tuple(cells(overview.depot_totals, total) for total in overview.grand_totals)
+        return render_template("income.html", **context)
 
     @app.get("/depots")
     def depots_page():
@@ -2873,6 +3422,55 @@ def create_app(
     @app.get("/accounts/<account_id>")
     def account_detail(account_id: str):
         return render_account_detail(account_id)
+
+    def delivery_context(account):
+        """V10-209: Lieferungsliste eines Depots; nur über den Anwendungsadapter."""
+        if account.kind != "position" or not hasattr(workflow, "record_security_delivery"):
+            return {}
+        accounts = {item.account_id: item.name for item in all_accounts()}
+        instruments = {item.instrument_id: item.name for item in all_pages(workflow.list_instruments)}
+        try:
+            revision = workflow.get_overview(date.today(), (account.account_id,)).data_revision
+            deliveries = workflow.list_security_deliveries(account.account_id)
+        except ApplicationError:
+            return {}  # z. B. veralteter Bestandsindex: die Depotseite meldet das bereits; keine Rücknahmeknöpfe ohne Datenstand
+        legs = workflow.list_transfer_legs(account.account_id) if hasattr(workflow, "list_transfer_legs") else ()
+        leg_rows = [{"date": leg.transfer_date.isoformat(), "direction": "Eingang" if leg.direction == "inbound" else "Ausgang",
+                     "isin": leg.isin, "quantity": leg.quantity.text, "counterpart": leg.counterpart_depot,
+                     "reference": leg.reference, "paired": bool(leg.delivery_id), "note": leg.status_note} for leg in legs]
+        return {
+            "transfer_legs": leg_rows, "transfer_legs_open": sum(1 for row in leg_rows if not row["paired"]),
+            "transfer_window": TRANSFER_PAIR_WINDOW_DAYS,
+            "delivery_revision": revision,
+            "deliveries": delivery_rows(deliveries, account.account_id, accounts, instruments),
+            "delivered": request.args.get("delivered") if request.method == "GET" else None,
+        }
+
+    def render_delivery_form(account_id: str, *, action_error=None, values=None, status=200):
+        """V10-209: eigene Formularseite (Zieldepots nur hier, nicht auf der Depotseite)."""
+        try:
+            account = workflow.get_account(account_id)
+        except ApplicationError as error:
+            abort(404, description=error.message)
+        if account.kind != "position":
+            abort(404, description="Lieferungen nur für Depots")
+        form = {key: "" for key in DELIVERY_FIELDS} | {"cost_currency": "EUR"} | dict(values or {})
+        form["delivery_id"] = form.get("delivery_id") or secrets.token_hex(16)  # Wiederholungsschutz für dieses Formular
+        targets = tuple(sorted(((item.account_id, item.name) for item in all_accounts()
+                                if item.kind == "position" and item.account_id != account_id),
+                               key=lambda value: value[1].casefold()))
+        instruments = tuple(sorted(((item.instrument_id, f"{item.name} · {item.isin or item.wkn or 'ohne Kennung'}")
+                                    for item in all_pages(workflow.list_instruments)), key=lambda value: value[1].casefold()))
+        try:
+            revision = workflow.get_overview(date.today(), (account_id,)).data_revision
+        except ApplicationError as error:
+            revision, action_error, status = "", action_error or f"Datenstand nicht lesbar: {error.message}", 409
+        return render_template(
+            "delivery.html", account=account, delivery=form, delivery_kinds=tuple(DELIVERY_KIND_LABELS.items()),
+            delivery_targets=targets, instruments=instruments, action_error=action_error,
+            delivery_revision=revision,
+            csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
+            branch=branch, commit=commit, profile=profile), status
 
     def render_account_detail(account_id: str, *, action_error=None, opening_values=None, status=200):
         try:
@@ -2910,6 +3508,12 @@ def create_app(
                    if account.kind == "position" else (),
                    "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))}
         context["holdings"] = depot_holdings(account) if account.kind == "position" else None
+        context.update(delivery_context(account))
+        if account.kind == "position" and hasattr(workflow, "get_depot_development"):
+            as_of, _error, _navigation = as_of_navigation("account_detail", "#development", account_id=account_id)
+            context["development"] = depot_development_view(account_id, as_of)
+            context["timeline"] = depot_timeline(account_id, {item.account_id: item for item in all_accounts()})
+            return render_template("account.html", **context), status
         # Buchungen ausschließlich über den Anwendungsvertrag search_transactions(Search); keine eigene SQL-Abfrage.
         search = getattr(workflow, "search_transactions", None)
         if search is None:
@@ -3045,6 +3649,7 @@ def create_app(
                 "custody_type": getattr(item, "custody_type", None),
                 "entry_price": _rational_money_view(getattr(item, "entry_price", None), getattr(item, "entry_price_currency", None)),
                 "price_date": item.price_date.isoformat() if getattr(item, "price_date", None) else None,
+                "fifo_cost": _rational_money_view(getattr(item, "fifo_cost_basis", None), getattr(item, "fifo_cost_currency", None)),
             })
         deviations = []
         for item in getattr(holdings, "report_history", ()):
@@ -3279,6 +3884,60 @@ def create_app(
                                          status=404 if error.code == ErrorCode.NOT_FOUND else 400)
         return redirect(url_for("account_detail", account_id=account_id, opened=saved.opening_id), code=303)
 
+    @app.get("/accounts/<account_id>/deliveries/new")
+    def new_delivery(account_id: str):
+        return render_delivery_form(account_id)
+
+    @app.post("/accounts/<account_id>/deliveries")
+    def record_delivery(account_id: str):
+        """V10-209: Ein-/Auslieferung oder Übertrag; erneutes Absenden derselben Formularkennung bucht nicht doppelt."""
+        try:
+            account = workflow.get_account(account_id)
+        except ApplicationError as error:
+            abort(404, description=error.message)
+        entered = {key: request.form.get(key, "") for key in DELIVERY_FIELDS}
+        delivery_id = entered["delivery_id"].strip()
+        if delivery_id and any(item.delivery_id == delivery_id for item in workflow.list_security_deliveries(account.account_id)):
+            return redirect(url_for("account_detail", account_id=account_id, delivered=delivery_id) + "#deliveries", code=303)
+        try:
+            expected = int(request.form.get("expected_data_revision", ""))
+            saved = workflow.record_security_delivery(delivery_input_from_form(request.form, account_id, expected))
+        except (ValueError, OpeningFormError) as error:
+            return render_delivery_form(account_id, action_error=f"Lieferung nicht gespeichert: {error}",
+                                        values=entered, status=400)
+        except ApplicationError as error:
+            message =("Daten wurden inzwischen geändert; bitte Eingaben prüfen und erneut speichern."
+                       if error.code == ErrorCode.STALE_REVISION else error.message)
+            return render_delivery_form(account_id, action_error=f"Lieferung nicht gespeichert: {message}",
+                                        values=entered, status=409 if error.code == ErrorCode.STALE_REVISION else 400)
+        return redirect(url_for("account_detail", account_id=account_id, delivered=saved.delivery_id) + "#deliveries", code=303)
+
+    @app.post("/accounts/<account_id>/transfer-legs/pair")
+    def pair_transfer_legs_route(account_id: str):
+        """Parserauftrag 4.42: offene Übertragsbelege erneut paaren (z. B. nachdem Depot oder Wertpapier angelegt wurde)."""
+        try:
+            workflow.get_account(account_id)
+            workflow.pair_transfer_legs()
+        except ApplicationError as error:
+            if error.code == ErrorCode.NOT_FOUND:
+                abort(404, description=error.message)
+            return render_account_detail(account_id, action_error=f"Paarung nicht möglich: {error.message}", status=409)
+        return redirect(url_for("account_detail", account_id=account_id) + "#deliveries", code=303)
+
+    @app.post("/accounts/<account_id>/deliveries/<delivery_id>/delete")
+    def delete_delivery(account_id: str, delivery_id: str):
+        try:
+            workflow.get_account(account_id)
+            workflow.delete_security_delivery(delivery_id, int(request.form.get("expected_data_revision", "")))
+        except ValueError:
+            return render_account_detail(account_id, action_error="Rücknahme nicht möglich: Datenstand fehlt.", status=400)
+        except ApplicationError as error:
+            if error.code == ErrorCode.NOT_FOUND:
+                abort(404, description=error.message)
+            return render_account_detail(account_id, action_error=f"Lieferung nicht zurückgenommen: {error.message}",
+                                         status=409)
+        return redirect(url_for("account_detail", account_id=account_id) + "#deliveries", code=303)
+
     @app.get("/accounts/<account_id>/edit")
     def edit_account(account_id: str):
         try:
@@ -3504,6 +4163,7 @@ def create_app(
             whole_document=whole_document,
             category=category_panel(event_id, summary),
             cash_flow=cash_flow_panel(event_id, summary),
+            income_tax=income_tax_panel(event_id),
             status_details=completeness_details(summary),
             branch=branch, commit=commit, profile=profile,
         )
@@ -3858,6 +4518,36 @@ def create_app(
             "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
         }
 
+    def income_tax_panel(event_id: str):
+        """Steuer zum Ertrag (Brückenregel 19.11.2026): nur für Erträge; Bestätigung nur ohne Abrechnung/Steuermitteilung."""
+        if not hasattr(workflow, "get_income_tax_status"):
+            return None
+        try:
+            status = workflow.get_income_tax_status(event_id)
+        except ApplicationError:
+            return None
+        if not status.is_income:
+            return None
+        return {"status": status, "error": request.args.get("tax_error"), "saved": request.args.get("tax_saved"),
+                "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))}
+
+    @app.post("/transactions/<event_id>/income-tax")
+    def set_income_tax(event_id: str):
+        """„Keine Steuer einbehalten“ bestätigen (confirm=1) oder Bestätigung aufheben (confirm=0)."""
+        try:
+            confirmed = request.form.get("confirm") == "1"
+            workflow.set_income_tax_confirmation(event_id, confirmed, int(request.form.get("expected_data_revision", "")))
+        except ValueError:
+            abort(400, description="Ungültiger Datenstand")
+        except ApplicationError as failure:
+            if failure.code == ErrorCode.NOT_FOUND:
+                abort(404, description=failure.message)
+            message = ("Die Daten haben sich inzwischen geändert; bitte Seite neu laden und erneut speichern."
+                       if failure.code == ErrorCode.STALE_REVISION else failure.message)
+            return redirect(url_for("transaction_detail", event_id=event_id, tax_error=message, _anchor="income-tax"), code=303)
+        return redirect(url_for("transaction_detail", event_id=event_id, tax_saved="1" if confirmed else "0",
+                                _anchor="income-tax"), code=303)
+
     @app.post("/transactions/<event_id>/clear-classification")
     def clear_classification(event_id: str):
         if not hasattr(workflow, "clear_cash_flow_classification"):
@@ -3908,6 +4598,9 @@ def create_app(
     TAX_LABELS = {
         ("tax", "CAPITAL_GAINS_TAX"): "Kapitalertragsteuer", ("tax", "SOLIDARITY_SURCHARGE"): "Solidaritätszuschlag",
         ("tax", "CHURCH_TAX"): "Kirchensteuer", ("gross", "gross_amount"): "Erträge brutto",
+        ("tax", "WITHHOLDING_TAX"): "Ausländische Quellensteuer", ("tax", "TOTAL_WITHHOLDING"): "Einbehaltene Steuern gesamt",
+        ("tax", "TRANSACTION_TAX"): "Finanztransaktionssteuer",
+        ("other", "creditable_foreign_tax"): "Anrechenbare ausländische Quellensteuer",
         ("other", "actually_withheld_tax"): "Abgeführte Steuern laut Beleg",
         ("other", "taxable_amount"): "Steuerbemessungsgrundlage",
         ("other", "assessment_basis"): "Bemessungsgrundlage vor Verlustverrechnung",
@@ -3923,8 +4616,9 @@ def create_app(
                          ("stock_balance_after", "Verrechnung Aktien"))
     TAX_HINTS = {
         ("other", "taxable_amount"): "Bei Mitteilungen mit Freistellungsauftrag liefert der Parser derzeit den Wert vor Freistellung.",
-        ("other", "exemption_order_used"): "Liefert der Parser derzeit nicht (Parserauftrag offen).",
-        ("other", "assessment_basis"): "Liefert der Parser derzeit nicht (Parserauftrag offen).",
+        ("other", "exemption_order_used"): "Summe der Einzelbelege; Vorabpauschalen und Belege ohne Buchung zählen nicht mit – maßgeblich ist der Jahresstand der Bank.",
+        ("other", "assessment_basis"): "Nur soweit im Beleg ausgewiesen.",
+        ("other", "creditable_foreign_tax"): "Steuerwert der Bank laut Beleg, keine Zahlung; wird später gegen KapSt verrechnet.",
     }
     TAX_GROUPS = (("tax", "Einbehaltene Steuern", ("tax",)), ("details", "Erträge und Steuerdetails", ("gross", "other")),
                   ("advance", "Vorabpauschale", ("advance_tax", "advance_detail")))
@@ -3988,12 +4682,14 @@ def create_app(
             return " · ".join(f"{value.amount.text} {value.currency or ''}".strip() for value in found)
 
         view["notices"] = tuple({
+            "month": notice.booking_date.month,
             "date": notice.booking_date.isoformat(), "url": url_for("transaction_detail", event_id=notice.event_id),
             "instruments": ", ".join(instrument_label(value, cache)[0] for value in notice.instrument_ids) or "–",
             "kind": TAX_KIND_LABELS.get(notice.kind, notice.kind),
             "cells": tuple(cell(notice.components, wanted) for wanted in TAX_COLUMNS),
             "documents": tuple(url_for("open_document", document_id=value) for value in notice.document_ids),
         } for notice in overview.notices)
+        view["notice_accounts"] = tuple(notice.account_ids for notice in overview.notices)
         accounts = {account.account_id: account.name for account in all_accounts()}
         view["advance"] = tuple({
             "date": entry.accrual_date.isoformat() if entry.accrual_date else "unbekannt",
@@ -4015,10 +4711,15 @@ def create_app(
                     "flag": incomplete}
 
         view["month_columns"] = tuple(label for _type, _subtype, label in TAX_MONTH_COLUMNS)
+        # Nutzerauftrag 20.11.2026: Monat aufklappbar, darin die Steuermitteilungen dieses Monats (Zuflussmonat).
+        month_totals = {entry.month: entry for entry in getattr(overview, "months", ())}
+        notice_months = {notice["month"] for notice in view["notices"]}
         view["months"] = tuple({
-            "name": MONTH_NAMES[entry.month - 1],
-            "cells": tuple(month_cell(entry.totals, (component_type, subtype)) for component_type, subtype, _label in TAX_MONTH_COLUMNS),
-        } for entry in getattr(overview, "months", ()))
+            "month": month, "name": MONTH_NAMES[month - 1],
+            "cells": tuple(month_cell(month_totals[month].totals, (component_type, subtype)) if month in month_totals
+                           else {"text": "–", "flag": False} for component_type, subtype, _label in TAX_MONTH_COLUMNS),
+            "notices": tuple(notice for notice in view["notices"] if notice["month"] == month),
+        } for month in sorted(set(month_totals) | notice_months))
         view["state_columns"] = tuple(label for _key, label in TAX_STATE_COLUMNS)
         view["checks"] = tuple({
             "kind": {"gap": "Lücke", "explained": "Erklärt", "booking_mismatch": "Buchung"}.get(check.kind, check.kind),
@@ -4045,13 +4746,19 @@ def create_app(
                 accounts = all_accounts()
                 names = {account.account_id: account.name for account in accounts}
                 for subject in all_pages(workflow.list_tax_subjects):
+                    # Nutzerauftrag 20.11.2026: Freistellung und Steuermitteilungen je Steuerbezug (Bank/Inhaber).
                     rows.append({"subject": subject, "accounts": tuple(names.get(item, item) for item in subject.account_ids),
-                                 "summary": tax_summary_view(workflow.get_tax_summary(subject.tax_subject_id, year))})
+                                 "summary": tax_summary_view(workflow.get_tax_summary(subject.tax_subject_id, year)),
+                                 "tax": tax_year_view(year, subject.tax_subject_id, scope=subject.bank_owner_context)})
             except ApplicationError as failure:
                 error = error or failure.message
+        overall = tax_year_view(year, scope="alle Konten und Depots")
+        assigned = {account_id for row in rows for account_id in row["subject"].account_ids}
+        unassigned = tuple(sorted({names.get(account_id, account_id) for notice in overall.get("notice_accounts", ())
+                                   for account_id in notice if account_id not in assigned})) if tax_available() else ()
         return render_template(
             "tax.html", available=tax_available(), rows=tuple(rows), accounts=accounts, year=year, error=error,
-            tax=tax_year_view(year, scope="alle Konten und Depots"),
+            tax=overall, unassigned=unassigned,
             form=form or {}, saved=request.args.get("saved"), csrf_token=tax_csrf(),
             branch=branch, commit=commit, profile=profile), status
 
@@ -4083,7 +4790,7 @@ def create_app(
             return render_tax_list(error="Steuerbezüge sind im Datenkern noch nicht verfügbar.", status=501)
         subject_id = request.form.get("tax_subject_id", "").strip()
         form = {"bank_owner_context": request.form.get("bank_owner_context", ""), "owner_label": request.form.get("owner_label", ""),
-                "account_ids": tuple(request.form.getlist("account_ids"))}
+                "account_ids": tuple(request.form.getlist("account_ids")), "no_church_tax": request.form.get("no_church_tax") == "1"}
         retry = (lambda message, code: render_tax_subject(subject_id, error=message, status=code, subject_form=form)) if subject_id \
             else (lambda message, code: render_tax_list(error=message, status=code, form=form))
         try:
@@ -4122,9 +4829,11 @@ def create_app(
             document = workflow.get_document(document_id)
         except ApplicationError as error:
             abort(404, description=error.message)
+        # V10-183: CSV-Belege als Text anzeigen, nie als ausführbaren Inhalt.
+        csv_document = document.metadata.media_type == "text/csv"
         return send_file(
             BytesIO(document.content),
-            mimetype="application/pdf",
+            mimetype="text/plain; charset=utf-8" if csv_document else "application/pdf",
             as_attachment=False,
             download_name=document.metadata.name,
             conditional=False,

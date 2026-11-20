@@ -11,10 +11,12 @@
   {% endif %}
   {% for group in groups %}
     <section class="depot-group" id="depot-{{ group.account.account_id }}">
-      <h2><a href="{{ group.url }}">{{ group.account.name }}</a>{% if group.account.institution %} <small>{{ group.account.institution }}</small>{% endif %}{% if not group.account.active %} {{ status_badge("inactive", "deaktiviert") }}{% endif %}</h2>
+      <details class="depot-fold" id="depot-fold-{{ group.account.account_id }}">
+      <summary><h2><a href="{{ group.url }}">{{ group.account.name }}</a>{% if group.account.institution %} <small>{{ group.account.institution }}</small>{% endif %}{% if not group.account.active %} {{ status_badge("inactive", "deaktiviert") }}{% endif %} <small class="depot-fold-count">{% if group.positions %}{{ group.positions }} Position{% if group.positions != 1 %}en{% endif %}{% else %}kein Bestand{% endif %}</small></h2></summary>
       {% if group.positions %}
         {{ depot_view(group.data, as_of, "depot-view-" ~ group.account.account_id, None, False) }}
         {% if group.totals %}
+          <details class="table-fold" id="depot-totals-fold-{{ group.account.account_id }}"><summary><span class="table-fold-title">Summen laut Report je Währung <small>({{ group.totals|length }})</small></span></summary>
           <table class="depot-totals" id="depot-totals-{{ group.account.account_id }}">
             <caption>Summen laut Report je Währung</caption>
             <thead><tr><th>Kennzahl</th><th>Währung</th><th class="amount">Summe</th></tr></thead>
@@ -28,10 +30,12 @@
               {% endfor %}
             </tbody>
           </table>
+          </details>
         {% endif %}
       {% else %}
         <p class="depot-empty">Kein Bestand laut Finanzreport oder Buchungen bis zu diesem Stichtag.</p>
       {% endif %}
+      </details>
     </section>
   {% endfor %}
   {% if groups %}<p><small>Werte wie im Finanzreport am jeweiligen Reportstichtag belegt; nach dem Stichtag gekaufte oder verkaufte Stücke sind hier nicht enthalten (Fortschreibung und Abweichungen auf der jeweiligen Depotseite). „–“: im Beleg nicht vorhanden oder noch nicht übernommen. Einstandskurs aus dem Kern (Kaufwert ÷ Reportstückzahl); „≈“ markiert eine nur zur Anzeige gerundete Zahl. Summen kommen aus dem Kern, getrennt je Währung; fehlt ein Wert oder die Währung, wird kein Teilbetrag gezeigt.</small></p>{% endif %}

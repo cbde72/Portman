@@ -69,6 +69,12 @@
             <label><input type="checkbox" name="keep_identifier" value="{{ index }}"{% if checked %} checked{% endif %}> {{ label }}</label><br>
           {% endfor %}
         {% endif %}
+        <div class="field" id="extra-identifier-{{ form.form_type }}"><label for="extra-type-{{ form.form_type }}">Weitere Kennung hinzufügen</label>
+          <select id="extra-type-{{ form.form_type }}" name="extra_identifier_type">
+            {% for value, label in extra_types["cash" if form.is_cash else "position"] %}<option value="{{ value }}"{% if value == form.extra_type %} selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+          <input id="extra-value-{{ form.form_type }}" name="extra_identifier_value" value="{{ form.extra_value }}" maxlength="64" autocomplete="off" aria-label="Wert der weiteren Kennung">
+          <small>Optional, z. B. die Kontonummer laut Kontoauszug. Kontext ist die Bank; der Import ordnet nur über exakt gleiche Kennungen zu.</small></div>
         <button type="submit">{{ "Änderung speichern" if form.account_id else "Anlegen" }}</button>
       </fieldset>
     </form>

@@ -24,6 +24,13 @@
         <input type="hidden" name="view" value="{{ view if view == 'imports' else '' }}">
         <button type="submit"{% if reparse.run and reparse.run.running %} disabled{% endif %}>Nachträglich auswerten starten</button>
       </form>
+      {% if reparse.unsupported %}
+        <p id="unsupported-documents">{{ reparse.unsupported }} gespeicherte Beleg{% if reparse.unsupported != 1 %}e wurden{% else %} wurde{% endif %} bisher als „nicht unterstützt“ abgelehnt. Die Nachauswertung ergänzt sie nicht (es gibt keine Buchung dazu). Nach einem Parser-Update lassen sie sich ohne neues Hochladen erneut einlesen; erkannte Belege erscheinen danach zur Prüfung und Übernahme, weiterhin unbekannte bleiben „nicht unterstützt“.</p>
+        <form method="post" action="{{ url_for('reimport_unsupported_route') }}" id="reimport-unsupported-form">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="secondary"{% if reparse.run and reparse.run.running %} disabled{% endif %}>Abgelehnte Belege erneut einlesen</button>
+        </form>
+      {% endif %}
     </details>
   {% endif %}
   <nav class="toolbar" aria-label="Ansicht" id="import-view-switch">

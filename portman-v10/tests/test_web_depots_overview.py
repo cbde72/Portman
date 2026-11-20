@@ -85,6 +85,16 @@ class WebDepotsOverviewTests(unittest.TestCase):
         self.assertIn("Kein Bestand laut Finanzreport oder Buchungen", group_b[:group_b.index("</section>")])
         self.assertNotIn("<tfoot>", group_a, "keine Summenzeile in der GUI")
 
+    def test_each_depot_is_a_collapsed_fold_with_position_count(self):
+        html, _ = self._page(DepotHoldings(date(2026, 3, 31), 5, (
+            self._holding(self.depot_a, self.etf, quantity="12.5"),)))
+        for depot in (self.depot_a, self.depot_b):
+            self.assertIn(f'<details class="depot-fold" id="depot-fold-{depot.account_id}">', html, "standardmäßig eingeklappt")
+        summary_a = html[html.index(f'id="depot-fold-{self.depot_a.account_id}"'):]
+        summary_b = html[html.index(f'id="depot-fold-{self.depot_b.account_id}"'):]
+        self.assertIn('<small class="depot-fold-count">1 Position</small>', summary_a[:summary_a.index("</summary>")])
+        self.assertIn('<small class="depot-fold-count">kein Bestand</small>', summary_b[:summary_b.index("</summary>")])
+
     def test_totals_per_depot_and_currency_come_from_core(self):
         """V10-88: Summen nur aus DepotHoldings.totals je Depot; unvollständig/unbekannt ohne Teilbetrag."""
         items = (self._holding(self.depot_a, self.etf, quantity="1", market_value=ExactValue("10"), market_value_currency="EUR"),)

@@ -107,6 +107,7 @@
     <input type="hidden" name="candidate_id" value="{{ item.candidate_id }}">
     <input type="hidden" name="candidate_revision" value="{{ item.candidate_revision }}">
     {% if not item.unmatched_blocker and not item.auto_action and item.decision != "accept_unmatched" %}<button name="decision" value="accept_unmatched" type="submit">Als neue Buchung übernehmen (ohne Bankreferenz)</button>{% endif %}
+    {% if item.in_document_accept and item.decision != "accept_unmatched" %}<button name="decision" value="accept_unmatched" type="submit">Annehmen (Beleg buchen)</button>{% endif %}
     {% if item.link_targets and item.decision != "link" %}{{ link_target_choice(item) }}<button name="decision" value="link" type="submit">Bestehender Buchung zuordnen</button>{% endif %}
     {% if item.decision != "ignore" %}<button name="decision" value="ignore" type="submit">Ignorieren (nicht buchen)</button>{% endif %}
   </form>{% elif item.baader %}<p><strong>Baader-Abrechnung:</strong> Erwartetes Settlement, keine nachgewiesene Kontobuchung. Sie bucht nicht selbst und lässt sich nur als Zweitbeleg einer vorhandenen Kauf-/Verkaufsbuchung mit gleicher Geld- und Stückposition zuordnen.</p>
@@ -116,12 +117,13 @@
     <input type="hidden" name="candidate_revision" value="{{ item.candidate_revision }}">
     {% if item.baader_linkable and item.decision != "link" %}{{ link_target_choice(item) }}<button name="decision" value="link" type="submit">Als Zweitbeleg zuordnen</button>{% endif %}
     {% if item.decision != "ignore" %}<button name="decision" value="ignore" type="submit">Ignorieren (nicht buchen)</button>{% endif %}
-  </form>{% endif %}{% elif item.status == "needs_review" %}{% if item.auto_action in ("park", "accept", "link") and item.auto_notice %}<p class="notice auto-action" id="auto-action-{{ item.candidate_id }}" data-auto-action="{{ item.auto_action }}" role="status"><strong>Automatisch:</strong> {{ item.auto_notice }}</p>{% endif %}{% if item.core_accept %}<p><strong>{% if item.is_snapshot and item.auto_action == "accept" %}Depotbestand laut Finanzreport – ohne Warnung, wird beim Übernehmen automatisch als belegter Stand übernommen.{% elif item.is_snapshot %}Depotbestand laut Finanzreport – wird erst nach ausdrücklicher Annahme als belegter Stand übernommen.{% else %}Prüfung nötig – annehmen oder ignorieren.{% endif %}</strong></p>{% else %}<p><strong>Prüfung nötig – dieser Vorgangstyp ist noch nicht zur Übernahme freigegeben.</strong></p>{% endif %}{% if not item.decision_status %}<form method="post" action="{{ url_for('review_item', import_id=job.import_id) }}">
+  </form>{% endif %}{% elif item.status == "needs_review" %}{% if item.auto_action in ("park", "accept", "link") and item.auto_notice %}<p class="notice auto-action" id="auto-action-{{ item.candidate_id }}" data-auto-action="{{ item.auto_action }}" role="status"><strong>Automatisch:</strong> {{ item.auto_notice }}</p>{% endif %}{% if item.core_accept %}<p><strong>{% if item.is_snapshot and item.auto_action == "accept" %}Depotbestand laut Finanzreport – ohne Warnung, wird beim Übernehmen automatisch als belegter Stand übernommen.{% elif item.is_snapshot %}Depotbestand laut Finanzreport – wird erst nach ausdrücklicher Annahme als belegter Stand übernommen.{% else %}Prüfung nötig – annehmen oder ignorieren.{% endif %}</strong></p>{% elif item.core_link %}<p><strong>Prüfung nötig – passende Kontobuchung gefunden; wegen des Hinweises nicht automatisch. Als Zweitbeleg zuordnen oder ignorieren.</strong></p>{% else %}<p><strong>Prüfung nötig – dieser Vorgangstyp ist noch nicht zur Übernahme freigegeben.</strong></p>{% endif %}{% if not item.decision_status %}<form method="post" action="{{ url_for('review_item', import_id=job.import_id) }}">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="candidate_id" value="{{ item.candidate_id }}">
     <input type="hidden" name="candidate_revision" value="{{ item.candidate_revision }}">
     {% if item.core_accept %}<button name="decision" value="accept" type="submit">{% if item.is_snapshot %}Bestand annehmen{% else %}Kandidat annehmen{% endif %}</button>{% endif %}
-    <button name="decision" value="ignore" type="submit"{% if item.core_accept %} class="secondary"{% endif %}>Ignorieren (nicht buchen)</button>
+    {% if item.core_link and item.decision != "link" %}{{ link_target_choice(item) }}<button name="decision" value="link" type="submit">Als Zweitbeleg zuordnen</button>{% endif %}
+    <button name="decision" value="ignore" type="submit"{% if item.core_accept or item.core_link %} class="secondary"{% endif %}>Ignorieren (nicht buchen)</button>
   </form>{% endif %}{% else %}{% if item.auto_action in ("park", "accept", "link") and item.auto_notice %}<p class="notice auto-action" id="auto-action-{{ item.candidate_id }}" data-auto-action="{{ item.auto_action }}" role="status"><strong>Automatisch:</strong> {{ item.auto_notice }}</p>{% endif %}<form method="post" action="{{ url_for('review_item', import_id=job.import_id) }}">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="candidate_id" value="{{ item.candidate_id }}">
@@ -137,7 +139,7 @@
     <h4>Datumsangaben</h4>
     <ul>{% for value in item.dates %}<li>{{ value.meaning }}: {{ value.value }}{% if value.reason %} ({{ value.reason }}){% endif %}</li>{% else %}<li>Keine weiteren Datumsangaben</li>{% endfor %}</ul>
     <h4>Gebühren, Steuern und weitere Details</h4>
-    <ul>{% for value in item.components %}<li>{{ value.category }}/{{ value.kind }}: {{ value.amount }} {{ value.currency }} · {{ value.effect }} · keine zusätzliche Bewegung</li>{% else %}<li>Keine Detailkomponenten</li>{% endfor %}</ul>
+    <ul>{% for value in item.components %}<li>{{ (value.category ~ "/" ~ value.kind) | component_label }}: {{ value.amount }} {{ value.currency }} · {{ value.effect }} · keine zusätzliche Bewegung</li>{% else %}<li>Keine Detailkomponenten</li>{% endfor %}</ul>
     <h4>Referenzen</h4>
     <ul>{% for key, value in item.references %}<li>{{ key }}: {{ value }}</li>{% else %}<li>Keine Referenzen</li>{% endfor %}</ul>
     <h4>Konto-/Depot-Belegkennungen</h4>

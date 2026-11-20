@@ -121,6 +121,19 @@ class WebDiscardPreviewTests(unittest.TestCase):
         again = self._post({"discard_id": self.import_id, "expected_revision": revision})
         self.assertEqual(again.status_code, 400)
 
+    def test_locked_database_shows_a_retry_notice_instead_of_a_server_error(self):
+        import sqlite3
+
+        def locked(_workflow, _import_id, _revision):
+            raise sqlite3.OperationalError("database is locked")
+
+        with patch.object(ImportWorkflow, "discard_import", locked, create=True), self.assertLogs(level="ERROR"):
+            response = self._post({"discard_id": self.import_id})
+        self.assertEqual(response.status_code, 503)
+        html = response.get_data(as_text=True)
+        self.assertIn("Vorschau nicht verworfen: Die Datenbank ist gerade belegt", html)
+        self.assertIn("erneut verwerfen", html)
+
     def test_list_offers_select_all_buttons_only_with_javascript(self):
         with self._with_core():
             html = self.client.get("/imports?view=imports", base_url=BASE_URL).get_data(as_text=True)

@@ -74,6 +74,8 @@
         <label class="inline-check"><input type="checkbox" name="account_ids" value="{{ account.account_id }}"{% if account.account_id in chosen %} checked{% endif %}> {{ account.name }}</label><br>
       {% endfor %}
     </fieldset>
+    {% set no_kist = subject_form.no_church_tax if subject_form else subject.no_church_tax %}
+    <label class="inline-check"><input type="checkbox" name="no_church_tax" value="1"{% if no_kist %} checked{% endif %}> Keine Kirchensteuerpflicht (KiSt ohne Angabe im Beleg gilt als 0)</label>
     <button type="submit">Speichern</button>
     <p><small>Revision {{ subject.revision }} · zugeordnet: {{ subject_accounts | join(", ") }}</small></p>
   </form>

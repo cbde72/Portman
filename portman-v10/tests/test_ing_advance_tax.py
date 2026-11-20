@@ -1,0 +1,100 @@
+"""Parserauftrag 4.46: ING-Vorabpauschale als Steuerinformation mit Freistellungsverbrauch (Nutzerauftrag 20.11.2026).
+
+Synthetischer Beleg; keine echten Depot- oder Kontodaten.
+"""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from portman_v10.application.contracts import (
+    AccountIdentifier, AccountInput, CommitImport, DocumentUpload, ImportStart, InstrumentInput, TaxSubjectInput,
+)
+from portman_v10.domain.values import ExactValue
+from portman_v10.infrastructure.import_workflow import ImportWorkflow
+from portman_v10.infrastructure.sqlite_store import SQLiteStore
+from synthetic_pdf import make_text_pdf
+
+ADVANCE = """ING-DiBa
+Vorabpauschale
+ISIN (WKN) IE00BP3QZ825 (A12ATF)
+Wertpapierbezeichnung Muster Welt Momentum
+Nominale 12,34567 Stück
+Vorabpauschale per Stück 0,12345678 EUR
+Ex-Tag 02.01.2026
+Zahltag 02.01.2026
+Gesamtbetrag zu Ihren Gunsten EUR 0,00
+Abrechnungs-IBAN DE11 1111 1111 1111 1111 11
+Direkt-Depot Nr.: 8000000001
+Vorabpauschale gem. § 18 InvStG 1,52 EUR
+abzgl. Teilfreistellungsbetrag 30,00 % 0,46 EUR
+KapSt-pflichtiger Kapitalertrag 1,06 EUR
+Mit Sparer-Pauschbetrag verrechnet -1,06 EUR
+"""
+
+
+class IngAdvanceTaxTest(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.store = SQLiteStore(root / "v10.sqlite")
+        self.store.migrate()
+        self.depot = self.store.save_account(AccountInput(
+            "ING Depot", "position", "depot", "ING", identifiers=(AccountIdentifier("depot_number", "ing", "8000000001"),)), None)
+        self.subject = self.store.save_tax_subject(TaxSubjectInput("ING", "Person A", (self.depot.account_id,), None))
+        self.fund = self.store.save_instrument(InstrumentInput("Muster Welt Momentum", "fund", isin="IE00BP3QZ825"), None)
+        self.workflow = ImportWorkflow(self.store, root)
+        self.addCleanup(self.workflow.close)
+
+    def _import(self):
+        uploaded = self.workflow.upload_document(DocumentUpload("ing-vap.pdf", make_text_pdf(ADVANCE)))
+        job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 10)
+        preview = self.workflow.get_import_preview(job.import_id)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "vap"))
+        return preview
+
+    def _advance(self):
+        return self.store.get_tax_year_overview(2026, self.subject.tax_subject_id).advance_taxes
+
+    def test_import_records_notice_and_exemption_consumption(self):
+        preview = self._import()
+        self.assertEqual([item.review_status for item in preview.items], ["information"])
+        entry, = self._advance()
+        values = {value.subtype: value.amount for value in entry.components}
+        self.assertEqual(values["exemption_order_used"], ExactValue("1.06"))
+        self.assertEqual(entry.depot_account_id, self.depot.account_id)
+        summary = self.store.get_tax_summary(self.subject.tax_subject_id, 2026)
+        self.assertEqual(summary.used, ExactValue("1.06"))
+
+    def test_reparse_adds_missing_notice_for_older_import(self):
+        self._import()
+        with self.store.transaction() as connection:  # Stand vor Parser 0.25.0: keine Steuerinformation gespeichert
+            connection.execute("DELETE FROM instrument_tax_notices")
+        self.assertEqual(self._advance(), ())
+        self.workflow.start_reparse()
+        run = self.workflow.wait_reparse(60)
+        self.assertEqual(dict(run.counts).get("Vorabpauschalen als Steuerinformation angelegt"), 1, run.counts)
+        self.assertEqual(len(self._advance()), 1)
+        self.workflow.start_reparse()
+        self.assertNotIn("Vorabpauschalen als Steuerinformation angelegt", dict(self.workflow.wait_reparse(60).counts))
+
+    def test_reparse_replaces_undated_consumption_with_dated_one(self):
+        """Ein undatierter Verbrauch (älterer Parser) wird ersetzt, statt neben dem datierten als Widerspruch zu stehen."""
+        self._import()
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE tax_consumption_statements SET as_of=NULL")
+        self.assertEqual(self.store.get_tax_summary(self.subject.tax_subject_id, 2026).completeness, "incomplete")
+        self.workflow.start_reparse()
+        self.workflow.wait_reparse(60)
+        connection = self.store.connect()
+        try:
+            rows = connection.execute("SELECT amount_decimal,as_of FROM tax_consumption_statements").fetchall()
+        finally:
+            connection.close()
+        self.assertEqual([tuple(row) for row in rows], [("1.06", "2026-01-02")])
+        summary = self.store.get_tax_summary(self.subject.tax_subject_id, 2026)
+        self.assertEqual((summary.used, summary.completeness), (ExactValue("1.06"), "complete"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -26,6 +26,9 @@ SUBTYPE_LABELS = {
 }
 IDENTIFIER_LABELS = {"iban": "IBAN", "depot_number": "Depotnummer", "account_number": "Kontonummer", "card_number": "Kartennummer",
                      "report_section": "Finanzreport-Abschnitt"}
+# Zusätzliche Kennungen, die die Maske neben der Hauptkennung anlegen kann (Kontext = Bank, wie im Importadapter).
+EXTRA_IDENTIFIER_TYPES = {"cash": (("account_number", "Kontonummer"), ("iban", "IBAN")),
+                          "position": (("depot_number", "Depotnummer"), ("account_number", "Kontonummer"))}
 
 
 class AccountFormError(Exception):
@@ -45,6 +48,8 @@ class AccountForm:
     depot_number: str = ""
     reference_account_id: str = ""
     kept: tuple[tuple[int, str, bool], ...] = ()  # (Index, Anzeige, angehakt)
+    extra_type: str = ""
+    extra_value: str = ""
 
     @property
     def is_cash(self) -> bool:
@@ -113,6 +118,8 @@ def form_from_request(form, current: Account | None) -> AccountForm:
         depot_number=form.get("depot_number", ""),
         reference_account_id=form.get("reference_account_id", ""),
         kept=kept,
+        extra_type=form.get("extra_identifier_type", ""),
+        extra_value=form.get("extra_identifier_value", ""),
     )
 
 
@@ -164,6 +171,17 @@ def account_input_from_form(form, current: Account | None) -> tuple[AccountInput
             raise AccountFormError(f"Für die {label} wird die Bank als Kennungskontext benötigt.")
         # Kontext wie im Parseradapter: Bankname, Vergleich ohne Groß-/Kleinschreibung.
         identifiers.append(AccountIdentifier(primary_identifier_type(subtype), institution.casefold(), primary_value))
+    extra_type = form.get("extra_identifier_type", "").strip()
+    extra_value = form.get("extra_identifier_value", "").strip()
+    if extra_value:
+        allowed = dict(EXTRA_IDENTIFIER_TYPES[kind])
+        if extra_type not in allowed:
+            raise AccountFormError("Bitte eine gültige Art für die weitere Kennung wählen.")
+        if not institution:
+            raise AccountFormError(f"Für die weitere Kennung ({allowed[extra_type]}) wird die Bank als Kennungskontext benötigt.")
+        if extra_type == "iban":
+            extra_value = "".join(extra_value.split()).upper()
+        identifiers.append(AccountIdentifier(extra_type, institution.casefold(), extra_value))
     identifiers = list(dict.fromkeys(identifiers))
     try:
         value = AccountInput(

@@ -66,6 +66,7 @@
         </select></div>
       <div class="field"><label for="instrument-isin">ISIN</label><input id="instrument-isin" name="isin" value="{{ form.isin }}" maxlength="12" autocomplete="off"></div>
       <div class="field"><label for="instrument-wkn">WKN</label><input id="instrument-wkn" name="wkn" value="{{ form.wkn }}" maxlength="6" autocomplete="off"></div>
+      {% if derived_wkn %}<p class="notice" id="derived-wkn" role="status">Vorschlag: WKN <strong>{{ derived_wkn }}</strong> – aus der deutschen ISIN abgeleitet, nicht aus einem Beleg. <button type="submit" class="secondary" name="apply_derived_wkn" value="1" formaction="{{ url_for('suggest_instrument') }}" formnovalidate>WKN übernehmen</button></p>{% endif %}
       {% if form.kept_identifiers %}<p>Weitere Kennungen bleiben unverändert: {{ form.kept_identifiers|join(", ") }}</p>{% endif %}
       <p>ISIN oder WKN ist erforderlich. Der Import ordnet nur über diese Kennungen zu{% if form.return_to %}; nach dem Speichern geht es zurück zur Importseite – für die Zuordnung den Beleg danach erneut zur Vorschau einreichen{% endif %}.</p>
       {% if lookup and lookup.suggestion %}{% set s = lookup.suggestion %}

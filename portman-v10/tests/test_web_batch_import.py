@@ -61,7 +61,7 @@ class WebBatchImportTests(unittest.TestCase):
                                 data={"_csrf_token": self.token if token is None else token, "document_id": list(document_ids)})
 
     def test_home_page_offers_multiple_selection_and_batch_endpoints(self):
-        self.assertIn('type="file" accept="application/pdf,.pdf" multiple required', self.home)
+        self.assertIn('type="file" accept="application/pdf,.pdf,text/csv,.csv" multiple required', self.home)
         self.assertIn('data-documents-url="/documents"', self.home)
         self.assertIn('data-batch-url="/imports/batch"', self.home)
         self.assertIn('id="pdf-folder" type="file" webkitdirectory', self.home)
@@ -84,7 +84,7 @@ class WebBatchImportTests(unittest.TestCase):
         })
         html = response.get_data(as_text=True)
         self.assertEqual(response.status_code, 400)
-        self.assertIn("notiz.txt: Bitte eine Datei mit der Endung .pdf auswählen. Es wurde nichts importiert.", html)
+        self.assertIn("notiz.txt: Bitte eine Datei mit der Endung .pdf oder .csv auswählen. Es wurde nichts importiert.", html)
         self.assertIn(f'value="{self.token}"', html, "Fehlerseite muss erneut absendbar sein")
         self.assertEqual(self._imports(), ())
 

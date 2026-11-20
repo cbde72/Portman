@@ -1,4 +1,4 @@
-"""Sichere, inhaltsadressierte Originalablage für eingehende PDF-Bytes."""
+"""Sichere, inhaltsadressierte Originalablage für eingehende PDF- und CSV-Bytes."""
 from datetime import datetime
 from hashlib import sha256
 import os
@@ -43,7 +43,8 @@ class DocumentStorage:
             shard.resolve().relative_to(self.documents_dir.resolve())
         except ValueError as error:
             raise ApplicationError(ErrorCode.STORAGE_ERROR, "Interner Dokumentordner liegt außerhalb der Ablage") from error
-        final = shard / f"{digest}.pdf"
+        csv_document = is_csv_upload(upload.original_name, upload.content)
+        final = shard / f"{digest}.{'csv' if csv_document else 'pdf'}"
         if final.is_symlink():
             raise ApplicationError(ErrorCode.STORAGE_ERROR, "Interner Dokumentpfad darf kein symbolischer Link sein")
         temporary = self.temporary_dir / f"{uuid4().hex}.tmp"
@@ -60,7 +61,7 @@ class DocumentStorage:
             relative = final.relative_to(self.root).as_posix()
             document, was_duplicate = self.store.register_document(
                 document_id=uuid4().hex, digest=digest, name=_safe_display_name(upload.original_name),
-                relative_path=relative, media_type="application/pdf", imported_at=datetime.now().astimezone().isoformat(),
+                relative_path=relative, media_type="text/csv" if csv_document else "application/pdf", imported_at=datetime.now().astimezone().isoformat(),
             )
             # Bei gleichzeitigem Upload derselben Bytes bleibt die gemeinsame Zieldatei erhalten.
             return document, was_duplicate
@@ -138,6 +139,11 @@ class DocumentStorage:
         if candidate.is_symlink():
             raise OSError("Dokumentdatei darf kein symbolischer Link sein")
         candidate.unlink(missing_ok=True)
+
+
+def is_csv_upload(name: str, content: bytes) -> bool:
+    """V10-183: CSV nur bei Endung .csv und ohne PDF-Signatur; der Parser prüft Kodierung und Aufbau."""
+    return name.replace("\\", "/").rsplit("/", 1)[-1].casefold().endswith(".csv") and not content.startswith(b"%PDF")
 
 
 def _safe_display_name(name: str) -> str:

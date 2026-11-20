@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% set active = "docs_page" %}
+{% block title %}{% if doc %}{{ doc.title }}{% else %}Dokumentation{% endif %}{% endblock %}
+{% block content %}
+  {% if doc %}
+    <p><a href="{{ url_for('docs_page') }}">← Alle Dokumente</a> · <small>{{ doc.name }}</small></p>
+    <article class="doc-body" id="doc-body">{{ doc.html }}</article>
+  {% else %}
+    <h1>Dokumentation</h1>
+    <p>Projektdokumente aus <code>docs/</code> im Stand dieses Arbeitsverzeichnisses (nur lesend).</p>
+    {% if docs %}
+      <table id="doc-list">
+        <thead><tr><th>Dokument</th><th>Datei</th><th>Art</th></tr></thead>
+        <tbody>{% for item in docs %}
+          <tr><td><a href="{{ url_for('doc_page', name=item.name) }}">{{ item.title }}</a></td><td><small>{{ item.name }}</small></td>
+              <td>{{ "Markdown" if item.kind == "md" else "HTML (eigene Seite, ohne Skripte)" }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+    {% else %}<p id="docs-empty">Kein Dokumentationsordner gefunden.</p>{% endif %}
+  {% endif %}
+{% endblock %}

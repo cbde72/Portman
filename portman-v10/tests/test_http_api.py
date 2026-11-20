@@ -58,6 +58,40 @@ class JsonApiTests(unittest.TestCase):
         self.assertEqual(result["body"]["result"]["total_count"], 0)
         self.assertEqual(result["body"]["result"]["data_revision"], self.service.data_revision)
 
+    def test_performance_delivery_and_income_tax_calls_round_trip_through_http(self):
+        """Neue Anwendungsfunktionen (V10-192, V10-209, Steuer zu Erträgen) über den generischen JSON-Vertrag."""
+        bridge = self.call_api("get_performance_bridge", {"api_version": API_VERSION, "arguments": {
+            "date_from": "2025-12-31", "date_to": "2026-06-30", "account_ids": ["demo-depot"]}})
+        self.assertEqual(bridge["status"], "200 OK", bridge["body"])
+        result = bridge["body"]["result"]
+        self.assertEqual((result["date_from"], result["currency"], result["account_ids"]), ("2025-12-31", "EUR", ["demo-depot"]))
+        self.assertEqual([item["category"] for item in result["categories"]][0], "initial_value")
+        invalid = self.call_api("get_performance_bridge", {"api_version": API_VERSION, "arguments": {
+            "date_from": "2026-06-30", "date_to": "2025-12-31"}})
+        self.assertEqual(invalid["body"]["error"]["code"], "VALIDATION_ERROR")
+
+        delivery = self.call_api("record_security_delivery", {"api_version": API_VERSION, "arguments": {"value": {
+            "delivery_id": "http-1", "kind": "inbound", "account_id": "demo-depot", "instrument_id": "demo-fund",
+            "quantity": {"text": "2.5"}, "effective_date": "2026-02-01", "expected_data_revision": self.service.data_revision,
+            "acquisition_cost": {"text": "100"}, "cost_currency": "EUR"}}})
+        self.assertEqual(delivery["status"], "200 OK", delivery["body"])
+        self.assertEqual(delivery["body"]["result"]["quantity"], {"text": "2.5"})
+        listed = self.call_api("list_security_deliveries", {"api_version": API_VERSION, "arguments": {"account_id": "demo-depot"}})
+        self.assertEqual([item["delivery_id"] for item in listed["body"]["result"]], ["http-1"])
+        duplicate = self.call_api("record_security_delivery", {"api_version": API_VERSION, "arguments": {"value": {
+            "delivery_id": "http-1", "kind": "inbound", "account_id": "demo-depot", "instrument_id": "demo-fund",
+            "quantity": {"text": "1"}, "effective_date": "2026-02-01", "expected_data_revision": self.service.data_revision}}})
+        self.assertEqual(duplicate["body"]["error"]["code"], "POSSIBLE_DUPLICATE")
+        deleted = self.call_api("delete_security_delivery", {"api_version": API_VERSION, "arguments": {
+            "delivery_id": "http-1", "expected_data_revision": self.service.data_revision}})
+        self.assertEqual(deleted["body"]["result"], self.service.data_revision)
+
+        status = self.call_api("get_income_tax_status", {"api_version": API_VERSION, "arguments": {"event_id": "synthetic-dividend-001"}})
+        self.assertTrue(status["body"]["result"]["is_income"])
+        confirmed = self.call_api("set_income_tax_confirmation", {"api_version": API_VERSION, "arguments": {
+            "event_id": "synthetic-dividend-001", "confirmed": True, "expected_data_revision": self.service.data_revision}})
+        self.assertTrue(confirmed["body"]["result"]["confirmed_no_tax"], confirmed["body"])
+
     def test_version_and_unknown_method_have_stable_error_envelopes(self):
         wrong_version = self.call_api("check_integrity", {"api_version": "2", "arguments": {}})
         self.assertEqual(wrong_version["status"], "400 Bad Request")

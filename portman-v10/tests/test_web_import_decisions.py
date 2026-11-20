@@ -305,6 +305,39 @@ class ImportDecisionFeedbackTests(unittest.TestCase):
         self.assertEqual(committed.status_code, 303, committed.get_data(as_text=True))
         self.assertEqual(self._events(), 1, "Ergänzungsbeleg erzeugt keinen zweiten Vorgang")
 
+    def test_link_all_assigns_each_unique_target_as_second_document(self):
+        job_url, import_id, item = self._reimport_same_pdf()
+        before = self.client.get(job_url, base_url=BASE_URL).get_data(as_text=True)
+        self.assertIn("Alle 1 als Zweitbeleg zuordnen</button>", before)
+        revision = self.workflow.get_import_preview(import_id).revision
+        response = self.client.post(f"/imports/{import_id}/accept-all", base_url=BASE_URL, headers=self.headers, data={
+            "_csrf_token": self.token, "preview_revision": revision, "mode": "link"})
+        self.assertEqual(response.status_code, 303, response.get_data(as_text=True))
+        decisions = self.workflow.get_import_preview(import_id).decisions
+        self.assertEqual([(value.decision.decision, value.decision.target_id) for value in decisions],
+                         [("link", item.conflicts[0].related_event_id)])
+        after = self.client.get(job_url, base_url=BASE_URL).get_data(as_text=True)
+        self.assertNotIn("als Zweitbeleg zuordnen</button>", after)
+        committed = self.client.post(f"/imports/{import_id}/commit", base_url=BASE_URL, headers=self.headers, data={
+            "_csrf_token": self.token, "preview_revision": self.workflow.get_import_preview(import_id).revision,
+            "request_id": "web-link-all"})
+        self.assertEqual(committed.status_code, 303, committed.get_data(as_text=True))
+        self.assertEqual(self._events(), 1, "Zweitbeleg erzeugt keinen zweiten Vorgang")
+
+    def test_link_all_leaves_candidates_sharing_one_target_for_individual_choice(self):
+        job_url, import_id, item = self._reimport_same_pdf()
+        preview = self.workflow.get_import_preview(import_id)
+        twin = replace(item, candidate_id=item.candidate_id + "-zwilling")
+        self.store.replace_import_preview_items(import_id, preview.revision,
+                                                encode_preview(replace(preview, items=(item, twin))))
+        html = self.client.get(job_url, base_url=BASE_URL).get_data(as_text=True)
+        self.assertNotIn("als Zweitbeleg zuordnen</button>", html.replace("Als Zweitbeleg", ""))
+        revision = self.workflow.get_import_preview(import_id).revision
+        response = self.client.post(f"/imports/{import_id}/accept-all", base_url=BASE_URL, headers=self.headers, data={
+            "_csrf_token": self.token, "preview_revision": revision, "mode": "link"})
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(self.workflow.get_import_preview(import_id).decisions, ())
+
     def test_accept_does_not_clear_a_duplicate_hint(self):
         job_url, import_id, item = self._reimport_same_pdf()
         self.client.post(f"/imports/{import_id}/review", base_url=BASE_URL, headers=self.headers, data={

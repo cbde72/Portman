@@ -162,13 +162,39 @@ class WebTaxTests(unittest.TestCase):
         self.assertIn("unvollständig", section)
         missing = section[section.index('id="tax-missing-details"'):]
         self.assertIn("In Anspruch genommener Freistellungsauftrag", missing[:400], "durchgehend unbekannt: als Hinweis")
-        notices = section[section.index('id="tax-notices"'):]
+        # Nutzerauftrag 20.11.2026: Mitteilungen im aufklappbaren Monat (Zuflussmonat), standardmäßig zu.
+        self.assertIn('<details class="tax-month" id="tax-month-2">', section)
+        self.assertNotIn("Einzelne Steuermitteilungen", section)
+        notices = section[section.index('id="tax-notices-2"'):]
         self.assertIn("/transactions/event-1", notices)
         self.assertIn("3.82 EUR", notices)
         self.assertIn("unbekannt", notices)
         advance = section[section.index('id="tax-advance"'):]
         self.assertIn("Depot comdirect", advance)
         self.assertIn("37.75 EUR", advance)
+
+    def test_overview_per_subject_is_collapsed_and_unassigned_accounts_are_named(self):
+        """Nutzerauftrag 20.11.2026: Freistellung je Bank/Steuerbezug eingeklappt; Konten ohne Bezug als Hinweis; KiSt-Einstellung."""
+        from portman_v10.application.contracts import TaxComponentValue, TaxNoticeEntry, TaxYearOverview
+
+        ing = self.store.save_account(AccountInput("Depot ING", "position", "depot", "ING"), None)
+        response = self._post("/tax", {"bank_owner_context": "comdirect – Einzelperson", "owner_label": "Test Person",
+                                       "account_ids": [self.giro.account_id, self.depot.account_id], "no_church_tax": "1"})
+        self.assertEqual(response.status_code, 303)
+        subject = self.workflow.list_tax_subjects().items[0]
+        self.assertTrue(subject.no_church_tax)
+        notice = TaxNoticeEntry("event-ing", date(2026, 2, 18), "DIVIDEND", "Ertrag", (), (ing.account_id,), (), (
+            TaxComponentValue("tax", "CAPITAL_GAINS_TAX", "EUR", ExactValue("0")),))
+        overview = TaxYearOverview(2026, None, (), (notice,), (), False, 3)
+        with patch.object(self.workflow, "get_tax_year_overview", return_value=overview):
+            html = self._get("/tax?year=2026")
+        self.assertIn(f'<details class="section-fold tax-subject-fold" id="tax-fold-{subject.tax_subject_id}">', html)
+        self.assertIn("keine KiSt", html)
+        self.assertIn('<details class="section-fold" id="tax-fold-all">', html)
+        self.assertIn("ohne Steuerbezug: Depot ING", html)
+        self.assertLess(html.index('id="tax-subject-list"'), html.index('id="tax-fold-all"'), "Aufträge zuerst")
+        detail = self._get(f"/tax/{subject.tax_subject_id}?year=2026")
+        self.assertIn('name="no_church_tax" value="1" checked', detail)
 
     def test_tax_year_overview_shows_core_month_totals(self):
         """Monatsansicht: Zeile je Monat aus TaxYearOverview.months; unbekannt/unvollständig sichtbar markiert, nie 0."""
@@ -183,7 +209,7 @@ class WebTaxTests(unittest.TestCase):
         with patch.object(self.workflow, "get_tax_year_overview", return_value=overview):
             html = self._get("/tax?year=2026")
         months = html[html.index('id="tax-months"'):]
-        months = months[:months.index("</table>")]
+        months = months[:months.index("Monat des Zuflusses")]
         self.assertIn("Ertrag brutto", months)
         march = months[months.index("März"):months.index("Mai")]
         self.assertIn("3.82 EUR", march)

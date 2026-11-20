@@ -66,6 +66,38 @@
     legend { font-weight: 600; padding: 0 .4rem; }
     details { margin: .75rem 0 0; }
     summary { cursor: pointer; color: var(--accent); font-weight: 500; }
+    details.depot-fold > summary h2 { display: inline; margin: 0; }
+    details.depot-fold { margin: 1.5rem 0 0; }
+    details.section-fold > summary h2 { display: inline; margin: 0; }
+    details.section-fold { margin: 1.5rem 0 0; }
+    details.section-fold > summary { cursor: pointer; }
+    details.table-fold { margin: .75rem 0 0; }
+    details.table-fold > summary { cursor: pointer; }
+    details.table-fold > summary h3 { display: inline; margin: 0; }
+    .table-fold-title { font-weight: 600; }
+    table.performance-bridge tr.bridge-total td { font-weight: 600; border-top: 2px solid var(--border); }
+    table.bridge-detail { margin: .4rem 0 0 1rem; font-size: .92em; }
+    .pay-bar { display: flex; align-items: center; gap: .5rem; margin: .15rem 0; }
+    .pay-bar-label { width: 6rem; font-variant-numeric: tabular-nums; }
+    .pay-bar-track { flex: 1; background: var(--surface-2); border-radius: 4px; height: 1rem; }
+    .pay-bar-fill { background: var(--accent); height: 1rem; border-radius: 4px; }
+    .pay-bar-value { width: 9rem; text-align: right; font-variant-numeric: tabular-nums; }
+    .mode-switch a[aria-current] { font-weight: 700; text-decoration: none; }
+    .doc-body { max-width: 72rem; }
+    .doc-body table { font-size: .9em; }
+    .doc-body pre { overflow-x: auto; background: var(--surface-2); padding: .6rem; border-radius: var(--radius); }
+    .table-scroll { overflow-x: auto; }
+    .muted { color: var(--muted); }
+    details.income-year { margin: .75rem 0 0; }
+    .report-chart { margin: .5rem 0; max-width: 46rem; }
+    .report-chart svg { width: 100%; height: auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+    .chart-line { fill: none; stroke: var(--accent); stroke-width: 2; }
+    .chart-dot { fill: var(--accent); }
+    .chart-axis { stroke: var(--border); }
+    .chart-label { fill: var(--muted); font-size: 11px; }
+    .chart-marker { stroke-width: 1; stroke-dasharray: 3 3; }
+    .chart-buy, .chart-legend-buy { stroke: #2f855a; color: #2f855a; }
+    .chart-sell, .chart-legend-sell { stroke: #c53030; color: #c53030; }
 
     /* Hinweise */
     .banner, .error, .warning, .notice { border-radius: var(--radius); padding: .75rem 1rem; margin: 0 0 1rem; border: 1px solid transparent; border-left-width: .3rem; }
@@ -166,6 +198,20 @@
     .table-wrap, table { width: 100%; }
     table { border-collapse: separate; border-spacing: 0; margin: .5rem 0 1.25rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
     thead th { position: sticky; top: var(--header-offset, 3.4rem); z-index: 2; }
+    /* In seitlich scrollenden Tabellen richtet sich „sticky“ an der Tabelle aus; der Seitenabstand würde den Kopf
+       über die ersten Zeilen schieben (Nutzerbefund 20.11.2026). Dort bleibt der Kopf als erste Zeile stehen. */
+    .table-scroll thead th { position: static; }
+    .tax-months { overflow-x: auto; margin: .5rem 0 1.25rem; }
+    .tax-month-row { display: grid; grid-template-columns: minmax(8rem, 1.2fr) repeat(var(--tax-month-columns, 6), minmax(7rem, 1fr));
+                     gap: .75rem; padding: .45rem .75rem; border-bottom: 1px solid var(--border); min-width: 52rem; }
+    .tax-month-row > .amount { white-space: normal; overflow-wrap: anywhere; }
+    .tax-month-head { background: var(--surface-2); font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
+    .tax-month > summary { cursor: pointer; list-style: none; }
+    .tax-month > summary::-webkit-details-marker { display: none; }
+    .tax-month > summary > span:first-child::before { content: "▸ "; color: var(--muted); }
+    .tax-month[open] > summary > span:first-child::before { content: "▾ "; }
+    .tax-month[open] > summary { background: var(--surface-2); }
+    .tax-month .table-scroll { padding: 0 .75rem; }
     thead th:first-child { border-top-left-radius: var(--radius); }
     thead th:last-child { border-top-right-radius: var(--radius); }
     tbody tr:last-child td:first-child { border-bottom-left-radius: var(--radius); }
@@ -244,8 +290,8 @@
       <symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></symbol>
     </defs>
   </svg>
-  {% set nav_items = [("index", "Import"), ("imports_page", "Importe"), ("overview_page", "Übersicht"), ("transactions_page", "Buchungen"), ("depots_page", "Depots"), ("accounts_page", "Konten & Depots"), ("instruments_page", "Instrumente"), ("categories_page", "Kategorien"), ("transfers_page", "Überträge"), ("assignments_page", "Belege"), ("tax_page", "Freistellung")] %}
-  {% set nav_icons = {"index": "upload", "imports_page": "list", "overview_page": "grid", "transactions_page": "rows", "depots_page": "grid", "accounts_page": "wallet", "instruments_page": "tag", "categories_page": "list", "transfers_page": "rows", "assignments_page": "list", "tax_page": "wallet"} %}
+  {% set nav_items = [("index", "Import"), ("imports_page", "Importe"), ("overview_page", "Übersicht"), ("transactions_page", "Buchungen"), ("depots_page", "Depots"), ("income_page", "Erträge"), ("performance_page", "Berechnung"), ("payments_page", "Zahlungen"), ("accounts_page", "Konten & Depots"), ("instruments_page", "Instrumente"), ("categories_page", "Kategorien"), ("transfers_page", "Überträge"), ("assignments_page", "Belege"), ("tax_page", "Freistellung"), ("docs_page", "Doku")] %}
+  {% set nav_icons = {"index": "upload", "imports_page": "list", "overview_page": "grid", "transactions_page": "rows", "depots_page": "grid", "income_page": "wallet", "performance_page": "grid", "payments_page": "wallet", "accounts_page": "wallet", "instruments_page": "tag", "categories_page": "list", "transfers_page": "rows", "assignments_page": "list", "tax_page": "wallet", "docs_page": "list"} %}
   <header class="app-header">
     <div class="app-header-inner">
       <a class="brand" href="{{ url_for('index') }}">Portman <span>V10</span></a>

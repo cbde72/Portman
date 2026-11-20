@@ -31,7 +31,7 @@
       <a class="tile" id="tile-depot-{{ tile.account_id }}" href="{{ url_for('account_detail', account_id=tile.account_id, date=as_of) }}#holdings">
         <span class="tile-label">{{ tile.name }}</span>
         <span class="tile-value">{{ tile.value }} <small>{{ tile.currency }}</small></span>
-        <span class="tile-note">{% if tile.report_as_of %}Kurswert laut Finanzreport vom {{ tile.report_as_of }}{% else %}Kurswert ohne Finanzreport{% endif %}{% if tile.flag %} · <span class="check-point">{{ tile.unavailable }} Position{% if tile.unavailable != 1 %}en{% endif %} ohne Kurswert</span>{% endif %}</span>
+        <span class="tile-note">{% if tile.report_as_of %}Kurswert laut Depotauszug vom {{ tile.report_as_of }}{% else %}Kurswert ohne Depotauszug{% endif %}{% if tile.flag %} · <span class="check-point">{{ tile.unavailable }} Position{% if tile.unavailable != 1 %}en{% endif %} ohne Kurswert</span>{% endif %}</span>
       </a>
     {% endfor %}
     {% if position_tile %}

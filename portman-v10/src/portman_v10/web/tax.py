@@ -31,7 +31,8 @@ def subject_input_from_form(form) -> TaxSubjectInput:
     try:
         expected = int(form["expected_revision"]) if subject_id else None
         return TaxSubjectInput(form.get("bank_owner_context", "").strip(), form.get("owner_label", "").strip(),
-                               tuple(form.getlist("account_ids")), expected, subject_id)
+                               tuple(form.getlist("account_ids")), expected, subject_id,
+                               no_church_tax=form.get("no_church_tax") == "1")
     except KeyError as error:
         raise TaxFormError("Revision fehlt; bitte Seite neu laden.") from error
     except ValueError as error:

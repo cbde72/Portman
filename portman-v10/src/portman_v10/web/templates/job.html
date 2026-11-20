@@ -69,7 +69,7 @@
       <h3>{{ document.name }}</h3>
       <p>{{ document.document_type or "Dokumenttyp noch nicht erkannt" }} {{ status_badge(document.status, status_labels.get(document.status, document.status)) }}</p>
       <p>Parser: {{ document.parser_package_version or "Unbekannt" }} · Handler: {{ document.handler_id or "Keiner" }} · Schema: {{ document.parser_schema_version or "Unbekannt" }}</p>
-      <p><a href="{{ url_for('open_document', document_id=document.document_id) }}" target="_blank" rel="noopener">Original-PDF öffnen</a></p>
+      <p><a href="{{ url_for('open_document', document_id=document.document_id) }}" target="_blank" rel="noopener">Originalbeleg öffnen</a></p>
       {% if document.status == "unsupported" %}<p class="warning">{% if "Parser noch nicht ausführbar" in document.warning_messages|join(" ") %}Parser noch nicht ausführbar; dieser Handler liefert nur Metadaten.{% else %}Dieser Dokumenttyp ist für die V10-Vorschau nicht freigegeben. Es wurde keine Bewegung erkannt oder erzeugt.{% endif %}</p>{% endif %}
       {% if document.error_code %}<p class="error">{{ document.error_code.value }}: {{ document.warning_messages|join("; ") }}</p>{% endif %}
       {% for warning in document.warning_messages %}<p class="warning">{{ warning }}</p>{% endfor %}
@@ -81,11 +81,12 @@
 
   <h2>Erkannte Vorschauwerte</h2>
   {% if has_preview %}<p>Prüfsumme: Vorschauversion {{ preview_revision }} · Kandidaten {{ summary.events }} · Geldbewegungen {{ summary.cash }} · Mengenbewegungen {{ summary.quantity }} · offene Konflikte/Zuordnungen {{ summary.unresolved }}</p>{% endif %}
-  {% if (bulk.unmatched or bulk.snapshots) and not commit_report and job.state == 'needs_review' and not stale_preview %}
+  {% if (bulk.unmatched or bulk.snapshots or bulk.links) and not commit_report and job.state == 'needs_review' and not stale_preview %}
     <form id="accept-all-form" class="card" method="post" action="{{ url_for('accept_all_candidates', import_id=job.import_id) }}">
       <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="preview_revision" value="{{ preview_revision }}">
       {% if bulk.unmatched %}<button type="submit" name="mode" value="unmatched" data-confirm-button="{{ bulk.unmatched }} referenzlose Reportzeilen als neue Buchungen vormerken? Nur bestätigen, wenn keine davon bereits gebucht ist.">Alle {{ bulk.unmatched }} referenzlosen Reportzeilen als neue Buchung übernehmen</button>{% endif %}
+      {% if bulk.links %}<button type="submit" name="mode" value="link" id="link-all-secondary" data-confirm-button="{{ bulk.links }} Belege jeweils ihrer einzigen passenden Zielbuchung als Zweitbeleg zuordnen? Es wird nichts neu gebucht.">Alle {{ bulk.links }} als Zweitbeleg zuordnen</button>{% endif %}
       {% if bulk.snapshots %}<button type="submit" name="mode" value="snapshots" id="accept-all-snapshots" data-confirm-button="{{ bulk.snapshots }} Depotbestände laut Finanzreport als belegten Stand annehmen?">Alle {{ bulk.snapshots }} Depotbestände laut Report annehmen</button>{% endif %}
       <small>Gebucht wird erst mit „Übernehmen“ unten. Einzelne vorher ignorieren oder danach umentscheiden ist möglich.</small>
     </form>

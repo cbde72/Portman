@@ -44,6 +44,33 @@
     {% endif %}
   {% endif %}
 
+  {% if income_tax %}
+    <h2 id="income-tax">Steuer zum Ertrag</h2>
+    {% if income_tax.saved == "1" %}<p class="notice" role="status" id="income-tax-saved">Bestätigt: keine Steuer einbehalten.</p>{% endif %}
+    {% if income_tax.saved == "0" %}<p class="notice" role="status" id="income-tax-cleared">Bestätigung aufgehoben; die Steuer gilt wieder als unbekannt.</p>{% endif %}
+    {% if income_tax.error %}<p class="error" role="alert" id="income-tax-error">{{ income_tax.error }}</p>{% endif %}
+    {% if income_tax.status.tax_documented %}
+      <p id="income-tax-state">Steuer laut Abrechnung bzw. Steuermitteilung belegt (fehlende Steuer = 0 laut Beleg).</p>
+    {% elif income_tax.status.confirmed_no_tax %}
+      <p id="income-tax-state"><strong>Keine Steuer einbehalten</strong> (manuell bestätigt am {{ income_tax.status.confirmed_at[:10] }}).</p>
+      <form method="post" action="{{ url_for('set_income_tax', event_id=income_tax.status.event_id) }}" id="income-tax-form" class="toolbar">
+        <input type="hidden" name="_csrf_token" value="{{ income_tax.csrf_token }}">
+        <input type="hidden" name="expected_data_revision" value="{{ income_tax.status.data_revision }}">
+        <input type="hidden" name="confirm" value="0">
+        <button type="submit">Bestätigung aufheben</button>
+      </form>
+    {% else %}
+      <p id="income-tax-state"><span class="check-point">Steuer unbekannt</span> – zu diesem Ertrag liegt keine Abrechnung oder Steuermitteilung vor. In der Performance-Berechnung zählt er netto und ist als unvollständig markiert.</p>
+      <form method="post" action="{{ url_for('set_income_tax', event_id=income_tax.status.event_id) }}" id="income-tax-form" class="toolbar">
+        <input type="hidden" name="_csrf_token" value="{{ income_tax.csrf_token }}">
+        <input type="hidden" name="expected_data_revision" value="{{ income_tax.status.data_revision }}">
+        <input type="hidden" name="confirm" value="1">
+        <button type="submit">Keine Steuer einbehalten – bestätigen</button>
+        <small>Nur bestätigen, wenn sicher keine Steuer abgezogen wurde (z. B. Freistellungsauftrag). Sonst Abrechnung importieren.</small>
+      </form>
+    {% endif %}
+  {% endif %}
+
   {% if category %}
     <h2 id="category">Kategorie</h2>
     {% if category.saved %}<p class="notice" role="status">Kategorie gespeichert.</p>{% endif %}

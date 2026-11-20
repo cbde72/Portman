@@ -43,29 +43,28 @@
     </div>
     {% if tax.months %}
       <h3>Nach Monaten</h3>
-      <div class="table-scroll">
-      <table id="tax-months">
-        <thead><tr><th>Monat</th>{% for label in tax.month_columns %}<th class="amount">{{ label }}</th>{% endfor %}</tr></thead>
-        <tbody>{% for row in tax.months %}
-          <tr><td>{{ row.name }}</td>{% for value in row.cells %}<td class="amount">{% if value.flag %}<span class="check-point">{{ value.text }}</span>{% else %}{{ value.text }}{% endif %}</td>{% endfor %}</tr>
-        {% endfor %}</tbody>
-      </table>
+      <div id="tax-months" class="tax-months" style="--tax-month-columns: {{ tax.month_columns|length }}">
+        <div class="tax-month-row tax-month-head"><span>Monat</span>{% for label in tax.month_columns %}<span class="amount">{{ label }}</span>{% endfor %}</div>
+        {% for row in tax.months %}
+          <details class="tax-month" id="tax-month-{{ row.month }}">
+            <summary class="tax-month-row"><span>{{ row.name }}{% if row.notices %} <small>({{ row.notices|length }})</small>{% endif %}</span>{% for value in row.cells %}<span class="amount">{% if value.flag %}<span class="check-point">{{ value.text }}</span>{% else %}{{ value.text }}{% endif %}</span>{% endfor %}</summary>
+            {% if row.notices %}
+              <div class="table-scroll">
+              <table class="tax-notices" id="tax-notices-{{ row.month }}">
+                <thead><tr><th>Datum</th><th>Wertpapier</th><th>Vorgang</th>{% for label in tax.columns %}<th class="amount">{{ label }}</th>{% endfor %}<th>Beleg</th></tr></thead>
+                <tbody>{% for notice in row.notices %}
+                  <tr><td><a href="{{ notice.url }}">{{ notice.date }}</a></td><td>{{ notice.instruments }}</td><td>{{ notice.kind }}</td>
+                    {% for value in notice.cells %}<td class="amount">{% if value == "unbekannt" %}<span class="check-point">unbekannt</span>{% else %}{{ value }}{% endif %}</td>{% endfor %}
+                    <td>{% for link in notice.documents %}<a href="{{ link }}">PDF</a>{% if not loop.last %} · {% endif %}{% endfor %}</td></tr>
+                {% endfor %}</tbody>
+              </table>
+              </div>
+            {% else %}<p><small>Keine einzelne Steuermitteilung in diesem Monat (nur Vorabpauschale).</small></p>{% endif %}
+          </details>
+        {% endfor %}
       </div>
-      <p><small>Monat des Zuflusses (Vorabpauschale: Zuflussdatum); dieselben exakten Summen wie oben, nur nach Monaten getrennt.</small></p>
-    {% endif %}
-    {% if tax.notices %}
-      <h3>Einzelne Steuermitteilungen ({{ tax.notices|length }}{% if tax.truncated %}+{% endif %})</h3>
-      {% if tax.truncated %}<p class="warning">Es gibt weitere Mitteilungen; die Summen oben enthalten alle.</p>{% endif %}
-      <div class="table-scroll">
-      <table id="tax-notices">
-        <thead><tr><th>Datum</th><th>Wertpapier</th><th>Vorgang</th>{% for label in tax.columns %}<th class="amount">{{ label }}</th>{% endfor %}<th>Beleg</th></tr></thead>
-        <tbody>{% for row in tax.notices %}
-          <tr><td><a href="{{ row.url }}">{{ row.date }}</a></td><td>{{ row.instruments }}</td><td>{{ row.kind }}</td>
-            {% for value in row.cells %}<td class="amount">{% if value == "unbekannt" %}<span class="check-point">unbekannt</span>{% else %}{{ value }}{% endif %}</td>{% endfor %}
-            <td>{% for link in row.documents %}<a href="{{ link }}">PDF</a>{% if not loop.last %} · {% endif %}{% endfor %}</td></tr>
-        {% endfor %}</tbody>
-      </table>
-      </div>
+      {% if tax.truncated %}<p class="warning">Es gibt weitere Mitteilungen; die Summen enthalten alle, die Monatslisten nur die ersten.</p>{% endif %}
+      <p><small>Monat des Zuflusses (Vorabpauschale: Zuflussdatum); dieselben exakten Summen wie oben. Monat aufklappen für die einzelnen Steuermitteilungen.</small></p>
     {% endif %}
     {% if tax.advance %}
       <h3>Vorabpauschalen {{ tax.year }} ({{ tax.advance|length }})</h3>

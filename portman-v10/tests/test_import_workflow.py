@@ -23,8 +23,8 @@ from portman_v10.application.contracts import (
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.parser_adapter import PortmanParserAdapter
 from portman_v10.infrastructure.sqlite_store import (
-    AcquisitionLotInput, ComponentInput, EventDocumentInput, EventInput, LotAllocationInput, PersistedEventInput, _valid_isin,
-    PositionInput, SQLiteStore,
+    AcquisitionLotInput, ComponentInput, EventDocumentInput, EventInput, IN_DOCUMENT_DUPLICATE_MESSAGE, LotAllocationInput,
+    PersistedEventInput, _valid_isin, PositionInput, SQLiteStore,
 )
 from portman_v10.domain.values import ExactValue
 from synthetic_pdf import make_text_pdf
@@ -1757,6 +1757,63 @@ Verwahrart: Girosammelverwahrung"""
         reimported = self.workflow.commit_import(CommitImport(repeat_job.import_id, repeat_preview.revision, "rollback-source-reimport"))
         self.assertEqual(len(reimported.created_event_ids), 1)
         self.assertEqual(self.workflow.get_document(uploaded.document.document_id).content, make_text_pdf(COMDIRECT_BUY))
+
+    def _committed_import_for_rollback_preview(self, request_id):
+        _, job, preview = self._ready_preview()
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, request_id))
+        return job.import_id
+
+    def test_rollback_preview_computes_impact_without_holding_the_write_lock(self):
+        import sqlite3
+
+        import_id = self._committed_import_for_rollback_preview("rollback-preview-no-lock")
+        original = SQLiteStore._rollback_impact
+        written = []
+
+        def impact_while_other_writer_runs(connection, import_ids):
+            # Nutzerbefund 17. November 2026: „Vorschau verwerfen“ scheiterte mit „database is locked“,
+            # während eine Rücknahmevorschau rechnete. Ein anderer Schreiber muss sofort durchkommen.
+            other = sqlite3.connect(self.store.path, isolation_level=None, timeout=0.1)
+            try:
+                other.execute("BEGIN IMMEDIATE")
+                other.execute("DELETE FROM rollback_plans WHERE 0")
+                other.execute("COMMIT")
+                written.append(True)
+            finally:
+                other.close()
+            return original(connection, import_ids)
+
+        with patch.object(SQLiteStore, "_rollback_impact", staticmethod(impact_while_other_writer_runs)):
+            plan = self.workflow.preview_rollback(RollbackSelection((import_id,)))
+        self.assertEqual(written, [True])
+        self.assertTrue(plan.affected_event_ids)
+        connection = self.store.connect()
+        try:
+            self.assertEqual(connection.execute("SELECT data_revision FROM rollback_plans WHERE plan_id=?",
+                                                (plan.plan_id,)).fetchone()[0], plan.revision)
+        finally:
+            connection.close()
+
+    def test_rollback_preview_is_refused_when_data_changes_during_computation(self):
+        import_id = self._committed_import_for_rollback_preview("rollback-preview-stale")
+        original = SQLiteStore._rollback_impact
+
+        def impact_with_concurrent_change(connection, import_ids):
+            result = original(connection, import_ids)
+            with self.store.transaction() as writer:
+                writer.execute("UPDATE app_state SET data_revision=data_revision+1 WHERE singleton=1")
+            return result
+
+        with patch.object(SQLiteStore, "_rollback_impact", staticmethod(impact_with_concurrent_change)):
+            with self.assertRaises(ApplicationError) as stale:
+                self.workflow.preview_rollback(RollbackSelection((import_id,)))
+        self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
+        connection = self.store.connect()
+        try:
+            self.assertEqual(connection.execute("SELECT count(*) FROM rollback_plans").fetchone()[0], 0,
+                             "Ein während der Berechnung veralteter Plan wird nicht gespeichert")
+        finally:
+            connection.close()
 
     def test_rollback_preview_execution_replay_staleness_and_reopen(self):
         from datetime import date
@@ -5122,6 +5179,99 @@ Depotgesamtwert 20,00 EUR"""
         self.assertEqual(committed.linked_event_ids, ("booking-date-exact",))
         self.assertEqual(len(committed.created_event_ids), 1)
 
+    def test_nearby_cash_booking_with_other_purpose_is_separate_booking(self):
+        from dataclasses import replace
+
+        # Mehrere gleich hohe Sparraten an Nachbartagen, jede mit eigenem Verwendungszweck.
+        with self.store.transaction() as connection:
+            for event_id, booking_date, purpose in (
+                    ("near-rate-1", "2026-06-29", "Sparrate Aus Kauf bei Tankstelle SEQ0001"),
+                    ("near-rate-2", "2026-06-30", "Sparrate Aus Kauf bei Supermarkt SEQ0002")):
+                connection.execute(
+                    "INSERT INTO events(event_id,kind,booking_date,purpose,completeness,revision) "
+                    "VALUES(?,'CASH_BOOKING',?,?,'complete',1)", (event_id, booking_date, purpose))
+                connection.execute(
+                    "INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,effective_date) "
+                    "VALUES(?,?,?,'EUR','-0.4',?)", (f"{event_id}-position", event_id, self.cash.account_id, booking_date))
+
+        source = ("comdirect\nFinanzreport Nr. 140 per 01.07.2026\nGirokonto DE00000000000000000001\n"
+                  "01.07.2026 01.07.2026 Kartenzahlung -0,40")
+        uploaded = self._upload(source, "finanzreport-nearby-purpose.pdf")
+        job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 10)
+        parsed, = self.workflow.get_import_preview(job.import_id).items
+        self.assertEqual((parsed.movements[0].amount.text, parsed.movements[0].date.isoformat()), ("-0.4", "2026-07-01"))
+
+        def classify(purpose):
+            item, = self.workflow._classify_candidates((replace(parsed, purpose=purpose, conflicts=(), warnings=()),))
+            return item
+
+        other = classify("Sparrate Aus Kauf bei Bäckerei SEQ0003")
+        self.assertEqual(other.conflicts, (), "Abweichender Verwendungszweck an Nachbartagen ist eine eigene Buchung")
+        self.assertIn("FINANZREPORT_NO_MATCH", {warning.code for warning in other.warnings})
+
+        same = classify("sparrate  aus Kauf bei Tankstelle SEQ0001")
+        self.assertEqual([conflict.related_event_id for conflict in same.conflicts], ["near-rate-1"],
+                         "Gleicher Verwendungszweck an anderem Datum bleibt Prüffall")
+        self.assertIn("abweichendem Datum", same.conflicts[0].message)
+
+        unknown = classify(None)
+        self.assertEqual(sorted(conflict.related_event_id for conflict in unknown.conflicts), ["near-rate-1", "near-rate-2"],
+                         "Fehlender Verwendungszweck ist unbekannt, kein Unterschied")
+
+    def _three_equal_statement_rows(self, name):
+        """Ein Auszug mit dreimal derselben Zeile (Parser liefert hier je Zeile einen Kandidaten, wie beim ING-Auszug)."""
+        from portman_v10.infrastructure.preview_codec import encode_preview
+
+        source = ("comdirect\nFinanzreport Nr. 141 per 01.07.2026\nGirokonto DE00000000000000000001\n"
+                  "01.07.2026 01.07.2026 Gutschrift Max Muster +1.000,00")
+        uploaded = self._upload(source, name)
+        job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 10)
+        preview = self.workflow.get_import_preview(job.import_id)
+        parsed, = preview.items
+        rows = tuple(replace(parsed, candidate_id=f"{parsed.candidate_id}-{index}", conflicts=(), disposition="new",
+                             warnings=tuple(value for value in parsed.warnings if value.code != "FINANZREPORT_NO_MATCH"))
+                     for index in range(3))
+        classified = self.workflow._classify_candidates(rows, job.import_id)
+        self.store.replace_import_preview_items(job.import_id, preview.revision, encode_preview(replace(preview, items=classified)))
+        return job, self.workflow.get_import_preview(job.import_id)
+
+    def test_equal_rows_in_one_statement_can_each_be_accepted_explicitly(self):
+        # Nutzerauftrag 17. November 2026: drei gleiche Gutschriften im selben Auszug, keine vorhandene Buchung.
+        job, preview = self._three_equal_statement_rows("three-equal-rows.pdf")
+        self.assertEqual(len(preview.items), 3)
+        self.assertTrue(all(any(conflict.message == IN_DOCUMENT_DUPLICATE_MESSAGE for conflict in item.conflicts)
+                            for item in preview.items))
+        review = self.workflow.get_import_review_state(job.import_id)
+        for state in review.items:
+            self.assertIn("accept_unmatched", state.allowed_actions)
+            self.assertIsNone(state.automatic_action, "nie automatisch")
+            self.assertFalse(state.bulk_unmatched, "nie per Sammelaktion")
+        self.assertFalse(review.commit_ready)
+        with self.assertRaises(ApplicationError):
+            self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "equal-rows-undecided"))
+
+        first, second, third = preview.items
+        revision = preview.revision
+        for item, action in ((first, "accept_unmatched"), (second, "accept_unmatched"), (third, "ignore")):
+            revision = self.workflow.resolve_import_item(
+                job.import_id, ConflictDecision(item.candidate_id, action, candidate_revision=item.revision), revision).revision
+        self.assertTrue(self.workflow.get_import_review_state(job.import_id).commit_ready)
+        report = self.workflow.commit_import(CommitImport(job.import_id, revision, "equal-rows-two-accepted"))
+        self.assertEqual(len(report.created_event_ids), 2, "zwei angenommene Zeilen = zwei eigene Buchungen")
+        self.assertEqual(report.linked_event_ids, ())
+
+    def test_equal_statement_rows_with_existing_booking_are_not_offered_for_acceptance(self):
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO events(event_id,kind,booking_date,purpose,completeness,revision) "
+                               "VALUES('existing-transfer','CASH_BOOKING','2026-07-01','Gutschrift Max Muster','complete',1)")
+            connection.execute("INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,effective_date) "
+                               "VALUES('existing-transfer-position','existing-transfer',?,'EUR','1000','2026-07-01')",
+                               (self.cash.account_id,))
+        job, _preview = self._three_equal_statement_rows("three-equal-rows-existing.pdf")
+        for state in self.workflow.get_import_review_state(job.import_id).items:
+            self.assertNotIn("accept_unmatched", state.allowed_actions,
+                             "Bei möglicher vorhandener Buchung bleibt es bei Zuordnen oder Ignorieren")
+
     @patch("portman_v10.infrastructure.document_storage.os.link",
            side_effect=lambda source, destination: Path(destination).write_bytes(Path(source).read_bytes()))
     def test_finanzreport_nearby_booking_date_cannot_be_linked_even_when_position_date_matches(self, _link):
@@ -6924,6 +7074,208 @@ in
         earlier = self.workflow.get_instrument_result(self.instrument.instrument_id, date(2026, 6, 30))
         self.assertEqual(earlier.depots, (), "Stichtag vor dem Kauf: nichts belegt")
 
+    def _activity_event(self, event_id, kind, day, cash=None, quantity=None, components=()):
+        positions = []
+        if cash is not None:
+            positions.append(PositionInput(f"{event_id}-cash", self.cash.account_id, day, currency="EUR", amount=ExactValue(cash)))
+        if quantity is not None:
+            positions.append(PositionInput(f"{event_id}-qty", self.depot.account_id, day,
+                                           instrument_id=self.instrument.instrument_id, quantity=ExactValue(quantity)))
+        self.store.save_event(PersistedEventInput(EventInput(event_id, kind, day), tuple(positions), components=tuple(
+            ComponentInput(f"{event_id}-{index}", component_type, ExactValue(amount) if amount is not None else None, "EUR",
+                           subtype, (f"{event_id}-evidence-{index}",))
+            for index, (component_type, amount, subtype) in enumerate(components))))
+
+    def test_instrument_activities_list_quantity_amount_fees_taxes_and_unit_price(self):
+        """V10-177: Kurs je Stück aus Betrag und belegten Gebühren/Steuern; unbekannter Einzelwert → unbekannt, nie 0."""
+        from portman_v10.domain.rational import RationalAmount
+
+        _upload, job, _preview = self._ready_preview(name="activity-list.pdf")
+        self._activity_event("act-buy", "BUY", date(2026, 7, 1), "-101.5", "4", (("fee", "1.5", "provision"),))
+        self._activity_event("act-sell", "SELL", date(2026, 8, 1), "47.25", "-2",
+                             (("fee", "2", "provision"), ("tax", "0.75", "CAPITAL_GAINS_TAX")))
+        self._activity_event("act-buy-unknown-fee", "BUY", date(2026, 8, 2), "-30", "1", (("fee", None, "provision"),))
+        self._activity_event("act-buy-no-fee", "BUY", date(2026, 8, 3), "-30", "3")
+        self._activity_event("act-dividend", "DIVIDEND", date(2026, 9, 1), "8", None,
+                             (("gross", "10", "gross_amount"), ("tax", "2", "WITHHOLDING_TAX")))
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO event_instrument_attributions(event_id,import_id,depot_account_id,instrument_id) "
+                               "VALUES('act-dividend',?,?,?)", (job.import_id, self.depot.account_id, self.instrument.instrument_id))
+
+        page = self.workflow.list_instrument_activities(self.instrument.instrument_id)
+        items = {item.event_id: item for item in page.items}
+        self.assertEqual([item.event_id for item in page.items],
+                         ["act-dividend", "act-buy-no-fee", "act-buy-unknown-fee", "act-sell", "act-buy"], "neueste zuerst")
+        self.assertEqual(page.total_count, 5)
+        buy = items["act-buy"]
+        self.assertEqual((buy.quantity.text, buy.amount.text, buy.currency, buy.fees.text, buy.taxes, buy.depot_account_id),
+                         ("4", "-101.5", "EUR", "1.5", None, self.depot.account_id))
+        self.assertEqual(buy.unit_price, RationalAmount.from_decimal("25"), "(101,50 − 1,50) ÷ 4")
+        sell = items["act-sell"]
+        self.assertEqual(sell.unit_price, RationalAmount.from_decimal("25"), "(47,25 + 2 + 0,75) ÷ 2")
+        self.assertEqual((sell.fees.text, sell.taxes.text), ("2", "0.75"))
+        self.assertIsNone(items["act-buy-unknown-fee"].fees)
+        self.assertIsNone(items["act-buy-unknown-fee"].unit_price, "unbekannte Gebühr: Kurs unbekannt")
+        self.assertEqual(items["act-buy-no-fee"].unit_price, RationalAmount.from_decimal("10"))
+        dividend = items["act-dividend"]
+        self.assertEqual((dividend.gross.text, dividend.taxes.text, dividend.amount.text, dividend.quantity, dividend.unit_price,
+                          dividend.depot_account_id), ("10", "2", "8", None, None, self.depot.account_id))
+
+        only_buys = self.workflow.list_instrument_activities(self.instrument.instrument_id, kinds=("BUY",), limit=2)
+        self.assertEqual([item.event_id for item in only_buys.items], ["act-buy-no-fee", "act-buy-unknown-fee"])
+        self.assertEqual(only_buys.total_count, 3)
+        rest = self.workflow.list_instrument_activities(self.instrument.instrument_id, ("BUY",), only_buys.next_cursor, 2)
+        self.assertEqual(([item.event_id for item in rest.items], rest.next_cursor), (["act-buy"], None))
+        self._activity_event("act-later", "BUY", date(2026, 10, 1), "-1", "1")
+        with self.assertRaises(ApplicationError) as stale:
+            self.workflow.list_instrument_activities(self.instrument.instrument_id, ("BUY",), only_buys.next_cursor, 2)
+        self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
+
+    def test_instrument_report_history_returns_report_values_and_return_per_report_date(self):
+        """V10-178: Stand je Finanzreport-Stichtag; Rendite = G/V ÷ Kaufwert laut Report; fehlender Wert → keine Rendite."""
+        from portman_v10.domain.rational import RationalAmount
+
+        upload, _job, _preview = self._ready_preview(name="report-history.pdf")
+        document_id = upload.document.document_id
+        with self.store.transaction() as connection:
+            for report_id, day, values in (
+                    ("rep-1", "2026-03-31", ("10", "50", "500", "400", "100")),
+                    ("rep-2", "2026-06-30", ("10", "45", "450", None, None)),
+                    ("rep-3", "2026-12-31", ("12", "60", "720", "480", "240"))):
+                connection.execute("INSERT INTO depot_report_snapshots(report_id,parser_snapshot_id,document_id,depot_account_id,as_of,complete) "
+                                   "VALUES(?,?,?,?,?,1)", (report_id, report_id, document_id, self.depot.account_id, day))
+                quantity, price, market, purchase, gain = values
+                connection.execute(
+                    "INSERT INTO depot_report_positions(report_id,instrument_id,source_position_id,quantity_decimal,evidence_ids_json,"
+                    "price_decimal,price_currency,price_date,market_value_decimal,market_value_currency,purchase_value_decimal,"
+                    "purchase_value_currency,gain_loss_decimal,gain_loss_currency) VALUES(?,?,?,?,'[]',?,'EUR',?,?,'EUR',?,?,?,?)",
+                    (report_id, self.instrument.instrument_id, "pos", quantity, price, day, market, purchase,
+                     "EUR" if purchase else None, gain, "EUR" if gain else None))
+        history = self.workflow.get_instrument_report_history(self.instrument.instrument_id, date(2026, 12, 30))
+        self.assertEqual([(point.as_of, point.market_value.text, point.price.text) for point in history.points],
+                         [(date(2026, 3, 31), "500", "50"), (date(2026, 6, 30), "450", "45")], "nur bis zum Stichtag")
+        first, second = history.points
+        self.assertEqual((first.report_return, first.currency, first.depot_account_id),
+                         (RationalAmount.from_decimal("0.25"), "EUR", self.depot.account_id))
+        self.assertIsNone(second.report_return, "ohne Kaufwert keine Rendite")
+        self.assertIsNone(second.purchase_value)
+
+    def test_income_overview_per_year_depot_and_instrument_with_totals(self):
+        """V10-179: Erträge je Jahr aus der Depotaktivität; unbekanntes Brutto bleibt unbekannt bzw. macht Summen unvollständig."""
+        _upload, job, _preview = self._ready_preview(name="income-overview.pdf")
+        self._activity_event("inc-2025", "DIVIDEND", date(2025, 5, 2), "8", None,
+                             (("gross", "10", "gross_amount"), ("tax", "2", "WITHHOLDING_TAX")))
+        self._activity_event("inc-2026-a", "DIVIDEND", date(2026, 5, 4), "4.5", None, (("gross", "6", "gross_amount"),))
+        self._activity_event("inc-2026-b", "DIVIDEND", date(2026, 11, 2), "3", None)  # ohne Brutto: unbekannt
+        self._activity_event("inc-2027", "DIVIDEND", date(2027, 1, 5), "99", None)  # nach dem Stichtag
+        self._activity_event("inc-buy", "BUY", date(2025, 4, 1), "-50", "2", (("fee", "1", "provision"),))
+        with self.store.transaction() as connection:
+            connection.executemany(
+                "INSERT INTO event_instrument_attributions(event_id,import_id,depot_account_id,instrument_id) VALUES(?,?,?,?)",
+                ((event_id, job.import_id, self.depot.account_id, self.instrument.instrument_id)
+                 for event_id in ("inc-2025", "inc-2026-a", "inc-2026-b", "inc-2027", "inc-buy")))
+
+        overview = self.workflow.get_income_overview(date(2026, 12, 31))
+        rows = {line.year: line for line in overview.instruments}
+        self.assertEqual(set(rows), {2025, 2026}, "Kauf ist kein Ertrag; 2027 liegt nach dem Stichtag")
+        self.assertEqual((rows[2025].gross.amount.text, rows[2025].gross.completeness, rows[2025].net.amount.text,
+                          rows[2025].booking_count, rows[2025].depot_account_id, rows[2025].instrument_id),
+                         ("10", "complete", "8", 1, self.depot.account_id, self.instrument.instrument_id))
+        self.assertEqual((rows[2026].net.amount.text, rows[2026].net.completeness, rows[2026].booking_count),
+                         ("7.5", "complete", 2))
+        self.assertEqual((rows[2026].gross.amount.text, rows[2026].gross.completeness), ("6", "incomplete"),
+                         "fehlendes Brutto einer Buchung: nur Teilsumme, als unvollständig markiert, nie 6 + 0 als vollständig")
+        grand, = overview.grand_totals
+        self.assertEqual((grand.year, grand.currency, grand.net.amount.text, grand.net.completeness, grand.booking_count),
+                         (None, "EUR", "15.5", "complete", 3))
+        self.assertEqual((grand.gross.amount.text, grand.gross.completeness), ("16", "incomplete"))
+        depot_total, = overview.depot_totals
+        self.assertEqual((depot_total.depot_account_id, depot_total.net.amount.text), (self.depot.account_id, "15.5"))
+        self.assertEqual([(line.year, line.net.amount.text) for line in overview.totals], [(2026, "7.5"), (2025, "8")])
+        same = self.workflow.get_depot_activity(self.depot.account_id, self.instrument.instrument_id,
+                                                date(2026, 12, 31), date(2026, 1, 1))
+        self.assertEqual({(line.category, line.amount.text if line.amount else None) for line in same.lines
+                          if line.category == "net"}, {("net", "7.5")}, "gleiche Regeln wie get_depot_activity")
+
+    def test_instrument_ter_is_set_validated_cleared_and_kept_by_master_data_edit(self):
+        """V10-180: TER-Satz mit Revision; ungültige Werte abgelehnt; Stammdatenpflege lässt ihn unverändert."""
+        instrument = self.workflow.get_instrument(self.instrument.instrument_id)
+        self.assertIsNone(instrument.ter_percent, "ohne Pflege unbekannt, nicht 0")
+        saved = self.workflow.set_instrument_ter(instrument.instrument_id, ExactValue("0.20"), instrument.revision)
+        self.assertEqual((saved.ter_percent.text, saved.revision), ("0.2", instrument.revision + 1))
+        for wrong in ("-0.1", "100.5"):
+            with self.assertRaises(ApplicationError) as invalid:
+                self.workflow.set_instrument_ter(instrument.instrument_id, ExactValue(wrong), saved.revision)
+            self.assertEqual(invalid.exception.code, ErrorCode.VALIDATION_ERROR)
+        with self.assertRaises(ApplicationError) as stale:
+            self.workflow.set_instrument_ter(instrument.instrument_id, ExactValue("0.3"), instrument.revision)
+        self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
+        renamed = self.workflow.save_instrument(InstrumentInput("Neuer Name", saved.asset_type, saved.isin, saved.wkn,
+                                                                saved.instrument_id, saved.identifiers), saved.revision)
+        self.assertEqual(renamed.ter_percent.text, "0.2", "Stammdatenpflege überschreibt den TER-Satz nicht")
+        cleared = self.workflow.set_instrument_ter(instrument.instrument_id, None, renamed.revision)
+        self.assertIsNone(cleared.ter_percent)
+        audit = self.workflow.list_audit_changes(entity_type="instrument", entity_id=instrument.instrument_id)
+        self.assertGreaterEqual(len(audit.items), 3)
+
+    def test_depot_development_per_year_with_trades_income_fees_and_ter_estimate(self):
+        """V10-180: Käufe/Verkäufe/sonstige Geldbuchungen, Erträge, Steuern, Gebühren, Marktwert laut Report, TER-Schätzung."""
+        upload, job, _preview = self._ready_preview(name="depot-development.pdf")
+        missing_ter = self.workflow.save_instrument(InstrumentInput("Fonds ohne TER", "ETF", isin="IE00B4L5Y983"), None)
+        stock = self.workflow.save_instrument(InstrumentInput("Aktie", "stock", isin="DE0007164600"), None)
+        etf = self.workflow.get_instrument(self.instrument.instrument_id)
+        self.workflow.set_instrument_ter(etf.instrument_id, ExactValue("0.2"), etf.revision)
+        self._activity_event("dev-buy", "BUY", date(2025, 3, 1), "-101.5", "4", (("fee", "1.5", "provision"),))
+        self._activity_event("dev-sell", "SELL", date(2026, 2, 1), "47.25", "-2", (("fee", "2", "provision"),
+                                                                                    ("tax", "0.75", "CAPITAL_GAINS_TAX")))
+        self._activity_event("dev-dividend", "DIVIDEND", date(2026, 5, 2), "8", None,
+                             (("gross", "10", "gross_amount"), ("tax", "2", "WITHHOLDING_TAX")))
+        self._activity_event("dev-plan", "CASH_BOOKING", date(2026, 6, 1), "-50", None)
+        self._activity_event("dev-later", "BUY", date(2027, 1, 4), "-10", "1")
+        with self.store.transaction() as connection:
+            connection.executemany(
+                "INSERT INTO event_instrument_attributions(event_id,import_id,depot_account_id,instrument_id) VALUES(?,?,?,?)",
+                ((event_id, job.import_id, self.depot.account_id, self.instrument.instrument_id)
+                 for event_id in ("dev-buy", "dev-sell", "dev-dividend", "dev-plan", "dev-later")))
+            for report_id, day, complete, rows in (
+                    ("dev-rep-2025", "2025-12-31", 1, ((self.instrument.instrument_id, "500"),)),
+                    ("dev-rep-2026", "2026-06-30", 1, ((self.instrument.instrument_id, "450"), (missing_ter.instrument_id, "100"),
+                                                       (stock.instrument_id, "300")))):
+                connection.execute("INSERT INTO depot_report_snapshots(report_id,parser_snapshot_id,document_id,depot_account_id,as_of,complete) "
+                                   "VALUES(?,?,?,?,?,?)", (report_id, report_id, upload.document.document_id, self.depot.account_id, day, complete))
+                for index, (instrument_id, market) in enumerate(rows):
+                    connection.execute(
+                        "INSERT INTO depot_report_positions(report_id,instrument_id,source_position_id,quantity_decimal,evidence_ids_json,"
+                        "market_value_decimal,market_value_currency) VALUES(?,?,?,?,'[]',?,'EUR')",
+                        (report_id, instrument_id, f"pos-{index}", "1", market))
+
+        development = self.workflow.get_depot_development(self.depot.account_id, date(2026, 12, 31))
+        years = {year.year: year for year in development.years}
+        self.assertEqual([year.year for year in development.years], [2026, 2025], "neuestes zuerst; 2027 nach dem Stichtag")
+        old, new = years[2025], years[2026]
+        text = lambda value: (value.amount.text if value.amount is not None else None, value.completeness)  # noqa: E731
+        self.assertEqual((text(old.purchases), text(old.sales), text(old.cash_flow), text(old.other_cash)),
+                         (("-101.5", "complete"), ("0", "complete"), ("-101.5", "complete"), ("0", "complete")))
+        self.assertEqual([(fee.subtype, text(fee.amount)) for fee in old.fees], [("provision", ("1.5", "complete"))])
+        self.assertEqual((text(old.market_value_end), old.market_value_as_of, text(old.ter_estimate)),
+                         (("500", "complete"), date(2025, 12, 31), ("1", "complete")))
+        self.assertEqual(text(old.market_value_change), (None, "unknown"), "kein Vorjahresreport")
+        self.assertEqual((text(new.sales), text(new.income_net), text(new.income_gross), text(new.taxes)),
+                         (("47.25", "complete"), ("8", "complete"), ("10", "complete"), ("2.75", "complete")))
+        self.assertEqual((text(new.cash_flow), text(new.other_cash)), (("5.25", "complete"), ("-50", "complete")),
+                         "Geldfluss 47,25 + 8 − 50; Sparrate als sonstige Geldbuchung")
+        self.assertEqual((text(new.market_value_end), text(new.market_value_change)), (("850", "complete"), ("350", "complete")))
+        self.assertEqual(text(new.ter_estimate), ("0.9", "incomplete"), "0,2 % × 450; Fonds ohne TER → unvollständig, Aktie ohne TER zählt nicht")
+        self.assertEqual(new.ter_missing_instrument_ids, (missing_ter.instrument_id,))
+        partial = self.workflow.get_depot_development(self.depot.account_id, date(2026, 6, 30))
+        self.assertEqual(text(partial.years[0].ter_estimate)[0], "0.45", "laufendes Jahr anteilig: 181/365 × 0,90")
+
+        timeline = self.workflow.list_depot_activities(self.depot.account_id)
+        self.assertEqual([item.event_id for item in timeline.items], ["dev-later", "dev-plan", "dev-dividend", "dev-sell", "dev-buy"])
+        self.assertTrue(all(item.instrument_id == self.instrument.instrument_id for item in timeline.items))
+        only_income = self.workflow.list_depot_activities(self.depot.account_id, ("DIVIDEND",))
+        self.assertEqual([item.event_id for item in only_income.items], ["dev-dividend"])
+
     def test_parked_document_can_be_dismissed_and_delete_removes_it(self):
         from portman_v10.application.contracts import DismissDocumentAssignment
 
@@ -7164,7 +7516,12 @@ in
         handlers = {(plugin.plugin_id, item.handler_id) for plugin in default_registry().metadata()
                     if plugin.plugin_id in {"user.comdirect-ertraege", "comdirect.finanzreport", "portfolio-performance.comdirect"}
                     for item in plugin.handlers if default_registry().handler_status(plugin.plugin_id, item.handler_id) == "IMPLEMENTED"}
-        self.assertEqual(len(handlers), 21)  # Parser 0.10.9: einloesung_steuer (V10-151)
+        # Parser 0.10.9: einloesung_steuer (V10-151); 0.17.0: depotuebersicht (V10-184);
+        # 0.21.0: ertragsthesaurierung (Information) und depotausgang (Übertragsseite) – Auftrag 4.40/4.42.
+        self.assertEqual(len(handlers), 24)
+        self.assertIn(("user.comdirect-ertraege", "ertragsthesaurierung"), handlers)
+        self.assertIn(("user.comdirect-ertraege", "depotausgang"), handlers)
+        self.assertIn(("comdirect.finanzreport", "depotuebersicht"), handlers)
         self.assertIn(("user.comdirect-ertraege", "verkauf_investmentfonds_steuer"), handlers)
         self.assertIn(("user.comdirect-ertraege", "einloesung_steuer"), handlers)
 
