@@ -71,6 +71,8 @@ def validate_parsed_document(result: ParsedDocument) -> tuple[Issue, ...]:
             evidence_issues(f"Tax event {tax.tax_event_id} accrual date", event.event_id, tax.accrual_date_evidence_ids)
             evidence_issues(f"Tax event {tax.tax_event_id} exemption consumption", event.event_id,
                             tax.exemption_order_used_evidence_ids)
+            evidence_issues(f"Tax event {tax.tax_event_id} creditable foreign tax", event.event_id,
+                            getattr(tax, "creditable_foreign_tax_evidence_ids", ()))
         for fee in event.fee_events:
             evidence_issues(f"Fee {fee.fee_id}", event.event_id, fee.evidence_ids)
             for allocation in fee.allocations:

@@ -37,6 +37,8 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("ertragsgutschrift", "comdirect Ertragsgutschrift", True),
         HandlerMetadata("einloesung", "comdirect Einlösung", True),
         HandlerMetadata("kosteninformation_mifid_ii", "comdirect MiFID-II-Kosteninformation", True),
+        HandlerMetadata("ertragsthesaurierung", "comdirect Ertragsthesaurierung (Gutschrift fälliger Wertpapier-Erträge)", True),
+        HandlerMetadata("depotausgang", "comdirect Depotausgang (Übertrag an andere Bank)", True),
         HandlerMetadata("investment_ausschuettung", "comdirect Investment-Ausschüttung", True),
         HandlerMetadata("dividende_steuer_inland", "comdirect inländische Dividendensteuer", True),
         HandlerMetadata("vorabpauschale", "comdirect Vorabpauschale", True),
@@ -47,6 +49,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
     )),
     PluginMetadata("comdirect.finanzreport", "comdirect", "3.0", (
         HandlerMetadata("finanzreport", "comdirect Finanzreport", True),
+        HandlerMetadata("depotuebersicht", "comdirect Depotübersicht (CSV)", True),
     )),
     PluginMetadata("portfolio-performance.comdirect", "comdirect", "pp-c08d5053", (
         HandlerMetadata("dividendengutschrift", "PP comdirect Dividendengutschrift", True),
@@ -76,13 +79,17 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("vorabpauschale", "ING Vorabpauschale", True),
         HandlerMetadata("steuerverrechnung", "ING Steuerverrechnung", True),
         HandlerMetadata("jahresdepotauszug", "ING Jahresdepotauszug", True),
+        HandlerMetadata("girokontoauszug", "ING Girokontoauszug", True),
+        HandlerMetadata("depotuebersicht", "ING Depotübersicht (CSV)", True),
+        HandlerMetadata("bestandsveraenderung", "ING Bestandsveränderung (Übertrag, Umtausch, Wertpapier Eingang/Ausgang)", True),
     )),
     PluginMetadata("user.deka-quartalsbericht", "Deka", "1.0", (
         HandlerMetadata("quartalsbericht", "Deka Quartalsbericht/Jahresdepotauszug", True),
     )),
-    PluginMetadata("fnz.finvesto", "FNZ / Finvesto", "2.0", (
+    PluginMetadata("fnz.finvesto", "FNZ / Finvesto", "2.1", (
         HandlerMetadata("umsatzabrechnung", "FNZ Umsatzabrechnung", True),
         HandlerMetadata("depotauszug", "FNZ Depotauszug", True),
+        HandlerMetadata("kontoauszug", "finvesto Konto flex Kontoauszug", True),
     )),
     PluginMetadata("renault.kontoauszug", "Renault", "2.0", _handlers(
         ("kontoauszug", "Renault Kontoauszug"),
@@ -107,8 +114,8 @@ def validate_allowlist() -> None:
     ids = [plugin.plugin_id for plugin in APPROVED_PLUGINS]
     if len(ids) != len(set(ids)):
         raise RuntimeError("duplicate plugin id in allowlist")
-    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 44:
-        raise RuntimeError("allowlist must contain exactly 44 handlers")
+    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 51:
+        raise RuntimeError("allowlist must contain exactly 51 handlers")
     if {plugin.group for plugin in APPROVED_PLUGINS} != {
         "comdirect", "Baader", "ING", "Deka", "FNZ / Finvesto", "Renault",
         "Bank of Scotland", "Generischer Dokument-Fallback",

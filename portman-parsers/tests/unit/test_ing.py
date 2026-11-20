@@ -1,9 +1,10 @@
 from decimal import Decimal
+import json
 from pathlib import Path
 
 import pytest
 
-from portman_parsers.api import CashStatus, PdfDocument, PdfPage
+from portman_parsers.api import CashStatus, MissingValue, PdfDocument, PdfPage, SnapshotCompleteness
 from portman_parsers.registry import default_registry
 from portman_parsers.validation import validate_parsed_document
 
@@ -143,3 +144,317 @@ Valuta 03.07.2026
     result = registry.parse(document, registry.select(document))
     assert any(issue.code == "ING_FX_ZWISCHENSUMME" for issue in result.issues)
     assert result.events[0].cash_movements[0].amount == Decimal("2.00")
+
+
+STATEMENT = """ING-DiBa
+Jahresdepotauszug
+Direkt-Depot Nr.: 1234567890
+zum 31.12.2026 abgeschlossene Aufstellung
+2,00 Stück BASF SE 50,00 EUR 100,00 EUR
+ISIN (WKN): DE000BASF111 (BASF11)
+Gesamtkurswert 100,00 EUR
+Anzahl Posten: 1
+"""
+
+
+def parse_statement(document):
+    registry = default_registry()
+    result = registry.parse(document, registry.select(document))
+    validate_parsed_document(result)
+    return result
+
+
+def test_statement_reconciled_list_is_complete_with_total_and_count_evidence():
+    result = parse_statement(source(STATEMENT))
+    snapshot = result.depot_snapshots[0]
+    assert snapshot.completeness.value == SnapshotCompleteness.COMPLETE
+    position = snapshot.positions[0]
+    assert (position.security_id.value, position.security_wkn.value) == ("DE000BASF111", "BASF11")
+    assert position.security_wkn.evidence_ids == position.security_id.evidence_ids
+    excerpts = {item.evidence_id: item.excerpt for item in result.evidence}
+    assert [excerpts[e] for e in snapshot.completeness.evidence_ids] == ["Gesamtkurswert 100,00 EUR", "Anzahl Posten: 1"]
+    assert result.events == () and result.issues == ()
+
+
+def test_statement_without_position_count_is_complete_from_total():
+    result = parse_statement(source(STATEMENT.replace("Anzahl Posten: 1\n", "")))
+    snapshot = result.depot_snapshots[0]
+    assert snapshot.completeness.value == SnapshotCompleteness.COMPLETE
+    assert len(snapshot.completeness.evidence_ids) == 1
+
+
+def test_statement_multi_page_carry_is_complete():
+    page1 = """ING-DiBa
+Jahresdepotauszug
+Direkt-Depot Nr.: 1234567890
+zum 31.12.2026 abgeschlossene Aufstellung
+2,00 Stück BASF SE 50,00 EUR 100,00 EUR
+ISIN (WKN): DE000BASF111 (BASF11)
+Übertrag Kurswert 100,00 EUR
+"""
+    page2 = """1,50 Stück SAP SE 100,00 EUR 150,00 EUR
+ISIN (WKN): DE0007164600 (716460)
+Gesamtkurswert 250,00 EUR
+Anzahl Posten: 2
+"""
+    document = PdfDocument("ing-multi", "b" * 64, (PdfPage(1, page1), PdfPage(2, page2)), "ing-multi.pdf")
+    snapshot = parse_statement(document).depot_snapshots[0]
+    assert [p.quantity.value for p in snapshot.positions] == [Decimal("2.00"), Decimal("1.50")]
+    assert snapshot.completeness.value == SnapshotCompleteness.COMPLETE
+
+
+def test_statement_unrecognized_position_line_keeps_completeness_unknown():
+    text = STATEMENT.replace("Gesamtkurswert", "3 Stück UNBEKANNTES LAYOUT ohne Kurs\nGesamtkurswert")
+    result = parse_statement(source(text))
+    snapshot = result.depot_snapshots[0]
+    assert isinstance(snapshot.completeness.value, MissingValue)
+    assert [issue.code for issue in result.issues] == ["ING_POSITIONSZEILE_UNERKANNT"]
+    excerpts = {item.evidence_id: item.excerpt for item in result.evidence}
+    assert excerpts[result.issues[0].evidence_id] == "3 Stück UNBEKANNTES LAYOUT ohne Kurs"
+
+
+def test_statement_rounding_difference_is_not_complete():
+    text = STATEMENT.replace("Gesamtkurswert 100,00", "Gesamtkurswert 100,004")
+    snapshot = parse_statement(source(text)).depot_snapshots[0]
+    assert isinstance(snapshot.completeness.value, MissingValue)
+
+
+def test_statement_completeness_is_serialized_with_evidence():
+    result = parse_statement(source(STATEMENT))
+    payload = json.loads(result.to_json())["depot_snapshots"][0]["completeness"]
+    assert payload["value"] == "COMPLETE"
+    assert payload["evidence_ids"] == list(result.depot_snapshots[0].completeness.evidence_ids)
+
+
+def test_fund_distribution_ertragsgutschrift_is_read_like_a_dividend_4_39():
+    """4.39: „Ertragsgutschrift“ (Fondsausschüttung, Fremdwährung, Teilfreistellung) wird nicht mehr abgelehnt."""
+    text = """ING-DiBa
+Ertragsgutschrift
+ISIN (WKN) LU0629459743 (A1JA1R)
+Wertpapierbezeichnung Muster Welt Fonds
+Namens-Anteile (USD) A-dis o.N
+Nominale 10,00000 Stück
+Ertragsausschüttung per Stück 0,9600 USD
+Ex-Tag 13.08.2026
+Zahltag 18.08.2026
+Brutto USD 9,60
+Zwischensumme USD 9,60
+Umg. z. Dev.-Kurs (1,176470)
+Gesamtbetrag zu Ihren Gunsten EUR 8,16
+Abrechnungs-IBAN DE11 1111 1111 1111 1111 11
+Valuta 20.08.2026
+Keine Fondsausgangsquellensteuer
+Direkt-Depot Nr.: 1234567890
+Ausschüttung gem § 2 Abs. 11 InvStG 8,16 EUR
+abzgl. Teilfreistellungsbetrag 30,00 % 2,45 EUR
+KapSt-pflichtiger Kapitalertrag 5,71 EUR
+Mit Sparer-Pauschbetrag verrechnet -5,71 EUR
+"""
+    document = source(text, "ing-ertrag")
+    registry = default_registry()
+    detection = registry.select(document)
+    assert (detection.plugin_id, detection.handler_id) == ("user.ing-wertpapiere", "dividendengutschrift")
+    result = registry.parse(document, detection)
+    validate_parsed_document(result)
+    event = result.events[0]
+    assert event.kind == "DIVIDEND"
+    assert event.cash_movements[0].amount == Decimal("8.16")
+    assert event.cash_movements[0].movement_type.value == "DIVIDEND_CREDIT"
+    assert event.security_isin == "LU0629459743"
+    assert result.attributes["income_kind"] == "ertragsausschuettung"
+    assert (result.attributes["per_share_amount"], result.attributes["per_share_currency"]) == ("0,9600", "USD")
+    assert result.attributes["taxable_income"] == "5,71"
+    assert not any(issue.code == "ING_FX_ABWEICHUNG" for issue in result.issues)
+
+
+def test_withheld_capital_gains_tax_lines_are_tax_components_4_39():
+    """4.39: „KapSt anteilig …“ je Depotinhaber wird als einbehaltene Steuer gelesen; Fremdwährungsprüfung berücksichtigt sie."""
+    text = """ING-DiBa
+Ertragsgutschrift
+ISIN (WKN) LU0629459743 (A1JA1R)
+Wertpapierbezeichnung Muster Welt Fonds
+Nominale 1,00000 Stück
+Ertragsausschüttung per Stück 0,8300 USD
+Brutto USD 0,83
+Zwischensumme USD 0,83
+Umg. z. Dev.-Kurs (1,026262) EUR 0,81
+KapSt anteilig 50,00 % 25,00% EUR 0,07
+KapSt anteilig 50,00 % 25,00% EUR 0,07
+Gesamtbetrag zu Ihren Gunsten EUR 0,67
+Abrechnungs-IBAN DE11 1111 1111 1111 1111 11
+Valuta 04.08.2022
+Direkt-Depot Nr.: 1234567890
+KapSt-pflichtiger Kapitalertrag 0,57 EUR
+Bemessungsgrundlage für KapSt anteilig 50,00% 0,29 EUR
+"""
+    document = source(text, "ing-ertrag-kapst")
+    registry = default_registry()
+    result = registry.parse(document, registry.select(document))
+    validate_parsed_document(result)
+    components = [(item.kind, item.amount) for tax in result.events[0].tax_events for item in tax.components]
+    assert components == [("CAPITAL_GAINS_TAX", Decimal("0.07")), ("CAPITAL_GAINS_TAX", Decimal("0.07"))]
+    assert result.events[0].tax_events[0].gross_income == Decimal("0.81"), "4.44: Gesamtbetrag 0,67 + KapSt 2 × 0,07"
+    assert not {issue.code for issue in result.issues} & {"ING_FX_ABWEICHUNG", "ING_FX_ZWISCHENSUMME"}
+
+
+def test_back_page_tax_details_and_zero_tax_when_fully_offset_4_43():
+    """4.43: Rückseite – Grundlage und verrechneter Pauschbetrag; voll verrechnet ohne Steuerzeile → KapSt/Soli belegt 0."""
+    text = """ING-DiBa
+Ertragsgutschrift
+ISIN (WKN) LU0629459743 (A1JA1R)
+Wertpapierbezeichnung Muster Welt Fonds
+Nominale 10,00000 Stück
+Ertragsausschüttung per Stück 0,9600 USD
+Ex-Tag 13.08.2026
+Zahltag 18.08.2026
+Brutto USD 9,60
+Zwischensumme USD 9,60
+Umg. z. Dev.-Kurs (1,176470)
+Gesamtbetrag zu Ihren Gunsten EUR 8,16
+Abrechnungs-IBAN DE11 1111 1111 1111 1111 11
+Valuta 20.08.2026
+Direkt-Depot Nr.: 1234567890
+KapSt-pflichtiger Kapitalertrag 5,71 EUR
+Mit Sparer-Pauschbetrag verrechnet -5,71 EUR
+Sparer-Pauschbetrag vor Ertrag 900,00 EUR
+Sparer-Pauschbetrag nach Ertrag 894,29 EUR
+Anrechenbare ausländische Quellensteuer 1,44 EUR
+"""
+    document = source(text, "ing-ertrag-rueckseite")
+    registry = default_registry()
+    result = registry.parse(document, registry.select(document))
+    validate_parsed_document(result)
+    tax, = result.events[0].tax_events
+    assert tax.taxable_amount == Decimal("5.71")
+    assert tax.exemption_order_used == Decimal("5.71") and tax.exemption_order_used_evidence_ids
+    assert [(item.kind, item.amount) for item in tax.components] == [
+        ("CAPITAL_GAINS_TAX", Decimal("0")), ("SOLIDARITY_SURCHARGE", Decimal("0"))]
+    assert all(item.evidence_ids for item in tax.components)
+    assert tax.gross_income == Decimal("8.16"), "4.44: Gesamtbetrag ohne Steuerabzug"
+    assert tax.accrual_date.isoformat() == "2026-08-20" and tax.accrual_date_evidence_ids, "Zufluss = Valuta"
+    assert tax.creditable_foreign_tax == Decimal("1.44") and tax.creditable_foreign_tax_evidence_ids, "4.47"
+
+
+def test_partial_offset_or_missing_offset_keeps_tax_unknown_4_43():
+    """4.43: nur teilweise verrechnet ohne Steuerzeile → keine erfundene 0; Steuer bleibt unbekannt."""
+    text = """ING-DiBa
+Dividendengutschrift
+ISIN (WKN) DE0007164600 (716460)
+Wertpapierbezeichnung Muster AG
+Nominale 10 Stück
+Dividende pro Stück 1,00 EUR
+Brutto EUR 10,00
+Gesamtbetrag zu Ihren Gunsten EUR 10,00
+Abrechnungs-IBAN DE11 1111 1111 1111 1111 11
+Valuta 20.05.2026
+Direkt-Depot Nr.: 1234567890
+KapSt-pflichtiger Kapitalertrag 10,00 EUR
+Mit Sparer-Pauschbetrag verrechnet -4,00 EUR
+"""
+    document = source(text, "ing-dividende-teil")
+    registry = default_registry()
+    result = registry.parse(document, registry.select(document))
+    validate_parsed_document(result)
+    tax, = result.events[0].tax_events
+    assert tax.components == ()
+    assert (tax.taxable_amount, tax.exemption_order_used) == (Decimal("10.00"), Decimal("4.00"))
+
+
+def test_advance_tax_without_charge_is_tax_information_without_cash_4_40():
+    """4.40: Vorabpauschale „zu Ihren Gunsten EUR 0,00“, Satz „per Stück … EUR“, ohne Valuta → Steuerinformation ohne Geld."""
+    text = """ING-DiBa
+Vorabpauschale
+ISIN (WKN) IE00BP3QZ825 (A12ATF)
+Wertpapierbezeichnung Muster Welt Momentum
+Nominale 12,34567 Stück
+Vorabpauschale per Stück 0,12345678 EUR
+Vorabpauschale mit Teilfreist. per St. 0,08641975 EUR
+Ex-Tag 02.01.2026
+Zahltag 02.01.2026
+Gesamtbetrag zu Ihren Gunsten EUR 0,00
+Abrechnungs-IBAN DE11 1111 1111 1111 1111 11
+Direkt-Depot Nr.: 1234567890
+Vorabpauschale gem. § 18 InvStG 1,52 EUR
+abzgl. Teilfreistellungsbetrag 30,00 % 0,46 EUR
+KapSt-pflichtiger Kapitalertrag 1,06 EUR
+Mit Sparer-Pauschbetrag verrechnet -1,06 EUR
+"""
+    document = source(text, "ing-vap-null")
+    registry = default_registry()
+    detection = registry.select(document)
+    assert (detection.plugin_id, detection.handler_id) == ("user.ing-wertpapiere", "vorabpauschale")
+    result = registry.parse(document, detection)
+    validate_parsed_document(result)
+    event = result.events[0]
+    assert event.kind == "ADVANCE_TAX" and event.cash_movements == ()
+    assert event.event_date.isoformat() == "2026-01-02"
+    assert event.tax_events[0].taxable_basis == Decimal("1.06")
+    tax = event.tax_events[0]
+    assert (tax.exemption_order_used, tax.taxable_amount, tax.tax_year) == (Decimal("1.06"), Decimal("1.06"), 2026), "4.46"
+    assert tax.exemption_order_used_evidence_ids and tax.accrual_date.isoformat() == "2026-01-02"
+    assert result.attributes["per_unit"] == "0,12345678"
+
+
+def test_negative_advance_tax_correction_keeps_sign_4_40():
+    """4.40: Korrekturmitteilung mit negativer Vorabpauschale; der steuerpflichtige Ertrag bleibt negativ."""
+    text = """ING-DiBa
+Vorabpauschale
+ISIN (WKN) IE00BP3QZ825 (A12ATF)
+Wertpapierbezeichnung Muster Welt Momentum
+Nominale 12,34567 Stück
+Vorabpauschale per Stück 0,12345678 EUR
+Ex-Tag 02.01.2026
+Zahltag 02.01.2026
+Gesamtbetrag zu Ihren Gunsten EUR 0,00
+Abrechnungs-IBAN DE11 1111 1111 1111 1111 11
+Direkt-Depot Nr.: 1234567890
+Vorabpauschale gem. § 18 InvStG -1,52 EUR
+KapSt-pflichtiger Kapitalertrag -1,06 EUR
+Mit Sparer-Pauschbetrag verrechnet 1,06 EUR
+"""
+    document = source(text, "ing-vap-negativ")
+    registry = default_registry()
+    detection = registry.select(document)
+    result = registry.parse(document, detection)
+    validate_parsed_document(result)
+    event = result.events[0]
+    assert event.kind == "ADVANCE_TAX" and event.cash_movements == ()
+    assert event.tax_events[0].taxable_basis == Decimal("-1.06")
+    assert event.tax_events[0].exemption_order_used == Decimal("-1.06"), "4.46: Korrektur gibt Pauschbetrag zurück"
+
+
+def test_zero_advance_tax_has_zero_exemption_usage_4_46():
+    """4.46: Vorabpauschale 0,00 ohne Verrechnungszeile → Freistellungsverbrauch belegt 0 (nicht unbekannt)."""
+    text = """ING-DiBa
+Vorabpauschale
+ISIN (WKN) IE00BP3QZ825 (A12ATF)
+Wertpapierbezeichnung Muster Welt Momentum
+Nominale 12,34567 Stück
+Zahltag 02.01.2026
+Vorabpauschale gem. § 18 InvStG EUR 0,00
+KapSt-pflichtiger Kapitalertrag EUR 0,00
+Gesamtbetrag zu Ihren Gunsten EUR 0,00
+Abrechnungs-IBAN DE11 1111 1111 1111 1111 11
+Direkt-Depot Nr.: 1234567890
+Der ermittelte Wert für die Vorabpauschale beträgt 0,00 EUR. Es erfolgt daher keine Steuerbelastung.
+"""
+    document = source(text, "ing-vap-null-wert")
+    registry = default_registry()
+    result = registry.parse(document, registry.select(document))
+    validate_parsed_document(result)
+    tax = result.events[0].tax_events[0]
+    assert tax.exemption_order_used == Decimal("0") and tax.exemption_order_used_evidence_ids
+
+
+def test_interim_depot_statement_per_date_is_a_snapshot_4_41():
+    """4.41: „Depotauszug per TT.MM.JJJJ“ wird wie der Jahresdepotauszug als Depotbestand gelesen."""
+    text = STATEMENT.replace("Jahresdepotauszug", "Depotauszug per 30.06.2026").replace("zum 31.12.2026 abgeschlossene Aufstellung\n", "")
+    result = parse_statement(source(text, "ing-depotauszug"))
+    snapshot, = result.depot_snapshots
+    assert snapshot.as_of.value.isoformat() == "2026-06-30"
+    assert snapshot.completeness.value == SnapshotCompleteness.COMPLETE
+    missing_price = text.replace("Gesamtkurswert", "1,00 Stück Muster AG Kurs fehlt\nISIN (WKN): DE0007164600 (716460)\nGesamtkurswert").replace(
+        "Anzahl Posten: 1", "Anzahl Posten: 2")
+    unknown = parse_statement(source(missing_price, "ing-depotauszug-lucke"))
+    assert unknown.depot_snapshots[0].completeness.value is not SnapshotCompleteness.COMPLETE
+    assert any(issue.code == "ING_POSITIONSZEILE_UNERKANNT" for issue in unknown.issues)

@@ -60,6 +60,8 @@ class DepotPosition:
     accrued_interest: FieldValue[Decimal] = field(default_factory=FieldValue.unknown)
     accrued_interest_currency: FieldValue[str] = field(default_factory=FieldValue.unknown)
     market_value_currency: FieldValue[str] = field(default_factory=FieldValue.unknown)
+    # 4.29: zusätzlich belegte WKN, wenn der Beleg neben der ISIN (security_id) auch die WKN nennt.
+    security_wkn: FieldValue[str] = field(default_factory=FieldValue.unknown)
 
     def __post_init__(self) -> None:
         if not self.position_id:
@@ -73,6 +75,15 @@ class DepotPosition:
                 raise TypeError("known position currencies must use strings")
         if isinstance(self.market_value_currency.value, MissingValue) and not isinstance(self.currency.value, MissingValue):
             object.__setattr__(self, "market_value_currency", self.currency)
+        wkn = self.security_wkn.value
+        if not isinstance(wkn, MissingValue):
+            if not isinstance(wkn, str) or len(wkn) != 6 or not wkn.isalnum() or wkn.upper() != wkn:
+                raise ValueError("security_wkn must be a six-character WKN")
+            if not self.security_wkn.evidence_ids:
+                raise ValueError("security_wkn requires evidence")
+            security_id = self.security_id.value
+            if isinstance(security_id, str) and len(security_id) == 6 and security_id != wkn:
+                raise ValueError("security_wkn contradicts a WKN security_id")
 
 
 @dataclass(frozen=True, slots=True)

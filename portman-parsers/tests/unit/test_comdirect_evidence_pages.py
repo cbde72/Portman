@@ -268,6 +268,54 @@ def test_finanzreport_zinsabschluss_mit_steuern_als_tax_event():
     assert components == {"CAPITAL_GAINS_TAX": Decimal("0.30"), "SOLIDARITY_SURCHARGE": Decimal("0.02")}
     assert not [issue for issue in result.issues if issue.code in
                 {"INTEREST_RECONCILIATION", "BALANCE_MISMATCH", "OVERVIEW_BALANCE_MISMATCH"}]
+    tax = interest.tax_events[0]
+    assert (tax.gross_income, tax.taxable_amount, tax.tax_year) == (Decimal("2.00"), Decimal("2.00"), 2026), "4.45"
+    assert tax.exemption_order_used.__class__.__name__ == "MissingValue", "KapSt > 0: Verbrauch bleibt unbekannt"
+
+
+def test_finanzreport_zinsen_ohne_steuer_gelten_als_freistellungsverbrauch_4_45():
+    """4.45 (Nutzerentscheidung 20.11.2026): KapSt 0 → Bruttozins als (abgeleiteter) Freistellungsverbrauch mit Fundstelle."""
+    text = FINANZREPORT_SEITE1 + """
+02.01.2026 02.01.2026 Gutschrift +5,00
+Neuer Saldo 31.01.2026 105,00
+Tagesgeld
+PLUS-Konto
+Buchungstag
+Alter Saldo 01.01.2026 +50,00
+31.03.2026
+31.03.2026
+Kontoabschluss
+Abschluss Zinsen Kto 476492405EUR
+von 01.01.2026 bis 31.03.2026
+Habenzinsen
+1,000% ab 01.01. 2,00 EUR
+Kapitalertragsteuer 0,00 EUR
+Solidaritätszuschlag 0,00 EUR
+Abschlussrechnung 2,00 EUR
+Saldo nach Abschluss
+52,00 EUR
++2,00
+Neuer Saldo 31.03.2026 +52,00"""
+    dokument = _document({1: text.replace("Tagesgeld PLUS-Konto DE11 0000 0000 0000 0000 11 +51,00",
+                                          "Tagesgeld PLUS-Konto DE11 0000 0000 0000 0000 11 +52,00")})
+    plugin = ComdirectFinanzreportPlugin()
+    result = plugin.parse(dokument, plugin.detect(dokument)[0])
+    interest = next(event for event in result.events if event.cash_movements[0].amount == Decimal("2.00"))
+    tax = interest.tax_events[0]
+    assert (tax.exemption_order_used, tax.gross_income, tax.taxable_amount) == (Decimal("2.00"),) * 3
+    assert tax.exemption_order_used_evidence_ids and tax.accrual_date.isoformat() == "2026-03-31"
+
+    # comdirect druckt bei steuerfreien Zinsen keine Nullzeilen: Brutto = Netto belegt, dass nichts einbehalten wurde.
+    without_lines = text.replace("Kapitalertragsteuer 0,00 EUR\nSolidaritätszuschlag 0,00 EUR\n", "")
+    assert without_lines != text
+    dokument = _document({1: without_lines.replace("Tagesgeld PLUS-Konto DE11 0000 0000 0000 0000 11 +51,00",
+                                                   "Tagesgeld PLUS-Konto DE11 0000 0000 0000 0000 11 +52,00")})
+    result = plugin.parse(dokument, plugin.detect(dokument)[0])
+    interest = next(event for event in result.events if event.cash_movements[0].amount == Decimal("2.00"))
+    tax = interest.tax_events[0]
+    assert [(item.kind, item.amount) for item in tax.components] == [("CAPITAL_GAINS_TAX", Decimal("0")),
+                                                                     ("SOLIDARITY_SURCHARGE", Decimal("0"))]
+    assert tax.exemption_order_used == Decimal("2.00")
 
 
 # --- Mehrseitige Kaufabrechnung ----------------------------------------------

@@ -170,6 +170,7 @@ class BaaderPlugin:
                         currency=pdf("EUR"),
                         price=pdf(price),
                         price_date=pdf(as_of),
+                        security_wkn=pdf(row.group(2)),
                     )
                 )
         total_match = required(TOTAL, text, "Depotwert")

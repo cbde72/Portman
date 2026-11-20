@@ -5,7 +5,7 @@ from decimal import Decimal
 import re
 
 from portman_parsers.api import (
-    CashMovement, CashMovementType, CashStatus, Depot, DepotPosition, DepotSnapshot,
+    Account, AccountBalance, AccountType, CashMovement, CashMovementType, CashSettlementRoute, CashStatus, Depot, DepotPosition, DepotSnapshot,
     DepotType, Detection, Evidence, FeeEffect, FeeEvent, FieldValue, FinancialEvent,
     Issue, IssueNature, IssueSeverity, MissingValue, ParsedDocument, PdfDocument,
     ReviewStatus, SecurityMovement, SecurityTrade, TaxComponent, TaxEvent,
@@ -30,8 +30,21 @@ MARKER = re.compile(
 TRADE_ROW = re.compile(r"(?m)^\s*(?P<isin>[A-Z]{2}[A-Z0-9]{9}\d)\s+(?P<qty>" + NUM + r")\s+"
                        r"(?P<price>" + NUM + r")\s+(?P<price_currency>[A-Z]{3})(?:\s+(?P<fx>" + NUM + r"))?\s+"
                        r"(?P<amount>" + MONEY + r")\s+(?P<currency>[A-Z]{3})\s*$")
-FEE = re.compile(r"(?:ETF-)?Transaktionsentgelt\s+(?P<amount>" + MONEY + r")\s*(?P<currency>[A-Z]{3})", re.I)
-PAYMENT = re.compile(r"Zahlungsbetrag(?:\s*aus\s+.berweisung)?\s*(?P<amount>" + MONEY + r")\s*(?P<currency>[A-Z]{3})", re.I)
+# 4.34: Entgelttabelle „Entgelte | Betrag | offene Forderung | belasteter Betrag“; ältere Belege nur mit Betrag.
+FEE = re.compile(r"(?:ETF-)?Transaktionsentgelt\s+(?P<amount>" + MONEY + r")\s*(?P<currency>[A-Z]{3})"
+                 r"(?:[ \t]+(?P<open>" + MONEY + r")\s*(?P<open_currency>[A-Z]{3})[ \t]+(?P<charged>" + MONEY + r")\s*(?P<charged_currency>[A-Z]{3}))?", re.I)
+PAYMENT = re.compile(r"Zahlungsbetrag(?P<transfer>\s*aus\s+.berweisung)?\s*(?P<amount>" + MONEY + r")\s*(?P<currency>[A-Z]{3})", re.I)
+REINVEST_TO = re.compile(r"Wiederanlage\s+des\s+Zahlungsbetrags\s+erfolgt\s+in\s+Depotposition\s*[\d.]+\s+mit\s+Ref\.\s*Nr\.\s*(?P<ref>\d+/\d+)", re.I)
+REINVEST_FROM = re.compile(r"Wiederanlage\s+Fondsertrag\s+erfolgt\s+aus\s+Depotposition\s*[\d.]+\s+mit\s+Ref\.\s*Nr\.\s*(?P<ref>\d+/\d+)", re.I)
+VL = re.compile(r"verm.gens\s*wirksame\s+Leistungen", re.I)
+FX_MARGIN = re.compile(r"gezahlte\s+Devisenkursmarge\s+(?P<amount>" + MONEY + r")\s*(?P<currency>[A-Z]{3})\s+bei\s+einem\s+Mittelkurs\s+von\s+"
+                       r"(?P<rate>" + NUM + r")\s*[A-Z]{3}/[A-Z]{3}\s*\(im\s+Devisenkurs\s+enthalten\)", re.I)
+# 4.34: Kontoauszug „finvesto Konto flex“ (Verrechnungskonto für Verkaufserlöse).
+ACCOUNT_STATEMENT = re.compile(r"Kontoauszug\s+f.r\s+Ihr\s+finvesto\s+Konto\s+flex", re.I)
+ACCOUNT_IBAN = re.compile(r"IBAN:\s*(?P<iban>DE\d{2}(?: ?\d{4}){4} ?\d{2})")
+BALANCE_OLD = re.compile(r"Kontostand\s+alt:\s*(?P<date>" + DATE + r")\s+(?P<amount>-?" + MONEY + r")\s*(?P<currency>[A-Z]{3})", re.I)
+BALANCE_NEW = re.compile(r"Kontostand\s+neu:\s*(?P<date>" + DATE + r")\s+(?P<amount>-?" + MONEY + r")\s*(?P<currency>[A-Z]{3})", re.I)
+BOOKING_HEADER = re.compile(r"Buchungstag\s+Belegnummer\s+Valuta\s+Buchungstext/Zahlungsinformation\s+Betrag\s+W.hrung", re.I)
 TAX = re.compile(r"abzgl\.\s*Steuern\s*(?P<amount>" + MONEY + r")\s*(?P<currency>[A-Z]{3})", re.I)
 TAX_COMPONENTS = re.compile(
     r"Kapitalertragsteuer\s+Solidarit.tszuschlag\s+Kirchensteuer\s+Devisenkurs\s+abzgl\.\s*Steuern\s+"
@@ -55,6 +68,10 @@ def _number(value: str) -> Decimal:
     return Decimal(value.replace(".", "").replace(",", "."))
 
 
+def _text(value: Decimal) -> str:
+    return format(value, "f").replace(".", ",")
+
+
 def _date(value: str):
     return datetime.strptime(value, "%d.%m.%Y").date()
 
@@ -67,6 +84,10 @@ class FnzFinvestoPlugin:
     metadata = next(item for item in APPROVED_PLUGINS if item.plugin_id == "fnz.finvesto")
 
     def detect(self, document: PdfDocument) -> tuple[Detection, ...]:
+        if BANK.search(document.text) and ACCOUNT_STATEMENT.search(document.text) and ACCOUNT_IBAN.search(document.text):
+            label = next(item.document_type for item in self.metadata.handlers if item.handler_id == "kontoauszug")
+            return (Detection(self.metadata.plugin_id, self.metadata.version, "kontoauszug", label,
+                              Decimal("0.99"), "finvesto-Konto-flex-Titel und IBAN erkannt"),)
         if not BANK.search(document.text) or not DEPOT_NO.search(document.text):
             return ()
         handler = "umsatzabrechnung" if TURNOVER.search(document.text) else "depotauszug" if STATEMENT.search(document.text) else None
@@ -78,7 +99,7 @@ class FnzFinvestoPlugin:
 
     def parse(self, document: PdfDocument, detection: Detection) -> ParsedDocument:
         depot_match = DEPOT_NO.search(document.text)
-        if not depot_match:
+        if not depot_match and detection.handler_id != "kontoauszug":
             raise FnzFinvestoParseError("FNZ-Depotnummer fehlt")
         evidence: list[Evidence] = []
         evidence_pages: dict[str, int] = {}
@@ -105,30 +126,42 @@ class FnzFinvestoPlugin:
                 evidence_pages[identity] = page
             return identity
 
-        depot_no = depot_match.group(1)
-        depot_ev = ev("depot_number", depot_match.group(0))
         bank_ev = ev("bank", BANK.search(document.text).group(0))
-        depot_id = stable_id("depot", "fnz", depot_no)
         field = lambda value, evidence_id: FieldValue.from_pdf(value, evidence_pages[evidence_id], evidence_id,
                                                                 review_status=ReviewStatus.UNREVIEWED)
+        if detection.handler_id == "kontoauszug":
+            accounts, balances = self._account_statement(document, ev, field, bank_ev)
+            return ParsedDocument(stable_id("result", document.document_id, self.metadata.version),
+                                  document.document_id, self.metadata.plugin_id, self.metadata.version,
+                                  detection.handler_id, evidence=tuple(evidence), accounts=accounts,
+                                  account_balances=balances)
+        depot_no = depot_match.group(1)
+        depot_ev = ev("depot_number", depot_match.group(0))
+        depot_id = stable_id("depot", "fnz", depot_no)
         depot = Depot(depot_id, bank_name=field("FNZ Bank", bank_ev),
                       depot_number=field(depot_no, depot_ev), base_currency=field("EUR", depot_ev),
                       depot_type=FieldValue.manual(DepotType.WERTPAPIER))
         snapshot, snapshot_issues = self._snapshot(document, depot_id, detection.handler_id == "depotauszug", ev, field)
-        events = self._transactions(document, depot_id, ev) if detection.handler_id == "umsatzabrechnung" else ()
+        events, event_issues = self._transactions(document, depot_id, ev) if detection.handler_id == "umsatzabrechnung" else ((), ())
         return ParsedDocument(stable_id("result", document.document_id, self.metadata.version),
                               document.document_id, self.metadata.plugin_id, self.metadata.version,
                               detection.handler_id, events=events, evidence=tuple(evidence),
-                              issues=snapshot_issues, depots=(depot,),
+                              issues=(*snapshot_issues, *event_issues), depots=(depot,),
                               depot_snapshots=(snapshot,) if snapshot else ())
 
-    def _transactions(self, document: PdfDocument, depot_id: str, ev) -> tuple[FinancialEvent, ...]:
+    def _transactions(self, document: PdfDocument, depot_id: str, ev):
         text = document.text
         markers = list(MARKER.finditer(text))
         events: list[FinancialEvent] = []
+        issues: list[Issue] = []
         seen: set[str] = set()
+        link_info: dict[str, tuple[str, str, Decimal | None, str | None]] = {}
         for index, marker in enumerate(markers):
             body = text[marker.start():markers[index + 1].start() if index + 1 < len(markers) else len(text)]
+            # 4.34: Der Bestandsabschnitt (mit eigenem VL-Hinweis) gehört nicht mehr zum Umsatz.
+            position_header = POSITION_HEADER.search(body)
+            if position_header:
+                body = body[:position_header.start()]
             reference, row = REFERENCE.search(body), TRADE_ROW.search(body)
             if not reference or not row or reference.group("ref") in seen:
                 raise FnzFinvestoParseError("FNZ-Umsatz besitzt keine eindeutige Referenz oder Wertpapierzeile")
@@ -146,6 +179,10 @@ class FnzFinvestoPlugin:
                 raise FnzFinvestoParseError("FNZ-Fremdwährungsgeschäft besitzt keinen Wechselkurs")
             payment = PAYMENT.search(body); fee = FEE.search(body); tax_components = TAX_COMPONENTS.search(body)
             tax = None if tax_components else TAX.search(body)
+            link_pattern = REINVEST_TO if kind == "DIVIDEND" else REINVEST_FROM if kind == "REINVESTMENT" else None
+            link = link_pattern.search(body) if link_pattern else None
+            vl = VL.search(body) if kind == "BUY" else None
+            margin = FX_MARGIN.search(body)
             evidence_matches = ((marker, marker.start()),
                                 (reference, marker.start() + reference.start()),
                                 (row, marker.start() + row.start()),
@@ -154,13 +191,35 @@ class FnzFinvestoPlugin:
                                 (tax_components or tax, marker.start() + (tax_components or tax).start() if (tax_components or tax) else None))
             evidence_ids = tuple(ev("transaction", match.group(0).strip(), source_offset)
                                  for match, source_offset in evidence_matches if match)
-            row_evidence = evidence_ids[2]
+            row_evidence, reference_evidence = evidence_ids[2], evidence_ids[1]
+            payment_evidence = ev("transaction", payment.group(0).strip(), marker.start() + payment.start()) if payment else None
+            fee_evidence = ev("transaction", fee.group(0).strip(), marker.start() + fee.start()) if fee else None
+
+            def located(match, name):
+                return ev(name, match.group(0).strip(), marker.start() + match.start())
+
+            link_evidence = located(link, "reinvestment_link") if link else None
+            vl_evidence = located(vl, "purpose") if vl else None
+            margin_evidence = located(margin, "fx_margin") if margin else None
+            evidence_ids = tuple(dict.fromkeys((*evidence_ids, *(item for item in (link_evidence, vl_evidence, margin_evidence) if item))))
             event_id = stable_id("event", depot_id, reference.group("ref"), kind, row.group("isin"))
             security = () if kind == "DIVIDEND" else (
                 SecurityMovement(stable_id("security-movement", event_id), event_id,
                                  row.group("isin"), qty if kind in {"BUY", "REINVESTMENT"} else -qty,
                                  evidence_ids, depot_id=depot_id),)
             fee_amount = _number(fee.group("amount")) if fee else Decimal("0")
+            open_fee = Decimal("0")
+            if fee and fee.group("charged"):
+                # 4.34: Nur der belastete Betrag steckt im Zahlungsbetrag; eine offene Forderung wird später belastet.
+                open_fee, charged = _number(fee.group("open")), _number(fee.group("charged"))
+                if ({fee.group("open_currency"), fee.group("charged_currency")} != {fee.group("currency")}
+                        or open_fee + charged != fee_amount):
+                    issues.append(Issue(stable_id("issue", event_id, "fee-table"), "FNZ_FEE_TABLE_MISMATCH", IssueSeverity.ERROR,
+                                        "Entgelt: Betrag ist nicht offene Forderung + belasteter Betrag",
+                                        fee_evidence, event_id, IssueNature.MATHEMATICAL_INCONSISTENCY))
+                    open_fee = Decimal("0")
+                else:
+                    fee_amount = charged
             tax_amount = _number((tax_components or tax).group("total" if tax_components else "amount")) if (tax_components or tax) else Decimal("0")
             if payment:
                 settlement = _number(payment.group("amount"))
@@ -176,16 +235,35 @@ class FnzFinvestoPlugin:
                 cash_value = _number(payment.group("amount"))
                 sign = 1 if kind in {"DIVIDEND", "SELL"} else -1
                 cash_id = stable_id("expected-settlement", event_id)
+                # 4.34: belegter Zahlungsweg – Überweisung von außen bzw. Wiederanlage ohne Kontobuchung.
+                route, route_evidence = MissingValue.UNKNOWN, ()
+                if payment.group("transfer") and kind == "BUY":
+                    route, route_evidence = CashSettlementRoute.EXTERNAL_TRANSFER, (payment_evidence,)
+                elif link_evidence:
+                    route, route_evidence = CashSettlementRoute.REINVESTMENT, (link_evidence,)
                 cash = (CashMovement(cash_id, event_id, cash_value * sign, payment.group("currency"),
                                      CashStatus.EXPECTED, evidence_ids=evidence_ids,
                                      movement_type=CashMovementType.DIVIDEND_CREDIT if kind == "DIVIDEND" else
-                                     CashMovementType.SECURITY_SELL if kind == "SELL" else CashMovementType.SECURITY_BUY),)
+                                     CashMovementType.SECURITY_SELL if kind == "SELL" else CashMovementType.SECURITY_BUY,
+                                     settlement_route=route, settlement_route_evidence_ids=route_evidence),)
             if fee:
-                amount = fee_amount
-                fees = (FeeEvent(stable_id("fee", event_id), "trading", "transaction_fee", amount,
+                fees = (FeeEvent(stable_id("fee", event_id), "trading", "transaction_fee", fee_amount,
                                  fee.group("currency"), booked, FeeEffect.INCLUDED_IN_SETTLEMENT,
                                  document.document_id, "fnz", depot_id=depot_id,
                                  transaction_id=event_id, evidence_ids=evidence_ids),)
+                if open_fee > 0:
+                    fees += (FeeEvent(stable_id("fee", event_id, "open"), "trading", "transaction_fee_open", open_fee,
+                                      fee.group("currency"), booked, FeeEffect.INFORMATIONAL,
+                                      document.document_id, "fnz", depot_id=depot_id,
+                                      transaction_id=event_id, evidence_ids=(fee_evidence,)),)
+                    issues.append(Issue(stable_id("issue", event_id, "fee-open"), "FNZ_FEE_OPEN", IssueSeverity.WARNING,
+                                        f"Offene Entgeltforderung {_text(open_fee)} {fee.group('currency')}: nicht im Zahlungsbetrag, "
+                                        "spätere Belastung nicht belegt", fee_evidence, event_id, IssueNature.MISSING_INFORMATION))
+            if margin:
+                # Im Devisenkurs enthalten: reine Kostenangabe, nie zusätzlich abziehen.
+                fees += (FeeEvent(stable_id("fee", event_id, "fx-margin"), "fx", "fx_margin", _number(margin.group("amount")),
+                                  margin.group("currency"), booked, FeeEffect.INFORMATIONAL, document.document_id, "fnz",
+                                  depot_id=depot_id, transaction_id=event_id, evidence_ids=(margin_evidence,)),)
             if tax_components or tax:
                 if tax_components:
                     exchange_rate = _number(tax_components.group("fx"))
@@ -216,10 +294,76 @@ class FnzFinvestoPlugin:
                                         depot_id=depot_id, evidence_ids=evidence_ids),)
             events.append(FinancialEvent(event_id, document.document_id, kind, booked, cash, security,
                                          taxes, fee_events=fees, trades=trades, evidence_ids=evidence_ids,
-                                         security_isin=row.group("isin"), security_identity_evidence_ids=(row_evidence,)))
+                                         security_isin=row.group("isin"), security_identity_evidence_ids=(row_evidence,),
+                                         bank_reference=reference.group("ref"), bank_reference_status="RECOGNIZED",
+                                         bank_reference_evidence_ids=(reference_evidence,),
+                                         purpose=vl.group(0) if vl else MissingValue.UNKNOWN,
+                                         purpose_evidence_ids=(vl_evidence,) if vl else (),
+                                         related_bank_reference=link.group("ref") if link else MissingValue.UNKNOWN,
+                                         related_bank_reference_evidence_ids=(link_evidence,) if link else ()))
+            link_info[reference.group("ref")] = (kind, event_id, _number(payment.group("amount")) if payment else None,
+                                                 payment.group("currency") if payment else None)
         if not events:
             raise FnzFinvestoParseError("Kein unterstützter FNZ-Umsatz gefunden")
-        return tuple(events)
+        issues.extend(self._reinvestment_link_issues(events, link_info))
+        return tuple(events), tuple(issues)
+
+    @staticmethod
+    def _reinvestment_link_issues(events, link_info):
+        """4.34: Ausschüttung und Wiederanlage verweisen wechselseitig aufeinander, mit gleichem Zahlungsbetrag und gleicher Währung."""
+        counterpart = {"DIVIDEND": "REINVESTMENT", "REINVESTMENT": "DIVIDEND"}
+        issues = []
+        for event in events:
+            if event.kind not in counterpart:
+                continue
+            problem = None
+            if event.related_bank_reference is MissingValue.UNKNOWN:
+                problem = "Gegenreferenz zur Wiederanlage/Ausschüttung fehlt"
+            else:
+                other = link_info.get(event.related_bank_reference)
+                if other is None or other[0] != counterpart[event.kind]:
+                    problem = "Gegenreferenz zeigt auf keinen passenden Umsatz in diesem Beleg"
+                else:
+                    other_event = next(item for item in events if item.event_id == other[1])
+                    own = link_info[event.bank_reference]
+                    if other_event.related_bank_reference != event.bank_reference:
+                        problem = "Gegenreferenz ist nicht wechselseitig"
+                    elif own[2] is None or (own[2], own[3]) != (other[2], other[3]):
+                        problem = "Zahlungsbetrag von Ausschüttung und Wiederanlage weicht ab"
+            if problem:
+                issues.append(Issue(stable_id("issue", event.event_id, "reinvestment-link"), "FNZ_REINVESTMENT_LINK",
+                                    IssueSeverity.ERROR, problem,
+                                    event.related_bank_reference_evidence_ids[0] if event.related_bank_reference_evidence_ids else None,
+                                    event.event_id, IssueNature.MISSING_INFORMATION))
+        return issues
+
+    def _account_statement(self, document: PdfDocument, ev, field, bank_ev):
+        """4.34: Kontoauszug „finvesto Konto flex“ – Konto und Kontostand alt/neu. Buchungszeilen ohne geprüftes Layout brechen ab."""
+        text = document.text
+        iban, old, new, header = (ACCOUNT_IBAN.search(text), BALANCE_OLD.search(text), BALANCE_NEW.search(text),
+                                  BOOKING_HEADER.search(text))
+        if not (iban and old and new and header):
+            raise FnzFinvestoParseError("finvesto-Kontoauszug: IBAN, Kontostand alt/neu oder Buchungstabelle fehlt")
+        if text[header.end():new.start()].strip():
+            # Bisher sind nur Auszüge ohne Buchungen belegt; Buchungszeilen werden nicht geraten.
+            raise FnzFinvestoParseError("finvesto-Kontoauszug enthält Buchungszeilen; Layout noch nicht geprüft")
+        iban_value = re.sub(r"\s", "", iban.group("iban"))
+        account_id = stable_id("account", "fnz", iban_value)
+        title = ACCOUNT_STATEMENT.search(text)
+        iban_ev, title_ev = ev("iban", iban.group(0), iban.start()), ev("account", title.group(0), title.start())
+        old_ev, new_ev = ev("opening_balance", old.group(0), old.start()), ev("closing_balance", new.group(0), new.start())
+        account = Account(account_id, bank_name=field("FNZ Bank", bank_ev), account_name=field("finvesto Konto flex", title_ev),
+                          account_type=field(AccountType.OTHER, title_ev), iban=field(iban_value, iban_ev),
+                          currency=field(new.group("currency"), new_ev))
+        balances = (
+            AccountBalance(stable_id("balance", account_id, document.document_id, "opening"), account_id,
+                           field(_date(old.group("date")), old_ev), field(_number(old.group("amount")), old_ev),
+                           field(old.group("currency"), old_ev), FieldValue.manual("opening")),
+            AccountBalance(stable_id("balance", account_id, document.document_id, "closing"), account_id,
+                           field(_date(new.group("date")), new_ev), field(_number(new.group("amount")), new_ev),
+                           field(new.group("currency"), new_ev), FieldValue.manual("closing")),
+        )
+        return (account,), balances
 
     def _snapshot(self, document: PdfDocument, depot_id: str, complete: bool, ev, field):
         header = POSITION_HEADER.search(document.text)

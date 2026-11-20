@@ -161,3 +161,28 @@ def test_tax_component_evidence_round_trips_and_legacy_component_gets_empty_evid
     legacy = {"schema_version": "1.14.0",
               "events": [{"tax_events": [{"components": [{"kind": "CAPITAL_GAINS_TAX", "amount": "1", "currency": "EUR"}]}]}]}
     assert normalize_result_payload(legacy)["events"][0]["tax_events"][0]["components"][0]["evidence_ids"] == []
+
+
+def test_position_wkn_is_optional_evidenced_and_consistent():
+    """4.29: belegte WKN neben der ISIN; ohne Fundstelle, falsches Format oder Widerspruch zur WKN-Kennung abgewiesen."""
+    assert _position().security_wkn.value is MissingValue.UNKNOWN
+    position = DepotPosition("pos-1", FieldValue.from_pdf("DE000BASF111", 1, "ev-isin"), FieldValue.from_pdf(Decimal("1"), 1, "ev-qty"),
+                             security_wkn=FieldValue.from_pdf("BASF11", 1, "ev-isin"))
+    assert position.security_wkn.value == "BASF11"
+    with pytest.raises(ValueError, match="requires evidence"):
+        DepotPosition("pos-1", FieldValue.from_pdf("DE000BASF111", 1, "ev-isin"), FieldValue.from_pdf(Decimal("1"), 1, "ev-qty"),
+                      security_wkn=FieldValue.manual("BASF11"))
+    with pytest.raises(ValueError, match="six-character"):
+        DepotPosition("pos-1", FieldValue.from_pdf("DE000BASF111", 1, "ev-isin"), FieldValue.from_pdf(Decimal("1"), 1, "ev-qty"),
+                      security_wkn=FieldValue.from_pdf("BASF1", 1, "ev-isin"))
+    with pytest.raises(ValueError, match="contradicts"):
+        DepotPosition("pos-1", FieldValue.from_pdf("A1JX52", 1, "ev-isin"), FieldValue.from_pdf(Decimal("1"), 1, "ev-qty"),
+                      security_wkn=FieldValue.from_pdf("BASF11", 1, "ev-isin"))
+
+
+def test_schema_1_16_position_gets_unknown_wkn():
+    from portman_parsers.api import normalize_result_payload
+    normalized = normalize_result_payload({"schema_version": "1.16.0",
+                                           "depot_snapshots": [{"positions": [{"security_id": {"value": "DE000BASF111"}}]}]})
+    assert normalized["schema_version"] == "1.19.0"
+    assert normalized["depot_snapshots"][0]["positions"][0]["security_wkn"]["value"] == "UNKNOWN"

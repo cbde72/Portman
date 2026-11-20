@@ -1,0 +1,111 @@
+"""4.35: ING-Depotübersicht als CSV-Export (synthetische Werte)."""
+
+from datetime import date
+from decimal import Decimal
+
+import pytest
+
+from portman_parsers.api import MissingValue, PdfDocument, PdfPage, SnapshotCompleteness
+from portman_parsers.extraction import CsvExtractionError, extract_csv
+from portman_parsers.registry import default_registry
+from portman_parsers.validation import validate_parsed_document
+
+HEADER = ("ISIN,Wertpapiername,Stück/Nominale,Einheitskennzeichen,Einstandskurs,Währung,Einstandswert,Währung,Bewertungskurs,"
+          "Währung,Zeit,Handelsplatz,Kurswert,Währung,Gewinn/Verlust,Währung,Gewinn/Verlust (%)")
+EXPORT = f"""Depotübersicht vom 03.11.2026 21:34,,,,,,,,,,,,,,,,
+Kunde,"Erika Muster, Max Muster",,,,,,,,,,,,,,,
+,,,,,,,,,,,,,,,,
+Depotnummer,1234567890,,,,,,,,,,,,,,,
+,,,,,,,,,,,,,,,,
+{HEADER}
+DE000BASF111,BASF SE NA O.N.,2.5,Stück,40,EUR,100,EUR,50,EUR,21:29 Uhr,Direkthandel,125,EUR,25,EUR,0.25
+US0378331005,"APPLE INC.      DL-,00001",1.12345,Stück,89.0115,EUR,100,EUR,200,EUR,2026-10-30 00:00:00,Direkthandel,224.69,EUR,124.69,EUR,1.2469
+,,,,,Depot-Gesamtwert,200,EUR,,,,,349.69,EUR,149.69,EUR,0.7485
+"""
+
+
+def parse(text, identity="ing-csv"):
+    document = PdfDocument(identity, "c" * 64, (PdfPage(1, text, "test#csv", "csv_text"),), identity + ".csv")
+    registry = default_registry()
+    detection = registry.select(document)
+    assert (detection.plugin_id, detection.handler_id) == ("user.ing-wertpapiere", "depotuebersicht")
+    result = registry.parse(document, detection)
+    return document, result
+
+
+def test_export_is_complete_snapshot_with_purchase_and_market_values():
+    document, result = parse(EXPORT)
+    assert result.issues == () and result.events == ()
+    assert not [item for item in validate_parsed_document(result) if item.severity.value == "ERROR"]
+    assert result.depots[0].depot_number.value == "1234567890"
+    snapshot = result.depot_snapshots[0]
+    assert snapshot.as_of.value == date(2026, 11, 3)
+    assert snapshot.completeness.value == SnapshotCompleteness.COMPLETE
+    assert snapshot.total_value.value == Decimal("349.69")
+    basf, apple = snapshot.positions
+    assert (basf.security_id.value, basf.quantity.value, basf.market_value.value) == ("DE000BASF111", Decimal("2.5"), Decimal("125"))
+    assert (basf.purchase_value.value, basf.gain_loss.value, basf.price.value) == (Decimal("100"), Decimal("25"), Decimal("50"))
+    assert basf.price_date.value == date(2026, 11, 3)
+    assert apple.security_name.value == "APPLE INC. DL-,00001"
+    assert apple.price_date.value == date(2026, 10, 30)
+    assert all(item.excerpt in document.pages[0].text for item in result.evidence)
+    assert not any("Muster" in item.excerpt for item in result.evidence)
+
+
+def test_garbled_umlauts_and_german_price_date_are_read():
+    text = (EXPORT.replace("Stück", "St³ck").replace("Währung", "Wõhrung").replace("Depotübersicht", "Depotbewertung")
+            .replace("2026-10-30 00:00:00", "30.10.2026"))
+    _document, result = parse(text)
+    snapshot = result.depot_snapshots[0]
+    assert snapshot.completeness.value == SnapshotCompleteness.COMPLETE
+    assert snapshot.positions[1].price_date.value == date(2026, 10, 30)
+
+
+def test_spreadsheet_serial_price_date_stays_unknown():
+    _document, result = parse(EXPORT.replace("2026-10-30 00:00:00", "46325"))
+    assert isinstance(result.depot_snapshots[0].positions[1].price_date.value, MissingValue)
+
+
+def test_shifted_columns_are_rejected_without_values():
+    text = EXPORT.replace("Depotübersicht vom 03.11.2026 21:34,", "Depotbewertung,vom,03.11.2026,21:34,").replace(
+        "BASF SE NA O.N.,2.5", "BASF,SE,NA,O.N.,2.5")
+    _document, result = parse(text)
+    assert result.depot_snapshots == ()
+    assert [(item.code, item.severity.value) for item in result.issues] == [("ING_CSV_LAYOUT_UNBEKANNT", "ERROR")]
+
+
+def test_total_mismatch_keeps_completeness_unknown():
+    _document, result = parse(EXPORT.replace(",349.69,EUR", ",349.70,EUR"))
+    snapshot = result.depot_snapshots[0]
+    assert isinstance(snapshot.completeness.value, MissingValue)
+    assert [item.code for item in result.issues] == ["ING_CSV_SUMME_ABWEICHEND"]
+
+
+def test_unrecognized_line_keeps_completeness_unknown():
+    _document, result = parse(EXPORT + ",,,,,,,,,,,,123.45,,,,\n")
+    assert isinstance(result.depot_snapshots[0].completeness.value, MissingValue)
+    assert [item.code for item in result.issues] == ["ING_CSV_ZEILE_UNERKANNT"]
+    assert len(result.depot_snapshots[0].positions) == 2
+
+
+def test_duplicate_isin_is_rejected():
+    duplicate = EXPORT.replace("US0378331005,", "DE000BASF111,")
+    _document, result = parse(duplicate)
+    assert result.depot_snapshots == ()
+    assert "ING_CSV_ISIN_DOPPELT" in [item.code for item in result.issues]
+
+
+def test_extract_csv_reads_utf8_with_bom_and_normalizes_line_ends(tmp_path):
+    path = tmp_path / "export.csv"
+    path.write_bytes(("﻿" + EXPORT).replace("\n", "\r\n").encode("utf-8"))
+    document = extract_csv(path)
+    assert document.pages[0].text == EXPORT
+    assert document.pages[0].extraction_method == "csv_text"
+    assert len(document.source_hash) == 64
+
+
+def test_extract_csv_rejects_non_utf8(tmp_path):
+    path = tmp_path / "export.csv"
+    path.write_bytes(EXPORT.encode("cp1252"))
+    with pytest.raises(CsvExtractionError):
+        extract_csv(path)

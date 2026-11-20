@@ -36,6 +36,19 @@ class CashStatus(StrEnum):
     UNKNOWN = "UNKNOWN"
 
 
+class CashSettlementRoute(StrEnum):
+    """Belegter Finanzierungs-/Zahlungsweg einer Geldbewegung (Parserauftrag 4.34).
+
+    ``EXTERNAL_TRANSFER``: Zahlung kommt per Überweisung von außen (z. B. Arbeitgeber-VL), kein Kundenkonto belegt.
+    ``REINVESTMENT``: Betrag wird ohne Kontobuchung wieder angelegt bzw. stammt aus einer Ausschüttung.
+    ``ACCOUNT``: Zahlung über ein im Beleg genanntes Konto. Unbelegt bleibt der Weg ``UNKNOWN``.
+    """
+
+    ACCOUNT = "ACCOUNT"
+    EXTERNAL_TRANSFER = "EXTERNAL_TRANSFER"
+    REINVESTMENT = "REINVESTMENT"
+
+
 class CashMovementType(StrEnum):
     DEPOSIT = "DEPOSIT"
     WITHDRAWAL = "WITHDRAWAL"
@@ -156,11 +169,22 @@ class CashMovement:
     booking_date_evidence_ids: tuple[str, ...] = ()
     value_date: date | MissingValue = MissingValue.UNKNOWN
     value_date_evidence_ids: tuple[str, ...] = ()
+    # 4.34: belegter Zahlungsweg; unbekannt ohne Fundstelle.
+    settlement_route: CashSettlementRoute | MissingValue = MissingValue.UNKNOWN
+    settlement_route_evidence_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.movement_id or not self.event_id:
             raise ValueError("cash movement and event identities are required")
         object.__setattr__(self, "status", CashStatus(self.status))
+        object.__setattr__(self, "settlement_route_evidence_ids", tuple(self.settlement_route_evidence_ids))
+        if self.settlement_route is MissingValue.UNKNOWN:
+            if self.settlement_route_evidence_ids:
+                raise ValueError("unknown settlement route cannot reference evidence")
+        else:
+            object.__setattr__(self, "settlement_route", CashSettlementRoute(self.settlement_route))
+            if not self.settlement_route_evidence_ids:
+                raise ValueError("settlement route requires evidence")
         for name in ("status_evidence_ids", "booking_date_evidence_ids", "value_date_evidence_ids"):
             object.__setattr__(self, name, tuple(getattr(self, name)))
         for name in ("booking_date", "value_date"):
@@ -461,6 +485,9 @@ class TaxEvent:
     accrual_date_evidence_ids: tuple[str, ...] = ()
     exemption_order_used_evidence_ids: tuple[str, ...] = ()
     gross_income: Decimal | MissingValue = MissingValue.UNKNOWN
+    # 4.47: anrechenbare ausländische Quellensteuer laut Beleg (Steuerwert der Bank, keine Zahlung).
+    creditable_foreign_tax: Decimal | MissingValue = MissingValue.UNKNOWN
+    creditable_foreign_tax_evidence_ids: tuple[str, ...] = ()
     year_state: TaxYearState | None = None
 
     def __post_init__(self) -> None:
@@ -470,12 +497,14 @@ class TaxEvent:
             object.__setattr__(self, "taxable_basis", _decimal(self.taxable_basis))
         object.__setattr__(self, "components", tuple(self.components))
         object.__setattr__(self, "evidence_ids", tuple(self.evidence_ids))
-        for name in ("tax_year_evidence_ids", "accrual_date_evidence_ids", "exemption_order_used_evidence_ids"):
+        for name in ("tax_year_evidence_ids", "accrual_date_evidence_ids", "exemption_order_used_evidence_ids",
+                     "creditable_foreign_tax_evidence_ids"):
             object.__setattr__(self, name, tuple(getattr(self, name)))
         object.__setattr__(self, "currency", _currency(self.currency))
         for name in ("assessment_basis", "advance_before_partial_exemption", "taxable_amount",
                      "stated_tax_liability", "actually_withheld_tax", "distributions", "start_value",
-                     "end_value", "partial_exemption_rate", "exemption_order_used", "loss_offset_used", "gross_income"):
+                     "end_value", "partial_exemption_rate", "exemption_order_used", "loss_offset_used", "gross_income",
+                     "creditable_foreign_tax"):
             value = getattr(self, name)
             if isinstance(value, Decimal):
                 object.__setattr__(self, name, _decimal(value))
@@ -650,6 +679,9 @@ class FinancialEvent:
     value_date: date | MissingValue = MissingValue.UNKNOWN
     value_date_evidence_ids: tuple[str, ...] = ()
     transfer_details: SecurityTransferDetails | None = None
+    # 4.34: Referenz eines im Beleg ausdrücklich genannten Gegenvorgangs (z. B. Ausschüttung ↔ Wiederanlage).
+    related_bank_reference: str | MissingValue = MissingValue.UNKNOWN
+    related_bank_reference_evidence_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.event_id or not self.document_id or not self.kind:
@@ -670,7 +702,7 @@ class FinancialEvent:
             raise ValueError("unknown value date cannot carry evidence")
         if self.value_date is not MissingValue.UNKNOWN and not self.value_date_evidence_ids:
             raise ValueError("known value date requires evidence")
-        for name in ("counterparty", "purpose"):
+        for name in ("counterparty", "purpose", "related_bank_reference"):
             value = getattr(self, name)
             evidence_name = f"{name}_evidence_ids"
             evidence_ids = tuple(getattr(self, evidence_name))

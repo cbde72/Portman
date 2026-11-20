@@ -5,6 +5,37 @@ contains immutable DTOs, deterministic plugin selection, evidence tracking and
 bank-independent financial validation. It has no dependency on Portman V09,
 PDF Lab, GUI frameworks or persistence code.
 
+## Version 0.15.0
+
+Version `0.15.0` (order 4.34) makes FNZ/finvesto turnover statements bookable for consumers. Every turnover carries its
+"Ref. Nr." as recognized `bank_reference` with evidence. New optional contract fields: `CashMovement.settlement_route`
+(`EXTERNAL_TRANSFER`, `REINVESTMENT`, `ACCOUNT`, else unknown; evidence required) and
+`FinancialEvent.related_bank_reference` (reference of a counterpart event named in the document; evidence required).
+FNZ purchases paid "aus Überweisung" carry `EXTERNAL_TRANSFER` and the purpose "vermögenswirksame Leistungen" when
+printed; distribution and reinvestment reference each other (`REINVESTMENT`), and a missing, one-sided or amount-mismatched
+link is an `FNZ_REINVESTMENT_LINK` error. The fee table (amount / open claim / charged) books only the charged amount
+as `INCLUDED_IN_SETTLEMENT`; an open claim is an `INFORMATIONAL` fee plus warning `FNZ_FEE_OPEN`, a sum mismatch is
+`FNZ_FEE_TABLE_MISMATCH`. The FX margin "im Devisenkurs enthalten" is an `INFORMATIONAL` fee and never deducted. New
+handler `kontoauszug` for "finvesto Konto flex" statements: account with IBAN, opening/closing balance; statements with
+booking lines abort until a real layout is verified. Cash stays `EXPECTED`. The allowlist holds 46 handlers.
+Schema `1.18.0` (1.17.0 payloads get unknown defaults), API `0.16`.
+
+## Version 0.14.1
+
+Version `0.14.1` makes the ING `girokontoauszug` evidence field `booking` cover the whole booking block (booking line, value-date line and continuation lines), as the comdirect Finanzreport does, so consumers keep the complete original booking text. Schema `1.17.0`, API `0.15` unchanged.
+
+## Version 0.14.0
+
+Version `0.14.0` (order 4.30) adds the ING handler `girokontoauszug`: account (IBAN, number, type GIRO), opening and closing balance, and one `CASH_BOOKING` with status `ACTUAL`, booking date, value date and full booking text per statement row. Securities rows carry the ISIN and the "WP-ABRECHNUNG" number as recognized reference. A footnote digit attached to an amount is split off only when the statement explains the footnote. The allowlist holds 45 handlers. Schema `1.17.0`, API `0.15` unchanged.
+
+## Version 0.13.0
+
+Version `0.13.0` (order 4.29) adds the optional `DepotPosition.security_wkn`: a six-character WKN with its own evidence, given in addition to an ISIN `security_id` when the document names both; a WKN contradicting a WKN `security_id` is rejected. ING `jahresdepotauszug` and Baader depot statements fill it from the position line. Schema `1.17.0` (1.16.0 normalizes to an unknown `security_wkn`), API `0.15`.
+
+## Version 0.12.2
+
+Version `0.12.2` marks a reconciled ING `jahresdepotauszug` as `DepotSnapshot.completeness = COMPLETE` (evidence: the "Gesamtkurswert" line plus "Anzahl Posten" when shown). It requires an exact match of total and position sum, matching page carries and position count, and no unrecognised position-like line; otherwise completeness stays unknown and an unrecognised line is reported as `ING_POSITIONSZEILE_UNERKANNT` warning with evidence. No events are created. Schema `1.16.0`, API `0.14` unchanged.
+
 ## Version 0.12.1
 
 Version `0.12.1` removes the hard-coded Baader dividend-reversal table (one verified document with its process number, references, ISIN and amounts). A Baader reversal now always parses as `REVERSAL` with the reversed cash amount and the evidenced quantity in `reversal_details`; because the reversal document names no reference of the original, `reversal_of_event_id` stays empty instead of being guessed. Unverified reversals are no longer rejected. The regression test uses synthetic values only. Schema `1.16.0`, API `0.14` unchanged.

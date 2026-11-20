@@ -9,13 +9,14 @@ from portman_parsers.api import (
     CashMovement, CashMovementType, CashStatus, CostEvent, CostInformationType, Depot, DepotAccountLink, ExchangeRate,
     DepotPosition, DepotSnapshot, DepotType, SnapshotCompleteness, Detection, Evidence, FeeEffect, FeeEvent, FieldValue,
     FinancialEvent, Issue, IssueNature, IssueSeverity, MissingValue, ParsedDocument, ReviewStatus,
-    ReversalDetails, SecurityMovement, SecurityTrade, TaxApprovalStatus, TaxComponent, TaxEvent, TaxYearState,
+    ReversalDetails, SecurityMovement, SecurityTrade, SecurityTransferDetails, TransferDirection, TaxApprovalStatus, TaxComponent, TaxEvent, TaxYearState,
 )
 from portman_parsers.registry.allowlist import APPROVED_PLUGINS
 from portman_parsers.utilities import stable_id
+from portman_parsers.plugins import comdirect_depot_csv
 
 A=r"\d[\d.]*,\d+"; D=r"\d{2}\.\d{2}\.\d{4}"
-TITLES=(("kosteninformation_mifid_ii",r"Kosteninformation\s+zum\s+Wertpapiergesch"),("verkauf_investmentfonds_steuer",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?(?:Fiktiver\s+)?Verkauf\b"),("einloesung_steuer",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?Einl[öo]sung\b"),("vorabpauschale",r"Steuerliche\s+Behandlung:\s*Vorabpauschale"),("investment_ausschuettung",r"Steuerliche\s*Behandlung:.*Investment-Aussch"),("dividende_steuer_inland",r"Steuerliche\s*Behandlung:.*Dividende"),("dividendengutschrift",r"Abrechnung\s*Dividendengutschrift"),("ertragsgutschrift",r"Abrechnung\s*Ertragsgutschrift"),("einloesung",r"Abrechnung\s*Einl[öo]sung"),("wertpapierkauf",r"Wertpapierkauf"),("wertpapierverkauf",r"Wertpapierverkauf"))
+TITLES=(("kosteninformation_mifid_ii",r"Kosteninformation\s+zum\s+Wertpapiergesch"),("ertragsthesaurierung",r"Gutschrift\s+f.lliger\s+Wertpapier-Ertr.ge.*?Ertragsthesaurierung"),("depotausgang",r"Nachstehende\s+Werte\s+haben\s+wir\s+Ihrem\s+Depot\s+entnommen"),("verkauf_investmentfonds_steuer",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?(?:Fiktiver\s+)?Verkauf\b"),("einloesung_steuer",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?Einl[öo]sung\b"),("vorabpauschale",r"Steuerliche\s+Behandlung:\s*Vorabpauschale"),("investment_ausschuettung",r"Steuerliche\s*Behandlung:.*Investment-Aussch"),("dividende_steuer_inland",r"Steuerliche\s*Behandlung:.*Dividende"),("dividendengutschrift",r"Abrechnung\s*Dividendengutschrift"),("ertragsgutschrift",r"Abrechnung\s*Ertragsgutschrift"),("einloesung",r"Abrechnung\s*Einl[öo]sung"),("wertpapierkauf",r"Wertpapierkauf"),("wertpapierverkauf",r"Wertpapierverkauf"))
 ISIN=re.compile(r"\b[A-Z]{2}[A-Z0-9]{9}\d\b"); IBAN=re.compile(r"DE(?:\s*\d){20}"); DEPOT=re.compile(r"Depot(?:nummer|nr\.)\s*:?\s*(\d+(?:\s+\d+)?)",re.I)
 # comdirect klebt Kennungen und Namen ohne Trennzeichen aneinander, z. B.
 # "A0H074iSh.DJ ..." oder "DE0007164600Inhaber-Aktien".  Deshalb werden
@@ -352,6 +353,31 @@ def _document_layout_text(document):
   except (AttributeError, TypeError, ValueError):
    return ""
 
+
+_FR_LEADING_DATES=re.compile(r"^(?:\s*\d{2}\.\d{2}\.\d{4})+\s*")
+
+
+def _finanzreport_booking_type(purpose,amount):
+ """Parserauftrag 4.37: Buchungsart einer Finanzreport-Kontobuchung aus der belegten Vorgangsbezeichnung am Anfang
+ des Buchungstexts und dem Vorzeichen des Betrags. None = keine belegte Aussage (Aufrufer bleibt bei seiner Regel).
+ Richtungsabhängige Bezeichnungen werden nur bei passendem Vorzeichen typisiert; Beträge bleiben unverändert."""
+ head=_FR_LEADING_DATES.sub("",purpose or "")
+ if amount is None or amount==0: return None
+ credit=amount>0
+ if re.match(r"Storno\b",head,re.I): return CashMovementType.REVERSAL
+ if re.match(r"(?:Kupon|Ertr(?:ä|ae)gnisgutschrift|Ertragsgutschrift|Aussch(?:ü|ue)ttung|Dividende)",head,re.I):
+  return CashMovementType.DIVIDEND_CREDIT if credit else None
+ if re.match(r"(?:Wertpapiereinl(?:ö|oe)sung|Wertpapierverkauf|F(?:ä|ae)lligkeit)",head,re.I):
+  return CashMovementType.SECURITY_SELL if credit else None
+ if re.match(r"(?:Wertpapierkauf|Wertpapierbezug|Sparplan)",head,re.I):
+  return None if credit else CashMovementType.SECURITY_BUY
+ if re.match(r"Wertpapiere\b",head,re.I):
+  return CashMovementType.SECURITY_SELL if credit else CashMovementType.SECURITY_BUY
+ if re.match(r"(?:Steuerverrechnung|Kapitalertrags?steuer|Vorabpauschale|Solidarit(?:ä|ae)tszuschlag|Kirchensteuer)",head,re.I):
+  return CashMovementType.TAX_REFUND if credit else CashMovementType.TAX_DEBIT
+ if re.search(r"Sollzins",head,re.I) and not credit: return CashMovementType.INTEREST_DEBIT
+ return None
+
 def _squash(text):
   """Whitespace-free lowercase form for locating cleaned excerpts (e.g. repaired glyph spacing)."""
   return re.sub(r"\s+","",str(text)).lower()
@@ -598,6 +624,56 @@ class ComdirectPlugin:
    if not costs:
     values=[dec(x) for x in re.findall(r"("+A+r")\s*EUR",text)]; costs=[CostEvent(stable_id("cost",event_id),event_id,"MIFID_DISCLOSURE",sum(values,Decimal()),"EUR",informational=True,evidence_ids=(eid,),information_type=info_type,document_id=doc.document_id,bank_id="comdirect",depot_id=depot_id,security_id=isin)]
    return self.result(doc,d,evidence,(FinancialEvent(event_id,doc.document_id,"MIFID_COST_INFORMATION",cost_events=tuple(costs),evidence_ids=(eid,)),),depots)
+  if d.handler_id=="depotausgang":
+   # 4.42: Depotausgang (Übertrag an eine andere Bank). Belegt: eigenes Depot, Empfänger-BLZ/-Depot, Stück, WKN/ISIN, Valuta, Referenz.
+   own=re.search(r"DEPOTNR\.?:\s*(\d{6,12})",text); target=re.search(r"Z\.G\.\s*BLZ\s*(\d{8})\s*,\s*NR\s*(\d{6,12})",text)
+   row=re.search(r"STK\s+("+r"\d[\d.]*(?:,\d+)?"+r")\s+([A-Z0-9]{6})\s+(\S[^\n]*)",text)
+   isin_m=re.search(r"\b([A-Z]{2}[A-Z0-9]{9}\d)\b",text[row.end():]) if row else None
+   valuta=re.search(r"VALUTA\s*(\d{2}\.\d{2}\.\d{2,4})",text); ref=re.search(r"AUFTRAGS-REFERENZ\s+(\S+)",text)
+   if not (own and row and isin_m and valuta and _valid_isin(isin_m.group(1))):
+    raise ValueError("comdirect-Depotausgang: Depot, Position, ISIN oder Valuta fehlt")
+   quantity=dec(row.group(1)) if "," in row.group(1) else Decimal(row.group(1).replace(".",""))
+   raw_day=valuta.group(1); transfer_day=datetime.strptime(raw_day,"%d.%m.%y" if len(raw_day)==8 else "%d.%m.%Y").date()
+   isin_value=isin_m.group(1); own_number=own.group(1); reference=ref.group(1) if ref else None
+   depot_id=stable_id("depot","comdirect",own_number); de=ev("depot_number",own)
+   depots=(Depot(depot_id,bank_name=fv("comdirect",de),depot_number=fv(own_number,de),base_currency=fv("EUR",de),depot_type=FieldValue.manual(DepotType.WERTPAPIER)),)
+   row_ev=ev("inventory_position",row); isin_ev=ev("position_isin",isin_m.group(0)); day_ev=ev("transfer_date",valuta)
+   ref_ev=ev("reference",ref) if ref else None; target_ev=ev("target_depot",target) if target else None
+   event_id=stable_id("event","comdirect","depotausgang",own_number,reference or raw_day,isin_value)
+   details=SecurityTransferDetails(direction=TransferDirection.OUTBOUND,direction_evidence_ids=(eid,),
+                                   source_depot_ref=own_number,source_depot_ref_evidence_ids=(de,),
+                                   target_depot_ref=target.group(2) if target else MissingValue.UNKNOWN,target_depot_ref_evidence_ids=(target_ev,) if target else (),
+                                   security_isin=isin_value,security_isin_evidence_ids=(isin_ev,),quantity=quantity,quantity_evidence_ids=(row_ev,),
+                                   transfer_date=transfer_day,transfer_date_evidence_ids=(day_ev,),
+                                   reference=reference or MissingValue.UNKNOWN,reference_evidence_ids=(ref_ev,) if ref_ev else ())
+   movement=SecurityMovement(stable_id("security",event_id),event_id,isin_value,-quantity,(row_ev,),depot_id)
+   event=FinancialEvent(event_id,doc.document_id,"TRANSFER_OUT",transfer_day,security_movements=(movement,),evidence_ids=tuple(x for x in (eid,row_ev,isin_ev,day_ev,ref_ev,target_ev) if x),
+                        security_name=" ".join(row.group(3).split()),security_wkn=row.group(2),security_isin=isin_value,security_identity_evidence_ids=(isin_ev,),
+                        bank_reference=reference or MissingValue.UNKNOWN,bank_reference_status="RECOGNIZED" if reference else "MISSING",
+                        bank_reference_evidence_ids=(ref_ev,) if ref_ev else (),transfer_details=details)
+   return self.result(doc,d,evidence,(event,),depots)
+  if d.handler_id=="ertragsthesaurierung":
+   # 4.40: thesaurierter Ertrag ohne Barausschüttung; Steuer steht in der separaten Steuermitteilung. Keine Geld-/Stückbewegung.
+   holding=re.search(r"STK\s+("+A+r")\s+([A-Z]{2}[A-Z0-9]{9}\d)",text)
+   head=re.search(r"per\s+("+D+r")\s+([A-Z0-9]{6})\s+(\S[^\n]*)",text)
+   per_unit=re.search(r"([A-Z]{3})\s+("+A+r")\s+Thesaurierung\s+pro\s+St.ck(?:\s+f.r\s+Gesch.ftsjahr\s+(\S+)\s+bis\s+(\S+))?",text)
+   inflow=re.search(r"Zuflu(?:ß|ss)\s*:\s*("+D+r")",text)
+   reference=re.search(r"Referenz-Nr\.\s*([A-Z0-9]+)",text)
+   if not holding or not per_unit or not inflow or not _valid_isin(holding.group(2)):
+    raise ValueError("comdirect-Ertragsthesaurierung: Bestand, ISIN, Satz je Stück oder Zuflussdatum fehlt")
+   isin_value=holding.group(2); event_id=stable_id("event",doc.document_id,d.handler_id,isin_value)
+   evidence_ids=tuple(ev(name,match) for name,match in (("holding",holding),("accumulation_per_unit",per_unit),("accrual_date",inflow)))
+   identity_evidence=(evidence_ids[0],)+((ev("security_name",head),) if head else ())
+   attributes={"quantity":holding.group(1),"accumulation_per_unit":per_unit.group(2),"accumulation_currency":per_unit.group(1),
+               "accrual_date":inflow.group(1),"income_kind":"ertragsthesaurierung"}
+   if per_unit.group(3): attributes.update(fiscal_year_from=per_unit.group(3),fiscal_year_to=per_unit.group(4))
+   if reference: ev("tax_notice_reference",reference); attributes["tax_notice_reference"]=reference.group(1)
+   event=FinancialEvent(event_id,doc.document_id,"ACCUMULATION_NOTICE",date(inflow.group(1)),evidence_ids=(eid,*evidence_ids),
+                        security_name=" ".join(head.group(3).split()) if head else MissingValue.UNKNOWN,
+                        security_wkn=head.group(2) if head else MissingValue.UNKNOWN,security_isin=isin_value,
+                        security_identity_evidence_ids=identity_evidence)
+   result=self.result(doc,d,evidence,(event,),depots)
+   return replace(result,attributes=attributes)
   if d.handler_id in {"vorabpauschale","investment_ausschuettung","dividende_steuer_inland","verkauf_investmentfonds_steuer","einloesung_steuer"}:
    event_id=stable_id("event",doc.document_id,d.handler_id,isin); comps=tuple(TaxComponent(k,dec(m.group(1)),"EUR") for k,p in TAX for m in [re.search(p,text,re.I)] if m)
    # 4.22: Steuermitteilung zum (fiktiven) Fondsverkauf. Sie bewegt weder Geld noch Stücke; der Verkauf selbst
@@ -1233,7 +1309,7 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
     elif foreign:
      fx_ev=ev("card_exchange_rate_unoriented",re.search(r"Kurs\s*:?\s*"+A+r"",purpose,re.I).group(0)) if re.search(r"Kurs\s*:?\s*"+A+r"",purpose,re.I) else original_ev
      issues.append(Issue(stable_id("issue",event_id,"card-fx-direction"),"COMDIRECT_CARD_FX_DIRECTION_UNKNOWN",IssueSeverity.WARNING,"Fremdwährungsbetrag erkannt, aber Kursrichtung ist im Beleg nicht eindeutig; kein gerichteter Wechselkurs ausgegeben.",evidence_id=fx_ev,event_id=event_id,nature=IssueNature.MISSING_INFORMATION))
-   movement=CashMovement(stable_id("cash",event_id),event_id,amount,"EUR",CashStatus.ACTUAL,account_id=aid,evidence_ids=booking_evidence_ids,movement_type=CashMovementType.CARD_PAYMENT if is_visa else CashMovementType.INTEREST_CREDIT if re.search(r"Zinsgutschrift|Habenzins|Kontoabschluss",purpose,re.I) else CashMovementType.OTHER,
+   movement=CashMovement(stable_id("cash",event_id),event_id,amount,"EUR",CashStatus.ACTUAL,account_id=aid,evidence_ids=booking_evidence_ids,movement_type=CashMovementType.CARD_PAYMENT if is_visa else _finanzreport_booking_type(purpose,amount) or (CashMovementType.INTEREST_CREDIT if re.search(r"Zinsgutschrift|Habenzins|Kontoabschluss",purpose,re.I) and amount>0 else CashMovementType.OTHER),
                          original_amount=original_amount,original_currency=original_currency,original_amount_evidence_ids=(original_ev,) if original_ev else ())
    body_text=" ".join(line for line in body_lines if not re.search(r"(?:Betrag|Kurs)\s*:",line,re.I)
                        and re.sub(r"\s+","",line.strip()) not in {re.sub(r"\s+","",item) for item in reference_candidates})
@@ -1316,8 +1392,12 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
 
 class ComdirectFinanzreportPlugin(ComdirectPlugin):
  metadata=next(x for x in APPROVED_PLUGINS if x.plugin_id=="comdirect.finanzreport")
- def detect(self,doc): return (Detection(self.metadata.plugin_id,self.metadata.version,"finanzreport","comdirect Finanzreport",Decimal("0.99"),"Finanzreport header recognized"),) if re.search("comdirect",doc.text,re.I) and re.search(r"Finanzreport\s+Nr",doc.text,re.I) else ()
+ def detect(self,doc):
+  csv_detection=comdirect_depot_csv.detect(doc,self.metadata)  # 4.36: CSV-Depotübersicht
+  if csv_detection: return csv_detection
+  return (Detection(self.metadata.plugin_id,self.metadata.version,"finanzreport","comdirect Finanzreport",Decimal("0.99"),"Finanzreport header recognized"),) if re.search("comdirect",doc.text,re.I) and re.search(r"Finanzreport\s+Nr",doc.text,re.I) else ()
  def parse(self,doc,d):
+  if d.handler_id==comdirect_depot_csv.HANDLER: return comdirect_depot_csv.parse(doc,self.metadata)
   text=doc.text; ev,fv,evidence=evidence_recorder(doc,self.metadata.plugin_id,d.handler_id,self.metadata.version)
   deferred_evidence=[]
   header=re.search(r"Finanzreport\s+Nr\.?\s*(\S*)",text,re.I); ev("document_type",header)
@@ -1393,6 +1473,20 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
     withheld=sum((c.amount for c in comps),Decimal())
     if net is not None and abs(gross-withheld-net)>Decimal("0.01"):
      issues.append(Issue(stable_id("issue",event_id,"interest"),"INTEREST_RECONCILIATION",IssueSeverity.ERROR,"Zinsabschluss ist nicht abgestimmt (Brutto %.2f, Steuern %.2f, Netto %.2f)."%(gross,withheld,net),be,event_id,IssueNature.MATHEMATICAL_INCONSISTENCY))
+    elif gross>0 and net is not None:
+     # 4.45: Zinsabschluss abgestimmt → Bruttozins ist Ertrag und Grundlage (keine Teilfreistellung bei Zinsen).
+     # Ohne Steuerzeile belegt die Abstimmung Brutto = Netto, dass nichts einbehalten wurde → KapSt/Soli 0
+     # (comdirect druckt keine Nullzeilen). Nutzerentscheidung 20.11.2026: bei KapSt 0 gilt der Bruttozins als
+     # verbrauchter Freistellungsauftrag (abgeleitet; ein späterer kumulierter Jahresstand der Bank hat Vorrang).
+     if not comps:
+      comps=(TaxComponent("CAPITAL_GAINS_TAX",Decimal("0"),"EUR",(be,)),TaxComponent("SOLIDARITY_SURCHARGE",Decimal("0"),"EUR",(be,)))
+      taxes=(TaxEvent(stable_id("tax",event_id),event_id,"WITHHOLDING",comps,evidence_ids=(be,),account_id=current,bank_id="comdirect"),)
+     zero_tax=any(c.kind=="CAPITAL_GAINS_TAX" and c.amount==0 for c in comps)
+     booked_day=date(block["booked"])
+     taxes=(replace(taxes[0],gross_income=gross,taxable_amount=gross,tax_year=booked_day.year,accrual_date=booked_day,
+                    accrual_date_evidence_ids=(be,),tax_year_evidence_ids=(be,),
+                    exemption_order_used=gross if zero_tax else MissingValue.UNKNOWN,
+                    exemption_order_used_evidence_ids=(be,) if zero_tax else ()),)
    custody=bool(re.search(r"Verwahrentgelt",purpose,re.I)) and block["amount"]<0
    transfer=bool(re.search(r"Übertrag\s*/\s*Überweisung",purpose,re.I))
    expense=bool(re.search(r"^Entgelte\b",purpose,re.I))
@@ -1410,7 +1504,7 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
       rate_match=re.search(r"Kurs\s*:?\s*"+A,purpose,re.I)
       issue_ev=ev("card_exchange_rate_unoriented",rate_match.group(0)) if rate_match else original_ev
       issues.append(Issue(stable_id("issue",event_id,"card-fx-direction"),"COMDIRECT_CARD_FX_DIRECTION_UNKNOWN",IssueSeverity.WARNING,"Fremdwährungsbetrag erkannt, aber Kursrichtung ist im Beleg nicht eindeutig; kein gerichteter Wechselkurs ausgegeben.",evidence_id=issue_ev,event_id=event_id,nature=IssueNature.MISSING_INFORMATION))
-   movement=CashMovement(stable_id("cash",event_id),event_id,block["amount"],"EUR",CashStatus.ACTUAL,account_id=current,evidence_ids=booking_evidence_ids,movement_type=CashMovementType.CARD_PAYMENT if is_card else CashMovementType.INTEREST_CREDIT if interest else CashMovementType.TRANSFER if transfer else CashMovementType.FEE_DEBIT if custody or expense else CashMovementType.OTHER,
+   movement=CashMovement(stable_id("cash",event_id),event_id,block["amount"],"EUR",CashStatus.ACTUAL,account_id=current,evidence_ids=booking_evidence_ids,movement_type=CashMovementType.CARD_PAYMENT if is_card else CashMovementType.INTEREST_CREDIT if interest else _finanzreport_booking_type(purpose,block["amount"]) or (CashMovementType.TRANSFER if transfer else CashMovementType.FEE_DEBIT if custody or expense else CashMovementType.OTHER),
                          original_amount=original_amount,original_currency=original_currency,original_amount_evidence_ids=(original_ev,) if original_ev else ())
    # Eine vorhandene Kontobelastung ist die einzige Cash-Bewegung; FeeEvent ist mit ihr verknüpft.
    fees=(FeeEvent(stable_id("fee",event_id),"custody","verwahrentgelt",abs(block["amount"]),"EUR",date(block["booked"]),FeeEffect.ACTUAL_BOOKED,doc.document_id,"comdirect",account_id=current,transaction_id=event_id,cash_movement_id=movement.movement_id,evidence_ids=(be,)),) if custody else ()

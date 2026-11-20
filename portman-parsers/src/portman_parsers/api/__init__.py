@@ -10,6 +10,7 @@ from .events import (
     AllocationStatus,
     CashMovement,
     CashMovementType,
+    CashSettlementRoute,
     CashStatus,
     CostEvent,
     CostInformationType,
@@ -37,12 +38,12 @@ from .issues import Issue, IssueNature, IssueSeverity, ParserHandlerError
 from .results import MissingValue, ParsedDocument, SCHEMA_VERSION as RESULT_SCHEMA_VERSION, normalize_result_payload, to_json_compatible
 from .values import FieldValue, ReviewStatus, ValueSource
 
-API_VERSION = "0.14"
+API_VERSION = "0.16"
 SCHEMA_VERSION = RESULT_SCHEMA_VERSION
 
 __all__ = [
     "API_VERSION", "SCHEMA_VERSION", "Account", "AccountBalance", "AccountFunction", "AccountSection", "AccountType", "AdvanceTaxCalculation", "AdvanceTaxCarryforward", "AllocationStatus",
-    "CashMovement", "CashMovementType", "CashStatus", "CostEvent", "CostInformationType", "ExchangeRate",
+    "CashMovement", "CashMovementType", "CashSettlementRoute", "CashStatus", "CostEvent", "CostInformationType", "ExchangeRate",
     "Depot", "DepotAccountLink", "DepotPosition", "DepotSnapshot", "DepotType", "SnapshotCompleteness",
     "Detection", "Evidence", "FeeAllocation", "FeeEffect", "FeeEvent", "FinancialEvent",
     "Issue", "IssueNature", "IssueSeverity", "ParserHandlerError",

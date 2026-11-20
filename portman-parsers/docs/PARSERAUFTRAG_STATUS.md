@@ -413,3 +413,154 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - Nicht übernommen: Baader-Tabelle „Merkposten / Steuertöpfe vorher/nachher“ (nur einzelne Töpfe, `TaxYearState`
   verlangt alle Werte) und der Zahlungszeitraum (kein Vertragsfeld). Beides nur bei konkretem V10-Bedarf.
 - Prüfung: Parsersuite bestanden; Ruff sauber; Wheel `0.11.2`.
+
+## Parser 0.12.2 – ING-Jahresdepotauszug: Vollständigkeit der Depotliste (4.28, 15. November 2026)
+
+- [x] ING `jahresdepotauszug` setzt `completeness = COMPLETE` mit der Gesamtkurswertzeile (und „Anzahl Posten“, falls
+  ausgewiesen) als Fundstelle, wenn Gesamtkurswert und Positionssumme exakt übereinstimmen, Seitenüberträge und
+  Postenanzahl stimmen und keine positionsähnliche Zeile („<Zahl> Stück …“) unerkannt blieb. Sonst bleibt die
+  Vollständigkeit unbekannt; unerkannte Zeilen erscheinen als Warnung `ING_POSITIONSZEILE_UNERKANNT` mit Fundstelle.
+  Bestehende Abbrüche (Summe > 0,005 abweichend, Postenanzahl, Übertrag) unverändert.
+- Lokaler Korpus (nur lesend, Kennzahlen): 6 eindeutige Jahresdepotauszüge, alle `COMPLETE`, keine unerkannte
+  Positionszeile; Kauf/Verkauf/Dividende unverändert erkannt (228/9/107).
+- Prüfung: Parsersuite 438 bestanden (6 neue synthetische Fälle in `test_ing.py`); Ruff sauber; Wheel `0.12.2`.
+
+## Parser 0.13.0 – Depotpositionen: zusätzlich belegte WKN (4.29, 15. November 2026)
+
+- [x] Vertrag: `DepotPosition.security_wkn` optional, sechsstellig, mit Pflichtfundstelle; Widerspruch zu einer
+  WKN-`security_id` wird abgewiesen. Schema 1.17.0 (1.16.0 → `security_wkn` unbekannt), API 0.15.
+- [x] ING `jahresdepotauszug` (Fundstelle: ISIN-/WKN-Zeile) und Baader-Depotaufstellungen (Fundstelle: Positionszeile)
+  befüllen die WKN. comdirect nennt je Position nur eine Kennung; Deka/FNZ keine WKN.
+- Lokaler Korpus (nur lesend, Kennzahlen): ING 113, Baader 158 Positionen mit belegter WKN.
+- Prüfung: Parsersuite 440 bestanden; Ruff sauber; Wheel `0.13.0`.
+
+## Parser 0.14.0 – ING-Girokontoauszug (4.30, 15. November 2026)
+
+- [x] Neuer Handler `user.ing-wertpapiere`/`girokontoauszug`: Konto (IBAN, Nummer, GIRO), Anfangs-/Endsaldo, je Buchungszeile
+  `CASH_BOOKING` mit `ACTUAL`, Buchungstag, Valuta und vollständigem Text; Wertpapierzeilen mit ISIN und
+  „WP-ABRECHNUNG“-Nummer als Referenz. Saldoabgleich über den gemeinsamen Kern (`BALANCE_MISMATCH`).
+- Lokaler Korpus (nur lesend, Kennzahlen): 5 Auszüge, 742 Buchungen, alle Salden abgestimmt; übrige ING-Erkennung unverändert.
+- Prüfung: Parsersuite 446 bestanden; Ruff sauber; Wheel `0.14.0`.
+
+## Parser 0.15.0 – FNZ/finvesto buchungsfähig, Konto flex, Entgelte (4.34, 16. November 2026)
+
+- [x] Vertrag: `CashMovement.settlement_route` (`EXTERNAL_TRANSFER`/`REINVESTMENT`/`ACCOUNT`, sonst unbekannt; Pflichtfundstelle)
+  und `FinancialEvent.related_bank_reference` (im Beleg genannter Gegenvorgang; Pflichtfundstelle). Schema 1.18.0
+  (1.17.0 → beide unbekannt), API 0.16.
+- [x] FNZ `umsatzabrechnung`: „Ref. Nr.“ als `bank_reference` (`RECOGNIZED`); Kauf „aus Überweisung“ → `EXTERNAL_TRANSFER`,
+  Zweck „vermögenswirksame Leistungen“ mit Fundstelle; Ausschüttung ↔ Wiederanlage wechselseitig verknüpft
+  (`REINVESTMENT`), Fehler `FNZ_REINVESTMENT_LINK` bei fehlender, einseitiger oder betragsabweichender Gegenreferenz.
+  Bestandsabschnitt gehört nicht mehr zum letzten Umsatz. Zahlungsstatus bleibt `EXPECTED`.
+- [x] Entgelttabelle: nur belasteter Betrag `INCLUDED_IN_SETTLEMENT`; offene Forderung `INFORMATIONAL` + Warnung `FNZ_FEE_OPEN`;
+  Summenfehler `FNZ_FEE_TABLE_MISMATCH`. Devisenkursmarge `INFORMATIONAL` (nie abgezogen).
+- [x] Neuer Handler `fnz.finvesto`/`kontoauszug` („finvesto Konto flex“): Konto mit IBAN, Kontostand alt/neu; Auszüge mit
+  Buchungszeilen brechen ab, bis ein echtes Layout geprüft ist.
+- [ ] Verkauf: Zielkonto der Gutschrift und Depotführungsentgelt – kein Korpusbeleg; Verkauf nur synthetisch geprüft.
+- Lokaler Korpus (nur lesend, Kennzahlen): 8 Umsatzabrechnungen, 3 Konto-flex-Auszüge erkannt; 14 Umsätze mit Referenz,
+  3 Paare Ausschüttung/Wiederanlage verknüpft, 8 Käufe `EXTERNAL_TRANSFER`, keine Issues.
+
+## Parser 0.14.1 – ING-Girokontoauszug: vollständiger Buchungsblock als Fundstelle (15. November 2026)
+
+- [x] Fundstelle `booking` umfasst den ganzen Block (Buchungs-, Valuta- und Folgezeilen) statt nur der ersten Zeile; der
+  Originaltext im Verbraucher enthält damit z. B. die ISIN der Dividendenzeile (V10-138).
+- Prüfung: Parsersuite 447 bestanden; Ruff sauber; Wheel `0.14.1`.
+
+## Parser 0.16.0 – ING-Depotübersicht als CSV (4.35, 18. November 2026)
+
+- [x] `extraction.extract_csv`: UTF-8-CSV (BOM optional) als einseitiges Textdokument, `extraction_method = "csv_text"`.
+- [x] Neuer Handler `user.ing-wertpapiere`/`depotuebersicht`: Depotstand je Position (Stück, Einstand, Kurs, Kurswert, G/V),
+  `COMPLETE` nur bei exakter Summe zur Gesamtwertzeile; verschobene Spalten → `ING_CSV_LAYOUT_UNBEKANNT` ohne Werte.
+- Lokaler Korpus (nur lesend, Kennzahlen): 133 Exporte, 129 vollständig, 2 Vollständigkeit unbekannt, 2 abgelehnt.
+- Prüfung: Parsersuite 464 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.16.0`.
+
+## Parser 0.17.0 – comdirect-Depotübersicht als CSV (4.36, 18. November 2026)
+
+- [x] Handler `comdirect.finanzreport`/`depotuebersicht` (`plugins/comdirect_depot_csv.py`): Spalten über Kopfnamen, Zahlenformat je Datei,
+  Depotnummer = Stammnummer der Kundennummer; `COMPLETE` bei exaktem Kaufwert und Depotwert bis ½ Cent Rundung je Position.
+- Lokaler Korpus (nur lesend, Kennzahlen): 133 Exporte, 129 vollständig, 1 unbelegt, 3 abgelehnt (Seriennummer-Datum).
+- Prüfung: Parsersuite 472 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.17.0`.
+
+## Parser 0.18.0 – comdirect-Finanzreport: Buchungsart je Kontobuchung (4.37, 19. November 2026)
+
+- [x] `plugins/comdirect.py` `_finanzreport_booking_type`: `CashMovement.movement_type` aus der belegten Vorgangsbezeichnung am Anfang
+  des Buchungstexts plus Vorzeichen, in aktuellem und historischem Layout. Kupon/Ertrags-/Erträgnisgutschrift/Ausschüttung/Dividende
+  (Gutschrift) → `DIVIDEND_CREDIT`; Wertpapierkauf/-bezug/Sparplan (Belastung) → `SECURITY_BUY`; „Wertpapiere“ → Kauf bzw. Verkauf nach
+  Vorzeichen; Wertpapiereinlösung/-verkauf/Fälligkeit (Gutschrift) → `SECURITY_SELL`; Steuerverrechnung/Kapitalertragsteuer/
+  Vorabpauschale/Soli/Kirchensteuer → `TAX_DEBIT`/`TAX_REFUND`; Sollzinsen (Belastung) → `INTEREST_DEBIT`; Storno → `REVERSAL`.
+  Bezeichnung mit unpassendem Vorzeichen bleibt `OTHER`. Korrektur: historischer „Kontoabschluss“ mit Belastung ist nicht mehr
+  `INTEREST_CREDIT`. Beträge, Daten, Referenzen und Wertpapierangaben unverändert.
+- Lokaler Korpus (nur Kennzahlen, 226 comdirect-Finanzreports eines V10-Profils): `OTHER` 6.302 → 5.456; neu `SECURITY_BUY` 521,
+  `DIVIDEND_CREDIT` 318, `INTEREST_DEBIT` 7, `REVERSAL` 4, `SECURITY_SELL` 2; `INTEREST_CREDIT` 55 → 49; übrige Arten unverändert.
+- Prüfung: Parsersuite 474 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.18.0`.
+
+## Parser 0.19.0 – ING-Girokontoauszug: weitere Buchungsarten (4.38, 19. November 2026)
+
+- [x] `plugins/ing.py` `_giro_booking_type` (nur wenn `GIRO_TYPES` keine Art liefert): „Entgelt“ → `FEE_DEBIT`/`FEE_REFUND` nach
+  Vorzeichen; „Gutschrift“, „Gehalt/Rente“ (Gutschrift) → `DEPOSIT`; „Storno“, „Retoure“ → `REVERSAL`; „Abschluss“ nur mit belegtem
+  Text (Zinsen → `INTEREST_CREDIT`/`INTEREST_DEBIT`, Sollzinsen → `INTEREST_DEBIT`, Entgelt/Gebühr → `FEE_DEBIT`), sonst `OTHER`.
+  Beträge, Daten, Gegenpartei und Verwendungszweck unverändert.
+- Lokaler Korpus (nur Kennzahlen, 80 ING-Kontoauszüge eines V10-Profils): `OTHER` 340 → 10; neu `DEPOSIT` 294, `FEE_DEBIT` 32,
+  `REVERSAL` 4; übrige Arten unverändert. Verbleibend `OTHER`: „Wertpapiergutschrift“ (9) und ein „Abschluss“ ohne Text.
+- Prüfung: Parsersuite 475 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.19.0`.
+
+## Parser 0.19.1 – ING „Wertpapiergutschrift“ (Nachtrag 4.38, 19. November 2026)
+
+- [x] Nutzerentscheidung: „Wertpapiergutschrift“ ist der Verkaufserlös → Gutschrift `SECURITY_SELL`, Belastung bleibt `OTHER`.
+- Prüfung: Parsersuite 475 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.19.1`.
+
+## Parser 0.20.0 – ING-Ertragsgutschrift und einbehaltene KapSt in Dividenden (4.39, 19. November 2026)
+
+- [x] `plugins/ing.py`: Titel „Ertragsgutschrift“ (Fondsausschüttung) über den Handler `dividendengutschrift`; Satz je Stück aus
+  „Ertragsausschüttung per Stück“; Attribut `income_kind = ertragsausschuettung` mit Fundstelle.
+- [x] Einbehaltene Steuern der Vorderseite („KapSt“, „Kapitalertragsteuer“, „Solidaritätszuschlag“, „Kirchensteuer“, auch „anteilig“ je
+  Depotinhaber) als `TaxComponent` je Zeile; Fremdwährungs- und Zwischensummenprüfung berücksichtigen sie.
+- Lokaler Korpus (nur Kennzahlen): 11 von 11 bisher abgelehnten ING-Ertragsgutschriften gelesen, ohne Hinweis; 170 ING-Dividenden-
+  gutschriften weiter gelesen, davon 41 jetzt mit einbehaltener KapSt/Soli/KiSt (bisher fehlend).
+- Prüfung: Parsersuite 477 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.20.0`.
+
+## Parser 0.21.0 – Vorabpauschale ohne Belastung, Ertragsthesaurierung, Depotauszug per Datum, Bestandsveränderungen (4.40–4.42, 19. November 2026)
+
+- [x] 4.40 ING `vorabpauschale`: Gesamtbetrag „zu Ihren Gunsten/Lasten“, Valuta ersatzweise Zahltag, Satz „per Stück … EUR“ oder nur
+  „Vorabpauschale gem. … EUR x“; bei 0,00 keine Geldbewegung, `ADVANCE_TAX`-TaxEvent ohne Komponenten mit steuerpflichtigem Ertrag;
+  negative Korrekturwerte behalten ihr Vorzeichen.
+- [x] 4.40 comdirect `ertragsthesaurierung` (`user.comdirect-ertraege`): Ereignis `ACCUMULATION_NOTICE` ohne Geld.
+- [x] 4.41 ING `jahresdepotauszug`: auch „Depotauszug per <Datum>“ als `DepotSnapshot`; unbekannte Zeilen lassen die Vollständigkeit offen.
+- [x] 4.42 ING `bestandsveraenderung`: „Übertrag Eingang/Ausgang“ → `TRANSFER_IN/OUT` mit `SecurityTransferDetails` (eigenes Depot,
+  ISIN, Stück, Datum, Auftragsnummer); „Umtausch …“ und „Wertpapier Eingang“ → `CORPORATE_ACTION_NOTICE` (nur Information).
+- [x] 4.42 comdirect `depotausgang`: `TRANSFER_OUT` mit `SecurityTransferDetails`.
+- Registry: 51 Handler, davon 44 implementiert.
+- Lokaler Korpus (nur Kennzahlen): von 149 bisher abgelehnten Belegen werden 89 fehlerfrei gelesen (Thesaurierung 19, Vorabpauschale 21,
+  Depotauszug 21, Ertragsgutschrift 11, Bestandsveränderung 14, Depotausgang 3); 60 weiter nicht erkannt.
+- Prüfung: Parsersuite 484 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.21.0`.
+
+## Parser 0.22.0 – ING-Ertragsabrechnung: Rückseite (4.43, 20. November 2026)
+
+- [x] `plugins/ing.py` (`dividendengutschrift`): `taxable_amount` aus „KapSt-pflichtiger Kapitalertrag“, `exemption_order_used` mit Fundstelle aus „Mit Sparer-Pauschbetrag verrechnet“.
+- [x] Nutzerentscheidung: vollständig verrechnet und kein Steuerabzug ausgewiesen → KapSt und Soli als belegte 0 (Fundstelle Verrechnungszeile); teilweise Verrechnung ohne Steuerzeile bleibt unbekannt.
+- Lokaler Korpus (nur Kennzahlen): 181 ING-Dividendenbelege; 180 mit Grundlage, 136 mit verrechnetem Pauschbetrag, 130 mit Steuer 0, 43 mit Steuerabzug.
+- Prüfung: Parsersuite 486 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.22.0`.
+
+## Parser 0.23.0 – ING-Ertragsabrechnung: Ertrag brutto (4.44, 20. November 2026)
+
+- [x] `gross_income` = Gesamtbetrag zu Ihren Gunsten + ausgewiesene KapSt/Soli/KiSt (EUR vor deutschen Steuern, wie comdirect „Zu Ihren Gunsten vor Steuern“).
+- Lokaler Korpus: 177 von 181 ING-Dividendenbelegen mit Wert.
+- Prüfung: Parsersuite 486 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.23.0`.
+
+## Parser 0.24.0 – comdirect-Finanzreport: Tagesgeldzinsen (4.45, 20. November 2026)
+
+- [x] Abgestimmter Zinsabschluss: `gross_income`/`taxable_amount` = Bruttozins, Steuerjahr und Zuflusstag = Abschlusstag.
+- [x] Ohne Steuerzeile und Brutto = Netto: KapSt/Soli 0 mit Fundstelle Buchung.
+- [x] Nutzerentscheidung: KapSt 0 → `exemption_order_used` = Bruttozins (abgeleitet); KapSt > 0 → unbekannt.
+- Lokaler Korpus: 49 Zinsabschlüsse; 23 mit Brutto, 13 mit abgeleitetem Verbrauch, 10 mit KapSt > 0; 26 aus 2007–2013 (älteres Layout) unverändert.
+- Prüfung: Parsersuite 487 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.24.0`.
+
+## Parser 0.25.0 – ING-Vorabpauschale: Freistellungsverbrauch (4.46, 20. November 2026)
+
+- [x] `vorabpauschale`: `taxable_amount`, `exemption_order_used` (aus „Mit Sparer-Pauschbetrag verrechnet“, Vorzeichen umgekehrt) mit Fundstelle, Steuerjahr und Zufluss = Zahltag/Valuta.
+- Prüfung: Parsersuite 487 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.25.2` (Nachträge: Vorabpauschale 0,00 → Verbrauch belegt 0; ING-Dividende Zufluss = Valuta).
+
+## Parser 0.26.0 – anrechenbare ausländische Quellensteuer (4.47, 20. November 2026)
+
+- [x] API: `TaxEvent.creditable_foreign_tax` + `creditable_foreign_tax_evidence_ids` (optional); Schema `1.19.0`, `1.18.0` wird mit „unbekannt“ normalisiert; Fundstellenprüfung in `validation/consistency.py`.
+- [x] ING `dividendengutschrift`: „Anrechenbare ausländische Quellensteuer x EUR“ der Rückseite.
+- Prüfung: Parsersuite 488 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.26.0`.

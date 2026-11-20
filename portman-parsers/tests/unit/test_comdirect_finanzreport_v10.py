@@ -485,3 +485,34 @@ Unbekanntes Wertpapierlayout"""
     issue = next(item for item in result.issues if item.code == "DEPOT_POSITIONS_UNRECOGNIZED")
     evidence = next(item for item in result.evidence if item.evidence_id == issue.evidence_id)
     assert "Depot" in evidence.excerpt
+
+
+def test_finanzreport_booking_type_from_recorded_booking_label_and_sign():
+    """Parserauftrag 4.37: Buchungsart nur aus belegter Vorgangsbezeichnung plus Vorzeichen; sonst OTHER."""
+    rows = (
+        ("Kupon", "ERTRAEGNISGUTSCHRIFT FONDS BEISPIEL", "+12,34", "DIVIDEND_CREDIT"),
+        ("Wertpapiere", "FONDS BEISPIEL SPARPLAN", "-50,00", "SECURITY_BUY"),
+        ("Wertpapiere", "FONDS BEISPIEL", "+20,00", "SECURITY_SELL"),
+        ("Wertpapierbezug", "BEZUGSRECHT BEISPIEL", "+5,00", "OTHER"),
+        ("Wertpapiereinlösung", "ANLEIHE BEISPIEL", "+100,00", "SECURITY_SELL"),
+        ("Steuerverrechnung", "KAPITALERTRAGSTEUER", "-3,00", "TAX_DEBIT"),
+        ("Steuerverrechnung", "ERSTATTUNG", "+1,00", "TAX_REFUND"),
+        ("Storno", "KUPON BEISPIEL", "-12,34", "REVERSAL"),
+        ("Lastschrift/Belast.", "Supermarkt Beispiel", "-9,99", "OTHER"),
+    )
+    body = "\n".join(f"0{index + 1}.09.2015\n0{index + 1}.09.2015\n{label}\n{text}\n{amount}"
+                     for index, (label, text, amount, _expected) in enumerate(rows))
+    result = parse_report(body)
+    assert [event.cash_movements[0].movement_type.value for event in result.events] == [row[3] for row in rows]
+    assert [event.cash_movements[0].amount for event in result.events] == [
+        Decimal(row[2].replace(",", ".")) for row in rows], "Beträge unverändert"
+
+
+def test_finanzreport_booking_type_helper_keeps_interest_debits_apart():
+    from portman_parsers.plugins.comdirect import _finanzreport_booking_type
+
+    assert _finanzreport_booking_type("Sollzinsen Dispositionskredit", Decimal("-4.20")).value == "INTEREST_DEBIT"
+    assert _finanzreport_booking_type("Sollzinsen", Decimal("4.20")) is None
+    assert _finanzreport_booking_type("01.10.2015 01.10.2015 Kupon X", Decimal("1")).value == "DIVIDEND_CREDIT"
+    assert _finanzreport_booking_type("Kupon X", Decimal("-1")) is None, "Gutschriftbezeichnung mit Belastung bleibt offen"
+    assert _finanzreport_booking_type("Kontoabschluss", Decimal("-1.00")) is None
