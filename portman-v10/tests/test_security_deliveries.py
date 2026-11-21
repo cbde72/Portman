@@ -188,6 +188,34 @@ class SecurityDeliveryTest(unittest.TestCase):
         self.assertEqual((self._quantity(self.depot_a, date(2026, 2, 1)), self._quantity(self.depot_b, date(2026, 2, 1))),
                          ("10", "5"), "nichts gebucht")
 
+    def test_older_inbound_is_rejected_when_younger_lots_were_used_later(self):
+        """V10-214: ältere Einlieferung hätte einen späteren Verbrauch nach FIFO bedient → ablehnen, nichts buchen."""
+        self._deliver("t1", "inbound", self.depot_a, "10", date(2026, 1, 10), acquired_on=date(2020, 1, 1),
+                      acquisition_cost=ExactValue("100"), cost_currency="EUR")
+        self._deliver("out", "outbound", self.depot_a, "5", date(2026, 6, 1))
+        revision = self._revision()
+        for delivery_id, day in (("t0", date(2026, 3, 1)), ("t0-same-day", date(2026, 6, 1))):
+            with self.subTest(day=day), self.assertRaises(ApplicationError) as rejected:
+                self._deliver(delivery_id, "inbound", self.depot_a, "10", day, acquired_on=date(2019, 1, 1),
+                              acquisition_cost=ExactValue("50"), cost_currency="EUR")
+            self.assertEqual(rejected.exception.code, ErrorCode.DEPENDENCY_CONFLICT)
+        self.assertEqual((self._revision(), self._quantity(self.depot_a, date(2026, 6, 1))), (revision, "5"), "nichts gebucht")
+        self.workflow.delete_security_delivery("out", self._revision())
+        self._deliver("t0", "inbound", self.depot_a, "10", date(2026, 3, 1), acquired_on=date(2019, 1, 1),
+                      acquisition_cost=ExactValue("50"), cost_currency="EUR")
+        self._deliver("out", "outbound", self.depot_a, "5", date(2026, 6, 1))
+        self.assertEqual(self._fifo(self.depot_a, date(2026, 6, 1)), (R(125), "known"), "FIFO verbraucht zuerst die ältere Tranche")
+
+    def test_inbound_is_allowed_when_fifo_order_of_later_use_is_unchanged(self):
+        """V10-214: Einlieferung nach dem Verbrauch, jüngeres oder unbekanntes Anschaffungsdatum ändert FIFO nicht."""
+        self._deliver("t1", "inbound", self.depot_a, "10", date(2026, 1, 10), acquired_on=date(2020, 1, 1),
+                      acquisition_cost=ExactValue("100"), cost_currency="EUR")
+        self._deliver("out", "outbound", self.depot_a, "5", date(2026, 6, 1))
+        self._deliver("later-old", "inbound", self.depot_a, "1", date(2026, 7, 1), acquired_on=date(2019, 1, 1))
+        self._deliver("younger", "inbound", self.depot_a, "1", date(2026, 3, 1), acquired_on=date(2021, 1, 1))
+        self._deliver("undated", "inbound", self.depot_a, "1", date(2026, 3, 1))
+        self.assertEqual(self._quantity(self.depot_a, date(2026, 7, 1)), "8")
+
     def test_delete_is_rejected_when_source_lots_were_used_later(self):
         """Prüfbefund B4: ohne den Übertrag hätte die spätere Auslieferung eine andere Tranche (FIFO) verbraucht."""
         self._deliver("l1", "inbound", self.depot_a, "10", date(2026, 1, 10), acquired_on=date(2020, 1, 1),

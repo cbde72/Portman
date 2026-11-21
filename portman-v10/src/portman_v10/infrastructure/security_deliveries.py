@@ -107,6 +107,24 @@ def _lots_used_after(connection, account_id: str, instrument_id: str, day: str, 
         (account_id, instrument_id, day, *exclude)).fetchone() is not None
 
 
+def _younger_lots_used_from(connection, account_id: str, instrument_id: str, day: str, acquired_on, lot_id: str) -> bool:
+    """V10-214 (Nutzerentscheidung 21. November 2026): Hat ein Vorgang ab ``day`` eine Tranche verbraucht, die in der
+    FIFO-Reihenfolge (``COALESCE(acquired_on,'9999-12-31'), lot_id``) nach einer neuen Tranche mit ``acquired_on``
+    und ``lot_id`` liegt? Dann hätte FIFO die neue Tranche zuerst verbraucht. Ab ``day`` (nicht danach), weil die
+    Tranche wie bei der Verkaufszuordnung schon am Liefertag verfügbar ist."""
+    key = acquired_on or "9999-12-31"
+    return connection.execute(
+        "SELECT 1 FROM acquisition_lots l JOIN ("
+        "SELECT lot_id,position_id FROM sale_lot_allocations UNION ALL "
+        "SELECT lot_id,position_id FROM lot_quantity_consumptions UNION ALL "
+        "SELECT lot_id,position_id FROM lot_allocations UNION ALL "
+        "SELECT lot_id,source_position_id FROM corporate_action_lot_sources) used ON used.lot_id=l.lot_id "
+        "JOIN positions p ON p.position_id=used.position_id "
+        "WHERE l.account_id=? AND l.instrument_id=? AND p.effective_date>=? "
+        "AND (COALESCE(l.acquired_on,'9999-12-31')>? OR (COALESCE(l.acquired_on,'9999-12-31')=? AND l.lot_id>?)) LIMIT 1",
+        (account_id, instrument_id, day, key, key, lot_id)).fetchone() is not None
+
+
 def lots_used_after_delivery(connection, delivery_id: str, exclude_events=()) -> bool:
     """Prüfbefund B4: Haben spätere Vorgänge im Quelldepot Tranchen verbraucht, die ohne diese Aus-/Umlieferung
     anders (FIFO) zugeordnet wären?"""
@@ -192,6 +210,15 @@ def write_delivery(connection, store, value: SecurityDeliveryInput) -> int:
                                "Nach diesem Tag wurden im Zieldepot bereits Tranchen dieses Wertpapiers verkauft oder "
                                "ausgeliefert; ein rückwirkender Übertrag würde deren FIFO-Zuordnung verfälschen. "
                                "Bitte die späteren Vorgänge prüfen")
+    if value.kind == "inbound" and _younger_lots_used_from(
+            connection, value.account_id, value.instrument_id, day,
+            value.acquired_on.isoformat() if value.acquired_on else None, f"{event_id}:lot:0"):
+        # V10-214 (Nutzerentscheidung 21. November 2026): sperren statt späterer Verkäufe stillschweigend falsch zu lassen;
+        # automatische FIFO-Neuzuordnung ist Folgeauftrag V10-215.
+        raise ApplicationError(ErrorCode.DEPENDENCY_CONFLICT,
+                               "Ab diesem Tag wurden aus dem Depot bereits jüngere Tranchen dieses Wertpapiers verkauft oder "
+                               "ausgeliefert; nach FIFO wäre die eingelieferte ältere Tranche zuerst verbraucht worden. "
+                               "Bitte die späteren Vorgänge zurücknehmen, die Einlieferung erfassen und sie danach erneut buchen")
     positions = []
     if value.kind in ("outbound", "transfer"):
         positions.append((f"{event_id}-out", value.account_id, "-" + value.quantity.text))
