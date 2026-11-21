@@ -22,7 +22,7 @@ from portman_v10.application.contracts import (
     TaxSubject, TaxSubjectInput, TaxConsumptionInput, TransactionDetail, TransactionPage, TransactionSummary,
     IntegrityReport,
     CapitalActionInput, CapitalActionReport,
-    FundCharacteristic, FundCharacteristicInput,
+    BaseRate, BaseRateInput, FundCharacteristic, FundCharacteristicInput,
     ExportPage,
     RecurringSuggestion,
     AuditChange, AuditPage, ChangeFeedItem, ChangeFeedPage, MarketPrice, MarketPriceInput, MarketValueLine, MarketValueReport,
@@ -53,6 +53,7 @@ class FakeService:
         self.fund_characteristics: dict[str, list[FundCharacteristic]] = {}
         # V10-217: synthetische Belege zur Teilfreistellungsquote je Instrument (Fake ohne Steuermitteilungsspeicher).
         self.fund_characteristic_evidence: dict[str, list] = {}
+        self.base_rates: dict[int, BaseRate] = {}
         self.document_assignments: dict[str, DocumentAssignment] = {}
         self.market_prices: dict[tuple[str, date, str], MarketPrice] = {}
         self.exchange_rates: dict[str, ExchangeRate] = {}
@@ -541,6 +542,22 @@ class FakeService:
         evidence = [item for item in self.fund_characteristic_evidence.get(instrument_id, ())
                     if item.as_of is None or item.as_of <= as_of]
         return suggest(instrument_id, evidence, self.get_fund_characteristic(instrument_id, as_of), self.data_revision)
+
+    def save_base_rate(self, value: BaseRateInput) -> BaseRate:
+        if not isinstance(value, BaseRateInput):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Basiszins hat den falschen Vertragstyp")
+        rates = self.base_rates
+        current = rates.get(value.tax_year)
+        if (current is None) != (value.expected_revision is None) or (current is not None and current.revision != value.expected_revision):
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Basiszins-Revision ist veraltet")
+        saved = BaseRate(value.tax_year, value.rate, value.source.strip(), value.published_on, current.revision + 1 if current else 1)
+        rates[value.tax_year] = saved
+        self.data_revision += 1
+        self._record_audit("base_rate", str(value.tax_year), "update" if current else "create", current, saved)
+        return saved
+
+    def list_base_rates(self) -> tuple[BaseRate, ...]:
+        return tuple(value for _year, value in sorted(self.base_rates.items()))
 
     def record_opening(self, value: OpeningBalanceInput) -> OpeningBalance:
         account = self.accounts.get(value.account_id)

@@ -25,7 +25,7 @@ from portman_v10.application.contracts import (
     Account, AccountIdentifier, AccountInput, AccountPage, ApplicationError,
     DepotCashAccountLink, DepotCashAccountLinkInput,
     CapitalActionInput, CapitalActionReport,
-    FundCharacteristic, FundCharacteristicInput,
+    BaseRate, BaseRateInput, FundCharacteristic, FundCharacteristicInput,
     CashFlowClassification, CashFlowClassificationInput, ClearCashFlowClassificationInput, TransferConfirmationSummary,
     TransferSuggestion, TransferSuggestionLeg, TransferSuggestionPage,
     AssignDocument, DismissDocumentAssignment, DocumentAssignment,
@@ -8812,6 +8812,42 @@ class SQLiteStore:
                 return None
             row = latest[0]
             return FundCharacteristic(row["instrument_id"],row["fund_type"],ExactValue(row["partial_exemption_rate"]),date.fromisoformat(row["valid_from"]),date.fromisoformat(row["valid_to"]) if row["valid_to"] else None,row["source_document_id"],row["revision"])
+        finally:
+            connection.close()
+
+    @staticmethod
+    def _base_rate_from_row(row) -> BaseRate:
+        return BaseRate(row["tax_year"], ExactValue(row["rate_decimal"]), row["source"],
+                        date.fromisoformat(row["published_on"]) if row["published_on"] else None, row["revision"])
+
+    def save_base_rate(self, value: BaseRateInput) -> BaseRate:
+        """V10-218: Basiszins je Kalenderjahr anlegen/ändern; Revision je Jahr, Änderungsprotokoll."""
+        if not isinstance(value, BaseRateInput):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Basiszins hat den falschen Vertragstyp")
+        with self.transaction() as connection:
+            row = connection.execute("SELECT * FROM advance_tax_base_rates WHERE tax_year=?", (value.tax_year,)).fetchone()
+            if (row is None) != (value.expected_revision is None) or (row is not None and row["revision"] != value.expected_revision):
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Basiszins-Revision ist veraltet")
+            before = dict(row) if row else None
+            now = datetime.now().astimezone().isoformat()
+            published = value.published_on.isoformat() if value.published_on else None
+            if row:
+                connection.execute("UPDATE advance_tax_base_rates SET rate_decimal=?,source=?,published_on=?,revision=revision+1,"
+                                   "updated_at=? WHERE tax_year=?", (value.rate.text, value.source.strip(), published, now, value.tax_year))
+            else:
+                connection.execute("INSERT INTO advance_tax_base_rates(tax_year,rate_decimal,source,published_on,revision,updated_at) "
+                                   "VALUES(?,?,?,?,1,?)", (value.tax_year, value.rate.text, value.source.strip(), published, now))
+            data_revision = self._bump_metadata_revision(connection)
+            saved = connection.execute("SELECT * FROM advance_tax_base_rates WHERE tax_year=?", (value.tax_year,)).fetchone()
+            self._record_manual_change(connection, data_revision, "base_rate", str(value.tax_year),
+                                       "update" if before else "create", before, dict(saved))
+            return self._base_rate_from_row(saved)
+
+    def list_base_rates(self) -> tuple[BaseRate, ...]:
+        connection = self.connect()
+        try:
+            return tuple(self._base_rate_from_row(row) for row in
+                         connection.execute("SELECT * FROM advance_tax_base_rates ORDER BY tax_year"))
         finally:
             connection.close()
 

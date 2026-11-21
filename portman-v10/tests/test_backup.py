@@ -86,7 +86,7 @@ class ProfileBackupTests(unittest.TestCase):
             restored = ProfileBackup.restore(bundle, root / "restored")
             connection = restored.connect()
             try:
-                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 53)
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 54)
             finally:
                 connection.close()
 

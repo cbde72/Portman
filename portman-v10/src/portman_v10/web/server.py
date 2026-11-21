@@ -21,12 +21,12 @@ from portman_v10.application.contracts import (
     ApplicationError, CashFlowClassificationInput, CommitImport, ConflictDecision, DepotCashAccountLinkInput, DocumentUpload, ErrorCode, ExecuteRollback, ImportStart, InstrumentInput,
     RollbackSelection, Search, TransactionPage,
 )
-from portman_v10.domain.values import ExactValue
+from portman_v10.domain.values import ExactValue, canonical_decimal
 from portman_v10.application.contracts import AssignCashFlowCategory, CashFlowCategoryInput, CashFlowCategoryRuleInput
 from portman_v10.application.contracts import ClearCashFlowClassificationInput
 from portman_v10.application.contracts import STATEMENT_CASH_HANDLERS, TRANSFER_PAIR_WINDOW_DAYS
 from portman_v10.application.contracts import AssignDocument, DismissDocumentAssignment, ReleaseDocumentAssignments
-from portman_v10.application.contracts import FundCharacteristicInput
+from portman_v10.application.contracts import BaseRateInput, FundCharacteristicInput
 from decimal import Decimal
 from portman_v10.infrastructure.import_workflow import PENDING_REVERSAL_ORIGINAL_MESSAGE, ImportWorkflow, INCOME_TEXT_MATCH_MESSAGE
 from portman_v10.domain.identifiers import wkn_from_german_isin
@@ -4802,7 +4802,7 @@ def create_app(
         } for entry in getattr(overview, "bank_states", ()))
         return view
 
-    def render_tax_list(*, error=None, status=200, form=None):
+    def render_tax_list(*, error=None, status=200, form=None, base_rate_error=None):
         year = parse_tax_year(request.args.get("year"), date.today())
         rows, accounts = [], ()
         if tax_available():
@@ -4820,9 +4820,21 @@ def create_app(
         assigned = {account_id for row in rows for account_id in row["subject"].account_ids}
         unassigned = tuple(sorted({names.get(account_id, account_id) for notice in overall.get("notice_accounts", ())
                                    for account_id in notice if account_id not in assigned})) if tax_available() else ()
+        base_rates = None
+        lister = getattr(workflow, "list_base_rates", None)
+        if lister is not None:
+            try:
+                base_rates = tuple({"tax_year": rate.tax_year, "percent": percent_text(rate.rate),
+                                    "percent_input": percent_text(rate.rate).removesuffix(" %"), "source": rate.source,
+                                    "published_on": rate.published_on.isoformat() if rate.published_on else None,
+                                    "revision": rate.revision} for rate in lister())
+            except ApplicationError as failure:
+                error = error or failure.message
         return render_template(
             "tax.html", available=tax_available(), rows=tuple(rows), accounts=accounts, year=year, error=error,
-            tax=overall, unassigned=unassigned,
+            tax=overall, unassigned=unassigned, base_rates=base_rates,
+            base_rate_notice={"saved": "Basiszins gespeichert."}.get(request.args.get("base_rate", "")),
+            base_rate_error=base_rate_error,
             form=form or {}, saved=request.args.get("saved"), csrf_token=tax_csrf(),
             branch=branch, commit=commit, profile=profile), status
 
@@ -4870,6 +4882,27 @@ def create_app(
     @app.get("/tax/<tax_subject_id>")
     def tax_subject_page(tax_subject_id: str):
         return render_tax_subject(tax_subject_id)
+
+    @app.post("/tax/base-rates")
+    def save_base_rate():
+        """V10-218: Basiszins je Jahr über save_base_rate; Prozent im Formular, Anteil im Kern (2,53 → 0.0253)."""
+        try:
+            year = int(request.form.get("tax_year", "").strip())
+            text = request.form.get("rate_percent", "").strip().replace(",", ".").rstrip("%").strip()
+            rate = ExactValue(canonical_decimal(format(Decimal(text) / 100, "f")))
+            published = request.form.get("published_on", "").strip()
+            expected = request.form.get("expected_revision", "").strip()
+            value = BaseRateInput(year, rate, request.form.get("source", ""), date.fromisoformat(published) if published else None,
+                                  int(expected) if expected else None)
+        except (ValueError, ArithmeticError) as failure:
+            return render_tax_list(base_rate_error=f"Basiszins nicht gespeichert: {failure}", status=400)
+        try:
+            workflow.save_base_rate(value)
+        except ApplicationError as failure:
+            message = ("Basiszins nicht gespeichert: Für dieses Jahr gibt es bereits einen Wert oder er wurde inzwischen geändert; "
+                       "bitte in der Tabelle ändern." if failure.code == ErrorCode.STALE_REVISION else failure.message)
+            return render_tax_list(base_rate_error=message, status=409 if failure.code == ErrorCode.STALE_REVISION else 400)
+        return redirect(url_for("tax_page", base_rate="saved") + "#base-rates", code=303)
 
     @app.post("/tax/<tax_subject_id>/order")
     def save_exemption_order(tax_subject_id: str):

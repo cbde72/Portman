@@ -239,6 +239,12 @@ class ImportWorkflow:
     def suggest_fund_characteristic(self, instrument_id: str, as_of):
         return self.store.suggest_fund_characteristic(instrument_id, as_of)
 
+    def save_base_rate(self, value):
+        return self.store.save_base_rate(value)
+
+    def list_base_rates(self):
+        return self.store.list_base_rates()
+
     def apply_capital_action(self, value, expected_data_revision=None):
         return self.store.apply_capital_action(value, expected_data_revision)
 

@@ -326,6 +326,35 @@ class FundCharacteristicSuggestion:
 
 
 @dataclass(frozen=True, slots=True)
+class BaseRateInput:
+    """V10-218: Basiszins der Vorabpauschale eines Kalenderjahres als Anteil (0.0253 = 2,53 %), mit Quelle."""
+    tax_year: int
+    rate: ExactValue
+    source: str
+    published_on: date | None
+    expected_revision: int | None
+
+    def __post_init__(self):
+        if not isinstance(self.tax_year, int) or not 2018 <= self.tax_year <= 2100:
+            raise ValueError("Steuerjahr muss zwischen 2018 und 2100 liegen")
+        _decimal(self.rate, "rate", required=True)
+        if compare_decimal_text(self.rate.text, "-1") < 0 or compare_decimal_text(self.rate.text, "1") > 0:
+            raise ValueError("Basiszins muss als Anteil zwischen -1 und 1 angegeben werden")
+        _required(self.source, "source")
+        if self.expected_revision is not None and self.expected_revision < 1:
+            raise ValueError("Erwartete Revision muss positiv sein")
+
+
+@dataclass(frozen=True, slots=True)
+class BaseRate:
+    tax_year: int
+    rate: ExactValue
+    source: str
+    published_on: date | None
+    revision: int
+
+
+@dataclass(frozen=True, slots=True)
 class MarketPriceInput:
     instrument_id: str
     as_of: date
@@ -2380,6 +2409,8 @@ class ApplicationService(Protocol):
     def save_fund_characteristic(self, value: FundCharacteristicInput) -> FundCharacteristic: ...
     def get_fund_characteristic(self, instrument_id: str, as_of: date) -> FundCharacteristic | None: ...
     def suggest_fund_characteristic(self, instrument_id: str, as_of: date) -> FundCharacteristicSuggestion: ...
+    def save_base_rate(self, value: BaseRateInput) -> BaseRate: ...
+    def list_base_rates(self) -> tuple[BaseRate, ...]: ...
     def save_market_price(self, value: MarketPriceInput) -> MarketPrice: ...
     def get_market_values(self, as_of: date, account_ids: tuple[str, ...] = ()) -> MarketValueReport: ...
     def save_exchange_rate(self, value: ExchangeRateInput) -> ExchangeRate: ...

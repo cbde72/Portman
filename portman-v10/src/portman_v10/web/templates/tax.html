@@ -52,6 +52,44 @@
       {% include "_tax_year.html" %}
     </details>
 
+    {% if base_rates is not none %}
+    <details class="section-fold" id="base-rates"{% if base_rate_notice or base_rate_error %} open{% endif %}>
+      <summary><h2>Basiszins der Vorabpauschale <small>{{ base_rates | length }} Jahr(e) gepflegt</small></h2></summary>
+      <p>Ein Wert je Kalenderjahr laut BMF-Schreiben (Januar des Jahres), Grundlage der Vorabpauschale nach § 18 InvStG. Fehlt ein Jahr, bleibt die Vorabpauschale dieses Jahres unbekannt; ein negativer Basiszins ergibt keine Vorabpauschale.</p>
+      {% if base_rate_notice %}<p role="status" class="notice">{{ base_rate_notice }}</p>{% endif %}
+      {% if base_rate_error %}<p class="error" role="alert">{{ base_rate_error }}</p>{% endif %}
+      {% if base_rates %}
+      <table id="base-rate-list">
+        <thead><tr><th>Jahr</th><th class="amount">Basiszins</th><th>Quelle</th><th>Veröffentlicht</th><th>Ändern</th></tr></thead>
+        <tbody>
+          {% for rate in base_rates %}
+          <tr id="base-rate-{{ rate.tax_year }}">
+            <td>{{ rate.tax_year }}</td><td class="amount">{{ rate.percent }}</td><td>{{ rate.source }}</td><td>{{ rate.published_on or "–" }}</td>
+            <td><form method="post" action="{{ url_for('save_base_rate') }}" class="inline-form">
+              <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="tax_year" value="{{ rate.tax_year }}">
+              <input type="hidden" name="expected_revision" value="{{ rate.revision }}">
+              <input name="rate_percent" inputmode="decimal" size="6" value="{{ rate.percent_input }}" aria-label="Basiszins {{ rate.tax_year }} in %">
+              <input name="source" size="18" value="{{ rate.source }}" aria-label="Quelle {{ rate.tax_year }}">
+              <input type="date" name="published_on" value="{{ rate.published_on or '' }}" aria-label="Veröffentlicht {{ rate.tax_year }}">
+              <button type="submit" class="secondary">Speichern</button>
+            </form></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
+      <form method="post" action="{{ url_for('save_base_rate') }}" id="base-rate-form" class="inline-form">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <label>Jahr <input name="tax_year" inputmode="numeric" size="5" required placeholder="{{ year }}"></label>
+        <label>Basiszins (%) <input name="rate_percent" inputmode="decimal" size="6" required placeholder="z. B. 2,53"></label>
+        <label>Quelle <input name="source" size="18" required placeholder="BMF-Schreiben"></label>
+        <label>Veröffentlicht <input type="date" name="published_on"></label>
+        <button type="submit">Basiszins anlegen</button>
+      </form>
+    </details>
+    {% endif %}
+
     <h2>Neuer Steuerbezug</h2>
     {% if accounts %}
       <form method="post" action="{{ url_for('save_tax_subject') }}" id="tax-subject-form" class="card">
