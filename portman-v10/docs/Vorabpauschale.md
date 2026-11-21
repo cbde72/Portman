@@ -1,6 +1,6 @@
 # Vorabpauschale – Rückrechnung und Prognose (Konzept)
 
-Stand 21. November 2026. Planung, keine Umsetzung. Umsetzung nur auf ausdrücklichen Auftrag; Aufgaben werden erst nach den Entscheidungen unten in [TASKS.md](TASKS.md) angelegt.
+Stand 21. November 2026. Entscheidungen E1–E4 getroffen; Aufgaben V10-216 bis V10-223 in [TASKS.md](TASKS.md) (Abschnitt „Vorabpauschale“), Parseraufträge 4.48/4.49 in [Parserauftrag.md](Parserauftrag.md).
 
 **Ziel:** Für jedes thesaurierende oder teilausschüttende Fondsinvestment je Depot vorhersagen, welche Vorabpauschale im Januar des Folgejahres zufließt, wie viel davon nach Teilfreistellung steuerpflichtig ist und ob der Freistellungsauftrag der Bank reicht. Beispiel: Prognose für das Kalenderjahr 2026, Zufluss am ersten Werktag 2027.
 
@@ -67,12 +67,12 @@ Folge: Rückrechnung bei FNZ nur jahresweise gegen die Steuerbescheinigung; Pars
 
 **Stufe 3 – Anzeige in der Weboberfläche.** Eigener Abschnitt auf der Steuerseite: Tabelle je Bank → Depot → Fonds mit Stücken, Jahresanfangskurs, Basisertrag, Deckel, Ausschüttungen, Zwölftelung, Vorabpauschale, Teilfreistellung, steuerpflichtig, Status (belegt/berechnet/unbekannt); belegte Jahre mit Vergleich zum Beleg. Kein Diagramm.
 
-## Entscheidungen vor der Umsetzung
+## Entscheidungen (Nutzerentscheidung 21. November 2026)
 
-- **E1 Basiszins:** lokale Tabelle in V10, die du einmal im Jahr nach dem BMF-Schreiben ergänzt (Vorschlag), oder fest im Programm je Version.
-- **E2 Jahresendkurs im laufenden Jahr:** (a) nur Obergrenze, keine Kurse; (b) Obergrenze plus Schätzung mit dem letzten belegten Kurs aus Finanzreport/Kauf, ohne externe Kursquelle (Vorschlag); (c) externe Kursquelle – eigener Auftrag V10-44.
-- **E3 Teilfreistellungsquote:** aus den Belegen als Vorschlag ableiten (Teilfreistellungsbetrag ÷ Vorabpauschale bzw. ausgewiesener Satz) und von dir bestätigen lassen (Vorschlag), oder nur manuell erfassen.
-- **E4 Steuerbetrag:** nur steuerpflichtigen Betrag und Freistellungsrest zeigen, oder zusätzlich die erwartete Steuer (KapSt, Soli, KiSt nach Steuerbezug) und die Januarbelastung je Verrechnungskonto (Vorschlag).
+- **E1 Basiszins:** lokale Tabelle in V10, vom Nutzer einmal im Jahr nach dem BMF-Schreiben ergänzt. Fehlt der Wert eines Jahres, bleibt die Vorabpauschale unbekannt. Nicht gewählt: fest im Programm je Version.
+- **E2 Jahresendkurs im laufenden Jahr:** Obergrenze plus Schätzung mit dem letzten belegten Kurs (Finanzreport, Depotauszug, Kauf/Verkauf; Kursdatum sichtbar, „berechnet“), ohne externe Kursquelle. Nicht gewählt: nur Obergrenze; externe Kursquelle (bleibt V10-44).
+- **E3 Teilfreistellungsquote:** aus den Belegen als Vorschlag ableiten (ausgewiesener Satz, sonst Teilfreistellungsbetrag ÷ Vorabpauschale vor Teilfreistellung) und vom Nutzer bestätigen lassen; erst bestätigt fließt sie in die Rechnung. Widersprechende Belege bleiben Prüffall. Nicht gewählt: nur manuell.
+- **E4 Steuerbetrag:** zusätzlich zur Bemessungsgrundlage und zum Freistellungsrest die erwartete Steuer (Kapitalertragsteuer, Solidaritätszuschlag, Kirchensteuer nach Steuerbezug; mit Kirchensteuer nach § 32d Abs. 1 EStG ermäßigte KapSt) und die erwartete Januarbelastung je Verrechnungskonto bzw. bei FNZ der erwartete Anteilsverkauf. Anrechenbare ausländische Quellensteuer im Topf mindert die erwartete KapSt nur, soweit sie belegt ist.
 
 ## Voraussetzungen und Abgrenzung
 

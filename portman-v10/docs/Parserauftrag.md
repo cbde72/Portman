@@ -743,6 +743,22 @@ Keine weitere Semantik: kein Buchungsereignis, keine Bewertung als Bestandsbeweg
 
 **Umgesetzt (Parser 0.26.0, Schema 1.19.0):** neues optionales Feld `TaxEvent.creditable_foreign_tax` mit Fundstelle (ältere Ergebnisse: unbekannt); ING `dividendengutschrift` liest „Anrechenbare ausländische Quellensteuer“. V10 übernimmt es als Steuerdetail (keine Zahlung) und zeigt es in der Steuerübersicht als „Anrechenbare ausländische Quellensteuer“; die Nachauswertung ergänzt es an vorhandenen Buchungen.
 
+### 4.48 ING- und Baader-Vorabpauschale: Aufschlüsselung (offen, 21. November 2026)
+
+**Anlass:** V10-219 (Rückrechnung der Vorabpauschale, [Vorabpauschale.md](Vorabpauschale.md)) braucht die Aufschlüsselung der Belege. comdirect liefert sie; ING `vorabpauschale` liefert nur `taxable_amount` und `exemption_order_used`, Baader `vorabpauschale` nur Steuerbeträge, Bemessungsgrundlage und Zahltag.
+
+**Auftrag:** Soweit im Beleg ausgewiesen und je Feld mit Fundstelle: `advance_before_partial_exemption` („Vorabpauschale gem. § 18 InvStG“), Teilfreistellungsbetrag und `partial_exemption_rate` (z. B. „abzgl. Teilfreistellungsbetrag 30,00 %“), Freistellungsstand vor und nach Ertrag als Quellenstand (ING „Sparer-Pauschbetrag vor/nach Ertrag“; Baader „Steuertöpfe vorher/nachher“, soweit vollständig). Nicht ausgewiesene Werte bleiben unbekannt; keine Berechnung im Parser.
+
+**Prüfung/Abnahme:** synthetische Fälle je Bank mit und ohne Teilfreistellung, Freistellung verrechnet/teilweise/Steuerabzug, Korrekturmitteilung; Korpusvergleich ohne Verschlechterung; exakte Dezimalwerte und JSON-Rundlauf.
+
+### 4.49 FNZ: Vorabpauschale aus Steuerbescheinigung und Online-Auszug (offen, 21. November 2026)
+
+**Anlass:** FNZ stellt keine eigene Vorabpauschalen-Mitteilung aus (Textsuche in 151 eindeutigen FNZ-PDFs, [Vorabpauschale.md](Vorabpauschale.md)). Belegt ist sie nur im Jahreswert der „Steuerbescheinigung / Steuerliche Information“ je Depotposition und im Online-Auszug als „Verkauf wegen Vorabpauschale“ mit Steuerbelastung aus der Depotposition. Beide Dokumenttypen haben keinen Handler (V10-136).
+
+**Auftrag:** (a) Handler für die jährliche Steuerbescheinigung: Steuerjahr, Depotposition/ISIN, Vorabpauschale (mit Angabe, ob vor oder nach Teilfreistellung), weitere ausgewiesene Steuerwerte, je Feld mit Fundstelle. (b) Online-Auszug: „Verkauf wegen Vorabpauschale“ als Stückabgang mit Betrag, Datum, Referenz und zugehöriger Steuerbelastung; keine Geldbewegung erfinden, wo nur Anteile verkauft werden.
+
+**Prüfung/Abnahme:** synthetische Fälle für Vorabpauschale 0,00 und > 0, Verkauf wegen Vorabpauschale, fehlende Depotposition; keine echten Depotnummern in Tests.
+
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 
 Nach Auswahl eines konkreten Kandidaten:
