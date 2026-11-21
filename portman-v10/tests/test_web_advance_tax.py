@@ -27,7 +27,7 @@ class WebAdvanceTaxTest(AdvanceTaxFixture):
     def test_deviation_shows_bank_price_and_missing_inputs_show_reasons(self):
         self._prepare("25,00", "17,50")
         page = self._client().get("/tax?year=2026", base_url=BASE).get_data(as_text=True)
-        self.assertIn("Abweichung", page)
+        self.assertIn('<span class="badge badge-danger">Abweichung</span>', page, "vorhandene Abzeichenfarbe")
         self.assertIn("Bank rechnet mit Kurs 1.1. 105.8724", page)
 
     def test_unknown_inputs_and_forecast_section_for_current_year(self):

@@ -4883,7 +4883,7 @@ def create_app(
     def tax_subject_page(tax_subject_id: str):
         return render_tax_subject(tax_subject_id)
 
-    ADVANCE_CHECK_STATUS = {"match": ("stimmt", "ok"), "rounding": ("Rundung", "warn"), "deviation": ("Abweichung", "error"),
+    ADVANCE_CHECK_STATUS = {"match": ("stimmt", "ok"), "rounding": ("Rundung", "warn"), "deviation": ("Abweichung", "danger"),
                             "unknown": ("unbekannt", "warn")}
 
     def advance_tax_view(year: int) -> dict | None:
