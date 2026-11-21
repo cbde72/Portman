@@ -2454,6 +2454,7 @@ class SQLiteStore:
             ("user.comdirect-ertraege", "einloesung", "REDEMPTION"),
             ("user.ing-wertpapiere", "kauf", "BUY"), ("user.ing-wertpapiere", "verkauf", "SELL"),
             ("user.ing-wertpapiere", "dividendengutschrift", "DIVIDEND"),
+            ("baader.pdf", "dividende", "DIVIDEND"),  # V10-141
         } else {"BANK_REFERENCE_MISSING"}
         if (item.review_status not in {"complete_candidate", "needs_review"} or item.conflicts
                 or any(code not in tolerated for code in item.missing_codes)
@@ -2496,6 +2497,7 @@ class SQLiteStore:
             ("user.ing-wertpapiere", "verkauf"): {"SELL"},
             ("user.ing-wertpapiere", "dividendengutschrift"): {"DIVIDEND"},
             ("baader.pdf", "wertpapierabrechnung"): {"BUY", "SELL"},
+            ("baader.pdf", "dividende"): {"DIVIDEND"},  # V10-141: nur Zweitbeleg/offener Beleg
             # V10-143: belegter einseitiger Depoteingang (Hinweis „einseitig“ verlangt ausdrückliche Annahme).
             ("baader.pdf", "depotuebertrag"): {"TRANSFER_IN"},
             # V10-170: FNZ-VL-Depot (VL-Kauf ohne Geld, Ausschüttung mit Wiederanlage, Verkauf auf Referenzkonto).
@@ -4037,6 +4039,13 @@ class SQLiteStore:
                                       (import_id, item.candidate_id)).fetchone()
         if existing:
             return existing[0]
+        if assigned_event_id is None:
+            # V10-141: derselbe Beleg (gleicher Inhalt) aus einem weiteren Import liegt schon offen ab – nicht doppelt ablegen.
+            same_document = connection.execute(
+                "SELECT assignment_id FROM document_assignments WHERE document_id=? AND candidate_id=? AND status='open' LIMIT 1",
+                (item.document_id, item.candidate_id)).fetchone()
+            if same_document:
+                return same_document[0]
         assignment_id = uuid4().hex
         payload = encode_preview(ImportPreview(import_id, 1, 0, (item,), ()))
         cash = next((movement for movement in item.movements if movement.movement_type == "cash" and movement.account_id), None)
@@ -5735,7 +5744,10 @@ class SQLiteStore:
         # Baader- und ING-Abrechnungen belegen keine Kontobuchung (Geld nur erwartet); die Auszugsbuchung belegt sie (V10-138).
         # ING-Gutschriften sind nach dem Textbeweis bereits als durch die Auszugsbuchung bestätigt markiert (ACTUAL).
         ing_settlement = item.plugin_id == "user.ing-wertpapiere" and item.kind in {"BUY", "SELL", "DIVIDEND"}
-        allowed_cash_status = {"EXPECTED"} if baader_candidate else {"EXPECTED", "ACTUAL"} if ing_settlement else {"ACTUAL"}
+        # V10-141: Baader-Dividende belegt keine Kontobuchung (Gutschrift nur erwartet); Ziel ist die Auszugsbuchung.
+        baader_income = (item.plugin_id, item.handler_id, item.kind) == ("baader.pdf", "dividende", "DIVIDEND")
+        allowed_cash_status = ({"EXPECTED"} if baader_candidate or baader_income
+                               else {"EXPECTED", "ACTUAL"} if ing_settlement else {"ACTUAL"})
         if (len(cash) != 1 or cash[0].amount is None or not cash[0].account_id or not cash[0].currency
                 or not cash[0].date or cash[0].status not in allowed_cash_status):
             return False

@@ -88,6 +88,8 @@ V10_BOOKING_HANDLER_KINDS = {
     ("user.ing-wertpapiere", "verkauf"): frozenset({"SELL"}),
     ("user.ing-wertpapiere", "dividendengutschrift"): frozenset({"DIVIDEND"}),
     ("baader.pdf", "wertpapierabrechnung"): frozenset({"BUY", "SELL"}),
+    # V10-141: Dividende nur als Zweitbeleg bzw. offener Beleg; Storno (REVERSAL) ohne Ursprungsreferenz bleibt gesperrt.
+    ("baader.pdf", "dividende"): frozenset({"DIVIDEND"}),
     # V10-143 (Nutzerentscheidung 14. November 2026): belegter einseitiger Depoteingang, nur ausdrücklich übernommen.
     ("baader.pdf", "depotuebertrag"): frozenset({"TRANSFER_IN"}),
     # V10-170 (Nutzerentscheidungen 16. November 2026): FNZ-VL-Depot; Aufbereitung in _fnz_v10_events.

@@ -43,6 +43,8 @@ TRANSACTION_DOCUMENT_KINDS = frozenset({
     ("user.ing-wertpapiere", "kauf", "BUY"),
     ("user.ing-wertpapiere", "verkauf", "SELL"),
     ("user.ing-wertpapiere", "dividendengutschrift", "DIVIDEND"),
+    # V10-141: Baader-Dividende nur als Zweitbeleg einer tatsächlichen Kontobuchung (Geld laut Beleg nur erwartet).
+    ("baader.pdf", "dividende", "DIVIDEND"),
 })
 
 
