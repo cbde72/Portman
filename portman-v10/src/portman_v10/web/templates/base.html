@@ -60,7 +60,7 @@
     .app-nav a[aria-current="page"] { background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
     .sidebar-foot { margin-top: auto; display: flex; align-items: center; gap: .4rem; padding: .75rem .55rem 0; }
     .profile-chip { font-size: .72rem; padding: .1rem .5rem; border-radius: 999px; background: var(--warn-soft); color: var(--warn); font-weight: 600; white-space: nowrap; }
-    @media (max-width: 56rem) {
+    @media (max-width: 46rem) {
       .app-shell { grid-template-columns: 1fr; }
       .app-sidebar { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; border-right: 0; border-bottom: 1px solid var(--border); }
       .app-nav { flex-direction: row; flex-wrap: wrap; }
@@ -69,6 +69,9 @@
     }
 
     /* Inhalt */
+    .page-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .4rem 1rem; margin: 0 0 .5rem; }
+    .page-head h1 { margin: 0; }
+    .page-head .toolbar { margin: 0; }
     main { max-width: 110rem; padding: 1rem 1.25rem 1.5rem; min-width: 0; }
     section, fieldset, dl, .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: .65rem .85rem; margin: 0 0 .75rem; }
     section h3 { margin-top: 0; }

@@ -3,17 +3,18 @@
 {% set active = "tax_page" %}
 {% block title %}Steuern{% endblock %}
 {% block content %}
-  <h1>Steuern {{ year }}</h1>
+  <div class="page-head">
+    <h1>Steuern {{ year }}</h1>
+    {% if available %}<nav class="toolbar" aria-label="Steuerjahr">
+      <a id="previous-year" href="{{ url_for('tax_page', year=year - 1) }}">← {{ year - 1 }}</a>
+      <a id="next-year" href="{{ url_for('tax_page', year=year + 1) }}">{{ year + 1 }} →</a>
+    </nav>{% endif %}
+  </div>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   {% if not available %}
     <p class="warning" id="tax-unavailable">Steuerbezüge sind im Datenkern noch nicht verfügbar (V10-70).</p>
   {% else %}
-    <nav class="toolbar" aria-label="Steuerjahr">
-      <a id="previous-year" href="{{ url_for('tax_page', year=year - 1) }}">← {{ year - 1 }}</a>
-      <a id="next-year" href="{{ url_for('tax_page', year=year + 1) }}">{{ year + 1 }} →</a>
-    </nav>
-    <h2>Freistellungsaufträge {{ year }}</h2>
-    <p>Ein Steuerbezug fasst die Konten und Depots zusammen, für die bei einer Bank ein Freistellungsauftrag gilt. Gleiche Banknamen werden nicht zusammengelegt. Verbrauch und Rest berechnet der Datenkern aus den belegten Steuerbescheinigungen; fehlende Belege bleiben „Unbekannt“.</p>
+    <h2>Freistellungsaufträge {{ year }} <small title="Ein Steuerbezug fasst die Konten und Depots zusammen, für die bei einer Bank ein Freistellungsauftrag gilt. Gleiche Banknamen werden nicht zusammengelegt.">je Bank/Inhaber · Verbrauch aus belegten Steuerbescheinigungen, fehlend = „Unbekannt“</small></h2>
 
     {% if rows %}
       <table id="tax-subject-list">
@@ -92,7 +93,8 @@
     </details>
     {% endif %}
 
-    <h2>Neuer Steuerbezug</h2>
+    <details class="section-fold" id="tax-subject-new"{% if form.bank_owner_context %} open{% endif %}>
+    <summary><h2>Neuer Steuerbezug</h2></summary>
     {% if accounts %}
       <form method="post" action="{{ url_for('save_tax_subject') }}" id="tax-subject-form" class="card">
         <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
@@ -110,5 +112,6 @@
     {% else %}
       <p>Zuerst unter „Konten &amp; Depots“ ein Konto oder Depot anlegen.</p>
     {% endif %}
+    </details>
   {% endif %}
 {% endblock %}

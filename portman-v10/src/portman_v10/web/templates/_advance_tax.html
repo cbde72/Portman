@@ -1,5 +1,5 @@
 {# V10-221: Vorabpauschale – Rückrechnung belegter Mitteilungen und Prognose; Werte nur aus dem Kern, keine Rechnung hier. #}
-<details class="section-fold" id="advance-tax"{% if advance_tax.forecast %} open{% endif %}>
+<details class="section-fold" id="advance-tax">
   <summary><h2>Vorabpauschale <small>Zufluss {{ advance_tax.year }} · {{ advance_tax.checks | length }} Mitteilung(en)</small></h2></summary>
   {% if advance_tax.error %}<p class="error" role="alert">{{ advance_tax.error }}</p>{% endif %}
   {% if advance_tax.forecast %}
