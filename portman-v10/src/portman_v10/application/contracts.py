@@ -355,6 +355,51 @@ class BaseRate:
 
 
 @dataclass(frozen=True, slots=True)
+class AdvanceTaxCheck:
+    """V10-219: Rückrechnung einer belegten Vorabpauschale (je Mitteilung, Fonds und Depot) gegen den Beleg.
+
+    Berechnete Werte exakt (RationalAmount); None = unbekannt, Gründe in ``reasons``. ``units`` sind die Stücke am
+    Jahresende, ``weighted_units`` nach Zwölftelung. ``status``: match (≤ 0,01), rounding (≤ 0,10), deviation, unknown;
+    maßgeblich ist der Vergleich der Vorabpauschale, sonst der steuerpflichtige Betrag."""
+    notice_id: str
+    document_id: str
+    instrument_id: str
+    depot_account_id: str | None
+    calendar_year: int
+    accrual_date: date
+    currency: str | None
+    units: RationalAmount | None
+    weighted_units: RationalAmount | None
+    price_start: RationalAmount | None
+    price_start_date: date | None
+    price_end: RationalAmount | None
+    price_end_date: date | None
+    base_rate: ExactValue | None
+    distributions_per_unit: RationalAmount | None
+    base_yield_per_unit: RationalAmount | None
+    cap_per_unit: RationalAmount | None
+    advance_per_unit: RationalAmount | None
+    advance: RationalAmount | None
+    partial_exemption_rate: ExactValue | None
+    taxable: RationalAmount | None
+    stated_advance: ExactValue | None
+    stated_taxable: ExactValue | None
+    advance_difference: RationalAmount | None
+    taxable_difference: RationalAmount | None
+    status: Literal["match", "rounding", "deviation", "unknown"]
+    reasons: tuple[str, ...]
+    # Prüfhilfe: Jahresanfangskurs, mit dem die Bank laut Beleg gerechnet haben muss (nur ohne Deckel und Ausschüttung).
+    implied_price_start: RationalAmount | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AdvanceTaxRecalculation:
+    tax_year: int
+    checks: tuple[AdvanceTaxCheck, ...]
+    data_revision: int
+
+
+@dataclass(frozen=True, slots=True)
 class MarketPriceInput:
     instrument_id: str
     as_of: date
@@ -2411,6 +2456,7 @@ class ApplicationService(Protocol):
     def suggest_fund_characteristic(self, instrument_id: str, as_of: date) -> FundCharacteristicSuggestion: ...
     def save_base_rate(self, value: BaseRateInput) -> BaseRate: ...
     def list_base_rates(self) -> tuple[BaseRate, ...]: ...
+    def recalculate_advance_tax(self, tax_year: int) -> AdvanceTaxRecalculation: ...
     def save_market_price(self, value: MarketPriceInput) -> MarketPrice: ...
     def get_market_values(self, as_of: date, account_ids: tuple[str, ...] = ()) -> MarketValueReport: ...
     def save_exchange_rate(self, value: ExchangeRateInput) -> ExchangeRate: ...

@@ -245,6 +245,9 @@ class ImportWorkflow:
     def list_base_rates(self):
         return self.store.list_base_rates()
 
+    def recalculate_advance_tax(self, tax_year: int):
+        return self.store.recalculate_advance_tax(tax_year)
+
     def apply_capital_action(self, value, expected_data_revision=None):
         return self.store.apply_capital_action(value, expected_data_revision)
 

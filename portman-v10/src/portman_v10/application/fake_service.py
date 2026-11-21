@@ -556,6 +556,11 @@ class FakeService:
         self._record_audit("base_rate", str(value.tax_year), "update" if current else "create", current, saved)
         return saved
 
+    def recalculate_advance_tax(self, tax_year: int):
+        """Fake ohne Steuermitteilungsspeicher: keine belegten Vorabpauschalen, also leere Rückrechnung."""
+        from portman_v10.application.contracts import AdvanceTaxRecalculation
+        return AdvanceTaxRecalculation(tax_year, (), self.data_revision)
+
     def list_base_rates(self) -> tuple[BaseRate, ...]:
         return tuple(value for _year, value in sorted(self.base_rates.items()))
 

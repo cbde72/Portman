@@ -8851,6 +8851,129 @@ class SQLiteStore:
         finally:
             connection.close()
 
+    def _advance_tax_inputs(self, connection, prices, instrument_id: str, depot_id: str, year: int, currency: str):
+        """V10-219/220: Eingangsgrößen der Vorabpauschale eines Kalenderjahres für Fonds und Depot (nur lesend).
+
+        Liefert (Stücke Jahresende, im Jahr erworbene Tranchen, Kurs Jahresanfang, Kurs Jahresende, Ausschüttungen je
+        Anteil, Gründe). Kurse wie die Performance-Brücke (letzter belegter Kurs am/vor dem Stichtag, D5)."""
+        reasons: list[str] = []
+        year_end = date(year, 12, 31)
+        line = next((item for item in self.get_overview(year_end, (depot_id,)).lines if item.instrument_id == instrument_id), None)
+        units = RationalAmount.from_decimal(line.value.text) if line is not None and line.value is not None else None
+        if units is None:
+            reasons.append(f"Bestand am {year_end.isoformat()} unbekannt")
+        lots, undated = [], False
+        for row in connection.execute(
+                "SELECT l.original_quantity_decimal,COALESCE(l.acquired_on,p.effective_date,o.effective_date) AS basis_date "
+                "FROM acquisition_lots l LEFT JOIN positions p ON p.position_id=l.origin_position_id "
+                "LEFT JOIN opening_entries o ON o.lot_id=l.lot_id WHERE l.account_id=? AND l.instrument_id=?",
+                (depot_id, instrument_id)):
+            if row["basis_date"] is None:
+                undated = True
+            elif row["basis_date"][:4] == str(year):
+                lots.append((date.fromisoformat(row["basis_date"]), RationalAmount.from_decimal(row["original_quantity_decimal"])))
+        if undated:
+            reasons.append("Tranche ohne Anschaffungsdatum – Zwölftelung unbekannt")
+        points = []
+        for day in (date(year - 1, 12, 31), year_end):
+            price = prices.at(instrument_id, day)
+            if price is None or price.currency != currency:
+                reasons.append(f"Kurs zum {day.isoformat()} unbekannt" + (" (andere Währung)" if price is not None else ""))
+                points.append(None)
+            else:
+                if price.day < date(day.year, 12, 1):
+                    reasons.append(f"Kurs zum {day.isoformat()} stammt vom {price.day.isoformat()}")
+                points.append(price)
+        distributions, distributions_known = RationalAmount(0), True
+        for event in connection.execute(
+                "SELECT DISTINCT e.event_id,e.booking_date FROM events e JOIN event_instrument_attributions a ON a.event_id=e.event_id "
+                "WHERE a.instrument_id=? AND a.depot_account_id=? AND e.kind IN ('DIVIDEND','DISTRIBUTION','INCOME') "
+                "AND e.booking_date BETWEEN ? AND ?", (instrument_id, depot_id, f"{year}-01-01", year_end.isoformat())):
+            gross = connection.execute(
+                "SELECT amount_decimal,currency FROM event_components WHERE event_id=? AND component_type='gross'",
+                (event["event_id"],)).fetchall()
+            held = next((item for item in self.get_overview(date.fromisoformat(event["booking_date"]), (depot_id,)).lines
+                         if item.instrument_id == instrument_id), None)
+            if (len(gross) != 1 or gross[0]["amount_decimal"] is None or gross[0]["currency"] != currency
+                    or held is None or held.value is None or not RationalAmount(0) < RationalAmount.from_decimal(held.value.text)):
+                distributions_known = False
+                reasons.append(f"Ausschüttung vom {event['booking_date']} ohne eindeutigen Bruttobetrag oder Bestand")
+                continue
+            distributions = distributions + (RationalAmount.from_decimal(gross[0]["amount_decimal"])
+                                             / RationalAmount.from_decimal(held.value.text))
+        return (units, None if undated else tuple(lots), points[0], points[1],
+                distributions if distributions_known else None, reasons)
+
+    def recalculate_advance_tax(self, tax_year: int):
+        """V10-219: Rückrechnung aller belegten Vorabpauschalen mit Zufluss im Steuerjahr (Kalenderjahr = Zuflussjahr − 1)."""
+        from portman_v10.application.advance_tax import (
+            advance_per_unit, compare, taxable_after_partial_exemption, weighted_units)
+        from portman_v10.application.contracts import AdvanceTaxCheck, AdvanceTaxRecalculation
+        from portman_v10.infrastructure.performance_bridge import _PriceBook
+        rates = {rate.tax_year: rate for rate in self.list_base_rates()}
+        connection = self.connect()
+        try:
+            connection.execute("BEGIN")
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            prices = _PriceBook(connection)
+            checks = []
+            for row in connection.execute(
+                    "SELECT * FROM instrument_tax_notices WHERE tax_year=? ORDER BY accrual_date,notice_id", (tax_year,)).fetchall():
+                accrual = date.fromisoformat(row["accrual_date"])
+                year = accrual.year - 1
+                details = {item.get("kind"): item for item in json.loads(row["components_json"]) if item.get("category") == "tax_detail"}
+                stated_advance = (details.get("advance_before_partial_exemption") or {}).get("amount")
+                stated_taxable = ((details.get("assessment_basis") or {}).get("amount")
+                                  or (details.get("taxable_amount") or {}).get("amount"))
+                currency = next((item.get("currency") for item in details.values() if item.get("currency")), None) or "EUR"
+                reasons: list[str] = []
+                depot_id = row["depot_account_id"]
+                units = lots = start = end = distributions = None
+                if depot_id is None:
+                    reasons.append("Depot der Mitteilung nicht zugeordnet")
+                else:
+                    units, lots, start, end, distributions, found = self._advance_tax_inputs(
+                        connection, prices, row["instrument_id"], depot_id, year, currency)
+                    reasons.extend(found)
+                base_rate = rates.get(year)
+                if base_rate is None:
+                    reasons.append(f"Basiszins {year} nicht gepflegt")
+                per_unit = None
+                if start is not None and end is not None and distributions is not None and base_rate is not None:
+                    per_unit = advance_per_unit(start.price, end.price, RationalAmount.from_decimal(base_rate.rate.text), distributions)
+                weighted = weighted_units(units, lots, year) if units is not None and lots is not None else None
+                advance = per_unit.advance * weighted if per_unit is not None and weighted is not None else None
+                characteristic = self.get_fund_characteristic(row["instrument_id"], accrual)
+                if characteristic is None:
+                    reasons.append("Teilfreistellungsquote nicht bestätigt")
+                rate = characteristic.partial_exemption_rate if characteristic is not None else None
+                taxable = (taxable_after_partial_exemption(advance, RationalAmount.from_decimal(rate.text))
+                           if advance is not None and rate is not None else None)
+                advance_difference, advance_status = compare(advance, stated_advance)
+                taxable_difference, taxable_status = compare(taxable, stated_taxable)
+                status = advance_status if advance_status != "unknown" else taxable_status
+                if stated_advance is None and stated_taxable is None:
+                    reasons.append("Beleg nennt weder Vorabpauschale noch Bemessungsgrundlage")
+                implied = None
+                if (stated_advance is not None and per_unit is not None and weighted is not None and RationalAmount(0) < weighted
+                        and distributions == RationalAmount(0) and RationalAmount(0) < per_unit.advance
+                        and per_unit.advance == per_unit.base_yield):
+                    # Ungedeckelt ohne Ausschüttung gilt Vorabpauschale = Kurs × Basiszins × 0,7 × gewichtete Stücke.
+                    implied = RationalAmount.from_decimal(stated_advance) / (
+                        weighted * RationalAmount.from_decimal(base_rate.rate.text) * RationalAmount(7, 10))
+                checks.append(AdvanceTaxCheck(
+                    row["notice_id"], row["document_id"], row["instrument_id"], depot_id, year, accrual, currency,
+                    units, weighted, start.price if start else None, start.day if start else None,
+                    end.price if end else None, end.day if end else None, base_rate.rate if base_rate else None,
+                    distributions, per_unit.base_yield if per_unit else None, per_unit.cap if per_unit else None,
+                    per_unit.advance if per_unit else None, advance, rate, taxable,
+                    ExactValue(stated_advance) if stated_advance is not None else None,
+                    ExactValue(stated_taxable) if stated_taxable is not None else None,
+                    advance_difference, taxable_difference, status, tuple(dict.fromkeys(reasons)), implied))
+        finally:
+            connection.close()
+        return AdvanceTaxRecalculation(tax_year, tuple(checks), revision)
+
     def suggest_fund_characteristic(self, instrument_id: str, as_of: date):
         """V10-217: Teilfreistellungsquote aus Vorabpauschalen und Steuermitteilungen des Fonds vorschlagen (nur lesend)."""
         from portman_v10.application.fund_characteristics import evidence_from_components, suggest
