@@ -13,12 +13,16 @@ class RationalAmount:
     denominator: int = 1
 
     def __post_init__(self) -> None:
-        if any(not isinstance(value, int) or isinstance(value, bool) for value in (self.numerator, self.denominator)):
-            raise TypeError("Rationalwerte bestehen ausschließlich aus Ganzzahlen")
-        if self.denominator == 0:
-            raise ZeroDivisionError("Der Nenner darf nicht null sein")
         numerator = self.numerator
         denominator = self.denominator
+        # Performance 21.11.2026: direkte Prüfungen statt Generator; Nenner 1 ist bereits normalisiert.
+        if (not isinstance(numerator, int) or isinstance(numerator, bool)
+                or not isinstance(denominator, int) or isinstance(denominator, bool)):
+            raise TypeError("Rationalwerte bestehen ausschließlich aus Ganzzahlen")
+        if denominator == 1:
+            return
+        if denominator == 0:
+            raise ZeroDivisionError("Der Nenner darf nicht null sein")
         if denominator < 0:
             numerator = -numerator
             denominator = -denominator

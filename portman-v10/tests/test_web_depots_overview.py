@@ -66,9 +66,10 @@ class WebDepotsOverviewTests(unittest.TestCase):
                           entry_price=RationalAmount(100, 3), entry_price_currency="EUR"),
         ))
         html, getter = self._page(holdings)
-        as_of, account_ids = getter.call_args_list[0].args
-        self.assertEqual(as_of, date(2026, 3, 31))
-        self.assertEqual(set(account_ids), {self.depot_a.account_id, self.depot_b.account_id}, "nur Depots, keine Geldkonten")
+        self.assertEqual({call.args[0] for call in getter.call_args_list}, {date(2026, 3, 31)})
+        called = {account_id for call in getter.call_args_list for account_id in call.args[1]}
+        self.assertEqual(called, {self.depot_a.account_id, self.depot_b.account_id}, "nur Depots, keine Geldkonten")
+        self.assertEqual(len(getter.call_args_list), 2, "je Depot ein Abruf für Positionen und Summen")
         self.assertIn('aria-current="page"', html[html.index('href="/depots"') - 40:html.index('href="/depots"') + 80])
         self.assertIn("Depotübersicht am 2026-03-31", html)
 

@@ -2180,13 +2180,12 @@ def create_app(
 
     def depot_value_tiles(as_of: date, depot_ids: tuple, accounts: dict) -> tuple:
         """Kurswert je Depot laut Finanzreport aus DepotHoldings.totals (keine Kurse, keine Rechnung in der GUI)."""
-        getter = getattr(workflow, "get_depot_holdings", None)
-        if getter is None:
+        if getattr(workflow, "get_depot_holdings", None) is None:
             return ()
         tiles = []
         for depot_id in depot_ids:
             try:
-                holdings = getter(as_of, (depot_id,))
+                holdings = cached_depot_holdings(as_of, (depot_id,))
             except ApplicationError:
                 continue
             report_dates = [item.report_as_of for item in holdings.items if item.report_as_of]
@@ -3456,10 +3455,14 @@ def create_app(
         as_of, date_error, navigation = as_of_navigation("depots_page", "")
         depots = sorted((item for item in all_accounts() if item.kind == "position"),
                         key=lambda item: (not item.active, item.name.casefold()))
-        report = depot_report_data(as_of, tuple(item.account_id for item in depots)) if depots else {"rows": (), "deviations": (), "error": None}
+        # Performance 21.11.2026: je Depot ein Kernabruf, den Positionen und Summen gemeinsam nutzen (statt eines
+        # zusätzlichen Abrufs über alle Depots); Summen gelten je Abruf, daher nicht über alle Depots zusammen laden.
         rows_by_depot: dict[str, list] = {}
-        for row in report["rows"]:
-            rows_by_depot.setdefault(row["account_id"], []).append(row)
+        report_error = None
+        for item in depots:
+            report = depot_report_data(as_of, (item.account_id,))
+            report_error = report_error or report.get("error")
+            rows_by_depot[item.account_id] = [row for row in report["rows"] if row["account_id"] == item.account_id]
         groups = tuple({
             "account": item,
             "url": url_for("account_detail", account_id=item.account_id, date=as_of.isoformat()) + "#holdings",
@@ -3468,7 +3471,7 @@ def create_app(
             "totals": depot_totals_view(as_of, item.account_id) if rows_by_depot.get(item.account_id) else (),
         } for item in depots)
         return render_template("depots.html", nav=navigation, as_of=as_of.isoformat(), groups=groups,
-                               error=date_error or report.get("error"), branch=branch, commit=commit, profile=profile)
+                               error=date_error or report_error, branch=branch, commit=commit, profile=profile)
 
     @app.get("/accounts")
     def accounts_page():
@@ -3601,7 +3604,7 @@ def create_app(
     def instrument_label(instrument_id: str, cache: dict) -> tuple[str, str | None]:
         if instrument_id not in cache:
             try:
-                found = workflow.get_instrument(instrument_id)
+                found = _request_memo("instrument", instrument_id, lambda: workflow.get_instrument(instrument_id))
                 isin = normalize_isin(found.isin)
                 cache[instrument_id] = (found.name, url_for("instrument_logo", isin=isin) if isin else None)
             except ApplicationError:
@@ -3642,13 +3645,16 @@ def create_app(
     DEPOT_TOTAL_LABELS = {"market_value": "Kurswert", "purchase_value": "Kaufwert", "gain_loss": "Gewinn/Verlust",
                           "accrued_interest": "Stückzinsen"}
 
+    def cached_depot_holdings(as_of: date, account_ids: tuple[str, ...]):
+        """get_depot_holdings je Anfrage und Stichtag/Depotauswahl nur einmal abrufen (Seite nutzt Positionen und Summen)."""
+        return _request_memo("depot_holdings", (as_of, tuple(account_ids)), lambda: workflow.get_depot_holdings(as_of, tuple(account_ids)))
+
     def depot_totals_view(as_of: date, account_id: str) -> tuple:
         """V10-88: Summen je Kennzahl und Währung eines Depots aus DepotHoldings.totals; keine Rechnung in der GUI."""
-        getter = getattr(workflow, "get_depot_holdings", None)
-        if getter is None:
+        if getattr(workflow, "get_depot_holdings", None) is None:
             return ()
         try:
-            totals = getattr(getter(as_of, (account_id,)), "totals", ())
+            totals = getattr(cached_depot_holdings(as_of, (account_id,)), "totals", ())
         except ApplicationError:
             return ()
         rows = []
@@ -3664,11 +3670,10 @@ def create_app(
     def depot_report_data(as_of: date, account_ids=(), instrument_id=None):
         """Reportbestände und Abstimmungen ausschließlich aus dem Anwendungskern."""
         result = {"rows": (), "deviations": (), "error": None, "available": hasattr(workflow, "get_depot_holdings")}
-        getter = getattr(workflow, "get_depot_holdings", None)
-        if getter is None:
+        if getattr(workflow, "get_depot_holdings", None) is None:
             return result
         try:
-            holdings = getter(as_of, tuple(account_ids))
+            holdings = cached_depot_holdings(as_of, tuple(account_ids))
         except ApplicationError as error:
             result["error"] = error.message
             return result

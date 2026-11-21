@@ -6779,13 +6779,17 @@ class SQLiteStore:
         try:
             connection.execute("BEGIN")
             revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            # Beträge sind kanonisch gespeichert (CHECK portman_is_decimal); Textgleichheit ist daher exakte Gleichheit
+            # und vermeidet die Python-Kollation PORTMAN_DECIMAL im paarweisen Join.
             rows = connection.execute(
-                "WITH legs AS (SELECT p.position_id,p.event_id,p.account_id,p.currency,p.amount_decimal,p.effective_date,"
+                "WITH legs AS MATERIALIZED (SELECT p.position_id,p.event_id,p.account_id,p.currency,p.amount_decimal,p.effective_date,"
+                "p.amount_decimal COLLATE BINARY AS amount_key,"
+                "CASE WHEN p.amount_decimal LIKE '-%' THEN substr(p.amount_decimal,2) END COLLATE BINARY AS outflow_key,"
                 "COALESCE(e.counterparty,e.purpose,e.kind) AS description "
                 "FROM positions p JOIN accounts a ON a.account_id=p.account_id "
                 "JOIN events e ON e.event_id=p.event_id "
                 "WHERE a.kind='cash' AND p.currency IS NOT NULL AND p.amount_decimal IS NOT NULL "
-                "AND p.amount_decimal NOT IN ('0','-0') AND p.effective_date IS NOT NULL "
+                "AND p.amount_decimal COLLATE BINARY<>'0' AND p.effective_date IS NOT NULL "
                 "AND NOT EXISTS (SELECT 1 FROM positions other_position LEFT JOIN accounts other_account "
                 "ON other_account.account_id=other_position.account_id WHERE other_position.event_id=p.event_id "
                 "AND (other_account.kind<>'cash' OR other_position.currency IS NULL OR other_position.amount_decimal IS NULL)) "
@@ -6797,7 +6801,7 @@ class SQLiteStore:
                 "CAST(abs(julianday(i.effective_date)-julianday(o.effective_date)) AS INTEGER) AS days,"
                 "COUNT(*) OVER (PARTITION BY o.event_id) AS o_matches,COUNT(*) OVER (PARTITION BY i.event_id) AS i_matches "
                 "FROM legs o JOIN legs i ON i.currency=o.currency AND i.account_id<>o.account_id AND i.event_id<>o.event_id "
-                "AND o.amount_decimal LIKE '-%' AND i.amount_decimal=substr(o.amount_decimal,2) "
+                "AND o.outflow_key IS NOT NULL AND i.amount_key=o.outflow_key "
                 "AND abs(julianday(i.effective_date)-julianday(o.effective_date))<=? "
                 "ORDER BY o.effective_date DESC,o.event_id,o.position_id,i.effective_date,i.event_id,i.position_id LIMIT ?",
                 (max_day_difference, limit + 1),
@@ -8868,14 +8872,23 @@ class SQLiteStore:
             connection.close()
 
     def _advance_tax_inputs(self, connection, prices, instrument_id: str, depot_id: str, year: int, currency: str,
-                            until: date | None = None):
+                            until: date | None = None, overviews: dict | None = None):
         """V10-219/220: Eingangsgrößen der Vorabpauschale eines Kalenderjahres für Fonds und Depot (nur lesend).
 
         Liefert (Stücke Jahresende, im Jahr erworbene Tranchen, Kurs Jahresanfang, Kurs Jahresende, Ausschüttungen je
         Anteil, Gründe). Kurse wie die Performance-Brücke (letzter belegter Kurs am/vor dem Stichtag, D5)."""
         reasons: list[str] = []
+        overviews = {} if overviews is None else overviews
+
+        def holding(day: date):
+            # Performance 21.11.2026: Bestandsübersicht je Stichtag und Depot innerhalb eines Laufs nur einmal laden.
+            key = (day, depot_id)
+            if key not in overviews:
+                overviews[key] = {item.instrument_id: item for item in self.get_overview(day, (depot_id,)).lines}
+            return overviews[key].get(instrument_id)
+
         year_end = until or date(year, 12, 31)  # V10-220: Prognose bis zum Stichtag
-        line = next((item for item in self.get_overview(year_end, (depot_id,)).lines if item.instrument_id == instrument_id), None)
+        line = holding(year_end)
         units = RationalAmount.from_decimal(line.value.text) if line is not None and line.value is not None else None
         if units is None:
             reasons.append(f"Bestand am {year_end.isoformat()} unbekannt")
@@ -8909,8 +8922,7 @@ class SQLiteStore:
             gross = connection.execute(
                 "SELECT amount_decimal,currency FROM event_components WHERE event_id=? AND component_type='gross'",
                 (event["event_id"],)).fetchall()
-            held = next((item for item in self.get_overview(date.fromisoformat(event["booking_date"]), (depot_id,)).lines
-                         if item.instrument_id == instrument_id), None)
+            held = holding(date.fromisoformat(event["booking_date"]))
             if (len(gross) != 1 or gross[0]["amount_decimal"] is None or gross[0]["currency"] != currency
                     or held is None or held.value is None or not RationalAmount(0) < RationalAmount.from_decimal(held.value.text)):
                 distributions_known = False
@@ -8946,6 +8958,7 @@ class SQLiteStore:
             revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
             funds = {row[0] for row in connection.execute("SELECT instrument_id FROM instruments WHERE asset_type IN ('ETF','fund')")}
             prices = _PriceBook(connection)
+            overviews: dict = {}
             lines = []
             for line in self.get_overview(as_of).lines:
                 account = accounts.get(line.account_id)
@@ -8953,7 +8966,7 @@ class SQLiteStore:
                         or not RationalAmount(0) < RationalAmount.from_decimal(line.value.text)):
                     continue
                 units, lots, start, estimate, distributions, reasons = self._advance_tax_inputs(
-                    connection, prices, line.instrument_id, line.account_id, year, "EUR", until=as_of)
+                    connection, prices, line.instrument_id, line.account_id, year, "EUR", until=as_of, overviews=overviews)
                 reasons = list(reasons)
                 if base_rate is None:
                     reasons.append(f"Basiszins {year} nicht gepflegt")
@@ -9059,6 +9072,7 @@ class SQLiteStore:
             connection.execute("BEGIN")
             revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
             prices = _PriceBook(connection)
+            overviews: dict = {}
             checks = []
             for row in connection.execute(
                     "SELECT * FROM instrument_tax_notices WHERE tax_year=? ORDER BY accrual_date,notice_id", (tax_year,)).fetchall():
@@ -9076,7 +9090,7 @@ class SQLiteStore:
                     reasons.append("Depot der Mitteilung nicht zugeordnet")
                 else:
                     units, lots, start, end, distributions, found = self._advance_tax_inputs(
-                        connection, prices, row["instrument_id"], depot_id, year, currency)
+                        connection, prices, row["instrument_id"], depot_id, year, currency, overviews=overviews)
                     reasons.extend(found)
                 base_rate = rates.get(year)
                 if base_rate is None:
