@@ -60,7 +60,7 @@ class AdvanceTaxRuleTest(unittest.TestCase):
         self.assertEqual(compare(None, "10"), (None, "unknown"))
 
 
-class AdvanceTaxRecalculationTest(unittest.TestCase):
+class AdvanceTaxFixture(unittest.TestCase):
     """Bestand 10 Stück seit 2024, 4 Stück im März 2025 → 10 + 4 × 10/12; Kurs 100 → 110; Basiszins 2,53 %."""
 
     def setUp(self):
@@ -109,6 +109,8 @@ class AdvanceTaxRecalculationTest(unittest.TestCase):
                 fund.instrument_id, "equity", ExactValue("0.3"), date(2025, 1, 1), None, document_id, None))
         return fund
 
+
+class AdvanceTaxRecalculationTest(AdvanceTaxFixture):
     def test_documented_advance_is_recalculated_and_matches(self):
         self._prepare()
         check, = self.store.recalculate_advance_tax(2026).checks
@@ -138,7 +140,7 @@ class AdvanceTaxRecalculationTest(unittest.TestCase):
         self.assertEqual(self.store.recalculate_advance_tax(2025).checks, ())
 
 
-class AdvanceTaxForecastTest(AdvanceTaxRecalculationTest):
+class AdvanceTaxForecastTest(AdvanceTaxFixture):
     """V10-220: gleiche Ausgangslage, Stichtag 30. November 2025 mit Kurs 108 vom 28. November."""
 
     def _forecast_setup(self, *, church_tax_free=True, order="10"):

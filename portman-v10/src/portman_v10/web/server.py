@@ -4832,7 +4832,7 @@ def create_app(
                 error = error or failure.message
         return render_template(
             "tax.html", available=tax_available(), rows=tuple(rows), accounts=accounts, year=year, error=error,
-            tax=overall, unassigned=unassigned, base_rates=base_rates,
+            tax=overall, unassigned=unassigned, base_rates=base_rates, advance_tax=advance_tax_view(year) if tax_available() else None,
             base_rate_notice={"saved": "Basiszins gespeichert."}.get(request.args.get("base_rate", "")),
             base_rate_error=base_rate_error,
             form=form or {}, saved=request.args.get("saved"), csrf_token=tax_csrf(),
@@ -4882,6 +4882,75 @@ def create_app(
     @app.get("/tax/<tax_subject_id>")
     def tax_subject_page(tax_subject_id: str):
         return render_tax_subject(tax_subject_id)
+
+    ADVANCE_CHECK_STATUS = {"match": ("stimmt", "ok"), "rounding": ("Rundung", "warn"), "deviation": ("Abweichung", "error"),
+                            "unknown": ("unbekannt", "warn")}
+
+    def advance_tax_view(year: int) -> dict | None:
+        """V10-221: Rückrechnung (Zufluss im Jahr) und Prognose (laufendes Jahr) nur aus dem Kern; reine Formatierung."""
+        recalculate = getattr(workflow, "recalculate_advance_tax", None)
+        forecast_getter = getattr(workflow, "forecast_advance_tax", None)
+        if recalculate is None:
+            return None
+
+        def money(value):
+            return f"{value.display(2)} EUR" if value is not None else "unbekannt"
+
+        def unit(value):
+            return value.display(4) if value is not None else "unbekannt"
+
+        cache = {}
+        accounts = {account.account_id: account.name for account in all_accounts()}
+        view = {"year": year, "error": None, "checks": (), "forecast": None}
+        try:
+            result = recalculate(year)
+            view["checks"] = tuple({
+                "instrument": instrument_label(check.instrument_id, cache)[0],
+                "instrument_url": url_for("instrument_detail", instrument_id=check.instrument_id) + "#partial-exemption",
+                "depot": accounts.get(check.depot_account_id, "Depot offen") if check.depot_account_id else "Depot offen",
+                "calendar_year": check.calendar_year, "units": unit(check.units), "weighted_units": unit(check.weighted_units),
+                "price_start": f"{unit(check.price_start)}{f' ({check.price_start_date.isoformat()})' if check.price_start_date else ''}",
+                "price_end": f"{unit(check.price_end)}{f' ({check.price_end_date.isoformat()})' if check.price_end_date else ''}",
+                "base_rate": percent_text(check.base_rate) if check.base_rate is not None else "unbekannt",
+                "advance": money(check.advance),
+                "stated_advance": f"{check.stated_advance.text} EUR" if check.stated_advance is not None else "–",
+                "taxable": money(check.taxable),
+                "stated_taxable": f"{check.stated_taxable.text} EUR" if check.stated_taxable is not None else "–",
+                "difference": money(check.advance_difference if check.advance_difference is not None else check.taxable_difference)
+                if (check.advance_difference or check.taxable_difference) is not None else "–",
+                "implied": unit(check.implied_price_start) if check.implied_price_start is not None else None,
+                "status": ADVANCE_CHECK_STATUS[check.status][0], "tone": ADVANCE_CHECK_STATUS[check.status][1],
+                "reasons": check.reasons,
+                "document": url_for("open_document", document_id=check.document_id),
+            } for check in result.checks)
+            today = date.today()
+            if forecast_getter is not None and year in (today.year, today.year + 1):
+                forecast = forecast_getter(today)
+                view["forecast"] = {
+                    "calendar_year": forecast.calendar_year, "accrual_year": forecast.accrual_year, "as_of": forecast.as_of.isoformat(),
+                    "lines": tuple({
+                        "instrument": instrument_label(line.instrument_id, cache)[0],
+                        "depot": accounts.get(line.depot_account_id, line.depot_account_id),
+                        "units": unit(line.units), "weighted_units": unit(line.weighted_units),
+                        "price_start": unit(line.price_start),
+                        "price_estimate": f"{unit(line.price_estimate)}{f' ({line.price_estimate_date.isoformat()})' if line.price_estimate_date else ''}",
+                        "quota": percent_text(line.partial_exemption_rate) if line.partial_exemption_rate is not None else "unbekannt",
+                        "upper": money(line.upper_advance), "estimated": money(line.estimated_advance),
+                        "upper_taxable": money(line.upper_taxable), "estimated_taxable": money(line.estimated_taxable),
+                        "reasons": line.reasons,
+                    } for line in forecast.lines),
+                    "subjects": tuple({
+                        "label": subject.label, "upper_taxable": money(subject.upper_taxable),
+                        "estimated_taxable": money(subject.estimated_taxable),
+                        "exemption": f"{subject.exemption_available.text} EUR" if subject.exemption_available is not None else "unbekannt",
+                        "upper_tax": money(subject.upper_tax), "estimated_tax": money(subject.estimated_tax),
+                        "cash_accounts": ", ".join(accounts.get(item, item) for item in subject.cash_account_ids) or "–",
+                        "reasons": subject.reasons,
+                    } for subject in forecast.subjects),
+                }
+        except ApplicationError as failure:
+            view["error"] = failure.message
+        return view
 
     @app.post("/tax/base-rates")
     def save_base_rate():

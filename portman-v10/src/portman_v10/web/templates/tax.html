@@ -52,6 +52,8 @@
       {% include "_tax_year.html" %}
     </details>
 
+    {% if advance_tax %}{% include "_advance_tax.html" %}{% endif %}
+
     {% if base_rates is not none %}
     <details class="section-fold" id="base-rates"{% if base_rate_notice or base_rate_error %} open{% endif %}>
       <summary><h2>Basiszins der Vorabpauschale <small>{{ base_rates | length }} Jahr(e) gepflegt</small></h2></summary>
