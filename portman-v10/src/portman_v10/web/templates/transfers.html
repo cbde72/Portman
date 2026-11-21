@@ -2,15 +2,28 @@
 {% set active = "transfers_page" %}
 {% block title %}Überträge{% endblock %}
 {% block content %}
+  <div class="page-head">
   <h1>Überträge zwischen eigenen Konten</h1>
+  {% if page is not none and rows and (bulk_transfer_count or page.truncated) %}
+  <div class="toolbar">
+    <form method="post" action="{{ url_for('confirm_all_transfers') }}" id="confirm-all-transfers"
+          data-confirm="Alle eindeutigen Übertragsvorschläge annehmen? Mehrdeutige (rot markierte) Vorschläge bleiben offen. Die Aktion verknüpft nur Buchungen und bucht keine neuen Geldbewegungen.">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="data_revision" value="{{ page.data_revision }}">
+      <button type="submit" title="Rote, mehrdeutige Vorschläge werden ausgelassen.">Alle Überträge annehmen{% if not page.truncated %} ({{ bulk_transfer_count }}){% endif %}</button>
+    </form>
+  </div>
+  {% endif %}
+  </div>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   {% if confirmed %}<p class="notice" role="status" id="transfer-confirmed">Übertrag verknüpft; beide Buchungen sind jetzt als interner Übertrag eingeordnet.</p>{% endif %}
   {% if bulk_confirmed is not none %}<p class="notice" role="status" id="transfers-bulk-confirmed">{{ bulk_confirmed }} eindeutige Übertrag{% if bulk_confirmed != 1 %}e{% endif %} angenommen; {{ bulk_skipped or 0 }} mehrdeutige Vorschläge bleiben offen.</p>{% endif %}
-  <p>Vorschläge, kein automatischer Abgleich: je Seite genau eine Geldbuchung auf einem Geldkonto, verschiedene Konten, gleiche Währung, exakt entgegengesetzter Betrag, Wirksamkeitstage höchstens {{ max_day_difference }} Tage auseinander. Bereits verknüpfte oder bewusst anders eingeordnete Buchungen erscheinen nicht. Erst „Als Übertrag verknüpfen“ ordnet beide Buchungen ein.</p>
+  <p><small>Vorschläge, kein automatischer Abgleich: verschiedene Geldkonten, gleiche Währung, exakt entgegengesetzter Betrag, höchstens {{ max_day_difference }} Tage Abstand. Erst „Verknüpfen“ ordnet beide Buchungen als Übertrag ein.</small></p>
   {% if cleared_pairs is not none %}<p class="notice" role="status" id="transfers-cleared">{{ cleared_pairs }} Übertragspaar{% if cleared_pairs != 1 %}e{% endif %} aufgehoben; beide Buchungen je Paar sind wieder nicht eingeordnet.</p>{% endif %}
+  {% set confirmations_block %}
   {% if confirmations is not none %}
-    <section id="transfer-confirmations">
-      <h2>Bestätigte Überträge</h2>
+    <details class="section-fold" id="transfer-confirmations">
+      <summary><h2>Bestätigte Überträge <small>{{ confirmations.pair_count or 0 }} Paar{% if confirmations.pair_count != 1 %}e{% endif %}</small></h2></summary>
       {% if confirmations.pair_count %}
         <form method="post" action="{{ url_for('clear_all_transfers') }}" id="clear-all-transfers" class="danger-zone"
               data-confirm="Alle {{ confirmations.pair_count }} bestätigten Übertragspaare aufheben? Die Buchungen bleiben; nur die Verknüpfung und Einordnung wird für beide Seiten entfernt. Andere Einordnungen bleiben unverändert.">
@@ -23,19 +36,11 @@
       {% else %}
         <p id="transfer-confirmations-empty">Keine bestätigten Übertragspaare.</p>
       {% endif %}
-    </section>
+    </details>
   {% endif %}
+  {% endset %}
   {% if page is not none %}
     {% if rows %}
-      {% if bulk_transfer_count or page.truncated %}
-        <form method="post" action="{{ url_for('confirm_all_transfers') }}" id="confirm-all-transfers" class="card"
-              data-confirm="Alle eindeutigen Übertragsvorschläge annehmen? Mehrdeutige (rot markierte) Vorschläge bleiben offen. Die Aktion verknüpft nur Buchungen und bucht keine neuen Geldbewegungen.">
-          <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
-          <input type="hidden" name="data_revision" value="{{ page.data_revision }}">
-          <button type="submit">Alle Überträge annehmen{% if not page.truncated %} ({{ bulk_transfer_count }}){% endif %}</button>
-          <small>Rote, mehrdeutige Vorschläge werden ausgelassen. Alle übrigen eindeutigen Vorschläge werden verknüpft.</small>
-        </form>
-      {% endif %}
       {% if page.truncated %}<p class="warning" id="transfers-truncated">Es gibt weitere Vorschläge; nach dem Verknüpfen werden sie nachgeladen.</p>{% endif %}
       <table id="transfer-suggestions">
         <thead><tr><th>Ausgang</th><th>Eingang</th><th class="amount">Betrag</th><th>Abstand</th><th></th></tr></thead>
@@ -52,7 +57,7 @@
                   <input type="hidden" name="outflow_event_id" value="{{ item.outflow.event_id }}">
                   <input type="hidden" name="inflow_event_id" value="{{ item.inflow.event_id }}">
                   <input type="hidden" name="data_revision" value="{{ page.data_revision }}">
-                  <button type="submit">Als Übertrag verknüpfen</button>
+                  <button type="submit" class="secondary" title="Als Übertrag verknüpfen">Verknüpfen</button>
                 </form>
               </td>
             </tr>
@@ -63,4 +68,5 @@
       <p id="transfers-empty">Keine offenen Übertragsvorschläge.</p>
     {% endif %}
   {% endif %}
+  {{ confirmations_block }}
 {% endblock %}

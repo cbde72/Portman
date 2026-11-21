@@ -3,27 +3,31 @@
 {% set active = "instruments_page" %}
 {% block title %}Wertpapiere{% endblock %}
 {% block content %}
+  <div class="page-head">
   <h1>Wertpapiere</h1>
+  <nav class="toolbar" aria-label="Filter">
+    <a href="{{ url_for('instruments_page') }}"{% if not review_filter %} aria-current="true"{% endif %}>Alle</a>
+    <a href="{{ url_for('instruments_page', review='pending') }}"{% if review_filter %} aria-current="true"{% endif %}>Automatisch angelegte prüfen</a>
+    {% if lookup_enabled and rows %}
+    <form method="post" action="{{ url_for('instrument_suggestions') }}" id="figi-all">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="secondary" title="Fragt nur ISIN bzw. WKN ab und zeigt die Vorschläge zur Prüfung; gespeichert wird erst nach Auswahl.">{{ icon("search") }}OpenFIGI-Vorschläge für alle abrufen</button>
+    </form>
+    {% endif %}
+  </nav>
+  </div>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   {% if saved %}<p class="notice" role="status">Art gespeichert: {{ saved }}</p>{% endif %}
   {% if applied is not none %}<p class="notice" role="status" id="figi-applied">{{ applied }} Instrument{% if applied != 1 %}e{% endif %} mit OpenFIGI-Vorschlag aktualisiert.</p>{% endif %}
-  <p><a href="{{ url_for('instruments_page', review='pending') }}">Automatisch angelegte Instrumente prüfen</a> · <a href="{{ url_for('instruments_page') }}">Alle Instrumente</a></p>
-  {% if lookup_enabled and rows %}
-    <form method="post" action="{{ url_for('instrument_suggestions') }}" class="toolbar" id="figi-all">
-      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
-      <button type="submit" class="secondary">{{ icon("search") }}OpenFIGI-Vorschläge für alle abrufen</button>
-      <small>Fragt nur ISIN bzw. WKN ab und zeigt die Vorschläge zur Prüfung; gespeichert wird erst nach Auswahl.</small>
-    </form>
-  {% endif %}
-  <p>{{ rows|length }} Instrument{% if rows|length != 1 %}e{% endif %}{% if review_filter %} zur Prüfung{% else %} im Testprofil{% endif %}. Die Art ist per Auswahl änderbar; Name und Kennungen bleiben unverändert. Import ordnet ausschließlich über ISIN bzw. eindeutige WKN zu.</p>
+  <p><small>{{ rows|length }} Instrument{% if rows|length != 1 %}e{% endif %}{% if review_filter %} zur Prüfung{% else %} im Testprofil{% endif %}. Art direkt in der Liste änderbar; der Import ordnet nur über ISIN bzw. eindeutige WKN zu.</small></p>
   {% if rows %}
     <table id="instrument-list">
-      <thead><tr><th><span class="visually-hidden">Logo</span></th><th>Name</th><th>Art</th><th>ISIN</th><th>WKN</th><th>Weitere Kennungen</th><th>Revision</th><th></th></tr></thead>
+      <thead><tr><th><span class="visually-hidden">Logo</span></th><th>Name</th><th>Art</th><th>ISIN</th><th>WKN</th><th>Weitere Kennungen</th><th></th></tr></thead>
       <tbody>
         {% for row in rows %}
           <tr id="instrument-{{ row.instrument_id }}">
             <td class="logo-cell">{{ instrument_mark(row.name, row.logo_url) }}</td>
-            <td><a href="{{ url_for('instrument_detail', instrument_id=row.instrument_id) }}">{{ row.name }}</a>{% if row.review_status == 'auto_created' %}<br><strong>Automatisch angelegt – bitte prüfen</strong>{% endif %}</td>
+            <td><a href="{{ url_for('instrument_detail', instrument_id=row.instrument_id) }}">{{ row.name }}</a>{% if row.review_status == 'auto_created' %} <span class="badge badge-warn">Automatisch angelegt – bitte prüfen</span>{% endif %}</td>
             <td>
               <form method="post" action="{{ url_for('save_instrument_type', instrument_id=row.instrument_id) }}">
                 <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
@@ -38,8 +42,7 @@
             </td>
             <td>{{ row.isin }}</td>
             <td>{{ row.wkn }}</td>
-            <td>{% for value in row.identifiers %}{{ value }}{% if not loop.last %}<br>{% endif %}{% else %}keine{% endfor %}</td>
-            <td>{{ row.revision }}</td>
+            <td>{% for value in row.identifiers %}{{ value }}{% if not loop.last %}<br>{% endif %}{% else %}–{% endfor %}</td>
             <td><a href="{{ url_for('edit_instrument', instrument_id=row.instrument_id) }}">Bearbeiten</a></td>
           </tr>
         {% endfor %}
@@ -50,7 +53,8 @@
     {{ empty_state("Noch keine Instrumente im Testprofil.", "#instrument-form", "Instrument anlegen") }}
   {% endif %}
 
-  <h2 id="instrument-form">{{ "Wertpapier bearbeiten" if form.instrument_id else "Neues Wertpapier anlegen" }}</h2>
+  <details class="section-fold" id="instrument-form-box"{% if form.instrument_id or form.return_to or form.name or form.isin or form.wkn or lookup or derived_wkn or error or not rows %} open{% endif %}>
+  <summary><h2 id="instrument-form">{{ "Wertpapier bearbeiten" if form.instrument_id else "Neues Wertpapier anlegen" }}</h2></summary>
   <form method="post" action="{{ url_for('save_instrument') }}">
     <fieldset>
       <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
@@ -81,4 +85,5 @@
       {% if lookup_enabled %}<p class="lookup-hint"><small>Der Vorschlag sendet nur ISIN bzw. WKN an <a href="https://www.openfigi.com" rel="noopener noreferrer" target="_blank">OpenFIGI</a>; Antworten werden im Profil zwischengespeichert. Abschalten mit <code>PORTMAN_V10_ONLINE_LOOKUP=0</code>.</small></p>{% endif %}
     </fieldset>
   </form>
+  </details>
 {% endblock %}
