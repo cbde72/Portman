@@ -108,11 +108,16 @@ class TaxStoreTests(unittest.TestCase):
         event("kist-none", "giro-a", ("tax", "CAPITAL_GAINS_TAX", ExactValue("0")))
         event("kist-stated", "giro-a", ("tax", "CHURCH_TAX", ExactValue("0.3")))
         event("kist-other-bank", "giro-b", ("tax", "CAPITAL_GAINS_TAX", ExactValue("1")))
+        event("kist-no-kapst", "giro-a", ("other", "taxable_amount", ExactValue("10")))
         notices = {item.event_id: {(value.component_type, value.subtype): value.amount for value in item.components}
                    for item in self.store.get_tax_year_overview(2026).notices}
         self.assertEqual(notices["kist-none"][("tax", "CHURCH_TAX")], ExactValue("0"))
         self.assertEqual(notices["kist-stated"][("tax", "CHURCH_TAX")], ExactValue("0.3"), "belegter Wert bleibt")
         self.assertNotIn(("tax", "CHURCH_TAX"), notices["kist-other-bank"], "anderer Bezug: weiter unbekannt")
+        self.assertNotIn(("tax", "CHURCH_TAX"), notices["kist-no-kapst"], "Prüfbefund B10: nur neben KapSt")
+        derived = {item.event_id: [value.derived for value in item.components if value.subtype == "CHURCH_TAX"]
+                   for item in self.store.get_tax_year_overview(2026).notices}
+        self.assertEqual((derived["kist-none"], derived["kist-stated"]), ([True], [False]), "abgeleitet gekennzeichnet")
         updated = self.store.save_tax_subject(TaxSubjectInput("ing:owner-a", "Person A", ("giro-a",), subject.revision,
                                                               subject.tax_subject_id, no_church_tax=False))
         self.assertFalse(updated.no_church_tax)

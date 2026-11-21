@@ -96,5 +96,20 @@ class IngAdvanceTaxTest(unittest.TestCase):
         self.assertEqual((summary.used, summary.completeness), (ExactValue("1.06"), "complete"))
 
 
+    def test_reparse_keeps_stale_consumption_when_no_replacement_can_be_stored(self):
+        """Prüfbefund B11: Depot inzwischen zwei Steuerbezügen zugeordnet → kein Ersatz möglich, alter Eintrag bleibt."""
+        self._import()
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE tax_consumption_statements SET as_of=NULL")
+        self.store.save_tax_subject(TaxSubjectInput("ING-2", "Person B", (self.depot.account_id,), None))
+        self.workflow.start_reparse()
+        self.workflow.wait_reparse(60)
+        connection = self.store.connect()
+        try:
+            rows = connection.execute("SELECT amount_decimal,as_of FROM tax_consumption_statements").fetchall()
+        finally:
+            connection.close()
+        self.assertEqual([tuple(row) for row in rows], [("1.06", None)])
+
 if __name__ == "__main__":
     unittest.main()

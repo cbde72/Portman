@@ -2192,7 +2192,9 @@ class SQLiteStore:
                     # Freistellungsverbrauch: unbekannten Eintrag desselben Vorgangs durch den belegten ersetzen – ebenso einen
                     # undatierten, wenn der Parser jetzt den Zuflusstag liefert (sonst stünden zwei abweichende Einträge da).
                     for component in details:
-                        if component.kind == "exemption_order_used" and component.amount is not None and component.source_event_key:
+                        if (component.kind == "exemption_order_used" and component.amount is not None and component.source_event_key
+                                and self._consumption_subject(connection, component) is not None):
+                            # Prüfbefund B11: nur ersetzen, wenn der belegte Eintrag tatsächlich angelegt werden kann.
                             dated = component.tax_as_of is not None
                             stale = [row[0] for row in connection.execute(
                                 "SELECT s.statement_id FROM tax_consumption_statements s JOIN tax_consumption_sources src ON src.statement_id=s.statement_id "
@@ -2259,6 +2261,16 @@ class SQLiteStore:
             "SELECT 1 FROM import_contributions WHERE event_id=? AND field_name=? AND NOT (import_id IS ? AND document_id IS ?) LIMIT 1",
             (event_id, f"component:{component_id}", import_id, document_id)).fetchone() is not None
 
+    @staticmethod
+    def _consumption_subject(connection, component) -> str | None:
+        """Steuerbezug eines Freistellungsverbrauchs: nur bei Jahr, Vorgangsschlüssel und genau einem Bezug des Kontos."""
+        if not component.tax_year or not component.source_event_key or not component.tax_account_id:
+            return None
+        subjects = tuple(row[0] for row in connection.execute(
+            "SELECT tax_subject_id FROM tax_subject_accounts WHERE account_id=? ORDER BY tax_subject_id",
+            (component.tax_account_id,)))
+        return subjects[0] if len(subjects) == 1 else None
+
     def _persist_tax_consumption(self, connection, items, import_id):
         for item in items:
             if not item.document_id:
@@ -2267,15 +2279,11 @@ class SQLiteStore:
             for component in item.components:
                 if component.category != "tax_detail" or component.kind != "exemption_order_used":
                     continue
-                if not component.tax_year or not component.source_event_key or not component.tax_account_id:
-                    continue
-                subjects = tuple(row[0] for row in connection.execute(
-                    "SELECT tax_subject_id FROM tax_subject_accounts WHERE account_id=? ORDER BY tax_subject_id",
-                    (component.tax_account_id,)))
-                if len(subjects) != 1:
+                subject = self._consumption_subject(connection, component)
+                if subject is None:
                     continue
                 self._insert_tax_consumption(connection, TaxConsumptionInput(
-                    subjects[0], component.tax_year, component.amount, "individual", component.tax_as_of,
+                    subject, component.tax_year, component.amount, "individual", component.tax_as_of,
                     "complete" if component.amount is not None else "unknown", component.source_event_key,
                     source_documents, import_id,
                 ))
@@ -3262,7 +3270,7 @@ class SQLiteStore:
                 impacts.setdefault(key, []).append(value)
         # Parserauftrag 4.42: mit entfernte Überträge aus Belegpaaren in Sperrgründen und Bestandswirkung zeigen.
         from portman_v10.infrastructure.transfer_legs import rollback_transfer_impact
-        transfer_dependencies, transfer_impacts = rollback_transfer_impact(connection, import_ids)
+        transfer_dependencies, transfer_impacts = rollback_transfer_impact(connection, import_ids, removable_events)
         dependencies.extend(transfer_dependencies)
         for account, asset, value in transfer_impacts:
             impacts.setdefault((account, asset), []).append(value)
@@ -4866,6 +4874,7 @@ class SQLiteStore:
             no_church_tax_accounts = {row[0] for row in connection.execute(
                 "SELECT a.account_id FROM tax_subject_accounts a JOIN tax_subjects s ON s.tax_subject_id=a.tax_subject_id "
                 "WHERE s.no_church_tax=1")}
+            subject_accounts = {row[0] for row in connection.execute("SELECT account_id FROM tax_subject_accounts")}
 
             def add(key, amount, month=None):
                 targets = [totals]
@@ -4889,12 +4898,17 @@ class SQLiteStore:
                         "SELECT component_type,component_subtype,currency,amount_decimal FROM event_components "
                         "WHERE event_id=? AND component_type IN ('tax','other','gross') ORDER BY component_type,component_subtype,component_id",
                         (row["event_id"],)))
-                if no_church_tax_accounts and not any(value.component_type == "tax" and value.subtype == "CHURCH_TAX"
-                                                      for value in components):
+                capital_gains_tax = next((value for value in components
+                                          if value.component_type == "tax" and value.subtype == "CAPITAL_GAINS_TAX"), None)
+                # Prüfbefund B10: nur neben belegter KapSt, in deren Währung, und nur wenn alle Steuerbezugs-Konten des
+                # Vorgangs keine Kirchensteuerpflicht haben; als abgeleitet gekennzeichnet.
+                if (no_church_tax_accounts and capital_gains_tax is not None
+                        and not any(value.component_type == "tax" and value.subtype == "CHURCH_TAX" for value in components)):
                     event_accounts = {item[0] for item in connection.execute(
-                        "SELECT DISTINCT account_id FROM positions WHERE event_id=?", (row["event_id"],))}
-                    if event_accounts & no_church_tax_accounts:
-                        components = (*components, TaxComponentValue("tax", "CHURCH_TAX", "EUR", ExactValue("0")))
+                        "SELECT DISTINCT account_id FROM positions WHERE event_id=?", (row["event_id"],))} & subject_accounts
+                    if event_accounts and event_accounts <= no_church_tax_accounts:
+                        components = (*components, TaxComponentValue("tax", "CHURCH_TAX", capital_gains_tax.currency,
+                                                                     ExactValue("0"), derived=True))
                 month = int(row["booking_date"][5:7])
                 for value in components:
                     add((value.component_type, value.subtype, value.currency), value.amount.text if value.amount else None, month)
@@ -7041,7 +7055,8 @@ class SQLiteStore:
         ).fetchone():
             return None, None, "unknown", None, None
         rows = connection.execute(
-            "SELECT l.*,COALESCE(l.acquired_on,p.effective_date,o.effective_date,e.booking_date) AS basis_date "
+            "SELECT l.*,COALESCE(l.acquired_on,p.effective_date,o.effective_date,e.booking_date) AS basis_date,"
+            "CASE WHEN e.kind IN ('DELIVERY_INBOUND','DEPOT_TRANSFER') THEN p.effective_date END AS available_from "
             "FROM acquisition_lots l LEFT JOIN positions p ON p.position_id=l.origin_position_id "
             "LEFT JOIN opening_entries o ON o.lot_id=l.lot_id LEFT JOIN events e ON e.event_id=COALESCE(p.event_id,o.event_id) "
             "WHERE l.instrument_id=? ORDER BY COALESCE(l.acquired_on,p.effective_date,o.effective_date,e.booking_date),l.lot_id",
@@ -7094,6 +7109,10 @@ class SQLiteStore:
             action_consumed = consumed_by_action.get(row["lot_id"], RationalAmount(0))
             remaining = initial + moved - sold - action_consumed
             if remaining.numerator <= 0:
+                continue
+            # Prüfbefund B1: eingelieferte/übertragene Tranchen zählen erst ab dem Liefertag; das übernommene
+            # Anschaffungsdatum bestimmt nur die FIFO-Reihenfolge.
+            if row["available_from"] is not None and date.fromisoformat(row["available_from"]) > as_of:
                 continue
             if row["basis_date"] is None:
                 cost_known = fee_known = False
@@ -9191,17 +9210,20 @@ class SQLiteStore:
                 rendered_quantity = target_quantity.display(18)
                 target_quantity_text = rendered_quantity.rstrip("0").rstrip(".") if "." in rendered_quantity else rendered_quantity
                 target_quantity_text = canonical_decimal(target_quantity_text)
-                target_cost_text = self._rational_decimal_text(transferred_cost) if transferred_cost is not None else None
-                target_fee_text = self._rational_decimal_text(transferred_fee) if transferred_fee is not None else None
-                target_fee_currency = lot["fee_currency"] if target_fee_text is not None else None
+                # Prüfbefund B12: nicht endlich darstellbare Anteile exakt als Bruch (wie beim Teilübertrag, Migration 0052).
+                target_cost_text, target_cost_rational = self._exact_storage(transferred_cost)
+                target_fee_text, target_fee_rational = self._exact_storage(transferred_fee)
+                target_fee_currency = lot["fee_currency"] if transferred_fee is not None else None
+                target_cost_currency = self._lot_cost_currency(lot) if transferred_cost is not None else None
                 new_lot_id = f"{value.event_id}:lot:{index}"
                 created_lot_ids.append(new_lot_id)
                 acquisition_date = date.fromisoformat(lot["acquired_on"]) if lot["acquired_on"] else value.effective_date
-                connection.execute("INSERT INTO acquisition_lots(lot_id,instrument_id,account_id,original_quantity_decimal,acquired_on,original_cost_decimal,cost_currency,origin_position_id,fee_decimal,fee_currency) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                connection.execute("INSERT INTO acquisition_lots(lot_id,instrument_id,account_id,original_quantity_decimal,acquired_on,original_cost_decimal,cost_currency,original_cost_rational,rational_cost_currency,origin_position_id,fee_decimal,fee_rational,fee_currency) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                                    (new_lot_id,value.destination_instrument_id,value.destination_account_id,target_quantity_text,
                                     acquisition_date.isoformat(),target_cost_text,
-                                    self._lot_cost_currency(lot) if transferred_cost is not None else None,destination_position_id,
-                                    target_fee_text,target_fee_currency))
+                                    target_cost_currency if target_cost_text is not None else None,
+                                    target_cost_rational, target_cost_currency if target_cost_rational is not None else None,
+                                    destination_position_id, target_fee_text, target_fee_rational, target_fee_currency))
                 connection.execute("INSERT INTO lot_allocations(event_id,position_id,lot_id,source_account_id,destination_account_id,quantity_decimal,cost_rational) VALUES(?,?,?,?,?,?,?)",
                                    (event.event_id,source_position_id,lot["lot_id"],value.source_account_id,
                                     value.destination_account_id if value.destination_account_id != value.source_account_id else None,

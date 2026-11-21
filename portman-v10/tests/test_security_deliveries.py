@@ -158,6 +158,57 @@ class SecurityDeliveryTest(unittest.TestCase):
             self.workflow.delete_security_delivery("tr-5", self._revision())
         self.assertEqual(missing.exception.code, ErrorCode.NOT_FOUND)
 
+    def test_transferred_lot_counts_in_destination_only_from_transfer_day(self):
+        """Prüfbefund B1: übernommenes Anschaffungsdatum nur für FIFO-Reihenfolge; Kosten erst ab dem Übertragstag."""
+        self._deliver("in-a", "inbound", self.depot_a, "10", date(2026, 1, 10), acquired_on=date(2020, 5, 1),
+                      acquisition_cost=ExactValue("1000"), cost_currency="EUR")
+        self._deliver("in-b", "inbound", self.depot_b, "1", date(2026, 1, 10), acquired_on=date(2021, 1, 1),
+                      acquisition_cost=ExactValue("50"), cost_currency="EUR")
+        self._deliver("tr", "transfer", self.depot_a, "4", date(2026, 2, 1), destination_account_id=self.depot_b.account_id)
+        before = date(2026, 1, 20)
+        self.assertEqual((self._fifo(self.depot_a, before), self._fifo(self.depot_b, before)),
+                         ((R(1000), "known"), (R(50), "known")), "keine doppelten Kosten vor dem Übertrag")
+        after = date(2026, 2, 1)
+        self.assertEqual((self._fifo(self.depot_a, after), self._fifo(self.depot_b, after)),
+                         ((R(600), "known"), (R(450), "known")))
+        early = date(2026, 1, 5)
+        self.assertEqual(self._fifo(self.depot_a, early)[0], None, "Einlieferung mit altem Anschaffungsdatum erst ab Liefertag")
+
+    def test_transfer_is_rejected_when_destination_lots_were_used_later(self):
+        """Prüfbefund B2: die ältere übertragene Tranche hätte einen späteren Verbrauch im Zieldepot bedient."""
+        self._deliver("in-a", "inbound", self.depot_a, "10", date(2026, 1, 10), acquired_on=date(2020, 5, 1),
+                      acquisition_cost=ExactValue("1000"), cost_currency="EUR")
+        self._deliver("in-b", "inbound", self.depot_b, "5", date(2026, 1, 10), acquired_on=date(2025, 1, 1),
+                      acquisition_cost=ExactValue("500"), cost_currency="EUR")
+        self._deliver("out-b", "outbound", self.depot_b, "2", date(2026, 3, 1))
+        with self.assertRaises(ApplicationError) as rejected:
+            self._deliver("tr", "transfer", self.depot_a, "4", date(2026, 2, 1), destination_account_id=self.depot_b.account_id)
+        self.assertEqual(rejected.exception.code, ErrorCode.DEPENDENCY_CONFLICT)
+        self.assertIn("Zieldepot", rejected.exception.message)
+        self.assertEqual((self._quantity(self.depot_a, date(2026, 2, 1)), self._quantity(self.depot_b, date(2026, 2, 1))),
+                         ("10", "5"), "nichts gebucht")
+
+    def test_delete_is_rejected_when_source_lots_were_used_later(self):
+        """Prüfbefund B4: ohne den Übertrag hätte die spätere Auslieferung eine andere Tranche (FIFO) verbraucht."""
+        self._deliver("l1", "inbound", self.depot_a, "10", date(2026, 1, 10), acquired_on=date(2020, 1, 1),
+                      acquisition_cost=ExactValue("100"), cost_currency="EUR")
+        self._deliver("l2", "inbound", self.depot_a, "10", date(2026, 1, 11), acquired_on=date(2021, 1, 1),
+                      acquisition_cost=ExactValue("200"), cost_currency="EUR")
+        self._deliver("tr", "transfer", self.depot_a, "10", date(2026, 2, 1), destination_account_id=self.depot_b.account_id)
+        self._deliver("out", "outbound", self.depot_a, "3", date(2026, 3, 1))
+        with self.assertRaises(ApplicationError) as rejected:
+            self.workflow.delete_security_delivery("tr", self._revision())
+        self.assertEqual(rejected.exception.code, ErrorCode.DEPENDENCY_CONFLICT)
+        self.workflow.delete_security_delivery("out", self._revision())
+        self.workflow.delete_security_delivery("tr", self._revision())
+        self.assertEqual(self._fifo(self.depot_a, date(2026, 3, 2)), (R(300), "known"))
+
+    def test_delivery_on_first_report_day_names_the_unknown_previous_day(self):
+        """Prüfbefund B9: Report am Liefertag enthält die Lieferung; ohne früheren Anker ist der Vortag unbekannt."""
+        with self.assertRaises(ApplicationError) as rejected:
+            self._deliver("out-first", "outbound", self.depot_a, "1", date(2026, 1, 1))
+        self.assertIn("Vortag", rejected.exception.message)
+
     def test_performance_bridge_values_deliveries_at_price_of_day(self):
         self.store.save_market_price(MarketPriceInput(self.fund.instrument_id, date(2026, 1, 5), ExactValue("50"), "EUR",
                                                       "test", "2026-01-05T18:00:00+01:00", "complete"))

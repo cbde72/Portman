@@ -146,7 +146,8 @@ def pair_transfer_legs(store) -> int:
             "SELECT l.* FROM security_transfer_legs l JOIN imports i ON i.import_id=l.import_id WHERE i.status='committed' "
             "ORDER BY l.transfer_date,l.leg_id").fetchall()
         canonical = _canonical_leg_ids(committed)
-        duplicates = [row["leg_id"] for row in committed if row["leg_id"] not in canonical and row["delivery_id"] is None]
+        duplicates = [row["leg_id"] for row in committed if row["leg_id"] not in canonical and row["delivery_id"] is None
+                      and row["status_note"] != MANUALLY_RELEASED]
         _note(connection, duplicates, DUPLICATE)
         legs = [row for row in committed if row["leg_id"] in canonical and row["delivery_id"] is None
                 and row["status_note"] != MANUALLY_RELEASED]
@@ -183,6 +184,15 @@ def pair_transfer_legs(store) -> int:
             delivery_id = _existing_transfer(connection, source, target, instrument_id, quantity, min(out_day, in_day),
                                              max(out_day, in_day))
             if delivery_id is None:
+                first, last = min(out_day, in_day), max(out_day, in_day)
+                if first != last and connection.execute(
+                        "SELECT 1 FROM depot_report_snapshots WHERE depot_account_id=? AND complete=1 AND as_of>=? AND as_of<? "
+                        "LIMIT 1", (target, first.isoformat(), last.isoformat())).fetchone():
+                    # Prüfbefund B3: gebucht wird am Ausgangstag; ein Zielreport zwischen Aus- und Eingang würde die
+                    # Stücke verschlucken bzw. doppelt zählen.
+                    _note(connection, leg_ids, "Übertrag nicht gebucht: Im Zieldepot liegt zwischen Ausgangs- und Eingangstag "
+                                               "ein Finanzreport; bitte Übertrag manuell erfassen")
+                    continue
                 delivery_id = AUTO_PREFIX + out_leg["leg_id"][:24]
                 revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
                 reference = out_leg["reference"] or in_leg["reference"]
@@ -202,6 +212,11 @@ def pair_transfer_legs(store) -> int:
             for leg_id in leg_ids:
                 connection.execute("UPDATE security_transfer_legs SET delivery_id=?,status_note=NULL WHERE leg_id=?",
                                    (delivery_id, leg_id))
+            # Prüfbefund B6: Belegherkunft am Übertrag (Ausgang primär, Eingang ergänzend).
+            for leg, role in ((out_leg, "primary"), (in_leg, "complement")):
+                if leg["document_id"]:
+                    connection.execute("INSERT OR IGNORE INTO event_documents(event_id,document_id,page_or_entry,source_role) "
+                                       "VALUES(?,?,NULL,?)", (f"delivery-{delivery_id}", leg["document_id"], role))
             inbound.remove(in_leg)
             paired += 1
     return paired
@@ -214,18 +229,17 @@ def _auto_deliveries(connection, import_ids) -> list[str]:
         (*import_ids, AUTO_PREFIX + "%"))})
 
 
-def rollback_transfer_impact(connection, import_ids) -> tuple[list[str], list[tuple[str, str, str]]]:
+def rollback_transfer_impact(connection, import_ids, removable_events=()) -> tuple[list[str], list[tuple[str, str, str]]]:
     """Rücknahme-Vorschau: aus Belegpaaren dieser Importe erzeugte Überträge werden mit entfernt.
 
     Liefert (Sperrgründe, Bestandswirkungen als (Konto, Asset, entfernte Menge))."""
-    from portman_v10.infrastructure.security_deliveries import delivery_lots_in_use
+    from portman_v10.infrastructure.security_deliveries import removal_conflicts
 
     dependencies, impacts = [], []
     for delivery_id in _auto_deliveries(connection, import_ids):
         event_id = f"delivery-{delivery_id}"
-        if delivery_lots_in_use(connection, delivery_id):
-            dependencies.append(f"Übertrag {event_id} aus Belegpaar: übertragene Tranche wird von einem späteren Vorgang "
-                                "verwendet; Rücknahme nicht möglich")
+        dependencies.extend(f"Übertrag {event_id} aus Belegpaar: {reason}; Rücknahme nicht möglich"
+                            for reason in removal_conflicts(connection, delivery_id, removable_events))
         for row in connection.execute("SELECT account_id,instrument_id,quantity_decimal FROM positions WHERE event_id=?",
                                       (event_id,)):
             impacts.append((row["account_id"], f"INSTRUMENT:{row['instrument_id']}", row["quantity_decimal"]))
@@ -244,17 +258,31 @@ def release_import_legs(connection, store, import_ids) -> set:
         tuple(import_ids))}
     touched = set()
     for delivery_id in sorted(deliveries):
+        documents = tuple(row[0] for row in connection.execute(
+            f"SELECT DISTINCT document_id FROM security_transfer_legs WHERE delivery_id=? AND import_id IN ({marks}) "
+            "AND document_id IS NOT NULL", (delivery_id, *import_ids)))
         if delivery_id.startswith(AUTO_PREFIX):
             try:
                 removed = remove_delivery(connection, store, delivery_id, revision)
                 touched |= {(account, f"INSTRUMENT:{removed.instrument_id}", None, removed.instrument_id)
                             for account in (removed.account_id, removed.destination_account_id) if account}
+                # Prüfbefund B6: Entfernen durch Importrücknahme im Änderungsprotokoll (wie die Anlage).
+                store._record_manual_change(connection, revision, "security_delivery", delivery_id, "delete", {
+                    "kind": removed.kind, "account_id": removed.account_id,
+                    "destination_account_id": removed.destination_account_id, "instrument_id": removed.instrument_id,
+                    "quantity": removed.quantity.text, "effective_date": removed.effective_date.isoformat(),
+                    "reason": "import_rollback", "import_ids": sorted(import_ids)}, None)
             except ApplicationError as error:
                 if error.code == ErrorCode.NOT_FOUND:
                     pass
                 else:
                     raise ApplicationError(ErrorCode.DEPENDENCY_CONFLICT,
                                            f"Übertrag aus Belegpaar kann nicht zurückgenommen werden: {error.message}") from error
+        elif documents:
+            # Verknüpfter manueller Übertrag bleibt; nur die Belegherkunft des zurückgenommenen Imports entfällt.
+            connection.execute(
+                f"DELETE FROM event_documents WHERE event_id=? AND document_id IN ({','.join('?' for _ in documents)})",
+                (f"delivery-{delivery_id}", *documents))
         connection.execute("UPDATE security_transfer_legs SET delivery_id=NULL,status_note=NULL WHERE delivery_id=?",
                            (delivery_id,))
     connection.execute(f"DELETE FROM security_transfer_legs WHERE import_id IN ({marks})", tuple(import_ids))
@@ -262,8 +290,17 @@ def release_import_legs(connection, store, import_ids) -> set:
 
 
 def release_manually_deleted(connection, delivery_id: str) -> None:
+    """Manuell gelöster Übertrag: alle Seiten derselben fachlichen Identität (auch Dubletten) bleiben offen und werden
+    nicht erneut automatisch gepaart (Prüfbefund B8)."""
+    linked = connection.execute("SELECT * FROM security_transfer_legs WHERE delivery_id=?", (delivery_id,)).fetchall()
+    keys = {_leg_key(row) for row in linked}
     connection.execute("UPDATE security_transfer_legs SET delivery_id=NULL,status_note=? WHERE delivery_id=?",
                        (MANUALLY_RELEASED, delivery_id))
+    if keys:
+        for row in connection.execute("SELECT * FROM security_transfer_legs WHERE delivery_id IS NULL").fetchall():
+            if _leg_key(row) in keys:
+                connection.execute("UPDATE security_transfer_legs SET status_note=? WHERE leg_id=?",
+                                   (MANUALLY_RELEASED, row["leg_id"]))
 
 
 def list_transfer_legs(store, account_id: str | None = None) -> tuple[SecurityTransferLeg, ...]:

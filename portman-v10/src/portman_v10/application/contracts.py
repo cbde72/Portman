@@ -1982,6 +1982,8 @@ class TaxComponentValue:
     subtype: str | None
     currency: str | None
     amount: ExactValue | None
+    # Prüfbefund B10: aus dem Steuerbezug abgeleitet (z. B. KiSt 0 ohne Kirchensteuerpflicht), nicht im Beleg.
+    derived: bool = False
 
 
 @dataclass(frozen=True, slots=True)

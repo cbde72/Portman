@@ -4679,7 +4679,9 @@ def create_app(
                 return "–"
             if any(value.amount is None for value in found):
                 return "unbekannt"
-            return " · ".join(f"{value.amount.text} {value.currency or ''}".strip() for value in found)
+            return " · ".join(f"{value.amount.text} {value.currency or ''}".strip()
+                              + (" (abgeleitet: keine KiSt-Pflicht)" if getattr(value, "derived", False) else "")
+                              for value in found)
 
         view["notices"] = tuple({
             "month": notice.booking_date.month,

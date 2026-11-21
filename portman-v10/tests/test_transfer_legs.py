@@ -272,6 +272,88 @@ class TransferLegPairingTest(unittest.TestCase):
         self.assertTrue(all("FIFO" in leg.status_note for leg in legs), [leg.status_note for leg in legs])
         self.assertEqual(self._quantity(self.ing, date(2024, 3, 10)), "0")
 
+    def test_destination_report_between_outbound_and_inbound_blocks_auto_transfer(self):
+        """Prüfbefund B3: Ausgang 04.03., Eingang 05.03., ING-Report 04.03. ohne die Stücke → nicht automatisch buchen."""
+        self._report(self.ing, "2024-03-04", "0")
+        self._import(COMDIRECT, "cd-ausgang.pdf", "cd-out")
+        self._import(ING, "ing-uebertrag.pdf", "ing-in")
+        legs = [leg for leg in self.workflow.list_transfer_legs() if leg.isin == ISIN]
+        self.assertTrue(all(leg.delivery_id is None for leg in legs))
+        self.assertTrue(all("Finanzreport" in leg.status_note for leg in legs), [leg.status_note for leg in legs])
+        self.assertEqual(self._quantity(self.comdirect, date(2024, 3, 10)), "30")
+
+    def test_rollback_preview_blocks_when_source_lots_were_used_later(self):
+        """Prüfbefund B4: nach dem Übertrag aus dem Quelldepot verbraucht → Rücknahme gesperrt, ohne Teilschritt."""
+        self.workflow.record_security_delivery(SecurityDeliveryInput(
+            "more", "inbound", self.comdirect.account_id, self.sap.instrument_id, ExactValue("10"), date(2024, 1, 3),
+            self._revision(), acquired_on=date(2021, 1, 1), acquisition_cost=ExactValue("500"), cost_currency="EUR"))
+        out_import, _ = self._import(COMDIRECT, "cd-ausgang.pdf", "cd-out")
+        self._import(ING, "ing-uebertrag.pdf", "ing-in")
+        self.assertEqual(len([leg for leg in self.workflow.list_transfer_legs() if leg.delivery_id]), 2)
+        self.workflow.record_security_delivery(SecurityDeliveryInput(
+            "cd-later", "outbound", self.comdirect.account_id, self.sap.instrument_id, ExactValue("4"), date(2024, 4, 2),
+            self._revision()))
+        plan = self.workflow.preview_rollback(RollbackSelection((out_import,)))
+        self.assertTrue(any("FIFO" in reason for reason in plan.unresolved_dependencies), plan.unresolved_dependencies)
+
+    def test_rollback_check_ignores_consumptions_removed_in_the_same_rollback(self):
+        """Prüfbefund B5: Verbrauch durch einen Vorgang derselben Rücknahme sperrt nicht."""
+        from portman_v10.infrastructure.security_deliveries import removal_conflicts
+        self._import(COMDIRECT, "cd-ausgang.pdf", "cd-out")
+        self._import(ING, "ing-uebertrag.pdf", "ing-in")
+        delivery, = [item for item in self.workflow.list_security_deliveries() if item.kind == "transfer"]
+        self.workflow.record_security_delivery(SecurityDeliveryInput(
+            "ing-out", "outbound", self.ing.account_id, self.sap.instrument_id, ExactValue("5"), date(2024, 4, 2),
+            self._revision()))
+        connection = self.store.connect()
+        try:
+            self.assertTrue(removal_conflicts(connection, delivery.delivery_id))
+            self.assertEqual(removal_conflicts(connection, delivery.delivery_id, ("delivery-ing-out",)), [])
+        finally:
+            connection.close()
+
+    def test_paired_transfer_carries_both_documents_and_rollback_is_audited(self):
+        """Prüfbefund B6: Belegherkunft am Übertrag; Entfernen durch Rücknahme im Änderungsprotokoll."""
+        out_import, out_preview = self._import(COMDIRECT, "cd-ausgang.pdf", "cd-out")
+        _in_import, in_preview = self._import(ING, "ing-uebertrag.pdf", "ing-in")
+        delivery, = [item for item in self.workflow.list_security_deliveries() if item.kind == "transfer"]
+        detail = self.store.get_transaction(delivery.event_id)
+        documents = {item.document_id for item in (*out_preview.items, *in_preview.items) if item.document_id}
+        self.assertEqual(set(detail.source_document_ids), documents)
+        plan = self.workflow.preview_rollback(RollbackSelection((out_import,)))
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "rb-audit"))
+        audit = self.workflow.list_audit_changes(entity_type="security_delivery", entity_id=delivery.delivery_id)
+        self.assertEqual(sorted(change.operation for change in audit.items), ["create", "delete"])
+
+    def test_manual_release_also_holds_for_a_duplicate_leg(self):
+        """Prüfbefund B8: nach manueller Rücknahme paart auch die Dublette nicht neu, wenn der Erstimport zurückgeht."""
+        self.workflow.record_security_delivery(SecurityDeliveryInput(
+            "more", "inbound", self.comdirect.account_id, self.sap.instrument_id, ExactValue("30"), date(2024, 1, 3),
+            self._revision()))
+        first_out, _ = self._import(COMDIRECT, "cd-ausgang.pdf", "cd-out")
+        first_in, _ = self._import(ING, "ing-uebertrag.pdf", "ing-in")
+        self._import(COMDIRECT, "cd-ausgang-kopie.pdf", "cd-out-2")
+        self._import(ING, "ing-uebertrag-kopie.pdf", "ing-in-2")
+        delivery, = [item for item in self.workflow.list_security_deliveries() if item.kind == "transfer"]
+        self.workflow.delete_security_delivery(delivery.delivery_id, self._revision())
+        plan = self.workflow.preview_rollback(RollbackSelection((first_out, first_in)))
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "rb-first"))
+        self.assertEqual([item for item in self.workflow.list_security_deliveries() if item.kind == "transfer"], [])
+        self.assertEqual(self._quantity(self.ing, date(2024, 3, 10)), "0")
+
+    def test_capital_action_on_lot_with_fractional_cost_keeps_the_fraction(self):
+        """Prüfbefund B12: Split einer ganzen Tranche mit Bruchkosten (700/3 EUR) übernimmt den Bruch exakt."""
+        from portman_v10.application.contracts import CapitalActionInput
+        from portman_v10.domain.rational import RationalAmount
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE acquisition_lots SET original_cost_decimal='1000' WHERE lot_id='delivery-seed:lot:0'")
+        self._import(COMDIRECT.replace("STK 30", "STK 7"), "cd-teil.pdf", "cd-out")
+        self._import(ING.replace("30,00 Stück", "7,00 Stück"), "ing-teil.pdf", "ing-in")
+        self.store.apply_capital_action(CapitalActionInput(
+            "split-ing", "split", date(2024, 5, 2), self.ing.account_id, self.sap.instrument_id, self.ing.account_id,
+            self.sap.instrument_id, ExactValue("7"), ExactValue("14"), "2:1 Split", self._revision()))
+        self.assertEqual(self._fifo(self.ing, date(2024, 5, 2)), (RationalAmount(700) / RationalAmount(3), "known"))
+
     def test_information_notice_shows_existing_instrument_without_booking(self):
         """Umtausch ist nur Information; ein vorhandenes Instrument wird angezeigt, ein fehlendes bleibt offen."""
         uploaded = self.workflow.upload_document(DocumentUpload("ing-umtausch.pdf", make_text_pdf(ING.replace("Übertrag Eingang", "Umtausch Eingang"))))

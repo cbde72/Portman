@@ -75,6 +75,9 @@ def _available(connection, account_id: str, instrument_id: str, day: str) -> Rat
     zum Report); maßgeblich ist dann der Bestand am Vortag. Sonst der gebuchte Bestand am Tag."""
     if _report_on_day(connection, account_id, day):
         previous = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+        if connection.execute("SELECT 1 FROM balance_index WHERE account_id=? AND asset_key=? AND as_of<=? LIMIT 1",
+                              (account_id, f"INSTRUMENT:{instrument_id}", previous)).fetchone() is None:
+            return None  # Prüfbefund B9: vor dem ersten Report ist der Bestand unbekannt, nicht 0
         return _index_quantity(connection, account_id, instrument_id, previous)
     return _index_quantity(connection, account_id, instrument_id, day)
 
@@ -86,8 +89,12 @@ def _later_points(connection, account_id: str, instrument_id: str, day: str) -> 
     return _index_quantity(connection, account_id, instrument_id, day, after=True)
 
 
-def _lots_used_after(connection, account_id: str, instrument_id: str, day: str) -> bool:
-    """Hat ein Vorgang nach ``day`` bereits Tranchen dieses Depots und Wertpapiers verbraucht (FIFO-Zuordnung)?"""
+def _lots_used_after(connection, account_id: str, instrument_id: str, day: str, exclude_events=()) -> bool:
+    """Hat ein Vorgang nach ``day`` bereits Tranchen dieses Depots und Wertpapiers verbraucht (FIFO-Zuordnung)?
+
+    ``exclude_events``: Vorgänge, die in derselben Rücknahme mit entfernt werden."""
+    exclude = tuple(exclude_events)
+    marks = ",".join("?" for _ in exclude)
     return connection.execute(
         "SELECT 1 FROM acquisition_lots l JOIN ("
         "SELECT lot_id,position_id FROM sale_lot_allocations UNION ALL "
@@ -95,8 +102,18 @@ def _lots_used_after(connection, account_id: str, instrument_id: str, day: str) 
         "SELECT lot_id,position_id FROM lot_allocations UNION ALL "
         "SELECT lot_id,source_position_id FROM corporate_action_lot_sources) used ON used.lot_id=l.lot_id "
         "JOIN positions p ON p.position_id=used.position_id "
-        "WHERE l.account_id=? AND l.instrument_id=? AND p.effective_date>? LIMIT 1",
-        (account_id, instrument_id, day)).fetchone() is not None
+        "WHERE l.account_id=? AND l.instrument_id=? AND p.effective_date>?"
+        + (f" AND p.event_id NOT IN ({marks})" if exclude else "") + " LIMIT 1",
+        (account_id, instrument_id, day, *exclude)).fetchone() is not None
+
+
+def lots_used_after_delivery(connection, delivery_id: str, exclude_events=()) -> bool:
+    """Prüfbefund B4: Haben spätere Vorgänge im Quelldepot Tranchen verbraucht, die ohne diese Aus-/Umlieferung
+    anders (FIFO) zugeordnet wären?"""
+    row = connection.execute("SELECT account_id,instrument_id,effective_date FROM positions WHERE position_id=?",
+                             (f"{_event_id(delivery_id)}-out",)).fetchone()
+    return row is not None and _lots_used_after(connection, row["account_id"], row["instrument_id"],
+                                                row["effective_date"], exclude_events)
 
 
 def _lot_candidates(connection, account_id: str, instrument_id: str, day: str):
@@ -153,6 +170,12 @@ def write_delivery(connection, store, value: SecurityDeliveryInput) -> int:
     if value.kind in ("outbound", "transfer"):
         available = _available(connection, value.account_id, value.instrument_id, day)
         later = _later_points(connection, value.account_id, value.instrument_id, day)
+        if available is None and _report_on_day(connection, value.account_id, day):
+            # Prüfbefund B9: Bewegungen am Stichtag zählen zum Report; maßgeblich ist der Vortag, der hier unbelegt ist.
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR,
+                                   "Am Liefertag liegt ein Finanzreport, der die Lieferung bereits enthält; der Bestand am "
+                                   "Vortag ist ohne früheren Report oder Eröffnung unbekannt")
+        # Unvollständige spätere Indexpunkte sind unbekannt, nicht negativ (Datenregel) und sperren daher nicht.
         if available is None or available < quantity or any(point is not None and point < quantity for point in later):
             raise ApplicationError(ErrorCode.VALIDATION_ERROR,
                                    "Auslieferung übersteigt den bekannten Bestand des Depots am Tag oder danach "
@@ -163,6 +186,12 @@ def write_delivery(connection, store, value: SecurityDeliveryInput) -> int:
                                    "Nach diesem Tag wurden aus dem Depot bereits Tranchen dieses Wertpapiers verkauft oder "
                                    "ausgeliefert; eine rückwirkende Lieferung würde deren FIFO-Zuordnung verfälschen. "
                                    "Bitte die späteren Vorgänge prüfen")
+    if value.kind == "transfer" and _lots_used_after(connection, value.destination_account_id, value.instrument_id, day):
+        # Prüfbefund B2: die übertragene (ältere) Tranche hätte spätere Verbräuche im Zieldepot nach FIFO bedient.
+        raise ApplicationError(ErrorCode.DEPENDENCY_CONFLICT,
+                               "Nach diesem Tag wurden im Zieldepot bereits Tranchen dieses Wertpapiers verkauft oder "
+                               "ausgeliefert; ein rückwirkender Übertrag würde deren FIFO-Zuordnung verfälschen. "
+                               "Bitte die späteren Vorgänge prüfen")
     positions = []
     if value.kind in ("outbound", "transfer"):
         positions.append((f"{event_id}-out", value.account_id, "-" + value.quantity.text))
@@ -305,35 +334,58 @@ def delete_security_delivery(store, delivery_id: str, expected_data_revision: in
         return new_revision
 
 
-def delivery_lots_in_use(connection, delivery_id: str) -> bool:
-    """Wird eine durch die Lieferung angelegte Tranche bereits von einem späteren Vorgang verwendet?"""
+def delivery_lots_in_use(connection, delivery_id: str, exclude_events=()) -> bool:
+    """Wird eine durch die Lieferung angelegte Tranche bereits von einem späteren Vorgang verwendet?
+
+    ``exclude_events``: Vorgänge, die in derselben Rücknahme mit entfernt werden (Prüfbefund B5)."""
+    exclude = tuple(exclude_events)
+    clause = f" AND event_id NOT IN ({','.join('?' for _ in exclude)})" if exclude else ""
+    tables = ("sale_lot_allocations", "lot_quantity_consumptions", "lot_allocations", "corporate_action_lot_sources")
+    used = " OR ".join(f"EXISTS (SELECT 1 FROM {table} WHERE lot_id=l.lot_id{clause})" for table in tables)
     return connection.execute(
-        "SELECT 1 FROM acquisition_lots l WHERE l.origin_position_id=? AND ("
-        "EXISTS (SELECT 1 FROM sale_lot_allocations s WHERE s.lot_id=l.lot_id) "
-        "OR EXISTS (SELECT 1 FROM lot_quantity_consumptions q WHERE q.lot_id=l.lot_id) "
-        "OR EXISTS (SELECT 1 FROM lot_allocations a WHERE a.lot_id=l.lot_id) "
-        "OR EXISTS (SELECT 1 FROM corporate_action_lot_sources c WHERE c.lot_id=l.lot_id)) LIMIT 1",
-        (f"{_event_id(delivery_id)}-in",)).fetchone() is not None
+        f"SELECT 1 FROM acquisition_lots l WHERE l.origin_position_id=? AND ({used}) LIMIT 1",
+        (f"{_event_id(delivery_id)}-in", *(exclude * len(tables)))).fetchone() is not None
+
+
+def removal_conflicts(connection, delivery_id: str, exclude_events=()) -> list[str]:
+    """Sperrgründe einer Rücknahme; dieselben Prüfungen für Rücknahmevorschau und Ausführung (Prüfbefund B7).
+
+    Mit ``exclude_events`` (Vorschau einer Importrücknahme) zählen deren Vorgänge nicht; berühren sie Depot und
+    Wertpapier des Eingangs, entscheidet die Bestandsprüfung erst die Ausführung nach dem Neuaufbau des Index."""
+    event_id = _event_id(delivery_id)
+    conflicts = []
+    if delivery_lots_in_use(connection, delivery_id, exclude_events):
+        conflicts.append("Die eingelieferte Tranche wird bereits von einem späteren Vorgang verwendet")
+    if lots_used_after_delivery(connection, delivery_id, exclude_events):
+        conflicts.append("Nach diesem Tag wurden aus dem Depot weitere Tranchen verkauft oder ausgeliefert; "
+                         "eine Rücknahme würde deren FIFO-Zuordnung verfälschen")
+    incoming = connection.execute("SELECT account_id,instrument_id,quantity_decimal,effective_date FROM positions "
+                                  "WHERE position_id=?", (f"{event_id}-in",)).fetchone()
+    exclude = tuple(exclude_events)
+    if incoming is not None and exclude and connection.execute(
+            f"SELECT 1 FROM positions WHERE account_id=? AND instrument_id=? AND event_id IN ({','.join('?' for _ in exclude)}) "
+            "LIMIT 1", (incoming["account_id"], incoming["instrument_id"], *exclude)).fetchone():
+        incoming = None
+    if incoming is not None:
+        quantity = RationalAmount.from_decimal(incoming["quantity_decimal"])
+        points = _later_points(connection, incoming["account_id"], incoming["instrument_id"], incoming["effective_date"])
+        if not _report_on_day(connection, incoming["account_id"], incoming["effective_date"]):
+            points.append(_index_quantity(connection, incoming["account_id"], incoming["instrument_id"],
+                                          incoming["effective_date"]))
+        if any(point is not None and point < quantity for point in points):
+            conflicts.append("Ohne diese Einlieferung würde der Bestand später negativ")
+    return conflicts
 
 
 def remove_delivery(connection, store, delivery_id: str, revision: int) -> SecurityDelivery:
     """Entfernt eine Lieferung in einer offenen Transaktion; Index und Revision fortschreiben bleibt beim Aufrufer."""
     event_id = _event_id(delivery_id)
     delivery = _delivery(connection, store, delivery_id, revision)
-    if delivery_lots_in_use(connection, delivery_id):
-        raise ApplicationError(ErrorCode.DEPENDENCY_CONFLICT,
-                               "Die eingelieferte Tranche wird bereits von einem späteren Vorgang verwendet")
-    incoming = connection.execute("SELECT account_id,quantity_decimal,effective_date FROM positions WHERE position_id=?",
-                                  (f"{event_id}-in",)).fetchone()
-    if incoming is not None:
-        quantity = RationalAmount.from_decimal(incoming["quantity_decimal"])
-        points = _later_points(connection, incoming["account_id"], delivery.instrument_id, incoming["effective_date"])
-        if not _report_on_day(connection, incoming["account_id"], incoming["effective_date"]):
-            points.append(_index_quantity(connection, incoming["account_id"], delivery.instrument_id, incoming["effective_date"]))
-        if any(point is not None and point < quantity for point in points):
-            raise ApplicationError(ErrorCode.DEPENDENCY_CONFLICT,
-                                   "Ohne diese Einlieferung würde der Bestand später negativ")
+    conflicts = removal_conflicts(connection, delivery_id)
+    if conflicts:
+        raise ApplicationError(ErrorCode.DEPENDENCY_CONFLICT, conflicts[0])
     connection.execute("DELETE FROM lot_quantity_consumptions WHERE event_id=?", (event_id,))
+    connection.execute("DELETE FROM event_documents WHERE event_id=?", (event_id,))
     connection.execute("DELETE FROM acquisition_lots WHERE origin_position_id=?", (f"{event_id}-in",))
     connection.execute("DELETE FROM import_contributions WHERE event_id=?", (event_id,))
     connection.execute("DELETE FROM positions WHERE event_id=?", (event_id,))
