@@ -28,6 +28,28 @@
     {% if ter_status %}<span role="status" class="notice">{{ ter_status }}</span>{% endif %}
     <small>{% if instrument.ter_percent %}Grundlage der TER-Schätzung in der Depotentwicklung.{% elif instrument.fund %}<span class="check-point">Für ETF/Fonds noch nicht gepflegt</span> – aus dem Basisinformationsblatt (KID) übernehmen.{% else %}Für Aktien in der Regel leer lassen.{% endif %}</small>
   </form>
+  {% if partial_exemption %}
+  <section id="partial-exemption">
+    <h3>Teilfreistellung</h3>
+    {% if partial_exemption.error %}<p class="check-point">{{ partial_exemption.error }}</p>{% else %}
+    <p>{% if partial_exemption.rate %}<strong>{{ partial_exemption.rate }}</strong> ({{ partial_exemption.fund_type }}){% if partial_exemption.valid_from %}, gültig ab {{ partial_exemption.valid_from }}{% endif %} – {% endif %}<span{% if partial_exemption.status in ('conflict', 'contradicted', 'suggested') %} class="check-point"{% endif %}>{{ partial_exemption.status_text }}</span></p>
+    {% if partial_exemption.notice %}<p role="status" class="notice">{{ partial_exemption.notice }}</p>{% endif %}
+    {% if partial_exemption.status == 'suggested' %}
+    <form method="post" action="{{ url_for('confirm_partial_exemption', instrument_id=instrument.instrument_id) }}" class="inline-form">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="expected_data_revision" value="{{ partial_exemption.data_revision }}">
+      <input type="hidden" name="as_of" value="{{ partial_exemption.as_of }}">
+      <button type="submit">Quote bestätigen</button>
+    </form>
+    {% endif %}
+    {% if partial_exemption.evidence %}
+    <table id="partial-exemption-evidence"><thead><tr><th>Beleg vom</th><th>Satz</th><th>Herkunft</th><th>Beleg</th></tr></thead><tbody>
+      {% for item in partial_exemption.evidence %}<tr><td>{{ item.date }}</td><td>{{ item.rate }}</td><td>{{ item.source }}</td><td><a href="{{ item.url }}">öffnen</a></td></tr>{% endfor %}
+    </tbody></table>
+    {% endif %}
+    {% endif %}
+  </section>
+  {% endif %}
   <p><a href="{{ url_for('edit_instrument', instrument_id=instrument.instrument_id) }}">Stammdaten bearbeiten</a> · <a href="{{ url_for('instruments_page') }}">Zur Instrumentliste</a></p>
 
   {% macro money(value) %}{% if value %}<span{% if value.tone %} class="amount-{{ value.tone }}"{% endif %}{% if value.title %} title="{{ value.title }}"{% endif %}>{{ value.text }}</span> {{ value.currency }}{% else %}–{% endif %}{% endmacro %}

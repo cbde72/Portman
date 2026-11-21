@@ -293,6 +293,38 @@ class FundCharacteristicInput:
             raise ValueError("Erwartete Revision muss positiv sein")
 
 
+LEGAL_PARTIAL_EXEMPTION_RATES = {"0": "other", "0.15": "mixed", "0.3": "equity", "0.6": "real_estate", "0.8": "real_estate"}
+"""V10-217: gesetzliche Teilfreistellungssätze (§ 20 InvStG) als kanonischer Dezimaltext → Fondsart."""
+
+
+@dataclass(frozen=True, slots=True)
+class FundCharacteristicEvidence:
+    """Ein Beleg zur Teilfreistellungsquote: ausgewiesener Satz (``stated``) oder aus Vorabpauschale vor Teilfreistellung
+    und Bemessungsgrundlage abgeleitet (``derived``, nur bei gesetzlichem Satz)."""
+    document_id: str
+    as_of: date | None
+    rate: ExactValue
+    source: Literal["stated", "derived"]
+
+
+@dataclass(frozen=True, slots=True)
+class FundCharacteristicSuggestion:
+    """V10-217: Vorschlag der Teilfreistellungsquote je Fonds aus Belegen; gilt erst nach Bestätigung.
+
+    ``status``: ``none`` (kein Beleg), ``suggested`` (ein gesetzlicher Satz), ``conflict`` (Belege widersprechen sich
+    oder nennen keinen gesetzlichen Satz), ``confirmed`` (bestätigte Quote passt zu allen Belegen), ``contradicted``
+    (bestätigte Quote, aber ein Beleg nennt einen anderen Satz)."""
+    instrument_id: str
+    status: Literal["none", "suggested", "conflict", "confirmed", "contradicted"]
+    fund_type: Literal["equity", "mixed", "real_estate", "other"] | None
+    rate: ExactValue | None
+    valid_from: date | None
+    source_document_id: str | None
+    evidence: tuple[FundCharacteristicEvidence, ...]
+    confirmed: FundCharacteristic | None
+    data_revision: int
+
+
 @dataclass(frozen=True, slots=True)
 class MarketPriceInput:
     instrument_id: str
@@ -2347,6 +2379,7 @@ class ApplicationService(Protocol):
                                     suggestion: OpenFigiSuggestion, accepted_fields: tuple[str, ...]) -> Instrument: ...
     def save_fund_characteristic(self, value: FundCharacteristicInput) -> FundCharacteristic: ...
     def get_fund_characteristic(self, instrument_id: str, as_of: date) -> FundCharacteristic | None: ...
+    def suggest_fund_characteristic(self, instrument_id: str, as_of: date) -> FundCharacteristicSuggestion: ...
     def save_market_price(self, value: MarketPriceInput) -> MarketPrice: ...
     def get_market_values(self, as_of: date, account_ids: tuple[str, ...] = ()) -> MarketValueReport: ...
     def save_exchange_rate(self, value: ExchangeRateInput) -> ExchangeRate: ...

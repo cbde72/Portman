@@ -51,6 +51,8 @@ class FakeService:
         self.depot_cash_links = {"legacy-demo-depot": DepotCashAccountLink("legacy-demo-depot", "demo-depot", "demo-giro", "settlement", None, None, True, 1)}
         self.instruments = {"demo-fund": Instrument("demo-fund", "Beispiel-Fonds", "fund", "DE000DEMO001", None)}
         self.fund_characteristics: dict[str, list[FundCharacteristic]] = {}
+        # V10-217: synthetische Belege zur Teilfreistellungsquote je Instrument (Fake ohne Steuermitteilungsspeicher).
+        self.fund_characteristic_evidence: dict[str, list] = {}
         self.document_assignments: dict[str, DocumentAssignment] = {}
         self.market_prices: dict[tuple[str, date, str], MarketPrice] = {}
         self.exchange_rates: dict[str, ExchangeRate] = {}
@@ -531,6 +533,14 @@ class FakeService:
         if len(values) > 1:
             return None
         return min(latest,key=lambda item:item.source_document_id)
+
+    def suggest_fund_characteristic(self, instrument_id: str, as_of: date):
+        from portman_v10.application.fund_characteristics import suggest
+        if instrument_id not in self.instruments:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Instrument nicht gefunden")
+        evidence = [item for item in self.fund_characteristic_evidence.get(instrument_id, ())
+                    if item.as_of is None or item.as_of <= as_of]
+        return suggest(instrument_id, evidence, self.get_fund_characteristic(instrument_id, as_of), self.data_revision)
 
     def record_opening(self, value: OpeningBalanceInput) -> OpeningBalance:
         account = self.accounts.get(value.account_id)

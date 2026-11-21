@@ -236,6 +236,9 @@ class ImportWorkflow:
     def get_fund_characteristic(self, instrument_id: str, as_of):
         return self.store.get_fund_characteristic(instrument_id, as_of)
 
+    def suggest_fund_characteristic(self, instrument_id: str, as_of):
+        return self.store.suggest_fund_characteristic(instrument_id, as_of)
+
     def apply_capital_action(self, value, expected_data_revision=None):
         return self.store.apply_capital_action(value, expected_data_revision)
 

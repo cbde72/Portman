@@ -26,6 +26,8 @@ from portman_v10.application.contracts import AssignCashFlowCategory, CashFlowCa
 from portman_v10.application.contracts import ClearCashFlowClassificationInput
 from portman_v10.application.contracts import STATEMENT_CASH_HANDLERS, TRANSFER_PAIR_WINDOW_DAYS
 from portman_v10.application.contracts import AssignDocument, DismissDocumentAssignment, ReleaseDocumentAssignments
+from portman_v10.application.contracts import FundCharacteristicInput
+from decimal import Decimal
 from portman_v10.infrastructure.import_workflow import PENDING_REVERSAL_ORIGINAL_MESSAGE, ImportWorkflow, INCOME_TEXT_MATCH_MESSAGE
 from portman_v10.domain.identifiers import wkn_from_german_isin
 from portman_v10.domain.rational import RationalAmount
@@ -2837,7 +2839,67 @@ def create_app(
         context["result"] = instrument_result_panel(instrument_id, as_of, accounts)
         context["position_head"] = instrument_position_head(context["holdings"]["report_data"], context["result"])
         context["income_years"] = instrument_income_years(instrument_id, as_of, context["result"])
+        context["partial_exemption"] = partial_exemption_view(instrument_id, as_of) if context["instrument"]["fund"] else None
         return render_template("instrument.html", **context)
+
+    FUND_TYPE_LABELS = {"equity": "Aktienfonds", "mixed": "Mischfonds", "real_estate": "Immobilienfonds", "other": "sonstiger Fonds"}
+    PARTIAL_EXEMPTION_STATUS = {
+        "none": "Kein Beleg mit Teilfreistellungssatz – unbekannt.",
+        "suggested": "Vorschlag aus Belegen, noch nicht bestätigt; fließt erst nach Bestätigung in Berechnungen ein.",
+        "conflict": "Belege widersprechen sich oder nennen keinen gesetzlichen Satz – bitte Belege prüfen.",
+        "confirmed": "Bestätigt; passt zu allen Belegen.",
+        "contradicted": "Bestätigt, aber ein Beleg nennt einen anderen Satz – bitte prüfen.",
+    }
+    PARTIAL_EXEMPTION_NOTICE = {"saved": "Teilfreistellungsquote bestätigt.",
+                                "stale": "Nicht bestätigt: Die Daten haben sich geändert; bitte den Vorschlag erneut prüfen."}
+
+    def percent_text(value) -> str:
+        """Anzeige eines Anteils als Prozent (0.3 → „30 %“); reine Formatierung."""
+        return f"{format((Decimal(value.text) * 100).normalize(), 'f')} %".replace(".", ",")
+
+    def partial_exemption_view(instrument_id, as_of):
+        """V10-217: Vorschlag/Bestätigung ausschließlich aus suggest_fund_characteristic."""
+        getter = getattr(workflow, "suggest_fund_characteristic", None)
+        if getter is None:
+            return None
+        try:
+            value = getter(instrument_id, as_of)
+        except ApplicationError as error:
+            return {"error": error.message}
+        return {
+            "status": value.status, "status_text": PARTIAL_EXEMPTION_STATUS.get(value.status, value.status),
+            "fund_type": FUND_TYPE_LABELS.get(value.fund_type, value.fund_type) if value.fund_type else None,
+            "rate": percent_text(value.rate) if value.rate is not None else None,
+            "valid_from": value.valid_from.isoformat() if value.valid_from else None,
+            "data_revision": value.data_revision, "as_of": as_of.isoformat(),
+            "evidence": tuple({"date": item.as_of.isoformat() if item.as_of else "unbekannt", "rate": percent_text(item.rate),
+                               "source": "ausgewiesen" if item.source == "stated" else "abgeleitet",
+                               "url": url_for("open_document", document_id=item.document_id)} for item in value.evidence),
+            "notice": PARTIAL_EXEMPTION_NOTICE.get(request.args.get("tfq", "")),
+        }
+
+    @app.post("/instruments/<instrument_id>/partial-exemption")
+    def confirm_partial_exemption(instrument_id: str):
+        """V10-217: bestätigt genau den aktuellen Kernvorschlag (gleiche Datenrevision); Werte kommen nicht aus dem Formular."""
+        try:
+            expected = int(request.form.get("expected_data_revision", ""))
+            as_of = date.fromisoformat(request.form.get("as_of", ""))
+        except ValueError:
+            abort(400, description="Ungültige Revision oder ungültiges Datum")
+        status = "saved"
+        try:
+            value = workflow.suggest_fund_characteristic(instrument_id, as_of)
+            if value.status != "suggested" or value.data_revision != expected:
+                status = "stale"
+            else:
+                workflow.save_fund_characteristic(FundCharacteristicInput(
+                    instrument_id, value.fund_type, value.rate, value.valid_from, None, value.source_document_id, None))
+        except ApplicationError as error:
+            if error.code == ErrorCode.NOT_FOUND:
+                abort(404, description=error.message)
+            status = "stale"
+        return redirect(url_for("instrument_detail", instrument_id=instrument_id, date=as_of.isoformat(), tfq=status)
+                        + "#partial-exemption", code=303)
 
     ACTIVITY_FILTERS = {"": ("Alle", ()), "buy": ("Käufe", ("BUY",)), "sell": ("Verkäufe", ("SELL", "REDEMPTION")),
                         "income": ("Erträge", ("DIVIDEND", "INTEREST", "DISTRIBUTION", "INCOME")),

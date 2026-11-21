@@ -8815,6 +8815,49 @@ class SQLiteStore:
         finally:
             connection.close()
 
+    def suggest_fund_characteristic(self, instrument_id: str, as_of: date):
+        """V10-217: Teilfreistellungsquote aus Vorabpauschalen und Steuermitteilungen des Fonds vorschlagen (nur lesend)."""
+        from portman_v10.application.fund_characteristics import evidence_from_components, suggest
+        connection = self.connect()
+        try:
+            connection.execute("BEGIN")
+            if connection.execute("SELECT 1 FROM instruments WHERE instrument_id=?", (instrument_id,)).fetchone() is None:
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Instrument nicht gefunden")
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            kinds = ("partial_exemption_rate", "advance_before_partial_exemption", "assessment_basis")
+            evidence = []
+            for row in connection.execute(
+                    "SELECT document_id,accrual_date,components_json FROM instrument_tax_notices WHERE instrument_id=? "
+                    "AND accrual_date<=? ORDER BY accrual_date,notice_id", (instrument_id, as_of.isoformat())):
+                components = tuple((item.get("kind"), item.get("amount")) for item in json.loads(row["components_json"])
+                                   if item.get("category") == "tax_detail" and item.get("kind") in kinds)
+                found = evidence_from_components(row["document_id"], date.fromisoformat(row["accrual_date"]), components)
+                if found is not None:
+                    evidence.append(found)
+            # Steuermitteilungen zu Buchungen (z. B. Investment-Ausschüttung) tragen den Satz als Bestandteil „other“.
+            events = connection.execute(
+                "SELECT DISTINCT e.event_id,e.booking_date FROM events e WHERE e.booking_date<=? AND e.event_id IN ("
+                "SELECT event_id FROM positions WHERE instrument_id=? UNION "
+                "SELECT event_id FROM event_instrument_attributions WHERE instrument_id=?) AND EXISTS ("
+                "SELECT 1 FROM event_components c WHERE c.event_id=e.event_id AND c.component_type='other' "
+                "AND c.component_subtype IN (?,?,?)) ORDER BY e.booking_date,e.event_id",
+                (as_of.isoformat(), instrument_id, instrument_id, *kinds)).fetchall()
+            for event in events:
+                document = connection.execute(
+                    "SELECT document_id FROM event_documents WHERE event_id=? ORDER BY source_role DESC,document_id LIMIT 1",
+                    (event["event_id"],)).fetchone()
+                if document is None:
+                    continue
+                components = tuple((row[0], row[1]) for row in connection.execute(
+                    "SELECT component_subtype,amount_decimal FROM event_components WHERE event_id=? AND component_type='other' "
+                    "AND component_subtype IN (?,?,?)", (event["event_id"], *kinds)))
+                found = evidence_from_components(document[0], date.fromisoformat(event["booking_date"]), components)
+                if found is not None:
+                    evidence.append(found)
+        finally:
+            connection.close()
+        return suggest(instrument_id, evidence, self.get_fund_characteristic(instrument_id, as_of), revision)
+
     def save_market_price(self, value: MarketPriceInput) -> MarketPrice:
         with self.transaction() as connection:
             if connection.execute("SELECT 1 FROM instruments WHERE instrument_id=?", (value.instrument_id,)).fetchone() is None:
