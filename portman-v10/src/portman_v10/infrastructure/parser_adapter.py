@@ -65,6 +65,15 @@ def _reversal_references(event) -> tuple[tuple[str, str], ...]:
 # V10-170: finvesto-Konto-flex-Auszug ohne Buchungen (Parser 0.15 bricht bei Buchungszeilen ab) ist reine Information.
 V10_INFORMATION_HANDLERS = frozenset({("user.comdirect-ertraege", "kosteninformation_mifid_ii"), ("fnz.finvesto", "kontoauszug")})
 V10_SALDO_NEUTRAL_TAX_HANDLERS = frozenset({("user.comdirect-ertraege", "investment_ausschuettung")})
+# V10-142: Baader-Vorabpauschale ist Steuerinformation. Die Belastung nennt der Beleg nur als erwartet; gebucht wird
+# sie über den Kontoauszug. Aus diesem Dokumenttyp entsteht daher keine Geld- oder Stückbewegung.
+V10_EXPECTED_CASH_ADVANCE_TAX_HANDLERS = frozenset({("baader.pdf", "vorabpauschale")})
+
+
+def _expected_cash_advance_tax(handler_key, event) -> bool:
+    return (handler_key in V10_EXPECTED_CASH_ADVANCE_TAX_HANDLERS and event.kind == "ADVANCE_TAX"
+            and not event.security_movements and bool(event.cash_movements)
+            and all(movement.status == "EXPECTED" for movement in event.cash_movements))
 V10_BOOKING_HANDLER_KINDS = {
     ("user.comdirect-ertraege", "wertpapierkauf"): frozenset({"BUY"}),
     ("user.comdirect-ertraege", "wertpapierverkauf"): frozenset({"SELL"}),
@@ -385,7 +394,8 @@ class PortmanParserAdapter:
                 unscoped_balance_errors.append(issue)
         warnings = tuple(PreviewIssue(item.code, item.severity.value, item.message, item.evidence_id) for item in document_issues)
         information_handler = handler_key in V10_INFORMATION_HANDLERS or bool(result.events) and all(
-            event.kind in V10_INFORMATION_TYPES and not event.cash_movements and not (event.tax_events and event.security_movements)
+            (event.kind in V10_INFORMATION_TYPES and not event.cash_movements and not (event.tax_events and event.security_movements))
+            or _expected_cash_advance_tax(handler_key, event)
             for event in result.events
         )
         if handler_key in V10_INFORMATION_HANDLERS and any(event.cash_movements or event.security_movements for event in result.events):
@@ -430,7 +440,8 @@ class PortmanParserAdapter:
                 candidate_items.append(item)
                 candidate_parser_accounts.append(())
                 continue
-            information_event = (event.kind in V10_INFORMATION_TYPES or saldo_neutral_tax) and not event.cash_movements
+            information_event = ((event.kind in V10_INFORMATION_TYPES or saldo_neutral_tax) and not event.cash_movements
+                                 or _expected_cash_advance_tax(handler_key, event))
             if not tax_quantity_gap and (information_event or handler_key in V10_INFORMATION_HANDLERS):
                 # Steuerdetails behalten ihr aufgelöstes Instrument: die Zielsuche (tax_information_targets)
                 # verlangt genau eine Instrumentkennung neben Steuerkonto und Stichtag.

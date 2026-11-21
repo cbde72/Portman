@@ -4793,7 +4793,8 @@ class SQLiteStore:
         # Parser 4.22: Steuermitteilungen zum (fiktiven) Fondsverkauf haben keine Ertragsbuchung als Ziel;
         # sie bleiben reine Information und werden weder ergänzt noch als offener Beleg abgelegt.
         # Parserauftrag 4.46 (Nutzerauftrag 20.11.2026): auch ING-Vorabpauschalen sind Steuerinformation am Instrument.
-        ing_advance = item.plugin_id == "user.ing-wertpapiere" and item.handler_id == "vorabpauschale"
+        # V10-142: ebenso die Baader-Vorabpauschale (Belastung nur erwartet, keine Bewegung aus dem Beleg).
+        ing_advance = item.plugin_id in {"user.ing-wertpapiere", "baader.pdf"} and item.handler_id == "vorabpauschale"
         return ((item.plugin_id == "user.comdirect-ertraege" or ing_advance) and item.review_status == "information"
                 and (item.handler_id != "verkauf_investmentfonds_steuer"
                      or dict(item.references).get("tax_notice_kind") == "SALE")
@@ -4816,6 +4817,9 @@ class SQLiteStore:
     @staticmethod
     def _record_instrument_tax_notice(connection, item, import_id: str, now: str) -> None:
         """Speichert die Vorabpauschale als Steuerinformation je Instrument/Depot – ohne Buchung (Nutzerentscheidung V10-123)."""
+        if connection.execute("SELECT 1 FROM instrument_tax_notices WHERE document_id=? AND candidate_id=? LIMIT 1",
+                              (item.document_id, item.candidate_id)).fetchone():
+            return  # V10-142: derselbe Beleg (gleicher Inhalt) in einem weiteren Import – Mitteilung schon gespeichert
         instrument_id = next(iter(set(item.instrument_ids)))
         details = tuple(component for component in item.components if component.category == "tax_detail")
         accrual = next(component.tax_as_of for component in details if component.tax_as_of)
