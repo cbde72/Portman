@@ -51,6 +51,8 @@ BANK_REFERENCE_NOTICE = "Bankreferenz fehlt oder ist nicht eindeutig; Dubletten 
 IN_DOCUMENT_DUPLICATE_MESSAGE = ("Mehrere Finanzreportzeilen haben dasselbe Konto, dieselbe Währung, denselben Betrag und dasselbe "
                                  "Datum; Referenz/Text sind gleich oder unbekannt, bitte einzeln prüfen")
 _INCOME_EVENT_KINDS = frozenset({"DIVIDEND", "INTEREST", "DISTRIBUTION", "INCOME"})
+# V10-216: Sätze/Quoten (Anteil, ohne Währung) sind Steuermerkmale, keine Beträge – nie in Summen.
+_TAX_RATE_KINDS = frozenset({"partial_exemption_rate"})
 
 
 def _financial_component_type(item, component) -> str | None:
@@ -4911,6 +4913,8 @@ class SQLiteStore:
                                                                      ExactValue("0"), derived=True))
                 month = int(row["booking_date"][5:7])
                 for value in components:
+                    if value.subtype in _TAX_RATE_KINDS:
+                        continue
                     add((value.component_type, value.subtype, value.currency), value.amount.text if value.amount else None, month)
                 if len(notices) < limit:
                     instruments = tuple(sorted({item[0] for item in connection.execute(
@@ -4937,6 +4941,8 @@ class SQLiteStore:
                     amount = item.get("amount")
                     values.append(TaxComponentValue(component_type, item.get("kind"), item.get("currency"),
                                                     ExactValue(amount) if amount is not None else None))
+                    if item.get("kind") in _TAX_RATE_KINDS:
+                        continue
                     add((component_type, item.get("kind"), item.get("currency")), amount,
                         int(row["accrual_date"][5:7]) if row["accrual_date"] else None)
                 advance.append(AdvanceTaxEntry(row["notice_id"], row["instrument_id"], row["depot_account_id"],
@@ -7357,7 +7363,7 @@ class SQLiteStore:
                     "SELECT notice_id,depot_account_id,components_json FROM instrument_tax_notices WHERE instrument_id=? AND accrual_date<=?",
                     (instrument_id, day)):
                 for component in json.loads(notice["components_json"]):
-                    if component["category"] != "tax_detail":
+                    if component["category"] != "tax_detail" or component["kind"] in _TAX_RATE_KINDS:
                         continue
                     add(notice["depot_account_id"], "advance_tax", component["kind"], component["currency"],
                         RationalAmount.from_decimal(component["amount"]) if component["amount"] is not None else None,

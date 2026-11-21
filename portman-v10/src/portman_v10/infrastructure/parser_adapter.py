@@ -1334,7 +1334,8 @@ class PortmanParserAdapter:
             for component in tax.components:
                 components.append(PreviewComponent("tax", component.kind, _exact(component.amount), component.currency, "explanatory", False))
             # 4.47: anrechenbare ausländische Quellensteuer (Parser ab 0.26.0) als Steuerdetail, nie als Zahlung.
-            for field_name in ("assessment_basis", "advance_before_partial_exemption", "taxable_amount", "stated_tax_liability", "actually_withheld_tax", "distributions", "exemption_order_used", "loss_offset_used", "gross_income", "creditable_foreign_tax"):
+            # V10-216: Teilfreistellungssatz als Anteil (0.3 = 30 %) ohne Währung; nie summiert (_TAX_RATE_KINDS).
+            for field_name in ("assessment_basis", "advance_before_partial_exemption", "taxable_amount", "stated_tax_liability", "actually_withheld_tax", "distributions", "exemption_order_used", "loss_offset_used", "gross_income", "creditable_foreign_tax", "partial_exemption_rate"):
                 if not hasattr(tax, field_name):
                     continue  # älterer Parser ohne dieses Feld
                 value = _value(getattr(tax, field_name))
@@ -1347,7 +1348,8 @@ class PortmanParserAdapter:
                     field_evidence_ids += tuple(getattr(tax, "accrual_date_evidence_ids", ()))
                 if not has_field_evidence and not field_evidence_ids:
                     field_evidence_ids = tuple(tax.evidence_ids)
-                components.append(PreviewComponent("tax_detail", field_name, _exact(value), tax.currency, "explanatory", False,
+                currency = None if field_name == "partial_exemption_rate" else tax.currency
+                components.append(PreviewComponent("tax_detail", field_name, _exact(value), currency, "explanatory", False,
                                                    tax.tax_event_id, tax.tax_year, tax_account_id, field_evidence_ids, tax_as_of))
             state = getattr(tax, "year_state", None)
             if state is not None:
