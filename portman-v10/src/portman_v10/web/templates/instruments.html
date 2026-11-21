@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 {% from "_ui.html" import instrument_mark, empty_state, icon %}
 {% set active = "instruments_page" %}
-{% block title %}Instrumente{% endblock %}
+{% block title %}Wertpapiere{% endblock %}
 {% block content %}
-  <h1>Instrumente</h1>
+  <h1>Wertpapiere</h1>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   {% if saved %}<p class="notice" role="status">Art gespeichert: {{ saved }}</p>{% endif %}
   {% if applied is not none %}<p class="notice" role="status" id="figi-applied">{{ applied }} Instrument{% if applied != 1 %}e{% endif %} mit OpenFIGI-Vorschlag aktualisiert.</p>{% endif %}
@@ -50,7 +50,7 @@
     {{ empty_state("Noch keine Instrumente im Testprofil.", "#instrument-form", "Instrument anlegen") }}
   {% endif %}
 
-  <h2 id="instrument-form">{{ "Instrument bearbeiten" if form.instrument_id else "Neues Instrument anlegen" }}</h2>
+  <h2 id="instrument-form">{{ "Wertpapier bearbeiten" if form.instrument_id else "Neues Wertpapier anlegen" }}</h2>
   <form method="post" action="{{ url_for('save_instrument') }}">
     <fieldset>
       <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">

@@ -3,6 +3,7 @@
 {% set active = "overview_page" %}
 {% block title %}Übersicht{% endblock %}
 {% block content %}
+  <div class="page-head">
   <h1>Stände am {{ as_of }}</h1>
   <div class="toolbar">
     <a id="previous" href="{{ navigation.previous }}">← zurück</a>
@@ -15,6 +16,7 @@
       <input type="hidden" name="step" value="{{ step }}">
       <button type="submit">Anzeigen</button>
     </form>
+  </div>
   </div>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   {% if notice %}<p class="warning" role="status">{{ notice }}</p>{% endif %}
@@ -63,7 +65,7 @@
         {% for row in imports_summary.recent %}
           <tr>
             <td>{{ row.started_at }}</td>
-            <td>{% for name in row.filenames %}{{ name }}{% if not loop.last %}, {% endif %}{% else %}keine Datei{% endfor %}</td>
+            <td>{% for name in row.filenames[:3] %}{{ name }}{% if not loop.last %}, {% endif %}{% else %}keine Datei{% endfor %}{% if row.filenames | length > 3 %} <small title="{{ row.filenames | join(', ') }}">+ {{ row.filenames | length - 3 }} weitere</small>{% endif %}</td>
             <td>{{ status_badge(row.status_code, row.status) }}</td>
             <td><a href="{{ url_for('job_page', job_id=row.job_id) }}">Öffnen</a></td>
           </tr>

@@ -1,10 +1,9 @@
 {% extends "base.html" %}
 {% from "_ui.html" import instrument_mark, empty_state, icon %}
 {% set active = "transactions_page" %}
-{% block title %}Alle Buchungen{% endblock %}
+{% block title %}Buchungen{% endblock %}
 {% block content %}
-  <p class="toolbar"><a href="{{ url_for('categories_page') }}" id="categories-link">Kategorien und Regeln</a></p>
-  <h1>Alle Buchungen{% if total_count is not none %} <small id="transaction-total">{{ total_count }} {% if filters.active %}Treffer{% else %}Buchung{% if total_count != 1 %}en{% endif %}{% endif %}</small>{% endif %}</h1>
+  <h1>Buchungen{% if total_count is not none %} <small id="transaction-total">{{ total_count }} {% if filters.active %}Treffer{% else %}Buchung{% if total_count != 1 %}en{% endif %}{% endif %}</small>{% endif %}</h1>
   <form method="get" action="{{ url_for('transactions_page') }}" id="transaction-filter" class="card filter-form">
     <div class="filter-grid">
       <label class="filter-wide">Suche<input type="search" name="q" value="{{ filters.text }}" placeholder="Text, Referenz, Beleg, Konto, Instrument, ISIN/WKN, IBAN"></label>

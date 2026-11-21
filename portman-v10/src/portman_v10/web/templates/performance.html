@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 {% set active = "performance_page" %}
 {% macro amt(value) %}{% if value %}<span class="amount-{{ value.tone }}"{% if value.title %} title="{{ value.title }}"{% endif %}>{{ value.text }}</span>{% else %}<span class="muted">unbekannt</span>{% endif %}{% endmacro %}
-{% block title %}Berechnung{% endblock %}
+{% block title %}Performance{% endblock %}
 {% block content %}
-  <h1>Berechnung {{ date_from }} bis {{ date_to }}</h1>
+  <h1>Performance {{ date_from }} bis {{ date_to }}</h1>
   <form method="get" action="{{ url_for('performance_page') }}" id="performance-form">
     <div class="toolbar">
       <div class="field"><label for="perf-from">Anfangsstichtag</label><input id="perf-from" type="date" name="from" value="{{ date_from }}" required></div>

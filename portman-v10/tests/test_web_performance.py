@@ -56,7 +56,7 @@ class WebPerformanceTests(unittest.TestCase):
 
     def test_default_period_is_current_year(self):
         html = self._get()
-        self.assertIn(f"Berechnung {date(date.today().year - 1, 12, 31).isoformat()} bis {date.today().isoformat()}", html)
+        self.assertIn(f"Performance {date(date.today().year - 1, 12, 31).isoformat()} bis {date.today().isoformat()}", html)
 
 
 if __name__ == "__main__":

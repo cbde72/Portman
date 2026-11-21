@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% set active = "assignments_page" %}
-{% block title %}Belegzuordnung{% endblock %}
+{% block title %}Belege{% endblock %}
 {% block content %}
-  <h1>Belegzuordnung</h1>
+  <h1>Belege</h1>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   {% if assigned %}<p class="notice" role="status" id="assignment-confirmed">Beleg zugeordnet; die Buchung trägt jetzt den Zweitbeleg samt Details.</p>{% endif %}
   {% if refreshed is not none %}<p class="notice" role="status" id="assignments-refreshed">Vorschläge aktualisiert: {{ refreshed }} Beleg{% if refreshed != "1" %}e{% endif %} automatisch zugeordnet{% if still_open is not none %}, {{ still_open }} weiterhin offen{% endif %}.</p>{% endif %}
