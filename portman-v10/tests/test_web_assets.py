@@ -50,7 +50,7 @@ class WebLayoutAndScriptPolicyTests(unittest.TestCase):
 
     def test_layout_marks_the_current_page_in_the_navigation(self):
         for path, label in (("/", "Import"), ("/imports", "Importe"), ("/overview", "Übersicht"),
-                            ("/accounts", "Konten &amp; Depots"), ("/instruments", "Instrumente")):
+                            ("/accounts", "Konten &amp; Depots"), ("/instruments", "Wertpapiere")):
             with self.subTest(path=path):
                 html = self.client.get(path, base_url=BASE_URL).get_data(as_text=True)
                 self.assertEqual(re.findall(r'aria-current="page">(?:<svg[^>]*>.*?</svg>)?([^<]+)<', html), [label])

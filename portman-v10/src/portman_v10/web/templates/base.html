@@ -16,7 +16,7 @@
       --bg: #f4f6f9; --surface: #ffffff; --surface-2: #f8f9fb; --text: #1b2430; --muted: #5b6672; --border: #dde2e8;
       --accent: #2357c6; --accent-strong: #1a449d; --accent-soft: #e8eefc; --on-accent: #ffffff;
       --danger: #b42318; --danger-soft: #fdecea; --warn: #9a5200; --warn-soft: #fff4e5; --ok: #1d7a3a; --ok-soft: #e9f6ee;
-      --radius: .6rem; --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .08);
+      --radius: .35rem; --shadow: none; --sidebar: 13.5rem;
     }
     @media (prefers-color-scheme: dark) {
       :root:not([data-theme="light"]) {
@@ -36,40 +36,50 @@
     :root[data-theme="light"] { color-scheme: light; }
     *, *::before, *::after { box-sizing: border-box; }
     html { -webkit-text-size-adjust: 100%; }
-    body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 13.5px/1.42 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
     a { color: var(--accent); text-underline-offset: .15em; }
     a:hover { color: var(--accent-strong); }
-    h1 { font-size: 1.6rem; line-height: 1.25; margin: 0 0 1rem; letter-spacing: -.01em; }
-    h2 { font-size: 1.15rem; margin: 2rem 0 .75rem; }
-    h3 { font-size: 1rem; margin: 0 0 .5rem; }
+    h1 { font-size: 1.3rem; line-height: 1.25; margin: 0 0 .75rem; letter-spacing: -.01em; }
+    h2 { font-size: 1.05rem; margin: 1.25rem 0 .5rem; }
+    h3 { font-size: .95rem; margin: 0 0 .4rem; }
     h4 { font-size: .9rem; margin: 1rem 0 .3rem; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
-    small { color: var(--muted); font-weight: 400; font-size: .85rem; }
+    small { color: var(--muted); font-weight: 400; font-size: .82rem; }
     pre { white-space: pre-wrap; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); padding: .75rem; font-size: .85rem; }
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-    /* Kopfleiste */
-    .app-header { position: sticky; top: 0; z-index: 10; background: var(--surface); border-bottom: 1px solid var(--border); }
-    .app-header-inner { max-width: 82rem; margin: 0 auto; padding: .6rem 1rem; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.25rem; }
-    .brand { font-weight: 700; color: var(--text); text-decoration: none; letter-spacing: -.01em; }
+    /* Seitenleiste mit gegliederter Navigation (GUI-Aufräumen 21.11.2026) */
+    .app-shell { display: grid; grid-template-columns: var(--sidebar) minmax(0, 1fr); min-height: 100vh; }
+    .app-sidebar { position: sticky; top: 0; height: 100vh; overflow-y: auto; background: var(--surface); border-right: 1px solid var(--border);
+                   padding: .6rem .5rem 1rem; display: flex; flex-direction: column; gap: .15rem; }
+    .brand { font-weight: 700; color: var(--text); text-decoration: none; letter-spacing: -.01em; padding: .2rem .55rem .5rem; font-size: 1.05rem; }
     .brand span { color: var(--muted); font-weight: 500; }
-    .app-nav { display: flex; flex-wrap: wrap; gap: .25rem; }
-    .app-nav a { padding: .35rem .7rem; border-radius: 999px; color: var(--muted); text-decoration: none; font-weight: 500; }
-    .app-nav a:hover { background: var(--surface-2); color: var(--text); }
-    .app-nav a[aria-current="page"] { background: var(--accent-soft); color: var(--accent-strong); }
-    .profile-chip { margin-left: auto; font-size: .8rem; padding: .2rem .6rem; border-radius: 999px; background: var(--warn-soft); color: var(--warn); font-weight: 600; white-space: nowrap; }
+    .app-nav { display: flex; flex-direction: column; gap: .05rem; }
+    .nav-group-title { margin: .7rem .55rem .2rem; font-size: .7rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+    .app-nav a { display: flex; align-items: center; padding: .28rem .55rem; border-radius: var(--radius); color: var(--text); text-decoration: none; font-weight: 500; }
+    .app-nav a:hover { background: var(--surface-2); }
+    .app-nav a[aria-current="page"] { background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
+    .sidebar-foot { margin-top: auto; display: flex; align-items: center; gap: .4rem; padding: .75rem .55rem 0; }
+    .profile-chip { font-size: .72rem; padding: .1rem .5rem; border-radius: 999px; background: var(--warn-soft); color: var(--warn); font-weight: 600; white-space: nowrap; }
+    @media (max-width: 56rem) {
+      .app-shell { grid-template-columns: 1fr; }
+      .app-sidebar { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; border-right: 0; border-bottom: 1px solid var(--border); }
+      .app-nav { flex-direction: row; flex-wrap: wrap; }
+      .nav-group-title { display: none; }
+      .sidebar-foot { margin: 0 0 0 auto; padding: 0; }
+    }
 
     /* Inhalt */
-    main { max-width: 82rem; margin: 0 auto; padding: 1.75rem 1rem 2rem; }
-    section, fieldset, dl, .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 1rem 1.25rem; margin: 0 0 1rem; }
+    main { max-width: 110rem; padding: 1rem 1.25rem 1.5rem; min-width: 0; }
+    section, fieldset, dl, .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: .65rem .85rem; margin: 0 0 .75rem; }
     section h3 { margin-top: 0; }
     fieldset { min-width: 0; }
     legend { font-weight: 600; padding: 0 .4rem; }
-    details { margin: .75rem 0 0; }
+    details { margin: .5rem 0 0; }
     summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     details.depot-fold > summary h2 { display: inline; margin: 0; }
-    details.depot-fold { margin: 1.5rem 0 0; }
+    details.depot-fold { margin: .75rem 0 0; }
     details.section-fold > summary h2 { display: inline; margin: 0; }
-    details.section-fold { margin: 1.5rem 0 0; }
+    details.section-fold { margin: .75rem 0 0; }
     details.section-fold > summary { cursor: pointer; }
     details.table-fold { margin: .75rem 0 0; }
     details.table-fold > summary { cursor: pointer; }
@@ -100,7 +110,7 @@
     .chart-sell, .chart-legend-sell { stroke: #c53030; color: #c53030; }
 
     /* Hinweise */
-    .banner, .error, .warning, .notice { border-radius: var(--radius); padding: .75rem 1rem; margin: 0 0 1rem; border: 1px solid transparent; border-left-width: .3rem; }
+    .banner, .error, .warning, .notice { border-radius: var(--radius); padding: .45rem .75rem; margin: 0 0 .75rem; border: 1px solid transparent; border-left-width: .3rem; }
     .banner { background: var(--warn-soft); border-color: var(--warn); color: var(--warn); font-weight: 600; }
     .banner.danger, .error { background: var(--danger-soft); border-color: var(--danger); }
     .banner.danger { color: var(--danger); }
@@ -129,19 +139,20 @@
     .amount-negative { color: var(--danger); }
 
     /* Kennzahlenkacheln */
-    .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: .75rem; margin: 0 0 1.5rem; }
-    .tile { display: flex; flex-direction: column; gap: .2rem; padding: .9rem 1.1rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); color: var(--text); text-decoration: none; min-width: 0; }
+    .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr)); gap: .5rem; margin: 0 0 1rem; }
+    .tile { display: flex; flex-direction: column; gap: .1rem; padding: .55rem .75rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); color: var(--text); text-decoration: none; min-width: 0; }
     a.tile:hover { border-color: var(--accent); color: var(--text); }
     .tile-attention { border-left: .3rem solid var(--warn); }
-    .tile-label { font-size: .8rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .tile-value { font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; overflow-wrap: anywhere; }
-    .tile-value-small { font-size: 1.1rem; }
-    .tile-note { font-size: .85rem; color: var(--muted); }
+    .tile-label { font-size: .72rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tile-value { font-size: 1.2rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; overflow-wrap: anywhere; }
+    .tile-value-small { font-size: 1rem; }
+    .tile-note { font-size: .78rem; color: var(--muted); }
 
     /* Symbole */
     .icon { width: 1.05em; height: 1.05em; flex: none; vertical-align: -.17em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-    .app-nav a .icon { margin-right: .35rem; }
-    .nav-count { margin-left: .3rem; padding: 0 .45rem; border-radius: 999px; background: var(--danger); color: #fff; font-size: .75em; font-weight: 600; }
+    .app-nav a .icon { margin-right: .5rem; color: var(--muted); }
+    .app-nav a[aria-current="page"] .icon { color: inherit; }
+    .nav-count { margin-left: auto; padding: 0 .45rem; border-radius: 999px; background: var(--danger); color: #fff; font-size: .75em; font-weight: 600; }
     .status-tip { cursor: help; }
     .nav-count-neutral { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
     button .icon, .button-link .icon { margin-right: .4rem; }
@@ -174,30 +185,30 @@
     #import-table th[aria-sort="ascending"] .sort-header::after { content: " ▲"; }
     #import-table th[aria-sort="descending"] .sort-header::after { content: " ▼"; }
     #import-table details.checks ul { margin: .3rem 0 0; padding-left: 1.1rem; min-width: 18rem; white-space: normal; }
-    .icon-button { display: inline-flex; align-items: center; justify-content: center; width: 2.1rem; height: 2.1rem; padding: 0; margin: 0; border-radius: 999px; background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
+    .icon-button { display: inline-flex; align-items: center; justify-content: center; width: 1.8rem; height: 1.8rem; padding: 0; margin: 0; border-radius: 999px; background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
     .icon-button:hover { background: var(--accent-soft); color: var(--accent-strong); border-color: var(--accent); }
     .icon-button .icon { margin: 0; width: 1.1rem; height: 1.1rem; }
     #theme-toggle > span { display: none; }
     #theme-toggle[data-mode="auto"] > .icon-auto, #theme-toggle[data-mode="light"] > .icon-light, #theme-toggle[data-mode="dark"] > .icon-dark { display: inline-flex; }
 
     /* Ablegen von Dateien */
-    .drop-zone { display: flex; flex-direction: column; align-items: center; gap: .4rem; padding: 1.5rem 1rem; margin: 0 0 1rem; text-align: center; border: 2px dashed var(--border); border-radius: var(--radius); background: var(--surface); color: var(--muted); cursor: pointer; transition: border-color .15s, background-color .15s; }
+    .drop-zone { display: flex; flex-direction: column; align-items: center; gap: .3rem; padding: 1rem; margin: 0 0 1rem; text-align: center; border: 2px dashed var(--border); border-radius: var(--radius); background: var(--surface); color: var(--muted); cursor: pointer; transition: border-color .15s, background-color .15s; }
     .drop-zone .icon { width: 2rem; height: 2rem; color: var(--accent); }
     .drop-zone strong { color: var(--text); }
     .drop-zone:hover, .drop-zone:focus-visible, .drop-zone.is-dragover { border-color: var(--accent); background: var(--accent-soft); }
 
     /* Leere Zustände */
-    .empty-state { text-align: center; padding: 2rem 1rem; margin: 0 0 1rem; background: var(--surface); border: 1px dashed var(--border); border-radius: var(--radius); }
+    .empty-state { text-align: center; padding: 1.25rem 1rem; margin: 0 0 1rem; background: var(--surface); border: 1px dashed var(--border); border-radius: var(--radius); }
     .empty-state p { margin: 0 0 .75rem; color: var(--muted); }
-    .button-link { display: inline-block; padding: .45rem 1rem; border-radius: .45rem; background: var(--accent); color: var(--on-accent); font-weight: 600; text-decoration: none; }
+    .button-link { display: inline-block; padding: .3rem .75rem; border-radius: .45rem; background: var(--accent); color: var(--on-accent); font-weight: 600; text-decoration: none; }
     .button-link:hover { background: var(--accent-strong); color: var(--on-accent); }
     .attribution { font-size: 1rem; }
     .danger-zone { margin-top: 1.5rem; padding: .75rem 1rem; border: 1px dashed var(--danger); border-radius: var(--radius); background: var(--surface); }
 
     /* Tabellen */
     .table-wrap, table { width: 100%; }
-    table { border-collapse: separate; border-spacing: 0; margin: .5rem 0 1.25rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
-    thead th { position: sticky; top: var(--header-offset, 3.4rem); z-index: 2; }
+    table { border-collapse: separate; border-spacing: 0; margin: .35rem 0 .85rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+    thead th { position: sticky; top: 0; z-index: 2; }
     /* In seitlich scrollenden Tabellen richtet sich „sticky“ an der Tabelle aus; der Seitenabstand würde den Kopf
        über die ersten Zeilen schieben (Nutzerbefund 20.11.2026). Dort bleibt der Kopf als erste Zeile stehen. */
     .table-scroll thead th { position: static; }
@@ -218,8 +229,8 @@
     tbody tr:last-child td:last-child { border-bottom-right-radius: var(--radius); }
     /* Lange Listen kompakter */
     #booking-list th, #booking-list td, #import-list th, #import-list td, #recent-imports th, #recent-imports td { padding: .32rem .65rem; }
-    th, td { text-align: left; vertical-align: top; padding: .55rem .75rem; border-bottom: 1px solid var(--border); }
-    th { background: var(--surface-2); font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
+    th, td { text-align: left; vertical-align: top; padding: .26rem .55rem; border-bottom: 1px solid var(--border); }
+    th { background: var(--surface-2); font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
     tbody tr:last-child td { border-bottom: 0; }
     tbody tr:hover td { background: var(--surface-2); }
     section table { box-shadow: none; }
@@ -229,12 +240,12 @@
     @media (max-width: 48rem) { table { display: block; overflow-x: auto; } thead th { position: static; } }
 
     /* Formulare */
-    input, select, textarea { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: .45rem; padding: .4rem .6rem; max-width: 100%; }
+    input, select, textarea { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: .22rem .45rem; max-width: 100%; }
     input[type="checkbox"] { width: 1rem; height: 1rem; padding: 0; vertical-align: -.15rem; accent-color: var(--accent); }
     input:focus, select:focus { border-color: var(--accent); outline: 2px solid var(--accent-soft); outline-offset: 0; }
-    .field { display: grid; grid-template-columns: 14rem minmax(0, 24rem); gap: .5rem 1rem; margin: .6rem 0; align-items: center; }
+    .field { display: grid; grid-template-columns: 12rem minmax(0, 24rem); gap: .35rem .85rem; margin: .4rem 0; align-items: center; }
     .field label { color: var(--muted); font-weight: 500; }
-    button { font: inherit; font-weight: 600; cursor: pointer; padding: .45rem 1rem; margin: .5rem .5rem .25rem 0; border-radius: .45rem; border: 1px solid var(--accent); background: var(--accent); color: var(--on-accent); }
+    button { font: inherit; font-weight: 600; cursor: pointer; padding: .26rem .75rem; margin: .35rem .4rem .2rem 0; border-radius: var(--radius); border: 1px solid var(--accent); background: var(--accent); color: var(--on-accent); }
     button:hover { background: var(--accent-strong); border-color: var(--accent-strong); }
     button:disabled { cursor: not-allowed; opacity: .45; }
     button.default-choice { box-shadow: 0 0 0 3px var(--accent-soft); }
@@ -244,18 +255,18 @@
     button[value="ignore"]:hover, td form button:hover { background: var(--accent-soft); }
     .danger-zone button, #deactivate-form button { background: var(--danger); border-color: var(--danger); color: var(--on-accent); }
     progress { width: 100%; max-width: 24rem; height: .6rem; accent-color: var(--accent); }
-    dl { display: grid; grid-template-columns: 10rem 1fr; gap: .35rem 1rem; }
+    dl { display: grid; grid-template-columns: 10rem 1fr; gap: .2rem .85rem; }
     dt { color: var(--muted); font-weight: 500; }
     dd { margin: 0; }
-    .toolbar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: 0 0 1.25rem; }
-    .toolbar > a { padding: .3rem .7rem; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); text-decoration: none; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; margin: 0 0 .75rem; }
+    .toolbar > a { padding: .18rem .6rem; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); text-decoration: none; }
     .toolbar > a[aria-current] { background: var(--accent-soft); border-color: var(--accent); font-weight: 600; }
     .toolbar form { display: flex; gap: .4rem; align-items: center; margin-left: auto; }
     .toolbar form button { margin: 0; }
     .upload-status { min-height: 1.5em; font-weight: 600; }
     .load-status { color: var(--muted); font-size: .9rem; }
     /* Nach einer Aktion an derselben Stelle weiterarbeiten: Ziel unter der festen Kopfleiste, kurz markiert. */
-    [id^="candidate-"], [id^="instrument-"], #commit-area { scroll-margin-top: 9rem; }
+    [id^="candidate-"], [id^="instrument-"], #commit-area { scroll-margin-top: 2rem; }
     #accept-all-form small { display: block; color: var(--muted); }
     section:target { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
     tr:target td { background: var(--accent-soft); }
@@ -266,9 +277,9 @@
     .load-status.error { color: var(--text); }
     form[aria-busy="true"] button { opacity: .6; cursor: progress; }
     .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-    @media (max-width: 40rem) { .field, dl { grid-template-columns: 1fr; } .profile-chip { margin-left: 0; } .toolbar form { margin-left: 0; } }
+    @media (max-width: 40rem) { .field, dl { grid-template-columns: 1fr; } .toolbar form { margin-left: 0; } }
 
-    footer { max-width: 82rem; margin: 0 auto; padding: 1rem 1rem 2rem; color: var(--muted); font-size: .8rem; border-top: 1px solid var(--border); }
+    footer { padding: .6rem 1.25rem 1rem; color: var(--muted); font-size: .75rem; border-top: 1px solid var(--border); }
   </style>
 </head>
 <body>
@@ -290,24 +301,38 @@
       <symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></symbol>
     </defs>
   </svg>
-  {% set nav_items = [("index", "Import"), ("imports_page", "Importe"), ("overview_page", "Übersicht"), ("transactions_page", "Buchungen"), ("depots_page", "Depots"), ("income_page", "Erträge"), ("performance_page", "Berechnung"), ("payments_page", "Zahlungen"), ("accounts_page", "Konten & Depots"), ("instruments_page", "Instrumente"), ("categories_page", "Kategorien"), ("transfers_page", "Überträge"), ("assignments_page", "Belege"), ("tax_page", "Freistellung"), ("docs_page", "Doku")] %}
-  {% set nav_icons = {"index": "upload", "imports_page": "list", "overview_page": "grid", "transactions_page": "rows", "depots_page": "grid", "income_page": "wallet", "performance_page": "grid", "payments_page": "wallet", "accounts_page": "wallet", "instruments_page": "tag", "categories_page": "list", "transfers_page": "rows", "assignments_page": "list", "tax_page": "wallet", "docs_page": "list"} %}
-  <header class="app-header">
-    <div class="app-header-inner">
-      <a class="brand" href="{{ url_for('index') }}">Portman <span>V10</span></a>
-      <nav class="app-nav" aria-label="Hauptnavigation">
-        {% for endpoint, label in nav_items %}<a href="{{ url_for(endpoint) }}"{% if endpoint == active %} aria-current="page"{% endif %}>{{ icon(nav_icons[endpoint]) }}{{ label }}{% if endpoint == "imports_page" and nav_open_imports %} <span class="nav-count" id="nav-open-imports" title="laufende oder zu prüfende Importe">{{ nav_open_imports }} offen</span>{% endif %}{% if endpoint == "transactions_page" and nav_booking_count is not none %} <span class="nav-count nav-count-neutral" id="nav-booking-count" title="Anzahl aller Buchungen">{{ nav_booking_count }}</span>{% endif %}</a>{% endfor %}
-      </nav>
+  {# GUI-Aufräumen 21.11.2026: gegliederte Seitenleiste; jede Seite bleibt erreichbar, Namen einheitlich. #}
+  {% set nav_groups = [
+    ("Vermögen", [("overview_page", "Übersicht", "grid"), ("depots_page", "Depots", "grid"), ("income_page", "Erträge", "wallet"),
+                  ("performance_page", "Performance", "grid"), ("payments_page", "Zahlungen", "wallet")]),
+    ("Buchungen", [("transactions_page", "Buchungen", "rows"), ("transfers_page", "Überträge", "rows"), ("categories_page", "Kategorien", "list")]),
+    ("Import", [("index", "Import", "upload"), ("imports_page", "Importe", "list"), ("assignments_page", "Belege", "list")]),
+    ("Steuern", [("tax_page", "Steuern", "wallet")]),
+    ("Stammdaten", [("accounts_page", "Konten & Depots", "wallet"), ("instruments_page", "Wertpapiere", "tag")]),
+    ("Hilfe", [("docs_page", "Doku", "list")]),
+  ] %}
+  <div class="app-shell">
+  <aside class="app-sidebar">
+    <a class="brand" href="{{ url_for('overview_page') }}">Portman <span>V10</span></a>
+    <nav class="app-nav" aria-label="Hauptnavigation">
+      {% for title, items in nav_groups %}<div class="nav-group-title">{{ title }}</div>
+        {% for endpoint, label, icon_name in items %}<a href="{{ url_for(endpoint) }}"{% if endpoint == active %} aria-current="page"{% endif %}>{{ icon(icon_name) }}{{ label }}{% if endpoint == "imports_page" and nav_open_imports %} <span class="nav-count" id="nav-open-imports" title="laufende oder zu prüfende Importe">{{ nav_open_imports }} offen</span>{% endif %}{% if endpoint == "transactions_page" and nav_booking_count is not none %} <span class="nav-count nav-count-neutral" id="nav-booking-count" title="Anzahl aller Buchungen">{{ nav_booking_count }}</span>{% endif %}</a>{% endfor %}
+      {% endfor %}
+    </nav>
+    <div class="sidebar-foot">
       <span class="profile-chip" title="{{ profile }}">Testprofil</span>
       <button type="button" id="theme-toggle" class="icon-button" data-mode="auto" hidden title="Farbschema: automatisch" aria-label="Farbschema: automatisch">
         <span class="icon-auto">{{ icon("auto") }}</span><span class="icon-light">{{ icon("sun") }}</span><span class="icon-dark">{{ icon("moon") }}</span>
       </button>
     </div>
-  </header>
+  </aside>
+  <div class="app-main">
   <main>
 {% block content %}{% endblock %}
   </main>
   <footer>Branch: {{ branch }} · Commit: {{ commit }} · Datenbankprofil: {{ profile }}</footer>
+  </div>
+  </div>
   <script nonce="{{ csp_nonce() }}">
     // Komfort-Erweiterungen; jede Seite funktioniert auch ohne JavaScript über normale Links und Formulare.
     (() => {
@@ -329,13 +354,6 @@
           try { if (next === 'auto') localStorage.removeItem('v10-theme'); else localStorage.setItem('v10-theme', next); } catch (_) {}
           show(next);
         });
-      }
-      // Fester Tabellenkopf direkt unter der (umbrechenden) Kopfleiste.
-      const header = document.querySelector('.app-header');
-      if (header) {
-        const place = () => document.documentElement.style.setProperty('--header-offset', `${header.offsetHeight}px`);
-        place();
-        if ('ResizeObserver' in window) new ResizeObserver(place).observe(header);
       }
       // Fehlende Logos (404) ausblenden; darunter bleiben die Initialen sichtbar.
       const hideLogo = (img) => { img.hidden = true; };

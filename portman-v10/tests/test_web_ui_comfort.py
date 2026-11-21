@@ -57,9 +57,11 @@ class WebUiComfortTests(unittest.TestCase):
         self.assertIn('<input id="pdf" name="pdf" type="file"', html, "normale Auswahl bleibt")
         self.assertIn("webkitGetAsEntry", html, "Ordner werden beim Ablegen durchsucht")
 
-    def test_table_header_is_sticky_below_the_app_header(self):
+    def test_table_header_is_sticky_at_the_window_top(self):
+        """Seit der Seitenleiste (GUI-Aufräumen 21.11.2026) gibt es keine Kopfleiste mehr über dem Inhalt."""
         html = self._get("/")
-        self.assertIn("thead th { position: sticky; top: var(--header-offset", html)
+        self.assertIn("thead th { position: sticky; top: 0;", html)
+        self.assertIn('<aside class="app-sidebar">', html)
         table_rule = re.search(r"\n    table \{[^}]*\}", html).group(0)
         self.assertNotIn("overflow: hidden", table_rule, "overflow würde den festen Kopf aufheben")
 
