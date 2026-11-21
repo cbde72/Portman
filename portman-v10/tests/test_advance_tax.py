@@ -11,7 +11,7 @@ from portman_v10.application.advance_tax import (
     advance_per_unit, compare, month_factor, taxable_after_partial_exemption, weighted_units,
 )
 from portman_v10.application.contracts import (
-    BaseRateInput, FundCharacteristicInput, MarketPriceInput, SecurityDeliveryInput,
+    BaseRateInput, ExemptionOrderInput, FundCharacteristicInput, MarketPriceInput, SecurityDeliveryInput, TaxSubjectInput,
 )
 from portman_v10.domain.rational import RationalAmount as R
 from portman_v10.domain.values import ExactValue
@@ -136,6 +136,59 @@ class AdvanceTaxRecalculationTest(unittest.TestCase):
         self.assertIn("Basiszins 2025 nicht gepflegt", check.reasons)
         self.assertIn("Teilfreistellungsquote nicht bestätigt", check.reasons)
         self.assertEqual(self.store.recalculate_advance_tax(2025).checks, ())
+
+
+class AdvanceTaxForecastTest(AdvanceTaxRecalculationTest):
+    """V10-220: gleiche Ausgangslage, Stichtag 30. November 2025 mit Kurs 108 vom 28. November."""
+
+    def _forecast_setup(self, *, church_tax_free=True, order="10"):
+        fund = self._prepare()
+        fetched = datetime(2025, 11, 30, tzinfo=timezone.utc).isoformat()
+        self.store.save_market_price(MarketPriceInput(fund.instrument_id, date(2025, 11, 28), ExactValue("108"), "EUR", "test",
+                                                      fetched, "complete"))
+        depot_id = next(account.account_id for account in self.store.list_accounts().items if account.kind == "position")
+        subject = self.store.save_tax_subject(TaxSubjectInput("comdirect", "Person A", (depot_id,), None,
+                                                              no_church_tax=church_tax_free))
+        if order is not None:
+            self.store.save_exemption_order(ExemptionOrderInput(subject.tax_subject_id, 2026, date(2026, 1, 1), None,
+                                                                ExactValue(order), None))
+        return fund, depot_id
+
+    def test_upper_bound_estimate_and_expected_tax(self):
+        fund, depot_id = self._forecast_setup()
+        forecast = self.store.forecast_advance_tax(date(2025, 11, 30))
+        self.assertEqual((forecast.calendar_year, forecast.accrual_year), (2025, 2026))
+        line, = forecast.lines
+        weighted = R(10) + R(4) * R(10, 12)
+        self.assertEqual((line.instrument_id, line.units, line.weighted_units), (fund.instrument_id, R(14), weighted))
+        self.assertEqual((line.price_estimate, line.price_estimate_date), (R(108), date(2025, 11, 28)))
+        self.assertEqual(line.upper_advance, R(1771, 1000) * weighted)
+        self.assertEqual(line.estimated_advance, line.upper_advance, "Kursplus 8 > Basisertrag: Deckel greift nicht")
+        self.assertEqual(line.upper_taxable, line.upper_advance * R(7, 10))
+        subject, = forecast.subjects
+        self.assertEqual((subject.depot_account_ids, subject.exemption_available), ((depot_id,), ExactValue("10")))
+        expected = (line.upper_taxable - R(10)) * R(1, 4) * R(1055, 1000)
+        self.assertEqual((subject.upper_tax, subject.estimated_tax), (expected, expected))
+        self.assertEqual(subject.upper_tax.display(2), "1.72")
+
+    def test_cap_from_estimate_and_unknown_tax_with_church_tax(self):
+        fund, _depot = self._forecast_setup(church_tax_free=False)
+        fetched = datetime(2025, 11, 30, tzinfo=timezone.utc).isoformat()
+        self.store.save_market_price(MarketPriceInput(fund.instrument_id, date(2025, 11, 29), ExactValue("100.5"), "EUR", "test",
+                                                      fetched, "complete"))
+        forecast = self.store.forecast_advance_tax(date(2025, 11, 30))
+        line, = forecast.lines
+        self.assertEqual(line.estimated_advance, R(1, 2) * line.weighted_units, "Schätzung gedeckelt durch Kursplus 0,50")
+        self.assertLess(line.estimated_advance, line.upper_advance)
+        subject, = forecast.subjects
+        self.assertIsNone(subject.upper_tax)
+        self.assertTrue(any("Kirchensteuer" in reason for reason in subject.reasons))
+
+    def test_missing_order_keeps_tax_unknown(self):
+        self._forecast_setup(order=None)
+        subject, = self.store.forecast_advance_tax(date(2025, 11, 30)).subjects
+        self.assertIsNone(subject.upper_tax)
+        self.assertIn("Freistellungsauftrag 2026 nicht erfasst", subject.reasons)
 
 
 if __name__ == "__main__":

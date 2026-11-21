@@ -8851,13 +8851,14 @@ class SQLiteStore:
         finally:
             connection.close()
 
-    def _advance_tax_inputs(self, connection, prices, instrument_id: str, depot_id: str, year: int, currency: str):
+    def _advance_tax_inputs(self, connection, prices, instrument_id: str, depot_id: str, year: int, currency: str,
+                            until: date | None = None):
         """V10-219/220: Eingangsgrößen der Vorabpauschale eines Kalenderjahres für Fonds und Depot (nur lesend).
 
         Liefert (Stücke Jahresende, im Jahr erworbene Tranchen, Kurs Jahresanfang, Kurs Jahresende, Ausschüttungen je
         Anteil, Gründe). Kurse wie die Performance-Brücke (letzter belegter Kurs am/vor dem Stichtag, D5)."""
         reasons: list[str] = []
-        year_end = date(year, 12, 31)
+        year_end = until or date(year, 12, 31)  # V10-220: Prognose bis zum Stichtag
         line = next((item for item in self.get_overview(year_end, (depot_id,)).lines if item.instrument_id == instrument_id), None)
         units = RationalAmount.from_decimal(line.value.text) if line is not None and line.value is not None else None
         if units is None:
@@ -8881,7 +8882,7 @@ class SQLiteStore:
                 reasons.append(f"Kurs zum {day.isoformat()} unbekannt" + (" (andere Währung)" if price is not None else ""))
                 points.append(None)
             else:
-                if price.day < date(day.year, 12, 1):
+                if price.day < day - timedelta(days=31):
                     reasons.append(f"Kurs zum {day.isoformat()} stammt vom {price.day.isoformat()}")
                 points.append(price)
         distributions, distributions_known = RationalAmount(0), True
@@ -8903,6 +8904,132 @@ class SQLiteStore:
                                              / RationalAmount.from_decimal(held.value.text))
         return (units, None if undated else tuple(lots), points[0], points[1],
                 distributions if distributions_known else None, reasons)
+
+    def forecast_advance_tax(self, as_of: date):
+        """V10-220: Vorabpauschale des Kalenderjahres von ``as_of`` (Zufluss am ersten Werktag des Folgejahres).
+
+        Je Fonds/ETF mit Bestand am Stichtag: Obergrenze ohne Deckel und Schätzung mit dem letzten belegten Kurs; je
+        Steuerbezug Summe gegen den Freistellungsauftrag des Zuflussjahres und erwartete Steuer (E2/E4). Nur lesend."""
+        from portman_v10.application.advance_tax import (
+            advance_per_unit, expected_tax_without_church_tax, taxable_after_partial_exemption, weighted_units)
+        from portman_v10.application.contracts import AdvanceTaxForecast, AdvanceTaxForecastLine, AdvanceTaxForecastSubject
+        from portman_v10.infrastructure.performance_bridge import _PriceBook
+        year = as_of.year
+        rates = {rate.tax_year: rate for rate in self.list_base_rates()}
+        base_rate = rates.get(year)
+        accounts, cursor = {}, None
+        while True:
+            page = self.list_accounts(cursor, 500)
+            accounts.update((account.account_id, account) for account in page.items)
+            cursor = page.next_cursor
+            if cursor is None:
+                break
+        connection = self.connect()
+        try:
+            connection.execute("BEGIN")
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            funds = {row[0] for row in connection.execute("SELECT instrument_id FROM instruments WHERE asset_type IN ('ETF','fund')")}
+            prices = _PriceBook(connection)
+            lines = []
+            for line in self.get_overview(as_of).lines:
+                account = accounts.get(line.account_id)
+                if (line.instrument_id not in funds or account is None or account.kind != "position" or line.value is None
+                        or not RationalAmount(0) < RationalAmount.from_decimal(line.value.text)):
+                    continue
+                units, lots, start, estimate, distributions, reasons = self._advance_tax_inputs(
+                    connection, prices, line.instrument_id, line.account_id, year, "EUR", until=as_of)
+                reasons = list(reasons)
+                if base_rate is None:
+                    reasons.append(f"Basiszins {year} nicht gepflegt")
+                upper = estimated = None
+                if start is not None and distributions is not None and base_rate is not None:
+                    rate_value = RationalAmount.from_decimal(base_rate.rate.text)
+                    upper = advance_per_unit(start.price, None, rate_value, distributions)
+                    if estimate is not None:
+                        estimated = advance_per_unit(start.price, estimate.price, rate_value, distributions)
+                weighted = weighted_units(units, lots, year) if units is not None and lots is not None else None
+                upper_total = upper.advance * weighted if upper is not None and weighted is not None else None
+                estimated_total = estimated.advance * weighted if estimated is not None and weighted is not None else None
+                characteristic = self.get_fund_characteristic(line.instrument_id, date(year + 1, 1, 1))
+                if characteristic is None:
+                    reasons.append("Teilfreistellungsquote nicht bestätigt")
+                quota = characteristic.partial_exemption_rate if characteristic is not None else None
+                quota_value = RationalAmount.from_decimal(quota.text) if quota is not None else None
+                lines.append(AdvanceTaxForecastLine(
+                    line.account_id, line.instrument_id, units, weighted, start.price if start else None,
+                    start.day if start else None, estimate.price if estimate else None, estimate.day if estimate else None,
+                    base_rate.rate if base_rate else None, distributions, upper_total, estimated_total, quota,
+                    taxable_after_partial_exemption(upper_total, quota_value) if upper_total is not None and quota_value is not None else None,
+                    taxable_after_partial_exemption(estimated_total, quota_value) if estimated_total is not None and quota_value is not None else None,
+                    tuple(dict.fromkeys(reasons))))
+        finally:
+            connection.close()
+        subjects = []
+        assigned: dict[str, list[str]] = {}
+        all_subjects = []
+        cursor = None
+        while True:
+            page = self.list_tax_subjects(cursor)
+            all_subjects.extend(page.items)
+            cursor = page.next_cursor
+            if cursor is None:
+                break
+        for subject in all_subjects:
+            for account_id in subject.account_ids:
+                assigned.setdefault(account_id, []).append(subject.tax_subject_id)
+        depots_with_lines = {line.depot_account_id for line in lines}
+        groups: dict[str | None, list[str]] = {}
+        for depot_id in sorted(depots_with_lines):
+            owners = assigned.get(depot_id, [])
+            groups.setdefault(owners[0] if len(owners) == 1 else None, []).append(depot_id)
+        by_id = {subject.tax_subject_id: subject for subject in all_subjects}
+
+        def total(values):
+            values = list(values)
+            if not values or any(value is None for value in values):
+                return None
+            result = RationalAmount(0)
+            for value in values:
+                result = result + value
+            return result
+
+        for subject_id, depot_ids in sorted(groups.items(), key=lambda item: (item[0] is None, item[0] or "")):
+            subject = by_id.get(subject_id)
+            reasons = []
+            members = [line for line in lines if line.depot_account_id in depot_ids]
+            upper_taxable = total(line.upper_taxable for line in members)
+            estimated_taxable = total(line.estimated_taxable for line in members)
+            if any(line.upper_taxable is None for line in members):
+                reasons.append("Mindestens ein Fonds ohne berechenbaren steuerpflichtigen Betrag")
+            available = None
+            if subject is None:
+                reasons.append("Depot keinem oder mehreren Steuerbezügen zugeordnet")
+            else:
+                summary = self.get_tax_summary(subject.tax_subject_id, year + 1)
+                available = summary.available if summary.order is not None else None
+                if summary.order is None:
+                    reasons.append(f"Freistellungsauftrag {year + 1} nicht erfasst")
+                elif available is None and not summary.consumptions:
+                    # Vor dem Zufluss (erster Werktag des Folgejahres) ist der Auftrag des Zuflussjahres meist unberührt.
+                    available = summary.order.amount
+                    reasons.append(f"Freistellungsauftrag {year + 1} ohne belegten Verbrauch – voller Auftrag angesetzt")
+                elif available is None:
+                    reasons.append(f"Verfügbarer Freistellungsauftrag {year + 1} unbekannt")
+            upper_tax = estimated_tax = None
+            if subject is not None and not subject.no_church_tax:
+                reasons.append("Kirchensteuerpflicht: Satz nicht erfasst, erwartete Steuer unbekannt")
+            elif available is not None:
+                exemption = RationalAmount.from_decimal(available.text)
+                upper_tax = expected_tax_without_church_tax(upper_taxable, exemption) if upper_taxable is not None else None
+                estimated_tax = expected_tax_without_church_tax(estimated_taxable, exemption) if estimated_taxable is not None else None
+            cash_accounts = tuple(sorted({accounts[depot].reference_account_id for depot in depot_ids
+                                          if depot in accounts and accounts[depot].reference_account_id}))
+            if not cash_accounts:
+                reasons.append("Kein Referenzkonto: Belastung unbekannt (bei FNZ Verkauf von Fondsanteilen)")
+            subjects.append(AdvanceTaxForecastSubject(
+                subject_id, subject.bank_owner_context if subject else "ohne eindeutigen Steuerbezug", tuple(depot_ids),
+                upper_taxable, estimated_taxable, available, upper_tax, estimated_tax, cash_accounts, tuple(reasons)))
+        return AdvanceTaxForecast(year, year + 1, as_of, tuple(lines), tuple(subjects), revision)
 
     def recalculate_advance_tax(self, tax_year: int):
         """V10-219: Rückrechnung aller belegten Vorabpauschalen mit Zufluss im Steuerjahr (Kalenderjahr = Zuflussjahr − 1)."""

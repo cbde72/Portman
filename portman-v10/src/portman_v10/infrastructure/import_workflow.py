@@ -248,6 +248,9 @@ class ImportWorkflow:
     def recalculate_advance_tax(self, tax_year: int):
         return self.store.recalculate_advance_tax(tax_year)
 
+    def forecast_advance_tax(self, as_of):
+        return self.store.forecast_advance_tax(as_of)
+
     def apply_capital_action(self, value, expected_data_revision=None):
         return self.store.apply_capital_action(value, expected_data_revision)
 

@@ -561,6 +561,11 @@ class FakeService:
         from portman_v10.application.contracts import AdvanceTaxRecalculation
         return AdvanceTaxRecalculation(tax_year, (), self.data_revision)
 
+    def forecast_advance_tax(self, as_of: date):
+        """Fake ohne Kurs- und Tranchenmodell: keine Prognosezeilen."""
+        from portman_v10.application.contracts import AdvanceTaxForecast
+        return AdvanceTaxForecast(as_of.year, as_of.year + 1, as_of, (), (), self.data_revision)
+
     def list_base_rates(self) -> tuple[BaseRate, ...]:
         return tuple(value for _year, value in sorted(self.base_rates.items()))
 

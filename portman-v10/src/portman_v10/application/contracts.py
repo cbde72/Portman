@@ -393,6 +393,59 @@ class AdvanceTaxCheck:
 
 
 @dataclass(frozen=True, slots=True)
+class AdvanceTaxForecastLine:
+    """V10-220: Prognose der Vorabpauschale des laufenden Kalenderjahres je Fonds und Depot (berechnet, nicht belegt).
+
+    ``upper_*`` = Obergrenze ohne Deckel (nur bisherige Ausschüttungen), ``estimated_*`` = Schätzung mit dem letzten
+    belegten Kurs als Jahresendkurs (Kursdatum ``price_estimate_date``). Stücke: heutiger Bestand bis Jahresende."""
+    depot_account_id: str
+    instrument_id: str
+    units: RationalAmount | None
+    weighted_units: RationalAmount | None
+    price_start: RationalAmount | None
+    price_start_date: date | None
+    price_estimate: RationalAmount | None
+    price_estimate_date: date | None
+    base_rate: ExactValue | None
+    distributions_per_unit: RationalAmount | None
+    upper_advance: RationalAmount | None
+    estimated_advance: RationalAmount | None
+    partial_exemption_rate: ExactValue | None
+    upper_taxable: RationalAmount | None
+    estimated_taxable: RationalAmount | None
+    reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class AdvanceTaxForecastSubject:
+    """Summe je Steuerbezug (Bank/Inhaber) gegen den Freistellungsauftrag des Zuflussjahres und erwartete Steuer.
+
+    Summen nur, wenn alle Zeilen bekannt sind (sonst None). Steuer: KapSt 25 % und Soli 5,5 % auf den die Freistellung
+    übersteigenden Betrag; mit Kirchensteuerpflicht unbekannt (Satz nicht erfasst). ``cash_account_ids``: Referenz-
+    konten der Depots, über die die Steuer im Januar belastet wird (leer = keine Angabe, z. B. Anteilsverkauf bei FNZ)."""
+    tax_subject_id: str | None
+    label: str
+    depot_account_ids: tuple[str, ...]
+    upper_taxable: RationalAmount | None
+    estimated_taxable: RationalAmount | None
+    exemption_available: ExactValue | None
+    upper_tax: RationalAmount | None
+    estimated_tax: RationalAmount | None
+    cash_account_ids: tuple[str, ...]
+    reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class AdvanceTaxForecast:
+    calendar_year: int
+    accrual_year: int
+    as_of: date
+    lines: tuple[AdvanceTaxForecastLine, ...]
+    subjects: tuple[AdvanceTaxForecastSubject, ...]
+    data_revision: int
+
+
+@dataclass(frozen=True, slots=True)
 class AdvanceTaxRecalculation:
     tax_year: int
     checks: tuple[AdvanceTaxCheck, ...]
@@ -2457,6 +2510,7 @@ class ApplicationService(Protocol):
     def save_base_rate(self, value: BaseRateInput) -> BaseRate: ...
     def list_base_rates(self) -> tuple[BaseRate, ...]: ...
     def recalculate_advance_tax(self, tax_year: int) -> AdvanceTaxRecalculation: ...
+    def forecast_advance_tax(self, as_of: date) -> AdvanceTaxForecast: ...
     def save_market_price(self, value: MarketPriceInput) -> MarketPrice: ...
     def get_market_values(self, as_of: date, account_ids: tuple[str, ...] = ()) -> MarketValueReport: ...
     def save_exchange_rate(self, value: ExchangeRateInput) -> ExchangeRate: ...

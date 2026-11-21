@@ -63,6 +63,19 @@ def taxable_after_partial_exemption(advance: RationalAmount, rate: RationalAmoun
     return advance * (RationalAmount(1) - rate)
 
 
+CAPITAL_GAINS_TAX_RATE = RationalAmount(1, 4)
+SOLIDARITY_RATE = RationalAmount(55, 1000)
+
+
+def expected_tax_without_church_tax(taxable: RationalAmount, exemption_available: RationalAmount) -> RationalAmount:
+    """KapSt 25 % zuzüglich Soli 5,5 % der KapSt auf den Teil über der verfügbaren Freistellung (ohne Kirchensteuer)."""
+    base = taxable - exemption_available
+    if not ZERO < base:
+        return ZERO
+    capital_gains = base * CAPITAL_GAINS_TAX_RATE
+    return capital_gains + capital_gains * SOLIDARITY_RATE
+
+
 def compare(computed: RationalAmount | None, stated: str | None) -> tuple[RationalAmount | None, str]:
     """Abweichung berechnet − belegt und Einstufung: match (≤ 0,01), rounding (≤ 0,10), deviation, unknown."""
     if computed is None or stated is None:
