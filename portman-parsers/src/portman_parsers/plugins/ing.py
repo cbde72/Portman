@@ -55,11 +55,12 @@ TOTALS = {
     "vorabpauschale": re.compile(r"Gesamtbetrag\s+zu\s+Ihren\s+(?:Lasten|Gunsten)\s+([A-Z]{3})\s*-?\s*(" + AMOUNT + r")"),
     "steuerverrechnung": re.compile(r"Erstattung/Belastung\s*\(-\)\s+(-)?\s*(" + AMOUNT + r")"),
 }
-TAXES = {
-    "CAPITAL_GAINS_TAX": re.compile(r"Kapitalertragsteuer[^\n]*?EUR\s*-?\s*(" + AMOUNT + r")"),
-    "SOLIDARITY_SURCHARGE": re.compile(r"Solidaritätszuschlag[^\n]*?EUR\s*-?\s*(" + AMOUNT + r")"),
-    "CHURCH_TAX": re.compile(r"Kirchensteuer[^\n]*?EUR\s*-?\s*(" + AMOUNT + r")"),
-}
+# 4.50: Steuerzeilen von Abrechnung, Vorabpauschale und Steuerverrechnung zeilenweise. Gemeinschaftsdepot: je Inhaber eine
+# Zeile „KapSt anteilig 50,00 % 25,00% EUR …“ bzw. „Solidaritätszuschlag 5,50 % EUR …“ – jede Zeile ist ein eigener Abzug.
+TAX_KINDS = ("CAPITAL_GAINS_TAX", "SOLIDARITY_SURCHARGE", "CHURCH_TAX")
+TAX_LINE = re.compile(
+    r"(?m)^[ \t]*(KapSt|Kapitalertragsteuer|Solidaritätszuschlag|Kirchensteuer)\b(?!-)[^\n]*?EUR[ \t]*-?[ \t]*(" + AMOUNT + r")[ \t]*$"
+)
 DIVIDEND_TAX_LINE = re.compile(
     r"(?m)^[ \t]*(KapSt|Kapitalertragsteuer|Solidaritätszuschlag|Soli|Kirchensteuer|KiSt)\b(?!-)[^\n]*?EUR[ \t]+(" + AMOUNT + r")[ \t]*$"
 )
@@ -511,13 +512,15 @@ class IngPlugin:
         return event, tuple(issues)
 
     def _taxes(self, text, ev):
-        components, ids = [], []
-        for kind, pattern in TAXES.items():
-            match = pattern.search(text)
-            if match and number(match.group(1)):
-                components.append(TaxComponent(kind, number(match.group(1)), "EUR"))
-                ids.append(ev("tax", match.group(0))[0])
-        return tuple(components), tuple(ids)
+        found = []
+        for match in TAX_LINE.finditer(text):
+            label = match.group(1)
+            kind = "CAPITAL_GAINS_TAX" if label.startswith("Kap") else "SOLIDARITY_SURCHARGE" if label.startswith("Soli") else "CHURCH_TAX"
+            if number(match.group(2)):
+                found.append((kind, number(match.group(2)), ev("tax", match.group(0).strip())[0]))
+        found.sort(key=lambda item: TAX_KINDS.index(item[0]))  # stabil: Zeilenfolge je Steuerart bleibt erhalten
+        components = tuple(TaxComponent(kind, amount, "EUR") for kind, amount, _ in found)
+        return components, tuple(dict.fromkeys(evidence_id for _, _, evidence_id in found))
 
     def _tax_event(self, event_id, depot_id, isin, booked, valued, cash_id, components, tax_evs, kind, taxable=None):
         if not components:

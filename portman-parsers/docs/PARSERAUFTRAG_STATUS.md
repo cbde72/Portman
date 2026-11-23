@@ -564,3 +564,10 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - [x] API: `TaxEvent.creditable_foreign_tax` + `creditable_foreign_tax_evidence_ids` (optional); Schema `1.19.0`, `1.18.0` wird mit „unbekannt“ normalisiert; Fundstellenprüfung in `validation/consistency.py`.
 - [x] ING `dividendengutschrift`: „Anrechenbare ausländische Quellensteuer x EUR“ der Rückseite.
 - Prüfung: Parsersuite 488 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.26.0`.
+
+## Parser 0.26.1 – ING-Abrechnung Gemeinschaftsdepot: anteilige Steuern (4.50, 23. November 2026)
+
+- [x] `ing.py` `_taxes` (Kauf/Verkauf, Vorabpauschale, Steuerverrechnung) liest Steuerzeilen zeilenweise: „KapSt anteilig …“ wird als Kapitalertragsteuer erkannt, jede Zeile je Inhaber ist ein eigener Abzug.
+- Vorher: nur das Wort „Kapitalertragsteuer“ und je Steuerart der erste Treffer; die übrigen Steuern landeten als „Provision“ in der Gebühr (Hinweis `ING_ENTGELT_UEBERNOMMEN`).
+- Lokaler Korpus (nur Kennzahlen): 702 ING-Belege; geändert genau 2 Verkäufe aus dem Gemeinschaftsdepot (Gebühr jetzt die belegte Provision, KapSt/Soli je zweimal), Parse-Fehler unverändert 38.
+- Prüfung: Parsersuite 490 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber.

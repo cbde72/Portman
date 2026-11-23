@@ -53,6 +53,25 @@ def test_trade_tax_is_not_counted_as_fee():
     assert event.tax_events[0].actually_withheld_tax == Decimal("0.50")
 
 
+def test_joint_depot_sale_reads_each_proportional_tax_line_4_50():
+    """4.50: Gemeinschaftsdepot – je Inhaber „KapSt anteilig …“ und Soli; die Provision bleibt die belegte Provision."""
+    text = (FIXTURES / "verkauf" / "current-v1" / "source.txt").read_text(encoding="utf-8")
+    text = text.replace("Provision EUR 1,00\nEndbetrag zu Ihren Gunsten EUR 99,00", "\n".join((
+        "KapSt anteilig 50,00 % 25,00% EUR 5,00", "Solidaritätszuschlag 5,50 % EUR 0,27",
+        "KapSt anteilig 50,00 % 25,00% EUR 5,00", "Solidaritätszuschlag 5,50 % EUR 0,27",
+        "Provision EUR 1,00", "Endbetrag zu Ihren Gunsten EUR 88,46")))
+    document = source(text, "ing-verkauf-gemeinschaft")
+    registry = default_registry()
+    result = registry.parse(document, registry.select(document))
+    assert not [issue for issue in validate_parsed_document(result) if issue.severity.value == "ERROR"]
+    event = result.events[0]
+    assert [fee.amount for fee in event.fee_events] == [Decimal("1.00")]
+    assert [(item.kind, item.amount) for tax in event.tax_events for item in tax.components] == [
+        ("CAPITAL_GAINS_TAX", Decimal("5.00")), ("CAPITAL_GAINS_TAX", Decimal("5.00")),
+        ("SOLIDARITY_SURCHARGE", Decimal("0.27")), ("SOLIDARITY_SURCHARGE", Decimal("0.27"))]
+    assert event.tax_events[0].actually_withheld_tax == Decimal("10.54")
+
+
 def test_unreconciled_advance_tax_is_rejected():
     text = (FIXTURES / "vorabpauschale" / "current-v1" / "source.txt").read_text(encoding="utf-8")
     document = source(text.replace("2,63", "9,99"))
