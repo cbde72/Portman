@@ -571,3 +571,9 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - Vorher: nur das Wort „Kapitalertragsteuer“ und je Steuerart der erste Treffer; die übrigen Steuern landeten als „Provision“ in der Gebühr (Hinweis `ING_ENTGELT_UEBERNOMMEN`).
 - Lokaler Korpus (nur Kennzahlen): 702 ING-Belege; geändert genau 2 Verkäufe aus dem Gemeinschaftsdepot (Gebühr jetzt die belegte Provision, KapSt/Soli je zweimal), Parse-Fehler unverändert 38.
 - Prüfung: Parsersuite 490 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber.
+
+## Parser 0.26.2 – comdirect-Finanzreport 2009: Lastschrift-ID ist keine Buchungsreferenz (4.51, 23. November 2026)
+
+- [x] Historische Finanzreport-Layouts: Die Zeile „ID <Nummer> / <Nummer>“ einer Lastschrift ist eine wiederkehrende Gläubiger-/Kundenkennung (jeden Monat gleich) und wird nicht mehr als `bank_reference` gelesen; sie bleibt im Verwendungszweck.
+- Lokaler Korpus (nur Kennzahlen): 1.430 comdirect-Belege; geändert genau 4 Lastschriften (Reports Februar/März 2009), Referenz jetzt `MISSING`; keine neuen Fehler.
+- Prüfung: Parsersuite 491 bestanden; Ruff sauber.

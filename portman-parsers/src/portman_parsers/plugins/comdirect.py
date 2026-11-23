@@ -933,6 +933,7 @@ FR_BOOKING_AMOUNT_TAIL=re.compile(r"^(?P<purpose>.+?)\s+(?P<amount>[+-]"+A+r")$"
 # Spaltenlayout 2010–2014: Betragsspalte ohne Leerzeichen am Empfängertext ("-46,00VISA-…").
 FR_BOOKING_AMOUNT_LEAD=re.compile(r"^(?P<amount>[+-]\d{1,3}(?:\.\d{3})*,\d{2})(?P<purpose>(?=.*[A-Za-zÄÖÜäöü%])[^\s,.].*)$")
 FR_BANK_BOOKING_REFERENCE=re.compile(r"^[A-Z0-9]{8,}/\d{1,8}$",re.I)
+FR_LEGACY_CREDITOR_ID=re.compile(r"ID\s+\d+\s*/\s*\d+")
 FR_SECURITY_LABEL=re.compile(r"^WPKNR:\s*(?P<wkn>[A-Z0-9]{6})(?:\s+ISIN:\s*(?P<isin>.*))?$",re.I)
 FR_DATE_LINE=re.compile(r"^"+D+r"$")
 FR_ROW=re.compile(r"^("+D+r")(?:\s+("+D+r"))?\s+(.*?)\s+([+-]"+A+r")$")
@@ -1295,7 +1296,10 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
    is_visa=bool(FR_VISA_HEADING.match(name))
    original_amount=MissingValue.UNKNOWN; original_currency=MissingValue.UNKNOWN
    original_ev=None; exchange_rates=()
-   reference_candidates=[line.strip() for line in body_lines if re.fullmatch(r"[A-Z0-9]{8,32}/\d{1,8}",re.sub(r"\s+","",line.strip()),re.I)]
+   # 4.51: „ID <Nummer> / <Nummer>“ einer Lastschrift ist eine wiederkehrende Gläubiger-/Kundenkennung (jeden Monat gleich),
+   # keine Buchungsreferenz; sie bleibt Verwendungszweck.
+   reference_candidates=[line.strip() for line in body_lines if re.fullmatch(r"[A-Z0-9]{8,32}/\d{1,8}",re.sub(r"\s+","",line.strip()),re.I)
+                         and not FR_LEGACY_CREDITOR_ID.fullmatch(line.strip())]
    reference=reference_candidates[0] if len(reference_candidates)==1 else None
    if is_visa:
     foreign=re.search(r"Betrag\s*:\s*([+-]?"+A+r")\s+([A-Z]{3})",purpose,re.I)
@@ -1513,7 +1517,8 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
    body_lines=block["body"]
    reference=FR_DIRECT_DEBIT_REFERENCE.match("\n".join(body_lines))
    reference_value=re.sub(r"\s+","",reference.group(1)) if reference else None
-   reference_lines=[line for line in body_lines if FR_BANK_BOOKING_REFERENCE.fullmatch(re.sub(r"\s+","",line))]
+   reference_lines=[line for line in body_lines if FR_BANK_BOOKING_REFERENCE.fullmatch(re.sub(r"\s+","",line))
+                    and not FR_LEGACY_CREDITOR_ID.fullmatch(line.strip())]  # 4.51: Gläubiger-/Kundenkennung
    reference_pair=None
    for pair_index in range(len(body_lines)-1):
     first_ref=re.sub(r"\s+","",body_lines[pair_index]).upper()

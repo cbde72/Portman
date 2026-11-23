@@ -1006,3 +1006,25 @@ def test_account_section_contract_is_present_across_finanzreport_layout_families
     assert not any(issue.code == "BALANCE_MISMATCH" for issue in result.issues)
     restored = normalize_result_payload(json.loads(result.to_json()))
     assert restored["account_sections"][0]["section_id"] == section.section_id
+
+
+def test_legacy_direct_debit_creditor_id_is_purpose_not_bank_reference_4_51():
+    """4.51: „ID <Nummer> / <Nummer>“ wiederholt sich jeden Monat (Gläubiger-/Kundenkennung) und ist keine Buchungsreferenz."""
+    text = """comdirect
+Finanzreport Nr. 1 per 31.12.2008
+""" + _hinweis(Girokonto=IBAN_GIRO) + """
+Girokonto
+Buchungstag
+Valuta
+Alter Saldo 01.12.2008 100,00
+Lastschrift Einzug 02.12.2008 02.12.2008 -17,00
+MUSTER LOTTERIE DEZ 08
+ID 123456789 / 1234567
+LOS NR 111122223333
+Neuer Saldo 31.12.2008 83,00
+"""
+    result = _parse(text)
+    event = result.events[0]
+    assert event.bank_reference_status == "MISSING"
+    assert event.purpose == "MUSTER LOTTERIE DEZ 08 ID 123456789 / 1234567 LOS NR 111122223333"
+    assert not [issue for issue in result.issues if issue.severity.value == "ERROR"]
