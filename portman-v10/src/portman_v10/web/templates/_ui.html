@@ -71,7 +71,7 @@
         <td class="amount">{{ _money(row.price) }}<br><small>{{ row.price_date or "–" }}</small></td>
         <td>{{ row.market_value.currency if row.market_value else "–" }}</td>
         <td class="amount">{{ _money(row.market_value) }}<br><small>{{ _money(row.accrued_interest) }}</small></td>
-        <td class="amount">{{ _money(row.purchase_value) }}<br><small>{{ _money(row.entry_price) }}{% if row.entry_price %} · {{ 'Beleg' if row.entry_price_source == 'reported' else 'berechnet' }}{% endif %}</small></td>
+        <td class="amount">{{ _money(row.purchase_value) }}<br><small>{{ _money(row.entry_price) }}{% if row.entry_price %} · {{ 'Beleg' if row.entry_price_source == 'reported' else 'berechnet' }}{% endif %}{% if row.entry_basis %} · {% if row.entry_document_url %}<a href="{{ row.entry_document_url }}">{{ row.entry_basis }}</a>{% else %}{{ row.entry_basis }}{% endif %}{% endif %}</small></td>
         <td class="amount">{{ _money(row.gain_loss) }}</td>
         <td>{% if row.document_url %}<a href="{{ row.document_url }}" target="_blank" rel="noopener">Reportbeleg</a>{% endif %}</td>
       </tr>

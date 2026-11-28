@@ -11,6 +11,7 @@ from portman_v10.application.contracts import (ApplicationError, CapitalAction, 
                                                ExactValue)
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import canonical_decimal, sum_decimal_text
+from portman_v10.infrastructure.sqlite_store import _EXPORT_REPORT_SQL
 
 _KINDS = ("split", "reverse_split", "exchange", "merger", "spin_off")
 
@@ -166,17 +167,20 @@ def suggest_capital_actions(store, account_id: str) -> tuple[CapitalActionSugges
         if connection.execute("SELECT 1 FROM accounts WHERE account_id=? AND kind='position'", (account_id,)).fetchone() is None:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Depot nicht gefunden")
         days: dict[str, dict[str, str | None]] = {}
+        # Nutzerentscheidung 28. November 2026: Reports vom Tagesende haben am selben Stichtag Vorrang vor CSV-Exporten.
+        by_kind: dict[tuple[str, str], dict[bool, set]] = {}
         for row in connection.execute(
-                "SELECT s.as_of,s.report_id,p.instrument_id,portman_sum_decimal(p.quantity_decimal) quantity "
+                "SELECT s.as_of,s.report_id,p.instrument_id,portman_sum_decimal(p.quantity_decimal) quantity,"
+                + _EXPORT_REPORT_SQL.format(alias="s") + " is_export "
                 "FROM depot_report_snapshots s JOIN depot_report_positions p ON p.report_id=s.report_id "
                 "WHERE s.depot_account_id=? AND s.complete=1 GROUP BY s.report_id,p.instrument_id ORDER BY s.as_of",
                 (account_id,)):
-            holdings = days.setdefault(row["as_of"], {})
             quantity = canonical_decimal(row["quantity"]) if row["quantity"] is not None else None
-            if row["instrument_id"] in holdings and holdings[row["instrument_id"]] != quantity:
-                holdings[row["instrument_id"]] = None  # widersprüchliche Reports am selben Tag
-            else:
-                holdings[row["instrument_id"]] = quantity
+            by_kind.setdefault((row["as_of"], row["instrument_id"]), {}).setdefault(bool(row["is_export"]), set()).add(quantity)
+        for (day, instrument_id), kinds in sorted(by_kind.items()):
+            quantities = kinds.get(False) or kinds[True]
+            # widersprüchliche Reports derselben Art am selben Tag schließen das Wertpapier für diesen Tag aus
+            days.setdefault(day, {})[instrument_id] = next(iter(quantities)) if len(quantities) == 1 else None
         # Vollständige Reports ohne Positionen (leeres Depot) zählen als Stichtag mit leerem Bestand.
         for row in connection.execute("SELECT as_of FROM depot_report_snapshots WHERE depot_account_id=? AND complete=1",
                                       (account_id,)):

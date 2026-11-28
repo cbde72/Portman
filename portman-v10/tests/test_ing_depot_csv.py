@@ -8,7 +8,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from portman_v10.application.contracts import AccountIdentifier, AccountInput, CommitImport, DocumentUpload, ImportStart, InstrumentInput
+from portman_v10.application.contracts import (
+    AccountIdentifier, AccountInput, CommitImport, ConflictDecision, DocumentUpload, ImportStart, InstrumentInput,
+)
 from portman_v10.domain.values import ExactValue
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
@@ -118,6 +120,38 @@ class IngDepotCsvTests(unittest.TestCase):
         after_sale = self.workflow.get_depot_holdings(date(2026, 11, 18), (self.depot.account_id,))
         self.assertNotIn(sap_id, [item.instrument_id for item in after_sale.items], "laut Report und Buchungen 0 → keine Zeile")
         self.assertEqual(next(item for item in after_sale.totals if item.metric == "market_value").amount.text, "125")
+
+    def test_same_day_pdf_report_sets_quantity_and_csv_export_supplies_entry_price(self, _link):
+        """Nutzerentscheidung 28. November 2026: Am selben Stichtag bestimmt der Report vom Tagesende (PDF) die
+        Stückzahl; der CSV-Export (im Tagesverlauf gezogen) liefert den Einstand, mit seiner eigenen Stückzahl als Bezug."""
+        from synthetic_pdf import make_text_pdf
+        statement = ("ING-DiBa\nDepotauszug per 03.11.2026\nDirekt-Depot Nr.: 1234567890\n"
+                     "3 Stück BASF SE NA O.N. 50,00 EUR 150,00 EUR\nISIN (WKN): DE000BASF111 (BASF11)\n"
+                     "Gesamtkurswert 150,00 EUR\nAnzahl Posten: 1\n")
+        csv_upload = None
+        for name, content in (("depotauszug.pdf", make_text_pdf(statement)), ("depotuebersicht.csv", EXPORT.format(total="125").encode("utf-8"))):
+            uploaded, job, preview = self._preview(content, name=name)
+            for item in preview.items:
+                state = next(value for value in self.workflow.get_import_review_state(job.import_id).items
+                             if value.candidate_id == item.candidate_id)
+                if state.decision is None and not state.resolved and "accept" in state.allowed_actions:
+                    preview = self.workflow.resolve_import_item(
+                        job.import_id, ConflictDecision(item.candidate_id, "accept", candidate_revision=item.revision), preview.revision)
+            self.assertTrue(self.workflow.get_import_review_state(job.import_id).commit_ready, name)
+            self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "same-day-" + name))
+            csv_upload = uploaded if name.endswith(".csv") else csv_upload
+        holding = self.workflow.get_depot_holdings(date(2026, 11, 3), (self.depot.account_id,)).items[0]
+        self.assertEqual((holding.status, holding.report_quantity, holding.current_quantity),
+                         ("reported", RationalAmount(3), RationalAmount(3)))
+        self.assertEqual((holding.entry_price, holding.entry_price_source, holding.entry_basis_quantity, holding.entry_document_id),
+                         (RationalAmount(40001, 1000), "reported", RationalAmount(5, 2), csv_upload.document.document_id))
+        later = self.workflow.get_depot_holdings(date(2026, 11, 10), (self.depot.account_id,)).items[0]
+        self.assertEqual((later.status, later.current_quantity), ("calculated", RationalAmount(3)),
+                         "kein „unbekannt“ nach dem Stichtag: der Tagesend-Report trägt den Bestand weiter")
+        page = create_app(self.workflow, profile="test-web").test_client().get(
+            f"/depot-bestand?date=2026-11-03&depot={self.depot.account_id}", base_url=BASE_URL).get_data(as_text=True)
+        self.assertIn("Stand CSV-Export, 2.5 Stück", page)  # Format wie die Stückspalte
+        self.assertIn(f"/documents/{csv_upload.document.document_id}", page)
 
     def test_reimport_with_reordered_positions_enriches_prices_by_parser_position_id(self, _link):
         self.store.save_instrument(InstrumentInput("SAP SE", "stock", isin="DE0007164600"), None)

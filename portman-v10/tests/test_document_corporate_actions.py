@@ -228,6 +228,26 @@ class DocumentCorporateActionTest(unittest.TestCase):
         self.assertEqual(str(self._holding(date(2026, 3, 6), old)), "0")
         self.assertEqual(str(self._holding(date(2026, 3, 6), new)), "5")
 
+    def test_exchange_booking_and_pairing_fail_together_n3(self):
+        """Prüfbefund N3: Scheitert die Paarung (hier: Ausgang verweist auf einen fehlenden Beleg), bleibt auch der
+        Eingang ungebucht – kein gebuchter Umtausch mit ungepaartem Gegenbeleg."""
+        old = self.store.save_instrument(InstrumentInput("Muster PLC alt", "security", isin="IE00BZ12WP82"), None)
+        self.store.save_instrument(InstrumentInput("Muster PLC neu", "security", isin="IE000S9YS762"), None)
+        self._import(EXCHANGE_STATEMENT, "umtausch-report.pdf", "umtausch-report")
+        self._import(EXCHANGE_OUT, "umtausch-aus.pdf", "umtausch-aus")
+        connection = self.store.connect()
+        try:
+            connection.execute("PRAGMA foreign_keys = OFF")
+            connection.execute("UPDATE document_corporate_actions SET document_id='fehlender-beleg' WHERE action_type='EXCHANGE_OUT'")
+            connection.commit()
+        finally:
+            connection.close()
+        with self.assertLogs("portman_v10", level="ERROR"):
+            self._import(EXCHANGE_IN, "umtausch-ein.pdf", "umtausch-ein")
+        self.assertEqual([value[:2] for value in self._exchange_records().values()], [(0, 0), (0, 0)])
+        self.assertEqual(self.workflow.list_capital_actions(self.depot.account_id), ())
+        self.assertEqual(str(self._holding(date(2026, 3, 6), old)), "12.32")
+
     def test_exchange_with_contradicting_ratio_stays_open_4_59(self):
         self.store.save_instrument(InstrumentInput("Muster PLC alt", "security", isin="IE00BZ12WP82"), None)
         self.store.save_instrument(InstrumentInput("Muster PLC neu", "security", isin="IE000S9YS762"), None)

@@ -87,15 +87,20 @@ def record_document_actions(connection, import_id: str, items) -> int:
     return count
 
 
+def _wkn_instruments(connection, wkn: str) -> list:
+    """Prüfbefund N4: WKN wie die ISIN-Suche nur in der Standardkennung der Stammdaten, ohne Groß-/Kleinschreibung."""
+    return connection.execute(
+        "SELECT DISTINCT instrument_id FROM instrument_identifiers WHERE provider='instrument' AND lower(identifier_type)='wkn' "
+        "AND lower(context)='standard' AND upper(value)=?", (wkn.strip().upper(),)).fetchall()
+
+
 def _instrument_by_isin_or_wkn(connection, security_id: str):
     """4.61: Baader-Buchungsanzeigen nennen teils nur die WKN (ISIN im Beleg unvollständig); dann eindeutig über die WKN."""
     from portman_v10.infrastructure.transfer_legs import _instrument
 
     if len(security_id) != 6:
         return _instrument(connection, security_id)
-    rows = connection.execute(
-        "SELECT DISTINCT instrument_id FROM instrument_identifiers WHERE provider='instrument' AND lower(identifier_type)='wkn' "
-        "AND value=?", (security_id,)).fetchall()
+    rows = _wkn_instruments(connection, security_id)
     if len(rows) == 1:
         return rows[0][0], None
     return None, (f"Wertpapier mit WKN {security_id} ist in V10 nicht angelegt" if not rows else f"WKN {security_id} ist mehrdeutig")
@@ -176,9 +181,7 @@ def _source_instrument(connection, wkn: str) -> tuple[str | None, str | None]:
     """Quellwertpapier des Spin-offs über die belegte WKN: WKN-Kennung, sonst deutsche ISIN aus der WKN."""
     from portman_v10.infrastructure.transfer_legs import _instrument
 
-    rows = connection.execute(
-        "SELECT DISTINCT instrument_id FROM instrument_identifiers WHERE lower(identifier_type)='wkn' AND upper(value)=?",
-        (wkn.upper(),)).fetchall()
+    rows = _wkn_instruments(connection, wkn)
     if len(rows) == 1:
         return rows[0][0], None
     if len(rows) > 1:
@@ -332,15 +335,18 @@ def apply_document_actions(store) -> int:
         finally:
             connection.close()
         if value is not None:
-            origin_row = pair[0] if pair else row
+            if pair:
+                # Prüfbefund N3: Buchung am Eingang und Paarung mit dem Ausgang in einer Transaktion.
+                incoming, outgoing = pair
+                origin = (incoming["record_id"], incoming["document_id"], outgoing["record_id"], outgoing["document_id"])
+            else:
+                origin = (row["record_id"], row["document_id"])
             try:
-                store.apply_corporate_action(value, None, origin=(origin_row["record_id"], origin_row["document_id"]))
+                store.apply_corporate_action(value, None, origin=origin)
                 booked += 1
             except ApplicationError as error:
                 note = error.message
             else:
-                if pair:
-                    _link_exchange_pair(store, *pair)
                 continue
         with store.transaction() as connection:
             connection.execute("UPDATE document_corporate_actions SET status_note=? WHERE record_id=? AND event_id IS NULL",
@@ -352,19 +358,6 @@ def apply_document_actions(store) -> int:
     return booked
 
 
-def _link_exchange_pair(store, incoming, outgoing) -> None:
-    """Ausgang an die am Eingang gebuchte Umtauschmaßnahme binden (Beleg als Ergänzung an der Buchung)."""
-    with store.transaction() as connection:
-        event_id = connection.execute("SELECT event_id FROM document_corporate_actions WHERE record_id=?",
-                                      (incoming["record_id"],)).fetchone()[0]
-        connection.execute("UPDATE document_corporate_actions SET paired_record_id=? WHERE record_id=?",
-                           (outgoing["record_id"], incoming["record_id"]))
-        connection.execute("UPDATE document_corporate_actions SET paired_record_id=?,status_note=NULL WHERE record_id=?",
-                           (incoming["record_id"], outgoing["record_id"]))
-        if outgoing["document_id"] and not connection.execute(
-                "SELECT 1 FROM event_documents WHERE event_id=? AND document_id=?", (event_id, outgoing["document_id"])).fetchone():
-            connection.execute("INSERT INTO event_documents(event_id,document_id,source_role) VALUES(?,?,'complement')",
-                               (event_id, outgoing["document_id"]))
 
 
 def _import_action_events(connection, import_ids) -> list[str]:

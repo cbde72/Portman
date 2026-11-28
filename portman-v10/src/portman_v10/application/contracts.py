@@ -1730,6 +1730,10 @@ class DepotHolding:
     fifo_cost_status: Literal["known", "unknown", "not_applicable"] = "not_applicable"
     fifo_fees: RationalAmount | None = None
     fifo_fee_currency: str | None = None
+    # Nutzerentscheidung 28. November 2026: Stammt der Einstand aus einem CSV-Export desselben Stichtags (im
+    # Tagesverlauf gezogen), nennt entry_basis_quantity dessen Stückzahl und entry_document_id den Export.
+    entry_basis_quantity: RationalAmount | None = None
+    entry_document_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

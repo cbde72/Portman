@@ -3574,6 +3574,7 @@ def create_app(
                 "depot": row["account"], "wkn": row["wkn"], "ticker": row["ticker"], "isin": row["isin"],
                 "market_value": row["market_value"], "entry_price": row["entry_price"],
                 "entry_price_source": row["entry_price_source"],
+                "entry_basis": row["entry_basis"], "entry_document_url": row["entry_document_url"],
                 "quantity": None if quantity == "Unbekannt" else quantity,
                 "gain_loss": row["gain_loss"],
             })
@@ -3885,6 +3886,11 @@ def create_app(
                 "custody_type": getattr(item, "custody_type", None),
                 "entry_price": _rational_money_view(getattr(item, "entry_price", None), getattr(item, "entry_price_currency", None)),
                 "entry_price_source": getattr(item, "entry_price_source", None),
+                # Nutzerentscheidung 28. November 2026: Einstand aus dem CSV-Export desselben Stichtags.
+                "entry_basis": (f"Stand CSV-Export, {_quantity_text(item.entry_basis_quantity)} Stück"
+                                if getattr(item, "entry_basis_quantity", None) is not None else None),
+                "entry_document_url": (url_for("open_document", document_id=item.entry_document_id)
+                                       if getattr(item, "entry_document_id", None) else None),
                 "wkn": getattr(item, "security_wkn", None) or _instrument_identity(masters.get(item.instrument_id)).get("wkn"),
                 "price_date": item.price_date.isoformat() if getattr(item, "price_date", None) else None,
                 "fifo_cost": _rational_money_view(getattr(item, "fifo_cost_basis", None), getattr(item, "fifo_cost_currency", None)),

@@ -247,6 +247,21 @@ class IngStatementImportTests(unittest.TestCase):
         self.assertEqual(len(report.created_event_ids), 3)
         self.assertEqual(self._quantity(depot, instrument), [])  # Kaufbeleg bleibt offen, keine Stückbuchung
 
+    def test_parked_purchase_note_is_not_assigned_to_supermarket_or_depot_fee_n2(self, _link):
+        """Prüfbefund N2: „Kaufland“ und „Depotgebühr“ sind kein Wertpapiergeschäft (nur ganze Wörter zählen)."""
+        depot, instrument = self._depot()
+        job, preview, _review = self._import("ing-kauf.pdf", BUY)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "ing-kauf-park"))
+        for index, text in enumerate(("30.05.2026 Lastschrift Kaufland Musterstadt -50,00\n29.05.2026 KAUFLAND FILIALE 0001",
+                                      "30.05.2026 Lastschrift Depotgebühr -50,00\n29.05.2026 ENTGELT 2026")):
+            with self.subTest(text=text.split("\n")[0]):
+                statement = STATEMENT.replace(
+                    "01.06.2026 Wertpapierkauf -50,00\n03.06.2026 WP-ABRECHNUNG 0400000000001 Kauf ISIN DE000BASF111\nBASF SE NA O.N.",
+                    text)
+                job, preview, _review = self._import(f"ing-giro-n2-{index}.pdf", statement)
+                self.workflow.commit_import(CommitImport(job.import_id, preview.revision, f"ing-giro-n2-{index}"))
+                self.assertEqual(self._quantity(depot, instrument), [])  # Kaufbeleg bleibt offen
+
     def test_ing_dividend_note_completes_the_statement_dividend_row(self, _link):
         """V10-138: Dividendengutschrift wird Zweitbeleg der Auszugszeile „Zins/Dividende … ISIN …“, keine zweite Gutschrift."""
         self._depot()

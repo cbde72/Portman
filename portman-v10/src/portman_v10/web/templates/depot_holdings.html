@@ -39,7 +39,7 @@
             {% if show_depot %}<td>{{ row.depot }}</td>{% endif %}
             <td>{{ row.wkn or "–" }}</td><td>{{ row.ticker or "–" }}</td><td>{{ row.isin or "–" }}</td>
             <td class="amount">{{ amount(row.market_value) }}</td>
-            <td class="amount">{{ amount(row.entry_price) }}{% if row.entry_price and row.entry_price_source %}<br><small>{{ "Beleg" if row.entry_price_source == "reported" else "berechnet" }}</small>{% endif %}</td>
+            <td class="amount">{{ amount(row.entry_price) }}{% if row.entry_price and row.entry_price_source %}<br><small>{{ "Beleg" if row.entry_price_source == "reported" else "berechnet" }}</small>{% endif %}{% if row.entry_basis %}<br><small>{% if row.entry_document_url %}<a href="{{ row.entry_document_url }}">{{ row.entry_basis }}</a>{% else %}{{ row.entry_basis }}{% endif %}</small>{% endif %}</td>
             <td class="amount">{{ row.quantity or "Unbekannt" }}</td>
             <td class="amount">{{ amount(row.gain_loss) }}</td>
           </tr>{% endfor %}

@@ -239,6 +239,46 @@ class BaaderStatementTest(unittest.TestCase):
         self.assertEqual(line.value.text, "100")
 
 
+    def test_storno_debit_needs_original_value_date_behind_coupons_dividende_n1(self, _link):
+        """Prüfbefund N1: Ohne ISIN im Auszugstext belegt nur die Valuta hinter „Storno Coupons/Dividende“ den Bezug;
+        dasselbe Datum an anderer Stelle der Zeile genügt nicht."""
+        self.store.save_instrument(InstrumentInput("Muster Inc.", "stock", isin="US0378331005"), None)
+        other_valuta = INCOME_STATEMENT.replace("26.05.2026 Storno Coupons/Dividende 15.05.2026 1,70 - MUSTER INC.",
+                                                "26.05.2026 Storno Coupons/Dividende 14.05.2026 1,70 - MUSTER INC. EX 15.05.2026")
+        for name, text in (("periode-ertrag.pdf", other_valuta), ("dividende.pdf", baader_income())):
+            job, preview, _review = self._import(name, text)
+            self.workflow.commit_import(CommitImport(job.import_id, preview.revision, name))
+        job, preview, _review = self._import("storno.pdf", baader_income(storno=True))
+        self.assertEqual(self.store.dividend_reversal_targets(preview.items[0]), ())
+
+    def test_wkn_lookup_ignores_case_and_non_standard_identifiers_n4(self, _link):
+        """Prüfbefund N4: WKN-Suche wie die ISIN-Suche – nur Standardkennung, ohne Groß-/Kleinschreibung."""
+        from portman_v10.infrastructure.document_actions import _instrument_by_isin_or_wkn
+        bonus = self.store.save_instrument(InstrumentInput("Muster Co. Ltd.", "stock", isin="CNE000000001", wkn="A0M4W9"), None)
+        connection = self.store.connect()
+        try:
+            connection.execute(
+                "INSERT INTO instrument_identifiers(identifier_id,instrument_id,provider,identifier_type,context,value) "
+                "VALUES('fremd-wkn',?,'instrument','wkn','boerse','A0M4W9')", (self.instrument.instrument_id,))
+            self.assertEqual(_instrument_by_isin_or_wkn(connection, "a0m4w9"), (bonus.instrument_id, None))
+        finally:
+            connection.close()
+
+    def test_purchase_without_unique_debit_gets_lot_with_unknown_cost_n5(self, _link):
+        """Prüfbefund N5: Ohne eindeutige Belastung entsteht die Tranche mit unbekanntem Einstand statt gar keiner."""
+        from types import SimpleNamespace
+        self.store.record_opening(OpeningBalanceInput("kaufbestand", self.depot.account_id, date(2026, 6, 2),
+                                                      instrument_id=self.instrument.instrument_id, quantity=ExactValue("2")))
+        position_id, = self._query("SELECT position_id FROM positions WHERE account_id=? AND instrument_id=?",
+                                   self.depot.account_id, self.instrument.instrument_id)[0]
+        quantity = SimpleNamespace(instrument_id=self.instrument.instrument_id, account_id=self.depot.account_id,
+                                   amount=ExactValue("2"), date=date(2026, 6, 2))
+        with self.store.transaction() as connection:
+            self.store._insert_purchase_lot(connection, SimpleNamespace(components=()), quantity, position_id, None, None)
+        self.assertEqual(self._query("SELECT original_quantity_decimal,acquired_on,original_cost_decimal,fee_decimal "
+                                     "FROM acquisition_lots WHERE origin_position_id=?", position_id),
+                         [("2", "2026-06-02", None, None)])
+
     def test_zero_total_sale_books_only_the_quantity_4_61(self, _link):
         """Nutzerentscheidung 24. November 2026: Verkauf 0,001 Stück, Kurswert = Mindermengenzuschlag, Total 0,00 EUR."""
         self.store.record_opening(OpeningBalanceInput("bestand", self.depot.account_id, date(2026, 5, 31),
