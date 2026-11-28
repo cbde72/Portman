@@ -62,8 +62,15 @@ def _reversal_references(event) -> tuple[tuple[str, str], ...]:
     return tuple(references)
 
 
-# V10-170: finvesto-Konto-flex-Auszug ohne Buchungen (Parser 0.15 bricht bei Buchungszeilen ab) ist reine Information.
-V10_INFORMATION_HANDLERS = frozenset({("user.comdirect-ertraege", "kosteninformation_mifid_ii"), ("fnz.finvesto", "kontoauszug")})
+# V10-170: FNZ-Konto-flex-Auszüge liefern gebuchte Cash-Bewegungen samt Anfangs-/Endsaldo.
+# 4.60: Baader-Tagesauszug wiederholt die Buchungen des Periodenauszugs – Information, gebucht wird über den Periodenauszug.
+V10_INFORMATION_HANDLERS = frozenset({("user.comdirect-ertraege", "kosteninformation_mifid_ii"),
+                                      ("user.pbb-direkt", "rechnungsabschluss"), ("user.pbb-direkt", "steuerbescheinigung"),
+                                      ("user.pbb-direkt", "steuerreport"), ("user.pbb-direkt", "steueroptimierung"),
+                                      ("user.pbb-direkt", "archiv"),
+                                      ("baader.pdf", "tageskontoauszug"),
+                                      # 4.55: Verlustverrechnung/Steuerausgleich – nur Steuerinformation (Geld über den Auszug).
+                                      ("baader.pdf", "steuerausgleich"), ("user.ing-wertpapiere", "steuerverrechnung")})
 V10_SALDO_NEUTRAL_TAX_HANDLERS = frozenset({("user.comdirect-ertraege", "investment_ausschuettung")})
 # V10-142: Baader-Vorabpauschale ist Steuerinformation. Die Belastung nennt der Beleg nur als erwartet; gebucht wird
 # sie über den Kontoauszug. Aus diesem Dokumenttyp entsteht daher keine Geld- oder Stückbewegung.
@@ -83,6 +90,13 @@ V10_BOOKING_HANDLER_KINDS = {
     ("comdirect.finanzreport", "finanzreport"): frozenset({"CASH_BOOKING"}),
     # V10-164: ING-Girokontoauszug – tatsächliche Kontobuchungen (Parser 0.14.0).
     ("user.ing-wertpapiere", "girokontoauszug"): frozenset({"CASH_BOOKING"}),
+    # Parserauftrag 4.60: Baader-Perioden-Kontoauszug – tatsächliche Buchungen des Verrechnungskontos.
+    ("baader.pdf", "periodenkontoauszug"): frozenset({"CASH_BOOKING"}),
+    ("user.pbb-direkt", "kontoauszug"): frozenset({
+        "CASH_BOOKING", "INTEREST_CREDIT", "INTEREST_DEBIT", "TAX_REFUND", "TAX_DEBIT", "TRANSFER",
+    }),
+    # V10-170: finvesto Konto-flex-Kontoauszug – tatsächliche Buchungen mit Belegdatum, Valuta und Salden.
+    ("fnz.finvesto", "kontoauszug"): frozenset({"CASH_BOOKING", "TRANSFER"}),
     # V10-138: ING-Abrechnungen nur als Zweitbeleg einer Auszugsbuchung (Geldbewegung bleibt bis dahin „erwartet“).
     ("user.ing-wertpapiere", "kauf"): frozenset({"BUY"}),
     ("user.ing-wertpapiere", "verkauf"): frozenset({"SELL"}),
@@ -94,6 +108,9 @@ V10_BOOKING_HANDLER_KINDS = {
     ("baader.pdf", "depotuebertrag"): frozenset({"TRANSFER_IN"}),
     # V10-170 (Nutzerentscheidungen 16. November 2026): FNZ-VL-Depot; Aufbereitung in _fnz_v10_events.
     ("fnz.finvesto", "umsatzabrechnung"): frozenset({"BUY", "SELL", "DIVIDEND"}),
+    # Parserauftrag 4.53 (Nutzerentscheidung 23. November 2026): Bezugsrechte aus Kapitalerhöhung – Einbuchung und wertlose
+    # Ausbuchung als reine Stückbewegung (keine Tranche, kein Verkauf). Übrige Bestandsveränderungen bleiben Information/Übertrag.
+    ("user.ing-wertpapiere", "bestandsveraenderung"): frozenset({"RIGHTS_ALLOCATION", "RIGHTS_EXPIRY"}),
 }
 V10_UNREFERENCED_CASH_INCOME_HANDLERS = frozenset({
     ("user.comdirect-ertraege", "dividendengutschrift", "DIVIDEND"),
@@ -107,7 +124,7 @@ V10_EXECUTABLE_COMDIRECT_PLUGINS = frozenset({"user.comdirect-ertraege", "comdir
 V10_ADDITIONAL_HANDLERS = frozenset({
     ("baader.pdf", handler_id) for handler_id in (
         "quartalsaufstellung", "jahresdepotauszug", "dividende", "vorabpauschale",
-        "depotuebertrag", "wertpapierabrechnung",
+        "depotuebertrag", "wertpapierabrechnung", "periodenkontoauszug", "tageskontoauszug", "kapitalmassnahme", "steuerausgleich",
     )
 }) | frozenset({
     ("user.ing-wertpapiere", handler_id) for handler_id in (
@@ -116,7 +133,9 @@ V10_ADDITIONAL_HANDLERS = frozenset({
     )
 }) | frozenset({("user.deka-quartalsbericht", "quartalsbericht")}) | frozenset({
     ("fnz.finvesto", handler_id) for handler_id in ("umsatzabrechnung", "depotauszug", "kontoauszug")
-})
+}) | frozenset({("user.pbb-direkt", handler_id) for handler_id in (
+    "kontoauszug", "rechnungsabschluss", "steuerreport", "steuerbescheinigung", "steueroptimierung", "archiv",
+)}) | frozenset({("fnz.finvesto", "vorabpauschale")})
 # Parserauftrag 4.40/4.42 (Nutzerentscheidung 19. November 2026): Thesaurierung sowie ING-Umtausch und „Wertpapier
 # Eingang“ sind reine Information ohne Bestandsbuchung.
 V10_INFORMATION_TYPES = frozenset({"ADVANCE_TAX", "TAX_NOTICE", "MIFID_COST_INFORMATION", "POSITION_SNAPSHOT", "ACCOUNT_SNAPSHOT",
@@ -320,14 +339,15 @@ class PortmanParserAdapter:
         except PackageNotFoundError:
             return None
 
-    def parse_path(self, document_id: str, path: str, name: str, account_hint: str | None = None):
+    def parse_path(self, document_id: str, path: str, name: str, account_hint: str | None = None,
+                   password: str | None = None):
         try:
             # V10-183: CSV-Exporte liest der Parser als Textdokument; die Spaltenlogik liegt im Parserhandler.
-            document = extract_csv(path) if Path(path).suffix.casefold() == ".csv" else extract_pdf(path)
+            document = extract_csv(path) if Path(path).suffix.casefold() == ".csv" else extract_pdf(path, password=password)
         except CsvExtractionError as error:
             raise ApplicationError(ErrorCode.INVALID_DOCUMENT, "CSV ist nicht als UTF-8-Text lesbar") from error
         except PasswordProtectedPdfError as error:
-            raise ApplicationError(ErrorCode.ENCRYPTED_DOCUMENT, "PDF ist verschlüsselt; Passwortgeschützte Dokumente werden derzeit nicht verarbeitet") from error
+            raise ApplicationError(ErrorCode.ENCRYPTED_DOCUMENT, "PDF ist passwortgeschützt. Bitte ein gültiges Kennwort eingeben und den Import erneut starten.") from error
         except DamagedPdfError as error:
             hint = " Die optionale pypdfium2-Textextraktion ist nicht installiert; sie kann bei manchen beschädigten/textarmen PDFs helfen, ist aber keine OCR oder Reparatur." if find_spec("pypdfium2") is None else " Auch der optionale PDFium-Fallback konnte das PDF nicht lesbar aufbereiten."
             raise ApplicationError(ErrorCode.INVALID_DOCUMENT, "PDF ist ungültig, beschädigt oder nicht lesbar." + hint) from error
@@ -442,6 +462,18 @@ class PortmanParserAdapter:
                 candidate_items.append(item)
                 candidate_parser_accounts.append(())
                 continue
+            if handler_key == ("user.ing-wertpapiere", "bestandsveraenderung") and event.kind in {
+                    "STOCK_SPLIT", "SPIN_OFF", "EXCHANGE_IN", "EXCHANGE_OUT"}:
+                item = self._corporate_action_item(item, event, result, "ing")
+                candidate_items.append(item)
+                candidate_parser_accounts.append(())
+                continue
+            # Parserauftrag 4.61: Baader-Split bzw. Bonusaktien – gebucht nach der Übernahme wie bei ING (document_actions).
+            if handler_key == ("baader.pdf", "kapitalmassnahme") and event.kind == "STOCK_SPLIT":
+                item = self._corporate_action_item(item, event, result, "baader bank")
+                candidate_items.append(item)
+                candidate_parser_accounts.append(())
+                continue
             information_event = ((event.kind in V10_INFORMATION_TYPES or saldo_neutral_tax) and not event.cash_movements
                                  or _expected_cash_advance_tax(handler_key, event))
             if not tax_quantity_gap and (information_event or handler_key in V10_INFORMATION_HANDLERS):
@@ -451,7 +483,7 @@ class PortmanParserAdapter:
                 item = replace(item, kind="information", suggested_kind="information", review_status="information",
                                movements=(), account_ids=(),
                                instrument_ids=item.instrument_ids if keeps_instrument else self._information_instrument(item),
-                               missing_fields=(), conflicts=(), disposition="unclassified")
+                               missing_fields=(), missing_codes=(), conflicts=(), disposition="unclassified")
             if not tax_quantity_gap and event.kind not in V10_BOOKING_HANDLER_KINDS.get(handler_key, ()) and item.review_status != "information":
                 reason = "V10-Übernahme für diesen Handler/Vorgangstyp noch nicht implementiert."
                 missing_fields = tuple(dict.fromkeys((*item.missing_fields, reason)))
@@ -501,6 +533,11 @@ class PortmanParserAdapter:
                 price_date = _value(price_date_field.value) if price_date_field is not None else None
                 price_currency_field = getattr(position, "price_currency", None)
                 price_currency = _value(price_currency_field.value) if price_currency_field is not None else None
+                entry_price_field = getattr(position, "entry_price", None)
+                entry_price = _exact(_value(entry_price_field.value)) if entry_price_field is not None else None
+                entry_price_currency_field = getattr(position, "entry_price_currency", None)
+                entry_price_currency = (_value(entry_price_currency_field.value)
+                                        if entry_price_currency_field is not None else None)
                 custody_type_field = getattr(position, "custody_type", None)
                 custody_type = _value(custody_type_field.value) if custody_type_field is not None else None
                 market_value = _exact(_value(position.market_value.value))
@@ -523,6 +560,8 @@ class PortmanParserAdapter:
                     ("accrued_interest", (position.accrued_interest, accrued_interest_currency_field)),
                     ("price", (price_field, price_currency_field)),
                     ("price_date", (price_date_field,)),
+                    ("entry_price", (entry_price_field, entry_price_currency_field)),
+                    ("security_wkn", (getattr(position, "security_wkn", None),)),
                     ("custody_type", (custody_type_field,)),
                 )
                 financial_evidence_ids = tuple(dict.fromkeys(
@@ -562,6 +601,9 @@ class PortmanParserAdapter:
                     financial_evidence=financial_evidence_by_field,
                     security_identifier_type=identifier_type,
                     security_wkn=security_wkn,
+                    entry_price=entry_price,
+                    entry_price_currency=str(entry_price_currency) if entry_price_currency else None,
+                    parser_position_id=str(position.position_id),
                 ))
             snapshot_evidence_ids = tuple(dict.fromkeys((
                 *snapshot.total_value.evidence_ids,
@@ -618,11 +660,18 @@ class PortmanParserAdapter:
                 extraction_preparation_version=preparation_version, report_snapshot=preview_snapshot,
             ))
 
+        # Parserauftrag 4.55: Verlustverrechnung bzw. Jahresstand laut Bank als Informationskandidat (Übernahme speichert ihn).
+        for statement in getattr(result, "loss_offsets", ()):
+            candidate_items.append(self._loss_offset_item(statement, result, detection, document_id, name, preparation_version,
+                                                          evidence_by_id))
+
         balance_checks = ()
         if handler_key in STATEMENT_CASH_HANDLERS:
             balance_checks = self._finanzreport_balance_checks(result, evidence_by_id, account_hint)
 
-        information = information_handler
+        information = information_handler or (
+            handler_key in {("user.pbb-direkt", "kontoauszug"), ("fnz.finvesto", "kontoauszug")} and not result.events
+        )
         status = "information" if information else "needs_review" if document_issues or not result.events or any(item.review_status == "needs_review" for item in candidate_items) else "parsed"
         document_result = ImportDocumentResult(document_id, name, status, detection.document_type, result.plugin_id,
                                                result.plugin_version, result.handler_id, result.schema_version,
@@ -1039,6 +1088,67 @@ class PortmanParserAdapter:
                        movements=(), account_ids=(), missing_fields=(), missing_codes=(), conflicts=(),
                        disposition="unclassified", references=(*item.references, *references), warnings=warnings)
 
+    def _loss_offset_item(self, statement, result, detection, document_id, name, preparation_version, evidence_by_id):
+        """Parserauftrag 4.55: Informationskandidat mit den Belegangaben der Verlustverrechnung (keine Buchung)."""
+        from portman_v10.infrastructure.loss_offsets import LOSS_OFFSET_REFERENCE, statement_payload
+
+        def unique(identifier_type, value):
+            if not isinstance(value, str) or not value or value in {"UNKNOWN", "NOT_FOUND"}:
+                return None
+            matches = self.store.match_account_identifier(identifier_type, None, value)
+            return matches[0] if len(matches) == 1 else None
+
+        account_id = unique("iban", statement.account_iban) or unique("account_number", statement.account_number)
+        depot_account_id = unique("depot_number", statement.depot_number)
+        evidence_ids = tuple(dict.fromkeys((*statement.evidence_ids, *(value for state in statement.pots for value in state.evidence_ids),
+                                            *(value for tax in statement.taxes for value in tax.evidence_ids))))
+        labels = {"LOSS_OFFSET": "Verlustverrechnung", "TAX_ADJUSTMENT": "Steuerausgleichsrechnung",
+                  "TAX_NOTICE_STATE": "Jahresstand laut Steuermitteilung"}
+        return PreviewItem(
+            candidate_id=f"{document_id}:loss-offset:{statement.statement_id}", kind="LOSS_OFFSET", disposition="unclassified",
+            account_ids=tuple(value for value in (account_id, depot_account_id) if value), instrument_ids=(), amounts=(),
+            effective_dates=(statement.as_of,), description=f"{labels.get(statement.source.value, 'Verlustverrechnung')} {statement.tax_year}",
+            document_id=document_id, document_name=name, document_type=detection.document_type,
+            plugin_id=result.plugin_id, plugin_version=result.plugin_version, handler_id=result.handler_id,
+            parser_schema_version=result.schema_version, suggested_kind="information",
+            references=((LOSS_OFFSET_REFERENCE, statement_payload(statement, account_id, depot_account_id)),),
+            source_evidence=tuple(PreviewEvidence(item.evidence_id, item.page_number, item.field, item.excerpt, item.source_ref)
+                                  for evidence_id in evidence_ids if (item := evidence_by_id.get(evidence_id)) is not None),
+            review_status="information", parser_package_version=self.package_version, parser_api_version=self.api_version,
+            extraction_preparation_version=preparation_version)
+
+    def _corporate_action_item(self, item, event, result, bank):
+        """Parserauftrag 4.54: belegter Split/Spin-off → Information mit Belegangaben; gebucht wird nach der Übernahme
+        (``document_actions``), nur wenn Bestand und Verhältnis exakt zur eingebuchten Stückzahl passen."""
+        from portman_v10.infrastructure.document_actions import action_references
+
+        details = event.corporate_action_details
+        movement = event.security_movements[0] if len(event.security_movements) == 1 else None
+        depot = next((value for value in result.depots if movement and value.depot_id == movement.depot_id), None)
+        depot_number = _value(depot.depot_number.value) if depot else None
+        if details is None or movement is None or not depot_number or event.event_date is None:
+            reason = "Kapitalmaßnahme-Beleg unvollständig (Verhältnis, Stückbewegung, Depot oder Datum fehlt)"
+            missing = tuple(dict.fromkeys((*item.missing_fields, reason)))
+            return replace(item, review_status="needs_review", movements=(), account_ids=(), missing_fields=missing,
+                           missing_codes=_missing_codes(missing))
+
+        def text(value):
+            value = _value(value)
+            return None if value is None else value.isoformat() if hasattr(value, "isoformat") else format(value, "f") \
+                if not isinstance(value, str) else value
+
+        # 4.59: Umtausch je Seite (Ein-/Ausgang) mit eigener WKN und Gegen-WKN; die Stückzahl ohne Vorzeichen.
+        exchange = event.kind in {"EXCHANGE_IN", "EXCHANGE_OUT"}
+        references = action_references(
+            event.kind if exchange else details.action_type.value, movement.security_id, format(abs(movement.quantity), "f"),
+            event.event_date.isoformat(), text(details.record_date), text(details.ratio_held), text(details.ratio_received),
+            text(details.source_security_wkn), str(depot_number), _value(event.bank_reference), bank,
+            security_wkn=text(getattr(event, "security_wkn", None)) if exchange else None,
+            target_wkn=text(getattr(details, "target_security_wkn", None)) if exchange else None)
+        return replace(item, kind="information", suggested_kind="information", review_status="information",
+                       movements=(), account_ids=(), missing_fields=(), missing_codes=(), conflicts=(),
+                       disposition="unclassified", references=(*item.references, *references))
+
     def _fnz_v10_events(self, result, issues):
         """V10-170 (Nutzerentscheidungen 16. November 2026) für das FNZ-VL-Depot, nur auf belegte Parserangaben gestützt:
 
@@ -1173,6 +1283,11 @@ class PortmanParserAdapter:
                                              account_id=matched, account_reference=account_reference,
                                              date=movement_date, date_meaning=movement_date_meaning,
                                              status=movement.status.value, direction=movement.movement_type.value,
+                                             status_evidence_ids=tuple(sorted(set(movement.status_evidence_ids) & evidence_by_id.keys())),
+                                             booking_date=_value(movement.booking_date),
+                                             booking_date_evidence_ids=tuple(sorted(set(movement.booking_date_evidence_ids) & evidence_by_id.keys())),
+                                             value_date=_value(movement.value_date),
+                                             value_date_evidence_ids=tuple(sorted(set(movement.value_date_evidence_ids) & evidence_by_id.keys())),
                                              account_assignment=assignment,
                                              account_context=str(bank_context).casefold() if report_section and bank_context else None,
                                              report_section=report_section,
@@ -1199,6 +1314,23 @@ class PortmanParserAdapter:
             field_ids = set(getattr(identity_field, "evidence_ids", ()))
             field_ids.update(getattr(event, f"{field_name}_evidence_ids", ()))
             instrument_field_evidence_ids[field_name] = field_ids or shared_identity_evidence_ids
+        if not parsed_wkn:
+            trade_wkns = {_value(trade.wkn) for trade in event.trades} - {None}
+            trade_isins = {_value(trade.isin) for trade in event.trades} - {None}
+            movement_ids = {m.security_id for m in event.security_movements if isinstance(m.security_id, str)}
+            trade_isins.update(value for value in movement_ids if len(value) == 12)
+            trade_wkns.update(value for value in movement_ids if len(value) == 6)
+            if parsed_isin:
+                trade_isins.add(parsed_isin)
+            if len(trade_wkns) == 1 and len(trade_isins) <= 1:
+                candidate_wkn = next(iter(trade_wkns))
+                evidence = {eid for trade in event.trades if _value(trade.wkn) == candidate_wkn
+                            for eid in trade.evidence_ids}
+                evidence = {eid for eid in evidence if eid in evidence_by_id and re.search(
+                    rf"(?<![A-Z0-9]){re.escape(candidate_wkn)}(?![A-Z0-9])", evidence_by_id[eid].excerpt, re.I)}
+                if evidence and re.fullmatch(r"[A-Z0-9]{6}", candidate_wkn):
+                    parsed_wkn = candidate_wkn
+                    instrument_field_evidence_ids["security_wkn"] = evidence
         if not parsed_name:
             for trade in event.trades:
                 trade_name = _value(trade.security_name)
@@ -1231,7 +1363,7 @@ class PortmanParserAdapter:
                 effective_isin = parsed_isin or (movement.security_id if movement.security_id and len(movement.security_id) == 12 else None)
                 parsed_name = parsed_name or (_value(event.security_name) if getattr(event, "security_name", None) is not None else None)
                 creation_handler_allowed = (event.kind in V10_BOOKING_HANDLER_KINDS.get((detection.plugin_id, detection.handler_id), ())
-                                            and event.kind in {"BUY", "SELL", "REDEMPTION", "TRANSFER_IN"})
+                                            and event.kind in {"BUY", "SELL", "REDEMPTION", "TRANSFER_IN", "RIGHTS_ALLOCATION"})
                 effective_wkn = parsed_wkn or (movement.security_id if movement.security_id and len(movement.security_id) == 6 else None)
                 if (creation_handler_allowed and instrument_code == "INSTRUMENT_NOT_FOUND"
                         and (_valid_isin(effective_isin) or (effective_wkn and re.fullmatch(r"[A-Z0-9]{6}", effective_wkn)))):
@@ -1301,7 +1433,10 @@ class PortmanParserAdapter:
             elif instrument_issue:
                 effective_isin = parsed_isin
                 valid_wkn = bool(parsed_wkn and re.fullmatch(r"[A-Z0-9]{6}", parsed_wkn))
-                if ((detection.plugin_id, detection.handler_id) in V10_BOOKING_HANDLER_KINDS
+                # 4.53: Kapitalmaßnahme-Hinweise der ING-Bestandsveränderung legen kein Wertpapier an (nur Buchungsarten).
+                notice_only = ((detection.plugin_id, detection.handler_id) == ("user.ing-wertpapiere", "bestandsveraenderung")
+                               and event.kind not in V10_BOOKING_HANDLER_KINDS[(detection.plugin_id, detection.handler_id)])
+                if ((detection.plugin_id, detection.handler_id) in V10_BOOKING_HANDLER_KINDS and not notice_only
                         and (_valid_isin(effective_isin) or valid_wkn) and instrument_code == "INSTRUMENT_NOT_FOUND"):
                     instrument_resolution = "will_create"
                 else:
@@ -1309,6 +1444,7 @@ class PortmanParserAdapter:
                     instrument_resolution = "unresolved"
 
         components = []
+        tax_references = []
         for fee in event.fee_events:
             if fee.effect.value in {"INFORMATIONAL", "ESTIMATED"}:
                 # Parser 0.15: reine Kostenangabe (z. B. Devisenkursmarge im Kurs, offene Entgeltforderung) – keine Gebühr der Buchung.
@@ -1318,6 +1454,23 @@ class PortmanParserAdapter:
             components.append(PreviewComponent("fee", fee.subcategory, _exact(fee.amount), fee.currency, fee.effect.value, False,
                                                source_evidence_ids=tuple(fee.evidence_ids)))
         for tax in event.tax_events:
+            tax_isin = _value(getattr(tax, "isin", None))
+            tax_depot_ref = getattr(tax, "depot_id", None)
+            if tax_isin and tax_isin != parsed_isin:
+                tax_instrument, tax_issue, _tax_code = _resolve_instrument_with_code(self.store, str(tax_isin), None, None)
+                if tax_instrument:
+                    instrument_ids.add(tax_instrument)
+                elif tax_issue:
+                    instrument_issues.append(tax_issue)
+            tax_references.append(("tax_event_kind", str(tax.kind)))
+            if tax_isin:
+                tax_references.append(("tax_security_isin", str(tax_isin)))
+            if tax_depot_ref:
+                tax_references.append(("tax_depot_id", str(tax_depot_ref)))
+            if getattr(tax, "cash_movement_id", None):
+                tax_references.append(("tax_cash_movement_id", str(tax.cash_movement_id)))
+            if getattr(tax, "approval_status", None):
+                tax_references.append(("tax_approval_status", str(tax.approval_status.value)))
             tax_account = parsed_accounts.get(tax.account_id or "")
             tax_bank_context = _value(tax_account.bank_name.value) if tax_account else tax.bank_id or None
             tax_identifiers = []
@@ -1345,10 +1498,11 @@ class PortmanParserAdapter:
             tax_accrual_date = _value(tax.accrual_date)
             tax_as_of = tax_accrual_date if isinstance(tax_accrual_date, date) else None
             for component in tax.components:
-                components.append(PreviewComponent("tax", component.kind, _exact(component.amount), component.currency, "explanatory", False))
+                components.append(PreviewComponent("tax", component.kind, _exact(component.amount), component.currency, "explanatory", False,
+                                                   source_evidence_ids=tuple(component.evidence_ids)))
             # 4.47: anrechenbare ausländische Quellensteuer (Parser ab 0.26.0) als Steuerdetail, nie als Zahlung.
             # V10-216: Teilfreistellungssatz als Anteil (0.3 = 30 %) ohne Währung; nie summiert (_TAX_RATE_KINDS).
-            for field_name in ("assessment_basis", "advance_before_partial_exemption", "taxable_amount", "stated_tax_liability", "actually_withheld_tax", "distributions", "exemption_order_used", "loss_offset_used", "gross_income", "creditable_foreign_tax", "partial_exemption_rate"):
+            for field_name in ("assessment_basis", "advance_before_partial_exemption", "taxable_amount", "stated_tax_liability", "actually_withheld_tax", "distributions", "exemption_order_used", "loss_offset_used", "gross_income", "creditable_foreign_tax", "partial_exemption_rate", "taxable_basis", "start_value", "end_value"):
                 if not hasattr(tax, field_name):
                     continue  # älterer Parser ohne dieses Feld
                 value = _value(getattr(tax, field_name))
@@ -1379,7 +1533,8 @@ class PortmanParserAdapter:
             for field_name in ("price", "market_value", "gross_amount", "exchange_rate", "settlement_amount"):
                 value = _value(getattr(trade, field_name))
                 currency = _value(getattr(trade, "price_currency" if field_name in {"price", "market_value"} else "settlement_currency"))
-                components.append(PreviewComponent("trade_detail", field_name, _exact(value), currency, "printed_detail", False))
+                components.append(PreviewComponent("trade_detail", field_name, _exact(value), currency, "printed_detail", False,
+                                                   source_evidence_ids=tuple(trade.evidence_ids)))
         for exchange_rate in exchange_rates:
             rate_as_of = _value(exchange_rate.rate_date)
             rate_type = _value(exchange_rate.rate_type)
@@ -1427,11 +1582,15 @@ class PortmanParserAdapter:
                 dates.append(PreviewDate(value if isinstance(value, date) else None, meaning, reason))
 
         for tax in event.tax_events:
-            # V10-151: Valuta laut Steuermitteilung (Parser 0.10.9) – Zielwahl für Einlösungs-/Verkaufsmitteilungen.
+            tax_booking_date = _value(getattr(tax, "booking_date", None))
+            if isinstance(tax_booking_date, date):
+                dates.append(PreviewDate(tax_booking_date, "tax_booking_date", None))
             tax_value_date = _value(getattr(tax, "value_date", None))
-            if event.kind == "TAX_NOTICE" and isinstance(tax_value_date, date):
-                dates.append(PreviewDate(tax_value_date, "value_date", None))
-                break
+            if isinstance(tax_value_date, date):
+                dates.append(PreviewDate(tax_value_date, "tax_value_date", None))
+            tax_acquisition_date = _value(getattr(tax, "acquisition_date", None))
+            if isinstance(tax_acquisition_date, date):
+                dates.append(PreviewDate(tax_acquisition_date, "tax_acquisition_date", None))
 
         calendar_warnings = []
         seen_calendar_dates = set()
@@ -1458,6 +1617,8 @@ class PortmanParserAdapter:
             evidence_ids.update(getattr(event, f"{field_name}_evidence_ids", ()))
         for movement in (*event.cash_movements, *event.security_movements):
             evidence_ids.update(movement.evidence_ids)
+            for field_name in ("status", "booking_date", "value_date"):
+                evidence_ids.update(getattr(movement, f"{field_name}_evidence_ids", ()))
         for fee in event.fee_events:
             evidence_ids.update(fee.evidence_ids)
         for tax in event.tax_events:
@@ -1492,6 +1653,12 @@ class PortmanParserAdapter:
 
         counterparty, counterparty_evidence_ids = structured_text("counterparty")
         purpose, purpose_evidence_ids = structured_text("purpose")
+        # 4.61 (Nutzerentscheidung 24. November 2026): Baader-Abrechnung mit belegtem Total 0,00 (Gebühr = Kurswert) hat
+        # keine Kontobuchung; gebucht wird nur die Stückbewegung, Kurswert und Gebühr bleiben Detailangaben.
+        zero_total_trade = ((detection.plugin_id, detection.handler_id) == ("baader.pdf", "wertpapierabrechnung")
+                            and bool(event.cash_movements) and all(value.amount == 0 for value in event.cash_movements))
+        if zero_total_trade:
+            movements = [movement for movement in movements if movement.movement_type != "cash"]
         missing = []
         if not movements:
             missing.append("bestandswirksame Geld- oder Mengenposition")
@@ -1516,7 +1683,7 @@ class PortmanParserAdapter:
         if any(movement.status == "UNKNOWN" for movement in event.cash_movements):
             # Parser 0.11 (Auftrag 4.23): unbekannte Zahlungssemantik ist weder Buchung noch tolerierte Erwartung.
             missing.append("Zahlungsstatus der Geldbewegung ist unbekannt; tatsächliche Kontobuchung nicht belegt")
-        elif any(movement.status != "ACTUAL" for movement in event.cash_movements):
+        elif not zero_total_trade and any(movement.status != "ACTUAL" for movement in event.cash_movements):
             missing.append("Geldbewegung ist nur erwartet, noch nicht tatsächlich gebucht")
         if event.kind == "REVERSAL" or "reversal" in event.kind.casefold() or "storno" in event.kind.casefold():
             missing.append("Storno-/Korrekturbezug fachlich nicht unterstützt")
@@ -1545,6 +1712,19 @@ class PortmanParserAdapter:
                                                if item.field == "booking" and item.excerpt.strip()))
         event_excerpts = tuple(dict.fromkeys(item.excerpt.strip() for item in evidence if item.excerpt.strip()))
         original = "\n".join(booking_excerpts or event_excerpts) or None
+        references = [
+            ("bank_reference", _value(event.bank_reference)),
+            ("bank_reference_status", event.bank_reference_status),
+            ("security_name", parsed_name),
+            ("security_isin", _value(event.security_isin)),
+            ("security_wkn", parsed_wkn),
+            *_reversal_references(event), *_document_depot_references(result), *transfer_references,
+        ]
+        if zero_total_trade:
+            references.append(("zero_total_trade", "true"))
+        if event.kind in {"TAX_NOTICE", "ADVANCE_TAX"} and event.tax_events:
+            references.append(("tax_notice_kind", event.tax_events[0].kind))
+        references.extend(tax_references)
         return PreviewItem(
             candidate_id=f"{document_id}:{event.event_id}", kind=event.kind, disposition="conflict" if conflict else "unclassified",
             account_ids=tuple(sorted(account_ids)), instrument_ids=tuple(sorted(instrument_ids)), amounts=(),
@@ -1553,10 +1733,7 @@ class PortmanParserAdapter:
             plugin_id=result.plugin_id, plugin_version=result.plugin_version, handler_id=result.handler_id,
             parser_schema_version=result.schema_version, suggested_kind=event.kind, movements=tuple(movements),
             components=tuple(components), dates=tuple(dates),
-            references=(("bank_reference", _value(event.bank_reference)), ("bank_reference_status", event.bank_reference_status), ("security_name", parsed_name), ("security_isin", _value(event.security_isin)), ("security_wkn", _value(event.security_wkn)),
-                        *_reversal_references(event), *_document_depot_references(result), *transfer_references,
-                        # V10-151: Art der Steuermitteilung (z. B. SALE vs. FICTIONAL_SALE) für die Zielwahl.
-                        *((("tax_notice_kind", event.tax_events[0].kind),) if event.kind in {"TAX_NOTICE", "ADVANCE_TAX"} and event.tax_events else ())),
+            references=tuple(references),
             original_text=original, source_evidence=evidence, warnings=tuple(warnings), missing_fields=tuple(dict.fromkeys(missing)),
             missing_codes=_missing_codes(tuple(dict.fromkeys(missing))), review_status=status,
             parser_package_version=self.package_version, parser_api_version=self.api_version,

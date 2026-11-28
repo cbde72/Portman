@@ -183,7 +183,7 @@
             <td>{{ row.kind }}{% if row.incomplete %}<br><small class="check-point">{{ row.completeness }}</small>{% endif %}</td>
             <td>{{ row.depot }}{% if row.cash_account != "–" %}<br><small>{{ row.cash_account }}</small>{% endif %}</td>
             <td class="amount{% if row.quantity_tone %} amount-{{ row.quantity_tone }}{% endif %}">{{ row.quantity or "–" }}</td>
-            <td class="amount">{% if row.unit_price %}<span{% if row.unit_price.title %} title="{{ row.unit_price.title }}"{% endif %}>{{ row.unit_price.text }}</span> {{ row.unit_price.currency }}{% else %}–{% endif %}</td>
+            <td class="amount">{% if row.unit_price %}<span{% if row.unit_price.title %} title="{{ row.unit_price.title }}"{% endif %}>{{ row.unit_price.text }}</span> {{ row.unit_price.currency }} <small>{{ row.unit_price_source }}</small>{% else %}–{% endif %}</td>
             <td class="amount">{% if row.amount %}<span class="amount-{{ row.amount.tone }}">{{ row.amount.text }}</span> {{ row.amount.currency }}{% else %}–{% endif %}{% if row.gross %}<br><small>brutto {{ row.gross.text }} {{ row.gross.currency }}</small>{% endif %}</td>
             <td class="amount">{% if row.fees %}{{ row.fees }} {{ row.currency }}{% else %}–{% endif %}</td>
             <td class="amount">{% if row.taxes %}{{ row.taxes }} {{ row.currency }}{% else %}–{% endif %}</td>

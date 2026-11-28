@@ -1,4 +1,5 @@
 """Kleine SQLite-Migrations- und Persistenzbasis; kein vollständiger Importservice."""
+from bisect import bisect_right
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import date, timedelta
@@ -35,7 +36,7 @@ from portman_v10.application.contracts import (
     ExchangeRate, ExchangeRateInput, CurrencyConversion, CurrencyConversionInput,
     ErrorCode, Instrument, InstrumentIdentifier, InstrumentInput, InstrumentPage,
     OpeningBalance, OpeningBalanceInput, Document, ImportJob, ImportPage, ImportSummary, ImportDocumentResult,
-    BalanceLine, BalanceHistoryPoint, BalanceHistoryPage, Overview, DepotHolding, DepotHoldings, DepotReportReconciliation, FieldEvidence, PreviewEvidence, ExemptionOrder, ExemptionOrderInput, TaxConsumption, TaxConsumptionInput,
+    BalanceLine, BalanceHistoryPoint, BalanceHistoryPage, Overview, DepotHolding, DepotHoldings, DepotReportBooking, DepotReportReconciliation, FieldEvidence, PreviewEvidence, ExemptionOrder, ExemptionOrderInput, TaxConsumption, TaxConsumptionInput,
     TaxSubject, TaxSubjectInput, TaxSubjectPage, TaxSummary,
     IntegrityFinding, IntegrityReport,
     DuplicatePositionFact, ExportPage, REPORT_SNAPSHOT_HANDLERS, STATEMENT_CASH_HANDLERS, TRANSACTION_DOCUMENT_KINDS, PossibleDuplicatePage, PossibleDuplicatePair, Search,
@@ -58,6 +59,9 @@ _TAX_RATE_KINDS = frozenset({"partial_exemption_rate"})
 def _financial_component_type(item, component) -> str | None:
     if component.category in {"fee", "tax"}:
         return component.category
+    if (component.category == "trade_detail" and component.kind == "price"
+            and component.amount is not None and component.currency):
+        return "trade_value"
     if component.category == "tax_detail":
         # Steuerbasen und Steuermerkmale sind Buchungsdetails, aber keine Steuerzahlungssumme.
         return "other"
@@ -74,6 +78,8 @@ _INCOME_DOCUMENT_KEYS = frozenset({
     ("user.comdirect-ertraege", "einloesung", "REDEMPTION"),
     # V10-138: ING-Dividende ↔ Girokontoauszug („Zins/Dividende … ISIN …“).
     ("user.ing-wertpapiere", "dividendengutschrift", "DIVIDEND"),
+    # 4.61: Baader-Dividende ↔ Perioden-Kontoauszug („Coupons/Dividende … ISIN …“, Nettobetrag, Buchung bis 10 Tage nach Valuta).
+    ("baader.pdf", "dividende", "DIVIDEND"),
 })
 # Fehlende Angaben, die eine textbelegte Zuordnung zulässt: Referenz fehlt; Gutschrift zum Belegdatum nur erwartet
 # (die Reportbuchung belegt die tatsächliche Gutschrift).
@@ -83,9 +89,20 @@ _REPORT_CONFIRMED_WARNINGS = frozenset({"COMDIRECT_LIQUIDATION_ADJUSTMENT_UNCONF
 _REPORT_ROW_DATES = re.compile(r"^\s*(\d{2}\.\d{2}\.\d{4})\s+(\d{2}\.\d{2}\.\d{4})")
 
 
+# 4.61: Baader-Periodenauszug in Zeilenform („Buchungstag [Storno ]Coupons/Dividende Valuta Betrag …“).
+_BAADER_INCOME_ROW_DATES = re.compile(r"^\s*(\d{2}\.\d{2}\.\d{4})\s+(?:Storno\s+)?Coupons/Dividende\s+(\d{2}\.\d{2}\.\d{4})")
+
+
+def _is_zero_total_trade(item) -> bool:
+    """Prüfbefund M1: belegte Baader-Abrechnung mit Total 0,00 (Kennzeichen des Adapters), ohne Geldbewegung."""
+    return ((item.plugin_id, item.handler_id) == ("baader.pdf", "wertpapierabrechnung")
+            and dict(item.references).get("zero_total_trade") == "true"
+            and not any(movement.movement_type == "cash" for movement in item.movements))
+
+
 def _report_value_date(original_text: str | None):
     """Wertstellung einer Finanzreportzeile: zweites Datum am Zeilenanfang („Buchungstag Wertstellung …“)."""
-    match = _REPORT_ROW_DATES.match(original_text or "")
+    match = _REPORT_ROW_DATES.match(original_text or "") or _BAADER_INCOME_ROW_DATES.match(original_text or "")
     if not match:
         return None
     day, month, year = match.group(2).split(".")
@@ -99,9 +116,21 @@ def _german_decimal_text(value: str) -> str:
 
 # V10-126: Zweitbelege, deren Zuordnung im Fenster „Belege“ gelöst werden kann.
 _RELEASABLE_COMPLEMENT_PLUGINS = frozenset({"user.comdirect-ertraege", "baader.pdf"})
+# Kaufabrechnungen, aus denen eine Anschaffungstranche entsteht (Kostenregel in _insert_purchase_lot ist bankneutral).
+# Befund 24. November 2026: ING-Käufe fehlten hier, alle ING-Positionen blieben ohne Einstand.
+_PURCHASE_LOT_KEYS = frozenset({("user.comdirect-ertraege", "wertpapierkauf", "BUY"), ("user.ing-wertpapiere", "kauf", "BUY"),
+                                # 4.60: Baader-Kauf als Zweitbeleg der Buchung im Perioden-Kontoauszug.
+                                ("baader.pdf", "wertpapierabrechnung", "BUY")})
+# Prüfbefund H1 (25. November 2026): Verkäufe, die Tranchen FIFO verbrauchen – auch als Zweitbeleg der Kontobuchung.
+_SALE_LOT_KEYS = frozenset({("user.comdirect-ertraege", "wertpapierverkauf", "SELL"), ("user.ing-wertpapiere", "verkauf", "SELL"),
+                            ("baader.pdf", "wertpapierabrechnung", "SELL")})
 _PURCHASE_DOCUMENT_KEYS = {("user.comdirect-ertraege", "wertpapierkauf", "BUY"), ("user.comdirect-ertraege", "wertpapierverkauf", "SELL"),
                            # V10-138: ING-Abrechnung ↔ Girokontoauszug („WP-ABRECHNUNG … ISIN …“).
-                           ("user.ing-wertpapiere", "kauf", "BUY"), ("user.ing-wertpapiere", "verkauf", "SELL")}
+                           ("user.ing-wertpapiere", "kauf", "BUY"), ("user.ing-wertpapiere", "verkauf", "SELL"),
+                           # 4.60: Baader-Abrechnung ↔ Buchung im Perioden-Kontoauszug („Kauf … ISIN …“).
+                           ("baader.pdf", "wertpapierabrechnung", "BUY"), ("baader.pdf", "wertpapierabrechnung", "SELL")}
+# Prüfbefund 24. November 2026: Buchungstext eines Wertpapiergeschäfts (Kauf/Verkauf, Abrechnung, ISIN/WKN, Sparplan, Depot).
+_SECURITY_TRADE_TEXT = re.compile(r"(?i)wertpapier|WP-ABRECHNUNG|\bWP\b|kauf|verkauf|\bISIN\b|\bWKN\b|\b[A-Z]{2}[A-Z0-9]{9}\d\b|sparplan|depot")
 _INSTRUMENT_TOKEN = re.compile(r"(?<![A-Z0-9])(?:[A-Z]{2}[A-Z0-9]{9}[0-9]|[A-Z0-9]{6})(?![A-Z0-9])")
 def _instrument_attribution_pairs(rows) -> tuple[tuple[str, str | None], ...]:
     """Zuordnungen je Instrument; „Depot offen“ nur, wenn für das Instrument kein Depot belegt ist."""
@@ -128,6 +157,10 @@ def _income_text_contradicts(original_text: str | None, item) -> bool:
     named = re.findall(r"(?<![A-Z0-9])[A-Z]{2}[A-Z0-9]{9}\d(?![A-Z0-9])", upper)
     named += [value for value in re.findall(r"(?<![A-Z0-9])([A-Z0-9]{6})\s+[A-Z]{3}\s+\d", upper) if re.search(r"\d", value)]
     return bool(named)
+
+
+_CURRENCY_CODES = frozenset({"EUR", "USD", "CHF", "GBP", "JPY", "HKD", "CNY", "CAD", "AUD", "SEK", "NOK", "DKK", "PLN", "CZK",
+                             "HUF", "NZD", "SGD", "ZAR", "TRY", "INR", "BRL", "MXN", "KRW", "ILS"})
 
 
 def _income_text_proves(original_text: str | None, item, booking_amount: str | None = None) -> bool:
@@ -157,7 +190,14 @@ def _income_text_proves(original_text: str | None, item, booking_amount: str | N
     text = " ".join(original_text.split())
     amounts = [(_german_decimal_text(amount), currency) for amount, currency in re.findall(
         r"(?<![\d.,])[+-]?(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})-?(?![\d,])(?:\s+([A-Z]{3})(?![A-Za-z]))?", text)]
-    if not any((not currency or currency == cash[0].currency)
+    # ING-Girokontoauszug: Fußnotenziffer direkt am Betrag („Zins/Dividende WP 14,451“ = 14,45 mit Fußnote 1); der
+    # Parser bucht 14,45, der Originaltext behält die Ziffer. Nur in dieser Auszugszeile (sonst wäre z. B. eine Stückzahl
+    # „1.234,560“ ein Betrag) und nur genau eine Ziffer hinter zwei Nachkommastellen.
+    amounts += [(_german_decimal_text(amount), None) for amount in re.findall(
+        r"Zins/Dividende WP (\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})\d(?![\d,])", text)]
+    # Neuaufbau 25. November 2026: Auf den Betrag folgende Großbuchstaben sind nur dann eine Währung, wenn es ein
+    # Währungskürzel ist („26,89 RWE AG …“ im Baader-Auszug nennt das Wertpapier, keine Währung „RWE“).
+    if not any((not currency or currency not in _CURRENCY_CODES or currency == cash[0].currency)
                and compare_decimal_text(amount, cash[0].amount.text.lstrip("-")) == 0
                for amount, currency in amounts):
         return False
@@ -310,6 +350,7 @@ class CorporateActionReport:
     event_id: str
     created_lot_ids: tuple[str, ...]
     data_revision: int
+    uncovered_quantity: str = "0"  # Stücke ohne belegte Tranche (Einstand unbekannt), nur Fusion/Umtausch
 
 
 @dataclass(frozen=True, slots=True)
@@ -1598,7 +1639,8 @@ class SQLiteStore:
                     and self._can_link_finanzreport_evidence(connection, item, decision.get("target_id"), target["kind"])
                     and any(value.code == ErrorCode.POSSIBLE_DUPLICATE and value.related_event_id == decision.get("target_id") for value in item.conflicts)
                 )
-                if baader_candidate and action != "link":
+                # 4.61: Abrechnung mit Total 0,00 ohne Geldposition darf als reine Stückbuchung angenommen werden.
+                if baader_candidate and action not in {"link", "park"} and not _is_zero_total_trade(item):
                     raise ApplicationError(ErrorCode.UNSUPPORTED_DOCUMENT, "Baader-Wertpapierabrechnungen dürfen nur als Zweitbeleg zu einer tatsächlichen Kontobewegung verknüpft werden")
                 reviewed_snapshot_accept = item.report_snapshot is not None and action == "accept"
                 reviewed_warning_accept = (
@@ -1663,26 +1705,29 @@ class SQLiteStore:
                     report_id = prior["report_id"] if prior else uuid4().hex
                     if prior:
                         stored_snapshot = connection.execute("SELECT depot_account_id,as_of FROM depot_report_snapshots WHERE report_id=?", (report_id,)).fetchone()
-                        stored_positions = {(row["instrument_id"], row["quantity_decimal"], row["market_value_decimal"],
+                        stored_rows = connection.execute(
+                            "SELECT instrument_id,parser_position_id,quantity_decimal,market_value_decimal,market_value_currency,"
+                            "purchase_value_decimal,purchase_value_currency,gain_loss_decimal,accrued_interest_decimal,"
+                            "gain_loss_currency,accrued_interest_currency FROM depot_report_positions WHERE report_id=?", (report_id,)
+                        ).fetchall()
+                        stored_has_position_ids = any(row["parser_position_id"] for row in stored_rows)
+                        if stored_has_position_ids and any(not row["parser_position_id"] for row in stored_rows):
+                            raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Report enthält gemischte Parser-Positionskennungen")
+                        stored_positions = {(row["parser_position_id"] if stored_has_position_ids else row["instrument_id"]): (row["quantity_decimal"], row["market_value_decimal"],
                                              row["market_value_currency"], row["purchase_value_decimal"],
                                              row["purchase_value_currency"], row["gain_loss_decimal"],
-                                             row["accrued_interest_decimal"], row["financial_evidence_ids_json"],
-                                             row["gain_loss_currency"], row["accrued_interest_currency"],
-                                              row["financial_evidence_json"])
-                                            for row in connection.execute(
-                            "SELECT instrument_id,quantity_decimal,market_value_decimal,market_value_currency,purchase_value_decimal,"
-                            "purchase_value_currency,gain_loss_decimal,accrued_interest_decimal,financial_evidence_ids_json,"
-                            "gain_loss_currency,accrued_interest_currency,financial_evidence_json "
-                            "FROM depot_report_positions WHERE report_id=?", (report_id,))}
-                        incoming_positions = {(position.instrument_id, position.quantity.text,
+                                             row["accrued_interest_decimal"], row["gain_loss_currency"],
+                                             row["accrued_interest_currency"])
+                                            for row in stored_rows}
+                        incoming_positions = {(position.parser_position_id if stored_has_position_ids and position.parser_position_id
+                                               else position.instrument_id): (position.quantity.text,
                                                self._decimal(position.market_value), position.market_value_currency,
                                                self._decimal(position.purchase_value), position.purchase_value_currency,
                                                self._decimal(position.gain_loss), self._decimal(position.accrued_interest),
-                                               json.dumps(position.financial_evidence_ids), position.gain_loss_currency,
-                                               position.accrued_interest_currency,
-                                               json.dumps([asdict(evidence) for evidence in position.financial_evidence], sort_keys=True))
+                                               position.gain_loss_currency, position.accrued_interest_currency)
                                               for position in snapshot.positions}
-                        if (stored_snapshot["depot_account_id"] != snapshot.depot_account_id
+                        if (len(stored_positions) != len(stored_rows) or len(incoming_positions) != len(snapshot.positions)
+                                or stored_snapshot["depot_account_id"] != snapshot.depot_account_id
                                 or stored_snapshot["as_of"] != snapshot.as_of.isoformat()
                                 or stored_positions != incoming_positions):
                             raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Derselbe Dokument-/Snapshotbezug lieferte abweichende Depotdaten")
@@ -1694,7 +1739,7 @@ class SQLiteStore:
                         )
                     connection.execute("INSERT OR IGNORE INTO depot_report_snapshot_sources(report_id,import_id) VALUES(?,?)",
                                        (report_id, command.import_id))
-                    for position_index, position in enumerate(snapshot.positions):
+                    for position in snapshot.positions:
                         instrument_id = position.instrument_id
                         if instrument_id is None:
                             identifier_type = position.security_identifier_type
@@ -1749,13 +1794,22 @@ class SQLiteStore:
                                 )
                         if connection.execute("SELECT 1 FROM instruments WHERE instrument_id=?", (instrument_id,)).fetchone() is None:
                             raise ApplicationError(ErrorCode.NOT_FOUND, "Depotbestand verweist auf ein nicht vorhandenes Instrument")
+                        if position.security_wkn:
+                            wkn_match = connection.execute(
+                                "SELECT DISTINCT instrument_id FROM instrument_identifiers WHERE provider='instrument' "
+                                "AND lower(identifier_type)='wkn' AND lower(context)='standard' AND value=?", (position.security_wkn,)
+                            ).fetchall()
+                            if wkn_match and any(row[0] != instrument_id for row in wkn_match):
+                                raise ApplicationError(ErrorCode.SOURCE_CONFLICT,
+                                    f"Beleg-WKN {position.security_wkn} gehört zu einem anderen Instrument; Stammdaten bleiben unverändert")
                         if not prior:
                             connection.execute(
                                 "INSERT INTO depot_report_positions(report_id,instrument_id,source_position_id,security_id,security_name,quantity_decimal,evidence_ids_json,"
                                 "market_value_decimal,market_value_currency,purchase_value_decimal,purchase_value_currency,gain_loss_decimal,accrued_interest_decimal,financial_evidence_ids_json,"
-                                "gain_loss_currency,accrued_interest_currency,financial_evidence_json,price_decimal,price_date,price_currency,custody_type) "
-                                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                                (report_id, instrument_id, f"{snapshot.snapshot_id}:{position_index}", position.security_id,
+                                "gain_loss_currency,accrued_interest_currency,financial_evidence_json,price_decimal,price_date,price_currency,custody_type,"
+                                "entry_price_decimal,entry_price_currency,security_wkn,parser_position_id) "
+                                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                                (report_id, instrument_id, f"{snapshot.snapshot_id}:{position.parser_position_id or instrument_id}", position.security_id,
                                  position.security_name, position.quantity.text, json.dumps(position.evidence_ids),
                                  self._decimal(position.market_value), position.market_value_currency,
                                  self._decimal(position.purchase_value), position.purchase_value_currency,
@@ -1764,18 +1818,60 @@ class SQLiteStore:
                                  position.accrued_interest_currency,
                                  json.dumps([asdict(evidence) for evidence in position.financial_evidence], sort_keys=True),
                                  self._decimal(position.price), position.price_date.isoformat() if position.price_date else None,
-                                 position.price_currency, position.custody_type),
+                                 position.price_currency, position.custody_type, self._decimal(position.entry_price),
+                                 position.entry_price_currency, position.security_wkn, position.parser_position_id),
                             )
-                        if prior and (position.price is not None or position.price_date is not None
-                                      or position.price_currency is not None or position.custody_type is not None):
-                            # Ältere Reports werden nur durch erneuten Import desselben Belegs angereichert.
+                        if prior:
+                            prior_position = None
+                            if position.parser_position_id:
+                                prior_position = connection.execute(
+                                    "SELECT * FROM depot_report_positions WHERE report_id=? AND parser_position_id=?",
+                                    (report_id, position.parser_position_id),
+                                ).fetchone()
+                            if prior_position is None:
+                                legacy_matches = connection.execute(
+                                    "SELECT * FROM depot_report_positions WHERE report_id=? AND instrument_id=? AND parser_position_id IS NULL",
+                                    (report_id, instrument_id),
+                                ).fetchall()
+                                if len(legacy_matches) == 1:
+                                    prior_position = legacy_matches[0]
+                                elif len(legacy_matches) > 1:
+                                    raise ApplicationError(ErrorCode.SOURCE_CONFLICT,
+                                        "Alte Reportpositionen desselben Instruments sind ohne Positionskennung nicht eindeutig zuordenbar")
+                            if prior_position is None:
+                                raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Reportposition kann beim Wiederimport keinem vorhandenen Instrument zugeordnet werden")
+                            entry_price = self._decimal(position.entry_price)
+                            price = self._decimal(position.price)
+                            if ((prior_position["price_decimal"] is not None and price is not None and prior_position["price_decimal"] != price)
+                                    or (prior_position["price_currency"] is not None and position.price_currency is not None
+                                        and prior_position["price_currency"] != position.price_currency)
+                                    or (prior_position["price_date"] is not None and position.price_date is not None
+                                        and prior_position["price_date"] != position.price_date.isoformat())
+                                    or (prior_position["entry_price_decimal"] is not None and entry_price is not None
+                                        and prior_position["entry_price_decimal"] != entry_price)
+                                    or (prior_position["entry_price_currency"] is not None and position.entry_price_currency is not None
+                                        and prior_position["entry_price_currency"] != position.entry_price_currency)
+                                    or (prior_position["security_wkn"] is not None and position.security_wkn is not None
+                                        and prior_position["security_wkn"] != position.security_wkn)):
+                                raise ApplicationError(ErrorCode.SOURCE_CONFLICT,
+                                    "Wiederimport enthält einen abweichenden belegten Depot- oder Einstandskurs")
+                            prior_financial_evidence = json.loads(prior_position["financial_evidence_json"])
+                            incoming_financial_evidence = [asdict(evidence) for evidence in position.financial_evidence]
+                            merged_financial_evidence = list({json.dumps(evidence, sort_keys=True): evidence
+                                for evidence in (*prior_financial_evidence, *incoming_financial_evidence)}.values())
+                            merged_evidence_ids = tuple(dict.fromkeys((
+                                *json.loads(prior_position["financial_evidence_ids_json"]),
+                                *position.financial_evidence_ids)))
                             connection.execute(
                                 "UPDATE depot_report_positions SET price_decimal=COALESCE(price_decimal,?),price_date=COALESCE(price_date,?),"
-                                "price_currency=COALESCE(price_currency,?),custody_type=COALESCE(custody_type,?) "
+                                "price_currency=COALESCE(price_currency,?),custody_type=COALESCE(custody_type,?),"
+                                "entry_price_decimal=COALESCE(entry_price_decimal,?),entry_price_currency=COALESCE(entry_price_currency,?),"
+                                "security_wkn=COALESCE(security_wkn,?),financial_evidence_json=?,financial_evidence_ids_json=? "
                                 "WHERE report_id=? AND source_position_id=?",
-                                (self._decimal(position.price), position.price_date.isoformat() if position.price_date else None,
-                                 position.price_currency, position.custody_type,
-                                 report_id, f"{snapshot.snapshot_id}:{position_index}"),
+                                (price, position.price_date.isoformat() if position.price_date else None,
+                                 position.price_currency, position.custody_type, entry_price, position.entry_price_currency,
+                                 position.security_wkn, json.dumps(merged_financial_evidence, sort_keys=True),
+                                 json.dumps(merged_evidence_ids), report_id, prior_position["source_position_id"]),
                             )
                     report_snapshot_ids.append(report_id)
                     continue
@@ -1810,12 +1906,19 @@ class SQLiteStore:
                     # Im Beleg mehrfach vergeben: Referenz bleibt als Text erhalten, gilt aber nicht als sichere Zuordnung.
                     context = None
                 existing = None
+                recurring_reference = item.candidate_id in ambiguous_references
                 if reference and context:
-                    rows = connection.execute("SELECT event_id,kind,booking_date FROM events WHERE reference_context=? AND bank_reference=? ORDER BY event_id", (context, reference.strip())).fetchall()
-                    rows = self._report_reference_rows_same_day(item, rows)
+                    stored_rows = connection.execute("SELECT event_id,kind,booking_date FROM events WHERE reference_context=? AND bank_reference=? ORDER BY event_id", (context, reference.strip())).fetchall()
+                    rows = self._report_reference_rows_same_day(item, stored_rows)
                     if len(rows) > 1:
                         raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Bankreferenz ist im Kontokontext nicht eindeutig")
                     existing = rows[0][0] if rows else None
+                    if stored_rows and not rows:
+                        # Nutzerbefund 23.11.2026: Dieselbe Reportreferenz ist schon an einem anderen Buchungstag gespeichert
+                        # (wiederkehrende Kennung aus einem früheren Import). Wie innerhalb eines Belegs: Referenz bleibt Text,
+                        # gilt aber nicht als sichere Zuordnung – sonst verletzt die neue Buchung die Eindeutigkeit im Kontext.
+                        context = None
+                        recurring_reference = True
                 if action == "link":
                     if existing and existing != target_id:
                         raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Sichere Referenz zeigt auf ein anderes Ereignis als die Entscheidung")
@@ -1848,7 +1951,7 @@ class SQLiteStore:
                     candidates[candidate_index] = (item, action, target_id)
                     created_instruments.extend(new_instruments)
                     self._insert_import_event(connection, item, event_id, command.import_id, now, reference, context, import_row, automatic_notice)
-                    if item.candidate_id in ambiguous_references:
+                    if recurring_reference:
                         connection.execute(
                             "INSERT OR IGNORE INTO event_completeness_items(item_id,event_id,item_text,item_kind,source_import_id) VALUES(?,?,?,'notice',?)",
                             (uuid4().hex, event_id, "Bankreferenz ist mehrfach vergeben (verschiedene Beträge oder Buchungstage); "
@@ -1893,6 +1996,12 @@ class SQLiteStore:
             # Parserauftrag 4.42: belegte Übertragsseiten atomar mit der Übernahme speichern (Paarung danach).
             from portman_v10.infrastructure.transfer_legs import record_transfer_legs
             record_transfer_legs(connection, command.import_id, preview.items)
+            # Parserauftrag 4.54: belegte Kapitalmaßnahmen atomar mit der Übernahme speichern (Buchung danach).
+            from portman_v10.infrastructure.document_actions import record_document_actions
+            record_document_actions(connection, command.import_id, preview.items)
+            # Parserauftrag 4.55: Verlustverrechnung bzw. Jahresstand laut Bank atomar mit der Übernahme speichern.
+            from portman_v10.infrastructure.loss_offsets import record_loss_offsets
+            record_loss_offsets(connection, command.import_id, preview.items)
             return report
 
     @staticmethod
@@ -1987,6 +2096,15 @@ class SQLiteStore:
         if self._refresh_report_openings(connection, keys, datetime.now().astimezone().isoformat()):
             revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
             self._rebuild_balance_index(connection, revision)
+
+    def list_loss_offsets(self, tax_year: int):
+        """Parserauftrag 4.55: Verlustverrechnungen und Jahresstände laut Bank eines Steuerjahres (nur übernommene Importe)."""
+        from portman_v10.infrastructure.loss_offsets import list_loss_offsets
+        connection = self.connect()
+        try:
+            return list_loss_offsets(connection, int(tax_year))
+        finally:
+            connection.close()
 
     @staticmethod
     def _persist_tax_year_states(connection, items, import_id, now):
@@ -2445,6 +2563,8 @@ class SQLiteStore:
         """Offen abgelegt wird nur ein vollständiger Zweitbeleg, der später sicher ergänzen kann."""
         if not SQLiteStore._is_secondary_document_candidate(item):
             return False
+        if _is_zero_total_trade(item):
+            return False  # 4.61: Abrechnung mit Total 0,00 hat keine Kontobuchung, die sie später ergänzen könnte
         if SQLiteStore._is_tax_information_candidate(item):
             return True
         # Vollständig heißt: höchstens die fehlende Bankreferenz offen (comdirect-Belege ohne Referenzzeile).
@@ -2455,6 +2575,8 @@ class SQLiteStore:
             ("user.ing-wertpapiere", "kauf", "BUY"), ("user.ing-wertpapiere", "verkauf", "SELL"),
             ("user.ing-wertpapiere", "dividendengutschrift", "DIVIDEND"),
             ("baader.pdf", "dividende", "DIVIDEND"),  # V10-141
+            # Prüfbefund M3: Baader-Abrechnung vor ihrem Periodenauszug wird abgelegt und mit dem Auszug zugeordnet.
+            ("baader.pdf", "wertpapierabrechnung", "BUY"), ("baader.pdf", "wertpapierabrechnung", "SELL"),
         } else {"BANK_REFERENCE_MISSING"}
         if (item.review_status not in {"complete_candidate", "needs_review"} or item.conflicts
                 or any(code not in tolerated for code in item.missing_codes)
@@ -2493,6 +2615,7 @@ class SQLiteStore:
             ("user.comdirect-ertraege", "ertragsgutschrift"): {"DIVIDEND"},
             ("comdirect.finanzreport", "finanzreport"): {"CASH_BOOKING"},
             ("user.ing-wertpapiere", "girokontoauszug"): {"CASH_BOOKING"},
+            ("baader.pdf", "periodenkontoauszug"): {"CASH_BOOKING"},  # 4.60
             ("user.ing-wertpapiere", "kauf"): {"BUY"},
             ("user.ing-wertpapiere", "verkauf"): {"SELL"},
             ("user.ing-wertpapiere", "dividendengutschrift"): {"DIVIDEND"},
@@ -2502,6 +2625,8 @@ class SQLiteStore:
             ("baader.pdf", "depotuebertrag"): {"TRANSFER_IN"},
             # V10-170: FNZ-VL-Depot (VL-Kauf ohne Geld, Ausschüttung mit Wiederanlage, Verkauf auf Referenzkonto).
             ("fnz.finvesto", "umsatzabrechnung"): {"BUY", "SELL", "DIVIDEND"},
+            # Parserauftrag 4.53: Bezugsrechte – Einbuchung und wertlose Ausbuchung als reine Stückbewegung.
+            ("user.ing-wertpapiere", "bestandsveraenderung"): {"RIGHTS_ALLOCATION", "RIGHTS_EXPIRY"},
         }
         return item.kind in booking_kinds.get((item.plugin_id, item.handler_id), set())
 
@@ -2514,7 +2639,10 @@ class SQLiteStore:
         """
         cash = {movement.account_id for movement in item.movements if movement.movement_type == "cash" and movement.account_id}
         # V10-170: FNZ-VL-Kauf und Wiederanlage bewegen kein V10-Geld; Kontext wie beim Übertrag Depot + Wertpapier.
-        if cash or (item.kind not in {"TRANSFER_IN", "TRANSFER_OUT"} and item.plugin_id != "fnz.finvesto"):
+        # 4.53: Bezugsrechte-Ein-/Ausbuchung ist ebenfalls geldlos.
+        # Prüfbefund H2: Baader-Abrechnung mit Total 0,00 hat kein Geld; Kontext Depot + Wertpapier wie beim Übertrag.
+        if cash or (item.kind not in {"TRANSFER_IN", "TRANSFER_OUT", "RIGHTS_ALLOCATION", "RIGHTS_EXPIRY"}
+                    and item.plugin_id != "fnz.finvesto" and not _is_zero_total_trade(item)):
             return cash
         references = dict(item.references)
         security = references.get("security_isin") or references.get("security_wkn")
@@ -2525,9 +2653,10 @@ class SQLiteStore:
 
     @staticmethod
     def _is_dividend_reversal_candidate(item) -> bool:
-        return (item.plugin_id == "user.comdirect-ertraege"
-                and item.handler_id in {"dividendengutschrift", "ertragsgutschrift"}
-                and item.kind == "REVERSAL")
+        return item.kind == "REVERSAL" and (
+            (item.plugin_id == "user.comdirect-ertraege" and item.handler_id in {"dividendengutschrift", "ertragsgutschrift"})
+            # 4.61 (Nutzerentscheidung 24. November 2026): Baader-Storno ↔ Ursprungsdividende und Storno-Buchung im Auszug.
+            or (item.plugin_id == "baader.pdf" and item.handler_id == "dividende"))
 
     @staticmethod
     def _dividend_reversal_targets(connection, item) -> tuple[DividendReversalTarget, ...]:
@@ -2556,15 +2685,21 @@ class SQLiteStore:
         # der Betrag: Gutschrift und Belastung entsprechen genau dem Stornobetrag, gleiches Wertpapier und Konto.
         by_reference = bool(reference_evidenced and original_reference and original_reference.strip())
         movement = cash_movements[0]
-        if (movement.status != "ACTUAL" or movement.amount is None
+        # 4.61: Der Baader-Storno nennt die Gutschrift nur als erwartet (Valuta = Zahltag der Ursprungsdividende); die
+        # tatsächliche Belastung steht im Perioden-Kontoauszug („Storno Coupons/Dividende … ISIN …“), bis 60 Tage später.
+        baader = item.plugin_id == "baader.pdf"
+        baader_isins = {row[0] for row in connection.execute(
+            "SELECT value FROM instrument_identifiers WHERE instrument_id=? AND lower(identifier_type)='isin'", (instrument_ids[0],))
+        } if baader else set()
+        if (movement.status != ("EXPECTED" if baader else "ACTUAL") or movement.amount is None
                 or compare_decimal_text(movement.amount.text, "0") >= 0
                 or not movement.account_id or not movement.currency or movement.date is None):
             return ()
         reversal_date = movement.date
         reversal_debits = []
         debit_rows = connection.execute(
-            "SELECT e.event_id,e.booking_date,e.bank_reference,e.reference_context,p.account_id,p.currency,p.amount_decimal,p.effective_date,"
-            "(SELECT count(*) FROM positions cp WHERE cp.event_id=e.event_id AND cp.currency IS NOT NULL) AS cash_count "
+            "SELECT e.event_id,e.booking_date,e.bank_reference,e.reference_context,e.original_text,p.account_id,p.currency,p.amount_decimal,"
+            "p.effective_date,(SELECT count(*) FROM positions cp WHERE cp.event_id=e.event_id AND cp.currency IS NOT NULL) AS cash_count "
             "FROM events e JOIN positions p ON p.event_id=e.event_id "
             "WHERE e.kind='CASH_BOOKING' AND p.currency IS NOT NULL AND p.account_id=? AND p.currency=? "
             "AND NOT EXISTS (SELECT 1 FROM dividend_reversal_links r WHERE r.cash_event_id=e.event_id) "
@@ -2582,7 +2717,14 @@ class SQLiteStore:
                 continue
             effective_date = date.fromisoformat(row["effective_date"])
             day_difference = abs((effective_date - reversal_date).days)
-            if day_difference > 3:
+            if baader:
+                text = " ".join((row["original_text"] or "").split())
+                # Wertpapier über die ISIN im Text; fehlt sie im Auszugstext (nur „ISIN“), belegt die Valuta der
+                # Ursprungsgutschrift in der Storno-Zeile den Bezug (Betrag, Konto und Zeitraum sind ohnehin geprüft).
+                if (not 0 <= (effective_date - reversal_date).days <= 60 or "Storno" not in text
+                        or not (any(isin in text for isin in baader_isins) or reversal_date.strftime("%d.%m.%Y") in text)):
+                    continue
+            elif day_difference > 3:
                 continue
             reversal_debits.append((row, effective_date, day_difference))
 
@@ -2614,7 +2756,11 @@ class SQLiteStore:
                         "AND (depot_account_id IS NULL OR depot_account_id=?)",
                         (row["event_id"], instrument_ids[0], next(iter(storno_depots)))).fetchone():
                     continue
-                if not (original_booking_date or original_value_date):
+                if baader:
+                    # Ursprungsgutschrift im Auszug: gebucht ab der Valuta, bei Neuabrechnungen bis 60 Tage später.
+                    if not 0 <= (date.fromisoformat(row["effective_date"]) - reversal_date).days <= 60:
+                        continue
+                elif not (original_booking_date or original_value_date):
                     original_day = date.fromisoformat(row["effective_date"])
                     if original_business_date:
                         # Parser 0.10.6: „Storno unserer Gutschrift vom …“ = Geschäftstag der Ursprungsgutschrift;
@@ -3278,6 +3424,12 @@ class SQLiteStore:
         dependencies.extend(transfer_dependencies)
         for account, asset, value in transfer_impacts:
             impacts.setdefault((account, asset), []).append(value)
+        # Parserauftrag 4.54: aus Belegen gebuchte Kapitalmaßnahmen werden mit entfernt.
+        from portman_v10.infrastructure.document_actions import rollback_action_impact
+        action_dependencies, action_impacts = rollback_action_impact(connection, import_ids, removable_events)
+        dependencies.extend(action_dependencies)
+        for account, asset, value in action_impacts:
+            impacts.setdefault((account, asset), []).append(value)
         from portman_v10.domain.values import sum_decimal_text
         balance_impacts = tuple(f"{account}|{asset}|{sum_decimal_text(values)}" for (account, asset), values in sorted(impacts.items()))
         return {"events": events, "removable_events": tuple(sorted(removable_events)), "dependencies": tuple(sorted(set(dependencies))),
@@ -3510,6 +3662,9 @@ class SQLiteStore:
                 # aufgebauten Index (ohne die Wirkung der zurückgenommenen Importe), danach betroffene Reihen fortschreiben.
                 from portman_v10.infrastructure.transfer_legs import release_import_legs
                 transfer_touched = release_import_legs(connection, self, import_ids)
+                # Parserauftrag 4.54: aus Belegen dieser Importe gebuchte Kapitalmaßnahmen entfernen.
+                from portman_v10.infrastructure.document_actions import release_import_actions
+                transfer_touched |= release_import_actions(connection, import_ids)
                 if transfer_touched:
                     self._refresh_balance_index_assets(connection, transfer_touched, revision)
                 # V10-208: Buchungsarten zurückgenommener Importe entfernen, damit ein späterer Import sie neu setzen kann.
@@ -3601,11 +3756,19 @@ class SQLiteStore:
                 ("user.comdirect-ertraege", "wertpapierverkauf", "SELL"),
                 ("user.comdirect-ertraege", "einloesung", "REDEMPTION"),
                 ("baader.pdf", "depotuebertrag", "TRANSFER_IN"),  # V10-143: ISIN aus dem Übertragsbeleg
+                # 4.61: Baader-Abrechnung mit Total 0,00 als reine Stückbuchung (nur dieser Weg nimmt sie an).
+                ("baader.pdf", "wertpapierabrechnung", "BUY"), ("baader.pdf", "wertpapierabrechnung", "SELL"),
+                # 4.53: Bezugsrechte; die Ausbuchung legt nichts an (Adapter bietet dafür keine Neuanlage an).
+                ("user.ing-wertpapiere", "bestandsveraenderung", "RIGHTS_ALLOCATION"),
+                ("user.ing-wertpapiere", "bestandsveraenderung", "RIGHTS_EXPIRY"),
                 # V10-170: FNZ-VL-Depot – ISIN aus der Wertpapierzeile der Umsatzabrechnung.
                 ("fnz.finvesto", "umsatzabrechnung", "BUY"), ("fnz.finvesto", "umsatzabrechnung", "SELL"),
                 ("fnz.finvesto", "umsatzabrechnung", "DIVIDEND"),
         }:
             raise ApplicationError(ErrorCode.UNSUPPORTED_DOCUMENT, "Automatische Instrumentanlage ist für diesen Parser-/Vorgangstyp nicht freigegeben")
+        if (item.plugin_id, item.handler_id) == ("baader.pdf", "wertpapierabrechnung") and not _is_zero_total_trade(item):
+            # Prüfbefund M1: sonst nur als Zweitbeleg der Kontobuchung (dort ist das Instrument bereits aufgelöst).
+            raise ApplicationError(ErrorCode.UNSUPPORTED_DOCUMENT, "Baader-Abrechnung ohne Total 0,00 nur als Zweitbeleg der Kontobuchung")
         if not isin and not wkn:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Wertpapierbewegung benötigt eine belegte ISIN oder WKN")
         if isin and not _valid_isin(isin):
@@ -3756,11 +3919,11 @@ class SQLiteStore:
             connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) VALUES(?,?,?,?,'import','event',?,'create',?,?)",
                                (uuid4().hex, import_id, event_id, item.document_id, f"position:{position_id}", json.dumps(signature, sort_keys=True), now))
             persisted_positions.append((movement, position_id))
-            if (item.plugin_id, item.handler_id, item.kind) == ("user.comdirect-ertraege", "wertpapierverkauf", "SELL") and movement.movement_type == "quantity":
+            if (item.plugin_id, item.handler_id, item.kind) in _SALE_LOT_KEYS and movement.movement_type == "quantity":
                 cash = next((value for value in item.movements if value.movement_type == "cash" and value.account_id == movement.account_id and value.currency), None)
                 self._allocate_sale_lots(connection, event_id, position_id, movement.account_id, movement.instrument_id,
                                          movement.amount.text, cash.amount.text if cash else None, cash.currency if cash else None)
-        if (item.plugin_id, item.handler_id, item.kind) == ("user.comdirect-ertraege", "wertpapierkauf", "BUY"):
+        if (item.plugin_id, item.handler_id, item.kind) in _PURCHASE_LOT_KEYS:
             quantities = [(movement, position_id) for movement, position_id in persisted_positions
                           if movement.movement_type == "quantity" and movement.instrument_id
                           and compare_decimal_text(movement.amount.text, "0") > 0]
@@ -4124,8 +4287,14 @@ class SQLiteStore:
         by_assignment = {}
         by_event = {}
         for row in matches:
-            if _income_text_contradicts(row["original_text"], self._decode_assignment_item(row["candidate_json"])):
+            decoded = self._decode_assignment_item(row["candidate_json"])
+            if _income_text_contradicts(row["original_text"], decoded):
                 continue  # Reporttext nennt ein anderes Wertpapier: Betragsgleichheit ist Zufall
+            if (decoded.kind in {"BUY", "SELL"} and row["original_text"]
+                    and not _SECURITY_TRADE_TEXT.search(row["original_text"])):
+                # Prüfbefund 24. November 2026: Kauf-/Verkaufsabrechnung nur zu einer Buchung, deren Text ein
+                # Wertpapiergeschäft erkennen lässt (z. B. nicht zur gleich hohen Bargeldauszahlung zwei Tage vorher).
+                continue
             by_assignment.setdefault(row["assignment_id"], []).append(row)
             by_event.setdefault(row["event_id"], []).append(row["assignment_id"])
         linked = []
@@ -5212,7 +5381,8 @@ class SQLiteStore:
         if item.handler_id in {"einloesung_steuer", "verkauf_investmentfonds_steuer"}:
             # V10-151: Mitteilung zur Einlösung bzw. zum (echten) Verkauf → Einlösungs-/Verkaufsbuchung desselben Wertpapiers
             # und Depots, deren Wertstellung der Valuta der Mitteilung entspricht oder bis zehn Tage danach gebucht ist.
-            value_day = next((value.value for value in item.dates if value.meaning == "value_date" and value.value), None)
+            value_day = next((value.value for value in item.dates
+                              if value.meaning in {"value_date", "tax_value_date"} and value.value), None)
             if value_day is None:
                 return ()
             rows = connection.execute(
@@ -5518,7 +5688,7 @@ class SQLiteStore:
             position_id = uuid4().hex
             connection.execute("INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date) VALUES(?,?,?,?,?,?,?,?)",
                                (position_id, event_id, account_id, signature[1], signature[2], signature[3], signature[4], signature[5]))
-            if ((item.plugin_id, item.handler_id, item.kind) == ("user.comdirect-ertraege", "wertpapierkauf", "BUY")
+            if ((item.plugin_id, item.handler_id, item.kind) in _PURCHASE_LOT_KEYS
                     and movement.movement_type == "quantity" and movement.instrument_id
                     and compare_decimal_text(movement.amount.text, "0") > 0):
                 # V10-117: Kauf als Zweitbeleg an der Reportbuchung. Kosten aus der tatsächlichen Belastung der
@@ -5532,6 +5702,17 @@ class SQLiteStore:
                 if len(cash_rows) == 1 and not lot_exists:
                     self._insert_purchase_lot(connection, item, movement, position_id,
                                               cash_rows[0]["amount_decimal"], cash_rows[0]["currency"])
+            if ((item.plugin_id, item.handler_id, item.kind) in _SALE_LOT_KEYS
+                    and movement.movement_type == "quantity" and movement.instrument_id
+                    and compare_decimal_text(movement.amount.text, "0") < 0):
+                # Prüfbefund H1 (25. November 2026): Verkauf als Zweitbeleg verbraucht die Tranchen FIFO wie der
+                # comdirect-Primärbeleg; Erlös = tatsächliche Gutschrift der Buchung (einzige positive Geldposition).
+                proceeds = connection.execute(
+                    "SELECT amount_decimal,currency FROM positions WHERE event_id=? AND instrument_id IS NULL "
+                    "AND amount_decimal IS NOT NULL AND amount_decimal NOT LIKE '-%'", (event_id,)).fetchall()
+                self._allocate_sale_lots(connection, event_id, position_id, movement.account_id, movement.instrument_id,
+                                         movement.amount.text, proceeds[0]["amount_decimal"] if len(proceeds) == 1 else None,
+                                         proceeds[0]["currency"] if len(proceeds) == 1 else None)
             connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) VALUES(?,?,?,?,'import','event',?,'create',?,?)",
                                (uuid4().hex, import_id, event_id, item.document_id, f"position:{position_id}", signature_json, now))
             by_signature[signature] = [position_id]
@@ -5541,21 +5722,29 @@ class SQLiteStore:
         if item.original_text and current_text == item.original_text:
             connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) VALUES(?,?,?,?,'import','event','original_text','link',?,?)",
                                (uuid4().hex, import_id, event_id, item.document_id, item.original_text, now))
-        stored_components = {(row["component_type"], row["component_subtype"], row["amount_decimal"], row["currency"])
-                             for row in connection.execute("SELECT component_type,component_subtype,amount_decimal,currency FROM event_components WHERE event_id=?", (event_id,))}
+        # Vor diesem Beleg gespeicherte Bestandteile, je Wert einzeln gezählt: Ein Beleg darf dieselbe Steuerart mehrfach
+        # nennen (Gemeinschaftsdepot: Kapitalertragsteuer und Soli je Inhaber, z. B. 3,51 und 3,50 EUR). Widerspruch
+        # besteht nur zu einem bereits gespeicherten abweichenden Wert, nicht zwischen den Zeilen desselben Belegs.
+        stored_ids = {}
+        stored_amounts = {}
+        for row in connection.execute("SELECT component_id,component_type,component_subtype,amount_decimal,currency FROM event_components "
+                                      "WHERE event_id=? ORDER BY component_id", (event_id,)):
+            stored_ids.setdefault((row["component_type"], row["component_subtype"], row["amount_decimal"], row["currency"]), []).append(row["component_id"])
+            stored_amounts.setdefault((row["component_type"], row["component_subtype"], row["currency"]), set()).add(row["amount_decimal"])
         for component in item.components:
             component_type = _financial_component_type(item, component)
             if component_type is None:
                 continue
             key = (component_type, component.kind, self._decimal(component.amount), component.currency)
-            if key in stored_components:
-                component_id = connection.execute("SELECT component_id FROM event_components WHERE event_id=? AND component_type=? AND component_subtype IS ? AND amount_decimal IS ? AND currency IS ?",
-                                                  (event_id, key[0], key[1], key[2], key[3])).fetchone()[0]
+            if stored_ids.get(key):
+                component_id = stored_ids[key].pop(0)
                 connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) VALUES(?,?,?,?,'import','event',?,'link',?,?)",
                                    (uuid4().hex, import_id, event_id, item.document_id, f"component:{component_id}", f"{key[2]}|{key[3]}", now))
                 continue
-            same_kind = {value for value in stored_components if value[0] == component_type and value[1] == component.kind and value[3] == component.currency}
-            conflicting_known = component.amount is not None and any(value[2] is not None and value[2] != key[2] for value in same_kind)
+            same_kind = stored_amounts.get((component_type, component.kind, component.currency), set())
+            # Prüfbefund M4: Liegt für diese Art schon ein bekannter Wert eines anderen Belegs vor und ist kein gleicher
+            # Wert mehr frei, wäre ein weiteres Exemplar eine Doppelzählung – auch bei gleichem Betrag.
+            conflicting_known = component.amount is not None and any(value is not None for value in same_kind)
             if conflicting_known:
                 raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Gebühren- oder Steuerbeleg widerspricht einem bereits gespeicherten Wert")
             component_id = uuid4().hex
@@ -5564,7 +5753,6 @@ class SQLiteStore:
                                 json.dumps(component.source_evidence_ids, ensure_ascii=False)))
             connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) VALUES(?,?,?,?,'import','event',?,'create',?,?)",
                                (uuid4().hex, import_id, event_id, item.document_id, f"component:{component_id}", f"{key[2]}|{key[3]}", now))
-            stored_components.add(key)
             event_changed = True
         if item.document_id not in existing_documents:
             connection.execute("INSERT OR IGNORE INTO event_documents(event_id,document_id,page_or_entry,source_role) VALUES (?,?,?,?)",
@@ -5705,7 +5893,8 @@ class SQLiteStore:
                 if source_exists is None:
                     return False
         elif transaction_candidate:
-            if baader_candidate and stored_kind != item.kind:
+            # 4.60: Ziel ist auch die Buchung im Baader-Perioden-Kontoauszug (CASH_BOOKING, Herkunft unten geprüft).
+            if baader_candidate and stored_kind not in {item.kind, "CASH_BOOKING"}:
                 return False
             if stored_kind == "CASH_BOOKING":
                 # Ziel muss eine Kontoauszugsbuchung sein (comdirect-Finanzreport, ING-Girokontoauszug).
@@ -5746,8 +5935,9 @@ class SQLiteStore:
         ing_settlement = item.plugin_id == "user.ing-wertpapiere" and item.kind in {"BUY", "SELL", "DIVIDEND"}
         # V10-141: Baader-Dividende belegt keine Kontobuchung (Gutschrift nur erwartet); Ziel ist die Auszugsbuchung.
         baader_income = (item.plugin_id, item.handler_id, item.kind) == ("baader.pdf", "dividende", "DIVIDEND")
-        allowed_cash_status = ({"EXPECTED"} if baader_candidate or baader_income
-                               else {"EXPECTED", "ACTUAL"} if ing_settlement else {"ACTUAL"})
+        # 4.61: Nach dem Textbeweis ist auch die Baader-Gutschrift durch die Auszugsbuchung bestätigt (ACTUAL).
+        allowed_cash_status = ({"EXPECTED"} if baader_candidate
+                               else {"EXPECTED", "ACTUAL"} if ing_settlement or baader_income else {"ACTUAL"})
         if (len(cash) != 1 or cash[0].amount is None or not cash[0].account_id or not cash[0].currency
                 or not cash[0].date or cash[0].status not in allowed_cash_status):
             return False
@@ -5784,7 +5974,9 @@ class SQLiteStore:
                                                                            row["account_id"], movement.date, candidate_depot_ids))
             if len(mismatches) != 1 or mismatches[0]["amount_decimal"] == movement.amount.text:
                 return False
-        if baader_candidate:
+        if baader_candidate and stored_kind == item.kind:
+            # Ziel ist ein vorhandener Kauf/Verkauf: er muss die Stücke bereits tragen. Eine reine Auszugsbuchung
+            # (4.60) erhält die Stückbewegung erst durch diese Abrechnung.
             quantity = next(movement for movement in item.movements if movement.movement_type == "quantity")
             quantity_rows = connection.execute(
                 "SELECT position_id FROM positions WHERE event_id=? AND account_id=? AND instrument_id=? "
@@ -5865,10 +6057,13 @@ class SQLiteStore:
                     report_quantities = {row["quantity_decimal"] for row in report_rows}
                     expected_quantity = running if has_prior_report and known and complete else None
                     for report in report_rows:
+                        # Migration 0055: je Report UND Wertpapier (vorher überschrieb jede Reihe den Wert der vorherigen).
                         connection.execute(
-                            "INSERT INTO depot_report_reconciliations(report_id,expected_quantity_decimal,data_revision) VALUES(?,?,?) "
-                            "ON CONFLICT(report_id) DO UPDATE SET expected_quantity_decimal=excluded.expected_quantity_decimal,data_revision=excluded.data_revision",
-                            (report["report_id"], expected_quantity if len(report_quantities) == 1 else None, revision),
+                            "INSERT INTO depot_report_reconciliations(report_id,instrument_id,expected_quantity_decimal,data_revision) "
+                            "VALUES(?,?,?,?) ON CONFLICT(report_id,instrument_id) DO UPDATE SET "
+                            "expected_quantity_decimal=excluded.expected_quantity_decimal,data_revision=excluded.data_revision",
+                            (report["report_id"], instrument_id, expected_quantity if len(report_quantities) == 1 else None,
+                             revision),
                         )
                     if len(report_quantities) == 1:
                         running, known, complete = next(iter(report_quantities)), True, True
@@ -7122,6 +7317,7 @@ class SQLiteStore:
         ).fetchall()
         consumed_by_action = {item["lot_id"]: RationalAmount.from_decimal(item["quantity"]) for item in action_consumptions}
         total = RationalAmount(0)
+        covered_quantity = RationalAmount(0)
         currency = None
         fees = RationalAmount(0)
         fee_currency = None
@@ -7143,10 +7339,12 @@ class SQLiteStore:
             if row["basis_date"] is None:
                 cost_known = fee_known = False
                 included += 1
+                covered_quantity += remaining
                 continue
             if date.fromisoformat(row["basis_date"]) > as_of:
                 continue
             included += 1
+            covered_quantity += remaining
             original_quantity = RationalAmount.from_decimal(row["original_quantity_decimal"])
             fraction = remaining / original_quantity
             lot_cost, lot_fee = SQLiteStore._lot_cost(row), SQLiteStore._lot_fee(row)
@@ -7166,6 +7364,13 @@ class SQLiteStore:
                 fee_currency = row["fee_currency"]
                 fees += lot_fee * fraction
         if not included:
+            return None, None, "unknown", None, None
+        stock_row = connection.execute(
+            "SELECT * FROM balance_index WHERE account_id=? AND asset_key=? AND as_of<=? ORDER BY as_of DESC LIMIT 1",
+            (account_id, f"INSTRUMENT:{instrument_id}", as_of.isoformat()),
+        ).fetchone()
+        known_stock = SQLiteStore._index_quantity(stock_row)
+        if known_stock is not None and covered_quantity != known_stock:
             return None, None, "unknown", None, None
         basis = (total, currency, "known") if cost_known and currency else (None, None, "unknown")
         fee_values = (fees, fee_currency) if fee_known and fee_currency else (None, None)
@@ -7491,6 +7696,7 @@ class SQLiteStore:
                 for row in connection.execute(
                         f"SELECT event_id,component_type,component_subtype,amount_decimal,currency FROM event_components "
                         f"WHERE event_id IN ({marks}) AND (component_type IN ('fee','tax','gross') "
+                        f"OR (component_type='trade_value' AND component_subtype='price') "
                         f"OR (component_type='other' AND component_subtype='gross_income')) ORDER BY event_id,component_id", event_ids):
                     components[row["event_id"]].append(row)
                 attributed_instruments: dict[str, set] = {event_id: set() for event_id in event_ids}
@@ -7542,8 +7748,16 @@ class SQLiteStore:
                     stated = {(canonical_decimal(value["amount_decimal"]), value["currency"])
                               for value in components[event_id] if value["component_type"] == "other" and value["amount_decimal"]}
                     gross = next(iter(stated))[0] if len(stated) == 1 else None
+                printed_prices = {(v["amount_decimal"], v["currency"]) for v in components[event_id]
+                                  if v["component_type"] == "trade_value" and v["amount_decimal"] and v["currency"]}
                 unit_price = None
-                if (row["kind"] in {"BUY", "SELL"} and cash_status == "known" and quantity is not None
+                price_currency = None
+                price_source = None
+                if len(printed_prices) == 1 and len({v["instrument_id"] for v in positions[event_id] if v["instrument_id"]}) <= 1:
+                    printed, price_currency = next(iter(printed_prices))
+                    unit_price = RationalAmount.from_decimal(printed)
+                    price_source = "printed"
+                elif (not printed_prices and row["kind"] in {"BUY", "SELL"} and cash_status == "known" and quantity is not None
                         and fee_status != "unknown" and tax_status != "unknown"
                         and fee_currency in (None, currency) and tax_currency in (None, currency)):
                     pieces = RationalAmount.from_decimal(quantity)
@@ -7558,7 +7772,10 @@ class SQLiteStore:
                         else:
                             market = cash_value + costs
                         price = market / RationalAmount(abs(pieces.numerator), pieces.denominator)
-                        unit_price = price if price.numerator > 0 else None
+                        if price.numerator > 0:
+                            unit_price = price
+                            price_currency = currency
+                            price_source = "calculated"
                 items.append(InstrumentActivity(
                     event_id, date.fromisoformat(row["booking_date"]), row["kind"],
                     next(iter(depot_ids)) if len(depot_ids) == 1 else None,
@@ -7568,7 +7785,8 @@ class SQLiteStore:
                     ExactValue(fees) if fees is not None else None, ExactValue(taxes) if taxes is not None else None,
                     ExactValue(gross) if gross is not None else None, unit_price,
                     documents.get(event_id, 0), row["completeness"],
-                    instrument_id if instrument_id is not None else (next(iter(event_instruments)) if len(event_instruments) == 1 else None)))
+                    instrument_id if instrument_id is not None else (next(iter(event_instruments)) if len(event_instruments) == 1 else None),
+                    price_currency, price_source))
             next_cursor = f"{revision}:{offset + limit}" if len(rows) > limit else None
             return InstrumentActivityPage(tuple(items), next_cursor, revision, total)
         finally:
@@ -7910,8 +8128,12 @@ class SQLiteStore:
         finally:
             connection.close()
 
-    def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = ()) -> DepotHoldings:
-        """Liefert den letzten Bankbestand je Depot/Instrument und dessen Fortschreibung aus dem Index."""
+    def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = (), *,
+                           include_history: bool = True) -> DepotHoldings:
+        """Liefert den letzten Bankbestand je Depot/Instrument und dessen Fortschreibung aus dem Index.
+
+        include_history=False lässt den Reportverlauf (report_history) leer; nur für interne Aufrufer, die ihn nicht
+        lesen (Performance-Brücke), weil die Verlaufsabfrage über alle Reportpositionen den Großteil der Zeit kostet."""
         self.repair_stale_balance_index()
         connection = self.connect()
         try:
@@ -7938,6 +8160,9 @@ class SQLiteStore:
                 "CASE WHEN COUNT(p.price_date)=COUNT(*) AND COUNT(DISTINCT p.price_date)=1 THEN MIN(p.price_date) END price_date, "
                 "CASE WHEN COUNT(p.price_currency)=COUNT(*) AND COUNT(DISTINCT p.price_currency)=1 THEN MIN(p.price_currency) END price_currency, "
                 "CASE WHEN COUNT(p.custody_type)=COUNT(*) AND COUNT(DISTINCT p.custody_type)=1 THEN MIN(p.custody_type) END custody_type, "
+                "CASE WHEN COUNT(p.entry_price_decimal)=COUNT(*) AND COUNT(DISTINCT p.entry_price_decimal)=1 THEN MIN(p.entry_price_decimal) END entry_price_decimal, "
+                "CASE WHEN COUNT(p.entry_price_currency)=COUNT(*) AND COUNT(DISTINCT p.entry_price_currency)=1 THEN MIN(p.entry_price_currency) END entry_price_currency, "
+                "CASE WHEN COUNT(p.security_wkn)=COUNT(*) AND COUNT(DISTINCT p.security_wkn)=1 THEN MIN(p.security_wkn) END security_wkn, "
                 "(SELECT COUNT(DISTINCT report_total.quantity_decimal) FROM (SELECT portman_sum_decimal(p3.quantity_decimal) quantity_decimal "
                 "FROM depot_report_snapshots s3 JOIN depot_report_positions p3 ON p3.report_id=s3.report_id "
                 "WHERE s3.depot_account_id=s.depot_account_id AND s3.as_of=s.as_of AND p3.instrument_id=p.instrument_id GROUP BY s3.report_id) report_total) report_variants "
@@ -7977,6 +8202,9 @@ class SQLiteStore:
             ).fetchall()
             for row in series:
                 keys.setdefault((row["account_id"], row["instrument_id"]), None)
+            # Erwarteter Bestand je Report und Wertpapier (Migration 0055); einmal laden statt je Zeile abfragen.
+            reconciliations = {(row[0], row[1]): row[2] for row in connection.execute(
+                "SELECT report_id,instrument_id,expected_quantity_decimal FROM depot_report_reconciliations")}
             for (account_id, instrument_id), report in sorted(keys.items()):
                 fifo_cost_basis, fifo_cost_currency, fifo_cost_status, fifo_fees, fifo_fee_currency = self._fifo_cost_basis(
                     connection, account_id, instrument_id, as_of)
@@ -8015,16 +8243,16 @@ class SQLiteStore:
                         fifo_cost_status=fifo_cost_status, fifo_fees=fifo_fees, fifo_fee_currency=fifo_fee_currency))
                     continue
                 report_quantity = RationalAmount.from_decimal(report["quantity_decimal"])
-                reconciliation = connection.execute(
-                    "SELECT expected_quantity_decimal FROM depot_report_reconciliations WHERE report_id=?",
-                    (report["report_id"],),
-                ).fetchone()
+                expected_text = reconciliations.get((report["report_id"], instrument_id))
                 report_conflict = report["report_variants"] > 1
-                expected_from_previous = (RationalAmount.from_decimal(reconciliation["expected_quantity_decimal"])
-                                          if not report_conflict and reconciliation and reconciliation["expected_quantity_decimal"] is not None else None)
+                expected_from_previous = (RationalAmount.from_decimal(expected_text)
+                                          if not report_conflict and expected_text is not None else None)
                 difference = report_quantity - expected_from_previous if expected_from_previous is not None else None
                 purchase_value = ExactValue(report["purchase_value_decimal"]) if report["purchase_value_decimal"] is not None else None
-                entry_price = (RationalAmount.from_decimal(purchase_value.text) / report_quantity
+                reported_entry_price = (RationalAmount.from_decimal(report["entry_price_decimal"])
+                                        if not report_conflict and report["entry_price_decimal"] is not None else None)
+                entry_price = (reported_entry_price if reported_entry_price is not None else
+                               RationalAmount.from_decimal(purchase_value.text) / report_quantity
                                if not report_conflict and purchase_value is not None and report_quantity.numerator != 0 else None)
                 evidence_rows = connection.execute(
                         "SELECT financial_evidence_json,financial_evidence_ids_json FROM depot_report_positions WHERE report_id=? AND instrument_id=?",
@@ -8064,10 +8292,17 @@ class SQLiteStore:
                                           price_date=date.fromisoformat(report["price_date"]) if report["price_date"] else None,
                                           custody_type=report["custody_type"],
                                           entry_price=entry_price,
-                                          entry_price_currency=report["purchase_value_currency"] if entry_price is not None else None,
+                                          entry_price_currency=(report["entry_price_currency"] or report["purchase_value_currency"]
+                                                                if entry_price is not None else None),
+                                          entry_price_source=("reported" if reported_entry_price is not None else
+                                                              "calculated" if entry_price is not None else None),
+                                          security_wkn=report["security_wkn"],
                                           fifo_cost_basis=fifo_cost_basis, fifo_cost_currency=fifo_cost_currency,
                                           fifo_cost_status=fifo_cost_status, fifo_fees=fifo_fees,
                                           fifo_fee_currency=fifo_fee_currency))
+            if not include_history:
+                holdings = tuple(items)
+                return DepotHoldings(as_of, revision, holdings, (), depot_metric_totals(holdings))
             history_params = [as_of.isoformat()]
             history_filter = ""
             if account_ids:
@@ -8083,19 +8318,54 @@ class SQLiteStore:
                 "ORDER BY s.as_of,s.depot_account_id,p.instrument_id,s.report_id",
                 history_params,
             ).fetchall()
+            # Stückpositionen je Depot und Wertpapier (Buchungstag aufsteigend) für „Buchungen seit Vorreport“.
+            booking_params: list = []
+            booking_filter = ""
+            if account_ids:
+                booking_filter = " AND account_id IN (" + ",".join("?" for _ in account_ids) + ")"
+                booking_params.extend(account_ids)
+            bookings: dict[tuple[str, str], tuple[list[str], list[tuple]]] = {}
+            for row in connection.execute(
+                    "SELECT p.account_id,p.instrument_id,p.effective_date,p.event_id,p.quantity_decimal,e.kind FROM positions p "
+                    "JOIN events e ON e.event_id=p.event_id WHERE p.instrument_id IS NOT NULL"
+                    + booking_filter.replace("account_id", "p.account_id") + " ORDER BY p.effective_date,p.position_id",
+                    booking_params):
+                days, values = bookings.setdefault((row["account_id"], row["instrument_id"]), ([], []))
+                days.append(row["effective_date"])
+                values.append((row["event_id"], row["quantity_decimal"], row["effective_date"], row["kind"]))
             report_history = []
+            # Vorreport: letzter frühere Stichtag je Depot/Wertpapier; mehrere abweichende Reports an einem Tag → keiner.
+            day_state: dict[tuple[str, str], tuple[str, RationalAmount | None]] = {}
+            previous: dict[tuple[str, str], tuple[str, RationalAmount | None]] = {}
             for row in history_rows:
                 key = row["depot_account_id"], row["instrument_id"]
                 reported = RationalAmount.from_decimal(row["quantity_decimal"])
-                reconciliation = connection.execute(
-                    "SELECT expected_quantity_decimal FROM depot_report_reconciliations WHERE report_id=?",
-                    (row["report_id"],),
-                ).fetchone()
-                expected = (RationalAmount.from_decimal(reconciliation["expected_quantity_decimal"])
-                            if row["report_variants"] == 1 and reconciliation and reconciliation["expected_quantity_decimal"] is not None else None)
+                expected_text = reconciliations.get((row["report_id"], row["instrument_id"]))
+                expected = (RationalAmount.from_decimal(expected_text)
+                            if row["report_variants"] == 1 and expected_text is not None else None)
+                current = day_state.get(key)
+                if current is not None and current[0] != row["as_of"]:
+                    previous[key] = current
+                day_state[key] = (row["as_of"], reported if row["report_variants"] == 1 else None)
+                prior = previous.get(key)
+                prior_day = prior_quantity = booked = None
+                count = 0
+                window_bookings: tuple = ()
+                if prior is not None and prior[1] is not None:
+                    prior_day, prior_quantity = prior
+                    days, values = bookings.get(key, ([], []))
+                    window = values[bisect_right(days, prior_day):bisect_right(days, row["as_of"])]
+                    count = len({value[0] for value in window})
+                    window_bookings = tuple(DepotReportBooking(
+                        event_id, date.fromisoformat(day), kind,
+                        RationalAmount.from_decimal(quantity) if quantity is not None else None)
+                        for event_id, quantity, day, kind in window)
+                    if all(item.quantity is not None for item in window_bookings):
+                        booked = sum((item.quantity for item in window_bookings), RationalAmount(0))
                 report_history.append(DepotReportReconciliation(
                     row["report_id"], key[0], key[1], date.fromisoformat(row["as_of"]), reported,
                     expected, reported - expected if expected is not None else None, row["document_id"],
+                    date.fromisoformat(prior_day) if prior_day else None, prior_quantity, booked, count, window_bookings,
                 ))
             holdings = tuple(items)
             return DepotHoldings(as_of, revision, holdings, tuple(report_history), depot_metric_totals(holdings))
@@ -8278,7 +8548,9 @@ class SQLiteStore:
                 self._backfill_complement_assignments(connection)
             if "0042_report_opening_balances.sql" in applied_now:
                 self._backfill_report_openings(connection)
-            if "0021_depot_report_index.sql" in applied_now:
+            if ("0021_depot_report_index.sql" in applied_now
+                    or "0055_depot_report_reconciliation_per_instrument.sql" in applied_now):
+                # 0055: erwarteter Bestand je Report und Wertpapier wird beim Neuaufbau neu geschrieben.
                 revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
                 self._rebuild_balance_index(connection, revision)
             elif connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='balance_index'").fetchone():
@@ -8744,6 +9016,47 @@ class SQLiteStore:
             return self._instrument_from_row(connection, row)
         finally:
             connection.close()
+
+    def get_instruments(self, instrument_ids: tuple[str, ...]) -> tuple[Instrument, ...]:
+        """Lädt mehrere Instrumente samt Kennungen mit einer festen Zahl von Abfragen."""
+        ordered_ids = tuple(dict.fromkeys(instrument_ids))
+        if not ordered_ids:
+            return ()
+        found: dict[str, Instrument] = {}
+        connection = self.connect()
+        try:
+            # In 500er-Gruppen bleiben die IN-Abfragen unter älteren SQLite-Variablengrenzen.
+            for start in range(0, len(ordered_ids), 500):
+                ids = ordered_ids[start:start + 500]
+                marks = ",".join("?" for _ in ids)
+                rows = connection.execute(f"SELECT * FROM instruments WHERE instrument_id IN ({marks})", ids).fetchall()
+                if not rows:
+                    continue
+                identifiers: dict[str, list[InstrumentIdentifier]] = {row["instrument_id"]: [] for row in rows}
+                identifier_rows = connection.execute(
+                    f"SELECT instrument_id,provider,identifier_type,context,value FROM instrument_identifiers "
+                    f"WHERE instrument_id IN ({marks}) ORDER BY instrument_id,provider,identifier_type,context,value", ids,
+                ).fetchall()
+                for item in identifier_rows:
+                    identifiers[item["instrument_id"]].append(
+                        InstrumentIdentifier(item["provider"], item["identifier_type"], item["context"], item["value"]))
+                for row in rows:
+                    items = tuple(identifiers[row["instrument_id"]])
+                    standard = {item.identifier_type: item.value for item in items if item.provider == "instrument"}
+                    available_columns = set(row.keys())
+                    instrument = Instrument(
+                        row["instrument_id"], row["name"], row["asset_type"], standard.get("ISIN"), standard.get("WKN"),
+                        row["revision"], tuple(item for item in items if item.provider != "instrument"),
+                        row["review_status"] if "review_status" in available_columns else "confirmed",
+                        row["created_by_import_id"] if "created_by_import_id" in available_columns else None,
+                        row["reviewed_at"] if "reviewed_at" in available_columns else None,
+                        ExactValue(row["ter_percent_decimal"]) if "ter_percent_decimal" in available_columns
+                        and row["ter_percent_decimal"] is not None else None,
+                    )
+                    found[instrument.instrument_id] = instrument
+        finally:
+            connection.close()
+        return tuple(found[value] for value in ordered_ids if value in found)
 
     def confirm_instrument_review(self, instrument_id: str, expected_revision: int) -> Instrument:
         """Bestätigt die manuelle Prüfung eines automatisch angelegten Instruments."""
@@ -9390,8 +9703,12 @@ class SQLiteStore:
             })
             return OpeningBalance(value.opening_id, event_id, position_id, lot_id, value.account_id, value.effective_date, value.amount, value.quantity, value.currency, value.instrument_id, basis, value.acquired_on, value.acquisition_cost, value.cost_currency, value.note, "manual", "starting_balance")
 
-    def apply_corporate_action(self, value: CorporateActionInput, expected_data_revision: int | None = None) -> CorporateActionReport:
-        """Speichert eine geldneutrale Kapitalmaßnahme inkl. exakter Lotkosten."""
+    def apply_corporate_action(self, value: CorporateActionInput, expected_data_revision: int | None = None,
+                               origin: tuple[str, str | None] | None = None) -> CorporateActionReport:
+        """Speichert eine geldneutrale Kapitalmaßnahme inkl. exakter Lotkosten.
+
+        ``origin`` (Parserauftrag 4.54): (Eintrag in ``document_corporate_actions``, Beleg) – die Maßnahme stammt aus einem
+        übernommenen Beleg; sie wird mit ihm verknüpft und nur über die Rücknahme des Imports entfernt."""
         kinds = {"split", "reverse_split", "exchange", "merger", "spin_off"}
         if not isinstance(value, CorporateActionInput):
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kapitalmaßnahme hat den falschen Vertragstyp")
@@ -9427,9 +9744,12 @@ class SQLiteStore:
                 if connection.execute("SELECT 1 FROM instruments WHERE instrument_id=?", (instrument_id,)).fetchone() is None:
                     raise ApplicationError(ErrorCode.NOT_FOUND, "Instrument der Kapitalmaßnahme nicht gefunden")
 
+            # Zielanker aus Fusion/Umtausch (Bestand des neuen Wertpapiers) sind keine Rücksetzung der Quelle.
             reset_row = connection.execute(
-                "SELECT event_id,effective_date,residual_quantity FROM corporate_action_resets WHERE account_id=? AND instrument_id=? "
-                "AND effective_date<=? ORDER BY effective_date DESC LIMIT 1",
+                "SELECT r.event_id,r.effective_date,r.residual_quantity FROM corporate_action_resets r JOIN events e ON e.event_id=r.event_id "
+                "WHERE r.account_id=? AND r.instrument_id=? AND r.effective_date<=? AND NOT (e.kind IN ('capital_exchange','capital_merger') "
+                "AND EXISTS (SELECT 1 FROM positions d WHERE d.position_id=r.event_id||':destination' AND d.instrument_id=r.instrument_id "
+                "AND d.account_id=r.account_id)) ORDER BY r.effective_date DESC LIMIT 1",
                 (value.source_account_id,value.source_instrument_id,value.effective_date.isoformat())).fetchone()
             later_action = connection.execute(
                 "SELECT event_id,effective_date FROM corporate_action_resets WHERE account_id=? AND instrument_id=? "
@@ -9488,10 +9808,13 @@ class SQLiteStore:
                                         "-" + sold_by_lot.get(lot["lot_id"], "0")))
                 if compare_decimal_text(qty, "0") > 0:
                     remaining.append((lot, qty))
-            if not remaining:
+            available = sum_decimal_text([quantity for _lot, quantity in remaining]) if remaining else "0"
+            uncovered = "0"
+            # 4.54: Split/Reverse-Split wie Fusion/Umtausch auch über den bekannten Bestand ohne (vollständige) Tranchen;
+            # Spin-off (Nutzerentscheidung 24. November 2026) nur ganz ohne Tranchen – dann gibt es keine Kosten aufzuteilen.
+            if not remaining and value.kind not in {"exchange", "merger", "split", "reverse_split", "spin_off"}:
                 raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Für das Quellinstrument sind keine belegten Lotmengen verfügbar")
-            available = sum_decimal_text([quantity for _lot, quantity in remaining])
-            if reset_row:
+            if reset_row and remaining:
                 later_sales = connection.execute(
                     "SELECT COALESCE(portman_sum_decimal(c.quantity_decimal),'0') FROM lot_quantity_consumptions c "
                     "JOIN positions p ON p.position_id=c.position_id WHERE p.effective_date>? AND p.effective_date<=? "
@@ -9502,10 +9825,25 @@ class SQLiteStore:
                 if available != expected_quantity:
                     raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Lotrest stimmt nicht mit Kapitalmaßnahme und späteren Verkäufen überein")
             if available != value.source_quantity.text:
-                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Quellmenge muss exakt dem nachgewiesenen Lotrest entsprechen")
+                # Prüfbefund 22. November 2026: Fusion/Umtausch über den bekannten Bestand am Stichtag (Bankreport bzw.
+                # Fortschreibung). Belegte Tranchen gehen mit Kosten über, der Rest ohne Tranche (Einstand unbekannt, nie 0).
+                from portman_v10.infrastructure.security_deliveries import _available
+                known = _available(connection, value.source_account_id, value.source_instrument_id,
+                                   value.effective_date.isoformat())
+                source = RationalAmount.from_decimal(value.source_quantity.text)
+                coverable = value.kind in {"exchange", "merger", "split", "reverse_split"} or (value.kind == "spin_off" and not remaining)
+                if (coverable and known is not None and known == source
+                        and compare_decimal_text(available, value.source_quantity.text) < 0):
+                    uncovered = sum_decimal_text((value.source_quantity.text, "-" + available))
+                else:
+                    known_text = self._rational_decimal_text(known) if known is not None else "unbekannt"
+                    raise ApplicationError(
+                        ErrorCode.VALIDATION_ERROR,
+                        f"Quellmenge {value.source_quantity.text} passt weder zum belegten Tranchenrest {available} noch "
+                        f"zum bekannten Bestand am Stichtag ({known_text})")
             if fraction_map and set(fraction_map) != {lot["lot_id"] for lot, _quantity in remaining}:
                 raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Spin-off benötigt je vorhandenem Quelllot genau einen Kostenanteil")
-            if value.kind == "spin_off" and not fraction_map:
+            if value.kind == "spin_off" and remaining and not fraction_map:
                 raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Spin-off benötigt belegte Kostenanteile je Quelllot")
             if value.kind == "spin_off" and any(self._lot_cost(lot) is None for lot, _ in remaining):
                 raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Spin-off-Kostenanteil kann bei unbekannten Quellkosten nicht zugeordnet werden")
@@ -9601,26 +9939,51 @@ class SQLiteStore:
                                     lot["original_cost_decimal"],lot["cost_currency"],lot["fee_decimal"],lot["fee_currency"]))
             connection.execute("INSERT INTO corporate_action_resets(event_id,account_id,instrument_id,effective_date,residual_quantity) VALUES(?,?,?,?,?)",
                                (event.event_id,value.source_account_id,value.source_instrument_id,value.effective_date.isoformat(),
-                                "0" if value.kind in {"exchange","merger"} else available if value.kind == "spin_off" else value.destination_quantity.text))
+                                "0" if value.kind in {"exchange","merger"} else value.source_quantity.text if value.kind == "spin_off" else value.destination_quantity.text))
             if value.kind == "spin_off":
                 connection.execute("INSERT INTO corporate_action_resets(event_id,account_id,instrument_id,effective_date,residual_quantity) VALUES(?,?,?,?,?)",
                                    (event.event_id,value.destination_account_id,value.destination_instrument_id,value.effective_date.isoformat(),value.destination_quantity.text))
+            elif value.kind in {"exchange", "merger"}:
+                # Prüfbefund 22. November 2026: Zielbestand nach Fusion/Umtausch bekannt machen (vorher „unbekannt“ bis
+                # zum nächsten Report). Vorbestand des Ziels laut Index vor dem Stichtag, 0 ohne jede frühere Zeile;
+                # ein unbekannter Vorbestand bleibt unbekannt (kein Anker).
+                previous_day = (value.effective_date - timedelta(days=1)).isoformat()
+                prior = connection.execute(
+                    "SELECT value_decimal,completeness FROM balance_index WHERE account_id=? AND asset_key=? AND as_of<=? "
+                    "ORDER BY as_of DESC LIMIT 1",
+                    (value.destination_account_id, f"INSTRUMENT:{value.destination_instrument_id}", previous_day)).fetchone()
+                if prior is None or (prior["completeness"] == "complete" and prior["value_decimal"] is not None):
+                    residual = sum_decimal_text((prior["value_decimal"] if prior is not None else "0",
+                                                 value.destination_quantity.text))
+                    connection.execute(
+                        "INSERT INTO corporate_action_resets(event_id,account_id,instrument_id,effective_date,residual_quantity) "
+                        "VALUES(?,?,?,?,?)", (event.event_id, value.destination_account_id, value.destination_instrument_id,
+                                              value.effective_date.isoformat(), residual))
             connection.execute("INSERT INTO import_contributions(contribution_id,source_kind,target_type,event_id,field_name,action,created_at,value_text) VALUES(?, 'manual','event',?,'capital_action','create',?,?)",
                                (uuid4().hex,event.event_id,datetime.now().astimezone().isoformat(),value.kind))
+            if origin is not None:
+                record_id, document_id = origin
+                if document_id:
+                    connection.execute("INSERT INTO event_documents(event_id,document_id,source_role) VALUES(?,?,'primary')",
+                                       (event.event_id, document_id))
+                connection.execute("UPDATE document_corporate_actions SET event_id=?,status_note=NULL WHERE record_id=?",
+                                   (event.event_id, record_id))
             revision = self._bump_metadata_revision(connection, refresh_index_revision=False)
             touched = {
                 (value.source_account_id, f"INSTRUMENT:{value.source_instrument_id}", None, value.source_instrument_id),
                 (value.destination_account_id, f"INSTRUMENT:{value.destination_instrument_id}", None, value.destination_instrument_id),
             }
             self._refresh_balance_index_assets(connection, touched, revision)
+            if origin is not None:
+                return CorporateActionReport(value.event_id, tuple(created_lot_ids), revision, uncovered)
             self._record_manual_change(connection, revision, "capital_action", value.event_id, "create", None, {
                 "kind": value.kind, "effective_date": value.effective_date.isoformat(),
                 "source_account_id": value.source_account_id, "source_instrument_id": value.source_instrument_id,
                 "destination_account_id": value.destination_account_id, "destination_instrument_id": value.destination_instrument_id,
                 "source_quantity": value.source_quantity.text, "destination_quantity": value.destination_quantity.text,
-                "description": value.description, "created_lot_ids": created_lot_ids,
+                "description": value.description, "created_lot_ids": created_lot_ids, "uncovered_quantity": uncovered,
             })
-            return CorporateActionReport(value.event_id, tuple(created_lot_ids), revision)
+            return CorporateActionReport(value.event_id, tuple(created_lot_ids), revision, uncovered)
 
     def apply_capital_action(self, value: CapitalActionInput) -> CapitalActionReport:
         if not isinstance(value, CapitalActionInput):
@@ -9637,7 +10000,24 @@ class SQLiteStore:
             value.destination_account_id,value.destination_instrument_id,value.source_quantity,value.destination_quantity,
             value.description,fractions)
         report = self.apply_corporate_action(command,value.expected_data_revision)
-        return CapitalActionReport(report.event_id,report.created_lot_ids,report.data_revision)
+        return CapitalActionReport(report.event_id,report.created_lot_ids,report.data_revision,
+                                   ExactValue(report.uncovered_quantity))
+
+    def list_capital_actions(self, account_id: str | None = None):
+        from portman_v10.infrastructure.capital_actions import list_capital_actions
+        return list_capital_actions(self, account_id)
+
+    def revert_capital_action(self, event_id: str, expected_data_revision: int) -> int:
+        from portman_v10.infrastructure.capital_actions import revert_capital_action
+        return revert_capital_action(self, event_id, expected_data_revision)
+
+    def suggest_capital_actions(self, account_id: str):
+        from portman_v10.infrastructure.capital_actions import suggest_capital_actions
+        return suggest_capital_actions(self, account_id)
+
+    def list_open_document_capital_actions(self, account_id: str):
+        from portman_v10.infrastructure.document_actions import list_open_document_capital_actions
+        return list_open_document_capital_actions(self, account_id)
 
     @staticmethod
     def _allocate_sale_lots(connection: sqlite3.Connection, event_id: str, position_id: str,

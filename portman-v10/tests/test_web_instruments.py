@@ -117,7 +117,9 @@ class WebInstrumentListTests(unittest.TestCase):
         return InstrumentActivityPage((dividend,), "1:1", 1, 2)
 
     def test_instrument_page_lists_activities_with_filter_and_next_page_from_core(self):
-        """V10-177: Aktivitäten nur aus list_instrument_activities; Filter und Seitenzeiger gehen an den Kern."""
+        """V10-177: Aktivitäten nur aus list_instrument_activities; Filter und Seitenzeiger gehen an den Kern.
+
+        Kleine Listen werden über den Kerncursor vollständig geladen (Sortierung im Browser über alle Zeilen)."""
         from unittest.mock import patch
         from portman_v10.application.contracts import AccountInput
 
@@ -138,17 +140,22 @@ class WebInstrumentListTests(unittest.TestCase):
             self.assertIn("2 EUR", table, "Steuern")
             self.assertIn("unvollständig", table)
             self.assertIn("Aktivitäten <small>(2)</small>", html)
-            next_link = re.search(r'<a id="next-page" data-more-for="instrument-bookings" href="([^"]+)"', html).group(1)
-            self.assertIn("activity_cursor=1:1", next_link.replace("%3A", ":"))
-            more = self.client.get(next_link.replace("&amp;", "&")).get_data(as_text=True)
+            self.assertEqual([cursor for _kinds, cursor in calls], [None, "1:1"], "zweite Seite über den Kerncursor")
+            self.assertIn("25</span> EUR", table, "Kurs je Stück aus dem Kern")
+            self.assertIn("1.5 EUR", table)
+            self.assertIn("(2 Belege)", table)
+            self.assertNotIn('id="next-page"', html, "vollständig geladen, kein Nachladen")
+            # Fortsetzungslinks älterer Seiten bleiben gültig: Laden ab dem übergebenen Cursor.
+            more = self.client.get(f"/instruments/{instrument.instrument_id}?activity_cursor=1:1").get_data(as_text=True)
             more_table = more[more.index('id="instrument-bookings"'):]
-            self.assertIn("25</span> EUR", more_table[:more_table.index("</table>")], "Kurs je Stück aus dem Kern")
-            self.assertIn("1.5 EUR", more_table)
-            self.assertIn("(2 Belege)", more_table)
-            self.assertNotIn('id="next-page"', more)
+            self.assertIn("25</span> EUR", more_table[:more_table.index("</table>")])
             self.client.get(f"/instruments/{instrument.instrument_id}?activity=sell")
             self.client.get(f"/instruments/{instrument.instrument_id}?activity=unbekannt")
-        self.assertEqual(calls, [((), None), ((), "1:1"), (("SELL", "REDEMPTION"), None), ((), None)])
+        sell = ("SELL", "REDEMPTION")
+        self.assertEqual(calls, [((), None), ((), "1:1"),  # Erstaufruf: beide Seiten
+                                 ((), "1:1"),  # Fortsetzungslink ab Cursor
+                                 (sell, None), (sell, "1:1"),  # Filter geht an den Kern
+                                 ((), None), ((), "1:1")])  # unbekannter Filter = alle
 
     def test_instrument_page_draws_report_history_chart_with_return_and_trade_markers(self):
         """V10-178: Verlauf und Rendite nur aus get_instrument_report_history; Marken aus den Aktivitäten."""
@@ -282,11 +289,18 @@ class WebInstrumentListTests(unittest.TestCase):
                          known("2.75"), (DepotYearFee("verwahrentgelt", known("1.2")),), IncomeAmount(ExactValue("0.90"), "incomplete"),
                          (instrument.instrument_id,), known("850"), date(2026, 6, 30), IncomeAmount(None, "unknown"), 5)
         development = DepotDevelopment(depot.account_id, date(2026, 12, 31), 1, (year,))
-        timeline = InstrumentActivityPage((InstrumentActivity(
+        first = InstrumentActivity(
             "event-div", date(2026, 5, 2), "DIVIDEND", depot.account_id, None, None, ExactValue("8"), "EUR", None,
-            ExactValue("2"), ExactValue("10"), None, 1, "complete", instrument.instrument_id),), "1:1", 1, 2)
+            ExactValue("2"), ExactValue("10"), None, 1, "complete", instrument.instrument_id)
+        second = InstrumentActivity(
+            "event-div-2", date(2026, 4, 2), "DIVIDEND", depot.account_id, None, None, ExactValue("3"), "EUR", None,
+            None, ExactValue("3"), None, 1, "complete", instrument.instrument_id)
+
+        def timeline(_account_id, _kinds, cursor, _limit):
+            return InstrumentActivityPage((second,), None, 1, 2) if cursor else InstrumentActivityPage((first,), "1:1", 1, 2)
+
         with patch.object(self.workflow, "get_depot_development", return_value=development), \
-                patch.object(self.workflow, "list_depot_activities", return_value=timeline) as lister:
+                patch.object(self.workflow, "list_depot_activities", side_effect=timeline) as lister:
             html = self.client.get(f"/accounts/{depot.account_id}?date=2026-12-31", base_url="http://127.0.0.1:8765").get_data(as_text=True)
         table = html[html.index('id="depot-development"'):]
         table = table[:table.index("</table>")]
@@ -294,12 +308,14 @@ class WebInstrumentListTests(unittest.TestCase):
                          "Verwahrentgelt", "0.90</span> EUR", "TER fehlt bei 1", "850</span> EUR", "Report 2026-06-30", "unbekannt"):
             self.assertIn(expected, table)
         self.assertIn(f'href="/instruments/{instrument.instrument_id}#ter">Indexfonds</a>', html)
-        self.assertEqual(lister.call_args.args[:3], (depot.account_id, (), None))
+        self.assertEqual([call.args[:3] for call in lister.call_args_list],
+                         [(depot.account_id, (), None), (depot.account_id, (), "1:1")], "Zeitleiste vollständig geladen")
         rows = html[html.index('id="booking-list"'):]
+        rows = rows[:rows.index("</table>")]
         self.assertIn("Ertrag/Dividende", rows)
         self.assertIn(">Indexfonds</a>", rows)
-        self.assertIn('id="next-page" data-more-for="booking-list"', html)
-        self.assertIn("timeline_cursor=1:1", html.replace("%3A", ":"))
+        self.assertEqual(rows.count("Ertrag/Dividende"), 2, "beide Seiten in einer Tabelle")
+        self.assertNotIn("timeline_cursor=", html)
 
     def test_empty_profile_says_so(self):
         html = self._page()

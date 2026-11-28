@@ -11,10 +11,19 @@
       <button type="submit">Berechnen</button>
     </div>
     <p class="toolbar" id="performance-presets">{% for item in presets %}<a href="{{ item.url }}">{{ item.label }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</p>
+    <p class="toolbar" id="performance-scope">Umfang:
+      {% if selected %}<a href="{{ all_accounts_url }}">alle Konten</a>{% else %}<strong>alle Konten</strong>{% endif %}
+      {% if all_depots_url %} · <a href="{{ all_depots_url }}" id="performance-all-depots">nur Depots</a>{% endif %}
+      {% if selected %} · <strong>{{ selected|length }} gewählt{% if selected_depots %}, davon {{ selected_depots }} Depot{{ "s" if selected_depots != 1 }}{% endif %}</strong>{% endif %}</p>
     <details class="table-fold" id="performance-accounts"{% if selected %} open{% endif %}>
-      <summary><span class="table-fold-title">Konten {% if selected %}({{ selected|length }} gewählt){% else %}(alle){% endif %}</span></summary>
+      <summary><span class="table-fold-title">Depots und Konten auswählen</span></summary>
       <p><small>Ohne Auswahl zählen alle Konten einschließlich Girokonten (wie Portfolio Performance). Nur Depots wählen: Käufe gelten dann als Einlage, Verkäufe und Erträge als Entnahme.</small></p>
-      {% for option in account_options %}<label class="perf-account"><input type="checkbox" name="account" value="{{ option.id }}"{% if option.id in selected %} checked{% endif %}> {{ option.name }} <small>{{ option.kind }}</small></label><br>{% endfor %}
+      {% for group in ("Depot", "Geldkonto") %}
+      <fieldset class="perf-account-group" id="performance-accounts-{{ 'depots' if group == 'Depot' else 'cash' }}">
+        <legend>{{ "Depots" if group == "Depot" else "Geldkonten" }}</legend>
+        {% for option in account_options if option.kind == group %}<label class="perf-account"><input type="checkbox" name="account" value="{{ option.id }}"{% if option.id in selected %} checked{% endif %}> {{ option.name }}</label><br>{% else %}<small class="muted">keine</small>{% endfor %}
+      </fieldset>
+      {% endfor %}
       <button type="submit" class="secondary">Mit dieser Auswahl berechnen</button>
     </details>
   </form>
@@ -22,6 +31,9 @@
 
   {% if view %}
     <p id="performance-status">Ergebnis: <strong>{{ view.completeness }}</strong> · Berichtswährung {{ view.currency }} · Datenrevision {{ view.data_revision }}</p>
+    <p class="toolbar" id="performance-export"><a href="{{ export_csv_url }}" download>Als CSV</a>
+      <button type="button" class="secondary" id="performance-copy" data-url="{{ export_copy_url }}">Kopieren</button>
+      <span id="performance-copy-status" role="status"></span></p>
     <table id="performance-bridge" class="performance-bridge">
       <thead><tr><th></th><th>Kategorie</th><th class="amount">Betrag ({{ view.currency }})</th><th>Vollständigkeit</th></tr></thead>
       <tbody>
@@ -84,4 +96,23 @@
       </details>
     {% endfor %}
   {% endif %}
+  <script nonce="{{ csp_nonce() }}">
+  // V10-200: Brücke und Vermögensaufstellung vom Server als Tabulatortext holen und in die Zwischenablage legen.
+  (function () {
+    const button = document.getElementById("performance-copy");
+    const status = document.getElementById("performance-copy-status");
+    if (!button || !navigator.clipboard) { if (button) button.hidden = true; return; }
+    button.addEventListener("click", async function () {
+      try {
+        const response = await fetch(button.dataset.url, {credentials: "same-origin"});
+        if (!response.ok) throw new Error(String(response.status));
+        const text = await response.text();
+        await navigator.clipboard.writeText(text);
+        status.textContent = Math.max(0, text.split(/\r?\n/).filter(Boolean).length - 1) + " Zeilen kopiert.";
+      } catch (error) {
+        status.textContent = "Kopieren fehlgeschlagen (" + error.message + ").";
+      }
+    });
+  })();
+  </script>
 {% endblock %}

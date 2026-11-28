@@ -478,7 +478,9 @@ Vorschläge in Umsetzungsreihenfolge (jeweils mit Feldfundstelle, synthetischen 
 
 **Stand Parser 0.11.0 (13. November 2026):** Vertrag umgesetzt – `CashStatus.UNKNOWN`, `CashMovement.status_evidence_ids` sowie `booking_date`/`value_date` mit je eigener Evidenz (Schema 1.15.0, API 0.13, additiv). Bestehende Handler unverändert; Inventar der Handlerausgaben in `portman-parsers/docs/PARSERAUFTRAG_STATUS.md`. Befüllung je Bank (ING/FNZ/Deka) bleibt in 5.1. V10 meldet `UNKNOWN` als eigenen, nicht tolerierten Prüfgrund `CASH_STATUS_UNKNOWN`.
 
-### 4.24 Baader-Depotübertrag: Richtung und bekannte Gegenstellen
+**Nachtrag Parser 0.35.2:** Handlerausgaben erhalten Statusfundstellen und bei belegten Buchungs-/Valutadaten deren jeweilige Fundstellen. Portman-Vorschau und JSON-Codec bewahren die Werte; der SQLite-Roundtrip ist mit einem PBB-Kontoauszug geprüft.
+
+### 4.24 Baader-Depotübertrag: Richtung und bekannte Gegenstellen (Parser umgesetzt in 0.12.0)
 
 **Befund:** Im geprüften Baader-Korpus ist ein Ereignis `TRANSFER_IN` vorhanden; daraus sind weder ein vollständiges Depotpaar noch ein Abgang aus einem Quellbestand ableitbar.
 
@@ -492,6 +494,8 @@ Vorschläge in Umsetzungsreihenfolge (jeweils mit Feldfundstelle, synthetischen 
 
 **Stand Parser 0.12.0 (14. November 2026):** Entscheidung V10-143: belegter einseitiger Eingang darf gespeichert werden. Vertrag umgesetzt – `FinancialEvent.transfer_details` (`SecurityTransferDetails`) mit Richtung, Quell-/Zieldepot, ISIN, vorzeichenloser Stückzahl, Übertragstag und Referenz, je optional mit eigener Fundstelle (Schema 1.16.0, API 0.14, additiv). Baader befüllt Richtung aus dem Titel und das eigene Depot als Ziel bzw. Quelle; die nicht genannte Gegenstelle bleibt unbekannt. Buchung in V10 offen (V10-143).
 
+**Nachprüfung Parser 0.35.2:** synthetische Regressionen für Ein- und Ausgang bestätigen Richtung und getrennte, feldbezogene Transferangaben; nicht gedruckte Gegenstellen bleiben unbekannt.
+
 ### 4.25 Depotberichte: Stichtag, Positionen und Vollständigkeit
 
 **Ziel:** V10-140 und V10-144 benötigen eine belastbare Trennung zwischen Stichtagsbestand und Buchungsereignis. Prüfe die vorhandenen `DepotSnapshot`-/Positionsfelder und ergänze nur fehlende Semantik.
@@ -502,7 +506,7 @@ Vorschläge in Umsetzungsreihenfolge (jeweils mit Feldfundstelle, synthetischen 
 
 **Stand Parser 0.11.0 (13. November 2026):** Vertrag umgesetzt – `DepotSnapshot.completeness` (`COMPLETE`/`INCOMPLETE`, sonst unbekannt) mit Pflichtfundstelle. **Parser 0.11.1:** comdirect-Finanzreport, Deka und Baader setzen `COMPLETE` mit der Gesamtwertzeile als Fundstelle, wenn Gesamtwert = exakte Positionssumme (comdirect zusätzlich ohne unerkannte Positionszeile); lokaler Korpus 183/35/13 vollständig. V10 übernimmt einen Stichtagsbestand nur noch bei `COMPLETE` (sonst Prüfgrund `DEPOT_LIST_COMPLETENESS_UNKNOWN`).
 
-### 4.26 Steuerinformation: Steuerjahr und Zuordnungsbelege
+### 4.26 Steuerinformation: Steuerjahr und Zuordnungsbelege (Parser umgesetzt, Nachprüfung 0.35.2)
 
 **Ziel:** V10-142 benötigt für Baader-Vorabpauschalen stabile Steuerfakten, ohne eine Zahlung oder Stückbewegung zu erfinden.
 
@@ -512,14 +516,16 @@ Vorschläge in Umsetzungsreihenfolge (jeweils mit Feldfundstelle, synthetischen 
 
 **Stand Parser 0.11.0 (13. November 2026):** teilweise. `TaxComponent.evidence_ids` ergänzt, Baader setzt die Fundstelle je Steuerart. **Parser 0.11.2:** Baader liest „Zahltag“ als Zufluss: `accrual_date` und Steuerjahr mit eigener Fundstelle (ohne Zahltag bleibt das Steuerjahr der Vorabpauschale unbekannt); kein erfundener Buchungstag mehr. Lokal geprüft an 9 Vorabpauschalen und 49 Dividenden (Steuerjahr unverändert). Nicht übernommen: Baader-„Steuertöpfe vorher/nachher“ (unvollständig für `TaxYearState`) und Zahlungszeitraum.
 
-### 4.27 Finanzreport 2008/2009: Kennung „ID … / …“ ist keine Buchungsreferenz (offen, 14. November 2026)
+**Nachprüfung Parser 0.35.2:** Steuerkomponenten behalten ihre Belege; fehlender Zuflusstag lässt das Vorabpauschalenjahr unbekannt. Baader-Settlement bleibt `EXPECTED`, mit Status- und Valutafundstelle, ohne erfundenen Buchungstag. Die bankneutralen Verlustverrechnungsstände werden separat in `ParsedDocument.loss_offsets` abgebildet.
+
+### 4.27 Finanzreport 2008/2009: Kennung „ID … / …“ ist keine Buchungsreferenz (umgesetzt in Parser 0.26.2)
 
 **Befund (Nutzerbefund V10-132, Finanzreports 01/02 2009):** Wiederkehrende Lastschriften tragen in alten Finanzreports jeden Monat dieselbe Kennung der Form „ID <Ziffern> / <Ziffern>“ (Mandats-/Gläubigerbezug). Der Parser liefert sie als `bank_reference` mit Status `RECOGNIZED`. Sie bezeichnet aber keinen einzelnen Vorgang; gleiche Kennung an verschiedenen Buchungstagen sind verschiedene Buchungen. V10 fängt das seit V10-132 ab (gleiche Referenz in Finanzreport-Buchungen an verschiedenen Buchungstagen gilt als nicht eindeutig).
 
 **Auftrag:** Diese Kennung nicht als vorgangsbezogene Buchungsreferenz mit `RECOGNIZED` ausgeben. Vorschlag: Text unverändert in `purpose`/Originaltext belassen und `bank_reference` unbekannt lassen, oder als eigene, klar typisierte Mandats-/Wiederholungskennung mit Fundstelle transportieren. Keine Ableitung einer Referenz aus Datum oder Betrag.
 
 **Prüfung/Abnahme:** synthetische Finanzreports mit derselben Kennung in zwei Monaten (zwei Buchungen, keine gemeinsame `RECOGNIZED`-Referenz), eine echte Buchungsreferenz späterer Layouts bleibt `RECOGNIZED`; Korpusvergleich 2007–2010 gegen den aktuellen Pin (nur Zählungen).
-### 4.28 ING-Jahresdepotauszug: Vollständigkeit der Depotliste ausweisen (offen, 15. November 2026)
+### 4.28 ING-Jahresdepotauszug: Vollständigkeit der Depotliste ausweisen (umgesetzt in Parser 0.12.2)
 
 **Befund (V10-161, Nutzerbefund ING-Depotauszug Stichtag ‹Datum›, installierter Parser 0.12.1, nur gelesen):** Handler `user.ing-wertpapiere`/`jahresdepotauszug` liefert Stichtag, Depot und alle Positionen mit ISIN und Stückzahl; V10 ordnet Depot und Instrumente eindeutig zu. `ING._statement` prüft bereits Positionssumme gegen „Gesamtkurswert … EUR“, Seitenüberträge („Übertrag Kurswert“) und „Anzahl Posten“ und bricht bei Widerspruch ab. Das zurückgegebene `DepotSnapshot` setzt `completeness` aber nicht (bleibt unbekannt). V10 sperrt deshalb die Stichtagsübernahme mit `DEPOT_LIST_COMPLETENESS_UNKNOWN` (siehe 4.25).
 
@@ -551,9 +557,9 @@ Keine weitere Semantik: kein Buchungsereignis, keine Bewertung als Bestandsbeweg
 
 **Prüfung:** 6 synthetische Fälle; lokaler Korpus (nur Kennzahlen): 5 Auszüge, 742 Buchungen, alle Salden abgestimmt, 21 Wertpapierbuchungen mit Referenz; übrige ING-Erkennung unverändert.
 
-### 4.31 FNZ-Depotauszug: Stichtag und Vollständigkeit belegen (offen, 15. November 2026)
+### 4.31 FNZ-Depotauszug: Stichtag und Vollständigkeit belegen (Parser 0.35.0 und V10-Freigabe umgesetzt)
 
-**Befund (V10-166, Parser 0.14.1, nur gelesen):** `fnz.finvesto`/`depotauszug` und Bestandsabschnitte in `umsatzabrechnung` liefern ein `DepotSnapshot` ohne `completeness`. Der Stichtag ist das jüngste Kursdatum der Positionen (`max(price_date)`), nicht ein im Beleg genannter Berichtsstichtag. `DEPOT_TOTAL_MISMATCH` ist nur ein Hinweis, kein Abbruch.
+**Befund (V10-166):** `depotauszug` verlangt einen expliziten Belegstichtag; Positionen werden nur bei vollständiger Erkennung und passender Gesamtsumme als `COMPLETE` markiert. Der Bestandsabschnitt einer Umsatzabrechnung erzeugt keinen Snapshot. Parser 0.35.0 (API 0.17, Schema 1.23.0) wurde lokal gebaut und in V10 installiert; `REPORT_SNAPSHOT_HANDLERS` gibt den Handler frei. Gezielte Parser- und V10-Workflowtests bestanden.
 
 **Auftrag:**
 1. Stichtag aus der Beleg-Kopfzeile (Depotauszug „per/zum …“ bzw. Abrechnungsdatum) mit Fundstelle; Kursdatum bleibt `price_date`. Ohne belegten Stichtag kein Snapshot.
@@ -564,9 +570,9 @@ Keine weitere Semantik: kein Buchungsereignis, keine Bewertung als Bestandsbeweg
 
 **V10-Folge:** V10-166 gibt die belegten Handler in `REPORT_SNAPSHOT_HANDLERS` frei.
 
-### 4.32 Bank of Scotland: Tages- und Festgeldauszüge vollständig und saldenstimmig (offen, 15. November 2026)
+### 4.32 Bank of Scotland: Tages- und Festgeldauszüge vollständig und saldenstimmig (Parser umgesetzt, 27. November 2026)
 
-**Befund (V10-167, lokaler Korpus 75 PDFs, nur Kennzahlen):** Tagesgeldauszüge 13 erkannt, 3 davon `BALANCE_MISMATCH`; Festgeldauszüge 17 erkannt, 8 `BALANCE_MISMATCH`, 9 Abbruch „Keine Buchungen erkannt“ (vermutlich Auszüge ohne Bewegung oder mit Zinsgutschrift/Fälligkeit in anderem Layout). 8 Konten ohne IBAN. Nicht erkannt: Eröffnung/Schließung Festgeldkonto, Jahressteuerbescheinigung, Jahreskontoauszug, Zinsänderungsmitteilungen, Einlagensicherung.
+**Befund (V10-167, lokaler Korpus mit 75 PDFs, nur Kennzahlen):** 30 Kontoauszüge, 45 andere Dokumentarten. Mehrzeilige Buchungszeilen werden zusammengesetzt; Auszüge ohne Buchungen sind bei übereinstimmenden Salden gültig. Buchungsvorzeichen werden anhand der Textsemantik und, wenn nötig, der gedruckten Gesamtsumme aufgelöst; ungeklärte Zeilen bleiben Fehler. Alle 30 Kontoauszüge parsebar und saldenstimmig, 0 offene Parserissues. BoS-Unit-Tests: 20 bestanden. Die übrigen Dokumentarten bleiben außerhalb dieses Kontoauszughandlers.
 
 **Auftrag:**
 1. Ursache jedes `BALANCE_MISMATCH` klären (fehlende oder doppelt gezählte Zeilen, Vorzeichen, Zins-/Steuerzeilen); Saldo Anfang + Buchungen = Saldo Ende exakt.
@@ -576,11 +582,11 @@ Keine weitere Semantik: kein Buchungsereignis, keine Bewertung als Bestandsbeweg
 
 **Prüfung/Abnahme:** synthetische Fälle je Layout; lokaler Korpus: alle Auszüge saldenstimmig oder mit begründeter Warnung, Kennzahlen je Belegart. Kein V10-Code.
 
-### 4.33 pbb direkt: Modul freigeben (offen, 15. November 2026)
+### 4.33 pbb direkt: Modul freigeben (Parser und V10-Adapter umgesetzt, 27. November 2026)
 
-**Befund (V10-169):** `pbb_direkt` steht in `BLOCKED_MODULES`; lokaler Korpus 24 PDFs (18 Kontoauszüge, 2 Steuerbescheinigungen, 2 Saldenmitteilungen, 2 Einlagensicherung) wird nicht erkannt.
+**Befund (V10-169):** Das Legacy-Modul `pbb_direkt` war mangels geprüfter Implementierung gesperrt. Das neue Plugin `user.pbb-direkt` erkennt alle 24 lokalen PDFs. Parser und V10-Adapterprobe erkennen 24/24 ohne Parserissues; der Legacy-Sperreintrag bleibt bestehen.
 
-**Auftrag:** Sperrgrund dokumentieren; Plugin für Kontoauszug (Tages-/Festgeld, IBAN, Anfangs-/Endsaldo, `ACTUAL`-Buchungen, Saldoabgleich), Saldenmitteilung (Kontostand zum Stichtag mit Fundstelle) und Steuerbescheinigung; übrige Belege als Information. Prüfung wie 4.32.
+**Umsetzung:** Kontoauszüge liefern Kontoidentität, Anfangs-/Endsaldo und `ACTUAL`-Bewegungen mit rechnerischem Saldoabgleich. Rechnungsabschlüsse, Steuerbescheinigungen, Steuerreport, Steueroptimierung und Einlagensicherungsunterlagen bleiben Informationen; Steuern werden nicht als zusätzliche Geldbewegung gebucht. V10-Vorschau und JSON-Codec bewahren Bewegungen, Salden, Steuerwerte und zugehörige Belege. Ohne eindeutige Zielkontozuordnung bleiben Buchungen `needs_review`.
 
 ### 4.34 FNZ/finvesto: Umsatzabrechnung buchungsfähig, Konto-flex-Auszug, Entgelte (Parser 0.15.0 umgesetzt bis auf 7./8., 16. November 2026)
 
@@ -608,6 +614,8 @@ Keine weitere Semantik: kein Buchungsereignis, keine Bewertung als Bestandsbeweg
 8. Depotführungs-/Jahresentgelt: kein Beleg vorhanden; erst mit Nutzerbeispiel umsetzen.
 
 **Prüfung/Abnahme:** synthetische Fälle (VL-Kauf mit Entgelt, zwei Käufe in einem Beleg, Ausschüttung + Wiederanlage USD, Gegenreferenz fehlt/abweichender Betrag, offene Entgeltforderung > 0, Summenfehler Entgelttabelle, Konto-flex-Auszug leer und mit Buchungen, Verkauf mit/ohne Zielkonto); JSON-Rundlauf; lokaler Korpus nur Kennzahlen (Referenz erkannt, Paare verknüpft, Konto-flex erkannt). Kein V10-Code.
+
+**Nachtrag 27. November 2026 / Wiedervorlage:** Konto-flex-Auszüge mit Buchungen sind nun anhand zweier echter FNZ-Belege umgesetzt (Parser 0.35.3), einschließlich Saldoabgleich und verlustfreier V10-Vorschau. Die acht älteren Umsatzabrechnungen, ein Verkauf mit benanntem Zielkonto und ein Depotführungs-/Jahresentgelt bleiben bis zu eindeutigen Beleglayouts zurückgestellt.
 
 **V10-Folge:** V10-170 gibt FNZ-Kauf, Ausschüttung+Wiederanlage und Verkauf nach den Nutzerentscheidungen frei (Buchungslogik, unabhängige Prüfung vor Merge).
 
@@ -743,7 +751,7 @@ Keine weitere Semantik: kein Buchungsereignis, keine Bewertung als Bestandsbeweg
 
 **Umgesetzt (Parser 0.26.0, Schema 1.19.0):** neues optionales Feld `TaxEvent.creditable_foreign_tax` mit Fundstelle (ältere Ergebnisse: unbekannt); ING `dividendengutschrift` liest „Anrechenbare ausländische Quellensteuer“. V10 übernimmt es als Steuerdetail (keine Zahlung) und zeigt es in der Steuerübersicht als „Anrechenbare ausländische Quellensteuer“; die Nachauswertung ergänzt es an vorhandenen Buchungen.
 
-### 4.48 ING- und Baader-Vorabpauschale: Aufschlüsselung (offen, 21. November 2026)
+### 4.48 ING- und Baader-Vorabpauschale: Aufschlüsselung (Parser 0.34.0 umgesetzt; V10-Folgeprüfung offen)
 
 **Anlass:** V10-219 (Rückrechnung der Vorabpauschale, [Vorabpauschale.md](Vorabpauschale.md)) braucht die Aufschlüsselung der Belege. comdirect liefert sie; ING `vorabpauschale` liefert nur `taxable_amount` und `exemption_order_used`, Baader `vorabpauschale` nur Steuerbeträge, Bemessungsgrundlage und Zahltag.
 
@@ -751,13 +759,105 @@ Keine weitere Semantik: kein Buchungsereignis, keine Bewertung als Bestandsbeweg
 
 **Prüfung/Abnahme:** synthetische Fälle je Bank mit und ohne Teilfreistellung, Freistellung verrechnet/teilweise/Steuerabzug, Korrekturmitteilung; Korpusvergleich ohne Verschlechterung; exakte Dezimalwerte und JSON-Rundlauf.
 
-### 4.49 FNZ: Vorabpauschale aus Steuerbescheinigung und Online-Auszug (offen, 21. November 2026)
+**Parserstatus:** umgesetzt in Parser 0.34.0/0.35.3: ING „Vorabpauschale gem. § 18 InvStG“ und Teilfreistellungssatz; Baader Betrag vor Teilfreistellung nur bei einer einzelnen eindeutig belegten Zeile. Der lokale V10-Pin ist auf 0.35.3 aktualisiert. **Wiedervorlage (V10-222):** Korpusvergleich und gezieltes Neueinlesen der betroffenen ING-/Baader-Belege im Nutzerprofil; Baader gemeinsam mit V10-142 abnehmen.
+
+### 4.49 FNZ: Vorabpauschale aus Steuerbescheinigung und Online-Auszug (Parser teilweise umgesetzt in 0.35.3)
 
 **Anlass:** FNZ stellt keine eigene Vorabpauschalen-Mitteilung aus (Textsuche in 151 eindeutigen FNZ-PDFs, [Vorabpauschale.md](Vorabpauschale.md)). Belegt ist sie nur im Jahreswert der „Steuerbescheinigung / Steuerliche Information“ je Depotposition und im Online-Auszug als „Verkauf wegen Vorabpauschale“ mit Steuerbelastung aus der Depotposition. Beide Dokumenttypen haben keinen Handler (V10-136).
 
-**Auftrag:** (a) Handler für die jährliche Steuerbescheinigung: Steuerjahr, Depotposition/ISIN, Vorabpauschale (mit Angabe, ob vor oder nach Teilfreistellung), weitere ausgewiesene Steuerwerte, je Feld mit Fundstelle. (b) Online-Auszug: „Verkauf wegen Vorabpauschale“ als Stückabgang mit Betrag, Datum, Referenz und zugehöriger Steuerbelastung; keine Geldbewegung erfinden, wo nur Anteile verkauft werden.
+**Parser umgesetzt:** Handler `fnz.finvesto/vorabpauschale` liest das Steuerjahr aus dem ausgewiesenen Erträgniszeitraum, jede belegte Depotposition/ISIN sowie den Vorabpauschalenbetrag als `advance_before_partial_exemption`; Wert, Steuerjahr und Position haben Fundstellen. Die globale Jahressumme wird nicht als zusätzliche Position ausgegeben. In den bereitgestellten Archiven wurden zwei eindeutige Steuerbescheinigungen mit positiver, positioneller Vorabpauschale gefunden; beide geparst, zusammen zwei Positionsevents, keine Parserfehler. Synthetischer 0-/Positivfall und JSON-Vertrag laufen über die ParserSuite.
+
+**Wiedervorlage:** Im Ordner wurde kein Online-Auszug mit „Verkauf wegen Vorabpauschale“ gefunden. Daher gibt es noch keinen Handler für den tatsächlichen Stückabgang samt zugehöriger Steuerbelastung. Erst ein passendes Beleglayout ermöglicht eine sichere Umsetzung. Im Steuerbescheinigungs-Layout sind weitere je Position ausgewiesene Steuerkomponenten nicht Teil dieses Parserinkrements.
 
 **Prüfung/Abnahme:** synthetische Fälle für Vorabpauschale 0,00 und > 0, Verkauf wegen Vorabpauschale, fehlende Depotposition; keine echten Depotnummern in Tests.
+
+### 4.50 ING-Abrechnung Gemeinschaftsdepot: anteilige Steuern (umgesetzt in 0.26.1, 23. November 2026)
+
+**Anlass:** Nutzerbefund ING-Verkauf ‹Wertpapier› ‹Datum›: Der Beleg weist „KapSt anteilig 50,00 % …“ und den Solidaritätszuschlag je Inhaber zweimal aus. Parser 0.26.0 erkannte nur „Kapitalertragsteuer“ und je Steuerart den ersten Treffer; der Rest der Differenz Kurswert − Endbetrag landete als „Provision“ (‹Betrag› statt ‹Betrag›).
+
+**Umgesetzt:** `ing.py` `_taxes` liest Steuerzeilen zeilenweise (KapSt/Kapitalertragsteuer, Soli, KiSt); jede Zeile ist ein eigener Abzug. Gilt für Kauf/Verkauf, Vorabpauschale und Steuerverrechnung.
+
+**Prüfung:** synthetischer Gemeinschaftsdepot-Verkauf; Korpusvergleich 0.26.0 → Quelle über 702 ING-Belege: genau 2 Verkäufe geändert (Gebühr = belegte Provision, KapSt/Soli je zweimal), Parse-Fehler unverändert 38.
+
+**V10-Folge:** Die Nachauswertung ergänzt nur fehlende Werte und würde die abgeleitete Gebühr stehen lassen (Steuer doppelt). Die zwei gebuchten Verkäufe brauchen eine gezielte Neuübernahme je Beleg (offen).
+
+### 4.51 comdirect-Finanzreport 2009: Lastschrift-ID ist keine Buchungsreferenz (umgesetzt in 0.26.2, 23. November 2026)
+
+**Anlass:** Neuaufbau Beleg für Beleg: Finanzreport ‹Datum› – zwei Lastschriften tragen „ID <Nummer> / <Nummer>“, dieselbe Kennung wie im Februar. Der Parser las sie als `bank_reference` (Muster „Ziffern/Ziffern“); die Übernahme brach an der Eindeutigkeit je Kontokontext ab.
+
+**Umgesetzt:** Beide historischen Lesewege (`_parse_legacy_finanzreport`, Typ-zuerst-Layout) werten „ID … / …“ nicht mehr als Referenz; die Zeile bleibt Verwendungszweck.
+
+**Prüfung:** synthetischer Fall; Korpusvergleich 0.26.1 → 0.26.2 über 1.430 comdirect-Belege: genau 4 Lastschriften (Februar/März 2009) geändert, keine neuen Fehler.
+
+**V10 (unabhängig davon):** Liegt dieselbe Reportreferenz bereits an einem anderen Buchungstag im Kontokontext (früherer Import), speichert der Commit die neue Buchung mit Referenz als Text, aber ohne Kontext, und dem Hinweis „mehrfach vergeben“ – statt mit Datenbankfehler abzubrechen (`SQLiteStore.commit_import`, Test `test_recurring_report_reference_in_separate_imports_does_not_break_commit`).
+
+### 4.52 ING-Depotauszug: Position „Kurs fehlt“ (umgesetzt in 0.26.3, 23. November 2026)
+
+**Anlass:** Neuaufbau, Depotauszug per ‹Datum›: Bezugsrechte stehen mit „Kurs fehlt“ ohne Kurs und Kurswert in der Liste; die Zeile galt als unerkannt, die Vollständigkeit blieb unbelegt.
+
+**Umgesetzt:** Die Zeile ist eine Position mit belegter Stückzahl; Kurs, Kurswert, Währung und Kursdatum bleiben unbekannt (nicht 0). Vollständig, wenn die bekannten Kurswerte den Gesamtkurswert ergeben und die belegte „Anzahl Posten“ passt; ohne Postenanzahl unbelegt.
+
+### 4.53 ING-Bestandsveränderung: Bezugsrechte (umgesetzt in 0.26.3, 23. November 2026; Nutzerentscheidung „Auszug + Ein-/Ausgang“)
+
+**Umgesetzt:** „Wertpapier Eingang“ mit Gattung „…Bezugsrechte“ und dem Satz zur Einbuchung für die laufende Kapitalerhöhung → `RIGHTS_ALLOCATION` (Stückbewegung +); „Wertpapier Ausgang“ mit „…Bezugsrechte“ und dem Satz zur wertlosen Ausbuchung → `RIGHTS_EXPIRY` (Stückbewegung −). Keine Geldbewegung.
+
+**V10:** Beide Arten buchen als reine Stückposition im Depot (`V10_BOOKING_HANDLER_KINDS`, Store-Freigaben, Referenzkontext Depot + ISIN, Instrumentanlage bei der Einbuchung); keine Tranche (Anschaffungskosten unbelegt, bleiben unbekannt), kein Verkauf, kein realisiertes Ergebnis. Test `tests/test_subscription_rights_import.py`.
+
+### 4.54 ING-Bestandsveränderung: Aktiensplit und Spin-off (umgesetzt in 0.27.0, Schema 1.20.0, 23. November 2026; Nutzerentscheidung „Parser + Automatik“)
+
+**Parser:** `FinancialEvent.corporate_action_details` mit Verhältnis „Bestand : Einbuchung“, Bestandsstichtag (Split) bzw. Quell-WKN (Spin-off), jeweils mit Fundstelle; Vorgangsarten `STOCK_SPLIT`/`SPIN_OFF` mit genau einer positiven Stückbewegung (eingebuchte Stücke).
+
+**V10:** Der Beleg ist Information; die Übernahme speichert die Angaben atomar (`document_corporate_actions`, Migration 0057). Danach bucht `document_actions.apply_document_actions` einen Split als Kapitalmaßnahme über den bekannten Bestand (`apply_corporate_action`, Herkunft = Beleg), nur wenn Depot und Wertpapier eindeutig sind, der Bestand am Stichtag bekannt ist (ohne Report/Eröffnung: unbekannt), Bestand × Einbuchung ÷ Bestandsanteil exakt der eingebuchten Stückzahl entspricht und der Bestand bis zum Schlusstag unverändert bleibt. Vorhandene Tranchen werden im Verhältnis aufgeteilt (Kosten bleiben); Stücke ohne Tranche bleiben ohne Einstand. Sonst bleibt der Eintrag mit Grund offen. Spin-offs (Nutzerentscheidung 24. November 2026 „Ja, so buchen“) bucht derselbe Schritt über den bekannten Bestand des Quellwertpapiers am Schlusstag (Quelle über die belegte WKN: WKN-Kennung, sonst deutsche ISIN aus der WKN), wenn Bestand × Einbuchung ÷ Bestandsanteil exakt die eingebuchte Stückzahl ergibt. Das Quellwertpapier bleibt unverändert; die neuen Stücke bleiben ohne Einstand, weil der Beleg die Kostenaufteilung nicht beziffert. Hat das Quellwertpapier Tranchen mit Einstand, bleibt der Eintrag offen (Kostenanteil je Tranche manuell erfassen). Rücknahme des Imports entfernt die daraus gebuchte Maßnahme (Sperre bei späterer Verwendung wie bei manuellen Maßnahmen); manuell zurücknehmbar ist sie nicht. Test `tests/test_document_corporate_actions.py`.
+
+### 4.56 ING-Extra-Konto-Jahresauszug (umgesetzt in 0.28.0, 24. November 2026; Nutzerentscheidung „Jetzt Parser 4.56“)
+
+**Parser:** Der Handler `girokontoauszug` liest auch „Extra-Konto Nummer …“ mit „Kontoauszug JJJJ“ (Kontotyp `TAGESGELD`, Kontoname „Extra-Konto“). Die Zinsabschlusstabelle nach „Abschluss für Konto …“ zählt nicht als Buchung. Neue Buchungsarten: „Lastschrift-Einzug“ (Gutschrift) → `DEPOSIT`, „Zinsertrag“ → `INTEREST_CREDIT`, Kapitalertragsteuer/Solidaritätszuschlag/Kirchensteuer → `TAX_DEBIT`/`TAX_REFUND`.
+
+**V10:** Keine Codeänderung; die Buchungen laufen über den vorhandenen Giro-Handler auf das per IBAN zugeordnete Geldkonto.
+
+### 4.57 comdirect-Steuermitteilung „Änderung Freistellungsauftrag“ (umgesetzt in 0.29.0, 24. November 2026; Nutzerentscheidung „Parser jetzt“)
+
+**Parser:** Handler `freistellungsauftrag_aenderung`; `TAX_NOTICE` ohne Geldbewegung, Steuerart `TAX_REFUND` bei „erstattete Steuern“, `actually_withheld_tax` negativ, in Anspruch genommener Freistellungsauftrag und Jahresstand wie bei den übrigen Steuermitteilungen.
+
+**V10:** Information mit Steuerdetails (Test `test_exemption_order_change_notice_is_tax_information_without_cash_4_57`); die Gutschrift selbst kommt aus dem Finanzreport.
+
+### 4.58 comdirect-Steuermitteilung „Geschäftsvorgang Nr. …“ (umgesetzt in 0.30.0, 24. November 2026; Nutzerentscheidung „Parser jetzt“)
+
+**Parser:** Handler `geschaeftsvorgang_steuer` für die Steuermitteilung zu einer Neuabrechnung (z. B. Dividende nach Storno), gelesen wie die übrigen Steuermitteilungen.
+
+**V10:** Keine Codeänderung; Zuordnung als Steuerdetail zur Ertragsbuchung desselben Wertpapiers wie bei den übrigen (nicht verkaufsbezogenen) Steuermitteilungen.
+
+### 4.59 ING-Umtausch (Ein-/Ausgang) automatisch buchen (umgesetzt in 0.31.0, Schema 1.21.0, 24. November 2026; Nutzerentscheidung „Automatisch buchen“)
+
+**Parser:** „Umtausch Ausgang“ mit „… im Verhältnis a:b in die WKN XXXXXX umgetauscht“ → `EXCHANGE_OUT` (Stückbewegung negativ, `CorporateActionDetails` Art `EXCHANGE`, Verhältnis, neues `target_security_wkn`); „Umtausch Eingang“ mit „Ihre Aktien der WKN XXXXXX wurden im Verhältnis a:b umgetauscht“ → `EXCHANGE_IN` (Stückbewegung positiv, `source_security_wkn`). Ohne belegtes Verhältnis bleibt es `CORPORATE_ACTION_NOTICE`. Nur ein Umtausch darf eine negative Stückbewegung tragen.
+
+**V10:** Migration 0058 (Arten `EXCHANGE_IN`/`EXCHANGE_OUT`, Spalten `security_wkn`, `target_wkn`, `paired_record_id`). `document_actions` paart Aus- und Eingang eindeutig (Bank, Depot, Schlusstag, WKN über Kreuz), verlangt, dass beide belegten Verhältnisse exakt zu den Stückzahlen passen und der Bestand des alten Wertpapiers am Schlusstag bekannt ist und der ausgebuchten Stückzahl entspricht, und bucht dann eine Kapitalmaßnahme „Umtausch“ (Tranchen mit Einstand gehen über, sonst ohne Einstand). Sonst bleibt der Eintrag mit Grund offen („Gegenbeleg fehlt noch“, „Verhältnis … passt nicht“). Rücknahme eines der beiden Importe entfernt die Maßnahme; der andere Beleg wird wieder offen. Tests in `tests/test_document_corporate_actions.py`.
+
+### 4.60 Baader-Kontoauszug des Verrechnungskontos (umgesetzt in 0.32.0, 24. November 2026; Nutzerauftrag „Parser jetzt“)
+
+**Parser:** Handler `periodenkontoauszug` und `tageskontoauszug` (`baader.pdf`): jede Buchung `CASH_BOOKING` mit tatsächlicher Geldbewegung, Buchungstag, Valuta, Buchungsart, ISIN und Vorgangs-Nr.; Anfangs-/Endsaldo als `AccountBalance`. Zwei Textlagen derselben Auszüge werden vereinheitlicht. Korrektur zu 4.58: comdirect-Wertpapierabrechnungen mit Steuerabschnitt „Geschäftsvorgang Nr.“ (‹Wertpapier›) bleiben Kauf/Verkauf.
+
+**V10:** Periodenauszug bucht das Baader-Verrechnungskonto (`STATEMENT_CASH_HANDLERS`); Tagesauszug ist Information. Baader-Wertpapierabrechnung ist Zweitbeleg der Auszugsbuchung (`TRANSACTION_DOCUMENT_KINDS`, Text-/Instrumenttreffer `_PURCHASE_DOCUMENT_KEYS`) und legt beim Kauf eine Anschaffungstranche an (`_PURCHASE_LOT_KEYS`). Tests `tests/test_baader_statement.py`.
+
+### 4.61 Baader-Kapitalmaßnahmen, Dividendenvarianten und Storno (umgesetzt in 0.33.0, 24. November 2026; Nutzerentscheidungen „Parserauftrag 4.61 jetzt“, „V10-Anbindung jetzt“, „Als Stückabgang buchen“)
+
+**Parser:** Handler `kapitalmassnahme`: „Split“ (Zugang = Ein- − Ausbuchung, `ratio_received` = y − x) und „Kapitalveränderung Bonusaktien“ als `STOCK_SPLIT`; Anschaffungskosten-Neuabrechnung/-Anpassung als `CORPORATE_ACTION_NOTICE`. Handler `dividende` erkennt zusätzlich „Dividende AbzStEntModG“, „Dividende § 27“, „Anpassung Quellensteuer …“, „Neuabrechnung wegen fehlender Kapitalertragsteuer“.
+
+**V10:** Baader-Split/Bonus über `document_actions` (Instrument auch über die WKN; Stichtag = Buchungstag → Bestand vom Vortag, gebucht auf den aktuellen Tagesbestand, damit mehrere Einbuchungen desselben Tags passen). Baader-Dividende per Textbeweis an „Coupons/Dividende“ des Auszugs; Baader-Storno wie comdirect mit Ursprungsgutschrift und Auszugsbelastung verknüpft (ISIN oder Valuta im Text, Belastung bis 60 Tage nach Valuta). Abrechnung mit Total 0,00 bucht nur die Stückbewegung (ausdrückliche Annahme).
+
+### 4.62 Baader-Depotauszug: Position „Kurs nicht vorhanden“ (umgesetzt in 0.34.0, 25. November 2026)
+
+**Parser:** Bestandszeile ohne Kurs mit Stückzahl, Kurs/Kurswert unbekannt; jede Bestandszeile muss erkannt sein. **V10:** unverändert (Position ohne Kurswert wie ING 4.52).
+
+### 4.55 Verlustverrechnung bankneutral (umgesetzt in 0.34.0, Schema 1.22.0, 25. November 2026; Nutzerentscheidung „Vollständig“, für alle Depots nach demselben Schema)
+
+**Parser:** `ParsedDocument.loss_offsets` (`LossOffsetStatement`: Topfstände vorher/nachher, Steuern je Art und Inhaber vorher/nachher/Erstattung, Erstattung gesamt). Quellen: ING-Verlustverrechnung (Hauptbeleg), Baader-Steuerausgleichsrechnung, Jahresstand der Steuer-/Ertragsmitteilungen von comdirect, ING und Baader; comdirect-Steuerkorrektur Vorjahr (Handler `steuerkorrektur`).
+
+**V10:** Migration 0059 `loss_offset_statements`; Adapter legt je Eintrag einen Informationskandidaten `LOSS_OFFSET` an (Konto über IBAN/Kontonummer, Depot über Depotnummer), die Übernahme speichert ihn; Rücknahme über den Import. `list_loss_offsets(tax_year)` (Protocol, Store, Workflow, Fake). Steuerseite: Abschnitt „Verlustverrechnung und Topfstände“ je Bank mit letztem Stand je Topf und allen Läufen (Topfänderungen, Steuern, Erstattung, Beleg). Tests `tests/test_loss_offsets.py`.
+
+### 4.48 ING- und Baader-Vorabpauschale: Aufschlüsselung (umgesetzt in 0.34.0, 25. November 2026)
+
+**Parser:** ING „Vorabpauschale gem. § 18 InvStG“ und Teilfreistellungssatz; Baader Betrag vor Teilfreistellung nur bei einer einzelnen Zeile; Freistellungs- bzw. Steuertopfstand als Jahresstand (4.55).
 
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 

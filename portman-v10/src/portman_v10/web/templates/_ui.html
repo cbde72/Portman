@@ -71,13 +71,13 @@
         <td class="amount">{{ _money(row.price) }}<br><small>{{ row.price_date or "–" }}</small></td>
         <td>{{ row.market_value.currency if row.market_value else "–" }}</td>
         <td class="amount">{{ _money(row.market_value) }}<br><small>{{ _money(row.accrued_interest) }}</small></td>
-        <td class="amount">{{ _money(row.purchase_value) }}<br><small>{{ _money(row.entry_price) }}</small></td>
+        <td class="amount">{{ _money(row.purchase_value) }}<br><small>{{ _money(row.entry_price) }}{% if row.entry_price %} · {{ 'Beleg' if row.entry_price_source == 'reported' else 'berechnet' }}{% endif %}</small></td>
         <td class="amount">{{ _money(row.gain_loss) }}</td>
         <td>{% if row.document_url %}<a href="{{ row.document_url }}" target="_blank" rel="noopener">Reportbeleg</a>{% endif %}</td>
       </tr>
     {% endfor %}</tbody>
   </table>
-  {% if note %}<p><small>Werte wie im Finanzreport am jeweiligen Reportstichtag belegt; nach dem Stichtag gekaufte oder verkaufte Stücke sind hier nicht enthalten. „–“: im Beleg nicht vorhanden oder noch nicht übernommen. Einstandskurs aus dem Kern (Kaufwert ÷ Reportstückzahl); „≈“ markiert eine nur zur Anzeige gerundete Zahl.</small></p>{% endif %}
+  {% if note %}<p><small>Werte wie im Finanzreport am jeweiligen Reportstichtag belegt; nach dem Stichtag gekaufte oder verkaufte Stücke sind hier nicht enthalten. „–“: im Beleg nicht vorhanden oder noch nicht übernommen. Einstandskurs mit Kennzeichnung „Beleg“ oder „berechnet“ (Kaufwert ÷ Reportstückzahl); „≈“ markiert eine nur zur Anzeige gerundete Zahl.</small></p>{% endif %}
   </details>
 {% endif %}
 {%- endmacro %}
@@ -108,13 +108,23 @@
   {% if data.deviations %}
     <details class="table-fold" id="{{ deviations_id }}-fold"><summary><h3 id="{{ deviations_id }}">Abweichungen je Report <small>({{ data.deviations|length }})</small></h3></summary>
     <table class="report-deviations">
-      <thead><tr><th>Reportstichtag</th><th>{{ "Wertpapier" if per == "instrument" else "Depot" }}</th><th class="amount">Bankbestand</th><th class="amount">Laut Buchungen</th><th class="amount">Differenz</th><th>Beleg</th></tr></thead>
-      <tbody>{% for row in data.deviations %}<tr>
-        <td>{{ row.report_as_of }}</td><td>{{ row.instrument if per == "instrument" else row.account }}</td>
-        <td class="amount">{{ _qty(row.reported) }}</td><td class="amount">{{ _qty(row.expected) }}</td><td class="amount">{{ _diff(row.difference) }}</td>
+      <thead><tr><th>Reportstichtag</th><th>{{ "Wertpapier" if per == "instrument" else "Depot" }}</th><th class="amount">Vorreport</th><th class="amount">Buchungen seit Vorreport</th><th class="amount">Laut Buchungen</th><th class="amount">Bankbestand</th><th class="amount">Differenz</th><th>Beleg</th></tr></thead>
+      <tbody>{% for row in data.deviations %}<tr class="report-deviation">
+        <td>{{ row.report_as_of }}</td>
+        <td><details class="deviation-bookings"><summary>{{ row.instrument if per == "instrument" else row.account }} <small>({{ row.booking_count }} {{ "Buchung" if row.booking_count == 1 else "Buchungen" }})</small></summary>
+          {% if row.bookings %}<table class="deviation-booking-list">
+            <thead><tr><th>Tag</th><th>Art</th><th class="amount">Stück</th><th></th></tr></thead>
+            <tbody>{% for booking in row.bookings %}<tr><td>{{ booking.date }}</td><td>{{ booking.kind }}</td><td class="amount">{{ _qty(booking.quantity) }}</td><td><a href="{{ booking.url }}">Details</a></td></tr>{% endfor %}</tbody>
+          </table>{% elif row.previous_as_of %}<p><small>Keine Stückbuchungen nach dem Vorreport bis zum Reportstichtag.</small></p>{% else %}<p><small>Kein Vorreport mit eindeutigem Bestand.</small></p>{% endif %}
+          <p><small><a href="{{ row.transactions_url }}">In der Buchungsliste öffnen</a> (Filter nach Buchungstag; kann bei abweichender Valuta von der Stückrechnung abweichen)</small></p>
+        </details></td>
+        <td class="amount">{% if row.previous_as_of %}{{ _qty(row.previous) }}<br><small>{{ row.previous_as_of }}</small>{% else %}<span class="muted">–</span>{% endif %}</td>
+        <td class="amount">{% if row.previous_as_of %}{{ _qty(row.booked) }}{% else %}<span class="muted">–</span>{% endif %}</td>
+        <td class="amount">{{ _qty(row.expected) }}</td><td class="amount">{{ _qty(row.reported) }}</td><td class="amount">{{ _diff(row.difference) }}</td>
         <td>{% if row.document_url %}<a href="{{ row.document_url }}" target="_blank" rel="noopener">Reportbeleg</a>{% else %}kein Beleg{% endif %}</td>
       </tr>{% endfor %}</tbody>
     </table>
+    <p><small>„Laut Buchungen“ = Bankbestand des Vorreports + Stückbuchungen nach dessen Stichtag bis einschließlich Reportstichtag (Bewegungen am Stichtag zählen zum Report). Klick auf {{ "das Wertpapier" if per == "instrument" else "das Depot" }} zeigt die einzelnen Buchungen.</small></p>
     </details>
   {% endif %}
 {% endif %}

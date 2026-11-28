@@ -28,7 +28,7 @@
       </form>
     {% else %}<p class="check-point">{{ item.reversal_targets.message }}</p>{% endif %}
   </div>{% endif %}
-  {% if item.decision_status %}<p id="review-status-{{ item.candidate_id }}" role="status"><strong>Prüfentscheidung gespeichert: {{ item.decision_status }}.</strong> Noch nicht gebucht; Übernahme erfolgt separat.</p>{% endif %}
+  {% if item.decision_status %}<p id="review-status-{{ item.candidate_id }}" role="status"><strong>Prüfentscheidung{% if not commit_report %} gespeichert{% endif %}: {{ item.decision_status }}.</strong>{% if not commit_report %} Noch nicht gebucht; Übernahme erfolgt separat.{% endif %}</p>{% endif %}
   {% if item.counterparty or item.purpose %}
     <p class="party-purpose">{% if item.counterparty %}<strong>Gegenpartei:</strong> {{ item.counterparty }}{% endif %}{% if item.counterparty and item.purpose %} · {% endif %}{% if item.purpose %}<strong>Verwendungszweck:</strong> {{ item.purpose }}{% endif %}</p>
   {% endif %}
@@ -99,7 +99,9 @@
   {% endif %}
   {% for notice in item.notices %}<p class="notice-line"><small>Hinweis: {{ notice }}</small></p>{% endfor %}
   {% for check in item.checks %}<p class="check-point">{% if item.check_links and item.check_links.get(check) %}<a class="compare-link" href="{{ item.check_links[check] }}" target="portman-compare" title="Beide Events nebeneinander in eigenem Fenster anzeigen">{{ check }}</a>{% else %}{{ check }}{% endif %}</p>{% endfor %}
-  {% if item.status == "information" %}<p><strong>Information – keine Buchung.</strong></p>{% elif item.finanzreport %}<p><strong>Referenzlose Reportzeile:</strong> Der Finanzreport liefert keine Bankreferenz. V10 bucht ohne Treffer automatisch neu und ordnet einen einzigen exakten Treffer automatisch zu; mögliche oder mehrere Treffer bleiben prüfpflichtig. Gebucht wird erst mit „Übernehmen“ unten.</p>
+  {# Nach der Übernahme keine Entscheidungsknöpfe mehr: der Import ist gebucht (Nutzerbefund 23. November 2026). #}
+  {% if commit_report %}<p class="committed-candidate" id="committed-{{ item.candidate_id }}"><strong>{% if item.decision == "ignore" %}Ignoriert – nicht gebucht.{% elif item.status == "information" %}Information – keine Buchung.{% else %}Mit diesem Import übernommen.{% endif %}</strong></p>
+  {% elif item.status == "information" %}<p><strong>Information – keine Buchung.</strong></p>{% elif item.finanzreport %}<p><strong>Referenzlose Reportzeile:</strong> Der Finanzreport liefert keine Bankreferenz. V10 bucht ohne Treffer automatisch neu und ordnet einen einzigen exakten Treffer automatisch zu; mögliche oder mehrere Treffer bleiben prüfpflichtig. Gebucht wird erst mit „Übernehmen“ unten.</p>
   {% if item.auto_notice %}<p class="notice auto-action" id="auto-action-{{ item.candidate_id }}" data-auto-action="{{ item.auto_action }}" role="status"><strong>Automatisch:</strong> {{ item.auto_notice }}</p>{% endif %}
   {% if item.unmatched_blocker and not item.auto_action and not item.blocker_in_checks %}<p class="check-point">{{ item.unmatched_blocker }}</p>{% endif %}
   <form method="post" action="{{ url_for('review_item', import_id=job.import_id) }}">

@@ -111,12 +111,53 @@ def bridge_view(bridge, accounts: dict, instruments: dict, account_url, instrume
     }
 
 
-PAYMENT_MODES = {"earnings": "Erträge (brutto)", "fees": "Gebühren", "taxes": "Steuern"}
+BRIDGE_EXPORT_HEADER = ("Abschnitt", "Kategorie / Konto", "Position / Wertpapier", "Stück", "Betrag", "Währung", "exakt",
+                        "Vollständigkeit / Status")
+
+
+def bridge_export_rows(view: dict) -> list[tuple[str, ...]]:
+    """V10-200: Zeilen für Kopieren/CSV aus dem Seitenmodell (dieselben Kernwerte, keine eigene Rechnung).
+
+    Betrag auf 2 Stellen wie in der Anzeige ohne „≈“; nicht abbrechende Werte zusätzlich als exakter Bruch."""
+
+    def amount(value) -> tuple[str, str]:
+        if value is None:
+            return "Unbekannt", ""
+        return value["text"].removeprefix("≈ "), (value["title"] or "").removeprefix("exakt ")
+
+    currency = view["currency"]
+    rows = []
+    for row in view["rows"]:
+        text, exact = amount(row["amount"])
+        rows.append(("Brücke", row["label"], "", "", text, currency, exact, row["completeness"] or "vollständig"))
+        for position in row["positions"]:
+            text, exact = amount(position["amount"])
+            rows.append(("Brücke", row["label"], position["name"], "", text, currency, exact,
+                         position["completeness"] or "vollständig"))
+    for section, lines in (("Vermögen Anfang", view["start_lines"]), ("Vermögen Ende", view["end_lines"])):
+        for line in lines:
+            text, exact = amount(line["value"])
+            rows.append((section, line["account"], line["instrument"] or "", line["quantity"] or "", text, currency, exact,
+                         line["status"]))
+    return rows
+
+
+PAYMENT_MODES = {"earnings": "Erträge", "dividends": "Dividenden", "interest": "Zinsen", "fees": "Gebühren", "taxes": "Steuern"}
+INCOME_PAYMENT_MODES = frozenset({"earnings", "dividends", "interest"})
+INCOME_TYPES = {"dividend": "Dividende", "interest": "Zinsen", "other": "sonstiger Ertrag"}
 GRANULARITIES = {"month": "Monat", "quarter": "Quartal", "year": "Jahr"}
 
 
-def payments_view(report, accounts: dict, instruments: dict, account_url, instrument_url, transaction_url) -> dict:
-    """Seitenmodell „Zahlungen“; Summen kommen aus dem Kern, Gleitkomma nur für Balkenbreiten."""
+def payment_mode_label(mode: str, net: bool) -> str:
+    """Beschriftung der Art; Erträge mit „brutto“/„netto“."""
+    if mode in INCOME_PAYMENT_MODES:
+        return f"{PAYMENT_MODES[mode]} ({'netto' if net else 'brutto'})"
+    return PAYMENT_MODES[mode]
+
+
+def payments_view(report, accounts: dict, instruments: dict, account_url, instrument_url, transaction_url,
+                  cumulative: bool = False) -> dict:
+    """Seitenmodell „Zahlungen“; Summen und kumulierte Summen kommen aus dem Kern, Gleitkomma nur für Balkenbreiten."""
 
     def label(instrument_id, account_id, currency):
         if instrument_id:
@@ -132,18 +173,25 @@ def payments_view(report, accounts: dict, instruments: dict, account_url, instru
                      "cells": [{"amount": money(amount), "flag": COMPLETENESS[state]} for amount, state in zip(row.amounts, row.completeness)],
                      "total": money(row.total), "total_flag": COMPLETENESS[row.total_completeness]})
     rows.sort(key=lambda item: item["name"].casefold())
-    largest = max((abs(value.numerator / value.denominator) for value in report.period_totals if value is not None), default=0)
+    bar_values = report.cumulative_totals if cumulative else report.period_totals
+    bar_states = report.cumulative_completeness if cumulative else report.period_completeness
+    largest = max((abs(value.numerator / value.denominator) for value in bar_values if value is not None), default=0)
     bars = []
-    for period, value, state in zip(report.periods, report.period_totals, report.period_completeness):
+    for period, value, state in zip(report.periods, bar_values, bar_states):
         width = 0 if value is None or not largest else round(abs(value.numerator / value.denominator) / largest * 100, 1)
         bars.append({"period": period, "amount": money(value), "flag": COMPLETENESS[state], "width": width})
     entries = []
     for entry in report.entries:
         name, url = label(entry.instrument_id, entry.account_id, entry.currency)
         entries.append({"date": entry.date.isoformat(), "name": name, "url": url, "amount": money(entry.amount),
-                        "flag": COMPLETENESS[entry.completeness], "event_url": transaction_url(entry.event_id)})
+                        "flag": COMPLETENESS[entry.completeness], "event_url": transaction_url(entry.event_id),
+                        "income_type": INCOME_TYPES.get(entry.income_type, "")})
     return {"periods": report.periods, "rows": rows, "bars": bars,
             "totals": [{"amount": money(value), "flag": COMPLETENESS[state]}
                        for value, state in zip(report.period_totals, report.period_completeness)],
+            "cumulative": [{"amount": money(value), "flag": COMPLETENESS[state]}
+                           for value, state in zip(report.cumulative_totals, report.cumulative_completeness)],
             "total": money(report.total), "total_flag": COMPLETENESS[report.total_completeness], "entries": entries,
-            "mode_label": PAYMENT_MODES[report.mode], "currency": report.currency, "data_revision": report.data_revision}
+            "income": report.mode in INCOME_PAYMENT_MODES, "bars_cumulative": cumulative,
+            "mode_label": payment_mode_label(report.mode, report.net), "currency": report.currency,
+            "data_revision": report.data_revision}

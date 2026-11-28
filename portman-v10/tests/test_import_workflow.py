@@ -12,7 +12,7 @@ from importlib.metadata import version as installed_version
 from unittest.mock import patch
 from uuid import uuid4
 
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 
 from portman_v10.application.contracts import (
     AccountIdentifier, AccountInput, ApplicationError, CashFlowClassificationInput, ClearCashFlowClassificationInput, CommitImport, Conflict, ConflictDecision, DepotCashAccountLinkInput, OpeningBalanceInput,
@@ -352,12 +352,13 @@ class ImportWorkflowTests(unittest.TestCase):
         event_id = "exchange-rate-parser-event"
         rate_evidence = Evidence("rate-source", document_id, 1, "exchange_rate", "1 EUR = 1.08 USD", "page 1")
         rate = ExchangeRate("rate-id", event_id, Decimal("1.08"), "EUR", "USD", date(2026, 7, 1), "printed", ("rate-source",))
+        wkn_evidence = Evidence("wkn-source", document_id, 1, "security_wkn", "WKN 847451", "page 1")
         trade = SecurityTrade("trade-id", event_id, "BUY", exchange_rate=Decimal("1.08"),
-                              price_currency="EUR", settlement_currency="USD", evidence_ids=("rate-source",))
+                              wkn="847451", price_currency="EUR", settlement_currency="USD", evidence_ids=("wkn-source",))
         event = FinancialEvent(event_id, document_id, "TRADE", date(2026, 7, 1), trades=(trade,), exchange_rates=(rate,))
         parsed = ParsedDocument(
             "exchange-rate-parser-result", document_id, "user.comdirect-ertraege", "0.8.1", "wertpapierkauf",
-            events=(event,), evidence=(rate_evidence,),
+            events=(event,), evidence=(rate_evidence, wkn_evidence),
         )
         registry = Mock()
         registry.select.return_value = Detection(
@@ -373,6 +374,7 @@ class ImportWorkflowTests(unittest.TestCase):
             _document, candidates, _warnings = adapter.parse_path(document_id, "synthetic.pdf", "synthetic.pdf")
 
         item = candidates[0]
+        self.assertEqual(dict(item.references)["security_wkn"], "847451")
         mapped = [component for component in item.components if component.category == "exchange_rate"]
         self.assertEqual(len(mapped), 1)
         self.assertEqual((mapped[0].amount.text, mapped[0].rate_base_currency, mapped[0].rate_quote_currency),
@@ -3136,6 +3138,34 @@ Referenz: SELLREF0002"""
         self.assertEqual(self.store.get_transaction("income-later").instrument_attributions,
                          ((self.instrument.instrument_id, self.depot.account_id),))
 
+    def test_tax_notice_rate_without_currency_is_stored_on_linked_income(self):
+        """Nutzerentscheidung 23.11.2026 (Migration 0056): Der Teilfreistellungssatz (Anteil ohne Währung) bleibt an der Buchung."""
+        import sqlite3
+        from portman_v10.infrastructure.preview_codec import encode_preview
+
+        _upload, seed, _preview = self._ready_preview(name="rate-seed.pdf")
+        self._income_with_attribution("income-rate", date(2026, 7, 1), self.depot.account_id, seed.import_id)
+        job, preview = self._undecided_preview("rate-notice.pdf")
+        item = self._tax_notice_item(preview, date(2026, 7, 1), (("depot_number", "123456"), ("depot_bank", "comdirect")))
+        rate = PreviewComponent("tax_detail", "partial_exemption_rate", ExactValue("0.3"), None, "explanatory", False,
+                                "tax-detail-event", 2026, self.cash.account_id, ("rate-evidence",), date(2026, 7, 1))
+        item = replace(item, components=(*item.components, rate))
+        self.store.replace_import_preview_items(job.import_id, preview.revision, encode_preview(replace(preview, items=(item,))))
+        report = self.workflow.commit_import(CommitImport(job.import_id, self.workflow.get_import_preview(job.import_id).revision, "rate"))
+        self.assertEqual(report.linked_event_ids, ("income-rate",))
+        self.assertIn(("other", "partial_exemption_rate", ExactValue("0.3"), None),
+                      {value[:4] for value in self.store.get_transaction("income-rate").component_details})
+        # Nur der Satz darf ohne Währung stehen; andere Beträge und Sätze außerhalb 0–1 bleiben verboten.
+        for subtype, amount in (("exemption_order_used", "0.5"), ("partial_exemption_rate", "30")):
+            with self.assertRaises(sqlite3.IntegrityError), self.store.transaction() as connection:
+                connection.execute("INSERT INTO event_components(component_id,event_id,component_type,amount_decimal,currency,"
+                                   "component_subtype) VALUES(?,?,'other',?,NULL,?)", (f"bad-{subtype}", "income-rate", amount, subtype))
+        # Rücknahme der Mitteilung entfernt auch den Satz (Herkunft „0.3|None“).
+        plan = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "rate-rollback"))
+        self.assertFalse([value for value in self.store.get_transaction("income-rate").component_details
+                          if value[1] in {"partial_exemption_rate", "exemption_order_used"}])
+
     def test_tax_notice_prefers_income_on_accrual_day_and_leaves_ambiguous_choice_open(self):
         """V10-123: Treffer am Zuflusstag haben Vorrang; zwei Treffer am selben Tag bleiben Auswahl ohne Automatik."""
         from portman_v10.infrastructure.preview_codec import encode_preview
@@ -5549,6 +5579,37 @@ Depotgesamtwert 20,00 EUR"""
         self.assertEqual(len(later.created_event_ids), 1)
         self.assertEqual(later.linked_event_ids, ())
 
+    def test_recurring_report_reference_in_separate_imports_does_not_break_commit(self):
+        """Nutzerbefund 23.11.2026: Beleg für Beleg importiert – der Vormonat liegt schon mit derselben Kennung im Kontokontext."""
+        from dataclasses import replace
+        from portman_v10.infrastructure.preview_codec import encode_preview
+
+        def run(name, day, request_id):
+            upload = self._upload(COMDIRECT_BUY + f"\nMonat {name}", name)
+            job = self.workflow.wait(self.workflow.start_import(ImportStart((upload.document.document_id,))).job_id, 10)
+            preview = self.workflow.get_import_preview(job.import_id)
+            base = preview.items[0]
+            cash = next(value for value in base.movements if value.movement_type == "cash")
+            item = replace(base, candidate_id=f"{upload.document.document_id}:recurring", plugin_id="comdirect.finanzreport",
+                           handler_id="finanzreport", kind="CASH_BOOKING", suggested_kind="CASH_BOOKING", review_status="complete_candidate",
+                           missing_fields=(), missing_codes=(), warnings=(), conflicts=(), disposition="unclassified", instrument_ids=(),
+                           instrument_resolution="not_applicable",
+                           movements=(replace(cash, amount=ExactValue("-17"), date=day, status="ACTUAL", account_assignment="exact_identifier"),),
+                           references=(("bank_reference", "ID 300000003 / 4000004"), ("bank_reference_status", "RECOGNIZED")))
+            self.store.replace_import_preview_items(job.import_id, preview.revision, encode_preview(replace(preview, items=(item,))))
+            preview = self.workflow.get_import_preview(job.import_id)
+            self.assertFalse(preview.items[0].conflicts, "anderer Buchungstag ist nicht derselbe Vorgang")
+            current = self.workflow.resolve_import_item(
+                job.import_id, ConflictDecision(preview.items[0].candidate_id, "accept", candidate_revision=preview.items[0].revision),
+                preview.revision).revision
+            return self.workflow.commit_import(CommitImport(job.import_id, current, request_id))
+
+        february = run("report-2009-02-einzeln.pdf", date(2009, 2, 2), "recurring-single-1")
+        march = run("report-2009-03-einzeln.pdf", date(2009, 3, 2), "recurring-single-2")
+        self.assertEqual((len(february.created_event_ids), len(march.created_event_ids)), (1, 1), "zwei Monate, zwei Buchungen")
+        notices = self.workflow.get_transaction(march.created_event_ids[0]).summary.notices
+        self.assertTrue(any("mehrfach vergeben" in notice for notice in notices), notices)
+
     @patch("portman_v10.infrastructure.document_storage.os.link",
            side_effect=lambda source, destination: Path(destination).write_bytes(Path(source).read_bytes()))
     def test_review_link_resolution_checks_the_selected_target(self, _link):
@@ -7086,6 +7147,19 @@ in
                            subtype, (f"{event_id}-evidence-{index}",))
             for index, (component_type, amount, subtype) in enumerate(components))))
 
+    def test_imported_printed_price_keeps_trade_currency(self):
+        from portman_v10.domain.rational import RationalAmount
+
+        text = COMDIRECT_BUY.replace("Provision EUR", "Ausführungskurs USD 1054,32\nProvision EUR")
+        _, job, preview = self._ready_preview(text, "printed-price.pdf")
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "printed-price-commit"))
+        for page in (self.workflow.list_instrument_activities(self.instrument.instrument_id),
+                     self.workflow.list_depot_activities(self.depot.account_id)):
+            activity, = page.items
+            self.assertEqual((activity.unit_price, activity.unit_price_currency, activity.unit_price_source),
+                             (RationalAmount.from_decimal("1054.32"), "USD", "printed"))
+            self.assertEqual(activity.currency, "EUR")
+
     def test_instrument_activities_list_quantity_amount_fees_taxes_and_unit_price(self):
         """V10-177: Kurs je Stück aus Betrag und belegten Gebühren/Steuern; unbekannter Einzelwert → unbekannt, nie 0."""
         from portman_v10.domain.rational import RationalAmount
@@ -7111,6 +7185,7 @@ in
         self.assertEqual((buy.quantity.text, buy.amount.text, buy.currency, buy.fees.text, buy.taxes, buy.depot_account_id),
                          ("4", "-101.5", "EUR", "1.5", None, self.depot.account_id))
         self.assertEqual(buy.unit_price, RationalAmount.from_decimal("25"), "(101,50 − 1,50) ÷ 4")
+        self.assertEqual((buy.unit_price_source, buy.unit_price_currency), ("calculated", "EUR"))
         sell = items["act-sell"]
         self.assertEqual(sell.unit_price, RationalAmount.from_decimal("25"), "(47,25 + 2 + 0,75) ÷ 2")
         self.assertEqual((sell.fees.text, sell.taxes.text), ("2", "0.75"))
@@ -7518,12 +7593,34 @@ in
                     for item in plugin.handlers if default_registry().handler_status(plugin.plugin_id, item.handler_id) == "IMPLEMENTED"}
         # Parser 0.10.9: einloesung_steuer (V10-151); 0.17.0: depotuebersicht (V10-184);
         # 0.21.0: ertragsthesaurierung (Information) und depotausgang (Übertragsseite) – Auftrag 4.40/4.42.
-        self.assertEqual(len(handlers), 24)
+        # 0.29.0: freistellungsauftrag_aenderung (Steuererstattung nach Änderung des Freistellungsauftrags, Auftrag 4.57).
+        # 0.30.0: geschaeftsvorgang_steuer (Steuermitteilung zur Neuabrechnung, Auftrag 4.58).
+        # 0.34.0: steuerkorrektur (Steuerkorrektur Vorjahr mit Jahresstand, Auftrag 4.55).
+        self.assertEqual(len(handlers), 27)
+        self.assertIn(("user.comdirect-ertraege", "steuerkorrektur"), handlers)
+        self.assertIn(("user.comdirect-ertraege", "freistellungsauftrag_aenderung"), handlers)
+        self.assertIn(("user.comdirect-ertraege", "geschaeftsvorgang_steuer"), handlers)
         self.assertIn(("user.comdirect-ertraege", "ertragsthesaurierung"), handlers)
         self.assertIn(("user.comdirect-ertraege", "depotausgang"), handlers)
         self.assertIn(("comdirect.finanzreport", "depotuebersicht"), handlers)
         self.assertIn(("user.comdirect-ertraege", "verkauf_investmentfonds_steuer"), handlers)
         self.assertIn(("user.comdirect-ertraege", "einloesung_steuer"), handlers)
+
+    def test_exemption_order_change_notice_is_tax_information_without_cash_4_57(self):
+        source = "\n".join((
+            "comdirect", "Steuerliche Behandlung: Änderung Freistellungsauftrag vom 03.01.2026",
+            "Zu Ihren Gunsten vor Steuern:", "EUR 0,00", "in Anspruch genommener Freistellungsauftrag", "EUR 0,72",
+            "Steuerbemessungsgrundlage nach Verlustverrechnung", "EUR -0,72", "Kapitalertragsteuer", "EUR 0,18",
+            "erstattete Steuern", "EUR 0,18", "Die Gutschrift erfolgt mit Valuta 05.12.2026 auf Konto EUR", ""))
+        uploaded = self.workflow.upload_document(DocumentUpload("fsa-aenderung.pdf", make_text_pdf(source)))
+        job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 10)
+        preview = self.workflow.get_import_preview(job.import_id)
+        self.assertEqual(preview.documents[0].handler_id, "freistellungsauftrag_aenderung")
+        item, = preview.items
+        self.assertEqual(item.review_status, "information")
+        self.assertEqual(dict(item.references).get("tax_notice_kind"), "TAX_REFUND")
+        components = {component.kind: component.amount.text for component in item.components if component.amount is not None}
+        self.assertEqual((components.get("actually_withheld_tax"), components.get("exemption_order_used")), ("-0.18", "0.72"))
 
     def test_pp_derived_comdirect_plugins_are_parsed_when_selected_by_registry(self):
         from portman_parsers.registry import default_registry
@@ -7699,6 +7796,23 @@ in
         self.assertIn("PDFium", results["empty.pdf"].warning_messages[0])
         self.assertEqual(results["locked.pdf"].error_code, ErrorCode.ENCRYPTED_DOCUMENT)
 
+    def test_encrypted_pdf_password_is_transient_and_hidden_from_repr(self):
+        source = BytesIO(make_text_pdf("unbekanntes geschütztes Dokument"))
+        encrypted = BytesIO()
+        writer = PdfWriter()
+        writer.append(PdfReader(source))
+        writer.encrypt("test-password")
+        writer.write(encrypted)
+        upload = DocumentUpload("protected.pdf", encrypted.getvalue(), password="test-password")
+        self.assertNotIn("test-password", repr(upload))
+        stored = self.workflow.upload_document(upload)
+        job = self.workflow.start_import(ImportStart((stored.document.document_id,)))
+        self.workflow.wait(job.job_id, 10)
+        result, = self.workflow.get_import_document_results(job.job_id)
+        self.assertEqual(result.status, "unsupported")
+        self.assertNotIn(stored.document.document_id, self.workflow._document_passwords)
+        self.assertNotIn(b"test-password", self.store.path.read_bytes())
+
     def test_cleanup_removes_only_owned_temporary_upload_files(self):
         owned = self.root / "documents" / ".incoming" / ("a" * 32 + ".tmp")
         unrelated = self.root / "documents" / "unrelated.tmp"
@@ -7814,7 +7928,7 @@ in
             api_version = "0.6"
             schema_version = "1.6.0"
 
-            def parse_path(self, document_id, path, name, account_hint=None):
+            def parse_path(self, document_id, path, name, account_hint=None, password=None):
                 entered.set()
                 release.wait(5)
                 result = ImportDocumentResult(document_id, name, "parsed", "synthetic", "test", "1", "handler", "1.6.0")

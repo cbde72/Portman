@@ -186,6 +186,60 @@
   </table>
   {% else %}<p id="delivery-empty">Noch keine Lieferungen für dieses Depot.</p>{% endif %}
   <p><a id="delivery-new" href="{{ url_for('new_delivery', account_id=account.account_id) }}">Ein-/Auslieferung oder Übertrag buchen</a></p>
+  <h3 id="capital-actions">Kapitalmaßnahmen (Fusion, Umtausch)</h3>
+  {% if capital_action_saved %}<p class="notice" role="status">Kapitalmaßnahme gebucht.</p>{% endif %}
+  {% if capital_actions %}
+  <table id="capital-action-list">
+    <thead><tr><th>Stichtag</th><th>Art</th><th>Alt</th><th class="amount">Stück alt</th><th>Neu</th><th class="amount">Stück neu</th><th>Einstand</th><th>Beschreibung</th><th></th></tr></thead>
+    <tbody>
+    {% for row in capital_actions %}
+      <tr>
+        <td>{{ row.date }}</td><td>{{ row.kind }}</td><td>{{ row.source }}</td><td class="amount">{{ row.source_quantity }}</td>
+        <td>{{ row.destination }}</td><td class="amount">{{ row.destination_quantity }}</td>
+        <td>{{ row.covered }} Stück mit Kosten übertragen{% if row.uncovered %}<br><span class="check-point">{{ row.uncovered }} Stück ohne Kaufbeleg (Einstand unbekannt)</span>{% endif %}</td>
+        <td>{{ row.description }}</td>
+        <td>{% if row.blocker %}<small class="muted" title="{{ row.blocker }}">nicht zurücknehmbar: {{ row.blocker }}</small>
+          {% else %}<form method="post" action="{{ url_for('revert_capital_action_route', account_id=account.account_id, event_id=row.event_id) }}"
+                data-confirm="Kapitalmaßnahme vom {{ row.date }} zurücknehmen? Bestände und Tranchen werden auf den Stand davor gesetzt.">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="expected_data_revision" value="{{ capital_action_revision }}">
+          <button type="submit">Zurücknehmen</button></form>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p id="capital-action-empty">Noch keine Kapitalmaßnahmen für dieses Depot.</p>{% endif %}
+  {% if capital_action_suggestions %}
+  <details class="table-fold" id="capital-action-suggestions"{% if not capital_actions %} open{% endif %}>
+    <summary><span class="table-fold-title">Erkannte Wechsel aus Reports ({{ capital_action_suggestions|length }})</span></summary>
+    <p><small>Zwischen zwei aufeinanderfolgenden vollständigen Reports verschwindet ein Wertpapier und ein anderes erscheint mit derselben Stückzahl.
+      Das spricht für eine Fusion oder einen Umtausch, ist aber nur ein Vorschlag: „Erfassen“ öffnet die vorbelegte Maske, gebucht wird erst nach Prüfung.
+      Erkannt wird nur das Verhältnis 1:1.</small></p>
+    <table id="capital-action-suggestion-list">
+      <thead><tr><th>Reports</th><th>Alt</th><th>Neu</th><th class="amount">Stück</th><th>Hinweis</th><th></th></tr></thead>
+      <tbody>{% for row in capital_action_suggestions %}
+        <tr><td>{{ row.period }}</td><td>{{ row.source }}</td><td>{{ row.destination }}</td><td class="amount">{{ row.quantity }}</td>
+          <td>{% for warning in row.warnings %}<span class="check-point">{{ warning }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
+          <td><a href="{{ row.url }}">Erfassen</a></td></tr>
+      {% endfor %}</tbody>
+    </table>
+  </details>
+  {% endif %}
+  {% if open_document_capital_actions %}
+  <details class="table-fold" id="open-document-capital-actions" open>
+    <summary><span class="table-fold-title">Offene Kapitalmaßnahme-Belege ({{ open_document_capital_actions|length }})</span></summary>
+    <p><small>Diese übernommenen Belege wurden noch nicht gebucht. Der Grund zeigt, welche Zuordnung oder Bestandsangabe noch fehlt.</small></p>
+    <table id="open-document-capital-action-list">
+      <thead><tr><th>Datum</th><th>Art</th><th>ISIN</th><th class="amount">Stücke</th><th>Verhältnis</th><th>Referenz</th><th>Status</th><th>Beleg</th></tr></thead>
+      <tbody>{% for row in open_document_capital_actions %}
+        <tr><td>{{ row.date }}</td><td>{{ row.kind }}</td><td>{{ row.isin }}</td><td class="amount">{{ row.quantity }}</td>
+          <td>{{ row.ratio or "–" }}</td><td>{{ row.reference or "–" }}</td><td><span class="check-point">{{ row.note }}</span></td>
+          <td>{% if row.url %}<a href="{{ row.url }}">Öffnen</a>{% else %}–{% endif %}</td></tr>
+      {% endfor %}</tbody>
+    </table>
+  </details>
+  {% endif %}
+  <p><a id="capital-action-new" href="{{ url_for('new_capital_action', account_id=account.account_id) }}">Fusion oder Umtausch buchen</a></p>
   {% if transfer_legs %}
   <details class="table-fold" id="transfer-legs">
     <summary><span class="table-fold-title">Übertragsbelege ({{ transfer_legs|length }}{% if transfer_legs_open %}, {{ transfer_legs_open }} offen{% endif %})</span></summary>
@@ -280,7 +334,7 @@
             <td>{{ row.kind }}{% if row.incomplete %}<br><small class="check-point">{{ row.completeness }}</small>{% endif %}</td>
             <td>{% if row.instrument %}<a href="{{ row.instrument_url }}">{{ row.instrument }}</a>{% else %}–{% endif %}{% if row.cash_account != "–" %}<br><small>{{ row.cash_account }}</small>{% endif %}</td>
             <td class="amount{% if row.quantity_tone %} amount-{{ row.quantity_tone }}{% endif %}">{{ row.quantity or "–" }}</td>
-            <td class="amount">{% if row.unit_price %}<span{% if row.unit_price.title %} title="{{ row.unit_price.title }}"{% endif %}>{{ row.unit_price.text }}</span> {{ row.unit_price.currency }}{% else %}–{% endif %}</td>
+            <td class="amount">{% if row.unit_price %}<span{% if row.unit_price.title %} title="{{ row.unit_price.title }}"{% endif %}>{{ row.unit_price.text }}</span> {{ row.unit_price.currency }} <small>{{ row.unit_price_source }}</small>{% else %}–{% endif %}</td>
             <td class="amount">{% if row.amount %}<span class="amount-{{ row.amount.tone }}">{{ row.amount.text }}</span> {{ row.amount.currency }}{% else %}–{% endif %}{% if row.gross %}<br><small>brutto {{ row.gross.text }} {{ row.gross.currency }}</small>{% endif %}</td>
             <td class="amount">{% if row.fees %}{{ row.fees }} {{ row.currency }}{% else %}–{% endif %}</td>
             <td class="amount">{% if row.taxes %}{{ row.taxes }} {{ row.currency }}{% else %}–{% endif %}</td>

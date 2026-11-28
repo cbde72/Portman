@@ -53,6 +53,7 @@ class ImportWorkflow:
         self.executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="portman-v10-import")
         self._reparse_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="portman-v10-reparse")
         self._lock = RLock()
+        self._document_passwords: dict[str, str] = {}
         self._cancel: dict[str, Event] = {}
         self._futures: dict[str, Future] = {}
         self.storage.cleanup_deletion_outbox()
@@ -61,6 +62,11 @@ class ImportWorkflow:
 
     def upload_document(self, upload: DocumentUpload) -> DocumentUploadResult:
         document, duplicate = self.storage.add(upload)
+        with self._lock:
+            if upload.password:
+                self._document_passwords[document.document_id] = upload.password
+            else:
+                self._document_passwords.pop(document.document_id, None)
         return DocumentUploadResult(document, duplicate)
 
     def get_document(self, document_id: str):
@@ -224,6 +230,9 @@ class ImportWorkflow:
     def get_instrument(self, instrument_id: str):
         return self.store.get_instrument(instrument_id)
 
+    def get_instruments(self, instrument_ids: tuple[str, ...]):
+        return self.store.get_instruments(instrument_ids)
+
     def confirm_instrument_review(self, instrument_id: str, expected_revision: int):
         return self.store.confirm_instrument_review(instrument_id, expected_revision)
 
@@ -251,8 +260,21 @@ class ImportWorkflow:
     def forecast_advance_tax(self, as_of):
         return self.store.forecast_advance_tax(as_of)
 
-    def apply_capital_action(self, value, expected_data_revision=None):
-        return self.store.apply_capital_action(value, expected_data_revision)
+    def apply_capital_action(self, value):
+        # Die erwartete Datenrevision steckt in CapitalActionInput (vorher zweites Argument → TypeError im Store).
+        return self.store.apply_capital_action(value)
+
+    def list_capital_actions(self, account_id=None):
+        return self.store.list_capital_actions(account_id)
+
+    def revert_capital_action(self, event_id, expected_data_revision):
+        return self.store.revert_capital_action(event_id, expected_data_revision)
+
+    def suggest_capital_actions(self, account_id):
+        return self.store.suggest_capital_actions(account_id)
+
+    def list_open_document_capital_actions(self, account_id):
+        return self.store.list_open_document_capital_actions(account_id)
 
     def check_integrity(self):
         return self.store.check_integrity()
@@ -904,7 +926,13 @@ class ImportWorkflow:
 
     def _pair_transfer_legs_quietly(self):
         """4.42: Paarung nach Übernahme/Rücknahme in eigener Transaktion; ein Fehler lässt die Seiten offen."""
+        from portman_v10.infrastructure.document_actions import apply_document_actions
         from portman_v10.infrastructure.transfer_legs import pair_transfer_legs
+        # 4.54: belegte Splits vor der Paarung buchen (Datumsfolge); ein Fehler lässt den Eintrag mit Grund offen.
+        try:
+            apply_document_actions(self.store)
+        except Exception:
+            logger.exception("Buchung belegter Kapitalmaßnahmen fehlgeschlagen; Einträge bleiben offen")
         try:
             pair_transfer_legs(self.store)
         except Exception:
@@ -1134,6 +1162,9 @@ class ImportWorkflow:
     def get_tax_year_overview(self, tax_year, tax_subject_id=None, limit=500):
         return self.store.get_tax_year_overview(tax_year, tax_subject_id, limit)
 
+    def list_loss_offsets(self, tax_year):
+        return self.store.list_loss_offsets(tax_year)
+
     def get_latest_reparse(self):
         return self.store.get_latest_reparse()
 
@@ -1299,17 +1330,24 @@ class ImportWorkflow:
 
         return build_performance_bridge(self.store, date_from, date_to, tuple(account_ids), currency)
 
-    def get_payments(self, date_from, date_to, mode="earnings", granularity="year", account_ids=(), currency="EUR"):
-        """Reiter „Zahlungen“: Erträge, Gebühren oder Steuern je Zeitraum nach den Brückenregeln."""
+    def get_payments(self, date_from, date_to, mode="earnings", granularity="year", account_ids=(), currency="EUR",
+                     net=False):
+        """Reiter „Zahlungen“: Erträge (alle/Dividenden/Zinsen, brutto/netto), Gebühren oder Steuern nach den Brückenregeln."""
         from portman_v10.infrastructure.performance_bridge import build_payments
 
-        return build_payments(self.store, date_from, date_to, mode, granularity, tuple(account_ids), currency)
+        return build_payments(self.store, date_from, date_to, mode, granularity, tuple(account_ids), currency, net)
 
     def get_income_tax_status(self, event_id):
         """Steuerbeleg eines Ertrags (Brückenregel): belegt, bestätigt „keine Steuer“ oder unbekannt."""
         from portman_v10.infrastructure.performance_bridge import get_income_tax_status
 
         return get_income_tax_status(self.store, event_id)
+
+    def get_realized_gains(self, year=None, account_ids=()):
+        """Übersicht realisierte Gewinne: Verkäufe mit FIFO-Einstand aus den Kaufposten."""
+        from portman_v10.infrastructure.realized_gains import get_realized_gains
+
+        return get_realized_gains(self.store, year, tuple(account_ids))
 
     def set_income_tax_confirmation(self, event_id, confirmed, expected_data_revision):
         """„Keine Steuer einbehalten“ für einen Ertrag ohne Abrechnung bestätigen oder aufheben."""
@@ -1384,6 +1422,9 @@ class ImportWorkflow:
             return
 
     def _execute(self, initial: ImportJob, document_ids: tuple[str, ...], account_hint: str | None, cancel: Event) -> None:
+        with self._lock:
+            passwords = {document_id: self._document_passwords.pop(document_id)
+                         for document_id in document_ids if document_id in self._document_passwords}
         initial_record = self.store.load_import_job(initial.job_id)
         document_names = {item.document_id: item.name for item in initial_record[1]} if initial_record else {}
         with self._lock:
@@ -1401,7 +1442,8 @@ class ImportWorkflow:
                 break
             try:
                 metadata, internal_path = self.storage.internal_path(document_id)
-                result, parsed_items, parsed_warnings = self.parser.parse_path(document_id, str(internal_path), metadata.name, account_hint)
+                result, parsed_items, parsed_warnings = self.parser.parse_path(
+                    document_id, str(internal_path), metadata.name, account_hint, password=passwords.get(document_id))
                 if self._cancel_requested(job.job_id, cancel):
                     result = replace(result, status="cancelled", error_code=ErrorCode.CANCELLED)
                 results.append(result)
@@ -1436,7 +1478,7 @@ class ImportWorkflow:
             final = replace(job, state=state, progress=100, revision=job.revision + 1,
                             completed_documents=len(results), cancel_requested=was_cancelled, error_code=error_code)
             if not was_cancelled:
-                items, results = self._refresh_stale_balance_checks(items, results, account_hint)
+                items, results = self._refresh_stale_balance_checks(items, results, account_hint, passwords=passwords)
             prepared_items, prepared_documents = self._attach_report_balance_chain(
                 tuple(self._classify_candidates(items, job.import_id)), tuple(results), job.import_id)
             current = self._data_revision()
@@ -1451,7 +1493,7 @@ class ImportWorkflow:
         return frozenset(item.document_id for item in items for check in item.balance_checks
                          if check.data_revision is not None and check.data_revision != current_revision)
 
-    def _refresh_stale_balance_checks(self, items, results, account_hint, attempts=3):
+    def _refresh_stale_balance_checks(self, items, results, account_hint, attempts=3, passwords=None):
         """Während des Einlesens übernommene Importe ändern den Bestandsindex: betroffene Belege neu einlesen."""
         for _attempt in range(attempts):
             stale = self._stale_balance_check_documents(items, self._data_revision())
@@ -1460,7 +1502,9 @@ class ImportWorkflow:
             for document_id in sorted(stale):
                 try:
                     metadata, internal_path = self.storage.internal_path(document_id)
-                    result, parsed_items, _warnings = self.parser.parse_path(document_id, str(internal_path), metadata.name, account_hint)
+                    result, parsed_items, _warnings = self.parser.parse_path(
+                        document_id, str(internal_path), metadata.name, account_hint,
+                        password=(passwords or {}).get(document_id))
                 except (ApplicationError, OSError):
                     continue
                 items = [item for item in items if item.document_id != document_id] + list(parsed_items)

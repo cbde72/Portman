@@ -68,7 +68,8 @@ class WebDepotReportTests(unittest.TestCase):
         self.assertIn('<span class="check-point">-1 Stück</span>', row, "Abweichung hervorgehoben")
         self.assertIn('href="/documents/report-2"', row)
         deviations = self._section(html, 'id="depot-report-deviations"')
-        self.assertIn("<td class=\"amount\">104 Stück</td><td class=\"amount\">105 Stück</td>", deviations)
+        # Spalten (22. November 2026): Vorreport, Buchungen seit Vorreport, Laut Buchungen, Bankbestand, Differenz.
+        self.assertIn("<td class=\"amount\">105 Stück</td><td class=\"amount\">104 Stück</td>", deviations)
         self.assertIn("-1 Stück", deviations)
         self.assertLess(html.index('id="depot-report-holdings"'), html.index('id="depot-positions"'), "Bankbestand steht vor dem Buchungsbestand")
         self.assertIn("Stückbestand laut Buchungen", html)

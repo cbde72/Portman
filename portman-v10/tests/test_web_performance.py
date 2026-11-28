@@ -45,10 +45,36 @@ class WebPerformanceTests(unittest.TestCase):
         self.assertIn('id="performance-notes"', html)
         self.assertRegex(html, r'href="/transactions/salary"', "Hinweis verlinkt Beispielbuchung")
 
+    def test_export_csv_and_copy_text(self):
+        html = self._get(**{"from": "2026-01-31", "to": "2026-12-31"})
+        self.assertIn('href="/performance/export?format=csv&amp;from=2026-01-31&amp;to=2026-12-31"', html)
+        self.assertIn('id="performance-copy"', html)
+        response = self.client.get("/performance/export", base_url=BASE_URL,
+                                   query_string={"format": "csv", "from": "2026-01-31", "to": "2026-12-31"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("performance_2026-01-31_2026-12-31.csv", response.headers["Content-Disposition"])
+        text = response.get_data(as_text=True)
+        self.assertTrue(text.startswith("\ufeffAbschnitt;"))
+        lines = text.splitlines()
+        self.assertIn("Brücke;Erträge;;;116.00;EUR;;vollständig", lines)
+        self.assertIn("Brücke;Endwert am 2026-12-31;;;11019.00;EUR;;vollständig", lines)
+        self.assertTrue(any(line.startswith("Vermögen Ende;") and ";1400.00;EUR;;belegt" in line for line in lines), lines)
+        copy = self.client.get("/performance/export", base_url=BASE_URL, query_string={"from": "2026-01-31", "to": "2026-12-31"})
+        self.assertEqual(copy.mimetype, "text/plain")
+        self.assertIn("Brücke\tGebühren\t\t\t13.00\tEUR\t\tvollständig", copy.get_data(as_text=True))
+        bad = self.client.get("/performance/export", base_url=BASE_URL, query_string={"from": "2026-12-31", "to": "x"})
+        self.assertEqual(bad.status_code, 400)
+
     def test_account_selection_and_invalid_dates(self):
         html = self._get(**{"from": "2026-01-31", "to": "2026-12-31", "account": self.depot.account_id})
-        self.assertIn("(1 gewählt)", html)
+        self.assertIn("1 gewählt, davon 1 Depot", html)
         self.assertIn("1620.00", self._row(html, "final_value"))
+        depots = html[html.index('id="performance-accounts-depots"'):html.index('id="performance-accounts-cash"')]
+        self.assertIn(f'value="{self.depot.account_id}" checked', depots, "Depot steht in der Gruppe Depots")
+        link = re.search(r'<a href="([^"]+)" id="performance-all-depots">', html).group(1).replace("&amp;", "&")
+        self.assertIn(f"account={self.depot.account_id}", link)
+        self.assertIn("1620.00", self._row(self.client.get(link, base_url=BASE_URL).get_data(as_text=True), "final_value"),
+                      "„nur Depots“ rechnet wie die Einzelauswahl des einzigen Depots")
         self.assertIn("43.00", self._row(html, "neutral_transfers"))
         error = self._get(**{"from": "2026-12-31", "to": "2026-01-31"})
         self.assertIn('id="performance-error"', error)

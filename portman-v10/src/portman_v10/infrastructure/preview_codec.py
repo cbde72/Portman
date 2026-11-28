@@ -34,6 +34,11 @@ def decode_preview(payload: str, *, revision: int | None = None, data_revision: 
     items = []
     for item in raw["items"]:
         movements = tuple(PreviewMovement(**{**m, "amount": _exact(m["amount"]), "date": date.fromisoformat(m["date"]) if m["date"] else None,
+                                              "status_evidence_ids": tuple(m.get("status_evidence_ids", ())),
+                                              "booking_date": date.fromisoformat(m["booking_date"]) if m.get("booking_date") else None,
+                                              "booking_date_evidence_ids": tuple(m.get("booking_date_evidence_ids", ())),
+                                              "value_date": date.fromisoformat(m["value_date"]) if m.get("value_date") else None,
+                                              "value_date_evidence_ids": tuple(m.get("value_date_evidence_ids", ())),
                                               "section_opening_date": date.fromisoformat(m["section_opening_date"]) if m.get("section_opening_date") else None,
                                               "section_opening_balance": _exact(m.get("section_opening_balance")),
                                               "section_closing_date": date.fromisoformat(m["section_closing_date"]) if m.get("section_closing_date") else None,
@@ -90,7 +95,10 @@ def decode_preview(payload: str, *, revision: int | None = None, data_revision: 
                                                 entry["field_name"], tuple(PreviewEvidence(**e) for e in entry.get("evidence", ()))
                                             ) for entry in p.get("financial_evidence", ())),
                                             security_identifier_type=p.get("security_identifier_type"),
-                                            security_wkn=p.get("security_wkn"))
+                                            security_wkn=p.get("security_wkn"),
+                                            entry_price=_exact(p.get("entry_price")),
+                                            entry_price_currency=p.get("entry_price_currency"),
+                                            parser_position_id=p.get("parser_position_id"))
                       for p in snapshot_raw.get("positions", ())),
                 snapshot_raw["complete"], tuple(snapshot_raw.get("evidence_ids", ())),
                 tuple(snapshot_raw.get("depot_suggestions", ())),

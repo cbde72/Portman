@@ -183,10 +183,11 @@
     .compare-table tr.differs td { background: var(--accent-soft); }
     .check-point a.compare-link { color: inherit; text-decoration: underline dotted; }
     #import-table td.source { white-space: normal; overflow-wrap: anywhere; min-width: 8rem; }
-    #import-table th .sort-header { all: unset; cursor: pointer; font-weight: 600; }
-    #import-table th .sort-header:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-    #import-table th[aria-sort="ascending"] .sort-header::after { content: " ▲"; }
-    #import-table th[aria-sort="descending"] .sort-header::after { content: " ▼"; }
+    th .sort-header { all: unset; cursor: pointer; font-weight: 600; }
+    th .sort-header:hover { text-decoration: underline; }
+    th .sort-header:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    th[aria-sort="ascending"] .sort-header::after { content: " ▲"; }
+    th[aria-sort="descending"] .sort-header::after { content: " ▼"; }
     #import-table details.checks ul { margin: .3rem 0 0; padding-left: 1.1rem; min-width: 18rem; white-space: normal; }
     .icon-button { display: inline-flex; align-items: center; justify-content: center; width: 1.8rem; height: 1.8rem; padding: 0; margin: 0; border-radius: 999px; background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
     .icon-button:hover { background: var(--accent-soft); color: var(--accent-strong); border-color: var(--accent); }
@@ -266,6 +267,10 @@
     .toolbar > a[aria-current] { background: var(--accent-soft); border-color: var(--accent); font-weight: 600; }
     .toolbar form { display: flex; gap: .4rem; align-items: center; margin-left: auto; }
     .toolbar form button { margin: 0; }
+    .holdings-toolbar { gap: .3rem; }
+    .holdings-toolbar > label { color: var(--muted); font-size: .82rem; }
+    .holdings-toolbar > select, .holdings-toolbar > input { min-height: 1.8rem; padding: .12rem .35rem; }
+    .small-button { font-size: .78rem; padding: .16rem .48rem; margin: 0; }
     .upload-status { min-height: 1.5em; font-weight: 600; }
     .load-status { color: var(--muted); font-size: .9rem; }
     /* Nach einer Aktion an derselben Stelle weiterarbeiten: Ziel unter der festen Kopfleiste, kurz markiert. */
@@ -306,8 +311,10 @@
   </svg>
   {# GUI-Aufräumen 21.11.2026: gegliederte Seitenleiste; jede Seite bleibt erreichbar, Namen einheitlich. #}
   {% set nav_groups = [
-    ("Vermögen", [("overview_page", "Übersicht", "grid"), ("depots_page", "Depots", "grid"), ("income_page", "Erträge", "wallet"),
-                  ("performance_page", "Performance", "grid"), ("payments_page", "Zahlungen", "wallet")]),
+    ("Vermögen", [("overview_page", "Übersicht", "grid"), ("depots_page", "Depots", "grid"),
+                  ("depot_holdings_page", "Bestände", "grid"), ("income_page", "Erträge", "wallet"),
+                  ("performance_page", "Performance", "grid"), ("payments_page", "Zahlungen", "wallet"),
+                  ("realized_gains_page", "Realisierte Gewinne", "wallet")]),
     ("Buchungen", [("transactions_page", "Buchungen", "rows"), ("transfers_page", "Überträge", "rows"), ("categories_page", "Kategorien", "list")]),
     ("Import", [("index", "Import", "upload"), ("imports_page", "Importe", "list"), ("assignments_page", "Belege", "list")]),
     ("Steuern", [("tax_page", "Steuern", "wallet")]),
@@ -404,6 +411,80 @@
       window.addEventListener('pageshow', (event) => {
         if (event.persisted) releaseForms();
       });
+
+      // Spaltensortierung per Klick auf den Tabellenkopf: nur Anzeige der bereits geladenen Zeilen.
+      // Ausgenommen: seitenweise nachgeladene Listen (Sortierung gehört dort in die Datenbank), Tabellen mit eigener
+      // Sortierung, mit verbundenen Zellen oder data-no-sort. Zahlen exakt als Dezimaltext verglichen (kein Gleitkomma);
+      // unbekannte Werte stehen immer am Ende; gleiche Werte behalten ihre ursprüngliche Reihenfolge.
+      const pagedTables = new Set([...document.querySelectorAll('a[data-more-for]')].map((link) => link.dataset.moreFor));
+      const unknownTexts = new Set(['', '–', '-', 'unbekannt', 'none', 'keine angabe']);
+      const sortKey = (cell) => {
+        const raw = (cell.dataset.sortValue !== undefined ? cell.dataset.sortValue : cell.textContent).replace(/\s+/g, ' ').trim();
+        const normalized = raw.replace(/^≈\s*/, '').replace(/[−–](?=\d)/g, '-').replace(/^\+/, '');
+        const number = normalized.match(/^([+-]?\d+(?:\.\d+)?)(?:\s|%|$)/);
+        return { text: raw, number: number ? number[1] : null, unknown: unknownTexts.has(raw.toLowerCase()) };
+      };
+      const compareUnsigned = (a, b) => {
+        const [ai, af = ''] = a.split('.'); const [bi, bf = ''] = b.split('.');
+        const ax = ai.replace(/^0+(?=\d)/, ''), bx = bi.replace(/^0+(?=\d)/, '');
+        if (ax.length !== bx.length) return ax.length < bx.length ? -1 : 1;
+        if (ax !== bx) return ax < bx ? -1 : 1;
+        const width = Math.max(af.length, bf.length), ap = af.padEnd(width, '0'), bp = bf.padEnd(width, '0');
+        return ap === bp ? 0 : (ap < bp ? -1 : 1);
+      };
+      const compareDecimal = (a, b) => {
+        const an = a.startsWith('-'), bn = b.startsWith('-');
+        if (an !== bn) return an ? -1 : 1;
+        const result = compareUnsigned(an ? a.slice(1) : a, bn ? b.slice(1) : b);
+        return an ? -result : result;
+      };
+      const sortable = (table) => {
+        if (table.dataset.noSort !== undefined || pagedTables.has(table.id) || table.querySelector('thead .sort-header')) return null;
+        if (!table.tHead || table.tBodies.length !== 1 || table.tBodies[0].rows.length < 2) return null;
+        const headerRow = table.tHead.rows[table.tHead.rows.length - 1];
+        const width = headerRow.cells.length;
+        if ([...headerRow.cells].some((cell) => cell.colSpan > 1 || cell.rowSpan > 1)) return null;
+        const rows = [...table.tBodies[0].rows];
+        if (rows.some((row) => row.cells.length !== width || [...row.cells].some((cell) => cell.colSpan > 1 || cell.rowSpan > 1))) return null;
+        return headerRow;
+      };
+      for (const table of document.querySelectorAll('table')) {
+        const headerRow = sortable(table);
+        if (!headerRow) continue;
+        const body = table.tBodies[0];
+        [...body.rows].forEach((row, index) => { row.dataset.sortIndex = index; });
+        const headers = [...headerRow.cells];
+        headers.forEach((header, column) => {
+          // Leere Köpfe und Köpfe mit Bedienelementen (z. B. „alle auswählen“) bleiben unverändert.
+          if (!header.textContent.trim() || header.querySelector('a, button, input, select, details')) return;
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'sort-header';
+          button.title = 'Nach dieser Spalte sortieren';
+          button.append(...header.childNodes);
+          header.append(button);
+          header.setAttribute('aria-sort', 'none');
+          button.addEventListener('click', () => {
+            const direction = header.getAttribute('aria-sort') === 'ascending' ? 'descending' : 'ascending';
+            headers.forEach((other) => { if (other.hasAttribute('aria-sort')) other.setAttribute('aria-sort', 'none'); });
+            header.setAttribute('aria-sort', direction);
+            const rows = [...body.rows].map((row) => ({ row, key: sortKey(row.cells[column]) }));
+            const known = rows.filter((item) => !item.key.unknown);
+            const numeric = known.length > 0 && known.every((item) => item.key.number !== null);
+            const sign = direction === 'ascending' ? 1 : -1;
+            rows.sort((left, right) => {
+              const a = left.key, b = right.key;
+              if (a.unknown !== b.unknown) return a.unknown ? 1 : -1;
+              let result = 0;
+              if (!a.unknown) {
+                result = numeric ? compareDecimal(a.number, b.number) : a.text.localeCompare(b.text, 'de', { numeric: true, sensitivity: 'base' });
+              }
+              return sign * result || (left.row.dataset.sortIndex - right.row.dataset.sortIndex);
+            });
+            for (const item of rows) body.append(item.row);
+          });
+        });
+      }
 
       // Listen seitenweise automatisch nachladen; der Link bleibt als Rückfallweg erhalten.
       for (const link of document.querySelectorAll('a[data-more-for]')) {

@@ -28,7 +28,7 @@
 {% block title %}Importvorschau{% endblock %}
 {% block content %}
   <h1>Importprüfung</h1>
-  <p class="banner">Importvorschau – noch nicht gebucht</p>
+  <p class="banner">{% if commit_report %}Import übernommen – gebucht{% else %}Importvorschau – noch nicht gebucht{% endif %}</p>
   {% for message in get_flashed_messages() %}<p id="review-feedback" class="notice" role="status">{{ message }}</p>{% endfor %}
   {% if action_error %}<p id="action-error" class="error" role="alert"><strong>{{ action_error }}</strong>{% if summary.pending %}<br>Noch {{ summary.pending }} Kandidat{% if summary.pending != 1 %}en{% endif %} ohne Entscheidung – unten rot markiert.{% endif %}</p>{% endif %}
   {% if stale_preview %}
@@ -144,7 +144,7 @@
     {% for item in preview %}{% set _ = counts.update({(groups.get(item.candidate_id) or "done"): counts[groups.get(item.candidate_id) or "done"] + 1}) %}{% endfor %}
     {% if groups and not counts.action %}<p id="nothing-to-decide" class="notice" role="status">Keine Entscheidung nötig – alle Kandidaten werden automatisch übernommen bzw. sind entschieden. Unten „Übernehmen“ klicken.</p>{% endif %}
     {% for item in preview %}{% if not groups or groups.get(item.candidate_id) == "action" %}{% set number = loop.index %}{% include "_candidate.html" %}{% endif %}{% endfor %}
-    {% if counts.done %}<p id="decided-summary" class="notice" role="status">{{ counts.done }} Kandidat{% if counts.done != 1 %}en{% endif %} bearbeitet und aus der offenen Liste entfernt.</p>{% endif %}
+    {% if counts.done and not commit_report %}<p id="decided-summary" class="notice" role="status">{{ counts.done }} Kandidat{% if counts.done != 1 %}en{% endif %} bearbeitet und aus der offenen Liste entfernt.</p>{% endif %}
     {% if groups %}
       {% for group in ("auto", "info") %}{% if counts[group] %}
         <details class="candidate-group" id="candidates-{{ group }}">

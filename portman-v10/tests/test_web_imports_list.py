@@ -67,13 +67,13 @@ class WebImportListTests(unittest.TestCase):
             return pages.pop(0)
         with patch.object(SQLiteStore, "list_imports", fake_list):
             html = self._get("/imports?view=imports").get_data(as_text=True)
-            self._get("/imports?cursor=5:100")
         self.assertIn("2026-11-07 10:00:00", html)
         self.assertIn("Zurückgenommen", html)
         self.assertIn('class="rolled-back"', html)
         self.assertIn("Übernommen", html)
-        self.assertIn('href="/imports?cursor=5:100"', html)
-        self.assertEqual(calls, [(None, 100), ("5:100", 100)])
+        # Kleine Listen vollständig (22. November 2026): Folgeseite im selben Aufruf über den Kerncursor, kein Weiter-Link.
+        self.assertNotIn('href="/imports?cursor=', html)
+        self.assertEqual(calls, [(None, 500), ("5:100", 500)])
 
     def test_stale_cursor_asks_to_reload(self):
         stale = ApplicationError(ErrorCode.STALE_REVISION, "Importliste wurde geändert")

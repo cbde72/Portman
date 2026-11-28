@@ -187,6 +187,21 @@ class FakeService:
     def apply_capital_action(self, value: CapitalActionInput) -> CapitalActionReport:
         raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Synthetischer Dienst unterstützt Kapitalmaßnahmen noch nicht")
 
+    def list_capital_actions(self, account_id: str | None = None):
+        """Fake ohne Kapitalmaßnahmen."""
+        return ()
+
+    def revert_capital_action(self, event_id: str, expected_data_revision: int) -> int:
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Kapitalmaßnahme nicht gefunden")
+
+    def suggest_capital_actions(self, account_id: str):
+        """Fake ohne Reports: keine Vorschläge."""
+        return ()
+
+    def list_open_document_capital_actions(self, account_id: str):
+        """Fake ohne importierte Kapitalmaßnahmen-Belege."""
+        return ()
+
     def list_accounts(self, cursor: str | None = None, limit: int = 100) -> AccountPage:
         ordered = tuple(sorted(self.accounts.values(), key=lambda row: row.account_id))
         offset, next_cursor = self._page(cursor, limit, len(ordered))
@@ -343,6 +358,9 @@ class FakeService:
             return self.instruments[instrument_id]
         except KeyError as error:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Instrument nicht gefunden") from error
+
+    def get_instruments(self, instrument_ids: tuple[str, ...]) -> tuple[Instrument, ...]:
+        return tuple(self.instruments[value] for value in dict.fromkeys(instrument_ids) if value in self.instruments)
 
     def confirm_instrument_review(self, instrument_id: str, expected_revision: int) -> Instrument:
         instrument = self.get_instrument(instrument_id)
@@ -1187,6 +1205,9 @@ class FakeService:
     def get_latest_reparse(self):
         return None
 
+    def list_loss_offsets(self, tax_year: int):
+        return ()
+
     def get_tax_year_overview(self, tax_year: int, tax_subject_id: str | None = None, limit: int = 500):
         from portman_v10.application.contracts import TaxYearOverview
 
@@ -1561,6 +1582,13 @@ class FakeService:
         return PerformanceBridge(date_from, date_to, currency, tuple(sorted(account_ids or self.accounts)), self.data_revision,
                                  categories, None, "unknown", None, None, (), ())
 
+    def get_realized_gains(self, year: int | None = None, account_ids: tuple[str, ...] = ()):
+        """Fake ohne Kaufposten: leere Übersicht in Vertragsform."""
+        from portman_v10.application.contracts import RealizedGainsReport
+        if year is not None and not 1900 <= year <= 9999:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Jahr ungültig")
+        return RealizedGainsReport(year, tuple(account_ids), self.data_revision, (), (), ())
+
     def get_income_tax_status(self, event_id: str):
         from portman_v10.application.contracts import IncomeTaxStatus
         summary = self.transactions.get(event_id)
@@ -1637,13 +1665,15 @@ class FakeService:
         return 0
 
     def get_payments(self, date_from: date, date_to: date, mode: str = "earnings", granularity: str = "year",
-                     account_ids: tuple[str, ...] = (), currency: str = "EUR"):
+                     account_ids: tuple[str, ...] = (), currency: str = "EUR", net: bool = False):
         """Fake ohne Einordnung: leere Zahlungsübersicht mit Vertragsform und Validierung."""
         from portman_v10.application.contracts import PaymentsReport
-        if mode not in {"earnings", "fees", "taxes"} or granularity not in {"month", "quarter", "year"} or not date_from < date_to:
+        income = {"earnings", "dividends", "interest"}
+        if (mode not in income | {"fees", "taxes"} or (net and mode not in income)
+                or granularity not in {"month", "quarter", "year"} or not date_from < date_to):
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Art, Zeitraster oder Zeitraum ungültig")
         return PaymentsReport(date_from, date_to, mode, granularity, currency, tuple(account_ids), self.data_revision,
-                              (), (), (), (), RationalAmount(0), "complete", ())
+                              (), (), (), (), RationalAmount(0), "complete", (), net)
 
     def list_unsupported_documents(self):
         """Fake: keine abgelehnten Belege."""

@@ -75,7 +75,8 @@ class DocumentStorage:
             # ein anderer gleichzeitiger Upload die Datei bereits registriert haben.
 
     def open(self, document_id: str) -> DocumentContent:
-        metadata, candidate = self.internal_path(document_id)
+        # Der Inhalt wird unten beim Einlesen geprüft; internal_path soll ihn hier nicht vorher zusätzlich lesen.
+        metadata, candidate = self.internal_path(document_id, verify_content=False)
         try:
             content = candidate.read_bytes()
         except OSError as error:
@@ -88,7 +89,7 @@ class DocumentStorage:
         metadata, _candidate = self.internal_path(document_id)
         return metadata
 
-    def internal_path(self, document_id: str) -> tuple[Document, Path]:
+    def internal_path(self, document_id: str, *, verify_content: bool = True) -> tuple[Document, Path]:
         try:
             record = self.store.document_record(document_id)
         except (OSError, sqlite3.Error, ValueError) as error:
@@ -101,15 +102,16 @@ class DocumentStorage:
             candidate.relative_to(self.documents_dir.resolve())
         except ValueError as error:
             raise ApplicationError(ErrorCode.STORAGE_ERROR, "Dokumentpfad liegt außerhalb der V10-Ablage") from error
-        try:
-            digest = sha256()
-            with candidate.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                    digest.update(chunk)
-        except OSError as error:
-            raise ApplicationError(ErrorCode.STORAGE_ERROR, "Dokumentdatei kann nicht geöffnet werden") from error
-        if digest.hexdigest() != metadata.sha256:
-            raise ApplicationError(ErrorCode.STORAGE_ERROR, "Dokumentinhalt stimmt nicht mit den gespeicherten Metadaten überein")
+        if verify_content:
+            try:
+                digest = sha256()
+                with candidate.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(chunk)
+            except OSError as error:
+                raise ApplicationError(ErrorCode.STORAGE_ERROR, "Dokumentdatei kann nicht geöffnet werden") from error
+            if digest.hexdigest() != metadata.sha256:
+                raise ApplicationError(ErrorCode.STORAGE_ERROR, "Dokumentinhalt stimmt nicht mit den gespeicherten Metadaten überein")
         return metadata, candidate
 
     def cleanup_temporary(self) -> int:

@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from portman_v10.application.contracts import (
-    AccountIdentifier, AccountInput, CommitImport, DocumentUpload, ImportStart, InstrumentInput, OpeningBalanceInput, Search,
+    AccountIdentifier, AccountInput, ApplicationError, CommitImport, DocumentUpload, ImportStart, InstrumentInput, OpeningBalanceInput, Search,
 )
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
@@ -47,6 +47,20 @@ Kurswert EUR 50,00
 Endbetrag zu Ihren Lasten EUR 50,00
 Abrechnungs-IBAN DE00 1234 5678 9012 3456 78
 Valuta 03.06.2026"""
+
+SALE = """ING-DiBa
+Wertpapierabrechnung Verkauf
+Ordernummer 123.457
+Direkt-Depot Nr.: 1234567890
+ISIN (WKN) DE000BASF111 (BASF11)
+Wertpapierbezeichnung BASF SE
+Nominale Stück 1,00
+Kurs EUR 60,00
+Ausführungstag / -zeit 20.06.2026 um 11:22:33
+Kurswert EUR 60,00
+Endbetrag zu Ihren Gunsten EUR 60,00
+Abrechnungs-IBAN DE00 1234 5678 9012 3456 78
+Valuta 22.06.2026"""
 
 DIVIDEND_STATEMENT = STATEMENT.replace(
     "10.06.2026 Gutschrift Muster Arbeitgeber 1.200,00\n10.06.2026 GEHALT JUNI",
@@ -146,6 +160,47 @@ class IngStatementImportTests(unittest.TestCase):
         # Aus der Auszugsbuchung wird ein Kauf: −50 EUR auf dem Verrechnungskonto und 1 Stück im Depot, ein Vorgang.
         self.assertEqual(self._quantity(depot, instrument), [("BUY", "1", "-50")])
 
+    def _lots(self, depot):
+        connection = self.store.connect()
+        try:
+            return [tuple(row) for row in connection.execute(
+                "SELECT original_quantity_decimal,acquired_on,original_cost_decimal,cost_currency,fee_decimal FROM acquisition_lots "
+                "WHERE account_id=?", (depot.account_id,))]
+        finally:
+            connection.close()
+
+    def test_linked_fee_free_ing_purchase_creates_acquisition_lot_with_known_cost(self, _link):
+        """Befund 24. November 2026: ING-Kauf als Zweitbeleg legt eine Tranche an (Kurswert = Endbetrag = Belastung → keine Gebühr)."""
+        depot, _instrument = self._depot()
+        job, preview, _review = self._import("ing-giro-2026-06.pdf")
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "ing-giro-first"))
+        job, preview, _review = self._import("ing-kauf.pdf", BUY)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "ing-kauf-link"))
+        self.assertEqual(self._lots(depot), [("1", "2026-06-01", "50", "EUR", "0")])
+
+    def test_parked_ing_purchase_with_provision_gets_lot_including_fee_when_statement_arrives(self, _link):
+        """Offener Kaufbeleg mit Provision, später dem Auszug zugeordnet: Einstand = Belastung inkl. Provision."""
+        depot, _instrument = self._depot()
+        text = (BUY.replace("Kurswert EUR 50,00", "Kurswert EUR 50,00\nProvision EUR 1,50")
+                .replace("Endbetrag zu Ihren Lasten EUR 50,00", "Endbetrag zu Ihren Lasten EUR 51,50"))
+        job, preview, _review = self._import("ing-kauf-provision.pdf", text)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "ing-kauf-park"))
+        statement = (STATEMENT.replace("Wertpapierkauf -50,00", "Wertpapierkauf -51,50")
+                     .replace("Neuer Saldo 2.113,00", "Neuer Saldo 2.111,50"))
+        job, preview, _review = self._import("ing-giro-2026-06.pdf", statement)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "ing-giro-provision"))
+        self.assertEqual(self._lots(depot), [("1", "2026-06-01", "51.5", "EUR", "1.5")])
+
+    def test_ing_purchase_with_unexplained_difference_keeps_cost_unknown(self, _link):
+        """Ohne Gebührenangabe und mit abweichendem Kurswert bleibt der Einstand unbekannt (nicht 0)."""
+        depot, _instrument = self._depot()
+        text = BUY.replace("Kurswert EUR 50,00\n", "")
+        job, preview, _review = self._import("ing-kauf-ohne-kurswert.pdf", text)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "ing-kauf-park"))
+        job, preview, _review = self._import("ing-giro-2026-06.pdf")
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "ing-giro-later"))
+        self.assertEqual(self._lots(depot), [("1", "2026-06-01", None, None, None)])
+
     def test_ing_purchase_note_with_derived_fee_warning_is_offered_for_explicit_link_only(self, _link):
         """Parserwarnung „Endbetrag weicht vom Kurswert ab“: Treffer wird angeboten, aber nicht automatisch verknüpft."""
         self._depot()
@@ -179,6 +234,19 @@ class IngStatementImportTests(unittest.TestCase):
         self.assertEqual((report.created_event_ids, len(report.parked_assignment_ids)), ((), 1))
         self.assertEqual(self._quantity(depot, instrument), [])
 
+    def test_parked_purchase_note_is_not_assigned_to_same_amount_cash_withdrawal(self, _link):
+        """Prüfbefund 24. November 2026: gleich hohe Bargeldauszahlung im Datumsfenster ist kein Wertpapierkauf."""
+        depot, instrument = self._depot()
+        job, preview, _review = self._import("ing-kauf.pdf", BUY)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "ing-kauf-park"))
+        cash_only = STATEMENT.replace(
+            "01.06.2026 Wertpapierkauf -50,00\n03.06.2026 WP-ABRECHNUNG 0400000000001 Kauf ISIN DE000BASF111\nBASF SE NA O.N.",
+            "30.05.2026 Lastschrift Bargeldauszahlung VISA Card MUSTERBANK -50,00\n29.05.2026 NR XXXX 0000 MUSTERSTADT BARGELD")
+        job, preview, _review = self._import("ing-giro-bargeld.pdf", cash_only)
+        report = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "ing-giro-bargeld"))
+        self.assertEqual(len(report.created_event_ids), 3)
+        self.assertEqual(self._quantity(depot, instrument), [])  # Kaufbeleg bleibt offen, keine Stückbuchung
+
     def test_ing_dividend_note_completes_the_statement_dividend_row(self, _link):
         """V10-138: Dividendengutschrift wird Zweitbeleg der Auszugszeile „Zins/Dividende … ISIN …“, keine zweite Gutschrift."""
         self._depot()
@@ -192,6 +260,95 @@ class IngStatementImportTests(unittest.TestCase):
         report = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "ing-dividende-link"))
         self.assertEqual((report.created_event_ids, len(report.linked_event_ids)), ((), 1))
         self.assertEqual(self._balance(), Decimal("2113.00"))
+
+    def test_ing_sale_as_second_evidence_consumes_lot_fifo_and_rollback_restores_it(self, _link):
+        """Prüfbefund H1 (25. November 2026): Verkauf als Zweitbeleg der Auszugsbuchung verbraucht die Tranche."""
+        from portman_v10.application.contracts import ConflictDecision, ExecuteRollback, RollbackSelection
+        depot, instrument = self._depot()
+        statement = (STATEMENT.replace("Wertpapierkauf -50,00", "Wertpapierkauf -100,00")
+                     .replace("Neuer Saldo 2.113,00", "Neuer Saldo 2.123,00")
+                     .replace("10.06.2026 Gutschrift Muster Arbeitgeber 1.200,00\n10.06.2026 GEHALT JUNI",
+                              "10.06.2026 Gutschrift Muster Arbeitgeber 1.200,00\n10.06.2026 GEHALT JUNI\n"
+                              "22.06.2026 Wertpapierverkauf 60,00\n22.06.2026 WP-ABRECHNUNG 0400000000002 Verkauf ISIN DE000BASF111\n"
+                              "BASF SE NA O.N."))
+        job, preview, _review = self._import("ing-giro-verkauf.pdf", statement)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "giro"))
+        buy = (BUY.replace("Nominale Stück 1,00", "Nominale Stück 2,00").replace("Kurswert EUR 50,00", "Kurswert EUR 100,00")
+               .replace("Endbetrag zu Ihren Lasten EUR 50,00", "Endbetrag zu Ihren Lasten EUR 100,00"))
+        job, preview, _review = self._import("ing-kauf-2.pdf", buy)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "kauf"))
+        job, preview, _review = self._import("ing-verkauf.pdf", SALE)
+        sale = preview.items[0]
+        target = next(conflict.related_event_id for conflict in sale.conflicts if conflict.related_event_id)
+        preview = self.workflow.resolve_import_item(job.import_id, ConflictDecision(
+            sale.candidate_id, "link", target_id=target, candidate_revision=sale.revision), preview.revision)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "verkauf"))
+
+        def state():
+            connection = self.store.connect()
+            try:
+                consumed = connection.execute("SELECT group_concat(quantity_decimal) FROM lot_quantity_consumptions").fetchone()[0]
+                basis = self.store._fifo_cost_basis(connection, depot.account_id, instrument.instrument_id, date(2026, 6, 30))
+                return consumed, SQLiteStore._rational_decimal_text(basis[0]), basis[2]
+            finally:
+                connection.close()
+        consumed, cost, status = state()
+        self.assertEqual(consumed, "1")
+        self.assertEqual((cost, status), ("50", "known"))
+        plan = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "verkauf-zurueck"))
+        consumed, cost, _status = state()
+        self.assertEqual((consumed, cost), (None, "100"))
+
+    def test_joint_depot_dividend_with_tax_per_holder_and_footnote_amount_is_linked(self, _link):
+        """Neuaufbau 25. November 2026: Kapitalertragsteuer und Soli je Inhaber (3,51/3,50) sind kein Widerspruch;
+        die Auszugszeile trägt eine Fußnotenziffer am Betrag („20,641“ = 20,64 mit Fußnote 1)."""
+        self._depot()
+        statement = (DIVIDEND_STATEMENT.replace("Zins/Dividende WP 1.200,00", "Zins/Dividende WP 20,641")
+                     .replace("Neuer Saldo 2.113,00 Euro", "Neuer Saldo 933,64 Euro")
+                     .replace("Seite 1 von 1", "1Steuerfreier Betrag laut Beleg\nSeite 1 von 1"))
+        job, preview, _review = self._import("ing-giro-fussnote.pdf", statement)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "ing-giro-fussnote"))
+        dividend_text = (DIVIDEND.replace("Brutto EUR 1.200,00", "Brutto EUR 28,03")
+                         .replace("KapSt-pflichtiger Kapitalertrag 1.200,00 EUR", "KapSt-pflichtiger Kapitalertrag 28,03 EUR\n"
+                                  "Kapitalertragsteuer 25,00 % auf 14,02 EUR EUR 3,51\nSolidaritätszuschlag 5,50 % auf 3,51 EUR EUR 0,19\n"
+                                  "Kapitalertragsteuer 25,00 % auf 14,01 EUR EUR 3,50\nSolidaritätszuschlag 5,50 % auf 3,50 EUR EUR 0,19")
+                         .replace("Gesamtbetrag zu Ihren Gunsten EUR 1.200,00", "Gesamtbetrag zu Ihren Gunsten EUR 20,64")
+                         .replace("Zins-/Dividendensatz 600,0000 EUR", "Zins-/Dividendensatz 14,0150 EUR"))
+        job, preview, review = self._import("ing-dividende-gemeinschaft.pdf", dividend_text)
+        dividend = next(item for item in preview.items if item.kind == "DIVIDEND")
+        state = next(value for value in review.items if value.candidate_id == dividend.candidate_id)
+        self.assertEqual(state.automatic_action, "link", (state.blocker_code, state.blocker_message, dividend.missing_codes))
+        report = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "ing-dividende-gemeinschaft"))
+        self.assertEqual(len(report.linked_event_ids), 1)
+        connection = self.store.connect()
+        try:
+            taxes = sorted(tuple(row) for row in connection.execute(
+                "SELECT component_subtype, amount_decimal FROM event_components WHERE event_id=? AND component_type='tax'",
+                (report.linked_event_ids[0],)))
+        finally:
+            connection.close()
+        self.assertEqual(taxes, [("CAPITAL_GAINS_TAX", "3.5"), ("CAPITAL_GAINS_TAX", "3.51"),
+                                 ("SOLIDARITY_SURCHARGE", "0.19"), ("SOLIDARITY_SURCHARGE", "0.19")])
+        # Prüfbefund M4: Derselbe Beleg erneut ergänzt nichts doppelt; nennt eine Fassung eine zusätzliche, gleich hohe
+        # Steuerzeile, ist das ein Widerspruch, keine weitere Steuer (sonst stünde der Soli dreimal an der Buchung).
+        from dataclasses import replace
+        job, preview, _review = self._import("ing-dividende-gemeinschaft-kopie.pdf", dividend_text + "\n")
+        copy = next(item for item in preview.items if item.kind == "DIVIDEND")
+        tax = next(component for component in copy.components if component.category == "tax"
+                   and component.kind == "SOLIDARITY_SURCHARGE")  # gespeichert: zweimal 0,19 – ein drittes Mal wäre doppelt
+        connection = self.store.connect()
+        try:
+            connection.execute("BEGIN")
+            self.store._link_complement(connection, copy, report.linked_event_ids[0], job.import_id, "2026-11-25T00:00:00")
+            self.assertEqual(connection.execute("SELECT count(*) FROM event_components WHERE event_id=? AND component_type='tax'",
+                                                (report.linked_event_ids[0],)).fetchone()[0], 4)
+            with self.assertRaises(ApplicationError):
+                self.store._link_complement(connection, replace(copy, components=(*copy.components, tax)),
+                                            report.linked_event_ids[0], job.import_id, "2026-11-25T00:00:00")
+        finally:
+            connection.execute("ROLLBACK")
+            connection.close()
 
     def test_ing_dividend_with_reinvestment_note_is_linked_only_on_explicit_decision(self, _link):
         """Hinweis „Wiederanlage“: keine Automatik, aber die ausdrückliche Verknüpfung ist möglich und bucht nichts doppelt."""

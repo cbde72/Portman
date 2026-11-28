@@ -17,6 +17,8 @@
     </div>
     <div class="field"><label for="pdf">PDF-Dateien oder Depotübersichten von ING/comdirect (.csv; je max. 50 MiB, mehrere möglich)</label>
       <input id="pdf" name="pdf" type="file" accept="application/pdf,.pdf,text/csv,.csv" multiple required></div>
+    <div class="field"><label for="pdf-password">Kennwort für geschützte PDFs <small>(optional; gilt für alle ausgewählten Dateien, nur im Arbeitsspeicher)</small></label>
+      <input id="pdf-password" name="pdf_password" type="password" autocomplete="off"></div>
     <div class="field folder-choice" hidden><label for="pdf-folder">Ordner hinzufügen (mehrfach möglich; jeder Ordner wird ein eigener Import)</label>
       <input id="pdf-folder" type="file" webkitdirectory multiple>
       <button type="button" id="clear-selection" class="secondary" hidden>Auswahl leeren</button></div>
@@ -33,6 +35,7 @@
   <script nonce="{{ csp_nonce() }}">
     (() => {
       const form = document.getElementById('upload-form');
+      const pdfPassword = document.getElementById('pdf-password');
       const fileInput = document.getElementById('pdf');
       const folderInput = document.getElementById('pdf-folder');
       const submit = document.getElementById('upload-submit');
@@ -232,6 +235,7 @@
           const data = new FormData();
           data.append('_csrf_token', token);
           data.append('pdf', file, file.name);
+          if (pdfPassword.value) data.append('pdf_password', pdfPassword.value);
           const xhr = new XMLHttpRequest();
           xhr.open('POST', form.dataset.documentsUrl);
           setItem(item, `${file.name} wird hochgeladen …`, 'uploading');
@@ -327,6 +331,7 @@
         uploading = false;
         submit.disabled = false;
         clearButton.disabled = false;
+        pdfPassword.value = '';
         setStatus(`${started} Import${started === 1 ? '' : 'e'} gestartet. Prüfen und übernehmen unter „Importe“; Links siehe unten.`, started === 0);
       }
 
@@ -398,6 +403,7 @@
           progress.value = index + 1;
         }
         const failed = files.length - stored.length;
+        pdfPassword.value = '';
         if (!failed) {
           await startImport(stored);
           return;

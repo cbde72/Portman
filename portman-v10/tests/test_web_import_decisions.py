@@ -230,6 +230,22 @@ class ImportDecisionFeedbackTests(unittest.TestCase):
         self.assertIn(replay.status_code, (303, 400, 409))
         self.assertEqual(self._events(), 0)
 
+    def test_committed_import_shows_candidates_as_booked_without_decision_buttons(self):
+        """Nutzerbefund 23. November 2026: Nach der Übernahme zeigte die Seite „noch nicht gebucht“ und Annahmeknöpfe."""
+        preview = self.workflow.get_import_preview(self.import_id)
+        self.workflow.resolve_import_item(self.import_id, ConflictDecision(self.item.candidate_id, "accept",
+                                                                           candidate_revision=self.item.revision), preview.revision)
+        before = unescape(self.client.get(self.job_url, base_url=BASE_URL).get_data(as_text=True))
+        self.assertIn("Importvorschau – noch nicht gebucht", before)
+        self.assertEqual(self._commit("web-committed-view").status_code, 303)
+
+        html = unescape(self.client.get(self.job_url, base_url=BASE_URL).get_data(as_text=True))
+        self.assertIn("Import übernommen – gebucht", html)
+        self.assertIn(f'id="committed-{self.item.candidate_id}"', html)
+        for stale in ("Importvorschau – noch nicht gebucht", "Noch nicht gebucht; Übernahme erfolgt separat.",
+                      "Kandidat prüfen / annehmen", "aus der offenen Liste entfernt", 'name="decision"'):
+            self.assertNotIn(stale, html)
+
     def test_information_row_does_not_block_commit(self):
         """Saldennachweis/Information bucht nichts und braucht keine Entscheidung."""
         current = self.workflow.get_import_preview(self.import_id)

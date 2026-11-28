@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% set active = "accounts_page" %}
+{% block title %}Fusion oder Umtausch · {{ account.name }}{% endblock %}
+{% block content %}
+  <p><a href="{{ url_for('account_detail', account_id=account.account_id) }}#capital-actions">← {{ account.name }}</a></p>
+  <h1>Fusion oder Umtausch buchen</h1>
+  <p>Geldneutraler Tausch im Depot <strong>{{ account.name }}</strong>: Die Stücke des alten Wertpapiers gehen am Stichtag ab, die des neuen zu.
+    Die Stückzahl alt muss dem bekannten Bestand am Stichtag entsprechen (Bankreport oder Fortschreibung; liegt am Stichtag ein Report vor, gilt der Bestand am Vortag).
+    Belegte Tranchen gehen mit Anschaffungskosten, Kaufgebühren und Kaufdatum auf das neue Wertpapier über; Stücke ohne Kaufbeleg gehen ohne Einstand über (unbekannt, nicht 0).
+    Erträge und Steuerinformationen bleiben beim alten Wertpapier. Die Buchung lässt sich auf der Depotseite zurücknehmen.</p>
+  {% if action_error %}<p id="action-error" class="error" role="alert">{{ action_error }}</p>{% endif %}
+  <form id="capital-action-form" method="post" action="{{ url_for('record_capital_action', account_id=account.account_id) }}"
+        data-confirm="Kapitalmaßnahme jetzt buchen?">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="event_id" value="{{ action.event_id }}">
+    <input type="hidden" name="expected_data_revision" value="{{ revision }}">
+    <div class="field"><label for="capital-kind">Art</label>
+      <select id="capital-kind" name="kind" required>
+        {% for value, label in kinds %}<option value="{{ value }}"{% if value == action.kind %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></div>
+    <div class="field"><label for="capital-source">Altes Wertpapier (geht ab)</label>
+      <select id="capital-source" name="source_instrument_id" required>
+        <option value="">bitte wählen</option>
+        {% for value, label in instruments %}<option value="{{ value }}"{% if value == action.source_instrument_id %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></div>
+    <div class="field"><label for="capital-source-quantity">Stückzahl alt</label><input id="capital-source-quantity" name="source_quantity" value="{{ action.source_quantity }}" inputmode="decimal" required></div>
+    <div class="field"><label for="capital-destination">Neues Wertpapier (geht zu)</label>
+      <select id="capital-destination" name="destination_instrument_id" required>
+        <option value="">bitte wählen</option>
+        {% for value, label in instruments %}<option value="{{ value }}"{% if value == action.destination_instrument_id %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></div>
+    <div class="field"><label for="capital-destination-quantity">Stückzahl neu</label><input id="capital-destination-quantity" name="destination_quantity" value="{{ action.destination_quantity }}" inputmode="decimal" required></div>
+    <div class="field"><label for="capital-date">Stichtag</label><input id="capital-date" type="date" name="effective_date" value="{{ action.effective_date }}" required></div>
+    <div class="field"><label for="capital-description">Beschreibung (Pflicht)</label><input id="capital-description" name="description" value="{{ action.description }}" maxlength="500" required placeholder="z. B. Fusion laut Depotreport, Beleg fehlt"></div>
+    <button type="submit">Buchen</button>
+  </form>
+{% endblock %}

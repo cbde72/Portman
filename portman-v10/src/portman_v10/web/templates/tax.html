@@ -55,6 +55,32 @@
 
     {% if advance_tax %}{% include "_advance_tax.html" %}{% endif %}
 
+    {# Parserauftrag 4.55: Verlustverrechnung und Topfstände laut Bank (kumulierte Werte, nie summiert). #}
+    {% if loss_offsets is not none %}
+    <details class="section-fold" id="loss-offsets">
+      <summary><h2>Verlustverrechnung und Topfstände {{ year }} <small>{{ loss_offsets.count }} Stand/Stände laut Bank</small></h2></summary>
+      {% if not loss_offsets.banks %}<p class="muted">Keine Verlustverrechnung und kein Jahresstand laut Bank für {{ year }}.</p>{% endif %}
+      {% for bank in loss_offsets.banks %}
+        <h3>{{ bank.bank }} <small>{{ bank.runs }} Verrechnungslauf/-läufe</small></h3>
+        {% if bank.latest %}
+        <p class="tax-pots">{% for pot in bank.latest %}<span>{{ pot.label }}: <strong>{{ pot.value }}</strong> <small>({{ pot.as_of }})</small></span>{% if not loop.last %} · {% endif %}{% endfor %}</p>
+        {% endif %}
+        <details><summary>Läufe und Stände ({{ bank.rows | length }})</summary>
+        <table class="data-table">
+          <thead><tr><th>Datum</th><th>Art</th><th>Konto/Depot</th><th>Erstattung</th><th>Topfänderungen</th><th>Steuern</th><th>Beleg</th></tr></thead>
+          <tbody>
+          {% for row in bank.rows %}
+            <tr><td>{{ row.as_of }}</td><td>{{ row.source }}</td><td>{{ row.account }}</td><td>{{ row.refund }}</td>
+                <td>{{ row.changes | join("; ") or "–" }}</td><td>{{ row.taxes | join("; ") or "–" }}</td>
+                <td>{% if row.document %}<a href="{{ row.document }}">öffnen</a>{% endif %}</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+        </details>
+      {% endfor %}
+    </details>
+    {% endif %}
+
     {% if base_rates is not none %}
     <details class="section-fold" id="base-rates"{% if base_rate_notice or base_rate_error %} open{% endif %}>
       <summary><h2>Basiszins der Vorabpauschale <small>{{ base_rates | length }} Jahr(e) gepflegt</small></h2></summary>

@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from portman_v10.application.contracts import (
-    AccountIdentifier, AccountInput, CommitImport, ConflictDecision, DocumentUpload, ExecuteRollback, ImportStart,
+    AccountIdentifier, AccountInput, ApplicationError, CommitImport, ConflictDecision, DocumentUpload, ErrorCode, ExecuteRollback, ImportStart,
     InstrumentInput, RollbackSelection,
 )
 from portman_v10.domain.values import ExactValue
@@ -73,6 +73,7 @@ class DepotReportPriceTests(unittest.TestCase):
         self.assertEqual((holding.price, holding.price_date), (ExactValue("10.25"), date(2026, 1, 31)))
         self.assertEqual((holding.price_currency, holding.custody_type), (None, "Girosammelverwahrung"))
         self.assertEqual((holding.entry_price, holding.entry_price_currency), (RationalAmount(15, 2), "EUR"))
+        self.assertEqual(holding.entry_price_source, "calculated")
         self.assertEqual(holding.market_value, ExactValue("20.5"))
 
         plan = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
@@ -83,7 +84,7 @@ class DepotReportPriceTests(unittest.TestCase):
         self._import_report("report.pdf", "price-first")
         connection = self.store.connect()
         try:
-            connection.execute("UPDATE depot_report_positions SET price_decimal=NULL, price_date=NULL")
+            connection.execute("UPDATE depot_report_positions SET price_decimal=NULL, price_date=NULL, source_position_id='legacy-other-row-key'")
             connection.commit()
         finally:
             connection.close()
@@ -104,6 +105,18 @@ class DepotReportPriceTests(unittest.TestCase):
         holding = self._holding()
         self.assertIsNone(holding.entry_price)
         self.assertIsNone(holding.entry_price_currency)
+
+    def test_reimport_reports_conflicting_documented_price(self, _link):
+        self._import_report("report.pdf", "price-conflict-first")
+        connection = self.store.connect()
+        try:
+            connection.execute("UPDATE depot_report_positions SET price_decimal='11'")
+            connection.commit()
+        finally:
+            connection.close()
+        with self.assertRaises(ApplicationError) as raised:
+            self._import_report("report.pdf", "price-conflict-again")
+        self.assertEqual(raised.exception.code, ErrorCode.SOURCE_CONFLICT)
 
 
 if __name__ == "__main__":

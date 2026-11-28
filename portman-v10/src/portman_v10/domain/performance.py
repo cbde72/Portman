@@ -86,6 +86,26 @@ def classify_event(facts: EventFacts) -> tuple[str, str | None]:
 
 
 
+DIVIDEND_KINDS = frozenset({"DIVIDEND", "DISTRIBUTION"})
+DIVIDEND_MOVEMENT_TYPES = frozenset({"DIVIDEND_CREDIT"})
+INTEREST_MOVEMENT_TYPES = frozenset({"INTEREST_CREDIT", "INTEREST_DEBIT"})
+
+
+def income_type(facts: EventFacts) -> str:
+    """V10-196: Art eines Ertrags – dividend (Dividende/Ausschüttung samt Storno), interest oder other.
+
+    Nur aus Vorgangsart oder eindeutiger belegter Buchungsart; ohne solchen Beleg „other“, nicht geraten."""
+    if facts.kind in DIVIDEND_KINDS or facts.dividend_reversal:
+        return "dividend"
+    if facts.kind == "INTEREST":
+        return "interest"
+    if facts.movement_types and facts.movement_types <= DIVIDEND_MOVEMENT_TYPES:
+        return "dividend"
+    if facts.movement_types and facts.movement_types <= INTEREST_MOVEMENT_TYPES:
+        return "interest"
+    return "other"
+
+
 def income_tax_documented(facts: EventFacts) -> bool:
     """Steuer eines Ertrags ist belegt, wenn eine Abrechnung oder Steuermitteilung vorliegt (Ertragsvorgang,
     Dividendenstorno, Steuer- oder Steuermitteilungskomponente). Fehlende Steuer gilt dann als 0 laut Beleg;

@@ -1,2 +1,2 @@
-# Lokaler Pin auf das lokal gebaute, gegen den V10-Korpus geprüfte ParserLab-Wheel 0.26.0.
-portman-parsers @ file:///C:/Users/chris/Desktop/programming/PortmanParserLab/portman-parsers/dist/portman_parsers-0.26.0-py3-none-any.whl
+# Lokales ParserLab-Wheel mit FNZ-Ausführungskurs.
+portman-parsers @ file:///C:/Users/chris/Desktop/programming/PortmanParserLab/portman-parsers/dist/portman_parsers-0.35.3-py3-none-any.whl

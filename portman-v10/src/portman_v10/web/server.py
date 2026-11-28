@@ -1,6 +1,6 @@
 """Serverseitige lokale Weboberfläche für den vorhandenen V10-Importworkflow."""
 from collections import Counter
-from datetime import date
+from datetime import date, timedelta
 from io import BytesIO
 import hmac
 import os
@@ -51,8 +51,13 @@ from portman_v10.web.tax import order_input_from_form as exemption_order_input, 
 from portman_v10.web.instruments import form_from_request as instrument_form_from_request
 from portman_v10.web.openings import OpeningFormError, opening_input_from_form
 from portman_v10.web.docs import find_doc, list_docs, render_markdown
-from portman_v10.web.performance import GRANULARITIES as GRANULARITY_LABELS, PAYMENT_MODES as PAYMENT_MODE_LABELS, bridge_view, payments_view, period_presets
+from portman_v10.web.performance import (BRIDGE_EXPORT_HEADER, GRANULARITIES as GRANULARITY_LABELS, INCOME_PAYMENT_MODES,
+                                         PAYMENT_MODES as PAYMENT_MODE_LABELS, bridge_export_rows, bridge_view, payments_view,
+                                         period_presets)
 from portman_v10.web.labels import component_label
+from portman_v10.web.capital_actions import (CAPITAL_ACTION_FIELDS, KIND_LABELS as CAPITAL_ACTION_KIND_LABELS,
+                                             capital_action_input_from_form, capital_action_rows, document_action_rows)
+from portman_v10.web.realized import realized_view
 from portman_v10.web.deliveries import DELIVERY_FIELDS, KIND_LABELS as DELIVERY_KIND_LABELS, delivery_input_from_form, delivery_rows
 from portman_v10.web.overview import STEPS, parse_anchor, shift
 from portman_v10.web.holdings import line_view, parse_as_of
@@ -111,6 +116,21 @@ RECENT_IMPORT_WINDOW = 5
 # V10-71: Zähler nur abfragen, wenn der Anwendungsvertrag das Feld kennt; sonst kein Zusatzaufruf je Seite.
 TRANSACTION_COUNT_AVAILABLE = "total_count" in getattr(TransactionPage, "__dataclass_fields__", {})
 INSTRUMENT_ACTIVITY_PAGE_SIZE = 50
+# Kleine Listen (Importe, Aktivitäten je Wertpapier, Depot-Zeitleiste) vollständig laden, damit die Spaltensortierung
+# im Browser alle Zeilen erfasst. Darüber bleibt das seitenweise Nachladen über den Kerncursor erhalten.
+FULL_LIST_LIMIT = 1000
+
+
+def load_full_list(fetch, cursor, page_size):
+    """Holt Seiten über den Kerncursor bis zum Ende oder bis FULL_LIST_LIMIT; liefert (Einträge, letzte Seite).
+
+    Ändern sich die Daten zwischen zwei Seiten, meldet der Kern STALE_REVISION wie beim Nachladen."""
+    page = fetch(cursor, page_size)
+    items = list(page.items)
+    while page.next_cursor and len(items) < FULL_LIST_LIMIT:
+        page = fetch(page.next_cursor, page_size)
+        items.extend(page.items)
+    return tuple(items), page
 HISTORY_PAGE_SIZE = 100  # Änderungstage je Seite im Bestandsverlauf (V10-69)  # Wertpapierseite zeigt die neuesten Buchungen; alle über „Alle Buchungen“
 
 IMPORT_STATUS_LABELS = {
@@ -1362,6 +1382,8 @@ def create_app(
                 "record_delivery": "Buchungspflege",
                 "reimport_unsupported_route": "Upload",
                 "delete_delivery": "Buchungspflege",
+                "record_capital_action": "Buchungspflege",
+                "revert_capital_action_route": "Buchungspflege",
                 "pair_transfer_legs_route": "Buchungspflege",
                 "confirm_transfer": "Buchungspflege",
                 "set_income_tax": "Buchungspflege",
@@ -1469,8 +1491,10 @@ def create_app(
             contents.append((uploaded_file.filename, content))
         table = 1 if request.form.get("table_preview") == "1" else None
         try:
-            document_ids = tuple(dict.fromkeys(workflow.upload_document(DocumentUpload(name, content)).document.document_id
-                                               for name, content in contents))
+            password = request.form.get("pdf_password") or None
+            document_ids = tuple(dict.fromkeys(workflow.upload_document(
+                DocumentUpload(name, content, password=password)).document.document_id
+                for name, content in contents))
             choice = duplicate_choice(document_ids, table)
             if choice is not None:
                 return choice
@@ -1548,7 +1572,8 @@ def create_app(
         if message:
             return {"error": message}, status
         try:
-            stored = workflow.upload_document(DocumentUpload(uploaded_file.filename, content))
+            stored = workflow.upload_document(DocumentUpload(
+                uploaded_file.filename, content, password=request.form.get("pdf_password") or None))
         except ApplicationError as error:
             return {"error": error.message}, upload_status(error)
         return {"document_id": stored.document.document_id, "name": uploaded_file.filename,
@@ -2362,7 +2387,7 @@ def create_app(
             context["released"] = request.args.get("released") == "1"
             return render_template("imports.html", **context)
         try:
-            page = workflow.list_imports(cursor, 100)
+            items, page = load_full_list(workflow.list_imports, cursor, 500)
             g.open_imports = getattr(page, "open_count", None)  # älterer Kern ohne Zähler: unbekannt, nicht 0
         except ApplicationError as error:
             context["error"] = "Importliste hat sich geändert; bitte von vorn laden." if error.code == ErrorCode.STALE_REVISION else error.message
@@ -2382,7 +2407,7 @@ def create_app(
             "candidates": item.candidate_count,
             "rolled_back": item.import_status == "rolled_back",
             "can_delete": item.import_status in DELETABLE_IMPORT_STATUSES,
-        } for item in page.items)
+        } for item in items)
         context["next_cursor"] = page.next_cursor
         context["data_revision"] = page.data_revision
         context["discard_available"] = discard_function() is not None
@@ -2917,10 +2942,11 @@ def create_app(
         if getter is None:
             return result
         try:
-            page = getter(instrument_id, ACTIVITY_FILTERS[selected][1], cursor, INSTRUMENT_ACTIVITY_PAGE_SIZE)
+            items, page = load_full_list(lambda value, size: getter(instrument_id, ACTIVITY_FILTERS[selected][1], value, size),
+                                         cursor, 200)
         except ApplicationError as error:
             stale = error.code == ErrorCode.STALE_REVISION
-            result["activities_error"] = "Die Vorgänge haben sich geändert; bitte die Seite neu laden." if stale and cursor else error.message
+            result["activities_error"] = "Die Vorgänge haben sich geändert; bitte die Seite neu laden." if stale else error.message
             return result
 
         def name(account_id):
@@ -2932,7 +2958,7 @@ def create_app(
             return {"text": value.text, "currency": currency or "", "tone": amount_tone(value.text)} if value is not None else None
 
         result["activities_total"] = page.total_count
-        result["activities"] = tuple(activity_view(item, name) for item in page.items)
+        result["activities"] = tuple(activity_view(item, name) for item in items)
         if page.next_cursor:
             result["activities_next"] = url_for(request.endpoint, **request.view_args, date=request.args.get("date"),
                                                 activity=selected or None, activity_cursor=page.next_cursor) + "#activities"
@@ -2951,7 +2977,8 @@ def create_app(
             "instrument_url": url_for("instrument_detail", instrument_id=instrument_id) if instrument_name and instrument_id else None,
             "quantity": item.quantity.text if item.quantity is not None else None,
             "quantity_tone": amount_tone(item.quantity.text) if item.quantity is not None else "",
-            "unit_price": _rational_money_view(item.unit_price, item.currency),
+            "unit_price": _rational_money_view(item.unit_price, item.unit_price_currency or item.currency),
+            "unit_price_source": "Belegkurs" if item.unit_price_source == "printed" else "berechnet",
             "amount": money(item.amount, item.currency), "gross": money(item.gross, item.currency),
             "fees": item.fees.text if item.fees is not None else None,
             "taxes": item.taxes.text if item.taxes is not None else None,
@@ -2969,20 +2996,19 @@ def create_app(
         result = {"rows": None, "error": None, "next": None, "total": 0, "filter": selected,
                   "filters": tuple((key, label) for key, (label, _kinds) in ACTIVITY_FILTERS.items())}
         try:
-            page = workflow.list_depot_activities(account_id, ACTIVITY_FILTERS[selected][1], cursor, INSTRUMENT_ACTIVITY_PAGE_SIZE)
+            items, page = load_full_list(
+                lambda value, size: workflow.list_depot_activities(account_id, ACTIVITY_FILTERS[selected][1], value, size),
+                cursor, 200)
         except ApplicationError as error:
             stale = error.code == ErrorCode.STALE_REVISION
-            result["error"] = "Die Vorgänge haben sich geändert; bitte die Seite neu laden." if stale and cursor else error.message
+            result["error"] = "Die Vorgänge haben sich geändert; bitte die Seite neu laden." if stale else error.message
             return result
-        names = {}
+        instrument_ids = tuple(dict.fromkeys(item.instrument_id for item in items if item.instrument_id))
+        instruments = {item.instrument_id: item for item in workflow.get_instruments(instrument_ids)}
 
         def instrument_name(instrument_id):
-            if instrument_id not in names:
-                try:
-                    names[instrument_id] = workflow.get_instrument(instrument_id).name
-                except ApplicationError:
-                    names[instrument_id] = f"Instrument {instrument_id[:8]}"
-            return names[instrument_id]
+            instrument = instruments.get(instrument_id)
+            return instrument.name if instrument is not None else f"Instrument {instrument_id[:8]}"
 
         def account_name(value):
             if not value:
@@ -2990,7 +3016,7 @@ def create_app(
             return accounts[value].name if value in accounts else f"Konto {value[:8]}"
 
         result["total"] = page.total_count
-        result["rows"] = tuple(activity_view(item, account_name, instrument_name) for item in page.items)
+        result["rows"] = tuple(activity_view(item, account_name, instrument_name) for item in items)
         if page.next_cursor:
             result["next"] = url_for("account_detail", account_id=account_id, date=request.args.get("date"),
                                      activity=selected or None, timeline_cursor=page.next_cursor) + "#timeline"
@@ -3334,6 +3360,11 @@ def create_app(
             "account_options": tuple({"id": item.account_id, "name": item.name + ("" if item.active else " (deaktiviert)"),
                                       "kind": "Depot" if item.kind == "position" else "Geldkonto"} for item in accounts),
         }
+        depot_ids = [item.account_id for item in accounts if item.kind == "position" and item.active]
+        context["selected_depots"] = sum(1 for item in accounts if item.kind == "position" and item.account_id in selected)
+        context["all_depots_url"] = url_for("performance_page", **{"from": date_from.isoformat(), "to": date_to.isoformat(),
+                                                                   "account": depot_ids}) if depot_ids else None
+        context["all_accounts_url"] = url_for("performance_page", **{"from": date_from.isoformat(), "to": date_to.isoformat()})
         if error is None:
             try:
                 bridge = workflow.get_performance_bridge(date_from, date_to, selected)
@@ -3347,7 +3378,37 @@ def create_app(
                     lambda account_id: url_for("account_detail", account_id=account_id),
                     lambda instrument_id: url_for("instrument_detail", instrument_id=instrument_id),
                     lambda event_id: url_for("transaction_detail", event_id=event_id))
+        export_args = {"from": date_from.isoformat(), "to": date_to.isoformat(), "account": list(selected)}
+        context["export_csv_url"] = url_for("export_performance", format="csv", **export_args)
+        context["export_copy_url"] = url_for("export_performance", **export_args)
         return render_template("performance.html", **context, branch=branch, commit=commit, profile=profile)
+
+    @app.get("/performance/export")
+    def export_performance():
+        """V10-200: Brücke und Vermögensaufstellung als CSV (``format=csv``, Semikolon, UTF-8 mit BOM) oder Tabulatortext."""
+        selected = tuple(value for value in request.args.getlist("account") if value)
+        try:
+            date_from = date.fromisoformat(request.args.get("from", ""))
+            date_to = date.fromisoformat(request.args.get("to", ""))
+        except ValueError:
+            abort(400, description="Datum bitte im Format JJJJ-MM-TT angeben.")
+        try:
+            bridge = workflow.get_performance_bridge(date_from, date_to, selected)
+        except ApplicationError as failure:
+            abort(400, description=failure.message)
+        view = bridge_view(bridge, {item.account_id: item.name for item in all_accounts()},
+                           {key: value[0] for key, value in instrument_names().items()},
+                           lambda _account_id: None, lambda _instrument_id: None, lambda _event_id: None)
+        buffer = io.StringIO()
+        csv_file = request.args.get("format") == "csv"
+        writer = csv.writer(buffer, delimiter=";" if csv_file else "\t", lineterminator="\r\n")
+        writer.writerow(BRIDGE_EXPORT_HEADER)
+        writer.writerows(bridge_export_rows(view))
+        if csv_file:
+            name = f"performance_{date_from.isoformat()}_{date_to.isoformat()}.csv"
+            return Response("\ufeff" + buffer.getvalue(), mimetype="text/csv; charset=utf-8",
+                            headers={"Content-Disposition": f"attachment; filename={name}", "Cache-Control": "no-store"})
+        return Response(buffer.getvalue(), mimetype="text/plain; charset=utf-8", headers={"Cache-Control": "no-store"})
 
     @app.get("/payments")
     def payments_page():
@@ -3355,6 +3416,8 @@ def create_app(
         today = date.today()
         mode = request.args.get("mode") if request.args.get("mode") in PAYMENT_MODE_LABELS else "earnings"
         granularity = request.args.get("by") if request.args.get("by") in GRANULARITY_LABELS else "year"
+        net = mode in INCOME_PAYMENT_MODES and request.args.get("net") == "1"
+        cumulative = request.args.get("acc") == "1"
         accounts = sorted(all_accounts(), key=lambda item: (item.kind != "position", not item.active, item.name.casefold()))
         selected = tuple(value for value in request.args.getlist("account") if value)
         default_from = date(today.year - 5, 12, 31)
@@ -3367,12 +3430,17 @@ def create_app(
 
         def link(**changes):
             params = {"mode": mode, "by": granularity, "from": date_from.isoformat(), "to": date_to.isoformat(),
-                      "account": list(selected)} | changes
-            return url_for("payments_page", **params)
+                      "account": list(selected), "net": "1" if net else None, "acc": "1" if cumulative else None} | changes
+            return url_for("payments_page", **{key: value for key, value in params.items() if value is not None})
 
         context = {
             "date_from": date_from.isoformat(), "date_to": date_to.isoformat(), "mode": mode, "by": granularity,
-            "error": error, "view": None, "selected": set(selected),
+            "error": error, "view": None, "selected": set(selected), "net": net, "acc": cumulative,
+            "income_mode": mode in INCOME_PAYMENT_MODES,
+            "net_options": tuple({"label": label, "url": link(net=value), "active": (value == "1") == net}
+                                 for label, value in (("brutto", None), ("netto", "1"))),
+            "bar_options": tuple({"label": label, "url": link(acc=value), "active": (value == "1") == cumulative}
+                                 for label, value in (("je Periode", None), ("kumuliert", "1"))),
             "modes": tuple({"code": code, "label": label, "url": link(mode=code), "active": code == mode}
                            for code, label in PAYMENT_MODE_LABELS.items()),
             "granularities": tuple({"code": code, "label": label, "url": link(by=code), "active": code == granularity}
@@ -3382,7 +3450,7 @@ def create_app(
         }
         if error is None:
             try:
-                report = workflow.get_payments(date_from, date_to, mode, granularity, selected)
+                report = workflow.get_payments(date_from, date_to, mode, granularity, selected, net=net)
             except ApplicationError as failure:
                 context["error"] = failure.message
             else:
@@ -3391,7 +3459,7 @@ def create_app(
                     {key: value[0] for key, value in instrument_names().items()},
                     lambda account_id: url_for("account_detail", account_id=account_id),
                     lambda instrument_id: url_for("instrument_detail", instrument_id=instrument_id),
-                    lambda event_id: url_for("transaction_detail", event_id=event_id))
+                    lambda event_id: url_for("transaction_detail", event_id=event_id), cumulative)
         return render_template("payments.html", **context, branch=branch, commit=commit, profile=profile)
 
     @app.get("/income")
@@ -3473,6 +3541,47 @@ def create_app(
         return render_template("depots.html", nav=navigation, as_of=as_of.isoformat(), groups=groups,
                                error=date_error or report_error, branch=branch, commit=commit, profile=profile)
 
+    @app.get("/depot-bestand")
+    def depot_holdings_page():
+        """Kompakte Stichtagsansicht der ausgewählten Depotbestände."""
+        today = date.today()
+        as_of, date_error = parse_as_of(request.args.get("date"), today)
+        step = request.args.get("step", "month")
+        if step not in dict(STEPS):
+            step = "month"
+        depots = tuple(sorted((item for item in all_accounts() if item.kind == "position"),
+                              key=lambda item: (not item.active, item.name.casefold())))
+        requested_depot = request.args.get("depot", "")
+        depot_ids = {item.account_id for item in depots}
+        error = date_error
+        if requested_depot and requested_depot not in depot_ids:
+            error = error or "Das ausgewählte Depot ist nicht verfügbar."
+            requested_depot = ""
+
+        move = request.args.get("move")
+        if move in {"previous", "next", "today"}:
+            target = today if move == "today" else shift(as_of, step, -1 if move == "previous" else 1)
+            return redirect(url_for("depot_holdings_page", date=target.isoformat(), step=step,
+                                    **({"depot": requested_depot} if requested_depot else {})))
+
+        selected_ids = (requested_depot,) if requested_depot else ()
+        report = depot_report_data(as_of, selected_ids)
+        error = error or report["error"]
+        rows = []
+        for row in report["rows"]:
+            quantity = row["current"]
+            rows.append({
+                "depot": row["account"], "wkn": row["wkn"], "ticker": row["ticker"], "isin": row["isin"],
+                "market_value": row["market_value"], "entry_price": row["entry_price"],
+                "entry_price_source": row["entry_price_source"],
+                "quantity": None if quantity == "Unbekannt" else quantity,
+                "gain_loss": row["gain_loss"],
+            })
+        return render_template("depot_holdings.html", active="depot_holdings_page", nav=(),
+                               as_of=as_of.isoformat(), step=step, steps=STEPS, depots=depots,
+                               selected_depot=requested_depot, show_depot=not requested_depot,
+                               rows=tuple(rows), error=error, branch=branch, commit=commit, profile=profile)
+
     @app.get("/accounts")
     def accounts_page():
         saved = None
@@ -3510,6 +3619,65 @@ def create_app(
             "deliveries": delivery_rows(deliveries, account.account_id, accounts, instruments),
             "delivered": request.args.get("delivered") if request.method == "GET" else None,
         }
+
+    def capital_action_context(account):
+        """Kapitalmaßnahmen des Depots mit Rücknahme; nur über den Anwendungsadapter."""
+        if account.kind != "position" or not hasattr(workflow, "list_capital_actions"):
+            return {}
+        instruments = {item.instrument_id: item.name for item in all_pages(workflow.list_instruments)}
+        try:
+            revision = workflow.get_overview(date.today(), (account.account_id,)).data_revision
+            actions = workflow.list_capital_actions(account.account_id)
+            suggestions = workflow.suggest_capital_actions(account.account_id)                 if hasattr(workflow, "suggest_capital_actions") else ()
+            open_document_actions = (workflow.list_open_document_capital_actions(account.account_id)
+                                     if hasattr(workflow, "list_open_document_capital_actions") else ())
+        except ApplicationError:
+            return {}
+        suggestion_rows = [{
+            "period": f"{item.previous_report_as_of.isoformat()} → {item.report_as_of.isoformat()}",
+            "source": instruments.get(item.source_instrument_id, item.source_instrument_id),
+            "destination": instruments.get(item.destination_instrument_id, item.destination_instrument_id),
+            "quantity": item.quantity.text, "warnings": item.warnings,
+            # Vorbelegung: Stichtag = neuer Report (Bewegungen am Stichtag zählen zum Report), Verhältnis 1:1.
+            "url": url_for("new_capital_action", account_id=account.account_id, kind="merger",
+                           source_instrument_id=item.source_instrument_id,
+                           destination_instrument_id=item.destination_instrument_id, source_quantity=item.quantity.text,
+                           destination_quantity=item.quantity.text, effective_date=item.report_as_of.isoformat(),
+                           description=f"Wechsel laut Reports {item.previous_report_as_of.isoformat()} bis "
+                                       f"{item.report_as_of.isoformat()}; Beleg fehlt"),
+        } for item in suggestions]
+        document_action_views = document_action_rows(open_document_actions)
+        for row in document_action_views:
+            row["url"] = url_for("open_document", document_id=row["document_id"]) if row["document_id"] else None
+        return {"capital_actions": capital_action_rows(actions, instruments), "capital_action_revision": revision,
+                "capital_action_suggestions": suggestion_rows,
+                "open_document_capital_actions": document_action_views,
+                "capital_action_saved": request.args.get("capital_action") if request.method == "GET" else None}
+
+    def render_capital_action_form(account_id: str, *, action_error=None, values=None, status=200):
+        """Fusion/Umtausch erfassen; Vorbelegung auch über Abfrageparameter (z. B. aus erkannten Reportwechseln)."""
+        try:
+            account = workflow.get_account(account_id)
+        except ApplicationError as error:
+            abort(404, description=error.message)
+        if account.kind != "position":
+            abort(404, description="Kapitalmaßnahmen nur für Depots")
+        prefill = {key: request.args.get(key, "") for key in CAPITAL_ACTION_FIELDS if key != "event_id"} \
+            if request.method == "GET" else {}
+        form = {key: "" for key in CAPITAL_ACTION_FIELDS} | {"kind": "merger"} | {k: v for k, v in prefill.items() if v} \
+            | dict(values or {})
+        form["event_id"] = form.get("event_id") or "capital-" + secrets.token_hex(12)  # Wiederholungsschutz
+        instruments = tuple(sorted(((item.instrument_id, f"{item.name} · {item.isin or item.wkn or 'ohne Kennung'}")
+                                    for item in all_pages(workflow.list_instruments)), key=lambda value: value[1].casefold()))
+        try:
+            revision = workflow.get_overview(date.today(), (account_id,)).data_revision
+        except ApplicationError as error:
+            revision, action_error, status = "", action_error or f"Datenstand nicht lesbar: {error.message}", 409
+        return render_template(
+            "capital_action.html", account=account, action=form, kinds=tuple(CAPITAL_ACTION_KIND_LABELS.items()),
+            instruments=instruments, action_error=action_error, revision=revision,
+            csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
+            branch=branch, commit=commit, profile=profile), status
 
     def render_delivery_form(account_id: str, *, action_error=None, values=None, status=200):
         """V10-209: eigene Formularseite (Zieldepots nur hier, nicht auf der Depotseite)."""
@@ -3574,6 +3742,7 @@ def create_app(
                    "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))}
         context["holdings"] = depot_holdings(account) if account.kind == "position" else None
         context.update(delivery_context(account))
+        context.update(capital_action_context(account))
         if account.kind == "position" and hasattr(workflow, "get_depot_development"):
             as_of, _error, _navigation = as_of_navigation("account_detail", "#development", account_id=account_id)
             context["development"] = depot_development_view(account_id, as_of)
@@ -3715,6 +3884,8 @@ def create_app(
                 "price": _money_view(getattr(item, "price", None), getattr(item, "price_currency", None)),
                 "custody_type": getattr(item, "custody_type", None),
                 "entry_price": _rational_money_view(getattr(item, "entry_price", None), getattr(item, "entry_price_currency", None)),
+                "entry_price_source": getattr(item, "entry_price_source", None),
+                "wkn": getattr(item, "security_wkn", None) or _instrument_identity(masters.get(item.instrument_id)).get("wkn"),
                 "price_date": item.price_date.isoformat() if getattr(item, "price_date", None) else None,
                 "fifo_cost": _rational_money_view(getattr(item, "fifo_cost_basis", None), getattr(item, "fifo_cost_currency", None)),
             })
@@ -3733,6 +3904,21 @@ def create_app(
                 "expected": _quantity_text(item.expected_quantity),
                 "difference": _quantity_text(item.difference),
                 "document_url": url_for("open_document", document_id=item.source_document_id) if item.source_document_id else None,
+                # Nachvollziehbarkeit: Vorreport + Stückbuchungen danach = „Laut Buchungen“ (Werte aus dem Kern).
+                "previous_as_of": item.previous_report_as_of.isoformat() if getattr(item, "previous_report_as_of", None) else None,
+                "previous": _quantity_text(getattr(item, "previous_reported_quantity", None)),
+                "booked": _quantity_text(getattr(item, "booked_quantity", None)),
+                "booking_count": getattr(item, "booking_count", 0),
+                "bookings": tuple({
+                    "date": booking.effective_date.isoformat(), "kind": KIND_LABELS.get(booking.kind, booking.kind),
+                    "quantity": _quantity_text(booking.quantity),
+                    "url": url_for("transaction_detail", event_id=booking.event_id),
+                } for booking in getattr(item, "bookings", ())),
+                "transactions_url": url_for(
+                    "transactions_page", account=item.account_id, instrument=item.instrument_id,
+                    to=item.report_as_of.isoformat(),
+                    **({"from": (item.previous_report_as_of + timedelta(days=1)).isoformat()}
+                       if getattr(item, "previous_report_as_of", None) else {})),
             })
         result["rows"] = tuple(sorted(visible, key=lambda row: (row["account"].casefold(), row["instrument"].casefold())))
         result["deviations"] = tuple(sorted(deviations, key=lambda row: (row["report_as_of"], row["account"].casefold(), row["instrument"].casefold()), reverse=True))
@@ -3953,7 +4139,47 @@ def create_app(
 
     @app.get("/accounts/<account_id>/deliveries/new")
     def new_delivery(account_id: str):
-        return render_delivery_form(account_id)
+        prefill = {key: request.args.get(key, "") for key in DELIVERY_FIELDS if key != "delivery_id" and request.args.get(key)}
+        return render_delivery_form(account_id, values=prefill)
+
+    @app.get("/realized-gains")
+    def realized_gains_page():
+        """Realisierte Gewinne je Verkauf; Werte ausschließlich aus get_realized_gains."""
+        accounts = sorted((item for item in all_accounts() if item.kind == "position"),
+                          key=lambda item: (not item.active, item.name.casefold()))
+        selected = tuple(value for value in request.args.getlist("account") if value)
+        error, year = None, None
+        if request.args.get("year"):
+            try:
+                year = int(request.args["year"])
+            except ValueError:
+                error = "Jahr bitte als Zahl angeben."
+        context = {"year": year, "selected": set(selected), "error": error, "view": None, "years": (),
+                   "account_options": tuple({"id": item.account_id,
+                                             "name": item.name + ("" if item.active else " (deaktiviert)")}
+                                            for item in accounts)}
+        if error is None:
+            try:
+                report = workflow.get_realized_gains(year, selected)
+            except ApplicationError as failure:
+                context["error"] = failure.message
+            else:
+                names = {item.account_id: item.name for item in all_accounts()}
+                instruments = {key: value[0] for key, value in instrument_names().items()}
+                context["years"] = tuple(
+                    {"label": str(value), "active": value == year,
+                     "url": url_for("realized_gains_page", year=value, account=list(selected))} for value in report.years)
+                context["all_years_url"] = url_for("realized_gains_page", account=list(selected))
+                context["view"] = realized_view(
+                    report, names, instruments,
+                    lambda account_id: url_for("account_detail", account_id=account_id),
+                    lambda instrument_id: url_for("instrument_detail", instrument_id=instrument_id),
+                    lambda event_id: url_for("transaction_detail", event_id=event_id),
+                    lambda item: url_for("new_delivery", account_id=item.account_id, kind="inbound",
+                                         instrument_id=item.instrument_id, quantity=item.uncovered_quantity.display(6)
+                                         .rstrip("0").rstrip("."),
+                                         note=f"Kaufposten für Verkauf vom {item.sale_date.isoformat()} nachgereicht"))
+        return render_template("realized_gains.html", **context, branch=branch, commit=commit, profile=profile)
 
     @app.post("/accounts/<account_id>/deliveries")
     def record_delivery(account_id: str):
@@ -3978,6 +4204,48 @@ def create_app(
             return render_delivery_form(account_id, action_error=f"Lieferung nicht gespeichert: {message}",
                                         values=entered, status=409 if error.code == ErrorCode.STALE_REVISION else 400)
         return redirect(url_for("account_detail", account_id=account_id, delivered=saved.delivery_id) + "#deliveries", code=303)
+
+    @app.get("/accounts/<account_id>/capital-actions/new")
+    def new_capital_action(account_id: str):
+        return render_capital_action_form(account_id)
+
+    @app.post("/accounts/<account_id>/capital-actions")
+    def record_capital_action(account_id: str):
+        """Fusion/Umtausch buchen; erneutes Absenden desselben Formulars bucht nicht doppelt (Vorgangs-ID)."""
+        try:
+            account = workflow.get_account(account_id)
+        except ApplicationError as error:
+            abort(404, description=error.message)
+        entered = {key: request.form.get(key, "") for key in CAPITAL_ACTION_FIELDS}
+        event_id = entered["event_id"].strip()
+        if event_id and any(item.event_id == event_id for item in workflow.list_capital_actions(account.account_id)):
+            return redirect(url_for("account_detail", account_id=account_id, capital_action=event_id) + "#capital-actions", code=303)
+        try:
+            expected = int(request.form.get("expected_data_revision", ""))
+            report = workflow.apply_capital_action(capital_action_input_from_form(request.form, account_id, expected))
+        except (ValueError, OpeningFormError) as error:
+            return render_capital_action_form(account_id, action_error=f"Nicht gebucht: {error}", values=entered, status=400)
+        except ApplicationError as error:
+            message = ("Daten wurden inzwischen geändert; bitte Eingaben prüfen und erneut buchen."
+                       if error.code == ErrorCode.STALE_REVISION else error.message)
+            return render_capital_action_form(account_id, action_error=f"Nicht gebucht: {message}", values=entered,
+                                              status=409 if error.code == ErrorCode.STALE_REVISION else 400)
+        return redirect(url_for("account_detail", account_id=account_id, capital_action=report.event_id)
+                        + "#capital-actions", code=303)
+
+    @app.post("/accounts/<account_id>/capital-actions/<event_id>/revert")
+    def revert_capital_action_route(account_id: str, event_id: str):
+        try:
+            workflow.get_account(account_id)
+            workflow.revert_capital_action(event_id, int(request.form.get("expected_data_revision", "")))
+        except ValueError:
+            return render_account_detail(account_id, action_error="Rücknahme nicht möglich: Datenstand fehlt.", status=400)
+        except ApplicationError as error:
+            if error.code == ErrorCode.NOT_FOUND:
+                abort(404, description=error.message)
+            return render_account_detail(account_id, action_error=f"Kapitalmaßnahme nicht zurückgenommen: {error.message}",
+                                         status=409)
+        return redirect(url_for("account_detail", account_id=account_id) + "#capital-actions", code=303)
 
     @app.post("/accounts/<account_id>/transfer-legs/pair")
     def pair_transfer_legs_route(account_id: str):
@@ -4838,6 +5106,7 @@ def create_app(
         return render_template(
             "tax.html", available=tax_available(), rows=tuple(rows), accounts=accounts, year=year, error=error,
             tax=overall, unassigned=unassigned, base_rates=base_rates, advance_tax=advance_tax_view(year) if tax_available() else None,
+            loss_offsets=loss_offset_view(year, {account.account_id: account.name for account in accounts}) if tax_available() else None,
             base_rate_notice={"saved": "Basiszins gespeichert."}.get(request.args.get("base_rate", "")),
             base_rate_error=base_rate_error,
             form=form or {}, saved=request.args.get("saved"), csrf_token=tax_csrf(),
@@ -4890,6 +5159,58 @@ def create_app(
 
     ADVANCE_CHECK_STATUS = {"match": ("stimmt", "ok"), "rounding": ("Rundung", "warn"), "deviation": ("Abweichung", "danger"),
                             "unknown": ("unbekannt", "warn")}
+
+    LOSS_OFFSET_POTS = (("STOCK_LOSSES", "Verluste Aktien"), ("STOCK_GAINS", "Gewinne Aktien"), ("STOCK_BALANCE", "Saldo Aktien"),
+                        ("OTHER_LOSSES", "Verluste allgemein"), ("OTHER_GAINS", "Gewinne allgemein"), ("OTHER_BALANCE", "Saldo allgemein"),
+                        ("FOREIGN_TAX", "Quellensteuertopf"), ("CREDITED_FOREIGN_TAX", "angerechnete Quellensteuer"),
+                        ("NEGATIVE_FOREIGN_TAX", "negative Quellensteuer"), ("EXEMPTION_REMAINING", "Sparer-Pauschbetrag frei"))
+    LOSS_OFFSET_SOURCES = {"LOSS_OFFSET": "Verlustverrechnung", "TAX_ADJUSTMENT": "Steuerausgleich",
+                           "TAX_NOTICE_STATE": "Stand laut Mitteilung"}
+    LOSS_OFFSET_TAXES = {"CAPITAL_GAINS_TAX": "KapESt", "SOLIDARITY_SURCHARGE": "Soli", "CHURCH_TAX": "KiSt"}
+
+    def loss_offset_view(year: int, names: dict) -> dict | None:
+        """Parserauftrag 4.55: Topfstände und Verrechnungsläufe je Bank (kumulierte Bankwerte, nie summiert)."""
+        lister = getattr(workflow, "list_loss_offsets", None)
+        if lister is None:
+            return None
+        records = lister(year)
+        if not records:
+            return {"banks": (), "count": 0}
+
+        def amount(value):
+            return value.text if value is not None else "unbekannt"
+
+        banks = {}
+        for record in records:
+            banks.setdefault(record.bank, []).append(record)
+        view_banks = []
+        for bank, entries in sorted(banks.items()):
+            latest = {}
+            for entry in entries:  # nach Stichtag sortiert: letzter ausgewiesener Stand je Topf
+                for pot in entry.pots:
+                    if pot.after is not None:
+                        latest[pot.pot] = (pot.after, entry.as_of)
+            rows = []
+            for entry in entries:
+                changes = tuple(f"{label}: {amount(pot.before)} → {amount(pot.after)}"
+                                for key, label in LOSS_OFFSET_POTS for pot in entry.pots
+                                if pot.pot == key and (pot.before is None or pot.after is None or pot.before.text != pot.after.text))
+                taxes = tuple(f"{LOSS_OFFSET_TAXES.get(tax.kind, tax.kind)}{f' P{tax.holder}' if tax.holder else ''}: "
+                              f"{amount(tax.before)} → {amount(tax.after)}"
+                              + (f" (Erstattung {tax.refund.text})" if tax.refund is not None and tax.refund.text != "0" else "")
+                              for tax in entry.taxes
+                              if tax.refund is not None and tax.refund.text != "0"
+                              or (tax.before is not None and tax.after is not None and tax.before.text != tax.after.text))
+                rows.append({"as_of": entry.as_of.isoformat(), "source": LOSS_OFFSET_SOURCES.get(entry.source, entry.source),
+                             "account": names.get(entry.account_id) or names.get(entry.depot_account_id) or entry.account_reference or "–",
+                             "refund": f"{entry.refund_total.text} {entry.currency}" if entry.refund_total is not None else "–",
+                             "changes": changes, "taxes": taxes,
+                             "document": url_for("open_document", document_id=entry.document_id) if entry.document_id else None})
+            view_banks.append({"bank": {"ing": "ING", "baader": "Baader Bank", "comdirect": "comdirect"}.get(bank, bank),
+                               "latest": tuple({"label": label, "value": f"{latest[key][0].text} EUR", "as_of": latest[key][1].isoformat()}
+                                               for key, label in LOSS_OFFSET_POTS if key in latest),
+                               "rows": tuple(rows), "runs": sum(1 for entry in entries if entry.source != "TAX_NOTICE_STATE")})
+        return {"banks": tuple(view_banks), "count": len(records)}
 
     def advance_tax_view(year: int) -> dict | None:
         """V10-221: Rückrechnung (Zufluss im Jahr) und Prognose (laufendes Jahr) nur aus dem Kern; reine Formatierung."""

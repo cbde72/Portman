@@ -1,5 +1,7 @@
 """V10-183 / Parser 0.16.0 (Auftrag 4.35): ING-Depotübersicht als CSV-Export ist ein übernehmbarer Depotbestand."""
 from io import BytesIO
+from datetime import date
+from dataclasses import replace
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -8,6 +10,7 @@ from unittest.mock import patch
 
 from portman_v10.application.contracts import AccountIdentifier, AccountInput, CommitImport, DocumentUpload, ImportStart, InstrumentInput
 from portman_v10.domain.values import ExactValue
+from portman_v10.domain.rational import RationalAmount
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import EventInput, PersistedEventInput, PositionInput, SQLiteStore
 from portman_v10.web.server import create_app
@@ -17,7 +20,7 @@ HEADER = ("ISIN,Wertpapiername,Stück/Nominale,Einheitskennzeichen,Einstandskurs
 EXPORT = ("﻿Depotübersicht vom 03.11.2026 21:34,,,,,,,,,,,,,,,,\r\n"
           "Kunde,\"Erika Muster\",,,,,,,,,,,,,,,\r\n,,,,,,,,,,,,,,,,\r\nDepotnummer,1234567890,,,,,,,,,,,,,,,\r\n,,,,,,,,,,,,,,,,\r\n"
           f"{HEADER}\r\n"
-          "DE000BASF111,BASF SE NA O.N.,2.5,Stück,40,EUR,100,EUR,50,EUR,21:29 Uhr,Direkthandel,125,EUR,25,EUR,0.25\r\n"
+          "DE000BASF111,BASF SE NA O.N.,2.5,Stück,40.001,EUR,100,EUR,50,EUR,21:29 Uhr,Direkthandel,125,EUR,25,EUR,0.25\r\n"
           ",,,,,Depot-Gesamtwert,100,EUR,,,,,{total},EUR,25,EUR,0.25\r\n")
 BASE_URL = "http://127.0.0.1:8765"
 
@@ -52,9 +55,21 @@ class IngDepotCsvTests(unittest.TestCase):
         self.assertTrue(item.report_snapshot.complete, item.missing_fields)
         position = item.report_snapshot.positions[0]
         self.assertEqual((position.quantity.text, position.market_value.text, position.purchase_value.text), ("2.5", "125", "100"))
+        self.assertEqual((position.entry_price, position.entry_price_currency, position.price_currency),
+                         (ExactValue("40.001"), "EUR", "EUR"))
+        self.assertIn("entry_price", {evidence.field_name for evidence in position.financial_evidence})
         self.assertTrue(self.workflow.get_import_review_state(job.import_id).commit_ready)
         committed = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "ing-csv-commit"))
         self.assertEqual(len(committed.report_snapshot_ids), 1)
+        holding = self.workflow.get_depot_holdings(date(2026, 11, 3), (self.depot.account_id,)).items[0]
+        self.assertEqual((holding.entry_price, holding.entry_price_currency, holding.entry_price_source),
+                         (RationalAmount(40001, 1000), "EUR", "reported"))
+        connection = self.store.connect()
+        try:
+            stored = connection.execute("SELECT entry_price_decimal,entry_price_currency,price_currency FROM depot_report_positions").fetchone()
+            self.assertEqual(tuple(stored), ("40.001", "EUR", "EUR"))
+        finally:
+            connection.close()
 
     def test_total_mismatch_blocks_snapshot(self, _link):
         _uploaded, job, preview = self._preview(EXPORT.format(total="126").encode("utf-8"))
@@ -103,6 +118,40 @@ class IngDepotCsvTests(unittest.TestCase):
         after_sale = self.workflow.get_depot_holdings(date(2026, 11, 18), (self.depot.account_id,))
         self.assertNotIn(sap_id, [item.instrument_id for item in after_sale.items], "laut Report und Buchungen 0 → keine Zeile")
         self.assertEqual(next(item for item in after_sale.totals if item.metric == "market_value").amount.text, "125")
+
+    def test_reimport_with_reordered_positions_enriches_prices_by_parser_position_id(self, _link):
+        self.store.save_instrument(InstrumentInput("SAP SE", "stock", isin="DE0007164600"), None)
+        lines = EXPORT.format(total="275").splitlines()
+        total_index = next(index for index, line in enumerate(lines) if line.startswith(",,,,,Depot-Gesamtwert,"))
+        lines.insert(total_index, "DE0007164600,SAP SE,1,Stück,120,EUR,120,EUR,150,EUR,21:29 Uhr,Direkthandel,150,EUR,30,EUR,0.2")
+        lines[total_index + 1] = lines[total_index + 1].replace(",100,EUR", ",220,EUR").replace(",25,EUR,0.25", ",55,EUR,0.2")
+        content = ("\r\n".join(lines) + "\r\n").encode("utf-8")
+        first_upload, first_job, first_preview = self._preview(content, "reordered.csv")
+        self.workflow.commit_import(CommitImport(first_job.import_id, first_preview.revision, "reorder-first"))
+        connection = self.store.connect()
+        try:
+            connection.execute("UPDATE depot_report_positions SET price_decimal=NULL,price_date=NULL,price_currency=NULL")
+            connection.commit()
+        finally:
+            connection.close()
+
+        second_upload, second_job, second_preview = self._preview(content, "reordered.csv")
+        self.assertEqual(first_upload.document.document_id, second_upload.document.document_id)
+        report_item = next(item for item in second_preview.items if item.report_snapshot is not None)
+        reordered = replace(report_item, report_snapshot=replace(
+            report_item.report_snapshot, positions=tuple(reversed(report_item.report_snapshot.positions))))
+        updated_preview = replace(second_preview, items=tuple(
+            reordered if item.candidate_id == report_item.candidate_id else item for item in second_preview.items))
+        from portman_v10.infrastructure.preview_codec import encode_preview
+        self.store.replace_import_preview_items(second_job.import_id, second_preview.revision, encode_preview(updated_preview))
+        second_preview = self.workflow.get_import_preview(second_job.import_id)
+        self.workflow.commit_import(CommitImport(second_job.import_id, second_preview.revision, "reorder-second"))
+
+        holdings = self.workflow.get_depot_holdings(date(2026, 11, 3), (self.depot.account_id,)).items
+        basf_id = self.store.match_instrument_identifier("ISIN", "standard", "DE000BASF111")[0]
+        sap_id = self.store.match_instrument_identifier("ISIN", "standard", "DE0007164600")[0]
+        by_id = {holding.instrument_id: holding.price.text for holding in holdings}
+        self.assertEqual((by_id[basf_id], by_id[sap_id]), ("50", "150"))
 
     def test_web_accepts_csv_upload_and_shows_original_as_text(self, _link):
         client = create_app(self.workflow, profile="test-web").test_client()

@@ -1,5 +1,5 @@
 """Feste transportneutrale Ein-/Ausgabeverträge der Anwendungsschicht."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import StrEnum
 from typing import Protocol, Literal
@@ -21,6 +21,8 @@ REPORT_SNAPSHOT_HANDLERS = frozenset({
     # V10-144: Baader-Quartalsaufstellung und -Jahresdepotauszug (Parser 0.11.1: Depotwert = Positionssumme → COMPLETE).
     ("baader.pdf", "quartalsaufstellung"),
     ("baader.pdf", "jahresdepotauszug"),
+    # V10-166: FNZ-Depotauszug nur mit ausdrücklich belegtem Stichtag und bestätigter Gesamtsumme.
+    ("fnz.finvesto", "depotauszug"),
     # V10-165: Deka-Quartalsbericht/-Jahresdepotauszug (Parser 4.25: Gesamtwert = Positionssumme → COMPLETE).
     ("user.deka-quartalsbericht", "quartalsbericht"),
 })
@@ -31,6 +33,12 @@ REPORT_SNAPSHOT_HANDLERS = frozenset({
 STATEMENT_CASH_HANDLERS = frozenset({
     ("comdirect.finanzreport", "finanzreport"),
     ("user.ing-wertpapiere", "girokontoauszug"),
+    # Parserauftrag 4.60: Baader-Perioden-Kontoauszug (Verrechnungskonto); Tagesauszüge bleiben Information.
+    ("baader.pdf", "periodenkontoauszug"),
+    # Parserauftrag: pbb direkt Kontoauszug (Saldo- und Bewegungsabgleich im Parser und Import).
+    ("user.pbb-direkt", "kontoauszug"),
+    # V10-170: finvesto Konto-flex-Auszug mit tatsächlichen Cash-Bewegungen.
+    ("fnz.finvesto", "kontoauszug"),
 })
 # Abrechnungen und Ertragsbelege, die eine Kontoauszugsbuchung (STATEMENT_CASH_HANDLERS) als Zweitbeleg ergänzen.
 # V10-138: ING-Kauf/Verkauf/Dividende; ihre Geldbewegung ist nur erwartet und wird erst durch die Auszugsbuchung belegt.
@@ -45,6 +53,9 @@ TRANSACTION_DOCUMENT_KINDS = frozenset({
     ("user.ing-wertpapiere", "dividendengutschrift", "DIVIDEND"),
     # V10-141: Baader-Dividende nur als Zweitbeleg einer tatsächlichen Kontobuchung (Geld laut Beleg nur erwartet).
     ("baader.pdf", "dividende", "DIVIDEND"),
+    # 4.60: Baader-Wertpapierabrechnung als Zweitbeleg der Buchung im Perioden-Kontoauszug.
+    ("baader.pdf", "wertpapierabrechnung", "BUY"),
+    ("baader.pdf", "wertpapierabrechnung", "SELL"),
 })
 
 
@@ -788,6 +799,7 @@ class DocumentUpload:
     original_name: str
     content: bytes
     account_hint: str | None = None
+    password: str | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
         _required(self.original_name, "original_name")
@@ -965,6 +977,9 @@ class PreviewReportPosition:
     security_identifier_type: Literal["ISIN", "WKN"] | None = None
     # Parser 0.13.0 (Auftrag 4.29): zusätzlich belegte WKN neben einer ISIN-Kennung.
     security_wkn: str | None = None
+    entry_price: ExactValue | None = None
+    entry_price_currency: str | None = None
+    parser_position_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1003,6 +1018,11 @@ class PreviewMovement:
     date: DateType | None = None
     date_meaning: str | None = None
     status: str | None = None
+    status_evidence_ids: tuple[str, ...] = ()
+    booking_date: DateType | None = None
+    booking_date_evidence_ids: tuple[str, ...] = ()
+    value_date: DateType | None = None
+    value_date_evidence_ids: tuple[str, ...] = ()
     direction: str | None = None
     account_assignment: Literal["exact_identifier", "user_hint", "unresolved", "conflict", "depot_reference"] = "unresolved"
     account_context: str | None = None
@@ -1703,6 +1723,8 @@ class DepotHolding:
     custody_type: str | None = None
     entry_price: RationalAmount | None = None
     entry_price_currency: str | None = None
+    entry_price_source: Literal["reported", "calculated"] | None = None
+    security_wkn: str | None = None
     fifo_cost_basis: RationalAmount | None = None
     fifo_cost_currency: str | None = None
     fifo_cost_status: Literal["known", "unknown", "not_applicable"] = "not_applicable"
@@ -1793,10 +1815,12 @@ class InstrumentActivity:
     fees: ExactValue | None  # Summe belegter Gebühren; None = keine belegt oder Einzelwert unbekannt
     taxes: ExactValue | None
     gross: ExactValue | None  # Ertrag brutto (nur Erträge)
-    unit_price: RationalAmount | None  # Kauf/Verkauf: (Betrag ∓ belegte Gebühren/Steuern) ÷ Stück
+    unit_price: RationalAmount | None  # Belegkurs oder aus der Abrechnung berechneter Stückkurs
     document_count: int
     completeness: str
-    instrument_id: str | None = None  # V10-180: Wertpapier der Stückbewegung bzw. Zuordnung (Depot-Zeitleiste)
+    instrument_id: str | None = None  # Wertpapier der Stückbewegung bzw. Zuordnung
+    unit_price_currency: str | None = None
+    unit_price_source: Literal["printed", "calculated"] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1906,6 +1930,16 @@ class DepotDevelopment:
 
 
 @dataclass(frozen=True, slots=True)
+class DepotReportBooking:
+    """Stückposition eines Vorgangs zwischen Vorreport und Reportstichtag (Tag der Position)."""
+
+    event_id: str
+    effective_date: date
+    kind: str
+    quantity: RationalAmount | None  # None: Position ohne Stückzahl
+
+
+@dataclass(frozen=True, slots=True)
 class DepotReportReconciliation:
     report_id: str
     account_id: str
@@ -1915,6 +1949,12 @@ class DepotReportReconciliation:
     expected_quantity: RationalAmount | None
     difference: RationalAmount | None
     source_document_id: str
+    # Nachvollziehbarkeit „Laut Buchungen“ = Vorreport + Stückbuchungen danach bis einschließlich Reportstichtag.
+    previous_report_as_of: date | None = None  # letzter früherer Stichtag mit eindeutigem Bankbestand
+    previous_reported_quantity: RationalAmount | None = None
+    booked_quantity: RationalAmount | None = None  # None: kein Vorreport oder eine Buchung ohne Stückzahl
+    booking_count: int = 0  # Vorgänge mit Stückposition im Zeitraum
+    bookings: tuple[DepotReportBooking, ...] = ()  # die summierten Stückpositionen, Tag aufsteigend
 
 
 @dataclass(frozen=True, slots=True)
@@ -2019,6 +2059,62 @@ class CapitalActionReport:
     event_id: str
     created_lot_ids: tuple[str, ...]
     data_revision: int
+    uncovered_quantity: ExactValue | None = None  # Stücke ohne belegte Tranche, Einstand unbekannt (Fusion/Umtausch)
+
+
+@dataclass(frozen=True, slots=True)
+class CapitalAction:
+    """Gebuchte Kapitalmaßnahme eines Depots (Anzeige und Rücknahme).
+
+    covered_quantity: Quellstücke aus belegten Tranchen (Kosten, Gebühren und Kaufdatum übertragen);
+    uncovered_quantity: Rest ohne Tranche (Einstand unbekannt). revert_blockers leer = zurücknehmbar."""
+
+    event_id: str
+    kind: Literal["split", "reverse_split", "exchange", "merger", "spin_off"]
+    effective_date: date
+    account_id: str
+    source_instrument_id: str
+    destination_instrument_id: str
+    source_quantity: ExactValue
+    destination_quantity: ExactValue
+    covered_quantity: ExactValue
+    uncovered_quantity: ExactValue
+    description: str
+    manual: bool
+    revert_blockers: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class CapitalActionSuggestion:
+    """Aus zwei aufeinanderfolgenden vollständigen Reports eines Depots erkannter Wechsel: ein Wertpapier verschwindet,
+    ein anderes erscheint mit genau derselben Stückzahl. Nur ein Vorschlag; gebucht wird ausschließlich über
+    apply_capital_action nach Bestätigung. warnings: Hinweise, die gegen eine Kapitalmaßnahme sprechen können."""
+
+    account_id: str
+    previous_report_as_of: date
+    report_as_of: date
+    source_instrument_id: str
+    destination_instrument_id: str
+    quantity: ExactValue
+    warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class OpenDocumentCapitalAction:
+    """Aus einem übernommenen Beleg erkannte, noch nicht gebuchte Kapitalmaßnahme."""
+
+    record_id: str
+    import_id: str
+    document_id: str | None
+    action_type: str
+    isin: str
+    quantity: ExactValue
+    effective_date: date
+    record_date: date | None
+    ratio_held: str | None
+    ratio_received: str | None
+    status_note: str | None
+    reference: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2225,6 +2321,49 @@ class TaxCheck:
 
 
 @dataclass(frozen=True, slots=True)
+class LossOffsetPotRecord:
+    """Parserauftrag 4.55: Verrechnungstopf laut Bank (vor/nach dem Lauf); ``None`` = nicht ausgewiesen."""
+
+    pot: str
+    before: ExactValue | None
+    after: ExactValue | None
+
+
+@dataclass(frozen=True, slots=True)
+class LossOffsetTaxRecord:
+    """Steuerart je Inhaber (0 = ohne Aufteilung): vorher, nachher, Erstattung (+) bzw. Nachbelastung (−)."""
+
+    kind: str
+    holder: int
+    share: ExactValue | None
+    before: ExactValue | None
+    after: ExactValue | None
+    refund: ExactValue | None
+
+
+@dataclass(frozen=True, slots=True)
+class LossOffsetRecord:
+    """Parserauftrag 4.55 (bankneutral): Verlustverrechnung, Steuerausgleich oder Jahresstand einer Steuermitteilung."""
+
+    record_id: str
+    import_id: str
+    document_id: str | None
+    bank: str
+    source: str
+    tax_year: int
+    as_of: date
+    value_date: date | None
+    reference: str | None
+    account_id: str | None
+    depot_account_id: str | None
+    account_reference: str | None
+    refund_total: ExactValue | None
+    currency: str
+    pots: tuple[LossOffsetPotRecord, ...]
+    taxes: tuple[LossOffsetTaxRecord, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class TaxYearOverview:
     """V10-129: Steuerjahr je Steuerbezug (oder über alle Konten): exakte Summen und Einzelbelege; fehlend = unbekannt."""
 
@@ -2362,6 +2501,7 @@ class PaymentEntry:
     currency: str | None  # nur ohne Wertpapier/Konto
     amount: RationalAmount | None
     completeness: Literal["complete", "incomplete", "unknown"]
+    income_type: Literal["dividend", "interest", "other"] | None = None  # nur bei Erträgen
 
 
 @dataclass(frozen=True, slots=True)
@@ -2378,12 +2518,69 @@ class PaymentRow:
 
 
 @dataclass(frozen=True, slots=True)
+class RealizedGainLot:
+    """Anteil eines Kaufpostens an einem Verkauf (FIFO)."""
+
+    lot_id: str
+    acquired_on: date | None
+    quantity: RationalAmount
+    cost: RationalAmount | None
+    currency: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class RealizedGain:
+    """Ein Verkauf mit Erlös, FIFO-Einstand und Ergebnis. Unbekannte Werte bleiben None, nie 0."""
+
+    event_id: str
+    sale_date: date
+    account_id: str
+    instrument_id: str
+    quantity: RationalAmount
+    currency: str | None
+    credited: RationalAmount | None  # Gutschrift laut Buchung
+    taxes: RationalAmount | None  # einbehaltene Steuern laut Beleg
+    sale_fees: RationalAmount | None  # Verkaufskosten laut Beleg (nur Anzeige, in der Gutschrift enthalten)
+    proceeds: RationalAmount | None  # Gutschrift + Steuern
+    cost: RationalAmount | None  # FIFO-Einstand inkl. Kaufgebühren
+    purchase_fees: RationalAmount | None  # davon Kaufgebühren
+    result: RationalAmount | None
+    status: Literal["known", "uncertain", "unknown"]
+    reason: str | None
+    lots: tuple[RealizedGainLot, ...]
+    uncovered_quantity: RationalAmount
+
+
+@dataclass(frozen=True, slots=True)
+class RealizedGainTotal:
+    currency: str
+    proceeds: RationalAmount
+    cost: RationalAmount
+    result: RationalAmount
+    gains: RationalAmount
+    losses: RationalAmount
+    count: int
+    excluded_count: int  # Verkäufe mit unsicherem/unbekanntem Ergebnis, nicht in den Summen
+
+
+@dataclass(frozen=True, slots=True)
+class RealizedGainsReport:
+    year: int | None
+    account_ids: tuple[str, ...]
+    data_revision: int
+    years: tuple[int, ...]
+    items: tuple[RealizedGain, ...]
+    totals: tuple[RealizedGainTotal, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class PaymentsReport:
-    """Erträge (brutto), Gebühren oder Steuern je Monat/Quartal/Jahr nach den Regeln der Performance-Brücke."""
+    """Erträge (alle, Dividenden, Zinsen; brutto oder netto), Gebühren oder Steuern je Monat/Quartal/Jahr nach den
+    Regeln der Performance-Brücke. cumulative_totals: laufende Summe ab Zeitraumbeginn je Periode."""
 
     date_from: date
     date_to: date
-    mode: Literal["earnings", "fees", "taxes"]
+    mode: Literal["earnings", "dividends", "interest", "fees", "taxes"]
     granularity: Literal["month", "quarter", "year"]
     currency: str
     account_ids: tuple[str, ...]
@@ -2395,6 +2592,9 @@ class PaymentsReport:
     total: RationalAmount | None
     total_completeness: str
     entries: tuple[PaymentEntry, ...]
+    net: bool = False
+    cumulative_totals: tuple[RationalAmount | None, ...] = ()
+    cumulative_completeness: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -2480,6 +2680,10 @@ class ApplicationService(Protocol):
     def list_audit_changes(self, entity_type: str | None = None, entity_id: str | None = None, cursor: str | None = None, limit: int = 100) -> AuditPage: ...
     def list_changes_since(self, since_revision: int, cursor: str | None = None, limit: int = 100) -> ChangeFeedPage: ...
     def apply_capital_action(self, value: CapitalActionInput) -> CapitalActionReport: ...
+    def list_capital_actions(self, account_id: str | None = None) -> tuple[CapitalAction, ...]: ...
+    def revert_capital_action(self, event_id: str, expected_data_revision: int) -> int: ...
+    def suggest_capital_actions(self, account_id: str) -> tuple[CapitalActionSuggestion, ...]: ...
+    def list_open_document_capital_actions(self, account_id: str) -> tuple[OpenDocumentCapitalAction, ...]: ...
     def list_accounts(self, cursor: str | None = None, limit: int = 100) -> AccountPage: ...
     def find_accounts_by_identifier(self, kind: str, context: str | None, value: str) -> tuple[str, ...]: ...
     def find_instruments_by_identifier(self, kind: str, context: str, value: str) -> tuple[str, ...]: ...
@@ -2498,6 +2702,7 @@ class ApplicationService(Protocol):
     def deactivate_account(self, account_id: str, expected_revision: int) -> Account: ...
     def save_instrument(self, value: InstrumentInput, expected_revision: int | None) -> Instrument: ...
     def get_instrument(self, instrument_id: str) -> Instrument: ...
+    def get_instruments(self, instrument_ids: tuple[str, ...]) -> tuple[Instrument, ...]: ...
     def confirm_instrument_review(self, instrument_id: str, expected_revision: int) -> Instrument: ...
     def list_instruments(self, cursor: str | None = None, limit: int = 100) -> InstrumentPage: ...
     def suggest_instrument(self, instrument_id: str | None = None, isin: str | None = None,
@@ -2575,8 +2780,9 @@ class ApplicationService(Protocol):
     def get_performance_bridge(self, date_from: date, date_to: date, account_ids: tuple[str, ...] = (),
                                currency: str = "EUR") -> PerformanceBridge: ...
     def get_payments(self, date_from: date, date_to: date, mode: str = "earnings", granularity: str = "year",
-                     account_ids: tuple[str, ...] = (), currency: str = "EUR") -> PaymentsReport: ...
+                     account_ids: tuple[str, ...] = (), currency: str = "EUR", net: bool = False) -> PaymentsReport: ...
     def get_income_tax_status(self, event_id: str) -> IncomeTaxStatus: ...
+    def get_realized_gains(self, year: int | None = None, account_ids: tuple[str, ...] = ()) -> RealizedGainsReport: ...
     def set_income_tax_confirmation(self, event_id: str, confirmed: bool, expected_data_revision: int) -> IncomeTaxStatus: ...
     def record_security_delivery(self, value: SecurityDeliveryInput) -> SecurityDelivery: ...
     def list_security_deliveries(self, account_id: str | None = None) -> tuple[SecurityDelivery, ...]: ...
@@ -2591,6 +2797,7 @@ class ApplicationService(Protocol):
     def save_tax_consumption(self, value: TaxConsumptionInput) -> None: ...
     def get_tax_summary(self, tax_subject_id: str, tax_year: int, as_of: date | None = None) -> TaxSummary: ...
     def get_tax_year_overview(self, tax_year: int, tax_subject_id: str | None = None, limit: int = 500) -> TaxYearOverview: ...
+    def list_loss_offsets(self, tax_year: int) -> tuple[LossOffsetRecord, ...]: ...
     def start_reparse(self) -> ReparseRun: ...
     def list_unsupported_documents(self) -> tuple[Document, ...]: ...
     def get_latest_reparse(self) -> ReparseRun | None: ...

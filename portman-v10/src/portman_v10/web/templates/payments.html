@@ -5,9 +5,10 @@
 {% block content %}
   <h1>Zahlungen {{ date_from }} bis {{ date_to }}</h1>
   <p class="toolbar mode-switch" id="payment-modes">{% for item in modes %}<a href="{{ item.url }}"{% if item.active %} aria-current="page"{% endif %}>{{ item.label }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</p>
+  {% if income_mode %}<p class="toolbar mode-switch" id="payment-net">{% for item in net_options %}<a href="{{ item.url }}"{% if item.active %} aria-current="page"{% endif %}>{{ item.label }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
   <p class="toolbar mode-switch" id="payment-granularity">Je {% for item in granularities %}<a href="{{ item.url }}"{% if item.active %} aria-current="page"{% endif %}>{{ item.label }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</p>
   <form method="get" action="{{ url_for('payments_page') }}" id="payments-form">
-    <input type="hidden" name="mode" value="{{ mode }}"><input type="hidden" name="by" value="{{ by }}">
+    <input type="hidden" name="mode" value="{{ mode }}"><input type="hidden" name="by" value="{{ by }}">{% if net %}<input type="hidden" name="net" value="1">{% endif %}{% if acc %}<input type="hidden" name="acc" value="1">{% endif %}
     <div class="toolbar">
       <div class="field"><label for="pay-from">Anfangsstichtag</label><input id="pay-from" type="date" name="from" value="{{ date_from }}" required></div>
       <div class="field"><label for="pay-to">Endstichtag</label><input id="pay-to" type="date" name="to" value="{{ date_to }}" required></div>
@@ -24,7 +25,8 @@
   {% if view %}
     <p id="payments-total">{{ view.mode_label }} gesamt: <strong>{{ amt(view.total) }} {{ view.currency }}</strong>{% if view.total_flag %} <span class="check-point">{{ view.total_flag }}</span>{% endif %}</p>
     {% if view.bars %}
-      <div id="payments-chart" aria-label="{{ view.mode_label }} je Periode">
+      <p class="toolbar mode-switch" id="payment-bars">Balken {% for item in bar_options %}<a href="{{ item.url }}"{% if item.active %} aria-current="page"{% endif %}>{{ item.label }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</p>
+      <div id="payments-chart" aria-label="{{ view.mode_label }} {% if view.bars_cumulative %}kumuliert{% else %}je Periode{% endif %}">
         {% for bar in view.bars %}
           <div class="pay-bar" data-period="{{ bar.period }}"><span class="pay-bar-label">{{ bar.period }}</span>
             <span class="pay-bar-track"><span class="pay-bar-fill" style="display:block;width:{{ bar.width }}%"></span></span>
@@ -44,7 +46,8 @@
             {% for cell in row.cells %}<td class="amount">{% if cell.amount and cell.amount.text in ("0.00",) and not cell.flag %}–{% else %}{{ amt(cell.amount) }}{% if cell.flag %}<br><small class="check-point">{{ cell.flag }}</small>{% endif %}{% endif %}</td>{% endfor %}
             <td class="amount"><strong>{{ amt(row.total) }}</strong>{% if row.total_flag %}<br><small class="check-point">{{ row.total_flag }}</small>{% endif %}</td></tr>
         {% endfor %}</tbody>
-        <tfoot><tr><th>Summe</th>{% for cell in view.totals %}<th class="amount">{{ amt(cell.amount) }}{% if cell.flag %}<br><small class="check-point">{{ cell.flag }}</small>{% endif %}</th>{% endfor %}<th class="amount">{{ amt(view.total) }}</th></tr></tfoot>
+        <tfoot><tr><th>Summe</th>{% for cell in view.totals %}<th class="amount">{{ amt(cell.amount) }}{% if cell.flag %}<br><small class="check-point">{{ cell.flag }}</small>{% endif %}</th>{% endfor %}<th class="amount">{{ amt(view.total) }}</th></tr>
+          <tr id="payments-cumulative"><th>Kumuliert</th>{% for cell in view.cumulative %}<th class="amount">{{ amt(cell.amount) }}{% if cell.flag %}<br><small class="check-point">{{ cell.flag }}</small>{% endif %}</th>{% endfor %}<th></th></tr></tfoot>
       </table>
       </div>
       {% else %}<p>Keine Beträge in diesem Zeitraum.</p>{% endif %}
@@ -54,15 +57,15 @@
       <summary><h2>Buchungen <small>({{ view.entries|length }})</small></h2></summary>
       {% if view.entries %}
       <table id="payments-entry-list">
-        <thead><tr><th>Datum</th><th>Wertpapier / Konto</th><th class="amount">Betrag ({{ view.currency }})</th><th></th></tr></thead>
+        <thead><tr><th>Datum</th><th>Wertpapier / Konto</th>{% if view.income %}<th>Art</th>{% endif %}<th class="amount">Betrag ({{ view.currency }})</th><th></th></tr></thead>
         <tbody>{% for entry in view.entries %}
           <tr><td>{{ entry.date }}</td><td>{% if entry.url %}<a href="{{ entry.url }}">{{ entry.name }}</a>{% else %}{{ entry.name }}{% endif %}</td>
-            <td class="amount">{{ amt(entry.amount) }}{% if entry.flag %} <small class="check-point">{{ entry.flag }}</small>{% endif %}</td>
+            {% if view.income %}<td>{{ entry.income_type }}</td>{% endif %}<td class="amount">{{ amt(entry.amount) }}{% if entry.flag %} <small class="check-point">{{ entry.flag }}</small>{% endif %}</td>
             <td><a href="{{ entry.event_url }}">Details</a></td></tr>
         {% endfor %}</tbody>
       </table>
       {% else %}<p>Keine Buchungen.</p>{% endif %}
     </details>
-    <p><small>Einordnung und Beträge wie unter „Performance“ (Brückenregeln): Erträge brutto = Gutschrift + belegte Steuern + Gebühren; ohne Abrechnung oder Steuermitteilung ist die Steuer unbekannt und der Ertrag als unvollständig markiert. Gebühren und Steuern aus Abrechnungen, Kontobuchungen und Steuermitteilungen. Zeiträume ab dem Tag nach dem Anfangsstichtag.</small></p>
+    <p><small>Einordnung und Beträge wie unter „Performance“ (Brückenregeln): Erträge brutto = Gutschrift + belegte Steuern + Gebühren; ohne Abrechnung oder Steuermitteilung ist die Steuer unbekannt und der Ertrag als unvollständig markiert. Erträge netto = tatsächliche Gutschrift. Dividenden (auch Ausschüttungen) und Zinsen nur nach Vorgangsart oder belegter Buchungsart; nicht zuordenbare Erträge zählen nur unter „Erträge“. Gebühren und Steuern aus Abrechnungen, Kontobuchungen und Steuermitteilungen. Zeiträume ab dem Tag nach dem Anfangsstichtag.</small></p>
   {% endif %}
 {% endblock %}

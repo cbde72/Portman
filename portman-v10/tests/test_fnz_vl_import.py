@@ -52,6 +52,16 @@ ISIN Anteile Abrechnungskurs Devisenkurs Betrag
 {ISIN} 0,250000 400,0000 USD 1,0000 100,00 EUR
 Zahlungsbetrag 100,00 EUR
 """
+FLEX_STATEMENT = """FNZ Bank SE
+Kontoauszug für Ihr finvesto Konto flex
+Kontostand alt:
+01.01.2023 10,00 EUR
+Buchungstag Belegnummer Valuta Buchungstext/Zahlungsinformation Betrag Währung
+02.01.2023 4711 02.01.2023 Überweisung -10,00 EUR
+Kontostand neu:
+02.01.2023 0,00 EUR
+IBAN: DE00 1234 5678 9012 3456 78, BIC: TESTDEMMXXX
+"""
 
 
 @patch("portman_v10.infrastructure.document_storage.os.link",
@@ -108,7 +118,8 @@ class FnzVlImportTests(unittest.TestCase):
         self.assertEqual(self._positions(), [
             ("BUY", self.depot.account_id, None, None, "0.117702", "2023-10-26", "30001/2023", f"{self.depot.account_id}#{ISIN}")])
         # Devisenkursmarge ist im Kurs enthalten: keine Gebühr der Buchung.
-        self.assertEqual(self._components(), [("fee", "transaction_fee", "0.08")])
+        self.assertEqual(self._components(), [("fee", "transaction_fee", "0.08"),
+                                              ("trade_value", "price", "355")])
 
         plan = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
         self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "rollback-fnz-vl"))
@@ -160,6 +171,23 @@ class FnzVlImportTests(unittest.TestCase):
         cash = next(m for m in item.movements if m.movement_type == "cash")
         self.assertIsNone(cash.account_id)
         self.assertNotIn("accept", review[item.candidate_id].allowed_actions)
+
+    def test_konto_flex_booked_movement_reaches_v10_preview_with_dates_and_balances(self, _link):
+        _job, preview, _review = self._preview("konto-flex.pdf", FLEX_STATEMENT)
+        self.assertEqual(len(preview.items), 1)
+        item = preview.items[0]
+        self.assertEqual(item.kind, "TRANSFER")
+        (movement,) = item.movements
+        self.assertEqual((movement.movement_type, movement.amount.text, movement.account_id),
+                         ("cash", "-10", self.flex.account_id))
+        self.assertEqual(movement.status, "ACTUAL")
+        self.assertTrue(movement.status_evidence_ids)
+        self.assertEqual(movement.booking_date.isoformat(), "2023-01-02")
+        self.assertEqual(movement.value_date.isoformat(), "2023-01-02")
+        self.assertTrue(movement.booking_date_evidence_ids)
+        self.assertTrue(movement.value_date_evidence_ids)
+        self.assertEqual(len(item.balance_checks), 2)
+        self.assertEqual([check.reported_amount.text for check in item.balance_checks], ["10", "0"])
 
 
 if __name__ == "__main__":

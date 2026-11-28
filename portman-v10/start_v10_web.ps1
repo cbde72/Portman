@@ -30,7 +30,7 @@ try {
     $commit = (& git rev-parse --short HEAD).Trim()
     if ($LASTEXITCODE -ne 0 -or -not $commit) { throw 'Git-Commit konnte nicht ermittelt werden.' }
 
-    $dataDir = Join-Path $PSScriptRoot 'data\web-test-neu-2026-11-12'
+    $dataDir = Join-Path $PSScriptRoot 'data\web-test-neu-2026-11-25-v034'
     New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
     $env:PORTMAN_V10_WEB_DATA = $dataDir
 
