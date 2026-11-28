@@ -26,11 +26,18 @@ from portman_parsers.api import (
     Issue,
     IssueNature,
     IssueSeverity,
+    LossOffsetPot,
+    LossOffsetPotState,
+    LossOffsetSource,
+    LossOffsetStatement,
+    LossOffsetTax,
     MissingValue,
     ParsedDocument,
     SecurityMovement,
     SecurityTrade,
     SecurityTransferDetails,
+    CorporateActionDetails,
+    CorporateActionType,
     SnapshotCompleteness,
     TaxComponent,
     TaxEvent,
@@ -67,22 +74,42 @@ DIVIDEND_TAX_LINE = re.compile(
 INVENTORY_TITLE = re.compile(r"(?m)^\s*(Übertrag|Umtausch|Wertpapier)\s+(Eingang|Ausgang)\s*$")
 INVENTORY_ROW = re.compile(r"(?m)^[ \t]*(" + QTY + r")[ \t]+Stück[ \t]+(" + DAY + r")[ \t]+(\d{6,12})[ \t]*(\S.*?)[ \t]*$")
 STATEMENT_ROW = re.compile(r"(?m)^[ \t]*(" + QTY + r")[ \t]+Stück[ \t]+(\S.*?)[ \t]+([0-9.]+,\d+)[ \t]+[A-Z]{3}[ \t]+(" + AMOUNT + r")[ \t]+EUR[ \t]*$")
+# 4.52: Bestandszeile ohne Kurs („Kurs fehlt“, z. B. Bezugsrechte) – Stückzahl belegt, Kurs und Kurswert unbekannt.
+STATEMENT_ROW_NO_PRICE = re.compile(r"(?m)^[ \t]*(" + QTY + r")[ \t]+Stück[ \t]+(\S.*?)[ \t]+Kurs[ \t]+fehlt[ \t]*$")
+# 4.53: Ein- und wertlose Ausbuchung von Bezugsrechten (Kapitalerhöhung) mit belegtem Erläuterungssatz.
+RIGHTS_TYPE = re.compile(r"^[ \t]*\S*Bezugsrechte[ \t]*$")
+RIGHTS_ALLOCATED = re.compile(r"Bezugsrechte\s+für\s+die\s+laufende\s+Kapitalerhöhung\s+eingebucht\.")
+RIGHTS_EXPIRED = re.compile(r"nicht\s+ausgeübten\s+Bezugsrechte\s+wurde\s+kein\s+Erlös\s+gezahlt\.\s+Wir\s+haben\s+Ihren\s+Bestand\s+"
+                            r"deshalb\s+wertlos\s+ausgebucht\.")
+# 4.54: Split und Spin-off („Wertpapier Eingang“) mit belegtem Verhältnis „Bestand : Einbuchung“.
+SPLIT_TYPE = re.compile(r"(?:Die\s+Gesellschaft\s+hat\s+einen\s+Aktiensplit\s+durchgeführt\.|Für\s+o\.g\.\s+Wertpapiergattung\s+wurde\s+"
+                        r"ein\s+Split\s+durchgeführt\.)")
+SPLIT_RATIO = re.compile(r"Das\s+Splitverhältnis\s+(?:lautet|ist)\s+(\d+):(\d+)\s+auf\s+Ihren\s+Bestand\s+vom\s+(" + DAY + r")\.")
+SPIN_OFF_TYPE = re.compile(r"Die\s+Gesellschaft\s+hat\s+einen\s+Spin-off\s+durchgeführt\.")
+SPIN_OFF_RATIO = re.compile(r"Die\s+Einbuchung\s+erfolgte\s+i\.V\.\s+(\d+):(\d+)\s+auf\s+Ihren\s+Bestand\s+in\s+der\s+WKN\s+([A-Z0-9]{6})\.")
+# 4.59: Umtausch – Eingang nennt das alte Wertpapier, Ausgang das neue; Verhältnis „alt:neu“.
+EXCHANGE_IN = re.compile(r"Ihre\s+Aktien\s+der\s+WKN\s+([A-Z0-9]{6})\s+wurden\s+im\s+Verhältnis\s+(\d+):(\d+)\s+umgetauscht")
+EXCHANGE_OUT = re.compile(r"(?:wurden\s+Ihre\s+Aktien|Ihre\s+Aktien\s+wurden)\s+im\s+Verhältnis\s+(\d+):(\d+)\s+in\s+die\s+WKN\s+"
+                          r"([A-Z0-9]{6})\s+umgetauscht")
 STATEMENT_ISIN = re.compile(r"ISIN\s*\(WKN\):\s*([A-Z]{2}[A-Z0-9]{9}\d)\s*\(([A-Z0-9]{6})\)")
 # 4.30: ING-Girokontoauszug. Buchungszeile „TT.MM.JJJJ <Art/Text> <Betrag>“, die Folgezeile ist immer die Valutazeile.
-GIRO_TITLE = re.compile(r"(?m)^Girokonto Nummer (\d+)$")
-GIRO_MONTH = re.compile(r"(?m)^Kontoauszug [A-ZÄÖÜ][a-zäöü]+ \d{4}$")
+# 4.56: Extra-Konto (Tagesgeld) mit Jahresauszug „Kontoauszug JJJJ“ und anschließender Zinsabschlusstabelle.
+GIRO_TITLE = re.compile(r"(?m)^(Girokonto|Extra-Konto) Nummer (\d+)$")
+GIRO_MONTH = re.compile(r"(?m)^Kontoauszug (?:[A-ZÄÖÜ][a-zäöü]+ )?\d{4}$")
+GIRO_CLOSING_TABLE = re.compile(r"^Abschluss für Konto \d+$")
 GIRO_ROW = re.compile(r"^(" + DAY + r") (\S.*?) (-?\d{1,3}(?:\.\d{3})*,\d{2})(\d)?$")
 GIRO_VALUTA = re.compile(r"^(" + DAY + r")(?: (.*))?$")
 GIRO_STOP = re.compile(
-    r"^(?:Buchung Buchung / Verwendungszweck|Valuta$|Girokonto Nummer \d|Kontoauszug [A-ZÄÖÜ]|Datum " + DAY + r"$|Seite \d+ von \d+$|"
-    r"Auszugsnummer \d|Eingeräumte Kontoüberziehung|Alter Saldo |Neuer Saldo |IBAN |BIC |ING-DiBa AG|\d+GKKA\d+_T$|\d[A-ZÄÖÜ])"
+    r"^(?:Buchung Buchung / Verwendungszweck|Valuta$|(?:Girokonto|Extra-Konto) Nummer \d|Kontoauszug (?:[A-ZÄÖÜ]|\d{4}$)|"
+    r"Datum " + DAY + r"$|Seite \d+ von \d+$|Abschluss für Konto |"
+    r"Auszugsnummer \d|Eingeräumte Kontoüberziehung|Alter Saldo |Neuer Saldo |IBAN |BIC |ING-DiBa AG|\d+(?:GKKA|EXMU)\d+_T$|\d[A-ZÄÖÜ])"
 )
 GIRO_SECURITY = re.compile(r"\bISIN ([A-Z]{2}[A-Z0-9]{9}\d)\b")
 GIRO_SETTLEMENT = re.compile(r"\bWP-ABRECHNUNG (\d{10,})\b")
 GIRO_TYPES = (
     (re.compile(r"^Wertpapierkauf\b"), CashMovementType.SECURITY_BUY),
     (re.compile(r"^Wertpapierverkauf\b"), CashMovementType.SECURITY_SELL),
-    (re.compile(r"^Lastschrift\b"), CashMovementType.DIRECT_DEBIT),
+    (re.compile(r"^Lastschrift\b(?!-Einzug)"), CashMovementType.DIRECT_DEBIT),
     (re.compile(r"^Dauerauftrag\b"), CashMovementType.STANDING_ORDER),
     (re.compile(r"^(?:Ueberweisung|Überweisung|Echtzeitüberweisung)\b"), CashMovementType.TRANSFER),
 )
@@ -98,6 +125,13 @@ def _giro_booking_type(label: str, purpose: str, amount):
         return CashMovementType.FEE_REFUND if credit else CashMovementType.FEE_DEBIT
     if re.match(r"(?:Gutschrift|Gehalt/Rente)\b", label):
         return CashMovementType.DEPOSIT if credit else None
+    # 4.56: Extra-Konto – Einzug vom Referenzkonto, Zinsertrag und Steuerabzug auf den Zins.
+    if re.match(r"Lastschrift-Einzug\b", label):
+        return CashMovementType.DEPOSIT if credit else None
+    if re.match(r"Zinsertrag\b", label):
+        return CashMovementType.INTEREST_CREDIT if credit else None
+    if re.match(r"(?:Kapitalertragsteuer|Solidaritätszuschlag|Kirchensteuer)\b", label):
+        return CashMovementType.TAX_REFUND if credit else CashMovementType.TAX_DEBIT
     if re.match(r"(?:Storno|Retoure)\b", label):
         return CashMovementType.REVERSAL
     if re.match(r"Abschluss\b", label):
@@ -189,6 +223,8 @@ class IngPlugin:
             return self._giro(document)
         if handler == "depotuebersicht":
             return self._csv_overview(document)
+        if handler == "steuerverrechnung" and re.search(r"(?m)^\s*Verrechnungstopfnr\.\s+\d+", text):
+            return self._loss_offset(document, detection)  # 4.55: Verlustverrechnung ohne Depotnummer
         depot_match = DEPOT.search(text)
         if not depot_match and handler != "dividendengutschrift":
             raise ValueError("ING-Depotnummer nicht erkannt")
@@ -239,6 +275,7 @@ class IngPlugin:
             event, issues = self._event(document, handler, depot_id, ev)
             snapshots, events = (), (event,)
         attributes = self._attributes(document, handler, ev)
+        loss_offsets = self._allowance_state(document, handler, events, depot_match, ev)
         return ParsedDocument(
             stable_id("result", document.document_id, self.metadata.version),
             document.document_id,
@@ -251,7 +288,31 @@ class IngPlugin:
             depot_snapshots=snapshots,
             issues=issues,
             attributes=attributes,
+            loss_offsets=loss_offsets,
         )
+
+    def _allowance_state(self, document, handler, events, depot_match, ev):
+        """4.48/4.55: Quellenstand der Ertrags- bzw. Vorabpauschale-Mitteilung im Schema der Verlustverrechnung –
+        Sparer-Pauschbetrag und Quellensteuertopf vor/nach Ertrag, soweit beide Werte ausgewiesen sind."""
+        if handler not in {"dividendengutschrift", "vorabpauschale"} or not events:
+            return ()
+        text = document.text
+        pots = []
+        for kind, label in ((LossOffsetPot.EXEMPTION_REMAINING, r"Sparer-Pauschbetrag"),
+                            (LossOffsetPot.FOREIGN_TAX, r"Verrechnungstopf\s+ausländ\.\s+Quellenst\.")):
+            before = re.search(label + r"\s+vor\s+Ertrag\s+(" + AMOUNT + r")\s+EUR", text)
+            after = re.search(label + r"\s+nach\s+Ertrag\s+(" + AMOUNT + r")\s+EUR", text)
+            if before and after:
+                pots.append(LossOffsetPotState(kind, number(before.group(1)), number(after.group(1)),
+                                               (ev("loss_offset_pot_state", before.group(0))[0], ev("loss_offset_pot_state", after.group(0))[0])))
+        event = events[0]
+        as_of = event.event_date if hasattr(event.event_date, "isoformat") else None
+        if not pots or as_of is None:
+            return ()
+        return (LossOffsetStatement(
+            stable_id("loss-offset", "ing", event.event_id), document.document_id, "ing", LossOffsetSource.TAX_NOTICE_STATE,
+            as_of.year, as_of, depot_number=depot_match.group(1) if depot_match else MissingValue.UNKNOWN, pots=tuple(pots),
+            evidence_ids=tuple(evidence_id for state in pots for evidence_id in state.evidence_ids)),)
 
     def _attributes(self, document, handler, ev):
         """V09-Zusatzfelder ohne eigene Kern-DTO-Spalte mit Originalbeleg bewahren."""
@@ -392,6 +453,9 @@ class IngPlugin:
             CashStatus.EXPECTED,
             account_ref=account,
             evidence_ids=(total_ev, iban_ev),
+            status_evidence_ids=(total_ev,),
+            value_date=value_date,
+            value_date_evidence_ids=(value_ev,),
             movement_type={
                 "kauf": CashMovementType.SECURITY_BUY,
                 "verkauf": CashMovementType.SECURITY_SELL,
@@ -710,8 +774,15 @@ class IngPlugin:
         if offset is None and taxable_value == 0:
             # Vorabpauschale 0,00 („keine Steuerbelastung“): ohne steuerpflichtigen Ertrag wird nichts verrechnet.
             offset_ev = basis_ev
+        # 4.48: Vorabpauschale vor Teilfreistellung und Teilfreistellungssatz, soweit ausgewiesen (keine Berechnung).
+        advance = re.search(r"Vorabpauschale\s+gem\.\s+§\s*18\s+InvStG\s+(" + AMOUNT + r")\s+EUR", text)
+        partial = re.search(r"Teilfreistellungsbetrag\s+(\d{1,3},\d{2})\s*%", text)
+        extra_evs = tuple(ev(field, match.group(0))[0] for field, match in (("advance_tax_base", advance), ("partial_exemption", partial)) if match)
         taxes = (replace(
             taxes[0],
+            advance_before_partial_exemption=number(advance.group(1)) if advance else MissingValue.UNKNOWN,
+            partial_exemption_rate=number(partial.group(1)) / Decimal(100) if partial else MissingValue.UNKNOWN,
+            evidence_ids=(*taxes[0].evidence_ids, *extra_evs),
             taxable_amount=taxable_value,
             exemption_order_used=(-number(offset.group(1)) if offset else Decimal("0") if taxable_value == 0
                                   else MissingValue.UNKNOWN),
@@ -736,6 +807,105 @@ class IngPlugin:
             bank_reference_evidence_ids=(ref_ev,) if ref_ev else (),
         )
         return event, ()
+
+    def _loss_offset(self, document, detection):
+        """4.55: ING-Verlustverrechnung (Haupt-Beleg) – Topfstände vor/nach, Steuern je Inhaber und Erstattung.
+
+        Der Beleg nennt Verrechnungstopf und Gegenkonto, keine Depotnummer. Je Steuerart und Inhaber muss gelten:
+        bisher einbehalten − Steuerschuld nach Verrechnung = Erstattung; die Summe der Erstattungen ist der ausgewiesene
+        Gesamtbetrag. Sonst Fehler statt geratener Werte."""
+        text, handler, evidence = document.text, detection.handler_id, []
+        amount = r"(-?\d{1,3}(?:\.\d{3})*,\d{2})"
+
+        def ev(field, excerpt):
+            source = next((page for page in document.pages if excerpt in page.text), None)
+            if source is None:
+                raise ValueError(f"ING-Evidence fehlt auf der Originalseite: {field}")
+            identity = stable_id("evidence", document.document_id, source.number, field, excerpt)
+            if not any(item.evidence_id == identity for item in evidence):
+                evidence.append(Evidence(identity, document.document_id, source.number, field, excerpt, f"page:{source.number}",
+                                         document.source_hash, self.metadata.plugin_id, handler, self.metadata.version))
+            return identity
+
+        pot = required(r"(?m)^\s*Verrechnungstopfnr\.\s+(\d+)\s*$", text, "Verrechnungstopfnummer")
+        year = required(r"(?m)^\s*Verrechnungstopfjahr\s+(\d{4})\s*$", text, "Verrechnungstopfjahr")
+        run = required(r"Verlustverrechnung vom:\s*(" + DAY + r")\s*/\s*(\d+)", text, "Datum der Verlustverrechnung")
+        valued = required(r"(?m)^\s*Valuta\s+(" + DAY + r")\s*$", text, "Valuta")
+        account = required(r"(?m)^\s*Gegenkonto\s+(DE\d{2}(?: ?\d{4}){4} ?\d{2})\s*$", text, "Gegenkonto")
+        total = required(r"Erstattung/Belastung\s*\(-\)\s+" + amount, text, "Erstattung/Belastung")
+        base_evs = tuple(ev(field, match.group(0).strip()) for field, match in (
+            ("loss_offset_pot", pot), ("tax_year", year), ("loss_offset_run", run), ("value_date", valued), ("account", account),
+            ("loss_offset_refund_total", total)))
+
+        def section(start, end):
+            begin = text.find(start)
+            if begin < 0:
+                raise ValueError(f"ING-Verlustverrechnung: Abschnitt „{start}“ fehlt")
+            stop = text.find(end, begin + len(start)) if end else -1
+            return text[begin : stop if stop >= 0 else len(text)]
+
+        labels = (
+            ("Nicht verrechnete Verluste Aktien", LossOffsetPot.STOCK_LOSSES),
+            ("Nicht verrechnete Gewinne Aktien", LossOffsetPot.STOCK_GAINS),
+            ("Nicht verrechnete Verluste Allgemein", LossOffsetPot.OTHER_LOSSES),
+            ("Nicht verrechnete Gewinne Allgemein", LossOffsetPot.OTHER_GAINS),
+            ("Nicht verrechnete ausländische Quellensteuer", LossOffsetPot.FOREIGN_TAX),
+            ("nachbelastete negative ausl. Quellensteuer", LossOffsetPot.NEGATIVE_FOREIGN_TAX),
+            ("Nicht verbrauchter Sparer-Pauschbetrag", LossOffsetPot.EXEMPTION_REMAINING),
+        )
+        before = section("Vor Verlustverrechnung:", "1. Verrechnung")
+        after = section("Nach Verlustverrechnung:", "Verrechnungstopfnr.")
+        pots = []
+        for label, kind in labels:
+            values, evs = [], []
+            for block in (before, after):
+                found = re.search(r"(?m)^\s*" + re.escape(label) + r"\s+" + amount + r"\s*$", block)
+                if not found:
+                    raise ValueError(f"ING-Verlustverrechnung: „{label}“ fehlt")
+                values.append(number(found.group(1)))
+                evs.append(ev("loss_offset_pot_state", found.group(0).strip()))
+            pots.append(LossOffsetPotState(kind, values[0], values[1], tuple(dict.fromkeys(evs))))
+
+        refund_block = section("4. Ermittlung Steuererstattung/-belastung", "Nach Verlustverrechnung:")
+        blocks = {}
+        for name, start, end in (("before", "Bisher einbehaltene Steuern", "Errechnete Steuerschuld"),
+                                 ("after", "Errechnete Steuerschuld", "Erstattung/Belastung (-) von Steuern"),
+                                 ("refund", "Erstattung/Belastung (-) von Steuern", "Erstattung/Belastung(-)")):
+            begin = refund_block.find(start)
+            stop = refund_block.find(end, begin + len(start))
+            if begin < 0 or stop < 0:
+                raise ValueError(f"ING-Verlustverrechnung: Steuerblock „{start}“ fehlt")
+            blocks[name] = refund_block[begin:stop]
+        kinds = {"KapSt": "CAPITAL_GAINS_TAX", "SolZ": "SOLIDARITY_SURCHARGE", "KiSt": "CHURCH_TAX"}
+        values = {}
+        for name, block in blocks.items():
+            for found in re.finditer(r"(?m)^\s*(KapSt|SolZ|KiSt) Person (\d)\s+" + amount + r"\s*$", block):
+                key = (kinds[found.group(1)], int(found.group(2)))
+                if (name, key) in values:
+                    raise ValueError("ING-Verlustverrechnung: Steuerzeile doppelt")
+                values[(name, key)] = (number(found.group(3)), ev("loss_offset_tax", found.group(0).strip()))
+        shares = [number(value) / Decimal(100) for value in re.findall(r"Anteil\s+(\d{1,3},\d{3})%", blocks["before"])]
+        taxes = []
+        for key in sorted({key for _name, key in values}, key=lambda item: (item[1], item[0])):
+            if any((name, key) not in values for name in ("before", "after", "refund")):
+                raise ValueError("ING-Verlustverrechnung: Steuerangabe unvollständig")
+            withheld, due, refund = (values[(name, key)][0] for name in ("before", "after", "refund"))
+            if withheld - due != refund:
+                raise ValueError("ING-Verlustverrechnung: Erstattung passt nicht zu einbehaltenen Steuern und Steuerschuld")
+            holder = key[1]
+            taxes.append(LossOffsetTax(key[0], holder, shares[holder - 1] if len(shares) >= holder else MissingValue.UNKNOWN,
+                                       withheld, due, refund, tuple(values[(name, key)][1] for name in ("before", "after", "refund"))))
+        refund_total = number(total.group(1))
+        if sum((tax.refund for tax in taxes), Decimal()) != refund_total:
+            raise ValueError("ING-Verlustverrechnung: Summe der Erstattungen passt nicht zum ausgewiesenen Betrag")
+        statement = LossOffsetStatement(
+            stable_id("loss-offset", "ing", pot.group(1), run.group(1), run.group(2)), document.document_id, "ing",
+            LossOffsetSource.LOSS_OFFSET, int(year.group(1)), day(run.group(1)), value_date=day(valued.group(1)),
+            reference=f"{pot.group(1)}/{run.group(2)}", account_iban=re.sub(r"\s", "", account.group(1)),
+            pots=tuple(pots), taxes=tuple(taxes), refund_total=refund_total, evidence_ids=base_evs)
+        return ParsedDocument(stable_id("result", document.document_id, self.metadata.version), document.document_id,
+                              self.metadata.plugin_id, self.metadata.version, handler, evidence=tuple(evidence),
+                              loss_offsets=(statement,))
 
     def _tax_settlement(self, document, total, total_ev, depot_id, ev):
         text = document.text
@@ -763,6 +933,9 @@ class IngPlugin:
             CashStatus.EXPECTED,
             account_ref=account,
             evidence_ids=(total_ev, iban_ev),
+            status_evidence_ids=(total_ev,),
+            value_date=booked,
+            value_date_evidence_ids=(value_ev,),
             movement_type=CashMovementType.TAX_DEBIT if charge else CashMovementType.TAX_REFUND,
         )
         taxes = self._tax_event(event_id, depot_id, None, booked, booked, cash_id, components, tax_evs, "TAX_CHARGE" if charge else "TAX_REFUND")
@@ -810,6 +983,48 @@ class IngPlugin:
             event_id = stable_id("event", "ing", "bestandsveraenderung", depot_id, reference, isin, direction_word)
             common = dict(security_name=name, security_wkn=wkn, security_isin=isin, security_identity_evidence_ids=(isin_ev,),
                           bank_reference=reference, bank_reference_status="RECOGNIZED", bank_reference_evidence_ids=(row_ev,))
+            # 4.53: Bezugsrechte aus einer Kapitalerhöhung – Einbuchung bzw. wertlose Ausbuchung mit Stückbewegung, ohne Geld.
+            rights_type = next((RIGHTS_TYPE.match(candidate) for candidate in lines[index + 1:index + 4]
+                                if RIGHTS_TYPE.match(candidate)), None)
+            rights_text = (RIGHTS_ALLOCATED if inbound else RIGHTS_EXPIRED).search(text)
+            if kind_word == "Wertpapier" and rights_type and rights_text:
+                rights_evs = (ev("security_type", rights_type.group(0).strip())[0], ev("rights_action", rights_text.group(0))[0])
+                movement = SecurityMovement(stable_id("security", event_id), event_id, isin, quantity if inbound else -quantity,
+                                            (row_ev,), depot_id)
+                events.append(FinancialEvent(event_id, document.document_id, "RIGHTS_ALLOCATION" if inbound else "RIGHTS_EXPIRY",
+                                             traded, security_movements=(movement,),
+                                             evidence_ids=(title_ev, row_ev, isin_ev, *rights_evs), **common))
+                continue
+            # 4.54: Split bzw. Spin-off mit belegter Art und belegtem Verhältnis – Einbuchung als Stückbewegung (+),
+            # Verhältnis, Stichtag und Quellwertpapier als Details. Ohne vollständige Belegangaben bleibt es Information.
+            action = self._corporate_action(text, ev) if kind_word == "Wertpapier" and inbound and len(
+                INVENTORY_ROW.findall(text)) == 1 else None
+            if action is not None:
+                movement = SecurityMovement(stable_id("security", event_id), event_id, isin, quantity, (row_ev,), depot_id)
+                kind = "STOCK_SPLIT" if action.action_type is CorporateActionType.STOCK_SPLIT else "SPIN_OFF"
+                events.append(FinancialEvent(event_id, document.document_id, kind, traded, security_movements=(movement,),
+                                             evidence_ids=(title_ev, row_ev, isin_ev, *action.action_type_evidence_ids,
+                                                           *action.ratio_evidence_ids),
+                                             corporate_action_details=action, **common))
+                continue
+            # 4.59: Umtausch mit belegtem Verhältnis und Gegenwertpapier – je Beleg eine Seite (Ein- bzw. Ausbuchung).
+            exchange = (EXCHANGE_IN if inbound else EXCHANGE_OUT).search(text) if kind_word == "Umtausch" and len(
+                INVENTORY_ROW.findall(text)) == 1 else None
+            if exchange is not None:
+                exchange_ev = ev("corporate_action_ratio", exchange.group(0))[0]
+                held, received, other = ((exchange.group(2), exchange.group(3), exchange.group(1)) if inbound
+                                         else (exchange.group(1), exchange.group(2), exchange.group(3)))
+                action = CorporateActionDetails(
+                    CorporateActionType.EXCHANGE, (title_ev,), ratio_held=number(held), ratio_received=number(received),
+                    ratio_evidence_ids=(exchange_ev,),
+                    **({"source_security_wkn": other, "source_security_evidence_ids": (exchange_ev,)} if inbound
+                       else {"target_security_wkn": other, "target_security_evidence_ids": (exchange_ev,)}))
+                movement = SecurityMovement(stable_id("security", event_id), event_id, isin, quantity if inbound else -quantity,
+                                            (row_ev,), depot_id)
+                events.append(FinancialEvent(event_id, document.document_id, "EXCHANGE_IN" if inbound else "EXCHANGE_OUT", traded,
+                                             security_movements=(movement,), evidence_ids=(title_ev, row_ev, isin_ev, exchange_ev),
+                                             corporate_action_details=action, **common))
+                continue
             if not transfer:
                 events.append(FinancialEvent(event_id, document.document_id, "CORPORATE_ACTION_NOTICE", traded,
                                              evidence_ids=(title_ev, row_ev, isin_ev), **common))
@@ -831,6 +1046,25 @@ class IngPlugin:
             raise ValueError("ING-Bestandsveränderung ohne erkannte Position")
         return tuple(events), ()
 
+    @staticmethod
+    def _corporate_action(text, ev):
+        """4.54: Split („Splitverhältnis a:b auf Ihren Bestand vom …“) oder Spin-off („i.V. a:b auf Ihren Bestand in der WKN …“)."""
+        split_type, split_ratio = SPLIT_TYPE.search(text), SPLIT_RATIO.search(text)
+        spin_type, spin_ratio = SPIN_OFF_TYPE.search(text), SPIN_OFF_RATIO.search(text)
+        if split_type and split_ratio and not spin_type:
+            ratio_ev = ev("corporate_action_ratio", split_ratio.group(0))[0]
+            return CorporateActionDetails(
+                CorporateActionType.STOCK_SPLIT, (ev("corporate_action_type", split_type.group(0))[0],),
+                ratio_held=number(split_ratio.group(1)), ratio_received=number(split_ratio.group(2)), ratio_evidence_ids=(ratio_ev,),
+                record_date=day(split_ratio.group(3)), record_date_evidence_ids=(ratio_ev,))
+        if spin_type and spin_ratio and not split_type:
+            ratio_ev = ev("corporate_action_ratio", spin_ratio.group(0))[0]
+            return CorporateActionDetails(
+                CorporateActionType.SPIN_OFF, (ev("corporate_action_type", spin_type.group(0))[0],),
+                ratio_held=number(spin_ratio.group(1)), ratio_received=number(spin_ratio.group(2)), ratio_evidence_ids=(ratio_ev,),
+                source_security_wkn=spin_ratio.group(3), source_security_evidence_ids=(ratio_ev,))
+        return None
+
     def _statement(self, document, depot_id, ev):
         if any(page.extraction_method == "ocr_required" for page in document.pages):
             raise ValueError("ING-Depotauszug benötigt eingebetteten Text")
@@ -839,11 +1073,11 @@ class IngPlugin:
         if dated is None:
             raise ValueError("ING-Bestandsstichtag fehlt")
         as_of = day(dated.group(1))
-        positions, running, unrecognized = [], Decimal(), []
+        positions, running, unrecognized, unpriced = [], Decimal(), [], 0
         for page in document.pages:
             current = None
             for line in page.text.splitlines():
-                row = STATEMENT_ROW.match(line)
+                row = STATEMENT_ROW.match(line) or STATEMENT_ROW_NO_PRICE.match(line)
                 if not row and re.search(r"\d[ \t]+Stück\b", line):
                     # 4.28: positionsähnliche Zeile ohne erkanntes Layout – Liste nicht als vollständig belegen.
                     unrecognized.append((page.number, line.strip()))
@@ -857,24 +1091,27 @@ class IngPlugin:
                     isin, wkn = isin_match.group(1, 2)
                     if not valid_isin(isin):
                         raise ValueError("Ungültige ING-Bestands-ISIN")
-                    qty, price, value = number(current.group(1)), number(current.group(3)), number(current.group(4))
+                    priced = current.re is STATEMENT_ROW
                     row_ev = ev("depot_position", current.group(0).strip(), page.number)[0]
                     isin_ev = ev("position_isin", isin_match.group(0), page.number)[0]
                     pdf = lambda value: FieldValue.from_pdf(value, page.number, row_ev)
+                    # 4.52: ohne Kurs bleiben Kurs, Kurswert, Währung und Kursdatum unbekannt (nicht null).
+                    valued = dict(market_value=pdf(number(current.group(4))), currency=pdf("EUR"),
+                                  price=pdf(number(current.group(3))), price_date=pdf(as_of)) if priced else {}
                     positions.append(
                         DepotPosition(
                             stable_id("position", depot_id, isin),
                             FieldValue.from_pdf(isin, page.number, isin_ev),
-                            pdf(qty),
+                            pdf(number(current.group(1))),
                             security_name=pdf(" ".join(current.group(2).split())),
-                            market_value=pdf(value),
-                            currency=pdf("EUR"),
-                            price=pdf(price),
-                            price_date=pdf(as_of),
                             security_wkn=FieldValue.from_pdf(wkn, page.number, isin_ev),
+                            **valued,
                         )
                     )
-                    running += value
+                    if priced:
+                        running += number(current.group(4))
+                    else:
+                        unpriced += 1
                     current = None
             if current is not None:
                 raise ValueError("ING-Position am Seitenende ohne ISIN")
@@ -898,8 +1135,9 @@ class IngPlugin:
             for page_number, line in unrecognized
         )
         # 4.28: Vollständig nur bei exakter Summe (Überträge oben geprüft), passender Postenanzahl und ohne unerkannte Zeile.
+        # 4.52: Positionen ohne Kurs zählen nur über die belegte Postenanzahl; ohne „Anzahl Posten“ bleibt die Liste unbelegt.
         completeness = FieldValue.unknown()
-        if running == number(total.group(1)) and not unrecognized:
+        if running == number(total.group(1)) and not unrecognized and (not unpriced or count):
             completeness_evidence = (total_ev, ev("depot_position_count", count.group(0))[0]) if count else (total_ev,)
             completeness = FieldValue.from_pdf(SnapshotCompleteness.COMPLETE, total_page, *completeness_evidence)
         return DepotSnapshot(
@@ -977,7 +1215,8 @@ class IngPlugin:
             def pdf(value, row_ev=row_ev):
                 return FieldValue.from_pdf(value, page.number, row_ev)
 
-            isin, name, quantity, purchase, purchase_currency, price, price_time, market, currency, gain, gain_currency = fields
+            (isin, name, quantity, purchase, purchase_currency, price, price_time, market, currency, gain,
+             gain_currency, entry_price, entry_price_currency, price_currency) = fields
             price_day = as_of if CSV_PRICE_TIME.fullmatch(price_time) else None
             if price_day is None and (iso := CSV_PRICE_ISO.fullmatch(price_time)):
                 price_day = datetime(*(int(part) for part in iso.groups())).date()
@@ -986,8 +1225,11 @@ class IngPlugin:
             positions.append(DepotPosition(
                 stable_id("position", depot_id, isin), pdf(isin), pdf(quantity), security_name=pdf(name),
                 market_value=pdf(market), currency=pdf(currency), price=pdf(price),
+                price_currency=pdf(price_currency),
                 price_date=pdf(price_day) if price_day else FieldValue.unknown(),
                 purchase_value=pdf(purchase), purchase_value_currency=pdf(purchase_currency),
+                entry_price=pdf(Decimal(entry_price)) if entry_price else FieldValue.unknown(),
+                entry_price_currency=pdf(entry_price_currency) if entry_price_currency else FieldValue.unknown(),
                 gain_loss=pdf(gain), gain_loss_currency=pdf(gain_currency), market_value_currency=pdf(currency),
             ))
 
@@ -1009,13 +1251,18 @@ class IngPlugin:
             market_sum = sum((item.market_value.value for item in positions), Decimal())
             purchase_sum = sum((item.purchase_value.value for item in positions), Decimal())
             same_currency = all(item.market_value_currency.value == row[13] for item in positions)
-            purchase_ok = not row[6] or (CSV_DECIMAL.fullmatch(row[6]) and Decimal(row[6]) == purchase_sum)
+            purchase_currency_ok = not row[6] or (CSV_CURRENCY.fullmatch(row[7]) and
+                                                  all(item.purchase_value_currency.value == row[7] for item in positions))
+            purchase_ok = not row[6] or (CSV_DECIMAL.fullmatch(row[6]) and Decimal(row[6]) == purchase_sum
+                                         and purchase_currency_ok)
             if (isinstance(total_value.value, Decimal) and market_sum == total_value.value and same_currency and purchase_ok
                     and positions and not unrecognized):
                 completeness = FieldValue.from_pdf(SnapshotCompleteness.COMPLETE, page.number, total_ev)
             elif not unrecognized:
+                purchase_currency_issue = ("Einstandswährung stimmt nicht mit der ausgewiesenen Einstandssumme überein; "
+                                           if not purchase_currency_ok else "")
                 issue("ING_CSV_SUMME_ABWEICHEND", f"Positionssumme {market_sum} {row[13]} (Einstand {purchase_sum}) stimmt nicht mit "
-                      "dem Depot-Gesamtwert überein; Vollständigkeit bleibt unbekannt", total_ev)
+                      f"dem Depot-Gesamtwert überein; {purchase_currency_issue}Vollständigkeit bleibt unbekannt", total_ev)
         snapshot = DepotSnapshot(stable_id("snapshot", depot_id, as_of, document.document_id), depot_id,
                                  FieldValue.from_pdf(as_of, page.number, date_ev), tuple(positions), total_value, total_currency,
                                  completeness)
@@ -1026,12 +1273,14 @@ class IngPlugin:
         """Positionszeile im Exportaufbau oder None; ohne Rekonstruktion abweichender Zeilen."""
         if len(row) != len(CSV_COLUMNS) or not valid_isin(row[0]) or not row[1].strip() or not CSV_UNIT.fullmatch(row[3]):
             return None
-        if not all(CSV_DECIMAL.fullmatch(row[index]) for index in (2, 6, 8, 12, 14)):
+        if (not all(CSV_DECIMAL.fullmatch(row[index]) for index in (2, 6, 8, 12, 14))
+                or (row[4] and not CSV_DECIMAL.fullmatch(row[4]))):
             return None
-        if not all(CSV_CURRENCY.fullmatch(row[index]) for index in (7, 9, 13, 15)) or row[9] != row[13]:
+        if (not all(CSV_CURRENCY.fullmatch(row[index]) for index in (7, 9, 13, 15))
+                or (row[4] and row[5] and not CSV_CURRENCY.fullmatch(row[5]))):
             return None
         return (row[0], " ".join(row[1].split()), Decimal(row[2]), Decimal(row[6]), row[7], Decimal(row[8]), row[10],
-                Decimal(row[12]), row[13], Decimal(row[14]), row[15])
+                Decimal(row[12]), row[13], Decimal(row[14]), row[15], row[4], row[5], row[9])
 
     def _giro(self, document):
         """4.30: Girokontoauszug – jede Buchungszeile ist eine tatsächlich gebuchte Kontobewegung (ACTUAL)."""
@@ -1061,10 +1310,11 @@ class IngPlugin:
         iban_value = re.sub(r"\s", "", iban.group(1))
         account_id = stable_id("account", "ing", iban_value)
         title_ev, iban_ev = ev("account", title.group(0), title_page), ev("iban", iban.group(0), iban_page)
+        extra = title.group(1) == "Extra-Konto"
         account = Account(account_id, bank_name=FieldValue.from_pdf("ING", title_page, title_ev),
-                          account_name=FieldValue.from_pdf("Girokonto", title_page, title_ev),
-                          account_type=FieldValue.from_pdf(AccountType.GIRO, title_page, title_ev),
-                          account_number=FieldValue.from_pdf(title.group(1), title_page, title_ev),
+                          account_name=FieldValue.from_pdf(title.group(1), title_page, title_ev),
+                          account_type=FieldValue.from_pdf(AccountType.TAGESGELD if extra else AccountType.GIRO, title_page, title_ev),
+                          account_number=FieldValue.from_pdf(title.group(2), title_page, title_ev),
                           iban=FieldValue.from_pdf(iban_value, iban_page, iban_ev), currency=FieldValue.manual("EUR"))
         as_of = day(dated.group(1))
         dated_ev = ev("closing_date", dated.group(0), dated_page)
@@ -1084,6 +1334,8 @@ class IngPlugin:
             lines = page.text.splitlines()
             index = 0
             while index < len(lines):
+                if GIRO_CLOSING_TABLE.match(lines[index]):
+                    break  # 4.56: Zinsabschluss („TT.MM.JJJJ bis TT.MM.JJJJ … Zins 0,01“) erläutert die Zinsbuchung, ist keine Buchung
                 row = GIRO_ROW.match(lines[index])
                 if not row:
                     if re.match(DAY + r" ", lines[index]):

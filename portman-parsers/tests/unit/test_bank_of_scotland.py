@@ -29,6 +29,8 @@ def test_tagesgeld_statement_end_to_end():
     assert result.accounts[0].holder_name.value == "Erika Mustermann"
     assert [item.amount.value for item in result.account_balances] == [Decimal("1000.00"), Decimal("907.36")]
     assert sum((item.cash_movements[0].amount for item in result.events), Decimal()) == Decimal("-92.64")
+    assert all(item.cash_movements[0].status_evidence_ids == item.cash_movements[0].evidence_ids
+               for item in result.events)
     assert not result.issues
 
 
@@ -44,6 +46,12 @@ def test_fee_debit_and_refund_are_modeled():
     text = TEXT.replace(
         "31.12.2026 31.12.2026 Solidaritätszuschlag 0,14",
         "30.12.2026 30.12.2026 Bankentgelt 1,00\n31.12.2026 31.12.2026 Gebührenerstattung 1,00\n31.12.2026 31.12.2026 Solidaritätszuschlag 0,14")
+    text = text.replace("Buchungstag Wertstellung Beschreibung Soll Haben",
+                        "Buchungstag\tWertstellung\tBeschreibung\tSoll\tHaben")
+    text = text.replace("30.12.2026 30.12.2026 Bankentgelt 1,00",
+                        "30.12.2026\t30.12.2026\tBankentgelt\t1,00\t")
+    text = text.replace("31.12.2026 31.12.2026 Gebührenerstattung 1,00",
+                        "31.12.2026\t31.12.2026\tGebührenerstattung\t\t1,00")
     result = parse(text)
     fees = [fee for event in result.events for fee in event.fee_events]
     assert [item.effect.value for item in fees] == ["ACTUAL_BOOKED", "REFUND"]
@@ -58,6 +66,41 @@ def test_balance_difference_is_reported_without_correction_booking():
     result = parse(TEXT.replace("Neuer Saldo: 907,36", "Neuer Saldo: 908,36"))
     assert {item.code for item in result.issues} == {"BALANCE_MISMATCH"}
     assert len(result.events) == 4
+
+
+def test_festgeld_statement_without_movements_is_valid_when_balances_match():
+    start = TEXT.index("01.12.2026")
+    end = TEXT.index("Gesamtsummen")
+    text = TEXT[:start] + TEXT[end:]
+    text = text.replace("Tagesgeld", "Festgeld").replace("907,36", "1.000,00").replace(
+        "Gesamtsummen in Euro: 102,64 10,00", "Gesamtsummen in Euro: 0,00 0,00")
+    result = parse(text)
+    assert result.events == ()
+    assert result.accounts[0].account_type.value == AccountType.FESTGELD
+    assert [balance.amount.value for balance in result.account_balances] == [Decimal("1000.00"), Decimal("1000.00")]
+    assert isinstance(result.account_balances[0].as_of.value, MissingValue)
+    assert result.issues == ()
+
+
+def test_booking_split_over_multiple_pdf_text_lines_is_reconstructed():
+    text = TEXT.replace(
+        "01.12.2026 01.12.2026 Überweisung 100,00",
+        "01.12.2026 01.12.2026\nÜberweisung\n100,00 Seite 1 von 2",
+    )
+    result = parse(text)
+    assert not result.issues
+    assert [event.cash_movements[0].amount for event in result.events] == [
+        Decimal("-100.00"), Decimal("10.00"), Decimal("-2.50"), Decimal("-0.14")]
+
+
+def test_festgeld_statement_without_movements_still_checks_balance_difference():
+    start = TEXT.index("01.12.2026")
+    end = TEXT.index("Gesamtsummen")
+    text = TEXT[:start] + TEXT[end:]
+    text = text.replace("907,36", "1.001,00").replace("Gesamtsummen in Euro: 102,64 10,00", "Gesamtsummen in Euro: 0,00 0,00")
+    result = parse(text)
+    assert result.events == ()
+    assert [issue.code for issue in result.issues] == ["BALANCE_MISMATCH"]
 
 
 def test_missing_account_data_is_rejected():
@@ -156,3 +199,22 @@ def test_incomplete_exchange_rate_pair_stays_unknown():
     result = parse(TEXT.replace(
         "Überweisung 100,00", "Überweisung 1 USD = 0,923456 100,00"))
     assert result.events[0].exchange_rates == ()
+
+
+def test_identical_amounts_with_offsetting_signs_remain_open():
+    start = TEXT.index("01.12.2026")
+    end = TEXT.index("Gesamtsummen")
+    text = (TEXT[:start] + "01.12.2026 01.12.2026 Buchung 50,00\n"
+            + "02.12.2026 02.12.2026 Buchung 50,00\n" + TEXT[end:])
+    result = parse(text.replace("907,36", "1.000,00"))
+    assert [issue.code for issue in result.issues] == ["BOOKING_DIRECTION_AMBIGUOUS"]
+    assert len(result.events) == 2
+    assert all(event.evidence_ids and not event.cash_movements for event in result.events)
+
+
+def test_long_statement_with_lost_columns_requires_review():
+    start = TEXT.index("01.12.2026")
+    text = TEXT[:start] + "01.12.2026 01.12.2026 Überweisung 1,00\n" * 100 + TEXT[TEXT.index("Gesamtsummen"):]
+    result = parse(text.replace("907,36", "1.000,00"))
+    assert [issue.code for issue in result.issues] == ["BOOKING_DIRECTION_LIMIT"]
+    assert all(not event.cash_movements for event in result.events)

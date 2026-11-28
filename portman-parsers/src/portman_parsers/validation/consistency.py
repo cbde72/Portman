@@ -29,6 +29,14 @@ def validate_parsed_document(result: ParsedDocument) -> tuple[Issue, ...]:
                     IssueSeverity.ERROR, f"{owner} references evidence from another document.",
                     evidence_id=evidence_id, event_id=event_id))
 
+    # 4.55: Verlustverrechnung – jede Angabe mit Fundstelle aus diesem Beleg.
+    for statement in result.loss_offsets:
+        owner = f"Loss offset {statement.statement_id}"
+        evidence_issues(owner, None, statement.evidence_ids)
+        for state in statement.pots:
+            evidence_issues(f"{owner} pot {state.pot.value}", None, state.evidence_ids)
+        for tax in statement.taxes:
+            evidence_issues(f"{owner} tax {tax.kind}/{tax.holder}", None, tax.evidence_ids)
     for event in result.events:
         issues.extend(validate_event(event))
         evidence_issues(f"Event {event.event_id}", event.event_id, event.evidence_ids)

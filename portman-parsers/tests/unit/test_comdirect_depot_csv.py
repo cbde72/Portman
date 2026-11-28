@@ -76,6 +76,8 @@ def test_german_number_format_and_old_column_order():
     first = snapshot.positions[0]
     assert (first.quantity.value, first.market_value.value, first.purchase_value.value) == (Decimal("19.81"), Decimal("1934.05"), Decimal("2178.66"))
     assert first.price_date.value == date(2020, 3, 27)
+    assert first.entry_price.value == Decimal("109.9778")
+    assert first.entry_price_currency.value == "EUR"
     assert snapshot.total_value.value == Decimal("2370.29")
 
 
@@ -88,6 +90,12 @@ def test_rounding_beyond_half_cent_per_position_is_not_complete():
 def test_purchase_total_must_match_exactly():
     _document, result = parse(CURRENT.replace("Kaufwert,EUR,250,", "Kaufwert,EUR,250.01,"))
     assert isinstance(result.depot_snapshots[0].completeness.value, MissingValue)
+
+
+def test_duplicate_total_rows_prevent_completeness():
+    _document, result = parse(CURRENT.replace("Kaufwert,EUR,250,", "Kaufwert,EUR,250,\nKaufwert,EUR,250,"))
+    assert isinstance(result.depot_snapshots[0].completeness.value, MissingValue)
+    assert "doppelt" in result.issues[0].message
 
 
 def test_serial_number_date_is_rejected_without_values():

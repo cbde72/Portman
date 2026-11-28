@@ -31,10 +31,10 @@ def document():
     return PdfDocument("doc", "hash", (PdfPage(1, "synthetic"),))
 
 
-def test_allowlist_has_eight_groups_ten_entry_points_and_43_handlers():
-    assert len({item.group for item in APPROVED_PLUGINS}) == 8
-    assert len(APPROVED_PLUGINS) == 10
-    assert sum(len(item.handlers) for item in APPROVED_PLUGINS) == 51
+def test_allowlist_has_nine_groups_eleven_entry_points_and_65_handlers():
+    assert len({item.group for item in APPROVED_PLUGINS}) == 9
+    assert len(APPROVED_PLUGINS) == 11
+    assert sum(len(item.handlers) for item in APPROVED_PLUGINS) == 65
 
 
 def test_comdirect_has_three_entry_points():
@@ -44,8 +44,8 @@ def test_comdirect_has_three_entry_points():
 
 def test_excluded_plugins_are_blocked_and_absent():
     assert BLOCKED_MODULES == {"pbb_direkt", "baader_krypto"}
-    assert all("pbb" not in item.plugin_id and "krypto" not in item.plugin_id
-               for item in APPROVED_PLUGINS)
+    assert "user.pbb-direkt" in {item.plugin_id for item in APPROVED_PLUGINS}
+    assert all("krypto" not in item.plugin_id for item in APPROVED_PLUGINS)
 
 
 def test_metadata_placeholders_report_not_implemented():

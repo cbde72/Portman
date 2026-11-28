@@ -324,6 +324,13 @@ def test_tax_notice_reads_basis_exemption_gross_and_year_state():
     assert (state.exemption_available_before, state.exemption_available_after) == (Decimal("197.40"), Decimal("177.42"))
     evidence = {item.evidence_id: item for item in result.evidence}
     assert evidence[state.evidence_ids[0]].field == "tax_year_state"
+    # 4.55: derselbe Jahresstand im bankneutralen Schema der Verlustverrechnung.
+    offset, = result.loss_offsets
+    pots = {item.pot.value: (item.before, item.after) for item in offset.pots}
+    assert (offset.source.value, offset.tax_year, offset.bank_id) == ("TAX_NOTICE_STATE", 2026, "comdirect")
+    assert pots["OTHER_BALANCE"] == (Decimal("213.60"), Decimal("233.58"))
+    assert pots["EXEMPTION_REMAINING"] == (Decimal("197.40"), Decimal("177.42"))
+    assert {(tax.kind, tax.before, tax.after) for tax in offset.taxes} >= {("CAPITAL_GAINS_TAX", Decimal("1.00"), Decimal("1.00"))}
 
 
 def test_old_tax_notice_layout_and_missing_table_stay_honest():
@@ -779,3 +786,95 @@ Neuer Saldo 06.01.2026 92,94"""
  assert len(result.events)==1
  assert result.events[0].cash_movements[0].amount==Decimal("-0.67")
  assert not result.events[0].fee_events
+
+
+# 4.57: Änderung Freistellungsauftrag – nachträglich in Anspruch genommener Freistellungsauftrag, Steuer wird erstattet.
+FSA_CHANGE = """comdirect
+Steuerliche Behandlung: Änderung Freistellungsauftrag vom 03.01.2026
+Zu Ihren Gunsten vor Steuern:
+EUR 0,00
+Steuerbemessungsgrundlage vor Verlustverrechnung
+EUR 0,00
+in Anspruch genommener Freistellungsauftrag
+EUR 0,72
+Steuerbemessungsgrundlage nach Verlustverrechnung
+EUR -0,72
+Kapitalertragsteuer
+EUR 0,18
+Solidaritätszuschlag
+EUR 0,00
+Kirchensteuer
+EUR 0,00
+erstattete Steuern
+EUR 0,18
+Zu Ihren Gunsten nach Steuern:
+EUR 0,18
+Die Gutschrift erfolgt mit Valuta 05.12.2026 auf Konto EUR mit der IBAN DE00 0000 0000 0000 0000 01
+"""
+
+
+def test_exemption_order_change_is_a_tax_refund_notice_without_cash_4_57():
+    plugin = ComdirectPlugin(); source = PdfDocument("fsa", "f" * 64, (PdfPage(1, FSA_CHANGE),))
+    detection = plugin.detect(source)[0]
+    assert detection.handler_id == "freistellungsauftrag_aenderung"
+    event, = plugin.parse(source, detection).events
+    tax, = event.tax_events
+    assert event.kind == "TAX_NOTICE" and not event.cash_movements and not event.security_movements
+    assert tax.kind == "TAX_REFUND"
+    assert {c.kind: c.amount for c in tax.components}["CAPITAL_GAINS_TAX"] == Decimal("0.18")
+    assert tax.actually_withheld_tax == Decimal("-0.18")  # Erstattung
+    assert tax.exemption_order_used == Decimal("0.72")
+    assert (tax.taxable_amount, tax.tax_year, tax.accrual_date, tax.value_date) == (
+        Decimal("-0.72"), 2026, date(2026, 1, 3), date(2026, 12, 5))
+
+
+# 4.58: Steuermitteilung zur Neuabrechnung („Geschäftsvorgang Nr. …“), z. B. nach Storno einer Dividende.
+BUSINESS_CASE = """comdirect
+Steuerliche Behandlung: Geschäftsvorgang Nr. 12ABC345DEF678 vom 13.06.2026
+Stk. 10,000 MUSTER AG DIV.CASH , WKN / ISIN: A3MQQ1 / DE000A3MQQ17
+Zu Ihren Gunsten vor Steuern:
+EUR 6,60
+Steuerbemessungsgrundlage
+EUR 0,00
+Kapitalertragsteuer
+EUR 0,00
+Solidaritätszuschlag
+EUR 0,00
+abgeführte Steuern
+EUR 0,00
+Zu Ihren Gunsten nach Steuern:
+EUR 6,60
+Die Gutschrift erfolgt mit Valuta 13.06.2026 auf Konto EUR mit der IBAN DE00 0000 0000 0000 0000 01
+"""
+
+
+def test_business_case_tax_notice_is_read_like_other_tax_notices_4_58():
+    plugin = ComdirectPlugin(); source = PdfDocument("gv", "e" * 64, (PdfPage(1, BUSINESS_CASE),))
+    detection = plugin.detect(source)[0]
+    assert detection.handler_id == "geschaeftsvorgang_steuer"
+    event, = plugin.parse(source, detection).events
+    tax, = event.tax_events
+    assert event.kind == "TAX_NOTICE" and not event.cash_movements
+    assert (event.security_isin, tax.gross_income, tax.actually_withheld_tax, tax.value_date) == (
+        "DE000A3MQQ17", Decimal("6.60"), Decimal("0.00"), date(2026, 6, 13))
+
+
+def test_trade_note_with_business_case_tax_section_stays_a_purchase_0_32_1():
+    """Korpusbefund 24. November 2026: Xetra-Gold-Kaufabrechnungen tragen den Steuerabschnitt „Geschäftsvorgang Nr.“."""
+    text = "comdirect\nWertpapierkauf\n" + BUSINESS_CASE.replace("comdirect\n", "")
+    detection = ComdirectPlugin().detect(PdfDocument("gv-kauf", "f" * 64, (PdfPage(1, text),)))[0]
+    assert detection.handler_id == "wertpapierkauf"
+
+
+def test_prior_year_tax_correction_without_title_reads_year_state_as_loss_offset_4_55():
+    """Steuerkorrektur Vorjahr („Ermittelte Differenz Steuerbemessungsgrundlage“, ohne „Steuerliche Behandlung“)."""
+    text = (TAX_NOTICE_0108.replace("Steuerliche Behandlung: Ausländische Investment-Ausschüttung vom 18.02.2026",
+                                    "Datum: 21.08.2026\nAusländische Investment-Ausschüttung vom 21.08.2026\n"
+                                    "Ermittelte Differenz Steuerbemessungsgrundlage\nEUR -1,38"))
+    source = PdfDocument("korrektur", "9" * 64, (PdfPage(1, text),))
+    plugin = ComdirectPlugin()
+    detection = plugin.detect(source)[0]
+    result = plugin.parse(source, detection)
+    assert detection.handler_id == "steuerkorrektur" and result.events[0].kind == "TAX_NOTICE"
+    offset, = result.loss_offsets
+    assert offset.tax_year == 2026 and offset.source.value == "TAX_NOTICE_STATE"

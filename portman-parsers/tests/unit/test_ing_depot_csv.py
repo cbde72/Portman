@@ -45,6 +45,8 @@ def test_export_is_complete_snapshot_with_purchase_and_market_values():
     basf, apple = snapshot.positions
     assert (basf.security_id.value, basf.quantity.value, basf.market_value.value) == ("DE000BASF111", Decimal("2.5"), Decimal("125"))
     assert (basf.purchase_value.value, basf.gain_loss.value, basf.price.value) == (Decimal("100"), Decimal("25"), Decimal("50"))
+    assert (basf.entry_price.value, basf.entry_price_currency.value, basf.price_currency.value) == (
+        Decimal("40"), "EUR", "EUR")
     assert basf.price_date.value == date(2026, 11, 3)
     assert apple.security_name.value == "APPLE INC. DL-,00001"
     assert apple.price_date.value == date(2026, 10, 30)
@@ -66,6 +68,14 @@ def test_spreadsheet_serial_price_date_stays_unknown():
     assert isinstance(result.depot_snapshots[0].positions[1].price_date.value, MissingValue)
 
 
+def test_missing_optional_entry_price_does_not_reject_position():
+    text = EXPORT.replace(",2.5,Stück,40,EUR,100,", ",2.5,Stück,,,100,")
+    _document, result = parse(text)
+    position = result.depot_snapshots[0].positions[0]
+    assert isinstance(position.entry_price.value, MissingValue)
+    assert result.depot_snapshots[0].completeness.value == SnapshotCompleteness.COMPLETE
+
+
 def test_shifted_columns_are_rejected_without_values():
     text = EXPORT.replace("Depotübersicht vom 03.11.2026 21:34,", "Depotbewertung,vom,03.11.2026,21:34,").replace(
         "BASF SE NA O.N.,2.5", "BASF,SE,NA,O.N.,2.5")
@@ -79,6 +89,15 @@ def test_total_mismatch_keeps_completeness_unknown():
     snapshot = result.depot_snapshots[0]
     assert isinstance(snapshot.completeness.value, MissingValue)
     assert [item.code for item in result.issues] == ["ING_CSV_SUMME_ABWEICHEND"]
+
+
+def test_purchase_currency_mismatch_prevents_completeness_and_price_currency_is_independent():
+    text = EXPORT.replace(",40,EUR,100,EUR,50,EUR", ",40,USD,100,USD,50,USD")
+    _document, result = parse(text)
+    snapshot = result.depot_snapshots[0]
+    assert isinstance(snapshot.completeness.value, MissingValue)
+    assert snapshot.positions[0].price_currency.value == "USD"
+    assert snapshot.positions[0].market_value_currency.value == "EUR"
 
 
 def test_unrecognized_line_keeps_completeness_unknown():

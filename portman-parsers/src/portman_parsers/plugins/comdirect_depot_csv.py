@@ -22,7 +22,7 @@ HEADER = re.compile(r"(?m)^St.ck ?/ ?Nom(?:\.|inale),")
 CUSTOMER = re.compile(r"(?m)^Kundennummer: ?,(\d{3}) (\d{6,10})(?:,|$)")
 COLUMNS = {
     "quantity": r"St.ck ?/ ?Nom(?:\.|inale)", "name": r"Bezeichnung", "wkn": r"WKN", "type": r"Typ",
-    "currency": r"W.hrung", "price": r"Akt\. Kurs|Aktueller Kurs", "value": r"Wert in EUR", "cost": r"Kaufwert in EUR",
+    "currency": r"W.hrung", "price": r"Akt\. Kurs|Aktueller Kurs", "entry_price": r"Kaufkurs in EUR", "value": r"Wert in EUR", "cost": r"Kaufwert in EUR",
     "isin": r"ISIN", "price_day": r"Datum",
 }
 REQUIRED = ("quantity", "name", "wkn", "value", "cost")
@@ -90,7 +90,9 @@ def parse(document, metadata):
               header_ev, IssueSeverity.ERROR)
         return result()
 
-    totals = {row[0]: (line, row) for line, row in rows if row and row[0] in {"Depotwert", "Kaufwert"}}
+    total_rows = [(line, row) for line, row in rows if row and row[0] in {"Depotwert", "Kaufwert"}]
+    totals = {row[0]: (line, row) for line, row in total_rows}
+    duplicate_totals = len(totals) != len(total_rows)
     total_text = totals["Depotwert"][1][2] if "Depotwert" in totals and len(totals["Depotwert"][1]) > 2 else ""
     german = "," in total_text
     pattern = GERMAN if german else DOT
@@ -132,14 +134,17 @@ def parse(document, metadata):
         def pdf(value, row_ev=row_ev):
             return FieldValue.from_pdf(value, page.number, row_ev)
 
-        wkn, isin, name, quantity, value, cost, price, currency, price_day = fields
+        wkn, isin, name, quantity, value, cost, price, currency, price_day, entry_price = fields
         positions.append(DepotPosition(
             stable_id("position", depot_id, isin or wkn), pdf(isin or wkn), pdf(quantity), security_name=pdf(name),
             market_value=pdf(value), currency=pdf("EUR"), market_value_currency=pdf("EUR"),
             price=pdf(price) if price is not None else FieldValue.unknown(),
+            price_currency=pdf(currency) if price is not None and currency else FieldValue.unknown(),
             price_date=pdf(price_day) if price_day else FieldValue.unknown(),
             purchase_value=pdf(cost) if cost is not None else FieldValue.unknown(),
             purchase_value_currency=pdf("EUR") if cost is not None else FieldValue.unknown(),
+            entry_price=pdf(entry_price) if entry_price is not None else FieldValue.unknown(),
+            entry_price_currency=pdf("EUR") if entry_price is not None else FieldValue.unknown(),
             security_wkn=pdf(wkn) if isin else FieldValue.unknown(),
         ))
 
@@ -152,8 +157,9 @@ def parse(document, metadata):
         return result((depot,))
 
     total_value, total_currency, completeness = FieldValue.unknown(), FieldValue.unknown(), FieldValue.unknown()
-    if set(totals) != {"Depotwert", "Kaufwert"}:
-        issue("COMDIRECT_CSV_GESAMTWERT_FEHLT", "Depotwert oder Kaufwert fehlt; Vollständigkeit bleibt unbekannt", date_ev)
+    if set(totals) != {"Depotwert", "Kaufwert"} or duplicate_totals:
+        total_line = next((line for line, row in total_rows if row[0] in {"Depotwert", "Kaufwert"}), date_line)
+        issue("COMDIRECT_CSV_GESAMTWERT_FEHLT", "Depotwert oder Kaufwert fehlt oder ist doppelt ausgewiesen; Vollständigkeit bleibt unbekannt", ev("depot_total", total_line))
     else:
         value_line, value_row = totals["Depotwert"]
         cost_line, cost_row = totals["Kaufwert"]
@@ -193,7 +199,8 @@ def _position(row, columns, number):
     if cost is None and cost_text not in UNKNOWN_VALUES:
         return None
     currency = cell("currency")
-    price = number(cell("price")) if currency == "EUR" else None
+    price = number(cell("price"))
+    entry_price = number(cell("entry_price"))
     isin = cell("isin")
     return (wkn, isin if valid_isin(isin) else None, name, quantity, value, cost, price, currency or None,
-            _day(cell("price_day")))
+            _day(cell("price_day")), entry_price)

@@ -40,6 +40,9 @@ def test_registry_trade_preserves_cash_security_fee_tax_and_idempotency():
     assert (detection.handler_id, event.kind, event.event_date.isoformat()) == ("wertpapierabrechnung", "BUY", "2026-07-01")
     assert event.cash_movements[0].amount == Decimal("-146.00")
     assert event.cash_movements[0].status is CashStatus.EXPECTED
+    assert event.cash_movements[0].status_evidence_ids == event.cash_movements[0].evidence_ids
+    assert event.cash_movements[0].value_date.isoformat() == "2026-07-03"
+    assert event.cash_movements[0].value_date_evidence_ids
     assert event.security_movements[0].quantity == Decimal("2")
     assert event.fee_events[0].amount == Decimal("1.00")
     assert event.tax_events[0].actually_withheld_tax == Decimal("25.00")
@@ -86,6 +89,31 @@ Depotwert 500,00 EUR
     with pytest.raises(ValueError, match="Positionssumme"):
         changed = document(text.replace("Depotwert 500,00", "Depotwert 501,00"), "changed")
         plugin.parse(changed, plugin.detect(changed)[0])
+
+
+def test_snapshot_position_without_price_is_kept_with_unknown_value_4_62():
+    """4.62: „Kurs nicht vorhanden“ – Stückzahl belegt, Kurswert unbekannt, Depotwert ohne diese Position."""
+    text = """Baader Bank AG
+Depot-Nr.: 1234567890
+Depotauszug per 31.12.2025
+Stück 10 WKN: BASF11 EUR 50,000 500,00 EUR
+ISIN: DE000BASF111
+BASF SE
+Stück 17,53 WKN: 918422 Kurs nicht vorhanden
+ISIN: US67066G1040
+NVIDIA Corp.
+Depotwert 500,00 EUR
+"""
+    plugin = BaaderPlugin()
+    source = document(text, "ohne-kurs")
+    snapshot = plugin.parse(source, plugin.detect(source)[0]).depot_snapshots[0]
+    assert [(p.security_id.value, p.quantity.value) for p in snapshot.positions] == [
+        ("DE000BASF111", Decimal("10")), ("US67066G1040", Decimal("17.53"))]
+    assert snapshot.positions[1].market_value.value == MissingValue.UNKNOWN
+    assert snapshot.completeness.value == "COMPLETE"
+    with pytest.raises(ValueError, match="unbekanntem Format"):
+        broken = document(text.replace("Kurs nicht vorhanden", "Kurs folgt"), "unbekannt")
+        plugin.parse(broken, plugin.detect(broken)[0])
 
 
 def test_dividend_reversal_is_read_without_guessed_original_link():
@@ -304,3 +332,202 @@ Zu Lasten Konto 1234567005 Valuta: 02.01.2026 EUR 1,05
     assert excerpts[tax.accrual_date_evidence_ids[0]].startswith("Zahltag:")
     assert tax.booking_date is MissingValue.UNKNOWN
     assert not [issue for issue in validate_parsed_document(result) if issue.severity.value == "ERROR"]
+
+
+STATEMENT_VERTICAL = """Baader Bank AG Musterstraße 1 85716 Unterschleißheim
+Konto-Nr.: 1234567005
+IBAN: DE00 7003 3100 1234 5670 05
+Perioden-Kontoauszug: EUR-Konto
+Periodenauszugs-Nr. 026001
+Erläuterungen
+Buchungstag
+Valuta
+Gutschrift
+100,00
+Belastung
+in EUR
+in EUR
+Kontostand in EUR am 31.05.2026
+01.06.2026
+01.06.2026
+250,00
+Gutschrift
+Max Muster
+DE00500105170000000000
+Einlage
+Vorgangs-Nr.: 900000001
+02.06.2026
+04.06.2026
+Kauf
+120,00
+-
+BASF SE NA O.N.
+ISIN DE000BASF111
+STK 2
+Vorgangs-Nr.: WWUM 00000012345
+05.06.2026
+03.06.2026
+0,39
+Coupons/Dividende
+BASF SE NA O.N.
+ISIN DE000BASF111
+STK 2
+Vorgangs-Nr.: WWEK 00000777
+06.06.2026
+06.06.2026
+Krypto Kauf
+24,99
+-
+KRY 000000000001
+Bitcoin STK 0,0004
+Vorgangs-Nr.: A
+Übertrag:
+205,40
+Seite 1/2
+"""
+STATEMENT_ROWS = """Perioden-Kontoauszug: EUR-Konto
+Fortsetzung: Konto-Nr.: 1234567005
+Buchungstag Erläuterungen Valuta Belastung Gutschrift
+Übertrag: 205,40
+in EUR in EUR
+08.06.2026 Steuerausgleich 08.06.2026 0,14 - Vorgangs-Nr.: AASE 10000001
+09.06.2026 Verkauf 11.06.2026 60,00 BASF SE NA O.N.
+ISIN DE000BASF111
+STK 1 -
+Vorgangs-Nr.: WWUM 00000012399
+Kontostand in EUR am 30.06.2026 265,26
+Seite 2/2
+"""
+
+
+def statement_document():
+    return PdfDocument("baader-konto", "b" * 64, (PdfPage(1, STATEMENT_VERTICAL), PdfPage(2, STATEMENT_ROWS)), "baader-konto.pdf")
+
+
+def test_period_statement_books_actual_rows_from_both_text_layouts_4_60():
+    source = statement_document()
+    registry = default_registry()
+    detection = registry.select(source)
+    result = registry.parse(source, detection)
+    validate_parsed_document(result)
+    assert detection.handler_id == "periodenkontoauszug"
+    rows = [(e.event_date.isoformat(), e.cash_movements[0].value_date.isoformat(), e.cash_movements[0].amount,
+             e.cash_movements[0].movement_type.value, None if isinstance(e.bank_reference, MissingValue) else e.bank_reference,
+             None if isinstance(e.security_isin, MissingValue) else e.security_isin) for e in result.events]
+    assert rows == [
+        ("2026-06-01", "2026-06-01", Decimal("250.00"), "DEPOSIT", "900000001", None),
+        ("2026-06-02", "2026-06-04", Decimal("-120.00"), "SECURITY_BUY", "12345", "DE000BASF111"),
+        ("2026-06-05", "2026-06-03", Decimal("0.39"), "DIVIDEND_CREDIT", "777", "DE000BASF111"),
+        ("2026-06-06", "2026-06-06", Decimal("-24.99"), "OTHER", None, None),
+        ("2026-06-08", "2026-06-08", Decimal("-0.14"), "TAX_DEBIT", "10000001", None),
+        ("2026-06-09", "2026-06-11", Decimal("60.00"), "SECURITY_SELL", "12399", "DE000BASF111"),
+    ]
+    assert all(e.cash_movements[0].status == CashStatus.ACTUAL for e in result.events)
+    balances = {b.balance_type.value: (b.as_of.value.isoformat(), b.amount.value) for b in result.account_balances}
+    assert balances == {"opening": ("2026-05-31", Decimal("100.00")), "closing": ("2026-06-30", Decimal("265.26"))}
+    opening, closing = balances["opening"][1], balances["closing"][1]
+    assert opening + sum(e.cash_movements[0].amount for e in result.events) == closing
+    assert result.accounts[0].iban.value == "DE00700331001234567005"
+    assert "Max Muster" in result.events[0].purpose and "Kauf BASF SE NA O.N." in result.events[1].purpose
+
+
+def test_daily_statement_has_its_own_handler_and_detection_needs_title_4_60():
+    text = STATEMENT_VERTICAL.replace("Perioden-Kontoauszug", "Tageskontoauszug").split("Übertrag:")[0] + "Kontostand in EUR am 06.06.2026\n480,40\n"
+    source = PdfDocument("baader-tag", "c" * 64, (PdfPage(1, text),), "baader-tag.pdf")
+    registry = default_registry()
+    detection = registry.select(source)
+    assert detection.handler_id == "tageskontoauszug"
+    result = registry.parse(source, detection)
+    validate_parsed_document(result)
+    assert len(result.events) == 4
+    assert BaaderPlugin().detect(document(text.replace("Tageskontoauszug: EUR-Konto", "Kontoübersicht"))) == ()
+
+
+def test_statement_without_closing_balance_is_rejected_4_60():
+    source = PdfDocument("baader-kaputt", "d" * 64, (PdfPage(1, STATEMENT_VERTICAL),), "baader-kaputt.pdf")
+    with pytest.raises(ValueError, match="Endsaldo"):
+        BaaderPlugin().parse(source, default_registry().select(source))
+
+
+ACTION_SPLIT = """Baader Bank AG
+Depot-Nr.: 1234567001
+Vorgangs-Nr.: 30000001
+Referenz-Nr.: 580000001
+Buchungsanzeige
+Split
+Ausbuchung aus Depot 1234567001 per 10.06.2026
+Nominale ISIN: US0378331005 WKN: 865985
+STK 1,75 Muster Corp.
+Einbuchung in Depot 1234567001 per 10.06.2026
+Nominale ISIN: US0378331005 WKN: 865985
+STK 17,50 Muster Corp.
+Verhältnis: 1 : 10
+"""
+ACTION_BONUS = """Baader Bank AG
+Depot-Nr.: 1234567001
+Referenz-Nr.: 790000001
+Buchungsanzeige
+KapitalveränderungBonusaktien
+Ex-Tag: 10.06.2026
+Nominale ISIN: WKN:A0M4W9
+STK 7 Muster Co. Ltd.
+EinbuchunginDepot1234567001per10.06.2026
+Nominale ISIN: WKN:A0M4W9
+STK 8,40 Muster Co. Ltd.
+Verhältnis: 10:12
+"""
+
+
+def parse_action(text, identity):
+    source = document(text, identity)
+    registry = default_registry()
+    detection = registry.select(source)
+    result = registry.parse(source, detection)
+    validate_parsed_document(result)
+    return detection, result.events[0]
+
+
+def test_split_books_net_addition_with_ratio_of_additional_shares_4_61():
+    detection, event = parse_action(ACTION_SPLIT, "split")
+    details = event.corporate_action_details
+    assert (detection.handler_id, event.kind, event.event_date.isoformat()) == ("kapitalmassnahme", "STOCK_SPLIT", "2026-06-10")
+    assert [(m.security_id, m.quantity) for m in event.security_movements] == [("US0378331005", Decimal("15.75"))]
+    assert (details.ratio_held, details.ratio_received, details.record_date.isoformat()) == (Decimal("1"), Decimal("9"), "2026-06-10")
+
+
+def test_bonus_shares_without_word_spacing_use_wkn_when_isin_is_missing_4_61():
+    _detection, event = parse_action(ACTION_BONUS, "bonus")
+    assert [(m.security_id, m.quantity) for m in event.security_movements] == [("A0M4W9", Decimal("8.40"))]
+    assert (event.corporate_action_details.ratio_held, event.corporate_action_details.ratio_received) == (Decimal("10"), Decimal("12"))
+    assert event.security_isin == MissingValue.UNKNOWN and event.security_wkn == "A0M4W9"
+
+
+def test_cost_adjustment_notice_and_storno_carry_no_shares_4_61():
+    for title in ("NeuabrechnungmitAnschaffungskosten", "AnpassungsteuerlicherAnschaffungskosten STORNO"):
+        text = ACTION_BONUS.replace("KapitalveränderungBonusaktien", title).replace("Verhältnis: 10:12", "Verhältnis: 10:8").replace("8,40", "5,60")
+        _detection, event = parse_action(text, "notice")
+        assert (event.kind, event.security_movements, event.cash_movements) == ("CORPORATE_ACTION_NOTICE", (), ())
+
+
+def test_inconsistent_split_quantities_are_rejected_4_61():
+    source = document(ACTION_SPLIT.replace("STK 17,50", "STK 17,00"), "split-falsch")
+    with pytest.raises(ValueError, match="Verhältnis"):
+        BaaderPlugin().parse(source, default_registry().select(source))
+
+
+def test_further_dividend_titles_use_the_dividend_handler_4_61():
+    text = """Baader Bank AG
+Depot-Nr.: 1234567001
+Referenz-Nr.: 960000001
+Dividende AbzStEntModG
+Ex-Tag: 13.02.2026
+Nominale ISIN: DE0006766504 WKN: 676650 Ausschüttung
+STK 4,024 Muster AG EUR 1,60 p.STK
+Zahltag: 17.02.2026
+Bruttobetrag EUR 6,44
+Kapitalertragsteuer EUR 1,61 -
+Solidaritätszuschlag EUR 0,08 -
+Zu Gunsten Konto 1234567005 Valuta: 17.02.2026 EUR 4,75
+"""
+    detection, event = parse_action(text, "dividende-neu")
+    assert (detection.handler_id, event.kind, event.cash_movements[0].amount) == ("dividende", "DIVIDEND", Decimal("4.75"))

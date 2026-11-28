@@ -145,7 +145,8 @@ class ComdirectPPPlugin:
             cash = (CashMovement(stable_id("cash", event_id), event_id,
                                  _decimal(settlement.group("amount")) * sign,
                                  settlement.group("currency"), CashStatus.EXPECTED,
-                                 evidence_ids=(event_evidence,), movement_type=movement_type),)
+                                 evidence_ids=(event_evidence,), status_evidence_ids=(event_evidence,),
+                                 movement_type=movement_type),)
         securities = ()
         if side in {"BUY", "SELL", "REDEMPTION"} and isin and shares is not None:
             quantity = shares if side == "BUY" else -shares if side in {"SELL", "REDEMPTION"} else shares
@@ -242,7 +243,8 @@ class ComdirectPPPlugin:
             seen.add(key)
             movement_type = CashMovementType.FEE_DEBIT if re.search(r"Entgelt|Geb.hr|Provision", description, re.I) else CashMovementType.TAX_DEBIT if re.search(r"Steuer", description, re.I) else CashMovementType.OTHER
             cash = CashMovement(stable_id("cash", eid), eid, amount * sign, currency,
-                                CashStatus.ACTUAL, evidence_ids=(row_evidence,), movement_type=movement_type)
+                                CashStatus.ACTUAL, evidence_ids=(row_evidence,),
+                                status_evidence_ids=(row_evidence,), movement_type=movement_type)
             events.append(FinancialEvent(eid, document.document_id, "CASH_BOOKING", _date(match.group("date")),
                                          (cash,), evidence_ids=(row_evidence,)))
         return self._result(document, detection, evidence, tuple(events), tuple(issues))

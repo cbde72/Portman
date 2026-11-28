@@ -184,5 +184,5 @@ def test_schema_1_16_position_gets_unknown_wkn():
     from portman_parsers.api import normalize_result_payload
     normalized = normalize_result_payload({"schema_version": "1.16.0",
                                            "depot_snapshots": [{"positions": [{"security_id": {"value": "DE000BASF111"}}]}]})
-    assert normalized["schema_version"] == "1.19.0"
+    assert normalized["schema_version"] == "1.23.0"
     assert normalized["depot_snapshots"][0]["positions"][0]["security_wkn"]["value"] == "UNKNOWN"

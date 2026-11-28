@@ -13,14 +13,15 @@ from typing import Any, Mapping
 from .accounts import Account, AccountBalance, AccountSection
 from .depots import Depot, DepotAccountLink, DepotSnapshot
 from .events import AdvanceTaxCalculation, AdvanceTaxCarryforward, FinancialEvent, PositionSnapshot
+from .loss_offsets import LossOffsetStatement
 from .evidence import Evidence
 from .issues import Issue, IssueNature, IssueSeverity
 from .values import FieldValue, MissingValue
 
 
-SCHEMA_VERSION = "1.19.0"
+SCHEMA_VERSION = "1.23.0"
 LEGACY_SCHEMA_VERSIONS = frozenset({"1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0",
-                                    "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0"})
+                                    "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0"})
 
 
 def _section_id(document_id: str, identity: str) -> str:
@@ -144,6 +145,11 @@ def normalize_result_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
             event.setdefault("value_date_evidence_ids", [])
             event.setdefault("reversal_details", None)
             event.setdefault("transfer_details", None)
+            event.setdefault("corporate_action_details", None)
+            if isinstance(event["corporate_action_details"], dict):
+                # 4.59 (Schema 1.21.0): Zielwertpapier eines Umtauschs; ältere Nutzlasten kennen es nicht.
+                event["corporate_action_details"].setdefault("target_security_wkn", MissingValue.UNKNOWN.value)
+                event["corporate_action_details"].setdefault("target_security_evidence_ids", [])
             event.setdefault("related_bank_reference", MissingValue.UNKNOWN.value)
             event.setdefault("related_bank_reference_evidence_ids", [])
             for trade in event.get("trades", ()):
@@ -252,6 +258,8 @@ class ParsedDocument:
     depot_account_links: tuple[DepotAccountLink, ...] = ()
     tax_calculations: tuple[AdvanceTaxCalculation, ...] = ()
     tax_carryforwards: tuple[AdvanceTaxCarryforward, ...] = ()
+    # 4.55 (Schema 1.22.0): Verlustverrechnung bzw. Steuerausgleich, bankneutral.
+    loss_offsets: tuple[LossOffsetStatement, ...] = ()
     account_sections: tuple[AccountSection, ...] = ()
     section_unconsumed_evidence_ids: tuple[str, ...] = ()
     section_unconsumed_lines: tuple[tuple[str, str], ...] = ()
@@ -264,6 +272,7 @@ class ParsedDocument:
             object.__setattr__(self, name, tuple(getattr(self, name)))
         object.__setattr__(self, "tax_calculations", tuple(self.tax_calculations))
         object.__setattr__(self, "tax_carryforwards", tuple(self.tax_carryforwards))
+        object.__setattr__(self, "loss_offsets", tuple(self.loss_offsets))
         object.__setattr__(self, "attributes", MappingProxyType(dict(sorted(self.attributes.items()))))
         object.__setattr__(self, "account_sections", tuple(self.account_sections))
         object.__setattr__(self, "section_unconsumed_evidence_ids", tuple(dict.fromkeys(self.section_unconsumed_evidence_ids)))

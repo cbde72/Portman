@@ -472,8 +472,31 @@ def test_interim_depot_statement_per_date_is_a_snapshot_4_41():
     snapshot, = result.depot_snapshots
     assert snapshot.as_of.value.isoformat() == "2026-06-30"
     assert snapshot.completeness.value == SnapshotCompleteness.COMPLETE
-    missing_price = text.replace("Gesamtkurswert", "1,00 Stück Muster AG Kurs fehlt\nISIN (WKN): DE0007164600 (716460)\nGesamtkurswert").replace(
-        "Anzahl Posten: 1", "Anzahl Posten: 2")
-    unknown = parse_statement(source(missing_price, "ing-depotauszug-lucke"))
+    unrecognized = text.replace("Gesamtkurswert", "1,00 Stück Muster AG ohne erkennbares Layout\nISIN (WKN): DE0007164600 (716460)\n"
+                                "Gesamtkurswert").replace("Anzahl Posten: 1", "Anzahl Posten: 2")
+    unknown = parse_statement(source(unrecognized, "ing-depotauszug-lucke"))
     assert unknown.depot_snapshots[0].completeness.value is not SnapshotCompleteness.COMPLETE
     assert any(issue.code == "ING_POSITIONSZEILE_UNERKANNT" for issue in unknown.issues)
+
+
+MISSING_PRICE = "30 Stück Muster AG Kurs fehlt\nInhaber-Bezugsrechte\nISIN (WKN): DE0007164600 (716460)\nLetzte Fälligkeit: 10.07.2026\n"
+
+
+def test_statement_position_without_price_is_counted_with_unknown_value_4_52():
+    """4.52: „Kurs fehlt“ – Stückzahl belegt, Kurs/Kurswert unbekannt; vollständig über Summe und Postenanzahl."""
+    text = STATEMENT.replace("Gesamtkurswert", MISSING_PRICE + "Gesamtkurswert").replace("Anzahl Posten: 1", "Anzahl Posten: 2")
+    result = parse_statement(source(text, "ing-kurs-fehlt"))
+    snapshot, = result.depot_snapshots
+    assert snapshot.completeness.value == SnapshotCompleteness.COMPLETE
+    assert not result.issues
+    rights = next(p for p in snapshot.positions if p.security_id.value == "DE0007164600")
+    assert rights.quantity.value == Decimal("30")
+    assert rights.security_name.value == "Muster AG"
+    assert all(isinstance(item.value, MissingValue) for item in (rights.market_value, rights.price, rights.currency, rights.price_date))
+    excerpts = {item.evidence_id: item.excerpt for item in result.evidence}
+    assert excerpts[rights.quantity.evidence_ids[0]] == "30 Stück Muster AG Kurs fehlt"
+    # Ohne Postenanzahl bleibt die Liste unbelegt; eine abweichende Anzahl wird wie bisher abgelehnt.
+    snapshot = parse_statement(source(text.replace("Anzahl Posten: 2\n", ""), "ing-kurs-fehlt-ohne-anzahl")).depot_snapshots[0]
+    assert snapshot.completeness.value is not SnapshotCompleteness.COMPLETE
+    with pytest.raises(ValueError):
+        parse_statement(source(text.replace("Anzahl Posten: 2", "Anzahl Posten: 3"), "ing-kurs-fehlt-anzahl"))

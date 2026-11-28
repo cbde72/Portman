@@ -139,13 +139,15 @@ def metadata_registry() -> PluginRegistry:
 
 
 def default_registry() -> PluginRegistry:
-    from portman_parsers.plugins import BaaderPlugin, BankOfScotlandPlugin, ComdirectPlugin, ComdirectFinanzreportPlugin, ComdirectPPPlugin, FnzFinvestoPlugin, DekaQuartalsberichtPlugin, IngPlugin
+    from portman_parsers.plugins import BaaderPlugin, BankOfScotlandPlugin, ComdirectPlugin, ComdirectFinanzreportPlugin, ComdirectPPPlugin, FnzFinvestoPlugin, DekaQuartalsberichtPlugin, IngPlugin, PbbDirektPlugin
     registry = PluginRegistry()
     for metadata in APPROVED_PLUGINS:
         if metadata.plugin_id == "baader.pdf":
             plugin = BaaderPlugin()
         elif metadata.plugin_id == "user.bank-of-scotland-kontoauszug":
             plugin = BankOfScotlandPlugin()
+        elif metadata.plugin_id == "user.pbb-direkt":
+            plugin = PbbDirektPlugin()
         elif metadata.plugin_id == "user.deka-quartalsbericht":
             plugin = DekaQuartalsberichtPlugin()
         elif metadata.plugin_id == "fnz.finvesto":

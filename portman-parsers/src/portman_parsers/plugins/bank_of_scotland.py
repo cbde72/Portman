@@ -2,7 +2,6 @@
 
 from datetime import datetime
 from decimal import Decimal
-from itertools import product
 import re
 
 from portman_parsers.api import (
@@ -19,6 +18,8 @@ DATE = r"\d{2}\.\d{2}\.\d{4}"
 AMOUNT = r"(?:\d{1,3}(?:\.\d{3})*|\d+),\d{2}"
 HEADER = re.compile(r"Buchungstag\s+Wertstellung\s+Beschreibung\s+(?:Soll|Belastungen)\s+(?:Haben|Gutschriften)", re.I)
 ROW = re.compile(rf"^\s*(?P<booked>{DATE})\s+(?P<value>{DATE})\s+(?P<body>.*?)\s+(?P<amount>{AMOUNT})\s*$")
+ROW_START = re.compile(rf"^\s*{DATE}\s+{DATE}(?:\s+|$)")
+TOTALS = re.compile(rf"Gesamtsummen?\s+in\s+Euro:\s*(?P<debit>{AMOUNT})\s+(?P<credit>{AMOUNT})", re.I)
 OLD = re.compile(rf"Alter\s+Saldo:\s*(?P<value>-?{AMOUNT})", re.I)
 NEW = re.compile(rf"Neuer\s+Saldo:\s*(?P<value>-?{AMOUNT})", re.I)
 STATEMENT_DATE = re.compile(rf"Datum:\s*(?P<value>{DATE})", re.I)
@@ -50,6 +51,19 @@ def _money(value: str) -> Decimal:
     return Decimal(value.replace(".", "").replace(",", "."))
 
 
+def _sign_hint(description: str) -> int | None:
+    value = description.casefold()
+    if re.search(r"überweisung.*referenzkonto|lastschrift|kap\.ertr\.st\.", value):
+        return -1
+    if "einzug referenzkonto" in value or "prämie" in value:
+        return 1
+    if re.search(r"zins|gutschrift|einlage|bonuszins|habenzins", value):
+        return 1
+    if re.search(r"steuer|kapst|abgeltung|soli|solidarit|kirchensteuer|gebühr|entgelt", value):
+        return -1
+    return None
+
+
 def _rate(value: str) -> Decimal:
     if "," in value:
         return Decimal(value.replace(".", "").replace(",", "."))
@@ -58,6 +72,80 @@ def _rate(value: str) -> Decimal:
 
 def _field(value, page, evidence):
     return FieldValue.from_pdf(value, page, evidence, review_status=ReviewStatus.UNREVIEWED)
+
+
+# Suchbudget je Auszug. Ein abgebrochener Eindeutigkeitsnachweis liefert keine Vorzeichen.
+MAX_SIGN_STATES = 20_000
+
+
+def _resolve_signs(signs, amounts, delta, debit_total=None):
+    unknown = [i for i, sign in enumerate(signs) if sign is None]
+    target = delta - sum(amount * sign for amount, sign in zip(amounts, signs) if sign is not None)
+    if not unknown:
+        return None if target == 0 else "BALANCE_MISMATCH"
+    if debit_total is not None:
+        # Gedruckte Soll-/Haben-Summen disambiguieren Zeilen, deren PDF-Textextraktion
+        # die Spalten verloren hat. Der Saldo bleibt eine unabhängige Gegenprobe.
+        known_debit = sum(amount for amount, sign in zip(amounts, signs) if sign == -1)
+        remaining_debit = debit_total - known_debit
+        if remaining_debit < 0:
+            return "BALANCE_MISMATCH"
+        states: dict[int, list[tuple[int, ...]]] = {0: [()]}
+        for index in unknown:
+            cents = int(amounts[index] * 100)
+            updated = {value: list(paths) for value, paths in states.items()}
+            for value, paths in states.items():
+                new_value = value + cents
+                for path in paths:
+                    bucket = updated.setdefault(new_value, [])
+                    if len(bucket) < 2:
+                        bucket.append((*path, index))
+            if len(updated) > MAX_SIGN_STATES:
+                return "BOOKING_DIRECTION_LIMIT"
+            states = updated
+        matches = states.get(int(remaining_debit * 100), [])
+        if not matches:
+            return "BALANCE_MISMATCH"
+        if len(matches) > 1:
+            return "BOOKING_DIRECTION_AMBIGUOUS"
+        debit_rows = set(matches[0])
+        for index in unknown:
+            signs[index] = -1 if index in debit_rows else 1
+        return None if sum(amount * sign for amount, sign in zip(amounts, signs)) == delta else "BALANCE_MISMATCH"
+    unknown.sort(key=lambda i: amounts[i], reverse=True)
+    remaining = sum(amounts[i] for i in unknown)
+    if abs(target) > remaining:
+        return "BALANCE_MISMATCH"
+    if amounts[unknown[-1]] > 0 and abs(target) == remaining:
+        for i in unknown:
+            signs[i] = 1 if target > 0 else -1
+        return None
+    if len(unknown) > 64:
+        return "BOOKING_DIRECTION_LIMIT"
+    # Größte Beträge zuerst. Ein Zweig entfällt, sobald die Restsumme nicht ausreicht.
+    stack = [(0, target, remaining, ())]
+    solution = None
+    for _ in range(MAX_SIGN_STATES):
+        if not stack:
+            break
+        depth, needed, rest, path = stack.pop()
+        if abs(needed) > rest:
+            continue
+        if depth == len(unknown):
+            if solution is not None:
+                return "BOOKING_DIRECTION_AMBIGUOUS"
+            solution = path
+            continue
+        amount = amounts[unknown[depth]]
+        for sign in (-1, 1):
+            stack.append((depth + 1, needed - sign * amount, rest - amount, path + (sign,)))
+    if stack:
+        return "BOOKING_DIRECTION_LIMIT"
+    if solution is None:
+        return "BALANCE_MISMATCH"
+    for i, sign in zip(unknown, solution):
+        signs[i] = sign
+    return None
 
 
 class BankOfScotlandPlugin:
@@ -87,9 +175,10 @@ class BankOfScotlandPlugin:
         account_id = stable_id("account", "bank-of-scotland", identity)
         evidence = []
 
-        def ev(field, page, excerpt):
-            item = Evidence(stable_id("evidence", document.document_id, page, field, excerpt),
-                            document.document_id, page, field, excerpt, f"page:{page}",
+        def ev(field, page, excerpt, *, line=None):
+            location = f"page:{page}" if line is None else f"page:{page}:line:{line}"
+            item = Evidence(stable_id("evidence", document.document_id, page if line is None else location, field, excerpt),
+                            document.document_id, page, field, excerpt, location,
                             document.source_hash, self.metadata.plugin_id, detection.handler_id,
                             self.metadata.version)
             evidence.append(item)
@@ -125,29 +214,62 @@ class BankOfScotlandPlugin:
                 if any(ROW.match(line) for line in page.text.splitlines()):
                     raise BankOfScotlandParseError(f"Seite {page.number}: Buchungszeile ohne Tabellenkopf")
                 continue
-            for line_no, line in enumerate(page.text.splitlines(), 1):
-                match = ROW.match(line)
+            has_balance_columns = False
+            pending: tuple[int, str] | None = None
+
+            def flush_pending() -> None:
+                nonlocal pending
+                if pending is None:
+                    return
+                line_no, raw = pending
+                raw = re.sub(r"\s+Seite\s+\d+\s+von\s+\d+\s*$", "", raw, flags=re.I)
+                match = ROW.match(" ".join(raw.split()))
                 if match:
-                    rows.append({**match.groupdict(), "page": page.number, "line": line_no, "raw": line.strip()})
-        if not rows:
-            raise BankOfScotlandParseError("Keine Buchungen erkannt")
+                    sign = None
+                    cells = [cell.strip() for cell in raw.split("\t")]
+                    if has_balance_columns and len(cells) == 5:
+                        if cells[-2:] == [match["amount"], ""]:
+                            sign = -1
+                        elif cells[-2:] == ["", match["amount"]]:
+                            sign = 1
+                    if sign is None:
+                        sign = _sign_hint(match["body"])
+                    rows.append({**match.groupdict(), "sign": sign, "page": page.number,
+                                 "line": line_no, "raw": " ".join(raw.split())})
+                pending = None
+
+            for line_no, line in enumerate(page.text.splitlines(), 1):
+                cells = [cell.strip() for cell in line.split("\t")]
+                if HEADER.search(line):
+                    has_balance_columns = (len(cells) == 5 and
+                                           cells[-2].casefold() in {"soll", "belastungen"} and
+                                           cells[-1].casefold() in {"haben", "gutschriften"})
+                if ROW_START.match(line):
+                    flush_pending()
+                    pending = (line_no, line.strip())
+                elif pending is not None:
+                    if re.search(r"Gesamtsummen?\s+in\s+Euro|\*{3}\s*RECHNUNGSABSCHLUSS", line, re.I):
+                        flush_pending()
+                    elif line.strip():
+                        pending = (pending[0], f"{pending[1]} {line.strip()}")
+            flush_pending()
         opening, closing = _money(old.group("value")), _money(new.group("value"))
         amounts = [_money(row["amount"]) for row in rows]
-        solutions = [signs for signs in product((-1, 1), repeat=len(rows))
-                     if opening + sum((amount * sign for amount, sign in zip(amounts, signs)), Decimal()) == closing]
-        if len(solutions) == 1:
-            selected_signs = solutions[0]
-        else:
-            def inferred_sign(row):
-                value = row["body"].lower()
-                if any(token in value for token in ("gutschrift", "zinsen", "einzahlung", "erstattung")):
-                    return 1
-                return -1
-            selected_signs = tuple(inferred_sign(row) for row in rows)
+        selected_signs = [row["sign"] for row in rows]
+        totals = tuple(TOTALS.finditer(text))
+        debit_total = _money(totals[0]["debit"]) if len(totals) == 1 else None
+        if debit_total is not None and debit_total + _money(totals[0]["credit"]) != sum(amounts):
+            debit_total = None
+        problem = _resolve_signs(selected_signs, amounts, closing - opening, debit_total)
         events, fees, issues = [], [], []
         for index, (row, amount, sign) in enumerate(zip(rows, amounts, selected_signs), 1):
+            row_ev = ev("booking", row["page"], row["raw"], line=row["line"])
+            if sign is None:
+                events.append(FinancialEvent(stable_id("event", document.document_id, "unresolved", index),
+                                             document.document_id, "CASH_BOOKING", _date(row["booked"]),
+                                             evidence_ids=(row_ev,)))
+                continue
             signed = amount * sign
-            row_ev = ev("booking", row["page"], row["raw"])
             description = " ".join(row["body"].split())
             lower = description.lower()
             kind, movement_type = "CASH_BOOKING", CashMovementType.DEPOSIT if sign > 0 else CashMovementType.WITHDRAWAL
@@ -168,8 +290,8 @@ class BankOfScotlandPlugin:
             purpose_matches = tuple(PURPOSE.finditer(row["body"]))
             counterparty = counterparty_matches[0].group("value").strip() if len(counterparty_matches) == 1 else MissingValue.UNKNOWN
             purpose = purpose_matches[0].group("value").strip() if len(purpose_matches) == 1 else MissingValue.UNKNOWN
-            counterparty_evidence = (ev("counterparty", row["page"], row["raw"]),) if counterparty_matches and counterparty is not MissingValue.UNKNOWN else ()
-            purpose_evidence = (ev("purpose", row["page"], row["raw"]),) if purpose_matches and purpose is not MissingValue.UNKNOWN else ()
+            counterparty_evidence = (ev("counterparty", row["page"], row["raw"], line=row["line"]),) if counterparty_matches and counterparty is not MissingValue.UNKNOWN else ()
+            purpose_evidence = (ev("purpose", row["page"], row["raw"], line=row["line"]),) if purpose_matches and purpose is not MissingValue.UNKNOWN else ()
             if len(counterparty_matches) > 1:
                 issues.append(Issue(stable_id("issue", event_id, "counterparty"), "COUNTERPARTY_AMBIGUOUS",
                                     IssueSeverity.WARNING, "Mehrere ausdrücklich markierte Gegenparteien in einer Buchungszeile; Feld bleibt unbekannt.",
@@ -182,7 +304,7 @@ class BankOfScotlandPlugin:
             exchange_rates = ()
             if len(rate_matches) == 1:
                 match_rate = rate_matches[0]
-                rate_evidence = ev("exchange_rate", row["page"], row["raw"])
+                rate_evidence = ev("exchange_rate", row["page"], row["raw"], line=row["line"])
                 exchange_rates = (ExchangeRate(
                     stable_id("exchange-rate", event_id, match_rate.group("base"), match_rate.group("quote"), match_rate.group("rate")),
                     event_id, _rate(match_rate.group("rate")), match_rate.group("base"), match_rate.group("quote"),
@@ -194,7 +316,7 @@ class BankOfScotlandPlugin:
                                     evidence_id=row_ev, event_id=event_id, nature=IssueNature.MISSING_INFORMATION))
             cash = CashMovement(cash_id, event_id, signed, "EUR", CashStatus.ACTUAL,
                                 account_id=account_id, movement_type=movement_type,
-                                evidence_ids=(row_ev,))
+                                evidence_ids=(row_ev,), status_evidence_ids=(row_ev,))
             tax_events = ()
             fee_events = ()
             if kind.startswith("TAX"):
@@ -219,19 +341,25 @@ class BankOfScotlandPlugin:
         statement_date = _date(statement_day.group("value"))
         open_ev = ev("opening_balance", header_page, old.group(0))
         close_ev = ev("closing_balance", header_page, new.group(0))
+        opening_date = min((event.event_date for event in events), default=None)
         balances = (
             AccountBalance(stable_id("balance", account_id, "opening", statement_date), account_id,
-                           _field(min(event.event_date for event in events), header_page, open_ev),
+                           _field(opening_date, header_page, open_ev) if opening_date else FieldValue.unknown(),
                            _field(opening, header_page, open_ev), _field("EUR", header_page, open_ev),
                            FieldValue.manual("opening")),
             AccountBalance(stable_id("balance", account_id, "closing", statement_date), account_id,
                            _field(statement_date, header_page, close_ev), _field(closing, header_page, close_ev),
                            _field("EUR", header_page, close_ev), FieldValue.manual("closing")),)
-        calculated = opening + sum((movement.amount for event in events for movement in event.cash_movements), Decimal())
-        if calculated != closing:
-            issues.append(Issue(stable_id("issue", document.document_id, "balance"), "BALANCE_MISMATCH",
-                                IssueSeverity.ERROR, f"Saldoabweichung {closing - calculated} EUR",
-                                evidence_id=close_ev, nature=IssueNature.MATHEMATICAL_INCONSISTENCY))
+        if problem:
+            messages = {
+                "BALANCE_MISMATCH": "Buchungen und belegte Salden sind nicht vereinbar.",
+                "BOOKING_DIRECTION_AMBIGUOUS": "Mehrere Soll-/Haben-Zuordnungen passen zu den Salden.",
+                "BOOKING_DIRECTION_LIMIT": "Soll-/Haben-Zuordnung innerhalb der Suchgrenze nicht geklärt.",
+            }
+            nature = (IssueNature.MATHEMATICAL_INCONSISTENCY if problem == "BALANCE_MISMATCH"
+                      else IssueNature.MISSING_INFORMATION)
+            issues.append(Issue(stable_id("issue", document.document_id, problem), problem, IssueSeverity.ERROR,
+                                messages[problem], evidence_id=close_ev, nature=nature))
         return ParsedDocument(stable_id("result", document.document_id, self.metadata.version),
                               document.document_id, self.metadata.plugin_id, self.metadata.version,
                               detection.handler_id, events=tuple(events), evidence=tuple(evidence),

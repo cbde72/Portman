@@ -165,14 +165,16 @@ class DekaQuartalsberichtPlugin:
                         dividend_id, document.document_id, "DIVIDEND", when,
                         cash_movements=(CashMovement(stable_id("cash", dividend_id), dividend_id,
                                                     amount, "EUR", CashStatus.EXPECTED,
-                                                    evidence_ids=(eid,), movement_type=CashMovementType.DIVIDEND_CREDIT),),
+                                                    evidence_ids=(eid,), status_evidence_ids=(eid,),
+                                                    movement_type=CashMovementType.DIVIDEND_CREDIT),),
                         evidence_ids=(eid,), security_isin=isin,
                         security_identity_evidence_ids=(eid,)))
                     events.append(FinancialEvent(
                         buy_id, document.document_id, "REINVESTMENT", when,
                         cash_movements=(CashMovement(stable_id("cash", buy_id), buy_id,
                                                     -amount, "EUR", CashStatus.EXPECTED,
-                                                    evidence_ids=(eid,), movement_type=CashMovementType.SECURITY_BUY),),
+                                                    evidence_ids=(eid,), status_evidence_ids=(eid,),
+                                                    movement_type=CashMovementType.SECURITY_BUY),),
                         security_movements=(SecurityMovement(stable_id("security", buy_id), buy_id,
                                                              isin, shares, (eid,), depot_id=depot_id),),
                         evidence_ids=(eid,), security_isin=isin,

@@ -62,15 +62,20 @@ class DepotPosition:
     market_value_currency: FieldValue[str] = field(default_factory=FieldValue.unknown)
     # 4.29: zusätzlich belegte WKN, wenn der Beleg neben der ISIN (security_id) auch die WKN nennt.
     security_wkn: FieldValue[str] = field(default_factory=FieldValue.unknown)
+    # Separater Belegkurs je Stück, unabhängig vom aggregierten Einstandswert.
+    entry_price: FieldValue[Decimal] = field(default_factory=FieldValue.unknown)
+    entry_price_currency: FieldValue[str] = field(default_factory=FieldValue.unknown)
+    price_currency: FieldValue[str] = field(default_factory=FieldValue.unknown)
 
     def __post_init__(self) -> None:
         if not self.position_id:
             raise ValueError("position identity is required")
-        for item in (self.quantity, self.market_value, self.price, self.purchase_value, self.gain_loss, self.accrued_interest):
+        for item in (self.quantity, self.market_value, self.price, self.purchase_value, self.gain_loss, self.accrued_interest, self.entry_price):
             if not isinstance(item.value, (Decimal, MissingValue)):
                 raise TypeError("known position amounts and quantities must use Decimal")
         for item in (self.currency, self.purchase_value_currency, self.gain_loss_currency,
-                     self.accrued_interest_currency, self.market_value_currency):
+                     self.accrued_interest_currency, self.market_value_currency, self.entry_price_currency,
+                     self.price_currency):
             if not isinstance(item.value, (str, MissingValue)):
                 raise TypeError("known position currencies must use strings")
         if isinstance(self.market_value_currency.value, MissingValue) and not isinstance(self.currency.value, MissingValue):

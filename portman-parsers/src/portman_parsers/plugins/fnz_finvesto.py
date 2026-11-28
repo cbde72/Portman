@@ -8,7 +8,7 @@ from portman_parsers.api import (
     Account, AccountBalance, AccountType, CashMovement, CashMovementType, CashSettlementRoute, CashStatus, Depot, DepotPosition, DepotSnapshot,
     DepotType, Detection, Evidence, FeeEffect, FeeEvent, FieldValue, FinancialEvent,
     Issue, IssueNature, IssueSeverity, MissingValue, ParsedDocument, PdfDocument,
-    ReviewStatus, SecurityMovement, SecurityTrade, TaxComponent, TaxEvent,
+    ReviewStatus, SecurityMovement, SecurityTrade, SnapshotCompleteness, TaxComponent, TaxEvent,
 )
 from portman_parsers.registry.allowlist import APPROVED_PLUGINS
 from portman_parsers.utilities import stable_id
@@ -62,6 +62,16 @@ POSITION_ROW_VERTICAL = re.compile(
     r"(?P<date>" + DATE + r")\s*\n\s*(?P<fx_int>\d[\d.]*)\s*\n\s*,(?P<fx_dec>\d+)\s*\n\s*"
     r"(?P<value_int>\d[\d.]*)\s*\n\s*,(?P<value_dec>\d+)\s+EUR\s*$")
 TOTAL = re.compile(r"Depotgesamtwert\s*(?P<amount>" + MONEY + r")\s*(?P<currency>[A-Z]{3})", re.I)
+REPORT_AS_OF = re.compile(r"(?im)^\s*(?:Depotauszug\s+(?:per|zum|vom)|Depotbestand\s+(?:per|zum)|Stichtag\s*:?)\s*(?P<date>" + DATE + r")\s*$")
+POSITION_LIKE = re.compile(r"(?m)^\s*\d{2}\b[^\n]*")
+FNZ_TAX_YEAR = re.compile(
+    r"(?:Steuerbescheinigung\s+(?:für\s+(?:das\s+)?Kalenderjahr\s+)?|Kalenderjahr\s+|"
+    r"Erträgnisaufstellung\s+für\s+den\s+Zeitraum\s+\d{2}\.\d{2}\.\d{4}\s*-\s*\d{2}\.\d{2}\.)(?P<year>20\d{2})", re.I)
+FNZ_ADVANCE_POSITION = re.compile(
+    r"Vorabpauschale\s+in\s+Depotposition\s+(?P<position>[\d.]+)\s*\n\s*"
+    r"(?P<isin>[A-Z]{2}[A-Z0-9]{9}\d)\s*-\s*(?P<name>[^\n]+)", re.I)
+FNZ_ADVANCE_AMOUNT = re.compile(r"(?:(?P<amount_before>" + MONEY + r")\s*Vorabpauschale\b|"
+                                r"Vorabpauschale\s+(?P<amount_after>" + MONEY + r"))", re.I)
 
 
 def _number(value: str) -> Decimal:
@@ -88,9 +98,12 @@ class FnzFinvestoPlugin:
             label = next(item.document_type for item in self.metadata.handlers if item.handler_id == "kontoauszug")
             return (Detection(self.metadata.plugin_id, self.metadata.version, "kontoauszug", label,
                               Decimal("0.99"), "finvesto-Konto-flex-Titel und IBAN erkannt"),)
-        if not BANK.search(document.text) or not DEPOT_NO.search(document.text):
+        if BANK.search(document.text) and FNZ_TAX_YEAR.search(document.text) and FNZ_ADVANCE_POSITION.search(document.text):
+            handler = "vorabpauschale"
+        elif not BANK.search(document.text) or not DEPOT_NO.search(document.text):
             return ()
-        handler = "umsatzabrechnung" if TURNOVER.search(document.text) else "depotauszug" if STATEMENT.search(document.text) else None
+        else:
+            handler = "umsatzabrechnung" if TURNOVER.search(document.text) else "depotauszug" if STATEMENT.search(document.text) else None
         if not handler:
             return ()
         label = next(item.document_type for item in self.metadata.handlers if item.handler_id == handler)
@@ -99,7 +112,7 @@ class FnzFinvestoPlugin:
 
     def parse(self, document: PdfDocument, detection: Detection) -> ParsedDocument:
         depot_match = DEPOT_NO.search(document.text)
-        if not depot_match and detection.handler_id != "kontoauszug":
+        if not depot_match and detection.handler_id not in {"kontoauszug", "vorabpauschale"}:
             raise FnzFinvestoParseError("FNZ-Depotnummer fehlt")
         evidence: list[Evidence] = []
         evidence_pages: dict[str, int] = {}
@@ -130,24 +143,84 @@ class FnzFinvestoPlugin:
         field = lambda value, evidence_id: FieldValue.from_pdf(value, evidence_pages[evidence_id], evidence_id,
                                                                 review_status=ReviewStatus.UNREVIEWED)
         if detection.handler_id == "kontoauszug":
-            accounts, balances = self._account_statement(document, ev, field, bank_ev)
+            accounts, balances, account_events = self._account_statement(document, ev, field, bank_ev)
             return ParsedDocument(stable_id("result", document.document_id, self.metadata.version),
                                   document.document_id, self.metadata.plugin_id, self.metadata.version,
-                                  detection.handler_id, evidence=tuple(evidence), accounts=accounts,
+                                  detection.handler_id, events=account_events, evidence=tuple(evidence), accounts=accounts,
                                   account_balances=balances)
+        if detection.handler_id == "vorabpauschale":
+            return self._advance_tax_certificate(document, detection, ev, field, evidence)
         depot_no = depot_match.group(1)
         depot_ev = ev("depot_number", depot_match.group(0))
         depot_id = stable_id("depot", "fnz", depot_no)
         depot = Depot(depot_id, bank_name=field("FNZ Bank", bank_ev),
                       depot_number=field(depot_no, depot_ev), base_currency=field("EUR", depot_ev),
                       depot_type=FieldValue.manual(DepotType.WERTPAPIER))
-        snapshot, snapshot_issues = self._snapshot(document, depot_id, detection.handler_id == "depotauszug", ev, field)
+        snapshot, snapshot_issues = None, ()
+        if detection.handler_id == "depotauszug":
+            as_of_match = REPORT_AS_OF.search(document.text)
+            if as_of_match is None:
+                issue_ev = ev("depot_date_missing", DEPOT_NO.search(document.text).group(0),
+                              DEPOT_NO.search(document.text).start())
+                snapshot_issues = (Issue(stable_id("issue", document.document_id, "as-of-missing"),
+                                         "FNZ_DEPOT_AS_OF_MISSING", IssueSeverity.ERROR,
+                                         "FNZ-Depotauszug enthält keinen belegten Depotstichtag; kein Bestand übernommen.",
+                                         evidence_id=issue_ev, nature=IssueNature.MISSING_INFORMATION),)
+            else:
+                date_ev = ev("snapshot_date", as_of_match.group(0).strip(), as_of_match.start())
+                snapshot, snapshot_issues = self._snapshot(document, depot_id, _date(as_of_match.group("date")),
+                                                           date_ev, ev, field)
         events, event_issues = self._transactions(document, depot_id, ev) if detection.handler_id == "umsatzabrechnung" else ((), ())
         return ParsedDocument(stable_id("result", document.document_id, self.metadata.version),
                               document.document_id, self.metadata.plugin_id, self.metadata.version,
                               detection.handler_id, events=events, evidence=tuple(evidence),
                               issues=(*snapshot_issues, *event_issues), depots=(depot,),
                               depot_snapshots=(snapshot,) if snapshot else ())
+
+    def _advance_tax_certificate(self, document, detection, ev, field, evidence):
+        text = document.text
+        year_match = FNZ_TAX_YEAR.search(text)
+        if not year_match:
+            raise FnzFinvestoParseError("FNZ-Steuerbescheinigung enthält kein Steuerjahr")
+        year_evidence = ev("tax_year", year_match.group(0), year_match.start())
+        rows = list(FNZ_ADVANCE_POSITION.finditer(text))
+        events = []
+        # An online tax certificate may repeat this section; each position remains separately evidenced.
+        for index, row in enumerate(rows):
+            next_start = rows[index + 1].start() if index + 1 < len(rows) else len(text)
+            section = text[row.end():next_start]
+            amount = FNZ_ADVANCE_AMOUNT.search(section)
+            if not amount:
+                continue
+            amount_offset = row.end() + amount.start()
+            row_ev = ev("advance_tax_position", row.group(0), row.start())
+            amount_ev = ev("advance_before_partial_exemption", amount.group(0), amount_offset)
+            amount_value = amount.group("amount_before") or amount.group("amount_after")
+            event_id = stable_id("event", document.document_id, "advance-tax", year_match.group("year"),
+                                 row.group("position"), row.group("isin"), index)
+            tax = TaxEvent(stable_id("tax", event_id), event_id, "ADVANCE_TAX",
+                           evidence_ids=(year_evidence, row_ev, amount_ev),
+                           depot_id=stable_id("depot", "fnz", row.group("position").rsplit(".", 1)[0]),
+                           isin=row.group("isin"), tax_year=int(year_match.group("year")), bank_id="FNZ",
+                           currency="EUR", advance_before_partial_exemption=_number(amount_value),
+                           tax_year_evidence_ids=(year_evidence,))
+            events.append(FinancialEvent(event_id, document.document_id, "ADVANCE_TAX", None,
+                                         tax_events=(tax,), security_isin=row.group("isin"),
+                                         security_name=field(row.group("name").strip(), row_ev),
+                                         security_identity_evidence_ids=(row_ev,),
+                                         evidence_ids=(year_evidence, row_ev, amount_ev)))
+        if not events:
+            raise FnzFinvestoParseError("FNZ-Steuerbescheinigung enthält keine belegte Vorabpauschale je Depotposition")
+        position = rows[0]
+        depot_number = position.group("position").rsplit(".", 1)[0]
+        depot_id = stable_id("depot", "fnz", depot_number)
+        depot_ev = ev("depot_number", position.group("position"), position.start())
+        depots = (Depot(depot_id, bank_name=field("FNZ Bank", ev("bank", BANK.search(text).group(0))),
+                        depot_number=field(depot_number, depot_ev), base_currency=FieldValue.manual("EUR"),
+                        depot_type=FieldValue.manual(DepotType.WERTPAPIER)),)
+        return ParsedDocument(stable_id("result", document.document_id, self.metadata.version),
+                              document.document_id, self.metadata.plugin_id, self.metadata.version,
+                              detection.handler_id, events=tuple(events), evidence=tuple(evidence), depots=depots)
 
     def _transactions(self, document: PdfDocument, depot_id: str, ev):
         text = document.text
@@ -243,6 +316,7 @@ class FnzFinvestoPlugin:
                     route, route_evidence = CashSettlementRoute.REINVESTMENT, (link_evidence,)
                 cash = (CashMovement(cash_id, event_id, cash_value * sign, payment.group("currency"),
                                      CashStatus.EXPECTED, evidence_ids=evidence_ids,
+                                     status_evidence_ids=(payment_evidence,),
                                      movement_type=CashMovementType.DIVIDEND_CREDIT if kind == "DIVIDEND" else
                                      CashMovementType.SECURITY_SELL if kind == "SELL" else CashMovementType.SECURITY_BUY,
                                      settlement_route=route, settlement_route_evidence_ids=route_evidence),)
@@ -286,7 +360,7 @@ class FnzFinvestoPlugin:
                 trades = (SecurityTrade(stable_id("trade", event_id), event_id,
                                         "SELL" if kind == "SELL" else "BUY", isin=row.group("isin"),
                                         quantity=qty, trade_date=_date(course_date.group("date")) if course_date else MissingValue.UNKNOWN,
-                                        price_currency=row.group("price_currency"), market_value=gross,
+                                        price=price, price_currency=row.group("price_currency"), market_value=gross,
                                         gross_amount=gross,
                                         exchange_rate=_number(row.group("fx")) if row.group("fx") else MissingValue.UNKNOWN,
                                         settlement_amount=_number(payment.group("amount")) if payment else MissingValue.UNKNOWN,
@@ -338,15 +412,14 @@ class FnzFinvestoPlugin:
         return issues
 
     def _account_statement(self, document: PdfDocument, ev, field, bank_ev):
-        """4.34: Kontoauszug „finvesto Konto flex“ – Konto und Kontostand alt/neu. Buchungszeilen ohne geprüftes Layout brechen ab."""
+        """Parse FNZ Konto-flex balances and confirmed cash-booking rows."""
         text = document.text
         iban, old, new, header = (ACCOUNT_IBAN.search(text), BALANCE_OLD.search(text), BALANCE_NEW.search(text),
                                   BOOKING_HEADER.search(text))
         if not (iban and old and new and header):
             raise FnzFinvestoParseError("finvesto-Kontoauszug: IBAN, Kontostand alt/neu oder Buchungstabelle fehlt")
-        if text[header.end():new.start()].strip():
-            # Bisher sind nur Auszüge ohne Buchungen belegt; Buchungszeilen werden nicht geraten.
-            raise FnzFinvestoParseError("finvesto-Kontoauszug enthält Buchungszeilen; Layout noch nicht geprüft")
+        if old.group("currency") != new.group("currency"):
+            raise FnzFinvestoParseError("finvesto-Kontoauszug verwendet unterschiedliche Saldenwährungen")
         iban_value = re.sub(r"\s", "", iban.group("iban"))
         account_id = stable_id("account", "fnz", iban_value)
         title = ACCOUNT_STATEMENT.search(text)
@@ -363,21 +436,87 @@ class FnzFinvestoPlugin:
                            field(_date(new.group("date")), new_ev), field(_number(new.group("amount")), new_ev),
                            field(new.group("currency"), new_ev), FieldValue.manual("closing")),
         )
-        return (account,), balances
+        section_start, section_end = header.end(), new.start()
+        section = text[section_start:section_end]
+        events = []
+        for line_match in re.finditer(r"(?m)^.*\S.*$", section):
+            line = line_match.group(0).strip()
+            dates = tuple(re.finditer(DATE, line))
+            amounts = tuple(re.finditer(r"-?" + MONEY, line))
+            currencies = tuple(re.finditer(r"\b[A-Z]{3}\b", line))
+            # Confirmed FNZ row: two dates, one amount and currency on one extracted line.
+            # The receipt number is not needed for a cash movement.
+            if len(dates) != 2 or len(amounts) != 1:
+                continue
+            if not currencies or currencies[-1].group(0) != old.group("currency"):
+                raise FnzFinvestoParseError("finvesto-Buchungszeile hat keine eindeutige Saldenwährung")
+            booking_date, value_date = (_date(item.group(0)) for item in dates)
+            amount_text = amounts[0].group(0)
+            amount = _number(amount_text.lstrip("-"))
+            if amount <= 0:
+                raise FnzFinvestoParseError("finvesto-Buchungszeile enthält keinen positiven Betrag")
+            description = line.casefold()
+            signed_amount = -amount if amount_text.startswith("-") else amount
+            if "gutschrift" in description and signed_amount < 0:
+                raise FnzFinvestoParseError("finvesto-Gutschrift hat ein widersprüchliches negatives Vorzeichen")
+            if "lastschrift" in description and signed_amount > 0:
+                raise FnzFinvestoParseError("finvesto-Lastschrift hat ein widersprüchliches positives Vorzeichen")
+            if "überweisung" in description or "ueberweisung" in description:
+                movement_type, event_kind = CashMovementType.TRANSFER, "TRANSFER"
+            elif "gutschrift" in description:
+                movement_type, event_kind = CashMovementType.DEPOSIT, "CASH_BOOKING"
+            elif "lastschrift" in description:
+                movement_type, event_kind = CashMovementType.DIRECT_DEBIT, "CASH_BOOKING"
+            elif "zins" in description:
+                movement_type = CashMovementType.INTEREST_CREDIT if signed_amount > 0 else CashMovementType.INTEREST_DEBIT
+                event_kind = "INTEREST_CREDIT" if signed_amount > 0 else "INTEREST_DEBIT"
+            else:
+                movement_type, event_kind = CashMovementType.OTHER, "CASH_BOOKING"
 
-    def _snapshot(self, document: PdfDocument, depot_id: str, complete: bool, ev, field):
+            line_offset = section_start + line_match.start()
+            row_ev = ev("account_booking", line, line_offset)
+            booking_ev = ev("booking_date", dates[0].group(0), line_offset + dates[0].start())
+            value_ev = ev("value_date", dates[1].group(0), line_offset + dates[1].start())
+            event_id = stable_id("event", account_id, document.document_id, booking_date, value_date,
+                                 amount, event_kind, len(events))
+            cash = CashMovement(
+                stable_id("cash", event_id), event_id, signed_amount, currencies[-1].group(0), CashStatus.ACTUAL,
+                account_id=account_id, movement_type=movement_type, evidence_ids=(row_ev,),
+                status_evidence_ids=(row_ev,), booking_date=booking_date, booking_date_evidence_ids=(booking_ev,),
+                value_date=value_date, value_date_evidence_ids=(value_ev,),
+            )
+            events.append(FinancialEvent(event_id, document.document_id, event_kind, booking_date,
+                                         cash_movements=(cash,), evidence_ids=(row_ev,),
+                                         event_date_evidence_ids=(booking_ev,), value_date=value_date,
+                                         value_date_evidence_ids=(value_ev,)))
+
+        opening, closing = _number(old.group("amount")), _number(new.group("amount"))
+        movement_total = sum((event.cash_movements[0].amount for event in events), Decimal("0"))
+        if section.strip() and not events:
+            raise FnzFinvestoParseError("finvesto-Kontoauszug enthält keine unterstützte Buchungszeile")
+        if events and movement_total != closing - opening:
+            raise FnzFinvestoParseError("finvesto-Buchungen stimmen nicht mit der Saldenänderung überein")
+        return (account,), balances, tuple(events)
+
+    def _snapshot(self, document: PdfDocument, depot_id: str, as_of, date_evidence_id: str, ev, field):
         header = POSITION_HEADER.search(document.text)
         if not header:
-            if complete:
-                raise FnzFinvestoParseError("FNZ-Bestandsabschnitt fehlt")
-            return None, ()
+            issue_ev = ev("depot_section_missing", header.group(0) if header else DEPOT_NO.search(document.text).group(0),
+                          header.start() if header else DEPOT_NO.search(document.text).start())
+            return None, (Issue(stable_id("issue", document.document_id, "position-section-missing"),
+                                "FNZ_DEPOT_SECTION_MISSING", IssueSeverity.ERROR,
+                                "FNZ-Depotauszug enthält keinen Bestandsabschnitt; kein Bestand übernommen.",
+                                evidence_id=issue_ev, nature=IssueNature.MISSING_INFORMATION),)
+        total = TOTAL.search(document.text, header.end())
+        section_end = total.start() if total else len(document.text)
+        section = document.text[header.end():section_end]
         positions = []
-        rows = list(POSITION_ROW.finditer(document.text, header.end()))
+        rows = list(POSITION_ROW.finditer(section))
         vertical = not rows
         if vertical:
-            rows = list(POSITION_ROW_VERTICAL.finditer(document.text, header.end()))
+            rows = list(POSITION_ROW_VERTICAL.finditer(section))
         for row in rows:
-            evidence_id = ev("depot_position", row.group(0).strip())
+            evidence_id = ev("depot_position", row.group(0).strip(), header.end() + row.start())
             pdf = lambda value: field(value, evidence_id)
             values = row.groupdict()
             if vertical:
@@ -389,17 +528,29 @@ class FnzFinvestoPlugin:
                                            pdf(values["isin"]), pdf(_number(values["qty"])),
                                            market_value=pdf(_number(values["value"])), currency=pdf("EUR"),
                                            price=pdf(_number(values["price"])), price_date=pdf(_date(values["date"]))))
-        if not positions:
-            raise FnzFinvestoParseError("Keine FNZ-Depotposition erkannt")
-        total = TOTAL.search(document.text)
+        recognized_spans = tuple((row.start(), row.end()) for row in rows)
+        unknown_position_rows = []
+        for candidate in POSITION_LIKE.finditer(section):
+            if not any(start <= candidate.start() < end for start, end in recognized_spans):
+                unknown_position_rows.append(candidate)
+        issues = []
+        for candidate in unknown_position_rows:
+            unknown_ev = ev("unrecognized_depot_position", candidate.group(0).strip(), header.end() + candidate.start())
+            issues.append(Issue(stable_id("issue", document.document_id, "unrecognized-position", unknown_ev),
+                                "FNZ_DEPOT_POSITION_UNRECOGNIZED", IssueSeverity.ERROR,
+                                "Positionsähnliche Zeile im FNZ-Bestandsabschnitt wurde nicht erkannt; Vollständigkeit bleibt unbekannt.",
+                                evidence_id=unknown_ev, nature=IssueNature.MISSING_INFORMATION))
         total_ev = ev("depot_total", total.group(0)) if total else None
         total_value = field(_number(total.group("amount")), total_ev) if total else FieldValue.unknown()
-        as_of = max(item.price_date.value for item in positions)
         snapshot = DepotSnapshot(stable_id("snapshot", depot_id, as_of, document.document_id), depot_id,
-                                 field(as_of, positions[0].price_date.evidence_ids[0]),
+                                 field(as_of, date_evidence_id),
                                  tuple(positions), total_value,
-                                 field(total.group("currency"), total_ev) if total else FieldValue.unknown())
-        issues = []
+                                 field(total.group("currency"), total_ev) if total else FieldValue.unknown(),
+                                 field(SnapshotCompleteness.COMPLETE, total_ev)
+                                 if (total and positions and not unknown_position_rows
+                                     and total.group("currency") == "EUR"
+                                     and sum((item.market_value.value for item in positions), Decimal())
+                                     == _number(total.group("amount"))) else FieldValue.unknown())
         if total:
             calculated = sum((item.market_value.value for item in positions), Decimal())
             reported = _number(total.group("amount"))
@@ -407,7 +558,13 @@ class FnzFinvestoPlugin:
                 issues.append(Issue(stable_id("issue", snapshot.snapshot_id, "total"), "DEPOT_TOTAL_MISMATCH",
                                     IssueSeverity.ERROR, f"Positionssumme weicht um {reported - calculated} EUR ab",
                                     evidence_id=total_ev, nature=IssueNature.MATHEMATICAL_INCONSISTENCY))
-        elif complete:
+            elif total.group("currency") != "EUR":
+                issues.append(Issue(stable_id("issue", snapshot.snapshot_id, "total-currency"),
+                                    "DEPOT_TOTAL_CURRENCY_MISMATCH", IssueSeverity.ERROR,
+                                    "Depotgesamtwert und Positionswerte verwenden unterschiedliche Währungen; Vollständigkeit bleibt unbekannt.",
+                                    evidence_id=total_ev, nature=IssueNature.MATHEMATICAL_INCONSISTENCY))
+        else:
             issues.append(Issue(stable_id("issue", snapshot.snapshot_id, "total-missing"), "DEPOT_TOTAL_MISSING",
-                                IssueSeverity.WARNING, "Depotgesamtwert fehlt.", nature=IssueNature.MISSING_INFORMATION))
+                                IssueSeverity.WARNING, "Depotgesamtwert fehlt; Vollständigkeit bleibt unbekannt.",
+                                evidence_id=date_evidence_id, nature=IssueNature.MISSING_INFORMATION))
         return snapshot, tuple(issues)

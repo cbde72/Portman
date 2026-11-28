@@ -1,7 +1,8 @@
 from pathlib import Path
 from decimal import Decimal
 
-from portman_parsers.api import CashStatus, MissingValue, PdfDocument, PdfPage
+from datetime import date
+from portman_parsers.api import CashMovementType, CashStatus, MissingValue, PdfDocument, PdfPage, SnapshotCompleteness, to_json_compatible
 from portman_parsers.plugins import FnzFinvestoPlugin
 from portman_parsers.validation import validate_parsed_document
 
@@ -21,10 +22,39 @@ def test_turnover_detects_and_parses_dividend_reinvestment_and_buy():
     assert [event.kind for event in result.events] == ["DIVIDEND", "REINVESTMENT", "BUY"]
     assert all(m.status is CashStatus.EXPECTED for e in result.events for m in e.cash_movements)
     assert all(m.account_id is None for e in result.events for m in e.cash_movements)
+    for event in result.events[1:]:
+        assert (event.trades[0].price, event.trades[0].price_currency) == (Decimal("100"), "USD")
     assert result.events[2].fee_events[0].subcategory == "transaction_fee"
     assert not result.events[0].security_movements
     assert result.events[1].security_movements[0].quantity == Decimal("0.100")
-    assert result.depot_snapshots[0].total_value.value == 560
+    assert result.depot_snapshots == (), "Umsatzabrechnung enthält nur die betroffene Position, keinen vollständigen Depotbestand"
+    assert not validate_parsed_document(result)
+
+
+def test_advance_tax_certificate_is_per_security_and_keeps_source_evidence():
+    text = """FNZ Bank
+Depot-Nr. 99129663176
+Steuerbescheinigung 2025
+Vorabpauschale in Depotposition 99129663176.02
+IE0032077012 - Invesco Nasdaq ETF
+Ref. Nr. 0400139766/22012025, Buchungsdatum 22.01.2025 EUR
+Ertrag KESt SolZ KiSt VVT Ausl. QueSt Betrag
+12,96Vorabpauschale
+Summe Bruttoertrag 12,96
+"""
+    source = PdfDocument("fnz-tax-cert", "b" * 64, (PdfPage(1, text),), "tax-cert.pdf")
+    plugin = FnzFinvestoPlugin()
+    detection = plugin.detect(source)[0]
+    result = plugin.parse(source, detection)
+    assert detection.handler_id == "vorabpauschale"
+    assert len(result.events) == 1
+    event = result.events[0]
+    tax = event.tax_events[0]
+    assert event.kind == "ADVANCE_TAX"
+    assert (event.security_isin, event.security_name.value) == ("IE0032077012", "Invesco Nasdaq ETF")
+    assert (tax.tax_year, tax.isin, tax.advance_before_partial_exemption) == (2025, "IE0032077012", Decimal("12.96"))
+    assert tax.tax_year_evidence_ids and tax.evidence_ids
+    assert to_json_compatible(result)
     assert not validate_parsed_document(result)
 
 
@@ -44,6 +74,38 @@ def test_depot_statement_creates_snapshot_without_transactions():
     assert len(result.depot_snapshots) == 1
     assert result.depot_snapshots[0].positions[0].quantity.value == Decimal("5.600")
     assert result.depot_snapshots[0].total_value.value == 560
+    assert result.depot_snapshots[0].as_of.value == date(2026, 9, 30)
+    assert result.depot_snapshots[0].completeness.value == SnapshotCompleteness.COMPLETE
+
+
+def test_depot_snapshot_uses_report_date_not_latest_security_price_date():
+    text = (FIXTURES / "depot_statement.txt").read_text(encoding="utf-8").replace(
+        "Stichtag: 30.09.2026", "Stichtag: 31.10.2026").replace("30.09.2026 1,0000", "29.09.2026 1,0000")
+    source = PdfDocument("as-of", "e" * 64, (PdfPage(1, text),), "as-of.pdf")
+    plugin = FnzFinvestoPlugin()
+    snapshot = plugin.parse(source, plugin.detect(source)[0]).depot_snapshots[0]
+    assert snapshot.as_of.value == date(2026, 10, 31)
+    assert snapshot.positions[0].price_date.value == date(2026, 9, 29)
+
+
+def test_depot_snapshot_requires_explicit_report_date():
+    text = (FIXTURES / "depot_statement.txt").read_text(encoding="utf-8").replace("Stichtag: 30.09.2026\n", "")
+    source = PdfDocument("missing-date", "f" * 64, (PdfPage(1, text),), "missing-date.pdf")
+    plugin = FnzFinvestoPlugin()
+    result = plugin.parse(source, plugin.detect(source)[0])
+    assert result.depot_snapshots == ()
+    assert {issue.code for issue in result.issues} == {"FNZ_DEPOT_AS_OF_MISSING"}
+
+
+def test_depot_total_mismatch_and_unrecognized_position_prevent_complete_snapshot():
+    text = (FIXTURES / "depot_statement.txt").read_text(encoding="utf-8").replace(
+        "Depotgesamtwert 560,00 EUR", "03 DE0005190003 nicht erkannte Position\nDepotgesamtwert 561,00 EUR")
+    source = PdfDocument("mismatch", "1" * 64, (PdfPage(1, text),), "mismatch.pdf")
+    plugin = FnzFinvestoPlugin()
+    result = plugin.parse(source, plugin.detect(source)[0])
+    snapshot = result.depot_snapshots[0]
+    assert isinstance(snapshot.completeness.value, MissingValue)
+    assert {issue.code for issue in result.issues} == {"FNZ_DEPOT_POSITION_UNRECOGNIZED", "DEPOT_TOTAL_MISMATCH"}
 
 
 def test_unknown_settlement_account_is_not_invented():
@@ -79,6 +141,7 @@ Depotauszug für Ihr finvesto Depot bei der FNZ Bank
 Depot-Nr. 12345678901
 Bestand
 Depotpositionen
+Stichtag: 30.09.2026
 02
 DE0008474511
 5
@@ -263,6 +326,27 @@ def test_konto_flex_statement_without_bookings_yields_account_and_balances():
     assert not validate_parsed_document(result)
 
 
+def test_konto_flex_statement_parses_booked_transfer_with_dates_and_evidence():
+    text = KONTO_FLEX.replace("01.07.2024 0,00 EUR", "01.07.2024 10,00 EUR").replace(
+        "Währung\nKontostand neu:",
+        "Währung\n02.08.2024 4711 02.08.2024 Überweisung -10,00 EUR\nKontostand neu:")
+    source = PdfDocument("flex-booked", "b" * 64, (PdfPage(1, text),), "flex-booked.pdf")
+    plugin = FnzFinvestoPlugin()
+    result = plugin.parse(source, plugin.detect(source)[0])
+
+    assert len(result.events) == 1
+    movement = result.events[0].cash_movements[0]
+    assert movement.amount == Decimal("-10.00")
+    assert movement.movement_type is CashMovementType.TRANSFER
+    assert movement.status is CashStatus.ACTUAL
+    assert movement.account_id == result.accounts[0].account_id
+    assert movement.booking_date == date(2024, 8, 2)
+    assert movement.value_date == date(2024, 8, 2)
+    assert movement.evidence_ids and movement.status_evidence_ids
+    assert movement.booking_date_evidence_ids and movement.value_date_evidence_ids
+    assert not validate_parsed_document(result)
+
+
 def test_konto_flex_statement_with_booking_lines_is_not_guessed():
     import pytest
     from portman_parsers.plugins.fnz_finvesto import FnzFinvestoParseError
@@ -278,7 +362,7 @@ def test_new_fields_survive_json_and_legacy_payload_gets_unknown_defaults():
     import json
     from portman_parsers.api import normalize_result_payload
     payload = json.loads(parse_text((FIXTURES / "turnover.txt").read_text(encoding="utf-8")).to_json())
-    assert payload["schema_version"] == "1.19.0"
+    assert payload["schema_version"] == "1.23.0"
     assert payload["events"][0]["related_bank_reference"] == "10002/20002"
     assert payload["events"][0]["cash_movements"][0]["settlement_route"] == "REINVESTMENT"
     legacy = normalize_result_payload({"schema_version": "1.17.0", "events": [{"cash_movements": [{}]}]})

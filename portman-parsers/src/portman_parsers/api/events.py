@@ -554,6 +554,80 @@ class ReversalDetails:
                 raise ValueError(f"{value_name} requires evidence")
 
 
+class CorporateActionType(StrEnum):
+    """Belegte Art einer geldlosen Kapitalmaßnahme mit Stückeinbuchung (Parserauftrag 4.54)."""
+
+    STOCK_SPLIT = "STOCK_SPLIT"
+    SPIN_OFF = "SPIN_OFF"
+    # 4.59: Umtausch (z. B. nach Fusion) – je Beleg eine Seite: Eingang (neues Wertpapier, Quelle = altes) bzw.
+    # Ausgang (altes Wertpapier, Ziel = neues). Die Seite steht im Vorzeichen der Stückbewegung.
+    EXCHANGE = "EXCHANGE"
+
+
+@dataclass(frozen=True, slots=True)
+class CorporateActionDetails:
+    """Belegangaben einer Kapitalmaßnahme (Parserauftrag 4.54).
+
+    Verhältnis „ratio_held : ratio_received“ wie im Beleg: Für ``ratio_held`` Stück des Bestands (am ``record_date``,
+    beim Spin-off im Quellwertpapier) werden ``ratio_received`` Stück eingebucht. Die eingebuchte Stückzahl steht in der
+    Stückbewegung des Ereignisses; der Parser prüft sie nicht gegen einen Bestand, den er nicht kennt. Jede Angabe
+    braucht eine eigene Fundstelle; nicht genannte Angaben bleiben unbekannt.
+    """
+
+    action_type: CorporateActionType
+    action_type_evidence_ids: tuple[str, ...]
+    ratio_held: Decimal | MissingValue = MissingValue.UNKNOWN
+    ratio_received: Decimal | MissingValue = MissingValue.UNKNOWN
+    ratio_evidence_ids: tuple[str, ...] = ()
+    record_date: date | MissingValue = MissingValue.UNKNOWN
+    record_date_evidence_ids: tuple[str, ...] = ()
+    source_security_wkn: str | MissingValue = MissingValue.UNKNOWN
+    source_security_isin: str | MissingValue = MissingValue.UNKNOWN
+    source_security_evidence_ids: tuple[str, ...] = ()
+    # 4.59: Zielwertpapier eines Umtausch-Ausgangs („… in die WKN XXXXXX umgetauscht“).
+    target_security_wkn: str | MissingValue = MissingValue.UNKNOWN
+    target_security_evidence_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "action_type", CorporateActionType(self.action_type))
+        for name in ("action_type_evidence_ids", "ratio_evidence_ids", "record_date_evidence_ids", "source_security_evidence_ids",
+                     "target_security_evidence_ids"):
+            object.__setattr__(self, name, tuple(getattr(self, name)))
+        if not self.action_type_evidence_ids:
+            raise ValueError("corporate action type requires evidence")
+        ratio = (self.ratio_held, self.ratio_received)
+        if any(value is MissingValue.UNKNOWN for value in ratio):
+            if any(value is not MissingValue.UNKNOWN for value in ratio) or self.ratio_evidence_ids:
+                raise ValueError("corporate action ratio is known completely with evidence or unknown")
+        else:
+            for name in ("ratio_held", "ratio_received"):
+                value = _decimal(getattr(self, name))
+                if value <= 0:
+                    raise ValueError("corporate action ratio must be positive")
+                object.__setattr__(self, name, value)
+            if not self.ratio_evidence_ids:
+                raise ValueError("corporate action ratio requires evidence")
+        if self.record_date is not MissingValue.UNKNOWN and not isinstance(self.record_date, date):
+            raise TypeError("record date must be a date or UNKNOWN")
+        if (self.record_date is MissingValue.UNKNOWN) == bool(self.record_date_evidence_ids):
+            raise ValueError("record date and its evidence are known together")
+        source = (self.source_security_wkn, self.source_security_isin)
+        for value in source:
+            if value is not MissingValue.UNKNOWN and (not isinstance(value, str) or not value.strip()):
+                raise ValueError("source security must be a non-empty string or UNKNOWN")
+        if all(value is MissingValue.UNKNOWN for value in source) == bool(self.source_security_evidence_ids):
+            raise ValueError("source security and its evidence are known together")
+        if self.action_type is CorporateActionType.STOCK_SPLIT and any(value is not MissingValue.UNKNOWN for value in source):
+            raise ValueError("a stock split keeps the security; no source security")
+        target = self.target_security_wkn
+        if target is not MissingValue.UNKNOWN and (not isinstance(target, str) or not target.strip()):
+            raise ValueError("target security must be a non-empty string or UNKNOWN")
+        if (target is MissingValue.UNKNOWN) == bool(self.target_security_evidence_ids):
+            raise ValueError("target security and its evidence are known together")
+        if self.action_type is not CorporateActionType.EXCHANGE and target is not MissingValue.UNKNOWN:
+            raise ValueError("only an exchange names a target security")
+
+
 class TransferDirection(StrEnum):
     """Belegte Richtung eines Depotübertrags aus Sicht des belegten Depots (Parserauftrag 4.24)."""
 
@@ -682,6 +756,8 @@ class FinancialEvent:
     # 4.34: Referenz eines im Beleg ausdrücklich genannten Gegenvorgangs (z. B. Ausschüttung ↔ Wiederanlage).
     related_bank_reference: str | MissingValue = MissingValue.UNKNOWN
     related_bank_reference_evidence_ids: tuple[str, ...] = ()
+    # 4.54: Split/Spin-off mit belegtem Verhältnis; die Einbuchung selbst ist die Stückbewegung.
+    corporate_action_details: CorporateActionDetails | None = None
 
     def __post_init__(self) -> None:
         if not self.event_id or not self.document_id or not self.kind:
@@ -721,6 +797,14 @@ class FinancialEvent:
             sign = 1 if details.direction is TransferDirection.INBOUND else -1
             if any(movement.quantity * sign <= 0 for movement in self.security_movements):
                 raise ValueError("security movement sign contradicts the evidenced transfer direction")
+        if self.corporate_action_details is not None:
+            # 4.59: ein Umtausch-Ausgang bucht die alten Stücke aus (negativ); sonst genau eine Einbuchung.
+            exchange = self.corporate_action_details.action_type is CorporateActionType.EXCHANGE
+            if (len(self.security_movements) != 1 or self.cash_movements
+                    or self.security_movements[0].quantity == 0
+                    or (self.security_movements[0].quantity < 0 and not exchange)):
+                raise ValueError("a corporate action with details books exactly one security movement (positive unless an "
+                                 "exchange outflow) and no cash")
 
 
 @dataclass(frozen=True, slots=True)

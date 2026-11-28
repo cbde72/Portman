@@ -144,3 +144,65 @@ def test_booking_types_for_fee_deposit_reversal_and_closing_4_38():
     assert [event.cash_movements[0].movement_type.value for event in result.events] == [row[2] for row in rows]
     assert [event.cash_movements[0].amount for event in result.events] == [
         Decimal(row[1].replace(".", "").replace(",", ".")) for row in rows], "Beträge unverändert"
+
+
+EXTRA_PAGE_1 = """Extra-Konto Nummer 9876543210
+Kontoauszug 2026
+Buchung Buchung / Verwendungszweck Betrag (EUR)
+Valuta
+02.01.2026 Lastschrift-Einzug MUSTERMANN 50,00
+02.01.2026 EXTRA-KONTO
+Mandat: 9876543210.MUSTER.01
+15.06.2026 Ueberweisung Mustermann -20,00
+15.06.2026 Umbuchung
+34EXMU9876543210_T
+Datum 30.12.2026
+Auszugsnummer 1
+Alter Saldo 100,00 Euro
+Neuer Saldo 130,74 Euro
+IBAN DE00 1234 5678 9876 5432 10
+BIC INGDDEFFXXX
+Seite 1 von 2
+ING-DiBa AG · Musterzeile
+"""
+
+EXTRA_PAGE_2 = """Buchung Buchung / Verwendungszweck Betrag (EUR)
+Valuta
+30.12.2026 Kapitalertragsteuer -0,25
+30.12.2026
+30.12.2026 Solidaritätszuschlag -0,01
+30.12.2026
+30.12.2026 Zinsertrag 1,00
+30.12.2026
+Neuer Saldo 130,74
+Abschluss für Konto 9876543210
+Zeitraum Zins p.a. Ertrag
+01.01.2026 bis 30.06.2026 1,000% Zins 0,60
+01.07.2026 bis 31.12.2026 0,750% Zins 0,40
+Abschlussbetrag 1,00
+Kunden-Information
+Vorliegender Freistellungsauftrag 100,00
+34EXMU9876543210_T
+Extra-Konto Nummer 9876543210
+Kontoauszug 2026
+Datum 30.12.2026
+Seite 2 von 2
+"""
+
+
+def test_extra_account_annual_statement_is_a_savings_account_with_typed_bookings_4_56():
+    detection, result = parse((EXTRA_PAGE_1, EXTRA_PAGE_2))
+    assert detection.handler_id == "girokontoauszug"
+    assert result.issues == ()
+    account = result.accounts[0]
+    assert (account.account_type.value.value, account.account_name.value, account.account_number.value) == (
+        "TAGESGELD", "Extra-Konto", "9876543210")
+    moves = [e.cash_movements[0] for e in result.events]
+    assert [(m.amount, m.movement_type) for m in moves] == [
+        (Decimal("50.00"), CashMovementType.DEPOSIT), (Decimal("-20.00"), CashMovementType.TRANSFER),
+        (Decimal("-0.25"), CashMovementType.TAX_DEBIT), (Decimal("-0.01"), CashMovementType.TAX_DEBIT),
+        (Decimal("1.00"), CashMovementType.INTEREST_CREDIT)]
+    # Zinsabschlusstabelle und Formularkennung gehören nicht zur Buchung
+    assert "34EXMU" not in result.events[0].purpose and "Mandat: 9876543210.MUSTER.01" in result.events[0].purpose
+    balances = {b.balance_type.value: b for b in result.account_balances}
+    assert (balances["closing"].amount.value, balances["closing"].as_of.value) == (Decimal("130.74"), date(2026, 12, 30))
