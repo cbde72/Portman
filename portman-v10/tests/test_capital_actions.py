@@ -150,7 +150,7 @@ class CapitalActionTests(CapitalActionFixture):
         self.assertEqual(blocked.exception.code, ErrorCode.DEPENDENCY_CONFLICT)
 
     def test_merger_without_any_documented_lot(self):
-        """Wie ComStage → Amundi: keine Kaufbelege, Bestand nur laut Bank."""
+        """Wie bei einer Fondsfusion: keine Kaufbelege, Bestand nur laut Bank."""
         stock = self.fixture.stock.instrument_id
         self.fixture._report("rep-3", "2026-01-31", ((self.fixture.stock, "3", "300", "100"),))
         self._rebuild()

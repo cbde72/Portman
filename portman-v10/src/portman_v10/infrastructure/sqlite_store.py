@@ -196,7 +196,7 @@ def _income_text_proves(original_text: str | None, item, booking_amount: str | N
     amounts += [(_german_decimal_text(amount), None) for amount in re.findall(
         r"Zins/Dividende WP (\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})\d(?![\d,])", text)]
     # Neuaufbau 25. November 2026: Auf den Betrag folgende Großbuchstaben sind nur dann eine Währung, wenn es ein
-    # Währungskürzel ist („26,89 RWE AG …“ im Baader-Auszug nennt das Wertpapier, keine Währung „RWE“).
+    # Währungskürzel ist („26,89 ABC AG …“ im Baader-Auszug nennt das Wertpapier, keine Währung „ABC“).
     if not any((not currency or currency not in _CURRENCY_CODES or currency == cash[0].currency)
                and compare_decimal_text(amount, cash[0].amount.text.lstrip("-")) == 0
                for amount, currency in amounts):

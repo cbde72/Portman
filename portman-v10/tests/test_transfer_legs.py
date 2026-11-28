@@ -26,7 +26,7 @@ Nominale / Stück Wertpapier-Informationen Schlusstag Auftragsnummer
 Inhaber-Aktien o.N.
 ISIN (WKN): DE0007164600 (716400)
 Girosammelverwahrung
-12,00 Stück 05.03.2024 1234567890Fresenius SE & Co. KGaA
+12,00 Stück 05.03.2024 1234567890Beispiel SE & Co. KGaA
 Inhaber-Aktien o.N.
 ISIN (WKN): DE0005785604 (578560)
 Girosammelverwahrung

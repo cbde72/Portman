@@ -6083,7 +6083,7 @@ Depotgesamtwert 20,00 EUR"""
                                                            "purchase-day-other-row")).created_event_ids[0]
         report_source = ("comdirect\nFinanzreport Nr. 144 per 01.07.2026\nGirokonto DE00000000000000000001\n"
                          "Alter Saldo 30.06.2026 500,00\n01.07.2026 01.07.2026 Übertrag / Überweisung -200,00\n"
-                         "01.07.2026 01.07.2026 Verwahrentgelt Xetra Gold -0,03\n"
+                         "01.07.2026 01.07.2026 Verwahrentgelt Gold-ETC -0,03\n"
                          "Neuer Saldo 01.07.2026 299,97")
         report_upload = self._upload(report_source, "purchase-day-other-rows.pdf")
         report_job = self.workflow.wait(self.workflow.start_import(ImportStart((report_upload.document.document_id,))).job_id, 10)
