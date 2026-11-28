@@ -674,7 +674,7 @@ def test_verwahrentgelt_im_historischen_layout_ohne_doppelbuchung():
 Verrechnungskonto
 Buchungstag Valuta Soll / Haben
 Alter Saldo 01.01.2007 +10,00
-Entgelte Verwahrentgelt Xetra Gold WKN A0S9GB 06.01.2007 05.01.2007 -0,67
+Entgelte Verwahrentgelt Gold-ETC WKN A0TEST 06.01.2007 05.01.2007 -0,67
 Neuer Saldo 31.01.2007 +9,33
 """ + _hinweis(Verrechnungskonto=IBAN_VK)
     result = _parse(text)

@@ -766,7 +766,7 @@ Zu Ihren Lasten vor Steuern EUR 414,30"""
 def test_finanzreport_verwahrentgelt_is_linked_fee_not_second_debit():
  text="""comdirect\nFinanzreport Nr. 1\nVerrechnungskonto DE00 0000 0000 0000 0000 01
 Alter Saldo 31.12.2025 93,61
-06.01.2026 05.01.2026 Entgelte Verwahrentgelt Xetra Gold WKN A0S9GB, gem. Abrechnung -0,67
+06.01.2026 05.01.2026 Entgelte Verwahrentgelt Gold-ETC WKN A0TEST, gem. Abrechnung -0,67
 Neuer Saldo 06.01.2026 92,94"""
  source=PdfDocument("report-fee","e"*64,(PdfPage(1,text),)); plugin=ComdirectFinanzreportPlugin(); result=plugin.parse(source,plugin.detect(source)[0])
  booking=[event for event in result.events if event.fee_events]
@@ -860,7 +860,7 @@ def test_business_case_tax_notice_is_read_like_other_tax_notices_4_58():
 
 
 def test_trade_note_with_business_case_tax_section_stays_a_purchase_0_32_1():
-    """Korpusbefund 24. November 2026: Xetra-Gold-Kaufabrechnungen tragen den Steuerabschnitt „Geschäftsvorgang Nr.“."""
+    """Korpusbefund 24. November 2026: Kaufabrechnungen eines Gold-ETC tragen den Steuerabschnitt „Geschäftsvorgang Nr.“."""
     text = "comdirect\nWertpapierkauf\n" + BUSINESS_CASE.replace("comdirect\n", "")
     detection = ComdirectPlugin().detect(PdfDocument("gv-kauf", "f" * 64, (PdfPage(1, text),)))[0]
     assert detection.handler_id == "wertpapierkauf"

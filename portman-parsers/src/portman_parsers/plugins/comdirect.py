@@ -577,7 +577,7 @@ class ComdirectPlugin:
  metadata=next(x for x in APPROVED_PLUGINS if x.plugin_id=="user.comdirect-ertraege")
  def detect(self,doc):
   if not re.search("comdirect",doc.text,re.I): return ()
-  # 0.32.1: Wertpapierabrechnungen (z. B. Xetra-Gold) enthalten einen eigenen Steuerabschnitt „Geschäftsvorgang Nr.“;
+  # 0.32.1: Wertpapierabrechnungen (z. B. Gold-ETC) enthalten einen eigenen Steuerabschnitt „Geschäftsvorgang Nr.“;
   # sie bleiben Kauf/Verkauf. Nur eine eigenständige Steuermitteilung ist geschaeftsvorgang_steuer.
   trade_note=re.search(r"Wertpapier(?:kauf|verkauf)\b",doc.text)
   for h,p in TITLES:

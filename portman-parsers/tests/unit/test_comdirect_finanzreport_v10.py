@@ -244,7 +244,7 @@ End-to-End-Ref.: nicht angegeben
 02.10.2025
 Entgelte
 132C345678901234
-Verwahrentgelt Xetra Gold, WKN A1JX52, gem. Abrechnung
+Verwahrentgelt Gold-ETC, WKN A1JX52, gem. Abrechnung
 -0,57""")
 
     transfer, fee = result.events
@@ -255,7 +255,7 @@ Verwahrentgelt Xetra Gold, WKN A1JX52, gem. Abrechnung
     assert transfer.cash_movements[0].movement_type.value == "TRANSFER"
     assert transfer.event_date_type == "value_date"
     assert fee.bank_reference == "132C345678901234"
-    assert fee.purpose == "Verwahrentgelt Xetra Gold, WKN A1JX52, gem. Abrechnung"
+    assert fee.purpose == "Verwahrentgelt Gold-ETC, WKN A1JX52, gem. Abrechnung"
     assert fee.cash_movements[0].movement_type.value == "FEE_DEBIT"
     evidence_by_id = {item.evidence_id: item for item in result.evidence}
     assert evidence_by_id[transfer.bank_reference_evidence_ids[0]].excerpt == "1M2C345678901234"

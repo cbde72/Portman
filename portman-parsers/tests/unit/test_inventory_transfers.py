@@ -8,7 +8,7 @@ from portman_parsers.validation import validate_parsed_document
 ING = """Übertrag Eingang
 nachstehende Wertpapiere haben wir Ihrem Depot gutgeschrieben:
 Nominale / Stück Wertpapier-Informationen Schlusstag Auftragsnummer
-12,00 Stück 05.03.2024 1234567890Fresenius SE & Co. KGaA
+12,00 Stück 05.03.2024 1234567890Beispiel SE & Co. KGaA
 Inhaber-Aktien o.N.
 ISIN (WKN): DE0005785604 (578560)
 Girosammelverwahrung

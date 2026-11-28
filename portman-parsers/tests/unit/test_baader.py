@@ -99,16 +99,16 @@ Depotauszug per 31.12.2025
 Stück 10 WKN: BASF11 EUR 50,000 500,00 EUR
 ISIN: DE000BASF111
 BASF SE
-Stück 17,53 WKN: 918422 Kurs nicht vorhanden
-ISIN: US67066G1040
-NVIDIA Corp.
+Stück 12,34 WKN: 999999 Kurs nicht vorhanden
+ISIN: US0000000002
+Beispiel Corp.
 Depotwert 500,00 EUR
 """
     plugin = BaaderPlugin()
     source = document(text, "ohne-kurs")
     snapshot = plugin.parse(source, plugin.detect(source)[0]).depot_snapshots[0]
     assert [(p.security_id.value, p.quantity.value) for p in snapshot.positions] == [
-        ("DE000BASF111", Decimal("10")), ("US67066G1040", Decimal("17.53"))]
+        ("DE000BASF111", Decimal("10")), ("US0000000002", Decimal("12.34"))]
     assert snapshot.positions[1].market_value.value == MissingValue.UNKNOWN
     assert snapshot.completeness.value == "COMPLETE"
     with pytest.raises(ValueError, match="unbekanntem Format"):
