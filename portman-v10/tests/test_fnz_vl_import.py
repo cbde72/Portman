@@ -115,8 +115,9 @@ class FnzVlImportTests(unittest.TestCase):
         self.assertEqual(item.missing_fields, ())
         self.assertEqual(review[item.candidate_id].automatic_action, "accept")
         self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "fnz-vl"))
+        # Stücke zählen ab dem Kursdatum (Handelstag 25.10.), nicht ab dem Buchungsdatum 26.10.
         self.assertEqual(self._positions(), [
-            ("BUY", self.depot.account_id, None, None, "0.117702", "2023-10-26", "30001/2023", f"{self.depot.account_id}#{ISIN}")])
+            ("BUY", self.depot.account_id, None, None, "0.117702", "2023-10-25", "30001/2023", f"{self.depot.account_id}#{ISIN}")])
         # Devisenkursmarge ist im Kurs enthalten: keine Gebühr der Buchung.
         self.assertEqual(self._components(), [("fee", "transaction_fee", "0.08"),
                                               ("trade_value", "price", "355")])

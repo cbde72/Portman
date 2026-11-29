@@ -5657,16 +5657,23 @@ class SQLiteStore:
             )
             event_changed = True
         has_cash_movement = any(movement.movement_type == "cash" for movement in item.movements)
+        # Kauf/Verkauf als Ergänzung einer Reportbuchung: Der Depotbestand der Bank folgt dem Buchungstag der
+        # Reportbuchung, nicht Handelstag oder Valuta der Abrechnung. Die Tranche behält den Handelstag (movement.date).
+        report_booking_dates = {row["effective_date"] for row in existing_positions if row["instrument_id"] is None and row["currency"]}
+        report_booking_date = (next(iter(report_booking_dates)) if report_transaction_pair and item.kind in ("BUY", "SELL")
+                               and len(report_booking_dates) == 1 else None)
         for movement in item.movements:
             account_id = movement.account_id
             if not account_id or movement.amount is None or movement.date is None:
                 raise ApplicationError(ErrorCode.INCOMPLETE_RESULT, "Ergänzungsbeleg enthält keine vollständige Geld-/Stückposition")
             if movement.movement_type == "quantity" and not movement.instrument_id:
                 raise ApplicationError(ErrorCode.INCOMPLETE_RESULT, "Ergänzungsbeleg enthält eine Stückposition ohne zugeordnetes Instrument")
+            effective_date = (report_booking_date if report_booking_date and movement.movement_type == "quantity"
+                              else movement.date.isoformat())
             signature = (account_id, movement.currency if movement.movement_type == "cash" else None,
                          self._decimal(movement.amount) if movement.movement_type == "cash" else None,
                          movement.instrument_id if movement.movement_type == "quantity" else None,
-                         self._decimal(movement.amount) if movement.movement_type == "quantity" else None, movement.date.isoformat())
+                         self._decimal(movement.amount) if movement.movement_type == "quantity" else None, effective_date)
             if signature in seen_incoming:
                 raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Ergänzungsbeleg enthält dieselbe Position mehrfach; Zuordnung ist mehrdeutig")
             seen_incoming.add(signature)
@@ -6074,6 +6081,9 @@ class SQLiteStore:
                 day_rows = (*opening_rows_for_day, *positions_for_day)
                 day_values = [row["amount_decimal"] if currency else row["quantity_decimal"] for row in day_rows
                               if (row["amount_decimal"] if currency else row["quantity_decimal"]) is not None]
+                # Bestand vor den Bewegungen des Tages (nur ohne Eröffnung/Rücksetzung am selben Tag belastbar).
+                before_day = (running if known and complete and has_prior_report and not opening_rows_for_day and reset is None
+                              and day_values else None)
                 if known:
                     running = sum_decimal_text([running, *day_values])
                     complete = complete and all(
@@ -6088,6 +6098,15 @@ class SQLiteStore:
                     governing = [row for row in report_rows if not row["is_export"]] or report_rows
                     report_quantities = {row["quantity_decimal"] for row in governing}
                     expected_quantity = running if has_prior_report and known and complete else None
+                    # Nutzerentscheidung 28. November 2026: Ein CSV-Export, der exakt den Bestand vor den Bewegungen des
+                    # Stichtags zeigt, wurde vor diesen Buchungen gezogen – Abgleich gegen diesen Stand, und der Bestand
+                    # läuft einschließlich der Tagesbewegungen weiter.
+                    before_day_export = (
+                        before_day is not None and all(row["is_export"] for row in governing) and len(report_quantities) == 1
+                        and compare_decimal_text(next(iter(report_quantities)), before_day) == 0
+                        and compare_decimal_text(next(iter(report_quantities)), running) != 0)
+                    if before_day_export:
+                        expected_quantity = before_day
                     for report in report_rows:
                         # Migration 0055: je Report UND Wertpapier (vorher überschrieb jede Reihe den Wert der vorherigen).
                         connection.execute(
@@ -6097,7 +6116,9 @@ class SQLiteStore:
                             (report["report_id"], instrument_id, expected_quantity if len(report_quantities) == 1 else None,
                              revision),
                         )
-                    if len(report_quantities) == 1:
+                    if before_day_export:
+                        has_prior_report = True  # running (inkl. Tagesbewegungen), known und complete bleiben
+                    elif len(report_quantities) == 1:
                         running, known, complete = next(iter(report_quantities)), True, True
                         has_prior_report = True
                     else:
@@ -8343,6 +8364,9 @@ class SQLiteStore:
                 if report_conflict:
                     report_quantity = projected = None
                     status = "conflict"
+                elif report_day == as_of and report["is_export"] and current_index is not None and current_index != report_quantity:
+                    # CSV-Export vor den Bewegungen des Stichtags: der Bestand am Tagesende enthält sie (Index).
+                    projected, status = current_index, "calculated"
                 elif report_day == as_of:
                     projected, status = report_quantity, "reported"
                 else:

@@ -1402,7 +1402,9 @@ class PortmanParserAdapter:
             movement_date = _value(event.event_date)
             movement_date = movement_date if isinstance(movement_date, date) else None
             movement_date_meaning = "event_date"
-            if detection.plugin_id == "baader.pdf" and len(event.trades) == 1:
+            # Stücke zählen ab dem belegten Handelstag (so führen die Banken ihren Depotbestand und so
+            # entsteht das Anschaffungsdatum der Tranche); die Valuta betrifft nur die Geldbuchung.
+            if len(event.trades) == 1:
                 trade_date = _value(event.trades[0].trade_date)
                 if isinstance(trade_date, date):
                     movement_date = trade_date

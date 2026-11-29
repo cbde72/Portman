@@ -153,6 +153,35 @@ class IngDepotCsvTests(unittest.TestCase):
         self.assertIn("Stand CSV-Export, 2.5 Stück", page)  # Format wie die Stückspalte
         self.assertIn(f"/documents/{csv_upload.document.document_id}", page)
 
+    def _commit_accepted(self, name, content):
+        _uploaded, job, preview = self._preview(content, name=name)
+        for item in preview.items:
+            state = next(value for value in self.workflow.get_import_review_state(job.import_id).items
+                         if value.candidate_id == item.candidate_id)
+            if state.decision is None and not state.resolved and "accept" in state.allowed_actions:
+                preview = self.workflow.resolve_import_item(
+                    job.import_id, ConflictDecision(item.candidate_id, "accept", candidate_revision=item.revision), preview.revision)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "commit-" + name))
+
+    def test_export_before_same_day_bookings_counts_as_matching_and_keeps_the_day_movement(self, _link):
+        """Nutzerentscheidung 28. November 2026: Zeigt ein CSV-Export genau den erwarteten Bestand ohne die Bewegungen
+        des Stichtags, ist er der Stand vor den Tagesbuchungen – keine Abweichung, und der nächste Report vergleicht
+        gegen den Bestand einschließlich dieser Bewegungen."""
+        basf = self.store.match_instrument_identifier("ISIN", "standard", "DE000BASF111")[0]
+        three = EXPORT.replace("BASF SE NA O.N.,2.5,", "BASF SE NA O.N.,3,")
+        self._commit_accepted("oktober.csv", EXPORT.replace("03.11.2026", "01.10.2026").format(total="125").encode("utf-8"))
+        self.store.save_event(PersistedEventInput(
+            EventInput("sparplan-november", "BUY", date(2026, 11, 3)),
+            (PositionInput("sparplan-november-position", self.depot.account_id, date(2026, 11, 3),
+                           instrument_id=basf, quantity=ExactValue("0.5")),)))
+        self._commit_accepted("november.csv", EXPORT.format(total="125").encode("utf-8"))  # 2,5 Stück: vor dem Kauf gezogen
+        self._commit_accepted("dezember.csv", three.replace("03.11.2026", "01.12.2026").format(total="125").encode("utf-8"))
+        november = self.workflow.get_depot_holdings(date(2026, 11, 3), (self.depot.account_id,)).items[0]
+        self.assertEqual((november.report_quantity, november.expected_from_previous_report, november.report_difference,
+                          november.current_quantity), (RationalAmount(5, 2), RationalAmount(5, 2), RationalAmount(0), RationalAmount(3)))
+        december = self.workflow.get_depot_holdings(date(2026, 12, 1), (self.depot.account_id,)).items[0]
+        self.assertEqual((december.expected_from_previous_report, december.report_difference), (RationalAmount(3), RationalAmount(0)))
+
     def test_reimport_with_reordered_positions_enriches_prices_by_parser_position_id(self, _link):
         self.store.save_instrument(InstrumentInput("SAP SE", "stock", isin="DE0007164600"), None)
         lines = EXPORT.format(total="275").splitlines()

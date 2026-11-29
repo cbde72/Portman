@@ -472,6 +472,24 @@ class ImportWorkflowTests(unittest.TestCase):
         item = updated.items[0]
         return uploaded, job, updated
 
+    def test_trade_quantity_and_lot_count_from_trade_date_while_cash_keeps_value_date(self):
+        # Bankreports zählen gekaufte Stücke ab dem Handelstag; die Valuta gilt nur für die Geldbuchung.
+        source = COMDIRECT_BUY.replace("Wertpapierkauf\n", "Wertpapierkauf\nGeschäftstag : 29.06.2026\n")
+        _, job, preview = self._ready_preview(source, "trade-date-buy.pdf")
+        dates = {movement.movement_type: (movement.date, movement.date_meaning) for movement in preview.items[0].movements}
+        self.assertEqual(dates["quantity"], (date(2026, 6, 29), "trade_date"))
+        self.assertEqual(dates["cash"][0], date(2026, 7, 1))
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "trade-date-buy"))
+        connection = sqlite3.connect(self.root / "v10.sqlite")
+        try:
+            quantity_date = connection.execute("SELECT effective_date FROM positions WHERE instrument_id=?",
+                                               (self.instrument.instrument_id,)).fetchone()[0]
+            acquired_on = connection.execute("SELECT acquired_on FROM acquisition_lots WHERE instrument_id=?",
+                                             (self.instrument.instrument_id,)).fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual((quantity_date, acquired_on), ("2026-06-29", "2026-06-29"))
+
     def test_import_review_state_matches_explicit_acceptance_commit(self):
         from dataclasses import replace
         from portman_v10.infrastructure.preview_codec import encode_preview
@@ -5971,6 +5989,37 @@ Depotgesamtwert 20,00 EUR"""
         self.assertEqual(retained.retained_event_ids, (event_id,))
         self.assertEqual(len(self.store.load_event(event_id).positions), 1)
         self.assertEqual(self.workflow.get_transaction(event_id).summary.cash_flow_classification, "external_outflow")
+
+    def test_purchase_complement_counts_quantity_from_report_booking_date_and_keeps_trade_date_for_lot(self):
+        # Der Bankbestand folgt dem Buchungstag der Reportbuchung; Anschaffungsdatum bleibt der Handelstag.
+        report_source = ("comdirect\nFinanzreport Nr. 132 per 01.07.2026\nGirokonto DE00000000000000000001\n"
+                         "Alter Saldo 30.06.2026 500,00\n01.07.2026 01.07.2026 Wertpapierkauf -126,50\n"
+                         "Neuer Saldo 01.07.2026 373,50")
+        report_upload = self._upload(report_source, "booking-date-report.pdf")
+        report_job = self.workflow.wait(self.workflow.start_import(ImportStart((report_upload.document.document_id,))).job_id, 10)
+        report_preview = self.workflow.get_import_preview(report_job.import_id)
+        report_item = next(value for value in report_preview.items if value.movements)
+        self.workflow.resolve_import_item(report_job.import_id,
+                                          ConflictDecision(report_item.candidate_id, "accept_unmatched", candidate_revision=report_item.revision),
+                                          report_preview.revision)
+        report = self.workflow.commit_import(CommitImport(report_job.import_id, self.workflow.get_import_preview(report_job.import_id).revision,
+                                                          "booking-date-report"))
+        event_id = report.created_event_ids[0]
+
+        purchase_source = COMDIRECT_BUY.replace("Wertpapierkauf\n", "Wertpapierkauf\nGeschäftstag : 29.06.2026\n")
+        purchase_upload = self._upload(purchase_source, "booking-date-purchase.pdf")
+        purchase_job = self.workflow.wait(self.workflow.start_import(ImportStart((purchase_upload.document.document_id,))).job_id, 10)
+        purchase_preview = self.workflow.get_import_preview(purchase_job.import_id)
+        linked = self.workflow.commit_import(CommitImport(purchase_job.import_id, purchase_preview.revision, "booking-date-purchase"))
+        self.assertEqual(linked.linked_event_ids, (event_id,))
+        quantity = next(position for position in self.store.load_event(event_id).positions if position.instrument_id)
+        self.assertEqual(quantity.effective_date, date(2026, 7, 1))
+        connection = self.store.connect()
+        try:
+            self.assertEqual(connection.execute("SELECT acquired_on FROM acquisition_lots WHERE origin_position_id=?",
+                                                (quantity.position_id,)).fetchone()[0], "2026-06-29")
+        finally:
+            connection.close()
 
     def test_report_first_purchase_complement_preserves_conflicting_text_and_records_notice(self):
         from dataclasses import replace
