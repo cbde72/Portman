@@ -73,6 +73,23 @@ class IngDepotCsvTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_floating_point_rest_is_cleaned_by_parser_shown_as_info_and_does_not_block_automatic_commit(self, _link):
+        """Parserauftrag 4.63: Exportwert 2.5000000000000004 ist 2.5; der Hinweis bleibt sichtbar, sperrt aber nicht."""
+        content = EXPORT.format(total="125").replace(",2.5,Stück,", ",2.5000000000000004,Stück,").encode("utf-8")
+        _uploaded, job, preview = self._preview(content)
+        item = next(value for value in preview.items if value.report_snapshot is not None)
+        self.assertEqual(item.report_snapshot.positions[0].quantity.text, "2.5")
+        self.assertEqual([(value.code, value.severity) for value in item.warnings],
+                         [("ING_CSV_GLEITKOMMAREST_BEREINIGT", "INFO")])
+        self.assertEqual(item.review_status, "complete_candidate")
+        self.assertTrue(self.workflow.get_import_review_state(job.import_id).commit_ready)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "ing-csv-float-rest"))
+        connection = self.store.connect()
+        try:
+            self.assertEqual(connection.execute("SELECT quantity_decimal FROM depot_report_positions").fetchone()[0], "2.5")
+        finally:
+            connection.close()
+
     def test_total_mismatch_blocks_snapshot(self, _link):
         _uploaded, job, preview = self._preview(EXPORT.format(total="126").encode("utf-8"))
         item = next(value for value in preview.items if value.report_snapshot is not None)
@@ -181,6 +198,34 @@ class IngDepotCsvTests(unittest.TestCase):
                           november.current_quantity), (RationalAmount(5, 2), RationalAmount(5, 2), RationalAmount(0), RationalAmount(3)))
         december = self.workflow.get_depot_holdings(date(2026, 12, 1), (self.depot.account_id,)).items[0]
         self.assertEqual((december.expected_from_previous_report, december.report_difference), (RationalAmount(3), RationalAmount(0)))
+
+    def test_export_before_day_bookings_matches_even_when_an_end_of_day_report_exists_the_same_day(self, _link):
+        """Gruppe 2 der comdirect-Abweichungen (29. November 2026): Report vom Tagesende, CSV-Export und Sparplankauf am
+        selben Tag. Der Report enthält den Kauf, der Export noch nicht – der Export wird gegen den Stand vor den
+        Tagesbuchungen abgeglichen, der Report gegen den Stand danach; keiner von beiden ist eine Abweichung."""
+        from synthetic_pdf import make_text_pdf
+        basf = self.store.match_instrument_identifier("ISIN", "standard", "DE000BASF111")[0]
+        self._commit_accepted("oktober.csv", EXPORT.replace("03.11.2026", "01.10.2026").format(total="125").encode("utf-8"))
+        self.store.save_event(PersistedEventInput(
+            EventInput("sparplan-november", "BUY", date(2026, 11, 3)),
+            (PositionInput("sparplan-november-position", self.depot.account_id, date(2026, 11, 3),
+                           instrument_id=basf, quantity=ExactValue("0.5")),)))
+        statement = ("ING-DiBa\nDepotauszug per 03.11.2026\nDirekt-Depot Nr.: 1234567890\n"
+                     "3 Stück BASF SE NA O.N. 50,00 EUR 150,00 EUR\nISIN (WKN): DE000BASF111 (BASF11)\n"
+                     "Gesamtkurswert 150,00 EUR\nAnzahl Posten: 1\n")
+        self._commit_accepted("depotauszug.pdf", make_text_pdf(statement))
+        self._commit_accepted("november.csv", EXPORT.format(total="125").encode("utf-8"))  # 2,5 Stück: vor dem Kauf gezogen
+        connection = self.store.connect()
+        try:
+            rows = dict(connection.execute(
+                "SELECT d.media_type,r.expected_quantity_decimal FROM depot_report_reconciliations r "
+                "JOIN depot_report_snapshots s ON s.report_id=r.report_id JOIN documents d ON d.document_id=s.document_id "
+                "WHERE s.as_of='2026-11-03'").fetchall())
+        finally:
+            connection.close()
+        self.assertEqual(rows, {"application/pdf": "3", "text/csv": "2.5"})
+        november = self.workflow.get_depot_holdings(date(2026, 11, 3), (self.depot.account_id,)).items[0]
+        self.assertEqual((november.report_quantity, november.report_difference), (RationalAmount(3), RationalAmount(0)))
 
     def test_reimport_with_reordered_positions_enriches_prices_by_parser_position_id(self, _link):
         self.store.save_instrument(InstrumentInput("SAP SE", "stock", isin="DE0007164600"), None)

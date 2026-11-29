@@ -859,6 +859,23 @@ Keine weitere Semantik: kein Buchungsereignis, keine Bewertung als Bestandsbeweg
 
 **Parser:** ING „Vorabpauschale gem. § 18 InvStG“ und Teilfreistellungssatz; Baader Betrag vor Teilfreistellung nur bei einer einzelnen Zeile; Freistellungs- bzw. Steuertopfstand als Jahresstand (4.55).
 
+### 4.63 ING-Depotübersicht (CSV): Gleitkommareste im Export (umgesetzt in 0.35.4, 29. November 2026; Nutzerauftrag „Parserauftrag 4.63 ausführen“)
+
+**Befund (Messung Profil-Neuaufbau 29. November 2026):** Die ING exportiert in einem Teil der Depotübersichten Dezimalzahlen als Darstellung einer binären Gleitkommazahl, z. B. `0.12345000000000003` statt `0.12345` in der Spalte „Stück/Nominale“. Betroffen sind im lokalen Korpus 21 von 133 Dateien (Exporte März 2020 bis November 2021); Spalten: „Gewinn/Verlust (%)“ 58-mal, „Stück/Nominale“ 2-mal, „Gewinn/Verlust“ 1-mal, eine unbenannte Spalte 2-mal. Der Handler `user.ing-wertpapiere`/`depotuebersicht` (4.35) übernimmt den Text unverändert; V10 rechnet exakt und meldet beim Reportabgleich eine Stückabweichung von 3·10⁻¹⁷ gegenüber den PDF-Käufen (eine der 62 ING-CSV-Abweichungen).
+
+**Auftrag Parser:**
+1. Eine Dezimalzahl in Mengen-, Betrags- und Prozentspalten der ING-Depotübersicht gilt als Gleitkommarest, wenn sie mindestens 16 signifikante Ziffern hat und nach exakter Dezimalrundung auf 15 signifikante Ziffern (Genauigkeit einer Double-Zahl) höchstens 12 signifikante Ziffern übrig bleiben, das Rauschen also nur in den letzten Stellen steckt (`0.12345000000000003` → `0.12345`, `0.0070999999999999995` → `0.0071`). Dann diesen gerundeten Dezimaltext liefern. Rechnung in Dezimalarithmetik, nicht über Gleitkomma.
+2. Jede Bereinigung als Hinweis `ING_CSV_GLEITKOMMAREST_BEREINIGT` je Feld ausgeben; Fundstelle und Originaltext der Zelle bleiben unverändert erhalten.
+3. Keine sonstige Rundung: Werte ohne kürzere gleichwertige Darstellung bleiben wie geliefert; keine feste Stellenzahl, keine Rundung „auf 5 Nachkommastellen“.
+4. Vollständigkeitsprüfung (Kurswertsumme = Gesamtwert usw., 4.35 Punkt 3) mit den bereinigten Werten; scheitert sie nur wegen der Bereinigung, bleibt der Bestand unvollständig statt nachgerechnet.
+5. Tests mit synthetischen CSV-Zeilen: Mengenzelle mit Rest (…000003), Prozentzelle mit Rest (…99995), Zahl mit 17 echten Ziffern (bleibt unverändert), negative Zahl, Zahl mit genau 15 Ziffern (bleibt), unveränderte Fundstelle.
+
+**Umsetzung Parser 0.35.4:** `csv_number` in `plugins/ing.py` für Stück, Einstandskurs, Einstandswert, Bewertungskurs, Kurswert, Gewinn/Verlust und Depot-Gesamtwert; Hinweis mit Schweregrad INFO je Feld (Spalte, Exportwert, verwendeter Wert). „Gewinn/Verlust (%)“ liest der Handler nicht und bleibt unberührt. Im lokalen Korpus tragen genau zwei Exporte den Hinweis (je eine Stückzahl), beide bleiben vollständig.
+
+**V10 (Abweichung vom ursprünglichen Plan „keine Änderung“):** Jeder Parserhinweis machte einen Depotbestand zum Prüffall; die zwei Exporte wären nicht mehr automatisch übernommen worden. Daher sperren beim Depotbestand reine INFO-Hinweise weder `complete_candidate` (`parser_adapter.py`) noch die automatische Annahme (`_can_auto_accept_candidate`); Buchungskandidaten behalten die strenge Regel. Test `tests/test_ing_depot_csv.py`. Messung in einer Profilkopie (beide Exporte zurückgenommen und neu importiert): ING-CSV 62 → 61 Abweichungen, Gesamtzahl der Positionen unverändert, keine Gleitkommareste mehr in den Reportständen.
+
+**Nicht Teil des Auftrags:** comdirect-CSV (dort ebenfalls lange Dezimalstellen gesehen, Spalten nicht geprüft) – bei Bedarf eigener Befund.
+
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 
 Nach Auswahl eines konkreten Kandidaten:

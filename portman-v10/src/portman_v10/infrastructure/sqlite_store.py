@@ -2547,9 +2547,12 @@ class SQLiteStore:
         Gilt für freigegebene Buchungskandidaten und belegte Depotbestände laut Report. Jede Warnung, jeder
         Dublettenhinweis und jede Lücke verlangt weiterhin eine Entscheidung; der Commit prüft wie bei „Annehmen“.
         """
-        if item.warnings or item.conflicts or item.missing_fields or item.missing_codes:
-            return False
         snapshot = item.report_snapshot
+        # Parserauftrag 4.63: beim Depotbestand sperren reine INFO-Hinweise nicht (z. B. bereinigter Gleitkommarest);
+        # Buchungskandidaten behalten die strenge Regel.
+        warnings = [value for value in item.warnings if not (snapshot is not None and value.severity == "INFO")]
+        if warnings or item.conflicts or item.missing_fields or item.missing_codes:
+            return False
         if snapshot is not None:
             return bool(snapshot.depot_account_id and snapshot.as_of and snapshot.positions
                         and (item.plugin_id, item.handler_id) in REPORT_SNAPSHOT_HANDLERS
@@ -6107,14 +6110,23 @@ class SQLiteStore:
                         and compare_decimal_text(next(iter(report_quantities)), running) != 0)
                     if before_day_export:
                         expected_quantity = before_day
+                    # Gruppe 2 der comdirect-Abweichungen (29. November 2026): Gibt es am selben Tag zusätzlich einen
+                    # Report vom Tagesende, gilt für einen Export, der exakt den Stand vor den Tagesbewegungen zeigt,
+                    # dieselbe Regel – er wird gegen diesen Stand abgeglichen; der Tagesend-Report bestimmt den Bestand.
+                    exports_before_day = {
+                        row["report_id"] for row in report_rows
+                        if row["is_export"] and before_day is not None and len(report_quantities) == 1
+                        and compare_decimal_text(row["quantity_decimal"], before_day) == 0
+                        and compare_decimal_text(row["quantity_decimal"], running) != 0}
                     for report in report_rows:
                         # Migration 0055: je Report UND Wertpapier (vorher überschrieb jede Reihe den Wert der vorherigen).
+                        expected_for_report = (before_day if report["report_id"] in exports_before_day
+                                               else expected_quantity if len(report_quantities) == 1 else None)
                         connection.execute(
                             "INSERT INTO depot_report_reconciliations(report_id,instrument_id,expected_quantity_decimal,data_revision) "
                             "VALUES(?,?,?,?) ON CONFLICT(report_id,instrument_id) DO UPDATE SET "
                             "expected_quantity_decimal=excluded.expected_quantity_decimal,data_revision=excluded.data_revision",
-                            (report["report_id"], instrument_id, expected_quantity if len(report_quantities) == 1 else None,
-                             revision),
+                            (report["report_id"], instrument_id, expected_for_report, revision),
                         )
                     if before_day_export:
                         has_prior_report = True  # running (inkl. Tagesbewegungen), known und complete bleiben

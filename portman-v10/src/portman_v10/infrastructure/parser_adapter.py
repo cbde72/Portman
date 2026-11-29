@@ -655,7 +655,10 @@ class PortmanParserAdapter:
                 warnings=snapshot_warnings, missing_fields=tuple(missing), missing_codes=_missing_codes(tuple(missing)),
                 source_evidence=tuple(PreviewEvidence(item.evidence_id, item.page_number, item.field, item.excerpt, item.source_ref)
                                       for evidence_id in snapshot_evidence_ids if (item := evidence_by_id.get(evidence_id)) is not None),
-                review_status="needs_review" if missing or warnings else "complete_candidate",
+                # Parserauftrag 4.63: reine INFO-Hinweise (z. B. bereinigter Gleitkommarest im CSV-Export) bleiben in der
+                # Vorschau sichtbar, machen einen belegt vollständigen Depotbestand aber nicht zum Prüffall.
+                review_status=("needs_review" if missing or any(value.severity != "INFO" for value in warnings)
+                               else "complete_candidate"),
                 parser_package_version=self.package_version, parser_api_version=self.api_version,
                 extraction_preparation_version=preparation_version, report_snapshot=preview_snapshot,
             ))
