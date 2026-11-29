@@ -26,6 +26,15 @@ class WebUiComfortTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, path)
         return response.get_data(as_text=True)
 
+    def _stylesheet(self):
+        """Gestaltung liegt seit dem Designsystem (29.11.2026) in der gemeinsamen Datei statt im Seitenkopf."""
+        response = self.client.get("/static/css/portman.css", base_url=BASE_URL)
+        self.assertEqual(response.status_code, 200)
+        try:
+            return response.get_data(as_text=True)
+        finally:
+            response.close()
+
     def test_page_starts_with_doctype(self):
         self.assertTrue(self._get("/").startswith("<!doctype html>"))
 
@@ -46,8 +55,10 @@ class WebUiComfortTests(unittest.TestCase):
         head = html[:html.index("</head>")]
         self.assertIn("localStorage.getItem('v10-theme')", head)
         self.assertRegex(head, r'<script nonce="[^"]+">\s*// Gewähltes Farbschema')
-        self.assertIn(':root[data-theme="dark"]', head)
-        self.assertIn(':root:not([data-theme="light"])', head, "Systemeinstellung gilt nur ohne ausdrückliche Wahl")
+        self.assertIn('<link rel="stylesheet" href="/static/css/portman.css">', head)
+        stylesheet = self._stylesheet()
+        self.assertIn(':root[data-theme="dark"]', stylesheet)
+        self.assertIn(':root:not([data-theme="light"])', stylesheet, "Systemeinstellung gilt nur ohne ausdrückliche Wahl")
 
     def test_drop_zone_is_a_javascript_enhancement_of_the_normal_file_input(self):
         html = self._get("/")
@@ -60,9 +71,10 @@ class WebUiComfortTests(unittest.TestCase):
     def test_table_header_is_sticky_at_the_window_top(self):
         """Seit der Seitenleiste (GUI-Aufräumen 21.11.2026) gibt es keine Kopfleiste mehr über dem Inhalt."""
         html = self._get("/")
-        self.assertIn("thead th { position: sticky; top: 0;", html)
+        stylesheet = self._stylesheet()
+        self.assertIn("thead th { position: sticky; top: 0;", stylesheet)
         self.assertIn('<aside class="app-sidebar">', html)
-        table_rule = re.search(r"\n    table \{[^}]*\}", html).group(0)
+        table_rule = re.search(r"\ntable \{[^}]*\}", stylesheet).group(0)
         self.assertNotIn("overflow: hidden", table_rule, "overflow würde den festen Kopf aufheben")
 
 

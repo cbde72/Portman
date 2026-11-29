@@ -140,6 +140,7 @@ Nur Web-Anteile; Details stehen in den Einzeleinträgen. Markierung „[x]“ he
 | V10-115 Reportzeilen mit Bankreferenz ohne Treffer automatisch anlegen | [x] Kern umgesetzt; unabhängige Prüfung offen | Nutzerprüfung offen |
 | V10-116 Bestandsindex nach Löschen | [x] Selbstheilung Kern, Webprofil repariert | Webserver neu starten |
 | V10-117 Belegzuordnung | [x] Seite „Belege“: Vorschläge, Zuordnen, Verwerfen | Gesamtmesslauf, unabhängige Prüfung; Nutzerprüfung bestanden (21. November 2026) |
+| Designsystem + htmx (29. November 2026) | [x] Gestaltung in `web/static/css/portman.css` (Tokens für Farben, Radien, Schatten, Abstände; Karten, Pillen, Stichtagsleiste), htmx 2.0.4 lokal unter `web/static/vendor/` (ohne Eval, ohne Skriptausführung, ohne Verlaufsspeicher im Browser). Seite „Depots“: Stichtagsblättern, Datumsformular und Pfeiltasten tauschen nur den Inhaltsbereich (`_depots_content.html`), URL wandert mit; Kopfzeile je Depot zeigt Kurswert und Gewinn/Verlust aus den Kernsummen. Tests `tests/test_web_depots_htmx.py`; Webtests angepasst (Stylesheet statt Inline-CSS). Offen: `pyproject.toml` package-data um `web/static/**` ergänzen (sonst fehlen die Dateien bei Installation als Paket), weitere Seiten umstellen | Nutzerprüfung |
 
 ## Ergänzende Aufgaben – Nutzerprüfung
 

@@ -11,8 +11,10 @@
 <span class="instrument-mark" aria-hidden="true"><span class="monogram">{{ initials(name) }}</span>{% if logo_url and logos_enabled %}<img class="instrument-logo" src="{{ logo_url }}" alt="" width="28" height="28" loading="lazy">{% endif %}</span>
 {%- endmacro %}
 
-{% macro as_of_toolbar(nav, action) -%}
-<div class="toolbar as-of-toolbar">
+{# target: id eines Bereichs, den htmx beim Blättern austauscht (Server liefert dann nur diesen Bereich); ohne
+   JavaScript bleiben es normale Links und Formulare. #}
+{% macro as_of_toolbar(nav, action, target=None) -%}
+<div class="toolbar as-of-toolbar"{% if target %} hx-boost="true" hx-target="#{{ target }}" hx-swap="outerHTML" hx-indicator="#{{ target }}"{% endif %}>
   <a class="as-of-previous" href="{{ nav.previous }}">← Monat zurück</a>
   <a class="as-of-next" href="{{ nav.next }}">Monat vor →</a>
   <a class="as-of-today" href="{{ nav.today }}">Heute</a>

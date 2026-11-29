@@ -3,6 +3,7 @@ from collections import Counter
 from datetime import date, timedelta
 from io import BytesIO
 import hmac
+import mimetypes
 import os
 from pathlib import Path
 import re
@@ -1212,6 +1213,9 @@ def create_app(
     profile: str = "isoliertes Web-Testprofil",
     logo_cache: LogoCache | None = None,
 ) -> Flask:
+    # Windows-Registry kann .js als text/plain melden; mit nosniff würde der Browser htmx dann nicht ausführen.
+    mimetypes.add_type("text/javascript", ".js")
+    mimetypes.add_type("text/css", ".css")
     app = Flask(__name__, template_folder="templates")
     app.config.update(
         MAX_CONTENT_LENGTH=MAX_REQUEST_BYTES,
@@ -1275,8 +1279,17 @@ def create_app(
         except ApplicationError:
             return None
 
+    def htmx_target() -> str | None:
+        """Ziel-id einer htmx-Anfrage, die nur einen Seitenbereich austauscht; Verlaufswiederherstellung lädt die ganze Seite."""
+        if request.headers.get("HX-Request") != "true" or request.headers.get("HX-History-Restore-Request") == "true":
+            return None
+        return request.headers.get("HX-Target") or None
+
     @app.after_request
     def security_headers(response):
+        # Ganze Seite und htmx-Teilantwort unter derselben URL dürfen sich im Browsercache nicht vertreten.
+        response.vary.add("HX-Request")
+        response.vary.add("HX-Target")
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -3538,7 +3551,9 @@ def create_app(
             "positions": len(rows_by_depot.get(item.account_id, ())),
             "totals": depot_totals_view(as_of, item.account_id) if rows_by_depot.get(item.account_id) else (),
         } for item in depots)
-        return render_template("depots.html", nav=navigation, as_of=as_of.isoformat(), groups=groups,
+        # htmx-Stichtagsblättern: nur den Inhaltsbereich liefern; normale Aufrufe erhalten die ganze Seite.
+        template = "_depots_content.html" if htmx_target() == "depots-content" else "depots.html"
+        return render_template(template, nav=navigation, as_of=as_of.isoformat(), groups=groups,
                                error=date_error or report_error, branch=branch, commit=commit, profile=profile)
 
     @app.get("/depot-bestand")
