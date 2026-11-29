@@ -29,7 +29,7 @@ from portman_parsers.api import (
 
 
 def test_api_and_schema_are_versioned():
-    assert __version__ == "0.35.3"
+    assert __version__ == "0.35.4"
     assert version("portman-parsers") == __version__
     assert API_VERSION == "0.17"
     assert SCHEMA_VERSION == "1.23.0"

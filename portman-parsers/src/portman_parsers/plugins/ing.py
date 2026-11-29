@@ -3,7 +3,7 @@
 import csv
 from dataclasses import replace
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Decimal
 import re
 
 from portman_parsers.api import (
@@ -156,6 +156,30 @@ CSV_HEADER_START = re.compile(r"(?m)^ISIN,Wertpapiername,St.ck/Nominale,Einheits
 CSV_DEPOT = re.compile(r"(?m)^Depotnummer,(\d{6,})(?:,|$)")
 CSV_TITLE = re.compile(r"^(Depot.bersicht|Depotbewertung) vom (" + DAY + r") (\d{2}:\d{2})$")
 CSV_DECIMAL = re.compile(r"-?\d+(?:\.\d+)?")
+CSV_NUMBER_COLUMNS = {2: "Stück/Nominale", 4: "Einstandskurs", 6: "Einstandswert", 8: "Bewertungskurs", 12: "Kurswert",
+                      14: "Gewinn/Verlust"}
+
+
+def csv_number(text):
+    """4.63: Dezimaltext der ING-Depotübersicht; Gleitkommarest des Exports bereinigt.
+
+    Die ING schreibt teils die Darstellung einer gerechneten Double-Zahl (z. B. ``0.12345000000000003``). Hat der Text
+    mindestens 16 signifikante Ziffern und bleiben nach exakter Dezimalrundung auf 15 signifikante Ziffern (Genauigkeit
+    einer Double-Zahl) höchstens 12 übrig, steckt das Rauschen nur in den letzten Stellen: dann gilt der gerundete Wert.
+    Sonst bleibt der Wert unverändert; keine feste Stellenzahl. Rückgabe: (Wert, bereinigt).
+    """
+    value = Decimal(text)
+    digits = value.as_tuple().digits
+    significant = len("".join(map(str, digits)).lstrip("0"))
+    if significant < 16:
+        return value, False
+    rounded = value.quantize(Decimal(1).scaleb(value.adjusted() - 14), rounding=ROUND_HALF_EVEN)
+    reduced = rounded.normalize()
+    if len(reduced.as_tuple().digits) > 12:
+        return value, False
+    if reduced.as_tuple().exponent > 0:
+        reduced = reduced.quantize(Decimal(1))
+    return reduced, True
 CSV_UNIT = re.compile(r"St.ck")
 CSV_CURRENCY = re.compile(r"[A-Z]{3}")
 CSV_PRICE_TIME = re.compile(r"\d{2}:\d{2} Uhr")
@@ -1180,6 +1204,13 @@ class IngPlugin:
                                   self.metadata.plugin_id, self.metadata.version, handler, evidence=tuple(evidence),
                                   depots=depots, depot_snapshots=snapshots, issues=tuple(issues))
 
+        def cleaned_issue(column, original, value, evidence_id):
+            # 4.63: Hinweis je bereinigtem Feld; Fundstelle (Originalzeile) bleibt unverändert.
+            code = "ING_CSV_GLEITKOMMAREST_BEREINIGT"
+            issues.append(Issue(stable_id("issue", document.document_id, code, evidence_id, column), code, IssueSeverity.INFO,
+                                f"{column}: Exportwert {original} enthält einen Gleitkommarest; verwendet wird {value}",
+                                evidence_id, None, IssueNature.MISSING_INFORMATION))
+
         rows = [(line, next(csv.reader([line]), [])) for line in page.text.split("\n")]
         header_index = next(index for index, (line, _row) in enumerate(rows) if CSV_HEADER_START.match(line))
         header_line, header = rows[header_index]
@@ -1206,11 +1237,14 @@ class IngPlugin:
             if len(row) == len(CSV_COLUMNS) and row[5] == "Depot-Gesamtwert" and not any(row[:5]):
                 totals.append((line, row))
                 continue
-            fields = self._csv_position_fields(row)
-            if fields is None:
+            recognized = self._csv_position_fields(row)
+            if recognized is None:
                 unrecognized.append(line)
                 continue
+            fields, cleaned = recognized
             row_ev = ev("depot_position", line)
+            for column, original, value in cleaned:
+                cleaned_issue(column, original, value, row_ev)
 
             def pdf(value, row_ev=row_ev):
                 return FieldValue.from_pdf(value, page.number, row_ev)
@@ -1228,7 +1262,7 @@ class IngPlugin:
                 price_currency=pdf(price_currency),
                 price_date=pdf(price_day) if price_day else FieldValue.unknown(),
                 purchase_value=pdf(purchase), purchase_value_currency=pdf(purchase_currency),
-                entry_price=pdf(Decimal(entry_price)) if entry_price else FieldValue.unknown(),
+                entry_price=pdf(entry_price) if entry_price != "" else FieldValue.unknown(),
                 entry_price_currency=pdf(entry_price_currency) if entry_price_currency else FieldValue.unknown(),
                 gain_loss=pdf(gain), gain_loss_currency=pdf(gain_currency), market_value_currency=pdf(currency),
             ))
@@ -1246,14 +1280,17 @@ class IngPlugin:
             line, row = totals[0]
             total_ev = ev("depot_total", line)
             if CSV_DECIMAL.fullmatch(row[12]) and CSV_CURRENCY.fullmatch(row[13]):
-                total_value = FieldValue.from_pdf(Decimal(row[12]), page.number, total_ev)
+                total, changed = csv_number(row[12])
+                if changed:
+                    cleaned_issue("Depot-Gesamtwert", row[12], total, total_ev)
+                total_value = FieldValue.from_pdf(total, page.number, total_ev)
                 total_currency = FieldValue.from_pdf(row[13], page.number, total_ev)
             market_sum = sum((item.market_value.value for item in positions), Decimal())
             purchase_sum = sum((item.purchase_value.value for item in positions), Decimal())
             same_currency = all(item.market_value_currency.value == row[13] for item in positions)
             purchase_currency_ok = not row[6] or (CSV_CURRENCY.fullmatch(row[7]) and
                                                   all(item.purchase_value_currency.value == row[7] for item in positions))
-            purchase_ok = not row[6] or (CSV_DECIMAL.fullmatch(row[6]) and Decimal(row[6]) == purchase_sum
+            purchase_ok = not row[6] or (CSV_DECIMAL.fullmatch(row[6]) and csv_number(row[6])[0] == purchase_sum
                                          and purchase_currency_ok)
             if (isinstance(total_value.value, Decimal) and market_sum == total_value.value and same_currency and purchase_ok
                     and positions and not unrecognized):
@@ -1279,8 +1316,10 @@ class IngPlugin:
         if (not all(CSV_CURRENCY.fullmatch(row[index]) for index in (7, 9, 13, 15))
                 or (row[4] and row[5] and not CSV_CURRENCY.fullmatch(row[5]))):
             return None
-        return (row[0], " ".join(row[1].split()), Decimal(row[2]), Decimal(row[6]), row[7], Decimal(row[8]), row[10],
-                Decimal(row[12]), row[13], Decimal(row[14]), row[15], row[4], row[5], row[9])
+        numbers = {index: csv_number(row[index]) for index in CSV_NUMBER_COLUMNS if row[index]}
+        cleaned = tuple((CSV_NUMBER_COLUMNS[index], row[index], value) for index, (value, changed) in numbers.items() if changed)
+        return (row[0], " ".join(row[1].split()), numbers[2][0], numbers[6][0], row[7], numbers[8][0], row[10],
+                numbers[12][0], row[13], numbers[14][0], row[15], numbers[4][0] if 4 in numbers else "", row[5], row[9]), cleaned
 
     def _giro(self, document):
         """4.30: Girokontoauszug – jede Buchungszeile ist eine tatsächlich gebuchte Kontobewegung (ACTUAL)."""

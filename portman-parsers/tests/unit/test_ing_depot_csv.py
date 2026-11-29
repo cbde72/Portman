@@ -128,3 +128,49 @@ def test_extract_csv_rejects_non_utf8(tmp_path):
     path.write_bytes(EXPORT.encode("cp1252"))
     with pytest.raises(CsvExtractionError):
         extract_csv(path)
+
+
+# 4.63: Gleitkommareste des Exports (synthetische Werte)
+@pytest.mark.parametrize(("text", "expected", "changed"), [
+    ("0.12345000000000003", "0.12345", True),
+    ("0.0070999999999999995", "0.0071", True),
+    ("-0.30000000000000004", "-0.3", True),
+    ("100.00000000000001", "100", True),
+    ("1.1234567890123456", "1.1234567890123456", False),  # 17 echte Ziffern: kein Rauschen erkennbar
+    ("2.50000000000000", "2.50000000000000", False),  # genau 15 Ziffern: bleibt wie geliefert
+    ("0.37778935185185186", "0.37778935185185186", False),  # nach Rundung 15 Ziffern übrig
+    ("2.5", "2.5", False),
+])
+def test_csv_number_removes_only_floating_point_noise(text, expected, changed):
+    from portman_parsers.plugins.ing import csv_number
+
+    value, was_changed = csv_number(text)
+    assert (str(value), was_changed) == (expected, changed)
+
+
+def test_quantity_and_total_with_floating_point_noise_are_cleaned_with_info_and_original_evidence():
+    text = (EXPORT.replace(",2.5,Stück,", ",2.5000000000000004,Stück,")
+            .replace(",125,EUR,25,EUR,0.25", ",125,EUR,24.999999999999996,EUR,0.25000000000000006")
+            .replace(",349.69,EUR", ",349.69000000000005,EUR"))
+    document, result = parse(text)
+    snapshot = result.depot_snapshots[0]
+    basf = snapshot.positions[0]
+    assert basf.quantity.value == Decimal("2.5") and str(basf.quantity.value) == "2.5"
+    assert basf.gain_loss.value == Decimal("25")
+    assert snapshot.total_value.value == Decimal("349.69")
+    assert snapshot.completeness.value == SnapshotCompleteness.COMPLETE
+    cleaned = [item for item in result.issues if item.code == "ING_CSV_GLEITKOMMAREST_BEREINIGT"]
+    assert [(item.severity.value, item.message.split(":")[0]) for item in cleaned] == [
+        ("INFO", "Stück/Nominale"), ("INFO", "Gewinn/Verlust"), ("INFO", "Depot-Gesamtwert")]
+    assert len({item.issue_id for item in cleaned}) == 3, "je Feld ein eigener Hinweis"
+    excerpts = {item.evidence_id: item.excerpt for item in result.evidence}
+    assert "2.5000000000000004" in excerpts[basf.quantity.evidence_ids[0]], "Fundstelle zeigt den Originaltext"
+    assert all(item.excerpt in document.pages[0].text for item in result.evidence)
+    assert not [item for item in validate_parsed_document(result) if item.severity.value == "ERROR"]
+
+
+def test_genuine_long_quantity_is_kept_without_hint():
+    text = EXPORT.replace(",1.12345,Stück,", ",1.1234567890123456,Stück,")
+    _document, result = parse(text)
+    assert result.depot_snapshots[0].positions[1].quantity.value == Decimal("1.1234567890123456")
+    assert result.issues == ()

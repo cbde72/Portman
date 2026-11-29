@@ -686,3 +686,10 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Prüfung:** FNZ-Parser 22 Tests bestanden; Ruff sauber. V10-FNZ-Importübergabe 7 Tests bestanden (Buchungsdaten, Kontozuordnung, Fundstellen und Saldenprüfung enthalten).
 - **Paket:** 0.35.3, API 0.17, Schema 1.23.0. Wheel SHA-256 `6b1d3054b7a31889be3ffd81144196814ac90fdec0eee9deac64f06225ae245e`. V10 lokaler Parser-Pin auf 0.35.3 aktualisiert.
 - **Wiedervorlage:** acht ältere FNZ-Umsatzvarianten, FNZ-Verkauf mit belegtem Zielkonto, Depotführungs-/Jahresentgelt und Online-Verkauf wegen Vorabpauschale; es fehlen eindeutige Beleglayouts. ING-/Baader-Neueinlesen im Nutzerprofil bleibt ebenfalls gezielte Wiedervorlage (V10-222).
+
+## Parser 0.35.4 – ING-Depotübersicht (CSV): Gleitkommareste (29. November 2026, Auftrag 4.63)
+
+- [x] `csv_number`: Dezimaltext mit mindestens 16 signifikanten Ziffern, der nach exakter Dezimalrundung auf 15 signifikante Ziffern höchstens 12 behält, gilt als Gleitkommarest des Exports und wird durch den gerundeten Wert ersetzt (z. B. `0.12345000000000003` → `0.12345`). Echte lange Zahlen bleiben unverändert; keine feste Stellenzahl.
+- [x] Gilt für Stück, Einstandskurs, Einstandswert, Bewertungskurs, Kurswert, Gewinn/Verlust und Depot-Gesamtwert; Vollständigkeitsprüfung mit den bereinigten Werten. Je bereinigtem Feld ein Hinweis `ING_CSV_GLEITKOMMAREST_BEREINIGT` (INFO); die Fundstelle bleibt die unveränderte Exportzeile.
+- **Prüfung:** ING-CSV-Tests 21 bestanden (neu: Zahlenregel, bereinigte Stück-/G/V-/Gesamtwerte mit Hinweisen, echte lange Stückzahl ohne Hinweis); Parsersuite 552 bestanden; Ruff sauber. Lokaler Korpus: zwei Exporte mit Hinweis, beide vollständig.
+- **Paket:** 0.35.4, API 0.17, Schema 1.23.0 (unverändert). Wheel SHA-256 `a41e25d4dd09c5f6bc4837c9db47f804ca2e44673e0eb2568095926bc753aae6`. V10 lokaler Parser-Pin auf 0.35.4 aktualisiert; V10 lässt reine INFO-Hinweise beim Depotbestand nicht mehr sperren.
