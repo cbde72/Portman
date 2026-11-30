@@ -14,7 +14,7 @@
   {# Designsystem als eigene Datei (29.11.2026); htmx lokal im Paket, ohne Eval/Skriptausführung und ohne Verlaufsspeicher
      im Browser (keine Kontodaten in localStorage). Ohne JavaScript bleiben alle Links und Formulare normale Seitenaufrufe. #}
   <link rel="stylesheet" href="{{ url_for('static', filename='css/portman.css') }}">
-  <meta name="htmx-config" content='{"allowEval": false, "allowScriptTags": false, "includeIndicatorStyles": false, "historyCacheSize": 0, "refreshOnHistoryMiss": true}'>
+  <meta name="htmx-config" content='{"allowEval": false, "allowScriptTags": false, "includeIndicatorStyles": false, "historyCacheSize": 0, "refreshOnHistoryMiss": true, "responseHandling": [{"code": "204", "swap": false}, {"code": "[23]..", "swap": true}, {"code": "4..", "swap": true, "error": true}, {"code": "...", "swap": false, "error": true}]}'>
   <script src="{{ url_for('static', filename='vendor/htmx-2.0.4.min.js') }}" defer></script>
 </head>
 <body>
@@ -223,10 +223,13 @@
         enhanceTables(root);
       });
 
-      // Listen seitenweise automatisch nachladen; der Link bleibt als Rückfallweg erhalten.
-      for (const link of document.querySelectorAll('a[data-more-for]')) {
+      // Listen seitenweise automatisch nachladen; der Link bleibt als Rückfallweg erhalten. Auch für Links, die htmx
+      // nachträglich einsetzt (Filter auf „Buchungen“); der Server darf per HX-Target nur den Tabellenbereich liefern.
+      function enhanceMoreLinks(root) {
+      for (const link of root.querySelectorAll('a[data-more-for]:not([data-more-ready])')) {
         const table = document.getElementById(link.dataset.moreFor);
         if (!table || !table.tBodies[0] || !('IntersectionObserver' in window)) continue;
+        link.dataset.moreReady = '1';
         const holder = link.closest('p') || link;
         const status = document.createElement('p');
         status.className = 'load-status';
@@ -244,7 +247,8 @@
           loading = true;
           status.textContent = 'Weitere Einträge werden geladen …';
           try {
-            const response = await fetch(link.getAttribute('href'), { credentials: 'same-origin', headers: { Accept: 'text/html' } });
+            const response = await fetch(link.getAttribute('href'), { credentials: 'same-origin',
+              headers: { Accept: 'text/html', 'HX-Request': 'true', 'HX-Target': table.id } });
             const page = new DOMParser().parseFromString(await response.text(), 'text/html');
             const alert = page.querySelector('[role="alert"]');
             if (!response.ok || alert) throw new Error(alert ? alert.textContent.trim() : `HTTP ${response.status}`);
@@ -278,6 +282,9 @@
         });
         observer.observe(link);
       }
+      }
+      enhanceMoreLinks(document);
+      document.addEventListener('htmx:afterSettle', () => enhanceMoreLinks(document));
 
       // Stichtagsübersicht: Pfeiltasten blättern zurück und vor.
       const previous = document.getElementById('previous');

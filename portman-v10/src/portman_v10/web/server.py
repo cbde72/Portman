@@ -4399,25 +4399,31 @@ def create_app(
         cursor = request.args.get("cursor") or None
         accounts = {item.account_id: item for item in all_accounts()}
         instruments = instrument_names()
+        # 30.11.2026: Filter (htmx) und Nachladen fordern nur den Ergebnisbereich an; Formularoptionen entfallen dann.
+        partial = htmx_target() in {"transaction-results", "transaction-list"}
+        template = "_transaction_results.html" if partial else "transactions.html"
         context = {
             "filters": filters, "rows": (), "next_cursor": None, "error": None, "is_continuation": cursor is not None, "total_count": None,
-            "account_options": tuple((item.account_id, item.name + ("" if item.active else " (deaktiviert)"))
-                                     for item in sorted(accounts.values(), key=lambda value: (not value.active, value.name.casefold()))),
-            "instrument_options": tuple(sorted(((key, value[0]) for key, value in instruments.items()), key=lambda value: value[1].casefold())),
-            "kind_options": tuple(KIND_LABELS.items()),
-            "completeness_options": tuple(COMPLETENESS_LABELS.items()),
-            "category_options": category_options(),
-            "branch": branch, "commit": commit, "profile": profile,
+            "partial": partial, "branch": branch, "commit": commit, "profile": profile,
         }
+        if not partial:
+            context.update({
+                "account_options": tuple((item.account_id, item.name + ("" if item.active else " (deaktiviert)"))
+                                         for item in sorted(accounts.values(), key=lambda value: (not value.active, value.name.casefold()))),
+                "instrument_options": tuple(sorted(((key, value[0]) for key, value in instruments.items()), key=lambda value: value[1].casefold())),
+                "kind_options": tuple(KIND_LABELS.items()),
+                "completeness_options": tuple(COMPLETENESS_LABELS.items()),
+                "category_options": category_options(),
+            })
         try:
             page = workflow.search_transactions(search_from_filter(filters, cursor))
         except (FilterInputError, ValueError) as error:
             context["error"] = f"Filter ungültig: {error}"
-            return render_template("transactions.html", **context), 400
+            return render_template(template, **context), 400
         except ApplicationError as error:
             stale = error.code == ErrorCode.STALE_REVISION
             context["error"] = "Buchungen haben sich geändert; bitte von vorn laden." if stale else error.message
-            return render_template("transactions.html", **context), 409 if stale else 400
+            return render_template(template, **context), 409 if stale else 400
         context["rows"] = tuple({
             "event_id": item.event_id,
             "date": item.booking_date.isoformat(),
@@ -4443,7 +4449,7 @@ def create_app(
         context["total_count"] = getattr(page, "total_count", None)
         if not filters.active and context["total_count"] is not None:
             g.booking_count = context["total_count"]  # ungefiltert = Gesamtzahl für die Navigation, keine zweite Abfrage
-        return render_template("transactions.html", **context)
+        return render_template(template, **context)
 
     EXPORT_LIMIT = 100_000
 
