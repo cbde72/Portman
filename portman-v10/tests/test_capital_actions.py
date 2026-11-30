@@ -93,6 +93,52 @@ class CapitalActionTests(CapitalActionFixture):
                          "die 6 Stück ohne Kaufbeleg verhindern eine vollständige FIFO-Kostenbasis")
         self.assertIsNone(holding[self.target].fifo_cost_basis)
 
+    def test_merger_with_non_terminating_ratio_distributes_target_quantity_exactly(self):
+        """30.11.2026: Fondsfusion mit krummem Verhältnis (z. B. 7 → 2) in einem Schritt. Zielstücke je Tranche
+        auf 18 Nachkommastellen nach Größte-Reste-Verfahren, Summe exakt; Kosten, Gebühren und Kaufdatum exakt."""
+        source = self.store.save_instrument(InstrumentInput("Fonds Drittel", "fund", isin="IE0000000002"), None).instrument_id
+        target = self.store.save_instrument(InstrumentInput("Fonds Ziel", "fund", isin="IE0000000003"), None).instrument_id
+        for index, (acquired, cost) in enumerate(((date(2021, 1, 4), "10"), (date(2021, 2, 1), "11"), (date(2021, 3, 1), "12"))):
+            self.store.record_opening(OpeningBalanceInput(
+                f"open-third-{index}", self.depot, date(2025, 12, 31), instrument_id=source, quantity=ExactValue("1"),
+                acquired_on=acquired, acquisition_cost=ExactValue(cost), cost_currency="EUR"))
+        self._rebuild()
+        report = self.workflow.apply_capital_action(CapitalActionInput(
+            "merge-thirds", "merger", date(2026, 2, 15), self.depot, source, self.depot, target, ExactValue("3"),
+            ExactValue("1"), "Verschmelzung mit Verhältnis 3:1", self._revision()))
+        self.assertEqual(report.uncovered_quantity, ExactValue("0"))
+        connection = self.store.connect()
+        try:
+            lots = connection.execute(
+                "SELECT original_quantity_decimal,acquired_on,original_cost_decimal FROM acquisition_lots WHERE lot_id IN "
+                f"({','.join('?' for _ in report.created_lot_ids)}) ORDER BY acquired_on", report.created_lot_ids).fetchall()
+        finally:
+            connection.close()
+        quantities = [R.from_decimal(row[0]) for row in lots]
+        self.assertEqual(sum(quantities, R(0)), R(1), "Summe der Tranchen exakt gleich der Zielmenge")
+        for quantity in quantities:
+            difference = quantity - R(1, 3)
+            self.assertLess(difference if R(0) < difference else R(0) - difference, R(1, 10**18))
+        self.assertEqual([(row[1], row[2]) for row in lots],
+                         [("2021-01-04", "10"), ("2021-02-01", "11"), ("2021-03-01", "12")])
+        self.assertEqual({key: value for key, value in self._quantities(date(2026, 2, 15)).items() if key in {source, target}},
+                         {source: "0", target: "1"})
+        holding = {item.instrument_id: item for item in self.store.get_depot_holdings(date(2026, 2, 15), (self.depot,)).items}
+        self.assertEqual((holding[target].fifo_cost_basis, holding[target].fifo_cost_status), (R(33), "known"))
+
+    def test_target_allocation_keeps_exact_shares_and_sum(self):
+        allocate = SQLiteStore._allocate_target_quantities
+        self.assertEqual(allocate([R(1, 4), R(3, 4)]), ["0.25", "0.75"], "endliche Anteile bleiben exakt")
+        sevenths = allocate([R(1, 7)] * 7)
+        self.assertEqual(sum((R.from_decimal(value) for value in sevenths), R(0)), R(1))
+        # 7 × 0,142857142857142857 = 0,999999999999999999: genau eine Einheit fehlt, die früheste Tranche erhält sie.
+        self.assertEqual(sevenths, ["0.142857142857142858"] + ["0.142857142857142857"] * 6,
+                         "gleiche Reste: frühere Tranche zuerst aufrunden")
+        quantities = ["1.5", "2.25", "3.125", "4"]
+        source = sum((R.from_decimal(value) for value in quantities), R(0))
+        shares = allocate([R.from_decimal("2.7") * R.from_decimal(value) / source for value in quantities])
+        self.assertEqual(sum((R.from_decimal(value) for value in shares), R(0)), R.from_decimal("2.7"))
+
     def test_quantity_must_match_lots_or_known_stock(self):
         with self.assertRaises(ApplicationError) as error:
             self._merge("9")

@@ -10202,9 +10202,10 @@ class SQLiteStore:
             for position in positions:
                 connection.execute("INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date) VALUES(?,?,?,NULL,NULL,?,?,?)",
                                    (position.position_id,event.event_id,position.account_id,position.instrument_id,position.quantity.text,position.effective_date.isoformat()))
+            target_quantity_texts = self._allocate_target_quantities(
+                [RationalAmount.from_decimal(value.destination_quantity.text) * RationalAmount.from_decimal(quantity)
+                 / RationalAmount.from_decimal(value.source_quantity.text) for _lot, quantity in remaining])
             for index, (lot, quantity) in enumerate(remaining):
-                ratio = RationalAmount.from_decimal(quantity) / RationalAmount.from_decimal(value.source_quantity.text)
-                target_quantity = RationalAmount.from_decimal(value.destination_quantity.text) * ratio
                 original_quantity = RationalAmount.from_decimal(lot["original_quantity_decimal"])
                 lot_cost, lot_fee = self._lot_cost(lot), self._lot_fee(lot)
                 remaining_cost = (lot_cost * (RationalAmount.from_decimal(quantity) / original_quantity)
@@ -10241,11 +10242,7 @@ class SQLiteStore:
                         if updates:
                             connection.execute(f"UPDATE acquisition_lots SET {','.join(updates)} WHERE lot_id=?",
                                                (*parameters, lot["lot_id"]))
-                if not target_quantity.is_exact_at_scale(18):
-                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ergebnis-Mengenverhältnis ist nicht endlich darstellbar; Maßnahme muss in Teilmengen erfasst werden")
-                rendered_quantity = target_quantity.display(18)
-                target_quantity_text = rendered_quantity.rstrip("0").rstrip(".") if "." in rendered_quantity else rendered_quantity
-                target_quantity_text = canonical_decimal(target_quantity_text)
+                target_quantity_text = target_quantity_texts[index]
                 # Prüfbefund B12: nicht endlich darstellbare Anteile exakt als Bruch (wie beim Teilübertrag, Migration 0052).
                 target_cost_text, target_cost_rational = self._exact_storage(transferred_cost)
                 target_fee_text, target_fee_rational = self._exact_storage(transferred_fee)
@@ -10444,6 +10441,37 @@ class SQLiteStore:
             quantity_text = SQLiteStore._rational_decimal_text(used)
             connection.execute("INSERT INTO lot_quantity_consumptions(event_id,position_id,lot_id,quantity_decimal) VALUES(?,?,?,?)",
                                (event_id,position_id,row["lot_id"],quantity_text))
+
+    @staticmethod
+    def _allocate_target_quantities(targets: list[RationalAmount], scale: int = 18) -> list[str]:
+        """Zielstücke je Tranche einer Kapitalmaßnahme als Dezimaltext (30.11.2026).
+
+        Endlich darstellbare Anteile bleiben exakt. Sonst (z. B. Fondsfusion 7 → 2) Größte-Reste-Verfahren auf
+        ``scale`` Nachkommastellen: jede Tranche weicht um weniger als 10^-scale vom exakten Anteil ab, die Summe der
+        Tranchen ist gleich der exakten Summe der Anteile, sofern diese auf ``scale`` Stellen darstellbar ist (sonst
+        kaufmännisch auf ``scale`` Stellen gerundet). Gleiche Reste: frühere Tranche zuerst (FIFO-Reihenfolge)."""
+        def text(units: int) -> str:
+            integer, fraction = divmod(units, 10**scale)
+            return canonical_decimal(f"{integer}.{str(fraction).rjust(scale, '0')}")
+
+        if all(target.is_exact_at_scale(scale) for target in targets):
+            return [text(target.numerator * 10**scale // target.denominator) for target in targets]
+        if any(target < RationalAmount(0) for target in targets):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Zielmengen einer Kapitalmaßnahme müssen positiv sein")
+        floors, remainders = [], []
+        for target in targets:
+            units, remainder = divmod(target.numerator * 10**scale, target.denominator)
+            floors.append(units)
+            remainders.append(RationalAmount(remainder, target.denominator))
+        total = sum(targets, RationalAmount(0))
+        total_units, total_remainder = divmod(total.numerator * 10**scale, total.denominator)
+        if total_remainder * 2 >= total.denominator:
+            total_units += 1
+        missing = total_units - sum(floors)
+        order = sorted(range(len(targets)), key=lambda index: (RationalAmount(0) - remainders[index], index))
+        for index in order[:missing]:
+            floors[index] += 1
+        return [text(units) for units in floors]
 
     @staticmethod
     def _lot_amount(row, decimal_key: str, rational_key: str) -> RationalAmount | None:
