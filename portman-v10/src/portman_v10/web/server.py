@@ -2170,11 +2170,15 @@ def create_app(
             return render_template("overview.html", **context), 400
         accounts = {account.account_id: account for account in all_accounts()}
         instruments = {}
+        # Stammdaten aller Zeilen mit einem Aufruf statt einer Verbindung je Wertpapier (30.11.2026).
+        wanted = tuple(dict.fromkeys(line.instrument_id for line in overview.lines if line.instrument_id))
+        masters = ({item.instrument_id: item for item in workflow.get_instruments(wanted)}
+                   if wanted and getattr(workflow, "get_instruments", None) is not None else {})
         groups = {}
         for line in overview.lines:
             if line.instrument_id and line.instrument_id not in instruments:
                 try:
-                    found = workflow.get_instrument(line.instrument_id)
+                    found = masters.get(line.instrument_id) or workflow.get_instrument(line.instrument_id)
                     isin = normalize_isin(found.isin)
                     instruments[line.instrument_id] = (found.name, url_for("instrument_logo", isin=isin) if isin else None)
                 except ApplicationError:
@@ -2296,10 +2300,18 @@ def create_app(
     def folder_view(open_folder=None):
         """V10-130: Ordner mit Zählern aus list_import_folders; aufgeklappte Ordner zeigen die erste Dateiseite."""
         page = workflow.list_import_folders()
+        # Erste Dateiseite aller Ordner mit einem Aufruf statt einem je Ordner (30.11.2026).
+        first = getattr(workflow, "list_import_folder_first_files", None)
+        first_pages = {value.folder: value for value in first(FOLDER_FILE_LIMIT)} if first else None
         folders = []
         for item in page.items:
             key = "" if item.folder is None else item.folder
-            files = workflow.list_import_folder_files(item.folder, None, FOLDER_FILE_LIMIT) if item.direct_count else None
+            if not item.direct_count:
+                files = None
+            elif first_pages is not None:
+                files = first_pages.get(item.folder)
+            else:
+                files = workflow.list_import_folder_files(item.folder, None, FOLDER_FILE_LIMIT)
             folders.append({
                 "key": key, "name": item.name, "path": item.folder or "Ordner unbekannt", "depth": item.depth,
                 "files": item.file_count, "direct": item.direct_count, "committed": item.committed, "open": item.open,
@@ -2331,8 +2343,11 @@ def create_app(
             "unsupported": unsupported_count()}
 
     def unsupported_count():
+        counter = getattr(workflow, "count_unsupported_documents", None)
         lister = getattr(workflow, "list_unsupported_documents", None)
         try:
+            if counter:
+                return counter()
             return len(lister()) if lister else 0
         except ApplicationError:
             return 0

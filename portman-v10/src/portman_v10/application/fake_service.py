@@ -228,6 +228,9 @@ class FakeService:
 
         return ImportFolderFilePage(folder, (), None, self.data_revision)
 
+    def list_import_folder_first_files(self, limit=50):
+        return ()
+
     def list_imports(self, cursor: str | None = None, limit: int = 100) -> ImportPage:
         ordered_jobs = tuple(sorted(self.jobs.values(), key=lambda job: (self.import_started_at[job.import_id], job.import_id), reverse=True))
         offset, next_cursor = self._page(cursor, limit, len(ordered_jobs))
@@ -1686,3 +1689,6 @@ class FakeService:
     def list_unsupported_documents(self):
         """Fake: keine abgelehnten Belege."""
         return ()
+
+    def count_unsupported_documents(self):
+        return 0

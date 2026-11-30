@@ -79,6 +79,15 @@ class ImportFolderTests(unittest.TestCase):
         with self.assertRaises(ApplicationError):
             self.workflow.list_import_folder_files("../x")
 
+        # 30.11.2026: erste Dateiseite aller Ordner mit einer Abfrage – gleiche Seiten und Folgecursor wie je Ordner.
+        for limit in (1, 50):
+            batch = {value.folder: value for value in self.workflow.list_import_folder_first_files(limit)}
+            self.assertEqual(set(batch), {"Import/Finanzreports/2026", "Import/Wertpapier", None}, "nur Ordner mit direkten Dateien")
+            for folder, value in batch.items():
+                self.assertEqual(value, self.workflow.list_import_folder_files(folder, None, limit), (folder, limit))
+        self.assertIsNotNone(self.workflow.list_import_folder_first_files(1)[0].next_cursor or
+                             self.workflow.list_import_folder_first_files(1)[1].next_cursor, "Ordner mit zwei Dateien hat Folgeseite")
+
     def test_batch_start_stores_folders_and_imports_page_shows_folders_by_default(self):
         ids = []
         for number, name in ((5, "a.pdf"), (6, "b.pdf")):

@@ -74,6 +74,7 @@ class ReparseSupplementTests(unittest.TestCase):
             connection.execute("UPDATE imports SET status='committed' WHERE import_id=?", (job.import_id,))
         listed = workflow.list_unsupported_documents()
         self.assertEqual([item.document_id for item in listed], [upload.document.document_id])
+        self.assertEqual(workflow.count_unsupported_documents(), 1, "Zähler ohne Metadaten je Beleg, gleiche Auswahl")
         workflow.start_reparse()
         run = workflow.wait_reparse(60)
         self.assertNotIn("bisher abgelehnt, jetzt erkannt (erneut einlesen)", dict(run.counts), "weiterhin unbekannt")
@@ -98,6 +99,7 @@ class ReparseSupplementTests(unittest.TestCase):
         with self.store.transaction() as connection:  # wie nach einem Parser-Update: jetzt erkannt
             connection.execute("UPDATE import_job_documents SET status='information' WHERE job_id=?", (later.job_id,))
         self.assertEqual(workflow.list_unsupported_documents(), (), "offene Vorschau zählt als erkannt")
+        self.assertEqual(workflow.count_unsupported_documents(), 0)
         with self.store.transaction() as connection:
             connection.execute("UPDATE imports SET status='cancelled' WHERE import_id=?", (later.import_id,))
         self.assertEqual([item.document_id for item in workflow.list_unsupported_documents()], [upload.document.document_id])

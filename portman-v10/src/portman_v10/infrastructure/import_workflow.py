@@ -944,6 +944,9 @@ class ImportWorkflow:
     def list_import_folder_files(self, folder, cursor=None, limit=50):
         return self.store.list_import_folder_files(folder, cursor, limit)
 
+    def list_import_folder_first_files(self, limit=50):
+        return self.store.list_import_folder_first_files(limit)
+
     def list_imports(self, cursor: str | None = None, limit: int = 100) -> ImportPage:
         """Listet Importläufe über den Anwendungsadapter mit stabiler Seitennavigation."""
         return self.store.list_imports(cursor, limit)
@@ -1182,6 +1185,13 @@ class ImportWorkflow:
 
         Die Nachauswertung erreicht sie nicht (keine Buchung, keine Belegzuordnung); nach einem Parser-Update lassen sie
         sich mit start_import(ImportStart(ids)) ohne neues Hochladen erneut einlesen."""
+        return tuple(self.storage.metadata(document_id) for document_id in self._unsupported_document_ids())
+
+    def count_unsupported_documents(self) -> int:
+        """Anzahl wie list_unsupported_documents, ohne Metadaten und Dateiprüfung je Beleg (Importseite, 30.11.2026)."""
+        return len(self._unsupported_document_ids())
+
+    def _unsupported_document_ids(self) -> list[str]:
         connection = self.store.connect()
         try:
             ids = [row[0] for row in connection.execute(
@@ -1196,7 +1206,7 @@ class ImportWorkflow:
                 "AND other_import.status IN ('started','preview','committed')) ORDER BY jd.document_id")]
         finally:
             connection.close()
-        return tuple(self.storage.metadata(document_id) for document_id in ids)
+        return ids
 
     def wait_reparse(self, timeout=None):
         future = getattr(self, "_reparse_future", None)
