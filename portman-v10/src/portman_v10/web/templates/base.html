@@ -286,6 +286,29 @@
       enhanceMoreLinks(document);
       document.addEventListener('htmx:afterSettle', () => enhanceMoreLinks(document));
 
+      // Prüfbefund B5 (30.11.2026): Serverfehler (5xx) und Netzfehler werden nicht eingesetzt; damit die alten Treffer
+      // nicht kommentarlos stehen bleiben, erscheint im Zielbereich ein Hinweis. 4xx liefert der Server selbst als Inhalt.
+      function showHtmxError(event, text) {
+        const target = (event.detail && event.detail.target) || (event.detail && event.detail.elt);
+        if (!target || !target.isConnected) return;
+        for (const old of target.querySelectorAll('[data-htmx-error]')) old.remove();
+        const message = document.createElement('p');
+        message.className = 'error';
+        message.setAttribute('role', 'alert');
+        message.dataset.htmxError = '';
+        message.append(text + ' Die angezeigten Daten sind nicht aktualisiert. ');
+        const reload = document.createElement('a');
+        reload.href = window.location.href;
+        reload.textContent = 'Seite neu laden';
+        message.append(reload);
+        target.prepend(message);
+      }
+      document.addEventListener('htmx:responseError', (event) => {
+        const status = event.detail && event.detail.xhr ? event.detail.xhr.status : 0;
+        if (status >= 500) showHtmxError(event, `Aktualisierung fehlgeschlagen (Serverfehler ${status}).`);
+      });
+      document.addEventListener('htmx:sendError', (event) => showHtmxError(event, 'Server nicht erreichbar.'));
+
       // Stichtagsübersicht: Pfeiltasten blättern zurück und vor.
       const previous = document.getElementById('previous');
       const following = document.getElementById('next');

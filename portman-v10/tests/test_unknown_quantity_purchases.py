@@ -60,12 +60,24 @@ class UnknownQuantityPurchaseTests(unittest.TestCase):
             EventInput(event_id, "CASH_BOOKING", day),
             (PositionInput(event_id + "-cash", self.giro.account_id, day, currency="EUR", amount=ExactValue(amount)),)))
         with self.store.transaction() as connection:
+            before = SQLiteStore._unknown_purchase_keys(connection)
             connection.execute("INSERT OR IGNORE INTO imports(import_id,started_at,status,preview_revision) "
                                "VALUES('report-import','2026-01-01T00:00:00+00:00','committed',1)")
             connection.execute("INSERT INTO position_cash_types(position_id,movement_type,import_id,document_id,source_kind,recorded_at) "
                                "VALUES(?,'SECURITY_BUY','report-import',NULL,'import','2026-01-01T00:00:00+00:00')", (event_id + "-cash",))
             connection.execute("INSERT INTO event_instrument_attributions(event_id,import_id,depot_account_id,instrument_id) "
                                "VALUES(?,'report-import',?,?)", (event_id, self.depot.account_id, instrument_id))
+            # Wie Import, Belegverknüpfung und Nachauswertung: geänderte Kennzeichen frischen die Depotreihe auf.
+            SQLiteStore._refresh_unknown_purchase_series(
+                connection, before, connection.execute("SELECT data_revision FROM app_state").fetchone()[0])
+
+    def _index(self):
+        connection = self.store.connect()
+        try:
+            return [tuple(row) for row in connection.execute(
+                "SELECT account_id,asset_key,as_of,value_decimal,completeness FROM balance_index ORDER BY account_id,asset_key,as_of")]
+        finally:
+            connection.close()
 
     def _report(self, name, content):
         uploaded = self.workflow.upload_document(DocumentUpload(name, content))
@@ -103,6 +115,18 @@ class UnknownQuantityPurchaseTests(unittest.TestCase):
         self.assertEqual(item.suggested_quantity, ExactValue("0.5"))
         self.assertEqual((item.previous_report_as_of, item.next_report_as_of), (date(2026, 10, 1), date(2026, 12, 1)))
         self.assertIn("2.5", item.suggestion_basis)
+
+    def test_purchase_imported_after_reports_marks_series_like_full_rebuild(self, _link):
+        """Prüfbefund B1 (30. November 2026): Reihenfolge Reports → Kauf ohne Stückzahl ergibt denselben Index."""
+        self._reports()
+        self.assertEqual(self._expected("2026-12-01"), {self.basf: "2.5"}, "ohne Kauf: Abweichung von 0,5 Stück")
+        self._cash_purchase("kauf-november", date(2026, 11, 2), "-25", self.basf)
+        self.assertEqual(self._expected("2026-12-01"), {self.basf: None}, "unbekannt statt Abweichung")
+        incremental = self._index()
+        with self.store.transaction() as connection:
+            SQLiteStore._rebuild_balance_index(connection, connection.execute("SELECT data_revision FROM app_state").fetchone()[0])
+        self.assertEqual(self._index(), incremental)
+        self.assertIn("incomplete", {row[4] for row in incremental if row[2] == "2026-11-02"})
 
     def test_confirmed_quantity_books_purchase_lot_and_reconciles_next_report(self, _link):
         self._cash_purchase("kauf-november", date(2026, 11, 2), "-25", self.basf)

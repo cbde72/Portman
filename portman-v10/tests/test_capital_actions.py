@@ -139,6 +139,22 @@ class CapitalActionTests(CapitalActionFixture):
         shares = allocate([R.from_decimal("2.7") * R.from_decimal(value) / source for value in quantities])
         self.assertEqual(sum((R.from_decimal(value) for value in shares), R(0)), R.from_decimal("2.7"))
 
+    def test_target_allocation_rejects_tranche_rounded_to_zero(self):
+        """Prüfbefund B3: eine Tranche mit 0 Stücken trüge Kosten, die FIFO nie ausbucht."""
+        with self.assertRaises(ApplicationError) as error:
+            SQLiteStore._allocate_target_quantities([R(1, 3), R(1, 3 * 10**20)])
+        self.assertEqual(error.exception.code, ErrorCode.VALIDATION_ERROR)
+
+    def test_target_quantity_with_more_than_18_decimals_is_rejected(self):
+        """Prüfbefund B2: Tranchen tragen höchstens 18 Nachkommastellen; eine feinere Zielmenge wird nicht gerundet."""
+        with self.assertRaises(ApplicationError) as error:
+            self.workflow.apply_capital_action(CapitalActionInput(
+                "merge-fine", "merger", date(2026, 2, 15), self.depot, self.fund, self.depot, self.target, ExactValue("10"),
+                ExactValue("1.0000000000000000001"), "Verschmelzung mit zu feiner Zielmenge", self._revision()))
+        self.assertEqual(error.exception.code, ErrorCode.VALIDATION_ERROR)
+        self.assertIn("18 Nachkommastellen", error.exception.message)
+        self.assertEqual(self.workflow.list_capital_actions(self.depot), ())
+
     def test_quantity_must_match_lots_or_known_stock(self):
         with self.assertRaises(ApplicationError) as error:
             self._merge("9")

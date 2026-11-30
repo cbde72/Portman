@@ -3600,15 +3600,13 @@ def create_app(
             as_of = target
 
         selected_ids = (requested_depot,) if requested_depot else ()
-        report = depot_report_data(as_of, selected_ids, history=False)
+        # 30.11.2026 (Nutzerwunsch): vollständig ausgebuchte Positionen erscheinen nicht mehr im Bestand, auch wenn der
+        # letzte Report sie noch führt; unbekannte Stückzahlen bleiben sichtbar. Die Regel liegt im Kern (Prüfbefund B4).
+        report = depot_report_data(as_of, selected_ids, history=False, closed=False)
         error = error or report["error"]
         rows = []
         for row in report["rows"]:
             quantity = row["current"]
-            if quantity == "0":
-                # 30.11.2026 (Nutzerwunsch): vollständig ausgebuchte Positionen erscheinen nicht mehr im Bestand,
-                # auch wenn der letzte Report sie noch führt; unbekannte Stückzahlen bleiben sichtbar.
-                continue
             rows.append({
                 "depot": row["account"], "wkn": row["wkn"], "ticker": row["ticker"], "isin": row["isin"],
                 "name": row["instrument"],
@@ -3865,10 +3863,15 @@ def create_app(
     DEPOT_TOTAL_LABELS = {"market_value": "Kurswert", "purchase_value": "Kaufwert", "gain_loss": "Gewinn/Verlust",
                           "accrued_interest": "Stückzinsen"}
 
-    def cached_depot_holdings(as_of: date, account_ids: tuple[str, ...], history: bool = False):
+    def cached_depot_holdings(as_of: date, account_ids: tuple[str, ...], history: bool = False, closed: bool = True):
         """get_depot_holdings je Anfrage und Stichtag/Depotauswahl nur einmal abrufen (Seite nutzt Positionen und Summen).
 
-        Den Reportverlauf (Abweichungsliste) nur laden, wenn die Seite ihn zeigt; er kostet den Großteil der Abfragezeit."""
+        Den Reportverlauf (Abweichungsliste) nur laden, wenn die Seite ihn zeigt; er kostet den Großteil der Abfragezeit.
+        closed=False: vollständig ausgebuchte Positionen lässt der Kern weg (Bestandsseite)."""
+        if not closed:
+            return _request_memo("depot_holdings_open", (as_of, tuple(account_ids)),
+                                 lambda: workflow.get_depot_holdings(as_of, tuple(account_ids), include_history=False,
+                                                                     include_closed=False))
         if history:
             return _request_memo("depot_holdings_history", (as_of, tuple(account_ids)),
                                  lambda: workflow.get_depot_holdings(as_of, tuple(account_ids)))
@@ -3911,13 +3914,14 @@ def create_app(
             })
         return tuple(rows)
 
-    def depot_report_data(as_of: date, account_ids=(), instrument_id=None, history: bool = True):
-        """Reportbestände und Abstimmungen ausschließlich aus dem Anwendungskern; history=False ohne Abweichungsliste."""
+    def depot_report_data(as_of: date, account_ids=(), instrument_id=None, history: bool = True, closed: bool = True):
+        """Reportbestände und Abstimmungen ausschließlich aus dem Anwendungskern; history=False ohne Abweichungsliste,
+        closed=False ohne vollständig ausgebuchte Positionen (Regel im Kern)."""
         result = {"rows": (), "deviations": (), "error": None, "available": hasattr(workflow, "get_depot_holdings")}
         if getattr(workflow, "get_depot_holdings", None) is None:
             return result
         try:
-            holdings = cached_depot_holdings(as_of, tuple(account_ids), history)
+            holdings = cached_depot_holdings(as_of, tuple(account_ids), history, closed)
         except ApplicationError as error:
             result["error"] = error.message
             return result

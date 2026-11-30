@@ -1236,7 +1236,12 @@ class ImportWorkflow:
                         counts[key] = counts.get(key, 0) + value
                     # V10-208: Buchungsart je Geldposition mit dem aktuellen Parser nachtragen (nur fehlende Werte).
                     with self.store.transaction() as connection:
+                        unknown_purchases_before = self.store._unknown_purchase_keys(connection)
                         filled = fill_cash_movement_types(connection, import_id, tuple(items), "reparse")
+                        # Prüfbefund B1: neu erkannter Kauf ohne Stückzahl macht die Depotreihe unvollständig.
+                        self.store._refresh_unknown_purchase_series(
+                            connection, unknown_purchases_before,
+                            connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0])
                     for key, value in filled.items():
                         counts[key] = counts.get(key, 0) + value
                 except ApplicationError:
@@ -1298,11 +1303,13 @@ class ImportWorkflow:
         """Liefert Bestände über den Anwendungsadapter aus dem persistenten Index."""
         return self.store.get_overview(as_of, account_ids, include_zero=include_zero)
 
-    def get_depot_holdings(self, as_of, account_ids=(), *, include_history=True):
+    def get_depot_holdings(self, as_of, account_ids=(), *, include_history=True, include_closed=True):
         """Liefert Bankbestand, Fortschreibung und Herkunft der Depotpositionen.
 
-        include_history=False lässt report_history leer – für Ansichten ohne Abweichungsliste (Stichtagsblättern)."""
-        return self.store.get_depot_holdings(as_of, account_ids, include_history=include_history)
+        include_history=False lässt report_history leer – für Ansichten ohne Abweichungsliste (Stichtagsblättern).
+        include_closed=False lässt vollständig ausgebuchte Positionen (bekannter Bestand 0) samt ihren Summenanteilen weg."""
+        return self.store.get_depot_holdings(as_of, account_ids, include_history=include_history,
+                                             include_closed=include_closed)
 
     def list_unknown_quantity_purchases(self, depot_account_id=None):
         """Käufe laut Kontobuchung ohne belegte Stückzahl, mit Vorschlag aus zwei Reports (Nutzerentscheidung 29.11.2026)."""

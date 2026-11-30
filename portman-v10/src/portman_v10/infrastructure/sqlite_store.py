@@ -1446,6 +1446,7 @@ class SQLiteStore:
         command_text = json.dumps({"import_id": command.import_id, "preview_revision": command.preview_revision}, sort_keys=True, separators=(",", ":"))
         input_hash = sha256(command_text.encode()).hexdigest()
         with self.transaction() as connection:
+            unknown_purchases_before = self._unknown_purchase_keys(connection)
             operation = connection.execute("SELECT command_type, input_hash, result_text FROM operations WHERE request_id=?", (command.request_id,)).fetchone()
             if operation:
                 if operation["command_type"] != "commit_import" or operation["input_hash"] != input_hash:
@@ -2023,6 +2024,7 @@ class SQLiteStore:
             # V10-208: belegte Parser-Buchungsart je Geldposition, atomar mit der Übernahme.
             from portman_v10.infrastructure.cash_movement_types import fill_cash_movement_types
             fill_cash_movement_types(connection, command.import_id, tuple(value[0] for value in candidates), "import")
+            self._refresh_unknown_purchase_series(connection, unknown_purchases_before, revision)
             # Parserauftrag 4.42: belegte Übertragsseiten atomar mit der Übernahme speichern (Paarung danach).
             from portman_v10.infrastructure.transfer_legs import record_transfer_legs
             record_transfer_legs(connection, command.import_id, preview.items)
@@ -3691,6 +3693,11 @@ class SQLiteStore:
                 )
                 for event_id in selected_events - set(removed_events):
                     self._refresh_event_completeness(connection, event_id)
+                # V10-208: Buchungsarten zurückgenommener Importe entfernen, damit ein späterer Import sie neu setzen kann.
+                # Prüfbefund B1 (30. November 2026): vor dem Neuaufbau, damit ein verbleibender Vorgang nicht weiter als
+                # Kauf ohne Stückzahl gilt.
+                connection.execute(f"DELETE FROM position_cash_types WHERE import_id IN ({','.join('?' for _ in import_ids)})",
+                                   import_ids)
                 revision = self._bump_metadata_revision(connection, refresh_index_revision=False)
                 self._record_import_change_feed(connection, import_ids, revision)
                 self._rebuild_balance_index(connection, revision)
@@ -3703,9 +3710,6 @@ class SQLiteStore:
                 transfer_touched |= release_import_actions(connection, import_ids)
                 if transfer_touched:
                     self._refresh_balance_index_assets(connection, transfer_touched, revision)
-                # V10-208: Buchungsarten zurückgenommener Importe entfernen, damit ein späterer Import sie neu setzen kann.
-                connection.execute(f"DELETE FROM position_cash_types WHERE import_id IN ({','.join('?' for _ in import_ids)})",
-                                   import_ids)
                 retained = tuple(sorted(selected_events - set(removed_events)))
                 report = RollbackReport(import_ids, retained, revision, False, tuple(sorted(removed_events)),
                                         tuple(removed_instruments), details["remove_position_ids"])
@@ -4671,6 +4675,7 @@ class SQLiteStore:
         """Verknüpft einen offenen Beleg als Zweitbeleg mit einer vorhandenen Buchung (dieselbe Ergänzungslogik wie der Import)."""
         now = datetime.now().astimezone().isoformat()
         with self.transaction() as connection:
+            unknown_purchases_before = self._unknown_purchase_keys(connection)
             row = connection.execute("SELECT * FROM document_assignments WHERE assignment_id=?", (command.assignment_id,)).fetchone()
             if row is None:
                 raise ApplicationError(ErrorCode.NOT_FOUND, "Offener Beleg nicht gefunden")
@@ -4706,6 +4711,7 @@ class SQLiteStore:
             self._refresh_open_instrument_depots(connection, self._event_instruments(connection, (command.event_id,)))
             revision = self._bump_metadata_revision(connection, refresh_index_revision=False)
             self._refresh_touched_balance_index(connection, ((item, "link", command.event_id),), (), revision)
+            self._refresh_unknown_purchase_series(connection, unknown_purchases_before, revision)
             self._record_manual_change(connection, revision, "document_assignment", command.assignment_id, "update",
                                        {"status": "open"}, {"status": "assigned", "event_id": command.event_id})
             updated = connection.execute("SELECT * FROM document_assignments WHERE assignment_id=?", (command.assignment_id,)).fetchone()
@@ -6059,6 +6065,24 @@ class SQLiteStore:
                         if position.instrument_id:
                             touched.add((snapshot.depot_account_id, f"INSTRUMENT:{position.instrument_id}", None, position.instrument_id))
         self._refresh_balance_index_assets(connection, touched, revision)
+
+    @staticmethod
+    def _unknown_purchase_keys(connection) -> frozenset:
+        """Depot, Wertpapier und Tag aller Käufe ohne belegte Stückzahl (Kennzeichen für den Bestandsindex)."""
+        if connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='position_cash_types'").fetchone() is None:
+            return frozenset()
+        return frozenset((row["depot_account_id"], row["instrument_id"], row["effective_date"])
+                         for row in connection.execute(_UNKNOWN_QUANTITY_PURCHASE_SQL.format(where="")))
+
+    @staticmethod
+    def _refresh_unknown_purchase_series(connection, before: frozenset, revision) -> None:
+        """Prüfbefund B1 (30. November 2026): Buchungsart und Wertpapierzuordnung eines Kaufs ohne Stückzahl berühren
+        keine Stückposition; die Depot-/Wertpapierreihe wird daher neu gebaut, sobald sich ein Kennzeichen ändert."""
+        changed = {(depot, instrument) for depot, instrument, _day in before ^ SQLiteStore._unknown_purchase_keys(connection)}
+        if changed:
+            SQLiteStore._refresh_balance_index_assets(
+                connection, {(depot, f"INSTRUMENT:{instrument}", None, instrument) for depot, instrument in changed}, revision)
 
     @staticmethod
     def _refresh_balance_index_assets(connection, touched, revision):
@@ -8385,8 +8409,12 @@ class SQLiteStore:
         return min(candidates, key=lambda candidate: candidate[4])
 
     def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = (), *,
-                           include_history: bool = True) -> DepotHoldings:
+                           include_history: bool = True, include_closed: bool = True) -> DepotHoldings:
         """Liefert den letzten Bankbestand je Depot/Instrument und dessen Fortschreibung aus dem Index.
+
+        include_closed=False lässt Positionen mit bekanntem Bestand 0 am Stichtag weg (vollständig ausgebucht, auch wenn
+        der letzte Report sie noch führt); Summen gelten dann nur für die gelieferten Positionen. Unbekannte Bestände
+        bleiben enthalten.
 
         include_history=False lässt den Reportverlauf (report_history) leer; nur für interne Aufrufer, die ihn nicht
         lesen (Performance-Brücke), weil die Verlaufsabfrage über alle Reportpositionen den Großteil der Zeit kostet."""
@@ -8577,6 +8605,9 @@ class SQLiteStore:
                                           fifo_cost_status=fifo_cost_status, fifo_fees=fifo_fees,
                                           fifo_fee_currency=fifo_fee_currency,
                                           entry_basis_quantity=entry_basis_quantity, entry_document_id=entry_document_id))
+            if not include_closed:
+                # Prüfbefund B4 (30. November 2026): Regel im Kern, damit Positionen und Summen zusammenpassen.
+                items = [item for item in items if item.current_quantity is None or item.current_quantity != RationalAmount(0)]
             if not include_history:
                 holdings = tuple(items)
                 return DepotHoldings(as_of, revision, holdings, (), depot_metric_totals(holdings))
@@ -8658,27 +8689,32 @@ class SQLiteStore:
             stale = connection.execute("SELECT 1 FROM balance_index WHERE data_revision<>? LIMIT 1", (revision,)).fetchone()
             if stale:
                 raise ApplicationError(ErrorCode.STALE_REVISION, "Bestandsindex ist veraltet und muss neu aufgebaut werden")
-            params = [as_of.isoformat()]
-            account_filter = ""
-            if account_ids:
-                account_filter = " AND series.account_id IN (" + ",".join("?" for _ in account_ids) + ")"
-                params.extend(account_ids)
-            rows = connection.execute(
-                "SELECT current.* FROM balance_index_series series CROSS JOIN balance_index current "
-                "WHERE current.account_id=series.account_id AND current.asset_key=series.asset_key AND current.as_of=("
-                "SELECT point.as_of FROM balance_index point WHERE point.account_id=series.account_id "
-                "AND point.asset_key=series.asset_key AND point.as_of<=? ORDER BY point.as_of DESC LIMIT 1) "
-                + account_filter + " ORDER BY current.account_id,current.asset_key", params).fetchall()
-            lines = tuple(BalanceLine(
-                row["account_id"], ExactValue(row["value_decimal"]) if row["value_decimal"] is not None else None,
-                row["currency"], row["instrument_id"], row["completeness"] if row["value_decimal"] is not None else "unknown",
-            ) for row in rows)
+            lines = self._overview_lines(connection, as_of, account_ids)
             zero_lines = tuple(line for line in lines if line.value is not None and compare_decimal_text(line.value.text, "0") == 0)
             if not include_zero:
                 lines = tuple(line for line in lines if line not in zero_lines)
             return Overview(as_of, revision, lines, 0 if include_zero else len(zero_lines))
         finally:
             connection.close()
+
+    @staticmethod
+    def _overview_lines(connection, as_of: date, account_ids: tuple[str, ...] = ()) -> tuple[BalanceLine, ...]:
+        """Je Konto und Anlage die letzte Indexzeile am oder vor dem Stichtag, in der übergebenen Verbindung."""
+        params = [as_of.isoformat()]
+        account_filter = ""
+        if account_ids:
+            account_filter = " AND series.account_id IN (" + ",".join("?" for _ in account_ids) + ")"
+            params.extend(account_ids)
+        rows = connection.execute(
+            "SELECT current.* FROM balance_index_series series CROSS JOIN balance_index current "
+            "WHERE current.account_id=series.account_id AND current.asset_key=series.asset_key AND current.as_of=("
+            "SELECT point.as_of FROM balance_index point WHERE point.account_id=series.account_id "
+            "AND point.asset_key=series.asset_key AND point.as_of<=? ORDER BY point.as_of DESC LIMIT 1) "
+            + account_filter + " ORDER BY current.account_id,current.asset_key", params).fetchall()
+        return tuple(BalanceLine(
+            row["account_id"], ExactValue(row["value_decimal"]) if row["value_decimal"] is not None else None,
+            row["currency"], row["instrument_id"], row["completeness"] if row["value_decimal"] is not None else "unknown",
+        ) for row in rows)
 
     def list_balance_history(self, account_ids: tuple[str, ...] = (), instrument_id: str | None = None,
                              currency: str | None = None, date_from: date | None = None,
@@ -9601,7 +9637,8 @@ class SQLiteStore:
             prices = _PriceBook(connection)
             overviews: dict = {}
             lines = []
-            for line in self.get_overview(as_of).lines:
+            # Prüfbefund B6 (30. November 2026): Zeilenauswahl aus derselben Transaktion wie die Stückbestände.
+            for line in self._overview_lines(connection, as_of):
                 account = accounts.get(line.account_id)
                 if (line.instrument_id not in funds or account is None or account.kind != "position" or line.value is None
                         or not RationalAmount(0) < RationalAmount.from_decimal(line.value.text)):
@@ -10202,6 +10239,10 @@ class SQLiteStore:
             for position in positions:
                 connection.execute("INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date) VALUES(?,?,?,NULL,NULL,?,?,?)",
                                    (position.position_id,event.event_id,position.account_id,position.instrument_id,position.quantity.text,position.effective_date.isoformat()))
+            if not RationalAmount.from_decimal(value.destination_quantity.text).is_exact_at_scale(18):
+                # Prüfbefund B2 (30. November 2026): Tranchen tragen höchstens 18 Nachkommastellen; eine feinere Zielmenge
+                # würde stillschweigend gerundet und Tranchensumme und Bestand auseinanderlaufen lassen.
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Zielmenge darf höchstens 18 Nachkommastellen haben")
             target_quantity_texts = self._allocate_target_quantities(
                 [RationalAmount.from_decimal(value.destination_quantity.text) * RationalAmount.from_decimal(quantity)
                  / RationalAmount.from_decimal(value.source_quantity.text) for _lot, quantity in remaining])
@@ -10471,6 +10512,10 @@ class SQLiteStore:
         order = sorted(range(len(targets)), key=lambda index: (RationalAmount(0) - remainders[index], index))
         for index in order[:missing]:
             floors[index] += 1
+        if any(units == 0 and target > RationalAmount(0) for units, target in zip(floors, targets)):
+            # Prüfbefund B3 (30. November 2026): eine Tranche ohne Stücke trüge Kosten, die FIFO nie ausbucht.
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR,
+                                   f"Zielmenge einer Tranche wäre auf {scale} Nachkommastellen 0; Mengenverhältnis prüfen")
         return [text(units) for units in floors]
 
     @staticmethod

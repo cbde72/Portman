@@ -1390,13 +1390,17 @@ class FakeService:
         from portman_v10.application.contracts import ApplicationError, ErrorCode
         raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kauf ist nicht mehr offen")
 
-    def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = (), *, include_history: bool = True):
+    def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = (), *, include_history: bool = True,
+                           include_closed: bool = True):
         from portman_v10.application.contracts import DepotHolding, DepotHoldings
         from portman_v10.domain.rational import RationalAmount
         holdings = (DepotHolding("demo-depot", "demo-fund", as_of, None, None,
                                  RationalAmount.from_decimal("7"), "bookings_only"),)
         if account_ids:
             holdings = tuple(item for item in holdings if item.account_id in account_ids)
+        if not include_closed:
+            holdings = tuple(item for item in holdings
+                             if item.current_quantity is None or item.current_quantity != RationalAmount(0))
         return DepotHoldings(as_of, self.data_revision, holdings, totals=depot_metric_totals(holdings))
 
     def get_instrument_result(self, instrument_id: str, as_of: date):
