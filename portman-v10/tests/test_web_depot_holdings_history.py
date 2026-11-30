@@ -102,6 +102,25 @@ class DepotHoldingsHistoryPageTests(unittest.TestCase):
         self.assertIn("step=week", response.headers["Location"])
         self.assertIn(self.depot_a.account_id, response.headers["Location"])
 
+    def test_fully_booked_out_position_is_hidden_but_unknown_quantity_stays(self):
+        """30.11.2026 (Nutzerwunsch): Position mit fortgeschriebenem Bestand 0 erscheint nicht mehr, auch wenn der letzte
+        Report sie noch führt; unbekannte Stückzahl bleibt sichtbar."""
+        sold = self.store.save_instrument(InstrumentInput("Ausgebucht AG", "stock", isin="DE000A0D9PT0", wkn="A0D9PT"), None)
+        unknown = self.store.save_instrument(InstrumentInput("Unbekannt AG", "stock", isin="DE0007164600", wkn="716460"), None)
+        extra = (
+            DepotHolding(self.depot_a.account_id, sold.instrument_id, self.as_of, date(2026, 3, 2),
+                         RationalAmount.from_decimal("0.5"), RationalAmount(0), "calculated", "r0", security_wkn="A0D9PT"),
+            DepotHolding(self.depot_a.account_id, unknown.instrument_id, self.as_of, date(2026, 3, 2),
+                         RationalAmount.from_decimal("1"), None, "unknown", "r0", security_wkn="716460"),
+        )
+        self.holdings = DepotHoldings(self.as_of, 4, (*self.holdings.items, *extra))
+        with patch.object(SQLiteStore, "get_depot_holdings", side_effect=self._holdings):
+            html = unescape(self.client.get("/depot-bestand?date=2026-03-31", base_url=BASE_URL).get_data(as_text=True))
+        table = html[html.index('id="depot-holdings-table"'):html.index("</table>")]
+        self.assertNotIn("Ausgebucht AG", table)
+        self.assertIn("Unbekannt AG", table)
+        self.assertIn("Indexfonds", table)
+
     def test_htmx_step_returns_only_content_for_target_date_without_redirect_or_report_history(self):
         """29. November 2026: schneller blättern – ein Aufruf, nur Inhaltsbereich, kein Reportverlauf."""
         headers = {"HX-Request": "true", "HX-Target": "depot-holdings-content"}

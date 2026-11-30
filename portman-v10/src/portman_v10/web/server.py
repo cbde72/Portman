@@ -3605,6 +3605,10 @@ def create_app(
         rows = []
         for row in report["rows"]:
             quantity = row["current"]
+            if quantity == "0":
+                # 30.11.2026 (Nutzerwunsch): vollständig ausgebuchte Positionen erscheinen nicht mehr im Bestand,
+                # auch wenn der letzte Report sie noch führt; unbekannte Stückzahlen bleiben sichtbar.
+                continue
             rows.append({
                 "depot": row["account"], "wkn": row["wkn"], "ticker": row["ticker"], "isin": row["isin"],
                 "name": row["instrument"],
