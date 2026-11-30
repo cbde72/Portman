@@ -1741,9 +1741,11 @@ class DepotMetricTotal:
     metric: Literal["market_value", "purchase_value", "gain_loss", "accrued_interest"]
     currency: str | None
     amount: ExactValue | None
-    completeness: Literal["complete", "incomplete", "unknown"]
+    # not_reported: Wert und Währung fehlen im Beleg (z. B. keine Stückzinsen, kein Report); unknown: Wert ohne Währung.
+    completeness: Literal["complete", "incomplete", "unknown", "not_reported"]
     holding_count: int
     unavailable_count: int
+    unavailable_instrument_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1753,6 +1755,53 @@ class DepotHoldings:
     items: tuple[DepotHolding, ...]
     report_history: tuple["DepotReportReconciliation", ...] = ()
     totals: tuple[DepotMetricTotal, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class UnknownQuantityPurchase:
+    """Kauf laut Kontobuchung (Buchungsart Wertpapierkauf, Depot und Wertpapier zugeordnet) ohne belegte Stückzahl.
+
+    Nutzerentscheidung 29. November 2026: Die Stückzahl bleibt unbekannt (nicht 0); der Reportabgleich zeigt bis zum
+    nächsten Report „unbekannt“. ``suggested_quantity`` ist nur ein Vorschlag aus zwei Reports (Bestandsdifferenz
+    abzüglich bekannter Stückbewegungen), wenn genau dieser eine Kauf dazwischen unbekannt ist; gebucht wird nichts
+    ohne Bestätigung.
+    """
+    event_id: str
+    depot_account_id: str
+    instrument_id: str
+    booking_date: date
+    cash_account_id: str
+    cash_amount: ExactValue
+    currency: str
+    suggested_quantity: ExactValue | None = None
+    suggestion_basis: str | None = None
+    previous_report_as_of: date | None = None
+    next_report_as_of: date | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class UnknownQuantityPurchases:
+    data_revision: int
+    items: tuple[UnknownQuantityPurchase, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class UnknownQuantityEntry:
+    event_id: str
+    quantity: ExactValue
+
+
+@dataclass(frozen=True, slots=True)
+class ResolveUnknownQuantities:
+    """Stückzahlen nachtragen – einzeln oder mehrere zusammen in einer atomaren Änderung."""
+    entries: tuple[UnknownQuantityEntry, ...]
+    expected_data_revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class UnknownQuantityResolution:
+    resolved_event_ids: tuple[str, ...]
+    data_revision: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -2778,7 +2827,10 @@ class ApplicationService(Protocol):
     def get_document(self, document_id: str) -> DocumentContent: ...
     def get_document_metadata(self, document_id: str) -> Document: ...
     def get_overview(self, as_of: date, account_ids: tuple[str, ...] = (), *, include_zero: bool = True) -> Overview: ...
-    def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = ()) -> DepotHoldings: ...
+    def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = (), *,
+                           include_history: bool = True) -> DepotHoldings: ...
+    def list_unknown_quantity_purchases(self, depot_account_id: str | None = None) -> UnknownQuantityPurchases: ...
+    def resolve_unknown_quantities(self, command: ResolveUnknownQuantities) -> UnknownQuantityResolution: ...
     def get_depot_activity(self, account_id: str, instrument_id: str, as_of: date, date_from: date | None = None) -> DepotActivitySummary: ...
     def get_instrument_result(self, instrument_id: str, as_of: date) -> InstrumentResult: ...
     def get_performance_bridge(self, date_from: date, date_to: date, account_ids: tuple[str, ...] = (),

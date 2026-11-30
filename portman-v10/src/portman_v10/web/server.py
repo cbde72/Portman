@@ -15,12 +15,12 @@ import sqlite3
 import subprocess
 from urllib.parse import urlsplit
 
-from flask import Flask, Response, abort, current_app, flash, g, has_request_context, redirect, render_template, request, send_file, session, url_for
+from flask import Flask, Response, abort, current_app, flash, g, has_request_context, make_response, redirect, render_template, request, send_file, session, url_for
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from portman_v10.application.contracts import (
     ApplicationError, CashFlowClassificationInput, CommitImport, ConflictDecision, DepotCashAccountLinkInput, DocumentUpload, ErrorCode, ExecuteRollback, ImportStart, InstrumentInput,
-    RollbackSelection, Search, TransactionPage,
+    ResolveUnknownQuantities, RollbackSelection, Search, TransactionPage, UnknownQuantityEntry,
 )
 from portman_v10.domain.values import ExactValue, canonical_decimal
 from portman_v10.application.contracts import AssignCashFlowCategory, CashFlowCategoryInput, CashFlowCategoryRuleInput
@@ -1398,6 +1398,7 @@ def create_app(
                 "record_capital_action": "Buchungspflege",
                 "revert_capital_action_route": "Buchungspflege",
                 "pair_transfer_legs_route": "Buchungspflege",
+                "resolve_unknown_quantities_route": "Buchungspflege",
                 "confirm_transfer": "Buchungspflege",
                 "set_income_tax": "Buchungspflege",
                 "preview_rollback_route": "Rücknahme",
@@ -3541,7 +3542,7 @@ def create_app(
         rows_by_depot: dict[str, list] = {}
         report_error = None
         for item in depots:
-            report = depot_report_data(as_of, (item.account_id,))
+            report = depot_report_data(as_of, (item.account_id,), history=False)
             report_error = report_error or report.get("error")
             rows_by_depot[item.account_id] = [row for row in report["rows"] if row["account_id"] == item.account_id]
         groups = tuple({
@@ -3574,29 +3575,40 @@ def create_app(
             requested_depot = ""
 
         move = request.args.get("move")
+        partial = htmx_target() == "depot-holdings-content"
         if move in {"previous", "next", "today"}:
             target = today if move == "today" else shift(as_of, step, -1 if move == "previous" else 1)
-            return redirect(url_for("depot_holdings_page", date=target.isoformat(), step=step,
-                                    **({"depot": requested_depot} if requested_depot else {})))
+            if not partial:
+                return redirect(url_for("depot_holdings_page", date=target.isoformat(), step=step,
+                                        **({"depot": requested_depot} if requested_depot else {})))
+            # htmx-Blättern: ohne Umleitung direkt den Zielstichtag liefern; die Adresszeile erhält die kanonische URL.
+            as_of = target
 
         selected_ids = (requested_depot,) if requested_depot else ()
-        report = depot_report_data(as_of, selected_ids)
+        report = depot_report_data(as_of, selected_ids, history=False)
         error = error or report["error"]
         rows = []
         for row in report["rows"]:
             quantity = row["current"]
             rows.append({
                 "depot": row["account"], "wkn": row["wkn"], "ticker": row["ticker"], "isin": row["isin"],
+                "name": row["instrument"],
+                "instrument_url": url_for("instrument_detail", instrument_id=row["instrument_id"], date=as_of.isoformat()),
                 "market_value": row["market_value"], "entry_price": row["entry_price"],
                 "entry_price_source": row["entry_price_source"],
                 "entry_basis": row["entry_basis"], "entry_document_url": row["entry_document_url"],
                 "quantity": None if quantity == "Unbekannt" else quantity,
                 "gain_loss": row["gain_loss"],
             })
-        return render_template("depot_holdings.html", active="depot_holdings_page", nav=(),
-                               as_of=as_of.isoformat(), step=step, steps=STEPS, depots=depots,
-                               selected_depot=requested_depot, show_depot=not requested_depot,
-                               rows=tuple(rows), error=error, branch=branch, commit=commit, profile=profile)
+        response = make_response(render_template(
+            "_depot_holdings_content.html" if partial else "depot_holdings.html", active="depot_holdings_page", nav=(),
+            as_of=as_of.isoformat(), step=step, steps=STEPS, depots=depots,
+            selected_depot=requested_depot, show_depot=not requested_depot,
+            rows=tuple(rows), error=error, branch=branch, commit=commit, profile=profile))
+        if partial:
+            response.headers["HX-Push-Url"] = url_for("depot_holdings_page", date=as_of.isoformat(), step=step,
+                                                      **({"depot": requested_depot} if requested_depot else {}))
+        return response
 
     @app.get("/accounts")
     def accounts_page():
@@ -3830,41 +3842,72 @@ def create_app(
     DEPOT_TOTAL_LABELS = {"market_value": "Kurswert", "purchase_value": "Kaufwert", "gain_loss": "Gewinn/Verlust",
                           "accrued_interest": "Stückzinsen"}
 
-    def cached_depot_holdings(as_of: date, account_ids: tuple[str, ...]):
-        """get_depot_holdings je Anfrage und Stichtag/Depotauswahl nur einmal abrufen (Seite nutzt Positionen und Summen)."""
-        return _request_memo("depot_holdings", (as_of, tuple(account_ids)), lambda: workflow.get_depot_holdings(as_of, tuple(account_ids)))
+    def cached_depot_holdings(as_of: date, account_ids: tuple[str, ...], history: bool = False):
+        """get_depot_holdings je Anfrage und Stichtag/Depotauswahl nur einmal abrufen (Seite nutzt Positionen und Summen).
+
+        Den Reportverlauf (Abweichungsliste) nur laden, wenn die Seite ihn zeigt; er kostet den Großteil der Abfragezeit."""
+        if history:
+            return _request_memo("depot_holdings_history", (as_of, tuple(account_ids)),
+                                 lambda: workflow.get_depot_holdings(as_of, tuple(account_ids)))
+        return _request_memo("depot_holdings", (as_of, tuple(account_ids)),
+                             lambda: workflow.get_depot_holdings(as_of, tuple(account_ids), include_history=False))
 
     def depot_totals_view(as_of: date, account_id: str) -> tuple:
         """V10-88: Summen je Kennzahl und Währung eines Depots aus DepotHoldings.totals; keine Rechnung in der GUI."""
         if getattr(workflow, "get_depot_holdings", None) is None:
             return ()
         try:
-            totals = getattr(cached_depot_holdings(as_of, (account_id,)), "totals", ())
+            holdings = cached_depot_holdings(as_of, (account_id,))
         except ApplicationError:
             return ()
+        totals = getattr(holdings, "totals", ())
+        by_instrument = {item.instrument_id: item for item in getattr(holdings, "items", ())}
+        names = instrument_names() if any(getattr(total, "unavailable_instrument_ids", ()) for total in totals) else {}
         rows = []
         for total in totals:
+            # Nicht ausgewiesene Stückzinsen (Aktien, ETFs) sind keine Lücke: Zeile entfällt (29.11.2026).
+            if total.metric == "accrued_interest" and total.completeness == "not_reported":
+                continue
+            gaps = []
+            for instrument_id in getattr(total, "unavailable_instrument_ids", ()):
+                holding = by_instrument.get(instrument_id)
+                status = getattr(holding, "status", None)
+                gaps.append({
+                    "name": names.get(instrument_id, (instrument_id, None))[0],
+                    "url": url_for("instrument_detail", instrument_id=instrument_id, date=as_of.isoformat()) + "#holdings",
+                    "reason": ("kein Report, nur Buchungen" if status == "bookings_only"
+                               else "Wert ohne Währung im Report" if total.completeness == "unknown"
+                               else f"im Report {('vom ' + holding.report_as_of.isoformat()) if getattr(holding, 'report_as_of', None) else ''} nicht ausgewiesen".replace("  ", " ")),
+                })
             rows.append({
                 "metric": DEPOT_TOTAL_LABELS.get(total.metric, total.metric), "metric_code": total.metric,
-                "currency": total.currency or "Währung unbekannt", "completeness": total.completeness,
+                "currency": total.currency or ("–" if total.completeness == "not_reported" else "Währung unbekannt"),
+                "completeness": total.completeness,
                 "amount": _money_view(total.amount, total.currency, signed=True),
-                "holding_count": total.holding_count, "unavailable_count": total.unavailable_count,
+                "holding_count": total.holding_count, "unavailable_count": total.unavailable_count, "gaps": tuple(gaps),
             })
         return tuple(rows)
 
-    def depot_report_data(as_of: date, account_ids=(), instrument_id=None):
-        """Reportbestände und Abstimmungen ausschließlich aus dem Anwendungskern."""
+    def depot_report_data(as_of: date, account_ids=(), instrument_id=None, history: bool = True):
+        """Reportbestände und Abstimmungen ausschließlich aus dem Anwendungskern; history=False ohne Abweichungsliste."""
         result = {"rows": (), "deviations": (), "error": None, "available": hasattr(workflow, "get_depot_holdings")}
         if getattr(workflow, "get_depot_holdings", None) is None:
             return result
         try:
-            holdings = cached_depot_holdings(as_of, tuple(account_ids))
+            holdings = cached_depot_holdings(as_of, tuple(account_ids), history)
         except ApplicationError as error:
             result["error"] = error.message
             return result
         accounts = {account.account_id: account for account in all_accounts()}
         instruments = {}
         masters = {}
+        # Stammdaten aller angezeigten Wertpapiere mit einem Aufruf statt einer Verbindung je Wertpapier (29.11.2026).
+        wanted = tuple(dict.fromkeys(item.instrument_id for item in (*holdings.items, *getattr(holdings, "report_history", ()))
+                                     if instrument_id is None or item.instrument_id == instrument_id))
+        if wanted and getattr(workflow, "get_instruments", None) is not None:
+            for master in workflow.get_instruments(wanted):
+                masters[master.instrument_id] = master
+                instruments[master.instrument_id] = master.name
         def labels(account_id, target_instrument_id):
             account = accounts.get(account_id)
             if target_instrument_id not in instruments:
@@ -4583,6 +4626,71 @@ def create_app(
             rule_counterparty=rule_counterparty, rule_category=rule_category,
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
             branch=branch, commit=commit, profile=profile), status
+
+    def render_unknown_quantities(*, error=None, status=200, saved=None):
+        """Nutzerentscheidung 29.11.2026: Käufe ohne belegte Stückzahl; nachgetragen wird nur über resolve_unknown_quantities."""
+        listing = None
+        try:
+            listing = workflow.list_unknown_quantity_purchases()
+        except ApplicationError as failure:
+            error = error or failure.message
+        names = instrument_names()
+        rows = tuple({
+            "item": item,
+            "depot": _account_label(workflow, item.depot_account_id),
+            "instrument": names.get(item.instrument_id, (item.instrument_id, None))[0],
+            "instrument_url": url_for("instrument_detail", instrument_id=item.instrument_id),
+            "transaction_url": url_for("transaction_detail", event_id=item.event_id),
+            "amount": _money_view(item.cash_amount, item.currency, signed=True),
+        } for item in (listing.items if listing else ()))
+        suggestions = sum(1 for row in rows if row["item"].suggested_quantity is not None)
+        return render_template(
+            "unknown_quantities.html", rows=rows, listing=listing, suggestions=suggestions, error=error,
+            saved=request.args.get("saved", type=int) if saved is None else saved,
+            csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
+            branch=branch, commit=commit, profile=profile), status
+
+    @app.get("/depots/offene-stueckzahlen")
+    def unknown_quantities_page():
+        return render_unknown_quantities()
+
+    @app.post("/depots/offene-stueckzahlen")
+    def resolve_unknown_quantities_route():
+        """Einzeln („row:<Vorgang>“), alle eingetragenen Werte oder alle Vorschläge; eingetragene Werte haben Vorrang."""
+        mode = request.form.get("mode", "")
+        try:
+            expected = int(request.form["data_revision"])
+            listing = workflow.list_unknown_quantity_purchases()
+        except (KeyError, ValueError):
+            return render_unknown_quantities(error="Nicht gespeichert: Datenstand fehlt oder ist ungültig.", status=400)
+        except ApplicationError as failure:
+            return render_unknown_quantities(error=f"Nicht gespeichert: {failure.message}", status=400)
+        if listing.data_revision != expected:
+            return render_unknown_quantities(error="Nicht gespeichert: Die Daten wurden inzwischen geändert; Liste und Vorschläge sind neu geladen.",
+                                             status=409)
+        entries, invalid = [], []
+        selected = mode[4:] if mode.startswith("row:") else None
+        for item in listing.items:
+            if selected is not None and item.event_id != selected:
+                continue
+            raw = request.form.get(f"quantity_{item.event_id}", "").strip().replace(",", ".")
+            if raw:
+                try:
+                    entries.append(UnknownQuantityEntry(item.event_id, ExactValue(canonical_decimal(raw))))
+                except ValueError:
+                    invalid.append(raw)
+            elif (mode == "all_suggestions" or selected is not None) and item.suggested_quantity is not None:
+                entries.append(UnknownQuantityEntry(item.event_id, item.suggested_quantity))
+        if invalid:
+            return render_unknown_quantities(error="Nicht gespeichert: keine gültige Stückzahl: " + ", ".join(invalid), status=400)
+        if not entries:
+            return render_unknown_quantities(error="Nicht gespeichert: Keine Stückzahl eingetragen und kein Vorschlag ausgewählt.", status=400)
+        try:
+            workflow.resolve_unknown_quantities(ResolveUnknownQuantities(tuple(entries), expected))
+        except ApplicationError as failure:
+            stale = failure.code == ErrorCode.STALE_REVISION
+            return render_unknown_quantities(error=f"Nicht gespeichert: {failure.message}", status=409 if stale else 400)
+        return redirect(url_for("unknown_quantities_page", saved=len(entries)), code=303)
 
     def render_transfers(*, error=None, status=200, confirmed=None, bulk_confirmed=None, bulk_skipped=None):
         """V10: Übertragsvorschläge aus list_transfer_suggestions; bestätigt wird nur per classify_cash_flow."""

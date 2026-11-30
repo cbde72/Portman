@@ -1,0 +1,52 @@
+{# Inhaltsbereich der Seite „Bestände“; beim Blättern per htmx liefert der Server nur diesen Bereich (29.11.2026). #}
+{% macro amount(value) -%}
+  {% if value %}<span class="amount{% if value.tone %} amount-{{ value.tone }}{% endif %}"{% if value.title %} title="{{ value.title }}"{% endif %}>{{ value.text }}</span>{% if value.currency %} {{ value.currency }}{% endif %}
+  {% else %}<span class="muted" title="nicht belegt">–</span>{% endif %}
+{%- endmacro %}
+<div id="depot-holdings-content" class="htmx-swap-region">
+  <h1>Depotbestände am {{ as_of }}</h1>
+  <form method="get" action="{{ url_for('depot_holdings_page') }}" class="toolbar holdings-toolbar" id="depot-holdings-controls" data-as-of-keys
+        hx-boost="true" hx-target="#depot-holdings-content" hx-swap="outerHTML" hx-indicator="#depot-holdings-content">
+    <label for="holding-depot">Depot</label>
+    <select id="holding-depot" name="depot">
+      <option value=""{% if not selected_depot %} selected{% endif %}>Alle Depots</option>
+      {% for depot in depots %}<option value="{{ depot.account_id }}"{% if selected_depot == depot.account_id %} selected{% endif %}>{{ depot.name }}{% if not depot.active %} (deaktiviert){% endif %}</option>{% endfor %}
+    </select>
+    <label for="holding-date">Stichtag</label>
+    <input id="holding-date" type="date" name="date" value="{{ as_of }}" required>
+    <label for="holding-step">Schritt</label>
+    <select id="holding-step" name="step">
+      {% for key, label in steps %}<option value="{{ key }}"{% if step == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+    <button type="submit" name="move" value="previous" class="icon-button as-of-previous" aria-label="Einen Schritt zurück" title="Einen Schritt zurück (Pfeiltaste links)">‹</button>
+    <button type="submit" name="move" value="next" class="icon-button as-of-next" aria-label="Einen Schritt vor" title="Einen Schritt vor (Pfeiltaste rechts)">›</button>
+    <button type="submit" name="move" value="today" class="small-button">Heute</button>
+    <button type="submit" class="small-button">Anzeigen</button>
+  </form>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if rows %}
+    <div class="table-scroll">
+      <table id="depot-holdings-table">
+        <thead><tr>
+          {% if show_depot %}<th>Depot</th>{% endif %}
+          <th>WKN</th><th>Name</th><th>Ticker</th><th>ISIN</th>
+          <th class="amount">Kurswert</th><th class="amount">Kaufkurs</th>
+          <th class="amount">Stücke</th><th class="amount">Wertentwicklung</th>
+        </tr></thead>
+        <tbody>
+          {% for row in rows %}<tr>
+            {% if show_depot %}<td>{{ row.depot }}</td>{% endif %}
+            <td>{{ row.wkn or "–" }}</td><td><a href="{{ row.instrument_url }}">{{ row.name }}</a></td><td>{{ row.ticker or "–" }}</td><td>{{ row.isin or "–" }}</td>
+            <td class="amount">{{ amount(row.market_value) }}</td>
+            <td class="amount">{{ amount(row.entry_price) }}{% if row.entry_price and row.entry_price_source %}<br><small>{{ "Beleg" if row.entry_price_source == "reported" else "berechnet" }}</small>{% endif %}{% if row.entry_basis %}<br><small>{% if row.entry_document_url %}<a href="{{ row.entry_document_url }}">{{ row.entry_basis }}</a>{% else %}{{ row.entry_basis }}{% endif %}</small>{% endif %}</td>
+            <td class="amount">{{ row.quantity or "Unbekannt" }}</td>
+            <td class="amount">{{ amount(row.gain_loss) }}</td>
+          </tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p><small>Kurswert und Wertentwicklung stammen aus dem verfügbaren Finanzreport zum Bestand. Fehlende Werte bleiben unbekannt. Kaufkurs ist der belegte oder aus Kaufwert und Stückzahl berechnete Einstandskurs.</small></p>
+  {% elif not error %}
+    <p id="depot-holdings-empty">Für dieses Depot ist am {{ as_of }} kein Bestand bekannt.</p>
+  {% endif %}
+</div>

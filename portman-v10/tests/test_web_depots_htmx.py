@@ -28,13 +28,14 @@ class WebDepotsHtmxTests(unittest.TestCase):
         data_dir = Path(temporary.name)
         store = SQLiteStore(data_dir / "v10.sqlite")
         store.migrate()
+        self.store = store
         self.depot = store.save_account(AccountInput("Depot A", "position", "depot", "Beispielbank"), None)
         self.etf = store.save_instrument(InstrumentInput("Welt-ETF", "ETF", isin="IE00B4L5Y983"), None)
         workflow = ImportWorkflow(store, data_dir)
         self.addCleanup(workflow.close)
         self.client = create_app(workflow, profile="test-web").test_client()
 
-    def _holdings(self, as_of, account_ids):
+    def _holdings(self, as_of, account_ids, **_kwargs):
         item = DepotHolding(self.depot.account_id, self.etf.instrument_id, as_of, as_of, RationalAmount.from_decimal("2"), None,
                             "reported", "report-1", market_value=ExactValue("200"), market_value_currency="EUR")
         return DepotHoldings(as_of, 5, (item,), totals=(
@@ -90,6 +91,31 @@ class WebDepotsHtmxTests(unittest.TestCase):
         self.assertIn('<span class="depot-figure-value">1234.56</span>', summary)
         self.assertIn('<span class="pill pill-negative">-5.5</span>', summary)
         self.assertNotIn('data-metric="purchase_value"', summary, "unvollständige Summe erscheint nicht als Kopfwert")
+
+    def test_gap_message_names_cause_and_lists_affected_positions_and_hides_unreported_interest(self):
+        """29. November 2026: Position ohne Wert und Währung ist „kein Wert im Beleg“, nicht „Währung unbekannt“."""
+        from portman_v10.application.depot_totals import depot_metric_totals
+        other = self.store.save_instrument(InstrumentInput("Ohne-Report-AG", "stock", isin="DE000A0D9PT0"), None).instrument_id
+
+        def holdings(as_of, account_ids, **_kwargs):
+            items = (
+                DepotHolding(self.depot.account_id, self.etf.instrument_id, as_of, as_of, RationalAmount.from_decimal("2"), None,
+                             "reported", "report-1", market_value=ExactValue("200"), market_value_currency="EUR"),
+                DepotHolding(self.depot.account_id, other, None, None, None, RationalAmount.from_decimal("1"), "bookings_only"),
+            )
+            return DepotHoldings(as_of, 5, items, totals=depot_metric_totals(items))
+
+        with patch.object(SQLiteStore, "get_depot_holdings", side_effect=holdings):
+            html = unescape(self.client.get("/depots?date=2026-03-31", base_url=BASE_URL).get_data(as_text=True))
+        table = html[html.index(f'id="depot-totals-{self.depot.account_id}"'):]
+        table = table[:table.index("</table>")]
+        self.assertNotIn("Stückzinsen", table, "nicht ausgewiesene Stückzinsen sind keine Lücke")
+        self.assertNotIn("Währung bei", table)
+        gap = table[table.index('<details class="total-gaps" data-completeness="not_reported">'):]
+        gap = gap[:gap.index("</details>")]
+        self.assertIn("bei 1 Position kein Wert im Beleg", gap)
+        self.assertIn(f'href="/instruments/{other}?date=2026-03-31#holdings">Ohne-Report-AG</a>', gap)
+        self.assertIn("kein Report, nur Buchungen", gap)
 
     def test_static_assets_are_served_with_executable_types(self):
         script = self.client.get("/static/vendor/htmx-2.0.4.min.js", base_url=BASE_URL)

@@ -53,6 +53,25 @@ class DepotTotalsTests(unittest.TestCase):
         self.assertEqual((gain_eur.amount, gain_eur.completeness), (None, "incomplete"))
         self.assertEqual(values[("gain_loss", None)].completeness, "unknown")
 
+        self.assertEqual(values[("market_value", None)].unavailable_instrument_ids, ("currency-missing",))
+        self.assertEqual(market_eur.unavailable_instrument_ids, ("eur-missing",))
+
+    def test_missing_value_without_currency_is_not_reported_rather_than_unknown_currency(self):
+        """29. November 2026: Ohne Wert und ohne Währung ist der Wert im Beleg nicht ausgewiesen (z. B. Stückzinsen
+        bei Aktien, Position ohne Report) – keine fehlende Währung."""
+        totals = depot_metric_totals((
+            holding("aktie-a", market="10", market_currency="EUR"),
+            holding("aktie-b", market="5", market_currency="EUR"),
+            holding("ohne-report"),
+        ))
+        values = {(item.metric, item.currency): item for item in totals}
+        interest = values[("accrued_interest", None)]
+        self.assertEqual((interest.completeness, interest.holding_count, interest.unavailable_count),
+                         ("not_reported", 3, 3))
+        market_gap = values[("market_value", None)]
+        self.assertEqual((market_gap.completeness, market_gap.unavailable_instrument_ids), ("not_reported", ("ohne-report",)))
+        self.assertEqual(values[("market_value", "EUR")].amount, ExactValue("15"))
+
 
 if __name__ == "__main__":
     unittest.main()

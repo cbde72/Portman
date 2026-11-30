@@ -106,7 +106,7 @@ class WebDepotsOverviewTests(unittest.TestCase):
             DepotMetricTotal("accrued_interest", None, None, "unknown", 2, 2),
         )
 
-        def holdings(as_of, account_ids):
+        def holdings(as_of, account_ids, **_kwargs):
             if tuple(account_ids) == (self.depot_a.account_id,):
                 return DepotHoldings(as_of, 5, items, totals=totals)
             return DepotHoldings(as_of, 5, items, totals=(DepotMetricTotal("market_value", "EUR", ExactValue("999"), "complete", 9, 0),))

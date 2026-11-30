@@ -1379,7 +1379,15 @@ class FakeService:
             lines = tuple(line for line in lines if line not in zero_lines)
         return Overview(as_of, self.data_revision, lines, 0 if include_zero else len(zero_lines))
 
-    def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = ()):
+    def list_unknown_quantity_purchases(self, depot_account_id: str | None = None):
+        from portman_v10.application.contracts import UnknownQuantityPurchases
+        return UnknownQuantityPurchases(self.data_revision, ())
+
+    def resolve_unknown_quantities(self, command):
+        from portman_v10.application.contracts import ApplicationError, ErrorCode
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kauf ist nicht mehr offen")
+
+    def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = (), *, include_history: bool = True):
         from portman_v10.application.contracts import DepotHolding, DepotHoldings
         from portman_v10.domain.rational import RationalAmount
         holdings = (DepotHolding("demo-depot", "demo-fund", as_of, None, None,

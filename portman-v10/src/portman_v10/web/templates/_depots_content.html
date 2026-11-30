@@ -9,6 +9,15 @@
     </span>
   {% endif %}
 {%- endmacro %}
+{% macro total_gaps(total) -%}
+  {# 29.11.2026: Meldung benennt die Ursache und klappt die betroffenen Positionen auf. #}
+  <details class="total-gaps" data-completeness="{{ total.completeness }}"><summary class="check-point">
+    {%- if total.completeness == "incomplete" %}unvollständig: {{ total.unavailable_count }} von {{ total.holding_count }} Positionen ohne Wert
+    {%- elif total.completeness == "not_reported" %}nicht summiert: bei {{ total.unavailable_count }} Position{% if total.unavailable_count != 1 %}en{% endif %} kein Wert im Beleg
+    {%- else %}nicht summierbar: Währung bei {{ total.unavailable_count }} Position{% if total.unavailable_count != 1 %}en{% endif %} unbekannt{% endif %}</summary>
+    {% if total.gaps %}<ul>{% for gap in total.gaps %}<li><a href="{{ gap.url }}">{{ gap.name }}</a> <small>– {{ gap.reason }}</small></li>{% endfor %}</ul>{% endif %}
+  </details>
+{%- endmacro %}
 <div id="depots-content" class="htmx-swap-region">
   <h1>Depotübersicht am {{ as_of }}</h1>
   {{ as_of_toolbar(nav, url_for('depots_page'), "depots-content") }}
@@ -35,7 +44,7 @@
                 <tr data-metric="{{ total.metric_code }}" data-completeness="{{ total.completeness }}">
                   <td>{{ total.metric }}</td>
                   <td>{{ total.currency }}</td>
-                  <td class="amount">{% if total.amount %}<span class="{% if total.amount.tone %}amount-{{ total.amount.tone }}{% endif %}">{{ total.amount.text }}</span>{% elif total.completeness == "incomplete" %}<span class="check-point">unvollständig: {{ total.unavailable_count }} von {{ total.holding_count }} Positionen ohne Wert</span>{% else %}<span class="check-point">nicht summierbar: Währung bei {{ total.unavailable_count }} Position{% if total.unavailable_count != 1 %}en{% endif %} unbekannt</span>{% endif %}</td>
+                  <td class="amount">{% if total.amount %}<span class="{% if total.amount.tone %}amount-{{ total.amount.tone }}{% endif %}">{{ total.amount.text }}</span>{% else %}{{ total_gaps(total) }}{% endif %}</td>
                 </tr>
               {% endfor %}
             </tbody>

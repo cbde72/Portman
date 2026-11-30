@@ -66,6 +66,9 @@ class DepotHoldingsHistoryPageTests(unittest.TestCase):
             self.assertIn(label, html)
         self.assertIn("ETF1 (XETR)", html)
         self.assertIn("847451", html)
+        # 29.11.2026: Name direkt hinter der WKN, verlinkt auf das Instrument.
+        self.assertIn('<th>WKN</th><th>Name</th><th>Ticker</th>', html)
+        self.assertRegex(html, r'<td>847451</td><td><a href="/instruments/[^"]+\?date=2026-03-31">Indexfonds</a></td>')
         self.assertIn("DE0008474511", html)
         self.assertIn("420.25", html)
         self.assertIn("70.25", html)
@@ -98,6 +101,34 @@ class DepotHoldingsHistoryPageTests(unittest.TestCase):
         self.assertIn("date=2026-03-24", response.headers["Location"])
         self.assertIn("step=week", response.headers["Location"])
         self.assertIn(self.depot_a.account_id, response.headers["Location"])
+
+    def test_htmx_step_returns_only_content_for_target_date_without_redirect_or_report_history(self):
+        """29. November 2026: schneller blättern – ein Aufruf, nur Inhaltsbereich, kein Reportverlauf."""
+        headers = {"HX-Request": "true", "HX-Target": "depot-holdings-content"}
+        with patch.object(SQLiteStore, "get_depot_holdings", side_effect=self._holdings) as get_holdings:
+            response = self.client.get(
+                f"/depot-bestand?depot={self.depot_a.account_id}&date=2026-03-31&step=month&move=previous",
+                base_url=BASE_URL, headers=headers)
+        self.assertEqual(response.status_code, 200)
+        html = unescape(response.get_data(as_text=True))
+        self.assertTrue(html.lstrip().startswith('<div id="depot-holdings-content"'), html[:120])
+        self.assertNotIn("<html", html)
+        self.assertIn("Depotbestände am 2026-02-28", html)
+        self.assertIn('value="2026-02-28"', html, "Formular blättert vom neuen Stichtag weiter")
+        self.assertEqual(response.headers["HX-Push-Url"],
+                         f"/depot-bestand?date=2026-02-28&step=month&depot={self.depot_a.account_id}")
+        self.assertEqual({call.args[0] for call in get_holdings.call_args_list}, {date(2026, 2, 28)})
+        self.assertTrue(all(call.kwargs.get("include_history") is False for call in get_holdings.call_args_list))
+
+    def test_full_page_form_is_htmx_enabled_and_keeps_plain_get_fallback(self):
+        with patch.object(SQLiteStore, "get_depot_holdings", side_effect=self._holdings):
+            html = unescape(self.client.get("/depot-bestand?date=2026-03-31", base_url=BASE_URL).get_data(as_text=True))
+        form = html[html.index('id="depot-holdings-controls"'):]
+        form = form[:form.index("</form>")]
+        self.assertIn('method="get" action="/depot-bestand"', html)
+        self.assertIn('hx-boost="true" hx-target="#depot-holdings-content" hx-swap="outerHTML"', form)
+        self.assertIn('class="icon-button as-of-previous"', form)
+        self.assertIn('class="icon-button as-of-next"', form)
 
 
 if __name__ == "__main__":

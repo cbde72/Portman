@@ -1288,9 +1288,19 @@ class ImportWorkflow:
         """Liefert Bestände über den Anwendungsadapter aus dem persistenten Index."""
         return self.store.get_overview(as_of, account_ids, include_zero=include_zero)
 
-    def get_depot_holdings(self, as_of, account_ids=()):
-        """Liefert Bankbestand, Fortschreibung und Herkunft der Depotpositionen."""
-        return self.store.get_depot_holdings(as_of, account_ids)
+    def get_depot_holdings(self, as_of, account_ids=(), *, include_history=True):
+        """Liefert Bankbestand, Fortschreibung und Herkunft der Depotpositionen.
+
+        include_history=False lässt report_history leer – für Ansichten ohne Abweichungsliste (Stichtagsblättern)."""
+        return self.store.get_depot_holdings(as_of, account_ids, include_history=include_history)
+
+    def list_unknown_quantity_purchases(self, depot_account_id=None):
+        """Käufe laut Kontobuchung ohne belegte Stückzahl, mit Vorschlag aus zwei Reports (Nutzerentscheidung 29.11.2026)."""
+        return self.store.list_unknown_quantity_purchases(depot_account_id)
+
+    def resolve_unknown_quantities(self, command):
+        """Stückzahlen offener Käufe nach Nutzerbestätigung nachtragen, einzeln oder gesammelt."""
+        return self.store.resolve_unknown_quantities(command)
 
     def get_depot_activity(self, account_id, instrument_id, as_of, date_from=None):
         """Liefert belegte Erträge, Steuern und Gebühren je Depotposition."""

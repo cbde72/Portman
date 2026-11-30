@@ -321,3 +321,8 @@ footer { padding: .6rem 1.25rem 1rem; color: var(--muted); font-size: .75rem; bo
 .depot-figure-value { font-size: 1.05rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .depot-empty { color: var(--muted); }
 @media (max-width: 40rem) { .depot-group > details.depot-fold > summary { flex-wrap: wrap; } .depot-figures { justify-content: flex-start; } .depot-figure { align-items: flex-start; } }
+/* Summenlücken: Meldung aufklappbar mit betroffenen Positionen */
+details.total-gaps { margin: 0; text-align: left; }
+details.total-gaps > summary { cursor: pointer; text-align: right; }
+details.total-gaps ul { margin: .35rem 0 0; padding-left: 1.1rem; font-weight: 400; }
+details.total-gaps li { white-space: normal; }

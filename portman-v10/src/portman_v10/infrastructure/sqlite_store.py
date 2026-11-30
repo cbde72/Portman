@@ -32,6 +32,7 @@ from portman_v10.application.contracts import (
     AssignDocument, DismissDocumentAssignment, DocumentAssignment,
     CashFlowCategory, CashFlowCategoryInput, CashFlowCategoryPage, CashFlowCategoryRule, CashFlowCategoryRulePage, CashFlowCategoryRuleInput, AssignCashFlowCategory,
     DividendReversalTarget,
+    UnknownQuantityPurchase, UnknownQuantityPurchases, ResolveUnknownQuantities, UnknownQuantityResolution,
     MarketPrice, MarketPriceInput, MarketValueLine, MarketValueReport,
     ExchangeRate, ExchangeRateInput, CurrencyConversion, CurrencyConversionInput,
     ErrorCode, Instrument, InstrumentIdentifier, InstrumentInput, InstrumentPage,
@@ -98,6 +99,26 @@ _EXPORT_REPORT_SQL = ("COALESCE((SELECT export_document.media_type='text/csv' FR
 # N1 (Prüfbefund 25. November 2026): Die Valuta der Ursprungsgutschrift steht in der Storno-Zeile direkt hinter
 # „Coupons/Dividende“; ein gleiches Datum an anderer Stelle des Auszugstexts belegt den Bezug nicht.
 _BAADER_STORNO_VALUE_DATE = re.compile(r"\bStorno\s+Coupons/Dividende\s+(\d{2}\.\d{2}\.\d{4})")
+
+# Nutzerentscheidung 29. November 2026: Kauf laut Kontobuchung ohne belegte Stückzahl. Kennzeichen kommen aus Parser und
+# Import (Buchungsart Wertpapierkauf je Geldposition, eindeutige Depot-/Wertpapierzuordnung), nicht aus dem Buchungstext.
+_UNKNOWN_QUANTITY_PURCHASE_SQL = (
+    "SELECT e.event_id,e.booking_date,cp.account_id cash_account_id,cp.currency,cp.amount_decimal,cp.effective_date,"
+    "MIN(a.depot_account_id) depot_account_id,MIN(a.instrument_id) instrument_id "
+    "FROM events e JOIN positions cp ON cp.event_id=e.event_id AND cp.currency IS NOT NULL "
+    "JOIN position_cash_types t ON t.position_id=cp.position_id AND t.movement_type='SECURITY_BUY' "
+    "JOIN event_instrument_attributions a ON a.event_id=e.event_id AND a.depot_account_id IS NOT NULL "
+    "WHERE NOT EXISTS (SELECT 1 FROM positions q WHERE q.event_id=e.event_id AND q.instrument_id IS NOT NULL) "
+    "AND (SELECT count(*) FROM positions c2 WHERE c2.event_id=e.event_id AND c2.currency IS NOT NULL)=1 "
+    "AND cp.amount_decimal LIKE '-%' {where} "
+    "GROUP BY e.event_id HAVING count(DISTINCT a.depot_account_id)=1 AND count(DISTINCT a.instrument_id)=1 "
+    "ORDER BY cp.effective_date,e.event_id"
+)
+
+
+def _negated_decimal(text: str) -> str:
+    """Vorzeichen eines kanonischen Dezimaltexts umkehren (exakt, ohne Gleitkomma)."""
+    return text[1:] if text.startswith("-") else ("0" if text == "0" else "-" + text)
 
 
 def _is_zero_total_trade(item) -> bool:
@@ -6042,10 +6063,16 @@ class SQLiteStore:
     @staticmethod
     def _refresh_balance_index_assets(connection, touched, revision):
         """Baut nur berührte Konten-/Währungs- oder Konten-/Instrumentreihen aus der Buchungsquelle neu."""
+        # Ältere Schemastände (Migrationen vor 0049) kennen noch keine Buchungsarten je Geldposition.
+        has_cash_types = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='position_cash_types'").fetchone() is not None
         for account_id, asset_key, currency, instrument_id in touched:
             opening_rows = connection.execute("SELECT o.effective_date,p.amount_decimal,p.quantity_decimal FROM opening_entries o JOIN positions p ON p.position_id=o.position_id WHERE p.account_id=? AND ((? IS NOT NULL AND p.currency=?) OR (? IS NOT NULL AND p.instrument_id=?)) ORDER BY o.effective_date", (account_id, currency, currency, instrument_id, instrument_id)).fetchall()
             rows = connection.execute("SELECT p.effective_date,p.amount_decimal,p.quantity_decimal,e.completeness,e.event_id FROM positions p JOIN events e ON e.event_id=p.event_id LEFT JOIN opening_entries o ON o.event_id=e.event_id WHERE p.account_id=? AND o.event_id IS NULL AND ((? IS NOT NULL AND p.currency=?) OR (? IS NOT NULL AND p.instrument_id=?)) ORDER BY p.effective_date,p.position_id", (account_id, currency, currency, instrument_id, instrument_id)).fetchall()
             resets = connection.execute("SELECT effective_date,residual_quantity FROM corporate_action_resets WHERE account_id=? AND instrument_id=? ORDER BY effective_date", (account_id, instrument_id)).fetchall() if instrument_id else ()
+            unknown_purchase_days = {row["effective_date"] for row in connection.execute(
+                "SELECT effective_date FROM (" + _UNKNOWN_QUANTITY_PURCHASE_SQL.format(where="") + ") "
+                "WHERE depot_account_id=? AND instrument_id=?", (account_id, instrument_id))} if instrument_id and has_cash_types else set()
             reports = connection.execute(
                     "SELECT s.report_id,s.as_of,portman_sum_decimal(p.quantity_decimal) quantity_decimal,"
                     + _EXPORT_REPORT_SQL.format(alias="s") + " is_export FROM depot_report_snapshots s "
@@ -6054,7 +6081,7 @@ class SQLiteStore:
                 (account_id, instrument_id),
             ).fetchall() if instrument_id else ()
             dates = sorted({row["effective_date"] for row in (*opening_rows, *rows)} | {row["effective_date"] for row in resets}
-                           | {row["as_of"] for row in reports})
+                           | {row["as_of"] for row in reports} | unknown_purchase_days)
             by_date = {}
             for row in opening_rows:
                 by_date.setdefault(row["effective_date"], {"openings": [], "positions": [], "reports": []})["openings"].append(row)
@@ -6062,6 +6089,8 @@ class SQLiteStore:
                 by_date.setdefault(row["effective_date"], {"openings": [], "positions": [], "reports": []})["positions"].append(row)
             for row in resets:
                 by_date.setdefault(row["effective_date"], {"openings": [], "positions": [], "reports": []})["reset"] = row["residual_quantity"]
+            for day in unknown_purchase_days:
+                by_date.setdefault(day, {"openings": [], "positions": [], "reports": []})["unknown_purchase"] = True
             for row in reports:
                 by_date.setdefault(row["as_of"], {"openings": [], "positions": [], "reports": []})["reports"].append(row)
             connection.execute("DELETE FROM balance_index WHERE account_id=? AND asset_key=?", (account_id, asset_key))
@@ -6085,8 +6114,12 @@ class SQLiteStore:
                 day_values = [row["amount_decimal"] if currency else row["quantity_decimal"] for row in day_rows
                               if (row["amount_decimal"] if currency else row["quantity_decimal"]) is not None]
                 # Bestand vor den Bewegungen des Tages (nur ohne Eröffnung/Rücksetzung am selben Tag belastbar).
+                unknown_purchase = by_date[day].get("unknown_purchase", False)
                 before_day = (running if known and complete and has_prior_report and not opening_rows_for_day and reset is None
-                              and day_values else None)
+                              and day_values and not unknown_purchase else None)
+                if known and unknown_purchase:
+                    # Kauf ohne belegte Stückzahl: Bestand ab diesem Tag unvollständig, bis ein Report ihn wieder belegt.
+                    complete = False
                 if known:
                     running = sum_decimal_text([running, *day_values])
                     complete = complete and all(
@@ -6865,6 +6898,132 @@ class SQLiteStore:
         negative = value.classification in {"external_outflow", "expense"}
         if (positive and comparison <= 0) or (negative and comparison >= 0):
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Einordnung passt nicht zum Vorzeichen der Geldbewegung")
+
+    def list_unknown_quantity_purchases(self, depot_account_id: str | None = None) -> UnknownQuantityPurchases:
+        """Käufe laut Kontobuchung ohne belegte Stückzahl, mit Vorschlag aus zwei Reports, falls eindeutig."""
+        with self._review_reader() as connection:
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            rows = self._unknown_quantity_rows(connection, depot_account_id=depot_account_id)
+            items = []
+            for row in rows:
+                suggestion = self._unknown_quantity_suggestion(connection, row, rows)
+                items.append(UnknownQuantityPurchase(
+                    row["event_id"], row["depot_account_id"], row["instrument_id"], date.fromisoformat(row["effective_date"]),
+                    row["cash_account_id"], ExactValue(row["amount_decimal"]), row["currency"], *suggestion))
+            return UnknownQuantityPurchases(revision, tuple(items))
+
+    @staticmethod
+    def _unknown_quantity_rows(connection, *, depot_account_id=None, event_ids=None):
+        clauses, params = [], []
+        if event_ids is not None:
+            clauses.append("AND e.event_id IN (" + ",".join("?" for _ in event_ids) + ")")
+            params.extend(event_ids)
+        rows = connection.execute(_UNKNOWN_QUANTITY_PURCHASE_SQL.format(where=" ".join(clauses)), params).fetchall()
+        return [row for row in rows if depot_account_id is None or row["depot_account_id"] == depot_account_id]
+
+    @staticmethod
+    def _governing_report_quantities(connection, depot_account_id, instrument_id):
+        """Stückzahl je Reporttag (Tagesend-Report vor CSV-Export); vollständige Reports ohne das Wertpapier = 0.
+
+        Rückgabe: {as_of: (Stückzahl oder None, nur Export)}; None bei widersprüchlichen Reports desselben Tages.
+        """
+        snapshots = connection.execute(
+            "SELECT s.report_id,s.as_of,s.complete," + _EXPORT_REPORT_SQL.format(alias="s") + " is_export,"
+            "(SELECT portman_sum_decimal(p.quantity_decimal) FROM depot_report_positions p WHERE p.report_id=s.report_id "
+            "AND p.instrument_id=?) quantity FROM depot_report_snapshots s WHERE s.depot_account_id=? ORDER BY s.as_of,s.report_id",
+            (instrument_id, depot_account_id)).fetchall()
+        by_day: dict[str, list] = {}
+        for row in snapshots:
+            quantity = row["quantity"] if row["quantity"] is not None else ("0" if row["complete"] else None)
+            by_day.setdefault(row["as_of"], []).append((quantity, bool(row["is_export"])))
+        result = {}
+        for day, values in by_day.items():
+            governing = [value for value in values if not value[1]] or values
+            quantities = {value[0] for value in governing}
+            result[day] = (next(iter(quantities)) if len(quantities) == 1 else None, all(value[1] for value in governing))
+        return result
+
+    def _unknown_quantity_suggestion(self, connection, row, pending_rows):
+        """Vorschlag = Folgereport − Vorreport − bekannte Stückbewegungen dazwischen, nur bei genau einem offenen Kauf."""
+        none = (None, None, None, None)
+        day = row["effective_date"]
+        reports = self._governing_report_quantities(connection, row["depot_account_id"], row["instrument_id"])
+        previous = max((value for value in reports if value < day), default=None)
+        # Ein Export vom selben Tag zeigt den Stand vor den Tagesbuchungen und belegt den Kauf daher nicht.
+        following = min((value for value in reports if value > day or (value == day and not reports[value][1])), default=None)
+        if previous is None or following is None:
+            return none
+        previous_quantity, following_quantity = reports[previous][0], reports[following][0]
+        if previous_quantity is None or following_quantity is None:
+            return none
+        others = [other for other in pending_rows
+                  if other["event_id"] != row["event_id"] and other["depot_account_id"] == row["depot_account_id"]
+                  and other["instrument_id"] == row["instrument_id"] and previous < other["effective_date"] <= following]
+        if others or connection.execute(
+                "SELECT 1 FROM corporate_action_resets WHERE account_id=? AND instrument_id=? AND effective_date>? AND effective_date<=? LIMIT 1",
+                (row["depot_account_id"], row["instrument_id"], previous, following)).fetchone():
+            return none
+        known = [value for (value,) in connection.execute(
+            "SELECT quantity_decimal FROM positions WHERE account_id=? AND instrument_id=? AND effective_date>? AND effective_date<=?",
+            (row["depot_account_id"], row["instrument_id"], previous, following))]
+        known_total = sum_decimal_text(known) if known else "0"
+        suggestion = sum_decimal_text([following_quantity, _negated_decimal(previous_quantity), _negated_decimal(known_total)])
+        if compare_decimal_text(suggestion, "0") <= 0:
+            return none
+        basis = (f"Report {previous}: {previous_quantity} Stück, Report {following}: {following_quantity} Stück"
+                 + (f", bekannte Stückbewegungen dazwischen {known_total}" if known else ""))
+        return ExactValue(suggestion), basis, date.fromisoformat(previous), date.fromisoformat(following)
+
+    def resolve_unknown_quantities(self, command: ResolveUnknownQuantities) -> UnknownQuantityResolution:
+        """Stückzahlen offener Käufe nachtragen (Nutzerbestätigung); atomar für alle Einträge des Befehls."""
+        if not isinstance(command, ResolveUnknownQuantities):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Nachtrag hat den falschen Vertragstyp")
+        if not command.entries:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Keine Stückzahl angegeben")
+        event_ids = [entry.event_id for entry in command.entries]
+        if len(set(event_ids)) != len(event_ids):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ein Kauf ist mehrfach angegeben")
+        for entry in command.entries:
+            if not isinstance(entry.quantity, ExactValue) or compare_decimal_text(entry.quantity.text, "0") <= 0:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Stückzahl muss größer als 0 sein")
+        with self.transaction() as connection:
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            if revision != command.expected_data_revision:
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; offene Käufe neu laden")
+            rows = {row["event_id"]: row for row in self._unknown_quantity_rows(connection, event_ids=event_ids)}
+            missing = [event_id for event_id in event_ids if event_id not in rows]
+            if missing:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kauf ist nicht mehr offen: " + ", ".join(missing))
+            new_revision = self._bump_metadata_revision(connection)
+            now = datetime.now().astimezone().isoformat()
+            touched = set()
+            for entry in command.entries:
+                row = rows[entry.event_id]
+                quantity = canonical_decimal(entry.quantity.text)
+                position_id = uuid4().hex
+                connection.execute(
+                    "INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date) "
+                    "VALUES(?,?,?,NULL,NULL,?,?,?)",
+                    (position_id, entry.event_id, row["depot_account_id"], row["instrument_id"], quantity, row["effective_date"]))
+                # Manuelle Herkunft: die Rücknahme des Reportimports behält den Vorgang samt Nachtrag.
+                connection.execute(
+                    "INSERT INTO import_contributions(contribution_id,source_kind,target_type,event_id,field_name,action,created_at,value_text) "
+                    "VALUES(?,'manual','event',?,?,'create',?,?)",
+                    (uuid4().hex, entry.event_id, f"position:{position_id}", now, quantity))
+                # Kostenbasis bleibt unbekannt: Gebühren sind ohne Abrechnung nicht belegt (wie beim Kauf ohne Gebührenangabe).
+                connection.execute(
+                    "INSERT INTO acquisition_lots(lot_id,instrument_id,account_id,original_quantity_decimal,acquired_on,origin_position_id) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (uuid4().hex, row["instrument_id"], row["depot_account_id"], quantity, row["effective_date"], position_id))
+                before = connection.execute("SELECT kind FROM events WHERE event_id=?", (entry.event_id,)).fetchone()
+                connection.execute("UPDATE events SET kind='BUY',revision=revision+1 WHERE event_id=?", (entry.event_id,))
+                self._record_manual_change(connection, new_revision, "event", entry.event_id, "update",
+                                           {"kind": before["kind"], "quantity": None},
+                                           {"kind": "BUY", "quantity": quantity, "position_id": position_id,
+                                            "depot_account_id": row["depot_account_id"], "instrument_id": row["instrument_id"]})
+                touched.add((row["depot_account_id"], f"INSTRUMENT:{row['instrument_id']}", None, row["instrument_id"]))
+            self._refresh_balance_index_assets(connection, touched, new_revision)
+            return UnknownQuantityResolution(tuple(event_ids), new_revision)
 
     def classify_cash_flow(self, value: CashFlowClassificationInput) -> CashFlowClassification:
         if not isinstance(value, CashFlowClassificationInput):
@@ -8239,7 +8398,16 @@ class SQLiteStore:
             if account_ids:
                 account_filter = " AND s.depot_account_id IN (" + ",".join("?" for _ in account_ids) + ")"
                 params.extend(account_ids)
+            # Letzter Report je Depot/Wertpapier einmal per Fensterfunktion statt je Positionszeile per Unterabfrage
+            # (29.11.2026, Stichtagsblättern); Reihenfolge unverändert: Stichtag, Tagesend-Report vor CSV-Export, report_id.
             report_rows = connection.execute(
+                "WITH candidates AS (SELECT DISTINCT s2.report_id,s2.depot_account_id,p2.instrument_id,s2.as_of,"
+                + _EXPORT_REPORT_SQL.format(alias="s2") + " is_export FROM depot_report_snapshots s2 "
+                "JOIN depot_report_positions p2 ON p2.report_id=s2.report_id WHERE s2.as_of<=?"
+                + account_filter.replace("s.depot_account_id", "s2.depot_account_id") + "), "
+                "latest AS (SELECT report_id,depot_account_id,instrument_id FROM (SELECT report_id,depot_account_id,instrument_id,"
+                "ROW_NUMBER() OVER (PARTITION BY depot_account_id,instrument_id ORDER BY as_of DESC,is_export,report_id DESC) rank "
+                "FROM candidates) WHERE rank=1) "
                 "SELECT s.report_id,s.depot_account_id,s.as_of,s.document_id,p.instrument_id,portman_sum_decimal(p.quantity_decimal) quantity_decimal, "
                 "CASE WHEN COUNT(p.market_value_decimal)=COUNT(*) THEN portman_sum_decimal(p.market_value_decimal) END market_value_decimal, "
                 "CASE WHEN COUNT(p.market_value_decimal)=COUNT(*) AND COUNT(DISTINCT p.market_value_currency)=1 THEN MIN(p.market_value_currency) END market_value_currency, "
@@ -8263,13 +8431,10 @@ class SQLiteStore:
                 "AND " + _EXPORT_REPORT_SQL.format(alias="s3") + "=" + _EXPORT_REPORT_SQL.format(alias="s")
                 + " GROUP BY s3.report_id) report_total) report_variants, "
                 + _EXPORT_REPORT_SQL.format(alias="s") + " is_export "
-                "FROM depot_report_snapshots s JOIN depot_report_positions p ON p.report_id=s.report_id "
-                "WHERE s.as_of<=?" + account_filter + " AND s.report_id=("
-                "SELECT s2.report_id FROM depot_report_snapshots s2 JOIN depot_report_positions p2 ON p2.report_id=s2.report_id "
-                "WHERE s2.depot_account_id=s.depot_account_id AND p2.instrument_id=p.instrument_id AND s2.as_of<=? "
-                "ORDER BY s2.as_of DESC," + _EXPORT_REPORT_SQL.format(alias="s2") + ",s2.report_id DESC LIMIT 1) "
+                "FROM latest JOIN depot_report_snapshots s ON s.report_id=latest.report_id "
+                "JOIN depot_report_positions p ON p.report_id=s.report_id AND p.instrument_id=latest.instrument_id "
                 "GROUP BY s.report_id,s.depot_account_id,s.as_of,s.document_id,p.instrument_id ORDER BY s.depot_account_id,p.instrument_id",
-                (as_of.isoformat(), *(account_ids or ()), as_of.isoformat()),
+                (as_of.isoformat(), *(account_ids or ())),
             ).fetchall()
             items = []
             keys = {(row["depot_account_id"], row["instrument_id"]): row for row in report_rows}

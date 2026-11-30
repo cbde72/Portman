@@ -42,7 +42,7 @@
                   ("depot_holdings_page", "Bestände", "grid"), ("income_page", "Erträge", "wallet"),
                   ("performance_page", "Performance", "grid"), ("payments_page", "Zahlungen", "wallet"),
                   ("realized_gains_page", "Realisierte Gewinne", "wallet")]),
-    ("Buchungen", [("transactions_page", "Buchungen", "rows"), ("transfers_page", "Überträge", "rows"), ("categories_page", "Kategorien", "list")]),
+    ("Buchungen", [("transactions_page", "Buchungen", "rows"), ("transfers_page", "Überträge", "rows"), ("unknown_quantities_page", "Offene Stückzahlen", "rows"), ("categories_page", "Kategorien", "list")]),
     ("Import", [("index", "Import", "upload"), ("imports_page", "Importe", "list"), ("assignments_page", "Belege", "list")]),
     ("Steuern", [("tax_page", "Steuern", "wallet")]),
     ("Stammdaten", [("accounts_page", "Konten & Depots", "wallet"), ("instruments_page", "Wertpapiere", "tag")]),
@@ -291,8 +291,8 @@
           if (event.key === 'ArrowLeft') window.location.assign(previous.href);
           if (event.key === 'ArrowRight') window.location.assign(following.href);
         });
-      } else if (document.querySelector('.as-of-toolbar')) {
-        // Stichtagsleiste (z. B. Depots): Klick auf den Link, damit htmx nur den Inhaltsbereich austauscht.
+      } else if (document.querySelector('.as-of-toolbar, [data-as-of-keys]')) {
+        // Stichtagsleiste (z. B. Depots, Bestände): Klick auf Link/Knopf, damit htmx nur den Inhaltsbereich austauscht.
         document.addEventListener('keydown', (event) => {
           if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
           if (event.target.closest('input, select, textarea, [contenteditable]')) return;
