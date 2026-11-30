@@ -186,6 +186,18 @@ class AdvanceTaxForecastTest(AdvanceTaxFixture):
         self.assertIsNone(subject.upper_tax)
         self.assertTrue(any("Kirchensteuer" in reason for reason in subject.reasons))
 
+    def test_stale_balance_index_is_repaired_before_reading_units(self):
+        """30.11.2026: Bestände kommen direkt aus dem Index; ein Index alter Datenrevision wird wie bei get_overview
+        zuerst neu aufgebaut, statt veraltete Stückzahlen zu lesen."""
+        self._forecast_setup()
+        expected = self.store.forecast_advance_tax(date(2025, 11, 30))
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE balance_index SET data_revision=data_revision-1")
+        self.assertEqual(self.store.forecast_advance_tax(date(2025, 11, 30)).lines, expected.lines)
+        with self.store.transaction() as connection:
+            stale = connection.execute("SELECT data_revision FROM app_state").fetchone()[0]
+            self.assertIsNone(connection.execute("SELECT 1 FROM balance_index WHERE data_revision<>? LIMIT 1", (stale,)).fetchone())
+
     def test_missing_order_keeps_tax_unknown(self):
         self._forecast_setup(order=None)
         subject, = self.store.forecast_advance_tax(date(2025, 11, 30)).subjects

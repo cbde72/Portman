@@ -3816,7 +3816,11 @@ def create_app(
     def instrument_label(instrument_id: str, cache: dict) -> tuple[str, str | None]:
         if instrument_id not in cache:
             try:
-                found = _request_memo("instrument", instrument_id, lambda: workflow.get_instrument(instrument_id))
+                # 30.11.2026: Stammdaten einmal je Anfrage für alle Wertpapiere statt einer Verbindung je Wertpapier.
+                masters = _request_memo("instrument_masters", None,
+                                        lambda: {item.instrument_id: item for item in all_pages(workflow.list_instruments)})
+                found = masters.get(instrument_id) or _request_memo(
+                    "instrument", instrument_id, lambda: workflow.get_instrument(instrument_id))
                 isin = normalize_isin(found.isin)
                 cache[instrument_id] = (found.name, url_for("instrument_logo", isin=isin) if isin else None)
             except ApplicationError:

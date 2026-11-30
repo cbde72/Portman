@@ -9440,22 +9440,27 @@ class SQLiteStore:
     def get_fund_characteristic(self, instrument_id: str, as_of: date) -> FundCharacteristic | None:
         connection = self.connect()
         try:
-            rows = connection.execute(
-                "SELECT * FROM fund_characteristics WHERE instrument_id=? AND valid_from<=? "
-                "AND (valid_to IS NULL OR valid_to>=?) ORDER BY valid_from DESC,source_document_id,revision DESC,characteristic_id",
-                (instrument_id,as_of.isoformat(),as_of.isoformat()),
-            ).fetchall()
-            if not rows:
-                return None
-            latest_valid_from = rows[0]["valid_from"]
-            latest = [item for item in rows if item["valid_from"] == latest_valid_from]
-            distinct_values = {(item["fund_type"],item["partial_exemption_rate"],item["valid_to"]) for item in latest}
-            if len(distinct_values) > 1:
-                return None
-            row = latest[0]
-            return FundCharacteristic(row["instrument_id"],row["fund_type"],ExactValue(row["partial_exemption_rate"]),date.fromisoformat(row["valid_from"]),date.fromisoformat(row["valid_to"]) if row["valid_to"] else None,row["source_document_id"],row["revision"])
+            return self._fund_characteristic(connection, instrument_id, as_of)
         finally:
             connection.close()
+
+    @staticmethod
+    def _fund_characteristic(connection, instrument_id: str, as_of: date) -> FundCharacteristic | None:
+        """Wie get_fund_characteristic in einer vorhandenen Verbindung (Vorabpauschale je Fonds ohne neue Verbindung)."""
+        rows = connection.execute(
+            "SELECT * FROM fund_characteristics WHERE instrument_id=? AND valid_from<=? "
+            "AND (valid_to IS NULL OR valid_to>=?) ORDER BY valid_from DESC,source_document_id,revision DESC,characteristic_id",
+            (instrument_id,as_of.isoformat(),as_of.isoformat()),
+        ).fetchall()
+        if not rows:
+            return None
+        latest_valid_from = rows[0]["valid_from"]
+        latest = [item for item in rows if item["valid_from"] == latest_valid_from]
+        distinct_values = {(item["fund_type"],item["partial_exemption_rate"],item["valid_to"]) for item in latest}
+        if len(distinct_values) > 1:
+            return None
+        row = latest[0]
+        return FundCharacteristic(row["instrument_id"],row["fund_type"],ExactValue(row["partial_exemption_rate"]),date.fromisoformat(row["valid_from"]),date.fromisoformat(row["valid_to"]) if row["valid_to"] else None,row["source_document_id"],row["revision"])
 
     @staticmethod
     def _base_rate_from_row(row) -> BaseRate:
@@ -9493,6 +9498,12 @@ class SQLiteStore:
         finally:
             connection.close()
 
+    @staticmethod
+    def _require_current_balance_index(connection, revision: int) -> None:
+        """Wie get_overview: Bestände nur aus einem Index derselben Datenrevision lesen."""
+        if connection.execute("SELECT 1 FROM balance_index WHERE data_revision<>? LIMIT 1", (revision,)).fetchone():
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Bestandsindex ist veraltet und muss neu aufgebaut werden")
+
     def _advance_tax_inputs(self, connection, prices, instrument_id: str, depot_id: str, year: int, currency: str,
                             until: date | None = None, overviews: dict | None = None):
         """V10-219/220: Eingangsgrößen der Vorabpauschale eines Kalenderjahres für Fonds und Depot (nur lesend).
@@ -9503,11 +9514,17 @@ class SQLiteStore:
         overviews = {} if overviews is None else overviews
 
         def holding(day: date):
-            # Performance 21.11.2026: Bestandsübersicht je Stichtag und Depot innerhalb eines Laufs nur einmal laden.
-            key = (day, depot_id)
+            # 30.11.2026: Stückbestand direkt aus dem Bestandsindex in derselben Verbindung (wie get_overview: letzte
+            # Indexzeile am oder vor dem Tag); statt je Tag und Depot eine Bestandsübersicht samt Reparaturprüfung.
+            key = (day, depot_id, instrument_id)
             if key not in overviews:
-                overviews[key] = {item.instrument_id: item for item in self.get_overview(day, (depot_id,)).lines}
-            return overviews[key].get(instrument_id)
+                row = connection.execute(
+                    "SELECT value_decimal,currency,completeness FROM balance_index WHERE account_id=? AND asset_key=? AND as_of<=? "
+                    "ORDER BY as_of DESC LIMIT 1", (depot_id, f"INSTRUMENT:{instrument_id}", day.isoformat())).fetchone()
+                overviews[key] = None if row is None else BalanceLine(
+                    depot_id, ExactValue(row["value_decimal"]) if row["value_decimal"] is not None else None, row["currency"],
+                    instrument_id, row["completeness"] if row["value_decimal"] is not None else "unknown")
+            return overviews[key]
 
         year_end = until or date(year, 12, 31)  # V10-220: Prognose bis zum Stichtag
         line = holding(year_end)
@@ -9574,10 +9591,12 @@ class SQLiteStore:
             cursor = page.next_cursor
             if cursor is None:
                 break
+        self.repair_stale_balance_index()
         connection = self.connect()
         try:
             connection.execute("BEGIN")
             revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            self._require_current_balance_index(connection, revision)
             funds = {row[0] for row in connection.execute("SELECT instrument_id FROM instruments WHERE asset_type IN ('ETF','fund')")}
             prices = _PriceBook(connection)
             overviews: dict = {}
@@ -9601,7 +9620,7 @@ class SQLiteStore:
                 weighted = weighted_units(units, lots, year) if units is not None and lots is not None else None
                 upper_total = upper.advance * weighted if upper is not None and weighted is not None else None
                 estimated_total = estimated.advance * weighted if estimated is not None and weighted is not None else None
-                characteristic = self.get_fund_characteristic(line.instrument_id, date(year + 1, 1, 1))
+                characteristic = self._fund_characteristic(connection, line.instrument_id, date(year + 1, 1, 1))
                 if characteristic is None:
                     reasons.append("Teilfreistellungsquote nicht bestätigt")
                 quota = characteristic.partial_exemption_rate if characteristic is not None else None
@@ -9689,10 +9708,12 @@ class SQLiteStore:
         from portman_v10.application.contracts import AdvanceTaxCheck, AdvanceTaxRecalculation
         from portman_v10.infrastructure.performance_bridge import _PriceBook
         rates = {rate.tax_year: rate for rate in self.list_base_rates()}
+        self.repair_stale_balance_index()
         connection = self.connect()
         try:
             connection.execute("BEGIN")
             revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            self._require_current_balance_index(connection, revision)
             prices = _PriceBook(connection)
             overviews: dict = {}
             checks = []
@@ -9722,7 +9743,7 @@ class SQLiteStore:
                     per_unit = advance_per_unit(start.price, end.price, RationalAmount.from_decimal(base_rate.rate.text), distributions)
                 weighted = weighted_units(units, lots, year) if units is not None and lots is not None else None
                 advance = per_unit.advance * weighted if per_unit is not None and weighted is not None else None
-                characteristic = self.get_fund_characteristic(row["instrument_id"], accrual)
+                characteristic = self._fund_characteristic(connection, row["instrument_id"], accrual)
                 if characteristic is None:
                     reasons.append("Teilfreistellungsquote nicht bestätigt")
                 rate = characteristic.partial_exemption_rate if characteristic is not None else None
