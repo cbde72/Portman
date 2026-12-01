@@ -19,10 +19,10 @@
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   {% if saved %}<p class="notice" role="status">Art gespeichert: {{ saved }}</p>{% endif %}
   {% if applied is not none %}<p class="notice" role="status" id="figi-applied">{{ applied }} Instrument{% if applied != 1 %}e{% endif %} mit OpenFIGI-Vorschlag aktualisiert.</p>{% endif %}
-  <p><small>{{ rows|length }} Instrument{% if rows|length != 1 %}e{% endif %}{% if review_filter %} zur Prüfung{% else %} im Testprofil{% endif %}. Art und TER (laufende Kosten laut Basisinformationsblatt; leer = unbekannt) direkt in der Liste änderbar; der Import ordnet nur über ISIN bzw. eindeutige WKN zu.</small></p>
+  <p><small>{{ rows|length }} Instrument{% if rows|length != 1 %}e{% endif %}{% if review_filter %} zur Prüfung{% else %} im Testprofil{% endif %}. Art und TER (laufende Kosten laut Basisinformationsblatt, nicht für Aktien; leer = unbekannt) direkt in der Liste änderbar; der Import ordnet nur über ISIN bzw. eindeutige WKN zu.</small></p>
   {% if rows %}
     <table id="instrument-list">
-      <thead><tr><th><span class="visually-hidden">Logo</span></th><th>Name</th><th>Art</th><th>TER % p. a.</th><th>ISIN</th><th>WKN</th><th>Weitere Kennungen</th><th></th></tr></thead>
+      <thead><tr><th><span class="visually-hidden">Logo</span></th><th>Name</th><th>Art</th><th>TER % p. a.</th><th>ISIN</th><th>WKN</th><th>Ticker</th><th></th></tr></thead>
       <tbody>
         {% for row in rows %}
           <tr id="instrument-{{ row.instrument_id }}">
@@ -41,6 +41,7 @@
               </form>
             </td>
             <td class="num">
+              {% if row.stock and not row.ter_percent %}–{% else %}
               <form method="post" action="{{ url_for('save_instrument_ter', instrument_id=row.instrument_id) }}">
                 <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
                 <input type="hidden" name="expected_revision" value="{{ row.revision }}">
@@ -51,10 +52,11 @@
                 <button type="submit">Speichern</button>
               </form>
               {% if ter_status and ter_instrument == row.instrument_id %}<small role="status">{{ ter_status }}</small>{% endif %}
+              {% endif %}
             </td>
             <td>{{ row.isin }}</td>
             <td>{{ row.wkn }}</td>
-            <td>{% for value in row.identifiers %}{{ value }}{% if not loop.last %}<br>{% endif %}{% else %}–{% endfor %}</td>
+            <td>{% for value in row.tickers %}{{ value }}{% if not loop.last %}<br>{% endif %}{% else %}–{% endfor %}</td>
             <td><a href="{{ url_for('edit_instrument', instrument_id=row.instrument_id) }}">Bearbeiten</a></td>
           </tr>
         {% endfor %}

@@ -277,13 +277,15 @@ class WebInstrumentListTests(unittest.TestCase):
     def test_ter_column_in_instrument_list_saves_and_returns_to_row(self):
         """TER-Spalte der Wertpapierliste: gleiche Kernmethode, Rücksprung zur Zeile mit Meldung, Filter bleibt."""
         etf = self.store.save_instrument(InstrumentInput("Indexfonds", "ETF", isin="DE0008474511"), None)
-        share = self.store.save_instrument(InstrumentInput("Beispiel AG", "share", isin="DE0007164600"), None)
+        share = self.store.save_instrument(InstrumentInput("Beispiel AG", "stock", isin="DE0007164600"), None)
+        bond = self.store.save_instrument(InstrumentInput("Beispielzertifikat", "certificate", isin="DE000TEST0001"), None)
         base = "http://127.0.0.1:8765"
         page = self.client.get("/instruments", base_url=base).get_data(as_text=True)
         self.assertIn("TER % p. a.", page)
         self.assertIn(f'id="ter-{etf.instrument_id}" name="ter_percent" inputmode="decimal" size="5" value="" '
                       'placeholder="fehlt" class="check-point"', page)
-        self.assertIn(f'id="ter-{share.instrument_id}" name="ter_percent" inputmode="decimal" size="5" value="" '
+        self.assertNotIn(f'id="ter-{share.instrument_id}"', page)  # Aktie: keine TER
+        self.assertIn(f'id="ter-{bond.instrument_id}" name="ter_percent" inputmode="decimal" size="5" value="" '
                       'placeholder="–">', page)
         token = re.search(r'name="_csrf_token" value="([^"]+)"', page).group(1)
         headers = {"Origin": base, "Referer": f"{base}/instruments"}
@@ -355,17 +357,23 @@ class WebInstrumentListTests(unittest.TestCase):
 
     def test_lists_all_instruments_across_pages_with_identifiers_and_unknown_marker(self):
         self.store.save_instrument(InstrumentInput("Indexfonds", "fund", isin="DE0008474511"), None)
+        self.store.save_instrument(InstrumentInput("Aa Indexfonds", "ETF", isin="IE00B4L5Y983"), None)
         self.store.save_instrument(InstrumentInput("Nur WKN", "stock", wkn="A2H57N",
-                                                   identifiers=(InstrumentIdentifier("xetra", "ticker", "XETR", "ABC"),)), None)
+                                                   identifiers=(InstrumentIdentifier("xetra", "ticker", "XETR", "ABC"),
+                                                                InstrumentIdentifier("openfigi", "figi", "global", "BBG000TEST01"))), None)
         for number in range(501):  # mehr als eine Seite der Anwendungsschnittstelle
             self.store.save_instrument(InstrumentInput(f"Zz Fonds {number:03d}", "fund"), None)
         html = self._page()
-        self.assertIn("503 Instrumente im Testprofil.", html)
+        self.assertIn("504 Instrumente im Testprofil.", html)
         self.assertIn("<td>DE0008474511</td>", html)
         self.assertIn("<td>A2H57N</td>", html)
-        self.assertIn("xetra/ticker ABC (XETR)", html)
+        self.assertIn("<td>ABC (XETR)</td>", html)  # Spalte „Ticker“: nur Tickerkennungen
+        self.assertNotIn("BBG000TEST01", html)
         self.assertIn("Zz Fonds 500", html)
-        self.assertLess(html.index("Indexfonds"), html.index("Nur WKN"))
+        # Gruppen Aktien, ETF, Sonstige; innerhalb nach Name.
+        self.assertLess(html.index("Nur WKN"), html.index("Aa Indexfonds"))
+        self.assertLess(html.index("Aa Indexfonds"), html.index("Indexfonds</a>"))
+        self.assertLess(html.index("Indexfonds</a>"), html.index("Zz Fonds 000"))
 
     def _post_type(self, instrument, asset_type, revision=None, token=None):
         html = self._page()
@@ -407,6 +415,16 @@ class WebInstrumentListTests(unittest.TestCase):
         denied = self._post_type(instrument, "ETF", token="falsch")
         self.assertEqual(denied.status_code, 403)
         self.assertIn("Instrumentpflege abgelehnt", denied.get_data(as_text=True))
+        self.assertEqual(self.store.get_instrument(instrument.instrument_id), instrument)
+        # TER aus der Liste mit veraltetem Token (z. B. nach Serverneustart): Instrumentmeldung mit Hinweis, nichts gespeichert.
+        self._page()
+        ter = self.client.post(f"/instruments/{instrument.instrument_id}/ter", base_url="http://127.0.0.1:8765",
+                               headers={"Origin": "http://127.0.0.1:8765"},
+                               data={"_csrf_token": "veraltet", "expected_revision": instrument.revision,
+                                     "ter_percent": "0,2", "back": "list"})
+        self.assertEqual(ter.status_code, 403)
+        self.assertIn("Instrumentpflege abgelehnt", ter.get_data(as_text=True))
+        self.assertIn("Wertpapierseite neu laden", ter.get_data(as_text=True))
         self.assertEqual(self.store.get_instrument(instrument.instrument_id), instrument)
 
     def _save(self, **fields):

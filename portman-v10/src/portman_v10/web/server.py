@@ -1402,6 +1402,7 @@ def create_app(
                 "save_account": "Kontenpflege",
                 "bank_code_lookup": "Kontenpflege",
                 "save_instrument_type": "Instrumentpflege",
+                "save_instrument_ter": "Instrumentpflege",
                 "save_instrument": "Instrumentpflege",
                 "suggest_instrument": "Instrumentpflege",
                 "instrument_suggestions": "Instrumentpflege",
@@ -1438,7 +1439,8 @@ def create_app(
                 "Prüfentscheidung": "Prüfentscheidung abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
                 "Übernahme": "Übernahme abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
                 "Kontenpflege": "Kontenpflege abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
-                "Instrumentpflege": "Instrumentpflege abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
+                "Instrumentpflege": "Instrumentpflege abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig. "
+                                    "Nach einem Neustart des Servers die Wertpapierseite neu laden und erneut speichern.",
                 "Rücknahme": "Rücknahme abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
                 "Importpflege": "Verwerfen abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
                 "Importlöschung": "Löschen abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
@@ -2540,7 +2542,10 @@ def create_app(
 
     def render_instruments(*, error=None, saved=None, status=200, form=None, lookup=None, applied=None):
         review_filter = request.args.get("review") == "pending"
-        instruments = sorted(all_pages(workflow.list_instruments), key=lambda item: (item.name.casefold(), item.instrument_id))
+        # Reihenfolge Aktien, ETF, Sonstige; innerhalb der Gruppe nach Name (Nutzerwunsch 1. Dezember 2026).
+        group = {"stock": 0, "ETF": 1}
+        instruments = sorted(all_pages(workflow.list_instruments),
+                             key=lambda item: (group.get(item.asset_type, 2), item.name.casefold(), item.instrument_id))
         if review_filter:
             instruments = [item for item in instruments if item.review_status == "auto_created"]
         rows = tuple({
@@ -2551,12 +2556,15 @@ def create_app(
             "isin": item.isin or "–",
             "logo_url": url_for("instrument_logo", isin=normalize_isin(item.isin)) if normalize_isin(item.isin) else None,
             "wkn": item.wkn or "–",
-            "identifiers": tuple(f"{value.provider}/{value.identifier_type} {value.value} ({value.context})" for value in item.identifiers),
+            # Liste zeigt von den weiteren Kennungen nur Ticker (Nutzerwunsch 1. Dezember 2026); alle bleiben gespeichert.
+            "tickers": tuple(sorted({value.value if value.context.casefold() in ("", "standard") else f"{value.value} ({value.context})"
+                                     for value in item.identifiers if value.identifier_type.casefold() == "ticker"})),
             "revision": item.revision,
             "review_status": item.review_status,
             "created_by_import_id": item.created_by_import_id,
             "ter_percent": item.ter_percent.text.replace(".", ",") if item.ter_percent is not None else "",
             "fund": item.asset_type in {"ETF", "fund"},
+            "stock": item.asset_type == "stock",  # Aktien haben keine TER: kein Eingabefeld
         } for item in instruments)
         form = form or InstrumentForm()
         # Nur Vorschlag: WKN aus deutscher ISIN („DE000“ + WKN), wenn das Feld leer ist; übernommen erst per Knopf und Speichern.
