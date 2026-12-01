@@ -90,6 +90,12 @@ STATUS_TONES = {
     "cancelled": "muted", "rolled_back": "muted", "duplicate_file": "muted", "inactive": "muted",
 }
 
+TER_STATUS = {
+    "saved": "TER gespeichert.", "cleared": "TER entfernt (unbekannt).",
+    "invalid": "TER nicht gespeichert: bitte eine Zahl zwischen 0 und 100 in Prozent angeben, z. B. 0,20.",
+    "stale": "TER nicht gespeichert: Das Wertpapier wurde inzwischen geändert; bitte erneut eingeben.",
+}
+
 
 def status_tone(code: str | None) -> str:
     return STATUS_TONES.get(code or "", "neutral")
@@ -2549,6 +2555,8 @@ def create_app(
             "revision": item.revision,
             "review_status": item.review_status,
             "created_by_import_id": item.created_by_import_id,
+            "ter_percent": item.ter_percent.text.replace(".", ",") if item.ter_percent is not None else "",
+            "fund": item.asset_type in {"ETF", "fund"},
         } for item in instruments)
         form = form or InstrumentForm()
         # Nur Vorschlag: WKN aus deutscher ISIN („DE000“ + WKN), wenn das Feld leer ist; übernommen erst per Knopf und Speichern.
@@ -2557,6 +2565,7 @@ def create_app(
             "instruments.html", rows=rows, types=tuple(INSTRUMENT_TYPE_LABELS.items()), error=error, saved=saved,
             form=form, lookup=lookup, derived_wkn=derived_wkn, lookup_enabled=workflow.online_lookup_enabled(), applied=applied,
             type_labels=INSTRUMENT_TYPE_LABELS, review_filter=review_filter,
+            ter_status=TER_STATUS.get(request.args.get("ter", "")), ter_instrument=request.args.get("ter_id", ""),
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)), branch=branch, commit=commit, profile=profile,
         ), status
 
@@ -2883,9 +2892,7 @@ def create_app(
                 "fund": instrument.asset_type in {"ETF", "fund"},
             },
             "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
-            "ter_status": {"saved": "TER gespeichert.", "cleared": "TER entfernt (unbekannt).",
-                           "invalid": "TER nicht gespeichert: bitte eine Zahl zwischen 0 und 100 in Prozent angeben, z. B. 0,20.",
-                           "stale": "TER nicht gespeichert: Das Wertpapier wurde inzwischen geändert; bitte erneut eingeben."}.get(request.args.get("ter", "")),
+            "ter_status": TER_STATUS.get(request.args.get("ter", "")),
             "holdings": {**navigation, "error": date_error, "rows": (), "hidden_zero": 0},
             "history": None,
             "all_bookings_url": url_for("transactions_page", instrument=instrument_id),
@@ -3301,6 +3308,11 @@ def create_app(
             if error.code == ErrorCode.NOT_FOUND:
                 abort(404, description=error.message)
             status = "stale" if error.code == ErrorCode.STALE_REVISION else "invalid"
+        if request.form.get("back") == "list":
+            # Spalte „TER“ in der Wertpapierliste: zurück zur Zeile, Filter beibehalten.
+            review = "pending" if request.form.get("review") == "pending" else None
+            return redirect(url_for("instruments_page", review=review, ter=status, ter_id=instrument_id,
+                                    _anchor=f"instrument-{instrument_id}"), code=303)
         return redirect(url_for("instrument_detail", instrument_id=instrument_id, ter=status) + "#ter", code=303)
 
     @app.post("/instruments/<instrument_id>/confirm-review")

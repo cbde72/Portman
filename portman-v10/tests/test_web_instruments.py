@@ -274,6 +274,37 @@ class WebInstrumentListTests(unittest.TestCase):
         self.assertIn("ter=stale", stale.headers["Location"])
         self.assertEqual(self.workflow.get_instrument(instrument.instrument_id).ter_percent.text, "0.07")
 
+    def test_ter_column_in_instrument_list_saves_and_returns_to_row(self):
+        """TER-Spalte der Wertpapierliste: gleiche Kernmethode, Rücksprung zur Zeile mit Meldung, Filter bleibt."""
+        etf = self.store.save_instrument(InstrumentInput("Indexfonds", "ETF", isin="DE0008474511"), None)
+        share = self.store.save_instrument(InstrumentInput("Beispiel AG", "share", isin="DE0007164600"), None)
+        base = "http://127.0.0.1:8765"
+        page = self.client.get("/instruments", base_url=base).get_data(as_text=True)
+        self.assertIn("TER % p. a.", page)
+        self.assertIn(f'id="ter-{etf.instrument_id}" name="ter_percent" inputmode="decimal" size="5" value="" '
+                      'placeholder="fehlt" class="check-point"', page)
+        self.assertIn(f'id="ter-{share.instrument_id}" name="ter_percent" inputmode="decimal" size="5" value="" '
+                      'placeholder="–">', page)
+        token = re.search(r'name="_csrf_token" value="([^"]+)"', page).group(1)
+        headers = {"Origin": base, "Referer": f"{base}/instruments"}
+        saved = self.client.post(f"/instruments/{etf.instrument_id}/ter", base_url=base, headers=headers, data={
+            "_csrf_token": token, "expected_revision": etf.revision, "ter_percent": "0,2", "back": "list",
+            "review": "pending"})
+        self.assertEqual(saved.status_code, 303)
+        location = saved.headers["Location"]
+        self.assertTrue(location.startswith("/instruments?"), location)
+        self.assertIn("review=pending", location)
+        self.assertTrue(location.endswith(f"#instrument-{etf.instrument_id}"), location)
+        self.assertEqual(self.workflow.get_instrument(etf.instrument_id).ter_percent.text, "0.2")
+        after = self.client.get("/instruments?ter=saved&ter_id=" + etf.instrument_id, base_url=base).get_data(as_text=True)
+        self.assertIn(f'id="ter-{etf.instrument_id}" name="ter_percent" inputmode="decimal" size="5" value="0,2"', after)
+        self.assertIn('<small role="status">TER gespeichert.</small>', after)
+        stale = self.client.post(f"/instruments/{etf.instrument_id}/ter", base_url=base, headers=headers, data={
+            "_csrf_token": token, "expected_revision": etf.revision, "ter_percent": "0,3", "back": "list"})
+        self.assertIn("ter=stale", stale.headers["Location"])
+        self.assertNotIn("review=", stale.headers["Location"])
+        self.assertEqual(self.workflow.get_instrument(etf.instrument_id).ter_percent.text, "0.2")
+
     def test_depot_page_shows_development_and_timeline_from_core(self):
         """V10-180: Depotseite zeigt Entwicklung je Jahr und Zeitleiste nur aus Kernwerten."""
         from datetime import date
