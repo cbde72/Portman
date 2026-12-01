@@ -1734,6 +1734,10 @@ class DepotHolding:
     # Tagesverlauf gezogen), nennt entry_basis_quantity dessen Stückzahl und entry_document_id den Export.
     entry_basis_quantity: RationalAmount | None = None
     entry_document_id: str | None = None
+    # Nutzerentscheidung 1. Dezember 2026: Nennt der Report keinen Einstand (z. B. ING-Depotauszug als PDF), gilt der
+    # Einstand des letzten CSV-Exports davor, wenn dessen Stückzahl gleich ist und dazwischen keine Stückbuchung liegt;
+    # entry_basis_date ist dann dessen Stichtag (sonst None).
+    entry_basis_date: date | None = None
     # Nutzerauftrag 1. Dezember 2026: Kaufkurs aus Belegen zum Bezugsstand des Bank-Einstandskurses (Restkosten der
     # offenen Tranchen ohne Gebühren je Stück, FIFO) und Differenz Bank minus Belege. None, wenn nicht vergleichbar:
     # Einstand nicht von der Bank ausgewiesen, Kosten einer Tranche unbekannt, Stückzahl am Bezugstag weicht ab oder

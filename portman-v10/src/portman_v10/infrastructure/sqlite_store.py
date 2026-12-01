@@ -8543,6 +8543,28 @@ class SQLiteStore:
             return None
         return min(candidates, key=lambda candidate: candidate[4])
 
+    @classmethod
+    def _previous_export_entry(cls, connection, account_id: str, instrument_id: str, report_as_of_text: str,
+                               report_quantity: RationalAmount):
+        """Einstand aus dem letzten CSV-Export des Depots vor dem Reportstichtag: (Stichtag, Einstandstupel) oder (None, None).
+
+        Nutzerentscheidung 1. Dezember 2026: nur wenn der Export dieselbe Stückzahl wie der Report nennt und zwischen
+        Export- und Reportstichtag (Exporttag ausgeschlossen, Reporttag eingeschlossen) keine Stückbuchung liegt."""
+        row = connection.execute(
+            "SELECT MAX(s.as_of) FROM depot_report_snapshots s WHERE s.depot_account_id=? AND s.as_of<? AND "
+            + _EXPORT_REPORT_SQL.format(alias="s"), (account_id, report_as_of_text)).fetchone()
+        export_day = row[0] if row else None
+        if export_day is None:
+            return None, None
+        export = cls._same_day_export_entry(connection, account_id, instrument_id, export_day)
+        if export is None or export[3] != report_quantity:
+            return None, None
+        if connection.execute(
+                "SELECT 1 FROM positions WHERE account_id=? AND instrument_id=? AND effective_date>? AND effective_date<=? LIMIT 1",
+                (account_id, instrument_id, export_day, report_as_of_text)).fetchone():
+            return None, None
+        return date.fromisoformat(export_day), export
+
     def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = (), *,
                            include_history: bool = True, include_closed: bool = True) -> DepotHoldings:
         """Liefert den letzten Bankbestand je Depot/Instrument und dessen Fortschreibung aus dem Index.
@@ -8692,6 +8714,13 @@ class SQLiteStore:
                     export = self._same_day_export_entry(connection, account_id, instrument_id, report["as_of"])
                     if export is not None:
                         entry_price, entry_currency, entry_source, entry_basis_quantity, entry_document_id = export
+                entry_basis_date = None
+                if not report_conflict and not report["is_export"] and entry_price is None:
+                    export_day, export = self._previous_export_entry(connection, account_id, instrument_id, report["as_of"],
+                                                                     report_quantity)
+                    if export is not None:
+                        entry_price, entry_currency, entry_source, entry_basis_quantity, entry_document_id = export
+                        entry_basis_date = export_day
                 document_entry_price = document_entry_currency = entry_difference = None
                 if entry_source == "reported" and entry_price is not None and entry_currency:
                     # Bezugsstand des Bank-Einstands: Reportstichtag; ein CSV-Export vor den Tagesbewegungen bezieht
@@ -8752,6 +8781,7 @@ class SQLiteStore:
                                           fifo_cost_status=fifo_cost_status, fifo_fees=fifo_fees,
                                           fifo_fee_currency=fifo_fee_currency,
                                           entry_basis_quantity=entry_basis_quantity, entry_document_id=entry_document_id,
+                                          entry_basis_date=entry_basis_date,
                                           document_entry_price=document_entry_price,
                                           document_entry_price_currency=document_entry_currency,
                                           entry_price_difference=entry_difference))

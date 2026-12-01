@@ -4063,7 +4063,10 @@ def create_app(
                 "entry_price": _rational_money_view(getattr(item, "entry_price", None), getattr(item, "entry_price_currency", None)),
                 "entry_price_source": getattr(item, "entry_price_source", None),
                 # Nutzerentscheidung 28. November 2026: Einstand aus dem CSV-Export desselben Stichtags.
-                "entry_basis": (f"Stand CSV-Export, {_quantity_text(item.entry_basis_quantity)} Stück"
+                # Nutzerentscheidung 1. Dezember 2026: Report ohne Einstand, Einstand aus dem letzten CSV-Export davor.
+                "entry_basis": (f"laut CSV-Export vom {item.entry_basis_date:%d.%m.%Y}, {_quantity_text(item.entry_basis_quantity)} Stück"
+                                if getattr(item, "entry_basis_date", None) is not None and item.entry_basis_quantity is not None
+                                else f"Stand CSV-Export, {_quantity_text(item.entry_basis_quantity)} Stück"
                                 if getattr(item, "entry_basis_quantity", None) is not None else None),
                 "entry_document_url": (url_for("open_document", document_id=item.entry_document_id)
                                        if getattr(item, "entry_document_id", None) else None),

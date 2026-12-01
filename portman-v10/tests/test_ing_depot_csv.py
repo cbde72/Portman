@@ -170,6 +170,46 @@ class IngDepotCsvTests(unittest.TestCase):
         self.assertIn("Stand CSV-Export, 2.5 Stück", page)  # Format wie die Stückspalte
         self.assertIn(f"/documents/{csv_upload.document.document_id}", page)
 
+    def test_pdf_statement_without_entry_price_takes_it_from_previous_csv_export_with_same_quantity(self, _link):
+        """Nutzerentscheidung 1. Dezember 2026: Der ING-Depotauszug (PDF) nennt keinen Einstand. Hat der letzte
+        CSV-Export davor dieselbe Stückzahl und gibt es dazwischen keine Stückbuchung, gilt dessen Einstand."""
+        from synthetic_pdf import make_text_pdf
+        statement = ("ING-DiBa\nDepotauszug per 03.11.2026\nDirekt-Depot Nr.: 1234567890\n"
+                     "{quantity} Stück BASF SE NA O.N. 50,00 EUR {value} EUR\nISIN (WKN): DE000BASF111 (BASF11)\n"
+                     "Gesamtkurswert {value} EUR\nAnzahl Posten: 1\n")
+        csv_upload = self._commit_accepted("depotuebersicht.csv", EXPORT.replace("03.11.2026", "01.10.2026").format(total="125").encode("utf-8"))
+        self._commit_accepted("depotauszug.pdf", make_text_pdf(statement.format(quantity="2,5", value="125,00")))
+        holding = self.workflow.get_depot_holdings(date(2026, 11, 3), (self.depot.account_id,)).items[0]
+        self.assertEqual((holding.report_as_of, holding.purchase_value), (date(2026, 11, 3), None), "PDF ohne Einstand ist der Report")
+        self.assertEqual((holding.entry_price, holding.entry_price_currency, holding.entry_price_source, holding.entry_basis_quantity,
+                          holding.entry_document_id, holding.entry_basis_date),
+                         (RationalAmount(40001, 1000), "EUR", "reported", RationalAmount(5, 2), csv_upload.document.document_id,
+                          date(2026, 10, 1)))
+        page = create_app(self.workflow, profile="test-web").test_client().get(
+            f"/neu/bestand?date=2026-11-03&depot={self.depot.account_id}", base_url=BASE_URL).get_data(as_text=True)
+        self.assertIn("laut CSV-Export vom 01.10.2026", page)
+        self.assertIn(f"/documents/{csv_upload.document.document_id}", page)
+
+        # Stückbuchung zwischen Export und Auszug: Einstand des Exports gilt nicht mehr, auch wenn sie sich aufhebt.
+        basf = self.store.match_instrument_identifier("ISIN", "standard", "DE000BASF111")[0]
+        for event_id, quantity in (("between-buy", "1"), ("between-sell", "-1")):
+            self.store.save_event(PersistedEventInput(
+                EventInput(event_id, "BUY" if quantity == "1" else "SELL", date(2026, 10, 20)),
+                (PositionInput(event_id + "-position", self.depot.account_id, date(2026, 10, 20),
+                               instrument_id=basf, quantity=ExactValue(quantity)),)))
+        moved = self.workflow.get_depot_holdings(date(2026, 11, 3), (self.depot.account_id,)).items[0]
+        self.assertEqual((moved.entry_price, moved.entry_basis_date), (None, None))
+
+    def test_previous_csv_export_with_other_quantity_supplies_no_entry_price(self, _link):
+        from synthetic_pdf import make_text_pdf
+        statement = ("ING-DiBa\nDepotauszug per 03.11.2026\nDirekt-Depot Nr.: 1234567890\n"
+                     "3 Stück BASF SE NA O.N. 50,00 EUR 150,00 EUR\nISIN (WKN): DE000BASF111 (BASF11)\n"
+                     "Gesamtkurswert 150,00 EUR\nAnzahl Posten: 1\n")
+        self._commit_accepted("depotuebersicht.csv", EXPORT.replace("03.11.2026", "01.10.2026").format(total="125").encode("utf-8"))
+        self._commit_accepted("depotauszug.pdf", make_text_pdf(statement))
+        holding = self.workflow.get_depot_holdings(date(2026, 11, 3), (self.depot.account_id,)).items[0]
+        self.assertEqual((holding.report_quantity, holding.entry_price, holding.entry_basis_date), (RationalAmount(3), None, None))
+
     def _commit_accepted(self, name, content):
         _uploaded, job, preview = self._preview(content, name=name)
         for item in preview.items:
@@ -179,6 +219,7 @@ class IngDepotCsvTests(unittest.TestCase):
                 preview = self.workflow.resolve_import_item(
                     job.import_id, ConflictDecision(item.candidate_id, "accept", candidate_revision=item.revision), preview.revision)
         self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "commit-" + name))
+        return _uploaded
 
     def test_export_before_same_day_bookings_counts_as_matching_and_keeps_the_day_movement(self, _link):
         """Nutzerentscheidung 28. November 2026: Zeigt ein CSV-Export genau den erwarteten Bestand ohne die Bewegungen
