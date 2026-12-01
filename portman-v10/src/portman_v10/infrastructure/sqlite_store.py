@@ -2130,6 +2130,46 @@ class SQLiteStore:
             revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
             self._rebuild_balance_index(connection, revision)
 
+    @staticmethod
+    def _backfill_complement_quantity_dates(connection) -> int:
+        """Migration 0061: Stückposition einer Kauf-/Verkaufsabrechnung an einer Reportbuchung ab deren Buchungstag.
+
+        Gleiche Bedingung wie ``_link_complement`` seit 29. November 2026: Die Abrechnung hat die Vorgangsart der
+        Reportbuchung (CASH_BOOKING) gesetzt, und die nicht von ihr angelegten Geldpositionen tragen genau einen
+        Buchungstag. Positionsbeitrag wird mitgeführt; Tranche und Anschaffungsdatum bleiben. Rückgabe: Anzahl.
+        """
+        rows = connection.execute(
+            "SELECT q.position_id, q.effective_date, cq.contribution_id, cq.value_text, "
+            "(SELECT group_concat(DISTINCT p.effective_date) FROM positions p WHERE p.event_id=e.event_id "
+            " AND p.instrument_id IS NULL AND p.currency IS NOT NULL AND NOT EXISTS(SELECT 1 FROM import_contributions x "
+            " WHERE x.event_id=e.event_id AND x.field_name='position:'||p.position_id AND x.action='create' "
+            " AND x.document_id=cq.document_id)) AS report_dates "
+            "FROM positions q JOIN events e ON e.event_id=q.event_id "
+            "JOIN import_contributions cq ON cq.event_id=e.event_id AND cq.field_name='position:'||q.position_id "
+            " AND cq.action='create' AND cq.source_kind='import' "
+            "WHERE q.instrument_id IS NOT NULL AND e.kind IN ('BUY','SELL') AND EXISTS(SELECT 1 FROM import_contributions k "
+            " WHERE k.event_id=e.event_id AND k.import_id=cq.import_id AND k.document_id=cq.document_id "
+            " AND k.field_name='kind' AND k.action='set' AND k.previous_value_text='CASH_BOOKING') "
+            "ORDER BY q.position_id").fetchall()
+        changed = 0
+        for row in rows:
+            report_date = row["report_dates"]
+            if not report_date or "," in report_date or report_date == row["effective_date"]:
+                continue
+            connection.execute("UPDATE positions SET effective_date=? WHERE position_id=?", (report_date, row["position_id"]))
+            try:
+                signature = json.loads(row["value_text"] or "")
+            except ValueError:
+                signature = None
+            if isinstance(signature, dict) and signature.get("effective_date") == row["effective_date"]:
+                signature["effective_date"] = report_date
+                connection.execute("UPDATE import_contributions SET value_text=? WHERE contribution_id=?",
+                                   (json.dumps(signature, sort_keys=True), row["contribution_id"]))
+            changed += 1
+        if changed:
+            connection.execute("UPDATE app_state SET data_revision=data_revision+1 WHERE singleton=1")
+        return changed
+
     def list_loss_offsets(self, tax_year: int):
         """Parserauftrag 4.55: Verlustverrechnungen und Jahresstände laut Bank eines Steuerjahres (nur übernommene Importe)."""
         from portman_v10.infrastructure.loss_offsets import list_loss_offsets
@@ -8971,8 +9011,11 @@ class SQLiteStore:
                 self._backfill_complement_assignments(connection)
             if "0042_report_opening_balances.sql" in applied_now:
                 self._backfill_report_openings(connection)
+            repaired_quantity_dates = ("0061_complement_quantity_report_booking_date.sql" in applied_now
+                                       and self._backfill_complement_quantity_dates(connection))
             if ("0021_depot_report_index.sql" in applied_now
-                    or "0055_depot_report_reconciliation_per_instrument.sql" in applied_now):
+                    or "0055_depot_report_reconciliation_per_instrument.sql" in applied_now
+                    or repaired_quantity_dates):
                 # 0055: erwarteter Bestand je Report und Wertpapier wird beim Neuaufbau neu geschrieben.
                 revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
                 self._rebuild_balance_index(connection, revision)

@@ -6021,6 +6021,72 @@ Depotgesamtwert 20,00 EUR"""
         finally:
             connection.close()
 
+    def test_migration_moves_legacy_complement_quantity_to_report_booking_date(self):
+        """Nutzerbefund 1. Dezember 2026: Vor der Regel vom 29. November erhielt die Stückposition einer Abrechnung an
+        einer Reportbuchung die Valuta. Liegt ein Depotreport dazwischen, zählt der Folgebestand die Stücke doppelt.
+        Migration 0061 setzt sie wie der heutige Import auf den Buchungstag der Reportbuchung und baut den Index neu."""
+        report_source = ("comdirect\nFinanzreport Nr. 133 per 01.07.2026\nGirokonto DE00000000000000000001\n"
+                         "Alter Saldo 30.06.2026 500,00\n01.07.2026 01.07.2026 Wertpapierkauf -126,50\n"
+                         "Neuer Saldo 01.07.2026 373,50")
+        report_upload = self._upload(report_source, "legacy-date-report.pdf")
+        report_job = self.workflow.wait(self.workflow.start_import(ImportStart((report_upload.document.document_id,))).job_id, 10)
+        report_preview = self.workflow.get_import_preview(report_job.import_id)
+        report_item = next(value for value in report_preview.items if value.movements)
+        self.workflow.resolve_import_item(report_job.import_id,
+                                          ConflictDecision(report_item.candidate_id, "accept_unmatched", candidate_revision=report_item.revision),
+                                          report_preview.revision)
+        event_id = self.workflow.commit_import(CommitImport(report_job.import_id, self.workflow.get_import_preview(report_job.import_id).revision,
+                                                            "legacy-date-report")).created_event_ids[0]
+        purchase_upload = self._upload(COMDIRECT_BUY.replace("Wertpapierkauf\n", "Wertpapierkauf\nGeschäftstag : 29.06.2026\n"),
+                                       "legacy-date-purchase.pdf")
+        purchase_job = self.workflow.wait(self.workflow.start_import(ImportStart((purchase_upload.document.document_id,))).job_id, 10)
+        self.workflow.commit_import(CommitImport(purchase_job.import_id, self.workflow.get_import_preview(purchase_job.import_id).revision,
+                                                 "legacy-date-purchase"))
+        quantity = next(position for position in self.store.load_event(event_id).positions if position.instrument_id)
+        field = f"position:{quantity.position_id}"
+        # Altstand wie vor dem 29. November: Stückposition und ihr Positionsbeitrag tragen die Valuta 3. Juli.
+        connection = self.store.connect()
+        try:
+            with connection:
+                connection.execute("UPDATE positions SET effective_date='2026-07-03' WHERE position_id=?", (quantity.position_id,))
+                connection.execute("UPDATE import_contributions SET value_text=replace(value_text,'2026-07-01','2026-07-03') "
+                                   "WHERE field_name=? AND action='create'", (field,))
+                connection.execute("DELETE FROM schema_migrations WHERE name LIKE '0061_%'")
+                revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+                SQLiteStore._rebuild_balance_index(connection, revision)
+            self.assertEqual([row[0] for row in connection.execute(
+                "SELECT as_of FROM balance_index WHERE account_id=? AND asset_key=?",
+                (self.depot.account_id, f"INSTRUMENT:{quantity.instrument_id}"))], ["2026-07-03"])
+        finally:
+            connection.close()
+
+        self.assertEqual(self.store.migrate(), ("0061_complement_quantity_report_booking_date.sql",))
+        repaired = next(position for position in self.store.load_event(event_id).positions if position.instrument_id)
+        self.assertEqual((repaired.position_id, repaired.effective_date), (quantity.position_id, date(2026, 7, 1)))
+        connection = self.store.connect()
+        try:
+            value_text = connection.execute("SELECT value_text FROM import_contributions WHERE field_name=? AND action='create'",
+                                            (field,)).fetchone()[0]
+            acquired_on = connection.execute("SELECT acquired_on FROM acquisition_lots WHERE origin_position_id=?",
+                                             (quantity.position_id,)).fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual(json.loads(value_text)["effective_date"], "2026-07-01")
+        self.assertEqual(acquired_on, "2026-06-29", "Anschaffungsdatum der Tranche bleibt der Handelstag")
+        # Index neu aufgebaut: Bestand zählt ab dem Buchungstag, nicht erst ab der Valuta.
+        connection = self.store.connect()
+        try:
+            index_days = [row[0] for row in connection.execute(
+                "SELECT as_of FROM balance_index WHERE account_id=? AND asset_key=? ORDER BY as_of",
+                (self.depot.account_id, f"INSTRUMENT:{quantity.instrument_id}"))]
+            revisions = {row[0] for row in connection.execute("SELECT DISTINCT data_revision FROM balance_index")}
+            current_revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual(index_days, ["2026-07-01"])
+        self.assertEqual(revisions, {current_revision})
+        self.assertEqual(self.store.migrate(), (), "einmalig")
+
     def test_report_first_purchase_complement_preserves_conflicting_text_and_records_notice(self):
         from dataclasses import replace
         from portman_v10.infrastructure.preview_codec import encode_preview
@@ -6324,6 +6390,10 @@ Depotgesamtwert 20,00 EUR"""
         self.assertEqual((event.event.kind, len(cash_positions), len(event.positions)), ("BUY", 1, 2),
                          "Geldbewegung der Reportbuchung bleibt einzig; der Beleg ergänzt nur die Stückposition")
         self.assertEqual(cash_positions[0].effective_date, date(2026, 7, 3))
+        # Nutzerbefund 1. Dezember 2026 (comdirect-Report 2.11., Valuta 4.11.): Auch bei automatischer Zuordnung zählt
+        # die Stückposition ab dem Buchungstag der Reportbuchung, sonst zählt der Folgebestand sie ein zweites Mal.
+        quantity_positions = [position for position in event.positions if position.instrument_id]
+        self.assertEqual(quantity_positions[0].effective_date, date(2026, 7, 3))
         # Anschaffungstranche wie beim direkten Buchen: Kosten = Belastung, Gebühren aus der Abrechnung.
         connection = self.store.connect()
         try:
