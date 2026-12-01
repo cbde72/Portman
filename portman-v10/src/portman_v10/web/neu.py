@@ -1,0 +1,77 @@
+"""Neue Weboberfläche (ab 1. Dezember 2026, parallel zur bisherigen): reine Anzeigehelfer.
+
+Nur Darstellung von Werten, die der Anwendungskern liefert: deutsche Zahlenschreibweise als Textumformung des exakten
+Dezimaltexts (keine Gleitkommazahlen, keine Rundung), Datumstext und Summenzeilen aus ``DepotHoldings.totals``.
+Keine eigenen Finanzregeln.
+"""
+from __future__ import annotations
+
+from datetime import date
+
+MONTHS = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November",
+          "Dezember")
+CURRENCY_SYMBOLS = {"EUR": "€", "USD": "$", "GBP": "£", "CHF": "CHF"}
+TOTAL_LABELS = {"market_value": "Kurswert", "purchase_value": "Kaufwert", "gain_loss": "Wertentwicklung",
+                "accrued_interest": "Stückzinsen"}
+STEP_SHORT = {"day": "Tag", "week": "Woche", "month": "Monat", "year": "Jahr"}
+
+
+def german_date(value: date) -> str:
+    return f"{value.day}. {MONTHS[value.month - 1]} {value.year}"
+
+
+def de_number(text: str | None, *, min_decimals: int = 0, signed: bool = False) -> str:
+    """Kanonischen Dezimaltext (z. B. „-1234.5“) als „-1.234,50“ schreiben; nur Zeichen umstellen, Ziffern bleiben exakt.
+
+    Ein vorangestelltes „≈ “ (gerundete Anzeige eines Bruchs) bleibt erhalten. Unbekannt bleibt „–“."""
+    if text is None or text in ("", "Unbekannt"):
+        return "–"
+    prefix = ""
+    if text.startswith("≈ "):
+        prefix, text = "≈ ", text[2:]
+    if "/" in text:  # nicht abbrechender Bruch: unverändert, nichts erfinden
+        return prefix + text
+    sign = ""
+    if text.startswith(("-", "+")):
+        sign, text = ("−" if text[0] == "-" else ""), text[1:]
+    whole, _, fraction = text.partition(".")
+    if not whole.isdigit() or (fraction and not fraction.isdigit()):
+        return prefix + sign + text
+    fraction = fraction.ljust(min_decimals, "0")
+    groups = []
+    while len(whole) > 3:
+        groups.insert(0, whole[-3:])
+        whole = whole[:-3]
+    groups.insert(0, whole)
+    if signed and not sign and (whole.strip("0") or fraction.strip("0")):
+        sign = "+"
+    return prefix + sign + ".".join(groups) + ("," + fraction if fraction else "")
+
+
+def money(view: dict | None, *, signed: bool = False) -> dict | None:
+    """Betragsansicht des Servers (text/currency/tone/title) in deutscher Schreibweise mit Währungszeichen."""
+    if not view:
+        return None
+    currency = view.get("currency") or ""
+    return {"text": de_number(view["text"], min_decimals=2, signed=signed),
+            "currency": CURRENCY_SYMBOLS.get(currency, currency), "tone": view.get("tone") or "",
+            "title": view.get("title")}
+
+
+def totals_view(totals, money_view) -> tuple[dict, ...]:
+    """Summen je Kennzahl und Währung, wie sie der Kern in ``DepotHoldings.totals`` liefert.
+
+    Nicht ausgewiesene Stückzinsen entfallen (wie auf der bisherigen Seite); Lücken bleiben als Anzahl sichtbar."""
+    rows = []
+    for total in totals:
+        if total.completeness == "not_reported":
+            continue
+        signed = total.metric == "gain_loss"
+        rows.append({
+            "metric": total.metric, "label": TOTAL_LABELS.get(total.metric, total.metric),
+            "amount": money(money_view(total.amount, total.currency, signed=signed), signed=signed),
+            "currency_known": total.currency is not None,
+            "completeness": total.completeness, "holding_count": total.holding_count,
+            "unavailable_count": total.unavailable_count,
+        })
+    return tuple(rows)

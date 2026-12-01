@@ -1,0 +1,197 @@
+"""Neue Oberfläche, Seite „Depotbestand“ (/neu/bestand, 1. Dezember 2026): nur Daten aus get_depot_holdings."""
+from dataclasses import replace
+from datetime import date
+from html import unescape
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from portman_v10.application.contracts import (
+    AccountInput, DepotHolding, DepotHoldings, DepotMetricTotal, InstrumentIdentifier, InstrumentInput,
+)
+from portman_v10.domain.rational import RationalAmount
+from portman_v10.domain.values import ExactValue
+from portman_v10.infrastructure.import_workflow import ImportWorkflow
+from portman_v10.infrastructure.sqlite_store import SQLiteStore
+from portman_v10.web.neu import de_number
+from portman_v10.web.server import create_app
+
+
+BASE_URL = "http://127.0.0.1:8765"
+HTMX = {"HX-Request": "true", "HX-Target": "holdings-view"}
+
+
+class GermanNumberTests(unittest.TestCase):
+    def test_digits_stay_exact_only_separators_change(self):
+        self.assertEqual(de_number("1234567.891"), "1.234.567,891")
+        self.assertEqual(de_number("350", min_decimals=2), "350,00")
+        self.assertEqual(de_number("-1234.5", min_decimals=2), "−1.234,50")
+        self.assertEqual(de_number("70.25", signed=True), "+70,25")
+        self.assertEqual(de_number("0.00", signed=True), "0,00")
+        self.assertEqual(de_number("≈ 99.6667"), "≈ 99,6667")
+        self.assertEqual(de_number("1/3"), "1/3")
+
+    def test_unknown_is_not_zero(self):
+        self.assertEqual(de_number(None), "–")
+        self.assertEqual(de_number("Unbekannt"), "–")
+
+
+class NeuBestandPageTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.data_dir = Path(temporary.name)
+        self.store = SQLiteStore(self.data_dir / "v10.sqlite")
+        self.store.migrate()
+        self.depot_a = self.store.save_account(AccountInput("Depot A", "position", "depot", "Bank A"), None)
+        self.depot_b = self.store.save_account(AccountInput("Depot B", "position", "depot", "Bank B"), None)
+        old = self.store.save_account(AccountInput("Altdepot", "position", "depot", "Bank C"), None)
+        self.depot_old = self.store.deactivate_account(old.account_id, old.revision)
+        self.instrument = self.store.save_instrument(InstrumentInput(
+            "Indexfonds", "ETF", isin="DE0008474511", wkn="847451",
+            identifiers=(InstrumentIdentifier("user", "ticker", "XETR", "ETF1"),)), None)
+        self.workflow = ImportWorkflow(self.store, self.data_dir)
+        self.addCleanup(self.workflow.close)
+        self.client = create_app(self.workflow, profile="test-web").test_client()
+        self.as_of = date(2026, 3, 31)
+        self.items = (
+            DepotHolding(self.depot_a.account_id, self.instrument.instrument_id, self.as_of, self.as_of,
+                         RationalAmount.from_decimal("3.5"), RationalAmount.from_decimal("3.5"), "reported", "r1",
+                         market_value=ExactValue("4200.25"), market_value_currency="EUR",
+                         purchase_value=ExactValue("3500"), purchase_value_currency="EUR",
+                         gain_loss=ExactValue("700.25"), gain_loss_currency="EUR",
+                         entry_price=RationalAmount.from_decimal("1000"), entry_price_currency="EUR",
+                         entry_price_source="reported", security_wkn="847451"),
+            DepotHolding(self.depot_b.account_id, self.instrument.instrument_id, self.as_of, date(2026, 2, 28),
+                         RationalAmount.from_decimal("2"), RationalAmount.from_decimal("2"), "calculated", "r2",
+                         gain_loss=ExactValue("-40"), gain_loss_currency="EUR",
+                         entry_price=RationalAmount.from_decimal("100"), entry_price_currency="EUR",
+                         entry_price_source="calculated", security_wkn="847451"),
+        )
+        self.totals = (
+            DepotMetricTotal("market_value", "EUR", ExactValue("4200.25"), "incomplete", 2, 1,
+                             (self.instrument.instrument_id,)),
+            DepotMetricTotal("gain_loss", "EUR", ExactValue("660.25"), "complete", 2, 0),
+            DepotMetricTotal("accrued_interest", None, None, "not_reported", 2, 2),
+        )
+
+    def _holdings(self, as_of, account_ids=(), **_kwargs):
+        items = tuple(item for item in self.items if not account_ids or item.account_id in account_ids)
+        return DepotHoldings(as_of, 4, items, totals=self.totals if not account_ids else ())
+
+    def _get(self, url, headers=None):
+        with patch.object(SQLiteStore, "get_depot_holdings", side_effect=self._holdings) as core:
+            response = self.client.get(url, base_url=BASE_URL, headers=headers or {})
+        return response, core
+
+    def test_all_depots_show_positions_and_core_totals_in_german_notation(self):
+        response, core = self._get("/neu/bestand?date=2026-03-31")
+        self.assertEqual(response.status_code, 200)
+        html = unescape(response.get_data(as_text=True))
+        self.assertIn("css/neu.css", html)
+        self.assertIn("Depotbestand <span class=\"hero-date\">am 31. März 2026</span>", html)
+        # Ein Kernabruf liefert Positionen und Summen; ohne Reportverlauf und ohne ausgebuchte Positionen.
+        self.assertEqual(core.call_count, 1)
+        self.assertEqual(core.call_args.args[1], ())
+        self.assertIs(core.call_args.kwargs["include_history"], False)
+        self.assertIs(core.call_args.kwargs["include_closed"], False)
+        table = html[html.index('id="nb-holdings-table"'):html.index("</table>")]
+        for label in ("Stücke", "Kaufkurs (Bank)", "Kaufkurs aus Belegen", "Kurswert", "Wertentwicklung"):
+            self.assertIn(label, table)
+        self.assertRegex(table, r'<a class="security-name" href="/instruments/[^"]+\?date=2026-03-31">Indexfonds</a>')
+        for text in ("847451", "DE0008474511", "ETF1 (XETR)", "3,5", "4.200,25&nbsp;€", "1.000,00&nbsp;€",
+                     "+700,25&nbsp;€", "−40,00&nbsp;€", "Depot A", "Depot B"):
+            self.assertIn(text.replace("&nbsp;", "\xa0"), table)
+        # Fehlender Kurswert bleibt unbekannt, nicht 0; berechneter Bestand ist gekennzeichnet.
+        self.assertIn('title="nicht belegt">–', table)
+        self.assertNotIn(">0,00\xa0€", table)
+        self.assertIn(">berechnet</span>", table)
+        totals = html[html.index('class="hero card"'):html.index("</section>")]
+        self.assertIn("4.200,25\xa0€", totals)
+        self.assertIn("ohne 1 Position", totals)
+        self.assertIn("+660,25\xa0€", totals)
+        self.assertNotIn("Stückzinsen", totals)  # nicht ausgewiesen: Zeile entfällt
+        self.assertIn("2 Positionen", totals)
+        self.assertIn("2 Depots", totals)
+
+    def test_depot_selector_marks_deactivated_depot_and_filters_core_call(self):
+        response, core = self._get(f"/neu/bestand?date=2026-03-31&depot={self.depot_a.account_id}")
+        html = unescape(response.get_data(as_text=True))
+        self.assertEqual(core.call_args.args[1], (self.depot_a.account_id,))
+        self.assertIn('<option value="">Alle Depots</option>', html)
+        self.assertIn("Altdepot (deaktiviert)", html)
+        self.assertIn(f'<option value="{self.depot_a.account_id}" selected>Depot A</option>', html)
+        table = html[html.index('id="nb-holdings-table"'):html.index("</table>")]
+        self.assertNotIn("Depot B", table)
+        self.assertIn("1 Position<", html)
+        for key in ("day", "week", "month", "year"):
+            self.assertIn(f'name="step" value="{key}"', html)
+
+    def test_unknown_depot_shows_error_and_all_depots(self):
+        response, core = self._get("/neu/bestand?date=2026-03-31&depot=unbekannt")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Das ausgewählte Depot ist nicht verfügbar.", unescape(response.get_data(as_text=True)))
+        self.assertEqual(core.call_args.args[1], ())
+
+    def test_step_without_javascript_redirects_to_canonical_url(self):
+        response, _ = self._get(f"/neu/bestand?date=2026-03-31&step=week&depot={self.depot_a.account_id}&move=previous")
+        self.assertEqual(response.status_code, 302)
+        location = response.headers["Location"]
+        self.assertTrue(location.startswith("/neu/bestand?"))
+        self.assertIn("date=2026-03-24", location)
+        self.assertIn("step=week", location)
+        self.assertIn(self.depot_a.account_id, location)
+
+    def test_htmx_step_returns_only_content_for_target_date(self):
+        response, core = self._get("/neu/bestand?date=2026-03-31&step=year&move=next", HTMX)
+        self.assertEqual(response.status_code, 200)
+        html = unescape(response.get_data(as_text=True))
+        self.assertNotIn("<html", html)
+        self.assertIn('id="holdings-view"', html)
+        self.assertIn("am 31. März 2027", html)
+        self.assertEqual(core.call_args.args[0], date(2027, 3, 31))
+        self.assertEqual(response.headers["HX-Push-Url"], "/neu/bestand?date=2027-03-31&step=year")
+        self.assertIn("HX-Request", response.headers["Vary"])
+
+    def test_today_button_and_invalid_step_fall_back(self):
+        response, core = self._get("/neu/bestand?date=2020-01-01&step=decade&move=today", HTMX)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(core.call_args.args[0], date.today())
+        self.assertIn("step=month", response.headers["HX-Push-Url"])
+
+    def test_documented_entry_price_and_difference_from_core(self):
+        self.items = (replace(self.items[0], document_entry_price=RationalAmount(2999, 3),
+                              document_entry_price_currency="EUR", entry_price_difference=RationalAmount(1, 3)),
+                      self.items[1])
+        response, _ = self._get("/neu/bestand?date=2026-03-31")
+        table = unescape(response.get_data(as_text=True))
+        table = table[table.index('id="nb-holdings-table"'):table.index("</table>")]
+        self.assertIn("≈ 999,6667\xa0€", table)
+        self.assertIn("Differenz", table)
+        self.assertIn("≈ +0,3333 €", table)
+        self.assertIn('title="exakt 1/3"', table)
+
+    def test_reported_entry_price_without_documents_is_not_comparable(self):
+        response, _ = self._get(f"/neu/bestand?date=2026-03-31&depot={self.depot_a.account_id}")
+        self.assertIn("nicht vergleichbar", unescape(response.get_data(as_text=True)))
+
+    def test_empty_depot_shows_empty_state(self):
+        self.items = ()
+        response, _ = self._get(f"/neu/bestand?date=2026-03-31&depot={self.depot_old.account_id}")
+        html = unescape(response.get_data(as_text=True))
+        self.assertIn('id="nb-empty"', html)
+        self.assertIn("Für Altdepot ist am 31. März 2026 kein Bestand bekannt.", html)
+        self.assertIn("deaktiviert", html[html.index('class="eyebrow"'):])
+
+    def test_page_shows_branch_commit_and_profile_and_link_to_classic_view(self):
+        response, _ = self._get("/neu/bestand?date=2026-03-31&step=week")
+        html = unescape(response.get_data(as_text=True))
+        self.assertIn("Datenbankprofil test-web", html)
+        self.assertIn('href="/depot-bestand?date=2026-03-31&step=week"', html)
+        classic, _ = self._get("/depot-bestand?date=2026-03-31&step=week")
+        self.assertIn('href="/neu/bestand?date=2026-03-31&step=week"', unescape(classic.get_data(as_text=True)))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -22,6 +22,7 @@
     <button type="submit" name="move" value="next" class="icon-button as-of-next" aria-label="Einen Schritt vor" title="Einen Schritt vor (Pfeiltaste rechts)">›</button>
     <button type="submit" name="move" value="today" class="small-button">Heute</button>
     <button type="submit" class="small-button">Anzeigen</button>
+    <a class="small-button" href="{{ url_for('neu_depot_holdings_page', date=as_of, step=step, **({'depot': selected_depot} if selected_depot else {})) }}" hx-boost="false">Neue Ansicht</a>
   </form>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   {% if rows %}

@@ -1,0 +1,126 @@
+{# Inhaltsbereich „Depotbestand“ (neue Oberfläche); beim Blättern per htmx liefert der Server nur diesen Bereich. #}
+{% macro amount(value, cls="") -%}
+  {%- if value -%}
+    <span class="num{% if value.tone %} tone-{{ value.tone }}{% endif %} {{ cls }}"{% if value.title %} title="{{ value.title }}"{% endif %}>{{ value.text }}{% if value.currency %}&nbsp;{{ value.currency }}{% endif %}</span>
+  {%- else -%}
+    <span class="num unknown" title="nicht belegt">–</span>
+  {%- endif -%}
+{%- endmacro %}
+{% macro gap_note(total) -%}
+  {%- if total.completeness == "incomplete" -%}
+    <span class="chip chip-warn" title="{{ total.unavailable_count }} von {{ total.holding_count }} Positionen ohne Wert; die Summe enthält nur belegte Werte">ohne {{ total.unavailable_count }} {{ "Position" if total.unavailable_count == 1 else "Positionen" }}</span>
+  {%- elif total.completeness == "unknown" -%}
+    <span class="chip chip-warn" title="Wert ohne Währung im Beleg">Währung unbekannt</span>
+  {%- endif -%}
+{%- endmacro %}
+<div id="holdings-view" class="holdings-view">
+  <form method="get" action="{{ url_for('neu_depot_holdings_page') }}" class="controls card" data-auto-submit
+        hx-boost="true" hx-target="#holdings-view" hx-swap="outerHTML" hx-indicator="#holdings-view">
+    <div class="control">
+      <label for="nb-depot">Depot</label>
+      <select id="nb-depot" name="depot" class="select">
+        <option value=""{% if not selected_depot %} selected{% endif %}>Alle Depots</option>
+        {% for depot in depots %}<option value="{{ depot.account_id }}"{% if selected_depot == depot.account_id %} selected{% endif %}>{{ depot.name }}{% if not depot.active %} (deaktiviert){% endif %}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="control">
+      <label for="nb-date">Stichtag</label>
+      <div class="date-nav">
+        <button type="submit" name="move" value="previous" class="icon-btn" data-key-previous aria-label="Einen {{ dict(steps)[step] }} zurück" title="Einen {{ dict(steps)[step] }} zurück (Pfeiltaste links)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
+        <input id="nb-date" type="date" name="date" value="{{ as_of.isoformat() }}" required class="date-input">
+        <button type="submit" name="move" value="next" class="icon-btn" data-key-next aria-label="Einen {{ dict(steps)[step] }} vor" title="Einen {{ dict(steps)[step] }} vor (Pfeiltaste rechts)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+      </div>
+    </div>
+    <fieldset class="control">
+      <legend>Schritt</legend>
+      <div class="segmented">
+        {% for key, label in steps %}<label><input type="radio" name="step" value="{{ key }}"{% if step == key %} checked{% endif %}><span>{{ label }}</span></label>{% endfor %}
+      </div>
+    </fieldset>
+    <div class="control control-actions">
+      <button type="submit" name="move" value="today" class="btn{% if is_today %} is-current{% endif %}">Heute</button>
+      <button type="submit" class="btn btn-primary no-js-only">Anzeigen</button>
+    </div>
+  </form>
+
+  {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+
+  <section class="hero card" aria-labelledby="nb-title">
+    <div class="hero-head">
+      <div>
+        <p class="eyebrow">{% if selected %}{{ selected.name }}{% if not selected.active %} <span class="chip">deaktiviert</span>{% endif %}{% else %}Alle Depots{% endif %}</p>
+        <h1 id="nb-title">Depotbestand <span class="hero-date">am {{ as_of_text }}</span></h1>
+      </div>
+      <p class="hero-meta"><span>{{ rows|length }} {{ "Position" if rows|length == 1 else "Positionen" }}</span>{% if not selected %}<span>{{ depot_count }} {{ "Depot" if depot_count == 1 else "Depots" }}</span>{% endif %}</p>
+    </div>
+    {% set market = totals|selectattr("metric", "equalto", "market_value")|list %}
+    {% set others = totals|rejectattr("metric", "equalto", "market_value")|list %}
+    <div class="hero-value" id="nb-total-market">
+      {% for total in market %}
+        <div class="big-value">{{ amount(total.amount) }} {{ gap_note(total) }}</div>
+      {% else %}
+        <div class="big-value">{{ amount(none) }}</div>
+      {% endfor %}
+      <p class="hero-label">Kurswert laut Finanzreport</p>
+    </div>
+    {% if others %}
+    <dl class="kpis" id="nb-totals">
+      {% for total in others %}<div class="kpi">
+        <dt>{{ total.label }}</dt>
+        <dd>{{ amount(total.amount, "pill" if total.metric == "gain_loss" else "") }} {{ gap_note(total) }}</dd>
+      </div>{% endfor %}
+    </dl>
+    {% endif %}
+  </section>
+
+  {% if rows %}
+  <section class="card positions" aria-labelledby="nb-positions">
+    <h2 id="nb-positions" class="section-title">Positionen</h2>
+    <table class="holdings" id="nb-holdings-table">
+      <thead><tr>
+        <th scope="col">Wertpapier</th>
+        <th scope="col" class="r">Stücke</th>
+        <th scope="col" class="r">Kaufkurs (Bank)</th>
+        <th scope="col" class="r">Kaufkurs aus Belegen</th>
+        <th scope="col" class="r">Kurswert</th>
+        <th scope="col" class="r">Wertentwicklung</th>
+      </tr></thead>
+      <tbody>
+        {% for row in rows %}<tr>
+          <th scope="row" class="sec-cell"><div class="security">
+            <span class="mark" aria-hidden="true"><span class="monogram">{{ initials(row.name) }}</span>{% if row.logo_url and logos_enabled %}<img class="logo" src="{{ row.logo_url }}" alt="" width="36" height="36" loading="lazy">{% endif %}</span>
+            <span class="security-text">
+              <a class="security-name" href="{{ row.instrument_url }}">{{ row.name }}</a>
+              <span class="ids">
+                <span title="WKN">{{ row.wkn or "WKN –" }}</span><span title="ISIN">{{ row.isin or "ISIN –" }}</span>{% if row.ticker %}<span title="Ticker">{{ row.ticker }}</span>{% endif %}
+              </span>
+              {% if not selected or row.status_code != "reported" %}<span class="tags">
+                {% if not selected %}<span class="chip">{{ row.depot }}</span>{% endif %}
+                {% if row.status_code != "reported" %}<span class="chip chip-info" title="Stand des Reports: {{ row.report_as_of }}">{{ row.status }}</span>{% endif %}
+              </span>{% endif %}
+            </span>
+          </div></th>
+          <td class="r" data-label="Stücke"><span class="num{% if not row.quantity_known %} unknown{% endif %}">{{ row.quantity if row.quantity_known else "unbekannt" }}</span></td>
+          <td class="r" data-label="Kaufkurs (Bank)">{{ amount(row.entry_price) }}
+            {% if row.entry_price and row.entry_price_source %}<span class="sub">{{ "Beleg" if row.entry_price_source == "reported" else "berechnet" }}</span>{% endif %}
+            {% if row.entry_basis %}<span class="sub">{% if row.entry_document_url %}<a href="{{ row.entry_document_url }}">{{ row.entry_basis }}</a>{% else %}{{ row.entry_basis }}{% endif %}</span>{% endif %}
+          </td>
+          <td class="r" data-label="Kaufkurs aus Belegen">
+            {% if row.document_entry_price %}{{ amount(row.document_entry_price) }}<span class="sub">Differenz {{ amount(row.entry_price_difference) }}</span>
+            {% elif row.entry_price and row.entry_price_source == "reported" %}<span class="num unknown" title="Kosten einer Tranche unbekannt, keine Kaufbelege oder Stückzahl am Bezugstag abweichend">nicht vergleichbar</span>
+            {% else %}<span class="num unknown">–</span>{% endif %}
+          </td>
+          <td class="r strong" data-label="Kurswert">{{ amount(row.market_value) }}</td>
+          <td class="r" data-label="Wertentwicklung">{{ amount(row.gain_loss, "pill") }}</td>
+        </tr>{% endfor %}
+      </tbody>
+    </table>
+  </section>
+  <p class="footnote">Kurswert und Wertentwicklung stammen aus dem verfügbaren Finanzreport zum Bestand; fehlende Werte bleiben unbekannt (–). Kaufkurs (Bank): belegter oder aus Kaufwert und Stückzahl berechneter Einstandskurs. Kaufkurs aus Belegen: Restkosten der offenen Tranchen ohne Gebühren je Stück (FIFO) zum Stand des Bank-Einstands; Differenz = Bank minus Belege. „≈“ kennzeichnet gerundete Anzeige, der exakte Wert steht im Tooltip. Pfeiltasten ← → blättern.</p>
+  {% elif not error %}
+  <div class="card empty" id="nb-empty">
+    <p class="empty-title">Kein Bestand</p>
+    <p>Für {{ selected.name if selected else "die Depots" }} ist am {{ as_of_text }} kein Bestand bekannt.</p>
+  </div>
+  {% endif %}
+</div>
