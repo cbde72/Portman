@@ -428,6 +428,19 @@ def _rational_money_view(value, currency) -> dict | None:
     return {"text": exact, "currency": currency or "", "tone": ""}
 
 
+def _rounded_rational_view(value, currency, *, signed=False) -> dict | None:
+    """Kernwert (rational) für die Anzeige auf ENTRY_PRICE_DISPLAY_SCALE Stellen; gerundete Werte mit „≈“ und exaktem
+    Wert im Tooltip (z. B. Kaufkurs aus Belegen = Kosten ÷ Stück)."""
+    if value is None:
+        return None
+    exact = _quantity_text(value)
+    rounded = value.display(ENTRY_PRICE_DISPLAY_SCALE)
+    tone = amount_tone(rounded if value.numerator else "0") if signed else ""
+    if value.is_exact_at_scale(ENTRY_PRICE_DISPLAY_SCALE):
+        return {"text": exact, "currency": currency or "", "tone": tone}
+    return {"text": "≈ " + rounded, "currency": currency or "", "tone": tone, "title": f"exakt {exact}"}
+
+
 def _money_view(value, currency, *, signed=False) -> dict | None:
     """Belegter Betrag laut Report als exakter Dezimaltext; fehlend bleibt None (Anzeige „unbekannt“), nie 0."""
     if value is None:
@@ -3614,6 +3627,7 @@ def create_app(
                 "market_value": row["market_value"], "entry_price": row["entry_price"],
                 "entry_price_source": row["entry_price_source"],
                 "entry_basis": row["entry_basis"], "entry_document_url": row["entry_document_url"],
+                "document_entry_price": row["document_entry_price"], "entry_price_difference": row["entry_price_difference"],
                 "quantity": None if quantity == "Unbekannt" else quantity,
                 "gain_loss": row["gain_loss"],
             })
@@ -3979,6 +3993,11 @@ def create_app(
                 "wkn": getattr(item, "security_wkn", None) or _instrument_identity(masters.get(item.instrument_id)).get("wkn"),
                 "price_date": item.price_date.isoformat() if getattr(item, "price_date", None) else None,
                 "fifo_cost": _rational_money_view(getattr(item, "fifo_cost_basis", None), getattr(item, "fifo_cost_currency", None)),
+                # Nutzerauftrag 1. Dezember 2026: Abgleich Bank-Einstand gegen Belege (Werte aus dem Kern).
+                "document_entry_price": _rounded_rational_view(getattr(item, "document_entry_price", None),
+                                                               getattr(item, "document_entry_price_currency", None)),
+                "entry_price_difference": _rounded_rational_view(getattr(item, "entry_price_difference", None),
+                                                                 getattr(item, "entry_price_currency", None), signed=True),
             })
         deviations = []
         for item in getattr(holdings, "report_history", ()):

@@ -4,7 +4,10 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from portman_v10.application.contracts import AccountIdentifier, AccountInput, CommitImport, ConflictDecision, DocumentUpload, ImportStart, InstrumentInput
+from portman_v10.application.contracts import (
+    AccountIdentifier, AccountInput, CommitImport, ConflictDecision, DocumentUpload, ExecuteRollback, ImportStart, InstrumentInput,
+    RollbackSelection,
+)
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from synthetic_pdf import make_text_pdf
@@ -158,6 +161,41 @@ class IngStatementWknTests(unittest.TestCase):
         _job, _preview, item = self._preview()
         self.assertEqual(item.report_snapshot.positions[0].instrument_id, instrument.instrument_id)
         self.assertNotIn("INSTRUMENT_UNRESOLVED", item.missing_codes)
+
+    def _commit(self, request_id):
+        job, preview, item = self._preview()
+        state = next(value for value in self.workflow.get_import_review_state(job.import_id).items
+                     if value.candidate_id == item.candidate_id)
+        if state.decision is None and not state.resolved and "accept" in state.allowed_actions:
+            preview = self.workflow.resolve_import_item(
+                job.import_id, ConflictDecision(item.candidate_id, "accept", candidate_revision=item.revision), preview.revision)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, request_id))
+        return job
+
+    def test_existing_isin_instrument_gets_evidenced_wkn_until_rollback(self, _link):
+        """Nutzerauftrag 1. Dezember 2026: belegte WKN an vorhandenem Wertpapier ohne WKN nachtragen, mit Herkunft."""
+        instrument = self.store.save_instrument(InstrumentInput("BASF SE", "stock", isin="DE000BASF111"), None)
+        job = self._commit("ing-wkn-enrich")
+        self.assertEqual(self.store.get_instrument(instrument.instrument_id).wkn, "BASF11")
+        self.assertEqual(self.store.match_instrument_identifier("WKN", "standard", "BASF11"), (instrument.instrument_id,))
+        plan = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "ing-wkn-rollback"))
+        self.assertIsNone(self.store.get_instrument(instrument.instrument_id).wkn, "Rücknahme entfernt die nachgetragene WKN")
+        connection = self.store.connect()
+        try:
+            self.assertEqual(connection.execute(
+                "SELECT count(*) FROM import_contributions WHERE field_name='identifier:WKN'").fetchone()[0], 0)
+        finally:
+            connection.close()
+
+    def test_evidenced_wkn_owned_by_another_instrument_is_not_added(self, _link):
+        instrument = self.store.save_instrument(InstrumentInput("BASF SE", "stock", isin="DE000BASF111"), None)
+        other = self.store.save_instrument(InstrumentInput("Andere AG", "stock", wkn="BASF11"), None)
+        job, preview, item = self._preview()
+        with self.store.transaction() as connection:
+            self.assertEqual(SQLiteStore._record_instrument_wkns(connection, job.import_id, (item,), "2026-12-01T00:00:00+00:00"), 0)
+        self.assertIsNone(self.store.get_instrument(instrument.instrument_id).wkn)
+        self.assertEqual(self.store.get_instrument(other.instrument_id).wkn, "BASF11")
 
     def test_stored_wkn_contradicting_document_blocks_snapshot(self, _link):
         self.store.save_instrument(InstrumentInput("BASF SE", "stock", isin="DE000BASF111", wkn="A0AAAA"), None)

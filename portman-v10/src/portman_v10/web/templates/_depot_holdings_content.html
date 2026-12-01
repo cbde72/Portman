@@ -30,7 +30,7 @@
         <thead><tr>
           {% if show_depot %}<th>Depot</th>{% endif %}
           <th>WKN</th><th>Name</th><th>Ticker</th><th>ISIN</th>
-          <th class="amount">Kurswert</th><th class="amount">Kaufkurs</th>
+          <th class="amount">Kurswert</th><th class="amount">Kaufkurs</th><th class="amount">Kaufkurs aus Belegen</th>
           <th class="amount">Stücke</th><th class="amount">Wertentwicklung</th>
         </tr></thead>
         <tbody>
@@ -39,13 +39,14 @@
             <td>{{ row.wkn or "–" }}</td><td><a href="{{ row.instrument_url }}">{{ row.name }}</a></td><td>{{ row.ticker or "–" }}</td><td>{{ row.isin or "–" }}</td>
             <td class="amount">{{ amount(row.market_value) }}</td>
             <td class="amount">{{ amount(row.entry_price) }}{% if row.entry_price and row.entry_price_source %}<br><small>{{ "Beleg" if row.entry_price_source == "reported" else "berechnet" }}</small>{% endif %}{% if row.entry_basis %}<br><small>{% if row.entry_document_url %}<a href="{{ row.entry_document_url }}">{{ row.entry_basis }}</a>{% else %}{{ row.entry_basis }}{% endif %}</small>{% endif %}</td>
+            <td class="amount">{% if row.document_entry_price %}{{ amount(row.document_entry_price) }}<br><small>Differenz {{ amount(row.entry_price_difference) }}</small>{% elif row.entry_price and row.entry_price_source == "reported" %}<span class="muted" title="Kosten einer Tranche unbekannt, keine Kaufbelege oder Stückzahl am Bezugstag abweichend">nicht vergleichbar</span>{% else %}<span class="muted">–</span>{% endif %}</td>
             <td class="amount">{{ row.quantity or "Unbekannt" }}</td>
             <td class="amount">{{ amount(row.gain_loss) }}</td>
           </tr>{% endfor %}
         </tbody>
       </table>
     </div>
-    <p><small>Kurswert und Wertentwicklung stammen aus dem verfügbaren Finanzreport zum Bestand. Fehlende Werte bleiben unbekannt. Kaufkurs ist der belegte oder aus Kaufwert und Stückzahl berechnete Einstandskurs.</small></p>
+    <p><small>Kurswert und Wertentwicklung stammen aus dem verfügbaren Finanzreport zum Bestand. Fehlende Werte bleiben unbekannt. Kaufkurs ist der belegte oder aus Kaufwert und Stückzahl berechnete Einstandskurs. Kaufkurs aus Belegen: Restkosten der offenen Tranchen ohne Gebühren je Stück (FIFO) zum Stand des Bank-Einstands; Differenz = Bank minus Belege.</small></p>
   {% elif not error %}
     <p id="depot-holdings-empty">Für dieses Depot ist am {{ as_of }} kein Bestand bekannt.</p>
   {% endif %}

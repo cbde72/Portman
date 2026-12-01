@@ -1734,6 +1734,13 @@ class DepotHolding:
     # Tagesverlauf gezogen), nennt entry_basis_quantity dessen Stückzahl und entry_document_id den Export.
     entry_basis_quantity: RationalAmount | None = None
     entry_document_id: str | None = None
+    # Nutzerauftrag 1. Dezember 2026: Kaufkurs aus Belegen zum Bezugsstand des Bank-Einstandskurses (Restkosten der
+    # offenen Tranchen ohne Gebühren je Stück, FIFO) und Differenz Bank minus Belege. None, wenn nicht vergleichbar:
+    # Einstand nicht von der Bank ausgewiesen, Kosten einer Tranche unbekannt, Stückzahl am Bezugstag weicht ab oder
+    # Währungen verschieden.
+    document_entry_price: RationalAmount | None = None
+    document_entry_price_currency: str | None = None
+    entry_price_difference: RationalAmount | None = None
 
 
 @dataclass(frozen=True, slots=True)

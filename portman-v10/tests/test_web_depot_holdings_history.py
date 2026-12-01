@@ -102,6 +102,24 @@ class DepotHoldingsHistoryPageTests(unittest.TestCase):
         self.assertIn("step=week", response.headers["Location"])
         self.assertIn(self.depot_a.account_id, response.headers["Location"])
 
+    def test_bank_entry_price_is_shown_next_to_documented_entry_price(self):
+        """Nutzerauftrag 1. Dezember 2026: Kaufkurs aus Belegen und Differenz kommen aus dem Kern; nicht abbrechende
+        Werte nur gerundet angezeigt (exakt im Tooltip)."""
+        from dataclasses import replace
+        compared, other = self.holdings.items
+        compared = replace(compared, document_entry_price=RationalAmount(299, 3), document_entry_price_currency="EUR",
+                           entry_price_difference=RationalAmount(1, 3))
+        self.holdings = DepotHoldings(self.as_of, 4, (compared, other))
+        with patch.object(SQLiteStore, "get_depot_holdings", side_effect=self._holdings):
+            html = unescape(self.client.get(f"/depot-bestand?date=2026-03-31&depot={self.depot_a.account_id}",
+                                            base_url=BASE_URL).get_data(as_text=True))
+        table = html[html.index('id="depot-holdings-table"'):html.index("</table>")]
+        self.assertIn("Kaufkurs aus Belegen", table)
+        self.assertIn("≈ 99.6667", table)
+        self.assertIn("Differenz", table)
+        self.assertIn("≈ 0.3333", table)
+        self.assertIn('title="exakt 1/3"', table)
+
     def test_fully_booked_out_positions_are_left_out_by_the_core(self):
         """30.11.2026 (Nutzerwunsch, Prüfbefund B4): Die Bestandsseite fordert Positionen ohne ausgebuchte an; die Regel
         samt Summen liegt im Kern (tests/test_depot_holdings_closed.py), die Seite zeigt nur, was er liefert."""

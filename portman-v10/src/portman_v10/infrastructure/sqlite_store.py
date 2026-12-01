@@ -1994,6 +1994,7 @@ class SQLiteStore:
             auto_assigned = self._auto_assign_open_documents(connection, tuple(created), now, tuple(linked))
             linked.extend(event_id for _item, event_id in auto_assigned)
             self._refresh_open_instrument_depots(connection, self._event_instruments(connection, (*created, *linked)))
+            self._record_instrument_wkns(connection, command.import_id, tuple(value[0] for value in candidates), now)
             revision = self._bump_metadata_revision(connection, refresh_index_revision=False)
             self._record_import_change_feed(connection, (command.import_id,), revision)
             self._refresh_touched_balance_index(
@@ -2382,6 +2383,11 @@ class SQLiteStore:
                                 connection.execute("UPDATE import_contributions SET value_text=? WHERE import_id=? AND event_id=? AND field_name='bank_reference'",
                                                    (new_reference, import_id, row["event_id"]))
                                 bump("Referenzen vervollständigt"); touched.add(row["event_id"])
+            added_wkns = self._record_instrument_wkns(connection, import_id, tuple(items), now, document_id)
+            if added_wkns:
+                bump("WKN aus Beleg nachgetragen", added_wkns)
+                if not touched:
+                    self._bump_metadata_revision(connection)
             if touched:
                 for event_id in touched:
                     connection.execute("UPDATE events SET revision=revision+1 WHERE event_id=?", (event_id,))
@@ -3514,6 +3520,7 @@ class SQLiteStore:
                     f"DELETE FROM event_instrument_attributions WHERE import_id IN ({','.join('?' for _ in import_ids)})",
                     import_ids,
                 )
+                self._release_instrument_wkns(connection, import_ids)
                 connection.execute(
                     f"DELETE FROM instrument_tax_notices WHERE import_id IN ({','.join('?' for _ in import_ids)})",
                     import_ids,
@@ -4099,6 +4106,77 @@ class SQLiteStore:
             "INSERT OR IGNORE INTO event_instrument_attributions(event_id,import_id,depot_account_id,instrument_id) VALUES(?,?,?,?)",
             (event_id, import_id, depot_id, instrument_id),
         )
+
+    @staticmethod
+    def _record_instrument_wkns(connection, import_id: str, items, now: str, document_id: str | None = None) -> int:
+        """Nutzerauftrag 1. Dezember 2026: belegte WKN an einem vorhandenen Wertpapier nachtragen, das noch keine hat.
+
+        Quellen: Belegbezug (security_isin + security_wkn, z. B. ING-Abrechnung) und gespeicherte Reportpositionen dieses
+        Imports (security_wkn). Nur wenn die ISIN genau ein Wertpapier trifft, der Import für dieses Wertpapier genau eine
+        WKN belegt und die WKN keinem anderen Wertpapier gehört. Herkunft als Importbeitrag ``identifier:WKN``; die
+        Rücknahme des Imports entfernt die Kennung wieder, wenn kein anderer übernommener Import sie belegt."""
+        candidates: dict[str, dict[str, str | None]] = {}
+
+        def add(instrument_id, wkn, source_document_id):
+            if instrument_id and wkn:
+                candidates.setdefault(instrument_id, {}).setdefault(wkn.strip().upper(), source_document_id)
+
+        for item in items:
+            references = dict(item.references)
+            isin, wkn = references.get("security_isin"), references.get("security_wkn")
+            if not (isin and wkn and _valid_isin(isin)):
+                continue
+            matches = connection.execute(
+                "SELECT DISTINCT instrument_id FROM instrument_identifiers WHERE provider='instrument' AND lower(identifier_type)='isin' "
+                "AND lower(context)='standard' AND value=?", (isin,)).fetchall()
+            if len(matches) == 1:
+                add(matches[0][0], wkn, item.document_id)
+        for row in connection.execute(
+                "SELECT p.instrument_id,p.security_wkn,s.document_id FROM depot_report_positions p "
+                "JOIN depot_report_snapshots s ON s.report_id=p.report_id "
+                "JOIN depot_report_snapshot_sources src ON src.report_id=s.report_id "
+                "WHERE src.import_id=? AND (? IS NULL OR s.document_id=?) AND p.security_wkn IS NOT NULL AND p.instrument_id IS NOT NULL",
+                (import_id, document_id, document_id)):
+            add(row["instrument_id"], row["security_wkn"], row["document_id"])
+        added = 0
+        for instrument_id, wkns in sorted(candidates.items()):
+            if len(wkns) != 1:
+                continue  # widersprüchliche WKN im selben Import: nichts nachtragen
+            ((wkn, source_document_id),) = wkns.items()
+            if not re.fullmatch(r"[A-Z0-9]{6}", wkn):
+                continue
+            if connection.execute(
+                    "SELECT 1 FROM instrument_identifiers WHERE provider='instrument' AND lower(identifier_type)='wkn' "
+                    "AND lower(context)='standard' AND (instrument_id=? OR value=?) LIMIT 1", (instrument_id, wkn)).fetchone():
+                continue  # Wertpapier hat schon eine WKN oder die WKN gehört einem anderen Wertpapier
+            connection.execute(
+                "INSERT INTO instrument_identifiers(identifier_id,instrument_id,provider,identifier_type,context,value) "
+                "VALUES(?,?,'instrument','WKN','standard',?)", (uuid4().hex, instrument_id, wkn))
+            connection.execute(
+                "INSERT INTO import_contributions(contribution_id,import_id,instrument_id,document_id,source_kind,target_type,"
+                "field_name,action,value_text,created_at) VALUES(?,?,?,?,'import','instrument','identifier:WKN','set',?,?)",
+                (uuid4().hex, import_id, instrument_id, source_document_id, wkn, now))
+            added += 1
+        return added
+
+    @staticmethod
+    def _release_instrument_wkns(connection, import_ids) -> None:
+        """Rücknahme: aus diesen Importen nachgetragene WKN entfernen, sofern kein anderer übernommener Import sie belegt."""
+        marks = ",".join("?" for _ in import_ids)
+        rows = connection.execute(
+            f"SELECT contribution_id,instrument_id,value_text FROM import_contributions WHERE import_id IN ({marks}) "
+            "AND target_type='instrument' AND field_name='identifier:WKN'", tuple(import_ids)).fetchall()
+        for row in rows:
+            remaining = connection.execute(
+                "SELECT 1 FROM import_contributions c JOIN imports i ON i.import_id=c.import_id WHERE c.instrument_id=? "
+                "AND c.target_type='instrument' AND c.field_name='identifier:WKN' AND c.value_text=? "
+                f"AND c.import_id NOT IN ({marks}) AND i.status='committed' LIMIT 1",
+                (row["instrument_id"], row["value_text"], *import_ids)).fetchone()
+            if not remaining:
+                connection.execute(
+                    "DELETE FROM instrument_identifiers WHERE instrument_id=? AND provider='instrument' AND identifier_type='WKN' "
+                    "AND context='standard' AND value=?", (row["instrument_id"], row["value_text"]))
+            connection.execute("DELETE FROM import_contributions WHERE contribution_id=?", (row["contribution_id"],))
 
     @staticmethod
     def _refresh_open_instrument_depots(connection, instrument_ids=None) -> None:
@@ -7510,6 +7588,23 @@ class SQLiteStore:
             connection.close()
 
     @staticmethod
+    def _document_entry_price(connection, account_id: str, instrument_id: str, day: date, basis_quantity, reuse=None):
+        """Kaufkurs aus Belegen am ``day``: Restkosten der offenen Tranchen (ohne Gebühren) je Stück; nur wenn alle Kosten
+        bekannt sind und der Bestand laut Index genau ``basis_quantity`` ist (Nutzerauftrag 1. Dezember 2026)."""
+        if basis_quantity is None or basis_quantity.numerator <= 0:
+            return None, None
+        cost, currency, status = reuse if reuse is not None else SQLiteStore._fifo_cost_basis(
+            connection, account_id, instrument_id, day)[:3]
+        if status != "known" or cost is None or not currency:
+            return None, None
+        stock = SQLiteStore._index_quantity(connection.execute(
+            "SELECT * FROM balance_index WHERE account_id=? AND asset_key=? AND as_of<=? ORDER BY as_of DESC LIMIT 1",
+            (account_id, f"INSTRUMENT:{instrument_id}", day.isoformat())).fetchone())
+        if stock is None or stock != basis_quantity:
+            return None, None
+        return cost / stock, currency
+
+    @staticmethod
     def _index_quantity(row):
         if row is None or row["completeness"] != "complete":
             return None
@@ -8557,6 +8652,18 @@ class SQLiteStore:
                     export = self._same_day_export_entry(connection, account_id, instrument_id, report["as_of"])
                     if export is not None:
                         entry_price, entry_currency, entry_source, entry_basis_quantity, entry_document_id = export
+                document_entry_price = document_entry_currency = entry_difference = None
+                if entry_source == "reported" and entry_price is not None and entry_currency:
+                    # Bezugsstand des Bank-Einstands: Reportstichtag; ein CSV-Export vor den Tagesbewegungen bezieht
+                    # sich auf den Stand am Vortag.
+                    basis_quantity = entry_basis_quantity if entry_basis_quantity is not None else report_quantity
+                    basis_day = (report_day if entry_basis_quantity is None or entry_basis_quantity == report_quantity
+                                 else report_day - timedelta(days=1))
+                    reuse = (fifo_cost_basis, fifo_cost_currency, fifo_cost_status) if basis_day == as_of else None
+                    document_entry_price, document_entry_currency = self._document_entry_price(
+                        connection, account_id, instrument_id, basis_day, basis_quantity, reuse)
+                    if document_entry_price is not None and document_entry_currency == entry_currency:
+                        entry_difference = entry_price - document_entry_price
                 evidence_rows = connection.execute(
                         "SELECT financial_evidence_json,financial_evidence_ids_json FROM depot_report_positions WHERE report_id=? AND instrument_id=?",
                         (report["report_id"], instrument_id),
@@ -8604,7 +8711,10 @@ class SQLiteStore:
                                           fifo_cost_basis=fifo_cost_basis, fifo_cost_currency=fifo_cost_currency,
                                           fifo_cost_status=fifo_cost_status, fifo_fees=fifo_fees,
                                           fifo_fee_currency=fifo_fee_currency,
-                                          entry_basis_quantity=entry_basis_quantity, entry_document_id=entry_document_id))
+                                          entry_basis_quantity=entry_basis_quantity, entry_document_id=entry_document_id,
+                                          document_entry_price=document_entry_price,
+                                          document_entry_price_currency=document_entry_currency,
+                                          entry_price_difference=entry_difference))
             if not include_closed:
                 # Prüfbefund B4 (30. November 2026): Regel im Kern, damit Positionen und Summen zusammenpassen.
                 items = [item for item in items if item.current_quantity is None or item.current_quantity != RationalAmount(0)]
