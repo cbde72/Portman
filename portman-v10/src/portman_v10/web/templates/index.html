@@ -66,6 +66,8 @@
       // V10-130: relativer Ordner je Datei (Ordnerauswahl/Ziehen); der Browser kennt keinen absoluten Pfad.
       const fileFolders = new WeakMap();
       const documentFolders = new Map();
+      // Name der hochgeladenen Datei je Dokument: die Auswahlseite „bereits importiert“ zeigt ihn neben dem gespeicherten Namen.
+      const documentNames = new Map();
       const folderOf = (path) => { const cut = (path || '').replace(/^\/+/, '').lastIndexOf('/'); return cut > 0 ? path.replace(/^\/+/, '').slice(0, cut) : ''; };
       let uploading = false;
 
@@ -247,6 +249,7 @@
             try { body = JSON.parse(xhr.responseText); } catch (_) { /* HTML-Fehlerseite */ }
             if (xhr.status >= 200 && xhr.status < 300 && body && body.document_id) {
               setItem(item, `${file.name} – gespeichert${body.already_stored ? ' (identische Datei war bereits abgelegt)' : ''}`, 'stored');
+              documentNames.set(body.document_id, file.name);
               resolve(body.document_id);
               return;
             }
@@ -265,6 +268,7 @@
         for (const id of documentIds) {
           body.append('document_id', id);
           if (documentFolders.has(id)) body.append('folder_of', `${id}|${documentFolders.get(id)}`);
+          if (documentNames.has(id)) body.append('upload_name', `${id}|${documentNames.get(id)}`);
         }
         try {
           const response = await fetch(form.dataset.batchUrl, { method: 'POST', body, credentials: 'same-origin' });
@@ -341,6 +345,7 @@
         for (const id of documentIds) {
           body.append('document_id', id);
           if (documentFolders.has(id)) body.append('folder_of', `${id}|${documentFolders.get(id)}`);
+          if (documentNames.has(id)) body.append('upload_name', `${id}|${documentNames.get(id)}`);
         }
         if (tableChoice.checked) body.append('table_preview', '1');
         try {

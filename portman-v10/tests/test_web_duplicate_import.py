@@ -94,6 +94,31 @@ class WebDuplicateImportTests(unittest.TestCase):
         self.assertIn("text.includes('id=\"duplicate-choice\"')", script)
         self.assertIn("document.write(text)", script)
 
+    def test_choice_shows_uploaded_name_next_to_stored_name(self):
+        """Nutzerbefund 1. Dezember 2026: gleicher Inhalt unter anderem Dateinamen; der gespeicherte Name stammt vom
+        ersten Hochladen, daher steht der Name der gerade hochgeladenen Datei daneben."""
+        html = self._upload_again()
+        table = html[html.index('id="previous-imports"'):html.index("</table>")]
+        self.assertIn(">report.pdf</a>", table)
+        self.assertIn("Hochgeladen als", table)
+        self.assertIn("report-kopie.pdf", table)
+        self.assertIn("anderer Dateiname, gleicher Inhalt", table)
+        # Die Auswahl gibt den Namen weiter, damit eine erneute Anzeige (z. B. nach Datenstandskonflikt) ihn behält.
+        self.assertRegex(html, r'name="upload_name" value="[0-9a-f]+\|report-kopie\.pdf"')
+
+    def test_batch_start_takes_uploaded_names_only_for_its_documents(self):
+        stored = self.workflow.upload_document(DocumentUpload("anders.pdf", make_text_pdf(REPORT)))
+        document_id = stored.document.document_id
+        response = self.client.post("/imports/batch", base_url=BASE_URL, headers=HEADERS, data={
+            "_csrf_token": self._token(), "document_id": document_id,
+            "upload_name": [f"{document_id}|report.pdf", "fremd|unbeteiligt.pdf"]})
+        html = unescape(response.get_data(as_text=True))
+        table = html[html.index('id="previous-imports"'):html.index("</table>")]
+        self.assertIn("gleicher Name", table)
+        self.assertNotIn("unbeteiligt.pdf", html)
+        script = self.client.get("/", base_url=BASE_URL).get_data(as_text=True)
+        self.assertEqual(script.count("body.append('upload_name'"), 2)
+
     def test_overwrite_requires_form_token(self):
         html = self._upload_again()
         form = html[html.index('id="duplicate-choice"'):]

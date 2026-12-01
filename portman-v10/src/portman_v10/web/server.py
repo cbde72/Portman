@@ -1520,10 +1520,10 @@ def create_app(
         table = 1 if request.form.get("table_preview") == "1" else None
         try:
             password = request.form.get("pdf_password") or None
-            document_ids = tuple(dict.fromkeys(workflow.upload_document(
-                DocumentUpload(name, content, password=password)).document.document_id
-                for name, content in contents))
-            choice = duplicate_choice(document_ids, table)
+            uploaded = [(workflow.upload_document(DocumentUpload(name, content, password=password)).document.document_id, name)
+                        for name, content in contents]
+            document_ids = tuple(dict.fromkeys(document_id for document_id, _ in uploaded))
+            choice = duplicate_choice(document_ids, table, names=dict(reversed(uploaded)))
             if choice is not None:
                 return choice
             job = workflow.start_import(ImportStart(document_ids))
@@ -1540,14 +1540,28 @@ def create_app(
                 pairs.append((document_id.strip(), folder.strip()))
         return tuple(pairs)
 
-    def duplicate_choice(document_ids, table=None, error=None, status=200):
-        """Bereits importierte Belege: Auswahl „Überspringen“ oder „Überschreiben“ statt eines stillen Doppelimports."""
+    def upload_names(document_ids) -> dict[str, str]:
+        """„Dokument-ID|Dateiname“ aus dem Formular: Name der gerade hochgeladenen Datei; nur für Belege dieses Imports."""
+        names = {}
+        for value in request.form.getlist("upload_name"):
+            document_id, separator, name = value.partition("|")
+            if separator and document_id.strip() in document_ids and name.strip():
+                names.setdefault(document_id.strip(), name.strip())
+        return names
+
+    def duplicate_choice(document_ids, table=None, error=None, status=200, names=None):
+        """Bereits importierte Belege: Auswahl „Überspringen“ oder „Überschreiben“ statt eines stillen Doppelimports.
+
+        Nutzerbefund 1. Dezember 2026: Belege werden am Inhalt erkannt; der gespeicherte Name stammt vom ersten Hochladen.
+        Daher zusätzlich der Name der gerade hochgeladenen Datei, damit gleiche Inhalte unter anderem Namen auffallen."""
         previous = workflow.find_previous_imports(tuple(document_ids))
         if not previous:
             return None
         previous_ids = {value.document_id for value in previous}
+        names = names if names is not None else upload_names(tuple(document_ids))
         return render_template(
             "duplicate_import.html", previous=previous, document_ids=document_ids, folders=folder_pairs(tuple(document_ids)),
+            upload_names=names,
             fresh_count=sum(1 for value in document_ids if value not in previous_ids),
             data_revision=current_data_revision(0), table=table, error=error,
             branch=branch, commit=commit, profile=profile,
