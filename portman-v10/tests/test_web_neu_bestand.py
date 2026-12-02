@@ -4,6 +4,7 @@ from datetime import date
 from html import unescape
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import re
 import unittest
 from unittest.mock import patch
 
@@ -107,6 +108,10 @@ class NeuBestandPageTests(unittest.TestCase):
         self.assertIn('title="nicht belegt">–', table)
         self.assertNotIn(">0,00\xa0€", table)
         self.assertIn(">berechnet</span>", table)
+        # Kennzeichnung steht unter der Stückzahl, nicht in der Wertpapierspalte (Nutzerwunsch 2. Dezember 2026).
+        for cell in re.findall(r'<th scope="row" class="sec-cell">.*?</th>', table, re.S):
+            self.assertNotIn("berechnet", cell)
+        self.assertRegex(table, r'data-label="Stücke">.*?</span>\s*<span class="sub" title="Stand des Reports: [^"]*">berechnet</span>')
         totals = html[html.index('class="hero card"'):html.index("</section>")]
         self.assertIn("4.200,25\xa0€", totals)
         self.assertIn("ohne 1 Position", totals)

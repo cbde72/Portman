@@ -94,13 +94,11 @@
               <span class="ids">
                 <span title="WKN">{{ row.wkn or "WKN –" }}</span><span title="ISIN">{{ row.isin or "ISIN –" }}</span>{% if row.ticker %}<span title="Ticker">{{ row.ticker }}</span>{% endif %}
               </span>
-              {% if not selected or row.status_code != "reported" %}<span class="tags">
-                {% if not selected %}<span class="chip">{{ row.depot }}</span>{% endif %}
-                {% if row.status_code != "reported" %}<span class="chip chip-info" title="Stand des Reports: {{ row.report_as_of }}">{{ row.status }}</span>{% endif %}
-              </span>{% endif %}
+              {% if not selected %}<span class="tags"><span class="chip">{{ row.depot }}</span></span>{% endif %}
             </span>
           </div></th>
-          <td class="r" data-label="Stücke"><span class="num{% if not row.quantity_known %} unknown{% endif %}">{{ row.quantity if row.quantity_known else "unbekannt" }}</span></td>
+          <td class="r" data-label="Stücke"><span class="num{% if not row.quantity_known %} unknown{% endif %}">{{ row.quantity if row.quantity_known else "unbekannt" }}</span>
+            {% if row.status_code != "reported" %}<span class="sub" title="Stand des Reports: {{ row.report_as_of }}">{{ row.status }}</span>{% endif %}</td>
           <td class="r" data-label="Kaufkurs (Bank)">{{ amount(row.entry_price) }}
             {% if row.entry_price and row.entry_price_source %}<span class="sub">{{ "Beleg" if row.entry_price_source == "reported" else "berechnet" }}</span>{% endif %}
             {% if row.entry_basis %}<span class="sub">{% if row.entry_document_url %}<a href="{{ row.entry_document_url }}">{{ row.entry_basis }}</a>{% else %}{{ row.entry_basis }}{% endif %}</span>{% endif %}
