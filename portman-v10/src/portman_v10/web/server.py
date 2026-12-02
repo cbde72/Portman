@@ -25,6 +25,7 @@ from portman_v10.application.contracts import (
 from portman_v10.domain.values import ExactValue, canonical_decimal
 from portman_v10.application.contracts import AssignCashFlowCategory, CashFlowCategoryInput, CashFlowCategoryRuleInput
 from portman_v10.application.contracts import ClearCashFlowClassificationInput
+from portman_v10.application.depot_totals import combine_holdings_by_instrument
 from portman_v10.application.contracts import STATEMENT_CASH_HANDLERS, TRANSFER_PAIR_WINDOW_DAYS
 from portman_v10.application.contracts import AssignDocument, DismissDocumentAssignment, ReleaseDocumentAssignments
 from portman_v10.application.contracts import BaseRateInput, FundCharacteristicInput
@@ -453,6 +454,37 @@ def _money_view(value, currency, *, signed=False) -> dict | None:
     if value is None:
         return None
     return {"text": value.text, "currency": currency or "", "tone": amount_tone(value.text) if signed else ""}
+
+
+def _combined_holding_rows(rows, combined) -> tuple[dict, ...]:
+    """Ersetzt die Zeilen eines Wertpapiers aus mehreren Depots durch eine Zeile mit den Kernwerten der Zusammenfassung.
+
+    Die Zeile steht an der Stelle der ersten Teilzeile; Stammdaten (Name, Kennungen) stammen aus dieser. Nur Anzeige."""
+    by_instrument = {item.instrument_id: item for item in combined if len(item.account_ids) > 1}
+    result, done = [], set()
+    for row in rows:
+        item = by_instrument.get(row["instrument_id"])
+        if item is None:
+            result.append(row)
+            continue
+        if item.instrument_id in done:
+            continue
+        done.add(item.instrument_id)
+        names = {other["account_id"]: other["account"] for other in rows if other["instrument_id"] == item.instrument_id}
+        result.append({
+            **row,
+            "accounts": tuple(names.get(account_id, f"Depot {account_id[:8]}") for account_id in item.account_ids),
+            "current": _quantity_text(item.current_quantity),
+            "status_code": item.status, "status": DEPOT_HOLDING_STATUS_LABELS.get(item.status, item.status),
+            "report_as_of": item.report_as_of.isoformat() if item.report_as_of else "verschiedene Reportstichtage",
+            "market_value": _money_view(item.market_value, item.market_value_currency),
+            "purchase_value": _money_view(item.purchase_value, item.purchase_value_currency),
+            "gain_loss": _money_view(item.gain_loss, item.gain_loss_currency, signed=True),
+            "entry_price": _rational_money_view(item.entry_price, item.entry_price_currency),
+            "entry_price_source": item.entry_price_source, "entry_basis": None, "entry_document_url": None,
+            "wkn": item.security_wkn or row["wkn"],
+        })
+    return tuple(result)
 
 
 def _parser_event_number(candidate_id: str) -> str | None:
@@ -3706,10 +3738,15 @@ def create_app(
         report = depot_report_data(as_of, selected_ids, history=False, closed=False)
         error = error or report["error"]
         totals = ()
+        source_rows = tuple({**row, "accounts": (row["account"],)} for row in report["rows"])
         if not report["error"] and report["available"]:
             # Derselbe Kernabruf wie für die Positionen (Anfragespeicher), kein zweiter Datenbankzugriff.
             holdings = cached_depot_holdings(as_of, selected_ids, False, False)
             totals = neu_view.totals_view(holdings.totals, _money_view, getattr(holdings, "returns", ()))
+            if not requested_depot:
+                # Nutzerwunsch 2. Dezember 2026: „Alle Depots“ fasst ein Wertpapier aus mehreren Depots zu einer Zeile
+                # zusammen; Summen, Kaufkurs und Status kommen aus dem Kern (combine_holdings_by_instrument).
+                source_rows = _combined_holding_rows(source_rows, combine_holdings_by_instrument(holdings.items))
         # Aktien zuerst, danach ETF und Sonstige (Nutzerwunsch 2. Dezember 2026); innerhalb bleibt die Kernreihenfolge.
         masters = _request_memo("instrument_masters", None,
                                 lambda: {item.instrument_id: item for item in all_pages(workflow.list_instruments)})
@@ -3719,7 +3756,7 @@ def create_app(
             return 0 if master is not None and master.asset_type == "stock" else 1
         rows = tuple({
             "group": holding_group(row["instrument_id"]),
-            "depot": row["account"], "name": row["instrument"], "wkn": row["wkn"], "isin": row["isin"],
+            "depots": row["accounts"], "name": row["instrument"], "wkn": row["wkn"], "isin": row["isin"],
             "ticker": row["ticker"],
             "instrument_url": url_for("instrument_detail", instrument_id=row["instrument_id"], date=as_of.isoformat()),
             "logo_url": (url_for("instrument_logo", isin=normalize_isin(row["isin"]))
@@ -3733,14 +3770,14 @@ def create_app(
             "entry_basis": row["entry_basis"], "entry_document_url": row["entry_document_url"],
             "gain_loss": neu_view.money(row["gain_loss"], signed=True),
             "status_code": row["status_code"], "status": row["status"], "report_as_of": row["report_as_of"],
-        } for row in report["rows"])
+        } for row in source_rows)
         rows = tuple(sorted(rows, key=lambda row: row["group"]))  # stabil: Reihenfolge je Gruppe bleibt
         selected = next((item for item in depots if item.account_id == requested_depot), None)
         response = make_response(render_template(
             "neu/_bestand_inhalt.html" if partial else "neu/bestand.html",
             as_of=as_of, as_of_text=neu_view.german_date(as_of), is_today=as_of == today, step=step, steps=STEPS,
             depots=depots, selected_depot=requested_depot, selected=selected, rows=rows, totals=totals,
-            depot_count=len({row["depot"] for row in rows}), error=error,
+            depot_count=len({depot for row in rows for depot in row["depots"]}), error=error,
             classic_url=url_for("depot_holdings_page", date=as_of.isoformat(), step=step, **depot_arg),
             branch=branch, commit=commit, profile=profile))
         if partial:

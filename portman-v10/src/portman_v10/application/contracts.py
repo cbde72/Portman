@@ -1751,6 +1751,32 @@ class DepotHolding:
 
 
 @dataclass(frozen=True, slots=True)
+class CombinedDepotHolding:
+    """Ein Wertpapier über mehrere Depots zusammengefasst (Nutzerwunsch 2. Dezember 2026, Ansicht „Alle Depots“).
+
+    Summen nur, wenn alle Teilpositionen den Wert in derselben Währung ausweisen; sonst None (unbekannt, nicht 0).
+    Kaufkurs = mit der Bezugsstückzahl des Bank-Einstands gewichteter Durchschnitt (Bezug: CSV-Exportstückzahl, sonst
+    Reportstückzahl); Herkunft „reported“ nur, wenn alle Teilkurse belegt sind. Status ist der vorsichtigste der Teile
+    (conflict > unknown > bookings_only > calculated > reported); report_as_of nur bei gleichem Reportstichtag."""
+    instrument_id: str
+    account_ids: tuple[str, ...]
+    holdings: tuple[DepotHolding, ...]
+    current_quantity: RationalAmount | None
+    status: Literal["reported", "calculated", "bookings_only", "unknown", "conflict"]
+    report_as_of: date | None
+    market_value: ExactValue | None
+    market_value_currency: str | None
+    purchase_value: ExactValue | None
+    purchase_value_currency: str | None
+    gain_loss: ExactValue | None
+    gain_loss_currency: str | None
+    entry_price: RationalAmount | None
+    entry_price_currency: str | None
+    entry_price_source: Literal["reported", "calculated"] | None
+    security_wkn: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class DepotMetricTotal:
     metric: Literal["market_value", "purchase_value", "gain_loss", "accrued_interest"]
     currency: str | None

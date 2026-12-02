@@ -60,6 +60,7 @@ class NeuBestandPageTests(unittest.TestCase):
         self.instrument = self.store.save_instrument(InstrumentInput(
             "Indexfonds", "ETF", isin="DE0008474511", wkn="847451",
             identifiers=(InstrumentIdentifier("user", "ticker", "XETR", "ETF1"),)), None)
+        self.bond_fund = self.store.save_instrument(InstrumentInput("Rentenfonds", "fund", isin="LU0000000001"), None)
         self.workflow = ImportWorkflow(self.store, self.data_dir)
         self.addCleanup(self.workflow.close)
         self.client = create_app(self.workflow, profile="test-web").test_client()
@@ -72,11 +73,11 @@ class NeuBestandPageTests(unittest.TestCase):
                          gain_loss=ExactValue("700.25"), gain_loss_currency="EUR",
                          entry_price=RationalAmount.from_decimal("1000"), entry_price_currency="EUR",
                          entry_price_source="reported", security_wkn="847451"),
-            DepotHolding(self.depot_b.account_id, self.instrument.instrument_id, self.as_of, date(2026, 2, 28),
+            DepotHolding(self.depot_b.account_id, self.bond_fund.instrument_id, self.as_of, date(2026, 2, 28),
                          RationalAmount.from_decimal("2"), RationalAmount.from_decimal("2"), "calculated", "r2",
                          gain_loss=ExactValue("-40"), gain_loss_currency="EUR",
                          entry_price=RationalAmount.from_decimal("100"), entry_price_currency="EUR",
-                         entry_price_source="calculated", security_wkn="847451"),
+                         entry_price_source="calculated"),
         )
         self.totals = (
             DepotMetricTotal("market_value", "EUR", ExactValue("4200.25"), "incomplete", 2, 1,
@@ -158,7 +159,7 @@ class NeuBestandPageTests(unittest.TestCase):
         self.assertIn('<th scope="col" class="r">Kaufwert</th>', table)
         rows = re.findall(r'<tr data-group="(\d)"( class="group-start")?>.*?data-sort-value="([^"]*)"', table, re.S)
         self.assertEqual([(group, start, name) for group, start, name in rows],
-                         [("0", "", "Zeta AG"), ("1", ' class="group-start"', "Indexfonds"), ("1", "", "Indexfonds")])
+                         [("0", "", "Zeta AG"), ("1", ' class="group-start"', "Indexfonds"), ("1", "", "Rentenfonds")])
         self.assertIn('data-label="Kaufwert" data-sort-value="1234.5"><span class="num ">1.234,50 €</span>', table)
         self.assertIn('data-label="Kaufwert" data-sort-value="3500">', table)
 
@@ -185,6 +186,39 @@ class NeuBestandPageTests(unittest.TestCase):
         self.assertIn("1 Position<", html)
         for key in ("day", "week", "month", "year"):
             self.assertIn(f'name="step" value="{key}"', html)
+
+    def test_same_security_in_two_depots_is_one_row_for_all_depots_and_separate_per_depot(self):
+        """Nutzerwunsch 2. Dezember 2026: „Alle Depots“ fasst ein Wertpapier zusammen; Depotauswahl zeigt nur dessen Teil."""
+        self.items = self.items + (
+            DepotHolding(self.depot_b.account_id, self.instrument.instrument_id, self.as_of, self.as_of,
+                         RationalAmount.from_decimal("1.5"), RationalAmount.from_decimal("1.5"), "reported", "r3",
+                         market_value=ExactValue("1800.75"), market_value_currency="EUR",
+                         purchase_value=ExactValue("1650"), purchase_value_currency="EUR",
+                         gain_loss=ExactValue("150.75"), gain_loss_currency="EUR",
+                         entry_price=RationalAmount.from_decimal("1100"), entry_price_currency="EUR",
+                         entry_price_source="reported", security_wkn="847451"),)
+        response, _core = self._get("/neu/bestand?date=2026-03-31")
+        html = unescape(response.get_data(as_text=True))
+        table = html[html.index('id="nb-holdings-table"'):html.index("</table>")]
+        self.assertEqual(table.count('data-sort-value="Indexfonds"'), 1)
+        self.assertIn('<span class="tags"><span class="chip">Depot A</span><span class="chip">Depot B</span></span>', table)
+        # 3,5 + 1,5 Stück; Werte summiert; Kaufkurs (1000 × 3,5 + 1100 × 1,5) ÷ 5 = 1030, beide belegt.
+        for text in ('data-label="Stücke" data-sort-value="5"', 'data-sort-value="6001">', 'data-sort-value="5150">',
+                     'data-sort-value="851">', 'data-label="Kaufkurs (Bank)" data-sort-value="1030"'):
+            self.assertIn(text, table)
+        self.assertIn("6.001,00\xa0€", table)
+        indexfonds = table[table.index('data-sort-value="Indexfonds"'):]
+        indexfonds = indexfonds[:indexfonds.index("</tr>")]
+        self.assertIn('<span class="sub">Beleg</span>', indexfonds)
+        self.assertIn("2 Positionen", html)
+        self.assertIn("2 Depots", html)
+
+        response, _core = self._get(f"/neu/bestand?date=2026-03-31&depot={self.depot_b.account_id}")
+        table = unescape(response.get_data(as_text=True))
+        table = table[table.index('id="nb-holdings-table"'):table.index("</table>")]
+        self.assertIn('data-label="Stücke" data-sort-value="1.5"', table)
+        self.assertIn('data-label="Kaufkurs (Bank)" data-sort-value="1100"', table)
+        self.assertNotIn('data-sort-value="5"', table)
 
     def test_unknown_depot_shows_error_and_all_depots(self):
         response, core = self._get("/neu/bestand?date=2026-03-31&depot=unbekannt")

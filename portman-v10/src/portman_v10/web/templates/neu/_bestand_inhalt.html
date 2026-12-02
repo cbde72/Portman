@@ -94,7 +94,7 @@
               <span class="ids">
                 <span title="WKN">{{ row.wkn or "WKN –" }}</span><span title="ISIN">{{ row.isin or "ISIN –" }}</span>{% if row.ticker %}<span title="Ticker">{{ row.ticker }}</span>{% endif %}
               </span>
-              {% if not selected %}<span class="tags"><span class="chip">{{ row.depot }}</span></span>{% endif %}
+              {% if not selected %}<span class="tags">{% for depot in row.depots %}<span class="chip">{{ depot }}</span>{% endfor %}</span>{% endif %}
             </span>
           </div></th>
           <td class="r" data-label="Stücke" data-sort-value="{{ row.quantity_sort }}"><span class="num{% if not row.quantity_known %} unknown{% endif %}">{{ row.quantity if row.quantity_known else "unbekannt" }}</span>
