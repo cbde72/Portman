@@ -125,6 +125,7 @@ V10_ADDITIONAL_HANDLERS = frozenset({
     ("baader.pdf", handler_id) for handler_id in (
         "quartalsaufstellung", "jahresdepotauszug", "dividende", "vorabpauschale",
         "depotuebertrag", "wertpapierabrechnung", "periodenkontoauszug", "tageskontoauszug", "kapitalmassnahme", "steuerausgleich",
+        "zero_depotuebersicht",
     )
 }) | frozenset({
     ("user.ing-wertpapiere", handler_id) for handler_id in (
@@ -355,6 +356,10 @@ class PortmanParserAdapter:
             raise ApplicationError(ErrorCode.PARSER_ERROR, "PDF-Textextraktion ist fehlgeschlagen") from error
 
         document = replace(document, document_id=document_id)
+        if document.metadata.get("source_format") == "csv":
+            # Parserauftrag 4.65: Die Ablage speichert unter internem Namen; der zero-Export belegt seinen Stichtag nur im
+            # ursprünglichen Dateinamen.
+            document = replace(document, filename=name)
         preparation_version = document.metadata.get("text_preparation_version")
 
         if not document.pages:
@@ -503,6 +508,10 @@ class PortmanParserAdapter:
                 matches = self.store.match_account_identifier("depot_number", str(bank_name).casefold() if bank_name else None, str(depot_number))
                 if len(matches) == 1:
                     matched_depot = matches[0]
+            elif bank_name:
+                # Parserauftrag 4.65: Export ohne Depotnummer (finanzen.net zero) – nur bei genau einem aktiven Depot mit
+                # Depotnummer dieser Bank automatisch, sonst Auswahl über das Depot beim Import.
+                matched_depot = self._single_bank_depot(str(bank_name))
             if not matched_depot and account_hint and self.store.account_kind(account_hint) == "position":
                 matched_depot = account_hint
             snapshot_as_of = _value(snapshot.as_of.value)
@@ -948,6 +957,18 @@ class PortmanParserAdapter:
                              if line.completeness == "complete" and line.currency == currency and line.value is not None
                              and line.value.text == _exact(opening_amount).text
                              and self.store.account_kind(line.account_id) == "cash"}))
+
+    def _single_bank_depot(self, bank_context: str) -> str | None:
+        """Das einzige aktive Wertpapierdepot mit einer Depotnummer im Kontext dieser Bank, sonst None."""
+        connection = self.store.connect()
+        try:
+            rows = connection.execute(
+                "SELECT DISTINCT a.account_id FROM accounts a JOIN account_identifiers i ON i.account_id=a.account_id "
+                "WHERE a.kind='position' AND a.subtype='depot' AND a.active=1 AND lower(i.identifier_type)='depot_number' "
+                "AND lower(i.context)=lower(?)", (bank_context,)).fetchall()
+        finally:
+            connection.close()
+        return rows[0][0] if len(rows) == 1 else None
 
     def _depot_suggestions(self, bank_context, depot_number) -> tuple[str, ...]:
         """Vorschläge für eine nicht eindeutig zugeordnete comdirect-Depotnummer (nur Vorschlag, keine Zuordnung).

@@ -902,6 +902,35 @@ Zusätzlich aus den 85 eindeutigen Online-Auszügen: 5 werden als `depotauszug` 
 
 **Deka (nur Befund, kein Parserauftrag):** Die 38 Deka-PDFs wurden alle erkannt; Bestandsreports kommen an. Ausschüttung und „Kauf aus Ertrag“ liest der Parser bereits (`DIVIDEND`/`REINVESTMENT`, Geld `EXPECTED`); dass sie nicht gebucht werden, liegt an der fehlenden V10-Freigabe für `user.deka-quartalsbericht/quartalsbericht` und am fehlenden Geldkonto – V10-Entscheidung (V10-140). Kaufkurs/Kaufwert/Wertentwicklung stehen in den Deka-Berichten nicht.
 
+### 4.65 finanzen.net-zero-Depotübersicht (Baader) als CSV-Export (umgesetzt lokal in Parser 0.35.6; Nutzerauftrag 2. Dezember 2026)
+
+**Anlass:** Die Baader-Quartalsaufstellung liefert je Position nur Stück und Kurswert (letzter Report im Arbeitsprofil: alle 14 Positionen ohne Kaufwert, G/V und Einstandskurs). Auf /neu/bestand steht für das zero-Depot daher „nicht belegt“, und der letzte Report liegt mehrere Monate zurück (30. Juni 2026). Der Nutzer hat Webexporte der zero-App „ZERO-pos-TT.MM.JJJJ.csv“ (bisher zwei, Oktober und November 2026). Sie enthalten Kaufkurs, Kaufwert und Erfolg je Position. Bisher erkennt kein Handler diese Dateien.
+
+**Aufbau (lokal geprüft, Werte maskiert):** UTF-8 mit BOM, CRLF, Trennzeichen `;`, deutsches Zahlenformat (Tausenderpunkt, Dezimalkomma; Kaufkurs bis 8 Nachkommastellen), jede Zeile mit abschließendem `;`. Genau eine Kopfzeile, danach je Position eine Zeile, **keine** Summenzeile, **keine** Depotnummer und **kein** Exportdatum im Inhalt. Kopf (15 Spalten):
+
+`Name;ISIN;WKN;Art;Anzahl;Verfügbar;Kaufkurs;Kaufwert;Kurs;Kurszeit;Kursdatum;Wert;Erfolg [%];Erfolg [EUR];Notiz`
+
+`Art` im Korpus: `AKTIE`, `ETF`. Negative Werte mit führendem `-`. Ein getrennter Export `ZERO-pos-krypto-….csv` hat 14 Spalten (ohne WKN, `Art` = `KRYPTO`) und ist **nicht** Teil dieses Auftrags (Baader-Krypto bleibt gesperrt). Der Order-Export `ZERO-orders-….csv` ist ebenfalls nicht Teil des Auftrags.
+
+**Auftrag Parser (neuer Handler, z. B. `baader.pdf`/`zero_depotuebersicht` oder eigenes Modul):**
+1. Erkennung ausschließlich über die exakte Kopfzeile (BOM optional, Groß-/Kleinschreibung der Spaltennamen wie geliefert) und `.csv`-Extraktion (`extract_csv`). Krypto-Kopf (14 Spalten, ohne WKN) wird nicht erkannt.
+2. Je Position: ISIN (Pflicht, gültige Prüfziffer), WKN, Name, Stück = `Anzahl` (nicht `Verfügbar`), Einstandskurs = `Kaufkurs`, Kaufwert = `Kaufwert`, Kurs = `Kurs`, Kursdatum = `Kursdatum`, Kurswert = `Wert`, G/V = `Erfolg [EUR]`, Währung EUR (alle Betragsspalten sind EUR). `Erfolg [%]` wird nicht gelesen (V10 rechnet die Quote selbst). `Art` optional als Hinweis auf die Anlageklasse, keine Pflicht. Fundstelle = Originalzeile. Exakte Dezimalwerte, keine Rundung.
+3. **Stichtag:** Der Inhalt nennt kein Exportdatum. Vorschlag: Datum aus dem Dateinamen `ZERO-pos-TT.MM.JJJJ.csv` (Fundstelle Dateiname); ohne lesbares Datum im Namen kein Bestand (`ZERO_CSV_DATUM_UNBEKANNT`, Fehler). Das Kursdatum je Position bleibt davon getrennt. **Nutzerentscheidung nötig**, ob der Dateiname als Beleg des Stichtags zulässig ist (Alternative: kein Stichtag → kein Report).
+4. **Depot:** Keine Depotnummer im Inhalt. Parser liefert die Depotnummer als unbekannt, Bank „Baader Bank“. Die Zuordnung zum Depot ist V10-Sache (siehe unten); der Parser rät keine Nummer.
+5. **Vollständigkeit:** Es gibt keine Summenzeile. Vorschlag: `COMPLETE` nur, wenn alle Datenzeilen erkannt sind, jede ISIN höchstens einmal vorkommt und je Position die Konsistenzprüfung |Anzahl × Kurs − Wert| ≤ 0,01 EUR sowie |Wert − Kaufwert − Erfolg [EUR]| ≤ 0,01 EUR besteht; Fundstelle = Kopfzeile. Sonst unbekannt mit `ZERO_CSV_ZEILE_UNERKANNT`, `ZERO_CSV_ISIN_DOPPELT` (Fehler, kein Bestand) bzw. `ZERO_CSV_WERT_ABWEICHEND` (Warnung je Position). Lokal nachgerechnet: beide vorhandenen Exporte bestehen in allen Zeilen (Anzahl × Kurs weicht höchstens um 0,005 EUR ab, Wert − Kaufwert − Erfolg exakt 0). **Nutzerentscheidung nötig**, ob ein Export ohne Summenzeile so als vollständig gelten darf (Präzedenz: FNZ-Einzelposition 4.64).
+6. Abweichender Kopf (fehlende Pflichtspalte, andere Spaltenzahl, in Tabellenkalkulation umgespeichert) → `ZERO_CSV_LAYOUT_UNBEKANNT` (Fehler), keine Werte, keine Rekonstruktion.
+7. Tests ausschließlich synthetisch: vollständiger Export mit Aktie und ETF, Bruchstücke mit 3 und 8 Nachkommastellen, negativer Erfolg, Tausenderpunkt, Dateiname ohne Datum, Krypto-Kopf nicht erkannt, doppelte ISIN, verschobene Spalten, Konsistenzabweichung, BOM/CRLF. Korpusvergleich ohne Verschlechterung, JSON-Rundlauf.
+
+**V10 (getrennt, nach Lieferung):** Handler in `REPORT_SNAPSHOT_HANDLERS` aufnehmen; Depotzuordnung ohne Depotnummer festlegen (Vorschlag: genau ein aktives Depot der Bank Baader im Profil → automatisch, sonst Auswahl in der Vorschau); Reportabgleich wie bei ING-/comdirect-CSV (Export zeigt den Stand vor Tagesbuchungen, V10-Regel vom 29. November 2026). Danach zeigt /neu/bestand für das zero-Depot Kaufwert, Kaufkurs und Wertentwicklung zum Exportstichtag; für ältere Stichtage bleibt der Kaufwert unbelegt.
+
+**Nutzerentscheidungen 2. Dezember 2026 („Ja, beide“):** (a) Der Dateiname `ZERO-pos-TT.MM.JJJJ.csv` belegt den Stichtag. (b) Ein Export ohne Summenzeile gilt bei bestandener Zeilenprüfung (Punkt 5) als vollständig.
+
+**Umsetzung Parser 0.35.6 (lokal):** Handler `baader.pdf`/`zero_depotuebersicht`, Modul `plugins/baader_zero_csv.py`; Felder, Stichtag, Vollständigkeit und Hinweise wie oben. Abweichung zu Punkt 6: Da die Erkennung die vollständige Kopfzeile verlangt, wird ein abweichender Kopf nicht erkannt (kein Handler) statt mit `ZERO_CSV_LAYOUT_UNBEKANNT` gemeldet. Fundstelle des Stichtags ist der Dateiname (`source_ref` `filename`). Parsertests 8 (synthetisch), Parsersuite 569 bestanden, Ruff sauber; Details in `PARSERAUFTRAG_STATUS.md` des Parserpakets.
+
+**Umsetzung V10:** `("baader.pdf", "zero_depotuebersicht")` in `REPORT_SNAPSHOT_HANDLERS` und `V10_ADDITIONAL_HANDLERS`. Der Parseradapter übergibt bei CSV-Dokumenten den ursprünglichen Dateinamen (die Ablage speichert unter internem Namen). Depotzuordnung ohne Depotnummer: genau ein aktives Wertpapierdepot mit Depotnummer im Kontext der Bank („baader bank“) → automatisch; bei mehreren bleibt „eindeutige Depotzuordnung fehlt“, Auswahl über das Depot beim Import. Tests `tests/test_zero_depot_csv.py` (4). Lokaler Parser-Pin 0.35.6.
+
+**Messung (Probeimport in eine Kopie des Arbeitsprofils, 2. Dezember 2026):** beide Exporte (Oktober, November 2026) je 14 Positionen vollständig, automatisch dem Baader-Depot zugeordnet, alle Wertpapiere zugeordnet, übernommen. Bestand am Exportstichtag: 14 von 14 Positionen mit Kaufwert und G/V. Abgleich Oktober-Export gegen Vorreport plus Stückbewegungen: 14 von 14 ohne Abweichung; November-Export: 11 ohne, 3 mit Abweichung (letzte Baader-Stückbewegung im Profil 29. September 2026, Oktober-Abrechnungen fehlen im Profil). Krypto-Exporte und Orderliste werden nicht erkannt.
+
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 
 Nach Auswahl eines konkreten Kandidaten:

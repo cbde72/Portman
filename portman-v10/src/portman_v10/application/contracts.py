@@ -21,6 +21,9 @@ REPORT_SNAPSHOT_HANDLERS = frozenset({
     # V10-144: Baader-Quartalsaufstellung und -Jahresdepotauszug (Parser 0.11.1: Depotwert = Positionssumme → COMPLETE).
     ("baader.pdf", "quartalsaufstellung"),
     ("baader.pdf", "jahresdepotauszug"),
+    # Parserauftrag 4.65: finanzen.net-zero-Depotübersicht (CSV, Parser 0.35.6: Zeilenprüfung → COMPLETE, Stichtag aus dem
+    # Dateinamen, ohne Depotnummer).
+    ("baader.pdf", "zero_depotuebersicht"),
     # V10-166: FNZ-Depotauszug nur mit ausdrücklich belegtem Stichtag und bestätigter Gesamtsumme.
     ("fnz.finvesto", "depotauszug"),
     # V10-165: Deka-Quartalsbericht/-Jahresdepotauszug (Parser 4.25: Gesamtwert = Positionssumme → COMPLETE).
