@@ -74,7 +74,8 @@ class NeuBestandPageTests(unittest.TestCase):
             DepotMetricTotal("market_value", "EUR", ExactValue("4200.25"), "incomplete", 2, 1,
                              (self.instrument.instrument_id,)),
             DepotMetricTotal("gain_loss", "EUR", ExactValue("660.25"), "complete", 2, 0),
-            DepotMetricTotal("accrued_interest", None, None, "not_reported", 2, 2),
+            # Ausgewiesene Stückzinsen zeigt die neue Oberfläche nicht (Nutzerentscheidung 2. Dezember 2026).
+            DepotMetricTotal("accrued_interest", "EUR", ExactValue("1.25"), "complete", 2, 0),
         )
 
     def _holdings(self, as_of, account_ids=(), **_kwargs):
@@ -116,7 +117,8 @@ class NeuBestandPageTests(unittest.TestCase):
         self.assertIn("4.200,25\xa0€", totals)
         self.assertIn("ohne 1 Position", totals)
         self.assertIn("+660,25\xa0€", totals)
-        self.assertNotIn("Stückzinsen", totals)  # nicht ausgewiesen: Zeile entfällt
+        self.assertNotIn("Stückzinsen", html)  # neue Oberfläche ohne Stückzinsen
+        self.assertNotIn("1,25", totals)
         self.assertIn("2 Positionen", totals)
         self.assertIn("2 Depots", totals)
 

@@ -96,6 +96,21 @@ class WebDepotsOverviewTests(unittest.TestCase):
         self.assertIn('<small class="depot-fold-count">1 Position</small>', summary_a[:summary_a.index("</summary>")])
         self.assertIn('<small class="depot-fold-count">kein Bestand</small>', summary_b[:summary_b.index("</summary>")])
 
+    def test_accrued_interest_of_exactly_zero_is_hidden_unless_positions_are_missing(self):
+        """Nutzerentscheidung 2. Dezember 2026: Stückzinsen 0 (vollständig belegt) ohne Zeile; mit Lücke bleibt sie."""
+        items = (self._holding(self.depot_a, self.etf, quantity="1", market_value=ExactValue("10"), market_value_currency="EUR"),)
+        cases = (("complete", 0, False), ("incomplete", 1, True))
+        for completeness, unavailable, shown in cases:
+            totals = (DepotMetricTotal("market_value", "EUR", ExactValue("10"), "complete", 1, 0),
+                      DepotMetricTotal("accrued_interest", "EUR", ExactValue("0.00"), completeness, 2, unavailable))
+            with self.subTest(completeness=completeness), patch.object(
+                    SQLiteStore, "get_depot_holdings", side_effect=lambda as_of, account_ids, **_k: DepotHoldings(as_of, 5, items, totals=totals)):
+                html = unescape(self.client.get("/depots?date=2026-03-31", base_url=BASE_URL).get_data(as_text=True))
+            table = html[html.index(f'id="depot-totals-{self.depot_a.account_id}"'):]
+            table = table[:table.index("</table>")]
+            self.assertIn(">Kurswert<", table)
+            self.assertEqual(">Stückzinsen<" in table, shown)
+
     def test_totals_per_depot_and_currency_come_from_core(self):
         """V10-88: Summen nur aus DepotHoldings.totals je Depot; unvollständig/unbekannt ohne Teilbetrag."""
         items = (self._holding(self.depot_a, self.etf, quantity="1", market_value=ExactValue("10"), market_value_currency="EUR"),)

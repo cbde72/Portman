@@ -61,10 +61,11 @@ def money(view: dict | None, *, signed: bool = False) -> dict | None:
 def totals_view(totals, money_view) -> tuple[dict, ...]:
     """Summen je Kennzahl und Währung, wie sie der Kern in ``DepotHoldings.totals`` liefert.
 
-    Nicht ausgewiesene Stückzinsen entfallen (wie auf der bisherigen Seite); Lücken bleiben als Anzahl sichtbar."""
+    Stückzinsen zeigt die neue Oberfläche nicht (Nutzerentscheidung 2. Dezember 2026); nicht ausgewiesene Summen
+    entfallen, Lücken bleiben als Anzahl sichtbar."""
     rows = []
     for total in totals:
-        if total.completeness == "not_reported":
+        if total.completeness == "not_reported" or total.metric == "accrued_interest":
             continue
         signed = total.metric == "gain_loss"
         rows.append({

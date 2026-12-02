@@ -4005,6 +4005,11 @@ def create_app(
             # Nicht ausgewiesene Stückzinsen (Aktien, ETFs) sind keine Lücke: Zeile entfällt (29.11.2026).
             if total.metric == "accrued_interest" and total.completeness == "not_reported":
                 continue
+            # Vollständig belegte Stückzinsen von genau 0 ausblenden (Nutzerentscheidung 2. Dezember 2026);
+            # bei Lücken bleibt die Zeile, damit die fehlenden Positionen sichtbar sind.
+            if (total.metric == "accrued_interest" and total.amount is not None and not total.unavailable_count
+                    and Decimal(total.amount.text) == 0):
+                continue
             gaps = []
             for instrument_id in getattr(total, "unavailable_instrument_ids", ()):
                 holding = by_instrument.get(instrument_id)
