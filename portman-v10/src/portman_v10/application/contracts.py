@@ -1760,12 +1760,25 @@ class DepotMetricTotal:
 
 
 @dataclass(frozen=True, slots=True)
+class DepotReturnTotal:
+    """Wertentwicklung in Prozent je Währung = Summe G/V ÷ Summe Kaufwert laut Report (Nutzerwunsch 2. Dezember 2026).
+
+    Nur wenn beide Summen vollständig sind und dieselben Positionen umfassen; sonst ratio None (unbekannt, nicht 0).
+    ratio ist der exakte Bruch (0,29 = 29 %)."""
+    currency: str
+    ratio: RationalAmount | None
+    holding_count: int
+    unavailable_count: int
+
+
+@dataclass(frozen=True, slots=True)
 class DepotHoldings:
     as_of: date
     data_revision: int
     items: tuple[DepotHolding, ...]
     report_history: tuple["DepotReportReconciliation", ...] = ()
     totals: tuple[DepotMetricTotal, ...] = ()
+    returns: tuple[DepotReturnTotal, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

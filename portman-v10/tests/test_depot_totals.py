@@ -2,7 +2,8 @@ from datetime import date
 import unittest
 
 from portman_v10.application.contracts import DepotHolding
-from portman_v10.application.depot_totals import depot_metric_totals
+from portman_v10.application.depot_totals import depot_metric_totals, depot_return_totals
+from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue
 
 
@@ -75,3 +76,37 @@ class DepotTotalsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DepotReturnTotalsTests(unittest.TestCase):
+    """Nutzerwunsch 2. Dezember 2026: Wertentwicklung in % = Summe G/V ÷ Summe Kaufwert laut Report."""
+
+    def test_ratio_is_exact_per_currency_over_identical_positions(self):
+        returns = depot_return_totals((
+            holding("a", purchase="100", purchase_currency="EUR", gain="30", gain_currency="EUR"),
+            holding("a", purchase="100", purchase_currency="EUR", gain="30", gain_currency="EUR"),  # zweites Depot
+            holding("b", purchase="100", purchase_currency="EUR", gain="-10", gain_currency="EUR"),
+            holding("u", purchase="50", purchase_currency="USD", gain="5", gain_currency="USD"),
+            holding("none"),  # nichts ausgewiesen: zählt nicht
+        ))
+        values = {item.currency: item for item in returns}
+        self.assertEqual(values["EUR"].ratio, RationalAmount.from_decimal("50") / RationalAmount.from_decimal("300"))
+        self.assertEqual((values["EUR"].holding_count, values["EUR"].unavailable_count), (3, 0))
+        self.assertEqual(values["USD"].ratio, RationalAmount.from_decimal("0.1"))
+        self.assertEqual(set(values), {"EUR", "USD"})
+
+    def test_missing_or_mismatched_values_and_zero_purchase_give_unknown_not_zero(self):
+        cases = {
+            "gain fehlt": (holding("a", purchase="100", purchase_currency="EUR", gain="5", gain_currency="EUR"),
+                           holding("b", purchase="100", purchase_currency="EUR")),
+            "Kaufwert fehlt": (holding("a", purchase="100", purchase_currency="EUR", gain="5", gain_currency="EUR"),
+                               holding("b", gain="3", gain_currency="EUR")),
+            "Währung abweichend": (holding("a", purchase="100", purchase_currency="EUR", gain="5", gain_currency="USD"),),
+            "Kaufwert 0": (holding("a", purchase="0", purchase_currency="EUR", gain="5", gain_currency="EUR"),),
+        }
+        for label, holdings in cases.items():
+            with self.subTest(label):
+                eur = next(item for item in depot_return_totals(holdings) if item.currency == "EUR")
+                self.assertIsNone(eur.ratio)
+        eur = next(item for item in depot_return_totals(cases["gain fehlt"]) if item.currency == "EUR")
+        self.assertEqual((eur.holding_count, eur.unavailable_count), (2, 1))

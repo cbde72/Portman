@@ -104,12 +104,21 @@
               const numeric = known.length > 0 && known.every((item) => isDecimal(item.key));
               const sign = direction === 'ascending' ? 1 : -1;
               rows.sort((left, right) => {
+                // Gruppen (z. B. Aktien vor ETF/Sonstigen) bleiben bestehen; sortiert wird innerhalb.
+                const group = (left.row.dataset.group || '').localeCompare(right.row.dataset.group || '');
+                if (group) return group;
                 const a = left.key, b = right.key;
                 if ((a === '') !== (b === '')) return a === '' ? 1 : -1;
                 const result = a === '' ? 0 : (numeric ? compareDecimal(a, b) : a.localeCompare(b, 'de', { numeric: true, sensitivity: 'base' }));
                 return sign * result || (left.row.dataset.sortIndex - right.row.dataset.sortIndex);
               });
-              for (const item of rows) body.append(item.row);
+              let previous = null;
+              for (const item of rows) {
+                const group = item.row.dataset.group;
+                item.row.classList.toggle('group-start', previous !== null && group !== previous);
+                previous = group;
+                body.append(item.row);
+              }
             });
           });
         }

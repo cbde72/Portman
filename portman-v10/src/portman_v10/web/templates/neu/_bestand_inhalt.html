@@ -67,7 +67,7 @@
     <dl class="kpis" id="nb-totals">
       {% for total in others %}<div class="kpi">
         <dt>{{ total.label }}</dt>
-        <dd>{{ amount(total.amount, "pill" if total.metric == "gain_loss" else "") }} {{ gap_note(total) }}</dd>
+        <dd>{{ amount(total.amount, "pill" if total.metric == "gain_loss" else "") }}{% if total.percent %} <span class="kpi-percent" title="Summe Wertentwicklung ÷ Summe Kaufwert laut Report">{{ amount(total.percent, "pill") }}</span>{% endif %} {{ gap_note(total) }}</dd>
       </div>{% endfor %}
     </dl>
     {% endif %}
@@ -81,12 +81,12 @@
         <th scope="col">Wertpapier</th>
         <th scope="col" class="r">Stücke</th>
         <th scope="col" class="r">Kaufkurs (Bank)</th>
-        <th scope="col" class="r">Kaufkurs aus Belegen</th>
+        <th scope="col" class="r">Kaufwert</th>
         <th scope="col" class="r">Kurswert</th>
         <th scope="col" class="r">Wertentwicklung</th>
       </tr></thead>
       <tbody>
-        {% for row in rows %}<tr>
+        {% for row in rows %}<tr data-group="{{ row.group }}"{% if not loop.first and row.group != loop.previtem.group %} class="group-start"{% endif %}>
           <th scope="row" class="sec-cell" data-sort-value="{{ row.name }}"><div class="security">
             <span class="mark" aria-hidden="true"><span class="monogram">{{ initials(row.name) }}</span>{% if row.logo_url and logos_enabled %}<img class="logo" src="{{ row.logo_url }}" alt="" width="36" height="36" loading="lazy">{% endif %}</span>
             <span class="security-text">
@@ -103,18 +103,14 @@
             {% if row.entry_price and row.entry_price_source %}<span class="sub">{{ "Beleg" if row.entry_price_source == "reported" else "berechnet" }}</span>{% endif %}
             {% if row.entry_basis %}<span class="sub">{% if row.entry_document_url %}<a href="{{ row.entry_document_url }}">{{ row.entry_basis }}</a>{% else %}{{ row.entry_basis }}{% endif %}</span>{% endif %}
           </td>
-          <td class="r" data-label="Kaufkurs aus Belegen" data-sort-value="{{ row.document_entry_price.sort if row.document_entry_price else '' }}">
-            {% if row.document_entry_price %}{{ amount(row.document_entry_price) }}<span class="sub">Differenz {{ amount(row.entry_price_difference) }}</span>
-            {% elif row.entry_price and row.entry_price_source == "reported" %}<span class="num unknown" title="Kosten einer Tranche unbekannt, keine Kaufbelege oder Stückzahl am Bezugstag abweichend">nicht vergleichbar</span>
-            {% else %}<span class="num unknown">–</span>{% endif %}
-          </td>
+          <td class="r" data-label="Kaufwert" data-sort-value="{{ row.purchase_value.sort if row.purchase_value else '' }}">{{ amount(row.purchase_value) }}</td>
           <td class="r strong" data-label="Kurswert" data-sort-value="{{ row.market_value.sort if row.market_value else '' }}">{{ amount(row.market_value) }}</td>
           <td class="r" data-label="Wertentwicklung" data-sort-value="{{ row.gain_loss.sort if row.gain_loss else '' }}">{{ amount(row.gain_loss, "pill") }}</td>
         </tr>{% endfor %}
       </tbody>
     </table>
   </section>
-  <p class="footnote">Kurswert und Wertentwicklung stammen aus dem verfügbaren Finanzreport zum Bestand; fehlende Werte bleiben unbekannt (–). Kaufkurs (Bank): belegter oder aus Kaufwert und Stückzahl berechneter Einstandskurs. Kaufkurs aus Belegen: Restkosten der offenen Tranchen ohne Gebühren je Stück (FIFO) zum Stand des Bank-Einstands; Differenz = Bank minus Belege. „≈“ kennzeichnet gerundete Anzeige, der exakte Wert steht im Tooltip. Klick auf einen Spaltenkopf sortiert, erneuter Klick kehrt die Richtung um; unbekannte Werte stehen am Ende. Pfeiltasten ← → blättern.</p>
+  <p class="footnote">Kurswert und Wertentwicklung stammen aus dem verfügbaren Finanzreport zum Bestand; fehlende Werte bleiben unbekannt (–). Kaufkurs (Bank): belegter oder aus Kaufwert und Stückzahl berechneter Einstandskurs. „≈“ kennzeichnet gerundete Anzeige, der exakte Wert steht im Tooltip. Aktien stehen vor ETF und sonstigen Wertpapieren (Trennlinie); Klick auf einen Spaltenkopf sortiert innerhalb dieser Gruppen, erneuter Klick kehrt die Richtung um; unbekannte Werte stehen am Ende. Pfeiltasten ← → blättern.</p>
   {% elif not error %}
   <div class="card empty" id="nb-empty">
     <p class="empty-title">Kein Bestand</p>

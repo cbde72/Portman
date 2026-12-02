@@ -1,5 +1,6 @@
 """Exakte, währungsgetrennte Summen für belegte Depotwerte."""
-from portman_v10.application.contracts import DepotHolding, DepotMetricTotal
+from portman_v10.application.contracts import DepotHolding, DepotMetricTotal, DepotReturnTotal
+from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue, sum_decimal_text
 
 
@@ -41,3 +42,30 @@ def depot_metric_totals(holdings: tuple[DepotHolding, ...]) -> tuple[DepotMetric
             totals.append(DepotMetricTotal(metric, currency, amount, completeness, len(values), len(unavailable),
                                            tuple(dict.fromkeys(holding.instrument_id for holding in unavailable))))
     return tuple(totals)
+
+
+def depot_return_totals(holdings: tuple[DepotHolding, ...]) -> tuple[DepotReturnTotal, ...]:
+    """Wertentwicklung in Prozent je Währung: Summe G/V ÷ Summe Kaufwert laut Report, exakt als Bruch.
+
+    Eine Position zählt zur Währung, wenn G/V oder Kaufwert in ihr ausgewiesen ist. Fehlt bei einer solchen Position
+    einer der beiden Werte oder weicht die Währung ab, bleibt die Rendite unbekannt (None), statt ungleiche Mengen zu
+    teilen. Kaufwert 0 ergibt ebenfalls None. Positionen ohne beide Werte (nicht ausgewiesen) zählen nicht."""
+    groups: dict[str, list[DepotHolding]] = {}
+    for holding in holdings:
+        currencies = {holding.gain_loss_currency, holding.purchase_value_currency}
+        for currency in sorted(value for value in currencies if value and value.strip()):
+            groups.setdefault(currency, []).append(holding)
+    returns = []
+    for currency in sorted(groups):
+        members = groups[currency]
+        unavailable = [holding for holding in members
+                       if holding.gain_loss is None or holding.purchase_value is None
+                       or holding.gain_loss_currency != currency or holding.purchase_value_currency != currency]
+        ratio = None
+        if not unavailable:
+            purchase = RationalAmount.from_decimal(sum_decimal_text([holding.purchase_value.text for holding in members]))
+            if purchase.numerator != 0:
+                gain = RationalAmount.from_decimal(sum_decimal_text([holding.gain_loss.text for holding in members]))
+                ratio = gain / purchase
+        returns.append(DepotReturnTotal(currency, ratio, len(members), len(unavailable)))
+    return tuple(returns)

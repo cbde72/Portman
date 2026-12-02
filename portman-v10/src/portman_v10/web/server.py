@@ -3708,8 +3708,17 @@ def create_app(
         totals = ()
         if not report["error"] and report["available"]:
             # Derselbe Kernabruf wie für die Positionen (Anfragespeicher), kein zweiter Datenbankzugriff.
-            totals = neu_view.totals_view(cached_depot_holdings(as_of, selected_ids, False, False).totals, _money_view)
+            holdings = cached_depot_holdings(as_of, selected_ids, False, False)
+            totals = neu_view.totals_view(holdings.totals, _money_view, getattr(holdings, "returns", ()))
+        # Aktien zuerst, danach ETF und Sonstige (Nutzerwunsch 2. Dezember 2026); innerhalb bleibt die Kernreihenfolge.
+        masters = _request_memo("instrument_masters", None,
+                                lambda: {item.instrument_id: item for item in all_pages(workflow.list_instruments)})
+
+        def holding_group(instrument_id) -> int:
+            master = masters.get(instrument_id)
+            return 0 if master is not None and master.asset_type == "stock" else 1
         rows = tuple({
+            "group": holding_group(row["instrument_id"]),
             "depot": row["account"], "name": row["instrument"], "wkn": row["wkn"], "isin": row["isin"],
             "ticker": row["ticker"],
             "instrument_url": url_for("instrument_detail", instrument_id=row["instrument_id"], date=as_of.isoformat()),
@@ -3719,13 +3728,13 @@ def create_app(
             "quantity_known": row["current"] != "Unbekannt",
             "quantity_sort": neu_view.sort_value(None if row["current"] == "Unbekannt" else row["current"]),
             "market_value": neu_view.money(row["market_value"]),
+            "purchase_value": neu_view.money(row["purchase_value"]),
             "entry_price": neu_view.money(row["entry_price"]), "entry_price_source": row["entry_price_source"],
             "entry_basis": row["entry_basis"], "entry_document_url": row["entry_document_url"],
-            "document_entry_price": neu_view.money(row["document_entry_price"]),
-            "entry_price_difference": neu_view.money(row["entry_price_difference"], signed=True),
             "gain_loss": neu_view.money(row["gain_loss"], signed=True),
             "status_code": row["status_code"], "status": row["status"], "report_as_of": row["report_as_of"],
         } for row in report["rows"])
+        rows = tuple(sorted(rows, key=lambda row: row["group"]))  # stabil: Reihenfolge je Gruppe bleibt
         selected = next((item for item in depots if item.account_id == requested_depot), None)
         response = make_response(render_template(
             "neu/_bestand_inhalt.html" if partial else "neu/bestand.html",

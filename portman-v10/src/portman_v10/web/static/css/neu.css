@@ -183,6 +183,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .holdings tbody tr + tr > * { border-top: 1px solid var(--border); }
 .holdings tbody tr:hover > * { background: color-mix(in srgb, var(--surface-2) 60%, transparent); }
 .holdings .r { text-align: right; }
+.holdings tbody tr.group-start > * { border-top: 2px solid var(--text-3); }
 .holdings .sort-header { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
 .holdings .sort-header:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
 .holdings .sort-header::after { content: "↕"; opacity: .35; font-size: 11px; }
@@ -234,6 +235,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   .holdings tbody tr { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; padding: 14px; margin-bottom: 10px;
     background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
   .holdings tbody tr > * { padding: 0; border: 0 !important; background: none !important; }
+  .holdings tbody tr.group-start { margin-top: 22px; position: relative; }
+  .holdings tbody tr.group-start::before { content: ""; position: absolute; left: 0; right: 0; top: -13px; border-top: 2px solid var(--text-3); }
   .holdings .sec-cell { grid-column: 1 / -1; }
   .holdings .security { min-width: 0; }
   .holdings td.r { text-align: left; }

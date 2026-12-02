@@ -68,7 +68,18 @@ def money(view: dict | None, *, signed: bool = False) -> dict | None:
             "title": view.get("title")}
 
 
-def totals_view(totals, money_view) -> tuple[dict, ...]:
+def percent_view(ratio) -> dict | None:
+    """Exakter Bruch des Kerns (0,29 = 29 %) als „+29,00 %“; nur Darstellung, auf zwei Stellen gerundet."""
+    if ratio is None:
+        return None
+    text = (ratio * type(ratio)(100)).display(2)
+    zero = not text.lstrip("-").replace("0", "").replace(".", "")
+    tone = "" if zero else ("negative" if text.startswith("-") else "positive")
+    return {"text": de_number(text, min_decimals=2, signed=True), "currency": "%", "tone": tone, "title": None,
+            "sort": text}
+
+
+def totals_view(totals, money_view, returns=()) -> tuple[dict, ...]:
     """Summen je Kennzahl und Währung, wie sie der Kern in ``DepotHoldings.totals`` liefert.
 
     Stückzinsen zeigt die neue Oberfläche nicht (Nutzerentscheidung 2. Dezember 2026); nicht ausgewiesene Summen
@@ -78,7 +89,12 @@ def totals_view(totals, money_view) -> tuple[dict, ...]:
         if total.completeness == "not_reported" or total.metric == "accrued_interest":
             continue
         signed = total.metric == "gain_loss"
+        percent = None
+        if total.metric == "gain_loss" and total.currency:
+            # Wertentwicklung in % aus dem Kern (DepotHoldings.returns); unbekannt bleibt leer.
+            percent = next((percent_view(item.ratio) for item in returns if item.currency == total.currency), None)
         rows.append({
+            "percent": percent,
             "metric": total.metric, "label": TOTAL_LABELS.get(total.metric, total.metric),
             "amount": money(money_view(total.amount, total.currency, signed=signed), signed=signed),
             "currency_known": total.currency is not None,

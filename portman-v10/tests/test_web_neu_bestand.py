@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from portman_v10.application.contracts import (
-    AccountInput, DepotHolding, DepotHoldings, DepotMetricTotal, InstrumentIdentifier, InstrumentInput,
+    AccountInput, DepotHolding, DepotHoldings, DepotMetricTotal, DepotReturnTotal, InstrumentIdentifier, InstrumentInput,
 )
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue
@@ -88,7 +88,8 @@ class NeuBestandPageTests(unittest.TestCase):
 
     def _holdings(self, as_of, account_ids=(), **_kwargs):
         items = tuple(item for item in self.items if not account_ids or item.account_id in account_ids)
-        return DepotHoldings(as_of, 4, items, totals=self.totals if not account_ids else ())
+        return DepotHoldings(as_of, 4, items, totals=self.totals if not account_ids else (),
+                             returns=getattr(self, "returns", ()) if not account_ids else ())
 
     def _get(self, url, headers=None):
         with patch.object(SQLiteStore, "get_depot_holdings", side_effect=self._holdings) as core:
@@ -107,8 +108,9 @@ class NeuBestandPageTests(unittest.TestCase):
         self.assertIs(core.call_args.kwargs["include_history"], False)
         self.assertIs(core.call_args.kwargs["include_closed"], False)
         table = html[html.index('id="nb-holdings-table"'):html.index("</table>")]
-        for label in ("Stücke", "Kaufkurs (Bank)", "Kaufkurs aus Belegen", "Kurswert", "Wertentwicklung"):
+        for label in ("Stücke", "Kaufkurs (Bank)", "Kurswert", "Wertentwicklung"):
             self.assertIn(label, table)
+        self.assertNotIn("Kaufkurs aus Belegen", html)
         self.assertRegex(table, r'<a class="security-name" href="/instruments/[^"]+\?date=2026-03-31">Indexfonds</a>')
         for text in ("847451", "DE0008474511", "ETF1 (XETR)", "3,5", "4.200,25&nbsp;€", "1.000,00&nbsp;€",
                      "+700,25&nbsp;€", "−40,00&nbsp;€", "Depot A", "Depot B"):
@@ -142,6 +144,34 @@ class NeuBestandPageTests(unittest.TestCase):
                               ("Wertentwicklung", ("700.25", "-40")), ("Kaufkurs (Bank)", ("1000", "100"))):
             found = re.findall(rf'data-label="{re.escape(label)}" data-sort-value="([^"]*)"', table)
             self.assertCountEqual(found, values, label)
+
+    def test_stocks_come_first_with_separator_and_purchase_value_column(self):
+        """Nutzerwunsch 2. Dezember 2026: Aktien vor ETF/Sonstigen mit Trennlinie; Spalte Kaufwert aus dem Kern."""
+        stock = self.store.save_instrument(InstrumentInput("Zeta AG", "stock", isin="DE0007164600"), None)
+        self.items = self.items + (
+            DepotHolding(self.depot_a.account_id, stock.instrument_id, self.as_of, self.as_of,
+                         RationalAmount.from_decimal("10"), RationalAmount.from_decimal("10"), "reported", "r3",
+                         purchase_value=ExactValue("1234.5"), purchase_value_currency="EUR"),)
+        response, _core = self._get("/neu/bestand?date=2026-03-31")
+        table = unescape(response.get_data(as_text=True))
+        table = table[table.index('id="nb-holdings-table"'):table.index("</table>")]
+        self.assertIn('<th scope="col" class="r">Kaufwert</th>', table)
+        rows = re.findall(r'<tr data-group="(\d)"( class="group-start")?>.*?data-sort-value="([^"]*)"', table, re.S)
+        self.assertEqual([(group, start, name) for group, start, name in rows],
+                         [("0", "", "Zeta AG"), ("1", ' class="group-start"', "Indexfonds"), ("1", "", "Indexfonds")])
+        self.assertIn('data-label="Kaufwert" data-sort-value="1234.5"><span class="num ">1.234,50 €</span>', table)
+        self.assertIn('data-label="Kaufwert" data-sort-value="3500">', table)
+
+    def test_gain_loss_tile_shows_percentage_from_core_and_nothing_when_unknown(self):
+        """Nutzerwunsch 2. Dezember 2026: neben der Wertentwicklung deren Prozentwert aus DepotHoldings.returns."""
+        self.returns = (DepotReturnTotal("EUR", RationalAmount.from_decimal("660.25") / RationalAmount.from_decimal("2300"), 2, 0),)
+        response, _core = self._get("/neu/bestand?date=2026-03-31")
+        kpis = unescape(response.get_data(as_text=True))
+        kpis = kpis[kpis.index('id="nb-totals"'):kpis.index("</dl>")]
+        self.assertIn('<span class="num tone-positive pill">+28,71 %</span>', kpis)  # 660,25 ÷ 2.300 = 28,706… %
+        self.returns = (DepotReturnTotal("EUR", None, 2, 1),)
+        response, _core = self._get("/neu/bestand?date=2026-03-31")
+        self.assertNotIn("%</span>", response.get_data(as_text=True))
 
     def test_depot_selector_marks_deactivated_depot_and_filters_core_call(self):
         response, core = self._get(f"/neu/bestand?date=2026-03-31&depot={self.depot_a.account_id}")
@@ -188,21 +218,14 @@ class NeuBestandPageTests(unittest.TestCase):
         self.assertEqual(core.call_args.args[0], date.today())
         self.assertIn("step=month", response.headers["HX-Push-Url"])
 
-    def test_documented_entry_price_and_difference_from_core(self):
+    def test_documented_entry_price_is_not_shown(self):
         self.items = (replace(self.items[0], document_entry_price=RationalAmount(2999, 3),
                               document_entry_price_currency="EUR", entry_price_difference=RationalAmount(1, 3)),
                       self.items[1])
         response, _ = self._get("/neu/bestand?date=2026-03-31")
-        table = unescape(response.get_data(as_text=True))
-        table = table[table.index('id="nb-holdings-table"'):table.index("</table>")]
-        self.assertIn("≈ 999,6667\xa0€", table)
-        self.assertIn("Differenz", table)
-        self.assertIn("≈ +0,3333 €", table)
-        self.assertIn('title="exakt 1/3"', table)
-
-    def test_reported_entry_price_without_documents_is_not_comparable(self):
-        response, _ = self._get(f"/neu/bestand?date=2026-03-31&depot={self.depot_a.account_id}")
-        self.assertIn("nicht vergleichbar", unescape(response.get_data(as_text=True)))
+        html = unescape(response.get_data(as_text=True))
+        for text in ("999,6667", "Differenz", "nicht vergleichbar"):
+            self.assertNotIn(text, html)
 
     def test_empty_depot_shows_empty_state(self):
         self.items = ()

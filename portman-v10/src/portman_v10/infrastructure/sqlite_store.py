@@ -44,7 +44,7 @@ from portman_v10.application.contracts import (
     RecurringSuggestion,
     AuditChange, AuditPage, ChangeFeedItem, ChangeFeedPage,
 )
-from portman_v10.application.depot_totals import depot_metric_totals
+from portman_v10.application.depot_totals import depot_metric_totals, depot_return_totals
 from portman_v10.application.exporting import BALANCE_FIELDS, TRANSACTION_FIELDS, export_cursor, render_export_page
 from portman_v10.application.recurring import CashOccurrence, detect_recurring
 
@@ -8790,7 +8790,7 @@ class SQLiteStore:
                 items = [item for item in items if item.current_quantity is None or item.current_quantity != RationalAmount(0)]
             if not include_history:
                 holdings = tuple(items)
-                return DepotHoldings(as_of, revision, holdings, (), depot_metric_totals(holdings))
+                return DepotHoldings(as_of, revision, holdings, (), depot_metric_totals(holdings), depot_return_totals(holdings))
             history_params = [as_of.isoformat()]
             history_filter = ""
             if account_ids:
@@ -8856,7 +8856,8 @@ class SQLiteStore:
                     date.fromisoformat(prior_day) if prior_day else None, prior_quantity, booked, count, window_bookings,
                 ))
             holdings = tuple(items)
-            return DepotHoldings(as_of, revision, holdings, tuple(report_history), depot_metric_totals(holdings))
+            return DepotHoldings(as_of, revision, holdings, tuple(report_history), depot_metric_totals(holdings),
+                                 depot_return_totals(holdings))
         finally:
             connection.close()
 
