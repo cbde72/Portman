@@ -1,2 +1,2 @@
 # Lokales ParserLab-Wheel mit FNZ-Ausführungskurs.
-portman-parsers @ file:///C:/Users/chris/Desktop/programming/PortmanParserLab/portman-parsers/dist/portman_parsers-0.35.4-py3-none-any.whl
+portman-parsers @ file:///C:/Users/chris/Desktop/programming/PortmanParserLab/portman-parsers/dist/portman_parsers-0.35.5-py3-none-any.whl
