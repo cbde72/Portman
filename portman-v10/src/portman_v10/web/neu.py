@@ -48,12 +48,22 @@ def de_number(text: str | None, *, min_decimals: int = 0, signed: bool = False) 
     return prefix + sign + ".".join(groups) + ("," + fraction if fraction else "")
 
 
+def sort_value(text: str | None) -> str:
+    """Sortierwert für die Spaltensortierung im Browser: kanonischer Dezimaltext (bei „≈“ der gerundete Anzeigewert);
+    unbekannt oder Bruch = leer (steht beim Sortieren am Ende). Nur Anzeigereihenfolge, keine Rechnung."""
+    if text is None:
+        return ""
+    text = text.removeprefix("≈ ")
+    whole, _, fraction = text.lstrip("+-").partition(".")
+    return text if whole.isdigit() and (not fraction or fraction.isdigit()) else ""
+
+
 def money(view: dict | None, *, signed: bool = False) -> dict | None:
     """Betragsansicht des Servers (text/currency/tone/title) in deutscher Schreibweise mit Währungszeichen."""
     if not view:
         return None
     currency = view.get("currency") or ""
-    return {"text": de_number(view["text"], min_decimals=2, signed=signed),
+    return {"text": de_number(view["text"], min_decimals=2, signed=signed), "sort": sort_value(view["text"]),
             "currency": CURRENCY_SYMBOLS.get(currency, currency), "tone": view.get("tone") or "",
             "title": view.get("title")}
 

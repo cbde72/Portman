@@ -3717,6 +3717,7 @@ def create_app(
                          if normalize_isin(row["isin"]) else None),
             "quantity": neu_view.de_number(None if row["current"] == "Unbekannt" else row["current"]),
             "quantity_known": row["current"] != "Unbekannt",
+            "quantity_sort": neu_view.sort_value(None if row["current"] == "Unbekannt" else row["current"]),
             "market_value": neu_view.money(row["market_value"]),
             "entry_price": neu_view.money(row["entry_price"]), "entry_price_source": row["entry_price_source"],
             "entry_basis": row["entry_basis"], "entry_document_url": row["entry_document_url"],

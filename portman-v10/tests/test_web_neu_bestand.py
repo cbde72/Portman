@@ -15,7 +15,7 @@ from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
-from portman_v10.web.neu import de_number
+from portman_v10.web.neu import de_number, sort_value
 from portman_v10.web.server import create_app
 
 
@@ -36,6 +36,14 @@ class GermanNumberTests(unittest.TestCase):
     def test_unknown_is_not_zero(self):
         self.assertEqual(de_number(None), "–")
         self.assertEqual(de_number("Unbekannt"), "–")
+
+    def test_sort_value_is_canonical_decimal_and_unknown_is_empty(self):
+        """Spaltensortierung: Sortierwert ist der kanonische Dezimaltext; unbekannt/Bruch leer (steht am Ende)."""
+        self.assertEqual(sort_value("-1234.5"), "-1234.5")
+        self.assertEqual(sort_value("≈ 99.6667"), "99.6667")
+        self.assertEqual(sort_value("+70.25"), "+70.25")
+        for value in (None, "Unbekannt", "1/3", ""):
+            self.assertEqual(sort_value(value), "")
 
 
 class NeuBestandPageTests(unittest.TestCase):
@@ -112,7 +120,7 @@ class NeuBestandPageTests(unittest.TestCase):
         # Kennzeichnung steht unter der Stückzahl, nicht in der Wertpapierspalte (Nutzerwunsch 2. Dezember 2026).
         for cell in re.findall(r'<th scope="row" class="sec-cell">.*?</th>', table, re.S):
             self.assertNotIn("berechnet", cell)
-        self.assertRegex(table, r'data-label="Stücke">.*?</span>\s*<span class="sub" title="Stand des Reports: [^"]*">berechnet</span>')
+        self.assertRegex(table, r'data-label="Stücke"[^>]*>.*?</span>\s*<span class="sub" title="Stand des Reports: [^"]*">berechnet</span>')
         totals = html[html.index('class="hero card"'):html.index("</section>")]
         self.assertIn("4.200,25\xa0€", totals)
         self.assertIn("ohne 1 Position", totals)
@@ -121,6 +129,19 @@ class NeuBestandPageTests(unittest.TestCase):
         self.assertNotIn("1,25", totals)
         self.assertIn("2 Positionen", totals)
         self.assertIn("2 Depots", totals)
+
+    def test_position_table_is_sortable_with_machine_readable_sort_values(self):
+        """Klick auf Spaltenkopf sortiert im Browser; Sortierwerte kommen exakt vom Server, unbekannt bleibt leer."""
+        response, _core = self._get("/neu/bestand?date=2026-03-31")
+        html = unescape(response.get_data(as_text=True))
+        self.assertIn('id="nb-holdings-table" data-sortable', html)
+        self.assertIn("const enhanceTables", html)
+        table = html[html.index('id="nb-holdings-table"'):html.index("</table>")]
+        self.assertIn('class="sec-cell" data-sort-value="Indexfonds"', table)
+        for label, values in (("Stücke", ("3.5", "2")), ("Kurswert", ("4200.25", "")),
+                              ("Wertentwicklung", ("700.25", "-40")), ("Kaufkurs (Bank)", ("1000", "100"))):
+            found = re.findall(rf'data-label="{re.escape(label)}" data-sort-value="([^"]*)"', table)
+            self.assertCountEqual(found, values, label)
 
     def test_depot_selector_marks_deactivated_depot_and_filters_core_call(self):
         response, core = self._get(f"/neu/bestand?date=2026-03-31&depot={self.depot_a.account_id}")
