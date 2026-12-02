@@ -63,6 +63,13 @@ POSITION_ROW_VERTICAL = re.compile(
     r"(?P<value_int>\d[\d.]*)\s*\n\s*,(?P<value_dec>\d+)\s+EUR\s*$")
 TOTAL = re.compile(r"Depotgesamtwert\s*(?P<amount>" + MONEY + r")\s*(?P<currency>[A-Z]{3})", re.I)
 REPORT_AS_OF = re.compile(r"(?im)^\s*(?:Depotauszug\s+(?:per|zum|vom)|Depotbestand\s+(?:per|zum)|Stichtag\s*:?)\s*(?P<date>" + DATE + r")\s*$")
+# 4.64: Quartalsdepotauszüge (ebase/FNZ) nennen nur den Berichtszeitraum; Stichtag ist das Bis-Datum.
+# \s+ deckt auch die wortweise zerlegte Textlage (2026) ab.
+FEE_SALE = re.compile(r"Entgeltbelastung\s+(?P<sale>Verkauf\s*" + MONEY + r"\s*[A-Z]{3})", re.I)
+SECTION_END = re.compile(r"F.r\s+die\s+im\s+Depot\s+verbuchten|Depotauszug-Nr\.", re.I)
+# VL-Sperrhinweis im Bestandsabschnitt: keine Position, keine eigene Menge.
+VL_LOCK = re.compile(r"Bis\s+" + DATE + r"\s+sind\s+" + NUM + r"\s+Anteile\s+gem..\s+Verm.gensbildungsgesetz\s+gesperrt\.?", re.I)
+REPORT_PERIOD = re.compile(r"f.r\s+den\s+Zeitraum\s+vom\s+(?P<start>" + DATE + r")\s+bis\s+(?P<date>" + DATE + r")", re.I)
 POSITION_LIKE = re.compile(r"(?m)^\s*\d{2}\b[^\n]*")
 FNZ_TAX_YEAR = re.compile(
     r"(?:Steuerbescheinigung\s+(?:für\s+(?:das\s+)?Kalenderjahr\s+)?|Kalenderjahr\s+|"
@@ -158,7 +165,7 @@ class FnzFinvestoPlugin:
                       depot_type=FieldValue.manual(DepotType.WERTPAPIER))
         snapshot, snapshot_issues = None, ()
         if detection.handler_id == "depotauszug":
-            as_of_match = REPORT_AS_OF.search(document.text)
+            as_of_match = REPORT_AS_OF.search(document.text) or REPORT_PERIOD.search(document.text)
             if as_of_match is None:
                 issue_ev = ev("depot_date_missing", DEPOT_NO.search(document.text).group(0),
                               DEPOT_NO.search(document.text).start())
@@ -224,7 +231,8 @@ class FnzFinvestoPlugin:
 
     def _transactions(self, document: PdfDocument, depot_id: str, ev):
         text = document.text
-        markers = list(MARKER.finditer(text))
+        fee_sale_starts = {sale.start("sale") for sale in FEE_SALE.finditer(text)}
+        markers = [marker for marker in MARKER.finditer(text) if marker.start() not in fee_sale_starts]
         events: list[FinancialEvent] = []
         issues: list[Issue] = []
         seen: set[str] = set()
@@ -377,7 +385,15 @@ class FnzFinvestoPlugin:
                                          related_bank_reference_evidence_ids=(link_evidence,) if link else ()))
             link_info[reference.group("ref")] = (kind, event_id, _number(payment.group("amount")) if payment else None,
                                                  payment.group("currency") if payment else None)
-        if not events:
+        # 4.64: Anteilsverkauf zur Begleichung eines Entgelts (z. B. VL-Vertragsentgelt) ist kein Kundenverkauf und
+        # wird nicht als Ereignis ausgegeben; Hinweis mit Fundstelle statt Abbruch.
+        for sale in FEE_SALE.finditer(text):
+            sale_ev = ev("fee_sale", sale.group(0).strip(), sale.start())
+            issues.append(Issue(stable_id("issue", document.document_id, "fee-sale", sale_ev),
+                                "FNZ_FEE_SALE_UNSUPPORTED", IssueSeverity.WARNING,
+                                "Anteilsverkauf zur Entgeltbelastung wurde nicht als Umsatz übernommen; Stückabgang nicht gebucht.",
+                                evidence_id=sale_ev, nature=IssueNature.MISSING_INFORMATION))
+        if not events and not issues:
             raise FnzFinvestoParseError("Kein unterstützter FNZ-Umsatz gefunden")
         issues.extend(self._reinvestment_link_issues(events, link_info))
         return tuple(events), tuple(issues)
@@ -508,8 +524,12 @@ class FnzFinvestoPlugin:
                                 "FNZ-Depotauszug enthält keinen Bestandsabschnitt; kein Bestand übernommen.",
                                 evidence_id=issue_ev, nature=IssueNature.MISSING_INFORMATION),)
         total = TOTAL.search(document.text, header.end())
-        section_end = total.start() if total else len(document.text)
+        # 4.64: Ohne Depotgesamtwert endet der Bestandsabschnitt am Schutzhinweis bzw. an der Auszugsnummer;
+        # Fußzeilen (Telefon, Anschrift) sind keine Positionszeilen.
+        section_close = SECTION_END.search(document.text, header.end())
+        section_end = min(item.start() for item in (total, section_close) if item) if (total or section_close) else len(document.text)
         section = document.text[header.end():section_end]
+        vl_lock_spans = tuple((item.start(), item.end()) for item in VL_LOCK.finditer(section))
         positions = []
         rows = list(POSITION_ROW.finditer(section))
         vertical = not rows
@@ -528,7 +548,7 @@ class FnzFinvestoPlugin:
                                            pdf(values["isin"]), pdf(_number(values["qty"])),
                                            market_value=pdf(_number(values["value"])), currency=pdf("EUR"),
                                            price=pdf(_number(values["price"])), price_date=pdf(_date(values["date"]))))
-        recognized_spans = tuple((row.start(), row.end()) for row in rows)
+        recognized_spans = tuple((row.start(), row.end()) for row in rows) + vl_lock_spans
         unknown_position_rows = []
         for candidate in POSITION_LIKE.finditer(section):
             if not any(start <= candidate.start() < end for start, end in recognized_spans):
@@ -542,12 +562,20 @@ class FnzFinvestoPlugin:
                                 evidence_id=unknown_ev, nature=IssueNature.MISSING_INFORMATION))
         total_ev = ev("depot_total", total.group(0)) if total else None
         total_value = field(_number(total.group("amount")), total_ev) if total else FieldValue.unknown()
+        # 4.64 (Nutzerentscheidung 2. Dezember 2026): FNZ weist den Depotgesamtwert nur bei mehreren Positionen aus.
+        # Ein Auszug mit genau einer erkannten Position, ohne unerkannte Zeile und mit belegtem Abschnittsende gilt
+        # als vollständig; der Gesamtwert bleibt unbekannt (nicht nachgerechnet).
+        single_position_complete = (not total and len(positions) == 1 and not unknown_position_rows
+                                    and section_close is not None)
+        completeness_ev = (total_ev if total else
+                           ev("depot_section_end", section_close.group(0), section_close.start()) if single_position_complete else None)
         snapshot = DepotSnapshot(stable_id("snapshot", depot_id, as_of, document.document_id), depot_id,
                                  field(as_of, date_evidence_id),
                                  tuple(positions), total_value,
                                  field(total.group("currency"), total_ev) if total else FieldValue.unknown(),
-                                 field(SnapshotCompleteness.COMPLETE, total_ev)
-                                 if (total and positions and not unknown_position_rows
+                                 field(SnapshotCompleteness.COMPLETE, completeness_ev)
+                                 if single_position_complete or (
+                                     total and positions and not unknown_position_rows
                                      and total.group("currency") == "EUR"
                                      and sum((item.market_value.value for item in positions), Decimal())
                                      == _number(total.group("amount"))) else FieldValue.unknown())
@@ -563,6 +591,11 @@ class FnzFinvestoPlugin:
                                     "DEPOT_TOTAL_CURRENCY_MISMATCH", IssueSeverity.ERROR,
                                     "Depotgesamtwert und Positionswerte verwenden unterschiedliche Währungen; Vollständigkeit bleibt unbekannt.",
                                     evidence_id=total_ev, nature=IssueNature.MATHEMATICAL_INCONSISTENCY))
+        elif single_position_complete:
+            issues.append(Issue(stable_id("issue", snapshot.snapshot_id, "single-position"), "FNZ_DEPOT_SINGLE_POSITION_COMPLETE",
+                                IssueSeverity.INFO,
+                                "Depotgesamtwert nicht ausgewiesen; Auszug mit genau einer Position gilt als vollständig.",
+                                evidence_id=completeness_ev, nature=IssueNature.MISSING_INFORMATION))
         else:
             issues.append(Issue(stable_id("issue", snapshot.snapshot_id, "total-missing"), "DEPOT_TOTAL_MISSING",
                                 IssueSeverity.WARNING, "Depotgesamtwert fehlt; Vollständigkeit bleibt unbekannt.",
