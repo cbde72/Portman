@@ -40,6 +40,7 @@ from portman_parsers.api import (
     ReversalDetails,
     TaxEvent,
 )
+from portman_parsers.plugins import baader_zero_csv
 from portman_parsers.registry.allowlist import APPROVED_PLUGINS
 from portman_parsers.utilities import stable_id, valid_isin
 
@@ -100,6 +101,10 @@ class BaaderPlugin:
     metadata = next(item for item in APPROVED_PLUGINS if item.plugin_id == "baader.pdf")
 
     def detect(self, document):
+        # 4.65: finanzen.net-zero-Depotübersicht (CSV) – erkannt allein an der vollständigen Kopfzeile.
+        csv_detection = baader_zero_csv.detect(document, self.metadata)
+        if csv_detection:
+            return csv_detection
         text = document.text
         statement = STATEMENT_TITLE.search(text)
         if "Baader Bank" in text and statement and re.search(r"Konto-Nr\.:\s*\d+", text):
@@ -136,6 +141,8 @@ class BaaderPlugin:
         )
 
     def parse(self, document, detection):
+        if detection.handler_id == baader_zero_csv.HANDLER:
+            return baader_zero_csv.parse(document, self.metadata)
         if detection.handler_id in {"tageskontoauszug", "periodenkontoauszug"}:
             return self._statement(document, detection)
         if detection.handler_id == "steuerausgleich":
