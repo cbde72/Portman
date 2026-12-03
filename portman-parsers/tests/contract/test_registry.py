@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import pytest
 
-from portman_parsers.api import Detection, PdfDocument, PdfPage
+from portman_parsers.api import Detection, ParserHandlerError, PdfDocument, PdfPage
 from portman_parsers.registry import (
     APPROVED_PLUGINS,
     BLOCKED_MODULES,
@@ -31,10 +31,10 @@ def document():
     return PdfDocument("doc", "hash", (PdfPage(1, "synthetic"),))
 
 
-def test_allowlist_has_eight_groups_ten_entry_points_and_42_handlers():
-    assert len({item.group for item in APPROVED_PLUGINS}) == 8
-    assert len(APPROVED_PLUGINS) == 10
-    assert sum(len(item.handlers) for item in APPROVED_PLUGINS) == 42
+def test_allowlist_has_nine_groups_eleven_entry_points_and_68_handlers():
+    assert len({item.group for item in APPROVED_PLUGINS}) == 9
+    assert len(APPROVED_PLUGINS) == 11
+    assert sum(len(item.handlers) for item in APPROVED_PLUGINS) == 68
 
 
 def test_comdirect_has_three_entry_points():
@@ -44,8 +44,8 @@ def test_comdirect_has_three_entry_points():
 
 def test_excluded_plugins_are_blocked_and_absent():
     assert BLOCKED_MODULES == {"pbb_direkt", "baader_krypto"}
-    assert all("pbb" not in item.plugin_id and "krypto" not in item.plugin_id
-               for item in APPROVED_PLUGINS)
+    assert "user.pbb-direkt" in {item.plugin_id for item in APPROVED_PLUGINS}
+    assert all("krypto" not in item.plugin_id for item in APPROVED_PLUGINS)
 
 
 def test_metadata_placeholders_report_not_implemented():
@@ -56,6 +56,28 @@ def test_metadata_placeholders_report_not_implemented():
                           handler.document_type, Decimal("1"))
     with pytest.raises(HandlerNotImplementedError, match="NOT_IMPLEMENTED"):
         registry.parse(document(), detection)
+
+
+def test_handler_exception_becomes_evidence_backed_error_result():
+    metadata = next(item for item in APPROVED_PLUGINS if item.plugin_id == "comdirect.finanzreport")
+    handler = metadata.handlers[0]
+
+    for error in (ParserHandlerError("synthetic failure"), RuntimeError("sensitive test text")):
+        class BrokenPlugin(FakePlugin):
+            def parse(self, document, detection):
+                raise error
+
+        registry = PluginRegistry()
+        registry.register(BrokenPlugin(metadata))
+        detection = Detection(metadata.plugin_id, metadata.version, handler.handler_id,
+                              handler.document_type, Decimal("1"))
+        result = registry.parse(document(), detection)
+
+        assert not result.events
+        assert result.issues[0].code == "HANDLER_EXCEPTION"
+        assert result.issues[0].severity.value == "ERROR"
+        assert result.issues[0].evidence_id == result.evidence[0].evidence_id
+        assert "sensitive test text" not in result.evidence[0].excerpt
 
 
 def test_registry_rejects_unknown_or_modified_metadata():

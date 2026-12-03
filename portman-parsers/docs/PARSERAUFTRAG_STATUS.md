@@ -1,0 +1,750 @@
+# Parserauftrag – Bearbeitungsstand
+
+Abgleich mit `PortmanV10/portman-v10/docs/Parserauftrag.md` vom 9. November 2026.
+Die Parserimplementierung liegt in `PortmanParserLab`; V10-Pin, Allowlist,
+Importregeln und Weboberfläche sind nicht geändert.
+
+## Abhakliste
+
+- [x] **Arbeitsphase A – Bestandsmatrix:** 42 Registry-Handler mit Status,
+  synthetisch belegten Varianten, DTO-/Feldbefund, Evidenz, Testabdeckung,
+  Lücken und Confidence-Grenzen. Ausführbarkeit wird nicht als Formatfreigabe
+  behandelt.
+- [x] **V10-31-Auswahl:** Baader `wertpapierabrechnung` bleibt die ausgewählte
+  Variante als Zweitbeleg zu einem existierenden Kauf/Verkauf. Parserhandler und
+  synthetische Kauf-/Verkaufsfälle sind vorhanden. Das erweitert weder V10s
+  Allowlist noch die Buchungswirkung.
+- [x] **V10-40-Vertrag:** Gerichteter `ExchangeRate`-Wert mit exakter Decimal-
+  Präzision, getrennten Währungen, fester Richtung und Evidence. Bank of
+  Scotland liest ausdrücklich gelabelte Zeilen; der comdirect-Wertpapierhandler
+  liefert zusätzlich genau einen klar gerichteten `1 Währung = Kurs Währung`
+  Wert. Der bisherige ungerichtete Trade-Kurs bleibt davon getrennt.
+- [x] **V10-52-Vertrag:** Gegenpartei und Zweck sind getrennte Rohtextfelder mit
+  eigenen Evidence-IDs. Die bestehende Extraktion bleibt auf explizite Labels in
+  derselben Bank-of-Scotland-Buchungszeile beschränkt.
+- [x] **V10-24 / Abschnitt 4.4:** `TaxEvent` führt getrennte Evidence-IDs für
+  Steuerjahr, steuerliches Zuflussdatum und ausdrücklich verbrauchten
+  Freistellungsauftrag. Das Jahr stammt nur aus einem expliziten Steuerjahr oder
+  dem belegten Zuflussdatum. Ein generischer Freistellungsauftragbetrag wird
+  nicht als Verbrauch ausgegeben. Schema `1.7.0` wird mit leeren Zusatzfeldern
+  auf `1.8.0` normalisiert.
+- [x] **V10-74 / Abschnitt 4.5:** Ein ausdrücklich betiteltes
+  Dividenden-/Ertragsstorno wird als `REVERSAL` ausgegeben. `ReversalDetails`
+  trennt Originalreferenz, Ex-Tag, Zahltag, Geschäftstag, Valuta, Buchungstag
+  und Stückzahl mit eigener Evidence vom Stornobeleg und dessen Referenz.
+  Stornobetrag und Steuerkorrekturen bleiben getrennt; fehlende Originalangaben
+  bleiben unbekannt. Normale Dividendengutschriften bleiben unverändert.
+- [x] **V10-76 / Abschnitt 4.6:** Ein Datum in der comdirect-Verrechnungszeile
+  wird nur bei eindeutiger Spaltenüberschrift `Valuta` oder `Buchungstag`
+  übernommen. `FinancialEvent` behält Datumsart und Evidence; bei Wertpapier-
+  geschäften wird ein Buchungstag separat vom Valutadatum ausgegeben. Unbeschriftete
+  Datumswerte bleiben unbekannt. Synthetische Regressionen decken Einlösung,
+  Kauf, Verkauf, Dividende und fehlende Datumsbedeutung ab.
+- [x] **§5.1-Variantenbefund:** ING, Baader, Deka und FNZ sind anhand der
+  vorhandenen positiven synthetischen Fälle sowie fachlichen Negativ-/Unbekannt-
+  fällen einzeln dokumentiert. Zusätzliche Layouts bleiben ohne konkrete
+  Einzelauswahl offen; fehlende negative Layout-Erkennung ist ausdrücklich
+  benannt.
+- [x] **V10-81 Finanzreport:** Betrag am Ende einer Zweckzeile schließt die
+  richtige Buchung; ein neues Datumspaar trennt einen unvollständigen Block mit
+  `INCOMPLETE_BOOKING` und eigener Fundstelle. Historische Parserpfade trennen
+  ebenfalls; `BALANCE_MISMATCH` wird nicht korrigiert.
+- [x] **V10-83 Finanzreport:** Name/WKN/gültige ISIN und eng formatierte
+  Buchungsreferenzen werden mit Feldfundstellen ausgegeben. Fehlende/ungültige
+  ISIN, ungültige/mehrdeutige Referenzen, Gehaltszeilen und JSON-Roundtrip sind
+  synthetisch geprüft. Die Zeile bleibt eine Geldbuchung ohne Stückbewegung.
+- [x] **V10-82 Parseranteil:** Unvollständige Buchungs- und Saldenmeldungen
+  behalten eine Quellfundstelle; Buchungswarnungen bleiben ereignisbezogen,
+  Kontosaldenmeldungen außerhalb einzelner Events. `Issue` hat kein eigenes
+  `account_id`; eine solche Zuordnung wird nicht erfunden.
+- [x] **V10-85 Parseranteil:** Depot-Snapshots liefern feldbezogene Fundstellen
+  für Wertpapierkennung, Name, Stückzahl, Kurswert, Währung und erkannte
+  Verwahrart. Ein USD-Stückkurs macht den Kurs UNKNOWN, verhindert aber nicht
+  den belegten Bestand. Verwahrart ist ein neues optionales DTO-Feld.
+- [x] **V10-86 / Abschnitt 4.10:** Depotpositionen enthalten Kaufwert und
+  Gewinn/Verlust als exakte Dezimalwerte mit je eigener Fundstelle; Kaufwert-
+  Währung folgt der EUR-Spalte. Stückzinsen werden nur bei expliziter Zeile
+  ausgegeben. Fehlende Einzelwerte bleiben unbekannt; die bestehende
+  Abstimmungsmeldung bleibt erhalten.
+- [x] **V10-94 / Abschnitt 4.11:** Das 2017er Layout erkennt eine alleinstehende
+  WKN mit anschließendem Namen und Wertezeile; Verwahrart bleibt unbekannt.
+  `Depot +Betrag` wird als Übersichtswert geprüft. Ein Depotabschnitt ohne
+  erkannte Position erzeugt `DEPOT_POSITIONS_UNRECOGNIZED` mit Fundstelle.
+  Bestehende Layouts bleiben regressionsgeprüft.
+- [x] **API-/Schema-Versionierung:** Paket/API `0.8.8` / `0.10`, Ergebnis-
+  schema `1.10.0`; ältere Ergebnis-Schemata `1.5.0` bis `1.9.0` werden
+  rückwärts normalisiert.
+- [x] **V10-87 Vertragsnachbesserung:** `DepotPosition` hat explizite
+  Währungsfelder für Kurswert, Kaufwert, Gewinn/Verlust und Stückzinsen.
+  Feldzugeordnete Fundstellen mit Seite, Auszug und Quelle bleiben je Bankwert
+  im JSON erhalten. Alte Schema-1.10-Ergebnisse übernehmen die frühere
+  `currency` als `market_value_currency`; übrige neue Angaben bleiben ohne
+  Beleg unbekannt. Schema 1.11.0 ist abwärtslesend normalisiert.
+- [x] **V10-Integration der Reportwerte:** Lokaler V10-Parserpin 0.35.3; Einstandskurs,
+  Kurswährung, WKN und Quellenfundstellen laufen durch Vorschau, JSON, SQLite und Bestandsansicht
+  (V10-224 bis V10-228). Portable Veröffentlichung bleibt eine getrennte V10-Aufgabe.
+
+## Nachträge zu Parserauftrag 4.12 und 4.13 (10. November 2026)
+
+- [x] **V10-74 / Abschnitt 4.12:** Ein ausdrücklich belegter Dividendenstorno
+  wird als `ACTUAL` ausgegeben, wenn Belastungsbetrag/-richtung, Währung,
+  Kontokennung und Valuta oder Buchungstag erkennbar sind. Fehlt etwas, bleibt
+  der Cashstatus `EXPECTED` und `COMDIRECT_REVERSAL_CASH_UNCONFIRMED` benennt
+  die fehlende Information mit Fundstelle. Meldung zur offenen
+  Ursprungsverknüpfung und das `REVERSAL`-Ereignis bleiben bestehen.
+- [x] **V10-97 / Abschnitt 4.13:** Gleich-signierte Ereignisse werden bei
+  beidseitig belegten, unterschiedlichen sicheren Referenzen oder bei
+  unterschiedlich belegtem Zweck-/Gegenpartei-Text nicht als Dublette gewarnt.
+  Textvergleich nutzt NFKC, zusammengefasste Leerzeichen und `casefold`;
+  fehlende Angaben bleiben unbekannt. Warnungen benennen den erkannten Grund.
+- Paketversion: `0.8.10`; API `0.10` und Ergebnisschema `1.11.0` bleiben
+  unverändert, da keine DTO-Felder hinzugekommen sind.
+
+## Prüfung und Wheel
+
+Prüfstand am 10. November 2026:
+
+- Parsersuite: `341 passed`.
+- Ruff: `python -m ruff check src tests` – sauber.
+- `git diff --check` – sauber.
+- Wheel gebaut: `portman_parsers-0.8.9-py3-none-any.whl`.
+- Wheel in getrenntes Zielverzeichnis installiert; Import dort bestätigt
+  Paket `0.8.9`, API `0.10`, Schema `1.11.0` sowie explizite Währungen und
+  feldzugeordnete Fundstellen für die Finanzwerte.
+- SHA-256: `ad35f51576064034f926c2607ac9c5901d951be470af097771e2f84ab9f7e6f9`.
+
+## Übergabegrenze
+
+Keine echten Belege wurden hinzugefügt. Die synthetischen Ergebnisse belegen nur
+die ausdrücklich genannten Textmuster, nicht alle comdirect-Layoutvarianten.
+Der portable Parserpin `0.7.0` / API `0.6` / Schema `1.6.0` bleibt unverändert;
+die neue Version ist nur als lokales V10-Wheel installiert. Die Testbelege sind
+synthetisch und ersetzen keine Prüfung eines bereinigten Originalreports.
+
+## Abschluss der neuen Parseraufträge – 10. November 2026
+
+Parser 0.8.10 wurde als Wheel gebaut und lokal für V10 installiert. `API_VERSION` 0.10 und Schema 1.11.0 bleiben unverändert. ParserSuite mit installiertem Wheel: 352 Tests bestanden; `python -m ruff check src tests`: sauber. Wheel-SHA-256: `00ed879042e190df0d05edb4aa10687cb424200d95e7297d5d26e8d0908fefac`.
+
+Abschnitt 4.12 gibt belegte Storno-Geldbewegungen nur bei erkennbarem Betrag/Richtung, Währung, Konto und Valuta/Buchungstag als `ACTUAL` aus; andernfalls bleibt `EXPECTED` samt konkretem Hinweis. Abschnitt 4.13 unterdrückt `POSSIBLE_DUPLICATE` nur bei beidseitig belegten, abweichenden Referenzen oder Buchungstexten; unbekannte Angaben bleiben ungeklärt.
+
+Die V10-Kernarbeit zu V10-97 ist separat in `docs/Parserpruefung.md` dokumentiert. Der portable Pin bleibt bis zu einer gesonderten Veröffentlichung auf 0.7.0.
+
+## Abschnitt 4.14 – Finanzreport-Dublettenabgleich
+
+Umgesetzt am 10. November 2026: Die Signatur vergleicht je Geldbewegung
+`account_id` (ersatzweise `account_ref`), Betrag, Währung und Buchungsart sowie
+die belegte Datumsart. Im Comdirect-Finanzreport werden Referenzzeilen der
+Vorgänge „Übertrag / Überweisung“ und „Entgelte“ strukturiert ausgegeben;
+Verwendungszweck und ausdrücklich beschrifteter Überweisungsempfänger erhalten
+eigene Fundstellen. Die Referenz wird nur bei genau einem isolierten
+alphanumerischen Token im passenden Vorgangsblock übernommen. Entgelte werden
+als `FEE_DEBIT`, Überweisungen als `TRANSFER` typisiert. Synthetische Tests
+prüfen verschiedene Konten, Buchungsarten und Datumsarten sowie gleiche und
+abweichende Referenzen/Texte. Parsersuite: 357 bestanden; Ruff und
+`git diff --check` sauber. Keine Originalbelege geprüft.
+
+Wheel `portman_parsers-0.8.11-py3-none-any.whl` wurde in der lokalen V10-`.venv`
+installiert und durch `direct_url.json` bestätigt. SHA-256:
+`0bd51bda9b6b23783ed56bc3cd7294396232328cf15da4eb33df1edd9f21940b`.
+API `0.10` und Ergebnisschema `1.11.0` bleiben unverändert.
+
+## Abschnitt 4.15 – Finanzreport 2016–2022
+
+Parser 0.9.0 / API 0.11 / Schema 1.12.0 ergänzt den Kreditkartenkontotyp und
+die belegten Originalbetragsfelder an Geldbewegungen. Ein- und zweizeilige
+Vorgangsreferenzen werden in den Finanzreportzeilen erkannt; die Teile einer
+zweizeiligen Referenz werden mit Leerzeichen verbunden und beim Wertpapier
+nicht als Name ausgegeben. Visa-Kartenabschnitte werden im historischen und
+IBAN-basierten Finanzreportpfad als eigenes Konto geparst, mit Buchungs- und
+Valutadatum, Salden und Kartenbewegungen. Fremdwährungsbetrag und Währung
+bleiben getrennt vom EUR-Buchungsbetrag. Ein Wechselkurs wird nur bei
+explizitem Währungspaar und expliziter Richtung ausgegeben; ein bloßer Kurswert
+erzeugt einen konkreten Hinweis statt einer geratenen Richtung. Unbekannte
+Kreditkartenabschnitte erzeugen `ACCOUNT_SECTION_UNRECOGNIZED`.
+
+Synthetische Prüfungen: Layoutmuster 2016/2019/2022, Visa-Karte historisch und
+im Kernlayout, ungerichteter Kurs, Kontosalden, zweizeilige Referenz, Name/WKN/
+ISIN, JSON-Roundtrip und Regressionen. Wheel
+`portman_parsers-0.9.0-py3-none-any.whl`, SHA-256
+`686ba50f8b4f57644fb59222ce63d58053fab5cdf932b3553816acd88b3c36ee`.
+Isolierte Installation und vollständige Parsersuite: 365 Tests bestanden;
+Ruff und `git diff --check` sauber. Das Wheel wurde am 10. November 2026 in
+die V10-`.venv` installiert; der Import bestätigt Paket 0.9.0, API 0.11 und
+Schema 1.12.0. Die erforderliche V10-Integration für API 0.11 / Schema 1.12.0
+und die Prüfung mit Originalbelegen bleiben offen.
+
+## Abschnitt 4.15 Ergänzung und 4.16 – historische Reports
+
+Parser 0.9.1 ergänzt den Umgang mit Finanzreports ohne Depot- oder
+Kundennummer: Die belegte Stammnummer aus „Ihre Kontonummer“ wird als
+Depotnummer verwendet. Fehlt auch diese, bleibt die Depotnummer unbekannt und
+`DEPOT_NUMBER_MISSING` mit Fundstelle wird ausgegeben; die Kontobuchungen
+bleiben erhalten. Fremdwährungsbeträge hinter „Betrag:“ werden auch dann als
+Originalbetrag erkannt, wenn Währung und Kurs in der Folgezeile stehen; der
+EUR-Buchungsbetrag wird weiter ausschließlich aus der abschließenden
+EUR-Betragszeile übernommen. Visa-Kontoname und -nummer enthalten weder Limit
+noch Saldo; eine Kartenkennung wird nur aus dem belegten Headerwert übernommen.
+
+Synthetische Regressionen: 2013er Depotübersicht mit/ohne Stammnummer,
+Kontobuchungen trotz fehlender Depotnummer, Visa-Kopfzeilen mit Kartenkennung
+und Limittext, Fremdwährungszeilen mit gemeinsamem bzw. getrenntem
+Währungs-/Kursumbruch. Wheel `portman_parsers-0.9.1-py3-none-any.whl`, SHA-256
+`30393b62061cbd67fc63e4d60939b032009bfc344ef5770cae9bcf8e99b80504`.
+Parsersuite: 368 bestanden; Ruff und `git diff --check` sauber. API 0.11 und
+Schema 1.12.0 bleiben unverändert.
+
+## Parser 0.10.0 – Kontoabschnitte und Vollständigkeit (4.17)
+
+Parser 0.10.0 / API 0.12 / Schema 1.13.0 ergänzt `AccountSection`, führt
+wiederholte Kontoidentitäten zusammen und verknüpft Geldbewegungen sowie
+Abschnittsmeldungen. Ungelesene Betragszeilen und Saldenabweichungen werden
+abschnittsbezogen ausgewiesen. Der lokale Vergleich mit 238 synthetisch
+adressierten Originalreports gegen 0.9.1 ergab 0 Verschlechterungen und
+89 Verbesserungen; Originalbelege und Hashzuordnungen bleiben außerhalb des
+Repositories.
+
+## Parser 0.10.1 – historische Finanzreport-Folgezeilen (4.18)
+
+Aufbauend auf 0.10.0 hält der Finanzreport-Handler Buchungen im historischen
+Typ-zuerst-Layout bis zur nächsten Buchung, zum Saldo oder zum Abschnittsende
+offen. Nachfolgende Textzeilen bleiben dadurch im Buchungsausschnitt und werden
+als strukturierter Verwendungszweck ausgegeben. Seitenköpfe werden beim
+Zusammenführen übersprungen. Eine Gegenpartei wird weiterhin nur aus einem
+explizit bezeichneten Feld übernommen. Der DTO-Vertrag bleibt unverändert:
+API 0.12 / Schema 1.13.0.
+
+Synthetische Prüfungen decken zwei Folgezeilen, Seitenumbruch, Saldoabschluss
+und unveränderte Buchungen ohne Folgezeile ab. Vollständige Parsersuite,
+Korpusvergleich, Lint und Wheel-Build sind für die Übergabe auszuführen.
+
+
+## Parser 0.10.2 – vollständiger Abschnittsvertrag (4.17)
+
+Parser 0.10.2 schließt den bankübergreifenden `AccountSection`-Vertrag für
+Finanzreports ab. Übersicht und Umsatzteil derselben Karte werden zu einem
+Konto zusammengeführt; unbekannte Kontobereiche und nicht verbrauchte Beträge
+bleiben mit Abschnittsbezug sichtbar. Geldbewegungen und Saldenprüfungen sind
+mit dem jeweiligen Abschnitt verknüpft. Der Registry-Schutz wandelt auch
+`ValueError` aus dem comdirect-Finanzreporthandler in einen belegten
+`HANDLER_EXCEPTION` um; fachliche `ValueError` anderer Parser bleiben wie
+bisher sichtbar.
+
+Synthetische Fälle decken die Layoutfamilien 2008, 2014, 2019 und 2026,
+Mehrfachkarten, unbekannte Abschnitte, Betragsabdeckung, Limitzeilen, Salden
+und JSON-Roundtrip ab. Vollständige Parsersuite: 381 Tests bestanden. Der
+Korpusvergleich gegen Basis 0.9.1 wird mit dem finalen Wheel wiederholt und
+anschließend hier protokolliert. API 0.12 / Schema 1.13.0 bleiben stabil.
+
+## Parser 0.10.3 – comdirect-Finanzreports 2007–2026 (4.19 und 4.20)
+
+Paket `0.10.3`, API `0.12`, Ergebnisschema `1.13.0` (unverändert; keine neuen
+DTO-Felder). Umgesetzt im comdirect-Finanzreporthandler, jeweils mit synthetischen
+Fixtures in `tests/unit/test_comdirect_finanzreport_420.py`:
+
+- [x] **4.20 Punkt 1 – Belegausschnitt über Seitenwechsel:** Ein mehrzeiliger
+  Ausschnitt, der nicht vollständig auf einer Seite steht, wird je Seite als eigene
+  `Evidence` erfasst; Buchung und Geldbewegung verweisen auf alle Teile
+  (`evidence_ids` in Seitenreihenfolge). Seitenrahmen („comdirect bank AG • 25449
+  Quickborn …“, „Finanzreport Nr. … - Seite n“, „Kontonummer … / BLZ …“,
+  „Umsätze (Fortsetzung)“) ist weder Buchungstext noch Ausschnitt. Ein nicht
+  auffindbarer Ausschnitt verwirft den Beleg nicht mehr. Unvollständige Blöcke
+  tragen ihre Zeilenfundstelle.
+- [x] **4.20 Punkt 2 – Betrag direkt am Empfängertext:** Im Spaltenlayout
+  2010–2014 wird ein führender vorzeichenbehafteter Betrag mit genau zwei
+  Nachkommastellen („‹Betrag›VISA-…“, „-0,311.50% ENTGELT“, „-‹Betrag› MAIN ST“)
+  als Buchungsbetrag gelesen, der Rest und die Folgezeilen bleiben Buchungstext.
+  Beträge mit mehr als zwei Nachkommastellen werden nicht mehr gelesen.
+- [x] **4.20 Punkt 3 – Buchungsbeginn nur am Datumspaar:** Zwei reine
+  Datumszeilen beginnen nur dann eine Buchung, wenn eine Vorgangszeile folgt;
+  sonst sind sie Text der laufenden Buchung.
+- [x] **4.19 / 4.20 Punkt 4 – Kontoüberschrift nur am Abschnittskopf:** Konto-
+  und Kartenüberschriften beginnen einen Abschnitt nur, wenn nach optionalen
+  Limit-/Dispo-Kopfzeilen „Umsätze …“ oder der Tabellenkopf folgt. Innerhalb
+  eines Abschnitts sind „VISA-KARTE NR. …“, „Girokonto“, „Uebertrag auf
+  Tagesgeld PLUS-Konto“ und umbrochenes „PLUS-Konto“ Buchungstext. Kein
+  Scheinkonto „Visa-Karte“ mehr (2007–2011: 0 Kreditkartenkonten).
+- [x] **4.20 Punkt 5 – einzeiliges Depotbestandslayout 2008–2013:** „WKN Anzahl
+  Kurs [EUR] Kurswert Kaufwert G/V“ mit Namen in der Folgezeile (auch ohne
+  Währung bzw. mit „-----“ für unbekannten Kaufwert) wird als Depotsnapshot mit
+  Feldfundstellen ausgegeben; „Gesamtkurswert“ mit Werten in derselben Zeile ist
+  der Depotgesamtwert. Im Altlayout 2007–2009 enden Kontoabschnitte an
+  „Depot/Depotbestand“, „Steuerübersicht“ bzw. „Aufgelaufene
+  Zinsabschlagsteuer“; der Depotbestand wird dort ebenfalls als Snapshot
+  geliefert. Steuerübersichtszeilen sind keine Buchungen.
+- [x] **4.20 Punkt 6 – Visa-Abschnitte:** „Visa-Karte NNNN Saldo“ in der
+  Kontoübersicht ist ein Übersichtssaldo der Karte, kein Abschnitt; „Visa-Karte
+  NNNN Visa Limit“ mit getrennten Zeilen „EUR …/Woche“, „Verfügungslimit am
+  Geldautomat“, „EUR …/Tag“ ist ein Kreditkartenabschnitt mit vierstelliger
+  Kennung (`card_last_four` über `AccountSection`).
+- [x] **4.20 Punkt 7 – Detailzeilen von Bargeldauszahlungen:** „GA NR… BLZ… 0“,
+  „EUR x GEB.EUR y“, „KURS:“ bleiben Buchungstext. Im Spaltenlayout ist der Text
+  nach Vorgang und Referenz jetzt als `purpose` (mit Fundstelle) verfügbar.
+- [x] **4.20 Punkt 8 – `OVERVIEW_BALANCE_MISMATCH` 2014–2017:** Ursache am
+  Nachbau geklärt: Der Übersichtssaldo einer Karte wurde aus der ersten
+  Betragszeile der nächsten 20 Zeilen genommen (Buchungs- oder Kurswert). Jetzt
+  nur aus der Kontoübersicht („Visa-Karte NNNN Saldo“) oder aus Kopfzeilen vor
+  dem Tabellenkopf.
+- [x] **Kontoübersicht 2026:** Übersichtsbetrag in eigener Zeile nach Konto- bzw.
+  „Gesamtsaldo“-Zeile gilt als verbraucht (vorher `SECTION_UNCONSUMED_AMOUNT`).
+
+**Korpusvergleich** (238 eindeutige Original-Finanzreports des Nutzers, lokal,
+`portman-v10/scripts/parser_corpus.py`-Kennzahlen; 0.10.2 = Stand vor dieser
+Änderung): gegenüber 0.10.0 und 0.10.2 je Beleg **0 Verschlechterungen**.
+
+| Jahr | Ereignisse 0.10.0 / 0.10.2 / 0.10.3 | Abschnitte stimmig | ERROR | INCOMPLETE_BOOKING | HANDLER_EXCEPTION |
+|---|---|---|---|---|---|
+| 2007 | 141 / 150 / 150 | 29 / 36 / 36 | 9 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| 2008 | 241 / 242 / 242 | 27 / 36 / 36 | 11 / 4 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| 2009 | 248 / 314 / 314 | 30 / 35 / 36 | 39 / 23 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| 2010 | 76 / 45 / 335 | 26 / 13 / 36 | 38 / 39 / 0 | 0 / 0 / 0 | 0 / 6 / 0 |
+| 2011 | 82 / 74 / 240 | 28 / 16 / 36 | 26 / 14 / 0 | 0 / 0 / 0 | 0 / 6 / 0 |
+| 2012 | 114 / 90 / 332 | 33 / 24 / 45 | 32 / 28 / 1 | 18 / 0 / 0 | 0 / 4 / 0 |
+| 2013 | 94 / 91 / 678 | 35 / 27 / 60 | 36 / 42 / 0 | 330 / 279 / 0 | 0 / 3 / 0 |
+| 2014 | 228 / 356 / 569 | 42 / 42 / 55 | 34 / 25 / 0 | 111 / 54 / 0 | 0 / 2 / 0 |
+| 2015 | 289 / 399 / 410 | 50 / 54 / 60 | 13 / 25 / 0 | 11 / 6 / 0 | 0 / 0 / 0 |
+| 2016 | 391 / 415 / 415 | 57 / 60 / 60 | 3 / 3 / 0 | 3 / 0 / 0 | 0 / 0 / 0 |
+| 2017 | 345 / 362 / 372 | 64 / 57 / 65 | 2 / 19 / 0 | 1 / 6 / 0 | 0 / 0 / 0 |
+| 2018–2019 | 759 / 759 / 759 | 116 / 116 / 116 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| 2020 | 551 / 551 / 551 | 37 / 36 / 37 | 0 / 2 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| 2021–2022 | 1241 / 1241 / 1241 | 72 / 72 / 72 | 0 / 1 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| 2023 | 685 / 665 / 685 | 36 / 31 / 36 | 0 / 26 / 0 | 0 / 5 / 0 | 0 / 0 / 0 |
+| 2024 | 662 / 662 / 662 | 36 / 36 / 36 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| 2025 | 650 / 644 / 650 | 36 / 32 / 36 | 0 / 11 / 0 | 0 / 4 / 0 | 0 / 0 / 0 |
+| 2026 | 393 / 358 / 393 | 30 / 27 / 30 | 0 / 62 / 0 | 0 / 3 / 0 | 0 / 0 / 0 |
+| gesamt | 7190 / 7418 / 8998 | 784 / 750 / 888 | 243 / 324 / 1 | 474 / 357 / 0 | 0 / 21 / 0 |
+
+In 0.10.3 hat jeder Kontoabschnitt einen stimmigen Saldo (0 falsch, 0
+unbekannt) bis auf einen begründeten Fall: Ein Kartenabschnitt eines Reports
+2012 weist im Beleg selbst bei gleichem Alt- und Neusaldo genau eine
+Abrechnungsbuchung aus; er bleibt als `HISTORICAL_BOOKING_LAYOUT_UNSUPPORTED`
+(Saldenabweichung) gemeldet, seine Buchung wird nicht ausgegeben.
+`COMDIRECT_CARD_FX_DIRECTION_UNKNOWN` (Warnung, Punkt 9) tritt jetzt auch 2013
+auf, weil die dortigen Fremdwährungsbuchungen erstmals gelesen werden.
+
+**Bekannte Grenzen / V10-Folge:** Die neuen Depotsnapshots 2009–2013 enthalten
+Positionen nur mit WKN. Ist das Instrument im V10-Profil nicht vorhanden, sperrt
+die V10-Vorschau den Snapshot-Kandidaten („Instrument nicht eindeutig
+zugeordnet“, V10-Code `UNKNOWN`) und damit die Übernahme dieser Reports. Das ist
+eine V10-Entscheidung (Instrument anlegen oder Snapshot-Kandidat getrennt
+behandeln), keine Parseränderung.
+
+## Parser 0.11.0 – Vertragsprüfung 4.23–4.26 (13. November 2026)
+
+Paket `0.11.0`, API `0.13`, Ergebnisschema `1.15.0` (additiv; `1.14.0` und älter bleiben über
+`normalize_result_payload` lesbar). Synthetische Vertragstests: `tests/contract/test_payment_snapshot_contract.py`,
+`tests/unit/test_baader.py::test_advance_tax_components_carry_own_evidence_and_cash_stays_expected`.
+
+- [x] **4.23 Zahlungsstatus – Vertrag:** `CashStatus.UNKNOWN` ergänzt; `CashMovement.status_evidence_ids`,
+  `booking_date`/`value_date` mit je eigener Evidenz (bekannter Wert ohne Fundstelle bzw. Fundstelle ohne Wert
+  wird abgewiesen). Betrag (vorzeichenbehaftet = Richtung), Währung, `movement_type` und Gebühren/Steuern als
+  eigene `FeeEvent`/`TaxEvent`-Details bestanden bereits.
+  **Inventar Handlerausgaben:** `ACTUAL` – comdirect-Finanzreport/Kontoauszug, comdirect-Abrechnungen mit Konto
+  und Buchung (ohne Storno/Korrektur ohne Datum), comdirect_pp-Umsatzzeilen, Bank of Scotland; `EXPECTED` –
+  Baader (alle), ING Kauf/Verkauf/Dividende, FNZ-Umsatzabrechnung, Deka-Quartalsbericht, comdirect_pp-Abrechnung,
+  comdirect-Korrekturen/Stornos ohne belegte Buchung. Die ursprüngliche Inventur erfasste keine Status-/Datumsevidenz;
+  diese wird mit Parser 0.35.2 je Status und bei belegtem Buchungs-/Valutadatum durchgereicht.
+- [x] **4.24 Baader-Depotübertrag:** seit Parser 0.12.0 `SecurityTransferDetails` mit separat belegter Richtung,
+  Quell-/Zieldepot, ISIN, vorzeichenloser Stückzahl, Übertragstag und Referenz. Baader belegt Richtung aus dem
+  Titel und das eigene Depot; nicht genannte Gegenstelle bleibt unbekannt. Regressionen decken Ein- und Ausgang ab.
+- [x] **4.25 Snapshot-Vollständigkeit – Vertrag:** `DepotSnapshot.completeness` (`SnapshotCompleteness`
+  `COMPLETE`/`INCOMPLETE`, sonst unbekannt) mit Pflichtfundstelle. Stichtag, Depotkennung, Positionen mit Kennung,
+  exakter Stückzahl und optionaler Bewertung trugen bereits Einzelfeldbelege. Alle Handler lassen die
+  Vollständigkeit vorerst unbekannt; die Befüllung (z. B. belegte Gesamtsumme über alle Positionen) ist je Layout
+  ein eigener Schritt.
+- [x] **4.26 Steuerinformation:** Baader-Steuerarten tragen Einzelbelege; Steuerjahr/Zufluss werden bei gedrucktem
+  „Zahltag“ mit eigener Fundstelle geführt, andernfalls bleibt das Steuerjahr der Vorabpauschale unbekannt. Ein
+  erwarteter Settlementbetrag behauptet keinen Buchungstag. `REVERSAL` plus stabile Belegreferenz kennzeichnet
+  Stornos, ohne eine nicht gedruckte Originalverknüpfung zu erfinden. Ergänzende Topfstände liegen im bankneutralen
+  `loss_offsets`-Schema (Parser 0.34.0).
+
+Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff sauber. Wheel `0.11.0` gebaut.
+
+## Parser 0.11.1 – Snapshot-Vollständigkeit befüllt (4.25, 13. November 2026)
+
+- [x] comdirect-Finanzreport, Deka-Quartalsbericht, Baader-Quartalsaufstellung/Jahresdepotauszug setzen
+  `DepotSnapshot.completeness = COMPLETE`, Fundstelle ist die Gesamtwertzeile. Bedingung: ausgewiesener Gesamtwert =
+  exakte Positionssumme (Deka/Baader brechen bei Abweichung ohnehin ab); bei comdirect zusätzlich keine unerkannte
+  Positionszeile. Sonst bleibt die Aussage unbekannt (z. B. `DEPOT_TOTAL_MISMATCH`). `INCOMPLETE` gibt kein Handler aus,
+  weil kein Layout eine Teilliste ausdrücklich ausweist.
+- Lokaler Korpus (nur lesend, Kennzahlen): comdirect 183/183, Deka 35/35 (lose PDFs), Baader 13/13 Snapshots vollständig.
+- Prüfung: Parsersuite 417 bestanden (neue Assertions in `test_deka.py`, `test_baader.py`,
+  `test_comdirect_finanzreport_v10.py` inkl. Negativfall Summenabweichung); Ruff sauber; Wheel `0.11.1` gebaut.
+
+## Parser 0.12.1 – Baader-Dividendenstorno ohne fest eingetragene Belegdaten (14. November 2026)
+
+- [x] Die Tabelle `REVERSAL` im Baader-Plugin (ein geprüfter Echtbeleg mit Vorgangsnummer, Referenzen, ISIN, Stückzahl
+  und Beträgen) ist entfernt; der Regressionstest nutzt nur synthetische Werte. Hinweis: Die Werte bleiben in der
+  Git-Historie ab 0.7.0 enthalten; eine Historienbereinigung ist nicht erfolgt.
+- [x] Ein Baader-Storno ergibt immer `REVERSAL` mit umgekehrter Geldbewegung und belegter Stückzahl in
+  `reversal_details`. Der Beleg nennt keine Referenz des Originals; `reversal_of_event_id` bleibt daher leer (keine
+  geratene Verknüpfung). Nicht geprüfte Stornos werden nicht mehr abgewiesen. V10 nutzt die Verknüpfung nur zur Anzeige.
+- Lokaler Korpus (nur lesend): der einzige Baader-Dividendenstorno → `REVERSAL`, Belastung negativ, Stückzahl belegt,
+  keine Validierungsbefunde.
+- Prüfung: Parsersuite 432 bestanden; Ruff sauber; Wheel `0.12.1`.
+
+## Parser 0.12.0 – Depotübertrag: Richtung und Gegenstellen (4.24, 14. November 2026)
+
+- [x] Vertrag: `FinancialEvent.transfer_details` (`SecurityTransferDetails`) mit Richtung, Quell-/Zieldepot, ISIN,
+  vorzeichenloser Stückzahl, Übertragstag und Referenz – jede Angabe optional mit eigener Fundstelle. Unbekannte
+  Gegenstelle bleibt `UNKNOWN`; Richtung nie aus dem Vorzeichen; widersprechendes Stückvorzeichen, gleiche Quell-/
+  Zieldepotkennung und Angaben ohne Fundstelle werden abgewiesen. Schema 1.16.0 (1.15.0 → `transfer_details: null`),
+  API 0.14.
+- [x] Baader `depotuebertrag`: Richtung aus dem Titel („Depoteinlieferung“/„Depotauslieferung“, eigene Fundstelle);
+  das eigene Depot (Depot-Nr.) ist Ziel bzw. Quelle; die Gegenstelle nennt der Beleg nicht. Widersprüchliche Titel
+  werden abgewiesen. Übertragstag = Valuta, Referenz = „EINLIEFERUNG-/AUSLIEFERUNG-…“.
+- Fachliche Entscheidung V10 (V10-143, 14. November 2026): belegter einseitiger Eingang darf gespeichert werden; die
+  Buchungsregel bleibt im Verbraucher.
+- Lokaler Korpus (nur lesend): 1 Baader-Depoteinlieferung – Richtung INBOUND, Zieldepot, ISIN, Stückzahl, Übertragstag und Referenz belegt, Quelldepot unbekannt, keine Validierungsbefunde.
+- Nicht übernommen: Tabelle „Berücksichtigte Anschaffungsgeschäfte“ (Anschaffungskosten der Einlieferung) – kein
+  Vertragsfeld; nur bei konkretem V10-Bedarf.
+- Prüfung: Parsersuite 432 bestanden (synthetische Vertrags- und Handlertests); Wheel `0.12.0`.
+
+## Parser 0.11.2 – Baader-Steuerjahr und Zufluss (4.26, 13. November 2026)
+
+- [x] Baader `dividende`/`vorabpauschale`: „Zahltag: TT.MM.JJJJ“ ergibt `accrual_date` und `tax_year` (Jahr des Zuflusses)
+  mit eigener Fundstelle (`tax_accrual_date`), analog zur comdirect-Regel. Der „Zahlungszeitraum“ (Berechnungsjahr der
+  Vorabpauschale) ist nicht das Steuerjahr. Ohne Zahltag bleibt das Steuerjahr der Vorabpauschale unbekannt; Dividenden
+  behalten das bisherige Valutajahr ohne Fundstelle.
+- [x] `TaxEvent.booking_date` bleibt unbekannt (Beleg nennt keinen Buchungstag); `value_date` = Valuta.
+- Lokaler Korpus (nur lesend): 9 Vorabpauschalen, 49 Dividenden – alle mit belegtem Steuerjahr/Zufluss; Steuerjahr
+  unverändert gegenüber 0.11.1. Kein Storno einer Vorabpauschale im Korpus.
+- Nicht übernommen: Baader-Tabelle „Merkposten / Steuertöpfe vorher/nachher“ (nur einzelne Töpfe, `TaxYearState`
+  verlangt alle Werte) und der Zahlungszeitraum (kein Vertragsfeld). Beides nur bei konkretem V10-Bedarf.
+- Prüfung: Parsersuite bestanden; Ruff sauber; Wheel `0.11.2`.
+
+## Parser 0.12.2 – ING-Jahresdepotauszug: Vollständigkeit der Depotliste (4.28, 15. November 2026)
+
+- [x] ING `jahresdepotauszug` setzt `completeness = COMPLETE` mit der Gesamtkurswertzeile (und „Anzahl Posten“, falls
+  ausgewiesen) als Fundstelle, wenn Gesamtkurswert und Positionssumme exakt übereinstimmen, Seitenüberträge und
+  Postenanzahl stimmen und keine positionsähnliche Zeile („<Zahl> Stück …“) unerkannt blieb. Sonst bleibt die
+  Vollständigkeit unbekannt; unerkannte Zeilen erscheinen als Warnung `ING_POSITIONSZEILE_UNERKANNT` mit Fundstelle.
+  Bestehende Abbrüche (Summe > 0,005 abweichend, Postenanzahl, Übertrag) unverändert.
+- Lokaler Korpus (nur lesend, Kennzahlen): 6 eindeutige Jahresdepotauszüge, alle `COMPLETE`, keine unerkannte
+  Positionszeile; Kauf/Verkauf/Dividende unverändert erkannt (228/9/107).
+- Prüfung: Parsersuite 438 bestanden (6 neue synthetische Fälle in `test_ing.py`); Ruff sauber; Wheel `0.12.2`.
+
+## Parser 0.13.0 – Depotpositionen: zusätzlich belegte WKN (4.29, 15. November 2026)
+
+- [x] Vertrag: `DepotPosition.security_wkn` optional, sechsstellig, mit Pflichtfundstelle; Widerspruch zu einer
+  WKN-`security_id` wird abgewiesen. Schema 1.17.0 (1.16.0 → `security_wkn` unbekannt), API 0.15.
+- [x] ING `jahresdepotauszug` (Fundstelle: ISIN-/WKN-Zeile) und Baader-Depotaufstellungen (Fundstelle: Positionszeile)
+  befüllen die WKN. comdirect nennt je Position nur eine Kennung; Deka/FNZ keine WKN.
+- Lokaler Korpus (nur lesend, Kennzahlen): ING 113, Baader 158 Positionen mit belegter WKN.
+- Prüfung: Parsersuite 440 bestanden; Ruff sauber; Wheel `0.13.0`.
+
+## Parser 0.14.0 – ING-Girokontoauszug (4.30, 15. November 2026)
+
+- [x] Neuer Handler `user.ing-wertpapiere`/`girokontoauszug`: Konto (IBAN, Nummer, GIRO), Anfangs-/Endsaldo, je Buchungszeile
+  `CASH_BOOKING` mit `ACTUAL`, Buchungstag, Valuta und vollständigem Text; Wertpapierzeilen mit ISIN und
+  „WP-ABRECHNUNG“-Nummer als Referenz. Saldoabgleich über den gemeinsamen Kern (`BALANCE_MISMATCH`).
+- Lokaler Korpus (nur lesend, Kennzahlen): 5 Auszüge, 742 Buchungen, alle Salden abgestimmt; übrige ING-Erkennung unverändert.
+- Prüfung: Parsersuite 446 bestanden; Ruff sauber; Wheel `0.14.0`.
+
+## Parser 0.15.0 – FNZ/finvesto buchungsfähig, Konto flex, Entgelte (4.34, 16. November 2026)
+
+- [x] Vertrag: `CashMovement.settlement_route` (`EXTERNAL_TRANSFER`/`REINVESTMENT`/`ACCOUNT`, sonst unbekannt; Pflichtfundstelle)
+  und `FinancialEvent.related_bank_reference` (im Beleg genannter Gegenvorgang; Pflichtfundstelle). Schema 1.18.0
+  (1.17.0 → beide unbekannt), API 0.16.
+- [x] FNZ `umsatzabrechnung`: „Ref. Nr.“ als `bank_reference` (`RECOGNIZED`); Kauf „aus Überweisung“ → `EXTERNAL_TRANSFER`,
+  Zweck „vermögenswirksame Leistungen“ mit Fundstelle; Ausschüttung ↔ Wiederanlage wechselseitig verknüpft
+  (`REINVESTMENT`), Fehler `FNZ_REINVESTMENT_LINK` bei fehlender, einseitiger oder betragsabweichender Gegenreferenz.
+  Bestandsabschnitt gehört nicht mehr zum letzten Umsatz. Zahlungsstatus bleibt `EXPECTED`.
+- [x] Entgelttabelle: nur belasteter Betrag `INCLUDED_IN_SETTLEMENT`; offene Forderung `INFORMATIONAL` + Warnung `FNZ_FEE_OPEN`;
+  Summenfehler `FNZ_FEE_TABLE_MISMATCH`. Devisenkursmarge `INFORMATIONAL` (nie abgezogen).
+- [x] Neuer Handler `fnz.finvesto`/`kontoauszug` („finvesto Konto flex“): Konto mit IBAN, Kontostand alt/neu; Auszüge mit
+  Buchungszeilen brechen ab, bis ein echtes Layout geprüft ist.
+- [ ] Verkauf: Zielkonto der Gutschrift und Depotführungsentgelt – kein Korpusbeleg; Verkauf nur synthetisch geprüft.
+- Lokaler Korpus (nur lesend, Kennzahlen): 8 Umsatzabrechnungen, 3 Konto-flex-Auszüge erkannt; 14 Umsätze mit Referenz,
+  3 Paare Ausschüttung/Wiederanlage verknüpft, 8 Käufe `EXTERNAL_TRANSFER`, keine Issues.
+
+## Parser 0.14.1 – ING-Girokontoauszug: vollständiger Buchungsblock als Fundstelle (15. November 2026)
+
+- [x] Fundstelle `booking` umfasst den ganzen Block (Buchungs-, Valuta- und Folgezeilen) statt nur der ersten Zeile; der
+  Originaltext im Verbraucher enthält damit z. B. die ISIN der Dividendenzeile (V10-138).
+- Prüfung: Parsersuite 447 bestanden; Ruff sauber; Wheel `0.14.1`.
+
+## Parser 0.16.0 – ING-Depotübersicht als CSV (4.35, 18. November 2026)
+
+- [x] `extraction.extract_csv`: UTF-8-CSV (BOM optional) als einseitiges Textdokument, `extraction_method = "csv_text"`.
+- [x] Neuer Handler `user.ing-wertpapiere`/`depotuebersicht`: Depotstand je Position (Stück, Einstand, Kurs, Kurswert, G/V),
+  `COMPLETE` nur bei exakter Summe zur Gesamtwertzeile; verschobene Spalten → `ING_CSV_LAYOUT_UNBEKANNT` ohne Werte.
+- Lokaler Korpus (nur lesend, Kennzahlen): 133 Exporte, 129 vollständig, 2 Vollständigkeit unbekannt, 2 abgelehnt.
+- Prüfung: Parsersuite 464 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.16.0`.
+
+## Parser 0.17.0 – comdirect-Depotübersicht als CSV (4.36, 18. November 2026)
+
+- [x] Handler `comdirect.finanzreport`/`depotuebersicht` (`plugins/comdirect_depot_csv.py`): Spalten über Kopfnamen, Zahlenformat je Datei,
+  Depotnummer = Stammnummer der Kundennummer; `COMPLETE` bei exaktem Kaufwert und Depotwert bis ½ Cent Rundung je Position.
+- Lokaler Korpus (nur lesend, Kennzahlen): 133 Exporte, 129 vollständig, 1 unbelegt, 3 abgelehnt (Seriennummer-Datum).
+- Prüfung: Parsersuite 472 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.17.0`.
+
+## Parser 0.18.0 – comdirect-Finanzreport: Buchungsart je Kontobuchung (4.37, 19. November 2026)
+
+- [x] `plugins/comdirect.py` `_finanzreport_booking_type`: `CashMovement.movement_type` aus der belegten Vorgangsbezeichnung am Anfang
+  des Buchungstexts plus Vorzeichen, in aktuellem und historischem Layout. Kupon/Ertrags-/Erträgnisgutschrift/Ausschüttung/Dividende
+  (Gutschrift) → `DIVIDEND_CREDIT`; Wertpapierkauf/-bezug/Sparplan (Belastung) → `SECURITY_BUY`; „Wertpapiere“ → Kauf bzw. Verkauf nach
+  Vorzeichen; Wertpapiereinlösung/-verkauf/Fälligkeit (Gutschrift) → `SECURITY_SELL`; Steuerverrechnung/Kapitalertragsteuer/
+  Vorabpauschale/Soli/Kirchensteuer → `TAX_DEBIT`/`TAX_REFUND`; Sollzinsen (Belastung) → `INTEREST_DEBIT`; Storno → `REVERSAL`.
+  Bezeichnung mit unpassendem Vorzeichen bleibt `OTHER`. Korrektur: historischer „Kontoabschluss“ mit Belastung ist nicht mehr
+  `INTEREST_CREDIT`. Beträge, Daten, Referenzen und Wertpapierangaben unverändert.
+- Lokaler Korpus (nur Kennzahlen, 226 comdirect-Finanzreports eines V10-Profils): `OTHER` 6.302 → 5.456; neu `SECURITY_BUY` 521,
+  `DIVIDEND_CREDIT` 318, `INTEREST_DEBIT` 7, `REVERSAL` 4, `SECURITY_SELL` 2; `INTEREST_CREDIT` 55 → 49; übrige Arten unverändert.
+- Prüfung: Parsersuite 474 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.18.0`.
+
+## Parser 0.19.0 – ING-Girokontoauszug: weitere Buchungsarten (4.38, 19. November 2026)
+
+- [x] `plugins/ing.py` `_giro_booking_type` (nur wenn `GIRO_TYPES` keine Art liefert): „Entgelt“ → `FEE_DEBIT`/`FEE_REFUND` nach
+  Vorzeichen; „Gutschrift“, „Gehalt/Rente“ (Gutschrift) → `DEPOSIT`; „Storno“, „Retoure“ → `REVERSAL`; „Abschluss“ nur mit belegtem
+  Text (Zinsen → `INTEREST_CREDIT`/`INTEREST_DEBIT`, Sollzinsen → `INTEREST_DEBIT`, Entgelt/Gebühr → `FEE_DEBIT`), sonst `OTHER`.
+  Beträge, Daten, Gegenpartei und Verwendungszweck unverändert.
+- Lokaler Korpus (nur Kennzahlen, 80 ING-Kontoauszüge eines V10-Profils): `OTHER` 340 → 10; neu `DEPOSIT` 294, `FEE_DEBIT` 32,
+  `REVERSAL` 4; übrige Arten unverändert. Verbleibend `OTHER`: „Wertpapiergutschrift“ (9) und ein „Abschluss“ ohne Text.
+- Prüfung: Parsersuite 475 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.19.0`.
+
+## Parser 0.19.1 – ING „Wertpapiergutschrift“ (Nachtrag 4.38, 19. November 2026)
+
+- [x] Nutzerentscheidung: „Wertpapiergutschrift“ ist der Verkaufserlös → Gutschrift `SECURITY_SELL`, Belastung bleibt `OTHER`.
+- Prüfung: Parsersuite 475 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.19.1`.
+
+## Parser 0.20.0 – ING-Ertragsgutschrift und einbehaltene KapSt in Dividenden (4.39, 19. November 2026)
+
+- [x] `plugins/ing.py`: Titel „Ertragsgutschrift“ (Fondsausschüttung) über den Handler `dividendengutschrift`; Satz je Stück aus
+  „Ertragsausschüttung per Stück“; Attribut `income_kind = ertragsausschuettung` mit Fundstelle.
+- [x] Einbehaltene Steuern der Vorderseite („KapSt“, „Kapitalertragsteuer“, „Solidaritätszuschlag“, „Kirchensteuer“, auch „anteilig“ je
+  Depotinhaber) als `TaxComponent` je Zeile; Fremdwährungs- und Zwischensummenprüfung berücksichtigen sie.
+- Lokaler Korpus (nur Kennzahlen): 11 von 11 bisher abgelehnten ING-Ertragsgutschriften gelesen, ohne Hinweis; 170 ING-Dividenden-
+  gutschriften weiter gelesen, davon 41 jetzt mit einbehaltener KapSt/Soli/KiSt (bisher fehlend).
+- Prüfung: Parsersuite 477 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.20.0`.
+
+## Parser 0.21.0 – Vorabpauschale ohne Belastung, Ertragsthesaurierung, Depotauszug per Datum, Bestandsveränderungen (4.40–4.42, 19. November 2026)
+
+- [x] 4.40 ING `vorabpauschale`: Gesamtbetrag „zu Ihren Gunsten/Lasten“, Valuta ersatzweise Zahltag, Satz „per Stück … EUR“ oder nur
+  „Vorabpauschale gem. … EUR x“; bei 0,00 keine Geldbewegung, `ADVANCE_TAX`-TaxEvent ohne Komponenten mit steuerpflichtigem Ertrag;
+  negative Korrekturwerte behalten ihr Vorzeichen.
+- [x] 4.40 comdirect `ertragsthesaurierung` (`user.comdirect-ertraege`): Ereignis `ACCUMULATION_NOTICE` ohne Geld.
+- [x] 4.41 ING `jahresdepotauszug`: auch „Depotauszug per <Datum>“ als `DepotSnapshot`; unbekannte Zeilen lassen die Vollständigkeit offen.
+- [x] 4.42 ING `bestandsveraenderung`: „Übertrag Eingang/Ausgang“ → `TRANSFER_IN/OUT` mit `SecurityTransferDetails` (eigenes Depot,
+  ISIN, Stück, Datum, Auftragsnummer); „Umtausch …“ und „Wertpapier Eingang“ → `CORPORATE_ACTION_NOTICE` (nur Information).
+- [x] 4.42 comdirect `depotausgang`: `TRANSFER_OUT` mit `SecurityTransferDetails`.
+- Registry: 51 Handler, davon 44 implementiert.
+- Lokaler Korpus (nur Kennzahlen): von 149 bisher abgelehnten Belegen werden 89 fehlerfrei gelesen (Thesaurierung 19, Vorabpauschale 21,
+  Depotauszug 21, Ertragsgutschrift 11, Bestandsveränderung 14, Depotausgang 3); 60 weiter nicht erkannt.
+- Prüfung: Parsersuite 484 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.21.0`.
+
+## Parser 0.22.0 – ING-Ertragsabrechnung: Rückseite (4.43, 20. November 2026)
+
+- [x] `plugins/ing.py` (`dividendengutschrift`): `taxable_amount` aus „KapSt-pflichtiger Kapitalertrag“, `exemption_order_used` mit Fundstelle aus „Mit Sparer-Pauschbetrag verrechnet“.
+- [x] Nutzerentscheidung: vollständig verrechnet und kein Steuerabzug ausgewiesen → KapSt und Soli als belegte 0 (Fundstelle Verrechnungszeile); teilweise Verrechnung ohne Steuerzeile bleibt unbekannt.
+- Lokaler Korpus (nur Kennzahlen): 181 ING-Dividendenbelege; 180 mit Grundlage, 136 mit verrechnetem Pauschbetrag, 130 mit Steuer 0, 43 mit Steuerabzug.
+- Prüfung: Parsersuite 486 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.22.0`.
+
+## Parser 0.23.0 – ING-Ertragsabrechnung: Ertrag brutto (4.44, 20. November 2026)
+
+- [x] `gross_income` = Gesamtbetrag zu Ihren Gunsten + ausgewiesene KapSt/Soli/KiSt (EUR vor deutschen Steuern, wie comdirect „Zu Ihren Gunsten vor Steuern“).
+- Lokaler Korpus: 177 von 181 ING-Dividendenbelegen mit Wert.
+- Prüfung: Parsersuite 486 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.23.0`.
+
+## Parser 0.24.0 – comdirect-Finanzreport: Tagesgeldzinsen (4.45, 20. November 2026)
+
+- [x] Abgestimmter Zinsabschluss: `gross_income`/`taxable_amount` = Bruttozins, Steuerjahr und Zuflusstag = Abschlusstag.
+- [x] Ohne Steuerzeile und Brutto = Netto: KapSt/Soli 0 mit Fundstelle Buchung.
+- [x] Nutzerentscheidung: KapSt 0 → `exemption_order_used` = Bruttozins (abgeleitet); KapSt > 0 → unbekannt.
+- Lokaler Korpus: 49 Zinsabschlüsse; 23 mit Brutto, 13 mit abgeleitetem Verbrauch, 10 mit KapSt > 0; 26 aus 2007–2013 (älteres Layout) unverändert.
+- Prüfung: Parsersuite 487 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.24.0`.
+
+## Parser 0.25.0 – ING-Vorabpauschale: Freistellungsverbrauch (4.46, 20. November 2026)
+
+- [x] `vorabpauschale`: `taxable_amount`, `exemption_order_used` (aus „Mit Sparer-Pauschbetrag verrechnet“, Vorzeichen umgekehrt) mit Fundstelle, Steuerjahr und Zufluss = Zahltag/Valuta.
+- Prüfung: Parsersuite 487 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.25.2` (Nachträge: Vorabpauschale 0,00 → Verbrauch belegt 0; ING-Dividende Zufluss = Valuta).
+
+## Parser 0.26.0 – anrechenbare ausländische Quellensteuer (4.47, 20. November 2026)
+
+- [x] API: `TaxEvent.creditable_foreign_tax` + `creditable_foreign_tax_evidence_ids` (optional); Schema `1.19.0`, `1.18.0` wird mit „unbekannt“ normalisiert; Fundstellenprüfung in `validation/consistency.py`.
+- [x] ING `dividendengutschrift`: „Anrechenbare ausländische Quellensteuer x EUR“ der Rückseite.
+- Prüfung: Parsersuite 488 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber; Wheel `0.26.0`.
+
+## Parser 0.26.1 – ING-Abrechnung Gemeinschaftsdepot: anteilige Steuern (4.50, 23. November 2026)
+
+- [x] `ing.py` `_taxes` (Kauf/Verkauf, Vorabpauschale, Steuerverrechnung) liest Steuerzeilen zeilenweise: „KapSt anteilig …“ wird als Kapitalertragsteuer erkannt, jede Zeile je Inhaber ist ein eigener Abzug.
+- Vorher: nur das Wort „Kapitalertragsteuer“ und je Steuerart der erste Treffer; die übrigen Steuern landeten als „Provision“ in der Gebühr (Hinweis `ING_ENTGELT_UEBERNOMMEN`).
+- Lokaler Korpus (nur Kennzahlen): 702 ING-Belege; geändert genau 2 Verkäufe aus dem Gemeinschaftsdepot (Gebühr jetzt die belegte Provision, KapSt/Soli je zweimal), Parse-Fehler unverändert 38.
+- Prüfung: Parsersuite 490 bestanden (Versionstest nur mit installiertem Wheel grün); Ruff sauber.
+
+## Parser 0.26.2 – comdirect-Finanzreport 2009: Lastschrift-ID ist keine Buchungsreferenz (4.51, 23. November 2026)
+
+- [x] Historische Finanzreport-Layouts: Die Zeile „ID <Nummer> / <Nummer>“ einer Lastschrift ist eine wiederkehrende Gläubiger-/Kundenkennung (jeden Monat gleich) und wird nicht mehr als `bank_reference` gelesen; sie bleibt im Verwendungszweck.
+- Lokaler Korpus (nur Kennzahlen): 1.430 comdirect-Belege; geändert genau 4 Lastschriften (Reports Februar/März 2009), Referenz jetzt `MISSING`; keine neuen Fehler.
+- Prüfung: Parsersuite 491 bestanden; Ruff sauber.
+
+## Parser 0.26.3 – ING: Depotposition ohne Kurs und Bezugsrechte aus Kapitalerhöhung (4.52, 4.53, 23. November 2026)
+
+- [x] 4.52 Depotauszug: Eine Bestandszeile „<Stück> Stück <Name> Kurs fehlt“ ist eine Position mit belegter Stückzahl; Kurs, Kurswert, Währung und Kursdatum bleiben unbekannt. Die Liste ist vollständig, wenn die Summe der bekannten Kurswerte dem Gesamtkurswert entspricht und die belegte „Anzahl Posten“ passt; ohne Postenanzahl bleibt sie unbelegt.
+- [x] 4.53 Bestandsveränderung: „Wertpapier Eingang“ mit Gattung „…Bezugsrechte“ und dem Satz „Bezugsrechte für die laufende Kapitalerhöhung eingebucht.“ → `RIGHTS_ALLOCATION` mit Stückbewegung (+); „Wertpapier Ausgang“ mit „…Bezugsrechte“ und „nicht ausgeübten Bezugsrechte wurde kein Erlös gezahlt. … wertlos ausgebucht.“ → `RIGHTS_EXPIRY` mit Stückbewegung (−). Keine Geldbewegung, keine Übertragsangaben. Split, Spin-off und Umtausch bleiben `CORPORATE_ACTION_NOTICE`.
+- Lokaler Korpus (nur Kennzahlen): 1.192 ING-Belege; geändert genau 5 (Depotauszug per ‹Datum› in drei Kopien jetzt vollständig mit Bezugsrechte-Position ohne Kurswert; Ein- und Ausgang der Bezugsrechte); keine neuen Fehler.
+- Prüfung: Parsersuite 493 bestanden; Ruff sauber.
+
+## Parser 0.34.0 – Verlustverrechnung bankneutral, Steuerkorrektur, Vorabpauschale, Depotauszug ohne Kurs (4.55, 4.48, 4.62, Schema 1.22.0, 25. November 2026)
+
+- [x] **4.55 Vertrag:** `ParsedDocument.loss_offsets` mit `LossOffsetStatement` (Bank, Quelle `LOSS_OFFSET`/`TAX_ADJUSTMENT`/`TAX_NOTICE_STATE`, Steuerjahr, Stichtag, Valuta, Referenz, Gegenkonto bzw. Depot), Topfständen `LossOffsetPotState` (vorher/nachher je `LossOffsetPot`: Verluste/Gewinne Aktien und allgemein, Salden, Quellensteuertopf, angerechnete Quellensteuer, negative Quellensteuer, freier Sparer-Pauschbetrag), Steuern `LossOffsetTax` je Art und Inhaber (vorher, nachher, Erstattung) und Erstattung gesamt. Nicht ausgewiesen = unbekannt. Ältere Nutzlasten bis 1.21.0 bleiben lesbar.
+- [x] **ING-Verlustverrechnung** (Hauptbeleg, Handler `steuerverrechnung` ohne Depotnummer): Topfstände vor/nach, Steuern je Person vorher/nachher/Erstattung, Gesamterstattung; Prüfungen je Zeile (einbehalten − Steuerschuld = Erstattung) und Summe. Der Zusatzbeleg bleibt unerkannt (Einzelaufstellung).
+- [x] **Baader-Steuerausgleichsrechnung** (neuer Handler `steuerausgleich`): Verrechnungstöpfe und bezahlte Steuern (vorher + Anpassung = nachher), Erstattung bzw. Nachbelastung je Steuerart und gesamt; Steuerjahr = Jahr des Belegs (nicht gedruckt).
+- [x] **Jahresstand laut Mitteilung** im selben Schema: comdirect (Tabelle der Steuermitteilung), ING (Sparer-Pauschbetrag und Quellensteuertopf vor/nach Ertrag) und Baader („Merkposten / Steuertöpfe vorher – Erhöhung/Reduktion – nachher“, Ketten geprüft).
+- [x] **comdirect-Steuerkorrektur Vorjahr** (neuer Handler `steuerkorrektur`, „Ermittelte Differenz Steuerbemessungsgrundlage“ ohne Titel „Steuerliche Behandlung“): Steuermitteilung mit Jahresstand; Stand zum Belegdatum. Die Differenzzeile gilt nicht als Bemessungsgrundlage.
+- [x] **4.48:** ING-Vorabpauschale mit „Vorabpauschale gem. § 18 InvStG“ und Teilfreistellungssatz; Baader-Vorabpauschale mit Betrag vor Teilfreistellung nur bei einer einzelnen Zeile (Monatszeilen werden nicht addiert).
+- [x] **4.62:** Baader-Depotauszug: Zeile „Kurs nicht vorhanden“ mit Stückzahl, Kurs und Kurswert unbekannt; jede Bestandszeile muss erkannt sein, sonst Fehler.
+- Registry 58 Handler, davon 51 implementiert.
+- Lokaler Korpus (nur Kennzahlen, 2.733 eindeutige Belege comdirect/ING/Baader, Vergleich 0.33.0 → 0.34.0): neu erkannt 11 ING-Verlustverrechnungen, 3 Baader-Steuerausgleiche, 2 comdirect-Steuerkorrekturen; 18 ING-Vorabpauschalen mit Aufschlüsselung; 1 Baader-Depotauszug mit 13 statt 12 Positionen; 617 Mitteilungen zusätzlich mit Jahresstand im neuen Schema; sonst unverändert, keine neuen Fehler.
+- Prüfung: Parsersuite 522 bestanden; Ruff sauber.
+
+## Parser 0.33.0 – Baader: Kapitalmaßnahmen und weitere Dividendentitel (4.61, 24. November 2026)
+
+- [x] Neuer Handler `kapitalmassnahme` (Buchungsanzeige); Registry 56 Handler, davon 49 implementiert. Kein Schemawechsel.
+- [x] „Split“: Aus- und Einbuchung desselben Wertpapiers mit „Verhältnis x : y“; beide Stückzahlen müssen exakt zum Verhältnis passen. `STOCK_SPLIT` mit dem Zugang (Einbuchung − Ausbuchung) als Stückbewegung, `ratio_held` = x und `ratio_received` = y − x (zusätzliche Stücke je x, wie bei ING) – abgeleitet aus dem belegten Verhältnis, Fundstellen Verhältnis und beide Buchungszeilen.
+- [x] „Kapitalveränderung Bonusaktien“: Einbuchung auf den genannten Bestand im Verhältnis x : y → `STOCK_SPLIT` (Bestand × y ÷ x = Einbuchung, sonst Fehler). Fehlt die vollständige ISIN im Text, ist die WKN die Wertpapierkennung der Stückbewegung.
+- [x] „Neuabrechnung mit Anschaffungskosten“ und „Anpassung steuerlicher Anschaffungskosten“ (auch STORNO): nur steuerliche Anschaffungskosten einer bereits gebuchten Einbuchung → `CORPORATE_ACTION_NOTICE` ohne Stücke. Storno eines Splits/einer Bonuseinbuchung wird abgelehnt (Abgleich mit dem Original nötig).
+- [x] Handler `dividende` erkennt zusätzlich „Dividende AbzStEntModG“, „Dividende § 27“, „Anpassung Quellensteuer auf …%“ und „Neuabrechnung wegen fehlender Kapitalertragsteuer“ (jeweils auch STORNO); Auswertung unverändert.
+- [x] Die Texte der Buchungsanzeigen haben teils keine Wortabstände („KapitalveränderungBonusaktien“, „EinbuchunginDepot…per…“); die Muster lassen Leerraum optional zu.
+- Lokaler Korpus (nur Kennzahlen): 14 bisher nicht erkannte Baader-Ereignisbelege jetzt erkannt und validiert (1 Split, 2 Bonusaktien, 2 Anschaffungskosten-Hinweise, 7 Dividenden, 2 Stornos); die Zugänge stimmen mit den Depotauszügen (Split 1,753 → 17,53; Bonus 7 → 21).
+- Prüfung: Parsersuite 516 bestanden; Ruff sauber.
+
+## Parser 0.32.0 – Baader: Kontoauszug des Verrechnungskontos (4.60, 24. November 2026)
+
+- [x] Neue Handler `periodenkontoauszug` („Perioden-Kontoauszug: EUR-Konto“) und `tageskontoauszug` („Tageskontoauszug: EUR-Konto“) im Plugin `baader.pdf`; Registry 55 Handler, davon 48 implementiert. Kein Schemawechsel.
+- [x] Jede Buchung `CASH_BOOKING` mit tatsächlicher Geldbewegung (`ACTUAL`), Buchungstag und Valuta; Belastung, wenn hinter dem Betrag ein eigenes „-“ steht. Konto über IBAN und Kontonummer, Anfangs- und Endsaldo („Kontostand in EUR am …“) als `AccountBalance` – den Abgleich prüft der Kern.
+- [x] Zwei Textlagen derselben Auszüge (eine Angabe je Zeile bzw. eine Buchung je Zeile) werden auf eine Form zurückgeführt; die Fundstelle ist jeweils der Originalblock.
+- [x] Buchungsarten: Kauf/Verkauf → `SECURITY_BUY`/`SECURITY_SELL`; Gutschrift und „Lastschrift aktiv“ (Einzug Sparplan) → `DEPOSIT`; Coupons/Dividende → `DIVIDEND_CREDIT`; Storno → `REVERSAL`; Vorabpauschale → `TAX_DEBIT`; Steuerausgleich nach Vorzeichen `TAX_REFUND`/`TAX_DEBIT`; Krypto-Kauf bleibt `OTHER`. ISIN und Vorgangs-Nr. (ohne Präfix und führende Nullen, wie in der Wertpapierabrechnung) als Bankreferenz.
+- Lokaler Korpus (nur Kennzahlen): 398 Auszugsdateien, 199 eindeutig (37 Periodenauszüge 08/2023–09/2026 als lückenlose Saldenkette, 162 Tagesauszüge); alle 199 erkannt, validiert und mit aufgehender Saldogleichung.
+- [x] Korrektur zu 0.30.0 (4.58): comdirect-Wertpapierabrechnungen mit eigenem Steuerabschnitt „Steuerliche Behandlung: Geschäftsvorgang Nr. …“ (‹Wertpapier›-Käufe) wurden als `geschaeftsvorgang_steuer` erkannt; enthält der Beleg „Wertpapierkauf“/„Wertpapierverkauf“, bleibt es Kauf/Verkauf. Lokaler Korpus: 22 Kaufabrechnungen wieder `wertpapierkauf`, die eigenständige Steuermitteilung (2022) unverändert. Der Korpusvergleich zu 0.30.0 hatte nur den Steuermitteilungsordner erfasst.
+- Prüfung: Parsersuite 511 bestanden; Ruff sauber.
+
+## Parser 0.31.0 – ING: Umtausch Ein-/Ausgang mit Verhältnis (4.59, Schema 1.21.0, 24. November 2026)
+
+- [x] `CorporateActionType.EXCHANGE`; `CorporateActionDetails.target_security_wkn` (+ Fundstelle) nur beim Umtausch. Ein Ereignis mit Umtausch-Details darf genau eine negative Stückbewegung tragen (Ausgang); sonst genau eine positive. Ältere Nutzlasten (bis 1.20.0) werden um das Zielfeld ergänzt.
+- [x] ING „Umtausch Ausgang“ → `EXCHANGE_OUT` mit Verhältnis und Ziel-WKN; „Umtausch Eingang“ → `EXCHANGE_IN` mit Verhältnis und Quell-WKN. Ohne Verhältnissatz bleibt es `CORPORATE_ACTION_NOTICE`.
+- Lokaler Korpus (nur Kennzahlen): 1.199 ING-Belege; geändert genau 18 (Umtauschbelege 2023–2026 inkl. Kopien), keine neuen Fehler. Ein Eingang nennt ein Verhältnis, das nicht zu den Stückzahlen passt (20:1 statt 10:1); der Parser gibt es unverändert weiter, V10 bucht dann nicht.
+- Prüfung: Parsersuite 507 bestanden; Ruff sauber.
+
+## Parser 0.30.0 – comdirect: Steuermitteilung „Geschäftsvorgang Nr. …“ (4.58, 24. November 2026)
+
+- [x] Neuer Handler `geschaeftsvorgang_steuer` (Titel „Steuerliche Behandlung: Geschäftsvorgang Nr. … vom …“), Steuermitteilung zu einer Neuabrechnung nach Storno; gelesen wie die übrigen Steuermitteilungen (`TAX_NOTICE` ohne Geld). Registry 53 Handler, davon 46 implementiert.
+- Lokaler Korpus: genau ein Beleg mit diesem Titel (Dividende 2022, Neuabrechnung ohne Steuerabzug).
+- Prüfung: Parsersuite 505 bestanden; Ruff sauber.
+
+## Parser 0.29.0 – comdirect: Steuermitteilung „Änderung Freistellungsauftrag“ (4.57, 24. November 2026)
+
+- [x] Neuer Handler `freistellungsauftrag_aenderung` (Titel „Steuerliche Behandlung: Änderung Freistellungsauftrag vom …“); Registry 52 Handler, davon 45 implementiert.
+- [x] `TAX_NOTICE` ohne Geld- und Stückbewegung (die Gutschrift bucht der Konto-/Finanzreport). Steuerart `TAX_REFUND`, wenn „erstattete Steuern“ ausgewiesen sind; Steuerbestandteile bleiben vorzeichenlos, `actually_withheld_tax` ist negativ (Erstattung). In Anspruch genommener Freistellungsauftrag, Bemessungsgrundlagen, Jahresstand, Steuerjahr/Zufluss und Valuta wie bei den übrigen Steuermitteilungen.
+- Lokaler Korpus (nur Kennzahlen): unter den comdirect-Steuermitteilungen trägt genau ein Beleg diesen Titel (2022, Erstattung ‹Betrag›, Freistellungsauftrag ‹Betrag›; Jahresstand 30,00 → ‹Betrag› verfügbar).
+- Prüfung: Parsersuite 504 bestanden; Ruff sauber.
+
+## Parser 0.28.0 – ING: Extra-Konto-Jahresauszug (4.56, 24. November 2026)
+
+- [x] Handler `girokontoauszug` erkennt auch „Extra-Konto Nummer …“ mit Jahresauszug „Kontoauszug JJJJ“; Konto als `TAGESGELD`, Kontoname „Extra-Konto“. Kein neuer Handler.
+- [x] Die Zinsabschlusstabelle nach „Abschluss für Konto …“ ist Erläuterung, keine Buchung; die Formularkennung `…EXMU…_T` gehört nicht zum Verwendungszweck.
+- [x] Buchungsarten: „Lastschrift-Einzug“ mit Gutschrift → `DEPOSIT`; „Zinsertrag“ → `INTEREST_CREDIT`; Kapitalertragsteuer/Solidaritätszuschlag/Kirchensteuer → `TAX_DEBIT` bzw. `TAX_REFUND`.
+- Lokaler Korpus (nur Kennzahlen): 1.199 ING-Belege; neu erkannt 7 Extra-Konto-Auszüge ohne Hinweise; ein Girokontoauszug verliert eine falsche Meldung `ING_BUCHUNGSZEILE_UNERKANNT` (Zinsabschlusszeile), Buchungen unverändert.
+
+## Parser 0.27.0 – ING: Aktiensplit und Spin-off mit belegtem Verhältnis (4.54, Schema 1.20.0, 23. November 2026)
+
+- [x] Vertrag: `FinancialEvent.corporate_action_details` (`CorporateActionDetails`, `CorporateActionType` STOCK_SPLIT/SPIN_OFF) mit Verhältnis `ratio_held : ratio_received` („für ratio_held Stück des Bestands werden ratio_received Stück eingebucht“), Bestandsstichtag und Quellwertpapier; jede Angabe mit eigener Fundstelle, sonst unbekannt. Ein Ereignis mit Details trägt genau eine positive Stückbewegung und keine Geldbewegung. Ältere Nutzlasten normalisieren das Feld auf `null`.
+- [x] ING „Wertpapier Eingang“ mit genau einer Position: „Die Gesellschaft hat einen Aktiensplit durchgeführt.“ bzw. „Für o.g. Wertpapiergattung wurde ein Split durchgeführt.“ plus „Das Splitverhältnis lautet|ist a:b auf Ihren Bestand vom TT.MM.JJJJ.“ → `STOCK_SPLIT`; „Die Gesellschaft hat einen Spin-off durchgeführt.“ plus „Die Einbuchung erfolgte i.V. a:b auf Ihren Bestand in der WKN XXXXXX.“ → `SPIN_OFF`. Ohne belegtes Verhältnis, bei Ausgang oder Umtausch bleibt es `CORPORATE_ACTION_NOTICE`. Der Parser prüft die Stückzahl nicht gegen einen Bestand.
+- Lokaler Korpus (nur Kennzahlen): 1.192 ING-Belege; geändert genau 4 (Aktiensplit 2020, Spin-off 2021, Split 2025 in zwei Kopien); keine neuen Fehler.
+- Prüfung: Parsersuite 502 bestanden; Ruff sauber.
+
+## Parser 0.34.2 – Depotkursfelder und Summenwährungen (4.37, API 0.17, Schema 1.23.0, 27. November 2026)
+
+- [x] `DepotPosition.entry_price` und `entry_price_currency` erhalten den separat gedruckten Einstandskurs und seine Fundstelle. ING liest den Einstandskurs aus der CSV; comdirect unterstützt die historische Spalte „Kaufkurs in EUR“.
+- [x] Kurswährung wird als eigenes optionales Feld geführt. ING akzeptiert getrennte Kurs- und Marktwertwährungen; comdirect gibt Kurse in der ausgewiesenen Währung weiter.
+- [x] Summenprüfung: ING vergleicht die Währung der Einstandssumme mit den Positionswährungen; doppelte comdirect-Depot-/Kaufwertzeilen verhindern die Vollständigkeitsbestätigung.
+- Prüfung: ParserLab 527 Tests bestanden. Das V10-Wheel wurde unter `portman-v10` installiert; 14 CSV-, Report-, Konflikt- und Wiederimporttests bestanden.
+
+## Parser 0.35.0 – FNZ-/BoS-/pbb-Aufträge und Übergabeprüfung (27. November 2026)
+
+- [x] **4.31 FNZ-Depotauszug:** expliziter Stichtag und Vollständigkeit stehen im Parser; 0.35.0 als Wheel gebaut und in V10 installiert. `fnz.finvesto/depotauszug` ist in V10 für Depot-Snapshots freigegeben. Parser- und Zieltests bestanden.
+- [x] **4.32 Bank of Scotland:** mehrzeilige Buchungszeilen, Leer-Auszüge und semantische Vorzeichenbehandlung umgesetzt. 20 Unit-Tests bestanden. Im lokalen Korpus 30 von 30 erkannten Auszügen saldenstimmig; 45 weitere Dateien sind andere Belegarten.
+- [x] **4.33 pbb direkt:** neues Plugin `user.pbb-direkt` mit Kontoauszug, Rechnungsabschluss, Steuerbescheinigung, Steuerreport, Steueroptimierung und Informationsdokument. Alle 24 bereitgestellten PDFs werden erkannt und geparst. Bewegungen und Salden erhalten Saldoabgleich; Tax-/Fee-Komponenten werden mit Quellenbelegen an V10 übergeben. Das alte `pbb_direkt`-Modul bleibt als Legacy-Eintrag gesperrt.
+- [~] **4.34 FNZ-Umsatzabrechnung:** Punkte 1–6 umgesetzt. Punkte 7 (Verkauf mit benanntem Zielkonto) und 8 (Depotführungs-/Jahresentgelt) bleiben Wiedervorlage, da der lokale Korpus keinen eindeutigen Beleg enthält. Konto-flex-Buchungszeilen sind mit zwei echten FNZ-Belegen umgesetzt und an V10 übergeben; Abweichende Saldenbewegungen werden abgewiesen.
+- [x] **4.48 ING-/Baader-Vorabpauschale:** parserseitig in 0.34.0 umgesetzt und durch die 0.35.0-ParserSuite abgedeckt.
+- [~] **4.49 FNZ-Vorabpauschale:** Steuerbescheinigungs-Handler, Feldfundstellen und V10-Informationsübergabe sind umgesetzt. Zwei eindeutige Archivbelege mit positionellem Betrag wurden verarbeitet. Ein „Verkauf wegen Vorabpauschale“ ist im bereitgestellten Korpus nicht sicher belegt; der Stückabgang samt Steuerbelastung ist deshalb Wiedervorlage bis ein passender Online-Auszug vorliegt.
+- **Paket:** 0.35.1; API 0.17 und Schema 1.23.0 unverändert. Wheel `dist/portman_parsers-0.35.1-py3-none-any.whl`, SHA-256 `0bd432f0060349de3404eb429dc8604bdcf8218b3620058ec9cdd7a5e462cb8d`.
+- **Prüfung:** ParserSuite 541 bestanden; Ruff sauber. V10-Zieltests PBB-/FNZ-Handoff und Bankkontext: 17 bestanden. Die komplette V10-Suite ergab 1.015 bestanden, 4 übersprungen und 39 fehlgeschlagen. Mehrere Fehler erwarten im Arbeitsbaum Migration 0059, obwohl Migration 0060 bereits vorhanden ist; weitere betroffene Fälle werden in V10 als offene Testabweichungen geführt.
+
+## Parser 0.35.2 – Zahlungsstatusbelege und verlustfreie V10-Vorschau (27. November 2026)
+
+- [x] **4.23 Cash-Evidence:** `ACTUAL`/`EXPECTED`-Status erhält bei den unterstützten Handlern eine Statusfundstelle; aus dem Beleg stammende Buchungs-/Valutadaten tragen ihre jeweils eigene Fundstelle. BoS, PBB, Baader, ING, FNZ, Deka und comdirect-Varianten wurden abgedeckt. `UNKNOWN` bleibt ohne erfundene Evidenz.
+- [x] **4.24/4.26 Nachprüfung:** Transferdetails enthalten Richtung/Gegenstellen weiterhin getrennt und mit Einzelbelegen; Baader-Steuerkomponenten, Zuflussjahr/-datum und erwartete Settlementsemantik werden mit den jeweiligen Quellen transportiert. Statusdokumentation der älteren Parserstände bereinigt.
+- [x] **V10-Übergabe:** `PreviewMovement` und JSON-Codec bewahren Statusfundstellen sowie Buchungs-/Valutadatum und ihre Belege. SQLite-Speichertest beweist Parser → Adapter → Vorschau-JSON → SQLite → erneutes Laden ohne Verlust dieser Felder.
+- **Paket:** 0.35.2, API 0.17, Schema 1.23.0. Wheel `dist/portman_parsers-0.35.2-py3-none-any.whl`, SHA-256 `94727d778ed890ff56524f45dfad2b153ccceda6aebf8398d2d1681e18f0cc57`.
+- **Prüfung:** ParserSuite 541 bestanden; Ruff sauber. V10-Zieltests (PBB-/FNZ-Handoff, Snapshot und Bankkontext) 17 bestanden; Ruff sauber.
+- [~] **Wiedervorlage – FNZ-Belegabhängige Fälle:** 4.34 Verkauf mit benanntem Zielkonto und Depotführungs-/Jahresentgelt: kein verifizierbarer Beleg im Material. Konto-flex: 2 echte Belege umgesetzt und an V10 übergeben; 28 Konto-/Saldoauszüge bleiben verarbeitet. Acht ältere Umsatzabrechnungen (4 ohne erkannten Umsatzmarker, 4 ohne eindeutige Referenz/Wertpapierzeile) bleiben bis zur Layoutklärung zurückgestellt; keine automatische Buchungsfreigabe. 4.49 Online-Verkauf wegen Vorabpauschale bleibt bis zu einem passenden Beleg zurückgestellt.
+- **FNZ-Korpus-Neuabgleich:** Ordner plus ZIP-Belege, SHA-256 dedupliziert: 151 eindeutige PDFs; Handlerzählung: 30 Kontoauszug, 39 Umsatzabrechnung, 20 Depotauszug, 2 Vorabpauschale, 50 ohne passenden Handler; ursprünglich 10 Parserfehler: 2 Konto-flex-Layouts und 8 Umsatzabrechnungen. Die zwei Konto-flex-Belege sind inzwischen umgesetzt, saldoabgeglichen und im V10-Importpreview geprüft; 8 Umsatzvarianten bleiben Wiedervorlage. 113 zusätzliche Dateien waren Duplikate. Keine Kontodaten oder Buchungswerte in die Statusdatei übernommen.
+
+## Parser 0.35.3 – FNZ-Konto-Flex-Buchungszeilen (27. November 2026)
+
+- [x] Zwei reale FNZ-Konto-Flex-Auszüge liefern tatsächliche Geldbewegungen mit Typ, Betrag, Buchungs-/Valutadatum, Kontokennung und Fundstellen. Die Summe der Bewegungen muss der Saldoänderung entsprechen; andernfalls wird der Beleg mit `FnzFinvestoParseError` abgewiesen.
+- [x] V10-Adapter übernimmt die Buchungen; leere FNZ-Kontoauszüge bleiben Informationsbelege. Die Saldenprüfung ist für FNZ-Kontoauszüge freigeschaltet.
+- **Prüfung:** FNZ-Parser 22 Tests bestanden; Ruff sauber. V10-FNZ-Importübergabe 7 Tests bestanden (Buchungsdaten, Kontozuordnung, Fundstellen und Saldenprüfung enthalten).
+- **Paket:** 0.35.3, API 0.17, Schema 1.23.0. Wheel SHA-256 `6b1d3054b7a31889be3ffd81144196814ac90fdec0eee9deac64f06225ae245e`. V10 lokaler Parser-Pin auf 0.35.3 aktualisiert.
+- **Wiedervorlage:** acht ältere FNZ-Umsatzvarianten, FNZ-Verkauf mit belegtem Zielkonto, Depotführungs-/Jahresentgelt und Online-Verkauf wegen Vorabpauschale; es fehlen eindeutige Beleglayouts. ING-/Baader-Neueinlesen im Nutzerprofil bleibt ebenfalls gezielte Wiedervorlage (V10-222).
+
+## Parser 0.35.4 – ING-Depotübersicht (CSV): Gleitkommareste (29. November 2026, Auftrag 4.63)
+
+- [x] `csv_number`: Dezimaltext mit mindestens 16 signifikanten Ziffern, der nach exakter Dezimalrundung auf 15 signifikante Ziffern höchstens 12 behält, gilt als Gleitkommarest des Exports und wird durch den gerundeten Wert ersetzt (z. B. `0.12345000000000003` → `0.12345`). Echte lange Zahlen bleiben unverändert; keine feste Stellenzahl.
+- [x] Gilt für Stück, Einstandskurs, Einstandswert, Bewertungskurs, Kurswert, Gewinn/Verlust und Depot-Gesamtwert; Vollständigkeitsprüfung mit den bereinigten Werten. Je bereinigtem Feld ein Hinweis `ING_CSV_GLEITKOMMAREST_BEREINIGT` (INFO); die Fundstelle bleibt die unveränderte Exportzeile.
+- **Prüfung:** ING-CSV-Tests 21 bestanden (neu: Zahlenregel, bereinigte Stück-/G/V-/Gesamtwerte mit Hinweisen, echte lange Stückzahl ohne Hinweis); Parsersuite 552 bestanden; Ruff sauber. Lokaler Korpus: zwei Exporte mit Hinweis, beide vollständig.
+- **Paket:** 0.35.4, API 0.17, Schema 1.23.0 (unverändert). Wheel SHA-256 `a41e25d4dd09c5f6bc4837c9db47f804ca2e44673e0eb2568095926bc753aae6`. V10 lokaler Parser-Pin auf 0.35.4 aktualisiert; V10 lässt reine INFO-Hinweise beim Depotbestand nicht mehr sperren.
+
+## Parser 0.35.5 – FNZ/finvesto-Depotauszug: Stichtag aus Berichtszeitraum, Entgeltverkauf (2. Dezember 2026, Auftrag 4.64)
+
+- [x] Stichtag des FNZ-/ebase-Depotauszugs aus „für den Zeitraum vom ‹Datum› bis ‹Datum›“ (Bis-Datum), auch in der wortweise zerlegten Textlage 2026; Fundstelle ist die Zeitraumangabe. Bisherige Stichtagszeilen haben Vorrang; ohne beides bleibt `FNZ_DEPOT_AS_OF_MISSING`.
+- [x] Bestandsabschnitt endet ohne Depotgesamtwert am Schutzhinweis bzw. an „Depotauszug-Nr.“; Fußzeilen sind keine Positionszeilen. VL-Sperrhinweise („Bis ‹Datum› sind ‹Anteile› Anteile … gesperrt“) sind keine Position und keine eigene Menge (kein Hinweis je Position ausgegeben).
+- [x] Vollständigkeit: mit Depotgesamtwert wie bisher nur bei exakter Summe `COMPLETE`. **Befund:** In den vorliegenden Auszügen fehlt der Depotgesamtwert genau dann, wenn nur eine Position besteht. **Nutzerentscheidung 2. Dezember 2026 („als vollständig“):** Ohne Gesamtwert gilt ein Auszug mit genau einer erkannten Position, ohne unerkannte Positionszeile und mit belegtem Abschnittsende (Schutzhinweis bzw. „Depotauszug-Nr.“) als `COMPLETE`; Fundstelle der Vollständigkeit ist das Abschnittsende, Hinweis `FNZ_DEPOT_SINGLE_POSITION_COMPLETE` (INFO). Der Gesamtwert bleibt unbekannt (nicht nachgerechnet). Mehrere Positionen ohne Gesamtwert oder offenes Abschnittsende bleiben unbekannt (`DEPOT_TOTAL_MISSING`).
+- [x] Umsatzabrechnung: „Entgeltbelastung Verkauf …“ (Anteilsverkauf zur Begleichung des VL-Vertragsentgelts) wird nicht mehr als Kundenverkauf erkannt und bricht nicht mehr ab; je Vorkommen Hinweis `FNZ_FEE_SALE_UNSUPPORTED` (WARNING) mit Fundstelle, kein Ereignis. Der Stückabgang fehlt damit weiterhin – fachliche Abbildung (Verkauf mit Entgelt in Höhe des Erlöses) ist eigener Auftrag.
+- **Korpus (151 eindeutige FNZ-PDFs, lesend):** 123 unverändert; 20 Depotauszüge liefern jetzt einen vollständigen Bestand (5 mit Gesamtwert, 15 Einzelposition); 8 frühere Abbrüche enden mit `FNZ_FEE_SALE_UNSUPPORTED`; keine Verschlechterung. Nicht erkannt bleiben 5 Konto-flex-Kontoauszüge 2026 (zerlegte Textlage: IBAN und Salden getrennt) und 2 Eröffnungsanträge.
+- **Prüfung:** FNZ-Tests 31 (neu 9: Einzelposition vollständig, mehrere Positionen/offener Abschnitt/unerkannte Zeile ohne Gesamtwert unbekannt, Zeitraum einzeilig/zerlegt, mit/ohne Gesamtwert, Summenabweichung + unerkannte Zeile, VL-Sperre, Fußzeile, fehlender Zeitraum, Entgeltverkauf allein und neben Kauf, Umsatzabrechnung ohne Inhalt); Parsersuite 561 bestanden; Ruff sauber.
+- **Paket:** 0.35.5, API 0.17, Schema 1.23.0 (unverändert).
+
+## Parser 0.35.6 – finanzen.net-zero-Depotübersicht (CSV) (2. Dezember 2026, Auftrag 4.65)
+
+- [x] Neuer Handler `baader.pdf` / `zero_depotuebersicht` („finanzen.net zero Depotübersicht (CSV)“, Modul `plugins/baader_zero_csv.py`). Erkennung allein an der vollständigen Kopfzeile `Name;ISIN;WKN;Art;Anzahl;Verfügbar;Kaufkurs;Kaufwert;Kurs;Kurszeit;Kursdatum;Wert;Erfolg [%];Erfolg [EUR];Notiz`; Krypto-Export (ohne WKN) und Orderliste werden nicht erkannt. Abweichender Aufbau wird damit nicht erkannt statt mit `ZERO_CSV_LAYOUT_UNBEKANNT` gemeldet.
+- [x] Felder je Zeile: Anzahl (nicht „Verfügbar“) = Stück, Kaufkurs, Kaufwert, Kurs, Kursdatum, Wert, Erfolg [EUR], alle in EUR; „Erfolg [%]“ wird nicht gelesen. Bank „Baader Bank“, Depotnummer unbekannt; Gesamtwert unbekannt (keine Summenzeile).
+- [x] **Nutzerentscheidung 2. Dezember 2026:** Stichtag aus dem Dateinamen `ZERO-pos-TT.MM.JJJJ.csv` (Fundstelle: Dateiname, `source_ref` `filename`); sonst `ZERO_CSV_DATUM_UNBEKANNT` (ERROR, kein Bestand). Ohne Summenzeile ist die Liste `COMPLETE`, wenn alle Zeilen erkannt sind, keine ISIN doppelt ist und je Zeile |Anzahl × Kurs − Wert| ≤ 0,01 und |Wert − Kaufwert − Erfolg| ≤ 0,01; Fundstelle der Vollständigkeit ist die Kopfzeile.
+- [x] Hinweise: `ZERO_CSV_ZEILE_UNERKANNT` (WARNING, nicht vollständig), `ZERO_CSV_WERT_ABWEICHEND` (WARNING, nicht vollständig), `ZERO_CSV_ISIN_DOPPELT` (ERROR, kein Bestand).
+- **Korpus (lokal, lesend):** zwei zero-Depotexporte je 14 Positionen `COMPLETE` ohne Hinweis; zwei Krypto-Exporte und eine Orderliste nicht erkannt. Baader-PDFs unberührt (Erkennung verlangt die CSV-Kopfzeile als erste Zeile).
+- **Prüfung:** zero-CSV-Tests 8 (vollständig mit Dateinamensdatum, Bruchstücke mit 3 und 8 Nachkommastellen, negativer Erfolg und JSON-Rundlauf, Dateiname ohne/ungültiges Datum, Zeilenprüfung über/unter einem Cent, unerkannte Zeile, doppelte ISIN, Krypto-/Orderexport nicht erkannt); Handlerzahl 66 (59 implementiert); Parsersuite 569 bestanden; Ruff sauber.
+- **Paket:** 0.35.6, API 0.17, Schema 1.23.0 (unverändert). Wheel SHA-256 `6f1aee6153048112ff84bb96a8bb1eac8c017e030236177cfe1f5c59e27e7e35`.
+
+## Parser 0.36.0 – Renault Bank direkt: verschlüsselte PDFs, Kontoauszug, Festgeld-Zinsmitteilung (2. Dezember 2026, Auftrag 4.66)
+
+- [x] **Extraktion:** Verschlüsselte PDFs öffnen zuerst mit dem übergebenen, sonst mit leerem Benutzerkennwort (reine Rechtebeschränkung). `PasswordProtectedPdfError` nur, wenn keines öffnet; ein falsches Kennwort bei echtem Benutzerkennwort bleibt ein Fehler. AES (pypdf ohne `cryptography`: `DependencyError`) wird nach Nutzerentscheidung über PDFium gelesen (optionales Extra `pdfium`), mit derselben Vorbereitung (`prepare_pdf`) und Qualitätsbewertung; Extraktorkennung `pdfium`. Fehlt `pypdfium2`: `PdfAesUnsupportedError` (`PDF_AES_UNSUPPORTED`). Der PDFium-Rückfall in `prepare_pdf` öffnet mit demselben Kennwort; ohne Kennwort unverändert.
+- [x] **Handler `renault.kontoauszug` / `kontoauszug` (IMPLEMENTED, Modul `plugins/renault.py`):** Layout A („KONTOAUSZUG Nr.“, +/−) und Layout B („Bu-Tag Wert Vorgang“, H/S; Titel auch gesperrt). Konto über IBAN (Layout A zusätzlich Kontonummer), Produkt Tagesgeld/Festgeld, EUR. Je Buchungszeile eine tatsächliche Geldbewegung mit Buchungstag, Wertstellung, Vorgang, Gegenpartei (erste Folgezeile bei Überweisungen/Umbuchungen) und Verwendungszweck (übrige Folgezeilen). Jahr aus dem neuen Kontostand, Dezemberbuchung im Januarauszug korrekt. Zinsabschluss/„Zinsen/Kontoführung“/„Zins“ als Zinsgutschrift, „Storno Abschluss“ als Zinsbelastung, KapSt/Soli (auch „Steuererstattung Kap.Steuer/Sol.Zuschl“) als Steuerbelastung bzw. -erstattung mit Bemessungsgrundlage aus der Folgezeile. Detailzeilen (Habenzinszeilen, „>“-Vorschau, Rechnungsabschluss-Seite, Konditionsänderung) werden nicht gebucht.
+- [x] **Prüfungen:** Saldo (`BALANCE_MISMATCH`), Layout A „GESAMTUMSATZ“ (`TOTAL_MISMATCH`) und „Summe Zinsen/Kontoführung“, Layout B Habenzinszeilen = Abschluss (`INTEREST_DETAIL_MISMATCH`) und Steuervorschau = Steuerbelastungen (`TAX_DETAIL_MISMATCH`); unbekannter Vorgang `UNKNOWN_BOOKING_TYPE` (ERROR, Betrag bleibt). Erstauszug „alter Kontostand“ ohne Datum: Anfangsdatum unbekannt. Zinswertstellung „30.02.“ (30/360, kein Kalendertag) bleibt unbekannt, Originalzeile als Fundstelle.
+- [x] **Handler `zinsmitteilung` (IMPLEMENTED):** Festgeld-Zinsmitteilung als Information ohne Ereignis (Bewegung steht im Auszug): Kontoattribute Festgeldnummer, Zinssatz, Laufzeit, Zinszeitraum, Zinsen, einbehaltene KapSt/SolZ/KiSt, Saldo vorher; Kontostand nur „Kontosaldo neu“. Prüfung Saldo + Zinsen − Steuern = Saldo neu (`INTEREST_NOTICE_MISMATCH`).
+- **Korpus (199 eindeutige PDFs, lesend):** alle lesbar; 162 Kontoauszüge und 7 Zinsmitteilungen erkannt, alle ohne Hinweis (526 Buchungen). Saldenkette je Konto (5 IBANs) lückenlos. **Befund:** 14 Auszüge liegen inhaltsgleich doppelt vor (andere Dateibytes, gleicher Zeitraum und gleiche Salden; 12 beim Gemeinschaftskonto) – Dublettenschutz beim Import beachten. Steuerbescheinigungen, Freistellungsauftrag und Anschreiben werden nicht erkannt.
+- **Prüfung:** Renault-Tests 14, Extraktionstests 4 neu (leeres Benutzerkennwort RC4, echtes Kennwort ohne/falsch/richtig, AES-Pfad über PDFium simuliert, AES ohne PDFium); ein echtes AES-PDF ist synthetisch nicht erzeugbar (pypdf braucht dafür `cryptography`), der AES-Pfad ist am Korpus geprüft. Handlerzahl 66 (61 implementiert, 5 Metadaten); Parsersuite 587 bestanden; Ruff sauber.
+- **Paket:** 0.36.0, API 0.17, Schema 1.23.0 (unverändert). Wheel SHA-256 `b689f1d0a3d692100e7f352821ec9e2942d1b3f011b3f7ee648752c74d53b7c3`.
+
+## Parser 0.37.0 – ING-Depotübersicht im aktuellen Exportformat (3. Dezember 2026, Auftrag 4.67)
+
+- [x] **CSV-Extraktion:** UTF-8 (optional mit BOM) hat Vorrang; ist die Datei kein gültiges UTF-8, wird sie als Windows-1252 gelesen. Bytes ohne Windows-1252-Zeichen bleiben `CsvExtractionError`. Die gelesene Kodierung steht in den Dokumentmetadaten (`source_encoding`).
+- [x] **Handler `user.ing-wertpapiere` / `depotuebersicht`:** Neben dem älteren Export (Komma, Punkt als Dezimaltrenner) wird der aktuelle Webbanking-Export gelesen: Semikolon als Trenner, deutsche Zahlen mit Tausenderpunkt und Dezimalkomma, Gesamtwertzeile mit leerem Anführungszeichenfeld. Zahlen werden exakt in Punktschreibweise übertragen; Fundstelle bleibt die Originalzeile. Spaltenprüfung, Gesamtsummen-Abgleich und Vollständigkeit unverändert. Pluginversion unverändert (bisheriges Format liefert identische Ergebnisse).
+- **Korpus (lesend):** aktueller Export eines Depots mit 22 Positionen `COMPLETE` ohne Hinweis.
+- **Prüfung:** ING-CSV-Tests 22 (neu: Windows-1252 gelesen und undefiniertes Byte abgelehnt; Semikolon-Export vollständig mit deutschen Zahlen, Tausenderpunkt und Evidenz); Parsersuite 588 bestanden; Ruff sauber.
+- **Paket:** 0.37.0, API 0.17, Schema 1.23.0 (unverändert). Wheel SHA-256 `13c91e8999299bc25e66aa02e3c8ce082f3ba8b814dbe85faf2d45127d4cad1a`.
+
+## Parser 0.38.0 – Ex-post-Kostenausweis comdirect und ING (3. Dezember 2026, Auftrag 4.68)
+
+- [x] **Vertrag `CostReport` (API 0.18, Schema 1.24.0):** `ParsedDocument.cost_reports` mit Berichtszeitraum, Bank, Depot- bzw. Kundennummer, durchschnittlichem Bestand, Gesamtzeilen und Positionen je Wertpapier (Name, WKN, ISIN, Wertpapierart). Kostenarten `CostCategory`: SERVICE, THIRD_PARTY_SERVICE, PRODUCT, FOREIGN_EXCHANGE, ACCOUNT_FEES, TOTAL sowie die „davon“-Angaben INDUCEMENT und REFUNDED. Beträge positiv und exakt; nicht ausgewiesene Kostenarten fehlen, nie 0. Reine Information ohne Geld- oder Stückbewegung. Jede Zeile mit Fundstelle; `validate_parsed_document` prüft die Evidenz.
+- [x] **Handler `user.comdirect-ertraege` / `kostenreport_jahr`:** „Kosteninformation zum Wertpapiergeschäft – Jahresreport“ (vorher als ex-ante-ähnliches `kosteninformation_mifid_ii` mit nur dem ersten Treffer je Kostenart erkannt). Beide Layouts: Betrag in derselben oder der folgenden Zeile. Jahrgänge ohne WKN behalten nur den Banknamen; die WKN wird nicht ergänzt. Je Wertpapier und für die Übersicht gilt Dienstleistung + fremd + Produkt = Gesamtkosten, sonst Fehler. Unbekannte Kostenzeilen sind Fehler. Weicht die Summe der Einzelprodukte (plus Depotentgelte) von den Gesamtkosten ab, folgt die Warnung `COST_REPORT_POSITIONS_DIFFER` (Rundung des Belegs).
+- [x] **Handler `user.ing-wertpapiere` / `kostenaufstellung`:** „Kostenaufstellung“ zum Direkt-Depot. Depotnummer, Berichtszeitraum, durchschnittlicher Depotbestand, aggregierte Übersicht und Wertpapierebene mit ISIN/WKN. Dienstleistung + Fremdwährung + Produkt = Gesamtkosten je Ebene, sonst Fehler; unbekannte Kostenzeilen sind Fehler.
+- **Offen:** finvesto „Individuelle Kosteninformation (Ex-post)“ (anderer Aufbau mit Unterdepot und Fondsportfolio) als eigener Auftrag.
+- **Korpus (lesend):** comdirect-Jahresreports 2018–2025 und ING-Kostenaufstellungen 2019–2025 vollständig gelesen; fünf comdirect-Jahrgänge mit Rundungswarnung von 0,01–0,02 EUR.
+- **Prüfung:** neue Tests `tests/unit/test_cost_reports.py` (7, synthetisch); Parsersuite 595 bestanden; Ruff sauber.
+- **Paket:** 0.38.0, API 0.18, Schema 1.24.0. Wheel SHA-256 `483dbb98b05791a62f7ebbe44fb48b000d229c57209038e8deec23ad5af15715`.
+
+## Parser 0.38.1 – Baader-Mindermengenzuschlag ohne Zusatz „Finanzen.net“ (3. Dezember 2026, Auftrag 4.69)
+
+- [x] **Handler `baader.pdf` / `wertpapierabrechnung`:** Die Gebührenzeile `Mindermengenzuschlag` wird mit und ohne den Zusatz `Finanzen.net` als Gebühr gelesen, bei Kauf und Verkauf. Betragsprüfung und Fundstelle bleiben unverändert. Andere unbekannte Gebührenzeilen bleiben ein Fehler; es gibt keine allgemeine Zuschlagserkennung und keine Ableitung aus der Differenz.
+- **Korpus (lesend):** 189 eindeutige Baader-Wertpapierabrechnungen werden alle gelesen, 11 davon mit Zuschlag (10 in der alten Form, 1 in der neuen Form vom November 2026).
+- **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
+- **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.

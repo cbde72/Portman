@@ -18,6 +18,10 @@ class IssueNature(StrEnum):
     CONFIRMED_DEVIATION = "CONFIRMED_DEVIATION"
 
 
+class ParserHandlerError(RuntimeError):
+    """Unexpected technical handler failure, distinct from validation errors."""
+
+
 @dataclass(frozen=True, slots=True)
 class Issue:
     issue_id: str
@@ -27,6 +31,7 @@ class Issue:
     evidence_id: str | None = None
     event_id: str | None = None
     nature: IssueNature | None = None
+    account_section_id: str | None = None
 
     def __post_init__(self) -> None:
         if not self.issue_id or not self.code or not self.message:

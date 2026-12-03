@@ -38,6 +38,10 @@ def test_registry_detect_and_reconcile_snapshot():
     assert len(result.depots) == 1
     assert result.depot_snapshots[0].total_value.value == Decimal("100.00")
     assert result.depot_snapshots[0].positions[0].quantity.value == Decimal("10.000")
+    # 4.25: Gesamtwertzeile der Depotübersicht belegt die vollständige Liste (Positionssumme exakt abgestimmt).
+    completeness = result.depot_snapshots[0].completeness
+    assert completeness.value == "COMPLETE"
+    assert completeness.evidence_ids == result.depot_snapshots[0].total_value.evidence_ids
     assert not validate_parsed_document(result)
 
 
