@@ -100,9 +100,10 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("kontoauszug", "finvesto Konto flex Kontoauszug", True),
         HandlerMetadata("vorabpauschale", "FNZ Vorabpauschale je Depotposition", True),
     )),
-    PluginMetadata("renault.kontoauszug", "Renault", "2.0", _handlers(
-        ("kontoauszug", "Renault Kontoauszug"),
-        ("zinsmitteilung", "Renault Zinsmitteilung"),
+    PluginMetadata("renault.kontoauszug", "Renault", "2.1", (
+        HandlerMetadata("kontoauszug", "Renault Kontoauszug", True),
+        HandlerMetadata("zinsmitteilung", "Renault Zinsmitteilung", True),
+    ) + _handlers(
         ("steuerbescheinigung", "Renault Jahressteuerbescheinigung"),
         ("freistellungsauftrag", "Renault Freistellungsauftrag"),
         ("umsatzuebersicht", "Renault Umsatzübersicht"),

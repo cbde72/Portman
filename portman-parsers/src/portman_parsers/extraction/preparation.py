@@ -25,6 +25,7 @@ PREPARATION_VERSION = "7.3.3"
 # PDFium calls in this module are therefore serialised with one process-wide
 # lock; object creation *and* destruction stay inside the critical section.
 _PDFIUM_LOCK = threading.RLock()
+PDFIUM_LOCK = _PDFIUM_LOCK  # 4.66: auch die AES-Extraktion in pdf.py nutzt dieselbe Sperre
 _REPLACEMENT = "\ufffd"
 _ARTIFACT_TOKEN = re.compile(r"\b[A-Z]{1,4}\d{4,10}\b")
 _AT_RUN = re.compile(r"@{8,}")
@@ -218,7 +219,7 @@ def _layout_from_spans(blocks: tuple[TextBlock, ...]) -> str:
     return "\n".join(lines)
 
 
-def _pdfium_page(path: Path, page_number: int) -> tuple[str, tuple[TextBlock, ...], str] | None:
+def _pdfium_page(path: Path, page_number: int, password: str | None = None) -> tuple[str, tuple[TextBlock, ...], str] | None:
     """Best-effort PDFium text and character geometry, never a hard dependency.
 
     PDFium is not thread-safe.  The whole document/page/text-page lifetime is
@@ -228,7 +229,8 @@ def _pdfium_page(path: Path, page_number: int) -> tuple[str, tuple[TextBlock, ..
     try:
         import pypdfium2 as pdfium  # optional extra: portman-parsers[pdfium]
         with _PDFIUM_LOCK:
-            with pdfium.PdfDocument(str(path)) as document:
+            with (pdfium.PdfDocument(str(path), password=password) if password
+                  else pdfium.PdfDocument(str(path))) as document:
                 page = document[page_number - 1]
                 try:
                     textpage = page.get_textpage()
@@ -254,8 +256,12 @@ def _pdfium_page(path: Path, page_number: int) -> tuple[str, tuple[TextBlock, ..
 
 
 def prepare_pdf(path: str | Path, pages: Iterable[str], source_hash: str,
-                source_path: str | Path | None = None) -> PreparedPdf:
-    """Prepare already extracted pages and selectively use PDFium as fallback."""
+                source_path: str | Path | None = None, *, password: str | None = None,
+                primary_extractor: str = "pypdf") -> PreparedPdf:
+    """Prepare already extracted pages and selectively use PDFium as fallback.
+
+    4.66: ``password`` öffnet ein verschlüsseltes PDF auch für den PDFium-Rückfall; stammen die Seiten bereits aus PDFium
+    (AES), gibt es keinen Rückfall auf denselben Extraktor."""
     source = Path(source_path or path)
     prepared: list[PagePreparation] = []
     diagnostics: list[str] = []
@@ -263,10 +269,10 @@ def prepare_pdf(path: str | Path, pages: Iterable[str], source_hash: str,
         original = str(original or "")
         normalized, page_diagnostics = _normalize(original)
         quality = _quality(normalized, page_diagnostics)
-        extractor_id, extractor_version, fallback, mapping = "pypdf", "unknown", False, "NONE"
+        extractor_id, extractor_version, fallback, mapping = primary_extractor, "unknown", False, "NONE"
         blocks = _blocks(normalized, page_diagnostics)
-        if quality in {"UNRELIABLE", "SUSPICIOUS"} and source.exists():
-            alternative = _pdfium_page(source, number)
+        if quality in {"UNRELIABLE", "SUSPICIOUS"} and primary_extractor != "pdfium" and source.exists():
+            alternative = _pdfium_page(source, number, password) if password else _pdfium_page(source, number)
             if alternative is not None:
                 fallback_text, fallback_blocks, version = alternative
                 fallback_normalized, fallback_diagnostics = _normalize(fallback_text)
