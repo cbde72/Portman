@@ -83,6 +83,10 @@ def _expected_cash_advance_tax(handler_key, event) -> bool:
     return (handler_key in V10_EXPECTED_CASH_ADVANCE_TAX_HANDLERS and event.kind == "ADVANCE_TAX"
             and not event.security_movements and bool(event.cash_movements)
             and all(movement.status == "EXPECTED" for movement in event.cash_movements))
+# Kontoauszüge, deren Zeilen V10 einheitlich als Geldbuchung übernimmt (Vorgang im Verwendungszweck).
+V10_STATEMENT_AS_CASH_HANDLERS = frozenset({
+    ("user.pbb-direkt", "kontoauszug"), ("fnz.finvesto", "kontoauszug"), ("renault.kontoauszug", "kontoauszug"),
+})
 V10_BOOKING_HANDLER_KINDS = {
     ("user.comdirect-ertraege", "wertpapierkauf"): frozenset({"BUY"}),
     ("user.comdirect-ertraege", "wertpapierverkauf"): frozenset({"SELL"}),
@@ -94,12 +98,9 @@ V10_BOOKING_HANDLER_KINDS = {
     ("user.ing-wertpapiere", "girokontoauszug"): frozenset({"CASH_BOOKING"}),
     # Parserauftrag 4.60: Baader-Perioden-Kontoauszug – tatsächliche Buchungen des Verrechnungskontos.
     ("baader.pdf", "periodenkontoauszug"): frozenset({"CASH_BOOKING"}),
-    ("user.pbb-direkt", "kontoauszug"): frozenset({
-        "CASH_BOOKING", "INTEREST_CREDIT", "INTEREST_DEBIT", "TAX_REFUND", "TAX_DEBIT", "TRANSFER",
-    }),
-    # V10-170: finvesto Konto-flex-Kontoauszug – tatsächliche Buchungen mit Belegdatum, Valuta und Salden.
-    ("fnz.finvesto", "kontoauszug"): frozenset({"CASH_BOOKING", "TRANSFER"}),
-    # Parserauftrag 4.66 (Entscheidung c): Renault-Auszugszeilen als Geldbuchung (_renault_cash_events).
+    # Auszugszeilen als Geldbuchung (_statement_cash_events): pbb direkt, finvesto Konto flex (V10-170), Renault (4.66).
+    ("user.pbb-direkt", "kontoauszug"): frozenset({"CASH_BOOKING"}),
+    ("fnz.finvesto", "kontoauszug"): frozenset({"CASH_BOOKING"}),
     ("renault.kontoauszug", "kontoauszug"): frozenset({"CASH_BOOKING"}),
     # V10-138: ING-Abrechnungen nur als Zweitbeleg einer Auszugsbuchung (Geldbewegung bleibt bis dahin „erwartet“).
     ("user.ing-wertpapiere", "kauf"): frozenset({"BUY"}),
@@ -402,8 +403,8 @@ class PortmanParserAdapter:
         fnz_sale_accounts: dict[str, str] = {}
         if handler_key == ("fnz.finvesto", "umsatzabrechnung"):
             result, fnz_sale_accounts = self._fnz_v10_events(result, issues)
-        elif handler_key == ("renault.kontoauszug", "kontoauszug"):
-            result = self._renault_cash_events(result)
+        elif handler_key in V10_STATEMENT_AS_CASH_HANDLERS:
+            result = self._statement_cash_events(result)
         evidence_by_id = {item.evidence_id: item for item in result.evidence}
         known_event_ids = {event.event_id for event in result.events}
         document_issues = tuple(issue for issue in issues if issue.event_id is None or issue.event_id not in known_event_ids)
@@ -1184,22 +1185,23 @@ class PortmanParserAdapter:
                        disposition="unclassified", references=(*item.references, *references))
 
     @staticmethod
-    def _renault_cash_events(result):
-        """Parserauftrag 4.66, Nutzerentscheidung (c) 2. Dezember 2026: Renault-Auszugszeilen als Geldbuchung.
+    def _statement_cash_events(result):
+        """Auszugszeilen als Geldbuchung (4.66 Entscheidung c: Renault; 3. Dezember 2026 ebenso pbb und finvesto).
 
         Zinsgutschrift, Steuerbelastung und Überweisung werden als CASH_BOOKING übergeben, damit Kein-Treffer-,
-        Dubletten- und Neuanlageprüfung der Kontoauszüge greifen (14 inhaltsgleiche Doppelauszüge im Korpus).
-        Die Art bleibt nur als Vorgangstext im Verwendungszweck erhalten; Steuerdetails werden nicht übernommen.
+        Dubletten- und Neuanlageprüfung der Kontoauszüge greifen. Die Art bleibt nur als Vorgangstext im
+        Verwendungszweck erhalten; Steuer- und Entgeltdetails werden nicht übernommen (die Geldbewegung trägt sie).
         """
         excerpt_by_id = {item.evidence_id: item.excerpt for item in result.evidence}
         events = []
         for event in result.events:
             excerpt = next((excerpt_by_id[evidence_id] for evidence_id in event.evidence_ids if evidence_id in excerpt_by_id), "")
-            line = re.sub(r"^\s*\d{2}\.\d{2}\.\s+(?:\d{2}\.\d{2}\.\s+|Wertstellung:\s*\d{2}\.\d{2}\.\s+)?", "", excerpt)
-            operation = re.sub(r"\s+(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}\s*[HS+-]\s*$", "", line).strip()
+            # Führende Datums-, Wertstellungs- und Belegnummernspalten sowie den Betrag am Zeilenende abtrennen.
+            line = re.sub(r"^\s*(?:(?:\d{2}\.\d{2}\.(?:\d{4})?|Wertstellung:|\d+)\s+)+", "", excerpt.splitlines()[0] if excerpt else "")
+            operation = re.sub(r"\s+-?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}\s*[HS+-]?\s*(?:EUR)?\s*$", "", line).strip()
             purpose = _value(event.purpose)
-            text = " – ".join(part for part in (operation, purpose) if part) or MissingValue.UNKNOWN
-            events.append(replace(event, kind="CASH_BOOKING", tax_events=(), purpose=text,
+            text = " – ".join(part for part in dict.fromkeys((operation, purpose)) if part) or MissingValue.UNKNOWN
+            events.append(replace(event, kind="CASH_BOOKING", tax_events=(), fee_events=(), purpose=text,
                                   purpose_evidence_ids=tuple(dict.fromkeys((*event.evidence_ids[:1], *event.purpose_evidence_ids)))))
         return replace(result, events=tuple(events))
 

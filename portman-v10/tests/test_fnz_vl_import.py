@@ -177,7 +177,8 @@ class FnzVlImportTests(unittest.TestCase):
         _job, preview, _review = self._preview("konto-flex.pdf", FLEX_STATEMENT)
         self.assertEqual(len(preview.items), 1)
         item = preview.items[0]
-        self.assertEqual(item.kind, "TRANSFER")
+        # 3. Dezember 2026: Auszugszeilen als Geldbuchung, Vorgang im Verwendungszweck.
+        self.assertEqual((item.kind, item.purpose), ("CASH_BOOKING", "Überweisung"))
         (movement,) = item.movements
         self.assertEqual((movement.movement_type, movement.amount.text, movement.account_id),
                          ("cash", "-10", self.flex.account_id))

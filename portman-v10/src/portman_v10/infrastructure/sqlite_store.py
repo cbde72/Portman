@@ -2697,7 +2697,10 @@ class SQLiteStore:
             ("comdirect.finanzreport", "finanzreport"): {"CASH_BOOKING"},
             ("user.ing-wertpapiere", "girokontoauszug"): {"CASH_BOOKING"},
             ("baader.pdf", "periodenkontoauszug"): {"CASH_BOOKING"},  # 4.60
-            ("renault.kontoauszug", "kontoauszug"): {"CASH_BOOKING"},  # 4.66, Entscheidung (c): als Geldbuchung
+            # Auszugszeilen als Geldbuchung: Renault (4.66 Entscheidung c), pbb direkt und finvesto Konto flex (3. Dezember 2026).
+            ("renault.kontoauszug", "kontoauszug"): {"CASH_BOOKING"},
+            ("user.pbb-direkt", "kontoauszug"): {"CASH_BOOKING"},
+            ("fnz.finvesto", "kontoauszug"): {"CASH_BOOKING"},
             ("user.ing-wertpapiere", "kauf"): {"BUY"},
             ("user.ing-wertpapiere", "verkauf"): {"SELL"},
             ("user.ing-wertpapiere", "dividendengutschrift"): {"DIVIDEND"},

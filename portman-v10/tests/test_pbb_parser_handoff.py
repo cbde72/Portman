@@ -39,7 +39,9 @@ Neuer Saldo 31.12.2025 Nr. 001/2025 Währung EUR 100,12+
         self.assertEqual(document.status, "needs_review")
         self.assertEqual(len(items), 1)
         item = items[0]
-        self.assertEqual(item.kind, "INTEREST_CREDIT")
+        # 3. Dezember 2026: Auszugszeilen als Geldbuchung, Vorgang im Verwendungszweck; Richtung bleibt Zinsgutschrift.
+        self.assertEqual(item.kind, "CASH_BOOKING")
+        self.assertTrue(item.purpose.startswith("Zinsabschluss"))
         self.assertEqual(item.movements[0].amount.text, "0.12")
         self.assertEqual(item.movements[0].direction, "INTEREST_CREDIT")
         self.assertEqual(item.movements[0].status, "ACTUAL")
