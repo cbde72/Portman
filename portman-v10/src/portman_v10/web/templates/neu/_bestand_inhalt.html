@@ -80,7 +80,6 @@
       <thead><tr>
         <th scope="col">Wertpapier</th>
         <th scope="col" class="r">Stücke</th>
-        <th scope="col" class="r">Kaufkurs (Bank)</th>
         <th scope="col" class="r">Kaufwert</th>
         <th scope="col" class="r">Kurswert</th>
         <th scope="col" class="r">Wertentwicklung</th>
@@ -99,18 +98,20 @@
           </div></th>
           <td class="r" data-label="Stücke" data-sort-value="{{ row.quantity_sort }}"><span class="num{% if not row.quantity_known %} unknown{% endif %}">{{ row.quantity if row.quantity_known else "unbekannt" }}</span>
             {% if row.status_code != "reported" %}<span class="sub" title="Stand des Reports: {{ row.report_as_of }}">{{ row.status }}</span>{% endif %}</td>
-          <td class="r" data-label="Kaufkurs (Bank)" data-sort-value="{{ row.entry_price.sort if row.entry_price else '' }}">{{ amount(row.entry_price) }}
+          <td class="r" data-label="Kaufwert" data-sort-value="{{ row.purchase_value.sort if row.purchase_value else '' }}">{{ amount(row.purchase_value) }}
+            <span class="sub" title="Kaufkurs (Bank): Einstandskurs je Stück">Kaufkurs {{ amount(row.entry_price) }}</span>
             {% if row.entry_price and row.entry_price_source %}<span class="sub">{{ "Beleg" if row.entry_price_source == "reported" else "berechnet" }}</span>{% endif %}
             {% if row.entry_basis %}<span class="sub">{% if row.entry_document_url %}<a href="{{ row.entry_document_url }}">{{ row.entry_basis }}</a>{% else %}{{ row.entry_basis }}{% endif %}</span>{% endif %}
           </td>
-          <td class="r" data-label="Kaufwert" data-sort-value="{{ row.purchase_value.sort if row.purchase_value else '' }}">{{ amount(row.purchase_value) }}</td>
-          <td class="r strong" data-label="Kurswert" data-sort-value="{{ row.market_value.sort if row.market_value else '' }}">{{ amount(row.market_value) }}</td>
-          <td class="r" data-label="Wertentwicklung" data-sort-value="{{ row.gain_loss.sort if row.gain_loss else '' }}">{{ amount(row.gain_loss, "pill") }}</td>
+          <td class="r strong" data-label="Kurswert" data-sort-value="{{ row.market_value.sort if row.market_value else '' }}">{{ amount(row.market_value) }}
+            <span class="sub" title="Bewertungskurs je Stück laut Report">Kurs {{ amount(row.price) }}</span></td>
+          <td class="r" data-label="Wertentwicklung" data-sort-value="{{ row.gain_loss_percent.sort if row.gain_loss_percent else '' }}">{{ amount(row.gain_loss_percent, "pill") }}
+            <span class="sub" title="Wertentwicklung in EUR bzw. Reportwährung">{{ amount(row.gain_loss) }}</span></td>
         </tr>{% endfor %}
       </tbody>
     </table>
   </section>
-  <p class="footnote">Kurswert und Wertentwicklung stammen aus dem verfügbaren Finanzreport zum Bestand; fehlende Werte bleiben unbekannt (–). Kaufkurs (Bank): belegter oder aus Kaufwert und Stückzahl berechneter Einstandskurs. „≈“ kennzeichnet gerundete Anzeige, der exakte Wert steht im Tooltip. Aktien stehen vor ETF und sonstigen Wertpapieren (Trennlinie); Klick auf einen Spaltenkopf sortiert innerhalb dieser Gruppen, erneuter Klick kehrt die Richtung um; unbekannte Werte stehen am Ende. Pfeiltasten ← → blättern.</p>
+  <p class="footnote">Kurswert und Wertentwicklung stammen aus dem verfügbaren Finanzreport zum Bestand; fehlende Werte bleiben unbekannt (–). Unter dem Kaufwert steht der Kaufkurs (Bank): belegter oder aus Kaufwert und Stückzahl berechneter Einstandskurs; unter dem Kurswert der Bewertungskurs je Stück. Wertentwicklung in % = Wertentwicklung ÷ Kaufwert laut Report, darunter der Betrag. „≈“ kennzeichnet gerundete Anzeige, der exakte Wert steht im Tooltip. Aktien stehen vor ETF und sonstigen Wertpapieren (Trennlinie); Klick auf einen Spaltenkopf sortiert innerhalb dieser Gruppen, erneuter Klick kehrt die Richtung um; unbekannte Werte stehen am Ende. Pfeiltasten ← → blättern.</p>
   {% elif not error %}
   <div class="card empty" id="nb-empty">
     <p class="empty-title">Kein Bestand</p>

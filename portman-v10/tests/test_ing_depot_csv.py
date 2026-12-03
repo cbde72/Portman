@@ -105,8 +105,24 @@ class IngDepotCsvTests(unittest.TestCase):
         self.assertEqual(result.status, "needs_review")
         self.assertTrue(any("Spaltenaufbau" in message for message in result.warning_messages), result.warning_messages)
 
-    def test_non_utf8_csv_is_reported_as_invalid_document(self, _link):
-        _uploaded, job, _preview = self._preview(EXPORT.format(total="125").lstrip("﻿").encode("cp1252"))
+    def test_current_semicolon_export_in_windows_1252_is_committed_with_german_numbers(self, _link):
+        # Parser 0.37.0 (Auftrag 4.67): aktueller Webbanking-Export ohne Umwandlung übernehmbar.
+        text = ("Depotübersicht vom 03.12.2026 09:50\r\nKunde;Erika Muster\r\n\r\nDepotnummer;1234567890\r\n\r\n"
+                f"{HEADER.replace(',', ';')}\r\n"
+                "DE000BASF111;BASF SE NA O.N.;2,5;Stück;40,001;EUR;100,00;EUR;1.050,00;EUR;09:50 Uhr;Direkthandel;"
+                "2.625,00;EUR;2.525,00;EUR;2525,00%\r\n"
+                "\"\";;;;;Depot-Gesamtwert;100,00;EUR;;;;;2.625,00;EUR;2.525,00;EUR;2525,00%\r\n")
+        _uploaded, job, preview = self._preview(text.encode("cp1252"))
+        item = next(value for value in preview.items if value.report_snapshot is not None)
+        self.assertTrue(item.report_snapshot.complete, item.missing_fields)
+        position = item.report_snapshot.positions[0]
+        self.assertEqual((position.quantity.text, position.market_value.text, position.purchase_value.text, position.price.text),
+                         ("2.5", "2625", "100", "1050"))
+        report = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "ing-semikolon"))
+        self.assertEqual(len(report.report_snapshot_ids), 1)
+
+    def test_csv_with_bytes_undefined_in_windows_1252_is_reported_as_invalid_document(self, _link):
+        _uploaded, job, _preview = self._preview(EXPORT.format(total="125").lstrip("﻿").encode("cp1252") + b"\x81")
         result = self.workflow.get_import_document_results(job.job_id)[0]
         self.assertEqual((result.status, result.error_code.value), ("failed", "INVALID_DOCUMENT"))
 

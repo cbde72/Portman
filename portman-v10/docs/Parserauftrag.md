@@ -968,6 +968,14 @@ Zusätzlich aus den 85 eindeutigen Online-Auszügen: 5 werden als `depotauszug` 
 
 **Korrektur (Nutzerentscheidung 3. Dezember 2026 „wie Renault“):** pbb- und finvesto-Kontoauszüge werden wie Renault als Geldbuchung übernommen. `V10_STATEMENT_AS_CASH_HANDLERS` (pbb, finvesto, Renault) → `_statement_cash_events`: alle Zeilen `CASH_BOOKING`, Vorgang (z. B. „Zinsabschluss …“, „Überweisung“) vor dem Verwendungszweck, Steuer-/Entgeltdetails nicht übernommen; Bewegungsart (z. B. Zinsgutschrift) bleibt an der Geldbewegung. `V10_BOOKING_HANDLER_KINDS` und `_is_released_booking_candidate` je nur `CASH_BOOKING`. Tests: `tests/test_statement_cash_import.py` (je Bank Neuanlage, Saldo, inhaltsgleicher Zweitauszug nur verknüpft), angepasst `test_pbb_parser_handoff.py`, `test_fnz_vl_import.py`; V10-Suite 1151 bestanden. **Nachbuchung Arbeitsprofil (3. Dezember 2026, mit Sicherung vorher):** Von den 32 finvesto-Auszügen enthalten 30 keine Buchungszeile (nur Anfangs-/Endsaldo, bleiben Information); die übrigen 2 mit je einer Buchung wurden neu ausgewertet und übernommen (Kein-Treffer-Neuanlage, keine Konflikte); der Kontostand entspricht danach den Salden beider Auszüge. Vorgangstext: finvesto druckt Valuta und Belegnummer ohne Leerzeichen; der Adapter trennt beides ab. **Nicht geschehen:** unabhängige Prüfung, Browser-Nutzerprüfung.
 
+### 4.67 ING-Depotübersicht im aktuellen Exportformat (Parser 0.37.0 und V10 umgesetzt; Nutzerauftrag 3. Dezember 2026)
+
+**Anlass:** Der aktuelle Webbanking-Export der ING-Depotübersicht ist Windows-1252-kodiert, trennt mit Semikolon und schreibt deutsche Zahlen. Parser 0.36.0 lehnte ihn ab (`CsvExtractionError`, nach Umkodierung `ING_CSV_ZEILE_UNERKANNT` je Zeile); bisher war eine Umwandlung in das ältere Exportformat (Komma, Punktdezimal, Prozent als Bruch) nötig.
+
+**Lieferung (Parser 0.37.0, Details in `PARSERAUFTRAG_STATUS.md`):** CSV-Extraktion liest Nicht-UTF-8 als Windows-1252 (undefinierte Bytes bleiben Fehler, Kodierung in den Metadaten); der ING-Handler erkennt den Trenner an der Kopfzeile und überträgt deutsche Zahlen exakt in Punktschreibweise. Älteres Format unverändert.
+
+**V10:** Pin `requirements-parser-local.txt` auf 0.37.0; Adaptermeldung nennt beide Kodierungen. Tests `tests/test_ing_depot_csv.py`: Semikolon-Export in Windows-1252 wird vollständig übernommen; nicht lesbare Bytes bleiben `INVALID_DOCUMENT`. **Arbeitsprofil:** Die Depotübersicht vom 3. Dezember 2026 wurde vor dieser Änderung über eine umgewandelte Kopie übernommen (22 Positionen belegt, ohne Stückabweichung). **Nicht geschehen:** unabhängige Prüfung, Browser-Nutzerprüfung.
+
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 
 Nach Auswahl eines konkreten Kandidaten:

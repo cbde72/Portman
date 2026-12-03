@@ -109,8 +109,9 @@ class NeuBestandPageTests(unittest.TestCase):
         self.assertIs(core.call_args.kwargs["include_history"], False)
         self.assertIs(core.call_args.kwargs["include_closed"], False)
         table = html[html.index('id="nb-holdings-table"'):html.index("</table>")]
-        for label in ("Stücke", "Kaufkurs (Bank)", "Kurswert", "Wertentwicklung"):
-            self.assertIn(label, table)
+        for label in ("Stücke", "Kaufwert", "Kurswert", "Wertentwicklung"):
+            self.assertIn(f'<th scope="col" class="r">{label}</th>', table)
+        self.assertNotIn('<th scope="col" class="r">Kaufkurs (Bank)</th>', table)
         self.assertNotIn("Kaufkurs aus Belegen", html)
         self.assertRegex(table, r'<a class="security-name" href="/instruments/[^"]+\?date=2026-03-31">Indexfonds</a>')
         for text in ("847451", "DE0008474511", "ETF1 (XETR)", "3,5", "4.200,25&nbsp;€", "1.000,00&nbsp;€",
@@ -141,8 +142,9 @@ class NeuBestandPageTests(unittest.TestCase):
         self.assertIn("const enhanceTables", html)
         table = html[html.index('id="nb-holdings-table"'):html.index("</table>")]
         self.assertIn('class="sec-cell" data-sort-value="Indexfonds"', table)
+        # Wertentwicklung sortiert nach Prozent: 700,25 ÷ 3.500 = 20,007… %; ohne Kaufwert unbekannt (leer).
         for label, values in (("Stücke", ("3.5", "2")), ("Kurswert", ("4200.25", "")),
-                              ("Wertentwicklung", ("700.25", "-40")), ("Kaufkurs (Bank)", ("1000", "100"))):
+                              ("Wertentwicklung", ("20.01", "")), ("Kaufwert", ("3500", ""))):
             found = re.findall(rf'data-label="{re.escape(label)}" data-sort-value="([^"]*)"', table)
             self.assertCountEqual(found, values, label)
 
@@ -172,7 +174,59 @@ class NeuBestandPageTests(unittest.TestCase):
         self.assertIn('<span class="num tone-positive pill">+28,71 %</span>', kpis)  # 660,25 ÷ 2.300 = 28,706… %
         self.returns = (DepotReturnTotal("EUR", None, 2, 1),)
         response, _core = self._get("/neu/bestand?date=2026-03-31")
-        self.assertNotIn("%</span>", response.get_data(as_text=True))
+        kpis = unescape(response.get_data(as_text=True))
+        self.assertNotIn("%</span>", kpis[kpis.index('id="nb-totals"'):kpis.index("</dl>")])
+
+    def _cells(self, html, label):
+        table = html[html.index('id="nb-holdings-table"'):html.index("</table>")]
+        return re.findall(rf'<td class="r[^"]*" data-label="{re.escape(label)}"[^>]*>(.*?)</td>', table, re.S)
+
+    def test_columns_show_percentage_price_and_entry_price_below_main_values(self):
+        """Nutzerauftrag 3. Dezember 2026: Wertentwicklung in % groß, Betrag klein darunter; unter dem Kurswert der Kurs,
+        unter dem Kaufwert der Kaufkurs. Werte aus dem Kern, fehlende Werte „–“ statt 0."""
+        self.items = (replace(self.items[0], price=ExactValue("1200.0714"), price_currency="EUR"), self.items[1])
+        response, _ = self._get(f"/neu/bestand?date=2026-03-31&depot={self.depot_a.account_id}")
+        html = unescape(response.get_data(as_text=True))
+        (performance,) = self._cells(html, "Wertentwicklung")
+        # 700,25 ÷ 3.500 = 20,007… % (Kernregel depot_return_totals), Betrag grau darunter.
+        self.assertRegex(performance, r'^<span class="num tone-positive pill">\+20,01\xa0%</span>\s*'
+                                      r'<span class="sub"[^>]*><span class="num tone-positive ">\+700,25 €</span></span>')
+        (market,) = self._cells(html, "Kurswert")
+        self.assertIn('Kurs <span class="num ">1.200,0714 €</span>', market)
+        (purchase,) = self._cells(html, "Kaufwert")
+        self.assertTrue(purchase.startswith('<span class="num ">3.500,00 €</span>'))
+        self.assertIn('Kaufkurs <span class="num ">1.000,00 €</span>', purchase)
+
+        # Depot B: kein Kaufwert, kein Kurs, kein Kurswert -> % und Kurs unbekannt, Betrag bleibt sichtbar.
+        response, _ = self._get(f"/neu/bestand?date=2026-03-31&depot={self.depot_b.account_id}")
+        html = unescape(response.get_data(as_text=True))
+        (performance,) = self._cells(html, "Wertentwicklung")
+        self.assertTrue(performance.startswith('<span class="num unknown" title="nicht belegt">–</span>'))
+        self.assertIn("−40,00 €", performance)
+        self.assertNotIn("%", performance)
+        (market,) = self._cells(html, "Kurswert")
+        self.assertIn('Kurs <span class="num unknown" title="nicht belegt">–</span>', market)
+        (purchase,) = self._cells(html, "Kaufwert")
+        self.assertTrue(purchase.startswith('<span class="num unknown" title="nicht belegt">–</span>'))
+        self.assertIn('Kaufkurs <span class="num ">100,00 €</span>', purchase)
+        self.assertNotIn("0,00 %", html)
+
+    def test_combined_row_shows_price_only_when_all_depots_report_the_same(self):
+        second = DepotHolding(self.depot_b.account_id, self.instrument.instrument_id, self.as_of, self.as_of,
+                              RationalAmount.from_decimal("1.5"), RationalAmount.from_decimal("1.5"), "reported", "r3",
+                              market_value=ExactValue("1800.75"), market_value_currency="EUR",
+                              purchase_value=ExactValue("1650"), purchase_value_currency="EUR",
+                              gain_loss=ExactValue("150.75"), gain_loss_currency="EUR",
+                              price=ExactValue("1200.5"), price_currency="EUR")
+        first = replace(self.items[0], price=ExactValue("1200.5"), price_currency="EUR")
+        self.items = (first, second)
+        response, _ = self._get("/neu/bestand?date=2026-03-31")
+        (market,) = self._cells(unescape(response.get_data(as_text=True)), "Kurswert")
+        self.assertIn('Kurs <span class="num ">1.200,50 €</span>', market)
+        self.items = (replace(first, price=ExactValue("1199")), second)
+        response, _ = self._get("/neu/bestand?date=2026-03-31")
+        (market,) = self._cells(unescape(response.get_data(as_text=True)), "Kurswert")
+        self.assertIn('Kurs <span class="num unknown" title="nicht belegt">–</span>', market)
 
     def test_depot_selector_marks_deactivated_depot_and_filters_core_call(self):
         response, core = self._get(f"/neu/bestand?date=2026-03-31&depot={self.depot_a.account_id}")
@@ -204,8 +258,9 @@ class NeuBestandPageTests(unittest.TestCase):
         self.assertIn('<span class="tags"><span class="chip">Depot A</span><span class="chip">Depot B</span></span>', table)
         # 3,5 + 1,5 Stück; Werte summiert; Kaufkurs (1000 × 3,5 + 1100 × 1,5) ÷ 5 = 1030, beide belegt.
         for text in ('data-label="Stücke" data-sort-value="5"', 'data-sort-value="6001">', 'data-sort-value="5150">',
-                     'data-sort-value="851">', 'data-label="Kaufkurs (Bank)" data-sort-value="1030"'):
+                     'data-label="Wertentwicklung" data-sort-value="16.52"'):  # 851 ÷ 5150 = 16,524… %
             self.assertIn(text, table)
+        self.assertIn("Kaufkurs <span class=\"num \">1.030,00 €</span>", table)
         self.assertIn("6.001,00\xa0€", table)
         indexfonds = table[table.index('data-sort-value="Indexfonds"'):]
         indexfonds = indexfonds[:indexfonds.index("</tr>")]
@@ -217,7 +272,7 @@ class NeuBestandPageTests(unittest.TestCase):
         table = unescape(response.get_data(as_text=True))
         table = table[table.index('id="nb-holdings-table"'):table.index("</table>")]
         self.assertIn('data-label="Stücke" data-sort-value="1.5"', table)
-        self.assertIn('data-label="Kaufkurs (Bank)" data-sort-value="1100"', table)
+        self.assertIn("Kaufkurs <span class=\"num \">1.100,00 €</span>", table)
         self.assertNotIn('data-sort-value="5"', table)
 
     def test_unknown_depot_shows_error_and_all_depots(self):

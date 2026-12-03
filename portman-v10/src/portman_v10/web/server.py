@@ -25,7 +25,7 @@ from portman_v10.application.contracts import (
 from portman_v10.domain.values import ExactValue, canonical_decimal
 from portman_v10.application.contracts import AssignCashFlowCategory, CashFlowCategoryInput, CashFlowCategoryRuleInput
 from portman_v10.application.contracts import ClearCashFlowClassificationInput
-from portman_v10.application.depot_totals import combine_holdings_by_instrument
+from portman_v10.application.depot_totals import combine_holdings_by_instrument, depot_return_totals
 from portman_v10.application.contracts import STATEMENT_CASH_HANDLERS, TRANSFER_PAIR_WINDOW_DAYS
 from portman_v10.application.contracts import AssignDocument, DismissDocumentAssignment, ReleaseDocumentAssignments
 from portman_v10.application.contracts import BaseRateInput, FundCharacteristicInput
@@ -456,6 +456,23 @@ def _money_view(value, currency, *, signed=False) -> dict | None:
     return {"text": value.text, "currency": currency or "", "tone": amount_tone(value.text) if signed else ""}
 
 
+def _position_return(holdings):
+    """Wertentwicklung in % einer Position (bzw. der Teilpositionen eines zusammengefassten Wertpapiers) nach der
+    Kernregel depot_return_totals (G/V ÷ Kaufwert laut Report); nur bei genau einer Währung, sonst unbekannt (None)."""
+    returns = depot_return_totals(tuple(holdings))
+    return returns[0].ratio if len(returns) == 1 else None
+
+
+def _common_price(holdings):
+    """Bewertungskurs eines zusammengefassten Wertpapiers nur, wenn alle Teilpositionen denselben Kurs in derselben
+    Währung ausweisen; sonst unbekannt (None). Reine Auswahl, keine Rechnung."""
+    prices = {(item.price.text if item.price is not None else None, item.price_currency) for item in holdings}
+    if len(prices) != 1:
+        return None
+    text, currency = prices.pop()
+    return _money_view(ExactValue(text), currency) if text is not None and currency else None
+
+
 def _combined_holding_rows(rows, combined) -> tuple[dict, ...]:
     """Ersetzt die Zeilen eines Wertpapiers aus mehreren Depots durch eine Zeile mit den Kernwerten der Zusammenfassung.
 
@@ -483,6 +500,7 @@ def _combined_holding_rows(rows, combined) -> tuple[dict, ...]:
             "entry_price": _rational_money_view(item.entry_price, item.entry_price_currency),
             "entry_price_source": item.entry_price_source, "entry_basis": None, "entry_document_url": None,
             "wkn": item.security_wkn or row["wkn"],
+            "return_ratio": _position_return(item.holdings), "price": _common_price(item.holdings),
         })
     return tuple(result)
 
@@ -3179,7 +3197,7 @@ def create_app(
     def instrument_chart(instrument_id, as_of, accounts):
         """V10-178: Marktwert je Depot an Finanzreport-Stichtagen als SVG; Kauf/Verkauf als Marken. Werte nur aus
         get_instrument_report_history; Koordinaten sind reine Darstellung (Float nur für Pixel, nie für Beträge)."""
-        result = {"available": hasattr(workflow, "get_instrument_report_history"), "error": None, "depots": ()}
+        result = {"available": hasattr(workflow, "get_instrument_report_history"), "error": None, "depots": (), "price_chart": None}
         if not result["available"] or as_of is None:
             return result
         try:
@@ -3245,7 +3263,64 @@ def create_app(
                        "first": first.isoformat(), "last": last.isoformat(), "currency": plotted[0].currency}
             depots.append({"name": name, "rows": rows, "svg": svg, "latest": rows[0] if rows else None})
         result["depots"] = tuple(sorted(depots, key=lambda value: value["name"].casefold()))
+        result["price_chart"] = instrument_price_chart(history.points, accounts)
         return result
+
+    PRICE_SERIES_LIMIT = 6  # Linien je Depot; weitere Depots nur in den Reportständen
+
+    def instrument_price_chart(points, accounts):
+        """Kursverlauf je Wertpapier: Kurs laut Finanzreport am Kursdatum (sonst Stichtag), eine Linie je Depot.
+
+        Nur Darstellung der Kernwerte aus get_instrument_report_history: keine Mittelung, kein Zusammenführen
+        abweichender Kurse verschiedener Depots. Gleiches Kursdatum mehrfach im selben Depot zählt einmal (erster
+        Report). Float nur für Pixel."""
+        series = {}
+        for point in points:
+            if point.price is None or not point.price_currency:
+                continue
+            day = point.price_date or point.as_of
+            values = series.setdefault(point.depot_account_id, {})
+            values.setdefault(day, point)
+        plotted = {depot: sorted(values.items()) for depot, values in series.items() if values}
+        currencies = {point.price_currency for values in plotted.values() for _day, point in values}
+        if not plotted or sum(len(values) for values in plotted.values()) < 2:
+            return None
+        if len(currencies) != 1:
+            return {"error": "Kurse in mehreren Währungen – kein gemeinsamer Kursverlauf."}
+        currency = next(iter(currencies))
+        days = [day for values in plotted.values() for day, _point in values]
+        first, last = min(days), max(days)
+        span = max((last - first).days, 1)
+        prices = [(float(point.price.text), point) for values in plotted.values() for _day, point in values]
+        low_value, low_point = min(prices, key=lambda value: value[0])
+        high_value, high_point = max(prices, key=lambda value: value[0])
+        height = (high_value - low_value) or 1.0
+        inner_w, inner_h = CHART_WIDTH - 2 * CHART_PAD, CHART_HEIGHT - 2 * CHART_PAD
+
+        def x(day):
+            return round(CHART_PAD + inner_w * (day - first).days / span, 1)
+
+        def y(value):
+            return round(CHART_PAD + inner_h * (1 - (value - low_value) / height), 1)
+
+        lines = []
+        ordered = sorted(plotted.items(), key=lambda item: (accounts[item[0]].name if item[0] in accounts else item[0]).casefold())
+        for index, (depot_id, values) in enumerate(ordered[:PRICE_SERIES_LIMIT]):
+            name = accounts[depot_id].name if depot_id in accounts else f"Depot {depot_id[:8]}"
+            coordinates = [(x(day), y(float(point.price.text)), day, point) for day, point in values]
+            lines.append({
+                "name": name, "series": index,
+                "line": " ".join(f"{cx},{cy}" for cx, cy, _day, _point in coordinates),
+                "dots": tuple({"x": cx, "y": cy, "title": f"{day.isoformat()}: {point.price.text} {currency} ({name})"}
+                              for cx, cy, day, point in coordinates),
+            })
+        latest_day, latest_point = max(((day, point) for values in plotted.values() for day, point in values), key=lambda item: item[0])
+        return {"width": CHART_WIDTH, "height": CHART_HEIGHT, "lines": tuple(lines), "currency": currency,
+                "top": CHART_PAD, "bottom": CHART_HEIGHT - CHART_PAD, "left": CHART_PAD, "right": CHART_WIDTH - CHART_PAD,
+                "first": first.isoformat(), "last": last.isoformat(),
+                "high": f"{high_point.price.text} {currency}", "low": f"{low_point.price.text} {currency}",
+                "latest": f"{latest_point.price.text} {currency} ({latest_day.isoformat()})",
+                "hidden": max(len(ordered) - PRICE_SERIES_LIMIT, 0), "error": None}
 
     POSITION_HEAD_RESULTS = (("realized_result", "Realisiert"), ("income_net", "Erträge netto"),
                              ("tax", "Steuern"), ("fee", "Gebühren"))
@@ -3769,6 +3844,8 @@ def create_app(
             "entry_price": neu_view.money(row["entry_price"]), "entry_price_source": row["entry_price_source"],
             "entry_basis": row["entry_basis"], "entry_document_url": row["entry_document_url"],
             "gain_loss": neu_view.money(row["gain_loss"], signed=True),
+            "gain_loss_percent": neu_view.percent_view(row["return_ratio"]),
+            "price": neu_view.money(row["price"]),
             "status_code": row["status_code"], "status": row["status"], "report_as_of": row["report_as_of"],
         } for row in source_rows)
         rows = tuple(sorted(rows, key=lambda row: row["group"]))  # stabil: Reihenfolge je Gruppe bleibt
@@ -4131,6 +4208,7 @@ def create_app(
                 "gain_loss": _money_view(getattr(item, "gain_loss", None), getattr(item, "gain_loss_currency", None), signed=True),
                 "accrued_interest": _money_view(getattr(item, "accrued_interest", None), getattr(item, "accrued_interest_currency", None)),
                 "price": _money_view(getattr(item, "price", None), getattr(item, "price_currency", None)),
+                "return_ratio": _position_return((item,)),
                 "custody_type": getattr(item, "custody_type", None),
                 "entry_price": _rational_money_view(getattr(item, "entry_price", None), getattr(item, "entry_price_currency", None)),
                 "entry_price_source": getattr(item, "entry_price_source", None),

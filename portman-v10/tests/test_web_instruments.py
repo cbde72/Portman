@@ -188,6 +188,43 @@ class WebInstrumentListTests(unittest.TestCase):
         self.assertIn("25.00 %", chart)
         self.assertIn("Rendite laut Report –", chart, "letzter Report ohne Kaufwert: keine Rendite")
 
+    def test_price_chart_draws_one_line_per_depot_at_price_date_without_merging(self):
+        """Kursverlauf: Kurs laut Report am Kursdatum, je Depot eine Linie; gleiches Kursdatum im Depot zählt einmal."""
+        from datetime import date
+        from unittest.mock import patch
+        from portman_v10.application.contracts import AccountInput, ExactValue, InstrumentReportHistory, InstrumentReportPoint
+
+        first = self.store.save_account(AccountInput("Depot A", "position", "depot", "Testbank"), None)
+        second = self.store.save_account(AccountInput("Depot B", "position", "depot", "Testbank"), None)
+        instrument = self.store.save_instrument(InstrumentInput("Indexfonds", "fund", isin="DE0008474511"), None)
+
+        def point(depot, day, price, price_day, currency="EUR"):
+            return InstrumentReportPoint(depot.account_id, day, ExactValue("10"), ExactValue(price), currency, price_day,
+                                         None, None, None, None, None)
+
+        history = InstrumentReportHistory(instrument.instrument_id, date(2026, 12, 31), 1, (
+            point(first, date(2026, 3, 31), "50", date(2026, 3, 30)),
+            point(first, date(2026, 4, 1), "50", date(2026, 3, 30)),  # gleiches Kursdatum: einmal
+            point(first, date(2026, 9, 30), "61.5", date(2026, 9, 30)),
+            point(second, date(2026, 6, 30), "55.25", None),  # ohne Kursdatum: Stichtag
+            point(second, date(2026, 12, 31), "70", date(2026, 12, 30))))
+        with patch.object(self.workflow, "get_instrument_report_history", return_value=history):
+            html = self.client.get(f"/instruments/{instrument.instrument_id}?date=2026-12-31").get_data(as_text=True)
+        price = html[html.index('id="kursverlauf"'):html.index('id="chart"')]
+        self.assertEqual(price.count("<polyline"), 2)
+        self.assertEqual(price.count('class="chart-dot chart-series-0"'), 2, "Depot A: Kursdatum 30.03. nur einmal")
+        self.assertEqual(price.count('class="chart-dot chart-series-1"'), 2)
+        self.assertIn("2026-03-30: 50 EUR (Depot A)", price)
+        self.assertIn("2026-06-30: 55.25 EUR (Depot B)", price)
+        self.assertIn("Letzter Kurs 70 EUR (2026-12-30) · Höchst 70 EUR · Tiefst 50 EUR", price)
+
+        mixed = InstrumentReportHistory(instrument.instrument_id, date(2026, 12, 31), 1, (
+            point(first, date(2026, 3, 31), "50", None), point(second, date(2026, 6, 30), "60", None, "USD")))
+        with patch.object(self.workflow, "get_instrument_report_history", return_value=mixed):
+            html = self.client.get(f"/instruments/{instrument.instrument_id}?date=2026-12-31").get_data(as_text=True)
+        self.assertIn("Kurse in mehreren Währungen", html)
+        self.assertNotIn("chart-series-", html[html.index('id="kursverlauf"'):html.index('id="chart"')])
+
     def test_single_report_point_shows_table_but_no_chart(self):
         from datetime import date
         from unittest.mock import patch

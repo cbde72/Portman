@@ -70,6 +70,26 @@
     <p><small>Werte aus dem Kern: Stück aus Buchungen/Report, Einstand nach FIFO für den aktuellen Bestand, Ø-Kaufkurs wie in der Depotübersicht, Kurs und Marktwert nur laut letztem Finanzreport (keine Kursquelle). Realisiert/Erträge/Steuern/Gebühren bis zum Stichtag wie unter „Kosten und Ergebnis“.</small></p>
   {% endif %}
 
+  {% if chart.price_chart %}
+    <h2 id="kursverlauf">Kursverlauf laut Finanzreport</h2>
+    {% set price = chart.price_chart %}
+    {% if price.error %}<p><small>{{ price.error }}</small></p>{% else %}
+      <p class="chart-latest">Letzter Kurs {{ price.latest }} · Höchst {{ price.high }} · Tiefst {{ price.low }}</p>
+      <figure class="report-chart">
+        <svg viewBox="0 0 {{ price.width }} {{ price.height }}" role="img" aria-label="Kurs laut Finanzreport {{ price.first }} bis {{ price.last }}, Höchst {{ price.high }}, Tiefst {{ price.low }}">
+          <line class="chart-axis" x1="{{ price.left }}" y1="{{ price.bottom }}" x2="{{ price.right }}" y2="{{ price.bottom }}"></line>
+          <text class="chart-label" x="{{ price.left }}" y="{{ price.height - 8 }}">{{ price.first }}</text>
+          <text class="chart-label" x="{{ price.right }}" y="{{ price.height - 8 }}" text-anchor="end">{{ price.last }}</text>
+          <text class="chart-label" x="{{ price.left }}" y="{{ price.top - 12 }}">max. {{ price.high }} · min. {{ price.low }}</text>
+          {% for line in price.lines %}
+            <polyline class="chart-line chart-series-{{ line.series }}" points="{{ line.line }}"><title>{{ line.name }}</title></polyline>
+            {% for dot in line.dots %}<circle class="chart-dot chart-series-{{ line.series }}" cx="{{ dot.x }}" cy="{{ dot.y }}" r="2.5"><title>{{ dot.title }}</title></circle>{% endfor %}
+          {% endfor %}
+        </svg>
+        <figcaption><small>Kurs ({{ price.currency }}) je Stück laut Finanzreport am Kursdatum, linear verbunden – keine Tageskurse, keine externe Kursquelle.{% if price.lines|length > 1 %} Linien je Depot:{% for line in price.lines %} <span class="chart-legend chart-series-{{ line.series }}">{{ line.name }}</span>{% endfor %}.{% endif %}{% if price.hidden %} Weitere {{ price.hidden }} Depots nur in den Reportständen.{% endif %}</small></figcaption>
+      </figure>
+    {% endif %}
+  {% endif %}
   {% if chart.depots or chart.error %}
     <h2 id="chart">Verlauf laut Finanzreport</h2>
     {% if chart.error %}<p class="error" role="alert">{{ chart.error }}</p>{% endif %}

@@ -107,6 +107,13 @@ details.income-year { margin: .75rem 0 0; }
 .chart-marker { stroke-width: 1; stroke-dasharray: 3 3; }
 .chart-buy, .chart-legend-buy { stroke: #2f855a; color: #2f855a; }
 .chart-sell, .chart-legend-sell { stroke: #c53030; color: #c53030; }
+/* Kursverlauf: eine Farbe je Depotlinie (Linie, Punkt, Legende) */
+.chart-line.chart-series-1 { stroke: #b7791f; } .chart-dot.chart-series-1, .chart-legend.chart-series-1 { fill: #b7791f; color: #b7791f; }
+.chart-line.chart-series-2 { stroke: #6b46c1; } .chart-dot.chart-series-2, .chart-legend.chart-series-2 { fill: #6b46c1; color: #6b46c1; }
+.chart-line.chart-series-3 { stroke: #2c7a7b; } .chart-dot.chart-series-3, .chart-legend.chart-series-3 { fill: #2c7a7b; color: #2c7a7b; }
+.chart-line.chart-series-4 { stroke: #c05621; } .chart-dot.chart-series-4, .chart-legend.chart-series-4 { fill: #c05621; color: #c05621; }
+.chart-line.chart-series-5 { stroke: #4a5568; } .chart-dot.chart-series-5, .chart-legend.chart-series-5 { fill: #4a5568; color: #4a5568; }
+.chart-legend.chart-series-0 { color: var(--accent); }
 
 /* Hinweise */
 .banner, .error, .warning, .notice { border-radius: var(--radius); padding: .45rem .75rem; margin: 0 0 .75rem; border: 1px solid transparent; border-left-width: .3rem; }

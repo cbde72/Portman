@@ -354,7 +354,7 @@ class PortmanParserAdapter:
             # V10-183: CSV-Exporte liest der Parser als Textdokument; die Spaltenlogik liegt im Parserhandler.
             document = extract_csv(path) if Path(path).suffix.casefold() == ".csv" else extract_pdf(path, password=password)
         except CsvExtractionError as error:
-            raise ApplicationError(ErrorCode.INVALID_DOCUMENT, "CSV ist nicht als UTF-8-Text lesbar") from error
+            raise ApplicationError(ErrorCode.INVALID_DOCUMENT, "CSV ist weder als UTF-8- noch als Windows-1252-Text lesbar") from error
         except PasswordProtectedPdfError as error:
             raise ApplicationError(ErrorCode.ENCRYPTED_DOCUMENT, "PDF ist passwortgeschützt. Bitte ein gültiges Kennwort eingeben und den Import erneut starten.") from error
         except DamagedPdfError as error:
