@@ -3632,6 +3632,14 @@ class SQLiteStore:
                         value_text = f"{component['amount_decimal']}|{component['currency']}" if component else None
                         if component and value_text == origin["value_text"]:
                             connection.execute("DELETE FROM event_components WHERE component_id=?", (component_id,))
+                    elif field.startswith("lot_cost:"):
+                        # Befund 3. Dezember 2026: vom Zweitbeleg ergänzter Einstand wird wieder „unbekannt“, sofern unverändert.
+                        lot_id = field.split(":", 1)[1]
+                        lot = connection.execute("SELECT original_cost_decimal,cost_currency,fee_decimal,fee_currency FROM acquisition_lots "
+                                                 "WHERE lot_id=?", (lot_id,)).fetchone()
+                        if lot and json.dumps(list(lot)) == origin["value_text"]:
+                            connection.execute("UPDATE acquisition_lots SET original_cost_decimal=NULL,cost_currency=NULL,fee_decimal=NULL,"
+                                               "fee_currency=NULL WHERE lot_id=?", (lot_id,))
 
                 # Entferne Beleglinks nur, wenn keine verbleibende Importquelle diesen Link trägt.
                 for row in contribution_rows:
@@ -5715,6 +5723,50 @@ class SQLiteStore:
         except ApplicationError:
             return False
 
+    @staticmethod
+    def _purchase_lot_cost(item, cash_amount_text, cash_currency):
+        """Einstand und Gebühr einer Kauftranche (Regel siehe ``_insert_purchase_lot``); je None, wenn nicht belegt."""
+        fee_details = [component for component in item.components if component.category == "fee"]
+        fees_known = bool(fee_details) and all(
+            component.amount is not None and component.currency == cash_currency for component in fee_details
+        )
+        fee_total = ExactValue(sum_decimal_text([component.amount.text for component in fee_details])) if fees_known else None
+        if not fee_details and cash_amount_text.startswith("-"):
+            printed = {component.kind: component.amount.text for component in item.components
+                       if component.category == "trade_detail" and component.kind in ("market_value", "settlement_amount")
+                       and component.amount is not None and component.currency == cash_currency}
+            if (len(printed) == 2 and compare_decimal_text(printed["market_value"], printed["settlement_amount"]) == 0
+                    and compare_decimal_text(printed["settlement_amount"], cash_amount_text[1:]) == 0):
+                fees_known, fee_total = True, ExactValue("0")
+        cost = ExactValue(cash_amount_text[1:]) if fees_known and cash_amount_text.startswith("-") else None
+        return cost, fee_total
+
+    def _complete_existing_purchase_lot(self, connection, item, event_id, import_id, position_id, now):
+        """Befund 3. Dezember 2026: Ein Kauf-Zweitbeleg trifft eine schon vorhandene gleiche Stückposition (z. B. von Hand
+        nachgetragene Stückzahl). Hat deren Tranche weder Einstand noch Gebühr, ergänzt der Beleg beides nach derselben
+        Regel wie bei einer neuen Tranche. Ein bekannter Wert wird nie überschrieben. Die Rücknahme des Imports stellt
+        „unbekannt“ wieder her (Beitrag ``lot_cost:<lot_id>``)."""
+        lots = connection.execute(
+            "SELECT lot_id FROM acquisition_lots WHERE origin_position_id=? AND original_cost_decimal IS NULL "
+            "AND cost_currency IS NULL AND fee_decimal IS NULL AND fee_currency IS NULL AND original_cost_rational IS NULL "
+            "AND fee_rational IS NULL", (position_id,)).fetchall()
+        cash_rows = connection.execute(
+            "SELECT amount_decimal,currency FROM positions WHERE event_id=? AND instrument_id IS NULL "
+            "AND amount_decimal IS NOT NULL AND amount_decimal LIKE '-%'", (event_id,)).fetchall()
+        if len(lots) != 1 or len(cash_rows) != 1:
+            return
+        currency = cash_rows[0]["currency"]
+        cost, fee_total = self._purchase_lot_cost(item, cash_rows[0]["amount_decimal"], currency)
+        if cost is None and fee_total is None:
+            return
+        values = (self._decimal(cost), currency if cost else None, self._decimal(fee_total), currency if fee_total else None)
+        connection.execute("UPDATE acquisition_lots SET original_cost_decimal=?,cost_currency=?,fee_decimal=?,fee_currency=? WHERE lot_id=?",
+                           (*values, lots[0]["lot_id"]))
+        connection.execute(
+            "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,previous_value_text,value_text,created_at) "
+            "VALUES(?,?,?,?,'import','event',?,'set',NULL,?,?)",
+            (uuid4().hex, import_id, event_id, item.document_id, f"lot_cost:{lots[0]['lot_id']}", json.dumps(values), now))
+
     def _insert_purchase_lot(self, connection, item, quantity, origin_position_id, cash_amount_text, cash_currency):
         """Anschaffungstranche eines Kaufs: Kosten = tatsächliche Belastung, Gebühren aus dem Kaufbeleg.
 
@@ -5732,19 +5784,7 @@ class SQLiteStore:
                  quantity.date.isoformat() if quantity.date else None, origin_position_id),
             )
             return
-        fee_details = [component for component in item.components if component.category == "fee"]
-        fees_known = bool(fee_details) and all(
-            component.amount is not None and component.currency == cash_currency for component in fee_details
-        )
-        fee_total = ExactValue(sum_decimal_text([component.amount.text for component in fee_details])) if fees_known else None
-        if not fee_details and cash_amount_text.startswith("-"):
-            printed = {component.kind: component.amount.text for component in item.components
-                       if component.category == "trade_detail" and component.kind in ("market_value", "settlement_amount")
-                       and component.amount is not None and component.currency == cash_currency}
-            if (len(printed) == 2 and compare_decimal_text(printed["market_value"], printed["settlement_amount"]) == 0
-                    and compare_decimal_text(printed["settlement_amount"], cash_amount_text[1:]) == 0):
-                fees_known, fee_total = True, ExactValue("0")
-        cost = ExactValue(cash_amount_text[1:]) if fees_known and cash_amount_text.startswith("-") else None
+        cost, fee_total = self._purchase_lot_cost(item, cash_amount_text, cash_currency)
         connection.execute(
             "INSERT INTO acquisition_lots(lot_id,instrument_id,account_id,original_quantity_decimal,acquired_on,original_cost_decimal,cost_currency,origin_position_id,fee_decimal,fee_currency) "
             "VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -5851,6 +5891,10 @@ class SQLiteStore:
                 position_id = matches[0]
                 connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) VALUES(?,?,?,?,'import','event',?,'link',?,?)",
                                    (uuid4().hex, import_id, event_id, item.document_id, f"position:{position_id}", signature_json, now))
+                if ((item.plugin_id, item.handler_id, item.kind) in _PURCHASE_LOT_KEYS
+                        and movement.movement_type == "quantity" and movement.instrument_id
+                        and compare_decimal_text(movement.amount.text, "0") > 0):
+                    self._complete_existing_purchase_lot(connection, item, event_id, import_id, position_id, now)
                 continue
             dimension = (account_id, signature[1], signature[3], signature[5])
             linked_cash_position = None

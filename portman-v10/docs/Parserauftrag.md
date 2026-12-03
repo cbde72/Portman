@@ -1002,6 +1002,39 @@ Zusätzlich aus den 85 eindeutigen Online-Auszügen: 5 werden als `depotauszug` 
 - Unabhängige Prüfung (Schema).
 - Browser-Nutzerprüfung.
 
+### 4.69 Baader-Wertpapierabrechnung: Mindermengenzuschlag ohne Zusatz „Finanzen.net“ (Parser 0.38.1 und V10 umgesetzt; Nutzerauftrag 3. Dezember 2026)
+
+**Anlass:** Beim Import des Baader-Postbox-Exports vom 3. Dezember 2026 ist eine Kaufabrechnung vom November 2026 mit `PARSER_ERROR` gescheitert: „Baader-Kurswert, Gebühren und Steuern passen nicht zum Abrechnungsbetrag“. `plugins/baader.py` (`_trade`) erkennt die Gebühr nur unter der Bezeichnung `Mindermengenzuschlag Finanzen.net`. So steht sie in allen zehn älteren Abrechnungen mit Zuschlag im Korpus (2023 bis Oktober 2025). Die neue Abrechnung druckt nur noch `Mindermengenzuschlag`, danach Währung und Betrag. Der Zuschlag fehlt deshalb in der Summe, und die Betragsprüfung schlägt fehl. Folge in V10: Die Geldbuchung kommt aus dem Monatsauszug, die Stückzahl fehlt. Im Arbeitsprofil ist sie nach Nutzerentscheidung von Hand nachgetragen.
+
+**Auftrag Parser:**
+1. Gebührenzeile `Mindermengenzuschlag`, optional gefolgt von `Finanzen.net`, als Gebühr lesen. Betrag, Währung, Fundstelle und Betragsprüfung bleiben wie bisher. Andere unbekannte Kosten- oder Gebührenzeilen bleiben ein Fehler: keine allgemeine „…zuschlag“-Erkennung, keine Rekonstruktion aus der Differenz.
+2. Prüfen, ob der Mindermengenzuschlag auch in Verkaufsabrechnungen vorkommt und dort richtig wirkt (Abzug vom Kurswert).
+3. Tests ausschließlich synthetisch: Kauf mit `Mindermengenzuschlag` (neue Form), Kauf mit `Mindermengenzuschlag Finanzen.net` (alte Form, unverändert), Kauf ohne Zuschlag, unbekannte Gebührenzeile → weiterhin Fehler. Korpusvergleich: alle Baader-Abrechnungen ohne Verschlechterung; die neue Abrechnung wird gelesen.
+
+**V10 (nach Lieferung):** Parser-Pin anheben. Die betroffene Abrechnung erneut einlesen: Sie ergänzt dann als Zweitbeleg die vorhandene Kaufbuchung. Die von Hand nachgetragene Stückzahl muss dabei erhalten bleiben und darf nicht doppelt gezählt werden. Diesen Fall im Profil prüfen.
+
+**Lieferung Parser 0.38.1 (Details in `PARSERAUFTRAG_STATUS.md`):** Punkt 1 umgesetzt. Zu Punkt 2: Verkäufe nutzen dieselbe Zeile und ziehen den Zuschlag ab, ein Test deckt beide Formen ab. Korpus: alle 189 eindeutigen Baader-Abrechnungen gelesen, 11 mit Zuschlag. Parsersuite 598 bestanden.
+
+**V10:**
+- **Pin und Tests:** Pin `requirements-parser-local.txt` auf 0.38.1. V10-Baadertests (Auszug, Dividende, Depotauszug, Vorabpauschale, zero-CSV, offene Stückzahlen) 30 bestanden.
+- **Arbeitsprofil** (Sicherung vorher, Probe zuerst an einer Kopie):
+  - Die Abrechnung wird jetzt gelesen. Sie wird als offener Zweitbeleg abgelegt, weil die Kaufbuchung aus dem Monatsauszug schon besteht.
+  - „Vorschläge aktualisieren“ ordnet sie nicht automatisch zu: Ihr Datum ist die Valuta, nicht der Buchungstag, daher nur ein naher Treffer. Es bleibt genau ein Vorschlag.
+  - Der Beleg wurde dieser Kaufbuchung zugeordnet. Die Stückzahl zählt nur einmal, das Depot zeigt zum Stichtag ohne Abweichung.
+
+**Kernbefund und Korrektur (Nutzerauftrag 3. Dezember 2026):**
+- **Befund:** Die Tranche des Kaufs blieb ohne Einstand. `_link_complement` legt eine Tranche mit Einstand nur an, wenn der Kauf-Zweitbeleg eine neue Stückposition einfügt. Die von Hand nachgetragene Position (`resolve_unknown_quantities`, Tranche mit unbekanntem Einstand) war schon vorhanden, der Beleg wurde nur verknüpft.
+- **Korrektur (`sqlite_store.py`):**
+  - Trifft ein Kauf-Zweitbeleg eine gleiche, schon vorhandene Stückposition, deren Tranche weder Einstand noch Gebühr hat, ergänzt `_complete_existing_purchase_lot` beides. Es gilt dieselbe Regel wie bei einer neuen Tranche (`_purchase_lot_cost`, aus `_insert_purchase_lot` herausgelöst): Einstand = einzige Belastung der Buchung, Gebühr aus der Abrechnung.
+  - Ein bekannter Wert wird nie überschrieben.
+  - Die Änderung wird als Beitrag `lot_cost:<lot_id>` festgehalten. Die Rücknahme des Imports setzt Einstand und Gebühr wieder auf unbekannt, sofern sie unverändert sind. Stückposition und manuelle Herkunft bleiben.
+- **Tests:** in `tests/test_baader_statement.py` (Stückzahl von Hand, Abrechnung abgelegt und zugeordnet, danach Rücknahme; bekannter Einstand bleibt). Der erste Test schlug ohne Korrektur fehl.
+- **Profil** (Sicherung vorher, Probe an einer Kopie): Zuordnung gelöst und neu zugeordnet. Die Tranche hat jetzt Einstand und Gebühr, die Stückzahl ist unverändert, das Depot zeigt zum Stichtag keine Abweichung.
+
+**Offen:**
+- Unabhängige Prüfung (Tranchen und Rücknahme).
+- Nicht geprüft: Wie sich der Nachtrag auswirkt, wenn ein Verkauf die Tranche vorher schon verbraucht hat. Dafür gibt es keinen Test.
+
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 
 Nach Auswahl eines konkreten Kandidaten:

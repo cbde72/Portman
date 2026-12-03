@@ -8,7 +8,8 @@ import unittest
 from unittest.mock import patch
 
 from portman_v10.application.contracts import (
-    AccountIdentifier, AccountInput, CommitImport, DocumentUpload, ImportStart, InstrumentInput, OpeningBalanceInput,
+    AccountIdentifier, AccountInput, AssignDocument, CommitImport, DocumentUpload, ExecuteRollback, ImportStart, InstrumentInput,
+    OpeningBalanceInput, ResolveUnknownQuantities, RollbackSelection, UnknownQuantityEntry,
 )
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
@@ -347,6 +348,55 @@ class BaaderStatementTest(unittest.TestCase):
         self.assertEqual(self._query("SELECT status FROM document_assignments"), [("assigned",)])
         self.assertEqual(self._query("SELECT original_quantity_decimal,original_cost_decimal FROM acquisition_lots WHERE account_id=?",
                                      self.depot.account_id), [("2", "120")])
+
+    def _statement_then_manual_quantity(self):
+        job, preview, _review = self._import("baader-periode.pdf", STATEMENT.replace("STK 2\n", ""))
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "periode-ohne-stueck"))
+        open_items = self.store.list_unknown_quantity_purchases(self.depot.account_id)
+        purchase, = open_items.items
+        self.store.resolve_unknown_quantities(ResolveUnknownQuantities(
+            (UnknownQuantityEntry(purchase.event_id, ExactValue("2")),), open_items.data_revision))
+        return purchase.event_id
+
+    def _park_and_assign(self, event_id):
+        """Wie im Profil: Die Buchung hat schon Stücke, die Abrechnung wird abgelegt und von Hand zugeordnet."""
+        job, preview, review = self._import("baader-kauf.pdf", TRADE)
+        self.assertEqual(review.items[0].automatic_action, "park")
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "kauf-danach"))
+        assignment, = self.workflow.list_document_assignments("open").items
+        self.assertEqual([value.event_id for value in assignment.suggestions], [event_id])
+        self.workflow.assign_document(AssignDocument(assignment.assignment_id, event_id, assignment.revision))
+        return job
+
+    def _lots(self):
+        return self._query("SELECT original_quantity_decimal,original_cost_decimal,cost_currency,fee_decimal,fee_currency "
+                           "FROM acquisition_lots WHERE account_id=?", self.depot.account_id)
+
+    def test_trade_note_completes_cost_of_manually_resolved_purchase_and_rollback_restores_unknown(self, _link):
+        """Befund 3. Dezember 2026: Stückzahl von Hand nachgetragen, Abrechnung danach zugeordnet – die Tranche erhält
+        Einstand und Gebühr aus der Abrechnung; die Rücknahme der Abrechnung stellt „unbekannt“ wieder her."""
+        event_id = self._statement_then_manual_quantity()
+        self.assertEqual(self._lots(), [("2", None, None, None, None)])
+        job = self._park_and_assign(event_id)
+        self.assertEqual(self._lots(), [("2", "120", "EUR", "0", "EUR")])
+        self.assertEqual(self._query("SELECT count(*) FROM positions WHERE event_id=? AND instrument_id IS NOT NULL", event_id), [(1,)])
+        rollback = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(rollback.plan_id, rollback.revision, "kauf-danach-zurueck"))
+        self.assertEqual(self._lots(), [("2", None, None, None, None)])
+        self.assertEqual(self._query("SELECT quantity_decimal FROM positions WHERE event_id=? AND instrument_id IS NOT NULL", event_id),
+                         [("2",)])
+
+    def test_trade_note_does_not_overwrite_a_known_cost_of_the_existing_lot(self, _link):
+        event_id = self._statement_then_manual_quantity()
+        connection = self.store.connect()
+        try:
+            with connection:
+                connection.execute("UPDATE acquisition_lots SET original_cost_decimal='118',cost_currency='EUR' WHERE account_id=?",
+                                   (self.depot.account_id,))
+        finally:
+            connection.close()
+        self._park_and_assign(event_id)
+        self.assertEqual(self._lots(), [("2", "118", "EUR", None, None)])
 
 
 if __name__ == "__main__":
