@@ -473,6 +473,15 @@ def _common_price(holdings):
     return _money_view(ExactValue(text), currency) if text is not None and currency else None
 
 
+def _common_price_date(holdings):
+    """Kursdatum eines zusammengefassten Wertpapiers nur, wenn der Kurs gemeinsam ist (_common_price) und alle
+    Teilpositionen dasselbe belegte Kursdatum nennen; sonst unbekannt (None). Reine Auswahl, nichts ergänzt."""
+    days = {item.price_date for item in holdings}
+    if _common_price(holdings) is None or len(days) != 1 or None in days:
+        return None
+    return days.pop().isoformat()
+
+
 def _combined_holding_rows(rows, combined) -> tuple[dict, ...]:
     """Ersetzt die Zeilen eines Wertpapiers aus mehreren Depots durch eine Zeile mit den Kernwerten der Zusammenfassung.
 
@@ -501,6 +510,7 @@ def _combined_holding_rows(rows, combined) -> tuple[dict, ...]:
             "entry_price_source": item.entry_price_source, "entry_basis": None, "entry_document_url": None,
             "wkn": item.security_wkn or row["wkn"],
             "return_ratio": _position_return(item.holdings), "price": _common_price(item.holdings),
+            "price_date": _common_price_date(item.holdings),
         })
     return tuple(result)
 
@@ -3875,6 +3885,10 @@ def create_app(
             "gain_loss": neu_view.money(row["gain_loss"], signed=True),
             "gain_loss_percent": neu_view.percent_view(row["return_ratio"]),
             "price": neu_view.money(row["price"]),
+            # Datum des angezeigten Kurses laut Report (DepotHolding.price_date); eine Kurszeit liefert der Kern nicht.
+            "price_date": (date.fromisoformat(row["price_date"]).strftime("%d.%m.%Y")
+                           if row["price"] and row["price_date"] else None),
+            "price_date_sort": row["price_date"] if row["price"] and row["price_date"] else "",
             "status_code": row["status_code"], "status": row["status"], "report_as_of": row["report_as_of"],
         } for row in source_rows)
         rows = tuple(sorted(rows, key=lambda row: row["group"]))  # stabil: Reihenfolge je Gruppe bleibt

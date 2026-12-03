@@ -82,6 +82,7 @@
         <th scope="col" class="r">Stücke</th>
         <th scope="col" class="r">Kaufwert</th>
         <th scope="col" class="r">Kurswert</th>
+        <th scope="col" class="r">Kursdatum</th>
         <th scope="col" class="r">Wertentwicklung</th>
       </tr></thead>
       <tbody>
@@ -105,13 +106,14 @@
           </td>
           <td class="r strong" data-label="Kurswert" data-sort-value="{{ row.market_value.sort if row.market_value else '' }}">{{ amount(row.market_value) }}
             <span class="sub" title="Bewertungskurs je Stück laut Report">Kurs {{ amount(row.price) }}</span></td>
+          <td class="r" data-label="Kursdatum" data-sort-value="{{ row.price_date_sort }}">{% if row.price_date %}<span class="num" title="Kursdatum laut Report">{{ row.price_date }}</span>{% else %}<span class="num unknown" title="nicht belegt">–</span>{% endif %}</td>
           <td class="r" data-label="Wertentwicklung" data-sort-value="{{ row.gain_loss_percent.sort if row.gain_loss_percent else '' }}">{{ amount(row.gain_loss_percent, "pill") }}
             <span class="sub" title="Wertentwicklung in EUR bzw. Reportwährung">{{ amount(row.gain_loss) }}</span></td>
         </tr>{% endfor %}
       </tbody>
     </table>
   </section>
-  <p class="footnote">Kurswert und Wertentwicklung stammen aus dem verfügbaren Finanzreport zum Bestand; fehlende Werte bleiben unbekannt (–). Unter dem Kaufwert steht der Kaufkurs (Bank): belegter oder aus Kaufwert und Stückzahl berechneter Einstandskurs; unter dem Kurswert der Bewertungskurs je Stück. Wertentwicklung in % = Wertentwicklung ÷ Kaufwert laut Report, darunter der Betrag. „≈“ kennzeichnet gerundete Anzeige, der exakte Wert steht im Tooltip. Aktien stehen vor ETF und sonstigen Wertpapieren (Trennlinie); Klick auf einen Spaltenkopf sortiert innerhalb dieser Gruppen, erneuter Klick kehrt die Richtung um; unbekannte Werte stehen am Ende. Pfeiltasten ← → blättern.</p>
+  <p class="footnote">Kurswert und Wertentwicklung stammen aus dem verfügbaren Finanzreport zum Bestand; fehlende Werte bleiben unbekannt (–). Unter dem Kaufwert steht der Kaufkurs (Bank): belegter oder aus Kaufwert und Stückzahl berechneter Einstandskurs; unter dem Kurswert der Bewertungskurs je Stück, daneben dessen Kursdatum laut Report (ohne Uhrzeit, da der Report keine nennt). Wertentwicklung in % = Wertentwicklung ÷ Kaufwert laut Report, darunter der Betrag. „≈“ kennzeichnet gerundete Anzeige, der exakte Wert steht im Tooltip. Aktien stehen vor ETF und sonstigen Wertpapieren (Trennlinie); Klick auf einen Spaltenkopf sortiert innerhalb dieser Gruppen, erneuter Klick kehrt die Richtung um; unbekannte Werte stehen am Ende. Pfeiltasten ← → blättern.</p>
   {% elif not error %}
   <div class="card empty" id="nb-empty">
     <p class="empty-title">Kein Bestand</p>

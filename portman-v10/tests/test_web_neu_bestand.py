@@ -228,6 +228,38 @@ class NeuBestandPageTests(unittest.TestCase):
         (market,) = self._cells(unescape(response.get_data(as_text=True)), "Kurswert")
         self.assertIn('Kurs <span class="num unknown" title="nicht belegt">–</span>', market)
 
+    def test_price_date_column_is_second_to_last_and_shows_only_known_report_date(self):
+        """Nutzerauftrag 3. Dezember 2026: Spalte „Kursdatum“ vor der Wertentwicklung mit dem Datum des angezeigten
+        Kurses laut Report (DepotHolding.price_date). Der Kern liefert keine Kurszeit, also keine Uhrzeit; ohne Kurs
+        oder Kursdatum „–“, nichts geraten."""
+        self.items = (replace(self.items[0], price=ExactValue("1200.0714"), price_currency="EUR",
+                              price_date=date(2026, 3, 30)),
+                      replace(self.items[1], price_date=date(2026, 3, 30)))  # Datum ohne Kurs: nicht anzeigen
+        response, _ = self._get("/neu/bestand?date=2026-03-31")
+        html = unescape(response.get_data(as_text=True))
+        table = html[html.index('id="nb-holdings-table"'):html.index("</table>")]
+        heads = re.findall(r'<th scope="col"[^>]*>([^<]+)</th>', table)
+        self.assertEqual(heads[-2:], ["Kursdatum", "Wertentwicklung"])
+        cells = self._cells(html, "Kursdatum")
+        self.assertCountEqual(cells, ['<span class="num" title="Kursdatum laut Report">30.03.2026</span>',
+                                      '<span class="num unknown" title="nicht belegt">–</span>'])
+        self.assertCountEqual(re.findall(r'data-label="Kursdatum" data-sort-value="([^"]*)"', table), ["2026-03-30", ""])
+        self.assertNotRegex(table, r"30\.03\.2026 \d{1,2}:\d{2}")
+
+    def test_combined_row_shows_price_date_only_when_price_and_date_are_common(self):
+        second = DepotHolding(self.depot_b.account_id, self.instrument.instrument_id, self.as_of, self.as_of,
+                              RationalAmount.from_decimal("1.5"), RationalAmount.from_decimal("1.5"), "reported", "r3",
+                              price=ExactValue("1200.5"), price_currency="EUR", price_date=date(2026, 3, 31))
+        first = replace(self.items[0], price=ExactValue("1200.5"), price_currency="EUR", price_date=date(2026, 3, 31))
+        self.items = (first, second)
+        response, _ = self._get("/neu/bestand?date=2026-03-31")
+        (cell,) = self._cells(unescape(response.get_data(as_text=True)), "Kursdatum")
+        self.assertIn(">31.03.2026<", cell)
+        self.items = (replace(first, price_date=date(2026, 3, 30)), second)
+        response, _ = self._get("/neu/bestand?date=2026-03-31")
+        (cell,) = self._cells(unescape(response.get_data(as_text=True)), "Kursdatum")
+        self.assertIn('title="nicht belegt">–', cell)
+
     def test_depot_selector_marks_deactivated_depot_and_filters_core_call(self):
         response, core = self._get(f"/neu/bestand?date=2026-03-31&depot={self.depot_a.account_id}")
         html = unescape(response.get_data(as_text=True))
