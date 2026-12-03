@@ -152,10 +152,20 @@ CSV_COLUMNS = (
     r"W.hrung", r"Bewertungskurs", r"W.hrung", r"Zeit", r"Handelsplatz", r"Kurswert", r"W.hrung", r"Gewinn/Verlust",
     r"W.hrung", r"Gewinn/Verlust \(%\)",
 )
-CSV_HEADER_START = re.compile(r"(?m)^ISIN,Wertpapiername,St.ck/Nominale,Einheitskennzeichen,Einstandskurs,")
-CSV_DEPOT = re.compile(r"(?m)^Depotnummer,(\d{6,})(?:,|$)")
+# 4.67: Der aktuelle Webbanking-Export trennt mit Semikolon und schreibt deutsche Zahlen („1.708,27“, „68,74%“);
+# der ältere Export mit Komma und Punkt als Dezimaltrenner bleibt unverändert lesbar.
+CSV_HEADER_START = re.compile(r"(?m)^ISIN([,;])Wertpapiername\1St.ck/Nominale\1Einheitskennzeichen\1Einstandskurs\1")
+CSV_DEPOT = re.compile(r"(?m)^Depotnummer([,;])(\d{6,})(?:[,;]|$)")
 CSV_TITLE = re.compile(r"^(Depot.bersicht|Depotbewertung) vom (" + DAY + r") (\d{2}:\d{2})$")
 CSV_DECIMAL = re.compile(r"-?\d+(?:\.\d+)?")
+CSV_GERMAN_DECIMAL = re.compile(r"-?(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d+)?")
+
+
+def csv_german_cell(cell):
+    """4.67: Deutsche Zahl des Semikolon-Exports in Punktschreibweise; andere Zellen unverändert (keine Rundung)."""
+    if CSV_GERMAN_DECIMAL.fullmatch(cell):
+        return cell.replace(".", "").replace(",", ".")
+    return cell
 CSV_NUMBER_COLUMNS = {2: "Stück/Nominale", 4: "Einstandskurs", 6: "Einstandswert", 8: "Bewertungskurs", 12: "Kurswert",
                       14: "Gewinn/Verlust"}
 
@@ -1177,8 +1187,9 @@ class IngPlugin:
     def _csv_overview(self, document):
         """4.35: ING-Depotübersicht (CSV) – belegter Bestand je Position zum Exportdatum.
 
-        Nur der unveränderte Exportaufbau (Titelzeile, 17 Spalten, Punkt als Dezimaltrenner) wird gelesen. Verschobene
-        Spalten aus einer nachträglich in einer Tabellenkalkulation gespeicherten Datei werden nicht rekonstruiert.
+        Nur der unveränderte Exportaufbau (Titelzeile, 17 Spalten) wird gelesen: älterer Export mit Komma und Punkt als
+        Dezimaltrenner oder (4.67) aktueller Export mit Semikolon und deutschen Zahlen. Verschobene Spalten aus einer
+        nachträglich in einer Tabellenkalkulation gespeicherten Datei werden nicht rekonstruiert.
         """
         handler = "depotuebersicht"
         if len(document.pages) != 1:
@@ -1211,8 +1222,12 @@ class IngPlugin:
                                 f"{column}: Exportwert {original} enthält einen Gleitkommarest; verwendet wird {value}",
                                 evidence_id, None, IssueNature.MISSING_INFORMATION))
 
-        rows = [(line, next(csv.reader([line]), [])) for line in page.text.split("\n")]
+        separator = CSV_HEADER_START.search(page.text).group(1)
+        rows = [(line, next(csv.reader([line], delimiter=separator), [])) for line in page.text.split("\n")]
         header_index = next(index for index, (line, _row) in enumerate(rows) if CSV_HEADER_START.match(line))
+        if separator == ";":
+            # 4.67: Zahlen der Datenzeilen in Punktschreibweise; die Fundstelle bleibt die unveränderte Originalzeile.
+            rows[header_index + 1:] = [(line, [csv_german_cell(cell) for cell in row]) for line, row in rows[header_index + 1:]]
         header_line, header = rows[header_index]
         first = rows[0][1] if rows and rows[0][1] else [""]
         title = CSV_TITLE.match(first[0])
@@ -1224,10 +1239,12 @@ class IngPlugin:
             return result()
         as_of = day(title.group(2))
         date_ev = ev("snapshot_date", title.group(0))
-        depot_number = CSV_DEPOT.search(page.text).group(1)
+        depot_match = CSV_DEPOT.search(page.text)
+        depot_number = depot_match.group(2)
+        depot_excerpt = f"Depotnummer{depot_match.group(1)}{depot_number}"
         depot_id = stable_id("depot", "ing", depot_number)
         depot = Depot(depot_id, bank_name=FieldValue.manual("ING"),
-                      depot_number=FieldValue.from_pdf(depot_number, page.number, ev("depot_number", f"Depotnummer,{depot_number}")),
+                      depot_number=FieldValue.from_pdf(depot_number, page.number, ev("depot_number", depot_excerpt)),
                       base_currency=FieldValue.manual("EUR"), depot_type=FieldValue.manual(DepotType.WERTPAPIER))
 
         positions, unrecognized, totals = [], [], []

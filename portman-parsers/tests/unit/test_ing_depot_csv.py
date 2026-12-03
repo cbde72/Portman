@@ -123,11 +123,55 @@ def test_extract_csv_reads_utf8_with_bom_and_normalizes_line_ends(tmp_path):
     assert len(document.source_hash) == 64
 
 
-def test_extract_csv_rejects_non_utf8(tmp_path):
+def test_extract_csv_reads_windows_1252_and_rejects_undefined_bytes(tmp_path):
+    # 4.67: Kein gültiges UTF-8 → Windows-1252; Bytes ohne Windows-1252-Zeichen bleiben ein Fehler.
     path = tmp_path / "export.csv"
     path.write_bytes(EXPORT.encode("cp1252"))
+    document = extract_csv(path)
+    assert document.pages[0].text == EXPORT
+    assert document.metadata["source_encoding"] == "cp1252"
+    path.write_bytes(EXPORT.encode("cp1252") + b"\x81")
     with pytest.raises(CsvExtractionError):
         extract_csv(path)
+
+
+# 4.67: aktueller Webbanking-Export – Semikolon, deutsche Zahlen, Windows-1252 (synthetische Werte)
+SEMICOLON_EXPORT = f"""Depotübersicht vom 03.12.2026 09:50
+Kunde;Erika Muster, Max Muster
+
+Depotnummer;1234567890
+
+{HEADER.replace(",", ";")}
+DE000BASF111;BASF SE NA O.N.;2,5;Stück;40;EUR;100,00;EUR;50,00;EUR;09:50 Uhr;Direkthandel;125,00;EUR;25,00;EUR;25,00%
+US0378331005;APPLE INC.      DL-,00001;1.000,12345;Stück;0,1;EUR;100,01;EUR;2,25;EUR;09:49 Uhr;Direkthandel;2.250,28;EUR;2.150,27;EUR;2150,05%
+"";;;;;Depot-Gesamtwert;200,01;EUR;;;;;2.375,28;EUR;2.175,27;EUR;1087,58%
+"""
+
+
+def test_semicolon_export_in_windows_1252_is_complete_snapshot(tmp_path):
+    path = tmp_path / "Depotuebersicht.csv"
+    path.write_bytes(SEMICOLON_EXPORT.replace("\n", "\r\n").encode("cp1252"))
+    document = extract_csv(path)
+    registry = default_registry()
+    detection = registry.select(document)
+    assert (detection.plugin_id, detection.handler_id) == ("user.ing-wertpapiere", "depotuebersicht")
+    result = registry.parse(document, detection)
+    assert result.issues == ()
+    assert not [item for item in validate_parsed_document(result) if item.severity.value == "ERROR"]
+    assert result.depots[0].depot_number.value == "1234567890"
+    snapshot = result.depot_snapshots[0]
+    assert snapshot.as_of.value == date(2026, 12, 3)
+    assert snapshot.completeness.value == SnapshotCompleteness.COMPLETE
+    assert snapshot.total_value.value == Decimal("2375.28")
+    basf, apple = snapshot.positions
+    assert (basf.quantity.value, basf.purchase_value.value, basf.price.value, basf.market_value.value, basf.gain_loss.value) == (
+        Decimal("2.5"), Decimal("100.00"), Decimal("50.00"), Decimal("125.00"), Decimal("25.00"))
+    assert apple.security_name.value == "APPLE INC. DL-,00001"
+    assert (apple.quantity.value, apple.entry_price.value, apple.gain_loss.value) == (
+        Decimal("1000.12345"), Decimal("0.1"), Decimal("2150.27"))
+    assert apple.price_date.value == date(2026, 12, 3)
+    assert all(item.excerpt in document.pages[0].text for item in result.evidence)
+    assert not any("Muster" in item.excerpt for item in result.evidence)
 
 
 # 4.63: Gleitkommareste des Exports (synthetische Werte)
