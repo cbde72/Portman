@@ -37,6 +37,16 @@ def validate_parsed_document(result: ParsedDocument) -> tuple[Issue, ...]:
             evidence_issues(f"{owner} pot {state.pot.value}", None, state.evidence_ids)
         for tax in statement.taxes:
             evidence_issues(f"{owner} tax {tax.kind}/{tax.holder}", None, tax.evidence_ids)
+    # 4.68: Kostenausweis – jede Angabe mit Fundstelle aus diesem Beleg.
+    for report in result.cost_reports:
+        owner = f"Cost report {report.report_id}"
+        evidence_issues(owner, None, report.evidence_ids)
+        for line in report.totals:
+            evidence_issues(f"{owner} total {line.category.value}", None, line.evidence_ids)
+        for position in report.positions:
+            evidence_issues(f"{owner} position {position.position_id}", None, position.evidence_ids)
+            for line in position.lines:
+                evidence_issues(f"{owner} position {position.position_id} {line.category.value}", None, line.evidence_ids)
     for event in result.events:
         issues.extend(validate_event(event))
         evidence_issues(f"Event {event.event_id}", event.event_id, event.evidence_ids)

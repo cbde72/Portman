@@ -37,6 +37,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("ertragsgutschrift", "comdirect Ertragsgutschrift", True),
         HandlerMetadata("einloesung", "comdirect Einlösung", True),
         HandlerMetadata("kosteninformation_mifid_ii", "comdirect MiFID-II-Kosteninformation", True),
+        HandlerMetadata("kostenreport_jahr", "comdirect Kosteninformation Jahresreport (MiFID II ex post)", True),
         HandlerMetadata("ertragsthesaurierung", "comdirect Ertragsthesaurierung (Gutschrift fälliger Wertpapier-Erträge)", True),
         HandlerMetadata("depotausgang", "comdirect Depotausgang (Übertrag an andere Bank)", True),
         HandlerMetadata("investment_ausschuettung", "comdirect Investment-Ausschüttung", True),
@@ -86,6 +87,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("verkauf", "ING Wertpapierverkauf", True),
         HandlerMetadata("vorabpauschale", "ING Vorabpauschale", True),
         HandlerMetadata("steuerverrechnung", "ING Steuerverrechnung", True),
+        HandlerMetadata("kostenaufstellung", "ING Kostenaufstellung (MiFID II ex post)", True),
         HandlerMetadata("jahresdepotauszug", "ING Jahresdepotauszug", True),
         HandlerMetadata("girokontoauszug", "ING Girokontoauszug", True),
         HandlerMetadata("depotuebersicht", "ING Depotübersicht (CSV)", True),
@@ -132,8 +134,8 @@ def validate_allowlist() -> None:
     ids = [plugin.plugin_id for plugin in APPROVED_PLUGINS]
     if len(ids) != len(set(ids)):
         raise RuntimeError("duplicate plugin id in allowlist")
-    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 66:
-        raise RuntimeError("allowlist must contain exactly 66 handlers")
+    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 68:
+        raise RuntimeError("allowlist must contain exactly 68 handlers")
     if {plugin.group for plugin in APPROVED_PLUGINS} != {
         "comdirect", "Baader", "ING", "Deka", "FNZ / Finvesto", "Renault",
         "Bank of Scotland", "pbb direkt", "Generischer Dokument-Fallback",

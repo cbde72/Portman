@@ -31,6 +31,10 @@ from portman_parsers.api import (
     LossOffsetSource,
     LossOffsetStatement,
     LossOffsetTax,
+    CostCategory,
+    CostReport,
+    CostReportLine,
+    CostReportPosition,
     MissingValue,
     ParsedDocument,
     SecurityMovement,
@@ -201,6 +205,26 @@ REFERENCE = re.compile(
 )
 
 
+# 4.68: Kostenaufstellung (MiFID II ex post). Labels exakt wie im Beleg; Zuwendungen sind „davon“-Angaben.
+COST_OVERVIEW = re.compile(r"(?m)^Aggregierte Kostenübersicht im Berichts?zeitraum\s*$")
+COST_PERIOD = re.compile(r"(?m)^Berichtszeitraum (" + DAY + r") - (" + DAY + r")\s*$")
+COST_LINE = re.compile(r"(?m)^[ \t]*(\S[^\n]*?)[ \t]*$")
+COST_ISIN = re.compile(r"(?m)^ISIN ([A-Z]{2}[A-Z0-9]{9}\d) \(WKN ([A-Z0-9]{6})\)\s*$")
+COST_POSITION_END = re.compile(r"(?m)^Die Rendite Ihres Wertpapiers verringerte sich")
+COST_IGNORED = re.compile(r"^(?:Die Rendite Ihres|Dies entspricht im Verhältnis)")
+COST_COMPONENTS = (CostCategory.SERVICE, CostCategory.FOREIGN_EXCHANGE, CostCategory.PRODUCT)
+COST_TOTAL_LABELS = {"Wertpapierdienstleistungskosten": CostCategory.SERVICE,
+                     "Fremdwährungskosten - Laufend": CostCategory.FOREIGN_EXCHANGE,
+                     "Produktkosten gem. Emittent": CostCategory.PRODUCT,
+                     "Aggregierte Kosten gesamt": CostCategory.TOTAL,
+                     "Zusätzlich erhielten wir Zuwendungen": CostCategory.INDUCEMENT}
+COST_POSITION_LABELS = {"Wertpapierdienstleistungskosten": CostCategory.SERVICE,
+                        "Fremdwährungskosten - Laufend": CostCategory.FOREIGN_EXCHANGE,
+                        "Produktkosten": CostCategory.PRODUCT,
+                        "Gesamtkosten Gattung": CostCategory.TOTAL,
+                        "Zusätzlich erhielten wir Zuwendungen": CostCategory.INDUCEMENT}
+
+
 def number(value):
     return Decimal(value.replace(".", "").replace(",", "."))
 
@@ -230,6 +254,10 @@ class IngPlugin:
         if GIRO_TITLE.search(text) and GIRO_MONTH.search(text) and re.search(r"(?m)^Neuer Saldo ", text):
             label = next(item.document_type for item in self.metadata.handlers if item.handler_id == "girokontoauszug")
             return (Detection(self.metadata.plugin_id, self.metadata.version, "girokontoauszug", label, Decimal("0.98"), "ING-DiBa Girokontoauszug erkannt"),)
+        if COST_OVERVIEW.search(text) and COST_PERIOD.search(text):
+            label = next(item.document_type for item in self.metadata.handlers if item.handler_id == "kostenaufstellung")
+            return (Detection(self.metadata.plugin_id, self.metadata.version, "kostenaufstellung", label, Decimal("0.98"),
+                              "ING-Kostenaufstellung (aggregierte Kostenübersicht) erkannt"),)
         choices = (
             # 4.39: Fondsausschüttung („Ertragsgutschrift“) hat denselben Aufbau wie die Dividendengutschrift.
             ("dividendengutschrift", bool(re.search(r"(?m)^\s*(?:Dividendengutschrift|Ertragsgutschrift)\s*$", text))),
@@ -257,6 +285,8 @@ class IngPlugin:
             return self._giro(document)
         if handler == "depotuebersicht":
             return self._csv_overview(document)
+        if handler == "kostenaufstellung":
+            return self._cost_report(document, detection)
         if handler == "steuerverrechnung" and re.search(r"(?m)^\s*Verrechnungstopfnr\.\s+\d+", text):
             return self._loss_offset(document, detection)  # 4.55: Verlustverrechnung ohne Depotnummer
         depot_match = DEPOT.search(text)
@@ -841,6 +871,89 @@ class IngPlugin:
             bank_reference_evidence_ids=(ref_ev,) if ref_ev else (),
         )
         return event, ()
+
+    def _cost_report(self, document, detection):
+        """4.68: ING-Kostenaufstellung (MiFID II ex post) je Depot und Wertpapier.
+
+        Je Ebene muss gelten: Wertpapierdienstleistungs- + Fremdwährungs- + Produktkosten = Gesamtkosten. Zuwendungen sind
+        darin enthalten und werden nicht addiert. Unbekannte Kostenzeilen führen zum Fehler statt zu geratenen Werten."""
+        text, handler, evidence = document.text, detection.handler_id, []
+
+        def ev(field, match):
+            excerpt = match.group(0).strip()
+            source = next((page for page in document.pages if excerpt in page.text), None)
+            if source is None:
+                raise ValueError(f"ING-Evidence fehlt auf der Originalseite: {field}")
+            identity = stable_id("evidence", document.document_id, source.number, field, excerpt, match.start())
+            if not any(item.evidence_id == identity for item in evidence):
+                evidence.append(Evidence(identity, document.document_id, source.number, field, excerpt, f"page:{source.number}",
+                                         document.source_hash, self.metadata.plugin_id, handler, self.metadata.version))
+            return identity
+
+        def check(values, owner):
+            if CostCategory.TOTAL not in values:
+                raise ValueError(f"ING-Kostenaufstellung: Gesamtkosten fehlen ({owner})")
+            parts = sum((values[k].amount for k in COST_COMPONENTS if k in values), Decimal(0))
+            if parts != values[CostCategory.TOTAL].amount:
+                raise ValueError(f"ING-Kostenaufstellung: Summe der Kostenarten {parts} ungleich Gesamtkosten "
+                                 f"{values[CostCategory.TOTAL].amount} ({owner})")
+
+        def read(block_start, block_end, labels, owner):
+            values = {}
+            for line in COST_LINE.finditer(text, block_start, block_end):
+                found = re.match(r"^(.+?) (" + AMOUNT + r") EUR(?: -?" + AMOUNT + r" ?%)?$", line.group(1))
+                category = labels.get(found.group(1)) if found else None
+                if category is None:
+                    if re.search(r"kosten|zuwendung", line.group(1), re.I) and not COST_IGNORED.match(line.group(1)):
+                        raise ValueError(f"ING-Kostenaufstellung: unbekannte Kostenzeile „{line.group(1)[:60]}“ ({owner})")
+                    continue
+                if category in values:
+                    raise ValueError(f"ING-Kostenaufstellung: Kostenart {category.value} doppelt ({owner})")
+                values[category] = CostReportLine(category, number(found.group(2)), (ev("cost_line", line),))
+            check(values, owner)
+            return values
+
+        period = required(COST_PERIOD, text, "Berichtszeitraum")
+        depot = required(r"Direkt-Depot Nr\.:?\s+(\d{6,})", text, "Depotnummer")
+        overview = required(COST_OVERVIEW, text, "aggregierte Kostenübersicht")
+        detail = required(r"(?m)^Detaillierte Kostenübersicht im Berichtszeitraum auf Wertpapierebene\s*$", text,
+                          "Kostenübersicht auf Wertpapierebene")
+        average = re.search(r"(?m)^Durchschnittlicher Depotbestand im Berichtszeitraum (" + AMOUNT + r") EUR\s*$", text)
+        totals = read(overview.end(), detail.start(), COST_TOTAL_LABELS, "Gesamtübersicht")
+        heads = list(COST_ISIN.finditer(text, detail.end()))
+        if not heads:
+            raise ValueError("ING-Kostenaufstellung: keine Wertpapiere auf Wertpapierebene")
+        positions = []
+        for head in heads:
+            stop = COST_POSITION_END.search(text, head.end())
+            if stop is None:
+                raise ValueError("ING-Kostenaufstellung: Abschluss einer Wertpapierposition fehlt")
+            name = re.search(r"(?m)^[ \t]*(\S[^\n]*?)[ \t]*\n\Z", text[: head.start()])
+            if name is None:
+                raise ValueError("ING-Kostenaufstellung: Wertpapiername fehlt")
+            isin, wkn = head.group(1), head.group(2)
+            values = read(head.end(), stop.start(), COST_POSITION_LABELS, isin)
+            name_match = re.compile(re.escape(name.group(1))).search(text, name.start(1))
+            positions.append(CostReportPosition(
+                stable_id("cost-position", document.document_id, isin, len(positions)), name.group(1), wkn, isin,
+                lines=tuple(values.values()), evidence_ids=(ev("security_name", name_match), ev("security_identity", head))))
+        report_id = stable_id("cost-report", "ing", depot.group(1), period.group(1), period.group(2))
+        issues = []
+        position_total = sum((position_line.amount for position in positions for position_line in position.lines
+                              if position_line.category is CostCategory.TOTAL), Decimal(0))
+        if position_total != totals[CostCategory.TOTAL].amount:
+            issues.append(Issue(stable_id("issue", report_id, "position-total"), "COST_REPORT_POSITIONS_DIFFER", IssueSeverity.WARNING,
+                                f"Summe der Wertpapiere {position_total} weicht von den Gesamtkosten {totals[CostCategory.TOTAL].amount} ab.",
+                                nature=IssueNature.MATHEMATICAL_INCONSISTENCY))
+        report = CostReport(
+            report_id, document.document_id, "ing", day(period.group(1)), day(period.group(2)), depot_number=depot.group(1),
+            average_invested=number(average.group(1)) if average else MissingValue.UNKNOWN, totals=tuple(totals.values()),
+            positions=tuple(positions),
+            evidence_ids=tuple(ev(field, match) for field, match in (
+                ("document_type", overview), ("period", period), ("depot_number", depot), ("average_invested", average)) if match))
+        return ParsedDocument(stable_id("result", document.document_id, self.metadata.version), document.document_id,
+                              self.metadata.plugin_id, self.metadata.version, handler, evidence=tuple(evidence),
+                              issues=tuple(issues), cost_reports=(report,))
 
     def _loss_offset(self, document, detection):
         """4.55: ING-Verlustverrechnung (Haupt-Beleg) – Topfstände vor/nach, Steuern je Inhaber und Erstattung.

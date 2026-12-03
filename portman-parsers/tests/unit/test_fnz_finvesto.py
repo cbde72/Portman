@@ -362,7 +362,7 @@ def test_new_fields_survive_json_and_legacy_payload_gets_unknown_defaults():
     import json
     from portman_parsers.api import normalize_result_payload
     payload = json.loads(parse_text((FIXTURES / "turnover.txt").read_text(encoding="utf-8")).to_json())
-    assert payload["schema_version"] == "1.23.0"
+    assert payload["schema_version"] == "1.24.0"
     assert payload["events"][0]["related_bank_reference"] == "10002/20002"
     assert payload["events"][0]["cash_movements"][0]["settlement_route"] == "REINVESTMENT"
     legacy = normalize_result_payload({"schema_version": "1.17.0", "events": [{"cash_movements": [{}]}]})

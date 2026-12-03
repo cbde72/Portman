@@ -10,13 +10,14 @@ from portman_parsers.api import (
     DepotPosition, DepotSnapshot, DepotType, SnapshotCompleteness, Detection, Evidence, FeeEffect, FeeEvent, FieldValue,
     FinancialEvent, Issue, IssueNature, IssueSeverity, MissingValue, ParsedDocument, ReviewStatus,
     ReversalDetails, SecurityMovement, SecurityTrade, SecurityTransferDetails, TransferDirection, TaxApprovalStatus, TaxComponent, TaxEvent, TaxYearState, LossOffsetPot, LossOffsetPotState, LossOffsetSource, LossOffsetStatement, LossOffsetTax,
+    CostCategory, CostReport, CostReportLine, CostReportPosition,
 )
 from portman_parsers.registry.allowlist import APPROVED_PLUGINS
 from portman_parsers.utilities import stable_id
 from portman_parsers.plugins import comdirect_depot_csv
 
 A=r"\d[\d.]*,\d+"; D=r"\d{2}\.\d{2}\.\d{4}"
-TITLES=(("kosteninformation_mifid_ii",r"Kosteninformation\s+zum\s+Wertpapiergesch"),("ertragsthesaurierung",r"Gutschrift\s+f.lliger\s+Wertpapier-Ertr.ge.*?Ertragsthesaurierung"),("depotausgang",r"Nachstehende\s+Werte\s+haben\s+wir\s+Ihrem\s+Depot\s+entnommen"),("verkauf_investmentfonds_steuer",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?(?:Fiktiver\s+)?Verkauf\b"),("einloesung_steuer",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?Einl[öo]sung\b"),("freistellungsauftrag_aenderung",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?(?:Ä|Ae|A)nderung\s+Freistellungsauftrag"),("geschaeftsvorgang_steuer",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?Gesch(?:ä|ae|.)ftsvorgang\s+Nr\."),("steuerkorrektur",r"Ermittelte\s+Differenz\s+Steuerbemessungsgrundlage"),("vorabpauschale",r"Steuerliche\s+Behandlung:\s*Vorabpauschale"),("investment_ausschuettung",r"Steuerliche\s*Behandlung:.*Investment-Aussch"),("dividende_steuer_inland",r"Steuerliche\s*Behandlung:.*Dividende"),("dividendengutschrift",r"Abrechnung\s*Dividendengutschrift"),("ertragsgutschrift",r"Abrechnung\s*Ertragsgutschrift"),("einloesung",r"Abrechnung\s*Einl[öo]sung"),("wertpapierkauf",r"Wertpapierkauf"),("wertpapierverkauf",r"Wertpapierverkauf"))
+TITLES=(("kostenreport_jahr",r"Kosteninformation\s+zum\s+Wertpapiergesch\S*\s+Jahresreport.*?Gesamtkosten\s+auf\s+Einzelproduktebene"),("kosteninformation_mifid_ii",r"Kosteninformation\s+zum\s+Wertpapiergesch"),("ertragsthesaurierung",r"Gutschrift\s+f.lliger\s+Wertpapier-Ertr.ge.*?Ertragsthesaurierung"),("depotausgang",r"Nachstehende\s+Werte\s+haben\s+wir\s+Ihrem\s+Depot\s+entnommen"),("verkauf_investmentfonds_steuer",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?(?:Fiktiver\s+)?Verkauf\b"),("einloesung_steuer",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?Einl[öo]sung\b"),("freistellungsauftrag_aenderung",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?(?:Ä|Ae|A)nderung\s+Freistellungsauftrag"),("geschaeftsvorgang_steuer",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?Gesch(?:ä|ae|.)ftsvorgang\s+Nr\."),("steuerkorrektur",r"Ermittelte\s+Differenz\s+Steuerbemessungsgrundlage"),("vorabpauschale",r"Steuerliche\s+Behandlung:\s*Vorabpauschale"),("investment_ausschuettung",r"Steuerliche\s*Behandlung:.*Investment-Aussch"),("dividende_steuer_inland",r"Steuerliche\s*Behandlung:.*Dividende"),("dividendengutschrift",r"Abrechnung\s*Dividendengutschrift"),("ertragsgutschrift",r"Abrechnung\s*Ertragsgutschrift"),("einloesung",r"Abrechnung\s*Einl[öo]sung"),("wertpapierkauf",r"Wertpapierkauf"),("wertpapierverkauf",r"Wertpapierverkauf"))
 ISIN=re.compile(r"\b[A-Z]{2}[A-Z0-9]{9}\d\b"); IBAN=re.compile(r"DE(?:\s*\d){20}"); DEPOT=re.compile(r"Depot(?:nummer|nr\.)\s*:?\s*(\d+(?:\s+\d+)?)",re.I)
 # comdirect klebt Kennungen und Namen ohne Trennzeichen aneinander, z. B.
 # "A0H074iSh.DJ ..." oder "DE0007164600Inhaber-Aktien".  Deshalb werden
@@ -573,6 +574,113 @@ def _reversal_details(text,ev):
 def _value_of(field):
  return getattr(field,"value",field)
 
+
+# 4.68: Jahresreport der Kosteninformation (MiFID II ex post) als bankneutraler Kostenausweis. Je nach Jahrgang steht der
+# Betrag in derselben oder in der folgenden Zeile; jede Kosten- und „davon“-Zeile wird mit Fundstelle belegt.
+COST_LINE=re.compile(r"(?m)^[ \t]*(\S[^\n]*?)[ \t]*$")
+# 2023/2024 fehlt die WKN hinter dem Schrägstrich; dann bleibt nur der Bankname des Wertpapiers.
+COST_POSITION=re.compile(r"^(\S.*?) /(?: ([A-Z0-9]{6}))?(?: ("+A+r"))?$")
+COST_AMOUNT=re.compile(r"^("+A+r")$")
+COST_DETAIL_LABELS=((re.compile(r"^Dienstleistungskosten der Bank(?: ("+A+r"))?$"),CostCategory.SERVICE),
+                    (re.compile(r"^Dienstleistungskosten fremd(?: ("+A+r"))?$"),CostCategory.THIRD_PARTY_SERVICE),
+                    (re.compile(r"^Produktkosten \(nach Zahlung von Dritten\)(?: ("+A+r"))?$"),CostCategory.PRODUCT),
+                    (re.compile(r"^Depotentgelte / Pauschalentgelte / Vermögensverwaltungshonorare(?: ("+A+r"))?$"),CostCategory.ACCOUNT_FEES))
+COST_SHARES=((re.compile(r"^(?:davon erhält die Bank als Zahlung von Dritten|Von Dritten erhält die Bank Zahlungen in Höhe von) ("+A+r") EUR$"),CostCategory.INDUCEMENT),
+             (re.compile(r"^davon erstattet ("+A+r") EUR$"),CostCategory.REFUNDED))
+COST_OVERVIEW=((r"Summe Dienstleistungskosten der Bank",CostCategory.SERVICE),(r"Summe Dienstleistungskosten fremd",CostCategory.THIRD_PARTY_SERVICE),
+               (r"Summe Produktkosten \(nach Zahlung von Dritten\)",CostCategory.PRODUCT),(r"Gesamtkosten",CostCategory.TOTAL))
+COST_COMPONENTS=(CostCategory.SERVICE,CostCategory.THIRD_PARTY_SERVICE,CostCategory.PRODUCT)
+
+
+def _cost_share(value):
+ return next(((found,kind) for pattern,kind in COST_SHARES for found in (pattern.match(value),) if found),None)
+
+
+def _cost_check(values,owner):
+ if CostCategory.TOTAL not in values: raise ValueError(f"comdirect-Kostenreport: Gesamtkosten fehlen ({owner})")
+ parts=sum((values[k][0] for k in COST_COMPONENTS if k in values),Decimal(0))
+ if parts!=values[CostCategory.TOTAL][0]:
+  raise ValueError(f"comdirect-Kostenreport: Summe der Kostenarten {parts} ungleich Gesamtkosten {values[CostCategory.TOTAL][0]} ({owner})")
+
+
+def _cost_collect(target,category,amount,evidence_ids,add=False):
+ if category in target and not add: raise ValueError(f"comdirect-Kostenreport: Kostenart {category.value} doppelt")
+ old=target.get(category,(Decimal(0),()))
+ target[category]=(old[0]+amount,old[1]+tuple(evidence_ids))
+
+
+def _comdirect_cost_report(doc,text,ev,eid):
+ period=re.search(r"Zeitraum:\s*("+D+r")\s*-\s*("+D+r")",text)
+ overview=re.search(r"Gesamtkosten im Detail[^\n]*",text); performance=re.search(r"Wertentwicklung vor und nach Kosten",text)
+ detail=re.search(r"Gesamtkosten auf Einzelproduktebene",text)
+ if not (period and overview and performance and detail) or not overview.end()<performance.start()<detail.start():
+  raise ValueError("comdirect-Kostenreport: Zeitraum, Gesamtkostenübersicht oder Einzelproduktebene fehlt")
+ totals={}
+ # Übersicht: „Rendite % Betrag“ folgt dem Kostenlabel, dazwischen höchstens „davon …“-Zeilen.
+ for label,category in COST_OVERVIEW:
+  found=re.compile(r"(?m)^"+label+r"((?:\n(?:davon|Von Dritten)[^\n]*)*)[ \t\n]+-?"+A+r" %[ \t\n]+("+A+r")[ \t]*$").search(text,overview.end(),performance.start())
+  if found: _cost_collect(totals,category,dec(found.group(2)),(ev("cost_total",found),))
+ for line in COST_LINE.finditer(text,overview.end(),performance.start()):
+  share=_cost_share(line.group(1))
+  if share: _cost_collect(totals,share[1],dec(share[0].group(1)),(ev("cost_share",line),),add=True)
+ positions=[]; current=None; asset_class=MissingValue.UNKNOWN; pending=None
+ def finish():
+  if current is None: return
+  name,wkn,klass,values,evidence_ids=current
+  _cost_check(values,f"Wertpapier {name}")
+  positions.append(CostReportPosition(stable_id("cost-position",doc.document_id,name,len(positions)),name,wkn,MissingValue.UNKNOWN,klass,
+                                      tuple(CostReportLine(k,v[0],v[1]) for k,v in values.items()),evidence_ids))
+ for line in COST_LINE.finditer(text,detail.end()):
+  value=line.group(1)
+  if pending:
+   target,category,label_ev=pending; amount=COST_AMOUNT.match(value)
+   if not amount: raise ValueError(f"comdirect-Kostenreport: Betrag zu {category.value} fehlt")
+   _cost_collect(target,category,dec(amount.group(1)),label_ev+(ev("cost_amount",line),)); pending=None; continue
+  klass=re.match(r"^Wertpapierart: (.+)$",value)
+  if klass: asset_class=klass.group(1); continue
+  head=COST_POSITION.match(value)
+  if head:
+   finish(); head_ev=ev("cost_position",line)
+   current=(" ".join(head.group(1).split()),head.group(2) or MissingValue.UNKNOWN,asset_class,{},(head_ev,))
+   if head.group(3): current[3][CostCategory.TOTAL]=(dec(head.group(3)),(head_ev,))
+   else: pending=(current[3],CostCategory.TOTAL,(head_ev,))
+   continue
+  share=_cost_share(value)
+  if share:
+   if current is None: raise ValueError("comdirect-Kostenreport: Zuwendung ohne Wertpapier")
+   _cost_collect(current[3],share[1],dec(share[0].group(1)),(ev("cost_share",line),),add=True); continue
+  label=next(((found,category) for pattern,category in COST_DETAIL_LABELS for found in (pattern.match(value),) if found),None)
+  if label:
+   found,category=label; label_ev=ev("cost_label",line)
+   if category is CostCategory.ACCOUNT_FEES:
+    finish(); current=None; target=totals
+   elif current is None: raise ValueError(f"comdirect-Kostenreport: {category.value} ohne Wertpapier")
+   else: target=current[3]
+   if found.group(1): _cost_collect(target,category,dec(found.group(1)),(label_ev,))
+   else: pending=(target,category,(label_ev,))
+   continue
+  if current is not None and not value.startswith("Kosteninformation zum Wertpapiergesch") and re.search(r"kosten|zahlung|zuwendung|erstatt",value,re.I):
+   raise ValueError(f"comdirect-Kostenreport: unbekannte Kostenzeile „{value[:60]}“")
+ if pending: raise ValueError("comdirect-Kostenreport: Betrag am Belegende fehlt")
+ finish()
+ _cost_check(totals,"Gesamtübersicht")
+ if not positions: raise ValueError("comdirect-Kostenreport: keine Wertpapiere auf Einzelproduktebene")
+ customer=re.search(r"Kundennummer:\s*(\d[\d ]*\d)",text)
+ customer_number=re.sub(r"\s","",customer.group(1)) if customer else MissingValue.UNKNOWN
+ report_id=stable_id("cost-report","comdirect",customer_number if customer else doc.document_id,period.group(1),period.group(2))
+ issues=[]
+ position_total=sum((line.amount for position in positions for line in position.lines if line.category is CostCategory.TOTAL),Decimal(0))
+ fees=totals.get(CostCategory.ACCOUNT_FEES,(Decimal(0),()))[0]
+ if position_total+fees!=totals[CostCategory.TOTAL][0]:
+  issues.append(Issue(stable_id("issue",report_id,"position-total"),"COST_REPORT_POSITIONS_DIFFER",IssueSeverity.WARNING,
+                      f"Summe der Einzelprodukte {position_total+fees} weicht von den Gesamtkosten {totals[CostCategory.TOTAL][0]} ab.",
+                      nature=IssueNature.MATHEMATICAL_INCONSISTENCY))
+ evidence_ids=(eid,ev("period",period))+((ev("customer_number",customer),) if customer else ())
+ report=CostReport(report_id,doc.document_id,"comdirect",date(period.group(1)),date(period.group(2)),customer_number=customer_number,
+                   totals=tuple(CostReportLine(k,v[0],v[1]) for k,v in totals.items()),positions=tuple(positions),evidence_ids=evidence_ids)
+ return report,tuple(issues)
+
+
 class ComdirectPlugin:
  metadata=next(x for x in APPROVED_PLUGINS if x.plugin_id=="user.comdirect-ertraege")
  def detect(self,doc):
@@ -588,6 +696,9 @@ class ComdirectPlugin:
  def parse(self,doc,d):
   text=doc.text; ev,fv,evidence=evidence_recorder(doc,self.metadata.plugin_id,d.handler_id,self.metadata.version)
   title=re.search(next(p for h,p in TITLES if h==d.handler_id),text,re.I|re.S); eid=ev("document_type",title)
+  if d.handler_id=="kostenreport_jahr":
+   report,issues=_comdirect_cost_report(doc,text,ev,eid)
+   return self.result(doc,d,evidence,(),issues=issues,cost_reports=(report,))
   layout = _document_layout_text(doc)
   identity = _extract_comdirect_security_identity(text, layout)
   security_name, column_wkn, column_isin = identity.name, identity.wkn, identity.isin
@@ -947,7 +1058,7 @@ class ComdirectPlugin:
   event=FinancialEvent(event_id,doc.document_id,kind,event_date,cash,security,tax_events=taxes,fee_events=fees,evidence_ids=event_evidence,trades=trades,security_name=security_name or MissingValue.UNKNOWN,security_wkn=resolved_wkn or MissingValue.UNKNOWN,security_isin=isin or MissingValue.UNKNOWN,security_identity_evidence_ids=identity_evidence,bank_reference=reference,bank_reference_status=reference_status,bank_reference_evidence_ids=reference_evidence,
                        event_date_type=event_date_type,event_date_evidence_ids=(event_date_evidence,) if event_date_evidence else (),
                        exchange_rates=exchange_rates,reversal_details=_reversal_details(text,ev) if reversal else None); return self.result(doc,d,evidence,(event,),depots,accounts,tuple(issues),links)
- def result(self,doc,d,evidence,events,depots=(),accounts=(),issues=(),links=(),tax_calculations=(),tax_carryforwards=(),loss_offsets=()): return ParsedDocument(stable_id("result",doc.document_id,self.metadata.version),doc.document_id,self.metadata.plugin_id,self.metadata.version,d.handler_id,events=events,evidence=tuple(evidence),issues=issues,depots=depots,accounts=accounts,depot_account_links=links,tax_calculations=tax_calculations,tax_carryforwards=tax_carryforwards,loss_offsets=loss_offsets)
+ def result(self,doc,d,evidence,events,depots=(),accounts=(),issues=(),links=(),tax_calculations=(),tax_carryforwards=(),loss_offsets=(),cost_reports=()): return ParsedDocument(stable_id("result",doc.document_id,self.metadata.version),doc.document_id,self.metadata.plugin_id,self.metadata.version,d.handler_id,events=events,evidence=tuple(evidence),issues=issues,depots=depots,accounts=accounts,depot_account_links=links,tax_calculations=tax_calculations,tax_carryforwards=tax_carryforwards,loss_offsets=loss_offsets,cost_reports=cost_reports)
 
 FR_NAMES=("Girokonto","Tagesgeld PLUS-Konto","Tagesgeld PLUS","Tagesgeldkonto","Verrechnungskonto","O&F-Konto")
 FR_ACCOUNT_LINE=re.compile(r"^("+"|".join(FR_NAMES)+r")\s+(DE(?:\s*\d){20})(?:\s+([+-]?"+A+r"))?(?:\s+([A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?))?$")

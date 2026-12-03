@@ -4,6 +4,7 @@ from .accounts import Account, AccountBalance, AccountFunction, AccountSection, 
 from .depots import Depot, DepotAccountLink, DepotPosition, DepotSnapshot, DepotType, SnapshotCompleteness
 from .detection import Detection
 from .documents import PdfDocument, PdfPage
+from .cost_reports import CostCategory, CostReport, CostReportLine, CostReportPosition
 from .loss_offsets import LossOffsetPot, LossOffsetPotState, LossOffsetSource, LossOffsetStatement, LossOffsetTax
 from .events import (
     AdvanceTaxCalculation,
@@ -41,11 +42,11 @@ from .issues import Issue, IssueNature, IssueSeverity, ParserHandlerError
 from .results import MissingValue, ParsedDocument, SCHEMA_VERSION as RESULT_SCHEMA_VERSION, normalize_result_payload, to_json_compatible
 from .values import FieldValue, ReviewStatus, ValueSource
 
-API_VERSION = "0.17"
+API_VERSION = "0.18"
 SCHEMA_VERSION = RESULT_SCHEMA_VERSION
 
 __all__ = [
-    "API_VERSION", "SCHEMA_VERSION", "Account", "AccountBalance", "AccountFunction", "AccountSection", "AccountType", "AdvanceTaxCalculation", "LossOffsetPot", "LossOffsetPotState", "LossOffsetSource", "LossOffsetStatement", "LossOffsetTax", "AdvanceTaxCarryforward", "AllocationStatus",
+    "API_VERSION", "SCHEMA_VERSION", "Account", "AccountBalance", "AccountFunction", "AccountSection", "AccountType", "AdvanceTaxCalculation", "CostCategory", "CostReport", "CostReportLine", "CostReportPosition", "LossOffsetPot", "LossOffsetPotState", "LossOffsetSource", "LossOffsetStatement", "LossOffsetTax", "AdvanceTaxCarryforward", "AllocationStatus",
     "CashMovement", "CashMovementType", "CashSettlementRoute", "CashStatus", "CostEvent", "CostInformationType", "CorporateActionDetails", "CorporateActionType", "ExchangeRate",
     "Depot", "DepotAccountLink", "DepotPosition", "DepotSnapshot", "DepotType", "SnapshotCompleteness",
     "Detection", "Evidence", "FeeAllocation", "FeeEffect", "FeeEvent", "FinancialEvent",

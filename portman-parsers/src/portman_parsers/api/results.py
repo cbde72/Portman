@@ -13,15 +13,17 @@ from typing import Any, Mapping
 from .accounts import Account, AccountBalance, AccountSection
 from .depots import Depot, DepotAccountLink, DepotSnapshot
 from .events import AdvanceTaxCalculation, AdvanceTaxCarryforward, FinancialEvent, PositionSnapshot
+from .cost_reports import CostReport
 from .loss_offsets import LossOffsetStatement
 from .evidence import Evidence
 from .issues import Issue, IssueNature, IssueSeverity
 from .values import FieldValue, MissingValue
 
 
-SCHEMA_VERSION = "1.23.0"
+SCHEMA_VERSION = "1.24.0"
 LEGACY_SCHEMA_VERSIONS = frozenset({"1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0",
-                                    "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0"})
+                                    "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0",
+                                    "1.23.0"})
 
 
 def _section_id(document_id: str, identity: str) -> str:
@@ -205,6 +207,7 @@ def normalize_result_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
                         })
     result["schema_version"] = SCHEMA_VERSION
     result.setdefault("account_sections", [])
+    result.setdefault("cost_reports", [])
     return result
 
 
@@ -260,6 +263,8 @@ class ParsedDocument:
     tax_carryforwards: tuple[AdvanceTaxCarryforward, ...] = ()
     # 4.55 (Schema 1.22.0): Verlustverrechnung bzw. Steuerausgleich, bankneutral.
     loss_offsets: tuple[LossOffsetStatement, ...] = ()
+    # 4.68 (Schema 1.24.0): Ex-post-Kostenausweis je Depot und Wertpapier, reine Information.
+    cost_reports: tuple[CostReport, ...] = ()
     account_sections: tuple[AccountSection, ...] = ()
     section_unconsumed_evidence_ids: tuple[str, ...] = ()
     section_unconsumed_lines: tuple[tuple[str, str], ...] = ()
@@ -273,6 +278,7 @@ class ParsedDocument:
         object.__setattr__(self, "tax_calculations", tuple(self.tax_calculations))
         object.__setattr__(self, "tax_carryforwards", tuple(self.tax_carryforwards))
         object.__setattr__(self, "loss_offsets", tuple(self.loss_offsets))
+        object.__setattr__(self, "cost_reports", tuple(self.cost_reports))
         object.__setattr__(self, "attributes", MappingProxyType(dict(sorted(self.attributes.items()))))
         object.__setattr__(self, "account_sections", tuple(self.account_sections))
         object.__setattr__(self, "section_unconsumed_evidence_ids", tuple(dict.fromkeys(self.section_unconsumed_evidence_ids)))
