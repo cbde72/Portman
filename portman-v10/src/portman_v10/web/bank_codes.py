@@ -94,7 +94,7 @@ class BankCodeDirectory:
 # Bankkontexte, unter denen der Import Kontokennungen sucht (Parseradapter: comdirect als Standard,
 # _PARSER_BANK_CONTEXT für die übrigen Plugins). Ein vorausgefüllter Bankname muss diesem Kontext
 # entsprechen, sonst findet der Import das Konto nicht; ein Test hält die Liste mit dem Adapter gleich.
-IMPORT_BANK_CONTEXTS = ("comdirect", "Baader Bank", "ING", "Deka", "FNZ")
+IMPORT_BANK_CONTEXTS = ("comdirect", "Baader Bank", "ING", "Deka", "FNZ", "Renault Bank direkt")
 
 
 def import_bank_name(name: str | None) -> str | None:

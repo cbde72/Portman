@@ -68,6 +68,8 @@ V10_INFORMATION_HANDLERS = frozenset({("user.comdirect-ertraege", "kosteninforma
                                       ("user.pbb-direkt", "rechnungsabschluss"), ("user.pbb-direkt", "steuerbescheinigung"),
                                       ("user.pbb-direkt", "steuerreport"), ("user.pbb-direkt", "steueroptimierung"),
                                       ("user.pbb-direkt", "archiv"),
+                                      # 4.66: Festgeld-Zinsmitteilung ist Zweitinformation; gebucht wird über den Auszug.
+                                      ("renault.kontoauszug", "zinsmitteilung"),
                                       ("baader.pdf", "tageskontoauszug"),
                                       # 4.55: Verlustverrechnung/Steuerausgleich – nur Steuerinformation (Geld über den Auszug).
                                       ("baader.pdf", "steuerausgleich"), ("user.ing-wertpapiere", "steuerverrechnung")})
@@ -97,6 +99,8 @@ V10_BOOKING_HANDLER_KINDS = {
     }),
     # V10-170: finvesto Konto-flex-Kontoauszug – tatsächliche Buchungen mit Belegdatum, Valuta und Salden.
     ("fnz.finvesto", "kontoauszug"): frozenset({"CASH_BOOKING", "TRANSFER"}),
+    # Parserauftrag 4.66 (Entscheidung c): Renault-Auszugszeilen als Geldbuchung (_renault_cash_events).
+    ("renault.kontoauszug", "kontoauszug"): frozenset({"CASH_BOOKING"}),
     # V10-138: ING-Abrechnungen nur als Zweitbeleg einer Auszugsbuchung (Geldbewegung bleibt bis dahin „erwartet“).
     ("user.ing-wertpapiere", "kauf"): frozenset({"BUY"}),
     ("user.ing-wertpapiere", "verkauf"): frozenset({"SELL"}),
@@ -136,7 +140,9 @@ V10_ADDITIONAL_HANDLERS = frozenset({
     ("fnz.finvesto", handler_id) for handler_id in ("umsatzabrechnung", "depotauszug", "kontoauszug")
 }) | frozenset({("user.pbb-direkt", handler_id) for handler_id in (
     "kontoauszug", "rechnungsabschluss", "steuerreport", "steuerbescheinigung", "steueroptimierung", "archiv",
-)}) | frozenset({("fnz.finvesto", "vorabpauschale")})
+)}) | frozenset({("fnz.finvesto", "vorabpauschale")}) | frozenset({
+    ("renault.kontoauszug", handler_id) for handler_id in ("kontoauszug", "zinsmitteilung")
+})
 # Parserauftrag 4.40/4.42 (Nutzerentscheidung 19. November 2026): Thesaurierung sowie ING-Umtausch und „Wertpapier
 # Eingang“ sind reine Information ohne Bestandsbuchung.
 V10_INFORMATION_TYPES = frozenset({"ADVANCE_TAX", "TAX_NOTICE", "MIFID_COST_INFORMATION", "POSITION_SNAPSHOT", "ACCOUNT_SNAPSHOT",
@@ -208,6 +214,7 @@ _PARSER_BANK_CONTEXT = {
     "user.ing-wertpapiere": "ING",
     "user.deka-quartalsbericht": "Deka",
     "fnz.finvesto": "FNZ",
+    "renault.kontoauszug": "Renault Bank direkt",
 }
 
 
@@ -395,6 +402,8 @@ class PortmanParserAdapter:
         fnz_sale_accounts: dict[str, str] = {}
         if handler_key == ("fnz.finvesto", "umsatzabrechnung"):
             result, fnz_sale_accounts = self._fnz_v10_events(result, issues)
+        elif handler_key == ("renault.kontoauszug", "kontoauszug"):
+            result = self._renault_cash_events(result)
         evidence_by_id = {item.evidence_id: item for item in result.evidence}
         known_event_ids = {event.event_id for event in result.events}
         document_issues = tuple(issue for issue in issues if issue.event_id is None or issue.event_id not in known_event_ids)
@@ -682,7 +691,8 @@ class PortmanParserAdapter:
             balance_checks = self._finanzreport_balance_checks(result, evidence_by_id, account_hint)
 
         information = information_handler or (
-            handler_key in {("user.pbb-direkt", "kontoauszug"), ("fnz.finvesto", "kontoauszug")} and not result.events
+            handler_key in {("user.pbb-direkt", "kontoauszug"), ("fnz.finvesto", "kontoauszug"),
+                            ("renault.kontoauszug", "kontoauszug")} and not result.events
         )
         status = "information" if information else "needs_review" if document_issues or not result.events or any(item.review_status == "needs_review" for item in candidate_items) else "parsed"
         document_result = ImportDocumentResult(document_id, name, status, detection.document_type, result.plugin_id,
@@ -1172,6 +1182,26 @@ class PortmanParserAdapter:
         return replace(item, kind="information", suggested_kind="information", review_status="information",
                        movements=(), account_ids=(), missing_fields=(), missing_codes=(), conflicts=(),
                        disposition="unclassified", references=(*item.references, *references))
+
+    @staticmethod
+    def _renault_cash_events(result):
+        """Parserauftrag 4.66, Nutzerentscheidung (c) 2. Dezember 2026: Renault-Auszugszeilen als Geldbuchung.
+
+        Zinsgutschrift, Steuerbelastung und Überweisung werden als CASH_BOOKING übergeben, damit Kein-Treffer-,
+        Dubletten- und Neuanlageprüfung der Kontoauszüge greifen (14 inhaltsgleiche Doppelauszüge im Korpus).
+        Die Art bleibt nur als Vorgangstext im Verwendungszweck erhalten; Steuerdetails werden nicht übernommen.
+        """
+        excerpt_by_id = {item.evidence_id: item.excerpt for item in result.evidence}
+        events = []
+        for event in result.events:
+            excerpt = next((excerpt_by_id[evidence_id] for evidence_id in event.evidence_ids if evidence_id in excerpt_by_id), "")
+            line = re.sub(r"^\s*\d{2}\.\d{2}\.\s+(?:\d{2}\.\d{2}\.\s+|Wertstellung:\s*\d{2}\.\d{2}\.\s+)?", "", excerpt)
+            operation = re.sub(r"\s+(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}\s*[HS+-]\s*$", "", line).strip()
+            purpose = _value(event.purpose)
+            text = " – ".join(part for part in (operation, purpose) if part) or MissingValue.UNKNOWN
+            events.append(replace(event, kind="CASH_BOOKING", tax_events=(), purpose=text,
+                                  purpose_evidence_ids=tuple(dict.fromkeys((*event.evidence_ids[:1], *event.purpose_evidence_ids)))))
+        return replace(result, events=tuple(events))
 
     def _fnz_v10_events(self, result, issues):
         """V10-170 (Nutzerentscheidungen 16. November 2026) für das FNZ-VL-Depot, nur auf belegte Parserangaben gestützt:

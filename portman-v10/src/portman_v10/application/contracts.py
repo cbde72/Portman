@@ -42,6 +42,8 @@ STATEMENT_CASH_HANDLERS = frozenset({
     ("user.pbb-direkt", "kontoauszug"),
     # V10-170: finvesto Konto-flex-Auszug mit tatsächlichen Cash-Bewegungen.
     ("fnz.finvesto", "kontoauszug"),
+    # Parserauftrag 4.66: Renault Bank direkt Tagesgeld/Festgeld (Saldenprüfung im Parser; Zuordnung über IBAN).
+    ("renault.kontoauszug", "kontoauszug"),
 })
 # Abrechnungen und Ertragsbelege, die eine Kontoauszugsbuchung (STATEMENT_CASH_HANDLERS) als Zweitbeleg ergänzen.
 # V10-138: ING-Kauf/Verkauf/Dividende; ihre Geldbewegung ist nur erwartet und wird erst durch die Auszugsbuchung belegt.
