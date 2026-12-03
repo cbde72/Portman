@@ -2,6 +2,7 @@
 from collections import Counter
 from datetime import date, timedelta
 from io import BytesIO
+from fractions import Fraction
 import hmac
 import mimetypes
 import os
@@ -463,23 +464,36 @@ def _position_return(holdings):
     return returns[0].ratio if len(returns) == 1 else None
 
 
-def _common_price(holdings):
-    """Bewertungskurs eines zusammengefassten Wertpapiers nur, wenn alle Teilpositionen denselben Kurs in derselben
-    Währung ausweisen; sonst unbekannt (None). Reine Auswahl, keine Rechnung."""
-    prices = {(item.price.text if item.price is not None else None, item.price_currency) for item in holdings}
-    if len(prices) != 1:
-        return None
-    text, currency = prices.pop()
-    return _money_view(ExactValue(text), currency) if text is not None and currency else None
+def _combined_price(holdings):
+    """Bewertungskurs eines zusammengefassten Wertpapiers: (Kurs, Kursdatum, Quelldepot) – reine Auswahl, keine Rechnung.
 
-
-def _common_price_date(holdings):
-    """Kursdatum eines zusammengefassten Wertpapiers nur, wenn der Kurs gemeinsam ist (_common_price) und alle
-    Teilpositionen dasselbe belegte Kursdatum nennen; sonst unbekannt (None). Reine Auswahl, nichts ergänzt."""
-    days = {item.price_date for item in holdings}
-    if _common_price(holdings) is None or len(days) != 1 or None in days:
-        return None
-    return days.pop().isoformat()
+    Nutzerentscheidung 3. Dezember 2026: der Kurs mit dem neuesten belegten Kursdatum. Nennen mehrere Depots an diesem
+    Tag abweichende Kurse, gilt das Depot mit mehr Stücken; bei gleicher Stückzahl bleibt der Kurs unbekannt. Quelldepot
+    nur, wenn nicht alle Depots denselben Kurs mit demselben Datum nennen (auch wenn eines keinen Kurs nennt). Ohne Kursdatum nur ein Kurs, den alle Teilpositionen gemeinsam nennen.
+    """
+    priced = [item for item in holdings if item.price is not None and item.price_currency]
+    dated = [item for item in priced if item.price_date is not None]
+    if not dated:
+        prices = {(item.price.text if item.price is not None else None, item.price_currency) for item in holdings}
+        if len(prices) != 1 or not priced:
+            return None, None, None
+        return _money_view(priced[0].price, priced[0].price_currency), None, None
+    newest = max(item.price_date for item in dated)
+    candidates = [item for item in dated if item.price_date == newest]
+    if len({(item.price.text, item.price_currency) for item in candidates}) > 1:
+        def quantity(item):
+            value = item.current_quantity
+            return Fraction(value.numerator, value.denominator) if value is not None else None
+        known = [item for item in candidates if quantity(item) is not None]
+        largest = max((quantity(item) for item in known), default=None)
+        candidates = [item for item in known if quantity(item) == largest]
+        if len(candidates) != 1:
+            return None, None, None
+    chosen = candidates[0]
+    differs = len({(item.price.text if item.price is not None else None, item.price_currency, item.price_date)
+                   for item in holdings}) > 1
+    return (_money_view(chosen.price, chosen.price_currency), newest.isoformat(),
+            chosen.account_id if differs else None)
 
 
 def _combined_holding_rows(rows, combined) -> tuple[dict, ...]:
@@ -497,6 +511,7 @@ def _combined_holding_rows(rows, combined) -> tuple[dict, ...]:
             continue
         done.add(item.instrument_id)
         names = {other["account_id"]: other["account"] for other in rows if other["instrument_id"] == item.instrument_id}
+        price, price_date, price_account = _combined_price(item.holdings)
         result.append({
             **row,
             "accounts": tuple(names.get(account_id, f"Depot {account_id[:8]}") for account_id in item.account_ids),
@@ -509,8 +524,8 @@ def _combined_holding_rows(rows, combined) -> tuple[dict, ...]:
             "entry_price": _rational_money_view(item.entry_price, item.entry_price_currency),
             "entry_price_source": item.entry_price_source, "entry_basis": None, "entry_document_url": None,
             "wkn": item.security_wkn or row["wkn"],
-            "return_ratio": _position_return(item.holdings), "price": _common_price(item.holdings),
-            "price_date": _common_price_date(item.holdings),
+            "return_ratio": _position_return(item.holdings), "price": price, "price_date": price_date,
+            "price_source": names.get(price_account, f"Depot {price_account[:8]}") if price_account else None,
         })
     return tuple(result)
 
@@ -3889,6 +3904,7 @@ def create_app(
             "price_date": (date.fromisoformat(row["price_date"]).strftime("%d.%m.%Y")
                            if row["price"] and row["price_date"] else None),
             "price_date_sort": row["price_date"] if row["price"] and row["price_date"] else "",
+            "price_source": row.get("price_source"),
             "status_code": row["status_code"], "status": row["status"], "report_as_of": row["report_as_of"],
         } for row in source_rows)
         rows = tuple(sorted(rows, key=lambda row: row["group"]))  # stabil: Reihenfolge je Gruppe bleibt

@@ -246,19 +246,42 @@ class NeuBestandPageTests(unittest.TestCase):
         self.assertCountEqual(re.findall(r'data-label="Kursdatum" data-sort-value="([^"]*)"', table), ["2026-03-30", ""])
         self.assertNotRegex(table, r"30\.03\.2026 \d{1,2}:\d{2}")
 
-    def test_combined_row_shows_price_date_only_when_price_and_date_are_common(self):
+    def _combined_price_cells(self, first, second):
+        self.items = (first, second)
+        response, _ = self._get("/neu/bestand?date=2026-03-31")
+        html = unescape(response.get_data(as_text=True))
+        (market,) = self._cells(html, "Kurswert")
+        (day,) = self._cells(html, "Kursdatum")
+        return market, day
+
+    def test_combined_row_shows_price_with_the_newest_price_date(self):
+        """Nutzerentscheidung 3. Dezember 2026: Zusammengefasste Zeile zeigt den Kurs mit dem neuesten Kursdatum; bei
+        gleichem Datum und abweichenden Kursen den Kurs des Depots mit mehr Stücken. Quelle im Hinweis, nichts gerechnet."""
         second = DepotHolding(self.depot_b.account_id, self.instrument.instrument_id, self.as_of, self.as_of,
                               RationalAmount.from_decimal("1.5"), RationalAmount.from_decimal("1.5"), "reported", "r3",
                               price=ExactValue("1200.5"), price_currency="EUR", price_date=date(2026, 3, 31))
-        first = replace(self.items[0], price=ExactValue("1200.5"), price_currency="EUR", price_date=date(2026, 3, 31))
-        self.items = (first, second)
-        response, _ = self._get("/neu/bestand?date=2026-03-31")
-        (cell,) = self._cells(unescape(response.get_data(as_text=True)), "Kursdatum")
-        self.assertIn(">31.03.2026<", cell)
-        self.items = (replace(first, price_date=date(2026, 3, 30)), second)
-        response, _ = self._get("/neu/bestand?date=2026-03-31")
-        (cell,) = self._cells(unescape(response.get_data(as_text=True)), "Kursdatum")
-        self.assertIn('title="nicht belegt">–', cell)
+        first = replace(self.items[0], price=ExactValue("1199"), price_currency="EUR", price_date=date(2026, 3, 30))
+        market, day = self._combined_price_cells(first, second)
+        self.assertIn('Kurs <span class="num ">1.200,50 €</span>', market)
+        self.assertIn(">31.03.2026<", day)
+        self.assertIn(f"Kursdatum laut Report, Kurs aus {self.depot_b.name}", day)
+        # Gleiches Datum, abweichende Kurse: Depot mit mehr Stücken (erstes Depot 3,5 gegenüber 1,5).
+        market, day = self._combined_price_cells(replace(first, price_date=date(2026, 3, 31)), second)
+        self.assertIn('Kurs <span class="num ">1.199,00 €</span>', market)
+        self.assertIn(f"Kurs aus {self.depot_a.name}", day)
+        # Gleicher Kurs und gleiches Datum: kein Depothinweis nötig.
+        market, day = self._combined_price_cells(replace(first, price=ExactValue("1200.5"), price_date=date(2026, 3, 31)), second)
+        self.assertIn('Kurs <span class="num ">1.200,50 €</span>', market)
+        self.assertIn('title="Kursdatum laut Report">31.03.2026<', day)
+        # Nur ein Depot nennt einen Kurs: dessen Kurs, mit Quelldepot.
+        market, day = self._combined_price_cells(replace(first, price=None, price_currency=None, price_date=None), second)
+        self.assertIn('Kurs <span class="num ">1.200,50 €</span>', market)
+        self.assertIn(f"Kurs aus {self.depot_b.name}", day)
+        # Gleiches Datum, abweichende Kurse und gleiche Stückzahl: keine Wahl möglich, nichts geraten.
+        market, day = self._combined_price_cells(
+            replace(first, price_date=date(2026, 3, 31), current_quantity=RationalAmount.from_decimal("1.5")), second)
+        self.assertIn('Kurs <span class="num unknown" title="nicht belegt">–</span>', market)
+        self.assertIn('title="nicht belegt">–', day)
 
     def test_depot_selector_marks_deactivated_depot_and_filters_core_call(self):
         response, core = self._get(f"/neu/bestand?date=2026-03-31&depot={self.depot_a.account_id}")
