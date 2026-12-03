@@ -2027,6 +2027,10 @@ class DepotYear:
     market_value_as_of: date | None
     market_value_change: "IncomeAmount"  # nur wenn Reports dieses und des Vorjahres vorliegen
     booking_count: int
+    # V10-181: Gesamtkosten laut Ex-post-Kostenausweis der Bank für genau dieses Kalenderjahr (Beleg statt TER-Schätzung);
+    # None = kein Ausweis übernommen.
+    reported_costs: ExactValue | None = None
+    reported_cost_record_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2472,6 +2476,47 @@ class LossOffsetRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class CostLineRecord:
+    """Kostenart laut Ausweis: SERVICE, THIRD_PARTY_SERVICE, PRODUCT, FOREIGN_EXCHANGE, ACCOUNT_FEES, TOTAL sowie die
+    „davon“-Angaben INDUCEMENT und REFUNDED (nicht zusätzlich). Nicht ausgewiesene Arten fehlen, nie 0."""
+
+    category: str
+    amount: ExactValue
+
+
+@dataclass(frozen=True, slots=True)
+class CostReportPositionRecord:
+    position_id: str
+    instrument_id: str | None  # eindeutig zugeordnetes Wertpapier, sonst None
+    instrument_match: str | None  # isin, wkn oder name
+    security_name: str | None
+    security_wkn: str | None
+    security_isin: str | None
+    asset_class: str | None
+    lines: tuple[CostLineRecord, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class CostReportRecord:
+    """Parserauftrag 4.68 / V10-181: belegter Ex-post-Kostenausweis einer Bank je Depot und Berichtszeitraum. Reine
+    Information – die Kosten stecken bereits in Kursen, Abrechnungen und Entgelten."""
+
+    record_id: str
+    import_id: str
+    document_id: str | None
+    bank: str
+    period_start: date
+    period_end: date
+    depot_account_id: str | None
+    depot_reference: str | None  # Depot- bzw. Kundennummer laut Beleg
+    depot_match: str | None  # depot_number oder customer_number
+    currency: str
+    average_invested: ExactValue | None
+    totals: tuple[CostLineRecord, ...]
+    positions: tuple[CostReportPositionRecord, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class TaxYearOverview:
     """V10-129: Steuerjahr je Steuerbezug (oder über alle Konten): exakte Summen und Einzelbelege; fehlend = unbekannt."""
 
@@ -2910,6 +2955,8 @@ class ApplicationService(Protocol):
     def get_tax_summary(self, tax_subject_id: str, tax_year: int, as_of: date | None = None) -> TaxSummary: ...
     def get_tax_year_overview(self, tax_year: int, tax_subject_id: str | None = None, limit: int = 500) -> TaxYearOverview: ...
     def list_loss_offsets(self, tax_year: int) -> tuple[LossOffsetRecord, ...]: ...
+    def list_cost_reports(self, depot_account_id: str | None = None,
+                          instrument_id: str | None = None) -> tuple[CostReportRecord, ...]: ...
     def start_reparse(self) -> ReparseRun: ...
     def list_unsupported_documents(self) -> tuple[Document, ...]: ...
     def count_unsupported_documents(self) -> int: ...

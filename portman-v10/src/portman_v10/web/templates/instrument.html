@@ -173,6 +173,17 @@
     {% endfor %}
   {% elif not result.error %}<p>Keine Kosten oder Erträge für dieses Wertpapier belegt.</p>{% endif %}
 
+  {% if cost_reports.rows %}
+    <h2 id="cost-reports">Kostenausweise der Banken</h2>
+    <div class="table-scroll">
+    <table id="instrument-cost-reports">
+      <thead><tr><th>Jahr</th><th>Bank / Depot</th>{% for _key, label in cost_reports.columns %}<th class="amount">{{ label }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for row in cost_reports.rows %}<tr data-period="{{ row.period }}"><td>{{ row.period }}{% if row.document_url %}<br><small><a href="{{ row.document_url }}">Beleg</a></small>{% endif %}</td><td>{{ row.bank }} · {{ row.depot }}{% if row.match == "name" %}<br><small class="check-point">zugeordnet über Namen „{{ row.name }}“</small>{% endif %}</td>{% for value in row.amounts %}<td class="amount">{% if value is not none %}{{ value }} {{ row.currency }}{% else %}–{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    </table>
+    </div>
+    <p><small>Ex-post-Kosteninformation (MiFID II) laut Bank je Berichtsjahr. Reine Information: die Kosten stecken bereits in Kursen, Abrechnungen und Entgelten und werden nicht zusätzlich gebucht. Zuwendungen sind darin enthalten. „–“ = im Ausweis nicht genannt.</small></p>
+  {% endif %}
+
   {% if income_years.rows or income_years.error %}
     <h2 id="income-years">Erträge je Jahr</h2>
     {% if income_years.error %}<p class="error" role="alert">{{ income_years.error }}</p>{% endif %}

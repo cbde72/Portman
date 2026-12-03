@@ -5,6 +5,7 @@ from decimal import Decimal
 from importlib.util import find_spec
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+import json
 import re
 from typing import Any
 
@@ -72,7 +73,10 @@ V10_INFORMATION_HANDLERS = frozenset({("user.comdirect-ertraege", "kosteninforma
                                       ("renault.kontoauszug", "zinsmitteilung"),
                                       ("baader.pdf", "tageskontoauszug"),
                                       # 4.55: Verlustverrechnung/Steuerausgleich – nur Steuerinformation (Geld über den Auszug).
-                                      ("baader.pdf", "steuerausgleich"), ("user.ing-wertpapiere", "steuerverrechnung")})
+                                      ("baader.pdf", "steuerausgleich"), ("user.ing-wertpapiere", "steuerverrechnung"),
+                                      # 4.68: Ex-post-Kostenausweis – reine Information, Kosten stecken in den Buchungen.
+                                      ("user.comdirect-ertraege", "kostenreport_jahr"),
+                                      ("user.ing-wertpapiere", "kostenaufstellung")})
 V10_SALDO_NEUTRAL_TAX_HANDLERS = frozenset({("user.comdirect-ertraege", "investment_ausschuettung")})
 # V10-142: Baader-Vorabpauschale ist Steuerinformation. Die Belastung nennt der Beleg nur als erwartet; gebucht wird
 # sie über den Kontoauszug. Aus diesem Dokumenttyp entsteht daher keine Geld- oder Stückbewegung.
@@ -136,6 +140,7 @@ V10_ADDITIONAL_HANDLERS = frozenset({
     ("user.ing-wertpapiere", handler_id) for handler_id in (
         "dividendengutschrift", "kauf", "verkauf", "vorabpauschale",
         "steuerverrechnung", "jahresdepotauszug", "girokontoauszug", "depotuebersicht", "bestandsveraenderung",
+        "kostenaufstellung",
     )
 }) | frozenset({("user.deka-quartalsbericht", "quartalsbericht")}) | frozenset({
     ("fnz.finvesto", handler_id) for handler_id in ("umsatzabrechnung", "depotauszug", "kontoauszug")
@@ -687,6 +692,11 @@ class PortmanParserAdapter:
             candidate_items.append(self._loss_offset_item(statement, result, detection, document_id, name, preparation_version,
                                                           evidence_by_id))
 
+        # Parserauftrag 4.68: Ex-post-Kostenausweis als Informationskandidat (Übernahme speichert ihn, keine Buchung).
+        for report in getattr(result, "cost_reports", ()):
+            candidate_items.append(self._cost_report_item(report, result, detection, document_id, name, preparation_version,
+                                                          evidence_by_id))
+
         balance_checks = ()
         if handler_key in STATEMENT_CASH_HANDLERS:
             balance_checks = self._finanzreport_balance_checks(result, evidence_by_id, account_hint)
@@ -1147,6 +1157,43 @@ class PortmanParserAdapter:
             plugin_id=result.plugin_id, plugin_version=result.plugin_version, handler_id=result.handler_id,
             parser_schema_version=result.schema_version, suggested_kind="information",
             references=((LOSS_OFFSET_REFERENCE, statement_payload(statement, account_id, depot_account_id)),),
+            source_evidence=tuple(PreviewEvidence(item.evidence_id, item.page_number, item.field, item.excerpt, item.source_ref)
+                                  for evidence_id in evidence_ids if (item := evidence_by_id.get(evidence_id)) is not None),
+            review_status="information", parser_package_version=self.package_version, parser_api_version=self.api_version,
+            extraction_preparation_version=preparation_version)
+
+    def _cost_report_item(self, report, result, detection, document_id, name, preparation_version, evidence_by_id):
+        """Parserauftrag 4.68: Informationskandidat mit den Belegangaben des Kostenausweises (keine Buchung).
+
+        Depot nur bei eindeutiger Zuordnung: belegte Depotnummer, sonst (comdirect, Ausweis nur mit Kundennummer) der
+        eindeutige Depotvorschlag zur Stammnummer = Kundennummer ohne die dreistellige Filialnummer."""
+        from portman_v10.infrastructure.cost_reports import COST_REPORT_REFERENCE, report_payload
+
+        depot_account_id, depot_match = None, None
+        depot_number = None if isinstance(report.depot_number, MissingValue) else report.depot_number
+        customer = None if isinstance(report.customer_number, MissingValue) else report.customer_number
+        if depot_number:
+            matches = self.store.match_account_identifier("depot_number", None, depot_number)
+            if len(matches) == 1:
+                depot_account_id, depot_match = matches[0], "depot_number"
+        elif customer and report.bank_id == "comdirect" and re.fullmatch(r"\d{10}", customer):
+            suggestions = self._depot_suggestions("comdirect", customer[3:])
+            if len(suggestions) == 1:
+                depot_account_id, depot_match = suggestions[0], "customer_number"
+        payload = report_payload(report, depot_account_id, depot_match)
+        evidence_ids = json.loads(payload)["evidence_ids"]
+        total = next((line.amount for line in report.totals if line.category.value == "TOTAL"), None)
+        description = (f"Kostenausweis {report.period_start.strftime('%d.%m.%Y')}–{report.period_end.strftime('%d.%m.%Y')}"
+                       + (f": Gesamtkosten {format(total, 'f')} {report.currency}" if total is not None else "")
+                       + f", {len(report.positions)} Wertpapiere")
+        return PreviewItem(
+            candidate_id=f"{document_id}:cost-report:{report.report_id}", kind="COST_REPORT", disposition="unclassified",
+            account_ids=(depot_account_id,) if depot_account_id else (), instrument_ids=(), amounts=(),
+            effective_dates=(report.period_end,), description=description,
+            document_id=document_id, document_name=name, document_type=detection.document_type,
+            plugin_id=result.plugin_id, plugin_version=result.plugin_version, handler_id=result.handler_id,
+            parser_schema_version=result.schema_version, suggested_kind="information",
+            references=((COST_REPORT_REFERENCE, payload),),
             source_evidence=tuple(PreviewEvidence(item.evidence_id, item.page_number, item.field, item.excerpt, item.source_ref)
                                   for evidence_id in evidence_ids if (item := evidence_by_id.get(evidence_id)) is not None),
             review_status="information", parser_package_version=self.package_version, parser_api_version=self.api_version,

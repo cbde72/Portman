@@ -1211,6 +1211,9 @@ class FakeService:
     def list_loss_offsets(self, tax_year: int):
         return ()
 
+    def list_cost_reports(self, depot_account_id: str | None = None, instrument_id: str | None = None):
+        return ()
+
     def get_tax_year_overview(self, tax_year: int, tax_subject_id: str | None = None, limit: int = 500):
         from portman_v10.application.contracts import TaxYearOverview
 

@@ -1168,6 +1168,9 @@ class ImportWorkflow:
     def list_loss_offsets(self, tax_year):
         return self.store.list_loss_offsets(tax_year)
 
+    def list_cost_reports(self, depot_account_id=None, instrument_id=None):
+        return self.store.list_cost_reports(depot_account_id, instrument_id)
+
     def get_latest_reparse(self):
         return self.store.get_latest_reparse()
 

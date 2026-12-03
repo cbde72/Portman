@@ -136,7 +136,7 @@
     {% if development.years %}
       <div class="table-scroll">
       <table id="depot-development">
-        <thead><tr><th>Jahr</th><th class="amount">Käufe</th><th class="amount">Verkäufe</th><th class="amount">Sparraten / sonstige</th><th class="amount">Erträge netto</th><th class="amount">Steuern</th><th class="amount">Gebühren</th><th class="amount">TER (geschätzt)</th><th class="amount">Geldfluss</th><th class="amount">Marktwert laut Report</th><th class="amount">Veränderung</th></tr></thead>
+        <thead><tr><th>Jahr</th><th class="amount">Käufe</th><th class="amount">Verkäufe</th><th class="amount">Sparraten / sonstige</th><th class="amount">Erträge netto</th><th class="amount">Steuern</th><th class="amount">Gebühren</th><th class="amount">Laufende Kosten</th><th class="amount">Geldfluss</th><th class="amount">Marktwert laut Report</th><th class="amount">Veränderung</th></tr></thead>
         <tbody>
           {% for row in development.years %}
             <tr data-year="{{ row.year }}">
@@ -147,7 +147,11 @@
               <td class="amount">{{ amt(row.income_net) }}{% if row.income_gross and row.income_gross.text %}<br><small>brutto {{ row.income_gross.text }}{% if row.income_gross.flag %} ({{ row.income_gross.flag }}){% endif %}</small>{% endif %}</td>
               <td class="amount">{{ amt(row.taxes) }}</td>
               <td class="amount">{% for fee in row.fees %}<small>{{ fee.label }}</small> {{ amt(fee.amount) }}{% if not loop.last %}<br>{% endif %}{% else %}–{% endfor %}</td>
-              <td class="amount">{{ amt(row.ter) }}{% if row.ter_missing %}<br><small class="check-point">TER fehlt bei {{ row.ter_missing }}</small>{% endif %}</td>
+              {% if row.reported_costs %}
+              <td class="amount" data-cost-source="report">{{ amt(row.reported_costs) }}<br><small>laut Kostenausweis</small></td>
+              {% else %}
+              <td class="amount" data-cost-source="ter">{{ amt(row.ter) }}{% if row.ter and row.ter.text %}<br><small>TER geschätzt</small>{% endif %}{% if row.ter_missing %}<br><small class="check-point">TER fehlt bei {{ row.ter_missing }}</small>{% endif %}</td>
+              {% endif %}
               <td class="amount"><strong>{{ amt(row.cash_flow) }}</strong></td>
               <td class="amount">{{ amt(row.market_value) }}{% if row.market_value_as_of %}<br><small>Report {{ row.market_value_as_of }}</small>{% endif %}</td>
               <td class="amount">{{ amt(row.change) }}</td>
@@ -156,7 +160,7 @@
         </tbody>
       </table>
       </div>
-      <p><small>Vorzeichen wie gebucht (Kauf und Abfluss negativ). Käufe/Verkäufe = Geldbetrag der Abrechnungen; „Sparraten / sonstige“ = übrige Geldbuchungen der Depotvorgänge (z. B. Sparplanraten laut Finanzreport, Entgelte). Geldfluss = alle Geldbuchungen der Depotvorgänge; Steuern und Gebühren sind darin enthalten und hier nur aufgeschlüsselt. Marktwert = Summe laut letztem Finanzreport bis Jahresende; Veränderung nur, wenn Reports dieses und des Vorjahres vorliegen (enthält Zukäufe). TER = gepflegter Satz × Marktwert laut Report, laufendes Jahr anteilig – Schätzung, keine Buchung. Gebühren, die nicht dem Depot zugeordnet sind (z. B. Depotpreis-Lastschrift vom Girokonto), fehlen hier.</small></p>
+      <p><small>Vorzeichen wie gebucht (Kauf und Abfluss negativ). Käufe/Verkäufe = Geldbetrag der Abrechnungen; „Sparraten / sonstige“ = übrige Geldbuchungen der Depotvorgänge (z. B. Sparplanraten laut Finanzreport, Entgelte). Geldfluss = alle Geldbuchungen der Depotvorgänge; Steuern und Gebühren sind darin enthalten und hier nur aufgeschlüsselt. Marktwert = Summe laut letztem Finanzreport bis Jahresende; Veränderung nur, wenn Reports dieses und des Vorjahres vorliegen (enthält Zukäufe). Laufende Kosten = Gesamtkosten laut Ex-post-Kostenausweis der Bank für dieses Jahr, sonst TER-Schätzung (gepflegter Satz × Marktwert laut Report, laufendes Jahr anteilig); beides Information, keine Buchung – die Kosten stecken bereits in Kursen, Abrechnungen und Entgelten. Gebühren, die nicht dem Depot zugeordnet sind (z. B. Depotpreis-Lastschrift vom Girokonto), fehlen hier.</small></p>
       {% if development.ter_missing %}<p id="ter-missing"><small class="check-point">TER noch nicht gepflegt:</small> {% for item in development.ter_missing %}<a href="{{ item.url }}">{{ item.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
     {% elif not development.error %}<p id="development-empty">Noch keine Vorgänge für dieses Depot.</p>{% endif %}
     {% if fold %}</details>{% endif %}

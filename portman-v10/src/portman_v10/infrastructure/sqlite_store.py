@@ -2035,6 +2035,9 @@ class SQLiteStore:
             # Parserauftrag 4.55: Verlustverrechnung bzw. Jahresstand laut Bank atomar mit der Übernahme speichern.
             from portman_v10.infrastructure.loss_offsets import record_loss_offsets
             record_loss_offsets(connection, command.import_id, preview.items)
+            # Parserauftrag 4.68: Ex-post-Kostenausweis atomar mit der Übernahme speichern (reine Information).
+            from portman_v10.infrastructure.cost_reports import record_cost_reports
+            record_cost_reports(connection, command.import_id, preview.items)
             return report
 
     @staticmethod
@@ -2169,6 +2172,15 @@ class SQLiteStore:
         if changed:
             connection.execute("UPDATE app_state SET data_revision=data_revision+1 WHERE singleton=1")
         return changed
+
+    def list_cost_reports(self, depot_account_id: str | None = None, instrument_id: str | None = None):
+        """Parserauftrag 4.68 / V10-181: Ex-post-Kostenausweise (nur übernommene Importe), optional je Depot/Wertpapier."""
+        from portman_v10.infrastructure.cost_reports import list_cost_reports
+        connection = self.connect()
+        try:
+            return list_cost_reports(connection, depot_account_id, instrument_id)
+        finally:
+            connection.close()
 
     def list_loss_offsets(self, tax_year: int):
         """Parserauftrag 4.55: Verlustverrechnungen und Jahresstände laut Bank eines Steuerjahres (nur übernommene Importe)."""
@@ -8243,6 +8255,8 @@ class SQLiteStore:
                 raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Depotentwicklung benötigt ein Depotkonto")
             revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
             day = as_of.isoformat()
+            from portman_v10.infrastructure.cost_reports import depot_year_costs
+            reported_costs = depot_year_costs(connection, account_id)
             events = connection.execute(
                 "SELECT e.event_id,e.kind,e.booking_date FROM events e WHERE e.booking_date<=? AND "
                 "e.event_id IN (SELECT event_id FROM positions WHERE account_id=? "
@@ -8284,7 +8298,8 @@ class SQLiteStore:
                         part = IncomeAmount(line.amount, line.completeness) if line.amount is not None else IncomeAmount(None, line.completeness)
                         bucket = activity.setdefault((year, line.currency), {})
                         bucket.setdefault((line.category, line.subtype if line.category == "fee" else None), []).append(part)
-            years = sorted({year for year, _currency in cash} | {year for year, currency in activity if currency}, reverse=True)
+            years = sorted({year for year, _currency in cash} | {year for year, currency in activity if currency}
+                           | {year for year, _currency in reported_costs if year <= as_of.year}, reverse=True)
             ter_rows = {row["instrument_id"]: (row["ter_percent_decimal"], row["asset_type"]) for row in connection.execute(
                 "SELECT instrument_id,ter_percent_decimal,asset_type FROM instruments")}
             snapshots = connection.execute(
@@ -8363,7 +8378,8 @@ class SQLiteStore:
         zero = IncomeAmount(ExactValue("0"), "complete")
         for year in years:
             currencies = sorted({currency for bucket_year, currency in cash if bucket_year == year}
-                                | {currency for bucket_year, currency in activity if bucket_year == year and currency})
+                                | {currency for bucket_year, currency in activity if bucket_year == year and currency}
+                                | {currency for bucket_year, currency in reported_costs if bucket_year == year})
             for currency in currencies:
                 flows = cash.get((year, currency), {"all": [], "buy": [], "sell": []})
                 parts = activity.get((year, currency), {})
@@ -8391,9 +8407,11 @@ class SQLiteStore:
                 income_net = value("net")
                 other = difference(cash_flow, [purchases, sales, income_net if income_net.amount is not None or
                                                parts.get(("net", None)) else zero])
+                reported, reported_id = reported_costs.get((year, currency), (None, None))
                 results.append(DepotYear(
                     year, currency, purchases, sales, income_net, value("gross"), cash_flow, other,
-                    value("tax"), fees, ter_value, ter_missing, end_value, end_day, change, counts.get(year, 0)))
+                    value("tax"), fees, ter_value, ter_missing, end_value, end_day, change, counts.get(year, 0),
+                    ExactValue(reported) if reported is not None else None, reported_id))
         return DepotDevelopment(account_id, as_of, revision, tuple(results))
 
     def get_income_overview(self, as_of: date):

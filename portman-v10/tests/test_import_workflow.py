@@ -7715,7 +7715,9 @@ in
         # 0.29.0: freistellungsauftrag_aenderung (Steuererstattung nach Änderung des Freistellungsauftrags, Auftrag 4.57).
         # 0.30.0: geschaeftsvorgang_steuer (Steuermitteilung zur Neuabrechnung, Auftrag 4.58).
         # 0.34.0: steuerkorrektur (Steuerkorrektur Vorjahr mit Jahresstand, Auftrag 4.55).
-        self.assertEqual(len(handlers), 27)
+        # 0.38.0: kostenreport_jahr (Ex-post-Kostenausweis, Information, Auftrag 4.68).
+        self.assertEqual(len(handlers), 28)
+        self.assertIn(("user.comdirect-ertraege", "kostenreport_jahr"), handlers)
         self.assertIn(("user.comdirect-ertraege", "steuerkorrektur"), handlers)
         self.assertIn(("user.comdirect-ertraege", "freistellungsauftrag_aenderung"), handlers)
         self.assertIn(("user.comdirect-ertraege", "geschaeftsvorgang_steuer"), handlers)

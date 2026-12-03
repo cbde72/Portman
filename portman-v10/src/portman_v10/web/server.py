@@ -2986,7 +2986,33 @@ def create_app(
         context["position_head"] = instrument_position_head(context["holdings"]["report_data"], context["result"])
         context["income_years"] = instrument_income_years(instrument_id, as_of, context["result"])
         context["partial_exemption"] = partial_exemption_view(instrument_id, as_of) if context["instrument"]["fund"] else None
+        context["cost_reports"] = instrument_cost_reports(instrument_id, accounts)
         return render_template("instrument.html", **context)
+
+    COST_CATEGORIES = (("SERVICE", "Dienstleistung"), ("THIRD_PARTY_SERVICE", "Dienstleistung fremd"), ("PRODUCT", "Produkt"),
+                       ("FOREIGN_EXCHANGE", "Fremdwährung"), ("TOTAL", "Gesamt"), ("INDUCEMENT", "davon Zuwendungen"))
+
+    def instrument_cost_reports(instrument_id, accounts):
+        """V10-181: belegte Kosten je Bankausweis und Jahr aus list_cost_reports; Werte unverändert aus dem Kern."""
+        lister = getattr(workflow, "list_cost_reports", None)
+        if lister is None:
+            return {"rows": (), "columns": COST_CATEGORIES}
+        rows = []
+        for record in lister(instrument_id=instrument_id):
+            depot = accounts.get(record.depot_account_id) if record.depot_account_id else None
+            for position in record.positions:
+                values = {line.category: line.amount.text for line in position.lines}
+                rows.append({
+                    "period": (str(record.period_end.year) if (record.period_start.month, record.period_start.day,
+                                                               record.period_end.month, record.period_end.day) == (1, 1, 12, 31)
+                               and record.period_start.year == record.period_end.year
+                               else f"{record.period_start.isoformat()} – {record.period_end.isoformat()}"),
+                    "bank": record.bank, "depot": depot.name if depot else (record.depot_reference or "nicht zugeordnet"),
+                    "name": position.security_name, "match": position.instrument_match, "currency": record.currency,
+                    "amounts": tuple(values.get(key) for key, _label in COST_CATEGORIES),
+                    "document_url": url_for("open_document", document_id=record.document_id) if record.document_id else None,
+                })
+        return {"rows": tuple(rows), "columns": COST_CATEGORIES}
 
     FUND_TYPE_LABELS = {"equity": "Aktienfonds", "mixed": "Mischfonds", "real_estate": "Immobilienfonds", "other": "sonstiger Fonds"}
     PARTIAL_EXEMPTION_STATUS = {
@@ -3185,6 +3211,9 @@ def create_app(
             "fees": tuple({"label": FEE_LABELS.get(fee.subtype, fee.subtype), "amount": amount_view(fee.amount, year.currency)}
                           for fee in year.fees),
             "ter": amount_view(year.ter_estimate, year.currency), "ter_missing": len(year.ter_missing_instrument_ids),
+            # V10-181: belegte Kosten laut Kostenausweis ersetzen die TER-Schätzung dieses Jahres (Wert aus dem Kern).
+            "reported_costs": ({"text": year.reported_costs.text, "currency": year.currency, "tone": "", "flag": None}
+                               if getattr(year, "reported_costs", None) is not None else None),
             "market_value": amount_view(year.market_value_end, year.currency),
             "market_value_as_of": year.market_value_as_of.isoformat() if year.market_value_as_of else None,
             "change": amount_view(year.market_value_change, year.currency),

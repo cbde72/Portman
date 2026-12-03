@@ -976,6 +976,32 @@ Zusätzlich aus den 85 eindeutigen Online-Auszügen: 5 werden als `depotauszug` 
 
 **V10:** Pin `requirements-parser-local.txt` auf 0.37.0; Adaptermeldung nennt beide Kodierungen. Tests `tests/test_ing_depot_csv.py`: Semikolon-Export in Windows-1252 wird vollständig übernommen; nicht lesbare Bytes bleiben `INVALID_DOCUMENT`. **Arbeitsprofil:** Die Depotübersicht vom 3. Dezember 2026 wurde vor dieser Änderung über eine umgewandelte Kopie übernommen (22 Positionen belegt, ohne Stückabweichung). **Nicht geschehen:** unabhängige Prüfung, Browser-Nutzerprüfung.
 
+### 4.68 Ex-post-Kostenausweis comdirect und ING (Parser 0.38.0 und V10 umgesetzt; Nutzerauftrag 3. Dezember 2026, V10-181)
+
+**Anlass:** Die Banken weisen jährlich die tatsächlich angefallenen Kosten aus (MiFID II ex post), je Depot und je Wertpapier. V10-180 zeigte bisher nur eine TER-Schätzung. Der comdirect-Jahresreport lief über `kosteninformation_mifid_ii` und lieferte nur den ersten Treffer je Kostenart. Die ING-Kostenaufstellung wurde nicht erkannt.
+
+**Lieferung (Parser 0.38.0, API 0.18, Schema 1.24.0; Details in `PARSERAUFTRAG_STATUS.md`):**
+- Neuer bankneutraler Vertrag `ParsedDocument.cost_reports` (`CostReport`/`CostReportPosition`/`CostReportLine`, Kostenarten `CostCategory`).
+- Handler `user.comdirect-ertraege`/`kostenreport_jahr` (beide Jahrgangs-Layouts; ohne WKN nur Bankname) und `user.ing-wertpapiere`/`kostenaufstellung`.
+- Je Ebene gilt Dienstleistung + fremd/Fremdwährung + Produkt = Gesamt, sonst Fehler. Unbekannte Kostenzeilen sind Fehler. Rundungsabweichungen der Positionssumme ergeben die Warnung `COST_REPORT_POSITIONS_DIFFER`.
+
+**V10:**
+- **Pin und Migration:** Pin 0.38.0. Migration `0062_cost_reports.sql` legt die Tabellen `cost_reports` und `cost_report_positions` an. Rücknahme über den Import, Abfragen sehen nur übernommene Importe.
+- **Adapter:** Der Adapter liefert einen Informationskandidaten `COST_REPORT` (keine Buchung). Beide Handler stehen in `V10_INFORMATION_HANDLERS`, der ING-Handler zusätzlich in `V10_ADDITIONAL_HANDLERS`.
+- **Depot-Zuordnung:** Das Depot wird nur bei eindeutigem Treffer zugeordnet:
+  - ING über die Depotnummer.
+  - comdirect über den bestehenden Depotvorschlag zur Stammnummer: Kundennummer ohne dreistellige Filialnummer.
+- **Wertpapier-Zuordnung bei der Übernahme:** über ISIN, dann WKN, dann exakt gleichen Namen (Stammdaten oder Name laut Finanzreport/Depotübersicht); es werden keine Wertpapiere angelegt.
+- **Abfrage:** `list_cost_reports(depot_account_id, instrument_id)` liefert `CostReportRecord`.
+- **Depotentwicklung:** `DepotYear.reported_costs` enthält die Gesamtkosten eines Kalenderjahr-Ausweises. Auf der Depotseite ersetzt dieser Wert in der Spalte „Laufende Kosten“ die TER-Schätzung, gekennzeichnet „laut Kostenausweis“.
+- **Wertpapierseite:** neuer Abschnitt „Kostenausweise der Banken“ je Jahr mit allen Kostenarten.
+- **Tests:** `tests/test_cost_reports.py`.
+
+**Offen:**
+- finvesto „Individuelle Kosteninformation (Ex-post)“ (eigener Aufbau).
+- Unabhängige Prüfung (Schema).
+- Browser-Nutzerprüfung.
+
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 
 Nach Auswahl eines konkreten Kandidaten:

@@ -1,0 +1,168 @@
+"""Parserauftrag 4.68 / V10-181: Ex-post-Kostenausweis (ING Kostenaufstellung, comdirect Jahresreport) als Information
+speichern, Depot und Wertpapier eindeutig zuordnen, in der Depotentwicklung zeigen und mit dem Import zurücknehmen.
+Synthetische Belege, keine echten Daten."""
+from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from portman_v10.application.contracts import (
+    AccountIdentifier, AccountInput, CommitImport, DocumentUpload, ExecuteRollback, ImportStart, InstrumentInput,
+    RollbackSelection,
+)
+from portman_v10.infrastructure.import_workflow import ImportWorkflow
+from portman_v10.infrastructure.sqlite_store import SQLiteStore
+from synthetic_pdf import make_text_pdf
+
+ING = """ING-DiBa AG
+Information über die jährlichen Kosten Ihres Direkt-Depots für das Jahr 2025
+Direkt-Depot Nr. 1234567890
+Berichtszeitraum 01.01.2025 - 31.12.2025
+Durchschnittlicher Depotbestand im Berichtszeitraum 10.000,00 EUR
+Aggregierte Kostenübersicht im Berichtzeitraum
+Wertpapierdienstleistungskosten 9,00 EUR 0,09%
+Fremdwährungskosten - Laufend 0,10 EUR 0,00%
+Produktkosten gem. Emittent 2,00 EUR 0,02%
+Aggregierte Kosten gesamt 11,10 EUR 0,11%
+Zusätzlich erhielten wir Zuwendungen 0,50 EUR 0,01%
+Detaillierte Kostenübersicht im Berichtszeitraum auf Wertpapierebene
+MUSTER AG NA O.N.
+ISIN DE000MUSTER5 (WKN MUSTER)
+Wertpapierdienstleistungskosten 4,00 EUR
+Produktkosten 0,00 EUR
+Gesamtkosten Gattung 4,00 EUR
+Zusätzlich erhielten wir Zuwendungen 0,20 EUR
+Die Rendite Ihres Wertpapiers verringerte sich aufgrund der angefallenen Kosten um 4,00 EUR.
+MUSTER WORLD ETF
+ISIN IE00MUSTER01 (WKN A1MUST)
+Wertpapierdienstleistungskosten 5,00 EUR
+Fremdwährungskosten - Laufend 0,10 EUR
+Produktkosten 2,00 EUR
+Gesamtkosten Gattung 7,10 EUR
+Zusätzlich erhielten wir Zuwendungen 0,30 EUR
+Die Rendite Ihres Wertpapiers verringerte sich aufgrund der angefallenen Kosten um 7,10 EUR.
+"""
+
+COMDIRECT = """Kosteninformation zum Wertpapiergeschäft
+Jahresreport
+Zeitraum: 01.01.2024 - 31.12.2024
+Gesamtkosten im Detail und Auswirkung auf die Rendite
+Summe Dienstleistungskosten der Bank
+davon erhält die Bank als Zahlung von Dritten 0,00 EUR
+-0,10 %
+2,00
+Summe Dienstleistungskosten fremd
+0,00 %
+0,00
+Summe Produktkosten (nach Zahlung von Dritten)
+-0,20 %
+3,00
+Gesamtkosten
+-0,30 %
+5,00
+Wertentwicklung vor und nach Kosten
+comdirect – eine Marke der Musterbank
+Kundennummer:
+111 2223334
+Gesamtkosten auf Einzelproduktebene
+Wertpapierart: Aktien
+MUSTER EUROPA ETF /
+5,00
+Dienstleistungskosten der Bank
+2,00
+Produktkosten (nach Zahlung von Dritten)
+3,00
+Depotentgelte / Pauschalentgelte / Vermögensverwaltungshonorare
+0,00
+"""
+
+
+@patch("portman_v10.infrastructure.document_storage.os.link",
+       side_effect=lambda source, destination: Path(destination).write_bytes(Path(source).read_bytes()))
+class CostReportTest(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.store = SQLiteStore(root / "v10.sqlite")
+        self.store.migrate()
+        self.ing = self.store.save_account(AccountInput(
+            "ING Depot", "position", "depot", "ING", identifiers=(AccountIdentifier("depot_number", "ING", "1234567890"),)), None)
+        self.comdirect = self.store.save_account(AccountInput(
+            "comdirect Depot", "position", "depot", "comdirect",
+            identifiers=(AccountIdentifier("depot_number", "comdirect", "222333400"),)), None)
+        self.stock = self.store.save_instrument(InstrumentInput("Muster AG", "stock", isin="DE000MUSTER5"), None)
+        self.etf = self.store.save_instrument(InstrumentInput("MUSTER EUROPA ETF", "ETF"), None)
+        self.workflow = ImportWorkflow(self.store, root)
+        self.addCleanup(self.workflow.close)
+
+    def _commit(self, name, text):
+        uploaded = self.workflow.upload_document(DocumentUpload(name, make_text_pdf(text)))
+        job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 30)
+        preview = self.workflow.get_import_preview(job.import_id)
+        self.assertTrue(any(item.kind == "COST_REPORT" and item.review_status == "information" for item in preview.items),
+                        [(item.kind, item.review_status, item.missing_fields) for item in preview.items])
+        self.assertTrue(self.workflow.get_import_review_state(job.import_id).commit_ready)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, name))
+        return job.import_id
+
+    def test_ing_cost_statement_is_stored_assigned_shown_and_rolled_back(self, _link):
+        import_id = self._commit("ing-kostenaufstellung.pdf", ING)
+        record, = self.workflow.list_cost_reports(self.ing.account_id)
+        self.assertEqual((record.bank, record.period_start, record.period_end, record.depot_match, record.depot_reference),
+                         ("ing", date(2025, 1, 1), date(2025, 12, 31), "depot_number", "1234567890"))
+        self.assertEqual(record.average_invested.text, "10000")
+        self.assertEqual({line.category: line.amount.text for line in record.totals},
+                         {"SERVICE": "9", "FOREIGN_EXCHANGE": "0.1", "PRODUCT": "2", "TOTAL": "11.1", "INDUCEMENT": "0.5"})
+        stock, world = record.positions
+        self.assertEqual((stock.instrument_id, stock.instrument_match), (self.stock.instrument_id, "isin"))
+        self.assertEqual((world.instrument_id, world.security_isin), (None, "IE00MUSTER01"))  # unbekannt: nicht angelegt
+        only, = self.workflow.list_cost_reports(instrument_id=self.stock.instrument_id)
+        self.assertEqual([position.security_isin for position in only.positions], ["DE000MUSTER5"])
+        # Reine Information: kein Vorgang, keine Geld- oder Stückbuchung.
+        connection = self.store.connect()
+        try:
+            self.assertEqual(connection.execute("SELECT count(*) FROM events").fetchone()[0], 0)
+        finally:
+            connection.close()
+        year, = self.workflow.get_depot_development(self.ing.account_id, date(2026, 6, 30)).years
+        self.assertEqual((year.year, year.currency, year.reported_costs.text, year.reported_cost_record_id),
+                         (2025, "EUR", "11.1", record.record_id))
+        from portman_v10.web.server import create_app
+        client = create_app(self.workflow, profile="test-web").test_client()
+        depot_html = client.get(f"/accounts/{self.ing.account_id}?as_of=2026-06-30",
+                                base_url="http://127.0.0.1:8765").get_data(as_text=True)
+        self.assertRegex(depot_html, r'data-cost-source="report"><span class="amount-[a-z]*">11\.1</span> EUR<br><small>laut Kostenausweis')
+        instrument_html = client.get(f"/instruments/{self.stock.instrument_id}", base_url="http://127.0.0.1:8765").get_data(as_text=True)
+        self.assertIn("Kostenausweise der Banken", instrument_html)
+        self.assertIn('<tr data-period="2025">', instrument_html)
+        self.assertIn("ing · ING Depot", instrument_html)
+        self.assertIn('<td class="amount">4 EUR</td>', instrument_html)
+        plan = self.workflow.preview_rollback(RollbackSelection((import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "kosten-zurueck"))
+        self.assertEqual(self.workflow.list_cost_reports(), ())
+        self.assertEqual(self.workflow.get_depot_development(self.ing.account_id, date(2026, 6, 30)).years, ())
+
+    def test_comdirect_report_uses_customer_number_and_name_without_wkn(self, _link):
+        self._commit("comdirect-kostenreport.pdf", COMDIRECT)
+        record, = self.workflow.list_cost_reports()
+        self.assertEqual((record.bank, record.depot_account_id, record.depot_match, record.depot_reference),
+                         ("comdirect", self.comdirect.account_id, "customer_number", "1112223334"))
+        position, = record.positions
+        self.assertEqual((position.security_wkn, position.instrument_id, position.instrument_match),
+                         (None, self.etf.instrument_id, "name"))
+        self.assertEqual({line.category: line.amount.text for line in position.lines},
+                         {"TOTAL": "5", "SERVICE": "2", "PRODUCT": "3"})
+
+    def test_ambiguous_depot_stays_unassigned(self, _link):
+        self.store.save_account(AccountInput(
+            "comdirect Depot 2", "position", "depot", "comdirect",
+            identifiers=(AccountIdentifier("depot_number", "comdirect", "222333401"),)), None)
+        self._commit("comdirect-kostenreport.pdf", COMDIRECT)
+        record, = self.workflow.list_cost_reports()
+        self.assertEqual((record.depot_account_id, record.depot_match), (None, None))
+
+
+if __name__ == "__main__":
+    unittest.main()
