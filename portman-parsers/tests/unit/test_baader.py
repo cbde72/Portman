@@ -52,6 +52,26 @@ def test_registry_trade_preserves_cash_security_fee_tax_and_idempotency():
     assert not validate_parsed_document(result)
 
 
+@pytest.mark.parametrize("label", ["Mindermengenzuschlag", "Mindermengenzuschlag Finanzen.net"])
+def test_small_order_surcharge_with_and_without_platform_suffix_is_a_fee_4_69(label):
+    plugin = BaaderPlugin()
+    buy = document(trade(costs=f"{label} EUR 1,00\n", net="121,00"))
+    event = plugin.parse(buy, plugin.detect(buy)[0]).events[0]
+    assert event.cash_movements[0].amount == Decimal("-121.00")
+    assert event.fee_events[0].amount == Decimal("1.00")
+    sale = document(trade("Verkauf", f"{label} EUR 1,00\n", "119,00"))
+    event = plugin.parse(sale, plugin.detect(sale)[0]).events[0]
+    assert event.cash_movements[0].amount == Decimal("119.00")
+    assert event.fee_events[0].amount == Decimal("1.00")
+
+
+def test_unknown_fee_line_still_fails_the_settlement_check_4_69():
+    plugin = BaaderPlugin()
+    source = document(trade(costs="Handelsplatzzuschlag EUR 1,00\n", net="121,00"))
+    with pytest.raises(ValueError, match="Abrechnungsbetrag"):
+        plugin.parse(source, plugin.detect(source)[0])
+
+
 def test_sale_direction_and_zero_settlement_remain_supported():
     plugin = BaaderPlugin()
     source = document(trade("Verkauf"))

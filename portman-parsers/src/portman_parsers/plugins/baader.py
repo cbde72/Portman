@@ -499,7 +499,8 @@ class BaaderPlugin:
             raise ValueError("Baader-Kurs- und Abrechnungswährung weichen ab")
         gross_match = required(r"^\s*Kurswert\s+" + currency + r"\s+(" + NUM + r")\s*$", text, "Kurswert")
         gross = money(gross_match.group(1))
-        fee_matches = list(re.finditer(r"(?m)^\s*Mindermengenzuschlag Finanzen\.net\s+" + currency + r"\s+(" + NUM + r")", text))
+        # 4.69: seit November 2026 ohne Zusatz „Finanzen.net“ gedruckt
+        fee_matches = list(re.finditer(r"(?m)^\s*Mindermengenzuschlag(?: Finanzen\.net)?\s+" + currency + r"\s+(" + NUM + r")", text))
         fees = sum((money(x.group(1)) for x in fee_matches), Decimal())
         tax_matches = [
             (kind, match)

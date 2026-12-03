@@ -741,3 +741,10 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Korpus (lesend):** comdirect-Jahresreports 2018–2025 und ING-Kostenaufstellungen 2019–2025 vollständig gelesen; fünf comdirect-Jahrgänge mit Rundungswarnung von 0,01–0,02 EUR.
 - **Prüfung:** neue Tests `tests/unit/test_cost_reports.py` (7, synthetisch); Parsersuite 595 bestanden; Ruff sauber.
 - **Paket:** 0.38.0, API 0.18, Schema 1.24.0. Wheel SHA-256 `483dbb98b05791a62f7ebbe44fb48b000d229c57209038e8deec23ad5af15715`.
+
+## Parser 0.38.1 – Baader-Mindermengenzuschlag ohne Zusatz „Finanzen.net“ (3. Dezember 2026, Auftrag 4.69)
+
+- [x] **Handler `baader.pdf` / `wertpapierabrechnung`:** Die Gebührenzeile `Mindermengenzuschlag` wird mit und ohne den Zusatz `Finanzen.net` als Gebühr gelesen, bei Kauf und Verkauf. Betragsprüfung und Fundstelle bleiben unverändert. Andere unbekannte Gebührenzeilen bleiben ein Fehler; es gibt keine allgemeine Zuschlagserkennung und keine Ableitung aus der Differenz.
+- **Korpus (lesend):** 189 eindeutige Baader-Wertpapierabrechnungen werden alle gelesen, 11 davon mit Zuschlag (10 in der alten Form, 1 in der neuen Form vom November 2026).
+- **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
+- **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
