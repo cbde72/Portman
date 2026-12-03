@@ -1196,8 +1196,9 @@ class PortmanParserAdapter:
         events = []
         for event in result.events:
             excerpt = next((excerpt_by_id[evidence_id] for evidence_id in event.evidence_ids if evidence_id in excerpt_by_id), "")
-            # Führende Datums-, Wertstellungs- und Belegnummernspalten sowie den Betrag am Zeilenende abtrennen.
-            line = re.sub(r"^\s*(?:(?:\d{2}\.\d{2}\.(?:\d{4})?|Wertstellung:|\d+)\s+)+", "", excerpt.splitlines()[0] if excerpt else "")
+            # Führende Datums-, Wertstellungs- und Belegnummernspalten (finvesto: Valuta und Belegnummer ohne
+            # Leerzeichen) sowie den Betrag am Zeilenende abtrennen.
+            line = re.sub(r"^\s*(?:(?:\d{2}\.\d{2}\.(?:\d{4}\d*)?|Wertstellung:|\d+)\s+)+", "", excerpt.splitlines()[0] if excerpt else "")
             operation = re.sub(r"\s+-?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}\s*[HS+-]?\s*(?:EUR)?\s*$", "", line).strip()
             purpose = _value(event.purpose)
             text = " – ".join(part for part in dict.fromkeys((operation, purpose)) if part) or MissingValue.UNKNOWN

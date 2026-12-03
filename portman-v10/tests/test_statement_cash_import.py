@@ -31,7 +31,7 @@ Kontoauszug für Ihr finvesto Konto flex
 Kontostand alt:
 01.01.2023 10,00 EUR
 Buchungstag Belegnummer Valuta Buchungstext/Zahlungsinformation Betrag Währung
-02.01.2023 4711 02.01.2023 Überweisung -10,00 EUR
+02.01.2023 02.01.20234711 Überweisung -10,00 EUR
 Kontostand neu:
 02.01.2023 0,00 EUR
 IBAN: DE00 1234 5678 9012 3456 79, BIC: TESTDEMMXXX
