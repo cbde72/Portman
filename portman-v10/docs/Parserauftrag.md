@@ -1056,8 +1056,9 @@ Zusätzlich aus den 85 eindeutigen Online-Auszügen: 5 werden als `depotauszug` 
 
 **Probe an einer Kopie des Arbeitsprofils:** Alle lesbaren Abrechnungen werden automatisch zugeordnet. Stück und Einstand stimmen je Buchung mit dem Auszugstext; keine zusätzliche Geldbewegung. Voraussetzung: Das Kryptokonto braucht das Baader-Verrechnungskonto als Referenzkonto. Im Arbeitsprofil ist derzeit das comdirect-Verrechnungskonto eingetragen.
 
+**Arbeitsprofil (4. Dezember 2026):** Nach Sicherung Referenzkonto umgestellt, Instrument angelegt und alle lesbaren Abrechnungen übernommen; Ergebnis wie in der Probe, ohne Abweichung.
+
 **Offen:**
-- Referenzkonto im Arbeitsprofil, Instrument anlegen und Import ins Arbeitsprofil (mit Sicherung).
 - Stückzahl der Bildbelege: Der Auszugstext nennt sie; ob V10 sie von dort übernimmt oder sie von Hand nachgetragen wird, ist eine eigene Entscheidung.
 - Unabhängige Prüfung (Zweitbeleg, Tranche, Rücknahme).
 
