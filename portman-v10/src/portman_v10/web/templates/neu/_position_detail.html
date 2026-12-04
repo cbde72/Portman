@@ -1,0 +1,87 @@
+{# Detailbereich einer Position (4. Dezember 2026): nur Kernwerte; per htmx einzeln nachgeladen oder mit ?pos= in der Seite. #}
+{% from "neu/_macros.html" import amount %}
+<aside id="detail-pane" class="pane{% if detail or pane_error %} is-open{% endif %}" aria-label="Details zur Position"
+       data-pos="{{ detail.pos if detail else '' }}" tabindex="-1">
+{% if detail %}{% set row = detail.row %}
+  <div class="pane-head">
+    <h2>{{ row.name }}</h2>
+    <p class="ids"><span title="WKN">{{ row.wkn or "WKN –" }}</span><span title="ISIN">{{ row.isin or "ISIN –" }}</span>{% if row.ticker %}<span title="Ticker">{{ row.ticker }}</span>{% endif %}</p>
+    <a class="icon-btn pane-close" href="{{ detail.close_url }}" data-pane-close aria-label="Details schließen (Esc)" title="Details schließen (Esc)"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></a>
+    <div class="pane-actions">
+      <a class="btn" href="{{ row.instrument_url }}"><svg class="i" aria-hidden="true"><use href="#i-tag"/></svg>Wertpapier</a>
+      <a class="btn" href="{{ row.transactions_url }}"><svg class="i" aria-hidden="true"><use href="#i-rows"/></svg>Buchungen</a>
+      {% set report_doc = detail.parts|selectattr("document_url")|map(attribute="document_url")|first %}
+      {% if report_doc %}<a class="btn" href="{{ report_doc }}" title="Beleg des Finanzreports"><svg class="i" aria-hidden="true"><use href="#i-doc"/></svg>Report</a>{% endif %}
+    </div>
+  </div>
+
+  <section class="pane-block" aria-labelledby="pane-holding">
+    <h3 id="pane-holding">Bestand am {{ as_of_input }}</h3>
+    <dl class="kv">
+      <dt>Stücke</dt><dd><span class="num">{{ row.quantity if row.quantity_known else "unbekannt" }}</span></dd>
+      <dd class="note">{{ "laut Report" if row.status_code == "reported" else row.status }}</dd>
+      <dt>Kurs</dt><dd>{{ amount(row.price) }}</dd>
+      <dd class="note">{% if row.price_date %}Kursdatum {{ row.price_date }}{% if row.price_source %}, aus {{ row.price_source }}{% endif %}{% else %}nicht belegt{% endif %}</dd>
+      <dt>Kurswert</dt><dd>{{ amount(row.market_value) }}</dd><dd class="note"></dd>
+      <dt>Kaufwert</dt><dd>{{ amount(row.purchase_value) }}</dd>
+      <dd class="note">Kaufkurs {{ amount(row.entry_price) }}</dd>
+      <dt>Entwicklung</dt><dd>{{ amount(row.gain_loss) }}</dd><dd class="note">{{ amount(row.gain_loss_percent, "pill") }}</dd>
+    </dl>
+  </section>
+
+  <section class="pane-block" aria-labelledby="pane-origin">
+    <h3 id="pane-origin">Herkunft</h3>
+    <ul class="lines">
+      {% for part in detail.parts %}
+      <li><span>{% if detail.parts|length > 1 %}{{ part.name }}: {% endif %}{% if part.report_as_of %}Finanzreport {{ part.report_as_of }}{% else %}kein Report, nur Buchungen{% endif %}</span>
+        {% if part.document_url %}<a href="{{ part.document_url }}">Beleg ↗</a>{% endif %}</li>
+      {% endfor %}
+      <li><span>Kaufkurs {% if not row.entry_price %}nicht belegt{% elif row.entry_price_source == "reported" %}laut Bank (Beleg){% else %}aus Kaufwert und Stücken berechnet{% endif %}</span></li>
+      {% for part in detail.parts if part.entry_basis %}
+      <li><span>{% if detail.parts|length > 1 %}{{ part.name }}: {% endif %}Einstand {{ part.entry_basis }}</span>{% if part.entry_document_url %}<a href="{{ part.entry_document_url }}">Beleg ↗</a>{% endif %}</li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  {% if detail.parts|length > 1 %}
+  <section class="pane-block" aria-labelledby="pane-depots">
+    <h3 id="pane-depots">Je Depot</h3>
+    <table class="mini">
+      <tbody>{% for part in detail.parts %}<tr><th scope="row">{{ part.name }}</th><td class="r"><span class="num">{{ part.quantity }}</span> Stk{% if part.status_code != "reported" %}<span class="sub">{{ part.status }}</span>{% endif %}</td><td class="r strong">{{ amount(part.market_value) }}</td></tr>{% endfor %}</tbody>
+    </table>
+  </section>
+  {% endif %}
+
+  <section class="pane-block" aria-labelledby="pane-moves">
+    <h3 id="pane-moves">Stückbuchungen nach dem Report</h3>
+    {% if detail.moves %}
+    <ul class="lines">
+      {% for move in detail.moves %}<li><span>{{ move.date_text }} {{ move.kind }}{% if detail.parts|length > 1 %} · {{ move.depot }}{% endif %}</span><span class="num">{{ move.quantity }} Stk</span><a href="{{ move.url }}" aria-label="Buchung öffnen">↗</a></li>{% endfor %}
+    </ul>
+    {% else %}<p class="muted">Keine Stückbuchungen zwischen Report und Stichtag.</p>{% endif %}
+    <p class="muted"><a href="{{ row.transactions_url }}">Alle Buchungen zu diesem Wertpapier</a></p>
+  </section>
+
+  <section class="pane-block" aria-labelledby="pane-chart">
+    <h3 id="pane-chart">Kursverlauf laut Finanzreport</h3>
+    {% set price = detail.chart %}
+    {% if not price %}<p class="muted">Weniger als zwei Kurse in Reports belegt.</p>
+    {% elif price.error %}<p class="muted">{{ price.error }}</p>
+    {% else %}
+    <figure class="pane-chart">
+      <svg viewBox="0 0 {{ price.width }} {{ price.height }}" role="img" aria-label="Kurs laut Finanzreport {{ price.first }} bis {{ price.last }}, Höchst {{ price.high }}, Tiefst {{ price.low }}">
+        <line class="chart-axis" x1="{{ price.left }}" y1="{{ price.bottom }}" x2="{{ price.right }}" y2="{{ price.bottom }}"></line>
+        {% for line in price.lines %}
+          <polyline class="chart-line chart-series-{{ line.series }}" points="{{ line.line }}"><title>{{ line.name }}</title></polyline>
+          {% for dot in line.dots %}<circle class="chart-dot chart-series-{{ line.series }}" cx="{{ dot.x }}" cy="{{ dot.y }}" r="3"><title>{{ dot.title }}</title></circle>{% endfor %}
+        {% endfor %}
+      </svg>
+      <figcaption><span>{{ price.first }}</span><span>Letzter Kurs {{ price.latest }}</span><span>{{ price.last }}</span></figcaption>
+      <p class="muted">Höchst {{ price.high }} · Tiefst {{ price.low }}{% if price.lines|length > 1 %} · Linien je Depot:{% for line in price.lines %} <span class="chart-legend chart-series-{{ line.series }}">{{ line.name }}</span>{% endfor %}{% endif %}</p>
+    </figure>
+    {% endif %}
+  </section>
+{% elif pane_error %}
+  <p class="alert" role="alert">{{ pane_error }}</p>
+{% endif %}
+</aside>

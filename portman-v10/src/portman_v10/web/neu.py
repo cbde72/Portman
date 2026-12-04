@@ -102,3 +102,27 @@ def totals_view(totals, money_view, returns=()) -> tuple[dict, ...]:
             "unavailable_count": total.unavailable_count,
         })
     return tuple(rows)
+
+
+# Seitenleiste der neuen Oberfläche (Anwendungsrahmen, 4. Dezember 2026): gleiche Gliederung wie die bisherige
+# Oberfläche. ``True`` = Seite gibt es in der neuen Oberfläche; sonst führt der Eintrag in die bisherige („↗“).
+# Die bisherige Seite „Bestände“ fehlt, weil „Depotbestand“ sie hier ersetzt (erreichbar über „Bisherige Oberfläche“).
+NEU_NAV = (
+    ("Vermögen", (("overview_page", "Übersicht", "grid", False), ("neu_depot_holdings_page", "Depotbestand", "layers", True),
+                  ("depots_page", "Depots", "briefcase", False), ("income_page", "Erträge", "wallet", False),
+                  ("performance_page", "Performance", "chart", False), ("payments_page", "Zahlungen", "wallet", False),
+                  ("realized_gains_page", "Realisierte Gewinne", "chart", False))),
+    ("Buchungen", (("transactions_page", "Buchungen", "rows", False), ("transfers_page", "Überträge", "rows", False),
+                   ("unknown_quantities_page", "Offene Stückzahlen", "rows", False),
+                   ("categories_page", "Kategorien", "list", False))),
+    ("Import", (("index", "Import", "upload", False), ("imports_page", "Importe", "list", False),
+                ("assignments_page", "Belege", "doc", False))),
+    ("Steuern", (("tax_page", "Steuern", "doc", False),)),
+    ("Stammdaten", (("accounts_page", "Konten & Depots", "wallet", False), ("instruments_page", "Wertpapiere", "tag", False))),
+    ("Hilfe", (("docs_page", "Doku", "help", False),)),
+)
+
+
+def quantity_text(text: str | None) -> str:
+    """Stückzahl des Kerns (exakter Dezimaltext) in deutscher Schreibweise; unbekannt bleibt „unbekannt“."""
+    return "unbekannt" if text in (None, "", "Unbekannt") else de_number(text)

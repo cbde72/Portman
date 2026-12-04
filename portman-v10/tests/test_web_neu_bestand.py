@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from portman_v10.application.contracts import (
     AccountInput, DepotHolding, DepotHoldings, DepotMetricTotal, DepotReturnTotal, InstrumentIdentifier, InstrumentInput,
+    TransactionPage, TransactionSummary,
 )
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue
@@ -21,6 +22,7 @@ from portman_v10.web.server import create_app
 
 BASE_URL = "http://127.0.0.1:8765"
 HTMX = {"HX-Request": "true", "HX-Target": "holdings-view"}
+PANE = {"HX-Request": "true", "HX-Target": "detail-pane"}
 
 
 class GermanNumberTests(unittest.TestCase):
@@ -102,7 +104,7 @@ class NeuBestandPageTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         html = unescape(response.get_data(as_text=True))
         self.assertIn("css/neu.css", html)
-        self.assertIn("Depotbestand <span class=\"hero-date\">am 31. März 2026</span>", html)
+        self.assertIn('Depotbestand <span class="visually-hidden">am 31. März 2026</span>', html)
         # Ein Kernabruf liefert Positionen und Summen; ohne Reportverlauf und ohne ausgebuchte Positionen.
         self.assertEqual(core.call_count, 1)
         self.assertEqual(core.call_args.args[1], ())
@@ -113,7 +115,11 @@ class NeuBestandPageTests(unittest.TestCase):
             self.assertIn(f'<th scope="col" class="r">{label}</th>', table)
         self.assertNotIn('<th scope="col" class="r">Kaufkurs (Bank)</th>', table)
         self.assertNotIn("Kaufkurs aus Belegen", html)
-        self.assertRegex(table, r'<a class="security-name" href="/instruments/[^"]+\?date=2026-03-31">Indexfonds</a>')
+        # Name öffnet den Detailbereich (ohne JavaScript: Seite mit ?pos=); Wertpapierseite über Kontextmenü/Detailbereich.
+        self.assertRegex(table, r'<a class="security-name" href="/neu/bestand\?date=2026-03-31&step=month&pos=[0-9a-f]+" '
+                                r'hx-get="/neu/bestand/position\?instrument=[0-9a-f]+&date=2026-03-31&step=month" '
+                                r'hx-target="#detail-pane" hx-swap="outerHTML" data-pane-link>Indexfonds</a>')
+        self.assertRegex(table, r'data-instrument-url="/instruments/[^"]+\?date=2026-03-31"')
         for text in ("847451", "DE0008474511", "ETF1 (XETR)", "3,5", "4.200,25&nbsp;€", "1.000,00&nbsp;€",
                      "+700,25&nbsp;€", "−40,00&nbsp;€", "Depot A", "Depot B"):
             self.assertIn(text.replace("&nbsp;", "\xa0"), table)
@@ -125,7 +131,7 @@ class NeuBestandPageTests(unittest.TestCase):
         for cell in re.findall(r'<th scope="row" class="sec-cell">.*?</th>', table, re.S):
             self.assertNotIn("berechnet", cell)
         self.assertRegex(table, r'data-label="Stücke"[^>]*>.*?</span>\s*<span class="sub" title="Stand des Reports: [^"]*">berechnet</span>')
-        totals = html[html.index('class="hero card"'):html.index("</section>")]
+        totals = self._kpis(html)
         self.assertIn("4.200,25\xa0€", totals)
         self.assertIn("ohne 1 Position", totals)
         self.assertIn("+660,25\xa0€", totals)
@@ -139,7 +145,10 @@ class NeuBestandPageTests(unittest.TestCase):
         response, _core = self._get("/neu/bestand?date=2026-03-31")
         html = unescape(response.get_data(as_text=True))
         self.assertIn('id="nb-holdings-table" data-sortable', html)
-        self.assertIn("const enhanceTables", html)
+        self.assertIn('<script src="/static/js/neu.js" defer></script>', html)
+        script = self.client.get("/static/js/neu.js", base_url=BASE_URL)
+        self.assertIn("const enhanceTables", script.get_data(as_text=True))
+        script.close()
         table = html[html.index('id="nb-holdings-table"'):html.index("</table>")]
         self.assertIn('class="sec-cell" data-sort-value="Indexfonds"', table)
         # Wertentwicklung sortiert nach Prozent: 700,25 ÷ 3.500 = 20,007… %; ohne Kaufwert unbekannt (leer).
@@ -159,9 +168,15 @@ class NeuBestandPageTests(unittest.TestCase):
         table = unescape(response.get_data(as_text=True))
         table = table[table.index('id="nb-holdings-table"'):table.index("</table>")]
         self.assertIn('<th scope="col" class="r">Kaufwert</th>', table)
-        rows = re.findall(r'<tr data-group="(\d)"( class="group-start")?>.*?data-sort-value="([^"]*)"', table, re.S)
-        self.assertEqual([(group, start, name) for group, start, name in rows],
-                         [("0", "", "Zeta AG"), ("1", ' class="group-start"', "Indexfonds"), ("1", "", "Rentenfonds")])
+        # Anwendungsrahmen (4. Dezember 2026): beschriftete Gruppenzeile statt Trennlinie, mit Anzahl.
+        rows = []
+        for segment in table.split("<tr class=")[1:]:
+            kind, group = re.match(r'"(group-row|row)" data-group="(\d)"', segment).groups()
+            text = (re.sub(r"<[^>]+>", " ", segment[segment.index(">") + 1:segment.index("</tr>")]).split() if kind == "group-row"
+                    else [re.search(r'data-sort-value="([^"]*)"', segment).group(1)])
+            rows.append((kind, group, " ".join(text)))
+        self.assertEqual(rows, [("group-row", "0", "Aktien 1"), ("row", "0", "Zeta AG"),
+                                ("group-row", "1", "ETF, Fonds & Sonstige 2"), ("row", "1", "Indexfonds"), ("row", "1", "Rentenfonds")])
         self.assertIn('data-label="Kaufwert" data-sort-value="1234.5"><span class="num ">1.234,50 €</span>', table)
         self.assertIn('data-label="Kaufwert" data-sort-value="3500">', table)
 
@@ -169,13 +184,17 @@ class NeuBestandPageTests(unittest.TestCase):
         """Nutzerwunsch 2. Dezember 2026: neben der Wertentwicklung deren Prozentwert aus DepotHoldings.returns."""
         self.returns = (DepotReturnTotal("EUR", RationalAmount.from_decimal("660.25") / RationalAmount.from_decimal("2300"), 2, 0),)
         response, _core = self._get("/neu/bestand?date=2026-03-31")
-        kpis = unescape(response.get_data(as_text=True))
-        kpis = kpis[kpis.index('id="nb-totals"'):kpis.index("</dl>")]
+        kpis = self._kpis(unescape(response.get_data(as_text=True)))
         self.assertIn('<span class="num tone-positive pill">+28,71 %</span>', kpis)  # 660,25 ÷ 2.300 = 28,706… %
         self.returns = (DepotReturnTotal("EUR", None, 2, 1),)
         response, _core = self._get("/neu/bestand?date=2026-03-31")
-        kpis = unescape(response.get_data(as_text=True))
-        self.assertNotIn("%</span>", kpis[kpis.index('id="nb-totals"'):kpis.index("</dl>")])
+        self.assertNotIn("%</span>", self._kpis(unescape(response.get_data(as_text=True))))
+
+    @staticmethod
+    def _kpis(html):
+        """Kennzahlenleiste (Anwendungsrahmen, 4. Dezember 2026)."""
+        start = html.index('id="nb-totals"')
+        return html[start:html.index("</dl>", start)]
 
     def _cells(self, html, label):
         table = html[html.index('id="nb-holdings-table"'):html.index("</table>")]
@@ -386,6 +405,125 @@ class NeuBestandPageTests(unittest.TestCase):
         self.assertIn('href="/depot-bestand?date=2026-03-31&step=week"', html)
         classic, _ = self._get("/depot-bestand?date=2026-03-31&step=week")
         self.assertIn('href="/neu/bestand?date=2026-03-31&step=week"', unescape(classic.get_data(as_text=True)))
+
+
+class NeuAppShellTests(NeuBestandPageTests):
+    """Anwendungsrahmen und Detailbereich (Nutzerauftrag 4. Dezember 2026). Erbt die Testdaten; die geerbten Tests
+    laufen hier nicht ein zweites Mal."""
+
+    def run(self, result=None):  # nur die eigenen Tests dieser Klasse
+        if not self._testMethodName.startswith("test_shell_"):
+            return result
+        return super().run(result)
+
+    def _bookings(self, search):
+        if search.instrument_ids:  # ohne Wertpapier: Buchungszähler der Navigation
+            self.searches.append(search)
+        return TransactionPage(self.bookings, None, 7)
+
+    def _get(self, url, headers=None):
+        self.searches = getattr(self, "searches", [])
+        self.bookings = getattr(self, "bookings", ())
+        with patch.object(ImportWorkflow, "search_transactions", side_effect=self._bookings):
+            return super()._get(url, headers)
+
+    def test_shell_sidebar_lists_all_areas_and_marks_classic_pages(self):
+        response, _ = self._get("/neu/bestand?date=2026-03-31")
+        html = unescape(response.get_data(as_text=True))
+        rail = html[html.index('<nav class="rail"'):html.index("</nav>")]
+        self.assertRegex(rail, r'<a class="nav-item" href="/neu/bestand" aria-current="page"\s+title="Depotbestand">')
+        for label in ("Übersicht", "Buchungen", "Importe", "Steuern", "Wertpapiere", "Doku"):
+            self.assertRegex(rail, rf'title="{re.escape(label)} \(bisherige Oberfläche\)" data-classic>')
+        self.assertNotIn(">Bestände<", rail)  # „Depotbestand“ ersetzt die bisherige Seite in der Leiste
+        self.assertIn('<script src="/static/js/neu.js" defer></script>', html)
+        self.assertNotRegex(html, r"<script(?! (nonce|src))")  # Inline-Skript nur mit Nonce
+        self.assertIn('id="data-revision">Datenrevision 4<', html)
+
+    def test_shell_german_date_input_is_accepted(self):
+        for text in ("31.03.2026", "31.3.26"):
+            response, core = self._get(f"/neu/bestand?date={text}")
+            self.assertEqual(core.call_args.args[0], date(2026, 3, 31), text)
+            self.assertIn('name="date" value="31.03.2026"', unescape(response.get_data(as_text=True)))
+        response, core = self._get("/neu/bestand?date=31.02.2026")
+        self.assertEqual(core.call_args.args[0], date.today())
+        self.assertIn("Ungültiges Datum", unescape(response.get_data(as_text=True)))
+
+    def test_shell_detail_pane_shows_core_values_report_origin_and_quantity_bookings(self):
+        instrument_id = self.items[1].instrument_id  # Rentenfonds: Report 28.02., danach berechnet
+        self.bookings = (
+            TransactionSummary("e1", date(2026, 3, 10), "BUY", "Kauf", (self.depot_b.account_id,), (instrument_id,),
+                               quantity=ExactValue("0.5"), quantity_instrument_id=instrument_id),
+            TransactionSummary("e2", date(2026, 3, 12), "DIVIDEND", "Ertrag", (self.depot_b.account_id,), (instrument_id,)),
+        )
+        response, _ = self._get(f"/neu/bestand/position?instrument={instrument_id}&date=2026-03-31&step=week", PANE)
+        self.assertEqual(response.status_code, 200)
+        html = unescape(response.get_data(as_text=True))
+        self.assertTrue(html.lstrip().startswith("<aside id=\"detail-pane\" class=\"pane is-open\""))
+        self.assertNotIn("<html", html)
+        self.assertEqual(response.headers["HX-Push-Url"], f"/neu/bestand?date=2026-03-31&step=week&pos={instrument_id}")
+        self.assertIn("<h2>Rentenfonds</h2>", html)
+        self.assertIn("Bestand am 31.03.2026", html)
+        self.assertIn('<dd class="note">berechnet</dd>', html)
+        self.assertIn("Finanzreport 28.02.2026", html)
+        self.assertIn("Kaufkurs aus Kaufwert und Stücken berechnet", html)
+        # Kaufwert und Kurswert fehlen im Kern: unbekannt, nicht 0.
+        self.assertNotIn("0,00\xa0€", html.replace("−40,00\xa0€", "").replace("100,00\xa0€", ""))
+        # Nur Stückbuchungen nach dem Reportstichtag bis zum Stichtag, exakt und mit Vorzeichen.
+        (search,) = self.searches
+        self.assertEqual((search.account_ids, search.instrument_ids), ((self.depot_b.account_id,), (instrument_id,)))
+        self.assertEqual((search.date_from, search.date_to), (date(2026, 3, 1), date(2026, 3, 31)))
+        moves = html[html.index('id="pane-moves"'):html.index('id="pane-chart"')]
+        self.assertIn("10.03.2026", moves)
+        self.assertIn("+0,5 Stk", moves)
+        self.assertNotIn("12.03.2026", moves)
+        self.assertIn('href="/transactions/e1"', moves)
+        self.assertIn("Weniger als zwei Kurse in Reports belegt.", html)
+        # Belegvergleich bleibt auch im Detailbereich ausgeblendet (Nutzerentscheidung 3. Dezember 2026).
+        self.assertNotIn("Kaufkurs aus Belegen", html)
+
+    def test_shell_detail_pane_without_movements_on_report_day_and_per_depot_split(self):
+        second = DepotHolding(self.depot_b.account_id, self.instrument.instrument_id, self.as_of, self.as_of,
+                              RationalAmount.from_decimal("1.5"), RationalAmount.from_decimal("1.5"), "reported", "r3",
+                              market_value=ExactValue("1800.75"), market_value_currency="EUR")
+        self.items = (self.items[0], second)
+        response, _ = self._get(f"/neu/bestand/position?instrument={self.instrument.instrument_id}&date=2026-03-31", PANE)
+        html = unescape(response.get_data(as_text=True))
+        self.assertEqual(self.searches, [])  # Stichtag = Reportstichtag: keine späteren Stückbuchungen
+        self.assertIn("Keine Stückbuchungen zwischen Report und Stichtag.", html)
+        depots = html[html.index('id="pane-depots"'):html.index('id="pane-moves"')]
+        self.assertIn("Depot A</th><td class=\"r\"><span class=\"num\">3,5</span> Stk", depots)
+        self.assertIn("Depot B</th><td class=\"r\"><span class=\"num\">1,5</span> Stk", depots)
+        self.assertIn("1.800,75\xa0€", depots)
+        self.assertIn('<span class="num">5</span>', html)  # zusammengefasst aus dem Kern
+
+    def test_shell_detail_link_without_htmx_and_unknown_position(self):
+        instrument_id = self.instrument.instrument_id
+        response, _ = self._get(f"/neu/bestand/position?instrument={instrument_id}&date=2026-03-31")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], f"/neu/bestand?date=2026-03-31&step=month&pos={instrument_id}")
+        response, _ = self._get("/neu/bestand/position?instrument=unbekannt&date=2026-03-31", PANE)
+        html = unescape(response.get_data(as_text=True))
+        self.assertIn("Diese Position ist am Stichtag nicht im Bestand.", html)
+        self.assertEqual(response.headers["HX-Push-Url"], "/neu/bestand?date=2026-03-31&step=month")
+
+    def test_shell_page_with_pos_opens_pane_and_keeps_it_when_paging(self):
+        instrument_id = self.instrument.instrument_id
+        response, _ = self._get(f"/neu/bestand?date=2026-03-31&pos={instrument_id}")
+        html = unescape(response.get_data(as_text=True))
+        self.assertIn('<aside id="detail-pane" class="pane is-open"', html)
+        self.assertIn(f'<input type="hidden" name="pos" value="{instrument_id}">', html)
+        self.assertIn('<div class="work has-pane">', html)
+        self.assertRegex(html, rf'<tr class="row" data-group="1" data-id="{instrument_id}" tabindex="-1" aria-selected="true"')
+        self.assertIn('href="/neu/bestand?date=2026-03-31&step=month" data-pane-close', html)
+        # Blättern ohne JavaScript behält die Position; mit htmx steht sie in der Adresszeile.
+        response, _ = self._get(f"/neu/bestand?date=2026-03-31&move=next&pos={instrument_id}")
+        self.assertEqual(response.headers["Location"], f"/neu/bestand?date=2026-04-30&step=month&pos={instrument_id}")
+        response, _ = self._get(f"/neu/bestand?date=2026-03-31&move=next&pos={instrument_id}", HTMX)
+        self.assertEqual(response.headers["HX-Push-Url"], f"/neu/bestand?date=2026-04-30&step=month&pos={instrument_id}")
+        # Position nicht im Bestand: Bereich bleibt zu, Adresse ohne pos.
+        response, _ = self._get("/neu/bestand?date=2026-03-31&move=next&pos=unbekannt", HTMX)
+        self.assertEqual(response.headers["HX-Push-Url"], "/neu/bestand?date=2026-04-30&step=month")
+        self.assertIn('<aside id="detail-pane" class="pane"', unescape(response.get_data(as_text=True)))
 
 
 if __name__ == "__main__":

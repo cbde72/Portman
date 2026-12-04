@@ -3837,40 +3837,23 @@ def create_app(
                                                       **({"depot": requested_depot} if requested_depot else {}))
         return response
 
-    @app.get("/neu/bestand")
-    def neu_depot_holdings_page():
-        """Neue Oberfläche (1. Dezember 2026, parallel zur bisherigen): Depotbestand zum Stichtag.
+    NEU_PANE_MOVES = 20  # Stückbuchungen je Depot im Detailbereich; alle über „Buchungen“
 
-        Positionen und Summen aus einem Kernabruf get_depot_holdings(include_history=False, include_closed=False);
-        Stammdaten über get_instruments. Die Seite formatiert nur (web/neu.py)."""
-        today = date.today()
-        as_of, error = parse_as_of(request.args.get("date"), today)
-        step = request.args.get("step", "month")
-        if step not in dict(STEPS):
-            step = "month"
-        depots = tuple(sorted((item for item in all_accounts() if item.kind == "position"),
-                              key=lambda item: (not item.active, item.name.casefold())))
-        requested_depot = request.args.get("depot", "")
-        if requested_depot and requested_depot not in {item.account_id for item in depots}:
-            error = error or "Das ausgewählte Depot ist nicht verfügbar."
-            requested_depot = ""
-        depot_arg = {"depot": requested_depot} if requested_depot else {}
-        move = request.args.get("move")
-        partial = htmx_target() == "holdings-view"
-        if move in {"previous", "next", "today"}:
-            target = today if move == "today" else shift(as_of, step, -1 if move == "previous" else 1)
-            if not partial:
-                return redirect(url_for("neu_depot_holdings_page", date=target.isoformat(), step=step, **depot_arg))
-            as_of = target  # htmx: direkt den Zielstichtag liefern, die Adresszeile erhält die kanonische URL
+    def neu_page_args(as_of: date, step: str, depot: str = "", pos: str = "") -> dict:
+        """Kanonische Parameter der neuen Bestandsseite (Adresszeile, Links, Lesezeichen)."""
+        return {"date": as_of.isoformat(), "step": step, **({"depot": depot} if depot else {}), **({"pos": pos} if pos else {})}
 
+    def neu_holdings_view(as_of: date, step: str, requested_depot: str) -> dict:
+        """Positionen und Summen der neuen Bestandsseite aus einem Kernabruf get_depot_holdings(include_history=False,
+        include_closed=False); Stammdaten über get_instruments. Nur Formatierung (web/neu.py), keine Finanzregeln.
+        Seite und Detailbereich nutzen dieselben Zeilen (Anfragespeicher, kein zweiter Kernabruf)."""
         selected_ids = (requested_depot,) if requested_depot else ()
         report = depot_report_data(as_of, selected_ids, history=False, closed=False)
-        error = error or report["error"]
-        totals = ()
+        totals, data_revision = (), None
         source_rows = tuple({**row, "accounts": (row["account"],)} for row in report["rows"])
         if not report["error"] and report["available"]:
-            # Derselbe Kernabruf wie für die Positionen (Anfragespeicher), kein zweiter Datenbankzugriff.
             holdings = cached_depot_holdings(as_of, selected_ids, False, False)
+            data_revision = getattr(holdings, "data_revision", None)
             totals = neu_view.totals_view(holdings.totals, _money_view, getattr(holdings, "returns", ()))
             if not requested_depot:
                 # Nutzerwunsch 2. Dezember 2026: „Alle Depots“ fasst ein Wertpapier aus mehreren Depots zu einer Zeile
@@ -3883,42 +3866,151 @@ def create_app(
         def holding_group(instrument_id) -> int:
             master = masters.get(instrument_id)
             return 0 if master is not None and master.asset_type == "stock" else 1
-        rows = tuple({
-            "group": holding_group(row["instrument_id"]),
-            "depots": row["accounts"], "name": row["instrument"], "wkn": row["wkn"], "isin": row["isin"],
-            "ticker": row["ticker"],
-            "instrument_url": url_for("instrument_detail", instrument_id=row["instrument_id"], date=as_of.isoformat()),
-            "logo_url": (url_for("instrument_logo", isin=normalize_isin(row["isin"]))
-                         if normalize_isin(row["isin"]) else None),
-            "quantity": neu_view.de_number(None if row["current"] == "Unbekannt" else row["current"]),
-            "quantity_known": row["current"] != "Unbekannt",
-            "quantity_sort": neu_view.sort_value(None if row["current"] == "Unbekannt" else row["current"]),
-            "market_value": neu_view.money(row["market_value"]),
-            "purchase_value": neu_view.money(row["purchase_value"]),
-            "entry_price": neu_view.money(row["entry_price"]), "entry_price_source": row["entry_price_source"],
-            "entry_basis": row["entry_basis"], "entry_document_url": row["entry_document_url"],
-            "gain_loss": neu_view.money(row["gain_loss"], signed=True),
-            "gain_loss_percent": neu_view.percent_view(row["return_ratio"]),
-            "price": neu_view.money(row["price"]),
-            # Datum des angezeigten Kurses laut Report (DepotHolding.price_date); eine Kurszeit liefert der Kern nicht.
-            "price_date": (date.fromisoformat(row["price_date"]).strftime("%d.%m.%Y")
-                           if row["price"] and row["price_date"] else None),
-            "price_date_sort": row["price_date"] if row["price"] and row["price_date"] else "",
-            "price_source": row.get("price_source"),
-            "status_code": row["status_code"], "status": row["status"], "report_as_of": row["report_as_of"],
-        } for row in source_rows)
+        account_ids = {}
+        for part in report["rows"]:
+            account_ids.setdefault(part["instrument_id"], []).append(part["account_id"])
+        rows = []
+        for row in source_rows:
+            instrument_id = row["instrument_id"]
+            depots_of_row = tuple(account_ids.get(instrument_id, ())) or (row["account_id"],)
+            rows.append({
+                "group": holding_group(instrument_id), "instrument_id": instrument_id,
+                "depots": row["accounts"], "name": row["instrument"], "wkn": row["wkn"], "isin": row["isin"],
+                "ticker": row["ticker"],
+                "instrument_url": url_for("instrument_detail", instrument_id=instrument_id, date=as_of.isoformat()),
+                "page_url": url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, requested_depot, instrument_id)),
+                "pane_url": url_for("neu_position_detail", instrument=instrument_id, **neu_page_args(as_of, step, requested_depot)),
+                "transactions_url": url_for("transactions_page", account=list(depots_of_row), instrument=instrument_id,
+                                            to=as_of.isoformat()),
+                "logo_url": (url_for("instrument_logo", isin=normalize_isin(row["isin"]))
+                             if normalize_isin(row["isin"]) else None),
+                "quantity": neu_view.de_number(None if row["current"] == "Unbekannt" else row["current"]),
+                "quantity_known": row["current"] != "Unbekannt",
+                "quantity_sort": neu_view.sort_value(None if row["current"] == "Unbekannt" else row["current"]),
+                "market_value": neu_view.money(row["market_value"]),
+                "purchase_value": neu_view.money(row["purchase_value"]),
+                "entry_price": neu_view.money(row["entry_price"]), "entry_price_source": row["entry_price_source"],
+                "entry_basis": row["entry_basis"], "entry_document_url": row["entry_document_url"],
+                "gain_loss": neu_view.money(row["gain_loss"], signed=True),
+                "gain_loss_percent": neu_view.percent_view(row["return_ratio"]),
+                "price": neu_view.money(row["price"]),
+                # Datum des angezeigten Kurses laut Report (DepotHolding.price_date); eine Kurszeit liefert der Kern nicht.
+                "price_date": (date.fromisoformat(row["price_date"]).strftime("%d.%m.%Y")
+                               if row["price"] and row["price_date"] else None),
+                "price_date_sort": row["price_date"] if row["price"] and row["price_date"] else "",
+                "price_source": row.get("price_source"),
+                "status_code": row["status_code"], "status": row["status"], "report_as_of": row["report_as_of"],
+            })
         rows = tuple(sorted(rows, key=lambda row: row["group"]))  # stabil: Reihenfolge je Gruppe bleibt
+        return {"rows": rows, "parts": report["rows"], "totals": totals, "error": report["error"],
+                "data_revision": data_revision}
+
+    def neu_position_view(as_of: date, step: str, requested_depot: str, instrument_id: str, view: dict) -> dict | None:
+        """Detailbereich einer Position (4. Dezember 2026): dieselbe Zeile wie in der Tabelle, Aufteilung je Depot und
+        Herkunft aus depot_report_data, Stückbuchungen nach dem Report über search_transactions, Kursverlauf aus
+        get_instrument_report_history. Nur Kernwerte, keine eigene Rechnung; fehlend bleibt „–“."""
+        row = next((item for item in view["rows"] if item["instrument_id"] == instrument_id), None)
+        if row is None:
+            return None
+        accounts = {account.account_id: account for account in all_accounts()}
+        parts, moves = [], []
+        for part in (item for item in view["parts"] if item["instrument_id"] == instrument_id):
+            report_day = date.fromisoformat(part["report_as_of"]) if part["report_as_of"][:4].isdigit() else None
+            parts.append({
+                "name": part["account"], "quantity": neu_view.quantity_text(part["current"]),
+                "status_code": part["status_code"], "status": part["status"],
+                "market_value": neu_view.money(part["market_value"]), "price": neu_view.money(part["price"]),
+                "report_as_of": report_day.strftime("%d.%m.%Y") if report_day else None,
+                "document_url": part["document_url"],
+                "entry_price": neu_view.money(part["entry_price"]), "entry_price_source": part["entry_price_source"],
+                "entry_basis": part["entry_basis"], "entry_document_url": part["entry_document_url"],
+            })
+            if report_day is not None and report_day >= as_of:
+                continue  # Stand des Reports: keine späteren Bewegungen bis zum Stichtag
+            date_from = report_day + timedelta(days=1) if report_day else None
+            try:
+                page = workflow.search_transactions(Search(account_ids=(part["account_id"],), instrument_ids=(instrument_id,),
+                                                           date_from=date_from, date_to=as_of, limit=NEU_PANE_MOVES))
+            except (ApplicationError, ValueError):
+                continue
+            for item in page.items:
+                if item.quantity is None or item.quantity_instrument_id not in (None, instrument_id):
+                    continue  # nur Stückbuchungen dieses Wertpapiers
+                moves.append({"date": item.booking_date, "date_text": item.booking_date.strftime("%d.%m.%Y"),
+                              "kind": KIND_LABELS.get(item.kind, item.kind), "depot": part["account"],
+                              "quantity": neu_view.de_number(item.quantity.text, signed=True),
+                              "url": url_for("transaction_detail", event_id=item.event_id)})
+        moves.sort(key=lambda item: item["date"], reverse=True)
+        chart = instrument_chart(instrument_id, as_of, accounts).get("price_chart")
+        return {"row": row, "parts": tuple(parts), "moves": tuple(moves), "chart": chart,
+                "close_url": url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, requested_depot)),
+                "pos": instrument_id}
+
+    def neu_request_state():
+        """Stichtag, Schritt und Depot aus der Anfrage (gleiche Regeln für Seite und Detailbereich)."""
+        today = date.today()
+        as_of, error = parse_as_of(request.args.get("date"), today)
+        step = request.args.get("step", "month")
+        if step not in dict(STEPS):
+            step = "month"
+        depots = tuple(sorted((item for item in all_accounts() if item.kind == "position"),
+                              key=lambda item: (not item.active, item.name.casefold())))
+        requested_depot = request.args.get("depot", "")
+        if requested_depot and requested_depot not in {item.account_id for item in depots}:
+            error = error or "Das ausgewählte Depot ist nicht verfügbar."
+            requested_depot = ""
+        return today, as_of, error, step, depots, requested_depot
+
+    @app.get("/neu/bestand")
+    def neu_depot_holdings_page():
+        """Neue Oberfläche (1. Dezember 2026, parallel zur bisherigen): Depotbestand zum Stichtag im Anwendungsrahmen
+        (4. Dezember 2026) mit Detailbereich (?pos=<instrument_id>). Ohne JavaScript normale Seitenaufrufe."""
+        today, as_of, error, step, depots, requested_depot = neu_request_state()
+        move = request.args.get("move")
+        partial = htmx_target() == "holdings-view"
+        pos = request.args.get("pos", "")
+        if move in {"previous", "next", "today"}:
+            target = today if move == "today" else shift(as_of, step, -1 if move == "previous" else 1)
+            if not partial:
+                return redirect(url_for("neu_depot_holdings_page", **neu_page_args(target, step, requested_depot, pos)))
+            as_of = target  # htmx: direkt den Zielstichtag liefern, die Adresszeile erhält die kanonische URL
+        view = neu_holdings_view(as_of, step, requested_depot)
+        error = error or view["error"]
+        detail = neu_position_view(as_of, step, requested_depot, pos, view) if pos else None
+        if detail is None:
+            pos = ""  # Position am Stichtag nicht im Bestand: Detailbereich bleibt zu
+        rows = view["rows"]
         selected = next((item for item in depots if item.account_id == requested_depot), None)
+        depot_arg = {"depot": requested_depot} if requested_depot else {}
         response = make_response(render_template(
             "neu/_bestand_inhalt.html" if partial else "neu/bestand.html",
-            as_of=as_of, as_of_text=neu_view.german_date(as_of), is_today=as_of == today, step=step, steps=STEPS,
-            depots=depots, selected_depot=requested_depot, selected=selected, rows=rows, totals=totals,
+            as_of=as_of, as_of_text=neu_view.german_date(as_of), as_of_input=as_of.strftime("%d.%m.%Y"),
+            is_today=as_of == today, step=step, steps=STEPS,
+            depots=depots, selected_depot=requested_depot, selected=selected, rows=rows, totals=view["totals"],
             depot_count=len({depot for row in rows for depot in row["depots"]}), error=error,
+            detail=detail, pos=pos, data_revision=view["data_revision"],
             classic_url=url_for("depot_holdings_page", date=as_of.isoformat(), step=step, **depot_arg),
+            nav=neu_view.NEU_NAV, active="neu_depot_holdings_page",
             branch=branch, commit=commit, profile=profile))
         if partial:
-            response.headers["HX-Push-Url"] = url_for("neu_depot_holdings_page", date=as_of.isoformat(), step=step,
-                                                      **depot_arg)
+            response.headers["HX-Push-Url"] = url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, requested_depot, pos))
+        return response
+
+    @app.get("/neu/bestand/position")
+    def neu_position_detail():
+        """Detailbereich einer Position als htmx-Teilantwort; ohne htmx Umleitung auf die Seite mit ?pos=."""
+        _today, as_of, error, step, _depots, requested_depot = neu_request_state()
+        instrument_id = request.args.get("instrument", "")
+        if htmx_target() != "detail-pane":
+            return redirect(url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, requested_depot, instrument_id)))
+        detail = neu_position_view(as_of, step, requested_depot, instrument_id,
+                                   neu_holdings_view(as_of, step, requested_depot)) if instrument_id else None
+        if detail is None:
+            error = error or "Diese Position ist am Stichtag nicht im Bestand."
+        response = make_response(render_template("neu/_position_detail.html", detail=detail, pane_error=error,
+                                                 as_of_input=as_of.strftime("%d.%m.%Y"), selected_depot=requested_depot))
+        response.headers["HX-Push-Url"] = url_for("neu_depot_holdings_page",
+                                                  **neu_page_args(as_of, step, requested_depot, instrument_id if detail else ""))
         return response
 
     @app.get("/accounts")
