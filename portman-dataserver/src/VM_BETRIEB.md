@@ -1,0 +1,94 @@
+# Portman-Datenserver auf einer Linux-VM
+
+Der Container startet den Webserver und fortlaufende Alpha-Vantage- und EODHD-Fetcher. Kursdaten und Fetcher-Cursor liegen in einem persistenten Verzeichnis. Ein Neustart der VM setzt die Abrufe dort fort.
+
+Die Fetcher bauen zuerst die vom jeweiligen Anbieter und Tarif gelieferte Historie auf und setzen bei begrenzten Tageskontingenten am gespeicherten Cursor fort. Danach holen sie neue Daten ab dem zuletzt gespeicherten Datum nach; die vorhandenen Kurszeilen bleiben erhalten. Jeder konfigurierte Fetcher startet einen Zyklus und wartet anschließend 24 Stunden. Wegen Kontingenten und rotierender Wertpapierlisten werden nicht zwingend alle Wertpapiere exakt um Mitternacht aktualisiert. Die abrufbare Historientiefe ist anbieterabhängig (zum Beispiel Alpha Vantage Free: 100 tägliche Handelstage; EODHD Free: bis zu ein Jahr).
+
+Die Fetcher laufen absichtlich nacheinander, weil die VM nur 512 MiB RAM hat. Statuslogs: `logs/portman-dataserver.log` sowie `docker compose logs -f --tail=100`. Mit `GOTIFY_APP_TOKEN` sendet der Server Start-, Fetcher-Ergebnis- und Konfigurationsmeldungen an die in `GOTIFY_URL` gesetzte Gotify-Instanz. Der Gotify-App-Token wird nur in der ignorierten `.env` hinterlegt.
+
+Neuinstallation: [INSTALLATION.md](INSTALLATION.md). Die read-only Schnittstelle ist unter `/api/v1/` erreichbar; Referenz: [API.md](API.md), Online-Dokumentation: `/api/v1/docs`, OpenAPI-Spezifikation: `/api/v1/openapi.json`.
+
+## Welche Alpha-Vantage-Daten der Fetcher lädt
+
+Für jedes Wertpapier wird fortlaufend Folgendes angefordert:
+
+- tägliche OHLCV-Kurse: mit dem kostenlosen Tarif die letzten 100 Handelstage;
+- wöchentliche und monatliche OHLCV-Historie mit Adjusted Close und Ausschüttungsbetrag;
+- Dividenden und Aktiensplits, soweit Alpha Vantage sie für das Symbol liefert.
+
+Die aktuelle Planung nutzt höchstens 23 API-Aufrufe pro 24-Stunden-Zyklus und wartet 12 Sekunden zwischen Aufrufen. Sie verteilt zehn tägliche Reihen und 13 weitere Datensätze je Zyklus, damit das kostenlose Limit von 25 nicht vollständig ausgeschöpft wird. Der Tagesabruf rotiert über alle ISINs; die übrigen Datensätze rotieren ebenfalls. Dadurch wird der anfängliche Bestand über mehrere Tage aufgebaut und danach fortlaufend erneuert.
+
+## EODHD
+
+EODHD lädt tägliche OHLCV-Kurse samt bereinigtem Schlusskurs, Dividenden, Splits, verzögerte Notierungen, News, Sentiment und Nachrichten-Wortgewichte. Der kostenlose Tarif ist auf 20 API-Aufrufe pro Tag und ein Jahr Historie bei EOD-/Aktionsdaten begrenzt. News-, Sentiment- und Wortgewichte kosten je zehn API-Aufrufe pro Wertpapier und Abruf. Der Fetcher liest das Tagesbudget aus dem EODHD-Nutzungsendpunkt, rotiert die Datensätze und ruft gespeicherte Zeiträume nicht erneut ab. Siehe [EODHD.md](EODHD.md).
+
+Die vollständige tägliche Historie und tägliche Adjusted-Close-Daten sind Premium-Funktionen. Die wöchentlichen und monatlichen Adjusted-Reihen liefern laut Anbieter bis zu 25+ Jahre; Dividenden und Splits haben separate Endpunkte. Ob ein bestimmtes Wertpapier verfügbar ist, hängt von der Alpha-Vantage-Symbolabdeckung und Börsenrechten ab.
+
+Siehe [Alpha-Vantage-Dokumentation](https://www.alphavantage.co/documentation/) für [Daily](https://www.alphavantage.co/documentation/#daily), [Weekly Adjusted](https://www.alphavantage.co/documentation/#weekly-adjusted), [Monthly Adjusted](https://www.alphavantage.co/documentation/#monthly-adjusted), [Dividends](https://www.alphavantage.co/documentation/#dividends) und [Splits](https://www.alphavantage.co/documentation/#splits). Das kostenlose Kontingent ist laut [Support-Seite](https://www.alphavantage.co/support/) auf 25 API-Aufrufe pro Tag begrenzt.
+
+## Auf die VM kopieren
+
+Voraussetzung ist eine Linux-VM mit Docker Engine und Docker Compose. Kopiere den Inhalt dieses Ordners nach /opt/portman-dataserver/src. Lege daneben die Laufzeitdaten an:
+
+    /opt/portman-dataserver/src/data/yahoo_initial_prices.json
+    /opt/portman-dataserver/src/data/alpha_vantage_prices.json   (optional, vorhandener Bestand)
+    /opt/portman-dataserver/src/data/alpha_vantage_scheduler_state.json   (optional)
+
+Die Yahoo-Datei ist der Ausgangsbestand mit der ISIN-Liste. Die beiden Alpha-Dateien kannst du mitkopieren, wenn die bisher abgerufenen Kurse und der Fortschritt erhalten bleiben sollen. Depotnamen sind nicht in den Kursdateien enthalten.
+
+Der Container läuft ohne Root-Rechte mit UID 10001. Erlaube diesem Konto den Schreibzugriff auf das persistente Datenverzeichnis:
+
+    chown -R 10001:10001 /opt/portman-dataserver/src/data
+
+## API-Schlüssel auf der VM hinterlegen
+
+Erzeuge auf der VM in /opt/portman-dataserver/src/.env eine Datei mit dem neu erstellten Alpha-Vantage-Schlüssel:
+
+    ALPHA_VANTAGE_API_KEY=DEIN_NEUER_API_KEY
+    EODHD_API_KEY=DEIN_EODHD_API_KEY
+    LEEWAY_API_KEY=DEIN_LEEWAY_API_KEY
+    SIFTING_API_KEY=DEIN_SIFTING_API_KEY
+    FINNHUB_API_KEY=DEIN_FINNHUB_API_KEY
+    NASDAQ_DATA_LINK_API_KEY=DEIN_NASDAQ_DATA_LINK_API_KEY
+    DIVVYDIARY_ICAL_URL=DEIN_ICAL_FEED
+
+Setze restriktive Dateirechte:
+
+    chmod 600 /opt/portman-dataserver/src/.env
+
+Den Schlüssel nicht in das Image, Compose-Manifest oder Repository schreiben.
+
+## Start und Zugriff
+
+    cd /opt/portman-dataserver/src
+    docker compose -f compose.yaml up -d --build
+
+Status und Fetcher-Protokoll:
+
+    docker compose -f compose.yaml ps
+    docker compose -f compose.yaml logs -f
+
+Die Weboberfläche ist unter http://<VM-IP>:8765 erreichbar. Der Container veröffentlicht den Port auf allen Netzwerkschnittstellen der VM; er sollte nur im Heimnetz freigegeben und nicht ins öffentliche Internet weitergeleitet werden.
+
+Die Oberfläche kann Yahoo Finance, Alpha Vantage, EODHD, Leeway, Finnhub, SiftingIO und Quandl/Nasdaq Data Link sowie das Tages-, Wochen- oder Monatsintervall auswählen. Der EZB-Hintergrundabruf speichert tägliche Referenzkurse seit 1999. Das Online-Howto liegt unter `/howto`, der DivvyDiary-Kalender unter `/dividends`. Die lokale API stellt außerdem bereit:
+
+- /api/securities?provider=yahoo
+- /api/securities?provider=alpha_vantage
+- /api/securities?provider=eodhd
+- /api/securities?provider=leeway
+- /api/securities?provider=finnhub
+- /api/securities?provider=sifting
+- /api/securities?provider=quandl
+- /api/fx?currency=USD   (tägliche EZB-Referenzkurse, EUR als Basis)
+- /api/dividends?provider=divvydiary
+- /api/prices?isin=IE00B4L5Y983&provider=alpha_vantage&interval=weekly
+- /api/prices?isin=IE00B4L5Y983&provider=eodhd&interval=daily
+- /api/prices?isin=IE00B4L5Y983&provider=leeway&interval=daily
+- /api/actions?isin=IE00B4L5Y983&provider=eodhd
+- /api/live?isin=IE00B4L5Y983&provider=eodhd
+- /api/sentiment?isin=IE00B4L5Y983&provider=eodhd
+- /api/news?isin=IE00B4L5Y983&provider=eodhd
+- /api/news-word-weights?isin=IE00B4L5Y983&provider=eodhd
+- /api/actions?isin=IE00B4L5Y983&provider=alpha_vantage
+
+Der lokale Standardstart bleibt ohne Fetcher. Für einen VM-Start außerhalb von Docker kann der tägliche Abruf mit python src/server.py --host 0.0.0.0 --port 8765 --auto-fetch aktiviert werden; ALPHA_VANTAGE_API_KEY und PORTMAN_DATA_DIR müssen in der Prozessumgebung gesetzt sein.

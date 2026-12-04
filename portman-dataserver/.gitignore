@@ -1,0 +1,8 @@
+# Echte Depotlisten und lokale Daten nicht versionieren
+export/
+src/data/
+__pycache__/
+# VM-Abbilder
+*.tar
+*.tar.gz
+src/portman-dataserver-vm.tar/
