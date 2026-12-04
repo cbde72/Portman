@@ -369,19 +369,21 @@ class ImportWorkflow:
         for item in items:
             updated_movements = []
             for movement in item.movements:
+                # 4.74: Ohne gedrucktes Saldodatum gilt der letzte Abschluss vor dem eigenen Abschluss; Lücke unbekannt.
+                reference = movement.section_opening_date or movement.section_closing_date
                 if (movement.movement_type != "cash" or not movement.report_section_id or not movement.account_id
-                        or not movement.section_opening_date or not movement.section_opening_balance or not movement.section_currency):
+                        or not reference or not movement.section_opening_balance or not movement.section_currency):
                     updated_movements.append(movement)
                     continue
                 earlier = [entry for entry in history.get((movement.account_id, movement.section_currency), ())
-                           if entry[0] < movement.section_opening_date]
+                           if entry[0] < reference]
                 if not earlier:
                     updated_movements.append(replace(movement, section_chain_status="unknown",
                                                      section_chain_message="Kein früherer zugeordneter Kontoabschnitt zum Abgleich vorhanden."))
                     continue
                 previous_date, previous_balance, _source_import = max(earlier, key=lambda entry: entry[0])
                 matched = Decimal(previous_balance.text) == Decimal(movement.section_opening_balance.text)
-                has_gap = movement.section_opening_date - previous_date > timedelta(days=1)
+                has_gap = bool(movement.section_opening_date) and movement.section_opening_date - previous_date > timedelta(days=1)
                 status = "mismatch" if not matched else ("gap" if has_gap else "matched")
                 message = ("Alter Saldo stimmt mit dem vorherigen Abschnittsabschluss überein."
                            if matched else "Alter Saldo weicht vom vorherigen Abschnittsabschluss ab.")
@@ -395,18 +397,19 @@ class ImportWorkflow:
         for document in documents:
             sections = []
             for section in document.account_sections:
-                if not (section.account_id and section.opening_date and section.opening_balance and section.currency):
+                reference = section.opening_date or section.closing_date
+                if not (section.account_id and reference and section.opening_balance and section.currency):
                     sections.append(section)
                     continue
                 earlier = [entry for entry in history.get((section.account_id, section.currency), ())
-                           if entry[0] < section.opening_date]
+                           if entry[0] < reference]
                 if not earlier:
                     sections.append(replace(section, chain_status="unknown",
                                             chain_message="Kein früherer zugeordneter Kontoabschnitt zum Abgleich vorhanden."))
                     continue
                 previous_date, previous_balance, _source_import = max(earlier, key=lambda entry: entry[0])
                 matched = Decimal(previous_balance.text) == Decimal(section.opening_balance.text)
-                has_gap = section.opening_date - previous_date > timedelta(days=1)
+                has_gap = bool(section.opening_date) and section.opening_date - previous_date > timedelta(days=1)
                 status = "mismatch" if not matched else ("gap" if has_gap else "matched")
                 message = ("Alter Saldo stimmt mit dem vorherigen Abschnittsabschluss überein."
                            if matched else "Alter Saldo weicht vom vorherigen Abschnittsabschluss ab.")

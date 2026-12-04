@@ -1123,6 +1123,20 @@ Genau ein Ziel: automatische Verknüpfung. Mehrere Ziele: Prüffall.
 
 **Offen:** Unabhängige Prüfung (Dublettenlogik und Rücknahme). Der Buchungstag der Gutschrift (Ereignis) bleibt der Belegtag; nur die Geldposition folgt dem Report.
 
+### 4.74 Alter Saldo ohne Datum im comdirect-Altreport (Parser 0.42.0 und V10; Nutzerauftrag 4. Dezember 2026)
+
+**Anlass:** Der Girokontosaldo lag seit Februar 2007 um ‹Betrag› unter allen Finanzreports. Die Altreports bis September 2009 drucken „Alter Saldo“ ohne Datum. Parser bis 0.41.0 setzte dafür den Reportstichtag. V10 legte den Eröffnungsbestand des frühesten Reports (Nr. 1 per 01.02.2007) deshalb auf den 02.02.2007, hinter die Januarbuchungen desselben Reports. Diese fielen dauerhaft aus dem Saldo.
+
+**Parser 0.42.0:** Ein undatierter Alter Saldo im Altlayout liefert das Datum als unbekannt. Ein gedrucktes Saldodatum gilt. Der Neue Saldo bleibt per Reportstichtag. Vergleich aller vorhandenen Finanzreports: Nur die 33 Altreports ohne Saldodatum ändern sich, und dort nur das Datum des Alten Saldos.
+
+**V10:** Der Alte Saldo steht vor allen Buchungen seines Abschnitts. Ohne Datum gilt er zum Vortag der frühesten Abschnittsbuchung, die Eröffnung also ab deren Tag. Ohne Abschnittsbuchungen gilt das Abschlussdatum (dort ist Alter gleich Neuer Saldo). Bei gespeicherten Vorschauen mit dem Abschlussdatum als Saldodatum, obwohl Abschnittsbuchungen an oder vor diesem Tag liegen, gilt dieselbe Regel. Migration 0063 bestimmt die Abschnittssalden je lesbarer Vorschau neu, danach Eröffnung und Bestandsindex. Die Saldenkette der Vorschau vergleicht einen undatierten Alten Saldo mit dem letzten früheren Abschluss vor dem eigenen Abschluss; eine Zeitraumlücke bleibt dort unbestimmt. Das gilt für alle Banken: Auch Auszüge anderer Parser ohne Saldodatum (z. B. ING) liefern jetzt einen Eröffnungsbestand.
+
+**Tests:** `tests/test_report_opening_undated.py` (synthetisch: Eröffnung ab erster Abschnittsbuchung, Saldo bis Stichtag, Migration eines alten Vorschaustands); Parser `tests/unit/test_comdirect_finanzreport_474.py`.
+
+**Profilprobe:** Auf einer Kopie des Arbeitsprofils trifft der V10-Girokontosaldo danach den Alten Saldo aller 239 Reports. Bei anderen comdirect-Konten bleiben die Salden unverändert. ING Tagesgeld und ING Extra-Konto hatten vorher keinen bekannten Saldo und haben jetzt einen. Der Tagesgeldsaldo stimmt mit allen Auszügen überein.
+
+**Offen:** Unabhängige Prüfung (Eröffnungsbestand, Migration). Der Hinweistext der Eröffnung nennt das hergeleitete Datum als „per“-Datum.
+
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 
 Nach Auswahl eines konkreten Kandidaten:

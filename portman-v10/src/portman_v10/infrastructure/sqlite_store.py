@@ -2067,19 +2067,44 @@ class SQLiteStore:
 
     @staticmethod
     def _record_report_section_balances(connection, import_id, items, documents) -> set:
-        """Speichert die „Alter Saldo“-Angaben zugeordneter Finanzreport-Kontoabschnitte dieses Imports."""
+        """Speichert die „Alter Saldo“-Angaben zugeordneter Finanzreport-Kontoabschnitte dieses Imports.
+
+        Auftrag 4.74: Der Alte Saldo steht vor allen Buchungen seines Abschnitts. Druckt der Report kein Saldodatum
+        (comdirect-Altlayout bis September 2009), gilt er zum Vortag der frühesten Abschnittsbuchung, ohne Buchungen
+        zum Abschlussdatum (Alter gleich Neuer Saldo). Ältere Vorschauen tragen dort das Abschlussdatum, obwohl
+        Abschnittsbuchungen an oder vor diesem Tag liegen; dieser Widerspruch wird ebenso aufgelöst."""
+        earliest = {}
+        for item in items:
+            for movement in item.movements:
+                if movement.movement_type == "cash" and movement.report_section_id and movement.date:
+                    key = (item.document_id, movement.report_section_id)
+                    earliest[key] = min(earliest.get(key, movement.date), movement.date)
+
+        def opening_day(document_id, section_id, stated, closing):
+            first = earliest.get((document_id, section_id))
+            if stated is None:
+                return first - timedelta(days=1) if first else closing
+            if first is not None and stated == closing and first <= stated:
+                return first - timedelta(days=1)
+            return stated
+
         rows = set()
         for item in items:
             for movement in item.movements:
                 if (movement.movement_type == "cash" and movement.report_section_id and movement.account_id
-                        and movement.section_opening_date and movement.section_opening_balance and movement.section_currency):
-                    rows.add((item.document_id, movement.account_id, movement.section_currency,
-                              movement.section_opening_date.isoformat(), canonical_decimal(movement.section_opening_balance.text)))
+                        and movement.section_opening_balance and movement.section_currency):
+                    day = opening_day(item.document_id, movement.report_section_id, movement.section_opening_date,
+                                      movement.section_closing_date)
+                    if day is not None:
+                        rows.add((item.document_id, movement.account_id, movement.section_currency,
+                                  day.isoformat(), canonical_decimal(movement.section_opening_balance.text)))
         for document in documents or ():
             for section in document.account_sections:
-                if section.account_id and section.opening_date and section.opening_balance and section.currency:
-                    rows.add((document.document_id, section.account_id, section.currency,
-                              section.opening_date.isoformat(), canonical_decimal(section.opening_balance.text)))
+                if section.account_id and section.opening_balance and section.currency:
+                    day = opening_day(document.document_id, section.section_id, section.opening_date, section.closing_date)
+                    if day is not None:
+                        rows.add((document.document_id, section.account_id, section.currency,
+                                  day.isoformat(), canonical_decimal(section.opening_balance.text)))
         for document_id, account_id, currency, opening_date, balance in sorted(rows):
             if connection.execute("SELECT 1 FROM accounts WHERE account_id=?", (account_id,)).fetchone() is None:
                 continue
@@ -2141,8 +2166,10 @@ class SQLiteStore:
                 changed.add((account_id, currency))
         return changed
 
-    def _backfill_report_openings(self, connection) -> None:
-        """Migration 0042: Abschnittssalden aus gespeicherten Vorschauen übernommener Importe nachtragen."""
+    def _backfill_report_openings(self, connection, replace: bool = False) -> None:
+        """Migration 0042: Abschnittssalden aus gespeicherten Vorschauen übernommener Importe nachtragen.
+
+        Migration 0063 (``replace``): je lesbarer Vorschau die gespeicherten Abschnittssalden neu bestimmen (Auftrag 4.74)."""
         from portman_v10.infrastructure.preview_codec import decode_preview
 
         keys = set()
@@ -2153,6 +2180,10 @@ class SQLiteStore:
                 preview = decode_preview(row["normalized_preview_json"])
             except (KeyError, TypeError, ValueError):
                 continue
+            if replace:
+                keys |= {(value[0], value[1]) for value in connection.execute(
+                    "SELECT account_id,currency FROM report_section_balances WHERE import_id=?", (row["import_id"],))}
+                connection.execute("DELETE FROM report_section_balances WHERE import_id=?", (row["import_id"],))
             keys |= self._record_report_section_balances(connection, row["import_id"], preview.items, preview.documents)
         if self._refresh_report_openings(connection, keys, datetime.now().astimezone().isoformat()):
             revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
@@ -9273,6 +9304,8 @@ class SQLiteStore:
                 self._backfill_complement_assignments(connection)
             if "0042_report_opening_balances.sql" in applied_now:
                 self._backfill_report_openings(connection)
+            if "0063_report_opening_undated.sql" in applied_now:
+                self._backfill_report_openings(connection, replace=True)
             repaired_quantity_dates = ("0061_complement_quantity_report_booking_date.sql" in applied_now
                                        and self._backfill_complement_quantity_dates(connection))
             if ("0021_depot_report_index.sql" in applied_now
