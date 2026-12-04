@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% from "_ui.html" import as_of_toolbar %}
+{% set active = "income_page" %}
+{% block title %}Erträge{% endblock %}
+{% macro amount(value) %}{% if value.text %}<span class="amount-value">{{ value.text }}</span> {{ value.currency }}{% if value.flag %} <small class="check-point" title="{{ value.flag_title }}">{{ value.flag }}</small>{% endif %}{% else %}<span class="muted" title="Kein Wert belegt">unbekannt</span>{% endif %}{% endmacro %}
+{% block content %}
+  <h1>Erträge bis {{ as_of }}</h1>
+  {{ as_of_toolbar(nav, url_for('income_page')) }}
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if not years and not error %}
+    <p id="income-empty">Keine Erträge mit Depot- und Wertpapierzuordnung bis zu diesem Stichtag.</p>
+  {% endif %}
+  {% if years %}
+    <h2 id="income-by-year">Je Jahr und Depot</h2>
+    <div class="table-scroll">
+    <table id="income-years">
+      <thead>
+        <tr><th rowspan="2">Jahr</th>{% for depot in depots %}<th colspan="2" class="amount"><a href="{{ depot.url }}">{{ depot.name }}</a></th>{% endfor %}<th colspan="2" class="amount">Gesamt</th></tr>
+        <tr>{% for depot in depots %}<th class="amount">Netto</th><th class="amount">Brutto</th>{% endfor %}<th class="amount">Netto</th><th class="amount">Brutto</th></tr>
+      </thead>
+      <tbody>
+        {% for year in years %}
+          {% for currency_row in year.rows %}
+            <tr data-year="{{ year.year }}" data-currency="{{ currency_row.currency }}">
+              <td><a href="#income-year-{{ year.year }}">{{ year.year }}</a>{% if year.rows|length > 1 %} <small>{{ currency_row.currency }}</small>{% endif %}</td>
+              {% for cell in currency_row.depots %}<td class="amount">{% if cell %}{{ amount(cell.net) }}{% else %}–{% endif %}</td><td class="amount">{% if cell %}{{ amount(cell.gross) }}{% else %}–{% endif %}</td>{% endfor %}
+              <td class="amount"><strong>{{ amount(currency_row.total.net) }}</strong></td><td class="amount">{{ amount(currency_row.total.gross) }}</td>
+            </tr>
+          {% endfor %}
+        {% endfor %}
+      </tbody>
+      <tfoot>
+        {% for currency_row in grand %}
+          <tr id="income-grand-{{ currency_row.currency }}">
+            <th>Alle Jahre{% if grand|length > 1 %} <small>{{ currency_row.currency }}</small>{% endif %}</th>
+            {% for cell in currency_row.depots %}<td class="amount">{% if cell %}{{ amount(cell.net) }}{% else %}–{% endif %}</td><td class="amount">{% if cell %}{{ amount(cell.gross) }}{% else %}–{% endif %}</td>{% endfor %}
+            <td class="amount"><strong>{{ amount(currency_row.total.net) }}</strong></td><td class="amount">{{ amount(currency_row.total.gross) }}</td>
+          </tr>
+        {% endfor %}
+      </tfoot>
+    </table>
+    </div>
+    <p><small>Netto = tatsächlich gutgeschriebener Betrag; Brutto = Ertrag vor Steuern laut Abrechnung oder Steuermitteilung. „unvollständig“: Summe nur der bekannten Einzelwerte, mindestens ein Wert fehlt; „unbekannt“: kein Wert belegt – nie als 0 gezählt. Werte und Summen aus dem Kern, getrennt je Währung.</small></p>
+
+    <h2 id="income-by-instrument">Je Jahr und Wertpapier</h2>
+    {% for year in years %}
+      <details class="income-year" id="income-year-{{ year.year }}"{% if loop.first %} open{% endif %}>
+        <summary><strong>{{ year.year }}</strong> · {% for currency_row in year.rows %}{{ amount(currency_row.total.net) }} netto{% if not loop.last %}, {% endif %}{% endfor %} · {{ year.instruments|length }} Position{% if year.instruments|length != 1 %}en{% endif %}</summary>
+        <table class="income-instruments" id="income-instruments-{{ year.year }}">
+          <thead><tr><th>Depot</th><th>Wertpapier</th><th class="amount">Buchungen</th><th class="amount">Netto</th><th class="amount">Brutto</th></tr></thead>
+          <tbody>
+            {% for row in year.instruments %}
+              <tr>
+                <td>{{ row.depot }}</td>
+                <td><a href="{{ row.url }}">{{ row.instrument }}</a></td>
+                <td class="amount"><a href="{{ row.bookings_url }}">{{ row.count }}</a></td>
+                <td class="amount">{{ amount(row.net) }}</td>
+                <td class="amount">{{ amount(row.gross) }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </details>
+    {% endfor %}
+  {% endif %}
+{% endblock %}

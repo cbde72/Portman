@@ -1,0 +1,126 @@
+{# Inhaltsbereich „Depotbestand“ (neue Oberfläche): Werkzeugleiste, Kennzahlenleiste, Positionstabelle und Detailbereich.
+   Beim Blättern per htmx liefert der Server nur diesen Bereich. #}
+{% from "neu/_macros.html" import amount, gap_note %}
+<div id="holdings-view" class="holdings-view" data-pos="{{ pos }}">
+  <header class="toolbar">
+    <h1 class="page-title" id="nb-title">Depotbestand <span class="visually-hidden">am {{ as_of_text }}</span></h1>
+    <form method="get" action="{{ url_for('neu_depot_holdings_page') }}" class="toolbar-form" id="nb-form" data-auto-submit
+          hx-boost="true" hx-target="#holdings-view" hx-swap="outerHTML" hx-indicator="#holdings-view">
+      <label class="visually-hidden" for="nb-depot">Depot</label>
+      <select id="nb-depot" name="depot" class="select" title="Depot">
+        <option value=""{% if not selected_depot %} selected{% endif %}>Alle Depots</option>
+        {% for depot in depots %}<option value="{{ depot.account_id }}"{% if selected_depot == depot.account_id %} selected{% endif %}>{{ depot.name }}{% if not depot.active %} (deaktiviert){% endif %}</option>{% endfor %}
+      </select>
+      <div class="date-nav">
+        <button type="submit" name="move" value="previous" class="icon-btn" data-key-previous aria-label="Einen {{ dict(steps)[step] }} zurück" title="Einen {{ dict(steps)[step] }} zurück (Pfeiltaste links)"><svg class="i" aria-hidden="true"><use href="#i-left"/></svg></button>
+        <label class="visually-hidden" for="nb-date">Stichtag (TT.MM.JJJJ)</label>
+        <input id="nb-date" type="text" name="date" value="{{ as_of_input }}" required class="date-input" inputmode="numeric"
+               pattern="\d{1,2}\.\d{1,2}\.(\d{2}|\d{4})|\d{4}-\d{2}-\d{2}" title="Stichtag als TT.MM.JJJJ" autocomplete="off">
+        <button type="submit" name="move" value="next" class="icon-btn" data-key-next aria-label="Einen {{ dict(steps)[step] }} vor" title="Einen {{ dict(steps)[step] }} vor (Pfeiltaste rechts)"><svg class="i" aria-hidden="true"><use href="#i-right"/></svg></button>
+      </div>
+      <fieldset class="segmented">
+        <legend class="visually-hidden">Schritt</legend>
+        {% for key, label in steps %}<label><input type="radio" name="step" value="{{ key }}"{% if step == key %} checked{% endif %}><span>{{ label }}</span></label>{% endfor %}
+      </fieldset>
+      <button type="submit" name="move" value="today" class="btn{% if is_today %} is-current{% endif %}">Heute</button>
+      <button type="submit" class="btn btn-primary no-js-only">Anzeigen</button>
+      {% if pos %}<input type="hidden" name="pos" value="{{ pos }}">{% endif %}
+    </form>
+    <div class="toolbar-actions">
+      <button type="button" class="btn search-btn js-only" data-open-palette title="Suchen oder springen (Strg+K)"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><span class="search-text">Suchen oder springen …</span><kbd>Strg K</kbd></button>
+      <button type="button" class="icon-btn js-only" data-toggle-density title="Zeilendichte: kompakt oder komfortabel" aria-label="Zeilendichte umschalten"><svg class="i" aria-hidden="true"><use href="#i-density"/></svg></button>
+      <details class="legend">
+        <summary class="icon-btn" title="Legende" aria-label="Legende"><svg class="i" aria-hidden="true"><use href="#i-help"/></svg></summary>
+        <div class="legend-body" role="note">
+          <h2>Legende</h2>
+          <dl>
+            <dt>Kurswert</dt><dd>Laut verfügbarem Finanzreport zum Bestand; fehlt er, steht „–“ (unbekannt, nicht 0). Summen nennen fehlende Positionen.</dd>
+            <dt>berechnet</dt><dd>Bestand des letzten Reports plus spätere Stückbuchungen; die Buchungen stehen im Detailbereich.</dd>
+            <dt>Kaufkurs</dt><dd>Kaufkurs (Bank): belegter oder aus Kaufwert und Stückzahl berechneter Einstandskurs je Stück.</dd>
+            <dt>Kurs, Kursdatum</dt><dd>Bewertungskurs je Stück und dessen Datum laut Report (ohne Uhrzeit, der Report nennt keine).</dd>
+            <dt>Entwicklung</dt><dd>In % = Wertentwicklung ÷ Kaufwert laut Report, darunter der Betrag.</dd>
+            <dt>≈</dt><dd>Gerundete Anzeige; der exakte Wert steht im Tooltip.</dd>
+            <dt>Reihenfolge</dt><dd>Aktien vor ETF und sonstigen Wertpapieren; Klick auf einen Spaltenkopf sortiert innerhalb der Gruppen, unbekannte Werte am Ende.</dd>
+            <dt>Tasten</dt><dd>← → Stichtag · ↑ ↓ Position · Enter Details · Esc schließen · Strg K oder / Suche · Strg B Seitenleiste</dd>
+          </dl>
+        </div>
+      </details>
+    </div>
+  </header>
+
+  {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+
+  <dl class="kpis" id="nb-totals" aria-label="Summen {% if selected %}{{ selected.name }}{% else %}aller Depots{% endif %} am {{ as_of_text }}">
+    {% set market = totals|selectattr("metric", "equalto", "market_value")|list %}
+    {% set others = totals|rejectattr("metric", "equalto", "market_value")|list %}
+    <div class="kpi kpi-main" id="nb-total-market">
+      <dt>Kurswert</dt>
+      {% for total in market %}<dd>{{ amount(total.amount) }} {{ gap_note(total) }}</dd>{% else %}<dd>{{ amount(none) }}</dd>{% endfor %}
+    </div>
+    {% for total in others %}<div class="kpi">
+      <dt>{{ total.label }}</dt>
+      <dd>{{ amount(total.amount) }}{% if total.percent %} <span class="kpi-percent" title="Summe Wertentwicklung ÷ Summe Kaufwert laut Report">{{ amount(total.percent, "pill") }}</span>{% endif %} {{ gap_note(total) }}</dd>
+    </div>{% endfor %}
+    <div class="kpi"><dt class="visually-hidden">Positionen</dt><dd>{{ rows|length }} {{ "Position" if rows|length == 1 else "Positionen" }}</dd></div>
+    {% if not selected %}<div class="kpi"><dt class="visually-hidden">Depots</dt><dd>{{ depot_count }} {{ "Depot" if depot_count == 1 else "Depots" }}</dd></div>{% endif %}
+    <div class="kpi"><dt>Stand</dt><dd><span class="eyebrow">{% if selected %}{{ selected.name }}{% if not selected.active %} <span class="chip">deaktiviert</span>{% endif %}{% else %}Alle Depots{% endif %}</span> · {{ as_of_text }}</dd></div>
+  </dl>
+
+  <div class="work{% if detail %} has-pane{% endif %}">
+    <div class="table-area" id="nb-table-area">
+    {% if rows %}
+      <table class="holdings" id="nb-holdings-table" data-sortable aria-label="Positionen">
+        <thead><tr>
+          <th scope="col">Wertpapier</th>
+          <th scope="col" class="r">Stücke</th>
+          <th scope="col" class="r">Kaufwert</th>
+          <th scope="col" class="r">Kurswert</th>
+          <th scope="col" class="r">Kursdatum</th>
+          <th scope="col" class="r">Wertentwicklung</th>
+        </tr></thead>
+        <tbody>
+          {% for row in rows %}
+          {% if loop.first or row.group != loop.previtem.group %}
+          {% set group_size = rows|selectattr("group", "equalto", row.group)|list|length %}
+          <tr class="group-row" data-group="{{ row.group }}" data-group-head><th colspan="6" scope="colgroup">{{ "Aktien" if row.group == 0 else "ETF, Fonds & Sonstige" }} <span>{{ group_size }}</span></th></tr>
+          {% endif %}
+          <tr class="row" data-group="{{ row.group }}" data-id="{{ row.instrument_id }}" tabindex="-1" aria-selected="{{ 'true' if row.instrument_id == pos else 'false' }}"
+              data-instrument-url="{{ row.instrument_url }}" data-transactions-url="{{ row.transactions_url }}"
+              {% if row.entry_document_url %}data-document-url="{{ row.entry_document_url }}"{% endif %} data-isin="{{ row.isin or '' }}"
+              data-search="{{ row.name }} {{ row.wkn or '' }} {{ row.isin or '' }} {{ row.ticker or '' }}">
+            <th scope="row" class="sec-cell" data-sort-value="{{ row.name }}"><div class="security">
+              <span class="mark" aria-hidden="true"><span class="monogram">{{ initials(row.name) }}</span>{% if row.logo_url and logos_enabled %}<img class="logo" src="{{ row.logo_url }}" alt="" width="36" height="36" loading="lazy">{% endif %}</span>
+              <span class="security-text">
+                <a class="security-name" href="{{ row.page_url }}" hx-get="{{ row.pane_url }}" hx-target="#detail-pane" hx-swap="outerHTML" data-pane-link>{{ row.name }}</a>
+                <span class="ids">
+                  <span title="WKN">{{ row.wkn or "WKN –" }}</span><span title="ISIN">{{ row.isin or "ISIN –" }}</span>{% if row.ticker %}<span title="Ticker">{{ row.ticker }}</span>{% endif %}
+                </span>
+                {% if not selected %}<span class="tags">{% for depot in row.depots %}<span class="chip">{{ depot }}</span>{% endfor %}</span>{% endif %}
+              </span>
+            </div></th>
+            <td class="r" data-label="Stücke" data-sort-value="{{ row.quantity_sort }}"><span class="num{% if not row.quantity_known %} unknown{% endif %}">{{ row.quantity if row.quantity_known else "unbekannt" }}</span>
+              {% if row.status_code != "reported" %}<span class="sub" title="Stand des Reports: {{ row.report_as_of }}">{{ row.status }}</span>{% endif %}</td>
+            <td class="r" data-label="Kaufwert" data-sort-value="{{ row.purchase_value.sort if row.purchase_value else '' }}">{{ amount(row.purchase_value) }}
+              <span class="sub" title="Kaufkurs (Bank): Einstandskurs je Stück">Kaufkurs {{ amount(row.entry_price) }}</span>
+              {% if row.entry_price and row.entry_price_source %}<span class="sub">{{ "Beleg" if row.entry_price_source == "reported" else "berechnet" }}</span>{% endif %}
+              {% if row.entry_basis %}<span class="sub">{% if row.entry_document_url %}<a href="{{ row.entry_document_url }}">{{ row.entry_basis }}</a>{% else %}{{ row.entry_basis }}{% endif %}</span>{% endif %}
+            </td>
+            <td class="r strong" data-label="Kurswert" data-sort-value="{{ row.market_value.sort if row.market_value else '' }}">{{ amount(row.market_value) }}
+              <span class="sub" title="Bewertungskurs je Stück laut Report">Kurs {{ amount(row.price) }}</span></td>
+            <td class="r" data-label="Kursdatum" data-sort-value="{{ row.price_date_sort }}">{% if row.price_date %}<span class="num" title="Kursdatum laut Report{% if row.price_source %}, Kurs aus {{ row.price_source }}{% endif %}">{{ row.price_date }}</span>{% else %}<span class="num unknown" title="nicht belegt">–</span>{% endif %}</td>
+            <td class="r" data-label="Wertentwicklung" data-sort-value="{{ row.gain_loss_percent.sort if row.gain_loss_percent else '' }}">{{ amount(row.gain_loss_percent, "pill") }}
+              <span class="sub" title="Wertentwicklung in EUR bzw. Reportwährung">{{ amount(row.gain_loss) }}</span></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% elif not error %}
+      <div class="empty" id="nb-empty">
+        <p class="empty-title">Kein Bestand</p>
+        <p>Für {{ selected.name if selected else "die Depots" }} ist am {{ as_of_text }} kein Bestand bekannt.</p>
+      </div>
+    {% endif %}
+    </div>
+    {% include "neu/_position_detail.html" %}
+  </div>
+</div>

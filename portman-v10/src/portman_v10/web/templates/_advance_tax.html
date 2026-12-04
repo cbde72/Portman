@@ -1,0 +1,45 @@
+{# V10-221: Vorabpauschale – Rückrechnung belegter Mitteilungen und Prognose; Werte nur aus dem Kern, keine Rechnung hier. #}
+<details class="section-fold" id="advance-tax">
+  <summary><h2>Vorabpauschale <small>Zufluss {{ advance_tax.year }} · {{ advance_tax.checks | length }} Mitteilung(en)</small></h2></summary>
+  {% if advance_tax.error %}<p class="error" role="alert">{{ advance_tax.error }}</p>{% endif %}
+  {% if advance_tax.forecast %}
+  <section id="advance-tax-forecast">
+    <h3>Prognose {{ advance_tax.forecast.calendar_year }} <small>Zufluss am ersten Werktag {{ advance_tax.forecast.accrual_year }} · Stand {{ advance_tax.forecast.as_of }} · berechnet</small></h3>
+    <p><small>Obergrenze: ohne Deckel durch den Wertzuwachs, nur bisherige Ausschüttungen. Schätzung: mit dem letzten belegten Kurs als Jahresendkurs. Stücke: heutiger Bestand bis Jahresende.</small></p>
+    {% if advance_tax.forecast.lines %}
+    <table id="advance-tax-forecast-lines">
+      <thead><tr><th>Fonds</th><th>Depot</th><th class="amount">Stück (gewichtet)</th><th class="amount">Kurs 1.1.</th><th class="amount">letzter Kurs</th><th class="amount">Teilfreistellung</th><th class="amount">Obergrenze</th><th class="amount">Schätzung</th><th class="amount">steuerpflichtig (Schätzung)</th><th>Hinweise</th></tr></thead>
+      <tbody>{% for line in advance_tax.forecast.lines %}
+        <tr><td>{{ line.instrument }}</td><td>{{ line.depot }}</td><td class="amount">{{ line.units }} ({{ line.weighted_units }})</td><td class="amount">{{ line.price_start }}</td><td class="amount">{{ line.price_estimate }}</td><td class="amount">{{ line.quota }}</td><td class="amount">{{ line.upper }}</td><td class="amount">{{ line.estimated }}</td><td class="amount">{{ line.estimated_taxable }}</td>
+          <td>{% for reason in line.reasons %}<span class="check-point">{{ reason }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</td></tr>
+      {% endfor %}</tbody>
+    </table>
+    {% else %}<p id="advance-tax-forecast-empty">Keine Fonds oder ETFs im Bestand.</p>{% endif %}
+    {% if advance_tax.forecast.subjects %}
+    <table id="advance-tax-forecast-subjects">
+      <caption>Je Steuerbezug gegen den Freistellungsauftrag {{ advance_tax.forecast.accrual_year }}</caption>
+      <thead><tr><th>Steuerbezug</th><th class="amount">steuerpflichtig Obergrenze</th><th class="amount">steuerpflichtig Schätzung</th><th class="amount">Freistellung verfügbar</th><th class="amount">Steuer Obergrenze</th><th class="amount">Steuer Schätzung</th><th>Belastung über</th><th>Hinweise</th></tr></thead>
+      <tbody>{% for subject in advance_tax.forecast.subjects %}
+        <tr><td>{{ subject.label }}</td><td class="amount">{{ subject.upper_taxable }}</td><td class="amount">{{ subject.estimated_taxable }}</td><td class="amount">{{ subject.exemption }}</td><td class="amount">{{ subject.upper_tax }}</td><td class="amount">{{ subject.estimated_tax }}</td><td>{{ subject.cash_accounts }}</td>
+          <td>{% for reason in subject.reasons %}<span class="check-point">{{ reason }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</td></tr>
+      {% endfor %}</tbody>
+    </table>
+    <p><small>Steuer = Kapitalertragsteuer 25 % zuzüglich Solidaritätszuschlag 5,5 % auf den Betrag über der verfügbaren Freistellung; bei Kirchensteuerpflicht unbekannt (Satz nicht erfasst).</small></p>
+    {% endif %}
+  </section>
+  {% endif %}
+  <section id="advance-tax-checks">
+    <h3>Rückrechnung belegter Vorabpauschalen <small>Zufluss {{ advance_tax.year }}</small></h3>
+    {% if advance_tax.checks %}
+    <table id="advance-tax-check-list">
+      <thead><tr><th>Fonds</th><th>Depot</th><th>Jahr</th><th class="amount">Stück (gewichtet)</th><th class="amount">Kurs 1.1.</th><th class="amount">Kurs 31.12.</th><th class="amount">Basiszins</th><th class="amount">berechnet</th><th class="amount">laut Beleg</th><th class="amount">steuerpflichtig berechnet / Beleg</th><th class="amount">Differenz</th><th>Status</th><th>Hinweise</th></tr></thead>
+      <tbody>{% for check in advance_tax.checks %}
+        <tr><td><a href="{{ check.instrument_url }}">{{ check.instrument }}</a></td><td>{{ check.depot }}</td><td>{{ check.calendar_year }}</td><td class="amount">{{ check.units }} ({{ check.weighted_units }})</td><td class="amount">{{ check.price_start }}</td><td class="amount">{{ check.price_end }}</td><td class="amount">{{ check.base_rate }}</td><td class="amount">{{ check.advance }}</td><td class="amount">{{ check.stated_advance }}</td><td class="amount">{{ check.taxable }} / {{ check.stated_taxable }}</td><td class="amount">{{ check.difference }}</td>
+          <td><span class="badge badge-{{ check.tone }}">{{ check.status }}</span></td>
+          <td>{% if check.implied %}Bank rechnet mit Kurs 1.1. {{ check.implied }}<br>{% endif %}{% for reason in check.reasons %}<span class="check-point">{{ reason }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %} <a href="{{ check.document }}">PDF</a></td></tr>
+      {% endfor %}</tbody>
+    </table>
+    <p><small>Exakte Rechnung nach § 18 InvStG mit Kursen aus Finanzreports, Abrechnungen und Marktkursen (letzter Kurs am/vor dem Stichtag), Basiszins aus der Tabelle unten und bestätigter Teilfreistellungsquote; nur Anzeige, keine Korrektur.</small></p>
+    {% else %}<p id="advance-tax-checks-empty">Keine Vorabpauschalen mit Zufluss {{ advance_tax.year }} belegt.</p>{% endif %}
+  </section>
+</details>

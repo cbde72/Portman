@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% set active = "unknown_quantities_page" %}
+{% block title %}Offene Stückzahlen{% endblock %}
+{% block content %}
+  <div class="page-head">
+    <h1>Käufe ohne Stückzahl</h1>
+  </div>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if saved %}<p class="notice" role="status" id="unknown-quantities-saved">{{ saved }} Stückzahl{% if saved != 1 %}en{% endif %} nachgetragen; Bestand und Reportabgleich sind aktualisiert.</p>{% endif %}
+  <p><small>Diese Käufe belegt nur die Kontobuchung (Buchungsart Wertpapierkauf, Depot und Wertpapier zugeordnet); eine Abrechnung mit Stückzahl fehlt.
+    Die Stückzahl gilt als <strong>unbekannt</strong>, nicht als 0: Der nächste Report zeigt deshalb „unbekannt“ statt einer Abweichung.
+    Der Vorschlag ist die Bestandsdifferenz zweier Reports abzüglich bekannter Stückbewegungen und erscheint nur, wenn genau dieser eine Kauf dazwischen offen ist.
+    Gebucht wird erst nach Ihrer Bestätigung; die Kostenbasis bleibt ohne Abrechnung unbekannt.</small></p>
+  {% if listing is not none and not rows %}
+    <div class="empty-state" id="unknown-quantities-empty"><p>Keine Käufe ohne Stückzahl.</p></div>
+  {% elif listing is not none %}
+    <form method="post" action="{{ url_for('resolve_unknown_quantities_route') }}" id="unknown-quantities-form">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="data_revision" value="{{ listing.data_revision }}">
+      <div class="toolbar">
+        {% if suggestions %}<button type="submit" name="mode" value="all_suggestions" id="accept-all-suggestions"
+                data-confirm-button="Alle {{ suggestions }} Vorschläge übernehmen? Eingetragene Werte haben Vorrang; Käufe ohne Vorschlag und ohne Eintrag bleiben offen.">Alle Vorschläge übernehmen ({{ suggestions }})</button>{% endif %}
+        <button type="submit" name="mode" value="entered" class="secondary" id="save-entered">Eingetragene Stückzahlen speichern</button>
+        <span class="muted"><small>{{ rows|length }} offen</small></span>
+      </div>
+      <div class="table-scroll">
+        <table id="unknown-quantities" data-no-sort>
+          <thead><tr>
+            <th>Buchungstag</th><th>Depot</th><th>Wertpapier</th><th class="amount">Belastung</th>
+            <th class="amount">Vorschlag</th><th>Stückzahl</th><th></th>
+          </tr></thead>
+          <tbody>
+            {% for row in rows %}{% set item = row.item %}
+              <tr id="unknown-{{ item.event_id }}">
+                <td><a href="{{ row.transaction_url }}">{{ item.booking_date.isoformat() }}</a></td>
+                <td>{{ row.depot }}</td>
+                <td><a href="{{ row.instrument_url }}">{{ row.instrument }}</a></td>
+                <td class="amount">{% if row.amount %}<span{% if row.amount.tone %} class="amount-{{ row.amount.tone }}"{% endif %}>{{ row.amount.text }}</span> {{ item.currency }}{% endif %}</td>
+                <td class="amount">{% if item.suggested_quantity %}<span class="pill" title="{{ item.suggestion_basis }}">{{ item.suggested_quantity.text }}</span><br><small>{{ item.previous_report_as_of.isoformat() }} → {{ item.next_report_as_of.isoformat() }}</small>{% else %}<span class="muted" title="kein eindeutiger Vorschlag aus den Reports">–</span>{% endif %}</td>
+                <td><label class="visually-hidden" for="quantity-{{ item.event_id }}">Stückzahl</label>
+                  <input id="quantity-{{ item.event_id }}" name="quantity_{{ item.event_id }}" inputmode="decimal" size="10"
+                         placeholder="{{ item.suggested_quantity.text if item.suggested_quantity else 'Stück' }}" autocomplete="off"></td>
+                <td><button type="submit" name="mode" value="row:{{ item.event_id }}" class="small-button secondary"
+                            title="Nur diesen Kauf speichern: eingetragener Wert, sonst der Vorschlag">Speichern</button></td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </form>
+  {% endif %}
+{% endblock %}

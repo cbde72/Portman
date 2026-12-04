@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% from "_ui.html" import instrument_mark, icon %}
+{% set active = "instruments_page" %}
+{% block title %}OpenFIGI-Vorschläge{% endblock %}
+{% block content %}
+  <h1>OpenFIGI-Vorschläge</h1>
+  <p>Abgefragt wurden nur ISIN bzw. WKN. Es wird erst gespeichert, wenn Sie unten übernehmen; nur angehakte Felder ändern sich.
+     Der Name aus Beleg oder eigener Eingabe bleibt standardmäßig erhalten.</p>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if pending %}<p class="warning" role="status" id="figi-pending">{{ pending }} Instrument{% if pending != 1 %}e{% endif %} noch ohne Antwort: {{ pending_message }} Bereits erhaltene Antworten sind gespeichert; ein erneuter Abruf fragt nur den Rest ab.</p>{% endif %}
+  <form method="post" action="{{ url_for('apply_instrument_suggestions') }}">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <table id="suggestion-list">
+      <thead><tr><th><span class="visually-hidden">Logo</span></th><th>Instrument</th><th>Art</th><th>Vorschlag</th><th>Übernehmen</th></tr></thead>
+      <tbody>
+        {% for row in rows %}
+          <tr id="suggestion-{{ row.instrument_id }}">
+            <td class="logo-cell">{{ instrument_mark(row.name, row.logo_url) }}</td>
+            <td>{{ row.name }}<br><small>{{ row.identifier or "keine ISIN/WKN" }}</small></td>
+            <td>{{ row.type_label }}</td>
+            {% if row.suggestion %}{% set s = row.suggestion %}
+              <td>
+                {{ s.name }}<br>
+                <small>Art: {{ row.suggested_type_label }}{% if s.ticker %} · Ticker {{ s.ticker }}{% endif %}{% if s.exch_code %} ({{ s.exch_code }}){% endif %}{% if s.figi %} · FIGI {{ s.figi }}{% endif %}</small>
+              </td>
+              <td>
+                {% if row.changes %}
+                  <input type="hidden" name="instrument_id" value="{{ row.instrument_id }}">
+                  <input type="hidden" name="expected_revision_{{ row.instrument_id }}" value="{{ row.revision }}">
+                  {% if row.can_type %}<label><input type="checkbox" name="apply_type_{{ row.instrument_id }}" value="1"{% if row.default_type %} checked{% endif %}> Art</label><br>{% endif %}
+                  {% if row.can_name %}<label><input type="checkbox" name="apply_name_{{ row.instrument_id }}" value="1"> Name</label><br>{% endif %}
+                  {% if row.can_ids %}<label><input type="checkbox" name="apply_ids_{{ row.instrument_id }}" value="1" checked> FIGI/Ticker hinterlegen</label>{% endif %}
+                {% else %}
+                  {{ "bereits aktuell" }}
+                {% endif %}
+              </td>
+            {% else %}
+              <td colspan="2"><small>{{ row.message }}</small></td>
+            {% endif %}
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% if rows|selectattr("changes")|list %}
+      <button type="submit">{{ icon("search") }}Ausgewählte Vorschläge übernehmen</button>
+    {% else %}
+      <p>Keine Änderungen vorzuschlagen.</p>
+    {% endif %}
+    <a href="{{ url_for('instruments_page') }}">Zurück zu den Instrumenten</a>
+  </form>
+{% endblock %}

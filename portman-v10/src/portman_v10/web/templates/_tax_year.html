@@ -1,0 +1,82 @@
+{# V10-129: Steuerübersicht eines Jahres; alle Werte aus get_tax_year_overview, keine Rechnung in der Vorlage. #}
+<section id="tax-year-overview">
+  <h2>Steuerübersicht {{ tax.year }}{% if tax.scope %} <small>{{ tax.scope }}</small>{% endif %}</h2>
+  {% if tax.error %}<p class="error" role="alert">{{ tax.error }}</p>
+  {% elif not tax.groups and not tax.notices and not tax.advance and not tax.bank_states %}
+    <p id="tax-year-empty">Für {{ tax.year }} sind keine Steuermitteilungen oder Vorabpauschalen belegt.</p>
+  {% else %}
+    {% if tax.bank_states %}
+      <table id="tax-bank-state">
+        <caption>Jahresstand laut Bank (letzte Steuermitteilung, nach dem Vorgang)</caption>
+        <thead><tr><th>Konto</th><th>Stand</th>{% for label in tax.state_columns %}<th class="amount">{{ label }}</th>{% endfor %}<th>Beleg</th></tr></thead>
+        <tbody>{% for row in tax.bank_states %}
+          <tr><td>{{ row.account }}</td><td>{{ row.as_of }}</td>{% for value in row.cells %}<td class="amount">{{ value }}</td>{% endfor %}<td><a href="{{ row.document }}">PDF</a></td></tr>
+        {% endfor %}</tbody>
+      </table>
+      <p><small>Kumulierte Werte der Bank; sie gelten als Referenz und werden nicht zu den Einzelwerten unten addiert.</small></p>
+    {% endif %}
+    {% if tax.checked_states or tax.checks %}
+      <div id="tax-checks">
+        <h3>Abgleich mit dem Jahresstand der Bank</h3>
+        {% if not tax.deviations %}<p id="tax-checks-ok">Keine Abweichung: {{ tax.checked_states }} Jahresstände geprüft{% if tax.checks %}, Veränderungen ohne Steuermitteilung durch Buchungen erklärt{% endif %}; Gutschriften passen zu den Mitteilungen.</p>{% endif %}
+        {% if tax.checks %}
+          <ul>{% for check in tax.checks %}<li>{% if check.explained %}<span class="badge">{{ check.kind }}</span>{% else %}<span class="check-point">{{ check.kind }}</span>{% endif %} {{ check.message }}
+            {% for link in check.documents %}<a href="{{ link }}">PDF</a> {% endfor %}{% if check.event_url %}<a href="{{ check.event_url }}">Buchung</a>{% endif %}</li>{% endfor %}</ul>
+          {% if tax.deviations %}<p><small>Hinweise, keine Korrektur: eine fehlende Mitteilung importieren oder die Buchung prüfen.</small></p>{% endif %}
+        {% endif %}
+      </div>
+    {% endif %}
+    <p><small>Exakte Summen der belegten Werte nach Buchungstag des Zuflusses. Fehlt ein Wert in einer Mitteilung, ist die Summe „unvollständig“; fehlt er überall, bleibt sie „unbekannt“ – nie 0.</small></p>
+    <div class="tax-year-groups">
+      {% for group in tax.groups %}
+        <table class="tax-year-totals" id="tax-totals-{{ group.key }}">
+          <caption>{{ group.title }}</caption>
+          <thead><tr><th>Position</th><th class="amount">Summe</th><th class="amount">Belege</th><th>Stand</th></tr></thead>
+          <tbody>{% for line in group.lines %}
+            <tr><td>{{ line.label }}{% if line.hint %}<br><small>{{ line.hint }}</small>{% endif %}</td>
+                <td class="amount">{{ line.amount }}</td><td class="amount">{{ line.count }}</td>
+                <td>{% if line.flag %}<span class="check-point">{{ line.completeness }}</span>{% else %}{{ line.completeness }}{% endif %}</td></tr>
+          {% endfor %}</tbody>
+        </table>
+        {% if group.missing %}<p class="tax-missing" id="tax-missing-{{ group.key }}"><small>Unbekannt (in keinem Beleg geliefert): {{ group.missing|join(", ") }}.</small></p>{% endif %}
+      {% endfor %}
+    </div>
+    {% if tax.months %}
+      <h3>Nach Monaten</h3>
+      <div id="tax-months" class="tax-months" style="--tax-month-columns: {{ tax.month_columns|length }}">
+        <div class="tax-month-row tax-month-head"><span>Monat</span>{% for label in tax.month_columns %}<span class="amount">{{ label }}</span>{% endfor %}</div>
+        {% for row in tax.months %}
+          <details class="tax-month" id="tax-month-{{ row.month }}">
+            <summary class="tax-month-row"><span>{{ row.name }}{% if row.notices %} <small>({{ row.notices|length }})</small>{% endif %}</span>{% for value in row.cells %}<span class="amount">{% if value.flag %}<span class="check-point">{{ value.text }}</span>{% else %}{{ value.text }}{% endif %}</span>{% endfor %}</summary>
+            {% if row.notices %}
+              <div class="table-scroll">
+              <table class="tax-notices" id="tax-notices-{{ row.month }}">
+                <thead><tr><th>Datum</th><th>Wertpapier</th><th>Vorgang</th>{% for label in tax.columns %}<th class="amount">{{ label }}</th>{% endfor %}<th>Beleg</th></tr></thead>
+                <tbody>{% for notice in row.notices %}
+                  <tr><td><a href="{{ notice.url }}">{{ notice.date }}</a></td><td>{{ notice.instruments }}</td><td>{{ notice.kind }}</td>
+                    {% for value in notice.cells %}<td class="amount">{% if value == "unbekannt" %}<span class="check-point">unbekannt</span>{% else %}{{ value }}{% endif %}</td>{% endfor %}
+                    <td>{% for link in notice.documents %}<a href="{{ link }}">PDF</a>{% if not loop.last %} · {% endif %}{% endfor %}</td></tr>
+                {% endfor %}</tbody>
+              </table>
+              </div>
+            {% else %}<p><small>Keine einzelne Steuermitteilung in diesem Monat (nur Vorabpauschale).</small></p>{% endif %}
+          </details>
+        {% endfor %}
+      </div>
+      {% if tax.truncated %}<p class="warning">Es gibt weitere Mitteilungen; die Summen enthalten alle, die Monatslisten nur die ersten.</p>{% endif %}
+      <p><small>Monat des Zuflusses (Vorabpauschale: Zuflussdatum); dieselben exakten Summen wie oben. Monat aufklappen für die einzelnen Steuermitteilungen.</small></p>
+    {% endif %}
+    {% if tax.advance %}
+      <h3>Vorabpauschalen {{ tax.year }} ({{ tax.advance|length }})</h3>
+      <p><small>Steuerinformation ohne Buchung; Steuer wird bei Deckung durch den Freistellungsauftrag nicht abgeführt.</small></p>
+      <table id="tax-advance">
+        <thead><tr><th>Zufluss</th><th>Wertpapier</th><th>Depot</th>{% for label in tax.advance_columns %}<th class="amount">{{ label }}</th>{% endfor %}<th>Beleg</th></tr></thead>
+        <tbody>{% for row in tax.advance %}
+          <tr><td>{{ row.date }}</td><td>{{ row.instrument }}</td><td>{{ row.depot }}</td>
+            {% for value in row.cells %}<td class="amount">{% if value == "unbekannt" %}<span class="check-point">unbekannt</span>{% else %}{{ value }}{% endif %}</td>{% endfor %}
+            <td>{% if row.document %}<a href="{{ row.document }}">PDF</a>{% endif %}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+    {% endif %}
+  {% endif %}
+</section>

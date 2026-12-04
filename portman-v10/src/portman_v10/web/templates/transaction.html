@@ -1,0 +1,177 @@
+{% extends "base.html" %}
+{% from "_ui.html" import instrument_mark %}
+{% set active = "transactions_page" %}
+{% block title %}Buchung {{ summary.date }}{% endblock %}
+{% block content %}
+  <p><a href="{{ back_url }}">← Alle Buchungen</a></p>
+  <h1>{{ summary.kind }} am {{ summary.date }}</h1>
+  <dl>
+    {% if summary.counterparty %}<dt>Gegenpartei</dt><dd id="counterparty">{{ summary.counterparty }}</dd>{% endif %}
+    {% if summary.purpose %}<dt>Verwendungszweck</dt><dd id="purpose">{{ summary.purpose }}</dd>{% endif %}
+    <dt>Beschreibung</dt><dd>{{ summary.description }}</dd>
+    <dt>Betrag</dt><dd class="{% if summary.tone %}amount-{{ summary.tone }}{% endif %}">{{ summary.amount }}</dd>
+    {% if summary.quantity %}<dt>Menge</dt><dd>{{ summary.quantity }}</dd>{% endif %}
+    <dt>Status</dt><dd><span class="badge badge-{{ summary.status_tone }} status-tip" data-status="{{ summary.status_code }}" title="{{ status_details.title }}" tabindex="0">{{ summary.status }}</span>{% if not summary.active %} · Konto deaktiviert{% endif %} · Revision {{ revision }}</dd>
+  </dl>
+
+  {% if status_details and (status_details.reasons or status_details.notices or summary.status_code != "complete") %}
+    <div id="completeness-details" class="card">
+      {% if status_details.reasons %}
+        <p><strong>Warum {{ summary.status }} – und was hilft</strong></p>
+        <ul id="completeness-reasons">{% for line in status_details.reasons %}<li><strong>{{ line.reason }}</strong><br>{{ line.hint }}</li>{% endfor %}</ul>
+      {% elif summary.status_code != "complete" %}
+        <p id="completeness-unknown"><small>Für diesen Status ist kein Grund gespeichert.</small></p>
+      {% endif %}
+      {% if status_details.notices %}
+        <p><strong>Hinweise</strong></p>
+        <ul id="completeness-notices">{% for line in status_details.notices %}<li>{{ line.reason }}<br><small>{{ line.hint }}</small></li>{% endfor %}</ul>
+      {% endif %}
+    </div>
+  {% endif %}
+
+  {% if cash_flow %}
+    <h2 id="cash-flow">Zahlungsstrom</h2>
+    {% if cash_flow.cleared %}<p class="notice" role="status" id="classification-cleared">Bestätigung aufgehoben. Bei einem Übertrag gilt das für beide Buchungen.</p>{% endif %}
+    {% if cash_flow.error %}<p class="error" role="alert" id="classification-error">{{ cash_flow.error }}</p>{% endif %}
+    <p id="cash-flow-current"><strong>{{ cash_flow.label }}</strong>{% if cash_flow.source %} ({{ cash_flow.source }}){% endif %}{% if cash_flow.pair_event_id %} · Gegenbuchung: <a href="{{ url_for('transaction_detail', event_id=cash_flow.pair_event_id) }}" id="transfer-pair">öffnen</a>{% endif %}</p>
+    {% if cash_flow.manual %}
+      <form method="post" action="{{ url_for('clear_classification', event_id=cash_flow.event_id) }}" id="clear-classification-form" class="toolbar">
+        <input type="hidden" name="_csrf_token" value="{{ cash_flow.csrf_token }}">
+        <input type="hidden" name="expected_data_revision" value="{{ cash_flow.data_revision }}">
+        <button type="submit" data-confirm-button="Manuelle Einordnung aufheben?{% if cash_flow.pair_event_id %} Die Verknüpfung wird für beide Buchungen gelöst.{% endif %}">Bestätigung aufheben</button>
+        <small>Hebt nur die manuelle Einordnung auf; die Buchung selbst bleibt. Danach schützt sie eine Rücknahme ihres Imports nicht mehr.</small>
+      </form>
+    {% endif %}
+  {% endif %}
+
+  {% if income_tax %}
+    <h2 id="income-tax">Steuer zum Ertrag</h2>
+    {% if income_tax.saved == "1" %}<p class="notice" role="status" id="income-tax-saved">Bestätigt: keine Steuer einbehalten.</p>{% endif %}
+    {% if income_tax.saved == "0" %}<p class="notice" role="status" id="income-tax-cleared">Bestätigung aufgehoben; die Steuer gilt wieder als unbekannt.</p>{% endif %}
+    {% if income_tax.error %}<p class="error" role="alert" id="income-tax-error">{{ income_tax.error }}</p>{% endif %}
+    {% if income_tax.status.tax_documented %}
+      <p id="income-tax-state">Steuer laut Abrechnung bzw. Steuermitteilung belegt (fehlende Steuer = 0 laut Beleg).</p>
+    {% elif income_tax.status.confirmed_no_tax %}
+      <p id="income-tax-state"><strong>Keine Steuer einbehalten</strong> (manuell bestätigt am {{ income_tax.status.confirmed_at[:10] }}).</p>
+      <form method="post" action="{{ url_for('set_income_tax', event_id=income_tax.status.event_id) }}" id="income-tax-form" class="toolbar">
+        <input type="hidden" name="_csrf_token" value="{{ income_tax.csrf_token }}">
+        <input type="hidden" name="expected_data_revision" value="{{ income_tax.status.data_revision }}">
+        <input type="hidden" name="confirm" value="0">
+        <button type="submit">Bestätigung aufheben</button>
+      </form>
+    {% else %}
+      <p id="income-tax-state"><span class="check-point">Steuer unbekannt</span> – zu diesem Ertrag liegt keine Abrechnung oder Steuermitteilung vor. In der Performance-Berechnung zählt er netto und ist als unvollständig markiert.</p>
+      <form method="post" action="{{ url_for('set_income_tax', event_id=income_tax.status.event_id) }}" id="income-tax-form" class="toolbar">
+        <input type="hidden" name="_csrf_token" value="{{ income_tax.csrf_token }}">
+        <input type="hidden" name="expected_data_revision" value="{{ income_tax.status.data_revision }}">
+        <input type="hidden" name="confirm" value="1">
+        <button type="submit">Keine Steuer einbehalten – bestätigen</button>
+        <small>Nur bestätigen, wenn sicher keine Steuer abgezogen wurde (z. B. Freistellungsauftrag). Sonst Abrechnung importieren.</small>
+      </form>
+    {% endif %}
+  {% endif %}
+
+  {% if category %}
+    <h2 id="category">Kategorie</h2>
+    {% if category.saved %}<p class="notice" role="status">Kategorie gespeichert.</p>{% endif %}
+    {% if category.rule_saved %}<p class="notice" role="status" id="rule-saved">Regel gespeichert; Buchungen mit genau dieser Gegenpartei erhalten den Vorschlag.</p>{% endif %}
+    {% if category.error %}<p class="error" role="alert">{{ category.error }}</p>{% endif %}
+    {% if not category.has_cash %}
+      <p>Kategorien gelten nur für Vorgänge mit Geldposition.</p>
+    {% else %}
+      <p id="category-current">{% if category.current %}<strong>{{ category.current.name }}</strong> ({{ category.current.source }}{% if category.current.source_code == "rule" %} – Vorschlag aus Gegenparteiregel{% endif %}){% else %}Keine Kategorie{% endif %}</p>
+      {% if category.categories %}
+        <form method="post" action="{{ url_for('assign_category', event_id=category.event_id) }}" id="category-form" class="toolbar">
+          <input type="hidden" name="_csrf_token" value="{{ category.csrf_token }}">
+          <input type="hidden" name="expected_data_revision" value="{{ category.data_revision }}">
+          <label>Manuell zuordnen
+            <select name="category_id">
+              <option value="">{% if category.manual %}manuelle Zuordnung entfernen{% else %}– keine manuelle Kategorie –{% endif %}</option>
+              {% for item in category.categories %}<option value="{{ item.category_id }}"{% if category.manual and item.category_id == category.current_id %} selected{% endif %}>{{ item.name }}</option>{% endfor %}
+            </select></label>
+          <button type="submit">Speichern</button>
+          <small>Manuell hat Vorrang vor einem Regelvorschlag; ohne manuelle Zuordnung gilt wieder der Vorschlag.</small>
+        </form>
+        {% if category.counterparty %}
+          <form method="post" action="{{ url_for('save_category_rule') }}" id="category-rule-form" class="toolbar">
+            <input type="hidden" name="_csrf_token" value="{{ category.csrf_token }}">
+            <input type="hidden" name="counterparty" value="{{ category.counterparty }}">
+            <input type="hidden" name="return_to" value="{{ category.return_to }}">
+            <label>Regel: Gegenpartei „{{ category.counterparty }}“ immer
+              <select name="category_id" required>
+                <option value="">Kategorie wählen</option>
+                {% for item in category.categories %}<option value="{{ item.category_id }}">{{ item.name }}</option>{% endfor %}
+              </select></label>
+            <button type="submit">Regel anlegen</button>
+          </form>
+        {% endif %}
+      {% else %}
+        <p>Noch keine Kategorien. <a href="{{ url_for('categories_page') }}">Kategorie anlegen</a></p>
+      {% endif %}
+    {% endif %}
+  {% endif %}
+
+  <h2>Positionen</h2>
+  <p><small>Geld- und Mengenpositionen bestimmen die Bestände.</small></p>
+  <table id="position-list">
+    <thead><tr><th>Datum</th><th>Konto/Depot</th><th>Währung/Instrument</th><th class="amount">Betrag/Menge</th></tr></thead>
+    <tbody>
+      {% for position in positions %}
+        <tr>
+          <td>{{ position.date }}</td>
+          <td><a href="{{ url_for('account_detail', account_id=position.account_id) }}">{{ position.account }}</a></td>
+          <td>{% if position.instrument %}<span class="with-mark">{{ instrument_mark(position.instrument, position.logo_url) }}{{ position.instrument }}</span>{% else %}{{ position.unit }}{% endif %}</td>
+          <td class="amount{% if position.tone %} amount-{{ position.tone }}{% endif %}">{{ position.amount }}{% if position.instrument %} Stück{% endif %}</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  {% if acquisition_lots %}
+    <h2>Anschaffungskosten</h2>
+    <table id="acquisition-lots">
+      <thead><tr><th>Erworben am</th><th class="amount">Menge</th><th class="amount">Kostenbasis</th><th>Währung</th></tr></thead>
+      <tbody>{% for lot in acquisition_lots %}<tr><td>{{ lot.date }}</td><td class="amount">{{ lot.quantity }} Stück</td><td class="amount">{{ lot.cost }}</td><td>{{ lot.currency }}</td></tr>{% endfor %}</tbody>
+    </table>
+  {% endif %}
+
+  {% if sale_allocations or sale_review %}
+    <h2>Verkaufsergebnis nach FIFO</h2>
+    {% if sale_review %}<p class="warning" id="sale-lot-review">Prüfung offen: {{ sale_review[1] }}</p>{% endif %}
+    {% if sale_allocations %}
+      <table id="sale-lot-allocations">
+        <thead><tr><th>FIFO</th><th>Erwerbslot</th><th class="amount">Verkaufte Menge</th><th class="amount">Kostenanteil</th><th class="amount">Erlösanteil</th><th class="amount">Ergebnis</th></tr></thead>
+        <tbody>{% for allocation in sale_allocations %}<tr><td>{{ allocation.order }}</td><td>{{ allocation.lot_id }}</td><td class="amount">{{ allocation.quantity }} Stück</td><td class="amount">{{ allocation.cost }} {{ allocation.currency }}</td><td class="amount">{{ allocation.proceeds }} {{ allocation.currency }}</td><td class="amount">{{ allocation.result }} {{ allocation.currency }}</td></tr>{% endfor %}</tbody>
+      </table>
+      <p><small>Exakte Werte aus der Lotzuordnung; Anzeige auf zwei Dezimalstellen gerundet. Keine Steuerberechnung.</small></p>
+    {% endif %}
+  {% endif %}
+
+  {% if components %}
+    <h2>Details</h2>
+    <p><small>Gebühren, Steuern und weitere Bestandteile – informativ, nicht zusätzlich bestandswirksam.</small></p>
+    <table id="component-list">
+      <thead><tr><th>Bestandteil</th><th class="amount">Betrag</th><th>Währung</th></tr></thead>
+      <tbody>
+        {% for component in components %}<tr><td>{{ component.kind }}</td><td class="amount">{{ component.amount }}</td><td>{{ component.currency }}</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+
+  {% if whole_document %}<p class="warning" id="document-text-note">Für diese Buchung ist nur der Text des ganzen Belegs gespeichert, nicht die einzelne Buchungszeile. Maßgeblich sind die Positionen oben.</p>{% endif %}
+
+  {% if instrument_links %}
+    <h2>Wertpapier</h2>
+    <ul id="instrument-links">{% for link in instrument_links %}<li><a href="{{ link.instrument_url }}">{{ link.instrument }}</a> · {% if link.depot %}{{ link.depot }}{% else %}<span class="warning">Depot offen</span>{% endif %}</li>{% endfor %}</ul>
+  {% endif %}
+
+  <h2>Belege</h2>
+  {% if documents %}
+    <ul id="document-list">{% for document in documents %}<li><a href="{{ url_for('open_document', document_id=document.document_id) }}" target="_blank" rel="noopener">{{ document.name }}</a></li>{% endfor %}</ul>
+  {% else %}
+    <p>Kein Beleg verknüpft (z. B. manuelle Buchung).</p>
+  {% endif %}
+  {% if original_text %}
+    <details id="original-text"><summary>Originaltext anzeigen ({{ original_text|length }} Zeichen)</summary><pre>{{ original_text }}</pre></details>
+  {% endif %}
+{% endblock %}

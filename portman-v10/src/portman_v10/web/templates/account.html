@@ -1,0 +1,382 @@
+{% extends "base.html" %}
+{% from "_ui.html" import status_badge, empty_state, instrument_mark, as_of_toolbar, depot_report, depot_view %}
+{% set active = "accounts_page" %}
+{% block title %}{{ account.name }}{% endblock %}
+{% block scripts %}
+  <script nonce="{{ csp_nonce() }}">
+    // Eingeklappter Abschnitt öffnet sich, wenn das Sprungziel (#…) darin liegt (z. B. nach Filtern oder Speichern).
+    (function () {
+      function openTarget() {
+        if (!location.hash) return;
+        var target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+        for (var fold = target && target.closest('details'); fold; fold = fold.parentElement && fold.parentElement.closest('details')) {
+          fold.open = true;
+        }
+      }
+      openTarget();
+      window.addEventListener('hashchange', openTarget);
+    })();
+  </script>
+{% endblock %}
+{% block content %}
+  {# Depotseite: Abschnitte standardmäßig eingeklappt (Nutzerwunsch 19.11.2026); bei Fehlermeldung offen. #}
+  {% set fold = kind == "position" %}
+  {% set fold_open = action_error is not none and action_error %}
+  <h1>{{ account.name }}</h1>
+  <dl>
+    <dt>Typ</dt><dd>{{ account.type }}</dd>
+    <dt>Bank</dt><dd>{{ account.institution }}</dd>
+    <dt>Währung</dt><dd>{{ account.currency }}</dd>
+    <dt>Kennungen</dt><dd>{% for value in account.identifiers %}{{ value }}{% if not loop.last %}<br>{% endif %}{% else %}keine{% endfor %}</dd>
+    <dt>Referenzkonto</dt><dd>{{ account.reference }}</dd>
+    <dt>Status</dt><dd>{{ status_badge("active" if account.active else "inactive", "aktiv" if account.active else "deaktiviert") }} · Revision {{ account.revision }}</dd>
+  </dl>
+  <p>{% if account.editable %}<a href="{{ url_for('edit_account', account_id=account.account_id) }}">Konto bearbeiten</a> · {% endif %}<a href="{{ url_for('accounts_page') }}">Zur Kontenliste</a></p>
+  {% if action_error %}<p id="action-error" class="error" role="alert">{{ action_error }}</p>{% endif %}
+  {% if deactivated %}<p class="notice" role="status">Konto deaktiviert. Es bleibt mit allen Buchungen lesbar und durchsuchbar.</p>{% endif %}
+  {% if opened %}<p class="notice" role="status">Eröffnungsbestand gespeichert: {{ opened.date }} · {{ opened.value }}{% if opened.cost %} · {{ opened.cost }}{% endif %}</p>{% endif %}
+
+  {% if holdings %}
+    {% if fold %}<details class="section-fold" id="fold-holdings"{% if fold_open %} open{% endif %}><summary>{% endif %}<h2 id="holdings">Bestand am {{ holdings.as_of }}</h2>{% if fold %}</summary>{% endif %}
+    {{ as_of_toolbar(holdings, url_for('account_detail', account_id=account.account_id) ~ "#holdings") }}
+    {% if holdings.error %}<p class="error" role="alert">{{ holdings.error }}</p>{% endif %}
+    {{ depot_view(holdings.report_data, holdings.as_of) }}
+    {{ depot_report(holdings.report_data, "instrument", holdings.as_of, "depot-report-holdings", "depot-report-deviations") }}
+    {% if holdings.positions %}
+      <details class="table-fold" id="depot-positions-fold"{% if not fold %} open{% endif %}><summary><h3 id="depot-bookings-heading">{% if holdings.report_data and holdings.report_data.rows %}Stückbestand laut Buchungen{% else %}Wertpapierbestand{% endif %} <small>({{ holdings.positions|length }})</small></h3></summary>
+      <table id="depot-positions">
+        <thead><tr><th>Wertpapier</th><th class="amount">Bestand</th><th>Vollständigkeit</th><th></th></tr></thead>
+        <tbody>
+          {% for row in holdings.positions %}
+            <tr>
+              <td><span class="with-mark">{{ instrument_mark(row.name, row.logo_url) }}{% if row.instrument_url %}<a href="{{ row.instrument_url }}">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}</span></td>
+              <td class="amount{% if row.tone %} amount-{{ row.tone }}{% endif %}">{{ row.value }}{% if row.value != "Unbekannt" %} {{ row.unit }}{% endif %}</td>
+              <td{% if row.flag %} class="check-point"{% endif %}>{{ row.completeness }}</td>
+              <td><a href="{{ row.transactions_url }}">Buchungen</a></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </details>
+    {% elif not holdings.error %}
+      <p id="depot-empty">Kein Bestand zu diesem Stichtag bekannt.</p>
+    {% endif %}
+    {% if holdings.hidden_zero %}<p><small>{{ holdings.hidden_zero }} ausgebuchte Position{% if holdings.hidden_zero != 1 %}en{% endif %} (Bestand 0) ausgeblendet.</small></p>{% endif %}
+    {% if holdings.reference %}
+      <p id="depot-reference">Referenzkonto <a href="{{ holdings.reference.url }}">{{ holdings.reference.name }}</a>:
+        {% set ns = namespace(no_start=not holdings.reference.lines) %}
+        {% for line in holdings.reference.lines %}{% if line.no_start %}{% set ns.no_start = true %}<span class="check-point">Saldo{% if line.unit %} {{ line.unit }}{% endif %} unbekannt</span>{% else %}<span class="amount{% if line.tone %} amount-{{ line.tone }}{% endif %}">{{ line.value }}{% if line.value != "Unbekannt" %} {{ line.unit }}{% endif %}</span>{% if line.flag %} <span class="check-point">({{ line.completeness }})</span>{% endif %}{% endif %}{% if not loop.last %} · {% endif %}{% else %}<span class="check-point">Stand unbekannt</span>{% endfor %}
+      </p>
+      {% if ns.no_start %}<p id="reference-no-start"><small>Für das Referenzkonto ist vor diesem Stichtag kein Ausgangsstand belegt; ohne Eröffnungsbestand bleibt der Saldo unbekannt statt 0, auch wenn Buchungen vorhanden sind. <a href="{{ holdings.reference.opening_url }}">Eröffnungsbestand erfassen</a> (z. B. „Alter Saldo“ aus dem ersten Finanzreport) oder einen späteren Stichtag wählen.</small></p>{% endif %}
+    {% endif %}
+    {% set links = holdings.cash_links %}
+    {% if links %}
+      <section id="cash-links">
+        <details class="table-fold" id="cash-links-fold"{% if linked or links.error %} open{% endif %}><summary><h3>Verknüpfte Geldkonten <small>({{ links.rows|length if links.rows else 0 }})</small></h3></summary>
+        {% if linked %}<p class="notice" role="status">Verknüpfung gespeichert.</p>{% endif %}
+        {% if links.error %}<p class="error" role="alert">{{ links.error }}</p>{% endif %}
+        {% if links.rows %}
+          <table id="cash-link-table">
+            <thead><tr><th>Geldkonto</th><th>Rolle</th><th>Gültig ab</th><th>Gültig bis</th><th>Standard</th><th>Saldo am {{ holdings.as_of }}</th><th></th></tr></thead>
+            <tbody>{% for row in links.rows %}
+              <tr{% if not row.open %} class="inactive"{% endif %}>
+                <td><a href="{{ row.url }}">{{ row.name }}</a></td>
+                <td>{{ row.role }}</td><td>{{ row.valid_from }}</td><td>{{ row.valid_to }}</td>
+                <td>{% if row.default %}{{ status_badge("active", "Standard") }}{% elif row.open %}
+                  <form method="post" action="{{ url_for('save_depot_cash_link', account_id=account.account_id) }}">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+                    <input type="hidden" name="link_id" value="{{ row.link_id }}"><input type="hidden" name="expected_revision" value="{{ row.revision }}">
+                    <input type="hidden" name="cash_account_id" value="{{ row.cash_account_id }}"><input type="hidden" name="role" value="{{ row.role_code }}">
+                    <input type="hidden" name="valid_from" value="{{ row.raw_from or '' }}"><input type="hidden" name="valid_to" value="{{ row.raw_to or '' }}">
+                    <input type="hidden" name="is_default" value="1"><button type="submit" class="secondary">Als Standard</button>
+                  </form>{% else %}–{% endif %}</td>
+                <td>{% for line in row.balances %}{% if line.no_start %}<span class="check-point">unbekannt</span> <a href="{{ row.opening_url }}">Eröffnungsbestand erfassen</a>{% else %}<span class="amount{% if line.tone %} amount-{{ line.tone }}{% endif %}">{{ line.value }}{% if line.value != "Unbekannt" %} {{ line.unit }}{% endif %}</span>{% if line.flag %} <span class="check-point">({{ line.completeness }})</span>{% endif %}{% endif %}{% if not loop.last %} · {% endif %}{% else %}<span class="check-point">Stand unbekannt</span>{% endfor %}</td>
+                <td>{% if row.open %}
+                  <form method="post" action="{{ url_for('close_depot_cash_link', account_id=account.account_id, link_id=row.link_id) }}">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ row.revision }}">
+                    <label>Ende <input type="date" name="valid_to" required></label> <button type="submit" class="secondary">Gültigkeit beenden</button>
+                  </form>{% endif %}</td>
+              </tr>{% endfor %}</tbody>
+          </table>
+        {% else %}<p>Noch kein Geldkonto verknüpft.</p>{% endif %}
+        <form id="cash-link-form" method="post" action="{{ url_for('save_depot_cash_link', account_id=account.account_id) }}">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+          <div class="field"><label for="link-cash">Geldkonto</label><select id="link-cash" name="cash_account_id" required><option value="">Konto wählen</option>{% for value, label in links.options %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select></div>
+          <div class="field"><label for="link-role">Rolle</label><select id="link-role" name="role">{% for value, label in links.roles %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select></div>
+          <div class="field"><label for="link-from">Gültig ab (optional)</label><input id="link-from" type="date" name="valid_from"></div>
+          <label><input type="checkbox" name="is_default" value="1"> Standard für diese Rolle</label>
+          <button type="submit">Verrechnungskonto hinzufügen</button>
+        </form>
+        </details>
+      </section>
+    {% endif %}
+    <p><small>Stände aus dem Bestandsindex; unbekannte Werte werden nicht als 0 angezeigt. Keine Kurse oder Marktwerte.</small></p>
+    {% set history = holdings.history %}
+  {% if history and history.available %}
+    <details class="table-fold" id="history-fold"><summary><h3 id="history">Bestandsverlauf bis {{ holdings.as_of }}{% if history.rows %} <small>({{ history.rows|length }})</small>{% endif %}</h3></summary>
+    {% if history.error %}<p class="error" role="alert">{{ history.error }}</p>{% endif %}
+    {% if history.rows %}
+      <table class="balance-history" id="balance-history">
+        <thead><tr><th>Änderungstag</th><th>Wertpapier</th><th class="amount">Bestand danach</th><th>Vollständigkeit</th></tr></thead>
+        <tbody>{% for row in history.rows %}<tr><td>{{ row.date }}</td><td>{{ row.unit_of }}</td><td class="amount{% if row.tone %} amount-{{ row.tone }}{% endif %}">{{ row.value }}{% if row.value != "Unbekannt" %} {{ row.unit }}{% endif %}</td><td{% if row.flag %} class="check-point"{% endif %}>{{ row.completeness }}</td></tr>{% endfor %}</tbody>
+      </table>
+      <p><small>Nur Tage mit Bestandsänderung, älteste zuerst, direkt aus dem Bestandsindex.</small>{% if history.next_url %} <a id="history-next" href="{{ history.next_url }}">Weitere Änderungstage</a>{% endif %}</p>
+    {% elif not history.error %}
+      <p id="history-empty">Keine Änderungstage bis zu diesem Stichtag.</p>
+    {% endif %}
+    </details>
+  {% endif %}
+    {% if fold %}</details>{% endif %}
+  {% endif %}
+
+  {% if development is defined %}
+    {% macro amt(value) %}{% if value and value.text %}<span class="amount-{{ value.tone }}">{{ value.text }}</span> {{ value.currency }}{% if value.flag %} <small class="check-point">{{ value.flag }}</small>{% endif %}{% elif value %}<span class="muted">unbekannt</span>{% else %}–{% endif %}{% endmacro %}
+    {% if fold %}<details class="section-fold" id="fold-development"{% if fold_open %} open{% endif %}><summary>{% endif %}<h2 id="development">Entwicklung je Jahr</h2>{% if fold %}</summary>{% endif %}
+    {% if development.error %}<p class="error" role="alert">{{ development.error }}</p>{% endif %}
+    {% if development.years %}
+      <div class="table-scroll">
+      <table id="depot-development">
+        <thead><tr><th>Jahr</th><th class="amount">Käufe</th><th class="amount">Verkäufe</th><th class="amount">Sparraten / sonstige</th><th class="amount">Erträge netto</th><th class="amount">Steuern</th><th class="amount">Gebühren</th><th class="amount">Laufende Kosten</th><th class="amount">Geldfluss</th><th class="amount">Marktwert laut Report</th><th class="amount">Veränderung</th></tr></thead>
+        <tbody>
+          {% for row in development.years %}
+            <tr data-year="{{ row.year }}">
+              <td>{{ row.year }}{% if row.currency != "EUR" %} <small>{{ row.currency }}</small>{% endif %}<br><small>{{ row.count }} Vorgänge</small></td>
+              <td class="amount">{{ amt(row.purchases) }}</td>
+              <td class="amount">{{ amt(row.sales) }}</td>
+              <td class="amount">{{ amt(row.other) }}</td>
+              <td class="amount">{{ amt(row.income_net) }}{% if row.income_gross and row.income_gross.text %}<br><small>brutto {{ row.income_gross.text }}{% if row.income_gross.flag %} ({{ row.income_gross.flag }}){% endif %}</small>{% endif %}</td>
+              <td class="amount">{{ amt(row.taxes) }}</td>
+              <td class="amount">{% for fee in row.fees %}<small>{{ fee.label }}</small> {{ amt(fee.amount) }}{% if not loop.last %}<br>{% endif %}{% else %}–{% endfor %}</td>
+              {% if row.reported_costs %}
+              <td class="amount" data-cost-source="report">{{ amt(row.reported_costs) }}<br><small>laut Kostenausweis</small></td>
+              {% else %}
+              <td class="amount" data-cost-source="ter">{{ amt(row.ter) }}{% if row.ter and row.ter.text %}<br><small>TER geschätzt</small>{% endif %}{% if row.ter_missing %}<br><small class="check-point">TER fehlt bei {{ row.ter_missing }}</small>{% endif %}</td>
+              {% endif %}
+              <td class="amount"><strong>{{ amt(row.cash_flow) }}</strong></td>
+              <td class="amount">{{ amt(row.market_value) }}{% if row.market_value_as_of %}<br><small>Report {{ row.market_value_as_of }}</small>{% endif %}</td>
+              <td class="amount">{{ amt(row.change) }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div>
+      <p><small>Vorzeichen wie gebucht (Kauf und Abfluss negativ). Käufe/Verkäufe = Geldbetrag der Abrechnungen; „Sparraten / sonstige“ = übrige Geldbuchungen der Depotvorgänge (z. B. Sparplanraten laut Finanzreport, Entgelte). Geldfluss = alle Geldbuchungen der Depotvorgänge; Steuern und Gebühren sind darin enthalten und hier nur aufgeschlüsselt. Marktwert = Summe laut letztem Finanzreport bis Jahresende; Veränderung nur, wenn Reports dieses und des Vorjahres vorliegen (enthält Zukäufe). Laufende Kosten = Gesamtkosten laut Ex-post-Kostenausweis der Bank für dieses Jahr, sonst TER-Schätzung (gepflegter Satz × Marktwert laut Report, laufendes Jahr anteilig); beides Information, keine Buchung – die Kosten stecken bereits in Kursen, Abrechnungen und Entgelten. Gebühren, die nicht dem Depot zugeordnet sind (z. B. Depotpreis-Lastschrift vom Girokonto), fehlen hier.</small></p>
+      {% if development.ter_missing %}<p id="ter-missing"><small class="check-point">TER noch nicht gepflegt:</small> {% for item in development.ter_missing %}<a href="{{ item.url }}">{{ item.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+    {% elif not development.error %}<p id="development-empty">Noch keine Vorgänge für dieses Depot.</p>{% endif %}
+    {% if fold %}</details>{% endif %}
+  {% endif %}
+
+  {% if delivery_revision is defined %}
+  {% if fold %}<details class="section-fold" id="fold-deliveries"{% if fold_open %} open{% endif %}><summary>{% endif %}<h2 id="deliveries">Ein-/Auslieferungen und Überträge</h2>{% if fold %}</summary>{% endif %}
+  <p>Nachträglich gebuchte Stückbewegungen ohne Geld; in der Performance-Berechnung performanceneutral.</p>
+  {% if delivered %}<p class="notice" role="status">Lieferung gespeichert.</p>{% endif %}
+  {% if deliveries %}
+  <table id="delivery-list">
+    <thead><tr><th>Datum</th><th>Art</th><th>Wertpapier</th><th>Stück</th><th>Gegendepot</th><th>Anschaffungskosten</th><th>Notiz</th><th></th></tr></thead>
+    <tbody>
+    {% for row in deliveries %}
+      <tr>
+        <td>{{ row.date }}</td><td>{{ row.kind }} ({{ row.direction }})</td><td>{{ row.instrument }}</td>
+        <td class="amount">{{ row.quantity }}</td><td>{{ row.counterpart or "–" }}</td>
+        <td>{{ row.cost }}{% if row.uncovered %} <span class="check-point">({{ row.uncovered }} Stück ohne Tranche)</span>{% endif %}</td>
+        <td>{{ row.note or "" }}</td>
+        <td><form method="post" action="{{ url_for('delete_delivery', account_id=account.account_id, delivery_id=row.delivery_id) }}">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="expected_data_revision" value="{{ delivery_revision }}">
+          <button type="submit">Zurücknehmen</button></form></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p id="delivery-empty">Noch keine Lieferungen für dieses Depot.</p>{% endif %}
+  <p><a id="delivery-new" href="{{ url_for('new_delivery', account_id=account.account_id) }}">Ein-/Auslieferung oder Übertrag buchen</a></p>
+  <h3 id="capital-actions">Kapitalmaßnahmen (Fusion, Umtausch)</h3>
+  {% if capital_action_saved %}<p class="notice" role="status">Kapitalmaßnahme gebucht.</p>{% endif %}
+  {% if capital_actions %}
+  <table id="capital-action-list">
+    <thead><tr><th>Stichtag</th><th>Art</th><th>Alt</th><th class="amount">Stück alt</th><th>Neu</th><th class="amount">Stück neu</th><th>Einstand</th><th>Beschreibung</th><th></th></tr></thead>
+    <tbody>
+    {% for row in capital_actions %}
+      <tr>
+        <td>{{ row.date }}</td><td>{{ row.kind }}</td><td>{{ row.source }}</td><td class="amount">{{ row.source_quantity }}</td>
+        <td>{{ row.destination }}</td><td class="amount">{{ row.destination_quantity }}</td>
+        <td>{{ row.covered }} Stück mit Kosten übertragen{% if row.uncovered %}<br><span class="check-point">{{ row.uncovered }} Stück ohne Kaufbeleg (Einstand unbekannt)</span>{% endif %}</td>
+        <td>{{ row.description }}</td>
+        <td>{% if row.blocker %}<small class="muted" title="{{ row.blocker }}">nicht zurücknehmbar: {{ row.blocker }}</small>
+          {% else %}<form method="post" action="{{ url_for('revert_capital_action_route', account_id=account.account_id, event_id=row.event_id) }}"
+                data-confirm="Kapitalmaßnahme vom {{ row.date }} zurücknehmen? Bestände und Tranchen werden auf den Stand davor gesetzt.">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="expected_data_revision" value="{{ capital_action_revision }}">
+          <button type="submit">Zurücknehmen</button></form>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p id="capital-action-empty">Noch keine Kapitalmaßnahmen für dieses Depot.</p>{% endif %}
+  {% if capital_action_suggestions %}
+  <details class="table-fold" id="capital-action-suggestions"{% if not capital_actions %} open{% endif %}>
+    <summary><span class="table-fold-title">Erkannte Wechsel aus Reports ({{ capital_action_suggestions|length }})</span></summary>
+    <p><small>Zwischen zwei aufeinanderfolgenden vollständigen Reports verschwindet ein Wertpapier und ein anderes erscheint mit derselben Stückzahl.
+      Das spricht für eine Fusion oder einen Umtausch, ist aber nur ein Vorschlag: „Erfassen“ öffnet die vorbelegte Maske, gebucht wird erst nach Prüfung.
+      Erkannt wird nur das Verhältnis 1:1.</small></p>
+    <table id="capital-action-suggestion-list">
+      <thead><tr><th>Reports</th><th>Alt</th><th>Neu</th><th class="amount">Stück</th><th>Hinweis</th><th></th></tr></thead>
+      <tbody>{% for row in capital_action_suggestions %}
+        <tr><td>{{ row.period }}</td><td>{{ row.source }}</td><td>{{ row.destination }}</td><td class="amount">{{ row.quantity }}</td>
+          <td>{% for warning in row.warnings %}<span class="check-point">{{ warning }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
+          <td><a href="{{ row.url }}">Erfassen</a></td></tr>
+      {% endfor %}</tbody>
+    </table>
+  </details>
+  {% endif %}
+  {% if open_document_capital_actions %}
+  <details class="table-fold" id="open-document-capital-actions" open>
+    <summary><span class="table-fold-title">Offene Kapitalmaßnahme-Belege ({{ open_document_capital_actions|length }})</span></summary>
+    <p><small>Diese übernommenen Belege wurden noch nicht gebucht. Der Grund zeigt, welche Zuordnung oder Bestandsangabe noch fehlt.</small></p>
+    <table id="open-document-capital-action-list">
+      <thead><tr><th>Datum</th><th>Art</th><th>ISIN</th><th class="amount">Stücke</th><th>Verhältnis</th><th>Referenz</th><th>Status</th><th>Beleg</th></tr></thead>
+      <tbody>{% for row in open_document_capital_actions %}
+        <tr><td>{{ row.date }}</td><td>{{ row.kind }}</td><td>{{ row.isin }}</td><td class="amount">{{ row.quantity }}</td>
+          <td>{{ row.ratio or "–" }}</td><td>{{ row.reference or "–" }}</td><td><span class="check-point">{{ row.note }}</span></td>
+          <td>{% if row.url %}<a href="{{ row.url }}">Öffnen</a>{% else %}–{% endif %}</td></tr>
+      {% endfor %}</tbody>
+    </table>
+  </details>
+  {% endif %}
+  <p><a id="capital-action-new" href="{{ url_for('new_capital_action', account_id=account.account_id) }}">Fusion oder Umtausch buchen</a></p>
+  {% if transfer_legs %}
+  <details class="table-fold" id="transfer-legs">
+    <summary><span class="table-fold-title">Übertragsbelege ({{ transfer_legs|length }}{% if transfer_legs_open %}, {{ transfer_legs_open }} offen{% endif %})</span></summary>
+    <p><small>Belegte Ein- und Ausgänge aus Übertragsbelegen. Ausgang und Eingang mit gleicher ISIN und Stückzahl (höchstens {{ transfer_window }} Tage Abstand) werden zu einem Übertrag verbunden; offene Belege buchen nichts.</small></p>
+    <table id="transfer-leg-list">
+      <thead><tr><th>Datum</th><th>Richtung</th><th>ISIN</th><th class="amount">Stück</th><th>Gegendepot</th><th>Referenz</th><th>Status</th></tr></thead>
+      <tbody>{% for leg in transfer_legs %}
+        <tr><td>{{ leg.date }}</td><td>{{ leg.direction }}</td><td>{{ leg.isin }}</td><td class="amount">{{ leg.quantity }}</td>
+          <td>{{ leg.counterpart or "–" }}</td><td>{{ leg.reference or "–" }}</td>
+          <td>{% if leg.paired %}verbunden{% else %}<span class="check-point">offen</span>: {{ leg.note }}{% endif %}</td></tr>
+      {% endfor %}</tbody>
+    </table>
+    {% if transfer_legs_open %}<form method="post" action="{{ url_for('pair_transfer_legs_route', account_id=account.account_id) }}">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="secondary">Offene Übertragsbelege erneut paaren</button></form>{% endif %}
+  </details>
+  {% endif %}
+  {% if fold %}</details>{% endif %}
+  {% endif %}
+
+  {% if fold %}<details class="section-fold" id="fold-opening"{% if fold_open %} open{% endif %}><summary>{% endif %}<h2 id="opening">Eröffnungsbestand erfassen</h2>{% if fold %}</summary>{% endif %}
+  <p>Ein expliziter Startbestand zum Stichtag – keine erfundene Kauf- oder Gegenbuchung. Frühere Historie gilt damit nicht als belegt.</p>
+  <form id="opening-form" method="post" action="{{ url_for('record_opening', account_id=account.account_id) }}">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="opening_id" value="{{ opening.opening_id }}">
+    <div class="field"><label for="opening-date">Stichtag</label><input id="opening-date" type="date" name="effective_date" value="{{ opening.effective_date }}" required></div>
+    {% if kind == "cash" %}
+      <div class="field"><label for="opening-amount">Betrag ({{ account_currency }})</label><input id="opening-amount" name="amount" value="{{ opening.amount }}" inputmode="decimal" required placeholder="z. B. 1234,56"></div>
+    {% else %}
+      <div class="field"><label for="opening-instrument">Instrument</label>
+        <select id="opening-instrument" name="instrument_id" required>
+          <option value="">bitte wählen</option>
+          {% for value, label in instruments %}<option value="{{ value }}"{% if value == opening.instrument_id %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select></div>
+      <div class="field"><label for="opening-quantity">Stückzahl</label><input id="opening-quantity" name="quantity" value="{{ opening.quantity }}" inputmode="decimal" required></div>
+      <div class="field"><label for="opening-acquired">Anschaffungsdatum (optional)</label><input id="opening-acquired" type="date" name="acquired_on" value="{{ opening.acquired_on }}"></div>
+      <div class="field"><label for="opening-cost">Anschaffungskosten gesamt (optional)</label><input id="opening-cost" name="acquisition_cost" value="{{ opening.acquisition_cost }}" inputmode="decimal" placeholder="leer = unbekannt"></div>
+      <div class="field"><label for="opening-cost-currency">Kostenwährung</label><input id="opening-cost-currency" name="cost_currency" value="{{ opening.cost_currency or 'EUR' }}" maxlength="3"></div>
+      {% if not instruments %}<p class="warning">Noch keine Instrumente vorhanden. <a href="{{ url_for('instruments_page') }}">Instrument anlegen</a></p>{% endif %}
+    {% endif %}
+    <div class="field"><label for="opening-note">Notiz (optional)</label><input id="opening-note" name="note" value="{{ opening.note }}" maxlength="500"></div>
+    <button type="submit">Eröffnungsbestand speichern</button>
+  </form>
+  {% if fold %}</details>{% endif %}
+
+  {% if renamed %}<p class="notice" role="status">Konto umbenannt.</p>{% endif %}
+  {% if fold %}<details class="section-fold" id="fold-rename"{% if fold_open %} open{% endif %}><summary>{% endif %}<h2 id="rename">Konto umbenennen</h2>{% if fold %}</summary>{% endif %}
+  <form id="rename-form" method="post" action="{{ url_for('rename_account', account_id=account.account_id) }}">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="expected_revision" value="{{ account.revision }}">
+    <div class="field"><label for="rename-name">Neuer Name</label><input id="rename-name" name="name" value="{{ account.name }}" required maxlength="200"></div>
+    <button type="submit">Umbenennen</button>
+  </form>
+  {% if fold %}</details>{% endif %}
+
+  {% if fold %}<details class="section-fold" id="fold-delete"{% if fold_open %} open{% endif %}><summary>{% endif %}<h2 id="delete">Konto endgültig löschen</h2>{% if fold %}</summary>{% endif %}
+  <form id="delete-account-form" method="post" action="{{ url_for('delete_account', account_id=account.account_id) }}">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="expected_revision" value="{{ account.revision }}">
+    <p><small>Nur möglich, wenn das Konto nie verwendet wurde (keine Buchungen, Eröffnungsbestände oder Verknüpfungen). Sonst lehnt V10 ab; dann deaktivieren.</small></p>
+    <label><input type="checkbox" name="confirm" value="1" required> Konto „{{ account.name }}“ endgültig löschen – das lässt sich nicht rückgängig machen.</label>
+    <button type="submit" class="danger">Endgültig löschen</button>
+  </form>
+  {% if fold %}</details>{% endif %}
+
+  {% if account.active %}
+    {% if fold %}<details class="section-fold" id="fold-deactivate"{% if fold_open %} open{% endif %}><summary>{% endif %}<h2 id="deactivate">Konto deaktivieren</h2>{% if fold %}</summary>{% endif %}
+    <form id="deactivate-form" method="post" action="{{ url_for('deactivate_account', account_id=account.account_id) }}">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="expected_revision" value="{{ account.revision }}">
+      <label><input type="checkbox" name="confirm" value="1" required> Konto deaktivieren – es wird nicht gelöscht, bleibt mit allen Buchungen lesbar und durchsuchbar.</label>
+      <button type="submit">Deaktivieren</button>
+    </form>
+    {% if fold %}</details>{% endif %}
+  {% endif %}
+
+  {% if timeline is defined %}
+  {% if fold %}<details class="section-fold" id="fold-timeline"{% if fold_open %} open{% endif %}><summary>{% endif %}<h2 id="timeline">Zeitleiste{% if timeline.rows is not none %} <small>({{ timeline.total }})</small>{% endif %}</h2>{% if fold %}</summary>{% endif %}
+  <form method="get" action="{{ url_for('account_detail', account_id=account.account_id) }}#timeline" class="inline-form" id="timeline-filter">
+    {% if request.args.get('date') %}<input type="hidden" name="date" value="{{ request.args.get('date') }}">{% endif %}
+    <label>Art <select name="activity">{% for key, label in timeline.filters %}<option value="{{ key }}"{% if key == timeline.filter %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+    <button type="submit" class="secondary">Filtern</button>
+  </form>
+  {% if timeline.error %}<p class="error" role="alert">{{ timeline.error }}</p>{% endif %}
+  {% if timeline.rows %}
+    <table id="booking-list" class="instrument-activities">
+      <thead><tr><th>Datum</th><th>Art</th><th>Wertpapier</th><th class="amount">Stück</th><th class="amount">Kurs je Stück</th><th class="amount">Betrag</th><th class="amount">Gebühren</th><th class="amount">Steuern</th><th>Belege</th></tr></thead>
+      <tbody>
+        {% for row in timeline.rows %}
+          <tr data-kind="{{ row.kind_code }}">
+            <td>{{ row.date }}</td>
+            <td>{{ row.kind }}{% if row.incomplete %}<br><small class="check-point">{{ row.completeness }}</small>{% endif %}</td>
+            <td>{% if row.instrument %}<a href="{{ row.instrument_url }}">{{ row.instrument }}</a>{% else %}–{% endif %}{% if row.cash_account != "–" %}<br><small>{{ row.cash_account }}</small>{% endif %}</td>
+            <td class="amount{% if row.quantity_tone %} amount-{{ row.quantity_tone }}{% endif %}">{{ row.quantity or "–" }}</td>
+            <td class="amount">{% if row.unit_price %}<span{% if row.unit_price.title %} title="{{ row.unit_price.title }}"{% endif %}>{{ row.unit_price.text }}</span> {{ row.unit_price.currency }} <small>{{ row.unit_price_source }}</small>{% else %}–{% endif %}</td>
+            <td class="amount">{% if row.amount %}<span class="amount-{{ row.amount.tone }}">{{ row.amount.text }}</span> {{ row.amount.currency }}{% else %}–{% endif %}{% if row.gross %}<br><small>brutto {{ row.gross.text }} {{ row.gross.currency }}</small>{% endif %}</td>
+            <td class="amount">{% if row.fees %}{{ row.fees }} {{ row.currency }}{% else %}–{% endif %}</td>
+            <td class="amount">{% if row.taxes %}{{ row.taxes }} {{ row.currency }}{% else %}–{% endif %}</td>
+            <td><a href="{{ url_for('transaction_detail', event_id=row.event_id) }}">Details</a>{% if row.documents %} <small>({{ row.documents }} Beleg{% if row.documents != 1 %}e{% endif %})</small>{% endif %}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% if timeline.next %}<p><a id="next-page" data-more-for="booking-list" href="{{ timeline.next }}">Weitere Vorgänge</a></p>{% endif %}
+    <p><small>Alle Vorgänge des Depots, neueste zuerst: Käufe, Verkäufe, Erträge mit Steuern, Entgelte und Sparraten mit Wertpapierzuordnung. Kurs je Stück aus Betrag und belegten Gebühren/Steuern (Kern).</small></p>
+  {% elif timeline.rows is not none and not timeline.error %}
+    <p id="timeline-empty">Keine Vorgänge{% if timeline.filter %} dieser Art{% endif %} in diesem Depot.</p>
+  {% endif %}
+  {% if fold %}</details>{% endif %}
+  {% else %}
+  <h2>Buchungen</h2>
+  {% if notice %}<p class="warning" role="status">{{ notice }}</p>{% endif %}
+  {% if error %}<p class="error" role="alert">{{ error }} <a href="{{ url_for('account_detail', account_id=account.account_id) }}">Neu laden</a></p>{% endif %}
+  {% if bookings is not none %}
+    {% if bookings %}
+      <p>Sortiert nach Buchungsdatum, neueste zuerst.{% if is_continuation %} Fortsetzung – <a href="{{ url_for('account_detail', account_id=account.account_id) }}">zum Anfang</a>.{% endif %}</p>
+      <table id="booking-list">
+        <thead><tr><th>Datum</th><th>Art</th><th>Beschreibung</th><th class="amount">Betrag</th></tr></thead>
+        <tbody>
+          {% for booking in bookings %}
+            <tr{% if not booking.active %} class="inactive"{% endif %}>
+              <td>{{ booking.date }}</td>
+              <td>{{ booking.kind }}</td>
+              <td>{{ booking.description }}</td>
+              <td class="amount{% if booking.tone %} amount-{{ booking.tone }}{% endif %}">{{ booking.amount }} {{ booking.currency }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% if next_cursor %}<p><a id="next-page" data-more-for="booking-list" href="{{ url_for('account_detail', account_id=account.account_id, cursor=next_cursor) }}">Weitere Buchungen</a></p>{% endif %}
+    {% else %}
+      {{ empty_state("Keine Buchungen für dieses Konto.", url_for('index'), "Beleg importieren") }}
+    {% endif %}
+  {% endif %}
+  {% endif %}
+{% endblock %}

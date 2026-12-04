@@ -1,0 +1,403 @@
+"""Parserauftrag 4.60: Baader-Perioden-Kontoauszug bucht das Verrechnungskonto; die Wertpapierabrechnung ergänzt die
+Kaufbuchung als Zweitbeleg und bringt Stücke und Anschaffungstranche. Synthetische Belege, keine echten Daten."""
+from dataclasses import replace
+from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from portman_v10.application.contracts import (
+    AccountIdentifier, AccountInput, AssignDocument, CommitImport, DocumentUpload, ExecuteRollback, ImportStart, InstrumentInput,
+    OpeningBalanceInput, ResolveUnknownQuantities, RollbackSelection, UnknownQuantityEntry,
+)
+from portman_v10.domain.values import ExactValue
+from portman_v10.infrastructure.import_workflow import ImportWorkflow
+from portman_v10.infrastructure.sqlite_store import SQLiteStore
+from synthetic_pdf import make_text_pdf
+
+STATEMENT = """Baader Bank AG Musterstraße 1 85716 Unterschleißheim
+Konto-Nr.: 1234567005
+IBAN: DE00 7003 3100 1234 5670 05
+Perioden-Kontoauszug: EUR-Konto
+Periodenauszugs-Nr. 026001
+Erläuterungen
+Buchungstag
+Valuta
+Gutschrift
+100,00
+Belastung
+in EUR
+in EUR
+Kontostand in EUR am 31.05.2026
+01.06.2026
+01.06.2026
+250,00
+Gutschrift
+Max Muster
+Einlage
+Vorgangs-Nr.: 900000001
+02.06.2026
+04.06.2026
+Kauf
+120,00
+-
+BASF SE NA O.N.
+ISIN DE000BASF111
+STK 2
+Vorgangs-Nr.: WWUM 00000012345
+Kontostand in EUR am 30.06.2026
+230,00
+Seite 1/1
+"""
+DAILY = STATEMENT.replace("Perioden-Kontoauszug", "Tageskontoauszug")
+TRADE = """Baader Bank AG
+Depot-Nr.: 1234567001
+Referenz-Nr.: 55555
+Wertpapierabrechnung: Kauf
+ISIN: DE000BASF111 WKN: BASF11
+STK 2  BASF SE  EUR 60,00
+Kurswert EUR 120,00
+Zu Lasten Konto 1234567005 Valuta: 04.06.2026 EUR 120,00
+Details zur Ausführung:
+Handelsdatum Handelsuhrzeit
+02.06.2026 10:00:00
+Verwahrart: Girosammelverwahrung
+"""
+
+
+ZERO_SALE = (TRADE.replace("Wertpapierabrechnung: Kauf", "Wertpapierabrechnung: Verkauf")
+             .replace("STK 2  BASF SE  EUR 60,00", "STK 0,001  BASF SE  EUR 50,00")
+             .replace("Kurswert EUR 120,00", "Kurswert EUR 0,05\nMindermengenzuschlag Finanzen.net EUR 0,05")
+             .replace("Zu Lasten Konto 1234567005 Valuta: 04.06.2026 EUR 120,00", "Zu Gunsten Konto 1234567005 Valuta: 04.06.2026 EUR 0,00"))
+INCOME_STATEMENT = """Baader Bank AG Musterstraße 1 85716 Unterschleißheim
+Konto-Nr.: 1234567005
+IBAN: DE00 7003 3100 1234 5670 05
+Perioden-Kontoauszug: EUR-Konto
+Periodenauszugs-Nr. 026002
+Erläuterungen
+Buchungstag
+Valuta
+Gutschrift
+100,00
+Belastung
+in EUR
+in EUR
+Kontostand in EUR am 31.05.2026
+18.05.2026 Coupons/Dividende 15.05.2026 1,70
+MUS INC.
+ISIN US0378331005
+STK 10
+Vorgangs-Nr.: WWEK 00000001
+26.05.2026 Storno Coupons/Dividende 15.05.2026 1,70 - MUSTER INC.
+ISIN
+STK 10
+Vorgangs-Nr.: WWEK 00000002
+Kontostand in EUR am 30.06.2026
+100,00
+Seite 1/1
+""".replace("31.05.2026", "30.04.2026")
+
+
+def baader_income(storno=False):
+    return ("Baader Bank\nDepot-Nr.: 1234567001\nDividendenabrechnung" + (" STORNO" if storno else "") + "\n"
+            "Referenz-Nr.: " + ("555112" if storno else "555111") + "\nNominale ISIN: US0378331005 WKN: 865985 Ausschüttung\n"
+            "STK 10,000 Muster Inc.\nQuellensteuer EUR 0,30\nZahltag: 15.05.2026\n"
+            "Zu Gunsten Konto 1234567005 Valuta: 15.05.2026 EUR 1,70\n")
+
+
+SPLIT_NOTICE = """Baader Bank AG
+Depot-Nr.: 1234567001
+Referenz-Nr.: 580000001
+Buchungsanzeige
+Split
+Ausbuchung aus Depot 1234567001 per 10.06.2026
+Nominale ISIN: DE000BASF111 WKN: BASF11
+STK 1,75 BASF SE
+Einbuchung in Depot 1234567001 per 10.06.2026
+Nominale ISIN: DE000BASF111 WKN: BASF11
+STK 17,50 BASF SE
+Verhältnis: 1 : 10
+"""
+BONUS_NOTICE = """Baader Bank AG
+Depot-Nr.: 1234567001
+Referenz-Nr.: 790000001
+Buchungsanzeige
+KapitalveränderungBonusaktien
+Ex-Tag: 10.06.2026
+Nominale ISIN: WKN:A0M4W9
+STK 7 Muster Co. Ltd.
+EinbuchunginDepot1234567001per10.06.2026
+Nominale ISIN: WKN:A0M4W9
+STK 8,40 Muster Co. Ltd.
+Verhältnis: 10:12
+"""
+
+
+@patch("portman_v10.infrastructure.document_storage.os.link",
+       side_effect=lambda source, destination: Path(destination).write_bytes(Path(source).read_bytes()))
+class BaaderStatementTest(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.store = SQLiteStore(root / "v10.sqlite")
+        self.store.migrate()
+        self.cash = self.store.save_account(AccountInput(
+            "Baader Verrechnungskonto", "cash", "settlement", "Baader Bank", currency="EUR",
+            identifiers=(AccountIdentifier("account_number", "baader bank", "1234567005"),)), None)
+        self.depot = self.store.save_account(AccountInput(
+            "Baader Depot", "position", "depot", "Baader Bank", reference_account_id=self.cash.account_id,
+            identifiers=(AccountIdentifier("depot_number", "baader bank", "1234567001"),)), None)
+        self.instrument = self.store.save_instrument(InstrumentInput("BASF SE", "stock", isin="DE000BASF111"), None)
+        self.store.record_opening(OpeningBalanceInput("baader-opening", self.cash.account_id, date(2026, 5, 31), "EUR", ExactValue("100")))
+        self.workflow = ImportWorkflow(self.store, root)
+        self.addCleanup(self.workflow.close)
+
+    def _import(self, name, text):
+        uploaded = self.workflow.upload_document(DocumentUpload(name, make_text_pdf(text)))
+        job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 30)
+        return job, self.workflow.get_import_preview(job.import_id), self.workflow.get_import_review_state(job.import_id)
+
+    def _query(self, sql, *args):
+        connection = self.store.connect()
+        try:
+            return [tuple(row) for row in connection.execute(sql, args)]
+        finally:
+            connection.close()
+
+    def test_period_statement_books_rows_and_trade_note_completes_purchase_with_lot(self, _link):
+        job, preview, review = self._import("baader-periode.pdf", STATEMENT)
+        rows = [item for item in preview.items if item.kind == "CASH_BOOKING"]
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(item.movements[0].account_id == self.cash.account_id for item in rows))
+        self.assertTrue(review.commit_ready, [(s.blocker_code, s.blocker_message) for s in review.items])
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "baader-periode"))
+        # Endsaldo laut Auszug: 100 + 250 - 120 = 230.
+        line = next(line for line in self.workflow.get_overview(date(2026, 6, 30), (self.cash.account_id,)).lines if line.instrument_id is None)
+        self.assertEqual(line.value.text, "230")
+        job, preview, review = self._import("baader-kauf.pdf", TRADE)
+        state = review.items[0]
+        self.assertEqual(state.automatic_action, "link", (state.blocker_code, state.blocker_message))
+        report = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "baader-kauf"))
+        self.assertEqual((report.created_event_ids, len(report.linked_event_ids)), ((), 1))
+        self.assertEqual(self._query("SELECT kind FROM events WHERE event_id=?", report.linked_event_ids[0]), [("BUY",)])
+        self.assertEqual(self._query("SELECT original_quantity_decimal,original_cost_decimal,fee_decimal FROM acquisition_lots "
+                                     "WHERE account_id=?", self.depot.account_id), [("2", "120", "0")])
+
+    def test_daily_statement_is_information_without_bookings(self, _link):
+        job, preview, _review = self._import("baader-tag.pdf", DAILY)
+        self.assertEqual(preview.documents[0].handler_id, "tageskontoauszug")
+        self.assertFalse(any(item.movements for item in preview.items))
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "baader-tag"))
+        self.assertEqual(self._query("SELECT count(*) FROM events WHERE kind='CASH_BOOKING'"), [(0,)])
+
+
+    def _holding(self, day, instrument):
+        items = [item for item in self.workflow.get_depot_holdings(day, (self.depot.account_id,)).items
+                 if item.instrument_id == instrument.instrument_id]
+        return SQLiteStore._rational_decimal_text(items[0].current_quantity) if items and items[0].current_quantity is not None else None
+
+    def test_split_and_wkn_only_bonus_shares_are_booked_over_known_holding_4_61(self, _link):
+        """Parserauftrag 4.61: Baader-Buchungsanzeigen; die Bonusaktien-Anzeige nennt nur die WKN."""
+        bonus = self.store.save_instrument(InstrumentInput("Muster Co. Ltd.", "stock", isin="CNE000000001", wkn="A0M4W9"), None)
+        for opening_id, instrument, quantity in (("split-bestand", self.instrument, "1.75"), ("bonus-bestand", bonus, "7")):
+            self.store.record_opening(OpeningBalanceInput(opening_id, self.depot.account_id, date(2026, 5, 31),
+                                                          instrument_id=instrument.instrument_id, quantity=ExactValue(quantity)))
+        # Zwei Einbuchungen am selben Tag (BYD: 10:12 und 10:8) beziehen sich beide auf den Bestand vor dem Tag.
+        bonus_two = BONUS_NOTICE.replace("790000001", "790000002").replace("8,40", "5,60").replace("10:12", "10:8")
+        for name, text in (("split.pdf", SPLIT_NOTICE), ("bonus.pdf", BONUS_NOTICE), ("bonus-2.pdf", bonus_two)):
+            job, preview, _review = self._import(name, text)
+            self.assertEqual([item.review_status for item in preview.items], ["information"])
+            self.workflow.commit_import(CommitImport(job.import_id, preview.revision, name))
+        self.assertEqual(self._holding(date(2026, 6, 9), self.instrument), "1.75")
+        self.assertEqual(self._holding(date(2026, 6, 10), self.instrument), "17.5")
+        self.assertEqual(self._holding(date(2026, 6, 10), bonus), "21")
+        self.assertEqual(self._query("SELECT count(*) FROM document_corporate_actions WHERE event_id IS NULL"), [(0,)])
+
+
+    def test_dividend_links_to_statement_row_and_storno_links_original_and_debit_4_61(self, _link):
+        """Nutzerentscheidung 24. November 2026: Baader-Dividende und -Storno an die Buchungen des Periodenauszugs."""
+        self.store.save_instrument(InstrumentInput("Muster Inc.", "stock", isin="US0378331005"), None)
+        job, preview, review = self._import("baader-periode-ertrag.pdf", INCOME_STATEMENT)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "periode-ertrag"))
+        job, preview, review = self._import("baader-dividende.pdf", baader_income())
+        self.assertEqual(review.items[0].automatic_action, "link", (review.items[0].blocker_code, review.items[0].blocker_message))
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "dividende"))
+        self.assertEqual(self._query("SELECT kind,booking_date FROM events WHERE kind='DIVIDEND'"), [("DIVIDEND", "2026-05-18")])
+        job, preview, review = self._import("baader-storno.pdf", baader_income(storno=True))
+        item = preview.items[0]
+        targets = self.store.dividend_reversal_targets(item)
+        self.assertEqual(len(targets), 1)
+        self.assertEqual(review.items[0].blocker_code, "REVERSAL_LINK_REQUIRED")
+        from portman_v10.application.contracts import ConflictDecision
+        preview = self.workflow.resolve_import_item(job.import_id, ConflictDecision(
+            item.candidate_id, "link", target_id=targets[0].original_event_id, candidate_revision=item.revision,
+            related_event_id=targets[0].cash_event_id), preview.revision)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "storno"))
+        self.assertEqual(self._query("SELECT count(*) FROM dividend_reversal_links"), [(1,)])
+        line = next(line for line in self.workflow.get_overview(date(2026, 6, 30), (self.cash.account_id,)).lines if line.instrument_id is None)
+        self.assertEqual(line.value.text, "100")
+
+
+    def test_storno_debit_needs_original_value_date_behind_coupons_dividende_n1(self, _link):
+        """Prüfbefund N1: Ohne ISIN im Auszugstext belegt nur die Valuta hinter „Storno Coupons/Dividende“ den Bezug;
+        dasselbe Datum an anderer Stelle der Zeile genügt nicht."""
+        self.store.save_instrument(InstrumentInput("Muster Inc.", "stock", isin="US0378331005"), None)
+        other_valuta = INCOME_STATEMENT.replace("26.05.2026 Storno Coupons/Dividende 15.05.2026 1,70 - MUSTER INC.",
+                                                "26.05.2026 Storno Coupons/Dividende 14.05.2026 1,70 - MUSTER INC. EX 15.05.2026")
+        for name, text in (("periode-ertrag.pdf", other_valuta), ("dividende.pdf", baader_income())):
+            job, preview, _review = self._import(name, text)
+            self.workflow.commit_import(CommitImport(job.import_id, preview.revision, name))
+        job, preview, _review = self._import("storno.pdf", baader_income(storno=True))
+        self.assertEqual(self.store.dividend_reversal_targets(preview.items[0]), ())
+
+    def test_wkn_lookup_ignores_case_and_non_standard_identifiers_n4(self, _link):
+        """Prüfbefund N4: WKN-Suche wie die ISIN-Suche – nur Standardkennung, ohne Groß-/Kleinschreibung."""
+        from portman_v10.infrastructure.document_actions import _instrument_by_isin_or_wkn
+        bonus = self.store.save_instrument(InstrumentInput("Muster Co. Ltd.", "stock", isin="CNE000000001", wkn="A0M4W9"), None)
+        connection = self.store.connect()
+        try:
+            connection.execute(
+                "INSERT INTO instrument_identifiers(identifier_id,instrument_id,provider,identifier_type,context,value) "
+                "VALUES('fremd-wkn',?,'instrument','wkn','boerse','A0M4W9')", (self.instrument.instrument_id,))
+            self.assertEqual(_instrument_by_isin_or_wkn(connection, "a0m4w9"), (bonus.instrument_id, None))
+        finally:
+            connection.close()
+
+    def test_purchase_without_unique_debit_gets_lot_with_unknown_cost_n5(self, _link):
+        """Prüfbefund N5: Ohne eindeutige Belastung entsteht die Tranche mit unbekanntem Einstand statt gar keiner."""
+        from types import SimpleNamespace
+        self.store.record_opening(OpeningBalanceInput("kaufbestand", self.depot.account_id, date(2026, 6, 2),
+                                                      instrument_id=self.instrument.instrument_id, quantity=ExactValue("2")))
+        position_id, = self._query("SELECT position_id FROM positions WHERE account_id=? AND instrument_id=?",
+                                   self.depot.account_id, self.instrument.instrument_id)[0]
+        quantity = SimpleNamespace(instrument_id=self.instrument.instrument_id, account_id=self.depot.account_id,
+                                   amount=ExactValue("2"), date=date(2026, 6, 2))
+        with self.store.transaction() as connection:
+            self.store._insert_purchase_lot(connection, SimpleNamespace(components=()), quantity, position_id, None, None)
+        self.assertEqual(self._query("SELECT original_quantity_decimal,acquired_on,original_cost_decimal,fee_decimal "
+                                     "FROM acquisition_lots WHERE origin_position_id=?", position_id),
+                         [("2", "2026-06-02", None, None)])
+
+    def test_zero_total_sale_books_only_the_quantity_4_61(self, _link):
+        """Nutzerentscheidung 24. November 2026: Verkauf 0,001 Stück, Kurswert = Mindermengenzuschlag, Total 0,00 EUR."""
+        self.store.record_opening(OpeningBalanceInput("bestand", self.depot.account_id, date(2026, 5, 31),
+                                                      instrument_id=self.instrument.instrument_id, quantity=ExactValue("1")))
+        text = (TRADE.replace("Wertpapierabrechnung: Kauf", "Wertpapierabrechnung: Verkauf").replace("STK 2  BASF SE  EUR 60,00", "STK 0,001  BASF SE  EUR 50,00")
+                .replace("Kurswert EUR 120,00", "Kurswert EUR 0,05\nMindermengenzuschlag Finanzen.net EUR 0,05")
+                .replace("Zu Lasten Konto 1234567005 Valuta: 04.06.2026 EUR 120,00", "Zu Gunsten Konto 1234567005 Valuta: 04.06.2026 EUR 0,00"))
+        job, preview, review = self._import("baader-nullverkauf.pdf", text)
+        item = preview.items[0]
+        self.assertEqual([(m.movement_type, m.amount.text) for m in item.movements], [("quantity", "-0.001")])
+        # Zweitbelegart: keine Automatik, aber ausdrücklich annehmbar (kein Ablegen als offener Beleg).
+        self.assertEqual((item.review_status, review.items[0].allowed_actions), ("complete_candidate", ("ignore", "accept")))
+        from portman_v10.application.contracts import ConflictDecision
+        preview = self.workflow.resolve_import_item(job.import_id, ConflictDecision(item.candidate_id, "accept", candidate_revision=item.revision),
+                                                    preview.revision)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "nullverkauf"))
+        self.assertEqual(self._holding(date(2026, 6, 4), self.instrument), "0.999")
+        self.assertEqual(self._query("SELECT count(*) FROM positions p JOIN events e USING(event_id) WHERE e.kind='SELL' AND p.currency IS NOT NULL"), [(0,)])
+
+
+    def test_zero_total_sale_imported_twice_is_a_duplicate_and_flag_is_required_4_61(self, _link):
+        """Prüfbefunde H2/M1 (25. November 2026): zweite Kopie mit anderen Bytes bucht nicht doppelt; ohne belegtes
+        Total 0,00 bleibt eine Baader-Abrechnung ohne Geld nur als Zweitbeleg zulässig."""
+        from portman_v10.application.contracts import ConflictDecision
+        from portman_v10.infrastructure.sqlite_store import _is_zero_total_trade
+        self.store.record_opening(OpeningBalanceInput("bestand", self.depot.account_id, date(2026, 5, 31),
+                                                      instrument_id=self.instrument.instrument_id, quantity=ExactValue("1")))
+        job, preview, _review = self._import("nullverkauf-a.pdf", ZERO_SALE)
+        item = preview.items[0]
+        self.assertTrue(_is_zero_total_trade(item))
+        preview = self.workflow.resolve_import_item(job.import_id, ConflictDecision(item.candidate_id, "accept", candidate_revision=item.revision),
+                                                    preview.revision)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "a"))
+        job, preview, review = self._import("nullverkauf-b.pdf", ZERO_SALE + "Seite 1/1\n")
+        self.assertNotIn("accept", review.items[0].allowed_actions, [c.message for c in preview.items[0].conflicts])
+        self.assertEqual(self._holding(date(2026, 6, 4), self.instrument), "0.999")
+        unflagged = replace(item, references=tuple(value for value in item.references if value[0] != "zero_total_trade"))
+        self.assertFalse(_is_zero_total_trade(unflagged))
+
+
+    def test_same_day_bonus_stays_open_when_holding_also_changed_by_a_trade_4_61(self, _link):
+        """Prüfbefund M2 (25. November 2026): Kauf am Stichtag würde mitskaliert – Einbuchung bleibt offen."""
+        basf = self.store.get_instrument(self.instrument.instrument_id)
+        self.store.save_instrument(InstrumentInput(basf.name, basf.asset_type, basf.isin, "BASF11", basf.instrument_id), basf.revision)
+        self.store.record_opening(OpeningBalanceInput("vortag", self.depot.account_id, date(2026, 5, 31),
+                                                      instrument_id=self.instrument.instrument_id, quantity=ExactValue("7")))
+        statement = STATEMENT.replace("02.06.2026\n04.06.2026\nKauf", "10.06.2026\n12.06.2026\nKauf")
+        trade = TRADE.replace("Valuta: 04.06.2026", "Valuta: 12.06.2026").replace("02.06.2026 10:00:00", "10.06.2026 10:00:00")
+        bonus = BONUS_NOTICE.replace("WKN:A0M4W9", "WKN:BASF11").replace("STK 7 ", "STK 7 ")
+        for name, text in (("periode.pdf", statement), ("kauf.pdf", trade), ("bonus.pdf", bonus)):
+            job, preview, _review = self._import(name, text)
+            self.workflow.commit_import(CommitImport(job.import_id, preview.revision, name))
+        self.assertEqual(self._holding(date(2026, 6, 10), self.instrument), "9")
+        notes = self._query("SELECT status_note FROM document_corporate_actions WHERE event_id IS NULL")
+        self.assertEqual(len(notes), 1)
+        self.assertIn("nicht nur durch Kapitalmaßnahmen", notes[0][0])
+
+    def test_trade_before_statement_is_parked_and_assigned_with_lot_when_statement_arrives_4_61(self, _link):
+        """Prüfbefund M3 (25. November 2026): Abrechnung vor dem Periodenauszug ist keine Sackgasse."""
+        job, preview, review = self._import("baader-kauf-zuerst.pdf", TRADE)
+        self.assertEqual(review.items[0].automatic_action, "park", (review.items[0].blocker_code, review.items[0].allowed_actions))
+        report = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "kauf-zuerst"))
+        self.assertEqual(len(report.parked_assignment_ids), 1)
+        job, preview, _review = self._import("baader-periode.pdf", STATEMENT)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "periode"))
+        self.assertEqual(self._query("SELECT status FROM document_assignments"), [("assigned",)])
+        self.assertEqual(self._query("SELECT original_quantity_decimal,original_cost_decimal FROM acquisition_lots WHERE account_id=?",
+                                     self.depot.account_id), [("2", "120")])
+
+    def _statement_then_manual_quantity(self):
+        job, preview, _review = self._import("baader-periode.pdf", STATEMENT.replace("STK 2\n", ""))
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "periode-ohne-stueck"))
+        open_items = self.store.list_unknown_quantity_purchases(self.depot.account_id)
+        purchase, = open_items.items
+        self.store.resolve_unknown_quantities(ResolveUnknownQuantities(
+            (UnknownQuantityEntry(purchase.event_id, ExactValue("2")),), open_items.data_revision))
+        return purchase.event_id
+
+    def _park_and_assign(self, event_id):
+        """Wie im Profil: Die Buchung hat schon Stücke, die Abrechnung wird abgelegt und von Hand zugeordnet."""
+        job, preview, review = self._import("baader-kauf.pdf", TRADE)
+        self.assertEqual(review.items[0].automatic_action, "park")
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "kauf-danach"))
+        assignment, = self.workflow.list_document_assignments("open").items
+        self.assertEqual([value.event_id for value in assignment.suggestions], [event_id])
+        self.workflow.assign_document(AssignDocument(assignment.assignment_id, event_id, assignment.revision))
+        return job
+
+    def _lots(self):
+        return self._query("SELECT original_quantity_decimal,original_cost_decimal,cost_currency,fee_decimal,fee_currency "
+                           "FROM acquisition_lots WHERE account_id=?", self.depot.account_id)
+
+    def test_trade_note_completes_cost_of_manually_resolved_purchase_and_rollback_restores_unknown(self, _link):
+        """Befund 3. Dezember 2026: Stückzahl von Hand nachgetragen, Abrechnung danach zugeordnet – die Tranche erhält
+        Einstand und Gebühr aus der Abrechnung; die Rücknahme der Abrechnung stellt „unbekannt“ wieder her."""
+        event_id = self._statement_then_manual_quantity()
+        self.assertEqual(self._lots(), [("2", None, None, None, None)])
+        job = self._park_and_assign(event_id)
+        self.assertEqual(self._lots(), [("2", "120", "EUR", "0", "EUR")])
+        self.assertEqual(self._query("SELECT count(*) FROM positions WHERE event_id=? AND instrument_id IS NOT NULL", event_id), [(1,)])
+        rollback = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(rollback.plan_id, rollback.revision, "kauf-danach-zurueck"))
+        self.assertEqual(self._lots(), [("2", None, None, None, None)])
+        self.assertEqual(self._query("SELECT quantity_decimal FROM positions WHERE event_id=? AND instrument_id IS NOT NULL", event_id),
+                         [("2",)])
+
+    def test_trade_note_does_not_overwrite_a_known_cost_of_the_existing_lot(self, _link):
+        event_id = self._statement_then_manual_quantity()
+        connection = self.store.connect()
+        try:
+            with connection:
+                connection.execute("UPDATE acquisition_lots SET original_cost_decimal='118',cost_currency='EUR' WHERE account_id=?",
+                                   (self.depot.account_id,))
+        finally:
+            connection.close()
+        self._park_and_assign(event_id)
+        self.assertEqual(self._lots(), [("2", "118", "EUR", None, None)])
+
+
+if __name__ == "__main__":
+    unittest.main()

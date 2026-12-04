@@ -1,0 +1,143 @@
+{% extends "base.html" %}
+{% from "_ui.html" import empty_state %}
+{% set active = "tax_page" %}
+{% block title %}Steuern{% endblock %}
+{% block content %}
+  <div class="page-head">
+    <h1>Steuern {{ year }}</h1>
+    {% if available %}<nav class="toolbar" aria-label="Steuerjahr">
+      <a id="previous-year" href="{{ url_for('tax_page', year=year - 1) }}">← {{ year - 1 }}</a>
+      <a id="next-year" href="{{ url_for('tax_page', year=year + 1) }}">{{ year + 1 }} →</a>
+    </nav>{% endif %}
+  </div>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if not available %}
+    <p class="warning" id="tax-unavailable">Steuerbezüge sind im Datenkern noch nicht verfügbar (V10-70).</p>
+  {% else %}
+    <h2>Freistellungsaufträge {{ year }} <small title="Ein Steuerbezug fasst die Konten und Depots zusammen, für die bei einer Bank ein Freistellungsauftrag gilt. Gleiche Banknamen werden nicht zusammengelegt.">je Bank/Inhaber · Verbrauch aus belegten Steuerbescheinigungen, fehlend = „Unbekannt“</small></h2>
+
+    {% if rows %}
+      <table id="tax-subject-list">
+        <thead><tr><th>Bank/Inhaberbezug</th><th>Konten</th><th class="amount">Auftrag</th><th class="amount">Verbraucht</th><th class="amount">Verfügbar</th><th>Quellenstand</th><th>Status</th></tr></thead>
+        <tbody>
+          {% for row in rows %}
+            <tr id="tax-{{ row.subject.tax_subject_id }}">
+              <td><a href="{{ url_for('tax_subject_page', tax_subject_id=row.subject.tax_subject_id, year=year) }}">{{ row.subject.bank_owner_context }}</a><br><small>{{ row.subject.owner_label }}</small></td>
+              <td>{{ row.accounts | join(", ") }}</td>
+              <td class="amount">{% if row.summary.order %}{{ row.summary.order.amount }} EUR{% else %}<span class="inactive">kein Auftrag</span>{% endif %}</td>
+              <td class="amount">{{ row.summary.used }}{% if row.summary.used != "Unbekannt" %} EUR{% endif %}</td>
+              <td class="amount">{{ row.summary.available }}{% if row.summary.available != "Unbekannt" %} EUR{% endif %}</td>
+              <td>{{ row.summary.source_as_of }}</td>
+              <td><span class="badge badge-{{ row.summary.tone }}" data-status="{{ row.summary.completeness_code }}">{{ row.summary.completeness }}</span></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      {{ empty_state("Noch keine Steuerbezüge.", "#tax-subject-form", "Steuerbezug anlegen") }}
+    {% endif %}
+
+    {% if unassigned %}
+      <p class="warning" id="tax-unassigned">Steuerwerte {{ year }} ohne Steuerbezug: {{ unassigned | join(", ") }}. Für eine Freistellung je Bank unten einen Steuerbezug für diese Konten/Depots anlegen.</p>
+    {% endif %}
+
+    {# Nutzerauftrag 20.11.2026: Freistellung und Steuermitteilungen je Steuerbezug (Bank/Inhaber), standardmäßig eingeklappt. #}
+    {% for row in rows %}
+      <details class="section-fold tax-subject-fold" id="tax-fold-{{ row.subject.tax_subject_id }}">
+        <summary><h2>{{ row.subject.bank_owner_context }} <small>{{ row.subject.owner_label }} · Freistellung {{ row.summary.used }}{% if row.summary.used != "Unbekannt" %} EUR{% endif %} verbraucht · {{ row.summary.completeness }}{% if row.subject.no_church_tax %} · keine KiSt{% endif %}</small></h2></summary>
+        {% with tax = row.tax %}{% include "_tax_year.html" %}{% endwith %}
+      </details>
+    {% endfor %}
+    <details class="section-fold" id="tax-fold-all">
+      <summary><h2>Alle Konten und Depots {{ year }}</h2></summary>
+      {% include "_tax_year.html" %}
+    </details>
+
+    {% if advance_tax %}{% include "_advance_tax.html" %}{% endif %}
+
+    {# Parserauftrag 4.55: Verlustverrechnung und Topfstände laut Bank (kumulierte Werte, nie summiert). #}
+    {% if loss_offsets is not none %}
+    <details class="section-fold" id="loss-offsets">
+      <summary><h2>Verlustverrechnung und Topfstände {{ year }} <small>{{ loss_offsets.count }} Stand/Stände laut Bank</small></h2></summary>
+      {% if not loss_offsets.banks %}<p class="muted">Keine Verlustverrechnung und kein Jahresstand laut Bank für {{ year }}.</p>{% endif %}
+      {% for bank in loss_offsets.banks %}
+        <h3>{{ bank.bank }} <small>{{ bank.runs }} Verrechnungslauf/-läufe</small></h3>
+        {% if bank.latest %}
+        <p class="tax-pots">{% for pot in bank.latest %}<span>{{ pot.label }}: <strong>{{ pot.value }}</strong> <small>({{ pot.as_of }})</small></span>{% if not loop.last %} · {% endif %}{% endfor %}</p>
+        {% endif %}
+        <details><summary>Läufe und Stände ({{ bank.rows | length }})</summary>
+        <table class="data-table">
+          <thead><tr><th>Datum</th><th>Art</th><th>Konto/Depot</th><th>Erstattung</th><th>Topfänderungen</th><th>Steuern</th><th>Beleg</th></tr></thead>
+          <tbody>
+          {% for row in bank.rows %}
+            <tr><td>{{ row.as_of }}</td><td>{{ row.source }}</td><td>{{ row.account }}</td><td>{{ row.refund }}</td>
+                <td>{{ row.changes | join("; ") or "–" }}</td><td>{{ row.taxes | join("; ") or "–" }}</td>
+                <td>{% if row.document %}<a href="{{ row.document }}">öffnen</a>{% endif %}</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+        </details>
+      {% endfor %}
+    </details>
+    {% endif %}
+
+    {% if base_rates is not none %}
+    <details class="section-fold" id="base-rates"{% if base_rate_notice or base_rate_error %} open{% endif %}>
+      <summary><h2>Basiszins der Vorabpauschale <small>{{ base_rates | length }} Jahr(e) gepflegt</small></h2></summary>
+      <p>Ein Wert je Kalenderjahr laut BMF-Schreiben (Januar des Jahres), Grundlage der Vorabpauschale nach § 18 InvStG. Fehlt ein Jahr, bleibt die Vorabpauschale dieses Jahres unbekannt; ein negativer Basiszins ergibt keine Vorabpauschale.</p>
+      {% if base_rate_notice %}<p role="status" class="notice">{{ base_rate_notice }}</p>{% endif %}
+      {% if base_rate_error %}<p class="error" role="alert">{{ base_rate_error }}</p>{% endif %}
+      {% if base_rates %}
+      <table id="base-rate-list">
+        <thead><tr><th>Jahr</th><th class="amount">Basiszins</th><th>Quelle</th><th>Veröffentlicht</th><th>Ändern</th></tr></thead>
+        <tbody>
+          {% for rate in base_rates %}
+          <tr id="base-rate-{{ rate.tax_year }}">
+            <td>{{ rate.tax_year }}</td><td class="amount">{{ rate.percent }}</td><td>{{ rate.source }}</td><td>{{ rate.published_on or "–" }}</td>
+            <td><form method="post" action="{{ url_for('save_base_rate') }}" class="inline-form">
+              <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="tax_year" value="{{ rate.tax_year }}">
+              <input type="hidden" name="expected_revision" value="{{ rate.revision }}">
+              <input name="rate_percent" inputmode="decimal" size="6" value="{{ rate.percent_input }}" aria-label="Basiszins {{ rate.tax_year }} in %">
+              <input name="source" size="18" value="{{ rate.source }}" aria-label="Quelle {{ rate.tax_year }}">
+              <input type="date" name="published_on" value="{{ rate.published_on or '' }}" aria-label="Veröffentlicht {{ rate.tax_year }}">
+              <button type="submit" class="secondary">Speichern</button>
+            </form></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
+      <form method="post" action="{{ url_for('save_base_rate') }}" id="base-rate-form" class="inline-form">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <label>Jahr <input name="tax_year" inputmode="numeric" size="5" required placeholder="{{ year }}"></label>
+        <label>Basiszins (%) <input name="rate_percent" inputmode="decimal" size="6" required placeholder="z. B. 2,53"></label>
+        <label>Quelle <input name="source" size="18" required placeholder="BMF-Schreiben"></label>
+        <label>Veröffentlicht <input type="date" name="published_on"></label>
+        <button type="submit">Basiszins anlegen</button>
+      </form>
+    </details>
+    {% endif %}
+
+    <details class="section-fold" id="tax-subject-new"{% if form.bank_owner_context %} open{% endif %}>
+    <summary><h2>Neuer Steuerbezug</h2></summary>
+    {% if accounts %}
+      <form method="post" action="{{ url_for('save_tax_subject') }}" id="tax-subject-form" class="card">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <div class="field"><label for="bank-owner">Bank/Inhaberbezug</label><input id="bank-owner" name="bank_owner_context" value="{{ form.bank_owner_context or '' }}" required maxlength="200" placeholder="z. B. comdirect – Einzelperson"></div>
+        <div class="field"><label for="owner-label">Bezeichnung</label><input id="owner-label" name="owner_label" value="{{ form.owner_label or '' }}" required maxlength="200" placeholder="z. B. Max Muster"></div>
+        <fieldset>
+          <legend>Konten und Depots</legend>
+          {% for account in accounts %}
+            <label class="inline-check"><input type="checkbox" name="account_ids" value="{{ account.account_id }}"{% if account.account_id in (form.account_ids or ()) %} checked{% endif %}> {{ account.name }}</label><br>
+          {% endfor %}
+        </fieldset>
+        <label class="inline-check"><input type="checkbox" name="no_church_tax" value="1"{% if form.no_church_tax %} checked{% endif %}> Keine Kirchensteuerpflicht (KiSt ohne Angabe im Beleg gilt als 0)</label>
+        <button type="submit">Steuerbezug anlegen</button>
+      </form>
+    {% else %}
+      <p>Zuerst unter „Konten &amp; Depots“ ein Konto oder Depot anlegen.</p>
+    {% endif %}
+    </details>
+  {% endif %}
+{% endblock %}
