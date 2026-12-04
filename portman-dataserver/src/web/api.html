@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Portman · API</title>
+<style>:root{color-scheme:light;--ink:#172620;--muted:#66756c;--green:#18764b;--line:#e4eae5;--paper:#f5f7f4;--card:#fff}*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.6 "Segoe UI",system-ui,sans-serif}main{max-width:1000px;margin:auto;padding:32px 22px 60px}a{color:var(--green)}h1{font-size:35px;letter-spacing:-.04em;margin:8px 0}h2{font-size:22px;margin:27px 0 7px}.muted{color:var(--muted)}section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px 24px;margin-top:15px}code{font:13px Consolas,monospace;background:#eff3ef;padding:2px 5px;border-radius:4px}pre{overflow:auto;background:#172620;color:#f5f7f4;border-radius:10px;padding:15px}pre code{background:none;color:inherit;padding:0}table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;vertical-align:top;padding:9px;border-bottom:1px solid var(--line)}th{color:var(--muted)}.chip{display:inline-block;background:#eef5ef;color:#18764b;border-radius:20px;padding:2px 9px;font-size:12px;font-weight:650}</style></head>
+<body><main><a href="/">← Zur Kursansicht</a> · <a href="/install">Installationsanleitung</a> · <a href="/howto">Datenquellen</a><h1>Lokale Daten-API</h1><p class="muted">Read-only JSON-Schnittstelle auf <code>/api/v1</code>. Sie fragt gespeicherte Daten ab und startet keine Anbieterabrufe.</p>
+<section><h2>API-Browser</h2><p><a class="chip" href="/api/v1/openapi.json">OpenAPI 3.1 JSON öffnen</a> <a class="chip" href="/api/v1/providers">Anbieter anzeigen</a> <a class="chip" href="/api/v1/status">Datenstatus anzeigen</a></p></section>
+<section><h2>Routen</h2><table><thead><tr><th>Aufruf</th><th>Inhalt</th></tr></thead><tbody>
+<tr><td><code>GET /api/v1/providers</code></td><td>Quellen und Datentypen</td></tr>
+<tr><td><code>GET /api/v1/status</code></td><td>Dateigrößen, Zeitstempel und gespeicherte Mengen</td></tr>
+<tr><td><code>GET /api/v1/securities?provider=eodhd</code></td><td>Wertpapierliste; `q`, `limit`, `offset` möglich</td></tr>
+<tr><td><code>GET /api/v1/security/{isin}?provider=eodhd</code></td><td>Vollständiger lokaler Datensatz einer ISIN</td></tr>
+<tr><td><code>GET /api/v1/prices?isin=…&amp;provider=sifting</code></td><td>OHLCV-Kurse; optional `from`, `to`, `interval`, `limit`, `offset`</td></tr>
+<tr><td><code>GET /api/v1/data?provider=eodhd&amp;isin=…&amp;dataset=all</code></td><td>Alle gespeicherten Anbieterfelder zu einer ISIN</td></tr>
+<tr><td><code>GET /api/v1/data?provider=eodhd&amp;dataset=news</code></td><td>Anbieterweite Nachrichten; optional `isin` filtern</td></tr>
+<tr><td><code>GET /api/v1/fx?currency=USD</code></td><td>EZB-Referenzkurse</td></tr>
+<tr><td><code>GET /api/v1/dividends</code></td><td>Importierte DivvyDiary-Termine</td></tr>
+<tr><td><code>GET /api/v1/data?provider=all</code></td><td>Vollständiger lokaler Bestand (kann groß sein)</td></tr>
+</tbody></table><p>Listen nutzen inklusive Datumsfilter <code>from</code>/<code>to</code> (YYYY-MM-DD) und Seitennavigation: <code>limit</code> (Standard 1000, maximal 5000), <code>offset</code> (Standard 0).</p></section>
+<section><h2>Beispiele</h2><pre><code>curl "http://&lt;server-ip&gt;:8765/api/v1/prices?isin=US0231351067&amp;provider=sifting&amp;from=2025-01-01"
+curl "http://&lt;server-ip&gt;:8765/api/v1/data?provider=eodhd&amp;isin=US0231351067&amp;dataset=all"
+curl "http://&lt;server-ip&gt;:8765/api/v1/fx?currency=USD&amp;limit=30"</code></pre></section>
+<section><h2>Hinweise</h2><p>Die API ist read-only und benötigt im Heimnetz keinen separaten API-Schlüssel. Providerwerte: <code>yahoo</code>, <code>alpha_vantage</code>, <code>eodhd</code>, <code>leeway</code>, <code>finnhub</code>, <code>sifting</code>, <code>quandl</code>, <code>ecb</code>, <code>divvydiary</code>, <code>all</code>. Alte Routen unter <code>/api/</code> bleiben erhalten. Nur im vertrauenswürdigen LAN freigeben, nicht öffentlich ins Internet stellen.</p></section>
+</main></body></html>
