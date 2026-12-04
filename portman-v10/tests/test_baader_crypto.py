@@ -96,11 +96,13 @@ class BaaderCryptoTest(unittest.TestCase):
         job, preview, review = self._import("baader-periode.pdf", text)
         self.assertTrue(review.commit_ready, [(s.blocker_code, s.blocker_message) for s in review.items])
         self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "baader-periode"))
-        return self._query("SELECT event_id FROM events WHERE kind='CASH_BOOKING'")[0][0]
+        return self._query("SELECT event_id FROM events WHERE purpose LIKE 'Krypto Kauf%'")[0][0]
 
     def test_crypto_note_completes_statement_booking_with_quantity_and_lot(self, _link):
         coin = self._coin()
-        booking = self._statement()
+        # Ohne Kurs im Buchungstext bleibt die Auszugsbuchung eine reine Geldbuchung (4.71 greift nicht).
+        booking = self._statement(STATEMENT.replace("Kurs EUR 50.000,000\n", ""))
+        self.assertEqual(self._query("SELECT kind FROM events WHERE event_id=?", booking), [("CASH_BOOKING",)])
         job, preview, review = self._import("baader-krypto.pdf", NOTE)
         self.assertEqual(preview.documents[0].handler_id, "kryptoabrechnung")
         item = preview.items[0]
@@ -158,6 +160,63 @@ class BaaderCryptoTest(unittest.TestCase):
         quantity = next(value for value in preview.items[0].movements if value.movement_type == "quantity")
         self.assertIsNone(quantity.account_id)
         self.assertTrue(any("Mehrere Kryptokonten" in field for field in preview.items[0].missing_fields))
+
+    # Parserauftrag 4.71: Stückzahl laut Buchungstext des Auszugs (Kursabrechnung fehlt oder ist reines Bild).
+
+    def _holdings(self, booking):
+        return (self._query("SELECT kind FROM events WHERE event_id=?", booking),
+                self._query("SELECT account_id,instrument_id,quantity_decimal FROM positions WHERE event_id=? "
+                            "AND instrument_id IS NOT NULL", booking),
+                self._query("SELECT original_quantity_decimal,original_cost_decimal,fee_decimal FROM acquisition_lots "
+                            "WHERE account_id=?", self.crypto.account_id))
+
+    def test_statement_books_printed_quantity_and_lot_and_rollback_removes_it(self, _link):
+        coin = self._coin()
+        uploaded_job, preview, _review = self._import("baader-periode.pdf", STATEMENT)
+        self.assertEqual(dict(preview.items[0].references)["statement_crypto_quantity"], "0.00050000")
+        self.workflow.commit_import(CommitImport(uploaded_job.import_id, preview.revision, "baader-periode"))
+        booking = self._query("SELECT event_id FROM events WHERE purpose LIKE 'Krypto Kauf%'")[0][0]
+        self.assertEqual(self._holdings(booking), ([("BUY",)], [(self.crypto.account_id, coin.instrument_id, "0.0005")],
+                                                   [("0.0005", "25", "0")]))
+        cash = next(line for line in self.workflow.get_overview(date(2026, 6, 30), (self.cash.account_id,)).lines
+                    if line.instrument_id is None)
+        self.assertEqual(cash.value.text, "75")
+        rollback = self.workflow.preview_rollback(RollbackSelection((uploaded_job.import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(rollback.plan_id, rollback.revision, "auszug-zurueck"))
+        self.assertEqual(self._query("SELECT count(*) FROM positions WHERE account_id=?", self.crypto.account_id), [(0,)])
+        self.assertEqual(self._query("SELECT count(*) FROM acquisition_lots"), [(0,)])
+
+    def test_note_after_statement_booking_is_second_evidence_without_second_quantity(self, _link):
+        coin = self._coin()
+        booking = self._statement()
+        job, preview, review = self._import("baader-krypto.pdf", NOTE)
+        self.assertEqual(review.items[0].automatic_action, "link", (review.items[0].blocker_code, review.items[0].blocker_message))
+        report = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "baader-krypto"))
+        self.assertEqual((report.created_event_ids, report.linked_event_ids), ((), (booking,)))
+        self.assertEqual(self._holdings(booking), ([("BUY",)], [(self.crypto.account_id, coin.instrument_id, "0.0005")],
+                                                   [("0.0005", "25", "0")]))
+        self.assertEqual(self._query("SELECT count(*) FROM positions WHERE event_id=?", booking), [(2,)])
+        self.assertEqual(self._query("SELECT count(*) FROM event_documents WHERE event_id=?", booking), [(2,)])
+
+    def test_statement_note_with_other_quantity_is_no_automatic_target(self, _link):
+        self._coin()
+        self._statement()
+        _job, preview, review = self._import("baader-krypto.pdf", NOTE.replace("0,00050000", "0,00040000").replace(
+            "EUR 50.000,000", "EUR 62.500,000"))
+        self.assertNotEqual(review.items[0].automatic_action, "link")
+        self.assertFalse(self.store.purchase_instrument_targets(preview.items[0]))
+
+    def test_reparse_books_quantity_once_instrument_exists(self, _link):
+        booking = self._statement()
+        self.assertEqual(self._holdings(booking), ([("CASH_BOOKING",)], [], []))
+        coin = self._coin()
+        run = self.workflow.wait_reparse(None) if self.workflow.start_reparse() else None
+        self.assertEqual(dict(run.counts).get("Krypto-Kauf: Stückzahl aus Kontoauszug gebucht"), 1, run.counts)
+        self.assertEqual(self._holdings(booking), ([("BUY",)], [(self.crypto.account_id, coin.instrument_id, "0.0005")],
+                                                   [("0.0005", "25", "0")]))
+        again = self.workflow.wait_reparse(None) if self.workflow.start_reparse() else None
+        self.assertEqual(dict(again.counts).get("Krypto-Kauf: Stückzahl bereits gleich"), 1, again.counts)
+        self.assertEqual(self._query("SELECT count(*) FROM acquisition_lots"), [(1,)])
 
 
 if __name__ == "__main__":

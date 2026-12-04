@@ -1059,8 +1059,26 @@ Zusätzlich aus den 85 eindeutigen Online-Auszügen: 5 werden als `depotauszug` 
 **Arbeitsprofil (4. Dezember 2026):** Nach Sicherung Referenzkonto umgestellt, Instrument angelegt und alle lesbaren Abrechnungen übernommen; Ergebnis wie in der Probe, ohne Abweichung.
 
 **Offen:**
-- Stückzahl der Bildbelege: Der Auszugstext nennt sie; ob V10 sie von dort übernimmt oder sie von Hand nachgetragen wird, ist eine eigene Entscheidung.
+- Stückzahl der Bildbelege: übernommen aus dem Auszugstext, siehe 4.71.
 - Unabhängige Prüfung (Zweitbeleg, Tranche, Rücknahme).
+
+### 4.71 Krypto-Kauf mit Stückzahl aus dem Baader-Kontoauszug (Parser 0.40.0 und V10 umgesetzt; Nutzerauftrag 4. Dezember 2026)
+
+**Anlass:** Ein Teil der Kryptoabrechnungen ist reines Bild-PDF. Die Auszugsbuchung „Krypto Kauf KRY … ‹Kryptowert› STK … Kurs EUR …“ nennt Stück und Kurs aber als Text.
+
+**Nutzerentscheidung (4. Dezember 2026):** Automatisch buchen; Einstand = Belastung; Herkunft ist der Auszugsimport.
+
+**Parser 0.40.0:** Der Baader-Kontoauszug liefert zur Zeile zusätzlich eine gedruckte Kaufangabe (`SecurityTrade` BUY: Name, Stück, Kurs, Belastung). Nur wenn Kurs- und Kontowährung gleich sind und Stück × Kurs = Belastung (±0,01). Die Buchung bleibt `CASH_BOOKING`; kein Kürzel im Auszug.
+
+**V10:**
+- **Adapter:** Referenzen `statement_crypto_quantity` und `statement_crypto_name` am Kandidaten des Perioden-Kontoauszugs. V10 liest den Buchungstext nicht selbst.
+- **Buchung (`infrastructure/statement_crypto.py`):** beim Commit des Auszugs und bei der Nachauswertung, nur eindeutig: Ziel ist die von diesem Import angelegte oder verknüpfte reine Geldbuchung; Bestandskonto ist das einzige aktive Kryptokonto mit dem belasteten Konto als Referenzkonto; Instrument ist das einzige der Anlageart `crypto` mit genau dem gedruckten Namen. Ergebnis: Kauf mit Stückposition am Buchungstag, Tranche (Einstand = Belastung, Gebühr 0, belegt durch Stück × Kurs = Belastung), Wertpapierzuordnung; Bestandsindex wird nachgezogen. Ist die Buchung schon ein Kauf, wird nur verglichen („bereits gleich“ / „abweichend“, keine Korrekturbuchung). Rücknahme des Auszugsimports entfernt die Buchung samt Stück.
+- **Kryptoabrechnung danach:** Ziel ist auch ein schon aus dem Auszug gebuchter Kauf mit genau dieser Stückzahl und noch ohne Kryptoabrechnung. Sie wird reiner Zweitbeleg (Stück am Buchungstag, keine zweite Stückposition, Tranche unverändert).
+- **Tests:** `tests/test_baader_crypto.py` (4 neue, synthetisch).
+
+**Arbeitsprofil:** Nach Sicherung Nachauswertung nur der Baader-Periodenauszüge. Die bisher offenen Krypto-Käufe sind gebucht; Stück und Einstand stimmen je Buchung mit dem Buchungstext.
+
+**Offen:** Unabhängige Prüfung (Buchung aus dem Auszug, Zweitbeleg danach, Rücknahme).
 
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 

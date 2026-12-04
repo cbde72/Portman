@@ -8,7 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 import sqlite3
 from threading import Event, RLock
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import unicodedata
 from uuid import uuid4
 
@@ -21,6 +21,7 @@ from portman_v10.application.contracts import (
     OpenFigiLookupResult, OpenFigiSuggestion, PreviewIssue, RecordedDecision, DepotCashAccountLinkInput, InstrumentInput, InstrumentIdentifier,
 )
 from portman_v10.infrastructure.cash_movement_types import fill_cash_movement_types
+from portman_v10.infrastructure.statement_crypto import book_statement_crypto_purchases
 from portman_v10.infrastructure.document_storage import DocumentStorage
 from portman_v10.infrastructure.parser_adapter import PortmanParserAdapter
 from portman_v10.infrastructure.openfigi import FigiLookup
@@ -1241,6 +1242,13 @@ class ImportWorkflow:
                     with self.store.transaction() as connection:
                         unknown_purchases_before = self.store._unknown_purchase_keys(connection)
                         filled = fill_cash_movement_types(connection, import_id, tuple(items), "reparse")
+                        # Parserauftrag 4.71: Krypto-Kauf laut Baader-Auszug nachtragen (nur offene Geldbuchungen).
+                        crypto_counts, crypto_touched = book_statement_crypto_purchases(
+                            connection, import_id, tuple(items), datetime.now().astimezone().isoformat())
+                        if crypto_touched:
+                            revision = self.store._bump_metadata_revision(connection)
+                            self.store._refresh_balance_index_assets(connection, crypto_touched, revision)
+                        filled = {**filled, **crypto_counts}
                         # Prüfbefund B1: neu erkannter Kauf ohne Stückzahl macht die Depotreihe unvollständig.
                         self.store._refresh_unknown_purchase_series(
                             connection, unknown_purchases_before,

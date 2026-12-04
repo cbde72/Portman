@@ -2038,6 +2038,12 @@ class SQLiteStore:
             # V10-208: belegte Parser-Buchungsart je Geldposition, atomar mit der Übernahme.
             from portman_v10.infrastructure.cash_movement_types import fill_cash_movement_types
             fill_cash_movement_types(connection, command.import_id, tuple(value[0] for value in candidates), "import")
+            # Parserauftrag 4.71: Krypto-Kauf laut Baader-Auszug mit gedruckter Stückzahl, atomar mit der Übernahme.
+            from portman_v10.infrastructure.statement_crypto import book_statement_crypto_purchases
+            _crypto_counts, crypto_touched = book_statement_crypto_purchases(
+                connection, command.import_id, tuple(value[0] for value in candidates), now)
+            if crypto_touched:
+                self._refresh_balance_index_assets(connection, crypto_touched, revision)
             self._refresh_unknown_purchase_series(connection, unknown_purchases_before, revision)
             # Parserauftrag 4.42: belegte Übertragsseiten atomar mit der Übernahme speichern (Paarung danach).
             from portman_v10.infrastructure.transfer_legs import record_transfer_legs
@@ -4760,12 +4766,22 @@ class SQLiteStore:
             if not digits or dict(item.references).get("bank_reference_status") != "RECOGNIZED":
                 return ()
             pattern = re.compile(r"(?<![A-Z0-9])KRY\s*" + digits.group(1) + r"(?!\d)")
+            # 4.71: Ziel ist auch ein schon aus dem Kontoauszug gebuchter Kauf (genau eine Stückposition mit derselben
+            # Stückzahl, noch ohne Kryptoabrechnung); die Abrechnung wird dann reiner Zweitbeleg.
+            quantities = [movement.amount.text for movement in item.movements
+                          if movement.movement_type == "quantity" and movement.amount is not None]
             rows = connection.execute(
                 "SELECT DISTINCT e.event_id,e.original_text,e.purpose FROM events e JOIN positions p ON p.event_id=e.event_id "
-                "WHERE e.kind='CASH_BOOKING' AND p.account_id=? AND p.currency=? AND p.amount_decimal=? COLLATE PORTMAN_DECIMAL "
+                "WHERE p.account_id=? AND p.currency=? AND p.amount_decimal=? COLLATE PORTMAN_DECIMAL "
                 "AND p.instrument_id IS NULL AND p.effective_date BETWEEN ? AND ? "
-                "AND (SELECT count(*) FROM positions q WHERE q.event_id=e.event_id) = 1"
-                + restriction + " ORDER BY e.event_id", (*params[:5], *params[6:]))
+                "AND ((e.kind='CASH_BOOKING' AND (SELECT count(*) FROM positions q WHERE q.event_id=e.event_id) = 1) "
+                "OR (e.kind='BUY' AND ? IS NOT NULL AND (SELECT count(*) FROM positions q WHERE q.event_id=e.event_id) = 2 "
+                "AND (SELECT count(*) FROM positions q WHERE q.event_id=e.event_id AND q.instrument_id IS NOT NULL "
+                "AND q.quantity_decimal=? COLLATE PORTMAN_DECIMAL) = 1 "
+                "AND NOT EXISTS (SELECT 1 FROM event_documents ed JOIN import_job_documents jd ON jd.document_id=ed.document_id "
+                "WHERE ed.event_id=e.event_id AND jd.plugin_id='baader.pdf' AND jd.handler_id='kryptoabrechnung')))"
+                + restriction + " ORDER BY e.event_id",
+                (*params[:5], *([quantities[0]] * 2 if len(quantities) == 1 else [None, None]), *params[6:]))
             return tuple(row["event_id"] for row in rows
                          if pattern.search(" ".join(f"{row['original_text'] or ''} {row['purpose'] or ''}".split())))
         return tuple(row[0] for row in connection.execute(
@@ -5850,6 +5866,8 @@ class SQLiteStore:
                                                          if movement.movement_type == "cash"), None))
             or ((item.kind == "CASH_BOOKING" and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS)
                 and event["kind"] in {"BUY", "SELL", "REDEMPTION", "DIVIDEND", "INTEREST", "DISTRIBUTION", "INCOME"})
+            # 4.71: Kryptoabrechnung an einem schon aus dem Kontoauszug gebuchten Kauf (Stück am Buchungstag).
+            or (event["kind"] == "BUY" and (item.plugin_id, item.handler_id, item.kind) in _CRYPTO_TRADE_KEYS)
         )
         metadata_conflict_notices = []
         for field in ("counterparty", "purpose"):
@@ -6186,8 +6204,10 @@ class SQLiteStore:
                 source_exists = connection.execute(
                     "SELECT 1 FROM event_documents ed JOIN import_job_documents jd ON jd.document_id=ed.document_id "
                     "WHERE ed.event_id=? AND ((jd.plugin_id='user.comdirect-ertraege' AND jd.handler_id=?) "
-                    "OR (jd.plugin_id='baader.pdf' AND jd.handler_id IN ('wertpapierabrechnung','kryptoabrechnung'))) LIMIT 1",
-                    (event_id, source_handler),
+                    "OR (jd.plugin_id='baader.pdf' AND jd.handler_id IN ('wertpapierabrechnung','kryptoabrechnung'))"
+                    # 4.71: Krypto-Kauf, dessen Stücke schon aus dem Perioden-Kontoauszug gebucht sind.
+                    " OR (? AND jd.plugin_id='baader.pdf' AND jd.handler_id='periodenkontoauszug')) LIMIT 1",
+                    (event_id, source_handler, (item.plugin_id, item.handler_id, item.kind) in _CRYPTO_TRADE_KEYS),
                 ).fetchone()
             else:
                 return False
@@ -6245,10 +6265,16 @@ class SQLiteStore:
             # Ziel ist ein vorhandener Kauf/Verkauf: er muss die Stücke bereits tragen. Eine reine Auszugsbuchung
             # (4.60) erhält die Stückbewegung erst durch diese Abrechnung.
             quantity = next(movement for movement in item.movements if movement.movement_type == "quantity")
+            quantity_day = quantity.date.isoformat()
+            if (item.plugin_id, item.handler_id, item.kind) in _CRYPTO_TRADE_KEYS:
+                # 4.71: Aus dem Kontoauszug gebuchte Stücke liegen am Buchungstag der Geldposition, nicht am Handelstag.
+                booked = connection.execute("SELECT DISTINCT effective_date FROM positions WHERE event_id=? AND instrument_id IS NULL",
+                                            (event_id,)).fetchall()
+                quantity_day = booked[0][0] if len(booked) == 1 else quantity_day
             quantity_rows = connection.execute(
                 "SELECT position_id FROM positions WHERE event_id=? AND account_id=? AND instrument_id=? "
                 "AND quantity_decimal=? COLLATE PORTMAN_DECIMAL AND effective_date=? ORDER BY position_id",
-                (event_id, quantity.account_id, quantity.instrument_id, quantity.amount.text, quantity.date.isoformat()),
+                (event_id, quantity.account_id, quantity.instrument_id, quantity.amount.text, quantity_day),
             ).fetchall()
             return len(quantity_rows) == 1
         return True
