@@ -225,9 +225,77 @@ EINLIEFERUNG-123.45
         plugin.parse(source, plugin.detect(source)[0])
 
 
-def test_krypto_document_is_not_selected():
+def test_krypto_document_without_purchase_details_is_not_selected():
     source = document("Baader Bank AG\nDepot-Nr.: 1234567890\nAbrechnung über den Kauf von Kryptowerten\nBitcoin")
     assert not BaaderPlugin().detect(source)
+
+
+CRYPTO = """Baader Bank AG Weihenstephaner Straße 4 85716 Unterschleißheim
+Stammnr.: 1234567
+Vorgangs-Nr.: KRY 000000012345
+Abrechnung über den Kauf von Kryptowerten
+Auftragsdatum 14.10.2026
+Nominale Kennung: MCN Kurs
+STK {quantity} Muster Coin EUR {price}
+Ausführungsplatz: außerbörslich Muster Markets BV
+Kurswert EUR {gross}
+{extra}Zu Lasten Konto 1234567005 Valuta: 16.10.2026 EUR {total}
+STK {quantity} EUR {price} Muster Markets BV 14.10.2026 10:00:00:00
+"""
+
+
+def crypto(quantity="0,00050000", price="50.000,000", gross="25,00", total="25,00", extra=""):
+    return document(CRYPTO.format(quantity=quantity, price=price, gross=gross, total=total, extra=extra), "krypto")
+
+
+def test_crypto_purchase_4_70_keeps_printed_values_ticker_and_expected_cash():
+    source = crypto()
+    registry = default_registry()
+    detection = registry.select(source)
+    result = registry.parse(source, detection)
+    event = result.events[0]
+    assert (detection.plugin_id, detection.handler_id) == ("baader.pdf", "kryptoabrechnung")
+    assert (event.kind, event.event_date.isoformat(), event.security_ticker, event.security_name) == ("BUY", "2026-10-14", "MCN", "Muster Coin")
+    assert event.security_isin is MissingValue.UNKNOWN and event.security_wkn is MissingValue.UNKNOWN
+    assert (event.bank_reference, event.bank_reference_status) == ("KRY 000000012345", "RECOGNIZED")
+    cash, = event.cash_movements
+    assert (cash.amount, cash.currency, cash.status, cash.account_ref, cash.value_date.isoformat()) == (
+        Decimal("-25.00"), "EUR", CashStatus.EXPECTED, "Baader Konto 1234567005", "2026-10-16")
+    security, = event.security_movements
+    assert (security.security_id, security.quantity, security.depot_id) == ("MCN", Decimal("0.00050000"), None)
+    trade, = event.trades
+    assert (trade.price, trade.market_value, trade.settlement_amount) == (Decimal("50000.000"), Decimal("25.00"), Decimal("25.00"))
+    assert not result.depots and not event.fee_events and not event.tax_events
+    assert result.to_json() == registry.parse(source, detection).to_json()
+    assert '"security_ticker":"MCN"' in result.to_json()
+    assert not validate_parsed_document(result)
+
+
+@pytest.mark.parametrize("changes, message", [
+    ({"gross": "26,00", "total": "26,00"}, "Kurswert"),
+    ({"total": "25,01"}, "Abrechnungsbetrag"),
+    ({"extra": "Provision EUR 1,00\n", "total": "26,00"}, "Entgelt"),
+])
+def test_crypto_purchase_rejects_inconsistent_or_unsupported_values(changes, message):
+    plugin = BaaderPlugin()
+    source = crypto(**changes)
+    with pytest.raises(ValueError, match=message):
+        plugin.parse(source, plugin.detect(source)[0])
+
+
+def test_crypto_purchase_rejects_sale_or_storno():
+    plugin = BaaderPlugin()
+    source = document(crypto().pages[0].text.replace("Zu Lasten Konto", "Storno\nZu Lasten Konto"), "krypto-storno")
+    with pytest.raises(ValueError, match="nur Käufe"):
+        plugin.parse(source, plugin.detect(source)[0])
+
+
+def test_ticker_requires_identity_evidence_and_format():
+    from portman_parsers.api import FinancialEvent
+    with pytest.raises(ValueError, match="ticker"):
+        FinancialEvent("e", "d", "BUY", security_ticker="btc", security_identity_evidence_ids=("x",))
+    with pytest.raises(ValueError, match="evidence"):
+        FinancialEvent("e", "d", "BUY", security_ticker="BTC")
 
 
 def test_crypto_related_security_name_does_not_exclude_regular_documents():

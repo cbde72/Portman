@@ -748,3 +748,11 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Korpus (lesend):** 189 eindeutige Baader-Wertpapierabrechnungen werden alle gelesen, 11 davon mit Zuschlag (10 in der alten Form, 1 in der neuen Form vom November 2026).
 - **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
 - **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
+
+## Parser 0.39.0 – Baader-Kryptoabrechnung Kauf (4. Dezember 2026, Auftrag 4.70)
+
+- [x] **Neuer Handler `baader.pdf` / `kryptoabrechnung`:** Liest die Baader-„Abrechnung über den Kauf von Kryptowerten“ (Vorgangs-Nr. `KRY …`) als Kauf: Stückzahl, Kurs, Kurswert, belastetes Baader-Konto (Geld `EXPECTED`, Valuta), Ausführungszeit und Kennung des Kryptowerts. Kurswert = Stück × Kurs (±0,01) und Ausführungszeile = Nominale werden geprüft. Verkauf, Storno und Abrechnungen mit Provision, Entgelt, Zuschlag, Steuer oder Spread werden abgelehnt statt geschätzt. Keine Depotangabe; das Zielkonto bestimmt V10.
+- [x] **API:** Neues Feld `FinancialEvent.security_ticker` (Kürzel, `[A-Z0-9]{2,12}`, nur mit Fundstelle in `security_identity_evidence_ids`). Alte Ergebnisse (Schema 1.24.0) werden mit `UNKNOWN` ergänzt.
+- **Korpus (lesend):** 30 Baader-Kryptoabrechnungen. 20 mit Textebene werden alle gelesen (20 eindeutige Vorgänge, Kennung durchgehend dieselbe). 10 Belege von März bis Dezember 2025 sind reine Bild-PDFs ohne Schriften; sie bleiben „nicht erkannt“ (OCR ist nicht Teil des Parsers).
+- **Prüfung:** Neue Baader-Tests mit synthetischem Muster (Werte, Ablehnungsfälle, Storno, Kennungsprüfung, JSON-Feld). Parsersuite 604 bestanden; Ruff sauber.
+- **Paket:** 0.39.0, API 0.19, Schema 1.25.0. Handler gesamt 69. Wheel SHA-256 `3c9d7b76543c6c911499f9ea890f802cedd89c992348c90dba9e2abfee9274f3`.

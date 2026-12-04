@@ -20,10 +20,10 @@ from .issues import Issue, IssueNature, IssueSeverity
 from .values import FieldValue, MissingValue
 
 
-SCHEMA_VERSION = "1.24.0"
+SCHEMA_VERSION = "1.25.0"
 LEGACY_SCHEMA_VERSIONS = frozenset({"1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0",
                                     "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0",
-                                    "1.23.0"})
+                                    "1.23.0", "1.24.0"})
 
 
 def _section_id(document_id: str, identity: str) -> str:
@@ -133,6 +133,7 @@ def normalize_result_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
             event.setdefault("security_wkn", MissingValue.UNKNOWN.value)
             event.setdefault("security_isin", MissingValue.UNKNOWN.value)
             event.setdefault("security_identity_evidence_ids", [])
+            event.setdefault("security_ticker", MissingValue.UNKNOWN.value)
             event.setdefault("bank_reference", MissingValue.UNKNOWN.value)
             event.setdefault("bank_reference_status", "MISSING")
             event.setdefault("bank_reference_evidence_ids", [])

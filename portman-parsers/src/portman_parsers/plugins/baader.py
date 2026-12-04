@@ -1,4 +1,4 @@
-"""Baader-/finanzen.net-zero-Wertpapierbelege; Krypto ist bewusst ausgeschlossen."""
+"""Baader-/finanzen.net-zero-Wertpapierbelege; Krypto nur als Kaufabrechnung (4.70), sonst ausgeschlossen."""
 
 from datetime import datetime
 from decimal import Decimal
@@ -58,6 +58,10 @@ TOTAL = re.compile(r"Depotwert\s+(" + NUM + r")\s+EUR")
 POS_NO_PRICE = re.compile(r"(?m)^\s*Stück\s+(" + NUM + r")\s+WKN:\s*(\w{6})\s+Kurs\s+nicht\s+vorhanden\s*$")
 POS_ANY = re.compile(r"(?m)^\s*Stück\s+" + NUM + r"\s+WKN:")
 CRYPTO_TITLE = re.compile(r"Abrechnung\s+über\s+den\s+Kauf\s+von\s+Kryptowerten", re.I)
+# 4.70: Kaufabrechnung eines Kryptowerts (finanzen.net zero, Ausführung außerbörslich). Keine ISIN/WKN, nur das Kürzel.
+CRYPTO_REFERENCE = re.compile(r"Vorgangs-Nr\.:\s*(KRY\s*\d+)")
+CRYPTO_ROW = re.compile(r"(?m)^\s*STK\s+(" + NUM + r")\s+(\S.*?)\s+([A-Z]{3})\s+(" + NUM + r")\s*$")
+CRYPTO_EXECUTION = re.compile(r"(?m)^\s*STK\s+(" + NUM + r")\s+([A-Z]{3})\s+(" + NUM + r")\s+.+?\s+(" + DAY + r")\s+\d{2}:\d{2}")
 DIVIDEND_TITLE = re.compile(
     r"(?m)^\s*(?:Dividendenabrechnung|Dividende\s+AbzStEntModG|Dividende\s+§\s*27|Anpassung\s+Quellensteuer\s+auf\s+[\d,]+\s*%"
     r"|Neuabrechnung\s+wegen\s+fehlender\s+Kapitalertragsteuer)")
@@ -117,6 +121,10 @@ class BaaderPlugin:
             label = next(item.document_type for item in self.metadata.handlers if item.handler_id == "steuerausgleich")
             return (Detection(self.metadata.plugin_id, self.metadata.version, "steuerausgleich", label, Decimal("0.99"),
                               "Baader Bank und Steuerausgleichsrechnung erkannt"),)
+        if "Baader Bank" in text and CRYPTO_TITLE.search(text) and CRYPTO_REFERENCE.search(text) and "Kennung:" in text:
+            label = next(item.document_type for item in self.metadata.handlers if item.handler_id == "kryptoabrechnung")
+            return (Detection(self.metadata.plugin_id, self.metadata.version, "kryptoabrechnung", label, Decimal("0.99"),
+                              "Baader Bank, Krypto-Kaufabrechnung mit Vorgangsnummer erkannt"),)
         if "Baader Bank" not in text or not DEPOT.search(text) or CRYPTO_TITLE.search(text):
             return ()
         # 4.61: weitere Dividendentitel (Dividende nach AbzStEntModG/§ 27, Neuabrechnung, Quellensteueranpassung) und
@@ -147,6 +155,8 @@ class BaaderPlugin:
             return self._statement(document, detection)
         if detection.handler_id == "steuerausgleich":
             return self._tax_adjustment(document, detection)
+        if detection.handler_id == "kryptoabrechnung":
+            return self._crypto_trade(document, detection)
         depot_match = required(DEPOT, document.text, "Depotnummer")
         depot_no = depot_match.group(1)
         depot_id = stable_id("depot", "baader", depot_no)
@@ -615,6 +625,72 @@ class BaaderPlugin:
             bank_reference_status="RECOGNIZED",
             bank_reference_evidence_ids=(ref_ev,),
         )
+
+    def _crypto_trade(self, document, detection):
+        """4.70: Kaufabrechnung eines Kryptowerts. Gedruckte Werte bleiben unverändert; geprüft wird Stück × Kurs ≈ Kurswert
+        und Kurswert + Entgelte = Belastung. Ohne Depotnummer: der Kern ordnet den Bestand dem Kryptokonto zu, das zum
+        belasteten Verrechnungskonto gehört. Geld ist erwartet; gebucht wird es über den Kontoauszug („Krypto Kauf“)."""
+        text = document.text
+        if re.search(r"\bStorno\b|\bStornierung\b|Verkauf\s+von\s+Kryptowerten", text, re.I):
+            raise ValueError("Baader-Kryptoabrechnung: nur Käufe ohne Storno werden unterstützt")
+        evidences = []
+
+        def ev(field, excerpt):
+            source = next((p for p in document.pages if excerpt in p.text), None)
+            if not source:
+                raise ValueError(f"Baader-Evidence fehlt auf der Originalseite: {field}")
+            identity = stable_id("evidence", document.document_id, source.number, field, excerpt)
+            if not any(item.evidence_id == identity for item in evidences):
+                evidences.append(Evidence(identity, document.document_id, source.number, field, excerpt, f"page:{source.number}",
+                                          document.source_hash, self.metadata.plugin_id, detection.handler_id,
+                                          self.metadata.version))
+            return identity
+
+        referenced = required(CRYPTO_REFERENCE, text, "Vorgangsnummer")
+        reference = re.sub(r"\s+", " ", referenced.group(1))
+        ticker_match = required(r"Kennung:\s*([A-Z0-9]{2,12})\b", text, "Kennung")
+        row = required(CRYPTO_ROW, text, "Nominale")
+        quantity, name, price_currency, price = money(row.group(1)), row.group(2).strip(), row.group(3), money(row.group(4))
+        if quantity <= 0 or price <= 0:
+            raise ValueError("Ungültige Stückzahl oder ungültiger Kurs in der Baader-Kryptoabrechnung")
+        execution = required(CRYPTO_EXECUTION, text, "Ausführung")
+        if money(execution.group(1)) != quantity or money(execution.group(3)) != price:
+            raise ValueError("Baader-Kryptoabrechnung: Ausführungszeile widerspricht der Nominale")
+        traded = date(execution.group(4))
+        settled = required(r"Zu Lasten Konto\s+(\d+)\s+Valuta:\s*(" + DAY + r")\s+([A-Z]{3})\s+(" + NUM + r")", text, "Abrechnungsbetrag")
+        account, valued, currency, total = settled.group(1), date(settled.group(2)), settled.group(3), money(settled.group(4))
+        if price_currency != currency:
+            raise ValueError("Baader-Kryptoabrechnung: Kurs- und Abrechnungswährung weichen ab")
+        gross_match = required(r"(?m)^\s*Kurswert\s+" + currency + r"\s+(" + NUM + r")\s*$", text, "Kurswert")
+        gross = money(gross_match.group(1))
+        if abs(gross - quantity * price) > Decimal("0.01"):
+            raise ValueError("Baader-Kryptoabrechnung: Stückzahl und Kurs passen nicht zum Kurswert")
+        if re.search(r"(?m)^\s*(?:Provision|Entgelt|Mindermengenzuschlag|Kapitalertragsteuer|Spread)\b", text):
+            raise ValueError("Baader-Kryptoabrechnung mit Entgelt oder Steuer ist noch nicht unterstützt")
+        if gross != total:
+            raise ValueError("Baader-Kryptoabrechnung: Kurswert passt nicht zum Abrechnungsbetrag")
+        row_ev, gross_ev = ev("trade", row.group(0).strip()), ev("gross", gross_match.group(0).strip())
+        ticker_ev, ref_ev = ev("security_ticker", ticker_match.group(0)), ev("reference", referenced.group(0))
+        settle_ev, exec_ev = ev("settlement", settled.group(0)), ev("execution", execution.group(0).strip())
+        ticker = ticker_match.group(1)
+        event_id = stable_id("event", "baader-crypto", account, reference)
+        cash_id = stable_id("cash", event_id)
+        cash = CashMovement(cash_id, event_id, -total, currency, CashStatus.EXPECTED, account_ref="Baader Konto " + account,
+                            evidence_ids=(settle_ev,), status_evidence_ids=(settle_ev,), value_date=valued,
+                            value_date_evidence_ids=(settle_ev,), movement_type=CashMovementType.SECURITY_BUY)
+        security = SecurityMovement(stable_id("security", event_id), event_id, ticker, quantity, (row_ev, ticker_ev))
+        trade = SecurityTrade(stable_id("trade", event_id), event_id, "BUY", security_name=name, quantity=quantity,
+                              trade_date=traded, execution_date=traded, value_date=valued, price=price,
+                              price_currency=price_currency, market_value=gross, gross_amount=gross, settlement_amount=total,
+                              settlement_currency=currency, evidence_ids=(row_ev, gross_ev, settle_ev, exec_ev))
+        event = FinancialEvent(
+            event_id, document.document_id, "BUY", traded, cash_movements=(cash,), security_movements=(security,),
+            trades=(trade,), evidence_ids=(row_ev, gross_ev, settle_ev, ref_ev, ticker_ev, exec_ev), security_name=name,
+            security_identity_evidence_ids=(row_ev, ticker_ev), bank_reference=reference, bank_reference_status="RECOGNIZED",
+            bank_reference_evidence_ids=(ref_ev,), security_ticker=ticker)
+        return ParsedDocument(stable_id("result", document.document_id, self.metadata.version), document.document_id,
+                              self.metadata.plugin_id, self.metadata.version, detection.handler_id, events=(event,),
+                              evidence=tuple(evidences))
 
     def _statement(self, document, detection):
         """4.60: Kontoauszug des Baader-Verrechnungskontos – jede Buchung ist eine tatsächliche Kontobewegung (ACTUAL).

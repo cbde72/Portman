@@ -79,6 +79,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
             ("kapitalmassnahme", "Baader Buchungsanzeige Kapitalmaßnahme"),
             ("steuerausgleich", "Baader Steuerausgleichsrechnung"),
             ("zero_depotuebersicht", "finanzen.net zero Depotübersicht (CSV)"),
+            ("kryptoabrechnung", "Baader Kryptoabrechnung (Kauf)"),
         )
     )),
     PluginMetadata("user.ing-wertpapiere", "ING", "2.0", (
@@ -134,8 +135,9 @@ def validate_allowlist() -> None:
     ids = [plugin.plugin_id for plugin in APPROVED_PLUGINS]
     if len(ids) != len(set(ids)):
         raise RuntimeError("duplicate plugin id in allowlist")
-    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 68:
-        raise RuntimeError("allowlist must contain exactly 68 handlers")
+    # 4.70: + Baader-Kryptoabrechnung (Kauf)
+    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 69:
+        raise RuntimeError("allowlist must contain exactly 69 handlers")
     if {plugin.group for plugin in APPROVED_PLUGINS} != {
         "comdirect", "Baader", "ING", "Deka", "FNZ / Finvesto", "Renault",
         "Bank of Scotland", "pbb direkt", "Generischer Dokument-Fallback",

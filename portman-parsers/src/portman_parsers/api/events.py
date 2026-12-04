@@ -4,6 +4,7 @@ from dataclasses import dataclass, field, fields
 from datetime import date
 from decimal import Decimal
 from enum import StrEnum
+import re
 from typing import Any, Mapping
 
 from .values import MissingValue
@@ -758,10 +759,17 @@ class FinancialEvent:
     related_bank_reference_evidence_ids: tuple[str, ...] = ()
     # 4.54: Split/Spin-off mit belegtem Verhältnis; die Einbuchung selbst ist die Stückbewegung.
     corporate_action_details: CorporateActionDetails | None = None
+    # 4.70: Kürzel eines Werts ohne ISIN/WKN (z. B. Kryptowert „BTC“); Fundstelle in security_identity_evidence_ids.
+    security_ticker: str | MissingValue = MissingValue.UNKNOWN
 
     def __post_init__(self) -> None:
         if not self.event_id or not self.document_id or not self.kind:
             raise ValueError("event identity, document identity and kind are required")
+        if self.security_ticker is not MissingValue.UNKNOWN:
+            if not isinstance(self.security_ticker, str) or not re.fullmatch(r"[A-Z0-9]{2,12}", self.security_ticker):
+                raise ValueError("security ticker must be 2-12 upper-case letters or digits")
+            if not self.security_identity_evidence_ids:
+                raise ValueError("security ticker requires security identity evidence")
         for name in ("cash_movements", "security_movements", "tax_events", "cost_events", "evidence_ids", "fee_events", "trades", "exchange_rates"):
             object.__setattr__(self, name, tuple(getattr(self, name)))
         object.__setattr__(self, "security_identity_evidence_ids", tuple(self.security_identity_evidence_ids))
