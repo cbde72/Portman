@@ -1080,6 +1080,25 @@ Zusätzlich aus den 85 eindeutigen Online-Auszügen: 5 werden als `depotauszug` 
 
 **Offen:** Unabhängige Prüfung (Buchung aus dem Auszug, Zweitbeleg danach, Rücknahme).
 
+### 4.72 comdirect-Finanzreport im Zellenlayout (Parser 0.41.0; Nutzerauftrag 4. Dezember 2026)
+
+**Anlass:** Der Finanzreport per 01.12.2026 stammt von einem neuen PDF-Erzeuger der Bank. Jede Tabellenzelle steht als eigene Textzeile. Parser 0.40.0 las daraus keine Kontozuordnung, keine Buchung und keine Depotposition (nur Informationsbeleg).
+
+**Parser 0.41.0:** Erkennt das Zellenlayout am Kopf der Kontoübersicht; nur dann greifen die neuen Regeln:
+- Kontoname, IBAN und Saldo untereinander.
+- Saldodatum in eigener Zeile.
+- Buchung als Buchungstag, Betrag, Valuta untereinander.
+- Depotwerte vor der Bezeichnung.
+
+Die Seitenfüße tragen das Druckdatum (Folgetag). Stichtag ist das Deckblattdatum, nur wenn der Gesamtsaldo es bestätigt. Ein Vergleich aller vorhandenen Finanzreports zeigt: Nur der neue Report liefert ein anderes Ergebnis. V10 ist unverändert, nur das Wheel ist neu gepinnt.
+
+**Arbeitsprofil:** Nach Sicherung übernommen: 45 Buchungen, Depotstand (18 Positionen, Bestand = Vorreport + Bewegungen) und Verknüpfung der zwei November-Käufe. Tagesgeld- und Verrechnungskonto stimmen zu Anfangs- und Endsaldo mit dem Report überein.
+- **Ausschüttung:** Ertragsgutschrift und Steuermitteilung der Ausschüttung vom 30.11. waren schon allein übernommen. Die Geldbuchung lautete auf den Bruttobetrag; der Report bucht netto am Folgetag. Die Vorschau hätte deshalb eine zweite Gutschrift angelegt. Beide Importe wurden zurückgenommen, der Report übernommen und die zwei Belege neu eingelesen. Sie sind jetzt Zweitbelege der Reportbuchung (netto, Steuer als Bestandteil), wie bei den früheren Monaten.
+
+**Offen:**
+- V10 erkennt eine bereits gebuchte Ertragsgutschrift nicht als dieselbe Bewegung, wenn der Report sie netto und an einem Nachbartag bucht. Der Betragsvergleich gilt nur am selben Tag. Eigener Kernauftrag mit unabhängiger Prüfung.
+- Girokonto: Schon am 02.11.2026 liegt der V10-Saldo um ‹Betrag› unter dem Report. Die November-Buchungen stimmen in Anzahl und Summe; die Ursache liegt vor November und ist noch nicht geklärt.
+
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 
 Nach Auswahl eines konkreten Kandidaten:
