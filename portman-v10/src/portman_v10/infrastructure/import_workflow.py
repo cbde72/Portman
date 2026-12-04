@@ -1433,8 +1433,10 @@ class ImportWorkflow:
             if error.code != ErrorCode.STALE_REVISION:
                 self._mark_job_failed(initial.job_id, error.code)
         except (sqlite3.Error, OSError):
+            logger.exception("Importjob wegen Speicherfehler abgebrochen (job_id=%s)", initial.job_id)
             self._mark_job_failed(initial.job_id, ErrorCode.STORAGE_ERROR)
         except Exception:
+            logger.exception("Importjob wegen unerwartetem Fehler abgebrochen (job_id=%s)", initial.job_id)
             self._mark_job_failed(initial.job_id, ErrorCode.PARSER_ERROR)
 
     def _mark_job_failed(self, job_id: str, code: ErrorCode) -> None:
@@ -1481,8 +1483,14 @@ class ImportWorkflow:
                     items.extend(parsed_items)
                     warnings.extend(parsed_warnings)
             except ApplicationError as error:
+                if error.code == ErrorCode.PARSER_ERROR and error.__cause__ is not None:
+                    # Der Job speichert nur Code und Kurztext; ohne Traceback im Log wäre die Ursache später nicht mehr feststellbar.
+                    # Bewusst nur IDs protokollieren: Dateinamen können Konto- oder Depotangaben enthalten.
+                    logger.error("Parser fehlgeschlagen (job_id=%s, document_id=%s): %s", job.job_id, document_id, error.message,
+                                 exc_info=error)
                 results.append(ImportDocumentResult(document_id, document_names.get(document_id, document_id), "failed", None, None, None, None, None, (error.message,), error.code))
             except Exception as error:
+                logger.exception("Unerwarteter Fehler bei der Dokumentverarbeitung (job_id=%s, document_id=%s)", job.job_id, document_id)
                 results.append(ImportDocumentResult(document_id, document_names.get(document_id, document_id), "failed", None, None, None, None, None, (f"Unerwarteter Fehler ({type(error).__name__}) bei der Dokumentverarbeitung",), ErrorCode.PARSER_ERROR))
             with self._lock:
                 latest = self.store.load_import_job(job.job_id)

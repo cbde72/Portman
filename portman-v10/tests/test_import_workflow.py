@@ -8071,6 +8071,56 @@ in
         self.assertEqual(self.workflow.wait(running.job_id, 10).state, "cancelled")
         self.assertEqual(self.workflow.get_import_document_results(running.job_id)[0].status, "cancelled")
 
+    def test_parser_failures_log_traceback_with_ids_but_without_file_name(self):
+        def handler_failure(document_id, path, name, account_hint=None, password=None):
+            try:
+                raise TypeError("Handlerdetail 4711")
+            except TypeError as error:
+                raise ApplicationError(ErrorCode.PARSER_ERROR, "Ausgewählter Parserhandler ist fehlgeschlagen") from error
+
+        def unexpected_failure(document_id, path, name, account_hint=None, password=None):
+            raise TypeError("Adapterdetail 0815")
+
+        class FailingParser:
+            package_version = "0.7.0"
+            api_version = "0.6"
+            schema_version = "1.6.0"
+            parse_path = None
+
+        for parse_path, detail, stored_message in (
+            (handler_failure, "Handlerdetail 4711", "Ausgewählter Parserhandler ist fehlgeschlagen"),
+            (unexpected_failure, "Adapterdetail 0815", "Unerwarteter Fehler (TypeError) bei der Dokumentverarbeitung"),
+        ):
+            with self.subTest(detail=detail):
+                FailingParser.parse_path = staticmethod(parse_path)
+                self.workflow.parser = FailingParser()
+                uploaded = self._upload(name=f"Konto-DE00000000000000000099-{uuid4().hex}.pdf")
+                with self.assertLogs("portman_v10.infrastructure.import_workflow", level="ERROR") as logs:
+                    job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 10)
+
+                result = self.workflow.get_import_document_results(job.job_id)[0]
+                self.assertEqual((result.status, result.error_code, result.warning_messages), ("failed", ErrorCode.PARSER_ERROR, (stored_message,)))
+                logged = "\n".join(logs.output)
+                self.assertIn(job.job_id, logged)
+                self.assertIn(uploaded.document.document_id, logged)
+                self.assertIn(f"TypeError: {detail}", logged)
+                self.assertNotIn("DE00000000000000000099", logged)
+
+    def test_expected_application_errors_are_not_logged_as_parser_failures(self):
+        class EncryptedParser:
+            package_version = "0.7.0"
+            api_version = "0.6"
+            schema_version = "1.6.0"
+
+            def parse_path(self, document_id, path, name, account_hint=None, password=None):
+                raise ApplicationError(ErrorCode.ENCRYPTED_DOCUMENT, "PDF ist passwortgeschützt.") from ValueError("intern")
+
+        self.workflow.parser = EncryptedParser()
+        uploaded = self._upload(name="geschuetzt.pdf")
+        with self.assertNoLogs("portman_v10.infrastructure.import_workflow", level="ERROR"):
+            job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 10)
+        self.assertEqual(self.workflow.get_import_document_results(job.job_id)[0].error_code, ErrorCode.ENCRYPTED_DOCUMENT)
+
     def test_unfinished_jobs_are_marked_failed_after_restart_without_retry(self):
         upload = self._upload()
         abandoned = ImportJob("abandoned-job", "abandoned-import", "queued", 0, 1, document_count=1)
