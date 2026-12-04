@@ -749,6 +749,14 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
 - **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
 
+## Parser 0.42.0 – undatierter Alter Saldo im comdirect-Altreport (4. Dezember 2026, Auftrag 4.74)
+
+- [x] **Finanzreport-Altlayout (bis September 2009):** „Alter Saldo ‹Betrag›“ ohne Datum liefert das Saldodatum als unbekannt statt des Reportstichtags. Ein gedrucktes Saldodatum gilt; der Neue Saldo bleibt per Reportstichtag.
+- **Anlass:** Mit dem Stichtag lag der Alte Saldo hinter den Buchungen seines Abschnitts. V10 setzte den Eröffnungsbestand des frühesten Reports danach und verlor dessen Buchungen.
+- **Korpus (lesend):** Alle 239 vorhandenen Finanzreports vor und nach der Änderung verglichen: Nur die 33 Altreports ohne Saldodatum ändern sich, und nur im Datum des Alten Saldos.
+- **Prüfung:** Zwei neue Tests (undatiert unbekannt, gedrucktes Datum bleibt). Parsersuite 611 bestanden; Ruff sauber.
+- **Paket:** 0.42.0, API 0.19 und Schema 1.25.0 unverändert. Wheel SHA-256 `a9c1cec01ae4ba8b547c5e2c5fb8ff140eef4fc820023c80e83af7520bef1225`.
+
 ## Parser 0.41.0 – comdirect-Finanzreport im Zellenlayout (4. Dezember 2026, Auftrag 4.72)
 
 - [x] **Finanzreport ab Dezember 2026:** Der neue PDF-Erzeuger der Bank setzt jede Tabellenzelle in eine eigene Textzeile. Erkannt am Kopf „Ihre aktuellen Salden“ und „Saldo in EUR“ als eigene Zeilen; nur dann greifen die neuen Regeln, ältere Layouts bleiben unverändert.

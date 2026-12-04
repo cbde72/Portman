@@ -1500,7 +1500,9 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
     if FR_AMOUNT.fullmatch(value):
      amount=dec(value); kind="opening" if saldo_inline and saldo_inline.group(1).lower()=="alter" else "closing"
      balance_ev=ev(kind+"_balance",line+"\n"+value,offset=offset)
-     balance_date=date(report_date) if report_date else None
+     # 4.74: Ein gedrucktes Saldodatum gilt; ohne Datum ist nur der Neue Saldo per Reportstichtag belegt.
+     balance_date=(date(saldo_inline.group(2)) if saldo_inline and saldo_inline.lastindex>=3 and saldo_inline.group(2)
+                   else (date(report_date) if report_date and kind=="closing" else None))
      balances.append(AccountBalance(stable_id("balance",aid,kind,offset),aid,fv(balance_date,balance_ev) if balance_date else FieldValue.unknown(),fv(amount,balance_ev),fv("EUR",balance_ev),FieldValue.manual(kind)))
      if kind=="opening": opening=amount
      else: closing=amount
