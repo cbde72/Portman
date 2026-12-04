@@ -468,6 +468,7 @@ Krypto Kauf
 -
 KRY 000000000001
 Bitcoin STK 0,0004
+Kurs EUR 62.475,000
 Vorgangs-Nr.: A
 Übertrag:
 205,40
@@ -517,6 +518,28 @@ def test_period_statement_books_actual_rows_from_both_text_layouts_4_60():
     assert opening + sum(e.cash_movements[0].amount for e in result.events) == closing
     assert result.accounts[0].iban.value == "DE00700331001234567005"
     assert "Max Muster" in result.events[0].purpose and "Kauf BASF SE NA O.N." in result.events[1].purpose
+
+
+def test_statement_crypto_purchase_carries_printed_quantity_and_price_4_71():
+    result = default_registry().parse(statement_document(), default_registry().select(statement_document()))
+    crypto = [event for event in result.events if event.purpose.startswith("Krypto Kauf")]
+    assert len(crypto) == 1 and crypto[0].kind == "CASH_BOOKING"
+    trade = crypto[0].trades[0]
+    assert (trade.side, trade.security_name, trade.quantity, trade.price, trade.price_currency, trade.settlement_amount) == (
+        "BUY", "Bitcoin", Decimal("0.0004"), Decimal("62475.000"), "EUR", Decimal("24.99"))
+    assert trade.evidence_ids == crypto[0].evidence_ids
+    assert all(not event.trades for event in result.events if event is not crypto[0])
+
+
+def test_statement_crypto_purchase_without_matching_price_stays_cash_only_4_71():
+    # Kurs passt nicht zur Belastung, andere Kurswährung, kein Kurs im Buchungstext.
+    for changed in ("Kurs EUR 70.000,000\n", "Kurs USD 62.475,000\n", ""):
+        text = STATEMENT_VERTICAL.replace("Kurs EUR 62.475,000\n", changed)
+        source = PdfDocument("baader-konto", "b" * 64, (PdfPage(1, text), PdfPage(2, STATEMENT_ROWS)), "baader-konto.pdf")
+        result = default_registry().parse(source, default_registry().select(source))
+        crypto = [event for event in result.events if event.purpose.startswith("Krypto Kauf")]
+        assert len(crypto) == 1 and crypto[0].trades == ()
+        assert crypto[0].cash_movements[0].amount == Decimal("-24.99")
 
 
 def test_daily_statement_has_its_own_handler_and_detection_needs_title_4_60():

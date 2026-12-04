@@ -749,6 +749,13 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
 - **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
 
+## Parser 0.40.0 – Krypto-Kauf im Baader-Kontoauszug mit Stück und Kurs (4. Dezember 2026, Auftrag 4.71)
+
+- [x] **Perioden-/Tageskontoauszug Baader:** Zur Zeile „Krypto Kauf KRY … ‹Name› STK … Kurs ‹Währung› …“ trägt die Buchung (weiter `CASH_BOOKING`, Geld `ACTUAL`, Buchungsart unverändert) zusätzlich eine gedruckte Kaufangabe `SecurityTrade` (Seite `BUY`, Name, Stück, Kurs, Kurswährung, Belastung, Konto, Buchungstag; Fundstelle = Buchungszeile). Nur wenn Kurswährung = Kontowährung und Stück × Kurs = Belastung (±0,01); sonst bleibt es eine reine Geldbuchung. Der Auszug nennt kein Kürzel, nur den Namen.
+- **Anlass:** Ein Teil der Kryptoabrechnungen ist reines Bild-PDF; Stück und Kurs stehen aber im Buchungstext des Auszugs.
+- **Prüfung:** Zwei neue Baader-Tests (Werte; kein Kurs, abweichender Kurs, andere Kurswährung). Parsersuite 606 bestanden; Ruff sauber.
+- **Paket:** 0.40.0, API 0.19 und Schema 1.25.0 unverändert (vorhandene Felder). Wheel SHA-256 `4809efa6e6c4a43c9e210cb810f8b0af33c356fc30bb7f235d99816e81fe71df`.
+
 ## Parser 0.39.0 – Baader-Kryptoabrechnung Kauf (4. Dezember 2026, Auftrag 4.70)
 
 - [x] **Neuer Handler `baader.pdf` / `kryptoabrechnung`:** Liest die Baader-„Abrechnung über den Kauf von Kryptowerten“ (Vorgangs-Nr. `KRY …`) als Kauf: Stückzahl, Kurs, Kurswert, belastetes Baader-Konto (Geld `EXPECTED`, Valuta), Ausführungszeit und Kennung des Kryptowerts. Kurswert = Stück × Kurs (±0,01) und Ausführungszeile = Nominale werden geprüft. Verkauf, Storno und Abrechnungen mit Provision, Entgelt, Zuschlag, Steuer oder Spread werden abgelehnt statt geschätzt. Keine Depotangabe; das Zielkonto bestimmt V10.

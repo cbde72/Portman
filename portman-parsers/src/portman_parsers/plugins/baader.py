@@ -75,6 +75,8 @@ STATEMENT_AMOUNT = r"\d{1,3}(?:\.\d{3})*,\d{2}"
 STATEMENT_ROW = re.compile(r"^(" + DAY + r") (.+?) (" + DAY + r") (" + STATEMENT_AMOUNT + r")(?: (-))?(?: (.*))?$")
 STATEMENT_BALANCE = re.compile(r"^Kontostand in ([A-Z]{3}) am (" + DAY + r")(?: (" + STATEMENT_AMOUNT + r")(?: (-))?)?$")
 STATEMENT_STOP = re.compile(r"^(?:Übertrag:|Kontostand in [A-Z]{3} am|Seite \d+/\d+|Dieses Dokument|KKTKK|Bitte beachten)")
+# 4.71: Buchungstext „Krypto Kauf KRY <Nr> <Name> STK <Stück> Kurs <Währung> <Kurs> …“ im Perioden-/Tageskontoauszug.
+STATEMENT_CRYPTO_BUY = re.compile(r"^Krypto Kauf\s+KRY\s*(\d+)\s+(.+?)\s+STK\s+(" + NUM + r")\s+Kurs\s+([A-Z]{3})\s+(" + NUM + r")(?=\s|$)")
 STATEMENT_TYPES = (
     (re.compile(r"^Kauf$"), CashMovementType.SECURITY_BUY, None),
     (re.compile(r"^Verkauf$"), CashMovementType.SECURITY_SELL, None),
@@ -809,6 +811,20 @@ class BaaderPlugin:
                 isin = security.group(1) if security and valid_isin(security.group(1)) else None
                 order = re.search(r"Vorgangs-Nr\.:\s*(?:[A-Z]+ )?0*(\d+)", purpose)
                 event_id = stable_id("event", "baader-konto", account_id, document.document_id, page.number, index, amount)
+                trades = ()
+                crypto = STATEMENT_CRYPTO_BUY.match(purpose) if label == "Krypto Kauf" and debit else None
+                if crypto:
+                    # 4.71: Stück und Kurs laut Buchungstext als gedruckte Kaufangabe (Kursabrechnung ist teils reines Bild).
+                    # Nur wenn Stück × Kurs zur Belastung passt (±0,01) und Kurswährung = Kontowährung; sonst bleibt die
+                    # Zeile eine reine Geldbuchung. Kein Kürzel im Auszug: nur der gedruckte Name.
+                    quantity, price = money(crypto.group(3)), money(crypto.group(5))
+                    if (quantity > 0 and price > 0 and crypto.group(4) == currency
+                            and abs(quantity * price + amount) <= Decimal("0.01")):
+                        trades = (SecurityTrade(
+                            stable_id("trade", event_id), event_id, "BUY", security_name=crypto.group(2).strip(),
+                            quantity=quantity, price=price, price_currency=currency, settlement_amount=-amount,
+                            settlement_currency=currency, account_id=account_id, evidence_ids=(row_ev,),
+                            booking_date=booked, booking_date_evidence_ids=(row_ev,)),)
                 movement = CashMovement(stable_id("cash", event_id), event_id, amount, currency, CashStatus.ACTUAL, account_id=account_id,
                                         evidence_ids=(row_ev,), movement_type=movement_type, status_evidence_ids=(row_ev,),
                                         booking_date=booked, booking_date_evidence_ids=(row_ev,),
@@ -820,7 +836,7 @@ class BaaderPlugin:
                     bank_reference_status="RECOGNIZED" if order else "MISSING",
                     bank_reference_evidence_ids=(row_ev,) if order else (),
                     purpose=purpose, purpose_evidence_ids=(row_ev,), event_date_type="booking_date", event_date_evidence_ids=(row_ev,),
-                    value_date=valued, value_date_evidence_ids=(row_ev,),
+                    value_date=valued, value_date_evidence_ids=(row_ev,), trades=trades,
                 ))
                 index = cursor
         if opening is None or closing is None:
