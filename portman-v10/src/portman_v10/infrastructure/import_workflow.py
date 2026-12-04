@@ -33,6 +33,8 @@ logger = logging.getLogger(__name__)
 
 INCOME_TEXT_MATCH_MESSAGE = ("Originalbuchungstext der Reportbuchung nennt Betrag und Wertpapier dieser Gutschrift "
                              "(Steuerabzug höchstens 26,375 %); als Zweitbeleg zuordnen")
+INCOME_REPORT_MATCH_MESSAGE = ("Originalbuchungstext dieser Reportbuchung nennt Betrag und Wertpapier einer schon gebuchten "
+                               "Gutschrift (Steuerabzug höchstens 26,375 %); als Zweitbeleg zuordnen, Betrag und Tag folgen der Reportbuchung")
 
 
 PENDING_REVERSAL_ORIGINAL_MESSAGE = ("Originalgutschrift liegt in diesem Import ({document}) und ist noch nicht übernommen – "
@@ -1706,6 +1708,15 @@ class ImportWorkflow:
                 conflicts = tuple(Conflict(ErrorCode.POSSIBLE_DUPLICATE, message, item.candidate_id, target_id)
                                   for target_id in text_targets)
                 result.append(replace(item, disposition="complement" if len(text_targets) == 1 else "conflict",
+                                      conflicts=(*item.conflicts, *conflicts)))
+                continue
+            # 4.73: Umgekehrte Reihenfolge – die Gutschrift ist schon (brutto) gebucht, die Reportzeile nennt ihren
+            # Betrag und ihr Wertpapier und bucht netto, oft am Folgetag. Zweitbeleg statt zweiter Gutschrift.
+            report_targets = self.store.income_report_targets(item)
+            if report_targets:
+                conflicts = tuple(Conflict(ErrorCode.POSSIBLE_DUPLICATE, INCOME_REPORT_MATCH_MESSAGE, item.candidate_id, target_id)
+                                  for target_id in report_targets)
+                result.append(replace(item, disposition="complement" if len(report_targets) == 1 else "conflict",
                                       conflicts=(*item.conflicts, *conflicts)))
                 continue
             if (item.kind == "CASH_BOOKING" and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS) and len(item.movements) == 1:

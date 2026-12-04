@@ -1,0 +1,127 @@
+"""Auftrag 4.73: Reportbuchung nach einer schon gebuchten Ertragsgutschrift (umgekehrte Reihenfolge zu V10-120).
+
+Die comdirect-Ertragsgutschrift druckt „Zu Ihren Gunsten vor Steuern“ und wird brutto gebucht. Der Finanzreport bucht
+dieselbe Ausschüttung netto, oft am Folgetag, und nennt Bruttobetrag und Wertpapier im Buchungstext. Die Reportzeile
+wird Zweitbeleg der Gutschrift und übernimmt Betrag und Tag; die Rücknahme stellt beide wieder her.
+Alle Werte sind synthetisch.
+"""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from datetime import date
+import unittest
+
+from portman_v10.application.contracts import (
+    AccountIdentifier, AccountInput, CommitImport, ConflictDecision, DocumentUpload, ExecuteRollback, ImportStart,
+    InstrumentInput, RollbackSelection,
+)
+from portman_v10.infrastructure.import_workflow import ImportWorkflow
+from portman_v10.infrastructure.sqlite_store import SQLiteStore
+from synthetic_pdf import make_text_pdf
+
+INCOME = ("comdirect\nAbrechnung Ertragsgutschrift\nWertpapier-Bezeichnung WPKNR/ISIN\nFonds 847451 DE0008474511\n"
+          "Zinsgutschrift EUR 31,40\nZu Ihren Gunsten vor Steuern EUR 31,40\nIBAN DE00000000000000000001\n"
+          "Valuta 30.11.2026\nReferenz-Nr. 9ZYXWVU8765432AB")
+KUPON = ("01.12.2026 02.12.2026 Kupon ERTRAEGNISGUTSCHRIFT DEPOTBESTAND: 10,000 FONDS {wkn} EUR 3,140000 "
+         "Abr.Betrag Brutto 31,40 EUR Steuerabzug 7,12- EUR {net}")
+
+
+class IncomeReportAfterDocumentTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.store = SQLiteStore(self.root / "v10.sqlite")
+        self.store.migrate()
+        self.cash = self.store.save_account(AccountInput(
+            "comdirect Verrechnung", "cash", "checking", "comdirect", "EUR",
+            identifiers=(AccountIdentifier("iban", "comdirect", "DE00000000000000000001"),),
+        ), None)
+        self.store.save_account(AccountInput(
+            "comdirect Depot", "position", "depot", "comdirect",
+            identifiers=(AccountIdentifier("depot_number", "comdirect", "123456"),),
+        ), None)
+        self.store.save_instrument(InstrumentInput("Indexfonds", "fund", isin="DE0008474511", wkn="847451"), None)
+        self.workflow = ImportWorkflow(self.store, self.root)
+        self.addCleanup(lambda: self.workflow.close())
+
+    def _start(self, text, name):
+        upload = self.workflow.upload_document(DocumentUpload(name, make_text_pdf(text)))
+        return self.workflow.wait(self.workflow.start_import(ImportStart((upload.document.document_id,))).job_id, 10)
+
+    def _book_income(self):
+        """Ertragsgutschrift ohne Reportzeile ausdrücklich als Gutschrift übernehmen (wie im Arbeitsprofil)."""
+        job = self._start(INCOME, "income.pdf")
+        preview = self.workflow.get_import_preview(job.import_id)
+        item = preview.items[0]
+        self.workflow.resolve_import_item(job.import_id, ConflictDecision(item.candidate_id, "accept", candidate_revision=item.revision),
+                                          preview.revision)
+        report = self.workflow.commit_import(CommitImport(job.import_id, self.workflow.get_import_preview(job.import_id).revision, "income"))
+        event_id, = report.created_event_ids
+        return event_id, job.import_id
+
+    def _report_job(self, row, closing, name="report.pdf"):
+        source = ("comdirect\nFinanzreport Nr. 11 per 01.12.2026\nGirokonto DE00000000000000000001\n"
+                  f"Alter Saldo 02.11.2026 100,00\n{row}\nNeuer Saldo 01.12.2026 {closing}")
+        return self._start(source, name)
+
+    def _cash(self, event_id):
+        return [(position.amount.text, position.effective_date.isoformat())
+                for position in self.store.load_event(event_id).positions if position.amount is not None]
+
+    def _balance(self, day):
+        line = next((value for value in self.workflow.get_overview(day).lines
+                     if value.account_id == self.cash.account_id and value.currency == "EUR"), None)
+        return line.value.text if line and line.value is not None else None
+
+    def test_report_after_gross_income_links_takes_net_amount_and_rollback_restores_4_73(self):
+        event_id, _income_import = self._book_income()
+        self.assertEqual(self._cash(event_id), [("31.4", "2026-11-30")])
+        job = self._report_job(KUPON.format(wkn="847451", net="+24,28"), "124,28")
+        preview = self.workflow.get_import_preview(job.import_id)
+        candidate = next(value for value in preview.items if value.movements)
+        self.assertEqual([conflict.related_event_id for conflict in candidate.conflicts], [event_id])
+        self.assertNotIn("FINANZREPORT_NO_MATCH", {warning.code for warning in candidate.warnings})
+        state = self.workflow.get_import_review_state(job.import_id)
+        row_state = next(value for value in state.items if value.candidate_id == candidate.candidate_id)
+        self.assertEqual((row_state.automatic_action, row_state.automatic_target_id), ("link", event_id))
+        self.assertTrue(state.commit_ready)
+
+        report = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "report"))
+        self.assertEqual((report.created_event_ids, report.linked_event_ids), ((), (event_id,)))
+        self.assertEqual(self._cash(event_id), [("24.28", "2026-12-01")])
+        self.assertEqual(self.store.load_event(event_id).event.kind, "DIVIDEND")
+        self.assertEqual(self._balance(date(2026, 11, 30)), "100")
+        self.assertEqual(self._balance(date(2026, 12, 1)), "124.28")
+
+        plan = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.assertEqual(plan.unresolved_dependencies, ())
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "report-rollback"))
+        self.assertEqual(self._cash(event_id), [("31.4", "2026-11-30")])
+        # Der Alte Saldo des Reports war Eröffnungsbestand und geht mit der Rücknahme; ohne ihn ist der Saldo unbekannt.
+        self.assertIsNone(self._balance(date(2026, 11, 30)))
+        self.assertEqual(len(self.store.load_event(event_id).positions), 1)
+
+    def test_income_rollback_keeps_report_booking_with_net_amount_4_73(self):
+        event_id, income_import = self._book_income()
+        job = self._report_job(KUPON.format(wkn="847451", net="+24,28"), "124,28")
+        self.workflow.commit_import(CommitImport(job.import_id, self.workflow.get_import_preview(job.import_id).revision, "report"))
+        plan = self.workflow.preview_rollback(RollbackSelection((income_import,)))
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "income-rollback"))
+        self.assertEqual(self._cash(event_id), [("24.28", "2026-12-01")])
+        self.assertEqual(self._balance(date(2026, 12, 1)), "124.28")
+
+    def test_report_naming_other_security_or_exceeding_tax_share_is_no_target_4_73(self):
+        event_id, _income_import = self._book_income()
+        for wkn, net, closing in (("A0H074", "+24,28", "124,28"),   # anderes Wertpapier im Buchungstext
+                                  ("847451", "+22,00", "122,00"),   # Abzug über 26,375 %
+                                  ("847451", "+31,41", "131,41")):  # netto über brutto
+            with self.subTest(wkn=wkn, net=net):
+                job = self._report_job(KUPON.format(wkn=wkn, net=net), closing, f"report-{wkn}-{net}.pdf")
+                candidate = next(value for value in self.workflow.get_import_preview(job.import_id).items if value.movements)
+                self.assertNotIn(event_id, {conflict.related_event_id for conflict in candidate.conflicts})
+                self.assertIn("FINANZREPORT_NO_MATCH", {warning.code for warning in candidate.warnings})
+        self.assertEqual(self._cash(event_id), [("31.4", "2026-11-30")])
+
+
+if __name__ == "__main__":
+    unittest.main()

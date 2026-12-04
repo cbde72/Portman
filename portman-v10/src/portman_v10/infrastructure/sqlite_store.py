@@ -223,8 +223,18 @@ def _income_text_proves(original_text: str | None, item, booking_amount: str | N
         # (Messlauf: 25,93 EUR brutto, Steuerabzug 6,84 EUR = 26,379 %).
         if not (document_value * (1 - _MAX_INCOME_TAX_SHARE) - Decimal("0.01") <= booked_value <= document_value):
             return False
+    references = dict(item.references)
+    identifiers = [value.upper() for value in (references.get("security_wkn"), references.get("security_isin")) if value]
+    quantities = tuple(movement.amount.text for movement in item.movements
+                       if movement.movement_type == "quantity" and movement.amount is not None)
+    return _income_text_mentions(original_text, cash[0].amount.text, cash[0].currency, identifiers, quantities)
+
+
+def _income_text_mentions(original_text: str, document_amount: str, currency: str, identifiers, quantities=()) -> bool:
+    """Gemeinsamer Textbeweis (V10-120, 4.73): Buchungstext nennt den Belegbetrag und WKN oder ISIN des Belegs;
+    nennen Text und Beleg einen Depotbestand bzw. eine Stückzahl, müssen beide übereinstimmen."""
     text = " ".join(original_text.split())
-    amounts = [(_german_decimal_text(amount), currency) for amount, currency in re.findall(
+    amounts = [(_german_decimal_text(amount), text_currency) for amount, text_currency in re.findall(
         r"(?<![\d.,])[+-]?(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})-?(?![\d,])(?:\s+([A-Z]{3})(?![A-Za-z]))?", text)]
     # ING-Girokontoauszug: Fußnotenziffer direkt am Betrag („Zins/Dividende WP 14,451“ = 14,45 mit Fußnote 1); der
     # Parser bucht 14,45, der Originaltext behält die Ziffer. Nur in dieser Auszugszeile (sonst wäre z. B. eine Stückzahl
@@ -233,19 +243,15 @@ def _income_text_proves(original_text: str | None, item, booking_amount: str | N
         r"Zins/Dividende WP (\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})\d(?![\d,])", text)]
     # Neuaufbau 25. November 2026: Auf den Betrag folgende Großbuchstaben sind nur dann eine Währung, wenn es ein
     # Währungskürzel ist („26,89 ABC AG …“ im Baader-Auszug nennt das Wertpapier, keine Währung „ABC“).
-    if not any((not currency or currency not in _CURRENCY_CODES or currency == cash[0].currency)
-               and compare_decimal_text(amount, cash[0].amount.text.lstrip("-")) == 0
-               for amount, currency in amounts):
+    if not any((not text_currency or text_currency not in _CURRENCY_CODES or text_currency == currency)
+               and compare_decimal_text(amount, document_amount.lstrip("-")) == 0
+               for amount, text_currency in amounts):
         return False
-    references = dict(item.references)
-    identifiers = [value.upper() for value in (references.get("security_wkn"), references.get("security_isin")) if value]
     upper = text.upper()
     if not identifiers or not any(re.search(r"(?<![A-Z0-9])" + re.escape(value) + r"(?![A-Z0-9])", upper)
                                   for value in identifiers):
         return False
     holding = re.search(r"DEPOTBESTAND:?\s*" + _GERMAN_AMOUNT, text, flags=re.IGNORECASE)
-    quantities = tuple(movement.amount.text for movement in item.movements
-                       if movement.movement_type == "quantity" and movement.amount is not None)
     if holding and len(quantities) == 1:
         return compare_decimal_text(_german_decimal_text(holding.group(1)), quantities[0].lstrip("-")) == 0
     return True
@@ -3650,6 +3656,8 @@ class SQLiteStore:
                         value_text = f"{component['amount_decimal']}|{component['currency']}" if component else None
                         if component and value_text == origin["value_text"]:
                             connection.execute("DELETE FROM event_components WHERE component_id=?", (component_id,))
+                    elif field.startswith("cash_booking:"):
+                        self._restore_cash_booking(connection, field, origin)
                     elif field.startswith("lot_cost:"):
                         # Befund 3. Dezember 2026: vom Zweitbeleg ergänzter Einstand wird wieder „unbekannt“, sofern unverändert.
                         lot_id = field.split(":", 1)[1]
@@ -4691,6 +4699,70 @@ class SQLiteStore:
                      and _income_text_proves(row["original_text"], item, row["amount_decimal"]))
 
     @staticmethod
+    def _income_report_targets(connection, item, days: int = 10, event_ids=None) -> tuple[str, ...]:
+        """4.73: Reportbuchung nach einer schon gebuchten Gutschrift (umgekehrte Reihenfolge zu V10-120).
+
+        Die comdirect-Ertragsgutschrift druckt „Zu Ihren Gunsten vor Steuern“ und ist daher brutto gebucht; die
+        Reportzeile bucht netto am Buchungstag der Bank. Ziel ist eine Gutschrift (DIVIDEND) aus einem
+        comdirect-Ertragsbeleg mit genau einer Geldposition auf dem Reportkonto in Reportwährung, höchstens `days`
+        Tage entfernt und noch ohne Kontoauszugsbeleg. Beweis wie V10-120: Der Buchungstext der Reportzeile nennt
+        den gebuchten Belegbetrag und WKN oder ISIN des zugeordneten Wertpapiers; der Reportbetrag liegt höchstens
+        26,375 % (Kapitalertragsteuer und Solidaritätszuschlag, ein Cent Rundung) darunter und nie darüber.
+        """
+        if not (item.kind == "CASH_BOOKING" and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS):
+            return ()
+        if len(item.movements) != 1 or not item.original_text:
+            return ()
+        movement = item.movements[0]
+        if (movement.movement_type != "cash" or movement.status != "ACTUAL" or not movement.account_id
+                or not movement.currency or movement.amount is None or movement.date is None):
+            return ()
+        booked = Decimal(movement.amount.text)
+        if booked <= 0:
+            return ()
+        statements = tuple(sorted(STATEMENT_CASH_HANDLERS))
+        sql = ("SELECT e.event_id, p.amount_decimal FROM events e JOIN positions p ON p.event_id=e.event_id "
+               "WHERE e.kind='DIVIDEND' AND p.account_id=? AND p.currency=? AND p.instrument_id IS NULL "
+               "AND p.amount_decimal IS NOT NULL AND p.effective_date BETWEEN ? AND ? "
+               "AND (SELECT count(*) FROM positions q WHERE q.event_id=e.event_id)=1 "
+               "AND EXISTS (SELECT 1 FROM event_documents ed JOIN import_job_documents jd ON jd.document_id=ed.document_id "
+               "WHERE ed.event_id=e.event_id AND jd.plugin_id='user.comdirect-ertraege' "
+               "AND jd.handler_id IN ('dividendengutschrift','ertragsgutschrift')) "
+               "AND NOT EXISTS (SELECT 1 FROM event_documents ed JOIN import_job_documents jd ON jd.document_id=ed.document_id "
+               "WHERE ed.event_id=e.event_id AND (" + " OR ".join("(jd.plugin_id=? AND jd.handler_id=?)" for _ in statements) + "))")
+        params = [movement.account_id, movement.currency, (movement.date - timedelta(days=days)).isoformat(),
+                  (movement.date + timedelta(days=days)).isoformat(), *(part for origin in statements for part in origin)]
+        if event_ids is not None:
+            event_ids = tuple(event_ids)
+            if not event_ids:
+                return ()
+            sql += " AND e.event_id IN (" + ",".join("?" for _ in event_ids) + ")"
+            params.extend(event_ids)
+        found = []
+        for row in connection.execute(sql + " ORDER BY e.event_id", tuple(params)).fetchall():
+            gross = Decimal(row["amount_decimal"])
+            if not (gross * (1 - _MAX_INCOME_TAX_SHARE) - Decimal("0.01") <= booked <= gross):
+                continue
+            instruments = {value[0] for value in connection.execute(
+                "SELECT DISTINCT instrument_id FROM event_instrument_attributions WHERE event_id=?", (row["event_id"],))}
+            if len(instruments) != 1:
+                continue
+            identifiers = [value[0].upper() for value in connection.execute(
+                "SELECT value FROM instrument_identifiers WHERE instrument_id=? AND identifier_type IN ('WKN','ISIN') "
+                "AND context='standard' ORDER BY value", (next(iter(instruments)),))]
+            if row["event_id"] not in found and _income_text_mentions(
+                    item.original_text, row["amount_decimal"], movement.currency, identifiers):
+                found.append(row["event_id"])
+        return tuple(found)
+
+    def income_report_targets(self, item) -> tuple[str, ...]:
+        connection = self.connect()
+        try:
+            return self._income_report_targets(connection, item)
+        finally:
+            connection.close()
+
+    @staticmethod
     def _align_income_to_text_target(connection, item, event_id):
         """Gutschrift mit Textbeweis bzw. Abrechnung mit Instrumenttreffer (V10-124) übernimmt den Tag der Reportbuchung,
         damit keine zweite Geldposition entsteht."""
@@ -4962,6 +5034,20 @@ class SQLiteStore:
                 return "Die Tranche des Kaufs ist bereits durch Verkauf, Umbuchung oder Kapitalmaßnahme verwendet"
         return None
 
+    @staticmethod
+    def _restore_cash_booking(connection, field, contribution) -> None:
+        """4.73: Von einer Reportbuchung übernommenen Betrag/Tag zurücksetzen, sofern die Position noch diese Werte trägt."""
+        position = connection.execute("SELECT amount_decimal,effective_date FROM positions WHERE position_id=?",
+                                      (field.split(":", 1)[1],)).fetchone()
+        if position is None or not contribution["previous_value_text"]:
+            return
+        current = json.dumps({"amount": position["amount_decimal"], "effective_date": position["effective_date"]}, sort_keys=True)
+        if current != contribution["value_text"]:
+            return
+        previous = json.loads(contribution["previous_value_text"])
+        connection.execute("UPDATE positions SET amount_decimal=?,effective_date=? WHERE position_id=?",
+                           (previous["amount"], previous["effective_date"], field.split(":", 1)[1]))
+
     def _release_complement(self, connection, import_id, document_id, event_id) -> None:
         """Nimmt genau die Beiträge eines Zweitbelegs an einer Buchung zurück (V10-126).
 
@@ -4999,6 +5085,8 @@ class SQLiteStore:
                 component = connection.execute("SELECT amount_decimal,currency FROM event_components WHERE component_id=?", (component_id,)).fetchone()
                 if component and f"{component['amount_decimal']}|{component['currency']}" == row["value_text"]:
                     connection.execute("DELETE FROM event_components WHERE component_id=?", (component_id,))
+            elif field.startswith("cash_booking:"):
+                self._restore_cash_booking(connection, field, row)
             elif field.startswith("position:"):
                 # Die Tranche des Kaufs hängt per FK an der Stückposition und verschwindet mit ihr.
                 connection.execute("DELETE FROM positions WHERE position_id=? AND event_id=?", (field.split(":", 1)[1], event_id))
@@ -5869,6 +5957,7 @@ class SQLiteStore:
             # 4.71: Kryptoabrechnung an einem schon aus dem Kontoauszug gebuchten Kauf (Stück am Buchungstag).
             or (event["kind"] == "BUY" and (item.plugin_id, item.handler_id, item.kind) in _CRYPTO_TRADE_KEYS)
         )
+        income_report_pair = (event["kind"] == "DIVIDEND" and bool(self._income_report_targets(connection, item, event_ids=(event_id,))))
         metadata_conflict_notices = []
         for field in ("counterparty", "purpose"):
             value = getattr(item, field)
@@ -5941,6 +6030,27 @@ class SQLiteStore:
                         and movement.movement_type == "quantity" and movement.instrument_id
                         and compare_decimal_text(movement.amount.text, "0") > 0):
                     self._complete_existing_purchase_lot(connection, item, event_id, import_id, position_id, now)
+                continue
+            if income_report_pair and movement.movement_type == "cash":
+                # 4.73: Die Reportzeile ist die tatsächliche Gutschrift (netto, Buchungstag der Bank). Sie übernimmt
+                # Betrag und Tag der brutto gebuchten Geldposition; die Rücknahme stellt beide Werte wieder her.
+                cash_rows = tuple(row for row in existing_positions if row["instrument_id"] is None)
+                if len(cash_rows) != 1 or cash_rows[0]["account_id"] != account_id or cash_rows[0]["currency"] != movement.currency:
+                    raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Gutschrift hat keine eindeutige Geldposition auf dem Reportkonto")
+                cash_row = cash_rows[0]
+                previous = json.dumps({"amount": cash_row["amount_decimal"], "effective_date": cash_row["effective_date"]}, sort_keys=True)
+                replacement = json.dumps({"amount": signature[2], "effective_date": signature[5]}, sort_keys=True)
+                connection.execute("UPDATE positions SET amount_decimal=?,effective_date=? WHERE position_id=?",
+                                   (signature[2], signature[5], cash_row["position_id"]))
+                connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) VALUES(?,?,?,?,'import','event',?,'link',?,?)",
+                                   (uuid4().hex, import_id, event_id, item.document_id, f"position:{cash_row['position_id']}", signature_json, now))
+                connection.execute(
+                    "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,previous_value_text,value_text,created_at) "
+                    "VALUES(?,?,?,?,'import','event',?,'set',?,?,?)",
+                    (uuid4().hex, import_id, event_id, item.document_id, f"cash_booking:{cash_row['position_id']}", previous, replacement, now))
+                metadata_conflict_notices.append(
+                    "Reportbuchung bestätigt die Gutschrift; Betrag und Buchungstag der Geldposition folgen der Reportbuchung (nach Steuern).")
+                event_changed = True
                 continue
             dimension = (account_id, signature[1], signature[3], signature[5])
             linked_cash_position = None
@@ -6149,6 +6259,10 @@ class SQLiteStore:
     def _can_link_finanzreport_evidence(connection, item, event_id, stored_kind):
         """Erlaubt Zweitbelege nur bei exakt gleicher Kontobewegung und passender Belegherkunft."""
         report_candidate = (item.kind == "CASH_BOOKING" and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS)
+        if report_candidate and stored_kind == "DIVIDEND" and SQLiteStore._income_report_targets(
+                connection, item, event_ids=(event_id,)):
+            # 4.73: Textbeweis gegen eine schon brutto gebuchte Gutschrift; Betrag und Tag übernimmt die Reportbuchung.
+            return True
         if report_candidate:
             report_cash = tuple(movement for movement in item.movements if movement.movement_type == "cash")
             target = connection.execute("SELECT booking_date FROM events WHERE event_id=?", (event_id,)).fetchone()

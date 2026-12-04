@@ -1096,8 +1096,32 @@ Die Seitenfüße tragen das Druckdatum (Folgetag). Stichtag ist das Deckblattdat
 - **Ausschüttung:** Ertragsgutschrift und Steuermitteilung der Ausschüttung vom 30.11. waren schon allein übernommen. Die Geldbuchung lautete auf den Bruttobetrag; der Report bucht netto am Folgetag. Die Vorschau hätte deshalb eine zweite Gutschrift angelegt. Beide Importe wurden zurückgenommen, der Report übernommen und die zwei Belege neu eingelesen. Sie sind jetzt Zweitbelege der Reportbuchung (netto, Steuer als Bestandteil), wie bei den früheren Monaten.
 
 **Offen:**
-- V10 erkennt eine bereits gebuchte Ertragsgutschrift nicht als dieselbe Bewegung, wenn der Report sie netto und an einem Nachbartag bucht. Der Betragsvergleich gilt nur am selben Tag. Eigener Kernauftrag mit unabhängiger Prüfung.
+- ~~V10 erkennt eine bereits gebuchte Ertragsgutschrift nicht als dieselbe Bewegung, wenn der Report sie netto und an einem Nachbartag bucht.~~ Umgesetzt mit Auftrag 4.73.
 - Girokonto: Schon am 02.11.2026 liegt der V10-Saldo um ‹Betrag› unter dem Report. Die November-Buchungen stimmen in Anzahl und Summe; die Ursache liegt vor November und ist noch nicht geklärt.
+
+### 4.73 Reportbuchung nach schon gebuchter Ertragsgutschrift (V10; Nutzerauftrag 4. Dezember 2026)
+
+**Anlass:** Beim Report per 01.12.2026 war die Ertragsgutschrift schon allein übernommen. Sie druckt „Zu Ihren Gunsten vor Steuern“ und ist daher brutto gebucht. Der Report bucht dieselbe Ausschüttung netto am Folgetag. V10 verglich abweichende Beträge nur am selben Tag und hätte eine zweite Gutschrift angelegt.
+
+**Regel (umgekehrte Reihenfolge zu V10-120):** Eine Reportzeile (Kontoauszugs-Geldbuchung, Gutschrift) wird Zweitbeleg einer vorhandenen Gutschrift, wenn alles gilt:
+- Die Gutschrift stammt aus einer comdirect-Dividenden- oder Ertragsgutschrift, hat genau eine Geldposition auf dem Reportkonto in Reportwährung und noch keinen Kontoauszugsbeleg.
+- Ihr Tag liegt höchstens zehn Tage neben der Reportzeile.
+- Der Buchungstext der Reportzeile nennt den gebuchten Belegbetrag und WKN oder ISIN des zugeordneten Wertpapiers (gemeinsamer Textbeweis mit V10-120).
+- Der Reportbetrag liegt höchstens 26,375 % (ein Cent Rundung) darunter und nie darüber.
+
+Genau ein Ziel: automatische Verknüpfung. Mehrere Ziele: Prüffall.
+
+**Übernahme:** Die Geldposition der Gutschrift übernimmt Betrag (netto) und Buchungstag der Reportzeile. Es entsteht keine zweite Position. Herkunft als Beitrag `cash_booking:<Position>` mit vorherigem und neuem Wert.
+
+**Rücknahme:**
+- Rücknahme des Reportimports oder Lösen des Zweitbelegs stellt Bruttobetrag und Tag wieder her, sofern die Position noch die Reportwerte trägt.
+- Rücknahme der Gutschrift lässt die Reportbuchung mit dem Nettobetrag stehen.
+
+**Tests:** `tests/test_income_report_after_document.py` (synthetisch): Verknüpfung, Saldo, beide Rücknahmen, anderes Wertpapier im Text, Abzug über der Grenze, netto über brutto.
+
+**Profilprobe:** Auf einer Kopie der Sicherung vor Report Nr. 11 verknüpft der Report die Gutschrift automatisch (44 neue Buchungen statt 45, eine Verknüpfung). Die Rücknahme ergibt wieder genau den Stand der Sicherung. Im Arbeitsprofil gibt es derzeit keine Gutschrift ohne Reportbeleg, es ändert sich dort nichts.
+
+**Offen:** Unabhängige Prüfung (Dublettenlogik und Rücknahme). Der Buchungstag der Gutschrift (Ereignis) bleibt der Belegtag; nur die Geldposition folgt dem Report.
 
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 
