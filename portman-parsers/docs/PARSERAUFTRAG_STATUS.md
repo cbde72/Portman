@@ -749,6 +749,18 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
 - **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
 
+## Parser 0.41.0 – comdirect-Finanzreport im Zellenlayout (4. Dezember 2026, Auftrag 4.72)
+
+- [x] **Finanzreport ab Dezember 2026:** Der neue PDF-Erzeuger der Bank setzt jede Tabellenzelle in eine eigene Textzeile. Erkannt am Kopf „Ihre aktuellen Salden“ und „Saldo in EUR“ als eigene Zeilen; nur dann greifen die neuen Regeln, ältere Layouts bleiben unverändert.
+  - Kontoübersicht: Kontoname, IBAN (optional BIC) und Saldo untereinander.
+  - „Alter/Neuer Saldo“ mit Datum und Betrag in eigenen Zeilen; Gesamtsaldo ebenso.
+  - Buchung: Buchungstag, Betrag, Valuta untereinander, danach Vorgang, Referenz und Text. Eine neue Buchung beginnt nur an Datum–Betrag–Datum; reine Datumszeilen im Text bleiben Buchungstext.
+  - Depotposition: Stück, Kurs, Währung, Kurswert, Kaufwert, Gewinn/Verlust je eigene Zeile, danach Bezeichnung und Stückzinsen in wechselnder Reihenfolge.
+  - Stichtag: Die Seitenfüße tragen das Druckdatum (Folgetag). Stichtag ist das Deckblattdatum, nur wenn der Gesamtsaldo dasselbe Datum belegt; sonst bleibt er unbekannt.
+- **Korpus (lesend):** Alle 239 vorhandenen Finanzreports vor und nach der Änderung verglichen: nur der neue Report ändert sich. Er liefert jetzt drei Konten mit abgestimmten Salden, alle Buchungen mit Valuta und Referenz sowie einen vollständigen Depotbestand, ohne Meldungen.
+- **Prüfung:** Drei neue Tests mit synthetischem Zellenlayout (Konten, Buchungen, Salden, Datumszeile im Text, Depotwerte und Fundstellen, Stichtag gegen Druckdatum); sie schlagen mit 0.40.0 fehl. Parsersuite 609 bestanden; Ruff sauber.
+- **Paket:** 0.41.0, API 0.19 und Schema 1.25.0 unverändert. Wheel SHA-256 `d3e64b24c55fc7bc77dea6ffe072a088e52640cdde34d70e6c92923c2a501a5b`.
+
 ## Parser 0.40.0 – Krypto-Kauf im Baader-Kontoauszug mit Stück und Kurs (4. Dezember 2026, Auftrag 4.71)
 
 - [x] **Perioden-/Tageskontoauszug Baader:** Zur Zeile „Krypto Kauf KRY … ‹Name› STK … Kurs ‹Währung› …“ trägt die Buchung (weiter `CASH_BOOKING`, Geld `ACTUAL`, Buchungsart unverändert) zusätzlich eine gedruckte Kaufangabe `SecurityTrade` (Seite `BUY`, Name, Stück, Kurs, Kurswährung, Belastung, Konto, Buchungstag; Fundstelle = Buchungszeile). Nur wenn Kurswährung = Kontowährung und Stück × Kurs = Belastung (±0,01); sonst bleibt es eine reine Geldbuchung. Der Auszug nennt kein Kürzel, nur den Namen.

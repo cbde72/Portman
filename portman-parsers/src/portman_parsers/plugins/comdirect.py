@@ -1116,6 +1116,11 @@ FR_BANK_CODE=re.compile(r"(?:Bankleitzahl|BLZ)\s*:?\s*([\d ]{8,})",re.I)
 FR_HEADER_IBAN=re.compile(r"\bIBAN\s*:?\s*(DE(?:\s*\d){20})",re.I)
 FR_REPORT_HEADER=re.compile(r"Finanzreport\s+Nr\.?\s*(\S+)",re.I)
 FR_REPORT_DATE=re.compile(r"Finanzreport\s+Nr\.\s*\d+\s+(?:per|vom)\s+("+D+r")",re.I)
+# 4.72: Finanzreport ab Dezember 2026 (Erzeuger Papyrus) setzt jede Tabellenzelle in eine eigene Textzeile.
+FR_SPLIT_LAYOUT_MARKERS=("Ihre aktuellen Salden","Saldo in EUR")
+FR_SPLIT_SKIP_EXACT=frozenset({"Ihre aktuellen Salden","IBAN","BIC","Saldo in EUR","Buchungstext","Ausgang","Anzahl / Nominal","letzter","Währung","Kurswert","Kaufwert","Gewinn / Verlust"})
+FR_IBAN_ONLY=re.compile(r"^DE(?:\s*\d){20}$")
+FR_BIC_ONLY=re.compile(r"^[A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?$")
 FR_SKIP_EXACT=frozenset({"Buchungstag","Valuta","Vorgang","Referenz","Auftraggeber/Empfänger","IBAN/BIC","Buchungstext Ausgang","Eingang","Kontoübersicht","Ihre aktuellen Salden IBAN Saldo in","EUR","WKN / Verwahrart","Bezeichnung","Anzahl / Nominal letzter","Kurs","Währung Kurswert","Stückzinsen","Kaufwert Gewinn /","Verlust","Depotbestand","Depotbestand EUR EUR","Zinsübersicht","Steuerübersicht","Wichtige Hinweise","Ihre Kontodaten IBAN BIC"})
 
 
@@ -1171,6 +1176,13 @@ def _starts_booking(lines, index):
  if index+2>=len(lines): return False
  if not (FR_DATE_LINE.fullmatch(lines[index][2]) and FR_DATE_LINE.fullmatch(lines[index+1][2])): return False
  return bool(re.match(r"[A-Za-zÄÖÜäöü]",lines[index+2][2]))
+
+
+def _starts_split_booking(lines, index):
+ """4.72: Im Zellenlayout beginnt eine Buchung mit Buchungstag, Betrag und Valuta in drei eigenen Zeilen."""
+ if index+2>=len(lines): return False
+ return bool(FR_DATE_LINE.fullmatch(lines[index][2]) and FR_BOOKING_AMOUNT.fullmatch(lines[index+1][2])
+             and FR_DATE_LINE.fullmatch(lines[index+2][2]))
 
 
 def _valid_german_iban(value):
@@ -1251,8 +1263,8 @@ def _finanzreport_depot_snapshot(doc,text,report_date,positions,depot_expected,d
      position_rows=block.get("rows",((block["raw"][0],block["offset"]),))
      row_for=lambda predicate: next(((row_text,row_offset) for row_text,row_offset in position_rows if predicate(row_text)),position_rows[0])
      security_row=position_rows[0]
-     values_row=row_for(lambda value: bool(FR_POSITION_VALUES.match(value)) or bool(FR_POSITION_ROW.match(value)))
-     name_rows=[(row_text,row_offset) for row_text,row_offset in position_rows[1:] if block["name"] and row_text in block["name"]]
+     values_row=block.get("values_row") or row_for(lambda value: bool(FR_POSITION_VALUES.match(value)) or bool(FR_POSITION_ROW.match(value)))
+     name_rows=block.get("name_rows") or [(row_text,row_offset) for row_text,row_offset in position_rows[1:] if block["name"] and row_text in block["name"]]
      security_ev=ev("depot_position_security_id",security_row[0],offset=security_row[1])
      custody_ev=ev("depot_position_custody_type",security_row[0],offset=security_row[1]) if block.get("custody_type") else None
      quantity_ev=ev("depot_position_quantity",values_row[0],offset=values_row[1])
@@ -1556,6 +1568,14 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
   report_dates={hit.group(1) for hit in FR_REPORT_DATE.finditer(text)}
   report_date=report_dates.pop() if len(report_dates)==1 else None
   lines=_finanzreport_lines(doc)
+  present_lines={line for _page,_offset,line in lines}
+  split_layout=all(marker in present_lines for marker in FR_SPLIT_LAYOUT_MARKERS)
+  if split_layout and report_date is None:
+   # 4.72: Die Seitenfüße tragen das Druckdatum; Stichtag ist das Deckblattdatum, wenn der Gesamtsaldo es bestätigt.
+   cover_dates={hit.group(1) for hit in FR_REPORT_DATE.finditer(text) if not re.match(r"\s*-\s*Seite\b",text[hit.end():])}
+   total_dates={lines[at+1][2] for at in range(len(lines)-1) if lines[at][2]=="Gesamtsaldo" and FR_DATE_LINE.fullmatch(lines[at+1][2])}
+   if len(cover_dates)==1 and cover_dates==total_dates:
+    report_date=next(iter(cover_dates))
   legacy_result=_parse_legacy_finanzreport(self,doc,d,lines,report_date,evidence,ev,fv) if (FR_ACCOUNT_NUMBER.search(text) or re.search(r"Kontonummer\s*:?\s*\d+\s*/\s*BLZ", text, re.I)) and not any(FR_ACCOUNT_LINE.match(line[2]) for line in lines) else None
   if legacy_result is not None: return legacy_result
   issues=[]; accounts=[]; by_iban={}; names={}; overview={}; overview_evidence={}; depot_expected=None
@@ -1860,6 +1880,9 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
     pending["operation_text"]=block["body"][0]
    flush_booking()
 
+  def starts_booking(at):
+   return _starts_split_booking(lines,at) if split_layout else _starts_booking(lines,at)
+
   index=0
   while index<len(lines):
    page,offset,line=lines[index]
@@ -1870,7 +1893,13 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
     continue
    if line.startswith("Gesamtsaldo") and not re.search(A+r"\s*$",line) and index<len(lines) and FR_AMOUNT.fullmatch(lines[index][2]):
     index+=1; continue  # Gesamtsaldo der Kontoübersicht mit Betrag in eigener Zeile
-   if line.startswith(("Finanzreport ","Kundennummer","comdirect","25449 Quickborn","USt-ID:","Gesamtsaldo","Depotgesamtwert ","Die Kaufwerte")) or line in FR_SKIP_EXACT:
+   if (split_layout and line=="Gesamtsaldo" and index+1<len(lines) and FR_DATE_LINE.fullmatch(lines[index][2])
+       and FR_AMOUNT.fullmatch(lines[index+1][2])):
+    index+=2; continue  # 4.72: Gesamtsaldo, Datum und Betrag je in eigener Zeile
+   # 4.72: Im Zellenlayout steht die Währung einer Depotposition als eigene Zeile "EUR".
+   split_currency=split_layout and depot_mode and pos is not None and pos["value"] is None and len(pos.get("split",()))==2
+   if line.startswith(("Finanzreport ","Kundennummer","comdirect","25449 Quickborn","USt-ID:","Gesamtsaldo","Depotgesamtwert ","Die Kaufwerte")) or (
+       (line in FR_SKIP_EXACT or (split_layout and line in FR_SPLIT_SKIP_EXACT)) and not split_currency):
     continue
    depot_overview=re.fullmatch(r"Depot\s+([+-]?"+A+r")",line)
    if depot_overview:
@@ -1887,10 +1916,18 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
     amount_ev=ev("unconsumed_amount",line,offset=offset)
     section_unconsumed_lines.append((current,amount_ev))
    account=FR_ACCOUNT_LINE.match(line)
+   account_excerpt=line
+   if (account is None and split_layout and pending is None and line in FR_NAMES and index<len(lines)
+       and FR_IBAN_ONLY.fullmatch(lines[index][2])):
+    # 4.72: Kontoname und IBAN (optional BIC) in eigenen Zeilen; der Saldo folgt wie bisher als Betragszeile.
+    parts=[line,lines[index][2]]; index+=1
+    if index<len(lines) and FR_BIC_ONLY.fullmatch(lines[index][2]):
+     parts.append(lines[index][2]); index+=1
+    account=FR_ACCOUNT_LINE.match(" ".join(parts)); account_excerpt="\n".join(parts)
    if account:
     active_unknown_section=None
     name,iban=account.group(1),re.sub(r"\s","",account.group(2))
-    aid=account_dto(name,iban,account.group(4),line,offset)
+    aid=account_dto(name,iban,account.group(4),account_excerpt,offset)
     flush_historical(); historical_leading_dates.clear(); historical_leading_body.clear(); historical_unanchored.clear(); flush_booking(); current=aid; depot_mode=False
     if account.group(3):
      overview[iban]=dec(account.group(3))
@@ -2016,6 +2053,26 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
      flush_position(); pos=_one_line_position(one_line,page,offset,line); continue
     if FR_POSITION_WKN_ONLY.fullmatch(line):
      flush_position(); pos={"wkn":line,"custody_type":None,"page":page,"offset":offset,"raw":[line],"rows":[(line,offset)],"name":"","quantity":None,"price":None,"price_currency":None,"value":None,"cost":None,"profit":None,"rest":[],"require_name":True}; continue
+    if pos is not None and split_layout:
+     # 4.72: Zellenlayout – Stück, Kurs, Währung, Kurswert, Kaufwert, Gewinn/Verlust je in eigener Zeile;
+     # danach Bezeichnung und Stückzinsen in wechselnder Reihenfolge.
+     tokens=pos.setdefault("split",[])
+     if pos["value"] is None:
+      if FR_AMOUNT.fullmatch(line) or (len(tokens)==2 and re.fullmatch(r"[A-Z]{3}",line)):
+       tokens.append((line,offset)); pos["raw"].append(line); pos["rows"].append((line,offset))
+       texts=[token for token,_ in tokens]
+       if len(texts)==4 and re.fullmatch(r"[A-Z]{3}",texts[2]) and all(FR_AMOUNT.fullmatch(token) for token in (texts[0],texts[1],texts[3])):
+        pos.update(quantity=dec(texts[0]),price=dec(texts[1]),price_currency=texts[2],value=dec(texts[3]),
+                   values_row=("\n".join(texts),tokens[0][1]))
+       continue
+     else:
+      if FR_AMOUNT.fullmatch(line):
+       # Reihenfolge Kaufwert, Gewinn/Verlust, Stückzinsen; "rest" erwartet Stückzinsen zuerst.
+       extra=pos.setdefault("split_rest",[]); extra.append((line,line,offset)); pos["raw"].append(line); pos["rows"].append((line,offset))
+       pos["rest"]=[extra[2],extra[0],extra[1],*extra[3:]] if len(extra)>=3 else list(extra)
+       continue
+      pos["name"]=(pos["name"]+" "+line).strip(); pos.setdefault("name_rows",[]).append((line,offset))
+      pos["raw"].append(line); pos["rows"].append((line,offset)); continue
     if pos is not None:
      values=FR_POSITION_VALUES.match(line)
      if values and pos["value"] is None:
@@ -2071,6 +2128,8 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
    if current is None: continue
    if line.startswith("Kto. / IBAN"):
     historical_sections.add(current); historical_unanchored.clear(); continue
+   if split_layout and line in ("Alter Saldo","Neuer Saldo") and index<len(lines) and FR_DATE_LINE.fullmatch(lines[index][2]):
+    line=line+" "+lines[index][2]; index+=1  # 4.72: Saldodatum in eigener Zeile
    saldo=FR_SALDO.match(line)
    if saldo:
     flush_historical()
@@ -2148,7 +2207,9 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
     pending={"booked":row.group(2),"valuta":row.group(3),"body":[row.group(1)],"body_rows":[(row.group(1),offset)],"raw":[line],"amount":dec(row.group(4)),"offset":offset,"page":page,"operation_text":row.group(1)}
     continue
    if FR_DATE_LINE.fullmatch(line):
-    if pending is not None and pending["valuta"] is not None and pending["body"] and not _starts_booking(lines,index-1):
+    if split_layout and pending is not None and pending.get("amount_first") and pending["valuta"] is None:
+     pending["valuta"]=line; pending["raw"].append(line); continue  # 4.72: Valuta nach dem Betrag
+    if pending is not None and pending["valuta"] is not None and pending["body"] and not starts_booking(index-1):
      pending["body"].append(line); pending["body_rows"].append((line,offset)); pending["raw"].append(line); continue
     if pending is None or pending["amount"] is not None:
      flush_booking(); pending={"booked":line,"valuta":None,"body":[],"body_rows":[],"raw":[line],"amount":None,"offset":offset,"page":page}
@@ -2162,6 +2223,10 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
     else:
      pending["body"].append(line); pending["body_rows"].append((line,offset)); pending["raw"].append(line)
     continue
+   if (split_layout and pending is not None and pending["amount"] is None and pending["valuta"] is None and not pending["body"]
+       and FR_BOOKING_AMOUNT.fullmatch(line) and index<len(lines) and FR_DATE_LINE.fullmatch(lines[index][2])):
+    # 4.72: Betrag zwischen Buchungstag und Valuta; Buchungstext folgt bis zum nächsten Buchungsbeginn.
+    pending["amount"]=dec(line); pending["amount_first"]=True; pending["raw"].append(line); continue
    lead_amount=FR_BOOKING_AMOUNT_LEAD.match(line)
    if lead_amount and pending is not None and pending["amount"] is None and pending["valuta"] is not None and pending["body"]:
     # Führender Betrag in der ersten Textzeile nach Vorgang/Referenz; der Rest und
