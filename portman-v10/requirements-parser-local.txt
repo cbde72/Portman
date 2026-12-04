@@ -1,2 +1,2 @@
-# Lokales ParserLab-Wheel (0.38.1: Baader-Mindermengenzuschlag ohne „Finanzen.net“ (4.69); 0.38.0: Ex-post-Kostenausweis comdirect/ING (CostReport, Schema 1.24.0)).
-portman-parsers @ file:///C:/Users/chris/Desktop/programming/PortmanParserLab/portman-parsers/dist/portman_parsers-0.38.1-py3-none-any.whl
+# Lokales ParserLab-Wheel (0.39.0: Baader-Kryptoabrechnung Kauf, security_ticker (4.70, Schema 1.25.0); 0.38.1: Baader-Mindermengenzuschlag ohne „Finanzen.net“ (4.69); 0.38.0: Ex-post-Kostenausweis comdirect/ING (CostReport, Schema 1.24.0)).
+portman-parsers @ file:///C:/Users/chris/Desktop/programming/PortmanParserLab/portman-parsers/dist/portman_parsers-0.39.0-py3-none-any.whl

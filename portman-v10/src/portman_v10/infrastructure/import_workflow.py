@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from portman_v10.application.contracts import (
     AccountIdentifier, AccountInput, ApplicationError, CommitImport, Conflict, ConflictDecision, DocumentUpload, DocumentUploadResult,
-    CandidateReviewState, ErrorCode, REPORT_SNAPSHOT_HANDLERS, STATEMENT_CASH_HANDLERS, TRANSACTION_DOCUMENT_KINDS, ImportDocumentResult, ImportJob, ImportPage, ImportPreview, ImportReviewState, ImportStart, LinkTarget,
+    CandidateReviewState, ErrorCode, REPORT_SNAPSHOT_HANDLERS, STATEMENT_CASH_HANDLERS, TRANSACTION_DOCUMENT_KINDS, BAADER_TRADE_KINDS, ImportDocumentResult, ImportJob, ImportPage, ImportPreview, ImportReviewState, ImportStart, LinkTarget,
     DocumentAssignmentPage, DocumentAssignmentSuggestion, OverwriteReport, PreviousImport,
     ClearCashFlowClassificationInput, ExecuteRollback, RollbackSelection,
     DividendReversalTarget,
@@ -1883,10 +1883,7 @@ class ImportWorkflow:
                         result.append(item)
                     continue
 
-            if (item.plugin_id, item.handler_id, item.kind) in {
-                ("baader.pdf", "wertpapierabrechnung", "BUY"),
-                ("baader.pdf", "wertpapierabrechnung", "SELL"),
-            }:
+            if (item.plugin_id, item.handler_id, item.kind) in BAADER_TRADE_KINDS:
                 cash_movements = tuple(value for value in item.movements if value.movement_type == "cash")
                 quantity_movements = tuple(value for value in item.movements if value.movement_type == "quantity")
                 cash = cash_movements[0] if len(cash_movements) == 1 else None
@@ -1907,7 +1904,7 @@ class ImportWorkflow:
                             "AND EXISTS (SELECT 1 FROM event_documents ed "
                             "JOIN import_job_documents jd ON jd.document_id=ed.document_id WHERE ed.event_id=e.event_id "
                             "AND ((jd.plugin_id='user.comdirect-ertraege' AND jd.handler_id=?) OR "
-                            "(jd.plugin_id='baader.pdf' AND jd.handler_id='wertpapierabrechnung'))) ORDER BY e.event_id",
+                            "(jd.plugin_id='baader.pdf' AND jd.handler_id IN ('wertpapierabrechnung','kryptoabrechnung')))) ORDER BY e.event_id",
                             (cash.account_id, cash.currency, cash.amount.text, cash.date.isoformat(), item.kind,
                              quantity.account_id, quantity.instrument_id, quantity.amount.text, quantity.date.isoformat(), comdirect_handler),
                         ).fetchall()

@@ -1035,6 +1035,32 @@ Zusätzlich aus den 85 eindeutigen Online-Auszügen: 5 werden als `depotauszug` 
 - Unabhängige Prüfung (Tranchen und Rücknahme).
 - Nicht geprüft: Wie sich der Nachtrag auswirkt, wenn ein Verkauf die Tranche vorher schon verbraucht hat. Dafür gibt es keinen Test.
 
+### 4.70 Baader-Kryptoabrechnung (Kauf) (Parser 0.39.0 und V10 umgesetzt; Nutzerauftrag 4. Dezember 2026)
+
+**Anlass:** Die monatlichen Baader-Abrechnungen „Kryptogeschäft“ (Sparplan auf ‹Kryptowert›) hatten keinen Handler. Die Geldseite steht schon im Perioden-Kontoauszug als Buchung „Krypto Kauf KRY … ‹Kryptowert› STK … Kurs …“ auf dem Baader-Verrechnungskonto. Es fehlten Stückzahl, Bestand im Kryptokonto und Einstand.
+
+**Nutzerentscheidungen (4. Dezember 2026):** Zielkonto ist das vorhandene Baader-Kryptokonto. Der Kryptowert wird über sein Kürzel als Instrumentkennung `ticker` geführt, nicht über eine ISIN.
+
+**Parser 0.39.0 (Details in `PARSERAUFTRAG_STATUS.md`):**
+- Handler `baader.pdf`/`kryptoabrechnung` liest Stück, Kurs, Kurswert, belastetes Konto (Geld `EXPECTED`, Valuta), Ausführungszeit, Name und Kürzel.
+- Geprüft wird: Kurswert = Stück × Kurs (±0,01), Ausführungszeile = Nominale. Verkauf, Storno sowie Zeilen mit Provision, Entgelt, Zuschlag, Steuer oder Spread werden abgelehnt.
+- Neues Feld `FinancialEvent.security_ticker` (nur mit Fundstelle), API 0.19, Schema 1.25.0.
+- Korpus: Alle Abrechnungen mit Textebene werden gelesen. ‹n› Abrechnungen von März bis Dezember 2025 sind reine Bild-PDFs ohne Text und bleiben nicht erkannt (keine OCR im Parser).
+
+**V10:**
+- **Freigabe:** `V10_BOOKING_HANDLER_KINDS` und `TRANSACTION_DOCUMENT_KINDS` (BUY). Der Kern behandelt den Beleg wie die Baader-Wertpapierabrechnung (`BAADER_TRADE_KINDS`): nur als Zweitbeleg einer tatsächlichen Kontobuchung, nie als eigene Buchung.
+- **Instrument:** nur über das Kürzel (`ticker`, Kontext `standard`); ohne Treffer oder bei mehreren Treffern bleibt der Beleg gesperrt. Eine automatische Instrumentanlage gibt es auf diesem Weg nicht. Das Kürzel wird nie als ISIN oder WKN gelesen.
+- **Bestandskonto:** das einzige aktive Kryptokonto, dessen Referenzkonto das exakt belegte belastete Konto ist (Zuordnung „Referenzkonto des Depots“). Kein oder mehrere Treffer: Sperre mit Hinweis.
+- **Ziel:** reine Geldbuchung (eine Position) auf dem belasteten Konto, exakter Betrag, ±10 Tage zur Valuta, und der Buchungstext nennt dieselbe Vorgangsnummer `KRY …` wie die Abrechnung. Die Zuordnung übernimmt den Buchungstag der Auszugsbuchung. Sie wird zur Kaufbuchung mit Stückposition und Tranche (Einstand = Belastung).
+- **Tests:** `tests/test_baader_crypto.py` (4, synthetisch).
+
+**Probe an einer Kopie des Arbeitsprofils:** Alle lesbaren Abrechnungen werden automatisch zugeordnet. Stück und Einstand stimmen je Buchung mit dem Auszugstext; keine zusätzliche Geldbewegung. Voraussetzung: Das Kryptokonto braucht das Baader-Verrechnungskonto als Referenzkonto. Im Arbeitsprofil ist derzeit das comdirect-Verrechnungskonto eingetragen.
+
+**Offen:**
+- Referenzkonto im Arbeitsprofil, Instrument anlegen und Import ins Arbeitsprofil (mit Sicherung).
+- Stückzahl der Bildbelege: Der Auszugstext nennt sie; ob V10 sie von dort übernimmt oder sie von Hand nachgetragen wird, ist eine eigene Entscheidung.
+- Unabhängige Prüfung (Zweitbeleg, Tranche, Rücknahme).
+
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 
 Nach Auswahl eines konkreten Kandidaten:

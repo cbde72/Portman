@@ -61,6 +61,14 @@ TRANSACTION_DOCUMENT_KINDS = frozenset({
     # 4.60: Baader-Wertpapierabrechnung als Zweitbeleg der Buchung im Perioden-Kontoauszug.
     ("baader.pdf", "wertpapierabrechnung", "BUY"),
     ("baader.pdf", "wertpapierabrechnung", "SELL"),
+    # 4.70: Baader-Kryptoabrechnung (Kauf) als Zweitbeleg der Buchung „Krypto Kauf KRY …“ im Perioden-Kontoauszug.
+    ("baader.pdf", "kryptoabrechnung", "BUY"),
+})
+# Baader-Handelsbelege: Geld laut Beleg nur erwartet, Zuordnung nur als Zweitbeleg einer tatsächlichen Kontobuchung.
+BAADER_TRADE_KINDS = frozenset({
+    ("baader.pdf", "wertpapierabrechnung", "BUY"),
+    ("baader.pdf", "wertpapierabrechnung", "SELL"),
+    ("baader.pdf", "kryptoabrechnung", "BUY"),  # 4.70
 })
 
 

@@ -40,7 +40,7 @@ from portman_v10.application.contracts import (
     BalanceLine, BalanceHistoryPoint, BalanceHistoryPage, Overview, DepotHolding, DepotHoldings, DepotReportBooking, DepotReportReconciliation, FieldEvidence, PreviewEvidence, ExemptionOrder, ExemptionOrderInput, TaxConsumption, TaxConsumptionInput,
     TaxSubject, TaxSubjectInput, TaxSubjectPage, TaxSummary,
     IntegrityFinding, IntegrityReport,
-    DuplicatePositionFact, ExportPage, REPORT_SNAPSHOT_HANDLERS, STATEMENT_CASH_HANDLERS, TRANSACTION_DOCUMENT_KINDS, PossibleDuplicatePage, PossibleDuplicatePair, Search,
+    DuplicatePositionFact, ExportPage, REPORT_SNAPSHOT_HANDLERS, STATEMENT_CASH_HANDLERS, TRANSACTION_DOCUMENT_KINDS, BAADER_TRADE_KINDS, PossibleDuplicatePage, PossibleDuplicatePair, Search,
     RecurringSuggestion,
     AuditChange, AuditPage, ChangeFeedItem, ChangeFeedPage,
 )
@@ -148,7 +148,9 @@ _RELEASABLE_COMPLEMENT_PLUGINS = frozenset({"user.comdirect-ertraege", "baader.p
 # Befund 24. November 2026: ING-Käufe fehlten hier, alle ING-Positionen blieben ohne Einstand.
 _PURCHASE_LOT_KEYS = frozenset({("user.comdirect-ertraege", "wertpapierkauf", "BUY"), ("user.ing-wertpapiere", "kauf", "BUY"),
                                 # 4.60: Baader-Kauf als Zweitbeleg der Buchung im Perioden-Kontoauszug.
-                                ("baader.pdf", "wertpapierabrechnung", "BUY")})
+                                ("baader.pdf", "wertpapierabrechnung", "BUY"),
+                                # 4.70: Kryptokauf als Zweitbeleg der Buchung „Krypto Kauf“ im Perioden-Kontoauszug.
+                                ("baader.pdf", "kryptoabrechnung", "BUY")})
 # Prüfbefund H1 (25. November 2026): Verkäufe, die Tranchen FIFO verbrauchen – auch als Zweitbeleg der Kontobuchung.
 _SALE_LOT_KEYS = frozenset({("user.comdirect-ertraege", "wertpapierverkauf", "SELL"), ("user.ing-wertpapiere", "verkauf", "SELL"),
                             ("baader.pdf", "wertpapierabrechnung", "SELL")})
@@ -156,7 +158,11 @@ _PURCHASE_DOCUMENT_KEYS = {("user.comdirect-ertraege", "wertpapierkauf", "BUY"),
                            # V10-138: ING-Abrechnung ↔ Girokontoauszug („WP-ABRECHNUNG … ISIN …“).
                            ("user.ing-wertpapiere", "kauf", "BUY"), ("user.ing-wertpapiere", "verkauf", "SELL"),
                            # 4.60: Baader-Abrechnung ↔ Buchung im Perioden-Kontoauszug („Kauf … ISIN …“).
-                           ("baader.pdf", "wertpapierabrechnung", "BUY"), ("baader.pdf", "wertpapierabrechnung", "SELL")}
+                           ("baader.pdf", "wertpapierabrechnung", "BUY"), ("baader.pdf", "wertpapierabrechnung", "SELL"),
+                           # 4.70: Kryptoabrechnung ↔ Auszugsbuchung „Krypto Kauf KRY …“ (Treffer über die Vorgangsnummer).
+                           ("baader.pdf", "kryptoabrechnung", "BUY")}
+# 4.70: Kryptowerte haben keine ISIN/WKN; die Auszugsbuchung nennt dieselbe Vorgangsnummer wie die Abrechnung.
+_CRYPTO_TRADE_KEYS = frozenset({("baader.pdf", "kryptoabrechnung", "BUY")})
 # Prüfbefund 24. November 2026: Buchungstext eines Wertpapiergeschäfts (Kauf/Verkauf, Abrechnung, ISIN/WKN, Sparplan, Depot).
 # N2 (Prüfbefund 25. November 2026): nur ganze Wörter – „Kaufland“ oder „Depotgebühr“ sind kein Wertpapiergeschäft.
 _SECURITY_TRADE_TEXT = re.compile(r"(?i)wertpapier|WP-ABRECHNUNG|\bWP\b|\b(?:ver)?kauf(?:s?abrechnung|en)?\b|\bISIN\b|\bWKN\b"
@@ -931,6 +937,16 @@ class SQLiteStore:
         finally:
             connection.close()
 
+    def crypto_accounts_for_reference(self, reference_account_id: str) -> tuple[str, ...]:
+        """4.70: aktive Kryptokonten (Bestandskonto), deren Referenzkonto das angegebene Geldkonto ist."""
+        connection = self.connect()
+        try:
+            return tuple(row[0] for row in connection.execute(
+                "SELECT account_id FROM accounts WHERE kind='position' AND subtype='crypto' AND active=1 "
+                "AND reference_account_id=? ORDER BY account_id", (reference_account_id,)))
+        finally:
+            connection.close()
+
     def match_instrument_identifier(self, identifier_type: str, context: str, value: str) -> tuple[str, ...]:
         connection = self.connect()
         try:
@@ -1596,10 +1612,7 @@ class SQLiteStore:
                 unmatched_finanzreport = ((action in {"accept", "accept_unmatched"} and self._can_accept_unmatched_finanzreport(item))
                                           or (action == "accept_unmatched" and self._can_accept_in_document_duplicate(item)))
                 unreferenced_comdirect_income = action == "accept" and self._can_accept_unreferenced_comdirect_income(item)
-                baader_candidate = (item.plugin_id, item.handler_id, item.kind) in {
-                    ("baader.pdf", "wertpapierabrechnung", "BUY"),
-                    ("baader.pdf", "wertpapierabrechnung", "SELL"),
-                }
+                baader_candidate = (item.plugin_id, item.handler_id, item.kind) in BAADER_TRADE_KINDS
                 if unmatched_finanzreport:
                     movement = item.movements[0]
                     account = connection.execute("SELECT kind,currency FROM accounts WHERE account_id=?", (movement.account_id,)).fetchone()
@@ -2670,6 +2683,7 @@ class SQLiteStore:
             ("baader.pdf", "dividende", "DIVIDEND"),  # V10-141
             # Prüfbefund M3: Baader-Abrechnung vor ihrem Periodenauszug wird abgelegt und mit dem Auszug zugeordnet.
             ("baader.pdf", "wertpapierabrechnung", "BUY"), ("baader.pdf", "wertpapierabrechnung", "SELL"),
+            ("baader.pdf", "kryptoabrechnung", "BUY"),  # 4.70
         } else {"BANK_REFERENCE_MISSING"}
         if (item.review_status not in {"complete_candidate", "needs_review"} or item.conflicts
                 or any(code not in tolerated for code in item.missing_codes)
@@ -2717,6 +2731,7 @@ class SQLiteStore:
             ("user.ing-wertpapiere", "verkauf"): {"SELL"},
             ("user.ing-wertpapiere", "dividendengutschrift"): {"DIVIDEND"},
             ("baader.pdf", "wertpapierabrechnung"): {"BUY", "SELL"},
+            ("baader.pdf", "kryptoabrechnung"): {"BUY"},  # 4.70: nur Zweitbeleg/offener Beleg
             ("baader.pdf", "dividende"): {"DIVIDEND"},  # V10-141: nur Zweitbeleg/offener Beleg
             # V10-143: belegter einseitiger Depoteingang (Hinweis „einseitig“ verlangt ausdrückliche Annahme).
             ("baader.pdf", "depotuebertrag"): {"TRANSFER_IN"},
@@ -3069,10 +3084,7 @@ class SQLiteStore:
                 return True  # V10-120: Ziel durch Originalbuchungstext belegt (gleiche Regel wie im Commit)
             if self._purchase_text_link_allowed(connection, item, target_id, target["kind"]):
                 return True  # V10-138: gleiche Regel wie im Commit
-            baader_candidate = (item.plugin_id, item.handler_id, item.kind) in {
-                ("baader.pdf", "wertpapierabrechnung", "BUY"),
-                ("baader.pdf", "wertpapierabrechnung", "SELL"),
-            }
+            baader_candidate = (item.plugin_id, item.handler_id, item.kind) in BAADER_TRADE_KINDS
             return (baader_candidate and item.review_status == "needs_review" and not item.warnings
                     and set(item.missing_codes) == {"CASH_EXPECTED_ONLY"}
                     and self._can_link_finanzreport_evidence(connection, item, target_id, target["kind"]))
@@ -4740,6 +4752,22 @@ class SQLiteStore:
                 return ()
             restriction = f" AND e.event_id IN ({','.join('?' for _ in event_ids)})"
             params.extend(event_ids)
+        if (item.plugin_id, item.handler_id, item.kind) in _CRYPTO_TRADE_KEYS:
+            # 4.70: Ohne ISIN/WKN gibt es keine Instrumentzuordnung des Buchungstexts. Beweis ist die Vorgangsnummer
+            # der Abrechnung („KRY …“), die die Auszugsbuchung im Buchungstext nennt; sonst wie oben.
+            reference = dict(item.references).get("bank_reference")
+            digits = re.fullmatch(r"KRY\s*(\d+)", reference or "")
+            if not digits or dict(item.references).get("bank_reference_status") != "RECOGNIZED":
+                return ()
+            pattern = re.compile(r"(?<![A-Z0-9])KRY\s*" + digits.group(1) + r"(?!\d)")
+            rows = connection.execute(
+                "SELECT DISTINCT e.event_id,e.original_text,e.purpose FROM events e JOIN positions p ON p.event_id=e.event_id "
+                "WHERE e.kind='CASH_BOOKING' AND p.account_id=? AND p.currency=? AND p.amount_decimal=? COLLATE PORTMAN_DECIMAL "
+                "AND p.instrument_id IS NULL AND p.effective_date BETWEEN ? AND ? "
+                "AND (SELECT count(*) FROM positions q WHERE q.event_id=e.event_id) = 1"
+                + restriction + " ORDER BY e.event_id", (*params[:5], *params[6:]))
+            return tuple(row["event_id"] for row in rows
+                         if pattern.search(" ".join(f"{row['original_text'] or ''} {row['purpose'] or ''}".split())))
         return tuple(row[0] for row in connection.execute(
             "SELECT DISTINCT e.event_id FROM events e JOIN positions p ON p.event_id=e.event_id "
             "JOIN event_instrument_attributions a ON a.event_id=e.event_id "
@@ -6110,10 +6138,7 @@ class SQLiteStore:
                     or target["booking_date"] != report_cash[0].date.isoformat()):
                 return False
         supported_events = TRANSACTION_DOCUMENT_KINDS
-        baader_candidate = (item.plugin_id, item.handler_id, item.kind) in {
-            ("baader.pdf", "wertpapierabrechnung", "BUY"),
-            ("baader.pdf", "wertpapierabrechnung", "SELL"),
-        }
+        baader_candidate = (item.plugin_id, item.handler_id, item.kind) in BAADER_TRADE_KINDS
         transaction_candidate = (item.plugin_id, item.handler_id, item.kind) in supported_events or baader_candidate
         if report_candidate:
             if stored_kind == "CASH_BOOKING":
@@ -6161,7 +6186,7 @@ class SQLiteStore:
                 source_exists = connection.execute(
                     "SELECT 1 FROM event_documents ed JOIN import_job_documents jd ON jd.document_id=ed.document_id "
                     "WHERE ed.event_id=? AND ((jd.plugin_id='user.comdirect-ertraege' AND jd.handler_id=?) "
-                    "OR (jd.plugin_id='baader.pdf' AND jd.handler_id='wertpapierabrechnung')) LIMIT 1",
+                    "OR (jd.plugin_id='baader.pdf' AND jd.handler_id IN ('wertpapierabrechnung','kryptoabrechnung'))) LIMIT 1",
                     (event_id, source_handler),
                 ).fetchone()
             else:

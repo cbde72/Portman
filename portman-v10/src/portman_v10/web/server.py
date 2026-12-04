@@ -1018,7 +1018,8 @@ def _missing_codes_of(item) -> set[str]:
 
 BANK_REFERENCE_MISSING = "Bankreferenz fehlt oder ist nicht eindeutig; Dubletten können nicht sicher automatisch zugeordnet werden"
 EXPECTED_ONLY_MISSING = "Geldbewegung ist nur erwartet, noch nicht tatsächlich gebucht"
-BAADER_TRADES = frozenset({("baader.pdf", "wertpapierabrechnung", "BUY"), ("baader.pdf", "wertpapierabrechnung", "SELL")})
+BAADER_TRADES = frozenset({("baader.pdf", "wertpapierabrechnung", "BUY"), ("baader.pdf", "wertpapierabrechnung", "SELL"),
+                           ("baader.pdf", "kryptoabrechnung", "BUY")})  # 4.70
 
 
 def _no_match_warning(item) -> bool:

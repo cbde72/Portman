@@ -111,6 +111,9 @@ V10_BOOKING_HANDLER_KINDS = {
     ("user.ing-wertpapiere", "verkauf"): frozenset({"SELL"}),
     ("user.ing-wertpapiere", "dividendengutschrift"): frozenset({"DIVIDEND"}),
     ("baader.pdf", "wertpapierabrechnung"): frozenset({"BUY", "SELL"}),
+    # 4.70 (Nutzerentscheidung 4. Dezember 2026): Kryptokauf nur als Zweitbeleg der Auszugsbuchung („Krypto Kauf KRY …“);
+    # Instrument über das Kürzel, Bestandskonto = Kryptokonto mit dem belasteten Konto als Referenzkonto.
+    ("baader.pdf", "kryptoabrechnung"): frozenset({"BUY"}),
     # V10-141: Dividende nur als Zweitbeleg bzw. offener Beleg; Storno (REVERSAL) ohne Ursprungsreferenz bleibt gesperrt.
     ("baader.pdf", "dividende"): frozenset({"DIVIDEND"}),
     # V10-143 (Nutzerentscheidung 14. November 2026): belegter einseitiger Depoteingang, nur ausdrücklich übernommen.
@@ -134,7 +137,7 @@ V10_ADDITIONAL_HANDLERS = frozenset({
     ("baader.pdf", handler_id) for handler_id in (
         "quartalsaufstellung", "jahresdepotauszug", "dividende", "vorabpauschale",
         "depotuebertrag", "wertpapierabrechnung", "periodenkontoauszug", "tageskontoauszug", "kapitalmassnahme", "steuerausgleich",
-        "zero_depotuebersicht",
+        "zero_depotuebersicht", "kryptoabrechnung",
     )
 }) | frozenset({
     ("user.ing-wertpapiere", handler_id) for handler_id in (
@@ -297,6 +300,21 @@ def _resolve_instrument_with_code(store: SQLiteStore, parsed_isin: str | None, p
             return wkn_matches[0], None, "INSTRUMENT_RESOLVED"
         return None, f"Kein V10-Instrument für WKN {wkn} vorhanden", "INSTRUMENT_NOT_FOUND"
     return None, "Parserergebnis enthält keine ISIN oder WKN für die Instrumentzuordnung", "INSTRUMENT_IDENTIFIER_MISSING"
+
+
+def _resolve_ticker_instrument(store: SQLiteStore, ticker: str | None, movement_security_id: str | None):
+    """4.70: Kryptowert ohne ISIN/WKN – Zuordnung nur über das belegte Kürzel (Kennung „ticker“), nie über den Namen.
+
+    Eine Neuanlage gibt es auf diesem Weg nicht; das Instrument wird einmal unter Instrumente gepflegt."""
+    if not ticker or (movement_security_id and movement_security_id != ticker):
+        return None, "Kürzel des Kryptowerts fehlt oder widerspricht der Mengenbewegung", "INSTRUMENT_IDENTITY_CONFLICT"
+    matches = store.match_instrument_identifier("ticker", "standard", ticker)
+    if len(matches) > 1:
+        return None, f"Mehrere V10-Instrumente für Kürzel {ticker} vorhanden", "INSTRUMENT_AMBIGUOUS"
+    if not matches:
+        return None, (f"Kein V10-Instrument für Kürzel {ticker} vorhanden; bitte unter Instrumente mit Kennung "
+                      "„ticker“ (Kontext „standard“) anlegen"), "INSTRUMENT_NOT_FOUND"
+    return matches[0], None, "INSTRUMENT_RESOLVED"
 
 
 def _resolve_movement_instrument(store: SQLiteStore, parsed_isin: str | None, parsed_wkn: str | None,
@@ -1446,11 +1464,19 @@ class PortmanParserAdapter:
                 instrument_field_evidence_ids["security_name"].update(trade_name_ids or trade.evidence_ids)
                 break
         depot_issues = []
+        crypto_trade = (detection.plugin_id, detection.handler_id) == ("baader.pdf", "kryptoabrechnung")
+        parsed_ticker = _value(getattr(event, "security_ticker", MissingValue.UNKNOWN))
         for movement in event.security_movements:
             movement_security_id = movement.security_id if isinstance(movement.security_id, str) else None
-            instrument, instrument_issue, instrument_code = _resolve_movement_instrument_with_code(
-                self.store, parsed_isin, parsed_wkn, movement_security_id,
-            )
+            if crypto_trade:
+                # 4.70: Das Kürzel ist weder ISIN noch WKN (auch nicht bei 6 oder 12 Zeichen).
+                instrument, instrument_issue, instrument_code = _resolve_ticker_instrument(
+                    self.store, parsed_ticker, movement_security_id)
+                movement_security_id = None
+            else:
+                instrument, instrument_issue, instrument_code = _resolve_movement_instrument_with_code(
+                    self.store, parsed_isin, parsed_wkn, movement_security_id,
+                )
             isin_evidence_ids = set(instrument_field_evidence_ids["security_isin"])
             wkn_evidence_ids = set(instrument_field_evidence_ids["security_wkn"])
             if movement_security_id and len(movement_security_id) == 12:
@@ -1467,7 +1493,8 @@ class PortmanParserAdapter:
                 effective_isin = parsed_isin or (movement.security_id if movement.security_id and len(movement.security_id) == 12 else None)
                 parsed_name = parsed_name or (_value(event.security_name) if getattr(event, "security_name", None) is not None else None)
                 creation_handler_allowed = (event.kind in V10_BOOKING_HANDLER_KINDS.get((detection.plugin_id, detection.handler_id), ())
-                                            and event.kind in {"BUY", "SELL", "REDEMPTION", "TRANSFER_IN", "RIGHTS_ALLOCATION"})
+                                            and event.kind in {"BUY", "SELL", "REDEMPTION", "TRANSFER_IN", "RIGHTS_ALLOCATION"}
+                                            and not crypto_trade)
                 effective_wkn = parsed_wkn or (movement.security_id if movement.security_id and len(movement.security_id) == 6 else None)
                 if (creation_handler_allowed and instrument_code == "INSTRUMENT_NOT_FOUND"
                         and (_valid_isin(effective_isin) or (effective_wkn and re.fullmatch(r"[A-Z0-9]{6}", effective_wkn)))):
@@ -1493,6 +1520,19 @@ class PortmanParserAdapter:
                     context_label = f" bei {depot_bank_context}" if depot_bank_context else ""
                     match_label = "mehrere V10-Depots gefunden" if depot_accounts else "kein V10-Depot gefunden"
                     depot_issue = f"Depotnummer {depot_number}{context_label}: {match_label}; bitte Depot zuordnen"
+            elif crypto_trade:
+                # 4.70: Die Kryptoabrechnung nennt kein Depot. Bestandskonto ist das einzige aktive Kryptokonto, dessen
+                # Referenzkonto das exakt belegte belastete Konto ist.
+                cash_accounts = {value.account_id for value in movements if value.movement_type == "cash" and value.account_id}
+                crypto_accounts = (self.store.crypto_accounts_for_reference(next(iter(cash_accounts)))
+                                   if len(cash_accounts) == 1 else ())
+                if len(crypto_accounts) == 1:
+                    matched_account = crypto_accounts[0]
+                    assignment = "depot_reference"
+                    account_ids.add(matched_account)
+                else:
+                    depot_issue = ("Mehrere Kryptokonten mit diesem Referenzkonto; bitte Konto zuordnen" if crypto_accounts else
+                                   "Kein Kryptokonto mit dem belasteten Konto als Referenzkonto; bitte Konto zuordnen")
             if account_hint and self.store.account_kind(account_hint) == "position":
                 if matched_account and matched_account != account_hint:
                     assignment = "conflict"
@@ -1826,6 +1866,8 @@ class PortmanParserAdapter:
             ("security_wkn", parsed_wkn),
             *_reversal_references(event), *_document_depot_references(result), *transfer_references,
         ]
+        if crypto_trade and parsed_ticker:
+            references.append(("security_ticker", parsed_ticker))
         if zero_total_trade:
             references.append(("zero_total_trade", "true"))
         if event.kind in {"TAX_NOTICE", "ADVANCE_TAX"} and event.tax_events:
