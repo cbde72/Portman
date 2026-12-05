@@ -5908,11 +5908,19 @@ class SQLiteStore:
         """Befund 3. Dezember 2026: Ein Kauf-Zweitbeleg trifft eine schon vorhandene gleiche Stückposition (z. B. von Hand
         nachgetragene Stückzahl). Hat deren Tranche weder Einstand noch Gebühr, ergänzt der Beleg beides nach derselben
         Regel wie bei einer neuen Tranche. Ein bekannter Wert wird nie überschrieben. Die Rücknahme des Imports stellt
-        „unbekannt“ wieder her (Beitrag ``lot_cost:<lot_id>``)."""
+        „unbekannt“ wieder her (Beitrag ``lot_cost:<lot_id>``).
+
+        Prüfbefund 4.69 T1: Ist die Tranche schon weiterverwendet (Verkauf, Aus-/Einlieferung, Übertrag oder
+        Kapitalmaßnahme), wurden ihre Kosten dort mit „unbekannt“ übernommen bzw. anteilig gespeichert. Die Ergänzung
+        unterbleibt dann; der Einstand bleibt überall gleich „unbekannt“ statt nur an der Ursprungstranche bekannt."""
         lots = connection.execute(
-            "SELECT lot_id FROM acquisition_lots WHERE origin_position_id=? AND original_cost_decimal IS NULL "
+            "SELECT lot_id FROM acquisition_lots l WHERE origin_position_id=? AND original_cost_decimal IS NULL "
             "AND cost_currency IS NULL AND fee_decimal IS NULL AND fee_currency IS NULL AND original_cost_rational IS NULL "
-            "AND fee_rational IS NULL", (position_id,)).fetchall()
+            "AND fee_rational IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM sale_lot_allocations s WHERE s.lot_id=l.lot_id) "
+            "AND NOT EXISTS (SELECT 1 FROM lot_quantity_consumptions q WHERE q.lot_id=l.lot_id) "
+            "AND NOT EXISTS (SELECT 1 FROM lot_allocations a WHERE a.lot_id=l.lot_id) "
+            "AND NOT EXISTS (SELECT 1 FROM corporate_action_lot_sources c WHERE c.lot_id=l.lot_id)", (position_id,)).fetchall()
         cash_rows = connection.execute(
             "SELECT amount_decimal,currency FROM positions WHERE event_id=? AND instrument_id IS NULL "
             "AND amount_decimal IS NOT NULL AND amount_decimal LIKE '-%'", (event_id,)).fetchall()

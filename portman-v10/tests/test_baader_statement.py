@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from portman_v10.application.contracts import (
     AccountIdentifier, AccountInput, AssignDocument, CommitImport, DocumentUpload, ExecuteRollback, ImportStart, InstrumentInput,
-    OpeningBalanceInput, ResolveUnknownQuantities, RollbackSelection, UnknownQuantityEntry,
+    OpeningBalanceInput, ResolveUnknownQuantities, RollbackSelection, SecurityDeliveryInput, UnknownQuantityEntry,
 )
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
@@ -385,6 +385,33 @@ class BaaderStatementTest(unittest.TestCase):
         self.assertEqual(self._lots(), [("2", None, None, None, None)])
         self.assertEqual(self._query("SELECT quantity_decimal FROM positions WHERE event_id=? AND instrument_id IS NOT NULL", event_id),
                          [("2",)])
+
+    def test_trade_note_leaves_cost_unknown_when_lot_was_already_transferred_t1(self, _link):
+        """Prüfbefund 4.69 T1: Ein Teil der Tranche wurde vorher in ein anderes Depot übertragen; die abgeleitete Tranche
+        trägt „unbekannt“. Die Abrechnung ergänzt dann auch die Ursprungstranche nicht, statt nur sie zu ändern."""
+        event_id = self._statement_then_manual_quantity()
+        other = self.store.save_account(AccountInput("Zweitdepot", "position", "depot", "Baader Bank"), None)
+        # Belegter Ausgangsbestand (1 Stück, ohne Anschaffungsdatum), damit der Übertrag den Bestand kennt.
+        self.store.record_opening(OpeningBalanceInput("depot-bestand", self.depot.account_id, date(2026, 5, 31),
+                                                      instrument_id=self.instrument.instrument_id, quantity=ExactValue("1")))
+        with self.store.transaction() as connection:
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+        self.workflow.record_security_delivery(SecurityDeliveryInput(
+            "uebertrag-1", "transfer", self.depot.account_id, self.instrument.instrument_id, ExactValue("2"),
+            date(2026, 6, 20), revision, destination_account_id=other.account_id))
+        lots = ("SELECT lot_id,account_id,original_quantity_decimal,original_cost_decimal,cost_currency,fee_decimal,"
+                "original_cost_rational FROM acquisition_lots ORDER BY lot_id")
+        before = self._query(lots)
+        self.assertEqual(self._query("SELECT count(*) FROM acquisition_lots WHERE account_id=?", other.account_id), [(1,)])
+        self.assertTrue(self._query("SELECT 1 FROM lot_quantity_consumptions q JOIN acquisition_lots l ON l.lot_id=q.lot_id "
+                                    "WHERE l.origin_position_id IN (SELECT position_id FROM positions WHERE event_id=?)", event_id))
+        job = self._park_and_assign(event_id)
+        self.assertEqual(self._query(lots), before)
+        # Der Beleg ist trotzdem zugeordnet; die Rücknahme ändert an den Tranchen nichts.
+        self.assertTrue(self._query("SELECT 1 FROM event_documents WHERE event_id=?", event_id))
+        rollback = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(rollback.plan_id, rollback.revision, "kauf-danach-zurueck"))
+        self.assertEqual(self._query(lots), before)
 
     def test_trade_note_does_not_overwrite_a_known_cost_of_the_existing_lot(self, _link):
         event_id = self._statement_then_manual_quantity()
