@@ -144,6 +144,30 @@ class CostReportTest(unittest.TestCase):
         self.assertEqual(self.workflow.list_cost_reports(), ())
         self.assertEqual(self.workflow.get_depot_development(self.ing.account_id, date(2026, 6, 30)).years, ())
 
+    def test_instrument_created_after_commit_is_assigned_when_reading(self, _link):
+        """Prüfbefund K1: ein nach der Übernahme angelegtes Wertpapier erscheint ohne erneuten Import."""
+        self._commit("ing-kostenaufstellung.pdf", ING)
+        world = self.store.save_instrument(InstrumentInput("Muster World ETF", "ETF", isin="IE00MUSTER01"), None)
+        record, = self.workflow.list_cost_reports(self.ing.account_id)
+        self.assertEqual([(position.instrument_id, position.instrument_match) for position in record.positions],
+                         [(self.stock.instrument_id, "isin"), (world.instrument_id, "isin")])
+        only, = self.workflow.list_cost_reports(instrument_id=world.instrument_id)
+        position, = only.positions
+        self.assertEqual({line.category: line.amount.text for line in position.lines},
+                         {"SERVICE": "5", "FOREIGN_EXCHANGE": "0.1", "PRODUCT": "2", "TOTAL": "7.1", "INDUCEMENT": "0.3"})
+        from portman_v10.web.server import create_app
+        client = create_app(self.workflow, profile="test-web").test_client()
+        html = client.get(f"/instruments/{world.instrument_id}", base_url="http://127.0.0.1:8765").get_data(as_text=True)
+        self.assertIn("Kostenausweise der Banken", html)
+        self.assertIn('<td class="amount">7.1 EUR</td>', html)
+        # Gespeichert wird beim Lesen nichts.
+        connection = self.store.connect()
+        try:
+            self.assertEqual(connection.execute(
+                "SELECT count(*) FROM cost_report_positions WHERE instrument_id IS NULL").fetchone()[0], 1)
+        finally:
+            connection.close()
+
     def test_comdirect_report_uses_customer_number_and_name_without_wkn(self, _link):
         self._commit("comdirect-kostenreport.pdf", COMDIRECT)
         record, = self.workflow.list_cost_reports()

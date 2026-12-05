@@ -134,37 +134,55 @@ def _canonical(value: str | None) -> str | None:
 
 def list_cost_reports(connection, depot_account_id: str | None = None, instrument_id: str | None = None):
     """Kostenausweise aus übernommenen Importen; derselbe Bankausweis (report_id) einmal, aus dem zuletzt übernommenen
-    Import. Mit ``instrument_id`` nur Ausweise mit diesem Wertpapier und nur dessen Positionen. Sortiert nach
-    Berichtsende (neueste zuerst), Bank."""
+    Import. Mit ``instrument_id`` nur Ausweise, deren gewählte Fassung dieses Wertpapier enthält, und nur dessen
+    Positionen. Sortiert nach Berichtsende (neueste zuerst), Bank.
+
+    Prüfbefund K1: Positionen ohne gespeichertes Wertpapier (bei der Übernahme unbekannt oder danach gelöscht) werden
+    beim Lesen nach denselben Regeln wie bei der Übernahme aufgelöst; so erscheint ein später angelegtes Wertpapier ohne
+    erneuten Import. Gespeichert wird dabei nichts."""
     from portman_v10.application.contracts import CostLineRecord, CostReportPositionRecord, CostReportRecord
     from portman_v10.domain.values import ExactValue
 
     def lines(text):
         return tuple(CostLineRecord(value["category"], ExactValue(_canonical(value["amount"]))) for value in json.loads(text))
 
+    names = None
+
+    def assignment(position) -> tuple[str | None, str | None]:
+        nonlocal names
+        if position["instrument_id"] is not None:
+            return position["instrument_id"], position["instrument_match"]
+        if names is None:
+            names = _instrument_names(connection)
+        return _match_instrument(connection, {"security_isin": position["security_isin"],
+                                              "security_wkn": position["security_wkn"],
+                                              "security_name": position["security_name"]}, names)
+
     rows = connection.execute(
         "SELECT r.* FROM cost_reports r JOIN imports i ON i.import_id=r.import_id AND i.status='committed' "
-        "WHERE (? IS NULL OR r.depot_account_id=?) "
-        "AND (? IS NULL OR EXISTS (SELECT 1 FROM cost_report_positions p WHERE p.record_id=r.record_id AND p.instrument_id=?)) "
-        "ORDER BY r.report_id, i.started_at DESC, r.created_at DESC",
-        (depot_account_id, depot_account_id, instrument_id, instrument_id)).fetchall()
+        "WHERE (? IS NULL OR r.depot_account_id=?) ORDER BY r.report_id, i.started_at DESC, r.created_at DESC",
+        (depot_account_id, depot_account_id)).fetchall()
     latest = {}
     for row in rows:
         latest.setdefault(row["report_id"], row)
     records = []
     for row in sorted(latest.values(), key=lambda value: (value["period_end"], value["bank"], value["record_id"]), reverse=True):
-        positions = connection.execute(
-            "SELECT * FROM cost_report_positions WHERE record_id=? AND (? IS NULL OR instrument_id=?) ORDER BY sort_index",
-            (row["record_id"], instrument_id, instrument_id)).fetchall()
+        positions = []
+        for position in connection.execute(
+                "SELECT * FROM cost_report_positions WHERE record_id=? ORDER BY sort_index", (row["record_id"],)):
+            position_instrument, match = assignment(position)
+            if instrument_id is not None and position_instrument != instrument_id:
+                continue
+            positions.append(CostReportPositionRecord(
+                position["position_id"], position_instrument, match, position["security_name"],
+                position["security_wkn"], position["security_isin"], position["asset_class"], lines(position["lines_json"])))
+        if instrument_id is not None and not positions:
+            continue
         records.append(CostReportRecord(
             row["record_id"], row["import_id"], row["document_id"], row["bank"], date.fromisoformat(row["period_start"]),
             date.fromisoformat(row["period_end"]), row["depot_account_id"], row["depot_reference"], row["depot_match"],
             row["currency"], ExactValue(_canonical(row["average_invested_decimal"])) if row["average_invested_decimal"] else None,
-            lines(row["totals_json"]),
-            tuple(CostReportPositionRecord(
-                position["position_id"], position["instrument_id"], position["instrument_match"], position["security_name"],
-                position["security_wkn"], position["security_isin"], position["asset_class"], lines(position["lines_json"]))
-                for position in positions)))
+            lines(row["totals_json"]), tuple(positions)))
     return tuple(records)
 
 
