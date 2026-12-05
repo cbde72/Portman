@@ -3292,7 +3292,7 @@ class SQLiteStore:
                                    details["contributions"], details["document_links"], details["instruments"],
                                    details["balance_impacts"], details["removable_instruments"],
                                    tuple(RollbackContribution(**value) for value in details["contribution_details"]),
-                                   details["retained_reasons"])
+                                   details["retained_reasons"], details["cost_basis_changes"])
         except ApplicationError:
             raise
         except sqlite3.Error as error:
@@ -3589,6 +3589,7 @@ class SQLiteStore:
         balance_impacts = tuple(f"{account}|{asset}|{sum_decimal_text(values)}" for (account, asset), values in sorted(impacts.items()))
         return {"events": events, "removable_events": tuple(sorted(removable_events)), "dependencies": tuple(sorted(set(dependencies))),
                 "retained_reasons": tuple(sorted(set(retained_reasons))),
+                "cost_basis_changes": SQLiteStore._lot_cost_rollback_effects(connection, contributions),
                 "remove_position_ids": tuple(sorted(remove_position_ids)),
                 "contributions": tuple(row["contribution_id"] for row in contributions),
                 "contribution_details": tuple({"contribution_id": row["contribution_id"], "import_id": row["import_id"],
@@ -3645,6 +3646,10 @@ class SQLiteStore:
                 affected_fields = {(row["event_id"], row["field_name"]) for row in contribution_rows if row["event_id"]}
                 placeholders = ",".join("?" for _ in import_ids)
                 for event_id, field in affected_fields:
+                    if field.startswith("lot_cost:"):
+                        self._restore_completed_lot(connection, field, [
+                            row for row in contribution_rows if row["event_id"] == event_id and row["field_name"] == field])
+                        continue
                     remaining = connection.execute(
                         f"SELECT 1 FROM import_contributions c LEFT JOIN imports i ON i.import_id=c.import_id "
                         f"WHERE c.event_id=? AND c.field_name=? AND (c.import_id IS NULL OR (c.import_id NOT IN ({placeholders}) AND i.status='committed')) LIMIT 1",
@@ -3689,14 +3694,6 @@ class SQLiteStore:
                             connection.execute("DELETE FROM event_components WHERE component_id=?", (component_id,))
                     elif field.startswith("cash_booking:"):
                         self._restore_cash_booking(connection, field, origin)
-                    elif field.startswith("lot_cost:"):
-                        # Befund 3. Dezember 2026: vom Zweitbeleg ergänzter Einstand wird wieder „unbekannt“, sofern unverändert.
-                        lot_id = field.split(":", 1)[1]
-                        lot = connection.execute("SELECT original_cost_decimal,cost_currency,fee_decimal,fee_currency FROM acquisition_lots "
-                                                 "WHERE lot_id=?", (lot_id,)).fetchone()
-                        if lot and json.dumps(list(lot)) == origin["value_text"]:
-                            connection.execute("UPDATE acquisition_lots SET original_cost_decimal=NULL,cost_currency=NULL,fee_decimal=NULL,"
-                                               "fee_currency=NULL WHERE lot_id=?", (lot_id,))
 
                 # Entferne Beleglinks nur, wenn keine verbleibende Importquelle diesen Link trägt.
                 for row in contribution_rows:
@@ -5904,6 +5901,60 @@ class SQLiteStore:
         cost = ExactValue(cash_amount_text[1:]) if fees_known and cash_amount_text.startswith("-") else None
         return cost, fee_total
 
+    @staticmethod
+    def _lot_cost_rollback_effects(connection, contributions) -> tuple[str, ...]:
+        """Prüfbefund 4.69 T2: Wirkung der Rücknahme auf vom Zweitbeleg ergänzte Tranchenwerte, in derselben Reihenfolge
+        wie ``_restore_completed_lot`` (je Tranche neuester Beitrag zuerst), nur gelesen."""
+        def text(values):
+            cost = f"{values[0]} {values[1]}" if values[0] is not None else "unbekannt"
+            fee = f"{values[2]} {values[3]}" if values[2] is not None else "unbekannt"
+            return f"Einstand {cost}, Gebühr {fee}"
+
+        by_lot: dict[str, list] = {}
+        for row in contributions:
+            if row["field_name"].startswith("lot_cost:") and row["action"] == "set" and row["value_text"] is not None:
+                by_lot.setdefault(row["field_name"].split(":", 1)[1], []).append(row)
+        effects = []
+        for lot_id, rows in sorted(by_lot.items()):
+            lot = connection.execute(
+                "SELECT l.original_cost_decimal,l.cost_currency,l.fee_decimal,l.fee_currency,l.acquired_on,"
+                "l.original_quantity_decimal,i.name AS instrument_name,a.name AS account_name FROM acquisition_lots l "
+                "LEFT JOIN instruments i ON i.instrument_id=l.instrument_id LEFT JOIN accounts a ON a.account_id=l.account_id "
+                "WHERE l.lot_id=?", (lot_id,)).fetchone()
+            if lot is None:
+                continue
+            label = (f"{lot['instrument_name'] or 'Wertpapier'} in {lot['account_name'] or 'Depot'}, Tranche "
+                     f"{lot['original_quantity_decimal']} Stück vom {lot['acquired_on'] or 'unbekannten Datum'}")
+            current = [lot["original_cost_decimal"], lot["cost_currency"], lot["fee_decimal"], lot["fee_currency"]]
+            before = list(current)
+            changed = False
+            for origin in sorted(rows, key=lambda row: (row["created_at"], row["contribution_id"]), reverse=True):
+                if json.dumps(current) == origin["value_text"]:
+                    current = json.loads(origin["previous_value_text"]) if origin["previous_value_text"] else [None] * 4
+                    changed = True
+            if changed:
+                effects.append(f"{label}: {text(before)} → {text(current)}")
+            else:
+                effects.append(f"{label}: bleibt bei {text(before)}, weil die Tranche seit dem Beleg geändert wurde")
+        return tuple(effects)
+
+    @staticmethod
+    def _restore_completed_lot(connection, field, contributions):
+        """Rücknahme vom Zweitbeleg ergänzter Tranchenwerte (Befund 3. Dezember 2026, 4.69 T3). Je zurückgenommenem
+        Beitrag, neuester zuerst: Stimmt die Tranche noch mit seinem Ergebnis überein, gilt wieder sein vorheriger Stand
+        (ältere Beiträge ohne vorherigen Stand: alles „unbekannt“). Weitere aktive Belege derselben Tranche behalten
+        ihre Ergänzung, weil jeder Beitrag nur seine eigene Änderung zurücknimmt."""
+        lot_id = field.split(":", 1)[1]
+        for origin in sorted(contributions, key=lambda row: (row["created_at"], row["contribution_id"]), reverse=True):
+            if origin["action"] != "set" or origin["value_text"] is None:
+                continue
+            lot = connection.execute("SELECT original_cost_decimal,cost_currency,fee_decimal,fee_currency FROM acquisition_lots "
+                                     "WHERE lot_id=?", (lot_id,)).fetchone()
+            if lot and json.dumps(list(lot)) == origin["value_text"]:
+                previous = json.loads(origin["previous_value_text"]) if origin["previous_value_text"] else [None, None, None, None]
+                connection.execute("UPDATE acquisition_lots SET original_cost_decimal=?,cost_currency=?,fee_decimal=?,"
+                                   "fee_currency=? WHERE lot_id=?", (*previous, lot_id))
+
     def _complete_existing_purchase_lot(self, connection, item, event_id, import_id, position_id, now):
         """Befund 3. Dezember 2026: Ein Kauf-Zweitbeleg trifft eine schon vorhandene gleiche Stückposition (z. B. von Hand
         nachgetragene Stückzahl). Hat deren Tranche weder Einstand noch Gebühr, ergänzt der Beleg beides nach derselben
@@ -5912,11 +5963,15 @@ class SQLiteStore:
 
         Prüfbefund 4.69 T1: Ist die Tranche schon weiterverwendet (Verkauf, Aus-/Einlieferung, Übertrag oder
         Kapitalmaßnahme), wurden ihre Kosten dort mit „unbekannt“ übernommen bzw. anteilig gespeichert. Die Ergänzung
-        unterbleibt dann; der Einstand bleibt überall gleich „unbekannt“ statt nur an der Ursprungstranche bekannt."""
+        unterbleibt dann; der Einstand bleibt überall gleich „unbekannt“ statt nur an der Ursprungstranche bekannt.
+
+        Prüfbefund 4.69 T3: Ergänzt wird je Feld – fehlt nur Einstand oder nur Gebühr, wird nur dieses ergänzt; ein
+        bekannter Wert bleibt. Der Beitrag speichert den vorherigen Stand (``previous_value_text``); die Rücknahme stellt
+        ihn wieder her. Ältere Beiträge ohne vorherigen Stand setzen wie bisher alles auf „unbekannt“ zurück."""
         lots = connection.execute(
-            "SELECT lot_id FROM acquisition_lots l WHERE origin_position_id=? AND original_cost_decimal IS NULL "
-            "AND cost_currency IS NULL AND fee_decimal IS NULL AND fee_currency IS NULL AND original_cost_rational IS NULL "
-            "AND fee_rational IS NULL "
+            "SELECT lot_id,original_cost_decimal,cost_currency,fee_decimal,fee_currency,original_cost_rational,fee_rational "
+            "FROM acquisition_lots l WHERE origin_position_id=? "
+            "AND ((original_cost_decimal IS NULL AND original_cost_rational IS NULL) OR (fee_decimal IS NULL AND fee_rational IS NULL)) "
             "AND NOT EXISTS (SELECT 1 FROM sale_lot_allocations s WHERE s.lot_id=l.lot_id) "
             "AND NOT EXISTS (SELECT 1 FROM lot_quantity_consumptions q WHERE q.lot_id=l.lot_id) "
             "AND NOT EXISTS (SELECT 1 FROM lot_allocations a WHERE a.lot_id=l.lot_id) "
@@ -5926,17 +5981,25 @@ class SQLiteStore:
             "AND amount_decimal IS NOT NULL AND amount_decimal LIKE '-%'", (event_id,)).fetchall()
         if len(lots) != 1 or len(cash_rows) != 1:
             return
+        lot = lots[0]
         currency = cash_rows[0]["currency"]
         cost, fee_total = self._purchase_lot_cost(item, cash_rows[0]["amount_decimal"], currency)
-        if cost is None and fee_total is None:
+        previous = (lot["original_cost_decimal"], lot["cost_currency"], lot["fee_decimal"], lot["fee_currency"])
+        cost_known = lot["original_cost_decimal"] is not None or lot["original_cost_rational"] is not None
+        fee_known = lot["fee_decimal"] is not None or lot["fee_rational"] is not None
+        values = (
+            *(previous[:2] if cost_known or cost is None else (self._decimal(cost), currency)),
+            *(previous[2:] if fee_known or fee_total is None else (self._decimal(fee_total), currency)),
+        )
+        if values == previous:
             return
-        values = (self._decimal(cost), currency if cost else None, self._decimal(fee_total), currency if fee_total else None)
         connection.execute("UPDATE acquisition_lots SET original_cost_decimal=?,cost_currency=?,fee_decimal=?,fee_currency=? WHERE lot_id=?",
-                           (*values, lots[0]["lot_id"]))
+                           (*values, lot["lot_id"]))
         connection.execute(
             "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,previous_value_text,value_text,created_at) "
-            "VALUES(?,?,?,?,'import','event',?,'set',NULL,?,?)",
-            (uuid4().hex, import_id, event_id, item.document_id, f"lot_cost:{lots[0]['lot_id']}", json.dumps(values), now))
+            "VALUES(?,?,?,?,'import','event',?,'set',?,?,?)",
+            (uuid4().hex, import_id, event_id, item.document_id, f"lot_cost:{lot['lot_id']}", json.dumps(list(previous)),
+             json.dumps(values), now))
 
     def _insert_purchase_lot(self, connection, item, quantity, origin_position_id, cash_amount_text, cash_currency):
         """Anschaffungstranche eines Kaufs: Kosten = tatsächliche Belastung, Gebühren aus dem Kaufbeleg.

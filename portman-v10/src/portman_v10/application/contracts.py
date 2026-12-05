@@ -1241,6 +1241,7 @@ class RollbackPreview:
     removable_instrument_ids: tuple[str, ...] = ()
     affected_contributions: tuple[RollbackContribution, ...] = ()
     retained_reasons: tuple[str, ...] = ()
+    cost_basis_changes: tuple[str, ...] = ()  # 4.69 T2: Wirkung auf vom Zweitbeleg ergänzte Tranchenwerte, je Tranche ein Text
 
 
 @dataclass(frozen=True, slots=True)

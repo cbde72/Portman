@@ -168,6 +168,40 @@ class CostReportTest(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_latest_committed_report_wins_for_the_same_depot_year_k2(self, _link):
+        """Prüfbefund K2: zwei verschiedene Ausweise desselben Depots und Jahres – es gilt der zuletzt übernommene,
+        unabhängig von der Reihenfolge der Kennungen; nach dessen Rücknahme wieder der frühere. Verschiedene Kennungen
+        entstehen bei comdirect über zwei Kundennummern derselben Stammnummer."""
+        other = (COMDIRECT.replace("111 2223334", "222 2223334")
+                 .replace("Zahlung von Dritten 0,00 EUR\n-0,10 %\n2,00", "Zahlung von Dritten 0,00 EUR\n-0,10 %\n3,00")
+                 .replace("Gesamtkosten\n-0,30 %\n5,00", "Gesamtkosten\n-0,30 %\n6,00")
+                 .replace("MUSTER EUROPA ETF /\n5,00\nDienstleistungskosten der Bank\n2,00",
+                          "MUSTER EUROPA ETF /\n6,00\nDienstleistungskosten der Bank\n3,00"))
+        self._commit("comdirect-kosten-1.pdf", COMDIRECT)
+        self._commit("comdirect-kosten-2.pdf", other)
+        records = self.workflow.list_cost_reports(self.comdirect.account_id)
+        self.assertEqual(len({record.record_id for record in records}), 2)
+        # Der neuere Ausweis bekommt die kleinere Kennung: nach Kennung allein läge er hinten.
+        newer, older = sorted(records, key=lambda record: record.record_id)
+        connection = self.store.connect()
+        try:
+            with connection:
+                for record, started in ((older, "2026-01-01T00:00:00+01:00"), (newer, "2026-02-01T00:00:00+01:00")):
+                    connection.execute("UPDATE imports SET started_at=? WHERE import_id=?", (started, record.import_id))
+        finally:
+            connection.close()
+        total = {record.record_id: next(line.amount.text for line in record.totals if line.category == "TOTAL")
+                 for record in records}
+        self.assertEqual(sorted(total.values()), ["5", "6"])
+        self.assertEqual([record.record_id for record in self.workflow.list_cost_reports(self.comdirect.account_id)],
+                         [newer.record_id, older.record_id])
+        year, = self.workflow.get_depot_development(self.comdirect.account_id, date(2025, 6, 30)).years
+        self.assertEqual((year.reported_costs.text, year.reported_cost_record_id), (total[newer.record_id], newer.record_id))
+        plan = self.workflow.preview_rollback(RollbackSelection((newer.import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "kosten-neu-zurueck"))
+        year, = self.workflow.get_depot_development(self.comdirect.account_id, date(2025, 6, 30)).years
+        self.assertEqual((year.reported_costs.text, year.reported_cost_record_id), (total[older.record_id], older.record_id))
+
     def test_comdirect_report_uses_customer_number_and_name_without_wkn(self, _link):
         self._commit("comdirect-kostenreport.pdf", COMDIRECT)
         record, = self.workflow.list_cost_reports()

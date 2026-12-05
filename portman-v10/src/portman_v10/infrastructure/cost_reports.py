@@ -159,14 +159,17 @@ def list_cost_reports(connection, depot_account_id: str | None = None, instrumen
                                               "security_name": position["security_name"]}, names)
 
     rows = connection.execute(
-        "SELECT r.* FROM cost_reports r JOIN imports i ON i.import_id=r.import_id AND i.status='committed' "
+        "SELECT r.*, i.started_at AS import_started_at FROM cost_reports r "
+        "JOIN imports i ON i.import_id=r.import_id AND i.status='committed' "
         "WHERE (? IS NULL OR r.depot_account_id=?) ORDER BY r.report_id, i.started_at DESC, r.created_at DESC",
         (depot_account_id, depot_account_id)).fetchall()
     latest = {}
     for row in rows:
         latest.setdefault(row["report_id"], row)
     records = []
-    for row in sorted(latest.values(), key=lambda value: (value["period_end"], value["bank"], value["record_id"]), reverse=True):
+    # Prüfbefund K2: bei gleichem Berichtsende und gleicher Bank zuerst der zuletzt übernommene Ausweis.
+    for row in sorted(latest.values(), key=lambda value: (value["period_end"], value["bank"], value["import_started_at"],
+                                                          value["created_at"], value["record_id"]), reverse=True):
         positions = []
         for position in connection.execute(
                 "SELECT * FROM cost_report_positions WHERE record_id=? ORDER BY sort_index", (row["record_id"],)):
@@ -189,7 +192,7 @@ def list_cost_reports(connection, depot_account_id: str | None = None, instrumen
 def depot_year_costs(connection, depot_account_id: str) -> dict[tuple[int, str], tuple[str, str]]:
     """Belegte Gesamtkosten je (Kalenderjahr, Währung) eines Depots aus Kostenausweisen über genau ein Kalenderjahr:
     Betrag als Dezimaltext und Kennung des Ausweises. Mehrere Ausweise desselben Jahres werden nie summiert; es gilt
-    der erste in der Sortierung von ``list_cost_reports``."""
+    der erste in der Sortierung von ``list_cost_reports``, also der zuletzt übernommene (Prüfbefund K2)."""
     result = {}
     for record in list_cost_reports(connection, depot_account_id):
         if (record.period_start.year != record.period_end.year or record.period_start != date(record.period_start.year, 1, 1)

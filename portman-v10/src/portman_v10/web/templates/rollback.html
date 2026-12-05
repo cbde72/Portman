@@ -20,6 +20,10 @@
       <p>Keine Geld- oder Mengenposition betroffen.</p>
     {% endif %}
     {% if plan.removable_instruments %}<p>Automatisch angelegte, danach ungenutzte Instrumente werden entfernt: {{ plan.removable_instruments|join(", ") }}</p>{% endif %}
+    {% if plan.cost_basis_changes %}
+      <h2>Einstand ergänzter Tranchen</h2>
+      <ul id="rollback-cost-basis">{% for value in plan.cost_basis_changes %}<li>{{ value }}</li>{% endfor %}</ul>
+    {% endif %}
 
     {% if plan.dependencies %}
       <h2>Abhängigkeiten</h2>

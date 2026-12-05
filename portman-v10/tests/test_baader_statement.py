@@ -413,17 +413,73 @@ class BaaderStatementTest(unittest.TestCase):
         self.workflow.execute_rollback(ExecuteRollback(rollback.plan_id, rollback.revision, "kauf-danach-zurueck"))
         self.assertEqual(self._query(lots), before)
 
-    def test_trade_note_does_not_overwrite_a_known_cost_of_the_existing_lot(self, _link):
-        event_id = self._statement_then_manual_quantity()
+    def _set_lot(self, assignments):
         connection = self.store.connect()
         try:
             with connection:
-                connection.execute("UPDATE acquisition_lots SET original_cost_decimal='118',cost_currency='EUR' WHERE account_id=?",
-                                   (self.depot.account_id,))
+                connection.execute(f"UPDATE acquisition_lots SET {assignments} WHERE account_id=?", (self.depot.account_id,))
         finally:
             connection.close()
-        self._park_and_assign(event_id)
+
+    def _rollback(self, job):
+        rollback = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(rollback.plan_id, rollback.revision, f"zurueck-{job.import_id}"))
+        return rollback
+
+    def test_trade_note_does_not_overwrite_a_known_cost_of_the_existing_lot(self, _link):
+        """Bekannter Einstand bleibt; Prüfbefund 4.69 T3: die noch unbekannte Gebühr wird ergänzt und mit der
+        Rücknahme wieder unbekannt."""
+        event_id = self._statement_then_manual_quantity()
+        self._set_lot("original_cost_decimal='118',cost_currency='EUR'")
+        job = self._park_and_assign(event_id)
+        self.assertEqual(self._lots(), [("2", "118", "EUR", "0", "EUR")])
+        self._rollback(job)
         self.assertEqual(self._lots(), [("2", "118", "EUR", None, None)])
+
+    def test_trade_note_completes_missing_cost_when_only_the_fee_is_known_t3(self, _link):
+        """Prüfbefund 4.69 T3: Ist nur die Gebühr bekannt, ergänzt ein vollständiger Beleg den Einstand; die bekannte
+        Gebühr bleibt, die Rücknahme stellt den Stand vor dem Beleg wieder her."""
+        event_id = self._statement_then_manual_quantity()
+        self._set_lot("fee_decimal='1.5',fee_currency='EUR'")
+        job = self._park_and_assign(event_id)
+        self.assertEqual(self._lots(), [("2", "120", "EUR", "1.5", "EUR")])
+        plan = self._rollback(job)
+        self.assertEqual(self._lots(), [("2", None, None, "1.5", "EUR")])
+        # Prüfbefund 4.69 T2: die Vorschau nennt die Wirkung auf die Tranche.
+        change, = plan.cost_basis_changes
+        self.assertIn("BASF SE in Baader Depot", change)
+        self.assertTrue(change.endswith(": Einstand 120 EUR, Gebühr 1.5 EUR → Einstand unbekannt, Gebühr 1.5 EUR"), change)
+
+    def test_rollback_preview_names_completed_cost_that_stays_after_later_change_t2(self, _link):
+        """Prüfbefund 4.69 T2: Wurde die Tranche nach der Ergänzung geändert, bleibt sie bei der Rücknahme stehen –
+        die Vorschau sagt das, auch im Web."""
+        event_id = self._statement_then_manual_quantity()
+        job = self._park_and_assign(event_id)
+        self._set_lot("original_cost_decimal='125'")
+        plan = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        change, = plan.cost_basis_changes
+        self.assertTrue(change.endswith(": bleibt bei Einstand 125 EUR, Gebühr 0 EUR, weil die Tranche seit dem Beleg "
+                                        "geändert wurde"), change)
+        from portman_v10.web.server import create_app
+        import re
+        client = create_app(self.workflow, profile="test-web").test_client()
+        base_url = "http://127.0.0.1:8765"
+        token = re.search(r'name="_csrf_token" value="([^"]+)"',
+                          client.get("/", base_url=base_url).get_data(as_text=True)).group(1)
+        html = client.post("/rollbacks/preview", data={"_csrf_token": token, "import_id": job.import_id}, base_url=base_url,
+                           headers={"Origin": base_url, "Referer": base_url + "/imports"}).get_data(as_text=True)
+        self.assertIn("Einstand ergänzter Tranchen", html)
+        self.assertIn("weil die Tranche seit dem Beleg geändert wurde", html)
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "zurueck-geaendert"))
+        self.assertEqual(self._lots(), [("2", "125", "EUR", "0", "EUR")])
+
+    def test_complete_lot_is_left_unchanged(self, _link):
+        """Sind Einstand und Gebühr bekannt, ergänzt der Beleg nichts und legt keinen Beitrag an."""
+        event_id = self._statement_then_manual_quantity()
+        self._set_lot("original_cost_decimal='118',cost_currency='EUR',fee_decimal='1',fee_currency='EUR'")
+        self._park_and_assign(event_id)
+        self.assertEqual(self._lots(), [("2", "118", "EUR", "1", "EUR")])
+        self.assertEqual(self._query("SELECT count(*) FROM import_contributions WHERE field_name LIKE 'lot_cost:%'"), [(0,)])
 
 
 if __name__ == "__main__":

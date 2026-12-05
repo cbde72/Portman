@@ -2705,6 +2705,7 @@ def create_app(
             "impacts": tuple(impacts),
             "removable_instruments": tuple(instrument_name(value) or value for value in plan.removable_instrument_ids),
             "dependencies": plan.unresolved_dependencies,
+            "cost_basis_changes": getattr(plan, "cost_basis_changes", ()),
             "request_id": f"web-rollback-{plan.plan_id}-{plan.revision}",
         }
 
