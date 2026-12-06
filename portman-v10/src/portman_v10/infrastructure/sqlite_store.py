@@ -5089,6 +5089,19 @@ class SQLiteStore:
         """Grund, warum ein Zweitbeleg nicht einzeln gelöst werden darf (abhängige Daten), sonst None."""
         if event_id is None or connection.execute("SELECT 1 FROM events WHERE event_id=?", (event_id,)).fetchone() is None:
             return "Zugeordnete Buchung nicht gefunden"
+        # Nachprüfung N3: Der Import, der die Buchung angelegt hat, ist zurückgenommen und kein anderer aktiver Beleg und
+        # keine manuelle Angabe trägt sie mehr. Lösen ließe sie ohne Beleg und ohne Herkunft stehen; die Rücknahme des
+        # Belegimports entfernt sie dagegen vollständig.
+        inactive_creator = connection.execute(
+            "SELECT 1 FROM import_contributions c JOIN imports i ON i.import_id=c.import_id WHERE c.event_id=? "
+            "AND c.field_name='event' AND c.action='create' AND i.status<>'committed' LIMIT 1", (event_id,)).fetchone()
+        if inactive_creator and not connection.execute(
+                "SELECT 1 FROM import_contributions c LEFT JOIN imports i ON i.import_id=c.import_id WHERE c.event_id=? "
+                "AND NOT (c.import_id IS ? AND c.document_id IS ?) AND (c.source_kind='manual' OR i.status='committed') "
+                "UNION ALL SELECT 1 FROM cash_flow_classifications WHERE event_id=? AND source_kind='manual' LIMIT 1",
+                (event_id, import_id, document_id, event_id)).fetchone():
+            return ("Die Buchung wird nur noch von diesem Beleg getragen (ihr Ursprungsimport ist zurückgenommen); "
+                    "statt die Zuordnung zu lösen, den Import des Belegs zurücknehmen")
         created = [row["field_name"].split(":", 1)[1] for row in connection.execute(
             "SELECT field_name FROM import_contributions WHERE import_id=? AND document_id=? AND event_id=? "
             "AND action='create' AND field_name LIKE 'position:%'", (import_id, document_id, event_id))]
@@ -5138,6 +5151,24 @@ class SQLiteStore:
                            (previous["amount"], previous["effective_date"], field.split(":", 1)[1]))
         if "booking_date" in previous and "booking_date" in taken_over:
             connection.execute("UPDATE events SET booking_date=? WHERE event_id=?", (previous["booking_date"], position["event_id"]))
+
+    @staticmethod
+    def _link_cash_booking(connection, import_id, event_id, document_id, position_id, now) -> None:
+        """Nachprüfung N1: Ein weiterer Beleg (z. B. Kopie des Reports) trifft eine Geldposition, deren Betrag/Tag eine
+        Reportbuchung übernommen hat (4.73), und bestätigt genau diese Werte. Er belegt dann auch das Feld
+        ``cash_booking:<id>``; die Rücknahme des ersten Reports lässt die Werte stehen, solange er aktiv bleibt."""
+        field = f"cash_booking:{position_id}"
+        if connection.execute("SELECT 1 FROM import_contributions WHERE event_id=? AND field_name=? AND action='set' LIMIT 1",
+                              (event_id, field)).fetchone() is None:
+            return
+        current = connection.execute(
+            "SELECT p.amount_decimal,p.effective_date,e.booking_date FROM positions p JOIN events e ON e.event_id=p.event_id "
+            "WHERE p.position_id=?", (position_id,)).fetchone()
+        value = json.dumps({"amount": current["amount_decimal"], "effective_date": current["effective_date"],
+                            "booking_date": current["booking_date"]}, sort_keys=True)
+        connection.execute(
+            "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) "
+            "VALUES(?,?,?,?,'import','event',?,'link',?,?)", (uuid4().hex, import_id, event_id, document_id, field, value, now))
 
     def _release_complement(self, connection, import_id, document_id, event_id) -> None:
         """Nimmt genau die Beiträge eines Zweitbelegs an einer Buchung zurück (V10-126).
@@ -6246,6 +6277,8 @@ class SQLiteStore:
                 position_id = matches[0]
                 connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) VALUES(?,?,?,?,'import','event',?,'link',?,?)",
                                    (uuid4().hex, import_id, event_id, item.document_id, f"position:{position_id}", signature_json, now))
+                if movement.movement_type == "cash":
+                    self._link_cash_booking(connection, import_id, event_id, item.document_id, position_id, now)
                 if ((item.plugin_id, item.handler_id, item.kind) in _PURCHASE_LOT_KEYS
                         and movement.movement_type == "quantity" and movement.instrument_id
                         and compare_decimal_text(movement.amount.text, "0") > 0):

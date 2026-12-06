@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from portman_v10.application.contracts import (
     AccountIdentifier, AccountInput, CommitImport, DocumentUpload, ExecuteRollback, ImportStart, InstrumentIdentifier,
-    InstrumentInput, OpeningBalanceInput, RollbackSelection,
+    InstrumentInput, OpeningBalanceInput, ReleaseDocumentAssignments, RollbackSelection,
 )
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
@@ -244,6 +244,34 @@ class BaaderCryptoTest(unittest.TestCase):
         self.assertEqual(self._query("SELECT count(*) FROM events WHERE event_id=?", booking), [(0,)])
         self.assertEqual(self._query("SELECT count(*) FROM positions WHERE account_id=?", self.crypto.account_id), [(0,)])
         self.assertEqual(self._query("SELECT count(*) FROM acquisition_lots"), [(0,)])
+
+    def test_note_carrying_purchase_alone_cannot_be_released_n3(self, _link):
+        """Nachprüfung N3: Nach der Rücknahme des Auszugs trägt nur noch die zugeordnete Abrechnung den Kauf. Lösen
+        hinterließe eine Buchung ohne Beleg und Herkunft; es wird mit Grund abgelehnt, die Importrücknahme entfernt alles."""
+        coin, booking, statement_import, note_import = self._statement_and_note()
+        self._rollback(statement_import)
+        assignment, = self.workflow.list_document_assignments("assigned").items
+        revision = self._query("SELECT data_revision FROM app_state")[0][0]
+        result = self.store.release_document_assignments(ReleaseDocumentAssignments(revision, (assignment.assignment_id,)))
+        self.assertEqual(result.released_assignment_ids, ())
+        (retained_id, reason), = result.retained
+        self.assertEqual(retained_id, assignment.assignment_id)
+        self.assertIn("nur noch von diesem Beleg getragen", reason)
+        self.assertEqual(self._holdings(booking), ([("BUY",)], [(self.crypto.account_id, coin.instrument_id, "0.0005")],
+                                                   [("0.0005", "25", "0")]))
+        self.assertEqual(self._query("SELECT count(*) FROM event_documents WHERE event_id=?", booking), [(1,)])
+        self._rollback(note_import)
+        self.assertEqual(self._query("SELECT count(*) FROM events WHERE event_id=?", booking), [(0,)])
+
+    def test_note_can_still_be_released_while_statement_stays_n3(self, _link):
+        """Gegenprobe: Solange der Auszug aktiv ist, bleibt Lösen möglich; der Kauf bleibt aus dem Auszug belegt."""
+        coin, booking, _statement_import, _note_import = self._statement_and_note()
+        assignment, = self.workflow.list_document_assignments("assigned").items
+        revision = self._query("SELECT data_revision FROM app_state")[0][0]
+        result = self.store.release_document_assignments(ReleaseDocumentAssignments(revision, (assignment.assignment_id,)))
+        self.assertEqual(result.released_assignment_ids, (assignment.assignment_id,))
+        self.assertEqual(self._holdings(booking), ([("BUY",)], [(self.crypto.account_id, coin.instrument_id, "0.0005")],
+                                                   [("0.0005", "25", "0")]))
 
     def test_note_rollback_keeps_statement_purchase_p3(self, _link):
         """Gegenrichtung: Abrechnung zurück – der Auszug belegt den Kauf weiter."""

@@ -156,6 +156,34 @@ class IncomeReportAfterDocumentTests(unittest.TestCase):
                 self.assertIn("FINANZREPORT_NO_MATCH", {warning.code for warning in candidate.warnings})
         self.assertEqual(self._cash(event_id), [("31.4", "2026-11-30")])
 
+    def _rollback(self, import_id, request_id):
+        plan = self.workflow.preview_rollback(RollbackSelection((import_id,)))
+        self.assertEqual(plan.unresolved_dependencies, ())
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, request_id))
+
+    def test_rollback_of_first_report_keeps_net_amount_while_copy_stays_n1(self):
+        """Nachprüfung N1: Die automatisch verknüpfte Kopie des Reports belegt Nettobetrag und Banktag weiter, wenn der
+        erste Report zurückgenommen wird; erst die Rücknahme der Kopie stellt die Gutschrift (brutto, Valuta) wieder her."""
+        event_id, _income_import = self._book_income()
+        first = self._commit_report()
+        copy = self._commit_report("report-kopie.pdf")
+        self._rollback(first, "report-1-zurueck")
+        self.assertEqual(self._cash(event_id), [("24.28", "2026-12-01")])
+        self.assertEqual(self._event_day(event_id), "2026-12-01")
+        self.assertEqual(self._balance(date(2026, 12, 1)), "124.28")
+        self._rollback(copy, "report-kopie-zurueck")
+        self.assertEqual(self._cash(event_id), [("31.4", "2026-11-30")])
+        self.assertEqual(self._event_day(event_id), "2026-11-30")
+
+    def test_rollback_of_copy_keeps_values_of_first_report_n1(self):
+        """Gegenrichtung: Kopie zurück, der erste Report belegt die Werte weiter."""
+        event_id, _income_import = self._book_income()
+        self._commit_report()
+        copy = self._commit_report("report-kopie.pdf")
+        self._rollback(copy, "report-kopie-zurueck")
+        self.assertEqual(self._cash(event_id), [("24.28", "2026-12-01")])
+        self.assertEqual(self._event_day(event_id), "2026-12-01")
+
 
 if __name__ == "__main__":
     unittest.main()
