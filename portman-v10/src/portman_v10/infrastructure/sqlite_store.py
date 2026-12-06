@@ -2528,15 +2528,28 @@ class SQLiteStore:
             snapshot = getattr(item, "report_snapshot", None)
             if snapshot is None:
                 continue
+            reports = "(SELECT report_id FROM depot_report_snapshots WHERE document_id=? AND parser_snapshot_id=?)"
             for position in snapshot.positions:
-                if not position.price_currency or position.price is None or not position.parser_position_id:
+                if not position.price_currency or position.price is None:
                     continue
-                filled += connection.execute(
-                    "UPDATE depot_report_positions SET price_currency=? WHERE price_currency IS NULL AND parser_position_id=? "
-                    "AND price_decimal=? AND report_id IN (SELECT report_id FROM depot_report_snapshots "
-                    "WHERE document_id=? AND parser_snapshot_id=?)",
-                    (position.price_currency, position.parser_position_id, SQLiteStore._decimal(position.price),
-                     document_id, snapshot.snapshot_id)).rowcount
+                price = SQLiteStore._decimal(position.price)
+                if position.parser_position_id:
+                    changed = connection.execute(
+                        "UPDATE depot_report_positions SET price_currency=? WHERE price_currency IS NULL AND parser_position_id=? "
+                        f"AND price_decimal=? AND report_id IN {reports}",
+                        (position.price_currency, position.parser_position_id, price, document_id, snapshot.snapshot_id)).rowcount
+                    if changed:
+                        filled += changed
+                        continue
+                if position.instrument_id:
+                    # Ältere Reportstände ohne gespeicherte Positionskennung: wie beim Wiederimport über das Wertpapier,
+                    # nur wenn es im Reportstand genau einmal vorkommt.
+                    filled += connection.execute(
+                        "UPDATE depot_report_positions SET price_currency=? WHERE price_currency IS NULL AND parser_position_id IS NULL "
+                        f"AND instrument_id=? AND price_decimal=? AND report_id IN {reports} AND (SELECT count(*) FROM "
+                        "depot_report_positions other WHERE other.report_id=depot_report_positions.report_id "
+                        "AND other.instrument_id=depot_report_positions.instrument_id)=1",
+                        (position.price_currency, position.instrument_id, price, document_id, snapshot.snapshot_id)).rowcount
         return filled
 
     @staticmethod

@@ -131,3 +131,9 @@ class BaaderReportSnapshotTests(unittest.TestCase):
         self.assertGreater(after, revision)
         again = self.workflow.wait_reparse(None) if self.workflow.start_reparse() else None
         self.assertNotIn("Kurswährung im Depotstand nachgetragen", dict(again.counts))
+        # Ältere Reportstände ohne gespeicherte Positionskennung: Zuordnung über das Wertpapier (je Reportstand eindeutig).
+        with closing(self.store.connect()) as connection:
+            connection.execute("UPDATE depot_report_positions SET price_currency=NULL,parser_position_id=NULL")
+        legacy = self.workflow.wait_reparse(None) if self.workflow.start_reparse() else None
+        self.assertEqual(dict(legacy.counts).get("Kurswährung im Depotstand nachgetragen"), 2, legacy.counts)
+        self.assertEqual(stored()[0], [("100", "EUR"), ("50", "EUR")])
