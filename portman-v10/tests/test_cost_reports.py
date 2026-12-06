@@ -183,13 +183,9 @@ class CostReportTest(unittest.TestCase):
         self.assertEqual(len({record.record_id for record in records}), 2)
         # Der neuere Ausweis bekommt die kleinere Kennung: nach Kennung allein läge er hinten.
         newer, older = sorted(records, key=lambda record: record.record_id)
-        connection = self.store.connect()
-        try:
-            with connection:
-                for record, started in ((older, "2026-01-01T00:00:00+01:00"), (newer, "2026-02-01T00:00:00+01:00")):
-                    connection.execute("UPDATE imports SET started_at=? WHERE import_id=?", (started, record.import_id))
-        finally:
-            connection.close()
+        # Prüfbefund P6: Es zählt die Übernahme, nicht der Vorschaustart (hier absichtlich umgekehrt).
+        self._set_times(older, "2026-02-01T00:00:00+01:00", "2026-01-01T00:00:00+01:00")
+        self._set_times(newer, "2026-01-01T00:00:00+01:00", "2026-02-01T00:00:00+01:00")
         total = {record.record_id: next(line.amount.text for line in record.totals if line.category == "TOTAL")
                  for record in records}
         self.assertEqual(sorted(total.values()), ["5", "6"])
@@ -201,6 +197,34 @@ class CostReportTest(unittest.TestCase):
         self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "kosten-neu-zurueck"))
         year, = self.workflow.get_depot_development(self.comdirect.account_id, date(2025, 6, 30)).years
         self.assertEqual((year.reported_costs.text, year.reported_cost_record_id), (total[older.record_id], older.record_id))
+
+    def _set_times(self, record, started, committed):
+        """Vorschaustart (``imports.started_at``) und Übernahme (``cost_reports.created_at``) eines Ausweises setzen."""
+        connection = self.store.connect()
+        try:
+            with connection:
+                connection.execute("UPDATE imports SET started_at=? WHERE import_id=?", (started, record.import_id))
+                connection.execute("UPDATE cost_reports SET created_at=? WHERE record_id=?", (committed, record.record_id))
+        finally:
+            connection.close()
+
+    def test_latest_commit_wins_across_the_dst_fallback_p6(self, _link):
+        """Prüfbefund P6: Beim Wechsel auf Winterzeit (25.10.2026) liegt 02:10+01:00 nach 02:40+02:00, ist als Text aber
+        kleiner. Die Übernahmezeitpunkte werden als Zeitpunkte verglichen."""
+        self._commit("comdirect-kosten-1.pdf", COMDIRECT)
+        self._commit("comdirect-kosten-2.pdf", COMDIRECT.replace("111 2223334", "222 2223334")
+                     .replace("Gesamtkosten\n-0,30 %\n5,00", "Gesamtkosten\n-0,30 %\n6,00")
+                     .replace("Zahlung von Dritten 0,00 EUR\n-0,10 %\n2,00", "Zahlung von Dritten 0,00 EUR\n-0,10 %\n3,00")
+                     .replace("MUSTER EUROPA ETF /\n5,00\nDienstleistungskosten der Bank\n2,00",
+                              "MUSTER EUROPA ETF /\n6,00\nDienstleistungskosten der Bank\n3,00"))
+        records = self.workflow.list_cost_reports(self.comdirect.account_id)
+        total = {record.record_id: next(line.amount.text for line in record.totals if line.category == "TOTAL")
+                 for record in records}
+        five, six = sorted(records, key=lambda record: total[record.record_id])
+        self._set_times(five, "2026-10-25T02:40:00+02:00", "2026-10-25T02:41:00+02:00")  # 00:41 UTC
+        self._set_times(six, "2026-10-25T02:10:00+01:00", "2026-10-25T02:11:00+01:00")   # 01:11 UTC, später
+        year, = self.workflow.get_depot_development(self.comdirect.account_id, date(2025, 6, 30)).years
+        self.assertEqual((year.reported_costs.text, year.reported_cost_record_id), ("6", six.record_id))
 
     def test_comdirect_report_uses_customer_number_and_name_without_wkn(self, _link):
         self._commit("comdirect-kostenreport.pdf", COMDIRECT)

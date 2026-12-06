@@ -158,18 +158,21 @@ def list_cost_reports(connection, depot_account_id: str | None = None, instrumen
                                               "security_wkn": position["security_wkn"],
                                               "security_name": position["security_name"]}, names)
 
+    # Prüfbefund P6: „zuletzt übernommen“ ist ``created_at`` des Ausweises (in der Übernahmetransaktion geschrieben),
+    # nicht der Vorschaustart; als Zeitpunkt verglichen, weil der lokale Offset beim Sommerzeitwechsel springt.
+    def committed(row):
+        return datetime.fromisoformat(row["created_at"]).timestamp()
+
     rows = connection.execute(
-        "SELECT r.*, i.started_at AS import_started_at FROM cost_reports r "
-        "JOIN imports i ON i.import_id=r.import_id AND i.status='committed' "
-        "WHERE (? IS NULL OR r.depot_account_id=?) ORDER BY r.report_id, i.started_at DESC, r.created_at DESC",
-        (depot_account_id, depot_account_id)).fetchall()
+        "SELECT r.* FROM cost_reports r JOIN imports i ON i.import_id=r.import_id AND i.status='committed' "
+        "WHERE (? IS NULL OR r.depot_account_id=?)", (depot_account_id, depot_account_id)).fetchall()
     latest = {}
-    for row in rows:
+    for row in sorted(rows, key=lambda value: (committed(value), value["record_id"]), reverse=True):
         latest.setdefault(row["report_id"], row)
     records = []
     # Prüfbefund K2: bei gleichem Berichtsende und gleicher Bank zuerst der zuletzt übernommene Ausweis.
-    for row in sorted(latest.values(), key=lambda value: (value["period_end"], value["bank"], value["import_started_at"],
-                                                          value["created_at"], value["record_id"]), reverse=True):
+    for row in sorted(latest.values(), key=lambda value: (value["period_end"], value["bank"], committed(value),
+                                                          value["record_id"]), reverse=True):
         positions = []
         for position in connection.execute(
                 "SELECT * FROM cost_report_positions WHERE record_id=? ORDER BY sort_index", (row["record_id"],)):
