@@ -2,7 +2,7 @@ from decimal import Decimal
 
 import pytest
 
-from portman_parsers.api import CashStatus, PdfDocument, PdfPage
+from portman_parsers.api import CashStatus, MissingValue, PdfDocument, PdfPage
 from portman_parsers.plugins import DekaQuartalsberichtPlugin
 from portman_parsers.registry.registry import default_registry
 from portman_parsers.validation import validate_parsed_document
@@ -43,6 +43,23 @@ def test_registry_detect_and_reconcile_snapshot():
     assert completeness.value == "COMPLETE"
     assert completeness.evidence_ids == result.depot_snapshots[0].total_value.evidence_ids
     assert not validate_parsed_document(result)
+    # 4.75: ohne Spaltenkopf mit Währung bleibt die Kurswährung unbekannt (nicht aus dem Depotwert abgeleitet).
+    assert result.depot_snapshots[0].positions[0].price_currency.value is MissingValue.UNKNOWN
+
+
+def test_price_header_evidences_price_currency_4_75():
+    """4.75: Der Spaltenkopf „Preis je Anteil EUR“ (auch umbrochen) belegt die Währung des Anteilpreises."""
+    for header in ("Preis je Anteil EUR Abgerechnete Anteile\n", "Preis je\nAnteil\nEUR\nAbgerechnete\n"):
+        original = document()
+        pages = (original.pages[0], PdfPage(2, original.pages[1].text.replace("Umsatzübersicht\n", "Umsatzübersicht\n" + header)))
+        source = PdfDocument("deka-header", "b" * 64, pages, "Deka.pdf")
+        registry = default_registry()
+        result = registry.parse(source, registry.select(source))
+        position = result.depot_snapshots[0].positions[0]
+        assert (position.price.value, position.price_currency.value) == (Decimal("10.000"), "EUR")
+        excerpts = {item.evidence_id: item.excerpt for item in result.evidence}
+        assert excerpts[position.price_currency.evidence_ids[0]].startswith("Preis je")
+        assert not validate_parsed_document(result)
 
 
 def test_distribution_and_reinvestment_do_not_book_actual_cash():

@@ -298,6 +298,7 @@ class BaaderPlugin:
                         market_value=pdf(value),
                         currency=pdf("EUR"),
                         price=pdf(price),
+                        price_currency=pdf(row.group(3)),
                         price_date=pdf(as_of),
                         security_wkn=pdf(row.group(2)),
                     )

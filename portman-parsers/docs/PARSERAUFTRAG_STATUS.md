@@ -749,6 +749,19 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
 - **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
 
+## Parser 0.43.0 – Kurswährung der Depotpositionen in Reports (6. Dezember 2026, Auftrag 4.75)
+
+- [x] **`DepotPosition.price_currency`** wird geliefert, wenn der Beleg die Kurswährung zur Position druckt, mit der Fundstelle des Kurses:
+  - comdirect Finanzreport: Währung der Positionszeile, nur bei EUR-Kurs (wie bisher der Kurs selbst); ohne Kurs bleibt sie unbekannt.
+  - Baader Quartalsaufstellung und Jahresdepotauszug: Währung der Bestandszeile.
+  - ING Jahresdepotauszug: Währung hinter dem Kurs (bisher nicht erfasst; der Kurswert bleibt die letzte Betragsspalte in EUR).
+  - FNZ/finvesto Depotauszug: Währung der Bestandszeile, auch Fremdwährung.
+  - Deka Quartalsbericht: Spaltenkopf „Preis je Anteil EUR“ (auch umbrochen) auf der Seite der Bestandszeile; ohne eindeutigen Kopf unbekannt.
+- **Regel:** Die Kurswährung wird nie aus Kurswert- oder Depotwährung abgeleitet (Prozentnotierung von Anleihen).
+- **Korpus (lesend):** 278 Reportbelege der sechs Handler vor und nach der Änderung verglichen. Geändert ist nur `price_currency` (2496 Positionen), bei Deka zusätzlich die neue Fundstelle (35 Belege). Keine weiteren Werte, keine Fehler. Die 2496 neuen Kurswährungen: EUR 2467, USD 27, GBP 2. Ohne Kurswährung bleiben 556 comdirect-, Baader-, Deka- und ING-Positionen ohne gedruckte Währung bzw. ohne Kurs.
+- **Prüfung:** Bestehende Handlertests um die Kurswährung erweitert (comdirect, Baader, ING mit USD, FNZ mit USD), neuer Deka-Test mit ein- und mehrzeiligem Kopf; ohne Korrektur rot geprüft. Parsersuite 612 bestanden; Ruff sauber.
+- **Paket:** 0.43.0, API 0.19 und Schema 1.25.0 unverändert. Wheel SHA-256 `e5065a90ed55589734ebee4eae57855169c5d1faab0212b8eb1bbbdf4632cc3e`.
+
 ## Parser 0.42.0 – undatierter Alter Saldo im comdirect-Altreport (4. Dezember 2026, Auftrag 4.74)
 
 - [x] **Finanzreport-Altlayout (bis September 2009):** „Alter Saldo ‹Betrag›“ ohne Datum liefert das Saldodatum als unbekannt statt des Reportstichtags. Ein gedrucktes Saldodatum gilt; der Neue Saldo bleibt per Reportstichtag.

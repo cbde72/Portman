@@ -106,6 +106,9 @@ Depotwert 500,00 EUR
     assert snapshot.positions[0].security_id.value == "DE000BASF111"
     assert snapshot.positions[0].security_wkn.value == "BASF11"
     assert snapshot.positions[0].security_wkn.evidence_ids
+    # 4.75: Kurswährung aus der Bestandszeile.
+    assert snapshot.positions[0].price_currency.value == "EUR"
+    assert snapshot.positions[0].price_currency.evidence_ids == snapshot.positions[0].price.evidence_ids
     with pytest.raises(ValueError, match="Positionssumme"):
         changed = document(text.replace("Depotwert 500,00", "Depotwert 501,00"), "changed")
         plugin.parse(changed, plugin.detect(changed)[0])

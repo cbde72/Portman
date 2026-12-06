@@ -547,7 +547,8 @@ class FnzFinvestoPlugin:
             positions.append(DepotPosition(stable_id("position", depot_id, row.group("sub"), row.group("isin")),
                                            pdf(values["isin"]), pdf(_number(values["qty"])),
                                            market_value=pdf(_number(values["value"])), currency=pdf("EUR"),
-                                           price=pdf(_number(values["price"])), price_date=pdf(_date(values["date"]))))
+                                           price=pdf(_number(values["price"])), price_currency=pdf(values["price_currency"]),
+                                           price_date=pdf(_date(values["date"]))))
         recognized_spans = tuple((row.start(), row.end()) for row in rows) + vl_lock_spans
         unknown_position_rows = []
         for candidate in POSITION_LIKE.finditer(section):

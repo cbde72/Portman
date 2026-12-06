@@ -1291,6 +1291,7 @@ def _finanzreport_depot_snapshot(doc,text,report_date,positions,depot_expected,d
       security_name=fv(block["name"],name_ev) if block["name"] and name_ev else FieldValue.unknown(),
       market_value=fv(block["value"],market_value_ev), currency=fv("EUR",currency_ev),
       market_value_currency=fv("EUR",currency_ev), price=price_field,
+      price_currency=fv("EUR",price_ev) if price_currency=="EUR" else FieldValue.unknown(),
       price_date=fv(price_date,price_date_ev) if price_date_ev else FieldValue.unknown(),
       custody_type=fv(block["custody_type"],custody_ev) if custody_ev else FieldValue.unknown(),
       purchase_value=fv(block["cost"],cost_ev) if block["cost"] is not None and cost_ev else FieldValue.unknown(),

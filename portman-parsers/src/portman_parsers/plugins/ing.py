@@ -77,7 +77,7 @@ DIVIDEND_TAX_LINE = re.compile(
 )
 INVENTORY_TITLE = re.compile(r"(?m)^\s*(Übertrag|Umtausch|Wertpapier)\s+(Eingang|Ausgang)\s*$")
 INVENTORY_ROW = re.compile(r"(?m)^[ \t]*(" + QTY + r")[ \t]+Stück[ \t]+(" + DAY + r")[ \t]+(\d{6,12})[ \t]*(\S.*?)[ \t]*$")
-STATEMENT_ROW = re.compile(r"(?m)^[ \t]*(" + QTY + r")[ \t]+Stück[ \t]+(\S.*?)[ \t]+([0-9.]+,\d+)[ \t]+[A-Z]{3}[ \t]+(" + AMOUNT + r")[ \t]+EUR[ \t]*$")
+STATEMENT_ROW = re.compile(r"(?m)^[ \t]*(" + QTY + r")[ \t]+Stück[ \t]+(\S.*?)[ \t]+([0-9.]+,\d+)[ \t]+([A-Z]{3})[ \t]+(" + AMOUNT + r")[ \t]+EUR[ \t]*$")
 # 4.52: Bestandszeile ohne Kurs („Kurs fehlt“, z. B. Bezugsrechte) – Stückzahl belegt, Kurs und Kurswert unbekannt.
 STATEMENT_ROW_NO_PRICE = re.compile(r"(?m)^[ \t]*(" + QTY + r")[ \t]+Stück[ \t]+(\S.*?)[ \t]+Kurs[ \t]+fehlt[ \t]*$")
 # 4.53: Ein- und wertlose Ausbuchung von Bezugsrechten (Kapitalerhöhung) mit belegtem Erläuterungssatz.
@@ -1243,8 +1243,10 @@ class IngPlugin:
                     isin_ev = ev("position_isin", isin_match.group(0), page.number)[0]
                     pdf = lambda value: FieldValue.from_pdf(value, page.number, row_ev)
                     # 4.52: ohne Kurs bleiben Kurs, Kurswert, Währung und Kursdatum unbekannt (nicht null).
-                    valued = dict(market_value=pdf(number(current.group(4))), currency=pdf("EUR"),
-                                  price=pdf(number(current.group(3))), price_date=pdf(as_of)) if priced else {}
+                    # 4.75: Kurswährung wie gedruckt (Gruppe 4), Kurswert in EUR (Gruppe 5).
+                    valued = dict(market_value=pdf(number(current.group(5))), currency=pdf("EUR"),
+                                  price=pdf(number(current.group(3))), price_currency=pdf(current.group(4)),
+                                  price_date=pdf(as_of)) if priced else {}
                     positions.append(
                         DepotPosition(
                             stable_id("position", depot_id, isin),
@@ -1256,7 +1258,7 @@ class IngPlugin:
                         )
                     )
                     if priced:
-                        running += number(current.group(4))
+                        running += number(current.group(5))
                     else:
                         unpriced += 1
                     current = None

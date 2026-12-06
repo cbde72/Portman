@@ -21,6 +21,8 @@ ROW = re.compile(r"(?m)^\s*([A-Z]{2}[A-Z0-9]{9}\d)\s+(\d{2})\s+(\S.*?)\s+(" + AM
 TOTAL = re.compile(r"Gesamt\s+in\s+EUR\s+(" + AMOUNT + r")\s+[+-]" + AMOUNT)
 BLOCK = re.compile(r"ISIN:\s*([A-Z]{2}[A-Z0-9]{9}\d)\s+Unterdepot:\s*(\d+)")
 STOCK = re.compile(r"Bestand\s+am\s+(" + DATE + r")\s+(" + AMOUNT + r")\s+([0-9.]+,\d+)\s+([0-9.]+,\d+)")
+# 4.75: Spaltenkopf der Umsatzübersicht belegt die Währung des Anteilpreises („Preis je Anteil EUR“, ein- oder mehrzeilig).
+PRICE_HEADER = re.compile(r"Preis\s+je\s+Anteil\s+([A-Z]{3})\b")
 VALUATION = re.compile(r"Bewertung\s+mit\s+dem\s+Rücknahmepreis\s+vom\s+(" + DATE + r")")
 DATED = re.compile(r"(?m)^([^\n]*" + DATE + r"\s+" + DATE + r")\s*$")
 DISTRIBUTION = re.compile(
@@ -116,6 +118,7 @@ class DekaQuartalsberichtPlugin:
             quantity = FieldValue.unknown()
             price = FieldValue.unknown()
             price_date = FieldValue.unknown()
+            price_currency = FieldValue.unknown()
             if len(matching) == 1:
                 stock = matching[0]
                 if number(stock.group(2)) != market_value:
@@ -123,6 +126,11 @@ class DekaQuartalsberichtPlugin:
                 stock_page = next(page for page, part in parts if stock.group(0) in part)
                 quantity = pdf("quantity", stock.group(0), number(stock.group(4)), stock_page)
                 price = pdf("price", stock.group(0), number(stock.group(3)), stock_page)
+                page_text = next(p.text for p in document.pages if p.number == stock_page)
+                headers = {header.group(1): header for header in PRICE_HEADER.finditer(page_text)}
+                if len(headers) == 1:
+                    header = next(iter(headers.values()))
+                    price_currency = pdf("price_currency", header.group(0), header.group(1), stock_page)
                 valuation = VALUATION.search(body, stock.end())
                 if valuation:
                     valuation_page = next(page for page, part in parts if valuation.group(0) in part)
@@ -137,7 +145,7 @@ class DekaQuartalsberichtPlugin:
                 pdf("security_id", row.group(0), isin), quantity,
                 security_name=pdf("security_name", row.group(0), name),
                 market_value=pdf("market_value", row.group(0), market_value),
-                currency=FieldValue.manual("EUR"), price=price, price_date=price_date,
+                currency=FieldValue.manual("EUR"), price=price, price_currency=price_currency, price_date=price_date,
             ))
 
             # Ausschüttung und Wiederanlage bleiben getrennte EXPECTED-Vorgänge.

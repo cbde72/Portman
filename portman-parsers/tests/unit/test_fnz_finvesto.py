@@ -160,6 +160,8 @@ DE0008474511
     position = result.depot_snapshots[0].positions[0]
     assert (position.quantity.value, position.price.value, position.market_value.value) == (
         Decimal("5.600"), Decimal("100.0000"), Decimal("560.00"))
+    # 4.75: Kurswährung der Bestandszeile (Fremdwährung), Kurswert in EUR.
+    assert position.price_currency.value == "USD"
     assert result.depots[0].depot_number.page_number == 2
     assert position.quantity.page_number == 2
     assert all(item.page_number == 2 for item in result.evidence)

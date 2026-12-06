@@ -189,6 +189,11 @@ def test_statement_reconciled_list_is_complete_with_total_and_count_evidence():
     assert snapshot.completeness.value == SnapshotCompleteness.COMPLETE
     position = snapshot.positions[0]
     assert (position.security_id.value, position.security_wkn.value) == ("DE000BASF111", "BASF11")
+    # 4.75: Kurswährung wie gedruckt; Kurswert weiter aus der letzten Betragsspalte.
+    assert (position.price.value, position.price_currency.value, position.market_value.value) == (
+        Decimal("50.00"), "EUR", Decimal("100.00"))
+    usd = parse_statement(source(STATEMENT.replace("50,00 EUR 100,00", "60,00 USD 100,00"), "ing-usd-kurs"))
+    assert usd.depot_snapshots[0].positions[0].price_currency.value == "USD"
     assert position.security_wkn.evidence_ids == position.security_id.evidence_ids
     excerpts = {item.evidence_id: item.excerpt for item in result.evidence}
     assert [excerpts[e] for e in snapshot.completeness.evidence_ids] == ["Gesamtkurswert 100,00 EUR", "Anzahl Posten: 1"]

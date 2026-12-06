@@ -194,6 +194,9 @@ def test_split_layout_reads_depot_positions_and_cover_date_4_72():
     first, second = snapshot.positions
     assert (first.security_id.value, first.quantity.value, first.price.value, first.market_value.value) == (
         "A0TEST", Decimal("10.000"), Decimal("100.000"), Decimal("1000.00"))
+    # 4.75: gedruckte Kurswährung mit derselben Herkunft wie der Kurs.
+    assert first.price_currency.value == "EUR"
+    assert first.price_currency.evidence_ids == first.price.evidence_ids
     assert first.security_name.value == "TEST EUR ETF"
     assert (first.purchase_value.value, first.gain_loss.value, first.accrued_interest.value) == (
         Decimal("900.00"), Decimal("100.00"), Decimal("0.00"))
