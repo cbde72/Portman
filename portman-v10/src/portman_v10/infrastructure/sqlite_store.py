@@ -6150,7 +6150,17 @@ class SQLiteStore:
                 (uuid4().hex, import_id, event_id, item.document_id, event["kind"], item.kind, now),
             )
             event_changed = True
-        has_cash_movement = any(movement.movement_type == "cash" for movement in item.movements)
+        elif item.kind != "CASH_BOOKING" and event["kind"] == item.kind and connection.execute(
+                "SELECT 1 FROM import_contributions WHERE event_id=? AND field_name='kind' AND action='set' AND value_text=? LIMIT 1",
+                (event_id, item.kind)).fetchone():
+            # Prüfbefund P3: Ein anderer Beleg hat die Vorgangsart erst gesetzt (z. B. Krypto-Kauf laut Auszug, 4.71).
+            # Dieser Beleg belegt sie ebenfalls; nimmt man den anderen zurück, bleibt die Vorgangsart passend zu den
+            # weiterhin getragenen Stückpositionen.
+            connection.execute(
+                "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) VALUES(?,?,?,?,'import','event','kind','link',?,?)",
+                (uuid4().hex, import_id, event_id, item.document_id, item.kind, now),
+            )
+        has_cash_movement =any(movement.movement_type == "cash" for movement in item.movements)
         # Kauf/Verkauf als Ergänzung einer Reportbuchung: Der Depotbestand der Bank folgt dem Buchungstag der
         # Reportbuchung, nicht Handelstag oder Valuta der Abrechnung. Die Tranche behält den Handelstag (movement.date).
         report_booking_dates = {row["effective_date"] for row in existing_positions if row["instrument_id"] is None and row["currency"]}

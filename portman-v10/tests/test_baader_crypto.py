@@ -218,6 +218,40 @@ class BaaderCryptoTest(unittest.TestCase):
         self.assertEqual(dict(again.counts).get("Krypto-Kauf: Stückzahl bereits gleich"), 1, again.counts)
         self.assertEqual(self._query("SELECT count(*) FROM acquisition_lots"), [(1,)])
 
+    def _statement_and_note(self):
+        coin = self._coin()
+        booking = self._statement()
+        statement_import = self._query(
+            "SELECT import_id FROM import_contributions WHERE event_id=? AND field_name='kind' AND action='set'", booking)[0][0]
+        job, preview, _review = self._import("baader-krypto.pdf", NOTE)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "baader-krypto"))
+        return coin, booking, statement_import, job.import_id
+
+    def _rollback(self, *import_ids):
+        plan = self.workflow.preview_rollback(RollbackSelection(tuple(import_ids)))
+        self.assertEqual(plan.unresolved_dependencies, ())
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "zurueck-" + "-".join(import_ids)))
+
+    def test_statement_rollback_keeps_purchase_proven_by_note_p3(self, _link):
+        """Prüfbefund P3: Auszug (4.71) zurück, Kryptoabrechnung bleibt – der Vorgang bleibt ein Kauf mit Stück und
+        Tranche statt einer Geldbuchung mit Stückposition. Danach auch die Abrechnung zurück: nichts bleibt."""
+        coin, booking, statement_import, note_import = self._statement_and_note()
+        self._rollback(statement_import)
+        self.assertEqual(self._holdings(booking), ([("BUY",)], [(self.crypto.account_id, coin.instrument_id, "0.0005")],
+                                                   [("0.0005", "25", "0")]))
+        self._rollback(note_import)
+        self.assertEqual(self._query("SELECT count(*) FROM events WHERE event_id=?", booking), [(0,)])
+        self.assertEqual(self._query("SELECT count(*) FROM positions WHERE account_id=?", self.crypto.account_id), [(0,)])
+        self.assertEqual(self._query("SELECT count(*) FROM acquisition_lots"), [(0,)])
+
+    def test_note_rollback_keeps_statement_purchase_p3(self, _link):
+        """Gegenrichtung: Abrechnung zurück – der Auszug belegt den Kauf weiter."""
+        coin, booking, _statement_import, note_import = self._statement_and_note()
+        self._rollback(note_import)
+        self.assertEqual(self._holdings(booking), ([("BUY",)], [(self.crypto.account_id, coin.instrument_id, "0.0005")],
+                                                   [("0.0005", "25", "0")]))
+        self.assertEqual(self._query("SELECT count(*) FROM event_documents WHERE event_id=?", booking), [(1,)])
+
 
 if __name__ == "__main__":
     unittest.main()
