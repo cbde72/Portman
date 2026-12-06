@@ -1137,6 +1137,36 @@ Genau ein Ziel: automatische Verknüpfung. Mehrere Ziele: Prüffall.
 
 **Offen:** Unabhängige Prüfung (Eröffnungsbestand, Migration). Der Hinweistext der Eröffnung nennt das hergeleitete Datum als „per“-Datum.
 
+### 4.75 Kurswährung der Depotpositionen in Reports liefern (Parser offen; Nutzerauftrag 6. Dezember 2026)
+
+**Anlass:** Das Wertpapierfenster in „Bestand“ zeigt für viele Wertpapiere „Weniger als zwei Kurse in Reports belegt“, obwohl monatliche Reportkurse vorliegen. Der Kursverlauf verwendet nur Kurse mit Kurswährung, weil er keine Kurse verschiedener Währungen (oder Prozentnotierungen) zusammenführen darf. `DepotPosition.price_currency` bleibt aber in mehreren Reportparsern unbekannt.
+
+**Befund (Parser 0.42.0, Arbeitsprofil nur lesend):** Depotpositionen mit Kurs, aber ohne Kurswährung:
+
+| Plugin / Handler | mit Kurs | ohne Kurswährung |
+|---|---:|---:|
+| `comdirect.finanzreport` / `finanzreport` | 1665 | 1665 |
+| `user.ing-wertpapiere` / `jahresdepotauszug` | 499 | 499 |
+| `baader.pdf` / `quartalsaufstellung` | 123 | 123 |
+| `user.deka-quartalsbericht` / `quartalsbericht` | 60 | 60 |
+| `baader.pdf` / `jahresdepotauszug` | 49 | 49 |
+| `fnz.finvesto` / `depotauszug` | 25 | 25 |
+| `user.ing-wertpapiere` / `depotuebersicht`, `baader.pdf` / `zero_depotuebersicht` | 1936 | 0 |
+
+comdirect (`plugins/comdirect.py`, Depotpositionen des Finanzreports): Der Parser liest die Kurswährung der Positionszeile (`block["price_currency"]`) und übernimmt den Kurs nur bei „EUR“. Beim Erzeugen von `DepotPosition` gibt er `price_currency` aber nicht mit. Für die übrigen Handler ist zu prüfen, ob der Beleg die Kurswährung je Position druckt.
+
+**Regel:**
+- `price_currency` liefern, wenn der Beleg sie zur Position druckt, mit derselben Herkunft wie der Kurs.
+- Druckt der Beleg keine Kurswährung, bleibt sie unbekannt. Sie wird nicht aus der Währung des Kurswerts oder der Depotwährung abgeleitet, weil Anleihen in Prozent notieren.
+- Ein Kurs in Prozent oder Stückkurs in Fremdwährung wird nicht als EUR-Stückkurs geliefert.
+- Bestehende Werte (Kurs, Kurswert, Kaufwert, Gewinn/Verlust) bleiben unverändert. Der Vergleich aller vorhandenen Reports darf sich nur in `price_currency` unterscheiden.
+
+**V10:** Keine Änderung der Fachlogik geplant. Nach dem neuen Wheel prüfen, ob die Neuauswertung bereits übernommene Depotstände um die Kurswährung ergänzt (`depot_report_positions.price_currency`). Sonst ist dafür ein eigener V10-Schritt nötig (Nachtragen aus gespeicherten Vorschauen oder erneute Auswertung, mit Revision und Bestandsindex).
+
+**Tests:** Parser: synthetische Positionszeilen je betroffenem Handler mit Kurswährung EUR, ohne Kurswährung und mit Prozentnotierung. V10: Kursverlauf eines Wertpapiers aus zwei synthetischen Reports mit Kurswährung.
+
+**Abnahme:** Im Arbeitsprofil zeigt das Wertpapierfenster für ein comdirect-Wertpapier mit monatlichen Reports den Kursverlauf.
+
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 
 Nach Auswahl eines konkreten Kandidaten:
