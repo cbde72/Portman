@@ -481,6 +481,76 @@ class BaaderStatementTest(unittest.TestCase):
         self.assertEqual(self._lots(), [("2", "118", "EUR", "1", "EUR")])
         self.assertEqual(self._query("SELECT count(*) FROM import_contributions WHERE field_name LIKE 'lot_cost:%'"), [(0,)])
 
+    def _sell_after_completion(self):
+        """Null-Verkauf (Total 0,00) von 0,001 Stück am 10.06.2026; verbraucht FIFO die ergänzte Kauftranche."""
+        from portman_v10.application.contracts import ConflictDecision
+        sale = (ZERO_SALE.replace("04.06.2026", "10.06.2026").replace("02.06.2026", "10.06.2026")
+                .replace("Referenz-Nr.: 55555", "Referenz-Nr.: 66666"))
+        job, preview, _review = self._import("baader-verkauf.pdf", sale)
+        item = preview.items[0]
+        preview = self.workflow.resolve_import_item(
+            job.import_id, ConflictDecision(item.candidate_id, "accept", candidate_revision=item.revision), preview.revision)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "verkauf"))
+        self.assertTrue(self._query("SELECT 1 FROM sale_lot_allocations"))
+
+    def _assert_rollback_blocked(self, job):
+        """Prüfbefund P1: Vorschau nennt die Sperre, Ausführung lehnt ab, Tranchen bleiben unverändert."""
+        from portman_v10.application.contracts import ApplicationError, ErrorCode
+        before = self._query("SELECT lot_id,original_cost_decimal,cost_currency,fee_decimal,fee_currency FROM acquisition_lots "
+                             "ORDER BY lot_id")
+        plan = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        dependency, = plan.unresolved_dependencies
+        self.assertIn("bereits von Verkauf, Umbuchung oder Kapitalmaßnahme verwendet", dependency)
+        change, = plan.cost_basis_changes
+        self.assertIn("weil die Tranche bereits durch Verkauf, Umbuchung oder Kapitalmaßnahme verwendet ist", change)
+        with self.assertRaises(ApplicationError) as raised:
+            self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "p1-zurueck"))
+        self.assertEqual(raised.exception.code, ErrorCode.DEPENDENCY_CONFLICT)
+        self.assertEqual(self._query("SELECT lot_id,original_cost_decimal,cost_currency,fee_decimal,fee_currency "
+                                     "FROM acquisition_lots ORDER BY lot_id"), before)
+
+    def test_rollback_is_blocked_when_completed_lot_was_sold_p1(self, _link):
+        """Prüfbefund P1: Einstand und Gebühr ergänzt, danach verkauft – vorher scheiterte die Ausführung am
+        Verkaufsschutz der Datenbank (Speicherfehler), obwohl die Vorschau „→ unbekannt“ ankündigte."""
+        event_id = self._statement_then_manual_quantity()
+        job = self._park_and_assign(event_id)
+        self._sell_after_completion()
+        self._assert_rollback_blocked(job)
+        self.assertEqual(self._lots(), [("2", "120", "EUR", "0", "EUR")])
+
+    def test_rollback_is_blocked_when_only_the_completed_fee_was_sold_p1(self, _link):
+        """Prüfbefund P1: Nur die Gebühr ergänzt (Einstand bekannt) – ohne Sperre wurde die Gebühr der Tranche
+        „unbekannt“, während die Verkaufszuteilung den Gebührenanteil behielt."""
+        event_id = self._statement_then_manual_quantity()
+        self._set_lot("original_cost_decimal='118',cost_currency='EUR'")
+        job = self._park_and_assign(event_id)
+        self._sell_after_completion()
+        self._assert_rollback_blocked(job)
+        self.assertEqual(self._lots(), [("2", "118", "EUR", "0", "EUR")])
+        self.assertEqual(self._query("SELECT fee_rational FROM sale_lot_allocations"), [("0/1",)])
+
+    def test_rollback_is_blocked_when_completed_lot_was_transferred_p1(self, _link):
+        """Prüfbefund P1: Ergänzt, danach in ein Zweitdepot übertragen – ohne Sperre war die Ursprungstranche
+        „unbekannt“, die abgeleitete Tranche behielt 120 EUR."""
+        event_id = self._statement_then_manual_quantity()
+        job = self._park_and_assign(event_id)
+        other = self.store.save_account(AccountInput("Zweitdepot", "position", "depot", "Baader Bank"), None)
+        self.store.record_opening(OpeningBalanceInput("depot-bestand", self.depot.account_id, date(2026, 5, 31),
+                                                      instrument_id=self.instrument.instrument_id, quantity=ExactValue("1")))
+        revision = self._query("SELECT data_revision FROM app_state")[0][0]
+        self.workflow.record_security_delivery(SecurityDeliveryInput(
+            "uebertrag-p1", "transfer", self.depot.account_id, self.instrument.instrument_id, ExactValue("2"),
+            date(2026, 6, 20), revision, destination_account_id=other.account_id))
+        self._assert_rollback_blocked(job)
+        self.assertEqual(self._query("SELECT original_cost_decimal FROM acquisition_lots WHERE account_id=?", other.account_id),
+                         [("120",)])
+        # Nach Rücknahme des Übertrags ist die Tranche frei, und die Rücknahme stellt „unbekannt“ wieder her.
+        revision = self._query("SELECT data_revision FROM app_state")[0][0]
+        self.workflow.delete_security_delivery("uebertrag-p1", revision)
+        self._rollback(job)
+        self.assertEqual(self._query("SELECT original_cost_decimal,fee_decimal FROM acquisition_lots WHERE account_id=? "
+                                     "AND original_quantity_decimal='2'", self.depot.account_id), [(None, None)])
+
 
 if __name__ == "__main__":
     unittest.main()

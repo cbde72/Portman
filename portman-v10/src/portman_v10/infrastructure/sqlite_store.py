@@ -3585,6 +3585,8 @@ class SQLiteStore:
         dependencies.extend(action_dependencies)
         for account, asset, value in action_impacts:
             impacts.setdefault((account, asset), []).append(value)
+        # Prüfbefund P1: ergänzte Tranchenwerte, die Verkauf, Übertrag oder Kapitalmaßnahme schon übernommen haben.
+        dependencies.extend(SQLiteStore._lot_cost_rollback_blockers(connection, contributions))
         from portman_v10.domain.values import sum_decimal_text
         balance_impacts = tuple(f"{account}|{asset}|{sum_decimal_text(values)}" for (account, asset), values in sorted(impacts.items()))
         return {"events": events, "removable_events": tuple(sorted(removable_events)), "dependencies": tuple(sorted(set(dependencies))),
@@ -5902,29 +5904,31 @@ class SQLiteStore:
         return cost, fee_total
 
     @staticmethod
-    def _lot_cost_rollback_effects(connection, contributions) -> tuple[str, ...]:
-        """Prüfbefund 4.69 T2: Wirkung der Rücknahme auf vom Zweitbeleg ergänzte Tranchenwerte, in derselben Reihenfolge
-        wie ``_restore_completed_lot`` (je Tranche neuester Beitrag zuerst), nur gelesen."""
-        def text(values):
-            cost = f"{values[0]} {values[1]}" if values[0] is not None else "unbekannt"
-            fee = f"{values[2]} {values[3]}" if values[2] is not None else "unbekannt"
-            return f"Einstand {cost}, Gebühr {fee}"
+    def _lot_in_use(connection, lot_id) -> bool:
+        """Tranche schon weiterverwendet (Verkauf, Aus-/Einlieferung, Übertrag oder Kapitalmaßnahme) – dieselben
+        Verwendungstabellen wie bei der Ergänzung (4.69 T1)."""
+        return connection.execute(
+            "SELECT 1 FROM sale_lot_allocations WHERE lot_id=? UNION ALL SELECT 1 FROM lot_quantity_consumptions WHERE lot_id=? "
+            "UNION ALL SELECT 1 FROM lot_allocations WHERE lot_id=? UNION ALL SELECT 1 FROM corporate_action_lot_sources WHERE lot_id=? "
+            "LIMIT 1", (lot_id, lot_id, lot_id, lot_id)).fetchone() is not None
 
+    @staticmethod
+    def _lot_cost_rollback_plan(connection, contributions):
+        """Je Tranche mit Beitrag ``lot_cost:`` dieser Rücknahme: (Tranche, Stand vorher, Stand nachher, ob sich etwas
+        ändert), in derselben Kette wie ``_restore_completed_lot`` (je Tranche neuester Beitrag zuerst), nur gelesen."""
         by_lot: dict[str, list] = {}
         for row in contributions:
             if row["field_name"].startswith("lot_cost:") and row["action"] == "set" and row["value_text"] is not None:
                 by_lot.setdefault(row["field_name"].split(":", 1)[1], []).append(row)
-        effects = []
+        plan = []
         for lot_id, rows in sorted(by_lot.items()):
             lot = connection.execute(
-                "SELECT l.original_cost_decimal,l.cost_currency,l.fee_decimal,l.fee_currency,l.acquired_on,"
+                "SELECT l.lot_id,l.original_cost_decimal,l.cost_currency,l.fee_decimal,l.fee_currency,l.acquired_on,"
                 "l.original_quantity_decimal,i.name AS instrument_name,a.name AS account_name FROM acquisition_lots l "
                 "LEFT JOIN instruments i ON i.instrument_id=l.instrument_id LEFT JOIN accounts a ON a.account_id=l.account_id "
                 "WHERE l.lot_id=?", (lot_id,)).fetchone()
             if lot is None:
                 continue
-            label = (f"{lot['instrument_name'] or 'Wertpapier'} in {lot['account_name'] or 'Depot'}, Tranche "
-                     f"{lot['original_quantity_decimal']} Stück vom {lot['acquired_on'] or 'unbekannten Datum'}")
             current = [lot["original_cost_decimal"], lot["cost_currency"], lot["fee_decimal"], lot["fee_currency"]]
             before = list(current)
             changed = False
@@ -5932,10 +5936,43 @@ class SQLiteStore:
                 if json.dumps(current) == origin["value_text"]:
                     current = json.loads(origin["previous_value_text"]) if origin["previous_value_text"] else [None] * 4
                     changed = True
-            if changed:
-                effects.append(f"{label}: {text(before)} → {text(current)}")
-            else:
+            plan.append((lot, before, current, changed))
+        return tuple(plan)
+
+    @staticmethod
+    def _lot_label(lot) -> str:
+        return (f"{lot['instrument_name'] or 'Wertpapier'} in {lot['account_name'] or 'Depot'}, Tranche "
+                f"{lot['original_quantity_decimal']} Stück vom {lot['acquired_on'] or 'unbekannten Datum'}")
+
+    @staticmethod
+    def _lot_cost_rollback_blockers(connection, contributions) -> tuple[str, ...]:
+        """Prüfbefund P1 (5. Dezember 2026): Würde die Rücknahme vom Zweitbeleg ergänzte Tranchenwerte zurücksetzen, die
+        Tranche ist aber inzwischen weiterverwendet, tragen Verkauf, Übertrag oder Kapitalmaßnahme diese Werte schon. Die
+        Rücknahme wird dann gesperrt – wie die eines Kaufs, dessen Tranche verkauft ist –, statt nur die Ursprungstranche
+        auf „unbekannt“ zu setzen oder am Verkaufsschutz der Datenbank zu scheitern."""
+        return tuple(f"{SQLiteStore._lot_label(lot)}: vom Beleg ergänzter Einstand bzw. ergänzte Gebühr wird bereits von "
+                     "Verkauf, Umbuchung oder Kapitalmaßnahme verwendet; diese zuerst zurücknehmen"
+                     for lot, _before, _after, changed in SQLiteStore._lot_cost_rollback_plan(connection, contributions)
+                     if changed and SQLiteStore._lot_in_use(connection, lot["lot_id"]))
+
+    @staticmethod
+    def _lot_cost_rollback_effects(connection, contributions) -> tuple[str, ...]:
+        """Prüfbefund 4.69 T2: Wirkung der Rücknahme auf vom Zweitbeleg ergänzte Tranchenwerte, nur gelesen."""
+        def text(values):
+            cost = f"{values[0]} {values[1]}" if values[0] is not None else "unbekannt"
+            fee = f"{values[2]} {values[3]}" if values[2] is not None else "unbekannt"
+            return f"Einstand {cost}, Gebühr {fee}"
+
+        effects = []
+        for lot, before, after, changed in SQLiteStore._lot_cost_rollback_plan(connection, contributions):
+            label = SQLiteStore._lot_label(lot)
+            if not changed:
                 effects.append(f"{label}: bleibt bei {text(before)}, weil die Tranche seit dem Beleg geändert wurde")
+            elif SQLiteStore._lot_in_use(connection, lot["lot_id"]):
+                effects.append(f"{label}: bleibt bei {text(before)}, weil die Tranche bereits durch Verkauf, Umbuchung "
+                               "oder Kapitalmaßnahme verwendet ist (Rücknahme gesperrt)")
+            else:
+                effects.append(f"{label}: {text(before)} → {text(after)}")
         return tuple(effects)
 
     @staticmethod
@@ -5943,8 +5980,13 @@ class SQLiteStore:
         """Rücknahme vom Zweitbeleg ergänzter Tranchenwerte (Befund 3. Dezember 2026, 4.69 T3). Je zurückgenommenem
         Beitrag, neuester zuerst: Stimmt die Tranche noch mit seinem Ergebnis überein, gilt wieder sein vorheriger Stand
         (ältere Beiträge ohne vorherigen Stand: alles „unbekannt“). Weitere aktive Belege derselben Tranche behalten
-        ihre Ergänzung, weil jeder Beitrag nur seine eigene Änderung zurücknimmt."""
+        ihre Ergänzung, weil jeder Beitrag nur seine eigene Änderung zurücknimmt.
+
+        Prüfbefund P1: Eine weiterverwendete Tranche bleibt unverändert (die Rücknahmeplanung sperrt diesen Fall bereits
+        über ``_lot_cost_rollback_blockers``)."""
         lot_id = field.split(":", 1)[1]
+        if SQLiteStore._lot_in_use(connection, lot_id):
+            return
         for origin in sorted(contributions, key=lambda row: (row["created_at"], row["contribution_id"]), reverse=True):
             if origin["action"] != "set" or origin["value_text"] is None:
                 continue
