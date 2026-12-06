@@ -134,6 +134,26 @@ Verhältnis: 10:12
 """
 
 
+def assert_statement_reimport_links(test, text, targets):
+    """P7: Wiederimport desselben Perioden-Kontoauszugs (andere Bytes) – jede Buchungszeile wird automatisch als weiterer
+    Beleg verknüpft, auch wenn sie inzwischen Kauf ist; nach Übernahme keine neue Buchung, Position oder Tranche."""
+    counts = [test._query(f"SELECT count(*) FROM {table}") for table in ("events", "positions", "acquisition_lots")]
+    job, preview, review = test._import("baader-periode-kopie.pdf", text + "\n ")
+    actions = [(state.automatic_action, state.blocker_code) for state in review.items
+               if any(item.candidate_id == state.candidate_id and item.movements for item in preview.items)]
+    test.assertTrue(actions)
+    test.assertTrue(all(action == "link" for action, _code in actions), actions)
+    test.assertTrue(review.commit_ready)
+    test.workflow.commit_import(CommitImport(job.import_id, preview.revision, "kopie"))
+    test.assertEqual([test._query(f"SELECT count(*) FROM {table}") for table in ("events", "positions", "acquisition_lots")],
+                     counts)
+    for event_id in targets:
+        test.assertEqual(test._query("SELECT kind FROM events WHERE event_id=?", event_id), [("BUY",)])
+        test.assertEqual(test._query("SELECT count(*) FROM event_documents ed JOIN import_job_documents jd "
+                                     "ON jd.document_id=ed.document_id WHERE ed.event_id=? "
+                                     "AND jd.handler_id='periodenkontoauszug'", event_id), [(2,)])
+
+
 @patch("portman_v10.infrastructure.document_storage.os.link",
        side_effect=lambda source, destination: Path(destination).write_bytes(Path(source).read_bytes()))
 class BaaderStatementTest(unittest.TestCase):
@@ -610,6 +630,16 @@ class BaaderStatementTest(unittest.TestCase):
         self.assertEqual(self._release(assignment).released_assignment_ids, (assignment.assignment_id,))
         self.assertEqual(self._query("SELECT original_cost_decimal FROM acquisition_lots WHERE account_id=? "
                                      "AND original_quantity_decimal='2'", self.depot.account_id), [(None,)])
+
+    def test_reimport_after_trade_note_links_purchase_row_p7(self, _link):
+        """Prüfbefund P7 (4.60): Die Zeile „Kauf“ ist durch die Wertpapierabrechnung zum Kauf geworden; der Wiederimport
+        des Auszugs ist Zweitbeleg statt Quellkonflikt."""
+        job, preview, _review = self._import("baader-periode.pdf", STATEMENT)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "periode"))
+        job, preview, _review = self._import("baader-kauf.pdf", TRADE)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "kauf"))
+        purchase, = [row[0] for row in self._query("SELECT event_id FROM events WHERE kind='BUY'")]
+        assert_statement_reimport_links(self, STATEMENT, (purchase,))
 
 
 if __name__ == "__main__":

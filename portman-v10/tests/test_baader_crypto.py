@@ -16,6 +16,7 @@ from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from synthetic_pdf import make_text_pdf
+from test_baader_statement import assert_statement_reimport_links
 
 STATEMENT = """Baader Bank AG Musterstraße 1 85716 Unterschleißheim
 Konto-Nr.: 1234567005
@@ -251,6 +252,26 @@ class BaaderCryptoTest(unittest.TestCase):
         self.assertEqual(self._holdings(booking), ([("BUY",)], [(self.crypto.account_id, coin.instrument_id, "0.0005")],
                                                    [("0.0005", "25", "0")]))
         self.assertEqual(self._query("SELECT count(*) FROM event_documents WHERE event_id=?", booking), [(1,)])
+
+    def test_reimport_after_statement_quantity_links_purchase_p7(self, _link):
+        """Prüfbefund P7 (4.71): Kauf allein aus dem Auszug (keine Kryptoabrechnung); der Wiederimport des Auszugs ist
+        Zweitbeleg statt Quellkonflikt."""
+        self._coin()
+        booking = self._statement()
+        self.assertEqual(self._query("SELECT kind FROM events WHERE event_id=?", booking), [("BUY",)])
+        assert_statement_reimport_links(self, STATEMENT, (booking,))
+
+    def test_reimport_after_statement_and_note_links_purchase_p7(self, _link):
+        """P7 mit Kryptoabrechnung als weiterem Beleg."""
+        _coin, booking, _statement_import, _note_import = self._statement_and_note()
+        assert_statement_reimport_links(self, STATEMENT, (booking,))
+
+    def test_reimport_of_plain_cash_row_is_linked_p7(self, _link):
+        """Gegenprobe: ohne Instrument bleibt die Zeile CASH_BOOKING und wird wie bisher automatisch verknüpft."""
+        booking = self._statement()
+        _job, _preview, review = self._import("baader-periode-kopie.pdf", STATEMENT + "\n ")
+        self.assertEqual([state.automatic_action for state in review.items], ["link"])
+        self.assertEqual(self._query("SELECT kind FROM events WHERE event_id=?", booking), [("CASH_BOOKING",)])
 
 
 if __name__ == "__main__":

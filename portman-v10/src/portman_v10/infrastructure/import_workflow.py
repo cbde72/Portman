@@ -1676,25 +1676,13 @@ class ImportWorkflow:
                 try:
                     rows = connection.execute("SELECT event_id,kind,booking_date,bank_reference,counterparty,purpose FROM events WHERE reference_context=? AND bank_reference=?", (key[0], key[1])).fetchall()
                     rows = self.store._report_reference_rows_same_day(item, rows)
-                    if rows and (item.kind == "CASH_BOOKING" and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS) and len(item.movements) == 1:
-                        movement = item.movements[0]
-                        if movement.movement_type == "cash" and movement.amount and movement.currency and movement.date:
-                            relevant = []
-                            for row in rows:
-                                exact = connection.execute(
-                                    "SELECT 1 FROM positions p JOIN events e ON e.event_id=p.event_id "
-                                    "WHERE e.event_id=? AND p.account_id=? AND p.currency=? AND p.amount_decimal=? COLLATE PORTMAN_DECIMAL "
-                                    "AND e.booking_date=? LIMIT 1",
-                                    (row["event_id"], movement.account_id, movement.currency, movement.amount.text,
-                                     movement.date.isoformat()),
-                                ).fetchone()
-                                # Eine erkannte Referenz plus identische Kontobewegung identifiziert
-                                # den Zweitbeleg. Abweichender Reporttext ist zusätzliche Quelle,
-                                # kein Gegenbeweis gegen den bereits belegten Vorgang.
-                                relevant.append(row)
-                            rows = tuple(relevant)
                     if rows:
-                        same = len(rows) == 1 and rows[0]["kind"] == item.kind
+                        # Eine erkannte Referenz plus identische Kontobewegung identifiziert den Zweitbeleg; abweichender
+                        # Reporttext ist zusätzliche Quelle. P7: Ist die Auszugszeile inzwischen Kauf/Verkauf geworden,
+                        # gilt der Wiederimport desselben Auszugs als Dublette, sofern die Geldposition exakt gleich ist.
+                        same = len(rows) == 1 and (rows[0]["kind"] == item.kind or (
+                            self.store._has_statement_origin(connection, item, rows[0]["event_id"])
+                            and self.store._can_link_finanzreport_evidence(connection, item, rows[0]["event_id"], rows[0]["kind"])))
                         disposition = "complement" if same else "conflict"
                         code = ErrorCode.POSSIBLE_DUPLICATE if same else ErrorCode.SOURCE_CONFLICT
                         message = "Sichere Bankreferenz gehört zu einem vorhandenen Vorgang" if same else "Sichere Bankreferenz widerspricht einem vorhandenen Vorgang"

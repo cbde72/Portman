@@ -6463,6 +6463,17 @@ class SQLiteStore:
         return False
 
     @staticmethod
+    def _has_statement_origin(connection, item, event_id):
+        """P7: Vorgang ist schon aus einer Buchungszeile desselben Kontoauszugstyps belegt."""
+        if not (item.kind == "CASH_BOOKING" and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS):
+            return False
+        return connection.execute(
+            "SELECT 1 FROM event_documents ed JOIN import_job_documents jd ON jd.document_id=ed.document_id "
+            "WHERE ed.event_id=? AND jd.plugin_id=? AND jd.handler_id=? LIMIT 1",
+            (event_id, item.plugin_id, item.handler_id),
+        ).fetchone() is not None
+
+    @staticmethod
     def _can_link_finanzreport_evidence(connection, item, event_id, stored_kind):
         """Erlaubt Zweitbelege nur bei exakt gleicher Kontobewegung und passender Belegherkunft."""
         report_candidate = (item.kind == "CASH_BOOKING" and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS)
@@ -6496,7 +6507,9 @@ class SQLiteStore:
                     "WHERE ed.event_id=? AND (" + " OR ".join("(jd.plugin_id=? AND jd.handler_id=?)" for _ in origins) + ") LIMIT 1",
                     (event_id, *(part for origin in origins for part in origin)),
                 ).fetchone()
-                if source_exists is None:
+                # P7: Der Vorgang stammt aus einer Zeile desselben Kontoauszugstyps und wurde erst durch Stückangabe
+                # (4.71) oder Abrechnung (4.60) zum Kauf/Verkauf; ein Wiederimport des Auszugs ist dann Zweitbeleg.
+                if source_exists is None and not SQLiteStore._has_statement_origin(connection, item, event_id):
                     return False
         elif transaction_candidate:
             # 4.60: Ziel ist auch die Buchung im Baader-Perioden-Kontoauszug (CASH_BOOKING, Herkunft unten geprüft).
