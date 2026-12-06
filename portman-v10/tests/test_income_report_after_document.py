@@ -110,6 +110,40 @@ class IncomeReportAfterDocumentTests(unittest.TestCase):
         self.assertEqual(self._cash(event_id), [("24.28", "2026-12-01")])
         self.assertEqual(self._balance(date(2026, 12, 1)), "124.28")
 
+    def _event_day(self, event_id):
+        return self.store.load_event(event_id).event.booking_date.isoformat()
+
+    def _commit_report(self, name="report.pdf"):
+        job = self._report_job(KUPON.format(wkn="847451", net="+24,28"), "124,28", name)
+        self.workflow.commit_import(CommitImport(job.import_id, self.workflow.get_import_preview(job.import_id).revision, name))
+        return job.import_id
+
+    def test_event_booking_date_follows_report_day_and_rollback_restores_it_p9(self):
+        """Prüfbefund P9: Vorgang und Geldposition stehen nach der Reportbuchung am Tag der Bank (wie V10-120);
+        die Rücknahme stellt den Tag der Gutschrift wieder her."""
+        event_id, _income_import = self._book_income()
+        self.assertEqual(self._event_day(event_id), "2026-11-30")
+        report_import = self._commit_report()
+        self.assertEqual(self._event_day(event_id), "2026-12-01")
+        plan = self.workflow.preview_rollback(RollbackSelection((report_import,)))
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "report-rollback"))
+        self.assertEqual(self._event_day(event_id), "2026-11-30")
+        self.assertEqual(self._cash(event_id), [("31.4", "2026-11-30")])
+
+    def test_copy_of_report_links_automatically_after_report_day_was_taken_over_p9(self):
+        """Prüfbefund P9: Eine Kopie desselben Reports wird wie bei V10-120 automatisch verknüpft, ohne Doppelbuchung."""
+        event_id, _income_import = self._book_income()
+        self._commit_report()
+        job = self._report_job(KUPON.format(wkn="847451", net="+24,28"), "124,28", "report-kopie.pdf")
+        preview = self.workflow.get_import_preview(job.import_id)
+        state = self.workflow.get_import_review_state(job.import_id)
+        row = next(value for value in state.items
+                   if any(item.candidate_id == value.candidate_id and item.movements for item in preview.items))
+        self.assertEqual((row.automatic_action, row.automatic_target_id), ("link", event_id))
+        self.assertTrue(state.commit_ready)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "report-kopie"))
+        self.assertEqual(self._cash(event_id), [("24.28", "2026-12-01")])
+
     def test_report_naming_other_security_or_exceeding_tax_share_is_no_target_4_73(self):
         event_id, _income_import = self._book_income()
         for wkn, net, closing in (("A0H074", "+24,28", "124,28"),   # anderes Wertpapier im Buchungstext

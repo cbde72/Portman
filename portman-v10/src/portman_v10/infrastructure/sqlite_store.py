@@ -128,6 +128,12 @@ def _is_zero_total_trade(item) -> bool:
             and not any(movement.movement_type == "cash" for movement in item.movements))
 
 
+def _zero_total_proceeds(item) -> tuple[str | None, str | None]:
+    """Prüfbefund P8: Erlös einer Abrechnung mit Total 0,00 ist belegt 0 in der Belegwährung (sonst unbekannt)."""
+    currency = dict(item.references).get("zero_total_currency") if _is_zero_total_trade(item) else None
+    return ("0", currency) if currency else (None, None)
+
+
 def _report_value_date(original_text: str | None):
     """Wertstellung einer Finanzreportzeile: zweites Datum am Zeilenanfang („Buchungstag Wertstellung …“)."""
     match = _REPORT_ROW_DATES.match(original_text or "") or _BAADER_INCOME_ROW_DATES.match(original_text or "")
@@ -4130,8 +4136,9 @@ class SQLiteStore:
             persisted_positions.append((movement, position_id))
             if (item.plugin_id, item.handler_id, item.kind) in _SALE_LOT_KEYS and movement.movement_type == "quantity":
                 cash = next((value for value in item.movements if value.movement_type == "cash" and value.account_id == movement.account_id and value.currency), None)
+                proceeds_text, proceeds_currency = (cash.amount.text, cash.currency) if cash else _zero_total_proceeds(item)
                 self._allocate_sale_lots(connection, event_id, position_id, movement.account_id, movement.instrument_id,
-                                         movement.amount.text, cash.amount.text if cash else None, cash.currency if cash else None)
+                                         movement.amount.text, proceeds_text, proceeds_currency)
         if (item.plugin_id, item.handler_id, item.kind) in _PURCHASE_LOT_KEYS:
             quantities = [(movement, position_id) for movement, position_id in persisted_positions
                           if movement.movement_type == "quantity" and movement.instrument_id
@@ -5115,16 +5122,22 @@ class SQLiteStore:
     @staticmethod
     def _restore_cash_booking(connection, field, contribution) -> None:
         """4.73: Von einer Reportbuchung übernommenen Betrag/Tag zurücksetzen, sofern die Position noch diese Werte trägt."""
-        position = connection.execute("SELECT amount_decimal,effective_date FROM positions WHERE position_id=?",
-                                      (field.split(":", 1)[1],)).fetchone()
+        position = connection.execute(
+            "SELECT p.amount_decimal,p.effective_date,p.event_id,e.booking_date FROM positions p "
+            "JOIN events e ON e.event_id=p.event_id WHERE p.position_id=?", (field.split(":", 1)[1],)).fetchone()
         if position is None or not contribution["previous_value_text"]:
             return
-        current = json.dumps({"amount": position["amount_decimal"], "effective_date": position["effective_date"]}, sort_keys=True)
-        if current != contribution["value_text"]:
+        taken_over = json.loads(contribution["value_text"])
+        # Prüfbefund P9: Beiträge vor P9 tragen keinen Buchungstag; dann bleibt der Vorgangstag unberührt.
+        current = {"amount": position["amount_decimal"], "effective_date": position["effective_date"],
+                   "booking_date": position["booking_date"]}
+        if any(current[key] != value for key, value in taken_over.items()):
             return
         previous = json.loads(contribution["previous_value_text"])
         connection.execute("UPDATE positions SET amount_decimal=?,effective_date=? WHERE position_id=?",
                            (previous["amount"], previous["effective_date"], field.split(":", 1)[1]))
+        if "booking_date" in previous and "booking_date" in taken_over:
+            connection.execute("UPDATE events SET booking_date=? WHERE event_id=?", (previous["booking_date"], position["event_id"]))
 
     def _release_complement(self, connection, import_id, document_id, event_id) -> None:
         """Nimmt genau die Beiträge eines Zweitbelegs an einer Buchung zurück (V10-126).
@@ -6245,10 +6258,16 @@ class SQLiteStore:
                 if len(cash_rows) != 1 or cash_rows[0]["account_id"] != account_id or cash_rows[0]["currency"] != movement.currency:
                     raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Gutschrift hat keine eindeutige Geldposition auf dem Reportkonto")
                 cash_row = cash_rows[0]
-                previous = json.dumps({"amount": cash_row["amount_decimal"], "effective_date": cash_row["effective_date"]}, sort_keys=True)
-                replacement = json.dumps({"amount": signature[2], "effective_date": signature[5]}, sort_keys=True)
+                # Prüfbefund P9: auch der Buchungstag des Vorgangs folgt dem Tag der Bank (wie bei V10-120), damit
+                # Listen, Suche und spätere Abgleiche Vorgang und Geldposition am selben Tag sehen.
+                event_day = connection.execute("SELECT booking_date FROM events WHERE event_id=?", (event_id,)).fetchone()[0]
+                previous = json.dumps({"amount": cash_row["amount_decimal"], "effective_date": cash_row["effective_date"],
+                                       "booking_date": event_day}, sort_keys=True)
+                replacement = json.dumps({"amount": signature[2], "effective_date": signature[5],
+                                          "booking_date": signature[5]}, sort_keys=True)
                 connection.execute("UPDATE positions SET amount_decimal=?,effective_date=? WHERE position_id=?",
                                    (signature[2], signature[5], cash_row["position_id"]))
+                connection.execute("UPDATE events SET booking_date=? WHERE event_id=?", (signature[5], event_id))
                 connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) VALUES(?,?,?,?,'import','event',?,'link',?,?)",
                                    (uuid4().hex, import_id, event_id, item.document_id, f"position:{cash_row['position_id']}", signature_json, now))
                 connection.execute(
@@ -6315,9 +6334,10 @@ class SQLiteStore:
                 proceeds = connection.execute(
                     "SELECT amount_decimal,currency FROM positions WHERE event_id=? AND instrument_id IS NULL "
                     "AND amount_decimal IS NOT NULL AND amount_decimal NOT LIKE '-%'", (event_id,)).fetchall()
+                proceeds_text, proceeds_currency = ((proceeds[0]["amount_decimal"], proceeds[0]["currency"])
+                                                    if len(proceeds) == 1 else _zero_total_proceeds(item))
                 self._allocate_sale_lots(connection, event_id, position_id, movement.account_id, movement.instrument_id,
-                                         movement.amount.text, proceeds[0]["amount_decimal"] if len(proceeds) == 1 else None,
-                                         proceeds[0]["currency"] if len(proceeds) == 1 else None)
+                                         movement.amount.text, proceeds_text, proceeds_currency)
             connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) VALUES(?,?,?,?,'import','event',?,'create',?,?)",
                                (uuid4().hex, import_id, event_id, item.document_id, f"position:{position_id}", signature_json, now))
             by_signature[signature] = [position_id]
@@ -11104,8 +11124,11 @@ class SQLiteStore:
         if remaining.numerator:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Verkauf konnte nicht vollständig Lots zugeordnet werden")
         if not all_costs_known:
+            # Prüfbefund P8: ohne belegte Verkaufswährung nicht behaupten, der Tranche fehlten Kosten.
+            note = ("Verkaufswährung unbekannt; Einstand nicht zuordenbar, Ergebnis bleibt unbekannt." if currency is None
+                    else "Mindestens ein FIFO-Lot hat keine Kosten in der Verkaufwährung; Ergebnis bleibt unbekannt.")
             connection.execute("INSERT INTO sale_lot_reviews(event_id,position_id,account_id,instrument_id,sold_quantity_decimal,status,note) VALUES(?,?,?,?,?,'unknown_costs',?)",
-                               (event_id,position_id,account_id,instrument_id,SQLiteStore._rational_decimal_text(requested),"Mindestens ein FIFO-Lot hat keine Kosten in der Verkaufwährung; Ergebnis bleibt unbekannt."))
+                               (event_id,position_id,account_id,instrument_id,SQLiteStore._rational_decimal_text(requested),note))
         for index,(row,used,cost,fee) in enumerate(allocations):
             allocated_proceeds = RationalAmount.from_decimal(proceeds_text)*(used/requested) if proceeds_text is not None else None
             connection.execute(

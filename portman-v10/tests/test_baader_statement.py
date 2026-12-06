@@ -513,6 +513,21 @@ class BaaderStatementTest(unittest.TestCase):
         self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "verkauf"))
         self.assertTrue(self._query("SELECT 1 FROM sale_lot_allocations"))
 
+    def test_zero_total_sale_realizes_known_cost_p8(self, _link):
+        """Prüfbefund P8: Verkauf mit Total 0,00 verbraucht eine Tranche mit bekanntem Einstand; die Zuteilung trägt
+        anteiligen Einstand, Erlös 0 in Belegwährung und das realisierte Ergebnis, ohne Prüfhinweis."""
+        job, preview, _review = self._import("baader-periode.pdf", STATEMENT)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "periode"))
+        job, preview, _review = self._import("baader-kauf.pdf", TRADE)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "kauf"))
+        self.assertEqual(self._lots(), [("2", "120", "EUR", "0", "EUR")])
+        self._sell_after_completion()
+        # 120 EUR × 0,001 / 2 = 0,06 EUR = 3/50; Erlös 0; Ergebnis −3/50.
+        self.assertEqual(self._query("SELECT quantity_decimal,cost_rational,cost_currency,proceeds_rational,"
+                                     "realized_result_rational FROM sale_lot_allocations"),
+                         [("0.001", "3/50", "EUR", "0/1", "-3/50")])
+        self.assertEqual(self._query("SELECT status FROM sale_lot_reviews"), [])
+
     def _assert_rollback_blocked(self, job):
         """Prüfbefund P1: Vorschau nennt die Sperre, Ausführung lehnt ab, Tranchen bleiben unverändert."""
         from portman_v10.application.contracts import ApplicationError, ErrorCode

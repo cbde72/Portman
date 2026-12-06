@@ -1877,6 +1877,10 @@ class PortmanParserAdapter:
                                    ("statement_crypto_name", printed_name)))
         if zero_total_trade:
             references.append(("zero_total_trade", "true"))
+            # Prüfbefund P8: Belegwährung des Totals 0,00 als Erlöswährung der FIFO-Zuteilung (Erlös 0).
+            zero_currencies = {_value(movement.currency) for movement in event.cash_movements}
+            if len(zero_currencies) == 1 and isinstance(next(iter(zero_currencies)), str):
+                references.append(("zero_total_currency", next(iter(zero_currencies))))
         if event.kind in {"TAX_NOTICE", "ADVANCE_TAX"} and event.tax_events:
             references.append(("tax_notice_kind", event.tax_events[0].kind))
         references.extend(tax_references)
