@@ -13,7 +13,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from portman_v10.application.contracts import AccountIdentifier, AccountInput, CommitImport, DocumentUpload, ImportStart
+from portman_v10.application.contracts import (
+    AccountIdentifier, AccountInput, CommitImport, ConflictDecision, DocumentUpload, ImportStart,
+)
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from synthetic_pdf import make_text_pdf
@@ -93,6 +95,35 @@ class UndatedReportOpeningTests(unittest.TestCase):
         self.assertEqual(self._openings(), [("2007-01-23", "100")])
         self.workflow = ImportWorkflow(upgraded, self.root)
         self.assertEqual(self._balance(date(2007, 2, 2)), "75")
+
+    def _rerun_0063(self):
+        with closing(sqlite3.connect(self.root / "v10.sqlite")) as connection, connection:
+            connection.execute("DELETE FROM schema_migrations WHERE name='0063_report_opening_undated.sql'")
+            connection.execute("PRAGMA user_version = 62")
+        self.workflow.close()
+        self.store = SQLiteStore(self.root / "v10.sqlite")
+        self.assertEqual(self.store.migrate(), ("0063_report_opening_undated.sql",))
+        self.workflow = ImportWorkflow(self.store, self.root)
+
+    def test_ignored_earliest_booking_still_dates_the_opening_like_migration_p4(self):
+        """Prüfbefund P4: Der Alte Saldo steht auch vor einer ignorierten Abschnittsbuchung. Übernahme und Migration
+        0063 bestimmen das Saldodatum aus allen Vorschaueinträgen und ergeben dasselbe Ergebnis."""
+        upload = self.workflow.upload_document(DocumentUpload("report-2007.pdf", make_text_pdf(REPORT)))
+        job = self.workflow.wait(self.workflow.start_import(ImportStart((upload.document.document_id,))).job_id, 10)
+        preview = self.workflow.get_import_preview(job.import_id)
+        first = min((item for item in preview.items if item.movements), key=lambda item: item.movements[0].date)
+        self.assertEqual(first.movements[0].date, date(2007, 1, 23))
+        preview = self.workflow.resolve_import_item(
+            job.import_id, ConflictDecision(first.candidate_id, "ignore", candidate_revision=first.revision), preview.revision)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "report-2007-teil"))
+        self.assertEqual(self._openings(), [("2007-01-23", "100")])
+        with closing(sqlite3.connect(self.root / "v10.sqlite")) as connection:
+            stored = connection.execute("SELECT opening_date FROM report_section_balances").fetchall()
+        self.assertEqual(stored, [("2007-01-22",)])
+        self._rerun_0063()
+        self.assertEqual(self._openings(), [("2007-01-23", "100")])
+        # Nur die übernommene Buchung (−15) zählt in den Saldo.
+        self.assertEqual(self._balance(date(2007, 2, 2)), "85")
 
 
 if __name__ == "__main__":

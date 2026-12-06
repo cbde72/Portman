@@ -2035,8 +2035,10 @@ class SQLiteStore:
             connection.execute("UPDATE imports SET status='committed' WHERE import_id=?", (command.import_id,))
             connection.execute("UPDATE import_jobs SET state='completed',progress=100,completed_documents=document_count,revision=revision+1,updated_at=? WHERE import_id=?",
                                (now, command.import_id))
+            # Prüfbefund P4: Der Alte Saldo steht vor allen Abschnittsbuchungen, auch ignorierten oder übersprungenen;
+            # daher alle Vorschaueinträge wie Migration 0063, nicht nur die übernommenen Kandidaten.
             section_keys = self._record_report_section_balances(
-                connection, command.import_id, tuple(value[0] for value in candidates), preview.documents)
+                connection, command.import_id, preview.items, preview.documents)
             touched = self._refresh_report_openings(connection, section_keys, now)
             if touched:
                 self._refresh_balance_index_assets(
