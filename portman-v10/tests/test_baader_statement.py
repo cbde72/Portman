@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from portman_v10.application.contracts import (
     AccountIdentifier, AccountInput, AssignDocument, CommitImport, DocumentUpload, ExecuteRollback, ImportStart, InstrumentInput,
-    OpeningBalanceInput, ResolveUnknownQuantities, RollbackSelection, SecurityDeliveryInput, UnknownQuantityEntry,
+    OpeningBalanceInput, ReleaseDocumentAssignments, ResolveUnknownQuantities, RollbackSelection, SecurityDeliveryInput, UnknownQuantityEntry,
 )
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
@@ -550,6 +550,66 @@ class BaaderStatementTest(unittest.TestCase):
         self._rollback(job)
         self.assertEqual(self._query("SELECT original_cost_decimal,fee_decimal FROM acquisition_lots WHERE account_id=? "
                                      "AND original_quantity_decimal='2'", self.depot.account_id), [(None, None)])
+
+    def _release(self, assignment):
+        revision = self._query("SELECT data_revision FROM app_state")[0][0]
+        return self.store.release_document_assignments(ReleaseDocumentAssignments(revision, (assignment.assignment_id,)))
+
+    def _lot_cost_contributions(self):
+        return self._query("SELECT count(*) FROM import_contributions WHERE field_name LIKE 'lot_cost:%'")[0][0]
+
+    def test_release_restores_unknown_cost_and_reassign_completes_again_p2(self, _link):
+        """Prüfbefund P2: Lösen des Kauf-Zweitbelegs stellt den vorherigen Stand der Tranche wieder her; die von Hand
+        nachgetragene Stückposition bleibt. Erneutes Zuordnen ergänzt wieder, samt Herkunftsbeitrag."""
+        event_id = self._statement_then_manual_quantity()
+        self._park_and_assign(event_id)
+        assignment, = self.workflow.list_document_assignments("assigned").items
+        self.assertEqual(self._lots(), [("2", "120", "EUR", "0", "EUR")])
+        self.assertEqual(self._release(assignment).released_assignment_ids, (assignment.assignment_id,))
+        self.assertEqual(self._lots(), [("2", None, None, None, None)])
+        self.assertEqual(self._lot_cost_contributions(), 0)
+        self.assertEqual(self._query("SELECT quantity_decimal FROM positions WHERE event_id=? AND instrument_id IS NOT NULL",
+                                     event_id), [("2",)])
+        reopened, = self.workflow.list_document_assignments("open").items
+        self.workflow.assign_document(AssignDocument(reopened.assignment_id, event_id, reopened.revision))
+        self.assertEqual(self._lots(), [("2", "120", "EUR", "0", "EUR")])
+        self.assertEqual(self._lot_cost_contributions(), 1)
+
+    def test_release_restores_only_the_completed_field_p2(self, _link):
+        """Prüfbefund P2 wie T3: Der bekannte Einstand bleibt, nur die ergänzte Gebühr wird wieder „unbekannt“."""
+        event_id = self._statement_then_manual_quantity()
+        self._set_lot("original_cost_decimal='118',cost_currency='EUR'")
+        self._park_and_assign(event_id)
+        assignment, = self.workflow.list_document_assignments("assigned").items
+        self._release(assignment)
+        self.assertEqual(self._lots(), [("2", "118", "EUR", None, None)])
+
+    def test_release_is_retained_when_completed_lot_was_transferred_p2(self, _link):
+        """Prüfbefund P2: Ist die ergänzte Tranche weiterverwendet, bleibt der Beleg zugeordnet (Grund gemeldet) und der
+        ergänzte Einstand behält seinen Herkunftsbeitrag; nach Rücknahme des Übertrags lässt er sich lösen."""
+        event_id = self._statement_then_manual_quantity()
+        self._park_and_assign(event_id)
+        assignment, = self.workflow.list_document_assignments("assigned").items
+        other = self.store.save_account(AccountInput("Zweitdepot", "position", "depot", "Baader Bank"), None)
+        self.store.record_opening(OpeningBalanceInput("depot-bestand", self.depot.account_id, date(2026, 5, 31),
+                                                      instrument_id=self.instrument.instrument_id, quantity=ExactValue("1")))
+        revision = self._query("SELECT data_revision FROM app_state")[0][0]
+        self.workflow.record_security_delivery(SecurityDeliveryInput(
+            "uebertrag-p2", "transfer", self.depot.account_id, self.instrument.instrument_id, ExactValue("2"),
+            date(2026, 6, 20), revision, destination_account_id=other.account_id))
+        result = self._release(assignment)
+        self.assertEqual(result.released_assignment_ids, ())
+        (retained_id, reason), = result.retained
+        self.assertEqual(retained_id, assignment.assignment_id)
+        self.assertIn("bereits von Verkauf, Umbuchung oder Kapitalmaßnahme verwendet", reason)
+        self.assertEqual(self._lot_cost_contributions(), 1)
+        self.assertEqual(self._query("SELECT original_cost_decimal FROM acquisition_lots WHERE account_id=? "
+                                     "AND original_quantity_decimal='2'", self.depot.account_id), [("120",)])
+        revision = self._query("SELECT data_revision FROM app_state")[0][0]
+        self.workflow.delete_security_delivery("uebertrag-p2", revision)
+        self.assertEqual(self._release(assignment).released_assignment_ids, (assignment.assignment_id,))
+        self.assertEqual(self._query("SELECT original_cost_decimal FROM acquisition_lots WHERE account_id=? "
+                                     "AND original_quantity_decimal='2'", self.depot.account_id), [(None,)])
 
 
 if __name__ == "__main__":

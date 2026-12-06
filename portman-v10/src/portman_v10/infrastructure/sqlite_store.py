@@ -5062,7 +5062,13 @@ class SQLiteStore:
                     "OR EXISTS (SELECT 1 FROM corporate_action_lot_sources c WHERE c.lot_id=l.lot_id)) LIMIT 1",
                     (position_id,)).fetchone():
                 return "Die Tranche des Kaufs ist bereits durch Verkauf, Umbuchung oder Kapitalmaßnahme verwendet"
-        return None
+        # Prüfbefund P2: Vom Beleg ergänzter Einstand bzw. ergänzte Gebühr einer inzwischen weiterverwendeten Tranche
+        # sperrt das Lösen wie die Rücknahme (P1).
+        lot_costs = connection.execute(
+            "SELECT * FROM import_contributions WHERE import_id=? AND document_id=? AND event_id=? "
+            "AND field_name LIKE 'lot_cost:%'", (import_id, document_id, event_id)).fetchall()
+        blockers = SQLiteStore._lot_cost_rollback_blockers(connection, lot_costs)
+        return blockers[0] if blockers else None
 
     @staticmethod
     def _restore_cash_booking(connection, field, contribution) -> None:
@@ -5096,6 +5102,11 @@ class SQLiteStore:
 
         for row in contributions:
             field = row["field_name"]
+            if field.startswith("lot_cost:"):
+                # Prüfbefund P2: Jeder Beleg nimmt nur seine eigene Ergänzung zurück – nur solange die Tranche noch
+                # dessen Ergebnis trägt –, daher ohne ``carried_elsewhere``.
+                self._restore_completed_lot(connection, field, [row])
+                continue
             if row["action"] not in {"set", "create"} or carried_elsewhere(field):
                 continue
             if field in {"kind", "original_text", "bank_reference", "counterparty", "purpose"}:
