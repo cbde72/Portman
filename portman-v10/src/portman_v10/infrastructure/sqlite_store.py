@@ -2188,7 +2188,9 @@ class SQLiteStore:
                 connection.execute("DELETE FROM report_section_balances WHERE import_id=?", (row["import_id"],))
             keys |= self._record_report_section_balances(connection, row["import_id"], preview.items, preview.documents)
         if self._refresh_report_openings(connection, keys, datetime.now().astimezone().isoformat()):
-            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            # Prüfbefund P5: Geänderte Eröffnungen sind eine fachliche Änderung; vorher erstellte Vorschauen und
+            # Rücknahmepläne gelten danach als veraltet, und der Bestandsindex trägt die neue Revision.
+            revision = self._bump_metadata_revision(connection, refresh_index_revision=False)
             self._rebuild_balance_index(connection, revision)
 
     @staticmethod

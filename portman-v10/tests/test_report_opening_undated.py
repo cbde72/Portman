@@ -14,7 +14,8 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from portman_v10.application.contracts import (
-    AccountIdentifier, AccountInput, CommitImport, ConflictDecision, DocumentUpload, ImportStart,
+    AccountIdentifier, AccountInput, ApplicationError, CommitImport, ConflictDecision, DocumentUpload, ErrorCode,
+    ExecuteRollback, ImportStart, RollbackSelection,
 )
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
@@ -89,12 +90,33 @@ class UndatedReportOpeningTests(unittest.TestCase):
                                "(SELECT position_id FROM opening_entries WHERE source_kind='report')")
             connection.execute("DELETE FROM schema_migrations WHERE name='0063_report_opening_undated.sql'")
             connection.execute("PRAGMA user_version = 62")
+        # Prüfbefund P5: Ein vor der Migration erstellter Rücknahmeplan zeigt den alten Stand.
+        plan = self.workflow.preview_rollback(RollbackSelection((import_id,)))
+        before = self._revisions()[0]
         self.workflow.close()
         upgraded = SQLiteStore(self.root / "v10.sqlite")
         self.assertEqual(upgraded.migrate(), ("0063_report_opening_undated.sql",))
         self.assertEqual(self._openings(), [("2007-01-23", "100")])
         self.workflow = ImportWorkflow(upgraded, self.root)
         self.assertEqual(self._balance(date(2007, 2, 2)), "75")
+        after, index = self._revisions()
+        self.assertGreater(after, before)
+        self.assertEqual(index, [after])
+        with self.assertRaises(ApplicationError) as raised:
+            self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "plan-vor-migration"))
+        self.assertEqual(raised.exception.code, ErrorCode.STALE_REVISION)
+
+    def _revisions(self):
+        with closing(sqlite3.connect(self.root / "v10.sqlite")) as connection:
+            return (connection.execute("SELECT data_revision FROM app_state").fetchone()[0],
+                    sorted({row[0] for row in connection.execute("SELECT data_revision FROM balance_index")}))
+
+    def test_migration_without_change_keeps_revision_p5(self):
+        """Gegenprobe P5: Hat Migration 0063 nichts zu korrigieren, bleibt die Revision (kein unnötiges Neuladen)."""
+        self._import()
+        before = self._revisions()
+        self._rerun_0063()
+        self.assertEqual(self._revisions(), before)
 
     def _rerun_0063(self):
         with closing(sqlite3.connect(self.root / "v10.sqlite")) as connection, connection:
