@@ -2498,8 +2498,11 @@ class SQLiteStore:
             added_wkns = self._record_instrument_wkns(connection, import_id, tuple(items), now, document_id)
             if added_wkns:
                 bump("WKN aus Beleg nachgetragen", added_wkns)
-                if not touched:
-                    self._bump_metadata_revision(connection)
+            price_currencies = self._reparse_fill_report_price_currency(connection, document_id, items)
+            if price_currencies:
+                bump("Kurswährung im Depotstand nachgetragen", price_currencies)
+            if (added_wkns or price_currencies) and not touched:
+                self._bump_metadata_revision(connection)
             if touched:
                 for event_id in touched:
                     connection.execute("UPDATE events SET revision=revision+1 WHERE event_id=?", (event_id,))
@@ -2513,6 +2516,28 @@ class SQLiteStore:
                                                {"event_id": event_id, "taxable_amount": amount, "document_id": document_id,
                                                 "source": "reparse_correction"})
         return counts
+
+    @staticmethod
+    def _reparse_fill_report_price_currency(connection, document_id, items) -> int:
+        """Parserauftrag 4.75: Kurswährung einer gespeicherten Reportposition nachtragen, wenn sie bisher fehlte.
+
+        Nur bei gleicher Reportposition (Beleg, Parser-Stand, Positionskennung) und gleichem Kurs; ein vorhandener Wert
+        bleibt. Ohne Kurswährung blendet der Kursverlauf die Reportkurse aus."""
+        filled = 0
+        for item in items:
+            snapshot = getattr(item, "report_snapshot", None)
+            if snapshot is None:
+                continue
+            for position in snapshot.positions:
+                if not position.price_currency or position.price is None or not position.parser_position_id:
+                    continue
+                filled += connection.execute(
+                    "UPDATE depot_report_positions SET price_currency=? WHERE price_currency IS NULL AND parser_position_id=? "
+                    "AND price_decimal=? AND report_id IN (SELECT report_id FROM depot_report_snapshots "
+                    "WHERE document_id=? AND parser_snapshot_id=?)",
+                    (position.price_currency, position.parser_position_id, SQLiteStore._decimal(position.price),
+                     document_id, snapshot.snapshot_id)).rowcount
+        return filled
 
     @staticmethod
     def _taxable_amount_checks(details, taxable) -> bool:

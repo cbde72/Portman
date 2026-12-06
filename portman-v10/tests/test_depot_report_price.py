@@ -62,8 +62,8 @@ class DepotReportPriceTests(unittest.TestCase):
         job, snapshot = self._import_report("report.pdf", "price-roundtrip")
         position = snapshot.report_snapshot.positions[0]
         self.assertEqual((position.price, position.price_date), (ExactValue("10.25"), date(2026, 1, 31)))
-        self.assertEqual((position.price_currency, position.custody_type), (None, "Girosammelverwahrung"),
-                         "Kurswährung fehlt im Parservertrag und bleibt daher unbekannt")
+        self.assertEqual((position.price_currency, position.custody_type), ("EUR", "Girosammelverwahrung"),
+                         "Parser 0.43.0 liefert die gedruckte Kurswährung (Auftrag 4.75)")
         reloaded = self.workflow.get_import_preview(job.import_id).items
         stored_position = next(item for item in reloaded if item.report_snapshot is not None).report_snapshot.positions[0]
         self.assertEqual((stored_position.price, stored_position.price_date), (ExactValue("10.25"), date(2026, 1, 31)),
@@ -71,7 +71,7 @@ class DepotReportPriceTests(unittest.TestCase):
 
         holding = self._holding()
         self.assertEqual((holding.price, holding.price_date), (ExactValue("10.25"), date(2026, 1, 31)))
-        self.assertEqual((holding.price_currency, holding.custody_type), (None, "Girosammelverwahrung"))
+        self.assertEqual((holding.price_currency, holding.custody_type), ("EUR", "Girosammelverwahrung"))
         self.assertEqual((holding.entry_price, holding.entry_price_currency), (RationalAmount(15, 2), "EUR"))
         self.assertEqual(holding.entry_price_source, "calculated")
         self.assertEqual(holding.market_value, ExactValue("20.5"))

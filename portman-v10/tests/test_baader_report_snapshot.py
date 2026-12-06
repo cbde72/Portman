@@ -102,3 +102,32 @@ class BaaderReportSnapshotTests(unittest.TestCase):
         report = self.workflow.commit_import(CommitImport(job.import_id, decided.revision, "baader-unbekannt"))
         self.assertEqual(len(report.report_snapshot_ids), 1)
         self.assertEqual(len(self.store.match_instrument_identifier("ISIN", "standard", "DE0005190003")), 1)
+
+    def test_reparse_fills_missing_price_currency_of_stored_report_positions_4_75(self, _link):
+        """Parserauftrag 4.75: Ein Depotstand, der vor Parser 0.43.0 ohne Kurswährung gespeichert wurde, erhält sie bei
+        der Nachauswertung, sofern Position und Kurs gleich sind; ein vorhandener Wert bleibt."""
+        import sqlite3
+        from contextlib import closing
+
+        job, preview, _item, _state = self._import("baader-q2.pdf")
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "baader-q2"))
+        database = self.store.path
+
+        def stored():
+            with closing(sqlite3.connect(database)) as connection:
+                return (sorted(connection.execute("SELECT price_decimal,price_currency FROM depot_report_positions")),
+                        connection.execute("SELECT data_revision FROM app_state").fetchone()[0])
+
+        self.assertEqual(stored()[0], [("100", "EUR"), ("50", "EUR")])
+        # Stand vor Parser 0.43.0 (keine Kurswährung); eine Position trägt einen schon vorhandenen anderen Wert.
+        with closing(self.store.connect()) as connection:
+            connection.execute("UPDATE depot_report_positions SET price_currency=NULL")
+            connection.execute("UPDATE depot_report_positions SET price_currency='USD' WHERE price_decimal='100'")
+        revision = stored()[1]
+        run = self.workflow.wait_reparse(None) if self.workflow.start_reparse() else None
+        self.assertEqual(dict(run.counts).get("Kurswährung im Depotstand nachgetragen"), 1, run.counts)
+        positions, after = stored()
+        self.assertEqual(positions, [("100", "USD"), ("50", "EUR")])
+        self.assertGreater(after, revision)
+        again = self.workflow.wait_reparse(None) if self.workflow.start_reparse() else None
+        self.assertNotIn("Kurswährung im Depotstand nachgetragen", dict(again.counts))

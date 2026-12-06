@@ -1137,7 +1137,7 @@ Genau ein Ziel: automatische Verknüpfung. Mehrere Ziele: Prüffall.
 
 **Offen:** Unabhängige Prüfung (Eröffnungsbestand, Migration). Der Hinweistext der Eröffnung nennt das hergeleitete Datum als „per“-Datum.
 
-### 4.75 Kurswährung der Depotpositionen in Reports liefern (Parser offen; Nutzerauftrag 6. Dezember 2026)
+### 4.75 Kurswährung der Depotpositionen in Reports liefern (Parser 0.43.0 und V10 umgesetzt; Nutzerauftrag 6. Dezember 2026)
 
 **Anlass:** Das Wertpapierfenster in „Bestand“ zeigt für viele Wertpapiere „Weniger als zwei Kurse in Reports belegt“, obwohl monatliche Reportkurse vorliegen. Der Kursverlauf verwendet nur Kurse mit Kurswährung, weil er keine Kurse verschiedener Währungen (oder Prozentnotierungen) zusammenführen darf. `DepotPosition.price_currency` bleibt aber in mehreren Reportparsern unbekannt.
 
@@ -1166,6 +1166,12 @@ comdirect (`plugins/comdirect.py`, Depotpositionen des Finanzreports): Der Parse
 **Tests:** Parser: synthetische Positionszeilen je betroffenem Handler mit Kurswährung EUR, ohne Kurswährung und mit Prozentnotierung. V10: Kursverlauf eines Wertpapiers aus zwei synthetischen Reports mit Kurswährung.
 
 **Abnahme:** Im Arbeitsprofil zeigt das Wertpapierfenster für ein comdirect-Wertpapier mit monatlichen Reports den Kursverlauf.
+
+**Parser 0.43.0 (ParserLab-Commit 4439452):** Alle sechs Handler liefern die gedruckte Kurswährung mit der Fundstelle des Kurses; Deka aus dem Spaltenkopf „Preis je Anteil EUR“. Korpusvergleich von 278 Reportbelegen des Arbeitsprofils (lesend): Nur `price_currency` ändert sich (2496 Positionen: EUR 2467, USD 27, GBP 2), keine anderen Werte, keine Fehler. Positionen ohne gedruckte Währung oder ohne Kurs bleiben unbekannt.
+
+**V10:** Pin 0.43.0 (`requirements-parser-local.txt`). Die Nachauswertung trug Depotstände bisher nicht nach. Jetzt ergänzt sie eine fehlende Kurswährung gespeicherter Reportpositionen bei gleichem Beleg, Reportstand, Positionskennung und Kurs; ein vorhandener Wert bleibt, die Datenrevision steigt (Zählung „Kurswährung im Depotstand nachgetragen“). Test `tests/test_baader_report_snapshot.py`.
+
+**Offen:** Nachauswertung im Arbeitsprofil (nach Sicherung) und Nutzerprüfung des Kursverlaufs im Browser.
 
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 
