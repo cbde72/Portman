@@ -349,6 +349,41 @@ class NeuBestandPageTests(unittest.TestCase):
         self.assertIn("Kaufkurs <span class=\"num \">1.100,00 €</span>", table)
         self.assertNotIn('data-sort-value="5"', table)
 
+    def test_csv_export_lists_selected_securities_with_exact_core_values(self):
+        """Nutzerwunsch 7. Dezember 2026: Symbol neben der Legende exportiert die angezeigten Wertpapiere als CSV."""
+        self.items = (replace(self.items[0], price=ExactValue("1200.0714"), price_currency="EUR",
+                              price_date=self.as_of),) + self.items[1:]
+        response, _core = self._get(f"/neu/bestand?date=2026-03-31&step=week&depot={self.depot_a.account_id}")
+        html = unescape(response.get_data(as_text=True))
+        link = f"/neu/bestand/export.csv?date=2026-03-31&step=week&depot={self.depot_a.account_id}"
+        self.assertIn(f'<a class="icon-btn" id="nb-export" href="{link}" download', html)
+        self.assertLess(html.index('id="nb-export"'), html.index('<details class="legend">'))
+
+        response, core = self._get(link)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(core.call_args.args[1], (self.depot_a.account_id,))
+        self.assertTrue(response.mimetype == "text/csv")
+        self.assertIn(f"filename=depotbestand_2026-03-31_{self.depot_a.account_id}.csv",
+                      response.headers["Content-Disposition"])
+        body = response.get_data().decode("utf-8")
+        self.assertTrue(body.startswith("﻿"))
+        self.assertEqual(body[1:].split("\r\n"), [
+            "ISIN;WKN;Name;Stückzahl;Kaufwert;Währung Kaufwert;Kurs;Währung Kurs",
+            "DE0008474511;847451;Indexfonds;3.5;3500;EUR;1200.0714;EUR",
+            "",
+        ])
+
+        # Alle Depots: jede angezeigte Zeile; fehlender Kaufwert und Kurs bleiben leer, nicht 0.
+        response, core = self._get("/neu/bestand/export.csv?date=2026-03-31")
+        self.assertEqual(core.call_args.args[1], ())
+        lines = response.get_data().decode("utf-8")[1:].split("\r\n")
+        self.assertEqual(len(lines), 4)
+        self.assertIn("LU0000000001;;Rentenfonds;2;;;;", lines)
+        self.assertIn("DE0008474511;847451;Indexfonds;3.5;3500;EUR;1200.0714;EUR", lines)
+
+        response, _core = self._get("/neu/bestand/export.csv?date=2026-03-31&depot=unbekannt")
+        self.assertEqual(response.status_code, 400)
+
     def test_unknown_depot_shows_error_and_all_depots(self):
         response, core = self._get("/neu/bestand?date=2026-03-31&depot=unbekannt")
         self.assertEqual(response.status_code, 200)

@@ -85,6 +85,20 @@
     <h2>Konto bearbeiten</h2>
     <p>Revision {{ edit_form.expected_revision }} · Kennungen ohne Haken werden beim Speichern entfernt.</p>
     {{ account_form(edit_form, "Bestandskonto" if not edit_form.is_cash else "Geldkonto") }}
+    {% if edit_form.active %}
+    <form id="deactivate-form" method="post" action="{{ url_for('deactivate_account', account_id=edit_form.account_id) }}">
+      <fieldset>
+        <legend>Konto deaktivieren</legend>
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="expected_revision" value="{{ edit_form.expected_revision }}">
+        {% include "_account_closing_fields.html" %}
+        <label><input type="checkbox" name="confirm" value="1" required> Konto deaktivieren – es wird nicht gelöscht, bleibt mit allen Buchungen lesbar und durchsuchbar.</label>
+        <button type="submit">Deaktivieren</button>
+      </fieldset>
+    </form>
+    {% else %}
+    <p>Status: deaktiviert. Das Konto bleibt mit allen Buchungen lesbar und durchsuchbar.</p>
+    {% endif %}
     <p><a href="{{ url_for('accounts_page') }}">Abbrechen</a></p>
   {% else %}
     <h2 id="new-account">Neues Konto anlegen</h2>

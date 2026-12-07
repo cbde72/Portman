@@ -2816,6 +2816,7 @@ class SQLiteStore:
             ("baader.pdf", "periodenkontoauszug"): {"CASH_BOOKING"},  # 4.60
             # Auszugszeilen als Geldbuchung: Renault (4.66 Entscheidung c), pbb direkt und finvesto Konto flex (3. Dezember 2026).
             ("renault.kontoauszug", "kontoauszug"): {"CASH_BOOKING"},
+            ("chase.kontoauszug", "kontoauszug"): {"CASH_BOOKING"},  # 4.76
             ("user.pbb-direkt", "kontoauszug"): {"CASH_BOOKING"},
             ("fnz.finvesto", "kontoauszug"): {"CASH_BOOKING"},
             ("user.ing-wertpapiere", "kauf"): {"BUY"},
@@ -3747,7 +3748,9 @@ class SQLiteStore:
                         if component and value_text == origin["value_text"]:
                             connection.execute("DELETE FROM event_components WHERE component_id=?", (component_id,))
                     elif field.startswith("cash_booking:"):
-                        self._restore_cash_booking(connection, field, origin)
+                        if self._restore_cash_booking(connection, field, origin):
+                            # Nachprüfung N5: Betrag/Tag des Vorgangs geändert, daher neue Vorgangsrevision.
+                            connection.execute("UPDATE events SET revision=revision+1 WHERE event_id=?", (event_id,))
 
                 # Entferne Beleglinks nur, wenn keine verbleibende Importquelle diesen Link trägt.
                 for row in contribution_rows:
@@ -5142,20 +5145,21 @@ class SQLiteStore:
         return blockers[0] if blockers else None
 
     @staticmethod
-    def _restore_cash_booking(connection, field, contribution) -> None:
-        """4.73: Von einer Reportbuchung übernommenen Betrag/Tag zurücksetzen, sofern die Position noch diese Werte trägt."""
+    def _restore_cash_booking(connection, field, contribution) -> bool:
+        """4.73: Von einer Reportbuchung übernommenen Betrag/Tag zurücksetzen, sofern die Position noch diese Werte trägt.
+        Gibt zurück, ob zurückgesetzt wurde (Nachprüfung N5: Revision des Vorgangs)."""
         position = connection.execute(
             "SELECT p.amount_decimal,p.effective_date,p.event_id,e.booking_date,e.value_date FROM positions p "
             "JOIN events e ON e.event_id=p.event_id WHERE p.position_id=?", (field.split(":", 1)[1],)).fetchone()
         if position is None or not contribution["previous_value_text"]:
-            return
+            return False
         taken_over = json.loads(contribution["value_text"])
         # Prüfbefund P9: Beiträge vor P9 tragen keinen Buchungstag; dann bleibt der Vorgangstag unberührt. Ebenso
         # Beiträge vor N4 ohne Valuta.
         current = {"amount": position["amount_decimal"], "effective_date": position["effective_date"],
                    "booking_date": position["booking_date"], "value_date": position["value_date"]}
         if any(current[key] != value for key, value in taken_over.items()):
-            return
+            return False
         previous = json.loads(contribution["previous_value_text"])
         connection.execute("UPDATE positions SET amount_decimal=?,effective_date=? WHERE position_id=?",
                            (previous["amount"], previous["effective_date"], field.split(":", 1)[1]))
@@ -5163,6 +5167,7 @@ class SQLiteStore:
             connection.execute("UPDATE events SET booking_date=? WHERE event_id=?", (previous["booking_date"], position["event_id"]))
         if "value_date" in previous and "value_date" in taken_over:
             connection.execute("UPDATE events SET value_date=? WHERE event_id=?", (previous["value_date"], position["event_id"]))
+        return True
 
     @staticmethod
     def _link_cash_booking(connection, import_id, event_id, document_id, position_id, now) -> None:
@@ -10070,7 +10075,12 @@ class SQLiteStore:
             revision = self._bump_metadata_revision(connection)
             self._record_manual_change(connection, revision, "account", account_id, "delete", before, None)
 
-    def deactivate_account(self, account_id: str, expected_revision: int) -> Account:
+    def deactivate_account(self, account_id: str, expected_revision: int, closing_date: date | None = None,
+                           target_account_id: str | None = None) -> Account:
+        """Deaktiviert ein Konto. Nutzerwunsch 7. Dezember 2026: Ein Geldkonto steht danach auf Saldo 0. Ein Restsaldo am
+        Abschlusstag (Standard heute) geht als Übertrag auf ein eigenes aktives Geldkonto derselben Währung; er wird als
+        Buchung ``INTERNAL_TRANSFER`` mit beiden Seiten festgehalten, das Gesamtvermögen bleibt gleich. Ein unbekannter
+        Saldo, Buchungen nach dem Abschlusstag oder Bestände in anderen Währungen sperren. Depots bleiben unverändert."""
         with self.transaction() as connection:
             row = connection.execute("SELECT * FROM accounts WHERE account_id = ?", (account_id,)).fetchone()
             if row is None:
@@ -10079,12 +10089,79 @@ class SQLiteStore:
                 raise ApplicationError(ErrorCode.STALE_REVISION, "Konto-Revision ist veraltet")
             if row["active"]:
                 before = self._account_audit_state(connection, account_id)
+                closing = (self._account_closing_transfer(connection, row, closing_date or date.today(), target_account_id)
+                           if row["kind"] == "cash" else None)
                 connection.execute("UPDATE accounts SET active = 0, revision = revision + 1 WHERE account_id = ?", (account_id,))
-                data_revision = self._bump_metadata_revision(connection)
+                data_revision = self._bump_metadata_revision(connection, refresh_index_revision=closing is None)
+                if closing is not None:
+                    currency = closing["currency"]
+                    self._refresh_balance_index_assets(
+                        connection, {(account, f"CURRENCY:{currency}", currency, None) for account in (account_id, closing["target_account_id"])},
+                        data_revision)
+                after = self._account_audit_state(connection, account_id)
                 self._record_manual_change(connection, data_revision, "account", account_id, "deactivate", before,
-                                           self._account_audit_state(connection, account_id))
+                                           {**after, "closing_transfer": closing} if closing is not None else after)
             updated = connection.execute("SELECT * FROM accounts WHERE account_id = ?", (account_id,)).fetchone()
             return self._account_from_row(connection, updated)
+
+    def _account_closing_transfer(self, connection, account, day: date, target_account_id: str | None) -> dict | None:
+        """Restsaldo eines Geldkontos beim Deaktivieren auf ein eigenes Konto übertragen (siehe ``deactivate_account``).
+        Liefert die Angaben der Buchung oder None, wenn der Saldo schon 0 ist bzw. das Konto nie bebucht wurde."""
+        account_id, day_text = account["account_id"], day.isoformat()
+        if connection.execute("SELECT 1 FROM positions WHERE account_id=? AND effective_date>? LIMIT 1",
+                              (account_id, day_text)).fetchone():
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR,
+                                   f"Nach dem Abschlusstag {day.strftime('%d.%m.%Y')} gibt es noch Buchungen auf dem Konto; "
+                                   "bitte einen späteren Abschlusstag wählen")
+        balances = {}
+        for key, in connection.execute("SELECT DISTINCT asset_key FROM balance_index WHERE account_id=? AND asset_key LIKE 'CURRENCY:%'",
+                                       (account_id,)).fetchall():
+            line = connection.execute("SELECT value_decimal,completeness FROM balance_index WHERE account_id=? AND asset_key=? "
+                                      "AND as_of<=? ORDER BY as_of DESC LIMIT 1", (account_id, key, day_text)).fetchone()
+            if line is None:
+                continue
+            if line["completeness"] != "complete" or line["value_decimal"] is None:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR,
+                                       f"Saldo am Abschlusstag ({key.split(':', 1)[1]}) ist unbekannt; bitte zuerst einen "
+                                       "Eröffnungsbestand erfassen")
+            if canonical_decimal(line["value_decimal"]) != "0":
+                balances[key.split(":", 1)[1]] = canonical_decimal(line["value_decimal"])
+        if not balances:
+            return None
+        currency = account["currency"]
+        if set(balances) != {currency}:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR,
+                                   "Das Konto hat Bestände in einer anderen Währung als der Kontowährung; bitte zuerst klären")
+        amount = balances[currency]
+        if not target_account_id:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR,
+                                   f"Restsaldo {amount} {currency}: bitte ein Zielkonto für den Übertrag wählen")
+        target = connection.execute("SELECT * FROM accounts WHERE account_id=?", (target_account_id,)).fetchone()
+        if target is None or target_account_id == account_id or target["kind"] != "cash" or not target["active"] \
+                or target["currency"] != currency:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR,
+                                   f"Zielkonto muss ein anderes aktives Geldkonto in {currency} sein")
+        # Wie bestätigte Überträge: je Konto ein Vorgang mit einer Geldposition, gegenseitig als interner Übertrag
+        # verknüpft; so zeigt jede Kontoliste ihren eigenen Betrag.
+        closing_id = uuid4().hex
+        event_id, target_event_id = f"closing-{closing_id}-out", f"closing-{closing_id}-in"
+        text = f"Kontoauflösung: Restsaldo von {account['name']} auf {target['name']} übertragen"
+        negated = amount[1:] if amount.startswith("-") else f"-{amount}"
+        now = datetime.now().astimezone().isoformat()
+        for current_event, position_account, value in ((event_id, account_id, negated), (target_event_id, target_account_id, amount)):
+            connection.execute("INSERT INTO events(event_id,kind,booking_date,original_text,completeness,revision) "
+                               "VALUES(?,'INTERNAL_TRANSFER',?,?,'complete',1)", (current_event, day_text, text))
+            connection.execute("INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,effective_date) "
+                               "VALUES(?,?,?,?,?,?)", (f"{current_event}-cash", current_event, position_account, currency, value, day_text))
+            connection.execute(
+                "INSERT INTO import_contributions(contribution_id,source_kind,target_type,event_id,field_name,action,created_at,value_text) "
+                "VALUES(?, 'manual','event',?,'event','create',?,'INTERNAL_TRANSFER')", (uuid4().hex, current_event, now))
+        for current_event, other_event in ((event_id, target_event_id), (target_event_id, event_id)):
+            connection.execute(
+                "INSERT INTO cash_flow_classifications(classification_id,event_id,classification,linked_event_id,source_kind,revision) "
+                "VALUES(?,?,'internal_transfer',?,'manual',1)", (uuid4().hex, current_event, other_event))
+        return {"event_id": event_id, "target_event_id": target_event_id, "target_account_id": target_account_id, "currency": currency,
+                "amount": amount, "effective_date": day_text}
 
     def get_instrument(self, instrument_id: str) -> Instrument:
         connection = self.connect()

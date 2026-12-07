@@ -314,6 +314,7 @@
     <form id="deactivate-form" method="post" action="{{ url_for('deactivate_account', account_id=account.account_id) }}">
       <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="expected_revision" value="{{ account.revision }}">
+      {% include "_account_closing_fields.html" %}
       <label><input type="checkbox" name="confirm" value="1" required> Konto deaktivieren – es wird nicht gelöscht, bleibt mit allen Buchungen lesbar und durchsuchbar.</label>
       <button type="submit">Deaktivieren</button>
     </form>

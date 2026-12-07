@@ -3546,6 +3546,16 @@ def create_app(
             return render_instruments(error=message, status=409 if error.code == ErrorCode.STALE_REVISION else 400)
         return redirect(url_for("instruments_page", saved=saved.instrument_id, _anchor=f"instrument-{saved.instrument_id}"), code=303)
 
+    def closing_targets(account_id, accounts=None):
+        """Nutzerwunsch 7. Dezember 2026: Zielkonten für den Restsaldo beim Deaktivieren eines Geldkontos – andere
+        aktive Geldkonten derselben Währung. Die Prüfung selbst macht der Kern."""
+        accounts = accounts if accounts is not None else all_accounts()
+        source = next((item for item in accounts if item.account_id == account_id), None)
+        if source is None or source.kind != "cash":
+            return None
+        return tuple((item.account_id, f"{item.name} · {item.institution or 'ohne Bank'}") for item in accounts
+                     if item.kind == "cash" and item.active and item.account_id != account_id and item.currency == source.currency)
+
     def render_accounts(*, edit_form=None, cash_form=None, depot_form=None, error=None, saved=None, deleted=None, status=200):
         accounts = all_accounts()
         exclude = edit_form.account_id if edit_form else None
@@ -3560,6 +3570,8 @@ def create_app(
             references=reference_options(accounts, exclude),
             banks=banks,
             edit_form=edit_form,
+            closing_targets=closing_targets(edit_form.account_id, accounts) if edit_form else None,
+            today=date.today().isoformat(),
             cash_form=cash_form or AccountForm("checking"),
             depot_form=depot_form or AccountForm("depot", currency=""),
             error=error,
@@ -3897,6 +3909,8 @@ def create_app(
                 "gain_loss": neu_view.money(row["gain_loss"], signed=True),
                 "gain_loss_percent": neu_view.percent_view(row["return_ratio"]),
                 "price": neu_view.money(row["price"]),
+                # CSV-Export: Kernwerte unverändert (exakter Dezimaltext, fehlend bleibt None).
+                "export": {"quantity": row["current"], "purchase_value": row["purchase_value"], "price": row["price"]},
                 # Datum des angezeigten Kurses laut Report (DepotHolding.price_date); eine Kurszeit liefert der Kern nicht.
                 "price_date": (date.fromisoformat(row["price_date"]).strftime("%d.%m.%Y")
                                if row["price"] and row["price_date"] else None),
@@ -3992,12 +4006,38 @@ def create_app(
             depots=depots, selected_depot=requested_depot, selected=selected, rows=rows, totals=view["totals"],
             depot_count=len({depot for row in rows for depot in row["depots"]}), error=error,
             detail=detail, pos=pos, data_revision=view["data_revision"],
+            export_url=url_for("neu_depot_holdings_export", **neu_page_args(as_of, step, requested_depot)),
             classic_url=url_for("depot_holdings_page", date=as_of.isoformat(), step=step, **depot_arg),
             nav=neu_view.NEU_NAV, active="neu_depot_holdings_page",
             branch=branch, commit=commit, profile=profile))
         if partial:
             response.headers["HX-Push-Url"] = url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, requested_depot, pos))
         return response
+
+    @app.get("/neu/bestand/export.csv")
+    def neu_depot_holdings_export():
+        """Nutzerwunsch 7. Dezember 2026: die angezeigten Wertpapiere (Depotauswahl und Stichtag der Seite) als CSV mit
+        ISIN, WKN, Name, Stückzahl, Kaufwert und Kurs. Dieselben Zeilen wie die Tabelle; Werte als exakter Dezimaltext
+        des Kerns, fehlend bleibt leer bzw. „Unbekannt“ (nicht 0). Semikolon, UTF-8 mit BOM."""
+        _today, as_of, error, step, _depots, requested_depot = neu_request_state()
+        if error:
+            abort(400, description=error)
+        view = neu_holdings_view(as_of, step, requested_depot)
+        if view["error"]:
+            abort(400, description=view["error"])
+
+        def money_columns(value):
+            return (value["text"], value["currency"]) if value else ("", "")
+        buffer = io.StringIO()
+        writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n")
+        writer.writerow(("ISIN", "WKN", "Name", "Stückzahl", "Kaufwert", "Währung Kaufwert", "Kurs", "Währung Kurs"))
+        for row in view["rows"]:
+            export = row["export"]
+            writer.writerow((row["isin"] or "", row["wkn"] or "", row["name"], export["quantity"],
+                             *money_columns(export["purchase_value"]), *money_columns(export["price"])))
+        name = f"depotbestand_{as_of.isoformat()}{'_' + requested_depot if requested_depot else ''}.csv"
+        return Response("\ufeff" + buffer.getvalue(), mimetype="text/csv",
+                        headers={"Content-Disposition": f"attachment; filename={name}", "Cache-Control": "no-store"})
 
     @app.get("/neu/banken")
     def neu_institutions_page():
@@ -4236,6 +4276,8 @@ def create_app(
                        "cost": {"known": "Anschaffungskosten bekannt", "unknown": "Anschaffungskosten unbekannt"}.get(opened.cost_basis_status, ""),
                    } if opened else None,
                    "deactivated": request.method == "GET" and request.args.get("deactivated") == "1",
+                   "closing_targets": closing_targets(account.account_id) if account.active else None,
+                   "today": date.today().isoformat(),
                    "renamed": request.method == "GET" and request.args.get("renamed") == "1",
                    "linked": request.method == "GET" and request.args.get("linked") == "1",
                    "instruments": tuple(sorted(((item.instrument_id, f"{item.name} · {item.isin or item.wkn or 'ohne Kennung'}")
@@ -4661,7 +4703,12 @@ def create_app(
         if request.form.get("confirm") != "1":
             return render_account_detail(account_id, action_error="Zum Deaktivieren bitte die Bestätigung anhaken.", status=400)
         try:
-            workflow.deactivate_account(account_id, int(request.form.get("expected_revision", "")))
+            closing_date = date.fromisoformat(request.form["closing_date"]) if request.form.get("closing_date") else None
+        except ValueError:
+            return render_account_detail(account_id, action_error="Abschlusstag ist kein gültiges Datum.", status=400)
+        try:
+            workflow.deactivate_account(account_id, int(request.form.get("expected_revision", "")), closing_date,
+                                        request.form.get("target_account_id") or None)
         except ValueError:
             return render_account_detail(account_id, action_error="Erwartete Konto-Revision fehlt oder ist ungültig.", status=400)
         except ApplicationError as error:

@@ -157,8 +157,8 @@ class ImportWorkflow:
     def close_depot_cash_account_link(self, link_id: str, valid_to: str, expected_revision: int):
         return self.store.close_depot_cash_account_link(link_id, valid_to, expected_revision)
 
-    def deactivate_account(self, account_id: str, expected_revision: int):
-        return self.store.deactivate_account(account_id, expected_revision)
+    def deactivate_account(self, account_id: str, expected_revision: int, closing_date=None, target_account_id=None):
+        return self.store.deactivate_account(account_id, expected_revision, closing_date, target_account_id)
 
     def list_instruments(self, cursor=None, limit=100):
         return self.store.list_instruments(cursor, limit)

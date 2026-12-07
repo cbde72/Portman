@@ -344,7 +344,8 @@ class FakeService:
         self.data_revision += 1
         return saved
 
-    def deactivate_account(self, account_id: str, expected_revision: int) -> Account:
+    def deactivate_account(self, account_id: str, expected_revision: int, closing_date=None, target_account_id=None) -> Account:
+        # Der Fake führt keine Salden; die Abschlussbuchung (Restsaldo auf Zielkonto) prüft nur der SQLite-Store.
         account = self.get_account(account_id)
         if account.revision != expected_revision:
             raise ApplicationError(ErrorCode.STALE_REVISION, "Konto-Revision ist veraltet")

@@ -156,6 +156,17 @@ class IncomeReportAfterDocumentTests(unittest.TestCase):
                 self.assertIn("FINANZREPORT_NO_MATCH", {warning.code for warning in candidate.warnings})
         self.assertEqual(self._cash(event_id), [("31.4", "2026-11-30")])
 
+    def test_rollback_of_report_values_raises_event_revision_n5(self):
+        """Nachprüfung N5: Die Rücknahme setzt Betrag und Tag des Vorgangs zurück; seine Revision steigt, damit eine
+        Bearbeitung mit dem Stand davor als veraltet erkannt wird."""
+        event_id, _income_import = self._book_income()
+        report_import = self._commit_report()
+        before = self.store.load_event(event_id).event.revision
+        plan = self.workflow.preview_rollback(RollbackSelection((report_import,)))
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "report-rollback-n5"))
+        self.assertEqual(self._event_day(event_id), "2026-11-30")
+        self.assertGreater(self.store.load_event(event_id).event.revision, before)
+
     def _rollback(self, import_id, request_id):
         plan = self.workflow.preview_rollback(RollbackSelection((import_id,)))
         self.assertEqual(plan.unresolved_dependencies, ())

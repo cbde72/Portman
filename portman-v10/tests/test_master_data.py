@@ -454,7 +454,8 @@ class MasterDataTests(unittest.TestCase):
     def test_history_is_retained_when_account_is_deactivated(self):
         cash = self._account("Historical account")
         self.store.record_opening(OpeningBalanceInput("historical-opening", cash.account_id, date(2025, 1, 1), currency="EUR", amount=ExactValue("9")))
-        deactivated = self.store.deactivate_account(cash.account_id, cash.revision)
+        target = self._account("Target account")
+        deactivated = self.store.deactivate_account(cash.account_id, cash.revision, date(2025, 1, 1), target.account_id)
         self.assertFalse(deactivated.active)
         self.assertEqual(SQLiteStore(self.database).get_opening("historical-opening").account_id, cash.account_id)
         with self.assertRaises(sqlite3.IntegrityError):

@@ -90,6 +90,7 @@ def _expected_cash_advance_tax(handler_key, event) -> bool:
 # Kontoauszüge, deren Zeilen V10 einheitlich als Geldbuchung übernimmt (Vorgang im Verwendungszweck).
 V10_STATEMENT_AS_CASH_HANDLERS = frozenset({
     ("user.pbb-direkt", "kontoauszug"), ("fnz.finvesto", "kontoauszug"), ("renault.kontoauszug", "kontoauszug"),
+    ("chase.kontoauszug", "kontoauszug"),  # 4.76
 })
 V10_BOOKING_HANDLER_KINDS = {
     ("user.comdirect-ertraege", "wertpapierkauf"): frozenset({"BUY"}),
@@ -106,6 +107,7 @@ V10_BOOKING_HANDLER_KINDS = {
     ("user.pbb-direkt", "kontoauszug"): frozenset({"CASH_BOOKING"}),
     ("fnz.finvesto", "kontoauszug"): frozenset({"CASH_BOOKING"}),
     ("renault.kontoauszug", "kontoauszug"): frozenset({"CASH_BOOKING"}),
+    ("chase.kontoauszug", "kontoauszug"): frozenset({"CASH_BOOKING"}),  # 4.76
     # V10-138: ING-Abrechnungen nur als Zweitbeleg einer Auszugsbuchung (Geldbewegung bleibt bis dahin „erwartet“).
     ("user.ing-wertpapiere", "kauf"): frozenset({"BUY"}),
     ("user.ing-wertpapiere", "verkauf"): frozenset({"SELL"}),
@@ -151,7 +153,7 @@ V10_ADDITIONAL_HANDLERS = frozenset({
     "kontoauszug", "rechnungsabschluss", "steuerreport", "steuerbescheinigung", "steueroptimierung", "archiv",
 )}) | frozenset({("fnz.finvesto", "vorabpauschale")}) | frozenset({
     ("renault.kontoauszug", handler_id) for handler_id in ("kontoauszug", "zinsmitteilung")
-})
+}) | frozenset({("chase.kontoauszug", "kontoauszug")})
 # Parserauftrag 4.40/4.42 (Nutzerentscheidung 19. November 2026): Thesaurierung sowie ING-Umtausch und „Wertpapier
 # Eingang“ sind reine Information ohne Bestandsbuchung.
 V10_INFORMATION_TYPES = frozenset({"ADVANCE_TAX", "TAX_NOTICE", "MIFID_COST_INFORMATION", "POSITION_SNAPSHOT", "ACCOUNT_SNAPSHOT",
@@ -224,6 +226,7 @@ _PARSER_BANK_CONTEXT = {
     "user.deka-quartalsbericht": "Deka",
     "fnz.finvesto": "FNZ",
     "renault.kontoauszug": "Renault Bank direkt",
+    "chase.kontoauszug": "Chase",
 }
 
 
@@ -721,7 +724,7 @@ class PortmanParserAdapter:
 
         information = information_handler or (
             handler_key in {("user.pbb-direkt", "kontoauszug"), ("fnz.finvesto", "kontoauszug"),
-                            ("renault.kontoauszug", "kontoauszug")} and not result.events
+                            ("renault.kontoauszug", "kontoauszug"), ("chase.kontoauszug", "kontoauszug")} and not result.events
         )
         status = "information" if information else "needs_review" if document_issues or not result.events or any(item.review_status == "needs_review" for item in candidate_items) else "parsed"
         document_result = ImportDocumentResult(document_id, name, status, detection.document_type, result.plugin_id,
@@ -1263,10 +1266,14 @@ class PortmanParserAdapter:
             excerpt = next((excerpt_by_id[evidence_id] for evidence_id in event.evidence_ids if evidence_id in excerpt_by_id), "")
             # Führende Datums-, Wertstellungs- und Belegnummernspalten (finvesto: Valuta und Belegnummer ohne
             # Leerzeichen) sowie den Betrag am Zeilenende abtrennen.
-            line = re.sub(r"^\s*(?:(?:\d{2}\.\d{2}\.(?:\d{4}\d*)?|Wertstellung:|\d+)\s+)+", "", excerpt.splitlines()[0] if excerpt else "")
+            # Chase (4.76) druckt das Datum als „06. Nov. 2026“.
+            line = re.sub(r"^\s*(?:(?:\d{2}\.\d{2}\.(?:\d{4}\d*)?|\d{1,2}\.\s*[A-Za-zÄÖÜäöü]+\.?\s+\d{4}|Wertstellung:|\d+)\s+)+", "",
+                          excerpt.splitlines()[0] if excerpt else "")
             operation = re.sub(r"\s+-?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}\s*[HS+-]?\s*(?:EUR)?\s*$", "", line).strip()
             purpose = _value(event.purpose)
-            text = " – ".join(part for part in dict.fromkeys((operation, purpose)) if part) or MissingValue.UNKNOWN
+            # pbb (4.77): ein über Folgezeilen fortgesetzter Zweck beginnt bereits mit dem Vorgangstext der ersten Zeile.
+            parts = (purpose,) if operation and isinstance(purpose, str) and purpose.startswith(operation) else (operation, purpose)
+            text = " – ".join(part for part in dict.fromkeys(parts) if part) or MissingValue.UNKNOWN
             events.append(replace(event, kind="CASH_BOOKING", tax_events=(), fee_events=(), purpose=text,
                                   purpose_evidence_ids=tuple(dict.fromkeys((*event.evidence_ids[:1], *event.purpose_evidence_ids)))))
         return replace(result, events=tuple(events))

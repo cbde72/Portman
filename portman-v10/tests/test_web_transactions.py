@@ -39,7 +39,9 @@ class WebTransactionsTests(unittest.TestCase):
                                                       quantity=ExactValue("0.125"), acquired_on=date(2026, 1, 3),
                                                       acquisition_cost=ExactValue("12.5"), cost_currency="EUR", note="Start Depot"))
         old = self.store.get_account(self.old.account_id)
-        self.store.deactivate_account(old.account_id, old.revision)
+        # Seit 7. Dezember 2026 geht ein Restsaldo beim Deaktivieren als Übertrag auf ein eigenes Konto.
+        collect = self.store.save_account(AccountInput("Sammelkonto", "cash", "checking", "Bank", "EUR"), None)
+        self.store.deactivate_account(old.account_id, old.revision, date(2025, 6, 1), collect.account_id)
         workflow = ImportWorkflow(self.store, data_dir)
         self.addCleanup(workflow.close)
         self.client = create_app(workflow, profile="test-web").test_client()
@@ -77,7 +79,8 @@ class WebTransactionsTests(unittest.TestCase):
         self.assertIn("Filter zurücksetzen", html)
         self.assertIn("Keine Buchungen zu diesen Filtern.", self._get("/transactions?q=gibtesnicht"))
         only_active = self._list(self._get("/transactions?active_only=1"))
-        self.assertNotIn("-5.5", only_active)
+        # Die Gegenseite der Kontoauflösung liegt auf dem aktiven Sammelkonto; ausgeblendet ist das deaktivierte Altkonto.
+        self.assertNotIn("Altlast", only_active)
         by_instrument = self._list(self._get(f"/transactions?instrument={self.fund.instrument_id}"))
         self.assertIn("Indexfonds", by_instrument)
         self.assertNotIn("1234.56", by_instrument)

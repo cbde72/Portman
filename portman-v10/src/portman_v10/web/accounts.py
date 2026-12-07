@@ -50,6 +50,7 @@ class AccountForm:
     kept: tuple[tuple[int, str, bool], ...] = ()  # (Index, Anzeige, angehakt)
     extra_type: str = ""
     extra_value: str = ""
+    active: bool = True  # Bearbeitungsmaske bietet Deaktivieren nur für aktive Konten an
 
     @property
     def is_cash(self) -> bool:
@@ -94,6 +95,7 @@ def form_from_account(account: Account) -> AccountForm:
         depot_number=primary.value if primary and account.kind == "position" else "",
         reference_account_id=account.reference_account_id or "",
         kept=tuple((index, identifier_label(item), True) for index, item in enumerate(others)),
+        active=account.active,
     )
 
 
@@ -120,6 +122,7 @@ def form_from_request(form, current: Account | None) -> AccountForm:
         kept=kept,
         extra_type=form.get("extra_identifier_type", ""),
         extra_value=form.get("extra_identifier_value", ""),
+        active=current.active if current is not None else True,
     )
 
 

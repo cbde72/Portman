@@ -1,3 +1,4 @@
+from datetime import date
 from html import unescape
 from io import BytesIO
 from pathlib import Path
@@ -5,7 +6,8 @@ import re
 from tempfile import TemporaryDirectory
 import unittest
 
-from portman_v10.application.contracts import AccountIdentifier, AccountInput, InstrumentInput
+from portman_v10.application.contracts import AccountIdentifier, AccountInput, InstrumentInput, OpeningBalanceInput
+from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from portman_v10.web.server import create_app
@@ -131,6 +133,53 @@ class WebAccountTests(unittest.TestCase):
         self.assertEqual(self.store.match_account_identifier("account_number", "comdirect", "1234567890"), (giro.account_id,))
         html = self.client.get(f"/accounts/{giro.account_id}/edit", base_url=BASE_URL).get_data(as_text=True)
         self.assertIn("Kontonummer 1234567890 (comdirect)", html)
+
+    def test_edit_form_offers_deactivation_with_current_revision(self):
+        """Wunsch 7. Dezember 2026: In „Konto bearbeiten“ lässt sich das Konto deaktivieren; danach bietet die Maske
+        das nicht mehr an und nennt den Status."""
+        giro, _depot = self._create_linked_pair()
+        html = self.client.get(f"/accounts/{giro.account_id}/edit", base_url=BASE_URL).get_data(as_text=True)
+        form = re.search(r'<form id="deactivate-form" method="post" action="([^"]+)">(.*?)</form>', html, re.S)
+        self.assertIsNotNone(form, html)
+        self.assertEqual(form.group(1), f"/accounts/{giro.account_id}/deactivate")
+        self.assertIn(f'name="expected_revision" value="{giro.revision}"', form.group(2))
+        token = re.search(r'name="_csrf_token" value="([^"]+)"', form.group(2)).group(1)
+        response = self.client.post(form.group(1), data={"_csrf_token": token, "expected_revision": str(giro.revision), "confirm": "1"},
+                                    base_url=BASE_URL, headers=SAME_ORIGIN)
+        self.assertEqual(response.status_code, 303)
+        self.assertFalse(self.store.get_account(giro.account_id).active)
+        html = self.client.get(f"/accounts/{giro.account_id}/edit", base_url=BASE_URL).get_data(as_text=True)
+        self.assertNotIn('id="deactivate-form"', html)
+        self.assertIn("Status: deaktiviert", html)
+
+    def test_deactivation_transfers_rest_balance_to_chosen_account(self):
+        """Wunsch 7. Dezember 2026: Beim Deaktivieren steht das Geldkonto auf 0; der Restsaldo geht per Übertrag auf
+        das gewählte eigene Konto. Ohne Zielkonto meldet die Seite den Restsaldo und deaktiviert nicht."""
+        giro, _depot = self._create_linked_pair()
+        self.assertEqual(self._post(account_type="savings", name="Tagesgeld", institution="comdirect", currency="EUR").status_code, 303)
+        savings = self._accounts()["Tagesgeld"]
+        self.store.record_opening(OpeningBalanceInput("giro-start", giro.account_id, date(2026, 1, 2), currency="EUR",
+                                                      amount=ExactValue("80.25")))
+        self.store.record_opening(OpeningBalanceInput("tagesgeld-start", savings.account_id, date(2026, 1, 2), currency="EUR",
+                                                      amount=ExactValue("0")))
+        giro = self.store.get_account(giro.account_id)
+        html = self.client.get(f"/accounts/{giro.account_id}/edit", base_url=BASE_URL).get_data(as_text=True)
+        form = re.search(r'<form id="deactivate-form" method="post" action="([^"]+)">(.*?)</form>', html, re.S)
+        self.assertIn(f'<option value="{savings.account_id}">Tagesgeld · comdirect</option>', form.group(2))
+        self.assertNotIn(f'<option value="{giro.account_id}"', form.group(2))
+        data = {"_csrf_token": self._token(), "expected_revision": str(giro.revision), "confirm": "1", "closing_date": "2026-03-31"}
+        refused = self.client.post(form.group(1), data=data, base_url=BASE_URL, headers=SAME_ORIGIN)
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("Restsaldo 80.25 EUR", unescape(refused.get_data(as_text=True)))
+        self.assertTrue(self.store.get_account(giro.account_id).active)
+        done = self.client.post(form.group(1), data={**data, "target_account_id": savings.account_id},
+                                base_url=BASE_URL, headers=SAME_ORIGIN)
+        self.assertEqual(done.status_code, 303)
+        self.assertFalse(self.store.get_account(giro.account_id).active)
+        overview = {(line.account_id, line.currency): line.value.text if line.value else None
+                    for line in self.store.get_overview(date(2026, 3, 31)).lines if line.instrument_id is None}
+        self.assertEqual(overview[(giro.account_id, "EUR")], "0")
+        self.assertEqual(overview[(savings.account_id, "EUR")], "80.25")
 
     def test_stale_revision_is_rejected_without_change(self):
         giro, _depot = self._create_linked_pair()

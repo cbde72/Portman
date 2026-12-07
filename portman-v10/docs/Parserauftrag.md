@@ -1173,6 +1173,53 @@ comdirect (`plugins/comdirect.py`, Depotpositionen des Finanzreports): Der Parse
 
 **Offen:** Nachauswertung im Arbeitsprofil (nach Sicherung) und Nutzerprüfung des Kursverlaufs im Browser.
 
+### 4.76 Chase Tagesgeld: Kontoauszug (Nutzerauftrag 7. Dezember 2026)
+
+**Anlass:** Ein Chase-Kontoauszug (J.P. Morgan SE, „Kontoauszug – Chase Tagesgeld“) wird von keinem Handler erkannt. Korpus: ein Auszug (November 2026, zwei Seiten, Kontoeröffnung im Zeitraum). Werte hier und in Tests nur synthetisch.
+
+**Layout (Textebene, PDF ohne Verschlüsselung):**
+- Kopf je Seite: „Kontoauszug – Chase Tagesgeld“, „Datum: ‹TT. Monat JJJJ›“, „Zeitraum: ‹TT. Monat JJJJ› – ‹TT. Monat JJJJ›“, „IBAN: ‹IBAN›“, „BIC: CHASDEF2“. Monatsnamen ausgeschrieben.
+- Übersicht Seite 1: „Startsaldo: ‹Betrag› €“, „Kontogutschriften: +‹Betrag› €“, „Kontobelastungen: -‹Betrag› €“, „Endsaldo: ‹Betrag› €“.
+- „Transaktionsübersicht“ mit Spalten „Datum Beschreibung Betrag Kontostand“ (auf Folgeseiten wiederholt). Datum „‹TT›. ‹Mon.› ‹JJJJ›“ mit abgekürztem Monat. Eine Buchung beginnt mit Datum + erster Beschreibungszeile („Von ‹Name›“ bzw. „An ‹Name›“), danach „IBAN: ‹Gegenkonto›“ und optional Verwendungszweck-Zeilen; sie endet mit der Zeile „‹±Betrag› € ‹Kontostand› €“. Sonderzeilen ohne Betrag: „Kontoeröffnung“ (mit Uhrzeit), „Startsaldo ‹Betrag› €“, „Endsaldo ‹Betrag› €“. Danach Abschnitt „Zinsen“ mit Zinssätzen je Guthabenstufe (nur Information) und Fußtexte.
+
+**Handler `chase.kontoauszug` / `kontoauszug`:**
+1. Erkennung: Titel „Kontoauszug – Chase“ und Chase-Kennzeichen (BIC `CHASDEF2` oder „J.P. Morgan SE“) und Start-/Endsaldo.
+2. Konto: IBAN aus dem Kopf, Bank „Chase“, Kontoart aus dem Titel (Tagesgeld → `TAGESGELD`, sonst `OTHER`), Währung EUR (Zeichen „€“), Funktion Sparen.
+3. Salden: Anfangssaldo = „Startsaldo“ zum ersten Tag des Zeitraums, Endsaldo zum letzten Tag (Fundstelle Übersicht bzw. Tabellenzeile).
+4. Je Buchung eine tatsächliche Geldbewegung: Buchungstag = gedrucktes Datum (Valuta unbekannt, der Auszug druckt keine), Betrag mit Vorzeichen, Gegenpartei = Name hinter „Von“/„An“, Verwendungszweck = Zeilen nach der IBAN-Zeile, Gegenkonto-IBAN im Buchungstext. Art: „Von …“/„An …“ → `TRANSFER`; „Zins…“ → `INTEREST_CREDIT`/`INTEREST_DEBIT`; „Steuer“/„Kapitalertragsteuer“/„Solidaritätszuschlag“ → `TAX_DEBIT`; sonst `CASH_BOOKING`. Fundstelle: alle Zeilen der Buchung.
+5. Prüfungen (Fehler, kein Raten): laufender Kontostand je Zeile = vorheriger Stand + Betrag (`CHASE_RUNNING_BALANCE_MISMATCH`); Startsaldo + Summe = Endsaldo (`BALANCE_MISMATCH`); Summe Gutschriften/Belastungen = Übersicht; nicht auswertbare Buchungszeile → `CHASE_BOOKING_ROW_UNRECOGNIZED`. Seitenkopf, Seitenfuß und Zinsabschnitt sind keine Buchungen.
+
+**Tests synthetisch:** zweiseitiger Auszug mit Kopf auf der Folgeseite, Kontoeröffnung, Gutschriften mit und ohne Verwendungszweck, eine Belastung „An …“, eine Zinsgutschrift; Saldenkette; abweichender laufender Kontostand; abweichende Übersicht; unbekannte Zeile; Monatskürzel (Mär./März, Mai, Juni, Sept.).
+
+**V10 (nach Lieferung):** Pin auf die neue Version; `("chase.kontoauszug", "kontoauszug")` wie Renault/pbb als Geldbuchung (`V10_STATEMENT_AS_CASH_HANDLERS`, `STATEMENT_CASH_HANDLERS`, `V10_ADDITIONAL_HANDLERS`, `V10_BOOKING_HANDLER_KINDS`, `_is_released_booking_candidate`). Kontozuordnung über die IBAN im Kontext „chase“: Konto mit Bank „Chase“ und der IBAN anlegen (Tagesgeld als `savings`). Test mit synthetischem Auszug: Neuanlage, Saldo, inhaltsgleicher Zweitauszug nur verknüpft.
+
+**Lieferung Parser 0.44.0 (7. Dezember 2026, lokal, nicht committet):** Handler wie oben (`plugins/chase.py`), Details in `PARSERAUFTRAG_STATUS.md` des Parserpakets. Abweichung zu Punkt 3: Der Startsaldo steht vor den Buchungen des ersten Tages und wird daher zum **Vortag** des Zeitraums ausgegeben (wie „alter Kontostand vom“ anderer Banken); mit dem ersten Tag fielen Buchungen dieses Tages in V10 aus der Saldenkette (in der Probe gefunden und korrigiert). Parsersuite 619 bestanden, Ruff sauber. Korpus: der eine echte Auszug ohne Meldung (6 Buchungen, Salden-, Laufsaldo- und Übersichtsprüfung stimmig).
+
+**V10-Stand (7. Dezember 2026, nicht committet):** Pin 0.44.0 (`requirements-parser-local.txt`), Freigaben wie oben, Bankkontext „Chase“; `_statement_cash_events` trennt auch das Chase-Datum („06. Nov. 2026“) vom Vorgangstext. Test `tests/test_statement_cash_import.py::test_chase_statement_is_booked_once_4_76`. Probe mit dem echten Auszug in einer Wegwerfdatenbank (Konto „Chase“ mit der IBAN): 6 Geldbuchungen, Endsaldo stimmt mit dem Auszug überein. Drei gleich lautende Gutschriften desselben Tages ohne Bankreferenz meldet V10 wie bei anderen Banken als mögliche Dubletten (`POSSIBLE_DUPLICATE`); sie sind je einzeln mit „Ohne Treffer übernehmen“ zu bestätigen. **Nicht geschehen:** Import ins Arbeitsprofil (Chase-Konto anlegen), Browser-Nutzerprüfung, unabhängige Prüfung, Commit.
+
+### 4.77 pbb direkt: Kontoauszug mit „dazugehörige IBAN“ und mehrzeiligem Buchungstext (Nutzerauftrag 7. Dezember 2026)
+
+**Anlass:** Ein Festgeld-Kontoauszug von pbb direkt (Jahresauszug, zwei Festgeldanlagen im Dezember) wird als `user.pbb-direkt`/`kontoauszug` erkannt und ohne Meldung ausgewertet, ist in V10 aber **nicht übernehmbar**: Die Vorschau meldet je Zeile `ACCOUNT_UNASSIGNED`, obwohl ein Konto mit der IBAN existiert. Werte hier und in Tests nur synthetisch.
+
+**Befund (Korpus: alle 30 lokalen pbb-PDFs, davon 13 Kontoauszüge Tagesgeld/Festgeld):**
+1. Alle echten Kontoauszüge drucken „Kontonummer : ‹Nr› dazugehörige IBAN: ‹IBAN›“. Das Plugin erwartet nur „dazugeh. IBAN:“ (synthetischer Test). Folge: `Account.iban` bleibt unbekannt, V10 kann nicht über die IBAN zuordnen. Betrifft jeden echten pbb-Kontoauszug, nicht nur diesen.
+2. Buchungstext über mehrere Zeilen: Festgeldanlage „‹TT.MM.› ‹TT.MM.› Anlage Festgeld zu ‹Satz› % vom ‹Betrag›+“ mit Folgezeile „‹TT.MM.JJJJ› bis ‹TT.MM.JJJJ›“; Überweisung „‹TT.MM.› ‹TT.MM.› Überweisung ‹Betrag›-“ mit Folgezeilen BIC, IBAN des Gegenkontos und Name. Das Plugin wertet nur die erste Zeile aus; der Verwendungszweck endet unvollständig („… zu 4.250 % vom“), Gegenpartei und Gegenkonto fehlen.
+
+**Änderung Handler `user.pbb-direkt` / `kontoauszug`:**
+1. Kontokennung: „dazugeh. IBAN:“ und „dazugehörige IBAN:“ (auch ohne Leerzeichen vor dem Doppelpunkt) liefern die IBAN.
+2. Folgezeilen einer Buchung: alle Zeilen nach der Buchungszeile bis zur nächsten Buchungszeile, „Neuer Saldo“, Seitenende oder Fußtext („Der ausgewiesene Kontosaldo …“, „Übertrag“) gehören zur Buchung und zur Fundstelle.
+   - Zeile nur aus BIC (8 oder 11 Zeichen) → nicht in den Verwendungszweck; Zeile mit IBAN → Gegenkonto-IBAN (im Buchungstext/Fundstelle), nicht in den Verwendungszweck; die erste Zeile danach (bei Überweisungen) → Gegenpartei.
+   - Sonstige Folgezeilen → an den Verwendungszweck angehängt (Festgeld: „Anlage Festgeld zu 4.250 % vom 12.12.2023 bis 12.12.2033“).
+3. Art und Betrag unverändert; Saldenprüfung unverändert. Keine Festgeldlaufzeit oder Zinssatz als eigenes Datenfeld (wäre ein eigener Auftrag).
+
+**Tests synthetisch:** „dazugehörige IBAN“ liefert die IBAN; Festgeldanlage mit Laufzeit-Folgezeile (Zweck vollständig, zwei gleiche Anlagen am selben Tag bleiben zwei Buchungen); Überweisung mit BIC/IBAN/Name (Gegenpartei, IBAN nicht im Zweck); letzte Buchung vor „Neuer Saldo“ ohne Fußtext im Zweck; bestehende Tests unverändert grün.
+
+**V10 (nach Lieferung):** Pin auf die neue Version, keine weitere Freigabe nötig (Handler ist als Geldbuchung angebunden). Test in `tests/test_statement_cash_import.py` mit „dazugehörige IBAN“: Kontozuordnung über die IBAN im Kontext „pbb direkt“, Neuanlage, vollständiger Zweck, Saldo. Probe mit dem echten Auszug in einer Wegwerfdatenbank.
+
+**Lieferung Parser 0.45.0 (7. Dezember 2026, lokal, nicht committet):** wie oben; Plugin-Version 1.1. Die Parser-Konto-ID entsteht jetzt aus der IBAN statt aus der Kontonummer, daher ändern sich die Ereignis-IDs dieser Auszüge (bisher war keiner in V10 übernehmbar). Korpus 30 pbb-PDFs: nur die 13 Kontoauszüge geändert (IBAN, 2 Festgeldzwecke vollständig, 1 Überweisung mit Gegenpartei), Beträge/Arten/Salden/Meldungen gleich. Parsersuite 621 bestanden.
+
+**V10-Stand (7. Dezember 2026, nicht committet):** Pin 0.45.0. `_statement_cash_events` stellt den Vorgangstext nicht mehr vor einen Zweck, der schon mit ihm beginnt (sonst „Anlage … vom – Anlage … vom ‹Laufzeit›“). Test `test_pbb_festgeld_statement_with_full_iban_label_is_assigned_and_booked_once_4_77`. Probe mit dem echten Auszug (Wegwerfdatenbank, Festgeldkonto mit der IBAN im Kontext „pbb direkt“): beide Anlagen dem Konto zugeordnet, Saldo zum Auszugsende stimmt. Zwei gleich lautende Anlagen desselben Tages ohne Bankreferenz meldet V10 als mögliche Dubletten; sie sind je einzeln mit „Ohne Treffer übernehmen“ zu bestätigen. **Nicht geschehen:** Import ins Arbeitsprofil, Browser-Nutzerprüfung, unabhängige Prüfung, Commit.
+
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 
 Nach Auswahl eines konkreten Kandidaten:
