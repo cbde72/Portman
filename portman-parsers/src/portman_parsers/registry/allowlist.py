@@ -112,10 +112,13 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         ("umsatzuebersicht", "Renault Umsatzübersicht"),
         ("archiv", "Renault Archivdokument"),
     )),
+    PluginMetadata("chase.kontoauszug", "Chase", "1.0", (
+        HandlerMetadata("kontoauszug", "Chase Kontoauszug", True),
+    )),
     PluginMetadata("user.bank-of-scotland-kontoauszug", "Bank of Scotland", "1.0", (
         HandlerMetadata("kontoauszug", "Bank of Scotland Kontoauszug", True),
     )),
-    PluginMetadata("user.pbb-direkt", "pbb direkt", "1.0", (
+    PluginMetadata("user.pbb-direkt", "pbb direkt", "1.1", (
         HandlerMetadata("kontoauszug", "pbb direkt Kontoauszug", True),
         HandlerMetadata("rechnungsabschluss", "pbb direkt Konto-Rechnungsabschluss", True),
         HandlerMetadata("steuerreport", "pbb direkt Steuerreport", True),
@@ -135,14 +138,14 @@ def validate_allowlist() -> None:
     ids = [plugin.plugin_id for plugin in APPROVED_PLUGINS]
     if len(ids) != len(set(ids)):
         raise RuntimeError("duplicate plugin id in allowlist")
-    # 4.70: + Baader-Kryptoabrechnung (Kauf)
-    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 69:
-        raise RuntimeError("allowlist must contain exactly 69 handlers")
+    # 4.70: + Baader-Kryptoabrechnung (Kauf); 4.76: + Chase Kontoauszug
+    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 70:
+        raise RuntimeError("allowlist must contain exactly 70 handlers")
     if {plugin.group for plugin in APPROVED_PLUGINS} != {
         "comdirect", "Baader", "ING", "Deka", "FNZ / Finvesto", "Renault",
-        "Bank of Scotland", "pbb direkt", "Generischer Dokument-Fallback",
+        "Bank of Scotland", "pbb direkt", "Chase", "Generischer Dokument-Fallback",
     }:
-        raise RuntimeError("Phase-3 allowlist must contain exactly the eight approved groups")
+        raise RuntimeError("allowlist must contain exactly the approved groups")
 
 
 validate_allowlist()

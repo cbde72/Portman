@@ -102,3 +102,54 @@ def test_deposit_protection_document_is_retained_as_information():
     assert result.attributes["information_type"] == "deposit_protection"
     assert result.events == ()
     assert result.evidence
+
+
+FESTGELD_STATEMENT = """pbb direkt
+Kontoauszug Nr: 001/2023 Seite 1 von 2
+Kontonummer : 1234567890 dazugehörige IBAN: DE89 3704 0044 0532 0130 00
+Kontenart : Festgeldkonto
+Kontowährung: EUR
+Alter Saldo vom 11.12.2023 in EUR 0,00+
+Buchungs- Valuta Buchungstext Betrag
+datum in EUR
+12.12. 12.12. Anlage Festgeld zu 4.250 % vom 5.000,00+
+12.12.2023 bis 12.12.2033
+12.12. 12.12. Anlage Festgeld zu 4.250 % vom 5.000,00+
+12.12.2023 bis 12.12.2033
+Neuer Saldo 31.12.2023 Nr. 001/2023 Währung EUR 10.000,00+
+Der ausgewiesene Kontosaldo kann durch abweichende Wertstellung (Valuta) vom
+wertmäßigen Kontostand abweichen.
+"""
+
+
+def test_full_iban_label_and_multiline_festgeld_purpose_4_77():
+    result = parse(FESTGELD_STATEMENT)
+    assert result.issues == ()
+    assert result.accounts[0].iban.value == "DE89370400440532013000"
+    assert [(event.cash_movements[0].booking_date, event.cash_movements[0].amount, event.purpose) for event in result.events] == [
+        (date(2023, 12, 12), Decimal("5000.00"), "Anlage Festgeld zu 4.250 % vom 12.12.2023 bis 12.12.2033"),
+    ] * 2
+    assert result.events[0].event_id != result.events[1].event_id
+    excerpts = {item.evidence_id: item.excerpt for item in result.evidence}
+    assert "12.12.2023 bis 12.12.2033" in excerpts[result.events[0].evidence_ids[0]]
+    # Der Fußtext nach dem neuen Saldo gehört nicht zur letzten Buchung.
+    assert "Kontosaldo" not in result.events[1].purpose
+
+
+def test_transfer_continuation_gives_counterparty_and_keeps_iban_out_of_purpose_4_77():
+    text = (FESTGELD_STATEMENT.replace("Festgeldkonto", "Tagesgeldkonto")
+            .replace("Alter Saldo vom 11.12.2023 in EUR 0,00+", "Alter Saldo vom 31.12.2024 in EUR 18,20+")
+            .replace("Neuer Saldo 31.12.2023 Nr. 001/2023 Währung EUR 10.000,00+",
+                     "Neuer Saldo 31.03.2025 Nr. 001/2025 Währung EUR 0,00+"))
+    head, rows = text.split("datum in EUR\n")
+    rows = rows[rows.index("Neuer Saldo"):]
+    text = (head + "datum in EUR\n02.01. 02.01. Überweisung -18,20-\nINGDDEFFXXX\nDE02 1203 0000 0000 2020 51\n"
+            "Erika Musterfrau\n04.01. 02.01. Zinsabschluss 01.10.2024 - 31.12.2024 0,00+\n" + rows)
+    result = parse(text)
+    assert result.issues == ()
+    transfer, interest = result.events
+    assert (transfer.kind, transfer.cash_movements[0].amount, transfer.counterparty, transfer.purpose) == (
+        "TRANSFER", Decimal("-18.20"), "Erika Musterfrau", "Überweisung")
+    excerpts = {item.evidence_id: item.excerpt for item in result.evidence}
+    assert "DE02 1203 0000 0000 2020 51" in excerpts[transfer.evidence_ids[0]]
+    assert interest.purpose == "Zinsabschluss 01.10.2024 - 31.12.2024"

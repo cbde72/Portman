@@ -17,7 +17,8 @@ DATE = r"\d{2}\.\d{2}\.\d{4}"
 AMOUNT = r"(?:\d{1,3}(?:\.\d{3})*|\d+),\d{2}"
 BANK = re.compile(r"pbb\s*direkt|Deutsche Pfandbriefbank", re.I)
 STATEMENT_NO = re.compile(r"Kontoauszug\s*(?:Nr\.?\s*)?:\s*(?P<value>\S+)", re.I)
-ACCOUNT = re.compile(r"Kontonummer\s*:\s*(?P<number>\d+)(?:\s+dazugeh\.\s*IBAN\s*:\s*(?P<iban>DE(?:\s*\d){20}))?", re.I)
+# Echte Auszüge drucken „dazugehörige IBAN:“, ältere/synthetische „dazugeh. IBAN:“ (Auftrag 4.77).
+ACCOUNT = re.compile(r"Kontonummer\s*:\s*(?P<number>\d+)(?:\s+dazugeh(?:\.|örige)\s*IBAN\s*:\s*(?P<iban>DE(?:\s*\d){20}))?", re.I)
 ACCOUNT_TYPE = re.compile(r"Kontenart\s*:\s*(?P<value>[^\n]+)", re.I)
 OPENING = re.compile(rf"Alter\s+Saldo\s+vom\s+(?P<date>{DATE})\s+in\s+EUR\s+(?P<amount>{AMOUNT})(?P<sign>[+-])", re.I)
 CLOSING = re.compile(rf"Neuer\s+Saldo\s+(?P<date>{DATE})\s+Nr\.\s*\S+\s+Währung\s+EUR\s+(?P<amount>{AMOUNT})(?P<sign>[+-])", re.I)
@@ -44,6 +45,12 @@ BOOKING_ROW = re.compile(
     rf"^\s*(?P<booking>\d{{2}}\.\d{{2}}\.)\s+(?P<value>\d{{2}}\.\d{{2}}\.)\s+"
     rf"(?P<body>.*?)\s+(?P<amount>-?{AMOUNT})(?P<sign>[+-])\s*$", re.I)
 BOOKING_ROW_START = re.compile(r"^\s*\d{2}\.\d{2}\.\s+\d{2}\.\d{2}\.")
+# Folgezeilen einer Buchung enden an der nächsten Buchung, am neuen Saldo, am Seitenkopf oder am Fußtext (4.77).
+BOOKING_CONTINUATION_END = re.compile(
+    r"^\s*(?:Neuer\s+Saldo|Alter\s+Saldo|Übertrag|Der\s+ausgewiesene|Kontoauszug\s*(?:Nr\.?\s*)?:|Seite\s+\d|Vorstand:|BIC\s+[A-Z]|"
+    r"Buchungs-|datum\s+in\s+EUR)", re.I)
+BIC_LINE = re.compile(r"^[A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?$")
+IBAN_LINE = re.compile(r"^[A-Z]{2}\d{2}(?:\s?[A-Z0-9]){10,30}$")
 
 
 def _money(value: str) -> Decimal:
@@ -184,7 +191,8 @@ class PbbDirektPlugin:
             parsed_rows = 0
             unparsed_row = None
             for page in document.pages:
-                for line_no, line in enumerate(page.text.splitlines(), 1):
+                page_lines = page.text.splitlines()
+                for line_no, line in enumerate(page_lines, 1):
                     if not BOOKING_ROW_START.match(line):
                         continue
                     row = BOOKING_ROW.match(line)
@@ -200,7 +208,26 @@ class PbbDirektPlugin:
                     magnitude = _money(amount_text.lstrip("-"))
                     signed_amount = -magnitude if row["sign"] == "-" or amount_text.startswith("-") else magnitude
                     description = " ".join(row["body"].split())
-                    row_ev = self._evidence(document, detection, page.number, "booking", line.strip(), line_no)
+                    # Folgezeilen (4.77): BIC weglassen, IBAN nur in der Fundstelle, Zeile nach der IBAN = Gegenpartei,
+                    # übrige Zeilen ergänzen den Verwendungszweck (z. B. Festgeldlaufzeit).
+                    continuation = []
+                    for follow in page_lines[line_no:]:
+                        if not follow.strip() or BOOKING_ROW_START.match(follow) or BOOKING_CONTINUATION_END.match(follow):
+                            break
+                        continuation.append(" ".join(follow.split()))
+                    purpose_parts, counterparty, seen_iban = [description], None, False
+                    for follow in continuation:
+                        if BIC_LINE.match(follow):
+                            continue
+                        if IBAN_LINE.match(follow):
+                            seen_iban = True
+                            continue
+                        if seen_iban and counterparty is None:
+                            counterparty = follow
+                        else:
+                            purpose_parts.append(follow)
+                    row_ev = self._evidence(document, detection, page.number, "booking",
+                                            "\n".join([line.strip(), *continuation]), line_no)
                     evidence.append(row_ev)
                     event_id = stable_id("event", account_id, booking_day, value_day, description, signed_amount, parsed_rows)
                     if "zins" in description.casefold():
@@ -222,7 +249,9 @@ class PbbDirektPlugin:
                                         value_date=value_day, value_date_evidence_ids=(row_ev.evidence_id,))
                     events.append(FinancialEvent(event_id, document.document_id, kind, booking_day,
                                                  cash_movements=(cash,), evidence_ids=(row_ev.evidence_id,),
-                                                 purpose=description, purpose_evidence_ids=(row_ev.evidence_id,),
+                                                 purpose=" ".join(purpose_parts), purpose_evidence_ids=(row_ev.evidence_id,),
+                                                 **({"counterparty": counterparty,
+                                                     "counterparty_evidence_ids": (row_ev.evidence_id,)} if counterparty else {}),
                                                  value_date=value_day, value_date_evidence_ids=(row_ev.evidence_id,)))
                     parsed_rows += 1
             if unparsed_row:

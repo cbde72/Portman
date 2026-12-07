@@ -749,6 +749,26 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
 - **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
 
+## Parser 0.45.0 – pbb direkt Kontoauszug: „dazugehörige IBAN“ und Folgezeilen (7. Dezember 2026, Auftrag 4.77)
+
+- [x] **Kontokennung:** `user.pbb-direkt`/`kontoauszug` liest die IBAN auch aus „dazugehörige IBAN:“. So drucken es alle echten Auszüge; bisher war nur „dazugeh. IBAN:“ erkannt. Ohne IBAN konnte V10 keinen echten pbb-Auszug einem Konto zuordnen.
+- [x] **Folgezeilen einer Buchung:** Sie reichen bis zur nächsten Buchung, zu „Neuer Saldo“, zum Seitenkopf oder zum Fußtext und gehören zur Fundstelle.
+  - Die BIC-Zeile entfällt.
+  - Die IBAN-Zeile bleibt nur in der Fundstelle; die Zeile danach ist die Gegenpartei.
+  - Übrige Zeilen ergänzen den Verwendungszweck, etwa die Festgeldlaufzeit „… vom ‹Beginn› bis ‹Ende›“.
+- **Folge:** Die Konto-ID des Parsers entsteht jetzt aus der IBAN statt aus der Kontonummer; die Ereignis-IDs dieser Auszüge ändern sich. Plugin-Version 1.0 → 1.1.
+- **Korpus (lesend, 30 pbb-PDFs):** Geändert sind nur die 13 Kontoauszüge: alle jetzt mit IBAN, 2 Festgeldanlagen mit vollständigem Zweck, 1 Überweisung mit Gegenpartei. Beträge, Arten, Salden und Meldungen sind unverändert; die übrigen 17 Belege sind identisch.
+- **Prüfung:** 2 neue synthetische Tests (`tests/unit/test_pbb.py`). Parsersuite 621 bestanden (`--basetemp=.pytest-tmp`); Ruff sauber.
+- **Paket:** 0.45.0, API 0.19 und Schema 1.25.0 unverändert. Wheel SHA-256 `99f138a55817ecd1dc40e24642669bfa72540d50a596fd7669a6a0109e323a5d`.
+
+## Parser 0.44.0 – Chase Tagesgeld-Kontoauszug (7. Dezember 2026, Auftrag 4.76)
+
+- [x] **Neuer Handler `chase.kontoauszug` / `kontoauszug`** (Modul `plugins/chase.py`, Gruppe „Chase“): erkennt „Kontoauszug – Chase …“ mit BIC `CHASDEF2` bzw. „J.P. Morgan SE“ und Start-/Endsaldo. Konto über die IBAN im Kopf (Bank „Chase“, Tagesgeld aus dem Titel, EUR); Anfangssaldo zum Vortag des Zeitraums (Stand vor den Buchungen des ersten Tages), Endsaldo zum letzten Tag. Je Buchungsblock (Datum + Beschreibung, Gegenkonto-IBAN, Verwendungszweck, Betragszeile mit laufendem Kontostand) eine tatsächliche Geldbewegung; „Von/An …“ = `TRANSFER` mit Gegenpartei, „Zins…“ = Zinsbuchung, Steuerzeilen = Steuerbuchung, sonst `CASH_BOOKING`. Valuta wird nicht gedruckt und bleibt unbekannt. Seitenkopf/-fuß, „Kontoeröffnung“, Start-/Endsaldo-Zeilen und der Zinsabschnitt sind keine Buchungen.
+- **Prüfungen:** laufender Kontostand je Buchung (`CHASE_RUNNING_BALANCE_MISMATCH`), Saldenkette (`BALANCE_MISMATCH`), Gutschriften/Belastungen gegen die Übersicht (`CHASE_SUMMARY_MISMATCH`), nicht auswertbare Zeile (`CHASE_BOOKING_ROW_UNRECOGNIZED`) – jeweils Fehler, nichts geschätzt.
+- **Korpus (lesend):** ein echter Auszug (2 Seiten): 6 Buchungen, Salden- und Übersichtsprüfung ohne Meldung.
+- **Prüfung:** 7 neue synthetische Tests (`tests/unit/test_chase.py`); Registry-Zählung auf 70 Handler/12 Einstiegspunkte/10 Gruppen. Parsersuite 619 bestanden (`--basetemp=.pytest-tmp`); Ruff sauber.
+- **Paket:** 0.44.0, API 0.19 und Schema 1.25.0 unverändert. Wheel SHA-256 `d8cf1e9c568886e4d3394f2ae51eb500ea01eb1dec5b27bec8822fa7ab9bd8db`.
+
 ## Parser 0.43.0 – Kurswährung der Depotpositionen in Reports (6. Dezember 2026, Auftrag 4.75)
 
 - [x] **`DepotPosition.price_currency`** wird geliefert, wenn der Beleg die Kurswährung zur Position druckt, mit der Fundstelle des Kurses:

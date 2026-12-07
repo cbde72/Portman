@@ -1,6 +1,7 @@
 """Approved, package-local bank parsers."""
 
 from .bank_of_scotland import BankOfScotlandPlugin
+from .chase import ChasePlugin
 from .baader import BaaderPlugin
 from .fnz_finvesto import FnzFinvestoPlugin
 from .deka import DekaQuartalsberichtPlugin
@@ -10,5 +11,5 @@ from .ing import IngPlugin
 from .pbb import PbbDirektPlugin
 from .renault import RenaultPlugin
 
-__all__ = ["BaaderPlugin", "BankOfScotlandPlugin", "ComdirectFinanzreportPlugin", "ComdirectPlugin", "ComdirectPPPlugin", "FnzFinvestoPlugin", "DekaQuartalsberichtPlugin", "IngPlugin", "PbbDirektPlugin", "RenaultPlugin"]
+__all__ = ["BaaderPlugin", "BankOfScotlandPlugin", "ChasePlugin", "ComdirectFinanzreportPlugin", "ComdirectPlugin", "ComdirectPPPlugin", "FnzFinvestoPlugin", "DekaQuartalsberichtPlugin", "IngPlugin", "PbbDirektPlugin", "RenaultPlugin"]
 
