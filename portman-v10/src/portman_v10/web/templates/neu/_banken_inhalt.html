@@ -1,0 +1,90 @@
+{# Inhaltsbereich „Banken“ (neue Oberfläche, 7. Dezember 2026): je Bankinstitut der Gesamtbetrag; Klick klappt die Konten
+   und Depots der Bank auf. Unten Gesamtvermögen und Cash-Bestand. Beträge und Summen kommen fertig aus dem Kern. #}
+{% from "neu/_macros.html" import amount %}
+{% macro totals_cell(totals) -%}
+  {%- for total in totals -%}
+    <span class="bank-amount">{{ amount(total.amount) }}
+    {%- if total.completeness == "incomplete" %} <span class="chip chip-warn" title="{{ total.unavailable_count }} von {{ total.value_count }} Werten in {{ total.currency }} unbekannt; deshalb keine Summe">ohne {{ total.unavailable_count }} {{ "Wert" if total.unavailable_count == 1 else "Werte" }}</span>
+    {%- elif total.completeness == "unknown" %} <span class="chip chip-warn" title="Wert ohne Währung im Beleg">Währung unbekannt</span>{% endif -%}
+    </span>
+  {%- else -%}
+    <span class="num unknown" title="keine Werte">–</span>
+  {%- endfor -%}
+{%- endmacro %}
+<div id="institutions-view" class="holdings-view banks-view">
+  <header class="toolbar">
+    <h1 class="page-title" id="nk-title">Banken <span class="visually-hidden">am {{ as_of_text }}</span></h1>
+    <form method="get" action="{{ url_for('neu_institutions_page') }}" class="toolbar-form" id="nk-form" data-auto-submit
+          hx-boost="true" hx-target="#institutions-view" hx-swap="outerHTML" hx-indicator="#institutions-view">
+      <div class="date-nav">
+        <button type="submit" name="move" value="previous" class="icon-btn" data-key-previous aria-label="Einen {{ dict(steps)[step] }} zurück" title="Einen {{ dict(steps)[step] }} zurück (Pfeiltaste links)"><svg class="i" aria-hidden="true"><use href="#i-left"/></svg></button>
+        <label class="visually-hidden" for="nk-date">Stichtag (TT.MM.JJJJ)</label>
+        <input id="nk-date" type="text" name="date" value="{{ as_of_input }}" required class="date-input" inputmode="numeric"
+               pattern="\d{1,2}\.\d{1,2}\.(\d{2}|\d{4})|\d{4}-\d{2}-\d{2}" title="Stichtag als TT.MM.JJJJ" autocomplete="off">
+        <button type="submit" name="move" value="next" class="icon-btn" data-key-next aria-label="Einen {{ dict(steps)[step] }} vor" title="Einen {{ dict(steps)[step] }} vor (Pfeiltaste rechts)"><svg class="i" aria-hidden="true"><use href="#i-right"/></svg></button>
+      </div>
+      <fieldset class="segmented">
+        <legend class="visually-hidden">Schritt</legend>
+        {% for key, label in steps %}<label><input type="radio" name="step" value="{{ key }}"{% if step == key %} checked{% endif %}><span>{{ label }}</span></label>{% endfor %}
+      </fieldset>
+      <button type="submit" name="move" value="today" class="btn{% if is_today %} is-current{% endif %}">Heute</button>
+      <button type="submit" class="btn btn-primary no-js-only">Anzeigen</button>
+    </form>
+    <div class="toolbar-actions">
+      <button type="button" class="btn search-btn js-only" data-open-palette title="Suchen oder springen (Strg+K)"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><span class="search-text">Suchen oder springen …</span><kbd>Strg K</kbd></button>
+      <details class="legend">
+        <summary class="icon-btn" title="Legende" aria-label="Legende"><svg class="i" aria-hidden="true"><use href="#i-help"/></svg></summary>
+        <div class="legend-body" role="note">
+          <h2>Legende</h2>
+          <dl>
+            <dt>Geldkonten</dt><dd>Stand zum Stichtag aus den Buchungen (Bestandsindex).</dd>
+            <dt>Depots</dt><dd>Kurswert laut Finanzreport zum Bestand; ohne Kurswert „–“ (unbekannt, nicht 0).</dd>
+            <dt>Summen</dt><dd>Je Währung. Ist ein Wert unbekannt, gibt es keine Summe; der Hinweis nennt, wie viele Werte fehlen.</dd>
+            <dt>Cash</dt><dd>Summe aller Geldkonten (Giro, Tagesgeld, Verrechnung, Kreditkarte …).</dd>
+            <dt>Konten</dt><dd>Nur aktive Konten; Bank laut Kontenpflege.</dd>
+          </dl>
+        </div>
+      </details>
+    </div>
+  </header>
+
+  {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+
+  <div class="table-area banks-area" id="nk-banks">
+    {% for bank in institutions %}
+    <details class="bank" id="{{ bank.key }}"{% if open_bank == bank.key %} open{% endif %}>
+      <summary class="bank-head">
+        <span class="bank-chevron" aria-hidden="true"><svg class="i"><use href="#i-right"/></svg></span>
+        <span class="mark" aria-hidden="true"><span class="monogram">{{ initials(bank.name) }}</span></span>
+        <span class="bank-name">{{ bank.name }} <span class="chip">{{ bank.accounts|length }} {{ "Konto" if bank.accounts|length == 1 else "Konten" }}</span></span>
+        <span class="bank-total">{{ totals_cell(bank.totals) }}</span>
+      </summary>
+      <table class="holdings bank-accounts" aria-label="Konten und Depots bei {{ bank.name }}">
+        <tbody>
+          {% for account in bank.accounts %}
+          <tr class="row" data-id="{{ account.account_id }}">
+            <th scope="row"><a href="{{ account.url }}">{{ account.name }}</a> <span class="sub">{{ account.type }}</span></th>
+            <td class="r">{% for value in account["values"] %}<span class="bank-amount">{{ amount(value.amount) }}</span>{% else %}<span class="num unknown" title="kein Bestand am Stichtag">kein Bestand</span>{% endfor %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </details>
+    {% else %}
+    {% if not error %}
+    <div class="empty" id="nk-empty">
+      <p class="empty-title">Keine Konten</p>
+      <p>Es sind keine aktiven Konten angelegt.</p>
+    </div>
+    {% endif %}
+    {% endfor %}
+  </div>
+
+  {% if institutions %}
+  <dl class="banks-sum" id="nk-sum" aria-label="Summen am {{ as_of_text }}">
+    <div class="kpi kpi-main" id="nk-wealth"><dt>Gesamtvermögen</dt><dd>{{ totals_cell(wealth) }}</dd></div>
+    <div class="kpi" id="nk-cash"><dt>Cash-Bestand</dt><dd>{{ totals_cell(cash) }}</dd></div>
+    <div class="kpi"><dt>Stand</dt><dd><span class="eyebrow">{{ institutions|length }} {{ "Bank" if institutions|length == 1 else "Banken" }}</span> · {{ as_of_text }}</dd></div>
+  </dl>
+  {% endif %}
+</div>

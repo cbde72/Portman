@@ -108,7 +108,8 @@ def totals_view(totals, money_view, returns=()) -> tuple[dict, ...]:
 # Oberfläche. ``True`` = Seite gibt es in der neuen Oberfläche; sonst führt der Eintrag in die bisherige („↗“).
 # Die bisherige Seite „Bestände“ fehlt, weil „Depotbestand“ sie hier ersetzt (erreichbar über „Bisherige Oberfläche“).
 NEU_NAV = (
-    ("Vermögen", (("overview_page", "Übersicht", "grid", False), ("neu_depot_holdings_page", "Depotbestand", "layers", True),
+    ("Vermögen", (("overview_page", "Übersicht", "grid", False), ("neu_institutions_page", "Banken", "briefcase", True),
+                  ("neu_depot_holdings_page", "Depotbestand", "layers", True),
                   ("depots_page", "Depots", "briefcase", False), ("income_page", "Erträge", "wallet", False),
                   ("performance_page", "Performance", "chart", False), ("payments_page", "Zahlungen", "wallet", False),
                   ("realized_gains_page", "Realisierte Gewinne", "chart", False))),

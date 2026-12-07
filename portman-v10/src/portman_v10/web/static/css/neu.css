@@ -284,6 +284,27 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 .toast { position: fixed; left: 50%; bottom: 44px; z-index: 70; transform: translateX(-50%); padding: 9px 16px; border-radius: 9px; background: var(--text); color: var(--bg); font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; }
 .toast.is-on { opacity: 1; }
 
+/* Banken (7. Dezember 2026): je Bank eine aufklappbare Zeile, unten Gesamtvermögen und Cash */
+.banks-view { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+.banks-view.htmx-request .banks-area { opacity: .55; }
+.bank { background: var(--surface); border-bottom: 1px solid var(--border); }
+.bank-head { list-style: none; display: flex; align-items: center; gap: 12px; padding: 12px 16px; cursor: pointer; }
+.bank-head::-webkit-details-marker { display: none; }
+.bank-head:hover { background: color-mix(in srgb, var(--surface-2) 70%, transparent); }
+.bank-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.bank-chevron { display: grid; place-items: center; color: var(--text-3); transition: transform .15s; }
+.bank[open] > .bank-head .bank-chevron { transform: rotate(90deg); }
+.bank[open] > .bank-head { box-shadow: inset 3px 0 var(--accent); }
+.bank-name { font-weight: 600; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.bank-total { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-weight: 600; font-size: 16px; }
+.bank-amount { display: block; text-align: right; }
+.bank-accounts { border-top: 1px solid var(--border); }
+.bank-accounts th { padding-left: 62px !important; font-weight: 500; }
+.bank-accounts th a { color: var(--text); }
+.bank-accounts .row > * { background: var(--bg); }
+.banks-sum { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 28px; padding: 12px 20px; background: var(--surface); border-top: 2px solid var(--border); }
+.banks-sum dd { align-items: flex-start; }
+
 /* Schmale Fenster */
 @media (max-width: 1180px) {
   .pane { width: 360px; }

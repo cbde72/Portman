@@ -26,7 +26,8 @@ from portman_v10.application.contracts import (
 from portman_v10.domain.values import ExactValue, canonical_decimal
 from portman_v10.application.contracts import AssignCashFlowCategory, CashFlowCategoryInput, CashFlowCategoryRuleInput
 from portman_v10.application.contracts import ClearCashFlowClassificationInput
-from portman_v10.application.depot_totals import combine_holdings_by_instrument, depot_return_totals
+from portman_v10.application.depot_totals import combine_holdings_by_instrument, depot_metric_totals, depot_return_totals
+from portman_v10.application.institution_totals import wealth_by_institution
 from portman_v10.application.contracts import STATEMENT_CASH_HANDLERS, TRANSFER_PAIR_WINDOW_DAYS
 from portman_v10.application.contracts import AssignDocument, DismissDocumentAssignment, ReleaseDocumentAssignments
 from portman_v10.application.contracts import BaseRateInput, FundCharacteristicInput
@@ -3996,6 +3997,74 @@ def create_app(
             branch=branch, commit=commit, profile=profile))
         if partial:
             response.headers["HX-Push-Url"] = url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, requested_depot, pos))
+        return response
+
+    @app.get("/neu/banken")
+    def neu_institutions_page():
+        """Neue Oberfläche (Nutzerauftrag 7. Dezember 2026): Vermögen je Bankinstitut zum Stichtag, aufklappbar mit Konten
+        und Depots, darunter Gesamtvermögen und Cash-Bestand. Summen aus dem Anwendungskern (wealth_by_institution);
+        die Seite formatiert nur. Ohne JavaScript klappen <details> und Formulare ebenso."""
+        today = date.today()
+        as_of, error = parse_as_of(request.args.get("date"), today)
+        step = request.args.get("step", "month")
+        if step not in dict(STEPS):
+            step = "month"
+        move = request.args.get("move")
+        partial = htmx_target() == "institutions-view"
+        if move in {"previous", "next", "today"}:
+            target = today if move == "today" else shift(as_of, step, -1 if move == "previous" else 1)
+            if not partial:
+                return redirect(url_for("neu_institutions_page", date=target.isoformat(), step=step))
+            as_of = target
+        institutions, wealth, cash, data_revision = (), (), (), None
+        try:
+            accounts = tuple(all_accounts())
+            overview = workflow.get_overview(as_of)
+            data_revision = overview.data_revision
+            holdings = cached_depot_holdings(as_of, (), False, False)
+            by_depot = {}
+            for item in holdings.items:
+                by_depot.setdefault(item.account_id, []).append(item)
+            result = wealth_by_institution(accounts, overview, {depot_id: depot_metric_totals(tuple(items))
+                                                                for depot_id, items in by_depot.items()})
+        except ApplicationError as failure:
+            error = error or failure.message
+        else:
+            def balance(value, currency):
+                # Nur negative Stände hervorheben; positive Bestände sind der Normalfall (wie die Übersicht).
+                view = _money_view(value, currency, signed=True)
+                return neu_view.money({**view, "tone": view["tone"] if view["tone"] == "negative" else ""} if view else None)
+
+            def total_views(totals):
+                return tuple({"amount": balance(total.amount, total.currency),
+                              "currency": total.currency, "completeness": total.completeness,
+                              "unavailable_count": total.unavailable_count, "value_count": total.value_count}
+                             for total in totals)
+
+            def account_view(member):
+                account = member.account
+                if account.kind == "position":
+                    url = url_for("neu_depot_holdings_page", date=as_of.isoformat(), step=step, depot=account.account_id)
+                else:
+                    url = url_for("transactions_page", account=[account.account_id], to=as_of.isoformat())
+                return {"account_id": account.account_id, "name": account.name, "kind": account.kind,
+                        "type": SUBTYPE_LABELS.get(account.subtype, account.subtype), "url": url,
+                        "values": tuple({"amount": balance(value.amount, value.currency),
+                                         "currency": value.currency} for value in member.values)}
+            institutions = tuple({"key": f"bank-{index}", "name": item.institution or "Ohne Bankangabe",
+                                  "accounts": tuple(account_view(member) for member in item.accounts),
+                                  "totals": total_views(item.totals)}
+                                 for index, item in enumerate(result.institutions, 1))
+            wealth, cash = total_views(result.wealth), total_views(result.cash)
+        response = make_response(render_template(
+            "neu/_banken_inhalt.html" if partial else "neu/banken.html",
+            as_of_text=neu_view.german_date(as_of), as_of_input=as_of.strftime("%d.%m.%Y"), is_today=as_of == today,
+            step=step, steps=STEPS, institutions=institutions, wealth=wealth, cash=cash, error=error,
+            open_bank=request.args.get("bank", ""), data_revision=data_revision,
+            classic_url=url_for("overview_page", date=as_of.isoformat(), step=step),
+            nav=neu_view.NEU_NAV, active="neu_institutions_page", branch=branch, commit=commit, profile=profile))
+        if partial:
+            response.headers["HX-Push-Url"] = url_for("neu_institutions_page", date=as_of.isoformat(), step=step)
         return response
 
     @app.get("/neu/bestand/position")

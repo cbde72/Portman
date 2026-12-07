@@ -184,6 +184,81 @@ class IncomeReportAfterDocumentTests(unittest.TestCase):
         self.assertEqual(self._cash(event_id), [("24.28", "2026-12-01")])
         self.assertEqual(self._event_day(event_id), "2026-12-01")
 
+    # Nachprüfung N4 (Nutzerentscheidung 7. Dezember 2026): Steuerjahr nach Valuta der Abrechnung, auch wenn die Bank die
+    # Gutschrift erst im Folgejahr bucht.
+    _YEAR_END_INCOME = INCOME.replace("Valuta 30.11.2026", "Valuta 30.12.2026")
+    _YEAR_END_ROW = KUPON.format(wkn="847451", net="+24,28").replace("01.12.2026 02.12.2026", "04.01.2027 04.01.2027")
+
+    def _year_end_report_job(self):
+        source = ("comdirect\nFinanzreport Nr. 12 per 04.01.2027\nGirokonto DE00000000000000000001\n"
+                  f"Alter Saldo 02.12.2026 100,00\n{self._YEAR_END_ROW}\nNeuer Saldo 04.01.2027 124,28")
+        return self._start(source, "report-jahreswechsel.pdf")
+
+    def _add_tax(self, event_id):
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO event_components(component_id,event_id,component_type,amount_decimal,currency,"
+                               "component_subtype) VALUES(?,?,'tax','-6.75','EUR','CAPITAL_GAINS_TAX')", (f"tax-{event_id}", event_id))
+
+    def _tax_years(self, event_id):
+        return [year for year in (2026, 2027)
+                if any(entry.event_id == event_id for entry in self.store.get_tax_year_overview(year).notices)]
+
+    def test_tax_year_follows_value_date_when_report_books_in_next_year_n4(self):
+        """Gutschrift (Valuta 30.12.) zuerst, Report bucht am 04.01.: Vorgang am Banktag, Steuerjahr bleibt 2026;
+        die Rücknahme des Reports stellt den Ausgangszustand her."""
+        job = self._start(self._YEAR_END_INCOME, "income-jahresende.pdf")
+        preview = self.workflow.get_import_preview(job.import_id)
+        self.workflow.resolve_import_item(job.import_id, ConflictDecision(preview.items[0].candidate_id, "accept",
+                                                                          candidate_revision=preview.items[0].revision), preview.revision)
+        event_id, = self.workflow.commit_import(CommitImport(
+            job.import_id, self.workflow.get_import_preview(job.import_id).revision, "income-jahresende")).created_event_ids
+        self._add_tax(event_id)
+        self.assertEqual(self._tax_years(event_id), [2026])
+        report = self._year_end_report_job()
+        self.workflow.commit_import(CommitImport(report.import_id, self.workflow.get_import_preview(report.import_id).revision, "report-jw"))
+        event = self.store.load_event(event_id).event
+        self.assertEqual((event.booking_date, event.value_date), (date(2027, 1, 4), date(2026, 12, 30)))
+        self.assertEqual(self._cash(event_id), [("24.28", "2027-01-04")])
+        self.assertEqual(self._tax_years(event_id), [2026])
+        notice, = (entry for entry in self.store.get_tax_year_overview(2026).notices if entry.event_id == event_id)
+        self.assertEqual(notice.booking_date, date(2026, 12, 30))
+        self._rollback(report.import_id, "report-jw-zurueck")
+        event = self.store.load_event(event_id).event
+        self.assertEqual((event.booking_date, event.value_date), (date(2026, 12, 30), None))
+        self.assertEqual(self._tax_years(event_id), [2026])
+
+    def test_tax_year_follows_value_date_when_income_document_links_to_report_n4(self):
+        """Umgekehrt (V10-120): Report bucht am 04.01., die Gutschrift (Valuta 30.12.) wird Zweitbeleg. Steuerjahr 2026;
+        nach Rücknahme der Gutschrift wieder der Banktag (2027)."""
+        report = self._year_end_report_job()
+        preview = self.workflow.get_import_preview(report.import_id)
+        for item in (value for value in preview.items if value.movements):
+            self.workflow.resolve_import_item(report.import_id, ConflictDecision(item.candidate_id, "accept_unmatched", candidate_revision=item.revision),
+                                              self.workflow.get_import_preview(report.import_id).revision)
+        event_id, = self.workflow.commit_import(CommitImport(
+            report.import_id, self.workflow.get_import_preview(report.import_id).revision, "report-jw")).created_event_ids
+        self._add_tax(event_id)
+        self.assertEqual(self._tax_years(event_id), [2027])
+        income = self._start(self._YEAR_END_INCOME, "income-jahresende.pdf")
+        state = self.workflow.get_import_review_state(income.import_id)
+        self.assertEqual((state.items[0].automatic_action, state.items[0].automatic_target_id), ("link", event_id))
+        self.workflow.commit_import(CommitImport(income.import_id, self.workflow.get_import_preview(income.import_id).revision, "income-jw"))
+        event = self.store.load_event(event_id).event
+        self.assertEqual((event.booking_date, event.value_date), (date(2027, 1, 4), date(2026, 12, 30)))
+        self.assertEqual(self._tax_years(event_id), [2026])
+        self._rollback(income.import_id, "income-jw-zurueck")
+        self.assertIsNone(self.store.load_event(event_id).event.value_date)
+        self.assertEqual(self._tax_years(event_id), [2027])
+
+    def test_value_date_stays_while_copy_of_report_is_active_n4(self):
+        """N1 mit N4: Kopie des Reports belegt auch die Valuta; Rücknahme des ersten Reports lässt sie stehen."""
+        event_id, _income_import = self._book_income()
+        first = self._commit_report()
+        self._commit_report("report-kopie.pdf")
+        self.assertEqual(self.store.load_event(event_id).event.value_date, date(2026, 11, 30))
+        self._rollback(first, "report-1-zurueck")
+        self.assertEqual(self.store.load_event(event_id).event.value_date, date(2026, 11, 30))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2385,6 +2385,7 @@ class TaxMonthTotal:
 @dataclass(frozen=True, slots=True)
 class TaxNoticeEntry:
     event_id: str
+    # Steuertag: Valuta der Abrechnung, sonst Buchungstag (Nachprüfung N4, 7. Dezember 2026).
     booking_date: date
     kind: str
     description: str

@@ -1,0 +1,105 @@
+"""Vermögen je Bankinstitut (Nutzerauftrag 7. Dezember 2026): exakte, währungsgetrennte Summen aus Kernwerten.
+
+Geldkonten zählen mit ihrem Stand laut Bestandsindex (``Overview``), Depots mit dem Kurswert laut Finanzreport
+(``DepotMetricTotal`` „market_value“). Es gilt die Regel der Depotsummen: Fehlt in einer Währung ein Wert, bekommt die
+Gruppe keinen Teilbetrag (unbekannt, nicht 0) und nennt die Anzahl der fehlenden Werte.
+"""
+from dataclasses import dataclass
+from typing import Literal
+
+from portman_v10.application.contracts import Account, DepotMetricTotal, Overview
+from portman_v10.domain.values import ExactValue, sum_decimal_text
+
+NO_INSTITUTION = ""
+
+
+@dataclass(frozen=True, slots=True)
+class AccountValue:
+    """Wert eines Kontos in einer Währung; ``amount`` None = unbekannt. Ohne Währung: Wert im Beleg ohne Währung."""
+    account_id: str
+    kind: Literal["cash", "position"]
+    currency: str | None
+    amount: ExactValue | None
+
+
+@dataclass(frozen=True, slots=True)
+class CurrencyTotal:
+    currency: str | None
+    amount: ExactValue | None
+    value_count: int
+    unavailable_count: int
+
+    @property
+    def completeness(self) -> Literal["complete", "incomplete", "unknown"]:
+        if self.currency is None:
+            return "unknown"
+        return "complete" if self.amount is not None else "incomplete"
+
+
+@dataclass(frozen=True, slots=True)
+class InstitutionAccount:
+    account: Account
+    values: tuple[AccountValue, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class InstitutionTotal:
+    institution: str  # NO_INSTITUTION: Konten ohne Bankangabe
+    accounts: tuple[InstitutionAccount, ...]
+    totals: tuple[CurrencyTotal, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class WealthByInstitution:
+    institutions: tuple[InstitutionTotal, ...]
+    wealth: tuple[CurrencyTotal, ...]  # Gesamtvermögen: Geldkonten und Depots aller Banken
+    cash: tuple[CurrencyTotal, ...]  # davon Geldkonten
+
+
+def currency_totals(values) -> tuple[CurrencyTotal, ...]:
+    """Summe je Währung; eine Währung mit unbekanntem Wert erhält keinen Teilbetrag. Werte ohne Währung bleiben eine
+    eigene, unbekannte Gruppe (nie in eine Währung gemischt)."""
+    groups: dict[str | None, list[AccountValue]] = {}
+    for value in values:
+        groups.setdefault(value.currency or None, []).append(value)
+    totals = []
+    for currency in sorted(groups, key=lambda item: (item is None, item or "")):
+        members = groups[currency]
+        missing = sum(1 for value in members if value.amount is None or currency is None)
+        amount = (ExactValue(sum_decimal_text([value.amount.text for value in members]))
+                  if currency is not None and not missing else None)
+        totals.append(CurrencyTotal(currency, amount, len(members), missing))
+    return tuple(totals)
+
+
+def wealth_by_institution(accounts: tuple[Account, ...], overview: Overview,
+                          depot_totals: dict[str, tuple[DepotMetricTotal, ...]]) -> WealthByInstitution:
+    """Aktive Konten nach Bankinstitut; Geldkonten aus ``overview`` (je Währungszeile), Depots aus ``depot_totals``
+    (Kurswert je Währung, Schlüssel = Depot-ID). Ein Depot ohne Bestand trägt nichts bei; ein Depot mit Bestand, aber
+    ohne Kurswert, ist unbekannt. Ein Geldkonto ohne Stand im Index ist unbekannt in seiner Kontowährung."""
+    cash_lines: dict[str, list] = {}
+    for line in overview.lines:
+        if line.instrument_id is None:
+            cash_lines.setdefault(line.account_id, []).append(line)
+    by_institution: dict[str, list[InstitutionAccount]] = {}
+    for account in accounts:
+        if not account.active:
+            continue
+        if account.kind == "cash":
+            lines = cash_lines.get(account.account_id, ())
+            values = (tuple(AccountValue(account.account_id, "cash", line.currency, line.value) for line in lines)
+                      or (AccountValue(account.account_id, "cash", account.currency, None),))
+        else:
+            values = tuple(AccountValue(account.account_id, "position", total.currency,
+                                        total.amount if total.completeness == "complete" else None)
+                           for total in depot_totals.get(account.account_id, ()) if total.metric == "market_value")
+        institution = (account.institution or "").strip() or NO_INSTITUTION
+        by_institution.setdefault(institution, []).append(InstitutionAccount(account, values))
+    institutions = tuple(
+        InstitutionTotal(name, tuple(sorted(members, key=lambda item: (item.account.kind != "cash",
+                                                                         item.account.name.casefold()))),
+                         currency_totals(value for member in members for value in member.values))
+        for name, members in sorted(by_institution.items(), key=lambda item: (item[0] == NO_INSTITUTION, item[0].casefold())))
+    every_value = tuple(value for institution in institutions for member in institution.accounts for value in member.values)
+    return WealthByInstitution(institutions, currency_totals(every_value),
+                               currency_totals(value for value in every_value if value.kind == "cash"))

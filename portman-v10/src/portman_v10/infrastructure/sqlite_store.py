@@ -3731,6 +3731,10 @@ class SQLiteStore:
                                 connection.execute("UPDATE events SET original_text=?,revision=revision+1 WHERE event_id=?", (origin["previous_value_text"], event_id))
                             else:
                                 connection.execute("UPDATE events SET kind=?,revision=revision+1 WHERE event_id=?", (origin["previous_value_text"], event_id))
+                    elif field == "value_date":
+                        # Nachprüfung N4: Valuta der Ertragsabrechnung geht mit dem Beleg.
+                        connection.execute("UPDATE events SET value_date=?,revision=revision+1 WHERE event_id=? AND value_date IS ?",
+                                           (origin["previous_value_text"], event_id, origin["value_text"]))
                     elif field in {"counterparty", "purpose"}:
                         current_row = connection.execute(f"SELECT {field} FROM events WHERE event_id=?", (event_id,)).fetchone()
                         if current_row and current_row[0] == origin["value_text"]:
@@ -4979,8 +4983,13 @@ class SQLiteStore:
         target_date = date.fromisoformat(target["effective_date"])
         if cash.date == target_date:
             return item
-        return replace(item, movements=tuple(replace(movement, date=target_date) if movement is cash else movement
-                                             for movement in item.movements))
+        from portman_v10.application.contracts import PreviewDate
+
+        # Nachprüfung N4: Die Valuta der Abrechnung bleibt als Datum des Belegs erhalten (Steuerjahr).
+        dates = item.dates if any(value.meaning == "value_date" and value.value for value in item.dates) or cash.date is None \
+            else (*item.dates, PreviewDate(cash.date, "value_date"))
+        return replace(item, dates=dates, movements=tuple(replace(movement, date=target_date) if movement is cash else movement
+                                                          for movement in item.movements))
 
     def find_cash_booking_matches(self, account_id: str, currency: str, amount_text: str, booking_date, days: int = 3):
         """Buchungen mit gleicher Geldposition am Buchungstag (exakt) oder bis zu `days` Tage daneben (nahe); rein lesend."""
@@ -5136,14 +5145,15 @@ class SQLiteStore:
     def _restore_cash_booking(connection, field, contribution) -> None:
         """4.73: Von einer Reportbuchung übernommenen Betrag/Tag zurücksetzen, sofern die Position noch diese Werte trägt."""
         position = connection.execute(
-            "SELECT p.amount_decimal,p.effective_date,p.event_id,e.booking_date FROM positions p "
+            "SELECT p.amount_decimal,p.effective_date,p.event_id,e.booking_date,e.value_date FROM positions p "
             "JOIN events e ON e.event_id=p.event_id WHERE p.position_id=?", (field.split(":", 1)[1],)).fetchone()
         if position is None or not contribution["previous_value_text"]:
             return
         taken_over = json.loads(contribution["value_text"])
-        # Prüfbefund P9: Beiträge vor P9 tragen keinen Buchungstag; dann bleibt der Vorgangstag unberührt.
+        # Prüfbefund P9: Beiträge vor P9 tragen keinen Buchungstag; dann bleibt der Vorgangstag unberührt. Ebenso
+        # Beiträge vor N4 ohne Valuta.
         current = {"amount": position["amount_decimal"], "effective_date": position["effective_date"],
-                   "booking_date": position["booking_date"]}
+                   "booking_date": position["booking_date"], "value_date": position["value_date"]}
         if any(current[key] != value for key, value in taken_over.items()):
             return
         previous = json.loads(contribution["previous_value_text"])
@@ -5151,6 +5161,8 @@ class SQLiteStore:
                            (previous["amount"], previous["effective_date"], field.split(":", 1)[1]))
         if "booking_date" in previous and "booking_date" in taken_over:
             connection.execute("UPDATE events SET booking_date=? WHERE event_id=?", (previous["booking_date"], position["event_id"]))
+        if "value_date" in previous and "value_date" in taken_over:
+            connection.execute("UPDATE events SET value_date=? WHERE event_id=?", (previous["value_date"], position["event_id"]))
 
     @staticmethod
     def _link_cash_booking(connection, import_id, event_id, document_id, position_id, now) -> None:
@@ -5162,10 +5174,10 @@ class SQLiteStore:
                               (event_id, field)).fetchone() is None:
             return
         current = connection.execute(
-            "SELECT p.amount_decimal,p.effective_date,e.booking_date FROM positions p JOIN events e ON e.event_id=p.event_id "
+            "SELECT p.amount_decimal,p.effective_date,e.booking_date,e.value_date FROM positions p JOIN events e ON e.event_id=p.event_id "
             "WHERE p.position_id=?", (position_id,)).fetchone()
         value = json.dumps({"amount": current["amount_decimal"], "effective_date": current["effective_date"],
-                            "booking_date": current["booking_date"]}, sort_keys=True)
+                            "booking_date": current["booking_date"], "value_date": current["value_date"]}, sort_keys=True)
         connection.execute(
             "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) "
             "VALUES(?,?,?,?,'import','event',?,'link',?,?)", (uuid4().hex, import_id, event_id, document_id, field, value, now))
@@ -5195,7 +5207,7 @@ class SQLiteStore:
                 continue
             if row["action"] not in {"set", "create"} or carried_elsewhere(field):
                 continue
-            if field in {"kind", "original_text", "bank_reference", "counterparty", "purpose"}:
+            if field in {"kind", "original_text", "bank_reference", "counterparty", "purpose", "value_date"}:
                 current = connection.execute(f"SELECT {field} FROM events WHERE event_id=?", (event_id,)).fetchone()
                 if current is None or current[0] != row["value_text"]:
                     continue
@@ -5467,7 +5479,8 @@ class SQLiteStore:
              json.dumps(components, sort_keys=True), now))
 
     def get_tax_year_overview(self, tax_year: int, tax_subject_id: str | None = None, limit: int = 500):
-        """V10-129: Steuerjahr nach Buchungstag des Zuflusses; Summen je Bestandteil exakt, fehlende Werte bleiben unbekannt.
+        """V10-129: Steuerjahr nach Valuta der Abrechnung, ohne Valuta nach Buchungstag des Zuflusses (Nachprüfung N4,
+        Nutzerentscheidung 7. Dezember 2026); Summen je Bestandteil exakt, fehlende Werte bleiben unbekannt.
 
         Mit Steuerbezug zählen nur Buchungen mit einer Position auf dessen Konten/Depots und Vorabpauschalen in dessen
         Depots. Summen laufen über alle Treffer; die Einzelliste ist auf `limit` begrenzt (truncated)."""
@@ -5495,9 +5508,10 @@ class SQLiteStore:
                                   + ",".join("?" for _ in account_ids) + "))")
                 params.extend(account_ids)
             events = connection.execute(
-                "SELECT e.event_id,e.booking_date,e.kind,e.original_text FROM events e WHERE e.booking_date BETWEEN ? AND ? "
+                "SELECT e.event_id,COALESCE(e.value_date,e.booking_date) AS tax_day,e.kind,e.original_text FROM events e "
+                "WHERE COALESCE(e.value_date,e.booking_date) BETWEEN ? AND ? "
                 "AND EXISTS (SELECT 1 FROM event_components c WHERE c.event_id=e.event_id AND c.component_type IN ('tax','other'))"
-                + account_clause + " ORDER BY e.booking_date,e.event_id", params).fetchall()
+                + account_clause + " ORDER BY tax_day,e.event_id", params).fetchall()
             totals = {}
             months = {}
             # Nutzerentscheidung 20.11.2026: Steuerbezug ohne Kirchensteuerpflicht → fehlende KiSt gilt als 0 (manuell).
@@ -5539,7 +5553,7 @@ class SQLiteStore:
                     if event_accounts and event_accounts <= no_church_tax_accounts:
                         components = (*components, TaxComponentValue("tax", "CHURCH_TAX", capital_gains_tax.currency,
                                                                      ExactValue("0"), derived=True))
-                month = int(row["booking_date"][5:7])
+                month = int(row["tax_day"][5:7])
                 for value in components:
                     if value.subtype in _TAX_RATE_KINDS:
                         continue
@@ -5553,7 +5567,7 @@ class SQLiteStore:
                         "SELECT DISTINCT account_id FROM positions WHERE event_id=? ORDER BY account_id", (row["event_id"],)))
                     documents = tuple(item[0] for item in connection.execute(
                         "SELECT document_id FROM event_documents WHERE event_id=? ORDER BY source_role DESC,document_id", (row["event_id"],)))
-                    notices.append(TaxNoticeEntry(row["event_id"], date.fromisoformat(row["booking_date"]), row["kind"],
+                    notices.append(TaxNoticeEntry(row["event_id"], date.fromisoformat(row["tax_day"]), row["kind"],
                                                   row["original_text"] or row["kind"], instruments, accounts, documents, components))
             advance_clause, advance_params = "", [tax_year]
             if account_ids is not None:
@@ -5843,7 +5857,7 @@ class SQLiteStore:
                              or (date.fromisoformat(row["booking_date"]) - value_day).days <= 10)
                          and (row["kind"] != "CASH_BOOKING" or net_credit_matches(row["event_id"])))
         rows = connection.execute(
-            "SELECT DISTINCT e.event_id,e.booking_date,e.kind FROM event_instrument_attributions a JOIN events e ON e.event_id=a.event_id "
+            "SELECT DISTINCT e.event_id,e.booking_date,e.value_date,e.kind FROM event_instrument_attributions a JOIN events e ON e.event_id=a.event_id "
             "WHERE a.instrument_id=? AND e.kind IN ('DIVIDEND','INTEREST','DISTRIBUTION','INCOME','CASH_BOOKING') AND e.booking_date BETWEEN ? AND ? "
             f"AND (a.depot_account_id IN ({depot_marks}) OR (a.depot_account_id IS NULL AND ?='cash' "
             "AND EXISTS (SELECT 1 FROM positions p WHERE p.event_id=e.event_id AND p.account_id=? AND p.currency IS NOT NULL))) "
@@ -5854,7 +5868,7 @@ class SQLiteStore:
             (instruments[0], tax_date, latest, *sorted(depot_ids), account["kind"], tax_account_id, *sorted(document_depots)),
         ).fetchall()
         rows = [row for row in rows if row["kind"] != "CASH_BOOKING" or net_credit_matches(row["event_id"])]
-        same_day = tuple(row["event_id"] for row in rows if row["booking_date"] == tax_date)
+        same_day = tuple(row["event_id"] for row in rows if (row["value_date"] or row["booking_date"]) == tax_date)
         return same_day or tuple(row["event_id"] for row in rows)
 
     @staticmethod
@@ -6293,14 +6307,18 @@ class SQLiteStore:
                 cash_row = cash_rows[0]
                 # Prüfbefund P9: auch der Buchungstag des Vorgangs folgt dem Tag der Bank (wie bei V10-120), damit
                 # Listen, Suche und spätere Abgleiche Vorgang und Geldposition am selben Tag sehen.
-                event_day = connection.execute("SELECT booking_date FROM events WHERE event_id=?", (event_id,)).fetchone()[0]
+                event_day, value_day = connection.execute(
+                    "SELECT booking_date,value_date FROM events WHERE event_id=?", (event_id,)).fetchone()
+                # Nachprüfung N4 (Nutzerentscheidung 7. Dezember 2026): Das Steuerjahr folgt der Valuta der Abrechnung.
+                # Ohne belegte Valuta hält ``value_date`` den Tag der Gutschrift fest, bevor der Bankbuchungstag gilt.
+                tax_day = value_day or cash_row["effective_date"]
                 previous = json.dumps({"amount": cash_row["amount_decimal"], "effective_date": cash_row["effective_date"],
-                                       "booking_date": event_day}, sort_keys=True)
+                                       "booking_date": event_day, "value_date": value_day}, sort_keys=True)
                 replacement = json.dumps({"amount": signature[2], "effective_date": signature[5],
-                                          "booking_date": signature[5]}, sort_keys=True)
+                                          "booking_date": signature[5], "value_date": tax_day}, sort_keys=True)
                 connection.execute("UPDATE positions SET amount_decimal=?,effective_date=? WHERE position_id=?",
                                    (signature[2], signature[5], cash_row["position_id"]))
-                connection.execute("UPDATE events SET booking_date=? WHERE event_id=?", (signature[5], event_id))
+                connection.execute("UPDATE events SET booking_date=?,value_date=? WHERE event_id=?", (signature[5], tax_day, event_id))
                 connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) VALUES(?,?,?,?,'import','event',?,'link',?,?)",
                                    (uuid4().hex, import_id, event_id, item.document_id, f"position:{cash_row['position_id']}", signature_json, now))
                 connection.execute(
@@ -6376,6 +6394,22 @@ class SQLiteStore:
             by_signature[signature] = [position_id]
             by_dimension.setdefault(dimension, []).append(signature)
             event_changed = True
+        cash_days = ({value.value for value in item.dates if value.meaning == "value_date" and value.value}
+                     or {movement.date for movement in item.movements if movement.movement_type == "cash" and movement.date})
+        if (item.kind in _INCOME_EVENT_KINDS and (item.plugin_id, item.handler_id) not in STATEMENT_CASH_HANDLERS
+                and len(cash_days) == 1):
+            # Nachprüfung N4 (Nutzerentscheidung 7. Dezember 2026): Die Ertragsabrechnung an einer schon gebuchten
+            # Reportzeile (V10-120) nennt die Valuta; sie bestimmt das Steuerjahr, der Buchungstag der Bank bleibt.
+            # Die Geldbewegung trägt dann schon den Banktag (_align_cash_movement_to_target), die Valuta steht in dates.
+            valuta = next(iter(cash_days)).isoformat()
+            dates = connection.execute("SELECT booking_date,value_date FROM events WHERE event_id=?", (event_id,)).fetchone()
+            if dates["value_date"] is None and dates["booking_date"] != valuta:
+                connection.execute("UPDATE events SET value_date=? WHERE event_id=?", (valuta, event_id))
+                connection.execute(
+                    "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,previous_value_text,value_text,created_at) "
+                    "VALUES(?,?,?,?,'import','event','value_date','set',NULL,?,?)",
+                    (uuid4().hex, import_id, event_id, item.document_id, valuta, now))
+                event_changed = True
         current_text = connection.execute("SELECT original_text FROM events WHERE event_id=?", (event_id,)).fetchone()[0]
         if item.original_text and current_text == item.original_text:
             connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) VALUES(?,?,?,?,'import','event','original_text','link',?,?)",
