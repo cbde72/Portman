@@ -1,9 +1,11 @@
 """Parserauftrag 4.60: Baader-Perioden-Kontoauszug bucht das Verrechnungskonto; die Wertpapierabrechnung ergänzt die
 Kaufbuchung als Zweitbeleg und bringt Stücke und Anschaffungstranche. Synthetische Belege, keine echten Daten."""
+import json
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -645,6 +647,62 @@ class BaaderStatementTest(unittest.TestCase):
         self.assertEqual(self._release(assignment).released_assignment_ids, (assignment.assignment_id,))
         self.assertEqual(self._query("SELECT original_cost_decimal FROM acquisition_lots WHERE account_id=? "
                                      "AND original_quantity_decimal='2'", self.depot.account_id), [(None,)])
+
+    def _two_documents_complete_one_lot(self):
+        """Nachprüfung N2: Beleg A ergänzt nur den Einstand, ein späterer Import B nur die Gebühr derselben Tranche.
+        Einen realistischen Ablauf mit zwei ergänzenden Belegen gibt es nicht; A ist die echte Abrechnung (auf „nur
+        Einstand“ zurückgesetzt), B ein synthetischer zweiter Import mit eigenem Herkunftsbeitrag."""
+        event_id = self._statement_then_manual_quantity()
+        job_a = self._park_and_assign(event_id)
+        lot_id = self._query("SELECT lot_id FROM acquisition_lots WHERE account_id=?", self.depot.account_id)[0][0]
+        unknown, cost_only, both = [None] * 4, ["120", "EUR", None, None], ["120", "EUR", "0.5", "EUR"]
+        import_b = "n2-zweitbeleg"
+        connection = self.store.connect()
+        try:
+            with connection:
+                connection.execute("UPDATE acquisition_lots SET fee_decimal=NULL,fee_currency=NULL WHERE lot_id=?", (lot_id,))
+                connection.execute("UPDATE import_contributions SET previous_value_text=?,value_text=? WHERE import_id=? "
+                                   "AND field_name=?", (json.dumps(unknown), json.dumps(cost_only), job_a.import_id, f"lot_cost:{lot_id}"))
+                connection.execute("INSERT INTO imports(import_id,started_at,status,preview_revision) VALUES(?,?,'committed',1)",
+                                   (import_b, "2999-01-01T00:00:00"))
+                connection.execute(
+                    "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,"
+                    "field_name,action,previous_value_text,value_text,created_at) VALUES(?,?,?,NULL,'import','event',?,'set',?,?,?)",
+                    ("n2-beitrag", import_b, event_id, f"lot_cost:{lot_id}", json.dumps(cost_only), json.dumps(both),
+                     "2999-01-01T00:00:00"))
+                connection.execute("UPDATE acquisition_lots SET fee_decimal='0.5',fee_currency='EUR' WHERE lot_id=?", (lot_id,))
+        finally:
+            connection.close()
+        self.assertEqual(self._lots(), [("2", "120", "EUR", "0.5", "EUR")])
+        return job_a, SimpleNamespace(import_id=import_b)
+
+    def test_rollback_of_both_documents_restores_unknown_in_any_order_n2(self, _link):
+        """Nachprüfung N2: Wird zuerst A zurückgenommen, bleibt die Tranche (B hat sie danach geändert), B rechnet aber
+        nicht mehr mit A's Einstand. Nach Rücknahme von B ist alles wieder „unbekannt“ – wie in der Gegenreihenfolge."""
+        job_a, job_b = self._two_documents_complete_one_lot()
+        self._rollback(job_a)
+        self.assertEqual(self._lots(), [("2", "120", "EUR", "0.5", "EUR")])
+        plan = self.workflow.preview_rollback(RollbackSelection((job_b.import_id,)))
+        change, = plan.cost_basis_changes
+        self.assertTrue(change.endswith(": Einstand 120 EUR, Gebühr 0.5 EUR → Einstand unbekannt, Gebühr unbekannt"), change)
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "zurueck-n2-b"))
+        self.assertEqual(self._lots(), [("2", None, None, None, None)])
+
+    def test_rollback_in_creation_order_reversed_restores_unknown_n2(self, _link):
+        job_a, job_b = self._two_documents_complete_one_lot()
+        self._rollback(job_b)
+        self.assertEqual(self._lots(), [("2", "120", "EUR", None, None)])
+        self._rollback(job_a)
+        self.assertEqual(self._lots(), [("2", None, None, None, None)])
+
+    def test_release_of_first_document_then_rollback_of_second_restores_unknown_n2(self, _link):
+        """Nachprüfung N2 beim Lösen: A wird gelöst (Beitrag entfällt), danach B zurückgenommen."""
+        job_a, job_b = self._two_documents_complete_one_lot()
+        assignment, = self.workflow.list_document_assignments("assigned").items
+        self.assertEqual(self._release(assignment).released_assignment_ids, (assignment.assignment_id,))
+        self.assertEqual(self._lots(), [("2", "120", "EUR", "0.5", "EUR")])
+        self._rollback(job_b)
+        self.assertEqual(self._lots(), [("2", None, None, None, None)])
 
     def test_reimport_after_trade_note_links_purchase_row_p7(self, _link):
         """Prüfbefund P7 (4.60): Die Zeile „Kauf“ ist durch die Wertpapierabrechnung zum Kauf geworden; der Wiederimport

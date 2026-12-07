@@ -6094,19 +6094,29 @@ class SQLiteStore:
         ihre Ergänzung, weil jeder Beitrag nur seine eigene Änderung zurücknimmt.
 
         Prüfbefund P1: Eine weiterverwendete Tranche bleibt unverändert (die Rücknahmeplanung sperrt diesen Fall bereits
-        über ``_lot_cost_rollback_blockers``)."""
+        über ``_lot_cost_rollback_blockers``).
+
+        Nachprüfung N2 (7. Dezember 2026): Hat ein späterer Beleg die Tranche auf dem Ergebnis dieses Beitrags weiter
+        ergänzt, bleibt die Tranche stehen, aber der spätere Beitrag setzt bei seiner Rücknahme auf den Stand vor
+        diesem Beitrag zurück. So hängt das Ergebnis nicht von der Reihenfolge ab, in der beide Belege gehen."""
         lot_id = field.split(":", 1)[1]
-        if SQLiteStore._lot_in_use(connection, lot_id):
-            return
+        in_use = SQLiteStore._lot_in_use(connection, lot_id)
         for origin in sorted(contributions, key=lambda row: (row["created_at"], row["contribution_id"]), reverse=True):
             if origin["action"] != "set" or origin["value_text"] is None:
                 continue
+            previous_text = origin["previous_value_text"] or json.dumps([None, None, None, None])
             lot = connection.execute("SELECT original_cost_decimal,cost_currency,fee_decimal,fee_currency FROM acquisition_lots "
                                      "WHERE lot_id=?", (lot_id,)).fetchone()
             if lot and json.dumps(list(lot)) == origin["value_text"]:
-                previous = json.loads(origin["previous_value_text"]) if origin["previous_value_text"] else [None, None, None, None]
-                connection.execute("UPDATE acquisition_lots SET original_cost_decimal=?,cost_currency=?,fee_decimal=?,"
-                                   "fee_currency=? WHERE lot_id=?", (*previous, lot_id))
+                if not in_use:
+                    connection.execute("UPDATE acquisition_lots SET original_cost_decimal=?,cost_currency=?,fee_decimal=?,"
+                                       "fee_currency=? WHERE lot_id=?", (*json.loads(previous_text), lot_id))
+                continue
+            connection.execute(
+                "UPDATE import_contributions SET previous_value_text=? WHERE field_name=? AND action='set' "
+                "AND previous_value_text=? AND contribution_id<>? AND (created_at>? OR (created_at=? AND contribution_id>?))",
+                (previous_text, field, origin["value_text"], origin["contribution_id"], origin["created_at"],
+                 origin["created_at"], origin["contribution_id"]))
 
     def _complete_existing_purchase_lot(self, connection, item, event_id, import_id, position_id, now):
         """Befund 3. Dezember 2026: Ein Kauf-Zweitbeleg trifft eine schon vorhandene gleiche Stückposition (z. B. von Hand
