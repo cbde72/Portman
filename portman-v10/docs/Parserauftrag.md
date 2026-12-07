@@ -1220,6 +1220,30 @@ comdirect (`plugins/comdirect.py`, Depotpositionen des Finanzreports): Der Parse
 
 **V10-Stand (7. Dezember 2026, nicht committet):** Pin 0.45.0. `_statement_cash_events` stellt den Vorgangstext nicht mehr vor einen Zweck, der schon mit ihm beginnt (sonst „Anlage … vom – Anlage … vom ‹Laufzeit›“). Test `test_pbb_festgeld_statement_with_full_iban_label_is_assigned_and_booked_once_4_77`. Probe mit dem echten Auszug (Wegwerfdatenbank, Festgeldkonto mit der IBAN im Kontext „pbb direkt“): beide Anlagen dem Konto zugeordnet, Saldo zum Auszugsende stimmt. Zwei gleich lautende Anlagen desselben Tages ohne Bankreferenz meldet V10 als mögliche Dubletten; sie sind je einzeln mit „Ohne Treffer übernehmen“ zu bestätigen. **Nicht geschehen:** Import ins Arbeitsprofil, Browser-Nutzerprüfung, unabhängige Prüfung, Commit.
 
+### 4.78 comdirect-Finanzreport: Kurs in Fremdwährung liefern (Nutzerauftrag 7. Dezember 2026)
+
+**Anlass:** In `/neu/bestand` fehlen bei US-notierten Fonds aus dem comdirect-Depot Kurs und Kursdatum. Der Finanzreport druckt in der Positionszeile „‹Stück› ‹Kurs› USD ‹Kurswert EUR›“; seit 4.75 liefert der Parser den Kurs nur bei EUR. Der Kurswert in EUR ist belegt.
+
+**Änderung `comdirect.finanzreport` / `finanzreport`:** Druckt die Positionszeile eine dreistellige Währung hinter dem Kurs, wird der Kurs mit dieser `price_currency` geliefert (Fundstelle wie der Kurs), auch wenn sie nicht EUR ist. Ohne gedruckte Währung bleibt es bei der bisherigen Regel (nur ein Nullkurs). Kurswert, Kaufwert und G/V bleiben EUR laut Spaltenkopf; keine Umrechnung, kein Abgleich Stück × Kurs gegen den EUR-Kurswert.
+
+**Tests synthetisch:** USD-Position liefert Kurs 10,00 mit `price_currency` USD; EUR-Position unverändert; Korpusvergleich: nur Kurs/Kurswährung von Fremdwährungspositionen neu.
+
+**V10:** Pin auf die neue Version; die Bestandsseite zeigt den Kurs mit Währung und das Kursdatum. Keine Kernänderung (Kurswährung wird seit 4.75 übernommen).
+
+**Lieferung Parser 0.46.0 (7. Dezember 2026, lokal, nicht committet):** wie oben, Plugin-Version 3.1. Korpus 725 Finanzreports: geändert nur Kurs/Kurswährung von 1665 Positionen (USD 1494, CHF 108, JPY 63). Parsersuite 621 bestanden. **V10:** Pin 0.46.0. Bereits importierte Reports behalten ihren gespeicherten Stand; die Kurse erscheinen erst nach erneuter Auswertung bzw. erneutem Import der Reports. **Nicht geschehen:** Neuauswertung im Arbeitsprofil, Nutzerprüfung, Commit.
+
+### 4.79 FNZ-Umsatzabrechnung: Devisenkurs der Ausschüttung liefern (Nutzerauftrag 7. Dezember 2026)
+
+**Anlass:** V10 legt seit 7. Dezember 2026 für VL-Käufe (EUR) und wiederangelegte Fondserträge Tranchen an. Die Wiederanlage ist nur in Fondswährung belegt (z. B. USD); ohne EUR-Wert bleibt der FIFO-Einstand eines FNZ-Fonds mit gemischten Tranchenwährungen unbekannt, die Bestandsseite zeigt keinen Kaufkurs. Der Ausschüttungsabschnitt druckt in der Steuertabelle „Kapitalertragsteuer | Solidaritätszuschlag | Kirchensteuer | Devisenkurs | abzgl. Steuern“ den Devisenkurs der Ausschüttung (Fondswährung je EUR). Der Parser liest ihn bereits (`TAX_COMPONENTS`, Gruppe `fx`) und rechnet damit die EUR-Steuern in Fondswährung um, gibt ihn aber nicht aus.
+
+**Änderung `fnz.finvesto` / `umsatzabrechnung`:** Hat ein `DIVIDEND` die Steuertabelle mit Devisenkurs und ist die Steuerwährung nicht EUR, erhält das Ereignis genau einen `ExchangeRate`: Basis EUR, Kurswährung = Währung der Tabelle (`currency`), `rate` = gedruckter Devisenkurs, `rate_date` unbekannt (der Beleg nennt kein Kursdatum), Fundstelle = Steuertabelle. Ohne Steuertabelle (nur „abzgl. Steuern“), bei EUR oder nicht positivem Kurs: kein Kurs. Wiederanlage, Kauf und Verkauf unverändert (Kauf und Verkauf tragen ihren Kurs weiter im Trade).
+
+**Tests synthetisch:** USD-Ausschüttung mit Steuertabelle liefert EUR/USD mit dem gedruckten Kurs und Fundstelle; Ausschüttung ohne Steuertabelle liefert keinen Kurs; Steuerkomponenten unverändert.
+
+**V10:** Pin auf die neue Version. Die Tranche der Wiederanlage nimmt den EUR-Wert „Wiederanlagebetrag ÷ Devisenkurs der Ausschüttung“, auf Cent gerundet (kaufmännisch, wie die Steuerkomponenten des Parsers); Kurs und Währungspaar müssen zur Wiederanlagewährung passen. Ohne Kurs bleibt die Tranche in Fondswährung. Bestehende Profile brauchen eine Neuauswertung der FNZ-Belege.
+
+**Lieferung Parser 0.47.0 (7. Dezember 2026, lokal, nicht committet):** wie oben, Plugin-Version 2.2, Parsersuite 622 bestanden. **V10:** Pin 0.47.0, `SQLiteStore._reinvestment_in_eur`, Test `test_reinvestment_with_printed_distribution_rate_gets_eur_lot`. **Probe** (89 echte FNZ-Umsatzabrechnungen, Scratch-Datenbank): nur 3 von 20 Wiederanlagen haben einen gedruckten Devisenkurs (Ausschüttungen mit Steuerabzug) und erhalten eine EUR-Tranche; 17 bleiben in USD, der FIFO-Einstand des Fonds bleibt deshalb unbekannt. Wiederanlagen ohne gedruckten Kurs: EZB-Referenzkurs am Kursdatum (Nutzerentscheidung 7. Dezember 2026, V10-seitig, siehe TASKS.md). **Offen:** Neuauswertung im Arbeitsprofil, Nutzerprüfung, Commit.
+
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 
 Nach Auswahl eines konkreten Kandidaten:

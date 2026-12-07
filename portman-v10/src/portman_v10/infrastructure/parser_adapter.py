@@ -427,8 +427,9 @@ class PortmanParserAdapter:
         validation_issues = tuple(validate_parsed_document(result))
         issues = tuple(dict.fromkeys((*result.issues, *validation_issues)))
         fnz_sale_accounts: dict[str, str] = {}
+        fnz_reinvestment_trades: dict[str, tuple] = {}
         if handler_key == ("fnz.finvesto", "umsatzabrechnung"):
-            result, fnz_sale_accounts = self._fnz_v10_events(result, issues)
+            result, fnz_sale_accounts, fnz_reinvestment_trades = self._fnz_v10_events(result, issues)
         elif handler_key in V10_STATEMENT_AS_CASH_HANDLERS:
             result = self._statement_cash_events(result)
         evidence_by_id = {item.evidence_id: item for item in result.evidence}
@@ -489,6 +490,15 @@ class PortmanParserAdapter:
                                        default_cash_account=fnz_sale_accounts.get(event.event_id))
             # V10-170: FNZ-Ausschüttung mit Wiederanlage ist ein belegter Ertrag mit Stückzugang ohne Geldposition.
             fnz_reinvested_income = handler_key == ("fnz.finvesto", "umsatzabrechnung") and event.kind == "DIVIDEND"
+            if fnz_reinvested_income and event.event_id in fnz_reinvestment_trades:
+                # Wiederanlagebetrag laut Abrechnung (Kurswert und Zahlungsbetrag) als reines Belegdetail: Grundlage der
+                # Anschaffungstranche der wiederangelegten Stücke, kein Buchungsbestandteil des Ertrags.
+                item = replace(item, components=(*item.components, *(
+                    PreviewComponent("trade_detail", field_name, _exact(_value(getattr(trade, field_name))),
+                                     _value(getattr(trade, "price_currency" if field_name == "market_value" else "settlement_currency")),
+                                     "printed_detail", False, source_evidence_ids=tuple(trade.evidence_ids))
+                    for trade in fnz_reinvestment_trades[event.event_id] for field_name in ("market_value", "settlement_amount"))))
+                item = self._fnz_reinvestment_ecb_rate(item, event, fnz_reinvestment_trades[event.event_id])
             tax_quantity_gap = bool(event.tax_events and event.security_movements and not event.cash_movements
                                     and not saldo_neutral_tax and not fnz_reinvested_income)
             if tax_quantity_gap:
@@ -1278,6 +1288,28 @@ class PortmanParserAdapter:
                                   purpose_evidence_ids=tuple(dict.fromkeys((*event.evidence_ids[:1], *event.purpose_evidence_ids)))))
         return replace(result, events=tuple(events))
 
+    def _fnz_reinvestment_ecb_rate(self, item, event, trades):
+        """Nutzerentscheidung 7. Dezember 2026: Wiederanlage in Fremdwährung ohne gedruckten Devisenkurs der Ausschüttung
+        (4.79) wird zum EZB-Referenzkurs am Kursdatum der Wiederanlage bzw. am letzten Veröffentlichungstag davor bewertet.
+        Der Kurs ist ein Referenzkurs, kein Transaktionskurs; er steht als Belegdetail mit Kursdatum in der Vorschau."""
+        currencies = {_value(trade.settlement_currency) for trade in trades}
+        days = {_value(trade.trade_date) for trade in trades}
+        if len(trades) != 1 or len(currencies) != 1 or len(days) != 1:
+            return item
+        (currency,), (day,) = currencies, days
+        if not isinstance(currency, str) or currency == "EUR" or not isinstance(day, date):
+            return item
+        if any(_value(rate.base_currency) == "EUR" and _value(rate.quote_currency) == currency
+               for rate in getattr(event, "exchange_rates", ())):
+            return item
+        found = self.ecb_rate_cache.latest_reference_rate(currency, day)
+        if found is None:
+            return item
+        rate, rate_day = found
+        return replace(item, components=(*item.components, PreviewComponent(
+            "exchange_rate", "ecb_reference_rate", _exact(rate), None, "explanatory", False,
+            rate_base_currency="EUR", rate_quote_currency=currency, rate_as_of=rate_day, rate_type="ECB_REFERENCE")))
+
     def _fnz_v10_events(self, result, issues):
         """V10-170 (Nutzerentscheidungen 16. November 2026) für das FNZ-VL-Depot, nur auf belegte Parserangaben gestützt:
 
@@ -1296,7 +1328,7 @@ class PortmanParserAdapter:
                                                           str(depot_number)) if depot_number else ()
             if len(matches) == 1:
                 reference_account = self.store.get_account(matches[0]).reference_account_id
-        events, sale_accounts, merged = [], {}, set()
+        events, sale_accounts, reinvestment_trades, merged = [], {}, {}, set()
 
         def route(movement):
             return str(_value(getattr(movement, "settlement_route", None)) or "")
@@ -1332,9 +1364,10 @@ class PortmanParserAdapter:
                                                                         *partner.security_identity_evidence_ids))),
                 ))
                 merged.add(partner.event_id)
+                reinvestment_trades[event.event_id] = tuple(partner.trades)
                 continue
             events.append(event)
-        return replace(result, events=tuple(events)), sale_accounts
+        return replace(result, events=tuple(events)), sale_accounts, reinvestment_trades
 
     def _event_preview(self, document_id, name, detection, result, event, evidence_by_id, warnings, account_hint,
                        preparation_version, check_exchange_rates=False, default_cash_account=None):

@@ -373,12 +373,16 @@ class NeuBestandPageTests(unittest.TestCase):
             "",
         ])
 
-        # Alle Depots: jede angezeigte Zeile; fehlender Kaufwert und Kurs bleiben leer, nicht 0.
+        # Alle Depots: jede angezeigte Zeile. Nutzerentscheidung 7. Dezember 2026: fehlende Zahlen (Kaufwert, Kurs,
+        # unbekannte Stückzahl) stehen im Export als „0.0“, die Währung bleibt dann leer.
         response, core = self._get("/neu/bestand/export.csv?date=2026-03-31")
         self.assertEqual(core.call_args.args[1], ())
         lines = response.get_data().decode("utf-8")[1:].split("\r\n")
         self.assertEqual(len(lines), 4)
-        self.assertIn("LU0000000001;;Rentenfonds;2;;;;", lines)
+        self.assertIn("LU0000000001;;Rentenfonds;2;0.0;;0.0;", lines)
+        self.items = (self.items[0], replace(self.items[1], current_quantity=None, report_quantity=None, status="unknown"))
+        response, _core = self._get("/neu/bestand/export.csv?date=2026-03-31")
+        self.assertIn("LU0000000001;;Rentenfonds;0.0;0.0;;0.0;", response.get_data().decode("utf-8").split("\r\n"))
         self.assertIn("DE0008474511;847451;Indexfonds;3.5;3500;EUR;1200.0714;EUR", lines)
 
         response, _core = self._get("/neu/bestand/export.csv?date=2026-03-31&depot=unbekannt")

@@ -26,6 +26,13 @@ def _csv(*observations: tuple[str, str], observation_date: str = "2026-07-01") -
     return "\n".join(rows)
 
 
+def _series(*observations: tuple[str, str], currency: str = "USD") -> str:
+    """USD-Zeitreihe mit mehreren Beobachtungstagen."""
+    rows = ["KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE"]
+    rows.extend(f"D.{currency}.EUR.SP00.A,D,{currency},EUR,SP00,A,{day},{value}" for day, value in observations)
+    return "\n".join(rows)
+
+
 class EcbReferenceRateTests(unittest.TestCase):
     def test_exact_two_percent_boundary_is_within_tolerance_and_cached(self):
         requests = []
@@ -82,6 +89,33 @@ class EcbReferenceRateTests(unittest.TestCase):
         self.assertEqual(cache.compare("EUR", "USD", date(2026, 7, 1), Decimal("1.1")).status, "unavailable")
         self.assertEqual(cache.compare("EUR", "EUR", date(2026, 7, 1), Decimal("1")).status, "unavailable")
         self.assertEqual(len(calls), 1)
+
+    def test_latest_reference_rate_falls_back_to_last_publication_day_and_is_cached(self):
+        requests = []
+
+        def opener(request, timeout):
+            requests.append(request.full_url)
+            return _Response(_series(("2026-09-17", "1.1500"), ("2026-09-18", "1.1600")))
+
+        cache = EcbReferenceRateCache(opener=opener)
+        # Sonntag 20.09.2026: letzter Referenzkurs vom Freitag.
+        self.assertEqual(cache.latest_reference_rate("usd", date(2026, 9, 20)), (Decimal("1.1600"), date(2026, 9, 18)))
+        self.assertEqual(cache.latest_reference_rate("USD", date(2026, 9, 20)), (Decimal("1.1600"), date(2026, 9, 18)))
+        self.assertEqual(len(requests), 1)
+        self.assertIn("D.USD.EUR.SP00.A", requests[0])
+        self.assertIn("startPeriod=2026-09-13", requests[0])
+
+    def test_latest_reference_rate_is_unknown_on_failure_ambiguity_or_euro(self):
+        def failing(*_args, **_kwargs):
+            raise URLError("offline")
+
+        pauses = []
+        self.assertIsNone(EcbReferenceRateCache(opener=failing, pause=pauses.append).latest_reference_rate("USD", date(2026, 9, 20)))
+        self.assertEqual(pauses, [1.0, 2.0])
+        ambiguous = _series(("2026-09-18", "1.1"), ("2026-09-18", "1.2"))
+        self.assertIsNone(EcbReferenceRateCache(opener=lambda *_a, **_k: _Response(ambiguous)).latest_reference_rate("USD", date(2026, 9, 20)))
+        self.assertIsNone(EcbReferenceRateCache(opener=lambda *_a, **_k: _Response(_csv())).latest_reference_rate("USD", date(2026, 9, 20)))
+        self.assertIsNone(EcbReferenceRateCache(opener=failing, pause=pauses.append).latest_reference_rate("EUR", date(2026, 9, 20)))
 
 
 if __name__ == "__main__":

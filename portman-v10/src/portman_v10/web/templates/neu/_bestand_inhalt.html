@@ -37,7 +37,7 @@
           <dl>
             <dt>Kurswert</dt><dd>Laut verfügbarem Finanzreport zum Bestand; fehlt er, steht „–“ (unbekannt, nicht 0). Summen nennen fehlende Positionen.</dd>
             <dt>berechnet</dt><dd>Bestand des letzten Reports plus spätere Stückbuchungen; die Buchungen stehen im Detailbereich.</dd>
-            <dt>Kaufkurs</dt><dd>Kaufkurs (Bank): belegter oder aus Kaufwert und Stückzahl berechneter Einstandskurs je Stück.</dd>
+            <dt>Kaufkurs</dt><dd>Kaufkurs (Bank): belegter oder aus Kaufwert und Stückzahl berechneter Einstandskurs je Stück. Ohne Kaufwert im Report: FIFO-Einstand der gebuchten Käufe („aus Buchungen“).</dd>
             <dt>Kurs, Kursdatum</dt><dd>Bewertungskurs je Stück und dessen Datum laut Report (ohne Uhrzeit, der Report nennt keine).</dd>
             <dt>Entwicklung</dt><dd>In % = Wertentwicklung ÷ Kaufwert laut Report, darunter der Betrag.</dd>
             <dt>≈</dt><dd>Gerundete Anzeige; der exakte Wert steht im Tooltip.</dd>
@@ -102,6 +102,7 @@
             <td class="r" data-label="Stücke" data-sort-value="{{ row.quantity_sort }}"><span class="num{% if not row.quantity_known %} unknown{% endif %}">{{ row.quantity if row.quantity_known else "unbekannt" }}</span>
               {% if row.status_code != "reported" %}<span class="sub" title="Stand des Reports: {{ row.report_as_of }}">{{ row.status }}</span>{% endif %}</td>
             <td class="r" data-label="Kaufwert" data-sort-value="{{ row.purchase_value.sort if row.purchase_value else '' }}">{{ amount(row.purchase_value) }}
+              {% if row.purchase_from_bookings %}<span class="sub" title="Kein Kaufwert im Report: FIFO-Einstand der gebuchten Käufe">aus Buchungen (FIFO)</span>{% endif %}
               <span class="sub" title="Kaufkurs (Bank): Einstandskurs je Stück">Kaufkurs {{ amount(row.entry_price) }}</span>
               {% if row.entry_price and row.entry_price_source %}<span class="sub">{{ "Beleg" if row.entry_price_source == "reported" else "berechnet" }}</span>{% endif %}
               {% if row.entry_basis %}<span class="sub">{% if row.entry_document_url %}<a href="{{ row.entry_document_url }}">{{ row.entry_basis }}</a>{% else %}{{ row.entry_basis }}{% endif %}</span>{% endif %}

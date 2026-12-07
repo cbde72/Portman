@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import date, timedelta
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from importlib.resources import files
 from hashlib import sha256
 import getpass
@@ -156,10 +156,20 @@ _PURCHASE_LOT_KEYS = frozenset({("user.comdirect-ertraege", "wertpapierkauf", "B
                                 # 4.60: Baader-Kauf als Zweitbeleg der Buchung im Perioden-Kontoauszug.
                                 ("baader.pdf", "wertpapierabrechnung", "BUY"),
                                 # 4.70: Kryptokauf als Zweitbeleg der Buchung „Krypto Kauf“ im Perioden-Kontoauszug.
-                                ("baader.pdf", "kryptoabrechnung", "BUY")})
+                                ("baader.pdf", "kryptoabrechnung", "BUY"),
+                                # FNZ-VL-Depot (V10-170): Kauf per Überweisung von außen und wiederangelegter Fondsertrag,
+                                # beide ohne V10-Geldposition; Einstand aus dem belegten Zahlungsbetrag.
+                                ("fnz.finvesto", "umsatzabrechnung", "BUY"), ("fnz.finvesto", "umsatzabrechnung", "DIVIDEND")})
+# Käufe ohne V10-Geldposition: Der belegte Zahlungsbetrag der Abrechnung gilt als Belastung der Tranche.
+_PRINTED_SETTLEMENT_LOT_KEYS = frozenset({("fnz.finvesto", "umsatzabrechnung", "BUY"),
+                                          ("fnz.finvesto", "umsatzabrechnung", "DIVIDEND")})
 # Prüfbefund H1 (25. November 2026): Verkäufe, die Tranchen FIFO verbrauchen – auch als Zweitbeleg der Kontobuchung.
 _SALE_LOT_KEYS = frozenset({("user.comdirect-ertraege", "wertpapierverkauf", "SELL"), ("user.ing-wertpapiere", "verkauf", "SELL"),
-                            ("baader.pdf", "wertpapierabrechnung", "SELL")})
+                            ("baader.pdf", "wertpapierabrechnung", "SELL"),
+                            # FNZ-VL-Depot (Nutzerauftrag 7. Dezember 2026): Gutschrift auf dem Referenzkonto des Depots.
+                            ("fnz.finvesto", "umsatzabrechnung", "SELL")})
+# Verkäufe, deren Gutschrift auf einem anderen Konto als dem Depot liegt: Erlös = einzige positive Geldposition des Belegs.
+_REFERENCE_CREDIT_SALE_KEYS = frozenset({("fnz.finvesto", "umsatzabrechnung", "SELL")})
 _PURCHASE_DOCUMENT_KEYS = {("user.comdirect-ertraege", "wertpapierkauf", "BUY"), ("user.comdirect-ertraege", "wertpapierverkauf", "SELL"),
                            # V10-138: ING-Abrechnung ↔ Girokontoauszug („WP-ABRECHNUNG … ISIN …“).
                            ("user.ing-wertpapiere", "kauf", "BUY"), ("user.ing-wertpapiere", "verkauf", "SELL"),
@@ -848,7 +858,8 @@ class SQLiteStore:
                 by_date.setdefault(row["effective_date"], {"openings": [], "positions": [], "reports": []})["openings"].append(row)
             for row in reports:
                 by_date.setdefault(row["as_of"], {"openings": [], "positions": [], "reports": []})["reports"].append(row)
-            running, known, complete = "0", False, True
+            # Wie _refresh_balance_index_assets: Kryptokonto ohne Report gilt ab der ersten Stückbuchung als bekannt.
+            running, known, complete = "0", SQLiteStore._bookings_anchor_bestand(connection, account_id, instrument_id, reports), True
             for day in sorted(by_date):
                 opening_rows = by_date[day]["openings"]
                 position_rows = by_date[day]["positions"]
@@ -4143,6 +4154,10 @@ class SQLiteStore:
             persisted_positions.append((movement, position_id))
             if (item.plugin_id, item.handler_id, item.kind) in _SALE_LOT_KEYS and movement.movement_type == "quantity":
                 cash = next((value for value in item.movements if value.movement_type == "cash" and value.account_id == movement.account_id and value.currency), None)
+                if cash is None and (item.plugin_id, item.handler_id, item.kind) in _REFERENCE_CREDIT_SALE_KEYS:
+                    credits = [value for value in item.movements if value.movement_type == "cash" and value.currency
+                               and value.amount is not None and compare_decimal_text(value.amount.text, "0") > 0]
+                    cash = credits[0] if len(credits) == 1 else None
                 proceeds_text, proceeds_currency = (cash.amount.text, cash.currency) if cash else _zero_total_proceeds(item)
                 self._allocate_sale_lots(connection, event_id, position_id, movement.account_id, movement.instrument_id,
                                          movement.amount.text, proceeds_text, proceeds_currency)
@@ -4158,8 +4173,10 @@ class SQLiteStore:
                 # damit spätere Verkäufe die gekauften Stücke FIFO verbrauchen.
                 quantity, origin_position_id = quantities[0]
                 cash = cash_positions[0] if len(cash_positions) == 1 else None
-                self._insert_purchase_lot(connection, item, quantity, origin_position_id,
-                                          cash.amount.text if cash else None, cash.currency if cash else None)
+                charge_text, charge_currency = (cash.amount.text, cash.currency) if cash else (None, None)
+                if not cash_positions and (item.plugin_id, item.handler_id, item.kind) in _PRINTED_SETTLEMENT_LOT_KEYS:
+                    charge_text, charge_currency = self._printed_settlement_charge(item)
+                self._insert_purchase_lot(connection, item, quantity, origin_position_id, charge_text, charge_currency)
         for component in item.components:
             component_type = _financial_component_type(item, component)
             if component_type is None:
@@ -6001,6 +6018,119 @@ class SQLiteStore:
         except ApplicationError:
             return False
 
+    def backfill_printed_settlement_lots(self, connection, document_id: str, items) -> dict[str, int]:
+        """Nachauswertung: fehlende Tranchen für schon gebuchte Käufe ohne V10-Geldposition (FNZ-VL-Kauf, Wiederanlage)
+        nachtragen – gleiche Regel wie bei der Übernahme (``_printed_settlement_charge``, ``_purchase_lot_cost``,
+        ``_reinvestment_in_eur``). Nur Ereignisse dieses Belegs mit genau einer Stückzugangsposition und ohne Tranche; die
+        Tranche hängt an der Position und verschwindet mit ihrer Rücknahme. Vorhandene Tranchen bleiben unverändert."""
+        from types import SimpleNamespace
+
+        counts: dict[str, int] = {}
+        for item in items:
+            if (item.plugin_id, item.handler_id, item.kind) not in _PRINTED_SETTLEMENT_LOT_KEYS:
+                continue
+            events = connection.execute(
+                "SELECT ed.event_id FROM event_documents ed JOIN events e ON e.event_id=ed.event_id "
+                "WHERE ed.document_id=? AND ed.page_or_entry=? AND e.kind=?",
+                (document_id, item.candidate_id, item.kind)).fetchall()
+            if len(events) != 1:
+                continue
+            event_id = events[0][0]
+            positions = connection.execute(
+                "SELECT position_id,account_id,instrument_id,quantity_decimal,amount_decimal,effective_date FROM positions "
+                "WHERE event_id=?", (event_id,)).fetchall()
+            held = [row for row in positions if row["instrument_id"] is not None]
+            if (len(held) != 1 or len(held) != len(positions) or held[0]["quantity_decimal"] is None
+                    or compare_decimal_text(held[0]["quantity_decimal"], "0") <= 0):
+                counts["Tranche nachtragen: Buchung nicht eindeutig"] = counts.get("Tranche nachtragen: Buchung nicht eindeutig", 0) + 1
+                continue
+            if connection.execute("SELECT 1 FROM acquisition_lots l JOIN positions p ON p.position_id=l.origin_position_id "
+                                  "WHERE p.event_id=? LIMIT 1", (event_id,)).fetchone():
+                continue
+            row = held[0]
+            quantity = SimpleNamespace(instrument_id=row["instrument_id"], account_id=row["account_id"],
+                                       amount=ExactValue(row["quantity_decimal"]),
+                                       date=date.fromisoformat(row["effective_date"]) if row["effective_date"] else None)
+            charge_text, charge_currency = self._printed_settlement_charge(item)
+            self._insert_purchase_lot(connection, item, quantity, row["position_id"], charge_text, charge_currency)
+            counts["Tranchen nachgetragen"] = counts.get("Tranchen nachgetragen", 0) + 1
+        if counts.get("Tranchen nachgetragen"):
+            self._bump_metadata_revision(connection)
+        return counts
+
+    def backfill_reference_credit_sales(self, connection, document_id: str, items) -> dict[str, int]:
+        """Nachauswertung: schon gebuchte FNZ-Verkäufe ohne FIFO-Zuordnung (weder Zuordnung noch Prüfvermerk) den
+        Tranchen zuordnen – gleiche Regel wie bei der Übernahme (Erlös = einzige Gutschrift der Buchung). Aufruf nach
+        allen Kauftranchen des Laufs; die Zuordnung hängt an der Verkaufsposition und verschwindet mit ihrer Rücknahme."""
+        counts: dict[str, int] = {}
+        for item in items:
+            if (item.plugin_id, item.handler_id, item.kind) not in _REFERENCE_CREDIT_SALE_KEYS:
+                continue
+            events = connection.execute(
+                "SELECT ed.event_id FROM event_documents ed JOIN events e ON e.event_id=ed.event_id "
+                "WHERE ed.document_id=? AND ed.page_or_entry=? AND e.kind=?",
+                (document_id, item.candidate_id, item.kind)).fetchall()
+            if len(events) != 1:
+                continue
+            event_id = events[0][0]
+            positions = connection.execute(
+                "SELECT position_id,account_id,instrument_id,quantity_decimal,amount_decimal,currency FROM positions WHERE event_id=?",
+                (event_id,)).fetchall()
+            held = [row for row in positions if row["instrument_id"] is not None]
+            credits = [row for row in positions if row["instrument_id"] is None and row["amount_decimal"] is not None
+                       and compare_decimal_text(row["amount_decimal"], "0") > 0 and row["currency"]]
+            if (len(held) != 1 or held[0]["quantity_decimal"] is None
+                    or compare_decimal_text(held[0]["quantity_decimal"], "0") >= 0):
+                continue
+            row = held[0]
+            if connection.execute("SELECT 1 FROM sale_lot_allocations WHERE position_id=? UNION ALL "
+                                  "SELECT 1 FROM sale_lot_reviews WHERE position_id=? LIMIT 1",
+                                  (row["position_id"], row["position_id"])).fetchone():
+                continue
+            credit = credits[0] if len(credits) == 1 else None
+            self._allocate_sale_lots(connection, event_id, row["position_id"], row["account_id"], row["instrument_id"],
+                                     row["quantity_decimal"], credit["amount_decimal"] if credit else None,
+                                     credit["currency"] if credit else None)
+            counts["Verkäufe FIFO zugeordnet"] = counts.get("Verkäufe FIFO zugeordnet", 0) + 1
+        if counts:
+            self._bump_metadata_revision(connection)
+        return counts
+
+    @staticmethod
+    def _printed_settlement_charge(item):
+        """Belegter Zahlungsbetrag (genau ein positiver ``settlement_amount`` mit Währung) als Belastungstext, sonst
+        (None, None). Nur für Käufe ohne V10-Geldposition (FNZ-VL-Kauf, Wiederanlage); die Gebührenregel von
+        ``_purchase_lot_cost`` gilt unverändert."""
+        printed = [component for component in item.components
+                   if component.category == "trade_detail" and component.kind == "settlement_amount"
+                   and component.amount is not None and component.currency]
+        if len(printed) != 1 or compare_decimal_text(printed[0].amount.text, "0") <= 0:
+            return None, None
+        return "-" + printed[0].amount.text, printed[0].currency
+
+    @staticmethod
+    def _reinvestment_in_eur(item, cost, fee_total, currency):
+        """Parserauftrag 4.79: Wiederanlage in Fondswährung zum belegten Devisenkurs der Ausschüttung (EUR-Basis, Kurs-
+        währung = Wiederanlagewährung), sonst zum EZB-Referenzkurs aus der Vorschau, in EUR, kaufmännisch auf Cent gerundet. Ohne genau einen passenden Kurs oder
+        ohne bekannten Einstand bleibt die Tranche in Fondswährung."""
+        def matching(kind):
+            return [component for component in item.components
+                    if component.category == "exchange_rate" and component.kind == kind and component.amount is not None
+                    and component.rate_base_currency == "EUR" and component.rate_quote_currency == currency]
+
+        # Nutzerentscheidung 7. Dezember 2026: ohne gedruckten Kurs der EZB-Referenzkurs am Kursdatum der Wiederanlage.
+        rates = matching("printed_rate") or matching("ecb_reference_rate")
+        if cost is None or fee_total is None or currency == "EUR" or len(rates) != 1:
+            return cost, fee_total, currency
+        rate = Decimal(rates[0].amount.text)
+        if rate <= 0:
+            return cost, fee_total, currency
+
+        def convert(value):
+            return ExactValue(canonical_decimal(format((Decimal(value.text) / rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f")))
+
+        return convert(cost), convert(fee_total), "EUR"
+
     @staticmethod
     def _purchase_lot_cost(item, cash_amount_text, cash_currency):
         """Einstand und Gebühr einer Kauftranche (Regel siehe ``_insert_purchase_lot``); je None, wenn nicht belegt."""
@@ -6010,10 +6140,14 @@ class SQLiteStore:
         )
         fee_total = ExactValue(sum_decimal_text([component.amount.text for component in fee_details])) if fees_known else None
         if not fee_details and cash_amount_text.startswith("-"):
+            # FNZ-Kauf: Der Betrag der Abrechnung steht in Abrechnungswährung (``gross_amount``); ``market_value`` trägt dort
+            # die Kurswährung und taugt nicht als Vergleich.
+            invested = ("gross_amount" if (item.plugin_id, item.handler_id, item.kind) == ("fnz.finvesto", "umsatzabrechnung", "BUY")
+                        else "market_value")
             printed = {component.kind: component.amount.text for component in item.components
-                       if component.category == "trade_detail" and component.kind in ("market_value", "settlement_amount")
+                       if component.category == "trade_detail" and component.kind in (invested, "settlement_amount")
                        and component.amount is not None and component.currency == cash_currency}
-            if (len(printed) == 2 and compare_decimal_text(printed["market_value"], printed["settlement_amount"]) == 0
+            if (len(printed) == 2 and compare_decimal_text(printed[invested], printed["settlement_amount"]) == 0
                     and compare_decimal_text(printed["settlement_amount"], cash_amount_text[1:]) == 0):
                 fees_known, fee_total = True, ExactValue("0")
         cost = ExactValue(cash_amount_text[1:]) if fees_known and cash_amount_text.startswith("-") else None
@@ -6187,6 +6321,8 @@ class SQLiteStore:
             )
             return
         cost, fee_total = self._purchase_lot_cost(item, cash_amount_text, cash_currency)
+        if (item.plugin_id, item.handler_id, item.kind) == ("fnz.finvesto", "umsatzabrechnung", "DIVIDEND"):
+            cost, fee_total, cash_currency = self._reinvestment_in_eur(item, cost, fee_total, cash_currency)
         connection.execute(
             "INSERT INTO acquisition_lots(lot_id,instrument_id,account_id,original_quantity_decimal,acquired_on,original_cost_decimal,cost_currency,origin_position_id,fee_decimal,fee_currency) "
             "VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -6784,7 +6920,10 @@ class SQLiteStore:
                 by_date.setdefault(row["as_of"], {"openings": [], "positions": [], "reports": []})["reports"].append(row)
             connection.execute("DELETE FROM balance_index WHERE account_id=? AND asset_key=?", (account_id, asset_key))
             running = "0"
-            known = False
+            # Nutzerauftrag 7. Dezember 2026: Ein Kryptokonto ohne Report gilt ab der ersten Stückbuchung als aus Buchungen
+            # berechnet (Kryptokonten haben keine Depotauszüge). Depots bleiben ohne Anker (Eröffnung/Report) unbekannt
+            # (V10-209: sonst fehlten nicht importierte frühere Käufe unbemerkt).
+            known = SQLiteStore._bookings_anchor_bestand(connection, account_id, instrument_id, reports)
             complete = True
             has_prior_report = False
             for day in dates:
@@ -8200,6 +8339,26 @@ class SQLiteStore:
         return RationalAmount.from_decimal(row["value_decimal"]) if row["value_decimal"] is not None else None
 
     @staticmethod
+    def _bookings_anchor_bestand(connection, account_id, instrument_id, reports) -> bool:
+        """Kryptokonto (Unterart ``crypto``) ohne Report: Stückbuchungen bestimmen den Bestand von Anfang an."""
+        if not instrument_id or reports:
+            return False
+        row = connection.execute(
+            "SELECT COALESCE(ase.subtype,a.subtype) FROM accounts a "
+            "LEFT JOIN account_subtype_extensions ase ON ase.account_id=a.account_id WHERE a.account_id=?",
+            (account_id,)).fetchone()
+        return row is not None and row[0] == "crypto"
+
+    @staticmethod
+    def _fifo_entry_price(cost_basis, cost_currency, cost_status, quantity):
+        """Kaufkurs je Stück aus dem FIFO-Einstand (exakt, rational); nur bei bekanntem Einstand und Bestand ≠ 0.
+
+        _fifo_cost_basis liefert „known“ nur, wenn die Resttranchen genau den bekannten Indexbestand decken."""
+        if cost_status != "known" or cost_basis is None or not cost_currency or quantity is None or quantity.numerator <= 0:
+            return None
+        return cost_basis / quantity, cost_currency
+
+    @staticmethod
     def _fifo_cost_basis(connection: sqlite3.Connection, account_id: str, instrument_id: str, as_of: date):
         """Summiert bekannte Restkosten der Lots; unbekannte Lots/Aktionen ergeben keinen Teilwert."""
         if connection.execute(
@@ -9217,9 +9376,13 @@ class SQLiteStore:
                     (account_id, f"INSTRUMENT:{instrument_id}", as_of.isoformat()),
                 ).fetchone()
                 current_index = self._index_quantity(current_row)
+                fifo_entry = self._fifo_entry_price(fifo_cost_basis, fifo_cost_currency, fifo_cost_status, current_index)
                 if report is None:
                     status = "bookings_only" if current_index is not None else "unknown"
                     items.append(DepotHolding(account_id, instrument_id, as_of, None, None, current_index, status,
+                                              entry_price=fifo_entry[0] if fifo_entry else None,
+                                              entry_price_currency=fifo_entry[1] if fifo_entry else None,
+                                              entry_price_source="calculated" if fifo_entry else None,
                                               fifo_cost_basis=fifo_cost_basis, fifo_cost_currency=fifo_cost_currency,
                                               fifo_cost_status=fifo_cost_status, fifo_fees=fifo_fees,
                                               fifo_fee_currency=fifo_fee_currency))
@@ -9310,6 +9473,12 @@ class SQLiteStore:
                 else:
                     projected = current_index
                     status = "calculated" if projected is not None else "unknown"
+                if entry_price is None and not report_conflict and projected is not None:
+                    # Nutzerauftrag 7. Dezember 2026: Report ohne Kaufwert/Einstand (z. B. FNZ) → Kaufkurs aus dem
+                    # FIFO-Einstand der gebuchten Tranchen je Stück des aktuellen Bestands, als „berechnet“.
+                    fifo_entry = self._fifo_entry_price(fifo_cost_basis, fifo_cost_currency, fifo_cost_status, projected)
+                    if fifo_entry is not None:
+                        entry_price, entry_currency, entry_source = (*fifo_entry, "calculated")
                 items.append(DepotHolding(account_id, instrument_id, as_of, report_day, report_quantity, projected,
                                           status, report["document_id"], expected_from_previous, difference,
                                           market_value=ExactValue(report["market_value_decimal"]) if report["market_value_decimal"] is not None else None,

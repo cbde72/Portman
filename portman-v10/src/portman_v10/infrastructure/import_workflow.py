@@ -1226,6 +1226,7 @@ class ImportWorkflow:
     def _run_reparse(self, run_id, documents):
         counts = {}
         processed = 0
+        sales = []
         try:
             unsupported = {item.document_id for item in self.list_unsupported_documents()}
         except (ApplicationError, sqlite3.Error):
@@ -1254,10 +1255,14 @@ class ImportWorkflow:
                             revision = self.store._bump_metadata_revision(connection)
                             self.store._refresh_balance_index_assets(connection, crypto_touched, revision)
                         filled = {**filled, **crypto_counts}
+                        # FNZ-VL-Kauf und Wiederanlage (7. Dezember 2026): fehlende Tranchen nachtragen.
+                        filled = {**filled, **self.store.backfill_printed_settlement_lots(connection, document_id, tuple(items))}
                         # Prüfbefund B1: neu erkannter Kauf ohne Stückzahl macht die Depotreihe unvollständig.
                         self.store._refresh_unknown_purchase_series(
                             connection, unknown_purchases_before,
                             connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0])
+                    if any(item.kind == "SELL" and item.plugin_id == "fnz.finvesto" for item in items):
+                        sales.append((document_id, tuple(items)))
                     for key, value in filled.items():
                         counts[key] = counts.get(key, 0) + value
                 except ApplicationError:
@@ -1267,6 +1272,11 @@ class ImportWorkflow:
                 processed += 1
                 if processed % 10 == 0:
                     self.store.update_reparse_run(run_id, processed, counts)
+            # FNZ-Verkäufe erst nach allen Kauftranchen des Laufs FIFO zuordnen (Reihenfolge der Belege ist beliebig).
+            with self.store.transaction() as connection:
+                for document_id, items in sales:
+                    for key, value in self.store.backfill_reference_credit_sales(connection, document_id, items).items():
+                        counts[key] = counts.get(key, 0) + value
             self.store.update_reparse_run(run_id, processed, counts, "completed")
         except Exception as error:  # Lauf bleibt nachvollziehbar statt still abzubrechen
             self.store.update_reparse_run(run_id, processed, counts, "failed", f"{type(error).__name__}")

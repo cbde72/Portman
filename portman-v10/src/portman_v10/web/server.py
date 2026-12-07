@@ -3888,6 +3888,13 @@ def create_app(
         for row in source_rows:
             instrument_id = row["instrument_id"]
             depots_of_row = tuple(account_ids.get(instrument_id, ())) or (row["account_id"],)
+            # Nutzerauftrag 7. Dezember 2026: ohne Kaufwert laut Report (z. B. Krypto ohne Report) gilt der FIFO-Einstand
+            # der gebuchten Tranchen aus dem Kern; nur bei einem Depot (zusammengefasste Zeilen haben keinen Gesamtwert).
+            purchase_value, purchase_from_bookings = row["purchase_value"], False
+            if purchase_value is None and len(row["accounts"]) == 1 and row.get("fifo_cost"):
+                fifo = row["fifo_cost"]  # nicht abbrechender Bruch: gerundeter Wert, exakter Wert im Tooltip
+                purchase_value = {**fifo, "text": fifo["text"].removeprefix("≈ ")}
+                purchase_from_bookings = True
             rows.append({
                 "group": holding_group(instrument_id), "instrument_id": instrument_id,
                 "depots": row["accounts"], "name": row["instrument"], "wkn": row["wkn"], "isin": row["isin"],
@@ -3903,14 +3910,14 @@ def create_app(
                 "quantity_known": row["current"] != "Unbekannt",
                 "quantity_sort": neu_view.sort_value(None if row["current"] == "Unbekannt" else row["current"]),
                 "market_value": neu_view.money(row["market_value"]),
-                "purchase_value": neu_view.money(row["purchase_value"]),
+                "purchase_value": neu_view.money(purchase_value), "purchase_from_bookings": purchase_from_bookings,
                 "entry_price": neu_view.money(row["entry_price"]), "entry_price_source": row["entry_price_source"],
                 "entry_basis": row["entry_basis"], "entry_document_url": row["entry_document_url"],
                 "gain_loss": neu_view.money(row["gain_loss"], signed=True),
                 "gain_loss_percent": neu_view.percent_view(row["return_ratio"]),
                 "price": neu_view.money(row["price"]),
                 # CSV-Export: Kernwerte unverändert (exakter Dezimaltext, fehlend bleibt None).
-                "export": {"quantity": row["current"], "purchase_value": row["purchase_value"], "price": row["price"]},
+                "export": {"quantity": row["current"], "purchase_value": purchase_value, "price": row["price"]},
                 # Datum des angezeigten Kurses laut Report (DepotHolding.price_date); eine Kurszeit liefert der Kern nicht.
                 "price_date": (date.fromisoformat(row["price_date"]).strftime("%d.%m.%Y")
                                if row["price"] and row["price_date"] else None),
@@ -4026,14 +4033,18 @@ def create_app(
         if view["error"]:
             abort(400, description=view["error"])
 
+        # Nutzerentscheidung 7. Dezember 2026: im Export steht für fehlende Zahlen „0.0“ (die Seite zeigt weiter „–“).
+        missing = "0.0"
+
         def money_columns(value):
-            return (value["text"], value["currency"]) if value else ("", "")
+            return (value["text"], value["currency"]) if value else (missing, "")
         buffer = io.StringIO()
         writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n")
         writer.writerow(("ISIN", "WKN", "Name", "Stückzahl", "Kaufwert", "Währung Kaufwert", "Kurs", "Währung Kurs"))
         for row in view["rows"]:
             export = row["export"]
-            writer.writerow((row["isin"] or "", row["wkn"] or "", row["name"], export["quantity"],
+            quantity = export["quantity"] if export["quantity"] not in (None, "", "Unbekannt") else missing
+            writer.writerow((row["isin"] or "", row["wkn"] or "", row["name"], quantity,
                              *money_columns(export["purchase_value"]), *money_columns(export["price"])))
         name = f"depotbestand_{as_of.isoformat()}{'_' + requested_depot if requested_depot else ''}.csv"
         return Response("\ufeff" + buffer.getvalue(), mimetype="text/csv",

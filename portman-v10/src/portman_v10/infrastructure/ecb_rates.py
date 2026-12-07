@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from io import StringIO
 from threading import RLock
-from time import monotonic
+from time import monotonic, sleep
 from typing import Callable, Literal
 from urllib.error import URLError
 from urllib.parse import urlencode
@@ -17,6 +17,8 @@ from urllib.request import Request, urlopen
 
 ECB_DATA_URL = "https://data-api.ecb.europa.eu/service/data/EXR/"
 ECB_REFERENCE_THRESHOLD_PERCENT = Decimal("2")
+# Wochenenden und TARGET-Feiertage: letzter Referenzkurs bis zu dieser Zahl von Tagen vor dem Stichtag.
+ECB_REFERENCE_LOOKBACK_DAYS = 7
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,13 +30,15 @@ class EcbReferenceRateCache:
     """Hält Tageskurse nur im Prozess; ein Ausfall ändert keine Importdaten."""
 
     def __init__(self, timeout_seconds: float = 6.0, cache_seconds: float = 21600.0,
-                 opener: Callable = urlopen):
+                 opener: Callable = urlopen, pause: Callable[[float], None] = sleep):
         if timeout_seconds <= 0 or cache_seconds <= 0:
             raise ValueError("Zeitlimits müssen positiv sein")
         self._timeout_seconds = timeout_seconds
         self._cache_seconds = cache_seconds
         self._opener = opener
+        self._pause = pause
         self._cache: dict[tuple[date, str], tuple[Decimal | None, float]] = {}
+        self._latest_cache: dict[tuple[date, str], tuple[tuple[Decimal, date] | None, float]] = {}
         self._lock = RLock()
 
     def compare(self, base_currency: str, quote_currency: str, rate_date: date,
@@ -58,6 +62,53 @@ class EcbReferenceRateCache:
         if scaled_difference > ECB_REFERENCE_THRESHOLD_PERCENT * quote_per_eur:
             return EcbRateCheck("deviation")
         return EcbRateCheck("within_tolerance")
+
+    def latest_reference_rate(self, quote_currency: str, on_or_before: date) -> tuple[Decimal, date] | None:
+        """EZB-Referenzkurs (Einheiten ``quote_currency`` je EUR) am Stichtag oder am letzten Veröffentlichungstag davor
+        (höchstens ``ECB_REFERENCE_LOOKBACK_DAYS`` Tage); ``None`` bei Ausfall, fehlender oder mehrdeutiger Notierung."""
+        quote = quote_currency.strip().upper()
+        if len(quote) != 3 or not quote.isalpha() or quote == "EUR":
+            return None
+        now = monotonic()
+        with self._lock:
+            entry = self._latest_cache.get((on_or_before, quote))
+            if entry is not None and entry[1] > now:
+                return entry[0]
+        found, failed = None, True
+        # Der Dienst antwortet zeitweise mit 503 oder Zeitüberschreitung: bis zu drei Versuche mit kurzer Pause, dann unbekannt.
+        for attempt in range(3):
+            if attempt:
+                self._pause(1.0 * attempt)
+            try:
+                found = self._fetch_latest(quote, on_or_before)
+            except (OSError, URLError, TimeoutError, ValueError, InvalidOperation, csv.Error):
+                continue
+            failed = False
+            break
+        with self._lock:
+            self._latest_cache[(on_or_before, quote)] = (found, now + (min(self._cache_seconds, 60.0) if failed else self._cache_seconds))
+        return found
+
+    def _fetch_latest(self, quote: str, on_or_before: date) -> tuple[Decimal, date] | None:
+        start = on_or_before - timedelta(days=ECB_REFERENCE_LOOKBACK_DAYS)
+        query = urlencode({"startPeriod": start.isoformat(), "endPeriod": on_or_before.isoformat(), "format": "csvdata"})
+        request = Request(f"{ECB_DATA_URL}D.{quote}.EUR.SP00.A?{query}",
+                          headers={"Accept": "text/csv", "User-Agent": "PortmanV10/0.1"})
+        with self._opener(request, timeout=2 * self._timeout_seconds) as response:
+            payload = response.read().decode("utf-8-sig")
+        by_day: dict[date, set[Decimal]] = {}
+        for row in csv.DictReader(StringIO(payload)):
+            if (row.get("CURRENCY") or "").strip().upper() != quote:
+                continue
+            day = date.fromisoformat((row.get("TIME_PERIOD") or "").strip())
+            value = Decimal((row.get("OBS_VALUE") or "").strip())
+            if start <= day <= on_or_before and value.is_finite() and value > 0:
+                by_day.setdefault(day, set()).add(value)
+        if not by_day:
+            return None
+        day = max(by_day)
+        values = by_day[day]
+        return (next(iter(values)), day) if len(values) == 1 else None
 
     def _get_euro_rates(self, rate_date: date, currencies: set[str]) -> dict[str, Decimal] | None:
         if not currencies:

@@ -77,6 +77,55 @@ class SQLiteStoreTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def _book_purchase(self, event_id, day, quantity, cost, depot="demo-depot"):
+        positions = (PositionInput(f"{event_id}-cash", "demo-giro", day, currency="EUR", amount=ExactValue(f"-{cost}")),
+                     PositionInput(f"{event_id}-qty", depot, day, instrument_id="demo-fund", quantity=ExactValue(quantity)))
+        lots = (AcquisitionLotInput(f"{event_id}-lot", depot, "demo-fund", ExactValue(quantity), day, ExactValue(cost), "EUR"),)
+        self.store.save_event(PersistedEventInput(EventInput(event_id, "BUY", day, "complete", "Synthetischer Kauf"),
+                                                  positions, (), (), (), (), lots, ()))
+
+    def test_crypto_account_without_report_counts_bookings_and_entry_price_from_fifo(self):
+        """Nutzerauftrag 7. Dezember 2026: Kryptokonto ohne Report und Eröffnung – die Stückbuchungen gelten."""
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO accounts VALUES ('demo-crypto','demo-crypto','position','crypto','Synthetische Bank',NULL,NULL,1,1)")
+        self._book_purchase("buy-1", date(2026, 1, 2), "0.5", "30", "demo-crypto")
+        self._book_purchase("buy-2", date(2026, 2, 2), "0.25", "20", "demo-crypto")
+        # Depot ohne Anker (Eröffnung/Report) bleibt unbekannt (V10-209), auch bei gleichen Buchungen.
+        self._book_purchase("buy-3", date(2026, 1, 2), "0.5", "30")
+        depot_holding, = self.store.get_depot_holdings(date(2026, 3, 1), ("demo-depot",)).items
+        self.assertEqual((depot_holding.status, depot_holding.current_quantity, depot_holding.entry_price), ("unknown", None, None))
+        holding, = self.store.get_depot_holdings(date(2026, 3, 1), ("demo-crypto",)).items
+        self.assertEqual((holding.status, holding.current_quantity, holding.report_as_of),
+                         ("bookings_only", RationalAmount.from_decimal("0.75"), None))
+        self.assertEqual((holding.fifo_cost_status, holding.fifo_cost_basis), ("known", RationalAmount(50)))
+        # Kaufkurs = 50 EUR ÷ 0,75 Stück = 200/3 EUR (exakt), berechnet; kein Kaufwert „laut Report“.
+        self.assertEqual((holding.entry_price, holding.entry_price_currency, holding.entry_price_source),
+                         (RationalAmount(200, 3), "EUR", "calculated"))
+        self.assertIsNone(holding.purchase_value)
+        before_first, = self.store.get_depot_holdings(date(2026, 1, 15), ("demo-crypto",)).items
+        self.assertEqual(before_first.current_quantity, RationalAmount.from_decimal("0.5"))
+        self.assertNotIn("balance_index", {item.code for item in self.store.check_integrity().findings})
+
+    def test_report_without_purchase_value_takes_entry_price_from_fifo_and_keeps_unknown_before_report(self):
+        self._book_purchase("buy-1", date(2026, 1, 2), "0.5", "30")
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO documents(document_id,sha256,original_name,relative_path,media_type,imported_at) "
+                               "VALUES('rep-doc',?,'report.pdf','docs/report.pdf','application/pdf','2026-02-01')", ("a" * 64,))
+            connection.execute("INSERT INTO depot_report_snapshots(report_id,parser_snapshot_id,document_id,depot_account_id,"
+                               "as_of,complete) VALUES('rep-1','rep-1','rep-doc','demo-depot','2026-01-31',1)")
+            connection.execute("INSERT INTO depot_report_positions(report_id,instrument_id,source_position_id,quantity_decimal,"
+                               "evidence_ids_json) VALUES('rep-1','demo-fund','rep-1-p','0.5','[]')")
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            SQLiteStore._rebuild_balance_index(connection, revision)
+        self._book_purchase("buy-2", date(2026, 2, 2), "0.25", "20")
+        holding, = self.store.get_depot_holdings(date(2026, 3, 1), ("demo-depot",)).items
+        self.assertEqual((holding.status, holding.current_quantity), ("calculated", RationalAmount.from_decimal("0.75")))
+        self.assertIsNone(holding.purchase_value)
+        self.assertEqual((holding.entry_price, holding.entry_price_source), (RationalAmount(200, 3), "calculated"))
+        # Mit Report bleibt der Bestand vor dem ersten Report unbekannt (unverändert).
+        early, = self.store.get_depot_holdings(date(2026, 1, 15), ("demo-depot",)).items
+        self.assertIsNone(early.current_quantity)
+
     def test_split_and_reverse_split_preserve_cost_and_update_index(self):
         self.store.record_opening(OpeningBalanceInput(
             "opening-split", "demo-depot", date(2025, 1, 1), instrument_id="demo-fund",
