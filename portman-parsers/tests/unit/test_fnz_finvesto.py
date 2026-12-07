@@ -33,14 +33,14 @@ def test_turnover_detects_and_parses_dividend_reinvestment_and_buy():
 
 def test_advance_tax_certificate_is_per_security_and_keeps_source_evidence():
     text = """FNZ Bank
-Depot-Nr. 99129663176
+Depot-Nr. 12345678901
 Steuerbescheinigung 2025
-Vorabpauschale in Depotposition 99129663176.02
-IE0032077012 - Invesco Nasdaq ETF
-Ref. Nr. 0400139766/22012025, Buchungsdatum 22.01.2025 EUR
+Vorabpauschale in Depotposition 12345678901.02
+DE0008474511 - Beispielfonds ETF
+Ref. Nr. 0000000001/22012025, Buchungsdatum 22.01.2025 EUR
 Ertrag KESt SolZ KiSt VVT Ausl. QueSt Betrag
-12,96Vorabpauschale
-Summe Bruttoertrag 12,96
+10,00Vorabpauschale
+Summe Bruttoertrag 10,00
 """
     source = PdfDocument("fnz-tax-cert", "b" * 64, (PdfPage(1, text),), "tax-cert.pdf")
     plugin = FnzFinvestoPlugin()
@@ -51,8 +51,8 @@ Summe Bruttoertrag 12,96
     event = result.events[0]
     tax = event.tax_events[0]
     assert event.kind == "ADVANCE_TAX"
-    assert (event.security_isin, event.security_name.value) == ("IE0032077012", "Invesco Nasdaq ETF")
-    assert (tax.tax_year, tax.isin, tax.advance_before_partial_exemption) == (2025, "IE0032077012", Decimal("12.96"))
+    assert (event.security_isin, event.security_name.value) == ("DE0008474511", "Beispielfonds ETF")
+    assert (tax.tax_year, tax.isin, tax.advance_before_partial_exemption) == (2025, "DE0008474511", Decimal("10.00"))
     assert tax.tax_year_evidence_ids and tax.evidence_ids
     assert to_json_compatible(result)
     assert not validate_parsed_document(result)
@@ -133,6 +133,21 @@ def test_foreign_currency_tax_components_reconcile_to_documented_total():
         ("SOLIDARITY_SURCHARGE", Decimal("0.02"), "USD"),
         ("CHURCH_TAX", Decimal("0.00"), "USD"),
     ]
+    # 4.79: Devisenkurs der Ausschüttung als gerichteter Kurs EUR/USD mit Fundstelle der Steuertabelle, ohne Kursdatum.
+    (rate,) = dividend.exchange_rates
+    assert (rate.base_currency, rate.quote_currency, rate.rate, rate.rate_date) == ("EUR", "USD", Decimal("1.153077"), MissingValue.UNKNOWN)
+    evidence = {item.evidence_id: item for item in result.evidence}
+    assert "1,153077" in evidence[rate.evidence_ids[0]].excerpt
+    assert all(not event.exchange_rates for event in result.events[1:])
+    assert to_json_compatible(result)
+    # Der Testbeleg ändert nur den Ertrag, nicht die Wiederanlage: der Verknüpfungsbefund ist gewollt, sonst keiner.
+    assert {issue.code for issue in validate_parsed_document(result)} == {"FNZ_REINVESTMENT_LINK"}
+
+
+def test_dividend_without_tax_table_has_no_exchange_rate():
+    plugin = FnzFinvestoPlugin(); source = document("turnover.txt")
+    result = plugin.parse(source, plugin.detect(source)[0])
+    assert all(not event.exchange_rates for event in result.events)
 
 
 def test_vertical_depot_position_and_evidence_page_are_preserved():

@@ -1273,10 +1273,10 @@ def _finanzreport_depot_snapshot(doc,text,report_date,positions,depot_expected,d
      price_ev=ev("depot_position_price",values_row[0],offset=values_row[1])
      name_ev=ev("depot_position_name","\n".join(row_text for row_text,_ in name_rows),offset=name_rows[0][1]) if name_rows else None
      price_date=date(block.get("price_date") or (report_date if report_date is not None else max(position_dates)))
-     # Der Kurswert ist laut Spaltenkopf in EUR. Ohne Kurswährung ist nur ein
-     # expliziter Nullkurs in der gemeinsamen Währungseinheit darstellbar.
+     # Der Kurswert ist laut Spaltenkopf in EUR. Der Kurs steht in der gedruckten Kurswährung (4.78: auch USD
+     # usw., ohne Umrechnung); ohne Kurswährung ist nur ein expliziter Nullkurs darstellbar.
      price,price_currency=block["price"],block["price_currency"]
-     price_field=fv(price,price_ev) if price_currency=="EUR" or (price_currency is None and price==0) else FieldValue.unknown()
+     price_field=fv(price,price_ev) if price_currency or (price_currency is None and price==0) else FieldValue.unknown()
      price_date_ev=ev("depot_position_price_date",next((row_text for row_text,_ in position_rows if FR_POSITION_ROW.match(row_text)),position_rows[0][0]),offset=next((row_offset for row_text,row_offset in position_rows if FR_POSITION_ROW.match(row_text)),position_rows[0][1])) if block.get("price_date") else snapshot_date_ev
      def rest_evidence(value):
       item=next(((row_text,row_offset) for number,row_text,row_offset in block["rest"] if dec(number)==value),None)
@@ -1291,7 +1291,7 @@ def _finanzreport_depot_snapshot(doc,text,report_date,positions,depot_expected,d
       security_name=fv(block["name"],name_ev) if block["name"] and name_ev else FieldValue.unknown(),
       market_value=fv(block["value"],market_value_ev), currency=fv("EUR",currency_ev),
       market_value_currency=fv("EUR",currency_ev), price=price_field,
-      price_currency=fv("EUR",price_ev) if price_currency=="EUR" else FieldValue.unknown(),
+      price_currency=fv(price_currency,price_ev) if price_currency else FieldValue.unknown(),
       price_date=fv(price_date,price_date_ev) if price_date_ev else FieldValue.unknown(),
       custody_type=fv(block["custody_type"],custody_ev) if custody_ev else FieldValue.unknown(),
       purchase_value=fv(block["cost"],cost_ev) if block["cost"] is not None and cost_ev else FieldValue.unknown(),

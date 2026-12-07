@@ -6,7 +6,7 @@ import re
 
 from portman_parsers.api import (
     Account, AccountBalance, AccountType, CashMovement, CashMovementType, CashSettlementRoute, CashStatus, Depot, DepotPosition, DepotSnapshot,
-    DepotType, Detection, Evidence, FeeEffect, FeeEvent, FieldValue, FinancialEvent,
+    DepotType, Detection, Evidence, ExchangeRate, FeeEffect, FeeEvent, FieldValue, FinancialEvent,
     Issue, IssueNature, IssueSeverity, MissingValue, ParsedDocument, PdfDocument,
     ReviewStatus, SecurityMovement, SecurityTrade, SnapshotCompleteness, TaxComponent, TaxEvent,
 )
@@ -311,6 +311,7 @@ class FnzFinvestoPlugin:
             taxes: tuple[TaxEvent, ...] = ()
             cash: tuple[CashMovement, ...] = ()
             trades: tuple[SecurityTrade, ...] = ()
+            exchange_rates: tuple[ExchangeRate, ...] = ()
             # Ein ausgewiesener Abrechnungsbetrag bleibt erwartet und wird nie zur tatsächlichen Kontobuchung.
             if payment:
                 cash_value = _number(payment.group("amount"))
@@ -349,6 +350,11 @@ class FnzFinvestoPlugin:
             if tax_components or tax:
                 if tax_components:
                     exchange_rate = _number(tax_components.group("fx"))
+                    # 4.79: Devisenkurs der Ausschüttung (Fondswährung je EUR) mit Fundstelle der Steuertabelle; kein Kursdatum belegt.
+                    if kind == "DIVIDEND" and tax_components.group("currency") != "EUR" and exchange_rate > 0:
+                        exchange_rates = (ExchangeRate(stable_id("exchange-rate", event_id), event_id, exchange_rate, "EUR",
+                                                       tax_components.group("currency"),
+                                                       evidence_ids=(located(tax_components, "exchange_rate"),)),)
                     components = tuple(
                         TaxComponent(label, (_number(tax_components.group(group)) * exchange_rate).quantize(Decimal("0.01")),
                                      tax_components.group("currency"))
@@ -375,7 +381,7 @@ class FnzFinvestoPlugin:
                                         settlement_currency=payment.group("currency") if payment else MissingValue.UNKNOWN,
                                         depot_id=depot_id, evidence_ids=evidence_ids),)
             events.append(FinancialEvent(event_id, document.document_id, kind, booked, cash, security,
-                                         taxes, fee_events=fees, trades=trades, evidence_ids=evidence_ids,
+                                         taxes, fee_events=fees, trades=trades, exchange_rates=exchange_rates, evidence_ids=evidence_ids,
                                          security_isin=row.group("isin"), security_identity_evidence_ids=(row_evidence,),
                                          bank_reference=reference.group("ref"), bank_reference_status="RECOGNIZED",
                                          bank_reference_evidence_ids=(reference_evidence,),

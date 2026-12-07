@@ -749,6 +749,20 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
 - **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
 
+## Parser 0.47.0 – FNZ-Umsatzabrechnung: Devisenkurs der Ausschüttung (7. Dezember 2026, Auftrag 4.79)
+
+- [x] `fnz.finvesto`/`umsatzabrechnung`: Ein `DIVIDEND` mit Steuertabelle (KapSt | SolZ | KiSt | Devisenkurs | abzgl. Steuern) in Fremdwährung liefert genau einen `ExchangeRate` EUR → Tabellenwährung mit dem gedruckten Kurs, ohne Kursdatum, Fundstelle = Steuertabelle. Ohne Steuertabelle, bei EUR oder nicht positivem Kurs kein Kurs. Wiederanlage, Kauf und Verkauf unverändert. Plugin-Version 2.1 → 2.2.
+- **Korpus (lesend, 89 eindeutige FNZ-Umsatzabrechnungen):** 3 von 20 Ausschüttungen eines Fonds tragen die Steuertabelle mit Devisenkurs; die übrigen (ohne Steuerabzug) drucken keinen Kurs.
+- **Prüfung:** `tests/unit/test_fnz_finvesto.py` (Kurs, Richtung, Fundstelle, JSON; Ausschüttung ohne Tabelle ohne Kurs). Parsersuite 622 bestanden; Ruff sauber.
+- **Paket:** 0.47.0, API 0.19 und Schema 1.25.0 unverändert. Wheel SHA-256 `62771c9b32ae883ca3446d22b15ef7a29ce6f6bed4208989c8740ec45161af2c`.
+
+## Parser 0.46.0 – comdirect-Finanzreport: Kurs in Fremdwährung (7. Dezember 2026, Auftrag 4.78)
+
+- [x] `comdirect.finanzreport`/`finanzreport` liefert den Positionskurs mit der gedruckten Kurswährung auch bei Fremdwährung (bisher nur EUR). Keine Umrechnung; Kurswert, Kaufwert und G/V bleiben EUR. Plugin-Version 3.0 → 3.1.
+- **Korpus (lesend, 725 Finanzreports):** geändert nur Kurs und Kurswährung von 1665 Positionen (USD 1494, CHF 108, JPY 63); sonst keine Abweichung, keine Fehler.
+- **Prüfung:** USD-Test in `tests/unit/test_comdirect_finanzreport_v10.py` angepasst. Parsersuite 621 bestanden; Ruff sauber.
+- **Paket:** 0.46.0, API 0.19 und Schema 1.25.0 unverändert. Wheel SHA-256 `b43ad7eb69eba1636b2e7d62d2881549b9e3f21c03cdcabc93a20ce3d1ec5215`.
+
 ## Parser 0.45.0 – pbb direkt Kontoauszug: „dazugehörige IBAN“ und Folgezeilen (7. Dezember 2026, Auftrag 4.77)
 
 - [x] **Kontokennung:** `user.pbb-direkt`/`kontoauszug` liest die IBAN auch aus „dazugehörige IBAN:“. So drucken es alle echten Auszüge; bisher war nur „dazugeh. IBAN:“ erkannt. Ohne IBAN konnte V10 keinen echten pbb-Auszug einem Konto zuordnen.

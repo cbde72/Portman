@@ -382,9 +382,10 @@ Depotgesamtwert 20,00 EUR"""
     assert position.security_name.value == "Muster ETF Welt"
     assert position.market_value.value == Decimal("20.00")
     assert position.currency.value == "EUR"
-    assert position.price.value is MissingValue.UNKNOWN
-    # 4.75: USD-Kurs wird nicht als EUR-Kurs geliefert; ohne Kurs keine Kurswährung.
-    assert position.price_currency.value is MissingValue.UNKNOWN
+    # 4.78: Der Kurs wird in der gedruckten Kurswährung geliefert (keine Umrechnung); der Kurswert bleibt EUR.
+    assert position.price.value == Decimal("10.00")
+    assert position.price_currency.value == "USD"
+    assert position.price_currency.evidence_ids == position.price.evidence_ids
     assert position.security_id.evidence_ids != position.quantity.evidence_ids
     assert position.custody_type.evidence_ids != position.security_id.evidence_ids
     assert position.quantity.evidence_ids != position.market_value.evidence_ids
