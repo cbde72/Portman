@@ -122,6 +122,8 @@ V10_BOOKING_HANDLER_KINDS = {
     ("baader.pdf", "depotuebertrag"): frozenset({"TRANSFER_IN"}),
     # V10-170 (Nutzerentscheidungen 16. November 2026): FNZ-VL-Depot; Aufbereitung in _fnz_v10_events.
     ("fnz.finvesto", "umsatzabrechnung"): frozenset({"BUY", "SELL", "DIVIDEND"}),
+    # Parserauftrag 4.80: Umsätze im Quartalsdepotauszug (Kauf, Fondsliquidation) gleich aufbereitet.
+    ("fnz.finvesto", "depotauszug"): frozenset({"BUY", "SELL", "DIVIDEND"}),
     # Parserauftrag 4.53 (Nutzerentscheidung 23. November 2026): Bezugsrechte aus Kapitalerhöhung – Einbuchung und wertlose
     # Ausbuchung als reine Stückbewegung (keine Tranche, kein Verkauf). Übrige Bestandsveränderungen bleiben Information/Übertrag.
     ("user.ing-wertpapiere", "bestandsveraenderung"): frozenset({"RIGHTS_ALLOCATION", "RIGHTS_EXPIRY"}),
@@ -426,10 +428,10 @@ class PortmanParserAdapter:
 
         validation_issues = tuple(validate_parsed_document(result))
         issues = tuple(dict.fromkeys((*result.issues, *validation_issues)))
-        fnz_sale_accounts: dict[str, str] = {}
         fnz_reinvestment_trades: dict[str, tuple] = {}
-        if handler_key == ("fnz.finvesto", "umsatzabrechnung"):
-            result, fnz_sale_accounts, fnz_reinvestment_trades = self._fnz_v10_events(result, issues)
+        fnz_transactions = handler_key in {("fnz.finvesto", "umsatzabrechnung"), ("fnz.finvesto", "depotauszug")}
+        if fnz_transactions:
+            result, fnz_reinvestment_trades = self._fnz_v10_events(result, issues)
         elif handler_key in V10_STATEMENT_AS_CASH_HANDLERS:
             result = self._statement_cash_events(result)
         evidence_by_id = {item.evidence_id: item for item in result.evidence}
@@ -486,10 +488,9 @@ class PortmanParserAdapter:
                 relevant_issues = tuple(issue for issue in relevant_issues if issue.code not in transaction_requirements)
             event_warnings = tuple(PreviewIssue(value.code, value.severity.value, value.message, value.evidence_id) for value in relevant_issues)
             item = self._event_preview(document_id, name, detection, result, event, evidence_by_id, event_warnings, account_hint,
-                                       preparation_version, check_exchange_rates=handler_key in V10_BOOKING_HANDLER_KINDS and bool(event.trades),
-                                       default_cash_account=fnz_sale_accounts.get(event.event_id))
+                                       preparation_version, check_exchange_rates=handler_key in V10_BOOKING_HANDLER_KINDS and bool(event.trades))
             # V10-170: FNZ-Ausschüttung mit Wiederanlage ist ein belegter Ertrag mit Stückzugang ohne Geldposition.
-            fnz_reinvested_income = handler_key == ("fnz.finvesto", "umsatzabrechnung") and event.kind == "DIVIDEND"
+            fnz_reinvested_income = fnz_transactions and event.kind == "DIVIDEND"
             if fnz_reinvested_income and event.event_id in fnz_reinvestment_trades:
                 # Wiederanlagebetrag laut Abrechnung (Kurswert und Zahlungsbetrag) als reines Belegdetail: Grundlage der
                 # Anschaffungstranche der wiederangelegten Stücke, kein Buchungsbestandteil des Ertrags.
@@ -500,7 +501,9 @@ class PortmanParserAdapter:
                     for trade in fnz_reinvestment_trades[event.event_id] for field_name in ("market_value", "settlement_amount"))))
                 item = self._fnz_reinvestment_ecb_rate(item, event, fnz_reinvestment_trades[event.event_id])
             tax_quantity_gap = bool(event.tax_events and event.security_movements and not event.cash_movements
-                                    and not saldo_neutral_tax and not fnz_reinvested_income)
+                                    and not saldo_neutral_tax and not fnz_reinvested_income
+                                    # 4.80: FNZ-Verkauf ohne Geldposition – Gutschrift bucht der Konto-flex-Auszug.
+                                    and not (fnz_transactions and event.kind == "SELL"))
             if tax_quantity_gap:
                 parser_gap = "Parserlücke: Steuerereignis enthält nur eine Parser-Mengenbewegung, aber keine tatsächliche Geldbewegung; kein Bestandszugang oder -abgang wird erzeugt."
                 quantity_facts = "; ".join(f"{movement.quantity} {movement.security_id}" for movement in event.security_movements)
@@ -1316,19 +1319,14 @@ class PortmanParserAdapter:
         - Kauf mit Zahlungsweg „Überweisung von außen“ (Arbeitgeber-VL): nur Stückzugang, keine V10-Geldposition.
         - Ausschüttung und Wiederanlage mit wechselseitiger Gegenreferenz und gleichem Zahlungsbetrag: ein Ertrag mit
           Stückzugang am Wiederanlagetag, ohne Geldposition. Bei Parserfehler zur Verknüpfung bleibt das Paar gesperrt.
-        - Verkauf: Die Gutschrift laut Abrechnung gilt als tatsächliche Buchung auf dem Referenzkonto des belegten Depots.
+        - Verkauf (Nutzerentscheidung 8. Dezember 2026, ersetzt „Gutschrift auf dem Referenzkonto“ vom 16. November):
+          nur Stückabgang, aus Umsatzabrechnung wie aus Quartalsdepotauszug. Die Gutschrift bucht der Konto-flex-Auszug,
+          sonst entstünde sie doppelt. Der Anteilsverkauf zur Entgeltbelastung hat ohnehin keine Geldbewegung
+          (Zahlungsbetrag 0,00). Erlös für FIFO: belegter Bruttobetrag (Parserauftrag 4.80).
         """
         link_errors = {issue.event_id for issue in issues if issue.code == "FNZ_REINVESTMENT_LINK"}
         by_reference = {_value(event.bank_reference): event for event in result.events if _value(event.bank_reference)}
-        reference_account = None
-        if len(result.depots) == 1:
-            depot = result.depots[0]
-            depot_number, bank_name = _value(depot.depot_number.value), _value(depot.bank_name.value)
-            matches = self.store.match_account_identifier("depot_number", str(bank_name).casefold() if bank_name else None,
-                                                          str(depot_number)) if depot_number else ()
-            if len(matches) == 1:
-                reference_account = self.store.get_account(matches[0]).reference_account_id
-        events, sale_accounts, reinvestment_trades, merged = [], {}, {}, set()
+        events, reinvestment_trades, merged = [], {}, set()
 
         def route(movement):
             return str(_value(getattr(movement, "settlement_route", None)) or "")
@@ -1340,11 +1338,8 @@ class PortmanParserAdapter:
                     and all(route(movement) == "EXTERNAL_TRANSFER" for movement in event.cash_movements)):
                 events.append(replace(event, cash_movements=()))
                 continue
-            if event.kind == "SELL" and len(event.cash_movements) == 1 and reference_account:
-                movement = event.cash_movements[0]
-                actual = type(movement.status).ACTUAL
-                events.append(replace(event, cash_movements=(replace(movement, status=actual),)))
-                sale_accounts[event.event_id] = reference_account
+            if event.kind == "SELL" and event.security_movements:
+                events.append(replace(event, cash_movements=()))
                 continue
             partner = by_reference.get(_value(getattr(event, "related_bank_reference", None)))
             if (event.kind == "DIVIDEND" and partner is not None and partner.kind == "REINVESTMENT"
@@ -1367,10 +1362,10 @@ class PortmanParserAdapter:
                 reinvestment_trades[event.event_id] = tuple(partner.trades)
                 continue
             events.append(event)
-        return replace(result, events=tuple(events)), sale_accounts, reinvestment_trades
+        return replace(result, events=tuple(events)), reinvestment_trades
 
     def _event_preview(self, document_id, name, detection, result, event, evidence_by_id, warnings, account_hint,
-                       preparation_version, check_exchange_rates=False, default_cash_account=None):
+                       preparation_version, check_exchange_rates=False):
         parsed_accounts = {account.account_id: account for account in result.accounts}
         parsed_sections = {section.section_id: section for section in getattr(result, "account_sections", ())}
         exchange_rates = getattr(event, "exchange_rates", ())
@@ -1417,9 +1412,6 @@ class PortmanParserAdapter:
                 if len(matches) == 1:
                     matched = matches[0]
             assignment = "exact_identifier" if matched else "unresolved"
-            if not matched and default_cash_account:
-                # V10-170: FNZ-Verkaufserlös auf dem Referenzkonto des exakt belegten Depots.
-                matched, assignment = default_cash_account, "depot_reference"
             if matched:
                 account_ids.add(matched)
             if account_hint and self.store.account_kind(account_hint) == "cash":

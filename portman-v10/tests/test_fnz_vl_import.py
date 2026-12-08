@@ -2,7 +2,7 @@
 
 - VL-Kauf (Arbeitgeber überweist direkt an FNZ): nur Stückzugang, keine V10-Geldposition.
 - Ausschüttung mit direkter Wiederanlage: ein Ertrag mit Stückzugang, ohne Geldposition.
-- Verkauf: Gutschrift laut Abrechnung ist tatsächliche Buchung auf dem Referenzkonto des Depots.
+- Verkauf (Nutzerentscheidung 8. Dezember 2026): nur Stückabgang; die Gutschrift bucht der Konto-flex-Auszug.
 """
 from datetime import date
 from decimal import Decimal
@@ -74,6 +74,55 @@ Ref. Nr. 40002/2026, Buchungsdatum 03.03.2026
 ISIN Anteile Abrechnungskurs Devisenkurs Betrag
 {ISIN} 0,100000 400,0000 USD 1,0000 40,00 EUR
 Zahlungsbetrag 40,00 EUR
+"""
+# 4.80: Anteilsverkauf zur Begleichung des VL-Vertragsentgelts (Zahlungsbetrag 0,00).
+FEE_SALE = f"""Entgeltbelastung Verkauf 12,00 EUR
+mit Kursdatum
+05.01.2026
+aus Depotposition
+{DEPOT}.02
+Beispielfonds
+Ref. Nr. 40003/2026, Buchungsdatum 06.01.2026
+ISIN Anteile Abrechnungskurs Devisenkurs Betrag
+{ISIN} -0,030000 400,000000 USD 1,000000 12,00 EUR
+Belastete Entgelte abzgl. Entgelte
+Summe
+12,00 EUR
+Zahlungsbetrag 0,00 EUR
+Entgelte Betrag offene Forderung belasteter Betrag
+VL-Vertragsentgelt inkl. 19 % USt 12,00 EUR 0,00 EUR 12,00 EUR
+"""
+# 4.80: Quartalsdepotauszug mit Kauf und Fondsliquidation vor dem Bestandsabschnitt.
+STATEMENT_HEAD = """FNZ Bank SE
+Depotauszug für Ihr finvesto Depot bei der FNZ Bank
+für den Zeitraum vom 01.01.2024 bis 31.03.2024
+"""
+STATEMENT_BUY = f"""Kauf 40,00 EUR mit Kursdatum 27.03.2024 in Depotposition {DEPOT}.02
+Beispielfonds
+Ref. Nr. 30009/2024, Buchungsdatum 28.03.2024
+ISIN Anteile Abrechnungskurs Devisenkurs Betrag
+{ISIN} 0,100000 400,000000 USD 1,000000 40,00 EUR
+vermögenswirksame Leistungen
+Zahlungsbetrag aus Überweisung 40,00 EUR
+"""
+STATEMENT_SALE = f"""Fondsliquidation Verkauf Gesamtbestand mit Kursdatum 27.03.2024 aus Depotposition {DEPOT}.02
+Beispielfonds
+Ref. Nr. 0450000009/27032024, Buchungsdatum 28.03.2024
+ISIN Anteile Abrechnungskurs Devisenkurs Betrag
+{ISIN} -0,100000 450,000000 USD 1,000000 45,00 EUR
+Kapitalertragsteuer Solidaritätszuschlag Kirchensteuer abzgl. Steuern
+1,25 EUR 0,06 EUR 0,00 EUR 1,31 EUR
+Abwicklung über IBAN Institut Zahlungsbetrag
+DE00123456789012345678 Beispielbank 43,69 EUR
+"""
+STATEMENT_TAIL = f"""Bestand Depotpositionen
+Pos. Fonds Anteile Bewertungskurs zum Datum Devisenkurs Bestand
+02 {ISIN} 0,100000 400,000000 USD 28.03.2024 1,000000 40,00 EUR
+Beispielfonds
+Depotgesamtwert 40,00 EUR
+Für die im Depot verbuchten und hier ausgewiesenen Fondsanteile besteht ein Schutz.
+Depotauszug-Nr. 9
+Depot-Nr. {DEPOT}
 """
 FLEX_STATEMENT = """FNZ Bank SE
 Kontoauszug für Ihr finvesto Konto flex
@@ -259,15 +308,15 @@ class FnzVlImportTests(unittest.TestCase):
             self.assertEqual(item.review_status, "needs_review")
             self.assertNotIn("accept", review[item.candidate_id].allowed_actions)
 
-    def test_sale_credit_is_actual_booking_on_depot_reference_account(self, _link):
+    def test_sale_is_only_a_quantity_outflow_without_cash(self, _link):
+        """Nutzerentscheidung 8. Dezember 2026: Die Gutschrift bucht der Konto-flex-Auszug, nicht die Abrechnung."""
         job, preview, review = self._preview("verkauf.pdf", SALE)
         (item,) = preview.items
-        cash = next(m for m in item.movements if m.movement_type == "cash")
-        self.assertEqual((cash.status, cash.account_id, cash.account_assignment), ("ACTUAL", self.flex.account_id, "depot_reference"))
+        self.assertEqual([m.movement_type for m in item.movements], ["quantity"])
         self.assertEqual(review[item.candidate_id].automatic_action, "accept")
         self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "fnz-verkauf"))
-        self.assertEqual(sorted((row[1], row[2], row[3], row[4]) for row in self._positions()), sorted([
-            (self.flex.account_id, "EUR", "100", None), (self.depot.account_id, None, None, "-0.25")]))
+        self.assertEqual([(row[1], row[2], row[3], row[4]) for row in self._positions()],
+                         [(self.depot.account_id, None, None, "-0.25")])
 
     def _sale_allocations(self):
         connection = sqlite3.connect(self.root / "v10.sqlite")
@@ -283,7 +332,7 @@ class FnzVlImportTests(unittest.TestCase):
         job, preview, review = self._preview("verkauf.pdf", SMALL_SALE)
         self.assertEqual(review[preview.items[0].candidate_id].automatic_action, "accept")
         self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "fnz-verkauf"))
-        # Erlös = Gutschrift 40 EUR auf dem Referenzkonto; Einstand anteilig aus der 40-EUR-Tranche.
+        # Erlös = Bruttobetrag 40 EUR der Abrechnung; Einstand anteilig aus der 40-EUR-Tranche.
         self.assertEqual(self._sale_allocations(), ([("0.1", "EUR")], []))
         connection = sqlite3.connect(self.root / "v10.sqlite")
         try:
@@ -318,20 +367,80 @@ class FnzVlImportTests(unittest.TestCase):
         self.assertNotIn("Verkäufe FIFO zugeordnet", dict(self.workflow.wait_reparse(30).counts))
         self.assertEqual(self._sale_allocations(), ([("0.1", "EUR")], []))
 
+    def _allocation_values(self):
+        from portman_v10.domain.rational import RationalAmount
+        connection = sqlite3.connect(self.root / "v10.sqlite")
+        try:
+            rows = connection.execute("SELECT quantity_decimal,proceeds_rational,cost_currency FROM sale_lot_allocations").fetchall()
+        finally:
+            connection.close()
+        return [(quantity, RationalAmount.from_storage_text(proceeds), currency) for quantity, proceeds, currency in rows]
+
+    def test_fee_sale_removes_quantity_without_cash_and_uses_gross_as_fifo_proceeds(self, _link):
+        """4.80: Anteilsverkauf zur Entgeltbelastung – Stückabgang ohne Geldposition, Entgelt als Bestandteil."""
+        from portman_v10.domain.rational import RationalAmount
+        job, preview, _review = self._preview("vl.pdf", VL_BUY)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "fnz-vl"))
+        job, preview, review = self._preview("entgelt.pdf", FEE_SALE)
+        (item,) = preview.items
+        self.assertEqual((item.kind, review[item.candidate_id].automatic_action), ("SELL", "accept"))
+        self.assertEqual([m.movement_type for m in item.movements], ["quantity"])
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "fnz-entgelt"))
+        sale = [row for row in self._positions() if row[6] == "40003/2026"]
+        self.assertEqual([(row[1], row[2], row[3], row[4]) for row in sale], [(self.depot.account_id, None, None, "-0.03")])
+        self.assertIn(("fee", "vl_contract_fee", "12"), [(c[0], c[1], c[2]) for c in self._components()])
+        self.assertEqual(self._allocation_values(), [("0.03", RationalAmount.from_decimal("12"), "EUR")])
+
+    def test_statement_buy_and_liquidation_are_booked_once_without_cash(self, _link):
+        """4.80: Umsätze im Quartalsdepotauszug – Kauf mit Tranche, Liquidation als Stückabgang (Gutschrift bucht der
+        Konto-flex-Auszug), Erlös für FIFO = Bruttobetrag 45,00; der Bestand bleibt als Report erhalten."""
+        from portman_v10.domain.rational import RationalAmount
+        job, preview, _review = self._preview("vl.pdf", VL_BUY)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "fnz-vl"))
+        uploaded = self.workflow.upload_document(DocumentUpload(
+            "depotauszug.pdf", make_text_pdf(STATEMENT_HEAD + STATEMENT_BUY + STATEMENT_SALE + STATEMENT_TAIL)))
+        job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 30)
+        preview = self.workflow.get_import_preview(job.import_id)
+        trades = {item.kind: item for item in preview.items if item.kind in {"BUY", "SELL"}}
+        self.assertEqual(set(trades), {"BUY", "SELL"})
+        self.assertEqual([m.movement_type for m in trades["SELL"].movements], ["quantity"])
+        self.assertNotIn("parserluecke_steuerereignis", {item.kind for item in preview.items})
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "fnz-depotauszug"))
+        rows = [row for row in self._positions() if row[6] != "30001/2023"]
+        self.assertEqual(sorted((row[0], row[4]) for row in rows), [("BUY", "0.1"), ("SELL", "-0.1")])
+        self.assertTrue(all(row[1] == self.depot.account_id and row[3] is None for row in rows))
+        self.assertEqual(self._lots()[1][1:5], ("0.1", "2024-03-27", "40", "EUR"))
+        # FIFO: Der Verkauf verbraucht die ältere VL-Tranche; Erlös = Bruttobetrag 45,00 (Steuern mindern ihn nicht).
+        self.assertEqual(self._allocation_values(), [("0.1", RationalAmount.from_decimal("45"), "EUR")])
+        connection = sqlite3.connect(self.root / "v10.sqlite")
+        try:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM depot_report_snapshots").fetchone()[0], 1)
+        finally:
+            connection.close()
+        plan = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "rollback-fnz-depotauszug"))
+        self.assertEqual([row[6] for row in self._positions()], ["30001/2023"])
+        self.assertEqual((len(self._lots()), self._sale_allocations()), (1, ([], [])))
+
     def test_sale_without_lots_is_marked_unmatched(self, _link):
         job, preview, _review = self._preview("verkauf.pdf", SALE)
         self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "fnz-verkauf"))
         self.assertEqual(self._sale_allocations(), ([], [("unmatched_lots",)]))
 
-    def test_sale_without_reference_account_is_not_assigned(self, _link):
-        self.store.save_account(AccountInput(
-            "FNZ Depot", "position", "depot", "FNZ Bank", account_id=self.depot.account_id,
-            identifiers=(AccountIdentifier("depot_number", "fnz bank", DEPOT),)), self.depot.revision)
-        _job, preview, review = self._preview("verkauf.pdf", SALE)
-        (item,) = preview.items
-        cash = next(m for m in item.movements if m.movement_type == "cash")
-        self.assertIsNone(cash.account_id)
-        self.assertNotIn("accept", review[item.candidate_id].allowed_actions)
+    def test_sale_with_flex_statement_books_the_credit_once(self, _link):
+        """Verkauf und Konto-flex-Auszug derselben Gutschrift: genau eine Geldbuchung (aus dem Auszug)."""
+        job, preview, _review = self._preview("verkauf.pdf", SALE)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "fnz-verkauf"))
+        credit = FLEX_STATEMENT.replace("01.01.2023 10,00 EUR", "01.03.2026 0,00 EUR").replace(
+            "02.01.2023 4711 02.01.2023 Überweisung -10,00 EUR", "03.03.2026 4712 03.03.2026 Gutschrift 100,00 EUR").replace(
+            "02.01.2023 0,00 EUR", "03.03.2026 100,00 EUR")
+        uploaded = self.workflow.upload_document(DocumentUpload("konto-flex.pdf", make_text_pdf(credit)))
+        job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 30)
+        preview = self.workflow.get_import_preview(job.import_id)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "fnz-flex"))
+        # Neben dem Eröffnungssaldo (0,00) genau eine Gutschrift über 100 EUR auf dem Konto flex.
+        credits = [(row[1], row[3]) for row in self._positions() if row[2] is not None and row[3] != "0"]
+        self.assertEqual(credits, [(self.flex.account_id, "100")])
 
     def test_konto_flex_booked_movement_reaches_v10_preview_with_dates_and_balances(self, _link):
         _job, preview, _review = self._preview("konto-flex.pdf", FLEX_STATEMENT)

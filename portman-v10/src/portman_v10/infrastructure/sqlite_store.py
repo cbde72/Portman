@@ -159,17 +159,23 @@ _PURCHASE_LOT_KEYS = frozenset({("user.comdirect-ertraege", "wertpapierkauf", "B
                                 ("baader.pdf", "kryptoabrechnung", "BUY"),
                                 # FNZ-VL-Depot (V10-170): Kauf per Überweisung von außen und wiederangelegter Fondsertrag,
                                 # beide ohne V10-Geldposition; Einstand aus dem belegten Zahlungsbetrag.
-                                ("fnz.finvesto", "umsatzabrechnung", "BUY"), ("fnz.finvesto", "umsatzabrechnung", "DIVIDEND")})
+                                # Parserauftrag 4.80: dieselben Umsätze auch aus dem Quartalsdepotauszug.
+                                ("fnz.finvesto", "umsatzabrechnung", "BUY"), ("fnz.finvesto", "umsatzabrechnung", "DIVIDEND"),
+                                ("fnz.finvesto", "depotauszug", "BUY"), ("fnz.finvesto", "depotauszug", "DIVIDEND")})
+# FNZ-Belege mit Umsätzen (Parserauftrag 4.80: auch der Quartalsdepotauszug).
+_FNZ_TRANSACTION_HANDLERS = frozenset({("fnz.finvesto", "umsatzabrechnung"), ("fnz.finvesto", "depotauszug")})
 # Käufe ohne V10-Geldposition: Der belegte Zahlungsbetrag der Abrechnung gilt als Belastung der Tranche.
 _PRINTED_SETTLEMENT_LOT_KEYS = frozenset({("fnz.finvesto", "umsatzabrechnung", "BUY"),
-                                          ("fnz.finvesto", "umsatzabrechnung", "DIVIDEND")})
+                                          ("fnz.finvesto", "umsatzabrechnung", "DIVIDEND"),
+                                          ("fnz.finvesto", "depotauszug", "BUY"), ("fnz.finvesto", "depotauszug", "DIVIDEND")})
 # Prüfbefund H1 (25. November 2026): Verkäufe, die Tranchen FIFO verbrauchen – auch als Zweitbeleg der Kontobuchung.
 _SALE_LOT_KEYS = frozenset({("user.comdirect-ertraege", "wertpapierverkauf", "SELL"), ("user.ing-wertpapiere", "verkauf", "SELL"),
                             ("baader.pdf", "wertpapierabrechnung", "SELL"),
                             # FNZ-VL-Depot (Nutzerauftrag 7. Dezember 2026): Gutschrift auf dem Referenzkonto des Depots.
-                            ("fnz.finvesto", "umsatzabrechnung", "SELL")})
-# Verkäufe, deren Gutschrift auf einem anderen Konto als dem Depot liegt: Erlös = einzige positive Geldposition des Belegs.
-_REFERENCE_CREDIT_SALE_KEYS = frozenset({("fnz.finvesto", "umsatzabrechnung", "SELL")})
+                            ("fnz.finvesto", "umsatzabrechnung", "SELL"), ("fnz.finvesto", "depotauszug", "SELL")})
+# Verkäufe, deren Gutschrift auf einem anderen Konto als dem Depot liegt: Erlös = einzige positive Geldposition des Belegs;
+# ohne Geldposition (Parserauftrag 4.80: Entgeltbelastung, Verkauf im Depotauszug) der belegte Bruttobetrag der Abrechnung.
+_REFERENCE_CREDIT_SALE_KEYS = frozenset({("fnz.finvesto", "umsatzabrechnung", "SELL"), ("fnz.finvesto", "depotauszug", "SELL")})
 _PURCHASE_DOCUMENT_KEYS = {("user.comdirect-ertraege", "wertpapierkauf", "BUY"), ("user.comdirect-ertraege", "wertpapierverkauf", "SELL"),
                            # V10-138: ING-Abrechnung ↔ Girokontoauszug („WP-ABRECHNUNG … ISIN …“).
                            ("user.ing-wertpapiere", "kauf", "BUY"), ("user.ing-wertpapiere", "verkauf", "SELL"),
@@ -2840,6 +2846,7 @@ class SQLiteStore:
             ("baader.pdf", "depotuebertrag"): {"TRANSFER_IN"},
             # V10-170: FNZ-VL-Depot (VL-Kauf ohne Geld, Ausschüttung mit Wiederanlage, Verkauf auf Referenzkonto).
             ("fnz.finvesto", "umsatzabrechnung"): {"BUY", "SELL", "DIVIDEND"},
+            ("fnz.finvesto", "depotauszug"): {"BUY", "SELL", "DIVIDEND"},  # 4.80: Umsätze im Quartalsdepotauszug
             # Parserauftrag 4.53: Bezugsrechte – Einbuchung und wertlose Ausbuchung als reine Stückbewegung.
             ("user.ing-wertpapiere", "bestandsveraenderung"): {"RIGHTS_ALLOCATION", "RIGHTS_EXPIRY"},
         }
@@ -3997,6 +4004,8 @@ class SQLiteStore:
                 # V10-170: FNZ-VL-Depot – ISIN aus der Wertpapierzeile der Umsatzabrechnung.
                 ("fnz.finvesto", "umsatzabrechnung", "BUY"), ("fnz.finvesto", "umsatzabrechnung", "SELL"),
                 ("fnz.finvesto", "umsatzabrechnung", "DIVIDEND"),
+                ("fnz.finvesto", "depotauszug", "BUY"), ("fnz.finvesto", "depotauszug", "SELL"),
+                ("fnz.finvesto", "depotauszug", "DIVIDEND"),
         }:
             raise ApplicationError(ErrorCode.UNSUPPORTED_DOCUMENT, "Automatische Instrumentanlage ist für diesen Parser-/Vorgangstyp nicht freigegeben")
         if (item.plugin_id, item.handler_id) == ("baader.pdf", "wertpapierabrechnung") and not _is_zero_total_trade(item):
@@ -4159,6 +4168,8 @@ class SQLiteStore:
                                and value.amount is not None and compare_decimal_text(value.amount.text, "0") > 0]
                     cash = credits[0] if len(credits) == 1 else None
                 proceeds_text, proceeds_currency = (cash.amount.text, cash.currency) if cash else _zero_total_proceeds(item)
+                if cash is None and (item.plugin_id, item.handler_id, item.kind) in _REFERENCE_CREDIT_SALE_KEYS:
+                    proceeds_text, proceeds_currency = self._printed_sale_proceeds(item)
                 self._allocate_sale_lots(connection, event_id, position_id, movement.account_id, movement.instrument_id,
                                          movement.amount.text, proceeds_text, proceeds_currency)
         if (item.plugin_id, item.handler_id, item.kind) in _PURCHASE_LOT_KEYS:
@@ -6088,13 +6099,27 @@ class SQLiteStore:
                                   (row["position_id"], row["position_id"])).fetchone():
                 continue
             credit = credits[0] if len(credits) == 1 else None
+            proceeds_text, proceeds_currency = ((credit["amount_decimal"], credit["currency"]) if credit
+                                                else self._printed_sale_proceeds(item) if not credits else (None, None))
             self._allocate_sale_lots(connection, event_id, row["position_id"], row["account_id"], row["instrument_id"],
-                                     row["quantity_decimal"], credit["amount_decimal"] if credit else None,
-                                     credit["currency"] if credit else None)
+                                     row["quantity_decimal"], proceeds_text, proceeds_currency)
             counts["Verkäufe FIFO zugeordnet"] = counts.get("Verkäufe FIFO zugeordnet", 0) + 1
         if counts:
             self._bump_metadata_revision(connection)
         return counts
+
+    @staticmethod
+    def _printed_sale_proceeds(item):
+        """Parserauftrag 4.80: Erlös eines FNZ-Verkaufs ohne V10-Geldposition (Anteilsverkauf zur Entgeltbelastung mit
+        Zahlungsbetrag 0,00; Verkauf im Depotauszug, dessen Gutschrift der Konto-flex-Auszug bucht) = belegter
+        Bruttobetrag der Abrechnung (genau ein positiver ``gross_amount`` mit Währung), sonst unbekannt. Entgelte und
+        Steuern mindern den Erlös nicht; sie stehen als eigene Bestandteile am Ereignis."""
+        printed = [component for component in item.components
+                   if component.category == "trade_detail" and component.kind == "gross_amount"
+                   and component.amount is not None and component.currency]
+        if len(printed) != 1 or compare_decimal_text(printed[0].amount.text, "0") <= 0:
+            return None, None
+        return printed[0].amount.text, printed[0].currency
 
     @staticmethod
     def _printed_settlement_charge(item):
@@ -6142,7 +6167,7 @@ class SQLiteStore:
         if not fee_details and cash_amount_text.startswith("-"):
             # FNZ-Kauf: Der Betrag der Abrechnung steht in Abrechnungswährung (``gross_amount``); ``market_value`` trägt dort
             # die Kurswährung und taugt nicht als Vergleich.
-            invested = ("gross_amount" if (item.plugin_id, item.handler_id, item.kind) == ("fnz.finvesto", "umsatzabrechnung", "BUY")
+            invested = ("gross_amount" if (item.plugin_id, item.handler_id) in _FNZ_TRANSACTION_HANDLERS and item.kind == "BUY"
                         else "market_value")
             printed = {component.kind: component.amount.text for component in item.components
                        if component.category == "trade_detail" and component.kind in (invested, "settlement_amount")
@@ -6321,7 +6346,7 @@ class SQLiteStore:
             )
             return
         cost, fee_total = self._purchase_lot_cost(item, cash_amount_text, cash_currency)
-        if (item.plugin_id, item.handler_id, item.kind) == ("fnz.finvesto", "umsatzabrechnung", "DIVIDEND"):
+        if (item.plugin_id, item.handler_id) in _FNZ_TRANSACTION_HANDLERS and item.kind == "DIVIDEND":
             cost, fee_total, cash_currency = self._reinvestment_in_eur(item, cost, fee_total, cash_currency)
         connection.execute(
             "INSERT INTO acquisition_lots(lot_id,instrument_id,account_id,original_quantity_decimal,acquired_on,original_cost_decimal,cost_currency,origin_position_id,fee_decimal,fee_currency) "
