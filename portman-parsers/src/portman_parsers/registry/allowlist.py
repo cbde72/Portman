@@ -97,7 +97,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
     PluginMetadata("user.deka-quartalsbericht", "Deka", "1.0", (
         HandlerMetadata("quartalsbericht", "Deka Quartalsbericht/Jahresdepotauszug", True),
     )),
-    PluginMetadata("fnz.finvesto", "FNZ / Finvesto", "2.2", (
+    PluginMetadata("fnz.finvesto", "FNZ / Finvesto", "2.3", (
         HandlerMetadata("umsatzabrechnung", "FNZ Umsatzabrechnung", True),
         HandlerMetadata("depotauszug", "FNZ Depotauszug", True),
         HandlerMetadata("kontoauszug", "finvesto Konto flex Kontoauszug", True),

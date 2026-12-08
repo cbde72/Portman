@@ -749,6 +749,14 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
 - **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
 
+## Parser 0.48.0 – FNZ: Umsätze im Quartalsdepotauszug und Anteilsverkauf zur Entgeltbelastung (8. Dezember 2026, Auftrag 4.80)
+
+- [x] `fnz.finvesto`/`depotauszug` liefert zusätzlich die Umsätze vor dem ersten Bestandsabschnitt (gleiche Regeln und Ereignis-ID wie `umsatzabrechnung`). Ein unlesbarer Umsatz ergibt `FNZ_STATEMENT_TRANSACTION_UNREADABLE` (ERROR) ohne Umsätze; der Bestand bleibt.
+- [x] Anteilsverkauf zur Entgeltbelastung = `SELL` mit Stückabgang, Bruttobetrag aus der Wertpapierzeile, Entgelt als `FeeEvent` (`custody`/`vl_contract_fee` bzw. `account_fee`, im Zahlungsbetrag enthalten), keine Geldbewegung bei Zahlungsbetrag 0,00; `FNZ_FEE_SALE_UNSUPPORTED` entfällt. Fondsliquidation = `SELL`, Zahlungsbetrag auch aus „Abwicklung über IBAN“, Steuertabelle ohne Devisenkurs in EUR. Negative Anteilszahl bei Abgängen wird als Betrag gelesen. Plugin-Version 2.2 → 2.3.
+- **Korpus (lesend):** aus Quartalsdepotauszügen 10 Käufe und 1 Fondsliquidation, dazu 9 Entgeltverkäufe in 8 Umsatzabrechnungen; keine Fehler.
+- **Prüfung:** `tests/unit/test_fnz_finvesto.py` (Entgeltverkauf, abweichende Entgeltsumme, einzeilig neben Käufen, Depotauszug mit Kauf, Liquidation mit IBAN und EUR-Steuern, unlesbarer Umsatz behält Bestand). Parsersuite 625 bestanden; Ruff sauber.
+- **Paket:** 0.48.0, API 0.19 und Schema 1.25.0 unverändert. Wheel SHA-256 `f5351885898c245b2afe8dbdca758f10d1ced53adda422cafca38f1a246151e1`.
+
 ## Parser 0.47.0 – FNZ-Umsatzabrechnung: Devisenkurs der Ausschüttung (7. Dezember 2026, Auftrag 4.79)
 
 - [x] `fnz.finvesto`/`umsatzabrechnung`: Ein `DIVIDEND` mit Steuertabelle (KapSt | SolZ | KiSt | Devisenkurs | abzgl. Steuern) in Fremdwährung liefert genau einen `ExchangeRate` EUR → Tabellenwährung mit dem gedruckten Kurs, ohne Kursdatum, Fundstelle = Steuertabelle. Ohne Steuertabelle, bei EUR oder nicht positivem Kurs kein Kurs. Wiederanlage, Kauf und Verkauf unverändert. Plugin-Version 2.1 → 2.2.

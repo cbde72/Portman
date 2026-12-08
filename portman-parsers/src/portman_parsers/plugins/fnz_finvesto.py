@@ -22,18 +22,28 @@ STATEMENT = re.compile(r"Depotauszug\s+f.r\s+Ihr\s+finvesto\s+Depot", re.I)
 DEPOT_NO = re.compile(r"Depot-Nr\.\s*(\d+)", re.I)
 REFERENCE = re.compile(r"Ref\.\s*Nr\.\s*(?P<ref>\d+/\d+)\s*,?\s*Buchungsdatum\s*(?P<date>" + DATE + r")", re.I)
 COURSE_DATE = re.compile(r"Kursdatum\s*(?P<date>" + DATE + r")", re.I)
+# 4.80: Anteilsverkauf zur Entgeltbelastung (Kopf über mehrere Zeilen) und Fondsliquidation („Verkauf Gesamtbestand“).
 MARKER = re.compile(
     r"(?P<dividend>Fondsertrag\s*\(Aussch.ttung\).*?Depotposition\s*\d+\.\d+)"
     r"|(?P<reinvest>Wiederanlage\s+Fondsertrag\s*" + MONEY + r"\s*[A-Z]{3}.*?Depotposition\s*\d+\.\d+)"
+    r"|(?P<fee_sale>Entgeltbelastung\s+Verkauf\s*" + MONEY + r"\s*[A-Z]{3}\s+mit\s+Kursdatum\s+" + DATE
+    + r"\s+aus\s+Depotposition\s*\d+\.\d+)"
     r"|(?P<buy>Kauf\s*" + MONEY + r"\s*[A-Z]{3}.*?Depotposition\s*\d+\.\d+)"
-    r"|(?P<sell>Verkauf\s*" + MONEY + r"\s*[A-Z]{3}.*?Depotposition\s*\d+\.\d+)", re.I)
-TRADE_ROW = re.compile(r"(?m)^\s*(?P<isin>[A-Z]{2}[A-Z0-9]{9}\d)\s+(?P<qty>" + NUM + r")\s+"
+    r"|(?P<sell>(?:Fondsliquidation\s+)?Verkauf\s*(?:" + MONEY + r"\s*[A-Z]{3}|Gesamtbestand).*?Depotposition\s*\d+\.\d+)", re.I)
+# 4.80: Abgänge (Verkauf, Entgeltbelastung) stehen mit negativer Anteilszahl in der Wertpapierzeile.
+TRADE_ROW = re.compile(r"(?m)^\s*(?P<isin>[A-Z]{2}[A-Z0-9]{9}\d)\s+(?P<qty>-?" + NUM + r")\s+"
                        r"(?P<price>" + NUM + r")\s+(?P<price_currency>[A-Z]{3})(?:\s+(?P<fx>" + NUM + r"))?\s+"
                        r"(?P<amount>" + MONEY + r")\s+(?P<currency>[A-Z]{3})\s*$")
 # 4.34: Entgelttabelle „Entgelte | Betrag | offene Forderung | belasteter Betrag“; ältere Belege nur mit Betrag.
 FEE = re.compile(r"(?:ETF-)?Transaktionsentgelt\s+(?P<amount>" + MONEY + r")\s*(?P<currency>[A-Z]{3})"
                  r"(?:[ \t]+(?P<open>" + MONEY + r")\s*(?P<open_currency>[A-Z]{3})[ \t]+(?P<charged>" + MONEY + r")\s*(?P<charged_currency>[A-Z]{3}))?", re.I)
 PAYMENT = re.compile(r"Zahlungsbetrag(?P<transfer>\s*aus\s+.berweisung)?\s*(?P<amount>" + MONEY + r")\s*(?P<currency>[A-Z]{3})", re.I)
+# 4.80: Verkaufserlös mit Zahlungsweg „Abwicklung über IBAN | Institut | Zahlungsbetrag“ (Fondsliquidation im Depotauszug).
+PAYMENT_IBAN = re.compile(r"Abwicklung\s+.ber\s+IBAN\s+Institut\s+Zahlungsbetrag\s+(?P<iban>[A-Z]{2}\d{2}[A-Z0-9]{10,30})\s+"
+                          r"[^\n]*?\s(?P<amount>" + MONEY + r")\s*(?P<currency>[A-Z]{3})", re.I)
+# 4.80: Summe der durch den Anteilsverkauf beglichenen Entgelte.
+FEE_SALE_CHARGE = re.compile(r"Belastete\s+Entgelte\s+abzgl\.\s*Entgelte\s+Summe\s+(?P<amount>" + MONEY + r")\s*(?P<currency>[A-Z]{3})", re.I)
+VL_CONTRACT_FEE = re.compile(r"VL-Vertragsentgelt", re.I)
 REINVEST_TO = re.compile(r"Wiederanlage\s+des\s+Zahlungsbetrags\s+erfolgt\s+in\s+Depotposition\s*[\d.]+\s+mit\s+Ref\.\s*Nr\.\s*(?P<ref>\d+/\d+)", re.I)
 REINVEST_FROM = re.compile(r"Wiederanlage\s+Fondsertrag\s+erfolgt\s+aus\s+Depotposition\s*[\d.]+\s+mit\s+Ref\.\s*Nr\.\s*(?P<ref>\d+/\d+)", re.I)
 VL = re.compile(r"verm.gens\s*wirksame\s+Leistungen", re.I)
@@ -51,6 +61,11 @@ TAX_COMPONENTS = re.compile(
     r"(?P<capital>" + MONEY + r")\s*EUR\s+(?P<solidarity>" + MONEY + r")\s*EUR\s+"
     r"(?P<church>" + MONEY + r")\s*EUR\s+(?P<fx>" + NUM + r")\s+"
     r"(?P<total>" + MONEY + r")\s*(?P<currency>[A-Z]{3})", re.I)
+# 4.80: Steuertabelle eines EUR-Verkaufs ohne Spalte „Devisenkurs“.
+TAX_COMPONENTS_EUR = re.compile(
+    r"Kapitalertragsteuer\s+Solidarit.tszuschlag\s+Kirchensteuer\s+abzgl\.\s*Steuern\s+"
+    r"(?P<capital>" + MONEY + r")\s*EUR\s+(?P<solidarity>" + MONEY + r")\s*EUR\s+"
+    r"(?P<church>" + MONEY + r")\s*EUR\s+(?P<total>" + MONEY + r")\s*(?P<currency>EUR)", re.I)
 POSITION_HEADER = re.compile(r"Bestand\s+(?:der\s+)?Depotpositionen", re.I)
 POSITION_ROW = re.compile(r"(?m)^\s*(?P<sub>\d{2})\s+(?P<isin>[A-Z]{2}[A-Z0-9]{9}\d)\s+"
                           r"(?P<qty>" + NUM + r")\s+(?P<price>" + NUM + r")\s+(?P<price_currency>[A-Z]{3})\s+"
@@ -65,7 +80,6 @@ TOTAL = re.compile(r"Depotgesamtwert\s*(?P<amount>" + MONEY + r")\s*(?P<currency
 REPORT_AS_OF = re.compile(r"(?im)^\s*(?:Depotauszug\s+(?:per|zum|vom)|Depotbestand\s+(?:per|zum)|Stichtag\s*:?)\s*(?P<date>" + DATE + r")\s*$")
 # 4.64: Quartalsdepotauszüge (ebase/FNZ) nennen nur den Berichtszeitraum; Stichtag ist das Bis-Datum.
 # \s+ deckt auch die wortweise zerlegte Textlage (2026) ab.
-FEE_SALE = re.compile(r"Entgeltbelastung\s+(?P<sale>Verkauf\s*" + MONEY + r"\s*[A-Z]{3})", re.I)
 SECTION_END = re.compile(r"F.r\s+die\s+im\s+Depot\s+verbuchten|Depotauszug-Nr\.", re.I)
 # VL-Sperrhinweis im Bestandsabschnitt: keine Position, keine eigene Menge.
 VL_LOCK = re.compile(r"Bis\s+" + DATE + r"\s+sind\s+" + NUM + r"\s+Anteile\s+gem..\s+Verm.gensbildungsgesetz\s+gesperrt\.?", re.I)
@@ -177,7 +191,10 @@ class FnzFinvestoPlugin:
                 date_ev = ev("snapshot_date", as_of_match.group(0).strip(), as_of_match.start())
                 snapshot, snapshot_issues = self._snapshot(document, depot_id, _date(as_of_match.group("date")),
                                                            date_ev, ev, field)
-        events, event_issues = self._transactions(document, depot_id, ev) if detection.handler_id == "umsatzabrechnung" else ((), ())
+        if detection.handler_id == "umsatzabrechnung":
+            events, event_issues = self._transactions(document, depot_id, ev)
+        else:
+            events, event_issues = self._statement_transactions(document, depot_id, ev)
         return ParsedDocument(stable_id("result", document.document_id, self.metadata.version),
                               document.document_id, self.metadata.plugin_id, self.metadata.version,
                               detection.handler_id, events=events, evidence=tuple(evidence),
@@ -229,10 +246,26 @@ class FnzFinvestoPlugin:
                               document.document_id, self.metadata.plugin_id, self.metadata.version,
                               detection.handler_id, events=tuple(events), evidence=tuple(evidence), depots=depots)
 
-    def _transactions(self, document: PdfDocument, depot_id: str, ev):
-        text = document.text
-        fee_sale_starts = {sale.start("sale") for sale in FEE_SALE.finditer(text)}
-        markers = [marker for marker in MARKER.finditer(text) if marker.start() not in fee_sale_starts]
+    def _statement_transactions(self, document: PdfDocument, depot_id: str, ev):
+        """4.80: Ein Quartalsdepotauszug weist Umsätze seit der letzten Umsatzabrechnung vor dem Bestandsabschnitt aus
+        (gleicher Aufbau wie in der Umsatzabrechnung). Ein unlesbarer Umsatz sperrt nur die Umsätze, nicht den Bestand."""
+        header = POSITION_HEADER.search(document.text)
+        section = document.text[:header.start()] if header else document.text
+        if not MARKER.search(section):
+            return (), ()
+        try:
+            return self._transactions(document, depot_id, ev, section=section, required=False)
+        except FnzFinvestoParseError as error:
+            marker = MARKER.search(section)
+            issue_ev = ev("transaction", marker.group(0).strip(), marker.start())
+            return (), (Issue(stable_id("issue", document.document_id, "statement-transactions"),
+                              "FNZ_STATEMENT_TRANSACTION_UNREADABLE", IssueSeverity.ERROR,
+                              f"Umsatz im Depotauszug nicht übernommen: {error}", evidence_id=issue_ev,
+                              nature=IssueNature.MISSING_INFORMATION),)
+
+    def _transactions(self, document: PdfDocument, depot_id: str, ev, section: str | None = None, required: bool = True):
+        text = document.text if section is None else section
+        markers = list(MARKER.finditer(text))
         events: list[FinancialEvent] = []
         issues: list[Issue] = []
         seen: set[str] = set()
@@ -247,10 +280,15 @@ class FnzFinvestoPlugin:
             if not reference or not row or reference.group("ref") in seen:
                 raise FnzFinvestoParseError("FNZ-Umsatz besitzt keine eindeutige Referenz oder Wertpapierzeile")
             seen.add(reference.group("ref"))
-            kind = "DIVIDEND" if marker.group("dividend") else "BUY" if marker.group("buy") else "SELL" if marker.group("sell") else "REINVESTMENT"
+            fee_sale = bool(marker.group("fee_sale"))
+            kind = ("DIVIDEND" if marker.group("dividend") else "BUY" if marker.group("buy")
+                    else "SELL" if marker.group("sell") or fee_sale else "REINVESTMENT")
             qty, gross = _number(row.group("qty")), _number(row.group("amount"))
             booked = _date(reference.group("date")); currency = row.group("currency")
             price = _number(row.group("price"))
+            if qty < 0 and kind == "SELL":
+                # 4.80: Abgang mit negativem Vorzeichen; die Richtung ergibt sich aus der Umsatzart.
+                qty = -qty
             if qty <= 0 or gross <= 0 or price <= 0:
                 raise FnzFinvestoParseError("FNZ-Umsatz enthält eine nicht positive Stückzahl, einen nicht positiven Kurs oder Betrag")
             calculated = qty * price
@@ -258,7 +296,9 @@ class FnzFinvestoPlugin:
                 raise FnzFinvestoParseError("FNZ-Stückzahl und Kurs stimmen nicht mit dem Bruttobetrag überein")
             if row.group("price_currency") != currency and not row.group("fx"):
                 raise FnzFinvestoParseError("FNZ-Fremdwährungsgeschäft besitzt keinen Wechselkurs")
-            payment = PAYMENT.search(body); fee = FEE.search(body); tax_components = TAX_COMPONENTS.search(body)
+            payment = PAYMENT.search(body) or (PAYMENT_IBAN.search(body) if kind == "SELL" else None)
+            fee = FEE_SALE_CHARGE.search(body) if fee_sale else FEE.search(body)
+            tax_components = TAX_COMPONENTS.search(body) or TAX_COMPONENTS_EUR.search(body)
             tax = None if tax_components else TAX.search(body)
             link_pattern = REINVEST_TO if kind == "DIVIDEND" else REINVEST_FROM if kind == "REINVESTMENT" else None
             link = link_pattern.search(body) if link_pattern else None
@@ -290,7 +330,7 @@ class FnzFinvestoPlugin:
                                  evidence_ids, depot_id=depot_id),)
             fee_amount = _number(fee.group("amount")) if fee else Decimal("0")
             open_fee = Decimal("0")
-            if fee and fee.group("charged"):
+            if fee and fee.groupdict().get("charged"):
                 # 4.34: Nur der belastete Betrag steckt im Zahlungsbetrag; eine offene Forderung wird später belastet.
                 open_fee, charged = _number(fee.group("open")), _number(fee.group("charged"))
                 if ({fee.group("open_currency"), fee.group("charged_currency")} != {fee.group("currency")}
@@ -313,23 +353,32 @@ class FnzFinvestoPlugin:
             trades: tuple[SecurityTrade, ...] = ()
             exchange_rates: tuple[ExchangeRate, ...] = ()
             # Ein ausgewiesener Abrechnungsbetrag bleibt erwartet und wird nie zur tatsächlichen Kontobuchung.
-            if payment:
+            # 4.80: Beim Anteilsverkauf zur Entgeltbelastung ist der Zahlungsbetrag 0,00 – keine Geldbewegung.
+            if payment and _number(payment.group("amount")) != 0:
                 cash_value = _number(payment.group("amount"))
                 sign = 1 if kind in {"DIVIDEND", "SELL"} else -1
                 cash_id = stable_id("expected-settlement", event_id)
                 # 4.34: belegter Zahlungsweg – Überweisung von außen bzw. Wiederanlage ohne Kontobuchung.
                 route, route_evidence = MissingValue.UNKNOWN, ()
-                if payment.group("transfer") and kind == "BUY":
+                if payment.groupdict().get("transfer") and kind == "BUY":
                     route, route_evidence = CashSettlementRoute.EXTERNAL_TRANSFER, (payment_evidence,)
                 elif link_evidence:
                     route, route_evidence = CashSettlementRoute.REINVESTMENT, (link_evidence,)
                 cash = (CashMovement(cash_id, event_id, cash_value * sign, payment.group("currency"),
-                                     CashStatus.EXPECTED, evidence_ids=evidence_ids,
+                                     CashStatus.EXPECTED, account_ref=payment.groupdict().get("iban") or "",
+                                     evidence_ids=evidence_ids,
                                      status_evidence_ids=(payment_evidence,),
                                      movement_type=CashMovementType.DIVIDEND_CREDIT if kind == "DIVIDEND" else
                                      CashMovementType.SECURITY_SELL if kind == "SELL" else CashMovementType.SECURITY_BUY,
                                      settlement_route=route, settlement_route_evidence_ids=route_evidence),)
-            if fee:
+            if fee and fee_sale:
+                # 4.80: Das mit dem Verkaufserlös beglichene Entgelt (z. B. VL-Vertragsentgelt) mindert den Zahlungsbetrag.
+                fees = (FeeEvent(stable_id("fee", event_id), "custody",
+                                 "vl_contract_fee" if VL_CONTRACT_FEE.search(body) else "account_fee", fee_amount,
+                                 fee.group("currency"), booked, FeeEffect.INCLUDED_IN_SETTLEMENT,
+                                 document.document_id, "fnz", depot_id=depot_id,
+                                 transaction_id=event_id, evidence_ids=evidence_ids),)
+            elif fee:
                 fees = (FeeEvent(stable_id("fee", event_id), "trading", "transaction_fee", fee_amount,
                                  fee.group("currency"), booked, FeeEffect.INCLUDED_IN_SETTLEMENT,
                                  document.document_id, "fnz", depot_id=depot_id,
@@ -349,7 +398,8 @@ class FnzFinvestoPlugin:
                                   depot_id=depot_id, transaction_id=event_id, evidence_ids=(margin_evidence,)),)
             if tax_components or tax:
                 if tax_components:
-                    exchange_rate = _number(tax_components.group("fx"))
+                    # 4.80: EUR-Steuertabelle ohne Devisenkursspalte – Beträge stehen bereits in EUR.
+                    exchange_rate = _number(tax_components.group("fx")) if tax_components.groupdict().get("fx") else Decimal("1")
                     # 4.79: Devisenkurs der Ausschüttung (Fondswährung je EUR) mit Fundstelle der Steuertabelle; kein Kursdatum belegt.
                     if kind == "DIVIDEND" and tax_components.group("currency") != "EUR" and exchange_rate > 0:
                         exchange_rates = (ExchangeRate(stable_id("exchange-rate", event_id), event_id, exchange_rate, "EUR",
@@ -391,15 +441,7 @@ class FnzFinvestoPlugin:
                                          related_bank_reference_evidence_ids=(link_evidence,) if link else ()))
             link_info[reference.group("ref")] = (kind, event_id, _number(payment.group("amount")) if payment else None,
                                                  payment.group("currency") if payment else None)
-        # 4.64: Anteilsverkauf zur Begleichung eines Entgelts (z. B. VL-Vertragsentgelt) ist kein Kundenverkauf und
-        # wird nicht als Ereignis ausgegeben; Hinweis mit Fundstelle statt Abbruch.
-        for sale in FEE_SALE.finditer(text):
-            sale_ev = ev("fee_sale", sale.group(0).strip(), sale.start())
-            issues.append(Issue(stable_id("issue", document.document_id, "fee-sale", sale_ev),
-                                "FNZ_FEE_SALE_UNSUPPORTED", IssueSeverity.WARNING,
-                                "Anteilsverkauf zur Entgeltbelastung wurde nicht als Umsatz übernommen; Stückabgang nicht gebucht.",
-                                evidence_id=sale_ev, nature=IssueNature.MISSING_INFORMATION))
-        if not events and not issues:
+        if required and not events and not issues:
             raise FnzFinvestoParseError("Kein unterstützter FNZ-Umsatz gefunden")
         issues.extend(self._reinvestment_link_issues(events, link_info))
         return tuple(events), tuple(issues)

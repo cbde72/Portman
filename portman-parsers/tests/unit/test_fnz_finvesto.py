@@ -418,7 +418,10 @@ def test_period_statement_uses_end_of_period_as_report_date_and_ignores_footer_a
     assert snapshot.as_of.value == date(2025, 9, 30)
     assert snapshot.positions[0].price_date.value == date(2025, 9, 29)
     assert [p.quantity.value for p in snapshot.positions] == [Decimal("5.600000")]
-    assert not result.events, "Umsätze im Depotauszug bleiben Sache der Umsatzabrechnung"
+    # 4.80: Umsätze seit der letzten Umsatzabrechnung stehen nur im Depotauszug und werden mitgeliefert.
+    assert [(event.kind, event.event_date, event.bank_reference) for event in result.events] == [
+        ("BUY", date(2025, 8, 18), "30001/2025")]
+    assert result.events[0].security_movements[0].quantity == Decimal("0.100000")
     # Nutzerentscheidung 4.64: genau eine Position ohne Gesamtwert gilt als vollständig; Gesamtwert bleibt unbekannt.
     # Fußzeile und VL-Sperre sind keine unerkannten Positionen.
     assert snapshot.completeness.value == SnapshotCompleteness.COMPLETE
@@ -515,6 +518,59 @@ Telefon:
     assert {issue.code for issue in result.issues} == {"FNZ_DEPOT_SINGLE_POSITION_COMPLETE"}
 
 
+LIQUIDATION_STATEMENT = """FNZ Bank SE
+Depotauszug für Ihr finvesto Depot bei ebase
+für den Zeitraum vom 29.12.2025 bis 31.12.2025
+Fondsliquidation Verkauf Gesamtbestand mit Kursdatum 29.12.2025 aus Depotposition 12345678901.01
+Beispielfonds ETF
+Ref. Nr. 0450000001/29122025, Buchungsdatum 30.12.2025
+ISIN Anteile Abrechnungskurs Devisenkurs Betrag
+DE0008474511 -10,000000 220,000000 USD 1,100000 2.000,00 EUR
+gezahlte Devisenkursmarge 9,00 EUR bei einem Mittelkurs von 1,095000 EUR/USD (im Devisenkurs enthalten)
+Kapitalertragsteuer Solidaritätszuschlag Kirchensteuer abzgl. Steuern
+50,00 EUR 2,75 EUR 0,00 EUR 52,75 EUR
+Abwicklung über IBAN Institut Zahlungsbetrag
+DE02120300000000202051 Beispielbank 1.947,25 EUR
+Hiermit ist diese Depotposition erloschen.
+Bestand Depotpositionen
+Pos. Fonds Anteile Bewertungskurs zum Datum Devisenkurs Bestand
+02 DE000A0BBBB1 2,000000 50,000000 EUR 30.12.2025 1,000000 100,00 EUR
+Beispielfonds II
+Depotgesamtwert 100,00 EUR
+Für die im Depot verbuchten und hier ausgewiesenen Fondsanteile besteht ein Schutz.
+Depotauszug-Nr. 13
+Depot-Nr. 12345678901
+"""
+
+
+def test_statement_liquidation_sale_with_iban_settlement_and_euro_tax_table():
+    """4.80: Fondsliquidation im Depotauszug: Stückabgang, Erlös laut „Abwicklung über IBAN“, Steuern in EUR."""
+    result = parse_text(LIQUIDATION_STATEMENT, "liquidation.pdf")
+    assert result.depot_snapshots[0].as_of.value == date(2025, 12, 31)
+    assert [event.kind for event in result.events] == ["SELL"]
+    sale = result.events[0]
+    assert sale.event_date == date(2025, 12, 30)
+    assert sale.security_movements[0].quantity == Decimal("-10.000000")
+    cash = sale.cash_movements[0]
+    assert (cash.amount, cash.currency, cash.status, cash.account_ref) == (
+        Decimal("1947.25"), "EUR", CashStatus.EXPECTED, "DE02120300000000202051")
+    trade = sale.trades[0]
+    assert (trade.side, trade.trade_date, trade.gross_amount, trade.settlement_amount) == (
+        "SELL", date(2025, 12, 29), Decimal("2000.00"), Decimal("1947.25"))
+    assert [(c.kind, c.amount) for c in sale.tax_events[0].components] == [
+        ("CAPITAL_GAINS_TAX", Decimal("50.00")), ("SOLIDARITY_SURCHARGE", Decimal("2.75")), ("CHURCH_TAX", Decimal("0.00"))]
+    assert not sale.exchange_rates
+    assert not validate_parsed_document(result)
+
+
+def test_unreadable_statement_transaction_keeps_the_snapshot():
+    text = LIQUIDATION_STATEMENT.replace("1.947,25 EUR", "1.900,00 EUR")
+    result = parse_text(text, "liquidation-mismatch.pdf")
+    assert not result.events
+    assert len(result.depot_snapshots) == 1
+    assert [issue.code for issue in result.issues] == ["FNZ_STATEMENT_TRANSACTION_UNREADABLE"]
+
+
 def test_statement_without_period_or_date_still_reports_missing_date():
     result = parse_text(PERIOD_STATEMENT.replace("für den Zeitraum vom 01.07.2025 bis 30.09.2025\n", ""), "no-date.pdf")
     assert result.depot_snapshots == ()
@@ -541,24 +597,50 @@ Beispielfonds
 Ref. Nr. 40002/2025, Buchungsdatum 06.01.2025
 ISIN Anteile Abrechnungskurs Devisenkurs Betrag
 DE0008474511 -0,030000 400,000000 USD 1,000000 12,00 EUR
+Belastete Entgelte abzgl. Entgelte
+Summe
+12,00 EUR
+Zahlungsbetrag 0,00 EUR
+Entgelte Betrag offene Forderung belasteter Betrag
+VL-Vertragsentgelt inkl. 19 % USt 12,00 EUR 0,00 EUR 12,00 EUR
 Depot-Nr. 12345678901
 """
 
 
-def test_fee_sale_is_reported_as_unsupported_instead_of_aborting():
+def test_fee_sale_is_a_sale_whose_proceeds_settle_the_contract_fee():
+    """4.80: Anteilsverkauf zur Entgeltbelastung = Stückabgang; Erlös begleicht das Entgelt, Zahlungsbetrag 0,00."""
+    from portman_parsers.api import FeeEffect
     result = parse_text(FEE_SALE_TURNOVER, "fee-sale.pdf")
-    assert not result.events
-    issues = [issue for issue in result.issues if issue.code == "FNZ_FEE_SALE_UNSUPPORTED"]
-    assert len(issues) == 1 and issues[0].severity.value == "WARNING" and issues[0].evidence_id
-    assert {issue.code for issue in validate_parsed_document(result)} <= {"FNZ_FEE_SALE_UNSUPPORTED"}
+    assert [event.kind for event in result.events] == ["SELL"]
+    sale = result.events[0]
+    assert sale.event_date == date(2025, 1, 6) and sale.bank_reference == "40002/2025"
+    assert sale.security_movements[0].quantity == Decimal("-0.030000")
+    assert sale.cash_movements == ()
+    trade = sale.trades[0]
+    assert (trade.side, trade.trade_date, trade.gross_amount, trade.settlement_amount) == (
+        "SELL", date(2025, 1, 3), Decimal("12.00"), Decimal("0.00"))
+    assert [(fee.category, fee.subcategory, fee.amount, fee.effect) for fee in sale.fee_events] == [
+        ("custody", "vl_contract_fee", Decimal("12.00"), FeeEffect.INCLUDED_IN_SETTLEMENT)]
+    assert not result.issues
+    assert not validate_parsed_document(result)
 
 
-def test_fee_sale_on_one_line_does_not_become_a_customer_sale_next_to_a_buy():
+def test_fee_sale_with_inconsistent_charge_is_rejected():
+    import pytest
+    from portman_parsers.plugins.fnz_finvesto import FnzFinvestoParseError
+    text = FEE_SALE_TURNOVER.replace("Summe\n12,00 EUR", "Summe\n11,00 EUR")
+    source = PdfDocument("fee-sale-mismatch", "8" * 64, (PdfPage(1, text),), "fee-sale-mismatch.pdf")
+    plugin = FnzFinvestoPlugin()
+    with pytest.raises(FnzFinvestoParseError):
+        plugin.parse(source, plugin.detect(source)[0])
+
+
+def test_fee_sale_on_one_line_next_to_buys_keeps_its_own_reference():
     text = FEE_SALE_TURNOVER.replace("Entgeltbelastung Verkauf 12,00 EUR\nmit Kursdatum\n03.01.2025\naus Depotposition\n",
                                      "Entgeltbelastung Verkauf 12,00 EUR mit Kursdatum 03.01.2025 aus Depotposition ") + VL_TURNOVER
     result = parse_text(text, "fee-sale-buy.pdf")
-    assert [event.kind for event in result.events] == ["BUY", "BUY"]
-    assert any(issue.code == "FNZ_FEE_SALE_UNSUPPORTED" for issue in result.issues)
+    assert [(event.kind, event.bank_reference) for event in result.events] == [
+        ("SELL", "40002/2025"), ("BUY", "30001/2023"), ("BUY", "30002/2023")]
 
 
 def test_turnover_without_any_supported_content_still_fails():
