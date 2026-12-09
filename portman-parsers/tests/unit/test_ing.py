@@ -8,7 +8,7 @@ from portman_parsers.registry import default_registry
 from portman_parsers.validation import validate_parsed_document
 
 
-FIXTURES = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "importers" / "ing"
+FIXTURES = Path(__file__).resolve().parents[3] / "portman-v09" / "tests" / "fixtures" / "importers" / "ing"
 
 
 def source(text, identity="ing"):
