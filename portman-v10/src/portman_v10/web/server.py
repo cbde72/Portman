@@ -14,6 +14,7 @@ import csv
 import io
 import sqlite3
 import subprocess
+import threading
 from urllib.parse import urlsplit
 
 from flask import Flask, Response, abort, current_app, flash, g, has_request_context, make_response, redirect, render_template, request, send_file, session, url_for
@@ -4135,7 +4136,20 @@ def create_app(
                         message += f", {result['missing']} Wertpapiere ohne Kurs"
                     if result["without_rate"]:
                         message += f", {result['without_rate']} Fremdwährungskurse ohne EZB-Kurs (nicht bewertet)"
+                    if "history" in result:
+                        # Kursverlauf (Nutzerentscheidung 9. Dezember 2026): Monatsendkurse für den Reiter Rendite.
+                        message += f"; Kursverlauf: {result['history']} Monatsend- und Tageskurse gespeichert"
+                        if result["history_missing"]:
+                            message += f", {result['history_missing']} Wertpapiere ohne Verlauf"
+                        if result["implausible"]:
+                            message += f", {result['implausible']} Kurse weichen vom Reportkurs ab (verworfen)"
+                        if result["split_unknown"]:
+                            message += f", {result['split_unknown']} Kurse vor einem Split mit unklarem Verhältnis (verworfen)"
+                    if result.get("unreachable"):
+                        message += ". Die Kurs-API antwortet nicht; Abruf abgebrochen, bitte später erneut versuchen"
                     flash(message + ".")
+        if request.form.get("return_to") == "rendite":
+            return redirect(url_for("neu_analysis_page", **neu_page_args(as_of, step, depot), tab="rendite"))
         return redirect(url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, depot)))
 
     @app.get("/neu/bestand/export.csv")
@@ -4242,11 +4256,120 @@ def create_app(
     ANALYSIS_TABS = (("gewichtung", "Gewichtung"), ("rendite", "Rendite"), ("kapital", "Kapital"),
                      ("gebuehren", "Gebühren"), ("trades", "Trades"), ("steuern", "Steuern"))
     # Noch nicht umgesetzte Reiter verweisen auf die vorhandene Seite (Nutzerauftrag 8. Dezember 2026: Seite vorbereiten).
-    ANALYSIS_LINKS = {"rendite": ("performance_page", "Performance"), "kapital": ("neu_institutions_page", "Banken"),
+    ANALYSIS_LINKS = {"kapital": ("neu_institutions_page", "Banken"),
                       "gebuehren": ("transactions_page", "Buchungen"), "trades": ("realized_gains_page", "Realisierte Gewinne"),
                       "steuern": ("tax_page", "Steuern")}
     ASSET_CLASS_LABELS = {"stock": "Aktien", "ETF": "ETF", "fund": "Fonds", "crypto": "Krypto", "bond": "Anleihen",
                           "certificate": "Zertifikate"}
+
+    # Reiter Rendite (Nutzerentscheidung 9. Dezember 2026): Monatsrenditen über alle Jahre dauern einige Sekunden; sie
+    # laufen in einem Hintergrund-Thread je Stichtag und Depotauswahl, die Seite zeigt den Fortschritt und lädt neu.
+    returns_jobs: dict = {}
+    returns_lock = threading.Lock()
+
+    def period_returns_job(as_of: date, depot_ids: tuple[str, ...]) -> dict:
+        revision = current_data_revision(-1)
+        key = (as_of, depot_ids)
+        with returns_lock:
+            job = returns_jobs.get(key)
+            if job is not None and (not job["done"] or job["revision"] == revision):
+                return dict(job)
+            job = {"done": False, "count": 0, "total": 0, "result": None, "error": None, "revision": revision}
+            returns_jobs[key] = job
+            while len(returns_jobs) > 8:
+                returns_jobs.pop(next(iter(returns_jobs)))
+
+        def progress(count, total):
+            job["count"], job["total"] = count, total
+
+        def run():
+            try:
+                job["result"] = workflow.get_period_returns(as_of, depot_ids, "EUR", progress)
+            except ApplicationError as failure:
+                job["error"] = failure.message
+            finally:
+                job["done"] = True
+
+        threading.Thread(target=run, name="portman-rendite", daemon=True).start()
+        return dict(job)
+
+    def analysis_returns_view(as_of: date, depot_ids: tuple[str, ...], granularity: str) -> dict:
+        """Renditetabelle (Jahr × Monat bzw. Quartal) und Balken; Werte ausschließlich aus get_period_returns."""
+        job = period_returns_job(as_of, depot_ids)
+        if not job["done"]:
+            return {"pending": True, "count": job["count"], "total": job["total"]}
+        if job["error"]:
+            return {"pending": False, "error": job["error"]}
+        result = job["result"]
+        monthly = granularity != "q"
+        by_key = ({(item.period_start.year, item.period_start.month): item for item in result.months} if monthly else
+                  {(item.period_start.year, (item.period_start.month - 1) // 3 + 1): item for item in result.quarters})
+        columns = tuple(range(1, 13)) if monthly else (1, 2, 3, 4)
+        headers = neu_view.MONTH_SHORT if monthly else ("Q1", "Q2", "Q3", "Q4")
+        rows = []
+        for year in sorted(result.years, key=lambda item: item.period_start.year, reverse=True):
+            if year.status == "empty":
+                continue
+            rows.append({"year": year.period_start.year, "total": neu_view.return_cell(year),
+                         "cells": tuple(neu_view.return_cell(by_key.get((year.period_start.year, column)))
+                                        for column in columns)})
+        periods = [item for item in (result.months if monthly else result.quarters) if item.status != "empty"]
+        if monthly:
+            periods = periods[-60:]  # Balken: die letzten fünf Jahre Monate; Quartale über den ganzen Zeitraum
+            labels = [f"{neu_view.MONTH_SHORT[item.period_start.month - 1]} {item.period_start.year % 100:02d}" for item in periods]
+        else:
+            labels = [f"Q{(item.period_start.month - 1) // 3 + 1} {item.period_start.year % 100:02d}" for item in periods]
+        statuses = Counter(item.status for item in result.months if item.status != "empty")
+        return {"pending": False, "error": None, "monthly": monthly, "headers": headers, "rows": tuple(rows),
+                "chart": neu_view.return_bars(periods, labels), "statuses": statuses,
+                "data_revision": result.data_revision, "first": periods[0].period_start if periods else None}
+
+    def analysis_map_view(holdings_items, masters) -> dict:
+        """Performance Map: Kachelfläche = Kurswert in EUR, Farbe = Tagesveränderung letzter ÷ vorletzter API-Schlusskurs,
+        gruppiert nach Anlageklasse (keine Sektordaten). Gewichte aus portfolio_weights (dieselbe Bewertung wie Gewichtung)."""
+        from portman_v10.application.portfolio_weights import portfolio_weights
+
+        changes: dict[str, object] = {}
+        for item in holdings_items:
+            if item.api_day_change_ratio is not None:
+                changes.setdefault(item.instrument_id, (item.api_day_change_ratio, item.api_price_date,
+                                                        item.api_previous_price_date))
+        weights = portfolio_weights(holdings_items, lambda item: item.instrument_id)
+        classes: dict[str, list] = {}
+        for entry in weights.entries:
+            master = masters.get(entry.key)
+            group = master.asset_type if master is not None and master.asset_type else "unbekannt"
+            classes.setdefault(group, []).append(entry)
+        width, height, header = 1000.0, 520.0, 18.0
+        groups = [(sum(float(e.amount.numerator) / float(e.amount.denominator) for e in entries), key, entries)
+                  for key, entries in classes.items()]
+        tiles, frames = [], []
+        for (_weight, key, entries), gx, gy, gw, gh in neu_view.treemap(groups, 0.0, 0.0, width, height):
+            label = ASSET_CLASS_LABELS.get(key, key.capitalize())
+            frames.append({"x": f"{gx:.1f}", "y": f"{gy:.1f}", "w": f"{gw:.1f}", "h": f"{gh:.1f}", "label": label,
+                           "show": gw > 60})
+            inner = [(float(e.amount.numerator) / float(e.amount.denominator), e.key, e) for e in entries]
+            for (_value, instrument_id, entry), x, y, w, h in neu_view.treemap(inner, gx + 1, gy + header, gw - 2,
+                                                                              max(1.0, gh - header - 1)):
+                master = masters.get(instrument_id)
+                change = changes.get(instrument_id)
+                ratio = change[0] if change else None
+                text = (neu_view.de_number((ratio * RationalAmount(100)).display(2), min_decimals=2, signed=True) + "\u00a0%"
+                        if ratio is not None else "–")
+                name = master.name if master is not None else instrument_id[:8]
+                tiles.append({"x": f"{x:.1f}", "y": f"{y:.1f}", "w": f"{w:.1f}", "h": f"{h:.1f}",
+                              "cx": f"{x + w / 2:.1f}", "cy": f"{y + h / 2:.1f}", "name": name, "change": text,
+                              "level": neu_view.return_level(ratio, neu_view.DAY_CHANGE_LEVELS),
+                              "known": ratio is not None, "show": w > 64 and h > 30, "small": w < 120 or h < 50,
+                              # Zeichen, die in die Kachel passen (Schrift 12 bzw. 9,5 px, rund 0,6 em je Zeichen).
+                              "chars": max(4, int((w - 8) / (5.7 if w < 120 or h < 50 else 7.2))),
+                              "value": neu_view.money(_cent_rational_view(entry.amount, weights.currency)),
+                              "days": (f"{neu_view.german_date(change[2])} → {neu_view.german_date(change[1])}"
+                                       if ratio is not None and change[1] and change[2]
+                                       else "kein Vortageskurs aus der Kurs-API")})
+        return {"tiles": tuple(tiles), "frames": tuple(frames), "width": int(width), "height": int(height),
+                "without_change": sum(1 for tile in tiles if not tile["known"]),
+                "unvalued": len(weights.unvalued_instrument_ids)}
 
     @app.get("/neu/analyse")
     def neu_analysis_page():
@@ -4260,6 +4383,20 @@ def create_app(
         tab = tab if tab in dict(ANALYSIS_TABS) else "gewichtung"
         query = (request.args.get("q") or "").strip()
         sections, summary, unvalued, data_revision = (), None, (), None
+        returns_view = map_view = None
+        if tab == "rendite":
+            depot_ids = (requested_depot,) if requested_depot else ()
+            returns_view = analysis_returns_view(as_of, depot_ids, request.args.get("rp", "m"))
+            if not returns_view["pending"]:
+                try:
+                    holdings = cached_depot_holdings(as_of, depot_ids, False, False)
+                    masters = {item.instrument_id: item for item in all_pages(workflow.list_instruments)}
+                    items = tuple(item for item in holdings.items
+                                  if item.current_quantity is None or item.current_quantity.numerator)
+                    map_view = analysis_map_view(items, masters)
+                except ApplicationError as failure:
+                    error = error or failure.message
+                data_revision = returns_view.get("data_revision")
         if tab == "gewichtung":
             try:
                 holdings = cached_depot_holdings(as_of, (requested_depot,) if requested_depot else (), False, False)
@@ -4347,6 +4484,9 @@ def create_app(
             query=query, as_of_text=neu_view.german_date(as_of), as_of_input=as_of.strftime("%d.%m.%Y"),
             is_today=as_of == today, step=step, depots=depots, selected_depot=requested_depot, error=error,
             tab_link=(url_for(link[0]), link[1]) if link else None, data_revision=data_revision,
+            returns=returns_view, perf_map=map_view, rp="q" if request.args.get("rp") == "q" else "m",
+            csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
+            prices_url=url_for("neu_fetch_api_prices"),
             nav=neu_view.NEU_NAV, active="neu_analysis_page", branch=branch, commit=commit, profile=profile)
 
     @app.get("/neu/bestand/position")

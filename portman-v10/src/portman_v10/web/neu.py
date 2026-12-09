@@ -123,6 +123,131 @@ def donut_segments(ratios, *, size: int = 240, width: int = 46) -> tuple[dict, .
     return tuple(result)
 
 
+MONTH_SHORT = ("Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez")
+# Farbstufe je Betrag der Rendite in Prozent (grün positiv, rot negativ, grau nahe 0); Text trägt immer das Vorzeichen.
+RETURN_LEVELS = (0.5, 2.0, 5.0, 10.0)
+
+
+DAY_CHANGE_LEVELS = (0.1, 0.5, 1.0, 2.0)
+
+
+def return_level(ratio, bounds=RETURN_LEVELS) -> int:
+    """Stufe −4…4 einer Rendite (Bruchteil von 1) für die Farbe; 0 = nahe null oder unbekannt."""
+    if ratio is None:
+        return 0
+    percent = float(ratio.numerator) / float(ratio.denominator) * 100
+    level = sum(1 for bound in bounds if abs(percent) >= bound)
+    return level if percent > 0 else -level
+
+
+def return_cell(period) -> dict:
+    """Anzeige einer Periodenrendite: Text mit Vorzeichen, Farbstufe, Kennzeichen Teilbestand/unbekannt/leer."""
+    if period is None or period.status == "empty":
+        return {"text": "", "level": 0, "status": "empty", "title": "Kein Bestand"}
+    if period.ratio is None:
+        title = "Nicht berechenbar: zu wenige Wertpapiere am Monatsanfang und -ende mit aktuellem Kurs bewertet"
+        if period.holding_count:
+            title += f" ({period.covered} von {period.holding_count})"
+        return {"text": "–", "level": 0, "status": "unknown", "title": title}
+    shown = (period.ratio * type(period.ratio)(100)).display(2)
+    if not shown.strip("-0."):
+        shown = shown.lstrip("-")  # −0,00 % als 0,00 %
+    text = de_number(shown, min_decimals=2, signed=True) + " %"
+    title = ""
+    if period.status == "partial":
+        title = f"Teilbestand: {period.covered} von {period.holding_count} Wertpapieren bewertet"
+        if period.coverage is not None:
+            title += f", rund {(period.coverage * type(period.coverage)(100)).display(0)} % des Kapitals"
+        title += " (übrige ohne aktuellen Kurs)"
+    return {"text": text, "level": return_level(period.ratio), "status": period.status, "title": title}
+
+
+def return_bars(periods, labels, *, width: int = 1000, height: int = 220) -> dict:
+    """Balken je Periode um die Nulllinie (SVG-Koordinaten), Achsenmarken in Prozent und höchstens 12 Beschriftungen."""
+    from math import ceil, floor
+
+    values = [float(p.ratio.numerator) / float(p.ratio.denominator) * 100 if p.ratio is not None else None for p in periods]
+    known = [value for value in values if value is not None]
+    if not periods or not known:
+        return {"bars": (), "ticks": (), "labels": (), "width": width, "height": height}
+    top, bottom = max(0.0, max(known)), min(0.0, min(known))
+    span = top - bottom or 1.0
+    raw_step = span / 4
+    magnitude = 10 ** floor(__import__("math").log10(raw_step))
+    step = next(factor * magnitude for factor in (1, 2, 2.5, 5, 10) if factor * magnitude >= raw_step)
+    top, bottom = ceil(top / step) * step, floor(bottom / step) * step
+    span = top - bottom or step
+    plot_top, plot_bottom = 10.0, height - 24.0
+
+    def y(value):
+        return plot_top + (top - value) / span * (plot_bottom - plot_top)
+
+    slot = width / len(periods)
+    bar = max(2.0, slot * 0.6)
+    zero = y(0)
+    bars = []
+    for index, (period, value) in enumerate(zip(periods, values)):
+        x = index * slot + (slot - bar) / 2
+        cell = return_cell(period)
+        if value is None:
+            bars.append({"x": f"{x:.1f}", "y": f"{zero - 1:.1f}", "w": f"{bar:.1f}", "h": "2", "level": 0,
+                         "status": cell["status"], "tip": f"{labels[index]}: {cell['text'] or 'kein Bestand'}"})
+            continue
+        y0, y1 = sorted((zero, y(value)))
+        bars.append({"x": f"{x:.1f}", "y": f"{y0:.1f}", "w": f"{bar:.1f}", "h": f"{max(1.0, y1 - y0):.1f}",
+                     "level": 1 if value >= 0 else -1, "status": cell["status"],
+                     "tip": f"{labels[index]}: {cell['text']}" + (f" ({cell['title']})" if cell["title"] else "")})
+    ticks = []
+    value = bottom
+    while value <= top + step / 2:
+        ticks.append({"y": f"{y(value):.1f}", "text": de_number(f"{value:g}") + " %", "zero": abs(value) < step / 1000})
+        value += step
+    every = max(1, ceil(len(periods) / 12))
+    shown = tuple({"x": f"{index * slot + slot / 2:.1f}", "text": labels[index]}
+                  for index in range(len(periods)) if index % every == 0)
+    return {"bars": tuple(bars), "ticks": tuple(ticks), "labels": shown, "width": width, "height": height,
+            "zero": f"{zero:.1f}"}
+
+
+def treemap(items, x: float, y: float, width: float, height: float) -> list[tuple[object, float, float, float, float]]:
+    """Squarified Treemap: (Element, x, y, Breite, Höhe) je Element mit positivem Gewicht ``item[0]`` (absteigend sortiert)."""
+    items = [item for item in items if item[0] > 0]
+    total = sum(item[0] for item in items)
+    if not items or total <= 0 or width <= 0 or height <= 0:
+        return []
+    scale = width * height / total
+    areas = [(item[0] * scale, item) for item in sorted(items, key=lambda entry: entry[0], reverse=True)]
+    result = []
+
+    def worst(row, side):
+        summed = sum(area for area, _ in row)
+        return max(max(side * side * area / (summed * summed), (summed * summed) / (side * side * area)) for area, _ in row)
+
+    while areas:
+        side = min(width, height)
+        row = [areas.pop(0)]
+        while areas and worst(row + [areas[0]], side) <= worst(row, side):
+            row.append(areas.pop(0))
+        summed = sum(area for area, _ in row)
+        if width >= height:
+            column = summed / height
+            offset = y
+            for area, item in row:
+                part = area / column
+                result.append((item, x, offset, column, part))
+                offset += part
+            x, width = x + column, width - column
+        else:
+            band = summed / width
+            offset = x
+            for area, item in row:
+                part = area / band
+                result.append((item, offset, y, part, band))
+                offset += part
+            y, height = y + band, height - band
+    return result
+
+
 def totals_view(totals, money_view, returns=(), calculated=None) -> tuple[dict, ...]:
     """Summen je Kennzahl und Währung, wie sie der Kern in ``DepotHoldings.totals`` liefert.
 

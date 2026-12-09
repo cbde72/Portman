@@ -1583,6 +1583,14 @@ class FakeService:
                 self.tax_consumptions.pop(key)
 
     # --- V10-192/209 und Steuer zu Erträgen: synthetische In-Memory-Fassung ohne Bewertungslogik ---------------------
+    def get_period_returns(self, date_to: date, account_ids: tuple[str, ...] = (), currency: str = "EUR", progress=None):
+        """Fake ohne Bewertung: keine Monate; nur Vertragsform und Validierung."""
+        from portman_v10.application.contracts import PortfolioReturns
+        missing = [account_id for account_id in account_ids if account_id not in self.accounts]
+        if missing:
+            raise ApplicationError(ErrorCode.NOT_FOUND, f"Konto nicht gefunden: {missing[0]}")
+        return PortfolioReturns(currency, tuple(account_ids), self.data_revision, (), (), ())
+
     def get_performance_bridge(self, date_from: date, date_to: date, account_ids: tuple[str, ...] = (), currency: str = "EUR"):
         """Fake ohne Bewertung: Anfangs-/Endwert unbekannt, keine Bewegungen; nur Vertragsform und Validierung."""
         from portman_v10.application.contracts import PerformanceBridge, PerformanceBridgeCategory

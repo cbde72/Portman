@@ -79,6 +79,74 @@
     </section>
     {% endif %}
     <p class="note">Anteil = Kurswert ÷ Summe der bewerteten Kurswerte (Report, sonst Kurs-API bzw. letzte Abrechnung; berechnete Werte gekennzeichnet). Die Grafik zeigt die 8 größten Gruppen, den Rest als „Sonstige“; die Liste zeigt alle.</p>
+  {% elif tab == "rendite" %}
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">Rendite Details</h2>
+        <p class="section-sub">Monatliche, quartalsweise und jährliche Rendite der Depots: Kurserfolge (realisiert und unrealisiert), Erträge, abzüglich Gebühren und Steuern; zeitgewichtet, Käufe und Verkäufe verfälschen sie nicht.</p>
+      </div>
+      <form method="post" action="{{ prices_url }}" id="an-prices" class="inline-form">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="date" value="{{ as_of_input }}"><input type="hidden" name="step" value="{{ step }}">
+        <input type="hidden" name="return_to" value="rendite">
+        {% if selected_depot %}<input type="hidden" name="depot" value="{{ selected_depot }}">{% endif %}
+        <button type="submit" class="btn" title="Kurs am Monatsende je Wertpapier und die letzten zwei Schlusskurse aus der Kurs-API holen und speichern (Netzverkehr nur auf Klick)">Kurse abrufen</button>
+      </form>
+    </div>
+    {% for message in get_flashed_messages() %}<p class="notice" role="status" id="an-prices-result">{{ message }}</p>{% endfor %}
+    {% if returns.pending %}
+      <div class="empty" id="an-returns-pending" role="status" aria-live="polite">
+        <p class="empty-title">Rendite wird berechnet …{% if returns.total %} {{ returns.count }} von {{ returns.total }} Monaten{% endif %}</p>
+        <p>Die Seite lädt in wenigen Sekunden neu.</p>
+      </div>
+      <script nonce="{{ csp_nonce() }}">setTimeout(function () { location.reload(); }, 2500);</script>
+    {% elif returns.error %}
+      <p class="alert" role="alert">{{ returns.error }}</p>
+    {% else %}
+    <div class="seg-toggle" role="group" aria-label="Zeitraster">
+      <a class="seg{% if rp == 'q' %} is-active{% endif %}" href="{{ url_for('neu_analysis_page', tab='rendite', rp='q', date=as_of_input, depot=selected_depot or none) }}" title="Quartale"{% if rp == 'q' %} aria-current="true"{% endif %}>Q</a>
+      <a class="seg{% if rp == 'm' %} is-active{% endif %}" href="{{ url_for('neu_analysis_page', tab='rendite', rp='m', date=as_of_input, depot=selected_depot or none) }}" title="Monate"{% if rp == 'm' %} aria-current="true"{% endif %}>M</a>
+    </div>
+    {% if returns.rows %}
+    <div class="card return-table-wrap">
+      <table class="return-table" id="an-return-table">
+        <thead><tr><th scope="col"></th><th scope="col">Gesamt</th>{% for header in returns.headers %}<th scope="col">{{ header }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          {% for row in returns.rows %}
+          <tr>
+            <th scope="row">{{ row.year }}</th>
+            <td class="rc rl{{ row.total.level }} is-{{ row.total.status }} rc-total"{% if row.total.title %} title="{{ row.total.title }}"{% endif %}>{{ row.total.text }}{% if row.total.status == "partial" %}<sup aria-label="Teilbestand">*</sup>{% endif %}</td>
+            {% for cell in row.cells %}<td class="rc rl{{ cell.level }} is-{{ cell.status }}"{% if cell.title %} title="{{ cell.title }}"{% endif %}>{{ cell.text }}{% if cell.status == "partial" %}<sup aria-label="Teilbestand">*</sup>{% endif %}</td>{% endfor %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="note" id="an-return-note">* Teilbestand: nur Wertpapiere mit Kurs (höchstens 7 Tage alt) am Monatsanfang und -ende; die übrigen fehlen in diesem Wert. „–“: nicht berechenbar. Monat nach Modified Dietz (Zu- und Abflüsse tagesgenau gewichtet), Quartal und Jahr verkettet. Laufender Monat bis zum Stichtag.</p>
+    <figure class="card return-chart" id="an-return-chart">
+      <figcaption class="visually-hidden">Rendite je {{ "Monat (letzte 5 Jahre)" if returns.monthly else "Quartal" }}</figcaption>
+      <svg viewBox="-4 0 {{ returns.chart.width + 52 }} {{ returns.chart.height }}" role="img" aria-label="Rendite je {{ 'Monat' if returns.monthly else 'Quartal' }}">
+        {% for tick in returns.chart.ticks %}<line x1="0" x2="{{ returns.chart.width }}" y1="{{ tick.y }}" y2="{{ tick.y }}" class="grid{% if tick.zero %} zero{% endif %}"/><text x="{{ returns.chart.width + 6 }}" y="{{ tick.y|float + 4 }}" class="tick">{{ tick.text }}</text>{% endfor %}
+        {% for bar in returns.chart.bars %}<rect x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.w }}" height="{{ bar.h }}" rx="2" class="bar-{{ 'pos' if bar.level > 0 else 'neg' if bar.level < 0 else 'none' }} is-{{ bar.status }}"><title>{{ bar.tip }}</title></rect>{% endfor %}
+        {% for label in returns.chart.labels %}<text x="{{ label.x }}" y="{{ returns.chart.height - 6 }}" class="axis-label">{{ label.text }}</text>{% endfor %}
+      </svg>
+    </figure>
+    {% else %}
+    <div class="empty"><p class="empty-title">Kein Bestand in den gewählten Depots</p></div>
+    {% endif %}
+    {% if perf_map and perf_map.tiles %}
+    <section class="weight-section" aria-labelledby="an-map-title">
+      <h3 id="an-map-title">Performance Map</h3>
+      <p class="section-sub">Fläche = Kurswert in EUR, Farbe = Veränderung letzter gegenüber vorletztem Schlusskurs der Kurs-API; gruppiert nach Anlageklasse.{% if perf_map.without_change %} {{ perf_map.without_change }} ohne Vortageskurs (grau).{% endif %}</p>
+      <figure class="card perf-map" id="an-perf-map">
+        <svg viewBox="0 0 {{ perf_map.width }} {{ perf_map.height }}" role="img" aria-label="Performance Map">
+          {% for frame in perf_map.frames %}<g class="pm-frame"><rect x="{{ frame.x }}" y="{{ frame.y }}" width="{{ frame.w }}" height="{{ frame.h }}"/>{% if frame.show %}<text x="{{ frame.x|float + frame.w|float / 2 }}" y="{{ frame.y|float + 13 }}">{{ frame.label }}</text>{% endif %}</g>{% endfor %}
+          {% for tile in perf_map.tiles %}<g class="pm-tile rl{{ tile.level }}{% if not tile.known %} is-unknown{% endif %}"><rect x="{{ tile.x }}" y="{{ tile.y }}" width="{{ tile.w }}" height="{{ tile.h }}"/><title>{{ tile.name }}: {{ tile.change }} ({{ tile.days }}) · Kurswert {{ tile.value.text if tile.value else "–" }} {{ tile.value.currency if tile.value else "" }}</title>{% if tile.show %}<text x="{{ tile.cx }}" y="{{ tile.cy|float - 2 }}" class="pm-name{% if tile.small %} is-small{% endif %}">{{ tile.name|truncate(tile.chars, true, "…", 0) }}</text><text x="{{ tile.cx }}" y="{{ tile.cy|float + 13 }}" class="pm-change{% if tile.small %} is-small{% endif %}">{{ tile.change }}</text>{% endif %}</g>{% endfor %}
+        </svg>
+      </figure>
+    </section>
+    {% endif %}
+    {% endif %}
   {% else %}
     <div class="empty" id="an-planned">
       <p class="empty-title">{{ dict(tabs)[tab] }}: Analyse in Vorbereitung</p>

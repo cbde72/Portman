@@ -6,7 +6,7 @@ Sammelt belegte Fakten (Bestände, Kurse, Vorgänge, Komponenten, Zuordnungen) u
 from __future__ import annotations
 
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from collections import OrderedDict
 from functools import lru_cache
@@ -21,6 +21,8 @@ from portman_v10.application.contracts import (
     PerformanceBridgeNote,
     PerformanceBridgePosition,
     PerformanceValuationLine,
+    PeriodReturn,
+    PortfolioReturns,
 )
 from portman_v10.infrastructure.cash_movement_types import cash_types_by_event
 from portman_v10.domain.performance import (EventFacts, PeriodFifo, ZERO, classify_event, income_tax_documented, income_type,
@@ -1040,3 +1042,228 @@ def build_payments(store, date_from: date, date_to: date, mode: str = "earnings"
                           tuple(totals[period].completeness for period in periods), grand.amount if grand.known or grand.unknown else ZERO,
                           grand.completeness, tuple(sorted(entries, key=lambda item: (item.date, item.event_id), reverse=True)),
                           net, tuple(cumulative), tuple(cumulative_completeness))
+
+
+# --- Monatsrendite (Nutzerentscheidung 9. Dezember 2026, Reiter Rendite) ------------------------------------------------
+# Kurs höchstens so viele Tage vor dem Monatsende (Wochenende, Feiertage); sonst gilt das Wertpapier im Monat als nicht
+# bewertet (kein fortgeschriebener Kurs in der Rendite).
+RETURN_PRICE_MAX_AGE_DAYS = 7
+# Teilbestand nur, wenn die bewerteten Wertpapiere mindestens diesen Anteil des Kapitals tragen (Kapital der übrigen
+# mit ihrem letzten bekannten, ggf. älteren Wert geschätzt – nur für diese Schwelle, nie für die Rendite selbst).
+RETURN_MIN_COVERAGE = RationalAmount(1, 2)
+
+
+def _month_end(year: int, month: int) -> date:
+    return (date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)) - timedelta(days=1)
+
+
+def _return_boundaries(first_day: date, date_to: date) -> list[date]:
+    """Monatsenden vom Monat vor dem ersten Bestand bis vor ``date_to``, dann ``date_to`` (laufender Monat bis heute)."""
+    year, month = (first_day.year, first_day.month - 1) if first_day.month > 1 else (first_day.year - 1, 12)
+    days = [_month_end(year, month)]
+    while True:
+        year, month = (year, month + 1) if month < 12 else (year + 1, 1)
+        end = _month_end(year, month)
+        if end >= date_to:
+            break
+        days.append(end)
+    if days[-1] < date_to:
+        days.append(date_to)
+    return days
+
+
+def _month_return(builder, bridge, start: date, end: date) -> PeriodReturn:
+    """Modified Dietz über die bewertbaren Wertpapiere eines Monats (Brückenregeln für Erfolg und Bewegungen)."""
+    span = (end - start).days
+
+    def weight(day: date | None) -> RationalAmount:
+        if day is None:
+            return RationalAmount(1, 2)
+        return RationalAmount(max(0, min(span, (end - day).days)), span)
+
+    values: dict[str, list] = {}
+    quantities: dict[str, list] = {}
+    known: dict[str, list] = {}
+    fresh: dict[str, bool] = {}
+    for lines, day, index in ((bridge.start_lines, start, 0), (bridge.end_lines, end, 1)):
+        for line in lines:
+            if line.instrument_id is None:
+                continue
+            slot = values.setdefault(line.instrument_id, [ZERO, ZERO])
+            ok = (line.value is not None and line.price_date is not None
+                  and (day - line.price_date).days <= RETURN_PRICE_MAX_AGE_DAYS)
+            fresh[line.instrument_id] = fresh.get(line.instrument_id, True) and ok
+            slot[index] = slot[index] + line.value if line.value is not None else slot[index]
+            counts = quantities.setdefault(line.instrument_id, [ZERO, ZERO])
+            counts[index] = counts[index] + line.quantity if line.quantity is not None and counts[index] is not None else None
+            if line.value is None:
+                known.setdefault(line.instrument_id, [True, True])[index] = False
+    ops: dict[str, list] = {}
+    moved_quantity: dict[str, RationalAmount | None] = {}
+    for day, _event_id, operation, instrument, quantity, value in builder.fifo_ops:
+        ops.setdefault(instrument, []).append((day, operation, value))
+        before = moved_quantity.get(instrument, ZERO)
+        moved_quantity[instrument] = (None if before is None or quantity is None
+                                      else before + (quantity if operation == "buy" else ZERO - quantity))
+    entries: dict[object, list] = {}
+    for category, key, value, _event_id, day, _incomplete in builder.entries:
+        if category == "earnings":
+            entries.setdefault(key[0], []).append((day, value))
+    instruments = set(values) | set(builder.flows) | set(ops) | {
+        key[0] for sums in builder.categories.values() for key in sums if key[0] is not None}
+    gain_total = capital_total = excluded_capital = ZERO
+    coverage_known = True
+    covered, excluded = 0, []
+    for instrument in sorted(instruments):
+        start_value, end_value = values.get(instrument, (ZERO, ZERO))
+        ok = fresh.get(instrument, True)
+        parts = {}
+        for name in ("capital_gains", "realized_capital_gains", "earnings", "fees", "taxes"):
+            part = builder.categories[name].get((instrument, None, None))
+            if part is not None and part.completeness != "complete":
+                ok = False
+            parts[name] = part.amount if part is not None and part.amount is not None else ZERO
+        # Mengenabgleich: Anfangsstücke + Zu-/Abgänge = Endstücke; sonst fehlt eine Bewegung (z. B. gebuchte Stücke vor
+        # dem ersten Report ohne Anfangsbestand) und der Monat würde einen Scheinerfolg zeigen.
+        start_count, end_count = quantities.get(instrument, (ZERO, ZERO))
+        delta = moved_quantity.get(instrument, ZERO)
+        if start_count is None or end_count is None or delta is None or start_count + delta != end_count:
+            ok = False
+        capital = start_value
+        for day, operation, value in ops.get(instrument, ()):
+            if value is None or operation not in ("buy", "sell"):
+                ok = False
+                continue
+            capital = capital + (value if operation == "buy" else ZERO - value) * weight(day)
+        for day, value in entries.get(instrument, ()):
+            if value is None:
+                ok = False
+                continue
+            capital = capital - value * weight(day)
+        moved = start_value != ZERO or end_value != ZERO or ops.get(instrument) or any(parts.values())
+        if not moved:
+            continue
+        if not ok:
+            excluded.append(instrument)
+            flags = known.get(instrument, [True, True])
+            if flags[0] and start_value != ZERO:
+                excluded_capital = excluded_capital + (start_value if ZERO < start_value else ZERO - start_value)
+            elif flags[1] and end_value != ZERO:
+                excluded_capital = excluded_capital + (end_value if ZERO < end_value else ZERO - end_value)
+            elif start_value != ZERO or end_value != ZERO or not (flags[0] and flags[1]):
+                coverage_known = False
+            continue
+        covered += 1
+        gain_total = (gain_total + parts["capital_gains"] + parts["realized_capital_gains"] + parts["earnings"]
+                      - parts["fees"] - parts["taxes"])
+        capital_total = capital_total + capital
+    # Erträge, Gebühren und Steuern ohne einzelnes Wertpapier (z. B. Depotentgelt): Teil des Erfolgs, bezahlt von außen.
+    loose_complete = True
+    loose = False
+    for name, sign in (("earnings", 1), ("fees", -1), ("taxes", -1)):
+        for key, part in builder.categories[name].items():
+            if key[0] is not None:
+                continue
+            loose = True
+            if part.completeness != "complete" or part.amount is None:
+                loose_complete = False
+                continue
+            gain_total = gain_total + part.amount if sign > 0 else gain_total - part.amount
+    for category, key, value, _event_id, day, _incomplete in builder.entries:
+        if key[0] is None and value is not None:
+            capital_total = capital_total + (ZERO - value if category == "earnings" else value) * weight(day)
+    holding_count = covered + len(excluded)
+    if not holding_count and not loose:
+        return PeriodReturn(start, end, None, "empty")
+    coverage = (capital_total / (capital_total + excluded_capital)
+                if coverage_known and ZERO < capital_total else None)
+    if not covered or not ZERO < capital_total or (excluded and (coverage is None or coverage < RETURN_MIN_COVERAGE)):
+        return PeriodReturn(start, end, None, "unknown", None, None, covered, holding_count, tuple(excluded), coverage)
+    status = "complete" if not excluded and loose_complete else "partial"
+    return PeriodReturn(start, end, gain_total / capital_total, status, gain_total, capital_total, covered, holding_count,
+                        tuple(excluded), coverage)
+
+
+def _chain(months: list[PeriodReturn], start: date, end: date) -> PeriodReturn:
+    """Verkettet Monate: (1 + r1)(1 + r2)… − 1; ein unbekannter Monat macht den Zeitraum unbekannt."""
+    used = [month for month in months if month.status != "empty"]
+    if not used:
+        return PeriodReturn(start, end, None, "empty")
+    if any(month.status == "unknown" for month in used):
+        return PeriodReturn(start, end, None, "unknown", None, None, 0, max(month.holding_count for month in used))
+    factor = RationalAmount(1)
+    for month in used:
+        factor = factor * (RationalAmount(1) + month.ratio)
+    status = "partial" if any(month.status == "partial" for month in used) else "complete"
+    excluded = tuple(dict.fromkeys(instrument for month in used for instrument in month.excluded_instrument_ids))
+    gain = ZERO
+    for month in used:
+        gain = gain + month.gain
+    return PeriodReturn(start, end, factor - RationalAmount(1), status, gain, None,
+                        min(month.covered for month in used), max(month.holding_count for month in used), excluded)
+
+
+def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = (), currency: str = "EUR",
+                         progress=None) -> PortfolioReturns:
+    """Monats-, Quartals- und Jahresrendite der Depots (leer = alle Depots) bis ``date_to``.
+
+    Je Monat eine Brücke über die Depots; Bestände je Monatsende einmal gelesen (ohne Einstandsrechnung), Kurse und
+    Wechselkurse über alle Monate gemeinsam. ``progress(erledigt, gesamt)`` meldet den Fortschritt."""
+    if not isinstance(currency, str) or len(currency) != 3 or currency != currency.upper():
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Berichtswährung muss ein dreistelliger Währungscode sein")
+    connection = store.connect()
+    try:
+        stamp = _cache_stamp(connection)
+        accounts = {row["account_id"]: row["kind"] for row in connection.execute("SELECT account_id,kind FROM accounts")}
+    finally:
+        connection.close()
+    for account_id in account_ids:
+        if account_id not in accounts:
+            raise ApplicationError(ErrorCode.NOT_FOUND, f"Konto nicht gefunden: {account_id}")
+        if accounts[account_id] != "position":
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Rendite nur für Depots")
+    depot_ids = tuple(sorted(account_ids or (key for key, kind in accounts.items() if kind == "position")))
+    cache_key = ("returns", date_to, depot_ids, currency, stamp)
+    cached = _cache_get(store, cache_key)
+    if cached is not None:
+        return cached
+    spans = store.instrument_holding_spans(depot_ids) if depot_ids else {}
+    if not spans:
+        return PortfolioReturns(currency, depot_ids, stamp[0], (), (), ())
+    boundaries = _return_boundaries(min(first for first, _last in spans.values()), date_to)
+    holdings = {}
+    months: list[PeriodReturn] = []
+    connection = store.connect()
+    try:
+        prices, rates = _PriceBook(connection), _RateBook(connection)
+        total = len(boundaries) - 1
+        for index in range(total):
+            start, end = boundaries[index], boundaries[index + 1]
+            for day in (start, end):
+                if day not in holdings:
+                    holdings[day] = store.get_depot_holdings(day, depot_ids, include_history=False,
+                                                             include_costs=False).items
+            builder = _Builder(store, connection, start, end, set(depot_ids), False, currency)
+            builder.prices, builder.rates = prices, rates
+            bridge = builder.build(stamp[0], depot_ids, (), depot_ids, {start: holdings[start], end: holdings[end]},
+                                   {start: (), end: ()})
+            holdings.pop(start, None)
+            month = _month_return(builder, bridge, start, end)
+            months.append(replace(month, period_start=date(end.year, end.month, 1)))
+            if progress is not None:
+                progress(index + 1, total)
+        if _cache_stamp(connection) != stamp:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden während der Berechnung geändert")
+    finally:
+        connection.close()
+    quarters, years = [], []
+    for year in sorted({month.period_start.year for month in months}):
+        in_year = [month for month in months if month.period_start.year == year]
+        years.append(_chain(in_year, date(year, 1, 1), in_year[-1].period_end))
+        for quarter in range(4):
+            part = [month for month in in_year if (month.period_start.month - 1) // 3 == quarter]
+            if part:
+                quarters.append(_chain(part, date(year, quarter * 3 + 1, 1), part[-1].period_end))
+    result = PortfolioReturns(currency, depot_ids, stamp[0], tuple(months), tuple(quarters), tuple(years))
+    _cache_put(store, cache_key, result)
+    return result

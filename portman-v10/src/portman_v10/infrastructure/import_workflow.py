@@ -1032,8 +1032,8 @@ class ImportWorkflow:
         from portman_v10.domain.values import ExactValue
         from portman_v10.infrastructure.price_api import SecurityPriceApi, price_source
 
-        api = price_api or SecurityPriceApi()
-        result = {"saved": 0, "missing": 0, "rates": 0, "without_rate": 0, "api_url": api.api_url}
+        api = price_api or SecurityPriceApi(timeout_seconds=30.0)
+        result = {"saved": 0, "missing": 0, "rates": 0, "without_rate": 0, "api_url": api.api_url, "unreachable": False}
         if api.api_url is None:
             return result
         holdings = self.store.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False)
@@ -1047,6 +1047,9 @@ class ImportWorkflow:
             if close is None and instrument.asset_type == "crypto":
                 crypto = api.crypto_symbol(instrument.name)
                 close = api.latest_close(crypto, as_of) if crypto else None
+            if getattr(api, "unreachable", False):
+                result["unreachable"] = True
+                return result
             if close is None:
                 result["missing"] += 1
                 continue
@@ -1062,7 +1065,87 @@ class ImportWorkflow:
             self.store.save_market_price(MarketPriceInput(instrument_id, close.day, ExactValue(str(close.price)),
                                                           close.currency, price_source(close), fetched_at, "complete"))
             result["saved"] += 1
+        if hasattr(api, "history"):
+            result.update(self._fetch_price_history(api, as_of, tuple(account_ids), fetched_at))
         return result
+
+    def _fetch_price_history(self, api, as_of: date, account_ids: tuple[str, ...], fetched_at: str) -> dict:
+        """Nutzerentscheidung 9. Dezember 2026 (Reiter Rendite): Kursverlauf je Wertpapier, das in den Depots je gehalten
+        wurde – der Schlusskurs am letzten Handelstag jedes Monats im Haltezeitraum (ein Monat davor und danach) sowie
+        die letzten zwei Schlusskurse (Tagesveränderung). Fremdwährung: EZB-Referenzkurs je Kurstag (Quelle ``ezb``).
+
+        Die API liefert splitbereinigte Kurse; vor einem in V10 gebuchten Split wird mit dessen Verhältnis auf die damals
+        gehandelten Stücke zurückgerechnet. Unbekanntes Splitverhältnis: frühere Kurse werden nicht gespeichert. Weicht
+        ein Kurs um mehr als den Faktor 2 vom gedruckten Reportkurs derselben Währung (±5 Tage) ab, wird er verworfen
+        (z. B. nicht gebuchter Split)."""
+        from portman_v10.application.contracts import ExchangeRateInput, MarketPriceInput
+        from portman_v10.domain.values import ExactValue, canonical_decimal
+        from portman_v10.infrastructure.price_api import price_source
+
+        counts = {"history": 0, "history_missing": 0, "implausible": 0, "split_unknown": 0, "history_rates": 0,
+                  "unreachable": False}
+        spans = self.store.instrument_holding_spans(account_ids)
+        prices: list = []
+        needed_rates: dict[str, set[date]] = {}
+        for instrument_id, (first_day, last_day) in sorted(spans.items()):
+            instrument = self.store.get_instrument(instrument_id)
+            date_from = first_day - timedelta(days=40)
+            date_to = as_of if last_day is None else min(as_of, last_day + timedelta(days=40))
+            symbol = instrument.isin
+            closes = api.history(symbol, date_from, date_to) if symbol else ()
+            if not closes and instrument.asset_type == "crypto" and not getattr(api, "unreachable", False):
+                crypto = api.crypto_symbol(instrument.name)
+                closes = api.history(crypto, date_from, date_to) if crypto else ()
+            if getattr(api, "unreachable", False):
+                counts["unreachable"] = True
+                break
+            if not closes:
+                counts["history_missing"] += 1
+                continue
+            steps = self.store.instrument_split_steps(instrument_id)
+            reports = self.store.instrument_report_prices(instrument_id)
+            month_last: dict[tuple[int, int], object] = {}
+            for close in closes:
+                month_last[(close.day.year, close.day.month)] = close
+            chosen = {close.day: close for close in (*month_last.values(), *closes[-2:])}
+            for day in sorted(chosen):
+                close = chosen[day]
+                factor = Decimal(1)
+                for step_day, ratio in steps:
+                    if step_day > day:
+                        factor = factor * ratio if ratio is not None and factor is not None else None
+                if factor is None:
+                    counts["split_unknown"] += 1
+                    continue
+                price = (close.price * factor).normalize()
+                nearby = [(abs((report_day - day).days), report_price) for report_day, report_price, currency in reports
+                          if currency == close.currency and abs((report_day - day).days) <= 5]
+                if nearby:
+                    reference = min(nearby, key=lambda entry: entry[0])[1]
+                    if not reference / 2 <= price <= reference * 2:
+                        counts["implausible"] += 1
+                        continue
+                prices.append(MarketPriceInput(instrument_id, day, ExactValue(format(price, "f")), close.currency,
+                                               price_source(close), fetched_at, "complete"))
+                if close.currency != "EUR":
+                    needed_rates.setdefault(close.currency, set()).add(day)
+        counts["history"] = self.store.save_market_prices(tuple(prices))
+        rate_cache = self.parser.ecb_rate_cache
+        for currency, days in sorted(needed_rates.items()):
+            series = rate_cache.reference_rate_series(currency, min(days) - timedelta(days=7), max(days))
+            published = sorted(series)
+            saved: set[date] = set()
+            for day in sorted(days):
+                candidates = [value for value in published if day - timedelta(days=7) <= value <= day]
+                if not candidates or candidates[-1] in saved:
+                    continue
+                rate_day = candidates[-1]
+                # EZB-Reihe kann Nullen am Ende tragen (1.0850): kanonisch speichern.
+                self.store.save_exchange_rate(ExchangeRateInput(
+                    "EUR", currency, rate_day, ExactValue(canonical_decimal(format(series[rate_day], "f"))), "ezb", fetched_at))
+                saved.add(rate_day)
+                counts["history_rates"] += 1
+        return counts
 
     def save_exchange_rate(self, value):
         return self.store.save_exchange_rate(value)
@@ -1425,6 +1508,12 @@ class ImportWorkflow:
         from portman_v10.infrastructure.performance_bridge import build_performance_bridge
 
         return build_performance_bridge(self.store, date_from, date_to, tuple(account_ids), currency)
+
+    def get_period_returns(self, date_to, account_ids=(), currency="EUR", progress=None):
+        """Monats-, Quartals- und Jahresrendite der Depots (Reiter Rendite, Nutzerentscheidung 9. Dezember 2026)."""
+        from portman_v10.infrastructure.performance_bridge import build_period_returns
+
+        return build_period_returns(self.store, date_to, tuple(account_ids), currency, progress)
 
     def get_payments(self, date_from, date_to, mode="earnings", granularity="year", account_ids=(), currency="EUR",
                      net=False):

@@ -9567,12 +9567,15 @@ class SQLiteStore:
     def _with_api_prices(connection, items: list[DepotHolding], as_of: date) -> list[DepotHolding]:
         """Bewertung mit dem letzten abgerufenen API-Schlusskurs (Nutzerentscheidung 8. Dezember 2026); siehe
         ``DepotHolding.api_*``. Ohne gespeicherte API-Kurse bleiben die Positionen unverändert."""
-        prices = {}
+        prices, previous = {}, {}
+        # Letzter und vorletzter Kurstag je Wertpapier (je Tag eine Quelle); der vorletzte für die Tagesveränderung.
         for row in connection.execute(
-                "SELECT instrument_id,as_of,price_decimal,currency,source FROM (SELECT m.*,ROW_NUMBER() OVER("
-                "PARTITION BY instrument_id ORDER BY as_of DESC,fetched_at DESC,source) rank FROM market_prices m "
-                "WHERE source LIKE 'kurs-api:%' AND price_decimal IS NOT NULL AND as_of<=?) WHERE rank=1", (as_of.isoformat(),)):
-            prices[row["instrument_id"]] = row
+                "SELECT instrument_id,as_of,price_decimal,currency,source,rank FROM (SELECT m.*,ROW_NUMBER() OVER("
+                "PARTITION BY instrument_id ORDER BY as_of DESC,fetched_at DESC,source) rank FROM (SELECT * FROM ("
+                "SELECT p.*,ROW_NUMBER() OVER(PARTITION BY instrument_id,as_of ORDER BY fetched_at DESC,source) day_rank "
+                "FROM market_prices p WHERE source LIKE 'kurs-api:%' AND price_decimal IS NOT NULL AND as_of<=?) "
+                "WHERE day_rank=1) m) WHERE rank<=2", (as_of.isoformat(),)):
+            (prices if row["rank"] == 1 else previous)[row["instrument_id"]] = row
         if not prices:
             return items
         rates: dict[tuple[str, str], RationalAmount | None] = {}
@@ -9595,6 +9598,14 @@ class SQLiteStore:
             price = RationalAmount.from_decimal(row["price_decimal"])
             changes = {"api_price": price, "api_price_currency": row["currency"], "api_price_date": day,
                        "api_price_source": row["source"]}
+            before = previous.get(item.instrument_id)
+            if (before is not None and before["currency"] == row["currency"]
+                    and (day - date.fromisoformat(before["as_of"])).days <= 7):
+                # Tagesveränderung (Performance Map): letzter ÷ vorletzter Schlusskurs − 1, nur bei höchstens 7 Tagen Abstand.
+                earlier = RationalAmount.from_decimal(before["price_decimal"])
+                if earlier.numerator > 0:
+                    changes.update(api_previous_price=earlier, api_previous_price_date=date.fromisoformat(before["as_of"]),
+                                   api_day_change_ratio=price / earlier - RationalAmount(1))
             known_days = [value for value in (item.price_date, item.report_as_of, item.last_trade_price_date) if value]
             quantity = item.current_quantity
             if (not known_days or day > max(known_days)) and quantity is not None and quantity.numerator >= 0:
@@ -9620,7 +9631,8 @@ class SQLiteStore:
         return result
 
     def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = (), *,
-                           include_history: bool = True, include_closed: bool = True) -> DepotHoldings:
+                           include_history: bool = True, include_closed: bool = True,
+                           include_costs: bool = True) -> DepotHoldings:
         """Liefert den letzten Bankbestand je Depot/Instrument und dessen Fortschreibung aus dem Index.
 
         include_closed=False lässt Positionen mit bekanntem Bestand 0 am Stichtag weg (vollständig ausgebucht, auch wenn
@@ -9628,7 +9640,11 @@ class SQLiteStore:
         bleiben enthalten.
 
         include_history=False lässt den Reportverlauf (report_history) leer; nur für interne Aufrufer, die ihn nicht
-        lesen (Performance-Brücke), weil die Verlaufsabfrage über alle Reportpositionen den Großteil der Zeit kostet."""
+        lesen (Performance-Brücke), weil die Verlaufsabfrage über alle Reportpositionen den Großteil der Zeit kostet.
+
+        include_costs=False lässt FIFO-Einstand, berechnete Wertentwicklung und Belegeinstand leer (unbekannt); nur für
+        interne Aufrufer, die allein Stück, Report und Kurs lesen (Monatsrendite), weil die FIFO-Rechnung je Position
+        den Großteil der übrigen Zeit kostet."""
         self.repair_stale_balance_index()
         connection = self.connect()
         try:
@@ -9711,8 +9727,9 @@ class SQLiteStore:
             reconciliations = {(row[0], row[1]): row[2] for row in connection.execute(
                 "SELECT report_id,instrument_id,expected_quantity_decimal FROM depot_report_reconciliations")}
             for (account_id, instrument_id), report in sorted(keys.items()):
-                fifo_cost_basis, fifo_cost_currency, fifo_cost_status, fifo_fees, fifo_fee_currency = self._fifo_cost_basis(
-                    connection, account_id, instrument_id, as_of)
+                fifo_cost_basis, fifo_cost_currency, fifo_cost_status, fifo_fees, fifo_fee_currency = (
+                    self._fifo_cost_basis(connection, account_id, instrument_id, as_of) if include_costs
+                    else (None, None, "unknown", None, None))
                 current_row = connection.execute(
                     "SELECT * FROM balance_index WHERE account_id=? AND asset_key=? AND as_of<=? ORDER BY as_of DESC LIMIT 1",
                     (account_id, f"INSTRUMENT:{instrument_id}", as_of.isoformat()),
@@ -9774,7 +9791,8 @@ class SQLiteStore:
                 expected_text = reconciliations.get((report["report_id"], instrument_id))
                 report_conflict = report["report_variants"] > 1
                 calculated = None
-                if not report_conflict and report["gain_loss_decimal"] is None and report["purchase_value_decimal"] is None:
+                if (include_costs and not report_conflict and report["gain_loss_decimal"] is None
+                        and report["purchase_value_decimal"] is None):
                     calculated = self._calculated_performance(
                         connection, account_id, instrument_id, report_day, report_quantity,
                         report["market_value_decimal"], report["market_value_currency"])
@@ -9804,7 +9822,7 @@ class SQLiteStore:
                         entry_price, entry_currency, entry_source, entry_basis_quantity, entry_document_id = export
                         entry_basis_date = export_day
                 document_entry_price = document_entry_currency = entry_difference = None
-                if entry_source == "reported" and entry_price is not None and entry_currency:
+                if include_costs and entry_source == "reported" and entry_price is not None and entry_currency:
                     # Bezugsstand des Bank-Einstands: Reportstichtag; ein CSV-Export vor den Tagesbewegungen bezieht
                     # sich auf den Stand am Vortag.
                     basis_quantity = entry_basis_quantity if entry_basis_quantity is not None else report_quantity
@@ -11268,6 +11286,126 @@ class SQLiteStore:
                                        "update" if before else "create", before, after)
             return MarketPrice(price_id,value.instrument_id,value.as_of,value.price,value.currency.strip().upper(),
                                value.source.strip(),value.fetched_at,value.completeness,revision)
+
+    def save_market_prices(self, values: tuple[MarketPriceInput, ...]) -> int:
+        """Kursverlauf (Nutzerentscheidung 9. Dezember 2026): viele Kurse in einer Transaktion mit einer Datenrevision
+        speichern; gleiche Regeln und Änderungsprotokoll wie ``save_market_price``. Liefert die Zahl geänderter Kurse
+        (unveränderte Kurse zählen nicht und erzeugen keinen Protokolleintrag)."""
+        if not values:
+            return 0
+        changed = 0
+        with self.transaction() as connection:
+            known = {row[0] for row in connection.execute("SELECT instrument_id FROM instruments")}
+            data_revision = None
+            for value in values:
+                if value.instrument_id not in known:
+                    raise ApplicationError(ErrorCode.NOT_FOUND, "Instrument für Kurs nicht gefunden")
+                source = value.source.strip()
+                currency = value.currency.strip().upper()
+                price = self._decimal(value.price)
+                existing = connection.execute(
+                    "SELECT * FROM market_prices WHERE instrument_id=? AND as_of=? AND source=?",
+                    (value.instrument_id, value.as_of.isoformat(), source),
+                ).fetchone()
+                if (existing is not None and existing["price_decimal"] == price and existing["currency"] == currency
+                        and existing["completeness"] == value.completeness):
+                    continue
+                price_id = existing["price_id"] if existing else uuid4().hex
+                connection.execute(
+                    "INSERT INTO market_prices(price_id,instrument_id,as_of,price_decimal,currency,source,fetched_at,completeness,revision) "
+                    "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(instrument_id,as_of,source) DO UPDATE SET "
+                    "price_decimal=excluded.price_decimal,currency=excluded.currency,fetched_at=excluded.fetched_at,"
+                    "completeness=excluded.completeness,revision=excluded.revision",
+                    (price_id, value.instrument_id, value.as_of.isoformat(), price, currency, source, value.fetched_at,
+                     value.completeness, existing["revision"] + 1 if existing else 1),
+                )
+                if data_revision is None:
+                    data_revision = self._bump_metadata_revision(connection)
+                after = dict(connection.execute("SELECT * FROM market_prices WHERE price_id=?", (price_id,)).fetchone())
+                self._record_manual_change(connection, data_revision, "market_price", price_id,
+                                           "update" if existing else "create", dict(existing) if existing else None, after)
+                changed += 1
+        return changed
+
+    def instrument_holding_spans(self, account_ids: tuple[str, ...] = ()) -> dict[str, tuple[date, date | None]]:
+        """Erster und letzter Tag mit Bestand je Wertpapier in Depots (Bestandsindex und Reports; leer = alle Depots).
+
+        Letzter Tag ``None``: am letzten bekannten Stand noch im Bestand. Für den Kursverlauf (Abrufzeitraum)."""
+        connection = self.connect()
+        try:
+            marks = ",".join("?" for _ in account_ids)
+            depot_filter = f" AND a.account_id IN ({marks})" if account_ids else ""
+            points: dict[str, dict[date, bool]] = {}
+            for row in connection.execute(
+                    "SELECT b.instrument_id,b.as_of,b.value_decimal,b.value_rational,b.completeness FROM balance_index b "
+                    "JOIN accounts a ON a.account_id=b.account_id WHERE a.kind='position' AND b.instrument_id IS NOT NULL"
+                    + depot_filter.replace("a.account_id", "b.account_id"), account_ids):
+                quantity = self._index_quantity(row)
+                held = quantity is None or quantity.numerator != 0
+                days = points.setdefault(row["instrument_id"], {})
+                days[date.fromisoformat(row["as_of"])] = days.get(date.fromisoformat(row["as_of"]), False) or held
+            for row in connection.execute(
+                    "SELECT p.instrument_id,s.as_of,p.quantity_decimal FROM depot_report_positions p "
+                    "JOIN depot_report_snapshots s ON s.report_id=p.report_id JOIN accounts a ON a.account_id=s.depot_account_id "
+                    "WHERE p.instrument_id IS NOT NULL" + depot_filter, account_ids):
+                held = row["quantity_decimal"] is None or Decimal(row["quantity_decimal"]) != 0
+                days = points.setdefault(row["instrument_id"], {})
+                day = date.fromisoformat(row["as_of"])
+                days[day] = days.get(day, False) or held
+        finally:
+            connection.close()
+        spans = {}
+        for instrument_id, days in points.items():
+            held_days = [day for day, held in days.items() if held]
+            if not held_days:
+                continue
+            last_day = max(days)
+            spans[instrument_id] = (min(held_days), None if days[last_day] else last_day)
+        return spans
+
+    def instrument_split_steps(self, instrument_id: str) -> tuple[tuple[date, Decimal | None], ...]:
+        """Gebuchte Splits und Zusammenlegungen eines Wertpapiers: je Tag das Verhältnis neue ÷ alte Stücke (über alle
+        Vorgänge des Tages je Depot multipliziert). ``None``, wenn Depots am selben Tag Verschiedenes buchen."""
+        connection = self.connect()
+        try:
+            rows = connection.execute(
+                "SELECT e.event_id,e.booking_date,p.account_id,p.quantity_decimal FROM events e JOIN positions p ON p.event_id=e.event_id "
+                "WHERE e.kind IN ('capital_split','capital_reverse_split') AND p.instrument_id=? AND p.quantity_decimal IS NOT NULL",
+                (instrument_id,)).fetchall()
+        finally:
+            connection.close()
+        legs: dict[tuple[str, str, str], list[Decimal]] = {}
+        for row in rows:
+            legs.setdefault((row["booking_date"], row["account_id"], row["event_id"]), []).append(Decimal(row["quantity_decimal"]))
+        per_day: dict[date, dict[str, Decimal | None]] = {}
+        for (day_text, account_id, _event_id), quantities in legs.items():
+            old = -sum((value for value in quantities if value < 0), Decimal(0))
+            new = sum((value for value in quantities if value > 0), Decimal(0))
+            ratio = new / old if old > 0 and new > 0 else None
+            accounts = per_day.setdefault(date.fromisoformat(day_text), {})
+            if account_id in accounts:
+                previous = accounts[account_id]
+                accounts[account_id] = previous * ratio if previous is not None and ratio is not None else None
+            else:
+                accounts[account_id] = ratio
+        result = []
+        for day in sorted(per_day):
+            values = set(per_day[day].values())
+            result.append((day, values.pop() if len(values) == 1 else None))
+        return tuple(result)
+
+    def instrument_report_prices(self, instrument_id: str) -> tuple[tuple[date, Decimal, str], ...]:
+        """Gedruckte Reportkurse eines Wertpapiers (Kursdatum, sonst Stichtag) zur Plausibilitätsprüfung abgerufener Kurse."""
+        connection = self.connect()
+        try:
+            rows = connection.execute(
+                "SELECT COALESCE(p.price_date,s.as_of) day,p.price_decimal,p.price_currency FROM depot_report_positions p "
+                "JOIN depot_report_snapshots s ON s.report_id=p.report_id WHERE p.instrument_id=? AND p.price_decimal IS NOT NULL "
+                "AND p.price_currency IS NOT NULL", (instrument_id,)).fetchall()
+        finally:
+            connection.close()
+        return tuple(sorted((date.fromisoformat(row["day"]), Decimal(row["price_decimal"]), row["price_currency"].upper())
+                            for row in rows if Decimal(row["price_decimal"]) > 0))
 
     def get_market_values(self, as_of: date, account_ids: tuple[str, ...] = ()) -> MarketValueReport:
         connection = self.connect()

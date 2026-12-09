@@ -101,10 +101,61 @@ class NeuAnalysePageTests(unittest.TestCase):
         self.assertIn('aria-current="page">Depot</a>', depot)
         self.assertIn("Depot A", depot[depot.index('id="an-sec-depot"'):])
         self.assertNotIn('id="an-sec-klasse"', depot)
+        planned = self._get("/neu/analyse?tab=kapital&date=2026-03-31")
+        self.assertIn("Kapital: Analyse in Vorbereitung", planned)
         planned = self._get("/neu/analyse?tab=steuern&date=2026-03-31")
         self.assertIn("Steuern: Analyse in Vorbereitung", planned)
         self.assertIn('href="/tax"', planned)
         self.assertIn('aria-current="page">Steuern</a>', planned)
+
+
+class NeuAnalyseReturnsTests(NeuAnalysePageTests):
+    """Reiter Rendite (Nutzerentscheidung 9. Dezember 2026): Werte nur aus get_period_returns, Berechnung im Hintergrund."""
+
+    def _returns(self):
+        from portman_v10.application.contracts import PeriodReturn, PortfolioReturns
+        jan = PeriodReturn(date(2026, 1, 1), date(2026, 1, 31), RationalAmount(31, 320), "complete", RationalAmount(50))
+        feb = PeriodReturn(date(2026, 2, 1), date(2026, 2, 28), RationalAmount(-1, 20), "partial", RationalAmount(-55),
+                           covered=1, holding_count=2, coverage=RationalAmount(11, 12))
+        mar = PeriodReturn(date(2026, 3, 1), date(2026, 3, 31), None, "unknown", covered=0, holding_count=2)
+        quarter = PeriodReturn(date(2026, 1, 1), date(2026, 3, 31), None, "unknown")
+        return PortfolioReturns("EUR", (), 3, (jan, feb, mar), (quarter,), (quarter,))
+
+    def _rendite(self, url, runs=1):
+        import time
+        with patch.object(ImportWorkflow, "get_period_returns", return_value=self._returns()) as returns:
+            html = self._get(url)
+            deadline = time.monotonic() + 5
+            while "Rendite wird berechnet" in html and time.monotonic() < deadline:
+                time.sleep(0.02)
+                html = self._get(url)
+        self.assertEqual(returns.call_count, runs, "ein Hintergrundlauf je Stichtag und Datenstand")
+        return html
+
+    def test_returns_tab_shows_heatmap_partial_marker_bars_and_performance_map(self):
+        self.items = tuple(holding(self.depot.account_id, item.instrument_id, str(index * 100),
+                                   api_day_change_ratio=RationalAmount(index - 5, 100) if index < 10 else None)
+                           for index, item in enumerate(self.instruments, 1))
+        html = self._rendite("/neu/analyse?tab=rendite&date=2026-03-31")
+        table = html[html.index('id="an-return-table"'):html.index('id="an-return-note"')]
+        self.assertIn("+9,69\xa0%", table)  # 31/320 = 9,6875 %
+        self.assertIn("−5,00\xa0%", table)
+        self.assertIn('title="Teilbestand: 1 von 2 Wertpapieren bewertet, rund 92 % des Kapitals', table)
+        self.assertIn('aria-label="Teilbestand">*</sup>', table)
+        self.assertIn(">–</td>", table, "März und Jahr unbekannt, nie 0")
+        self.assertEqual(table.count("<th scope=\"row\">2026</th>"), 1)
+        chart = html[html.index('id="an-return-chart"'):]
+        self.assertIn("<title>Jan 26: +9,69\xa0%</title>", chart)
+        self.assertIn('class="bar-neg is-partial"', chart)
+        perf = html[html.index('id="an-perf-map"'):]
+        self.assertEqual(perf.count('class="pm-tile'), 10)
+        self.assertIn("Fonds 10: – (kein Vortageskurs aus der Kurs-API)", perf)
+        self.assertIn("Fonds 9: +4,00\xa0%", perf)
+        self.assertIn("1 ohne Vortageskurs (grau)", html)
+        self.assertIn('name="return_to" value="rendite"', html)
+        quarters = self._rendite("/neu/analyse?tab=rendite&date=2026-03-31&rp=q", runs=0)
+        self.assertIn('aria-current="true">Q</a>', quarters)
+        self.assertIn('<th scope="col">Q4</th>', quarters)
 
 
 if __name__ == "__main__":

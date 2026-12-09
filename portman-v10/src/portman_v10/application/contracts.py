@@ -1793,6 +1793,10 @@ class DepotHolding:
     api_gain_loss: RationalAmount | None = None
     api_return_ratio: RationalAmount | None = None
     api_value_currency: str | None = None
+    # Vorletzter API-Schlusskurs (höchstens 7 Tage vor dem letzten) und Tagesveränderung letzter ÷ vorletzter − 1.
+    api_previous_price: RationalAmount | None = None
+    api_previous_price_date: date | None = None
+    api_day_change_ratio: RationalAmount | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2900,6 +2904,40 @@ class PerformanceBridge:
     notes: tuple[PerformanceBridgeNote, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class PeriodReturn:
+    """Rendite der Depots in einem Monat, Quartal oder Jahr (Nutzerentscheidung 9. Dezember 2026, Reiter Rendite).
+
+    Monat: zeitgewichtet nach Modified Dietz, Erfolg ÷ (Anfangswert + tagesgewichtete Zu-/Abflüsse); Erfolg =
+    Kurserfolge + realisierte Kurserfolge + Erträge − Gebühren − Steuern laut Brücke. Quartal und Jahr: Monate verkettet.
+    status: complete = alle Wertpapiere am Monatsanfang und -ende mit höchstens 7 Tage altem Kurs bewertet; partial =
+    nur über die bewertbaren Wertpapiere (covered von holding_count), wenn sie mindestens die Hälfte des Kapitals tragen;
+    unknown = nicht berechenbar (ratio None, nie 0);
+    empty = kein Bestand und keine Bewegung."""
+
+    period_start: date
+    period_end: date
+    ratio: RationalAmount | None
+    status: Literal["complete", "partial", "unknown", "empty"]
+    gain: RationalAmount | None = None
+    capital: RationalAmount | None = None
+    covered: int = 0
+    holding_count: int = 0
+    excluded_instrument_ids: tuple[str, ...] = ()
+    # Anteil des bewerteten Kapitals (Teilbestand; unter 50 % wird der Monat unbekannt). None = nicht bestimmbar.
+    coverage: RationalAmount | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PortfolioReturns:
+    currency: str
+    account_ids: tuple[str, ...]
+    data_revision: int
+    months: tuple[PeriodReturn, ...]
+    quarters: tuple[PeriodReturn, ...]
+    years: tuple[PeriodReturn, ...]
+
+
 class ApplicationService(Protocol):
     def check_integrity(self) -> IntegrityReport: ...
     def list_audit_changes(self, entity_type: str | None = None, entity_id: str | None = None, cursor: str | None = None, limit: int = 100) -> AuditPage: ...
@@ -3009,6 +3047,8 @@ class ApplicationService(Protocol):
     def get_instrument_result(self, instrument_id: str, as_of: date) -> InstrumentResult: ...
     def get_performance_bridge(self, date_from: date, date_to: date, account_ids: tuple[str, ...] = (),
                                currency: str = "EUR") -> PerformanceBridge: ...
+    def get_period_returns(self, date_to: date, account_ids: tuple[str, ...] = (), currency: str = "EUR",
+                           progress=None) -> PortfolioReturns: ...
     def get_payments(self, date_from: date, date_to: date, mode: str = "earnings", granularity: str = "year",
                      account_ids: tuple[str, ...] = (), currency: str = "EUR", net: bool = False) -> PaymentsReport: ...
     def get_income_tax_status(self, event_id: str) -> IncomeTaxStatus: ...
