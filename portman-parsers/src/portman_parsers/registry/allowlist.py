@@ -37,14 +37,23 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("ertragsgutschrift", "comdirect Ertragsgutschrift", True),
         HandlerMetadata("einloesung", "comdirect Einlösung", True),
         HandlerMetadata("kosteninformation_mifid_ii", "comdirect MiFID-II-Kosteninformation", True),
+        HandlerMetadata("kostenreport_jahr", "comdirect Kosteninformation Jahresreport (MiFID II ex post)", True),
+        HandlerMetadata("ertragsthesaurierung", "comdirect Ertragsthesaurierung (Gutschrift fälliger Wertpapier-Erträge)", True),
+        HandlerMetadata("depotausgang", "comdirect Depotausgang (Übertrag an andere Bank)", True),
         HandlerMetadata("investment_ausschuettung", "comdirect Investment-Ausschüttung", True),
         HandlerMetadata("dividende_steuer_inland", "comdirect inländische Dividendensteuer", True),
         HandlerMetadata("vorabpauschale", "comdirect Vorabpauschale", True),
+        HandlerMetadata("verkauf_investmentfonds_steuer", "comdirect Steuermitteilung Verkauf/fiktiver Verkauf Investmentfonds", True),
+        HandlerMetadata("einloesung_steuer", "comdirect Steuermitteilung Einlösung", True),
+        HandlerMetadata("freistellungsauftrag_aenderung", "comdirect Steuermitteilung Änderung Freistellungsauftrag", True),
+        HandlerMetadata("geschaeftsvorgang_steuer", "comdirect Steuermitteilung Geschäftsvorgang (Neuabrechnung)", True),
+        HandlerMetadata("steuerkorrektur", "comdirect Steuermitteilung Korrektur Vorjahr (Differenz Bemessungsgrundlage)", True),
         HandlerMetadata("wertpapierkauf", "comdirect Wertpapierkauf", True),
         HandlerMetadata("wertpapierverkauf", "comdirect Wertpapierverkauf", True),
     )),
-    PluginMetadata("comdirect.finanzreport", "comdirect", "3.0", (
+    PluginMetadata("comdirect.finanzreport", "comdirect", "3.1", (
         HandlerMetadata("finanzreport", "comdirect Finanzreport", True),
+        HandlerMetadata("depotuebersicht", "comdirect Depotübersicht (CSV)", True),
     )),
     PluginMetadata("portfolio-performance.comdirect", "comdirect", "pp-c08d5053", (
         HandlerMetadata("dividendengutschrift", "PP comdirect Dividendengutschrift", True),
@@ -57,7 +66,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("wertpapierverkauf", "PP comdirect Wertpapierverkauf", True),
         HandlerMetadata("finanzreport", "PP comdirect Finanzreport", True),
     )),
-    PluginMetadata("baader.pdf", "Baader", "2.0", tuple(
+    PluginMetadata("baader.pdf", "Baader", "2.1", tuple(
         HandlerMetadata(handler, label, True) for handler, label in (
             ("quartalsaufstellung", "Baader Quartalsaufstellung"),
             ("jahresdepotauszug", "Baader Jahresdepotauszug"),
@@ -65,33 +74,57 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
             ("vorabpauschale", "Baader Vorabpauschale"),
             ("depotuebertrag", "Baader Depotein-/auslieferung"),
             ("wertpapierabrechnung", "Baader Wertpapierabrechnung"),
+            ("tageskontoauszug", "Baader Tageskontoauszug"),
+            ("periodenkontoauszug", "Baader Perioden-Kontoauszug"),
+            ("kapitalmassnahme", "Baader Buchungsanzeige Kapitalmaßnahme"),
+            ("steuerausgleich", "Baader Steuerausgleichsrechnung"),
+            ("zero_depotuebersicht", "finanzen.net zero Depotübersicht (CSV)"),
+            ("kryptoabrechnung", "Baader Kryptoabrechnung (Kauf)"),
         )
     )),
-    PluginMetadata("user.ing-wertpapiere", "ING", "2.0", (
+    PluginMetadata("user.ing-wertpapiere", "ING", "2.1", (
         HandlerMetadata("dividendengutschrift", "ING Dividendengutschrift", True),
         HandlerMetadata("kauf", "ING Wertpapierkauf", True),
         HandlerMetadata("verkauf", "ING Wertpapierverkauf", True),
         HandlerMetadata("vorabpauschale", "ING Vorabpauschale", True),
         HandlerMetadata("steuerverrechnung", "ING Steuerverrechnung", True),
+        HandlerMetadata("kostenaufstellung", "ING Kostenaufstellung (MiFID II ex post)", True),
         HandlerMetadata("jahresdepotauszug", "ING Jahresdepotauszug", True),
+        HandlerMetadata("girokontoauszug", "ING Girokontoauszug", True),
+        HandlerMetadata("depotuebersicht", "ING Depotübersicht (CSV)", True),
+        HandlerMetadata("bestandsveraenderung", "ING Bestandsveränderung (Übertrag, Umtausch, Wertpapier Eingang/Ausgang)", True),
     )),
     PluginMetadata("user.deka-quartalsbericht", "Deka", "1.0", (
         HandlerMetadata("quartalsbericht", "Deka Quartalsbericht/Jahresdepotauszug", True),
     )),
-    PluginMetadata("fnz.finvesto", "FNZ / Finvesto", "2.0", (
+    PluginMetadata("fnz.finvesto", "FNZ / Finvesto", "2.4", (
         HandlerMetadata("umsatzabrechnung", "FNZ Umsatzabrechnung", True),
         HandlerMetadata("depotauszug", "FNZ Depotauszug", True),
+        HandlerMetadata("kontoauszug", "finvesto Konto flex Kontoauszug", True),
+        HandlerMetadata("vorabpauschale", "FNZ Vorabpauschale je Depotposition", True),
     )),
-    PluginMetadata("renault.kontoauszug", "Renault", "2.0", _handlers(
-        ("kontoauszug", "Renault Kontoauszug"),
-        ("zinsmitteilung", "Renault Zinsmitteilung"),
+    PluginMetadata("renault.kontoauszug", "Renault", "2.1", (
+        HandlerMetadata("kontoauszug", "Renault Kontoauszug", True),
+        HandlerMetadata("zinsmitteilung", "Renault Zinsmitteilung", True),
+    ) + _handlers(
         ("steuerbescheinigung", "Renault Jahressteuerbescheinigung"),
         ("freistellungsauftrag", "Renault Freistellungsauftrag"),
         ("umsatzuebersicht", "Renault Umsatzübersicht"),
         ("archiv", "Renault Archivdokument"),
     )),
+    PluginMetadata("chase.kontoauszug", "Chase", "1.0", (
+        HandlerMetadata("kontoauszug", "Chase Kontoauszug", True),
+    )),
     PluginMetadata("user.bank-of-scotland-kontoauszug", "Bank of Scotland", "1.0", (
         HandlerMetadata("kontoauszug", "Bank of Scotland Kontoauszug", True),
+    )),
+    PluginMetadata("user.pbb-direkt", "pbb direkt", "1.1", (
+        HandlerMetadata("kontoauszug", "pbb direkt Kontoauszug", True),
+        HandlerMetadata("rechnungsabschluss", "pbb direkt Konto-Rechnungsabschluss", True),
+        HandlerMetadata("steuerreport", "pbb direkt Steuerreport", True),
+        HandlerMetadata("steuerbescheinigung", "pbb direkt Steuerbescheinigung", True),
+        HandlerMetadata("steueroptimierung", "pbb direkt Steueroptimierung zum Jahresende", True),
+        HandlerMetadata("archiv", "pbb direkt Informationsdokument", True),
     )),
     PluginMetadata("generic.kontoauszug", "Generischer Dokument-Fallback", "1.0", _handlers(
         ("generic", "Generisches prüfpflichtiges Dokument"),
@@ -105,13 +138,14 @@ def validate_allowlist() -> None:
     ids = [plugin.plugin_id for plugin in APPROVED_PLUGINS]
     if len(ids) != len(set(ids)):
         raise RuntimeError("duplicate plugin id in allowlist")
-    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 42:
-        raise RuntimeError("allowlist must contain exactly 42 handlers")
+    # 4.70: + Baader-Kryptoabrechnung (Kauf); 4.76: + Chase Kontoauszug
+    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 70:
+        raise RuntimeError("allowlist must contain exactly 70 handlers")
     if {plugin.group for plugin in APPROVED_PLUGINS} != {
         "comdirect", "Baader", "ING", "Deka", "FNZ / Finvesto", "Renault",
-        "Bank of Scotland", "Generischer Dokument-Fallback",
+        "Bank of Scotland", "pbb direkt", "Chase", "Generischer Dokument-Fallback",
     }:
-        raise RuntimeError("Phase-3 allowlist must contain exactly the eight approved groups")
+        raise RuntimeError("allowlist must contain exactly the approved groups")
 
 
 validate_allowlist()

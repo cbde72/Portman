@@ -6,7 +6,7 @@ import re
 from portman_parsers.api import (
     CashMovement, CashMovementType, CashStatus, Depot, DepotPosition,
     DepotSnapshot, DepotType, Detection, Evidence, FieldValue, FinancialEvent,
-    Issue, IssueNature, IssueSeverity, ParsedDocument, SecurityMovement,
+    Issue, IssueNature, IssueSeverity, ParsedDocument, SecurityMovement, SnapshotCompleteness,
 )
 from portman_parsers.registry.allowlist import APPROVED_PLUGINS
 from portman_parsers.utilities import stable_id
@@ -21,6 +21,8 @@ ROW = re.compile(r"(?m)^\s*([A-Z]{2}[A-Z0-9]{9}\d)\s+(\d{2})\s+(\S.*?)\s+(" + AM
 TOTAL = re.compile(r"Gesamt\s+in\s+EUR\s+(" + AMOUNT + r")\s+[+-]" + AMOUNT)
 BLOCK = re.compile(r"ISIN:\s*([A-Z]{2}[A-Z0-9]{9}\d)\s+Unterdepot:\s*(\d+)")
 STOCK = re.compile(r"Bestand\s+am\s+(" + DATE + r")\s+(" + AMOUNT + r")\s+([0-9.]+,\d+)\s+([0-9.]+,\d+)")
+# 4.75: Spaltenkopf der Umsatzübersicht belegt die Währung des Anteilpreises („Preis je Anteil EUR“, ein- oder mehrzeilig).
+PRICE_HEADER = re.compile(r"Preis\s+je\s+Anteil\s+([A-Z]{3})\b")
 VALUATION = re.compile(r"Bewertung\s+mit\s+dem\s+Rücknahmepreis\s+vom\s+(" + DATE + r")")
 DATED = re.compile(r"(?m)^([^\n]*" + DATE + r"\s+" + DATE + r")\s*$")
 DISTRIBUTION = re.compile(
@@ -116,6 +118,7 @@ class DekaQuartalsberichtPlugin:
             quantity = FieldValue.unknown()
             price = FieldValue.unknown()
             price_date = FieldValue.unknown()
+            price_currency = FieldValue.unknown()
             if len(matching) == 1:
                 stock = matching[0]
                 if number(stock.group(2)) != market_value:
@@ -123,6 +126,11 @@ class DekaQuartalsberichtPlugin:
                 stock_page = next(page for page, part in parts if stock.group(0) in part)
                 quantity = pdf("quantity", stock.group(0), number(stock.group(4)), stock_page)
                 price = pdf("price", stock.group(0), number(stock.group(3)), stock_page)
+                page_text = next(p.text for p in document.pages if p.number == stock_page)
+                headers = {header.group(1): header for header in PRICE_HEADER.finditer(page_text)}
+                if len(headers) == 1:
+                    header = next(iter(headers.values()))
+                    price_currency = pdf("price_currency", header.group(0), header.group(1), stock_page)
                 valuation = VALUATION.search(body, stock.end())
                 if valuation:
                     valuation_page = next(page for page, part in parts if valuation.group(0) in part)
@@ -137,7 +145,7 @@ class DekaQuartalsberichtPlugin:
                 pdf("security_id", row.group(0), isin), quantity,
                 security_name=pdf("security_name", row.group(0), name),
                 market_value=pdf("market_value", row.group(0), market_value),
-                currency=FieldValue.manual("EUR"), price=price, price_date=price_date,
+                currency=FieldValue.manual("EUR"), price=price, price_currency=price_currency, price_date=price_date,
             ))
 
             # Ausschüttung und Wiederanlage bleiben getrennte EXPECTED-Vorgänge.
@@ -165,14 +173,16 @@ class DekaQuartalsberichtPlugin:
                         dividend_id, document.document_id, "DIVIDEND", when,
                         cash_movements=(CashMovement(stable_id("cash", dividend_id), dividend_id,
                                                     amount, "EUR", CashStatus.EXPECTED,
-                                                    evidence_ids=(eid,), movement_type=CashMovementType.DIVIDEND_CREDIT),),
+                                                    evidence_ids=(eid,), status_evidence_ids=(eid,),
+                                                    movement_type=CashMovementType.DIVIDEND_CREDIT),),
                         evidence_ids=(eid,), security_isin=isin,
                         security_identity_evidence_ids=(eid,)))
                     events.append(FinancialEvent(
                         buy_id, document.document_id, "REINVESTMENT", when,
                         cash_movements=(CashMovement(stable_id("cash", buy_id), buy_id,
                                                     -amount, "EUR", CashStatus.EXPECTED,
-                                                    evidence_ids=(eid,), movement_type=CashMovementType.SECURITY_BUY),),
+                                                    evidence_ids=(eid,), status_evidence_ids=(eid,),
+                                                    movement_type=CashMovementType.SECURITY_BUY),),
                         security_movements=(SecurityMovement(stable_id("security", buy_id), buy_id,
                                                              isin, shares, (eid,), depot_id=depot_id),),
                         evidence_ids=(eid,), security_isin=isin,
@@ -186,10 +196,12 @@ class DekaQuartalsberichtPlugin:
                                 "Vorhandene Informationen über Kosten und Nebenkosten wurden nicht importiert.",
                                 evidence_id=cost_evidence, nature=IssueNature.MISSING_INFORMATION))
 
+        # 4.25: Die Depotübersicht weist den Gesamtwert aus; die Positionssumme ist oben exakt abgestimmt.
+        total_value = pdf("total_value", match_total.group(0), expected)
         snapshot = DepotSnapshot(
             stable_id("snapshot", depot_id, as_of, document.document_id), depot_id,
-            pdf("report_date", title.group(0), as_of), tuple(positions),
-            pdf("total_value", match_total.group(0), expected), FieldValue.manual("EUR"))
+            pdf("report_date", title.group(0), as_of), tuple(positions), total_value, FieldValue.manual("EUR"),
+            FieldValue.from_pdf(SnapshotCompleteness.COMPLETE, total_value.page_number, *total_value.evidence_ids))
         return ParsedDocument(stable_id("result", document.document_id, self.metadata.version),
                               document.document_id, self.metadata.plugin_id, self.metadata.version,
                               detection.handler_id, events=tuple(events), evidence=tuple(evidence),

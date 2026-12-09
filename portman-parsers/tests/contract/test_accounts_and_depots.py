@@ -1,4 +1,5 @@
 from datetime import date
+import json
 from decimal import Decimal
 
 import pytest
@@ -92,13 +93,23 @@ def test_account_balance_preserves_decimal_page_and_review_status():
 def test_depot_snapshot_is_separate_from_events_and_uses_field_evidence():
     depot = Depot("depot-1")
     position = DepotPosition("position-1", pdf("SEC"), pdf(Decimal("2")),
-                             market_value=pdf(Decimal("20.00")), currency=pdf("EUR"))
+                             market_value=pdf(Decimal("20.00")), currency=pdf("EUR"),
+                             purchase_value=pdf(Decimal("15.00")),
+                             purchase_value_currency=pdf("EUR"), gain_loss=pdf(Decimal("5.00")),
+                             gain_loss_currency=pdf("EUR"), accrued_interest=pdf(Decimal("0.00")),
+                             accrued_interest_currency=pdf("EUR"))
     snapshot = DepotSnapshot("snapshot-1", depot.depot_id, pdf(date(2026, 10, 30)),
                              (position,), pdf(Decimal("20.00")), pdf("EUR"))
     result = ParsedDocument("result", "doc", "demo", "1", "handler", evidence=(evidence(),),
                             depots=(depot,), depot_snapshots=(snapshot,))
     assert not result.events
     assert result.depot_snapshots[0].positions[0].quantity.value == Decimal("2")
+    assert position.market_value_currency.value == "EUR"
+    restored = json.loads(result.to_json())["depot_snapshots"][0]["positions"][0]
+    assert restored["market_value_currency"]["value"] == "EUR"
+    assert restored["purchase_value"]["value"] == "15.00"
+    assert restored["gain_loss_currency"]["value"] == "EUR"
+    assert restored["accrued_interest_currency"]["value"] == "EUR"
 
 
 def test_links_must_reference_known_depot_and_account():
