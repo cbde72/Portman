@@ -6,12 +6,12 @@
       "name": "PortMan 09 starten",
       "type": "debugpy",
       "request": "launch",
-      "python": "${workspaceFolder}/.venv/Scripts/python.exe",
-      "program": "${workspaceFolder}/src/Gui/PortMan_V09.py",
-      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}/portman-v09/.venv/Scripts/python.exe",
+      "program": "${workspaceFolder}/portman-v09/src/Gui/PortMan_V09.py",
+      "cwd": "${workspaceFolder}/portman-v09",
       "console": "integratedTerminal",
       "env": {
-        "PYTHONPATH": "${workspaceFolder}/src"
+        "PYTHONPATH": "${workspaceFolder}/portman-v09/src"
       }
     },
     {
