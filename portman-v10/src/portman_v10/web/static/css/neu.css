@@ -461,3 +461,28 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 .pm-name { font-size: 12px; font-weight: 600; } .pm-change { font-size: 12px; }
 .pm-name.is-small, .pm-change.is-small { font-size: 9.5px; }
 .pm-tile:hover rect { opacity: .85; }
+
+/* Reiter Gebühren (9. Dezember 2026): Tabelle nach Vorlage, Schalter für verkaufte Positionen. */
+.fee-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin: 4px 0 12px; }
+.fee-total { margin: 0; color: var(--text-2); }
+.fee-total strong { color: var(--text); font-weight: 600; }
+.switch { display: inline-flex; align-items: center; gap: 8px; color: var(--text); font-size: 13px; }
+.switch-knob { position: relative; width: 30px; height: 16px; border-radius: 8px; background: var(--border); flex: none; }
+.switch-knob::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--surface); transition: left .15s; }
+.switch.is-on .switch-knob { background: var(--accent); }
+.switch.is-on .switch-knob::after { left: 16px; }
+.fee-table-wrap { padding: 0; overflow-x: auto; }
+.fee-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.fee-table th { padding: 12px 16px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-2); text-align: left; border-bottom: 1px solid var(--border); }
+.fee-table td { padding: 12px 16px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.fee-table .num { text-align: right; white-space: nowrap; }
+.fee-table td.num strong, .fee-table td.num .sub, .fee-table td.num .pill { display: block; }
+.fee-table td.num .pill { display: inline-block; margin-top: 3px; }
+.fee-table .sub { margin-top: 3px; font-size: 12px; color: var(--text-2); }
+.fee-meta { display: block; font-size: 12px; color: var(--text-2); }
+.fee-name { display: block; margin-top: 2px; font-weight: 600; color: var(--text); }
+.fee-table tr.is-sold .fee-name { color: var(--text-2); }
+.fee-table .tone-positive { color: var(--gain); } .fee-table .tone-negative { color: var(--loss); }
+.fee-table .pill { padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; background: var(--surface-2); color: var(--text-2); border: 1px solid var(--border); }
+.fee-table .pill.positive { background: color-mix(in oklab, var(--gain) 14%, var(--surface)); color: var(--gain); border-color: color-mix(in oklab, var(--gain) 40%, var(--surface)); }
+.fee-table .pill.negative { background: color-mix(in oklab, var(--loss) 14%, var(--surface)); color: var(--loss); border-color: color-mix(in oklab, var(--loss) 40%, var(--surface)); }

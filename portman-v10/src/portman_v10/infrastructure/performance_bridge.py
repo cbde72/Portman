@@ -16,6 +16,8 @@ from weakref import WeakKeyDictionary
 from portman_v10.application.contracts import (
     ApplicationError,
     ErrorCode,
+    FundCostLine,
+    FundCosts,
     PerformanceBridge,
     PerformanceBridgeCategory,
     PerformanceBridgeNote,
@@ -28,6 +30,7 @@ from portman_v10.infrastructure.cash_movement_types import cash_types_by_event
 from portman_v10.domain.performance import (EventFacts, PeriodFifo, ZERO, classify_event, income_tax_documented, income_type,
                                             total_capital_gain)
 from portman_v10.domain.rational import RationalAmount
+from portman_v10.domain.values import ExactValue
 
 _SALE_HANDLERS = ("einloesung", "einloesung_steuer", "wertpapierverkauf", "verkauf_investmentfonds_steuer")
 _PRICE_RANK = {"market": 0, "report": 1, "report_value": 2, "trade": 3}
@@ -1072,14 +1075,22 @@ def _return_boundaries(first_day: date, date_to: date) -> list[date]:
     return days
 
 
-def _month_return(builder, bridge, start: date, end: date) -> PeriodReturn:
-    """Modified Dietz über die bewertbaren Wertpapiere eines Monats (Brückenregeln für Erfolg und Bewegungen)."""
+def _weight(start: date, end: date, day: date | None) -> RationalAmount:
+    """Modified Dietz: Anteil des Zeitraums, den eine Bewegung am Tag ``day`` im Kapital steht (unbekannter Tag: Mitte)."""
     span = (end - start).days
+    if day is None:
+        return RationalAmount(1, 2)
+    return RationalAmount(max(0, min(span, (end - day).days)), span)
+
+
+def _instrument_results(builder, bridge, start: date, end: date) -> dict[str, dict]:
+    """Je Wertpapier: Anfangs-/Endwert, Erfolgsteile, Modified-Dietz-Kapital und ob es im Zeitraum bewertbar ist.
+
+    Bewertbar (``ok``) = Kurs höchstens RETURN_PRICE_MAX_AGE_DAYS alt an beiden Stichtagen, vollständige Kategorien,
+    alle Bewegungen bewertet und stimmiger Mengenabgleich (Anfangsstücke + Zu-/Abgänge = Endstücke)."""
 
     def weight(day: date | None) -> RationalAmount:
-        if day is None:
-            return RationalAmount(1, 2)
-        return RationalAmount(max(0, min(span, (end - day).days)), span)
+        return _weight(start, end, day)
 
     values: dict[str, list] = {}
     quantities: dict[str, list] = {}
@@ -1111,9 +1122,7 @@ def _month_return(builder, bridge, start: date, end: date) -> PeriodReturn:
             entries.setdefault(key[0], []).append((day, value))
     instruments = set(values) | set(builder.flows) | set(ops) | {
         key[0] for sums in builder.categories.values() for key in sums if key[0] is not None}
-    gain_total = capital_total = excluded_capital = ZERO
-    coverage_known = True
-    covered, excluded = 0, []
+    results: dict[str, dict] = {}
     for instrument in sorted(instruments):
         start_value, end_value = values.get(instrument, (ZERO, ZERO))
         ok = fresh.get(instrument, True)
@@ -1143,9 +1152,26 @@ def _month_return(builder, bridge, start: date, end: date) -> PeriodReturn:
         moved = start_value != ZERO or end_value != ZERO or ops.get(instrument) or any(parts.values())
         if not moved:
             continue
-        if not ok:
+        results[instrument] = {"start_value": start_value, "end_value": end_value, "parts": parts, "capital": capital,
+                               "ok": ok, "known": known.get(instrument, [True, True])}
+    return results
+
+
+def _month_return(builder, bridge, start: date, end: date) -> PeriodReturn:
+    """Modified Dietz über die bewertbaren Wertpapiere eines Monats (Brückenregeln für Erfolg und Bewegungen)."""
+
+    def weight(day: date | None) -> RationalAmount:
+        return _weight(start, end, day)
+
+    gain_total = capital_total = excluded_capital = ZERO
+    coverage_known = True
+    covered, excluded = 0, []
+    for instrument, result in _instrument_results(builder, bridge, start, end).items():
+        start_value, end_value, parts, capital = (result["start_value"], result["end_value"], result["parts"],
+                                                  result["capital"])
+        if not result["ok"]:
             excluded.append(instrument)
-            flags = known.get(instrument, [True, True])
+            flags = result["known"]
             if flags[0] and start_value != ZERO:
                 excluded_capital = excluded_capital + (start_value if ZERO < start_value else ZERO - start_value)
             elif flags[1] and end_value != ZERO:
@@ -1267,3 +1293,149 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
     result = PortfolioReturns(currency, depot_ids, stamp[0], tuple(months), tuple(quarters), tuple(years))
     _cache_put(store, cache_key, result)
     return result
+
+
+FUND_ASSET_TYPES = frozenset({"etf", "fund", "fonds"})
+
+
+def _period_start(as_of: date) -> date:
+    """Monatsende vor dem Tag ein Jahr vorher (9.12.2026 → 30.11.2025): dort liegen Monatsendkurse aus dem Kursverlauf,
+    an einem Tag mitten im Monat meist nur ein veralteter Kurs. Monatsende als Stichtag → Monatsende ein Jahr vorher."""
+    if (as_of + timedelta(days=1)).day == 1:
+        return _month_end(as_of.year - 1, as_of.month)
+    first = date(as_of.year - 1, as_of.month, 1)
+    return first - timedelta(days=1)
+
+
+def build_fund_costs(store, as_of: date, account_ids: tuple[str, ...] = (), currency: str = "EUR",
+                     include_sold: bool = False) -> FundCosts:
+    """ETF- und Fondsgebühren der letzten 12 Monate bis ``as_of`` über die Depots (leer = alle Depots).
+
+    Durchschnittsposition je Monatsabschnitt aus Brückenwerten und tagesgewichteten Käufen/Verkäufen; Kurserfolg und
+    Erträge aus einer Brücke über den ganzen Zeitraum (dieselben Prüfregeln wie die Monatsrendite)."""
+    if not isinstance(as_of, date):
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Stichtag fehlt")
+    if not isinstance(currency, str) or len(currency) != 3 or currency != currency.upper():
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Berichtswährung muss ein dreistelliger Währungscode sein")
+    connection = store.connect()
+    try:
+        stamp = _cache_stamp(connection)
+        accounts = {row["account_id"]: row["kind"] for row in connection.execute("SELECT account_id,kind FROM accounts")}
+        masters = {row["instrument_id"]: (row["asset_type"], row["ter_percent_decimal"]) for row in connection.execute(
+            "SELECT instrument_id,asset_type,ter_percent_decimal FROM instruments")}
+    finally:
+        connection.close()
+    for account_id in account_ids:
+        if account_id not in accounts:
+            raise ApplicationError(ErrorCode.NOT_FOUND, f"Konto nicht gefunden: {account_id}")
+        if accounts[account_id] != "position":
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Fondsgebühren nur für Depots")
+    depot_ids = tuple(sorted(account_ids or (key for key, kind in accounts.items() if kind == "position")))
+    cache_key = ("fund_costs", as_of, depot_ids, currency, include_sold, stamp)
+    cached = _cache_get(store, cache_key)
+    if cached is not None:
+        return cached
+    date_from = _period_start(as_of)
+
+    def is_fund(instrument_id: str) -> bool:
+        asset_type, ter = masters.get(instrument_id, ("", None))
+        return (asset_type or "").lower() in FUND_ASSET_TYPES or ter is not None
+
+    boundaries = [date_from]
+    for month_end in _return_boundaries(date_from, as_of)[1:]:
+        if date_from < month_end < as_of:
+            boundaries.append(month_end)
+    boundaries.append(as_of)
+    total_days = (as_of - date_from).days
+    average: dict[str, RationalAmount | None] = {}
+    current: dict[str, RationalAmount | None] = {}
+    connection = store.connect()
+    try:
+        prices, rates = _PriceBook(connection), _RateBook(connection)
+        holdings: dict[date, tuple] = {}
+
+        def bridge_for(start: date, end: date):
+            for day in (start, end):
+                if day not in holdings:
+                    holdings[day] = store.get_depot_holdings(day, depot_ids, include_history=False,
+                                                             include_costs=False).items if depot_ids else ()
+            builder = _Builder(store, connection, start, end, set(depot_ids), False, currency)
+            builder.prices, builder.rates = prices, rates
+            return builder, builder.build(stamp[0], depot_ids, (), depot_ids,
+                                          {start: holdings[start], end: holdings[end]}, {start: (), end: ()})
+
+        for start, end in zip(boundaries, boundaries[1:]):
+            builder, bridge = bridge_for(start, end)
+            values: dict[str, list] = {}
+            for lines, index in ((bridge.start_lines, 0), (bridge.end_lines, 1)):
+                for line in lines:
+                    if line.instrument_id is None or not is_fund(line.instrument_id):
+                        continue
+                    slot = values.setdefault(line.instrument_id, [ZERO, ZERO])
+                    if line.value is None and line.quantity != ZERO:
+                        slot[index] = None
+                    elif slot[index] is not None and line.value is not None:
+                        slot[index] = slot[index] + line.value
+            flows: dict[str, list] = {}
+            for day, _event_id, operation, instrument, _quantity, value in builder.fifo_ops:
+                if is_fund(instrument):
+                    flows.setdefault(instrument, []).append((day, operation, value))
+            for instrument in set(values) | set(flows):
+                start_value, end_value = values.get(instrument, (ZERO, ZERO))
+                segment = None
+                if start_value is not None and end_value is not None:
+                    weighted = net = ZERO
+                    for day, operation, value in flows.get(instrument, ()):
+                        if value is None or operation not in ("buy", "sell"):
+                            weighted = None
+                            break
+                        signed = value if operation == "buy" else ZERO - value
+                        weighted, net = weighted + signed * _weight(start, end, day), net + signed
+                    if weighted is not None:
+                        # Wert im Abschnitt: Anfang + Bewegungen ab ihrem Tag + Kursänderung hälftig (linear).
+                        segment = (start_value + weighted + (end_value - start_value - net) / RationalAmount(2)) \
+                            * RationalAmount((end - start).days, total_days)
+                before = average.get(instrument, ZERO)
+                average[instrument] = None if before is None or segment is None else before + segment
+                if end == as_of:
+                    current[instrument] = end_value
+        builder, bridge = bridge_for(date_from, as_of)
+        results = _instrument_results(builder, bridge, date_from, as_of)
+        if _cache_stamp(connection) != stamp:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden während der Berechnung geändert")
+    finally:
+        connection.close()
+    lines, missing_ter = [], []
+    total_cost = ZERO
+    ter_base = ZERO
+    for instrument in sorted(set(average) | {key for key in results if is_fund(key)}):
+        result = results.get(instrument)
+        now = current.get(instrument, ZERO)
+        sold = now == ZERO
+        if sold and not include_sold:
+            continue
+        mean = average.get(instrument)
+        if mean is not None and mean == ZERO and result is None:
+            continue
+        gain = earnings = gain_ratio = earnings_ratio = None
+        if result is not None and result["ok"]:
+            parts = result["parts"]
+            gain = parts["capital_gains"] + parts["realized_capital_gains"]
+            earnings = parts["earnings"]
+            if ZERO < result["capital"]:
+                gain_ratio, earnings_ratio = gain / result["capital"], earnings / result["capital"]
+        ter_text = masters.get(instrument, ("", None))[1]
+        ter = ExactValue(ter_text) if ter_text is not None else None
+        cost = None
+        if ter is not None and mean is not None:
+            cost = mean * _rational(ter_text) / RationalAmount(100)
+            total_cost, ter_base = total_cost + cost, ter_base + mean
+        elif ter is None:
+            missing_ter.append(instrument)
+        lines.append(FundCostLine(instrument, now, mean, gain, gain_ratio, earnings, earnings_ratio, ter, cost, sold))
+    lines.sort(key=lambda line: (line.cost is None, ZERO - line.cost if line.cost is not None else ZERO,
+                                 line.instrument_id))
+    result_costs = FundCosts(as_of, date_from, currency, depot_ids, stamp[0], tuple(lines), total_cost,
+                             total_cost / ter_base if ZERO < ter_base else None, tuple(missing_ter))
+    _cache_put(store, cache_key, result_costs)
+    return result_costs

@@ -1515,6 +1515,12 @@ class ImportWorkflow:
 
         return build_period_returns(self.store, date_to, tuple(account_ids), currency, progress)
 
+    def get_fund_costs(self, as_of, account_ids=(), currency="EUR", include_sold=False):
+        """ETF- und Fondsgebühren der letzten 12 Monate (Reiter Gebühren, Nutzerauftrag 9. Dezember 2026)."""
+        from portman_v10.infrastructure.performance_bridge import build_fund_costs
+
+        return build_fund_costs(self.store, as_of, tuple(account_ids), currency, include_sold)
+
     def get_payments(self, date_from, date_to, mode="earnings", granularity="year", account_ids=(), currency="EUR",
                      net=False):
         """Reiter „Zahlungen“: Erträge (alle/Dividenden/Zinsen, brutto/netto), Gebühren oder Steuern nach den Brückenregeln."""

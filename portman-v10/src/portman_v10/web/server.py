@@ -4257,7 +4257,7 @@ def create_app(
                      ("gebuehren", "Gebühren"), ("trades", "Trades"), ("steuern", "Steuern"))
     # Noch nicht umgesetzte Reiter verweisen auf die vorhandene Seite (Nutzerauftrag 8. Dezember 2026: Seite vorbereiten).
     ANALYSIS_LINKS = {"kapital": ("neu_institutions_page", "Banken"),
-                      "gebuehren": ("transactions_page", "Buchungen"), "trades": ("realized_gains_page", "Realisierte Gewinne"),
+                      "trades": ("realized_gains_page", "Realisierte Gewinne"),
                       "steuern": ("tax_page", "Steuern")}
     ASSET_CLASS_LABELS = {"stock": "Aktien", "ETF": "ETF", "fund": "Fonds", "crypto": "Krypto", "bond": "Anleihen",
                           "certificate": "Zertifikate"}
@@ -4371,6 +4371,42 @@ def create_app(
                 "without_change": sum(1 for tile in tiles if not tile["known"]),
                 "unvalued": len(weights.unvalued_instrument_ids)}
 
+    def analysis_fees_view(as_of: date, depot_ids: tuple[str, ...], include_sold: bool, query: str) -> dict:
+        """ETF- und Fondsgebühren (Reiter Gebühren, Nutzerauftrag 9. Dezember 2026); Werte nur aus get_fund_costs."""
+        costs = workflow.get_fund_costs(as_of, depot_ids, "EUR", include_sold)
+        masters = {item.instrument_id: item for item in all_pages(workflow.list_instruments)}
+
+        def amount(value, signed=False):
+            # Berechnete Werte, auf Cent gerundet; ohne „≈“ (Tabelle nach Vorlage), exakter Wert bleibt im Tooltip.
+            view = neu_view.money(_cent_rational_view(value, costs.currency, signed=signed), signed=signed)
+            return {**view, "text": view["text"].removeprefix("≈").strip()} if view else None
+        rows = []
+        for line in costs.lines:
+            master = masters.get(line.instrument_id)
+            name = master.name if master is not None else line.instrument_id[:8]
+            isin = master.isin if master is not None else None
+            if query and query.casefold() not in name.casefold() and not (isin and query.casefold() in isin.casefold()):
+                continue
+            rows.append({
+                "name": name, "isin": isin, "wkn": master.wkn if master is not None else None,
+                "asset": ASSET_CLASS_LABELS.get(master.asset_type, master.asset_type) if master is not None else "",
+                "current": amount(line.current_value), "average": amount(line.average_value),
+                "gain": amount(line.gain, signed=True),
+                "gain_ratio": neu_view.percent_view(line.gain_ratio),
+                "earnings": amount(line.earnings),
+                "earnings_ratio": neu_view.percent_view(line.earnings_ratio),
+                "cost": amount(line.cost),
+                "ter": neu_view.de_number(line.ter_percent.text, min_decimals=2) if line.ter_percent is not None else None,
+                "sold": line.sold, "url": url_for("instrument_detail", instrument_id=line.instrument_id),
+                "edit_url": url_for("edit_instrument", instrument_id=line.instrument_id),
+            })
+        return {"rows": tuple(rows), "total": amount(costs.total_cost),
+                "ratio": (neu_view.de_number((costs.cost_ratio * RationalAmount(100)).display(2), min_decimals=2)
+                          if costs.cost_ratio is not None else None),
+                "missing": len(costs.ter_missing_instrument_ids), "count": len(costs.lines),
+                "date_from": costs.date_from.strftime("%d.%m.%Y"), "date_to": costs.as_of.strftime("%d.%m.%Y"),
+                "data_revision": costs.data_revision}
+
     @app.get("/neu/analyse")
     def neu_analysis_page():
         """Portfolioanalyse (Nutzerauftrag 8. Dezember 2026, Aufbau nach Vorlage des Nutzers): Filterleiste, Reiter,
@@ -4383,7 +4419,14 @@ def create_app(
         tab = tab if tab in dict(ANALYSIS_TABS) else "gewichtung"
         query = (request.args.get("q") or "").strip()
         sections, summary, unvalued, data_revision = (), None, (), None
-        returns_view = map_view = None
+        returns_view = map_view = fees_view = None
+        include_sold = request.args.get("sold") == "1"
+        if tab == "gebuehren":
+            try:
+                fees_view = analysis_fees_view(as_of, (requested_depot,) if requested_depot else (), include_sold, query)
+                data_revision = fees_view["data_revision"]
+            except ApplicationError as failure:
+                error = error or failure.message
         if tab == "rendite":
             depot_ids = (requested_depot,) if requested_depot else ()
             returns_view = analysis_returns_view(as_of, depot_ids, request.args.get("rp", "m"))
@@ -4485,6 +4528,7 @@ def create_app(
             is_today=as_of == today, step=step, depots=depots, selected_depot=requested_depot, error=error,
             tab_link=(url_for(link[0]), link[1]) if link else None, data_revision=data_revision,
             returns=returns_view, perf_map=map_view, rp="q" if request.args.get("rp") == "q" else "m",
+            fees=fees_view, include_sold=include_sold,
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
             prices_url=url_for("neu_fetch_api_prices"),
             nav=neu_view.NEU_NAV, active="neu_analysis_page", branch=branch, commit=commit, profile=profile)

@@ -1591,6 +1591,15 @@ class FakeService:
             raise ApplicationError(ErrorCode.NOT_FOUND, f"Konto nicht gefunden: {missing[0]}")
         return PortfolioReturns(currency, tuple(account_ids), self.data_revision, (), (), ())
 
+    def get_fund_costs(self, as_of: date, account_ids: tuple[str, ...] = (), currency: str = "EUR", include_sold=False):
+        """Fake ohne Bewertung: keine Fonds; nur Vertragsform und Validierung."""
+        from portman_v10.application.contracts import FundCosts
+        from portman_v10.domain.rational import RationalAmount
+        missing = [account_id for account_id in account_ids if account_id not in self.accounts]
+        if missing:
+            raise ApplicationError(ErrorCode.NOT_FOUND, f"Konto nicht gefunden: {missing[0]}")
+        return FundCosts(as_of, as_of, currency, tuple(account_ids), self.data_revision, (), RationalAmount(0), None, ())
+
     def get_performance_bridge(self, date_from: date, date_to: date, account_ids: tuple[str, ...] = (), currency: str = "EUR"):
         """Fake ohne Bewertung: Anfangs-/Endwert unbekannt, keine Bewegungen; nur Vertragsform und Validierung."""
         from portman_v10.application.contracts import PerformanceBridge, PerformanceBridgeCategory

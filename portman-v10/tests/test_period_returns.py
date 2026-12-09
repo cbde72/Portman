@@ -134,6 +134,46 @@ class PeriodReturnsTest(unittest.TestCase):
             build_period_returns(self.store, date(2026, 3, 31), (self.cash.account_id,))
 
 
+class FundCostsTest(unittest.TestCase):
+    """Reiter Gebühren (Nutzerauftrag 9. Dezember 2026): Durchschnittsposition × TER, Kursgewinn über 12 Monate."""
+
+    setUp = PeriodReturnsTest.setUp
+    _trade = PeriodReturnsTest._trade
+    _report = PeriodReturnsTest._report
+    _prices = PeriodReturnsTest._prices
+
+    def test_average_position_times_ter_gain_and_stock_excluded(self):
+        from portman_v10.infrastructure.performance_bridge import build_fund_costs
+        self.store.set_instrument_ter(self.fund.instrument_id, ExactValue("0.5"), self.fund.revision)
+        self._trade("buy-a", "BUY", date(2025, 1, 15), "-1000", "10", self.fund)
+        self._trade("buy-b", "BUY", date(2025, 1, 15), "-100", "1", self.stock)
+        self._report("2025-01-31", (self.fund, "10", "1000", "100"), (self.stock, "1", "100", "100"))
+        self._prices(self.fund, (date(2025, 3, 31), "100"), (date(2026, 3, 31), "110"))
+        costs = build_fund_costs(self.store, date(2026, 3, 31))
+        self.assertEqual(costs.date_from, date(2025, 3, 31), "Monatsende ein Jahr vor dem Stichtag")
+        (line,) = costs.lines  # Aktie B ist kein Fonds und ohne TER: nicht in der Gebührenanalyse
+        # Elf Monate zu 1000, der letzte Abschnitt (28.02.–31.03., 31 Tage) im Mittel 1050.
+        average = R(1000) + R(50) * R(31, 365)
+        self.assertEqual((line.current_value, line.average_value), (R(1100), average))
+        self.assertEqual(line.cost, average * R(5, 1000))
+        self.assertEqual((line.gain, line.gain_ratio, line.earnings), (R(100), R(1, 10), R(0)))
+        self.assertEqual((costs.total_cost, costs.cost_ratio, costs.ter_missing_instrument_ids), (line.cost, R(5, 1000), ()))
+
+    def test_sold_fund_only_with_switch_and_missing_ter_is_named(self):
+        from portman_v10.infrastructure.performance_bridge import build_fund_costs
+        self._trade("buy-a", "BUY", date(2025, 1, 15), "-1000", "10", self.fund)
+        self._report("2025-01-31", (self.fund, "10", "1000", "100"))
+        self._prices(self.fund, (date(2025, 3, 31), "100"), (date(2025, 9, 30), "100"))
+        self._trade("sell-a", "SELL", date(2025, 9, 30), "1000", "-10", self.fund)
+        self.assertEqual(build_fund_costs(self.store, date(2026, 3, 31)).lines, ())
+        costs = build_fund_costs(self.store, date(2026, 3, 31), include_sold=True)
+        (line,) = costs.lines
+        self.assertTrue(line.sold)
+        self.assertEqual((line.ter_percent, line.cost, line.current_value), (None, None, R(0)))
+        self.assertEqual(costs.ter_missing_instrument_ids, (self.fund.instrument_id,))
+        self.assertEqual(costs.cost_ratio, None)
+
+
 class FakeHistoryApi:
     api_url = "http://kurs-api.test/api/v1"
     unreachable = False

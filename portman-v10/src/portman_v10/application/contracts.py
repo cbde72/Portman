@@ -2938,6 +2938,40 @@ class PortfolioReturns:
     years: tuple[PeriodReturn, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class FundCostLine:
+    """Reiter Gebühren (Nutzerauftrag 9. Dezember 2026): ein ETF/Fonds über die letzten 12 Monate, Berichtswährung.
+
+    average_value = zeitgewichteter Kurswert (Monatsabschnitte, Käufe/Verkäufe tagesgewichtet, Kursänderung je Abschnitt
+    hälftig); cost = average_value × gepflegte TER (Schätzung, keine Buchung). gain = Kurserfolg realisiert und
+    unrealisiert, earnings = Erträge brutto laut Brücke; Quoten auf das tagesgewichtete Kapital (Modified Dietz).
+    None = unbekannt (nie 0); gain_known False = Kurs veraltet, Kategorie unvollständig oder Mengenabgleich offen."""
+
+    instrument_id: str
+    current_value: RationalAmount | None
+    average_value: RationalAmount | None
+    gain: RationalAmount | None
+    gain_ratio: RationalAmount | None
+    earnings: RationalAmount | None
+    earnings_ratio: RationalAmount | None
+    ter_percent: ExactValue | None
+    cost: RationalAmount | None
+    sold: bool  # am Stichtag kein Bestand mehr, im Zeitraum gehalten
+
+
+@dataclass(frozen=True, slots=True)
+class FundCosts:
+    as_of: date
+    date_from: date
+    currency: str
+    account_ids: tuple[str, ...]
+    data_revision: int
+    lines: tuple[FundCostLine, ...]  # höchste Gebühr zuerst, ohne TER danach
+    total_cost: RationalAmount  # Summe der bekannten Gebühren
+    cost_ratio: RationalAmount | None  # total_cost ÷ Durchschnittsposition der Fonds mit TER
+    ter_missing_instrument_ids: tuple[str, ...]
+
+
 class ApplicationService(Protocol):
     def check_integrity(self) -> IntegrityReport: ...
     def list_audit_changes(self, entity_type: str | None = None, entity_id: str | None = None, cursor: str | None = None, limit: int = 100) -> AuditPage: ...
@@ -3049,6 +3083,8 @@ class ApplicationService(Protocol):
                                currency: str = "EUR") -> PerformanceBridge: ...
     def get_period_returns(self, date_to: date, account_ids: tuple[str, ...] = (), currency: str = "EUR",
                            progress=None) -> PortfolioReturns: ...
+    def get_fund_costs(self, as_of: date, account_ids: tuple[str, ...] = (), currency: str = "EUR",
+                       include_sold: bool = False) -> FundCosts: ...
     def get_payments(self, date_from: date, date_to: date, mode: str = "earnings", granularity: str = "year",
                      account_ids: tuple[str, ...] = (), currency: str = "EUR", net: bool = False) -> PaymentsReport: ...
     def get_income_tax_status(self, event_id: str) -> IncomeTaxStatus: ...

@@ -79,6 +79,46 @@
     </section>
     {% endif %}
     <p class="note">Anteil = Kurswert ÷ Summe der bewerteten Kurswerte (Report, sonst Kurs-API bzw. letzte Abrechnung; berechnete Werte gekennzeichnet). Die Grafik zeigt die 8 größten Gruppen, den Rest als „Sonstige“; die Liste zeigt alle.</p>
+  {% elif tab == "gebuehren" %}
+    <h2 class="section-title">ETF- und Fonds-Gebühren</h2>
+    <p class="section-sub">Gebührenanalyse aller gehaltenen ETFs und Fonds vom {{ fees.date_from if fees else "" }} bis {{ fees.date_to if fees else "" }} (letzte 12 Monate ab dem Monatsende).</p>
+    {% if fees %}
+    <div class="fee-bar">
+      <a class="switch{% if include_sold %} is-on{% endif %}" role="switch" aria-checked="{{ 'true' if include_sold else 'false' }}" id="an-fees-sold"
+         href="{{ url_for('neu_analysis_page', tab='gebuehren', date=as_of_input, depot=selected_depot or none, q=query or none, sold=none if include_sold else '1') }}"><span class="switch-knob" aria-hidden="true"></span>Verkaufte Positionen einblenden</a>
+      <p class="fee-total" id="an-fees-total"><strong>{{ fees.total.text }}&nbsp;{{ fees.total.currency }} gesamt</strong>{% if fees.ratio %} · {{ fees.ratio }}&nbsp;% durchschnittl. Gebühren{% endif %}</p>
+    </div>
+    {% if fees.rows %}
+    <div class="card fee-table-wrap">
+      <table class="fee-table" id="an-fees-table">
+        <thead><tr>
+          <th scope="col">Name</th>
+          <th scope="col" class="num">Position<br>im Durchschnitt</th>
+          <th scope="col" class="num">Kursgewinn<br>in %</th>
+          <th scope="col" class="num">Dividenden<br>in %</th>
+          <th scope="col" class="num" aria-sort="descending">Gebühren&nbsp;▾<br>TER</th>
+        </tr></thead>
+        <tbody>
+          {% for row in fees.rows %}
+          <tr{% if row.sold %} class="is-sold"{% endif %}>
+            <td>
+              <span class="fee-meta">Wertpapier · {{ row.asset }}{% if row.isin %} · {{ row.isin }}{% endif %}{% if row.wkn %} · {{ row.wkn }}{% endif %}{% if row.sold %} · verkauft{% endif %}</span>
+              <a class="fee-name" href="{{ row.url }}">{{ row.name }}</a>
+            </td>
+            <td class="num"><strong{% if row.current and row.current.title %} title="{{ row.current.title }}"{% endif %}>{% if row.current %}{{ row.current.text }}&nbsp;{{ row.current.currency }}{% else %}–{% endif %}</strong><span class="sub"{% if row.average and row.average.title %} title="{{ row.average.title }}"{% endif %}>ø {% if row.average %}{{ row.average.text }}&nbsp;{{ row.average.currency }}{% else %}–{% endif %}</span></td>
+            <td class="num">{% if row.gain %}<strong class="tone-{{ row.gain_ratio.tone if row.gain_ratio else '' }}">{{ row.gain.text }}&nbsp;{{ row.gain.currency }}</strong>{% if row.gain_ratio %}<span class="pill {{ row.gain_ratio.tone }}">{{ '↑' if row.gain_ratio.tone == 'positive' else '↓' if row.gain_ratio.tone == 'negative' else '' }} {{ row.gain_ratio.text.lstrip('+−-') }}&nbsp;%</span>{% endif %}{% else %}<strong title="Nicht berechenbar: Kurs am Anfang oder Ende älter als 7 Tage, Bewegung ohne Wert oder Stückzahl nicht abgeglichen">–</strong>{% endif %}</td>
+            <td class="num">{% if row.earnings %}<strong{% if row.earnings_ratio and row.earnings_ratio.tone == 'positive' %} class="tone-positive"{% endif %}>{{ row.earnings.text }}&nbsp;{{ row.earnings.currency }}</strong>{% if row.earnings_ratio and row.earnings_ratio.tone %}<span class="pill {{ row.earnings_ratio.tone }}">↑ {{ row.earnings_ratio.text.lstrip('+') }}&nbsp;%</span>{% else %}<span class="pill">-</span>{% endif %}{% else %}<strong>–</strong>{% endif %}</td>
+            <td class="num">{% if row.cost %}<strong{% if row.cost.title %} title="{{ row.cost.title }}"{% endif %}>{{ row.cost.text }}&nbsp;{{ row.cost.currency }}</strong><span class="sub">{{ row.ter }}&nbsp;%</span>{% elif row.ter is none %}<strong>–</strong><a class="sub" href="{{ row.edit_url }}">TER fehlt</a>{% else %}<strong>–</strong><span class="sub">{{ row.ter }}&nbsp;%</span>{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty"><p class="empty-title">Keine ETFs oder Fonds in den gewählten Depots</p></div>
+    {% endif %}
+    <p class="note" id="an-fees-note">Gebühren = Position im Durchschnitt × laufende Kosten (TER, in den Wertpapierstammdaten gepflegt); Schätzung, keine Buchung. Position im Durchschnitt: Kurswert über den Zeitraum, Käufe und Verkäufe tagesgenau. Kursgewinn realisiert und unrealisiert, Dividenden brutto; Quoten auf das tagesgewichtete Kapital. „–“: nicht berechenbar (nie 0).{% if fees.missing %} {{ fees.missing }} ohne gepflegte TER, nicht in der Summe.{% endif %}</p>
+    {% endif %}
   {% elif tab == "rendite" %}
     <div class="section-head">
       <div>

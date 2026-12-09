@@ -158,5 +158,41 @@ class NeuAnalyseReturnsTests(NeuAnalysePageTests):
         self.assertIn('<th scope="col">Q4</th>', quarters)
 
 
+class NeuAnalyseFeesTests(NeuAnalysePageTests):
+    """Reiter Gebühren (Nutzerauftrag 9. Dezember 2026): Werte nur aus get_fund_costs."""
+
+    def test_fees_tab_shows_table_totals_sold_switch_and_missing_ter(self):
+        from portman_v10.application.contracts import FundCostLine, FundCosts
+        first, second = self.instruments[0], self.instruments[1]
+        costs = FundCosts(DAY, date(2025, 3, 31), "EUR", (), 3, (
+            FundCostLine(first.instrument_id, RationalAmount(40816, 100), RationalAmount(27270, 100),
+                         RationalAmount(5842, 100), RationalAmount(1673, 10000), RationalAmount(0), RationalAmount(0),
+                         ExactValue("0.23"), RationalAmount(63, 100), False),
+            FundCostLine(second.instrument_id, RationalAmount(3454, 100), RationalAmount(1133, 100),
+                         RationalAmount(-163, 100), RationalAmount(-448, 10000), None, None, None, None, False)),
+            RationalAmount(63, 100), RationalAmount(23, 10000), (second.instrument_id,))
+        with patch.object(ImportWorkflow, "get_fund_costs", return_value=costs) as fund_costs:
+            html = self._get("/neu/analyse?tab=gebuehren&date=2026-03-31")
+            sold = self._get("/neu/analyse?tab=gebuehren&date=2026-03-31&sold=1")
+        self.assertEqual([call.args[3] for call in fund_costs.call_args_list], [False, True])
+        self.assertIn("ETF- und Fonds-Gebühren", html)
+        self.assertIn("vom 31.03.2025 bis 31.03.2026", html)
+        self.assertIn("0,63\xa0€ gesamt</strong> · 0,23\xa0% durchschnittl. Gebühren", html)
+        table = html[html.index('id="an-fees-table"'):html.index('id="an-fees-note"')]
+        self.assertLess(table.index("Fonds 1<"), table.index("Fonds 2<"))
+        self.assertIn("408,16\xa0€", table)
+        self.assertIn("ø 272,70\xa0€", table)
+        self.assertIn("+58,42\xa0€", table)
+        self.assertIn("↑ 16,73\xa0%", table)
+        self.assertIn("−1,63\xa0€", table)
+        self.assertIn("↓ 4,48\xa0%", table)
+        self.assertIn("0,23\xa0%", table)
+        self.assertIn(">TER fehlt</a>", table)
+        self.assertIn("1 ohne gepflegte TER, nicht in der Summe.", html)
+        self.assertIn('aria-checked="false"', html)
+        self.assertIn('aria-checked="true"', sold)
+        self.assertNotIn("Gebühren: Analyse in Vorbereitung", html)
+
+
 if __name__ == "__main__":
     unittest.main()
