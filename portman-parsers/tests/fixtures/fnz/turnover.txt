@@ -6,8 +6,10 @@ Fondsertrag (Ausschüttung) mit Bestandsdatum 10.12.2025 in Depotposition 123456
 Ref. Nr. 10001/20001, Buchungsdatum 20.12.2025
 DE0008474511 5,000 2,0000 USD 10,00 USD
 Zahlungsbetrag 10,00 USD
+Wiederanlage des Zahlungsbetrags erfolgt in Depotposition 12345678901.02 mit Ref. Nr. 10002/20002
 Wiederanlage Fondsertrag 10,00 USD mit Kursdatum 22.12.2025 in Depotposition 12345678901.02
 Ref. Nr. 10002/20002, Buchungsdatum 22.12.2025
+Wiederanlage Fondsertrag erfolgt aus Depotposition 12345678901.02 mit Ref. Nr. 10001/20001
 DE0008474511 0,100 100,0000 USD 10,00 USD
 Zahlungsbetrag 10,00 USD
 Kauf 50,00 EUR mit Kursdatum 22.12.2025 in Depotposition 12345678901.02

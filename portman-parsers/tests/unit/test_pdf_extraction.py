@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import pytest
 from pypdf import PdfWriter
 
@@ -51,3 +49,52 @@ def test_password_protected_pdf_is_controlled_error(tmp_path):
     with path.open("wb") as handle: writer.write(handle)
     with pytest.raises(PasswordProtectedPdfError): extract_pdf(path)
     assert extract_pdf(path, "secret").pages
+
+
+def _encrypted(tmp_path, name, user, owner):
+    source = tmp_path / f"{name}-plain.pdf"; source.write_bytes(simple_pdf("Kontoauszug Beispielbank"))
+    from pypdf import PdfReader
+    writer = PdfWriter(clone_from=PdfReader(source)); writer.encrypt(user, owner, algorithm="RC4-128")
+    path = tmp_path / f"{name}.pdf"
+    with path.open("wb") as handle: writer.write(handle)
+    return path
+
+
+def test_rights_only_encryption_with_empty_user_password_is_read_without_password(tmp_path):
+    path = _encrypted(tmp_path, "rights", "", "owner-only")
+    assert "Kontoauszug Beispielbank" in extract_pdf(path).pages[0].text
+    assert "Kontoauszug Beispielbank" in extract_pdf(path, "falsch").pages[0].text
+
+
+def test_real_user_password_still_required(tmp_path):
+    path = _encrypted(tmp_path, "locked", "geheim", "owner")
+    with pytest.raises(PasswordProtectedPdfError): extract_pdf(path)
+    with pytest.raises(PasswordProtectedPdfError): extract_pdf(path, "falsch")
+    assert "Kontoauszug Beispielbank" in extract_pdf(path, "geheim").pages[0].text
+
+
+def _force_aes_dependency_error(monkeypatch):
+    from pypdf import PageObject
+    from pypdf.errors import DependencyError
+
+    def fail(self, *args, **kwargs):
+        raise DependencyError("cryptography>=3.1 is required for AES algorithm")
+    monkeypatch.setattr(PageObject, "extract_text", fail)
+
+
+def test_aes_pages_are_read_via_pdfium(tmp_path, monkeypatch):
+    pytest.importorskip("pypdfium2")
+    path = _encrypted(tmp_path, "aes", "", "owner-only")
+    _force_aes_dependency_error(monkeypatch)
+    result = extract_pdf(path)
+    assert "Kontoauszug Beispielbank" in result.pages[0].text
+    assert result.metadata["text_extractors"] == "pdfium"
+
+
+def test_aes_without_pdfium_is_controlled_error(tmp_path, monkeypatch):
+    import sys
+    from portman_parsers.extraction import PdfAesUnsupportedError
+    path = _encrypted(tmp_path, "aes-missing", "", "owner-only")
+    _force_aes_dependency_error(monkeypatch)
+    monkeypatch.setitem(sys.modules, "pypdfium2", None)
+    with pytest.raises(PdfAesUnsupportedError): extract_pdf(path)

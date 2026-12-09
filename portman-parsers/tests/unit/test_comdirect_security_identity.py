@@ -1,11 +1,16 @@
 import json
+from datetime import date
+from decimal import Decimal
 
-from portman_parsers.api import PdfDocument, PdfPage
+import pytest
+
+from portman_parsers.api import MissingValue, PdfDocument, PdfPage
 from portman_parsers.plugins import ComdirectPlugin
 from portman_parsers.plugins.comdirect import (
     _extract_comdirect_security_identity,
     extract_comdirect_security_identity,
 )
+from portman_parsers.validation import validate_parsed_document
 
 
 def _identity(text, layout_text=None):
@@ -69,6 +74,109 @@ def test_name_fragments_before_identifiers_are_combined_in_row_order():
     assert identity.status == "RECOGNIZED"
 
 
+@pytest.mark.parametrize("identity_row", [
+    "STK 0,750 XF0001234560 Nachbesserung Liquizlg. ETF987",
+    "STK 0,750 Nachbesserung Liquidationszahlung ETF987 XF0001234560",
+])
+def test_liquidationsnachzahlung_ist_beleg_ohne_buchung_oder_stueckabgang(identity_row):
+    document = _document(
+        "comdirect\nAbrechnung Einlösung\nDepotbestand Wertpapier-Bezeichnung WKN/ISIN\n"
+        "per 26.01.2023 123456 Musterfonds UCITS ETF\n"
+        f"{identity_row}\n"
+        "Einlösung zum Kurs von 0,20 USD fällig per: 27.01.2023\n"
+        "Verrechnung über Konto (IBAN) Valuta Zu Ihren Gunsten vor Steuern\n"
+        "DE00 0000 0000 0000 0000 01 EUR 03.04.2023 EUR 0,15\n"
+        "(Referenz-Nr. ABCD01234567)."
+    )
+    plugin = ComdirectPlugin()
+    result = plugin.parse(document, plugin.detect(document)[0])
+    event, = result.events
+    assert (event.security_wkn, event.security_isin) == ("123456", "XF0001234560")
+    assert "ETF987" in event.security_name
+    assert event.bank_reference == "ABCD01234567"
+    assert event.event_date == date(2023, 4, 3)
+    assert not event.security_movements and not event.trades
+    cash, = event.cash_movements
+    assert (cash.amount, cash.currency, cash.status.value) == (Decimal("0.15"), "EUR", "EXPECTED")
+    assert {issue.code for issue in result.issues} == {"COMDIRECT_LIQUIDATION_ADJUSTMENT_UNCONFIRMED"}
+    assert any(evidence.field == "reference_holding_quantity" and evidence.excerpt == "STK 0,750"
+               for evidence in result.evidence)
+
+
+def test_liquidationsnachzahlung_mit_zweiter_kennung_bleibt_mehrdeutig():
+    identity = _identity(
+        "Depotbestand Wertpapier-Bezeichnung WKN/ISIN\n"
+        "per 26.01.2023 123456 Musterfonds UCITS ETF\n"
+        "STK 0,750 Nachbesserung Liquizlg. ETF987 XF0001234560\n"
+        "654321\n"
+    )
+    assert identity.status == "AMBIGUOUS"
+
+
+@pytest.mark.parametrize(("title", "direction", "kind", "amount", "issues"), [
+    ("Storno-Abrechnung Dividendengutschrift", "Lasten", "REVERSAL", Decimal("-4.25"),
+     {"COMDIRECT_DIVIDEND_REVERSAL_UNLINKED"}),
+    ("Storno-Abrechnung Ertragsgutschrift", "Gunsten", "REVERSAL", None,
+     {"COMDIRECT_DIVIDEND_REVERSAL_UNLINKED", "COMDIRECT_SETTLEMENT_MISSING", "COMDIRECT_REVERSAL_CASH_UNCONFIRMED"}),
+    ("Abrechnung Dividendengutschrift", "Lasten", "DIVIDEND", Decimal("-4.25"), {"DIVIDEND_CASH_SIGN"}),
+])
+def test_dividendenstorno_verlangt_expliziten_belegtitel_und_belastung(title, direction, kind, amount, issues):
+    original_details = (
+        "Referenz der ursprünglichen Gutschrift: ORIGINAL-12345\n"
+        "Ex-Tag der ursprünglichen Gutschrift: 01.06.2022\n"
+        "Zahltag der ursprünglichen Gutschrift: 08.06.2022\n"
+        "Geschäftstag der ursprünglichen Gutschrift: 07.06.2022\n"
+        "Valuta der ursprünglichen Gutschrift: 08.06.2022\n"
+        "Buchungstag der ursprünglichen Gutschrift: 09.06.2022\n"
+        "Stückzahl der ursprünglichen Gutschrift: 3,000 STK\n"
+    ) if title.startswith("Storno") else ""
+    document = _document(
+        "comdirect\nDepotbestand Wertpapier-Bezeichnung WKN/ISIN\n"
+        "per 08.06.2022 716460 SAP SE\n"
+        "STK 3,000 DE0007164600 Inhaber-Aktien o.N.\n" + original_details +
+        f"{title}\nKapitalertragsteuer EUR 1,00\n"
+        f"Verrechnung über Konto (IBAN) Valuta Zu Ihren {direction} vor Steuern\n"
+        "DE00 0000 0000 0000 0000 01 EUR 13.06.2022 EUR 4,25\n"
+        "(Referenz-Nr. ABCD01234567)."
+    )
+    plugin = ComdirectPlugin()
+    result = plugin.parse(document, plugin.detect(document)[0])
+    event, = result.events
+    assert event.kind == kind and not event.security_movements
+    assert event.bank_reference == "ABCD01234567"
+    assert event.reversal_of_event_id is None
+    assert {issue.code for issue in validate_parsed_document(result)} == issues
+    if amount is None:
+        assert not event.cash_movements
+        cash = None
+    else:
+        cash, = event.cash_movements
+        assert cash.amount == amount
+    if kind == "REVERSAL":
+        details = event.reversal_details
+        assert details is not None
+        assert details.original_reference == "ORIGINAL-12345"
+        assert details.original_ex_date == date(2022, 6, 1)
+        assert details.original_payment_date == date(2022, 6, 8)
+        assert details.original_business_date == date(2022, 6, 7)
+        assert details.original_value_date == date(2022, 6, 8)
+        assert details.original_booking_date == date(2022, 6, 9)
+        assert details.quantity == Decimal("3.000")
+        assert details.original_reference_evidence_ids and details.original_ex_date_evidence_ids
+        assert details.original_payment_date_evidence_ids and details.original_booking_date_evidence_ids
+        assert details.original_business_date_evidence_ids and details.original_value_date_evidence_ids
+        assert details.quantity_evidence_ids
+        assert event.bank_reference != details.original_reference
+        assert event.tax_events[0].kind == "REVERSAL_CORRECTION"
+        assert event.tax_events[0].components[0].amount == Decimal("1.00")
+        if cash is not None:
+            assert event.event_date == date(2022, 6, 13)
+            assert cash.status.value == "ACTUAL" and cash.movement_type.value == "REVERSAL"
+        assert any(item.field == "dividend_reversal" and item.excerpt == title for item in result.evidence)
+    else:
+        assert event.reversal_details is None
+
+
 def test_multi_line_name_continuation_between_identifier_rows_is_used():
     identity = _identity(
         "Wertpapier-Bezeichnung WKN/ISIN\n"
@@ -78,6 +186,62 @@ def test_multi_line_name_continuation_between_identifier_rows_is_used():
     )
     assert identity.name == "First Second Name Third Part"
     assert identity.status == "RECOGNIZED"
+
+
+def test_dividendenstorno_without_original_reference_does_not_reuse_own_reference():
+    document = _document(
+        "comdirect\nStorno-Abrechnung Dividendengutschrift\n"
+        "Verrechnung über Konto (IBAN) Valuta Zu Ihren Lasten vor Steuern\n"
+        "DE00 0000 0000 0000 0000 01 EUR 13.06.2022 EUR 4,25\n"
+        "Referenz-Nr. STORNO123456"
+    )
+    plugin = ComdirectPlugin()
+    result = plugin.parse(document, plugin.detect(document)[0])
+    event, = result.events
+    assert event.bank_reference == "STORNO123456"
+    assert event.reversal_details is not None
+    assert event.reversal_details.original_reference is MissingValue.UNKNOWN
+    assert not event.reversal_details.original_reference_evidence_ids
+
+
+def test_dividendenstorno_names_date_of_original_credit_as_business_date():
+    """0.10.6: „Storno unserer Gutschrift vom TT.MM.JJJJ“ belegt den Geschäftstag der Ursprungsgutschrift (nicht Buchungstag)."""
+    document = _document(
+        "comdirect\nGutschrift fälliger Wertpapier-Erträge Storno unserer Gutschrift vom 13.06.2022\n"
+        "Storno-Abrechnung Dividendengutschrift\n"
+        "Verrechnung über Konto (IBAN) Valuta Zu Ihren Lasten vor Steuern\n"
+        "DE00 0000 0000 0000 0000 01 EUR 13.06.2022 EUR 4,25\n"
+        "Referenz-Nr. STORNO123456"
+    )
+    plugin = ComdirectPlugin()
+    result = plugin.parse(document, plugin.detect(document)[0])
+    event, = result.events
+    details = event.reversal_details
+    assert details.original_business_date == date(2022, 6, 13)
+    assert details.original_business_date_evidence_ids
+    evidence = {item.evidence_id: item for item in result.evidence}
+    assert "13.06.2022" in evidence[details.original_business_date_evidence_ids[0]].excerpt
+    assert details.original_booking_date is MissingValue.UNKNOWN
+    assert details.original_reference is MissingValue.UNKNOWN
+
+
+@pytest.mark.parametrize(("account_line", "movement_line", "account_present", "missing"), [
+    ("Verrechnung über Konto (IBAN) Valuta Zu Ihren Lasten vor Steuern\n",
+     "EUR 13.06.2022 EUR 4,25", False, "Kontokennung"),
+    ("Verrechnung über Konto (IBAN) Zu Ihren Lasten vor Steuern\n",
+     "EUR 4,25", True, "Valuta oder Buchungstag"),
+])
+def test_dividendenstorno_cash_stays_expected_when_account_or_date_is_missing(account_line, movement_line, account_present, missing):
+    document = _document("comdirect\nStorno-Abrechnung Dividendengutschrift\n" + account_line
+                         + ("DE00 0000 0000 0000 0000 01 " if account_present else "") + movement_line)
+    plugin = ComdirectPlugin()
+    result = plugin.parse(document, plugin.detect(document)[0])
+    event, = result.events
+    cash, = event.cash_movements
+    assert cash.status.value == "EXPECTED"
+    issue = next(item for item in result.issues if item.code == "COMDIRECT_REVERSAL_CASH_UNCONFIRMED")
+    assert missing in issue.message
+    assert issue.evidence_id
 
 
 def test_wkn_only_block_is_partial_and_does_not_invent_an_isin():
@@ -424,3 +588,52 @@ def test_existing_standard_fixture_is_unchanged():
         "DE000A1B2C35",
     )
     assert identity.status == "RECOGNIZED"
+
+
+def _sale_tax_notice(treatment):
+    page1 = (
+        f"comdirect\nSteuerliche Behandlung: {treatment}\n"
+        "Stk. -16,471 iShares MSCI World , WKN / ISIN: A0H074 / DE000A0H0744\n"
+        "Depotnummer: 123456\nZu Ihren Gunsten vor Steuern:\nEUR 0,00\n"
+        "Gestundete Steuerbemessungsgrundlage (1)\nEUR 123,45\n"
+        "Kapitalertragsteuer\nEUR 0,00\nSolidaritätszuschlag\nEUR 0,00\nKirchensteuer\nEUR 0,00\n"
+        "Zu Ihren Gunsten nach Steuern:\nEUR 0,00"
+    )
+    page2 = "fiktiver Veräußerungserlös aus Anschaffungsvorgängen\nfiktives Veräußerungsergebnis"
+    plugin = ComdirectPlugin()
+    document = _document(page1, page2)
+    detection = plugin.detect(document)[0]
+    return detection, plugin.parse(document, detection)
+
+
+def test_422_fictional_fund_sale_is_a_tax_notice_without_cash_or_quantity():
+    detection, result = _sale_tax_notice("Fiktiver Verkauf Investmentfonds w. Investmentsteuerref.")
+    assert (detection.plugin_id, detection.handler_id) == ("user.comdirect-ertraege", "verkauf_investmentfonds_steuer")
+    event, = result.events
+    assert event.kind == "TAX_NOTICE"
+    assert not event.cash_movements and not event.security_movements and not event.trades
+    tax, = event.tax_events
+    assert tax.kind == "FICTIONAL_SALE"
+    assert tax.isin == "DE000A0H0744"
+    assert tax.taxable_amount == Decimal("123.45")
+    assert {component.kind: component.amount for component in tax.components}["CAPITAL_GAINS_TAX"] == Decimal("0.00")
+
+
+def test_422_reversal_and_real_sale_notices_are_distinguished():
+    for treatment, expected in (
+        ("Storno - Fiktiver Verkauf Investmentfonds w. Investmentsteuerref.", "FICTIONAL_SALE_REVERSAL"),
+        ("Fiktiver Verkauf wegen steuerfr. Fusion und neuen Anlagebed. vom 01.02.2019", "FICTIONAL_SALE"),
+        ("Verkauf Investmentfonds Nr. 12345 vom 01.02.2021", "SALE"),
+        ("Storno - Verkauf Investmentfonds Nr. 12345 vom 01.02.2021", "SALE_REVERSAL"),
+    ):
+        detection, result = _sale_tax_notice(treatment)
+        assert detection.handler_id == "verkauf_investmentfonds_steuer", treatment
+        event, = result.events
+        assert (event.kind, event.tax_events[0].kind) == ("TAX_NOTICE", expected), treatment
+        assert not event.cash_movements and not event.security_movements, treatment
+
+
+def test_422_real_sale_settlement_title_stays_with_sale_handler():
+    plugin = ComdirectPlugin()
+    document = _document("comdirect\nWertpapierverkauf\nDepotnummer: 123456", "Stk. 1,000 Fonds , WKN / ISIN: A0H074 / DE000A0H0744")
+    assert plugin.detect(document)[0].handler_id == "wertpapierverkauf"
