@@ -26,7 +26,7 @@ try {
 
     $branch = (& git rev-parse --abbrev-ref HEAD).Trim()
     if ($LASTEXITCODE -ne 0 -or -not $branch) { throw 'Git-Branch konnte nicht ermittelt werden.' }
-    if ($branch -eq 'main' -or $branch -match 'parser') { throw "Start auf unzulaessigem Branch '$branch' abgebrochen." }
+    if ($branch -match 'parser') { throw "Start auf unzulaessigem Branch '$branch' abgebrochen." }
     $commit = (& git rev-parse --short HEAD).Trim()
     if ($LASTEXITCODE -ne 0 -or -not $commit) { throw 'Git-Commit konnte nicht ermittelt werden.' }
 
