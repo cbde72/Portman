@@ -23,3 +23,5 @@
 *.toml text eol=lf
 *.ini text eol=lf
 *.json text eol=lf
+# SQL-Migrationen: V10 prueft SHA-256 der Rohbytes, daher immer LF
+*.sql text eol=lf
