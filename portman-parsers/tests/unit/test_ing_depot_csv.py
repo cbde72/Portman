@@ -76,10 +76,39 @@ def test_missing_optional_entry_price_does_not_reject_position():
     assert result.depot_snapshots[0].completeness.value == SnapshotCompleteness.COMPLETE
 
 
-def test_shifted_columns_are_rejected_without_values():
-    text = EXPORT.replace("Depotübersicht vom 03.11.2026 21:34,", "Depotbewertung,vom,03.11.2026,21:34,").replace(
-        "BASF SE NA O.N.,2.5", "BASF,SE,NA,O.N.,2.5")
-    _document, result = parse(text)
+SPREADSHEET = (EXPORT.replace("Depotübersicht vom 03.11.2026 21:34,", "Depotbewertung,vom,2026-11-03 00:00:00,21:34:00,")
+               .replace('Kunde,"Erika Muster, Max Muster"', "Kunde,Erika,\"Muster,\",Max,Muster")
+               .replace("BASF SE NA O.N.,2.5", "BASF,SE,,O.N.,2.5")
+               .replace("Gewinn/Verlust (%)", "Gewinn/Verlust,(%)")
+               .replace("0.25\n", "0.25,,,,,,\n")
+               .replace("0.7485\n", "0.7485,,,,,,,,,\n"))
+
+
+def test_spreadsheet_saved_export_is_read_via_isin_and_unit_4_83():
+    """4.83: an Leerzeichen zerfallene Zellen (Tabellenkalkulation) – Werte über ISIN und Einheit, Name unbekannt."""
+    document, result = parse(SPREADSHEET)
+    snapshot = result.depot_snapshots[0]
+    assert snapshot.as_of.value == date(2026, 11, 3)
+    assert snapshot.completeness.value == SnapshotCompleteness.COMPLETE
+    basf, apple = snapshot.positions
+    assert (basf.security_id.value, basf.quantity.value, basf.market_value.value, basf.purchase_value.value) == (
+        "DE000BASF111", Decimal("2.5"), Decimal("125"), Decimal("100"))
+    assert (basf.entry_price.value, basf.price.value, basf.gain_loss.value) == (Decimal("40"), Decimal("50"), Decimal("25"))
+    assert isinstance(basf.security_name.value, MissingValue) and isinstance(apple.security_name.value, MissingValue)
+    assert apple.price_date.value == date(2026, 10, 30)
+    assert [(item.code, item.severity.value) for item in result.issues] == [("ING_CSV_SPALTEN_REKONSTRUIERT", "WARNING")]
+    assert all(item.excerpt in document.pages[0].text for item in result.evidence)
+    assert not any("Muster" in item.excerpt for item in result.evidence)
+
+
+@pytest.mark.parametrize("change", [
+    ("BASF,SE,,O.N.,2.5,Stück", "BASF,SE,,O.N.,2.5,Stück,Stück"),  # Einheit doppelt
+    ("BASF,SE,,O.N.,2.5,Stück", "BASF,SE,,O.N.,2.5,Stk"),  # Einheit fehlt
+    ("Direkthandel,125,EUR,25,EUR,0.25,", "Direkthandel,125,EUR,25,EUR,0.25,1,"),  # Zusatzspalte mit Wert
+    ("DE000BASF111,", "DE000BASF112,"),  # ungültige ISIN
+])
+def test_ambiguous_spreadsheet_row_is_rejected_without_values_4_83(change):
+    _document, result = parse(SPREADSHEET.replace(*change))
     assert result.depot_snapshots == ()
     assert [(item.code, item.severity.value) for item in result.issues] == [("ING_CSV_LAYOUT_UNBEKANNT", "ERROR")]
 
@@ -100,8 +129,21 @@ def test_purchase_currency_mismatch_prevents_completeness_and_price_currency_is_
     assert snapshot.positions[0].market_value_currency.value == "EUR"
 
 
-def test_unrecognized_line_keeps_completeness_unknown():
-    _document, result = parse(EXPORT + ",,,,,,,,,,,,123.45,,,,\n")
+def test_number_row_after_total_is_ignored_with_info_4_83():
+    document, result = parse(EXPORT + ",,,,,,,,,,,,123.45,,,,\n")
+    snapshot = result.depot_snapshots[0]
+    assert snapshot.completeness.value == SnapshotCompleteness.COMPLETE
+    assert len(snapshot.positions) == 2
+    assert [(item.code, item.severity.value) for item in result.issues] == [("ING_CSV_ZUSATZZEILE_IGNORIERT", "INFO")]
+    assert all(item.excerpt in document.pages[0].text for item in result.evidence)
+
+
+@pytest.mark.parametrize("text", [
+    EXPORT + ",,,,,,,,,,,,Summe 123.45,,,,\n",  # Text in der Zusatzzeile
+    EXPORT.replace(",,,,,Depot-Gesamtwert", ",,,,,,,,,,,,123.45,,,,\n,,,,,Depot-Gesamtwert"),  # vor dem Gesamtwert
+])
+def test_unrecognized_line_keeps_completeness_unknown(text):
+    _document, result = parse(text)
     assert isinstance(result.depot_snapshots[0].completeness.value, MissingValue)
     assert [item.code for item in result.issues] == ["ING_CSV_ZEILE_UNERKANNT"]
     assert len(result.depot_snapshots[0].positions) == 2

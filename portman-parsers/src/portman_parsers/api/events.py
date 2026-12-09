@@ -221,12 +221,19 @@ class SecurityMovement:
     evidence_ids: tuple[str, ...] = ()
     depot_id: str | None = None
     linked_cash_movement_id: str | None = None
+    # 4.81 (Schema 1.26.0): Tag, an dem die Bank die Stücke im Depot verbucht hat, wenn der Beleg ihn ausdrücklich
+    # als Depotbuchung nennt. Maßgeblich dafür, ob ein Bestandsauszug der Bank die Bewegung schon enthält.
+    depot_booking_date: date | MissingValue = MissingValue.UNKNOWN
+    depot_booking_date_evidence_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.movement_id or not self.event_id or not self.security_id:
             raise ValueError("security movement identity, event and security are required")
         object.__setattr__(self, "quantity", _decimal(self.quantity))
         object.__setattr__(self, "evidence_ids", tuple(self.evidence_ids))
+        object.__setattr__(self, "depot_booking_date_evidence_ids", tuple(self.depot_booking_date_evidence_ids))
+        if isinstance(self.depot_booking_date, date) and not self.depot_booking_date_evidence_ids:
+            raise ValueError("depot booking date requires evidence")
 
 
 @dataclass(frozen=True, slots=True)

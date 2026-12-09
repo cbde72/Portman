@@ -21,10 +21,13 @@ from portman_parsers.api import (
     DepotType,
     Detection,
     Evidence,
+    ExchangeRate,
     FeeEffect,
     FeeEvent,
     FieldValue,
     FinancialEvent,
+    Issue,
+    IssueSeverity,
     ParsedDocument,
     SecurityMovement,
     SecurityTrade,
@@ -50,6 +53,10 @@ DEPOT = re.compile(r"Depot-Nr\.:\s*(\d+)")
 REF = re.compile(r"Referenz-Nr\.:\s*(\d+)")
 # 4.26: "Zahltag" ist der steuerliche Zufluss (Vorabpauschale: erster Werktag nach dem Zahlungszeitraum).
 PAYDAY = re.compile(r"Zahltag:\s*(" + DAY + r")")
+# 4.82: Dividendenabrechnung druckt „Bruttobetrag EUR …“ (bei Fremdwährung zusätzlich „Bruttobetrag USD …“ und
+# „Umrechnungskurs: EUR/USD …“). Nur der EUR-Betrag wird Bruttoertrag; keine Umrechnung im Parser.
+GROSS_EUR = re.compile(r"(?m)^\s*Bruttobetrag\s+EUR\s+(" + NUM + r")\s*$")
+DIVIDEND_FX = re.compile(r"Umrechnungskurs:\s*EUR/([A-Z]{3})\s+(" + NUM + r")")
 SEC = re.compile(r"Nominale\s+ISIN:\s*([A-Z0-9]{12})\s+WKN:\s*(\w{6})[^\n]*\n\s*STK\s+(" + NUM + r")\s+([^\n]+)")
 POS = re.compile(r"(?m)^\s*Stück\s+(" + NUM + r")\s+WKN:\s*(\w{6})\s+([A-Z]{3})\s+(" + NUM + r")\s+(" + NUM + r")\s+(?:([A-Z]{3})\s*)?$")
 TOTAL = re.compile(r"Depotwert\s+(" + NUM + r")\s+EUR")
@@ -201,6 +208,7 @@ class BaaderPlugin:
             events, snapshots = ((self._capital_action(document, depot_id, evidence) if detection.handler_id == "kapitalmassnahme"
                                   else self._event(document, detection.handler_id, depot_id, evidence)),), ()
         attributes = {}
+        issues = self._gross_check(events) if detection.handler_id == "dividende" else ()
         if detection.handler_id in {"dividende", "vorabpauschale"}:
             attributes["quantity"] = str(money(required(SEC, document.text, "Wertpapierkopf").group(3)))
         loss_offsets = (self._tax_pot_state(document, depot_no, events[0], evidence)
@@ -217,7 +225,27 @@ class BaaderPlugin:
             depot_snapshots=snapshots,
             attributes=attributes,
             loss_offsets=loss_offsets,
+            issues=issues,
         )
+
+    @staticmethod
+    def _gross_check(events):
+        """4.82: Kontrolle Bruttobetrag EUR − Steuern = Gutschrift (nur EUR-Gutschrift); Abweichung als Hinweis, der
+        Bruttobetrag bleibt laut Beleg."""
+        issues = []
+        for event in events:
+            tax = event.tax_events[0] if event.tax_events else None
+            if tax is None or not isinstance(tax.gross_income, Decimal) or not event.cash_movements:
+                continue
+            cash = event.cash_movements[0]
+            if cash.currency != "EUR":
+                continue
+            taxes = sum((item.amount for item in tax.components), Decimal())
+            if tax.gross_income - taxes != abs(cash.amount):
+                issues.append(Issue(stable_id("issue", event.event_id, "gross-check"), "BAADER_GROSS_MISMATCH", IssueSeverity.WARNING,
+                                    "Bruttobetrag EUR abzüglich Steuern ergibt nicht die Gutschrift; Bruttobetrag laut Beleg übernommen.",
+                                    event_id=event.event_id))
+        return tuple(issues)
 
     def _tax_pot_state(self, document, depot_no, event, ev):
         """4.48/4.55: „Merkposten / Steuertöpfe vorher – Erhöhung/Reduktion – nachher“ als Quellenstand im Schema der
@@ -435,6 +463,17 @@ class BaaderPlugin:
         if advance_rows and len(advance_rows) == 1 and handler == "vorabpauschale":
             tax_evs.append(ev("advance_tax_base", advance_rows[0].group(0).strip())[0])
         basis_ev = ev("taxable_basis", bases[-1].group(0))[0] if bases else None
+        gross, gross_ev, exchange_rates = MissingValue.UNKNOWN, None, ()
+        if handler == "dividende" and not reversal:
+            printed = list(GROSS_EUR.finditer(text))
+            if printed and len({money(match.group(1)) for match in printed}) == 1:
+                gross = money(printed[0].group(1))
+                gross_ev = ev("gross_income", printed[0].group(0).strip())[0]
+            rates = list(DIVIDEND_FX.finditer(text))
+            if len(rates) == 1 and money(rates[0].group(2)) > 0:
+                fx_ev = ev("exchange_rate", rates[0].group(0))[0]
+                exchange_rates = (ExchangeRate(stable_id("exchange-rate", event_id), event_id, money(rates[0].group(2)), "EUR",
+                                               rates[0].group(1), evidence_ids=(fx_ev,)),)
         taxes = (
             (
                 TaxEvent(
@@ -444,11 +483,12 @@ class BaaderPlugin:
                     tuple(components),
                     taxable_basis=money(bases[-1].group(2)) if bases else None,
                     cash_movement_id=cash_id,
-                    evidence_ids=tuple(x for x in (*tax_evs, basis_ev) if x) or (settle_ev,),
+                    evidence_ids=tuple(x for x in (*tax_evs, basis_ev, gross_ev) if x) or (settle_ev,),
                     depot_id=depot_id,
                     isin=isin,
                     tax_year=tax_year,
                     tax_year_evidence_ids=(payday_ev,) if payday_ev else (),
+                    gross_income=gross,
                     accrual_date=accrual,
                     accrual_date_evidence_ids=(payday_ev,) if payday_ev else (),
                     # Kein Buchungstag im Beleg (Zahlung nur erwartet); die Valuta bleibt Valuta.
@@ -456,11 +496,11 @@ class BaaderPlugin:
                     value_date=when,
                     bank_id="baader",
                     currency=currency,
-                    actually_withheld_tax=tax_total,
+                    actually_withheld_tax=tax_total if components or handler == "vorabpauschale" else MissingValue.UNKNOWN,
                     advance_before_partial_exemption=advance_base,
                 ),
             )
-            if components or handler == "vorabpauschale"
+            if components or handler == "vorabpauschale" or gross_ev
             else ()
         )
         return FinancialEvent(
@@ -471,7 +511,8 @@ class BaaderPlugin:
             cash_movements=(cash,),
             tax_events=taxes,
             reversal_details=reversal_details,
-            evidence_ids=tuple(x for x in (sec_ev, settle_ev, ref_ev, basis_ev, payday_ev, *tax_evs) if x),
+            exchange_rates=exchange_rates,
+            evidence_ids=tuple(x for x in (sec_ev, settle_ev, ref_ev, basis_ev, payday_ev, gross_ev, *tax_evs) if x),
             security_name=name,
             security_wkn=wkn,
             security_isin=isin,

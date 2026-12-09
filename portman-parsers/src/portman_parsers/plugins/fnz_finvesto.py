@@ -28,6 +28,9 @@ MARKER = re.compile(
     r"|(?P<reinvest>Wiederanlage\s+Fondsertrag\s*" + MONEY + r"\s*[A-Z]{3}.*?Depotposition\s*\d+\.\d+)"
     r"|(?P<fee_sale>Entgeltbelastung\s+Verkauf\s*" + MONEY + r"\s*[A-Z]{3}\s+mit\s+Kursdatum\s+" + DATE
     + r"\s+aus\s+Depotposition\s*\d+\.\d+)"
+    # 4.81: Anteilsverkauf zur Belastung der Steuer auf die Vorabpauschale.
+    r"|(?P<advance_sale>Verkauf\s+wegen\s+Vorabpauschale\s*" + MONEY + r"\s*[A-Z]{3}\s+mit\s+Kursdatum\s+" + DATE
+    + r"\s+aus\s+Depotposition\s*\d+\.\d+)"
     r"|(?P<buy>Kauf\s*" + MONEY + r"\s*[A-Z]{3}.*?Depotposition\s*\d+\.\d+)"
     r"|(?P<sell>(?:Fondsliquidation\s+)?Verkauf\s*(?:" + MONEY + r"\s*[A-Z]{3}|Gesamtbestand).*?Depotposition\s*\d+\.\d+)", re.I)
 # 4.80: Abgänge (Verkauf, Entgeltbelastung) stehen mit negativer Anteilszahl in der Wertpapierzeile.
@@ -43,6 +46,8 @@ PAYMENT_IBAN = re.compile(r"Abwicklung\s+.ber\s+IBAN\s+Institut\s+Zahlungsbetrag
                           r"[^\n]*?\s(?P<amount>" + MONEY + r")\s*(?P<currency>[A-Z]{3})", re.I)
 # 4.80: Summe der durch den Anteilsverkauf beglichenen Entgelte.
 FEE_SALE_CHARGE = re.compile(r"Belastete\s+Entgelte\s+abzgl\.\s*Entgelte\s+Summe\s+(?P<amount>" + MONEY + r")\s*(?P<currency>[A-Z]{3})", re.I)
+# 4.81: Aus dem Verkaufserlös einbehaltene Steuer auf die Vorabpauschale („Zahlungsbetrag Verkauf | abzgl. Steuereinbehalt“).
+ADVANCE_TAX_WITHHELD = re.compile(r"abzgl\.\s*Steuereinbehalt\s*(?P<amount>" + MONEY + r")\s*(?P<currency>[A-Z]{3})", re.I)
 VL_CONTRACT_FEE = re.compile(r"VL-Vertragsentgelt", re.I)
 REINVEST_TO = re.compile(r"Wiederanlage\s+des\s+Zahlungsbetrags\s+erfolgt\s+in\s+Depotposition\s*[\d.]+\s+mit\s+Ref\.\s*Nr\.\s*(?P<ref>\d+/\d+)", re.I)
 REINVEST_FROM = re.compile(r"Wiederanlage\s+Fondsertrag\s+erfolgt\s+aus\s+Depotposition\s*[\d.]+\s+mit\s+Ref\.\s*Nr\.\s*(?P<ref>\d+/\d+)", re.I)
@@ -281,8 +286,9 @@ class FnzFinvestoPlugin:
                 raise FnzFinvestoParseError("FNZ-Umsatz besitzt keine eindeutige Referenz oder Wertpapierzeile")
             seen.add(reference.group("ref"))
             fee_sale = bool(marker.group("fee_sale"))
+            advance_sale = bool(marker.group("advance_sale"))
             kind = ("DIVIDEND" if marker.group("dividend") else "BUY" if marker.group("buy")
-                    else "SELL" if marker.group("sell") or fee_sale else "REINVESTMENT")
+                    else "SELL" if marker.group("sell") or fee_sale or advance_sale else "REINVESTMENT")
             qty, gross = _number(row.group("qty")), _number(row.group("amount"))
             booked = _date(reference.group("date")); currency = row.group("currency")
             price = _number(row.group("price"))
@@ -327,7 +333,10 @@ class FnzFinvestoPlugin:
             security = () if kind == "DIVIDEND" else (
                 SecurityMovement(stable_id("security-movement", event_id), event_id,
                                  row.group("isin"), qty if kind in {"BUY", "REINVESTMENT"} else -qty,
-                                 evidence_ids, depot_id=depot_id),)
+                                 evidence_ids, depot_id=depot_id,
+                                 # 4.81: „Ref. Nr. …, Buchungsdatum …“ ist der Buchungstag der Anteile im Depot;
+                                 # der Depotauszug enthält nur bis zu seinem Stichtag verbuchte Umsätze.
+                                 depot_booking_date=booked, depot_booking_date_evidence_ids=(reference_evidence,)),)
             fee_amount = _number(fee.group("amount")) if fee else Decimal("0")
             open_fee = Decimal("0")
             if fee and fee.groupdict().get("charged"):
@@ -342,9 +351,17 @@ class FnzFinvestoPlugin:
                 else:
                     fee_amount = charged
             tax_amount = _number((tax_components or tax).group("total" if tax_components else "amount")) if (tax_components or tax) else Decimal("0")
+            # 4.81: Beim Verkauf wegen Vorabpauschale begleicht der Erlös die Steuer; ohne belegten Einbehalt kein Abgleich.
+            advance_withheld = ADVANCE_TAX_WITHHELD.search(body) if advance_sale else None
+            if advance_sale and (not advance_withheld or not payment):
+                raise FnzFinvestoParseError("FNZ-Verkauf wegen Vorabpauschale ohne belegten Steuereinbehalt oder Zahlungsbetrag")
+            advance_amount = _number(advance_withheld.group("amount")) if advance_withheld else Decimal("0")
             if payment:
                 settlement = _number(payment.group("amount"))
-                expected = gross + fee_amount + tax_amount if kind in {"BUY", "REINVESTMENT"} else gross - fee_amount - tax_amount
+                expected = (gross + fee_amount + tax_amount if kind in {"BUY", "REINVESTMENT"}
+                            else gross - fee_amount - tax_amount - advance_amount)
+                if advance_withheld and advance_withheld.group("currency") != payment.group("currency"):
+                    raise FnzFinvestoParseError("FNZ-Steuereinbehalt in anderer Währung als der Zahlungsbetrag")
                 if payment.group("currency") != currency or abs(settlement - expected) > Decimal("0.01"):
                     raise FnzFinvestoParseError("FNZ-Abrechnungsbetrag stimmt nicht mit Brutto, Gebühren und Steuern überein")
             fees: tuple[FeeEvent, ...] = ()
@@ -419,6 +436,14 @@ class FnzFinvestoPlugin:
                                   components, evidence_ids=evidence_ids, depot_id=depot_id,
                                   isin=row.group("isin"), bank_id="fnz", currency=(tax_components or tax).group("currency"),
                                   actually_withheld_tax=tax_amount),)
+            if advance_withheld:
+                # 4.81: Steuer auf die Vorabpauschale, aus dem Verkaufserlös einbehalten (Erläuterung, keine Geldbewegung).
+                advance_evidence = located(advance_withheld, "transaction")
+                taxes += (TaxEvent(stable_id("tax", event_id, "advance"), event_id, "ADVANCE_TAX",
+                                   (TaxComponent("TOTAL_WITHHOLDING", advance_amount, advance_withheld.group("currency")),),
+                                   evidence_ids=(advance_evidence,), depot_id=depot_id, isin=row.group("isin"),
+                                   bank_id="fnz", currency=advance_withheld.group("currency"),
+                                   actually_withheld_tax=advance_amount),)
             if kind in {"BUY", "SELL", "REINVESTMENT"}:
                 course_date = COURSE_DATE.search(marker.group(0))
                 trades = (SecurityTrade(stable_id("trade", event_id), event_id,

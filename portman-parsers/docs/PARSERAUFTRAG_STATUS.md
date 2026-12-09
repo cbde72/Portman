@@ -749,6 +749,40 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
 - **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
 
+## Parser 0.51.0 – ING-Depotübersicht (CSV): nachträglich gespeicherte Exporte (8. Dezember 2026, Auftrag 4.83)
+
+- [x] **Handler `ing` / `depotuebersicht` (Plugin 2.1):** Weicht der Aufbau ab, ist aber die verbundene Kopfzeile die bekannte Exportkopfzeile, liest der Handler jede Datenzeile über ISIN und genau eine Einheit `Stück`; die 13 bekannten Spalten folgen ab der Einheit, danach nur leere Zellen. Der zerfallene Name wird nicht übernommen (unbekannt), Fundstelle bleibt die Originalzeile. Titel- und Gesamtwertzeile analog. Hinweis `ING_CSV_SPALTEN_REKONSTRUIERT` (WARNING). Nicht eindeutig lesbare Zeile: weiter `ING_CSV_LAYOUT_UNBEKANNT`, keine Werte.
+- Reine Zahlenzeilen **nach** der einzigen Gesamtwertzeile werden übergangen, je Zeile `ING_CSV_ZUSATZZEILE_IGNORIERT` (INFO); vor oder zwischen Positionen oder mit Text bleiben sie `ING_CSV_ZEILE_UNERKANNT`.
+- Fall 2 (abweichender Gesamtwert) unverändert.
+- **Korpus (lesend, 135 ING-CSV-Exporte):** geändert nur zwei Dateien (Ende 2021 und Anfang 2024, jetzt vollständig). Ein weiterer Export Ende 2021, in dem Dezimalkommas zu Spaltentrennern wurden, bleibt abgelehnt (nicht eindeutig).
+- **Prüfung:** neue Tests mit synthetischem Muster (rekonstruiert, vier Ablehnungen, Zahlenzeile übergangen, unerkannte Zeilen). Parsersuite 638 bestanden; Ruff sauber.
+- **Paket:** 0.51.0, API 0.19, Schema 1.26.0 (unverändert). Wheel SHA-256 `e5c42b94889ec46ab43287c8449f74f893d4cfdbb12cef80b4c8218f7a955926`.
+
+## Parser 0.50.0 – Baader-Dividende: Bruttobetrag EUR und Umrechnungskurs (8. Dezember 2026, Auftrag 4.82)
+
+- [x] **Handler `baader.pdf` / `dividende` (Plugin 2.1):** `TaxEvent.gross_income` = gedruckter „Bruttobetrag EUR“ (Fundstelle in `evidence_ids` des Steuerereignisses und des Ereignisses). Mehrere abweichende EUR-Bruttobeträge oder nur ein Fremdwährungsbetrag: unbekannt, keine Umrechnung. „Umrechnungskurs: EUR/‹Währung› ‹Kurs›“ wird `ExchangeRate` (Basis EUR, Kursdatum unbekannt). Storno unverändert (ohne Brutto und Kurs).
+- Steuerfreie Dividende mit Bruttobetrag erhält ein Steuerereignis ohne Komponenten; `actually_withheld_tax` bleibt dann unbekannt (keine behauptete Null).
+- Kontrolle Bruttobetrag EUR − Steuern = Gutschrift (EUR): Abweichung ergibt `BAADER_GROSS_MISMATCH` (WARNING), der Bruttobetrag bleibt laut Beleg.
+- **Korpus (lesend, 509 Baader-Belege):** geändert nur 57 Dividenden (Brutto bekannt; 42 mit Umrechnungskurs; eine steuerfreie Dividende erhält ihr Steuerereignis); 3 Stornos und alle anderen Belege unverändert; kein Kontrollhinweis, keine Fehler.
+- **Prüfung:** 4 neue Tests mit synthetischem Muster (Brutto und Kurs, Kontrollabweichung, ohne Brutto in EUR, steuerfrei). Parsersuite 632 bestanden; Ruff sauber.
+- **Paket:** 0.50.0, API 0.19, Schema 1.26.0 (unverändert). Wheel SHA-256 `0e29d065f87ab6207982a60709850b549b18476cdf11a5a30beca175ba13e388`.
+
+## Parser 0.49.0 – FNZ: Anteilsverkauf wegen Vorabpauschale, Depotbuchungstag (8. Dezember 2026, Auftrag 4.81)
+
+- [x] **Umsatzabrechnung `fnz.finvesto` 2.4:** „Verkauf wegen Vorabpauschale ‹Betrag› mit Kursdatum … aus Depotposition …“ wird als Verkauf (`SELL`) gelesen: Stückabgang mit negativer Anteilszahl, Handelstag = Kursdatum, Ereignisdatum = Buchungsdatum, Bruttobetrag, Zahlungsbetrag 0,00 ohne Geldbewegung.
+- Steuern: Die Steuer auf den Verkauf („abzgl. Steuern“) bleibt `WITHHOLDING_TAX` mit Einzelbeträgen. Der aus dem Erlös einbehaltene Betrag („abzgl. Steuereinbehalt“) wird `ADVANCE_TAX` mit `TOTAL_WITHHOLDING`, als Erläuterung. Abgleich: Brutto − Verkaufssteuer − Einbehalt = Zahlungsbetrag (±0,01); fehlt der Einbehalt oder passt er nicht, wird der Beleg abgelehnt statt geschätzt.
+- **Anlass:** Der Verkauf fehlte im Bestand. Die Bestände laut Quartalsdepotauszug lagen danach um die verkauften Anteile unter den Buchungen, und der FIFO-Einstand blieb unbekannt.
+- **Korpus (lesend, 244 FNZ-Belege):** Nur ein Beleg (zwei Kopien) ändert sich; er liefert zusätzlich den Verkauf. Es gibt keinen weiteren Verkauf wegen Vorabpauschale.
+- **Prüfung:** Drei neue Tests mit synthetischem Muster (Werte; fehlender oder abweichender Einbehalt; Depotbuchungstag mit Fundstelle, JSON und Altformat).
+- [x] **API (Schema 1.26.0):** Neues Feld `SecurityMovement.depot_booking_date` mit `depot_booking_date_evidence_ids` (Pflicht, wenn gesetzt): Tag, an dem die Bank die Stücke im Depot verbucht hat, nur wenn der Beleg ihn ausdrücklich nennt. FNZ setzt es aus „Ref. Nr. …, Buchungsdatum …“ jedes Umsatzes; der Quartalsdepotauszug enthält nur bis zu seinem Stichtag verbuchte Umsätze (Kauf mit Kursdatum am Stichtag, Buchung danach, fehlt im Bestand). `SecurityTrade.booking_date` bleibt unverändert, weil comdirect es in anderer Bedeutung füllt. Alte Ergebnisse (bis 1.25.0) werden mit `UNKNOWN` ergänzt; die Fundstellenprüfung umfasst das Feld.
+- **Paket:** 0.49.0, API 0.19, Schema 1.26.0. Parsersuite 628 bestanden; Ruff sauber. Wheel SHA-256 `7c23707620d3d61fe31fe58a60c182e0ae480875458063a55e3207c541372a85`.
+
+## Parser 0.48.1 – Abhängigkeit `pypdf[fonts]` (8. Dezember 2026, Nutzerauftrag)
+
+- [x] pypdf warnte bei eingebetteten CFF-Type1-Schriften (u. a. FNZ-Belege), dass `fontTools` fehlt, und las deren Zeichenzuordnung nur näherungsweise. Abhängigkeit `pypdf>=6,<7` → `pypdf[fonts]>=6,<7` (fonttools 4.69.1). Keine Codeänderung an Plugins.
+- **Korpusvergleich (lesend, 5219 echte PDFs, ohne/mit fontTools):** Text nur bei 6 Dateien (3 Dokumente, je doppelt) geändert, alle ohne Parser (FNZ-Schreiben zu Vertrags-/Bedingungsänderungen); dort entfallen falsche Leerzeichen vor Umlauten und Sonderzeichen. Erkennung, Extraktions-/Parserfehler, Validierung und alle Parserergebnisse unverändert.
+- **Paket:** 0.48.1, API 0.19 und Schema 1.25.0 unverändert. Wheel SHA-256 `88780e2b95c864b18ca6f933a49fd651a9bf6d341860a2f11af9538a56091b57`.
+
 ## Parser 0.48.0 – FNZ: Umsätze im Quartalsdepotauszug und Anteilsverkauf zur Entgeltbelastung (8. Dezember 2026, Auftrag 4.80)
 
 - [x] `fnz.finvesto`/`depotauszug` liefert zusätzlich die Umsätze vor dem ersten Bestandsabschnitt (gleiche Regeln und Ereignis-ID wie `umsatzabrechnung`). Ein unlesbarer Umsatz ergibt `FNZ_STATEMENT_TRANSACTION_UNREADABLE` (ERROR) ohne Umsätze; der Bestand bleibt.

@@ -645,3 +645,67 @@ Zu Gunsten Konto 1234567005 Valuta: 17.02.2026 EUR 4,75
 """
     detection, event = parse_action(text, "dividende-neu")
     assert (detection.handler_id, event.kind, event.cash_movements[0].amount) == ("dividende", "DIVIDEND", Decimal("4.75"))
+
+
+DIVIDEND_FX = """Baader Bank AG
+Depot-Nr.: 1234567001
+Referenz-Nr.: 960000002
+Dividendenabrechnung
+Nominale ISIN: DE0006766504 WKN: 676650 Ausschüttung
+STK 10 Muster Inc. USD 0,186 p.STK
+Zahltag: 12.02.2026
+Umrechnungskurs: EUR/USD 1,1884
+Bruttobetrag USD 1,86
+Bruttobetrag EUR {gross}
+Kapitalertragsteuer EUR 0,16 -
+Solidaritätszuschlag EUR 0,01 -
+US-Quellensteuer EUR 0,24 -
+Zu Gunsten Konto 1234567005 Valuta: 12.02.2026 EUR 1,16
+"""
+
+
+def test_dividend_delivers_printed_gross_in_eur_and_exchange_rate_4_82():
+    detection, event = parse_action(DIVIDEND_FX.format(gross="1,57"), "dividende-fx")
+    tax = event.tax_events[0]
+    assert tax.gross_income == Decimal("1.57")
+    gross_evidence = [item for item in tax.evidence_ids if item in event.evidence_ids]
+    assert gross_evidence
+    rate = event.exchange_rates[0]
+    assert (rate.rate, rate.base_currency, rate.quote_currency, rate.rate_date) == (Decimal("1.1884"), "EUR", "USD", MissingValue.UNKNOWN)
+    assert rate.evidence_ids
+    plugin = BaaderPlugin()
+    doc = document(DIVIDEND_FX.format(gross="1,57"), "dividende-fx-check")
+    result = plugin.parse(doc, plugin.detect(doc)[0])
+    assert not result.issues
+    assert not [issue for issue in validate_parsed_document(result) if issue.severity.name == "ERROR"]
+
+
+def test_dividend_gross_check_mismatch_is_a_warning_and_keeps_printed_gross_4_82():
+    plugin = BaaderPlugin()
+    doc = document(DIVIDEND_FX.format(gross="1,60"), "dividende-fx-mismatch")
+    result = plugin.parse(doc, plugin.detect(doc)[0])
+    assert result.events[0].tax_events[0].gross_income == Decimal("1.60")
+    assert [issue.code for issue in result.issues] == ["BAADER_GROSS_MISMATCH"]
+
+
+def test_dividend_without_gross_in_eur_keeps_gross_unknown_4_82():
+    text = DIVIDEND_FX.format(gross="1,57").replace("Bruttobetrag EUR 1,57\n", "")
+    _detection, event = parse_action(text, "dividende-ohne-brutto")
+    assert event.tax_events[0].gross_income is MissingValue.UNKNOWN
+
+
+def test_tax_free_dividend_with_gross_gets_tax_event_without_claimed_withholding_4_82():
+    text = """Baader Bank AG
+Depot-Nr.: 1234567001
+Referenz-Nr.: 960000003
+Dividendenabrechnung
+Nominale ISIN: DE0006766504 WKN: 676650 Ausschüttung
+STK 4,024 Muster AG EUR 1,60 p.STK
+Zahltag: 17.02.2026
+Bruttobetrag EUR 6,44
+Zu Gunsten Konto 1234567005 Valuta: 17.02.2026 EUR 6,44
+"""
+    _detection, event = parse_action(text, "dividende-steuerfrei")
+    tax = event.tax_events[0]
+    assert tax.gross_income == Decimal("6.44") and tax.components == ()
+    assert tax.actually_withheld_tax is MissingValue.UNKNOWN

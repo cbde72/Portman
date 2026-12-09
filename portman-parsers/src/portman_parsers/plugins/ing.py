@@ -199,6 +199,14 @@ CSV_CURRENCY = re.compile(r"[A-Z]{3}")
 CSV_PRICE_TIME = re.compile(r"\d{2}:\d{2} Uhr")
 CSV_PRICE_ISO = re.compile(r"(\d{4})-(\d{2})-(\d{2}) 00:00:00")
 CSV_PRICE_DAY = re.compile(DAY)
+# 4.83: Titel einer nachträglich in einer Tabellenkalkulation gespeicherten Datei, über Zellen verteilt (mit Leerzeichen
+# verbunden): Datum deutsch oder ISO (optional „00:00:00“), Uhrzeit optional mit Sekunden.
+CSV_TITLE_REALIGNED = re.compile(r"^(Depot.bersicht|Depotbewertung) vom (" + DAY + r"|\d{4}-\d{2}-\d{2})(?: 00:00:00)?"
+                                 r"(?: (\d{2}:\d{2})(?::\d{2})?)?$")
+CSV_HEADER_NAMES = ("ISIN", "Wertpapiername", "Stück/Nominale", "Einheitskennzeichen", "Einstandskurs", "Währung",
+                    "Einstandswert", "Währung", "Bewertungskurs", "Währung", "Zeit", "Handelsplatz", "Kurswert", "Währung",
+                    "Gewinn/Verlust", "Währung", "Gewinn/Verlust (%)")
+CSV_EXTRA_ROW = re.compile(r"-?\d+(?:\.\d+)?")
 REFERENCE = re.compile(
     r"(?:End-to-End-(?:Ref(?:erenz)?\.?)|Buchungsreferenz|Kundenreferenz|Mandatsreferenz|Vorgangs(?:nummer|-Nr\.)|Transaktions(?:nummer|-Nr\.)|Referenz(?:-Nr\.)?)(?=\s|:|$)\s*:?[ \t]*([^\r\n]+)",
     re.I,
@@ -1346,14 +1354,28 @@ class IngPlugin:
         header_line, header = rows[header_index]
         first = rows[0][1] if rows and rows[0][1] else [""]
         title = CSV_TITLE.match(first[0])
+        realigned = False
         if (title is None or any(first[1:]) or len(header) != len(CSV_COLUMNS)
                 or not all(re.fullmatch(pattern, value) for pattern, value in zip(CSV_COLUMNS, header))):
-            issue("ING_CSV_LAYOUT_UNBEKANNT", "Spaltenaufbau der ING-Depotübersicht weicht vom Export ab (z. B. nachträglich "
-                  "in einer Tabellenkalkulation verschobene Spalten); keine Werte übernommen", ev("csv_header", header_line),
-                  IssueSeverity.ERROR)
-            return result()
-        as_of = day(title.group(2))
-        date_ev = ev("snapshot_date", title.group(0))
+            # 4.83 (Nutzerentscheidung 8. Dezember 2026): Datei aus einer Tabellenkalkulation mit an Leerzeichen
+            # zerfallenen Zellen – Zeilen über ISIN und Einheit lesen; nur wenn jede Zeile eindeutig ist.
+            rebuilt = self._csv_realigned(rows, header_index)
+            if rebuilt is None:
+                issue("ING_CSV_LAYOUT_UNBEKANNT", "Spaltenaufbau der ING-Depotübersicht weicht vom Export ab (z. B. nachträglich "
+                      "in einer Tabellenkalkulation verschobene Spalten); keine Werte übernommen", ev("csv_header", header_line),
+                      IssueSeverity.ERROR)
+                return result()
+            title, rows = rebuilt
+            realigned = True
+        if realigned:
+            day_text = title.group(2)
+            as_of = (datetime.strptime(day_text, "%Y-%m-%d").date() if "-" in day_text else day(day_text))
+            date_ev = ev("snapshot_date", rows[0][0])
+            issue("ING_CSV_SPALTEN_REKONSTRUIERT", "Depotübersicht nachträglich in einer Tabellenkalkulation gespeichert; "
+                  "Spalten über ISIN und Einheit zugeordnet, Wertpapiername nicht übernommen", ev("csv_header", header_line))
+        else:
+            as_of = day(title.group(2))
+            date_ev = ev("snapshot_date", title.group(0))
         depot_match = CSV_DEPOT.search(page.text)
         depot_number = depot_match.group(2)
         depot_excerpt = f"Depotnummer{depot_match.group(1)}{depot_number}"
@@ -1369,7 +1391,15 @@ class IngPlugin:
             if len(row) == len(CSV_COLUMNS) and row[5] == "Depot-Gesamtwert" and not any(row[:5]):
                 totals.append((line, row))
                 continue
-            recognized = self._csv_position_fields(row)
+            if totals and all(not cell.strip() or CSV_EXTRA_ROW.fullmatch(cell.strip()) for cell in row):
+                # 4.83: nach der Gesamtwertzeile nachträglich eingefügte Zahlenzeile (keine Bankzeile) – übergehen.
+                code = "ING_CSV_ZUSATZZEILE_IGNORIERT"
+                extra_ev = ev("ignored_row", line)
+                issues.append(Issue(stable_id("issue", document.document_id, code, extra_ev), code, IssueSeverity.INFO,
+                                    "Zeile nach dem Depot-Gesamtwert enthält nur Zahlen (nachträglich eingefügt); nicht gelesen",
+                                    extra_ev, None, IssueNature.MISSING_INFORMATION))
+                continue
+            recognized = self._csv_position_fields(row, name_known=not realigned)
             if recognized is None:
                 unrecognized.append(line)
                 continue
@@ -1389,7 +1419,8 @@ class IngPlugin:
             if price_day is None and CSV_PRICE_DAY.fullmatch(price_time):
                 price_day = day(price_time)
             positions.append(DepotPosition(
-                stable_id("position", depot_id, isin), pdf(isin), pdf(quantity), security_name=pdf(name),
+                stable_id("position", depot_id, isin), pdf(isin), pdf(quantity),
+                security_name=pdf(name) if name else FieldValue.unknown(),
                 market_value=pdf(market), currency=pdf(currency), price=pdf(price),
                 price_currency=pdf(price_currency),
                 price_date=pdf(price_day) if price_day else FieldValue.unknown(),
@@ -1438,9 +1469,10 @@ class IngPlugin:
         return result((depot,), (snapshot,))
 
     @staticmethod
-    def _csv_position_fields(row):
-        """Positionszeile im Exportaufbau oder None; ohne Rekonstruktion abweichender Zeilen."""
-        if len(row) != len(CSV_COLUMNS) or not valid_isin(row[0]) or not row[1].strip() or not CSV_UNIT.fullmatch(row[3]):
+    def _csv_position_fields(row, name_known=True):
+        """Positionszeile im Exportaufbau oder None. ``name_known=False`` (4.83, rekonstruierte Zeile): Name unbekannt."""
+        if (len(row) != len(CSV_COLUMNS) or not valid_isin(row[0]) or (name_known and not row[1].strip())
+                or not CSV_UNIT.fullmatch(row[3])):
             return None
         if (not all(CSV_DECIMAL.fullmatch(row[index]) for index in (2, 6, 8, 12, 14))
                 or (row[4] and not CSV_DECIMAL.fullmatch(row[4]))):
@@ -1450,8 +1482,54 @@ class IngPlugin:
             return None
         numbers = {index: csv_number(row[index]) for index in CSV_NUMBER_COLUMNS if row[index]}
         cleaned = tuple((CSV_NUMBER_COLUMNS[index], row[index], value) for index, (value, changed) in numbers.items() if changed)
-        return (row[0], " ".join(row[1].split()), numbers[2][0], numbers[6][0], row[7], numbers[8][0], row[10],
+        return (row[0], " ".join(row[1].split()) if name_known else None, numbers[2][0], numbers[6][0], row[7], numbers[8][0], row[10],
                 numbers[12][0], row[13], numbers[14][0], row[15], numbers[4][0] if 4 in numbers else "", row[5], row[9]), cleaned
+
+    @staticmethod
+    def _csv_realigned(rows, header_index):
+        """4.83: Zeilen einer nachträglich in einer Tabellenkalkulation gespeicherten Depotübersicht in den Exportaufbau
+        zurückführen, oder None. Nur zusätzliche leere Zellen am Zeilenende und an Leerzeichen zerfallene Zellen sind
+        zulässig: Titel aus den verbundenen Zellen der ersten Zeile; Kopfzeile unverändert; Datenzeile = gültige ISIN,
+        Namenszellen (verworfen), Stückzahl, genau eine Einheit, danach die 13 Exportspalten; Gesamtwertzeile mit
+        unverändertem Aufbau. Leere Zeilen, Kunden- und Depotnummernzeile vor der Kopfzeile bleiben unberücksichtigt."""
+        def trimmed(row):
+            cells = list(row)
+            while cells and not cells[-1].strip():
+                cells.pop()
+            return cells
+
+        first_line, first_row = rows[0] if rows else ("", [])
+        title = CSV_TITLE_REALIGNED.match(" ".join(cell.strip() for cell in trimmed(first_row) if cell.strip()))
+        header_line, header = rows[header_index]
+        header = trimmed(header)
+        # Auch die Kopfzeile kann zerfallen sein („Gewinn/Verlust (%)“ in zwei Zellen): verbunden vergleichen.
+        if title is None or not re.fullmatch(" ".join(CSV_COLUMNS), " ".join(cell.strip() for cell in header)):
+            return None
+        header = list(CSV_HEADER_NAMES)
+        result = list(rows[:header_index]) + [(header_line, header)]
+        width = len(CSV_COLUMNS)
+        for line, row in rows[header_index + 1:]:
+            cells = trimmed(row)
+            if not cells:
+                result.append((line, cells))
+                continue
+            if "Depot-Gesamtwert" in cells:
+                if len(cells) > width or cells[5:6] != ["Depot-Gesamtwert"]:
+                    return None
+                result.append((line, cells + [""] * (width - len(cells))))
+                continue
+            if all(not cell.strip() or CSV_EXTRA_ROW.fullmatch(cell.strip()) for cell in cells):
+                result.append((line, cells))  # Zusatzzeile: Prüfung im Handler
+                continue
+            units = [index for index, cell in enumerate(cells) if CSV_UNIT.fullmatch(cell)]
+            if not valid_isin(cells[0]) or len(units) != 1 or units[0] < 2:
+                return None
+            unit = units[0]
+            tail = cells[unit + 1:]
+            if len(tail) > width - 4:
+                return None
+            result.append((line, [cells[0], "", cells[unit - 1], cells[unit]] + tail + [""] * (width - 4 - len(tail))))
+        return title, result
 
     def _giro(self, document):
         """4.30: Girokontoauszug – jede Buchungszeile ist eine tatsächlich gebuchte Kontobewegung (ACTUAL)."""

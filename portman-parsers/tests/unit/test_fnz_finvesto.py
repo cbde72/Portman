@@ -379,13 +379,29 @@ def test_new_fields_survive_json_and_legacy_payload_gets_unknown_defaults():
     import json
     from portman_parsers.api import normalize_result_payload
     payload = json.loads(parse_text((FIXTURES / "turnover.txt").read_text(encoding="utf-8")).to_json())
-    assert payload["schema_version"] == "1.25.0"
+    assert payload["schema_version"] == "1.26.0"
     assert payload["events"][0]["related_bank_reference"] == "10002/20002"
     assert payload["events"][0]["cash_movements"][0]["settlement_route"] == "REINVESTMENT"
     legacy = normalize_result_payload({"schema_version": "1.17.0", "events": [{"cash_movements": [{}]}]})
     assert legacy["events"][0]["related_bank_reference"] == "UNKNOWN"
     assert legacy["events"][0]["cash_movements"][0]["settlement_route"] == "UNKNOWN"
     assert legacy["events"][0]["cash_movements"][0]["settlement_route_evidence_ids"] == []
+
+
+def test_security_movement_carries_printed_depot_booking_date_and_legacy_payload_stays_unknown():
+    """4.81 (Schema 1.26.0): Buchungsdatum der Anteile im Depot mit Fundstelle; Kursdatum bleibt Handelstag."""
+    import json
+    from portman_parsers.api import normalize_result_payload
+    result = parse_text(ADVANCE_SALE_TURNOVER, "advance-sale-date.pdf")
+    movement = result.events[0].security_movements[0]
+    assert (movement.depot_booking_date, result.events[0].trades[0].trade_date) == (date(2025, 1, 27), date(2025, 1, 26))
+    evidence = {item.evidence_id: item for item in result.evidence}
+    assert "Buchungsdatum 27.01.2025" in evidence[movement.depot_booking_date_evidence_ids[0]].excerpt
+    payload = json.loads(result.to_json())
+    assert payload["events"][0]["security_movements"][0]["depot_booking_date"] == "2025-01-27"
+    legacy = normalize_result_payload({"schema_version": "1.25.0", "events": [{"security_movements": [{}]}]})
+    assert legacy["events"][0]["security_movements"][0]["depot_booking_date"] == "UNKNOWN"
+    assert legacy["events"][0]["security_movements"][0]["depot_booking_date_evidence_ids"] == []
 
 
 # --- Parserauftrag 4.64: Stichtag aus Berichtszeitraum, Abschnittsende, VL-Sperrhinweis, Entgeltverkauf ---
@@ -641,6 +657,63 @@ def test_fee_sale_on_one_line_next_to_buys_keeps_its_own_reference():
     result = parse_text(text, "fee-sale-buy.pdf")
     assert [(event.kind, event.bank_reference) for event in result.events] == [
         ("SELL", "40002/2025"), ("BUY", "30001/2023"), ("BUY", "30002/2023")]
+
+
+ADVANCE_SALE_TURNOVER = """FNZ Bank SE
+Umsatzabrechnung für Ihr finvesto Depot bei der FNZ Bank
+für den Zeitraum vom 09.01.2025 bis 02.02.2025
+Vorabpauschale zum Stichtag 31.12.2024 aus Depotposition 12345678901.02
+Beispielfonds
+Ref. Nr. 50001/2025, Buchungsdatum 23.01.2025
+ISIN Betrag je Anteil
+DE0008474511 7,000000000 EUR
+Kapitalertragsteuer Solidaritätszuschlag Kirchensteuer
+1,90 EUR 0,10 EUR 0,00 EUR
+Belastung der angefallenen Steuern in Höhe von 2,00 EUR erfolgt durch Verkauf aus Depotposition 12345678901.02 mit Ref. Nr.
+50002/2025
+Verkauf wegen Vorabpauschale 2,00 EUR mit Kursdatum 26.01.2025 aus Depotposition 12345678901.02
+Beispielfonds
+Ref. Nr. 50002/2025, Buchungsdatum 27.01.2025
+Belastung der angefallenen Steuern aus Depotposition 12345678901.02 mit Ref. Nr. 50001/2025 (Vorabpauschale)
+ISIN Anteile Abrechnungskurs Devisenkurs Betrag
+DE0008474511 -0,005000 440,000000 USD 1,000000 2,20 EUR
+Kapitalertragsteuer Solidaritätszuschlag Kirchensteuer abzgl. Steuern
+0,20 EUR 0,00 EUR 0,00 EUR 0,20 EUR
+Zahlungsbetrag Verkauf 2,00 EUR
+abzgl. Steuereinbehalt 2,00 EUR
+Zahlungsbetrag 0,00 EUR
+Depot-Nr. 12345678901
+"""
+
+
+def test_advance_tax_sale_is_a_sale_whose_proceeds_settle_the_advance_tax():
+    """4.81: Verkauf wegen Vorabpauschale = Stückabgang; Erlös abzüglich Verkaufssteuer begleicht die Steuer, Zahlung 0,00."""
+    result = parse_text(ADVANCE_SALE_TURNOVER, "advance-sale.pdf")
+    assert [event.kind for event in result.events] == ["SELL"]
+    sale = result.events[0]
+    assert sale.event_date == date(2025, 1, 27) and sale.bank_reference == "50002/2025"
+    assert sale.security_movements[0].quantity == Decimal("-0.005000")
+    assert sale.cash_movements == ()
+    trade = sale.trades[0]
+    assert (trade.side, trade.trade_date, trade.gross_amount, trade.settlement_amount) == (
+        "SELL", date(2025, 1, 26), Decimal("2.20"), Decimal("0.00"))
+    assert [(tax.kind, tuple((item.kind, item.amount) for item in tax.components)) for tax in sale.tax_events] == [
+        ("WITHHOLDING_TAX", (("CAPITAL_GAINS_TAX", Decimal("0.20")), ("SOLIDARITY_SURCHARGE", Decimal("0.00")),
+                             ("CHURCH_TAX", Decimal("0.00")))),
+        ("ADVANCE_TAX", (("TOTAL_WITHHOLDING", Decimal("2.00")),))]
+    assert not result.issues
+    assert not validate_parsed_document(result)
+
+
+def test_advance_tax_sale_without_matching_withholding_is_rejected():
+    import pytest
+    from portman_parsers.plugins.fnz_finvesto import FnzFinvestoParseError
+    plugin = FnzFinvestoPlugin()
+    for text in (ADVANCE_SALE_TURNOVER.replace("abzgl. Steuereinbehalt 2,00 EUR", "abzgl. Steuereinbehalt 1,90 EUR"),
+                 ADVANCE_SALE_TURNOVER.replace("abzgl. Steuereinbehalt 2,00 EUR\n", "")):
+        source = PdfDocument("advance-sale-mismatch", "7" * 64, (PdfPage(1, text),), "advance-sale-mismatch.pdf")
+        with pytest.raises(FnzFinvestoParseError):
+            plugin.parse(source, plugin.detect(source)[0])
 
 
 def test_turnover_without_any_supported_content_still_fails():

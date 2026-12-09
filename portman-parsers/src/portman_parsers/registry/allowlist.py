@@ -66,7 +66,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("wertpapierverkauf", "PP comdirect Wertpapierverkauf", True),
         HandlerMetadata("finanzreport", "PP comdirect Finanzreport", True),
     )),
-    PluginMetadata("baader.pdf", "Baader", "2.0", tuple(
+    PluginMetadata("baader.pdf", "Baader", "2.1", tuple(
         HandlerMetadata(handler, label, True) for handler, label in (
             ("quartalsaufstellung", "Baader Quartalsaufstellung"),
             ("jahresdepotauszug", "Baader Jahresdepotauszug"),
@@ -82,7 +82,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
             ("kryptoabrechnung", "Baader Kryptoabrechnung (Kauf)"),
         )
     )),
-    PluginMetadata("user.ing-wertpapiere", "ING", "2.0", (
+    PluginMetadata("user.ing-wertpapiere", "ING", "2.1", (
         HandlerMetadata("dividendengutschrift", "ING Dividendengutschrift", True),
         HandlerMetadata("kauf", "ING Wertpapierkauf", True),
         HandlerMetadata("verkauf", "ING Wertpapierverkauf", True),
@@ -97,7 +97,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
     PluginMetadata("user.deka-quartalsbericht", "Deka", "1.0", (
         HandlerMetadata("quartalsbericht", "Deka Quartalsbericht/Jahresdepotauszug", True),
     )),
-    PluginMetadata("fnz.finvesto", "FNZ / Finvesto", "2.3", (
+    PluginMetadata("fnz.finvesto", "FNZ / Finvesto", "2.4", (
         HandlerMetadata("umsatzabrechnung", "FNZ Umsatzabrechnung", True),
         HandlerMetadata("depotauszug", "FNZ Depotauszug", True),
         HandlerMetadata("kontoauszug", "finvesto Konto flex Kontoauszug", True),

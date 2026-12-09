@@ -29,10 +29,10 @@ from portman_parsers.api import (
 
 
 def test_api_and_schema_are_versioned():
-    assert __version__ == "0.48.0"
+    assert __version__ == "0.51.0"
     assert version("portman-parsers") == __version__
     assert API_VERSION == "0.19"
-    assert SCHEMA_VERSION == "1.25.0"
+    assert SCHEMA_VERSION == "1.26.0"
 
 
 def test_duplicate_account_definitions_become_one_account_section_with_all_heading_evidence():
@@ -189,7 +189,7 @@ def test_tax_field_evidence_ids_are_serialized_and_legacy_schema_gets_defaults()
     }
     from portman_parsers.api import normalize_result_payload
     normalized = normalize_result_payload(legacy)
-    assert normalized["schema_version"] == "1.25.0"
+    assert normalized["schema_version"] == "1.26.0"
     assert normalized["events"][0]["tax_events"][0]["tax_year_evidence_ids"] == []
     assert normalized["events"][0]["tax_events"][0]["accrual_date_evidence_ids"] == []
     assert normalized["events"][0]["tax_events"][0]["exemption_order_used_evidence_ids"] == []
@@ -202,7 +202,7 @@ def test_previous_schema_gets_unknown_custody_type_default():
     }
     normalized = normalize_result_payload(legacy)
 
-    assert normalized["schema_version"] == "1.25.0"
+    assert normalized["schema_version"] == "1.26.0"
     assert normalized["depot_snapshots"][0]["positions"][0]["gain_loss_currency"]["value"] == "UNKNOWN"
     assert normalized["depot_snapshots"][0]["positions"][0]["accrued_interest_currency"]["value"] == "UNKNOWN"
     assert normalized["depot_snapshots"][0]["positions"][0]["market_value_currency"]["value"] == "UNKNOWN"
