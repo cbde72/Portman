@@ -1,7 +1,8 @@
 """Vermögen je Bankinstitut (Nutzerauftrag 7. Dezember 2026): exakte, währungsgetrennte Summen aus Kernwerten.
 
 Geldkonten zählen mit ihrem Stand laut Bestandsindex (``Overview``), Depots mit dem Kurswert laut Finanzreport
-(``DepotMetricTotal`` „market_value“). Es gilt die Regel der Depotsummen: Fehlt in einer Währung ein Wert, bekommt die
+(``DepotMetricTotal`` „market_value“); ohne Report zählt der berechnete Kurswert der letzten Abrechnung und wird
+gezählt (``calculated_count``, Nutzerentscheidung 8. Dezember 2026). Es gilt die Regel der Depotsummen: Fehlt in einer Währung ein Wert, bekommt die
 Gruppe keinen Teilbetrag (unbekannt, nicht 0) und nennt die Anzahl der fehlenden Werte.
 """
 from dataclasses import dataclass
@@ -20,6 +21,8 @@ class AccountValue:
     kind: Literal["cash", "position"]
     currency: str | None
     amount: ExactValue | None
+    calculated_count: int = 0  # darin enthaltene berechnete Werte (Kurswert aus letzter Abrechnung)
+    reported: bool = True  # False: weder Wert noch Währung belegt (kein Kurswert), nicht „Wert ohne Währung“
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,11 +31,13 @@ class CurrencyTotal:
     amount: ExactValue | None
     value_count: int
     unavailable_count: int
+    calculated_count: int = 0
+    not_reported: bool = False  # Gruppe ohne Währung besteht nur aus Werten ohne belegten Kurswert
 
     @property
-    def completeness(self) -> Literal["complete", "incomplete", "unknown"]:
+    def completeness(self) -> Literal["complete", "incomplete", "unknown", "not_reported"]:
         if self.currency is None:
-            return "unknown"
+            return "not_reported" if self.not_reported else "unknown"
         return "complete" if self.amount is not None else "incomplete"
 
 
@@ -68,15 +73,19 @@ def currency_totals(values) -> tuple[CurrencyTotal, ...]:
         missing = sum(1 for value in members if value.amount is None or currency is None)
         amount = (ExactValue(sum_decimal_text([value.amount.text for value in members]))
                   if currency is not None and not missing else None)
-        totals.append(CurrencyTotal(currency, amount, len(members), missing))
+        totals.append(CurrencyTotal(currency, amount, len(members), missing,
+                                    sum(value.calculated_count for value in members) if amount is not None else 0,
+                                    currency is None and not any(value.reported for value in members)))
     return tuple(totals)
 
 
 def wealth_by_institution(accounts: tuple[Account, ...], overview: Overview,
-                          depot_totals: dict[str, tuple[DepotMetricTotal, ...]]) -> WealthByInstitution:
+                          depot_totals: dict[str, tuple[DepotMetricTotal, ...]],
+                          calculated: dict[str, dict[str, int]] | None = None) -> WealthByInstitution:
     """Aktive Konten nach Bankinstitut; Geldkonten aus ``overview`` (je Währungszeile), Depots aus ``depot_totals``
     (Kurswert je Währung, Schlüssel = Depot-ID). Ein Depot ohne Bestand trägt nichts bei; ein Depot mit Bestand, aber
-    ohne Kurswert, ist unbekannt. Ein Geldkonto ohne Stand im Index ist unbekannt in seiner Kontowährung."""
+    ohne Kurswert, ist unbekannt. ``calculated`` (Depot-ID → Währung → Anzahl) nennt berechnete Kurswerte in
+    ``depot_totals``. Ein Geldkonto ohne Stand im Index ist unbekannt in seiner Kontowährung."""
     cash_lines: dict[str, list] = {}
     for line in overview.lines:
         if line.instrument_id is None:
@@ -90,8 +99,11 @@ def wealth_by_institution(accounts: tuple[Account, ...], overview: Overview,
             values = (tuple(AccountValue(account.account_id, "cash", line.currency, line.value) for line in lines)
                       or (AccountValue(account.account_id, "cash", account.currency, None),))
         else:
+            counts = (calculated or {}).get(account.account_id, {})
             values = tuple(AccountValue(account.account_id, "position", total.currency,
-                                        total.amount if total.completeness == "complete" else None)
+                                        total.amount if total.completeness == "complete" else None,
+                                        counts.get(total.currency, 0) if total.currency else 0,
+                                        total.completeness != "not_reported")
                            for total in depot_totals.get(account.account_id, ()) if total.metric == "market_value")
         institution = (account.institution or "").strip() or NO_INSTITUTION
         by_institution.setdefault(institution, []).append(InstitutionAccount(account, values))

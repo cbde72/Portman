@@ -29,7 +29,7 @@
 - Konten dürfen umbenannt werden. Hard-Delete nur, wenn keine Buchungen, Eröffnungsbestände, Reportbestände oder anderen fachlichen Verknüpfungen existieren; bei verwendeten Konten bleibt Deaktivieren die nicht-destruktive Alternative.
 - Eine wirtschaftliche Bewegung einmal erfassen; mehrere Belege dürfen sie ergänzen.
 - Geldkonten: Geldpositionen bestimmen den Bestand. Gebühren-/Steuerdetails nicht doppelt zählen.
-- Depots: Der bestätigte Finanzreport ist der belegte Bestand am Reportstichtag (Bewegungen am Stichtag zählen zum Report). Danach Fortschreibung mit Stückbewegungen, als „berechnet“ gekennzeichnet. Beim nächsten Report Abweichung je Position zeigen; keine Korrekturbuchung. Ohne Report gelten nur die Stückbewegungen.
+- Depots: Der bestätigte Finanzreport ist der belegte Bestand am Reportstichtag (Bewegungen am Stichtag zählen zum Report, außer der Beleg nennt einen späteren Depotbuchungstag). Danach Fortschreibung mit Stückbewegungen, als „berechnet“ gekennzeichnet. Beim nächsten Report Abweichung je Position zeigen; keine Korrekturbuchung. Ohne Report gelten nur die Stückbewegungen.
 - Exakte Dezimalwerte; keine Floats für Buchhaltung. Fehlend ist unbekannt, nicht null.
 - Originaltext, Referenzen und Belegherkunft erhalten; alle Buchungen durchsuchbar.
 - Jeder Import einzeln, als Auswahl oder insgesamt rücknehmbar; unabhängige manuelle Änderungen erhalten.

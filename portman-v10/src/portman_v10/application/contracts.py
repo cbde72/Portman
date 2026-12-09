@@ -1761,6 +1761,38 @@ class DepotHolding:
     document_entry_price: RationalAmount | None = None
     document_entry_price_currency: str | None = None
     entry_price_difference: RationalAmount | None = None
+    # Nutzerauftrag 8. Dezember 2026: Report ohne G/V und ohne Kaufwert (z. B. FNZ) → Wertentwicklung aus Buchungen zum
+    # Reportstichtag: Kurswert laut Report minus FIFO-Einstand (ohne Gebühren) der Tranchen, die genau die Reportmenge
+    # decken; Rendite = G/V ÷ Einstand. None, wenn nicht vergleichbar (Einstand unbekannt, Tranchen decken die
+    # Reportmenge nicht, Währung abweichend, Kurswert fehlt).
+    calculated_purchase_value: RationalAmount | None = None
+    calculated_gain_loss: RationalAmount | None = None
+    calculated_return_ratio: RationalAmount | None = None
+    calculated_value_currency: str | None = None
+    # Nutzerauftrag 8. Dezember 2026: Position ohne Report (z. B. Krypto) → letzter bekannter Kurs = gedruckter Kurs der
+    # letzten Kauf-/Verkaufsabrechnung bis zum Stichtag; Kurswert = aktueller Bestand × diesen Kurs. Kein Bankwert.
+    # None, wenn die letzte Abrechnung keinen eindeutigen Kurs nennt oder der Bestand unbekannt ist.
+    last_trade_price: RationalAmount | None = None
+    last_trade_price_currency: str | None = None
+    last_trade_price_date: date | None = None
+    last_trade_event_id: str | None = None
+    calculated_market_value: RationalAmount | None = None
+    # Nutzerentscheidung 8. Dezember 2026 („Kurse abrufen“): letzter gespeicherter Schlusskurs der Kurs-API (Quelle
+    # ``kurs-api:…``). Ist er neuer als Report-Kursdatum, Reportstichtag und letzte Abrechnung, bewertet er die Position:
+    # api_market_value = aktueller Bestand × Kurs ÷ EZB-Kurs (EUR je Fremdwährung des Kurstags), in EUR; Kaufwert laut
+    # Report bei unveränderter Stückzahl, sonst aus Buchungen (FIFO-Einstand ohne Gebühren); api_gain_loss = Differenz.
+    # Berechnet, kein Bankwert. api_market_value None, wenn Bestand oder EZB-Kurs fehlt oder der Kurs nicht neuer ist.
+    api_price: RationalAmount | None = None
+    api_price_currency: str | None = None
+    api_price_date: date | None = None
+    api_price_source: str | None = None
+    api_fx_rate: RationalAmount | None = None
+    api_market_value: RationalAmount | None = None
+    api_purchase_value: RationalAmount | None = None
+    api_purchase_source: Literal["reported", "calculated"] | None = None
+    api_gain_loss: RationalAmount | None = None
+    api_return_ratio: RationalAmount | None = None
+    api_value_currency: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1787,6 +1819,18 @@ class CombinedDepotHolding:
     entry_price_currency: str | None
     entry_price_source: Literal["reported", "calculated"] | None
     security_wkn: str | None
+    # Kurs-API (8. Dezember 2026): Summen nur, wenn jede Teilposition API-bewertet ist; Kurs der ersten Teilposition.
+    api_price: RationalAmount | None = None
+    api_price_currency: str | None = None
+    api_price_date: date | None = None
+    api_price_source: str | None = None
+    api_fx_rate: RationalAmount | None = None
+    api_market_value: RationalAmount | None = None
+    api_purchase_value: RationalAmount | None = None
+    api_purchase_source: Literal["reported", "calculated"] | None = None
+    api_gain_loss: RationalAmount | None = None
+    api_return_ratio: RationalAmount | None = None
+    api_value_currency: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1821,6 +1865,12 @@ class DepotHoldings:
     report_history: tuple["DepotReportReconciliation", ...] = ()
     totals: tuple[DepotMetricTotal, ...] = ()
     returns: tuple[DepotReturnTotal, ...] = ()
+    # Nutzerentscheidung 8. Dezember 2026: Summen mit berechneten Werten an Stelle fehlender Reportwerte (Kurswert der
+    # letzten Abrechnung, Kaufwert und Wertentwicklung aus Buchungen). None = nicht geliefert; ``calculated_counts`` je
+    # (Kennzahl, Währung, Anzahl berechneter Werte). ``totals``/``returns`` bleiben die reinen Reportsummen.
+    totals_with_calculated: tuple[DepotMetricTotal, ...] | None = None
+    returns_with_calculated: tuple[DepotReturnTotal, ...] | None = None
+    calculated_counts: tuple[tuple[str, str, int], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1940,6 +1990,8 @@ class InstrumentActivity:
     instrument_id: str | None = None  # Wertpapier der Stückbewegung bzw. Zuordnung
     unit_price_currency: str | None = None
     unit_price_source: Literal["printed", "calculated"] | None = None
+    # Herkunft von ``amount``: Geldposition oder (ohne Geldposition) gedruckter Zahlungsbetrag des Belegs (FNZ, 8.12.2026).
+    amount_source: Literal["cash", "printed"] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2089,6 +2141,14 @@ class BalanceHistoryPoint:
     currency: str | None
     instrument_id: str | None
     completeness: Literal["complete", "incomplete", "unknown"]
+    # Ursache des Änderungstags (Nutzerauftrag 8. Dezember 2026): Vorgangsarten der an diesem Tag wirksamen Positionen
+    # (Reihenfolge der Buchung), Eröffnungsbestand, belegter Depotreport am Stichtag; nur Anzeige.
+    event_kinds: tuple[str, ...] = ()
+    opening: bool = False
+    report: bool = False
+    # Nur Stückreihen: „report“ = Reportbestand am Stichtag, „calculated“ = nach einem Report mit Stückbewegungen
+    # fortgeschrieben, „movements“ = ohne vorherigen Report nur aus Stückbewegungen.
+    basis: Literal["report", "calculated", "movements"] | None = None
 
 
 @dataclass(frozen=True, slots=True)

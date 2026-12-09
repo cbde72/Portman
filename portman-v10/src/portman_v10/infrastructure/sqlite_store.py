@@ -44,7 +44,7 @@ from portman_v10.application.contracts import (
     RecurringSuggestion,
     AuditChange, AuditPage, ChangeFeedItem, ChangeFeedPage,
 )
-from portman_v10.application.depot_totals import depot_metric_totals, depot_return_totals
+from portman_v10.application.depot_totals import holdings_totals
 from portman_v10.application.exporting import BALANCE_FIELDS, TRANSACTION_FIELDS, export_cursor, render_export_page
 from portman_v10.application.recurring import CashOccurrence, detect_recurring
 
@@ -69,7 +69,18 @@ def _financial_component_type(item, component) -> str | None:
     if (component.category == "trade_detail" and component.kind == "gross_amount"
             and item.kind in _INCOME_EVENT_KINDS):
         return "gross"
+    if _is_printed_settlement(item, component):
+        return "trade_value"
     return None
+
+
+def _is_printed_settlement(item, component) -> bool:
+    """Nutzerauftrag 8. Dezember 2026: Der gedruckte Zahlungsbetrag einer FNZ-Abrechnung wird gespeichert, weil diese
+    Vorgänge keine V10-Geldposition haben (VL-Kauf per Überweisung, Wiederanlage, Verkauf nur als Stückabgang); die
+    Aktivitätenliste zeigt ihn als Betrag „laut Beleg“. Er ist kein Kontobestand und geht in keine Summe ein."""
+    return (component.category == "trade_detail" and component.kind == "settlement_amount"
+            and component.amount is not None and bool(component.currency)
+            and (item.plugin_id, item.handler_id) in _FNZ_TRANSACTION_HANDLERS)
 
 
 _INCOME_DOCUMENT_KEYS = frozenset({
@@ -845,7 +856,8 @@ class SQLiteStore:
                 "SELECT o.effective_date,p.amount_decimal,p.quantity_decimal FROM opening_entries o JOIN positions p ON p.position_id=o.position_id "
                 "WHERE p.account_id=? AND ((? IS NOT NULL AND p.currency=?) OR (? IS NOT NULL AND p.instrument_id=?)) ORDER BY o.effective_date", params).fetchall()
             positions = connection.execute(
-                "SELECT p.effective_date,p.amount_decimal,p.quantity_decimal,e.completeness,e.event_id FROM positions p JOIN events e ON e.event_id=p.event_id "
+                "SELECT p.effective_date,p.amount_decimal,p.quantity_decimal," + SQLiteStore._depot_booked_column(connection)
+                + ",e.completeness,e.event_id FROM positions p JOIN events e ON e.event_id=p.event_id "
                 "LEFT JOIN opening_entries o ON o.event_id=e.event_id WHERE p.account_id=? AND o.event_id IS NULL "
                 "AND ((? IS NOT NULL AND p.currency=?) OR (? IS NOT NULL AND p.instrument_id=?)) ORDER BY p.effective_date,p.position_id", params).fetchall()
             resets = connection.execute("SELECT effective_date,residual_quantity FROM corporate_action_resets WHERE account_id=? AND instrument_id=? ORDER BY effective_date", (account_id,instrument_id)).fetchall() if instrument_id else ()
@@ -887,7 +899,10 @@ class SQLiteStore:
                 if report_rows:
                     report_quantities = {row["quantity_decimal"] for row in report_rows}
                     if len(report_quantities) == 1:
-                        running, known, complete = next(iter(report_quantities)), True, True
+                        # Wie _refresh_balance_index_assets (4.81): nach dem Stichtag gebuchte Stücke zählen zusätzlich.
+                        running = sum_decimal_text([next(iter(report_quantities)),
+                                                    *SQLiteStore._late_booked_values(SQLiteStore._late_booked_rows(positions), day)])
+                        known, complete = True, True
                     else:
                         running, known, complete = "0", False, False
                 expected[(account_id, asset_key, day)] = (running if known else None, None, ("complete" if complete else "incomplete") if known else "unknown")
@@ -2380,6 +2395,106 @@ class SQLiteStore:
                     bump("Steuerbeträge ergänzt")
                 touched.add(event_id)
 
+    @staticmethod
+    def _reparse_add_printed_settlement(connection, import_id, document_id, item, now, bump, touched) -> None:
+        """Nutzerauftrag 8. Dezember 2026: gedruckten FNZ-Zahlungsbetrag (``_is_printed_settlement``) an schon gebuchten
+        Vorgängen nachtragen, wenn er dort fehlt. Vorhandene Werte bleiben; Herkunft = ursprünglicher Import."""
+        settlements = [component for component in item.components if _is_printed_settlement(item, component)]
+        if len(settlements) != 1:
+            return
+        component = settlements[0]
+        amount = canonical_decimal(component.amount.text)
+        # Zuordnung wie beim Tranchen-Nachtrag über die Belegstelle (FNZ-Buchungen tragen keine Fundstellen-Verknüpfung).
+        event_ids = [row[0] for row in connection.execute(
+            "SELECT ed.event_id FROM event_documents ed JOIN events e ON e.event_id=ed.event_id "
+            "WHERE ed.document_id=? AND ed.page_or_entry=? AND e.kind=?", (document_id, item.candidate_id, item.kind))]
+        for event_id in event_ids:
+            stored = connection.execute(
+                "SELECT amount_decimal,currency FROM event_components WHERE event_id=? AND component_type='trade_value' "
+                "AND component_subtype='settlement_amount'", (event_id,)).fetchall()
+            if stored:
+                if [(row["amount_decimal"], row["currency"]) for row in stored] != [(amount, component.currency)]:
+                    bump("abweichender bekannter Zahlungsbetrag (unverändert)")
+                continue
+            component_id = uuid4().hex
+            connection.execute(
+                "INSERT INTO event_components(component_id,event_id,component_type,amount_decimal,currency,component_subtype,source_evidence_ids_json) "
+                "VALUES(?,?,'trade_value',?,?,'settlement_amount',?)",
+                (component_id, event_id, amount, component.currency,
+                 json.dumps(tuple(getattr(component, "source_evidence_ids", ())))))
+            connection.execute(
+                "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) "
+                "VALUES(?,?,?,?,'import','event',?,'create',?,?)",
+                (uuid4().hex, import_id, event_id, document_id, f"component:{component_id}", f"{amount}|{component.currency}", now))
+            bump("Zahlungsbeträge laut Beleg ergänzt")
+            touched.add(event_id)
+
+    @staticmethod
+    def _reparse_add_printed_price(connection, import_id, document_id, item, now, bump, touched) -> None:
+        """Nutzerauftrag 8. Dezember 2026: gedruckten Kurs (``trade_detail``/``price``) an schon gebuchten Käufen und
+        Verkäufen nachtragen, wenn er dort fehlt (z. B. Baader-Kontoauszug „Krypto Kauf … Kurs EUR …“, importiert vor
+        dem Speichern des Kurses). Er bewertet Positionen ohne Report (letzter Abrechnungskurs). Vorhandene Werte bleiben."""
+        prices = [component for component in item.components
+                  if component.category == "trade_detail" and component.kind == "price"
+                  and component.amount is not None and component.currency]
+        if len(prices) != 1:
+            return
+        component = prices[0]
+        amount = canonical_decimal(component.amount.text)
+        event_ids = [row[0] for row in connection.execute(
+            "SELECT DISTINCT ed.event_id FROM event_documents ed JOIN events e ON e.event_id=ed.event_id "
+            "WHERE ed.document_id=? AND ed.page_or_entry=? AND e.kind IN ('BUY','SELL')", (document_id, item.candidate_id))]
+        for event_id in event_ids:
+            stored = connection.execute(
+                "SELECT amount_decimal,currency FROM event_components WHERE event_id=? AND component_type='trade_value' "
+                "AND component_subtype='price'", (event_id,)).fetchall()
+            if stored:
+                known = {(canonical_decimal(row["amount_decimal"]), row["currency"]) for row in stored}
+                if known != {(amount, component.currency)}:
+                    bump("abweichender bekannter Kurs (unverändert)")
+                continue
+            component_id = uuid4().hex
+            connection.execute(
+                "INSERT INTO event_components(component_id,event_id,component_type,amount_decimal,currency,component_subtype,source_evidence_ids_json) "
+                "VALUES(?,?,'trade_value',?,?,'price',?)",
+                (component_id, event_id, amount, component.currency,
+                 json.dumps(tuple(getattr(component, "source_evidence_ids", ())))))
+            connection.execute(
+                "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) "
+                "VALUES(?,?,?,?,'import','event',?,'create',?,?)",
+                (uuid4().hex, import_id, event_id, document_id, f"component:{component_id}", f"{amount}|{component.currency}", now))
+            bump("Kurse laut Beleg ergänzt")
+            touched.add(event_id)
+
+    @staticmethod
+    def _reparse_add_depot_booking_date(connection, document_id, item, bump, touched, assets) -> None:
+        """Auftrag 4.81: Depotbuchungstag laut Beleg an schon gebuchten Stückpositionen nachtragen, wenn er fehlt.
+        Zuordnung über die Belegstelle und die gleiche Stückzahl; ein vorhandener Wert bleibt."""
+        movements = [movement for movement in item.movements
+                     if movement.movement_type == "quantity" and movement.booking_date is not None and movement.amount is not None]
+        if not movements:
+            return
+        event_ids = [row[0] for row in connection.execute(
+            "SELECT ed.event_id FROM event_documents ed JOIN events e ON e.event_id=ed.event_id "
+            "WHERE ed.document_id=? AND ed.page_or_entry=? AND e.kind=?", (document_id, item.candidate_id, item.kind))]
+        for event_id in event_ids:
+            for movement in movements:
+                rows = connection.execute(
+                    "SELECT position_id,account_id,instrument_id,depot_booked_on FROM positions WHERE event_id=? "
+                    "AND instrument_id IS NOT NULL AND quantity_decimal=?",
+                    (event_id, canonical_decimal(movement.amount.text))).fetchall()
+                if len(rows) != 1:
+                    continue
+                booked = movement.booking_date.isoformat()
+                if rows[0]["depot_booked_on"] is not None:
+                    if rows[0]["depot_booked_on"] != booked:
+                        bump("abweichender bekannter Depotbuchungstag (unverändert)")
+                    continue
+                connection.execute("UPDATE positions SET depot_booked_on=? WHERE position_id=?", (booked, rows[0]["position_id"]))
+                bump("Depotbuchungstage ergänzt")
+                touched.add(event_id)
+                assets.add((rows[0]["account_id"], f"INSTRUMENT:{rows[0]['instrument_id']}", None, rows[0]["instrument_id"]))
+
     def enrich_document_from_reparse(self, import_id: str, document_id: str, items) -> dict:
         """Ergänzt aus einem neu geparsten Beleg nur, was bisher unbekannt war; Herkunft = ursprünglicher Import.
 
@@ -2398,8 +2513,12 @@ class SQLiteStore:
         corrections = []
         with self.transaction() as connection:
             touched = set()
+            booked_assets = set()
             for item in items:
                 self._reparse_add_tax_components(connection, import_id, document_id, item, now, bump, touched)
+                self._reparse_add_printed_settlement(connection, import_id, document_id, item, now, bump, touched)
+                self._reparse_add_printed_price(connection, import_id, document_id, item, now, bump, touched)
+                self._reparse_add_depot_booking_date(connection, document_id, item, bump, touched, booked_assets)
                 # 4.46: Vorabpauschale, die beim ursprünglichen Import noch nicht als Steuerinformation gespeichert wurde
                 # (z. B. ING vor Parser 0.25.0), mit der Herkunft dieses Imports nachtragen.
                 if (self._is_advance_tax_notice(item) and self._advance_tax_notice_ready(item)
@@ -2521,9 +2640,13 @@ class SQLiteStore:
             added_wkns = self._record_instrument_wkns(connection, import_id, tuple(items), now, document_id)
             if added_wkns:
                 bump("WKN aus Beleg nachgetragen", added_wkns)
+            report_prices = self._reparse_fill_report_price(connection, document_id, items)
+            if report_prices:
+                bump("Kurs im Depotstand nachgetragen", report_prices)
             price_currencies = self._reparse_fill_report_price_currency(connection, document_id, items)
             if price_currencies:
                 bump("Kurswährung im Depotstand nachgetragen", price_currencies)
+            price_currencies += report_prices
             if (added_wkns or price_currencies) and not touched:
                 self._bump_metadata_revision(connection)
             if touched:
@@ -2533,12 +2656,52 @@ class SQLiteStore:
                 for event_id in sorted(touched):
                     connection.execute("INSERT INTO change_feed(data_revision,entity_type,entity_id,source_import_id) VALUES(?, 'transaction', ?, ?)",
                                        (revision, event_id, import_id))
+                if booked_assets:
+                    # 4.81: Der Depotbuchungstag ändert den Reportabgleich und den Bestand am Stichtag.
+                    self._refresh_balance_index_assets(connection, booked_assets, revision)
                 for event_id, component_id, previous, amount in corrections:
                     self._record_manual_change(connection, revision, "event_component", component_id, "update",
                                                {"event_id": event_id, "taxable_amount": previous, "document_id": document_id},
                                                {"event_id": event_id, "taxable_amount": amount, "document_id": document_id,
                                                 "source": "reparse_correction"})
         return counts
+
+    @staticmethod
+    def _reparse_fill_report_price(connection, document_id, items) -> int:
+        """Kurs einer gespeicherten Reportposition nachtragen, wenn er bisher fehlte (ältere Parserstände lasen
+        Fremdwährungskurse nicht). Nur bei gleicher Reportposition, gleicher Stückzahl und gleichem oder fehlendem
+        Kursdatum; ein vorhandener Kurs bleibt unverändert."""
+        filled = 0
+        for item in items:
+            snapshot = getattr(item, "report_snapshot", None)
+            if snapshot is None:
+                continue
+            reports = "(SELECT report_id FROM depot_report_snapshots WHERE document_id=? AND parser_snapshot_id=?)"
+            for position in snapshot.positions:
+                if position.price is None or not position.price_currency:
+                    continue
+                price = SQLiteStore._decimal(position.price)
+                price_date = position.price_date.isoformat() if position.price_date else None
+                values = (price, position.price_currency, price_date)
+                condition = ("price_decimal IS NULL AND (price_currency IS NULL OR price_currency=?) "
+                             "AND (price_date IS NULL OR price_date=?) AND quantity_decimal=? COLLATE PORTMAN_DECIMAL ")
+                common = (position.price_currency, price_date, position.quantity.text)
+                if position.parser_position_id:
+                    changed = connection.execute(
+                        "UPDATE depot_report_positions SET price_decimal=?,price_currency=?,price_date=COALESCE(price_date,?) "
+                        f"WHERE {condition} AND parser_position_id=? AND report_id IN {reports}",
+                        (*values, *common, position.parser_position_id, document_id, snapshot.snapshot_id)).rowcount
+                    if changed:
+                        filled += changed
+                        continue
+                if position.instrument_id:
+                    filled += connection.execute(
+                        "UPDATE depot_report_positions SET price_decimal=?,price_currency=?,price_date=COALESCE(price_date,?) "
+                        f"WHERE {condition} AND parser_position_id IS NULL AND instrument_id=? AND report_id IN {reports} "
+                        "AND (SELECT count(*) FROM depot_report_positions other WHERE other.report_id=depot_report_positions.report_id "
+                        "AND other.instrument_id=depot_report_positions.instrument_id)=1",
+                        (*values, *common, position.instrument_id, document_id, snapshot.snapshot_id)).rowcount
+        return filled
 
     @staticmethod
     def _reparse_fill_report_price_currency(connection, document_id, items) -> int:
@@ -4113,6 +4276,12 @@ class SQLiteStore:
         )
         return replace(item, instrument_ids=(instrument_id,), instrument_resolution="existing"), (instrument_id,)
 
+    @staticmethod
+    def _depot_booked_on(movement) -> str | None:
+        """4.81: Depotbuchungstag einer Stückbewegung laut Beleg (Vorschau: booking_date der Stückbewegung)."""
+        booked = getattr(movement, "booking_date", None)
+        return booked.isoformat() if movement.movement_type == "quantity" and booked is not None else None
+
     def _insert_import_event(self, connection, item, event_id, import_id, now, reference, context, import_row, automatic_notice=None):
         dates = {date.meaning: date.value for date in item.dates}
         dates.update({"event_date": next((movement.date for movement in item.movements if movement.date), None)})
@@ -4148,11 +4317,12 @@ class SQLiteStore:
             if movement.account_id is None or movement.date is None or movement.amount is None:
                 raise ValueError("Unvollständige Bewegung trotz Übernahmefreigabe")
             position_id = uuid4().hex
-            connection.execute("INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date) VALUES (?,?,?,?,?,?,?,?)",
+            connection.execute("INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date,depot_booked_on) VALUES (?,?,?,?,?,?,?,?,?)",
                                (position_id, event_id, movement.account_id, movement.currency if movement.movement_type == "cash" else None,
                                 self._decimal(movement.amount) if movement.movement_type == "cash" else None,
                                 movement.instrument_id if movement.movement_type == "quantity" else None,
-                                self._decimal(movement.amount) if movement.movement_type == "quantity" else None, movement.date.isoformat()))
+                                self._decimal(movement.amount) if movement.movement_type == "quantity" else None, movement.date.isoformat(),
+                                self._depot_booked_on(movement)))
             signature = {"account_id": movement.account_id, "currency": movement.currency if movement.movement_type == "cash" else None,
                          "amount": self._decimal(movement.amount) if movement.movement_type == "cash" else None,
                          "instrument_id": movement.instrument_id if movement.movement_type == "quantity" else None,
@@ -6534,8 +6704,9 @@ class SQLiteStore:
                 event_changed = True
                 continue
             position_id = uuid4().hex
-            connection.execute("INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date) VALUES(?,?,?,?,?,?,?,?)",
-                               (position_id, event_id, account_id, signature[1], signature[2], signature[3], signature[4], signature[5]))
+            connection.execute("INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date,depot_booked_on) VALUES(?,?,?,?,?,?,?,?,?)",
+                               (position_id, event_id, account_id, signature[1], signature[2], signature[3], signature[4], signature[5],
+                                self._depot_booked_on(movement)))
             if ((item.plugin_id, item.handler_id, item.kind) in _PURCHASE_LOT_KEYS
                     and movement.movement_type == "quantity" and movement.instrument_id
                     and compare_decimal_text(movement.amount.text, "0") > 0):
@@ -6911,15 +7082,40 @@ class SQLiteStore:
                 connection, {(depot, f"INSTRUMENT:{instrument}", None, instrument) for depot, instrument in changed}, revision)
 
     @staticmethod
+    def _late_booked_rows(rows) -> tuple:
+        """4.81: Stückpositionen, deren Depotbuchungstag laut Beleg nach dem Handelstag liegt: (Handelstag, Buchungstag, Stück)."""
+        return tuple((row["effective_date"], row["depot_booked_on"], row["quantity_decimal"]) for row in rows
+                     if row["depot_booked_on"] and row["quantity_decimal"] is not None
+                     and row["depot_booked_on"] > row["effective_date"])
+
+    @staticmethod
+    def _depot_booked_column(connection) -> str:
+        """Ältere Schemastände (vor Migration 0064) kennen keinen Depotbuchungstag: dann unbekannt."""
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(positions)")}
+        return "p.depot_booked_on" if "depot_booked_on" in columns else "NULL AS depot_booked_on"
+
+    @staticmethod
+    def _negated_decimal(text: str) -> str:
+        value = canonical_decimal(text)
+        return value[1:] if value.startswith("-") else value if value == "0" else "-" + value
+
+    @staticmethod
+    def _late_booked_values(late_rows, report_day: str) -> list[str]:
+        """Stück, die am Reportstichtag gehandelt, aber erst danach im Depot gebucht sind (im Report nicht enthalten)."""
+        return [quantity for traded, booked, quantity in late_rows if traded <= report_day < booked]
+
+    @staticmethod
     def _refresh_balance_index_assets(connection, touched, revision):
         """Baut nur berührte Konten-/Währungs- oder Konten-/Instrumentreihen aus der Buchungsquelle neu."""
         # Ältere Schemastände (Migrationen vor 0049) kennen noch keine Buchungsarten je Geldposition.
         has_cash_types = connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='position_cash_types'").fetchone() is not None
+        booked_column = SQLiteStore._depot_booked_column(connection)
         for account_id, asset_key, currency, instrument_id in touched:
             opening_rows = connection.execute("SELECT o.effective_date,p.amount_decimal,p.quantity_decimal FROM opening_entries o JOIN positions p ON p.position_id=o.position_id WHERE p.account_id=? AND ((? IS NOT NULL AND p.currency=?) OR (? IS NOT NULL AND p.instrument_id=?)) ORDER BY o.effective_date", (account_id, currency, currency, instrument_id, instrument_id)).fetchall()
-            rows = connection.execute("SELECT p.effective_date,p.amount_decimal,p.quantity_decimal,e.completeness,e.event_id FROM positions p JOIN events e ON e.event_id=p.event_id LEFT JOIN opening_entries o ON o.event_id=e.event_id WHERE p.account_id=? AND o.event_id IS NULL AND ((? IS NOT NULL AND p.currency=?) OR (? IS NOT NULL AND p.instrument_id=?)) ORDER BY p.effective_date,p.position_id", (account_id, currency, currency, instrument_id, instrument_id)).fetchall()
+            rows = connection.execute("SELECT p.effective_date,p.amount_decimal,p.quantity_decimal," + booked_column + ",e.completeness,e.event_id FROM positions p JOIN events e ON e.event_id=p.event_id LEFT JOIN opening_entries o ON o.event_id=e.event_id WHERE p.account_id=? AND o.event_id IS NULL AND ((? IS NOT NULL AND p.currency=?) OR (? IS NOT NULL AND p.instrument_id=?)) ORDER BY p.effective_date,p.position_id", (account_id, currency, currency, instrument_id, instrument_id)).fetchall()
             resets = connection.execute("SELECT effective_date,residual_quantity FROM corporate_action_resets WHERE account_id=? AND instrument_id=? ORDER BY effective_date", (account_id, instrument_id)).fetchall() if instrument_id else ()
+            late_booked = SQLiteStore._late_booked_rows(rows) if instrument_id else ()
             unknown_purchase_days = {row["effective_date"] for row in connection.execute(
                 "SELECT effective_date FROM (" + _UNKNOWN_QUANTITY_PURCHASE_SQL.format(where="") + ") "
                 "WHERE depot_account_id=? AND instrument_id=?", (account_id, instrument_id))} if instrument_id and has_cash_types else set()
@@ -6986,7 +7182,11 @@ class SQLiteStore:
                     # wird nur gegen den erwarteten Bestand abgeglichen.
                     governing = [row for row in report_rows if not row["is_export"]] or report_rows
                     report_quantities = {row["quantity_decimal"] for row in governing}
-                    expected_quantity = running if has_prior_report and known and complete else None
+                    # Auftrag 4.81: Stücke mit Handelstag bis zum Stichtag, die die Bank erst danach im Depot bucht, enthält
+                    # der Report noch nicht – Abgleich ohne sie, danach zählen sie zusätzlich zum Reportbestand.
+                    late_values = SQLiteStore._late_booked_values(late_booked, day)
+                    expected_quantity = (sum_decimal_text([running, *(SQLiteStore._negated_decimal(value) for value in late_values)])
+                                         if has_prior_report and known and complete else None)
                     # Nutzerentscheidung 28. November 2026: Ein CSV-Export, der exakt den Bestand vor den Bewegungen des
                     # Stichtags zeigt, wurde vor diesen Buchungen gezogen – Abgleich gegen diesen Stand, und der Bestand
                     # läuft einschließlich der Tagesbewegungen weiter.
@@ -7017,7 +7217,7 @@ class SQLiteStore:
                     if before_day_export:
                         has_prior_report = True  # running (inkl. Tagesbewegungen), known und complete bleiben
                     elif len(report_quantities) == 1:
-                        running, known, complete = next(iter(report_quantities)), True, True
+                        running, known, complete = sum_decimal_text([next(iter(report_quantities)), *late_values]), True, True
                         has_prior_report = True
                     else:
                         running, known, complete = "0", False, False
@@ -8375,6 +8575,43 @@ class SQLiteStore:
         return row is not None and row[0] == "crypto"
 
     @staticmethod
+    def _calculated_performance(connection, account_id: str, instrument_id: str, report_day: date,
+                                report_quantity: RationalAmount | None, market_text: str | None, market_currency: str | None):
+        """Wertentwicklung aus Buchungen zum Reportstichtag (Nutzerauftrag 8. Dezember 2026): (Einstand, G/V, Rendite,
+        Währung) oder None. Einstand = FIFO-Restkosten der Tranchen, die genau die Reportmenge decken."""
+        if market_text is None or not market_currency or report_quantity is None or report_quantity.numerator <= 0:
+            return None
+        cost, currency, status = SQLiteStore._fifo_cost_basis(
+            connection, account_id, instrument_id, report_day, report_quantity)[:3]
+        if status != "known" or cost is None or currency != market_currency or cost.numerator <= 0:
+            return None
+        gain = RationalAmount.from_decimal(market_text) - cost
+        return cost, gain, gain / cost, currency
+
+    @staticmethod
+    def _last_trade_price(connection, account_id: str, instrument_id: str, as_of: date):
+        """Gedruckter Kurs der letzten Kauf-/Verkaufsabrechnung bis ``as_of`` (Nutzerauftrag 8. Dezember 2026):
+        (Kurs, Währung, Handelstag, event_id) oder None. Nennt die letzte Abrechnung keinen eindeutigen Kurs (z. B. nur
+        aus dem Kontoauszug gebucht), bleibt der Kurs unbekannt; ein älterer Kurs wird nicht fortgeschrieben."""
+        row = connection.execute(
+            "SELECT e.event_id,p.effective_date FROM positions p JOIN events e ON e.event_id=p.event_id "
+            "WHERE p.account_id=? AND p.instrument_id=? AND p.effective_date<=? AND e.kind IN ('BUY','SELL') "
+            "ORDER BY p.effective_date DESC,e.booking_date DESC,e.event_id DESC LIMIT 1",
+            (account_id, instrument_id, as_of.isoformat())).fetchone()
+        if row is None:
+            return None
+        prices = {(item[0], item[1]) for item in connection.execute(
+            "SELECT amount_decimal,currency FROM event_components WHERE event_id=? AND component_type='trade_value' "
+            "AND component_subtype='price' AND amount_decimal IS NOT NULL AND currency IS NOT NULL", (row["event_id"],))}
+        if len(prices) != 1:
+            return None
+        price, currency = next(iter(prices))
+        value = RationalAmount.from_decimal(price)
+        if value.numerator <= 0:
+            return None
+        return value, currency, date.fromisoformat(row["effective_date"]), row["event_id"]
+
+    @staticmethod
     def _fifo_entry_price(cost_basis, cost_currency, cost_status, quantity):
         """Kaufkurs je Stück aus dem FIFO-Einstand (exakt, rational); nur bei bekanntem Einstand und Bestand ≠ 0.
 
@@ -8384,8 +8621,13 @@ class SQLiteStore:
         return cost_basis / quantity, cost_currency
 
     @staticmethod
-    def _fifo_cost_basis(connection: sqlite3.Connection, account_id: str, instrument_id: str, as_of: date):
-        """Summiert bekannte Restkosten der Lots; unbekannte Lots/Aktionen ergeben keinen Teilwert."""
+    def _fifo_cost_basis(connection: sqlite3.Connection, account_id: str, instrument_id: str, as_of: date,
+                         report_quantity: RationalAmount | None = None):
+        """Summiert bekannte Restkosten der Lots; unbekannte Lots/Aktionen ergeben keinen Teilwert.
+
+        Mit report_quantity gilt as_of als Reportstichtag (Nutzerauftrag 8. Dezember 2026, Wertentwicklung aus
+        Buchungen): Stückbewegungen, die bis zum Stichtag gehandelt, aber erst danach im Depot gebucht sind, zählen
+        nicht (Variante A); „known“ nur, wenn die Resttranchen genau die Reportmenge decken."""
         if connection.execute(
             "SELECT 1 FROM corporate_action_resets r JOIN events e ON e.event_id=r.event_id "
             "WHERE r.account_id=? AND r.instrument_id=? AND r.effective_date<=? "
@@ -8393,8 +8635,12 @@ class SQLiteStore:
             (account_id, instrument_id, as_of.isoformat()),
         ).fetchone():
             return None, None, "unknown", None, None
+        booked_column = SQLiteStore._depot_booked_column(connection)
+        report_mode = report_quantity is not None
+        late_filter = (" AND (p.depot_booked_on IS NULL OR p.depot_booked_on<=?)"
+                       if report_mode and booked_column == "p.depot_booked_on" else "")
         rows = connection.execute(
-            "SELECT l.*,COALESCE(l.acquired_on,p.effective_date,o.effective_date,e.booking_date) AS basis_date,"
+            f"SELECT l.*,{booked_column},COALESCE(l.acquired_on,p.effective_date,o.effective_date,e.booking_date) AS basis_date,"
             "CASE WHEN e.kind IN ('DELIVERY_INBOUND','DEPOT_TRANSFER') THEN p.effective_date END AS available_from "
             "FROM acquisition_lots l LEFT JOIN positions p ON p.position_id=l.origin_position_id "
             "LEFT JOIN opening_entries o ON o.lot_id=l.lot_id LEFT JOIN events e ON e.event_id=COALESCE(p.event_id,o.event_id) "
@@ -8414,8 +8660,8 @@ class SQLiteStore:
         consumption_rows = connection.execute(
             "SELECT c.lot_id,p.account_id,portman_sum_decimal(c.quantity_decimal) AS quantity "
             "FROM lot_quantity_consumptions c JOIN positions p ON p.position_id=c.position_id "
-            f"WHERE c.lot_id IN ({marks}) AND p.effective_date<=? GROUP BY c.lot_id,p.account_id",
-            (*ids, as_of.isoformat()),
+            f"WHERE c.lot_id IN ({marks}) AND p.effective_date<=?{late_filter} GROUP BY c.lot_id,p.account_id",
+            (*ids, as_of.isoformat(), *((as_of.isoformat(),) if late_filter else ())),
         ).fetchall()
         transfers: dict[str, RationalAmount] = {}
         for item in transfer_rows:
@@ -8454,6 +8700,8 @@ class SQLiteStore:
             # Anschaffungsdatum bestimmt nur die FIFO-Reihenfolge.
             if row["available_from"] is not None and date.fromisoformat(row["available_from"]) > as_of:
                 continue
+            if report_mode and row["depot_booked_on"] and row["depot_booked_on"] > as_of.isoformat():
+                continue  # am/vor dem Stichtag gehandelt, erst danach gebucht: nicht im Report enthalten
             if row["basis_date"] is None:
                 cost_known = fee_known = False
                 included += 1
@@ -8487,7 +8735,7 @@ class SQLiteStore:
             "SELECT * FROM balance_index WHERE account_id=? AND asset_key=? AND as_of<=? ORDER BY as_of DESC LIMIT 1",
             (account_id, f"INSTRUMENT:{instrument_id}", as_of.isoformat()),
         ).fetchone()
-        known_stock = SQLiteStore._index_quantity(stock_row)
+        known_stock = report_quantity if report_mode else SQLiteStore._index_quantity(stock_row)
         if known_stock is not None and covered_quantity != known_stock:
             return None, None, "unknown", None, None
         basis = (total, currency, "known") if cost_known and currency else (None, None, "unknown")
@@ -8814,7 +9062,7 @@ class SQLiteStore:
                 for row in connection.execute(
                         f"SELECT event_id,component_type,component_subtype,amount_decimal,currency FROM event_components "
                         f"WHERE event_id IN ({marks}) AND (component_type IN ('fee','tax','gross') "
-                        f"OR (component_type='trade_value' AND component_subtype='price') "
+                        f"OR (component_type='trade_value' AND component_subtype IN ('price','settlement_amount')) "
                         f"OR (component_type='other' AND component_subtype='gross_income')) ORDER BY event_id,component_id", event_ids):
                     components[row["event_id"]].append(row)
                 attributed_instruments: dict[str, set] = {event_id: set() for event_id in event_ids}
@@ -8858,6 +9106,18 @@ class SQLiteStore:
                 cash = [value for value in positions[event_id] if value["account_kind"] == "cash" and value["currency"]]
                 cash_status, amount, currency = total_of(cash)
                 cash_accounts = {value["account_id"] for value in cash}
+                amount_source = "cash" if cash_status == "known" else None
+                if cash_status == "absent":
+                    # Nutzerauftrag 8. Dezember 2026: ohne Geldposition der gedruckte Zahlungsbetrag (FNZ), Vorzeichen wie
+                    # eine Kontobuchung (Kauf belastet, Verkauf/Ertrag schreibt gut); nur Anzeige, keine Summe.
+                    printed_settlements = {(v["amount_decimal"], v["currency"]) for v in components[event_id]
+                                           if v["component_type"] == "trade_value" and v["component_subtype"] == "settlement_amount"
+                                           and v["amount_decimal"] is not None and v["currency"]}
+                    if len(printed_settlements) == 1 and row["kind"] in {"BUY", "SELL", "DIVIDEND"}:
+                        amount, currency = next(iter(printed_settlements))
+                        if row["kind"] == "BUY" and compare_decimal_text(amount, "0") != 0:
+                            amount = canonical_decimal("-" + amount.lstrip("-"))
+                        amount_source = "printed"
                 fee_status, fees, fee_currency = total_of([value for value in components[event_id] if value["component_type"] == "fee"])
                 tax_status, taxes, tax_currency = total_of([value for value in components[event_id] if value["component_type"] == "tax"])
                 gross_status, gross, _gross_currency = total_of(
@@ -8867,7 +9127,8 @@ class SQLiteStore:
                               for value in components[event_id] if value["component_type"] == "other" and value["amount_decimal"]}
                     gross = next(iter(stated))[0] if len(stated) == 1 else None
                 printed_prices = {(v["amount_decimal"], v["currency"]) for v in components[event_id]
-                                  if v["component_type"] == "trade_value" and v["amount_decimal"] and v["currency"]}
+                                  if v["component_type"] == "trade_value" and v["component_subtype"] == "price"
+                                  and v["amount_decimal"] and v["currency"]}
                 unit_price = None
                 price_currency = None
                 price_source = None
@@ -8904,7 +9165,7 @@ class SQLiteStore:
                     ExactValue(gross) if gross is not None else None, unit_price,
                     documents.get(event_id, 0), row["completeness"],
                     instrument_id if instrument_id is not None else (next(iter(event_instruments)) if len(event_instruments) == 1 else None),
-                    price_currency, price_source))
+                    price_currency, price_source, amount_source))
             next_cursor = f"{revision}:{offset + limit}" if len(rows) > limit else None
             return InstrumentActivityPage(tuple(items), next_cursor, revision, total)
         finally:
@@ -9302,6 +9563,62 @@ class SQLiteStore:
             return None, None
         return date.fromisoformat(export_day), export
 
+    @staticmethod
+    def _with_api_prices(connection, items: list[DepotHolding], as_of: date) -> list[DepotHolding]:
+        """Bewertung mit dem letzten abgerufenen API-Schlusskurs (Nutzerentscheidung 8. Dezember 2026); siehe
+        ``DepotHolding.api_*``. Ohne gespeicherte API-Kurse bleiben die Positionen unverändert."""
+        prices = {}
+        for row in connection.execute(
+                "SELECT instrument_id,as_of,price_decimal,currency,source FROM (SELECT m.*,ROW_NUMBER() OVER("
+                "PARTITION BY instrument_id ORDER BY as_of DESC,fetched_at DESC,source) rank FROM market_prices m "
+                "WHERE source LIKE 'kurs-api:%' AND price_decimal IS NOT NULL AND as_of<=?) WHERE rank=1", (as_of.isoformat(),)):
+            prices[row["instrument_id"]] = row
+        if not prices:
+            return items
+        rates: dict[tuple[str, str], RationalAmount | None] = {}
+
+        def euro_rate(currency: str, day: str) -> RationalAmount | None:
+            if (currency, day) not in rates:
+                found = connection.execute(
+                    "SELECT rate_decimal FROM exchange_rates WHERE base_currency='EUR' AND quote_currency=? AND as_of<=? "
+                    "AND as_of>=date(?, '-7 days') ORDER BY as_of DESC, source LIMIT 1", (currency, day, day)).fetchone()
+                rates[(currency, day)] = RationalAmount.from_decimal(found[0]) if found else None
+            return rates[(currency, day)]
+
+        result = []
+        for item in items:
+            row = prices.get(item.instrument_id)
+            if row is None:
+                result.append(item)
+                continue
+            day = date.fromisoformat(row["as_of"])
+            price = RationalAmount.from_decimal(row["price_decimal"])
+            changes = {"api_price": price, "api_price_currency": row["currency"], "api_price_date": day,
+                       "api_price_source": row["source"]}
+            known_days = [value for value in (item.price_date, item.report_as_of, item.last_trade_price_date) if value]
+            quantity = item.current_quantity
+            if (not known_days or day > max(known_days)) and quantity is not None and quantity.numerator >= 0:
+                rate = RationalAmount(1) if row["currency"] == "EUR" else euro_rate(row["currency"], row["as_of"])
+                if rate is not None and rate.numerator > 0:
+                    value = quantity * price / rate
+                    purchase, purchase_source = None, None
+                    if (item.purchase_value is not None and item.purchase_value_currency == "EUR"
+                            and item.report_quantity is not None and item.report_quantity == quantity):
+                        purchase, purchase_source = RationalAmount.from_decimal(item.purchase_value.text), "reported"
+                    elif (item.calculated_purchase_value is not None and item.calculated_value_currency == "EUR"
+                            and item.report_quantity is not None and item.report_quantity == quantity):
+                        purchase, purchase_source = item.calculated_purchase_value, "calculated"
+                    elif (item.fifo_cost_status == "known" and item.fifo_cost_basis is not None
+                            and item.fifo_cost_currency == "EUR" and item.fifo_cost_basis.numerator > 0):
+                        purchase, purchase_source = item.fifo_cost_basis, "calculated"
+                    gain = value - purchase if purchase is not None else None
+                    changes.update(api_fx_rate=rate if row["currency"] != "EUR" else None, api_market_value=value,
+                                   api_purchase_value=purchase, api_purchase_source=purchase_source, api_gain_loss=gain,
+                                   api_return_ratio=gain / purchase if gain is not None else None,
+                                   api_value_currency="EUR")
+            result.append(replace(item, **changes))
+        return result
+
     def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = (), *,
                            include_history: bool = True, include_closed: bool = True) -> DepotHoldings:
         """Liefert den letzten Bankbestand je Depot/Instrument und dessen Fortschreibung aus dem Index.
@@ -9404,13 +9721,32 @@ class SQLiteStore:
                 fifo_entry = self._fifo_entry_price(fifo_cost_basis, fifo_cost_currency, fifo_cost_status, current_index)
                 if report is None:
                     status = "bookings_only" if current_index is not None else "unknown"
+                    last_trade = self._last_trade_price(connection, account_id, instrument_id, as_of)
+                    valued = calculated = None
+                    if last_trade is not None and current_index is not None and current_index.numerator >= 0:
+                        # Nutzerauftrag 8. Dezember 2026: Kurswert aus dem letzten Abrechnungskurs; Wertentwicklung gegen
+                        # den FIFO-Einstand des aktuellen Bestands (ohne Gebühren), nur bei gleicher Währung.
+                        valued = current_index * last_trade[0]
+                        if (fifo_cost_status == "known" and fifo_cost_basis is not None and fifo_cost_basis.numerator > 0
+                                and fifo_cost_currency == last_trade[1]):
+                            gain = valued - fifo_cost_basis
+                            calculated = (fifo_cost_basis, gain, gain / fifo_cost_basis, last_trade[1])
                     items.append(DepotHolding(account_id, instrument_id, as_of, None, None, current_index, status,
                                               entry_price=fifo_entry[0] if fifo_entry else None,
                                               entry_price_currency=fifo_entry[1] if fifo_entry else None,
                                               entry_price_source="calculated" if fifo_entry else None,
                                               fifo_cost_basis=fifo_cost_basis, fifo_cost_currency=fifo_cost_currency,
                                               fifo_cost_status=fifo_cost_status, fifo_fees=fifo_fees,
-                                              fifo_fee_currency=fifo_fee_currency))
+                                              fifo_fee_currency=fifo_fee_currency,
+                                              calculated_purchase_value=calculated[0] if calculated else None,
+                                              calculated_gain_loss=calculated[1] if calculated else None,
+                                              calculated_return_ratio=calculated[2] if calculated else None,
+                                              calculated_value_currency=calculated[3] if calculated else None,
+                                              last_trade_price=last_trade[0] if last_trade else None,
+                                              last_trade_price_currency=last_trade[1] if last_trade else None,
+                                              last_trade_price_date=last_trade[2] if last_trade else None,
+                                              last_trade_event_id=last_trade[3] if last_trade else None,
+                                              calculated_market_value=valued))
                     continue
                 report_day = date.fromisoformat(report["as_of"])
                 closing = latest_complete.get(account_id)
@@ -9437,6 +9773,11 @@ class SQLiteStore:
                 report_quantity = RationalAmount.from_decimal(report["quantity_decimal"])
                 expected_text = reconciliations.get((report["report_id"], instrument_id))
                 report_conflict = report["report_variants"] > 1
+                calculated = None
+                if not report_conflict and report["gain_loss_decimal"] is None and report["purchase_value_decimal"] is None:
+                    calculated = self._calculated_performance(
+                        connection, account_id, instrument_id, report_day, report_quantity,
+                        report["market_value_decimal"], report["market_value_currency"])
                 expected_from_previous = (RationalAmount.from_decimal(expected_text)
                                           if not report_conflict and expected_text is not None else None)
                 difference = report_quantity - expected_from_previous if expected_from_previous is not None else None
@@ -9490,8 +9831,9 @@ class SQLiteStore:
                 if report_conflict:
                     report_quantity = projected = None
                     status = "conflict"
-                elif report_day == as_of and report["is_export"] and current_index is not None and current_index != report_quantity:
+                elif report_day == as_of and current_index is not None and current_index != report_quantity:
                     # CSV-Export vor den Bewegungen des Stichtags: der Bestand am Tagesende enthält sie (Index).
+                    # 4.81: ebenso am Stichtag gehandelte, erst danach im Depot gebuchte Stücke (nicht im Report).
                     projected, status = current_index, "calculated"
                 elif report_day == as_of:
                     projected, status = report_quantity, "reported"
@@ -9531,13 +9873,18 @@ class SQLiteStore:
                                           entry_basis_date=entry_basis_date,
                                           document_entry_price=document_entry_price,
                                           document_entry_price_currency=document_entry_currency,
-                                          entry_price_difference=entry_difference))
+                                          entry_price_difference=entry_difference,
+                                          calculated_purchase_value=calculated[0] if calculated else None,
+                                          calculated_gain_loss=calculated[1] if calculated else None,
+                                          calculated_return_ratio=calculated[2] if calculated else None,
+                                          calculated_value_currency=calculated[3] if calculated else None))
+            items = self._with_api_prices(connection, items, as_of)
             if not include_closed:
                 # Prüfbefund B4 (30. November 2026): Regel im Kern, damit Positionen und Summen zusammenpassen.
                 items = [item for item in items if item.current_quantity is None or item.current_quantity != RationalAmount(0)]
             if not include_history:
                 holdings = tuple(items)
-                return DepotHoldings(as_of, revision, holdings, (), depot_metric_totals(holdings), depot_return_totals(holdings))
+                return DepotHoldings(as_of, revision, holdings, (), **holdings_totals(holdings))
             history_params = [as_of.isoformat()]
             history_filter = ""
             if account_ids:
@@ -9603,8 +9950,7 @@ class SQLiteStore:
                     date.fromisoformat(prior_day) if prior_day else None, prior_quantity, booked, count, window_bookings,
                 ))
             holdings = tuple(items)
-            return DepotHoldings(as_of, revision, holdings, tuple(report_history), depot_metric_totals(holdings),
-                                 depot_return_totals(holdings))
+            return DepotHoldings(as_of, revision, holdings, tuple(report_history), **holdings_totals(holdings))
         finally:
             connection.close()
 
@@ -9698,17 +10044,55 @@ class SQLiteStore:
             ).fetchall()
             more = len(rows) > limit
             selected = rows[:limit]
+            causes = self._balance_history_causes(connection, selected)
             items = tuple(BalanceHistoryPoint(
                 row["account_id"], date.fromisoformat(row["as_of"]),
                 ExactValue(row["value_decimal"]) if row["value_decimal"] is not None else None,
                 RationalAmount.from_storage_text(row["value_rational"]) if row["value_rational"] is not None else None,
                 row["currency"], row["instrument_id"], row["completeness"],
+                *causes[(row["account_id"], row["instrument_id"], row["currency"], row["as_of"])],
             ) for row in selected)
             next_cursor = f"{revision}:{offset + limit}" if more else None
             connection.commit()
             return BalanceHistoryPage(items, next_cursor, revision)
         finally:
             connection.close()
+
+    @staticmethod
+    def _balance_history_causes(connection, rows) -> dict:
+        """Nutzerauftrag 8. Dezember 2026: Ursache je Änderungstag einer Verlaufsseite – Vorgangsarten, Eröffnungsbestand,
+        Depotreport und für Stückreihen die Grundlage (Report / berechnet nach Report / nur Stückbewegungen). Gleiche
+        Quellen wie der Indexaufbau (``_refresh_balance_index_assets``); je Reihe eine Abfrage, nur die Tage der Seite."""
+        series: dict[tuple, list[str]] = {}
+        for row in rows:
+            series.setdefault((row["account_id"], row["instrument_id"], row["currency"]), []).append(row["as_of"])
+        result = {}
+        for (account_id, instrument_id, currency), days in series.items():
+            marks = ",".join("?" for _ in days)
+            asset = "p.instrument_id=?" if instrument_id else "p.currency=? AND p.instrument_id IS NULL"
+            kinds: dict[str, list[str]] = {}
+            openings: set[str] = set()
+            for item in connection.execute(
+                    f"SELECT p.effective_date,e.kind,o.event_id IS NOT NULL is_opening FROM positions p "
+                    f"JOIN events e ON e.event_id=p.event_id LEFT JOIN opening_entries o ON o.position_id=p.position_id "
+                    f"WHERE p.account_id=? AND {asset} AND p.effective_date IN ({marks}) "
+                    f"ORDER BY p.effective_date,e.booking_date,p.position_id",
+                    (account_id, instrument_id or currency, *days)):
+                if item["is_opening"]:
+                    openings.add(item["effective_date"])
+                elif item["kind"] not in kinds.setdefault(item["effective_date"], []):
+                    kinds[item["effective_date"]].append(item["kind"])
+            reports = sorted({item[0] for item in connection.execute(
+                "SELECT DISTINCT s.as_of FROM depot_report_snapshots s JOIN depot_report_positions r ON r.report_id=s.report_id "
+                "WHERE s.depot_account_id=? AND r.instrument_id=? AND s.as_of<=?", (account_id, instrument_id, max(days)))}
+                if instrument_id else ())
+            for day in days:
+                report = day in reports
+                basis = None
+                if instrument_id:
+                    basis = "report" if report else "calculated" if reports and reports[0] < day else "movements"
+                result[(account_id, instrument_id, currency, day)] = (tuple(kinds.get(day, ())), day in openings, report, basis)
+        return result
 
     @staticmethod
     def _is_canonical_decimal(value: object) -> int:

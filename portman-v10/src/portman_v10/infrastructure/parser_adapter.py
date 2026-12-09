@@ -1585,6 +1585,7 @@ class PortmanParserAdapter:
                 if isinstance(trade_date, date):
                     movement_date = trade_date
                     movement_date_meaning = "trade_date"
+            depot_booked = _value(getattr(movement, "depot_booking_date", None))
             movements.append(PreviewMovement("quantity", _exact(movement.quantity), instrument_id=instrument,
                                              instrument_name=parsed_name,
                                              instrument_isin=parsed_isin or (movement_security_id if movement_security_id and len(movement_security_id) == 12 else None),
@@ -1597,6 +1598,10 @@ class PortmanParserAdapter:
                                              account_id=matched_account, account_reference=depot_number,
                                              account_context=str(depot_bank_context) if depot_bank_context else None,
                                              date=movement_date, date_meaning=movement_date_meaning, direction="security_movement",
+                                             # 4.81: Buchungstag der Stücke im Depot laut Beleg (Parser ab 0.49.0, Schema 1.26.0).
+                                             booking_date=depot_booked if isinstance(depot_booked, date) else None,
+                                             booking_date_evidence_ids=tuple(sorted(set(getattr(movement, "depot_booking_date_evidence_ids", ()))
+                                                                                    & evidence_by_id.keys())) if isinstance(depot_booked, date) else (),
                                              account_assignment=assignment,
                                              account_suggestions=self._depot_suggestions(depot_bank_context, depot_number)
                                              if assignment == "unresolved" else ()))

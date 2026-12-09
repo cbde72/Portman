@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from portman_v10.application.contracts import (
-    AccountIdentifier, AccountInput, CommitImport, DocumentUpload, ExecuteRollback, ImportStart, InstrumentInput, RollbackSelection,
+    AccountIdentifier, AccountInput, CommitImport, ConflictDecision, DocumentUpload, ExecuteRollback, ImportStart, InstrumentInput, RollbackSelection,
 )
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
@@ -91,6 +91,18 @@ Summe
 Zahlungsbetrag 0,00 EUR
 Entgelte Betrag offene Forderung belasteter Betrag
 VL-Vertragsentgelt inkl. 19 % USt 12,00 EUR 0,00 EUR 12,00 EUR
+"""
+# 4.81: Anteilsverkauf zur Belastung der Steuer auf die Vorabpauschale (Zahlungsbetrag 0,00).
+ADVANCE_SALE = f"""Verkauf wegen Vorabpauschale 2,00 EUR mit Kursdatum 26.01.2026 aus Depotposition {DEPOT}.02
+Beispielfonds
+Ref. Nr. 40004/2026, Buchungsdatum 27.01.2026
+ISIN Anteile Abrechnungskurs Devisenkurs Betrag
+{ISIN} -0,005000 440,000000 USD 1,000000 2,20 EUR
+Kapitalertragsteuer Solidaritätszuschlag Kirchensteuer abzgl. Steuern
+0,20 EUR 0,00 EUR 0,00 EUR 0,20 EUR
+Zahlungsbetrag Verkauf 2,00 EUR
+abzgl. Steuereinbehalt 2,00 EUR
+Zahlungsbetrag 0,00 EUR
 """
 # 4.80: Quartalsdepotauszug mit Kauf und Fondsliquidation vor dem Bestandsabschnitt.
 STATEMENT_HEAD = """FNZ Bank SE
@@ -217,7 +229,7 @@ class FnzVlImportTests(unittest.TestCase):
             ("BUY", self.depot.account_id, None, None, "0.117702", "2023-10-25", "30001/2023", f"{self.depot.account_id}#{ISIN}")])
         # Devisenkursmarge ist im Kurs enthalten: keine Gebühr der Buchung.
         self.assertEqual(self._components(), [("fee", "transaction_fee", "0.08"),
-                                              ("trade_value", "price", "355")])
+                                              ("trade_value", "price", "355"), ("trade_value", "settlement_amount", "40")])
         # Tranche ohne V10-Geldposition: Einstand = belegter Zahlungsbetrag aus Überweisung, Entgelt aus der Abrechnung.
         self.assertEqual(self._lots(), [(self.depot.account_id, "0.117702", "2023-10-25", "40", "EUR", "0.08", "EUR")])
 
@@ -254,6 +266,67 @@ class FnzVlImportTests(unittest.TestCase):
         self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "rollback-fnz-nachtrag"))
         self.assertEqual(self._lots(), expected[1:])
 
+    def _activities(self):
+        page = self.store.list_instrument_activities(self.fund.instrument_id, limit=50)
+        return [(a.kind, a.amount.text if a.amount else None, a.currency, a.amount_source, a.fees.text if a.fees else None)
+                for a in page.items]
+
+    def test_activities_show_printed_settlement_without_cash_and_reparse_backfills_it(self, _link):
+        """Nutzerauftrag 8. Dezember 2026: FNZ-Vorgänge ohne Geldposition zeigen den Zahlungsbetrag „laut Beleg“
+        (Kauf belastet, Ertrag schreibt gut, Entgeltverkauf 0,00); die Nachauswertung trägt ihn bei Altbuchungen nach."""
+        self.ecb.rates[("USD", date(2025, 12, 22))] = (Decimal("1.0816"), date(2025, 12, 22))
+        jobs = []
+        for name, body in (("vl.pdf", VL_BUY), ("wiederanlage.pdf", REINVESTED), ("entgelt.pdf", FEE_SALE)):
+            job, preview, _review = self._preview(name, body)
+            self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "fnz-" + name))
+            jobs.append(job)
+        expected = [("SELL", "0", "EUR", "printed", "12"), ("DIVIDEND", "1.73", "USD", "printed", None),
+                    ("BUY", "-40", "EUR", "printed", "0.08")]
+        self.assertEqual(self._activities(), expected)
+        # Stand vor dem 8. Dezember 2026: Zahlungsbetrag nicht gespeichert.
+        connection = sqlite3.connect(self.root / "v10.sqlite")
+        try:
+            connection.execute("DELETE FROM import_contributions WHERE field_name IN (SELECT 'component:' || component_id "
+                               "FROM event_components WHERE component_subtype='settlement_amount')")
+            connection.execute("DELETE FROM event_components WHERE component_subtype='settlement_amount'")
+            connection.commit()
+        finally:
+            connection.close()
+        self.assertEqual([row[1:4] for row in self._activities()], [(None, None, None)] * 3)
+        self.workflow.start_reparse()
+        run = self.workflow.wait_reparse(30)
+        self.assertEqual(dict(run.counts).get("Zahlungsbeträge laut Beleg ergänzt"), 3, dict(run.counts))
+        self.assertEqual(self._activities(), expected)
+        self.workflow.start_reparse()
+        self.assertNotIn("Zahlungsbeträge laut Beleg ergänzt", dict(self.workflow.wait_reparse(30).counts))
+        # Der nachgetragene Betrag gehört zum ursprünglichen Import und verschwindet mit dessen Rücknahme.
+        plan = self.workflow.preview_rollback(RollbackSelection((jobs[2].import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "rollback-fnz-entgelt"))
+        self.assertEqual(self._activities(), expected[1:])
+        self.assertEqual([c for c in self._components() if c[1] == "settlement_amount"],
+                         [("trade_value", "settlement_amount", "1.73"), ("trade_value", "settlement_amount", "40")])
+
+    def test_balance_history_names_cause_and_basis_of_each_change_day(self, _link):
+        """Nutzerauftrag 8. Dezember 2026: Bestandsverlauf nennt je Änderungstag die Vorgänge und die Grundlage – ohne
+        früheren Report nur Stückbewegungen, am Reportstichtag der Report, danach „berechnet“."""
+        job, preview, _review = self._preview("vl.pdf", VL_BUY)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "fnz-vl"))
+        uploaded = self.workflow.upload_document(DocumentUpload(
+            "depotauszug.pdf", make_text_pdf(STATEMENT_HEAD + STATEMENT_BUY + STATEMENT_TAIL)))
+        job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 30)
+        preview = self.workflow.get_import_preview(job.import_id)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "fnz-depotauszug"))
+        job, preview, _review = self._preview("entgelt.pdf", FEE_SALE)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "fnz-entgelt"))
+        page = self.store.list_balance_history(instrument_id=self.fund.instrument_id)
+        causes = [(p.as_of.isoformat(), p.event_kinds, p.report, p.basis) for p in page.items]
+        report_day = [c for c in causes if c[2]]
+        self.assertEqual(len(report_day), 1)
+        self.assertEqual(causes[0], ("2023-10-25", ("BUY",), False, "movements"))
+        self.assertIn(("2024-03-27", ("BUY",), False, "movements"), causes)
+        self.assertEqual(causes[-1], ("2026-01-05", ("SELL",), False, "calculated"))
+        self.assertTrue(all(c[3] == "calculated" for c in causes if c[0] > report_day[0][0]))
+
     def test_same_reference_in_second_document_is_not_booked_twice(self, _link):
         job, preview, _review = self._preview("vl.pdf", VL_BUY)
         self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "fnz-vl"))
@@ -273,9 +346,9 @@ class FnzVlImportTests(unittest.TestCase):
         self.assertEqual([(row[0], row[1], row[2], row[4]) for row in self._positions()],
                          [("DIVIDEND", self.depot.account_id, None, "0.004193")])
         # Wiederangelegte Stücke: Tranche zum Wiederanlagebetrag in Belegwährung (Kurswert = Zahlungsbetrag, kein Entgelt);
-        # der Betrag ist kein Buchungsbestandteil des Ertrags.
+        # der Betrag ist kein Ertragsbestandteil, nur der gedruckte Zahlungsbetrag (Anzeige „laut Beleg“, 8.12.2026).
         self.assertEqual(self._lots(), [(self.depot.account_id, "0.004193", "2025-12-23", "1.73", "USD", "0", "USD")])
-        self.assertEqual(self._components(), [])
+        self.assertEqual(self._components(), [("trade_value", "settlement_amount", "1.73")])
 
     def test_reinvestment_without_printed_rate_takes_ecb_reference_rate_of_course_date(self, _link):
         # Nutzerentscheidung 7. Dezember 2026: Kursdatum der Wiederanlage 22.12.2025, EZB 1,0816 USD je EUR.
@@ -288,7 +361,7 @@ class FnzVlImportTests(unittest.TestCase):
         self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "fnz-wiederanlage-ezb"))
         # 1,73 USD ÷ 1,0816 = 1,5995… → 1,60 EUR.
         self.assertEqual(self._lots(), [(self.depot.account_id, "0.004193", "2025-12-23", "1.6", "EUR", "0", "EUR")])
-        self.assertEqual(self._components(), [])
+        self.assertEqual(self._components(), [("trade_value", "settlement_amount", "1.73")])
 
     def test_reinvestment_with_printed_distribution_rate_gets_eur_lot(self, _link):
         job, preview, review = self._preview("wiederanlage-steuer.pdf", REINVESTED_TAXED)
@@ -391,6 +464,60 @@ class FnzVlImportTests(unittest.TestCase):
         self.assertIn(("fee", "vl_contract_fee", "12"), [(c[0], c[1], c[2]) for c in self._components()])
         self.assertEqual(self._allocation_values(), [("0.03", RationalAmount.from_decimal("12"), "EUR")])
 
+    def test_advance_tax_sale_removes_quantity_without_cash_and_keeps_taxes_as_details(self, _link):
+        """4.81: Verkauf wegen Vorabpauschale – Stückabgang am Kursdatum ohne Geldposition; Steuern nur als Bestandteil."""
+        from portman_v10.domain.rational import RationalAmount
+        job, preview, _review = self._preview("vl.pdf", VL_BUY)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "fnz-vl"))
+        job, preview, review = self._preview("vorabpauschale.pdf", ADVANCE_SALE)
+        (item,) = preview.items
+        self.assertEqual((item.kind, review[item.candidate_id].automatic_action), ("SELL", "accept"))
+        self.assertEqual([m.movement_type for m in item.movements], ["quantity"])
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "fnz-vorabpauschale"))
+        sale = [row for row in self._positions() if row[6] == "40004/2026"]
+        self.assertEqual([(row[1], row[2], row[3], row[4], row[5]) for row in sale],
+                         [(self.depot.account_id, None, None, "-0.005", "2026-01-26")])
+        components = [(c[0], c[1], c[2]) for c in self._components()]
+        self.assertIn(("tax", "CAPITAL_GAINS_TAX", "0.2"), components)
+        self.assertIn(("tax", "TOTAL_WITHHOLDING", "2"), components)
+        self.assertEqual(self._allocation_values(), [("0.005", RationalAmount.from_decimal("2.2"), "EUR")])
+
+    def test_new_turnover_of_already_booked_document_is_accepted_and_known_lines_stay_duplicates(self, _link):
+        """4.81: Ein übernommener Beleg mit Kauf liefert nach Parser-Update zusätzlich den Vorabpauschale-Verkauf.
+        Der Verkauf ist neu übernehmbar, der Kauf bleibt Dublette; eine fremde Verknüpfung sperrt den Beleg weiter."""
+        uploaded = self.workflow.upload_document(DocumentUpload("nr.pdf", make_text_pdf(HEAD + ADVANCE_SALE + VL_BUY)))
+        document_id = uploaded.document.document_id
+
+        def preview():
+            job = self.workflow.wait(self.workflow.start_import(ImportStart((document_id,))).job_id, 30)
+            return job, self.workflow.get_import_preview(job.import_id)
+
+        job, first = preview()
+        decisions = tuple(ConflictDecision(item.candidate_id, "ignore") for item in first.items if item.kind == "SELL")
+        first = self.workflow.resolve_import_items(job.import_id, decisions, first.revision)
+        self.workflow.commit_import(CommitImport(job.import_id, first.revision, "nur-kauf"))
+        self.assertEqual([row[0] for row in self._positions()], ["BUY"])
+
+        job, second = preview()
+        review = {value.candidate_id: value for value in self.workflow.get_import_review_state(job.import_id).items}
+        actions = {item.kind: (review[item.candidate_id].automatic_action, review[item.candidate_id].blocker_code)
+                   for item in second.items}
+        self.assertEqual(actions, {"SELL": ("accept", None), "BUY": ("link", "POSSIBLE_DUPLICATE")})
+        self.workflow.commit_import(CommitImport(job.import_id, second.revision, "verkauf-nachtrag"))
+        self.assertEqual(sorted(row[0] for row in self._positions()), ["BUY", "SELL"])
+
+        connection = sqlite3.connect(self.root / "v10.sqlite")
+        try:
+            with connection:
+                connection.execute("UPDATE event_documents SET page_or_entry='alt-format' WHERE page_or_entry LIKE '%' || ? || '%'",
+                                   (next(item.candidate_id.split(":")[-1] for item in second.items if item.kind == "SELL"),))
+        finally:
+            connection.close()
+        job, third = preview()
+        review = {value.candidate_id: value for value in self.workflow.get_import_review_state(job.import_id).items}
+        self.assertEqual({item.kind: review[item.candidate_id].blocker_code for item in third.items},
+                         {"SELL": "POSSIBLE_DUPLICATE", "BUY": "POSSIBLE_DUPLICATE"})
+
     def test_statement_buy_and_liquidation_are_booked_once_without_cash(self, _link):
         """4.80: Umsätze im Quartalsdepotauszug – Kauf mit Tranche, Liquidation als Stückabgang (Gutschrift bucht der
         Konto-flex-Auszug), Erlös für FIFO = Bruttobetrag 45,00; der Bestand bleibt als Report erhalten."""
@@ -421,6 +548,128 @@ class FnzVlImportTests(unittest.TestCase):
         self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "rollback-fnz-depotauszug"))
         self.assertEqual([row[6] for row in self._positions()], ["30001/2023"])
         self.assertEqual((len(self._lots()), self._sale_allocations()), (1, ([], [])))
+
+    def test_buy_traded_on_report_day_but_booked_later_counts_after_the_report(self, _link):
+        """4.81: Kauf mit Kursdatum = Stichtag, im Depot erst danach gebucht; der Depotauszug enthält ihn nicht.
+        Abgleich ohne Abweichung, Bestand am Stichtag = Report + Kauf (berechnet); Nachauswertung trägt den
+        Buchungstag bei Altbuchungen nach und baut den Index neu."""
+        from portman_v10.domain.rational import RationalAmount
+
+        def statement(start, end, number):
+            return (f"FNZ Bank SE\nDepotauszug für Ihr finvesto Depot bei der FNZ Bank\nfür den Zeitraum vom {start} bis {end}\n"
+                    "Bestand Depotpositionen\nPos. Fonds Anteile Bewertungskurs zum Datum Devisenkurs Bestand\n"
+                    f"02 {ISIN} 0,500000 400,000000 USD {end} 1,000000 200,00 EUR\nBeispielfonds\n"
+                    "Depotgesamtwert 200,00 EUR\nFür die im Depot verbuchten und hier ausgewiesenen Fondsanteile besteht ein Schutz.\n"
+                    f"Depotauszug-Nr. {number}\nDepot-Nr. {DEPOT}\n")
+
+        def commit(name, text):
+            uploaded = self.workflow.upload_document(DocumentUpload(name, make_text_pdf(text)))
+            job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 30)
+            states = self.workflow.get_import_review_state(job.import_id).items
+            self.assertTrue(all(state.resolved for state in states), [(s.candidate_id, s.blocker_code, s.blocker_message) for s in states])
+            self.workflow.commit_import(CommitImport(job.import_id, self.workflow.get_import_preview(job.import_id).revision, name))
+
+        late_buy = f"""Kauf 40,00 EUR mit Kursdatum 28.03.2024 in Depotposition {DEPOT}.02
+Beispielfonds
+Ref. Nr. 30010/2024, Buchungsdatum 03.04.2024
+ISIN Anteile Abrechnungskurs Devisenkurs Betrag
+{ISIN} 0,100000 400,000000 USD 1,000000 40,00 EUR
+vermögenswirksame Leistungen
+Zahlungsbetrag aus Überweisung 40,00 EUR
+"""
+        commit("auszug-1.pdf", statement("01.10.2023", "31.12.2023", 1))
+        commit("kauf.pdf", HEAD + late_buy)
+        commit("auszug-2.pdf", statement("01.01.2024", "28.03.2024", 2))
+
+        def state():
+            connection = self.store.connect()
+            try:
+                booked = [tuple(row) for row in connection.execute(
+                    "SELECT effective_date,depot_booked_on FROM positions WHERE quantity_decimal='0.1'")]
+            finally:
+                connection.close()
+            holding = next(item for item in self.workflow.get_depot_holdings(date(2024, 3, 28)).items
+                           if item.instrument_id == self.fund.instrument_id)
+            index = [(point.as_of, point.value.text) for point in self.workflow.list_balance_history(
+                instrument_id=self.fund.instrument_id, limit=10).items]
+            return booked, holding, index
+
+        booked, holding, index = state()
+        self.assertEqual(booked, [("2024-03-28", "2024-04-03")])
+        self.assertEqual((holding.report_quantity, holding.current_quantity, holding.status, holding.report_difference),
+                         (RationalAmount.from_decimal("0.5"), RationalAmount.from_decimal("0.6"), "calculated", RationalAmount(0)))
+        self.assertIn((date(2024, 3, 28), "0.6"), index)
+        self.assertEqual([finding.code for finding in self.workflow.check_integrity().findings
+                          if finding.code == "balance_index"], [])
+
+        # Stand vor Parser 0.49.0: Buchungstag unbekannt – der Kauf geht im Report unter (Abweichung 0,1).
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE positions SET depot_booked_on=NULL")
+            SQLiteStore._rebuild_balance_index(connection, SQLiteStore._bump_metadata_revision(connection))
+        _booked, holding, _index = state()
+        self.assertEqual((holding.current_quantity, holding.report_difference),
+                         (RationalAmount.from_decimal("0.5"), RationalAmount.from_decimal("-0.1")))
+        self.workflow.start_reparse()
+        self.assertEqual(dict(self.workflow.wait_reparse(30).counts).get("Depotbuchungstage ergänzt"), 1)
+        booked, holding, _index = state()
+        self.assertEqual(booked, [("2024-03-28", "2024-04-03")])
+        self.assertEqual((holding.current_quantity, holding.report_difference),
+                         (RationalAmount.from_decimal("0.6"), RationalAmount(0)))
+
+    def test_report_without_gain_loss_gets_performance_from_bookings_for_the_report_quantity(self, _link):
+        """Nutzerauftrag 8. Dezember 2026: Der FNZ-Depotauszug nennt weder Kaufwert noch G/V. Wertentwicklung aus
+        Buchungen = Kurswert laut Report − FIFO-Einstand der Stücke laut Report; ein am Stichtag gehandelter, erst
+        danach gebuchter Kauf zählt nicht (Variante A). Der Kaufkurs bleibt beim Einstand des aktuellen Bestands."""
+        from portman_v10.domain.rational import RationalAmount
+
+        def statement(start, end, number):
+            return (f"FNZ Bank SE\nDepotauszug für Ihr finvesto Depot bei der FNZ Bank\nfür den Zeitraum vom {start} bis {end}\n"
+                    "Bestand Depotpositionen\nPos. Fonds Anteile Bewertungskurs zum Datum Devisenkurs Bestand\n"
+                    f"02 {ISIN} 0,500000 400,000000 USD {end} 1,000000 200,00 EUR\nBeispielfonds\n"
+                    "Depotgesamtwert 200,00 EUR\nFür die im Depot verbuchten und hier ausgewiesenen Fondsanteile besteht ein Schutz.\n"
+                    f"Depotauszug-Nr. {number}\nDepot-Nr. {DEPOT}\n")
+
+        def commit(name, text):
+            uploaded = self.workflow.upload_document(DocumentUpload(name, make_text_pdf(text)))
+            job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 30)
+            states = self.workflow.get_import_review_state(job.import_id).items
+            self.assertTrue(all(state.resolved for state in states), [(s.candidate_id, s.blocker_code, s.blocker_message) for s in states])
+            self.workflow.commit_import(CommitImport(job.import_id, self.workflow.get_import_preview(job.import_id).revision, name))
+            return job.import_id
+
+        def buy(amount, day, booked, number, quantity):
+            return f"""Kauf {amount} EUR mit Kursdatum {day} in Depotposition {DEPOT}.02
+Beispielfonds
+Ref. Nr. {number}, Buchungsdatum {booked}
+ISIN Anteile Abrechnungskurs Devisenkurs Betrag
+{ISIN} {quantity} 300,000000 USD 1,000000 {amount} EUR
+vermögenswirksame Leistungen
+Zahlungsbetrag aus Überweisung {amount} EUR
+"""
+
+        def holding(day):
+            return next(item for item in self.workflow.get_depot_holdings(day).items
+                        if item.instrument_id == self.fund.instrument_id)
+
+        first_buy = commit("kauf-1.pdf", HEAD + buy("150,00", "14.12.2023", "15.12.2023", "30020/2023", "0,500000"))
+        commit("auszug-1.pdf", statement("01.10.2023", "29.12.2023", 1))
+        commit("kauf-2.pdf", HEAD + buy("40,00", "28.03.2024", "03.04.2024", "30021/2024", "0,100000"))
+        commit("auszug-2.pdf", statement("01.01.2024", "28.03.2024", 2))
+
+        values = lambda item: (item.calculated_purchase_value, item.calculated_gain_loss,  # noqa: E731
+                               item.calculated_return_ratio, item.calculated_value_currency)
+        expected = (RationalAmount(150), RationalAmount(50), RationalAmount(1, 3), "EUR")
+        first = holding(date(2023, 12, 29))
+        self.assertEqual((first.gain_loss, first.purchase_value), (None, None))  # Bankwerte bleiben unbekannt
+        self.assertEqual(values(first), expected)
+        late = holding(date(2024, 3, 28))
+        self.assertEqual(values(late), expected)  # 0,5 Stück laut Report, ohne den erst danach gebuchten Kauf
+        self.assertEqual((late.fifo_cost_basis, late.current_quantity), (RationalAmount(190), RationalAmount.from_decimal("0.6")))
+
+        # Decken die Tranchen die Reportmenge nicht (Kauf fehlt), bleibt die Wertentwicklung unbekannt statt geschätzt.
+        plan = self.workflow.preview_rollback(RollbackSelection((first_buy,)))
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "rollback-erster-kauf"))
+        self.assertEqual(values(holding(date(2024, 3, 28))), (None, None, None, None))
 
     def test_sale_without_lots_is_marked_unmatched(self, _link):
         job, preview, _review = self._preview("verkauf.pdf", SALE)

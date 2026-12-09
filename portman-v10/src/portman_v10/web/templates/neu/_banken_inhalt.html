@@ -5,7 +5,9 @@
   {%- for total in totals -%}
     <span class="bank-amount">{{ amount(total.amount) }}
     {%- if total.completeness == "incomplete" %} <span class="chip chip-warn" title="{{ total.unavailable_count }} von {{ total.value_count }} Werten in {{ total.currency }} unbekannt; deshalb keine Summe">ohne {{ total.unavailable_count }} {{ "Wert" if total.unavailable_count == 1 else "Werte" }}</span>
+    {%- elif total.completeness == "not_reported" %} <span class="chip chip-warn" title="{{ total.unavailable_count }} {{ 'Depot' if total.unavailable_count == 1 else 'Depots' }} mit Bestand ohne Kurswert laut Report und ohne Abrechnungskurs; deshalb nicht in der Summe">ohne {{ total.unavailable_count }} Kurswert{{ '' if total.unavailable_count == 1 else 'e' }}</span>
     {%- elif total.completeness == "unknown" %} <span class="chip chip-warn" title="Wert ohne Währung im Beleg">Währung unbekannt</span>{% endif -%}
+    {%- if total.calculated_count %} <span class="chip" title="{{ total.calculated_count }} Kurswert{{ '' if total.calculated_count == 1 else 'e' }} ohne Report: Bestand × Kurs der letzten Abrechnung">davon {{ total.calculated_count }} berechnet</span>{% endif -%}
     </span>
   {%- else -%}
     <span class="num unknown" title="keine Werte">–</span>
@@ -38,7 +40,7 @@
           <h2>Legende</h2>
           <dl>
             <dt>Geldkonten</dt><dd>Stand zum Stichtag aus den Buchungen (Bestandsindex).</dd>
-            <dt>Depots</dt><dd>Kurswert laut Finanzreport zum Bestand; ohne Kurswert „–“ (unbekannt, nicht 0).</dd>
+            <dt>Depots</dt><dd>Kurswert laut Finanzreport zum Bestand. Ohne Report (z. B. Krypto): Bestand × Kurs der letzten Abrechnung, gekennzeichnet „berechnet“. Ohne Kurswert „–“ (unbekannt, nicht 0).</dd>
             <dt>Summen</dt><dd>Je Währung. Ist ein Wert unbekannt, gibt es keine Summe; der Hinweis nennt, wie viele Werte fehlen.</dd>
             <dt>Cash</dt><dd>Summe aller Geldkonten (Giro, Tagesgeld, Verrechnung, Kreditkarte …).</dd>
             <dt>Konten</dt><dd>Nur aktive Konten; Bank laut Kontenpflege.</dd>
@@ -64,7 +66,7 @@
           {% for account in bank.accounts %}
           <tr class="row" data-id="{{ account.account_id }}">
             <th scope="row"><a href="{{ account.url }}">{{ account.name }}</a> <span class="sub">{{ account.type }}</span></th>
-            <td class="r">{% for value in account["values"] %}<span class="bank-amount">{{ amount(value.amount) }}</span>{% else %}<span class="num unknown" title="kein Bestand am Stichtag">kein Bestand</span>{% endfor %}</td>
+            <td class="r">{% for value in account["values"] %}<span class="bank-amount">{{ amount(value.amount) }}{% if value.calculated %} <span class="chip" title="ohne Report: Bestand × Kurs der letzten Abrechnung">berechnet</span>{% endif %}</span>{% else %}<span class="num unknown" title="kein Bestand am Stichtag">kein Bestand</span>{% endfor %}</td>
           </tr>
           {% endfor %}
         </tbody>

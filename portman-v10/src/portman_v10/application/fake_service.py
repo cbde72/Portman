@@ -28,7 +28,7 @@ from portman_v10.application.contracts import (
     AuditChange, AuditPage, ChangeFeedItem, ChangeFeedPage, MarketPrice, MarketPriceInput, MarketValueLine, MarketValueReport,
     ExchangeRate, ExchangeRateInput, CurrencyConversion, CurrencyConversionInput,
 )
-from portman_v10.application.depot_totals import depot_metric_totals, depot_return_totals
+from portman_v10.application.depot_totals import holdings_totals
 from portman_v10.domain.values import ExactValue, compare_decimal_text, sum_decimal_text
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.application.exporting import BALANCE_FIELDS, TRANSACTION_FIELDS, export_cursor, render_export_page
@@ -1405,8 +1405,7 @@ class FakeService:
         if not include_closed:
             holdings = tuple(item for item in holdings
                              if item.current_quantity is None or item.current_quantity != RationalAmount(0))
-        return DepotHoldings(as_of, self.data_revision, holdings, totals=depot_metric_totals(holdings),
-                             returns=depot_return_totals(holdings))
+        return DepotHoldings(as_of, self.data_revision, holdings, **holdings_totals(holdings))
 
     def get_instrument_result(self, instrument_id: str, as_of: date):
         from portman_v10.application.contracts import InstrumentResult

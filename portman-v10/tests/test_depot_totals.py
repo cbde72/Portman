@@ -110,3 +110,30 @@ class DepotReturnTotalsTests(unittest.TestCase):
                 self.assertIsNone(eur.ratio)
         eur = next(item for item in depot_return_totals(cases["gain fehlt"]) if item.currency == "EUR")
         self.assertEqual((eur.holding_count, eur.unavailable_count), (2, 1))
+
+
+class CalculatedTotalsTests(unittest.TestCase):
+    """Nutzerentscheidung 8. Dezember 2026: berechnete Werte zählen gekennzeichnet in den Summen; Reportsummen bleiben."""
+
+    def test_calculated_values_fill_missing_report_values_and_are_counted(self):
+        from portman_v10.application.depot_totals import holdings_totals
+
+        day = date(2026, 12, 31)
+        reported = DepotHolding("d1", "i1", day, day, None, None, "reported", market_value=ExactValue("100"), market_value_currency="EUR",
+                                purchase_value=ExactValue("80"), purchase_value_currency="EUR",
+                                gain_loss=ExactValue("20"), gain_loss_currency="EUR")
+        crypto = DepotHolding("k1", "btc", day, None, None, RationalAmount.from_decimal("0.5"), "bookings_only",
+                              last_trade_price=RationalAmount.from_decimal("50"), last_trade_price_currency="EUR",
+                              calculated_market_value=RationalAmount.from_decimal("25"),
+                              calculated_purchase_value=RationalAmount(100, 3), calculated_gain_loss=RationalAmount(-25, 3),
+                              calculated_value_currency="EUR")
+        result = holdings_totals((reported, crypto))
+        plain = {(total.metric, total.currency): (total.amount.text if total.amount else None) for total in result["totals"]}
+        self.assertEqual(plain[("market_value", "EUR")], "100", "Reportsumme ohne berechnete Werte bleibt erhalten")
+        calculated = {(total.metric, total.currency): total.amount.text for total in result["totals_with_calculated"] if total.amount}
+        # 100/3 und −25/3 sind nicht abbrechend: für die Summe kaufmännisch auf Cent (33,33 und −8,33).
+        self.assertEqual((calculated[("market_value", "EUR")], calculated[("purchase_value", "EUR")], calculated[("gain_loss", "EUR")]),
+                         ("125", "113.33", "11.67"))
+        self.assertEqual(result["calculated_counts"], (("gain_loss", "EUR", 1), ("market_value", "EUR", 1), ("purchase_value", "EUR", 1)))
+        ratio = next(item.ratio for item in result["returns_with_calculated"] if item.currency == "EUR")
+        self.assertEqual(ratio, RationalAmount.from_decimal("11.67") / RationalAmount.from_decimal("113.33"))

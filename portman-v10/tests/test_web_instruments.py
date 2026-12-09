@@ -116,6 +116,29 @@ class WebInstrumentListTests(unittest.TestCase):
             return InstrumentActivityPage((buy,), None, 1, 2)
         return InstrumentActivityPage((dividend,), "1:1", 1, 2)
 
+    def test_activity_without_cash_shows_printed_amount_marked_as_document_value(self):
+        """Nutzerauftrag 8. Dezember 2026: Betrag „laut Beleg“ nur, wenn der Kern ihn als gedruckten Betrag liefert."""
+        from datetime import date
+        from unittest.mock import patch
+        from portman_v10.application.contracts import AccountInput, ExactValue, InstrumentActivity, InstrumentActivityPage
+
+        depot = self.store.save_account(AccountInput("Depot Test", "position", "depot", "Testbank"), None)
+        instrument = self.store.save_instrument(InstrumentInput("Indexfonds", "fund", isin="DE0008474511"), None)
+        printed = InstrumentActivity("event-vl", date(2026, 7, 1), "BUY", depot.account_id, None, ExactValue("0.1"),
+                                     ExactValue("-40"), "EUR", ExactValue("0.08"), None, None, None, 1, "complete",
+                                     amount_source="printed")
+        booked = InstrumentActivity("event-kauf", date(2026, 6, 1), "BUY", depot.account_id, None, ExactValue("1"),
+                                    ExactValue("-50"), "EUR", None, None, None, None, 1, "complete", amount_source="cash")
+        with patch.object(self.workflow, "list_instrument_activities",
+                          return_value=InstrumentActivityPage((printed, booked), None, 1, 2)):
+            html = self.client.get(f"/instruments/{instrument.instrument_id}").get_data(as_text=True)
+        table = html[html.index('id="instrument-bookings"'):]
+        rows = table[:table.index("</table>")].split("<tr")
+        vl = next(row for row in rows if "-40</span> EUR" in row)
+        cash = next(row for row in rows if "-50</span> EUR" in row)
+        self.assertIn("laut Beleg", vl)
+        self.assertNotIn("laut Beleg", cash)
+
     def test_instrument_page_lists_activities_with_filter_and_next_page_from_core(self):
         """V10-177: Aktivitäten nur aus list_instrument_activities; Filter und Seitenzeiger gehen an den Kern.
 

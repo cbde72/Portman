@@ -124,6 +124,8 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 .page-title { margin: 0 6px 0 0; font-size: 18px; font-weight: 650; letter-spacing: -.01em; white-space: nowrap; }
 .toolbar-form { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .toolbar-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.inline-form { display: inline-flex; margin: 0; }
+.holdings-view > .notice { margin: 10px 16px 0; padding: 10px 14px; border-radius: var(--radius-sm); background: var(--surface-2, #eef2f6); }
 .icon-btn, .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; border: 1px solid var(--border);
   background: var(--surface); color: var(--text); border-radius: var(--radius-sm); font: inherit; font-weight: 500; cursor: pointer;
@@ -349,3 +351,62 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+
+/* Portfolioanalyse (8. Dezember 2026): Filterleiste, Reiter, Gewichtung als Ringdiagramm mit Liste.
+   Kategoriefarben in fester Reihenfolge (8 Plätze, geprüfte Palette), Rest grau; Dunkelmodus mit eigenen Stufen. */
+.analysis-view { --slot-1: #257de0; --slot-2: #f47230; --slot-3: #00b894; --slot-4: #f2a600; --slot-5: #ee7fac;
+  --slot-6: #008a17; --slot-7: #6a4ce2; --slot-8: #ec4647; --slot-other: #b8bec8; }
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .analysis-view { --slot-1: #338ced; --slot-2: #e76624; --slot-3: #00a888;
+    --slot-4: #d28e05; --slot-5: #e24d8b; --slot-6: #0aac23; --slot-7: #9887ef; --slot-8: #eb6263; --slot-other: #4a5363; }
+}
+:root[data-theme="dark"] .analysis-view { --slot-1: #338ced; --slot-2: #e76624; --slot-3: #00a888; --slot-4: #d28e05;
+  --slot-5: #e24d8b; --slot-6: #0aac23; --slot-7: #9887ef; --slot-8: #eb6263; --slot-other: #4a5363; }
+/* Rahmen ohne Seitenscrollen (body overflow: hidden): die Analyseseite scrollt in sich, Filterleiste bleibt oben. */
+.analysis-view { flex: 1; min-height: 0; overflow-y: auto; }
+.analysis-view > .filterbar { position: sticky; top: 0; z-index: 2; }
+.filterbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.filter-search { display: inline-flex; align-items: center; gap: 8px; flex: 1 1 220px; max-width: 320px; color: var(--text-3); }
+.filter-search input { flex: 1; height: 36px; border: 0; background: transparent; color: var(--text); font: inherit; outline: none; }
+.filter-reset { margin-left: auto; }
+.analysis-head { padding: 22px 20px 4px; background: var(--surface); }
+.analysis-head .page-title { font-size: 26px; white-space: normal; }
+.page-sub { margin: 6px 0 0; color: var(--text-2); }
+.tabs { display: flex; gap: 4px; padding: 10px 12px 0; background: var(--surface); border-bottom: 1px solid var(--border); overflow-x: auto; }
+.tab { padding: 10px 12px; color: var(--text-2); font-weight: 500; border-bottom: 2px solid transparent; white-space: nowrap; }
+.tab.is-active { color: var(--accent); border-bottom-color: var(--accent); }
+.analysis-body { padding: 18px 20px 28px; }
+.section-title { margin: 0; font-size: 20px; font-weight: 600; }
+.section-sub { margin: 6px 0 14px; color: var(--text-2); }
+.weight-section h3 { margin: 22px 0 10px; font-size: 16px; font-weight: 600; }
+.weight-grid { display: grid; grid-template-columns: minmax(260px, 2fr) minmax(280px, 1fr); gap: 16px; }
+@media (max-width: 860px) { .weight-grid { grid-template-columns: 1fr; } }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; margin: 0; }
+.donut-card { display: grid; place-items: center; min-height: 280px; }
+.donut { width: min(100%, 420px); height: auto; }
+.donut path { stroke: var(--surface); stroke-width: 2; }
+.donut path:hover { opacity: .82; }
+.donut-total { text-anchor: middle; font-size: 17px; font-weight: 650; fill: var(--text); }
+.donut-caption { text-anchor: middle; font-size: 10.5px; fill: var(--text-2); }
+.weight-list { max-height: 420px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+.weight-line { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+.weight-name { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.weight-name a { color: var(--text); }
+.weight-pct { font-weight: 600; white-space: nowrap; }
+.weight-row .bar { display: block; height: 8px; margin: 6px 0 4px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
+.weight-row .bar > span { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
+.weight-row .sub { font-size: 12px; color: var(--text-2); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.analysis-view .slot-1 { fill: var(--slot-1); background: var(--slot-1); } .analysis-view .slot-2 { fill: var(--slot-2); background: var(--slot-2); }
+.analysis-view .slot-3 { fill: var(--slot-3); background: var(--slot-3); } .analysis-view .slot-4 { fill: var(--slot-4); background: var(--slot-4); }
+.analysis-view .slot-5 { fill: var(--slot-5); background: var(--slot-5); } .analysis-view .slot-6 { fill: var(--slot-6); background: var(--slot-6); }
+.analysis-view .slot-7 { fill: var(--slot-7); background: var(--slot-7); } .analysis-view .slot-8 { fill: var(--slot-8); background: var(--slot-8); }
+.analysis-view .slot-other { fill: var(--slot-other); background: var(--slot-other); }
+.analysis-body .note { margin-top: 18px; color: var(--text-3); font-size: 12px; }
+.donut-label rect { fill: var(--surface); stroke: var(--border); stroke-width: 1; }
+.donut-label text { text-anchor: middle; font-size: 9.5px; font-weight: 600; fill: var(--text); }
+.subtabs { display: flex; gap: 0; margin: 0 0 12px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow-x: auto; }
+.subtab { flex: 1 0 auto; padding: 10px 14px; text-align: center; color: var(--text-2); border-bottom: 2px solid transparent; white-space: nowrap; }
+.subtab.is-active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.subtab.is-disabled { color: var(--text-3); cursor: not-allowed; }
+.weight-name .count { color: var(--text-3); }

@@ -76,6 +76,33 @@ class WealthByInstitutionTests(unittest.TestCase):
         self.assertEqual(result.institutions[0].accounts[0].values, ())
         self.assertEqual(texts(result.wealth), [("EUR", "15", 0)])
 
+    def test_depot_without_report_counts_with_calculated_value_and_is_marked(self):
+        """Nutzerentscheidung 8. Dezember 2026: Kurswert der letzten Abrechnung zählt mit und wird gekennzeichnet."""
+        from portman_v10.application.contracts import DepotHolding
+        from portman_v10.application.depot_totals import market_value_totals_with_calculated
+        from portman_v10.domain.rational import RationalAmount
+
+        reported = DepotHolding("d1", "i1", DAY, DAY, None, None, "reported", market_value=ExactValue("100"), market_value_currency="EUR")
+        crypto = DepotHolding("k1", "btc", DAY, None, None, RationalAmount.from_decimal("0.0005"), "bookings_only",
+                              last_trade_price=RationalAmount.from_decimal("50000.5"), last_trade_price_currency="EUR",
+                              calculated_market_value=RationalAmount.from_decimal("25.00025"))
+        unvalued = DepotHolding("k2", "eth", DAY, None, None, RationalAmount.from_decimal("1"), "bookings_only")
+        totals, counts = market_value_totals_with_calculated((crypto,))
+        self.assertEqual([(total.currency, total.amount.text, total.completeness) for total in totals], [("EUR", "25.00025", "complete")])
+        self.assertEqual(counts, {"EUR": 1})
+        accounts = (depot("d1", "Depot", "Bank A"), depot("k1", "Krypto", "Bank A"), depot("k2", "Krypto 2", "Bank B"))
+        market = {"d1": market_value_totals_with_calculated((reported,)), "k1": (totals, counts),
+                  "k2": market_value_totals_with_calculated((unvalued,))}
+        result = wealth_by_institution(accounts, Overview(DAY, 1, ()), {key: value[0] for key, value in market.items()},
+                                       {key: value[1] for key, value in market.items()})
+        bank_a, bank_b = result.institutions
+        self.assertEqual(texts(bank_a.totals), [("EUR", "125.00025", 0)])
+        self.assertEqual(bank_a.totals[0].calculated_count, 1)
+        self.assertEqual([value.calculated_count for member in bank_a.accounts for value in member.values], [0, 1])
+        self.assertEqual((bank_b.totals[0].completeness, bank_b.totals[0].unavailable_count), ("not_reported", 1),
+                         "ohne Abrechnungskurs fehlt der Kurswert; das ist keine unbekannte Währung")
+        self.assertEqual(result.wealth[0].calculated_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

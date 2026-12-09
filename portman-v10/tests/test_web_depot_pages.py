@@ -199,6 +199,24 @@ class WebDepotPagesTests(unittest.TestCase):
         self.assertIn("Unbekannt</td>", row, "unbekannt bleibt ohne Einheit und nicht 0")
         self.assertIn("Bestandsverlauf hat sich geändert", stale)
 
+    def test_history_shows_cause_and_basis_from_core(self):
+        """Nutzerauftrag 8. Dezember 2026: Spalte „Ursache“ – Report, Vorgänge und „berechnet“/„ohne Report“ aus dem Kern."""
+        points = (
+            BalanceHistoryPoint(self.depot.account_id, date(2026, 1, 3), None, None, None, self.fund.instrument_id, "complete",
+                                ("BUY",), basis="movements"),
+            BalanceHistoryPoint(self.depot.account_id, date(2026, 1, 31), None, None, None, self.fund.instrument_id, "complete",
+                                ("DIVIDEND",), report=True, basis="report"),
+            BalanceHistoryPoint(self.depot.account_id, date(2026, 2, 1), None, None, None, self.fund.instrument_id, "complete",
+                                ("SELL",), basis="calculated"),
+        )
+        with patch.object(ImportWorkflow, "list_balance_history", lambda _workflow, **_arguments: BalanceHistoryPage(points, None, 9)):
+            html = self._get(f"/instruments/{self.fund.instrument_id}?date=2026-02-01")
+        rows = self._section(html, 'id="balance-history"').split("<tr")
+        self.assertIn("<th>Ursache</th>", rows[1])
+        self.assertIn("Kauf <small>ohne Report</small>", rows[2])
+        self.assertIn("Report · Ertrag/Dividende</td>", rows[3])
+        self.assertIn("Verkauf <small>berechnet</small>", rows[4])
+
     def test_instrument_list_links_detail_and_unknown_instrument_is_404(self):
         self.assertIn(f'href="/instruments/{self.fund.instrument_id}"', self._get("/instruments"))
         self._get("/instruments/gibt-es-nicht", status=404)

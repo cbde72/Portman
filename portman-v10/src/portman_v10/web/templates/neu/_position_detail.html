@@ -22,10 +22,12 @@
       <dd class="note">{{ "laut Report" if row.status_code == "reported" else row.status }}</dd>
       <dt>Kurs</dt><dd>{{ amount(row.price) }}</dd>
       <dd class="note">{% if row.price_date %}Kursdatum {{ row.price_date }}{% if row.price_source %}, aus {{ row.price_source }}{% endif %}{% else %}nicht belegt{% endif %}</dd>
-      <dt>Kurswert</dt><dd>{{ amount(row.market_value) }}</dd><dd class="note"></dd>
+      <dt>Kurswert</dt><dd>{{ amount(row.market_value) }}</dd><dd class="note">{% if row.valued_by_api %}berechnet mit Schlusskurs vom {{ row.price_date }}{% if row.api_fx_rate %}, EZB-Kurs {{ row.api_fx_rate }} {{ row.api_price_currency }} je EUR{% endif %}{% elif row.valued_by_last_trade %}Kurs der letzten Abrechnung vom {{ row.price_date }}{% endif %}</dd>
+      {% if row.report_values %}<dt>{{ "Letzte Abrechnung" if row.report_values.by_last_trade else "Laut Report" }}</dt><dd>{{ amount(row.report_values.market_value) }}</dd>
+      <dd class="note">Kurs {{ amount(row.report_values.price) }}{% if row.report_values.price_date %} vom {{ row.report_values.price_date }}{% endif %}</dd>{% endif %}
       <dt>Kaufwert</dt><dd>{{ amount(row.purchase_value) }}</dd>
       <dd class="note">Kaufkurs {{ amount(row.entry_price) }}</dd>
-      <dt>Entwicklung</dt><dd>{{ amount(row.gain_loss) }}</dd><dd class="note">{{ amount(row.gain_loss_percent, "pill") }}</dd>
+      <dt>Entwicklung</dt><dd>{{ amount(row.gain_loss) }}</dd><dd class="note">{{ amount(row.gain_loss_percent, "pill") }}{% if row.gain_from_bookings == "api" %} · berechnet, Kurs-API{% elif row.gain_from_bookings == "last_trade" %} · aus Buchungen, Kurs letzte Abrechnung{% elif row.gain_from_bookings %} · aus Buchungen, Stand Report{% endif %}</dd>
     </dl>
   </section>
 

@@ -262,6 +262,34 @@ class BaaderStatementTest(unittest.TestCase):
         self.assertEqual(line.value.text, "100")
 
 
+    def test_dividend_gross_in_eur_reaches_income_overview_and_reparse_fills_it_4_82(self, _link):
+        """Parserauftrag 4.82: „Bruttobetrag EUR“ der Dividendenabrechnung ist der Bruttoertrag; ein älterer Stand ohne
+        Bruttobetrag erhält ihn per Nachauswertung."""
+        self.store.save_instrument(InstrumentInput("Muster Inc.", "stock", isin="US0378331005"), None)
+        job, preview, _review = self._import("baader-periode-ertrag.pdf", INCOME_STATEMENT)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "periode-ertrag"))
+        text = baader_income().replace("Zahltag:", "Bruttobetrag EUR 2,00\nZahltag:")
+        job, preview, review = self._import("baader-dividende.pdf", text)
+        self.assertEqual(review.items[0].automatic_action, "link", (review.items[0].blocker_code, review.items[0].blocker_message))
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "dividende"))
+
+        def gross():
+            line, = [line for line in self.workflow.get_income_overview(date(2026, 12, 31)).instruments if line.year == 2026]
+            return (line.gross.amount.text if line.gross.amount else None, line.gross.completeness)
+
+        self.assertEqual(gross(), ("2", "complete"))
+        connection = self.store.connect()
+        try:
+            connection.execute("UPDATE event_components SET amount_decimal=NULL WHERE component_type='other' AND component_subtype='gross_income'")
+            connection.execute("UPDATE app_state SET data_revision=data_revision+1")
+            connection.commit()
+        finally:
+            connection.close()
+        self.assertEqual(gross(), (None, "unknown"))
+        run = self.workflow.wait_reparse(None) if self.workflow.start_reparse() else None
+        self.assertGreaterEqual(dict(run.counts).get("Steuerdetails ergänzt", 0), 1, run.counts)
+        self.assertEqual(gross(), ("2", "complete"))
+
     def test_storno_debit_needs_original_value_date_behind_coupons_dividende_n1(self, _link):
         """Prüfbefund N1: Ohne ISIN im Auszugstext belegt nur die Valuta hinter „Storno Coupons/Dividende“ den Bezug;
         dasselbe Datum an anderer Stelle der Zeile genügt nicht."""

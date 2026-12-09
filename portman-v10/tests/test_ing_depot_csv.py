@@ -97,13 +97,19 @@ class IngDepotCsvTests(unittest.TestCase):
         self.assertIn("DEPOT_LIST_COMPLETENESS_UNKNOWN", item.missing_codes)
         self.assertFalse(self.workflow.get_import_review_state(job.import_id).commit_ready)
 
-    def test_shifted_columns_yield_no_snapshot_and_a_visible_reason(self, _link):
+    def test_shifted_columns_are_read_over_isin_and_unit_without_name(self, _link):
+        # Parser 0.51.0 (Auftrag 4.83): verschobene Spalten über ISIN und Einheit gelesen; Name unbekannt, Hinweis sichtbar.
         broken = EXPORT.format(total="125").replace("Depotübersicht vom 03.11.2026 21:34,", "Depotbewertung,vom,03.11.2026,21:34,")
         _uploaded, job, preview = self._preview(broken.encode("utf-8"))
-        self.assertEqual([value for value in preview.items if value.report_snapshot is not None], [])
+        snapshots = [value.report_snapshot for value in preview.items if value.report_snapshot is not None]
+        self.assertEqual(len(snapshots), 1)
+        self.assertTrue(snapshots[0].complete)
+        self.assertEqual(snapshots[0].as_of, date(2026, 11, 3))
+        position = snapshots[0].positions[0]
+        self.assertEqual((position.security_id, position.security_name, position.quantity.text, position.market_value.text),
+                         ("DE000BASF111", None, "2.5", "125"))
         result = self.workflow.get_import_document_results(job.job_id)[0]
-        self.assertEqual(result.status, "needs_review")
-        self.assertTrue(any("Spaltenaufbau" in message for message in result.warning_messages), result.warning_messages)
+        self.assertTrue(any("Tabellenkalkulation" in message for message in result.warning_messages), result.warning_messages)
 
     def test_current_semicolon_export_in_windows_1252_is_committed_with_german_numbers(self, _link):
         # Parser 0.37.0 (Auftrag 4.67): aktueller Webbanking-Export ohne Umwandlung übernehmbar.

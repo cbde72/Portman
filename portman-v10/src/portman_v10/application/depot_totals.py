@@ -1,4 +1,6 @@
 """Exakte, währungsgetrennte Summen für belegte Depotwerte."""
+from dataclasses import replace
+
 from portman_v10.application.contracts import CombinedDepotHolding, DepotHolding, DepotMetricTotal, DepotReturnTotal
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue, sum_decimal_text
@@ -42,6 +44,78 @@ def depot_metric_totals(holdings: tuple[DepotHolding, ...]) -> tuple[DepotMetric
             totals.append(DepotMetricTotal(metric, currency, amount, completeness, len(values), len(unavailable),
                                            tuple(dict.fromkeys(holding.instrument_id for holding in unavailable))))
     return tuple(totals)
+
+
+def _exact_decimal_text(value: RationalAmount) -> str:
+    """Dezimaltext des berechneten Werts; ein nicht abbrechender Bruch (z. B. FIFO-Einstand einer Teilmenge) wird
+    kaufmännisch auf Cent gerundet, wie in der Zeilenanzeige. Der Wert ist als berechnet gekennzeichnet."""
+    for scale in range(0, 31):
+        if value.is_exact_at_scale(scale):
+            return value.display(scale)
+    return value.display(2)
+
+
+def _with_calculated(holding: DepotHolding, calculated: dict[tuple[str, str], int]) -> DepotHolding:
+    """Position mit berechneten Werten an Stelle fehlender Reportwerte (Nutzerentscheidung 8. Dezember 2026):
+    Bewertung mit neuerem Kurs-API-Kurs (``api_*``) vor allem anderen; sonst Kurswert = Bestand × Kurs der letzten Abrechnung (ohne Report); Kaufwert und Wertentwicklung aus Buchungen
+    (``calculated_*``, nur wenn der Report beide nicht nennt)."""
+    changes = {}
+    currency = holding.api_value_currency
+    if holding.api_market_value is not None and currency:
+        # Kurs-API (Nutzerentscheidung 8. Dezember 2026): ersetzt den älteren Report-Kurswert; Kaufwert laut Report zählt
+        # nicht als berechnet, G/V schon.
+        changes.update(market_value=ExactValue(_exact_decimal_text(holding.api_market_value)), market_value_currency=currency)
+        metrics = ["market_value"]
+        if holding.api_purchase_value is not None and holding.api_gain_loss is not None:
+            changes.update(purchase_value=ExactValue(_exact_decimal_text(holding.api_purchase_value)),
+                           purchase_value_currency=currency,
+                           gain_loss=ExactValue(_exact_decimal_text(holding.api_gain_loss)), gain_loss_currency=currency)
+            metrics += ["gain_loss"] + (["purchase_value"] if holding.api_purchase_source != "reported" else [])
+        else:
+            changes.update(purchase_value=None, purchase_value_currency=None, gain_loss=None, gain_loss_currency=None)
+        for metric in metrics:
+            calculated[(metric, currency)] = calculated.get((metric, currency), 0) + 1
+        return replace(holding, **changes)
+    market = (_exact_decimal_text(holding.calculated_market_value)
+              if holding.market_value is None and holding.calculated_market_value is not None
+              and holding.last_trade_price_currency else None)
+    if market is not None:
+        changes.update(market_value=ExactValue(market), market_value_currency=holding.last_trade_price_currency)
+        calculated[("market_value", holding.last_trade_price_currency)] = calculated.get(("market_value", holding.last_trade_price_currency), 0) + 1
+    currency = holding.calculated_value_currency
+    if currency and holding.gain_loss is None and holding.purchase_value is None:
+        purchase = _exact_decimal_text(holding.calculated_purchase_value) if holding.calculated_purchase_value is not None else None
+        gain = _exact_decimal_text(holding.calculated_gain_loss) if holding.calculated_gain_loss is not None else None
+        if purchase is not None and gain is not None:
+            changes.update(purchase_value=ExactValue(purchase), purchase_value_currency=currency,
+                           gain_loss=ExactValue(gain), gain_loss_currency=currency)
+            for metric in ("purchase_value", "gain_loss"):
+                calculated[(metric, currency)] = calculated.get((metric, currency), 0) + 1
+    return replace(holding, **changes) if changes else holding
+
+
+def depot_totals_with_calculated(holdings: tuple[DepotHolding, ...]):
+    """Summen wie ``depot_metric_totals`` und ``depot_return_totals``, aber mit berechneten Werten an Stelle fehlender
+    Reportwerte (``_with_calculated``). Liefert zusätzlich je (Kennzahl, Währung) die Zahl der berechneten Werte, damit
+    die Summe gekennzeichnet werden kann."""
+    calculated: dict[tuple[str, str], int] = {}
+    substituted = tuple(_with_calculated(holding, calculated) for holding in holdings)
+    return depot_metric_totals(substituted), depot_return_totals(substituted), calculated
+
+
+def holdings_totals(holdings: tuple[DepotHolding, ...]) -> dict:
+    """Alle Summenfelder von ``DepotHoldings``: Reportsummen und Summen mit berechneten Werten."""
+    totals, returns, calculated = depot_totals_with_calculated(holdings)
+    return {"totals": depot_metric_totals(holdings), "returns": depot_return_totals(holdings),
+            "totals_with_calculated": totals, "returns_with_calculated": returns,
+            "calculated_counts": tuple((metric, currency, count) for (metric, currency), count in sorted(calculated.items()))}
+
+
+def market_value_totals_with_calculated(holdings: tuple[DepotHolding, ...]) -> tuple[tuple[DepotMetricTotal, ...], dict[str, int]]:
+    """Kurswert je Währung mit berechneten Werten (Bankensummen); dazu je Währung die Zahl berechneter Werte."""
+    totals, _returns, calculated = depot_totals_with_calculated(holdings)
+    return (tuple(total for total in totals if total.metric == "market_value"),
+            {currency: count for (metric, currency), count in calculated.items() if metric == "market_value"})
 
 
 def depot_return_totals(holdings: tuple[DepotHolding, ...]) -> tuple[DepotReturnTotal, ...]:
@@ -119,10 +193,32 @@ def combine_holdings_by_instrument(holdings: tuple[DepotHolding, ...]) -> tuple[
         gain_loss, gain_currency = _combined_value(members, "gain_loss", "gain_loss_currency")
         entry_price, entry_currency, entry_source = _combined_entry_price(members)
         wkns = {holding.security_wkn for holding in members if holding.security_wkn}
-        combined.append(CombinedDepotHolding(
+        combined.append(replace(CombinedDepotHolding(
             instrument_id, tuple(dict.fromkeys(holding.account_id for holding in members)), tuple(members), quantity,
             min((holding.status for holding in members), key=_STATUS_CAUTION.index),
             report_days.pop() if len(report_days) == 1 else None,
             market_value, market_currency, purchase_value, purchase_currency, gain_loss, gain_currency,
-            entry_price, entry_currency, entry_source, wkns.pop() if len(wkns) == 1 else None))
+            entry_price, entry_currency, entry_source, wkns.pop() if len(wkns) == 1 else None), **_combined_api(members)))
     return tuple(combined)
+
+
+def _combined_api(members) -> dict:
+    """Kurs-API-Bewertung über Depots: Kurs der ersten Teilposition; Summen nur, wenn jede Teilposition bewertet ist."""
+    first = members[0]
+    if first.api_price is None:
+        return {}
+    result = {"api_price": first.api_price, "api_price_currency": first.api_price_currency,
+              "api_price_date": first.api_price_date, "api_price_source": first.api_price_source,
+              "api_fx_rate": first.api_fx_rate}
+    if all(holding.api_market_value is not None and holding.api_value_currency == first.api_value_currency
+           for holding in members):
+        result.update(api_market_value=sum((holding.api_market_value for holding in members), RationalAmount(0)),
+                      api_value_currency=first.api_value_currency)
+        if all(holding.api_purchase_value is not None for holding in members):
+            purchase = sum((holding.api_purchase_value for holding in members), RationalAmount(0))
+            gain = result["api_market_value"] - purchase
+            result.update(api_purchase_value=purchase, api_gain_loss=gain,
+                          api_return_ratio=gain / purchase if purchase.numerator else None,
+                          api_purchase_source="reported" if all(holding.api_purchase_source == "reported"
+                                                                for holding in members) else "calculated")
+    return result

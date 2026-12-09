@@ -29,6 +29,12 @@
     <div class="toolbar-actions">
       <button type="button" class="btn search-btn js-only" data-open-palette title="Suchen oder springen (Strg+K)"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><span class="search-text">Suchen oder springen …</span><kbd>Strg K</kbd></button>
       <button type="button" class="icon-btn js-only" data-toggle-density title="Zeilendichte: kompakt oder komfortabel" aria-label="Zeilendichte umschalten"><svg class="i" aria-hidden="true"><use href="#i-density"/></svg></button>
+      {% if prices_url %}<form method="post" action="{{ prices_url }}" id="nb-prices" class="inline-form">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="date" value="{{ as_of.isoformat() }}"><input type="hidden" name="step" value="{{ step }}">
+        {% if selected_depot %}<input type="hidden" name="depot" value="{{ selected_depot }}">{% endif %}
+        <button type="submit" class="btn" title="Letzten Schlusskurs je Wertpapier aus der Kurs-API holen und speichern; ist er neuer als Report bzw. letzte Abrechnung, bewertet er die Position (berechnet)">Kurse abrufen</button>
+      </form>{% endif %}
       <a class="icon-btn" id="nb-export" href="{{ export_url }}" download title="Ausgewählte Wertpapiere als CSV exportieren (ISIN, WKN, Name, Stückzahl, Kaufwert, Kurs)" aria-label="Ausgewählte Wertpapiere als CSV exportieren"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg></a>
       <details class="legend">
         <summary class="icon-btn" title="Legende" aria-label="Legende"><svg class="i" aria-hidden="true"><use href="#i-help"/></svg></summary>
@@ -39,6 +45,7 @@
             <dt>berechnet</dt><dd>Bestand des letzten Reports plus spätere Stückbuchungen; die Buchungen stehen im Detailbereich.</dd>
             <dt>Kaufkurs</dt><dd>Kaufkurs (Bank): belegter oder aus Kaufwert und Stückzahl berechneter Einstandskurs je Stück. Ohne Kaufwert im Report: FIFO-Einstand der gebuchten Käufe („aus Buchungen“).</dd>
             <dt>Kurs, Kursdatum</dt><dd>Bewertungskurs je Stück und dessen Datum laut Report (ohne Uhrzeit, der Report nennt keine).</dd>
+            <dt>Kurs-API</dt><dd>Nach „Kurse abrufen“: Schlusskurs der Kurs-API, wenn er neuer ist als Report bzw. letzte Abrechnung. Kurswert = Bestand × Kurs (Fremdwährung ÷ EZB-Kurs des Kurstags), berechnet; der Reportwert steht im Detailbereich.</dd>
             <dt>Entwicklung</dt><dd>In % = Wertentwicklung ÷ Kaufwert laut Report, darunter der Betrag.</dd>
             <dt>≈</dt><dd>Gerundete Anzeige; der exakte Wert steht im Tooltip.</dd>
             <dt>Reihenfolge</dt><dd>Aktien vor ETF und sonstigen Wertpapieren; Klick auf einen Spaltenkopf sortiert innerhalb der Gruppen, unbekannte Werte am Ende.</dd>
@@ -50,6 +57,7 @@
   </header>
 
   {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+  {% for message in get_flashed_messages() %}<p class="notice" role="status" id="nb-prices-result">{{ message }}</p>{% endfor %}
 
   <dl class="kpis" id="nb-totals" aria-label="Summen {% if selected %}{{ selected.name }}{% else %}aller Depots{% endif %} am {{ as_of_text }}">
     {% set market = totals|selectattr("metric", "equalto", "market_value")|list %}
@@ -60,7 +68,7 @@
     </div>
     {% for total in others %}<div class="kpi">
       <dt>{{ total.label }}</dt>
-      <dd>{{ amount(total.amount) }}{% if total.percent %} <span class="kpi-percent" title="Summe Wertentwicklung ÷ Summe Kaufwert laut Report">{{ amount(total.percent, "pill") }}</span>{% endif %} {{ gap_note(total) }}</dd>
+      <dd>{{ amount(total.amount) }}{% if total.percent %} <span class="kpi-percent" title="Summe Wertentwicklung ÷ Summe Kaufwert (laut Report, sonst berechnet)">{{ amount(total.percent, "pill") }}</span>{% endif %} {{ gap_note(total) }}</dd>
     </div>{% endfor %}
     <div class="kpi"><dt class="visually-hidden">Positionen</dt><dd>{{ rows|length }} {{ "Position" if rows|length == 1 else "Positionen" }}</dd></div>
     {% if not selected %}<div class="kpi"><dt class="visually-hidden">Depots</dt><dd>{{ depot_count }} {{ "Depot" if depot_count == 1 else "Depots" }}</dd></div>{% endif %}
@@ -102,16 +110,22 @@
             <td class="r" data-label="Stücke" data-sort-value="{{ row.quantity_sort }}"><span class="num{% if not row.quantity_known %} unknown{% endif %}">{{ row.quantity if row.quantity_known else "unbekannt" }}</span>
               {% if row.status_code != "reported" %}<span class="sub" title="Stand des Reports: {{ row.report_as_of }}">{{ row.status }}</span>{% endif %}</td>
             <td class="r" data-label="Kaufwert" data-sort-value="{{ row.purchase_value.sort if row.purchase_value else '' }}">{{ amount(row.purchase_value) }}
-              {% if row.purchase_from_bookings %}<span class="sub" title="Kein Kaufwert im Report: FIFO-Einstand der gebuchten Käufe">aus Buchungen (FIFO)</span>{% endif %}
+              {% if row.purchase_from_bookings == "report_day" %}<span class="sub" title="Kein Kaufwert im Report: FIFO-Einstand der gebuchten Käufe für die Stücke laut Report ({{ row.report_as_of }}), ohne Gebühren">aus Buchungen (FIFO, Stand Report)</span>
+              {% elif row.purchase_from_bookings %}<span class="sub" title="Kein Kaufwert im Report: FIFO-Einstand der gebuchten Käufe">aus Buchungen (FIFO)</span>{% endif %}
               <span class="sub" title="Kaufkurs (Bank): Einstandskurs je Stück">Kaufkurs {{ amount(row.entry_price) }}</span>
               {% if row.entry_price and row.entry_price_source %}<span class="sub">{{ "Beleg" if row.entry_price_source == "reported" else "berechnet" }}</span>{% endif %}
               {% if row.entry_basis %}<span class="sub">{% if row.entry_document_url %}<a href="{{ row.entry_document_url }}">{{ row.entry_basis }}</a>{% else %}{{ row.entry_basis }}{% endif %}</span>{% endif %}
             </td>
             <td class="r strong" data-label="Kurswert" data-sort-value="{{ row.market_value.sort if row.market_value else '' }}">{{ amount(row.market_value) }}
-              <span class="sub" title="Bewertungskurs je Stück laut Report">Kurs {{ amount(row.price) }}</span></td>
-            <td class="r" data-label="Kursdatum" data-sort-value="{{ row.price_date_sort }}">{% if row.price_date %}<span class="num" title="Kursdatum laut Report{% if row.price_source %}, Kurs aus {{ row.price_source }}{% endif %}">{{ row.price_date }}</span>{% else %}<span class="num unknown" title="nicht belegt">–</span>{% endif %}</td>
+              <span class="sub" title="{{ 'Schlusskurs aus der Kurs-API, neuer als Report bzw. letzte Abrechnung' if row.valued_by_api else 'Kein Report: Kurs der letzten Kauf-/Verkaufsabrechnung (letzter bekannter Kurs)' if row.valued_by_last_trade else 'Bewertungskurs je Stück laut Report' }}">Kurs {{ amount(row.price) }}</span>
+              {% if row.valued_by_api %}<span class="sub" title="Berechnet: Bestand × Schlusskurs{% if row.api_fx_rate %} ÷ EZB-Kurs {{ row.api_fx_rate }} {{ row.api_price_currency }} je EUR{% endif %}; {% if row.report_values and row.report_values.market_value %}bisher {{ row.report_values.market_value.text }} {{ row.report_values.market_value.currency }}{% else %}bisher kein Kurswert{% endif %}">Kurs-API</span>
+              {% elif row.valued_by_last_trade %}<span class="sub" title="Kein Report: Bestand × Kurs der letzten Abrechnung">letzte Abrechnung</span>{% endif %}</td>
+            <td class="r" data-label="Kursdatum" data-sort-value="{{ row.price_date_sort }}">{% if row.price_date %}<span class="num" title="{{ 'Handelstag des Schlusskurses' if row.valued_by_api else 'Handelstag der letzten Abrechnung' if row.valued_by_last_trade else 'Kursdatum laut Report' }}{% if row.price_source %}, Kurs aus {{ row.price_source }}{% endif %}">{{ row.price_date }}</span>{% else %}<span class="num unknown" title="nicht belegt">–</span>{% endif %}</td>
             <td class="r" data-label="Wertentwicklung" data-sort-value="{{ row.gain_loss_percent.sort if row.gain_loss_percent else '' }}">{{ amount(row.gain_loss_percent, "pill") }}
-              <span class="sub" title="Wertentwicklung in EUR bzw. Reportwährung">{{ amount(row.gain_loss) }}</span></td>
+              <span class="sub" title="Wertentwicklung in EUR bzw. Reportwährung">{{ amount(row.gain_loss) }}</span>
+              {% if row.gain_from_bookings == "api" %}<span class="sub" title="Berechnet: Kurswert zum Schlusskurs der Kurs-API minus Kaufwert ({{ 'laut Report' if row.purchase_from_bookings != 'api' else 'FIFO-Einstand aus Buchungen, ohne Gebühren' }})">Kurs-API</span>
+              {% elif row.gain_from_bookings == "last_trade" %}<span class="sub" title="Kein Report: Kurswert zum Kurs der letzten Abrechnung minus FIFO-Einstand des Bestands, ohne Gebühren">aus Buchungen</span>
+              {% elif row.gain_from_bookings %}<span class="sub" title="Keine Wertentwicklung im Report: Kurswert laut Report minus FIFO-Einstand der Stücke laut Report ({{ row.report_as_of }}), ohne Gebühren">aus Buchungen</span>{% endif %}</td>
           </tr>
           {% endfor %}
         </tbody>

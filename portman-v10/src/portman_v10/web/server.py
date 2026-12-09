@@ -26,7 +26,7 @@ from portman_v10.application.contracts import (
 from portman_v10.domain.values import ExactValue, canonical_decimal
 from portman_v10.application.contracts import AssignCashFlowCategory, CashFlowCategoryInput, CashFlowCategoryRuleInput
 from portman_v10.application.contracts import ClearCashFlowClassificationInput
-from portman_v10.application.depot_totals import combine_holdings_by_instrument, depot_metric_totals, depot_return_totals
+from portman_v10.application.depot_totals import combine_holdings_by_instrument, depot_return_totals, market_value_totals_with_calculated
 from portman_v10.application.institution_totals import wealth_by_institution
 from portman_v10.application.contracts import STATEMENT_CASH_HANDLERS, TRANSFER_PAIR_WINDOW_DAYS
 from portman_v10.application.contracts import AssignDocument, DismissDocumentAssignment, ReleaseDocumentAssignments
@@ -458,6 +458,45 @@ def _money_view(value, currency, *, signed=False) -> dict | None:
     return {"text": value.text, "currency": currency or "", "tone": amount_tone(value.text) if signed else ""}
 
 
+def _cent_money_view(value, currency, *, signed=False) -> dict | None:
+    """Wie ``_money_view``; Werte mit mehr als zwei Nachkommastellen (berechnete Kurswerte, Stück × Kurs) nur zur
+    Anzeige auf Cent gerundet, mit „≈“ und exaktem Wert im Tooltip."""
+    view = _money_view(value, currency, signed=signed)
+    if view and not RationalAmount.from_decimal(value.text).is_exact_at_scale(2):
+        view = {**view, "text": "≈ " + RationalAmount.from_decimal(value.text).display(2), "title": f"exakt {value.text}"}
+    return view
+
+
+def _cent_rational_view(value, currency, *, signed=False) -> dict | None:
+    """Berechneter Kernwert (rational) auf Cent gerundet; „≈“ und exakter Wert im Tooltip, wenn nicht centgenau."""
+    if value is None:
+        return None
+    rounded = value.display(2)
+    view = _money_view(ExactValue(rounded), currency, signed=signed)
+    if view and not value.is_exact_at_scale(2):
+        view = {**view, "text": "≈ " + view["text"], "title": f"exakt {_quantity_text(value)}"}
+    return view
+
+
+def _api_price_view(item) -> dict:
+    """Kurs-API-Bewertung einer Position (Kern ``api_*``, Nutzerentscheidung 8. Dezember 2026); nur Anzeige."""
+    if getattr(item, "api_price", None) is None:
+        return {"api_price": None, "api_market_value": None}
+    currency = item.api_value_currency
+    source = (item.api_price_source or "").removeprefix("kurs-api:")
+    return {
+        "api_price": _rational_money_view(item.api_price, item.api_price_currency),
+        "api_price_date": item.api_price_date.isoformat() if item.api_price_date else None,
+        "api_source": f"Kurs-API ({source})" if source else "Kurs-API",
+        "api_fx_rate": _quantity_text(item.api_fx_rate) if item.api_fx_rate is not None else None,
+        "api_market_value": _cent_rational_view(item.api_market_value, currency),
+        "api_purchase_value": _cent_rational_view(item.api_purchase_value, currency),
+        "api_purchase_source": item.api_purchase_source,
+        "api_gain_loss": _cent_rational_view(item.api_gain_loss, currency, signed=True),
+        "api_return_ratio": item.api_return_ratio,
+    }
+
+
 def _position_return(holdings):
     """Wertentwicklung in % einer Position (bzw. der Teilpositionen eines zusammengefassten Wertpapiers) nach der
     Kernregel depot_return_totals (G/V ÷ Kaufwert laut Report); nur bei genau einer Währung, sonst unbekannt (None)."""
@@ -527,6 +566,7 @@ def _combined_holding_rows(rows, combined) -> tuple[dict, ...]:
             "wkn": item.security_wkn or row["wkn"],
             "return_ratio": _position_return(item.holdings), "price": price, "price_date": price_date,
             "price_source": names.get(price_account, f"Depot {price_account[:8]}") if price_account else None,
+            **_api_price_view(item),
         })
     return tuple(result)
 
@@ -3156,6 +3196,8 @@ def create_app(
             "unit_price": _rational_money_view(item.unit_price, item.unit_price_currency or item.currency),
             "unit_price_source": "Belegkurs" if item.unit_price_source == "printed" else "berechnet",
             "amount": money(item.amount, item.currency), "gross": money(item.gross, item.currency),
+            # Nutzerauftrag 8. Dezember 2026: ohne Geldposition der gedruckte Zahlungsbetrag, als „laut Beleg“ gekennzeichnet.
+            "amount_printed": getattr(item, "amount_source", None) == "printed",
             "fees": item.fees.text if item.fees is not None else None,
             "taxes": item.taxes.text if item.taxes is not None else None,
             "currency": item.currency or "", "documents": item.document_count,
@@ -3869,7 +3911,13 @@ def create_app(
         if not report["error"] and report["available"]:
             holdings = cached_depot_holdings(as_of, selected_ids, False, False)
             data_revision = getattr(holdings, "data_revision", None)
-            totals = neu_view.totals_view(holdings.totals, _money_view, getattr(holdings, "returns", ()))
+            # Nutzerentscheidung 8. Dezember 2026: berechnete Werte (letzte Abrechnung, aus Buchungen) zählen in den
+            # Summen mit und werden gekennzeichnet (Kern: depot_totals_with_calculated).
+            with_calculated = getattr(holdings, "totals_with_calculated", None)
+            totals = (neu_view.totals_view(with_calculated, _cent_money_view, holdings.returns_with_calculated,
+                                           {(metric, currency): count for metric, currency, count in holdings.calculated_counts})
+                      if with_calculated is not None else
+                      neu_view.totals_view(holdings.totals, _money_view, getattr(holdings, "returns", ())))
             if not requested_depot:
                 # Nutzerwunsch 2. Dezember 2026: „Alle Depots“ fasst ein Wertpapier aus mehreren Depots zu einer Zeile
                 # zusammen; Summen, Kaufkurs und Status kommen aus dem Kern (combine_holdings_by_instrument).
@@ -3891,10 +3939,47 @@ def create_app(
             # Nutzerauftrag 7. Dezember 2026: ohne Kaufwert laut Report (z. B. Krypto ohne Report) gilt der FIFO-Einstand
             # der gebuchten Tranchen aus dem Kern; nur bei einem Depot (zusammengefasste Zeilen haben keinen Gesamtwert).
             purchase_value, purchase_from_bookings = row["purchase_value"], False
-            if purchase_value is None and len(row["accounts"]) == 1 and row.get("fifo_cost"):
+            gain_loss, return_ratio, gain_from_bookings = row["gain_loss"], row["return_ratio"], False
+            single = len(row["accounts"]) == 1
+            market_value, price, price_date = row["market_value"], row["price"], row["price_date"]
+            last_trade = (single and market_value is None and price is None and row.get("last_trade_price")
+                          and row.get("last_trade_price_date"))
+            if last_trade:
+                # Nutzerauftrag 8. Dezember 2026: ohne Report letzter bekannter Kurs = Kurs der letzten Abrechnung.
+                market_value, price, price_date = (row.get("calculated_market_value"), row["last_trade_price"],
+                                                   row["last_trade_price_date"])
+            from_report = row["report_as_of"] not in (None, "Kein Report")
+            if gain_loss is None and single and row.get("calculated_gain_loss"):
+                # Nutzerauftrag 8. Dezember 2026: Report ohne G/V → Wertentwicklung und Kaufwert aus Buchungen zum
+                # Reportstichtag (Kern), damit Kurswert, Kaufwert und Wertentwicklung dieselben Stücke betreffen;
+                # ohne Report gegen den FIFO-Einstand des aktuellen Bestands.
+                gain_loss, return_ratio = row["calculated_gain_loss"], row["calculated_return_ratio"]
+                gain_from_bookings = "report_day" if from_report else "last_trade"
+                if purchase_value is None and from_report:
+                    calculated = row["calculated_purchase_value"]  # gerundeter Wert, exakter Wert im Tooltip
+                    purchase_value = {**calculated, "text": calculated["text"].removeprefix("≈ ")}
+                    purchase_from_bookings = "report_day"
+            if purchase_value is None and single and row.get("fifo_cost"):
                 fifo = row["fifo_cost"]  # nicht abbrechender Bruch: gerundeter Wert, exakter Wert im Tooltip
                 purchase_value = {**fifo, "text": fifo["text"].removeprefix("≈ ")}
                 purchase_from_bookings = True
+            report_values = None
+            if row.get("api_market_value"):
+                # Nutzerentscheidung 8. Dezember 2026: neuerer Schlusskurs der Kurs-API bewertet die Position (Kern);
+                # die bisherigen Werte (Report bzw. letzte Abrechnung) bleiben im Detailbereich sichtbar.
+                report_values = {"market_value": neu_view.money(market_value), "price": neu_view.money(price),
+                                 "price_date": (date.fromisoformat(price_date).strftime("%d.%m.%Y") if price and price_date else None),
+                                 "by_last_trade": bool(last_trade)}
+                market_value, price, price_date = row["api_market_value"], row["api_price"], row["api_price_date"]
+                last_trade = False
+                if row.get("api_gain_loss"):
+                    purchase_value, gain_loss, return_ratio = (row["api_purchase_value"], row["api_gain_loss"],
+                                                               row["api_return_ratio"])
+                    purchase_from_bookings = purchase_from_bookings if row["api_purchase_source"] == "reported" else "api"
+                    gain_from_bookings = "api"
+                else:
+                    gain_loss = return_ratio = None
+                    gain_from_bookings = False
             rows.append({
                 "group": holding_group(instrument_id), "instrument_id": instrument_id,
                 "depots": row["accounts"], "name": row["instrument"], "wkn": row["wkn"], "isin": row["isin"],
@@ -3909,20 +3994,22 @@ def create_app(
                 "quantity": neu_view.de_number(None if row["current"] == "Unbekannt" else row["current"]),
                 "quantity_known": row["current"] != "Unbekannt",
                 "quantity_sort": neu_view.sort_value(None if row["current"] == "Unbekannt" else row["current"]),
-                "market_value": neu_view.money(row["market_value"]),
+                "market_value": neu_view.money(market_value), "valued_by_last_trade": bool(last_trade),
                 "purchase_value": neu_view.money(purchase_value), "purchase_from_bookings": purchase_from_bookings,
                 "entry_price": neu_view.money(row["entry_price"]), "entry_price_source": row["entry_price_source"],
                 "entry_basis": row["entry_basis"], "entry_document_url": row["entry_document_url"],
-                "gain_loss": neu_view.money(row["gain_loss"], signed=True),
-                "gain_loss_percent": neu_view.percent_view(row["return_ratio"]),
-                "price": neu_view.money(row["price"]),
+                "gain_loss": neu_view.money(gain_loss, signed=True), "gain_from_bookings": gain_from_bookings,
+                "gain_loss_percent": neu_view.percent_view(return_ratio),
+                "price": neu_view.money(price),
                 # CSV-Export: Kernwerte unverändert (exakter Dezimaltext, fehlend bleibt None).
-                "export": {"quantity": row["current"], "purchase_value": purchase_value, "price": row["price"]},
+                "export": {"quantity": row["current"], "purchase_value": purchase_value, "price": price},
                 # Datum des angezeigten Kurses laut Report (DepotHolding.price_date); eine Kurszeit liefert der Kern nicht.
-                "price_date": (date.fromisoformat(row["price_date"]).strftime("%d.%m.%Y")
-                               if row["price"] and row["price_date"] else None),
-                "price_date_sort": row["price_date"] if row["price"] and row["price_date"] else "",
-                "price_source": row.get("price_source"),
+                "price_date": (date.fromisoformat(price_date).strftime("%d.%m.%Y") if price and price_date else None),
+                "price_date_sort": price_date if price and price_date else "",
+                "price_source": row.get("api_source") if report_values else row.get("price_source"),
+                "valued_by_api": bool(report_values), "report_values": report_values,
+                "api_fx_rate": neu_view.de_number(row["api_fx_rate"]) if report_values and row.get("api_fx_rate") else None,
+                "api_price_currency": (row["api_price"] or {}).get("currency") if report_values else None,
                 "status_code": row["status_code"], "status": row["status"], "report_as_of": row["report_as_of"],
             })
         rows = tuple(sorted(rows, key=lambda row: row["group"]))  # stabil: Reihenfolge je Gruppe bleibt
@@ -4016,10 +4103,40 @@ def create_app(
             export_url=url_for("neu_depot_holdings_export", **neu_page_args(as_of, step, requested_depot)),
             classic_url=url_for("depot_holdings_page", date=as_of.isoformat(), step=step, **depot_arg),
             nav=neu_view.NEU_NAV, active="neu_depot_holdings_page",
+            csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
+            prices_url=url_for("neu_fetch_api_prices"), step_value=step,
             branch=branch, commit=commit, profile=profile))
         if partial:
             response.headers["HX-Push-Url"] = url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, requested_depot, pos))
         return response
+
+    @app.post("/neu/bestand/kurse")
+    def neu_fetch_api_prices():
+        """Nutzerentscheidung 8. Dezember 2026: „Kurse abrufen“ holt je gehaltenem Wertpapier den letzten Schlusskurs
+        der lokalen Kurs-API (``PORTMAN_V10_FX_API_URL``) und speichert ihn (Kern: fetch_api_prices). Nur auf Klick."""
+        today = date.today()
+        as_of, error = parse_as_of(request.form.get("date"), today)
+        step = request.form.get("step", "month")
+        step = step if step in dict(STEPS) else "month"
+        depot = request.form.get("depot", "")
+        if error:
+            flash(error)
+        else:
+            try:
+                result = workflow.fetch_api_prices(as_of, (depot,) if depot else ())
+            except (ApplicationError, ValueError) as failure:
+                flash(f"Kurse nicht abgerufen: {getattr(failure, 'message', failure)}")
+            else:
+                if result["api_url"] is None:
+                    flash("Keine Kurs-API eingerichtet (Umgebungsvariable PORTMAN_V10_FX_API_URL).")
+                else:
+                    message = f"{result['saved']} Kurse aus der Kurs-API gespeichert"
+                    if result["missing"]:
+                        message += f", {result['missing']} Wertpapiere ohne Kurs"
+                    if result["without_rate"]:
+                        message += f", {result['without_rate']} Fremdwährungskurse ohne EZB-Kurs (nicht bewertet)"
+                    flash(message + ".")
+        return redirect(url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, depot)))
 
     @app.get("/neu/bestand/export.csv")
     def neu_depot_holdings_export():
@@ -4076,20 +4193,23 @@ def create_app(
             by_depot = {}
             for item in holdings.items:
                 by_depot.setdefault(item.account_id, []).append(item)
-            result = wealth_by_institution(accounts, overview, {depot_id: depot_metric_totals(tuple(items))
-                                                                for depot_id, items in by_depot.items()})
+            # Nutzerentscheidung 8. Dezember 2026: ohne Report zählt der berechnete Kurswert der letzten Abrechnung mit.
+            market = {depot_id: market_value_totals_with_calculated(tuple(items)) for depot_id, items in by_depot.items()}
+            result = wealth_by_institution(accounts, overview, {depot_id: totals for depot_id, (totals, _counts) in market.items()},
+                                           {depot_id: counts for depot_id, (_totals, counts) in market.items()})
         except ApplicationError as failure:
             error = error or failure.message
         else:
             def balance(value, currency):
                 # Nur negative Stände hervorheben; positive Bestände sind der Normalfall (wie die Übersicht).
-                view = _money_view(value, currency, signed=True)
+                view = _cent_money_view(value, currency, signed=True)
                 return neu_view.money({**view, "tone": view["tone"] if view["tone"] == "negative" else ""} if view else None)
 
             def total_views(totals):
                 return tuple({"amount": balance(total.amount, total.currency),
                               "currency": total.currency, "completeness": total.completeness,
-                              "unavailable_count": total.unavailable_count, "value_count": total.value_count}
+                              "unavailable_count": total.unavailable_count, "value_count": total.value_count,
+                              "calculated_count": total.calculated_count}
                              for total in totals)
 
             def account_view(member):
@@ -4101,7 +4221,8 @@ def create_app(
                 return {"account_id": account.account_id, "name": account.name, "kind": account.kind,
                         "type": SUBTYPE_LABELS.get(account.subtype, account.subtype), "url": url,
                         "values": tuple({"amount": balance(value.amount, value.currency),
-                                         "currency": value.currency} for value in member.values)}
+                                         "currency": value.currency, "calculated": value.calculated_count}
+                                        for value in member.values)}
             institutions = tuple({"key": f"bank-{index}", "name": item.institution or "Ohne Bankangabe",
                                   "accounts": tuple(account_view(member) for member in item.accounts),
                                   "totals": total_views(item.totals)}
@@ -4117,6 +4238,116 @@ def create_app(
         if partial:
             response.headers["HX-Push-Url"] = url_for("neu_institutions_page", date=as_of.isoformat(), step=step)
         return response
+
+    ANALYSIS_TABS = (("gewichtung", "Gewichtung"), ("rendite", "Rendite"), ("kapital", "Kapital"),
+                     ("gebuehren", "Gebühren"), ("trades", "Trades"), ("steuern", "Steuern"))
+    # Noch nicht umgesetzte Reiter verweisen auf die vorhandene Seite (Nutzerauftrag 8. Dezember 2026: Seite vorbereiten).
+    ANALYSIS_LINKS = {"rendite": ("performance_page", "Performance"), "kapital": ("neu_institutions_page", "Banken"),
+                      "gebuehren": ("transactions_page", "Buchungen"), "trades": ("realized_gains_page", "Realisierte Gewinne"),
+                      "steuern": ("tax_page", "Steuern")}
+    ASSET_CLASS_LABELS = {"stock": "Aktien", "ETF": "ETF", "fund": "Fonds", "crypto": "Krypto", "bond": "Anleihen",
+                          "certificate": "Zertifikate"}
+
+    @app.get("/neu/analyse")
+    def neu_analysis_page():
+        """Portfolioanalyse (Nutzerauftrag 8. Dezember 2026, Aufbau nach Vorlage des Nutzers): Filterleiste, Reiter,
+        Reiter „Gewichtung“ mit Anteilen am Kurswert je Wertpapier, Anlageklasse und Depot (Kern: portfolio_weights).
+        Die übrigen Reiter sind vorbereitet und verweisen auf die vorhandenen Seiten."""
+        from portman_v10.application.portfolio_weights import portfolio_weights
+
+        today, as_of, error, step, depots, requested_depot = neu_request_state()
+        tab = request.args.get("tab", "gewichtung")
+        tab = tab if tab in dict(ANALYSIS_TABS) else "gewichtung"
+        query = (request.args.get("q") or "").strip()
+        sections, summary, unvalued, data_revision = (), None, (), None
+        if tab == "gewichtung":
+            try:
+                holdings = cached_depot_holdings(as_of, (requested_depot,) if requested_depot else (), False, False)
+                masters = {item.instrument_id: item for item in all_pages(workflow.list_instruments)}
+            except ApplicationError as failure:
+                error = error or failure.message
+            else:
+                data_revision = getattr(holdings, "data_revision", None)
+                names = {depot.account_id: depot.name for depot in depots}
+                items = tuple(item for item in holdings.items if item.current_quantity is None or item.current_quantity.numerator)
+
+                def instrument_label(instrument_id):
+                    master = masters.get(instrument_id)
+                    return master.name if master is not None else instrument_id[:8]
+
+                def asset_class(item):
+                    master = masters.get(item.instrument_id)
+                    return master.asset_type if master is not None and master.asset_type else "unbekannt"
+                dimensions = (("asset", "Nach Wertpapier", lambda item: item.instrument_id, instrument_label),
+                              ("klasse", "Nach Anlageklasse", asset_class,
+                               lambda key: ASSET_CLASS_LABELS.get(key, key.capitalize())),
+                              ("depot", "Nach Depot", lambda item: item.account_id,
+                               lambda key: names.get(key, f"Depot {key[:8]}")),
+                              # Kurswährung des Wertpapiers (API-Kurs, sonst Report, sonst letzte Abrechnung); nicht die
+                              # Währung der Fondsbestandteile.
+                              ("waehrung", "Nach Kurswährung",
+                               lambda item: item.api_price_currency or item.price_currency or item.last_trade_price_currency or "unbekannt",
+                               lambda key: key))
+                built = []
+                for key, title, group, label in dimensions:
+                    weights = portfolio_weights(items, group)
+                    entries = []
+                    for index, entry in enumerate(weights.entries):
+                        text = label(entry.key)
+                        master = masters.get(entry.key) if key == "asset" else None
+                        entries.append({
+                            "label": text, "slot": index + 1 if index < neu_view.DONUT_SLOTS else None,
+                            "percent": neu_view.de_number((entry.ratio * RationalAmount(100)).display(2), min_decimals=2),
+                            "bar": (entry.ratio * RationalAmount(100)).display(2),
+                            "amount": neu_view.money(_cent_rational_view(entry.amount, weights.currency)),
+                            "calculated": entry.calculated_count, "count": entry.holding_count,
+                            "isin": master.isin if master is not None else None,
+                            "url": (url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, requested_depot, entry.key))
+                                    if key == "asset" else url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, entry.key))
+                                    if key == "depot" else None),
+                        })
+                    # Ringdiagramm: die ersten 8 Gruppen in fester Farbreihenfolge, der Rest zusammen als „Sonstige“.
+                    shown = list(weights.entries[:neu_view.DONUT_SLOTS])
+                    rest = weights.entries[neu_view.DONUT_SLOTS:]
+                    ratios = [entry.ratio for entry in shown]
+                    if rest:
+                        ratios.append(sum((entry.ratio for entry in rest), RationalAmount(0)))
+                    segments = []
+                    for index, geometry in enumerate(neu_view.donut_segments(ratios)):
+                        if geometry is None:
+                            continue
+                        other = index >= len(shown)
+                        segments.append({**geometry, "slot": None if other else index + 1,
+                                         "label": f"Sonstige ({len(rest)})" if other else entries[index]["label"],
+                                         "percent": neu_view.de_number((ratios[index] * RationalAmount(100)).display(2), min_decimals=2)})
+                    visible = [entry for entry in entries if not query or query.casefold() in entry["label"].casefold()
+                               or (entry["isin"] and query.casefold() in entry["isin"].casefold())]
+                    built.append({"key": key, "title": title, "entries": tuple(visible), "segments": tuple(segments),
+                                  "group_count": len(entries),
+                                  "total": neu_view.money(_cent_rational_view(weights.total, weights.currency)),
+                                  "calculated": sum(entry.calculated_count for entry in weights.entries)})
+                    if key == "asset":
+                        unvalued = tuple(instrument_label(instrument_id) for instrument_id in weights.unvalued_instrument_ids)
+                sections = tuple(built)
+                summary = {"assets": sections[0]["group_count"], "classes": sections[1]["group_count"],
+                           "depots": sections[2]["group_count"], "currencies": sections[3]["group_count"]}
+        # „Weitere Gewichtungen“ unter dem Wertpapierdiagramm (Nutzerwunsch 8. Dezember 2026): eine Dimension je Reiter.
+        # Sektor, Branche, Region, Land und Unternehmensgröße brauchen Fundamentaldaten (nicht beauftragt): gesperrt.
+        dim = request.args.get("dim", "klasse")
+        further = {section["key"]: section for section in sections[1:]}
+        dim = dim if dim in further else "klasse"
+        dims = (("klasse", "Anlageklasse"), ("depot", "Depot"), ("waehrung", "Kurswährung"), ("sektor", None),
+                ("branche", None), ("region", None), ("land", None), ("groesse", None))
+        dim_labels = {"sektor": "Sektor", "branche": "Branche", "region": "Region", "land": "Land", "groesse": "Unternehmensgröße"}
+        link = ANALYSIS_LINKS.get(tab)
+        return render_template(
+            "neu/analyse.html", tab=tab, tabs=ANALYSIS_TABS, sections=sections, summary=summary, unvalued=unvalued,
+            dim=dim, dims=tuple((key, label or dim_labels[key], label is not None) for key, label in dims),
+            asset_section=sections[0] if sections else None, further_section=further.get(dim),
+            query=query, as_of_text=neu_view.german_date(as_of), as_of_input=as_of.strftime("%d.%m.%Y"),
+            is_today=as_of == today, step=step, depots=depots, selected_depot=requested_depot, error=error,
+            tab_link=(url_for(link[0]), link[1]) if link else None, data_revision=data_revision,
+            nav=neu_view.NEU_NAV, active="neu_analysis_page", branch=branch, commit=commit, profile=profile)
 
     @app.get("/neu/bestand/position")
     def neu_position_detail():
@@ -4362,8 +4593,20 @@ def create_app(
             stale = error.code == ErrorCode.STALE_REVISION
             result["error"] = "Bestandsverlauf hat sich geändert; bitte von vorn laden." if stale and cursor else error.message
             return result
+        def cause(point):
+            """Nutzerauftrag 8. Dezember 2026: Ursache des Änderungstags aus dem Kern (Report, Vorgänge, Grundlage)."""
+            parts = (["Report"] if getattr(point, "report", False) else []) + (
+                ["Eröffnungsbestand"] if getattr(point, "opening", False) else []) + [
+                KIND_LABELS.get(kind, kind) for kind in getattr(point, "event_kinds", ())]
+            basis = getattr(point, "basis", None)
+            text = " · ".join(parts) or "–"
+            return {"cause": text, "cause_note": "berechnet" if basis == "calculated" else "ohne Report" if basis == "movements" else "",
+                    "cause_title": {"report": "Bestand laut Depotreport am Stichtag (Vorgänge des Tages zählen zum Report)",
+                                    "calculated": "Nach dem letzten Report mit Stückbewegungen fortgeschrieben",
+                                    "movements": "Kein früherer Report: Bestand nur aus Stückbewegungen"}.get(basis, "")}
+
         result["rows"] = tuple({"date": point.as_of.isoformat(), "unit_of": unit_of(point) if unit_of else "",
-                                **line_view(point, "Stück" if point.instrument_id else (point.currency or ""))}
+                                **line_view(point, "Stück" if point.instrument_id else (point.currency or "")), **cause(point)}
                                for point in page.items)
         if page.next_cursor:
             args = {key: value for key, value in request.view_args.items()}
@@ -4498,11 +4741,25 @@ def create_app(
                 "wkn": getattr(item, "security_wkn", None) or _instrument_identity(masters.get(item.instrument_id)).get("wkn"),
                 "price_date": item.price_date.isoformat() if getattr(item, "price_date", None) else None,
                 "fifo_cost": _rational_money_view(getattr(item, "fifo_cost_basis", None), getattr(item, "fifo_cost_currency", None)),
+                # Nutzerauftrag 8. Dezember 2026: Wertentwicklung aus Buchungen zum Reportstichtag (Werte aus dem Kern).
+                "calculated_purchase_value": _rounded_rational_view(getattr(item, "calculated_purchase_value", None),
+                                                                    getattr(item, "calculated_value_currency", None)),
+                "calculated_gain_loss": _rounded_rational_view(getattr(item, "calculated_gain_loss", None),
+                                                               getattr(item, "calculated_value_currency", None), signed=True),
+                "calculated_return_ratio": getattr(item, "calculated_return_ratio", None),
+                # Nutzerauftrag 8. Dezember 2026: ohne Report letzter Abrechnungskurs und Kurswert daraus (Kern).
+                "calculated_market_value": _rounded_rational_view(getattr(item, "calculated_market_value", None),
+                                                                  getattr(item, "last_trade_price_currency", None)),
+                "last_trade_price": _rational_money_view(getattr(item, "last_trade_price", None),
+                                                         getattr(item, "last_trade_price_currency", None)),
+                "last_trade_price_date": (item.last_trade_price_date.isoformat()
+                                          if getattr(item, "last_trade_price_date", None) else None),
                 # Nutzerauftrag 1. Dezember 2026: Abgleich Bank-Einstand gegen Belege (Werte aus dem Kern).
                 "document_entry_price": _rounded_rational_view(getattr(item, "document_entry_price", None),
                                                                getattr(item, "document_entry_price_currency", None)),
                 "entry_price_difference": _rounded_rational_view(getattr(item, "entry_price_difference", None),
                                                                  getattr(item, "entry_price_currency", None), signed=True),
+                **_api_price_view(item),
             })
         deviations = []
         for item in getattr(holdings, "report_history", ()):

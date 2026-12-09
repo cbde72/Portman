@@ -118,5 +118,56 @@ class EcbReferenceRateTests(unittest.TestCase):
         self.assertIsNone(EcbReferenceRateCache(opener=failing, pause=pauses.append).latest_reference_rate("EUR", date(2026, 9, 20)))
 
 
+def _api(*observations: tuple[str, str], currency: str = "USD", provider: str = "ecb") -> str:
+    data = ",".join(f'{{"date":"{day}","currency":"{currency}","base":"EUR","rate":{value}}}' for day, value in observations)
+    return f'{{"provider":"{provider}","base":"EUR","data":[{data}],"meta":{{"total":{len(observations)}}}}}'
+
+
+class LocalFxApiTests(unittest.TestCase):
+    """Optionale lokale Kurs-API mit gespiegelten EZB-Kursen: zuerst gefragt, sonst EZB-Datendienst."""
+
+    def test_api_rate_is_used_exactly_without_calling_the_ecb(self):
+        requests = []
+
+        def opener(request, timeout):
+            requests.append(request.full_url)
+            return _Response(_api(("2026-09-17", "1.1500"), ("2026-09-18", "1.1607")))
+
+        cache = EcbReferenceRateCache(opener=opener, api_url="http://kurse.test/api/v1/")
+        self.assertEqual(cache.latest_reference_rate("USD", date(2026, 9, 20)), (Decimal("1.1607"), date(2026, 9, 18)))
+        self.assertEqual(cache.compare("EUR", "USD", date(2026, 9, 18), Decimal("1.1607")).status, "within_tolerance")
+        self.assertTrue(all(url.startswith("http://kurse.test/api/v1/fx?") for url in requests), requests)
+        self.assertIn("currency=USD", requests[0])
+        self.assertIn("from=2026-09-13", requests[0])
+
+    def test_failure_empty_answer_or_other_provider_falls_back_to_ecb(self):
+        for api_answer in (URLError("offline"), _api(), _api(("2026-09-18", "1.2"), provider="yahoo")):
+            requests = []
+
+            def opener(request, timeout, answer=api_answer):
+                requests.append(request.full_url)
+                if "kurse.test" in request.full_url:
+                    if isinstance(answer, Exception):
+                        raise answer
+                    return _Response(answer)
+                return _Response(_series(("2026-09-18", "1.1600")))
+
+            cache = EcbReferenceRateCache(opener=opener, api_url="http://kurse.test/api/v1", pause=lambda _s: None)
+            self.assertEqual(cache.latest_reference_rate("USD", date(2026, 9, 20)), (Decimal("1.1600"), date(2026, 9, 18)))
+            self.assertEqual(len(requests), 2, requests)
+            self.assertIn("data-api.ecb.europa.eu", requests[1])
+
+    def test_without_configured_api_only_the_ecb_is_asked(self):
+        requests = []
+
+        def opener(request, timeout):
+            requests.append(request.full_url)
+            return _Response(_series(("2026-09-18", "1.1600")))
+
+        EcbReferenceRateCache(opener=opener, api_url="").latest_reference_rate("USD", date(2026, 9, 20))
+        self.assertEqual(len(requests), 1)
+        self.assertIn("data-api.ecb.europa.eu", requests[0])
+
+
 if __name__ == "__main__":
     unittest.main()

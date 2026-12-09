@@ -151,8 +151,8 @@
     {% if history.error %}<p class="error" role="alert">{{ history.error }}</p>{% endif %}
     {% if history.rows %}
       <table class="balance-history" id="balance-history">
-        <thead><tr><th>Änderungstag</th><th>Depot</th><th class="amount">Bestand danach</th><th>Vollständigkeit</th></tr></thead>
-        <tbody>{% for row in history.rows %}<tr><td>{{ row.date }}</td><td>{{ row.unit_of }}</td><td class="amount{% if row.tone %} amount-{{ row.tone }}{% endif %}">{{ row.value }}{% if row.value != "Unbekannt" %} {{ row.unit }}{% endif %}</td><td{% if row.flag %} class="check-point"{% endif %}>{{ row.completeness }}</td></tr>{% endfor %}</tbody>
+        <thead><tr><th>Änderungstag</th><th>Depot</th><th class="amount">Bestand danach</th><th>Ursache</th><th>Vollständigkeit</th></tr></thead>
+        <tbody>{% for row in history.rows %}<tr><td>{{ row.date }}</td><td>{{ row.unit_of }}</td><td class="amount{% if row.tone %} amount-{{ row.tone }}{% endif %}">{{ row.value }}{% if row.value != "Unbekannt" %} {{ row.unit }}{% endif %}</td><td{% if row.cause_title %} title="{{ row.cause_title }}"{% endif %}>{{ row.cause }}{% if row.cause_note %} <small>{{ row.cause_note }}</small>{% endif %}</td><td{% if row.flag %} class="check-point"{% endif %}>{{ row.completeness }}</td></tr>{% endfor %}</tbody>
       </table>
       <p><small>Nur Tage mit Bestandsänderung, älteste zuerst, direkt aus dem Bestandsindex.</small>{% if history.next_url %} <a id="history-next" href="{{ history.next_url }}">Weitere Änderungstage</a>{% endif %}</p>
     {% elif not history.error %}
@@ -215,7 +215,7 @@
             <td>{{ row.depot }}{% if row.cash_account != "–" %}<br><small>{{ row.cash_account }}</small>{% endif %}</td>
             <td class="amount{% if row.quantity_tone %} amount-{{ row.quantity_tone }}{% endif %}">{{ row.quantity or "–" }}</td>
             <td class="amount">{% if row.unit_price %}<span{% if row.unit_price.title %} title="{{ row.unit_price.title }}"{% endif %}>{{ row.unit_price.text }}</span> {{ row.unit_price.currency }} <small>{{ row.unit_price_source }}</small>{% else %}–{% endif %}</td>
-            <td class="amount">{% if row.amount %}<span class="amount-{{ row.amount.tone }}">{{ row.amount.text }}</span> {{ row.amount.currency }}{% else %}–{% endif %}{% if row.gross %}<br><small>brutto {{ row.gross.text }} {{ row.gross.currency }}</small>{% endif %}</td>
+            <td class="amount">{% if row.amount %}<span class="amount-{{ row.amount.tone }}">{{ row.amount.text }}</span> {{ row.amount.currency }}{% if row.amount_printed %}<br><small title="Zahlungsbetrag laut Abrechnung; keine Buchung auf einem Geldkonto">laut Beleg</small>{% endif %}{% else %}–{% endif %}{% if row.gross %}<br><small>brutto {{ row.gross.text }} {{ row.gross.currency }}</small>{% endif %}</td>
             <td class="amount">{% if row.fees %}{{ row.fees }} {{ row.currency }}{% else %}–{% endif %}</td>
             <td class="amount">{% if row.taxes %}{{ row.taxes }} {{ row.currency }}{% else %}–{% endif %}</td>
             <td><a href="{{ url_for('transaction_detail', event_id=row.event_id) }}">Details</a>{% if row.documents %} <small>({{ row.documents }} Beleg{% if row.documents != 1 %}e{% endif %})</small>{% endif %}</td>

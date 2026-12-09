@@ -233,6 +233,103 @@ class BaaderCryptoTest(unittest.TestCase):
         self.assertEqual(plan.unresolved_dependencies, ())
         self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "zurueck-" + "-".join(import_ids)))
 
+    def test_position_without_report_is_valued_at_price_of_last_trade(self, _link):
+        """Nutzerauftrag 8. Dezember 2026: Kryptokonto ohne Report → letzter bekannter Kurs = gedruckter Kurs der
+        letzten Abrechnung bzw. Auszugszeile; Kurswert = Bestand × Kurs, Wertentwicklung gegen den FIFO-Einstand.
+        Fehlt der Kurs am letzten Kauf, bleibt die Bewertung unbekannt (kein älterer Kurs); die Nachauswertung trägt
+        den gedruckten Kurs an Altbuchungen nach. Bankwerte (Kurswert/G/V laut Report) bleiben leer."""
+        from portman_v10.domain.rational import RationalAmount
+
+        def holding():
+            return next(item for item in self.workflow.get_depot_holdings(date(2026, 6, 30)).items
+                        if item.account_id == self.crypto.account_id)
+
+        self._coin()
+        booking = self._statement()
+        valued = holding()
+        self.assertEqual((valued.status, valued.current_quantity), ("bookings_only", RationalAmount.from_decimal("0.0005")))
+        self.assertEqual((valued.last_trade_price, valued.last_trade_price_currency, valued.last_trade_event_id),
+                         (RationalAmount(50000), "EUR", booking))
+        self.assertIsNotNone(valued.last_trade_price_date)
+        self.assertEqual((valued.calculated_market_value, valued.calculated_purchase_value, valued.calculated_gain_loss,
+                          valued.calculated_return_ratio, valued.calculated_value_currency),
+                         (RationalAmount(25), RationalAmount(25), RationalAmount(0), RationalAmount(0), "EUR"))
+        self.assertEqual((valued.market_value, valued.gain_loss, valued.price), (None, None, None))
+        self.assertFalse([item for item in self.workflow.get_depot_holdings(date(2026, 5, 31)).items
+                          if item.account_id == self.crypto.account_id and item.calculated_market_value is not None])
+
+        # Altstand ohne gespeicherten Kurs: unbekannt; Nachauswertung ergänzt ihn einmal.
+        with self.store.transaction() as connection:
+            connection.execute("DELETE FROM event_components WHERE component_type='trade_value' AND component_subtype='price'")
+            SQLiteStore._bump_metadata_revision(connection)
+        self.assertEqual((holding().last_trade_price, holding().calculated_market_value), (None, None))
+        run = self.workflow.wait_reparse(None) if self.workflow.start_reparse() else None
+        self.assertEqual(dict(run.counts).get("Kurse laut Beleg ergänzt"), 1, run.counts)
+        self.assertEqual(holding().calculated_market_value, RationalAmount(25))
+        again = self.workflow.wait_reparse(None) if self.workflow.start_reparse() else None
+        self.assertIsNone(dict(again.counts).get("Kurse laut Beleg ergänzt"), again.counts)
+        self.assertEqual(self._query("SELECT count(*) FROM event_components WHERE component_subtype='price'"), [(1,)])
+
+    def test_fetched_api_price_values_position_after_last_trade(self, _link):
+        """Nutzerentscheidung 8. Dezember 2026 („Kurse abrufen“): Schlusskurs der Kurs-API, neuer als die letzte
+        Abrechnung, bewertet die Position: Bestand × Kurs ÷ EZB-Kurs in EUR, G/V gegen den FIFO-Einstand; in den Summen
+        als berechnet gezählt. Krypto ohne ISIN über die Namenssuche der API. Ein älterer Kurs bewertet nicht."""
+        from decimal import Decimal
+
+        from portman_v10.domain.rational import RationalAmount
+        from portman_v10.infrastructure.price_api import ApiClose
+
+        class FakeApi:
+            api_url = "http://kurs-api.test/api/v1"
+
+            def __init__(self, close):
+                self.close, self.calls = close, []
+
+            def latest_close(self, symbol, as_of):
+                self.calls.append(symbol)
+                return self.close if symbol == "MCN-USD" else None
+
+            def crypto_symbol(self, name):
+                return "MCN-USD" if name == "Muster Coin" else None
+
+        class FakeRates:
+            def latest_reference_rate(self, currency, day):
+                return (Decimal("1.25"), day) if currency == "USD" else None
+
+        def holding(day=date(2026, 6, 30)):
+            return next(item for item in self.workflow.get_depot_holdings(day, include_history=False).items
+                        if item.account_id == self.crypto.account_id)
+
+        self._coin()
+        self._statement()
+        self.workflow.parser.ecb_rate_cache = FakeRates()
+        api = FakeApi(ApiClose(date(2026, 6, 29), Decimal("62500"), "USD", "yahoo", "MCN-USD"))
+        result = self.workflow.fetch_api_prices(date(2026, 6, 30), price_api=api)
+        self.assertEqual((result["saved"], result["missing"], result["rates"], result["without_rate"]), (1, 0, 1, 0))
+        self.assertEqual(self._query("SELECT price_decimal,currency,source FROM market_prices"), [("62500", "USD", "kurs-api:yahoo")])
+        valued = holding()
+        # 0,0005 × 62.500 USD ÷ 1,25 USD/EUR = 25 EUR; Einstand 25 EUR → G/V 0.
+        self.assertEqual((valued.api_market_value, valued.api_purchase_value, valued.api_gain_loss, valued.api_value_currency,
+                          valued.api_fx_rate, valued.api_purchase_source),
+                         (RationalAmount(25), RationalAmount(25), RationalAmount(0), "EUR", RationalAmount.from_decimal("1.25"),
+                          "calculated"))
+        self.assertEqual((valued.market_value, valued.gain_loss), (None, None), "kein Bankwert")
+        holdings = self.workflow.get_depot_holdings(date(2026, 6, 30), include_history=False)
+        self.assertIn(("market_value", "EUR", 1), holdings.calculated_counts)
+
+        # Kurs nach Kursanstieg: 75.000 USD → 30 EUR, G/V +5 EUR.
+        api.close = ApiClose(date(2026, 6, 30), Decimal("75000"), "USD", "yahoo", "MCN-USD")
+        self.workflow.fetch_api_prices(date(2026, 6, 30), price_api=api)
+        self.assertEqual((holding().api_market_value, holding().api_gain_loss), (RationalAmount(30), RationalAmount(5)))
+        # Stichtag vor dem API-Kurs: dieser Kurs gilt nicht; Kurs nicht neuer als die Abrechnung: keine Bewertung.
+        self.assertIsNone(holding(date(2026, 6, 10)).api_price)
+        with self.store.transaction() as connection:
+            connection.execute("DELETE FROM market_prices WHERE as_of<>'2026-06-30'")
+            connection.execute("UPDATE market_prices SET as_of='2026-06-01'")
+            SQLiteStore._bump_metadata_revision(connection)
+        stale = holding()
+        self.assertEqual((stale.api_price, stale.api_market_value), (RationalAmount(75000), None))
+
     def test_statement_rollback_keeps_purchase_proven_by_note_p3(self, _link):
         """Prüfbefund P3: Auszug (4.71) zurück, Kryptoabrechnung bleibt – der Vorgang bleibt ein Kauf mit Stück und
         Tranche statt einer Geldbuchung mit Stückposition. Danach auch die Abrechnung zurück: nichts bleibt."""

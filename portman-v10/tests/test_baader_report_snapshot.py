@@ -137,3 +137,35 @@ class BaaderReportSnapshotTests(unittest.TestCase):
         legacy = self.workflow.wait_reparse(None) if self.workflow.start_reparse() else None
         self.assertEqual(dict(legacy.counts).get("Kurswährung im Depotstand nachgetragen"), 2, legacy.counts)
         self.assertEqual(stored()[0], [("100", "EUR"), ("50", "EUR")])
+
+    def test_reparse_fills_missing_report_price_only_for_the_same_quantity(self, _link):
+        """Ältere Parserstände lasen Fremdwährungskurse nicht: Die Nachauswertung trägt den Kurs laut Report nach,
+        wenn Position und Stückzahl gleich sind; bei abweichender Stückzahl bleibt der Kurs unbekannt."""
+        import sqlite3
+        from contextlib import closing
+
+        job, preview, _item, _state = self._import("baader-q2.pdf")
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "baader-q2"))
+        database = self.store.path
+
+        def stored():
+            with closing(sqlite3.connect(database)) as connection:
+                return (sorted(connection.execute("SELECT quantity_decimal,price_decimal,price_currency FROM depot_report_positions"),
+                               key=lambda row: row[0]),
+                        connection.execute("SELECT data_revision FROM app_state").fetchone()[0])
+
+        original, _revision = stored()
+        with closing(self.store.connect()) as connection:
+            connection.execute("UPDATE depot_report_positions SET price_decimal=NULL,price_currency=NULL")
+            changed_quantity = connection.execute("SELECT min(rowid) FROM depot_report_positions").fetchone()[0]
+            connection.execute("UPDATE depot_report_positions SET quantity_decimal=quantity_decimal||'1' WHERE rowid=?",
+                               (changed_quantity,))
+        revision = stored()[1]
+        run = self.workflow.wait_reparse(None) if self.workflow.start_reparse() else None
+        self.assertEqual(dict(run.counts).get("Kurs im Depotstand nachgetragen"), 1, run.counts)
+        positions, after = stored()
+        self.assertEqual(sum(1 for row in positions if row[1] is None), 1, positions)
+        self.assertTrue(all(row in original for row in positions if row[1] is not None), positions)
+        self.assertGreater(after, revision)
+        again = self.workflow.wait_reparse(None) if self.workflow.start_reparse() else None
+        self.assertNotIn("Kurs im Depotstand nachgetragen", dict(again.counts))

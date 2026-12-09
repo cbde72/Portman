@@ -12,4 +12,7 @@
   {%- elif total.completeness == "unknown" -%}
     <span class="chip chip-warn" title="Wert ohne Währung im Beleg">Währung unbekannt</span>
   {%- endif -%}
+  {%- if total.calculated_count -%}
+    {{ " " }}<span class="chip" title="{{ total.calculated_count }} {{ 'Wert' if total.calculated_count == 1 else 'Werte' }} berechnet: Kurswert mit Schlusskurs der Kurs-API oder aus letzter Abrechnung bzw. Kaufwert und Wertentwicklung aus Buchungen">davon {{ total.calculated_count }} berechnet</span>
+  {%- endif -%}
 {%- endmacro %}

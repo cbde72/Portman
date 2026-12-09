@@ -1021,6 +1021,49 @@ class ImportWorkflow:
     def get_market_values(self, as_of, account_ids=()):
         return self.store.get_market_values(as_of, account_ids)
 
+    def fetch_api_prices(self, as_of: date, account_ids=(), price_api=None) -> dict:
+        """Nutzerentscheidung 8. Dezember 2026 („Kurse abrufen“): je gehaltenem Wertpapier den letzten Schlusskurs der
+        lokalen Kurs-API bis ``as_of`` in ``market_prices`` speichern (Quelle ``kurs-api:<Anbieter>``); bei Fremdwährung
+        zusätzlich den EZB-Referenzkurs des Kurstags in ``exchange_rates`` (Quelle ``ezb``). Nur auf Knopfdruck.
+
+        Liefert Zähler: ``saved`` (gespeicherte Kurse), ``missing`` (Wertpapiere ohne Kurs), ``rates`` (Wechselkurse),
+        ``without_rate`` (Fremdwährungskurse ohne EZB-Kurs) und ``api_url`` (None: keine API eingerichtet)."""
+        from portman_v10.application.contracts import ExchangeRateInput, MarketPriceInput
+        from portman_v10.domain.values import ExactValue
+        from portman_v10.infrastructure.price_api import SecurityPriceApi, price_source
+
+        api = price_api or SecurityPriceApi()
+        result = {"saved": 0, "missing": 0, "rates": 0, "without_rate": 0, "api_url": api.api_url}
+        if api.api_url is None:
+            return result
+        holdings = self.store.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False)
+        fetched_at = datetime.now().astimezone().isoformat(timespec="seconds")
+        rate_cache = self.parser.ecb_rate_cache
+        saved_rates: set[tuple[str, date]] = set()
+        for instrument_id in dict.fromkeys(item.instrument_id for item in holdings.items):
+            instrument = self.store.get_instrument(instrument_id)
+            symbol = instrument.isin
+            close = api.latest_close(symbol, as_of) if symbol else None
+            if close is None and instrument.asset_type == "crypto":
+                crypto = api.crypto_symbol(instrument.name)
+                close = api.latest_close(crypto, as_of) if crypto else None
+            if close is None:
+                result["missing"] += 1
+                continue
+            if close.currency != "EUR" and (close.currency, close.day) not in saved_rates:
+                rate = rate_cache.latest_reference_rate(close.currency, close.day)
+                if rate is None:
+                    result["without_rate"] += 1
+                else:
+                    self.store.save_exchange_rate(ExchangeRateInput("EUR", close.currency, rate[1], ExactValue(str(rate[0])),
+                                                                    "ezb", fetched_at))
+                    saved_rates.add((close.currency, close.day))
+                    result["rates"] += 1
+            self.store.save_market_price(MarketPriceInput(instrument_id, close.day, ExactValue(str(close.price)),
+                                                          close.currency, price_source(close), fetched_at, "complete"))
+            result["saved"] += 1
+        return result
+
     def save_exchange_rate(self, value):
         return self.store.save_exchange_rate(value)
 
@@ -1653,6 +1696,9 @@ class ImportWorkflow:
         result = []
         # Wiederkehrende Reportreferenz an verschiedenen Tagen: keine Zusammenführung über die Referenz.
         recurring_references = self.store._recurring_report_reference_candidates(tuple(items))
+        document_candidates: dict[str, set[str]] = {}
+        for value in items:
+            document_candidates.setdefault(value.document_id, set()).add(value.candidate_id)
         for item in sorted(items, key=lambda value: (value.document_id, value.candidate_id)):
             linked_events = reader.execute("SELECT event_id,page_or_entry FROM event_documents WHERE document_id=? ORDER BY event_id", (item.document_id,)).fetchall()
             if linked_events:
@@ -1661,12 +1707,19 @@ class ImportWorkflow:
                     result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, Conflict(
                         ErrorCode.POSSIBLE_DUPLICATE, "Diese Belegzeile ist bereits einem Vorgang zugeordnet", item.candidate_id, matching[0]))))
                     continue
-                event_ids = tuple(value[0] for value in linked_events)
-                if len(event_ids) == 1:
-                    result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, Conflict(ErrorCode.POSSIBLE_DUPLICATE, "Dieser Dateiinhalt ist bereits einem Vorgang zugeordnet", item.candidate_id, event_ids[0]))))
-                else:
-                    result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, Conflict(ErrorCode.POSSIBLE_DUPLICATE, "Dieser Beleg ist mehreren Vorgängen zugeordnet; Zielentscheidung erforderlich", item.candidate_id))))
-                continue
+                # Parserauftrag 4.81: Ein neuerer Parser liest aus einem übernommenen Beleg einen weiteren Umsatz. Er ist
+                # keine Dublette, wenn jede bisherige Verknüpfung genau zu einem anderen Posten dieser Auswertung gehört;
+                # sonst bleibt der Beleg als bereits zugeordnet gesperrt. Die übrigen Dublettenprüfungen gelten weiter.
+                linked_entries = {value[1] for value in linked_events}
+                new_entry = (item.candidate_id not in linked_entries and None not in linked_entries
+                             and linked_entries <= document_candidates[item.document_id])
+                if not new_entry:
+                    event_ids = tuple(value[0] for value in linked_events)
+                    if len(event_ids) == 1:
+                        result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, Conflict(ErrorCode.POSSIBLE_DUPLICATE, "Dieser Dateiinhalt ist bereits einem Vorgang zugeordnet", item.candidate_id, event_ids[0]))))
+                    else:
+                        result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, Conflict(ErrorCode.POSSIBLE_DUPLICATE, "Dieser Beleg ist mehreren Vorgängen zugeordnet; Zielentscheidung erforderlich", item.candidate_id))))
+                    continue
             if self.store._is_tax_information_candidate(item):
                 tax_targets = self.store.tax_information_targets(item)
                 if tax_targets:

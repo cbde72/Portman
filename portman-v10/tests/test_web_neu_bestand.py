@@ -190,6 +190,50 @@ class NeuBestandPageTests(unittest.TestCase):
         response, _core = self._get("/neu/bestand?date=2026-03-31")
         self.assertNotIn("%</span>", self._kpis(unescape(response.get_data(as_text=True))))
 
+    def test_api_price_values_row_and_report_value_stays_in_detail(self):
+        """Nutzerentscheidung 8. Dezember 2026: neuerer Kurs-API-Kurs bewertet die Zeile („Kurs-API“, berechnet); der
+        Reportwert bleibt im Detailbereich sichtbar. Nur Kernwerte (api_*), keine eigene Rechnung."""
+        self.items = (replace(self.items[0], api_price=RationalAmount(1300), api_price_currency="USD",
+                              api_price_date=date(2026, 4, 1), api_price_source="kurs-api:yahoo",
+                              api_fx_rate=RationalAmount.from_decimal("1.25"),
+                              api_market_value=RationalAmount.from_decimal("3640"),
+                              api_purchase_value=RationalAmount(3500), api_purchase_source="reported",
+                              api_gain_loss=RationalAmount(140), api_return_ratio=RationalAmount(140, 3500),
+                              api_value_currency="EUR"),)
+        response, _core = self._get("/neu/bestand?date=2026-04-02")
+        html = unescape(response.get_data(as_text=True))
+        table = html[html.index('id="nb-holdings-table"'):html.index("</table>")]
+        for text in ("3.640,00\xa0€", "1.300,00\xa0$", ">Kurs-API</span>", "01.04.2026", "+140,00\xa0€", "+4,00\xa0%",
+                     "EZB-Kurs 1,25 USD je EUR"):
+            self.assertIn(text, table)
+        self.assertNotIn(">4.200,25", table)  # Reportwert nur noch im Tooltip und im Detailbereich
+        self.assertIn("Kurse abrufen", html)
+        instrument_id = self.instrument.instrument_id
+        pane, _core = self._get(f"/neu/bestand/position?instrument={instrument_id}&date=2026-04-02", PANE)
+        detail = unescape(pane.get_data(as_text=True))
+        self.assertIn("Laut Report", detail)
+        self.assertIn("4.200,25\xa0€", detail)
+        self.assertIn("EZB-Kurs 1,25 USD je EUR", detail)
+
+    def test_fetch_prices_button_posts_with_form_protection(self):
+        """„Kurse abrufen“ ruft fetch_api_prices erst auf Klick (POST mit Formularschutz) und meldet das Ergebnis."""
+        response, _core = self._get("/neu/bestand?date=2026-03-31")
+        token = re.search(r'name="_csrf_token" value="([^"]+)"', response.get_data(as_text=True)).group(1)
+        headers = {"Origin": BASE_URL, "Referer": BASE_URL + "/"}
+        result = {"saved": 2, "missing": 1, "rates": 1, "without_rate": 0, "api_url": "http://kurs-api.test"}
+        with patch.object(ImportWorkflow, "fetch_api_prices", return_value=result) as fetch:
+            refused = self.client.post("/neu/bestand/kurse", base_url=BASE_URL, headers=headers, data={"date": "2026-03-31"})
+            self.assertEqual(fetch.call_count, 0)
+            self.assertGreaterEqual(refused.status_code, 400)
+            posted = self.client.post("/neu/bestand/kurse", base_url=BASE_URL, headers=headers,
+                                      data={"_csrf_token": token, "date": "2026-03-31", "step": "week",
+                                            "depot": self.depot_a.account_id})
+        self.assertEqual(posted.status_code, 302)
+        self.assertEqual(fetch.call_args.args, (date(2026, 3, 31), (self.depot_a.account_id,)))
+        self.assertIn("/neu/bestand?date=2026-03-31&step=week&depot=", posted.headers["Location"])
+        page, _core = self._get(posted.headers["Location"])
+        self.assertIn("2 Kurse aus der Kurs-API gespeichert, 1 Wertpapiere ohne Kurs.", unescape(page.get_data(as_text=True)))
+
     @staticmethod
     def _kpis(html):
         """Kennzahlenleiste (Anwendungsrahmen, 4. Dezember 2026)."""
@@ -229,6 +273,64 @@ class NeuBestandPageTests(unittest.TestCase):
         self.assertTrue(purchase.startswith('<span class="num unknown" title="nicht belegt">–</span>'))
         self.assertIn('Kaufkurs <span class="num ">100,00 €</span>', purchase)
         self.assertNotIn("0,00 %", html)
+
+    def test_report_without_gain_loss_shows_performance_from_bookings_with_label(self):
+        """Nutzerauftrag 8. Dezember 2026: Report ohne G/V und Kaufwert (z. B. FNZ) → Wertentwicklung und Kaufwert aus
+        Buchungen zum Reportstichtag (Kernwerte), gekennzeichnet; ohne Kernwert bleibt es „–“."""
+        plain = DepotHolding(self.depot_b.account_id, self.bond_fund.instrument_id, self.as_of, self.as_of,
+                             RationalAmount.from_decimal("2"), RationalAmount.from_decimal("2.5"), "calculated", "r2",
+                             market_value=ExactValue("200"), market_value_currency="EUR",
+                             fifo_cost_basis=RationalAmount(190), fifo_cost_currency="EUR", fifo_cost_status="known")
+        self.items = (self.items[0], replace(
+            plain, calculated_purchase_value=RationalAmount(150), calculated_gain_loss=RationalAmount(50),
+            calculated_return_ratio=RationalAmount(1, 3), calculated_value_currency="EUR"))
+        response, _ = self._get(f"/neu/bestand?date=2026-03-31&depot={self.depot_b.account_id}")
+        html = unescape(response.get_data(as_text=True))
+        (performance,) = self._cells(html, "Wertentwicklung")
+        self.assertIn('<span class="num tone-positive pill">+33,33\xa0%</span>', performance)
+        self.assertIn("+50,00 €", performance)
+        self.assertIn(">aus Buchungen</span>", performance)
+        (purchase,) = self._cells(html, "Kaufwert")
+        # Kaufwert zu denselben Stücken wie Kurswert und Wertentwicklung (Stand Report), nicht der heutige FIFO-Wert.
+        self.assertTrue(purchase.startswith('<span class="num ">150,00 €</span>'), purchase)
+        self.assertIn("aus Buchungen (FIFO, Stand Report)", purchase)
+
+        self.items = (self.items[0], plain)  # ohne Kernwert: unbekannt, Kaufwert bleibt der FIFO-Einstand
+        response, _ = self._get(f"/neu/bestand?date=2026-03-31&depot={self.depot_b.account_id}")
+        html = unescape(response.get_data(as_text=True))
+        (performance,) = self._cells(html, "Wertentwicklung")
+        self.assertTrue(performance.startswith('<span class="num unknown" title="nicht belegt">–</span>'))
+        self.assertNotIn("aus Buchungen", performance)
+        (purchase,) = self._cells(html, "Kaufwert")
+        self.assertTrue(purchase.startswith('<span class="num ">190,00 €</span>'), purchase)
+        self.assertIn("aus Buchungen (FIFO)</span>", purchase)
+
+    def test_position_without_report_is_valued_at_last_trade_price_with_label(self):
+        """Nutzerauftrag 8. Dezember 2026: ohne Report Kurswert zum Kurs der letzten Abrechnung (Kernwerte), Kursdatum =
+        Handelstag, Wertentwicklung gegen den FIFO-Einstand; Kaufwert bleibt der FIFO-Einstand des Bestands."""
+        coin = DepotHolding(self.depot_b.account_id, self.bond_fund.instrument_id, self.as_of, None, None,
+                            RationalAmount.from_decimal("0.002"), "bookings_only",
+                            fifo_cost_basis=RationalAmount(150), fifo_cost_currency="EUR", fifo_cost_status="known",
+                            calculated_purchase_value=RationalAmount(150), calculated_gain_loss=RationalAmount(-50),
+                            calculated_return_ratio=RationalAmount(-1, 3), calculated_value_currency="EUR",
+                            last_trade_price=RationalAmount(50000), last_trade_price_currency="EUR",
+                            last_trade_price_date=date(2026, 3, 2), calculated_market_value=RationalAmount(100))
+        self.items = (self.items[0], coin)
+        response, _ = self._get(f"/neu/bestand?date=2026-03-31&depot={self.depot_b.account_id}")
+        html = unescape(response.get_data(as_text=True))
+        (market,) = self._cells(html, "Kurswert")
+        self.assertTrue(market.startswith('<span class="num ">100,00\xa0€</span>'), market)
+        self.assertIn('Kurs <span class="num ">50.000,00\xa0€</span>', market)
+        self.assertIn(">letzte Abrechnung</span>", market)
+        (day,) = self._cells(html, "Kursdatum")
+        self.assertIn('title="Handelstag der letzten Abrechnung">02.03.2026<', day)
+        (performance,) = self._cells(html, "Wertentwicklung")
+        self.assertIn('<span class="num tone-negative pill">−33,33\xa0%</span>', performance)
+        self.assertIn(">aus Buchungen</span>", performance)
+        (purchase,) = self._cells(html, "Kaufwert")
+        self.assertTrue(purchase.startswith('<span class="num ">150,00\xa0€</span>'), purchase)
+        self.assertIn("aus Buchungen (FIFO)</span>", purchase)
+        self.assertNotIn("Stand Report", purchase)
 
     def test_combined_row_shows_price_only_when_all_depots_report_the_same(self):
         second = DepotHolding(self.depot_b.account_id, self.instrument.instrument_id, self.as_of, self.as_of,

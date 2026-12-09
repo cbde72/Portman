@@ -1,0 +1,111 @@
+"""Portfolioanalyse (/neu/analyse, Nutzerauftrag 8. Dezember 2026): Gewichtung aus dem Kern, übrige Reiter vorbereitet."""
+from datetime import date
+from html import unescape
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from portman_v10.application.contracts import AccountInput, DepotHolding, DepotHoldings, InstrumentInput
+from portman_v10.application.portfolio_weights import portfolio_weights
+from portman_v10.domain.rational import RationalAmount
+from portman_v10.domain.values import ExactValue
+from portman_v10.infrastructure.import_workflow import ImportWorkflow
+from portman_v10.infrastructure.sqlite_store import SQLiteStore
+from portman_v10.web.server import create_app
+
+
+BASE_URL = "http://127.0.0.1:8765"
+DAY = date(2026, 3, 31)
+
+
+def holding(account, instrument, value=None, currency="EUR", **fields):
+    return DepotHolding(account, instrument, DAY, DAY, RationalAmount(1), RationalAmount(1), "reported",
+                        market_value=ExactValue(value) if value is not None else None,
+                        market_value_currency=currency if value is not None else None, **fields)
+
+
+class PortfolioWeightsTests(unittest.TestCase):
+    def test_exact_shares_with_calculated_values_and_unvalued_positions(self):
+        items = (holding("d1", "a", "600"), holding("d2", "a", "150"), holding("d1", "b", "250"),
+                 holding("d1", "usd", "100", currency="USD"), holding("d1", "none"),
+                 DepotHolding("d2", "coin", DAY, None, None, RationalAmount(1), "bookings_only",
+                              last_trade_price=RationalAmount(1), last_trade_price_currency="EUR",
+                              calculated_market_value=RationalAmount(100, 3)))
+        weights = portfolio_weights(items, lambda item: item.instrument_id)
+        self.assertEqual([(entry.key, entry.holding_count, entry.calculated_count) for entry in weights.entries],
+                         [("a", 2, 0), ("b", 1, 0), ("coin", 1, 1)])
+        # 100/3 wird für die Summe auf Cent gerundet (33,33); Anteile exakt.
+        self.assertEqual(weights.total, RationalAmount.from_decimal("1033.33"))
+        self.assertEqual(weights.entries[0].ratio, RationalAmount(750) / RationalAmount.from_decimal("1033.33"))
+        self.assertEqual(sum((entry.ratio for entry in weights.entries), RationalAmount(0)), RationalAmount(1))
+        # Fremdwährung und fehlender Kurswert: nicht geschätzt, sondern genannt.
+        self.assertEqual(weights.unvalued_instrument_ids, ("usd", "none"))
+        by_depot = portfolio_weights(items, lambda item: item.account_id)
+        self.assertEqual([entry.key for entry in by_depot.entries], ["d1", "d2"])
+
+
+class NeuAnalysePageTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        data_dir = Path(temporary.name)
+        self.store = SQLiteStore(data_dir / "v10.sqlite")
+        self.store.migrate()
+        self.depot = self.store.save_account(AccountInput("Depot A", "position", "depot", "Bank A"), None)
+        self.instruments = [self.store.save_instrument(InstrumentInput(f"Fonds {index}", "ETF" if index % 2 else "stock",
+                                                                       isin=f"DE00000000{index:02d}"), None)
+                            for index in range(1, 11)]
+        self.workflow = ImportWorkflow(self.store, data_dir)
+        self.addCleanup(self.workflow.close)
+        self.client = create_app(self.workflow, profile="test-web").test_client()
+        self.items = tuple(holding(self.depot.account_id, item.instrument_id, str(index * 100))
+                           for index, item in enumerate(self.instruments, 1))
+
+    def _get(self, url):
+        with patch.object(SQLiteStore, "get_depot_holdings",
+                          side_effect=lambda as_of, ids=(), **_kw: DepotHoldings(as_of, 3, self.items)):
+            response = self.client.get(url, base_url=BASE_URL)
+        self.assertEqual(response.status_code, 200)
+        return unescape(response.get_data(as_text=True))
+
+    def test_weighting_tab_shows_donut_with_eight_slots_and_full_list(self):
+        html = self._get("/neu/analyse?date=2026-03-31")
+        for text in ("Portfolioanalyse", "Gewichtungsanalyse", "Gewichtung", "Rendite", "Kapital", "Gebühren", "Trades",
+                     "Steuern", "Zurücksetzen", "Nach Wertpapier", "Weitere Gewichtungen", "Kurswährung",
+                     "10 Wertpapiere · 2 Anlageklassen · 1 Depot · 1 Kurswährung"):
+            self.assertIn(text, html)
+        asset = html[html.index('id="an-sec-asset"'):html.index('id="an-further"')]
+        # Summe 5.500 €; größter Anteil 1.000/5.500 = 18,18 %; 8 Farbplätze + „Sonstige (2)“.
+        self.assertIn("5.500,00\xa0€", asset)
+        self.assertIn("Fonds 10: 18,18 %", asset)
+        self.assertEqual(asset.count('<path d="'), 9)
+        self.assertIn("Sonstige (2): 5,45 %", asset)  # 200 + 100 = 300 / 5.500
+        self.assertEqual(asset.count('class="weight-row"'), 10)
+        self.assertIn('class="dot slot-other"', asset)
+        self.assertLess(asset.index("Fonds 10"), asset.index("Fonds 9<"))
+        # Diagramme untereinander (Nutzerwunsch 8. Dezember 2026): Wertpapier oben, darunter eine weitere Gewichtung.
+        self.assertLess(html.index('id="an-sec-asset"'), html.index('id="an-further"'))
+        self.assertIn('title="Braucht Fundamentaldaten der Wertpapiere (nicht angebunden)">Sektor</span>', html)
+        self.assertIn('>18,18&nbsp;%</text>'.replace("&nbsp;", " "), asset)  # Beschriftung ab 3 %
+        self.assertNotIn('>1,82 %</text>', asset)
+        klasse = html[html.index('id="an-sec-klasse"'):]
+        self.assertIn("ETF", klasse)
+        self.assertIn("Aktien", klasse)
+
+    def test_search_filters_list_and_other_tabs_link_existing_pages(self):
+        html = self._get("/neu/analyse?date=2026-03-31&q=Fonds%201")
+        asset = html[html.index('id="an-sec-asset"'):html.index('id="an-further"')]
+        self.assertEqual(asset.count('class="weight-row"'), 2)  # Fonds 1 und Fonds 10
+        depot = self._get("/neu/analyse?date=2026-03-31&dim=depot")
+        self.assertIn('aria-current="page">Depot</a>', depot)
+        self.assertIn("Depot A", depot[depot.index('id="an-sec-depot"'):])
+        self.assertNotIn('id="an-sec-klasse"', depot)
+        planned = self._get("/neu/analyse?tab=steuern&date=2026-03-31")
+        self.assertIn("Steuern: Analyse in Vorbereitung", planned)
+        self.assertIn('href="/tax"', planned)
+        self.assertIn('aria-current="page">Steuern</a>', planned)
+
+
+if __name__ == "__main__":
+    unittest.main()
