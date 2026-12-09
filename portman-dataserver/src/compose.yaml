@@ -1,0 +1,18 @@
+services:
+  portman-dataserver:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: portman-dataserver
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      PORTMAN_DATA_DIR: /app/data
+      PORTMAN_LOG_DIR: /app/logs
+      GOTIFY_URL: ${GOTIFY_URL:-}
+    ports:
+      - "8765:8765"
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs

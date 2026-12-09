@@ -1,0 +1,22 @@
+{
+  "provider": "Yahoo Finance",
+  "description": "Vorlage. Als data/yahoo_index_list.json speichern; je ETF der Bestandsliste der zugehörige Index.",
+  "benchmarks": [
+    {
+      "isin": "XX0000000001",
+      "name": "Beispiel-ETF",
+      "benchmark": "Beispielindex",
+      "yahoo_index_id": "beispiel_index",
+      "mapping": "exact",
+      "note": ""
+    }
+  ],
+  "indices": [
+    {
+      "id": "beispiel_index",
+      "name": "Beispielindex",
+      "symbol": "^BEISPIEL",
+      "mapping": "exact"
+    }
+  ]
+}

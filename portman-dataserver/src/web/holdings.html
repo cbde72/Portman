@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ETF-Positionen · Portman</title>
+  <style>
+    :root{font-family:Inter,Segoe UI,Arial,sans-serif;color:#14202b;background:#f4f7fa;font-synthesis:none}
+    *{box-sizing:border-box}body{margin:0}.shell{max-width:1450px;margin:auto;padding:30px 24px 60px}
+    header{display:flex;justify-content:space-between;align-items:flex-start;gap:20px;margin-bottom:24px}
+    h1{font-size:clamp(25px,4vw,36px);margin:0 0 7px}p{color:#607080;line-height:1.55;margin:0}
+    a{color:#087d91;text-decoration:none}a:hover{text-decoration:underline}.toplinks{white-space:nowrap}
+    .card{background:white;border:1px solid #e0e7ec;border-radius:14px;box-shadow:0 5px 22px #172b3b0a;overflow:hidden}
+    .toolbar{padding:18px;display:flex;gap:14px;align-items:center;justify-content:space-between;border-bottom:1px solid #e5ebef}
+    input{font:inherit;width:min(540px,100%);padding:11px 14px;border:1px solid #cad5dd;border-radius:8px;outline-color:#138b9d}
+    #count{font-size:14px;color:#607080;white-space:nowrap}.tablewrap{overflow:auto}
+    table{width:100%;border-collapse:collapse;min-width:1000px}th,td{text-align:left;vertical-align:top;padding:13px 15px;border-bottom:1px solid #edf1f4}
+    th{font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:#5a6b78;background:#f8fafb;position:sticky;top:0}
+    td{font-size:14px;line-height:1.45}td:first-child{font-variant-numeric:tabular-nums;white-space:nowrap}td:nth-child(2){font-weight:600;min-width:250px}
+    .badge{display:inline-block;padding:3px 8px;border-radius:20px;background:#e8f4f1;color:#176958;font-size:12px;font-weight:600}
+    .muted{color:#74818b}.empty{padding:36px;text-align:center;color:#607080}tr:last-child td{border-bottom:0}
+    button,select{font:inherit;border:1px solid #cad5dd;border-radius:8px;padding:8px 11px;background:#fff;color:#14202b;cursor:pointer}
+    button.primary{background:#087d91;color:#fff;border-color:#087d91;font-weight:600}.detail{margin-top:20px}.detailhead{padding:18px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;border-bottom:1px solid #e5ebef}.detailhead h2{font-size:20px;margin:0 auto 0 0}.detailhead input{width:min(360px,100%)}.detailmeta{padding:12px 18px;color:#607080;font-size:13px}.detail table{min-width:850px}.pagination{display:flex;align-items:center;justify-content:center;gap:12px;padding:14px}.pagination button:disabled{opacity:.45;cursor:default}
+    @media(max-width:700px){.shell{padding:22px 12px}.toolbar,header{align-items:flex-start;flex-direction:column}.toplinks{white-space:normal}}
+  </style>
+</head>
+<body><main class="shell">
+  <header><div><h1>ETF-Positionen</h1><p>Datierte Bestandslisten der ETFs aus der Wertpapierliste. Frühere Stichtage bleiben als eigene Dateien erhalten.</p></div><nav class="toplinks"><a href="/">← Kursübersicht</a> · <a href="/holdings/positions">ETF-Bestandteile</a> · <a href="/holdings/combined">Kombinierte Bestände</a> · <a href="/factsheets">Factsheets</a> · <a href="/api/v1/docs">API</a></nav></header>
+  <section class="card"><div class="toolbar"><input id="filter" type="search" placeholder="Nach ISIN oder ETF-Name suchen" aria-label="ETF-Positionslisten filtern"><span id="count">Lade Positionslisten …</span></div>
+  <div class="tablewrap"><table><thead><tr><th>ISIN</th><th>ETF</th><th>Stand</th><th>Positionen</th><th>Quelle</th><th>Datei</th><th>Historie</th></tr></thead><tbody id="rows"><tr><td class="empty" colspan="7">Positionslisten werden geladen …</td></tr></tbody></table></div></section>
+  <p style="font-size:12px;margin:12px 3px">Die Listen können einen Sicherheitenkorb, Indexbestandteile oder tatsächlich gehaltene Wertpapiere zeigen. Bei synthetischer Replikation unterscheiden sich diese Angaben. Quelle und Stichtag stehen je Datei. Ein fehlender Download bedeutet, dass bisher keine vollständige Datei gefunden wurde. <span id="asof"></span></p>
+</main>
+<script>
+const tbody=document.getElementById('rows'),filter=document.getElementById('filter'),count=document.getElementById('count');let items=[],names={};
+function esc(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function render(){const q=filter.value.trim().toLocaleLowerCase('de'),shown=items.filter(x=>[x.isin,x.name,names[x.isin],x.latest?.provider,x.last_error].join(' ').toLocaleLowerCase('de').includes(q));count.textContent=shown.filter(x=>x.latest).length+' Dateien · '+shown.length+' ETFs';if(!shown.length){tbody.innerHTML='<tr><td class="empty" colspan="7">Keine passenden ETFs gefunden.</td></tr>';return;}tbody.innerHTML=shown.map(x=>{const s=x.latest,name=x.name||names[x.isin]||'ETF';if(!s)return '<tr><td>'+esc(x.isin)+'</td><td>'+esc(name)+'</td><td class="muted">—</td><td>—</td><td class="muted">Noch keine Quelle</td><td class="muted">'+esc(x.last_error||'Keine vollständige Liste gefunden')+'</td><td>—</td></tr>';const links=(x.snapshots||[]).map(row=>'<a href="/api/v1/holdings/'+encodeURIComponent(x.isin)+'.'+encodeURIComponent(row.format)+'" title="'+esc(row.provider)+' · '+esc(row.as_of)+'">'+esc(row.as_of)+' '+(row.format==='xlsx'?'Excel':row.format.toUpperCase())+'</a>').join('<br>'),download='<a class="badge" href="/api/v1/holdings/'+encodeURIComponent(x.isin)+'.'+encodeURIComponent(s.format)+'">'+(s.format==='xlsx'?'Excel laden':s.format==='csv'?'CSV laden':'JSON laden')+'</a>',details='<a class="badge" href="/holdings/positions?isin='+encodeURIComponent(x.isin)+'">Bestandteile</a>';return '<tr><td>'+esc(x.isin)+'</td><td>'+esc(name)+'</td><td>'+esc(s.as_of)+'</td><td>'+Number(s.positions||0).toLocaleString('de-DE')+'</td><td>'+esc(s.provider)+'<br><a class="muted" href="'+esc(s.source)+'" target="_blank" rel="noopener">Quellseite ↗</a></td><td>'+download+'</td><td>'+details+'<br>'+links+'</td></tr>';}).join('');}
+filter.addEventListener('input',render);
+Promise.all([fetch('/api/v1/holdings').then(r=>{if(!r.ok)throw Error();return r.json();}),fetch('/api/v1/factsheet-summary').then(r=>r.ok?r.json():{data:[]})]).then(([data,facts])=>{items=data.data||[];names=Object.fromEntries((facts.data||[]).map(x=>[x.isin,x.name]));document.getElementById('asof').textContent=data.as_of?' Letzter Abruf: '+data.as_of+'.':'';render();}).catch(()=>{count.textContent='Positionsdaten nicht erreichbar';tbody.innerHTML='<tr><td class="empty" colspan="7">Die ETF-Positionslisten konnten nicht geladen werden.</td></tr>';});
+</script></body></html>

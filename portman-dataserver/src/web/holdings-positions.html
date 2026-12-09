@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ETF-Bestandteile · Portman</title>
+  <style>
+    :root{font-family:Inter,Segoe UI,Arial,sans-serif;color:#14202b;background:#f4f7fa;font-synthesis:none}
+    *{box-sizing:border-box}body{margin:0}.shell{max-width:1450px;margin:auto;padding:30px 24px 60px}
+    header{display:flex;justify-content:space-between;align-items:flex-start;gap:20px;margin-bottom:24px}
+    h1{font-size:clamp(25px,4vw,36px);margin:0 0 7px}p{color:#607080;line-height:1.55;margin:0}
+    a{color:#087d91;text-decoration:none}a:hover{text-decoration:underline}.toplinks{white-space:nowrap}
+    .card{background:white;border:1px solid #e0e7ec;border-radius:14px;box-shadow:0 5px 22px #172b3b0a;overflow:hidden}
+    .toolbar{padding:18px;display:flex;gap:14px;align-items:center;justify-content:space-between;border-bottom:1px solid #e5ebef;flex-wrap:wrap}
+    input,select,button{font:inherit;padding:10px 12px;border:1px solid #cad5dd;border-radius:8px;background:#fff;color:#14202b}
+    input[type=search]{width:min(420px,100%)}select{min-width:min(420px,100%)}
+    .tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;min-width:850px}
+    th,td{text-align:left;vertical-align:top;padding:13px 15px;border-bottom:1px solid #edf1f4}
+    th{font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:#5a6b78;background:#f8fafb;position:sticky;top:0}
+    td{font-size:14px;line-height:1.45}td:first-child{font-variant-numeric:tabular-nums;white-space:nowrap}
+    .muted{color:#74818b}.empty{padding:36px;text-align:center;color:#607080}
+    .meta{padding:12px 18px;color:#607080;font-size:13px}.pagination{display:flex;align-items:center;justify-content:center;gap:12px;padding:14px}
+    button{cursor:pointer}button.primary{background:#087d91;color:#fff;border-color:#087d91;font-weight:600}button:disabled{opacity:.45;cursor:default}
+    @media(max-width:700px){.shell{padding:22px 12px}header{align-items:flex-start;flex-direction:column}.toplinks{white-space:normal}.toolbar{align-items:flex-start;flex-direction:column}}
+  </style>
+</head>
+<body><main class="shell">
+  <header><div><h1>Bestandteile des ETF</h1><p>Einzelpositionen und Gewichtungen der ausgewählten ETF-Bestandsliste.</p></div><nav class="toplinks"><a href="/holdings">← ETF-Listen</a> · <a href="/holdings/combined">Kombinierte Bestände</a> · <a href="/">Kursübersicht</a></nav></header>
+  <section class="card">
+    <div class="toolbar"><label for="etf-select">ETF auswählen <select id="etf-select" aria-label="ETF auswählen"><option value="">ETF-Liste wird geladen …</option></select></label><input id="position-filter" type="search" placeholder="Positionen durchsuchen" aria-label="Positionen durchsuchen"></div>
+    <div class="meta" id="position-meta">Positionsdaten werden geladen …</div>
+    <div class="tablewrap"><table><thead id="position-head"></thead><tbody id="position-rows"><tr><td class="empty">ETF auswählen, um die Positionen zu laden.</td></tr></tbody></table></div>
+    <div class="pagination"><button id="previous-page" type="button">Zurück</button><span id="page-status">—</span><button id="next-page" class="primary" type="button">Weiter</button></div>
+  </section>
+  <p class="muted" style="font-size:12px;margin:12px 3px">Quelle, Stichtag und verfügbare Spalten hängen von der jeweiligen Bestandsdatei ab. Bei synthetischer Replikation können gemeldete Positionen Sicherheiten statt Indexbestandteile sein.</p>
+</main>
+<script>
+const etfSelect=document.getElementById('etf-select'),positionFilter=document.getElementById('position-filter'),positionHead=document.getElementById('position-head'),positionRows=document.getElementById('position-rows'),positionMeta=document.getElementById('position-meta'),pageStatus=document.getElementById('page-status'),previous=document.getElementById('previous-page'),next=document.getElementById('next-page');
+let items=[],offset=0,totalPositions=0,positionTimer=0,requestId=0;
+const pageSize=100,labels={issueName:'Position',Name:'Position',name:'Position',isin:'ISIN',ISIN:'ISIN',ticker:'Ticker',assetClass:'Anlageklasse',Type:'Typ',sectorName:'Sektor',Sector:'Sektor',countryOfRisk:'Land',Country:'Land',marketCurrencyCode:'Währung',Currency:'Währung',unitsHeld:'Stück',unitPrice:'Kurs',marketValue:'Marktwert',holdingPercent:'Gewichtung','Weight %':'Gewichtung'};
+function esc(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function formatCell(key,value){if(value===null||value===undefined||value==='')return '—';if(['holdingPercent','Weight %'].includes(key)&&Number.isFinite(Number(value)))return Number(value).toLocaleString('de-DE',{maximumFractionDigits:4})+' %';if(typeof value==='number')return value.toLocaleString('de-DE',{maximumFractionDigits:4});return String(value);}
+async function loadPositions(){const isin=etfSelect.value;if(!isin)return;const current=++requestId;history.replaceState(null,'','/holdings/positions?isin='+encodeURIComponent(isin));positionRows.innerHTML='<tr><td class="empty">Positionen werden geladen …</td></tr>';positionMeta.textContent='Positionsdaten werden geladen …';const query=new URLSearchParams({limit:String(pageSize),offset:String(offset),q:positionFilter.value.trim()});try{const response=await fetch('/api/v1/holdings/'+encodeURIComponent(isin)+'/positions?'+query);const data=await response.json();if(current!==requestId)return;if(!response.ok)throw Error(data.error||'Positionsdaten konnten nicht geladen werden.');totalPositions=data.total;positionHead.innerHTML='<tr>'+data.columns.map(key=>'<th>'+esc(labels[key]||key)+'</th>').join('')+'</tr>';positionRows.innerHTML=data.rows.length?data.rows.map(row=>'<tr>'+data.columns.map(key=>'<td>'+esc(formatCell(key,row[key]))+'</td>').join('')+'</tr>').join(''):'<tr><td class="empty">Keine passenden Positionen gefunden.</td></tr>';const selected=items.find(item=>item.isin===isin);positionMeta.textContent=(selected?.name||isin)+' · '+data.total.toLocaleString('de-DE')+' Positionen · Stand '+(data.as_of||'—')+' · '+(data.provider||'Quelle unbekannt');const first=totalPositions?offset+1:0,last=Math.min(offset+pageSize,totalPositions);pageStatus.textContent=first+'–'+last+' von '+totalPositions.toLocaleString('de-DE');previous.disabled=offset===0;next.disabled=offset+pageSize>=totalPositions;}catch(error){if(current!==requestId)return;positionHead.innerHTML='';positionRows.innerHTML='<tr><td class="empty">'+esc(error.message)+'</td></tr>';positionMeta.textContent='Fehler beim Laden der Positionen.';pageStatus.textContent='—';previous.disabled=true;next.disabled=true;}}
+etfSelect.addEventListener('change',()=>{offset=0;loadPositions();});
+positionFilter.addEventListener('input',()=>{clearTimeout(positionTimer);positionTimer=setTimeout(()=>{offset=0;loadPositions();},250);});
+previous.addEventListener('click',()=>{offset=Math.max(0,offset-pageSize);loadPositions();});
+next.addEventListener('click',()=>{if(offset+pageSize<totalPositions){offset+=pageSize;loadPositions();}});
+Promise.all([fetch('/api/v1/holdings').then(response=>{if(!response.ok)throw Error();return response.json();}),fetch('/api/v1/factsheet-summary').then(response=>response.ok?response.json():{data:[]})]).then(([data,facts])=>{items=(data.data||[]).filter(item=>item.latest);const names=Object.fromEntries((facts.data||[]).map(item=>[item.isin,item.name]));etfSelect.innerHTML=items.map(item=>'<option value="'+esc(item.isin)+'">'+esc(item.name||names[item.isin]||item.isin)+' ('+esc(item.isin)+')</option>').join('');if(!items.length){positionMeta.textContent='Keine ETF-Positionslisten verfügbar.';positionRows.innerHTML='<tr><td class="empty">Es liegen keine Bestandslisten vor.</td></tr>';etfSelect.disabled=true;return;}const requested=new URLSearchParams(location.search).get('isin'),initial=items.some(item=>item.isin===requested)?requested:items[0].isin;etfSelect.value=initial;loadPositions();}).catch(()=>{positionMeta.textContent='Positionsdaten nicht erreichbar';positionRows.innerHTML='<tr><td class="empty">Die ETF-Positionslisten konnten nicht geladen werden.</td></tr>';});
+</script></body></html>

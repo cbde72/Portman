@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Portman · Online-Howto</title>
+  <style>
+    :root{color-scheme:light;--ink:#172620;--muted:#65746b;--green:#18764b;--line:#e4eae5;--paper:#f5f7f4;--card:#fff}
+    *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.6 "Segoe UI",system-ui,sans-serif}
+    main{max-width:920px;margin:0 auto;padding:34px 22px 60px}a{color:var(--green)}h1{font-size:36px;line-height:1.15;letter-spacing:-.04em;margin:8px 0 12px}h2{font-size:22px;margin:32px 0 8px}h3{font-size:17px;margin:19px 0 5px}.eyebrow{font-size:11px;text-transform:uppercase;letter-spacing:.14em;font-weight:750;color:var(--green)}.intro,.muted{color:var(--muted)}section{background:var(--card);border:1px solid var(--line);border-radius:15px;padding:20px 24px;margin-top:16px}code{font:13px Consolas,monospace;background:#eff3ef;padding:2px 5px;border-radius:4px}pre{overflow:auto;background:#172620;color:#f5f7f4;border-radius:10px;padding:15px}pre code{background:none;color:inherit;padding:0}.tag{display:inline-block;background:#eef5ef;color:#18764b;border-radius:20px;padding:2px 9px;font-size:12px;font-weight:650}.back{display:inline-block;margin-bottom:12px}
+  </style>
+</head>
+<body><main>
+  <a class="back" href="/">← Zur Kursansicht</a> · <a class="back" href="/install">Installation</a> · <a class="back" href="/api/v1/docs">API-Schnittstelle</a>
+  <div class="eyebrow">Portman · Datenserver</div>
+  <h1>Online-Howto: Kurs- und Dividendenquellen</h1>
+  <p class="intro">Der Server liest die lokale ISIN-Liste ein, baut zunächst die verfügbare Historie auf und ergänzt danach neue Daten ab dem gespeicherten Fortschritt. Bei Tageskontingenten setzt er am Cursor fort; deshalb werden nicht zwingend alle Wertpapiere exakt um Mitternacht aktualisiert. Die vorhandenen Kurszeilen bleiben erhalten. Historientiefe und Aktualisierungsrhythmus hängen vom Anbieter und Tarif ab. Wo ISIN-Suche oder Börsenabdeckung fehlen, ist eine Zuordnung beziehungsweise ein passender API-Tarif erforderlich.</p>
+
+  <section><h2>Start und Zugriff</h2>
+    <p>Im Browser die Kursansicht öffnen und unter <b>Kursanbieter</b> einen Anbieter wählen. Für laufende Abrufe muss der Server mit <code>--auto-fetch</code> laufen. Docker startet den Container mit automatischen Abrufen, wenn die Compose-Konfiguration entsprechend eingerichtet ist.</p>
+    <p>API-Schlüssel gehören in <code>src/.env</code> (Docker: <code>src/.env</code> auf der VM), nicht in Quellcode, Git oder das Container-Image. Die Datei sollte nur für den Serverbenutzer lesbar sein.</p>
+    <pre><code>ALPHA_VANTAGE_API_KEY=…
+EODHD_API_KEY=…
+LEEWAY_API_KEY=…
+SIFTING_API_KEY=…
+FINNHUB_API_KEY=…
+NASDAQ_DATA_LINK_API_KEY=…
+DIVVYDIARY_ICAL_URL=…
+GOTIFY_URL=http://&lt;server-ip&gt;:8085
+GOTIFY_APP_TOKEN=…
+TIINGO_API_KEY=…
+TWELVE_DATA_API_KEY=…
+FMP_API_KEY=…
+MARKETSTACK_API_KEY=…
+SEC_USER_AGENT=Portman-Datenserver admin@example.com</code></pre>
+    <p>Nach einer Änderung an `.env` den Server beziehungsweise Container neu starten. Protokolle: <code>docker compose logs -f</code> und persistent unter <code>logs/portman-dataserver.log</code>. Mit <code>GOTIFY_APP_TOKEN</code> meldet Gotify Start, Abschluss, Fehler und fehlende Zugangsdaten.</p>
+  </section>
+
+  <section><h2>Kursanbieter</h2>
+    <h3>Yahoo Finance <span class="tag">ohne API-Schlüssel</span></h3><p>Lokaler Ausgangsbestand der ISIN-Liste. Yahoo-Symbole dienen auch als Startpunkt für die Symbolzuordnung anderer Quellen.</p>
+    <h3>Alpha Vantage</h3><p>Historische tägliche, wöchentliche und monatliche Zeitreihen im Rahmen des API-Kontingents. Schlüsselvariable: <code>ALPHA_VANTAGE_API_KEY</code>. Der Scheduler pausiert und setzt mit dem gespeicherten ISIN-/Datensatzcursor fort.</p>
+    <h3>EODHD</h3><p>Tägliche Schlusskurse, Dividenden, Splits, verzögerte Notierungen sowie – soweit Tarif und Tageskontingent es erlauben – News, Sentiment und Wortgewichte. Schlüsselvariable: <code>EODHD_API_KEY</code>. Abrufe werden auf das verfügbare Tagesbudget verteilt.</p>
+    <h3>Leeway</h3><p>Vorgesehen sind historische tägliche OHLCV-Kurse, Dividenden und Splits. Schlüsselvariable: <code>LEEWAY_API_KEY</code>. Der zuletzt geprüfte Schlüssel wurde mit HTTP 401 „Apitoken is not valid“ abgewiesen. Der Scheduler pausiert für diesen Schlüssel, bis ein anderer eingetragen wird.</p>
+    <h3>Finnhub</h3><p>Der Abruf ist für Tageskerzen, Dividenden, Splits und aktuelle Notierungen vorbereitet. Schlüsselvariable: <code>FINNHUB_API_KEY</code> (noch ausstehend). Die verfügbaren Börsen hängen vom Finnhub-Tarif ab; viele internationale Echtzeit-/Kerzendaten benötigen einen passenden Marktzugang. <a href="https://finnhub.io/docs/api">Finnhub-API-Dokumentation</a>.</p>
+    <h3>SiftingIO</h3><p>Der geprüfte Schlüssel funktioniert. Der Fetcher lädt vollständige tägliche US-Aktienhistorie mit Cursorfortsetzung sowie den letzten Trade. Die Yahoo-Wertpapierliste enthält überwiegend europäische Listings; SiftingIO-Kursabrufe sind hier auf unterstützte US-Ticker beschränkt. Schlüsselvariable: <code>SIFTING_API_KEY</code>. <a href="https://sifting.io/docs">SiftingIO-API-Dokumentation</a>.</p>
+    <h3>Tiingo</h3><p>Tägliche OHLCV- und bereinigte Kurse einschließlich Ausschüttungen und Splits. Es gelten Symbol-, Anfrage- und Lizenzlimits des kostenlosen Plans. Schlüsselvariable: <code>TIINGO_API_KEY</code>.</p>
+    <h3>Twelve Data</h3><p>Tägliche Kurszeitreihen und 1-Stunden-Kerzen für die letzten 30 Tage. Stundenwerte werden alle zwei Stunden aktualisiert. Der Free-Plan ist auf 800 API-Credits pro Tag begrenzt; der Fetcher drosselt Anfragen auf höchstens acht pro Minute. Schlüsselvariable: <code>TWELVE_DATA_API_KEY</code>.</p>
+    <h3>Bitcoin-Kurse</h3><p>Bitcoin ist im Kursdiagramm als <code>BTC-USD</code> bei Yahoo Finance und Twelve Data sowie als CoinGecko-Datensatz auswählbar. Für Twelve Data kann das Stundenintervall gewählt werden. Yahoo und die übrigen Anbieter stellen tägliche Kurse bereit; CoinGecko ergänzt eine tägliche Kursreihe und eine aktuelle USD-Notierung. CoinGecko benötigt einen Demo-API-Schlüssel in <code>COINGECKO_API_KEY</code>.</p>
+    <h3>Financial Modeling Prep</h3><p>Tägliche historische Kurse über die Stable API. Der Free-Plan ist auf US-Daten und ein Tageskontingent begrenzt; ausländische Yahoo-Listings werden übersprungen. Schlüsselvariable: <code>FMP_API_KEY</code>.</p>
+    <h3>Marketstack</h3><p>Gebündelte EOD-Kursabrufe. Der kostenlose Plan ist auf 100 Anfragen pro Monat und ein Jahr Historie begrenzt. Schlüsselvariable: <code>MARKETSTACK_API_KEY</code>.</p>
+    <h3>SEC EDGAR</h3><p>Öffentliche US-Unternehmenskennzahlen aus Company Facts, keine ETF-Kursdaten und keine Factsheets. Kein API-Schlüssel nötig; <code>SEC_USER_AGENT</code> muss einen Namen und eine Kontakt-E-Mail enthalten.</p>
+    <h3>ETF-Factsheets und KIDs</h3><p>Der Downloader liest ETF-ISINs aus dem lokalen Export. Factsheets landen in <code>data/factsheets/</code>, KIDs getrennt in <code>data/kids/</code>. Listen: <code>/api/v1/factsheets</code> und <code>/api/v1/kids</code>; PDFs: <code>/api/v1/factsheets/{ISIN}.pdf</code> und <code>/api/v1/kids/{ISIN}.pdf</code>. Aufruf: <code>python factsheet_fetch.py</code>. Verfügbarkeit und Veröffentlichungsdatum variieren je Emittent.</p>
+    <h3>ETF-Positionslisten</h3><p>Aktuelle vollständige Positionsdateien werden täglich aus iShares-/BlackRock-Daten und verfügbaren Emittentenlisten abgerufen. Jede neue Stichtagsdatei wird in <code>data/etf_holdings/{ISIN}/</code> gespeichert, bestehende Dateien bleiben erhalten. Übersicht: <a href="/holdings">ETF-Positionen</a>; API: <code>GET /api/v1/holdings</code> und <code>GET /api/v1/holdings/{ISIN}.csv</code> beziehungsweise <code>.xlsx</code>. Stand und Quelle sind pro Datei angegeben. Eine vollständige Liste konnte nicht für jedes Wertpapier gefunden werden.</p>
+    <h3>Quandl / Nasdaq Data Link</h3><p>Generischer Abruf von Zeitreihen-Datasets und Tabellen. Ein Nasdaq-Data-Link-API-Schlüssel und pro ISIN ein zugänglicher Datasetcode sind erforderlich. Zuordnungen kommen in <code>src/data/nasdaq_dataset_map.json</code>. Zeitreihen können als Zeichenfolge, Tabellen als Objekt mit <code>table</code> und <code>ticker</code> hinterlegt werden. Verfügbarkeit und Preis richten sich nach dem Dataset; <a href="https://data.nasdaq.com/databases/SEP/documentation?anchor=sample-data">Sharadar-Aktienkurse sind als Premium gelistet</a>. Schlüsselvariable: <code>NASDAQ_DATA_LINK_API_KEY</code>. <a href="https://data.nasdaq.com/docs">API-Dokumentation</a>.</p>
+  </section>
+
+  <section><h2>EZB-Wechselkurse</h2><p>Die EZB-Referenzkurse werden ohne Schlüssel als tägliche Historie ab 1999 gespeichert. <code>GET /api/fx</code> liefert alle Kurse; <code>GET /api/fx?currency=USD</code> filtert eine Währung. Werte sind Einheiten der Fremdwährung je EUR.</p></section>
+
+  <section><h2>DivvyDiary-Dividendenkalender</h2><p>Unterstützt wird der <a href="https://divvydiary.com/en/help">iCalendar-Export</a>. Für automatische Aktualisierung trägst du dessen URL in <code>DIVVYDIARY_ICAL_URL</code> ein; alternativ lege einen Export als <code>src/data/divvydiary_calendar.ics</code> ab. Ein privater, undokumentierter API-Endpunkt wird nicht verwendet.</p>
+    <p>Kalenderansicht: <a href="/dividends">/dividends</a>. API: <code>GET /api/dividends?provider=divvydiary</code>. Der Export ist eine <a href="https://divvydiary.com/en/pricing">DivvyDiary-Aristocrat-Funktion</a>.</p>
+  </section>
+
+  <section><h2>Lokale Daten-APIs</h2>
+    <ul><li><code>/api/securities?provider=sifting</code> – Wertpapierstatus und Kursanzahl</li><li><code>/api/prices?isin=US0378331005&amp;provider=sifting&amp;interval=daily</code> – Kursreihe</li><li><code>/api/actions?isin=US0378331005&amp;provider=finnhub</code> – Kapitalmaßnahmen</li><li><code>/api/live?isin=US0378331005&amp;provider=sifting</code> – letzter Trade</li><li><code>/api/fx?currency=USD</code> – EZB-Referenzkurse</li><li><code>/api/dividends?provider=divvydiary</code> – importierte Kalenderereignisse</li></ul>
+  </section>
+
+  <p class="muted">Anbieterabdeckung, Verzögerung, API-Kontingent und Weitergaberechte richten sich nach dem jeweils gebuchten Tarif. Der Datenserver zeigt die vom Anbieter gelieferten Werte an und ergänzt keine fehlenden Kurszeilen.</p>
+</main></body></html>
