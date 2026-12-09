@@ -1,0 +1,133 @@
+{# Gemeinsame Anzeigebausteine; nur Darstellung, keine Fachlogik. #}
+{% macro icon(name) -%}
+<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-{{ name }}"/></svg>
+{%- endmacro %}
+
+{% macro status_badge(code, label) -%}
+<span class="badge badge-{{ status_tone(code) }}" data-status="{{ code }}">{{ label }}</span>
+{%- endmacro %}
+
+{% macro instrument_mark(name, logo_url=None) -%}
+<span class="instrument-mark" aria-hidden="true"><span class="monogram">{{ initials(name) }}</span>{% if logo_url and logos_enabled %}<img class="instrument-logo" src="{{ logo_url }}" alt="" width="28" height="28" loading="lazy">{% endif %}</span>
+{%- endmacro %}
+
+{# target: id eines Bereichs, den htmx beim Blättern austauscht (Server liefert dann nur diesen Bereich); ohne
+   JavaScript bleiben es normale Links und Formulare. #}
+{% macro as_of_toolbar(nav, action, target=None) -%}
+<div class="toolbar as-of-toolbar"{% if target %} hx-boost="true" hx-target="#{{ target }}" hx-swap="outerHTML" hx-indicator="#{{ target }}"{% endif %}>
+  <a class="as-of-previous" href="{{ nav.previous }}">← Monat zurück</a>
+  <a class="as-of-next" href="{{ nav.next }}">Monat vor →</a>
+  <a class="as-of-today" href="{{ nav.today }}">Heute</a>
+  <form method="get" action="{{ action }}">
+    <label>Stichtag <input type="date" name="date" value="{{ nav.as_of }}"></label>
+    <button type="submit">Anzeigen</button>
+  </form>
+</div>
+{%- endmacro %}
+
+{% macro link_target_choice(item) -%}
+{% if item.link_targets|length == 1 %}{% set target = item.link_targets[0] %}
+<p class="link-target"><input type="hidden" name="target_id" value="{{ target.event_id }}">Zielbuchung: <a href="{{ url_for('transaction_detail', event_id=target.event_id) }}" target="_blank" rel="noopener">{{ target.label }}</a></p>
+{% else %}
+<fieldset class="link-targets" id="link-targets-{{ item.candidate_id }}">
+  <legend>Mögliche Zielbuchungen – genau eine auswählen (keine automatische Zuordnung)</legend>
+  {% for target in item.link_targets %}<label><input type="radio" name="target_id" value="{{ target.event_id }}"> {{ target.label }}</label> <a href="{{ url_for('transaction_detail', event_id=target.event_id) }}" target="_blank" rel="noopener">ansehen</a><br>{% endfor %}
+</fieldset>
+{% endif %}
+{%- endmacro %}
+
+{% macro empty_state(text, action_url=None, action_label=None, id=None) -%}
+<div class="empty-state"{% if id %} id="{{ id }}"{% endif %}>
+  <p>{{ text }}</p>
+  {% if action_url %}<a class="button-link" href="{{ action_url }}">{{ action_label }}</a>{% endif %}
+</div>
+{%- endmacro %}
+
+{# V10-79: Bankbestand aus Finanzreports, Fortschreibung und Abweichungen; Werte unverändert aus get_depot_holdings. #}
+{% set _report_tones = {"reported": "ok", "calculated": "info", "bookings_only": "muted", "unknown": "warn"} %}
+{% macro _qty(value) -%}{{ value }}{% if value != "Unbekannt" %} Stück{% endif %}{%- endmacro %}
+{% macro _diff(value) -%}<span class="{% if value not in ('0', 'Unbekannt') %}check-point{% endif %}">{{ _qty(value) }}</span>{%- endmacro %}
+{% macro _money(value, missing="–") -%}
+{% if value %}<span class="amount-value{% if value.tone %} amount-{{ value.tone }}{% endif %}"{% if value.title %} title="{{ value.title }}"{% endif %}>{{ value.text }}</span>{% if value.currency %} {{ value.currency }}{% endif %}{% else %}<span class="unknown" title="nicht belegt">{{ missing }}</span>{% endif %}
+{%- endmacro %}
+{% macro depot_view(data, as_of, table_id="depot-view", heading="Depotansicht laut Finanzreport", note=True) -%}
+{% if data and data.rows %}
+  <details class="table-fold" id="{{ table_id }}-fold"><summary>{% if heading %}<h3 id="{{ table_id }}-heading">{{ heading }} <small>({{ data.rows|length }})</small></h3>{% else %}<span class="table-fold-title">Positionen laut Report <small>({{ data.rows|length }})</small></span>{% endif %}</summary>
+  <table id="{{ table_id }}" class="depot-view">
+    <thead><tr>
+      <th>WKN<br><small>Verwahrart</small></th>
+      <th>Bezeichnung<br><small>ISIN · Ticker</small></th>
+      <th class="amount">Anzahl / Nominal<br><small>Reportstichtag</small></th>
+      <th class="amount">letzter Kurs<br><small>Kursdatum</small></th>
+      <th>Währung</th>
+      <th class="amount">Kurswert<br><small>Stückzinsen</small></th>
+      <th class="amount">Kaufwert<br><small>Einstandskurs</small></th>
+      <th class="amount">Gewinn / Verlust</th>
+      <th></th>
+    </tr></thead>
+    <tbody>{% for row in data.rows %}
+      <tr data-holding-status="{{ row.status_code }}">
+        <td>{{ row.wkn or "–" }}<br><small{% if not row.custody_type %} class="unknown" title="nicht belegt"{% endif %}>{{ row.custody_type or "–" }}</small></td>
+        <td><a href="{{ url_for('instrument_detail', instrument_id=row.instrument_id, date=as_of) }}#holdings">{{ row.instrument }}</a><br><small>{{ row.isin or "ISIN unbekannt" }}{% if row.ticker %} · {{ row.ticker }}{% endif %}</small></td>
+        <td class="amount">{% if row.reported != "Unbekannt" %}{{ row.reported }}{% else %}–{% endif %}<br><small>{{ row.report_as_of }}</small></td>
+        <td class="amount">{{ _money(row.price) }}<br><small>{{ row.price_date or "–" }}</small></td>
+        <td>{{ row.market_value.currency if row.market_value else "–" }}</td>
+        <td class="amount">{{ _money(row.market_value) }}<br><small>{{ _money(row.accrued_interest) }}</small></td>
+        <td class="amount">{{ _money(row.purchase_value) }}<br><small>{{ _money(row.entry_price) }}{% if row.entry_price %} · {{ 'Beleg' if row.entry_price_source == 'reported' else 'berechnet' }}{% endif %}{% if row.entry_basis %} · {% if row.entry_document_url %}<a href="{{ row.entry_document_url }}">{{ row.entry_basis }}</a>{% else %}{{ row.entry_basis }}{% endif %}{% endif %}</small></td>
+        <td class="amount">{{ _money(row.gain_loss) }}</td>
+        <td>{% if row.document_url %}<a href="{{ row.document_url }}" target="_blank" rel="noopener">Reportbeleg</a>{% endif %}</td>
+      </tr>
+    {% endfor %}</tbody>
+  </table>
+  {% if note %}<p><small>Werte wie im Finanzreport am jeweiligen Reportstichtag belegt; nach dem Stichtag gekaufte oder verkaufte Stücke sind hier nicht enthalten. „–“: im Beleg nicht vorhanden oder noch nicht übernommen. Einstandskurs mit Kennzeichnung „Beleg“ oder „berechnet“ (Kaufwert ÷ Reportstückzahl); „≈“ markiert eine nur zur Anzeige gerundete Zahl.</small></p>{% endif %}
+  </details>
+{% endif %}
+{%- endmacro %}
+
+{% macro depot_report(data, per, as_of, table_id, deviations_id) -%}
+{% if data %}
+  {% if data.error %}<p class="error" role="alert">Reportbestände: {{ data.error }}</p>{% endif %}
+  {% if data.rows %}
+    <details class="table-fold" id="{{ table_id }}-fold"><summary><h3>Depotbestand laut Bank und Fortschreibung <small>({{ data.rows|length }})</small></h3></summary>
+    <table id="{{ table_id }}">
+      <thead><tr><th>{{ "Wertpapier" if per == "instrument" else "Depot" }}</th><th>Reportstichtag</th><th class="amount">Bankbestand</th><th class="amount">Bestand am {{ as_of }}</th><th>Status</th><th class="amount">Abweichung beim Report</th><th>Beleg</th><th></th></tr></thead>
+      <tbody>{% for row in data.rows %}
+        <tr data-holding-status="{{ row.status_code }}">
+          <td>{% if per == "instrument" %}<a href="{{ url_for('instrument_detail', instrument_id=row.instrument_id, date=as_of) }}#holdings">{{ row.instrument }}</a>{% else %}<a href="{{ url_for('account_detail', account_id=row.account_id, date=as_of) }}#holdings">{{ row.account }}</a>{% endif %}</td>
+          <td>{{ row.report_as_of }}</td>
+          <td class="amount">{{ _qty(row.reported) }}</td>
+          <td class="amount">{{ _qty(row.current) }}</td>
+          <td><span class="badge badge-{{ _report_tones.get(row.status_code, 'muted') }}" data-status="{{ row.status_code }}">{{ row.status }}</span></td>
+          <td class="amount">{{ _diff(row.difference) }}</td>
+          <td>{% if row.document_url %}<a href="{{ row.document_url }}" target="_blank" rel="noopener">Reportbeleg</a>{% else %}kein Beleg{% endif %}</td>
+          <td><a href="{{ row.transactions_url }}">Buchungen</a></td>
+        </tr>
+      {% endfor %}</tbody>
+    </table>
+    <p><small>„Bankbestand (belegt)“: Stand laut Finanzreport am Reportstichtag. „berechnet“: letzter Bankbestand plus Stückbewegungen nach dem Reportstichtag. „nur Buchungen“: noch kein Finanzreport. Die Abweichung vergleicht den Report mit dem aus dem Vorreport fortgeschriebenen Bestand; sie erzeugt keine Korrekturbuchung.</small></p>
+    </details>
+  {% endif %}
+  {% if data.deviations %}
+    <details class="table-fold" id="{{ deviations_id }}-fold"><summary><h3 id="{{ deviations_id }}">Abweichungen je Report <small>({{ data.deviations|length }})</small></h3></summary>
+    <table class="report-deviations">
+      <thead><tr><th>Reportstichtag</th><th>{{ "Wertpapier" if per == "instrument" else "Depot" }}</th><th class="amount">Vorreport</th><th class="amount">Buchungen seit Vorreport</th><th class="amount">Laut Buchungen</th><th class="amount">Bankbestand</th><th class="amount">Differenz</th><th>Beleg</th></tr></thead>
+      <tbody>{% for row in data.deviations %}<tr class="report-deviation">
+        <td>{{ row.report_as_of }}</td>
+        <td><details class="deviation-bookings"><summary>{{ row.instrument if per == "instrument" else row.account }} <small>({{ row.booking_count }} {{ "Buchung" if row.booking_count == 1 else "Buchungen" }})</small></summary>
+          {% if row.bookings %}<table class="deviation-booking-list">
+            <thead><tr><th>Tag</th><th>Art</th><th class="amount">Stück</th><th></th></tr></thead>
+            <tbody>{% for booking in row.bookings %}<tr><td>{{ booking.date }}</td><td>{{ booking.kind }}</td><td class="amount">{{ _qty(booking.quantity) }}</td><td><a href="{{ booking.url }}">Details</a></td></tr>{% endfor %}</tbody>
+          </table>{% elif row.previous_as_of %}<p><small>Keine Stückbuchungen nach dem Vorreport bis zum Reportstichtag.</small></p>{% else %}<p><small>Kein Vorreport mit eindeutigem Bestand.</small></p>{% endif %}
+          <p><small><a href="{{ row.transactions_url }}">In der Buchungsliste öffnen</a> (Filter nach Buchungstag; kann bei abweichender Valuta von der Stückrechnung abweichen)</small></p>
+        </details></td>
+        <td class="amount">{% if row.previous_as_of %}{{ _qty(row.previous) }}<br><small>{{ row.previous_as_of }}</small>{% else %}<span class="muted">–</span>{% endif %}</td>
+        <td class="amount">{% if row.previous_as_of %}{{ _qty(row.booked) }}{% else %}<span class="muted">–</span>{% endif %}</td>
+        <td class="amount">{{ _qty(row.expected) }}</td><td class="amount">{{ _qty(row.reported) }}</td><td class="amount">{{ _diff(row.difference) }}</td>
+        <td>{% if row.document_url %}<a href="{{ row.document_url }}" target="_blank" rel="noopener">Reportbeleg</a>{% else %}kein Beleg{% endif %}</td>
+      </tr>{% endfor %}</tbody>
+    </table>
+    <p><small>„Laut Buchungen“ = Bankbestand des Vorreports + Stückbuchungen nach dessen Stichtag bis einschließlich Reportstichtag (Bewegungen am Stichtag zählen zum Report). Klick auf {{ "das Wertpapier" if per == "instrument" else "das Depot" }} zeigt die einzelnen Buchungen.</small></p>
+    </details>
+  {% endif %}
+{% endif %}
+{%- endmacro %}

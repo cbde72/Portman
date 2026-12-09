@@ -1,0 +1,280 @@
+"""Reiter Rendite (Nutzerentscheidung 9. Dezember 2026): Monatsrendite nach Modified Dietz über die Depots, Teilbestand,
+Verkettung zu Quartal und Jahr sowie Kursverlauf aus der Kurs-API (Monatsende, Split, Plausibilität)."""
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from portman_v10.application.contracts import AccountIdentifier, AccountInput, InstrumentInput, MarketPriceInput
+from portman_v10.domain.rational import RationalAmount
+from portman_v10.domain.values import ExactValue
+from portman_v10.infrastructure.import_workflow import ImportWorkflow
+from portman_v10.infrastructure.performance_bridge import build_period_returns
+from portman_v10.infrastructure.price_api import ApiClose
+from portman_v10.infrastructure.sqlite_store import EventInput, PersistedEventInput, PositionInput, SQLiteStore
+
+R = RationalAmount
+
+
+class PeriodReturnsTest(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.store = SQLiteStore(self.root / "v10.sqlite")
+        self.store.migrate()
+        self.cash = self.store.save_account(AccountInput(
+            "Giro", "cash", "checking", "Testbank", "EUR",
+            identifiers=(AccountIdentifier("iban", "testbank", "DE00000000000000000099"),)), None)
+        self.depot = self.store.save_account(AccountInput(
+            "Depot", "position", "depot", "Testbank", identifiers=(AccountIdentifier("depot_number", "testbank", "999"),)), None)
+        self.fund = self.store.save_instrument(InstrumentInput("Fonds A", "fund", isin="DE0008474511"), None)
+        self.stock = self.store.save_instrument(InstrumentInput("Aktie B", "stock", isin="DE0007164600"), None)
+
+    def _trade(self, event_id, kind, day, cash, quantity, instrument):
+        self.store.save_event(PersistedEventInput(EventInput(event_id, kind, day), (
+            PositionInput(f"{event_id}-cash", self.cash.account_id, day, "EUR", ExactValue(cash)),
+            PositionInput(f"{event_id}-qty", self.depot.account_id, day, instrument_id=instrument.instrument_id,
+                          quantity=ExactValue(quantity)))))
+
+    def _report(self, day, *rows):
+        """Vollständiger Bankreport (Zeilen: Wertpapier, Stück, Kurswert, Kurs): ohne Report oder Eröffnung ist der
+        Depotbestand unbekannt (Datenregel)."""
+        with self.store.transaction() as connection:
+            connection.execute("INSERT OR IGNORE INTO documents(document_id,sha256,original_name,relative_path,imported_at) "
+                               "VALUES('rep',?,'r.pdf','r.pdf','2026-01-31T00:00:00+00:00')", ("b" * 64,))
+            connection.execute("INSERT INTO depot_report_snapshots(report_id,parser_snapshot_id,document_id,depot_account_id,"
+                               "as_of,complete) VALUES('r1','r1','rep',?,?,1)", (self.depot.account_id, day))
+            for index, (instrument, quantity, value, price) in enumerate(rows):
+                connection.execute(
+                    "INSERT INTO depot_report_positions(report_id,instrument_id,source_position_id,quantity_decimal,"
+                    "evidence_ids_json,market_value_decimal,market_value_currency,price_decimal,price_currency,price_date) "
+                    "VALUES('r1',?,?,?,'[]',?,'EUR',?,'EUR',?)", (instrument.instrument_id, f"p{index}", quantity, value, price, day))
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            SQLiteStore._rebuild_balance_index(connection, revision)
+
+    def _prices(self, instrument, *closes):
+        return self.store.save_market_prices(tuple(
+            MarketPriceInput(instrument.instrument_id, day, ExactValue(price), "EUR", "kurs-api:test", "2026-04-01T00:00:00+00:00",
+                             "complete") for day, price in closes))
+
+    def _fund_history(self, stock_quantity=None):
+        self._trade("buy-a", "BUY", date(2026, 1, 15), "-1000", "10", self.fund)
+        rows = [(self.fund, "10", "1050", "105")]
+        if stock_quantity:
+            # Aktie B: Kauf zu 100, danach nur noch der Reportkurs vom 31.01. (kein Monatsendkurs).
+            self._trade("buy-b", "BUY", date(2026, 1, 20), f"-{stock_quantity * 100}", str(stock_quantity), self.stock)
+            rows.append((self.stock, str(stock_quantity), str(stock_quantity * 100), "100"))
+        self._report("2026-01-31", *rows)
+        saved = self._prices(self.fund, (date(2026, 1, 30), "105"), (date(2026, 2, 27), "110"), (date(2026, 3, 31), "99"))
+        self.assertEqual(saved, 3)
+        self.assertEqual(self._prices(self.fund, (date(2026, 1, 30), "105")), 0, "unveränderter Kurs zählt nicht")
+
+    def test_month_return_weights_purchase_by_day_and_chains_to_quarter_and_year(self):
+        self._fund_history()
+        result = build_period_returns(self.store, date(2026, 3, 31))
+        months = {month.period_start: month for month in result.months}
+        self.assertEqual(min(months), date(2026, 1, 1), "erster Monat = Monat des ersten Bestands")
+        january = months[date(2026, 1, 1)]
+        # Kauf am 15.01. über 1000: Gewicht 16/31; Erfolg 1050 − 1000 = 50 → 50 ÷ (1000 · 16/31).
+        self.assertEqual((january.status, january.ratio, january.gain), ("complete", R(50 * 31, 16000), R(50)))
+        self.assertEqual(months[date(2026, 2, 1)].ratio, R(1, 21), "50 ÷ 1050 ohne Bewegung")
+        self.assertEqual(months[date(2026, 3, 1)].ratio, R(-1, 10), "990 − 1100 = −110 ÷ 1100")
+        expected = (R(1) + R(50 * 31, 16000)) * (R(1) + R(1, 21)) * R(9, 10) - R(1)
+        quarter = next(item for item in result.quarters if item.period_start == date(2026, 1, 1))
+        year = next(item for item in result.years if item.period_start == date(2026, 1, 1))
+        self.assertEqual((quarter.ratio, quarter.status), (expected, "complete"))
+        self.assertEqual((year.ratio, year.status), (expected, "complete"))
+
+    def test_position_without_current_price_gives_partial_month(self):
+        # Aktie B ohne Kurs nach dem 31.01.: ab Februar nicht bewertbar; kleiner Anteil → Teilbestand über Fonds A.
+        self._fund_history(stock_quantity=1)
+        months = {month.period_start: month for month in build_period_returns(self.store, date(2026, 3, 31)).months}
+        march = months[date(2026, 3, 1)]
+        self.assertEqual((march.status, march.ratio, march.covered, march.holding_count), ("partial", R(-1, 10), 1, 2))
+        self.assertEqual(march.excluded_instrument_ids, (self.stock.instrument_id,))
+        self.assertEqual(march.coverage, R(1100, 1200), "B mit letztem bekanntem Wert nur für die Schwelle")
+        self.assertEqual(months[date(2026, 1, 1)].status, "complete", "im Januar beide mit Kurs am Monatsende")
+
+    def test_position_without_current_price_below_half_of_capital_is_unknown(self):
+        # Großer Anteil ohne Kurs: unter der Hälfte des Kapitals bewertet → unbekannt statt eines verzerrten Werts.
+        self._fund_history(stock_quantity=50)
+        result = build_period_returns(self.store, date(2026, 3, 31))
+        months = {month.period_start: month for month in result.months}
+        self.assertEqual((months[date(2026, 3, 1)].status, months[date(2026, 3, 1)].ratio), ("unknown", None))
+        year = next(item for item in result.years if item.period_start == date(2026, 1, 1))
+        self.assertEqual((year.status, year.ratio), ("unknown", None), "ein unbekannter Monat macht das Jahr unbekannt")
+
+    def test_inbound_transfer_counts_as_capital_flow_like_a_purchase(self):
+        # Einlieferung am 15.01. (Kurs 100) ohne Geldbewegung: Kapital 1000 · 16/31, nicht nur der Anfangswert 0.
+        self.store.save_event(PersistedEventInput(EventInput("in-a", "TRANSFER", date(2026, 1, 15)), (
+            PositionInput("in-a-qty", self.depot.account_id, date(2026, 1, 15), instrument_id=self.fund.instrument_id,
+                          quantity=ExactValue("10")),)))
+        self._prices(self.fund, (date(2026, 1, 15), "100"), (date(2026, 1, 30), "105"))
+        self._report("2026-01-31", (self.fund, "10", "1050", "105"))
+        january = next(month for month in build_period_returns(self.store, date(2026, 1, 31)).months
+                       if month.period_start == date(2026, 1, 1))
+        self.assertEqual((january.status, january.gain, january.capital), ("complete", R(50), R(16000, 31)))
+
+    def test_capital_counts_purchase_and_sale_proceeds_and_depot_value_per_month(self):
+        # Variante A (9. Dezember 2026): Verkauf mindert das investierte Kapital um den Erlös.
+        self._fund_history()
+        self._trade("sell-a", "SELL", date(2026, 3, 20), "220", "-2", self.fund)
+        capital = {month.period_start: month for month in build_period_returns(self.store, date(2026, 3, 31)).capital}
+        january, february, march = (capital[date(2026, m, 1)] for m in (1, 2, 3))
+        self.assertEqual((january.buys, january.sells, january.invested, january.value_end), (R(1000), R(0), R(1000), R(1050)))
+        self.assertEqual((february.buys, february.invested, february.value_end), (R(0), R(1000), R(1100)))
+        self.assertEqual((march.sells, march.invested, march.value_end), (R(220), R(780), R(792)), "8 × 99")
+        self.assertEqual(march.unvalued_moves, 0)
+
+    def test_capital_counts_valued_inbound_transfer_separately(self):
+        self.store.save_event(PersistedEventInput(EventInput("in-a", "TRANSFER", date(2026, 1, 15)), (
+            PositionInput("in-a-qty", self.depot.account_id, date(2026, 1, 15), instrument_id=self.fund.instrument_id,
+                          quantity=ExactValue("10")),)))
+        self._prices(self.fund, (date(2026, 1, 15), "100"), (date(2026, 1, 30), "105"))
+        self._report("2026-01-31", (self.fund, "10", "1050", "105"))
+        january = next(month for month in build_period_returns(self.store, date(2026, 1, 31)).capital
+                       if month.period_start == date(2026, 1, 1))
+        self.assertEqual((january.buys, january.transfers_in, january.invested), (R(0), R(1000), R(1000)))
+
+    def test_booked_units_without_opening_holding_make_the_month_unknown(self):
+        # 5 Stück im Dezember gebucht, erst der Report am 31.01. belegt den Bestand: Im Januar fehlt ihr Anfangswert,
+        # sie würden ohne Mengenabgleich als Scheingewinn zählen.
+        self._trade("buy-0", "BUY", date(2025, 12, 10), "-500", "5", self.fund)
+        self._trade("buy-a", "BUY", date(2026, 1, 15), "-1000", "10", self.fund)
+        self._report("2026-01-31", (self.fund, "15", "1575", "105"))
+        self._prices(self.fund, (date(2026, 1, 30), "105"))
+        january = next(month for month in build_period_returns(self.store, date(2026, 1, 31)).months
+                       if month.period_start == date(2026, 1, 1))
+        self.assertEqual((january.status, january.ratio), ("unknown", None))
+
+    def test_depot_selection_rejects_cash_account(self):
+        from portman_v10.application.contracts import ApplicationError
+        with self.assertRaises(ApplicationError):
+            build_period_returns(self.store, date(2026, 3, 31), (self.cash.account_id,))
+
+
+class FundCostsTest(unittest.TestCase):
+    """Reiter Gebühren (Nutzerauftrag 9. Dezember 2026): Durchschnittsposition × TER, Kursgewinn über 12 Monate."""
+
+    setUp = PeriodReturnsTest.setUp
+    _trade = PeriodReturnsTest._trade
+    _report = PeriodReturnsTest._report
+    _prices = PeriodReturnsTest._prices
+
+    def test_average_position_times_ter_gain_and_stock_excluded(self):
+        from portman_v10.infrastructure.performance_bridge import build_fund_costs
+        self.store.set_instrument_ter(self.fund.instrument_id, ExactValue("0.5"), self.fund.revision)
+        self._trade("buy-a", "BUY", date(2025, 1, 15), "-1000", "10", self.fund)
+        self._trade("buy-b", "BUY", date(2025, 1, 15), "-100", "1", self.stock)
+        self._report("2025-01-31", (self.fund, "10", "1000", "100"), (self.stock, "1", "100", "100"))
+        self._prices(self.fund, (date(2025, 3, 31), "100"), (date(2026, 3, 31), "110"))
+        costs = build_fund_costs(self.store, date(2026, 3, 31))
+        self.assertEqual(costs.date_from, date(2025, 3, 31), "Monatsende ein Jahr vor dem Stichtag")
+        (line,) = costs.lines  # Aktie B ist kein Fonds und ohne TER: nicht in der Gebührenanalyse
+        # Elf Monate zu 1000, der letzte Abschnitt (28.02.–31.03., 31 Tage) im Mittel 1050.
+        average = R(1000) + R(50) * R(31, 365)
+        self.assertEqual((line.current_value, line.average_value), (R(1100), average))
+        self.assertEqual(line.cost, average * R(5, 1000))
+        self.assertEqual((line.gain, line.gain_ratio, line.earnings), (R(100), R(1, 10), R(0)))
+        self.assertEqual((costs.total_cost, costs.cost_ratio, costs.ter_missing_instrument_ids), (line.cost, R(5, 1000), ()))
+
+    def test_sold_fund_only_with_switch_and_missing_ter_is_named(self):
+        from portman_v10.infrastructure.performance_bridge import build_fund_costs
+        self._trade("buy-a", "BUY", date(2025, 1, 15), "-1000", "10", self.fund)
+        self._report("2025-01-31", (self.fund, "10", "1000", "100"))
+        self._prices(self.fund, (date(2025, 3, 31), "100"), (date(2025, 9, 30), "100"))
+        self._trade("sell-a", "SELL", date(2025, 9, 30), "1000", "-10", self.fund)
+        self.assertEqual(build_fund_costs(self.store, date(2026, 3, 31)).lines, ())
+        costs = build_fund_costs(self.store, date(2026, 3, 31), include_sold=True)
+        (line,) = costs.lines
+        self.assertTrue(line.sold)
+        self.assertEqual((line.ter_percent, line.cost, line.current_value), (None, None, R(0)))
+        self.assertEqual(costs.ter_missing_instrument_ids, (self.fund.instrument_id,))
+        self.assertEqual(costs.cost_ratio, None)
+
+
+class FakeHistoryApi:
+    api_url = "http://kurs-api.test/api/v1"
+    unreachable = False
+
+    def __init__(self, closes):
+        self.closes = closes
+
+    def latest_close(self, symbol, as_of):
+        return None
+
+    def crypto_symbol(self, name):
+        return None
+
+    def history(self, symbol, date_from, date_to):
+        return tuple(close for close in self.closes.get(symbol, ()) if date_from <= close.day <= date_to)
+
+
+def close(day, price):
+    return ApiClose(day, Decimal(price), "EUR", "test", "TEST")
+
+
+class PriceHistoryFetchTest(unittest.TestCase):
+    setUp = PeriodReturnsTest.setUp
+    _trade = PeriodReturnsTest._trade
+    _report = PeriodReturnsTest._report
+
+    def test_history_saves_month_end_and_last_two_closes_and_undoes_booked_split(self):
+        self._trade("buy-a", "BUY", date(2026, 1, 15), "-1000", "10", self.fund)
+        self._report("2026-01-31", (self.fund, "10", "1050", "105"))
+        # Split 1:2 am 02.03.: API-Kurse davor sind splitbereinigt und werden auf die damaligen Stücke zurückgerechnet.
+        self.store.save_event(PersistedEventInput(EventInput("split", "capital_split", date(2026, 3, 2)), (
+            PositionInput("split-out", self.depot.account_id, date(2026, 3, 2), instrument_id=self.fund.instrument_id,
+                          quantity=ExactValue("-10")),
+            PositionInput("split-in", self.depot.account_id, date(2026, 3, 2), instrument_id=self.fund.instrument_id,
+                          quantity=ExactValue("20")))))
+        api = FakeHistoryApi({"DE0008474511": (
+            close(date(2026, 1, 29), "50"), close(date(2026, 1, 30), "52.5"), close(date(2026, 2, 27), "55"),
+            close(date(2026, 3, 30), "49"), close(date(2026, 3, 31), "49.5"))})
+        workflow = ImportWorkflow(self.store, self.root)
+        self.addCleanup(workflow.close)
+        result = workflow.fetch_api_prices(date(2026, 3, 31), price_api=api)
+        self.assertEqual((result["history"], result["split_unknown"], result["implausible"], result["unreachable"]),
+                         (4, 0, 0, False))
+        with self.store.transaction() as connection:
+            saved = connection.execute("SELECT as_of,price_decimal FROM market_prices WHERE instrument_id=? ORDER BY as_of",
+                                       (self.fund.instrument_id,)).fetchall()
+        self.assertEqual([(row[0], row[1]) for row in saved],
+                         [("2026-01-30", "105"), ("2026-02-27", "110"), ("2026-03-30", "49"), ("2026-03-31", "49.5")],
+                         "Monatsende je Monat, vor dem Split ×2, dazu der vorletzte Schlusskurs")
+        holding = self.store.get_depot_holdings(date(2026, 3, 31), (self.depot.account_id,)).items[0]
+        self.assertEqual(holding.api_day_change_ratio, R(495, 490) - R(1), "Tagesveränderung letzter ÷ vorletzter − 1")
+
+    def test_history_saves_ecb_rate_with_trailing_zero_canonically(self):
+        # EZB-Reihe liefert 1.0850 (Nullen am Ende); gespeichert wird kanonisch 1.085 statt eines Vertragsfehlers.
+        from unittest.mock import patch
+        self._trade("buy-a", "BUY", date(2026, 1, 15), "-1000", "10", self.fund)
+        self._report("2026-01-31", (self.fund, "10", "1050", "105"))
+        api = FakeHistoryApi({"DE0008474511": (ApiClose(date(2026, 1, 30), Decimal("110"), "USD", "test", "TEST"),)})
+        workflow = ImportWorkflow(self.store, self.root)
+        self.addCleanup(workflow.close)
+        with patch.object(type(workflow.parser.ecb_rate_cache), "reference_rate_series",
+                          return_value={date(2026, 1, 30): Decimal("1.0850")}):
+            result = workflow.fetch_api_prices(date(2026, 2, 28), price_api=api)
+        self.assertEqual((result["history"], result["history_rates"]), (1, 1))
+        with self.store.transaction() as connection:
+            rate = connection.execute("SELECT rate_decimal FROM exchange_rates WHERE quote_currency='USD'").fetchone()
+        self.assertEqual(rate[0], "1.085")
+
+    def test_history_discards_close_far_from_report_price_and_stops_when_api_unreachable(self):
+        self._trade("buy-a", "BUY", date(2026, 1, 15), "-1000", "10", self.fund)
+        self._report("2026-01-30", (self.fund, "10", "1050", "105"))
+        api = FakeHistoryApi({"DE0008474511": (close(date(2026, 1, 30), "220"), close(date(2026, 2, 27), "110"))})
+        workflow = ImportWorkflow(self.store, self.root)
+        self.addCleanup(workflow.close)
+        result = workflow.fetch_api_prices(date(2026, 2, 28), price_api=api)
+        self.assertEqual((result["history"], result["implausible"]), (1, 1), "Faktor 2 zum Reportkurs: verworfen")
+        down = FakeHistoryApi({})
+        down.unreachable = True
+        self.assertTrue(workflow.fetch_api_prices(date(2026, 2, 28), price_api=down)["unreachable"])
+
+
+if __name__ == "__main__":
+    unittest.main()

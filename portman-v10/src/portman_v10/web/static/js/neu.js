@@ -1,0 +1,369 @@
+// Neue Oberfläche Portman (Anwendungsrahmen, 4. Dezember 2026): nur Bedienkomfort. Ohne dieses Skript bleiben alle
+// Funktionen als normale Links und Formulare erreichbar. Keine Rechnung mit Beträgen: Sortierung vergleicht den exakten
+// Dezimaltext des Servers (data-sort-value) ohne Gleitkomma. Werte aus der Seite werden nur als Text eingesetzt.
+(() => {
+  'use strict';
+  const root = document.documentElement;
+  const $ = (selector, scope = document) => scope.querySelector(selector);
+  const $$ = (selector, scope = document) => [...scope.querySelectorAll(selector)];
+  const store = (storage, key, value) => { try { if (value === undefined) return storage.getItem(key); if (value === null) storage.removeItem(key); else storage.setItem(key, value); } catch (_) { return null; } return null; };
+
+  // Hinweis unten in der Mitte
+  let toastTimer = 0;
+  const toast = (text) => {
+    const element = $('#toast');
+    if (!element) return;
+    element.textContent = text;
+    element.classList.add('is-on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => element.classList.remove('is-on'), 1800);
+  };
+
+  // Farbschema: automatisch → hell → dunkel (gemeinsam mit der bisherigen Oberfläche gemerkt)
+  const themeToggle = $('#theme-toggle');
+  if (themeToggle) {
+    const labels = { auto: 'automatisch', light: 'hell', dark: 'dunkel' };
+    const show = (mode) => {
+      themeToggle.dataset.mode = mode;
+      themeToggle.title = `Farbschema: ${labels[mode]} – klicken zum Wechseln`;
+      themeToggle.setAttribute('aria-label', themeToggle.title);
+    };
+    show(root.dataset.theme || 'auto');
+    themeToggle.hidden = false;
+    themeToggle.addEventListener('click', () => {
+      const next = { auto: 'light', light: 'dark', dark: 'auto' }[themeToggle.dataset.mode] || 'auto';
+      if (next === 'auto') delete root.dataset.theme; else root.dataset.theme = next;
+      store(localStorage, 'v10-theme', next === 'auto' ? null : next);
+      show(next);
+    });
+  }
+
+  // Seitenleiste ein-/ausklappen
+  const navToggle = $('#nav-toggle');
+  const toggleNav = () => {
+    const wide = root.classList.toggle('nav-wide');
+    store(localStorage, 'v10-neu-nav', wide ? 'wide' : null);
+    if (navToggle) navToggle.querySelector('.label').textContent = wide ? 'Einklappen' : 'Ausklappen';
+  };
+  if (navToggle) {
+    navToggle.hidden = false;
+    navToggle.querySelector('.label').textContent = root.classList.contains('nav-wide') ? 'Einklappen' : 'Ausklappen';
+    navToggle.addEventListener('click', toggleNav);
+  }
+
+  // Zeilendichte kompakt/komfortabel
+  const toggleDensity = () => {
+    const dense = root.classList.toggle('dense');
+    store(localStorage, 'v10-neu-density', dense ? 'compact' : null);
+    toast(dense ? 'Kompakte Zeilen' : 'Komfortable Zeilen');
+  };
+
+  // Fehlende Logos ausblenden; darunter bleibt das Monogramm. Ladefehler in der Erfassungsphase, damit auch Fehler vor
+  // dem Start dieses Skripts und in nachgeladenen Bereichen ankommen.
+  document.addEventListener('error', (event) => { if (event.target.matches?.('img.logo')) event.target.hidden = true; }, true);
+  const enhanceLogos = (scope) => {
+    for (const img of $$('img.logo', scope)) {
+      if (img.complete && img.naturalWidth === 0) img.hidden = true;
+      else img.addEventListener('error', () => { img.hidden = true; }, { once: true });
+    }
+  };
+
+  // Spaltensortierung: exakter Dezimalvergleich, Gruppen (Aktien vor ETF/Sonstigen) bleiben, unbekannt am Ende.
+  // Die gewählte Sortierung gilt beim Blättern weiter (Sitzungsspeicher).
+  const compareUnsigned = (a, b) => {
+    const [ai, af = ''] = a.split('.'); const [bi, bf = ''] = b.split('.');
+    const ax = ai.replace(/^0+(?=\d)/, ''), bx = bi.replace(/^0+(?=\d)/, '');
+    if (ax.length !== bx.length) return ax.length < bx.length ? -1 : 1;
+    if (ax !== bx) return ax < bx ? -1 : 1;
+    const width = Math.max(af.length, bf.length), ap = af.padEnd(width, '0'), bp = bf.padEnd(width, '0');
+    return ap === bp ? 0 : (ap < bp ? -1 : 1);
+  };
+  const compareDecimal = (a, b) => {
+    a = a.replace(/^\+/, ''); b = b.replace(/^\+/, '');
+    const an = a.startsWith('-'), bn = b.startsWith('-');
+    if (an !== bn) return an ? -1 : 1;
+    const result = compareUnsigned(an ? a.slice(1) : a, bn ? b.slice(1) : b);
+    return an ? -result : result;
+  };
+  const isDecimal = (value) => /^[+-]?\d+(\.\d+)?$/.test(value);
+  const SORT_KEY = 'v10-neu-sort';
+  const sortTable = (table, column, direction) => {
+    const body = table.tBodies[0];
+    const headers = [...table.tHead.rows[0].cells];
+    headers.forEach((other) => other.setAttribute('aria-sort', 'none'));
+    headers[column].setAttribute('aria-sort', direction);
+    const rows = $$('tr.row', body).map((row) => ({ row, key: (row.cells[column].dataset.sortValue || '').trim() }));
+    const known = rows.filter((item) => item.key !== '');
+    const numeric = known.length > 0 && known.every((item) => isDecimal(item.key));
+    const sign = direction === 'ascending' ? 1 : -1;
+    rows.sort((left, right) => {
+      const group = (left.row.dataset.group || '').localeCompare(right.row.dataset.group || '');
+      if (group) return group;
+      const a = left.key, b = right.key;
+      if ((a === '') !== (b === '')) return a === '' ? 1 : -1;
+      const result = a === '' ? 0 : (numeric ? compareDecimal(a, b) : a.localeCompare(b, 'de', { numeric: true, sensitivity: 'base' }));
+      return sign * result || (left.row.dataset.sortIndex - right.row.dataset.sortIndex);
+    });
+    for (const item of rows) {
+      const head = body.querySelector(`tr[data-group-head][data-group="${item.row.dataset.group}"]`);
+      body.append(...(head && !head.dataset.placed ? [head] : []), item.row);
+      if (head) head.dataset.placed = '1';
+    }
+    $$('tr[data-group-head]', body).forEach((head) => { delete head.dataset.placed; });
+  };
+  const enhanceTables = (scope) => {
+    for (const table of $$('table[data-sortable]', scope)) {
+      if (table.dataset.sortReady) continue;
+      table.dataset.sortReady = '1';
+      $$('tr.row', table.tBodies[0]).forEach((row, index) => { row.dataset.sortIndex = index; });
+      const headers = [...table.tHead.rows[0].cells];
+      headers.forEach((header, column) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'sort-header';
+        button.title = `Nach „${header.textContent.trim()}“ sortieren`;
+        button.append(...header.childNodes);
+        header.append(button);
+        header.setAttribute('aria-sort', 'none');
+        button.addEventListener('click', () => {
+          const direction = header.getAttribute('aria-sort') === 'ascending' ? 'descending' : 'ascending';
+          sortTable(table, column, direction);
+          store(sessionStorage, SORT_KEY, JSON.stringify({ column, direction }));
+        });
+      });
+      try {
+        const saved = JSON.parse(store(sessionStorage, SORT_KEY) || 'null');
+        if (saved && headers[saved.column]) sortTable(table, saved.column, saved.direction === 'descending' ? 'descending' : 'ascending');
+      } catch (_) { /* ohne gespeicherte Sortierung: Serverreihenfolge */ }
+    }
+  };
+
+  // Positionen: Auswahl, Detailbereich
+  const rows = () => $$('#nb-holdings-table tr.row');
+  const pane = () => $('#detail-pane');
+  const paneOpen = () => Boolean(pane() && pane().classList.contains('is-open'));
+  const setPos = (id) => {
+    const form = $('#nb-form');
+    if (form) {
+      let input = form.querySelector('input[name="pos"]');
+      if (id && !input) { input = document.createElement('input'); input.type = 'hidden'; input.name = 'pos'; form.append(input); }
+      if (input) { if (id) input.value = id; else input.remove(); }
+    }
+    const view = $('#holdings-view');
+    if (view) view.dataset.pos = id || '';
+    $('.work')?.classList.toggle('has-pane', Boolean(id));
+    for (const row of rows()) row.setAttribute('aria-selected', row.dataset.id === id ? 'true' : 'false');
+  };
+  const selectRow = (row, { open = false, focus = true } = {}) => {
+    if (!row) return;
+    for (const other of rows()) other.setAttribute('aria-selected', other === row ? 'true' : 'false');
+    if (focus) row.focus({ preventScroll: true });
+    row.scrollIntoView({ block: 'nearest' });
+    if (open) row.querySelector('[data-pane-link]')?.click();
+  };
+  const currentRow = () => rows().find((row) => row.getAttribute('aria-selected') === 'true');
+  const closePane = () => {
+    const element = pane();
+    if (!element || !paneOpen()) return false;
+    const link = element.querySelector('[data-pane-close]');
+    element.classList.remove('is-open');
+    element.replaceChildren();
+    setPos('');
+    if (link) history.replaceState(null, '', link.getAttribute('href'));
+    currentRow()?.focus({ preventScroll: true });
+    return true;
+  };
+
+  // Kontextmenü einer Position
+  const menu = $('#context-menu');
+  const closeMenu = () => { if (menu && !menu.hidden) { menu.hidden = true; menu.replaceChildren(); return true; } return false; };
+  const menuEntry = (label, { href, action, key } = {}) => {
+    const element = document.createElement(href ? 'a' : 'button');
+    element.setAttribute('role', 'menuitem');
+    if (href) element.href = href; else { element.type = 'button'; element.addEventListener('click', () => { closeMenu(); action(); }); }
+    element.append(document.createTextNode(label));
+    if (key) { const kbd = document.createElement('kbd'); kbd.textContent = key; element.append(kbd); }
+    return element;
+  };
+  const openMenu = (row, x, y) => {
+    if (!menu) return;
+    selectRow(row, { focus: false });
+    const entries = [menuEntry('Details anzeigen', { action: () => selectRow(row, { open: true }), key: 'Enter' }),
+      menuEntry('Wertpapier öffnen', { href: row.dataset.instrumentUrl }),
+      menuEntry('Buchungen zu diesem Wertpapier', { href: row.dataset.transactionsUrl })];
+    if (row.dataset.documentUrl) entries.push(menuEntry('Kaufbeleg öffnen', { href: row.dataset.documentUrl }));
+    entries.push(document.createElement('hr'));
+    if (row.dataset.isin) {
+      entries.push(menuEntry('ISIN kopieren', { action: () => {
+        const isin = row.dataset.isin;
+        if (navigator.clipboard) navigator.clipboard.writeText(isin).then(() => toast(`ISIN kopiert: ${isin}`), () => toast(`ISIN: ${isin}`));
+        else toast(`ISIN: ${isin}`);
+      } }));
+    }
+    const classic = $('.classic-link');
+    if (classic) entries.push(menuEntry('Bestand in bisheriger Oberfläche', { href: classic.href }));
+    menu.replaceChildren(...entries);
+    menu.hidden = false;
+    menu.style.left = `${Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(y, innerHeight - menu.offsetHeight - 8))}px`;
+    menu.querySelector('[role="menuitem"]')?.focus();
+  };
+
+  // Befehlspalette: Positionen der Seite, Depots, Seiten der Navigation, Stichtag
+  const palette = $('#palette');
+  const paletteInput = $('#palette-input');
+  const paletteList = $('#palette-list');
+  let paletteItems = [], paletteIndex = 0;
+  const parseGermanDate = (text) => {
+    const match = text.trim().match(/^(\d{1,2})\.(\d{1,2})\.(\d{2}|\d{4})$/);
+    if (!match) return null;
+    const year = Number(match[3]) + (match[3].length === 2 ? 2000 : 0), month = Number(match[2]), day = Number(match[1]);
+    const value = new Date(year, month - 1, day);
+    if (value.getMonth() !== month - 1 || value.getDate() !== day) return null;
+    return `${String(day).padStart(2, '0')}.${String(month).padStart(2, '0')}.${year}`;
+  };
+  const submitForm = (changes) => {
+    const form = $('#nb-form');
+    if (!form) return;
+    for (const [name, value] of Object.entries(changes)) { const field = form.elements[name]; if (field) field.value = value; }
+    form.requestSubmit();
+  };
+  const renderPalette = () => {
+    const query = paletteInput.value.trim().toLocaleLowerCase('de');
+    const items = [];
+    const day = parseGermanDate(paletteInput.value);
+    if (day && $('#nb-form')) items.push({ label: `Stichtag ${day}`, kind: 'Datum', run: () => submitForm({ date: day }) });
+    for (const row of rows()) {
+      if (!row.dataset.search.toLocaleLowerCase('de').includes(query)) continue;
+      items.push({ label: row.querySelector('.security-name').textContent, kind: row.dataset.isin || 'Position', run: () => selectRow(row, { open: true }) });
+    }
+    const depot = $('#nb-depot');
+    for (const option of depot ? depot.options : []) {
+      if (!option.textContent.toLocaleLowerCase('de').includes(query)) continue;
+      items.push({ label: option.textContent, kind: 'Depot', run: () => submitForm({ depot: option.value }) });
+    }
+    for (const link of $$('.rail a.nav-item')) {
+      const label = link.querySelector('.label').textContent;
+      if (!label.toLocaleLowerCase('de').includes(query)) continue;
+      items.push({ label, kind: link.hasAttribute('data-classic') ? 'Seite (bisherige Oberfläche)' : 'Seite', run: () => { location.href = link.href; } });
+    }
+    paletteItems = items.slice(0, 14);
+    paletteIndex = Math.min(paletteIndex, Math.max(paletteItems.length - 1, 0));
+    paletteList.replaceChildren(...paletteItems.map((item, index) => {
+      const entry = document.createElement('li');
+      entry.setAttribute('role', 'option');
+      entry.setAttribute('aria-selected', index === paletteIndex ? 'true' : 'false');
+      entry.dataset.index = index;
+      const kind = document.createElement('small');
+      kind.textContent = item.kind;
+      entry.append(document.createTextNode(item.label), kind);
+      return entry;
+    }));
+    if (!paletteItems.length) { const empty = document.createElement('li'); empty.textContent = 'Keine Treffer'; paletteList.append(empty); }
+    paletteList.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  };
+  const openPalette = () => {
+    if (!palette) return;
+    palette.hidden = false; paletteInput.value = ''; paletteIndex = 0; renderPalette(); paletteInput.focus();
+  };
+  const closePalette = () => { if (palette && !palette.hidden) { palette.hidden = true; return true; } return false; };
+  const runPalette = (index) => { const item = paletteItems[index]; closePalette(); if (item) item.run(); };
+  if (palette) {
+    paletteInput.addEventListener('input', () => { paletteIndex = 0; renderPalette(); });
+    paletteInput.addEventListener('keydown', (event) => {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        paletteIndex = Math.max(0, Math.min(paletteItems.length - 1, paletteIndex + (event.key === 'ArrowDown' ? 1 : -1)));
+        renderPalette();
+      } else if (event.key === 'Enter') { event.preventDefault(); runPalette(paletteIndex); }
+    });
+    paletteList.addEventListener('click', (event) => { const entry = event.target.closest('li[data-index]'); if (entry) runPalette(Number(entry.dataset.index)); });
+    palette.addEventListener('click', (event) => { if (event.target === palette) closePalette(); });
+  }
+
+  // Ereignisse
+  document.addEventListener('click', (event) => {
+    if (menu && !menu.hidden && !menu.contains(event.target)) closeMenu();
+    const legend = $('details.legend[open]');
+    if (legend && !legend.contains(event.target)) legend.open = false;
+    if (event.target.closest('[data-open-palette]')) { openPalette(); return; }
+    if (event.target.closest('[data-toggle-density]')) { toggleDensity(); return; }
+    const close = event.target.closest('[data-pane-close]');
+    if (close && !event.ctrlKey && !event.metaKey) { event.preventDefault(); closePane(); return; }
+    const row = event.target.closest('#nb-holdings-table tr.row');
+    if (row && !event.target.closest('a, button')) selectRow(row, { open: true, focus: true });
+  });
+  document.addEventListener('contextmenu', (event) => {
+    const row = event.target.closest('#nb-holdings-table tr.row');
+    if (!row || event.target.closest('a[href]:not([data-pane-link])')) return;
+    event.preventDefault();
+    openMenu(row, event.clientX, event.clientY);
+  });
+  // Auswahl ändern = sofort anzeigen (htmx tauscht nur den Inhaltsbereich).
+  document.addEventListener('change', (event) => {
+    const form = event.target.closest('form[data-auto-submit]');
+    if (!form) return;
+    if (event.target.matches('select, input[type=radio]')) form.requestSubmit();
+    else if (event.target.matches('input[name=date]') && event.target.checkValidity()) form.requestSubmit();
+  });
+  document.addEventListener('keydown', (event) => {
+    const key = event.key;
+    const mod = event.ctrlKey || event.metaKey;
+    if (mod && !event.altKey && key.toLowerCase() === 'k') { event.preventDefault(); openPalette(); return; }
+    if (mod && !event.altKey && key.toLowerCase() === 'b') { event.preventDefault(); toggleNav(); return; }
+    if (key === 'Escape') {
+      if (closePalette() || closeMenu()) { event.preventDefault(); return; }
+      const legend = $('details.legend[open]');
+      if (legend) { legend.open = false; event.preventDefault(); return; }
+      if (closePane()) event.preventDefault();
+      return;
+    }
+    if (palette && !palette.hidden) return;
+    if (event.altKey || mod || event.shiftKey) return;
+    if (event.target.closest('input, select, textarea, [contenteditable]')) return;
+    if (menu && !menu.hidden && (key === 'ArrowDown' || key === 'ArrowUp')) {
+      event.preventDefault();
+      const items = $$('[role="menuitem"]', menu), at = items.indexOf(document.activeElement);
+      items[(at + (key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
+      return;
+    }
+    if (key === '/') { event.preventDefault(); openPalette(); return; }
+    if (key === 'ArrowDown' || key === 'ArrowUp') {
+      const list = rows();
+      if (!list.length) return;
+      event.preventDefault();
+      const at = list.indexOf(currentRow());
+      const next = at < 0 ? 0 : Math.max(0, Math.min(list.length - 1, at + (key === 'ArrowDown' ? 1 : -1)));
+      if (next !== at) selectRow(list[next], { open: paneOpen() });
+      return;
+    }
+    if (key === 'Enter' && event.target.closest('#nb-holdings-table tr.row')) { event.preventDefault(); selectRow(currentRow(), { open: true }); return; }
+    if (key === 'ContextMenu' && currentRow()) {
+      event.preventDefault();
+      const box = currentRow().getBoundingClientRect();
+      openMenu(currentRow(), box.left + 40, box.top + box.height / 2);
+      return;
+    }
+    const selector = { ArrowLeft: '[data-key-previous]', ArrowRight: '[data-key-next]' }[key];
+    const button = selector && $(selector);
+    if (button) { event.preventDefault(); button.click(); }
+  });
+
+  // Ladeanzeige in der Statusleiste
+  const loadText = $('#load-text');
+  document.addEventListener('htmx:beforeRequest', () => { document.body.classList.add('is-loading'); if (loadText) loadText.textContent = 'lädt …'; });
+  document.addEventListener('htmx:afterRequest', () => { document.body.classList.remove('is-loading'); if (loadText) loadText.textContent = 'aktuell'; });
+  document.addEventListener('htmx:responseError', () => toast('Anfrage fehlgeschlagen; bitte erneut versuchen.'));
+  document.addEventListener('htmx:afterSwap', () => {
+    enhanceLogos(document);
+    enhanceTables(document);
+    const element = pane();
+    setPos(element ? element.dataset.pos || '' : '');
+    if (element && element.classList.contains('is-open') && !currentRow()) element.focus({ preventScroll: true });
+  });
+
+  enhanceLogos(document);
+  enhanceTables(document);
+  const initial = currentRow();
+  if (initial) initial.scrollIntoView({ block: 'nearest' });
+})();

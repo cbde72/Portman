@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% set active = "index" %}
+{% block title %}Beleg schon importiert{% endblock %}
+{% block content %}
+  <h1>Beleg bereits importiert</h1>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  <p>{{ previous|length }} der hochgeladenen Belege {% if previous|length == 1 %}ist{% else %}sind{% endif %} schon in einem Import enthalten. Bitte wählen, wie es weitergeht.</p>
+  <table id="previous-imports">
+    <thead><tr><th>Beleg (gespeichert als)</th>{% if upload_names %}<th>Hochgeladen als</th>{% endif %}<th>Import</th><th>Stand</th><th class="amount">Angelegte Buchungen</th></tr></thead>
+    <tbody>
+      {% for item in previous %}
+        <tr>
+          <td><a href="{{ url_for('open_document', document_id=item.document_id) }}">{{ item.document_name }}</a></td>
+          {% if upload_names %}{% set uploaded_name = upload_names.get(item.document_id) %}<td class="uploaded-name">{% if not uploaded_name %}<span class="muted">–</span>{% elif uploaded_name == item.document_name %}gleicher Name{% else %}{{ uploaded_name }}<br><small class="badge badge-warn" title="Belege werden am Inhalt erkannt: Die hochgeladene Datei ist Byte für Byte gleich mit dem gespeicherten Beleg, trägt aber einen anderen Namen.">anderer Dateiname, gleicher Inhalt</small>{% endif %}</td>{% endif %}
+          <td><a href="{{ url_for('job_by_import', import_id=item.import_id) }}">{{ item.import_id[:8] }}</a></td>
+          <td>{{ "übernommen" if item.status == "committed" else "offene Vorschau" }}</td>
+          <td class="amount">{{ item.event_count }}</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if fresh_count %}<p>{{ fresh_count }} weitere{% if fresh_count == 1 %}r{% endif %} Beleg{% if fresh_count != 1 %}e{% endif %} {% if fresh_count == 1 %}ist{% else %}sind{% endif %} neu und {% if fresh_count == 1 %}wird{% else %}werden{% endif %} in beiden Fällen importiert.</p>{% endif %}
+  <form method="post" action="{{ url_for('resolve_duplicate_import') }}" id="duplicate-choice">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="expected_data_revision" value="{{ data_revision }}">
+    {% if table %}<input type="hidden" name="table_preview" value="1">{% endif %}
+    {% for document_id in document_ids %}<input type="hidden" name="document_id" value="{{ document_id }}">{% endfor %}
+    {% for document_id, name in upload_names.items() %}<input type="hidden" name="upload_name" value="{{ document_id }}|{{ name }}">{% endfor %}
+    {% for document_id, folder in folders %}<input type="hidden" name="folder_of" value="{{ document_id }}|{{ folder }}">{% endfor %}
+    <button type="submit" name="choice" value="skip" id="choice-skip">Neuen Import überspringen</button>
+    <button type="submit" name="choice" value="overwrite" id="choice-overwrite" class="danger"
+            data-confirm="Alten Import inklusive Buchungen überschreiben? Alle Buchungen, Übertragsverknüpfungen, Belegzuordnungen und das PDF des alten Imports werden gelöscht; danach wird der Beleg neu importiert. Das lässt sich nicht rückgängig machen.">Alten Import inklusive Buchungen überschreiben</button>
+  </form>
+  <p><small>Überspringen ändert nichts am Bestand. Überschreiben bricht ohne Änderung ab, wenn ein anderer Import oder eine manuelle Änderung die alten Buchungen ergänzt hat; die Meldung nennt dann den Grund.</small></p>
+{% endblock %}

@@ -1,0 +1,1493 @@
+"""V10-192: Berechnungsbrücke Anfangswert → Endwert (Vorlage Portfolio Performance) aus dem SQLite-Bestand.
+
+Sammelt belegte Fakten (Bestände, Kurse, Vorgänge, Komponenten, Zuordnungen) und wendet die Regeln aus
+``portman_v10.domain.performance`` an. Keine Floats; unbekannte Werte bleiben unbekannt und werden ausgewiesen.
+"""
+from __future__ import annotations
+
+from bisect import bisect_right
+from dataclasses import dataclass, replace
+from datetime import date, timedelta
+from collections import OrderedDict
+from functools import lru_cache
+from threading import Lock
+from weakref import WeakKeyDictionary
+
+from portman_v10.application.contracts import (
+    ApplicationError,
+    CapitalMonth,
+    ErrorCode,
+    FundCostLine,
+    FundCosts,
+    PerformanceBridge,
+    PerformanceBridgeCategory,
+    PerformanceBridgeNote,
+    PerformanceBridgePosition,
+    PerformanceValuationLine,
+    PeriodReturn,
+    PortfolioReturns,
+)
+from portman_v10.infrastructure.cash_movement_types import cash_types_by_event
+from portman_v10.domain.performance import (EventFacts, PeriodFifo, ZERO, classify_event, income_tax_documented, income_type,
+                                            total_capital_gain)
+from portman_v10.domain.rational import RationalAmount
+from portman_v10.domain.values import ExactValue
+
+_SALE_HANDLERS = ("einloesung", "einloesung_steuer", "wertpapierverkauf", "verkauf_investmentfonds_steuer")
+_PRICE_RANK = {"market": 0, "report": 1, "report_value": 2, "trade": 3}
+_CHUNK = 500
+_SAMPLE = 20
+
+_NOTE_TEXT = {
+    "unclassified": "Kontobuchungen ohne Einordnung als performanceneutral gezählt",
+    "untyped_security_credit": "Gutschriften mit Wertpapierbezug ohne belegte Buchungsart (z. B. Kupon) als performanceneutral gezählt",
+    "price_forward_filled": "Bewertung mit fortgeschriebenem Kurs (Kursdatum vor dem Stichtag)",
+    "value_unknown": "Position ohne Bestand oder Kurs am Stichtag – Wert unbekannt",
+    "price_conflict": "Abweichende Kurse gleichen Datums – Wert unbekannt",
+    "fx_rate_missing": "Kein Wechselkurs in die Berichtswährung – Wert unbekannt",
+    "realized_split_unknown": "Realisierter Kurserfolg nicht aufteilbar (Stückzahl oder Basis fehlt); Kurserfolg im Rest",
+    "purchase_without_quantity": "Wertpapierkäufe aus Kontobuchungen ohne Stückzahl (Bestand nur laut Report)",
+    "capital_action": "Kapitalmaßnahme im Zeitraum; realisierter Kurserfolg der betroffenen Wertpapiere nur ohne Verkauf belegt",
+    "amount_unknown": "Vorgang mit unbekanntem Betrag, Gebühr oder Steuer",
+    "component_mismatch": "Gebühren-/Steuerkomponenten passen nicht zur Geldbewegung; Geldbewegung maßgeblich",
+    "ambiguous_instrument": "Vorgang mehreren Wertpapieren zugeordnet – Wertpapieranteil unbekannt",
+    "cash_incomplete": "Kontostand am Stichtag unvollständig",
+    "cash_unknown": "Kontostand am Stichtag unbekannt (z. B. keine Eröffnung vor dem Stichtag)",
+    "first_report_inflow": "Erster Report eines Depots im Zeitraum: nicht gebuchte Stücke als performanceneutrale Einlieferung gezählt",
+    "first_report_inflow_unknown": "Erster Report eines Depots im Zeitraum nach Käufen ohne Stückzahl: Einlieferungswert nicht belegbar",
+    "income_tax_unknown": "Ertrag ohne Abrechnung oder Steuermitteilung: Steuer unbekannt, Ertrag netto gezählt (bestätigen auf der Buchungsseite)",
+    "opening_in_period": "Eröffnungsbestand im Zeitraum als performanceneutrale Einlage gezählt (frühere Historie unbelegt)",
+}
+
+
+@lru_cache(maxsize=1 << 16)
+def _rational(text: str | None) -> RationalAmount | None:
+    """Dezimaltext → exakter Wert; zwischengespeichert, weil dieselben Beträge mehrfach gelesen werden
+    (RationalAmount ist unveränderlich)."""
+    return RationalAmount.from_decimal(text) if text is not None else None
+
+
+def _add(left: RationalAmount | None, right: RationalAmount | None) -> RationalAmount | None:
+    return None if left is None or right is None else left + right
+
+
+def _neg(value: RationalAmount | None) -> RationalAmount | None:
+    return None if value is None else ZERO - value
+
+
+class _Sum:
+    """Summe bekannter Teile; merkt sich unbekannte Teile, statt sie als 0 zu zählen."""
+
+    __slots__ = ("value", "known", "unknown", "events")
+
+    def __init__(self):
+        self.value = ZERO
+        self.known = 0
+        self.unknown = 0
+        self.events: set[str] = set()
+
+    def add(self, value: RationalAmount | None, event_id: str | None = None, *, incomplete: bool = False) -> None:
+        if value is None:
+            self.unknown += 1
+        else:
+            self.value = self.value + value
+            self.known += 1
+            if incomplete:
+                self.unknown += 1
+        if event_id:
+            self.events.add(event_id)
+
+    @property
+    def completeness(self) -> str:
+        if self.unknown and not self.known:
+            return "unknown"
+        return "incomplete" if self.unknown else "complete"
+
+    @property
+    def amount(self) -> RationalAmount | None:
+        return None if self.unknown and not self.known else self.value
+
+
+class _Notes:
+    def __init__(self):
+        self._items: dict[str, dict] = {}
+
+    def add(self, code: str, event_id: str | None = None, instrument_id: str | None = None, count: int = 1) -> None:
+        item = self._items.setdefault(code, {"count": 0, "events": [], "instruments": []})
+        item["count"] += count
+        if event_id and len(item["events"]) < _SAMPLE and event_id not in item["events"]:
+            item["events"].append(event_id)
+        if instrument_id and instrument_id not in item["instruments"]:
+            item["instruments"].append(instrument_id)
+
+    def result(self) -> tuple[PerformanceBridgeNote, ...]:
+        return tuple(PerformanceBridgeNote(code, _NOTE_TEXT[code], item["count"], tuple(item["events"]),
+                                           tuple(sorted(item["instruments"])))
+                     for code, item in sorted(self._items.items()))
+
+
+class _RateBook:
+    """Wechselkurs = letzter Kurs am/vor dem Tag; gleichrangig abweichende Quellen → unbekannt."""
+
+    def __init__(self, connection):
+        self._connection = connection
+        self._cache: dict[tuple[str, str, date], RationalAmount | None] = {}
+
+    def convert(self, amount: RationalAmount | None, source: str | None, target: str, day: date) -> RationalAmount | None:
+        if amount is None or source is None:
+            return None
+        if source == target:
+            return amount
+        rate = self._rate(source, target, day)
+        return amount * rate if rate is not None else None
+
+    def _rate(self, source: str, target: str, day: date) -> RationalAmount | None:
+        key = (source, target, day)
+        if key not in self._cache:
+            rows = self._connection.execute(
+                "SELECT base_currency,quote_currency,as_of,rate_decimal FROM exchange_rates WHERE "
+                "((base_currency=? AND quote_currency=?) OR (base_currency=? AND quote_currency=?)) "
+                "AND as_of<=? AND completeness<>'unknown' ORDER BY as_of DESC",
+                (source, target, target, source, day.isoformat())).fetchall()
+            values = set()
+            if rows:
+                latest = rows[0]["as_of"]
+                for row in rows:
+                    if row["as_of"] != latest:
+                        break
+                    rate = RationalAmount.from_decimal(row["rate_decimal"])
+                    values.add(rate if row["base_currency"] == source else RationalAmount(1) / rate)
+            self._cache[key] = next(iter(values)) if len(values) == 1 else None
+        return self._cache[key]
+
+
+@dataclass(frozen=True, slots=True)
+class _Price:
+    price: RationalAmount
+    currency: str
+    day: date
+    source: str
+
+
+class _PriceBook:
+    """Kurspunkte je Wertpapier: Marktkurs, Reportkurs, Reportwert ÷ Stück, Handelskurs (Kurswert ÷ Stück).
+
+    Maßgeblich ist das jüngste Datum am/vor dem Stichtag mit mindestens einem gültigen Kurspunkt; dort die beste
+    Quelle ohne Widerspruch (D4: fortschreiben). Rohzeilen werden je Tag erst bei Bedarf in exakte Werte umgerechnet
+    (gleiche Regeln wie beim vollständigen Umrechnen, aber nur für die tatsächlich abgefragten Tage)."""
+
+    def __init__(self, connection):
+        self._connection = connection
+        self._raw: dict[str, tuple[list[date], dict[date, list[tuple]]]] = {}
+        self._resolved: dict[tuple[str, date], dict[int, set[tuple[RationalAmount, str]]]] = {}
+        self.conflict = False
+
+    def at(self, instrument_id: str, day: date) -> _Price | None:
+        self.conflict = False
+        loaded = self._raw.get(instrument_id)
+        if loaded is None:
+            loaded = self._raw[instrument_id] = self._load(instrument_id)
+        days, raw = loaded
+        position = bisect_right(days, day)
+        while position:
+            position -= 1
+            latest = days[position]
+            key = (instrument_id, latest)
+            points = self._resolved.get(key)
+            if points is None:
+                points = self._resolved[key] = self._resolve(raw[latest])
+            if points:
+                break
+        else:
+            return None
+        for rank, values in sorted(points.items()):
+            if len(values) == 1:
+                price, currency = next(iter(values))
+                source = next(name for name, value in _PRICE_RANK.items() if value == rank)
+                return _Price(price, currency, latest, source)
+        self.conflict = True
+        return None
+
+    @staticmethod
+    def _resolve(entries) -> dict[int, set]:
+        points: dict[int, set] = {}
+
+        def put(source, price, currency):
+            if price is None or not currency:
+                return
+            points.setdefault(_PRICE_RANK[source], set()).add((price, currency))
+
+        for entry in entries:
+            source = entry[0]
+            if source in ("market", "report"):
+                put(source, _rational(entry[1]), entry[2])
+            elif source == "report_value":
+                quantity = _rational(entry[2])
+                if quantity is not None and ZERO < quantity:
+                    put(source, _rational(entry[1]) / quantity, entry[3])
+            else:  # trade
+                _source, kind, quantity_text, cash, components = entry
+                quantity = _rational(quantity_text)
+                if quantity is None or quantity == ZERO:
+                    continue
+                currencies = {row["currency"] for row in (*cash, *components)}
+                if len(cash) == 0 or len(currencies) != 1 or any(row["amount_decimal"] is None for row in components):
+                    continue
+                total = sum((_rational(row["amount_decimal"]) for row in cash), ZERO)
+                costs = sum((_rational(row["amount_decimal"]) for row in components), ZERO)
+                gross = (ZERO - total - costs) if kind == "BUY" else (total + costs)
+                if ZERO < gross:
+                    magnitude = quantity if ZERO < quantity else ZERO - quantity
+                    put(source, gross / magnitude, next(iter(currencies)))
+        return points
+
+    def _load(self, instrument_id: str):
+        raw: dict[date, list[tuple]] = {}
+
+        def add(day_text, entry):
+            raw.setdefault(date.fromisoformat(day_text), []).append(entry)
+
+        for row in self._connection.execute(
+                "SELECT as_of,price_decimal,currency FROM market_prices WHERE instrument_id=? AND price_decimal IS NOT NULL "
+                "AND completeness<>'unknown'", (instrument_id,)):
+            add(row["as_of"], ("market", row["price_decimal"], row["currency"]))
+        for row in self._connection.execute(
+                "SELECT s.as_of,p.price_decimal,p.price_currency,p.price_date,p.market_value_decimal,p.market_value_currency,"
+                "p.quantity_decimal FROM depot_report_positions p JOIN depot_report_snapshots s ON s.report_id=p.report_id "
+                "WHERE p.instrument_id=?", (instrument_id,)):
+            add(row["price_date"] or row["as_of"], ("report", row["price_decimal"], row["price_currency"]))
+            if row["market_value_decimal"] is not None:
+                add(row["as_of"], ("report_value", row["market_value_decimal"], row["quantity_decimal"],
+                                   row["market_value_currency"]))
+        trades = self._connection.execute(
+            "SELECT e.event_id,e.kind,p.quantity_decimal,p.effective_date FROM positions p JOIN events e ON e.event_id=p.event_id "
+            "WHERE p.instrument_id=? AND p.quantity_decimal IS NOT NULL AND e.kind IN ('BUY','SELL','REDEMPTION')",
+            (instrument_id,)).fetchall()
+        # Geldpositionen und Kosten aller Handelsvorgänge gesammelt laden (statt zwei Abfragen je Handel).
+        trade_ids = list(dict.fromkeys(trade["event_id"] for trade in trades))
+        cash_by_event: dict[str, list] = {}
+        for row in _rows_for(self._connection, "SELECT event_id,amount_decimal,currency FROM positions "
+                                               "WHERE event_id IN ({marks}) AND currency IS NOT NULL", trade_ids):
+            cash_by_event.setdefault(row["event_id"], []).append(row)
+        costs_by_event: dict[str, list] = {}
+        for row in _rows_for(self._connection, "SELECT event_id,amount_decimal,currency FROM event_components "
+                                               "WHERE event_id IN ({marks}) AND component_type IN ('fee','tax')", trade_ids):
+            costs_by_event.setdefault(row["event_id"], []).append(row)
+        for trade in trades:
+            add(trade["effective_date"], ("trade", trade["kind"], trade["quantity_decimal"],
+                                          cash_by_event.get(trade["event_id"], []), costs_by_event.get(trade["event_id"], [])))
+        return sorted(raw), raw
+
+
+# --- Zwischenspeicher je Datenstand -------------------------------------------------------------------------------
+# Ergebnisse von Brücke und Zahlungen je Store, Parameter und Datenstand. Der Stempel besteht aus der Datenrevision
+# und einem Fingerabdruck von position_cash_types: Die Nachauswertung ergänzt dort Buchungsarten ohne neue
+# Datenrevision (nur Einfügen; Löschen nur über die Rücknahme, die die Revision erhöht). Jede andere Änderung an
+# gelesenen Daten erhöht die Datenrevision. Werte sind unveränderlich und werden geteilt.
+_CACHE_SIZE = 8
+_CACHE: "WeakKeyDictionary[object, OrderedDict]" = WeakKeyDictionary()
+_CACHE_LOCK = Lock()
+
+
+def _cache_stamp(connection) -> tuple:
+    revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+    count, last = connection.execute("SELECT COUNT(*),MAX(rowid) FROM position_cash_types").fetchone()
+    return revision, count, last
+
+
+def _cache_get(store, key):
+    with _CACHE_LOCK:
+        entries = _CACHE.get(store)
+        if entries is None or key not in entries:
+            return None
+        entries.move_to_end(key)
+        return entries[key]
+
+
+def _cache_put(store, key, value) -> None:
+    with _CACHE_LOCK:
+        entries = _CACHE.setdefault(store, OrderedDict())
+        entries[key] = value
+        entries.move_to_end(key)
+        while len(entries) > _CACHE_SIZE:
+            entries.popitem(last=False)
+
+
+def _chunks(values):
+    values = list(values)
+    for index in range(0, len(values), _CHUNK):
+        yield values[index:index + _CHUNK]
+
+
+def _rows_for(connection, sql: str, ids) -> list:
+    rows = []
+    for chunk in _chunks(ids):
+        marks = ",".join("?" for _ in chunk)
+        rows.extend(connection.execute(sql.format(marks=marks), chunk).fetchall())
+    return rows
+
+
+def build_performance_bridge(store, date_from: date, date_to: date, account_ids: tuple[str, ...] = (),
+                             currency: str = "EUR") -> PerformanceBridge:
+    """Berechnet die Brücke für die gewählten Konten (leer = alle, auch deaktivierte)."""
+    if not isinstance(date_from, date) or not isinstance(date_to, date) or not date_from < date_to:
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Anfangsstichtag muss vor dem Endstichtag liegen")
+    if not isinstance(currency, str) or len(currency) != 3 or currency != currency.upper():
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Berichtswährung muss ein dreistelliger Währungscode sein")
+    account_ids = tuple(dict.fromkeys(account_ids))
+    connection = store.connect()
+    try:
+        stamp = _cache_stamp(connection)
+        revision = stamp[0]
+        accounts = {row["account_id"]: row["kind"] for row in connection.execute("SELECT account_id,kind FROM accounts")}
+    finally:
+        connection.close()
+    missing = [account_id for account_id in account_ids if account_id not in accounts]
+    if missing:
+        raise ApplicationError(ErrorCode.NOT_FOUND, f"Konto nicht gefunden: {missing[0]}")
+    cache_key = ("bridge", date_from, date_to, tuple(sorted(account_ids)), currency, stamp)
+    cached = _cache_get(store, cache_key)
+    if cached is not None:
+        return cached
+    perimeter = set(account_ids) if account_ids else set(accounts)
+    all_selected = not account_ids
+    cash_ids = tuple(sorted(account_id for account_id in perimeter if accounts[account_id] == "cash"))
+    depot_ids = tuple(sorted(account_id for account_id in perimeter if accounts[account_id] == "position"))
+    holdings = {day: store.get_depot_holdings(day, depot_ids, include_history=False).items if depot_ids else ()
+                for day in (date_from, date_to)}
+    overviews = {day: store.get_overview(day, cash_ids).lines if cash_ids else () for day in (date_from, date_to)}
+
+    connection = store.connect()
+    try:
+        if connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0] != revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden während der Berechnung geändert")
+        builder = _Builder(store, connection, date_from, date_to, perimeter, all_selected, currency)
+        bridge = builder.build(revision, tuple(sorted(perimeter)), cash_ids, depot_ids, holdings, overviews)
+        if _cache_stamp(connection) == stamp:  # nur speichern, wenn sich während der Berechnung nichts geändert hat
+            _cache_put(store, cache_key, bridge)
+        return bridge
+    finally:
+        connection.close()
+
+
+class _Builder:
+    def __init__(self, store, connection, date_from, date_to, perimeter, all_selected, currency, *, payments_only=False):
+        self.store = store
+        # Reiter „Zahlungen“ liest nur Erträge, Gebühren und Steuern; neutrale Bewegungen und Fremdwährungsflüsse entfallen.
+        self.payments_only = payments_only
+        self.c = connection
+        self.quantityless: dict[tuple[str | None, str], list[date]] = {}
+        self.movement_types: dict[str, frozenset[str]] = {}
+        self.tax_confirmed: set[str] = set()
+        self.date_from = date_from
+        self.date_to = date_to
+        self.perimeter = perimeter
+        self.all_selected = all_selected
+        self.currency = currency
+        self.rates = _RateBook(connection)
+        self.prices = _PriceBook(connection)
+        self.notes = _Notes()
+        self.categories = {name: {} for name in ("capital_gains", "realized_capital_gains", "earnings", "fees",
+                                                 "taxes", "currency_gains", "neutral_transfers")}
+        self.flows: dict[str, RationalAmount | None] = {}
+        # Reiter Kapital: Vorgänge, deren Stückbewegung eine Ein-/Auslieferung ist (ohne Geld, erster Report).
+        self.transfer_event_ids: set[str] = set()
+        # Kapitalmaßnahmen (Split, Fusion, Umtausch, Abspaltung, Bezugsrechte): Stücke ändern sich, Kapital fließt nicht.
+        self.capital_action_ids: set[str] = set()
+        self.fifo_ops: list[tuple[date, str, str, str, RationalAmount | None, RationalAmount | None]] = []
+        self.neutral_in = _Sum()
+        self.neutral_out = _Sum()
+        self.foreign_flows: dict[str, _Sum] = {}
+        self.entries: list[tuple] = []
+        self.event_days: dict[str, date] = {}
+        # V10-196: je Ertragsvorgang Art (dividend/interest/other) und Nettobetrag (Gutschrift in Berichtswährung).
+        self.income_info: dict[str, tuple[str, RationalAmount | None]] = {}
+
+    # --- Kategorien -------------------------------------------------------------------------------------------------
+    def _put(self, category: str, key: tuple[str | None, str | None, str | None], value, event_id=None, *, incomplete=False):
+        self.categories[category].setdefault(key, _Sum()).add(value, event_id, incomplete=incomplete)
+        if event_id and category in ("earnings", "fees", "taxes"):
+            # Reiter „Zahlungen“: dieselben Beträge je Vorgang und Tag wie in der Brücke.
+            self.entries.append((category, key, value, event_id, self.event_days.get(event_id), incomplete))
+
+    def _in_period(self, day_text: str) -> bool:
+        day = date.fromisoformat(day_text)
+        return self.date_from < day <= self.date_to
+
+    def _depot_in_scope(self, depot_id: str | None) -> bool:
+        return depot_id in self.perimeter if depot_id is not None else self.all_selected
+
+    def _flow(self, instrument_id: str, value: RationalAmount | None) -> None:
+        self.flows[instrument_id] = _add(self.flows.get(instrument_id, ZERO), value)
+
+    def _neutral(self, key, value, event_id):
+        if self.payments_only:
+            return
+        self._put("neutral_transfers", key, value, event_id)
+        if value is None:
+            self.neutral_in.add(None)
+        elif ZERO < value:
+            self.neutral_in.add(value)
+        elif value < ZERO:
+            self.neutral_out.add(ZERO - value)
+
+    # --- Bewertung --------------------------------------------------------------------------------------------------
+    def _value_cash(self, lines, day):
+        result = []
+        for line in lines:
+            if line.instrument_id is not None:
+                continue
+            original = _rational(line.value.text) if line.value is not None else None
+            value = self.rates.convert(original, line.currency, self.currency, day)
+            if original is not None and value is None:
+                self.notes.add("fx_rate_missing")
+            if original is None:
+                self.notes.add("cash_unknown")
+            if line.completeness == "incomplete":
+                self.notes.add("cash_incomplete")
+            status = "unknown" if value is None else ("reported" if line.completeness == "complete" else "calculated")
+            result.append(PerformanceValuationLine(line.account_id, None, None, original, line.currency, None, None, None,
+                                                   None, value, status))
+        return result
+
+    @staticmethod
+    def _own_report_price(item) -> _Price | None:
+        if item.report_as_of is None:
+            return None
+        if item.price is not None and item.price_currency:
+            return _Price(_rational(item.price.text), item.price_currency, item.price_date or item.report_as_of, "report")
+        quantity = item.report_quantity
+        if item.market_value is not None and item.market_value_currency and quantity is not None and ZERO < quantity:
+            return _Price(_rational(item.market_value.text) / quantity, item.market_value_currency, item.report_as_of,
+                          "report_value")
+        return None
+
+    def _value_holdings(self, items, day):
+        complete_reports = {row["depot_account_id"] for row in self.c.execute(
+            "SELECT DISTINCT depot_account_id FROM depot_report_snapshots WHERE complete=1 AND as_of<=?", (day.isoformat(),))}
+        result = []
+        for item in items:
+            quantity = item.current_quantity
+            if item.status == "unknown" and quantity is None and item.account_id in complete_reports:
+                quantity = ZERO  # V10-182: im vollständigen Report nicht enthalten und nichts gebucht → 0 Stück
+            if item.status == "conflict" or quantity is None:
+                self.notes.add("value_unknown", instrument_id=item.instrument_id)
+                result.append(PerformanceValuationLine(item.account_id, item.instrument_id, None, None, None, None, None,
+                                                       None, None, None, "unknown"))
+                continue
+            if quantity == ZERO:
+                continue
+            reported_today = item.status == "reported" and item.report_as_of == day
+            if reported_today and item.market_value is not None and item.market_value_currency:
+                original = _rational(item.market_value.text)
+                value = self.rates.convert(original, item.market_value_currency, self.currency, day)
+                if value is None:
+                    self.notes.add("fx_rate_missing", instrument_id=item.instrument_id)
+                result.append(PerformanceValuationLine(
+                    item.account_id, item.instrument_id, quantity, original, item.market_value_currency,
+                    _rational(item.price.text) if item.price is not None else None, item.price_currency, item.price_date,
+                    "report" if item.price is not None else None, value, "reported" if value is not None else "unknown"))
+                continue
+            price = self.prices.at(item.instrument_id, day)
+            own = self._own_report_price(item)
+            if own is not None and (price is None or price.day <= own.day):
+                price = own  # jedes Depot vorrangig mit dem Kurs seines eigenen, mindestens gleich aktuellen Reports
+            if price is None:
+                self.notes.add("price_conflict" if self.prices.conflict else "value_unknown", instrument_id=item.instrument_id)
+                result.append(PerformanceValuationLine(item.account_id, item.instrument_id, quantity, None, None, None, None,
+                                                       None, None, None, "unknown"))
+                continue
+            original = quantity * price.price
+            value = self.rates.convert(original, price.currency, self.currency, day)
+            if value is None:
+                self.notes.add("fx_rate_missing", instrument_id=item.instrument_id)
+            if price.day < day:
+                self.notes.add("price_forward_filled", instrument_id=item.instrument_id)
+            status = "unknown" if value is None else ("reported" if reported_today and price.day == day else "calculated")
+            result.append(PerformanceValuationLine(item.account_id, item.instrument_id, quantity, original, price.currency,
+                                                   price.price, price.currency, price.day, price.source, value, status))
+        return result
+
+    # --- Vorgänge ---------------------------------------------------------------------------------------------------
+    def _load_events(self, event_ids=None):
+        if event_ids is None:
+            event_ids = [row[0] for row in self.c.execute(
+                "SELECT DISTINCT event_id FROM positions WHERE effective_date>? AND effective_date<=?",
+                (self.date_from.isoformat(), self.date_to.isoformat()))]
+        event_ids = list(event_ids)
+        events = {row["event_id"]: row for row in _rows_for(
+            self.c, "SELECT event_id,kind,booking_date FROM events WHERE event_id IN ({marks})", event_ids)}
+        positions: dict[str, list] = {}
+        for row in _rows_for(self.c, "SELECT * FROM positions WHERE event_id IN ({marks}) ORDER BY position_id", event_ids):
+            positions.setdefault(row["event_id"], []).append(row)
+        components: dict[str, list] = {}
+        for row in _rows_for(self.c, "SELECT event_id,component_type,component_subtype,amount_decimal,currency "
+                                     "FROM event_components WHERE event_id IN ({marks}) ORDER BY component_id", event_ids):
+            components.setdefault(row["event_id"], []).append(row)
+        attributions: dict[str, set] = {}
+        for row in _rows_for(self.c, "SELECT DISTINCT event_id,depot_account_id,instrument_id FROM event_instrument_attributions "
+                                     "WHERE event_id IN ({marks})", event_ids):
+            attributions.setdefault(row["event_id"], set()).add((row["depot_account_id"], row["instrument_id"]))
+        classifications: dict[str, str] = {}
+        for row in _rows_for(self.c, "SELECT event_id,classification FROM cash_flow_classifications WHERE event_id IN ({marks}) "
+                                     "ORDER BY (source_kind='manual'), revision", event_ids):
+            classifications[row["event_id"]] = row["classification"]  # letzte Zeile gewinnt: manuell, höchste Revision
+        handlers = ",".join(f"'{name}'" for name in _SALE_HANDLERS)
+        sale_documents = {row[0] for row in _rows_for(
+            self.c, "SELECT DISTINCT ed.event_id FROM event_documents ed JOIN import_job_documents jd ON jd.document_id=ed.document_id "
+                    f"WHERE ed.event_id IN ({{marks}}) AND jd.handler_id IN ({handlers})", event_ids)}
+        reversals = {row[0] for row in _rows_for(
+            self.c, "SELECT DISTINCT cash_event_id FROM dividend_reversal_links WHERE cash_event_id IN ({marks})", event_ids)}
+        self.movement_types = cash_types_by_event(self.c, event_ids)
+        self.tax_confirmed = {row[0] for row in _rows_for(
+            self.c, "SELECT event_id FROM income_tax_confirmations WHERE event_id IN ({marks})", event_ids)}
+        ordered = sorted(event_ids, key=lambda event_id: (events[event_id]["booking_date"], event_id))
+        return ordered, events, positions, components, attributions, classifications, sale_documents, reversals
+
+    def _cash_sum(self, rows) -> RationalAmount | None:
+        total = ZERO
+        for row in rows:
+            total = _add(total, self.rates.convert(_rational(row["amount_decimal"]), row["currency"], self.currency,
+                                                   date.fromisoformat(row["effective_date"])))
+        return total
+
+    def _component_sum(self, rows, component_type, day) -> RationalAmount | None:
+        total = ZERO
+        for row in rows:
+            if row["component_type"] == component_type:
+                total = _add(total, self.rates.convert(_rational(row["amount_decimal"]), row["currency"], self.currency, day))
+        return total
+
+    def _facts(self, event_id, event, rows, event_components, event_attributions, classifications, sale_documents, reversals):
+        cash_all = [row for row in rows if row["currency"] is not None]
+        raw_cash = sum((_rational(row["amount_decimal"]) for row in cash_all), ZERO)
+        return EventFacts(
+            kind=event["kind"],
+            cash_sign=(raw_cash.numerator > 0) - (raw_cash.numerator < 0) if cash_all else 0,
+            has_stock=any(row["instrument_id"] is not None for row in rows),
+            attributed=bool(event_attributions),
+            sale_document=event_id in sale_documents,
+            dividend_reversal=event_id in reversals,
+            has_fee=any(row["component_type"] == "fee" for row in event_components),
+            has_tax=any(row["component_type"] == "tax" for row in event_components),
+            has_income_detail=any(row["component_type"] == "other" for row in event_components),
+            classification=classifications.get(event_id),
+            movement_types=self.movement_types.get(event_id, frozenset()),
+        )
+
+    def _process_events(self):
+        (ordered, events, positions, components, attributions, classifications,
+         sale_documents, reversals) = self._load_events()
+        for event_id in ordered:
+            event = events[event_id]
+            rows = positions.get(event_id, [])
+            cash_all = [row for row in rows if row["currency"] is not None]
+            cash_in = [row for row in cash_all if row["account_id"] in self.perimeter and self._in_period(row["effective_date"])]
+            stock_all = [row for row in rows if row["instrument_id"] is not None]
+            stock_in = [row for row in stock_all if row["account_id"] in self.perimeter and self._in_period(row["effective_date"])]
+            event_components = components.get(event_id, [])
+            event_attributions = attributions.get(event_id, set())
+            a_all = self._cash_sum(cash_all)
+            a_in = self._cash_sum(cash_in)
+            cash_day = min((date.fromisoformat(row["effective_date"]) for row in cash_all),
+                           default=date.fromisoformat(event["booking_date"]))
+            self.event_days[event_id] = cash_day
+            fees = self._component_sum(event_components, "fee", cash_day)
+            taxes = self._component_sum(event_components, "tax", cash_day)
+            facts = self._facts(event_id, event, rows, event_components, event_attributions, classifications,
+                                sale_documents, reversals)
+            category, note = classify_event(facts)
+            if event["kind"] == "opening_balance" and (cash_in or stock_in):
+                self.notes.add("opening_in_period", event_id)
+            for row in () if self.payments_only else cash_in:
+                if row["currency"] != self.currency:
+                    self.foreign_flows.setdefault(row["currency"], _Sum()).add(self.rates.convert(
+                        _rational(row["amount_decimal"]), row["currency"], self.currency, date.fromisoformat(row["effective_date"])))
+            scoped = [(depot, instrument) for depot, instrument in event_attributions if self._depot_in_scope(depot)]
+            cash_in_period = self._in_period(cash_day.isoformat())
+            cash_key = (None, cash_in[0]["account_id"] if cash_in else None, None)
+            if category in ("buy", "sell"):
+                self._trade(event_id, category, stock_all, stock_in, scoped, cash_in_period, cash_day, a_all, a_in,
+                            fees, taxes, cash_key)
+            elif category in ("income", "fee", "tax"):
+                belongs = bool(cash_in) or (bool(scoped) and cash_in_period)
+                if not belongs:
+                    continue
+                instruments = {instrument for _depot, instrument in (scoped or event_attributions)}
+                key = (next(iter(instruments)), None, None) if len(instruments) == 1 else cash_key
+                if a_all is None:
+                    self.notes.add("amount_unknown", event_id)
+                if category == "income":
+                    self.income_info[event_id] = (income_type(facts), a_all)
+                    if fees is None or taxes is None:
+                        self.notes.add("amount_unknown", event_id)
+                    if income_tax_documented(facts) or event_id in self.tax_confirmed:
+                        self._put("earnings", key, _add(_add(a_all, taxes), fees), event_id)
+                        self._put("taxes", key, taxes, event_id)
+                    else:
+                        # Nutzerentscheidung 19.11.2026: ohne Abrechnung/Steuermitteilung ist die Steuer unbekannt (nicht 0);
+                        # Ertrag zählt netto und ist unvollständig, bis „keine Steuer“ bestätigt ist.
+                        self.notes.add("income_tax_unknown", event_id)
+                        self._put("earnings", key, _add(a_all, fees), event_id, incomplete=True)
+                        self._put("taxes", key, None, event_id)
+                    self._put("fees", key, fees, event_id)
+                elif category == "fee":
+                    paid = _neg(_add(a_all, taxes))
+                    if facts.has_fee and paid is not None and fees is not None and paid != fees:
+                        self.notes.add("component_mismatch", event_id)
+                    self._put("fees", key, paid, event_id)
+                    self._put("taxes", key, taxes, event_id)
+                else:
+                    paid = _neg(_add(a_all, fees))
+                    if paid is not None and taxes is not None and paid != taxes:
+                        self.notes.add("component_mismatch", event_id)
+                    self._put("taxes", key, paid, event_id)
+                    self._put("fees", key, fees, event_id)
+                residual = None if a_in is None or a_all is None else a_in - a_all
+                if residual != ZERO:
+                    self._neutral(cash_key, residual, event_id)
+            elif category == "stock_movement":
+                self._stock_movement(event_id, stock_in)
+                if cash_in:
+                    self._neutral(cash_key, a_in, event_id)
+            elif category == "capital_action":
+                self.capital_action_ids.add(event_id)
+                for row in stock_in:
+                    self.fifo_ops.append((date.fromisoformat(row["effective_date"]), event_id, "unknown",
+                                          row["instrument_id"], None, None))
+                    self.notes.add("capital_action", event_id, row["instrument_id"])
+                if cash_in:
+                    self._neutral(cash_key, a_in, event_id)
+            else:
+                if note and cash_in:
+                    self.notes.add(note, event_id)
+                if cash_in:
+                    self._neutral(cash_key, a_in, event_id)
+
+    def _trade(self, event_id, category, stock_all, stock_in, scoped, cash_in_period, cash_day, a_all, a_in,
+               fees, taxes, cash_key):
+        gross = None
+        if a_all is not None and fees is not None and taxes is not None:
+            gross = (ZERO - a_all - fees - taxes) if category == "buy" else (a_all + fees + taxes)
+        if stock_all:
+            quantities: dict[str, RationalAmount] = {}
+            for row in stock_in:
+                quantities[row["instrument_id"]] = quantities.get(row["instrument_id"], ZERO) + _rational(row["quantity_decimal"])
+            depot_day = min((date.fromisoformat(row["effective_date"]) for row in stock_in), default=None)
+            instruments = {instrument: quantity for instrument, quantity in quantities.items() if quantity != ZERO}
+        else:
+            depot_day = cash_day if cash_in_period and scoped else None
+            instruments = {instrument: None for _depot, instrument in scoped}
+            if instruments and category == "buy":
+                self.notes.add("purchase_without_quantity", event_id)
+            if depot_day is not None:
+                for depot, instrument in scoped:
+                    self.quantityless.setdefault((depot, instrument), []).append(depot_day)
+        if depot_day is None or not instruments:
+            if a_in != ZERO:
+                self._neutral(cash_key, a_in, event_id)
+            return
+        if len(instruments) > 1:
+            self.notes.add("ambiguous_instrument", event_id)
+            for instrument in instruments:
+                self._flow(instrument, None)
+                self.fifo_ops.append((depot_day, event_id, "unknown", instrument, None, None))
+            self._neutral(cash_key, None, event_id)
+            return
+        (instrument, quantity), = instruments.items()
+        if gross is None:
+            self.notes.add("amount_unknown", event_id, instrument)
+        magnitude = None if quantity is None else (quantity if ZERO < quantity else ZERO - quantity)
+        self._flow(instrument, gross if category == "buy" else _neg(gross))
+        self.fifo_ops.append((depot_day, event_id, category, instrument, magnitude, gross))
+        key = (instrument, None, None)
+        self._put("fees", key, fees, event_id)
+        self._put("taxes", key, taxes, event_id)
+        depot_effect = gross if category == "buy" else _neg(gross)
+        residual = _add(_add(_add(a_in, depot_effect), fees), taxes)
+        if residual != ZERO:
+            self._neutral(cash_key if cash_key[1] else key, residual, event_id)
+
+    def _stock_movement(self, event_id, stock_in):
+        quantities: dict[str, tuple[RationalAmount, date]] = {}
+        for row in stock_in:
+            day = date.fromisoformat(row["effective_date"])
+            previous = quantities.get(row["instrument_id"], (ZERO, day))
+            quantities[row["instrument_id"]] = (previous[0] + _rational(row["quantity_decimal"]), min(previous[1], day))
+        for instrument, (quantity, day) in quantities.items():
+            if quantity == ZERO:
+                continue
+            price = self.prices.at(instrument, day)
+            magnitude = quantity if ZERO < quantity else ZERO - quantity
+            value = self.rates.convert(magnitude * price.price, price.currency, self.currency, day) if price else None
+            if value is None:
+                self.notes.add("price_conflict" if self.prices.conflict else "value_unknown", event_id, instrument)
+            inbound = ZERO < quantity
+            self._flow(instrument, value if inbound else _neg(value))
+            self.fifo_ops.append((day, event_id, "buy" if inbound else "sell", instrument, magnitude, value))
+            self.transfer_event_ids.add(event_id)
+            self._neutral((instrument, None, None), value if inbound else _neg(value), event_id)
+
+    def _first_report_inflows(self, depot_ids):
+        """D9: Erster Report eines Depots im Zeitraum = performanceneutrale Ein-/Auslieferung der nicht gebuchten Stücke.
+
+        Nicht gebucht = Reportbestand − gebuchter Bestand am Reporttag, bewertet mit dem Reportwert je Stück. Gab es im
+        Zeitraum bis zum Reporttag Käufe ohne Stückzahl für dieses Depot und Wertpapier, ist der Anteil nicht belegbar."""
+        first = {row["depot_account_id"]: date.fromisoformat(row["first_day"]) for row in self.c.execute(
+            "SELECT depot_account_id,MIN(as_of) first_day FROM depot_report_snapshots GROUP BY depot_account_id")}
+        for depot in depot_ids:
+            day = first.get(depot)
+            if day is None or not self.date_from < day <= self.date_to:
+                continue
+            items = [item for item in self.store.get_depot_holdings(day, (depot,), include_history=False).items
+                     if item.report_as_of == day]
+            booked = {line.instrument_id: _rational(line.value.text) if line.value is not None else None
+                      for line in self.store.get_overview(day, (depot,)).lines if line.instrument_id}
+            saved, self.notes = self.notes, _Notes()
+            try:
+                valued = {line.instrument_id: line for line in self._value_holdings(items, day)}
+            finally:
+                self.notes = saved
+            event_id = f"first-report:{depot}"
+            for item in items:
+                instrument = item.instrument_id
+                booked_quantity = booked.get(instrument, ZERO)
+                unexplained = (None if item.report_quantity is None or booked_quantity is None
+                               else item.report_quantity - booked_quantity)
+                if unexplained == ZERO:
+                    continue
+                self.notes.add("first_report_inflow", event_id, instrument)
+                if unexplained is None or any(purchase <= day for purchase in self.quantityless.get((depot, instrument), ())):
+                    self.notes.add("first_report_inflow_unknown", event_id, instrument)
+                    self._flow(instrument, None)
+                    self.fifo_ops.append((day, event_id, "unknown", instrument, None, None))
+                    self._neutral((instrument, None, None), None, event_id)
+                    continue
+                line = valued.get(instrument)
+                unit = None
+                if line is not None and line.value is not None and line.quantity:
+                    unit = line.value / line.quantity
+                else:
+                    price = self.prices.at(instrument, day)
+                    unit = self.rates.convert(price.price, price.currency, self.currency, day) if price else None
+                inbound = ZERO < unexplained
+                magnitude = unexplained if inbound else ZERO - unexplained
+                value = magnitude * unit if unit is not None else None
+                if value is None:
+                    self.notes.add("value_unknown", event_id, instrument)
+                self._flow(instrument, value if inbound else _neg(value))
+                self.fifo_ops.append((day, event_id, "buy" if inbound else "sell", instrument, magnitude, value))
+                self.transfer_event_ids.add(event_id)
+                self._neutral((instrument, None, None), value if inbound else _neg(value), event_id)
+
+    # --- Zusammenbau ------------------------------------------------------------------------------------------------
+    def build(self, revision, account_ids, cash_ids, depot_ids, holdings, overviews) -> PerformanceBridge:
+        start_lines = self._value_cash(overviews[self.date_from], self.date_from) + \
+            self._value_holdings(holdings[self.date_from], self.date_from)
+        end_lines = self._value_cash(overviews[self.date_to], self.date_to) + \
+            self._value_holdings(holdings[self.date_to], self.date_to)
+        self._process_events()
+        self._first_report_inflows(depot_ids)
+
+        def by_instrument(lines):
+            values: dict[str, _Sum] = {}
+            quantities: dict[str, RationalAmount | None] = {}
+            for line in lines:
+                if line.instrument_id is None:
+                    continue
+                values.setdefault(line.instrument_id, _Sum()).add(line.value)
+                quantities[line.instrument_id] = _add(quantities.get(line.instrument_id, ZERO), line.quantity)
+            return {key: (total.amount if total.completeness == "complete" else None) for key, total in values.items()}, quantities
+
+        start_values, start_quantities = by_instrument(start_lines)
+        end_values, _ = by_instrument(end_lines)
+        fifos = {instrument: PeriodFifo(start_quantities.get(instrument, ZERO), start_values.get(instrument, ZERO))
+                 for instrument in set(start_values) | set(end_values) | set(self.flows) | {op[3] for op in self.fifo_ops}}
+        for day, event_id, operation, instrument, quantity, value in sorted(self.fifo_ops, key=lambda op: (op[0], op[1])):
+            fifo = fifos[instrument]
+            if operation == "buy":
+                fifo.buy(quantity, value)
+            elif operation == "sell":
+                fifo.sell(quantity, value)
+            else:
+                fifo.mark_unknown()
+        for instrument in sorted(fifos):
+            key = (instrument, None, None)
+            total = total_capital_gain(start_values.get(instrument, ZERO), end_values.get(instrument, ZERO),
+                                       self.flows.get(instrument, ZERO))
+            realized = fifos[instrument].realized
+            if realized is None:
+                if fifos[instrument].has_sale:
+                    self.notes.add("realized_split_unknown", instrument_id=instrument)
+                self._put("realized_capital_gains", key, None)
+                self._put("capital_gains", key, None)
+            else:
+                if realized != ZERO or fifos[instrument].has_sale:
+                    self._put("realized_capital_gains", key, realized)
+                self._put("capital_gains", key, None if total is None else total - realized)
+
+        # Währungsgewinne Cash (PP): Endwert − Anfangswert − Bewegungen je Fremdwährung, jeweils in Berichtswährung.
+        foreign_currencies = set(self.foreign_flows) | {
+            line.original_currency for line in (*start_lines, *end_lines)
+            if line.instrument_id is None and line.original_currency not in (None, self.currency)}
+        for foreign in sorted(foreign_currencies):
+            start, end = _Sum(), _Sum()
+            for lines, total in ((start_lines, start), (end_lines, end)):
+                for line in lines:
+                    if line.instrument_id is None and line.original_currency == foreign:
+                        total.add(line.value)
+            flows = self.foreign_flows.get(foreign, _Sum())
+            gain = None
+            if start.completeness == end.completeness == flows.completeness == "complete":
+                gain = end.value - start.value - flows.value
+            self._put("currency_gains", (None, None, foreign), gain)
+
+        initial = _Sum()
+        for line in start_lines:
+            initial.add(line.value)
+        final = _Sum()
+        for line in end_lines:
+            final.add(line.value)
+
+        def category(name, sums):
+            total = _Sum()
+            positions = []
+            for (instrument, account, foreign), part in sorted(sums.items(), key=lambda entry: tuple(v or "" for v in entry[0])):
+                total.add(part.amount, incomplete=part.completeness == "incomplete")
+                total.events |= part.events
+                if part.amount == ZERO and part.completeness == "complete":
+                    continue
+                positions.append(PerformanceBridgePosition(instrument, account, foreign, part.amount, part.completeness,
+                                                           len(part.events)))
+            return total, PerformanceBridgeCategory(name, total.amount if sums else ZERO,
+                                                    total.completeness if sums else "complete", tuple(positions))
+
+        built = {name: category(name, sums) for name, sums in self.categories.items()}
+        order = ("capital_gains", "realized_capital_gains", "earnings", "fees", "taxes", "currency_gains", "neutral_transfers")
+        categories = (
+            PerformanceBridgeCategory("initial_value", initial.amount, initial.completeness),
+            *(built[name][1] for name in order),
+            PerformanceBridgeCategory("final_value", final.amount, final.completeness),
+        )
+        difference = None
+        if initial.completeness == "complete" and final.completeness == "complete":
+            explained = initial.value
+            for name in order:
+                amount = built[name][1].amount
+                if amount is None:
+                    continue
+                explained = explained - amount if name in ("fees", "taxes") else explained + amount
+            difference = final.value - explained
+        if initial.amount is None or final.amount is None:
+            completeness = "unknown"
+        elif all(item.completeness == "complete" for item in categories) and difference == ZERO:
+            completeness = "complete"
+        else:
+            completeness = "incomplete"
+        return PerformanceBridge(
+            self.date_from, self.date_to, self.currency, account_ids, revision, categories, difference, completeness,
+            self.neutral_in.amount, self.neutral_out.amount, tuple(start_lines), tuple(end_lines), self.notes.result())
+
+
+def get_income_tax_status(store, event_id: str):
+    """Steuerbeleg eines Vorgangs mit denselben Einordnungsregeln wie die Brücke (Umfang: alle Konten)."""
+    from portman_v10.application.contracts import IncomeTaxStatus
+
+    connection = store.connect()
+    try:
+        if connection.execute("SELECT 1 FROM events WHERE event_id=?", (event_id,)).fetchone() is None:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Buchung nicht gefunden")
+        revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+        accounts = {row[0] for row in connection.execute("SELECT account_id FROM accounts")}
+        builder = _Builder(store, connection, date.min, date.max, accounts, True, "EUR")
+        (_ordered, events, positions, components, attributions, classifications,
+         sale_documents, reversals) = builder._load_events([event_id])
+        facts = builder._facts(event_id, events[event_id], positions.get(event_id, []), components.get(event_id, []),
+                               attributions.get(event_id, set()), classifications, sale_documents, reversals)
+        confirmation = connection.execute("SELECT confirmed_at FROM income_tax_confirmations WHERE event_id=?",
+                                          (event_id,)).fetchone()
+        return IncomeTaxStatus(event_id, classify_event(facts)[0] == "income", income_tax_documented(facts),
+                               confirmation is not None, confirmation[0] if confirmation else None, revision)
+    finally:
+        connection.close()
+
+
+def set_income_tax_confirmation(store, event_id: str, confirmed: bool, expected_data_revision: int):
+    """Bestätigt („keine Steuer einbehalten“) bzw. hebt die Bestätigung auf; nur für Erträge ohne Steuerbeleg."""
+    from datetime import datetime
+
+    status = get_income_tax_status(store, event_id)
+    if confirmed and (not status.is_income or status.tax_documented):
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR,
+                               "Bestätigung nur für Erträge ohne Abrechnung oder Steuermitteilung möglich")
+    with store.transaction() as connection:
+        revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+        if revision != expected_data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; bitte neu laden")
+        current = connection.execute("SELECT confirmed_at FROM income_tax_confirmations WHERE event_id=?", (event_id,)).fetchone()
+        if confirmed == (current is not None):
+            return status  # unverändert
+        new_revision = store._bump_metadata_revision(connection, refresh_index_revision=False)
+        now = datetime.now().astimezone().isoformat()
+        if confirmed:
+            connection.execute("INSERT INTO income_tax_confirmations(event_id,confirmed_at,data_revision) VALUES(?,?,?)",
+                               (event_id, now, new_revision))
+            store._record_manual_change(connection, new_revision, "income_tax_confirmation", event_id, "create", None,
+                                        {"no_tax": True, "confirmed_at": now})
+        else:
+            connection.execute("DELETE FROM income_tax_confirmations WHERE event_id=?", (event_id,))
+            store._record_manual_change(connection, new_revision, "income_tax_confirmation", event_id, "delete",
+                                        {"no_tax": True, "confirmed_at": current[0]}, None)
+    return get_income_tax_status(store, event_id)
+
+
+PAYMENT_MODES = {"earnings": "earnings", "dividends": "earnings", "interest": "earnings", "fees": "fees", "taxes": "taxes"}
+_INCOME_TYPE_BY_MODE = {"dividends": "dividend", "interest": "interest"}
+
+
+def _period_key(day: date, granularity: str) -> str:
+    if granularity == "month":
+        return f"{day.year}-{day.month:02d}"
+    if granularity == "quarter":
+        return f"{day.year}-Q{(day.month - 1) // 3 + 1}"
+    return str(day.year)
+
+
+def _period_keys(date_from: date, date_to: date, granularity: str) -> tuple[str, ...]:
+    """Perioden (Monat/Quartal/Jahr) der Tage date_from+1 … date_to in zeitlicher Reihenfolge."""
+    first = date_from + timedelta(days=1)
+    keys: list[str] = []
+    month = date(first.year, first.month, 1)
+    while month <= date_to:
+        key = _period_key(max(month, first), granularity)
+        if key not in keys:
+            keys.append(key)
+        month = date(month.year + (month.month == 12), month.month % 12 + 1, 1)
+    return tuple(keys)
+
+
+def build_payments(store, date_from: date, date_to: date, mode: str = "earnings", granularity: str = "year",
+                   account_ids: tuple[str, ...] = (), currency: str = "EUR", net: bool = False):
+    """Reiter „Zahlungen“: Erträge (alle, Dividenden, Zinsen), Gebühren oder Steuern je Zeitraum und Wertpapier/Konto.
+
+    Einordnung, Umfang und Beträge exakt wie in der Brücke (Bewegungen ab dem Tag nach date_from); unbekannte
+    Einzelwerte machen Zelle und Summe unvollständig, nie 0. Erträge brutto wie in der Brücke; netto (net=True)
+    = tatsächliche Gutschrift nach Steuern und Gebühren. Kumulierte Summen je Periode laufen ab Zeitraumbeginn."""
+    from portman_v10.application.contracts import PaymentEntry, PaymentRow, PaymentsReport
+
+    if mode not in PAYMENT_MODES:
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR,
+                               "Art muss earnings, dividends, interest, fees oder taxes sein")
+    if net and PAYMENT_MODES[mode] != "earnings":
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Netto gibt es nur für Erträge")
+    if granularity not in ("month", "quarter", "year"):
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Zeitraster muss month, quarter oder year sein")
+    if not isinstance(date_from, date) or not isinstance(date_to, date) or not date_from < date_to:
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Anfangsstichtag muss vor dem Endstichtag liegen")
+    account_ids = tuple(dict.fromkeys(account_ids))
+    connection = store.connect()
+    try:
+        stamp = _cache_stamp(connection)
+        revision = stamp[0]
+        accounts = {row[0] for row in connection.execute("SELECT account_id FROM accounts")}
+        missing = [account_id for account_id in account_ids if account_id not in accounts]
+        if missing:
+            raise ApplicationError(ErrorCode.NOT_FOUND, f"Konto nicht gefunden: {missing[0]}")
+        # Einzelbeträge je Zeitraum/Konten/Datenstand einmal ermitteln; Art, Raster und netto werden daraus abgeleitet.
+        cache_key = ("payments", date_from, date_to, tuple(sorted(account_ids)), currency, stamp)
+        cached = _cache_get(store, cache_key)
+        if cached is None:
+            builder = _Builder(store, connection, date_from, date_to, set(account_ids) if account_ids else accounts,
+                               not account_ids, currency, payments_only=True)
+            builder._process_events()
+            cached = (tuple(builder.entries), dict(builder.income_info))
+            if _cache_stamp(connection) == stamp:
+                _cache_put(store, cache_key, cached)
+    finally:
+        connection.close()
+    raw_entries, income_info = cached
+    periods = _period_keys(date_from, date_to, granularity)
+    cells: dict[tuple, dict[str, _Sum]] = {}
+    totals = {key: _Sum() for key in periods}
+    grand = _Sum()
+    entries = []
+    wanted_type = _INCOME_TYPE_BY_MODE.get(mode)
+    for category, key, value, event_id, day, incomplete in raw_entries:
+        if category != PAYMENT_MODES[mode] or day is None:
+            continue
+        kind = income_info[event_id][0] if category == "earnings" else None
+        if wanted_type is not None and kind != wanted_type:
+            continue
+        if net:
+            value, incomplete = income_info[event_id][1], False  # Gutschrift ist auch ohne Steuerbeleg bekannt
+        if value is not None and value == ZERO and not incomplete:
+            continue
+        period = _period_key(day, granularity)
+        if period not in totals:
+            continue
+        cells.setdefault(key, {}).setdefault(period, _Sum()).add(value, event_id, incomplete=incomplete)
+        totals[period].add(value, event_id, incomplete=incomplete)
+        grand.add(value, event_id, incomplete=incomplete)
+        entries.append(PaymentEntry(event_id, day, key[0], key[1], key[2], value,
+                                    "unknown" if value is None else ("incomplete" if incomplete else "complete"), kind))
+    rows = []
+    for key, by_period in cells.items():
+        row_total = _Sum()
+        for part in by_period.values():
+            row_total.add(part.amount, incomplete=part.completeness == "incomplete")
+        rows.append(PaymentRow(key[0], key[1], key[2], tuple(by_period[period].amount if period in by_period else ZERO
+                                                              for period in periods),
+                               tuple(by_period[period].completeness if period in by_period else "complete" for period in periods),
+                               row_total.amount, row_total.completeness))
+    running = _Sum()
+    cumulative, cumulative_completeness = [], []
+    for period in periods:
+        part = totals[period]
+        if part.known or part.unknown:
+            running.add(part.amount, incomplete=part.completeness == "incomplete")
+        cumulative.append(running.amount if running.known or running.unknown else ZERO)
+        cumulative_completeness.append(running.completeness)
+    return PaymentsReport(date_from, date_to, mode, granularity, currency, tuple(sorted(account_ids)), revision, periods,
+                          tuple(rows), tuple(totals[period].amount if totals[period].known or totals[period].unknown else ZERO
+                                             for period in periods),
+                          tuple(totals[period].completeness for period in periods), grand.amount if grand.known or grand.unknown else ZERO,
+                          grand.completeness, tuple(sorted(entries, key=lambda item: (item.date, item.event_id), reverse=True)),
+                          net, tuple(cumulative), tuple(cumulative_completeness))
+
+
+# --- Monatsrendite (Nutzerentscheidung 9. Dezember 2026, Reiter Rendite) ------------------------------------------------
+# Kurs höchstens so viele Tage vor dem Monatsende (Wochenende, Feiertage); sonst gilt das Wertpapier im Monat als nicht
+# bewertet (kein fortgeschriebener Kurs in der Rendite).
+RETURN_PRICE_MAX_AGE_DAYS = 7
+# Teilbestand nur, wenn die bewerteten Wertpapiere mindestens diesen Anteil des Kapitals tragen (Kapital der übrigen
+# mit ihrem letzten bekannten, ggf. älteren Wert geschätzt – nur für diese Schwelle, nie für die Rendite selbst).
+RETURN_MIN_COVERAGE = RationalAmount(1, 2)
+
+
+def _month_end(year: int, month: int) -> date:
+    return (date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)) - timedelta(days=1)
+
+
+def _return_boundaries(first_day: date, date_to: date) -> list[date]:
+    """Monatsenden vom Monat vor dem ersten Bestand bis vor ``date_to``, dann ``date_to`` (laufender Monat bis heute)."""
+    year, month = (first_day.year, first_day.month - 1) if first_day.month > 1 else (first_day.year - 1, 12)
+    days = [_month_end(year, month)]
+    while True:
+        year, month = (year, month + 1) if month < 12 else (year + 1, 1)
+        end = _month_end(year, month)
+        if end >= date_to:
+            break
+        days.append(end)
+    if days[-1] < date_to:
+        days.append(date_to)
+    return days
+
+
+def _weight(start: date, end: date, day: date | None) -> RationalAmount:
+    """Modified Dietz: Anteil des Zeitraums, den eine Bewegung am Tag ``day`` im Kapital steht (unbekannter Tag: Mitte)."""
+    span = (end - start).days
+    if day is None:
+        return RationalAmount(1, 2)
+    return RationalAmount(max(0, min(span, (end - day).days)), span)
+
+
+def _instrument_results(builder, bridge, start: date, end: date) -> dict[str, dict]:
+    """Je Wertpapier: Anfangs-/Endwert, Erfolgsteile, Modified-Dietz-Kapital und ob es im Zeitraum bewertbar ist.
+
+    Bewertbar (``ok``) = Kurs höchstens RETURN_PRICE_MAX_AGE_DAYS alt an beiden Stichtagen, vollständige Kategorien,
+    alle Bewegungen bewertet und stimmiger Mengenabgleich (Anfangsstücke + Zu-/Abgänge = Endstücke)."""
+
+    def weight(day: date | None) -> RationalAmount:
+        return _weight(start, end, day)
+
+    values: dict[str, list] = {}
+    quantities: dict[str, list] = {}
+    known: dict[str, list] = {}
+    fresh: dict[str, bool] = {}
+    for lines, day, index in ((bridge.start_lines, start, 0), (bridge.end_lines, end, 1)):
+        for line in lines:
+            if line.instrument_id is None:
+                continue
+            slot = values.setdefault(line.instrument_id, [ZERO, ZERO])
+            ok = (line.value is not None and line.price_date is not None
+                  and (day - line.price_date).days <= RETURN_PRICE_MAX_AGE_DAYS)
+            fresh[line.instrument_id] = fresh.get(line.instrument_id, True) and ok
+            slot[index] = slot[index] + line.value if line.value is not None else slot[index]
+            counts = quantities.setdefault(line.instrument_id, [ZERO, ZERO])
+            counts[index] = counts[index] + line.quantity if line.quantity is not None and counts[index] is not None else None
+            if line.value is None:
+                known.setdefault(line.instrument_id, [True, True])[index] = False
+    ops: dict[str, list] = {}
+    moved_quantity: dict[str, RationalAmount | None] = {}
+    for day, _event_id, operation, instrument, quantity, value in builder.fifo_ops:
+        ops.setdefault(instrument, []).append((day, operation, value))
+        before = moved_quantity.get(instrument, ZERO)
+        moved_quantity[instrument] = (None if before is None or quantity is None
+                                      else before + (quantity if operation == "buy" else ZERO - quantity))
+    entries: dict[object, list] = {}
+    for category, key, value, _event_id, day, _incomplete in builder.entries:
+        if category == "earnings":
+            entries.setdefault(key[0], []).append((day, value))
+    instruments = set(values) | set(builder.flows) | set(ops) | {
+        key[0] for sums in builder.categories.values() for key in sums if key[0] is not None}
+    results: dict[str, dict] = {}
+    for instrument in sorted(instruments):
+        start_value, end_value = values.get(instrument, (ZERO, ZERO))
+        ok = fresh.get(instrument, True)
+        parts = {}
+        for name in ("capital_gains", "realized_capital_gains", "earnings", "fees", "taxes"):
+            part = builder.categories[name].get((instrument, None, None))
+            if part is not None and part.completeness != "complete":
+                ok = False
+            parts[name] = part.amount if part is not None and part.amount is not None else ZERO
+        # Mengenabgleich: Anfangsstücke + Zu-/Abgänge = Endstücke; sonst fehlt eine Bewegung (z. B. gebuchte Stücke vor
+        # dem ersten Report ohne Anfangsbestand) und der Monat würde einen Scheinerfolg zeigen.
+        start_count, end_count = quantities.get(instrument, (ZERO, ZERO))
+        delta = moved_quantity.get(instrument, ZERO)
+        if start_count is None or end_count is None or delta is None or start_count + delta != end_count:
+            ok = False
+        capital = start_value
+        for day, operation, value in ops.get(instrument, ()):
+            if value is None or operation not in ("buy", "sell"):
+                ok = False
+                continue
+            capital = capital + (value if operation == "buy" else ZERO - value) * weight(day)
+        for day, value in entries.get(instrument, ()):
+            if value is None:
+                ok = False
+                continue
+            capital = capital - value * weight(day)
+        moved = start_value != ZERO or end_value != ZERO or ops.get(instrument) or any(parts.values())
+        if not moved:
+            continue
+        results[instrument] = {"start_value": start_value, "end_value": end_value, "parts": parts, "capital": capital,
+                               "ok": ok, "known": known.get(instrument, [True, True])}
+    return results
+
+
+def _month_return(builder, bridge, start: date, end: date) -> PeriodReturn:
+    """Modified Dietz über die bewertbaren Wertpapiere eines Monats (Brückenregeln für Erfolg und Bewegungen)."""
+
+    def weight(day: date | None) -> RationalAmount:
+        return _weight(start, end, day)
+
+    gain_total = capital_total = excluded_capital = ZERO
+    coverage_known = True
+    covered, excluded = 0, []
+    for instrument, result in _instrument_results(builder, bridge, start, end).items():
+        start_value, end_value, parts, capital = (result["start_value"], result["end_value"], result["parts"],
+                                                  result["capital"])
+        if not result["ok"]:
+            excluded.append(instrument)
+            flags = result["known"]
+            if flags[0] and start_value != ZERO:
+                excluded_capital = excluded_capital + (start_value if ZERO < start_value else ZERO - start_value)
+            elif flags[1] and end_value != ZERO:
+                excluded_capital = excluded_capital + (end_value if ZERO < end_value else ZERO - end_value)
+            elif start_value != ZERO or end_value != ZERO or not (flags[0] and flags[1]):
+                coverage_known = False
+            continue
+        covered += 1
+        gain_total = (gain_total + parts["capital_gains"] + parts["realized_capital_gains"] + parts["earnings"]
+                      - parts["fees"] - parts["taxes"])
+        capital_total = capital_total + capital
+    # Erträge, Gebühren und Steuern ohne einzelnes Wertpapier (z. B. Depotentgelt): Teil des Erfolgs, bezahlt von außen.
+    loose_complete = True
+    loose = False
+    for name, sign in (("earnings", 1), ("fees", -1), ("taxes", -1)):
+        for key, part in builder.categories[name].items():
+            if key[0] is not None:
+                continue
+            loose = True
+            if part.completeness != "complete" or part.amount is None:
+                loose_complete = False
+                continue
+            gain_total = gain_total + part.amount if sign > 0 else gain_total - part.amount
+    for category, key, value, _event_id, day, _incomplete in builder.entries:
+        if key[0] is None and value is not None:
+            capital_total = capital_total + (ZERO - value if category == "earnings" else value) * weight(day)
+    holding_count = covered + len(excluded)
+    if not holding_count and not loose:
+        return PeriodReturn(start, end, None, "empty")
+    coverage = (capital_total / (capital_total + excluded_capital)
+                if coverage_known and ZERO < capital_total else None)
+    if not covered or not ZERO < capital_total or (excluded and (coverage is None or coverage < RETURN_MIN_COVERAGE)):
+        return PeriodReturn(start, end, None, "unknown", None, None, covered, holding_count, tuple(excluded), coverage)
+    status = "complete" if not excluded and loose_complete else "partial"
+    return PeriodReturn(start, end, gain_total / capital_total, status, gain_total, capital_total, covered, holding_count,
+                        tuple(excluded), coverage)
+
+
+def _capital_month(builder, bridge, period_start: date, end: date) -> tuple[CapitalMonth, dict]:
+    """Depotwert am Monatsende (Wertpapiere, Brückenbewertung) und Kapitalbewegungen des Monats (Variante A).
+
+    Zweiter Wert: Summen der bewerteten Bewegungen je Art (für das kumulierte investierte Kapital)."""
+    value: RationalAmount | None = ZERO
+    for line in bridge.end_lines:
+        if line.instrument_id is None:
+            continue
+        if line.value is None:
+            if line.quantity != ZERO:
+                value = None
+        elif value is not None:
+            value = value + line.value
+    sums: dict[str, RationalAmount] = {"buys": ZERO, "sells": ZERO, "transfers_in": ZERO, "transfers_out": ZERO}
+    unvalued: dict[str, int] = dict.fromkeys(sums, 0)
+    for _day, event_id, operation, _instrument, _quantity, amount in builder.fifo_ops:
+        if event_id in builder.capital_action_ids:
+            continue  # Kapitalmaßnahme: kein Zu- oder Abfluss (Barausgleich bleibt Geldkonto)
+        transfer = event_id in builder.transfer_event_ids
+        if operation == "sell":
+            key = "transfers_out" if transfer else "sells"
+        else:  # Kauf/Einlieferung; Vorgang ohne Stückzahl oder Wert zählt als nicht bewerteter Zugang
+            key = "transfers_in" if transfer or operation != "buy" else "buys"
+        if amount is None or operation not in ("buy", "sell"):
+            unvalued[key] += 1
+        else:
+            sums[key] = sums[key] + amount
+    values = {key: None if unvalued[key] else sums[key] for key in sums}
+    return (CapitalMonth(period_start, end, value, values["buys"], values["sells"], values["transfers_in"],
+                         values["transfers_out"], None, sum(unvalued.values())), sums)
+
+
+def _chain(months: list[PeriodReturn], start: date, end: date) -> PeriodReturn:
+    """Verkettet Monate: (1 + r1)(1 + r2)… − 1; ein unbekannter Monat macht den Zeitraum unbekannt."""
+    used = [month for month in months if month.status != "empty"]
+    if not used:
+        return PeriodReturn(start, end, None, "empty")
+    if any(month.status == "unknown" for month in used):
+        return PeriodReturn(start, end, None, "unknown", None, None, 0, max(month.holding_count for month in used))
+    factor = RationalAmount(1)
+    for month in used:
+        factor = factor * (RationalAmount(1) + month.ratio)
+    status = "partial" if any(month.status == "partial" for month in used) else "complete"
+    excluded = tuple(dict.fromkeys(instrument for month in used for instrument in month.excluded_instrument_ids))
+    gain = ZERO
+    for month in used:
+        gain = gain + month.gain
+    return PeriodReturn(start, end, factor - RationalAmount(1), status, gain, None,
+                        min(month.covered for month in used), max(month.holding_count for month in used), excluded)
+
+
+def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = (), currency: str = "EUR",
+                         progress=None) -> PortfolioReturns:
+    """Monats-, Quartals- und Jahresrendite der Depots (leer = alle Depots) bis ``date_to``.
+
+    Je Monat eine Brücke über die Depots; Bestände je Monatsende einmal gelesen (ohne Einstandsrechnung), Kurse und
+    Wechselkurse über alle Monate gemeinsam. ``progress(erledigt, gesamt)`` meldet den Fortschritt."""
+    if not isinstance(currency, str) or len(currency) != 3 or currency != currency.upper():
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Berichtswährung muss ein dreistelliger Währungscode sein")
+    connection = store.connect()
+    try:
+        stamp = _cache_stamp(connection)
+        accounts = {row["account_id"]: row["kind"] for row in connection.execute("SELECT account_id,kind FROM accounts")}
+    finally:
+        connection.close()
+    for account_id in account_ids:
+        if account_id not in accounts:
+            raise ApplicationError(ErrorCode.NOT_FOUND, f"Konto nicht gefunden: {account_id}")
+        if accounts[account_id] != "position":
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Rendite nur für Depots")
+    depot_ids = tuple(sorted(account_ids or (key for key, kind in accounts.items() if kind == "position")))
+    cache_key = ("returns", date_to, depot_ids, currency, stamp)
+    cached = _cache_get(store, cache_key)
+    if cached is not None:
+        return cached
+    spans = store.instrument_holding_spans(depot_ids) if depot_ids else {}
+    if not spans:
+        return PortfolioReturns(currency, depot_ids, stamp[0], (), (), ())
+    boundaries = _return_boundaries(min(first for first, _last in spans.values()), date_to)
+    holdings = {}
+    months: list[PeriodReturn] = []
+    capital: list[CapitalMonth] = []
+    capital_sums: list[dict] = []
+    connection = store.connect()
+    try:
+        prices, rates = _PriceBook(connection), _RateBook(connection)
+        total = len(boundaries) - 1
+        for index in range(total):
+            start, end = boundaries[index], boundaries[index + 1]
+            for day in (start, end):
+                if day not in holdings:
+                    holdings[day] = store.get_depot_holdings(day, depot_ids, include_history=False,
+                                                             include_costs=False).items
+            builder = _Builder(store, connection, start, end, set(depot_ids), False, currency)
+            builder.prices, builder.rates = prices, rates
+            bridge = builder.build(stamp[0], depot_ids, (), depot_ids, {start: holdings[start], end: holdings[end]},
+                                   {start: (), end: ()})
+            holdings.pop(start, None)
+            month = _month_return(builder, bridge, start, end)
+            months.append(replace(month, period_start=date(end.year, end.month, 1)))
+            month_capital, month_sums = _capital_month(builder, bridge, date(end.year, end.month, 1), end)
+            capital.append(month_capital)
+            capital_sums.append(month_sums)
+            if progress is not None:
+                progress(index + 1, total)
+        if _cache_stamp(connection) != stamp:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden während der Berechnung geändert")
+    finally:
+        connection.close()
+    quarters, years = [], []
+    for year in sorted({month.period_start.year for month in months}):
+        in_year = [month for month in months if month.period_start.year == year]
+        years.append(_chain(in_year, date(year, 1, 1), in_year[-1].period_end))
+        for quarter in range(4):
+            part = [month for month in in_year if (month.period_start.month - 1) // 3 == quarter]
+            if part:
+                quarters.append(_chain(part, date(year, quarter * 3 + 1, 1), part[-1].period_end))
+    # Investiertes Kapital über die bewerteten Bewegungen; Bewegungen ohne Wert werden gezählt und gekennzeichnet.
+    invested, missing = ZERO, 0
+    for index, (month, builder_sums) in enumerate(zip(capital, capital_sums)):
+        invested = invested + builder_sums["buys"] - builder_sums["sells"] + builder_sums["transfers_in"]             - builder_sums["transfers_out"]
+        missing += month.unvalued_moves
+        capital[index] = replace(month, invested=invested, unvalued_moves=missing)
+    result = PortfolioReturns(currency, depot_ids, stamp[0], tuple(months), tuple(quarters), tuple(years),
+                              tuple(capital))
+    _cache_put(store, cache_key, result)
+    return result
+
+
+FUND_ASSET_TYPES = frozenset({"etf", "fund", "fonds"})
+
+
+def _period_start(as_of: date) -> date:
+    """Monatsende vor dem Tag ein Jahr vorher (9.12.2026 → 30.11.2025): dort liegen Monatsendkurse aus dem Kursverlauf,
+    an einem Tag mitten im Monat meist nur ein veralteter Kurs. Monatsende als Stichtag → Monatsende ein Jahr vorher."""
+    if (as_of + timedelta(days=1)).day == 1:
+        return _month_end(as_of.year - 1, as_of.month)
+    first = date(as_of.year - 1, as_of.month, 1)
+    return first - timedelta(days=1)
+
+
+def build_fund_costs(store, as_of: date, account_ids: tuple[str, ...] = (), currency: str = "EUR",
+                     include_sold: bool = False) -> FundCosts:
+    """ETF- und Fondsgebühren der letzten 12 Monate bis ``as_of`` über die Depots (leer = alle Depots).
+
+    Durchschnittsposition je Monatsabschnitt aus Brückenwerten und tagesgewichteten Käufen/Verkäufen; Kurserfolg und
+    Erträge aus einer Brücke über den ganzen Zeitraum (dieselben Prüfregeln wie die Monatsrendite)."""
+    if not isinstance(as_of, date):
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Stichtag fehlt")
+    if not isinstance(currency, str) or len(currency) != 3 or currency != currency.upper():
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Berichtswährung muss ein dreistelliger Währungscode sein")
+    connection = store.connect()
+    try:
+        stamp = _cache_stamp(connection)
+        accounts = {row["account_id"]: row["kind"] for row in connection.execute("SELECT account_id,kind FROM accounts")}
+        masters = {row["instrument_id"]: (row["asset_type"], row["ter_percent_decimal"]) for row in connection.execute(
+            "SELECT instrument_id,asset_type,ter_percent_decimal FROM instruments")}
+    finally:
+        connection.close()
+    for account_id in account_ids:
+        if account_id not in accounts:
+            raise ApplicationError(ErrorCode.NOT_FOUND, f"Konto nicht gefunden: {account_id}")
+        if accounts[account_id] != "position":
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Fondsgebühren nur für Depots")
+    depot_ids = tuple(sorted(account_ids or (key for key, kind in accounts.items() if kind == "position")))
+    cache_key = ("fund_costs", as_of, depot_ids, currency, include_sold, stamp)
+    cached = _cache_get(store, cache_key)
+    if cached is not None:
+        return cached
+    date_from = _period_start(as_of)
+
+    def is_fund(instrument_id: str) -> bool:
+        asset_type, ter = masters.get(instrument_id, ("", None))
+        return (asset_type or "").lower() in FUND_ASSET_TYPES or ter is not None
+
+    boundaries = [date_from]
+    for month_end in _return_boundaries(date_from, as_of)[1:]:
+        if date_from < month_end < as_of:
+            boundaries.append(month_end)
+    boundaries.append(as_of)
+    total_days = (as_of - date_from).days
+    average: dict[str, RationalAmount | None] = {}
+    current: dict[str, RationalAmount | None] = {}
+    connection = store.connect()
+    try:
+        prices, rates = _PriceBook(connection), _RateBook(connection)
+        holdings: dict[date, tuple] = {}
+
+        def bridge_for(start: date, end: date):
+            for day in (start, end):
+                if day not in holdings:
+                    holdings[day] = store.get_depot_holdings(day, depot_ids, include_history=False,
+                                                             include_costs=False).items if depot_ids else ()
+            builder = _Builder(store, connection, start, end, set(depot_ids), False, currency)
+            builder.prices, builder.rates = prices, rates
+            return builder, builder.build(stamp[0], depot_ids, (), depot_ids,
+                                          {start: holdings[start], end: holdings[end]}, {start: (), end: ()})
+
+        for start, end in zip(boundaries, boundaries[1:]):
+            builder, bridge = bridge_for(start, end)
+            values: dict[str, list] = {}
+            for lines, index in ((bridge.start_lines, 0), (bridge.end_lines, 1)):
+                for line in lines:
+                    if line.instrument_id is None or not is_fund(line.instrument_id):
+                        continue
+                    slot = values.setdefault(line.instrument_id, [ZERO, ZERO])
+                    if line.value is None and line.quantity != ZERO:
+                        slot[index] = None
+                    elif slot[index] is not None and line.value is not None:
+                        slot[index] = slot[index] + line.value
+            flows: dict[str, list] = {}
+            for day, _event_id, operation, instrument, _quantity, value in builder.fifo_ops:
+                if is_fund(instrument):
+                    flows.setdefault(instrument, []).append((day, operation, value))
+            for instrument in set(values) | set(flows):
+                start_value, end_value = values.get(instrument, (ZERO, ZERO))
+                segment = None
+                if start_value is not None and end_value is not None:
+                    weighted = net = ZERO
+                    for day, operation, value in flows.get(instrument, ()):
+                        if value is None or operation not in ("buy", "sell"):
+                            weighted = None
+                            break
+                        signed = value if operation == "buy" else ZERO - value
+                        weighted, net = weighted + signed * _weight(start, end, day), net + signed
+                    if weighted is not None:
+                        # Wert im Abschnitt: Anfang + Bewegungen ab ihrem Tag + Kursänderung hälftig (linear).
+                        segment = (start_value + weighted + (end_value - start_value - net) / RationalAmount(2)) \
+                            * RationalAmount((end - start).days, total_days)
+                before = average.get(instrument, ZERO)
+                average[instrument] = None if before is None or segment is None else before + segment
+                if end == as_of:
+                    current[instrument] = end_value
+        builder, bridge = bridge_for(date_from, as_of)
+        results = _instrument_results(builder, bridge, date_from, as_of)
+        if _cache_stamp(connection) != stamp:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden während der Berechnung geändert")
+    finally:
+        connection.close()
+    lines, missing_ter = [], []
+    total_cost = ZERO
+    ter_base = ZERO
+    for instrument in sorted(set(average) | {key for key in results if is_fund(key)}):
+        result = results.get(instrument)
+        now = current.get(instrument, ZERO)
+        sold = now == ZERO
+        if sold and not include_sold:
+            continue
+        mean = average.get(instrument)
+        if mean is not None and mean == ZERO and result is None:
+            continue
+        gain = earnings = gain_ratio = earnings_ratio = None
+        if result is not None and result["ok"]:
+            parts = result["parts"]
+            gain = parts["capital_gains"] + parts["realized_capital_gains"]
+            earnings = parts["earnings"]
+            if ZERO < result["capital"]:
+                gain_ratio, earnings_ratio = gain / result["capital"], earnings / result["capital"]
+        ter_text = masters.get(instrument, ("", None))[1]
+        ter = ExactValue(ter_text) if ter_text is not None else None
+        cost = None
+        if ter is not None and mean is not None:
+            cost = mean * _rational(ter_text) / RationalAmount(100)
+            total_cost, ter_base = total_cost + cost, ter_base + mean
+        elif ter is None:
+            missing_ter.append(instrument)
+        lines.append(FundCostLine(instrument, now, mean, gain, gain_ratio, earnings, earnings_ratio, ter, cost, sold))
+    lines.sort(key=lambda line: (line.cost is None, ZERO - line.cost if line.cost is not None else ZERO,
+                                 line.instrument_id))
+    result_costs = FundCosts(as_of, date_from, currency, depot_ids, stamp[0], tuple(lines), total_cost,
+                             total_cost / ter_base if ZERO < ter_base else None, tuple(missing_ter))
+    _cache_put(store, cache_key, result_costs)
+    return result_costs

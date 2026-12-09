@@ -1,0 +1,174 @@
+{% extends "base.html" %}
+{% from "_ui.html" import status_badge, empty_state, icon %}
+{% set active = "imports_page" %}
+{% block title %}Importe{% endblock %}
+{% block content %}
+  <div class="page-head">
+  <h1>Importe</h1>
+  <nav class="toolbar" aria-label="Ansicht" id="import-view-switch">
+    {% if view == "folders" %}<a href="{{ url_for('imports_page') }}" aria-current="true">Nach Ordnern</a><a href="{{ url_for('imports_page', view='imports') }}" id="view-imports">Nach Import</a>
+    {% else %}<a href="{{ url_for('imports_page') }}" id="view-folders">Nach Ordnern</a><a href="{{ url_for('imports_page', view='imports') }}" aria-current="true">Nach Import</a>{% endif %}
+  </nav>
+  </div>
+  {% if discarded %}<p class="notice" role="status">{{ discarded }} Vorschau{% if discarded != 1 %}en{% endif %} verworfen. Gebucht wurde nichts.</p>{% endif %}
+  {% if skipped %}<p class="notice" role="status" id="import-skipped">Neuer Import übersprungen: {{ skipped }} Beleg{% if skipped != 1 %}e sind{% else %} ist{% endif %} bereits importiert. Es wurde nichts verändert.</p>{% endif %}
+  {% if deleted %}<p class="notice" role="status">{{ deleted }} Import{% if deleted != 1 %}e{% endif %} gelöscht. Buchungen wurden nicht verändert.{% if released %} Die Importherkunft der bestätigten Instrumente wurde gelöst; die Instrumente bleiben als Stammdaten erhalten.{% endif %}</p>{% endif %}
+  {% if error %}<p class="error" role="alert">{{ error }} <a href="{{ url_for('imports_page') }}">Neu laden</a></p>{% endif %}
+  {% for message in get_flashed_messages() %}<p class="error" role="alert">{{ message }}</p>{% endfor %}
+  {% if reparse and reparse.available %}
+    <details class="section-fold" id="reparse-box"{% if reparse.run and reparse.run.running %} open{% endif %}>
+      <summary>Belege mit aktuellem Parser nachträglich auswerten
+        {% if reparse.run %}<small> · letzter Lauf {{ reparse.run.started }}: {{ reparse.run.status }} ({{ reparse.run.processed }}/{{ reparse.run.total }})</small>{% endif %}</summary>
+      <p><small>Ergänzt nur bisher Unbekanntes (Steuerdetails, Jahresstand und Freistellungsverbrauch laut Bank, abgeschnittene Referenzen). Bekannte Werte und Buchungen bleiben; Ergänzungen gehören zum ursprünglichen Import.</small></p>
+      {% if reparse.run %}
+        <p id="reparse-status">Parser {{ reparse.run.parser }} · {{ reparse.run.status }}{% if reparse.run.finished %} · beendet {{ reparse.run.finished }}{% endif %}{% if reparse.run.message %} · {{ reparse.run.message }}{% endif %}</p>
+        {% if reparse.run.counts %}<ul>{% for line in reparse.run.counts %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
+        {% if reparse.run.running %}<p><a href="{{ url_for('imports_page', view=view if view == 'imports' else None) }}">Stand aktualisieren</a></p>{% endif %}
+      {% endif %}
+      <form method="post" action="{{ url_for('start_reparse_route') }}">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="view" value="{{ view if view == 'imports' else '' }}">
+        <button type="submit"{% if reparse.run and reparse.run.running %} disabled{% endif %}>Nachträglich auswerten starten</button>
+      </form>
+      {% if reparse.unsupported %}
+        <p id="unsupported-documents">{{ reparse.unsupported }} gespeicherte Beleg{% if reparse.unsupported != 1 %}e wurden{% else %} wurde{% endif %} bisher als „nicht unterstützt“ abgelehnt. Nach einem Parser-Update ohne neues Hochladen erneut einlesen; erkannte Belege erscheinen dann zur Prüfung.</p>
+        <form method="post" action="{{ url_for('reimport_unsupported_route') }}" id="reimport-unsupported-form">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="secondary"{% if reparse.run and reparse.run.running %} disabled{% endif %}>Abgelehnte Belege erneut einlesen</button>
+        </form>
+      {% endif %}
+    </details>
+  {% endif %}
+  {% if view == "folders" %}
+    {% if folders %}
+      <p><small>Zähler enthalten Unterordner; Aufklappen zeigt die Dateien direkt im Ordner. Rücknahme, Verwerfen und Löschen: „Nach Import“.</small></p>
+      <div id="import-folders">
+        {% for folder in folders %}
+          <details class="import-folder" id="folder-{{ loop.index }}" data-folder="{{ folder.key }}" style="margin-left: {{ folder.depth * 1.5 }}rem"{% if folder.is_open %} open{% endif %}>
+            <summary>
+              <strong>{{ folder.name }}</strong>
+              <span class="folder-counts">{{ folder.files }} Datei{% if folder.files != 1 %}en{% endif %}
+                {% if folder.committed %} · {{ folder.committed }} übernommen{% endif %}{% if folder.open %} · <span class="check-point">{{ folder.open }} offen</span>{% endif %}{% if folder.rolled_back %} · {{ folder.rolled_back }} zurückgenommen{% endif %}{% if folder.failed %} · <span class="check-point">{{ folder.failed }} fehlgeschlagen/abgebrochen</span>{% endif %}
+                {% if folder.last %} · zuletzt {{ folder.last }}{% endif %}</span>
+            </summary>
+            {% if folder.file_rows %}
+              <table class="folder-files">
+                <thead><tr><th>Datei</th><th>Import</th><th>Status</th><th>Beleg</th><th></th></tr></thead>
+                <tbody>{% for file in folder.file_rows %}
+                  <tr><td><a href="{{ file.pdf_url }}">{{ file.name }}</a></td><td>{{ file.started_at }}</td>
+                      <td>{{ status_badge(file.status_code, file.status) }}</td><td>{{ file.document_status }}</td>
+                      <td><a href="{{ file.job_url }}">Import öffnen</a></td></tr>
+                {% endfor %}</tbody>
+              </table>
+              {% if folder.more_url %}<p><a href="{{ folder.more_url }}">Weitere Dateien dieses Ordners</a></p>{% endif %}
+            {% elif not folder.direct %}<p><small>Nur Unterordner.</small></p>{% endif %}
+          </details>
+        {% endfor %}
+      </div>
+    {% elif not error %}
+      {{ empty_state("Noch keine Importe im Testprofil.", url_for('index'), "Ersten Beleg importieren") }}
+    {% endif %}
+  {% elif rows %}
+    {% if is_continuation %}<p>Fortsetzung – <a href="{{ url_for('imports_page', view='imports') }}">zum Anfang</a>.</p>{% endif %}
+    <form id="rollback-selection" method="post" action="{{ url_for('preview_rollback_route') }}">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="expected_data_revision" value="{{ data_revision }}">
+    <p id="selection-tools" class="toolbar" hidden>
+      <button type="button" data-select="discard_id" data-label="offenen Vorschauen" data-one="offene Vorschau">Alle offenen Vorschauen auswählen</button>
+      <button type="button" data-select="import_id" data-label="übernommenen Importe" data-one="übernommenen Import">Alle übernommenen Importe auswählen</button>
+      <button type="button" data-select="delete_id" data-label="löschbaren Importe" data-one="löschbaren Import">Alle löschbaren Importe auswählen</button>
+      <span id="selection-count" role="status" aria-live="polite"></span>
+    </p>
+    <table id="import-list">
+      <thead><tr><th><span class="visually-hidden">Auswahl</span></th><th>Gestartet</th><th>Dauer</th><th>Dateien</th><th>Import</th><th>Job</th><th>Kandidaten</th><th></th></tr></thead>
+      <tbody>
+        {% for row in rows %}
+          <tr{% if row.rolled_back %} class="rolled-back"{% endif %}>
+            <td>{% if row.can_roll_back %}<input type="checkbox" name="import_id" value="{{ row.import_id }}" aria-label="Import vom {{ row.started_at }} auswählen">{% elif row.can_discard and discard_available %}<input type="checkbox" name="discard_id" value="{{ row.import_id }}" aria-label="Vorschau vom {{ row.started_at }} zum Verwerfen auswählen">{% elif row.can_delete and delete_available %}<input type="checkbox" name="delete_id" value="{{ row.import_id }}" aria-label="Import vom {{ row.started_at }} zum Löschen auswählen">{% endif %}</td>
+            <td>{{ row.started_at }}</td>
+            <td class="number">{{ row.duration or "–" }}</td>
+            <td>{% if row.filenames|length > 1 %}<details class="import-files"><summary>{{ row.filenames|length }} Dateien · {{ row.filenames[0] }} …</summary>{% for name in row.filenames %}{{ name }}{% if not loop.last %}<br>{% endif %}{% endfor %}</details>{% elif row.filenames %}{{ row.filenames[0] }}{% else %}keine Datei{% endif %}</td>
+            <td>{{ status_badge(row.import_status_code, row.import_status) }}</td>
+            <td>{{ status_badge(row.job_status_code, row.job_status) }}</td>
+            <td class="number">{{ row.candidates }}</td>
+            <td><a href="{{ url_for('job_page', job_id=row.job_id) }}">Öffnen</a></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <div class="toolbar" id="selection-actions">
+      <button type="submit" title="Übernommene Importe: zeigt zuerst die Auswirkungen; es wird noch nichts geändert.">{{ icon("undo") }}Rücknahme der Auswahl prüfen</button>
+      {% if discard_available %}<button type="submit" formaction="{{ url_for('discard_previews') }}" title="Offene, nicht übernommene Vorschauen" data-confirm-button="Ausgewählte offene Vorschauen verwerfen? Es wird nichts gebucht; die Belege bleiben abgelegt.">{{ icon("x") }}Ausgewählte Vorschauen verwerfen</button>{% endif %}
+      {% if delete_available %}<button type="submit" formaction="{{ url_for('delete_imports_route') }}" title="Zurückgenommene, verworfene oder fehlgeschlagene Importe" data-confirm-button="Ausgewählte Importe endgültig löschen? Buchungen bleiben unverändert; externe PDFs bleiben erhalten.">{{ icon("trash") }}Ausgewählte Importe löschen</button>{% endif %}
+    </div>
+    </form>
+    {% if next_cursor %}<p><a id="next-page" data-more-for="import-list" href="{{ url_for('imports_page', cursor=next_cursor) }}">Weitere Importe</a></p>{% endif %}
+    <details class="section-fold" id="bulk-import-actions">
+    <summary><h2>Alle Importe auf einmal</h2></summary>
+    {% if delete_available %}
+    <form method="post" action="{{ url_for('delete_imports_route') }}" class="danger-zone" id="delete-all-form">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="expected_data_revision" value="{{ data_revision }}">
+      <input type="hidden" name="all_inactive" value="1">
+      <label><input type="checkbox" name="confirm_delete_all" value="1" required> Ich möchte <strong>alle</strong> zurückgenommenen, verworfenen und fehlgeschlagenen Importe endgültig löschen.</label>
+      <button type="submit">{{ icon("trash") }}Alle zurückgenommenen/abgebrochenen Importe löschen</button>
+    </form>
+    {% else %}
+    <p id="delete-unavailable">Importe löschen: noch nicht verfügbar (Datenkern bietet <code>delete_imports</code> noch nicht an).</p>
+    {% endif %}
+    <form method="post" action="{{ url_for('preview_rollback_route') }}" class="danger-zone">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="all_imports" value="1">
+      <label><input type="checkbox" name="confirm_all" value="1" required> Ich möchte die Rücknahme <strong>aller</strong> übernommenen Importe prüfen.</label>
+      <button type="submit">Rücknahme aller Importe prüfen</button>
+    </form>
+    </details>
+  {% elif not error %}
+    {{ empty_state("Noch keine Importe im Testprofil.", url_for('index'), "Ersten Beleg importieren") }}
+  {% endif %}
+{% endblock %}
+{% block scripts %}
+  <script nonce="{{ csp_nonce() }}">
+    // „Alle auswählen“ für Vorschauen bzw. übernommene Importe; ohne JavaScript bleibt die Einzelauswahl.
+    (() => {
+      const form = document.getElementById('rollback-selection');
+      const tools = document.getElementById('selection-tools');
+      if (!form || !tools) return;
+      const count = document.getElementById('selection-count');
+      const buttons = [...tools.querySelectorAll('button[data-select]')];
+      const boxes = (name) => [...form.querySelectorAll(`input[type=checkbox][name="${name}"]`)];
+
+      function refresh() {
+        let visible = 0;
+        for (const button of buttons) {
+          const group = boxes(button.dataset.select);
+          button.hidden = group.length === 0;
+          if (!group.length) continue;
+          visible += 1;
+          const all = group.every((box) => box.checked);
+          button.textContent = all ? `Auswahl der ${button.dataset.label} aufheben`
+            : group.length === 1 ? `1 ${button.dataset.one} auswählen` : `Alle ${group.length} ${button.dataset.label} auswählen`;
+          button.setAttribute('aria-pressed', all ? 'true' : 'false');
+        }
+        tools.hidden = visible === 0;
+        const previews = boxes('discard_id').filter((box) => box.checked).length;
+        const imports = boxes('import_id').filter((box) => box.checked).length;
+        const deletions = boxes('delete_id').filter((box) => box.checked).length;
+        count.textContent = previews || imports || deletions ? `Ausgewählt: ${previews} Vorschau${previews === 1 ? '' : 'en'}, ${imports} übernommene${imports === 1 ? 'r' : ''} Import${imports === 1 ? '' : 'e'}, ${deletions} zum Löschen` : '';
+      }
+
+      for (const button of buttons) {
+        button.addEventListener('click', () => {
+          const group = boxes(button.dataset.select);
+          const select = !group.every((box) => box.checked);
+          for (const box of group) box.checked = select;
+          refresh();
+        });
+      }
+      form.addEventListener('change', refresh);
+      // Nachgeladene Zeilen (automatisches Nachladen) in Zählung und Knopftext aufnehmen.
+      new MutationObserver(refresh).observe(document.querySelector('#import-list tbody'), { childList: true });
+      refresh();
+    })();
+  </script>
+{% endblock %}

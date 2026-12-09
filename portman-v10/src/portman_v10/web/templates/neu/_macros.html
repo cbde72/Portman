@@ -1,0 +1,18 @@
+{# Anzeige-Makros der neuen Oberfläche: Beträge aus web/neu.money/percent_view, unbekannt bleibt „–“. #}
+{% macro amount(value, cls="") -%}
+  {%- if value -%}
+    <span class="num{% if value.tone %} tone-{{ value.tone }}{% endif %} {{ cls }}"{% if value.title %} title="{{ value.title }}"{% endif %}>{{ value.text }}{% if value.currency %}&nbsp;{{ value.currency }}{% endif %}</span>
+  {%- else -%}
+    <span class="num unknown" title="nicht belegt">–</span>
+  {%- endif -%}
+{%- endmacro %}
+{% macro gap_note(total) -%}
+  {%- if total.completeness == "incomplete" -%}
+    <span class="chip chip-warn" title="{{ total.unavailable_count }} von {{ total.holding_count }} Positionen ohne Wert; die Summe enthält nur belegte Werte">ohne {{ total.unavailable_count }} {{ "Position" if total.unavailable_count == 1 else "Positionen" }}</span>
+  {%- elif total.completeness == "unknown" -%}
+    <span class="chip chip-warn" title="Wert ohne Währung im Beleg">Währung unbekannt</span>
+  {%- endif -%}
+  {%- if total.calculated_count -%}
+    {{ " " }}<span class="chip" title="{{ total.calculated_count }} {{ 'Wert' if total.calculated_count == 1 else 'Werte' }} berechnet: Kurswert mit Schlusskurs der Kurs-API oder aus letzter Abrechnung bzw. Kaufwert und Wertentwicklung aus Buchungen">davon {{ total.calculated_count }} berechnet</span>
+  {%- endif -%}
+{%- endmacro %}

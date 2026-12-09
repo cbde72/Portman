@@ -1,0 +1,11 @@
+{# Nutzerwunsch 7. Dezember 2026: Restsaldo eines Geldkontos beim Deaktivieren auf ein eigenes Konto übertragen. #}
+{% if closing_targets is not none %}
+<p><small>Das Geldkonto steht danach auf Saldo 0. Ein Restsaldo am Abschlusstag wird als Übertrag auf das gewählte Konto gebucht und bleibt in den Buchungen beider Konten sichtbar.</small></p>
+<div class="field"><label for="closing-date">Abschlusstag</label>
+  <input type="date" id="closing-date" name="closing_date" value="{{ today }}" required></div>
+<div class="field"><label for="closing-target">Restsaldo übertragen auf</label>
+  <select id="closing-target" name="target_account_id">
+    <option value="">– kein Übertrag (Saldo ist bereits 0) –</option>
+    {% for value, label in closing_targets %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+  </select></div>
+{% endif %}

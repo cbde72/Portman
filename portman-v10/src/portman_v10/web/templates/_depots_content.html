@@ -1,0 +1,61 @@
+{# Inhaltsbereich der Seite „Depots“; beim Stichtagsblättern per htmx liefert der Server nur diesen Bereich. #}
+{% from "_ui.html" import as_of_toolbar, depot_view, status_badge %}
+{% macro figure(total) -%}
+  {% if total.amount %}
+    <span class="depot-figure" data-metric="{{ total.metric_code }}">
+      <span class="depot-figure-label">{{ total.metric }}{% if total.currency %} · {{ total.currency }}{% endif %}</span>
+      {% if total.metric_code == "gain_loss" %}<span class="pill{% if total.amount.tone %} pill-{{ total.amount.tone }}{% endif %}">{{ total.amount.text }}</span>
+      {% else %}<span class="depot-figure-value">{{ total.amount.text }}</span>{% endif %}
+    </span>
+  {% endif %}
+{%- endmacro %}
+{% macro total_gaps(total) -%}
+  {# 29.11.2026: Meldung benennt die Ursache und klappt die betroffenen Positionen auf. #}
+  <details class="total-gaps" data-completeness="{{ total.completeness }}"><summary class="check-point">
+    {%- if total.completeness == "incomplete" %}unvollständig: {{ total.unavailable_count }} von {{ total.holding_count }} Positionen ohne Wert
+    {%- elif total.completeness == "not_reported" %}nicht summiert: bei {{ total.unavailable_count }} Position{% if total.unavailable_count != 1 %}en{% endif %} kein Wert im Beleg
+    {%- else %}nicht summierbar: Währung bei {{ total.unavailable_count }} Position{% if total.unavailable_count != 1 %}en{% endif %} unbekannt{% endif %}</summary>
+    {% if total.gaps %}<ul>{% for gap in total.gaps %}<li><a href="{{ gap.url }}">{{ gap.name }}</a> <small>– {{ gap.reason }}</small></li>{% endfor %}</ul>{% endif %}
+  </details>
+{%- endmacro %}
+<div id="depots-content" class="htmx-swap-region">
+  <h1>Depotübersicht am {{ as_of }}</h1>
+  {{ as_of_toolbar(nav, url_for('depots_page'), "depots-content") }}
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if not groups %}
+    <p id="depots-empty">Noch kein Depot angelegt. <a href="{{ url_for('accounts_page') }}">Konten &amp; Depots</a></p>
+  {% endif %}
+  {% for group in groups %}
+    <section class="depot-group" id="depot-{{ group.account.account_id }}">
+      <details class="depot-fold" id="depot-fold-{{ group.account.account_id }}">
+      <summary><h2><a href="{{ group.url }}">{{ group.account.name }}</a>{% if group.account.institution %} <small>{{ group.account.institution }}</small>{% endif %}{% if not group.account.active %} {{ status_badge("inactive", "deaktiviert") }}{% endif %} <small class="depot-fold-count">{% if group.positions %}{{ group.positions }} Position{% if group.positions != 1 %}en{% endif %}{% else %}kein Bestand{% endif %}</small></h2>
+        {% set shown = group.totals|selectattr("metric_code", "in", ["market_value", "gain_loss"])|selectattr("amount")|list %}
+        {% if shown %}<span class="depot-figures">{% for total in shown %}{{ figure(total) }}{% endfor %}</span>{% endif %}
+      </summary>
+      {% if group.positions %}
+        {{ depot_view(group.data, as_of, "depot-view-" ~ group.account.account_id, None, False) }}
+        {% if group.totals %}
+          <details class="table-fold" id="depot-totals-fold-{{ group.account.account_id }}"><summary><span class="table-fold-title">Summen laut Report je Währung <small>({{ group.totals|length }})</small></span></summary>
+          <table class="depot-totals" id="depot-totals-{{ group.account.account_id }}">
+            <caption>Summen laut Report je Währung</caption>
+            <thead><tr><th>Kennzahl</th><th>Währung</th><th class="amount">Summe</th></tr></thead>
+            <tbody>
+              {% for total in group.totals %}
+                <tr data-metric="{{ total.metric_code }}" data-completeness="{{ total.completeness }}">
+                  <td>{{ total.metric }}</td>
+                  <td>{{ total.currency }}</td>
+                  <td class="amount">{% if total.amount %}<span class="{% if total.amount.tone %}amount-{{ total.amount.tone }}{% endif %}">{{ total.amount.text }}</span>{% else %}{{ total_gaps(total) }}{% endif %}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+          </details>
+        {% endif %}
+      {% else %}
+        <p class="depot-empty">Kein Bestand laut Finanzreport oder Buchungen bis zu diesem Stichtag.</p>
+      {% endif %}
+      </details>
+    </section>
+  {% endfor %}
+  {% if groups %}<p><small>Werte wie im Finanzreport am jeweiligen Reportstichtag belegt; nach dem Stichtag gekaufte oder verkaufte Stücke sind hier nicht enthalten (Fortschreibung und Abweichungen auf der jeweiligen Depotseite). „–“: im Beleg nicht vorhanden oder noch nicht übernommen. Einstandskurs aus dem Kern (Kaufwert ÷ Reportstückzahl); „≈“ markiert eine nur zur Anzeige gerundete Zahl. Summen kommen aus dem Kern, getrennt je Währung; fehlt ein Wert oder die Währung, wird kein Teilbetrag gezeigt. Kopfzeile je Depot: Kurswert und Gewinn/Verlust aus denselben Summen.</small></p>{% endif %}
+</div>

@@ -1,0 +1,232 @@
+{% extends "base.html" %}
+{% from "_ui.html" import instrument_mark, as_of_toolbar, depot_report %}
+{% set active = "instruments_page" %}
+{% block title %}{{ instrument.name }}{% endblock %}
+{% block content %}
+  <h1><span class="with-mark">{{ instrument_mark(instrument.name, instrument.logo_url) }}{{ instrument.name }}</span></h1>
+  <dl id="instrument-master-data">
+    <dt>Prüfstatus</dt><dd>{{ "Automatisch angelegt – bitte prüfen" if instrument.review_status == "auto_created" else "Geprüft" }}</dd>
+    {% if instrument.created_by_import_id %}<dt>Erzeugender Import</dt><dd><a href="{{ url_for('job_by_import', import_id=instrument.created_by_import_id) }}">{{ instrument.created_by_import_id[:8] }}</a></dd>{% endif %}
+    <dt>Art</dt><dd>{{ instrument.type }}</dd>
+    <dt>ISIN</dt><dd>{{ instrument.isin }}</dd>
+    <dt>WKN</dt><dd>{{ instrument.wkn }}</dd>
+    <dt>Weitere Kennungen</dt><dd>{% for value in instrument.identifiers %}{{ value }}{% if not loop.last %}<br>{% endif %}{% else %}keine{% endfor %}</dd>
+    <dt>Revision</dt><dd>{{ instrument.revision }}</dd>
+  </dl>
+  {% if instrument.review_status == "auto_created" %}
+    <form method="post" action="{{ url_for('confirm_instrument_review', instrument_id=instrument.instrument_id) }}">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="expected_revision" value="{{ instrument.revision }}">
+      <button type="submit">Als geprüft markieren</button>
+    </form>
+  {% endif %}
+  <form method="post" action="{{ url_for('save_instrument_ter', instrument_id=instrument.instrument_id) }}" class="inline-form" id="ter">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="expected_revision" value="{{ instrument.revision }}">
+    <label>TER / laufende Kosten (% p. a.) <input name="ter_percent" inputmode="decimal" size="6" value="{{ (instrument.ter_percent or '')|replace('.', ',') }}" placeholder="{% if instrument.fund %}z. B. 0,20{% else %}–{% endif %}"></label>
+    <button type="submit" class="secondary">TER speichern</button>
+    {% if ter_status %}<span role="status" class="notice">{{ ter_status }}</span>{% endif %}
+    <small>{% if instrument.ter_percent %}Grundlage der TER-Schätzung in der Depotentwicklung.{% elif instrument.fund %}<span class="check-point">Für ETF/Fonds noch nicht gepflegt</span> – aus dem Basisinformationsblatt (KID) übernehmen.{% else %}Für Aktien in der Regel leer lassen.{% endif %}</small>
+  </form>
+  {% if partial_exemption %}
+  <section id="partial-exemption">
+    <h3>Teilfreistellung</h3>
+    {% if partial_exemption.error %}<p class="check-point">{{ partial_exemption.error }}</p>{% else %}
+    <p>{% if partial_exemption.rate %}<strong>{{ partial_exemption.rate }}</strong> ({{ partial_exemption.fund_type }}){% if partial_exemption.valid_from %}, gültig ab {{ partial_exemption.valid_from }}{% endif %} – {% endif %}<span{% if partial_exemption.status in ('conflict', 'contradicted', 'suggested') %} class="check-point"{% endif %}>{{ partial_exemption.status_text }}</span></p>
+    {% if partial_exemption.notice %}<p role="status" class="notice">{{ partial_exemption.notice }}</p>{% endif %}
+    {% if partial_exemption.status == 'suggested' %}
+    <form method="post" action="{{ url_for('confirm_partial_exemption', instrument_id=instrument.instrument_id) }}" class="inline-form">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="expected_data_revision" value="{{ partial_exemption.data_revision }}">
+      <input type="hidden" name="as_of" value="{{ partial_exemption.as_of }}">
+      <button type="submit">Quote bestätigen</button>
+    </form>
+    {% endif %}
+    {% if partial_exemption.evidence %}
+    <table id="partial-exemption-evidence"><thead><tr><th>Beleg vom</th><th>Satz</th><th>Herkunft</th><th>Beleg</th></tr></thead><tbody>
+      {% for item in partial_exemption.evidence %}<tr><td>{{ item.date }}</td><td>{{ item.rate }}</td><td>{{ item.source }}</td><td><a href="{{ item.url }}">öffnen</a></td></tr>{% endfor %}
+    </tbody></table>
+    {% endif %}
+    {% endif %}
+  </section>
+  {% endif %}
+  <p><a href="{{ url_for('edit_instrument', instrument_id=instrument.instrument_id) }}">Stammdaten bearbeiten</a> · <a href="{{ url_for('instruments_page') }}">Zur Instrumentliste</a></p>
+
+  {% macro money(value) %}{% if value %}<span{% if value.tone %} class="amount-{{ value.tone }}"{% endif %}{% if value.title %} title="{{ value.title }}"{% endif %}>{{ value.text }}</span> {{ value.currency }}{% else %}–{% endif %}{% endmacro %}
+  {% if position_head %}
+    <h2 id="position">Position am {{ holdings.as_of }}</h2>
+    {% for head in position_head %}
+      <h3>{{ head.name }}</h3>
+      <div class="tiles position-head">
+        <div class="tile"><span class="tile-label">Stück</span><span class="tile-value tile-value-small">{{ head.quantity or "–" }}</span></div>
+        <div class="tile"><span class="tile-label">Einstand (FIFO)</span><span class="tile-value tile-value-small">{{ money(head.fifo_cost) }}</span><span class="tile-note">Ø-Kaufkurs {{ money(head.entry_price) }}</span></div>
+        <div class="tile"><span class="tile-label">Kurs laut Report</span><span class="tile-value tile-value-small">{{ money(head.price) }}</span><span class="tile-note">{% if head.price_date %}Kurs vom {{ head.price_date }}{% else %}kein Reportkurs{% endif %}</span></div>
+        <div class="tile"><span class="tile-label">Marktwert laut Report</span><span class="tile-value tile-value-small">{{ money(head.market_value) }}</span><span class="tile-note">{% if head.gain_loss %}G/V {{ money(head.gain_loss) }} · {% endif %}{% if head.report_as_of %}Report {{ head.report_as_of }}{% endif %}</span></div>
+        {% for result_line in head.results %}
+          <div class="tile"><span class="tile-label">{{ result_line.label }}</span>{% for line in result_line["values"] %}<span class="tile-value tile-value-small amount{% if line.tone %} amount-{{ line.tone }}{% endif %}">{{ line.amount }}</span>{% if line.subtype or line.completeness != "vollständig" %}<span class="tile-note">{{ line.subtype }}{% if line.subtype and line.completeness != "vollständig" %} · {% endif %}{% if line.completeness != "vollständig" %}<span class="check-point">{{ line.completeness }}</span>{% endif %}</span>{% endif %}{% endfor %}</div>
+        {% endfor %}
+      </div>
+    {% endfor %}
+    <p><small>Werte aus dem Kern: Stück aus Buchungen/Report, Einstand nach FIFO für den aktuellen Bestand, Ø-Kaufkurs wie in der Depotübersicht, Kurs und Marktwert nur laut letztem Finanzreport (keine Kursquelle). Realisiert/Erträge/Steuern/Gebühren bis zum Stichtag wie unter „Kosten und Ergebnis“.</small></p>
+  {% endif %}
+
+  {% if chart.price_chart %}
+    <h2 id="kursverlauf">Kursverlauf laut Finanzreport</h2>
+    {% set price = chart.price_chart %}
+    {% if price.error %}<p><small>{{ price.error }}</small></p>{% else %}
+      <p class="chart-latest">Letzter Kurs {{ price.latest }} · Höchst {{ price.high }} · Tiefst {{ price.low }}</p>
+      <figure class="report-chart">
+        <svg viewBox="0 0 {{ price.width }} {{ price.height }}" role="img" aria-label="Kurs laut Finanzreport {{ price.first }} bis {{ price.last }}, Höchst {{ price.high }}, Tiefst {{ price.low }}">
+          <line class="chart-axis" x1="{{ price.left }}" y1="{{ price.bottom }}" x2="{{ price.right }}" y2="{{ price.bottom }}"></line>
+          <text class="chart-label" x="{{ price.left }}" y="{{ price.height - 8 }}">{{ price.first }}</text>
+          <text class="chart-label" x="{{ price.right }}" y="{{ price.height - 8 }}" text-anchor="end">{{ price.last }}</text>
+          <text class="chart-label" x="{{ price.left }}" y="{{ price.top - 12 }}">max. {{ price.high }} · min. {{ price.low }}</text>
+          {% for line in price.lines %}
+            <polyline class="chart-line chart-series-{{ line.series }}" points="{{ line.line }}"><title>{{ line.name }}</title></polyline>
+            {% for dot in line.dots %}<circle class="chart-dot chart-series-{{ line.series }}" cx="{{ dot.x }}" cy="{{ dot.y }}" r="2.5"><title>{{ dot.title }}</title></circle>{% endfor %}
+          {% endfor %}
+        </svg>
+        <figcaption><small>Kurs ({{ price.currency }}) je Stück laut Finanzreport am Kursdatum, linear verbunden – keine Tageskurse, keine externe Kursquelle.{% if price.lines|length > 1 %} Linien je Depot:{% for line in price.lines %} <span class="chart-legend chart-series-{{ line.series }}">{{ line.name }}</span>{% endfor %}.{% endif %}{% if price.hidden %} Weitere {{ price.hidden }} Depots nur in den Reportständen.{% endif %}</small></figcaption>
+      </figure>
+    {% endif %}
+  {% endif %}
+  {% if chart.depots or chart.error %}
+    <h2 id="chart">Verlauf laut Finanzreport</h2>
+    {% if chart.error %}<p class="error" role="alert">{{ chart.error }}</p>{% endif %}
+    {% for depot in chart.depots %}
+      <h3>{{ depot.name }}</h3>
+      {% if depot.latest %}<p class="chart-latest">Letzter Report {{ depot.latest.date }}: Kurs {% if depot.latest.price %}{{ depot.latest.price.text }} {{ depot.latest.price.currency }}{% if depot.latest.price_date %} ({{ depot.latest.price_date }}){% endif %}{% else %}–{% endif %} · Marktwert {% if depot.latest.market_value %}{{ depot.latest.market_value.text }} {{ depot.latest.market_value.currency }}{% else %}–{% endif %} · Rendite laut Report {% if depot.latest["return"] %}<span class="amount-{{ depot.latest.return_tone }}">{{ depot.latest["return"] }}</span>{% else %}–{% endif %}</p>{% endif %}
+      {% if depot.svg %}
+        <figure class="report-chart">
+          <svg viewBox="0 0 {{ depot.svg.width }} {{ depot.svg.height }}" role="img" aria-label="Marktwert laut Finanzreport {{ depot.svg.first }} bis {{ depot.svg.last }}, Höchstwert {{ depot.svg.high }}">
+            <line class="chart-axis" x1="{{ depot.svg.left }}" y1="{{ depot.svg.baseline }}" x2="{{ depot.svg.right }}" y2="{{ depot.svg.baseline }}"></line>
+            <text class="chart-label" x="{{ depot.svg.left }}" y="{{ depot.svg.height - 8 }}">{{ depot.svg.first }}</text>
+            <text class="chart-label" x="{{ depot.svg.right }}" y="{{ depot.svg.height - 8 }}" text-anchor="end">{{ depot.svg.last }}</text>
+            <text class="chart-label" x="{{ depot.svg.left }}" y="{{ depot.svg.top - 12 }}">max. {{ depot.svg.high }}</text>
+            {% for marker in depot.svg.markers %}<line class="chart-marker {% if marker.buy %}chart-buy{% else %}chart-sell{% endif %}" x1="{{ marker.x }}" y1="{{ depot.svg.top }}" x2="{{ marker.x }}" y2="{{ depot.svg.bottom }}"><title>{{ marker.title }}</title></line>{% endfor %}
+            <polyline class="chart-line" points="{{ depot.svg.line }}"></polyline>
+            {% for dot in depot.svg.dots %}<circle class="chart-dot" cx="{{ dot.x }}" cy="{{ dot.y }}" r="3"><title>{{ dot.title }}</title></circle>{% endfor %}
+          </svg>
+          <figcaption><small>Marktwert ({{ depot.svg.currency }}) an den Finanzreport-Stichtagen, linear verbunden – keine Tageskurse. Senkrechte Linien: <span class="chart-legend-buy">Kauf</span> / <span class="chart-legend-sell">Verkauf</span> laut Aktivitäten (bis zu 200 neueste).</small></figcaption>
+        </figure>
+      {% else %}<p><small>Für einen Verlauf sind mindestens zwei Reportstände mit Marktwert in einer Währung nötig.</small></p>{% endif %}
+      <details class="report-points">
+        <summary>Reportstände ({{ depot.rows|length }})</summary>
+        <table class="instrument-report-points">
+          <thead><tr><th>Stichtag</th><th class="amount">Stück</th><th class="amount">Kurs</th><th class="amount">Marktwert</th><th class="amount">Kaufwert</th><th class="amount">G/V</th><th class="amount">Rendite</th></tr></thead>
+          <tbody>{% for row in depot.rows %}<tr><td>{{ row.date }}</td><td class="amount">{{ row.quantity }}</td><td class="amount">{% if row.price %}{{ row.price.text }} {{ row.price.currency }}{% else %}–{% endif %}</td><td class="amount">{% if row.market_value %}{{ row.market_value.text }} {{ row.market_value.currency }}{% else %}–{% endif %}</td><td class="amount">{% if row.purchase_value %}{{ row.purchase_value.text }} {{ row.purchase_value.currency }}{% else %}–{% endif %}</td><td class="amount">{% if row.gain_loss %}<span class="amount-{{ row.gain_loss.tone }}">{{ row.gain_loss.text }}</span> {{ row.gain_loss.currency }}{% else %}–{% endif %}</td><td class="amount">{% if row["return"] %}<span class="amount-{{ row.return_tone }}">{{ row["return"] }}</span>{% else %}–{% endif %}</td></tr>{% endfor %}</tbody>
+        </table>
+      </details>
+    {% endfor %}
+    <p><small>Rendite laut Report = Gewinn/Verlust ÷ Kaufwert, beide wie im Finanzreport der Bank (Kursrendite der gehaltenen Stücke, ohne Erträge und realisierte Verkäufe; keine zeitgewichtete Rendite). Ohne Kaufwert oder G/V keine Rendite.</small></p>
+  {% endif %}
+
+  <h2 id="holdings">Bestand am {{ holdings.as_of }}</h2>
+  {{ as_of_toolbar(holdings, url_for('instrument_detail', instrument_id=instrument.instrument_id) ~ "#holdings") }}
+  {% if holdings.error %}<p class="error" role="alert">{{ holdings.error }}</p>{% endif %}
+  {{ depot_report(holdings.report_data, "account", holdings.as_of, "instrument-report-holdings", "instrument-report-deviations") }}
+  {% if holdings.rows %}
+    {% if holdings.report_data and holdings.report_data.rows %}<h3 id="instrument-bookings-heading">Stückbestand laut Buchungen</h3>{% endif %}
+    <table id="instrument-holdings">
+      <thead><tr><th>Depot</th><th class="amount">Bestand</th><th>Vollständigkeit</th><th></th></tr></thead>
+      <tbody>
+        {% for row in holdings.rows %}
+          <tr{% if not row.active %} class="inactive"{% endif %}>
+            <td><a href="{{ row.account_url }}">{{ row.name }}</a>{% if not row.active %} <small>(deaktiviert)</small>{% endif %}</td>
+            <td class="amount{% if row.tone %} amount-{{ row.tone }}{% endif %}">{{ row.value }}{% if row.value != "Unbekannt" %} {{ row.unit }}{% endif %}</td>
+            <td{% if row.flag %} class="check-point"{% endif %}>{{ row.completeness }}</td>
+            <td><a href="{{ row.transactions_url }}">Buchungen</a></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p><small>Je Depot getrennt aus dem Bestandsindex; keine Summe über Depots, keine Kurse.</small></p>
+  {% elif not holdings.error %}
+    <p id="instrument-no-holdings">Kein Bestand zu diesem Stichtag bekannt.</p>
+  {% endif %}
+  {% if holdings.hidden_zero %}<p><small>{{ holdings.hidden_zero }} Depot{% if holdings.hidden_zero != 1 %}s{% endif %} mit Bestand 0 ausgeblendet.</small></p>{% endif %}
+
+  {% if history and history.available %}
+    <h3 id="history">Bestandsverlauf bis {{ holdings.as_of }}</h3>
+    {% if history.error %}<p class="error" role="alert">{{ history.error }}</p>{% endif %}
+    {% if history.rows %}
+      <table class="balance-history" id="balance-history">
+        <thead><tr><th>Änderungstag</th><th>Depot</th><th class="amount">Bestand danach</th><th>Ursache</th><th>Vollständigkeit</th></tr></thead>
+        <tbody>{% for row in history.rows %}<tr><td>{{ row.date }}</td><td>{{ row.unit_of }}</td><td class="amount{% if row.tone %} amount-{{ row.tone }}{% endif %}">{{ row.value }}{% if row.value != "Unbekannt" %} {{ row.unit }}{% endif %}</td><td{% if row.cause_title %} title="{{ row.cause_title }}"{% endif %}>{{ row.cause }}{% if row.cause_note %} <small>{{ row.cause_note }}</small>{% endif %}</td><td{% if row.flag %} class="check-point"{% endif %}>{{ row.completeness }}</td></tr>{% endfor %}</tbody>
+      </table>
+      <p><small>Nur Tage mit Bestandsänderung, älteste zuerst, direkt aus dem Bestandsindex.</small>{% if history.next_url %} <a id="history-next" href="{{ history.next_url }}">Weitere Änderungstage</a>{% endif %}</p>
+    {% elif not history.error %}
+      <p id="history-empty">Keine Änderungstage bis zu diesem Stichtag.</p>
+    {% endif %}
+  {% endif %}
+
+  <h2 id="result">Kosten und Ergebnis{% if result.as_of %} bis {{ result.as_of }}{% endif %}</h2>
+  {% if result.error %}<p class="error" role="alert">{{ result.error }}</p>{% endif %}
+  {% if result.depots %}
+    <p><small>Exakte Summen der belegten Bestandteile; fehlende Einzelwerte machen eine Zeile unvollständig, sie werden nie als 0 gezählt.</small></p>
+    {% for depot in result.depots %}
+    <h3>{{ depot.name }}</h3>
+    <table class="instrument-result">
+      <thead><tr><th>Position</th><th>Art</th><th class="amount">Betrag</th><th class="amount">Vorgänge</th><th>Stand</th></tr></thead>
+      <tbody>{% for line in depot.lines %}<tr><td>{{ line.label }}</td><td>{{ line.subtype }}</td><td class="amount{% if line.tone %} amount-{{ line.tone }}{% endif %}">{{ line.amount }}</td><td class="amount">{{ line.count }}</td><td>{{ line.completeness }}</td></tr>{% endfor %}</tbody>
+    </table>
+    {% endfor %}
+  {% elif not result.error %}<p>Keine Kosten oder Erträge für dieses Wertpapier belegt.</p>{% endif %}
+
+  {% if cost_reports.rows %}
+    <h2 id="cost-reports">Kostenausweise der Banken</h2>
+    <div class="table-scroll">
+    <table id="instrument-cost-reports">
+      <thead><tr><th>Jahr</th><th>Bank / Depot</th>{% for _key, label in cost_reports.columns %}<th class="amount">{{ label }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for row in cost_reports.rows %}<tr data-period="{{ row.period }}"><td>{{ row.period }}{% if row.document_url %}<br><small><a href="{{ row.document_url }}">Beleg</a></small>{% endif %}</td><td>{{ row.bank }} · {{ row.depot }}{% if row.match == "name" %}<br><small class="check-point">zugeordnet über Namen „{{ row.name }}“</small>{% endif %}</td>{% for value in row.amounts %}<td class="amount">{% if value is not none %}{{ value }} {{ row.currency }}{% else %}–{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    </table>
+    </div>
+    <p><small>Ex-post-Kosteninformation (MiFID II) laut Bank je Berichtsjahr. Reine Information: die Kosten stecken bereits in Kursen, Abrechnungen und Entgelten und werden nicht zusätzlich gebucht. Zuwendungen sind darin enthalten. „–“ = im Ausweis nicht genannt.</small></p>
+  {% endif %}
+
+  {% if income_years.rows or income_years.error %}
+    <h2 id="income-years">Erträge je Jahr</h2>
+    {% if income_years.error %}<p class="error" role="alert">{{ income_years.error }}</p>{% endif %}
+    {% macro cell(values) %}{% for value in values %}{{ value.text }}{% if value.subtype %} <small>({{ value.subtype }})</small>{% endif %}{% if not value.complete %} <span class="check-point">unvollständig</span>{% endif %}{% if not loop.last %}<br>{% endif %}{% else %}–{% endfor %}{% endmacro %}
+    {% if income_years.rows %}
+      <table id="instrument-income-years">
+        <thead><tr><th>Jahr</th><th>Depot</th><th class="amount">Brutto</th><th class="amount">Netto gutgeschrieben</th><th class="amount">Steuern*</th><th class="amount">Gebühren*</th></tr></thead>
+        <tbody>{% for row in income_years.rows %}<tr data-year="{{ row.year }}"><td>{{ row.year }}</td><td>{{ row.depot }}</td><td class="amount">{{ cell(row.gross) }}</td><td class="amount">{{ cell(row.net) }}</td><td class="amount">{{ cell(row.tax) }}</td><td class="amount">{{ cell(row.fee) }}</td></tr>{% endfor %}</tbody>
+      </table>
+      <p><small>Je Kalenderjahr aus der Depotaktivität des Kerns; nur Jahre mit Ertrag. *Steuern und Gebühren umfassen alle Vorgänge des Jahres zu diesem Wertpapier, auch Käufe und Verkäufe. Fehlende Einzelwerte machen den Wert unvollständig, nie 0.</small></p>
+    {% endif %}
+  {% endif %}
+
+  <h2 id="activities">Aktivitäten{% if activities is not none %} <small>({{ activities_total }})</small>{% endif %}</h2>
+  <form method="get" action="{{ url_for('instrument_detail', instrument_id=instrument.instrument_id) }}#activities" class="inline-form" id="activity-filter">
+    {% if request.args.get('date') %}<input type="hidden" name="date" value="{{ request.args.get('date') }}">{% endif %}
+    <label>Art <select name="activity">{% for key, label in activity_filters %}<option value="{{ key }}"{% if key == activity_filter %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+    <button type="submit" class="secondary">Filtern</button>
+  </form>
+  {% if activities_error %}<p class="error" role="alert">{{ activities_error }}</p>{% endif %}
+  {% if activities %}
+    <table id="instrument-bookings" class="instrument-activities">
+      <thead><tr><th>Datum</th><th>Art</th><th>Depot / Konto</th><th class="amount">Stück</th><th class="amount">Kurs je Stück</th><th class="amount">Betrag</th><th class="amount">Gebühren</th><th class="amount">Steuern</th><th>Belege</th></tr></thead>
+      <tbody>
+        {% for row in activities %}
+          <tr data-kind="{{ row.kind_code }}">
+            <td>{{ row.date }}</td>
+            <td>{{ row.kind }}{% if row.incomplete %}<br><small class="check-point">{{ row.completeness }}</small>{% endif %}</td>
+            <td>{{ row.depot }}{% if row.cash_account != "–" %}<br><small>{{ row.cash_account }}</small>{% endif %}</td>
+            <td class="amount{% if row.quantity_tone %} amount-{{ row.quantity_tone }}{% endif %}">{{ row.quantity or "–" }}</td>
+            <td class="amount">{% if row.unit_price %}<span{% if row.unit_price.title %} title="{{ row.unit_price.title }}"{% endif %}>{{ row.unit_price.text }}</span> {{ row.unit_price.currency }} <small>{{ row.unit_price_source }}</small>{% else %}–{% endif %}</td>
+            <td class="amount">{% if row.amount %}<span class="amount-{{ row.amount.tone }}">{{ row.amount.text }}</span> {{ row.amount.currency }}{% if row.amount_printed %}<br><small title="Zahlungsbetrag laut Abrechnung; keine Buchung auf einem Geldkonto">laut Beleg</small>{% endif %}{% else %}–{% endif %}{% if row.gross %}<br><small>brutto {{ row.gross.text }} {{ row.gross.currency }}</small>{% endif %}</td>
+            <td class="amount">{% if row.fees %}{{ row.fees }} {{ row.currency }}{% else %}–{% endif %}</td>
+            <td class="amount">{% if row.taxes %}{{ row.taxes }} {{ row.currency }}{% else %}–{% endif %}</td>
+            <td><a href="{{ url_for('transaction_detail', event_id=row.event_id) }}">Details</a>{% if row.documents %} <small>({{ row.documents }} Beleg{% if row.documents != 1 %}e{% endif %})</small>{% endif %}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% if activities_next %}<p><a id="next-page" data-more-for="instrument-bookings" href="{{ activities_next }}">Weitere Aktivitäten</a></p>{% endif %}
+    <p><small>Neueste zuerst. Kurs je Stück bei Kauf: (Betrag − belegte Gebühren/Steuern) ÷ Stück, bei Verkauf: (Betrag + Gebühren + Steuern) ÷ Stück – aus dem Kern; „–“ = nicht belegt oder unbekannt, nie 0.</small></p>
+  {% elif activities is not none and not activities_error %}
+    <p id="instrument-no-bookings">Keine Aktivitäten{% if activity_filter %} dieser Art{% endif %} zu diesem Wertpapier.</p>
+  {% endif %}
+  <p><a id="instrument-all-bookings" href="{{ all_bookings_url }}">Alle Buchungen zu diesem Wertpapier</a></p>
+{% endblock %}

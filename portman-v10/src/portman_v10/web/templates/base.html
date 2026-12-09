@@ -1,0 +1,338 @@
+{% from "_ui.html" import icon -%}
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  {% block head %}{% endblock %}
+  <script nonce="{{ csp_nonce() }}">
+    // Gewähltes Farbschema vor dem ersten Zeichnen setzen, damit nichts aufblitzt.
+    try { const theme = localStorage.getItem('v10-theme'); if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme; } catch (_) {}
+  </script>
+  <title>{% block title %}{% endblock %} · Portman V10</title>
+  {# Designsystem als eigene Datei (29.11.2026); htmx lokal im Paket, ohne Eval/Skriptausführung und ohne Verlaufsspeicher
+     im Browser (keine Kontodaten in localStorage). Ohne JavaScript bleiben alle Links und Formulare normale Seitenaufrufe. #}
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/portman.css') }}">
+  <meta name="htmx-config" content='{"allowEval": false, "allowScriptTags": false, "includeIndicatorStyles": false, "historyCacheSize": 0, "refreshOnHistoryMiss": true, "responseHandling": [{"code": "204", "swap": false}, {"code": "[23]..", "swap": true}, {"code": "4..", "swap": true, "error": true}, {"code": "...", "swap": false, "error": true}]}'>
+  <script src="{{ url_for('static', filename='vendor/htmx-2.0.4.min.js') }}" defer></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+    <defs>
+      <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></symbol>
+      <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></symbol>
+      <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></symbol>
+      <symbol id="i-wallet" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M16 15h2"/></symbol>
+      <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3.5 12.5V4.5a1 1 0 0 1 1-1h8l8 8-9 9z"/><circle cx="8" cy="8" r="1.5"/></symbol>
+      <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
+      <symbol id="i-rows" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M3.5 9h17M3.5 14h17M9 9v11"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.4-4.4"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+      <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></symbol>
+      <symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></symbol>
+    </defs>
+  </svg>
+  {# GUI-Aufräumen 21.11.2026: gegliederte Seitenleiste; jede Seite bleibt erreichbar, Namen einheitlich. #}
+  {% set nav_groups = [
+    ("Vermögen", [("overview_page", "Übersicht", "grid"), ("depots_page", "Depots", "grid"),
+                  ("depot_holdings_page", "Bestände", "grid"), ("income_page", "Erträge", "wallet"),
+                  ("performance_page", "Performance", "grid"), ("payments_page", "Zahlungen", "wallet"),
+                  ("realized_gains_page", "Realisierte Gewinne", "wallet")]),
+    ("Buchungen", [("transactions_page", "Buchungen", "rows"), ("transfers_page", "Überträge", "rows"), ("unknown_quantities_page", "Offene Stückzahlen", "rows"), ("categories_page", "Kategorien", "list")]),
+    ("Import", [("index", "Import", "upload"), ("imports_page", "Importe", "list"), ("assignments_page", "Belege", "list")]),
+    ("Steuern", [("tax_page", "Steuern", "wallet")]),
+    ("Stammdaten", [("accounts_page", "Konten & Depots", "wallet"), ("instruments_page", "Wertpapiere", "tag")]),
+    ("Hilfe", [("docs_page", "Doku", "list")]),
+  ] %}
+  <div class="app-shell">
+  <aside class="app-sidebar">
+    <a class="brand" href="{{ url_for('overview_page') }}">Portman <span>V10</span></a>
+    <nav class="app-nav" aria-label="Hauptnavigation">
+      {% for title, items in nav_groups %}<div class="nav-group-title">{{ title }}</div>
+        {% for endpoint, label, icon_name in items %}<a href="{{ url_for(endpoint) }}"{% if endpoint == active %} aria-current="page"{% endif %}>{{ icon(icon_name) }}{{ label }}{% if endpoint == "imports_page" and nav_open_imports %} <span class="nav-count" id="nav-open-imports" title="laufende oder zu prüfende Importe">{{ nav_open_imports }} offen</span>{% endif %}{% if endpoint == "transactions_page" and nav_booking_count is not none %} <span class="nav-count nav-count-neutral" id="nav-booking-count" title="Anzahl aller Buchungen">{{ nav_booking_count }}</span>{% endif %}</a>{% endfor %}
+      {% endfor %}
+    </nav>
+    <div class="sidebar-foot">
+      <span class="profile-chip" title="{{ profile }}">Testprofil</span>
+      <button type="button" id="theme-toggle" class="icon-button" data-mode="auto" hidden title="Farbschema: automatisch" aria-label="Farbschema: automatisch">
+        <span class="icon-auto">{{ icon("auto") }}</span><span class="icon-light">{{ icon("sun") }}</span><span class="icon-dark">{{ icon("moon") }}</span>
+      </button>
+    </div>
+  </aside>
+  <div class="app-main">
+  <main>
+{% block content %}{% endblock %}
+  </main>
+  <footer>Branch: {{ branch }} · Commit: {{ commit }} · Datenbankprofil: {{ profile }}</footer>
+  </div>
+  </div>
+  <script nonce="{{ csp_nonce() }}">
+    // Komfort-Erweiterungen; jede Seite funktioniert auch ohne JavaScript über normale Links und Formulare.
+    (() => {
+      // Hell/Dunkel-Schalter: automatisch → hell → dunkel; Wahl nur in diesem Browser gemerkt.
+      const toggle = document.getElementById('theme-toggle');
+      if (toggle) {
+        const labels = { auto: 'automatisch (Systemeinstellung)', light: 'hell', dark: 'dunkel' };
+        const show = (mode) => {
+          toggle.dataset.mode = mode;
+          toggle.title = `Farbschema: ${labels[mode]} – klicken zum Wechseln`;
+          toggle.setAttribute("aria-label", toggle.title);
+        };
+        show(document.documentElement.dataset.theme || 'auto');
+        toggle.hidden = false;
+        toggle.addEventListener('click', () => {
+          const next = { auto: 'light', light: 'dark', dark: 'auto' }[toggle.dataset.mode] || 'auto';
+          if (next === 'auto') delete document.documentElement.dataset.theme;
+          else document.documentElement.dataset.theme = next;
+          try { if (next === 'auto') localStorage.removeItem('v10-theme'); else localStorage.setItem('v10-theme', next); } catch (_) {}
+          show(next);
+        });
+      }
+      // Fehlende Logos (404) ausblenden; darunter bleiben die Initialen sichtbar.
+      const hideLogo = (img) => { img.hidden = true; };
+      const enhanceLogos = (root) => {
+        for (const img of root.querySelectorAll('img.instrument-logo')) {
+          if (img.complete && img.naturalWidth === 0) hideLogo(img);
+          else img.addEventListener('error', () => hideLogo(img), { once: true });
+        }
+      };
+      // Rückfrage vor folgenreichen Aktionen und Schutz vor doppeltem Absenden.
+      // Seitenweit: solange eine Schreibaktion unterwegs ist, keine zweite absenden (z. B. Entscheidungen zu zwei
+      // Kandidaten kurz hintereinander); Sicherheitsfreigabe nach 15 s, falls keine neue Seite geladen wird.
+      let pageBusyUntil = 0;
+      const releaseForms = () => {
+        pageBusyUntil = 0;
+        document.documentElement.removeAttribute('aria-busy');
+        for (const status of document.querySelectorAll('.busy-status')) status.remove();
+        for (const form of document.querySelectorAll('form[data-submitted]')) {
+          delete form.dataset.submitted;
+          form.removeAttribute('aria-busy');
+        }
+      };
+      document.addEventListener('submit', (event) => {
+        const form = event.target;
+        if (event.defaultPrevented || form.method.toLowerCase() !== 'post') return;
+        const opensElsewhere = form.target && form.target !== '_self';
+        if (form.dataset.submitted || (!opensElsewhere && Date.now() < pageBusyUntil)) { event.preventDefault(); return; }
+        const question = (event.submitter && event.submitter.dataset.confirmButton) || form.dataset.confirm;
+        if (question && !window.confirm(question)) { event.preventDefault(); return; }
+        form.dataset.submitted = '1';
+        form.setAttribute('aria-busy', 'true');
+        // Lange Aktionen (z. B. Übernahme vieler Kandidaten) sichtbar machen, statt scheinbar nichts zu tun.
+        const busyLabel = (event.submitter && event.submitter.dataset.busyLabel) || form.dataset.busyLabel;
+        if (busyLabel) {
+          const status = document.createElement('p');
+          status.className = 'notice busy-status';
+          status.setAttribute('role', 'status');
+          status.textContent = busyLabel;
+          (event.submitter || form.lastElementChild || form).after(status);
+        }
+        if (!opensElsewhere) {
+          pageBusyUntil = Date.now() + 15000;
+          document.documentElement.setAttribute('aria-busy', 'true');
+          window.setTimeout(() => { if (Date.now() >= pageBusyUntil) releaseForms(); }, 15100);
+        }
+      });
+      window.addEventListener('pageshow', (event) => {
+        if (event.persisted) releaseForms();
+      });
+
+      // Spaltensortierung per Klick auf den Tabellenkopf: nur Anzeige der bereits geladenen Zeilen.
+      // Ausgenommen: seitenweise nachgeladene Listen (Sortierung gehört dort in die Datenbank), Tabellen mit eigener
+      // Sortierung, mit verbundenen Zellen oder data-no-sort. Zahlen exakt als Dezimaltext verglichen (kein Gleitkomma);
+      // unbekannte Werte stehen immer am Ende; gleiche Werte behalten ihre ursprüngliche Reihenfolge.
+      const pagedTables = new Set([...document.querySelectorAll('a[data-more-for]')].map((link) => link.dataset.moreFor));
+      const unknownTexts = new Set(['', '–', '-', 'unbekannt', 'none', 'keine angabe']);
+      const sortKey = (cell) => {
+        const raw = (cell.dataset.sortValue !== undefined ? cell.dataset.sortValue : cell.textContent).replace(/\s+/g, ' ').trim();
+        const normalized = raw.replace(/^≈\s*/, '').replace(/[−–](?=\d)/g, '-').replace(/^\+/, '');
+        const number = normalized.match(/^([+-]?\d+(?:\.\d+)?)(?:\s|%|$)/);
+        return { text: raw, number: number ? number[1] : null, unknown: unknownTexts.has(raw.toLowerCase()) };
+      };
+      const compareUnsigned = (a, b) => {
+        const [ai, af = ''] = a.split('.'); const [bi, bf = ''] = b.split('.');
+        const ax = ai.replace(/^0+(?=\d)/, ''), bx = bi.replace(/^0+(?=\d)/, '');
+        if (ax.length !== bx.length) return ax.length < bx.length ? -1 : 1;
+        if (ax !== bx) return ax < bx ? -1 : 1;
+        const width = Math.max(af.length, bf.length), ap = af.padEnd(width, '0'), bp = bf.padEnd(width, '0');
+        return ap === bp ? 0 : (ap < bp ? -1 : 1);
+      };
+      const compareDecimal = (a, b) => {
+        const an = a.startsWith('-'), bn = b.startsWith('-');
+        if (an !== bn) return an ? -1 : 1;
+        const result = compareUnsigned(an ? a.slice(1) : a, bn ? b.slice(1) : b);
+        return an ? -result : result;
+      };
+      const sortable = (table) => {
+        if (table.dataset.noSort !== undefined || pagedTables.has(table.id) || table.querySelector('thead .sort-header')) return null;
+        if (!table.tHead || table.tBodies.length !== 1 || table.tBodies[0].rows.length < 2) return null;
+        const headerRow = table.tHead.rows[table.tHead.rows.length - 1];
+        const width = headerRow.cells.length;
+        if ([...headerRow.cells].some((cell) => cell.colSpan > 1 || cell.rowSpan > 1)) return null;
+        const rows = [...table.tBodies[0].rows];
+        if (rows.some((row) => row.cells.length !== width || [...row.cells].some((cell) => cell.colSpan > 1 || cell.rowSpan > 1))) return null;
+        return headerRow;
+      };
+      const enhanceTables = (root) => { for (const table of root.querySelectorAll('table')) {
+        const headerRow = sortable(table);
+        if (!headerRow) continue;
+        const body = table.tBodies[0];
+        [...body.rows].forEach((row, index) => { row.dataset.sortIndex = index; });
+        const headers = [...headerRow.cells];
+        headers.forEach((header, column) => {
+          // Leere Köpfe und Köpfe mit Bedienelementen (z. B. „alle auswählen“) bleiben unverändert.
+          if (!header.textContent.trim() || header.querySelector('a, button, input, select, details')) return;
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'sort-header';
+          button.title = 'Nach dieser Spalte sortieren';
+          button.append(...header.childNodes);
+          header.append(button);
+          header.setAttribute('aria-sort', 'none');
+          button.addEventListener('click', () => {
+            const direction = header.getAttribute('aria-sort') === 'ascending' ? 'descending' : 'ascending';
+            headers.forEach((other) => { if (other.hasAttribute('aria-sort')) other.setAttribute('aria-sort', 'none'); });
+            header.setAttribute('aria-sort', direction);
+            const rows = [...body.rows].map((row) => ({ row, key: sortKey(row.cells[column]) }));
+            const known = rows.filter((item) => !item.key.unknown);
+            const numeric = known.length > 0 && known.every((item) => item.key.number !== null);
+            const sign = direction === 'ascending' ? 1 : -1;
+            rows.sort((left, right) => {
+              const a = left.key, b = right.key;
+              if (a.unknown !== b.unknown) return a.unknown ? 1 : -1;
+              let result = 0;
+              if (!a.unknown) {
+                result = numeric ? compareDecimal(a.number, b.number) : a.text.localeCompare(b.text, 'de', { numeric: true, sensitivity: 'base' });
+              }
+              return sign * result || (left.row.dataset.sortIndex - right.row.dataset.sortIndex);
+            });
+            for (const item of rows) body.append(item.row);
+          });
+        });
+      } };
+      enhanceLogos(document);
+      enhanceTables(document);
+      // Per htmx ausgetauschte Bereiche erhalten dieselben Erweiterungen (bereits sortierbare Tabellen bleiben unberührt).
+      document.addEventListener('htmx:afterSettle', (event) => {
+        const root = event.detail && event.detail.elt && event.detail.elt.isConnected ? event.detail.elt : document;
+        enhanceLogos(root);
+        enhanceTables(root);
+      });
+
+      // Listen seitenweise automatisch nachladen; der Link bleibt als Rückfallweg erhalten. Auch für Links, die htmx
+      // nachträglich einsetzt (Filter auf „Buchungen“); der Server darf per HX-Target nur den Tabellenbereich liefern.
+      function enhanceMoreLinks(root) {
+      for (const link of root.querySelectorAll('a[data-more-for]:not([data-more-ready])')) {
+        const table = document.getElementById(link.dataset.moreFor);
+        if (!table || !table.tBodies[0] || !('IntersectionObserver' in window)) continue;
+        link.dataset.moreReady = '1';
+        const holder = link.closest('p') || link;
+        const status = document.createElement('p');
+        status.className = 'load-status';
+        status.setAttribute('role', 'status');
+        status.setAttribute('aria-live', 'polite');
+        holder.after(status);
+        let loading = false;
+        let failed = false;
+        const observer = new IntersectionObserver((entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) load();
+        }, { rootMargin: '400px 0px' });
+
+        async function load() {
+          if (loading || failed) return;
+          loading = true;
+          status.textContent = 'Weitere Einträge werden geladen …';
+          try {
+            const response = await fetch(link.getAttribute('href'), { credentials: 'same-origin',
+              headers: { Accept: 'text/html', 'HX-Request': 'true', 'HX-Target': table.id } });
+            const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+            const alert = page.querySelector('[role="alert"]');
+            if (!response.ok || alert) throw new Error(alert ? alert.textContent.trim() : `HTTP ${response.status}`);
+            const rows = page.querySelectorAll(`#${CSS.escape(table.id)} > tbody > tr`);
+            for (const row of rows) table.tBodies[0].append(document.importNode(row, true));
+            const next = page.getElementById('next-page');
+            if (next) {
+              link.setAttribute('href', next.getAttribute('href'));
+              status.textContent = `${rows.length} weitere geladen.`;
+              observer.unobserve(link);
+              observer.observe(link);
+            } else {
+              observer.disconnect();
+              holder.remove();
+              status.textContent = `Alle ${table.tBodies[0].rows.length} Einträge geladen.`;
+            }
+          } catch (error) {
+            failed = true;
+            observer.disconnect();
+            status.className = 'load-status error';
+            status.textContent = `Nachladen fehlgeschlagen: ${error.message} Über den Link unten weiterblättern oder die Seite neu laden.`;
+          } finally {
+            loading = false;
+          }
+        }
+
+        link.addEventListener('click', (event) => {
+          if (failed) return;
+          event.preventDefault();
+          load();
+        });
+        observer.observe(link);
+      }
+      }
+      enhanceMoreLinks(document);
+      document.addEventListener('htmx:afterSettle', () => enhanceMoreLinks(document));
+
+      // Prüfbefund B5 (30.11.2026): Serverfehler (5xx) und Netzfehler werden nicht eingesetzt; damit die alten Treffer
+      // nicht kommentarlos stehen bleiben, erscheint im Zielbereich ein Hinweis. 4xx liefert der Server selbst als Inhalt.
+      function showHtmxError(event, text) {
+        const target = (event.detail && event.detail.target) || (event.detail && event.detail.elt);
+        if (!target || !target.isConnected) return;
+        for (const old of target.querySelectorAll('[data-htmx-error]')) old.remove();
+        const message = document.createElement('p');
+        message.className = 'error';
+        message.setAttribute('role', 'alert');
+        message.dataset.htmxError = '';
+        message.append(text + ' Die angezeigten Daten sind nicht aktualisiert. ');
+        const reload = document.createElement('a');
+        reload.href = window.location.href;
+        reload.textContent = 'Seite neu laden';
+        message.append(reload);
+        target.prepend(message);
+      }
+      document.addEventListener('htmx:responseError', (event) => {
+        const status = event.detail && event.detail.xhr ? event.detail.xhr.status : 0;
+        if (status >= 500) showHtmxError(event, `Aktualisierung fehlgeschlagen (Serverfehler ${status}).`);
+      });
+      document.addEventListener('htmx:sendError', (event) => showHtmxError(event, 'Server nicht erreichbar.'));
+
+      // Stichtagsübersicht: Pfeiltasten blättern zurück und vor.
+      const previous = document.getElementById('previous');
+      const following = document.getElementById('next');
+      if (previous && following && document.getElementById('as-of')) {
+        previous.title = 'Pfeiltaste links';
+        following.title = 'Pfeiltaste rechts';
+        document.addEventListener('keydown', (event) => {
+          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+          if (event.target.closest('input, select, textarea, [contenteditable]')) return;
+          if (event.key === 'ArrowLeft') window.location.assign(previous.href);
+          if (event.key === 'ArrowRight') window.location.assign(following.href);
+        });
+      } else if (document.querySelector('.as-of-toolbar, [data-as-of-keys]')) {
+        // Stichtagsleiste (z. B. Depots, Bestände): Klick auf Link/Knopf, damit htmx nur den Inhaltsbereich austauscht.
+        document.addEventListener('keydown', (event) => {
+          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+          if (event.target.closest('input, select, textarea, [contenteditable]')) return;
+          const link = { ArrowLeft: '.as-of-previous', ArrowRight: '.as-of-next' }[event.key];
+          const target = link && document.querySelector(link);
+          if (target) target.click();
+        });
+      }
+    })();
+  </script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+{% set active = "performance_page" %}
+{% macro amt(value) %}{% if value %}<span class="amount-{{ value.tone }}"{% if value.title %} title="{{ value.title }}"{% endif %}>{{ value.text }}</span>{% else %}<span class="muted">unbekannt</span>{% endif %}{% endmacro %}
+{% block title %}Performance{% endblock %}
+{% block content %}
+  <h1>Performance {{ date_from }} bis {{ date_to }}</h1>
+  <form method="get" action="{{ url_for('performance_page') }}" id="performance-form">
+    <div class="toolbar">
+      <div class="field"><label for="perf-from">Anfangsstichtag</label><input id="perf-from" type="date" name="from" value="{{ date_from }}" required></div>
+      <div class="field"><label for="perf-to">Endstichtag</label><input id="perf-to" type="date" name="to" value="{{ date_to }}" required></div>
+      <button type="submit">Berechnen</button>
+    </div>
+    <p class="toolbar" id="performance-presets">{% for item in presets %}<a href="{{ item.url }}">{{ item.label }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</p>
+    <p class="toolbar" id="performance-scope">Umfang:
+      {% if selected %}<a href="{{ all_accounts_url }}">alle Konten</a>{% else %}<strong>alle Konten</strong>{% endif %}
+      {% if all_depots_url %} · <a href="{{ all_depots_url }}" id="performance-all-depots">nur Depots</a>{% endif %}
+      {% if selected %} · <strong>{{ selected|length }} gewählt{% if selected_depots %}, davon {{ selected_depots }} Depot{{ "s" if selected_depots != 1 }}{% endif %}</strong>{% endif %}</p>
+    <details class="table-fold" id="performance-accounts"{% if selected %} open{% endif %}>
+      <summary><span class="table-fold-title">Depots und Konten auswählen</span></summary>
+      <p><small>Ohne Auswahl zählen alle Konten einschließlich Girokonten (wie Portfolio Performance). Nur Depots wählen: Käufe gelten dann als Einlage, Verkäufe und Erträge als Entnahme.</small></p>
+      {% for group in ("Depot", "Geldkonto") %}
+      <fieldset class="perf-account-group" id="performance-accounts-{{ 'depots' if group == 'Depot' else 'cash' }}">
+        <legend>{{ "Depots" if group == "Depot" else "Geldkonten" }}</legend>
+        {% for option in account_options if option.kind == group %}<label class="perf-account"><input type="checkbox" name="account" value="{{ option.id }}"{% if option.id in selected %} checked{% endif %}> {{ option.name }}</label><br>{% else %}<small class="muted">keine</small>{% endfor %}
+      </fieldset>
+      {% endfor %}
+      <button type="submit" class="secondary">Mit dieser Auswahl berechnen</button>
+    </details>
+  </form>
+  {% if error %}<p class="error" role="alert" id="performance-error">{{ error }}</p>{% endif %}
+
+  {% if view %}
+    <p id="performance-status">Ergebnis: <strong>{{ view.completeness }}</strong> · Berichtswährung {{ view.currency }} · Datenrevision {{ view.data_revision }}</p>
+    <p class="toolbar" id="performance-export"><a href="{{ export_csv_url }}" download>Als CSV</a>
+      <button type="button" class="secondary" id="performance-copy" data-url="{{ export_copy_url }}">Kopieren</button>
+      <span id="performance-copy-status" role="status"></span></p>
+    <table id="performance-bridge" class="performance-bridge">
+      <thead><tr><th></th><th>Kategorie</th><th class="amount">Betrag ({{ view.currency }})</th><th>Vollständigkeit</th></tr></thead>
+      <tbody>
+        {% for row in view.rows %}
+          <tr data-category="{{ row.code }}"{% if row.code in ("initial_value", "final_value") %} class="bridge-total"{% endif %}>
+            <td class="amount">{{ row.sign }}</td>
+            <td>{% if row.positions %}<details class="table-fold bridge-positions" id="bridge-{{ row.code }}"><summary>{{ row.label }} <small>({{ row.positions|length }})</small></summary>
+                  <table class="bridge-detail">
+                    <tbody>{% for position in row.positions %}<tr><td>{% if position.url %}<a href="{{ position.url }}">{{ position.name }}</a>{% else %}{{ position.name }}{% endif %}{% if position.events %} <small>({{ position.events }} Vorgang{% if position.events != 1 %}e{% endif %})</small>{% endif %}</td><td class="amount">{{ amt(position.amount) }}</td><td><small class="check-point">{{ position.completeness }}</small></td></tr>{% endfor %}</tbody>
+                  </table>
+                </details>{% else %}{{ row.label }}{% endif %}
+              {% if row.code == "neutral_transfers" and (view.neutral_in or view.neutral_out) %}<br><small>Zuflüsse {{ amt(view.neutral_in) }} · Abflüsse {{ amt(view.neutral_out) }}</small>{% endif %}</td>
+            <td class="amount"><strong>{{ amt(row.amount) }}</strong></td>
+            <td>{% if row.completeness %}<span class="check-point">{{ row.completeness }}</span>{% endif %}</td>
+          </tr>
+        {% endfor %}
+        <tr id="bridge-difference"><td></td><td>Nicht aufgeteilter Rest</td>
+          <td class="amount">{% if view.difference_unknown %}<span class="muted">nicht berechenbar</span>{% else %}{{ amt(view.difference) }}{% endif %}</td>
+          <td><small>{% if view.difference_unknown %}Anfangs- oder Endwert unvollständig{% elif view.difference.text in ("0.00", "≈ 0.00") %}Brücke geht exakt auf{% else %}<span class="check-point">Rest ausgewiesen, nichts geschätzt</span>{% endif %}</small></td></tr>
+      </tbody>
+    </table>
+    <p><small>Endwert = Anfangswert + Kurserfolge + realisierte Kurserfolge + Erträge − Gebühren − Steuern + Währungsgewinne Cash + performanceneutrale Bewegungen + Rest. Bewegungen zählen ab dem Tag nach dem Anfangsstichtag. Regeln: <a href="{{ url_for('doc_page', name='Performance.md') }}">Performance.md, Abschnitt 6</a>.</small></p>
+
+    {% if view.notes %}
+      <details class="table-fold" id="performance-notes">
+        <summary><h2>Hinweise <small>({{ view.notes|length }})</small></h2></summary>
+        <ul id="performance-note-list">
+          {% for note in view.notes %}
+            <li data-code="{{ note.code }}"><strong>{{ note.count }} ×</strong> {{ note.message }}
+              {% if note.events or note.instruments %}<details class="table-fold"><summary><small>Beispiele</small></summary>
+                {% for event in note.events %}<a href="{{ event.url }}">Buchung {{ loop.index }}</a>{% if not loop.last %} · {% endif %}{% endfor %}
+                {% if note.events and note.instruments %}<br>{% endif %}
+                {% for item in note.instruments %}<a href="{{ item.url }}">{{ item.name }}</a>{% if not loop.last %} · {% endif %}{% endfor %}
+              </details>{% endif %}</li>
+          {% endfor %}
+        </ul>
+      </details>
+    {% endif %}
+
+    {% for title, code, lines in (("Vermögensaufstellung am " ~ date_from, "start", view.start_lines), ("Vermögensaufstellung am " ~ date_to, "end", view.end_lines)) %}
+      <details class="table-fold" id="statement-{{ code }}">
+        <summary><h2>{{ title }} <small>({{ lines|length }})</small></h2></summary>
+        {% if lines %}
+        <div class="table-scroll">
+        <table class="statement-of-assets">
+          <thead><tr><th>Konto / Depot</th><th>Wertpapier</th><th class="amount">Stück</th><th class="amount">Kurs</th><th>Kursdatum / Quelle</th><th class="amount">Wert ({{ view.currency }})</th><th>Status</th></tr></thead>
+          <tbody>{% for line in lines %}
+            <tr data-status="{{ line.status_code }}">
+              <td><a href="{{ line.account_url }}">{{ line.account }}</a></td>
+              <td>{% if line.instrument %}<a href="{{ line.instrument_url }}">{{ line.instrument }}</a>{% else %}–{% endif %}</td>
+              <td class="amount">{{ line.quantity or "–" }}</td>
+              <td class="amount">{% if line.price %}{{ amt(line.price) }} {{ line.price_currency }}{% else %}–{% endif %}</td>
+              <td>{% if line.price_date %}{{ line.price_date }}{% if line.price_source %}<br><small>{{ line.price_source }}</small>{% endif %}{% else %}–{% endif %}</td>
+              <td class="amount">{{ amt(line.value) }}{% if line.original %}<br><small>{{ line.original.text }} {{ line.original_currency }}</small>{% endif %}</td>
+              <td>{% if line.status_code == "reported" %}{{ line.status }}{% else %}<span class="check-point">{{ line.status }}</span>{% endif %}</td>
+            </tr>{% endfor %}</tbody>
+        </table>
+        </div>
+        {% else %}<p>Keine Bestände zu diesem Stichtag.</p>{% endif %}
+      </details>
+    {% endfor %}
+  {% endif %}
+  <script nonce="{{ csp_nonce() }}">
+  // V10-200: Brücke und Vermögensaufstellung vom Server als Tabulatortext holen und in die Zwischenablage legen.
+  (function () {
+    const button = document.getElementById("performance-copy");
+    const status = document.getElementById("performance-copy-status");
+    if (!button || !navigator.clipboard) { if (button) button.hidden = true; return; }
+    button.addEventListener("click", async function () {
+      try {
+        const response = await fetch(button.dataset.url, {credentials: "same-origin"});
+        if (!response.ok) throw new Error(String(response.status));
+        const text = await response.text();
+        await navigator.clipboard.writeText(text);
+        status.textContent = Math.max(0, text.split(/\r?\n/).filter(Boolean).length - 1) + " Zeilen kopiert.";
+      } catch (error) {
+        status.textContent = "Kopieren fehlgeschlagen (" + error.message + ").";
+      }
+    });
+  })();
+  </script>
+{% endblock %}

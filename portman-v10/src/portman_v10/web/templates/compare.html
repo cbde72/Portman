@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% set active = "imports_page" %}
+{% block title %}Kandidatenvergleich{% endblock %}
+{% block content %}
+  <h1>Kandidatenvergleich</h1>
+  <p class="banner">Importvorschau – noch nicht gebucht</p>
+  <p>{{ differences }} von {{ rows|length }} Angaben unterscheiden sich{% if differences %} (hervorgehoben){% endif %}.
+     {% if job_id %}· <a href="{{ url_for('job_page', job_id=job_id) }}#candidate-{{ left.candidate_id }}">Zur Prüfung</a>{% endif %}</p>
+  <table id="compare-table" class="compare-table">
+    <thead><tr><th>Angabe</th>
+      <th><a href="{{ url_for('job_page', job_id=job_id) }}#candidate-{{ left.candidate_id }}" target="_blank" rel="opener">{{ left.event_number or left.candidate_id }}</a></th>
+      <th><a href="{{ url_for('job_page', job_id=job_id) }}#candidate-{{ right.candidate_id }}" target="_blank" rel="opener">{{ right.event_number or right.candidate_id }}</a></th>
+    </tr></thead>
+    <tbody>
+      {% for row in rows %}
+        <tr{% if row.differs %} class="differs"{% endif %}>
+          <th scope="row">{{ row.label }}{% if row.differs %} <span class="badge badge-warn">verschieden</span>{% endif %}</th>
+          <td><pre class="compare-value">{{ row.left }}</pre></td>
+          <td><pre class="compare-value">{{ row.right }}</pre></td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p><small>Nur Anzeige der Vorschauangaben beider Kandidaten. Ob es sich um eine Dublette handelt, entscheidest du in der Prüfung: beide annehmen, einen ignorieren oder zuordnen.</small></p>
+{% endblock %}

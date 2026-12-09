@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% set active = "transfers_page" %}
+{% block title %}Überträge{% endblock %}
+{% block content %}
+  <div class="page-head">
+  <h1>Überträge zwischen eigenen Konten</h1>
+  {% if page is not none and rows and (bulk_transfer_count or page.truncated) %}
+  <div class="toolbar">
+    <form method="post" action="{{ url_for('confirm_all_transfers') }}" id="confirm-all-transfers"
+          data-confirm="Alle eindeutigen Übertragsvorschläge annehmen? Mehrdeutige (rot markierte) Vorschläge bleiben offen. Die Aktion verknüpft nur Buchungen und bucht keine neuen Geldbewegungen.">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="data_revision" value="{{ page.data_revision }}">
+      <button type="submit" title="Rote, mehrdeutige Vorschläge werden ausgelassen.">Alle Überträge annehmen{% if not page.truncated %} ({{ bulk_transfer_count }}){% endif %}</button>
+    </form>
+  </div>
+  {% endif %}
+  </div>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if confirmed %}<p class="notice" role="status" id="transfer-confirmed">Übertrag verknüpft; beide Buchungen sind jetzt als interner Übertrag eingeordnet.</p>{% endif %}
+  {% if bulk_confirmed is not none %}<p class="notice" role="status" id="transfers-bulk-confirmed">{{ bulk_confirmed }} eindeutige Übertrag{% if bulk_confirmed != 1 %}e{% endif %} angenommen; {{ bulk_skipped or 0 }} mehrdeutige Vorschläge bleiben offen.</p>{% endif %}
+  <p><small>Vorschläge, kein automatischer Abgleich: verschiedene Geldkonten, gleiche Währung, exakt entgegengesetzter Betrag, höchstens {{ max_day_difference }} Tage Abstand. Erst „Verknüpfen“ ordnet beide Buchungen als Übertrag ein.</small></p>
+  {% if cleared_pairs is not none %}<p class="notice" role="status" id="transfers-cleared">{{ cleared_pairs }} Übertragspaar{% if cleared_pairs != 1 %}e{% endif %} aufgehoben; beide Buchungen je Paar sind wieder nicht eingeordnet.</p>{% endif %}
+  {% set confirmations_block %}
+  {% if confirmations is not none %}
+    <details class="section-fold" id="transfer-confirmations">
+      <summary><h2>Bestätigte Überträge <small>{{ confirmations.pair_count or 0 }} Paar{% if confirmations.pair_count != 1 %}e{% endif %}</small></h2></summary>
+      {% if confirmations.pair_count %}
+        <form method="post" action="{{ url_for('clear_all_transfers') }}" id="clear-all-transfers" class="danger-zone"
+              data-confirm="Alle {{ confirmations.pair_count }} bestätigten Übertragspaare aufheben? Die Buchungen bleiben; nur die Verknüpfung und Einordnung wird für beide Seiten entfernt. Andere Einordnungen bleiben unverändert.">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="expected_data_revision" value="{{ confirmations.data_revision }}">
+          <p>{{ confirmations.pair_count }} Übertragspaar{% if confirmations.pair_count != 1 %}e{% endif %} manuell bestätigt.</p>
+          <button type="submit">Alle Bestätigungen aufheben ({{ confirmations.pair_count }})</button>
+          <small>Danach schützen sie eine Rücknahme ihres Imports nicht mehr; verbliebene Buchungen auf der Importseite zurücknehmen.</small>
+        </form>
+      {% else %}
+        <p id="transfer-confirmations-empty">Keine bestätigten Übertragspaare.</p>
+      {% endif %}
+    </details>
+  {% endif %}
+  {% endset %}
+  {% if page is not none %}
+    {% if rows %}
+      {% if page.truncated %}<p class="warning" id="transfers-truncated">Es gibt weitere Vorschläge; nach dem Verknüpfen werden sie nachgeladen.</p>{% endif %}
+      <table id="transfer-suggestions">
+        <thead><tr><th>Ausgang</th><th>Eingang</th><th class="amount">Betrag</th><th>Abstand</th><th></th></tr></thead>
+        <tbody>
+          {% for row in rows %}{% set item = row.suggestion %}
+            <tr id="transfer-{{ item.outflow.event_id }}-{{ item.inflow.event_id }}">
+              <td>{{ item.outflow.effective_date.isoformat() }} · {{ row.outflow_account }}<br><a href="{{ url_for('transaction_detail', event_id=item.outflow.event_id) }}">{{ item.outflow.description }}</a></td>
+              <td>{{ item.inflow.effective_date.isoformat() }} · {{ row.inflow_account }}<br><a href="{{ url_for('transaction_detail', event_id=item.inflow.event_id) }}">{{ item.inflow.description }}</a></td>
+              <td class="amount">{{ item.inflow.amount.text }} {{ item.inflow.currency }}</td>
+              <td>{{ item.day_difference }} Tag{% if item.day_difference != 1 %}e{% endif %}{% if item.ambiguous %}<br><span class="check-point">mehrdeutig: weitere Kandidaten</span>{% endif %}</td>
+              <td>
+                <form method="post" action="{{ url_for('confirm_transfer') }}">
+                  <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+                  <input type="hidden" name="outflow_event_id" value="{{ item.outflow.event_id }}">
+                  <input type="hidden" name="inflow_event_id" value="{{ item.inflow.event_id }}">
+                  <input type="hidden" name="data_revision" value="{{ page.data_revision }}">
+                  <button type="submit" class="secondary" title="Als Übertrag verknüpfen">Verknüpfen</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p id="transfers-empty">Keine offenen Übertragsvorschläge.</p>
+    {% endif %}
+  {% endif %}
+  {{ confirmations_block }}
+{% endblock %}

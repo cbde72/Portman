@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% set active = "accounts_page" %}
+{% block title %}Lieferung buchen · {{ account.name }}{% endblock %}
+{% block content %}
+  <p><a href="{{ url_for('account_detail', account_id=account.account_id) }}#deliveries">← {{ account.name }}</a></p>
+  <h1>Ein-/Auslieferung oder Übertrag buchen</h1>
+  <p>Reine Stückbewegung ohne Geld für das Depot <strong>{{ account.name }}</strong>. In der Performance-Berechnung zählt sie performanceneutral mit Stück × Kurs am Tag. Eine Auslieferung oder ein Übertrag braucht einen bekannten Bestand (Eröffnung oder Report) und verbraucht die ältesten Tranchen zuerst; ein Übertrag übernimmt deren Anschaffungsdatum und -kosten ins Zieldepot.</p>
+  {% if action_error %}<p id="action-error" class="error" role="alert">{{ action_error }}</p>{% endif %}
+  <form id="delivery-form" method="post" action="{{ url_for('record_delivery', account_id=account.account_id) }}">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="delivery_id" value="{{ delivery.delivery_id }}">
+    <input type="hidden" name="expected_data_revision" value="{{ delivery_revision }}">
+    <div class="field"><label for="delivery-kind">Art</label>
+      <select id="delivery-kind" name="kind" required>
+        <option value="">bitte wählen</option>
+        {% for value, label in delivery_kinds %}<option value="{{ value }}"{% if value == delivery.kind %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></div>
+    <div class="field"><label for="delivery-instrument">Wertpapier</label>
+      <select id="delivery-instrument" name="instrument_id" required>
+        <option value="">bitte wählen</option>
+        {% for value, label in instruments %}<option value="{{ value }}"{% if value == delivery.instrument_id %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></div>
+    <div class="field"><label for="delivery-quantity">Stückzahl</label><input id="delivery-quantity" name="quantity" value="{{ delivery.quantity }}" inputmode="decimal" required></div>
+    <div class="field"><label for="delivery-date">Datum</label><input id="delivery-date" type="date" name="effective_date" value="{{ delivery.effective_date }}" required></div>
+    <div class="field"><label for="delivery-target">Zieldepot (nur Übertrag)</label>
+      <select id="delivery-target" name="destination_account_id">
+        <option value="">–</option>
+        {% for value, label in delivery_targets %}<option value="{{ value }}"{% if value == delivery.destination_account_id %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></div>
+    <div class="field"><label for="delivery-acquired">Anschaffungsdatum (nur Einlieferung, optional)</label><input id="delivery-acquired" type="date" name="acquired_on" value="{{ delivery.acquired_on }}"></div>
+    <div class="field"><label for="delivery-cost">Anschaffungskosten gesamt (nur Einlieferung, optional)</label><input id="delivery-cost" name="acquisition_cost" value="{{ delivery.acquisition_cost }}" inputmode="decimal" placeholder="leer = unbekannt"></div>
+    <div class="field"><label for="delivery-cost-currency">Kostenwährung</label><input id="delivery-cost-currency" name="cost_currency" value="{{ delivery.cost_currency or 'EUR' }}" maxlength="3"></div>
+    <div class="field"><label for="delivery-note">Notiz (optional)</label><input id="delivery-note" name="note" value="{{ delivery.note }}" maxlength="500"></div>
+    <button type="submit">Lieferung buchen</button>
+  </form>
+{% endblock %}

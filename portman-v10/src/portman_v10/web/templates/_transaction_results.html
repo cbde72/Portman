@@ -1,0 +1,40 @@
+{# Ergebnisbereich „Buchungen“: Filter per htmx und Nachladen liefern nur diesen Bereich (30.11.2026). #}
+{% from "_ui.html" import instrument_mark, empty_state %}
+{% if partial and total_count is not none %}<small id="transaction-total" hx-swap-oob="true">{{ total_count }} {% if filters.active %}Treffer{% else %}Buchung{% if total_count != 1 %}en{% endif %}{% endif %}</small>{% endif %}
+<div id="transaction-results" class="htmx-swap-region">
+  <p class="toolbar" id="transaction-export">
+    <a href="{{ url_for('export_transactions', format='csv', **filters.query_args) }}" download>Alle Treffer als CSV</a>
+    <button type="button" class="secondary" id="copy-all" data-url="{{ url_for('export_transactions', **filters.query_args) }}">Alle Treffer kopieren</button>
+    <small id="copy-status" role="status"></small>
+    <small>– umfasst alle Seiten des aktuellen Filters, nicht nur die geladenen Zeilen.</small>
+  </p>
+
+  {% if error %}<p class="error" role="alert">{{ error }} <a href="{{ url_for('transactions_page') }}">Neu laden</a></p>{% endif %}
+  {% if rows %}
+    <p>Sortiert nach Buchungsdatum, neueste zuerst.{% if is_continuation %} Fortsetzung – <a href="{{ url_for('transactions_page', **filters.query_args) }}">zum Anfang</a>.{% endif %}</p>
+    <table id="transaction-list">
+      <thead><tr><th>Datum</th><th>Art</th><th>Beschreibung</th><th>Konto/Depot</th><th>Instrument</th><th class="amount">Betrag</th><th>Status</th><th></th></tr></thead>
+      <tbody>
+        {% for row in rows %}
+          <tr{% if not row.active %} class="inactive"{% endif %}>
+            <td>{{ row.date }}</td>
+            <td>{{ row.kind }}</td>
+            <td>{{ row.description }}{% if row.counterparty %}<br><small class="counterparty">{{ row.counterparty }}</small>{% endif %}{% if row.purpose %}<br><small class="purpose">{{ row.purpose }}</small>{% endif %}{% if row.category %}<br><span class="badge badge-neutral category" data-category-source="{{ row.category.source_code }}">{{ row.category.name }}{% if row.category.source_code == "rule" %} · Regel{% endif %}</span>{% endif %}</td>
+            <td>{{ row.accounts|join(", ") }}{% if not row.active %} <small>(deaktiviert)</small>{% endif %}</td>
+            <td>{% for name, logo in row.instruments %}<span class="with-mark">{{ instrument_mark(name, logo) }}{{ name }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
+            <td class="amount{% if row.tone %} amount-{{ row.tone }}{% endif %}">{{ row.amount }}{% if row.quantity %}<br><small>{{ row.quantity }}</small>{% endif %}</td>
+            <td><span class="badge badge-{{ row.status_tone }} status-tip" data-status="{{ row.status_code }}" title="{{ row.status_details.title }}" tabindex="0">{{ row.status }}{% if row.status_details.reasons or row.status_details.notices %} ⓘ{% endif %}</span></td>
+            <td><a href="{{ url_for('transaction_detail', event_id=row.event_id) }}">Details</a></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% if next_cursor %}<p><a id="next-page" data-more-for="transaction-list" href="{{ url_for('transactions_page', cursor=next_cursor, **filters.query_args) }}">Weitere Buchungen</a></p>{% endif %}
+  {% elif not error %}
+    {% if filters.active %}
+      {{ empty_state("Keine Buchungen zu diesen Filtern.", url_for('transactions_page'), "Filter zurücksetzen") }}
+    {% else %}
+      {{ empty_state("Noch keine Buchungen im Testprofil.", url_for('index'), "Beleg importieren") }}
+    {% endif %}
+  {% endif %}
+</div>

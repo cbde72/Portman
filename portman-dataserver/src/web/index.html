@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Portman · Kurse</title>
+  <style>
+    :root { color-scheme: light; --ink:#172620; --muted:#718078; --line:#e6ece8; --paper:#f5f7f4; --card:#fff; --green:#18764b; --shadow:0 16px 42px rgba(27,52,39,.07); }
+    * { box-sizing:border-box; }
+    [hidden] { display:none !important; }
+    body { margin:0; color:var(--ink); background:var(--paper); font:15px/1.5 "Segoe UI",Inter,system-ui,sans-serif; }
+    .shell { max-width:1180px; margin:0 auto; padding:38px 28px 56px; }
+    header { display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:30px; }
+    .eyebrow { color:var(--green); font-size:11px; font-weight:750; letter-spacing:.14em; text-transform:uppercase; }
+    h1 { margin:5px 0 0; font-size:clamp(29px,4vw,40px); letter-spacing:-.045em; line-height:1.1; }
+    .source { color:var(--muted); font-size:13px; padding-top:6px; text-align:right; }
+    .panel,.chart-card { background:var(--card); border:1px solid #e8ede9; border-radius:18px; box-shadow:var(--shadow); }
+    .panel { display:grid; grid-template-columns:minmax(150px,.65fr) minmax(240px,1.3fr) minmax(140px,.6fr) minmax(170px,.7fr) minmax(180px,.8fr); gap:15px; padding:20px; align-items:end; }
+    label { display:block; margin-bottom:7px; color:var(--muted); font-size:12px; font-weight:650; }
+    select { width:100%; height:45px; border:1px solid #dfe7e1; border-radius:10px; background:white; color:var(--ink); padding:0 12px; font:inherit; outline:none; }
+    select:focus { border-color:#69a982; box-shadow:0 0 0 3px #e8f4ec; }
+    .segmented { display:flex; height:45px; padding:4px; background:#f1f4f1; border-radius:10px; }
+    .segmented button { flex:1; border:0; border-radius:7px; background:transparent; color:#64736a; font:650 12px "Segoe UI",sans-serif; cursor:pointer; }
+    .segmented button.active { background:white; color:var(--ink); box-shadow:0 1px 5px #17262018; }
+    .chart-card { margin-top:18px; overflow:hidden; }
+    .chart-head { display:flex; align-items:flex-start; justify-content:space-between; padding:25px 27px 12px; gap:16px; }
+    .instrument-name { font-size:18px; font-weight:690; letter-spacing:-.02em; }
+    .instrument-title { display:flex; align-items:baseline; flex-wrap:wrap; gap:0 9px; }
+    .instrument-date { color:var(--muted); font-size:11px; font-weight:500; letter-spacing:0; white-space:nowrap; }
+    .instrument-meta { color:var(--muted); font-size:12px; margin-top:3px; }
+    .last-price { text-align:right; white-space:nowrap; }
+    .last-price strong { display:block; font-size:25px; letter-spacing:-.04em; font-weight:680; }
+    .last-price span { color:var(--muted); font-size:12px; }
+    .document-actions { display:flex; gap:8px; align-items:center; }
+    .document-link { display:none; width:40px; height:40px; place-items:center; color:var(--green); border:1px solid var(--line); border-radius:11px; background:#fff; }
+    .document-link:hover { background:#edf6f0; border-color:#cfe3d5; }
+    .document-link svg { width:21px; height:21px; }
+    .index-picker { width:min(340px,38%); margin-left:auto; }
+    .chart-legend { display:flex; align-items:center; gap:7px; color:var(--ink); }
+    .legend-item { display:inline-flex; align-items:center; gap:5px; }
+    .legend-dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:#18764b; }
+    .legend-dot.index { background:#3866a8; }
+    .chart-wrap { position:relative; height:390px; padding:4px 20px 14px; }
+    canvas { display:block; width:100%; height:100%; }
+    .tooltip { position:absolute; display:none; pointer-events:none; z-index:2; padding:9px 11px; border:1px solid var(--line); border-radius:9px; background:white; box-shadow:0 5px 20px #17262018; font-size:12px; white-space:nowrap; }
+    .footer { display:flex; justify-content:space-between; gap:12px; border-top:1px solid var(--line); padding:13px 27px; color:var(--muted); font-size:11px; }
+    .notice { margin:18px 4px 0; color:var(--muted); font-size:12px; }
+    .empty { display:grid; min-height:270px; place-content:center; text-align:center; color:var(--muted); padding:30px; }
+    .empty strong { color:var(--ink); font-size:16px; margin-bottom:5px; }
+    @media(max-width:760px) { .shell{padding:25px 15px 40px} header{margin-bottom:20px} .source{max-width:130px} .panel{grid-template-columns:1fr;gap:13px;padding:16px} .chart-head{padding:20px 18px 10px;flex-wrap:wrap} .chart-wrap{height:300px;padding:4px 8px 12px} .footer{padding:12px 18px;flex-wrap:wrap} .index-picker{width:100%;margin-left:0;order:3} .document-actions{gap:5px} }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <div><div class="eyebrow">Portman · Marktdaten</div><h1>Kursverlauf</h1></div>
+      <div class="source"><a href="/install">Installation</a> · <a href="/api/v1/docs">API</a> · <a href="/dividends">Dividenden</a> · <a href="/factsheets">Factsheets</a> · <a href="/holdings">ETF-Positionen</a> · <a href="/holdings/combined">Kombinierte Bestände</a> · <a href="/fundamentals">Kennzahlen</a><br>Kursquelle<br><strong>Hier auswählbar</strong></div>
+    </header>
+    <section class="panel" aria-label="Diagramm-Einstellungen">
+      <div><label for="provider">Kursanbieter</label><select id="provider"><option value="yahoo">Yahoo Finance</option><option value="alpha_vantage">Alpha Vantage</option><option value="eodhd">EODHD</option><option value="leeway">Leeway</option><option value="finnhub">Finnhub</option><option value="sifting">SiftingIO</option><option value="tiingo">Tiingo</option><option value="twelve_data">Twelve Data</option><option value="coingecko">CoinGecko</option><option value="fmp">Financial Modeling Prep</option><option value="marketstack">Marketstack</option><option value="quandl">Quandl / Nasdaq Data Link</option></select></div>
+      <div><label for="security">Wertpapier auswählen</label><select id="security"><option value="">Wertpapiere werden geladen …</option></select></div>
+      <div><label for="frequency">Kursintervall</label><select id="frequency"><option value="daily">Täglich</option><option value="hourly" disabled>Stündlich (Twelve Data)</option><option value="weekly">Wöchentlich</option><option value="monthly">Monatlich</option></select></div>
+      <div><label>Kursdarstellung</label><div class="segmented" id="priceType"><button type="button" class="active" data-value="close">Schlusskurs</button><button type="button" data-value="adjusted">Bereinigt</button></div></div>
+      <div><label for="period">Zeitraum</label><select id="period"><option value="all">Gesamte Historie</option><option value="5y">5 Jahre</option><option value="1y">1 Jahr</option><option value="6m">6 Monate</option><option value="1m">1 Monat</option></select></div>
+    </section>
+    <section class="chart-card">
+      <div class="chart-head"><div><div class="instrument-title"><div class="instrument-name" id="name">Wertpapier auswählen</div><span class="instrument-date" id="latestDate"></span></div><div class="instrument-meta" id="meta">ISIN · Yahoo-Symbol</div></div><div class="index-picker"><label for="indexSelect">Index im Diagramm einblenden</label><select id="indexSelect"><option value="">Kein Indexvergleich</option></select><div class="instrument-meta" id="indexMeta">Bei Auswahl werden beide Reihen ab 0 % verglichen.</div></div><div class="document-actions" aria-label="Wertpapierdokumente"><a class="document-link" id="kidLink" target="_blank" rel="noopener" title="Basisinformationsblatt (KID) öffnen" aria-label="Basisinformationsblatt (KID) öffnen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/><path d="M8 9h1"/></svg></a><a class="document-link" id="factsheetLink" target="_blank" rel="noopener" title="Factsheet öffnen" aria-label="Factsheet öffnen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/><path d="M8 9h1"/></svg></a><div class="last-price"><strong id="last">—</strong><span id="lastDate">Letzter verfügbarer Kurs</span></div></div></div>
+      <div class="chart-wrap" id="chartWrap"><canvas id="chart" aria-label="Kursverlauf"></canvas><div class="tooltip" id="tooltip"></div></div>
+      <div class="footer"><span id="rangeLabel">—</span><span id="countLabel">—</span><span class="chart-legend" id="chartLegend" hidden><span class="legend-item"><i class="legend-dot"></i><span id="stockLegend">Wertpapier</span></span><span class="legend-item"><i class="legend-dot index"></i><span id="indexLegend">Index</span></span></span></div>
+    </section>
+    <p class="notice">Historische Schlusskurse aus dem lokalen Abruf. Bei eingeblendetem Index werden beide Reihen im gewählten Zeitraum auf denselben Startwert von 0 % normiert; Vergleichsindizes können von der ETF-Benchmark abweichen.</p>
+  </main>
+  <script>
+    const select=document.querySelector("#security"), providerSelect=document.querySelector("#provider"), frequency=document.querySelector("#frequency"), period=document.querySelector("#period"), canvas=document.querySelector("#chart"), ctx=canvas.getContext("2d"), wrap=document.querySelector("#chartWrap"), tooltip=document.querySelector("#tooltip"), indexSelect=document.querySelector("#indexSelect");
+    let activePrices=[], selected=null, priceMode="close", points=[], indexRows=[], selectedIndex=null, comparison=null, availableDocs={kids:new Set(),factsheets:new Set()};
+    const formatPrice=(value,currency)=>new Intl.NumberFormat("de-DE",{style:"currency",currency:currency||"EUR",maximumFractionDigits:4}).format(value);
+    const formatDate=value=>new Intl.DateTimeFormat("de-DE",{day:"2-digit",month:"short",year:"numeric",timeZone:"UTC"}).format(new Date(value+"T00:00:00Z"));
+    const pointTime=value=>frequency.value==="hourly"?Date.parse(String(value).replace(" ","T")+(String(value).endsWith("Z")?"":"Z")):Date.parse(String(value).slice(0,10)+"T00:00:00Z");
+    const formatPointDate=value=>frequency.value==="hourly"?new Intl.DateTimeFormat("de-DE",{dateStyle:"short",timeStyle:"short",timeZone:"Europe/Berlin"}).format(new Date(pointTime(value))):formatDate(String(value).slice(0,10));
+    const formatAxisTime=value=>frequency.value==="hourly"?formatPointDate(new Date(value).toISOString()):formatDate(new Date(value).toISOString().slice(0,10));
+    function configureFrequency(){const hourly=frequency.querySelector('option[value="hourly"]');hourly.disabled=providerSelect.value!=="twelve_data";if(hourly.disabled&&frequency.value==="hourly")frequency.value="daily";indexSelect.disabled=frequency.value==="hourly";if(frequency.value==="hourly")document.querySelector("#indexMeta").textContent="Indexvergleich ist für Stundenkurse nicht verfügbar.";}
+    async function loadSecurities(keepIsin=""){
+      const response=await fetch("/api/securities?provider="+encodeURIComponent(providerSelect.value)), securities=await response.json();
+      select.replaceChildren(new Option("Wertpapier auswählen …",""));
+      for(const item of securities){
+        const identifier=item.asset_type==="crypto"?(item.symbol||item.isin):item.isin;
+        const label=item.name+" · "+identifier+(item.quote_count?" · "+item.quote_count.toLocaleString("de-DE")+" Kurse":"");
+        select.add(new Option(label,item.isin));
+      }
+      const selectedIsin=keepIsin&&securities.some(item=>item.isin===keepIsin)?keepIsin:securities[0]?.isin;
+      if(selectedIsin){select.value=selectedIsin;await loadPrices(selectedIsin);}
+      else{select.value="";selected=null;activePrices=[];document.querySelector("#name").textContent="Wertpapier auswählen";document.querySelector("#latestDate").textContent="";document.querySelector("#meta").textContent="ISIN · Anbietersymbol";document.querySelector("#last").textContent="—";document.querySelector("#lastDate").textContent="Letzter verfügbarer Kurs";updateDocumentLinks("");draw();}
+    }
+    function updateDocumentLinks(isin){
+      for(const [type,id] of [["kids","kidLink"],["factsheets","factsheetLink"]]){const link=document.getElementById(id),available=!!isin&&availableDocs[type].has(isin);link.href=available?`/api/v1/${type}/${encodeURIComponent(isin)}.pdf`:"#";link.style.display=available?"grid":"none";link.setAttribute("aria-hidden",String(!available));}
+    }
+    async function loadDocumentAvailability(){
+      const [facts,kids]=await Promise.all([fetch("/api/v1/factsheets").then(r=>r.ok?r.json():{data:[]}),fetch("/api/v1/kids").then(r=>r.ok?r.json():{data:[]})]);
+      availableDocs.factsheets=new Set((facts.data||[]).filter(item=>item.status==="downloaded").map(item=>item.isin));availableDocs.kids=new Set((kids.data||[]).filter(item=>item.status==="downloaded").map(item=>item.isin));updateDocumentLinks(select.value);
+    }
+    async function loadIndexChoices(){
+      const response=await fetch("/api/v1/indices"),data=await response.json();if(!response.ok)throw new Error(data.error||"Indexliste konnte nicht geladen werden.");
+      const rows=(data.indices||[]).filter(item=>item.quote_count>1);indexSelect.replaceChildren(new Option("Kein Indexvergleich",""));
+      for(const item of rows){const related=item.mapping==="related_parent"?" · Vergleichsindex":"";indexSelect.add(new Option(`${item.name}${related} · ${item.quote_count.toLocaleString("de-DE")} Kurse`,item.id));}
+      if(!rows.length)indexSelect.replaceChildren(new Option("Keine Indexhistorien verfügbar",""));
+    }
+    async function loadIndexHistory(id){
+      selectedIndex=null;indexRows=[];comparison=null;if(!id){document.querySelector("#indexMeta").textContent="Bei Auswahl werden beide Reihen ab 0 % verglichen.";draw();return;}
+      document.querySelector("#indexMeta").textContent="Indexhistorie wird geladen …";
+      const all=[];let offset=0,total=Infinity,metadata=null;
+      while(offset<total){const response=await fetch(`/api/v1/indices/${encodeURIComponent(id)}?limit=5000&offset=${offset}`),data=await response.json();if(!response.ok)throw new Error(data.error||"Indexhistorie konnte nicht geladen werden.");const {quotes,pagination,...details}=data;metadata=metadata||details;all.push(...(quotes||[]));total=pagination?.total??all.length;offset+=pagination?.limit||5000;if(!(quotes||[]).length)break;}
+      selectedIndex=metadata;indexRows=all.map(row=>({date:row.date,value:Number(row.adjusted_close??row.close),time:Date.parse(row.date+"T00:00:00Z")})).filter(row=>Number.isFinite(row.value));
+      const choice=indexSelect.options[indexSelect.selectedIndex];document.querySelector("#indexMeta").textContent=(choice?.textContent||id)+" · Vergleich ab 0 %";draw();
+    }
+    async function loadPrices(isin){
+      if(!isin)return;
+      configureFrequency();
+      const response=await fetch("/api/prices?isin="+encodeURIComponent(isin)+"&provider="+encodeURIComponent(providerSelect.value)+"&interval="+encodeURIComponent(frequency.value)), data=await response.json();
+      selected=data; activePrices=data.quotes||[];
+      updateDocumentLinks(isin);
+      const adjustedButton=document.querySelector('#priceType button[data-value="adjusted"]');
+      if(providerSelect.value==="alpha_vantage"&&frequency.value==="daily"){priceMode="close";adjustedButton.hidden=true;}
+      else{adjustedButton.hidden=false;}
+      document.querySelectorAll("#priceType button").forEach(button=>button.classList.toggle("active",button.dataset.value===priceMode));
+      document.querySelector("#name").textContent=data.name||data.isin;
+      const identifierLabel=data.asset_type==="crypto"?"Krypto-Symbol":"ISIN";
+      document.querySelector("#meta").textContent=identifierLabel+" "+data.isin+" · "+(data.provider||"Yahoo Finance")+" · "+(data.symbol||"kein Symbol")+(data.currency?" · "+data.currency:"");
+      const priceIndex=priceMode==="adjusted"?2:1, latest=[...activePrices].reverse().find(row=>row[priceIndex]!=null);
+      const livePrice=data.asset_type==="crypto"?Number(data.live_quote?.price):NaN;
+      const hasLivePrice=Number.isFinite(livePrice)&&livePrice>0;
+      const timestamp=data.live_quote?.timestamp, liveDate=timestamp?new Date(Number(timestamp)*1000):data.live_quote?.datetime?new Date(data.live_quote.datetime):null;
+      const liveLabel=hasLivePrice?"Onlinekurs"+(liveDate&&!Number.isNaN(liveDate.getTime())?" · "+new Intl.DateTimeFormat("de-DE",{dateStyle:"short",timeStyle:"short"}).format(liveDate):""):null;
+      document.querySelector("#latestDate").textContent=latest?"Stand "+formatPointDate(latest[0]):"Kein Kursdatum";
+      document.querySelector("#last").textContent=hasLivePrice?formatPrice(livePrice,data.currency):latest?formatPrice(latest[priceIndex],data.currency):"—";
+      document.querySelector("#lastDate").textContent=hasLivePrice?liveLabel:latest?"Stand "+formatPointDate(latest[0]):"Kein Kurs verfügbar";
+      draw();
+    }
+    function filteredPoints(){
+      const priceIndex=priceMode==="adjusted"?2:1;
+      let rows=activePrices.filter(row=>row[priceIndex]!=null).map(row=>({date:row[0],value:Number(row[priceIndex]),time:pointTime(row[0])}));
+      if(period.value!=="all"&&rows.length){
+        const days={"5y":5*365,"1y":365,"6m":183,"1m":31}[period.value], lastTime=rows[rows.length-1].time;
+        rows=rows.filter(point=>point.time>=lastTime-days*86400000);
+      }
+      return rows;
+    }
+    function comparisonPoints(){
+      if(frequency.value==="hourly"||!selectedIndex||!indexRows.length)return null;
+      const priceIndex=priceMode==="adjusted"?2:1,stock=activePrices.filter(row=>row[priceIndex]!=null).map(row=>({date:row[0],value:Number(row[priceIndex]),time:pointTime(row[0])}));
+      if(!stock.length)return null;
+      const endTime=Math.min(stock[stock.length-1].time,indexRows[indexRows.length-1].time),days={"5y":1825,"1y":365,"6m":183,"1m":31},requestedStart=period.value==="all"?Math.max(stock[0].time,indexRows[0].time):endTime-(days[period.value]||365)*86400000;
+      let stockRows=stock.filter(row=>row.time>=requestedStart&&row.time<=endTime),indexPoints=indexRows.filter(row=>row.time>=requestedStart&&row.time<=endTime);
+      if(!stockRows.length||!indexPoints.length)return null;
+      const startTime=Math.max(stockRows[0].time,indexPoints[0].time);stockRows=stockRows.filter(row=>row.time>=startTime);indexPoints=indexPoints.filter(row=>row.time>=startTime);
+      if(!stockRows.length||!indexPoints.length)return null;
+      const stockBase=stockRows[0].value,indexBase=indexPoints[0].value;
+      return {startTime,endTime,stock:stockRows.map(row=>({...row,value:(row.value/stockBase-1)*100})),index:indexPoints.map(row=>({...row,value:(row.value/indexBase-1)*100}))};
+    }
+    function draw(){
+      comparison=comparisonPoints();points=comparison?comparison.stock:filteredPoints();const overlay=comparison?.index||[];canvas.hidden=points.length===0;document.querySelector(".footer").hidden=points.length===0;document.querySelector("#chartLegend").hidden=!comparison;if(selectedIndex&&activePrices.length&&!comparison&&frequency.value!=="hourly")document.querySelector("#indexMeta").textContent="Keine gemeinsame Kursperiode für Wertpapier und Index.";
+      if(!points.length)return;
+      const rect=canvas.getBoundingClientRect(); if(!rect.width||!rect.height)return;
+      const dpr=window.devicePixelRatio||1; canvas.width=Math.round(rect.width*dpr); canvas.height=Math.round(rect.height*dpr); ctx.setTransform(dpr,0,0,dpr,0,0);
+      const width=rect.width,height=rect.height,pad={top:16,right:72,bottom:34,left:10},graphW=width-pad.left-pad.right,graphH=height-pad.top-pad.bottom;
+      ctx.clearRect(0,0,width,height);
+      const values=[...points,...overlay].map(point=>point.value); let min=Math.min(...values),max=Math.max(...values),spread=max-min||Math.abs(max)*.04||1; min-=spread*.08;max+=spread*.08;
+      const startTime=comparison?.startTime??points[0].time,endTime=comparison?.endTime??points[points.length-1].time,timeSpan=endTime-startTime||1;
+      const y=value=>pad.top+(max-value)/(max-min)*graphH, x=point=>pad.left+(point.time-startTime)/timeSpan*graphW;
+      ctx.font="11px Segoe UI,sans-serif";ctx.textAlign="right";ctx.textBaseline="middle";
+      for(let i=0;i<=4;i++){
+        const value=max-(max-min)*i/4,lineY=pad.top+graphH*i/4;ctx.strokeStyle="#edf1ee";ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(pad.left,lineY);ctx.lineTo(width-pad.right+8,lineY);ctx.stroke();ctx.fillStyle="#718078";ctx.fillText(comparison?`${value>0?"+":""}${value.toFixed(1)} %`:formatPrice(value,selected?.currency),width-7,lineY);
+      }
+      if(!comparison){const gradient=ctx.createLinearGradient(0,pad.top,0,pad.top+graphH);gradient.addColorStop(0,"rgba(24,118,75,.18)");gradient.addColorStop(1,"rgba(24,118,75,0)");ctx.beginPath();points.forEach((point,index)=>index?ctx.lineTo(x(point),y(point.value)):ctx.moveTo(x(point),y(point.value)));ctx.lineTo(x(points[points.length-1]),pad.top+graphH);ctx.lineTo(x(points[0]),pad.top+graphH);ctx.closePath();ctx.fillStyle=gradient;ctx.fill();}
+      const drawLine=(rows,color)=>{ctx.beginPath();rows.forEach((point,index)=>index?ctx.lineTo(x(point),y(point.value)):ctx.moveTo(x(point),y(point.value)));ctx.strokeStyle=color;ctx.lineWidth=2;ctx.lineJoin="round";ctx.lineCap="round";ctx.stroke();};drawLine(points,"#18764b");if(comparison){drawLine(overlay,"#3866a8");document.querySelector("#stockLegend").textContent=selected?.name||selected?.isin||"Wertpapier";document.querySelector("#indexLegend").textContent=selectedIndex?.name||"Index";}
+      ctx.fillStyle="#718078";ctx.textBaseline="top";ctx.textAlign="left";ctx.fillText(formatAxisTime(startTime),pad.left,height-23);ctx.textAlign="right";ctx.fillText(formatAxisTime(endTime),width-pad.right+8,height-23);
+      document.querySelector("#rangeLabel").textContent=formatAxisTime(startTime)+" – "+formatAxisTime(endTime);
+      const intervalLabel={daily:"Tageswerte",hourly:"Stundenwerte",weekly:"Wochenwerte",monthly:"Monatswerte"}[frequency.value];
+      document.querySelector("#countLabel").textContent=comparison?`${points.length.toLocaleString("de-DE")} Wertpapier- und ${overlay.length.toLocaleString("de-DE")} Indexwerte · Start jeweils 0 %`:`${points.length.toLocaleString("de-DE")} ${intervalLabel} · ${priceMode==="adjusted"?"bereinigter Kurs":"Schlusskurs"}`;
+    }
+    function nearestTimePoint(rows,time){let low=0,high=rows.length-1;while(low<high){const middle=Math.floor((low+high)/2);if(rows[middle].time<time)low=middle+1;else high=middle;}if(low>0&&Math.abs(rows[low-1].time-time)<Math.abs(rows[low].time-time))low--;return rows[low];}
+    canvas.addEventListener("mousemove",event=>{
+      if(!points.length)return;const rect=canvas.getBoundingClientRect(),graphLeft=10,graphRight=rect.width-72,ratio=Math.min(1,Math.max(0,(event.clientX-rect.left-graphLeft)/(graphRight-graphLeft)));
+      if(comparison){const time=comparison.startTime+ratio*(comparison.endTime-comparison.startTime),stockPoint=nearestTimePoint(points,time),indexPoint=nearestTimePoint(comparison.index,time);tooltip.textContent=`${formatPointDate(stockPoint.date)}\n${selected?.name||"Wertpapier"}: ${stockPoint.value>=0?"+":""}${stockPoint.value.toFixed(2)} %\n${selectedIndex?.name||"Index"}: ${indexPoint.value>=0?"+":""}${indexPoint.value.toFixed(2)} %`;tooltip.style.whiteSpace="pre-line";}
+      else{const point=points[Math.round(ratio*(points.length-1))];tooltip.innerHTML="<strong>"+formatPrice(point.value,selected?.currency)+"</strong><br>"+formatPointDate(point.date);tooltip.style.whiteSpace="nowrap";}
+      tooltip.style.display="block";tooltip.style.left=Math.min(rect.width-220,Math.max(8,event.clientX-rect.left+12))+"px";tooltip.style.top=Math.max(4,event.clientY-rect.top-64)+"px";
+    });
+    canvas.addEventListener("mouseleave",()=>tooltip.style.display="none");
+    select.addEventListener("change",()=>loadPrices(select.value));period.addEventListener("change",draw);
+    indexSelect.addEventListener("change",()=>loadIndexHistory(indexSelect.value).catch(error=>{document.querySelector("#indexMeta").textContent=error.message;}));
+    frequency.addEventListener("change",()=>loadPrices(select.value));
+    providerSelect.addEventListener("change",()=>{configureFrequency();loadSecurities(select.value);});
+    document.querySelectorAll("#priceType button").forEach(button=>button.addEventListener("click",()=>{
+      document.querySelectorAll("#priceType button").forEach(item=>item.classList.toggle("active",item===button));priceMode=button.dataset.value;if(selected)loadPrices(selected.isin);
+    }));
+    new ResizeObserver(draw).observe(wrap);
+    loadSecurities().catch(error=>{select.replaceChildren(new Option("Fehler beim Laden der Wertpapierliste",""));document.querySelector("#name").textContent=error.message;});
+    loadDocumentAvailability().catch(()=>{});loadIndexChoices().catch(error=>{indexSelect.replaceChildren(new Option(error.message,""));});
+  </script>
+</body>
+</html>

@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% set active = "assignments_page" %}
+{% block title %}Belege{% endblock %}
+{% block content %}
+  <h1>Belege</h1>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if assigned %}<p class="notice" role="status" id="assignment-confirmed">Beleg zugeordnet; die Buchung trägt jetzt den Zweitbeleg samt Details.</p>{% endif %}
+  {% if refreshed is not none %}<p class="notice" role="status" id="assignments-refreshed">Vorschläge aktualisiert: {{ refreshed }} Beleg{% if refreshed != "1" %}e{% endif %} automatisch zugeordnet{% if still_open is not none %}, {{ still_open }} weiterhin offen{% endif %}.</p>{% endif %}
+  {% if released %}<p class="notice" role="status" id="assignment-released">{{ released }} Zuordnung{% if released != "1" %}en{% endif %} aufgelöst; die Belege stehen wieder unter „Offen“, die Buchungen aus dem Finanzreport bleiben unverändert.</p>{% endif %}
+  {% if retained %}<div class="warning" role="alert" id="assignment-retained"><p>Nicht aufgelöst (abhängige Daten):</p><ul>{% for name, reason in retained %}<li>{{ name }}: {{ reason }}</li>{% endfor %}</ul></div>{% endif %}
+  {% if dismissed %}<p class="notice" role="status" id="assignment-dismissed">Beleg verworfen; er bleibt im Import erhalten und erzeugt keine Buchung.</p>{% endif %}
+  <p>Wertpapierabrechnungen, Ertrags- und Dividendengutschriften sowie Steuermitteilungen ohne sicheren Treffer beim Import werden hier zugeordnet. Die Buchung stammt aus dem Finanzreport; der Beleg ergänzt sie als Zweitbeleg (Stück, Steuer- und Gebührendetails, Wertpapier). Vorschläge sind Buchungen mit gleichem Konto, gleicher Währung und gleichem Betrag am selben Tag (exakt) oder bis zu drei Tage daneben (nahe); Steuermitteilungen schlagen passende Ertragsbuchungen vor. Verknüpft wird erst mit „Zuordnen“.</p>
+  <form method="post" action="{{ url_for('refresh_assignments_route') }}" id="refresh-assignments">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Vorschläge aktualisieren</button>
+    <small>sucht für alle offenen Belege erneut nach Buchungen und ordnet eindeutige Treffer automatisch zu</small>
+  </form>
+  <p class="filter-bar">
+    {% for value, label in (("open", "Offen"), ("auto", "Auto Zuordnung"), ("assigned", "Zugeordnet"), ("dismissed", "Verworfen")) %}
+      {% if value == status %}<strong>{{ label }}</strong>{% else %}<a href="{{ url_for('assignments_page', status=value) }}">{{ label }}</a>{% endif %}{% if not loop.last %} · {% endif %}
+    {% endfor %}
+  </p>
+  {% if page is not none %}
+    {% if page.truncated %}<p class="warning" id="assignments-truncated">Es gibt weitere Belege; nach dem Zuordnen werden sie nachgeladen.</p>{% endif %}
+    {% if rows %}
+      {% set releasing = status in ("auto", "assigned") %}
+      {% if releasing %}
+      <form method="post" action="{{ url_for('release_assignments_route') }}" id="release-assignments">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="data_revision" value="{{ page.data_revision }}">
+        <input type="hidden" name="tab" value="{{ status }}">
+        {% if status == "auto" %}<p>Hier stehen Belege, die beim Import oder durch die Zuordnungsautomatik verknüpft wurden; „Zugeordnet“ enthält die im Fenster ausdrücklich zugeordneten.</p>{% endif %}
+        <p>Auflösen nimmt nur die Ergänzungen des Belegs zurück (Stück, Tranche, Steuer- und Gebührendetails, Wertpapierbezug). Die Buchung aus dem Finanzreport bleibt; der Beleg steht danach wieder unter „Offen“ und kann neu zugeordnet werden.</p>
+        <p>
+          <button type="submit" name="mode" value="selected" id="release-selected" data-confirm-button="Ausgewählte Zuordnungen auflösen? Die Belege werden wieder offen; die Buchungen bleiben.">Gewählte Zuordnungen auflösen</button>
+          <button type="submit" name="mode" value="all" id="release-all" class="secondary" data-confirm-button="Alle {{ rows|length }}{% if page.truncated %}+{% endif %} {% if status == "auto" %}automatischen {% endif %}Zuordnungen auflösen? Alle diese Belege werden wieder offen; die Buchungen bleiben.">Alle {% if status == "auto" %}automatischen {% endif %}Zuordnungen auflösen</button>
+        </p>
+      {% endif %}
+      <table id="document-assignments">
+        <thead><tr>{% if releasing %}<th><span class="visually-hidden">Auswahl</span></th>{% endif %}<th>Beleg</th><th>Art</th><th>Datum</th><th class="amount">Betrag</th><th>Konto</th><th>Wertpapier</th><th>Vorschläge</th><th></th></tr></thead>
+        <tbody>
+          {% for row in rows %}{% set item = row.assignment %}
+            <tr id="assignment-{{ item.assignment_id }}">
+              {% if releasing %}<td><input type="checkbox" name="assignment_id" value="{{ item.assignment_id }}" aria-label="{{ item.document_name }} auswählen"></td>{% endif %}
+              <td><a href="{{ url_for('open_document', document_id=item.document_id) }}">{{ item.document_name }}</a><br><small><a href="{{ url_for('job_by_import', import_id=item.import_id) }}">Import</a></small></td>
+              <td>{{ row.kind_label }}</td>
+              <td>{{ item.booking_date.isoformat() if item.booking_date else "unbekannt" }}</td>
+              <td class="amount">{% if item.amount %}{{ item.amount.text }} {{ item.currency }}{% else %}–{% endif %}</td>
+              <td>{{ row.account }}</td>
+              <td>{% if item.instrument_id %}<a href="{{ url_for('instrument_detail', instrument_id=item.instrument_id) }}">{{ item.security_name or item.instrument_id }}</a>{% else %}{{ item.security_name or "–" }}{% endif %}</td>
+              <td>
+                {% if item.status == "open" %}
+                  {% set manual_only = item.suggestions and item.suggestions|selectattr("match", "equalto", "manual")|list|length == item.suggestions|length %}
+                  {% if manual_only %}
+                    <p class="hint" id="manual-hint-{{ item.assignment_id }}">Keine eindeutige automatische Zuordnung (Wertpapier, Tag und Betrag passen nicht eindeutig). Buchung bitte ausdrücklich wählen; der Kern prüft die Zuordnung.</p>
+                  {% endif %}
+                  {% if item.suggestions %}
+                    <form method="post" action="{{ url_for('assign_document_route') }}" id="assign-{{ item.assignment_id }}">
+                      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+                      <input type="hidden" name="assignment_id" value="{{ item.assignment_id }}">
+                      <input type="hidden" name="expected_revision" value="{{ item.revision }}">
+                      {% for suggestion in item.suggestions %}
+                        <label class="suggestion">
+                          <input type="radio" name="event_id" value="{{ suggestion.event_id }}" {% if loop.first and suggestion.match != "manual" %}checked{% endif %} required>
+                          {{ suggestion.booking_date.isoformat() if suggestion.booking_date else "?" }} ·
+                          {% if suggestion.amount %}{{ suggestion.amount.text }} {{ suggestion.currency }}{% endif %} ·
+                          <a href="{{ url_for('transaction_detail', event_id=suggestion.event_id) }}">{{ suggestion.description or suggestion.kind }}</a>
+                          <span class="check-point">{{ {"exact": "exakt", "text": "Buchungstext", "nearby": "nahe", "tax": "Ertrag", "manual": "manuell wählen"}[suggestion.match] }}</span>
+                        </label><br>
+                      {% endfor %}
+                      <button type="submit">Zuordnen</button>
+                    </form>
+                  {% else %}
+                    <span id="no-suggestion-{{ item.assignment_id }}">Keine Buchung im Zeitraum gefunden; ggf. zuerst den Finanzreport des Zeitraums importieren.</span>
+                  {% endif %}
+                {% elif item.status == "assigned" and item.assigned_event_id %}
+                  <a href="{{ url_for('transaction_detail', event_id=item.assigned_event_id) }}">zugeordnete Buchung</a>
+                {% else %}
+                  –
+                {% endif %}
+              </td>
+              <td>
+                {% if item.status == "open" %}
+                  <form method="post" action="{{ url_for('dismiss_document_route') }}" data-confirm="Beleg verwerfen? Er bleibt im Import erhalten, erzeugt aber keine Buchung und wird nicht mehr vorgeschlagen.">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+                    <input type="hidden" name="assignment_id" value="{{ item.assignment_id }}">
+                    <input type="hidden" name="expected_revision" value="{{ item.revision }}">
+                    <button type="submit" class="secondary">Verwerfen</button>
+                  </form>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% if releasing %}</form>{% endif %}
+    {% else %}
+      <p id="assignments-empty">Keine {{ {"open": "offenen", "auto": "automatisch zugeordneten", "assigned": "manuell zugeordneten", "dismissed": "verworfenen"}[status] }} Belege.</p>
+    {% endif %}
+  {% endif %}
+{% endblock %}

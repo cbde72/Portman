@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% set active = "realized_gains_page" %}
+{% macro amt(value) %}{% if value %}<span class="amount-{{ value.tone }}"{% if value.title %} title="{{ value.title }}"{% endif %}>{{ value.text }}</span>{% else %}<span class="muted">unbekannt</span>{% endif %}{% endmacro %}
+{% block title %}Realisierte Gewinne{% endblock %}
+{% block content %}
+  <h1>Realisierte Gewinne{% if year %} {{ year }}{% endif %}</h1>
+  {% if years %}<p class="toolbar mode-switch" id="realized-years">Jahr: <a href="{{ all_years_url }}"{% if not year %} aria-current="page"{% endif %}>alle</a>{% for item in years %} · <a href="{{ item.url }}"{% if item.active %} aria-current="page"{% endif %}>{{ item.label }}</a>{% endfor %}</p>{% endif %}
+  <form method="get" action="{{ url_for('realized_gains_page') }}" id="realized-form">
+    {% if year %}<input type="hidden" name="year" value="{{ year }}">{% endif %}
+    <details class="table-fold" id="realized-accounts"{% if selected %} open{% endif %}>
+      <summary><span class="table-fold-title">Depots {% if selected %}({{ selected|length }} gewählt){% else %}(alle){% endif %}</span></summary>
+      {% for option in account_options %}<label><input type="checkbox" name="account" value="{{ option.id }}"{% if option.id in selected %} checked{% endif %}> {{ option.name }}</label><br>{% endfor %}
+      <button type="submit" class="secondary">Mit dieser Auswahl anzeigen</button>
+    </details>
+  </form>
+  {% if error %}<p class="error" role="alert" id="realized-error">{{ error }}</p>{% endif %}
+
+  {% if view %}
+    {% if view.totals %}
+    <table id="realized-totals">
+      <thead><tr><th>Währung</th><th class="amount">Erlös</th><th class="amount">Einstand</th><th class="amount">Gewinne</th><th class="amount">Verluste</th><th class="amount">Saldo</th><th class="amount">Verkäufe</th><th>Nicht enthalten</th></tr></thead>
+      <tbody>{% for total in view.totals %}
+        <tr><td>{{ total.currency }}</td>
+          {% if total.count %}<td class="amount">{{ amt(total.proceeds) }}</td><td class="amount">{{ amt(total.cost) }}</td>
+          <td class="amount">{{ amt(total.gains) }}</td><td class="amount">{{ amt(total.losses) }}</td><td class="amount"><strong>{{ amt(total.result) }}</strong></td>
+          {% else %}<td class="amount muted" colspan="5">kein Verkauf mit bekanntem Ergebnis</td>{% endif %}
+          <td class="amount">{{ total.count }}</td><td>{% if total.excluded %}<span class="check-point">{{ total.excluded }} {{ "Verkauf" if total.excluded == 1 else "Verkäufe" }} mit unsicherem oder unbekanntem Ergebnis</span>{% else %}–{% endif %}</td></tr>
+      {% endfor %}</tbody>
+    </table>
+    {% endif %}
+
+    {% if view.rows %}
+    <table id="realized-list">
+      <thead><tr><th>Datum</th><th>Depot</th><th>Wertpapier</th><th class="amount">Stück</th><th class="amount">Gutschrift</th><th class="amount">Steuern</th>
+        <th class="amount">Erlös</th><th class="amount">Einstand (FIFO)</th><th class="amount">Ergebnis</th><th>Hinweis</th></tr></thead>
+      <tbody>{% for row in view.rows %}
+        <tr>
+          <td><a href="{{ row.event_url }}">{{ row.date }}</a></td>
+          <td><a href="{{ row.account_url }}">{{ row.account }}</a></td>
+          <td><a href="{{ row.instrument_url }}">{{ row.instrument }}</a></td>
+          <td class="amount">{{ row.quantity }}</td>
+          <td class="amount">{{ amt(row.credited) }}</td>
+          <td class="amount">{{ amt(row.taxes) }}</td>
+          <td class="amount">{{ amt(row.proceeds) }}</td>
+          <td class="amount">{% if row.lots %}<details><summary>{{ amt(row.cost) }}</summary>
+            <table class="realized-lots"><thead><tr><th>Kaufposten vom</th><th class="amount">Stück</th><th class="amount">Einstand</th></tr></thead>
+              <tbody>{% for lot in row.lots %}<tr><td>{{ lot.acquired_on }}</td><td class="amount">{{ lot.quantity }}</td><td class="amount">{{ amt(lot.cost) }} {{ lot.currency }}</td></tr>{% endfor %}</tbody></table>
+            {% if row.purchase_fees %}<small>davon Kaufgebühren {{ amt(row.purchase_fees) }}</small>{% endif %}
+          </details>{% else %}{{ amt(row.cost) }}{% endif %}</td>
+          <td class="amount">{% if row.uncertain %}<span title="unsicher">({{ amt(row.result) }})</span>{% else %}{{ amt(row.result) }}{% endif %}</td>
+          <td>{% if row.status %}<span class="check-point">{{ row.status }}</span> {% endif %}{% if row.reason %}<small>{{ row.reason }}</small>{% endif %}
+            {% if row.delivery_url %}<br><a href="{{ row.delivery_url }}">Einlieferung mit Einstand erfassen</a>{% endif %}</td>
+        </tr>
+      {% endfor %}</tbody>
+    </table>
+    {% else %}
+      <p id="realized-empty">Keine Verkäufe{% if year %} im Jahr {{ year }}{% endif %}.</p>
+    {% endif %}
+    <p><small>Erlös = Gutschrift + einbehaltene Steuern (Kurswert abzüglich Verkaufskosten). Einstand = belegte Anschaffungskosten der Kaufposten nach FIFO je Depot, einschließlich Kaufgebühren.
+      Ergebnis = Erlös − Einstand, vor Steuern und ohne Teilfreistellung. <strong>Unsicher</strong>: Kaufposten und Bestand laut Buchungen passen am Verkaufstag nicht zusammen oder der Steuerabzug ist nicht erfasst; das Ergebnis steht in Klammern und zählt nicht zur Summe.
+      <strong>Unbekannt</strong>: Kaufposten fehlen oder haben keinen Einstand – Kaufabrechnung importieren oder Einlieferung mit Einstand erfassen. Datenrevision {{ view.data_revision }}.</small></p>
+  {% endif %}
+{% endblock %}

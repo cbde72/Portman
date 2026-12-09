@@ -1,0 +1,439 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon %}
+{% set active = "index" %}
+{% block title %}Import{% endblock %}
+{% block content %}
+  <h1>Import</h1>
+  <p class="banner">Importvorschau – noch nicht gebucht</p>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  <h2>PDFs zur Prüfung auswählen</h2>
+  <form id="upload-form" action="{{ url_for('upload_import') }}" method="post" enctype="multipart/form-data"
+        data-documents-url="{{ url_for('stage_document') }}" data-batch-url="{{ url_for('start_batch_import') }}" data-max-files="{{ max_batch_files or 200 }}">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <div id="drop-zone" class="drop-zone" role="button" tabindex="0" hidden aria-describedby="upload-status">
+      {{ icon("upload") }}
+      <span><strong>PDFs oder einen Ordner hierher ziehen</strong></span>
+      <span>oder klicken, um Dateien auszuwählen</span>
+    </div>
+    <div class="field"><label for="pdf">PDF-Dateien oder Depotübersichten von ING/comdirect (.csv; je max. 50 MiB, mehrere möglich)</label>
+      <input id="pdf" name="pdf" type="file" accept="application/pdf,.pdf,text/csv,.csv" multiple required></div>
+    <div class="field"><label for="pdf-password">Kennwort für geschützte PDFs <small>(optional; gilt für alle ausgewählten Dateien, nur im Arbeitsspeicher)</small></label>
+      <input id="pdf-password" name="pdf_password" type="password" autocomplete="off"></div>
+    <div class="field folder-choice" hidden><label for="pdf-folder">Ordner hinzufügen (mehrfach möglich; jeder Ordner wird ein eigener Import)</label>
+      <input id="pdf-folder" type="file" webkitdirectory multiple>
+      <button type="button" id="clear-selection" class="secondary" hidden>Auswahl leeren</button></div>
+    <button id="upload-submit" type="submit">{{ icon("upload") }}Importvorschau starten</button>
+    <label class="inline-check" for="table-preview"><input id="table-preview" type="checkbox" name="table_preview" value="1"> Tabellen-Vorschau <small>(Buchungen tabellarisch in neuem Fenster)</small></label>
+  </form>
+  <p id="upload-status" class="upload-status" role="status" aria-live="polite">Keine Datei ausgewählt.</p>
+  <progress id="upload-progress" max="1" value="0" hidden></progress>
+  <ol id="upload-list" class="upload-list"></ol>
+  <ul id="import-results" class="upload-list" hidden></ul>
+  <p>Mehrere PDFs ergeben <strong>einen gemeinsamen Import</strong>: eine Vorschau mit allen Kandidaten, eine Übernahme, gemeinsam rücknehmbar. Einzelne Belege lassen sich in der Vorschau ignorieren. Die Dateien werden in das getrennte lokale Testprofil kopiert; es werden keine Buchungen übernommen.</p>
+{% endblock %}
+{% block scripts %}
+  <script nonce="{{ csp_nonce() }}">
+    (() => {
+      const form = document.getElementById('upload-form');
+      const pdfPassword = document.getElementById('pdf-password');
+      const fileInput = document.getElementById('pdf');
+      const folderInput = document.getElementById('pdf-folder');
+      const submit = document.getElementById('upload-submit');
+      const tableChoice = document.getElementById('table-preview');
+      let tableWindow = null;
+      // Das Fenster muss direkt beim Klick geöffnet werden, sonst blockiert der Browser es als Popup.
+      function openTableWindow() {
+        if (!tableChoice.checked) return;
+        tableWindow = window.open('', 'portman-import-table');
+        try {
+          if (tableWindow && tableWindow.location.href === 'about:blank') {
+            tableWindow.document.title = 'Tabellen-Vorschau · Portman V10';
+            tableWindow.document.body.textContent = 'Tabellen-Vorschau wird vorbereitet … Dateien werden hochgeladen.';
+          }
+        } catch (_) {}
+      }
+      function closeTableWindow() {
+        if (tableWindow && !tableWindow.closed) tableWindow.close();
+        tableWindow = null;
+      }
+      const status = document.getElementById('upload-status');
+      const progress = document.getElementById('upload-progress');
+      const list = document.getElementById('upload-list');
+      const token = form.elements._csrf_token.value;
+      let files = [];
+      let items = [];
+      let stored = [];
+      // V10-130: relativer Ordner je Datei (Ordnerauswahl/Ziehen); der Browser kennt keinen absoluten Pfad.
+      const fileFolders = new WeakMap();
+      const documentFolders = new Map();
+      // Name der hochgeladenen Datei je Dokument: die Auswahlseite „bereits importiert“ zeigt ihn neben dem gespeicherten Namen.
+      const documentNames = new Map();
+      const folderOf = (path) => { const cut = (path || '').replace(/^\/+/, '').lastIndexOf('/'); return cut > 0 ? path.replace(/^\/+/, '').slice(0, cut) : ''; };
+      let uploading = false;
+
+      // Ordnerauswahl gibt es nur mit JavaScript; ohne bleibt die normale Mehrfachauswahl.
+      folderInput.closest('.folder-choice').hidden = false;
+
+      const label = (count) => (count === 1 ? '1 Datei' : `${count} Dateien`);
+      const setStatus = (text, isError = false) => {
+        status.textContent = text;
+        status.className = isError ? 'upload-status error' : 'upload-status';
+      };
+      const setItem = (item, text, state) => {
+        item.textContent = text;
+        item.dataset.state = state;
+      };
+      const alertText = (html) => {
+        try {
+          const detail = new DOMParser().parseFromString(html, 'text/html').querySelector('[role="alert"]');
+          return detail && detail.textContent.trim() ? detail.textContent.trim() : null;
+        } catch (_) { return null; }
+      };
+
+      // Auswahl sammelt Gruppen: jede Ordnerauswahl bzw. jedes Ablegen/Datei-Auswählen ist eine Gruppe (= eigener Import).
+      let groups = [];
+      const seen = new Set();
+      const clearButton = document.getElementById('clear-selection');
+      const results = document.getElementById('import-results');
+      const keyOf = (file) => `${fileFolders.get(file) || folderOf(file.webkitRelativePath)}/${file.name}/${file.size}/${file.lastModified}`;
+
+      function render() {
+        files = groups.flatMap((group) => group.files);
+        items = [];
+        const nodes = groups.map((group, index) => {
+          const node = document.createElement('li');
+          node.className = 'upload-group';
+          const head = document.createElement('div');
+          head.textContent = `${group.label} – ${label(group.files.length)} `;
+          const remove = document.createElement('button');
+          remove.type = 'button';
+          remove.className = 'secondary';
+          remove.textContent = 'Entfernen';
+          remove.addEventListener('click', () => {
+            if (uploading) return;
+            for (const file of group.files) seen.delete(keyOf(file));
+            groups.splice(index, 1);
+            render();
+          });
+          head.append(remove);
+          const inner = document.createElement('ol');
+          for (const file of group.files) {
+            const item = document.createElement('li');
+            setItem(item, `${file.name} – wartet`, 'waiting');
+            items.push(item);
+            inner.append(item);
+          }
+          const details = document.createElement('details');
+          const summary = document.createElement('summary');
+          summary.textContent = 'Dateien anzeigen';
+          details.append(summary, inner);
+          node.append(head, details);
+          return node;
+        });
+        list.replaceChildren(...nodes);
+        clearButton.hidden = !groups.length;
+        progress.hidden = true;
+        document.getElementById('start-partial')?.remove();
+        if (!files.length) {
+          setStatus('Keine Datei ausgewählt.');
+          return;
+        }
+        const many = groups.length > 1 ? ` in ${groups.length} Gruppen – jede Gruppe wird ein eigener Import` : '';
+        setStatus(`${files.length === 1 ? files[0].name : label(files.length)}${many} – bereit zum Hochladen. Weitere Ordner können hinzugefügt werden.`);
+      }
+
+      function choose(selected, groupLabel) {
+        const all = [...selected];
+        const pdfs = all.filter((file) => /\.(pdf|csv)$/.test(file.name.toLowerCase()));
+        const fresh = pdfs.filter((file) => !seen.has(keyOf(file)));
+        for (const file of fresh) seen.add(keyOf(file));
+        if (fresh.length) groups.push({ label: groupLabel || 'Einzeldateien', files: fresh });
+        render();
+        const skipped = all.length - pdfs.length;
+        const doubled = pdfs.length - fresh.length;
+        const notes = [skipped ? `${skipped} andere Datei${skipped === 1 ? '' : 'en'} übersprungen` : '',
+                       doubled ? `${doubled} bereits ausgewählt` : ''].filter(Boolean).join(', ');
+        if (notes) setStatus(`${status.textContent} (${notes}.)`, !files.length);
+      }
+      const topFolder = (selected) => {
+        const path = [...selected].map((file) => file.webkitRelativePath || '').find(Boolean) || '';
+        return path.includes('/') ? path.split('/')[0] : '';
+      };
+      clearButton.addEventListener('click', () => {
+        if (uploading) return;
+        groups = [];
+        seen.clear();
+        render();
+      });
+
+      // Mit JavaScript sammelt die Seite selbst; die Felder dienen nur zum Hinzufügen.
+      fileInput.required = false;
+      fileInput.addEventListener('change', () => {
+        choose(fileInput.files || [], 'Einzeldateien');
+        fileInput.value = '';
+      });
+      folderInput.addEventListener('change', () => {
+        choose(folderInput.files || [], `Ordner ${topFolder(folderInput.files || []) || 'ohne Namen'}`);
+        folderInput.value = '';
+      });
+
+      // Ziehen und Ablegen: Dateien und ganze Ordner; ohne JavaScript bleibt die normale Auswahl.
+      const zone = document.getElementById('drop-zone');
+      zone.hidden = false;
+      zone.addEventListener('click', () => fileInput.click());
+      zone.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); fileInput.click(); }
+      });
+      async function droppedFiles(transfer) {
+        // Einträge müssen synchron im drop-Ereignis gelesen werden.
+        const entries = [...(transfer.items || [])].map((item) => item.webkitGetAsEntry && item.webkitGetAsEntry()).filter(Boolean);
+        if (!entries.length) return [...transfer.files];
+        const found = [];
+        async function walk(entry) {
+          if (entry.isFile) {
+            const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+            fileFolders.set(file, folderOf(entry.fullPath));
+            found.push(file);
+          } else if (entry.isDirectory) {
+            const reader = entry.createReader();
+            let batch;
+            do {
+              batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+              for (const child of batch) await walk(child);
+            } while (batch.length);
+          }
+        }
+        for (const entry of entries) await walk(entry);
+        return found;
+      }
+      for (const type of ['dragenter', 'dragover']) {
+        zone.addEventListener(type, (event) => { event.preventDefault(); zone.classList.add('is-dragover'); });
+      }
+      zone.addEventListener('dragleave', (event) => {
+        if (!zone.contains(event.relatedTarget)) zone.classList.remove('is-dragover');
+      });
+      zone.addEventListener('drop', async (event) => {
+        event.preventDefault();
+        zone.classList.remove('is-dragover');
+        if (uploading) return;
+        const pending = droppedFiles(event.dataTransfer);
+        setStatus('Abgelegte Dateien werden gelesen …');
+        try {
+          const dropped = await pending;
+          const names = [...new Set(dropped.map((file) => (fileFolders.get(file) || '').split('/')[0]).filter(Boolean))];
+          choose(dropped, names.length ? `Ordner ${names.join(', ')}` : 'Abgelegte Dateien');
+        } catch (_) {
+          setStatus('Abgelegte Dateien konnten nicht gelesen werden. Bitte über die Auswahl hinzufügen.', true);
+        }
+      });
+      // Daneben fallengelassene Dateien nicht im Browser öffnen (Seite bliebe sonst verlassen).
+      for (const type of ['dragover', 'drop']) {
+        document.addEventListener(type, (event) => { if (!zone.contains(event.target)) event.preventDefault(); });
+      }
+
+      // Jede Datei einzeln ablegen: Fortschritt und Fehler je Datei, keine Gesamtgrenze pro Anfrage.
+      function uploadOne(file, item) {
+        return new Promise((resolve) => {
+          const data = new FormData();
+          data.append('_csrf_token', token);
+          data.append('pdf', file, file.name);
+          if (pdfPassword.value) data.append('pdf_password', pdfPassword.value);
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', form.dataset.documentsUrl);
+          setItem(item, `${file.name} wird hochgeladen …`, 'uploading');
+          xhr.upload.onprogress = (event) => {
+            if (event.lengthComputable) setItem(item, `${file.name} wird hochgeladen … ${Math.round(event.loaded * 100 / event.total)} %`, 'uploading');
+          };
+          xhr.onload = () => {
+            let body = null;
+            try { body = JSON.parse(xhr.responseText); } catch (_) { /* HTML-Fehlerseite */ }
+            if (xhr.status >= 200 && xhr.status < 300 && body && body.document_id) {
+              setItem(item, `${file.name} – gespeichert${body.already_stored ? ' (identische Datei war bereits abgelegt)' : ''}`, 'stored');
+              documentNames.set(body.document_id, file.name);
+              resolve(body.document_id);
+              return;
+            }
+            const message = (body && body.error) || alertText(xhr.responseText) || `Upload fehlgeschlagen (HTTP ${xhr.status}).`;
+            setItem(item, `${file.name}: ${message}`, 'failed');
+            resolve(null);
+          };
+          xhr.onerror = () => { setItem(item, `${file.name}: Netzwerkfehler beim Upload.`, 'failed'); resolve(null); };
+          xhr.onabort = () => { setItem(item, `${file.name}: Upload abgebrochen.`, 'failed'); resolve(null); };
+          xhr.send(data);
+        });
+      }
+
+      async function requestImport(documentIds) {
+        const body = new URLSearchParams({ _csrf_token: token });
+        for (const id of documentIds) {
+          body.append('document_id', id);
+          if (documentFolders.has(id)) body.append('folder_of', `${id}|${documentFolders.get(id)}`);
+          if (documentNames.has(id)) body.append('upload_name', `${id}|${documentNames.get(id)}`);
+        }
+        try {
+          const response = await fetch(form.dataset.batchUrl, { method: 'POST', body, credentials: 'same-origin' });
+          if (response.ok && new URL(response.url).pathname.startsWith('/jobs/')) return { url: new URL(response.url).pathname };
+          const text = await response.text();
+          if (response.ok && text.includes('id="duplicate-choice"')) {
+            return { error: 'enthält bereits importierte Belege – diese Gruppe einzeln importieren, um „Überspringen“ oder „Überschreiben“ zu wählen' };
+          }
+          return { error: alertText(text) || `Import nicht gestartet (HTTP ${response.status})` };
+        } catch (_) {
+          return { error: 'Netzwerkfehler beim Starten des Imports' };
+        }
+      }
+
+      async function importGroups(maxFiles) {
+        // Jede Gruppe (Ordner) ein eigener Import; große Gruppen in Teile zu höchstens maxFiles Dateien.
+        uploading = true;
+        submit.disabled = true;
+        clearButton.disabled = true;
+        progress.hidden = false;
+        progress.max = files.length;
+        progress.value = 0;
+        results.hidden = false;
+        results.replaceChildren();
+        let done = 0;
+        let started = 0;
+        for (const group of groups) {
+          const chunks = [];
+          for (let start = 0; start < group.files.length; start += maxFiles) chunks.push(group.files.slice(start, start + maxFiles));
+          for (const [part, chunk] of chunks.entries()) {
+            const name = chunks.length > 1 ? `${group.label} (Teil ${part + 1} von ${chunks.length})` : group.label;
+            const ids = [];
+            for (const file of chunk) {
+              setStatus(`${name}: ${file.name} wird hochgeladen … (${done + 1} von ${files.length})`);
+              const documentId = await uploadOne(file, items[done]);
+              if (documentId) {
+                ids.push(documentId);
+                const folder = fileFolders.get(file) || folderOf(file.webkitRelativePath);
+                if (folder) documentFolders.set(documentId, folder);
+              }
+              done += 1;
+              progress.value = done;
+            }
+            const entry = document.createElement('li');
+            if (!ids.length) {
+              setItem(entry, `${name}: keine Datei gespeichert – kein Import gestartet.`, 'failed');
+            } else {
+              setStatus(`${name}: Importvorschau wird erstellt …`);
+              const result = await requestImport(ids);
+              if (result.url) {
+                started += 1;
+                const link = document.createElement('a');
+                link.href = result.url;
+                link.textContent = `${name}: Import mit ${label(ids.length)} gestartet – öffnen`;
+                entry.append(link);
+                entry.dataset.state = 'stored';
+              } else {
+                setItem(entry, `${name}: ${result.error}.`, 'failed');
+              }
+            }
+            results.append(entry);
+          }
+        }
+        uploading = false;
+        submit.disabled = false;
+        clearButton.disabled = false;
+        pdfPassword.value = '';
+        setStatus(`${started} Import${started === 1 ? '' : 'e'} gestartet. Prüfen und übernehmen unter „Importe“; Links siehe unten.`, started === 0);
+      }
+
+      async function startImport(documentIds) {
+        setStatus(`${label(documentIds.length)} hochgeladen. Importvorschau wird erstellt …`);
+        const body = new URLSearchParams({ _csrf_token: token });
+        for (const id of documentIds) {
+          body.append('document_id', id);
+          if (documentFolders.has(id)) body.append('folder_of', `${id}|${documentFolders.get(id)}`);
+          if (documentNames.has(id)) body.append('upload_name', `${id}|${documentNames.get(id)}`);
+        }
+        if (tableChoice.checked) body.append('table_preview', '1');
+        try {
+          const response = await fetch(form.dataset.batchUrl, { method: 'POST', body, credentials: 'same-origin' });
+          if (response.ok && new URL(response.url).pathname.startsWith('/jobs/')) {
+            const jobUrl = new URL(response.url);
+            if (tableChoice.checked) {
+              if (tableWindow && !tableWindow.closed) tableWindow.location.assign(`${jobUrl.pathname}/table`);
+              jobUrl.searchParams.set('table', '1');
+            }
+            window.location.assign(jobUrl.toString());
+            return;
+          }
+          closeTableWindow();
+          const text = await response.text();
+          if (response.ok && text.includes('id="duplicate-choice"')) {
+            // V10-119: Beleg bereits importiert – Auswahlseite „Überspringen/Überschreiben“ anzeigen statt Fehler.
+            document.open();
+            document.write(text);
+            document.close();
+            return;
+          }
+          setStatus(`${alertText(text) || `Import nicht gestartet (HTTP ${response.status}).`} Bitte erneut versuchen.`, true);
+        } catch (_) {
+          closeTableWindow();
+          setStatus('Netzwerkfehler beim Starten des Imports. Bitte Verbindung prüfen und erneut versuchen.', true);
+        }
+        uploading = false;
+        submit.disabled = false;
+      }
+
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (uploading) return;
+        if (!files.length) {
+          setStatus('Bitte mindestens eine PDF-Datei auswählen.', true);
+          return;
+        }
+        const maxFiles = Number(form.dataset.maxFiles) || 200;
+        if (groups.length > 1 || files.length > maxFiles) {
+          await importGroups(maxFiles);
+          return;
+        }
+        uploading = true;
+        submit.disabled = true;
+        openTableWindow();
+        document.getElementById('start-partial')?.remove();
+        progress.hidden = false;
+        progress.max = files.length;
+        progress.value = 0;
+        stored = [];
+        for (const [index, file] of files.entries()) {
+          setStatus(`${file.name} wird hochgeladen … (${index + 1} von ${files.length})`);
+          const documentId = await uploadOne(file, items[index]);
+          if (documentId) {
+            stored.push(documentId);
+            const folder = fileFolders.get(file) || folderOf(file.webkitRelativePath);
+            if (folder) documentFolders.set(documentId, folder);
+          }
+          progress.value = index + 1;
+        }
+        const failed = files.length - stored.length;
+        pdfPassword.value = '';
+        if (!failed) {
+          await startImport(stored);
+          return;
+        }
+        uploading = false;
+        submit.disabled = false;
+        closeTableWindow();
+        if (!stored.length) {
+          setStatus(`Keine der ${label(files.length)} konnte gespeichert werden – Meldungen siehe Liste. Bitte erneut versuchen.`, true);
+          return;
+        }
+        setStatus(`${failed} von ${label(files.length)} fehlgeschlagen – Meldungen siehe Liste. Auswahl korrigieren und erneut starten oder ohne sie fortfahren.`, true);
+        const partial = document.createElement('button');
+        partial.type = 'button';
+        partial.id = 'start-partial';
+        partial.textContent = `Import mit den ${label(stored.length)} starten`;
+        partial.addEventListener('click', () => {
+          openTableWindow();
+          uploading = true;
+          submit.disabled = true;
+          partial.disabled = true;
+          startImport(stored);
+        });
+        list.after(partial);
+      });
+    })();
+  </script>
+{% endblock %}

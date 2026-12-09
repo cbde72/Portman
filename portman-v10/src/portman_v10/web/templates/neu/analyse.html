@@ -1,0 +1,261 @@
+{% extends "neu/base.html" %}
+{% from "neu/_macros.html" import amount %}
+{% macro weight_block(section, query) -%}
+      <div class="weight-grid">
+        <figure class="card donut-card">
+          {% if section.segments %}
+          <svg class="donut" viewBox="-24 -14 288 268" role="img" aria-label="{{ section.title }}: Anteile am Kurswert">
+            {% for segment in section.segments %}<path d="{{ segment.path }}" class="{{ 'slot-' ~ segment.slot if segment.slot else 'slot-other' }}" fill-rule="evenodd"><title>{{ segment.label }}: {{ segment.percent }} %</title></path>{% endfor %}
+            {% for segment in section.segments if segment.label_at %}<g class="donut-label" aria-hidden="true"><rect x="{{ segment.label_at.x|float - 22 }}" y="{{ segment.label_at.y|float - 8 }}" width="44" height="16" rx="8"/><text x="{{ segment.label_at.x }}" y="{{ segment.label_at.y|float + 3.5 }}">{{ segment.percent }}&nbsp;%</text></g>{% endfor %}
+            <text x="120" y="110" class="donut-caption">Gesamt</text>
+            <text x="120" y="130" class="donut-total">{{ section.total.text if section.total else "–" }}&nbsp;{{ section.total.currency if section.total else "" }}</text>
+            {% if section.calculated %}<text x="120" y="146" class="donut-caption">davon {{ section.calculated }} berechnet</text>{% endif %}
+          </svg>
+          {% else %}<p class="empty-title">Keine bewerteten Positionen</p>{% endif %}
+        </figure>
+        <div class="card weight-list" role="list" aria-label="{{ section.title }}">
+          {% for entry in section.entries %}
+          <div class="weight-row" role="listitem">
+            <div class="weight-line">
+              <span class="weight-name"><span class="dot {{ 'slot-' ~ entry.slot if entry.slot else 'slot-other' }}" aria-hidden="true"></span>{% if entry.url %}<a href="{{ entry.url }}">{{ entry.label }}</a>{% else %}{{ entry.label }}{% endif %}{% if section.key != "asset" %} <span class="count">({{ entry.count }})</span>{% endif %}</span>
+              <span class="num weight-pct" title="{{ entry.amount.text if entry.amount else '' }} {{ entry.amount.currency if entry.amount else '' }}{% if entry.calculated %} · {{ entry.calculated }} berechnet{% endif %}">{{ entry.percent }}&nbsp;%</span>
+            </div>
+            <span class="bar" aria-hidden="true"><span style="width: {{ entry.bar }}%"></span></span>
+            <span class="sub">{{ amount(entry.amount) }}{% if entry.calculated %} · berechnet{% endif %}{% if section.key == "asset" and entry.count > 1 %} · {{ entry.count }} Positionen{% endif %}</span>
+          </div>
+          {% else %}<p class="empty-title">{{ "Kein Treffer" if query else "Kein Bestand" }}</p>{% endfor %}
+        </div>
+      </div>
+{%- endmacro %}
+{% block title %}Portfolioanalyse{% endblock %}
+{% block content %}
+<div class="analysis-view" id="analysis-view">
+  {# Filterleiste: Suche, Depotauswahl, Stichtag, Zurücksetzen (GET, ohne JavaScript nutzbar). #}
+  <form method="get" action="{{ url_for('neu_analysis_page') }}" class="filterbar" id="an-filter">
+    <input type="hidden" name="tab" value="{{ tab }}"><input type="hidden" name="step" value="{{ step }}">
+    <label class="filter-search"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg>
+      <span class="visually-hidden">Suche</span>
+      <input type="search" name="q" value="{{ query }}" placeholder="Name, ISIN …" autocomplete="off"></label>
+    <label class="visually-hidden" for="an-depot">Depot</label>
+    <select id="an-depot" name="depot" class="select" title="Depot">
+      <option value=""{% if not selected_depot %} selected{% endif %}>Alle Depots</option>
+      {% for depot in depots %}<option value="{{ depot.account_id }}"{% if selected_depot == depot.account_id %} selected{% endif %}>{{ depot.name }}{% if not depot.active %} (deaktiviert){% endif %}</option>{% endfor %}
+    </select>
+    <label class="visually-hidden" for="an-date">Stichtag (TT.MM.JJJJ)</label>
+    <input id="an-date" type="text" name="date" value="{{ as_of_input }}" class="date-input" inputmode="numeric"
+           pattern="\d{1,2}\.\d{1,2}\.(\d{2}|\d{4})|\d{4}-\d{2}-\d{2}" title="Stichtag als TT.MM.JJJJ" autocomplete="off">
+    <button type="submit" class="btn btn-primary">Anzeigen</button>
+    <a class="btn filter-reset" href="{{ url_for('neu_analysis_page', tab=tab) }}" id="an-reset">↺ Zurücksetzen</a>
+  </form>
+
+  <header class="analysis-head">
+    <h1 class="page-title">Portfolioanalyse</h1>
+    <p class="page-sub">Gewichtung, Rendite, Kapital, Gebühren, Trades und Steuern deines Portfolios am {{ as_of_text }}.</p>
+  </header>
+
+  <nav class="tabs" aria-label="Analysebereiche">
+    {% for key, label in tabs %}<a class="tab{% if key == tab %} is-active{% endif %}" href="{{ url_for('neu_analysis_page', tab=key, date=as_of_input, depot=selected_depot or none) }}"{% if key == tab %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+  </nav>
+
+  <div class="analysis-body">
+  {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+  {% if tab == "gewichtung" %}
+    <h2 class="section-title">Gewichtungsanalyse</h2>
+    {% if summary %}<p class="section-sub" id="an-summary">{{ summary.assets }} {{ "Wertpapier" if summary.assets == 1 else "Wertpapiere" }} · {{ summary.classes }} {{ "Anlageklasse" if summary.classes == 1 else "Anlageklassen" }} · {{ summary.depots }} {{ "Depot" if summary.depots == 1 else "Depots" }} · {{ summary.currencies }} {{ "Kurswährung" if summary.currencies == 1 else "Kurswährungen" }} · Anteil am Kurswert in EUR</p>{% endif %}
+    {% if unvalued %}<p class="chip chip-warn" id="an-unvalued" title="{{ unvalued|join(', ') }}">ohne Kurswert in EUR, nicht gewichtet: {{ unvalued|length }}</p>{% endif %}
+    {% if asset_section %}
+    <section class="weight-section" aria-labelledby="an-sec-asset">
+      <h3 id="an-sec-asset">{{ asset_section.title }}</h3>
+      {{ weight_block(asset_section, query) }}
+    </section>
+    {% endif %}
+    {% if further_section %}
+    <section class="weight-section" aria-labelledby="an-further">
+      <h3 id="an-further">Weitere Gewichtungen</h3>
+      <nav class="subtabs" aria-label="Weitere Gewichtungen">
+        {% for key, label, available in dims %}{% if available %}<a class="subtab{% if key == dim %} is-active{% endif %}" href="{{ url_for('neu_analysis_page', tab='gewichtung', dim=key, date=as_of_input, depot=selected_depot or none, q=query or none) }}#an-further"{% if key == dim %} aria-current="page"{% endif %}>{{ label }}</a>{% else %}<span class="subtab is-disabled" title="Braucht Fundamentaldaten der Wertpapiere (nicht angebunden)">{{ label }}</span>{% endif %}{% endfor %}
+      </nav>
+      <div id="an-sec-{{ further_section.key }}">{{ weight_block(further_section, "") }}</div>
+    </section>
+    {% endif %}
+    <p class="note">Anteil = Kurswert ÷ Summe der bewerteten Kurswerte (Report, sonst Kurs-API bzw. letzte Abrechnung; berechnete Werte gekennzeichnet). Die Grafik zeigt die 8 größten Gruppen, den Rest als „Sonstige“; die Liste zeigt alle.</p>
+  {% elif tab == "gebuehren" %}
+    <h2 class="section-title">ETF- und Fonds-Gebühren</h2>
+    <p class="section-sub">Gebührenanalyse aller gehaltenen ETFs und Fonds vom {{ fees.date_from if fees else "" }} bis {{ fees.date_to if fees else "" }} (letzte 12 Monate ab dem Monatsende).</p>
+    {% if fees %}
+    <div class="fee-bar">
+      <a class="switch{% if include_sold %} is-on{% endif %}" role="switch" aria-checked="{{ 'true' if include_sold else 'false' }}" id="an-fees-sold"
+         href="{{ url_for('neu_analysis_page', tab='gebuehren', date=as_of_input, depot=selected_depot or none, q=query or none, sold=none if include_sold else '1') }}"><span class="switch-knob" aria-hidden="true"></span>Verkaufte Positionen einblenden</a>
+      <p class="fee-total" id="an-fees-total"><strong>{{ fees.total.text }}&nbsp;{{ fees.total.currency }} gesamt</strong>{% if fees.ratio %} · {{ fees.ratio }}&nbsp;% durchschnittl. Gebühren{% endif %}</p>
+    </div>
+    {% if fees.rows %}
+    <div class="card fee-table-wrap">
+      <table class="fee-table" id="an-fees-table">
+        <thead><tr>
+          <th scope="col">Name</th>
+          <th scope="col" class="num">Position<br>im Durchschnitt</th>
+          <th scope="col" class="num">Kursgewinn<br>in %</th>
+          <th scope="col" class="num">Dividenden<br>in %</th>
+          <th scope="col" class="num" aria-sort="descending">Gebühren&nbsp;▾<br>TER</th>
+        </tr></thead>
+        <tbody>
+          {% for row in fees.rows %}
+          <tr{% if row.sold %} class="is-sold"{% endif %}>
+            <td>
+              <span class="fee-meta">Wertpapier · {{ row.asset }}{% if row.isin %} · {{ row.isin }}{% endif %}{% if row.wkn %} · {{ row.wkn }}{% endif %}{% if row.sold %} · verkauft{% endif %}</span>
+              <a class="fee-name" href="{{ row.url }}">{{ row.name }}</a>
+            </td>
+            <td class="num"><strong{% if row.current and row.current.title %} title="{{ row.current.title }}"{% endif %}>{% if row.current %}{{ row.current.text }}&nbsp;{{ row.current.currency }}{% else %}–{% endif %}</strong><span class="sub"{% if row.average and row.average.title %} title="{{ row.average.title }}"{% endif %}>ø {% if row.average %}{{ row.average.text }}&nbsp;{{ row.average.currency }}{% else %}–{% endif %}</span></td>
+            <td class="num">{% if row.gain %}<strong class="tone-{{ row.gain_ratio.tone if row.gain_ratio else '' }}">{{ row.gain.text }}&nbsp;{{ row.gain.currency }}</strong>{% if row.gain_ratio %}<span class="pill {{ row.gain_ratio.tone }}">{{ '↑' if row.gain_ratio.tone == 'positive' else '↓' if row.gain_ratio.tone == 'negative' else '' }} {{ row.gain_ratio.text.lstrip('+−-') }}&nbsp;%</span>{% endif %}{% else %}<strong title="Nicht berechenbar: Kurs am Anfang oder Ende älter als 7 Tage, Bewegung ohne Wert oder Stückzahl nicht abgeglichen">–</strong>{% endif %}</td>
+            <td class="num">{% if row.earnings %}<strong{% if row.earnings_ratio and row.earnings_ratio.tone == 'positive' %} class="tone-positive"{% endif %}>{{ row.earnings.text }}&nbsp;{{ row.earnings.currency }}</strong>{% if row.earnings_ratio and row.earnings_ratio.tone %}<span class="pill {{ row.earnings_ratio.tone }}">↑ {{ row.earnings_ratio.text.lstrip('+') }}&nbsp;%</span>{% else %}<span class="pill">-</span>{% endif %}{% else %}<strong>–</strong>{% endif %}</td>
+            <td class="num">{% if row.cost %}<strong{% if row.cost.title %} title="{{ row.cost.title }}"{% endif %}>{{ row.cost.text }}&nbsp;{{ row.cost.currency }}</strong><span class="sub">{{ row.ter }}&nbsp;%</span>{% elif row.ter is none %}<strong>–</strong><a class="sub" href="{{ row.edit_url }}">TER fehlt</a>{% else %}<strong>–</strong><span class="sub">{{ row.ter }}&nbsp;%</span>{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty"><p class="empty-title">Keine ETFs oder Fonds in den gewählten Depots</p></div>
+    {% endif %}
+    <p class="note" id="an-fees-note">Gebühren = Position im Durchschnitt × laufende Kosten (TER, in den Wertpapierstammdaten gepflegt); Schätzung, keine Buchung. Position im Durchschnitt: Kurswert über den Zeitraum, Käufe und Verkäufe tagesgenau. Kursgewinn realisiert und unrealisiert, Dividenden brutto; Quoten auf das tagesgewichtete Kapital. „–“: nicht berechenbar (nie 0).{% if fees.missing %} {{ fees.missing }} ohne gepflegte TER, nicht in der Summe.{% endif %}</p>
+    {% endif %}
+  {% elif tab == "kapital" %}
+    <h2 class="section-title">Kapital</h2>
+    <p class="section-sub">Investiertes Kapital = Käufe − Verkäufe (Erlös) + Einlieferungen − Auslieferungen der Wertpapiere seit dem ersten Bestand; Depotwert = Kurswert der Wertpapiere am Monatsende.</p>
+    {% if capital.pending %}
+      <div class="empty" id="an-capital-pending" role="status" aria-live="polite">
+        <p class="empty-title">Kapital wird berechnet …{% if capital.total %} {{ capital.count }} von {{ capital.total }} Monaten{% endif %}</p>
+        <p>Die Seite lädt in wenigen Sekunden neu.</p>
+      </div>
+      <script nonce="{{ csp_nonce() }}">setTimeout(function () { location.reload(); }, 2500);</script>
+    {% elif capital.error %}
+      <p class="alert" role="alert">{{ capital.error }}</p>
+    {% elif capital.empty %}
+      <div class="empty"><p class="empty-title">Kein Bestand in den gewählten Depots</p></div>
+    {% else %}
+    <dl class="kpis card cap-kpis" id="an-capital-kpis">
+      <div class="kpi kpi-main"><dt>Depotwert {{ capital.as_of }}</dt><dd>{% if capital.value %}{{ capital.value.text }}&nbsp;{{ capital.value.currency }}{% else %}<span title="Mindestens eine Position ohne Kurs">–</span>{% endif %}</dd></div>
+      <div class="kpi kpi-main"><dt>Investiert</dt><dd>{{ capital.invested.text }}&nbsp;{{ capital.invested.currency }}{% if capital.unvalued %}<sup title="{{ capital.unvalued }} Bewegungen ohne Wert nicht enthalten">*</sup>{% endif %}</dd></div>
+      <div class="kpi kpi-main"><dt>Wertzuwachs</dt><dd>{% if capital.gain %}<span class="tone-{{ capital.gain.tone }}">{{ capital.gain.text }}&nbsp;{{ capital.gain.currency }}</span>{% if capital.gain_ratio %}<span class="pill {{ capital.gain_ratio.tone }}">{{ capital.gain_ratio.text }}&nbsp;%</span>{% endif %}{% else %}–{% endif %}</dd></div>
+      <div class="kpi"><dt>Netto-Zufluss 12 Monate</dt><dd>{{ capital.net_12.text }}&nbsp;{{ capital.net_12.currency }}{% if capital.net_12_partial %}<sup title="Monat mit Bewegung ohne Wert ausgelassen">*</sup>{% endif %}</dd></div>
+    </dl>
+    <figure class="card return-chart cap-chart" id="an-capital-chart">
+      <figcaption class="cap-legend"><span class="cap-key cap-key-value" aria-hidden="true"></span>Depotwert <span class="cap-key cap-key-invested" aria-hidden="true"></span>Investiertes Kapital <span class="cap-range">{{ capital.first }} – {{ capital.as_of }}</span></figcaption>
+      <svg viewBox="-4 0 {{ capital.chart.width + 72 }} {{ capital.chart.height }}" role="img" aria-label="Depotwert und investiertes Kapital je Monat">
+        {% for tick in capital.chart.ticks %}<line x1="0" x2="{{ capital.chart.width }}" y1="{{ tick.y }}" y2="{{ tick.y }}" class="grid{% if tick.zero %} zero{% endif %}"/><text x="{{ capital.chart.width + 6 }}" y="{{ tick.y|float + 4 }}" class="tick">{{ tick.text }}</text>{% endfor %}
+        <path d="{{ capital.chart.area_path }}" class="cap-area"/>
+        <path d="{{ capital.chart.invested_path }}" class="cap-invested"/>
+        <path d="{{ capital.chart.value_path }}" class="cap-value"/>
+        {% for label in capital.chart.labels %}<text x="{{ label.x }}" y="{{ capital.chart.height - 6 }}" class="axis-label">{{ label.text }}</text>{% endfor %}
+        {% for hit in capital.chart.hits %}<rect x="{{ hit.x }}" y="0" width="{{ hit.w }}" height="{{ capital.chart.height - 24 }}" class="cap-hit"><title>{{ hit.label }}: Depotwert {{ hit.value.text ~ ' €' if hit.value else '–' }} · Investiert {{ hit.invested.text ~ ' €' if hit.invested else '–' }}</title></rect>{% endfor %}
+      </svg>
+    </figure>
+    <div class="section-head cap-flow-head">
+      <h3>Kapitalfluss</h3>
+      <div class="seg-toggle" role="group" aria-label="Zeitraster">
+        <a class="seg{% if cp == 'm' %} is-active{% endif %}" href="{{ url_for('neu_analysis_page', tab='kapital', cp='m', date=as_of_input, depot=selected_depot or none) }}" title="Monate (letzte 5 Jahre)"{% if cp == 'm' %} aria-current="true"{% endif %}>M</a>
+        <a class="seg{% if cp == 'j' %} is-active{% endif %}" href="{{ url_for('neu_analysis_page', tab='kapital', cp='j', date=as_of_input, depot=selected_depot or none) }}" title="Jahre"{% if cp == 'j' %} aria-current="true"{% endif %}>J</a>
+      </div>
+    </div>
+    <figure class="card return-chart" id="an-capital-flows">
+      <figcaption class="cap-legend"><span class="cap-key cap-key-in" aria-hidden="true"></span>Käufe und Einlieferungen <span class="cap-key cap-key-out" aria-hidden="true"></span>Verkäufe und Auslieferungen <span class="cap-key cap-key-net" aria-hidden="true"></span>Saldo</figcaption>
+      <svg viewBox="-4 0 {{ capital.flows.width + 72 }} {{ capital.flows.height }}" role="img" aria-label="Kapitalfluss je {{ 'Monat' if capital.monthly else 'Jahr' }}">
+        {% for tick in capital.flows.ticks %}<line x1="0" x2="{{ capital.flows.width }}" y1="{{ tick.y }}" y2="{{ tick.y }}" class="grid{% if tick.zero %} zero{% endif %}"/><text x="{{ capital.flows.width + 6 }}" y="{{ tick.y|float + 4 }}" class="tick">{{ tick.text }}</text>{% endfor %}
+        {% for bar in capital.flows.bars %}<g class="cap-flow{% if bar.partial %} is-partial{% endif %}"><title>{{ bar.tip }}</title>{% if bar.in %}<rect x="{{ bar.x }}" y="{{ bar.in.y }}" width="{{ bar.w }}" height="{{ bar.in.h }}" rx="2" class="cap-in"/>{% endif %}{% if bar.out %}<rect x="{{ bar.x }}" y="{{ bar.out.y }}" width="{{ bar.w }}" height="{{ bar.out.h }}" rx="2" class="cap-out"/>{% endif %}{% if bar.net %}<line x1="{{ bar.net.x1 }}" x2="{{ bar.net.x2 }}" y1="{{ bar.net.y }}" y2="{{ bar.net.y }}" class="cap-net"/>{% endif %}</g>{% endfor %}
+        {% for label in capital.flows.labels %}<text x="{{ label.x }}" y="{{ capital.flows.height - 6 }}" class="axis-label">{{ label.text }}</text>{% endfor %}
+      </svg>
+    </figure>
+    <div class="card fee-table-wrap">
+      <table class="fee-table cap-table" id="an-capital-years">
+        <thead><tr><th scope="col">Jahr</th><th scope="col" class="num">Käufe</th><th scope="col" class="num">Verkäufe</th><th scope="col" class="num">Einlieferungen</th><th scope="col" class="num">Auslieferungen</th><th scope="col" class="num">Netto</th><th scope="col" class="num">Depotwert Jahresende</th><th scope="col" class="num">Wertzuwachs im Jahr</th></tr></thead>
+        <tbody>
+          {% for row in capital.years %}
+          <tr>
+            <th scope="row">{{ row.year }}</th>
+            {% for cell in (row.buys, row.sells, row.tin, row.tout, row.net, row.value) %}<td class="num">{% if cell %}{{ cell.text }}&nbsp;{{ cell.currency }}{% else %}<span title="Bewegung ohne Wert oder Position ohne Kurs">–</span>{% endif %}</td>{% endfor %}
+            <td class="num">{% if row.change %}<span class="tone-{{ row.change_tone }}">{{ row.change.text }}&nbsp;{{ row.change.currency }}</span>{% else %}–{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="note" id="an-capital-note">Verkäufe mindern das investierte Kapital um den Erlös; realisierte Gewinne stecken damit im Wertzuwachs. Kapitalmaßnahmen (Split, Fusion, Umtausch) bewegen kein Kapital. Ein- und Auslieferungen sowie erste Reports zum belegten Wert. Wertzuwachs im Jahr = Depotwert Jahresende − Vorjahr − Netto. „–“: nicht belegt (nie 0).{% if capital.unvalued %} * {{ capital.unvalued }} Bewegungen ohne Wert sind im investierten Kapital nicht enthalten.{% endif %}</p>
+    {% endif %}
+  {% elif tab == "rendite" %}
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">Rendite Details</h2>
+        <p class="section-sub">Monatliche, quartalsweise und jährliche Rendite der Depots: Kurserfolge (realisiert und unrealisiert), Erträge, abzüglich Gebühren und Steuern; zeitgewichtet, Käufe und Verkäufe verfälschen sie nicht.</p>
+      </div>
+      <form method="post" action="{{ prices_url }}" id="an-prices" class="inline-form">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="date" value="{{ as_of_input }}"><input type="hidden" name="step" value="{{ step }}">
+        <input type="hidden" name="return_to" value="rendite">
+        {% if selected_depot %}<input type="hidden" name="depot" value="{{ selected_depot }}">{% endif %}
+        <button type="submit" class="btn" title="Kurs am Monatsende je Wertpapier und die letzten zwei Schlusskurse aus der Kurs-API holen und speichern (Netzverkehr nur auf Klick)">Kurse abrufen</button>
+      </form>
+    </div>
+    {% for message in get_flashed_messages() %}<p class="notice" role="status" id="an-prices-result">{{ message }}</p>{% endfor %}
+    {% if returns.pending %}
+      <div class="empty" id="an-returns-pending" role="status" aria-live="polite">
+        <p class="empty-title">Rendite wird berechnet …{% if returns.total %} {{ returns.count }} von {{ returns.total }} Monaten{% endif %}</p>
+        <p>Die Seite lädt in wenigen Sekunden neu.</p>
+      </div>
+      <script nonce="{{ csp_nonce() }}">setTimeout(function () { location.reload(); }, 2500);</script>
+    {% elif returns.error %}
+      <p class="alert" role="alert">{{ returns.error }}</p>
+    {% else %}
+    <div class="seg-toggle" role="group" aria-label="Zeitraster">
+      <a class="seg{% if rp == 'q' %} is-active{% endif %}" href="{{ url_for('neu_analysis_page', tab='rendite', rp='q', date=as_of_input, depot=selected_depot or none) }}" title="Quartale"{% if rp == 'q' %} aria-current="true"{% endif %}>Q</a>
+      <a class="seg{% if rp == 'm' %} is-active{% endif %}" href="{{ url_for('neu_analysis_page', tab='rendite', rp='m', date=as_of_input, depot=selected_depot or none) }}" title="Monate"{% if rp == 'm' %} aria-current="true"{% endif %}>M</a>
+    </div>
+    {% if returns.rows %}
+    <div class="card return-table-wrap">
+      <table class="return-table" id="an-return-table">
+        <thead><tr><th scope="col"></th><th scope="col">Gesamt</th>{% for header in returns.headers %}<th scope="col">{{ header }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          {% for row in returns.rows %}
+          <tr>
+            <th scope="row">{{ row.year }}</th>
+            <td class="rc rl{{ row.total.level }} is-{{ row.total.status }} rc-total"{% if row.total.title %} title="{{ row.total.title }}"{% endif %}>{{ row.total.text }}{% if row.total.status == "partial" %}<sup aria-label="Teilbestand">*</sup>{% endif %}</td>
+            {% for cell in row.cells %}<td class="rc rl{{ cell.level }} is-{{ cell.status }}"{% if cell.title %} title="{{ cell.title }}"{% endif %}>{{ cell.text }}{% if cell.status == "partial" %}<sup aria-label="Teilbestand">*</sup>{% endif %}</td>{% endfor %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="note" id="an-return-note">* Teilbestand: nur Wertpapiere mit Kurs (höchstens 7 Tage alt) am Monatsanfang und -ende; die übrigen fehlen in diesem Wert. „–“: nicht berechenbar. Monat nach Modified Dietz (Zu- und Abflüsse tagesgenau gewichtet), Quartal und Jahr verkettet. Laufender Monat bis zum Stichtag.</p>
+    <figure class="card return-chart" id="an-return-chart">
+      <figcaption class="visually-hidden">Rendite je {{ "Monat (letzte 5 Jahre)" if returns.monthly else "Quartal" }}</figcaption>
+      <svg viewBox="-4 0 {{ returns.chart.width + 52 }} {{ returns.chart.height }}" role="img" aria-label="Rendite je {{ 'Monat' if returns.monthly else 'Quartal' }}">
+        {% for tick in returns.chart.ticks %}<line x1="0" x2="{{ returns.chart.width }}" y1="{{ tick.y }}" y2="{{ tick.y }}" class="grid{% if tick.zero %} zero{% endif %}"/><text x="{{ returns.chart.width + 6 }}" y="{{ tick.y|float + 4 }}" class="tick">{{ tick.text }}</text>{% endfor %}
+        {% for bar in returns.chart.bars %}<rect x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.w }}" height="{{ bar.h }}" rx="2" class="bar-{{ 'pos' if bar.level > 0 else 'neg' if bar.level < 0 else 'none' }} is-{{ bar.status }}"><title>{{ bar.tip }}</title></rect>{% endfor %}
+        {% for label in returns.chart.labels %}<text x="{{ label.x }}" y="{{ returns.chart.height - 6 }}" class="axis-label">{{ label.text }}</text>{% endfor %}
+      </svg>
+    </figure>
+    {% else %}
+    <div class="empty"><p class="empty-title">Kein Bestand in den gewählten Depots</p></div>
+    {% endif %}
+    {% if perf_map and perf_map.tiles %}
+    <section class="weight-section" aria-labelledby="an-map-title">
+      <h3 id="an-map-title">Performance Map</h3>
+      <p class="section-sub">Fläche = Kurswert in EUR, Farbe = Veränderung letzter gegenüber vorletztem Schlusskurs der Kurs-API; gruppiert nach Anlageklasse.{% if perf_map.without_change %} {{ perf_map.without_change }} ohne Vortageskurs (grau).{% endif %}</p>
+      <figure class="card perf-map" id="an-perf-map">
+        <svg viewBox="0 0 {{ perf_map.width }} {{ perf_map.height }}" role="img" aria-label="Performance Map">
+          {% for frame in perf_map.frames %}<g class="pm-frame"><rect x="{{ frame.x }}" y="{{ frame.y }}" width="{{ frame.w }}" height="{{ frame.h }}"/>{% if frame.show %}<text x="{{ frame.x|float + frame.w|float / 2 }}" y="{{ frame.y|float + 13 }}">{{ frame.label }}</text>{% endif %}</g>{% endfor %}
+          {% for tile in perf_map.tiles %}<g class="pm-tile rl{{ tile.level }}{% if not tile.known %} is-unknown{% endif %}"><rect x="{{ tile.x }}" y="{{ tile.y }}" width="{{ tile.w }}" height="{{ tile.h }}"/><title>{{ tile.name }}: {{ tile.change }} ({{ tile.days }}) · Kurswert {{ tile.value.text if tile.value else "–" }} {{ tile.value.currency if tile.value else "" }}</title>{% if tile.show %}<text x="{{ tile.cx }}" y="{{ tile.cy|float - 2 }}" class="pm-name{% if tile.small %} is-small{% endif %}">{{ tile.name|truncate(tile.chars, true, "…", 0) }}</text><text x="{{ tile.cx }}" y="{{ tile.cy|float + 13 }}" class="pm-change{% if tile.small %} is-small{% endif %}">{{ tile.change }}</text>{% endif %}</g>{% endfor %}
+        </svg>
+      </figure>
+    </section>
+    {% endif %}
+    {% endif %}
+  {% else %}
+    <div class="empty" id="an-planned">
+      <p class="empty-title">{{ dict(tabs)[tab] }}: Analyse in Vorbereitung</p>
+      {% if tab_link %}<p>Bis dahin: <a href="{{ tab_link[0] }}">{{ tab_link[1] }}</a></p>{% endif %}
+    </div>
+  {% endif %}
+  </div>
+</div>
+{% endblock %}
+{% block status %}{% if data_revision is not none %}<span class="hide-small" id="data-revision">Datenrevision {{ data_revision }}</span>{% endif %}{% endblock %}
