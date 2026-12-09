@@ -1297,6 +1297,9 @@ class ImportWorkflow:
     def get_tax_year_overview(self, tax_year, tax_subject_id=None, limit=500):
         return self.store.get_tax_year_overview(tax_year, tax_subject_id, limit)
 
+    def get_tax_by_instrument(self, tax_year, tax_subject_id=None):
+        return self.store.get_tax_by_instrument(tax_year, tax_subject_id)
+
     def list_loss_offsets(self, tax_year):
         return self.store.list_loss_offsets(tax_year)
 

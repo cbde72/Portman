@@ -89,6 +89,78 @@ class TaxStoreTests(unittest.TestCase):
         with self.assertRaises(ApplicationError):
             self.store.get_tax_year_overview(1800)
 
+    def test_tax_by_instrument_groups_single_multiple_and_without_instrument_exactly(self):
+        """V10-230 Stufe 3: Steuern je Wertpapier aus denselben Belegen wie die Jahresübersicht; mehrere Wertpapiere und
+        Vorgänge ohne Wertpapier werden nicht aufgeteilt, sondern getrennt ausgewiesen; fehlende Werte bleiben unbekannt."""
+        import json
+        from portman_v10.application.contracts import InstrumentInput
+        from portman_v10.infrastructure.sqlite_store import ComponentInput, EventInput, PersistedEventInput, PositionInput
+
+        subject = self._subject()
+        fund = self.store.save_instrument(InstrumentInput("Fonds A", "ETF"), None).instrument_id
+        share = self.store.save_instrument(InstrumentInput("Aktie B", "stock"), None).instrument_id
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO accounts(account_id,name,kind,subtype,institution,currency,active,revision) "
+                               "VALUES('depot-p','depot-p','position','depot','Bank A',NULL,1,1)")
+
+        def event(event_id, day, account_id, instruments, *components):
+            positions = (PositionInput(f"{event_id}-cash", account_id, day, currency="EUR", amount=ExactValue("10")),
+                         *(PositionInput(f"{event_id}-{item}", "depot-p", day, instrument_id=item, quantity=ExactValue("0"))
+                           for item in instruments))
+            self.store.save_event(PersistedEventInput(
+                EventInput(event_id, "DIVIDEND", day), positions,
+                components=tuple(ComponentInput(f"{event_id}-{index}", kind, amount, "EUR", subtype, ())
+                                 for index, (kind, subtype, amount) in enumerate(components))))
+
+        event("fund-1", date(2026, 3, 1), "giro-a", (fund,), ("tax", "CAPITAL_GAINS_TAX", ExactValue("3.82")),
+              ("tax", "SOLIDARITY_SURCHARGE", ExactValue("0.21")))
+        event("fund-2", date(2026, 9, 1), "giro-a", (fund,), ("tax", "CAPITAL_GAINS_TAX", ExactValue("1.18")),
+              ("tax", "SOLIDARITY_SURCHARGE", None))
+        event("share-1", date(2026, 4, 1), "giro-a", (share,), ("tax", "CAPITAL_GAINS_TAX", ExactValue("-2")))
+        event("both", date(2026, 5, 1), "giro-a", (fund, share), ("tax", "CAPITAL_GAINS_TAX", ExactValue("4")))
+        event("interest", date(2026, 6, 1), "giro-a", (), ("tax", "CAPITAL_GAINS_TAX", ExactValue("0.5")))
+        event("other-bank", date(2026, 6, 2), "giro-b", (share,), ("tax", "CAPITAL_GAINS_TAX", ExactValue("9")))
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO imports(import_id,started_at,status,preview_revision) VALUES('imp-adv','2027-01-05','committed',1)")
+            connection.execute(
+                "INSERT INTO instrument_tax_notices(notice_id,import_id,candidate_id,document_id,notice_kind,instrument_id,depot_account_id,"
+                "tax_year,accrual_date,components_json,created_at) VALUES('adv-1','imp-adv','c1','tax-doc-1','ADVANCE_TAX',?,'depot-a',2026,"
+                "'2026-01-02',?,'2027-01-05')",
+                (fund, json.dumps([{"category": "tax", "kind": "CAPITAL_GAINS_TAX", "amount": "6.39", "currency": "EUR"},
+                                   {"category": "detail", "kind": "partial_exemption_rate", "amount": "0.3", "currency": None}])))
+
+        result = self.store.get_tax_by_instrument(2026, subject.tax_subject_id)
+        rows = {(row.group, row.instrument_id): row for row in result.rows}
+        self.assertEqual(list(rows), [("instrument", min(fund, share)), ("instrument", max(fund, share)),
+                                      ("multiple", None), ("none", None)])
+
+        def totals(row):
+            return {(value.component_type, value.subtype): (value.amount, value.count, value.completeness) for value in row.totals}
+        fund_row = rows[("instrument", fund)]
+        self.assertEqual((fund_row.notice_count, fund_row.advance_count), (2, 1))
+        self.assertEqual(totals(fund_row)[("tax", "CAPITAL_GAINS_TAX")], (ExactValue("5"), 2, "complete"))
+        self.assertEqual(totals(fund_row)[("tax", "SOLIDARITY_SURCHARGE")], (ExactValue("0.21"), 2, "incomplete"),
+                         "fehlender Soli wird nicht als 0 gezählt")
+        self.assertEqual(totals(fund_row)[("advance_tax", "CAPITAL_GAINS_TAX")], (ExactValue("6.39"), 1, "complete"))
+        self.assertNotIn(("advance_detail", "partial_exemption_rate"), totals(fund_row), "Quote ist kein Betrag")
+        self.assertEqual(totals(rows[("instrument", share)])[("tax", "CAPITAL_GAINS_TAX")][0], ExactValue("-2"), "Erstattung")
+        self.assertEqual(totals(rows[("multiple", None)])[("tax", "CAPITAL_GAINS_TAX")][0], ExactValue("4"))
+        self.assertEqual(totals(rows[("none", None)])[("tax", "CAPITAL_GAINS_TAX")][0], ExactValue("0.5"))
+        # Gegenprobe: Summe aller Zeilen = Jahresübersicht desselben Steuerbezugs (ohne Vorabpauschalen-Steuer).
+        overview = self.store.get_tax_year_overview(2026, subject.tax_subject_id)
+        expected = {(value.component_type, value.subtype): value.amount for value in overview.totals}[("tax", "CAPITAL_GAINS_TAX")]
+        from portman_v10.domain.values import sum_decimal_text
+        self.assertEqual(ExactValue(sum_decimal_text([totals(row)[("tax", "CAPITAL_GAINS_TAX")][0].text for row in result.rows])), expected)
+        everything = self.store.get_tax_by_instrument(2026)
+        self.assertEqual(totals({(row.group, row.instrument_id): row for row in everything.rows}[("instrument", share)])
+                         [("tax", "CAPITAL_GAINS_TAX")][0], ExactValue("7"), "ohne Steuerbezug alle Konten: −2 + 9")
+        self.assertEqual(self.store.get_tax_by_instrument(2025).rows, ())
+        with self.assertRaises(ApplicationError) as missing:
+            self.store.get_tax_by_instrument(2026, "unknown-subject")
+        self.assertEqual(missing.exception.code, ErrorCode.NOT_FOUND)
+        with self.assertRaises(ApplicationError):
+            self.store.get_tax_by_instrument(1800)
+
     def test_subject_without_church_tax_turns_missing_church_tax_into_zero(self):
         """Nutzerentscheidung 20.11.2026: „keine Kirchensteuerpflicht“ am Steuerbezug → fehlende KiSt gilt als 0, nur dort."""
         from portman_v10.infrastructure.sqlite_store import ComponentInput, EventInput, PersistedEventInput, PositionInput

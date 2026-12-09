@@ -57,6 +57,19 @@ _INCOME_EVENT_KINDS = frozenset({"DIVIDEND", "INTEREST", "DISTRIBUTION", "INCOME
 _TAX_RATE_KINDS = frozenset({"partial_exemption_rate"})
 
 
+def _tax_total_rows(bucket) -> tuple:
+    """Steuersummen je (Bestandteil, Art, Währung) aus {Schlüssel: [Beträge, Anzahl, fehlend]}; exakt, fehlend = unbekannt."""
+    from portman_v10.application.contracts import TaxComponentTotal
+
+    rows = []
+    for (component_type, subtype, currency), (amounts, count, missing) in sorted(
+            bucket.items(), key=lambda entry: tuple(value or "" for value in entry[0])):
+        completeness = "complete" if not missing else ("unknown" if missing == count else "incomplete")
+        amount = ExactValue(sum_decimal_text(amounts)) if amounts else None
+        rows.append(TaxComponentTotal(component_type, subtype, currency, amount, count, completeness))
+    return tuple(rows)
+
+
 def _financial_component_type(item, component) -> str | None:
     if component.category in {"fee", "tax"}:
         return component.category
@@ -5688,7 +5701,7 @@ class SQLiteStore:
         Mit Steuerbezug zählen nur Buchungen mit einer Position auf dessen Konten/Depots und Vorabpauschalen in dessen
         Depots. Summen laufen über alle Treffer; die Einzelliste ist auf `limit` begrenzt (truncated)."""
         from portman_v10.application.contracts import (
-            AdvanceTaxEntry, TaxComponentTotal, TaxComponentValue, TaxMonthTotal, TaxNoticeEntry, TaxYearOverview, TaxYearStateEntry,
+            AdvanceTaxEntry, TaxComponentValue, TaxMonthTotal, TaxNoticeEntry, TaxYearOverview, TaxYearStateEntry,
         )
 
         if not 1900 <= tax_year <= 2100 or not 1 <= limit <= 2000:
@@ -5702,26 +5715,11 @@ class SQLiteStore:
                     raise ApplicationError(ErrorCode.NOT_FOUND, "Steuerbezug nicht gefunden")
                 account_ids = tuple(row[0] for row in connection.execute(
                     "SELECT account_id FROM tax_subject_accounts WHERE tax_subject_id=? ORDER BY account_id", (tax_subject_id,)))
-            first, last = f"{tax_year:04d}-01-01", f"{tax_year:04d}-12-31"
-            account_clause, params = "", [first, last]
-            if account_ids is not None:
-                if not account_ids:
-                    return TaxYearOverview(tax_year, tax_subject_id, (), (), (), False, revision)
-                account_clause = (" AND EXISTS (SELECT 1 FROM positions sp WHERE sp.event_id=e.event_id AND sp.account_id IN ("
-                                  + ",".join("?" for _ in account_ids) + "))")
-                params.extend(account_ids)
-            events = connection.execute(
-                "SELECT e.event_id,COALESCE(e.value_date,e.booking_date) AS tax_day,e.kind,e.original_text FROM events e "
-                "WHERE COALESCE(e.value_date,e.booking_date) BETWEEN ? AND ? "
-                "AND EXISTS (SELECT 1 FROM event_components c WHERE c.event_id=e.event_id AND c.component_type IN ('tax','other'))"
-                + account_clause + " ORDER BY tax_day,e.event_id", params).fetchall()
+            if account_ids is not None and not account_ids:
+                return TaxYearOverview(tax_year, tax_subject_id, (), (), (), False, revision)
+            events = self._tax_year_events(connection, tax_year, account_ids)
             totals = {}
             months = {}
-            # Nutzerentscheidung 20.11.2026: Steuerbezug ohne Kirchensteuerpflicht → fehlende KiSt gilt als 0 (manuell).
-            no_church_tax_accounts = {row[0] for row in connection.execute(
-                "SELECT a.account_id FROM tax_subject_accounts a JOIN tax_subjects s ON s.tax_subject_id=a.tax_subject_id "
-                "WHERE s.no_church_tax=1")}
-            subject_accounts = {row[0] for row in connection.execute("SELECT account_id FROM tax_subject_accounts")}
 
             def add(key, amount, month=None):
                 targets = [totals]
@@ -5737,25 +5735,7 @@ class SQLiteStore:
                         entry[0].append(amount)
 
             notices = []
-            for row in events:
-                components = tuple(TaxComponentValue(
-                    item["component_type"], item["component_subtype"], item["currency"],
-                    ExactValue(item["amount_decimal"]) if item["amount_decimal"] is not None else None)
-                    for item in connection.execute(
-                        "SELECT component_type,component_subtype,currency,amount_decimal FROM event_components "
-                        "WHERE event_id=? AND component_type IN ('tax','other','gross') ORDER BY component_type,component_subtype,component_id",
-                        (row["event_id"],)))
-                capital_gains_tax = next((value for value in components
-                                          if value.component_type == "tax" and value.subtype == "CAPITAL_GAINS_TAX"), None)
-                # Prüfbefund B10: nur neben belegter KapSt, in deren Währung, und nur wenn alle Steuerbezugs-Konten des
-                # Vorgangs keine Kirchensteuerpflicht haben; als abgeleitet gekennzeichnet.
-                if (no_church_tax_accounts and capital_gains_tax is not None
-                        and not any(value.component_type == "tax" and value.subtype == "CHURCH_TAX" for value in components)):
-                    event_accounts = {item[0] for item in connection.execute(
-                        "SELECT DISTINCT account_id FROM positions WHERE event_id=?", (row["event_id"],))} & subject_accounts
-                    if event_accounts and event_accounts <= no_church_tax_accounts:
-                        components = (*components, TaxComponentValue("tax", "CHURCH_TAX", capital_gains_tax.currency,
-                                                                     ExactValue("0"), derived=True))
+            for row, components in events:
                 month = int(row["tax_day"][5:7])
                 for value in components:
                     if value.subtype in _TAX_RATE_KINDS:
@@ -5793,17 +5773,8 @@ class SQLiteStore:
                 advance.append(AdvanceTaxEntry(row["notice_id"], row["instrument_id"], row["depot_account_id"],
                                                date.fromisoformat(row["accrual_date"]) if row["accrual_date"] else None,
                                                row["document_id"], tuple(values)))
-            def total_rows_of(bucket):
-                rows = []
-                for (component_type, subtype, currency), (amounts, count, missing) in sorted(
-                        bucket.items(), key=lambda entry: tuple(value or "" for value in entry[0])):
-                    completeness = "complete" if not missing else ("unknown" if missing == count else "incomplete")
-                    amount = ExactValue(sum_decimal_text(amounts)) if amounts else None
-                    rows.append(TaxComponentTotal(component_type, subtype, currency, amount, count, completeness))
-                return tuple(rows)
-
-            total_rows = total_rows_of(totals)
-            month_rows = tuple(TaxMonthTotal(month, total_rows_of(bucket)) for month, bucket in sorted(months.items()))
+            total_rows = _tax_total_rows(totals)
+            month_rows = tuple(TaxMonthTotal(month, _tax_total_rows(bucket)) for month, bucket in sorted(months.items()))
             # Letzter Jahresstand laut Bank je Steuerkonto (übernommene Importe; kumuliert, nie summiert).
             state_clause, state_params = "", [tax_year]
             if account_ids is not None:
@@ -5823,6 +5794,117 @@ class SQLiteStore:
             return TaxYearOverview(tax_year, tax_subject_id, tuple(total_rows), tuple(notices), tuple(advance),
                                    len(events) > limit, revision, bank_states, tuple(checks), checked, month_rows)
 
+        finally:
+            connection.close()
+
+    def _tax_year_events(self, connection, tax_year: int, account_ids):
+        """Steuerbelege des Jahres (Valuta, sonst Buchungstag) mit ihren Steuerbestandteilen; gemeinsame Grundlage von
+        get_tax_year_overview und get_tax_by_instrument. ``account_ids`` None = alle Konten."""
+        from portman_v10.application.contracts import TaxComponentValue
+
+        first, last = f"{tax_year:04d}-01-01", f"{tax_year:04d}-12-31"
+        account_clause, params = "", [first, last]
+        if account_ids is not None:
+            account_clause = (" AND EXISTS (SELECT 1 FROM positions sp WHERE sp.event_id=e.event_id AND sp.account_id IN ("
+                              + ",".join("?" for _ in account_ids) + "))")
+            params.extend(account_ids)
+        events = connection.execute(
+            "SELECT e.event_id,COALESCE(e.value_date,e.booking_date) AS tax_day,e.kind,e.original_text FROM events e "
+            "WHERE COALESCE(e.value_date,e.booking_date) BETWEEN ? AND ? "
+            "AND EXISTS (SELECT 1 FROM event_components c WHERE c.event_id=e.event_id AND c.component_type IN ('tax','other'))"
+            + account_clause + " ORDER BY tax_day,e.event_id", params).fetchall()
+        # Nutzerentscheidung 20.11.2026: Steuerbezug ohne Kirchensteuerpflicht → fehlende KiSt gilt als 0 (manuell).
+        no_church_tax_accounts = {row[0] for row in connection.execute(
+            "SELECT a.account_id FROM tax_subject_accounts a JOIN tax_subjects s ON s.tax_subject_id=a.tax_subject_id "
+            "WHERE s.no_church_tax=1")}
+        subject_accounts = {row[0] for row in connection.execute("SELECT account_id FROM tax_subject_accounts")}
+        result = []
+        for row in events:
+            components = tuple(TaxComponentValue(
+                item["component_type"], item["component_subtype"], item["currency"],
+                ExactValue(item["amount_decimal"]) if item["amount_decimal"] is not None else None)
+                for item in connection.execute(
+                    "SELECT component_type,component_subtype,currency,amount_decimal FROM event_components "
+                    "WHERE event_id=? AND component_type IN ('tax','other','gross') ORDER BY component_type,component_subtype,component_id",
+                    (row["event_id"],)))
+            capital_gains_tax = next((value for value in components
+                                      if value.component_type == "tax" and value.subtype == "CAPITAL_GAINS_TAX"), None)
+            # Prüfbefund B10: nur neben belegter KapSt, in deren Währung, und nur wenn alle Steuerbezugs-Konten des
+            # Vorgangs keine Kirchensteuerpflicht haben; als abgeleitet gekennzeichnet.
+            if (no_church_tax_accounts and capital_gains_tax is not None
+                    and not any(value.component_type == "tax" and value.subtype == "CHURCH_TAX" for value in components)):
+                event_accounts = {item[0] for item in connection.execute(
+                    "SELECT DISTINCT account_id FROM positions WHERE event_id=?", (row["event_id"],))} & subject_accounts
+                if event_accounts and event_accounts <= no_church_tax_accounts:
+                    components = (*components, TaxComponentValue("tax", "CHURCH_TAX", capital_gains_tax.currency,
+                                                                 ExactValue("0"), derived=True))
+            result.append((row, components))
+        return result
+
+    def get_tax_by_instrument(self, tax_year: int, tax_subject_id: str | None = None):
+        """V10-230 Stufe 3: Steuerbestandteile je Wertpapier, aus denselben Belegen und Regeln wie get_tax_year_overview.
+
+        Ein Vorgang zählt beim Wertpapier, wenn er genau eines nennt (Position oder Zuordnung); mit mehreren Wertpapieren
+        steht er unter „mehrere“, ohne Wertpapier unter „ohne“ – nie geschätzt aufgeteilt. Vorabpauschalen zählen beim
+        Wertpapier ihrer Steuerinformation. Summen exakt, fehlende Werte unbekannt (nie 0)."""
+        from portman_v10.application.contracts import TaxByInstrument, TaxInstrumentRow
+
+        if not 1900 <= tax_year <= 2100:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ungültiges Steuerjahr")
+        connection = self.connect()
+        try:
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            account_ids = None
+            if tax_subject_id is not None:
+                if connection.execute("SELECT 1 FROM tax_subjects WHERE tax_subject_id=?", (tax_subject_id,)).fetchone() is None:
+                    raise ApplicationError(ErrorCode.NOT_FOUND, "Steuerbezug nicht gefunden")
+                account_ids = tuple(row[0] for row in connection.execute(
+                    "SELECT account_id FROM tax_subject_accounts WHERE tax_subject_id=? ORDER BY account_id", (tax_subject_id,)))
+                if not account_ids:
+                    return TaxByInstrument(tax_year, tax_subject_id, (), revision)
+            buckets: dict[tuple[str, str | None], dict] = {}
+            counts: dict[tuple[str, str | None], list[int]] = {}
+
+            def add(group_key, key, amount):
+                entry = buckets.setdefault(group_key, {}).setdefault(key, [[], 0, 0])
+                entry[1] += 1
+                if amount is None:
+                    entry[2] += 1
+                else:
+                    entry[0].append(amount)
+
+            for row, components in self._tax_year_events(connection, tax_year, account_ids):
+                instruments = sorted({item[0] for item in connection.execute(
+                    "SELECT instrument_id FROM positions WHERE event_id=? AND instrument_id IS NOT NULL "
+                    "UNION SELECT instrument_id FROM event_instrument_attributions WHERE event_id=?",
+                    (row["event_id"], row["event_id"]))})
+                group_key = (("instrument", instruments[0]) if len(instruments) == 1
+                             else ("multiple", None) if instruments else ("none", None))
+                counts.setdefault(group_key, [0, 0])[0] += 1
+                for value in components:
+                    if value.subtype in _TAX_RATE_KINDS:
+                        continue
+                    add(group_key, (value.component_type, value.subtype, value.currency), value.amount.text if value.amount else None)
+            advance_clause, advance_params = "", [tax_year]
+            if account_ids is not None:
+                advance_clause = " AND depot_account_id IN (" + ",".join("?" for _ in account_ids) + ")"
+                advance_params.extend(account_ids)
+            for row in connection.execute(
+                    "SELECT instrument_id,components_json FROM instrument_tax_notices WHERE tax_year=?" + advance_clause,
+                    advance_params):
+                group_key = ("instrument", row["instrument_id"])
+                counts.setdefault(group_key, [0, 0])[1] += 1
+                buckets.setdefault(group_key, {})
+                for item in json.loads(row["components_json"]):
+                    if item.get("kind") in _TAX_RATE_KINDS:
+                        continue
+                    component_type = "advance_tax" if item.get("category") == "tax" else "advance_detail"
+                    add(group_key, (component_type, item.get("kind"), item.get("currency")), item.get("amount"))
+            order = {"instrument": 0, "multiple": 1, "none": 2}
+            rows = tuple(TaxInstrumentRow(group, instrument_id, _tax_total_rows(buckets.get((group, instrument_id), {})),
+                                          *counts[(group, instrument_id)])
+                         for group, instrument_id in sorted(counts, key=lambda key: (order[key[0]], key[1] or "")))
+            return TaxByInstrument(tax_year, tax_subject_id, rows, revision)
         finally:
             connection.close()
 

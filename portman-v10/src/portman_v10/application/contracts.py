@@ -2610,6 +2610,28 @@ class TaxYearOverview:
 
 
 @dataclass(frozen=True, slots=True)
+class TaxInstrumentRow:
+    """V10-230 Stufe 3: Steuerbestandteile je Wertpapier im Steuerjahr (dieselben Regeln wie TaxYearOverview.totals).
+
+    ``group``: ``instrument`` = Vorgang mit genau einem Wertpapier bzw. Vorabpauschale; ``multiple`` = Vorgang mit
+    mehreren Wertpapieren (nicht aufteilbar, ``instrument_id`` None); ``none`` = Vorgang ohne Wertpapier (z. B. Zinsen)."""
+
+    group: Literal["instrument", "multiple", "none"]
+    instrument_id: str | None
+    totals: tuple[TaxComponentTotal, ...]
+    notice_count: int
+    advance_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class TaxByInstrument:
+    tax_year: int
+    tax_subject_id: str | None
+    rows: tuple[TaxInstrumentRow, ...]
+    data_revision: int
+
+
+@dataclass(frozen=True, slots=True)
 class SecurityDeliveryInput:
     """V10-209: nachträgliche Einlieferung (extern → Depot), Auslieferung (Depot → extern) oder Übertrag zwischen
     eigenen Depots. Reiner Stückvorgang ohne Geld; Anschaffungsdaten nur bei Einlieferung und optional (fehlend =
@@ -3125,6 +3147,7 @@ class ApplicationService(Protocol):
     def save_tax_consumption(self, value: TaxConsumptionInput) -> None: ...
     def get_tax_summary(self, tax_subject_id: str, tax_year: int, as_of: date | None = None) -> TaxSummary: ...
     def get_tax_year_overview(self, tax_year: int, tax_subject_id: str | None = None, limit: int = 500) -> TaxYearOverview: ...
+    def get_tax_by_instrument(self, tax_year: int, tax_subject_id: str | None = None) -> TaxByInstrument: ...
     def list_loss_offsets(self, tax_year: int) -> tuple[LossOffsetRecord, ...]: ...
     def list_cost_reports(self, depot_account_id: str | None = None,
                           instrument_id: str | None = None) -> tuple[CostReportRecord, ...]: ...

@@ -1222,6 +1222,13 @@ class FakeService:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ungültiges Steuerjahr oder ungültige Grenze")
         return TaxYearOverview(tax_year, tax_subject_id, (), (), (), False, self.data_revision)
 
+    def get_tax_by_instrument(self, tax_year: int, tax_subject_id: str | None = None):
+        from portman_v10.application.contracts import TaxByInstrument
+
+        if not 1900 <= tax_year <= 2100:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ungültiges Steuerjahr")
+        return TaxByInstrument(tax_year, tax_subject_id, (), self.data_revision)
+
     def refresh_document_assignments(self) -> dict:
         return {"zugeordnet": 0, "offen": sum(1 for value in self.document_assignments.values() if value.status == "open")}
 
