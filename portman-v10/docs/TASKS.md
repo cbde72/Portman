@@ -8,6 +8,8 @@ Status: [x] nachweislich vorbereitet/umgesetzt; [~] teilweise abgeschlossen; [ ]
 
 Ein Auftrag umfasst eine Aufgabe oder einen eng zusammengehörigen Block. IDs bleiben stabil. Erst nach erfülltem Fertigkriterium abhaken; bei Bedarf Commit/PR und Prüfbefehl kurz daneben ergänzen. Kein zusätzliches Statusberichtssystem. Umsetzungsagent entwickelt und testet; unabhängiger Prüfer bei kritischen Änderungen ausdrücklich beauftragen und zunächst lesend einsetzen. Niemals zwei Agenten im selben Worktree schreiben lassen.
 
+**Meilenstein 9. Dezember 2026 (Nutzerentscheidung):** Stand nach `main` übernommen (PR #74, Tag `meilenstein-2026-12`) und vorerst abgeschlossen, zusammen mit `portman-parsers`, `portman-pdf-lab` und `portman-dataserver` als eigenständige Unterprojekte im selben Repository. Bewusst ohne die vorgesehene unabhängige Prüfung gemergt; offen bleiben: unabhängige Prüfung (Buchungslogik, Dubletten, Rücknahme, Bestandsindex, Rendite/Kapital), alle als ausstehend markierten Nutzerprüfungen und die übrigen `[~]`/`[ ]`-Punkte unten. Hinweise auf frühere Branches/PRs (#69) oben sind historisch.
+
 **Nutzerentscheidung 9. November 2026:** Separate Prüfagenten vorerst nicht beauftragen. Aufgaben mit vorgeschriebener unabhängiger Prüfung bleiben bis zu einer späteren Beauftragung offen.
 
 ## Bereits vorbereitet
