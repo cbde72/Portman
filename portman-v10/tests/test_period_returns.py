@@ -117,6 +117,27 @@ class PeriodReturnsTest(unittest.TestCase):
                        if month.period_start == date(2026, 1, 1))
         self.assertEqual((january.status, january.gain, january.capital), ("complete", R(50), R(16000, 31)))
 
+    def test_capital_counts_purchase_and_sale_proceeds_and_depot_value_per_month(self):
+        # Variante A (9. Dezember 2026): Verkauf mindert das investierte Kapital um den Erlös.
+        self._fund_history()
+        self._trade("sell-a", "SELL", date(2026, 3, 20), "220", "-2", self.fund)
+        capital = {month.period_start: month for month in build_period_returns(self.store, date(2026, 3, 31)).capital}
+        january, february, march = (capital[date(2026, m, 1)] for m in (1, 2, 3))
+        self.assertEqual((january.buys, january.sells, january.invested, january.value_end), (R(1000), R(0), R(1000), R(1050)))
+        self.assertEqual((february.buys, february.invested, february.value_end), (R(0), R(1000), R(1100)))
+        self.assertEqual((march.sells, march.invested, march.value_end), (R(220), R(780), R(792)), "8 × 99")
+        self.assertEqual(march.unvalued_moves, 0)
+
+    def test_capital_counts_valued_inbound_transfer_separately(self):
+        self.store.save_event(PersistedEventInput(EventInput("in-a", "TRANSFER", date(2026, 1, 15)), (
+            PositionInput("in-a-qty", self.depot.account_id, date(2026, 1, 15), instrument_id=self.fund.instrument_id,
+                          quantity=ExactValue("10")),)))
+        self._prices(self.fund, (date(2026, 1, 15), "100"), (date(2026, 1, 30), "105"))
+        self._report("2026-01-31", (self.fund, "10", "1050", "105"))
+        january = next(month for month in build_period_returns(self.store, date(2026, 1, 31)).capital
+                       if month.period_start == date(2026, 1, 1))
+        self.assertEqual((january.buys, january.transfers_in, january.invested), (R(0), R(1000), R(1000)))
+
     def test_booked_units_without_opening_holding_make_the_month_unknown(self):
         # 5 Stück im Dezember gebucht, erst der Report am 31.01. belegt den Bestand: Im Januar fehlt ihr Anfangswert,
         # sie würden ohne Mengenabgleich als Scheingewinn zählen.

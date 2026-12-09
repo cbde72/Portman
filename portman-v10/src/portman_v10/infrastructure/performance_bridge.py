@@ -15,6 +15,7 @@ from weakref import WeakKeyDictionary
 
 from portman_v10.application.contracts import (
     ApplicationError,
+    CapitalMonth,
     ErrorCode,
     FundCostLine,
     FundCosts,
@@ -389,6 +390,10 @@ class _Builder:
         self.categories = {name: {} for name in ("capital_gains", "realized_capital_gains", "earnings", "fees",
                                                  "taxes", "currency_gains", "neutral_transfers")}
         self.flows: dict[str, RationalAmount | None] = {}
+        # Reiter Kapital: Vorgänge, deren Stückbewegung eine Ein-/Auslieferung ist (ohne Geld, erster Report).
+        self.transfer_event_ids: set[str] = set()
+        # Kapitalmaßnahmen (Split, Fusion, Umtausch, Abspaltung, Bezugsrechte): Stücke ändern sich, Kapital fließt nicht.
+        self.capital_action_ids: set[str] = set()
         self.fifo_ops: list[tuple[date, str, str, str, RationalAmount | None, RationalAmount | None]] = []
         self.neutral_in = _Sum()
         self.neutral_out = _Sum()
@@ -646,6 +651,7 @@ class _Builder:
                 if cash_in:
                     self._neutral(cash_key, a_in, event_id)
             elif category == "capital_action":
+                self.capital_action_ids.add(event_id)
                 for row in stock_in:
                     self.fifo_ops.append((date.fromisoformat(row["effective_date"]), event_id, "unknown",
                                           row["instrument_id"], None, None))
@@ -719,6 +725,7 @@ class _Builder:
             inbound = ZERO < quantity
             self._flow(instrument, value if inbound else _neg(value))
             self.fifo_ops.append((day, event_id, "buy" if inbound else "sell", instrument, magnitude, value))
+            self.transfer_event_ids.add(event_id)
             self._neutral((instrument, None, None), value if inbound else _neg(value), event_id)
 
     def _first_report_inflows(self, depot_ids):
@@ -770,6 +777,7 @@ class _Builder:
                     self.notes.add("value_unknown", event_id, instrument)
                 self._flow(instrument, value if inbound else _neg(value))
                 self.fifo_ops.append((day, event_id, "buy" if inbound else "sell", instrument, magnitude, value))
+                self.transfer_event_ids.add(event_id)
                 self._neutral((instrument, None, None), value if inbound else _neg(value), event_id)
 
     # --- Zusammenbau ------------------------------------------------------------------------------------------------
@@ -1210,6 +1218,38 @@ def _month_return(builder, bridge, start: date, end: date) -> PeriodReturn:
                         tuple(excluded), coverage)
 
 
+def _capital_month(builder, bridge, period_start: date, end: date) -> tuple[CapitalMonth, dict]:
+    """Depotwert am Monatsende (Wertpapiere, Brückenbewertung) und Kapitalbewegungen des Monats (Variante A).
+
+    Zweiter Wert: Summen der bewerteten Bewegungen je Art (für das kumulierte investierte Kapital)."""
+    value: RationalAmount | None = ZERO
+    for line in bridge.end_lines:
+        if line.instrument_id is None:
+            continue
+        if line.value is None:
+            if line.quantity != ZERO:
+                value = None
+        elif value is not None:
+            value = value + line.value
+    sums: dict[str, RationalAmount] = {"buys": ZERO, "sells": ZERO, "transfers_in": ZERO, "transfers_out": ZERO}
+    unvalued: dict[str, int] = dict.fromkeys(sums, 0)
+    for _day, event_id, operation, _instrument, _quantity, amount in builder.fifo_ops:
+        if event_id in builder.capital_action_ids:
+            continue  # Kapitalmaßnahme: kein Zu- oder Abfluss (Barausgleich bleibt Geldkonto)
+        transfer = event_id in builder.transfer_event_ids
+        if operation == "sell":
+            key = "transfers_out" if transfer else "sells"
+        else:  # Kauf/Einlieferung; Vorgang ohne Stückzahl oder Wert zählt als nicht bewerteter Zugang
+            key = "transfers_in" if transfer or operation != "buy" else "buys"
+        if amount is None or operation not in ("buy", "sell"):
+            unvalued[key] += 1
+        else:
+            sums[key] = sums[key] + amount
+    values = {key: None if unvalued[key] else sums[key] for key in sums}
+    return (CapitalMonth(period_start, end, value, values["buys"], values["sells"], values["transfers_in"],
+                         values["transfers_out"], None, sum(unvalued.values())), sums)
+
+
 def _chain(months: list[PeriodReturn], start: date, end: date) -> PeriodReturn:
     """Verkettet Monate: (1 + r1)(1 + r2)… − 1; ein unbekannter Monat macht den Zeitraum unbekannt."""
     used = [month for month in months if month.status != "empty"]
@@ -1259,6 +1299,8 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
     boundaries = _return_boundaries(min(first for first, _last in spans.values()), date_to)
     holdings = {}
     months: list[PeriodReturn] = []
+    capital: list[CapitalMonth] = []
+    capital_sums: list[dict] = []
     connection = store.connect()
     try:
         prices, rates = _PriceBook(connection), _RateBook(connection)
@@ -1276,6 +1318,9 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
             holdings.pop(start, None)
             month = _month_return(builder, bridge, start, end)
             months.append(replace(month, period_start=date(end.year, end.month, 1)))
+            month_capital, month_sums = _capital_month(builder, bridge, date(end.year, end.month, 1), end)
+            capital.append(month_capital)
+            capital_sums.append(month_sums)
             if progress is not None:
                 progress(index + 1, total)
         if _cache_stamp(connection) != stamp:
@@ -1290,7 +1335,14 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
             part = [month for month in in_year if (month.period_start.month - 1) // 3 == quarter]
             if part:
                 quarters.append(_chain(part, date(year, quarter * 3 + 1, 1), part[-1].period_end))
-    result = PortfolioReturns(currency, depot_ids, stamp[0], tuple(months), tuple(quarters), tuple(years))
+    # Investiertes Kapital über die bewerteten Bewegungen; Bewegungen ohne Wert werden gezählt und gekennzeichnet.
+    invested, missing = ZERO, 0
+    for index, (month, builder_sums) in enumerate(zip(capital, capital_sums)):
+        invested = invested + builder_sums["buys"] - builder_sums["sells"] + builder_sums["transfers_in"]             - builder_sums["transfers_out"]
+        missing += month.unvalued_moves
+        capital[index] = replace(month, invested=invested, unvalued_moves=missing)
+    result = PortfolioReturns(currency, depot_ids, stamp[0], tuple(months), tuple(quarters), tuple(years),
+                              tuple(capital))
     _cache_put(store, cache_key, result)
     return result
 

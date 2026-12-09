@@ -279,7 +279,8 @@ def totals_view(totals, money_view, returns=(), calculated=None) -> tuple[dict, 
 # Oberfläche. ``True`` = Seite gibt es in der neuen Oberfläche; sonst führt der Eintrag in die bisherige („↗“).
 # Die bisherige Seite „Bestände“ fehlt, weil „Depotbestand“ sie hier ersetzt (erreichbar über „Bisherige Oberfläche“).
 NEU_NAV = (
-    ("Vermögen", (("overview_page", "Übersicht", "grid", False), ("neu_institutions_page", "Banken", "briefcase", True),
+    ("Vermögen", (("neu_dashboard_page", "Dashboard", "pie", True), ("overview_page", "Übersicht", "grid", False),
+                  ("neu_institutions_page", "Banken", "briefcase", True),
                   ("neu_depot_holdings_page", "Depotbestand", "layers", True),
                   ("neu_analysis_page", "Portfolioanalyse", "pie", True),
                   ("depots_page", "Depots", "briefcase", False), ("income_page", "Erträge", "wallet", False),
@@ -299,3 +300,164 @@ NEU_NAV = (
 def quantity_text(text: str | None) -> str:
     """Stückzahl des Kerns (exakter Dezimaltext) in deutscher Schreibweise; unbekannt bleibt „unbekannt“."""
     return "unbekannt" if text in (None, "", "Unbekannt") else de_number(text)
+
+
+# Reiter Kapital (9. Dezember 2026): Linien-/Flächendiagramm und Kapitalfluss-Balken in Euro; nur Geometrie und
+# Achsen der Anzeige, die Werte sind Kernwerte (exakte Brüche, hier für die Zeichnung in float umgerechnet).
+def _nice_axis(low: float, high: float, count: int = 4) -> tuple[float, float, float]:
+    from math import ceil, floor, log10
+    span = (high - low) or abs(high) or 1.0
+    raw = span / count
+    magnitude = 10 ** floor(log10(raw))
+    step = next(factor * magnitude for factor in (1, 2, 2.5, 5, 10) if factor * magnitude >= raw)
+    return floor(low / step) * step, ceil(high / step) * step, step
+
+
+def _f(value) -> float:
+    """Exakter Kernwert (RationalAmount) oder float als float für die SVG-Geometrie (nur Zeichnung)."""
+    return value.numerator / value.denominator if hasattr(value, "numerator") else value
+
+
+def _nonzero(value) -> bool:
+    return value is not None and _f(value) != 0
+
+
+def _euro_tick(value: float) -> str:
+    return de_number(f"{value:.0f}") + " €"
+
+
+def capital_chart(points, *, width: int = 1000, height: int = 260) -> dict:
+    """points: (Beschriftung, Depotwert|None, investiert|None) je Monat. Depotwert als Linie, investiertes Kapital als
+    Fläche, beide auf einer Euro-Achse; unbekannte Werte unterbrechen die Linie (nie 0)."""
+    from math import ceil
+
+    known = [_f(v) for _label, value, invested in points for v in (value, invested) if v is not None]
+    if not points or not known:
+        return {"value_path": "", "invested_path": "", "area_path": "", "ticks": (), "labels": (), "hits": (),
+                "width": width, "height": height}
+    bottom, top, step = _nice_axis(min(0.0, min(known)), max(known))
+    plot_top, plot_bottom = 10.0, height - 24.0
+    slot = width / max(1, len(points) - 1)
+
+    def x(index):
+        return index * slot if len(points) > 1 else width / 2
+
+    def y(value):
+        return plot_top + (top - value) / ((top - bottom) or step) * (plot_bottom - plot_top)
+
+    def path(series):
+        parts, pen = [], False
+        for index, value in enumerate(series):
+            if value is None:
+                pen = False
+                continue
+            parts.append(f"{'L' if pen else 'M'}{x(index):.1f},{y(_f(value)):.1f}")
+            pen = True
+        return " ".join(parts)
+
+    values = [value for _label, value, _invested in points]
+    invested = [item for _label, _value, item in points]
+    area_parts, run = [], []
+    for index, value in enumerate(invested + [None]):
+        if value is not None:
+            run.append((x(index), y(_f(value))))
+            continue
+        if run:
+            area_parts.append(f"M{run[0][0]:.1f},{y(0):.1f} " + " ".join(f"L{px:.1f},{py:.1f}" for px, py in run)
+                              + f" L{run[-1][0]:.1f},{y(0):.1f} Z")
+            run = []
+    ticks, tick = [], bottom
+    while tick <= top + step / 2:
+        ticks.append({"y": f"{y(tick):.1f}", "text": _euro_tick(tick), "zero": abs(tick) < step / 1000})
+        tick += step
+    years = [index for index, (label, _v, _i) in enumerate(points) if label.startswith("Jan ")]
+    every = max(1, ceil(len(years) / 10))
+    labels = tuple({"x": f"{x(index):.1f}", "text": "20" + points[index][0][-2:]} for n, index in enumerate(years)
+                   if n % every == 0)
+    half = slot / 2
+    hits = tuple({"x": f"{max(0.0, x(index) - half):.1f}", "w": f"{slot:.1f}", "label": label, "value": value,
+                  "invested": item} for index, (label, value, item) in enumerate(points))
+    return {"value_path": path(values), "invested_path": path(invested), "area_path": " ".join(area_parts),
+            "ticks": tuple(ticks), "labels": labels, "hits": hits, "width": width, "height": height,
+            "last_value_y": next((f"{y(_f(v)):.1f}" for v in reversed(values) if v is not None), None),
+            "last_invested_y": next((f"{y(_f(v)):.1f}" for v in reversed(invested) if v is not None), None)}
+
+
+def flow_bars(periods, *, width: int = 1000, height: int = 220) -> dict:
+    """periods: (Beschriftung, Zufluss|None, Abfluss|None, Tooltip). Zufluss nach oben, Abfluss nach unten, Saldo als
+    Marke; Periode mit unbekanntem Anteil gekennzeichnet (is-partial)."""
+    from math import ceil
+
+    known = [value for _label, inflow, outflow, _tip in periods
+             for value in (_f(inflow) if inflow is not None else None, -_f(outflow) if outflow is not None else None)
+             if value is not None]
+    if not periods or not known:
+        return {"bars": (), "ticks": (), "labels": (), "width": width, "height": height}
+    bottom, top, step = _nice_axis(min(0.0, min(known)), max(0.0, max(known)))
+    plot_top, plot_bottom = 10.0, height - 24.0
+
+    def y(value):
+        return plot_top + (top - value) / ((top - bottom) or step) * (plot_bottom - plot_top)
+
+    slot = width / len(periods)
+    bar = max(2.0, slot * 0.6)
+    zero = y(0)
+    bars = []
+    for index, (label, inflow, outflow, tip) in enumerate(periods):
+        left = index * slot + (slot - bar) / 2
+        entry = {"x": f"{left:.1f}", "w": f"{bar:.1f}", "tip": f"{label}: {tip}", "partial": inflow is None or outflow is None}
+        if _nonzero(inflow):
+            top_y = y(_f(inflow))
+            entry["in"] = {"y": f"{top_y:.1f}", "h": f"{max(1.0, zero - top_y):.1f}"}
+        if _nonzero(outflow):
+            bottom_y = y(-_f(outflow))
+            entry["out"] = {"y": f"{zero:.1f}", "h": f"{max(1.0, bottom_y - zero):.1f}"}
+        if inflow is not None and outflow is not None and (_nonzero(inflow) or _nonzero(outflow)):
+            entry["net"] = {"y": f"{y(_f(inflow - outflow)):.1f}", "x1": f"{left - 1:.1f}", "x2": f"{left + bar + 1:.1f}"}
+        bars.append(entry)
+    ticks, tick = [], bottom
+    while tick <= top + step / 2:
+        ticks.append({"y": f"{y(tick):.1f}", "text": _euro_tick(tick), "zero": abs(tick) < step / 1000})
+        tick += step
+    every = max(1, ceil(len(periods) / 12))
+    labels = tuple({"x": f"{index * slot + slot / 2:.1f}", "text": periods[index][0]}
+                   for index in range(len(periods)) if index % every == 0)
+    return {"bars": tuple(bars), "ticks": tuple(ticks), "labels": labels, "width": width, "height": height,
+            "zero": f"{zero:.1f}"}
+
+
+def percent_area(points, *, width: int = 1000, height: int = 260) -> dict:
+    """Dashboard Performance (9. Dezember 2026): kumulierte Rendite je Monatsende als Fläche zur Nulllinie.
+    points: (Beschriftung, Bruch|None); 0,1 = 10 %. Nur Zeichnung, Werte aus dem Kern."""
+    from math import ceil
+
+    values = [None if ratio is None else _f(ratio) * 100 for _label, ratio in points]
+    known = [value for value in values if value is not None]
+    if len(points) < 2 or not known:
+        return {"line": "", "area": "", "ticks": (), "labels": (), "hits": (), "width": width, "height": height}
+    bottom, top, step = _nice_axis(min(0.0, min(known)), max(0.0, max(known)))
+    plot_top, plot_bottom = 10.0, height - 24.0
+    slot = width / (len(points) - 1)
+
+    def y(value):
+        return plot_top + (top - value) / ((top - bottom) or step) * (plot_bottom - plot_top)
+
+    coords = [(index * slot, y(value)) for index, value in enumerate(values) if value is not None]
+    line = " ".join(f"{'M' if index == 0 else 'L'}{x:.1f},{yy:.1f}" for index, (x, yy) in enumerate(coords))
+    zero = y(0)
+    area = (f"M{coords[0][0]:.1f},{zero:.1f} " + " ".join(f"L{x:.1f},{yy:.1f}" for x, yy in coords)
+            + f" L{coords[-1][0]:.1f},{zero:.1f} Z")
+    ticks, tick = [], bottom
+    while tick <= top + step / 2:
+        ticks.append({"y": f"{y(tick):.1f}", "text": de_number(f"{tick:g}") + " %", "zero": abs(tick) < step / 1000})
+        tick += step
+    years = [index for index, (label, _ratio) in enumerate(points) if label.startswith("Jan ")]
+    every = max(1, ceil(len(years) / 10))
+    labels = tuple({"x": f"{index * slot:.1f}", "text": "20" + points[index][0][-2:]}
+                   for n, index in enumerate(years) if n % every == 0)
+    hits = tuple({"x": f"{max(0.0, index * slot - slot / 2):.1f}", "w": f"{slot:.1f}", "label": label,
+                  "text": "–" if value is None else de_number(f"{value:.2f}", min_decimals=2, signed=True) + " %"}
+                 for index, ((label, _ratio), value) in enumerate(zip(points, values)))
+    last = values[-1]
+    return {"line": line, "area": area, "ticks": tuple(ticks), "labels": labels, "hits": hits, "width": width,
+            "height": height, "zero": f"{zero:.1f}", "negative": last is not None and last < 0}

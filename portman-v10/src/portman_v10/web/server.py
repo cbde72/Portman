@@ -4256,8 +4256,7 @@ def create_app(
     ANALYSIS_TABS = (("gewichtung", "Gewichtung"), ("rendite", "Rendite"), ("kapital", "Kapital"),
                      ("gebuehren", "Gebühren"), ("trades", "Trades"), ("steuern", "Steuern"))
     # Noch nicht umgesetzte Reiter verweisen auf die vorhandene Seite (Nutzerauftrag 8. Dezember 2026: Seite vorbereiten).
-    ANALYSIS_LINKS = {"kapital": ("neu_institutions_page", "Banken"),
-                      "trades": ("realized_gains_page", "Realisierte Gewinne"),
+    ANALYSIS_LINKS = {"trades": ("realized_gains_page", "Realisierte Gewinne"),
                       "steuern": ("tax_page", "Steuern")}
     ASSET_CLASS_LABELS = {"stock": "Aktien", "ETF": "ETF", "fund": "Fonds", "crypto": "Krypto", "bond": "Anleihen",
                           "certificate": "Zertifikate"}
@@ -4371,6 +4370,87 @@ def create_app(
                 "without_change": sum(1 for tile in tiles if not tile["known"]),
                 "unvalued": len(weights.unvalued_instrument_ids)}
 
+    def analysis_capital_view(as_of: date, depot_ids: tuple[str, ...], granularity: str) -> dict:
+        """Reiter Kapital (Nutzerentscheidung 9. Dezember 2026, Variante A); Werte aus get_period_returns (capital)."""
+        job = period_returns_job(as_of, depot_ids)
+        if not job["done"]:
+            return {"pending": True, "count": job["count"], "total": job["total"]}
+        if job["error"]:
+            return {"pending": False, "error": job["error"]}
+        result = job["result"]
+        ZERO_RATIONAL = RationalAmount(0)
+        months = [month for month in result.capital
+                  if month.unvalued_moves or any(neu_view._nonzero(value) for value in (
+                      month.value_end, month.invested, month.buys, month.sells, month.transfers_in, month.transfers_out))
+                  or (month.value_end is None)]
+        currency = result.currency
+
+        def euro(value, signed=False):
+            view = neu_view.money(_cent_rational_view(value, currency, signed=signed), signed=signed)
+            return {**view, "text": view["text"].removeprefix("≈").strip()} if view else None
+
+        def label(month):
+            return f"{neu_view.MONTH_SHORT[month.period_start.month - 1]} {month.period_start.year % 100:02d}"
+        if not months:
+            return {"pending": False, "empty": True}
+        last = months[-1]
+        gain = (last.value_end - last.invested) if last.value_end is not None and last.invested is not None else None
+        gain_ratio = gain / last.invested if gain is not None and ZERO_RATIONAL < last.invested else None
+        recent = months[-12:]
+        net_12 = ZERO_RATIONAL
+        net_12_partial = False
+        for month in recent:
+            parts = (month.buys, month.sells, month.transfers_in, month.transfers_out)
+            if any(part is None for part in parts):
+                net_12_partial = True
+                continue
+            net_12 = net_12 + month.buys - month.sells + month.transfers_in - month.transfers_out
+        chart = neu_view.capital_chart([(label(month), month.value_end, month.invested) for month in months])
+        hits = tuple({**hit, "value": euro(hit["value"]), "invested": euro(hit["invested"])} for hit in chart["hits"])
+        chart = {**chart, "hits": hits}
+        monthly = granularity != "j"
+
+        def sums(items):
+            def total(name):
+                values = [getattr(item, name) for item in items]
+                return None if any(value is None for value in values) else sum(values, ZERO_RATIONAL)
+            buys, sells, tin, tout = total("buys"), total("sells"), total("transfers_in"), total("transfers_out")
+            inflow = None if buys is None or tin is None else buys + tin
+            outflow = None if sells is None or tout is None else sells + tout
+            return buys, sells, tin, tout, inflow, outflow
+
+        def tip(inflow, outflow):
+            return (f"Zufluss {euro(inflow)['text'] + ' €' if inflow is not None else '– (Bewegung ohne Wert)'}, "
+                    f"Abfluss {euro(outflow)['text'] + ' €' if outflow is not None else '– (Bewegung ohne Wert)'}")
+        by_year: dict = {}
+        for month in months:
+            by_year.setdefault(month.period_start.year, []).append(month)
+        periods, years = [], []
+        if monthly:
+            for month in months[-60:]:
+                *_parts, inflow, outflow = sums([month])
+                periods.append((label(month), inflow, outflow, tip(inflow, outflow)))
+        for key, items in by_year.items():
+            buys, sells, tin, tout, inflow, outflow = sums(items)
+            if not monthly:
+                periods.append((str(key), inflow, outflow, tip(inflow, outflow)))
+            end, first = items[-1], items[0]
+            net = None if inflow is None or outflow is None else inflow - outflow
+            start_value = next((month.value_end for month in result.capital
+                                if month.period_end == first.period_start - timedelta(days=1)), ZERO_RATIONAL)
+            change = (end.value_end - start_value - net
+                      if end.value_end is not None and start_value is not None and net is not None else None)
+            years.append({"year": key, "buys": euro(buys), "sells": euro(sells), "tin": euro(tin), "tout": euro(tout),
+                          "net": euro(net, True), "value": euro(end.value_end), "change": euro(change, True),
+                          "change_tone": ("" if change is None or change == ZERO_RATIONAL else
+                                          "positive" if ZERO_RATIONAL < change else "negative")})
+        return {"pending": False, "monthly": monthly, "data_revision": result.data_revision,
+                "value": euro(last.value_end), "invested": euro(last.invested), "unvalued": last.unvalued_moves,
+                "gain": euro(gain, True), "gain_ratio": neu_view.percent_view(gain_ratio),
+                "net_12": euro(net_12, True), "net_12_partial": net_12_partial, "as_of": label(last),
+                "first": label(months[0]), "chart": chart, "flows": neu_view.flow_bars(periods),
+                "years": tuple(reversed(years))}
+
     def analysis_fees_view(as_of: date, depot_ids: tuple[str, ...], include_sold: bool, query: str) -> dict:
         """ETF- und Fondsgebühren (Reiter Gebühren, Nutzerauftrag 9. Dezember 2026); Werte nur aus get_fund_costs."""
         costs = workflow.get_fund_costs(as_of, depot_ids, "EUR", include_sold)
@@ -4419,8 +4499,12 @@ def create_app(
         tab = tab if tab in dict(ANALYSIS_TABS) else "gewichtung"
         query = (request.args.get("q") or "").strip()
         sections, summary, unvalued, data_revision = (), None, (), None
-        returns_view = map_view = fees_view = None
+        returns_view = map_view = fees_view = capital_view = None
         include_sold = request.args.get("sold") == "1"
+        if tab == "kapital":
+            capital_view = analysis_capital_view(as_of, (requested_depot,) if requested_depot else (),
+                                                 request.args.get("cp", "m"))
+            data_revision = capital_view.get("data_revision")
         if tab == "gebuehren":
             try:
                 fees_view = analysis_fees_view(as_of, (requested_depot,) if requested_depot else (), include_sold, query)
@@ -4528,10 +4612,127 @@ def create_app(
             is_today=as_of == today, step=step, depots=depots, selected_depot=requested_depot, error=error,
             tab_link=(url_for(link[0]), link[1]) if link else None, data_revision=data_revision,
             returns=returns_view, perf_map=map_view, rp="q" if request.args.get("rp") == "q" else "m",
-            fees=fees_view, include_sold=include_sold,
+            fees=fees_view, include_sold=include_sold, capital=capital_view,
+            cp="j" if request.args.get("cp") == "j" else "m",
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
             prices_url=url_for("neu_fetch_api_prices"),
             nav=neu_view.NEU_NAV, active="neu_analysis_page", branch=branch, commit=commit, profile=profile)
+
+    @app.get("/neu")
+    def neu_dashboard_page():
+        """Dashboard (Nutzerauftrag 9. Dezember 2026, Vorlage des Nutzers): Gewichtung als Ring, Portfoliowert,
+        investiertes Kapital (Reiter Kapital, Variante A), Kursgewinn/Dividenden/Realisiert aus der Berechnungsbrücke
+        seit dem ersten Bestand, Wertentwicklung und kumulierte zeitgewichtete Rendite. Nur Kernwerte."""
+        from portman_v10.application.portfolio_weights import portfolio_weights
+
+        today, as_of, error, step, depots, requested_depot = neu_request_state()
+        depot_ids = (requested_depot,) if requested_depot else ()
+        ZERO_RATIONAL = RationalAmount(0)
+        head, donut, data_revision = None, (), None
+        try:
+            holdings = cached_depot_holdings(as_of, depot_ids, False, False)
+            masters = {item.instrument_id: item for item in all_pages(workflow.list_instruments)}
+        except ApplicationError as failure:
+            error = error or failure.message
+            holdings = None
+        if holdings is not None:
+            data_revision = getattr(holdings, "data_revision", None)
+            items = tuple(item for item in holdings.items if item.current_quantity is None or item.current_quantity.numerator)
+            weights = portfolio_weights(items, lambda item: item.instrument_id)
+            shown = list(weights.entries[:neu_view.DONUT_SLOTS])
+            rest = weights.entries[neu_view.DONUT_SLOTS:]
+            ratios = [entry.ratio for entry in shown] + ([sum((e.ratio for e in rest), ZERO_RATIONAL)] if rest else [])
+            segments = []
+            for index, geometry in enumerate(neu_view.donut_segments(ratios)):
+                if geometry is None:
+                    continue
+                other = index >= len(shown)
+                master = None if other else masters.get(shown[index].key)
+                segments.append({**geometry, "slot": None if other else index + 1,
+                                 "label": f"Sonstige ({len(rest)})" if other else (master.name if master else "Wertpapier"),
+                                 "percent": neu_view.de_number((ratios[index] * RationalAmount(100)).display(2), min_decimals=2)})
+            donut = tuple(segments)
+            classes = {masters[item.instrument_id].asset_type or "unbekannt" if item.instrument_id in masters else "unbekannt"
+                       for item in items}
+            selected = next((depot for depot in depots if depot.account_id == requested_depot), None)
+            head = {"title": selected.name if selected else "Alle Depots",
+                    "institution": selected.institution if selected else f"{len(depots)} Depots",
+                    "classes": len(classes), "holdings": len(weights.entries), "currency": weights.currency,
+                    "value": neu_view.money(_cent_rational_view(weights.total, weights.currency)),
+                    "value_short": neu_view.de_number(weights.total.display(0)) if weights.total is not None else None,
+                    "unvalued": len(weights.unvalued_instrument_ids), "total": weights.total}
+        job = period_returns_job(as_of, depot_ids)
+        dash = {"pending": not job["done"], "count": job["count"], "total": job["total"], "error": job["error"]}
+        if job["done"] and not job["error"] and head is not None:
+            result = job["result"]
+            dash["data_revision"] = result.data_revision
+
+            def euro(value, signed=False):
+                view = neu_view.money(_cent_rational_view(value, result.currency, signed=signed), signed=signed)
+                return {**view, "text": view["text"].removeprefix("≈").strip()} if view else None
+
+            def label(start):
+                return f"{neu_view.MONTH_SHORT[start.month - 1]} {start.year % 100:02d}"
+            capital = [month for month in result.capital
+                       if month.unvalued_moves or month.value_end is None or any(neu_view._nonzero(value) for value in (
+                           month.value_end, month.invested, month.buys, month.sells, month.transfers_in, month.transfers_out))]
+            if capital:
+                last = capital[-1]
+                total = head["total"]
+                gain = total - last.invested if total is not None and last.invested is not None else None
+                dash.update({
+                    "invested": euro(last.invested), "unvalued": last.unvalued_moves, "first": label(capital[0].period_start),
+                    "first_date": neu_view.german_date(capital[0].period_start),
+                    "gain_ratio": neu_view.percent_view(gain / last.invested if gain is not None
+                                                        and ZERO_RATIONAL < last.invested else None)})
+                chart = neu_view.capital_chart([(label(m.period_start), m.value_end, m.invested) for m in capital],
+                                                width=560, height=300)
+                dash["chart"] = {**chart, "hits": tuple({**hit, "value": euro(hit["value"]), "invested": euro(hit["invested"])}
+                                                        for hit in chart["hits"])}
+                try:
+                    bridge_ids = depot_ids or tuple(depot.account_id for depot in depots)
+                    bridge = workflow.get_performance_bridge(capital[0].period_start - timedelta(days=1), as_of, bridge_ids,
+                                                             result.currency)
+                except ApplicationError as failure:
+                    error = error or failure.message
+                else:
+                    parts = {item.category: item for item in bridge.categories}
+
+                    def part(name):
+                        item = parts.get(name)
+                        return {"amount": euro(item.amount, True) if item else None,
+                                "tone": "" if not item or item.amount is None or item.amount == ZERO_RATIONAL
+                                else "positive" if ZERO_RATIONAL < item.amount else "negative",
+                                "incomplete": item is not None and item.completeness != "complete"}
+                    dash.update(gains=part("capital_gains"), earnings=part("earnings"),
+                                realized=part("realized_capital_gains"))
+            # Kumulierte Rendite: letzte lückenlose Folge bekannter Monate (unbekannt ist nie 0 %).
+            months = [month for month in result.months if month.status != "empty"]
+            run = []
+            for month in reversed(months):
+                if month.ratio is None:
+                    break
+                run.append(month)
+            run.reverse()
+            if run:
+                growth, points = RationalAmount(1), [(label(run[0].period_start), ZERO_RATIONAL)]
+                for month in run:
+                    growth = growth * (RationalAmount(1) + month.ratio)
+                    following = month.period_end + timedelta(days=1)
+                    points.append((label(following), growth - RationalAmount(1)))
+                dash["perf"] = neu_view.percent_area(points, width=560, height=300)
+                dash["perf_ratio"] = neu_view.percent_view(growth - RationalAmount(1))
+                dash["perf_since"] = label(run[0].period_start)
+                dash["perf_partial"] = sum(1 for month in run if month.status == "partial")
+        return render_template(
+            "neu/dashboard.html", head=head, donut=donut, dash=dash, error=error,
+            as_of_text=neu_view.german_date(as_of), as_of_input=as_of.strftime("%d.%m.%Y"), step=step, depots=depots,
+            selected_depot=requested_depot, data_revision=dash.get("data_revision", data_revision),
+            analysis_url=url_for("neu_analysis_page", tab="kapital", date=as_of.strftime("%d.%m.%Y"),
+                                 depot=requested_depot or None),
+            returns_url=url_for("neu_analysis_page", tab="rendite", date=as_of.strftime("%d.%m.%Y"),
+                                depot=requested_depot or None),
+            nav=neu_view.NEU_NAV, active="neu_dashboard_page", branch=branch, commit=commit, profile=profile)
 
     @app.get("/neu/bestand/position")
     def neu_position_detail():

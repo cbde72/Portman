@@ -101,8 +101,8 @@ class NeuAnalysePageTests(unittest.TestCase):
         self.assertIn('aria-current="page">Depot</a>', depot)
         self.assertIn("Depot A", depot[depot.index('id="an-sec-depot"'):])
         self.assertNotIn('id="an-sec-klasse"', depot)
-        planned = self._get("/neu/analyse?tab=kapital&date=2026-03-31")
-        self.assertIn("Kapital: Analyse in Vorbereitung", planned)
+        planned = self._get("/neu/analyse?tab=trades&date=2026-03-31")
+        self.assertIn("Trades: Analyse in Vorbereitung", planned)
         planned = self._get("/neu/analyse?tab=steuern&date=2026-03-31")
         self.assertIn("Steuern: Analyse in Vorbereitung", planned)
         self.assertIn('href="/tax"', planned)
@@ -156,6 +156,92 @@ class NeuAnalyseReturnsTests(NeuAnalysePageTests):
         quarters = self._rendite("/neu/analyse?tab=rendite&date=2026-03-31&rp=q", runs=0)
         self.assertIn('aria-current="true">Q</a>', quarters)
         self.assertIn('<th scope="col">Q4</th>', quarters)
+
+
+class NeuAnalyseCapitalTests(NeuAnalysePageTests):
+    """Reiter Kapital (Nutzerentscheidung 9. Dezember 2026, Variante A): Werte nur aus get_period_returns (capital)."""
+
+    def _get_capital(self, url):
+        import time
+        from portman_v10.application.contracts import CapitalMonth, PortfolioReturns
+        R = RationalAmount
+        months = (
+            CapitalMonth(date(2025, 12, 1), date(2025, 12, 31), R(1000), R(1000), R(0), R(0), R(0), R(1000)),
+            CapitalMonth(date(2026, 1, 1), date(2026, 1, 31), R(1500), R(0), R(0), R(400), R(0), R(1400)),
+            CapitalMonth(date(2026, 2, 1), date(2026, 2, 28), None, R(0), R(300), None, R(0), R(1100), 1),
+        )
+        result = PortfolioReturns("EUR", (), 3, (), (), (), months)
+        with patch.object(ImportWorkflow, "get_period_returns", return_value=result):
+            html = self._get(url)
+            deadline = time.monotonic() + 5
+            while "Kapital wird berechnet" in html and time.monotonic() < deadline:
+                time.sleep(0.02)
+                html = self._get(url)
+        return html
+
+    def test_capital_tab_shows_kpis_chart_flows_and_year_table(self):
+        html = self._get_capital("/neu/analyse?tab=kapital&date=2026-03-31")
+        kpis = html[html.index('id="an-capital-kpis"'):html.index('id="an-capital-chart"')]
+        self.assertIn('title="Mindestens eine Position ohne Kurs">–', kpis, "Depotwert unbekannt, nie 0")
+        self.assertIn("1.100,00\xa0€", kpis)
+        self.assertIn("1 Bewegungen ohne Wert nicht enthalten", kpis)
+        chart = html[html.index('id="an-capital-chart"'):html.index('id="an-capital-flows"')]
+        self.assertIn("<title>Jan 26: Depotwert 1.500,00 € · Investiert 1.400,00 €</title>", chart)
+        self.assertIn('class="cap-value"', chart)
+        flows = html[html.index('id="an-capital-flows"'):html.index('id="an-capital-years"')]
+        self.assertIn("Jan 26: Zufluss 400,00 €, Abfluss 0,00 €", flows)
+        self.assertIn('class="cap-flow is-partial"', flows, "Februar mit Bewegung ohne Wert")
+        years = html[html.index('id="an-capital-years"'):html.index('id="an-capital-note"')]
+        self.assertLess(years.index(">2026<"), years.index(">2025<"))
+        self.assertIn("+1.000,00\xa0€", years, "Netto 2025")
+        self.assertNotIn("Kapital: Analyse in Vorbereitung", html)
+        yearly = self._get_capital("/neu/analyse?tab=kapital&date=2026-03-31&cp=j")
+        self.assertIn('aria-current="true">J</a>', yearly)
+        self.assertIn("2025: Zufluss 1.000,00 €, Abfluss 0,00 €", yearly)
+
+
+class NeuDashboardTests(NeuAnalysePageTests):
+    """Dashboard /neu (Nutzerauftrag 9. Dezember 2026): Kopf, Wertentwicklung, Performance nur aus Kernwerten."""
+
+    def test_dashboard_shows_value_invested_bridge_parts_and_cumulative_return_since_last_gap(self):
+        import time
+        from types import SimpleNamespace
+        from portman_v10.application.contracts import CapitalMonth, PeriodReturn, PortfolioReturns
+        R = RationalAmount
+        capital = (CapitalMonth(date(2026, 1, 1), date(2026, 1, 31), R(5000), R(4000), R(0), R(0), R(0), R(4000)),
+                   CapitalMonth(date(2026, 2, 1), date(2026, 2, 28), R(5200), R(0), R(0), R(0), R(0), R(4000)),
+                   CapitalMonth(date(2026, 3, 1), date(2026, 3, 31), R(5500), R(500), R(0), R(0), R(0), R(4500)))
+        months = (PeriodReturn(date(2026, 1, 1), date(2026, 1, 31), None, "unknown"),
+                  PeriodReturn(date(2026, 2, 1), date(2026, 2, 28), R(1, 10), "complete"),
+                  PeriodReturn(date(2026, 3, 1), date(2026, 3, 31), R(1, 10), "partial"))
+        bridge = SimpleNamespace(categories=(SimpleNamespace(category="capital_gains", amount=R(800), completeness="complete"),
+                                             SimpleNamespace(category="earnings", amount=R(120), completeness="complete"),
+                                             SimpleNamespace(category="realized_capital_gains", amount=R(-30),
+                                                             completeness="incomplete")))
+        with patch.object(ImportWorkflow, "get_period_returns",
+                          return_value=PortfolioReturns("EUR", (), 3, months, (), (), capital)),                 patch.object(ImportWorkflow, "get_performance_bridge", return_value=bridge) as bridge_call:
+            html = self._get("/neu?date=2026-03-31")
+            deadline = time.monotonic() + 5
+            while "Verlauf wird berechnet" in html and time.monotonic() < deadline:
+                time.sleep(0.02)
+                html = self._get("/neu?date=2026-03-31")
+        self.assertEqual(bridge_call.call_args.args[0], date(2025, 12, 31), "Brücke ab dem Tag vor dem ersten Bestand")
+        head = html[html.index('id="db-head"'):html.index('id="db-note"')]
+        self.assertIn("Alle Depots", head)
+        self.assertIn("10 Positionen", head)
+        self.assertIn("5.500,00 €", head, "Summe der zehn Kurswerte")
+        self.assertIn("4.500,00 €", head)
+        self.assertIn("↑ 22,22 %", head, "1000 ÷ 4500")
+        self.assertIn("+800,00 €", head)
+        self.assertIn("+120,00 €", head)
+        self.assertIn("−30,00 €", head)
+        self.assertIn("Unvollständig: Verkauf ohne bewerteten Einstand", head)
+        self.assertIn("Rendite seit Feb 26", head, "Januar unbekannt: Kette erst danach")
+        self.assertIn("+21,00 %", head, "1,1 × 1,1 − 1")
+        self.assertIn("<title>Apr 26: +21,00 %</title>", html)
+        self.assertIn("1 Monate nur über die bewerteten Wertpapiere", html)
+        self.assertIn("<title>Mär 26: Portfoliowert 5.500,00 € · Zugeführtes Kapital 4.500,00 €</title>", html)
+        self.assertIn('href="/neu"', html, "Dashboard in der Navigation")
 
 
 class NeuAnalyseFeesTests(NeuAnalysePageTests):

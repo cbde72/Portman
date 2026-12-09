@@ -486,3 +486,65 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 .fee-table .pill { padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; background: var(--surface-2); color: var(--text-2); border: 1px solid var(--border); }
 .fee-table .pill.positive { background: color-mix(in oklab, var(--gain) 14%, var(--surface)); color: var(--gain); border-color: color-mix(in oklab, var(--gain) 40%, var(--surface)); }
 .fee-table .pill.negative { background: color-mix(in oklab, var(--loss) 14%, var(--surface)); color: var(--loss); border-color: color-mix(in oklab, var(--loss) 40%, var(--surface)); }
+
+/* Reiter Kapital */
+.cap-kpis { margin-bottom: 14px; }
+.cap-kpis sup { color: var(--text-3); }
+.cap-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; color: var(--text-2); padding: 0 0 8px; }
+.cap-legend .cap-range { margin-left: auto; color: var(--text-3); }
+.cap-key { display: inline-block; width: 14px; height: 10px; border-radius: 2px; margin-left: 6px; }
+.cap-key-value { height: 2px; background: var(--text); }
+.cap-key-invested { background: var(--accent-soft); border-top: 2px solid var(--accent); }
+.cap-key-in { background: var(--accent); } .cap-key-out { background: var(--text-3); }
+.cap-key-net { height: 2px; background: var(--text); }
+.cap-chart .cap-area { fill: var(--accent-soft); stroke: none; }
+.cap-chart .cap-invested { fill: none; stroke: var(--accent); stroke-width: 1.5; }
+.cap-chart .cap-value { fill: none; stroke: var(--text); stroke-width: 2; stroke-linejoin: round; }
+.cap-chart .cap-hit { fill: transparent; }
+.cap-chart .cap-hit:hover { fill: var(--text); fill-opacity: .06; }
+.return-chart .cap-in { fill: var(--accent); }
+.return-chart .cap-out { fill: var(--text-3); }
+.return-chart .cap-net { stroke: var(--text); stroke-width: 2; }
+.return-chart .cap-flow.is-partial { opacity: .5; }
+.return-chart .cap-flow:hover rect { opacity: .8; }
+.cap-flow-head { margin-top: 18px; align-items: center; }
+.cap-flow-head h3 { margin: 0; }
+.cap-table { margin-top: 14px; }
+
+/* Dashboard /neu */
+.dashboard-view .filterbar { margin-bottom: 0; }
+.db-head { display: grid; grid-template-columns: 260px 1fr; gap: 28px; align-items: center; padding: 24px 28px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.db-donut { margin: 0; }
+.db-donut .donut { width: 240px; height: 240px; display: block; }
+.db-donut-total { font-size: 24px; font-weight: 600; text-anchor: middle; fill: var(--text); letter-spacing: -.02em; }
+.db-title { margin: 0; font-size: 22px; font-weight: 600; }
+.db-meta { margin: 4px 0 0; color: var(--text-2); font-size: 13px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+.db-figures { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; padding-top: 16px; }
+.db-side { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.db-label { margin: 0; color: var(--text-2); font-size: 13px; display: flex; align-items: center; gap: 8px; }
+.db-value { margin: 2px 0 8px; font-size: 32px; font-weight: 600; letter-spacing: -.02em; }
+.db-big { margin: 2px 0 8px; font-size: 22px; font-weight: 600; }
+.db-big.tone-positive { color: var(--pos); } .db-big.tone-negative { color: var(--neg); }
+.db-hint { margin: 0; color: var(--text-3); font-size: 12px; }
+.db-pairs { margin: 0; display: grid; gap: 2px; font-size: 13px; }
+.db-pairs div { display: flex; justify-content: space-between; gap: 16px; max-width: 280px; }
+.db-pairs dt { color: var(--text-2); } .db-pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
+.db-pairs dd.tone-positive { color: var(--pos); } .db-pairs dd.tone-negative { color: var(--neg); }
+.db-head sup { color: var(--text-3); }
+.db-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; padding: 20px 28px; }
+.db-card { padding: 0 16px 12px; }
+.db-card-head { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); margin: 0 -16px 12px; padding: 0 16px; }
+.db-card-tab { margin: 0; font-size: 14px; font-weight: 500; padding: 12px 0 10px; }
+.db-card-tab.is-active { color: var(--pos); border-bottom: 2px solid var(--pos); }
+.db-more { font-size: 13px; color: var(--text-2); }
+.db-pending { grid-column: 1 / -1; }
+.db-perf .db-perf-area { fill: var(--pos); fill-opacity: .55; }
+.db-perf .db-perf-line { fill: none; stroke: var(--pos); stroke-width: 1.5; }
+.db-perf.is-negative .db-perf-area { fill: var(--neg); } .db-perf.is-negative .db-perf-line { stroke: var(--neg); }
+.db-perf .cap-hit, .db-card .cap-hit { fill: transparent; }
+.db-perf .cap-hit:hover { fill: var(--text); fill-opacity: .06; }
+#db-note { padding: 0 28px; }
+@media (max-width: 1100px) {
+  .db-head, .db-figures, .db-cards { grid-template-columns: 1fr; }
+  .db-donut { justify-self: center; }
+}

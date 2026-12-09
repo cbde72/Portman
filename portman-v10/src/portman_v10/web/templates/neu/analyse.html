@@ -119,6 +119,68 @@
     {% endif %}
     <p class="note" id="an-fees-note">Gebühren = Position im Durchschnitt × laufende Kosten (TER, in den Wertpapierstammdaten gepflegt); Schätzung, keine Buchung. Position im Durchschnitt: Kurswert über den Zeitraum, Käufe und Verkäufe tagesgenau. Kursgewinn realisiert und unrealisiert, Dividenden brutto; Quoten auf das tagesgewichtete Kapital. „–“: nicht berechenbar (nie 0).{% if fees.missing %} {{ fees.missing }} ohne gepflegte TER, nicht in der Summe.{% endif %}</p>
     {% endif %}
+  {% elif tab == "kapital" %}
+    <h2 class="section-title">Kapital</h2>
+    <p class="section-sub">Investiertes Kapital = Käufe − Verkäufe (Erlös) + Einlieferungen − Auslieferungen der Wertpapiere seit dem ersten Bestand; Depotwert = Kurswert der Wertpapiere am Monatsende.</p>
+    {% if capital.pending %}
+      <div class="empty" id="an-capital-pending" role="status" aria-live="polite">
+        <p class="empty-title">Kapital wird berechnet …{% if capital.total %} {{ capital.count }} von {{ capital.total }} Monaten{% endif %}</p>
+        <p>Die Seite lädt in wenigen Sekunden neu.</p>
+      </div>
+      <script nonce="{{ csp_nonce() }}">setTimeout(function () { location.reload(); }, 2500);</script>
+    {% elif capital.error %}
+      <p class="alert" role="alert">{{ capital.error }}</p>
+    {% elif capital.empty %}
+      <div class="empty"><p class="empty-title">Kein Bestand in den gewählten Depots</p></div>
+    {% else %}
+    <dl class="kpis card cap-kpis" id="an-capital-kpis">
+      <div class="kpi kpi-main"><dt>Depotwert {{ capital.as_of }}</dt><dd>{% if capital.value %}{{ capital.value.text }}&nbsp;{{ capital.value.currency }}{% else %}<span title="Mindestens eine Position ohne Kurs">–</span>{% endif %}</dd></div>
+      <div class="kpi kpi-main"><dt>Investiert</dt><dd>{{ capital.invested.text }}&nbsp;{{ capital.invested.currency }}{% if capital.unvalued %}<sup title="{{ capital.unvalued }} Bewegungen ohne Wert nicht enthalten">*</sup>{% endif %}</dd></div>
+      <div class="kpi kpi-main"><dt>Wertzuwachs</dt><dd>{% if capital.gain %}<span class="tone-{{ capital.gain.tone }}">{{ capital.gain.text }}&nbsp;{{ capital.gain.currency }}</span>{% if capital.gain_ratio %}<span class="pill {{ capital.gain_ratio.tone }}">{{ capital.gain_ratio.text }}&nbsp;%</span>{% endif %}{% else %}–{% endif %}</dd></div>
+      <div class="kpi"><dt>Netto-Zufluss 12 Monate</dt><dd>{{ capital.net_12.text }}&nbsp;{{ capital.net_12.currency }}{% if capital.net_12_partial %}<sup title="Monat mit Bewegung ohne Wert ausgelassen">*</sup>{% endif %}</dd></div>
+    </dl>
+    <figure class="card return-chart cap-chart" id="an-capital-chart">
+      <figcaption class="cap-legend"><span class="cap-key cap-key-value" aria-hidden="true"></span>Depotwert <span class="cap-key cap-key-invested" aria-hidden="true"></span>Investiertes Kapital <span class="cap-range">{{ capital.first }} – {{ capital.as_of }}</span></figcaption>
+      <svg viewBox="-4 0 {{ capital.chart.width + 72 }} {{ capital.chart.height }}" role="img" aria-label="Depotwert und investiertes Kapital je Monat">
+        {% for tick in capital.chart.ticks %}<line x1="0" x2="{{ capital.chart.width }}" y1="{{ tick.y }}" y2="{{ tick.y }}" class="grid{% if tick.zero %} zero{% endif %}"/><text x="{{ capital.chart.width + 6 }}" y="{{ tick.y|float + 4 }}" class="tick">{{ tick.text }}</text>{% endfor %}
+        <path d="{{ capital.chart.area_path }}" class="cap-area"/>
+        <path d="{{ capital.chart.invested_path }}" class="cap-invested"/>
+        <path d="{{ capital.chart.value_path }}" class="cap-value"/>
+        {% for label in capital.chart.labels %}<text x="{{ label.x }}" y="{{ capital.chart.height - 6 }}" class="axis-label">{{ label.text }}</text>{% endfor %}
+        {% for hit in capital.chart.hits %}<rect x="{{ hit.x }}" y="0" width="{{ hit.w }}" height="{{ capital.chart.height - 24 }}" class="cap-hit"><title>{{ hit.label }}: Depotwert {{ hit.value.text ~ ' €' if hit.value else '–' }} · Investiert {{ hit.invested.text ~ ' €' if hit.invested else '–' }}</title></rect>{% endfor %}
+      </svg>
+    </figure>
+    <div class="section-head cap-flow-head">
+      <h3>Kapitalfluss</h3>
+      <div class="seg-toggle" role="group" aria-label="Zeitraster">
+        <a class="seg{% if cp == 'm' %} is-active{% endif %}" href="{{ url_for('neu_analysis_page', tab='kapital', cp='m', date=as_of_input, depot=selected_depot or none) }}" title="Monate (letzte 5 Jahre)"{% if cp == 'm' %} aria-current="true"{% endif %}>M</a>
+        <a class="seg{% if cp == 'j' %} is-active{% endif %}" href="{{ url_for('neu_analysis_page', tab='kapital', cp='j', date=as_of_input, depot=selected_depot or none) }}" title="Jahre"{% if cp == 'j' %} aria-current="true"{% endif %}>J</a>
+      </div>
+    </div>
+    <figure class="card return-chart" id="an-capital-flows">
+      <figcaption class="cap-legend"><span class="cap-key cap-key-in" aria-hidden="true"></span>Käufe und Einlieferungen <span class="cap-key cap-key-out" aria-hidden="true"></span>Verkäufe und Auslieferungen <span class="cap-key cap-key-net" aria-hidden="true"></span>Saldo</figcaption>
+      <svg viewBox="-4 0 {{ capital.flows.width + 72 }} {{ capital.flows.height }}" role="img" aria-label="Kapitalfluss je {{ 'Monat' if capital.monthly else 'Jahr' }}">
+        {% for tick in capital.flows.ticks %}<line x1="0" x2="{{ capital.flows.width }}" y1="{{ tick.y }}" y2="{{ tick.y }}" class="grid{% if tick.zero %} zero{% endif %}"/><text x="{{ capital.flows.width + 6 }}" y="{{ tick.y|float + 4 }}" class="tick">{{ tick.text }}</text>{% endfor %}
+        {% for bar in capital.flows.bars %}<g class="cap-flow{% if bar.partial %} is-partial{% endif %}"><title>{{ bar.tip }}</title>{% if bar.in %}<rect x="{{ bar.x }}" y="{{ bar.in.y }}" width="{{ bar.w }}" height="{{ bar.in.h }}" rx="2" class="cap-in"/>{% endif %}{% if bar.out %}<rect x="{{ bar.x }}" y="{{ bar.out.y }}" width="{{ bar.w }}" height="{{ bar.out.h }}" rx="2" class="cap-out"/>{% endif %}{% if bar.net %}<line x1="{{ bar.net.x1 }}" x2="{{ bar.net.x2 }}" y1="{{ bar.net.y }}" y2="{{ bar.net.y }}" class="cap-net"/>{% endif %}</g>{% endfor %}
+        {% for label in capital.flows.labels %}<text x="{{ label.x }}" y="{{ capital.flows.height - 6 }}" class="axis-label">{{ label.text }}</text>{% endfor %}
+      </svg>
+    </figure>
+    <div class="card fee-table-wrap">
+      <table class="fee-table cap-table" id="an-capital-years">
+        <thead><tr><th scope="col">Jahr</th><th scope="col" class="num">Käufe</th><th scope="col" class="num">Verkäufe</th><th scope="col" class="num">Einlieferungen</th><th scope="col" class="num">Auslieferungen</th><th scope="col" class="num">Netto</th><th scope="col" class="num">Depotwert Jahresende</th><th scope="col" class="num">Wertzuwachs im Jahr</th></tr></thead>
+        <tbody>
+          {% for row in capital.years %}
+          <tr>
+            <th scope="row">{{ row.year }}</th>
+            {% for cell in (row.buys, row.sells, row.tin, row.tout, row.net, row.value) %}<td class="num">{% if cell %}{{ cell.text }}&nbsp;{{ cell.currency }}{% else %}<span title="Bewegung ohne Wert oder Position ohne Kurs">–</span>{% endif %}</td>{% endfor %}
+            <td class="num">{% if row.change %}<span class="tone-{{ row.change_tone }}">{{ row.change.text }}&nbsp;{{ row.change.currency }}</span>{% else %}–{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="note" id="an-capital-note">Verkäufe mindern das investierte Kapital um den Erlös; realisierte Gewinne stecken damit im Wertzuwachs. Kapitalmaßnahmen (Split, Fusion, Umtausch) bewegen kein Kapital. Ein- und Auslieferungen sowie erste Reports zum belegten Wert. Wertzuwachs im Jahr = Depotwert Jahresende − Vorjahr − Netto. „–“: nicht belegt (nie 0).{% if capital.unvalued %} * {{ capital.unvalued }} Bewegungen ohne Wert sind im investierten Kapital nicht enthalten.{% endif %}</p>
+    {% endif %}
   {% elif tab == "rendite" %}
     <div class="section-head">
       <div>

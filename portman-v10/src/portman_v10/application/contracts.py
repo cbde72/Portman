@@ -2929,6 +2929,27 @@ class PeriodReturn:
 
 
 @dataclass(frozen=True, slots=True)
+class CapitalMonth:
+    """Reiter Kapital (Nutzerentscheidung 9. Dezember 2026, Variante A): Depotwert am Monatsende und Kapitalbewegungen.
+
+    Käufe/Verkäufe = Brückenwerte der Wertpapiervorgänge (Verkauf mit Erlös), Ein-/Auslieferungen = Stückbewegungen
+    ohne Geld und erste Reports (bewertet). invested = kumuliert Käufe − Verkäufe + Einlieferungen − Auslieferungen
+    seit dem ersten Bestand über die bewerteten Bewegungen; unvalued_moves = Anzahl Bewegungen ohne Wert bis zu diesem
+    Monat (dann ist invested unvollständig und wird so gekennzeichnet). Monatswerte None = nicht belegt (nie 0);
+    value_end None = Position ohne Bewertung."""
+
+    period_start: date
+    period_end: date
+    value_end: RationalAmount | None
+    buys: RationalAmount | None
+    sells: RationalAmount | None
+    transfers_in: RationalAmount | None
+    transfers_out: RationalAmount | None
+    invested: RationalAmount | None
+    unvalued_moves: int = 0
+
+
+@dataclass(frozen=True, slots=True)
 class PortfolioReturns:
     currency: str
     account_ids: tuple[str, ...]
@@ -2936,6 +2957,7 @@ class PortfolioReturns:
     months: tuple[PeriodReturn, ...]
     quarters: tuple[PeriodReturn, ...]
     years: tuple[PeriodReturn, ...]
+    capital: tuple[CapitalMonth, ...] = ()  # je Monat wie months (Reiter Kapital)
 
 
 @dataclass(frozen=True, slots=True)
