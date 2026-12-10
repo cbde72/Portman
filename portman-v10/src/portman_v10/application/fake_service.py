@@ -1243,6 +1243,12 @@ class FakeService:
                 break
         summaries = tuple(self.get_tax_summary(subject_id, tax_year) for subject_id in subject_ids)
         return tax_analysis(overview, summaries, self.get_tax_by_instrument(tax_year, tax_subject_id))
+    def get_trade_analysis(self, year, account_ids=()):
+        """Reiter Trades: Käufe und Verkäufe eines Jahres mit Summen, Monaten, Wertpapieren und Ergebnis laut FIFO."""
+        from portman_v10.application.trade_analysis import build_trade_analysis
+
+        return build_trade_analysis(self, year, tuple(account_ids))
+
     def refresh_document_assignments(self) -> dict:
         return {"zugeordnet": 0, "offen": sum(1 for value in self.document_assignments.values() if value.status == "open")}
 
