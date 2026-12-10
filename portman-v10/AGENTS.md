@@ -20,6 +20,7 @@
 - `infrastructure`: SQLite, Dokumentablage und Adapter zu portman-parsers.
 - Oberflächen verwenden nur die Anwendungsschnittstelle, niemals SQL oder eigene Finanzregeln.
 - Lokal und später per HTTP derselbe Fachkern. Kleine Web-Testoberfläche zuerst.
+- Neue Weboberflächen-Aufgaben beziehen sich auf die neue Oberfläche unter `/neu/` (lokal `http://127.0.0.1:8765/neu/`, Routen `/neu…` in `web/server.py`, Formatierung in `web/neu.py`). Die ältere Oberfläche nur auf ausdrücklichen Auftrag erweitern.
 - Keine eigenen Parser oder bankspezifischen Fallbacks. API und Handler tatsächlich prüfen.
 - PDF Lab bleibt separat; keine Laufzeitabhängigkeit zu PDF Lab oder V09.
 
