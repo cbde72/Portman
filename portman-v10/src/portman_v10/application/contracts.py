@@ -2648,6 +2648,108 @@ class TaxByInstrument:
 
 
 @dataclass(frozen=True, slots=True)
+class TaxAmount:
+    """Summe eines oder mehrerer Steuerbestandteile in EUR. status None = nicht vorhanden; ``unknown`` = Bestandteil
+    vorhanden, Betrag unbekannt (amount None, nie 0); ``incomplete`` = Teilsumme der bekannten Beträge."""
+
+    amount: RationalAmount | None
+    status: Literal["complete", "incomplete", "unknown"] | None
+    count: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class TaxNoticePart:
+    """Bestandteil einer Einzelmitteilung: present False = nicht genannt; amount None bei present = unbekannt."""
+
+    present: bool
+    amount: RationalAmount | None
+    derived: bool
+
+
+@dataclass(frozen=True, slots=True)
+class TaxNoticeRow:
+    event_id: str
+    booking_date: date
+    kind: str
+    instrument_ids: tuple[str, ...]
+    parts: tuple[TaxNoticePart, ...]  # je Eintrag in tax_analysis.WITHHELD_KEYS
+
+
+@dataclass(frozen=True, slots=True)
+class TaxMonthRow:
+    """Monat 1–12: einbehaltene Steuer (Summe), deren Teile und die Tabellenspalten (tax_analysis.MONTH_COLUMN_KEYS)."""
+
+    month: int
+    withheld: TaxAmount
+    withheld_parts: tuple[TaxAmount, ...]
+    columns: tuple[TaxAmount, ...]
+    notices: tuple[TaxNoticeRow, ...]
+    has_data: bool
+
+
+@dataclass(frozen=True, slots=True)
+class TaxKindRow:
+    component_type: str
+    subtype: str | None
+    amount: TaxAmount
+
+
+@dataclass(frozen=True, slots=True)
+class TaxOrderRow:
+    """Freistellungsauftrag je Steuerbezug; used_ratio = verbraucht ÷ Auftrag, auf 0…1 begrenzt (nur Darstellung der Quote)."""
+
+    tax_subject_id: str
+    order: RationalAmount | None
+    used: RationalAmount | None
+    available: RationalAmount | None
+    used_ratio: RationalAmount | None
+    completeness: Literal["complete", "incomplete", "unknown"]
+    source_as_of: date | None
+    bank_available: RationalAmount | None
+    bank_as_of: date | None
+    bank_document_id: str | None
+    bank_differs: bool
+
+
+@dataclass(frozen=True, slots=True)
+class TaxInstrumentSummary:
+    """Zeile „Steuern nach Wertpapier“: Wertpapiere absteigend nach einbehaltener Steuer, Sammelzeilen zuletzt."""
+
+    group: Literal["instrument", "multiple", "none"]
+    instrument_id: str | None
+    withheld: TaxAmount
+    advance: TaxAmount
+    gross: TaxAmount
+    count: int
+
+
+@dataclass(frozen=True, slots=True)
+class TaxAnalysis:
+    """Reiter Steuern (10. Dezember 2026: alle Summen im Kern). Kennzahlen nur EUR; foreign_currencies nennt andere
+    Währungen (nicht umgerechnet). exemption_used/-_order: Summe über die Steuerbezüge nur, wenn jeder Wert bekannt ist.
+    checks: offene Hinweise zuerst."""
+
+    tax_year: int
+    tax_subject_id: str | None
+    data_revision: int
+    withheld: TaxAmount
+    gross: TaxAmount
+    creditable: TaxAmount
+    advance_tax: TaxAmount
+    foreign_currencies: tuple[str, ...]
+    orders: tuple[TaxOrderRow, ...]
+    exemption_used: RationalAmount | None
+    exemption_order: RationalAmount | None
+    months: tuple[TaxMonthRow, ...]
+    kinds: tuple[TaxKindRow, ...]
+    by_instrument: tuple[TaxInstrumentSummary, ...]
+    checks: tuple[TaxCheck, ...]
+    open_check_count: int
+    truncated: bool
+    checked_states: int
+
+
+@dataclass(frozen=True, slots=True)
 class SecurityDeliveryInput:
     """V10-209: nachträgliche Einlieferung (extern → Depot), Auslieferung (Depot → extern) oder Übertrag zwischen
     eigenen Depots. Reiner Stückvorgang ohne Geld; Anschaffungsdaten nur bei Einlieferung und optional (fehlend =
@@ -3316,6 +3418,7 @@ class ApplicationService(Protocol):
     def get_tax_summary(self, tax_subject_id: str, tax_year: int, as_of: date | None = None) -> TaxSummary: ...
     def get_tax_year_overview(self, tax_year: int, tax_subject_id: str | None = None, limit: int = 500) -> TaxYearOverview: ...
     def get_tax_by_instrument(self, tax_year: int, tax_subject_id: str | None = None) -> TaxByInstrument: ...
+    def get_tax_analysis(self, tax_year: int, tax_subject_id: str | None = None) -> TaxAnalysis: ...
     def list_loss_offsets(self, tax_year: int) -> tuple[LossOffsetRecord, ...]: ...
     def list_cost_reports(self, depot_account_id: str | None = None,
                           instrument_id: str | None = None) -> tuple[CostReportRecord, ...]: ...

@@ -1229,6 +1229,20 @@ class FakeService:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ungültiges Steuerjahr")
         return TaxByInstrument(tax_year, tax_subject_id, (), self.data_revision)
 
+    def get_tax_analysis(self, tax_year, tax_subject_id=None):
+        """Reiter Steuern: Kennzahlen, Freistellungsaufträge, Monate, Arten, Steuern je Wertpapier und Prüfhinweise."""
+        from portman_v10.application.tax_analysis import tax_analysis
+
+        overview = self.get_tax_year_overview(tax_year, tax_subject_id)
+        subject_ids, cursor = ([tax_subject_id] if tax_subject_id else []), None
+        while not tax_subject_id:
+            page = self.list_tax_subjects(cursor, 500)
+            subject_ids.extend(item.tax_subject_id for item in page.items)
+            cursor = page.next_cursor
+            if cursor is None:
+                break
+        summaries = tuple(self.get_tax_summary(subject_id, tax_year) for subject_id in subject_ids)
+        return tax_analysis(overview, summaries, self.get_tax_by_instrument(tax_year, tax_subject_id))
     def refresh_document_assignments(self) -> dict:
         return {"zugeordnet": 0, "offen": sum(1 for value in self.document_assignments.values() if value.status == "open")}
 

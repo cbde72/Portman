@@ -4392,9 +4392,7 @@ def create_app(
 
     # Reiter Steuern (Nutzerauftrag 9. Dezember 2026, Stufe 1 und 2): nur Anzeige aus get_tax_year_overview,
     # get_tax_summary und forecast_advance_tax. Steuerjahr = Jahr des Stichtags; Filter Steuerbezug statt Depot.
-    # Kennzahl „Einbehaltene Steuern“ = KapESt + Soli + KiSt der Abrechnungen; Steuern auf Vorabpauschalen stehen getrennt
-    # (eigene Steuerinformation, nicht hinzugezählt). Nur EUR; andere Währungen werden genannt, nicht umgerechnet.
-    TAX_WITHHELD = (("tax", "CAPITAL_GAINS_TAX"), ("tax", "SOLIDARITY_SURCHARGE"), ("tax", "CHURCH_TAX"))
+    # Beschriftungen des Reiters Steuern; Schlüssel und Summenregeln stehen im Kern (application/tax_analysis.py).
     TAX_KIND_ROWS = (("tax", "CAPITAL_GAINS_TAX", "Kapitalertragsteuer"), ("tax", "SOLIDARITY_SURCHARGE", "Solidaritätszuschlag"),
                      ("tax", "CHURCH_TAX", "Kirchensteuer"),
                      ("advance_tax", "CAPITAL_GAINS_TAX", "Kapitalertragsteuer auf Vorabpauschale"),
@@ -4406,159 +4404,86 @@ def create_app(
     TAX_TABLE_COLUMNS = (("other", "gross_income", "Ertrag brutto"), ("other", "exemption_order_used", "Freistellung"),
                          ("tax", "CAPITAL_GAINS_TAX", "KapESt"), ("tax", "SOLIDARITY_SURCHARGE", "Soli"),
                          ("tax", "CHURCH_TAX", "KiSt"), ("advance_tax", "CAPITAL_GAINS_TAX", "KapESt Vorabp."))
-    TAX_NOTICE_COLUMNS = (("tax", "CAPITAL_GAINS_TAX"), ("tax", "SOLIDARITY_SURCHARGE"), ("tax", "CHURCH_TAX"))
 
     def analysis_tax_view(as_of: date, subject_id: str | None) -> dict:
+        """Reiter Steuern (V10-230). Alle Summen, Quoten und Reihenfolgen rechnet der Kern (get_tax_analysis); hier nur
+        Beschriftung, Formatierung und Verweise."""
         year = as_of.year
         today = date.today()
         names = account_names()
         subjects = tuple(all_pages(workflow.list_tax_subjects)) if tax_available() else ()
         subject = next((item for item in subjects if item.tax_subject_id == subject_id), None)
-        overview = workflow.get_tax_year_overview(year, subject.tax_subject_id if subject else None)
+        analysis = workflow.get_tax_analysis(year, subject.tax_subject_id if subject else None)
+        by_id = {item.tax_subject_id: item for item in subjects}
 
         def euro(value, signed=False):
             return neu_view.money(_cent_rational_view(value, "EUR", signed=signed), signed=signed)
 
-        def pick(totals, key):
-            """(Betrag|None, Status, Anzahl) eines Bestandteils in EUR; nicht vorhanden → (None, None, 0)."""
-            found = next((total for total in totals if (total.component_type, total.subtype) == key
-                          and (total.currency or "EUR") == "EUR"), None)
-            if found is None:
-                return None, None, 0
-            amount = RationalAmount.from_decimal(found.amount.text) if found.amount is not None else None
-            return amount, found.completeness, found.count
+        def cell(value, signed=False):
+            return {"amount": euro(value.amount, signed), "partial": value.status in ("incomplete", "unknown"),
+                    "unknown": value.status == "unknown", "present": value.status is not None}
 
-        def combine(totals, keys):
-            """Summe mehrerer Bestandteile; unvollständig, sobald ein Teil unvollständig oder unbekannt ist."""
-            parts = [pick(totals, key) for key in keys]
-            present = [part for part in parts if part[2]]
-            if not present:
-                return None, None
-            known = [part[0] for part in present if part[0] is not None]
-            status = "complete" if all(part[1] == "complete" for part in present) else ("unknown" if not known else "incomplete")
-            return (sum(known, RationalAmount(0)) if known else None), status
+        def percent(ratio, digits):
+            return (ratio * RationalAmount(100)).display(digits)
 
-        def cell(amount, status, signed=False):
-            return {"amount": euro(amount, signed), "partial": status in ("incomplete", "unknown"),
-                    "unknown": status == "unknown", "present": status is not None}
-
-        totals = overview.totals
-        withheld, withheld_status = combine(totals, TAX_WITHHELD)
-        gross, gross_status, _ = pick(totals, ("other", "gross_income"))
-        creditable, creditable_status, _ = pick(totals, ("other", "creditable_foreign_tax"))
-        advance_tax, advance_status = combine(totals, (("advance_tax", "CAPITAL_GAINS_TAX"), ("advance_tax", "SOLIDARITY_SURCHARGE"),
-                                                       ("advance_tax", "CHURCH_TAX")))
-        foreign_currencies = sorted({total.currency for total in totals if total.currency and total.currency != "EUR"})
-
-        # Freistellungsaufträge je Steuerbezug (Kern: get_tax_summary); Anteil nur für die Balkenbreite.
-        orders, raw = [], []
-        for item in ((subject,) if subject else subjects):
-            summary = workflow.get_tax_summary(item.tax_subject_id, year)
-            raw.append(summary)
-            order = RationalAmount.from_decimal(summary.order.amount.text) if summary.order is not None else None
-            used = RationalAmount.from_decimal(summary.used.text) if summary.used is not None else None
-            available = RationalAmount.from_decimal(summary.available.text) if summary.available is not None else None
-            ratio = (min(RationalAmount(1), max(RationalAmount(0), used / order))
-                     if order is not None and used is not None and RationalAmount(0) < order else None)
-            bank_available = (RationalAmount.from_decimal(summary.bank_available.text)
-                              if getattr(summary, "bank_available", None) is not None else None)
+        orders = []
+        for row in analysis.orders:
+            item = by_id.get(row.tax_subject_id)
             orders.append({
-                "label": item.bank_owner_context, "owner": item.owner_label,
-                "url": url_for("tax_subject_page", tax_subject_id=item.tax_subject_id, year=year),
-                "order": euro(order), "used": euro(used), "available": euro(available),
-                "bar": (ratio * RationalAmount(100)).display(2) if ratio is not None else None,
-                "percent": neu_view.de_number((ratio * RationalAmount(100)).display(0)) if ratio is not None else None,
-                "status": summary.completeness, "partial": summary.completeness != "complete",
-                "source_as_of": neu_view.german_date(summary.source_as_of) if summary.source_as_of else None,
-                "bank_available": euro(bank_available),
-                "bank_as_of": neu_view.german_date(summary.bank_as_of) if getattr(summary, "bank_as_of", None) else None,
-                "bank_document": (url_for("open_document", document_id=summary.bank_document_id)
-                                  if getattr(summary, "bank_document_id", None) else None),
-                "bank_differs": bank_available is not None and available is not None and bank_available != available,
+                "label": item.bank_owner_context if item else row.tax_subject_id[:8], "owner": item.owner_label if item else "",
+                "url": url_for("tax_subject_page", tax_subject_id=row.tax_subject_id, year=year),
+                "order": euro(row.order), "used": euro(row.used), "available": euro(row.available),
+                "bar": percent(row.used_ratio, 2) if row.used_ratio is not None else None,
+                "percent": neu_view.de_number(percent(row.used_ratio, 0)) if row.used_ratio is not None else None,
+                "status": row.completeness, "partial": row.completeness != "complete",
+                "source_as_of": neu_view.german_date(row.source_as_of) if row.source_as_of else None,
+                "bank_available": euro(row.bank_available),
+                "bank_as_of": neu_view.german_date(row.bank_as_of) if row.bank_as_of else None,
+                "bank_document": url_for("open_document", document_id=row.bank_document_id) if row.bank_document_id else None,
+                "bank_differs": row.bank_differs,
             })
-        known_orders = [entry for entry in orders if entry["order"] is not None]
-        # Kachel Freistellung: Summe über die Steuerbezüge nur, wenn jeder Wert bekannt ist (sonst „–“, nie 0).
-        exemption_used = (sum((RationalAmount.from_decimal(item.used.text) for item in raw), RationalAmount(0))
-                          if raw and all(item.used is not None for item in raw) else None)
-        exemption_order = (sum((RationalAmount.from_decimal(item.order.amount.text) for item in raw), RationalAmount(0))
-                           if raw and all(item.order is not None for item in raw) else None)
 
         # Monate: Balken = einbehaltene Steuern (KapESt + Soli + KiSt), Tabelle mit allen Spalten und Einzelmitteilungen.
-        month_totals = {entry.month: entry.totals for entry in overview.months}
         cache: dict = {}
-        notices_by_month: dict[int, list] = {}
-        for notice in overview.notices:
-            values = {}
-            for key in TAX_NOTICE_COLUMNS:
-                found = [value for value in notice.components if (value.component_type, value.subtype) == key]
-                if not found:
-                    values[key] = None
-                elif any(value.amount is None for value in found):
-                    values[key] = {"text": "unbekannt", "currency": "", "derived": False}
-                else:
-                    amount = sum((RationalAmount.from_decimal(value.amount.text) for value in found), RationalAmount(0))
-                    values[key] = {**(euro(amount) or {}), "derived": any(getattr(value, "derived", False) for value in found)}
-            notices_by_month.setdefault(notice.booking_date.month, []).append({
-                "date": neu_view.german_date(notice.booking_date),
-                "kind": TAX_KIND_LABELS.get(notice.kind, notice.kind),
-                "instruments": ", ".join(instrument_label(value, cache)[0] for value in notice.instrument_ids) or "–",
-                "url": url_for("transaction_detail", event_id=notice.event_id),
-                "cells": tuple(values[key] for key in TAX_NOTICE_COLUMNS),
-            })
         periods, months = [], []
-        for month in range(1, 13):
-            bucket = month_totals.get(month, ())
-            amount, status = combine(bucket, TAX_WITHHELD)
-            # Alle zwölf Monate als Achse; Monat ohne Beleg ohne Balken.
-            parts = []
-            for key, label in zip(TAX_WITHHELD, ("KapESt", "Soli", "KiSt")):
-                value, part_status, _count = pick(bucket, key)
-                if part_status is not None:
-                    parts.append(f"{label} {euro(value)['text'] + ' €' if value is not None else 'unbekannt'}")
+        for month in analysis.months:
+            parts = [f"{label} {euro(part.amount)['text'] + ' €' if part.amount is not None else 'unbekannt'}"
+                     for part, label in zip(month.withheld_parts, ("KapESt", "Soli", "KiSt")) if part.status is not None]
             tip = " · ".join(parts) if parts else "keine Steuer belegt"
-            if status in ("incomplete", "unknown"):
+            partial = month.withheld.status in ("incomplete", "unknown")
+            if partial:
                 tip += " (unvollständig)"
-            periods.append((neu_view.MONTH_SHORT[month - 1], amount, tip, status in ("incomplete", "unknown")))
-            if bucket or notices_by_month.get(month):
-                months.append({"name": MONTH_NAMES[month - 1],
-                               "cells": tuple(cell(*pick(bucket, (ctype, subtype))[:2]) for ctype, subtype, _label in TAX_TABLE_COLUMNS),
-                               "notices": tuple(notices_by_month.get(month, ()))})
+            periods.append((neu_view.MONTH_SHORT[month.month - 1], month.withheld.amount, tip, partial))
+            if month.has_data:
+                months.append({"name": MONTH_NAMES[month.month - 1], "cells": tuple(cell(value) for value in month.columns),
+                               "notices": tuple({
+                                   "date": neu_view.german_date(notice.booking_date),
+                                   "kind": TAX_KIND_LABELS.get(notice.kind, notice.kind),
+                                   "instruments": ", ".join(instrument_label(value, cache)[0] for value in notice.instrument_ids) or "–",
+                                   "url": url_for("transaction_detail", event_id=notice.event_id),
+                                   "cells": tuple(None if not part.present else
+                                                  {"text": "unbekannt", "currency": "", "derived": False} if part.amount is None
+                                                  else {**(euro(part.amount) or {}), "derived": part.derived}
+                                                  for part in notice.parts),
+                               } for notice in month.notices)})
+        kind_labels = {(ctype, subtype): label for ctype, subtype, label in TAX_KIND_ROWS}
+        kinds = tuple({"label": kind_labels.get((row.component_type, row.subtype))
+                       or TAX_LABELS.get((row.component_type, row.subtype), row.subtype),
+                       "count": row.amount.count, **cell(row.amount)} for row in analysis.kinds)
 
-        kinds = []
-        listed = {(ctype, subtype) for ctype, subtype, _label in TAX_KIND_ROWS}
-        extra = tuple((total.component_type, total.subtype, TAX_LABELS.get((total.component_type, total.subtype), total.subtype))
-                      for total in totals if total.component_type == "tax" and (total.component_type, total.subtype) not in listed
-                      and total.subtype not in ("TOTAL_WITHHOLDING",))
-        for ctype, subtype, label in TAX_KIND_ROWS + extra:
-            amount, status, count = pick(totals, (ctype, subtype))
-            if status is None:
-                continue
-            kinds.append({"label": label, "count": count, **cell(amount, status)})
-
-        # Stufe 3: Steuern je Wertpapier (Kern: get_tax_by_instrument); Reihenfolge nach einbehaltener Steuer.
+        # Stufe 3: Steuern je Wertpapier (Kern: Reihenfolge nach einbehaltener Steuer, Sammelzeilen zuletzt).
+        special = {"multiple": ("Mehrere Wertpapiere", "Vorgang nennt mehrere Wertpapiere; nicht aufgeteilt"),
+                   "none": ("Ohne Wertpapier", "z. B. Zinsen und Kontoabschlüsse")}
         by_instrument = []
-        getter = getattr(workflow, "get_tax_by_instrument", None)
-        if getter is not None:
-            special = {"multiple": ("Mehrere Wertpapiere", "Vorgang nennt mehrere Wertpapiere; nicht aufgeteilt"),
-                       "none": ("Ohne Wertpapier", "z. B. Zinsen und Kontoabschlüsse")}
-            for row in getter(year, subject.tax_subject_id if subject else None).rows:
-                amount, status = combine(row.totals, TAX_WITHHELD)
-                advance, advance_row_status = combine(row.totals, (("advance_tax", "CAPITAL_GAINS_TAX"),
-                                                                   ("advance_tax", "SOLIDARITY_SURCHARGE"),
-                                                                   ("advance_tax", "CHURCH_TAX")))
-                gross_row, gross_row_status, _ = pick(row.totals, ("other", "gross_income"))
-                if row.group == "instrument":
-                    label = instrument_label(row.instrument_id, cache)[0]
-                    url, hint = url_for("instrument_detail", instrument_id=row.instrument_id), None
-                else:
-                    (label, hint), url = special[row.group], None
-                by_instrument.append({
-                    "label": label, "url": url, "hint": hint, "group": row.group,
-                    "withheld": cell(amount, status), "advance": cell(advance, advance_row_status),
-                    "gross": cell(gross_row, gross_row_status), "count": row.notice_count + row.advance_count,
-                    "_sort": (row.group != "instrument", -(float(amount.numerator) / amount.denominator) if amount is not None else 0.0),
-                })
-            by_instrument.sort(key=lambda entry: entry.pop("_sort"))
+        for row in analysis.by_instrument:
+            if row.group == "instrument":
+                label = instrument_label(row.instrument_id, cache)[0]
+                url, hint = url_for("instrument_detail", instrument_id=row.instrument_id), None
+            else:
+                (label, hint), url = special[row.group], None
+            by_instrument.append({"label": label, "url": url, "hint": hint, "group": row.group,
+                                  "withheld": cell(row.withheld), "advance": cell(row.advance), "gross": cell(row.gross),
+                                  "count": row.count})
 
         # Stufe 2: Prognose der Vorabpauschale (nur laufendes Jahr) und Abgleich mit der Bank.
         forecast = None
@@ -4587,25 +4512,24 @@ def create_app(
             "as_of": neu_view.german_date(check.as_of) if check.as_of else None,
             "documents": tuple(url_for("open_document", document_id=value) for value in check.document_ids),
             "event_url": url_for("transaction_detail", event_id=check.event_id) if check.event_id else None,
-        } for check in getattr(overview, "checks", ()))
-        checks = tuple(sorted(checks, key=lambda check: check["explained"]))  # offene Hinweise zuerst
+        } for check in analysis.checks)  # Kern: offene Hinweise zuerst
         return {
             "year": year, "subjects": tuple({"id": item.tax_subject_id, "label": f"{item.bank_owner_context} · {item.owner_label}"}
                                             for item in subjects),
             "subject": subject.tax_subject_id if subject else None,
-            "withheld": cell(withheld, withheld_status), "gross": cell(gross, gross_status),
-            "creditable": cell(creditable, creditable_status), "advance_tax": cell(advance_tax, advance_status),
-            "exemption_used": euro(exemption_used), "exemption_order": euro(exemption_order),
-            "orders": tuple(orders), "has_orders": bool(known_orders),
-            "chart": neu_view.amount_bars(periods), "months": tuple(months), "kinds": tuple(kinds),
+            "withheld": cell(analysis.withheld), "gross": cell(analysis.gross),
+            "creditable": cell(analysis.creditable), "advance_tax": cell(analysis.advance_tax),
+            "exemption_used": euro(analysis.exemption_used), "exemption_order": euro(analysis.exemption_order),
+            "orders": tuple(orders), "has_orders": any(row.order is not None for row in analysis.orders),
+            "chart": neu_view.amount_bars(periods), "months": tuple(months), "kinds": kinds,
             "by_instrument": tuple(by_instrument),
-            "truncated": overview.truncated, "foreign_currencies": tuple(foreign_currencies),
-            "forecast": forecast, "checks": checks, "deviations": sum(1 for check in checks if not check["explained"]),
-            "checked_states": getattr(overview, "checked_states", 0),
+            "truncated": analysis.truncated, "foreign_currencies": analysis.foreign_currencies,
+            "forecast": forecast, "checks": checks, "deviations": analysis.open_check_count,
+            "checked_states": analysis.checked_states,
             "columns": tuple(label for _ctype, _subtype, label in TAX_TABLE_COLUMNS),
             "prev_date": f"31.12.{year - 1}",
             "next_date": (today.strftime("%d.%m.%Y") if year + 1 == today.year else f"31.12.{year + 1}") if year < today.year else None,
-            "manage_url": url_for("tax_page", year=year), "data_revision": overview.data_revision,
+            "manage_url": url_for("tax_page", year=year), "data_revision": analysis.data_revision,
         }
 
     @app.get("/neu/analyse")
