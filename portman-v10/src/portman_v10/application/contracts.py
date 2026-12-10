@@ -2750,6 +2750,69 @@ class TaxAnalysis:
 
 
 @dataclass(frozen=True, slots=True)
+class TradeAmount:
+    """Summe von Tradebeträgen in EUR: complete = alle bekannt, incomplete = Teilsumme der bekannten, unknown = keiner
+    bekannt (amount None, nie 0); status None = kein Trade. count = Anzahl der Trades."""
+
+    amount: RationalAmount | None
+    status: Literal["complete", "incomplete", "unknown"] | None
+    count: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class TradeRow:
+    """Ein Kauf, Verkauf oder eine Rückzahlung. volume = Betrag laut Geldposition ohne Vorzeichen (None = unbekannt);
+    result nur bei Verkäufen, aus der FIFO-Auswertung (result_status known/uncertain/unknown)."""
+
+    event_id: str
+    booking_date: date
+    kind: str
+    account_id: str | None
+    instrument_id: str | None
+    quantity: RationalAmount | None
+    volume: RationalAmount | None
+    currency: str | None
+    result: RationalAmount | None = None
+    result_status: Literal["known", "uncertain", "unknown"] | None = None
+    result_reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TradeMonth:
+    month: int
+    buys: TradeAmount
+    sells: TradeAmount
+
+
+@dataclass(frozen=True, slots=True)
+class TradeInstrumentRow:
+    instrument_id: str | None
+    buys: TradeAmount
+    sells: TradeAmount
+    result: TradeAmount
+
+
+@dataclass(frozen=True, slots=True)
+class TradeAnalysis:
+    """Reiter Trades (10. Dezember 2026): Käufe und Verkäufe eines Kalenderjahrs nach Buchungstag. Summen nur in EUR
+    (andere Währungen in foreign_currencies genannt); realisiertes Ergebnis nur aus Verkäufen mit bekanntem Ergebnis."""
+
+    year: int
+    account_ids: tuple[str, ...]
+    data_revision: int
+    buys: TradeAmount
+    sells: TradeAmount
+    result: TradeAmount
+    gains: RationalAmount | None  # Summe der bekannten Gewinne; None, wenn kein Ergebnis bekannt ist
+    losses: RationalAmount | None
+    months: tuple[TradeMonth, ...]
+    by_instrument: tuple[TradeInstrumentRow, ...]
+    trades: tuple[TradeRow, ...]  # neueste zuerst
+    foreign_currencies: tuple[str, ...]
+    years: tuple[int, ...]  # Jahre mit realisierten Verkäufen laut FIFO-Auswertung
+
+
+@dataclass(frozen=True, slots=True)
 class SecurityDeliveryInput:
     """V10-209: nachträgliche Einlieferung (extern → Depot), Auslieferung (Depot → extern) oder Übertrag zwischen
     eigenen Depots. Reiner Stückvorgang ohne Geld; Anschaffungsdaten nur bei Einlieferung und optional (fehlend =
@@ -3419,6 +3482,7 @@ class ApplicationService(Protocol):
     def get_tax_year_overview(self, tax_year: int, tax_subject_id: str | None = None, limit: int = 500) -> TaxYearOverview: ...
     def get_tax_by_instrument(self, tax_year: int, tax_subject_id: str | None = None) -> TaxByInstrument: ...
     def get_tax_analysis(self, tax_year: int, tax_subject_id: str | None = None) -> TaxAnalysis: ...
+    def get_trade_analysis(self, year: int, account_ids: tuple[str, ...] = ()) -> TradeAnalysis: ...
     def list_loss_offsets(self, tax_year: int) -> tuple[LossOffsetRecord, ...]: ...
     def list_cost_reports(self, depot_account_id: str | None = None,
                           instrument_id: str | None = None) -> tuple[CostReportRecord, ...]: ...

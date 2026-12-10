@@ -128,6 +128,26 @@
     <div class="empty"><p class="empty-title">Keine ETFs oder Fonds in den gewählten Depots</p></div>
     {% endif %}
     <p class="note" id="an-fees-note">Gebühren = Position im Durchschnitt × laufende Kosten (TER, in den Wertpapierstammdaten gepflegt); Schätzung, keine Buchung. Position im Durchschnitt: Kurswert über den Zeitraum, Käufe und Verkäufe tagesgenau. Kursgewinn realisiert und unrealisiert, Dividenden brutto; Quoten auf das tagesgewichtete Kapital. „–“: nicht berechenbar (nie 0).{% if fees.missing %} {{ fees.missing }} ohne gepflegte TER, nicht in der Summe.{% endif %}</p>
+    {% if fees.booked %}{% set b = fees.booked %}
+    <section class="weight-section" aria-labelledby="an-fees-booked-title">
+      <h3 id="an-fees-booked-title">Gebuchte Gebühren {{ b.year }}</h3>
+      <p class="section-sub">Provisionen, Entgelte und Zuschläge laut Abrechnungen vom 01.01.{{ b.year }} bis {{ b.date_to }}: {% if b.total %}<strong id="an-fees-booked-total">{{ b.total.text }}&nbsp;{{ b.total.currency }}</strong>{% if b.partial %}<sup title="unvollständig: mindestens ein Beleg ohne Betrag">*</sup>{% endif %}{% else %}<strong id="an-fees-booked-total">–</strong>{% endif %} aus {{ b.count }} {{ "Buchung" if b.count == 1 else "Buchungen" }}.</p>
+      {% if b.rows %}
+      <div class="card fee-table-wrap">
+        <table class="fee-table" id="an-fees-booked">
+          <thead><tr><th scope="col">Wertpapier bzw. Konto</th><th scope="col" class="num">Gebühren {{ b.year }}</th></tr></thead>
+          <tbody>
+            {% for row in b.rows %}<tr><td><span class="fee-meta">{{ row.kind }}</span>{% if row.url %}<a class="fee-name" href="{{ row.url }}">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}</td><td class="num">{% if row.total %}{{ row.total.text }}&nbsp;{{ row.total.currency }}{% else %}–{% endif %}{% if row.partial %}<sup title="unvollständig">*</sup>{% endif %}</td></tr>{% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <table class="mini-table" id="an-fees-booked-months">
+        <caption class="visually-hidden">Gebuchte Gebühren je Monat</caption>
+        <tbody>{% for month in b.months %}<tr><th scope="row">{{ month.name }}</th><td class="num">{% if month.amount %}{{ month.amount.text }}&nbsp;{{ month.amount.currency }}{% else %}–{% endif %}{% if month.partial and month.amount %}<sup>*</sup>{% endif %}</td></tr>{% endfor %}</tbody>
+      </table>
+      {% else %}<div class="empty"><p class="empty-title">Keine gebuchten Gebühren im Jahr {{ b.year }}</p></div>{% endif %}
+    </section>
+    {% endif %}
     {% endif %}
   {% elif tab == "kapital" %}
     <h2 class="section-title">Kapital</h2>
@@ -259,6 +279,65 @@
     </section>
     {% endif %}
     {% endif %}
+  {% elif tab == "trades" and trades %}{% set t = trades %}
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">Trades {{ t.year }}</h2>
+        <p class="section-sub">Käufe, Verkäufe und Rückzahlungen nach Buchungstag; Beträge laut Geldbuchung, Ergebnis laut FIFO-Einstand.</p>
+      </div>
+      <nav class="seg-toggle" aria-label="Jahr">
+        <a class="seg" id="an-trades-prev" href="{{ url_for('neu_analysis_page', tab='trades', date=t.prev_date, depot=selected_depot or none, q=query or none) }}" title="Jahr {{ t.year - 1 }}">‹ {{ t.year - 1 }}</a>
+        {% if t.next_date %}<a class="seg" id="an-trades-next" href="{{ url_for('neu_analysis_page', tab='trades', date=t.next_date, depot=selected_depot or none, q=query or none) }}" title="Jahr {{ t.year + 1 }}">{{ t.year + 1 }} ›</a>{% else %}<span class="seg is-active" aria-current="true">{{ t.year }}</span>{% endif %}
+      </nav>
+    </div>
+    <dl class="kpis card tax-kpis" id="an-trades-kpis">
+      <div class="kpi kpi-main"><dt>Käufe</dt><dd>{{ tax_value(t.buys) }}<span class="pill">{{ t.buys.count }}</span></dd></div>
+      <div class="kpi kpi-main"><dt>Verkäufe</dt><dd>{{ tax_value(t.sells) }}<span class="pill">{{ t.sells.count }}</span></dd></div>
+      <div class="kpi kpi-main"><dt>Realisiertes Ergebnis</dt><dd>{{ tax_value(t.result) }}</dd></div>
+      <div class="kpi"><dt>Gewinne / Verluste</dt><dd>{% if t.gains %}{{ t.gains.text }}&nbsp;{{ t.gains.currency }} / {{ t.losses.text }}&nbsp;{{ t.losses.currency }}{% else %}<span title="Kein Verkauf mit bekanntem Ergebnis">–</span>{% endif %}</dd></div>
+    </dl>
+    {% if t.foreign_currencies %}<p class="chip chip-warn" id="an-trades-currencies">Trades in {{ t.foreign_currencies|join(', ') }} nicht in den Summen (nicht umgerechnet)</p>{% endif %}
+
+    <section class="weight-section" aria-labelledby="an-trades-months-title">
+      <h3 id="an-trades-months-title">Je Monat</h3>
+      <div class="card fee-table-wrap">
+        <table class="fee-table" id="an-trades-months">
+          <thead><tr><th scope="col">Monat</th><th scope="col" class="num">Käufe</th><th scope="col" class="num">Verkäufe</th></tr></thead>
+          <tbody>{% for month in t.months %}<tr{% if not month.buys.present and not month.sells.present %} class="is-sold"{% endif %}><th scope="row">{{ month.name }}</th><td class="num">{{ tax_value(month.buys) }}{% if month.buys.count %} <span class="sub">{{ month.buys.count }}</span>{% endif %}</td><td class="num">{{ tax_value(month.sells) }}{% if month.sells.count %} <span class="sub">{{ month.sells.count }}</span>{% endif %}</td></tr>{% endfor %}</tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="weight-section" aria-labelledby="an-trades-instruments-title">
+      <h3 id="an-trades-instruments-title">Je Wertpapier</h3>
+      {% if t.rows %}
+      <div class="card fee-table-wrap">
+        <table class="fee-table" id="an-trades-instruments">
+          <thead><tr><th scope="col">Name</th><th scope="col" class="num">Käufe</th><th scope="col" class="num">Verkäufe</th><th scope="col" class="num">Ergebnis</th></tr></thead>
+          <tbody>{% for row in t.rows %}<tr><td>{% if row.isin %}<span class="fee-meta">{{ row.isin }}</span>{% endif %}{% if row.url %}<a class="fee-name" href="{{ row.url }}">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}</td><td class="num">{{ tax_value(row.buys) }}{% if row.buys.count %}<span class="sub">{{ row.buys.count }} Käufe</span>{% endif %}</td><td class="num">{{ tax_value(row.sells) }}{% if row.sells.count %}<span class="sub">{{ row.sells.count }} {{ "Verkauf" if row.sells.count == 1 else "Verkäufe" }}</span>{% endif %}</td><td class="num">{{ tax_value(row.result) }}</td></tr>{% endfor %}</tbody>
+        </table>
+      </div>
+      {% else %}<div class="empty"><p class="empty-title">{{ "Kein Treffer" if query else "Keine Trades im Jahr " ~ t.year }}</p></div>{% endif %}
+    </section>
+
+    <section class="weight-section" aria-labelledby="an-trades-list-title">
+      <h3 id="an-trades-list-title">Einzelne Trades</h3>
+      {% if t.trades %}
+      <div class="card fee-table-wrap">
+        <table class="fee-table" id="an-trades-list">
+          <thead><tr><th scope="col">Datum</th><th scope="col">Art</th><th scope="col">Wertpapier</th><th scope="col">Depot</th><th scope="col" class="num">Stück</th><th scope="col" class="num">Betrag</th><th scope="col" class="num">Ergebnis</th></tr></thead>
+          <tbody>{% for row in t.trades %}<tr>
+            <td><a href="{{ row.booking_url }}">{{ row.date }}</a></td><td>{{ row.kind }}</td>
+            <td>{% if row.url %}<a href="{{ row.url }}">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}</td><td>{{ row.depot }}</td>
+            <td class="num">{{ row.quantity or "–" }}</td>
+            <td class="num">{% if row.volume %}{{ row.volume.text }}&nbsp;{{ row.volume.currency }}{% else %}<span title="Betrag nicht als Geldbuchung erfasst">unbekannt</span>{% endif %}</td>
+            <td class="num">{% if row.result %}{{ row.result.text }}&nbsp;{{ row.result.currency }}{% elif row.is_sell %}<span title="{{ row.result_reason or 'Ergebnis nicht berechenbar' }}">unbekannt</span>{% endif %}</td>
+          </tr>{% endfor %}</tbody>
+        </table>
+      </div>
+      {% else %}<div class="empty"><p class="empty-title">{{ "Kein Treffer" if query else "Keine Trades im Jahr " ~ t.year }}</p></div>{% endif %}
+    </section>
+    <p class="note" id="an-trades-note">Käufe und Verkäufe = Beträge der Geldbuchungen ohne Vorzeichen, nur EUR. * unvollständig: mindestens ein Trade ohne Geldbuchung (z. B. Fondssparpläne ohne Kontobuchung); „unbekannt“: kein Betrag bekannt (nie 0). Ergebnis nur für Verkäufe mit vollständigem FIFO-Einstand; Gründe und Nachweise: <a href="{{ t.realized_url }}">Realisierte Gewinne</a>.</p>
   {% elif tab == "steuern" and tax %}
     <div class="section-head">
       <div>

@@ -4208,7 +4208,8 @@ def create_app(
     ANALYSIS_TABS = (("gewichtung", "Gewichtung"), ("rendite", "Rendite"), ("kapital", "Kapital"),
                      ("gebuehren", "Gebühren"), ("trades", "Trades"), ("steuern", "Steuern"))
     # Noch nicht umgesetzte Reiter verweisen auf die vorhandene Seite (Nutzerauftrag 8. Dezember 2026: Seite vorbereiten).
-    ANALYSIS_LINKS = {"trades": ("realized_gains_page", "Realisierte Gewinne")}
+    # Seit 10. Dezember 2026 sind alle Reiter umgesetzt; der Verweis bleibt für künftige Reiter.
+    ANALYSIS_LINKS: dict = {}
     ASSET_CLASS_LABELS = {"stock": "Aktien", "ETF": "ETF", "fund": "Fonds", "crypto": "Krypto", "bond": "Anleihen",
                           "certificate": "Zertifikate"}
 
@@ -4383,12 +4384,100 @@ def create_app(
                 "sold": line.sold, "url": url_for("instrument_detail", instrument_id=line.instrument_id),
                 "edit_url": url_for("edit_instrument", instrument_id=line.instrument_id),
             })
-        return {"rows": tuple(rows), "total": amount(costs.total_cost),
+        booked = workflow.get_payments(date(as_of.year, 1, 1), as_of, "fees", "month", depot_ids)
+        names = account_names()
+
+        def booked_amount(value):
+            return neu_view.money(_cent_rational_view(value, booked.currency), signed=False)
+
+        def booked_label(row):
+            if row.instrument_id is not None:
+                master = masters.get(row.instrument_id)
+                return (master.name if master is not None else row.instrument_id[:8],
+                        url_for("instrument_detail", instrument_id=row.instrument_id))
+            if row.account_id is not None:
+                return names.get(row.account_id, row.account_id[:8]), url_for("account_detail", account_id=row.account_id)
+            return "ohne Zuordnung", None
+        booked_rows = []
+        for row in booked.rows:
+            name, url = booked_label(row)
+            if query and query.casefold() not in name.casefold():
+                continue
+            booked_rows.append({"name": name, "url": url, "total": booked_amount(row.total),
+                                "partial": row.total_completeness != "complete", "kind": "Wertpapier" if row.instrument_id else "Konto"})
+        fees_booked = {
+            "year": as_of.year, "date_to": as_of.strftime("%d.%m.%Y"), "total": booked_amount(booked.total),
+            "partial": booked.total_completeness != "complete", "rows": tuple(booked_rows),
+            "months": tuple({"name": MONTH_NAMES[int(period[5:7]) - 1], "amount": booked_amount(value),
+                             "partial": status != "complete"}
+                            for period, value, status in zip(booked.periods, booked.period_totals, booked.period_completeness)),
+            "count": len(booked.entries)}
+        return {"rows": tuple(rows), "total": amount(costs.total_cost), "booked": fees_booked,
                 "ratio": (neu_view.de_number((costs.cost_ratio * RationalAmount(100)).display(2), min_decimals=2)
                           if costs.cost_ratio is not None else None),
                 "missing": len(costs.ter_missing_instrument_ids), "count": len(costs.lines),
                 "date_from": costs.date_from.strftime("%d.%m.%Y"), "date_to": costs.as_of.strftime("%d.%m.%Y"),
                 "data_revision": costs.data_revision}
+
+    TRADE_KIND_LABELS = {"BUY": "Kauf", "SELL": "Verkauf", "REDEMPTION": "Rückzahlung"}
+
+    def analysis_trades_view(as_of: date, depot_ids: tuple[str, ...], query: str) -> dict:
+        """Reiter Trades (10. Dezember 2026). Summen, Status, Ergebnis und Reihenfolge rechnet der Kern
+        (get_trade_analysis); hier nur Beschriftung, Formatierung, Suche nach Name/ISIN und Verweise."""
+        year = as_of.year
+        today = date.today()
+        analysis = workflow.get_trade_analysis(year, depot_ids)
+        masters = {item.instrument_id: item for item in all_pages(workflow.list_instruments)}
+        names = account_names()
+
+        def euro(value, signed=False):
+            return neu_view.money(_cent_rational_view(value, "EUR", signed=signed), signed=signed)
+
+        def cell(value, signed=False):
+            return {"amount": euro(value.amount, signed), "partial": value.status in ("incomplete", "unknown"),
+                    "unknown": value.status == "unknown", "present": value.status is not None, "count": value.count}
+
+        def instrument(instrument_id):
+            master = masters.get(instrument_id) if instrument_id else None
+            if master is None:
+                return {"name": instrument_id[:8] if instrument_id else "ohne Wertpapier", "isin": None, "url": None}
+            return {"name": master.name, "isin": master.isin,
+                    "url": url_for("instrument_detail", instrument_id=instrument_id)}
+
+        def matches(info):
+            folded = query.casefold()
+            return not query or folded in info["name"].casefold() or bool(info["isin"] and folded in info["isin"].casefold())
+
+        rows = []
+        for item in analysis.by_instrument:
+            info = instrument(item.instrument_id)
+            if matches(info):
+                rows.append({**info, "buys": cell(item.buys), "sells": cell(item.sells), "result": cell(item.result, True)})
+        trades = []
+        for item in analysis.trades:
+            info = instrument(item.instrument_id)
+            if not matches(info):
+                continue
+            volume = (euro(item.volume) if item.currency in (None, "EUR")
+                      else neu_view.money(_cent_rational_view(item.volume, item.currency)))
+            trades.append({
+                **info, "date": item.booking_date.strftime("%d.%m.%Y"), "kind": TRADE_KIND_LABELS.get(item.kind, item.kind),
+                "is_sell": item.kind != "BUY", "depot": names.get(item.account_id, "") if item.account_id else "",
+                "quantity": neu_view.de_number(_quantity_text(item.quantity)) if item.quantity is not None else None, "volume": volume,
+                "result": euro(item.result, True) if item.result is not None else None, "result_status": item.result_status,
+                "result_reason": item.result_reason,
+                "booking_url": url_for("transaction_detail", event_id=item.event_id)})
+        return {
+            "year": year, "buys": cell(analysis.buys), "sells": cell(analysis.sells), "result": cell(analysis.result, True),
+            "gains": euro(analysis.gains, True) if analysis.gains is not None else None,
+            "losses": euro(analysis.losses, True) if analysis.losses is not None else None,
+            "months": tuple({"name": MONTH_NAMES[month.month - 1], "buys": cell(month.buys), "sells": cell(month.sells)}
+                            for month in analysis.months),
+            "rows": tuple(rows), "trades": tuple(trades), "foreign_currencies": analysis.foreign_currencies,
+            "prev_date": f"31.12.{year - 1}",
+            "next_date": (today.strftime("%d.%m.%Y") if year + 1 == today.year else f"31.12.{year + 1}") if year < today.year else None,
+            "realized_url": url_for("realized_gains_page", year=year),
+            "data_revision": analysis.data_revision}
 
     # Reiter Steuern (Nutzerauftrag 9. Dezember 2026, Stufe 1 und 2): nur Anzeige aus get_tax_year_overview,
     # get_tax_summary und forecast_advance_tax. Steuerjahr = Jahr des Stichtags; Filter Steuerbezug statt Depot.
@@ -4542,7 +4631,7 @@ def create_app(
         tab = tab if tab in dict(ANALYSIS_TABS) else "gewichtung"
         query = (request.args.get("q") or "").strip()
         sections, summary, unvalued, data_revision = (), None, (), None
-        returns_view = map_view = fees_view = capital_view = tax_view = None
+        returns_view = map_view = fees_view = capital_view = tax_view = trades_view = None
         include_sold = request.args.get("sold") == "1"
         if tab == "steuern":
             try:
@@ -4554,6 +4643,12 @@ def create_app(
             capital_view = analysis_capital_view(as_of, (requested_depot,) if requested_depot else (),
                                                  request.args.get("cp", "m"))
             data_revision = capital_view.get("data_revision")
+        if tab == "trades":
+            try:
+                trades_view = analysis_trades_view(as_of, (requested_depot,) if requested_depot else (), query)
+                data_revision = trades_view["data_revision"]
+            except ApplicationError as failure:
+                error = error or failure.message
         if tab == "gebuehren":
             try:
                 fees_view = analysis_fees_view(as_of, (requested_depot,) if requested_depot else (), include_sold, query)
@@ -4648,7 +4743,7 @@ def create_app(
             is_today=as_of == today, step=step, depots=depots, selected_depot=requested_depot, error=error,
             tab_link=(url_for(link[0]), link[1]) if link else None, data_revision=data_revision,
             returns=returns_view, perf_map=map_view, rp="q" if request.args.get("rp") == "q" else "m",
-            fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view,
+            fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view,
             cp="j" if request.args.get("cp") == "j" else "m",
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
             prices_url=url_for("neu_fetch_api_prices"),

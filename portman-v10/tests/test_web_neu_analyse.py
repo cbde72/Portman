@@ -101,8 +101,9 @@ class NeuAnalysePageTests(unittest.TestCase):
         self.assertIn('aria-current="page">Depot</a>', depot)
         self.assertIn("Depot A", depot[depot.index('id="an-sec-depot"'):])
         self.assertNotIn('id="an-sec-klasse"', depot)
-        planned = self._get("/neu/analyse?tab=trades&date=2026-03-31")
-        self.assertIn("Trades: Analyse in Vorbereitung", planned)
+        trades = self._get("/neu/analyse?tab=trades&date=2026-03-31")
+        self.assertNotIn("Analyse in Vorbereitung", trades)
+        self.assertIn("Keine Trades im Jahr 2026", trades)
         taxes = self._get("/neu/analyse?tab=steuern&date=2026-03-31")
         self.assertNotIn("Steuern: Analyse in Vorbereitung", taxes)
         self.assertIn('aria-current="page">Steuern</a>', taxes)
@@ -258,10 +259,26 @@ class NeuAnalyseFeesTests(NeuAnalysePageTests):
             FundCostLine(second.instrument_id, RationalAmount(3454, 100), RationalAmount(1133, 100),
                          RationalAmount(-163, 100), RationalAmount(-448, 10000), None, None, None, None, False)),
             RationalAmount(63, 100), RationalAmount(23, 10000), (second.instrument_id,))
-        with patch.object(ImportWorkflow, "get_fund_costs", return_value=costs) as fund_costs:
+        from portman_v10.application.contracts import PaymentRow, PaymentsReport
+        periods = tuple(f"2026-{month:02d}" for month in range(1, 4))
+        booked = PaymentsReport(date(2026, 1, 1), DAY, "fees", "month", "EUR", (), 3, periods, (
+            PaymentRow(first.instrument_id, None, None, (RationalAmount(797, 100), None, None), ("complete", "complete", "complete"),
+                       RationalAmount(797, 100), "complete"),
+            PaymentRow(None, self.depot.account_id, None, (None, None, RationalAmount(77, 10)), ("complete", "complete", "incomplete"),
+                       RationalAmount(77, 10), "incomplete")),
+            (RationalAmount(797, 100), None, RationalAmount(77, 10)), ("complete", "complete", "incomplete"),
+            RationalAmount(1567, 100), "incomplete", ())
+        with patch.object(ImportWorkflow, "get_fund_costs", return_value=costs) as fund_costs,                 patch.object(ImportWorkflow, "get_payments", return_value=booked) as payments:
             html = self._get("/neu/analyse?tab=gebuehren&date=2026-03-31")
             sold = self._get("/neu/analyse?tab=gebuehren&date=2026-03-31&sold=1")
         self.assertEqual([call.args[3] for call in fund_costs.call_args_list], [False, True])
+        self.assertEqual(payments.call_args.args[:4], (date(2026, 1, 1), DAY, "fees", "month"))
+        booked_html = html[html.index('id="an-fees-booked-title"'):]
+        self.assertIn("Gebuchte Gebühren 2026", booked_html)
+        self.assertIn('id="an-fees-booked-total">15,67 €</strong><sup', booked_html)
+        self.assertIn("Fonds 1</a></td><td class=\"num\">7,97 €", booked_html)
+        self.assertIn("Depot A</a></td><td class=\"num\">7,70 €<sup", booked_html)
+        self.assertIn("<th scope=\"row\">Februar</th><td class=\"num\">–", booked_html)
         self.assertIn("ETF- und Fonds-Gebühren", html)
         self.assertIn("vom 31.03.2025 bis 31.03.2026", html)
         self.assertIn("0,63\xa0€ gesamt</strong> · 0,23\xa0% durchschnittl. Gebühren", html)
@@ -400,3 +417,46 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NeuAnalyseTradesTests(NeuAnalysePageTests):
+    """Reiter Trades (10. Dezember 2026): nur Anzeige aus get_trade_analysis."""
+
+    def test_trades_tab_shows_kpis_months_instruments_and_list(self):
+        from portman_v10.application.contracts import TradeAmount, TradeAnalysis, TradeInstrumentRow, TradeMonth, TradeRow
+        first, second = self.instruments[0].instrument_id, self.instruments[1].instrument_id
+        none = TradeAmount(None, None, 0)
+        months = tuple(TradeMonth(month, TradeAmount(RationalAmount(1005, 10), "incomplete", 2) if month == 1 else none,
+                                  TradeAmount(RationalAmount(250), "complete", 1) if month == 3 else none)
+                       for month in range(1, 13))
+        analysis = TradeAnalysis(
+            2026, (), 5, TradeAmount(RationalAmount(1005, 10), "incomplete", 2), TradeAmount(RationalAmount(250), "complete", 1),
+            TradeAmount(None, "unknown", 1), None, None, months,
+            (TradeInstrumentRow(first, TradeAmount(RationalAmount(1005, 10), "incomplete", 2), none, none),
+             TradeInstrumentRow(second, none, TradeAmount(RationalAmount(250), "complete", 1), TradeAmount(None, "unknown", 1))),
+            (TradeRow("s1", date(2026, 3, 2), "SELL", self.depot.account_id, second, RationalAmount(5, 2), RationalAmount(250),
+                      "EUR", None, "unknown", "Kaufposten fehlt"),
+             TradeRow("b2", date(2026, 1, 20), "BUY", self.depot.account_id, first, RationalAmount(1, 4), None, None),
+             TradeRow("b1", date(2026, 1, 5), "BUY", self.depot.account_id, first, RationalAmount(1), RationalAmount(1005, 10), "EUR")),
+            ("USD",), (2026, 2025))
+        with patch.object(ImportWorkflow, "get_trade_analysis", return_value=analysis) as getter:
+            html = self._get("/neu/analyse?tab=trades&date=2026-03-31")
+            found = self._get("/neu/analyse?tab=trades&date=2026-03-31&q=Fonds%202")
+        self.assertEqual(getter.call_args.args, (2026, ()))
+        kpis = html[html.index('id="an-trades-kpis"'):html.index('id="an-trades-currencies"')]
+        self.assertIn("100,50 €</span><sup", kpis)
+        self.assertIn("250,00 €", kpis)
+        self.assertIn("Realisiertes Ergebnis</dt><dd><span title=\"Betrag in den Belegen nicht ausgewiesen\">unbekannt", kpis)
+        self.assertIn("Trades in USD nicht in den Summen", html)
+        self.assertEqual(html[html.index('id="an-trades-months"'):].split("</table>")[0].count("<tr"), 13)
+        instruments = html[html.index('id="an-trades-instruments"'):html.index('id="an-trades-list-title"')]
+        self.assertLess(instruments.index("Fonds 1<"), instruments.index("Fonds 2<"))
+        self.assertIn("2 Käufe", instruments)
+        trades = html[html.index('id="an-trades-list"'):html.index('id="an-trades-note"')]
+        self.assertLess(trades.index("02.03.2026"), trades.index("05.01.2026"))
+        self.assertIn("2,5</td>", trades)
+        self.assertIn('title="Betrag nicht als Geldbuchung erfasst">unbekannt', trades)
+        self.assertIn('title="Kaufposten fehlt">unbekannt', trades)
+        self.assertIn('href="/realized-gains?year=2026"', html)
+        found_list = found[found.index('id="an-trades-list"'):found.index('id="an-trades-note"')]
+        self.assertEqual(found_list.count("<tr"), 2, "Suche: Kopfzeile und der Verkauf von Fonds 2")
