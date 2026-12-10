@@ -2,6 +2,7 @@
 from collections import Counter
 from datetime import date, timedelta
 from io import BytesIO
+import json
 import hmac
 import mimetypes
 import os
@@ -14,7 +15,7 @@ import io
 import sqlite3
 import subprocess
 import threading
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from flask import Flask, Response, abort, current_app, flash, g, has_request_context, make_response, redirect, render_template, request, send_file, session, url_for
 from werkzeug.exceptions import RequestEntityTooLarge
@@ -29,6 +30,7 @@ from portman_v10.application.contracts import ClearCashFlowClassificationInput
 from portman_v10.application.contracts import STATEMENT_CASH_HANDLERS, TRANSFER_PAIR_WINDOW_DAYS
 from portman_v10.application.contracts import AssignDocument, DismissDocumentAssignment, ReleaseDocumentAssignments
 from portman_v10.application.contracts import BaseRateInput, FundCharacteristicInput
+from portman_v10.application.contracts import ManualTradeAmountInput
 from decimal import Decimal
 from portman_v10.infrastructure.import_workflow import PENDING_REVERSAL_ORIGINAL_MESSAGE, ImportWorkflow, INCOME_TEXT_MATCH_MESSAGE
 from portman_v10.domain.identifiers import wkn_from_german_isin
@@ -4433,9 +4435,18 @@ def create_app(
         def euro(value, signed=False):
             return neu_view.money(_cent_rational_view(value, "EUR", signed=signed), signed=signed)
 
-        def cell(value, signed=False):
-            return {"amount": euro(value.amount, signed), "partial": value.status in ("incomplete", "unknown"),
-                    "unknown": value.status == "unknown", "present": value.status is not None, "count": value.count}
+        def fill_url(**scope):
+            # Fenster „Daten nachtragen“ (Nutzerauftrag 10. Dezember 2026) für die Trades hinter einer Zahl.
+            return url_for("neu_trade_fill", year=year, depot=depot_ids[0] if depot_ids else None,
+                           next=url_for("neu_analysis_page", tab="trades", date=as_of.strftime("%d.%m.%Y"),
+                                        depot=depot_ids[0] if depot_ids else None, q=query or None), **scope)
+
+        def cell(value, signed=False, **scope):
+            partial = value.status in ("incomplete", "unknown")
+            return {"amount": euro(value.amount, signed), "partial": partial,
+                    "unknown": value.status == "unknown", "present": value.status is not None, "count": value.count,
+                    "manual": getattr(value, "manual_count", 0),
+                    "fill_url": fill_url(**scope) if scope and (partial or getattr(value, "manual_count", 0)) else None}
 
         def instrument(instrument_id):
             master = masters.get(instrument_id) if instrument_id else None
@@ -4452,7 +4463,9 @@ def create_app(
         for item in analysis.by_instrument:
             info = instrument(item.instrument_id)
             if matches(info):
-                rows.append({**info, "buys": cell(item.buys), "sells": cell(item.sells), "result": cell(item.result, True)})
+                rows.append({**info, "buys": cell(item.buys, kind="buy", instrument=item.instrument_id or "-"),
+                             "sells": cell(item.sells, kind="sell", instrument=item.instrument_id or "-"),
+                             "result": cell(item.result, True)})
         trades = []
         for item in analysis.trades:
             info = instrument(item.instrument_id)
@@ -4465,19 +4478,112 @@ def create_app(
                 "is_sell": item.kind != "BUY", "depot": names.get(item.account_id, "") if item.account_id else "",
                 "quantity": neu_view.de_number(_quantity_text(item.quantity)) if item.quantity is not None else None, "volume": volume,
                 "result": euro(item.result, True) if item.result is not None else None, "result_status": item.result_status,
-                "result_reason": item.result_reason,
+                "result_reason": item.result_reason, "manual": item.manual, "manual_note": item.manual_note,
+                "fill_url": fill_url(event=item.event_id) if item.volume is None or item.manual else None,
                 "booking_url": url_for("transaction_detail", event_id=item.event_id)})
         return {
-            "year": year, "buys": cell(analysis.buys), "sells": cell(analysis.sells), "result": cell(analysis.result, True),
+            "year": year, "buys": cell(analysis.buys, kind="buy"), "sells": cell(analysis.sells, kind="sell"),
+            "result": cell(analysis.result, True),
             "gains": euro(analysis.gains, True) if analysis.gains is not None else None,
             "losses": euro(analysis.losses, True) if analysis.losses is not None else None,
-            "months": tuple({"name": MONTH_NAMES[month.month - 1], "buys": cell(month.buys), "sells": cell(month.sells)}
+            "months": tuple({"name": MONTH_NAMES[month.month - 1], "buys": cell(month.buys, kind="buy", month=month.month),
+                             "sells": cell(month.sells, kind="sell", month=month.month)}
                             for month in analysis.months),
             "rows": tuple(rows), "trades": tuple(trades), "foreign_currencies": analysis.foreign_currencies,
             "prev_date": f"31.12.{year - 1}",
             "next_date": (today.strftime("%d.%m.%Y") if year + 1 == today.year else f"31.12.{year + 1}") if year < today.year else None,
             "realized_url": url_for("realized_gains_page", year=year),
             "data_revision": analysis.data_revision}
+
+    # Fenster „Daten nachtragen“ (Nutzerauftrag 10. Dezember 2026): Betrag eines Trades ohne Geldbuchung manuell erfassen,
+    # ändern, löschen oder die letzte Änderung rückgängig machen. Speichern, Protokoll und Regeln im Kern
+    # (save/delete/undo_manual_trade_amount); die Ansicht wählt nur die Trades hinter der angeklickten Zahl aus.
+    def _fill_next(value: str | None) -> str:
+        return value if value and value.startswith("/neu") and not value.startswith("//") else url_for("neu_analysis_page", tab="trades")
+
+    @app.get("/neu/nachtragen/trades")
+    def neu_trade_fill():
+        try:
+            year = int(request.args.get("year", ""))
+        except ValueError:
+            abort(400, description="Jahr fehlt")
+        depot = request.args.get("depot") or None
+        kind, month = request.args.get("kind"), request.args.get("month", type=int)
+        instrument_id, event_id = request.args.get("instrument"), request.args.get("event")
+        error = None
+        rows = []
+        try:
+            analysis = workflow.get_trade_analysis(year, (depot,) if depot else ())
+        except ApplicationError as failure:
+            analysis, error = None, failure.message
+        masters = {item.instrument_id: item for item in all_pages(workflow.list_instruments)} if analysis else {}
+        names = account_names()
+
+        def fill_state(raw):
+            # Protokollstand als Anzeige: Betrag deutsch formatiert, Rückgängig-Kennzeichen übernehmen.
+            state = json.loads(raw) if raw and raw != "null" else None
+            if not state:
+                return None
+            view = neu_view.money(_money_view(ExactValue(canonical_decimal(state["amount"])), state["currency"]))
+            return {"amount": view["text"] if view else state["amount"], "currency": view["currency"] if view else state["currency"],
+                    "note": state.get("note"), "undo_of": state.get("undo_of")}
+        for item in analysis.trades if analysis else ():
+            if event_id and item.event_id != event_id:
+                continue
+            if not event_id and not (item.volume is None or item.manual):
+                continue
+            if kind == "buy" and item.kind != "BUY" or kind == "sell" and item.kind == "BUY":
+                continue
+            if month and item.booking_date.month != month:
+                continue
+            if instrument_id and (item.instrument_id or "-") != instrument_id:
+                continue
+            master = masters.get(item.instrument_id) if item.instrument_id else None
+            history = workflow.list_audit_changes("manual_trade_amount", item.event_id, None, 20).items
+            rows.append({
+                "event_id": item.event_id, "date": item.booking_date.strftime("%d.%m.%Y"),
+                "kind": TRADE_KIND_LABELS.get(item.kind, item.kind),
+                "name": master.name if master is not None else (item.instrument_id or "ohne Wertpapier")[:20],
+                "depot": names.get(item.account_id, "") if item.account_id else "",
+                "quantity": neu_view.de_number(_quantity_text(item.quantity)) if item.quantity is not None else None,
+                "manual": item.manual, "note": item.manual_note or "",
+                "amount_input": neu_view.de_number(item.volume.display(2)) if item.manual and item.volume is not None else "",
+                "currency": item.currency or "EUR",
+                "history": tuple({"when": change.occurred_at[:16].replace("T", " "), "operation": change.operation,
+                                  "before": fill_state(change.before_json), "after": fill_state(change.after_json)}
+                                 for change in history),
+                "booking_url": url_for("transaction_detail", event_id=item.event_id)})
+        return render_template("neu/_nachtragen_trades.html", rows=tuple(rows), error=error,
+                               data_revision=current_data_revision(-1), next=_fill_next(request.args.get("next")),
+                               csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)))
+
+    @app.post("/neu/nachtragen/trade-amount")
+    def neu_trade_fill_save():
+        target = _fill_next(request.form.get("next"))
+        event_id = request.form.get("event_id", "")
+        action = request.form.get("action", "save")
+        separator = "&" if "?" in target else "?"
+        try:
+            expected = int(request.form.get("data_revision", ""))
+            if action == "delete":
+                workflow.delete_manual_trade_amount(event_id, expected)
+                message = "Nachgetragener Betrag gelöscht; der Betrag ist wieder unbekannt."
+            elif action == "undo":
+                workflow.undo_manual_trade_amount(event_id, expected)
+                message = "Letzte Änderung rückgängig gemacht."
+            else:
+                raw = request.form.get("amount", "").strip().replace(" ", "").replace("\xa0", "").removesuffix("€")
+                if "," in raw:
+                    raw = raw.replace(".", "").replace(",", ".")
+                amount = ExactValue(canonical_decimal(raw))
+                workflow.save_manual_trade_amount(ManualTradeAmountInput(
+                    event_id, amount, request.form.get("currency", "EUR"), request.form.get("note"), expected))
+                message = "Betrag übernommen und dauerhaft gespeichert."
+        except ValueError:
+            return redirect(f"{target}{separator}{urlencode({'manual_error': 'Kein gültiger Betrag (z. B. 49,90).'})}", code=303)
+        except ApplicationError as failure:
+            return redirect(f"{target}{separator}{urlencode({'manual_error': failure.message})}", code=303)
+        return redirect(f"{target}{separator}{urlencode({'manual_ok': message})}", code=303)
 
     # Reiter Steuern (Nutzerauftrag 9. Dezember 2026, Stufe 1 und 2): nur Anzeige aus get_tax_year_overview,
     # get_tax_summary und forecast_advance_tax. Steuerjahr = Jahr des Stichtags; Filter Steuerbezug statt Depot.
@@ -4744,6 +4850,7 @@ def create_app(
             tab_link=(url_for(link[0]), link[1]) if link else None, data_revision=data_revision,
             returns=returns_view, perf_map=map_view, rp="q" if request.args.get("rp") == "q" else "m",
             fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view,
+            manual_ok=request.args.get("manual_ok"), manual_error=request.args.get("manual_error"),
             cp="j" if request.args.get("cp") == "j" else "m",
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
             prices_url=url_for("neu_fetch_api_prices"),
@@ -6007,7 +6114,8 @@ def create_app(
             return render_unknown_quantities(error=f"Nicht gespeichert: {failure.message}", status=409 if stale else 400)
         return redirect(url_for("unknown_quantities_page", saved=len(entries)), code=303)
 
-    def render_transfers(*, error=None, status=200, confirmed=None, bulk_confirmed=None, bulk_skipped=None):
+    def render_transfers(*, error=None, status=200, confirmed=None, bulk_confirmed=None, bulk_skipped=None,
+                         ambiguous_confirmed=None, ambiguous_open=None):
         """V10: Übertragsvorschläge aus list_transfer_suggestions; bestätigt wird nur per classify_cash_flow."""
         page = None
         try:
@@ -6021,6 +6129,12 @@ def create_app(
                 "outflow_account": _account_label(workflow, item.outflow.account_id),
                 "inflow_account": _account_label(workflow, item.inflow.account_id),
             } for item in page.items)
+        ambiguous_plan = None
+        if page is not None and any(item.ambiguous for item in page.items):
+            try:
+                ambiguous_plan = workflow.plan_ambiguous_transfers(TRANSFER_MAX_DAY_DIFFERENCE, TRANSFER_BULK_SUGGESTION_LIMIT)
+            except ApplicationError as failure:
+                error = error or failure.message
         confirmations = None
         if hasattr(workflow, "get_transfer_confirmation_summary"):
             try:
@@ -6033,6 +6147,10 @@ def create_app(
             bulk_confirmed=request.args.get("bulk_confirmed", type=int) if bulk_confirmed is None else bulk_confirmed,
             bulk_skipped=request.args.get("bulk_skipped", type=int) if bulk_skipped is None else bulk_skipped,
             bulk_transfer_count=sum(not item.ambiguous for item in page.items) if page is not None else 0,
+            ambiguous_plan=ambiguous_plan,
+            ambiguous_confirmed=(request.args.get("ambiguous_confirmed", type=int) if ambiguous_confirmed is None
+                                 else ambiguous_confirmed),
+            ambiguous_open=request.args.get("ambiguous_open", type=int) if ambiguous_open is None else ambiguous_open,
             max_day_difference=TRANSFER_MAX_DAY_DIFFERENCE, branch=branch, commit=commit, profile=profile,
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
         ), status
@@ -6196,6 +6314,42 @@ def create_app(
                 bulk_confirmed=confirmed_count, bulk_skipped=skipped,
             )
         return redirect(url_for("transfers_page", bulk_confirmed=confirmed_count, bulk_skipped=skipped), code=303)
+
+    @app.post("/transfers/confirm-ambiguous")
+    def confirm_ambiguous_transfers():
+        """Verknüpft die eindeutig auflösbaren mehrdeutigen Vorschläge (Kern: plan_ambiguous_transfers, Nutzerentscheidung
+        10. Dezember 2026 „Nur eindeutige“); Gruppen mit mehreren gleich guten Zuordnungen bleiben offen."""
+        try:
+            expected = int(request.form["data_revision"])
+            plan = workflow.plan_ambiguous_transfers(TRANSFER_MAX_DAY_DIFFERENCE, TRANSFER_BULK_SUGGESTION_LIMIT)
+        except (KeyError, ValueError):
+            return render_transfers(error="Mehrdeutige Überträge nicht verknüpft: Datenrevision fehlt oder ist ungültig.", status=400)
+        except ApplicationError as failure:
+            return render_transfers(error=f"Mehrdeutige Überträge nicht verknüpft: {failure.message}", status=400)
+        if plan.data_revision != expected:
+            return render_transfers(error="Mehrdeutige Überträge nicht verknüpft: Daten haben sich geändert; bitte die Vorschläge neu prüfen.",
+                                    status=409)
+        if plan.truncated:
+            return render_transfers(error="Mehrdeutige Überträge nicht verknüpft: Es gibt mehr als 10.000 Vorschläge. Bitte die Auswahl eingrenzen und erneut prüfen.",
+                                    status=409)
+        confirmed_count = 0
+        try:
+            revision = expected
+            for item in plan.pairs:
+                workflow.classify_cash_flow(CashFlowClassificationInput(
+                    item.outflow.event_id, "internal_transfer", revision, item.inflow.event_id,
+                ))
+                confirmed_count += 1
+                if confirmed_count < len(plan.pairs):
+                    revision = workflow.get_transfer_confirmation_summary().data_revision
+        except ApplicationError as failure:
+            return render_transfers(
+                error=f"{confirmed_count} mehrdeutige(r) Übertrag/Überträge wurden verknüpft; danach abgebrochen: {failure.message}",
+                status=409 if failure.code == ErrorCode.STALE_REVISION else 400,
+                ambiguous_confirmed=confirmed_count, ambiguous_open=plan.open_group_count,
+            )
+        return redirect(url_for("transfers_page", ambiguous_confirmed=confirmed_count,
+                                ambiguous_open=plan.open_group_count), code=303)
 
     @app.post("/transfers/clear-all")
     def clear_all_transfers():

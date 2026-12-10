@@ -444,7 +444,9 @@ class NeuAnalyseTradesTests(NeuAnalysePageTests):
             found = self._get("/neu/analyse?tab=trades&date=2026-03-31&q=Fonds%202")
         self.assertEqual(getter.call_args.args, (2026, ()))
         kpis = html[html.index('id="an-trades-kpis"'):html.index('id="an-trades-currencies"')]
-        self.assertIn("100,50 €</span><sup", kpis)
+        self.assertIn("100,50 €</span> <button", kpis)
+        self.assertIn('title="unvollständig – fehlende Beträge nachtragen"', kpis)
+        self.assertIn(">unvollständig</button>", kpis, "Kennzahl: „unvollständig“ öffnet das Fenster zum Nachtragen")
         self.assertIn("250,00 €", kpis)
         self.assertIn("Realisiertes Ergebnis</dt><dd><span title=\"Betrag in den Belegen nicht ausgewiesen\">unbekannt", kpis)
         self.assertIn("Trades in USD nicht in den Summen", html)
@@ -455,7 +457,8 @@ class NeuAnalyseTradesTests(NeuAnalysePageTests):
         trades = html[html.index('id="an-trades-list"'):html.index('id="an-trades-note"')]
         self.assertLess(trades.index("02.03.2026"), trades.index("05.01.2026"))
         self.assertIn("2,5</td>", trades)
-        self.assertIn('title="Betrag nicht als Geldbuchung erfasst">unbekannt', trades)
+        self.assertIn('title="Betrag nicht als Geldbuchung erfasst – nachtragen" aria-label="Betrag nicht als Geldbuchung erfasst – nachtragen">unbekannt</button>', trades)
+        self.assertIn("event=b2", trades, "der Kauf ohne Betrag öffnet sein Fenster zum Nachtragen")
         self.assertIn('title="Kaufposten fehlt">unbekannt', trades)
         self.assertIn('href="/realized-gains?year=2026"', html)
         found_list = found[found.index('id="an-trades-list"'):found.index('id="an-trades-note"')]

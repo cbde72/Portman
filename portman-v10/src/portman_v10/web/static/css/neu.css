@@ -567,3 +567,19 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 .tax-checks { list-style: none; margin: 0; padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
 .tax-checks .is-explained { color: var(--text-3); }
 .tax-group-row .fee-name { color: var(--text-2); }
+
+/* Fenster „Daten nachtragen“ und anklickbare Markierungen (10. Dezember 2026) */
+.fill-link { background: none; border: 0; padding: 0 .15em; font: inherit; color: var(--accent, #3b5bdb); cursor: pointer; text-decoration: underline dotted; }
+.fill-link:hover, .fill-link:focus-visible { text-decoration: underline; }
+.fill-link sup, sup .fill-link { font-size: .75em; }
+.chip-manual { background: color-mix(in srgb, var(--accent, #3b5bdb) 12%, transparent); }
+dialog.fill-dialog { width: min(760px, 94vw); max-height: 86vh; border: 1px solid var(--border, #d0d4dc); border-radius: 12px; padding: 1rem 1.25rem; }
+dialog.fill-dialog::backdrop { background: rgb(0 0 0 / .35); }
+.dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.fill-item { border-top: 1px solid var(--border, #d0d4dc); padding: .6rem 0; }
+.fill-form { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem .75rem; }
+.fill-form label { display: flex; flex-direction: column; font-size: .85em; gap: .2rem; }
+.fill-form input[name="amount"] { width: 9em; text-align: right; }
+.fill-note input { width: 16em; }
+.fill-history ul { margin: .3rem 0 0; padding-left: 1.2rem; font-size: .85em; }
+.kpi dd .fill-link { font-size: .8rem; font-weight: 500; vertical-align: middle; }

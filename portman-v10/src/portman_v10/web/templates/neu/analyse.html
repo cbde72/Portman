@@ -28,6 +28,9 @@
       </div>
 {%- endmacro %}
 {% macro tax_value(c) -%}{% if c.amount %}<span{% if c.amount.title %} title="{{ c.amount.title }}"{% endif %}>{{ c.amount.text }}&nbsp;{{ c.amount.currency }}</span>{% if c.partial %}<sup title="unvollständig: mindestens ein Beleg ohne Betrag">*</sup>{% endif %}{% elif c.present %}<span title="Betrag in den Belegen nicht ausgewiesen">unbekannt</span>{% else %}<span title="Kein Beleg im Steuerjahr">–</span>{% endif %}{%- endmacro %}
+{% macro fill_button(url, text, title) -%}<button type="button" class="fill-link" hx-get="{{ url }}" hx-target="#nachtragen-body" title="{{ title }}" aria-label="{{ title }}">{{ text }}</button>{%- endmacro %}
+{# Trades: Markierungen „unvollständig“/„unbekannt“/„manuell“ öffnen das Fenster „Daten nachtragen“ (10. Dezember 2026). #}
+{% macro trade_value(c, wide=false) -%}{% if c.amount %}<span{% if c.amount.title %} title="{{ c.amount.title }}"{% endif %}>{{ c.amount.text }}&nbsp;{{ c.amount.currency }}</span>{% if c.partial %}{% if c.fill_url %}{% if wide %} {{ fill_button(c.fill_url, "unvollständig", "unvollständig – fehlende Beträge nachtragen") }}{% else %}<sup>{{ fill_button(c.fill_url, "*", "unvollständig – fehlende Beträge nachtragen") }}</sup>{% endif %}{% else %}<sup title="unvollständig: mindestens ein Beleg ohne Betrag">*</sup>{% endif %}{% endif %}{% if c.manual and c.fill_url %} {{ fill_button(c.fill_url, "manuell" if not wide else c.manual ~ " manuell ergänzt", "manuell ergänzte Beträge ansehen, ändern oder rückgängig machen") }}{% endif %}{% elif c.present %}{% if c.fill_url %}{{ fill_button(c.fill_url, "unbekannt", "Betrag unbekannt – nachtragen") }}{% else %}<span title="Betrag in den Belegen nicht ausgewiesen">unbekannt</span>{% endif %}{% else %}<span title="Kein Beleg im Zeitraum">–</span>{% endif %}{%- endmacro %}
 {% block title %}Portfolioanalyse{% endblock %}
 {% block content %}
 <div class="analysis-view" id="analysis-view">
@@ -69,6 +72,8 @@
 
   <div class="analysis-body">
   {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+  {% if manual_error %}<p class="alert" role="alert" id="manual-error">Nicht übernommen: {{ manual_error }}</p>{% endif %}
+  {% if manual_ok %}<p class="chip" role="status" id="manual-ok">{{ manual_ok }}</p>{% endif %}
   {% if tab == "gewichtung" %}
     <h2 class="section-title">Gewichtungsanalyse</h2>
     {% if summary %}<p class="section-sub" id="an-summary">{{ summary.assets }} {{ "Wertpapier" if summary.assets == 1 else "Wertpapiere" }} · {{ summary.classes }} {{ "Anlageklasse" if summary.classes == 1 else "Anlageklassen" }} · {{ summary.depots }} {{ "Depot" if summary.depots == 1 else "Depots" }} · {{ summary.currencies }} {{ "Kurswährung" if summary.currencies == 1 else "Kurswährungen" }} · Anteil am Kurswert in EUR</p>{% endif %}
@@ -291,8 +296,8 @@
       </nav>
     </div>
     <dl class="kpis card tax-kpis" id="an-trades-kpis">
-      <div class="kpi kpi-main"><dt>Käufe</dt><dd>{{ tax_value(t.buys) }}<span class="pill">{{ t.buys.count }}</span></dd></div>
-      <div class="kpi kpi-main"><dt>Verkäufe</dt><dd>{{ tax_value(t.sells) }}<span class="pill">{{ t.sells.count }}</span></dd></div>
+      <div class="kpi kpi-main"><dt>Käufe</dt><dd>{{ trade_value(t.buys, true) }}<span class="pill">{{ t.buys.count }}</span></dd></div>
+      <div class="kpi kpi-main"><dt>Verkäufe</dt><dd>{{ trade_value(t.sells, true) }}<span class="pill">{{ t.sells.count }}</span></dd></div>
       <div class="kpi kpi-main"><dt>Realisiertes Ergebnis</dt><dd>{{ tax_value(t.result) }}</dd></div>
       <div class="kpi"><dt>Gewinne / Verluste</dt><dd>{% if t.gains %}{{ t.gains.text }}&nbsp;{{ t.gains.currency }} / {{ t.losses.text }}&nbsp;{{ t.losses.currency }}{% else %}<span title="Kein Verkauf mit bekanntem Ergebnis">–</span>{% endif %}</dd></div>
     </dl>
@@ -303,7 +308,7 @@
       <div class="card fee-table-wrap">
         <table class="fee-table" id="an-trades-months">
           <thead><tr><th scope="col">Monat</th><th scope="col" class="num">Käufe</th><th scope="col" class="num">Verkäufe</th></tr></thead>
-          <tbody>{% for month in t.months %}<tr{% if not month.buys.present and not month.sells.present %} class="is-sold"{% endif %}><th scope="row">{{ month.name }}</th><td class="num">{{ tax_value(month.buys) }}{% if month.buys.count %} <span class="sub">{{ month.buys.count }}</span>{% endif %}</td><td class="num">{{ tax_value(month.sells) }}{% if month.sells.count %} <span class="sub">{{ month.sells.count }}</span>{% endif %}</td></tr>{% endfor %}</tbody>
+          <tbody>{% for month in t.months %}<tr{% if not month.buys.present and not month.sells.present %} class="is-sold"{% endif %}><th scope="row">{{ month.name }}</th><td class="num">{{ trade_value(month.buys) }}{% if month.buys.count %} <span class="sub">{{ month.buys.count }}</span>{% endif %}</td><td class="num">{{ trade_value(month.sells) }}{% if month.sells.count %} <span class="sub">{{ month.sells.count }}</span>{% endif %}</td></tr>{% endfor %}</tbody>
         </table>
       </div>
     </section>
@@ -314,7 +319,7 @@
       <div class="card fee-table-wrap">
         <table class="fee-table" id="an-trades-instruments">
           <thead><tr><th scope="col">Name</th><th scope="col" class="num">Käufe</th><th scope="col" class="num">Verkäufe</th><th scope="col" class="num">Ergebnis</th></tr></thead>
-          <tbody>{% for row in t.rows %}<tr><td>{% if row.isin %}<span class="fee-meta">{{ row.isin }}</span>{% endif %}{% if row.url %}<a class="fee-name" href="{{ row.url }}">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}</td><td class="num">{{ tax_value(row.buys) }}{% if row.buys.count %}<span class="sub">{{ row.buys.count }} Käufe</span>{% endif %}</td><td class="num">{{ tax_value(row.sells) }}{% if row.sells.count %}<span class="sub">{{ row.sells.count }} {{ "Verkauf" if row.sells.count == 1 else "Verkäufe" }}</span>{% endif %}</td><td class="num">{{ tax_value(row.result) }}</td></tr>{% endfor %}</tbody>
+          <tbody>{% for row in t.rows %}<tr><td>{% if row.isin %}<span class="fee-meta">{{ row.isin }}</span>{% endif %}{% if row.url %}<a class="fee-name" href="{{ row.url }}">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}</td><td class="num">{{ trade_value(row.buys) }}{% if row.buys.count %}<span class="sub">{{ row.buys.count }} Käufe</span>{% endif %}</td><td class="num">{{ trade_value(row.sells) }}{% if row.sells.count %}<span class="sub">{{ row.sells.count }} {{ "Verkauf" if row.sells.count == 1 else "Verkäufe" }}</span>{% endif %}</td><td class="num">{{ tax_value(row.result) }}</td></tr>{% endfor %}</tbody>
         </table>
       </div>
       {% else %}<div class="empty"><p class="empty-title">{{ "Kein Treffer" if query else "Keine Trades im Jahr " ~ t.year }}</p></div>{% endif %}
@@ -330,14 +335,14 @@
             <td><a href="{{ row.booking_url }}">{{ row.date }}</a></td><td>{{ row.kind }}</td>
             <td>{% if row.url %}<a href="{{ row.url }}">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}</td><td>{{ row.depot }}</td>
             <td class="num">{{ row.quantity or "–" }}</td>
-            <td class="num">{% if row.volume %}{{ row.volume.text }}&nbsp;{{ row.volume.currency }}{% else %}<span title="Betrag nicht als Geldbuchung erfasst">unbekannt</span>{% endif %}</td>
+            <td class="num">{% if row.volume %}{{ row.volume.text }}&nbsp;{{ row.volume.currency }}{% if row.manual %} {{ fill_button(row.fill_url, "manuell", "manuell ergänzt" ~ (": " ~ row.manual_note if row.manual_note else "") ~ " – ändern oder rückgängig machen") }}{% endif %}{% elif row.fill_url %}{{ fill_button(row.fill_url, "unbekannt", "Betrag nicht als Geldbuchung erfasst – nachtragen") }}{% else %}<span title="Betrag nicht als Geldbuchung erfasst">unbekannt</span>{% endif %}</td>
             <td class="num">{% if row.result %}{{ row.result.text }}&nbsp;{{ row.result.currency }}{% elif row.is_sell %}<span title="{{ row.result_reason or 'Ergebnis nicht berechenbar' }}">unbekannt</span>{% endif %}</td>
           </tr>{% endfor %}</tbody>
         </table>
       </div>
       {% else %}<div class="empty"><p class="empty-title">{{ "Kein Treffer" if query else "Keine Trades im Jahr " ~ t.year }}</p></div>{% endif %}
     </section>
-    <p class="note" id="an-trades-note">Käufe und Verkäufe = Beträge der Geldbuchungen ohne Vorzeichen, nur EUR. * unvollständig: mindestens ein Trade ohne Geldbuchung (z. B. Fondssparpläne ohne Kontobuchung); „unbekannt“: kein Betrag bekannt (nie 0). Ergebnis nur für Verkäufe mit vollständigem FIFO-Einstand; Gründe und Nachweise: <a href="{{ t.realized_url }}">Realisierte Gewinne</a>.</p>
+    <p class="note" id="an-trades-note">Käufe und Verkäufe = Beträge der Geldbuchungen ohne Vorzeichen, nur EUR. * unvollständig: mindestens ein Trade ohne Geldbuchung (z. B. Fondssparpläne ohne Kontobuchung); „unbekannt“: kein Betrag bekannt (nie 0). Ergebnis nur für Verkäufe mit vollständigem FIFO-Einstand; Gründe und Nachweise: <a href="{{ t.realized_url }}">Realisierte Gewinne</a>. Klick auf „unvollständig“, * oder „unbekannt“ öffnet das Fenster zum Nachtragen; „manuell“: vom Nutzer nachgetragener Betrag (protokolliert, änder- und rücknehmbar).</p>
   {% elif tab == "steuern" and tax %}
     <div class="section-head">
       <div>
@@ -506,6 +511,7 @@
     </div>
   {% endif %}
   </div>
+  <dialog id="nachtragen-dialog" class="fill-dialog" aria-labelledby="nachtragen-title"><div id="nachtragen-body"></div></dialog>
 </div>
 {% endblock %}
 {% block status %}{% if data_revision is not none %}<span class="hide-small" id="data-revision">Datenrevision {{ data_revision }}</span>{% endif %}{% endblock %}
