@@ -1174,6 +1174,12 @@ class ImportWorkflow:
     def clear_all_transfer_confirmations(self, expected_data_revision):
         return self.store.clear_all_transfer_confirmations(expected_data_revision)
 
+    def plan_ambiguous_transfers(self, max_day_difference=3, limit=10_000):
+        """Eindeutig auflösbare Paare aus mehrdeutigen Übertragsvorschlägen; verknüpft nichts."""
+        from portman_v10.application.transfer_matching import ambiguous_transfer_plan
+
+        return ambiguous_transfer_plan(self.list_transfer_suggestions(max_day_difference, limit))
+
     def list_transfer_suggestions(self, max_day_difference=3, limit=100):
         return self.store.list_transfer_suggestions(max_day_difference, limit)
 

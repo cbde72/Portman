@@ -6007,7 +6007,8 @@ def create_app(
             return render_unknown_quantities(error=f"Nicht gespeichert: {failure.message}", status=409 if stale else 400)
         return redirect(url_for("unknown_quantities_page", saved=len(entries)), code=303)
 
-    def render_transfers(*, error=None, status=200, confirmed=None, bulk_confirmed=None, bulk_skipped=None):
+    def render_transfers(*, error=None, status=200, confirmed=None, bulk_confirmed=None, bulk_skipped=None,
+                         ambiguous_confirmed=None, ambiguous_open=None):
         """V10: Übertragsvorschläge aus list_transfer_suggestions; bestätigt wird nur per classify_cash_flow."""
         page = None
         try:
@@ -6021,6 +6022,12 @@ def create_app(
                 "outflow_account": _account_label(workflow, item.outflow.account_id),
                 "inflow_account": _account_label(workflow, item.inflow.account_id),
             } for item in page.items)
+        ambiguous_plan = None
+        if page is not None and any(item.ambiguous for item in page.items):
+            try:
+                ambiguous_plan = workflow.plan_ambiguous_transfers(TRANSFER_MAX_DAY_DIFFERENCE, TRANSFER_BULK_SUGGESTION_LIMIT)
+            except ApplicationError as failure:
+                error = error or failure.message
         confirmations = None
         if hasattr(workflow, "get_transfer_confirmation_summary"):
             try:
@@ -6033,6 +6040,10 @@ def create_app(
             bulk_confirmed=request.args.get("bulk_confirmed", type=int) if bulk_confirmed is None else bulk_confirmed,
             bulk_skipped=request.args.get("bulk_skipped", type=int) if bulk_skipped is None else bulk_skipped,
             bulk_transfer_count=sum(not item.ambiguous for item in page.items) if page is not None else 0,
+            ambiguous_plan=ambiguous_plan,
+            ambiguous_confirmed=(request.args.get("ambiguous_confirmed", type=int) if ambiguous_confirmed is None
+                                 else ambiguous_confirmed),
+            ambiguous_open=request.args.get("ambiguous_open", type=int) if ambiguous_open is None else ambiguous_open,
             max_day_difference=TRANSFER_MAX_DAY_DIFFERENCE, branch=branch, commit=commit, profile=profile,
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
         ), status
@@ -6196,6 +6207,42 @@ def create_app(
                 bulk_confirmed=confirmed_count, bulk_skipped=skipped,
             )
         return redirect(url_for("transfers_page", bulk_confirmed=confirmed_count, bulk_skipped=skipped), code=303)
+
+    @app.post("/transfers/confirm-ambiguous")
+    def confirm_ambiguous_transfers():
+        """Verknüpft die eindeutig auflösbaren mehrdeutigen Vorschläge (Kern: plan_ambiguous_transfers, Nutzerentscheidung
+        10. Dezember 2026 „Nur eindeutige“); Gruppen mit mehreren gleich guten Zuordnungen bleiben offen."""
+        try:
+            expected = int(request.form["data_revision"])
+            plan = workflow.plan_ambiguous_transfers(TRANSFER_MAX_DAY_DIFFERENCE, TRANSFER_BULK_SUGGESTION_LIMIT)
+        except (KeyError, ValueError):
+            return render_transfers(error="Mehrdeutige Überträge nicht verknüpft: Datenrevision fehlt oder ist ungültig.", status=400)
+        except ApplicationError as failure:
+            return render_transfers(error=f"Mehrdeutige Überträge nicht verknüpft: {failure.message}", status=400)
+        if plan.data_revision != expected:
+            return render_transfers(error="Mehrdeutige Überträge nicht verknüpft: Daten haben sich geändert; bitte die Vorschläge neu prüfen.",
+                                    status=409)
+        if plan.truncated:
+            return render_transfers(error="Mehrdeutige Überträge nicht verknüpft: Es gibt mehr als 10.000 Vorschläge. Bitte die Auswahl eingrenzen und erneut prüfen.",
+                                    status=409)
+        confirmed_count = 0
+        try:
+            revision = expected
+            for item in plan.pairs:
+                workflow.classify_cash_flow(CashFlowClassificationInput(
+                    item.outflow.event_id, "internal_transfer", revision, item.inflow.event_id,
+                ))
+                confirmed_count += 1
+                if confirmed_count < len(plan.pairs):
+                    revision = workflow.get_transfer_confirmation_summary().data_revision
+        except ApplicationError as failure:
+            return render_transfers(
+                error=f"{confirmed_count} mehrdeutige(r) Übertrag/Überträge wurden verknüpft; danach abgebrochen: {failure.message}",
+                status=409 if failure.code == ErrorCode.STALE_REVISION else 400,
+                ambiguous_confirmed=confirmed_count, ambiguous_open=plan.open_group_count,
+            )
+        return redirect(url_for("transfers_page", ambiguous_confirmed=confirmed_count,
+                                ambiguous_open=plan.open_group_count), code=303)
 
     @app.post("/transfers/clear-all")
     def clear_all_transfers():

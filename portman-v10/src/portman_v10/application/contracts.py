@@ -1412,6 +1412,18 @@ class TransferSuggestionPage:
 
 
 @dataclass(frozen=True, slots=True)
+class AmbiguousTransferPlan:
+    """Eindeutig auflösbare Paare aus mehrdeutigen Übertragsvorschlägen (application/transfer_matching.py); verknüpft
+    wird erst per classify_cash_flow. open_group_count: Gruppen mit mehreren gleich guten, verschiedenen Zuordnungen."""
+
+    pairs: tuple[TransferSuggestion, ...]
+    group_count: int
+    open_group_count: int
+    data_revision: int
+    truncated: bool
+
+
+@dataclass(frozen=True, slots=True)
 class PreviousImport:
     """Ein Beleg dieses Uploads ist schon in einem übernommenen oder offenen Import enthalten."""
 
@@ -3425,6 +3437,7 @@ class ApplicationService(Protocol):
     def get_transfer_confirmation_summary(self) -> TransferConfirmationSummary: ...
     def clear_all_transfer_confirmations(self, expected_data_revision: int) -> int: ...
     def list_transfer_suggestions(self, max_day_difference: int = 3, limit: int = 100) -> TransferSuggestionPage: ...
+    def plan_ambiguous_transfers(self, max_day_difference: int = 3, limit: int = 10_000) -> AmbiguousTransferPlan: ...
     def list_document_assignments(self, status: str = "open", limit: int = 200,
                                   assigned_by: str | None = None) -> DocumentAssignmentPage: ...
     def find_previous_imports(self, document_ids: tuple[str, ...]) -> tuple[PreviousImport, ...]: ...

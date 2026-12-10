@@ -1274,6 +1274,12 @@ class FakeService:
             self.data_revision += 1
         return DocumentAssignmentRelease(tuple(selected), (), self.data_revision)
 
+    def plan_ambiguous_transfers(self, max_day_difference=3, limit=10_000):
+        """Eindeutig auflösbare Paare aus mehrdeutigen Übertragsvorschlägen; verknüpft nichts."""
+        from portman_v10.application.transfer_matching import ambiguous_transfer_plan
+
+        return ambiguous_transfer_plan(self.list_transfer_suggestions(max_day_difference, limit))
+
     def list_transfer_suggestions(self, max_day_difference: int = 3, limit: int = 100) -> TransferSuggestionPage:
         if not 0 <= max_day_difference <= 31 or not 1 <= limit <= 10_000:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ungültige Grenzen für Übertragsvorschläge")

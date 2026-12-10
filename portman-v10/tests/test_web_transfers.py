@@ -110,6 +110,30 @@ class WebTransferSuggestionTests(unittest.TestCase):
         self.assertIsNone(self.store.get_transaction("out").summary.transfer_pair_event_id)
         self.assertIsNone(self.store.get_transaction("in").summary.transfer_pair_event_id)
 
+    def test_link_ambiguous_uses_unique_assignment_and_leaves_ties_open(self):
+        self._save_cash_event("in-second", self.savings, date(2026, 3, 4), "100")  # out → in (1 Tag) ist eindeutig besser
+        self._save_cash_event("out-tie", self.giro, date(2026, 5, 2), "-70")
+        self._save_cash_event("in-before", self.savings, date(2026, 5, 1), "70")  # je 1 Tag Abstand: bleibt offen
+        self._save_cash_event("in-after", self.savings, date(2026, 5, 3), "70")
+        html = self._page()
+        self.assertIn("Mehrdeutige automatisch verknüpfen (1)", html)
+        row = html[html.index('id="confirm-ambiguous-transfers"'):]
+        fields = {name: value for name, value in re.findall(r'name="([^"]+)" value="([^"]*)"', row[:row.index("</form>")])}
+        stale = dict(fields, data_revision=str(int(fields["data_revision"]) - 1))
+        self.assertEqual(self.client.post("/transfers/confirm-ambiguous", base_url=BASE_URL, headers=HEADERS, data=stale).status_code, 409)
+        self.assertEqual(self.client.post("/transfers/confirm-ambiguous", base_url=BASE_URL, headers=HEADERS,
+                                          data=dict(fields, _csrf_token="falsch")).status_code, 403)
+        self.assertIsNone(self.store.get_transaction("out").summary.transfer_pair_event_id)
+
+        response = self.client.post("/transfers/confirm-ambiguous", base_url=BASE_URL, headers=HEADERS, data=fields)
+        self.assertEqual(response.status_code, 303, response.get_data(as_text=True))
+        page = unescape(self.client.get(response.headers["Location"], base_url=BASE_URL).get_data(as_text=True))
+        self.assertIn("1 mehrdeutiger Übertrag automatisch verknüpft; 1 Gruppe mit mehreren gleich guten Zuordnungen bleibt offen", page)
+        self.assertEqual(self.store.get_transaction("out").summary.transfer_pair_event_id, "in")
+        self.assertIsNone(self.store.get_transaction("in-second").summary.transfer_pair_event_id)
+        self.assertIsNone(self.store.get_transaction("out-tie").summary.transfer_pair_event_id)
+        self.assertNotIn('id="confirm-ambiguous-transfers"', page, "kein eindeutig auflösbarer Vorschlag mehr")
+
     def test_accept_all_requires_session_token(self):
         fields = dict(self._bulk_form(), _csrf_token="falsch")
         response = self.client.post("/transfers/confirm-all", base_url=BASE_URL, headers=HEADERS, data=fields)

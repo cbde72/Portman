@@ -4,7 +4,7 @@
 {% block content %}
   <div class="page-head">
   <h1>Überträge zwischen eigenen Konten</h1>
-  {% if page is not none and rows and (bulk_transfer_count or page.truncated) %}
+  {% if page is not none and rows and (bulk_transfer_count or page.truncated or (ambiguous_plan and ambiguous_plan.pairs)) %}
   <div class="toolbar">
     <form method="post" action="{{ url_for('confirm_all_transfers') }}" id="confirm-all-transfers"
           data-confirm="Alle eindeutigen Übertragsvorschläge annehmen? Mehrdeutige (rot markierte) Vorschläge bleiben offen. Die Aktion verknüpft nur Buchungen und bucht keine neuen Geldbewegungen.">
@@ -12,6 +12,14 @@
       <input type="hidden" name="data_revision" value="{{ page.data_revision }}">
       <button type="submit" title="Rote, mehrdeutige Vorschläge werden ausgelassen.">Alle Überträge annehmen{% if not page.truncated %} ({{ bulk_transfer_count }}){% endif %}</button>
     </form>
+    {% if ambiguous_plan and ambiguous_plan.pairs %}
+    <form method="post" action="{{ url_for('confirm_ambiguous_transfers') }}" id="confirm-ambiguous-transfers"
+          data-confirm="{{ ambiguous_plan.pairs|length }} mehrdeutige Vorschläge automatisch verknüpfen? Je Gruppe gilt die Zuordnung mit den meisten Paaren und dem kleinsten Tagesabstand, nur wenn sie eindeutig ist (gleichwertige Buchungen: gleiches Konto, Datum und Betrag). {{ ambiguous_plan.open_group_count }} Gruppe(n) mit mehreren gleich guten Zuordnungen bleiben offen. Die Aktion verknüpft nur Buchungen und bucht keine neuen Geldbewegungen.">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="data_revision" value="{{ ambiguous_plan.data_revision }}">
+      <button type="submit" class="secondary" title="Mehrdeutige Vorschläge eindeutig zuordnen; nicht eindeutige Gruppen bleiben offen.">Mehrdeutige automatisch verknüpfen ({{ ambiguous_plan.pairs|length }})</button>
+    </form>
+    {% endif %}
   </div>
   {% endif %}
   </div>
@@ -19,6 +27,7 @@
   {% if confirmed %}<p class="notice" role="status" id="transfer-confirmed">Übertrag verknüpft; beide Buchungen sind jetzt als interner Übertrag eingeordnet.</p>{% endif %}
   {% if bulk_confirmed is not none %}<p class="notice" role="status" id="transfers-bulk-confirmed">{{ bulk_confirmed }} eindeutige Übertrag{% if bulk_confirmed != 1 %}e{% endif %} angenommen; {{ bulk_skipped or 0 }} mehrdeutige Vorschläge bleiben offen.</p>{% endif %}
   <p><small>Vorschläge, kein automatischer Abgleich: verschiedene Geldkonten, gleiche Währung, exakt entgegengesetzter Betrag, höchstens {{ max_day_difference }} Tage Abstand. Erst „Verknüpfen“ ordnet beide Buchungen als Übertrag ein.</small></p>
+  {% if ambiguous_confirmed is not none %}<p class="notice" role="status" id="transfers-ambiguous-confirmed">{{ ambiguous_confirmed }} mehrdeutige{% if ambiguous_confirmed == 1 %}r{% endif %} Übertrag{% if ambiguous_confirmed != 1 %}e{% endif %} automatisch verknüpft; {{ ambiguous_open or 0 }} Gruppe{% if ambiguous_open != 1 %}n{% endif %} mit mehreren gleich guten Zuordnungen bleib{% if ambiguous_open == 1 %}t{% else %}en{% endif %} offen.</p>{% endif %}
   {% if cleared_pairs is not none %}<p class="notice" role="status" id="transfers-cleared">{{ cleared_pairs }} Übertragspaar{% if cleared_pairs != 1 %}e{% endif %} aufgehoben; beide Buchungen je Paar sind wieder nicht eingeordnet.</p>{% endif %}
   {% set confirmations_block %}
   {% if confirmations is not none %}
