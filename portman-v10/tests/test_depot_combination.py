@@ -85,5 +85,46 @@ class CombineHoldingsTests(unittest.TestCase):
                          [("beta", ("depot-a", "depot-b")), ("alpha", ("depot-a",))])
 
 
+class CombinedPriceAndReturnTests(unittest.TestCase):
+    """10. Dezember 2026: Kursauswahl und Wertentwicklung der Zusammenfassung im Kern (vorher Weboberfläche)."""
+
+    def priced(self, account_id, price, day, quantity="2", currency="EUR"):
+        return replace(holding(account_id, quantity=quantity), price=ExactValue(price), price_currency=currency, price_date=day)
+
+    def test_newest_price_date_wins_and_names_source_depot(self):
+        (item,) = combine_holdings_by_instrument((self.priced("depot-a", "10", date(2026, 3, 30)),
+                                                  self.priced("depot-b", "11", date(2026, 3, 31))))
+        self.assertEqual((item.price, item.price_currency, item.price_date, item.price_account_id),
+                         (ExactValue("11"), "EUR", date(2026, 3, 31), "depot-b"))
+
+    def test_same_day_different_prices_larger_quantity_else_unknown(self):
+        (item,) = combine_holdings_by_instrument((self.priced("depot-a", "10", DAY, quantity="5"),
+                                                  self.priced("depot-b", "11", DAY, quantity="2")))
+        self.assertEqual((item.price, item.price_account_id), (ExactValue("10"), "depot-a"))
+        (item,) = combine_holdings_by_instrument((self.priced("depot-a", "10", DAY), self.priced("depot-b", "11", DAY)))
+        self.assertEqual((item.price, item.price_date), (None, None), "Gleichstand: Kurs unbekannt, nie geraten")
+
+    def test_same_price_everywhere_has_no_source_depot_and_undated_needs_agreement(self):
+        (item,) = combine_holdings_by_instrument((self.priced("depot-a", "10", DAY), self.priced("depot-b", "10", DAY)))
+        self.assertEqual((item.price, item.price_account_id), (ExactValue("10"), None))
+        (item,) = combine_holdings_by_instrument((self.priced("depot-a", "10", None), self.priced("depot-b", "11", None)))
+        self.assertIsNone(item.price)
+        (item,) = combine_holdings_by_instrument((self.priced("depot-a", "10", None), self.priced("depot-b", "10", None)))
+        self.assertEqual((item.price, item.price_date), (ExactValue("10"), None))
+
+    def test_return_ratio_over_parts_and_per_position(self):
+        from portman_v10.application.contracts import DepotHoldings
+        from portman_v10.application.depot_totals import with_position_values
+        parts = (holding("depot-a"), holding("depot-b", purchase="250", gain="-50", market="200"))
+        (item,) = combine_holdings_by_instrument(parts)
+        self.assertEqual(item.return_ratio, RationalAmount(0), "G/V 50 − 50 = 0 ÷ Kaufwert 400")
+        (item,) = combine_holdings_by_instrument((holding("depot-a"), holding("depot-b", currency="USD")))
+        self.assertIsNone(item.return_ratio, "zwei Währungen: unbekannt")
+        enriched = with_position_values(DepotHoldings(DAY, 1, parts), include_combined=True)
+        self.assertEqual([part.report_return_ratio for part in enriched.items], [RationalAmount(1, 3), RationalAmount(-1, 5)])
+        self.assertEqual(len(enriched.combined), 1)
+        self.assertEqual(with_position_values(DepotHoldings(DAY, 1, parts)).combined, ())
+
+
 if __name__ == "__main__":
     unittest.main()

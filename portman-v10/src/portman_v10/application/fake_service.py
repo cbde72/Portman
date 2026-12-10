@@ -1402,7 +1402,7 @@ class FakeService:
         raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kauf ist nicht mehr offen")
 
     def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = (), *, include_history: bool = True,
-                           include_closed: bool = True):
+                           include_closed: bool = True, include_combined: bool = False):
         from portman_v10.application.contracts import DepotHolding, DepotHoldings
         from portman_v10.domain.rational import RationalAmount
         holdings = (DepotHolding("demo-depot", "demo-fund", as_of, None, None,
@@ -1412,7 +1412,33 @@ class FakeService:
         if not include_closed:
             holdings = tuple(item for item in holdings
                              if item.current_quantity is None or item.current_quantity != RationalAmount(0))
-        return DepotHoldings(as_of, self.data_revision, holdings, **holdings_totals(holdings))
+        from portman_v10.application.depot_totals import with_position_values
+        return with_position_values(DepotHoldings(as_of, self.data_revision, holdings, **holdings_totals(holdings)),
+                                    include_combined)
+
+    def get_wealth_by_institution(self, as_of):
+        """Seite Banken (10. Dezember 2026: Rechnung im Kern): aktive Konten je Bank, Geldkonten aus der Übersicht,
+        Depots mit Kurswert inkl. berechneter Werte (Nutzerentscheidung 8. Dezember 2026), Summen je Währung."""
+        from dataclasses import replace
+        from portman_v10.application.depot_totals import market_value_totals_with_calculated
+        from portman_v10.application.institution_totals import wealth_by_institution
+
+        accounts, cursor = [], None
+        while True:
+            page = self.list_accounts(cursor, 500)
+            accounts.extend(page.items)
+            cursor = page.next_cursor
+            if cursor is None:
+                break
+        overview = self.get_overview(as_of)
+        holdings = self.get_depot_holdings(as_of, (), include_history=False, include_closed=False)
+        by_depot: dict[str, list] = {}
+        for item in holdings.items:
+            by_depot.setdefault(item.account_id, []).append(item)
+        market = {depot_id: market_value_totals_with_calculated(tuple(items)) for depot_id, items in by_depot.items()}
+        result = wealth_by_institution(tuple(accounts), overview, {key: totals for key, (totals, _counts) in market.items()},
+                                       {key: counts for key, (_totals, counts) in market.items()})
+        return replace(result, data_revision=overview.data_revision)
 
     def get_instrument_result(self, instrument_id: str, as_of: date):
         from portman_v10.application.contracts import InstrumentResult
@@ -1590,6 +1616,34 @@ class FakeService:
                 self.tax_consumptions.pop(key)
 
     # --- V10-192/209 und Steuer zu Erträgen: synthetische In-Memory-Fassung ohne Bewertungslogik ---------------------
+    def get_capital_overview(self, date_to: date, account_ids: tuple[str, ...] = (), currency: str = "EUR", progress=None):
+        """Fake ohne Bewertung: keine Kapitalmonate, daher keine Übersicht."""
+        from portman_v10.application.capital_overview import capital_overview
+        return capital_overview(self.get_period_returns(date_to, account_ids, currency, progress))
+
+    def get_portfolio_weighting(self, as_of, account_ids=(), currency="EUR", slots=8):
+        """Gewichtung der offenen Positionen je Wertpapier, Anlageklasse, Depot und Kurswährung (Reiter Gewichtung)."""
+        from portman_v10.application.portfolio_analysis import asset_types, portfolio_weighting
+
+        holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False)
+        return portfolio_weighting(holdings, asset_types(self.list_instruments), currency, slots)
+
+    def get_performance_map(self, as_of, account_ids=(), currency="EUR"):
+        """Performance Map: Kurswert und Tagesveränderung je Wertpapier, gruppiert nach Anlageklasse."""
+        from portman_v10.application.portfolio_analysis import asset_types, performance_map
+
+        holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False)
+        return performance_map(holdings, asset_types(self.list_instruments), currency)
+
+    def get_dashboard_returns(self, as_of, account_ids=(), currency="EUR", progress=None):
+        """Dashboard: Kapital, Wertzuwachs-Quote, kumulierte Rendite und Brücke seit dem ersten Kapitalmonat."""
+        from portman_v10.application.portfolio_analysis import dashboard_returns
+
+        returns = self.get_period_returns(as_of, tuple(account_ids), currency, progress)
+        total = self.get_portfolio_weighting(as_of, account_ids, currency).dimensions[0].total
+        return dashboard_returns(returns, total, lambda date_from: self.get_performance_bridge(
+            date_from, as_of, returns.account_ids, currency).categories)
+
     def get_period_returns(self, date_to: date, account_ids: tuple[str, ...] = (), currency: str = "EUR", progress=None):
         """Fake ohne Bewertung: keine Monate; nur Vertragsform und Validierung."""
         from portman_v10.application.contracts import PortfolioReturns

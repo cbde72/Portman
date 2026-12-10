@@ -1458,13 +1458,39 @@ class ImportWorkflow:
         """Liefert Bestände über den Anwendungsadapter aus dem persistenten Index."""
         return self.store.get_overview(as_of, account_ids, include_zero=include_zero)
 
-    def get_depot_holdings(self, as_of, account_ids=(), *, include_history=True, include_closed=True):
+    def get_depot_holdings(self, as_of, account_ids=(), *, include_history=True, include_closed=True, include_combined=False):
         """Liefert Bankbestand, Fortschreibung und Herkunft der Depotpositionen.
 
         include_history=False lässt report_history leer – für Ansichten ohne Abweichungsliste (Stichtagsblättern).
         include_closed=False lässt vollständig ausgebuchte Positionen (bekannter Bestand 0) samt ihren Summenanteilen weg."""
-        return self.store.get_depot_holdings(as_of, account_ids, include_history=include_history,
-                                             include_closed=include_closed)
+        from portman_v10.application.depot_totals import with_position_values
+
+        return with_position_values(self.store.get_depot_holdings(as_of, account_ids, include_history=include_history,
+                                                                  include_closed=include_closed), include_combined)
+
+    def get_wealth_by_institution(self, as_of):
+        """Seite Banken (10. Dezember 2026: Rechnung im Kern): aktive Konten je Bank, Geldkonten aus der Übersicht,
+        Depots mit Kurswert inkl. berechneter Werte (Nutzerentscheidung 8. Dezember 2026), Summen je Währung."""
+        from dataclasses import replace
+        from portman_v10.application.depot_totals import market_value_totals_with_calculated
+        from portman_v10.application.institution_totals import wealth_by_institution
+
+        accounts, cursor = [], None
+        while True:
+            page = self.list_accounts(cursor, 500)
+            accounts.extend(page.items)
+            cursor = page.next_cursor
+            if cursor is None:
+                break
+        overview = self.get_overview(as_of)
+        holdings = self.get_depot_holdings(as_of, (), include_history=False, include_closed=False)
+        by_depot: dict[str, list] = {}
+        for item in holdings.items:
+            by_depot.setdefault(item.account_id, []).append(item)
+        market = {depot_id: market_value_totals_with_calculated(tuple(items)) for depot_id, items in by_depot.items()}
+        result = wealth_by_institution(tuple(accounts), overview, {key: totals for key, (totals, _counts) in market.items()},
+                                       {key: counts for key, (_totals, counts) in market.items()})
+        return replace(result, data_revision=overview.data_revision)
 
     def list_unknown_quantity_purchases(self, depot_account_id=None):
         """Käufe laut Kontobuchung ohne belegte Stückzahl, mit Vorschlag aus zwei Reports (Nutzerentscheidung 29.11.2026)."""
@@ -1517,6 +1543,35 @@ class ImportWorkflow:
         from portman_v10.infrastructure.performance_bridge import build_period_returns
 
         return build_period_returns(self.store, date_to, tuple(account_ids), currency, progress)
+
+    def get_capital_overview(self, date_to, account_ids=(), currency="EUR", progress=None):
+        """Reiter Kapital: Kennzahlen, Kapitalfluss und Jahreszeilen aus den Kapitalmonaten (None = kein Bestand)."""
+        from portman_v10.application.capital_overview import capital_overview
+
+        return capital_overview(self.get_period_returns(date_to, account_ids, currency, progress))
+
+    def get_portfolio_weighting(self, as_of, account_ids=(), currency="EUR", slots=8):
+        """Gewichtung der offenen Positionen je Wertpapier, Anlageklasse, Depot und Kurswährung (Reiter Gewichtung)."""
+        from portman_v10.application.portfolio_analysis import asset_types, portfolio_weighting
+
+        holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False)
+        return portfolio_weighting(holdings, asset_types(self.list_instruments), currency, slots)
+
+    def get_performance_map(self, as_of, account_ids=(), currency="EUR"):
+        """Performance Map: Kurswert und Tagesveränderung je Wertpapier, gruppiert nach Anlageklasse."""
+        from portman_v10.application.portfolio_analysis import asset_types, performance_map
+
+        holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False)
+        return performance_map(holdings, asset_types(self.list_instruments), currency)
+
+    def get_dashboard_returns(self, as_of, account_ids=(), currency="EUR", progress=None):
+        """Dashboard: Kapital, Wertzuwachs-Quote, kumulierte Rendite und Brücke seit dem ersten Kapitalmonat."""
+        from portman_v10.application.portfolio_analysis import dashboard_returns
+
+        returns = self.get_period_returns(as_of, tuple(account_ids), currency, progress)
+        total = self.get_portfolio_weighting(as_of, account_ids, currency).dimensions[0].total
+        return dashboard_returns(returns, total, lambda date_from: self.get_performance_bridge(
+            date_from, as_of, returns.account_ids, currency).categories)
 
     def get_fund_costs(self, as_of, account_ids=(), currency="EUR", include_sold=False):
         """ETF- und Fondsgebühren der letzten 12 Monate (Reiter Gebühren, Nutzerauftrag 9. Dezember 2026)."""
