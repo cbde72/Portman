@@ -103,10 +103,11 @@ class NeuAnalysePageTests(unittest.TestCase):
         self.assertNotIn('id="an-sec-klasse"', depot)
         planned = self._get("/neu/analyse?tab=trades&date=2026-03-31")
         self.assertIn("Trades: Analyse in Vorbereitung", planned)
-        planned = self._get("/neu/analyse?tab=steuern&date=2026-03-31")
-        self.assertIn("Steuern: Analyse in Vorbereitung", planned)
-        self.assertIn('href="/tax"', planned)
-        self.assertIn('aria-current="page">Steuern</a>', planned)
+        taxes = self._get("/neu/analyse?tab=steuern&date=2026-03-31")
+        self.assertNotIn("Steuern: Analyse in Vorbereitung", taxes)
+        self.assertIn('aria-current="page">Steuern</a>', taxes)
+        self.assertIn("Noch kein Steuerbezug angelegt", taxes)
+        self.assertIn('href="/tax?year=2026"', taxes)
 
 
 class NeuAnalyseReturnsTests(NeuAnalysePageTests):
@@ -278,6 +279,123 @@ class NeuAnalyseFeesTests(NeuAnalysePageTests):
         self.assertIn('aria-checked="false"', html)
         self.assertIn('aria-checked="true"', sold)
         self.assertNotIn("Gebühren: Analyse in Vorbereitung", html)
+
+
+class NeuAnalyseTaxTests(NeuAnalysePageTests):
+    """Reiter Steuern (Nutzerauftrag 9. Dezember 2026, Stufe 1 und 2): nur Anzeige aus Kern-DTOs."""
+
+    def _tax(self, url):
+        from portman_v10.application.contracts import (
+            AdvanceTaxForecast, AdvanceTaxForecastSubject, ExemptionOrder, TaxCheck, TaxComponentTotal, TaxComponentValue,
+            TaxMonthTotal, TaxNoticeEntry, TaxSubjectInput, TaxSummary, TaxYearOverview,
+        )
+        year = date.today().year
+        subject = self.workflow.save_tax_subject(TaxSubjectInput("Bank A", "Inhaber 1", (self.depot.account_id,), None))
+        self.subject_id = subject.tax_subject_id
+
+        def total(ctype, subtype, amount, count=1, completeness="complete", currency="EUR"):
+            return TaxComponentTotal(ctype, subtype, currency, ExactValue(amount) if amount is not None else None, count, completeness)
+        totals = (total("tax", "CAPITAL_GAINS_TAX", "100"), total("tax", "SOLIDARITY_SURCHARGE", "5.5", 2, "incomplete"),
+                  total("tax", "CHURCH_TAX", "0"), total("other", "gross_income", "400"),
+                  total("other", "creditable_foreign_tax", "15"), total("advance_tax", "CAPITAL_GAINS_TAX", "12.5"),
+                  total("tax", "WITHHOLDING_TAX", "3", currency="USD"))
+        months = (TaxMonthTotal(3, (total("tax", "CAPITAL_GAINS_TAX", "120"), total("tax", "SOLIDARITY_SURCHARGE", "5.5"),
+                                    total("tax", "CHURCH_TAX", "0"), total("other", "gross_income", "400"))),
+                  TaxMonthTotal(5, (total("tax", "CAPITAL_GAINS_TAX", "-20"),
+                                    total("tax", "SOLIDARITY_SURCHARGE", None, 1, "unknown"))))
+        notice = TaxNoticeEntry("ev-1", date(year, 3, 15), "DIVIDEND", "Dividende", (self.instruments[0].instrument_id,),
+                                (self.depot.account_id,), (), (
+                                    TaxComponentValue("tax", "CAPITAL_GAINS_TAX", "EUR", ExactValue("120")),
+                                    TaxComponentValue("tax", "CHURCH_TAX", "EUR", ExactValue("0"), derived=True)))
+        overview = TaxYearOverview(year, None, totals, (notice,), (), False, 7,
+                                   checks=(TaxCheck("gap", date(year, 4, 1), "Jahresstand ohne passenden Beleg"),), checked_states=2,
+                                   months=months)
+        summary = TaxSummary(self.subject_id, year, ExemptionOrder(self.subject_id, year, date(year, 1, 1), None, ExactValue("1000"), 1),
+                             (), ExactValue("400"), ExactValue("600"), date(year, 3, 15), "complete", 7,
+                             bank_available=ExactValue("580"), bank_as_of=date(year, 4, 1))
+        forecast = AdvanceTaxForecast(year, year + 1, date(year, 6, 30), (), (AdvanceTaxForecastSubject(
+            self.subject_id, "Bank A · Inhaber 1", (self.depot.account_id,), RationalAmount(800), RationalAmount(700),
+            ExactValue("600"), RationalAmount(5275, 100), RationalAmount(2638, 100), (self.depot.account_id,),
+            ("Kurs geschätzt",)),), 7)
+        from portman_v10.application.contracts import TaxByInstrument, TaxInstrumentRow
+        first, second = self.instruments[0].instrument_id, self.instruments[1].instrument_id
+        by_instrument = TaxByInstrument(year, None, (
+            TaxInstrumentRow("instrument", first, (total("tax", "CAPITAL_GAINS_TAX", "20"),), 1, 0),
+            TaxInstrumentRow("instrument", second, (total("tax", "CAPITAL_GAINS_TAX", "80"), total("tax", "SOLIDARITY_SURCHARGE", "4.4"),
+                                                    total("advance_tax", "CAPITAL_GAINS_TAX", "12.5")), 2, 1),
+            TaxInstrumentRow("none", None, (total("tax", "CAPITAL_GAINS_TAX", "0.5"),), 1, 0)), 7)
+        with patch.object(ImportWorkflow, "get_tax_year_overview", return_value=overview) as getter, \
+                patch.object(ImportWorkflow, "get_tax_summary", return_value=summary), \
+                patch.object(ImportWorkflow, "get_tax_by_instrument", return_value=by_instrument), \
+                patch.object(ImportWorkflow, "forecast_advance_tax", return_value=forecast):
+            html = self._get(url.format(year=year))
+        return html, getter, year
+
+    def test_tax_tab_shows_kpis_exemption_months_kinds_forecast_and_checks(self):
+        html, getter, year = self._tax("/neu/analyse?tab=steuern&date={year}-06-30")
+        self.assertEqual(getter.call_args.args, (year, None))
+        self.assertNotIn("Analyse in Vorbereitung", html)
+        kpis = html[html.index('id="an-tax-kpis"'):html.index('id="an-tax-orders-title"')]
+        # 100 + 5,50 + 0; Soli unvollständig → Stern; Vorabpauschale getrennt, nicht hinzugezählt.
+        self.assertIn("105,50\xa0€", kpis)
+        self.assertIn("<sup", kpis)
+        self.assertIn("400,00\xa0€", kpis)
+        self.assertIn("von 1.000,00\xa0€", kpis)
+        self.assertIn("15,00\xa0€", kpis)
+        self.assertIn("12,50\xa0€", kpis)
+        self.assertIn("Werte in USD nicht enthalten", html)
+        orders = html[html.index('id="an-tax-orders"'):html.index('id="an-tax-months-title"')]
+        self.assertIn("Bank A", orders)
+        self.assertIn("400,00\xa0€ / 1.000,00\xa0€", orders)
+        self.assertIn("frei 600,00\xa0€ · 40\xa0% verbraucht", orders)
+        self.assertIn('style="width: 40.00%"', orders)
+        self.assertIn("laut Bank frei 580,00\xa0€", orders)
+        self.assertIn("weicht ab", orders)
+        chart = html[html.index('id="an-tax-chart"'):html.index('id="an-tax-months"')]
+        self.assertIn("<title>Mär: KapESt 120,00 € · Soli 5,50 € · KiSt 0,00 €</title>", chart)
+        self.assertIn('class="tax-refund is-partial"', chart, "Mai: Erstattung, Soli unbekannt")
+        self.assertIn("Mai: KapESt −20,00 € · Soli unbekannt (unvollständig)", chart)
+        self.assertEqual(chart.count("<rect "), 2)
+        table = html[html.index('id="an-tax-months"'):html.index('id="an-tax-kinds"')]
+        self.assertLess(table.index(">März<"), table.index(">Mai<"))
+        self.assertIn("1 Steuermitteilung", table)
+        self.assertIn('href="/transactions/ev-1"', table)
+        self.assertIn("Fonds 1", table)
+        self.assertIn("abgeleitet", table)
+        kinds = html[html.index('id="an-tax-kinds"'):html.index('id="an-tax-forecast-title"')]
+        for label in ("Kapitalertragsteuer", "Solidaritätszuschlag", "Kirchensteuer", "Kapitalertragsteuer auf Vorabpauschale",
+                      "Anrechenbare ausländische Quellensteuer"):
+            self.assertIn(label, kinds)
+        self.assertNotIn("Ausländische Quellensteuer<", kinds, "nur USD belegt, nicht umgerechnet")
+        instruments = html[html.index('id="an-tax-instruments"'):html.index('id="an-tax-instruments-note"')]
+        # Größte Steuer zuerst (Fonds 2: 80 + 4,40), Zeile „Ohne Wertpapier“ am Ende.
+        self.assertLess(instruments.index("Fonds 2<"), instruments.index("Fonds 1<"))
+        self.assertLess(instruments.index("Fonds 1<"), instruments.index("Ohne Wertpapier"))
+        self.assertIn("84,40\xa0€", instruments)
+        self.assertIn("12,50\xa0€", instruments)
+        self.assertIn("0,50\xa0€", instruments)
+        self.assertIn(f'href="/instruments/{self.instruments[1].instrument_id}"', instruments)
+        forecast = html[html.index('id="an-tax-forecast"'):html.index('id="an-tax-checks-title"')]
+        self.assertIn(f"Vorabpauschale im Januar {year + 1}", html)
+        self.assertIn("700,00\xa0€", forecast)
+        self.assertIn("höchstens 800,00\xa0€", forecast)
+        self.assertIn("26,38\xa0€", forecast)
+        self.assertIn("Depot A", forecast)
+        self.assertIn("Kurs geschätzt", forecast)
+        checks = html[html.index('id="an-tax-checks-title"'):html.index('id="an-tax-note"')]
+        self.assertIn("2 Jahresstände laut Bank geprüft · 1 Hinweis offen", checks)
+        self.assertIn("Jahresstand ohne passenden Beleg", checks)
+        self.assertIn('id="an-subject"', html)
+        self.assertNotIn('id="an-depot"', html)
+        self.assertIn(f"‹ {year - 1}", html)
+
+    def test_tax_tab_filters_by_tax_subject(self):
+        html, getter, year = self._tax("/neu/analyse?tab=steuern&date={year}-06-30&subject=unbekannt")
+        self.assertEqual(getter.call_args.args, (year, None), "unbekannter Steuerbezug → alle Banken")
+        with patch.object(ImportWorkflow, "get_tax_year_overview", wraps=self.workflow.get_tax_year_overview) as getter:
+            filtered = self._get(f"/neu/analyse?tab=steuern&date={year}-06-30&subject={self.subject_id}")
+        self.assertEqual(getter.call_args.args, (year, self.subject_id))
+        self.assertIn(f'value="{self.subject_id}" selected', filtered)
 
 
 if __name__ == "__main__":

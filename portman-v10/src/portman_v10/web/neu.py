@@ -426,6 +426,38 @@ def flow_bars(periods, *, width: int = 1000, height: int = 220) -> dict:
             "zero": f"{zero:.1f}"}
 
 
+def amount_bars(periods, *, width: int = 1000, height: int = 200) -> dict:
+    """Reiter Steuern (9. Dezember 2026): periods = (Beschriftung, Betrag|None, Tooltip, unvollständig). Positiv nach oben
+    (Steuer einbehalten), negativ nach unten (Erstattung); None = nichts belegt, kein Balken. Nur Geometrie."""
+    known = [_f(value) for _label, value, _tip, _partial in periods if value is not None]
+    if not periods or not known or not any(known):
+        return {"bars": (), "ticks": (), "labels": (), "width": width, "height": height}
+    bottom, top, step = _nice_axis(min(0.0, min(known)), max(0.0, max(known)))
+    plot_top, plot_bottom = 10.0, height - 24.0
+
+    def y(value):
+        return plot_top + (top - value) / ((top - bottom) or step) * (plot_bottom - plot_top)
+
+    slot = width / len(periods)
+    bar = max(2.0, slot * 0.55)
+    zero = y(0)
+    bars = []
+    for index, (label, value, tip, partial) in enumerate(periods):
+        left = index * slot + (slot - bar) / 2
+        if value is None or not _nonzero(value):
+            continue
+        end = y(_f(value))
+        bars.append({"x": f"{left:.1f}", "w": f"{bar:.1f}", "y": f"{min(end, zero):.1f}",
+                     "h": f"{max(1.0, abs(zero - end)):.1f}", "negative": _f(value) < 0, "partial": partial,
+                     "tip": f"{label}: {tip}"})
+    ticks, tick = [], bottom
+    while tick <= top + step / 2:
+        ticks.append({"y": f"{y(tick):.1f}", "text": _euro_tick(tick), "zero": abs(tick) < step / 1000})
+        tick += step
+    labels = tuple({"x": f"{index * slot + slot / 2:.1f}", "text": periods[index][0]} for index in range(len(periods)))
+    return {"bars": tuple(bars), "ticks": tuple(ticks), "labels": labels, "width": width, "height": height}
+
+
 def percent_area(points, *, width: int = 1000, height: int = 260) -> dict:
     """Dashboard Performance (9. Dezember 2026): kumulierte Rendite je Monatsende als Fläche zur Nulllinie.
     points: (Beschriftung, Bruch|None); 0,1 = 10 %. Nur Zeichnung, Werte aus dem Kern."""
