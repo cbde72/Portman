@@ -2,11 +2,14 @@
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Protocol, Literal
+from typing import TYPE_CHECKING, Protocol, Literal
 from datetime import date as DateType
 
 from portman_v10.domain.values import ExactValue, canonical_decimal, compare_decimal_text
 from portman_v10.domain.rational import RationalAmount
+
+if TYPE_CHECKING:  # nur Typangabe; institution_totals importiert contracts
+    from portman_v10.application.institution_totals import WealthByInstitution
 
 
 # Für die Stichtagsübernahme eines Depotreports freigegebene Parserhandler (plugin_id, handler_id).
@@ -1797,6 +1800,9 @@ class DepotHolding:
     api_previous_price: RationalAmount | None = None
     api_previous_price_date: date | None = None
     api_day_change_ratio: RationalAmount | None = None
+    # Wertentwicklung der Position (10. Dezember 2026: im Kern statt in der Oberfläche): G/V ÷ Kaufwert laut Report,
+    # nur bei einer Währung; None = unbekannt. Gefüllt von der Anwendungsschnittstelle (get_depot_holdings).
+    report_return_ratio: RationalAmount | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1835,6 +1841,14 @@ class CombinedDepotHolding:
     api_gain_loss: RationalAmount | None = None
     api_return_ratio: RationalAmount | None = None
     api_value_currency: str | None = None
+    # Bewertungskurs (Nutzerentscheidung 3. Dezember 2026, seit 10. Dezember 2026 im Kern): neuestes belegtes Kursdatum;
+    # abweichende Kurse am selben Tag → Depot mit mehr Stücken, bei Gleichstand unbekannt. Ohne Kursdatum nur ein Kurs,
+    # den alle Teilpositionen nennen. price_account_id nur, wenn nicht alle Depots denselben Kurs/Tag nennen.
+    price: ExactValue | None = None
+    price_currency: str | None = None
+    price_date: date | None = None
+    price_account_id: str | None = None
+    return_ratio: RationalAmount | None = None  # G/V ÷ Kaufwert laut Report über die Teilpositionen, eine Währung
 
 
 @dataclass(frozen=True, slots=True)
@@ -1875,6 +1889,8 @@ class DepotHoldings:
     totals_with_calculated: tuple[DepotMetricTotal, ...] | None = None
     returns_with_calculated: tuple[DepotReturnTotal, ...] | None = None
     calculated_counts: tuple[tuple[str, str, int], ...] = ()
+    # Ansicht „Alle Depots“: Wertpapiere über Depots zusammengefasst (nur mit include_combined=True geliefert).
+    combined: tuple[CombinedDepotHolding, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -2950,6 +2966,149 @@ class CapitalMonth:
 
 
 @dataclass(frozen=True, slots=True)
+class CapitalFlowPeriod:
+    """Kapitalfluss eines Monats oder Jahres: Zufluss = Käufe + Einlieferungen, Abfluss = Verkäufe + Auslieferungen.
+    None = mindestens eine Bewegung ohne Wert (nie 0)."""
+
+    label_start: date
+    inflow: RationalAmount | None
+    outflow: RationalAmount | None
+
+
+@dataclass(frozen=True, slots=True)
+class CapitalYear:
+    """Jahreszeile des Reiters Kapital. change = Depotwert Jahresende − Depotwert Vorjahresende − Netto (Wertzuwachs)."""
+
+    year: int
+    buys: RationalAmount | None
+    sells: RationalAmount | None
+    transfers_in: RationalAmount | None
+    transfers_out: RationalAmount | None
+    net: RationalAmount | None
+    value_end: RationalAmount | None
+    change: RationalAmount | None
+
+
+@dataclass(frozen=True, slots=True)
+class CapitalOverview:
+    """Reiter Kapital (9. Dezember 2026): alle Kennzahlen aus den Kapitalmonaten im Kern; die Oberfläche formatiert nur.
+
+    months: Monate mit Bestand oder Bewegung (wie angezeigt); gain = Depotwert − investiert, gain_ratio = gain ÷
+    investiert; net_12 = Netto-Zufluss der letzten 12 angezeigten Monate über die bewerteten Monate (net_12_partial,
+    wenn ein Monat mit Bewegung ohne Wert ausgelassen wurde). month_flows/year_flows für die Kapitalfluss-Balken."""
+
+    currency: str
+    data_revision: int
+    months: tuple[CapitalMonth, ...]
+    value: RationalAmount | None
+    invested: RationalAmount | None
+    unvalued_moves: int
+    gain: RationalAmount | None
+    gain_ratio: RationalAmount | None
+    net_12: RationalAmount
+    net_12_partial: bool
+    month_flows: tuple[CapitalFlowPeriod, ...]
+    year_flows: tuple[CapitalFlowPeriod, ...]
+    years: tuple[CapitalYear, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class WeightGroup:
+    """Gruppe einer Gewichtung: Kurswert in der Bezugswährung, Anteil am Gesamtwert (exakter Bruch)."""
+
+    key: str
+    amount: RationalAmount
+    ratio: RationalAmount
+    holding_count: int
+    calculated_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class WeightDimension:
+    """Gewichtung nach einer Dimension (asset = Wertpapier, klasse = Anlageklasse, depot, waehrung = Kurswährung).
+
+    groups absteigend nach Kurswert; other_ratio = Anteil aller Gruppen nach den ersten ``slots`` (Ringdiagramm
+    „Sonstige“, None ohne weitere Gruppen), other_count deren Anzahl."""
+
+    key: Literal["asset", "klasse", "depot", "waehrung"]
+    total: RationalAmount
+    groups: tuple[WeightGroup, ...]
+    other_ratio: RationalAmount | None
+    other_count: int
+    calculated_count: int
+    unvalued_instrument_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PortfolioWeighting:
+    """Reiter Gewichtung und Dashboard (9. Dezember 2026: Rechnung im Kern). Offene Positionen am Stichtag;
+    asset_class_count zählt die Anlageklassen aller offenen Positionen (auch ohne Kurswert)."""
+
+    as_of: date
+    currency: str
+    data_revision: int
+    dimensions: tuple[WeightDimension, ...]
+    asset_class_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class PerformanceMapTile:
+    """Kachel der Performance Map: Kurswert und Tagesveränderung letzter ÷ vorletzter API-Schlusskurs (None = unbekannt)."""
+
+    instrument_id: str
+    amount: RationalAmount
+    day_change_ratio: RationalAmount | None
+    price_date: date | None
+    previous_price_date: date | None
+
+
+@dataclass(frozen=True, slots=True)
+class PerformanceMapGroup:
+    asset_class: str
+    amount: RationalAmount
+    tiles: tuple[PerformanceMapTile, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PerformanceMap:
+    """Performance Map (Reiter Rendite): Kacheln je Wertpapier, gruppiert nach Anlageklasse, absteigend nach Kurswert."""
+
+    as_of: date
+    currency: str
+    data_revision: int
+    groups: tuple[PerformanceMapGroup, ...]
+    without_change_count: int
+    unvalued_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class CumulativeReturn:
+    """Kumulierte zeitgewichtete Rendite über die letzte lückenlose Folge bekannter Monate (unbekannt ist nie 0 %).
+
+    points: (Tag, kumulierte Rendite) – erster Punkt Monatsanfang mit 0, danach jeweils der Tag nach dem Monatsende."""
+
+    since: date
+    points: tuple[tuple[date, RationalAmount], ...]
+    ratio: RationalAmount
+    partial_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class DashboardReturns:
+    """Dashboard-Werte, die die Monatsrechnung brauchen. gain_ratio = (Depotwert lt. Bestand − investiert) ÷ investiert.
+
+    bridge: Berechnungsbrücke seit dem ersten Kapitalmonat bis zum Stichtag (None mit bridge_error, wenn sie scheitert)."""
+
+    currency: str
+    data_revision: int
+    capital: CapitalOverview | None
+    gain_ratio: RationalAmount | None
+    cumulative: CumulativeReturn | None
+    bridge: tuple[PerformanceBridgeCategory, ...] | None
+    bridge_error: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class PortfolioReturns:
     currency: str
     account_ids: tuple[str, ...]
@@ -3096,7 +3255,9 @@ class ApplicationService(Protocol):
     def get_document_metadata(self, document_id: str) -> Document: ...
     def get_overview(self, as_of: date, account_ids: tuple[str, ...] = (), *, include_zero: bool = True) -> Overview: ...
     def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = (), *,
-                           include_history: bool = True, include_closed: bool = True) -> DepotHoldings: ...
+                           include_history: bool = True, include_closed: bool = True,
+                           include_combined: bool = False) -> DepotHoldings: ...
+    def get_wealth_by_institution(self, as_of: date) -> "WealthByInstitution": ...
     def list_unknown_quantity_purchases(self, depot_account_id: str | None = None) -> UnknownQuantityPurchases: ...
     def resolve_unknown_quantities(self, command: ResolveUnknownQuantities) -> UnknownQuantityResolution: ...
     def get_depot_activity(self, account_id: str, instrument_id: str, as_of: date, date_from: date | None = None) -> DepotActivitySummary: ...
@@ -3105,6 +3266,13 @@ class ApplicationService(Protocol):
                                currency: str = "EUR") -> PerformanceBridge: ...
     def get_period_returns(self, date_to: date, account_ids: tuple[str, ...] = (), currency: str = "EUR",
                            progress=None) -> PortfolioReturns: ...
+    def get_capital_overview(self, date_to: date, account_ids: tuple[str, ...] = (), currency: str = "EUR",
+                             progress=None) -> CapitalOverview | None: ...
+    def get_portfolio_weighting(self, as_of: date, account_ids: tuple[str, ...] = (), currency: str = "EUR",
+                                slots: int = 8) -> PortfolioWeighting: ...
+    def get_performance_map(self, as_of: date, account_ids: tuple[str, ...] = (), currency: str = "EUR") -> PerformanceMap: ...
+    def get_dashboard_returns(self, as_of: date, account_ids: tuple[str, ...] = (), currency: str = "EUR",
+                              progress=None) -> DashboardReturns: ...
     def get_fund_costs(self, as_of: date, account_ids: tuple[str, ...] = (), currency: str = "EUR",
                        include_sold: bool = False) -> FundCosts: ...
     def get_payments(self, date_from: date, date_to: date, mode: str = "earnings", granularity: str = "year",

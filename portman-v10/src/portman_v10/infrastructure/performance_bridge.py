@@ -5,7 +5,7 @@ Sammelt belegte Fakten (Bestände, Kurse, Vorgänge, Komponenten, Zuordnungen) u
 """
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from collections import OrderedDict
@@ -287,6 +287,10 @@ class _PriceBook:
 _CACHE_SIZE = 8
 _CACHE: "WeakKeyDictionary[object, OrderedDict]" = WeakKeyDictionary()
 _CACHE_LOCK = Lock()
+# Monatsrendite und Kapital je Monat (Geschwindigkeit 9. Dezember 2026): abgeschlossene Monate hängen nicht vom Stichtag
+# ab; beim Blättern wird nur der Monat bis zum neuen Stichtag neu gerechnet. Je Store die letzten Datenstände/Depots.
+_MONTH_CACHE: "WeakKeyDictionary[object, OrderedDict]" = WeakKeyDictionary()
+_MONTH_CACHE_SIZE = 4
 
 
 def _cache_stamp(connection) -> tuple:
@@ -387,6 +391,9 @@ class _Builder:
         self.rates = _RateBook(connection)
         self.prices = _PriceBook(connection)
         self.notes = _Notes()
+        # Monatsrendite (Geschwindigkeit 9. Dezember 2026): Vorgänge des Zeitraums vorab für alle Monate gelesen;
+        # None = wie bisher je Brücke abfragen.
+        self.preloaded_event_ids = None
         self.categories = {name: {} for name in ("capital_gains", "realized_capital_gains", "earnings", "fees",
                                                  "taxes", "currency_gains", "neutral_transfers")}
         self.flows: dict[str, RationalAmount | None] = {}
@@ -577,7 +584,7 @@ class _Builder:
 
     def _process_events(self):
         (ordered, events, positions, components, attributions, classifications,
-         sale_documents, reversals) = self._load_events()
+         sale_documents, reversals) = self._load_events(self.preloaded_event_ids)
         for event_id in ordered:
             event = events[event_id]
             rows = positions.get(event_id, [])
@@ -1301,32 +1308,56 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
     months: list[PeriodReturn] = []
     capital: list[CapitalMonth] = []
     capital_sums: list[dict] = []
+    month_key = (depot_ids, currency, stamp)
+    with _CACHE_LOCK:
+        known = dict(_MONTH_CACHE.get(store, {}).get(month_key, {}))
+    computed: dict = {}
+    total = len(boundaries) - 1
     connection = store.connect()
     try:
         prices, rates = _PriceBook(connection), _RateBook(connection)
-        total = len(boundaries) - 1
+        # Vorgänge aller noch zu rechnenden Monate in einer Abfrage statt je Monat (positions hat keinen Datumsindex
+        # ohne Konto); Zuordnung zum Monat wie in _load_events: effective_date > Monatsanfang und <= Monatsende.
+        ends = [day.isoformat() for day in boundaries[1:]]
+        by_month: list[dict] = [{} for _ in range(total)]
+        if any((boundaries[index], boundaries[index + 1]) not in known for index in range(total)):
+            for event_id, day_text in connection.execute(
+                    "SELECT event_id,effective_date FROM positions WHERE effective_date>? AND effective_date<=?",
+                    (boundaries[0].isoformat(), boundaries[-1].isoformat())):
+                by_month[bisect_left(ends, day_text)].setdefault(event_id, None)
         for index in range(total):
             start, end = boundaries[index], boundaries[index + 1]
-            for day in (start, end):
-                if day not in holdings:
-                    holdings[day] = store.get_depot_holdings(day, depot_ids, include_history=False,
-                                                             include_costs=False).items
-            builder = _Builder(store, connection, start, end, set(depot_ids), False, currency)
-            builder.prices, builder.rates = prices, rates
-            bridge = builder.build(stamp[0], depot_ids, (), depot_ids, {start: holdings[start], end: holdings[end]},
-                                   {start: (), end: ()})
+            entry = known.get((start, end))
+            if entry is None:
+                for day in (start, end):
+                    if day not in holdings:
+                        holdings[day] = store.get_depot_holdings(day, depot_ids, include_history=False,
+                                                                 include_costs=False, include_market_data=False).items
+                builder = _Builder(store, connection, start, end, set(depot_ids), False, currency)
+                builder.prices, builder.rates = prices, rates
+                builder.preloaded_event_ids = list(by_month[index])
+                bridge = builder.build(stamp[0], depot_ids, (), depot_ids, {start: holdings[start], end: holdings[end]},
+                                       {start: (), end: ()})
+                month = replace(_month_return(builder, bridge, start, end), period_start=date(end.year, end.month, 1))
+                month_capital, month_sums = _capital_month(builder, bridge, date(end.year, end.month, 1), end)
+                entry = computed[(start, end)] = (month, month_capital, dict(month_sums))
             holdings.pop(start, None)
-            month = _month_return(builder, bridge, start, end)
-            months.append(replace(month, period_start=date(end.year, end.month, 1)))
-            month_capital, month_sums = _capital_month(builder, bridge, date(end.year, end.month, 1), end)
-            capital.append(month_capital)
-            capital_sums.append(month_sums)
+            months.append(entry[0])
+            capital.append(entry[1])
+            capital_sums.append(dict(entry[2]))
             if progress is not None:
                 progress(index + 1, total)
         if _cache_stamp(connection) != stamp:
             raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden während der Berechnung geändert")
     finally:
         connection.close()
+    if computed:
+        with _CACHE_LOCK:
+            entries = _MONTH_CACHE.setdefault(store, OrderedDict())
+            entries.setdefault(month_key, {}).update(computed)
+            entries.move_to_end(month_key)
+            while len(entries) > _MONTH_CACHE_SIZE:
+                entries.popitem(last=False)
     quarters, years = [], []
     for year in sorted({month.period_start.year for month in months}):
         in_year = [month for month in months if month.period_start.year == year]

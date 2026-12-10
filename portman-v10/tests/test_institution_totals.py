@@ -104,5 +104,31 @@ class WealthByInstitutionTests(unittest.TestCase):
         self.assertEqual(result.wealth[0].calculated_count, 1)
 
 
+class WealthServiceTests(unittest.TestCase):
+    """10. Dezember 2026: Seite Banken holt das Vermögen je Bank über die Anwendungsschnittstelle (vorher in der Ansicht)."""
+
+    def test_service_groups_open_holdings_per_depot_with_calculated_values_and_revision(self):
+        from unittest.mock import patch
+        from portman_v10.application.contracts import AccountPage, DepotHolding, DepotHoldings
+        from portman_v10.application.fake_service import FakeService
+        from portman_v10.domain.rational import RationalAmount
+
+        accounts = (cash("c1", "Giro", "Bank A"), depot("d1", "Depot", "Bank A"), depot("k1", "Krypto", "Bank B"))
+        items = (DepotHolding("d1", "i1", DAY, DAY, None, None, "reported", market_value=ExactValue("100"), market_value_currency="EUR"),
+                 DepotHolding("d1", "i2", DAY, DAY, None, None, "reported", market_value=ExactValue("50"), market_value_currency="EUR"),
+                 DepotHolding("k1", "btc", DAY, None, None, RationalAmount.from_decimal("1"), "bookings_only",
+                              last_trade_price=RationalAmount(30), last_trade_price_currency="EUR",
+                              calculated_market_value=RationalAmount(30)))
+        service = FakeService()
+        with patch.object(FakeService, "list_accounts", return_value=AccountPage(accounts, None, 1)),                 patch.object(FakeService, "get_overview", return_value=Overview(DAY, 42, (line("c1", "10"),))),                 patch.object(FakeService, "get_depot_holdings", return_value=DepotHoldings(DAY, 42, items)) as holdings:
+            result = service.get_wealth_by_institution(DAY)
+        self.assertEqual(holdings.call_args.kwargs, {"include_history": False, "include_closed": False})
+        self.assertEqual(result.data_revision, 42)
+        self.assertEqual(texts(result.wealth), [("EUR", "190", 0)])
+        self.assertEqual(texts(result.cash), [("EUR", "10", 0)])
+        krypto = result.institutions[1].accounts[0]
+        self.assertEqual([(value.amount.text, value.calculated_count) for value in krypto.values], [("30", 1)])
+
+
 if __name__ == "__main__":
     unittest.main()

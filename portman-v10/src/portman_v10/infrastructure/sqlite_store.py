@@ -9632,7 +9632,7 @@ class SQLiteStore:
 
     def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = (), *,
                            include_history: bool = True, include_closed: bool = True,
-                           include_costs: bool = True) -> DepotHoldings:
+                           include_costs: bool = True, include_market_data: bool = True) -> DepotHoldings:
         """Liefert den letzten Bankbestand je Depot/Instrument und dessen Fortschreibung aus dem Index.
 
         include_closed=False lässt Positionen mit bekanntem Bestand 0 am Stichtag weg (vollständig ausgebucht, auch wenn
@@ -9724,8 +9724,11 @@ class SQLiteStore:
             for row in series:
                 keys.setdefault((row["account_id"], row["instrument_id"]), None)
             # Erwarteter Bestand je Report und Wertpapier (Migration 0055); einmal laden statt je Zeile abfragen.
+            # include_market_data=False (interner Schalter der Monatsrendite, 9. Dezember 2026): ohne Report-Erwartungswerte
+            # und ohne Kurs-API-Felder; die Brücke liest beides nicht.
             reconciliations = {(row[0], row[1]): row[2] for row in connection.execute(
-                "SELECT report_id,instrument_id,expected_quantity_decimal FROM depot_report_reconciliations")}
+                "SELECT report_id,instrument_id,expected_quantity_decimal FROM depot_report_reconciliations")} \
+                if include_market_data else {}
             for (account_id, instrument_id), report in sorted(keys.items()):
                 fifo_cost_basis, fifo_cost_currency, fifo_cost_status, fifo_fees, fifo_fee_currency = (
                     self._fifo_cost_basis(connection, account_id, instrument_id, as_of) if include_costs
@@ -9896,7 +9899,8 @@ class SQLiteStore:
                                           calculated_gain_loss=calculated[1] if calculated else None,
                                           calculated_return_ratio=calculated[2] if calculated else None,
                                           calculated_value_currency=calculated[3] if calculated else None))
-            items = self._with_api_prices(connection, items, as_of)
+            if include_market_data:
+                items = self._with_api_prices(connection, items, as_of)
             if not include_closed:
                 # Prüfbefund B4 (30. November 2026): Regel im Kern, damit Positionen und Summen zusammenpassen.
                 items = [item for item in items if item.current_quantity is None or item.current_quantity != RationalAmount(0)]

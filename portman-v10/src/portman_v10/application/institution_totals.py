@@ -59,6 +59,7 @@ class WealthByInstitution:
     institutions: tuple[InstitutionTotal, ...]
     wealth: tuple[CurrencyTotal, ...]  # Gesamtvermögen: Geldkonten und Depots aller Banken
     cash: tuple[CurrencyTotal, ...]  # davon Geldkonten
+    data_revision: int | None = None
 
 
 def currency_totals(values) -> tuple[CurrencyTotal, ...]:

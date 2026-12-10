@@ -1,7 +1,9 @@
 """Exakte, währungsgetrennte Summen für belegte Depotwerte."""
 from dataclasses import replace
+from datetime import date
 
-from portman_v10.application.contracts import CombinedDepotHolding, DepotHolding, DepotMetricTotal, DepotReturnTotal
+from portman_v10.application.contracts import (CombinedDepotHolding, DepotHolding, DepotHoldings, DepotMetricTotal,
+                                               DepotReturnTotal)
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue, sum_decimal_text
 
@@ -174,6 +176,47 @@ def _combined_entry_price(members):
     return cost / quantity, currencies.pop(), source
 
 
+def position_return(holdings) -> RationalAmount | None:
+    """Wertentwicklung einer Position bzw. der Teilpositionen eines Wertpapiers (depot_return_totals); nur bei genau
+    einer Währung, sonst unbekannt (None)."""
+    returns = depot_return_totals(tuple(holdings))
+    return returns[0].ratio if len(returns) == 1 else None
+
+
+def combined_price(members) -> tuple[ExactValue | None, str | None, date | None, str | None]:
+    """Bewertungskurs eines zusammengefassten Wertpapiers: (Kurs, Währung, Kursdatum, Quelldepot) – reine Auswahl.
+
+    Nutzerentscheidung 3. Dezember 2026: der Kurs mit dem neuesten belegten Kursdatum. Nennen mehrere Depots an diesem
+    Tag abweichende Kurse, gilt das Depot mit mehr Stücken; bei gleicher Stückzahl bleibt der Kurs unbekannt. Quelldepot
+    nur, wenn nicht alle Depots denselben Kurs mit demselben Datum nennen (auch wenn eines keinen Kurs nennt). Ohne
+    Kursdatum nur ein Kurs, den alle Teilpositionen gemeinsam nennen."""
+    priced = [item for item in members if item.price is not None and item.price_currency]
+    dated = [item for item in priced if item.price_date is not None]
+    if not dated:
+        prices = {(item.price.text if item.price is not None else None, item.price_currency) for item in members}
+        if len(prices) != 1 or not priced:
+            return None, None, None, None
+        return priced[0].price, priced[0].price_currency, None, None
+    newest = max(item.price_date for item in dated)
+    candidates = [item for item in dated if item.price_date == newest]
+    if len({(item.price.text, item.price_currency) for item in candidates}) > 1:
+        known = [item for item in candidates if item.current_quantity is not None]
+        largest = max((item.current_quantity for item in known), default=None)
+        candidates = [item for item in known if item.current_quantity == largest]
+        if len(candidates) != 1:
+            return None, None, None, None
+    chosen = candidates[0]
+    differs = len({(item.price.text if item.price is not None else None, item.price_currency, item.price_date)
+                   for item in members}) > 1
+    return chosen.price, chosen.price_currency, newest, chosen.account_id if differs else None
+
+
+def with_position_values(holdings: DepotHoldings, include_combined: bool = False) -> DepotHoldings:
+    """Ergänzt die Wertentwicklung je Position und auf Wunsch die Zusammenfassung „Alle Depots“ (Anwendungsschnittstelle)."""
+    items = tuple(replace(item, report_return_ratio=position_return((item,))) for item in holdings.items)
+    return replace(holdings, items=items, combined=combine_holdings_by_instrument(items) if include_combined else ())
+
+
 def combine_holdings_by_instrument(holdings: tuple[DepotHolding, ...]) -> tuple[CombinedDepotHolding, ...]:
     """Fasst Positionen desselben Wertpapiers über Depots zusammen (Reihenfolge des ersten Auftretens bleibt)."""
     groups: dict[str, list[DepotHolding]] = {}
@@ -198,7 +241,9 @@ def combine_holdings_by_instrument(holdings: tuple[DepotHolding, ...]) -> tuple[
             min((holding.status for holding in members), key=_STATUS_CAUTION.index),
             report_days.pop() if len(report_days) == 1 else None,
             market_value, market_currency, purchase_value, purchase_currency, gain_loss, gain_currency,
-            entry_price, entry_currency, entry_source, wkns.pop() if len(wkns) == 1 else None), **_combined_api(members)))
+            entry_price, entry_currency, entry_source, wkns.pop() if len(wkns) == 1 else None), **_combined_api(members),
+            **dict(zip(("price", "price_currency", "price_date", "price_account_id"), combined_price(members))),
+            return_ratio=position_return(members)))
     return tuple(combined)
 
 
