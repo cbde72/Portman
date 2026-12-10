@@ -1,0 +1,94 @@
+"""Reiter Steuern im Kern (10. Dezember 2026): Summen, Status, Freistellung, Monate, Arten, Wertpapiere, Hinweise."""
+from datetime import date
+import unittest
+
+from portman_v10.application.contracts import (ExemptionOrder, TaxByInstrument, TaxCheck, TaxComponentTotal,
+                                               TaxComponentValue, TaxInstrumentRow, TaxMonthTotal, TaxNoticeEntry,
+                                               TaxSummary, TaxYearOverview)
+from portman_v10.application.tax_analysis import WITHHELD_KEYS, combine, tax_analysis
+from portman_v10.domain.rational import RationalAmount as R
+from portman_v10.domain.values import ExactValue
+
+YEAR = 2026
+
+
+def total(ctype, subtype, amount, count=1, completeness="complete", currency="EUR"):
+    return TaxComponentTotal(ctype, subtype, currency, ExactValue(amount) if amount is not None else None, count, completeness)
+
+
+def summary(subject, order, used, available, bank=None):
+    return TaxSummary(subject, YEAR, ExemptionOrder(subject, YEAR, date(YEAR, 1, 1), None, ExactValue(order), 1) if order else None,
+                      (), ExactValue(used) if used is not None else None, ExactValue(available) if available is not None else None,
+                      None, "complete", 1, bank_available=ExactValue(bank) if bank else None)
+
+
+def overview(totals=(), notices=(), months=(), checks=()):
+    return TaxYearOverview(YEAR, None, totals, notices, (), False, 9, checks=checks, months=months)
+
+
+class CombineTests(unittest.TestCase):
+    def test_status_rules(self):
+        self.assertEqual(combine((), WITHHELD_KEYS).status, None)
+        result = combine((total("tax", "CAPITAL_GAINS_TAX", "100"), total("tax", "SOLIDARITY_SURCHARGE", "5.5")), WITHHELD_KEYS)
+        self.assertEqual((result.amount, result.status, result.count), (R(211, 2), "complete", 2))
+        result = combine((total("tax", "CAPITAL_GAINS_TAX", "100"),
+                          total("tax", "CHURCH_TAX", None, 1, "unknown")), WITHHELD_KEYS)
+        self.assertEqual((result.amount, result.status), (R(100), "incomplete"), "Teilsumme der bekannten Beträge")
+        result = combine((total("tax", "CHURCH_TAX", None, 1, "unknown"),), WITHHELD_KEYS)
+        self.assertEqual((result.amount, result.status), (None, "unknown"), "unbekannt, nie 0")
+        result = combine((total("tax", "CAPITAL_GAINS_TAX", "7", currency="USD"),), WITHHELD_KEYS)
+        self.assertIsNone(result.status, "nur EUR")
+
+
+class TaxAnalysisTests(unittest.TestCase):
+    def test_orders_ratio_sums_and_bank_difference(self):
+        result = tax_analysis(overview(), (summary("a", "1000", "1200", "0", bank="10"), summary("b", "500", "100", "400")), None)
+        first, second = result.orders
+        self.assertEqual((first.used_ratio, first.bank_differs), (R(1), True), "Quote auf 100 % begrenzt")
+        self.assertEqual((second.used_ratio, second.bank_differs), (R(1, 5), False))
+        self.assertEqual((result.exemption_used, result.exemption_order), (R(1300), R(1500)))
+        result = tax_analysis(overview(), (summary("a", "1000", "200", "800"), summary("b", None, None, None)), None)
+        self.assertEqual((result.exemption_used, result.exemption_order), (None, None), "ein unbekannter Wert → keine Summe")
+        self.assertIsNone(result.orders[1].used_ratio)
+
+    def test_months_notices_kinds_and_currencies(self):
+        notice = TaxNoticeEntry("ev-1", date(YEAR, 3, 15), "DIVIDEND", "Dividende", ("i1",), ("d1",), (), (
+            TaxComponentValue("tax", "CAPITAL_GAINS_TAX", "EUR", ExactValue("100")),
+            TaxComponentValue("tax", "CAPITAL_GAINS_TAX", "EUR", ExactValue("20")),
+            TaxComponentValue("tax", "SOLIDARITY_SURCHARGE", "EUR", None),
+            TaxComponentValue("tax", "CHURCH_TAX", "EUR", ExactValue("0"), derived=True)))
+        months = (TaxMonthTotal(3, (total("tax", "CAPITAL_GAINS_TAX", "120"), total("other", "gross_income", "400"))),)
+        totals = (total("tax", "CAPITAL_GAINS_TAX", "120"), total("tax", "TOTAL_WITHHOLDING", "120"),
+                  total("tax", "SPECIAL_LEVY", "1"), total("tax", "WITHHOLDING_TAX", "3", currency="USD"),
+                  total("advance_tax", "CAPITAL_GAINS_TAX", "12.5"))
+        result = tax_analysis(overview(totals, (notice,), months), (), None)
+        self.assertEqual(len(result.months), 12)
+        self.assertEqual([month.month for month in result.months if month.has_data], [3])
+        march = result.months[2]
+        self.assertEqual((march.withheld.amount, march.columns[0].amount, march.columns[1].status), (R(120), R(400), None))
+        (row,) = march.notices
+        self.assertEqual([(part.present, part.amount, part.derived) for part in row.parts],
+                         [(True, R(120), False), (True, None, False), (True, R(0), True)])
+        self.assertEqual([(kind.component_type, kind.subtype) for kind in result.kinds],
+                         [("tax", "CAPITAL_GAINS_TAX"), ("advance_tax", "CAPITAL_GAINS_TAX"), ("tax", "SPECIAL_LEVY")],
+                         "TOTAL_WITHHOLDING und Fremdwährung nicht als Art in EUR")
+        self.assertEqual(result.foreign_currencies, ("USD",))
+        self.assertEqual((result.withheld.amount, result.advance_tax.amount), (R(120), R(25, 2)))
+
+    def test_instruments_sorted_by_withheld_tax_and_open_checks_first(self):
+        rows = (TaxInstrumentRow("none", None, (total("tax", "CAPITAL_GAINS_TAX", "500"),), 1, 0),
+                TaxInstrumentRow("instrument", "small", (total("tax", "CAPITAL_GAINS_TAX", "20"),), 1, 0),
+                TaxInstrumentRow("instrument", "unknown", (total("tax", "CAPITAL_GAINS_TAX", None, 1, "unknown"),), 1, 0),
+                TaxInstrumentRow("instrument", "big", (total("tax", "CAPITAL_GAINS_TAX", "80"),
+                                                       total("advance_tax", "CHURCH_TAX", "1")), 2, 1))
+        checks = (TaxCheck("explained", None, "erklärt"), TaxCheck("gap", None, "Lücke"), TaxCheck("booking_mismatch", None, "x"))
+        result = tax_analysis(overview(checks=checks), (), TaxByInstrument(YEAR, None, rows, 9))
+        self.assertEqual([row.instrument_id for row in result.by_instrument], ["big", "small", "unknown", None])
+        big = result.by_instrument[0]
+        self.assertEqual((big.withheld.amount, big.advance.amount, big.count), (R(80), R(1), 3))
+        self.assertEqual([check.kind for check in result.checks], ["gap", "booking_mismatch", "explained"])
+        self.assertEqual(result.open_check_count, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
