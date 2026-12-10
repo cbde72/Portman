@@ -2762,6 +2762,32 @@ class TaxAnalysis:
 
 
 @dataclass(frozen=True, slots=True)
+class ManualTradeAmount:
+    """Manuell nachgetragener Betrag (ohne Vorzeichen) eines Kaufs/Verkaufs ohne Geldbuchung (Nutzerauftrag 10. Dezember
+    2026). Der Beleg bleibt unverändert; jede Änderung steht im Änderungsprotokoll (entity_type manual_trade_amount)."""
+
+    event_id: str
+    amount: ExactValue
+    currency: str
+    note: str | None
+    revision: int
+    data_revision: int
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class ManualTradeAmountInput:
+    event_id: str
+    amount: ExactValue
+    currency: str
+    note: str | None
+    expected_data_revision: int
+
+    def __post_init__(self):
+        _decimal(self.amount, "amount")
+
+
+@dataclass(frozen=True, slots=True)
 class TradeAmount:
     """Summe von Tradebeträgen in EUR: complete = alle bekannt, incomplete = Teilsumme der bekannten, unknown = keiner
     bekannt (amount None, nie 0); status None = kein Trade. count = Anzahl der Trades."""
@@ -2769,6 +2795,7 @@ class TradeAmount:
     amount: RationalAmount | None
     status: Literal["complete", "incomplete", "unknown"] | None
     count: int = 0
+    manual_count: int = 0  # davon Beträge manuell nachgetragen (zählen als bekannt)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2787,6 +2814,8 @@ class TradeRow:
     result: RationalAmount | None = None
     result_status: Literal["known", "uncertain", "unknown"] | None = None
     result_reason: str | None = None
+    manual: bool = False  # volume manuell nachgetragen (keine Geldbuchung)
+    manual_note: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -3496,6 +3525,10 @@ class ApplicationService(Protocol):
     def get_tax_by_instrument(self, tax_year: int, tax_subject_id: str | None = None) -> TaxByInstrument: ...
     def get_tax_analysis(self, tax_year: int, tax_subject_id: str | None = None) -> TaxAnalysis: ...
     def get_trade_analysis(self, year: int, account_ids: tuple[str, ...] = ()) -> TradeAnalysis: ...
+    def list_manual_trade_amounts(self) -> tuple[ManualTradeAmount, ...]: ...
+    def save_manual_trade_amount(self, value: ManualTradeAmountInput) -> ManualTradeAmount: ...
+    def delete_manual_trade_amount(self, event_id: str, expected_data_revision: int) -> int: ...
+    def undo_manual_trade_amount(self, event_id: str, expected_data_revision: int) -> ManualTradeAmount | None: ...
     def list_loss_offsets(self, tax_year: int) -> tuple[LossOffsetRecord, ...]: ...
     def list_cost_reports(self, depot_account_id: str | None = None,
                           instrument_id: str | None = None) -> tuple[CostReportRecord, ...]: ...

@@ -362,6 +362,15 @@
     if (element && element.classList.contains('is-open') && !currentRow()) element.focus({ preventScroll: true });
   });
 
+  // Fenster „Daten nachtragen“ (10. Dezember 2026): der Server liefert das Formular, hier nur öffnen und Fokus setzen.
+  document.addEventListener('htmx:afterSwap', (event) => {
+    if (!event.detail || !event.detail.target || event.detail.target.id !== 'nachtragen-body') return;
+    const dialog = $('#nachtragen-dialog');
+    if (dialog && !dialog.open) dialog.showModal();
+    const first = $('input[name="amount"]', dialog);
+    if (first) first.focus();
+  });
+
   enhanceLogos(document);
   enhanceTables(document);
   const initial = currentRow();

@@ -1,0 +1,150 @@
+"""Fehlende Trade-Beträge manuell nachtragen (Nutzerauftrag 10. Dezember 2026): Regeln, Protokoll, Ändern, Löschen,
+Rückgängig, Wirkung in den Trades und Web-Fenster."""
+from datetime import date
+from html import unescape
+import json
+from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
+import unittest
+
+from portman_v10.application.contracts import (AccountInput, ApplicationError, ErrorCode, InstrumentInput,
+                                               ManualTradeAmountInput)
+from portman_v10.domain.rational import RationalAmount
+from portman_v10.domain.values import ExactValue
+from portman_v10.infrastructure.import_workflow import ImportWorkflow
+from portman_v10.infrastructure.sqlite_store import EventInput, PersistedEventInput, PositionInput, SQLiteStore
+from portman_v10.web.server import create_app
+
+BASE_URL = "http://127.0.0.1:8765"
+HEADERS = {"Origin": BASE_URL, "Referer": BASE_URL + "/neu/analyse"}
+DAY = date(2025, 3, 3)
+
+
+class ManualTradeAmountTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        data_dir = Path(temporary.name)
+        self.store = SQLiteStore(data_dir / "v10.sqlite")
+        self.store.migrate()
+        self.depot = self.store.save_account(AccountInput("Depot A", "position", "depot", "Bank A", None), None).account_id
+        self.giro = self.store.save_account(AccountInput("Giro", "cash", "checking", "Bank A", "EUR"), None).account_id
+        self.fund = self.store.save_instrument(InstrumentInput("Fonds A", "fund", "EUR"), None).instrument_id
+        # Sparplankauf ohne Geldbuchung (wie FNZ) und Kauf mit Geldbuchung.
+        self.store.save_event(PersistedEventInput(EventInput("plan", "BUY", DAY), (
+            PositionInput("plan-q", self.depot, DAY, instrument_id=self.fund, quantity=ExactValue("0.5")),)))
+        self.store.save_event(PersistedEventInput(EventInput("paid", "BUY", DAY), (
+            PositionInput("paid-q", self.depot, DAY, instrument_id=self.fund, quantity=ExactValue("1")),
+            PositionInput("paid-c", self.giro, DAY, "EUR", ExactValue("-100")))))
+        self.store.save_event(PersistedEventInput(EventInput("cash", "CASH_BOOKING", DAY), (
+            PositionInput("cash-c", self.giro, DAY, "EUR", ExactValue("5")),)))
+        self.workflow = ImportWorkflow(self.store, data_dir)
+        self.addCleanup(self.workflow.close)
+
+    def revision(self):
+        return self.workflow.list_imports(None, 1).data_revision
+
+    def save(self, amount, note=None, event_id="plan", currency="EUR"):
+        return self.workflow.save_manual_trade_amount(ManualTradeAmountInput(event_id, ExactValue(amount), currency, note,
+                                                                             self.revision()))
+
+    def history(self):
+        return [(item.operation, json.loads(item.before_json) if item.before_json else None,
+                 json.loads(item.after_json) if item.after_json else None)
+                for item in reversed(self.workflow.list_audit_changes("manual_trade_amount", "plan", None, 50).items)]
+
+    def test_save_change_delete_and_undo_are_logged(self):
+        created = self.save("49.9", "laut Abrechnung")
+        self.assertEqual((created.amount.text, created.currency, created.note, created.revision), ("49.9", "EUR", "laut Abrechnung", 1))
+        changed = self.save("50")
+        self.assertEqual((changed.amount.text, changed.note, changed.revision), ("50", None, 2))
+        self.assertEqual(self.save("50").revision, 2, "gleicher Stand: keine neue Änderung")
+        restored = self.workflow.undo_manual_trade_amount("plan", self.revision())
+        self.assertEqual((restored.amount.text, restored.note), ("49.9", "laut Abrechnung"), "Rückgängig: Stand davor")
+        self.workflow.delete_manual_trade_amount("plan", self.revision())
+        self.assertEqual(self.workflow.list_manual_trade_amounts(), ())
+        again = self.workflow.undo_manual_trade_amount("plan", self.revision())
+        self.assertEqual(again.amount.text, "49.9", "auch eine Löschung ist rückgängig zu machen")
+        operations = [entry[0] for entry in self.history()]
+        self.assertEqual(operations, ["create", "update", "update", "delete", "create"])
+        changes = list(reversed(self.workflow.list_audit_changes("manual_trade_amount", "plan", None, 50).items))
+        self.assertEqual(self.history()[2][2]["undo_of"], changes[1].audit_id, "verweist auf die rückgängig gemachte Änderung")
+        self.assertIsNone(self.history()[3][2])
+
+    def test_rules_reject_cash_bookings_other_kinds_bad_values_and_stale_revision(self):
+        cases = ((lambda: self.save("10", event_id="paid"), ErrorCode.VALIDATION_ERROR, "bereits eine Geldbuchung"),
+                 (lambda: self.save("10", event_id="cash"), ErrorCode.VALIDATION_ERROR, "nur für Käufe"),
+                 (lambda: self.save("0"), ErrorCode.VALIDATION_ERROR, "größer als 0"),
+                 (lambda: self.save("-5"), ErrorCode.VALIDATION_ERROR, "größer als 0"),
+                 (lambda: self.save("5", currency="Euro"), ErrorCode.VALIDATION_ERROR, "Währung"),
+                 (lambda: self.save("5", event_id="missing"), ErrorCode.NOT_FOUND, "nicht gefunden"),
+                 (lambda: self.workflow.undo_manual_trade_amount("plan", self.revision()), ErrorCode.NOT_FOUND, "Keine Änderung"),
+                 (lambda: self.workflow.save_manual_trade_amount(ManualTradeAmountInput(
+                     "plan", ExactValue("5"), "EUR", None, self.revision() - 1)), ErrorCode.STALE_REVISION, "geändert"))
+        for action, code, text in cases:
+            with self.subTest(text=text), self.assertRaises(ApplicationError) as raised:
+                action()
+            self.assertEqual(raised.exception.code, code)
+            self.assertIn(text, raised.exception.message)
+        self.assertEqual(self.workflow.list_manual_trade_amounts(), ())
+
+    def test_trade_analysis_counts_manual_amount_as_known_and_marks_it(self):
+        before = self.workflow.get_trade_analysis(2025)
+        self.assertEqual((before.buys.amount, before.buys.status, before.buys.manual_count), (RationalAmount(100), "incomplete", 0))
+        self.save("49.9", "laut Abrechnung")
+        after = self.workflow.get_trade_analysis(2025)
+        self.assertEqual((after.buys.amount, after.buys.status, after.buys.manual_count),
+                         (RationalAmount.from_decimal("149.9"), "complete", 1))
+        row = next(item for item in after.trades if item.event_id == "plan")
+        self.assertEqual((row.volume, row.manual, row.manual_note), (RationalAmount.from_decimal("49.9"), True, "laut Abrechnung"))
+        self.assertEqual(after.months[2].buys.manual_count, 1)
+
+    def test_entry_disappears_with_its_event_and_stays_in_the_log(self):
+        self.save("49.9")
+        with self.store.transaction() as connection:
+            connection.execute("DELETE FROM positions WHERE event_id='plan'")
+            connection.execute("DELETE FROM events WHERE event_id='plan'")
+        self.assertEqual(self.workflow.list_manual_trade_amounts(), ())
+        self.assertEqual([entry[0] for entry in self.history()], ["create"])
+
+    def test_web_dialog_save_and_undo(self):
+        client = create_app(self.workflow, profile="test-web").test_client()
+        page = client.get("/neu/analyse?tab=trades&date=31.12.2025", base_url=BASE_URL)
+        html = unescape(page.get_data(as_text=True))
+        self.assertIn('id="nachtragen-dialog"', html)
+        link = re.search(r'hx-get="([^"]+)" hx-target="#nachtragen-body" title="unvollständig – fehlende Beträge nachtragen"', html)
+        self.assertIsNotNone(link, "Käufe: „unvollständig“ öffnet das Fenster")
+        dialog = unescape(client.get(link.group(1).replace("&amp;", "&"), base_url=BASE_URL).get_data(as_text=True))
+        self.assertIn("Daten nachtragen", dialog)
+        self.assertEqual(dialog.count('class="fill-item"'), 1, "nur der Kauf ohne Geldbuchung")
+        fields = dict(re.findall(r'name="([^"]+)" value="([^"]*)"', dialog))
+        fields.update(amount="1.049,90", note="laut Abrechnung", action="save")
+        response = client.post("/neu/nachtragen/trade-amount", base_url=BASE_URL, headers=HEADERS, data=fields)
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("manual_ok=", response.headers["Location"])
+        self.assertEqual(self.workflow.list_manual_trade_amounts()[0].amount.text, "1049.9")
+        after = unescape(client.get(response.headers["Location"], base_url=BASE_URL).get_data(as_text=True))
+        self.assertIn("Betrag übernommen und dauerhaft gespeichert.", after)
+        self.assertIn("1 manuell ergänzt", after)
+        self.assertIn("1.149,90\xa0€", after)
+        stale = dict(fields, action="undo")
+        response = client.post("/neu/nachtragen/trade-amount", base_url=BASE_URL, headers=HEADERS, data=stale)
+        self.assertIn("manual_error=", response.headers["Location"], "alter Datenstand wird abgelehnt")
+        dialog = unescape(client.get(link.group(1).replace("&amp;", "&"), base_url=BASE_URL).get_data(as_text=True))
+        self.assertIn("Protokoll (1)", dialog)
+        self.assertIn("nachher 1.049,90 €", dialog)
+        fields = dict(re.findall(r'name="([^"]+)" value="([^"]*)"', dialog), action="undo")
+        response = client.post("/neu/nachtragen/trade-amount", base_url=BASE_URL, headers=HEADERS, data=fields)
+        self.assertIn("manual_ok=", response.headers["Location"])
+        self.assertEqual(self.workflow.list_manual_trade_amounts(), ())
+        invalid = dict(fields, action="save", amount="abc")
+        response = client.post("/neu/nachtragen/trade-amount", base_url=BASE_URL, headers=HEADERS, data=invalid)
+        self.assertIn("manual_error=", response.headers["Location"])
+        foreign = dict(fields, next="https://example.org/")
+        response = client.post("/neu/nachtragen/trade-amount", base_url=BASE_URL, headers=HEADERS, data=foreign)
+        self.assertTrue(response.headers["Location"].startswith("/neu/analyse"), "nur Rücksprung innerhalb /neu")
+
+
+if __name__ == "__main__":
+    unittest.main()

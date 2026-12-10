@@ -6,6 +6,7 @@ Summen nur in EUR; unbekannte Beträge machen eine Summe unvollständig, nie 0.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 
 from portman_v10.application.contracts import (Search, TradeAmount, TradeAnalysis, TradeInstrumentRow, TradeMonth,
@@ -43,8 +44,11 @@ def _eur(row: TradeRow, value):
 
 
 def trade_analysis(year: int, account_ids: tuple[str, ...], data_revision: int, transactions, realized,
-                   depot_ids: set[str]) -> TradeAnalysis:
+                   depot_ids: set[str], manual_amounts=()) -> TradeAnalysis:
+    """manual_amounts: manuell nachgetragene Beträge (ManualTradeAmount); gelten nur für Trades ohne Geldbuchung und
+    zählen als bekannt, gekennzeichnet über TradeRow.manual und TradeAmount.manual_count."""
     results = {item.event_id: item for item in realized.items}
+    manual = {item.event_id: item for item in manual_amounts}
     rows: list[TradeRow] = []
     foreign: set[str] = set()
     for item in transactions:
@@ -55,11 +59,14 @@ def trade_analysis(year: int, account_ids: tuple[str, ...], data_revision: int, 
         instrument = item.quantity_instrument_id or (item.instrument_ids[0] if item.instrument_ids else None)
         quantity = RationalAmount.from_decimal(item.quantity.text) if item.quantity is not None else None
         gain = results.get(item.event_id) if item.kind in SELL_KINDS else None
-        row = TradeRow(item.event_id, item.booking_date, item.kind, depot, instrument, quantity, _volume(item),
-                       item.currency,
+        entry = manual.get(item.event_id) if item.amount is None else None
+        volume = RationalAmount.from_decimal(entry.amount.text) if entry is not None else _volume(item)
+        row = TradeRow(item.event_id, item.booking_date, item.kind, depot, instrument, quantity, volume,
+                       entry.currency if entry is not None else item.currency,
                        gain.result if gain is not None and gain.status == "known" else None,
                        gain.status if gain is not None else ("unknown" if item.kind in SELL_KINDS else None),
-                       gain.reason if gain is not None else None)
+                       gain.reason if gain is not None else None,
+                       entry is not None, entry.note if entry is not None else None)
         if row.currency not in (None, CURRENCY) and row.volume is not None:
             foreign.add(row.currency)
         rows.append(row)
@@ -69,7 +76,9 @@ def trade_analysis(year: int, account_ids: tuple[str, ...], data_revision: int, 
         return [row for row in selection if row.currency in (None, CURRENCY)]
 
     def volume_sum(selection):
-        return total(_eur(row, row.volume) for row in eur_rows(selection))
+        selected = eur_rows(selection)
+        return replace(total(_eur(row, row.volume) for row in selected),
+                       manual_count=sum(row.manual and row.currency == CURRENCY for row in selected))
 
     def result_sum(selection):
         sells = [row for row in eur_rows(selection) if row.kind in SELL_KINDS]
@@ -118,4 +127,5 @@ def build_trade_analysis(service, year: int, account_ids: tuple[str, ...] = ()) 
         if cursor is None:
             break
     realized = service.get_realized_gains(year, tuple(account_ids))
-    return trade_analysis(year, tuple(account_ids), realized.data_revision, transactions, realized, depot_ids)
+    return trade_analysis(year, tuple(account_ids), realized.data_revision, transactions, realized, depot_ids,
+                          service.list_manual_trade_amounts())

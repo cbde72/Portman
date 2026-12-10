@@ -1243,6 +1243,56 @@ class FakeService:
                 break
         summaries = tuple(self.get_tax_summary(subject_id, tax_year) for subject_id in subject_ids)
         return tax_analysis(overview, summaries, self.get_tax_by_instrument(tax_year, tax_subject_id))
+    def list_manual_trade_amounts(self):
+        return tuple(sorted(getattr(self, "manual_trade_amounts", {}).values(), key=lambda item: item.event_id))
+
+    def _manual_trade_write(self, event_id, state, operation):
+        from portman_v10.application.contracts import ManualTradeAmount
+
+        store = self.__dict__.setdefault("manual_trade_amounts", {})
+        current = store.get(event_id)
+        before = {"amount": current.amount.text, "currency": current.currency, "note": current.note} if current else None
+        self.data_revision += 1
+        if state is None:
+            store.pop(event_id, None)
+        else:
+            store[event_id] = ManualTradeAmount(event_id, ExactValue(state["amount"]), state["currency"], state["note"],
+                                                (current.revision + 1) if current else 1, self.data_revision,
+                                                datetime.now(timezone.utc).isoformat())
+        self._record_audit("manual_trade_amount", event_id, operation, before, state)
+
+    def save_manual_trade_amount(self, value):
+        if value.expected_data_revision != self.data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; bitte neu laden")
+        if not value.amount.text or value.amount.text.startswith("-") or value.amount.text in ("0", "0.0"):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Betrag muss größer als 0 sein (ohne Vorzeichen)")
+        current = getattr(self, "manual_trade_amounts", {}).get(value.event_id)
+        self._manual_trade_write(value.event_id, {"amount": value.amount.text, "currency": value.currency.upper(),
+                                                  "note": (value.note or "").strip() or None},
+                                 "create" if current is None else "update")
+        return self.manual_trade_amounts[value.event_id]
+
+    def delete_manual_trade_amount(self, event_id, expected_data_revision):
+        if expected_data_revision != self.data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; bitte neu laden")
+        if event_id not in getattr(self, "manual_trade_amounts", {}):
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Kein nachgetragener Betrag für diesen Vorgang")
+        self._manual_trade_write(event_id, None, "delete")
+        return self.data_revision
+
+    def undo_manual_trade_amount(self, event_id, expected_data_revision):
+        if expected_data_revision != self.data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; bitte neu laden")
+        last = next((item for item in reversed(self.audit_changes)
+                     if item.entity_type == "manual_trade_amount" and item.entity_id == event_id), None)
+        if last is None:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Keine Änderung zum Rückgängigmachen")
+        previous = json.loads(last.before_json) if last.before_json else None
+        current = getattr(self, "manual_trade_amounts", {}).get(event_id)
+        self._manual_trade_write(event_id, previous,
+                                 "delete" if previous is None else ("create" if current is None else "update"))
+        return self.manual_trade_amounts.get(event_id)
+
     def get_trade_analysis(self, year, account_ids=()):
         """Reiter Trades: Käufe und Verkäufe eines Jahres mit Summen, Monaten, Wertpapieren und Ergebnis laut FIFO."""
         from portman_v10.application.trade_analysis import build_trade_analysis

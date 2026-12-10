@@ -1320,6 +1320,28 @@ class ImportWorkflow:
                 break
         summaries = tuple(self.get_tax_summary(subject_id, tax_year) for subject_id in subject_ids)
         return tax_analysis(overview, summaries, self.get_tax_by_instrument(tax_year, tax_subject_id))
+    def list_manual_trade_amounts(self):
+        from portman_v10.infrastructure.manual_amounts import list_manual_trade_amounts
+
+        return list_manual_trade_amounts(self.store)
+
+    def save_manual_trade_amount(self, value):
+        """Betrag eines Kaufs/Verkaufs ohne Geldbuchung nachtragen oder ändern; protokolliert."""
+        from portman_v10.infrastructure.manual_amounts import save_manual_trade_amount
+
+        return save_manual_trade_amount(self.store, value)
+
+    def delete_manual_trade_amount(self, event_id, expected_data_revision):
+        from portman_v10.infrastructure.manual_amounts import delete_manual_trade_amount
+
+        return delete_manual_trade_amount(self.store, event_id, expected_data_revision)
+
+    def undo_manual_trade_amount(self, event_id, expected_data_revision):
+        """Letzte protokollierte Änderung des nachgetragenen Betrags rückgängig machen."""
+        from portman_v10.infrastructure.manual_amounts import undo_manual_trade_amount
+
+        return undo_manual_trade_amount(self.store, event_id, expected_data_revision)
+
     def get_trade_analysis(self, year, account_ids=()):
         """Reiter Trades: Käufe und Verkäufe eines Jahres mit Summen, Monaten, Wertpapieren und Ergebnis laut FIFO."""
         from portman_v10.application.trade_analysis import build_trade_analysis
