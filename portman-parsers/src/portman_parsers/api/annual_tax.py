@@ -1,4 +1,4 @@
-"""Jahressummen der Kapitalerträge laut Bank (Parserauftrag B6, Schema 1.27.0).
+"""Jahressummen der Kapitalerträge laut Bank (Parserauftrag B6, Schema 1.27.0; Kundennummer Schema 1.28.0).
 
 Eine Erträgnisaufstellung bzw. ein Summennachweis nennt je Steuerjahr die von der Bank ermittelten Summen (Kapitalerträge
 nach Verlustverrechnung, Bemessungsgrundlage, einbehaltene Steuern, angerechnete Quellensteuer …). Das sind Jahreswerte
@@ -63,6 +63,9 @@ class AnnualTaxStatement:
     depot_number: str | MissingValue = MissingValue.UNKNOWN
     currency: str = "EUR"
     evidence_ids: tuple[str, ...] = ()
+    # Schema 1.28.0 (Baader-Steuerbescheinigung): Kunden-/Stammnummer laut Beleg, wenn die Bescheinigung für alle Konten
+    # und Depots eines Kunden gilt und keine Depotnummer nennt. Keine Ableitung einer Depotnummer im Parser.
+    customer_number: str | MissingValue = MissingValue.UNKNOWN
 
     def __post_init__(self) -> None:
         if not self.statement_id or not self.document_id or not self.bank_id:

@@ -41,6 +41,26 @@ Depotnummer:
 1234567-001
 """
 
+CERTIFICATE = """Baader Bank AG Weihenstephaner Straße 4 85716 Unterschleißheim
+Stamm-Nr.: 1234567
+Steuerbescheinigung
+T Bescheinigung für alle Privatkonten und / oder -depots
+T für das Kalenderjahr 2024
+folgende Angaben bescheinigt:
+512,34
+Höhe der Kapitalerträge
+EUR
+Zeile 7 Anlage KAP
+45,67
+Kapitalertragsteuer
+EUR
+Zeile 37 Anlage KAP
+2,51
+Solidaritätszuschlag
+EUR
+Zeile 38 Anlage KAP
+"""
+
 
 class BaaderAnnualTaxTest(unittest.TestCase):
     def setUp(self):
@@ -106,6 +126,29 @@ class BaaderAnnualTaxTest(unittest.TestCase):
         again = self.workflow.wait_reparse(None) if self.workflow.start_reparse() else None
         self.assertNotIn("Jahressummen laut Bank nachgetragen", dict(again.counts))
         self.assertEqual((self._count("annual_tax_statements"), self._count("events")), (1, 0))
+
+    def test_tax_certificate_is_assigned_to_the_depot_of_its_customer_number(self):
+        """Jahressteuerbescheinigung (11.12.2026): ohne Depotnummer, nur Stamm-Nr. → Depot, dessen Nummer mit ihr beginnt
+        (genau eines); Information mit Jahressummen, keine Buchung."""
+        uploaded = self.workflow.upload_document(DocumentUpload("baader-stb.pdf", make_text_pdf(CERTIFICATE)))
+        job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 10)
+        preview = self.workflow.get_import_preview(job.import_id)
+        item, = preview.items
+        self.assertEqual((item.review_status, item.handler_id, item.account_ids), ("information", "steuerbescheinigung",
+                                                                                   (self.depot.account_id,)))
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "stb"))
+        record, = self.workflow.list_annual_tax_statements(2024, self.subject.tax_subject_id)
+        self.assertEqual({value.key: value.form_line for value in record.values},
+                         {"income_after_loss_offset": 7, "capital_gains_tax": 37, "solidarity_surcharge": 38})
+        self.assertEqual(self._count("events"), 0)
+
+    def test_tax_certificate_stays_unassigned_with_two_depots_of_the_customer(self):
+        self.store.save_account(AccountInput("Baader Depot 2", "position", "depot", "Baader Bank",
+                                             identifiers=(AccountIdentifier("depot_number", "baader bank", "1234567002"),)), None)
+        uploaded = self.workflow.upload_document(DocumentUpload("baader-stb.pdf", make_text_pdf(CERTIFICATE)))
+        job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 10)
+        item, = self.workflow.get_import_preview(job.import_id).items
+        self.assertEqual((item.review_status, item.account_ids), ("information", ()))
 
     def _count(self, table):
         connection = self.store.connect()

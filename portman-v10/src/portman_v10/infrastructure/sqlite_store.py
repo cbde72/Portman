@@ -1002,6 +1002,23 @@ class SQLiteStore:
         finally:
             connection.close()
 
+    def match_depots_by_customer_number(self, context: str, customer_number: str) -> tuple[str, ...]:
+        """Baader-Steuerbescheinigung (11.12.2026): Depots, deren belegte Depotnummer mit der Stamm-/Kundennummer beginnt
+        und länger ist (Stammnummer + Unterkonto, z. B. „1234567-001“). Nur Ziffern, ohne Bindestrich."""
+        if not re.fullmatch(r"\d{5,}", customer_number or ""):
+            return ()
+        connection = self.connect()
+        try:
+            rows = connection.execute(
+                "SELECT DISTINCT a.account_id,ai.value FROM accounts a JOIN account_identifiers ai ON ai.account_id=a.account_id "
+                "WHERE a.kind='position' AND lower(ai.identifier_type)='depot_number' AND lower(ai.context)=lower(?) "
+                "ORDER BY a.account_id", (context,)).fetchall()
+            return tuple(dict.fromkeys(row[0] for row in rows
+                                       if (digits := re.sub(r"\D", "", row[1] or "")).startswith(customer_number)
+                                       and len(digits) > len(customer_number)))
+        finally:
+            connection.close()
+
     def match_credit_card_accounts_by_last_four(self, context: str, last_four: str) -> tuple[str, ...]:
         """Gleicht einen belegten Kartensuffix ab, ohne Kennungen außerhalb des Stores zurückzugeben."""
         if not re.fullmatch(r"\d{4}", last_four or ""):

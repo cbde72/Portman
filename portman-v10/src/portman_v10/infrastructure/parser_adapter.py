@@ -80,6 +80,8 @@ V10_INFORMATION_HANDLERS = frozenset({("user.comdirect-ertraege", "kosteninforma
                                       ("fnz.finvesto", "steuerbescheinigung"),
                                       # Deka D2: eigenständige Jahressteuerbescheinigung – ebenso nur Abgleich.
                                       ("user.deka-quartalsbericht", "steuerbescheinigung"),
+                                      # Baader-Jahressteuerbescheinigung – ebenso nur Abgleich.
+                                      ("baader.pdf", "steuerbescheinigung"),
                                       # 4.68: Ex-post-Kostenausweis – reine Information, Kosten stecken in den Buchungen.
                                       ("user.comdirect-ertraege", "kostenreport_jahr"),
                                       ("user.ing-wertpapiere", "kostenaufstellung")})
@@ -147,7 +149,7 @@ V10_ADDITIONAL_HANDLERS = frozenset({
     ("baader.pdf", handler_id) for handler_id in (
         "quartalsaufstellung", "jahresdepotauszug", "dividende", "vorabpauschale",
         "depotuebertrag", "wertpapierabrechnung", "periodenkontoauszug", "tageskontoauszug", "kapitalmassnahme", "steuerausgleich",
-        "zero_depotuebersicht", "kryptoabrechnung", "ertraegnisaufstellung",
+        "zero_depotuebersicht", "kryptoabrechnung", "ertraegnisaufstellung", "steuerbescheinigung",
     )
 }) | frozenset({
     ("user.ing-wertpapiere", handler_id) for handler_id in (
@@ -1272,12 +1274,18 @@ class PortmanParserAdapter:
 
     def _annual_tax_item(self, statement, result, detection, document_id, name, preparation_version, evidence_by_id):
         """Baader B6: Informationskandidat mit den Jahressummen laut Bank (keine Buchung). Depot nur bei eindeutiger
-        Zuordnung über die belegte Depotnummer."""
+        Zuordnung über die belegte Depotnummer; ohne Depotnummer (Baader-Steuerbescheinigung) über die belegte
+        Stammnummer, wenn genau ein Depot dieser Bank mit ihr beginnt."""
         from portman_v10.infrastructure.annual_tax import ANNUAL_TAX_REFERENCE, statement_payload
 
         depot_number = None if isinstance(statement.depot_number, MissingValue) else statement.depot_number
         matches = self.store.match_account_identifier("depot_number", None, depot_number) if depot_number else ()
         depot_account_id = matches[0] if len(matches) == 1 else None
+        customer_number = getattr(statement, "customer_number", MissingValue.UNKNOWN)
+        context = {"baader": "baader bank"}.get(statement.bank_id)
+        if depot_account_id is None and not depot_number and context and not isinstance(customer_number, MissingValue):
+            by_customer = self.store.match_depots_by_customer_number(context, customer_number)
+            depot_account_id = by_customer[0] if len(by_customer) == 1 else None
         evidence_ids = tuple(dict.fromkeys((*statement.evidence_ids, *(i for value in statement.values for i in value.evidence_ids))))
         missing = () if depot_account_id else ("Depot nicht eindeutig zugeordnet",)
         return PreviewItem(

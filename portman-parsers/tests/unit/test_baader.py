@@ -979,3 +979,66 @@ def test_annual_statement_takes_printed_exemption_and_reports_unknown_lines_b6()
 def test_annual_statement_requires_full_calendar_year_b6():
     with pytest.raises(ValueError, match="volles Kalenderjahr"):
         parse_result(ANNUAL.format(start="01.07.2025", extra=""), "annual-half")
+
+
+TAX_CERTIFICATE = """Baader Bank AG Weihenstephaner Straße 4 85716 Unterschleißheim
+Stamm-Nr.: 1234567
+Steuerbescheinigung
+T Bescheinigung für alle Privatkonten und / oder -depots
+Dem Kontoinhaber / Der Kontoinhaberin / Den Kontoinhabern werden
+T für das Kalenderjahr 2024
+folgende Angaben bescheinigt:
+512,34
+Höhe der Kapitalerträge
+EUR
+Zeile 7 Anlage KAP
+(ohne Kapitalerträge aus Lebensversicherungen
+im Sinne des § 20 Abs. 1 Nr. 6 Satz 2 EStG)
+100,00
+EUR
+davon: Gewinn aus Aktienveräußerungen
+§ 20 Abs. 2 Satz 1 Nr. 1 EStG
+Zeile 8 Anlage KAP
+45,67
+Kapitalertragsteuer
+EUR
+Zeile 37 Anlage KAP
+2,51
+Solidaritätszuschlag
+EUR
+Zeile 38 Anlage KAP
+0,00
+Summe der angerechneten ausländischen Steuer
+EUR
+Zeile 40 Anlage KAP
+Dieses Dokument wurde maschinell erstellt und wird nicht unterschrieben.
+"""
+
+
+def test_tax_certificate_blocks_are_annual_sums_with_customer_number():
+    """Jahressteuerbescheinigung (11.12.2026): Blöcke „Betrag / Bezeichnung / Zeile n Anlage KAP“ → Jahressummen laut Bank;
+    keine Depotnummer, nur die Stamm-Nr.; keine Buchung."""
+    source = PdfDocument("baader-stb", "a" * 64, (PdfPage(1, TAX_CERTIFICATE),), "Steuerbescheinigung.pdf")
+    plugin = BaaderPlugin()
+    detection, = plugin.detect(source)
+    assert detection.handler_id == "steuerbescheinigung"
+    result = plugin.parse(source, detection)
+    assert not validate_parsed_document(result)
+    assert (result.events, result.issues) == ((), ())
+    statement, = result.annual_tax_statements
+    assert (statement.tax_year, statement.customer_number, statement.depot_number) == (2024, "1234567", MissingValue.UNKNOWN)
+    assert {value.key: (value.amount, value.form_line) for value in statement.values} == {
+        "income_after_loss_offset": (Decimal("512.34"), 7), "stock_gains_reported": (Decimal("100.00"), 8),
+        "capital_gains_tax": (Decimal("45.67"), 37), "solidarity_surcharge": (Decimal("2.51"), 38),
+        "credited_foreign_tax": (Decimal("0.00"), 40)}
+
+
+def test_tax_certificate_ambiguous_block_is_skipped_with_issue():
+    """Ein Block mit zwei Beträgen ist nicht eindeutig: nicht übernommen, Hinweis; die übrigen Blöcke bleiben."""
+    text = TAX_CERTIFICATE.replace("45,67\nKapitalertragsteuer", "45,67\n1,00\nKapitalertragsteuer")
+    source = PdfDocument("baader-stb2", "a" * 64, (PdfPage(1, text),), "Steuerbescheinigung.pdf")
+    plugin = BaaderPlugin()
+    result = plugin.parse(source, plugin.detect(source)[0])
+    statement, = result.annual_tax_statements
+    assert "capital_gains_tax" not in {value.key for value in statement.values}
+    assert [issue.code for issue in result.issues] == ["BAADER_STEUERBESCHEINIGUNG_ZEILE"]

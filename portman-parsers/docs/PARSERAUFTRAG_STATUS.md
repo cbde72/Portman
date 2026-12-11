@@ -749,6 +749,13 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
 - **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
 
+## Parser 0.58.0 – Baader-Jahressteuerbescheinigung als Jahressummen (11. Dezember 2026, Schema 1.28.0)
+
+- **Neuer Handler** `baader.pdf/steuerbescheinigung` (74 Handler). Textlage blockweise „Betrag / Bezeichnung / EUR / Zeile n Anlage KAP“; ein Block wird nur übernommen, wenn er genau einen Betrag und genau eine bekannte Bezeichnung enthält, sonst Hinweis `BAADER_STEUERBESCHEINIGUNG_ZEILE`. Werte: Kapitalerträge, davon Aktiengewinne, Sparer-Pauschbetrag, KapESt, Soli, KiSt, angerechnete Steuer (je soweit gedruckt).
+- **Schema 1.28.0:** `AnnualTaxStatement.customer_number` (Kunden-/Stammnummer laut Beleg, sonst unbekannt). Die Bescheinigung gilt für alle Konten/Depots und nennt keine Depotnummer, nur die „Stamm-Nr.“; der Parser leitet keine Depotnummer ab. Ältere Nutzlasten (1.27.0) erhalten `customer_number` = unbekannt.
+- **Korpus (Profilkopie):** 3 Bescheinigungen 2023–2025 mit Werten und Stamm-Nr.; dieselben Werte wie der Summennachweis der Erträgnisaufstellung (B6). Übrige Baader-Belege unverändert erkannt.
+- **Paket:** 0.58.0.
+
 ## Parser 0.57.0 – Deka: eigenständige Jahressteuerbescheinigung (11. Dezember 2026, Prüfbefund D2)
 
 - **D2:** Neuer Handler `user.deka-quartalsbericht/steuerbescheinigung` (Plugin 1.1, 73 Handler) für die Steuerbescheinigung, die ohne Depotübersicht als eigenes Anschreiben kommt. Auswertung wie D1 (Zeilen „Bezeichnung Betrag KAP: Zeile n“), Depot über „DekaBank Depot Nr.“; nur `annual_tax_statements`, kein Depotstand, keine Buchung. Ohne eindeutige Zeilen nur Hinweis `DEKA_STEUERBESCHEINIGUNG_TEXTLAGE`.

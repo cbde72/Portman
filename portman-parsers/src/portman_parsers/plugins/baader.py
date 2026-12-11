@@ -8,6 +8,7 @@ from portman_parsers.api import (
     Account,
     AnnualTaxStatement,
     AnnualTaxValue,
+    IssueNature,
     AdvanceTaxRow,
     AccountBalance,
     AccountFunction,
@@ -53,6 +54,30 @@ from portman_parsers.utilities import stable_id, valid_isin
 NUM = r"\d[\d.]*(?:,\d+)?"
 DAY = r"\d{2}\.\d{2}\.\d{4}"
 DEPOT = re.compile(r"Depot-Nr\.:\s*(\d+)")
+# Jahressteuerbescheinigung (11. Dezember 2026).
+CERTIFICATE_TITLE = re.compile(r"(?m)^\s*Steuerbescheinigung\s*$")
+CERTIFICATE_YEAR = re.compile(r"für\s+das\s+Kalenderjahr\s+(20\d{2})\s*\n\s*folgende\s+Angaben\s+bescheinigt:?")
+CERTIFICATE_ROW_END = re.compile(r"(?m)^[ \t]*Zeile[ \t]+(\d+)(?:[ \t]+oder[ \t]+\d+)?[ \t]+Anlage[ \t]+KAP[ \t]*$")
+CERTIFICATE_AMOUNT = re.compile(r"(?m)^[ \t]*(-?\d{1,3}(?:\.\d{3})*,\d{2})[ \t]*$")
+CERTIFICATE_CUSTOMER = re.compile(r"Stamm-Nr\.:\s*(\d{5,})")
+CERTIFICATE_LABEL_TEXT = (
+    ("income_after_loss_offset", "Höhe der Kapitalerträge"),
+    ("stock_gains_reported", "davon: Gewinn aus Aktienveräußerungen"),
+    ("exemption_used", "Höhe des in Anspruch genommenen Sparer-Pauschbetrages"),
+    ("capital_gains_tax", "Kapitalertragsteuer"),
+    ("solidarity_surcharge", "Solidaritätszuschlag"),
+    ("church_tax", "Kirchensteuer zur Kapitalertragsteuer"),
+    ("credited_foreign_tax", "Summe der angerechneten ausländischen Steuer"),
+)
+CERTIFICATE_LABELS = (
+    ("income_after_loss_offset", re.compile(r"(?m)^[ \t]*Höhe\s+der\s+Kapitalerträge[ \t]*$")),
+    ("stock_gains_reported", re.compile(r"(?m)^[ \t]*davon:\s+Gewinn\s+aus\s+Aktienveräußerungen\b")),
+    ("exemption_used", re.compile(r"(?m)^[ \t]*Höhe\s+des\s+in\s+Anspruch\s+genommenen\s+Sparer-Pauschbetrages\b")),
+    ("capital_gains_tax", re.compile(r"(?m)^[ \t]*Kapitalertragsteuer[ \t]*$")),
+    ("solidarity_surcharge", re.compile(r"(?m)^[ \t]*Solidaritätszuschlag[ \t]*$")),
+    ("church_tax", re.compile(r"(?m)^[ \t]*Kirchensteuer\b")),
+    ("credited_foreign_tax", re.compile(r"(?m)^[ \t]*Summe\s+der\s+angerechneten\s+ausländischen\s+Steuer[ \t]*$")),
+)
 REF = re.compile(r"Referenz-Nr\.:\s*(\d+)")
 # 4.26: "Zahltag" ist der steuerliche Zufluss (Vorabpauschale: erster Werktag nach dem Zahlungszeitraum).
 PAYDAY = re.compile(r"Zahltag:\s*(" + DAY + r")")
@@ -198,6 +223,11 @@ class BaaderPlugin:
             label = next(item.document_type for item in self.metadata.handlers if item.handler_id == "steuerausgleich")
             return (Detection(self.metadata.plugin_id, self.metadata.version, "steuerausgleich", label, Decimal("0.99"),
                               "Baader Bank und Steuerausgleichsrechnung erkannt"),)
+        # Jahressteuerbescheinigung (11. Dezember 2026): für alle Konten/Depots eines Kunden, nur Stamm-Nr.
+        if "Baader Bank" in text and CERTIFICATE_TITLE.search(text) and CERTIFICATE_YEAR.search(text):
+            label = next(item.document_type for item in self.metadata.handlers if item.handler_id == "steuerbescheinigung")
+            return (Detection(self.metadata.plugin_id, self.metadata.version, "steuerbescheinigung", label, Decimal("0.99"),
+                              "Baader Bank und Jahressteuerbescheinigung erkannt"),)
         # B6: Erträgnisaufstellung mit Summennachweis (Jahressummen der Bank, ohne Depot-Nr. im Kopf).
         if "Baader Bank" in text and "Erträgnisaufstellung" in text and SUMMARY_TITLE.search(text):
             label = next(item.document_type for item in self.metadata.handlers if item.handler_id == "ertraegnisaufstellung")
@@ -241,6 +271,8 @@ class BaaderPlugin:
             return self._crypto_trade(document, detection)
         if detection.handler_id == "ertraegnisaufstellung":
             return self._annual_statement(document, detection)
+        if detection.handler_id == "steuerbescheinigung":
+            return self._tax_certificate(document, detection)
         depot_match = required(DEPOT, document.text, "Depotnummer")
         depot_no = depot_match.group(1)
         depot_id = stable_id("depot", "baader", depot_no)
@@ -844,6 +876,55 @@ class BaaderPlugin:
         return ParsedDocument(
             stable_id("result", document.document_id, self.metadata.version), document.document_id, self.metadata.plugin_id,
             self.metadata.version, detection.handler_id, evidence=tuple(evidences), annual_tax_statements=(statement,),
+            issues=tuple(issues))
+
+    def _tax_certificate(self, document, detection):
+        """Jahressteuerbescheinigung (11. Dezember 2026) als Jahressummen laut Bank. Die Textlage ist blockweise:
+        „Betrag / Bezeichnung / EUR / Zeile n Anlage KAP“. Ein Block wird nur übernommen, wenn er genau einen Betrag und
+        genau eine bekannte Bezeichnung enthält; sonst Hinweis. Depot: nur die Stamm-Nr. des Kunden (keine Depotnummer)."""
+        evidences, issues, values = [], [], {}
+
+        def ev(field, excerpt, page):
+            identity = stable_id("evidence", document.document_id, page.number, field, excerpt)
+            if not any(item.evidence_id == identity for item in evidences):
+                evidences.append(Evidence(identity, document.document_id, page.number, field, excerpt, f"page:{page.number}",
+                                          document.source_hash, self.metadata.plugin_id, detection.handler_id, self.metadata.version))
+            return identity
+
+        page = next(page for page in document.pages if CERTIFICATE_YEAR.search(page.text))
+        header = CERTIFICATE_YEAR.search(page.text)
+        year = int(header.group(1))
+        header_ev = ev("tax_year", header.group(0), page)
+        start = header.end()
+        for close in CERTIFICATE_ROW_END.finditer(page.text, header.end()):
+            block = page.text[start:close.end()]
+            start = close.end()
+            amounts = CERTIFICATE_AMOUNT.findall(block)
+            keys = [key for key, pattern in CERTIFICATE_LABELS if pattern.search(block)]
+            excerpt = block.strip()
+            evidence_id = ev("annual_value", excerpt, page)
+            if len(amounts) != 1 or len(keys) != 1 or keys[0] in values:
+                issues.append(Issue(stable_id("issue", document.document_id, "certificate-row", close.group(1), excerpt),
+                                    "BAADER_STEUERBESCHEINIGUNG_ZEILE", IssueSeverity.WARNING,
+                                    f"Zeile {close.group(1)} der Steuerbescheinigung nicht eindeutig zuzuordnen; nicht übernommen.",
+                                    evidence_id=evidence_id, nature=IssueNature.MISSING_INFORMATION))
+                continue
+            label = next(text for key, text in CERTIFICATE_LABEL_TEXT if key == keys[0])
+            amount = money(amounts[0].lstrip("-")) * (-1 if amounts[0].startswith("-") else 1)
+            values[keys[0]] = AnnualTaxValue(keys[0], amount, label, int(close.group(1)), (evidence_id,))
+        customers = {match.group(1) for match in CERTIFICATE_CUSTOMER.finditer(document.text)}
+        first = CERTIFICATE_CUSTOMER.search(document.text)
+        customer_evs = ((ev("customer_number", first.group(0), next(p for p in document.pages if first.group(0) in p.text)),)
+                        if first and len(customers) == 1 else ())
+        statements = ()
+        if values:
+            statements = (AnnualTaxStatement(
+                stable_id("annual-tax", "baader-certificate", document.document_id, year), document.document_id, "baader", year,
+                datetime(year, 1, 1).date(), datetime(year, 12, 31).date(), tuple(values.values()), MissingValue.UNKNOWN, "EUR",
+                (header_ev, *customer_evs), customers.pop() if len(customers) == 1 else MissingValue.UNKNOWN),)
+        return ParsedDocument(
+            stable_id("result", document.document_id, self.metadata.version), document.document_id, self.metadata.plugin_id,
+            self.metadata.version, detection.handler_id, evidence=tuple(evidences), annual_tax_statements=statements,
             issues=tuple(issues))
 
     def _crypto_trade(self, document, detection):
