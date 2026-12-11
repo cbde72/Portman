@@ -5,7 +5,7 @@ from decimal import Decimal
 import re
 
 from portman_parsers.api import (
-    Account, AccountBalance, AccountType, CashMovement, CashMovementType, CashSettlementRoute, CashStatus, Depot, DepotPosition, DepotSnapshot,
+    AnnualTaxStatement, AnnualTaxValue, Account, AccountBalance, AccountType, CashMovement, CashMovementType, CashSettlementRoute, CashStatus, Depot, DepotPosition, DepotSnapshot,
     DepotType, Detection, Evidence, ExchangeRate, FeeEffect, FeeEvent, FieldValue, FinancialEvent,
     Issue, IssueNature, IssueSeverity, LossOffsetPot, LossOffsetPotState, LossOffsetSource, LossOffsetStatement, MissingValue,
     ParsedDocument, PdfDocument,
@@ -115,6 +115,23 @@ FNZ_PERIOD = re.compile(r"Erträgnisaufstellung\s+für\s+den\s+Zeitraum\s+(?P<st
 FNZ_POSITION_START = re.compile(r"\bin\s+Depotposition\s+[\d.]+", re.I)
 FNZ_BOOKING_DATE = re.compile(r"Buchungsdatum\s+(?P<date>" + DATE + r")", re.I)
 
+# FNZ F3 (11. Dezember 2026): Jahressteuerbescheinigung („Steuerbescheinigung JJJJ … folgende Angaben bescheinigt“).
+FNZ_CERTIFICATE_TITLE = re.compile(r"Steuerbescheinigung\s+20\d{2}", re.I)
+FNZ_CERTIFICATE = re.compile(r"für\s+das\s+Kalenderjahr\s+(?P<year>20\d{2})(?P<rest>[^\n]*)\n(?:[^\n]*\n){0,2}?[^\n]*folgende\s+Angaben\s+bescheinigt", re.I)
+FNZ_CERTIFICATE_DEPOT = re.compile(r"Depot-/Konto-Nr:?\s*(\d{6,})", re.I)
+# Nur Zeilen „Zeile n [oder m] Bezeichnung … Betrag“ (Betrag am Zeilenende); jede Bezeichnung genau einmal.
+FNZ_CERTIFICATE_LINES = (
+    ("income_after_loss_offset", r"Höhe\s+der\s+Kapitalerträge", "Höhe der Kapitalerträge"),
+    ("stock_gains_reported", r"davon:\s+Gewinn\s+aus\s+Aktienveräußerungen", "davon: Gewinn aus Aktienveräußerungen"),
+    ("exemption_used", r"Höhe\s+des\s+in\s+Anspruch\s+genommenen\s+Sparer-Pauschbetrages",
+     "Höhe des in Anspruch genommenen Sparer-Pauschbetrages"),
+    ("capital_gains_tax", r"Kapitalertragsteuer", "Kapitalertragsteuer"),
+    ("solidarity_surcharge", r"Solidaritätszuschlag", "Solidaritätszuschlag"),
+    ("church_tax", r"Kirchensteuer", "Kirchensteuer"),
+    ("credited_foreign_tax", r"Summe\s+der\s+angerechneten\s+ausländischen\s+Steuer", "Summe der angerechneten ausländischen Steuer"),
+)
+FNZ_CERTIFICATE_PERIOD = re.compile(r"Zeitraum\s+(?:vom\s+)?(?P<start>" + DATE + r")\s*(?:-|bis)\s*(?P<end>" + DATE + r")", re.I)
+
 
 def _number(value: str) -> Decimal:
     return Decimal(value.replace(".", "").replace(",", "."))
@@ -140,7 +157,9 @@ class FnzFinvestoPlugin:
             label = next(item.document_type for item in self.metadata.handlers if item.handler_id == "kontoauszug")
             return (Detection(self.metadata.plugin_id, self.metadata.version, "kontoauszug", label,
                               Decimal("0.99"), "finvesto-Konto-flex-Titel und IBAN erkannt"),)
-        if BANK.search(document.text) and FNZ_TAX_YEAR.search(document.text) and FNZ_ADVANCE_POSITION.search(document.text):
+        if BANK.search(document.text) and FNZ_CERTIFICATE_TITLE.search(document.text) and FNZ_CERTIFICATE.search(document.text):
+            handler = "steuerbescheinigung"
+        elif BANK.search(document.text) and FNZ_TAX_YEAR.search(document.text) and FNZ_ADVANCE_POSITION.search(document.text):
             handler = "vorabpauschale"
         elif not BANK.search(document.text) or not DEPOT_NO.search(document.text):
             return ()
@@ -154,7 +173,7 @@ class FnzFinvestoPlugin:
 
     def parse(self, document: PdfDocument, detection: Detection) -> ParsedDocument:
         depot_match = DEPOT_NO.search(document.text)
-        if not depot_match and detection.handler_id not in {"kontoauszug", "vorabpauschale"}:
+        if not depot_match and detection.handler_id not in {"kontoauszug", "vorabpauschale", "steuerbescheinigung"}:
             raise FnzFinvestoParseError("FNZ-Depotnummer fehlt")
         evidence: list[Evidence] = []
         evidence_pages: dict[str, int] = {}
@@ -192,6 +211,8 @@ class FnzFinvestoPlugin:
                                   account_balances=balances)
         if detection.handler_id == "vorabpauschale":
             return self._advance_tax_certificate(document, detection, ev, field, evidence)
+        if detection.handler_id == "steuerbescheinigung":
+            return self._annual_certificate(document, detection, ev, evidence)
         depot_no = depot_match.group(1)
         depot_ev = ev("depot_number", depot_match.group(0))
         depot_id = stable_id("depot", "fnz", depot_no)
@@ -245,6 +266,51 @@ class FnzFinvestoPlugin:
                                      (remaining_ev,)),),
             evidence_ids=(order_ev, remaining_ev))
         return (statement,), {"exemption_order_amount": orders[0].group("amount")}
+
+    def _annual_certificate(self, document, detection, ev, evidence):
+        """FNZ F3: Jahressteuerbescheinigung als Jahressummen laut Bank (nur angezeigt und abgeglichen, nie gebucht).
+        Werte nur aus Zeilen „Zeile n Bezeichnung … Betrag“; die Wort-für-Wort-Textlage liefert nichts (Hinweis)."""
+        text = document.text
+        header = FNZ_CERTIFICATE.search(text)
+        year = int(header.group("year"))
+        header_ev = ev("tax_year", header.group(0), header.start())
+        depot = FNZ_CERTIFICATE_DEPOT.search(text)
+        depot_number = depot.group(1) if depot else MissingValue.UNKNOWN
+        depot_ev = (ev("depot_number", depot.group(0), depot.start()),) if depot else ()
+        block = text[header.end():]
+        values = []
+        for key, label, label_text in FNZ_CERTIFICATE_LINES:
+            rows = list(re.finditer(r"(?m)^[ \t]*Zeile[ \t]+(?P<line>\d+)(?:[ \t]+oder[ \t]+\d+)?[ \t]+" + label
+                                    + r"\b[^\n]*?[ \t](?P<amount>-?" + MONEY + r")[ \t]*$", block))
+            if len(rows) != 1:
+                continue
+            row = rows[0]
+            row_ev = ev("annual_" + key, row.group(0).strip(), header.end() + row.start())
+            amount = _number(row.group("amount").lstrip("-"))
+            values.append(AnnualTaxValue(key, -amount if row.group("amount").startswith("-") else amount,
+                                         label_text, int(row.group("line")), (row_ev,)))
+        issues = []
+        statements = ()
+        # Angekreuzter Teilzeitraum (Daten hinter „für den Zeitraum“) statt Kalenderjahr; ohne Daten das Kalenderjahr.
+        period = FNZ_CERTIFICATE_PERIOD.search(header.group(0))
+        start, end = ((_date(period.group("start")), _date(period.group("end"))) if period
+                      else (datetime(year, 1, 1).date(), datetime(year, 12, 31).date()))
+        if values:
+            statements = (AnnualTaxStatement(stable_id("annual-tax", "fnz", document.document_id, year), document.document_id,
+                                             "fnz", year, start, end,
+                                             tuple(values), depot_number=depot_number,
+                                             evidence_ids=(header_ev, *depot_ev,
+                                                           *(eid for value in values for eid in value.evidence_ids))),)
+        else:
+            issues.append(Issue(stable_id("issue", document.document_id, "annual-certificate-layout"),
+                                "FNZ_STEUERBESCHEINIGUNG_TEXTLAGE", IssueSeverity.WARNING,
+                                "FNZ-Steuerbescheinigung: Beträge sind den Bezeichnungen in dieser Textlage nicht eindeutig "
+                                "zuzuordnen; keine Jahressummen übernommen.",
+                                evidence_id=header_ev, nature=IssueNature.MISSING_INFORMATION))
+        return ParsedDocument(stable_id("result", document.document_id, self.metadata.version),
+                              document.document_id, self.metadata.plugin_id, self.metadata.version,
+                              detection.handler_id, evidence=tuple(evidence), issues=tuple(issues),
+                              annual_tax_statements=statements)
 
     def _advance_tax_certificate(self, document, detection, ev, field, evidence):
         text = document.text

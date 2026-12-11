@@ -76,6 +76,8 @@ V10_INFORMATION_HANDLERS = frozenset({("user.comdirect-ertraege", "kosteninforma
                                       ("baader.pdf", "steuerausgleich"), ("user.ing-wertpapiere", "steuerverrechnung"),
                                       # Baader B6: Erträgnisaufstellung – Jahressummen laut Bank, nur Abgleich.
                                       ("baader.pdf", "ertraegnisaufstellung"),
+                                      # FNZ F3: Jahressteuerbescheinigung – Jahressummen laut Bank, nur Abgleich.
+                                      ("fnz.finvesto", "steuerbescheinigung"),
                                       # 4.68: Ex-post-Kostenausweis – reine Information, Kosten stecken in den Buchungen.
                                       ("user.comdirect-ertraege", "kostenreport_jahr"),
                                       ("user.ing-wertpapiere", "kostenaufstellung")})
@@ -155,7 +157,7 @@ V10_ADDITIONAL_HANDLERS = frozenset({
     ("fnz.finvesto", handler_id) for handler_id in ("umsatzabrechnung", "depotauszug", "kontoauszug")
 }) | frozenset({("user.pbb-direkt", handler_id) for handler_id in (
     "kontoauszug", "rechnungsabschluss", "steuerreport", "steuerbescheinigung", "steueroptimierung", "archiv",
-)}) | frozenset({("fnz.finvesto", "vorabpauschale")}) | frozenset({
+)}) | frozenset({("fnz.finvesto", "vorabpauschale"), ("fnz.finvesto", "steuerbescheinigung")}) | frozenset({
     ("renault.kontoauszug", handler_id) for handler_id in ("kontoauszug", "zinsmitteilung")
 }) | frozenset({("chase.kontoauszug", "kontoauszug")})
 # Parserauftrag 4.40/4.42 (Nutzerentscheidung 19. November 2026): Thesaurierung sowie ING-Umtausch und „Wertpapier

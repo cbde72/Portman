@@ -824,3 +824,64 @@ def test_annual_statement_inconsistent_row_is_skipped_and_reported_fnz_f2():
     result = parse_text(text, "f2-widerspruch.pdf")
     assert "EXEMPTION_REMAINING" not in {pot.pot.value for pot in result.loss_offsets[0].pots}
     assert [issue.code for issue in result.issues] == ["FNZ_FREISTELLUNG_TABELLE_WIDERSPRUCH"]
+
+
+TAX_CERTIFICATE = """European Bank for Financial
+Services GmbH (ebase®) - Ein
+Unternehmen der FNZ Group
+Steuerbescheinigung 2023
+ca Bescheinigung für alle Privatkonten und / oder -depots
+c Verlustbescheinigung im Sinne des §43a Abs. 3 Satz 4 EStG für alle Privatkonten und / oder -depots
+Person A
+werden
+ca für das Kalenderjahr 2023 c für den Zeitraum
+folgende Angaben bescheinigt:
+Anlage KAP der Einkommensteuererklärung
+Steuerliche Bezeichnung EUR
+Zeile 7 Höhe der Kapitalerträge 1.234,56
+nach Berücksichtigung der teilweisen Steuerfreistellungen im Sinne des § 20 Abs. 1 Nr. 6 Satz 2 EStG
+Zeile 8 davon: Gewinn aus Aktienveräußerungen im Sinne des § 20 Abs. 2 Satz 1 Nr. 1 EStG 0,00
+Zeile 22 Höhe des nicht ausgeglichenen Verlustes ohne Verlust aus der Veräußerung von Aktien 0,00
+Zeile 16 oder 17 Höhe des in Anspruch genommenen Sparer-Pauschbetrages 801,00
+Zeile 37 Kapitalertragsteuer 108,39
+Zeile 38 Solidaritätszuschlag 5,96
+Zeile 41 Summe der angerechneten ausländischen Steuer 0,00
+Zeile 42 Summe der anrechenbaren noch nicht angerechneten ausländischen Steuer 0,00
+gilt als Original
+Depot-/Konto-Nr: 12345678901
+"""
+
+
+def certificate(text=TAX_CERTIFICATE):
+    return PdfDocument("doc-fnz-steuerbescheinigung", "a" * 64, (PdfPage(1, text),), "Steuerbescheinigung.pdf")
+
+
+def test_tax_certificate_is_an_annual_statement_fnz_f3():
+    """FNZ F3: Jahressteuerbescheinigung → Jahressummen laut Bank mit Zeile der Anlage KAP und Depot-/Kontonummer;
+    keine Buchung, kein Depot, kein Ereignis."""
+    plugin = FnzFinvestoPlugin(); source = certificate()
+    detection, = plugin.detect(source)
+    assert detection.handler_id == "steuerbescheinigung"
+    result = plugin.parse(source, detection)
+    assert not validate_parsed_document(result)
+    assert (result.events, result.depots, result.issues) == ((), (), ())
+    statement, = result.annual_tax_statements
+    assert (statement.bank_id, statement.tax_year, statement.period_start, statement.period_end, statement.depot_number) == (
+        "fnz", 2023, date(2023, 1, 1), date(2023, 12, 31), "12345678901")
+    values = {value.key: (value.amount, value.form_line) for value in statement.values}
+    assert values == {"income_after_loss_offset": (Decimal("1234.56"), 7), "stock_gains_reported": (Decimal("0.00"), 8),
+                      "exemption_used": (Decimal("801.00"), 16), "capital_gains_tax": (Decimal("108.39"), 37),
+                      "solidarity_surcharge": (Decimal("5.96"), 38), "credited_foreign_tax": (Decimal("0.00"), 41)}
+    assert "church_tax" not in values, "nicht gedruckt → unbekannt, nicht 0"
+
+
+def test_tax_certificate_word_per_line_layout_yields_no_values_fnz_f3():
+    """FNZ F3: Wort-für-Wort-Textlage (Zeile, Betrag und Bezeichnung getrennt) → keine Jahressummen, nur Hinweis."""
+    words = ("European Bank for Financial Services GmbH\nSteuerbescheinigung 2025\nwerden\nfür das Kalenderjahr 2025\n"
+             "für den Zeitraum\na\nfolgende Angaben bescheinigt:\nZeile 7\n12\n,34\nHöhe\nder\nKapitalerträge\n"
+             "Zeile 37\n3\n,08\nKapitalertragsteuer\nDepot-/Konto-Nr: 12345678901\n")
+    plugin = FnzFinvestoPlugin(); source = certificate(words)
+    result = plugin.parse(source, plugin.detect(source)[0])
+    assert result.annual_tax_statements == ()
+    assert [issue.code for issue in result.issues] == ["FNZ_STEUERBESCHEINIGUNG_TEXTLAGE"]
+    assert not [issue for issue in validate_parsed_document(result) if issue.severity.value == "ERROR"]

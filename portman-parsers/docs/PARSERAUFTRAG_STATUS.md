@@ -749,6 +749,15 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
 - **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
 
+## Parser 0.56.0 – FNZ-Jahressteuerbescheinigung als Jahressummen (11. Dezember 2026, Prüfbefund F3)
+
+- **F3:** Neuer Handler `fnz.finvesto/steuerbescheinigung` (Plugin 2.5, 72 Handler). Die Bescheinigung („Steuerbescheinigung JJJJ … folgende Angaben bescheinigt“) wird zu `annual_tax_statements`: Höhe der Kapitalerträge, davon Gewinn aus Aktienveräußerungen, in Anspruch genommener Sparer-Pauschbetrag, Kapitalertragsteuer, Solidaritätszuschlag, Kirchensteuer (nur wenn gedruckt), angerechnete ausländische Steuer, jeweils mit Zeile der Anlage KAP. Depot über „Depot-/Konto-Nr“. Keine Buchung, kein Ereignis.
+- **Nur eindeutige Zeilen:** Werte nur aus Zeilen „Zeile n [oder m] Bezeichnung … Betrag“, jede Bezeichnung genau einmal. In der Wort-für-Wort-Textlage wird nichts geliefert, nur der Hinweis `FNZ_STEUERBESCHEINIGUNG_TEXTLAGE`.
+- **Zeitraum:** Kalenderjahr; stehen hinter „für den Zeitraum“ Daten, gilt dieser Teilzeitraum.
+- **Nicht geliefert:** nicht ausgeglichene Verluste und noch nicht angerechnete ausländische Steuer (kein Schlüssel im Schema; Schemaerweiterung wäre ein eigener Auftrag).
+- **Korpus (Profilkopie):** 5 FNZ-Bescheinigungen; 4 mit Werten (2021–2024, Depot zugeordnet, Soli = 5,5 % der KapESt), 1 (2025) in Wort-für-Wort-Lage ohne Werte. Keine Validierungsfehler.
+- **Paket:** 0.56.0, Schema 1.27.0 (unverändert).
+
 ## Parser 0.55.0 – Deka: eingebettete Steuerbescheinigung als Jahressummen (11. Dezember 2026, Prüfbefund D1)
 
 - **D1:** Jahresdepotauszug bzw. Q4-Bericht enthalten die Steuerbescheinigung („werden für das Kalenderjahr … folgende Angaben bescheinigt“). Daraus werden `annual_tax_statements` (Jahressummen laut Bank, wie Baader B6): Höhe der Kapitalerträge, in Anspruch genommener Sparer-Pauschbetrag, Kapitalertragsteuer, Solidaritätszuschlag, angerechnete ausländische Steuer, jeweils mit Zeile der Anlage KAP.
