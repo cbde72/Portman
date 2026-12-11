@@ -4,7 +4,7 @@ from decimal import Decimal
 import re
 
 from portman_parsers.api import (
-    CashMovement, CashMovementType, CashStatus, Depot, DepotPosition,
+    AnnualTaxStatement, AnnualTaxValue, CashMovement, CashMovementType, CashStatus, Depot, DepotPosition,
     DepotSnapshot, DepotType, Detection, Evidence, FieldValue, FinancialEvent,
     Issue, IssueNature, IssueSeverity, ParsedDocument, SecurityMovement, SnapshotCompleteness,
 )
@@ -29,6 +29,18 @@ DISTRIBUTION = re.compile(
     r"(?:Ausschüttung\s*/\s*Kauf\s+aus\s+Ertrag|Abrechnungsbetrag\s+Ausschüttung)"
     r"\s+(" + AMOUNT + r")\s+([0-9.]+,\d+)\s+([+-][0-9.]+,\d+)"
     r"\s+(" + DATE + r")\s+(" + DATE + r")"
+)
+# Deka D1 (11. Dezember 2026): eingebettete Steuerbescheinigung im Jahresdepotauszug bzw. Q4-Bericht. Übernommen werden
+# nur Zeilen, in denen Bezeichnung, Betrag und „KAP: Zeile n“ zusammenstehen; in der Spalten-Textlage sind Beträge und
+# Bezeichnungen getrennt und nicht eindeutig zuzuordnen – dort wird nichts geliefert.
+CERTIFICATE = re.compile(r"werden\s+für\s+das\s+Kalenderjahr\s+(\d{4})\s+folgende\s+Angaben\s+bescheinigt", re.I)
+CERTIFICATE_END = re.compile(r"Vermerke\s+des\s+bescheinigenden\s+Institut", re.I)
+CERTIFICATE_LINES = (
+    ("income_after_loss_offset", r"Höhe\s+der\s+Kapitalerträge"),
+    ("exemption_used", r"Höhe\s+des\s+in\s+Anspruch\s+genommenen\s+Sparer-Pauschbetrages"),
+    ("capital_gains_tax", r"Kapitalertragsteuer"),
+    ("solidarity_surcharge", r"Solidaritätszuschlag"),
+    ("credited_foreign_tax", r"Summe\s+der\s+angerechneten\s+ausländischen\s+Steuer"),
 )
 
 
@@ -202,7 +214,39 @@ class DekaQuartalsberichtPlugin:
             stable_id("snapshot", depot_id, as_of, document.document_id), depot_id,
             pdf("report_date", title.group(0), as_of), tuple(positions), total_value, FieldValue.manual("EUR"),
             FieldValue.from_pdf(SnapshotCompleteness.COMPLETE, total_value.page_number, *total_value.evidence_ids))
+        annual = self._certificate(document, depot_number, ev)
         return ParsedDocument(stable_id("result", document.document_id, self.metadata.version),
                               document.document_id, self.metadata.plugin_id, self.metadata.version,
                               detection.handler_id, events=tuple(events), evidence=tuple(evidence),
-                              issues=tuple(issues), depots=(depot,), depot_snapshots=(snapshot,))
+                              issues=tuple(issues), depots=(depot,), depot_snapshots=(snapshot,),
+                              annual_tax_statements=annual)
+
+    @staticmethod
+    def _certificate(document, depot_number, ev):
+        """Deka D1: Jahreswerte der eingebetteten Steuerbescheinigung als Jahressummen laut Bank (nie summiert, nur
+        angezeigt und abgeglichen). Je Bezeichnung genau eine Zeile „Bezeichnung Betrag KAP: Zeile n“, sonst unbekannt.
+        Die Bescheinigung kann mehrere Depots desselben Kunden zusammenfassen; zugeordnet wird das Depot des Berichts."""
+        for page in document.pages:
+            header = CERTIFICATE.search(page.text)
+            if not header:
+                continue
+            end = CERTIFICATE_END.search(page.text, header.end())
+            block = page.text[header.end():end.start() if end else len(page.text)]
+            values = []
+            for key, label in CERTIFICATE_LINES:
+                rows = list(re.finditer(r"(?m)^[ \t]*" + label + r"[ \t]+(" + AMOUNT + r")[ \t]+KAP:[ \t]*Zeile[ \t]+(\d+)", block))
+                if len(rows) != 1:
+                    continue
+                row = rows[0]
+                _, eid = ev("annual_" + key, row.group(0).strip(), page.number)
+                values.append(AnnualTaxValue(key, number(row.group(1)), re.sub(r"\s+", " ", label.replace("\\s+", " ")),
+                                             int(row.group(2)), (eid,)))
+            if not values:
+                return ()
+            year = int(header.group(1))
+            _, header_ev = ev("tax_year", header.group(0), page.number)
+            from datetime import date as day
+            return (AnnualTaxStatement(stable_id("annual-tax", "deka", document.document_id, year), document.document_id, "deka",
+                                       year, day(year, 1, 1), day(year, 12, 31), tuple(values), depot_number=depot_number,
+                                       evidence_ids=(header_ev, *(eid for value in values for eid in value.evidence_ids))),)
+        return ()

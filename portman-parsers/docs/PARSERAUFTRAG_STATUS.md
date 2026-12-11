@@ -749,6 +749,15 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
 - **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
 
+## Parser 0.55.0 – Deka: eingebettete Steuerbescheinigung als Jahressummen (11. Dezember 2026, Prüfbefund D1)
+
+- **D1:** Jahresdepotauszug bzw. Q4-Bericht enthalten die Steuerbescheinigung („werden für das Kalenderjahr … folgende Angaben bescheinigt“). Daraus werden `annual_tax_statements` (Jahressummen laut Bank, wie Baader B6): Höhe der Kapitalerträge, in Anspruch genommener Sparer-Pauschbetrag, Kapitalertragsteuer, Solidaritätszuschlag, angerechnete ausländische Steuer, jeweils mit Zeile der Anlage KAP.
+- **Nur eindeutige Zeilen:** Übernommen wird nur, wo Bezeichnung, Betrag und „KAP: Zeile n“ auf einer Zeile stehen und die Bezeichnung genau einmal vorkommt. In der Spalten-Textlage (Beträge getrennt von den Bezeichnungen) wird nichts geliefert, ebenso bei über mehrere Zeilen verteilter Kirchensteuer.
+- **Depot:** Die Bescheinigung kann mehrere Depots desselben Kunden zusammenfassen; zugeordnet wird das Depot des Berichts.
+- **Kapitalertragsteuer auf Vorabpauschalen:** steht in den Berichten nur als Erläuterungstext ohne Betrag, deshalb nichts geliefert.
+- **Korpus (Profilkopie, 35 Berichte):** 5 Bescheinigungen (2016, 2018–2021) mit Werten, 2 in Spalten-Textlage ohne Werte, keine Fehler.
+- **Paket:** 0.55.0, Schema 1.27.0 (unverändert).
+
 ## Parser 0.54.0 – FNZ-Freistellungsstand: Umsatzabrechnung und Erträgnisaufstellung (11. Dezember 2026, Prüfbefund F1/F2)
 
 - **F1:** Die Umsatzabrechnung druckt „Ihr Freistellungsauftrag in Höhe von … ist vorgemerkt“ und „verbleibender Freistellungsbetrag …“. Daraus wird ein Bankstand in `loss_offsets` (`TAX_NOTICE_STATE`, `EXEMPTION_REMAINING`; „nach“ = verbleibend, „vor“ unbekannt). Stichtag ist das späteste Buchungsdatum. Den vorgemerkten Auftrag enthält das Attribut `exemption_order_amount`. Ohne beide Zeilen oder bei Buchungen in verschiedenen Jahren wird nichts geliefert. Der Parser leitet keinen Verbrauch je Umsatz ab.

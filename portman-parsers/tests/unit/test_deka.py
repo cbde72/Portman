@@ -141,3 +141,59 @@ def test_cost_information_remains_visible_as_warning():
     result = plugin.parse(source, plugin.detect(source)[0])
     issue = next(item for item in result.issues if item.code == "DEKA_COST_INFORMATION_NOT_IMPORTED")
     assert issue.evidence_id
+
+
+CERTIFICATE = """Steuerbescheinigung
+werden für das Kalenderjahr 2021 folgende Angaben bescheinigt:
+Betrag in EUR Anlage KAP zur
+Höhe der Kapitalerträge 312,45 KAP: Zeile 7
+Höhe des in Anspruch genommenen Sparer-Pauschbetrages 280,00 KAP: Zeile 16 oder 17
+Kapitalertragsteuer 8,11 KAP: Zeile 37
+Solidaritätszuschlag 0,44 KAP: Zeile 38
+Kirchensteuer zur Kapitalertragsteuer
+0,00
+KAP: Zeile 39
+Summe der angerechneten ausländischen Steuer 0,00 KAP: Zeile 41
+Vermerke des bescheinigenden Institutes:
+"""
+
+
+def with_certificate(text):
+    source = document()
+    return PdfDocument(source.document_id, source.source_hash, (*source.pages, PdfPage(3, text)), source.filename)
+
+
+def test_embedded_tax_certificate_is_an_annual_statement_deka_d1():
+    """Deka D1: Zeilen „Bezeichnung Betrag KAP: Zeile n“ der eingebetteten Steuerbescheinigung als Jahressummen laut Bank;
+    die über mehrere Zeilen verteilte Kirchensteuer bleibt unbekannt."""
+    source = with_certificate(CERTIFICATE)
+    plugin = DekaQuartalsberichtPlugin()
+    result = plugin.parse(source, plugin.detect(source)[0])
+    assert not validate_parsed_document(result)
+    statement, = result.annual_tax_statements
+    assert (statement.tax_year, statement.period_start.isoformat(), statement.period_end.isoformat(), statement.depot_number) == (
+        2021, "2021-01-01", "2021-12-31", "12345678")
+    values = {value.key: (value.amount, value.form_line) for value in statement.values}
+    assert values == {"income_after_loss_offset": (Decimal("312.45"), 7), "exemption_used": (Decimal("280.00"), 16),
+                      "capital_gains_tax": (Decimal("8.11"), 37), "solidarity_surcharge": (Decimal("0.44"), 38),
+                      "credited_foreign_tax": (Decimal("0.00"), 41)}
+    evidence = {item.evidence_id: item for item in result.evidence}
+    assert all(evidence[eid].page_number == 3 for value in statement.values for eid in value.evidence_ids)
+
+
+def test_column_layout_certificate_yields_no_values_deka_d1():
+    """Deka D1: Spalten-Textlage (Beträge getrennt von den Bezeichnungen) → keine Jahressummen, nichts geraten."""
+    column = """werden für das Kalenderjahr 2023 folgende Angaben bescheinigt:
+Höhe der Kapitalerträge
+Kapitalertragsteuer
+Höhe des in Anspruch genommenen Sparer-Pauschbetrages
+KAP: Zeile 37
+KAP: Zeile 16 oder 17
+9,99
+280,00
+"""
+    source = with_certificate(column)
+    plugin = DekaQuartalsberichtPlugin()
+    assert plugin.parse(source, plugin.detect(source)[0]).annual_tax_statements == ()
+    plain = document()
+    assert plugin.parse(plain, plugin.detect(plain)[0]).annual_tax_statements == ()
