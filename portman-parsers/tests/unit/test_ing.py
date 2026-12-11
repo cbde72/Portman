@@ -505,3 +505,149 @@ def test_statement_position_without_price_is_counted_with_unknown_value_4_52():
     assert snapshot.completeness.value is not SnapshotCompleteness.COMPLETE
     with pytest.raises(ValueError):
         parse_statement(source(text.replace("Anzahl Posten: 2", "Anzahl Posten: 3"), "ing-kurs-fehlt-anzahl"))
+
+
+def parse_ing(text, identity):
+    document = source(text, identity)
+    registry = default_registry()
+    result = registry.parse(document, registry.select(document))
+    assert not [issue for issue in validate_parsed_document(result) if issue.severity.value == "ERROR"]
+    assert all(item.excerpt in document.pages[item.page_number - 1].text for item in result.evidence)
+    return result
+
+
+JOINT_DIVIDEND = """ING-DiBa
+Dividendengutschrift
+ISIN (WKN) DE000BASF111 (BASF11)
+Wertpapierbezeichnung BASF SE
+Nominale 10,00 Stück
+Zahltag 03.07.2026
+Brutto EUR 20,00
+KapSt anteilig 50,00 % 25,00% EUR 1,00
+Solidaritätszuschlag 5,50% EUR 0,05
+KapSt anteilig 50,00 % 25,00% EUR 1,00
+Solidaritätszuschlag 5,50 % EUR 0,05
+Gesamtbetrag zu Ihren Gunsten EUR 17,90
+Abrechnungs-IBAN DE11 1111 1111 1111 1111 11
+Valuta 03.07.2026
+Direkt-Depot Nr.: 1234567890
+KapSt-pflichtiger Kapitalertrag 20,00 EUR
+Bemessungsgrundlage für KapSt 8,00 EUR
+Bemessungsgrundlage für KapSt anteilig 50,00% 4,00 EUR
+Bemessungsgrundlage für KapSt anteilig 50,00% 4,00 EUR
+Sparer-Pauschbetrag vor Ertrag 12,00 EUR
+Sparer-Pauschbetrag nach Ertrag 0,00 EUR
+"""
+
+
+def test_joint_depot_allowance_used_from_before_and_after_state_ing_i1():
+    """ING I1: ohne Zeile „Mit Sparer-Pauschbetrag verrechnet“ ist der Verbrauch = Stand vor − nach Ertrag (beide Fundstellen)."""
+    result = parse_ing(JOINT_DIVIDEND, "ing-i1")
+    tax, = result.events[0].tax_events
+    assert tax.exemption_order_used == Decimal("12.00")
+    assert len(tax.exemption_order_used_evidence_ids) == 2
+    state, = result.loss_offsets
+    assert (state.pots[0].before, state.pots[0].after) == (Decimal("12.00"), Decimal("0.00"))
+
+
+def test_allowance_state_only_once_or_missing_stays_unknown_ing_i1():
+    """ING I1: fehlt ein Stand (oder ist er doppelt gedruckt), bleibt der Verbrauch unbekannt – nie 0."""
+    missing = parse_ing(JOINT_DIVIDEND.replace("Sparer-Pauschbetrag nach Ertrag 0,00 EUR\n", ""), "ing-i1-fehlt")
+    assert missing.events[0].tax_events[0].exemption_order_used is MissingValue.UNKNOWN
+    twice = parse_ing(JOINT_DIVIDEND + "Sparer-Pauschbetrag vor Ertrag 15,00 EUR\n", "ing-i1-doppelt")
+    assert twice.events[0].tax_events[0].exemption_order_used is MissingValue.UNKNOWN
+
+
+def sale_text(extra, total="99,00", taxes=""):
+    text = (FIXTURES / "verkauf" / "current-v1" / "source.txt").read_text(encoding="utf-8")
+    text = text.replace("Endbetrag zu Ihren Gunsten EUR 99,00", taxes + "Endbetrag zu Ihren Gunsten EUR " + total)
+    return text + extra
+
+
+def test_sale_with_allowance_offset_reads_tax_details_ing_i2():
+    """ING I2: Verkauf mit Gewinn – steuerpflichtiger Ertrag, verrechneter Pauschbetrag, angerechnete QuSt, Topfstände."""
+    result = parse_ing(sale_text(
+        "Veräußerungsgewinn nach Differenzmethode 60,00 EUR\n"
+        "KapSt-pflichtiger Kapitalertrag 60,00 EUR\n"
+        "Mit Sparer-Pauschbetrag verrechnet 20,00 EUR\n"
+        "Mit Verrechnungstopf ausländ. Quellensteuer verrechnet -2,00 EUR\n"
+        "Auf Kapitalertrag angerechn. ausl. QuSt -2,00 EUR\n"
+        "Bemessungsgrundlage für KapSt 40,00 EUR\n"
+        "Verrechnungstopf ausländ. Quellensteuer vor Geschäft 2,00 EUR\n"
+        "Verrechnungstopf ausländ. Quellensteuer nach Geschäft 0,00 EUR\n"
+        "Sparer-Pauschbetrag nach Geschäft 0,00 EUR\n",
+        total="90,47", taxes="Kapitalertragsteuer 25,00 % EUR 8,00\nSolidaritätszuschlag 5,50 % EUR 0,53\n"), "ing-i2")
+    tax, = result.events[0].tax_events
+    assert (tax.taxable_amount, tax.exemption_order_used, tax.creditable_foreign_tax) == (
+        Decimal("60.00"), Decimal("20.00"), Decimal("2.00"))
+    assert tax.exemption_order_used_evidence_ids and tax.creditable_foreign_tax_evidence_ids
+    state, = result.loss_offsets
+    pots = {pot.pot.value: (pot.before, pot.after) for pot in state.pots}
+    assert pots["EXEMPTION_REMAINING"] == (MissingValue.UNKNOWN, Decimal("0.00"))
+    assert pots["FOREIGN_TAX"] == (Decimal("2.00"), Decimal("0.00"))
+
+
+def test_sale_gain_without_tax_is_tax_information_and_loss_has_none_ing_i2():
+    """ING I2: Gewinn ohne Steuerzeile → Steuerinformation, Verbrauch ohne Verrechnungszeile unbekannt; Verlust → kein Steuerereignis."""
+    gain = parse_ing(sale_text("KapSt-pflichtiger Kapitalertrag 5,00 EUR\nSparer-Pauschbetrag nach Geschäft 95,00 EUR\n"), "ing-i2-gewinn")
+    tax, = gain.events[0].tax_events
+    assert tax.kind == "INCOME_TAX_STATUS" and tax.taxable_amount == Decimal("5.00")
+    assert tax.exemption_order_used is MissingValue.UNKNOWN
+    loss = parse_ing(sale_text("Veräußerungsverlust nach Differenzmethode -5,00 EUR\nSparer-Pauschbetrag nach Geschäft 95,00 EUR\n"), "ing-i2-verlust")
+    assert loss.events[0].tax_events == ()
+
+
+def test_fund_distribution_partial_exemption_rate_ing_i3():
+    """ING I3: „abzgl. Teilfreistellungsbetrag 30,00 %“ einer Fondsausschüttung ergibt den Teilfreistellungssatz."""
+    text = """ING-DiBa
+Ertragsgutschrift
+ISIN (WKN) LU0629459743 (A1JA1R)
+Wertpapierbezeichnung Muster Welt Fonds
+Nominale 10,00000 Stück
+Ertragsausschüttung per Stück 0,8160 EUR
+Zahltag 18.08.2026
+Brutto EUR 8,16
+Gesamtbetrag zu Ihren Gunsten EUR 8,16
+Abrechnungs-IBAN DE11 1111 1111 1111 1111 11
+Valuta 20.08.2026
+Direkt-Depot Nr.: 1234567890
+Ausschüttung gem § 2 Abs. 11 InvStG 8,16 EUR
+abzgl. Teilfreistellungsbetrag 30,00 % 2,45 EUR
+KapSt-pflichtiger Kapitalertrag 5,71 EUR
+Mit Sparer-Pauschbetrag verrechnet -5,71 EUR
+"""
+    tax, = parse_ing(text, "ing-i3").events[0].tax_events
+    assert tax.partial_exemption_rate == Decimal("0.3")
+    without = parse_ing(text.replace("abzgl. Teilfreistellungsbetrag 30,00 % 2,45 EUR\n", ""), "ing-i3-ohne")
+    assert without.events[0].tax_events[0].partial_exemption_rate is MissingValue.UNKNOWN
+
+
+ADVANCE_OLD = """ING-DiBa
+Vorabpauschale
+ISIN (WKN) IE00BP3QZ825 (A12ATF)
+Wertpapierbezeichnung Muster Welt Momentum
+Nominale 12,34567 Stück
+Ex-Tag 02.01.2026
+Zahltag 02.01.2026
+Gesamtbetrag zu Ihren Gunsten EUR 0,00
+Abrechnungs-IBAN DE11 1111 1111 1111 1111 11
+Direkt-Depot Nr.: 1234567890
+Vorabpauschale gem. § 18 InvStG EUR {advance}
+abzgl. Teilfreistellungsbetrag 30,00 % EUR {partial}
+KapSt-pflichtiger Kapitalertrag EUR {taxable}
+Mit Sparer-Pauschbetrag verrechnet {offset} EUR
+"""
+
+
+def test_older_advance_tax_format_currency_before_amount_ing_i4():
+    """ING I4: „Vorabpauschale gem. § 18 InvStG EUR x“ – Vorabpauschale vor Teilfreistellung und Satz werden gelesen."""
+    tax, = parse_ing(ADVANCE_OLD.format(advance="1,52", partial="0,46", taxable="1,06", offset="-1,06"), "ing-i4").events[0].tax_events
+    assert (tax.advance_before_partial_exemption, tax.partial_exemption_rate) == (Decimal("1.52"), Decimal("0.3"))
+    assert tax.exemption_order_used == Decimal("1.06")
+
+
+def test_older_advance_tax_correction_keeps_negative_sign_ing_i4():
+    """ING I4: Korrekturmitteilung im älteren Format – negative Vorabpauschale bleibt negativ, Pauschbetrag wird zurückgegeben."""
+    tax, = parse_ing(ADVANCE_OLD.format(advance="-1,52", partial="-0,46", taxable="-1,06", offset="1,06"), "ing-i4-korr").events[0].tax_events
+    assert (tax.advance_before_partial_exemption, tax.taxable_amount, tax.exemption_order_used) == (
+        Decimal("-1.52"), Decimal("-1.06"), Decimal("-1.06"))

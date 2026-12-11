@@ -749,6 +749,20 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
 - **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
 
+## Parser 0.53.0 – ING-Steuerangaben: Pauschbetragsstand, Verkauf, Teilfreistellung, ältere Vorabpauschale (11. Dezember 2026, Prüfbefund I1–I4)
+
+- **I1:** Ertragsmitteilungen ohne Zeile „Mit Sparer-Pauschbetrag verrechnet“ (z. B. Gemeinschaftsdepot) liefern den Verbrauch als Stand „vor Ertrag“ − „nach Ertrag“, mit beiden Fundstellen. Gilt nur, wenn jeder Stand genau einmal gedruckt ist; sonst bleibt der Verbrauch unbekannt. Für Vorabpauschalen gilt dasselbe als Rückfall.
+- **I2:** Verkaufsabrechnungen liefern den steuerpflichtigen Kapitalertrag, den verrechneten Sparer-Pauschbetrag und die angerechnete ausländische Quellensteuer, je mit Fundstelle. Ein Gewinn ohne Steuerzeile ergibt eine Steuerinformation (`INCOME_TAX_STATUS`); den Verbrauch enthält sie nur, wenn er gedruckt ist. Verluste erzeugen kein Steuerereignis. Die Stände „vor/nach Geschäft“ stehen in `loss_offsets` (Sparer-Pauschbetrag nur „nach“, „vor“ unbekannt).
+- **I3:** Bei Fondsausschüttungen wird der Teilfreistellungssatz aus „abzgl. Teilfreistellungsbetrag xx %“ gelesen, nur bei genau einem gedruckten Satz.
+- **I4:** Vorabpauschale im älteren Format „… InvStG EUR x“ (Währung vor dem Betrag); Korrekturen behalten das Minus, auch beim Satz je Stück.
+- **Korpus (Profilkopie, 223 ING-Belege):**
+  - 44 Dividenden: Verbrauch jetzt belegt 0. Dort ist der Stand vor und nach Ertrag 0,00, KapSt wird einbehalten.
+  - 10 Ausschüttungen mit Teilfreistellungssatz.
+  - 2 Verkäufe mit Steuerdetails, 1 neue Steuerinformation, 9 Verkäufe mit Topfstand.
+  - 4 Vorabpauschalen mit Wert vor Teilfreistellung.
+  - Keine neuen Fehler.
+- **Paket:** 0.53.0, Schema 1.27.0 (unverändert).
+
 ## Parser 0.52.0 – Baader-Steuerbelege: Bemessungsgrundlagen, Vorabpauschalzeilen, Erträgnisaufstellung (11. Dezember 2026, Prüfbefund B1–B3, B6, B7)
 
 - [x] **B1 Bemessungsgrundlagen brutto/netto:** Dividende, Vorabpauschale und Verkauf mit Steuerzeilen liefern „Steuerpflicht brutto“ als `assessment_basis` und „Steuerpflicht netto“ als `taxable_amount` (Vorzeichen wie belegt, Fundstellen je Feld). Erkannt werden „Bemessungsgrundlage zur Kapitalertragsteuer“ und „… zur KESt (…)“. Mehrere verschiedene Zeilen werden nicht summiert (beide bleiben `UNKNOWN`). Freistellung und Verlustverrechnung werden nie aus der Differenz berechnet.
