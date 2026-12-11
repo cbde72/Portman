@@ -1558,7 +1558,7 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
 
 # comdirect C1 (11. Dezember 2026): „Steuerübersicht / Steuerliche Daten“ des Finanzreports – kumulierter Bankstand des
 # Kunden zum Reportstichtag (alle Konten und Depots). Jede Zeile „Bezeichnung Betrag“ genau einmal, sonst unbekannt.
-FR_TAX_OVERVIEW=re.compile(r"Steuer(?:ü|ue)bersicht\S*\s*\n\s*Steuerliche\s+Daten\s+EUR",re.I)
+FR_TAX_OVERVIEW=re.compile(r"Steuer(?:ü|ue)bersicht\S*[ \t]*\n(?:[ \t]*\d[ \t]*\n)?[ \t]*Steuerliche\s+Daten\s+EUR",re.I)
 FR_TAX_AMOUNT=r"([+-]?\d{1,3}(?:\.\d{3})*,\d{2})"
 FR_TAX_ROWS=(
  ("STOCK_BALANCE",r"Gewinne/Verluste\s+(?:aus\s+)?Aktien\s+\((?:Verrechnungs)?[Ss]aldo\)"),
@@ -1574,6 +1574,37 @@ FR_TAX_ROWS=(
  ("CHURCH_TAX",r"Abgef(?:ü|ue)hrte\s+Kirchensteuer"),
  ("CREDITED_FOREIGN_TAX",r"Angerechnete\s+ausl(?:ä|ae)ndische\s+Quellensteuer"),
 )
+
+
+def _tax_overview_rows(section):
+ """C1-Folge (11.12.2026): Zeilen der Steuerübersicht in Zeilenlage („Bezeichnung Betrag“), Wechsellage (Bezeichnung,
+ darunter Betrag) oder Spaltenlage (alle Bezeichnungen, dann gleich viele Beträge in derselben Reihenfolge). Bezeichnungen
+ ohne Betrag warten in Reihenfolge auf die folgenden reinen Betragszeilen. Jede Unstimmigkeit (Betrag ohne wartende
+ Bezeichnung, Bezeichnung mit Betrag oder fremde Zeile während andere warten, doppelte oder übrig bleibende Bezeichnung)
+ liefert nichts – nie geraten. Fremde Zeilen ohne wartende Bezeichnung werden übergangen."""
+ pending=[]; found=[]; seen=set()
+ for raw_line in section.splitlines():
+  line=raw_line.strip()
+  if not line or line=="EUR" or re.fullmatch(r"\d",line): continue
+  amount=re.fullmatch(FR_TAX_AMOUNT,line)
+  if amount:
+   if not pending: return ()
+   key,label=pending.pop(0)
+   found.append((key,amount.group(1),label+" "+amount.group(1))); continue
+  # Eine Fußnotenziffer klebt mitunter an der Bezeichnung („(Saldo)1 12,34“); der Betrag steht immer mit Abstand.
+  pattern=r"({label})\d?(?:[ \t]+"+FR_TAX_AMOUNT+r")?"
+  match=next(((key,re.fullmatch(pattern.replace("{label}",label),line)) for key,label in FR_TAX_ROWS
+              if re.fullmatch(pattern.replace("{label}",label),line)),None)
+  if match is None:
+   if pending: return ()
+   continue  # fremde Zeile (z. B. „nicht anzeigbar“, andere Bezeichnung) wie in der Zeilenlage übergehen
+  if match[0] in seen: return ()
+  key,hit=match; seen.add(key)
+  if hit.group(2) is None: pending.append((key,hit.group(1)))
+  elif pending: return ()
+  else: found.append((key,hit.group(2),line))
+ if pending: return ()
+ return tuple((key,None,amount,excerpt) for key,amount,excerpt in found)
 
 
 def _with_tax_overview(plugin,doc,d,result):
@@ -1594,11 +1625,8 @@ def _with_tax_overview(plugin,doc,d,result):
    evidence.append(Evidence(eid,doc.document_id,page.number,field,excerpt,f"page:{page.number}",doc.source_hash,plugin.metadata.plugin_id,d.handler_id,plugin.metadata.version))
   return eid
  rows={}
- for key,label in FR_TAX_ROWS:
-  hits=list(re.finditer(r"(?m)^[ \t]*"+label+r"[ \t]+"+FR_TAX_AMOUNT+r"[ \t]*$",section))
-  if len(hits)==1:
-   value=Decimal(hits[0].group(1).replace("+","").replace(".","").replace(",","."))
-   rows[key]=(value,ev("tax_overview",hits[0].group(0).strip()))
+ for key,label,amount,excerpt in _tax_overview_rows(section):
+  rows[key]=(Decimal(amount.replace("+","").replace(".","").replace(",",".")),ev("tax_overview",excerpt))
  if not rows: return result
  as_of=datetime.strptime(report_date,"%d.%m.%Y").date()
  pots=[]

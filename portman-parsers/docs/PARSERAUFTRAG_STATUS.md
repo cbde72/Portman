@@ -749,6 +749,12 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
 - **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
 
+## Parser 0.60.0 – comdirect: Steuerübersicht auch in Spalten- und Wechsellage (11. Dezember 2026, C1-Folge)
+
+- Die Steuerübersicht wird jetzt Zeile für Zeile gelesen: „Bezeichnung Betrag“ wie bisher; Bezeichnungen ohne Betrag warten der Reihe nach auf die folgenden reinen Betragszeilen (Wechsellage 1:1, Spaltenlage n:n). Eine einzelne an der Bezeichnung klebende Fußnotenziffer wird übergangen. Jede Unstimmigkeit (Betrag ohne wartende Bezeichnung, übrig bleibende oder doppelte Bezeichnung, fremde Zeile, während Bezeichnungen warten) liefert keinen Stand – nie verschoben zugeordnet.
+- **Korpus (Profilkopie, 239 Finanzreports):** 214 Stände statt 170 (212 mit Freibetrag); alle bisherigen Werte unverändert, zwei Reports gewinnen Werte hinzu; 1 Report mit Steuerübersicht bleibt ohne Stand. Keine neuen Validierungsfehler.
+- **Paket:** 0.60.0, Schema 1.28.0 (unverändert).
+
 ## Parser 0.59.0 – comdirect: Steuerübersicht im Finanzreport (11. Dezember 2026, Prüfbefund C1)
 
 - **C1:** Die „Steuerübersicht / Steuerliche Daten“ des Finanzreports wird als `LossOffsetStatement` (Quelle `TAX_NOTICE_STATE`, Stichtag = Reportstichtag) geliefert: Salden Aktien/Sonstige (`STOCK_BALANCE`/`OTHER_BALANCE`), Verlustverrechnungstöpfe (`STOCK_LOSSES`/`OTHER_LOSSES`), anrechenbare und angerechnete Quellensteuer, abgeführte KapESt/Soli/KiSt (`taxes`, Spalte „nachher“), Freibetrag eingereicht → verbleibend (`EXEMPTION_REMAINING` vor/nach) nur, wenn eingereicht − in Anspruch genommen = verbleibend (sonst Hinweis `COMDIRECT_STEUERUEBERSICHT_FREIBETRAG`). Depot nur, wenn der Report genau ein Depot nennt. Kumulierter Kundenstand, nie summiert.

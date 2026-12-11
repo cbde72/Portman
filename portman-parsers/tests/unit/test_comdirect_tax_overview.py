@@ -62,3 +62,58 @@ def test_inconsistent_exemption_rows_give_no_exemption_state_c1():
 
 def test_report_without_tax_overview_has_no_state_c1():
     assert parse_report("Zinsübersicht\nGirokonto\n").loss_offsets == ()
+
+
+COLUMNS = """Steuerübersicht1
+Steuerliche Daten EUR
+Gewinne/Verluste aus Aktien (Verrechnungssaldo)
+Gewinne/Verluste Sonstige (Verrechnungssaldo)
+Eingereichter Freibetrag
+In Anspruch genommener Freibetrag
+Verbleibender Freibetrag
+Abgeführte Kapitalertragsteuer
++0,00
++12,34
+801,00
+12,34
+788,66
+0,00
+1 Dies ist keine Steuerbescheinigung.
+"""
+
+ALTERNATING = """Steuerübersicht
+1
+Steuerliche Daten
+EUR
+Gewinne/Verluste Sonstige (Saldo)1
+345,67
+Eingereichter Freibetrag
+1.000,00
+In Anspruch genommener Freibetrag
+345,67
+Verbleibender Freibetrag
+654,33
+Abgeführte Kirchensteuer 0,00
+1 Dieses ist keine Steuerbescheinigung.
+"""
+
+
+def test_column_layout_pairs_labels_and_amounts_in_order_c1_followup():
+    statement, = parse_report(COLUMNS).loss_offsets
+    pots = {state.pot: (state.before, state.after) for state in statement.pots}
+    assert pots[LossOffsetPot.EXEMPTION_REMAINING] == (Decimal("801.00"), Decimal("788.66"))
+    assert pots[LossOffsetPot.OTHER_BALANCE][1] == Decimal("12.34")
+    assert pots[LossOffsetPot.STOCK_BALANCE][1] == Decimal("0.00")
+
+
+def test_alternating_layout_with_footnote_marker_c1_followup():
+    statement, = parse_report(ALTERNATING).loss_offsets
+    pots = {state.pot: (state.before, state.after) for state in statement.pots}
+    assert pots[LossOffsetPot.EXEMPTION_REMAINING] == (Decimal("1000.00"), Decimal("654.33"))
+    assert pots[LossOffsetPot.OTHER_BALANCE][1] == Decimal("345.67")
+    assert {tax.kind: tax.after for tax in statement.taxes} == {"CHURCH_TAX": Decimal("0.00")}
+
+
+def test_column_layout_with_missing_amount_gives_nothing_c1_followup():
+    """Eine Bezeichnung mehr als Beträge: Zuordnung unklar → kein Stand, nie verschoben zugeordnet."""
+    assert parse_report(COLUMNS.replace("0,00\n1 Dies", "1 Dies")).loss_offsets == ()
