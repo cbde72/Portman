@@ -749,6 +749,22 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
 - **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
 
+## Parser 0.52.0 – Baader-Steuerbelege: Bemessungsgrundlagen, Vorabpauschalzeilen, Erträgnisaufstellung (11. Dezember 2026, Prüfbefund B1–B3, B6, B7)
+
+- [x] **B1 Bemessungsgrundlagen brutto/netto:** Dividende, Vorabpauschale und Verkauf mit Steuerzeilen liefern „Steuerpflicht brutto“ als `assessment_basis` und „Steuerpflicht netto“ als `taxable_amount` (Vorzeichen wie belegt, Fundstellen je Feld). Erkannt werden „Bemessungsgrundlage zur Kapitalertragsteuer“ und „… zur KESt (…)“. Mehrere verschiedene Zeilen werden nicht summiert (beide bleiben `UNKNOWN`). Freistellung und Verlustverrechnung werden nie aus der Differenz berechnet.
+- [x] **B2 KapESt 0 und Quellensteuer:** Gedruckte Steuerbeträge von 0,00 bleiben erhalten. Fehlt bei einer Dividende die KapESt-Kopfzeile, ergibt eine einzige Belastungs- und Rückgabezeile gleichen Betrags im Berechnungsteil KapESt 0 (volle Anrechnung) mit beiden Fundstellen. `creditable_foreign_tax` = Spalte „Erhöhung“ des Merkpostens „angerechnete QueSt.“. Korrektur zum Prüfbefund: Die Zeile „Quellensteuer-Anrechnung“ unter den Bemessungsgrundlagen ist die Minderung der Bemessungsgrundlage, nicht der Anrechnungsbetrag.
+- [x] **B3 Vorabpauschale je Monatszeile:** Neues `TaxEvent.advance_rows` (`AdvanceTaxRow`: vor/nach Teilfreistellung, Fondsart, Monat, brutto, netto, Fundstelle), ohne Summe und ohne Satz im Parser. `fund_type` (Belegtext) nur bei einheitlicher Fondsart. Das Verhalten mit einer einzelnen Zeile „vor Teilfreistellung“ (4.48) bleibt.
+- [x] **B6 Neuer Handler `baader.pdf` / `ertraegnisaufstellung`:** Der Summennachweis wird als `AnnualTaxStatement` mit `AnnualTaxValue` (Schlüssel `ANNUAL_TAX_KEYS`, Verluste negativ, Zeile der Anlage KAP) gelesen. Nur ein volles Kalenderjahr wird akzeptiert. Unbekannte Summenzeilen erzeugen die Warnung `BAADER_SUMMARY_UNKNOWN_LINE`. Die Depotnummer wird nur übernommen, wenn sie eindeutig ist. Ein Sparer-Pauschbetrag wird nur als gedruckte Zeile übernommen. Es entsteht keine Buchung.
+- [x] **B7 Einlagenrückgewähr:** `TaxEvent.capital_repayment` = Leistung aus dem steuerlichen Einlagekonto (§ 27 KStG); `gross_income` bleibt der belegte Bruttobetrag.
+- **API/Schema:** API 0.19 unverändert, nur Ergänzungen: `AdvanceTaxRow`, `AnnualTaxStatement`, `AnnualTaxValue`, `ANNUAL_TAX_KEYS`, `ParsedDocument.annual_tax_statements`. Schema 1.27.0; Ergebnisse mit 1.26.0 erhalten leere bzw. `UNKNOWN`-Standardwerte. Baader-Plugin 2.2; 71 Handler.
+- **Korpus (lesend):**
+  - Alle 9 Vorabpauschalen: Monatszeilen vor/nach mit Monat, Fondsart einheitlich, brutto = netto.
+  - 60 Dividenden: 57 mit Grundlage (alle brutto = netto), 40 mit angerechneter Quellensteuer, 1 mit KapESt 0, 1 mit Einlagenrückgewähr.
+  - 3 Verkäufe mit Steuer: Grundlage belegt.
+  - 3 Erträgnisaufstellungen (2023–2025): ohne unbekannte Zeile und ohne Prüffehler.
+- **Prüfung:** 17 neue Baader-Tests. Parsersuite 655 bestanden; Ruff sauber.
+- **Paket:** 0.52.0.
+
 ## Parser 0.51.0 – ING-Depotübersicht (CSV): nachträglich gespeicherte Exporte (8. Dezember 2026, Auftrag 4.83)
 
 - [x] **Handler `ing` / `depotuebersicht` (Plugin 2.1):** Weicht der Aufbau ab, ist aber die verbundene Kopfzeile die bekannte Exportkopfzeile, liest der Handler jede Datenzeile über ISIN und genau eine Einheit `Stück`; die 13 bekannten Spalten folgen ab der Einheit, danach nur leere Zellen. Der zerfallene Name wird nicht übernommen (unbekannt), Fundstelle bleibt die Originalzeile. Titel- und Gesamtwertzeile analog. Hinweis `ING_CSV_SPALTEN_REKONSTRUIERT` (WARNING). Nicht eindeutig lesbare Zeile: weiter `ING_CSV_LAYOUT_UNBEKANNT`, keine Werte.
