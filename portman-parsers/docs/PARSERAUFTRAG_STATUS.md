@@ -749,6 +749,13 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
 - **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
 
+## Parser 0.57.0 – Deka: eigenständige Jahressteuerbescheinigung (11. Dezember 2026, Prüfbefund D2)
+
+- **D2:** Neuer Handler `user.deka-quartalsbericht/steuerbescheinigung` (Plugin 1.1, 73 Handler) für die Steuerbescheinigung, die ohne Depotübersicht als eigenes Anschreiben kommt. Auswertung wie D1 (Zeilen „Bezeichnung Betrag KAP: Zeile n“), Depot über „DekaBank Depot Nr.“; nur `annual_tax_statements`, kein Depotstand, keine Buchung. Ohne eindeutige Zeilen nur Hinweis `DEKA_STEUERBESCHEINIGUNG_TEXTLAGE`.
+- **Abgrenzung:** Dokumente mit Berichtstitel und Depotübersicht bleiben `quartalsbericht` (dort liest D1 die eingebettete Bescheinigung).
+- **Korpus (Profilkopie):** 3 Bescheinigungen 2022–2024 mit Werten, 35 Quartalsberichte unverändert, keine Validierungsfehler.
+- **Paket:** 0.57.0, Schema 1.27.0 (unverändert).
+
 ## Parser 0.56.0 – FNZ-Jahressteuerbescheinigung als Jahressummen (11. Dezember 2026, Prüfbefund F3)
 
 - **F3:** Neuer Handler `fnz.finvesto/steuerbescheinigung` (Plugin 2.5, 72 Handler). Die Bescheinigung („Steuerbescheinigung JJJJ … folgende Angaben bescheinigt“) wird zu `annual_tax_statements`: Höhe der Kapitalerträge, davon Gewinn aus Aktienveräußerungen, in Anspruch genommener Sparer-Pauschbetrag, Kapitalertragsteuer, Solidaritätszuschlag, Kirchensteuer (nur wenn gedruckt), angerechnete ausländische Steuer, jeweils mit Zeile der Anlage KAP. Depot über „Depot-/Konto-Nr“. Keine Buchung, kein Ereignis.

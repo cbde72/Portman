@@ -78,6 +78,8 @@ V10_INFORMATION_HANDLERS = frozenset({("user.comdirect-ertraege", "kosteninforma
                                       ("baader.pdf", "ertraegnisaufstellung"),
                                       # FNZ F3: Jahressteuerbescheinigung – Jahressummen laut Bank, nur Abgleich.
                                       ("fnz.finvesto", "steuerbescheinigung"),
+                                      # Deka D2: eigenständige Jahressteuerbescheinigung – ebenso nur Abgleich.
+                                      ("user.deka-quartalsbericht", "steuerbescheinigung"),
                                       # 4.68: Ex-post-Kostenausweis – reine Information, Kosten stecken in den Buchungen.
                                       ("user.comdirect-ertraege", "kostenreport_jahr"),
                                       ("user.ing-wertpapiere", "kostenaufstellung")})
@@ -153,7 +155,7 @@ V10_ADDITIONAL_HANDLERS = frozenset({
         "steuerverrechnung", "jahresdepotauszug", "girokontoauszug", "depotuebersicht", "bestandsveraenderung",
         "kostenaufstellung",
     )
-}) | frozenset({("user.deka-quartalsbericht", "quartalsbericht")}) | frozenset({
+}) | frozenset({("user.deka-quartalsbericht", "quartalsbericht"), ("user.deka-quartalsbericht", "steuerbescheinigung")}) | frozenset({
     ("fnz.finvesto", handler_id) for handler_id in ("umsatzabrechnung", "depotauszug", "kontoauszug")
 }) | frozenset({("user.pbb-direkt", handler_id) for handler_id in (
     "kontoauszug", "rechnungsabschluss", "steuerreport", "steuerbescheinigung", "steueroptimierung", "archiv",

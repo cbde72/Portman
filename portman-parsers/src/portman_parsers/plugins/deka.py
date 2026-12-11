@@ -1,4 +1,5 @@
 """Unabhängiger Parser für Deka-Quartalsberichte und Jahresdepotauszüge."""
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 import re
@@ -17,6 +18,8 @@ TITLE = re.compile(r"(Quartalsbericht|Jahresdepotauszug)\s+per\s+(" + DATE + r")
 OVERVIEW = re.compile(r"(?m)^\s*Depot(?:übersicht|�bersicht)\s*$")
 TURNOVER = re.compile(r"(?m)^\s*Umsatz(?:übersicht|�bersicht|[-\xad�]Jahres(?:übersicht|�bersicht))(?:\s+Seite\s+\d+)?\s*$")
 DEPOT = re.compile(r"Depot:\s*(\d{6,})")
+# Deka D2 (11. Dezember 2026): eigenständige Jahressteuerbescheinigung (Anschreiben zum Jahresdepotauszug).
+CERTIFICATE_DEPOT = re.compile(r"DekaBank\s+Depot\s+Nr\.\s*(\d{6,})")
 ROW = re.compile(r"(?m)^\s*([A-Z]{2}[A-Z0-9]{9}\d)\s+(\d{2})\s+(\S.*?)\s+(" + AMOUNT + r")\s+[+-]" + AMOUNT + r"\s*$")
 TOTAL = re.compile(r"Gesamt\s+in\s+EUR\s+(" + AMOUNT + r")\s+[+-]" + AMOUNT)
 BLOCK = re.compile(r"ISIN:\s*([A-Z]{2}[A-Z0-9]{9}\d)\s+Unterdepot:\s*(\d+)")
@@ -60,6 +63,11 @@ class DekaQuartalsberichtPlugin:
     metadata = next(p for p in APPROVED_PLUGINS if p.plugin_id == "user.deka-quartalsbericht")
 
     def detect(self, document):
+        if (re.search(r"Deka", document.text, re.I) and not (TITLE.search(document.text) and OVERVIEW.search(document.text))
+                and CERTIFICATE.search(document.text) and CERTIFICATE_DEPOT.search(document.text)):
+            return (Detection(self.metadata.plugin_id, self.metadata.version, "steuerbescheinigung",
+                              "Deka Jahressteuerbescheinigung", Decimal("0.95"),
+                              "Deka-Steuerbescheinigung mit Depotnummer erkannt"),)
         if not (re.search(r"Deka", document.text, re.I)
                 and TITLE.search(document.text) and OVERVIEW.search(document.text)):
             return ()
@@ -68,13 +76,8 @@ class DekaQuartalsberichtPlugin:
                           "Deka-Berichtstitel und Depotübersicht erkannt"),)
 
     def parse(self, document, detection):
-        if detection.handler_id != "quartalsbericht":
+        if detection.handler_id not in {"quartalsbericht", "steuerbescheinigung"}:
             raise DekaParseError("Nicht unterstützter Deka-Handler")
-        title, depot_match = TITLE.search(document.text), DEPOT.search(document.text)
-        if not title or not depot_match:
-            raise DekaParseError("Deka-Berichtsstichtag oder Depotnummer fehlt")
-        as_of, depot_number = date(title.group(2)), depot_match.group(1)
-        depot_id = stable_id("depot", "deka", depot_number)
         evidence, issues, events, positions = [], [], [], []
 
         def ev(field, excerpt, source_page=None):
@@ -91,6 +94,14 @@ class DekaQuartalsberichtPlugin:
                                          self.metadata.plugin_id, detection.handler_id,
                                          self.metadata.version))
             return page, identifier
+
+        if detection.handler_id == "steuerbescheinigung":
+            return self._certificate_document(document, detection, ev, evidence)
+        title, depot_match = TITLE.search(document.text), DEPOT.search(document.text)
+        if not title or not depot_match:
+            raise DekaParseError("Deka-Berichtsstichtag oder Depotnummer fehlt")
+        as_of, depot_number = date(title.group(2)), depot_match.group(1)
+        depot_id = stable_id("depot", "deka", depot_number)
 
         def pdf(field, excerpt, value, source_page=None):
             page, eid = ev(field, excerpt, source_page)
@@ -220,6 +231,24 @@ class DekaQuartalsberichtPlugin:
                               detection.handler_id, events=tuple(events), evidence=tuple(evidence),
                               issues=tuple(issues), depots=(depot,), depot_snapshots=(snapshot,),
                               annual_tax_statements=annual)
+
+    def _certificate_document(self, document, detection, ev, evidence):
+        """Deka D2: eigenständige Jahressteuerbescheinigung → nur Jahressummen laut Bank (keine Buchung, kein Depotstand).
+        Ohne eindeutige Zeilen (Spaltenlage) keine Werte, nur Hinweis."""
+        depot = CERTIFICATE_DEPOT.search(document.text)
+        _, depot_ev = ev("depot_number", depot.group(0))
+        annual = self._certificate(document, depot.group(1), ev)
+        if annual:
+            statement = annual[0]
+            annual = (replace(statement, evidence_ids=(*statement.evidence_ids, depot_ev)),)
+        issues = () if annual else (Issue(stable_id("issue", document.document_id, "annual-certificate-layout"),
+                                          "DEKA_STEUERBESCHEINIGUNG_TEXTLAGE", IssueSeverity.WARNING,
+                                          "Deka-Steuerbescheinigung: Beträge sind den Bezeichnungen in dieser Textlage nicht "
+                                          "eindeutig zuzuordnen; keine Jahressummen übernommen.",
+                                          evidence_id=depot_ev, nature=IssueNature.MISSING_INFORMATION),)
+        return ParsedDocument(stable_id("result", document.document_id, self.metadata.version),
+                              document.document_id, self.metadata.plugin_id, self.metadata.version,
+                              detection.handler_id, evidence=tuple(evidence), issues=issues, annual_tax_statements=annual)
 
     @staticmethod
     def _certificate(document, depot_number, ev):

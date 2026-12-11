@@ -197,3 +197,32 @@ KAP: Zeile 16 oder 17
     assert plugin.parse(source, plugin.detect(source)[0]).annual_tax_statements == ()
     plain = document()
     assert plugin.parse(plain, plugin.detect(plain)[0]).annual_tax_statements == ()
+
+
+def standalone_certificate(body=CERTIFICATE):
+    letter = "DekaBank\nDeutsche Girozentrale\nDepotservice\nDekaBank Depot Nr. 1234567890\nIhr Jahresdepotauszug 2021\n"
+    return PdfDocument("deka-stb", "b" * 64, (PdfPage(1, letter), PdfPage(2, "DekaBank\n" + body)), "Deka-Steuer.pdf")
+
+
+def test_standalone_tax_certificate_is_annual_statement_deka_d2():
+    """Deka D2: eigenständige Steuerbescheinigung (ohne Depotübersicht) → eigener Belegtyp, nur Jahressummen laut Bank
+    mit der Depotnummer des Anschreibens; kein Depotstand, keine Buchung."""
+    source = standalone_certificate()
+    detection = default_registry().select(source)
+    assert (detection.plugin_id, detection.handler_id) == ("user.deka-quartalsbericht", "steuerbescheinigung")
+    result = DekaQuartalsberichtPlugin().parse(source, detection)
+    assert not validate_parsed_document(result)
+    assert (result.events, result.depots, result.depot_snapshots, result.issues) == ((), (), (), ())
+    statement, = result.annual_tax_statements
+    assert (statement.tax_year, statement.depot_number) == (2021, "1234567890")
+    assert {value.key for value in statement.values} == {"income_after_loss_offset", "exemption_used", "capital_gains_tax",
+                                                         "solidarity_surcharge", "credited_foreign_tax"}
+
+
+def test_standalone_certificate_in_column_layout_only_reports_deka_d2():
+    column = ("werden für das Kalenderjahr 2023 folgende Angaben bescheinigt:\nHöhe der Kapitalerträge\nKapitalertragsteuer\n"
+              "KAP: Zeile 7\nKAP: Zeile 37\n9,99\n280,00\n")
+    plugin = DekaQuartalsberichtPlugin(); source = standalone_certificate(column)
+    result = plugin.parse(source, plugin.detect(source)[0])
+    assert result.annual_tax_statements == ()
+    assert [issue.code for issue in result.issues] == ["DEKA_STEUERBESCHEINIGUNG_TEXTLAGE"]

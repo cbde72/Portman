@@ -34,7 +34,7 @@ def document():
 def test_allowlist_has_ten_groups_twelve_entry_points_and_70_handlers():
     assert len({item.group for item in APPROVED_PLUGINS}) == 10  # 4.76: + Chase
     assert len(APPROVED_PLUGINS) == 12
-    assert sum(len(item.handlers) for item in APPROVED_PLUGINS) == 72
+    assert sum(len(item.handlers) for item in APPROVED_PLUGINS) == 73
 
 
 def test_comdirect_has_three_entry_points():
