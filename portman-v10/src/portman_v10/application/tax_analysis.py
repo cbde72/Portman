@@ -244,10 +244,17 @@ BANK_SUM_KEYS = {
 }
 
 
-def bank_sums(overview: TaxYearOverview, statements) -> tuple[AnnualTaxSummary, ...]:
+def bank_sums(overview: TaxYearOverview, statements, refunds=None) -> tuple[AnnualTaxSummary, ...]:
     """Baader B6: Jahressummen laut Bank je Beleg; Abgleich nur, wenn ein Steuerbezug gewählt ist und genau eine
-    Jahressumme zu ihm gehört (sonst mischt die Portman-Summe Depots) und die Portman-Summe vollständig belegt ist."""
-    comparable = overview.tax_subject_id is not None and len(statements) == 1
+    Jahressumme zu ihm gehört (sonst mischt die Portman-Summe Depots) und die Portman-Summe vollständig belegt ist.
+
+    B6-Folge (11.12.2026): ``refunds`` sind die Erstattungen belegter Steuerausgleichsrechnungen desselben Steuerbezugs und
+    Jahres je Schlüssel (``None`` = Betrag unbekannt → nicht vergleichbar); die Bank weist ihre Jahressumme nach ihnen aus."""
+    refunds = refunds or {}
+    # Mehrere Jahressummen (z. B. Erträgnisaufstellung und Jahressteuerbescheinigung) sind vergleichbar, solange sie
+    # dasselbe Depot betreffen; jede wird für sich gegen die Portman-Summe gestellt.
+    depots = {record.depot_account_id for record in statements}
+    comparable = overview.tax_subject_id is not None and (len(statements) == 1 or (len(depots) == 1 and None not in depots))
     result = []
     for record in statements:
         rows = []
@@ -257,6 +264,8 @@ def bank_sums(overview: TaxYearOverview, statements) -> tuple[AnnualTaxSummary, 
             if comparable and record.currency == "EUR" and value.key in BANK_SUM_KEYS:
                 total = combine(overview.totals, BANK_SUM_KEYS[value.key])
                 portman = total.amount if total.status == "complete" else ZERO if total.status is None else None
+                if portman is not None and value.key in refunds:
+                    portman = None if refunds[value.key] is None else portman - refunds[value.key]
             rows.append(AnnualTaxComparison(value.key, value.label, value.form_line, bank, portman,
                                             portman is not None and portman != bank))
         result.append(AnnualTaxSummary(record, tuple(rows)))
@@ -264,7 +273,7 @@ def bank_sums(overview: TaxYearOverview, statements) -> tuple[AnnualTaxSummary, 
 
 
 def tax_analysis(overview: TaxYearOverview, summaries: tuple[TaxSummary, ...],
-                 by_instrument: TaxByInstrument | None, statements=()) -> TaxAnalysis:
+                 by_instrument: TaxByInstrument | None, statements=(), refunds=None) -> TaxAnalysis:
     totals = overview.totals
     orders = tuple(_order(summary) for summary in summaries)
     exemption_used = (sum((order.used for order in orders), ZERO)
@@ -304,4 +313,24 @@ def tax_analysis(overview: TaxYearOverview, summaries: tuple[TaxSummary, ...],
         tuple(sorted({total.currency for total in totals if total.currency and total.currency != "EUR"})),
         orders, exemption_used, exemption_order, months, kinds, tuple(rows), checks,
         sum(1 for check in checks if check.kind != "explained"), overview.truncated, getattr(overview, "checked_states", 0),
-        bank_sums(overview, tuple(statements)))
+        bank_sums(overview, tuple(statements), refunds))
+
+
+REFUND_KEYS = {"CAPITAL_GAINS_TAX": "capital_gains_tax", "SOLIDARITY_SURCHARGE": "solidarity_surcharge", "CHURCH_TAX": "church_tax"}
+
+
+def adjustment_refunds(loss_offsets, account_ids) -> dict:
+    """B6-Folge: Erstattungen (positiv) bzw. Nachbelastungen (negativ) aus Steuerausgleichsrechnungen der Konten eines
+    Steuerbezugs je Jahressummen-Schlüssel; ein unbekannter Betrag macht den Schlüssel unbekannt (``None``)."""
+    accounts = set(account_ids)
+    result: dict = {}
+    for record in loss_offsets:
+        if record.source != "TAX_ADJUSTMENT" or not ({record.account_id, record.depot_account_id} & accounts):
+            continue
+        for tax in record.taxes:
+            key = REFUND_KEYS.get(tax.kind)
+            if key is None:
+                continue
+            amount = _rational(tax.refund)
+            result[key] = None if amount is None or (key in result and result[key] is None) else result.get(key, ZERO) + amount
+    return result

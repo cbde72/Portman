@@ -1319,8 +1319,16 @@ class ImportWorkflow:
             if cursor is None:
                 break
         summaries = tuple(self.get_tax_summary(subject_id, tax_year) for subject_id in subject_ids)
+        refunds = None
+        if tax_subject_id:
+            # Baader B6-Folge: Erstattungen aus Steuerausgleichsrechnungen desselben Steuerbezugs gehen in den Jahresabgleich ein.
+            from portman_v10.application.tax_analysis import adjustment_refunds
+
+            subject = next((item for item in self.list_tax_subjects(None, 500).items if item.tax_subject_id == tax_subject_id), None)
+            if subject is not None:
+                refunds = adjustment_refunds(self.store.list_loss_offsets(tax_year), subject.account_ids)
         return tax_analysis(overview, summaries, self.get_tax_by_instrument(tax_year, tax_subject_id),
-                            self.store.list_annual_tax_statements(tax_year, tax_subject_id))
+                            self.store.list_annual_tax_statements(tax_year, tax_subject_id), refunds)
     def list_manual_trade_amounts(self):
         from portman_v10.infrastructure.manual_amounts import list_manual_trade_amounts
 

@@ -2618,6 +2618,22 @@ class SQLiteStore:
                     for event_id in event_ids:
                         for component in details:
                             if component.amount is None:
+                                # ING-Folge (11.12.2026): wie beim Erstimport unbekannt anlegen, wenn die Buchung diese Angabe
+                                # noch gar nicht führt – sonst gälte ein Jahr mit unbekanntem Verbrauch als vollständig.
+                                if not connection.execute(
+                                        "SELECT 1 FROM event_components WHERE event_id=? AND component_type='other' AND component_subtype=?",
+                                        (event_id, component.kind)).fetchone():
+                                    component_id = uuid4().hex
+                                    connection.execute(
+                                        "INSERT INTO event_components(component_id,event_id,component_type,amount_decimal,currency,component_subtype,"
+                                        "source_evidence_ids_json) VALUES(?,?,'other',NULL,?,?,?)",
+                                        (component_id, event_id, component.currency, component.kind, json.dumps(component.source_evidence_ids)))
+                                    connection.execute(
+                                        "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at,source_evidence_ids_json) "
+                                        "VALUES(?,?,?,?,'import','event',?,'create',?,?,?)",
+                                        (uuid4().hex, import_id, event_id, document_id, f"component:{component_id}", f"None|{component.currency}", now,
+                                         json.dumps(component.source_evidence_ids)))
+                                    bump("unbekannte Steuerdetails angelegt"); touched.add(event_id)
                                 continue
                             stored = connection.execute(
                                 "SELECT component_id,amount_decimal,currency,source_evidence_ids_json FROM event_components WHERE event_id=? AND component_type='other' "
@@ -2744,6 +2760,15 @@ class SQLiteStore:
             if added_annual:
                 bump("Jahressummen laut Bank nachgetragen", added_annual)
                 added_wkns += added_annual  # Metadatenrevision erhöhen, auch wenn keine Buchung berührt wurde
+            # comdirect C1 (11.12.2026): ebenso Verlustverrechnungen/Jahresstände laut Bank (z. B. Steuerübersicht im
+            # Finanzreport), die ein neuerer Parser in einem bereits übernommenen Beleg findet; idempotent.
+            from portman_v10.infrastructure.loss_offsets import record_loss_offsets
+            offsets_before = connection.execute("SELECT count(*) FROM loss_offset_statements").fetchone()[0]
+            record_loss_offsets(connection, import_id, tuple(items))
+            added_offsets = connection.execute("SELECT count(*) FROM loss_offset_statements").fetchone()[0] - offsets_before
+            if added_offsets:
+                bump("Bankstand Verlustverrechnung nachgetragen", added_offsets)
+                added_wkns += added_offsets
             report_prices = self._reparse_fill_report_price(connection, document_id, items)
             if report_prices:
                 bump("Kurs im Depotstand nachgetragen", report_prices)
@@ -5937,8 +5962,39 @@ class SQLiteStore:
                 if event_accounts and event_accounts <= no_church_tax_accounts:
                     components = (*components, TaxComponentValue("tax", "CHURCH_TAX", capital_gains_tax.currency,
                                                                  ExactValue("0"), derived=True))
+            if any(value.component_type == "other" and value.subtype == "creditable_foreign_tax" and value.amount is None
+                   for value in components):
+                derived_foreign_tax = self._creditable_foreign_tax_from_state(connection, row["event_id"])
+                if derived_foreign_tax is not None:
+                    components = tuple(
+                        TaxComponentValue("other", "creditable_foreign_tax", value.currency or "EUR", ExactValue(derived_foreign_tax),
+                                          derived=True)
+                        if value.component_type == "other" and value.subtype == "creditable_foreign_tax" and value.amount is None
+                        else value for value in components)
             result.append((row, components))
         return result
+
+    @staticmethod
+    def _creditable_foreign_tax_from_state(connection, event_id: str) -> str | None:
+        """comdirect C2 (11.12.2026): anrechenbare ausländische Quellensteuer einer Steuermitteilung, die keine eigene Zeile
+        druckt, aus ihrem eigenen Jahresstand vor/nach: Zuwachs „angerechnet“ + Zuwachs des Topfs „anrechenbar“ (den die Bank
+        negativ führt), also Δangerechnet − ΔTopf. Umbuchungen Topf → angerechnet heben sich auf. Nur bei genau einem Stand
+        der Belege des Vorgangs mit allen vier Werten und nicht negativem Ergebnis; sonst unbekannt."""
+        documents = tuple(item[0] for item in connection.execute("SELECT document_id FROM event_documents WHERE event_id=?", (event_id,)))
+        if not documents:
+            return None
+        states = connection.execute(
+            "SELECT s.values_json FROM tax_year_states s JOIN imports i ON i.import_id=s.import_id AND i.status='committed' "
+            "WHERE s.document_id IN (" + ",".join("?" for _ in documents) + ")", documents).fetchall()
+        if len(states) != 1:
+            return None
+        values = json.loads(states[0][0])
+        keys = ("creditable_foreign_tax_before", "creditable_foreign_tax_after", "credited_foreign_tax_before", "credited_foreign_tax_after")
+        if any(values.get(key) is None for key in keys):
+            return None
+        pot_before, pot_after, credited_before, credited_after = (Decimal(values[key]) for key in keys)
+        result = (credited_after - credited_before) - (pot_after - pot_before)
+        return canonical_decimal(format(result, "f")) if result >= 0 else None
 
     def get_tax_by_instrument(self, tax_year: int, tax_subject_id: str | None = None):
         """V10-230 Stufe 3: Steuerbestandteile je Wertpapier, aus denselben Belegen und Regeln wie get_tax_year_overview.
@@ -7709,6 +7765,23 @@ class SQLiteStore:
                     bank_available = ExactValue(values["exemption_available_after"])
                     bank_as_of = date.fromisoformat(state["as_of"])
                     bank_document = state["document_id"]
+            # comdirect C1 / FNZ-Folge (11.12.2026): auch der Freibetragsstand laut Bank aus Verlustverrechnungen und
+            # Jahresständen (z. B. Steuerübersicht im Finanzreport, FNZ-Freistellungsgründe) – der jüngste Stand gilt.
+            if account_ids:
+                marks = ",".join("?" for _ in account_ids)
+                for row in connection.execute(
+                        "SELECT l.as_of,l.document_id,l.pots_json FROM loss_offset_statements l JOIN imports i ON i.import_id=l.import_id "
+                        "AND i.status='committed' WHERE l.tax_year=? AND l.as_of<=? AND (l.account_id IN (" + marks + ") OR "
+                        "l.depot_account_id IN (" + marks + ")) ORDER BY l.as_of DESC,l.created_at DESC",
+                        (tax_year, as_of.isoformat(), *account_ids, *account_ids)):
+                    pot = next((pot for pot in json.loads(row["pots_json"])
+                                if pot.get("pot") == "EXEMPTION_REMAINING" and pot.get("after") is not None), None)
+                    if pot is None:
+                        continue
+                    pot_as_of = date.fromisoformat(row["as_of"])
+                    if bank_as_of is None or pot_as_of > bank_as_of:
+                        bank_available, bank_as_of, bank_document = ExactValue(pot["after"]), pot_as_of, row["document_id"]
+                    break
             if bank_available is not None:
                 later = [item for item in consumptions if item.meaning == "individual" and item.as_of and item.as_of > bank_as_of]
                 if any(item.amount is None for item in later):
@@ -7736,6 +7809,7 @@ class SQLiteStore:
 
                 detail_values = []
                 detail_dates = []
+                dated_details = []
                 detail_count = 0
                 detail_incomplete = False
                 for event, components in self._tax_year_events(connection, tax_year, account_ids):
@@ -7749,6 +7823,7 @@ class SQLiteStore:
                             continue
                         detail_values.append(component.amount.text)
                         detail_dates.append(date.fromisoformat(event["tax_day"]))
+                        dated_details.append((detail_dates[-1], component.amount.text))
                 advance_rows = connection.execute(
                     "SELECT accrual_date,components_json FROM instrument_tax_notices WHERE tax_year=? AND depot_account_id IN ("
                     + ",".join("?" for _ in account_ids) + ")", (tax_year, *account_ids)).fetchall()
@@ -7766,6 +7841,8 @@ class SQLiteStore:
                         detail_values.append(amount)
                         if advance_row["accrual_date"]:
                             detail_dates.append(date.fromisoformat(advance_row["accrual_date"]))
+                        dated_details.append((date.fromisoformat(advance_row["accrual_date"]) if advance_row["accrual_date"] else None,
+                                              amount))
                 if detail_count and not detail_incomplete:
                     used = ExactValue(sum_decimal_text(detail_values or ["0"]))
                     available = None
@@ -7782,6 +7859,14 @@ class SQLiteStore:
                         completeness = "complete"
                     if detail_dates:
                         source_as_of = max(filter(None, (source_as_of, max(detail_dates))))
+                    # FNZ-Folge (11.12.2026): Der Bankstand „verbleibend“ belegt den Verbrauch bis zu seinem Stichtag. Ergibt
+                    # Auftrag − Summe der Einzelverbräuche bis dahin einen anderen Rest, fehlt ein Beleg: nicht „vollständig“.
+                    # („vorher“ ist nicht bankübergreifend der eingereichte Auftrag, z. B. ING: Rest vor dem Geschäft.)
+                    if (completeness == "complete" and order is not None and bank_available is not None
+                            and all(day is not None for day, _ in dated_details)):
+                        own_used = sum_decimal_text([amount for day, amount in dated_details if day <= bank_as_of] or ["0"])
+                        if Decimal(order.amount.text) - Decimal(own_used) != Decimal(bank_available.text):
+                            completeness = "incomplete"
             # Baader B5: Ein ganzjähriger Auftrag über 0 € lässt keine Freistellung zu. Fehlt ein belegter Verbrauch, ist er 0 und
             # nichts verfügbar – als abgeleitet gekennzeichnet. Ein belegter Verbrauch > 0 bleibt stehen (dann „unvollständig“).
             from portman_v10.application.tax_analysis import zero_order_covers_year

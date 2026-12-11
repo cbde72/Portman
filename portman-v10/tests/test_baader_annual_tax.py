@@ -105,6 +105,34 @@ class BaaderAnnualTaxTest(unittest.TestCase):
         without_subject, = self.workflow.get_tax_analysis(2025).bank_sums
         self.assertTrue(all(row.portman is None for row in without_subject.rows), "ohne Steuerbezug kein Abgleich")
 
+    def test_adjustment_refunds_of_the_subject_reduce_the_portman_side_b6_followup(self):
+        """B6-Folge (11.12.2026): Erstattungen aus Steuerausgleichsrechnungen desselben Steuerbezugs mindern die Portman-Seite;
+        Nachbelastungen erhöhen sie, ein unbekannter Betrag macht den Abgleich unmöglich."""
+        import json
+
+        self._import()
+
+        def adjustment(record, refund):
+            with self.store.transaction() as connection:
+                connection.execute("INSERT INTO imports(import_id,started_at,status,preview_revision) VALUES(?,?,'committed',1)",
+                                   (f"imp-{record}", "2025-01-01T00:00:00+00:00"))
+                connection.execute(
+                    "INSERT INTO loss_offset_statements(record_id,import_id,statement_id,bank,source,tax_year,as_of,account_id,"
+                    "currency,pots_json,taxes_json,evidence_ids_json,created_at) VALUES(?,?,?,'baader','TAX_ADJUSTMENT',2025,"
+                    "'2025-11-01',?,'EUR','[]',?,'[]','2025-11-01T00:00:00+00:00')",
+                    (record, f"imp-{record}", record, self.depot.account_id,
+                     json.dumps([{"kind": "CAPITAL_GAINS_TAX", "holder": 0, "share": None, "before": None, "after": None,
+                                  "refund": refund}])))
+
+        def row():
+            entry, = self.workflow.get_tax_analysis(2025, self.subject.tax_subject_id).bank_sums
+            return {value.key: value for value in entry.rows}["capital_gains_tax"]
+
+        adjustment("refund", "-27.5")  # Nachbelastung: Portman-Seite 0 − (−27,50) = 27,50 wie laut Bank
+        self.assertEqual((row().portman, row().differs), (RationalAmount.from_decimal("27.5"), False))
+        adjustment("unknown", None)
+        self.assertIsNone(row().portman, "unbekannte Erstattung → kein Abgleich")
+
     def test_tax_tab_shows_bank_sums(self):
         self._import()
         client = create_app(self.workflow, profile="test-web").test_client()
@@ -141,6 +169,17 @@ class BaaderAnnualTaxTest(unittest.TestCase):
         self.assertEqual({value.key: value.form_line for value in record.values},
                          {"income_after_loss_offset": 7, "capital_gains_tax": 37, "solidarity_surcharge": 38})
         self.assertEqual(self._count("events"), 0)
+
+    def test_two_bank_sums_of_the_same_depot_stay_comparable(self):
+        """Erträgnisaufstellung und Jahressteuerbescheinigung desselben Depots: beide werden abgeglichen (11.12.2026)."""
+        for name, text in (("baader-ea.pdf", ANNUAL.replace("2025", "2024")), ("baader-stb.pdf", CERTIFICATE)):
+            uploaded = self.workflow.upload_document(DocumentUpload(name, make_text_pdf(text)))
+            job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 10)
+            self.workflow.commit_import(CommitImport(job.import_id, self.workflow.get_import_preview(job.import_id).revision, name))
+        entries = self.workflow.get_tax_analysis(2024, self.subject.tax_subject_id).bank_sums
+        self.assertEqual(len(entries), 2)
+        for entry in entries:
+            self.assertIsNotNone({row.key: row for row in entry.rows}["capital_gains_tax"].portman)
 
     def test_tax_certificate_stays_unassigned_with_two_depots_of_the_customer(self):
         self.store.save_account(AccountInput("Baader Depot 2", "position", "depot", "Baader Bank",
