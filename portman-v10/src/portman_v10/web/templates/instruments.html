@@ -14,15 +14,22 @@
       <button type="submit" class="secondary" title="Fragt nur ISIN bzw. WKN ab und zeigt die Vorschläge zur Prüfung; gespeichert wird erst nach Auswahl.">{{ icon("search") }}OpenFIGI-Vorschläge für alle abrufen</button>
     </form>
     {% endif %}
+    {% if rows %}
+    <form method="post" action="{{ url_for('refresh_all_factsheets') }}" id="factsheet-all">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="secondary" title="Ruft TER und Ausschüttungsart für alle ETF/Fonds mit ISIN ab und speichert die Werte lokal.">Factsheet-Daten abrufen</button>
+    </form>
+    {% endif %}
   </nav>
   </div>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if factsheet_batch == "done" %}<p class="notice" role="status" id="factsheet-batch-result">{{ factsheet_updated }} ETF/Fonds aktualisiert; {{ factsheet_no_data }} ohne Factsheet-Daten; {{ factsheet_failed }} Abruffehler; {{ factsheet_skipped }} ohne ISIN ausgelassen.</p>{% endif %}
   {% if saved %}<p class="notice" role="status">Art gespeichert: {{ saved }}</p>{% endif %}
   {% if applied is not none %}<p class="notice" role="status" id="figi-applied">{{ applied }} Instrument{% if applied != 1 %}e{% endif %} mit OpenFIGI-Vorschlag aktualisiert.</p>{% endif %}
   <p><small>{{ rows|length }} Instrument{% if rows|length != 1 %}e{% endif %}{% if review_filter %} zur Prüfung{% else %} im Testprofil{% endif %}. Art und TER (laufende Kosten laut Basisinformationsblatt, nicht für Aktien; leer = unbekannt) direkt in der Liste änderbar; der Import ordnet nur über ISIN bzw. eindeutige WKN zu.</small></p>
   {% if rows %}
     <table id="instrument-list">
-      <thead><tr><th><span class="visually-hidden">Logo</span></th><th>Name</th><th>Art</th><th>TER % p. a.</th><th>ISIN</th><th>WKN</th><th>Ticker</th><th></th></tr></thead>
+      <thead><tr><th><span class="visually-hidden">Logo</span></th><th>Name</th><th>Art</th><th>TER % p. a.</th><th>A/T</th><th>Factsheet</th><th>ISIN</th><th>WKN</th><th>Ticker</th><th></th></tr></thead>
       <tbody>
         {% for row in rows %}
           <tr id="instrument-{{ row.instrument_id }}">
@@ -52,6 +59,21 @@
                 <button type="submit">Speichern</button>
               </form>
               {% if ter_status and ter_instrument == row.instrument_id %}<small role="status">{{ ter_status }}</small>{% endif %}
+              {% if row.factsheet and row.factsheet.ter_text %}<small title="{{ row.factsheet.source or '' }}">Factsheet: {{ row.factsheet.ter_text }}</small>{% endif %}
+              {% endif %}
+            </td>
+            <td title="{{ row.factsheet.source if row.factsheet and row.factsheet.source else '' }}">{% if row.factsheet and row.factsheet.distribution_text %}{{ row.factsheet.distribution_kind }} <small>{{ row.factsheet.distribution_text }}</small>{% else %}–{% endif %}</td>
+            <td>
+              {% if row.isin != "–" %}
+              <form method="post" action="{{ url_for('refresh_instrument_factsheet', instrument_id=row.instrument_id) }}">
+                <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="back" value="list">
+                {% if review_filter %}<input type="hidden" name="review" value="pending">{% endif %}
+                <button type="submit" class="secondary">{{ "Aktualisieren" if row.factsheet else "Abrufen" }}</button>
+              </form>
+              {% else %}<small>keine ISIN</small>{% endif %}
+              {% if factsheet_status and factsheet_instrument == row.instrument_id %}
+                <small role="status">{{ {"saved": "gespeichert", "no_isin": "keine ISIN", "error": "Abruf fehlgeschlagen"}.get(factsheet_status, factsheet_status) }}</small>
               {% endif %}
             </td>
             <td>{{ row.isin }}</td>

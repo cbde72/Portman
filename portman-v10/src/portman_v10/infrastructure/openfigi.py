@@ -17,7 +17,7 @@ from urllib.request import Request, urlopen
 
 from portman_v10.infrastructure.gleif import normalize_isin
 
-OPENFIGI_URL = "https://api.openfigi.com/v3/mapping"
+OPENFIGI_URL = "http://gotify:8765/api/v1/openfigi/mapping"
 FOUND_TTL_SECONDS = 30 * 24 * 3600
 MISSING_TTL_SECONDS = 7 * 24 * 3600
 FETCH_TIMEOUT_SECONDS = 10
@@ -91,11 +91,11 @@ def suggestion_from(data: list[dict], identifier: str) -> Suggestion | None:
 def fetch_remote(jobs: list[tuple[str, str]], api_key: str | None = None) -> tuple[int, object]:
     """Eine Anfrage mit mehreren Kennungen; (HTTP-Status, JSON-Liste in Auftragsreihenfolge), 0 bei Netzfehler."""
     headers = {"Content-Type": "application/json", "User-Agent": "portman-v10"}
-    if api_key:
-        headers["X-OPENFIGI-APIKEY"] = api_key
+    base = os.environ.get("PORTMAN_V10_DATASERVER_URL", "http://gotify:8765").rstrip("/")
+    endpoint = base + "/api/v1/openfigi/mapping"
     body = json.dumps([{"idType": id_type, "idValue": value} for id_type, value in jobs]).encode("ascii")
     try:
-        with urlopen(Request(OPENFIGI_URL, data=body, headers=headers, method="POST"), timeout=FETCH_TIMEOUT_SECONDS) as response:  # noqa: S310 - feste https-Quelle
+        with urlopen(Request(endpoint, data=body, headers=headers, method="POST"), timeout=FETCH_TIMEOUT_SECONDS) as response:  # noqa: S310 - feste https-Quelle
             raw = response.read(MAX_RESPONSE_BYTES + 1)
             if len(raw) > MAX_RESPONSE_BYTES:
                 return 0, None
@@ -150,14 +150,14 @@ class FigiLookup:
     def _path(self, key) -> Path:
         return self.root / f"{key[0]}-{key[1]}.json"
 
-    def _read(self, path: Path) -> dict | None:
+    def _read(self, path: Path, *, stale=False) -> dict | None:
         try:
             age = self._clock() - path.stat().st_mtime
             stored = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         ttl = FOUND_TTL_SECONDS if stored.get("found") else MISSING_TTL_SECONDS
-        return stored if age < ttl else None
+        return stored if age < ttl or (stale and stored.get("found")) else None
 
     def _write(self, path: Path, payload: dict) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -224,7 +224,8 @@ class FigiLookup:
                             continue
                 for key in chunk:
                     for index in pending[key]:
-                        results[index] = LookupResult(message=stop_message)
+                        cached = self._read(self._path(key), stale=True)
+                        results[index] = self._result(cached, key[2]) if cached else LookupResult(message=stop_message)
         return [result or LookupResult(message=UNREACHABLE) for result in results]
 
     def lookup(self, isin: str | None, wkn: str | None) -> LookupResult:

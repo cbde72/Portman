@@ -29,6 +29,8 @@ Die API ist eine read-only REST-Schnittstelle. Sie gibt ausschließlich lokal ge
 | `GET /api/v1/data?provider=finnhub&isin=US0378331005&dataset=live` | Letzte gespeicherte Notierung |
 | `GET /api/v1/fx?currency=USD&from=2025-01-01` | EZB-Kurse (Einheiten Fremdwährung je EUR) |
 | `GET /api/v1/dividends?from=2025-01-01` | DivvyDiary-iCalendar-Ereignisse |
+| `GET /api/v1/factsheets/{ISIN}/ter` | TER/Laufende Kosten für eine ISIN; Antwort enthält Stichtag und Quelle |
+| `GET /api/v1/factsheets/{ISIN}/distribution` | Ausschüttungsart für eine ISIN; Antwort enthält Stichtag und Quelle |
 | `GET /api/v1/holdings` | ETF-Positionslisten mit Quelle, Stichtag und historischer Snapshot-Liste |
 | `GET /api/v1/holdings/{ISIN}/positions?limit=100&offset=0` | Einzelpositionen als paginierte JSON-Tabelle; optionale Parameter `as_of` und `q` |
 | `GET /api/v1/holdings/combined` | Nach Wertpapier zusammengefasste ETF-Positionen mit gemeinsamer Gewichtung. Standard: ETFs gleich gewichtet; eigene ETF-Anteile durch wiederholte Parameter `allocation=ISIN:Prozent` übergeben. Optional `q`, `limit`, `offset`. |
@@ -61,3 +63,9 @@ prices = response.json()["data"]
 ```
 
 Die älteren Routen unter `/api/` bleiben für bestehende Clients verfügbar. Neue Integrationen sollten `/api/v1/` verwenden.
+
+## OpenFIGI
+
+`POST /api/v1/openfigi/mapping` erwartet eine Liste mit 1–100 Objekten, z. B. `[{"idType":"ID_ISIN","idValue":"US0378331005"}]`. Unterstützt werden `ID_ISIN` und `ID_WERTPAPIER` (WKN). Die Antwort ist die OpenFIGI-Liste in Eingabereihenfolge. Der Server cached Ergebnisse 30 Tage, Nichttreffer 7 Tage in `data/openfigi/`; HTTP 429 signalisiert die zentrale Abrufgrenze. Ein optionaler `OPENFIGI_API_KEY` liegt nur in der Serverumgebung. Diese Route ruft bei Cachemiss OpenFIGI auf.
+
+V10 verwendet `PORTMAN_V10_DATASERVER_URL` (Standard `http://gotify:8765`). Sein bisheriger lokaler Symbolcache bleibt erhalten; bei Serverausfall werden auch abgelaufene positive Cacheeinträge verwendet. Der bisherige lokale OpenFIGI-Schlüssel wird nicht an den Dataserver übertragen.

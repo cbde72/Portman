@@ -16,7 +16,7 @@ from status_log import send_gotify
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PORTMAN_DATA_DIR", ROOT / "data"))
-SOURCE_FILE = DATA_DIR / "yahoo_initial_prices.json"
+SOURCE_FILE = Path(os.environ.get("PORTMAN_SECURITY_CATALOG", DATA_DIR / "yahoo_initial_prices.json"))
 OUTPUT = DATA_DIR / "fundamentals.json"
 SYMBOL_MAP = DATA_DIR / "provider_symbol_map.json"
 REFRESH_DAYS = 30

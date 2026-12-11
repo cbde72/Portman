@@ -265,7 +265,7 @@
   {% endif %}
 
   {% if fold %}<details class="section-fold" id="fold-opening"{% if fold_open %} open{% endif %}><summary>{% endif %}<h2 id="opening">Eröffnungsbestand erfassen</h2>{% if fold %}</summary>{% endif %}
-  <p>Ein expliziter Startbestand zum Stichtag – keine erfundene Kauf- oder Gegenbuchung. Frühere Historie gilt damit nicht als belegt.</p>
+  <p>Ein expliziter Startbestand zum Stichtag – keine erfundene Kauf- oder Gegenbuchung. Auch 0 Stück ist möglich und bestätigt, dass zu diesem Stichtag keine Anteile im Depot lagen. Frühere Historie gilt damit nicht als belegt.</p>
   <form id="opening-form" method="post" action="{{ url_for('record_opening', account_id=account.account_id) }}">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="opening_id" value="{{ opening.opening_id }}">
@@ -278,7 +278,7 @@
           <option value="">bitte wählen</option>
           {% for value, label in instruments %}<option value="{{ value }}"{% if value == opening.instrument_id %} selected{% endif %}>{{ label }}</option>{% endfor %}
         </select></div>
-      <div class="field"><label for="opening-quantity">Stückzahl</label><input id="opening-quantity" name="quantity" value="{{ opening.quantity }}" inputmode="decimal" required></div>
+      <div class="field"><label for="opening-quantity">Stückzahl</label><input id="opening-quantity" name="quantity" value="{{ opening.quantity }}" inputmode="decimal" required placeholder="auch 0 möglich"></div>
       <div class="field"><label for="opening-acquired">Anschaffungsdatum (optional)</label><input id="opening-acquired" type="date" name="acquired_on" value="{{ opening.acquired_on }}"></div>
       <div class="field"><label for="opening-cost">Anschaffungskosten gesamt (optional)</label><input id="opening-cost" name="acquisition_cost" value="{{ opening.acquisition_cost }}" inputmode="decimal" placeholder="leer = unbekannt"></div>
       <div class="field"><label for="opening-cost-currency">Kostenwährung</label><input id="opening-cost-currency" name="cost_currency" value="{{ opening.cost_currency or 'EUR' }}" maxlength="3"></div>

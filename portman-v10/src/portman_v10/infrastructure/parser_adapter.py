@@ -74,6 +74,8 @@ V10_INFORMATION_HANDLERS = frozenset({("user.comdirect-ertraege", "kosteninforma
                                       ("baader.pdf", "tageskontoauszug"),
                                       # 4.55: Verlustverrechnung/Steuerausgleich – nur Steuerinformation (Geld über den Auszug).
                                       ("baader.pdf", "steuerausgleich"), ("user.ing-wertpapiere", "steuerverrechnung"),
+                                      # Baader B6: Erträgnisaufstellung – Jahressummen laut Bank, nur Abgleich.
+                                      ("baader.pdf", "ertraegnisaufstellung"),
                                       # 4.68: Ex-post-Kostenausweis – reine Information, Kosten stecken in den Buchungen.
                                       ("user.comdirect-ertraege", "kostenreport_jahr"),
                                       ("user.ing-wertpapiere", "kostenaufstellung")})
@@ -141,7 +143,7 @@ V10_ADDITIONAL_HANDLERS = frozenset({
     ("baader.pdf", handler_id) for handler_id in (
         "quartalsaufstellung", "jahresdepotauszug", "dividende", "vorabpauschale",
         "depotuebertrag", "wertpapierabrechnung", "periodenkontoauszug", "tageskontoauszug", "kapitalmassnahme", "steuerausgleich",
-        "zero_depotuebersicht", "kryptoabrechnung",
+        "zero_depotuebersicht", "kryptoabrechnung", "ertraegnisaufstellung",
     )
 }) | frozenset({
     ("user.ing-wertpapiere", handler_id) for handler_id in (
@@ -174,6 +176,28 @@ _TAX_STATE_FIELDS = (
     "stock_balance_before", "stock_balance_after", "other_balance_before", "other_balance_after",
     "creditable_foreign_tax_before", "creditable_foreign_tax_after", "exemption_available_before", "exemption_available_after",
 )
+
+
+# Baader B3: Teilfreistellungssätze für Privatanleger (§ 20 Abs. 1–3 InvStG) je belegter Fondsart (Rohtext des Belegs).
+PARTIAL_EXEMPTION_RATES_BY_FUND_TYPE = {"aktienfonds": Decimal("0.3"), "mischfonds": Decimal("0.15"),
+                                        "immobilienfonds": Decimal("0.6"), "auslands-immobilienfonds": Decimal("0.8")}
+
+
+def _advance_row_details(tax) -> dict:
+    """Baader B3 (Parser 0.52.0): aus den gedruckten Vorabpauschalenzeilen exakt summierte Vorabpauschale vor Teilfreistellung
+    und der Teilfreistellungssatz der belegten Fondsart. Nur Ergänzung fehlender Parserwerte; je Wert die Fundstellen der
+    Zeilen. Unbekannte Fondsart oder fehlende Zeilen ergeben nichts."""
+    details = {}
+    rows = tuple(getattr(tax, "advance_rows", ()) or ())
+    before = [row for row in rows if row.stage == "BEFORE_PARTIAL_EXEMPTION"]
+    if before:
+        details["advance_before_partial_exemption"] = (sum((row.gross for row in before), Decimal(0)),
+                                                       tuple(dict.fromkeys(i for row in before for i in row.evidence_ids)))
+    fund_type = _value(getattr(tax, "fund_type", None))
+    rate = PARTIAL_EXEMPTION_RATES_BY_FUND_TYPE.get(fund_type.strip().casefold()) if isinstance(fund_type, str) else None
+    if rate is not None:
+        details["partial_exemption_rate"] = (rate, tuple(getattr(tax, "fund_type_evidence_ids", ())))
+    return details
 
 
 def _missing_codes(messages: tuple[str, ...]) -> tuple[str, ...]:
@@ -248,6 +272,47 @@ def _handler_support(plugin_id: str, handler_id: str) -> tuple[bool, str | None]
 
 def _value(value: Any) -> Any:
     return None if isinstance(value, MissingValue) else value
+
+
+def _comdirect_interest_tax_values(event, tax) -> dict[str, tuple[Decimal, tuple[str, ...]]]:
+    """Ergänzt belegte Zins-Steuerwerte eines comdirect-Finanzreports, wenn der Parser sie getrennt liefert.
+
+    Bemessungsgrundlage ist der ausgewiesene Bruttozins, sofern der Parser-Steuerbetrag damit übereinstimmt. Die
+    abgeführte Steuer wird nur aus den einzeln ausgewiesenen Steuerarten übernommen, wenn deren Summe exakt der
+    Differenz zwischen Bruttozins und einzelner Zinsgutschrift entspricht.
+    """
+    if event.kind != "CASH_BOOKING":
+        return {}
+    movements = tuple(event.cash_movements)
+    if (len(movements) != 1 or getattr(movements[0].movement_type, "value", movements[0].movement_type) != "INTEREST_CREDIT"):
+        return {}
+    currency = _value(tax.currency)
+    gross = _value(getattr(tax, "gross_income", None))
+    taxable = _value(getattr(tax, "taxable_amount", None))
+    net = _value(movements[0].amount)
+    if (currency != "EUR" or not all(isinstance(value, Decimal) for value in (gross, taxable, net))
+            or gross != taxable or gross < net):
+        return {}
+
+    result = {"assessment_basis": (gross, tuple(getattr(tax, "gross_income_evidence_ids", ())
+                                                 or getattr(tax, "taxable_amount_evidence_ids", ())
+                                                 or tax.evidence_ids))}
+    tax_components = tuple(tax.components)
+    if not tax_components:
+        return result
+    tax_amounts = []
+    tax_evidence = []
+    for component in tax_components:
+        amount = _value(component.amount)
+        if not isinstance(amount, Decimal) or component.currency != currency:
+            return result
+        tax_amounts.append(amount)
+        tax_evidence.extend(component.evidence_ids)
+    withheld = gross - net
+    if withheld == sum(tax_amounts, Decimal("0")):
+        evidence = tax_evidence or tuple(getattr(tax, "evidence_ids", ())) or tuple(movements[0].evidence_ids)
+        result["actually_withheld_tax"] = (withheld, tuple(dict.fromkeys(evidence)))
+    return result
 
 
 # Parser-Kontoart → passende V10-Unterart für Kontovorschläge historischer Finanzreportabschnitte.
@@ -726,6 +791,11 @@ class PortmanParserAdapter:
             candidate_items.append(self._loss_offset_item(statement, result, detection, document_id, name, preparation_version,
                                                           evidence_by_id))
 
+        # Baader B6: Jahressummen laut Bank als Informationskandidat (Übernahme speichert sie, keine Buchung).
+        for statement in getattr(result, "annual_tax_statements", ()):
+            candidate_items.append(self._annual_tax_item(statement, result, detection, document_id, name, preparation_version,
+                                                         evidence_by_id))
+
         # Parserauftrag 4.68: Ex-post-Kostenausweis als Informationskandidat (Übernahme speichert ihn, keine Buchung).
         for report in getattr(result, "cost_reports", ()):
             candidate_items.append(self._cost_report_item(report, result, detection, document_id, name, preparation_version,
@@ -1193,6 +1263,30 @@ class PortmanParserAdapter:
             references=((LOSS_OFFSET_REFERENCE, statement_payload(statement, account_id, depot_account_id)),),
             source_evidence=tuple(PreviewEvidence(item.evidence_id, item.page_number, item.field, item.excerpt, item.source_ref)
                                   for evidence_id in evidence_ids if (item := evidence_by_id.get(evidence_id)) is not None),
+            review_status="information", parser_package_version=self.package_version, parser_api_version=self.api_version,
+            extraction_preparation_version=preparation_version)
+
+    def _annual_tax_item(self, statement, result, detection, document_id, name, preparation_version, evidence_by_id):
+        """Baader B6: Informationskandidat mit den Jahressummen laut Bank (keine Buchung). Depot nur bei eindeutiger
+        Zuordnung über die belegte Depotnummer."""
+        from portman_v10.infrastructure.annual_tax import ANNUAL_TAX_REFERENCE, statement_payload
+
+        depot_number = None if isinstance(statement.depot_number, MissingValue) else statement.depot_number
+        matches = self.store.match_account_identifier("depot_number", None, depot_number) if depot_number else ()
+        depot_account_id = matches[0] if len(matches) == 1 else None
+        evidence_ids = tuple(dict.fromkeys((*statement.evidence_ids, *(i for value in statement.values for i in value.evidence_ids))))
+        missing = () if depot_account_id else ("Depot nicht eindeutig zugeordnet",)
+        return PreviewItem(
+            candidate_id=f"{document_id}:annual-tax:{statement.statement_id}", kind="ANNUAL_TAX_STATEMENT", disposition="unclassified",
+            account_ids=(depot_account_id,) if depot_account_id else (), instrument_ids=(), amounts=(),
+            effective_dates=(statement.period_end,), description=f"Jahressummen laut Bank {statement.tax_year}",
+            document_id=document_id, document_name=name, document_type=detection.document_type,
+            plugin_id=result.plugin_id, plugin_version=result.plugin_version, handler_id=result.handler_id,
+            parser_schema_version=result.schema_version, suggested_kind="information",
+            references=((ANNUAL_TAX_REFERENCE, statement_payload(statement, depot_account_id)),),
+            source_evidence=tuple(PreviewEvidence(item.evidence_id, item.page_number, item.field, item.excerpt, item.source_ref)
+                                  for evidence_id in evidence_ids if (item := evidence_by_id.get(evidence_id)) is not None),
+            missing_fields=missing, missing_codes=_missing_codes(missing),
             review_status="information", parser_package_version=self.package_version, parser_api_version=self.api_version,
             extraction_preparation_version=preparation_version)
 
@@ -1680,15 +1774,24 @@ class PortmanParserAdapter:
             tax_account_id = tax_identifiers[0] if tax_identifiers and len(set(tax_identifiers)) == 1 else None
             tax_accrual_date = _value(tax.accrual_date)
             tax_as_of = tax_accrual_date if isinstance(tax_accrual_date, date) else None
+            finanzreport_tax_values = (_comdirect_interest_tax_values(event, tax)
+                                       if (detection.plugin_id, detection.handler_id) == ("comdirect.finanzreport", "finanzreport") else {})
             for component in tax.components:
                 components.append(PreviewComponent("tax", component.kind, _exact(component.amount), component.currency, "explanatory", False,
                                                    source_evidence_ids=tuple(component.evidence_ids)))
             # 4.47: anrechenbare ausländische Quellensteuer (Parser ab 0.26.0) als Steuerdetail, nie als Zahlung.
             # V10-216: Teilfreistellungssatz als Anteil (0.3 = 30 %) ohne Währung; nie summiert (_TAX_RATE_KINDS).
-            for field_name in ("assessment_basis", "advance_before_partial_exemption", "taxable_amount", "stated_tax_liability", "actually_withheld_tax", "distributions", "exemption_order_used", "loss_offset_used", "gross_income", "creditable_foreign_tax", "partial_exemption_rate", "taxable_basis", "start_value", "end_value"):
+            # Baader B7 (Parser 0.52.0): Leistung aus dem steuerlichen Einlagekonto als eigenes Steuerdetail.
+            derived_details = _advance_row_details(tax)
+            for field_name in ("assessment_basis", "advance_before_partial_exemption", "taxable_amount", "stated_tax_liability", "actually_withheld_tax", "distributions", "exemption_order_used", "loss_offset_used", "gross_income", "creditable_foreign_tax", "partial_exemption_rate", "taxable_basis", "start_value", "end_value", "capital_repayment"):
                 if not hasattr(tax, field_name):
                     continue  # älterer Parser ohne dieses Feld
                 value = _value(getattr(tax, field_name))
+                if value is None and field_name in derived_details:
+                    value, derived_evidence = derived_details[field_name]
+                    components.append(PreviewComponent("tax_detail", field_name, _exact(value), None if field_name == "partial_exemption_rate" else tax.currency,
+                                                       "explanatory", False, tax.tax_event_id, tax.tax_year, tax_account_id, derived_evidence, tax_as_of))
+                    continue
                 evidence_attribute = f"{field_name}_evidence_ids"
                 has_field_evidence = hasattr(tax, evidence_attribute)
                 field_evidence_ids = tuple(getattr(tax, evidence_attribute, ()))
@@ -1698,6 +1801,10 @@ class PortmanParserAdapter:
                     field_evidence_ids += tuple(getattr(tax, "accrual_date_evidence_ids", ()))
                 if not has_field_evidence and not field_evidence_ids:
                     field_evidence_ids = tuple(tax.evidence_ids)
+                inferred = finanzreport_tax_values.get(field_name)
+                if value is None and inferred is not None:
+                    value, inferred_evidence_ids = inferred
+                    field_evidence_ids = tuple(inferred_evidence_ids)
                 currency = None if field_name == "partial_exemption_rate" else tax.currency
                 components.append(PreviewComponent("tax_detail", field_name, _exact(value), currency, "explanatory", False,
                                                    tax.tax_event_id, tax.tax_year, tax_account_id, field_evidence_ids, tax_as_of))

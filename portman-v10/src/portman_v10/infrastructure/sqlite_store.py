@@ -70,6 +70,38 @@ def _tax_total_rows(bucket) -> tuple:
     return tuple(rows)
 
 
+def _infer_preview_exemption_zero(item):
+    """Übernimmt den belegten Verbrauch von 0 EUR in Einzelbelegwerte, wenn volle Steuerlast ihn nachweist."""
+    from portman_v10.application.contracts import TaxComponentValue
+    from portman_v10.application.tax_analysis import infer_zero_exemption_if_full_tax
+
+    values = tuple(TaxComponentValue(
+        "tax" if component.category == "tax" else "other", component.kind, component.currency, component.amount)
+        for component in item.components if component.category in {"tax", "tax_detail"})
+    inferred = infer_zero_exemption_if_full_tax(values)
+    if not any(value.component_type == "other" and value.subtype == "exemption_order_used"
+               and value.amount is not None and value.amount.text == "0" and value.derived for value in inferred):
+        return item
+    usages = [component for component in item.components
+              if component.category == "tax_detail" and component.kind == "exemption_order_used"]
+    if not usages or all(component.amount is not None for component in usages):
+        return item
+    evidence = tuple(dict.fromkeys(
+        evidence_id
+        for component in item.components
+        if (component.category == "tax" and component.kind in {"CAPITAL_GAINS_TAX", "SOLIDARITY_SURCHARGE"}
+                or component.category == "tax_detail" and component.kind in {"assessment_basis", "taxable_amount"})
+        for evidence_id in component.source_evidence_ids))
+    from dataclasses import replace
+
+    components = tuple(
+        replace(component, amount=ExactValue("0"),
+                source_evidence_ids=tuple(dict.fromkeys((*component.source_evidence_ids, *evidence))))
+        if component.category == "tax_detail" and component.kind == "exemption_order_used" and component.amount is None
+        else component for component in item.components)
+    return replace(item, components=components)
+
+
 def _financial_component_type(item, component) -> str | None:
     if component.category in {"fee", "tax"}:
         return component.category
@@ -2113,6 +2145,9 @@ class SQLiteStore:
             # Parserauftrag 4.55: Verlustverrechnung bzw. Jahresstand laut Bank atomar mit der Übernahme speichern.
             from portman_v10.infrastructure.loss_offsets import record_loss_offsets
             record_loss_offsets(connection, command.import_id, preview.items)
+            # Baader B6: Jahressummen laut Bank (Erträgnisaufstellung) atomar mit der Übernahme speichern.
+            from portman_v10.infrastructure.annual_tax import record_annual_tax_statements
+            record_annual_tax_statements(connection, command.import_id, preview.items)
             # Parserauftrag 4.68: Ex-post-Kostenausweis atomar mit der Übernahme speichern (reine Information).
             from portman_v10.infrastructure.cost_reports import record_cost_reports
             record_cost_reports(connection, command.import_id, preview.items)
@@ -2293,6 +2328,19 @@ class SQLiteStore:
         finally:
             connection.close()
 
+    def list_annual_tax_statements(self, tax_year: int, tax_subject_id: str | None = None):
+        """Baader B6: Jahressummen laut Bank eines Steuerjahres (nur übernommene Importe), optional je Steuerbezug."""
+        from portman_v10.infrastructure.annual_tax import list_annual_tax_statements
+        connection = self.connect()
+        try:
+            account_ids = None
+            if tax_subject_id is not None:
+                account_ids = tuple(row[0] for row in connection.execute(
+                    "SELECT account_id FROM tax_subject_accounts WHERE tax_subject_id=?", (tax_subject_id,)))
+            return list_annual_tax_statements(connection, int(tax_year), account_ids)
+        finally:
+            connection.close()
+
     def list_loss_offsets(self, tax_year: int):
         """Parserauftrag 4.55: Verlustverrechnungen und Jahresstände laut Bank eines Steuerjahres (nur übernommene Importe)."""
         from portman_v10.infrastructure.loss_offsets import list_loss_offsets
@@ -2380,8 +2428,9 @@ class SQLiteStore:
         if not taxes:
             return
         event_ids = [row[0] for row in connection.execute(
-            "SELECT DISTINCT event_id FROM import_contributions WHERE import_id=? AND document_id=? AND field_name='evidence' "
-            "AND value_text LIKE ?", (import_id, document_id, f'%"{item.candidate_id}"%'))]
+            "SELECT DISTINCT event_id FROM import_contributions WHERE import_id=? AND document_id=? "
+            "AND ((field_name='evidence' AND value_text LIKE ?) OR (field_name='event' AND value_text LIKE ?))",
+            (import_id, document_id, f'%"{item.candidate_id}"%', f'%"candidate_id": "{item.candidate_id}"%'))]
         for event_id in event_ids:
             for kind, components in taxes.items():
                 if any(component.amount is None or not component.currency for component in components):
@@ -2528,6 +2577,7 @@ class SQLiteStore:
             touched = set()
             booked_assets = set()
             for item in items:
+                item = _infer_preview_exemption_zero(item)
                 self._reparse_add_tax_components(connection, import_id, document_id, item, now, bump, touched)
                 self._reparse_add_printed_settlement(connection, import_id, document_id, item, now, bump, touched)
                 self._reparse_add_printed_price(connection, import_id, document_id, item, now, bump, touched)
@@ -2544,14 +2594,16 @@ class SQLiteStore:
                 details = [component for component in item.components if component.category == "tax_detail"]
                 if details:
                     event_ids = [row[0] for row in connection.execute(
-                        "SELECT DISTINCT event_id FROM import_contributions WHERE import_id=? AND document_id=? AND field_name='evidence' "
-                        "AND value_text LIKE ?", (import_id, document_id, f'%"{item.candidate_id}"%'))]
+                        "SELECT DISTINCT event_id FROM import_contributions WHERE import_id=? AND document_id=? "
+                        "AND ((field_name='evidence' AND value_text LIKE ?) OR (field_name='event' AND value_text LIKE ?))",
+                        (import_id, document_id, f'%"{item.candidate_id}"%',
+                         f'%"candidate_id": "{item.candidate_id}"%'))]
                     for event_id in event_ids:
                         for component in details:
                             if component.amount is None:
                                 continue
                             stored = connection.execute(
-                                "SELECT component_id,amount_decimal,currency FROM event_components WHERE event_id=? AND component_type='other' "
+                                "SELECT component_id,amount_decimal,currency,source_evidence_ids_json FROM event_components WHERE event_id=? AND component_type='other' "
                                 "AND component_subtype=?", (event_id, component.kind)).fetchall()
                             amount = canonical_decimal(component.amount.text)
                             if not stored:
@@ -2561,10 +2613,23 @@ class SQLiteStore:
                                     "VALUES(?,?,'other',?,?,?,?)", (component_id, event_id, amount, component.currency, component.kind,
                                                                     json.dumps(component.source_evidence_ids)))
                                 connection.execute(
-                                    "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) "
-                                    "VALUES(?,?,?,?,'import','event',?,'create',?,?)",
-                                    (uuid4().hex, import_id, event_id, document_id, f"component:{component_id}", f"{amount}|{component.currency}", now))
+                                    "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at,source_evidence_ids_json) "
+                                    "VALUES(?,?,?,?,'import','event',?,'create',?,?,?)",
+                                    (uuid4().hex, import_id, event_id, document_id, f"component:{component_id}", f"{amount}|{component.currency}", now,
+                                     json.dumps(component.source_evidence_ids)))
                                 bump("Steuerdetails ergänzt"); touched.add(event_id)
+                            elif len(stored) == 1 and stored[0]["amount_decimal"] == amount:
+                                previous_evidence = tuple(json.loads(stored[0]["source_evidence_ids_json"]))
+                                evidence = tuple(dict.fromkeys((*previous_evidence, *component.source_evidence_ids)))
+                                if evidence != previous_evidence:
+                                    evidence_json = json.dumps(evidence)
+                                    connection.execute("UPDATE event_components SET source_evidence_ids_json=? WHERE component_id=?",
+                                                       (evidence_json, stored[0]["component_id"]))
+                                    connection.execute(
+                                        "UPDATE import_contributions SET source_evidence_ids_json=? WHERE import_id=? AND event_id=? "
+                                        "AND document_id=? AND field_name=?",
+                                        (evidence_json, import_id, event_id, document_id, f"component:{stored[0]['component_id']}"))
+                                    bump("Steuerbelegstellen ergänzt"); touched.add(event_id)
                             elif len(stored) == 1 and stored[0]["amount_decimal"] is None:
                                 connection.execute("UPDATE event_components SET amount_decimal=?,currency=?,source_evidence_ids_json=? WHERE component_id=?",
                                                    (amount, component.currency, json.dumps(component.source_evidence_ids), stored[0]["component_id"]))
@@ -2653,6 +2718,15 @@ class SQLiteStore:
             added_wkns = self._record_instrument_wkns(connection, import_id, tuple(items), now, document_id)
             if added_wkns:
                 bump("WKN aus Beleg nachgetragen", added_wkns)
+            # Deka D1 (11.12.2026): Jahressummen laut Bank, die ein neuerer Parser in einem bereits übernommenen Beleg findet
+            # (z. B. eingebettete Steuerbescheinigung im Jahresdepotauszug); idempotent über Import und Vorgang.
+            from portman_v10.infrastructure.annual_tax import record_annual_tax_statements
+            annual_before = connection.execute("SELECT count(*) FROM annual_tax_statements").fetchone()[0]
+            record_annual_tax_statements(connection, import_id, tuple(items))
+            added_annual = connection.execute("SELECT count(*) FROM annual_tax_statements").fetchone()[0] - annual_before
+            if added_annual:
+                bump("Jahressummen laut Bank nachgetragen", added_annual)
+                added_wkns += added_annual  # Metadatenrevision erhöhen, auch wenn keine Buchung berührt wurde
             report_prices = self._reparse_fill_report_price(connection, document_id, items)
             if report_prices:
                 bump("Kurs im Depotstand nachgetragen", report_prices)
@@ -2780,6 +2854,7 @@ class SQLiteStore:
 
     def _persist_tax_consumption(self, connection, items, import_id):
         for item in items:
+            item = _infer_preview_exemption_zero(item)
             if not item.document_id:
                 continue
             source_documents = tuple(value for value in item.document_id.split("|") if value)
@@ -5703,6 +5778,8 @@ class SQLiteStore:
         from portman_v10.application.contracts import (
             AdvanceTaxEntry, TaxComponentValue, TaxMonthTotal, TaxNoticeEntry, TaxYearOverview, TaxYearStateEntry,
         )
+        from portman_v10.application.tax_analysis import (infer_zero_exemption_for_advance, infer_zero_exemption_if_full_tax,
+                                                          taxable_gross_components)
 
         if not 1900 <= tax_year <= 2100 or not 1 <= limit <= 2000:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ungültiges Steuerjahr oder ungültige Grenze")
@@ -5736,8 +5813,13 @@ class SQLiteStore:
 
             notices = []
             for row, components in events:
+                # Gemeinsame, bankenunabhängige Ableitung für beide Steueransichten: im Beleg gespeicherte NULL-Werte
+                # bleiben erhalten; nur die gelieferte Jahresansicht erhält 0, wenn KapESt und Soli zur vollen Basis passen.
+                components = infer_zero_exemption_if_full_tax(components)
                 month = int(row["tax_day"][5:7])
-                for value in components:
+                # Baader B7: Summen „Ertrag brutto“ ohne Leistung aus dem steuerlichen Einlagekonto; die Einzelmitteilung
+                # zeigt weiter den belegten Bruttobetrag.
+                for value in taxable_gross_components(components):
                     if value.subtype in _TAX_RATE_KINDS:
                         continue
                     add((value.component_type, value.subtype, value.currency), value.amount.text if value.amount else None, month)
@@ -5761,11 +5843,11 @@ class SQLiteStore:
                     "SELECT notice_id,instrument_id,depot_account_id,accrual_date,document_id,components_json FROM instrument_tax_notices "
                     "WHERE tax_year=?" + advance_clause + " ORDER BY accrual_date,notice_id", advance_params):
                 values = []
-                for item in json.loads(row["components_json"]):
+                for item in infer_zero_exemption_for_advance(json.loads(row["components_json"])):
                     component_type = "advance_tax" if item.get("category") == "tax" else "advance_detail"
                     amount = item.get("amount")
                     values.append(TaxComponentValue(component_type, item.get("kind"), item.get("currency"),
-                                                    ExactValue(amount) if amount is not None else None))
+                                                    ExactValue(amount) if amount is not None else None, bool(item.get("derived"))))
                     if item.get("kind") in _TAX_RATE_KINDS:
                         continue
                     add((component_type, item.get("kind"), item.get("currency")), amount,
@@ -5848,6 +5930,8 @@ class SQLiteStore:
         steht er unter „mehrere“, ohne Wertpapier unter „ohne“ – nie geschätzt aufgeteilt. Vorabpauschalen zählen beim
         Wertpapier ihrer Steuerinformation. Summen exakt, fehlende Werte unbekannt (nie 0)."""
         from portman_v10.application.contracts import TaxByInstrument, TaxInstrumentRow
+        from portman_v10.application.tax_analysis import (infer_zero_exemption_for_advance, infer_zero_exemption_if_full_tax,
+                                                          taxable_gross_components)
 
         if not 1900 <= tax_year <= 2100:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ungültiges Steuerjahr")
@@ -5881,7 +5965,7 @@ class SQLiteStore:
                 group_key = (("instrument", instruments[0]) if len(instruments) == 1
                              else ("multiple", None) if instruments else ("none", None))
                 counts.setdefault(group_key, [0, 0])[0] += 1
-                for value in components:
+                for value in taxable_gross_components(infer_zero_exemption_if_full_tax(components)):
                     if value.subtype in _TAX_RATE_KINDS:
                         continue
                     add(group_key, (value.component_type, value.subtype, value.currency), value.amount.text if value.amount else None)
@@ -5895,7 +5979,7 @@ class SQLiteStore:
                 group_key = ("instrument", row["instrument_id"])
                 counts.setdefault(group_key, [0, 0])[1] += 1
                 buckets.setdefault(group_key, {})
-                for item in json.loads(row["components_json"]):
+                for item in infer_zero_exemption_for_advance(json.loads(row["components_json"])):
                     if item.get("kind") in _TAX_RATE_KINDS:
                         continue
                     component_type = "advance_tax" if item.get("category") == "tax" else "advance_detail"
@@ -7625,8 +7709,71 @@ class SQLiteStore:
                         used = None
                         completeness = "incomplete"
                 source_as_of = max(filter(None, (source_as_of, bank_as_of)))
+
+            # Wenn alle Einzelmitteilungen ihren Freistellungsverbrauch belegen (einschließlich der
+            # bankenübergreifend erkannten 0 EUR bei voller Steuerlast), ist deren Summe die Kachelgrundlage.
+            # So wird ein kumulierter Bankstand nicht zu einem Einzelverbrauch umgedeutet; er bleibt separat
+            # als „Verfügbar laut Bank“ sichtbar. Unvollständige Einzelwerte fallen auf die bisherige Quellenkette zurück.
+            if account_ids:
+                from portman_v10.application.tax_analysis import infer_zero_exemption_if_full_tax
+
+                detail_values = []
+                detail_dates = []
+                detail_count = 0
+                detail_incomplete = False
+                for event, components in self._tax_year_events(connection, tax_year, account_ids):
+                    components = infer_zero_exemption_if_full_tax(components)
+                    for component in components:
+                        if component.component_type != "other" or component.subtype != "exemption_order_used":
+                            continue
+                        detail_count += 1
+                        if component.amount is None or (component.currency or "EUR") != "EUR":
+                            detail_incomplete = True
+                            continue
+                        detail_values.append(component.amount.text)
+                        detail_dates.append(date.fromisoformat(event["tax_day"]))
+                advance_rows = connection.execute(
+                    "SELECT accrual_date,components_json FROM instrument_tax_notices WHERE tax_year=? AND depot_account_id IN ("
+                    + ",".join("?" for _ in account_ids) + ")", (tax_year, *account_ids)).fetchall()
+                from portman_v10.application.tax_analysis import infer_zero_exemption_for_advance
+
+                for advance_row in advance_rows:
+                    for component in infer_zero_exemption_for_advance(json.loads(advance_row["components_json"])):
+                        if component.get("category") != "tax_detail" or component.get("kind") != "exemption_order_used":
+                            continue
+                        detail_count += 1
+                        amount, currency = component.get("amount"), component.get("currency")
+                        if amount is None or (currency or "EUR") != "EUR":
+                            detail_incomplete = True
+                            continue
+                        detail_values.append(amount)
+                        if advance_row["accrual_date"]:
+                            detail_dates.append(date.fromisoformat(advance_row["accrual_date"]))
+                if detail_count and not detail_incomplete:
+                    used = ExactValue(sum_decimal_text(detail_values or ["0"]))
+                    available = None
+                    if order is not None:
+                        difference = sum_decimal_text((order.amount.text, "-" + used.text.lstrip("-")))
+                        if used.text.startswith("-"):
+                            difference = sum_decimal_text((order.amount.text, used.text.lstrip("-")))
+                        if not difference.startswith("-"):
+                            available = ExactValue(difference)
+                            completeness = "complete"
+                        else:
+                            completeness = "incomplete"
+                    else:
+                        completeness = "complete"
+                    if detail_dates:
+                        source_as_of = max(filter(None, (source_as_of, max(detail_dates))))
+            # Baader B5: Ein ganzjähriger Auftrag über 0 € lässt keine Freistellung zu. Fehlt ein belegter Verbrauch, ist er 0 und
+            # nichts verfügbar – als abgeleitet gekennzeichnet. Ein belegter Verbrauch > 0 bleibt stehen (dann „unvollständig“).
+            from portman_v10.application.tax_analysis import zero_order_covers_year
+
+            derived = False
+            if used is None and zero_order_covers_year(order, tax_year, as_of):
+                used, available, completeness, derived = ExactValue("0"), ExactValue("0"), "complete", True
             return TaxSummary(tax_subject_id, tax_year, order, tuple(consumptions), used, available,
-                             source_as_of, completeness, revision, bank_available, bank_as_of, bank_document)
+                             source_as_of, completeness, revision, bank_available, bank_as_of, bank_document, derived)
         finally:
             connection.close()
 
@@ -9279,6 +9426,30 @@ class SQLiteStore:
             row = connection.execute("SELECT * FROM instruments WHERE instrument_id=?", (instrument_id,)).fetchone()
             return self._instrument_from_row(connection, row)
 
+    def get_factsheet_cache(self, isins):
+        """Liefert gespeicherte Factsheet-Werte; reine Cache-Metadaten ändern keine Instrumentrevision."""
+        values = tuple(dict.fromkeys(value for value in isins if value))
+        if not values:
+            return {}
+        connection = self.connect()
+        try:
+            marks = ",".join("?" for _ in values)
+            rows = connection.execute(f"SELECT * FROM instrument_factsheet_cache WHERE isin IN ({marks})", values).fetchall()
+            return {row["isin"]: dict(row) for row in rows}
+        finally:
+            connection.close()
+
+    def save_factsheet_cache(self, value):
+        """Speichert genau die API-Antworten pro ISIN, getrennt von manuell gepflegter TER."""
+        with self.transaction() as connection:
+            connection.execute("""INSERT INTO instrument_factsheet_cache
+                (isin,ter_text,ter_percent_decimal,distribution_text,distribution_kind,as_of,source,fetched_at,http_status)
+                VALUES (:isin,:ter_text,:ter_percent_decimal,:distribution_text,:distribution_kind,:as_of,:source,:fetched_at,:http_status)
+                ON CONFLICT(isin) DO UPDATE SET ter_text=excluded.ter_text,ter_percent_decimal=excluded.ter_percent_decimal,
+                distribution_text=excluded.distribution_text,distribution_kind=excluded.distribution_kind,as_of=excluded.as_of,
+                source=excluded.source,fetched_at=excluded.fetched_at,http_status=excluded.http_status""", value)
+        return value
+
     def get_depot_development(self, account_id: str, as_of: date):
         """V10-180: Entwicklung eines Depots je Kalenderjahr und Währung bis zum Stichtag.
 
@@ -9714,7 +9885,8 @@ class SQLiteStore:
 
     def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = (), *,
                            include_history: bool = True, include_closed: bool = True,
-                           include_costs: bool = True, include_market_data: bool = True) -> DepotHoldings:
+                           include_costs: bool = True, include_market_data: bool = True,
+                           repair_index: bool = True, include_evidence: bool = True) -> DepotHoldings:
         """Liefert den letzten Bankbestand je Depot/Instrument und dessen Fortschreibung aus dem Index.
 
         include_closed=False lässt Positionen mit bekanntem Bestand 0 am Stichtag weg (vollständig ausgebucht, auch wenn
@@ -9726,8 +9898,10 @@ class SQLiteStore:
 
         include_costs=False lässt FIFO-Einstand, berechnete Wertentwicklung und Belegeinstand leer (unbekannt); nur für
         interne Aufrufer, die allein Stück, Report und Kurs lesen (Monatsrendite), weil die FIFO-Rechnung je Position
-        den Großteil der übrigen Zeit kostet."""
-        self.repair_stale_balance_index()
+        den Großteil der übrigen Zeit kostet. include_evidence=False lässt Reportbelegevidenz aus, wenn sie nicht
+        angezeigt oder ausgewertet wird. repair_index=False ist nur nach einer vorherigen Indexprüfung zulässig."""
+        if repair_index:
+            self.repair_stale_balance_index()
         connection = self.connect()
         try:
             connection.execute("BEGIN")
@@ -9893,14 +10067,14 @@ class SQLiteStore:
                 entry_source = "reported" if reported_entry_price is not None else "calculated" if entry_price is not None else None
                 entry_currency = (report["entry_price_currency"] or report["purchase_value_currency"]) if entry_price is not None else None
                 entry_basis_quantity = entry_document_id = None
-                if not report_conflict and not report["is_export"]:
+                if include_costs and not report_conflict and not report["is_export"]:
                     # Nutzerentscheidung 28. November 2026: Einstand aus dem CSV-Export desselben Stichtags, bezogen auf
                     # dessen eigene Stückzahl (der Export kann vor den Bewegungen des Tages gezogen sein).
                     export = self._same_day_export_entry(connection, account_id, instrument_id, report["as_of"])
                     if export is not None:
                         entry_price, entry_currency, entry_source, entry_basis_quantity, entry_document_id = export
                 entry_basis_date = None
-                if not report_conflict and not report["is_export"] and entry_price is None:
+                if include_costs and not report_conflict and not report["is_export"] and entry_price is None:
                     export_day, export = self._previous_export_entry(connection, account_id, instrument_id, report["as_of"],
                                                                      report_quantity)
                     if export is not None:
@@ -9918,19 +10092,22 @@ class SQLiteStore:
                         connection, account_id, instrument_id, basis_day, basis_quantity, reuse)
                     if document_entry_price is not None and document_entry_currency == entry_currency:
                         entry_difference = entry_price - document_entry_price
-                evidence_rows = connection.execute(
-                        "SELECT financial_evidence_json,financial_evidence_ids_json FROM depot_report_positions WHERE report_id=? AND instrument_id=?",
-                        (report["report_id"], instrument_id),
-                    ).fetchall()
-                financial_evidence = tuple(FieldEvidence(
-                    entry["field_name"], tuple(PreviewEvidence(**raw_evidence) for raw_evidence in entry.get("evidence", ()))
-                ) for evidence_row in evidence_rows for entry in json.loads(evidence_row["financial_evidence_json"]))
-                financial_evidence_ids = tuple(dict.fromkeys((
-                    *(evidence_id for evidence_row in evidence_rows
-                      for evidence_id in json.loads(evidence_row["financial_evidence_ids_json"])),
-                    *(evidence.evidence_id for field_evidence in financial_evidence
-                      for evidence in field_evidence.evidence),
-                )))
+                if include_evidence:
+                    evidence_rows = connection.execute(
+                            "SELECT financial_evidence_json,financial_evidence_ids_json FROM depot_report_positions WHERE report_id=? AND instrument_id=?",
+                            (report["report_id"], instrument_id),
+                        ).fetchall()
+                    financial_evidence = tuple(FieldEvidence(
+                        entry["field_name"], tuple(PreviewEvidence(**raw_evidence) for raw_evidence in entry.get("evidence", ()))
+                    ) for evidence_row in evidence_rows for entry in json.loads(evidence_row["financial_evidence_json"]))
+                    financial_evidence_ids = tuple(dict.fromkeys((
+                        *(evidence_id for evidence_row in evidence_rows
+                          for evidence_id in json.loads(evidence_row["financial_evidence_ids_json"])),
+                        *(evidence.evidence_id for field_evidence in financial_evidence
+                          for evidence in field_evidence.evidence),
+                    )))
+                else:
+                    financial_evidence = financial_evidence_ids = ()
                 if report_conflict:
                     report_quantity = projected = None
                     status = "conflict"
@@ -11041,6 +11218,24 @@ class SQLiteStore:
         Anteil, Gründe). Kurse wie die Performance-Brücke (letzter belegter Kurs am/vor dem Stichtag, D5)."""
         reasons: list[str] = []
         overviews = {} if overviews is None else overviews
+        euro_rates: dict[tuple[str, date], RationalAmount | None] = {}
+
+        def in_currency(amount: RationalAmount, source: str, day: date) -> RationalAmount | None:
+            """11.12.2026: Kurs bzw. Ausschüttung in Fremdwährung mit dem EZB-Referenzkurs (EUR je Fremdwährung) des Tages
+            in die Rechenwährung umrechnen – höchstens 7 Tage zurück (Wochenende, Feiertage); sonst unbekannt."""
+            if source == currency:
+                return amount
+            if currency != "EUR":
+                return None
+            key = (source, day)
+            if key not in euro_rates:
+                found = connection.execute(
+                    "SELECT rate_decimal FROM exchange_rates WHERE base_currency='EUR' AND quote_currency=? AND as_of<=? "
+                    "AND as_of>=? AND completeness<>'unknown' ORDER BY as_of DESC, source LIMIT 1",
+                    (source, day.isoformat(), (day - timedelta(days=7)).isoformat())).fetchone()
+                euro_rates[key] = RationalAmount.from_decimal(found[0]) if found and found[0] is not None else None
+            rate = euro_rates[key]
+            return amount / rate if rate is not None and RationalAmount(0) < rate else None
 
         def holding(day: date):
             # 30.11.2026: Stückbestand direkt aus dem Bestandsindex in derselben Verbindung (wie get_overview: letzte
@@ -11056,6 +11251,19 @@ class SQLiteStore:
             return overviews[key]
 
         year_end = until or date(year, 12, 31)  # V10-220: Prognose bis zum Stichtag
+        split_steps = self.instrument_split_steps(instrument_id)
+
+        def split_factor(after: date) -> RationalAmount | None:
+            """11.12.2026: gebuchte Splits nach ``after`` bis zum Jahresende (neue ÷ alte Stücke). Kurse und Ausschüttungen je
+            Stück vor einem Split gelten für die damals gehandelten Stücke und werden auf die Stücke am Jahresende umgerechnet."""
+            factor = RationalAmount(1)
+            for step_day, ratio in split_steps:
+                if after < step_day <= year_end:
+                    if ratio is None:
+                        return None
+                    factor = factor * RationalAmount.from_decimal(format(ratio, "f"))
+            return factor
+
         line = holding(year_end)
         units = RationalAmount.from_decimal(line.value.text) if line is not None and line.value is not None else None
         if units is None:
@@ -11064,8 +11272,14 @@ class SQLiteStore:
         for row in connection.execute(
                 "SELECT l.original_quantity_decimal,COALESCE(l.acquired_on,p.effective_date,o.effective_date) AS basis_date "
                 "FROM acquisition_lots l LEFT JOIN positions p ON p.position_id=l.origin_position_id "
-                "LEFT JOIN opening_entries o ON o.lot_id=l.lot_id WHERE l.account_id=? AND l.instrument_id=?",
-                (depot_id, instrument_id)):
+                "LEFT JOIN opening_entries o ON o.lot_id=l.lot_id WHERE l.account_id=? AND l.instrument_id=? "
+                # 11.12.2026: nur Tranchen, die am Jahresende bestehen – entstanden bis dahin (eine Split-Tranche trägt das
+                # ursprüngliche Anschaffungsdatum, entsteht aber erst am Splittag) und nicht bis dahin durch eine
+                # Kapitalmaßnahme ersetzt (sonst zählten alte und neue Tranche doppelt).
+                "AND COALESCE(p.effective_date,o.effective_date,l.acquired_on)<=? "
+                "AND NOT EXISTS (SELECT 1 FROM corporate_action_lot_sources s JOIN events e ON e.event_id=s.event_id "
+                "WHERE s.lot_id=l.lot_id AND e.booking_date<=?)",
+                (depot_id, instrument_id, year_end.isoformat(), year_end.isoformat())):
             if row["basis_date"] is None:
                 undated = True
             elif row["basis_date"][:4] == str(year):
@@ -11075,8 +11289,23 @@ class SQLiteStore:
         points = []
         for day in (date(year - 1, 12, 31), year_end):
             price = prices.at(instrument_id, day)
-            if price is None or price.currency != currency:
-                reasons.append(f"Kurs zum {day.isoformat()} unbekannt" + (" (andere Währung)" if price is not None else ""))
+            if price is not None and price.currency != currency:
+                converted = in_currency(price.price, price.currency, price.day)
+                if converted is None:
+                    reasons.append(f"Kurs zum {day.isoformat()} in {price.currency}: EZB-Kurs vom {price.day.isoformat()} fehlt")
+                    points.append(None)
+                    continue
+                price = replace(price, price=converted, currency=currency)
+            if price is not None:
+                factor = split_factor(price.day)
+                if factor is None:
+                    reasons.append(f"Split nach dem {price.day.isoformat()} ohne eindeutiges Verhältnis – Kurs nicht vergleichbar")
+                    points.append(None)
+                    continue
+                if factor != RationalAmount(1):
+                    price = replace(price, price=price.price / factor)
+            if price is None:
+                reasons.append(f"Kurs zum {day.isoformat()} unbekannt")
                 points.append(None)
             else:
                 if price.day < day - timedelta(days=31):
@@ -11090,14 +11319,21 @@ class SQLiteStore:
             gross = connection.execute(
                 "SELECT amount_decimal,currency FROM event_components WHERE event_id=? AND component_type='gross'",
                 (event["event_id"],)).fetchall()
-            held = holding(date.fromisoformat(event["booking_date"]))
-            if (len(gross) != 1 or gross[0]["amount_decimal"] is None or gross[0]["currency"] != currency
-                    or held is None or held.value is None or not RationalAmount(0) < RationalAmount.from_decimal(held.value.text)):
+            booked = date.fromisoformat(event["booking_date"])
+            held = holding(booked)
+            amount = (in_currency(RationalAmount.from_decimal(gross[0]["amount_decimal"]), gross[0]["currency"], booked)
+                      if len(gross) == 1 and gross[0]["amount_decimal"] is not None and gross[0]["currency"] else None)
+            if (amount is None or held is None or held.value is None
+                    or not RationalAmount(0) < RationalAmount.from_decimal(held.value.text)):
                 distributions_known = False
                 reasons.append(f"Ausschüttung vom {event['booking_date']} ohne eindeutigen Bruttobetrag oder Bestand")
                 continue
-            distributions = distributions + (RationalAmount.from_decimal(gross[0]["amount_decimal"])
-                                             / RationalAmount.from_decimal(held.value.text))
+            factor = split_factor(booked)
+            if factor is None:
+                distributions_known = False
+                reasons.append(f"Ausschüttung vom {event['booking_date']}: Split danach ohne eindeutiges Verhältnis")
+                continue
+            distributions = distributions + amount / RationalAmount.from_decimal(held.value.text) / factor
         return (units, None if undated else tuple(lots), points[0], points[1],
                 distributions if distributions_known else None, reasons)
 
@@ -11649,7 +11885,8 @@ class SQLiteStore:
     def record_opening(self, value: OpeningBalanceInput) -> OpeningBalance:
         event_id = f"opening-event-{value.opening_id}"
         position_id = f"opening-position-{value.opening_id}"
-        lot_id = f"opening-lot-{value.opening_id}" if value.instrument_id is not None else None
+        has_quantity = value.quantity is not None and compare_decimal_text(value.quantity.text, "0") > 0
+        lot_id = f"opening-lot-{value.opening_id}" if value.instrument_id is not None and has_quantity else None
         money = value.currency is not None
         with self.transaction() as connection:
             account = connection.execute("SELECT kind, currency FROM accounts WHERE account_id = ?", (value.account_id,)).fetchone()
@@ -11665,9 +11902,9 @@ class SQLiteStore:
             position = PositionInput(position_id, value.account_id, value.effective_date, currency=value.currency, amount=value.amount, instrument_id=value.instrument_id, quantity=value.quantity)
             connection.execute("INSERT INTO events(event_id, kind, booking_date, original_text, completeness, revision) VALUES (?, ?, ?, ?, ?, 1)", (event.event_id, event.kind, event.booking_date.isoformat(), event.original_text, event.completeness))
             connection.execute("INSERT INTO positions(position_id, event_id, account_id, currency, amount_decimal, instrument_id, quantity_decimal, effective_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (position.position_id, event.event_id, position.account_id, position.currency, self._decimal(position.amount), position.instrument_id, self._decimal(position.quantity), position.effective_date.isoformat()))
-            if not money:
+            if not money and lot_id is not None:
                 connection.execute("INSERT INTO acquisition_lots(lot_id, instrument_id, account_id, original_quantity_decimal, acquired_on, original_cost_decimal, cost_currency) VALUES (?, ?, ?, ?, ?, ?, ?)", (lot_id, value.instrument_id, value.account_id, self._decimal(value.quantity), self._date(value.acquired_on), self._decimal(value.acquisition_cost), value.cost_currency))
-            basis = "not_applicable" if money else "known" if value.acquisition_cost is not None else "unknown"
+            basis = "not_applicable" if money or not has_quantity else "known" if value.acquisition_cost is not None else "unknown"
             connection.execute("INSERT INTO opening_entries(opening_id, event_id, position_id, opening_kind, effective_date, cost_basis_status, lot_id, note, source_kind, history_scope) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'manual', 'starting_balance')", (value.opening_id, event_id, position_id, "money" if money else "quantity", value.effective_date.isoformat(), basis, lot_id, value.note))
             if money:
                 # Manuelle Eröffnung hat Vorrang vor dem Alten Saldo laut Finanzreport.

@@ -15,7 +15,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PORTMAN_DATA_DIR", ROOT / "data"))
-YAHOO_FILE = DATA_DIR / "yahoo_initial_prices.json"
+YAHOO_FILE = Path(os.environ.get("PORTMAN_SECURITY_CATALOG", DATA_DIR / "yahoo_initial_prices.json"))
 OUTPUT = DATA_DIR / "sifting_prices.json"
 STATE = DATA_DIR / "sifting_scheduler_state.json"
 API = "https://api.sifting.io/v1"

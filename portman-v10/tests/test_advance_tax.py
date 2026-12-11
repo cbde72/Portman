@@ -11,7 +11,8 @@ from portman_v10.application.advance_tax import (
     advance_per_unit, compare, month_factor, taxable_after_partial_exemption, weighted_units,
 )
 from portman_v10.application.contracts import (
-    BaseRateInput, ExemptionOrderInput, FundCharacteristicInput, MarketPriceInput, SecurityDeliveryInput, TaxSubjectInput,
+    BaseRateInput, ExchangeRateInput, ExemptionOrderInput, FundCharacteristicInput, MarketPriceInput, SecurityDeliveryInput,
+    TaxSubjectInput,
 )
 from portman_v10.domain.rational import RationalAmount as R
 from portman_v10.domain.values import ExactValue
@@ -138,6 +139,62 @@ class AdvanceTaxRecalculationTest(AdvanceTaxFixture):
         self.assertIn("Basiszins 2025 nicht gepflegt", check.reasons)
         self.assertIn("Teilfreistellungsquote nicht bestätigt", check.reasons)
         self.assertEqual(self.store.recalculate_advance_tax(2025).checks, ())
+
+
+class AdvanceTaxInputCorrectionTest(AdvanceTaxFixture):
+    """11.12.2026 (Profilprüfung): Fremdwährungskurs, Split und Tranchen, die erst nach dem Jahresende entstehen."""
+
+    def _end_price_in_usd(self, fund, *, with_rate=True):
+        with self.store.transaction() as connection:
+            connection.execute("DELETE FROM market_prices WHERE instrument_id=? AND as_of='2025-12-31'", (fund.instrument_id,))
+        fetched = datetime(2026, 1, 5, tzinfo=timezone.utc).isoformat()
+        self.store.save_market_price(MarketPriceInput(fund.instrument_id, date(2025, 12, 31), ExactValue("121"), "USD", "test",
+                                                      fetched, "complete"))
+        if with_rate:
+            self.store.save_exchange_rate(ExchangeRateInput("EUR", "USD", date(2025, 12, 30), ExactValue("1.1"), "ezb", fetched))
+
+    def test_foreign_currency_price_is_converted_with_ecb_rate(self):
+        fund = self._prepare()
+        self._end_price_in_usd(fund)
+        check, = self.store.recalculate_advance_tax(2026).checks
+        self.assertEqual(check.price_end, R(110), "121 USD ÷ 1,1 USD je EUR (EZB-Kurs bis 7 Tage vor dem Kurstag)")
+        self.assertEqual((check.status, check.reasons), ("match", ()))
+
+    def test_foreign_currency_price_without_ecb_rate_stays_unknown(self):
+        fund = self._prepare()
+        self._end_price_in_usd(fund, with_rate=False)
+        check, = self.store.recalculate_advance_tax(2026).checks
+        self.assertEqual((check.status, check.price_end), ("unknown", None))
+        self.assertIn("Kurs zum 2025-12-31 in USD: EZB-Kurs vom 2025-12-31 fehlt", check.reasons)
+
+    def test_price_before_a_split_is_scaled_to_year_end_units(self):
+        """Kurs Jahresanfang 100 vor einem Split 1:2 → 50 je heutigem Stück; Kurs Jahresende 110 gilt nach dem Split."""
+        from decimal import Decimal
+        self._prepare("12,40", "8,68")
+        self.store.instrument_split_steps = lambda instrument_id: ((date(2025, 6, 2), Decimal(2)),)
+        check, = self.store.recalculate_advance_tax(2026).checks
+        self.assertEqual((check.price_start, check.price_end), (R(50), R(110)))
+        self.assertEqual(check.advance_per_unit, R(50) * R(253, 10000) * R(7, 10))
+        self.store.instrument_split_steps = lambda instrument_id: ((date(2025, 6, 2), None),)
+        unknown, = self.store.recalculate_advance_tax(2026).checks
+        self.assertEqual((unknown.status, unknown.price_start), ("unknown", None))
+
+    def test_lot_created_after_year_end_is_not_weighted(self):
+        """Eine Tranche mit Anschaffungsdatum im Jahr, die erst nach dem Jahresende ins Depot kommt (z. B. Split-Tranche),
+        zählt nicht für die Zwölftelung des Jahres."""
+        fund = self._prepare()
+        depot_id = next(account.account_id for account in self.store.list_accounts().items if account.kind == "position")
+        connection = self.store.connect()
+        try:
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+        finally:
+            connection.close()
+        ImportWorkflow(self.store, self.root).record_security_delivery(SecurityDeliveryInput(
+            "late", "inbound", depot_id, fund.instrument_id, ExactValue("6"), date(2026, 2, 2), revision,
+            acquired_on=date(2025, 11, 3)))
+        check, = self.store.recalculate_advance_tax(2026).checks
+        self.assertEqual((check.units, check.weighted_units), (R(14), R(10) + R(4) * R(10, 12)))
+        self.assertEqual(check.status, "match")
 
 
 class AdvanceTaxForecastTest(AdvanceTaxFixture):

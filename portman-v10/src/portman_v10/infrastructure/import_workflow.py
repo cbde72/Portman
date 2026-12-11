@@ -1319,7 +1319,8 @@ class ImportWorkflow:
             if cursor is None:
                 break
         summaries = tuple(self.get_tax_summary(subject_id, tax_year) for subject_id in subject_ids)
-        return tax_analysis(overview, summaries, self.get_tax_by_instrument(tax_year, tax_subject_id))
+        return tax_analysis(overview, summaries, self.get_tax_by_instrument(tax_year, tax_subject_id),
+                            self.store.list_annual_tax_statements(tax_year, tax_subject_id))
     def list_manual_trade_amounts(self):
         from portman_v10.infrastructure.manual_amounts import list_manual_trade_amounts
 
@@ -1347,6 +1348,9 @@ class ImportWorkflow:
         from portman_v10.application.trade_analysis import build_trade_analysis
 
         return build_trade_analysis(self, year, tuple(account_ids))
+
+    def list_annual_tax_statements(self, tax_year, tax_subject_id=None):
+        return self.store.list_annual_tax_statements(tax_year, tax_subject_id)
 
     def list_loss_offsets(self, tax_year):
         return self.store.list_loss_offsets(tax_year)
@@ -1506,7 +1510,8 @@ class ImportWorkflow:
         """Liefert Bestände über den Anwendungsadapter aus dem persistenten Index."""
         return self.store.get_overview(as_of, account_ids, include_zero=include_zero)
 
-    def get_depot_holdings(self, as_of, account_ids=(), *, include_history=True, include_closed=True, include_combined=False):
+    def get_depot_holdings(self, as_of, account_ids=(), *, include_history=True, include_closed=True,
+                           include_combined=False, include_costs=True, include_evidence=True):
         """Liefert Bankbestand, Fortschreibung und Herkunft der Depotpositionen.
 
         include_history=False lässt report_history leer – für Ansichten ohne Abweichungsliste (Stichtagsblättern).
@@ -1514,7 +1519,9 @@ class ImportWorkflow:
         from portman_v10.application.depot_totals import with_position_values
 
         return with_position_values(self.store.get_depot_holdings(as_of, account_ids, include_history=include_history,
-                                                                  include_closed=include_closed), include_combined)
+                                                                  include_closed=include_closed, include_costs=include_costs,
+                                                                  include_evidence=include_evidence),
+                                    include_combined)
 
     def get_wealth_by_institution(self, as_of):
         """Seite Banken (10. Dezember 2026: Rechnung im Kern): aktive Konten je Bank, Geldkonten aus der Übersicht,
@@ -1568,6 +1575,12 @@ class ImportWorkflow:
         """V10-180: TER-Satz (% p. a.) eines Wertpapiers setzen oder mit None löschen."""
         return self.store.set_instrument_ter(instrument_id, ter_percent, expected_revision)
 
+    def get_factsheet_cache(self, isins):
+        return self.store.get_factsheet_cache(isins)
+
+    def save_factsheet_cache(self, value):
+        return self.store.save_factsheet_cache(value)
+
     def get_depot_development(self, account_id, as_of):
         """V10-180: Entwicklung eines Depots je Jahr (Käufe, Verkäufe, Erträge, Steuern, Gebühren, TER-Schätzung)."""
         return self.store.get_depot_development(account_id, as_of)
@@ -1602,22 +1615,29 @@ class ImportWorkflow:
         """Gewichtung der offenen Positionen je Wertpapier, Anlageklasse, Depot und Kurswährung (Reiter Gewichtung)."""
         from portman_v10.application.portfolio_analysis import asset_types, portfolio_weighting
 
-        holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False)
-        return portfolio_weighting(holdings, asset_types(self.list_instruments), currency, slots)
+        holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False,
+                                           include_costs=False, include_evidence=False)
+        return portfolio_weighting(holdings, asset_types(self.list_instruments), currency, slots, tuple(account_ids))
 
     def get_performance_map(self, as_of, account_ids=(), currency="EUR"):
         """Performance Map: Kurswert und Tagesveränderung je Wertpapier, gruppiert nach Anlageklasse."""
         from portman_v10.application.portfolio_analysis import asset_types, performance_map
 
-        holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False)
+        holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False,
+                                           include_costs=False, include_evidence=False)
         return performance_map(holdings, asset_types(self.list_instruments), currency)
 
-    def get_dashboard_returns(self, as_of, account_ids=(), currency="EUR", progress=None):
+    def get_dashboard_returns(self, as_of, account_ids=(), currency="EUR", progress=None, weighting=None):
         """Dashboard: Kapital, Wertzuwachs-Quote, kumulierte Rendite und Brücke seit dem ersten Kapitalmonat."""
         from portman_v10.application.portfolio_analysis import dashboard_returns
 
         returns = self.get_period_returns(as_of, tuple(account_ids), currency, progress)
-        total = self.get_portfolio_weighting(as_of, account_ids, currency).dimensions[0].total
+        scope = tuple(sorted(account_ids))
+        if (weighting is not None and weighting.as_of == as_of and weighting.currency == currency
+                and weighting.data_revision == returns.data_revision and weighting.account_ids == scope):
+            total = weighting.dimensions[0].total
+        else:
+            total = self.get_portfolio_weighting(as_of, account_ids, currency).dimensions[0].total
         return dashboard_returns(returns, total, lambda date_from: self.get_performance_bridge(
             date_from, as_of, returns.account_ids, currency).categories)
 

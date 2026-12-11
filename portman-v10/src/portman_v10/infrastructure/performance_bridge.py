@@ -395,6 +395,7 @@ class _Builder:
         # Monatsrendite (Geschwindigkeit 9. Dezember 2026): Vorgänge des Zeitraums vorab für alle Monate gelesen;
         # None = wie bisher je Brücke abfragen.
         self.preloaded_event_ids = None
+        self.preloaded_event_bundle = None
         self.categories = {name: {} for name in ("capital_gains", "realized_capital_gains", "earnings", "fees",
                                                  "taxes", "currency_gains", "neutral_transfers")}
         self.flows: dict[str, RationalAmount | None] = {}
@@ -584,8 +585,25 @@ class _Builder:
         )
 
     def _process_events(self):
-        (ordered, events, positions, components, attributions, classifications,
-         sale_documents, reversals) = self._load_events(self.preloaded_event_ids)
+        if self.preloaded_event_bundle is None:
+            (ordered, events, positions, components, attributions, classifications,
+             sale_documents, reversals) = self._load_events(self.preloaded_event_ids)
+        else:
+            (bundle, movement_types, tax_confirmed) = self.preloaded_event_bundle
+            month_ids = set(self.preloaded_event_ids or ())
+            all_ordered, all_events, all_positions, all_components, all_attributions, all_classifications, all_sales, all_reversals = bundle
+            ordered = [event_id for event_id in all_ordered if event_id in month_ids]
+            events = {event_id: all_events[event_id] for event_id in ordered}
+            positions = {event_id: all_positions[event_id] for event_id in ordered if event_id in all_positions}
+            components = {event_id: all_components[event_id] for event_id in ordered if event_id in all_components}
+            attributions = {event_id: all_attributions[event_id] for event_id in ordered if event_id in all_attributions}
+            classifications = {event_id: all_classifications[event_id] for event_id in ordered
+                               if event_id in all_classifications}
+            sale_documents = all_sales & month_ids
+            reversals = all_reversals & month_ids
+            self.movement_types = {event_id: movement_types[event_id] for event_id in ordered
+                                   if event_id in movement_types}
+            self.tax_confirmed = tax_confirmed & month_ids
         for event_id in ordered:
             event = events[event_id]
             rows = positions.get(event_id, [])
@@ -1079,18 +1097,16 @@ def _month_end(year: int, month: int) -> date:
 def _month_end_holdings(store, depot_ids, days) -> dict:
     """Stückbestände (ohne Kosten und Marktdaten) je Stichtag; Leselast der Monatsrendite beim ersten Aufruf.
 
-    Jeder Abruf nutzt eine eigene Verbindung und liest nur. Der erste läuft allein, weil er eine fällige Reparatur des
-    Bestandsindex auslösen kann; die übrigen parallel (Messung 10. Dezember 2026, Profilkopie 219 Monatsenden:
-    seriell 7,2 s, vier Threads 4,6 s, Ergebnis gleich; mehr Threads werden durch die Python-Summenfunktion langsamer)."""
+    Repariert einen eventuell veralteten Bestandsindex einmal vor den parallelen, rein lesenden Abrufen. Jeder Abruf
+    nutzt danach eine eigene Verbindung und überspringt nur diese bereits erledigte Prüfung."""
     def read(day):
         return store.get_depot_holdings(day, depot_ids, include_history=False, include_costs=False,
-                                        include_market_data=False).items
+                                        include_market_data=False, repair_index=False, include_evidence=False).items
     if not days:
         return {}
-    result = {days[0]: read(days[0])}
+    store.repair_stale_balance_index()
     with ThreadPoolExecutor(max_workers=4) as pool:
-        result.update(zip(days[1:], pool.map(read, days[1:])))
-    return result
+        return dict(zip(days, pool.map(read, days)))
 
 
 def _return_boundaries(first_day: date, date_to: date) -> list[date]:
@@ -1345,24 +1361,40 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
         holdings = _month_end_holdings(store, depot_ids, sorted({day for index in range(total)
                                                                  if (boundaries[index], boundaries[index + 1]) not in known
                                                                  for day in (boundaries[index], boundaries[index + 1])}))
-        for index in range(total):
-            start, end = boundaries[index], boundaries[index + 1]
-            entry = known.get((start, end))
-            if entry is None:
-                builder = _Builder(store, connection, start, end, set(depot_ids), False, currency)
-                builder.prices, builder.rates = prices, rates
-                builder.preloaded_event_ids = list(by_month[index])
-                bridge = builder.build(stamp[0], depot_ids, (), depot_ids, {start: holdings[start], end: holdings[end]},
-                                       {start: (), end: ()})
-                month = replace(_month_return(builder, bridge, start, end), period_start=date(end.year, end.month, 1))
-                month_capital, month_sums = _capital_month(builder, bridge, date(end.year, end.month, 1), end)
-                entry = computed[(start, end)] = (month, month_capital, dict(month_sums))
-            holdings.pop(start, None)
-            months.append(entry[0])
-            capital.append(entry[1])
-            capital_sums.append(dict(entry[2]))
-            if progress is not None:
-                progress(index + 1, total)
+        # Monatliche Brücken benötigen dieselben Ereignisfelder. Eine Jahresgruppe begrenzt den Speicherbedarf und
+        # reduziert die wiederholten SQL-Abfragen von je Monat auf je Block; die Monatszuordnung bleibt unverändert.
+        batch_size = 12
+        for batch_start in range(0, total, batch_size):
+            batch_end = min(total, batch_start + batch_size)
+            missing_indices = [index for index in range(batch_start, batch_end)
+                               if (boundaries[index], boundaries[index + 1]) not in known]
+            event_bundle = None
+            if missing_indices:
+                batch_ids = tuple(dict.fromkeys(event_id for index in missing_indices for event_id in by_month[index]))
+                if batch_ids:
+                    loader = _Builder(store, connection, boundaries[batch_start], boundaries[batch_end],
+                                      set(depot_ids), False, currency)
+                    loaded = loader._load_events(batch_ids)
+                    event_bundle = (loaded, loader.movement_types, loader.tax_confirmed)
+            for index in range(batch_start, batch_end):
+                start, end = boundaries[index], boundaries[index + 1]
+                entry = known.get((start, end))
+                if entry is None:
+                    builder = _Builder(store, connection, start, end, set(depot_ids), False, currency)
+                    builder.prices, builder.rates = prices, rates
+                    builder.preloaded_event_ids = list(by_month[index])
+                    builder.preloaded_event_bundle = event_bundle
+                    bridge = builder.build(stamp[0], depot_ids, (), depot_ids, {start: holdings[start], end: holdings[end]},
+                                           {start: (), end: ()})
+                    month = replace(_month_return(builder, bridge, start, end), period_start=date(end.year, end.month, 1))
+                    month_capital, month_sums = _capital_month(builder, bridge, date(end.year, end.month, 1), end)
+                    entry = computed[(start, end)] = (month, month_capital, dict(month_sums))
+                holdings.pop(start, None)
+                months.append(entry[0])
+                capital.append(entry[1])
+                capital_sums.append(dict(entry[2]))
+                if progress is not None:
+                    progress(index + 1, total)
         if _cache_stamp(connection) != stamp:
             raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden während der Berechnung geändert")
     finally:

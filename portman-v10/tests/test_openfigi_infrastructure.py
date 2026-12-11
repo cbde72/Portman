@@ -50,7 +50,7 @@ class OpenFigiInfrastructureTests(unittest.TestCase):
         self.assertEqual((request.full_url, request.method), (OPENFIGI_URL, "POST"))
         self.assertEqual(json.loads(request.data), [{"idType": "ID_ISIN", "idValue": "US0378331005"}])
         self.assertNotIn("test-secret", request.full_url + request.data.decode("ascii"))
-        self.assertEqual(request.get_header("X-openfigi-apikey"), "test-secret")
+        self.assertIsNone(request.get_header("X-openfigi-apikey"))
         self.assertEqual(mocked.call_args.kwargs["timeout"], 10)
 
     def test_http_response_is_bounded(self):

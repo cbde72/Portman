@@ -1,0 +1,119 @@
+"""Baader-Prüfbefund B6 (11. Dezember 2026): Erträgnisaufstellung – Jahressummen laut Bank speichern und abgleichen.
+
+Synthetischer Beleg; keine echten Depot- oder Kontodaten."""
+from html import unescape
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from portman_v10.application.contracts import (AccountIdentifier, AccountInput, CommitImport, DocumentUpload, ImportStart,
+                                               TaxSubjectInput)
+from portman_v10.domain.rational import RationalAmount
+from portman_v10.infrastructure.import_workflow import ImportWorkflow
+from portman_v10.infrastructure.sqlite_store import SQLiteStore
+from portman_v10.web.server import create_app
+from synthetic_pdf import make_text_pdf
+
+ANNUAL = """Baader Bank Aktiengesellschaft
+Erträgnisaufstellung
+Summennachweis der Kapitalerträge für den Zeitraum vom 01.01.2025 bis 31.12.2025
+EUR
+120,00
+Positive laufende Erträge im Sinne des § 20 Abs. 1 EStG
+EUR
+10,00
+-
+Aktien-Veräußerungsverluste im Sinne des § 20 Abs. 2 Satz 1 Nr. 1 EStG
+EUR
+110,00
+Höhe der Kapitalerträge nach Verlustverrechnung
+(Zeile 7 Anlage KAP)
+EUR
+27,50
+25,00% Kapitalertragsteuer
+(Zeile 37 Anlage KAP)
+EUR
+1,51
+5,50% Solidaritätszuschlag
+(Zeile 38 Anlage KAP)
+Einzelnachweis der Kapitalerträge für den Zeitraum vom 01.01.2025 bis 31.12.2025
+Depotnummer:
+1234567-001
+"""
+
+
+class BaaderAnnualTaxTest(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.store = SQLiteStore(root / "v10.sqlite")
+        self.store.migrate()
+        self.depot = self.store.save_account(AccountInput(
+            "Baader Depot", "position", "depot", "Baader Bank",
+            identifiers=(AccountIdentifier("depot_number", "baader bank", "1234567001"),)), None)
+        self.subject = self.store.save_tax_subject(TaxSubjectInput("Baader", "Person A", (self.depot.account_id,), None))
+        self.workflow = ImportWorkflow(self.store, root)
+        self.addCleanup(self.workflow.close)
+
+    def _import(self):
+        uploaded = self.workflow.upload_document(DocumentUpload("baader-ea.pdf", make_text_pdf(ANNUAL)))
+        job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 10)
+        preview = self.workflow.get_import_preview(job.import_id)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "ea"))
+        return preview
+
+    def test_statement_is_information_and_stored_with_depot(self):
+        preview = self._import()
+        item, = preview.items
+        self.assertEqual((item.review_status, item.movements, item.account_ids), ("information", (), (self.depot.account_id,)))
+        record, = self.workflow.list_annual_tax_statements(2025, self.subject.tax_subject_id)
+        values = {value.key: (value.amount.text, value.form_line) for value in record.values}
+        self.assertEqual(values["stock_losses"], ("-10", None))
+        self.assertEqual(values["capital_gains_tax"], ("27.5", 37))
+        self.assertEqual(record.depot_account_id, self.depot.account_id)
+        self.assertEqual(self.workflow.list_annual_tax_statements(2024), ())
+        self.assertEqual(self._count("events"), 0, "keine Buchung aus der Erträgnisaufstellung")
+
+    def test_analysis_compares_bank_taxes_with_portman_sums_of_the_subject(self):
+        self._import()
+        entry, = self.workflow.get_tax_analysis(2025, self.subject.tax_subject_id).bank_sums
+        rows = {row.key: row for row in entry.rows}
+        # Keine Steuern in Portman belegt: Portman-Summe 0 ≠ Bank → Abweichung sichtbar; Erträge ohne Abgleich.
+        self.assertEqual((rows["capital_gains_tax"].portman, rows["capital_gains_tax"].differs), (RationalAmount(0), True))
+        self.assertIsNone(rows["positive_current_income"].portman)
+        without_subject, = self.workflow.get_tax_analysis(2025).bank_sums
+        self.assertTrue(all(row.portman is None for row in without_subject.rows), "ohne Steuerbezug kein Abgleich")
+
+    def test_tax_tab_shows_bank_sums(self):
+        self._import()
+        client = create_app(self.workflow, profile="test-web").test_client()
+        page = unescape(client.get(f"/neu/analyse?tab=steuern&date=2025-12-31&subject={self.subject.tax_subject_id}")
+                        .get_data(as_text=True))
+        self.assertIn("Jahressummen laut Bank", page)
+        self.assertIn("Zeile 37", page)
+        self.assertIn("weicht ab", page)
+
+    def test_reparse_adds_missing_bank_sums_once(self):
+        """Deka D1 (11.12.2026): Jahressummen, die ein neuerer Parser in einem bereits übernommenen Beleg findet, trägt das
+        nachträgliche Einlesen nach – einmal, ohne Buchung."""
+        self._import()
+        with self.store.transaction() as connection:
+            connection.execute("DELETE FROM annual_tax_statements")
+        run = self.workflow.wait_reparse(None) if self.workflow.start_reparse() else None
+        self.assertEqual(dict(run.counts).get("Jahressummen laut Bank nachgetragen"), 1)
+        self.assertEqual(len(self.workflow.list_annual_tax_statements(2025)), 1)
+        again = self.workflow.wait_reparse(None) if self.workflow.start_reparse() else None
+        self.assertNotIn("Jahressummen laut Bank nachgetragen", dict(again.counts))
+        self.assertEqual((self._count("annual_tax_statements"), self._count("events")), (1, 0))
+
+    def _count(self, table):
+        connection = self.store.connect()
+        try:
+            return connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+        finally:
+            connection.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -5,10 +5,16 @@ und Prüfhinweise aus den vorhandenen Kernergebnissen (get_tax_year_overview, ge
 Kennzahlen nur in EUR; exakte Bruchwerte; fehlend bleibt None (nie 0). Beschriftungen ergänzt die Oberfläche."""
 from __future__ import annotations
 
-from portman_v10.application.contracts import (TaxAmount, TaxAnalysis, TaxByInstrument, TaxInstrumentSummary,
+from decimal import Decimal, ROUND_HALF_UP
+
+from dataclasses import replace
+
+from portman_v10.application.contracts import (AnnualTaxComparison, AnnualTaxSummary, TaxAmount, TaxAnalysis, TaxByInstrument,
+                                               TaxComponentValue, TaxInstrumentSummary,
                                                TaxKindRow, TaxMonthRow, TaxNoticePart, TaxNoticeRow, TaxOrderRow,
                                                TaxSummary, TaxYearOverview)
 from portman_v10.domain.rational import RationalAmount
+from portman_v10.domain.values import ExactValue
 
 ZERO = RationalAmount(0)
 ONE = RationalAmount(1)
@@ -19,7 +25,8 @@ WITHHELD_KEYS = (("tax", "CAPITAL_GAINS_TAX"), ("tax", "SOLIDARITY_SURCHARGE"), 
 ADVANCE_KEYS = (("advance_tax", "CAPITAL_GAINS_TAX"), ("advance_tax", "SOLIDARITY_SURCHARGE"), ("advance_tax", "CHURCH_TAX"))
 GROSS_KEY = ("other", "gross_income")
 CREDITABLE_KEY = ("other", "creditable_foreign_tax")
-MONTH_COLUMN_KEYS = (GROSS_KEY, ("other", "exemption_order_used"), *WITHHELD_KEYS, ADVANCE_KEYS[0])
+# Kirchensteuer bleibt in Steuer- und Monatsgesamtsummen enthalten; die Web-Monatstabelle zeigt nur KapESt und Soli.
+MONTH_COLUMN_KEYS = (GROSS_KEY, ("other", "exemption_order_used"), *WITHHELD_KEYS[:2], ADVANCE_KEYS[0])
 KIND_KEYS = (*WITHHELD_KEYS, *ADVANCE_KEYS, ("tax", "WITHHOLDING_TAX"), CREDITABLE_KEY, ("tax", "TRANSACTION_TAX"))
 
 
@@ -55,7 +62,8 @@ def _order(summary: TaxSummary) -> TaxOrderRow:
     bank_available = _rational(summary.bank_available)
     return TaxOrderRow(summary.tax_subject_id, order, used, available, ratio, summary.completeness, summary.source_as_of,
                        bank_available, summary.bank_as_of, summary.bank_document_id,
-                       bank_available is not None and available is not None and bank_available != available)
+                       bank_available is not None and available is not None and bank_available != available,
+                       getattr(summary, "derived", False))
 
 
 def _notice(notice) -> TaxNoticeRow:
@@ -69,11 +77,194 @@ def _notice(notice) -> TaxNoticeRow:
         else:
             parts.append(TaxNoticePart(True, sum((_rational(value.amount) for value in found), ZERO),
                                        any(getattr(value, "derived", False) for value in found)))
-    return TaxNoticeRow(notice.event_id, notice.booking_date, notice.kind, notice.instrument_ids, tuple(parts))
+    gross = [value for value in notice.components if (value.component_type, value.subtype) == GROSS_KEY]
+    if not gross:
+        gross_part = TaxNoticePart(False, None, False)
+    elif any(value.amount is None or (value.currency or "EUR") != "EUR" for value in gross):
+        gross_part = TaxNoticePart(True, None, False)
+    else:
+        gross_part = TaxNoticePart(True, sum((_rational(value.amount) for value in gross), ZERO), False)
+    return TaxNoticeRow(notice.event_id, notice.booking_date, notice.kind, notice.instrument_ids, tuple(parts), gross_part)
+
+
+def _component_decimal(components, component_type: str, subtype: str) -> Decimal | None:
+    values = [value for value in components
+              if value.component_type == component_type and value.subtype == subtype]
+    if not values or any(value.amount is None or (value.currency or "EUR") != "EUR" for value in values):
+        return None
+    return sum((Decimal(value.amount.text) for value in values), Decimal(0))
+
+
+def _single_euro_component(components, subtype: str) -> Decimal | None:
+    values = [value for value in components if value.component_type == "other" and value.subtype == subtype]
+    if len(values) != 1 or values[0].amount is None or (values[0].currency or "EUR") != "EUR":
+        return None
+    return Decimal(values[0].amount.text)
+
+
+_INVALID = object()
+
+
+def _known_euro_detail(components, subtype: str):
+    """Belegter Steuerdetailwert: None ohne belegten Betrag (der Adapter legt jedes Detail an, auch leer), _INVALID bei
+    mehreren belegten Beträgen oder fremder Währung."""
+    known = [value for value in components
+             if value.component_type == "other" and value.subtype == subtype and value.amount is not None]
+    if not known:
+        return None
+    if len(known) != 1 or (known[0].currency or "EUR") != "EUR":
+        return _INVALID
+    return Decimal(known[0].amount.text)
+
+
+def _tax_matches_full_basis(notice) -> bool:
+    """True only when known KapESt and Soli match tax on the entire basis *before* exemption and loss offset.
+
+    Baader B4 (11. Dezember 2026): Vorrang hat die Bemessungsgrundlage `assessment_basis` (vor Freistellung und
+    Verlustverrechnung). Ist zusätzlich `taxable_amount` belegt (bei Baader „Steuerpflicht netto“, nach Freistellung), muss
+    sie gleich sein – sonst wurde freigestellt oder verrechnet. Ohne `assessment_basis` gilt wie bisher `taxable_amount`
+    (ING, comdirect: Grundlage vor Freistellung). Belegte anrechenbare Quellensteuer mindert die erwartete KapESt; Soli
+    folgt der geminderten KapESt. Da Freistellung und Anrechnung die Steuer nur mindern, beweist Gleichheit den Nullverbrauch."""
+    components = notice.components if hasattr(notice, "components") else notice
+    assessment = _known_euro_detail(components, "assessment_basis")
+    taxable = _known_euro_detail(components, "taxable_amount")
+    credited = _known_euro_detail(components, "creditable_foreign_tax")
+    if _INVALID in (assessment, taxable, credited):
+        return False
+    if assessment is not None and taxable is not None and assessment != taxable:
+        return False
+    basis = assessment if assessment is not None else taxable
+    if basis is None or basis <= 0:
+        return False
+    capital_tax = _component_decimal(components, "tax", "CAPITAL_GAINS_TAX")
+    solidarity = _component_decimal(components, "tax", "SOLIDARITY_SURCHARGE")
+    if capital_tax is None or solidarity is None:
+        return False
+    cent = Decimal("0.01")
+    expected_capital_tax = basis * Decimal("0.25") - (credited or Decimal(0))
+    if expected_capital_tax < 0:
+        return False
+    # Der Beleg rundet Bemessungsgrundlage und Steuerbeträge auf Cent; ein Cent Toleranz deckt die Zwischenrundung ab.
+    return (abs(capital_tax - expected_capital_tax.quantize(cent, rounding=ROUND_HALF_UP)) <= cent
+            and abs(capital_tax + solidarity - (expected_capital_tax * Decimal("1.055")).quantize(cent, rounding=ROUND_HALF_UP)) <= cent)
+
+
+def advance_component_values(items) -> tuple[TaxComponentValue, ...]:
+    """Bestandteile einer gespeicherten Vorabpauschalen-Mitteilung (components_json) als Steuerwerte: Steuer → „tax“,
+    Steuerdetail → „other“, wie bei Einzelbelegen; für die gemeinsame Nullableitung (Baader B4)."""
+    return tuple(TaxComponentValue("tax" if item.get("category") == "tax" else "other", item.get("kind"), item.get("currency"),
+                                   ExactValue(item["amount"]) if item.get("amount") is not None else None)
+                 for item in items if item.get("category") in {"tax", "tax_detail"})
+
+
+def infer_zero_exemption_for_advance(items: list[dict]) -> list[dict]:
+    """Baader B4: dieselbe Nullableitung für gespeicherte Vorabpauschalen-Mitteilungen (components_json). Nur ein fehlender
+    Verbrauch wird zu 0 mit Kennzeichen ``derived``; gespeicherte Werte bleiben unverändert."""
+    inferred = infer_zero_exemption_if_full_tax(advance_component_values(items))
+    if not any(value.component_type == "other" and value.subtype == "exemption_order_used" and value.derived for value in inferred):
+        return items
+    return [dict(item, amount="0", derived=True)
+            if item.get("category") == "tax_detail" and item.get("kind") == "exemption_order_used" and item.get("amount") is None
+            else item for item in items]
+
+
+def taxable_gross_components(components: tuple[TaxComponentValue, ...]) -> tuple[TaxComponentValue, ...]:
+    """Baader B7: Leistung aus dem steuerlichen Einlagekonto ist kein Kapitalertrag. Für Summen „Ertrag brutto“ wird sie vom
+    belegten Bruttoertrag abgezogen (exakt, als abgeleitet gekennzeichnet); unbekannte Werte bleiben unbekannt."""
+    # Der Adapter legt jedes Steuerdetail an, auch ohne Belegwert; nur ein belegter Betrag ist eine Einlagenrückgewähr.
+    repayments = [value for value in components
+                  if value.component_type == "other" and value.subtype == "capital_repayment" and value.amount is not None]
+    if not repayments:
+        return components
+    gross = [value for value in components if (value.component_type, value.subtype) == GROSS_KEY]
+    if (len(gross) != 1 or len(repayments) != 1 or gross[0].amount is None
+            or (gross[0].currency or "EUR") != (repayments[0].currency or "EUR")):
+        return tuple(replace(value, amount=None) if (value.component_type, value.subtype) == GROSS_KEY else value for value in components)
+    taxable = Decimal(gross[0].amount.text) - Decimal(repayments[0].amount.text)
+    return tuple(replace(value, amount=ExactValue(format(taxable, "f")), derived=True) if value is gross[0] else value
+                 for value in components)
+
+
+def zero_order_covers_year(order, tax_year: int, as_of) -> bool:
+    """Baader B5: Ein Freistellungsauftrag über 0 € ab dem 1. Januar bis mindestens zum Stichtag lässt keine Freistellung zu."""
+    from datetime import date
+
+    return (order is not None and Decimal(order.amount.text) == 0 and order.valid_from <= date(tax_year, 1, 1)
+            and (order.valid_to is None or order.valid_to >= as_of))
+
+
+def infer_zero_exemption_if_full_tax(components: tuple[TaxComponentValue, ...]) -> tuple[TaxComponentValue, ...]:
+    """Marks missing Freistellungsverbrauch as derived 0 only when the full KapESt and Soli match the full tax base."""
+    usage = [value for value in components if value.component_type == "other" and value.subtype == "exemption_order_used"]
+    if usage and any(value.amount is not None or (value.currency or "EUR") != "EUR" for value in usage):
+        return components
+    if not _tax_matches_full_basis(components):
+        return components
+    zero = ExactValue("0")
+    if usage:
+        return tuple(replace(value, amount=zero, derived=True) if value in usage else value for value in components)
+    return (*components, TaxComponentValue("other", "exemption_order_used", "EUR", zero, derived=True))
+
+
+def _monthly_exemption(month_totals, notices, truncated: bool) -> TaxAmount:
+    """Ergänzt fehlenden Verbrauch um 0 nur, wenn jede betroffene Mitteilung die volle Steuer ausweist."""
+    key = ("other", "exemption_order_used")
+    recorded = pick(month_totals, key)
+    if truncated or not notices:
+        return recorded
+    known = Decimal(0)
+    proven_zero = 0
+    relevant = 0
+    for notice in notices:
+        usage = [value for value in notice.components if value.component_type == "other" and value.subtype == "exemption_order_used"]
+        has_tax_or_basis = any(
+            value.component_type == "tax" and value.subtype in {"CAPITAL_GAINS_TAX", "SOLIDARITY_SURCHARGE"}
+            or value.component_type == "other" and value.subtype in {"gross_income", "taxable_amount", "assessment_basis", "exemption_order_used"}
+            for value in notice.components)
+        if not usage and not has_tax_or_basis:
+            continue
+        relevant += 1
+        if usage and all(value.amount is not None and (value.currency or "EUR") == "EUR" for value in usage):
+            known += sum((Decimal(value.amount.text) for value in usage), Decimal(0))
+        elif _tax_matches_full_basis(notice):
+            proven_zero += 1
+        else:
+            return recorded
+    if not proven_zero:
+        return recorded
+    return TaxAmount(RationalAmount.from_decimal(format(known, "f")), "complete", relevant)
+
+
+# Baader B6: Jahressummen laut Bank, die Portman aus denselben Steuerbezügen nachrechnen kann (Bank-KapESt usw. enthält
+# auch die Steuer auf Vorabpauschalen). Andere Summenzeilen werden nur angezeigt.
+BANK_SUM_KEYS = {
+    "capital_gains_tax": (("tax", "CAPITAL_GAINS_TAX"), ("advance_tax", "CAPITAL_GAINS_TAX")),
+    "solidarity_surcharge": (("tax", "SOLIDARITY_SURCHARGE"), ("advance_tax", "SOLIDARITY_SURCHARGE")),
+    "church_tax": (("tax", "CHURCH_TAX"), ("advance_tax", "CHURCH_TAX")),
+}
+
+
+def bank_sums(overview: TaxYearOverview, statements) -> tuple[AnnualTaxSummary, ...]:
+    """Baader B6: Jahressummen laut Bank je Beleg; Abgleich nur, wenn ein Steuerbezug gewählt ist und genau eine
+    Jahressumme zu ihm gehört (sonst mischt die Portman-Summe Depots) und die Portman-Summe vollständig belegt ist."""
+    comparable = overview.tax_subject_id is not None and len(statements) == 1
+    result = []
+    for record in statements:
+        rows = []
+        for value in record.values:
+            bank = _rational(value.amount)
+            portman = None
+            if comparable and record.currency == "EUR" and value.key in BANK_SUM_KEYS:
+                total = combine(overview.totals, BANK_SUM_KEYS[value.key])
+                portman = total.amount if total.status == "complete" else ZERO if total.status is None else None
+            rows.append(AnnualTaxComparison(value.key, value.label, value.form_line, bank, portman,
+                                            portman is not None and portman != bank))
+        result.append(AnnualTaxSummary(record, tuple(rows)))
+    return tuple(result)
 
 
 def tax_analysis(overview: TaxYearOverview, summaries: tuple[TaxSummary, ...],
-                 by_instrument: TaxByInstrument | None) -> TaxAnalysis:
+                 by_instrument: TaxByInstrument | None, statements=()) -> TaxAnalysis:
     totals = overview.totals
     orders = tuple(_order(summary) for summary in summaries)
     exemption_used = (sum((order.used for order in orders), ZERO)
@@ -84,9 +275,14 @@ def tax_analysis(overview: TaxYearOverview, summaries: tuple[TaxSummary, ...],
     notices: dict[int, list[TaxNoticeRow]] = {}
     for notice in overview.notices:
         notices.setdefault(notice.booking_date.month, []).append(_notice(notice))
+    notices_by_month: dict[int, list] = {}
+    for notice in overview.notices:
+        notices_by_month.setdefault(notice.booking_date.month, []).append(notice)
     months = tuple(TaxMonthRow(month, combine(month_totals.get(month, ()), WITHHELD_KEYS),
                                tuple(pick(month_totals.get(month, ()), key) for key in WITHHELD_KEYS),
-                               tuple(pick(month_totals.get(month, ()), key) for key in MONTH_COLUMN_KEYS),
+                               tuple(_monthly_exemption(month_totals.get(month, ()), notices_by_month.get(month, ()), overview.truncated)
+                                     if key == ("other", "exemption_order_used") else pick(month_totals.get(month, ()), key)
+                                     for key in MONTH_COLUMN_KEYS),
                                tuple(notices.get(month, ())), bool(month_totals.get(month)) or bool(notices.get(month)))
                    for month in range(1, 13))
     extra = tuple((total.component_type, total.subtype) for total in totals
@@ -107,4 +303,5 @@ def tax_analysis(overview: TaxYearOverview, summaries: tuple[TaxSummary, ...],
         pick(totals, GROSS_KEY), pick(totals, CREDITABLE_KEY), combine(totals, ADVANCE_KEYS),
         tuple(sorted({total.currency for total in totals if total.currency and total.currency != "EUR"})),
         orders, exemption_used, exemption_order, months, kinds, tuple(rows), checks,
-        sum(1 for check in checks if check.kind != "explained"), overview.truncated, getattr(overview, "checked_states", 0))
+        sum(1 for check in checks if check.kind != "explained"), overview.truncated, getattr(overview, "checked_states", 0),
+        bank_sums(overview, tuple(statements)))
