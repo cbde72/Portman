@@ -4772,7 +4772,7 @@ def create_app(
                             } for item in result.subjects
                                 if subject is None or item.tax_subject_id == subject.tax_subject_id)}
         checks = tuple({
-            "kind": {"gap": "Lücke", "explained": "Erklärt", "booking_mismatch": "Buchung"}.get(check.kind, check.kind),
+            "kind": {"gap": "Lücke", "explained": "Erklärt", "booking_mismatch": "Buchung", "zero_order_used": "Auftrag 0 €"}.get(check.kind, check.kind),
             "explained": check.kind == "explained", "message": check.message,
             "as_of": neu_view.german_date(check.as_of) if check.as_of else None,
             "documents": tuple(url_for("open_document", document_id=value) for value in check.document_ids),
@@ -6780,7 +6780,7 @@ def create_app(
         } for month in sorted(set(month_totals) | notice_months))
         view["state_columns"] = tuple(label for _key, label in TAX_STATE_COLUMNS)
         view["checks"] = tuple({
-            "kind": {"gap": "Lücke", "explained": "Erklärt", "booking_mismatch": "Buchung"}.get(check.kind, check.kind),
+            "kind": {"gap": "Lücke", "explained": "Erklärt", "booking_mismatch": "Buchung", "zero_order_used": "Auftrag 0 €"}.get(check.kind, check.kind),
             "explained": check.kind == "explained", "message": check.message,
             "documents": tuple(url_for("open_document", document_id=value) for value in check.document_ids),
             "event_url": url_for("transaction_detail", event_id=check.event_id) if check.event_id else None,

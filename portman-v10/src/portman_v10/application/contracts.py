@@ -2533,7 +2533,7 @@ class TaxYearStateEntry:
 class TaxCheck:
     """V10-148: Abgleich mit dem Jahresstand der Bank (Hinweis, keine Korrektur)."""
 
-    kind: Literal["gap", "explained", "booking_mismatch"]
+    kind: Literal["gap", "explained", "booking_mismatch", "zero_order_used"]
     as_of: date | None
     message: str
     document_ids: tuple[str, ...] = ()

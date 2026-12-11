@@ -5913,6 +5913,8 @@ class SQLiteStore:
                 latest_states[row["tax_account_id"]] = row
             checks, checked = self._tax_state_checks(connection, tax_year, account_ids)
             checks += self._tax_booking_checks(connection, notices)
+            if tax_subject_id is not None:
+                checks += self._zero_order_checks(connection, tax_subject_id, tax_year, notices, advance)
             bank_states = tuple(TaxYearStateEntry(
                 row["tax_account_id"], date.fromisoformat(row["as_of"]) if row["as_of"] else None, row["document_id"], row["currency"],
                 tuple((key, ExactValue(value)) for key, value in sorted(json.loads(row["values_json"]).items())))
@@ -6189,6 +6191,44 @@ class SQLiteStore:
                     return row["event_id"], (f"Verbrauch {used} des Freistellungsauftrags durch die Zinsgutschrift vom "
                                              f"{row['booking_date']} erklärt (ohne eigene Steuermitteilung).")
         return None
+
+    @staticmethod
+    def _zero_order_checks(connection, tax_subject_id, tax_year, notices, advance):
+        """Baader B5 (11.12.2026): Gilt ganzjährig ein Freistellungsauftrag über 0 €, darf kein Beleg einen Verbrauch > 0
+        ausweisen. Ein solcher Beleg ist ein Prüfhinweis (Auftrag oder Beleg prüfen), keine Korrektur."""
+        from portman_v10.application.contracts import ExemptionOrder, TaxCheck
+        from portman_v10.application.tax_analysis import zero_order_covers_year
+
+        row = connection.execute(
+            "SELECT valid_from,valid_to,amount_decimal,revision FROM exemption_orders WHERE tax_subject_id=? AND tax_year=? "
+            "ORDER BY revision DESC LIMIT 1", (tax_subject_id, tax_year)).fetchone()
+        if row is None:
+            return []
+        order = ExemptionOrder(tax_subject_id, tax_year, date.fromisoformat(row["valid_from"]),
+                               date.fromisoformat(row["valid_to"]) if row["valid_to"] else None, ExactValue(row["amount_decimal"]),
+                               row["revision"])
+        if not zero_order_covers_year(order, tax_year, min(date(tax_year, 12, 31), date.today())):
+            return []
+
+        def used(components):
+            return [value.amount.text for value in components if value.component_type == "other"
+                    and value.subtype == "exemption_order_used" and value.amount is not None
+                    and compare_decimal_text(value.amount.text, "0") > 0]
+
+        checks = []
+        for notice in notices:
+            for amount in used(notice.components):
+                checks.append(TaxCheck(
+                    "zero_order_used", notice.booking_date,
+                    f"Beleg vom {notice.booking_date.isoformat()} weist {amount} € Freistellungsverbrauch aus, obwohl ganzjährig "
+                    "ein Freistellungsauftrag über 0 € gilt – Auftrag oder Beleg prüfen.", notice.document_ids, notice.event_id))
+        for entry in advance:
+            for amount in used(entry.components):
+                checks.append(TaxCheck(
+                    "zero_order_used", entry.accrual_date,
+                    f"Vorabpauschale weist {amount} € Freistellungsverbrauch aus, obwohl ganzjährig ein Freistellungsauftrag über "
+                    "0 € gilt – Auftrag oder Beleg prüfen.", (entry.document_id,) if entry.document_id else ()))
+        return checks
 
     @staticmethod
     def _tax_booking_checks(connection, notices):

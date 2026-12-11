@@ -109,6 +109,26 @@ class TaxStoreTests(unittest.TestCase):
         total, = [value for value in overview.totals if value.subtype == "creditable_foreign_tax"]
         self.assertEqual((total.amount, total.completeness), (ExactValue("3.25"), "incomplete"))
 
+    def test_used_exemption_despite_zero_order_is_a_check_b5(self):
+        """Baader B5 (11.12.2026): ganzjähriger 0-€-Auftrag und ein Beleg mit Verbrauch > 0 → eigener Prüfhinweis."""
+        from portman_v10.infrastructure.sqlite_store import ComponentInput, EventInput, PersistedEventInput, PositionInput
+
+        subject = self._subject()
+        for event_id, used in (("zero-1", "0"), ("zero-2", "4.2")):
+            self.store.save_event(PersistedEventInput(
+                EventInput(event_id, "DIVIDEND", date(2026, 3, 1)),
+                (PositionInput(f"{event_id}-cash", "giro-a", date(2026, 3, 1), currency="EUR", amount=ExactValue("10")),),
+                components=(ComponentInput(f"{event_id}-0", "other", ExactValue(used), "EUR", "exemption_order_used", ()),)))
+        self.assertEqual([check for check in self.store.get_tax_year_overview(2026, subject.tax_subject_id).checks
+                          if check.kind == "zero_order_used"], [], "ohne Auftrag kein Hinweis")
+        self.store.save_exemption_order(ExemptionOrderInput(subject.tax_subject_id, 2026, date(2026, 1, 1), None, ExactValue("0"), None))
+        check, = [check for check in self.store.get_tax_year_overview(2026, subject.tax_subject_id).checks
+                  if check.kind == "zero_order_used"]
+        self.assertEqual((check.event_id, check.as_of), ("zero-2", date(2026, 3, 1)))
+        self.assertIn("4.2 €", check.message)
+        self.assertFalse([check for check in self.store.get_tax_year_overview(2026).checks if check.kind == "zero_order_used"],
+                         "nur mit gewähltem Steuerbezug")
+
     def test_tax_year_overview_sums_exactly_per_subject_and_keeps_missing_values_unknown(self):
         """V10-129: Summen je Steuerjahr und Steuerbezug; fehlende Einzelwerte machen die Summe unvollständig, nie 0."""
         from portman_v10.infrastructure.sqlite_store import ComponentInput, EventInput, PersistedEventInput, PositionInput
