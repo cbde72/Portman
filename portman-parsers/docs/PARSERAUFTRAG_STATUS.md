@@ -749,6 +749,14 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
 - **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
 
+## Parser 0.54.0 – FNZ-Freistellungsstand: Umsatzabrechnung und Erträgnisaufstellung (11. Dezember 2026, Prüfbefund F1/F2)
+
+- **F1:** Die Umsatzabrechnung druckt „Ihr Freistellungsauftrag in Höhe von … ist vorgemerkt“ und „verbleibender Freistellungsbetrag …“. Daraus wird ein Bankstand in `loss_offsets` (`TAX_NOTICE_STATE`, `EXEMPTION_REMAINING`; „nach“ = verbleibend, „vor“ unbekannt). Stichtag ist das späteste Buchungsdatum. Den vorgemerkten Auftrag enthält das Attribut `exemption_order_amount`. Ohne beide Zeilen oder bei Buchungen in verschiedenen Jahren wird nichts geliefert. Der Parser leitet keinen Verbrauch je Umsatz ab.
+- **F2:** Die Tabelle „Freistellungsgründe“ der Erträgnisaufstellung (Handler `vorabpauschale`) wird als Jahresstand zum Ende des Zeitraums geliefert: Verlusttöpfe Aktien/Sonstige, Sparerpauschbetrag und ausländische Quellensteuer, jeweils vor = Gesamt und nach = Verfügbar. Jede Zeile muss Gesamt − Inanspruchnahme = Verfügbar erfüllen, sonst gibt es den Hinweis `FNZ_FREISTELLUNG_TABELLE_WIDERSPRUCH`. Je Vorabpauschale wird das Buchungsdatum als Zuflussdatum übernommen.
+- **Bewusst nicht geliefert:** „Inanspruchnahme Sparerpauschbetrag“ je Position. In V10 haben die Ausschüttungen derselben Aufstellung keine Steuermitteilung. Ein belegter Verbrauch nur der Vorabpauschalen ließ den Jahresverbrauch an der Profilkopie als vollständig erscheinen, obwohl er nur etwa 50–60 % des Bankwerts betrug.
+- **Korpus (Profilkopie):** 47/47 Umsatzabrechnungen mit Bankstand, 2/2 Erträgnisaufstellungen mit Tabelle, keine Fehler.
+- **Paket:** 0.54.0, Schema 1.27.0 (unverändert).
+
 ## Parser 0.53.0 – ING-Steuerangaben: Pauschbetragsstand, Verkauf, Teilfreistellung, ältere Vorabpauschale (11. Dezember 2026, Prüfbefund I1–I4)
 
 - **I1:** Ertragsmitteilungen ohne Zeile „Mit Sparer-Pauschbetrag verrechnet“ (z. B. Gemeinschaftsdepot) liefern den Verbrauch als Stand „vor Ertrag“ − „nach Ertrag“, mit beiden Fundstellen. Gilt nur, wenn jeder Stand genau einmal gedruckt ist; sonst bleibt der Verbrauch unbekannt. Für Vorabpauschalen gilt dasselbe als Rückfall.

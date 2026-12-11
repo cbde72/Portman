@@ -7,7 +7,8 @@ import re
 from portman_parsers.api import (
     Account, AccountBalance, AccountType, CashMovement, CashMovementType, CashSettlementRoute, CashStatus, Depot, DepotPosition, DepotSnapshot,
     DepotType, Detection, Evidence, ExchangeRate, FeeEffect, FeeEvent, FieldValue, FinancialEvent,
-    Issue, IssueNature, IssueSeverity, MissingValue, ParsedDocument, PdfDocument,
+    Issue, IssueNature, IssueSeverity, LossOffsetPot, LossOffsetPotState, LossOffsetSource, LossOffsetStatement, MissingValue,
+    ParsedDocument, PdfDocument,
     ReviewStatus, SecurityMovement, SecurityTrade, SnapshotCompleteness, TaxComponent, TaxEvent,
 )
 from portman_parsers.registry.allowlist import APPROVED_PLUGINS
@@ -98,6 +99,21 @@ FNZ_ADVANCE_POSITION = re.compile(
     r"(?P<isin>[A-Z]{2}[A-Z0-9]{9}\d)\s*-\s*(?P<name>[^\n]+)", re.I)
 FNZ_ADVANCE_AMOUNT = re.compile(r"(?:(?P<amount_before>" + MONEY + r")\s*Vorabpauschale\b|"
                                 r"Vorabpauschale\s+(?P<amount_after>" + MONEY + r"))", re.I)
+
+# FNZ F1 (11. Dezember 2026): Freistellungsstand am Ende der Umsatzabrechnung (vorangestellte Fußnotenziffer möglich).
+FNZ_ORDER = re.compile(r"Ihr\s+Freistellungsauftrag\s+in\s+H.he\s+von\s+(?P<amount>" + MONEY + r")\s*EUR\s+ist\s+vorgemerkt", re.I)
+FNZ_REMAINING = re.compile(r"Sie\s+haben\s+einen\s+verbleibenden\s+Freistellungsbetrag\s+in\s+H.he\s+von\s+(?P<amount>" + MONEY + r")\s*EUR", re.I)
+# FNZ F2: Tabelle „Freistellungsgründe | Gesamt | Inanspruchnahme / Verrechnung | Verfügbar“ der Erträgnisaufstellung.
+FNZ_EXEMPTION_TABLE = re.compile(r"Freistellungsgr.nde\s+Gesamt", re.I)
+FNZ_EXEMPTION_ROW = re.compile(
+    r"(?m)^[ \t]*(?P<label>Verlusttopf\s+Aktien|Verlusttopf\s+Sonstige|Sparerpauschbetrag|Ausl.ndische\s+Quellensteuer)"
+    r"[ \t]+Zeile[^\n]*?[ \t](?P<total>-?" + MONEY + r")[ \t]+(?P<used>-?" + MONEY + r")[ \t]+(?P<available>-?" + MONEY + r")[ \t]*$", re.I)
+FNZ_EXEMPTION_POTS = (("verlusttopf aktien", LossOffsetPot.STOCK_LOSSES), ("verlusttopf sonstige", LossOffsetPot.OTHER_LOSSES),
+                      ("sparerpauschbetrag", LossOffsetPot.EXEMPTION_REMAINING), ("quellensteuer", LossOffsetPot.FOREIGN_TAX))
+FNZ_PERIOD = re.compile(r"Erträgnisaufstellung\s+für\s+den\s+Zeitraum\s+(?P<start>" + DATE + r")\s*-\s*(?P<end>" + DATE + r")", re.I)
+# FNZ F2: Beginn des Abschnitts einer Depotposition in der Erträgnisaufstellung.
+FNZ_POSITION_START = re.compile(r"\bin\s+Depotposition\s+[\d.]+", re.I)
+FNZ_BOOKING_DATE = re.compile(r"Buchungsdatum\s+(?P<date>" + DATE + r")", re.I)
 
 
 def _number(value: str) -> Decimal:
@@ -196,15 +212,39 @@ class FnzFinvestoPlugin:
                 date_ev = ev("snapshot_date", as_of_match.group(0).strip(), as_of_match.start())
                 snapshot, snapshot_issues = self._snapshot(document, depot_id, _date(as_of_match.group("date")),
                                                            date_ev, ev, field)
+        loss_offsets, attributes = (), {}
         if detection.handler_id == "umsatzabrechnung":
             events, event_issues = self._transactions(document, depot_id, ev)
+            loss_offsets, attributes = self._exemption_notice(document, depot_no, ev)
         else:
             events, event_issues = self._statement_transactions(document, depot_id, ev)
         return ParsedDocument(stable_id("result", document.document_id, self.metadata.version),
                               document.document_id, self.metadata.plugin_id, self.metadata.version,
                               detection.handler_id, events=events, evidence=tuple(evidence),
                               issues=(*snapshot_issues, *event_issues), depots=(depot,),
-                              depot_snapshots=(snapshot,) if snapshot else ())
+                              depot_snapshots=(snapshot,) if snapshot else (), loss_offsets=loss_offsets,
+                              attributes=attributes)
+
+    def _exemption_notice(self, document, depot_no, ev):
+        """FNZ F1: „Ihr Freistellungsauftrag in Höhe von … ist vorgemerkt“ und „verbleibender Freistellungsbetrag …“ als
+        Bankstand nach den Umsätzen dieser Abrechnung (Sparer-Pauschbetrag „nach“; „vor“ bleibt unbekannt). Stichtag ist das
+        späteste Buchungsdatum; liegen die Buchungen in verschiedenen Jahren oder fehlt eine Zeile, wird nichts geliefert.
+        Den Verbrauch je Umsatz leitet der Parser nicht ab."""
+        text = document.text
+        orders, remaining = list(FNZ_ORDER.finditer(text)), list(FNZ_REMAINING.finditer(text))
+        dates = {_date(match.group("date")) for match in REFERENCE.finditer(text)}
+        if len(orders) != 1 or len(remaining) != 1 or not dates or len({item.year for item in dates}) != 1:
+            return (), {}
+        order_ev = ev("exemption_order", orders[0].group(0), orders[0].start())
+        remaining_ev = ev("loss_offset_pot_state", remaining[0].group(0), remaining[0].start())
+        as_of = max(dates)
+        statement = LossOffsetStatement(
+            stable_id("loss-offset", "fnz", document.document_id), document.document_id, "fnz", LossOffsetSource.TAX_NOTICE_STATE,
+            as_of.year, as_of, depot_number=depot_no,
+            pots=(LossOffsetPotState(LossOffsetPot.EXEMPTION_REMAINING, MissingValue.UNKNOWN, _number(remaining[0].group("amount")),
+                                     (remaining_ev,)),),
+            evidence_ids=(order_ev, remaining_ev))
+        return (statement,), {"exemption_order_amount": orders[0].group("amount")}
 
     def _advance_tax_certificate(self, document, detection, ev, field, evidence):
         text = document.text
@@ -227,12 +267,24 @@ class FnzFinvestoPlugin:
             amount_value = amount.group("amount_before") or amount.group("amount_after")
             event_id = stable_id("event", document.document_id, "advance-tax", year_match.group("year"),
                                  row.group("position"), row.group("isin"), index)
+            # FNZ F2: nur der eigene Abschnitt dieser Depotposition (bis zum nächsten „… in Depotposition“).
+            # Die Zeile „Inanspruchnahme Sparerpauschbetrag“ wird bewusst NICHT als Einzelverbrauch geliefert: Die
+            # Ausschüttungen derselben Aufstellung haben in V10 keine Steuermitteilung, so dass ein belegter Verbrauch nur
+            # der Vorabpauschalen den Jahresverbrauch fälschlich als vollständig erscheinen ließe (Profilprüfung 11.12.2026).
+            # Der Jahresstand laut Bank steht in der Tabelle „Freistellungsgründe“ (loss_offsets).
+            own_end = FNZ_POSITION_START.search(text, row.end())
+            own = text[row.end():own_end.start() if own_end else next_start]
+            booked = FNZ_BOOKING_DATE.search(own)
+            details = {}
+            if booked and _date(booked.group("date")).year == int(year_match.group("year")):
+                booked_ev = ev("accrual_date", booked.group(0), row.end() + booked.start())
+                details.update(accrual_date=_date(booked.group("date")), accrual_date_evidence_ids=(booked_ev,))
             tax = TaxEvent(stable_id("tax", event_id), event_id, "ADVANCE_TAX",
                            evidence_ids=(year_evidence, row_ev, amount_ev),
                            depot_id=stable_id("depot", "fnz", row.group("position").rsplit(".", 1)[0]),
                            isin=row.group("isin"), tax_year=int(year_match.group("year")), bank_id="FNZ",
                            currency="EUR", advance_before_partial_exemption=_number(amount_value),
-                           tax_year_evidence_ids=(year_evidence,))
+                           tax_year_evidence_ids=(year_evidence,), **details)
             events.append(FinancialEvent(event_id, document.document_id, "ADVANCE_TAX", None,
                                          tax_events=(tax,), security_isin=row.group("isin"),
                                          security_name=field(row.group("name").strip(), row_ev),
@@ -247,9 +299,45 @@ class FnzFinvestoPlugin:
         depots = (Depot(depot_id, bank_name=field("FNZ Bank", ev("bank", BANK.search(text).group(0))),
                         depot_number=field(depot_number, depot_ev), base_currency=FieldValue.manual("EUR"),
                         depot_type=FieldValue.manual(DepotType.WERTPAPIER)),)
+        loss_offsets, issues = self._exemption_table(document, depot_number, int(year_match.group("year")), ev)
         return ParsedDocument(stable_id("result", document.document_id, self.metadata.version),
                               document.document_id, self.metadata.plugin_id, self.metadata.version,
-                              detection.handler_id, events=tuple(events), evidence=tuple(evidence), depots=depots)
+                              detection.handler_id, events=tuple(events), evidence=tuple(evidence), depots=depots,
+                              loss_offsets=loss_offsets, issues=issues)
+
+    def _exemption_table(self, document, depot_number, tax_year, ev):
+        """FNZ F2: Tabelle „Freistellungsgründe“ als Jahresstand laut Bank zum Ende des Zeitraums: vor = „Gesamt“,
+        nach = „Verfügbar“. Jede Zeile muss Gesamt − Inanspruchnahme = Verfügbar erfüllen, sonst wird sie nicht übernommen
+        und als Hinweis gemeldet."""
+        text = document.text
+        table, period = FNZ_EXEMPTION_TABLE.search(text), FNZ_PERIOD.search(text)
+        if not table or not period or _date(period.group("end")).year != tax_year:
+            return (), ()
+        section = text[table.end():table.end() + 1500]
+        pots, issues, seen = [], [], set()
+        for row in FNZ_EXEMPTION_ROW.finditer(section):
+            pot = next(kind for key, kind in FNZ_EXEMPTION_POTS if key in row.group("label").lower())
+            if pot in seen:
+                continue
+            seen.add(pot)
+            row_ev = ev("loss_offset_pot_state", row.group(0).strip(), table.end() + row.start())
+            total, used, available = (abs(_number(row.group(name))) for name in ("total", "used", "available"))
+            if total - used != available:
+                issues.append(Issue(stable_id("issue", document.document_id, "exemption-table", pot.value),
+                                    "FNZ_FREISTELLUNG_TABELLE_WIDERSPRUCH", IssueSeverity.WARNING,
+                                    "FNZ-Freistellungsgründe: Gesamt − Inanspruchnahme ≠ Verfügbar; Zeile nicht übernommen.",
+                                    evidence_id=row_ev, nature=IssueNature.MISSING_INFORMATION))
+                continue
+            pots.append(LossOffsetPotState(pot, total, available, (row_ev,)))
+        if not pots:
+            return (), tuple(issues)
+        period_ev = ev("tax_year", period.group(0), period.start())
+        as_of = _date(period.group("end"))
+        statement = LossOffsetStatement(
+            stable_id("loss-offset", "fnz", document.document_id, "freistellungsgruende"), document.document_id, "fnz",
+            LossOffsetSource.TAX_NOTICE_STATE, tax_year, as_of, depot_number=depot_number, pots=tuple(pots),
+            evidence_ids=(period_ev, *(state.evidence_ids[0] for state in pots)))
+        return (statement,), tuple(issues)
 
     def _statement_transactions(self, document: PdfDocument, depot_id: str, ev):
         """4.80: Ein Quartalsdepotauszug weist Umsätze seit der letzten Umsatzabrechnung vor dem Bestandsabschnitt aus

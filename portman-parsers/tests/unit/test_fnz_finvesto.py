@@ -742,3 +742,85 @@ def test_without_total_several_positions_or_open_section_stay_incomplete():
     result = parse_text(unknown_row, "single-unknown-row.pdf")
     assert isinstance(result.depot_snapshots[0].completeness.value, MissingValue)
     assert {issue.code for issue in result.issues} == {"FNZ_DEPOT_POSITION_UNRECOGNIZED", "DEPOT_TOTAL_MISSING"}
+
+
+EXEMPTION_NOTICE = "1Ihr Freistellungsauftrag in Höhe von 1.000,00 EUR ist vorgemerkt.\n1Sie haben einen verbleibenden Freistellungsbetrag in Höhe von 912,34 EUR.\n"
+
+
+def test_turnover_exemption_order_and_remaining_amount_are_a_bank_state_fnz_f1():
+    """FNZ F1: vorgemerkter Auftrag und verbleibender Betrag als Bankstand nach den Umsätzen (Stichtag = letztes Buchungsdatum)."""
+    result = parse_text(VL_TURNOVER + EXEMPTION_NOTICE, "f1.pdf")
+    assert not validate_parsed_document(result)
+    state, = result.loss_offsets
+    assert (state.tax_year, state.as_of, state.depot_number) == (2023, date(2023, 12, 1), "12345678901")
+    pot, = state.pots
+    assert (pot.pot.value, pot.before, pot.after) == ("EXEMPTION_REMAINING", MissingValue.UNKNOWN, Decimal("912.34"))
+    assert result.attributes["exemption_order_amount"] == "1.000,00"
+    evidence = {item.evidence_id: item.excerpt for item in result.evidence}
+    assert all(evidence_id in evidence for evidence_id in state.evidence_ids)
+    assert all(not tax.exemption_order_used or tax.exemption_order_used is MissingValue.UNKNOWN
+               for event in result.events for tax in event.tax_events), "kein Verbrauch je Umsatz abgeleitet"
+
+
+def test_turnover_without_or_with_partial_exemption_notice_has_no_state_fnz_f1():
+    """FNZ F1: fehlt eine der beiden Zeilen oder liegen die Buchungen in verschiedenen Jahren, kein Bankstand."""
+    assert parse_text(VL_TURNOVER, "f1-ohne.pdf").loss_offsets == ()
+    half = EXEMPTION_NOTICE.split("\n")[1] + "\n"
+    assert parse_text(VL_TURNOVER + half, "f1-halb.pdf").loss_offsets == ()
+    years = VL_TURNOVER.replace("Buchungsdatum 01.12.2023", "Buchungsdatum 02.01.2024")
+    assert parse_text(years + EXEMPTION_NOTICE, "f1-jahre.pdf").loss_offsets == ()
+
+
+ANNUAL_STATEMENT = """FNZ Bank SE
+Erträgnisaufstellung
+für den Zeitraum 01.01.2025 - 31.12.2025
+Freistellungsgründe GesamtAnlage KAP Inanspruchnahme /
+Verrechnung
+Verfügbar
+EUR
+Verlusttopf Aktien Zeile 21 0,00 0,00 0,00
+Verlusttopf Sonstige Zeile 23 5,00 5,00 0,00
+Sparerpauschbetrag Zeile 16 oder 17 1.000,00 87,66 912,34
+Ausländische Quellensteuer Zeile 41 und 42 0,00 0,00 0,00
+Erträge Anlage KAP Betrag
+Vorabpauschale 12,50
+Vorabpauschale in Depotposition 12345678901.02
+DE0008474511 - Beispielfonds ETF
+Ref. Nr. 0000000001/02012025, Buchungsdatum 02.01.2025 EUR
+Ertrag KESt SolZ KiSt VVT Ausl. QueSt Betrag
+Vorabpauschale 12,50
+Summe Bruttoertrag 12,50
+Inanspruchnahme -12,50
+Sparerpauschbetrag
+Fondsertrag in Depotposition 12345678901.02
+DE0008474511 - Beispielfonds ETF
+Ref. Nr. 0000000002/15032025, Buchungsdatum 15.03.2025 EUR
+Ertrag KESt SolZ KiSt VVT Ausl. QueSt Betrag
+Ausschüttung 75,16
+Summe Bruttoertrag 75,16
+Inanspruchnahme -75,16
+Sparerpauschbetrag
+"""
+
+
+def test_annual_statement_exemption_table_and_advance_usage_fnz_f2():
+    """FNZ F2: Tabelle „Freistellungsgründe“ (vor = Gesamt, nach = Verfügbar) und Buchungsdatum je Vorabpauschale. Die
+    Inanspruchnahme je Position bleibt unbekannt (sonst wirkte der Jahresverbrauch ohne die Ausschüttungen vollständig)."""
+    result = parse_text(ANNUAL_STATEMENT, "f2.pdf")
+    assert not validate_parsed_document(result)
+    tax = result.events[0].tax_events[0]
+    assert (tax.exemption_order_used, tax.accrual_date) == (MissingValue.UNKNOWN, date(2025, 1, 2))
+    assert tax.accrual_date_evidence_ids
+    state, = result.loss_offsets
+    assert (state.tax_year, state.as_of) == (2025, date(2025, 12, 31))
+    pots = {pot.pot.value: (pot.before, pot.after) for pot in state.pots}
+    assert pots == {"STOCK_LOSSES": (Decimal("0.00"), Decimal("0.00")), "OTHER_LOSSES": (Decimal("5.00"), Decimal("0.00")),
+                    "EXEMPTION_REMAINING": (Decimal("1000.00"), Decimal("912.34")), "FOREIGN_TAX": (Decimal("0.00"), Decimal("0.00"))}
+
+
+def test_annual_statement_inconsistent_row_is_skipped_and_reported_fnz_f2():
+    """FNZ F2: Gesamt − Inanspruchnahme ≠ Verfügbar → Zeile nicht übernommen, Hinweis."""
+    text = ANNUAL_STATEMENT.replace("1.000,00 87,66 912,34", "1.000,00 87,66 900,00")
+    result = parse_text(text, "f2-widerspruch.pdf")
+    assert "EXEMPTION_REMAINING" not in {pot.pot.value for pot in result.loss_offsets[0].pots}
+    assert [issue.code for issue in result.issues] == ["FNZ_FREISTELLUNG_TABELLE_WIDERSPRUCH"]
