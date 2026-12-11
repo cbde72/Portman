@@ -2618,9 +2618,11 @@ class SQLiteStore:
                     for event_id in event_ids:
                         for component in details:
                             if component.amount is None:
-                                # ING-Folge (11.12.2026): wie beim Erstimport unbekannt anlegen, wenn die Buchung diese Angabe
-                                # noch gar nicht führt – sonst gälte ein Jahr mit unbekanntem Verbrauch als vollständig.
-                                if not connection.execute(
+                                # ING-Folge (11.12.2026): einen unbekannten Freistellungsverbrauch wie beim Erstimport anlegen, wenn
+                                # die Buchung diese Angabe noch gar nicht führt – sonst gälte ein Jahr mit unbekanntem Verbrauch als
+                                # vollständig. Andere fehlende Felder nicht: V10 unterscheidet hier „unbekannt“ nicht von „nicht
+                                # anwendbar“ (z. B. Vorabpauschalen-Werte an einer Ausschüttung).
+                                if component.kind == "exemption_order_used" and not connection.execute(
                                         "SELECT 1 FROM event_components WHERE event_id=? AND component_type='other' AND component_subtype=?",
                                         (event_id, component.kind)).fetchone():
                                     component_id = uuid4().hex
