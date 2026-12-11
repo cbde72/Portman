@@ -749,6 +749,13 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
 - **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
 
+## Parser 0.59.0 – comdirect: Steuerübersicht im Finanzreport (11. Dezember 2026, Prüfbefund C1)
+
+- **C1:** Die „Steuerübersicht / Steuerliche Daten“ des Finanzreports wird als `LossOffsetStatement` (Quelle `TAX_NOTICE_STATE`, Stichtag = Reportstichtag) geliefert: Salden Aktien/Sonstige (`STOCK_BALANCE`/`OTHER_BALANCE`), Verlustverrechnungstöpfe (`STOCK_LOSSES`/`OTHER_LOSSES`), anrechenbare und angerechnete Quellensteuer, abgeführte KapESt/Soli/KiSt (`taxes`, Spalte „nachher“), Freibetrag eingereicht → verbleibend (`EXEMPTION_REMAINING` vor/nach) nur, wenn eingereicht − in Anspruch genommen = verbleibend (sonst Hinweis `COMDIRECT_STEUERUEBERSICHT_FREIBETRAG`). Depot nur, wenn der Report genau ein Depot nennt. Kumulierter Kundenstand, nie summiert.
+- **Nur Zeilenlage:** Werte nur aus Zeilen „Bezeichnung Betrag“, jede Bezeichnung genau einmal. Reports, in denen Bezeichnungen und Beträge getrennt stehen (Spalten- oder Wechsellage), liefern keinen Stand.
+- **Korpus (Profilkopie, 239 Finanzreports):** 170 mit Stand (168 mit Freibetrag), 45 mit Steuerübersicht in Spalten-/Wechsellage ohne Stand, 24 ohne Steuerübersicht. Keine neuen Validierungsfehler.
+- **Paket:** 0.59.0, Schema 1.28.0 (unverändert).
+
 ## Parser 0.58.0 – Baader-Jahressteuerbescheinigung als Jahressummen (11. Dezember 2026, Schema 1.28.0)
 
 - **Neuer Handler** `baader.pdf/steuerbescheinigung` (74 Handler). Textlage blockweise „Betrag / Bezeichnung / EUR / Zeile n Anlage KAP“; ein Block wird nur übernommen, wenn er genau einen Betrag und genau eine bekannte Bezeichnung enthält, sonst Hinweis `BAADER_STEUERBESCHEINIGUNG_ZEILE`. Werte: Kapitalerträge, davon Aktiengewinne, Sparer-Pauschbetrag, KapESt, Soli, KiSt, angerechnete Steuer (je soweit gedruckt).
