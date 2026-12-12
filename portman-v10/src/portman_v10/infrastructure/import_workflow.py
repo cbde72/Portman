@@ -1021,6 +1021,115 @@ class ImportWorkflow:
     def get_market_values(self, as_of, account_ids=()):
         return self.store.get_market_values(as_of, account_ids)
 
+    def market_data_cache(self, api_url=None):
+        """Separater Analysecache neben der V10-Datenbank; Erzeugung löst keinen Netzabruf aus."""
+        from portman_v10.infrastructure.market_cache import MarketDataCache
+        return MarketDataCache(self.store.path.parent / "market_cache.sqlite", api_url=api_url)
+
+    def market_cache_quality(self, symbol, start, end, provider="yahoo"):
+        return self.market_data_cache().quality(symbol, start, end, provider=provider)
+
+    def refresh_market_cache(self, symbol, start, end, provider="yahoo", full=False, progress=None):
+        """Explizite Analyseaktualisierung inklusive benötigter FX; verändert keine Buchungen."""
+        cache = self.market_data_cache()
+        report = cache.refresh(symbol, start, end, provider=provider, full=full)
+        reports = [report]
+        if progress:
+            progress("Kurse geprüft; Wechselkurse werden aktualisiert.")
+        currencies = {row["currency"] for row in cache.read(symbol, start, end, provider=provider, basis="close")}
+        currencies = {"GBP" if currency in {"GBp", "GBX"} else currency for currency in currencies} - {"EUR"}
+        for currency in sorted(currencies):
+            reports.append(cache.refresh(currency, start - timedelta(days=7), end, kind="fx", full=full))
+        return {"reports": reports, "quality": cache.quality(symbol, start, end, provider=provider)}
+
+    def refresh_all_market_cache(self, start, end, provider="yahoo", full=False, progress=None):
+        """Alle erfassten ISINs einmal aktualisieren; Einzelprobleme stoppen den Sammellauf nicht."""
+        cache = self.market_data_cache()
+        instruments, skipped, cursor = {}, [], None
+        while True:
+            page = self.list_instruments(cursor, 500)
+            for item in page.items:
+                if item.isin:
+                    instruments.setdefault(item.isin, item.name)
+                else:
+                    skipped.append({"instrument": item.name, "provider": provider, "updated": 0,
+                                    "error": "Übersprungen: keine ISIN vorhanden."})
+            cursor = page.next_cursor
+            if cursor is None:
+                break
+        reports, currencies = [], set()
+        for index, (symbol, name) in enumerate(instruments.items(), 1):
+            if progress:
+                progress(f"Wertpapier {index} von {len(instruments)}: {name} ({symbol})")
+            try:
+                report = cache.refresh(symbol, start, end, provider=provider, full=full)
+                reports.append({**report, "name": name})
+                currencies.update(row["currency"] for row in cache.read(symbol, start, end, provider=provider, basis="close"))
+            except (OSError, ValueError, sqlite3.Error) as failure:
+                reports.append({"instrument": symbol, "name": name, "provider": provider, "updated": 0, "error": str(failure)})
+        currencies = {"GBP" if currency in {"GBp", "GBX"} else currency for currency in currencies} - {"EUR"}
+        for currency in sorted(currencies):
+            if progress:
+                progress(f"Wechselkurse werden aktualisiert: {currency}/EUR")
+            try:
+                reports.append(cache.refresh(currency, start - timedelta(days=7), end, kind="fx", full=full))
+            except (OSError, ValueError, sqlite3.Error) as failure:
+                reports.append({"instrument": currency, "provider": "ecb", "updated": 0, "error": str(failure)})
+        return {"reports": reports + skipped, "total": len(instruments), "skipped": len(skipped)}
+
+    def optimization_selection(self, as_of, account_ids=(), *, start=None, end=None, provider="yahoo"):
+        from portman_v10.application.optimization_comparison import depot_selection
+        instruments, accounts, cursor = [], [], None
+        while True:
+            page = self.list_instruments(cursor, 500)
+            instruments.extend(page.items)
+            cursor = page.next_cursor
+            if cursor is None:
+                break
+        cursor = None
+        while True:
+            page = self.list_accounts(cursor, 500)
+            accounts.extend(account for account in page.items if account.kind == "position")
+            cursor = page.next_cursor
+            if cursor is None:
+                break
+        if set(account_ids) - {account.account_id for account in accounts}:
+            raise ValueError("Unbekanntes Depot")
+        holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False,
+                                          include_closed=False, include_costs=False, include_evidence=False)
+        selection = depot_selection(holdings, instruments)
+        selection["depots"] = tuple({"id": account.account_id, "name": account.name} for account in accounts)
+        if start is not None and end is not None:
+            counts = self.market_data_cache().valid_day_counts((row["isin"] for row in selection["items"]), start, end, provider=provider)
+            for row in selection["items"]:
+                row["valid_days"] = counts[row["isin"]]
+        return selection
+
+    def prepare_optimization_selection(self, selection, symbols):
+        from portman_v10.application.optimization_comparison import eligible_selection
+        return eligible_selection(selection, symbols)
+
+    def optimise_market_cache(self, symbols, start, end, provider="yahoo", method="min_volatility", max_weight="1",
+                              as_of=None, account_ids=(), selection=None, options=None, compare=False):
+        from portman_v10.infrastructure.portfolio_optimizer import optimise, compare_methods
+        from portman_v10.application.optimization_comparison import compare_weights
+        from portman_v10.domain.rational import RationalAmount
+        symbols = tuple(dict.fromkeys(symbols))
+        selection = selection or self.optimization_selection(as_of or date.today(), account_ids, start=start, end=end, provider=provider)
+        prepared = self.prepare_optimization_selection(selection, symbols)
+        symbols = prepared["symbols"]
+        if len(symbols) < 2:
+            raise ValueError("Nach Ausschluss kurzer Reihen bleiben weniger als zwei Wertpapiere. Cache aktualisieren oder Zeitraum erweitern.")
+        current = compare_weights(selection, symbols)
+        ratios = ({key: RationalAmount.from_storage_text(value) for key, value in current["ratios"].items()}
+                  if current["ratios"] is not None else None)
+        matrix = self.market_data_cache().price_matrix(symbols, start, end, provider=provider)
+        result = (compare_methods(matrix, max_weight, ratios, options) if compare else
+                  optimise(matrix, method, max_weight, ratios, options))
+        result["comparison"] = compare_weights(selection, symbols, result["weights"])
+        result["excluded"] = prepared["excluded"]
+        return result
+
     def fetch_api_prices(self, as_of: date, account_ids=(), price_api=None) -> dict:
         """Nutzerentscheidung 8. Dezember 2026 („Kurse abrufen“): je gehaltenem Wertpapier den letzten Schlusskurs der
         lokalen Kurs-API bis ``as_of`` in ``market_prices`` speichern (Quelle ``kurs-api:<Anbieter>``); bei Fremdwährung

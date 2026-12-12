@@ -1473,6 +1473,7 @@ def create_app(
             valid = valid and bool(expected_token)
         if not valid:
             action = {
+                "neu_market_cache_refresh": "Kurscache-Aktualisierung",
                 "review_item": "Prüfentscheidung",
                 "assign_section": "Kontenpflege",
                 "commit_import": "Übernahme",
@@ -1517,6 +1518,7 @@ def create_app(
                 bool(expected_token),
             )
             messages = {
+                "Kurscache-Aktualisierung": "Aktualisierung abgelehnt: Bitte die lokale V10-Seite neu laden und erneut versuchen.",
                 "Prüfentscheidung": "Prüfentscheidung abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
                 "Übernahme": "Übernahme abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
                 "Kontenpflege": "Kontenpflege abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
@@ -7061,6 +7063,8 @@ def create_app(
     def forbidden(error):
         return render_template("index.html", error=getattr(error, "description", "Anfrage nicht erlaubt."), branch=branch, commit=commit, profile=profile), 403
 
+    from portman_v10.web.market_cache import register_market_cache
+    register_market_cache(app, workflow, branch=branch, commit=commit, profile=profile)
     return app
 
 

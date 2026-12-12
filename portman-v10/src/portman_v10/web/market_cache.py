@@ -1,0 +1,201 @@
+"""Webansicht für den lokalen Analysecache; Finanz- und Qualitätsregeln liegen im Kern."""
+from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
+import logging
+import re
+import secrets
+import sqlite3
+from threading import Lock, Thread
+
+from flask import abort, make_response, redirect, render_template, request, session, url_for
+
+from portman_v10.web.neu import NEU_NAV, optimization_charts
+
+METHODS = (("min_volatility", "Minimum-Volatilität"), ("hrp", "Hierarchical Risk Parity (HRP)"),
+           ("max_sharpe", "Maximale Sharpe-Ratio"), ("efficient_return", "Minimales Risiko bei Zielrendite"),
+           ("efficient_risk", "Maximale Rendite bei Risikolimit"), ("max_utility", "Nutzenoptimierung"),
+           ("equal_weight", "Gleichgewichtung"), ("inverse_volatility", "Inverse Volatilität"),
+           ("max_return", "Renditemaximum ohne Risikolimit"),
+           ("min_semivariance", "Minimale Semivarianz"), ("semivariance_return", "Semivarianz bei Zielrendite"),
+           ("min_cvar", "Minimaler CVaR · Tagesverluste"), ("cvar_return", "CVaR bei Zielrendite"),
+           ("min_cdar", "Minimaler CDaR · Rückgänge"), ("cdar_return", "CDaR bei Zielrendite"),
+           ("risk_parity", "Risikoparität unter Positionsgrenze"), ("max_diversification", "Maximale Diversifikation"),
+           ("min_correlation", "Minimum-Korrelation"), ("tracking_return", "Minimale Depotabweichung bei Zielrendite"),
+           ("min_turnover", "Minimale Umschichtung bei Risikolimit"),
+           ("min_max_drawdown", "Minimaler maximaler Rückgang · additiv"), ("min_mad", "Minimale absolute Abweichung · MAD"),
+           ("min_average_loss", "Minimale durchschnittliche Tagesverluste"),
+           ("regularized_volatility", "Minimum-Volatilität mit L2-Streuung"), ("max_entropy_return", "Maximale Gewichtsentropie bei Zielrendite"),
+           ("kelly", "Kelly-Wachstumsoptimierung · ohne Hebel"), ("min_drawdown_rms", "Minimale quadratische Rückgangstiefe · additiv"),
+           ("min_worst_day", "Minimaler schlechtester Tagesverlust"), ("robust_return", "Robuste Rendite mit Unsicherheitsabschlag"),
+           ("max_entropy_risk", "Maximale Gewichtsentropie bei Risikolimit"),
+           ("max_sortino", "Maximale Sortino-Ratio"), ("max_omega", "Maximale Omega-Ratio · positiver Überschuss"),
+           ("min_regret", "Minimaler maximaler Renditerückstand · historisch"),
+           ("min_window_risk", "Minimum-Risiko über drei Zeitfenster"),
+           ("return_turnover", "Renditemaximum mit Umschichtungsbudget"))
+
+METHOD_GROUPS = tuple({"id": key, "title": title, "description": description,
+                       "methods": tuple((code, dict(METHODS)[code]) for code in codes)}
+                      for key, title, description, codes in (
+    ("rendite", "Rendite & Risiko", "Renditeziele, Schwankung und robuste Schätzungen.",
+     ("min_volatility", "max_sharpe", "efficient_return", "efficient_risk", "max_utility", "max_return", "regularized_volatility", "robust_return", "min_window_risk")),
+    ("verluste", "Verluste", "Verlusttage, Rückgänge und Abweichungen begrenzen.",
+     ("min_semivariance", "semivariance_return", "min_cvar", "cvar_return", "min_cdar", "cdar_return", "min_max_drawdown", "min_mad", "min_average_loss", "min_drawdown_rms", "min_worst_day", "min_regret")),
+    ("streuung", "Streuung", "Kapitalgewichte und Risikobeiträge verteilen.",
+     ("hrp", "equal_weight", "inverse_volatility", "risk_parity", "max_diversification", "min_correlation", "max_entropy_return", "max_entropy_risk")),
+    ("depot", "Depot & Umschichtung", "Gewichte mit der bewerteten Ist-Auswahl vergleichen.",
+     ("tracking_return", "min_turnover", "return_turnover")),
+    ("kennzahlen", "Kennzahlen & Wachstum", "Wachstum und Renditeverhältnisse optimieren.",
+     ("kelly", "max_sortino", "max_omega")),
+))
+
+PROVIDERS = (("yahoo", "Yahoo Finance"), ("alpha_vantage", "Alpha Vantage"), ("eodhd", "EODHD"),
+             ("twelve_data", "Twelve Data"), ("sifting", "SiftingIO"), ("tiingo", "Tiingo"),
+             ("finnhub", "Finnhub"), ("leeway", "Leeway"), ("quandl", "Nasdaq Data Link"),
+             ("fmp", "Financial Modeling Prep"), ("marketstack", "Marketstack"), ("coingecko", "CoinGecko"))
+
+
+def register_market_cache(app, workflow, *, branch, commit, profile):
+    lock = Lock()
+    state = {"job": None}
+    app.extensions["market_cache_job"] = state
+
+    def parse(values):
+        symbol = values.get("isin", "").strip().upper()
+        if symbol and not re.fullmatch(r"[A-Z0-9][A-Z0-9.-]{0,31}", symbol):
+            raise ValueError("Bitte eine gültige ISIN oder Symbolkennung eingeben.")
+        provider = values.get("provider", "yahoo")
+        if provider not in dict(PROVIDERS):
+            raise ValueError("Bitte eine angebotene Kursquelle wählen.")
+        end = date.fromisoformat(values.get("end") or (date.today() - timedelta(days=1)).isoformat())
+        start = date.fromisoformat(values.get("start") or (end - timedelta(days=365)).isoformat())
+        if start > end or end >= date.today() or end - start > timedelta(days=36525):
+            raise ValueError("Bitte einen Zeitraum bis gestern mit höchstens 100 Jahren wählen.")
+        return symbol, start, end, provider
+
+    def snapshot():
+        with lock:
+            job = state["job"]
+            return dict(job) if job else None
+
+    def page(error=None, status=200):
+        values = request.form if request.method == "POST" else request.args
+        try:
+            symbol, start, end, provider = parse(values)
+        except ValueError as failure:
+            symbol, start, end, provider = "", date.today() - timedelta(days=366), date.today() - timedelta(days=1), "yahoo"
+            error, status = "Ungültige Eingabe: " + str(failure), 400
+        quality = None
+        if symbol and not error:
+            try:
+                quality = workflow.market_cache_quality(symbol, start, end, provider)
+            except (OSError, ValueError, sqlite3.Error) as failure:
+                error = "Lokale Datenprüfung fehlgeschlagen: " + str(failure)
+        return render_template("neu/kurscache.html", nav=NEU_NAV, active="neu_market_cache",
+                               branch=branch, commit=commit, profile=profile, providers=PROVIDERS,
+                               symbol=symbol, start=start.isoformat(), end=end.isoformat(), provider=provider,
+                               quality=quality, error=error, job=snapshot(),
+                               csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))), status
+
+    @app.get("/neu/kurscache")
+    def neu_market_cache():
+        return page()
+
+    @app.post("/neu/kurscache/alle")
+    @app.post("/neu/kurscache/aktualisieren")
+    def neu_market_cache_refresh():
+        bulk = request.path.endswith("/alle")
+        values = request.form.to_dict()
+        if bulk:
+            values["isin"] = ""
+        try:
+            symbol, start, end, provider = parse(values)
+            if not symbol and not bulk:
+                raise ValueError("Bitte eine ISIN oder Symbolkennung eingeben.")
+        except ValueError as failure:
+            return page(str(failure), 400)
+        with lock:
+            if state["job"] and not state["job"]["done"]:
+                return "Eine Kursaktualisierung läuft bereits. Bitte warten.", 409
+            job = {"id": secrets.token_hex(16), "symbol": "Alle Wertpapiere" if bulk else symbol, "start": start.isoformat(), "end": end.isoformat(),
+                   "provider": provider, "done": False, "message": "Kurse werden vom Dataserver geladen.",
+                   "result": None, "error": None}
+            state["job"] = job
+        full = request.form.get("full") == "1"
+
+        def progress(message):
+            with lock:
+                job["message"] = message
+
+        def run():
+            try:
+                result = (workflow.refresh_all_market_cache(start, end, provider, full, progress) if bulk else
+                          workflow.refresh_market_cache(symbol, start, end, provider, full, progress))
+                with lock:
+                    job["result"] = result
+            except Exception:
+                logging.getLogger(__name__).exception("Analysecache-Aktualisierung fehlgeschlagen")
+                with lock:
+                    job["error"] = "Die Aktualisierung ist fehlgeschlagen. Vorhandene lokale Daten bleiben verfügbar."
+            finally:
+                with lock:
+                    job["done"] = True
+        thread = Thread(target=run, name="portman-kurscache", daemon=True)
+        state["thread"] = thread
+        thread.start()
+        return redirect(url_for("neu_market_cache", isin=symbol, start=start.isoformat(), end=end.isoformat(), provider=provider), code=303)
+
+    @app.get("/neu/kurscache/status/<job_id>")
+    def neu_market_cache_status(job_id):
+        job = snapshot()
+        if job is None or job["id"] != job_id:
+            abort(404)
+        response = make_response(render_template("neu/_kurscache_status.html", job=job))
+        if job["done"] and request.headers.get("HX-Request") == "true":
+            response.headers["HX-Refresh"] = "true"
+        return response
+
+    @app.post("/neu/optimierung/vergleich")
+    @app.route("/neu/optimierung", methods=["GET", "POST"])
+    def neu_market_optimization():
+        values = request.form if request.method == "POST" else request.args
+        result, error, status = None, None, 200
+        selected_symbols = tuple(dict.fromkeys(symbol for raw in values.getlist("symbols")
+                                               for symbol in re.split(r"[\s,;]+", raw.strip().upper()) if symbol))
+        selected_depot = values.get("depot", "")
+        as_of = date.today()
+        selection = {"items": [], "depots": []}
+        excluded = []
+        method = values.get("method", "min_volatility")
+        cap = values.get("cap", "100")
+        parameters = {key: values.get(key, default) for key, default in
+                      (("risk_free_rate", "2"), ("target_return", "8"), ("target_risk", "15"), ("risk_aversion", "1"), ("beta", "95"), ("regularization", "1"), ("robustness", "1"), ("ratio_target", "0"), ("turnover_limit", "10"))}
+        start, end, provider = date.today() - timedelta(days=366), date.today() - timedelta(days=1), "yahoo"
+        try:
+            _, start, end, provider = parse(values)
+            as_of = date.fromisoformat(values.get("as_of") or date.today().isoformat())
+            if as_of > date.today():
+                raise ValueError("Der Depotstichtag darf nicht in der Zukunft liegen.")
+            selection = workflow.optimization_selection(as_of, (selected_depot,) if selected_depot else (), start=start, end=end, provider=provider)
+            if request.method == "GET" and "symbols" not in values and values.get("selection_loaded") != "1":
+                selected_symbols = tuple(row["isin"] for row in selection["items"] if row["held"])
+            prepared = workflow.prepare_optimization_selection(selection, selected_symbols)
+            selected_symbols, excluded = prepared["symbols"], prepared["excluded"]
+            if request.method == "POST":
+                if len(selected_symbols) < 2:
+                    raise ValueError("Bitte mindestens zwei Wertpapiere mit jeweils mindestens 60 gültigen EUR-Kurstagen auswählen.")
+                options = {key: str(Decimal(value) if key in ("risk_aversion", "regularization", "robustness") else Decimal(value)/100) for key, value in parameters.items()}
+                result = workflow.optimise_market_cache(selected_symbols, start, end, provider, method, str(Decimal(cap) / 100),
+                                                       as_of=as_of, account_ids=(selected_depot,) if selected_depot else (), selection=selection, options=options, compare=request.path.endswith("/vergleich"))
+        except (ValueError, InvalidOperation) as failure:
+            error, status = str(failure), 400
+        except Exception:
+            logging.getLogger(__name__).exception("Portfoliooptimierung fehlgeschlagen")
+            error, status = "Die Modellrechnung konnte nicht abgeschlossen werden. Bitte Daten und Einstellungen prüfen.", 400
+        return render_template("neu/optimierung.html", nav=NEU_NAV, active="neu_market_optimization",
+                               branch=branch, commit=commit, profile=profile, providers=PROVIDERS,
+                               selection=selection, selected_symbols=selected_symbols, excluded=excluded, selected_depot=selected_depot,
+                               as_of=as_of.isoformat(), start=start.isoformat(), end=end.isoformat(), provider=provider,
+                               methods=METHODS, method_labels=dict(METHODS), method_groups=METHOD_GROUPS,
+                               active_method_group=next((group["id"] for group in METHOD_GROUPS if method in dict(group["methods"])), METHOD_GROUPS[0]["id"]),
+                               parameters=parameters, method=method, cap=cap, result=result, charts=optimization_charts(result) if result else None, error=error,
+                               csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))), status
