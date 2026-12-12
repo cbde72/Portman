@@ -11499,9 +11499,34 @@ class SQLiteStore:
                 lots.append((date.fromisoformat(row["basis_date"]), RationalAmount.from_decimal(row["original_quantity_decimal"])))
         if undated:
             reasons.append("Tranche ohne Anschaffungsdatum – Zwölftelung unbekannt")
+        def own_report_price(day: date):
+            """12.12.2026: Widersprechen sich die Kursquellen am maßgeblichen Tag (z. B. zwei Banken mit verschiedenen
+            Kursen, Kurswert ÷ Stück je Unterdepot mit Cent-Rundung), gilt der Kurs aus dem letzten Depotauszug dieses
+            Depots am/vor dem Tag – damit rechnet auch die Bank. Nur ein eindeutiger gedruckter Kurs; sonst unbekannt."""
+            from portman_v10.infrastructure.performance_bridge import _Price
+            rows = connection.execute(
+                "SELECT p.price_decimal,p.price_currency,COALESCE(p.price_date,s.as_of) AS price_day "
+                "FROM depot_report_positions p JOIN depot_report_snapshots s ON s.report_id=p.report_id "
+                "WHERE s.depot_account_id=? AND p.instrument_id=? AND s.as_of=("
+                "SELECT MAX(s2.as_of) FROM depot_report_snapshots s2 JOIN depot_report_positions p2 ON p2.report_id=s2.report_id "
+                "WHERE s2.depot_account_id=? AND p2.instrument_id=? AND p2.price_decimal IS NOT NULL AND s2.as_of<=?)",
+                (depot_id, instrument_id, depot_id, instrument_id, day.isoformat())).fetchall()
+            values = {(RationalAmount.from_decimal(row["price_decimal"]), row["price_currency"], row["price_day"])
+                      for row in rows if row["price_decimal"] is not None}
+            if len(values) != 1:
+                return None
+            value, source_currency, price_day = next(iter(values))
+            if not source_currency or price_day is None or not RationalAmount(0) < value:
+                return None
+            return _Price(value, source_currency, date.fromisoformat(price_day), "report")
+
         points = []
         for day in (date(year - 1, 12, 31), year_end):
             price = prices.at(instrument_id, day)
+            if price is None and prices.conflict:
+                price = own_report_price(day)
+                if price is not None:
+                    reasons.append(f"Kurs zum {day.isoformat()} laut Depotauszug dieses Depots (Kursquellen widersprechen sich)")
             if price is not None and price.currency != currency:
                 converted = in_currency(price.price, price.currency, price.day)
                 if converted is None:

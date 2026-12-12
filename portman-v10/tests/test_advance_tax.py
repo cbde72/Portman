@@ -197,6 +197,50 @@ class AdvanceTaxInputCorrectionTest(AdvanceTaxFixture):
         self.assertEqual(check.status, "match")
 
 
+class AdvanceTaxConflictingPriceTest(AdvanceTaxFixture):
+    """12.12.2026 (Profilprüfung): Kursquellen widersprechen sich am Jahresanfang (z. B. zwei Banken, Rundung je
+    Unterdepot) → Kurs aus dem Depotauszug dieses Depots; ohne eindeutigen Auszugskurs bleibt er unbekannt."""
+
+    def _conflicting_start(self, fund, own_price: str | None):
+        fetched = datetime(2026, 1, 5, tzinfo=timezone.utc).isoformat()
+        self.store.save_market_price(MarketPriceInput(fund.instrument_id, date(2024, 12, 31), ExactValue("101"), "EUR", "andere",
+                                                      fetched, "complete"))
+        if own_price is None:
+            return
+        depot_id, document_id = next(iter(self._notice()))
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO depot_report_snapshots(report_id,parser_snapshot_id,document_id,depot_account_id,as_of,complete) "
+                               "VALUES('ultimo','ultimo',?,?,'2024-12-31',1)", (document_id, depot_id))
+            connection.execute("INSERT INTO depot_report_positions(report_id,instrument_id,source_position_id,quantity_decimal,"
+                               "price_decimal,price_currency,price_date,evidence_ids_json) "
+                               "VALUES('ultimo',?,'p1','10',?,'EUR','2024-12-30','[]')", (fund.instrument_id, own_price))
+            revision = self.store._bump_metadata_revision(connection, refresh_index_revision=False)
+            self.store._refresh_balance_index_assets(
+                connection, {(depot_id, f"INSTRUMENT:{fund.instrument_id}", None, fund.instrument_id)}, revision)
+
+    def _notice(self):
+        connection = self.store.connect()
+        try:
+            return [(row[0], row[1]) for row in connection.execute("SELECT depot_account_id,document_id FROM instrument_tax_notices")]
+        finally:
+            connection.close()
+
+    def test_own_depot_report_price_is_used_when_sources_conflict(self):
+        fund = self._prepare()
+        self._conflicting_start(fund, "100")
+        check, = self.store.recalculate_advance_tax(2026).checks
+        self.assertEqual(check.price_start, R(100))
+        self.assertIn("Kurs zum 2024-12-31 laut Depotauszug dieses Depots (Kursquellen widersprechen sich)", check.reasons)
+        self.assertEqual(check.advance_per_unit, R(1771, 1000))
+
+    def test_conflict_without_own_report_price_stays_unknown(self):
+        fund = self._prepare()
+        self._conflicting_start(fund, None)
+        check, = self.store.recalculate_advance_tax(2026).checks
+        self.assertEqual((check.status, check.price_start), ("unknown", None))
+        self.assertIn("Kurs zum 2024-12-31 unbekannt", check.reasons)
+
+
 class AdvanceTaxForecastTest(AdvanceTaxFixture):
     """V10-220: gleiche Ausgangslage, Stichtag 30. November 2025 mit Kurs 108 vom 28. November."""
 
