@@ -500,6 +500,7 @@ def percent_area(points, *, width: int = 1000, height: int = 260) -> dict:
 def optimization_charts(result):
     """Nur Geometrie und Beschriftung bereits berechneter Modellwerte."""
     from math import isfinite
+    from portman_v10.web.optimization_details import extended_charts
 
     def number(value):
         try:
@@ -665,7 +666,7 @@ def optimization_charts(result):
                    "xticks": [{"position": history_x(point["index"]), "label": point["date"]}
                               for point in [series[0]["points"][0], series[0]["points"][-1]]],
                    "yticks": [{"position": 20+i*62.5, "label": de_number(f"{-ymax*i/4:.2f}")} for i in range(5)]}
-    return {"diversification": diversification_bars, "diversification_scale": de_number(f"{diversification_scale:.2f}"),
+    return {**extended_charts(result, metrics, de_number), "diversification": diversification_bars, "diversification_scale": de_number(f"{diversification_scale:.2f}"),
             "concentration": concentration, "history": history, "growth": growth, "estimates": estimates, "ratios": ratios,
             "windows": windows, "turnover": turnover,
             "contributions": contribution_chart, "rebalancing": rebalancing,

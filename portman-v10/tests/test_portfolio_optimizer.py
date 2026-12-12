@@ -115,13 +115,20 @@ class PortfolioOptimizerTests(unittest.TestCase):
             with self.subTest(beta=beta), self.assertRaises(ValueError):
                 optimise(matrix(), "min_cvar", options={"beta": beta})
 
-    def test_comparison_contains_all_thirty_five_methods(self):
+    def test_comparison_contains_all_forty_one_methods(self):
         from portman_v10.infrastructure.portfolio_optimizer import compare_methods, METHODS
         from portman_v10.domain.rational import RationalAmount as R
-        result = compare_methods(matrix(), ".8", current_ratios={"A": R(1,2), "B": R(1,2)}, options={"target_return": ".1", "target_risk": ".3"})
-        self.assertEqual(len(METHODS), 35)
+        result = compare_methods(matrix(), ".8", current_ratios={"A": R(1,2), "B": R(1,2)},
+                                 options={"target_return": ".1", "target_risk": ".3", "risk_budgets":{"A":"3", "B":"1"}})
+        self.assertEqual(len(METHODS), 41)
         self.assertFalse(result["method_failures"])
         self.assertEqual({row["method"] for row in result["method_comparison"]}, set(METHODS))
+        self.assertEqual([row["target"] for row in result["risk_budget_targets"]], [75,25])
+        self.assertAlmostEqual(result["risk_budget_contributions"][0]["risk_percent"], 75, delta=.01)
+        self.assertTrue(all(len(row["metrics"]["window_cvars"]) == 3 for row in result["method_comparison"]))
+        tracking = next(row for row in result["method_comparison"] if row["method"] == "tracking_cvar")
+        chosen = next(point for point in result["tracking_cvar_curve"] if point["selected"])
+        self.assertAlmostEqual(chosen["turnover_percent"], tracking["metrics"]["turnover"])
 
     def test_risk_parity_equalizes_contributions_without_binding_cap(self):
         result = optimise(matrix(), "risk_parity")
@@ -160,14 +167,14 @@ class PortfolioOptimizerTests(unittest.TestCase):
     def test_depot_methods_fail_explicitly_without_valuation_or_with_impossible_targets(self):
         from portman_v10.domain.rational import RationalAmount as R
         from portman_v10.infrastructure.portfolio_optimizer import compare_methods
-        for method in ("tracking_return", "min_turnover", "return_turnover"):
+        for method in ("tracking_return", "min_turnover", "return_turnover", "cvar_turnover", "tracking_cvar"):
             with self.subTest(method=method), self.assertRaisesRegex(ValueError, "bewertete Ist-Auswahl"):
                 optimise(matrix(), method)
         for method, options in [("tracking_return", {"target_return": "100"}), ("min_turnover", {"target_risk": ".000001"})]:
             with self.subTest(method=method), self.assertRaises(ValueError):
                 optimise(matrix(), method, current_ratios={"A": R(1,2), "B": R(1,2)}, options=options)
         result = compare_methods(matrix(), options={"target_return": ".1", "target_risk": ".3"})
-        self.assertEqual({row["method"] for row in result["method_failures"]}, {"tracking_return", "min_turnover", "return_turnover"})
+        self.assertEqual({row["method"] for row in result["method_failures"]}, {"tracking_return", "min_turnover", "return_turnover", "cvar_turnover", "tracking_cvar"})
 
     def test_current_relative_metrics_use_same_covariance_and_half_l1_change(self):
         from portman_v10.domain.rational import RationalAmount as R

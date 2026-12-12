@@ -256,10 +256,11 @@ class MarketCacheWebTests(unittest.TestCase):
                        "risk_parity", "max_diversification", "min_correlation", "tracking_return", "min_turnover",
                        "min_max_drawdown", "min_mad", "min_average_loss", "regularized_volatility", "max_entropy_return",
                        "kelly", "min_drawdown_rms", "min_worst_day", "robust_return", "max_entropy_risk",
-                       "max_sortino", "max_omega", "min_regret", "min_window_risk", "return_turnover"]:
+                       "max_sortino", "max_omega", "min_regret", "min_window_risk", "return_turnover",
+                       "ewma_min_volatility", "kelly_cvar", "cvar_turnover", "risk_budget", "tracking_cvar", "robust_cvar"]:
             self.assertIn('value="'+method+'"',page)
         form={**self.form,"symbols":["US0378331005","IE00B4L5Y983"],"method":"efficient_risk","cap":"80",
-              "risk_free_rate":"3","target_return":"9","target_risk":"12","risk_aversion":"4", "beta":"97.5", "regularization":"2.5", "robustness":"3.5", "ratio_target":"2.5", "turnover_limit":"7.5"}
+              "risk_free_rate":"3","target_return":"9","target_risk":"12","risk_aversion":"4", "beta":"97.5", "regularization":"2.5", "robustness":"3.5", "ratio_target":"2.5", "turnover_limit":"7.5", "ewma_halflife":"21", "cvar_limit":"0.5"}
         with patch.object(self.workflow,"optimise_market_cache",side_effect=ValueError("test")) as optimize:
             self.client.post("/neu/optimierung",base_url=BASE,data=form)
         self.assertEqual(optimize.call_args.kwargs["options"]["target_risk"],"0.12")
@@ -269,6 +270,8 @@ class MarketCacheWebTests(unittest.TestCase):
         self.assertEqual(optimize.call_args.kwargs["options"]["robustness"],"3.5")
         self.assertEqual(optimize.call_args.kwargs["options"]["ratio_target"],"0.025")
         self.assertEqual(optimize.call_args.kwargs["options"]["turnover_limit"],"0.075")
+        self.assertEqual(optimize.call_args.kwargs["options"]["ewma_halflife"],"21")
+        self.assertEqual(optimize.call_args.kwargs["options"]["cvar_limit"],"0.005")
 
     def test_method_tabs_cover_every_method_once_and_restore_selected_group(self):
         from portman_v10.web.market_cache import METHODS, METHOD_GROUPS
@@ -286,12 +289,13 @@ class MarketCacheWebTests(unittest.TestCase):
                     self.choices.append(attrs)
                 if tag == "section" and "data-method-panel" in attrs:
                     self.panels.append(attrs)
-        for selected, group in [("min_cvar", "verluste"), ("return_turnover", "depot"), ("max_omega", "kennzahlen")]:
+        for selected, group in [("min_cvar", "verluste"), ("return_turnover", "depot"), ("max_omega", "kennzahlen"),
+                                ("ewma_min_volatility", "rendite"), ("kelly_cvar", "kennzahlen"), ("cvar_turnover", "depot"), ("risk_budget", "streuung"), ("tracking_cvar", "depot"), ("robust_cvar", "verluste")]:
             with self.subTest(selected=selected):
                 page = self.client.get("/neu/optimierung", base_url=BASE, query_string={"method":selected}).get_data(as_text=True)
                 parser = MethodParser()
                 parser.feed(page)
-                self.assertEqual(len(parser.choices), 35)
+                self.assertEqual(len(parser.choices), 41)
                 self.assertTrue(all(choice["type"] == "radio" for choice in parser.choices))
                 self.assertEqual([choice["value"] for choice in parser.choices if "checked" in choice], [selected])
                 self.assertEqual(len(parser.panels), 5)
@@ -308,6 +312,44 @@ class MarketCacheWebTests(unittest.TestCase):
         self.assertIn('data-active-group="depot"', page)
         self.assertIn('value="return_turnover" checked', page)
         self.assertIn("Budget nicht erfüllbar", page)
+
+    def test_risk_budget_inputs_preserve_values_and_only_forward_selected_symbols(self):
+        items = [{"isin": symbol, "name": name, "held": True, "valid_days":120, "value_text":"100.00"}
+                 for symbol, name in [("US0378331005", "Test A"), ("IE00B4L5Y983", "Test B"), ("DE0000000001", "Test C")]]
+        form = {**self.form, "symbols":["US0378331005", "IE00B4L5Y983"], "method":"risk_budget",
+                "risk_budget_US0378331005":"3", "risk_budget_IE00B4L5Y983":"1", "risk_budget_DE0000000001":"-9"}
+        with patch.object(self.workflow, "optimization_selection", return_value={"items":items, "depots":[]}), \
+             patch.object(self.workflow, "optimise_market_cache", side_effect=ValueError("Risikobudget-Test")) as optimize:
+            response = self.client.post("/neu/optimierung", base_url=BASE, data=form)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(optimize.call_args.kwargs["options"]["risk_budgets"], {"US0378331005":"3", "IE00B4L5Y983":"1"})
+        page = response.get_data(as_text=True)
+        self.assertIn('name="risk_budget_US0378331005" value="3"', page)
+        self.assertIn('value="risk_budget" checked', page)
+        self.assertIn('data-active-group="streuung"', page)
+
+    def test_budget_charts_keep_signed_risk_and_tail_values_and_tracking_curve_gaps(self):
+        from portman_v10.web.neu import optimization_charts
+        data = {"risk_budget_targets":[{"isin":"A", "target":75}, {"isin":"B", "target":25}],
+                "risk_contributions":[{"isin":"A", "risk_percent":120, "weight":60}, {"isin":"B", "risk_percent":-20, "weight":40}],
+                "window_models":[{"first":"2025-01-01", "last":"2025-01-20", "observations":20}]*3,
+                "metrics":[{"label":"Optimierte Auswahl", "window_cvars":[-1,2,3]}],
+                "tracking_cvar_curve":[{"limit_percent":0, "turnover_percent":10, "tracking_percent":2, "cvar_percent":-.1, "selected":False, "error":None},
+                                       {"limit_percent":1, "turnover_percent":None, "tracking_percent":None, "cvar_percent":None, "selected":False, "error":"Nicht erfüllbar"},
+                                       {"limit_percent":2, "turnover_percent":0, "tracking_percent":0, "cvar_percent":1, "selected":True, "error":None}]}
+        charts = optimization_charts(data)
+        budget = charts["risk_budgets"]
+        self.assertTrue(budget["constrained"])
+        self.assertEqual(budget["deviation"], "45,00")
+        self.assertEqual(budget["low"], "−20,00")
+        self.assertEqual(budget["rows"][1]["cells"][1]["x"], "0.00")
+        self.assertEqual(charts["cvar_windows"]["low"], "−1,00")
+        self.assertEqual(charts["cvar_windows"]["rows"][0]["worst"], "3,00")
+        curve = charts["tracking_cvar"]
+        self.assertEqual(len(curve["segments"]), 2)
+        self.assertIsNone(curve["points"][1]["y"])
+        self.assertEqual(curve["points"][2]["y"], "250.00")
+        self.assertTrue(curve["points"][2]["selected"])
 
     def test_frontier_geometry_includes_negative_return(self):
         from portman_v10.web.neu import optimization_charts
@@ -341,7 +383,8 @@ class MarketCacheWebTests(unittest.TestCase):
                          "kein kalibriertes Konfidenzintervall", "Log-% p. a.",
                          "opt-ratio-sortino", "opt-ratio-omega", "opt-ratio-max_regret", "Prozentpunkte",
                          "keine vorab handelbare Strategie", "opt-windows-title", "opt-budget-title",
-                         "opt-dashboard", "opt-metric-card", "opt-chart-body"]:
+                         "opt-dashboard", "opt-metric-card", "opt-chart-body",
+                         "opt-ewma-profile-title", "opt-ewma-risk-title", "opt-cvar-growth-title", "opt-cvar-budget-title", "opt-risk-budgets-title", "opt-tracking-cvar-title", "opt-cvar-windows-title"]:
             self.assertIn(expected,text)
         from html.parser import HTMLParser
         class ExplanationParser(HTMLParser):
@@ -360,7 +403,7 @@ class MarketCacheWebTests(unittest.TestCase):
                     self.current = None
         parser = ExplanationParser()
         parser.feed(text)
-        self.assertGreaterEqual(len(parser.figures), 23)
+        self.assertGreaterEqual(len(parser.figures), 30)
         self.assertTrue(all(parser.figures), "Jede Grafik braucht eine Bilderklärung innerhalb ihrer Figure.")
 
     def test_loss_diagram_handles_negative_cvar_and_zero_risk(self):
@@ -470,3 +513,30 @@ class MarketCacheWebTests(unittest.TestCase):
         self.assertEqual(charts["turnover"]["marker"], "25.000")
         self.assertEqual(charts["turnover"]["rows"][0]["width"], "25.000")
         self.assertIsNone(optimization_charts({"metrics":[]})["turnover"])
+
+    def test_ewma_and_cvar_diagnostics_keep_negative_values_and_curve_gaps(self):
+        from portman_v10.web.neu import optimization_charts
+        data = {"volatility_percent":"10", "equal_weight_volatility_percent":"20",
+                "metrics":[{"label":"A", "risk":10, "return":-2, "ewma_risk":12, "cvar":-1, "log_growth":-2},
+                           {"label":"B", "risk":8, "return":1, "ewma_risk":6, "cvar":.3, "log_growth":1}],
+                "ewma_model":{"observations":3, "half_life":2, "effective_observations":2.5, "uniform_percent":100/3,
+                              "profile":[{"index":0,"date":"2025-01-01","weight_percent":20},
+                                         {"index":1,"date":"2025-01-02","weight_percent":30},
+                                         {"index":2,"date":"2025-01-03","weight_percent":50}]},
+                "parameters":{"cvar_limit":".0015"},
+                "cvar_budget_curve":[{"budget_percent":0,"cvar_percent":.3,"selected":False,"error":None},
+                                     {"budget_percent":5,"cvar_percent":None,"selected":False,"error":"Nicht erfüllbar"},
+                                     {"budget_percent":10,"cvar_percent":.2,"selected":True,"error":None},
+                                     {"budget_percent":100,"cvar_percent":-.1,"selected":False,"error":None}]}
+        charts = optimization_charts(data)
+        self.assertEqual(charts["ewma_risks"]["scale"], "12,00")
+        self.assertEqual(charts["ewma_risks"]["rows"][0]["cells"][1]["width"], "100.000")
+        self.assertEqual(charts["risks"][1]["width"], "50.000")
+        self.assertTrue(charts["ewma_profile"]["line"].startswith("60.00,"))
+        self.assertTrue(charts["ewma_profile"]["line"].split()[-1].startswith("620.00,"))
+        self.assertEqual(charts["cvar_growth"]["limit"], "0,15")
+        self.assertEqual(charts["cvar_growth"]["points"][0]["cvar"], "−1,00")
+        self.assertEqual(len(charts["cvar_budget"]["segments"]), 2)
+        self.assertIsNone(charts["cvar_budget"]["points"][1]["y"])
+        self.assertEqual(charts["cvar_budget"]["points"][-1]["cvar"], "−0,10")
+        self.assertTrue(charts["cvar_budget"]["points"][2]["selected"])
