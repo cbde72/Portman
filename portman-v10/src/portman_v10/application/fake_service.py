@@ -1848,6 +1848,13 @@ class FakeService:
         return PaymentsReport(date_from, date_to, mode, granularity, currency, tuple(account_ids), self.data_revision,
                               (), (), (), (), RationalAmount(0), "complete", (), net)
 
+    def find_document_by_sha256(self, digest: str):
+        return next((content.metadata for content in self.documents.values() if content.metadata.sha256 == digest), None)
+
+    def fetch_api_prices(self, as_of, account_ids=(), price_api=None) -> dict:
+        """Fake: keine Kurs-API eingerichtet."""
+        return {"saved": 0, "missing": 0, "rates": 0, "without_rate": 0, "api_url": None, "unreachable": False}
+
     def list_unsupported_documents(self):
         """Fake: keine abgelehnten Belege."""
         return ()

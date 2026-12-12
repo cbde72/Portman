@@ -21,7 +21,7 @@ from flask import Flask, Response, abort, current_app, flash, g, has_request_con
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from portman_v10.application.contracts import (
-    ApplicationError, CashFlowClassificationInput, CommitImport, ConflictDecision, DepotCashAccountLinkInput, DocumentUpload, ErrorCode, ExecuteRollback, ImportStart, InstrumentInput,
+    ApplicationError, BackgroundService, CashFlowClassificationInput, CommitImport, ConflictDecision, DepotCashAccountLinkInput, DocumentUpload, ErrorCode, ExecuteRollback, ImportStart, InstrumentInput,
     ResolveUnknownQuantities, RollbackSelection, Search, TransactionPage, UnknownQuantityEntry,
 )
 from portman_v10.domain.values import ExactValue, canonical_decimal
@@ -1312,6 +1312,7 @@ def create_app(
     commit: str = "unbekannt",
     profile: str = "isoliertes Web-Testprofil",
     logo_cache: LogoCache | None = None,
+    background: BackgroundService | None = None,
 ) -> Flask:
     # Windows-Registry kann .js als text/plain melden; mit nosniff würde der Browser htmx dann nicht ausführen.
     mimetypes.add_type("text/javascript", ".js")
@@ -4856,6 +4857,29 @@ def create_app(
             prices_url=url_for("neu_fetch_api_prices"),
             nav=neu_view.NEU_NAV, active="neu_analysis_page", branch=branch, commit=commit, profile=profile)
 
+    def background_pending() -> int:
+        """Hintergrunddienst (docs/Hintergrunddienst.md): offene Vorschauen des Ordnerlaufs; ohne Dienst 0."""
+        if background is None:
+            return 0
+        try:
+            return background.get_background_status(1).pending_review
+        except (ApplicationError, OSError, ValueError):
+            return 0
+
+    @app.get("/neu/hintergrund")
+    def neu_background_page():
+        """Läufe und Ordnerimporte des Hintergrunddienstes; nur lesend. Übernommen wird in der Importprüfung."""
+        status, error = None, None
+        if background is not None:
+            try:
+                status = background.get_background_status(30)
+            except (ApplicationError, OSError, ValueError) as failure:
+                error = getattr(failure, "message", None) or str(failure)
+        return render_template("neu/hintergrund.html", status=status, error=error,
+                               outcome_text=neu_view.BACKGROUND_OUTCOME, task_text=neu_view.BACKGROUND_TASK,
+                               state_text=neu_view.BACKGROUND_JOB_STATE,
+                               nav=neu_view.NEU_NAV, active="neu_background_page", branch=branch, commit=commit, profile=profile)
+
     @app.get("/neu")
     def neu_dashboard_page():
         """Dashboard (Nutzerauftrag 9. Dezember 2026, Vorlage des Nutzers): Gewichtung als Ring, Portfoliowert,
@@ -4943,7 +4967,7 @@ def create_app(
                 dash["perf_since"] = label(cumulative.since)
                 dash["perf_partial"] = cumulative.partial_count
         return render_template(
-            "neu/dashboard.html", head=head, donut=donut, dash=dash, error=error,
+            "neu/dashboard.html", background_pending=background_pending(), head=head, donut=donut, dash=dash, error=error,
             as_of_text=neu_view.german_date(as_of), as_of_input=as_of.strftime("%d.%m.%Y"), step=step, depots=depots,
             selected_depot=requested_depot, data_revision=dash.get("data_revision", data_revision),
             analysis_url=url_for("neu_analysis_page", tab="kapital", date=as_of.strftime("%d.%m.%Y"),

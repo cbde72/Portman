@@ -1,0 +1,288 @@
+"""Portman V10 als Windows-Hintergrundanwendung (docs/Hintergrunddienst.md, Stufe 1).
+
+Kompositionswurzel wie ``web.server.main``: Store, Workflow, Web-App und Hintergrunddienst. Webserver waitress auf
+127.0.0.1, Tray-Symbol (pystray) mit „Öffnen“, „Status“, „Beenden“. Ein zweiter Start desselben Profils öffnet nur
+den Browser. Start ohne Konsole: ``pythonw -m portman_v10.tray`` (siehe ``start_v10_tray.ps1``)."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import logging
+import os
+import socket
+import subprocess
+import sys
+import time
+import webbrowser
+from pathlib import Path
+from threading import Event, Thread
+
+from portman_v10.application.contracts import BackgroundStatus
+
+logger = logging.getLogger("portman_v10.tray")
+
+PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+HOST = "127.0.0.1"
+ERROR_ALREADY_EXISTS = 183
+RESTART_WAIT_SECONDS = 20.0
+OUTCOME_TEXT = {"ok": "ok", "fehler": "Fehler", "nicht_eingerichtet": "nicht eingerichtet", "uebersprungen": "übersprungen"}
+TASK_TEXT = {"kurse": "Kurse", "ordner": "Belegordner", "online": "Online-Abgleich"}
+
+
+class SingleInstance:
+    """Benannter Windows-Mutex je Profil und Port. Andere Systeme: keine Sperre (nur Windows ist Zielplattform)."""
+
+    def __init__(self, data_dir: Path, port: int):
+        key = hashlib.sha256(f"{str(data_dir).casefold()}|{port}".encode("utf-8")).hexdigest()[:24]
+        self.name = f"Local\\PortmanV10-{key}"
+        self._handle = None
+
+    def acquire(self) -> bool:
+        if os.name != "nt":
+            return True
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.restype = wintypes.HANDLE
+        kernel32.CreateMutexW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
+        handle = kernel32.CreateMutexW(None, False, self.name)
+        if not handle:
+            raise OSError(ctypes.get_last_error(), "Einzelinstanz-Sperre konnte nicht angelegt werden")
+        if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+            kernel32.CloseHandle(handle)
+            return False
+        self._handle = handle
+        return True
+
+    def release(self) -> None:
+        if self._handle is not None:
+            import ctypes
+            ctypes.WinDLL("kernel32").CloseHandle(self._handle)
+            self._handle = None
+
+
+def port_is_free(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind((HOST, port))
+        except OSError:
+            return False
+    return True
+
+
+class WebServer:
+    """waitress in einem Thread; ohne waitress (nur Entwicklung/Test) der Werkzeug-Server mit Threads."""
+
+    def __init__(self, app, port: int):
+        self.port = port
+        try:
+            from waitress import create_server
+        except ImportError:
+            from werkzeug.serving import make_server
+            self.kind = "werkzeug"
+            self._server = make_server(HOST, port, app, threaded=True)
+            self._run, self._close = self._server.serve_forever, self._server.shutdown
+        else:
+            self.kind = "waitress"
+            self._server = create_server(app, host=HOST, port=port, threads=8, ident="Portman V10")
+            self._run, self._close = self._server.run, self._close_waitress
+        self._thread = Thread(target=self._serve, name="portman-v10-web", daemon=True)
+
+    def _serve(self) -> None:
+        try:
+            self._run()
+        except Exception:
+            logger.exception("Webserver beendet mit Fehler")
+
+    def _close_waitress(self) -> None:
+        self._server.close()
+        self._server.task_dispatcher.shutdown()
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self, timeout: float = 10.0) -> bool:
+        self._close()
+        self._thread.join(timeout)
+        return not self._thread.is_alive()
+
+
+def status_text(status: BackgroundStatus, url: str) -> str:
+    lines = [f"Portman V10 läuft: {url}"]
+    if status.pending_review:
+        lines.append(f"{status.pending_review} neue Belege zu prüfen")
+    latest = {}
+    for run in status.runs:
+        latest.setdefault(run.task, run)
+    for task, run in latest.items():
+        lines.append(f"{TASK_TEXT.get(task, task)}: {OUTCOME_TEXT.get(run.outcome, run.outcome)} ({run.started_at[11:16]})")
+    if not status.folders:
+        lines.append("Keine Belegordner eingerichtet (hintergrund.json)")
+    return "\n".join(lines)
+
+
+class PortmanTray:
+    """Hält Webserver, Hintergrunddienst und Workflow zusammen und beendet sie in umgekehrter Reihenfolge."""
+
+    def __init__(self, data_dir: Path, port: int, *, open_browser: bool = True, start_delay: float = 20.0):
+        from portman_v10.infrastructure.background import BackgroundRunner
+        from portman_v10.infrastructure.import_workflow import ImportWorkflow
+        from portman_v10.infrastructure.openfigi import FigiLookup, lookup_enabled
+        from portman_v10.infrastructure.sqlite_store import SQLiteStore
+        from portman_v10.web.server import _git_value, create_app
+
+        self.data_dir, self.port = data_dir, port
+        self.url = f"http://{HOST}:{port}/neu/"
+        self.open_browser = open_browser
+        self.stopped = Event()
+        self.restart_requested = False
+        branch = os.environ.get("PORTMAN_V10_BRANCH", _git_value("branch", "--show-current"))
+        commit = os.environ.get("PORTMAN_V10_COMMIT", _git_value("rev-parse", "--short", "HEAD"))
+        figi_lookup = FigiLookup(data_dir / "openfigi", enabled=lookup_enabled(), api_key=os.environ.get("PORTMAN_V10_OPENFIGI_KEY") or None)
+        self.workflow = ImportWorkflow(SQLiteStore(data_dir / "v10.sqlite"), data_dir, figi_lookup=figi_lookup)
+        self.background = BackgroundRunner(self.workflow, data_dir, start_delay=start_delay)
+        app = create_app(self.workflow, branch=branch, commit=commit, profile=f"Hintergrundprofil · {data_dir / 'v10.sqlite'}",
+                         background=self.background)
+        self.server = WebServer(app, port)
+        self._icon = None
+
+    def start(self) -> None:
+        self.server.start()
+        self.background.start()
+        logger.info("Portman V10 gestartet (%s, %s)", self.url, self.server.kind)
+        if self.open_browser:
+            webbrowser.open(self.url)
+
+    def status(self) -> str:
+        return status_text(self.background.get_background_status(10), self.url)
+
+    def restart(self) -> None:
+        """Alles sauber beenden; main() startet danach einen neuen Prozess (lädt auch geänderten Code neu)."""
+        self.restart_requested = True
+        self.shutdown()
+
+    def shutdown(self) -> None:
+        if self.stopped.is_set():
+            return
+        self.stopped.set()
+        logger.info("Portman V10 wird beendet")
+        self.background.stop()
+        if not self.server.stop():
+            logger.warning("Webserver hat sich nicht rechtzeitig beendet")
+        self.workflow.close()
+        if self._icon is not None:
+            self._icon.stop()
+
+    # Tray -------------------------------------------------------------------------------------------------------
+    def run_with_icon(self) -> None:
+        import pystray
+        menu = pystray.Menu(
+            pystray.MenuItem("Öffnen", lambda: webbrowser.open(self.url), default=True),
+            pystray.MenuItem("Status", lambda icon: icon.notify(self.status()[:250], "Portman V10")),
+            pystray.MenuItem("Neu starten", lambda: self.restart()),
+            pystray.MenuItem("Beenden", lambda: self.shutdown()),
+        )
+        self._icon = pystray.Icon("portman-v10", _icon_image(), "Portman V10", menu)
+        self._icon.run()  # blockiert bis icon.stop()
+        self.shutdown()
+
+    def run_headless(self) -> None:
+        """Ohne Tray-Symbol (Test, Server ohne Desktop): bis Strg+C bzw. shutdown()."""
+        try:
+            while not self.stopped.wait(1.0):
+                pass
+        except KeyboardInterrupt:
+            pass
+        self.shutdown()
+
+
+def _icon_image():
+    from PIL import Image, ImageDraw
+    image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle((4, 4, 60, 60), radius=12, fill=(37, 99, 235, 255))
+    try:
+        draw.text((21, 12), "P", fill=(255, 255, 255, 255), font_size=36)
+    except TypeError:  # Pillow < 10.1 kennt font_size nicht
+        draw.text((28, 26), "P", fill=(255, 255, 255, 255))
+    return image
+
+
+def _configure_logging(data_dir: Path) -> None:
+    log_dir = data_dir / "hintergrund"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    handlers: list[logging.Handler] = [logging.FileHandler(log_dir / "tray.log", encoding="utf-8")]
+    if sys.stderr is not None:  # pythonw hat keine Konsole
+        handlers.append(logging.StreamHandler())
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers, force=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="portman_v10.tray", description="Portman V10 im Hintergrund (Tray)")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORTMAN_V10_WEB_PORT", "8765")))
+    parser.add_argument("--profil", default=os.environ.get("PORTMAN_V10_WEB_DATA", str(PACKAGE_ROOT / "data" / "web-test")))
+    parser.add_argument("--ohne-symbol", action="store_true", help="kein Tray-Symbol (Test/Entwicklung)")
+    parser.add_argument("--kein-browser", action="store_true", help="beim Start keinen Browser öffnen")
+    parser.add_argument("--neustart", action="store_true", help=argparse.SUPPRESS)  # vom Tray-Neustart gesetzt
+    args = parser.parse_args(argv)
+    data_dir = Path(args.profil).resolve()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    _configure_logging(data_dir)
+    url = f"http://{HOST}:{args.port}/neu/"
+
+    instance = SingleInstance(data_dir, args.port)
+    # Beim Neustart kann der alte Prozess Sperre und Port noch kurz halten: bis zu RESTART_WAIT_SECONDS warten.
+    deadline = time.monotonic() + (RESTART_WAIT_SECONDS if args.neustart else 0)
+    acquired = instance.acquire()
+    while not acquired and time.monotonic() < deadline:
+        time.sleep(0.5)
+        acquired = instance.acquire()
+    if not acquired:
+        logger.info("Portman V10 läuft bereits für dieses Profil; öffne nur den Browser")
+        if not args.kein_browser:
+            webbrowser.open(url)
+        return 0
+    restart = False
+    try:
+        while not port_is_free(args.port) and time.monotonic() < deadline:
+            time.sleep(0.5)
+        if not port_is_free(args.port):
+            logger.error("Port %s ist belegt (z. B. durch start_v10_web.ps1); Hintergrundanwendung startet nicht", args.port)
+            return 2
+        tray = PortmanTray(data_dir, args.port, open_browser=not args.kein_browser)
+        tray.start()
+        if args.ohne_symbol:
+            tray.run_headless()
+        else:
+            tray.run_with_icon()
+        restart = tray.restart_requested
+        return 0
+    except Exception:
+        logger.exception("Portman V10 konnte nicht gestartet werden")
+        return 1
+    finally:
+        instance.release()
+        if restart:
+            spawn_restart(args)
+
+
+def spawn_restart(args) -> None:
+    """Neuen Prozess mit denselben Einstellungen starten; Sperre ist bereits freigegeben. Kein erneutes Browserfenster."""
+    command = [_gui_python(), "-m", "portman_v10.tray", "--profil", str(Path(args.profil).resolve()), "--port", str(args.port),
+               "--kein-browser", "--neustart"]
+    if args.ohne_symbol:
+        command.append("--ohne-symbol")
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    logger.info("Portman V10 wird neu gestartet")
+    subprocess.Popen(command, cwd=str(PACKAGE_ROOT), creationflags=flags, close_fds=True)
+
+
+def _gui_python() -> str:
+    """pythonw bevorzugen, damit auch der neue Prozess ohne Konsole läuft."""
+    executable = Path(sys.executable)
+    windowless = executable.with_name("pythonw.exe")
+    return str(windowless if executable.name.casefold() == "python.exe" and windowless.is_file() else executable)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,45 @@
+{% extends "neu/base.html" %}
+{% block title %}Hintergrund{% endblock %}
+{% block content %}
+<div class="analysis-view background-view" id="background-view">
+  <h1>Hintergrunddienst</h1>
+  {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+  {% if status is none %}
+  <p class="notice" role="status" id="bg-off">Der Hintergrunddienst läuft nicht. Start mit <code>start_v10_tray.ps1</code>
+    (Ordnerläufe und Kursabruf); diese Oberfläche funktioniert auch ohne ihn.</p>
+  {% else %}
+  <p id="bg-summary">{{ "Läuft" if status.running else "Angehalten" }} ·
+    {% if status.pending_review %}<strong id="bg-pending">{{ status.pending_review }} {{ "neuer Beleg" if status.pending_review == 1 else "neue Belege" }} zu prüfen</strong>{% else %}keine offenen Belege aus Ordnerläufen{% endif %}.
+    Übernommen wird nur nach Ihrer Prüfung im jeweiligen Import.</p>
+  <h2>Belegordner</h2>
+  {% if status.folders %}
+  <ul id="bg-folders">{% for folder in status.folders %}<li><code>{{ folder }}</code></li>{% endfor %}</ul>
+  {% else %}<p id="bg-no-folders">Keine Belegordner eingerichtet. Eintrag <code>"belegordner"</code> in <code>hintergrund.json</code> im Profilverzeichnis.</p>{% endif %}
+  <h2>Importe aus Ordnerläufen</h2>
+  {% if status.imports %}
+  <table class="holdings" id="bg-imports" aria-label="Importe aus Ordnerläufen">
+    <thead><tr><th>Gestartet</th><th>Dateien</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+    {% for item in status.imports %}
+      <tr><td>{{ item.started_at[:16]|replace("T", " ") }}</td><td>{{ item.file_names|join(", ") }}</td>
+        <td>{{ state_text.get(item.state, item.state) }}</td>
+        <td>{% if item.state is not none %}<a href="{{ url_for('job_by_import', import_id=item.import_id) }}">{{ "Prüfen" if item.state == "needs_review" else "Öffnen" }}</a>{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p>Noch keine.</p>{% endif %}
+  <h2>Letzte Läufe</h2>
+  {% if status.runs %}
+  <table class="holdings" id="bg-runs" aria-label="Letzte Läufe">
+    <thead><tr><th>Beginn</th><th>Auftrag</th><th>Ergebnis</th><th>Meldung</th></tr></thead>
+    <tbody>
+    {% for run in status.runs %}
+      <tr><td>{{ run.started_at[:16]|replace("T", " ") }}</td><td>{{ task_text.get(run.task, run.task) }}</td>
+        <td>{{ outcome_text.get(run.outcome, run.outcome) }}</td><td>{{ run.message }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p>Noch keine Läufe protokolliert.</p>{% endif %}
+  {% endif %}
+</div>
+{% endblock %}

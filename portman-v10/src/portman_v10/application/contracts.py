@@ -3381,6 +3381,47 @@ class FundCosts:
     ter_missing_instrument_ids: tuple[str, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class BackgroundRun:
+    """Ein protokollierter Lauf des Hintergrunddienstes (Kurse, Belegordner, Online-Abgleich)."""
+    task: Literal["kurse", "ordner", "online"]
+    started_at: str
+    finished_at: str | None
+    outcome: Literal["ok", "fehler", "nicht_eingerichtet", "uebersprungen"]
+    message: str
+    counts: tuple[tuple[str, int], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class BackgroundImport:
+    """Import, den der Ordnerlauf als Vorschau gestartet hat; übernommen wird nur durch den Nutzer."""
+    import_id: str
+    started_at: str
+    file_names: tuple[str, ...]
+    state: str | None  # Jobstatus; None = Job nicht (mehr) auffindbar
+
+
+@dataclass(frozen=True, slots=True)
+class BackgroundStatus:
+    running: bool
+    folders: tuple[str, ...]
+    runs: tuple[BackgroundRun, ...]  # neueste zuerst
+    imports: tuple[BackgroundImport, ...]  # neueste zuerst
+    pending_review: int  # Belege in Ordnerimporten mit Status queued/running/needs_review
+
+
+class BackgroundService(Protocol):
+    """Lesender Blick der Oberflächen auf den Hintergrunddienst (docs/Hintergrunddienst.md)."""
+    def get_background_status(self, limit: int = 20) -> BackgroundStatus: ...
+
+
+class OnlineSyncSource(Protocol):
+    """Platzhalter für den späteren Online-Abgleich: liefert nur Belege/Umsätze zur Vorschau, bucht nie selbst.
+    Zugangsdaten nur aus dem Windows-Anmeldetresor, TAN/SCA immer durch den Nutzer."""
+    name: str
+    def collect(self) -> tuple[DocumentUpload, ...]: ...
+
+
 class ApplicationService(Protocol):
     def check_integrity(self) -> IntegrityReport: ...
     def list_audit_changes(self, entity_type: str | None = None, entity_id: str | None = None, cursor: str | None = None, limit: int = 100) -> AuditPage: ...
@@ -3434,6 +3475,8 @@ class ApplicationService(Protocol):
     def record_opening(self, value: OpeningBalanceInput) -> OpeningBalance: ...
     def get_opening(self, opening_id: str) -> OpeningBalance: ...
     def upload_document(self, upload: DocumentUpload) -> DocumentUploadResult: ...
+    def find_document_by_sha256(self, digest: str) -> Document | None: ...
+    def fetch_api_prices(self, as_of: date, account_ids: tuple[str, ...] = (), price_api=None) -> dict: ...
     def start_import(self, value: ImportStart) -> ImportJob: ...
     def get_job(self, job_id: str) -> ImportJob: ...
     def get_import_document_results(self, job_id: str) -> tuple[ImportDocumentResult, ...]: ...
