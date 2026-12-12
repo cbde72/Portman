@@ -15,15 +15,16 @@ from .depots import Depot, DepotAccountLink, DepotSnapshot
 from .events import AdvanceTaxCalculation, AdvanceTaxCarryforward, FinancialEvent, PositionSnapshot
 from .cost_reports import CostReport
 from .loss_offsets import LossOffsetStatement
+from .annual_tax import AnnualTaxStatement
 from .evidence import Evidence
 from .issues import Issue, IssueNature, IssueSeverity
 from .values import FieldValue, MissingValue
 
 
-SCHEMA_VERSION = "1.26.0"
+SCHEMA_VERSION = "1.29.0"
 LEGACY_SCHEMA_VERSIONS = frozenset({"1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0",
                                     "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0",
-                                    "1.23.0", "1.24.0", "1.25.0"})
+                                    "1.23.0", "1.24.0", "1.25.0", "1.26.0", "1.27.0"})
 
 
 def _section_id(document_id: str, identity: str) -> str:
@@ -160,6 +161,9 @@ def normalize_result_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
                 event["corporate_action_details"].setdefault("target_security_evidence_ids", [])
             event.setdefault("related_bank_reference", MissingValue.UNKNOWN.value)
             event.setdefault("related_bank_reference_evidence_ids", [])
+            # Schema 1.29.0: Vorgangskennung; ältere Nutzlasten kennen sie nicht (unbekannt).
+            event.setdefault("order_reference", MissingValue.UNKNOWN.value)
+            event.setdefault("order_reference_evidence_ids", [])
             for trade in event.get("trades", ()):
                 if isinstance(trade, dict):
                     trade.setdefault("booking_date", MissingValue.UNKNOWN.value)
@@ -173,6 +177,14 @@ def normalize_result_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
                     tax.setdefault("creditable_foreign_tax", MissingValue.UNKNOWN.value)
                     tax.setdefault("creditable_foreign_tax_evidence_ids", [])
                     tax.setdefault("year_state", None)
+                    # Schema 1.27.0: Fundstellen brutto/netto, Fondsart, Vorabpauschalenzeilen, Einlagenrückgewähr.
+                    tax.setdefault("assessment_basis_evidence_ids", [])
+                    tax.setdefault("taxable_amount_evidence_ids", [])
+                    tax.setdefault("fund_type", MissingValue.UNKNOWN.value)
+                    tax.setdefault("fund_type_evidence_ids", [])
+                    tax.setdefault("advance_rows", [])
+                    tax.setdefault("capital_repayment", MissingValue.UNKNOWN.value)
+                    tax.setdefault("capital_repayment_evidence_ids", [])
                     for component in tax.get("components", ()):
                         if isinstance(component, dict):
                             component.setdefault("evidence_ids", [])
@@ -214,6 +226,11 @@ def normalize_result_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     result["schema_version"] = SCHEMA_VERSION
     result.setdefault("account_sections", [])
     result.setdefault("cost_reports", [])
+    result.setdefault("annual_tax_statements", [])
+    # Schema 1.28.0: Kunden-/Stammnummer der Jahressumme; ältere Nutzlasten kennen sie nicht (unbekannt).
+    for statement in result["annual_tax_statements"]:
+        if isinstance(statement, dict):
+            statement.setdefault("customer_number", MissingValue.UNKNOWN.value)
     return result
 
 
@@ -271,6 +288,8 @@ class ParsedDocument:
     loss_offsets: tuple[LossOffsetStatement, ...] = ()
     # 4.68 (Schema 1.24.0): Ex-post-Kostenausweis je Depot und Wertpapier, reine Information.
     cost_reports: tuple[CostReport, ...] = ()
+    # B6 (Schema 1.27.0): Jahressummen der Kapitalerträge laut Bank (Erträgnisaufstellung), reine Information.
+    annual_tax_statements: tuple[AnnualTaxStatement, ...] = ()
     account_sections: tuple[AccountSection, ...] = ()
     section_unconsumed_evidence_ids: tuple[str, ...] = ()
     section_unconsumed_lines: tuple[tuple[str, str], ...] = ()
@@ -285,6 +304,7 @@ class ParsedDocument:
         object.__setattr__(self, "tax_carryforwards", tuple(self.tax_carryforwards))
         object.__setattr__(self, "loss_offsets", tuple(self.loss_offsets))
         object.__setattr__(self, "cost_reports", tuple(self.cost_reports))
+        object.__setattr__(self, "annual_tax_statements", tuple(self.annual_tax_statements))
         object.__setattr__(self, "attributes", MappingProxyType(dict(sorted(self.attributes.items()))))
         object.__setattr__(self, "account_sections", tuple(self.account_sections))
         object.__setattr__(self, "section_unconsumed_evidence_ids", tuple(dict.fromkeys(self.section_unconsumed_evidence_ids)))

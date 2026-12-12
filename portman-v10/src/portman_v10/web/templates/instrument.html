@@ -28,6 +28,19 @@
     {% if ter_status %}<span role="status" class="notice">{{ ter_status }}</span>{% endif %}
     <small>{% if instrument.ter_percent %}Grundlage der TER-Schätzung in der Depotentwicklung.{% elif instrument.fund %}<span class="check-point">Für ETF/Fonds noch nicht gepflegt</span> – aus dem Basisinformationsblatt (KID) übernehmen.{% else %}Für Aktien in der Regel leer lassen.{% endif %}</small>
   </form>
+  <section id="factsheet">
+    <h2>Factsheet</h2>
+    {% if instrument.factsheet %}
+      <p>TER laut Factsheet: <strong>{{ instrument.factsheet.ter_text or "unbekannt" }}</strong> · Ausschüttung: <strong>{{ instrument.factsheet.distribution_kind or "unbekannt" }}</strong>{% if instrument.factsheet.distribution_text %} ({{ instrument.factsheet.distribution_text }}){% endif %}</p>
+      {% if instrument.factsheet.as_of %}<p><small>Datenstand {{ instrument.factsheet.as_of }}{% if instrument.factsheet.fetched_at %}; lokal abgerufen {{ instrument.factsheet.fetched_at[:10] }}{% endif %}{% if instrument.factsheet.source %}; {{ instrument.factsheet.source }}{% endif %}</small></p>{% endif %}
+      {% if instrument.factsheet.http_status == 404 %}<p class="check-point">Für diese ISIN liegen beim Factsheet-Server keine Daten vor.</p>{% endif %}
+    {% else %}<p>Noch keine Factsheet-Daten lokal gespeichert.</p>{% endif %}
+    <form method="post" action="{{ url_for('refresh_instrument_factsheet', instrument_id=instrument.instrument_id) }}">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="secondary">Factsheet-Daten {{ "aktualisieren" if instrument.factsheet else "abrufen" }}</button>
+    </form>
+    {% if factsheet_status == "saved" %}<p role="status" class="notice">Factsheet-Daten wurden gespeichert.</p>{% elif factsheet_status == "no_isin" %}<p role="status" class="check-point">Für dieses Wertpapier ist keine ISIN hinterlegt.</p>{% elif factsheet_status == "error" %}<p role="status" class="check-point">Abruf fehlgeschlagen; gespeicherte Daten blieben erhalten.</p>{% endif %}
+  </section>
   {% if partial_exemption %}
   <section id="partial-exemption">
     <h3>Teilfreistellung</h3>

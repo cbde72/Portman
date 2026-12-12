@@ -650,8 +650,10 @@ class OpeningBalanceInput:
         else:
             _required(self.instrument_id or "", "instrument_id")
             _decimal(self.quantity, "quantity", required=True)
-            if compare_decimal_text(self.quantity.text, "0") <= 0:
+            if compare_decimal_text(self.quantity.text, "0") < 0:
                 raise ValueError("Eröffnungsmenge muss positiv sein")
+            if compare_decimal_text(self.quantity.text, "0") == 0 and (self.acquired_on is not None or self.acquisition_cost is not None):
+                raise ValueError("Ein Eröffnungsbestand von 0 Stück hat kein Anschaffungsdatum und keine Anschaffungskosten")
             _decimal(self.acquisition_cost, "acquisition_cost")
             if self.acquisition_cost is not None and (self.acquisition_cost.text.startswith("-") or not self.cost_currency):
                 raise ValueError("Bekannte Anschaffungskosten benötigen Währung und dürfen nicht negativ sein")
@@ -2444,6 +2446,8 @@ class TaxSummary:
     bank_available: ExactValue | None = None
     bank_as_of: date | None = None
     bank_document_id: str | None = None
+    # Baader B5: Verbrauch/Verfügbar aus einem ganzjährigen Auftrag über 0 € abgeleitet (nicht belegt).
+    derived: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -2529,7 +2533,7 @@ class TaxYearStateEntry:
 class TaxCheck:
     """V10-148: Abgleich mit dem Jahresstand der Bank (Hinweis, keine Korrektur)."""
 
-    kind: Literal["gap", "explained", "booking_mismatch"]
+    kind: Literal["gap", "explained", "booking_mismatch", "zero_order_used"]
     as_of: date | None
     message: str
     document_ids: tuple[str, ...] = ()
@@ -2577,6 +2581,54 @@ class LossOffsetRecord:
     currency: str
     pots: tuple[LossOffsetPotRecord, ...]
     taxes: tuple[LossOffsetTaxRecord, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class AnnualTaxValueRecord:
+    """Baader B6: eine gedruckte Summenzeile laut Bank (Schlüssel wie Parser ANNUAL_TAX_KEYS, Verluste negativ)."""
+
+    key: str
+    amount: ExactValue
+    label: str
+    form_line: int | None  # Zeile der Anlage KAP, sofern gedruckt
+
+
+@dataclass(frozen=True, slots=True)
+class AnnualTaxRecord:
+    """Baader B6: Jahressummen laut Bank (Erträgnisaufstellung) eines Depots und Steuerjahres; nie summiert oder gebucht."""
+
+    record_id: str
+    import_id: str
+    document_id: str | None
+    bank: str
+    tax_year: int
+    period_start: date
+    period_end: date
+    depot_account_id: str | None
+    depot_reference: str | None
+    currency: str
+    values: tuple[AnnualTaxValueRecord, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class AnnualTaxComparison:
+    """Baader B6: Bankwert gegen Portman-Summe desselben Steuerbezugs. portman None = nicht vergleichbar (kein Steuerbezug
+    gewählt, Summe unvollständig oder unbekannt); differs nur bei zwei bekannten Werten."""
+
+    key: str
+    label: str
+    form_line: int | None
+    bank: RationalAmount
+    portman: RationalAmount | None
+    differs: bool
+
+
+@dataclass(frozen=True, slots=True)
+class AnnualTaxSummary:
+    """Baader B6: Jahressummen laut Bank je Beleg mit Abgleich (Kern)."""
+
+    record: AnnualTaxRecord
+    rows: tuple[AnnualTaxComparison, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -2685,6 +2737,7 @@ class TaxNoticeRow:
     kind: str
     instrument_ids: tuple[str, ...]
     parts: tuple[TaxNoticePart, ...]  # je Eintrag in tax_analysis.WITHHELD_KEYS
+    gross_income: TaxNoticePart  # Ausschüttung/Ertrag brutto, nur wenn als EUR-Betrag belegt
 
 
 @dataclass(frozen=True, slots=True)
@@ -2721,6 +2774,7 @@ class TaxOrderRow:
     bank_as_of: date | None
     bank_document_id: str | None
     bank_differs: bool
+    derived: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -2759,6 +2813,7 @@ class TaxAnalysis:
     open_check_count: int
     truncated: bool
     checked_states: int
+    bank_sums: tuple[AnnualTaxSummary, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -2773,6 +2828,16 @@ class ManualTradeAmount:
     revision: int
     data_revision: int
     updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class PrintedTradeAmount:
+    """Gedruckter Abrechnungsbetrag (ohne Vorzeichen) eines Kaufs/Verkaufs ohne Geldbuchung (12. Dezember 2026), z. B.
+    FNZ-Sparplan mit Lastschrift außerhalb von Portman. Gilt, solange kein Betrag nachgetragen ist."""
+
+    event_id: str
+    amount: ExactValue
+    currency: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -2816,6 +2881,7 @@ class TradeRow:
     result_reason: str | None = None
     manual: bool = False  # volume manuell nachgetragen (keine Geldbuchung)
     manual_note: str | None = None
+    printed: bool = False  # volume = gedruckter Abrechnungsbetrag (keine Geldbuchung, nichts nachgetragen)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2958,6 +3024,20 @@ class IncomeTaxStatus:
     confirmed_no_tax: bool
     confirmed_at: str | None
     data_revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class IncomeTaxCandidate:
+    """Ertrag eines Jahres ohne Abrechnung oder Steuermitteilung (12. Dezember 2026): Steuer unbekannt, bis der Nutzer
+    „keine Steuer einbehalten“ bestätigt. amount = Gutschrift laut Geldbuchung (None = unbekannt)."""
+
+    event_id: str
+    booking_date: date
+    amount: RationalAmount | None
+    currency: str | None
+    instrument_id: str | None
+    account_id: str | None
+    confirmed_no_tax: bool
 
 
 PerformanceCompleteness = Literal["complete", "incomplete", "unknown"]
@@ -3277,6 +3357,7 @@ class PortfolioWeighting:
     data_revision: int
     dimensions: tuple[WeightDimension, ...]
     asset_class_count: int
+    account_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -3485,7 +3566,8 @@ class ApplicationService(Protocol):
     def get_overview(self, as_of: date, account_ids: tuple[str, ...] = (), *, include_zero: bool = True) -> Overview: ...
     def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = (), *,
                            include_history: bool = True, include_closed: bool = True,
-                           include_combined: bool = False) -> DepotHoldings: ...
+                           include_combined: bool = False, include_costs: bool = True,
+                           include_evidence: bool = True) -> DepotHoldings: ...
     def get_wealth_by_institution(self, as_of: date) -> "WealthByInstitution": ...
     def list_unknown_quantity_purchases(self, depot_account_id: str | None = None) -> UnknownQuantityPurchases: ...
     def resolve_unknown_quantities(self, command: ResolveUnknownQuantities) -> UnknownQuantityResolution: ...
@@ -3501,7 +3583,7 @@ class ApplicationService(Protocol):
                                 slots: int = 8) -> PortfolioWeighting: ...
     def get_performance_map(self, as_of: date, account_ids: tuple[str, ...] = (), currency: str = "EUR") -> PerformanceMap: ...
     def get_dashboard_returns(self, as_of: date, account_ids: tuple[str, ...] = (), currency: str = "EUR",
-                              progress=None) -> DashboardReturns: ...
+                              progress=None, weighting: PortfolioWeighting | None = None) -> DashboardReturns: ...
     def get_fund_costs(self, as_of: date, account_ids: tuple[str, ...] = (), currency: str = "EUR",
                        include_sold: bool = False) -> FundCosts: ...
     def get_payments(self, date_from: date, date_to: date, mode: str = "earnings", granularity: str = "year",
@@ -3509,6 +3591,7 @@ class ApplicationService(Protocol):
     def get_income_tax_status(self, event_id: str) -> IncomeTaxStatus: ...
     def get_realized_gains(self, year: int | None = None, account_ids: tuple[str, ...] = ()) -> RealizedGainsReport: ...
     def set_income_tax_confirmation(self, event_id: str, confirmed: bool, expected_data_revision: int) -> IncomeTaxStatus: ...
+    def list_income_tax_candidates(self, year: int, account_ids: tuple[str, ...] = ()) -> tuple[IncomeTaxCandidate, ...]: ...
     def record_security_delivery(self, value: SecurityDeliveryInput) -> SecurityDelivery: ...
     def list_security_deliveries(self, account_id: str | None = None) -> tuple[SecurityDelivery, ...]: ...
     def delete_security_delivery(self, delivery_id: str, expected_data_revision: int) -> int: ...
@@ -3526,10 +3609,12 @@ class ApplicationService(Protocol):
     def get_tax_analysis(self, tax_year: int, tax_subject_id: str | None = None) -> TaxAnalysis: ...
     def get_trade_analysis(self, year: int, account_ids: tuple[str, ...] = ()) -> TradeAnalysis: ...
     def list_manual_trade_amounts(self) -> tuple[ManualTradeAmount, ...]: ...
+    def list_printed_trade_amounts(self) -> tuple[PrintedTradeAmount, ...]: ...
     def save_manual_trade_amount(self, value: ManualTradeAmountInput) -> ManualTradeAmount: ...
     def delete_manual_trade_amount(self, event_id: str, expected_data_revision: int) -> int: ...
     def undo_manual_trade_amount(self, event_id: str, expected_data_revision: int) -> ManualTradeAmount | None: ...
     def list_loss_offsets(self, tax_year: int) -> tuple[LossOffsetRecord, ...]: ...
+    def list_annual_tax_statements(self, tax_year: int, tax_subject_id: str | None = None) -> tuple[AnnualTaxRecord, ...]: ...
     def list_cost_reports(self, depot_account_id: str | None = None,
                           instrument_id: str | None = None) -> tuple[CostReportRecord, ...]: ...
     def start_reparse(self) -> ReparseRun: ...

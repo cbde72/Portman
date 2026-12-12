@@ -11,6 +11,7 @@ dependencies = []
 [project.optional-dependencies]
 dev = ["ruff>=0.11,<1"]
 web = ["Flask>=3.1,<4"]
+analysis = ["PyPortfolioOpt==1.6.0", "scipy>=1.16,<1.18"]
 [tool.setuptools.packages.find]
 where = ["src"]
 

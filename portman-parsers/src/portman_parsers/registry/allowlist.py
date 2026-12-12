@@ -66,7 +66,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("wertpapierverkauf", "PP comdirect Wertpapierverkauf", True),
         HandlerMetadata("finanzreport", "PP comdirect Finanzreport", True),
     )),
-    PluginMetadata("baader.pdf", "Baader", "2.1", tuple(
+    PluginMetadata("baader.pdf", "Baader", "2.2", tuple(
         HandlerMetadata(handler, label, True) for handler, label in (
             ("quartalsaufstellung", "Baader Quartalsaufstellung"),
             ("jahresdepotauszug", "Baader Jahresdepotauszug"),
@@ -80,6 +80,8 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
             ("steuerausgleich", "Baader Steuerausgleichsrechnung"),
             ("zero_depotuebersicht", "finanzen.net zero Depotübersicht (CSV)"),
             ("kryptoabrechnung", "Baader Kryptoabrechnung (Kauf)"),
+            ("ertraegnisaufstellung", "Baader Erträgnisaufstellung (Summennachweis)"),
+            ("steuerbescheinigung", "Baader Jahressteuerbescheinigung"),
         )
     )),
     PluginMetadata("user.ing-wertpapiere", "ING", "2.1", (
@@ -94,14 +96,16 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("depotuebersicht", "ING Depotübersicht (CSV)", True),
         HandlerMetadata("bestandsveraenderung", "ING Bestandsveränderung (Übertrag, Umtausch, Wertpapier Eingang/Ausgang)", True),
     )),
-    PluginMetadata("user.deka-quartalsbericht", "Deka", "1.0", (
+    PluginMetadata("user.deka-quartalsbericht", "Deka", "1.1", (
         HandlerMetadata("quartalsbericht", "Deka Quartalsbericht/Jahresdepotauszug", True),
+        HandlerMetadata("steuerbescheinigung", "Deka Jahressteuerbescheinigung", True),
     )),
-    PluginMetadata("fnz.finvesto", "FNZ / Finvesto", "2.4", (
+    PluginMetadata("fnz.finvesto", "FNZ / Finvesto", "2.5", (
         HandlerMetadata("umsatzabrechnung", "FNZ Umsatzabrechnung", True),
         HandlerMetadata("depotauszug", "FNZ Depotauszug", True),
         HandlerMetadata("kontoauszug", "finvesto Konto flex Kontoauszug", True),
         HandlerMetadata("vorabpauschale", "FNZ Vorabpauschale je Depotposition", True),
+        HandlerMetadata("steuerbescheinigung", "FNZ Jahressteuerbescheinigung", True),
     )),
     PluginMetadata("renault.kontoauszug", "Renault", "2.1", (
         HandlerMetadata("kontoauszug", "Renault Kontoauszug", True),
@@ -138,9 +142,9 @@ def validate_allowlist() -> None:
     ids = [plugin.plugin_id for plugin in APPROVED_PLUGINS]
     if len(ids) != len(set(ids)):
         raise RuntimeError("duplicate plugin id in allowlist")
-    # 4.70: + Baader-Kryptoabrechnung (Kauf); 4.76: + Chase Kontoauszug
-    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 70:
-        raise RuntimeError("allowlist must contain exactly 70 handlers")
+    # 4.70: + Baader-Kryptoabrechnung (Kauf); 4.76: + Chase Kontoauszug; B6: + Baader-Erträgnisaufstellung; F3: + FNZ-Steuerbescheinigung; D2: + Deka-Steuerbescheinigung; + Baader-Steuerbescheinigung
+    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 74:
+        raise RuntimeError("allowlist must contain exactly 74 handlers")
     if {plugin.group for plugin in APPROVED_PLUGINS} != {
         "comdirect", "Baader", "ING", "Deka", "FNZ / Finvesto", "Renault",
         "Bank of Scotland", "pbb direkt", "Chase", "Generischer Dokument-Fallback",

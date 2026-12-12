@@ -335,14 +335,14 @@
             <td><a href="{{ row.booking_url }}">{{ row.date }}</a></td><td>{{ row.kind }}</td>
             <td>{% if row.url %}<a href="{{ row.url }}">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}</td><td>{{ row.depot }}</td>
             <td class="num">{{ row.quantity or "–" }}</td>
-            <td class="num">{% if row.volume %}{{ row.volume.text }}&nbsp;{{ row.volume.currency }}{% if row.manual %} {{ fill_button(row.fill_url, "manuell", "manuell ergänzt" ~ (": " ~ row.manual_note if row.manual_note else "") ~ " – ändern oder rückgängig machen") }}{% endif %}{% elif row.fill_url %}{{ fill_button(row.fill_url, "unbekannt", "Betrag nicht als Geldbuchung erfasst – nachtragen") }}{% else %}<span title="Betrag nicht als Geldbuchung erfasst">unbekannt</span>{% endif %}</td>
+            <td class="num">{% if row.volume %}{{ row.volume.text }}&nbsp;{{ row.volume.currency }}{% if row.manual %} {{ fill_button(row.fill_url, "manuell", "manuell ergänzt" ~ (": " ~ row.manual_note if row.manual_note else "") ~ " – ändern oder rückgängig machen") }}{% elif row.printed %} {{ fill_button(row.fill_url, "Abrechnung", "laut Abrechnung, ohne Geldbuchung – bei Bedarf abweichend nachtragen") }}{% endif %}{% elif row.fill_url %}{{ fill_button(row.fill_url, "unbekannt", "Betrag nicht als Geldbuchung erfasst – nachtragen") }}{% else %}<span title="Betrag nicht als Geldbuchung erfasst">unbekannt</span>{% endif %}</td>
             <td class="num">{% if row.result %}{{ row.result.text }}&nbsp;{{ row.result.currency }}{% elif row.is_sell %}<span title="{{ row.result_reason or 'Ergebnis nicht berechenbar' }}">unbekannt</span>{% endif %}</td>
           </tr>{% endfor %}</tbody>
         </table>
       </div>
       {% else %}<div class="empty"><p class="empty-title">{{ "Kein Treffer" if query else "Keine Trades im Jahr " ~ t.year }}</p></div>{% endif %}
     </section>
-    <p class="note" id="an-trades-note">Käufe und Verkäufe = Beträge der Geldbuchungen ohne Vorzeichen, nur EUR. * unvollständig: mindestens ein Trade ohne Geldbuchung (z. B. Fondssparpläne ohne Kontobuchung); „unbekannt“: kein Betrag bekannt (nie 0). Ergebnis nur für Verkäufe mit vollständigem FIFO-Einstand; Gründe und Nachweise: <a href="{{ t.realized_url }}">Realisierte Gewinne</a>. Klick auf „unvollständig“, * oder „unbekannt“ öffnet das Fenster zum Nachtragen; „manuell“: vom Nutzer nachgetragener Betrag (protokolliert, änder- und rücknehmbar).</p>
+    <p class="note" id="an-trades-note">Käufe und Verkäufe = Beträge der Geldbuchungen ohne Vorzeichen, nur EUR. * unvollständig: mindestens ein Trade ohne Geldbuchung (z. B. Fondssparpläne ohne Kontobuchung); „unbekannt“: kein Betrag bekannt (nie 0). Ergebnis nur für Verkäufe mit vollständigem FIFO-Einstand; Gründe und Nachweise: <a href="{{ t.realized_url }}">Realisierte Gewinne</a>. Klick auf „unvollständig“, * oder „unbekannt“ öffnet das Fenster zum Nachtragen; „manuell“: vom Nutzer nachgetragener Betrag (protokolliert, änder- und rücknehmbar); „Abrechnung“: Trade ohne Geldbuchung, Betrag laut gedruckter Abrechnung (gilt auch für Kapital und Rendite).</p>
   {% elif tab == "steuern" and tax %}
     <div class="section-head">
       <div>
@@ -359,6 +359,7 @@
       <div class="kpi kpi-main"><dt>Erträge brutto</dt><dd>{{ tax_value(tax.gross) }}</dd></div>
       <div class="kpi kpi-main"><dt>Freistellung verbraucht</dt><dd>{% if tax.exemption_used %}{{ tax.exemption_used.text }}&nbsp;{{ tax.exemption_used.currency }}{% else %}<span title="Verbrauch bei mindestens einer Bank unbekannt">–</span>{% endif %}{% if tax.exemption_order %}<span class="pill">von {{ tax.exemption_order.text }}&nbsp;{{ tax.exemption_order.currency }}</span>{% endif %}</dd></div>
       <div class="kpi"><dt>Anrechenbare Quellensteuer</dt><dd>{{ tax_value(tax.creditable) }}</dd></div>
+      {% if tax.untaxed %}<div class="kpi" id="an-tax-untaxed"><dt>Erträge ohne Steuerbeleg</dt><dd>{{ fill_button(tax.untaxed.fill_url, (tax.untaxed.open ~ " offen") if tax.untaxed.open else "alle bestätigt", "Erträge ohne Abrechnung oder Steuermitteilung: „keine Steuer einbehalten“ bestätigen oder aufheben") }}{% if tax.untaxed.confirmed and tax.untaxed.open %}<span class="sub"> · {{ tax.untaxed.confirmed }} bestätigt</span>{% endif %}</dd></div>{% endif %}
       {% if tax.advance_tax.present %}<div class="kpi"><dt>Steuer auf Vorabpauschalen</dt><dd>{{ tax_value(tax.advance_tax) }}</dd></div>{% endif %}
     </dl>
     {% if tax.foreign_currencies %}<p class="chip chip-warn" id="an-tax-currencies">Werte in {{ tax.foreign_currencies|join(', ') }} nicht enthalten (nicht umgerechnet)</p>{% endif %}
@@ -374,7 +375,7 @@
             <span class="num weight-pct">{% if order.used %}{{ order.used.text }}&nbsp;{{ order.used.currency }}{% else %}<span title="Verbrauch unbekannt">–</span>{% endif %} / {% if order.order %}{{ order.order.text }}&nbsp;{{ order.order.currency }}{% else %}<a href="{{ order.url }}">Auftrag erfassen</a>{% endif %}</span>
           </div>
           <span class="bar{% if order.partial %} is-partial{% endif %}" aria-hidden="true"><span style="width: {{ order.bar or 0 }}%"></span></span>
-          <span class="sub">{% if order.available %}frei {{ order.available.text }}&nbsp;{{ order.available.currency }}{% if order.percent %} · {{ order.percent }}&nbsp;% verbraucht{% endif %}{% else %}frei: unbekannt{% endif %}{% if order.partial %} · {{ "unvollständig" if order.status == "incomplete" else "unbekannt" }}{% endif %}{% if order.source_as_of %} · Beleg bis {{ order.source_as_of }}{% endif %}{% if order.bank_available %} · laut Bank frei {{ order.bank_available.text }}&nbsp;{{ order.bank_available.currency }}{% if order.bank_as_of %} ({{ order.bank_as_of }}){% endif %}{% if order.bank_document %} <a href="{{ order.bank_document }}">Beleg</a>{% endif %}{% if order.bank_differs %} <span class="chip chip-warn">weicht ab</span>{% endif %}{% endif %}</span>
+          <span class="sub">{% if order.available %}frei {{ order.available.text }}&nbsp;{{ order.available.currency }}{% if order.percent %} · {{ order.percent }}&nbsp;% verbraucht{% endif %}{% else %}frei: unbekannt{% endif %}{% if order.partial %} · {{ "unvollständig" if order.status == "incomplete" else "unbekannt" }}{% endif %}{% if order.derived %} · <span title="Ganzjähriger Freistellungsauftrag über 0 €: keine Freistellung möglich">abgeleitet</span>{% endif %}{% if order.source_as_of %} · Beleg bis {{ order.source_as_of }}{% endif %}{% if order.bank_available %} · laut Bank frei {{ order.bank_available.text }}&nbsp;{{ order.bank_available.currency }}{% if order.bank_as_of %} ({{ order.bank_as_of }}){% endif %}{% if order.bank_document %} <a href="{{ order.bank_document }}">Beleg</a>{% endif %}{% if order.bank_differs %} <span class="chip chip-warn">weicht ab</span>{% endif %}{% endif %}</span>
         </div>
         {% endfor %}
       </div>
@@ -386,7 +387,7 @@
     <section class="weight-section" aria-labelledby="an-tax-months-title">
       <h3 id="an-tax-months-title">Steuern nach Monaten</h3>
       <figure class="card return-chart" id="an-tax-chart">
-        <figcaption class="cap-legend"><span class="cap-key tax-key-paid" aria-hidden="true"></span>Einbehalten (KapESt, Soli, KiSt) <span class="cap-key tax-key-refund" aria-hidden="true"></span>Erstattung</figcaption>
+        <figcaption class="cap-legend"><span class="cap-key tax-key-paid" aria-hidden="true"></span>Einbehaltene Steuern <span class="cap-key tax-key-refund" aria-hidden="true"></span>Erstattung</figcaption>
         {% if tax.chart.bars %}
         <svg viewBox="-4 0 {{ tax.chart.width + 72 }} {{ tax.chart.height }}" role="img" aria-label="Einbehaltene Steuern je Monat {{ tax.year }}">
           {% for tick in tax.chart.ticks %}<line x1="0" x2="{{ tax.chart.width }}" y1="{{ tick.y }}" y2="{{ tick.y }}" class="grid{% if tick.zero %} zero{% endif %}"/><text x="{{ tax.chart.width + 6 }}" y="{{ tick.y|float + 4 }}" class="tick">{{ tick.text }}</text>{% endfor %}
@@ -412,7 +413,7 @@
                   <ul class="tax-notice-list">
                     {% for notice in month.notices %}
                     <li><span class="tax-notice-date">{{ notice.date }}</span> <a href="{{ notice.url }}">{{ notice.kind }}</a> · {{ notice.instruments }}
-                      <span class="tax-notice-values">{% for value in notice.cells %}{% if value %}<span>{{ ("KapESt", "Soli", "KiSt")[loop.index0] }} {{ value.text }}{% if value.currency %}&nbsp;{{ value.currency }}{% endif %}{% if value.derived %} <span class="count" title="Aus dem Steuerbezug abgeleitet (keine Kirchensteuerpflicht)">abgeleitet</span>{% endif %}</span>{% endif %}{% endfor %}</span></li>
+                      <span class="tax-notice-values">{% if notice.gross_income %}<span>{{ "Dividende" if notice.kind == "Ertrag/Dividende" else "Ertrag brutto" }} {{ notice.gross_income.text }}{% if notice.gross_income.currency %}&nbsp;{{ notice.gross_income.currency }}{% endif %}</span>{% elif notice.kind == "Ertrag/Dividende" %}<span>Dividende unbekannt</span>{% endif %}{% for value in notice.cells %}{% if value %}<span>{{ ("KapESt", "Soli")[loop.index0] }} {{ value.text }}{% if value.currency %}&nbsp;{{ value.currency }}{% endif %}{% if value.derived %} <span class="count" title="Aus dem Steuerbezug abgeleitet (keine Kirchensteuerpflicht)">abgeleitet</span>{% endif %}</span>{% endif %}{% endfor %}</span></li>
                     {% endfor %}
                   </ul>
                 </details>
@@ -444,7 +445,7 @@
       <h3 id="an-tax-instruments-title">Steuern nach Wertpapier</h3>
       <div class="card fee-table-wrap">
         <table class="fee-table" id="an-tax-instruments">
-          <thead><tr><th scope="col">Wertpapier</th><th scope="col" class="num" aria-sort="descending">Einbehaltene Steuern&nbsp;▾<br>KapESt, Soli, KiSt</th><th scope="col" class="num">Steuer auf<br>Vorabpauschale</th><th scope="col" class="num">Ertrag brutto</th><th scope="col" class="num">Belege</th></tr></thead>
+          <thead><tr><th scope="col">Wertpapier</th><th scope="col" class="num" aria-sort="descending">Einbehaltene Steuern&nbsp;▾</th><th scope="col" class="num">Steuer auf<br>Vorabpauschale</th><th scope="col" class="num">Ertrag brutto</th><th scope="col" class="num">Belege</th></tr></thead>
           <tbody>
             {% for row in tax.by_instrument %}
             <tr{% if row.group != "instrument" %} class="tax-group-row"{% endif %}>
@@ -503,6 +504,27 @@
       <p class="section-sub" id="an-tax-checks">Keine Jahresstände der Bank im Steuerjahr belegt.</p>
       {% endif %}
     </section>
+    {% if tax.bank_sums %}
+    <section class="weight-section" aria-labelledby="an-tax-banksums-title">
+      <h3 id="an-tax-banksums-title">Jahressummen laut Bank</h3>
+      <p class="section-sub">Summennachweis der Bank (Erträgnisaufstellung bzw. Steuerbescheinigung); Bankwerte werden nur angezeigt, nie gebucht. Portman-Summe nur mit gewähltem Steuerbezug und vollständig belegten Steuern.</p>
+      {% for statement in tax.bank_sums %}
+      <div class="card tax-banksums">
+        <p><strong>{{ statement.bank }}</strong> · {{ statement.depot }} · {{ statement.period }}{% if statement.document %} · <a href="{{ statement.document }}">Beleg</a>{% endif %}</p>
+        <table class="table">
+          <thead><tr><th>Summenzeile</th><th>Anlage KAP</th><th class="num">laut Bank</th>{% if statement.compared %}<th class="num">laut Portman</th>{% endif %}</tr></thead>
+          <tbody>
+          {% for row in statement.rows %}
+            <tr><td>{{ row.label }}</td><td>{% if row.line %}Zeile {{ row.line }}{% endif %}</td>
+              <td class="num">{{ row.bank.text }}&nbsp;{{ row.bank.currency }}</td>
+              {% if statement.compared %}<td class="num">{% if row.portman %}{{ row.portman.text }}&nbsp;{{ row.portman.currency }}{% if row.differs %} <span class="chip chip-warn">weicht ab</span>{% endif %}{% endif %}</td>{% endif %}</tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endfor %}
+    </section>
+    {% endif %}
     <p class="note" id="an-tax-note">Einbehaltene Steuern = Kapitalertragsteuer + Solidaritätszuschlag + Kirchensteuer der Abrechnungen; Steuern auf Vorabpauschalen getrennt. * unvollständig: mindestens ein Beleg ohne Betrag; „–“: kein Beleg, „unbekannt“: nicht ausgewiesen (nie 0). Steuerbezüge und Freistellungsaufträge pflegen: <a href="{{ tax.manage_url }}">Steuern</a>.</p>
   {% else %}
     <div class="empty" id="an-planned">

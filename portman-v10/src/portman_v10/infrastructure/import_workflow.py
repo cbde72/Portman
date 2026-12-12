@@ -1021,6 +1021,115 @@ class ImportWorkflow:
     def get_market_values(self, as_of, account_ids=()):
         return self.store.get_market_values(as_of, account_ids)
 
+    def market_data_cache(self, api_url=None):
+        """Separater Analysecache neben der V10-Datenbank; Erzeugung löst keinen Netzabruf aus."""
+        from portman_v10.infrastructure.market_cache import MarketDataCache
+        return MarketDataCache(self.store.path.parent / "market_cache.sqlite", api_url=api_url)
+
+    def market_cache_quality(self, symbol, start, end, provider="yahoo"):
+        return self.market_data_cache().quality(symbol, start, end, provider=provider)
+
+    def refresh_market_cache(self, symbol, start, end, provider="yahoo", full=False, progress=None):
+        """Explizite Analyseaktualisierung inklusive benötigter FX; verändert keine Buchungen."""
+        cache = self.market_data_cache()
+        report = cache.refresh(symbol, start, end, provider=provider, full=full)
+        reports = [report]
+        if progress:
+            progress("Kurse geprüft; Wechselkurse werden aktualisiert.")
+        currencies = {row["currency"] for row in cache.read(symbol, start, end, provider=provider, basis="close")}
+        currencies = {"GBP" if currency in {"GBp", "GBX"} else currency for currency in currencies} - {"EUR"}
+        for currency in sorted(currencies):
+            reports.append(cache.refresh(currency, start - timedelta(days=7), end, kind="fx", full=full))
+        return {"reports": reports, "quality": cache.quality(symbol, start, end, provider=provider)}
+
+    def refresh_all_market_cache(self, start, end, provider="yahoo", full=False, progress=None):
+        """Alle erfassten ISINs einmal aktualisieren; Einzelprobleme stoppen den Sammellauf nicht."""
+        cache = self.market_data_cache()
+        instruments, skipped, cursor = {}, [], None
+        while True:
+            page = self.list_instruments(cursor, 500)
+            for item in page.items:
+                if item.isin:
+                    instruments.setdefault(item.isin, item.name)
+                else:
+                    skipped.append({"instrument": item.name, "provider": provider, "updated": 0,
+                                    "error": "Übersprungen: keine ISIN vorhanden."})
+            cursor = page.next_cursor
+            if cursor is None:
+                break
+        reports, currencies = [], set()
+        for index, (symbol, name) in enumerate(instruments.items(), 1):
+            if progress:
+                progress(f"Wertpapier {index} von {len(instruments)}: {name} ({symbol})")
+            try:
+                report = cache.refresh(symbol, start, end, provider=provider, full=full)
+                reports.append({**report, "name": name})
+                currencies.update(row["currency"] for row in cache.read(symbol, start, end, provider=provider, basis="close"))
+            except (OSError, ValueError, sqlite3.Error) as failure:
+                reports.append({"instrument": symbol, "name": name, "provider": provider, "updated": 0, "error": str(failure)})
+        currencies = {"GBP" if currency in {"GBp", "GBX"} else currency for currency in currencies} - {"EUR"}
+        for currency in sorted(currencies):
+            if progress:
+                progress(f"Wechselkurse werden aktualisiert: {currency}/EUR")
+            try:
+                reports.append(cache.refresh(currency, start - timedelta(days=7), end, kind="fx", full=full))
+            except (OSError, ValueError, sqlite3.Error) as failure:
+                reports.append({"instrument": currency, "provider": "ecb", "updated": 0, "error": str(failure)})
+        return {"reports": reports + skipped, "total": len(instruments), "skipped": len(skipped)}
+
+    def optimization_selection(self, as_of, account_ids=(), *, start=None, end=None, provider="yahoo"):
+        from portman_v10.application.optimization_comparison import depot_selection
+        instruments, accounts, cursor = [], [], None
+        while True:
+            page = self.list_instruments(cursor, 500)
+            instruments.extend(page.items)
+            cursor = page.next_cursor
+            if cursor is None:
+                break
+        cursor = None
+        while True:
+            page = self.list_accounts(cursor, 500)
+            accounts.extend(account for account in page.items if account.kind == "position")
+            cursor = page.next_cursor
+            if cursor is None:
+                break
+        if set(account_ids) - {account.account_id for account in accounts}:
+            raise ValueError("Unbekanntes Depot")
+        holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False,
+                                          include_closed=False, include_costs=False, include_evidence=False)
+        selection = depot_selection(holdings, instruments)
+        selection["depots"] = tuple({"id": account.account_id, "name": account.name} for account in accounts)
+        if start is not None and end is not None:
+            counts = self.market_data_cache().valid_day_counts((row["isin"] for row in selection["items"]), start, end, provider=provider)
+            for row in selection["items"]:
+                row["valid_days"] = counts[row["isin"]]
+        return selection
+
+    def prepare_optimization_selection(self, selection, symbols):
+        from portman_v10.application.optimization_comparison import eligible_selection
+        return eligible_selection(selection, symbols)
+
+    def optimise_market_cache(self, symbols, start, end, provider="yahoo", method="min_volatility", max_weight="1",
+                              as_of=None, account_ids=(), selection=None, options=None, compare=False):
+        from portman_v10.infrastructure.portfolio_optimizer import optimise, compare_methods
+        from portman_v10.application.optimization_comparison import compare_weights
+        from portman_v10.domain.rational import RationalAmount
+        symbols = tuple(dict.fromkeys(symbols))
+        selection = selection or self.optimization_selection(as_of or date.today(), account_ids, start=start, end=end, provider=provider)
+        prepared = self.prepare_optimization_selection(selection, symbols)
+        symbols = prepared["symbols"]
+        if len(symbols) < 2:
+            raise ValueError("Nach Ausschluss kurzer Reihen bleiben weniger als zwei Wertpapiere. Cache aktualisieren oder Zeitraum erweitern.")
+        current = compare_weights(selection, symbols)
+        ratios = ({key: RationalAmount.from_storage_text(value) for key, value in current["ratios"].items()}
+                  if current["ratios"] is not None else None)
+        matrix = self.market_data_cache().price_matrix(symbols, start, end, provider=provider)
+        result = (compare_methods(matrix, max_weight, ratios, options) if compare else
+                  optimise(matrix, method, max_weight, ratios, options))
+        result["comparison"] = compare_weights(selection, symbols, result["weights"])
+        result["excluded"] = prepared["excluded"]
+        return result
+
     def fetch_api_prices(self, as_of: date, account_ids=(), price_api=None) -> dict:
         """Nutzerentscheidung 8. Dezember 2026 („Kurse abrufen“): je gehaltenem Wertpapier den letzten Schlusskurs der
         lokalen Kurs-API bis ``as_of`` in ``market_prices`` speichern (Quelle ``kurs-api:<Anbieter>``); bei Fremdwährung
@@ -1319,11 +1428,26 @@ class ImportWorkflow:
             if cursor is None:
                 break
         summaries = tuple(self.get_tax_summary(subject_id, tax_year) for subject_id in subject_ids)
-        return tax_analysis(overview, summaries, self.get_tax_by_instrument(tax_year, tax_subject_id))
+        refunds = None
+        if tax_subject_id:
+            # Baader B6-Folge: Erstattungen aus Steuerausgleichsrechnungen desselben Steuerbezugs gehen in den Jahresabgleich ein.
+            from portman_v10.application.tax_analysis import adjustment_refunds
+
+            subject = next((item for item in self.list_tax_subjects(None, 500).items if item.tax_subject_id == tax_subject_id), None)
+            if subject is not None:
+                refunds = adjustment_refunds(self.store.list_loss_offsets(tax_year), subject.account_ids)
+        return tax_analysis(overview, summaries, self.get_tax_by_instrument(tax_year, tax_subject_id),
+                            self.store.list_annual_tax_statements(tax_year, tax_subject_id), refunds)
     def list_manual_trade_amounts(self):
         from portman_v10.infrastructure.manual_amounts import list_manual_trade_amounts
 
         return list_manual_trade_amounts(self.store)
+
+    def list_printed_trade_amounts(self):
+        """Gedruckte Abrechnungsbeträge von Käufen/Verkäufen ohne Geldbuchung (12. Dezember 2026)."""
+        from portman_v10.infrastructure.manual_amounts import list_printed_trade_amounts
+
+        return list_printed_trade_amounts(self.store)
 
     def save_manual_trade_amount(self, value):
         """Betrag eines Kaufs/Verkaufs ohne Geldbuchung nachtragen oder ändern; protokolliert."""
@@ -1347,6 +1471,9 @@ class ImportWorkflow:
         from portman_v10.application.trade_analysis import build_trade_analysis
 
         return build_trade_analysis(self, year, tuple(account_ids))
+
+    def list_annual_tax_statements(self, tax_year, tax_subject_id=None):
+        return self.store.list_annual_tax_statements(tax_year, tax_subject_id)
 
     def list_loss_offsets(self, tax_year):
         return self.store.list_loss_offsets(tax_year)
@@ -1506,7 +1633,8 @@ class ImportWorkflow:
         """Liefert Bestände über den Anwendungsadapter aus dem persistenten Index."""
         return self.store.get_overview(as_of, account_ids, include_zero=include_zero)
 
-    def get_depot_holdings(self, as_of, account_ids=(), *, include_history=True, include_closed=True, include_combined=False):
+    def get_depot_holdings(self, as_of, account_ids=(), *, include_history=True, include_closed=True,
+                           include_combined=False, include_costs=True, include_evidence=True):
         """Liefert Bankbestand, Fortschreibung und Herkunft der Depotpositionen.
 
         include_history=False lässt report_history leer – für Ansichten ohne Abweichungsliste (Stichtagsblättern).
@@ -1514,7 +1642,9 @@ class ImportWorkflow:
         from portman_v10.application.depot_totals import with_position_values
 
         return with_position_values(self.store.get_depot_holdings(as_of, account_ids, include_history=include_history,
-                                                                  include_closed=include_closed), include_combined)
+                                                                  include_closed=include_closed, include_costs=include_costs,
+                                                                  include_evidence=include_evidence),
+                                    include_combined)
 
     def get_wealth_by_institution(self, as_of):
         """Seite Banken (10. Dezember 2026: Rechnung im Kern): aktive Konten je Bank, Geldkonten aus der Übersicht,
@@ -1568,6 +1698,19 @@ class ImportWorkflow:
         """V10-180: TER-Satz (% p. a.) eines Wertpapiers setzen oder mit None löschen."""
         return self.store.set_instrument_ter(instrument_id, ter_percent, expected_revision)
 
+    def get_factsheet_cache(self, isins):
+        return self.store.get_factsheet_cache(isins)
+
+    def save_factsheet_cache(self, value):
+        return self.store.save_factsheet_cache(value)
+
+    def load_factsheet(self, isin):
+        """TER und Ausschüttungsart einer ISIN vom Factsheet-Dienst holen (nicht gespeichert); RuntimeError bei Abruffehler.
+        Liegt hinter dem Workflow, damit die Weboberfläche keine Infrastruktur importiert (V10-101)."""
+        from portman_v10.infrastructure.factsheet_api import load_factsheet
+
+        return load_factsheet(isin)
+
     def get_depot_development(self, account_id, as_of):
         """V10-180: Entwicklung eines Depots je Jahr (Käufe, Verkäufe, Erträge, Steuern, Gebühren, TER-Schätzung)."""
         return self.store.get_depot_development(account_id, as_of)
@@ -1602,22 +1745,29 @@ class ImportWorkflow:
         """Gewichtung der offenen Positionen je Wertpapier, Anlageklasse, Depot und Kurswährung (Reiter Gewichtung)."""
         from portman_v10.application.portfolio_analysis import asset_types, portfolio_weighting
 
-        holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False)
-        return portfolio_weighting(holdings, asset_types(self.list_instruments), currency, slots)
+        holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False,
+                                           include_costs=False, include_evidence=False)
+        return portfolio_weighting(holdings, asset_types(self.list_instruments), currency, slots, tuple(account_ids))
 
     def get_performance_map(self, as_of, account_ids=(), currency="EUR"):
         """Performance Map: Kurswert und Tagesveränderung je Wertpapier, gruppiert nach Anlageklasse."""
         from portman_v10.application.portfolio_analysis import asset_types, performance_map
 
-        holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False)
+        holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False,
+                                           include_costs=False, include_evidence=False)
         return performance_map(holdings, asset_types(self.list_instruments), currency)
 
-    def get_dashboard_returns(self, as_of, account_ids=(), currency="EUR", progress=None):
+    def get_dashboard_returns(self, as_of, account_ids=(), currency="EUR", progress=None, weighting=None):
         """Dashboard: Kapital, Wertzuwachs-Quote, kumulierte Rendite und Brücke seit dem ersten Kapitalmonat."""
         from portman_v10.application.portfolio_analysis import dashboard_returns
 
         returns = self.get_period_returns(as_of, tuple(account_ids), currency, progress)
-        total = self.get_portfolio_weighting(as_of, account_ids, currency).dimensions[0].total
+        scope = tuple(sorted(account_ids))
+        if (weighting is not None and weighting.as_of == as_of and weighting.currency == currency
+                and weighting.data_revision == returns.data_revision and weighting.account_ids == scope):
+            total = weighting.dimensions[0].total
+        else:
+            total = self.get_portfolio_weighting(as_of, account_ids, currency).dimensions[0].total
         return dashboard_returns(returns, total, lambda date_from: self.get_performance_bridge(
             date_from, as_of, returns.account_ids, currency).categories)
 
@@ -1645,6 +1795,12 @@ class ImportWorkflow:
         from portman_v10.infrastructure.realized_gains import get_realized_gains
 
         return get_realized_gains(self.store, year, tuple(account_ids))
+
+    def list_income_tax_candidates(self, year, account_ids=()):
+        """Erträge eines Jahres ohne Steuerbeleg (bestätigt oder offen) für das Fenster „Daten nachtragen“."""
+        from portman_v10.infrastructure.performance_bridge import list_income_tax_candidates
+
+        return list_income_tax_candidates(self.store, year, tuple(account_ids))
 
     def set_income_tax_confirmation(self, event_id, confirmed, expected_data_revision):
         """„Keine Steuer einbehalten“ für einen Ertrag ohne Abrechnung bestätigen oder aufheben."""
@@ -1900,6 +2056,7 @@ class ImportWorkflow:
         document_candidates: dict[str, set[str]] = {}
         for value in items:
             document_candidates.setdefault(value.document_id, set()).add(value.candidate_id)
+        deka_in_preview: dict[tuple, str] = {}
         for item in sorted(items, key=lambda value: (value.document_id, value.candidate_id)):
             linked_events = reader.execute("SELECT event_id,page_or_entry FROM event_documents WHERE document_id=? ORDER BY event_id", (item.document_id,)).fetchall()
             if linked_events:
@@ -1921,6 +2078,27 @@ class ImportWorkflow:
                     else:
                         result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, Conflict(ErrorCode.POSSIBLE_DUPLICATE, "Dieser Beleg ist mehreren Vorgängen zugeordnet; Zielentscheidung erforderlich", item.candidate_id))))
                     continue
+            deka_signature = self.store._deka_reinvestment_signature(item)
+            if deka_signature is not None:
+                # V10-140: Derselbe Deka-Wiederanlagevorgang steht in mehreren Berichten (ohne Bankreferenz). Gleiches
+                # Depot, Fonds, Tag und Stückzahl aus einem vorhandenen Deka-Ertrag → Zweitbeleg; im selben Import aus
+                # einem anderen Bericht → erst nach Übernahme des ersten zuordnen.
+                targets = self.store._deka_reinvestment_targets(reader, deka_signature)
+                if targets:
+                    result.append(replace(item, disposition="complement" if len(targets) == 1 else "conflict",
+                                          conflicts=(*item.conflicts, *(Conflict(
+                                              ErrorCode.POSSIBLE_DUPLICATE,
+                                              "Gleiche Deka-Wiederanlage (Depot, Fonds, Tag, Stück) aus einem anderen Bericht ist schon gebucht; als Zweitbeleg zuordnen",
+                                              item.candidate_id, target_id) for target_id in targets))))
+                    continue
+                earlier = deka_in_preview.get(deka_signature)
+                if earlier is not None and earlier != item.document_id:
+                    result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, Conflict(
+                        ErrorCode.POSSIBLE_DUPLICATE,
+                        "Gleiche Deka-Wiederanlage steht in einem anderen Bericht dieses Imports; diesen Posten ignorieren oder nach der Übernahme erneut einlesen",
+                        item.candidate_id))))
+                    continue
+                deka_in_preview.setdefault(deka_signature, item.document_id)
             if self.store._is_tax_information_candidate(item):
                 tax_targets = self.store.tax_information_targets(item)
                 if tax_targets:

@@ -1,0 +1,62 @@
+{% if charts.ewma_profile %}
+<figure class="opt-chart" aria-labelledby="opt-ewma-profile-title">
+<span class="opt-chart-kicker">Aktualität der Beobachtungen</span>
+<figcaption id="opt-ewma-profile-title">EWMA · Gewichtung der Kurstage</figcaption>
+<p class="opt-chart-meta">Halbwertszeit {{ charts.ewma_profile.half_life }} Kurstage · {{ charts.ewma_profile.observations }} Tagesrenditen · effektive Beobachtungszahl {{ charts.ewma_profile.effective }}</p>
+<svg class="opt-detail-plot" viewBox="0 0 640 300" role="img" aria-label="Exponentielle Beobachtungsgewichte und Gleichgewichtung im Zeitverlauf">
+{% for tick in charts.ewma_profile.yticks %}<line x1="60" x2="620" y1="{{ tick.position }}" y2="{{ tick.position }}" stroke="var(--border)"/><text x="52" y="{{ tick.position }}" text-anchor="end">{{ tick.label }}</text>{% endfor %}
+<polygon points="60,250 {{ charts.ewma_profile.line }} 620,250" fill="var(--accent)" opacity=".1"/>
+<line x1="60" x2="620" y1="{{ charts.ewma_profile.uniform_y }}" y2="{{ charts.ewma_profile.uniform_y }}" stroke="var(--text-3)" stroke-dasharray="6,4"/>
+<polyline points="{{ charts.ewma_profile.line }}" fill="none" stroke="var(--accent)" stroke-width="2.5"/>
+{% for tick in charts.ewma_profile.xticks %}<text x="{{ tick.position }}" y="272" text-anchor="{{ 'start' if loop.first else 'end' }}">{{ tick.label }}</text>{% endfor %}
+<text x="65" y="14">Gewicht einer Beobachtung (%)</text><text x="340" y="295" text-anchor="middle">Gemeinsame Kursbeobachtungen · alt → neu</text>
+</svg>
+<p>Akzentfarbe: EWMA · gestrichelt: gleiches Beobachtungsgewicht von {{ charts.ewma_profile.uniform }} %</p>
+<p class="opt-explanation"><strong>Bilderklärung:</strong> Die Kurve zeigt, wie stark jeder gemeinsame Renditetag in die EWMA-Kovarianz eingeht. Neuere Tage zählen stärker; nach einer Halbwertszeit halbiert sich das Gewicht gegenüber einer entsprechend jüngeren Beobachtung. Die effektive Beobachtungszahl beschreibt die Konzentration dieser Gewichte und ist keine zusätzliche Datenmenge. Kleine Halbwertszeiten können Schätzungen empfindlicher machen. Alle Tage fließen in die Berechnung ein; nur die Kurvenanzeige wird bei langen Reihen verdichtet. Zeitgewichtung garantiert keine bessere künftige Risikoschätzung.</p>
+</figure>
+{% endif %}
+{% if charts.ewma_risks %}
+<figure class="opt-chart" aria-labelledby="opt-ewma-risk-title">
+<span class="opt-chart-kicker">Zwei Risikomodelle</span>
+<figcaption id="opt-ewma-risk-title">Standard und EWMA im Vergleich</figcaption>
+<p class="opt-chart-meta">Gleiche Gewichte je Gruppe · gemeinsame Skala 0–{{ charts.ewma_risks.scale }} % p. a.</p>
+<div class="opt-chart-body" tabindex="0" role="region" aria-label="Schwankung nach Standard- und EWMA-Modell">
+{% for row in charts.ewma_risks.rows %}<div class="opt-risk-row"><span class="opt-series-name">{{ method_labels.get(row.label, row.label) }}</span>{% for cell in row.cells %}<div class="opt-window-bar"><span>{{ cell.label }}</span><div class="opt-track" aria-hidden="true"><span class="opt-fill" style="width:{{ cell.width }}%;background:{{ cell.color }}"></span></div><strong>{{ cell.value }} %</strong></div>{% endfor %}</div>{% endfor %}
+</div>
+{% if charts.ewma_risks.reference %}<details class="opt-details"><summary>Minimum-Volatilität: Standard- gegen EWMA-Gewichte</summary><div style="overflow-x:auto"><table><thead><tr><th>ISIN</th><th>Standard %</th><th>EWMA %</th></tr></thead><tbody>{% for row in charts.ewma_risks.reference %}<tr><td>{{ row.isin }}</td><td>{{ row.standard }}</td><td>{{ row.ewma }}</td></tr>{% endfor %}</tbody></table></div></details>{% endif %}
+<p class="opt-explanation"><strong>Bilderklärung:</strong> Grau zeigt die jährliche Schwankung nach Ledoit-Wolf, die Akzentfarbe die zeitgewichtete EWMA-Schätzung. Innerhalb einer Gruppe sind die Portfolioanteile gleich; nur das Risikomodell unterscheidet sich. Die EWMA-Methode minimiert die EWMA-Schätzung, während der allgemeine Methodenvergleich weiterhin das gemeinsame Standardmodell verwendet. {% if charts.ewma_risks.reference %}Die Tabelle vergleicht die beiden Minimum-Volatilitäts-Gewichtungen unter derselben Positionsgrenze. {% endif %}Ein kleinerer Schätzwert ist keine Zusicherung geringerer zukünftiger Verluste.</p>
+</figure>
+{% endif %}
+{% if charts.cvar_growth %}
+<figure class="opt-chart opt-frontier" aria-labelledby="opt-cvar-growth-title">
+<span class="opt-chart-kicker">Wachstum und Extremverluste</span>
+<figcaption id="opt-cvar-growth-title">Logarithmisches Wachstum gegen täglichen CVaR</figcaption>
+<p class="opt-chart-meta">{{ result.tail_confidence_percent|replace('.', ',') }} % Konfidenzniveau · CVaR-Tageslimit für Kelly / Depotnähe: {{ charts.cvar_growth.limit }} %</p>
+<svg viewBox="0 0 640 310" role="img" aria-label="Historisches logarithmisches Wachstum gegen CVaR mit Grenze für die Kelly-Methode">
+{% for tick in charts.cvar_growth.xticks %}<line x1="{{ tick.position }}" x2="{{ tick.position }}" y1="40" y2="250" stroke="var(--border)"/><text x="{{ tick.position }}" y="272" text-anchor="middle">{{ tick.label }}</text>{% endfor %}
+{% for tick in charts.cvar_growth.yticks %}<line x1="60" x2="620" y1="{{ tick.position }}" y2="{{ tick.position }}" stroke="var(--border)"/><text x="52" y="{{ tick.position }}" text-anchor="end">{{ tick.label }}</text>{% endfor %}
+<line x1="{{ charts.cvar_growth.limit_x }}" x2="{{ charts.cvar_growth.limit_x }}" y1="40" y2="250" stroke="var(--warn)" stroke-width="2" stroke-dasharray="6,4"/>
+{% for point in charts.cvar_growth.points %}<circle cx="{{ point.x }}" cy="{{ point.y }}" r="{{ '6' if point.focus else '3' }}" fill="{{ point.color }}"{% if point.focus %} stroke="var(--surface)" stroke-width="2"{% endif %}><title>{{ method_labels.get(point.label, point.label) }} · CVaR {{ point.cvar }} % · Wachstum {{ point.growth }} Log-% p. a.</title></circle>{% endfor %}
+<text x="65" y="14">Logarithmisches Wachstum (Log-% p. a.)</text><text x="340" y="300" text-anchor="middle">CVaR · Tagesverlust (%)</text>
+</svg>
+<ul class="opt-window-legend">{% for point in charts.cvar_growth.legend %}<li><i style="background:{{ point.color }}"></i>{{ method_labels.get(point.label, point.label) }} · CVaR {{ point.cvar }} % · Wachstum {{ point.growth }} Log-% p. a.</li>{% endfor %}</ul>
+<details class="opt-details"><summary>Alle Punkte als Tabelle</summary><div class="opt-chart-body"><table><thead><tr><th>Portfolio</th><th>CVaR % pro Tag</th><th>Wachstum Log-% p. a.</th></tr></thead><tbody>{% for point in charts.cvar_growth.points %}<tr><td>{{ method_labels.get(point.label, point.label) }}</td><td>{{ point.cvar }}</td><td>{{ point.growth }}</td></tr>{% endfor %}</tbody></table></div></details>
+<p class="opt-explanation"><strong>Bilderklärung:</strong> Weiter links bedeutet einen kleineren durchschnittlichen Verlust im schlechtesten historischen Tagesanteil, weiter oben höheres mittleres logarithmisches Wachstum. Die gestrichelte Linie gilt für „Kelly mit CVaR-Tageslimit“ und „Depotnähe mit CVaR-Limit“; andere Methoden dürfen rechts davon liegen. Kleine blasse Punkte sind weitere Vergleichsverfahren; Punkte können übereinanderliegen und bleiben in der Tabelle einzeln lesbar. Nicht berechenbare logarithmische Wachstumswerte werden ausgelassen. Negative CVaR-Werte bedeuten, dass selbst der schlechteste Anteil im Mittel Gewinne enthielt. Log-Prozent sind keine gewöhnlichen Renditeprozente. Alle Werte beruhen auf derselben Optimierungshistorie, ohne Kosten oder Steuern: kein unabhängiger Backtest und keine Verlustgarantie.</p>
+</figure>
+{% endif %}
+{% if charts.cvar_budget %}
+<figure class="opt-chart opt-frontier" aria-labelledby="opt-cvar-budget-title">
+<span class="opt-chart-kicker">Verlustmaß und Änderungsbedarf</span>
+<figcaption id="opt-cvar-budget-title">Erreichbarer CVaR nach Umschichtungsbudget</figcaption>
+<p class="opt-chart-meta">{{ result.tail_confidence_percent|replace('.', ',') }} % Konfidenzniveau · gleicher Kurszeitraum, gleiche Ist-Auswahl und Positionsgrenze</p>
+<svg viewBox="0 0 640 310" role="img" aria-label="Minimal erreichbarer täglicher CVaR für verschiedene Umschichtungsbudgets">
+{% for tick in charts.cvar_budget.xticks %}<line x1="{{ tick.position }}" x2="{{ tick.position }}" y1="40" y2="250" stroke="var(--border)"/><text x="{{ tick.position }}" y="277" text-anchor="middle">{{ tick.label }}</text>{% endfor %}
+{% for tick in charts.cvar_budget.yticks %}<line x1="60" x2="620" y1="{{ tick.position }}" y2="{{ tick.position }}" stroke="var(--border)"/><text x="52" y="{{ tick.position }}" text-anchor="end">{{ tick.label }}</text>{% endfor %}
+{% for line in charts.cvar_budget.segments %}<polyline points="{{ line }}" fill="none" stroke="var(--accent)" stroke-width="2"/>{% endfor %}
+{% for point in charts.cvar_budget.points %}{% if point.y is not none %}<circle cx="{{ point.x }}" cy="{{ point.y }}" r="{{ '7' if point.selected else '4' }}" fill="{{ 'var(--warn)' if point.selected else 'var(--accent)' }}"><title>Budget {{ point.budget }} % · CVaR {{ point.cvar }} %{% if point.selected %} · gewähltes Budget{% endif %}</title></circle>{% else %}<text x="{{ point.x }}" y="262" text-anchor="middle">×<title>Budget {{ point.budget }} %: {{ point.error }}</title></text>{% endif %}{% endfor %}
+<text x="65" y="14">CVaR · Tagesverlust (%)</text><text x="340" y="305" text-anchor="middle">Einseitiges Umschichtungsbudget (%)</text>
+</svg>
+<details class="opt-details"><summary>Budgetpunkte und nicht erfüllbare Einstellungen</summary><table><thead><tr><th>Budget %</th><th>CVaR pro Tag</th></tr></thead><tbody>{% for point in charts.cvar_budget.points %}<tr><td>{{ point.budget }}{% if point.selected %} · gewählt{% endif %}</td><td>{{ point.cvar ~ ' %' if point.cvar is not none else point.error }}</td></tr>{% endfor %}</tbody></table></details>
+<p class="opt-explanation"><strong>Bilderklärung:</strong> Jeder Punkt ist eine eigene CVaR-Minimierung unter dem jeweiligen maximalen Umschichtungsanteil. Weiter rechts darf mehr Kapitalgewicht verändert werden; tiefer bedeutet einen kleineren historischen CVaR. Der hervorgehobene Punkt gehört zum eingegebenen Budget. Die Linie verbindet nur berechnete Nachbarpunkte; Zwischenwerte wurden nicht separat optimiert. Kreuze markieren unzulässige oder nicht bestätigte Lösungen, beispielsweise wenn das Budget nicht zur Positionsgrenze passt. Das Budget ist kein Handelskostenbetrag. Die Kurve berücksichtigt weder Steuern und Gebühren noch Mindesthandelsgrößen und sagt zukünftige Verluste nicht voraus.</p>
+</figure>
+{% endif %}

@@ -1,0 +1,46 @@
+{% if charts.risk_budgets %}
+<figure class="opt-chart" aria-labelledby="opt-risk-budgets-title">
+<span class="opt-chart-kicker">Individuelle Risikoverteilung</span>
+<figcaption id="opt-risk-budgets-title">Risikobudgets · Vorgabe und Ergebnis</figcaption>
+<p class="opt-chart-meta">Gemeinsame Skala {{ charts.risk_budgets.low }}–{{ charts.risk_budgets.high }} % · größte Zielabweichung {{ charts.risk_budgets.deviation }} Prozentpunkte</p>
+{% if charts.risk_budgets.constrained %}<p class="notice" role="status">Die Risikoziele werden nicht exakt erreicht. Positionsgrenze und geschätzte Risikobeiträge prüfen.</p>{% endif %}
+<div class="opt-chart-body" tabindex="0" role="region" aria-label="Risikoziel, erreichter Risikobeitrag und Kapitalanteil je Wertpapier">
+{% for row in charts.risk_budgets.rows %}<div class="opt-risk-row"><span class="opt-series-name">{{ row.isin }}</span>{% for cell in row.cells %}
+<div class="opt-budget-bar"><span>{{ cell.label }}</span><svg viewBox="0 0 320 22" preserveAspectRatio="none" aria-hidden="true"><line x1="{{ charts.risk_budgets.zero }}" x2="{{ charts.risk_budgets.zero }}" y1="0" y2="22" stroke="var(--text-3)"/><rect x="{{ cell.x }}" y="4" width="{{ cell.width }}" height="14" rx="3" fill="{{ cell.color }}"/></svg><strong>{{ cell.value }} %</strong></div>
+{% endfor %}</div>{% endfor %}
+</div>
+<p class="opt-explanation"><strong>Bilderklärung:</strong> Grau ist der gewünschte Anteil am Gesamtrisiko, die Akzentfarbe der erreichte Risikobeitrag und Gelb der Kapitalanteil derselben Position. Die relativen Vorgaben werden auf 100 % normiert. Risikobeiträge werden mit der Ledoit-Wolf-Kovarianz berechnet und summieren sich bei positiver Portfoliovarianz auf 100 %. Sie sind keine Verlustwahrscheinlichkeit. Eine bindende Positionsgrenze kann andere Beiträge erzwingen; die größte Abweichung steht über der Grafik. Negative Beiträge bleiben links der Nullachse sichtbar und können durch absichernde Korrelationen entstehen. Im Methodenvergleich gehört diese Karte ausschließlich zur Lösung „Individuelle Risikobudgets“.</p>
+</figure>
+{% endif %}
+{% if charts.cvar_windows %}
+<figure class="opt-chart" aria-labelledby="opt-cvar-windows-title">
+<span class="opt-chart-kicker">Extremverluste im Zeitvergleich</span>
+<figcaption id="opt-cvar-windows-title">CVaR in drei Zeitfenstern</figcaption>
+<p class="opt-chart-meta">Gemeinsame Skala {{ charts.cvar_windows.low }}–{{ charts.cvar_windows.high }} % pro Tag · {{ result.tail_confidence_percent|replace('.', ',') }} % Konfidenzniveau</p>
+<ul class="opt-window-legend">{% for period in charts.cvar_windows.periods %}<li>{{ period.label }} · {{ period.first }} bis {{ period.last }} · {{ period.observations }} Tagesrenditen · {{ ((1-result.parameters.beta|float)*period.observations)|round(2)|string|replace('.', ',') }} Beobachtungen im Verlustanteil</li>{% endfor %}</ul>
+<div class="opt-chart-body" tabindex="0" role="region" aria-label="Täglicher CVaR je Portfolio und Zeitfenster">
+{% for row in charts.cvar_windows.rows %}<div class="opt-risk-row"><span class="opt-series-name">{{ method_labels.get(row.label, row.label) }} · höchster CVaR {{ row.worst }} %</span>{% for cell in row.cells %}
+<div class="opt-budget-bar"><span>{{ cell.label }}</span><svg viewBox="0 0 320 22" preserveAspectRatio="none" aria-hidden="true"><line x1="{{ charts.cvar_windows.zero }}" x2="{{ charts.cvar_windows.zero }}" y1="0" y2="22" stroke="var(--text-3)"/><rect x="{{ cell.x }}" y="4" width="{{ cell.width }}" height="14" rx="3" fill="{{ cell.color }}"/></svg><strong>{{ cell.value }} %</strong></div>
+{% endfor %}</div>{% endfor %}
+</div>
+<p class="opt-explanation"><strong>Bilderklärung:</strong> Jede Gruppe bewertet dieselben Portfolioanteile in drei chronologisch getrennten Teilen der Historie. Kürzere Balken bedeuten einen kleineren mittleren Verlust im jeweils schlechtesten Tagesanteil. „Robuster CVaR“ minimiert den höchsten dieser drei Werte; der klassische minimale CVaR betrachtet die Gesamthistorie. Im Einzelverfahren erscheinen Ziel, Gleichgewichtung und gegebenenfalls Ist-Auswahl; im Methodenvergleich zusätzlich beide CVaR-Verfahren, soweit berechenbar. Die Farben kennzeichnen die Zeitfenster. Negative CVaR-Werte bedeuten Gewinne selbst im schlechtesten Anteil. Bei wenigen Beobachtungen im Verlustanteil kann ein einzelner Tag das Ergebnis bestimmen. Zeitfenster sind keine erkannten Marktregime; dies ist kein unabhängiger Backtest und keine Verlustgarantie.</p>
+</figure>
+{% endif %}
+{% if charts.tracking_cvar %}
+<figure class="opt-chart opt-frontier" aria-labelledby="opt-tracking-cvar-title">
+<span class="opt-chart-kicker">Depotnähe unter Verlustlimit</span>
+<figcaption id="opt-tracking-cvar-title">CVaR-Limit und Umschichtung der depotnächsten Lösung</figcaption>
+<p class="opt-chart-meta">Minimierter jährlicher Tracking Error · gleiche Ist-Auswahl, Historie und Positionsgrenze</p>
+<div class="opt-plot-scroll" tabindex="0" role="region" aria-label="Seitlich verschiebbares Diagramm zum CVaR-Limit">
+<svg class="opt-detail-plot" viewBox="0 0 640 310" role="img" aria-label="CVaR-Tageslimit gegen Umschichtungsanteil der depotnächsten Lösung">
+{% for tick in charts.tracking_cvar.xticks %}<line x1="{{ tick.position }}" x2="{{ tick.position }}" y1="40" y2="250" stroke="var(--border)"/><text x="{{ tick.position }}" y="275" text-anchor="middle">{{ tick.label }}</text>{% endfor %}
+{% for tick in charts.tracking_cvar.yticks %}<line x1="60" x2="620" y1="{{ tick.position }}" y2="{{ tick.position }}" stroke="var(--border)"/><text x="52" y="{{ tick.position }}" text-anchor="end">{{ tick.label }}</text>{% endfor %}
+{% for line in charts.tracking_cvar.segments %}<polyline points="{{ line }}" fill="none" stroke="var(--accent)" stroke-width="2.5"/>{% endfor %}
+{% for point in charts.tracking_cvar.points %}{% if point.y is not none %}<circle cx="{{ point.x }}" cy="{{ point.y }}" r="{{ '7' if point.selected else '4' }}" fill="{{ 'var(--warn)' if point.selected else 'var(--accent)' }}"><title>Limit {{ point.limit }} % · Umschichtung {{ point.turnover }} % · Tracking Error {{ point.tracking }} % p. a.{% if point.selected %} · gewählt{% endif %}</title></circle>{% else %}<text x="{{ point.x }}" y="262" text-anchor="middle">×<title>Limit {{ point.limit }} %: {{ point.error }}</title></text>{% endif %}{% endfor %}
+<text x="65" y="14">Einseitiger Umschichtungsanteil (%)</text><text x="340" y="305" text-anchor="middle">CVaR-Tageslimit (%)</text>
+</svg></div>
+<p class="opt-plot-hint">Auf schmalen Ansichten lässt sich das Diagramm seitlich verschieben.</p>
+<details class="opt-details"><summary>Limits, Tracking Error und nicht erfüllbare Einstellungen</summary><div class="opt-chart-body"><table><thead><tr><th>Limit % / Tag</th><th>Umschichtung %</th><th>Tracking Error % p. a.</th><th>Erreichter CVaR % / Tag</th></tr></thead><tbody>{% for point in charts.tracking_cvar.points %}<tr><td>{{ point.limit }}{% if point.selected %} · gewählt{% endif %}</td>{% if point.y is not none %}<td>{{ point.turnover }}</td><td>{{ point.tracking }}</td><td>{{ point.cvar }}</td>{% else %}<td colspan="3">{{ point.error }}</td>{% endif %}</tr>{% endfor %}</tbody></table></div></details>
+<p class="opt-explanation"><strong>Bilderklärung:</strong> Jeder Punkt minimiert die modellierte Schwankung der Renditedifferenz zur Ist-Auswahl unter einem eigenen CVaR-Tageslimit. Die Höhe zeigt die dabei entstehende Umschichtung: halbe Summe der absoluten Gewichtsänderungen. Die Methode minimiert den Tracking Error, nicht den Umschichtungsanteil; dessen Verlauf muss deshalb nicht monoton sein. Gelb markiert dein gewähltes Limit, Kreuze kennzeichnen nicht erfüllbare oder nicht bestätigte Lösungen. Linien verbinden nur berechnete Nachbarpunkte und überbrücken keine Fehler. Die Tabelle zeigt zusätzlich Tracking Error und tatsächlichen CVaR. Kosten, Steuern und Mindesthandelsgrößen sind nicht enthalten; das historische Limit schützt nicht vor zukünftigen Verlusten.</p>
+</figure>
+{% endif %}

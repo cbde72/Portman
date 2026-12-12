@@ -16,7 +16,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PORTMAN_DATA_DIR", ROOT / "data"))
-YAHOO_FILE = DATA_DIR / "yahoo_initial_prices.json"
+YAHOO_FILE = Path(os.environ.get("PORTMAN_SECURITY_CATALOG", DATA_DIR / "yahoo_initial_prices.json"))
 SYMBOL_MAP_FILE = DATA_DIR / "provider_symbol_map.json"
 PROVIDERS: dict[str, dict[str, Any]] = {
     "tiingo": {"name": "Tiingo", "key": "TIINGO_API_KEY", "file": "tiingo_prices.json", "initial_days": 365 * 5},

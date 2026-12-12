@@ -1,0 +1,11 @@
+<section id="market-cache-status" aria-live="polite" class="card" style="margin:16px;padding:16px"
+{% if job and not job.done %} hx-get="{{ url_for('neu_market_cache_status', job_id=job.id) }}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+{% if job %}
+  <h2>{% if job.done %}Aktualisierung beendet{% else %}Aktualisierung läuft{% endif %} · {{ job.symbol }}</h2>
+  <p>{{ job.start }} bis {{ job.end }} · {{ job.provider }}</p>
+  {% if not job.done %}<p role="status">{{ job.message }}</p><a href="{{ url_for('neu_market_cache', isin=(job.symbol if job.symbol != "Alle Wertpapiere" else ""), start=job.start, end=job.end, provider=job.provider) }}">Status erneut laden</a>{% endif %}
+  {% if job.error %}<p class="alert" role="alert">{{ job.error }}</p>{% endif %}
+  {% if job.result and job.result.total is defined %}<p>{{ job.result.total }} eindeutige ISINs geprüft · {{ job.result.skipped }} ohne ISIN übersprungen.</p>{% if not job.result.total and not job.result.skipped %}<p>Keine Wertpapiere in V10 erfasst.</p>{% endif %}{% endif %}
+  {% if job.result %}<ul>{% for report in job.result.reports %}<li>{% if report.name is defined %}{{ report.name }} · {% endif %}{{ report.instrument }} · {{ report.provider }}: {% if report.error %}<strong>Abruf fehlgeschlagen</strong> · {{ report.error }}{% else %}{{ report.updated }} Kurs-/Wechselkurswerte abgeglichen{% endif %}</li>{% endfor %}</ul>{% endif %}
+{% else %}<p>Keine Aktualisierung in dieser Sitzung gestartet.</p>{% endif %}
+</section>

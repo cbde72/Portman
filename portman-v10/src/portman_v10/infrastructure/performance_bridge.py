@@ -395,6 +395,7 @@ class _Builder:
         # Monatsrendite (Geschwindigkeit 9. Dezember 2026): Vorgänge des Zeitraums vorab für alle Monate gelesen;
         # None = wie bisher je Brücke abfragen.
         self.preloaded_event_ids = None
+        self.preloaded_event_bundle = None
         self.categories = {name: {} for name in ("capital_gains", "realized_capital_gains", "earnings", "fees",
                                                  "taxes", "currency_gains", "neutral_transfers")}
         self.flows: dict[str, RationalAmount | None] = {}
@@ -410,6 +411,9 @@ class _Builder:
         self.event_days: dict[str, date] = {}
         # V10-196: je Ertragsvorgang Art (dividend/interest/other) und Nettobetrag (Gutschrift in Berichtswährung).
         self.income_info: dict[str, tuple[str, RationalAmount | None]] = {}
+        # 12.12.2026: nachgetragene Beträge von Käufen/Verkäufen ohne Geldbuchung (manual_trade_amounts, klein).
+        self.manual_amounts = {row["event_id"]: (row["amount_decimal"], row["currency"]) for row in connection.execute(
+            "SELECT event_id,amount_decimal,currency FROM manual_trade_amounts")}
 
     # --- Kategorien -------------------------------------------------------------------------------------------------
     def _put(self, category: str, key: tuple[str | None, str | None, str | None], value, event_id=None, *, incomplete=False):
@@ -566,6 +570,21 @@ class _Builder:
                 total = _add(total, self.rates.convert(_rational(row["amount_decimal"]), row["currency"], self.currency, day))
         return total
 
+    def _cashless_amount(self, event_id, event_components, day) -> RationalAmount | None:
+        """12.12.2026: Betrag (ohne Vorzeichen) eines Vorgangs ohne Geldbuchung – nachgetragener Betrag, sonst der eindeutige
+        gedruckte Abrechnungsbetrag (trade_value/settlement_amount), sonst unbekannt (nicht 0)."""
+        manual = self.manual_amounts.get(event_id)
+        if manual is not None:
+            return self.rates.convert(_rational(manual[0]), manual[1], self.currency, day)
+        printed = {(_rational(row["amount_decimal"]), row["currency"]) for row in event_components
+                   if row["component_type"] == "trade_value" and row["component_subtype"] == "settlement_amount"
+                   and row["amount_decimal"] is not None and row["currency"]}
+        if len(printed) != 1:
+            return None
+        amount, currency = next(iter(printed))
+        amount = amount if ZERO < amount else ZERO - amount
+        return self.rates.convert(amount, currency, self.currency, day)
+
     def _facts(self, event_id, event, rows, event_components, event_attributions, classifications, sale_documents, reversals):
         cash_all = [row for row in rows if row["currency"] is not None]
         raw_cash = sum((_rational(row["amount_decimal"]) for row in cash_all), ZERO)
@@ -584,8 +603,25 @@ class _Builder:
         )
 
     def _process_events(self):
-        (ordered, events, positions, components, attributions, classifications,
-         sale_documents, reversals) = self._load_events(self.preloaded_event_ids)
+        if self.preloaded_event_bundle is None:
+            (ordered, events, positions, components, attributions, classifications,
+             sale_documents, reversals) = self._load_events(self.preloaded_event_ids)
+        else:
+            (bundle, movement_types, tax_confirmed) = self.preloaded_event_bundle
+            month_ids = set(self.preloaded_event_ids or ())
+            all_ordered, all_events, all_positions, all_components, all_attributions, all_classifications, all_sales, all_reversals = bundle
+            ordered = [event_id for event_id in all_ordered if event_id in month_ids]
+            events = {event_id: all_events[event_id] for event_id in ordered}
+            positions = {event_id: all_positions[event_id] for event_id in ordered if event_id in all_positions}
+            components = {event_id: all_components[event_id] for event_id in ordered if event_id in all_components}
+            attributions = {event_id: all_attributions[event_id] for event_id in ordered if event_id in all_attributions}
+            classifications = {event_id: all_classifications[event_id] for event_id in ordered
+                               if event_id in all_classifications}
+            sale_documents = all_sales & month_ids
+            reversals = all_reversals & month_ids
+            self.movement_types = {event_id: movement_types[event_id] for event_id in ordered
+                                   if event_id in movement_types}
+            self.tax_confirmed = tax_confirmed & month_ids
         for event_id in ordered:
             event = events[event_id]
             rows = positions.get(event_id, [])
@@ -605,6 +641,20 @@ class _Builder:
             facts = self._facts(event_id, event, rows, event_components, event_attributions, classifications,
                                 sale_documents, reversals)
             category, note = classify_event(facts)
+            reinvested = None
+            if not cash_all and category in ("buy", "sell"):
+                # 12.12.2026: Kauf/Verkauf ohne Geldbuchung (z. B. FNZ, Lastschrift außerhalb): Betrag nachgetragen bzw.
+                # gedruckt; vorher zählte die leere Geldseite als 0 (Kauf ohne Kapitaleinsatz).
+                substitute = self._cashless_amount(event_id, event_components, cash_day)
+                a_all = None if substitute is None else (ZERO - substitute if category == "buy" else substitute)
+            elif not cash_all and category == "income" and stock_in:
+                # 12.12.2026: Ausschüttung mit Wiederanlage ohne Geldbuchung (Deka, FNZ): Ertrag = gedruckter Betrag,
+                # die neuen Anteile sind ein Kauf in dieser Höhe (sonst erschienen sie als Kursgewinn).
+                bought = {row["instrument_id"] for row in stock_in if ZERO < _rational(row["quantity_decimal"])}
+                substitute = self._cashless_amount(event_id, event_components, cash_day) if len(bought) == 1 else None
+                if substitute is not None:
+                    a_all = substitute
+                    reinvested = (next(iter(bought)), substitute)
             if event["kind"] == "opening_balance" and (cash_in or stock_in):
                 self.notes.add("opening_in_period", event_id)
             for row in () if self.payments_only else cash_in:
@@ -627,6 +677,8 @@ class _Builder:
                     self.notes.add("amount_unknown", event_id)
                 if category == "income":
                     self.income_info[event_id] = (income_type(facts), a_all)
+                    if reinvested is not None and not self.payments_only:
+                        self._reinvest(event_id, stock_in, *reinvested)
                     if fees is None or taxes is None:
                         self.notes.add("amount_unknown", event_id)
                     if income_tax_documented(facts) or event_id in self.tax_confirmed:
@@ -651,7 +703,8 @@ class _Builder:
                         self.notes.add("component_mismatch", event_id)
                     self._put("taxes", key, paid, event_id)
                     self._put("fees", key, fees, event_id)
-                residual = None if a_in is None or a_all is None else a_in - a_all
+                # Wiederangelegter Ertrag fließt in die Anteile (Kauf), nicht über ein Konto: kein neutraler Rest.
+                residual = ZERO if reinvested is not None else (None if a_in is None or a_all is None else a_in - a_all)
                 if residual != ZERO:
                     self._neutral(cash_key, residual, event_id)
             elif category == "stock_movement":
@@ -715,6 +768,13 @@ class _Builder:
         residual = _add(_add(_add(a_in, depot_effect), fees), taxes)
         if residual != ZERO:
             self._neutral(cash_key if cash_key[1] else key, residual, event_id)
+
+    def _reinvest(self, event_id, stock_in, instrument, amount):
+        """Wiederanlage: Kauf der neuen Anteile in Höhe des Ertrags (kein Geldfluss über ein Konto im Umfang)."""
+        quantity = sum((_rational(row["quantity_decimal"]) for row in stock_in if row["instrument_id"] == instrument), ZERO)
+        day = min(date.fromisoformat(row["effective_date"]) for row in stock_in if row["instrument_id"] == instrument)
+        self._flow(instrument, amount)
+        self.fifo_ops.append((day, event_id, "buy", instrument, quantity, amount))
 
     def _stock_movement(self, event_id, stock_in):
         quantities: dict[str, tuple[RationalAmount, date]] = {}
@@ -920,6 +980,50 @@ def get_income_tax_status(store, event_id: str):
         connection.close()
 
 
+def list_income_tax_candidates(store, year: int, account_ids: tuple[str, ...] = ()):
+    """12.12.2026: Erträge eines Kalenderjahres ohne Abrechnung/Steuermitteilung (Brückenregel), bestätigt oder offen –
+    Grundlage des Fensters „Daten nachtragen“ im Reiter Steuern. Mit account_ids nur Erträge mit Geldbuchung auf bzw.
+    Zuordnung zu diesen Konten/Depots."""
+    from portman_v10.application.contracts import IncomeTaxCandidate
+
+    if not 1900 <= year <= 9999:
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Jahr ungültig")
+    connection = store.connect()
+    try:
+        accounts = {row[0] for row in connection.execute("SELECT account_id FROM accounts")}
+        builder = _Builder(store, connection, date(year - 1, 12, 31), date(year, 12, 31), accounts, True, "EUR")
+        event_ids = [row[0] for row in connection.execute(
+            "SELECT event_id FROM events WHERE booking_date BETWEEN ? AND ?", (f"{year}-01-01", f"{year}-12-31"))]
+        (ordered, events, positions, components, attributions, classifications,
+         sale_documents, reversals) = builder._load_events(event_ids)
+        confirmed = {row[0] for row in _rows_for(
+            connection, "SELECT event_id FROM income_tax_confirmations WHERE event_id IN ({marks})", ordered)}
+        selected = set(account_ids)
+        result = []
+        for event_id in ordered:
+            rows = positions.get(event_id, [])
+            facts = builder._facts(event_id, events[event_id], rows, components.get(event_id, []),
+                                   attributions.get(event_id, set()), classifications, sale_documents, reversals)
+            if classify_event(facts)[0] != "income" or income_tax_documented(facts):
+                continue
+            cash = [row for row in rows if row["currency"] is not None]
+            linked = {row["account_id"] for row in rows} | {depot for depot, _instrument in attributions.get(event_id, set())}
+            if selected and not selected & linked:
+                continue
+            currencies = {row["currency"] for row in cash}
+            amount = (sum((_rational(row["amount_decimal"]) for row in cash), ZERO)
+                      if cash and len(currencies) == 1 and all(row["amount_decimal"] is not None for row in cash) else None)
+            instruments = {instrument for _depot, instrument in attributions.get(event_id, set()) if instrument}
+            result.append(IncomeTaxCandidate(
+                event_id, date.fromisoformat(events[event_id]["booking_date"]), amount,
+                next(iter(currencies)) if len(currencies) == 1 else None,
+                next(iter(instruments)) if len(instruments) == 1 else None,
+                cash[0]["account_id"] if cash else None, event_id in confirmed))
+        return tuple(sorted(result, key=lambda item: (item.booking_date, item.event_id)))
+    finally:
+        connection.close()
+
+
 def set_income_tax_confirmation(store, event_id: str, confirmed: bool, expected_data_revision: int):
     """Bestätigt („keine Steuer einbehalten“) bzw. hebt die Bestätigung auf; nur für Erträge ohne Steuerbeleg."""
     from datetime import datetime
@@ -1079,18 +1183,16 @@ def _month_end(year: int, month: int) -> date:
 def _month_end_holdings(store, depot_ids, days) -> dict:
     """Stückbestände (ohne Kosten und Marktdaten) je Stichtag; Leselast der Monatsrendite beim ersten Aufruf.
 
-    Jeder Abruf nutzt eine eigene Verbindung und liest nur. Der erste läuft allein, weil er eine fällige Reparatur des
-    Bestandsindex auslösen kann; die übrigen parallel (Messung 10. Dezember 2026, Profilkopie 219 Monatsenden:
-    seriell 7,2 s, vier Threads 4,6 s, Ergebnis gleich; mehr Threads werden durch die Python-Summenfunktion langsamer)."""
+    Repariert einen eventuell veralteten Bestandsindex einmal vor den parallelen, rein lesenden Abrufen. Jeder Abruf
+    nutzt danach eine eigene Verbindung und überspringt nur diese bereits erledigte Prüfung."""
     def read(day):
         return store.get_depot_holdings(day, depot_ids, include_history=False, include_costs=False,
-                                        include_market_data=False).items
+                                        include_market_data=False, repair_index=False, include_evidence=False).items
     if not days:
         return {}
-    result = {days[0]: read(days[0])}
+    store.repair_stale_balance_index()
     with ThreadPoolExecutor(max_workers=4) as pool:
-        result.update(zip(days[1:], pool.map(read, days[1:])))
-    return result
+        return dict(zip(days, pool.map(read, days)))
 
 
 def _return_boundaries(first_day: date, date_to: date) -> list[date]:
@@ -1345,24 +1447,40 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
         holdings = _month_end_holdings(store, depot_ids, sorted({day for index in range(total)
                                                                  if (boundaries[index], boundaries[index + 1]) not in known
                                                                  for day in (boundaries[index], boundaries[index + 1])}))
-        for index in range(total):
-            start, end = boundaries[index], boundaries[index + 1]
-            entry = known.get((start, end))
-            if entry is None:
-                builder = _Builder(store, connection, start, end, set(depot_ids), False, currency)
-                builder.prices, builder.rates = prices, rates
-                builder.preloaded_event_ids = list(by_month[index])
-                bridge = builder.build(stamp[0], depot_ids, (), depot_ids, {start: holdings[start], end: holdings[end]},
-                                       {start: (), end: ()})
-                month = replace(_month_return(builder, bridge, start, end), period_start=date(end.year, end.month, 1))
-                month_capital, month_sums = _capital_month(builder, bridge, date(end.year, end.month, 1), end)
-                entry = computed[(start, end)] = (month, month_capital, dict(month_sums))
-            holdings.pop(start, None)
-            months.append(entry[0])
-            capital.append(entry[1])
-            capital_sums.append(dict(entry[2]))
-            if progress is not None:
-                progress(index + 1, total)
+        # Monatliche Brücken benötigen dieselben Ereignisfelder. Eine Jahresgruppe begrenzt den Speicherbedarf und
+        # reduziert die wiederholten SQL-Abfragen von je Monat auf je Block; die Monatszuordnung bleibt unverändert.
+        batch_size = 12
+        for batch_start in range(0, total, batch_size):
+            batch_end = min(total, batch_start + batch_size)
+            missing_indices = [index for index in range(batch_start, batch_end)
+                               if (boundaries[index], boundaries[index + 1]) not in known]
+            event_bundle = None
+            if missing_indices:
+                batch_ids = tuple(dict.fromkeys(event_id for index in missing_indices for event_id in by_month[index]))
+                if batch_ids:
+                    loader = _Builder(store, connection, boundaries[batch_start], boundaries[batch_end],
+                                      set(depot_ids), False, currency)
+                    loaded = loader._load_events(batch_ids)
+                    event_bundle = (loaded, loader.movement_types, loader.tax_confirmed)
+            for index in range(batch_start, batch_end):
+                start, end = boundaries[index], boundaries[index + 1]
+                entry = known.get((start, end))
+                if entry is None:
+                    builder = _Builder(store, connection, start, end, set(depot_ids), False, currency)
+                    builder.prices, builder.rates = prices, rates
+                    builder.preloaded_event_ids = list(by_month[index])
+                    builder.preloaded_event_bundle = event_bundle
+                    bridge = builder.build(stamp[0], depot_ids, (), depot_ids, {start: holdings[start], end: holdings[end]},
+                                           {start: (), end: ()})
+                    month = replace(_month_return(builder, bridge, start, end), period_start=date(end.year, end.month, 1))
+                    month_capital, month_sums = _capital_month(builder, bridge, date(end.year, end.month, 1), end)
+                    entry = computed[(start, end)] = (month, month_capital, dict(month_sums))
+                holdings.pop(start, None)
+                months.append(entry[0])
+                capital.append(entry[1])
+                capital_sums.append(dict(entry[2]))
+                if progress is not None:
+                    progress(index + 1, total)
         if _cache_stamp(connection) != stamp:
             raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden während der Berechnung geändert")
     finally:

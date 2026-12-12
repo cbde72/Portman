@@ -17,7 +17,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PORTMAN_DATA_DIR", ROOT / "data"))
-YAHOO_FILE = DATA_DIR / "yahoo_initial_prices.json"
+YAHOO_FILE = Path(os.environ.get("PORTMAN_SECURITY_CATALOG", DATA_DIR / "yahoo_initial_prices.json"))
 OUTPUT = DATA_DIR / "eodhd_prices.json"
 STATE_FILE = DATA_DIR / "eodhd_scheduler_state.json"
 API_URL = "https://eodhd.com/api"

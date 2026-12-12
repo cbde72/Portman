@@ -74,6 +74,14 @@ V10_INFORMATION_HANDLERS = frozenset({("user.comdirect-ertraege", "kosteninforma
                                       ("baader.pdf", "tageskontoauszug"),
                                       # 4.55: Verlustverrechnung/Steuerausgleich – nur Steuerinformation (Geld über den Auszug).
                                       ("baader.pdf", "steuerausgleich"), ("user.ing-wertpapiere", "steuerverrechnung"),
+                                      # Baader B6: Erträgnisaufstellung – Jahressummen laut Bank, nur Abgleich.
+                                      ("baader.pdf", "ertraegnisaufstellung"),
+                                      # FNZ F3: Jahressteuerbescheinigung – Jahressummen laut Bank, nur Abgleich.
+                                      ("fnz.finvesto", "steuerbescheinigung"),
+                                      # Deka D2: eigenständige Jahressteuerbescheinigung – ebenso nur Abgleich.
+                                      ("user.deka-quartalsbericht", "steuerbescheinigung"),
+                                      # Baader-Jahressteuerbescheinigung – ebenso nur Abgleich.
+                                      ("baader.pdf", "steuerbescheinigung"),
                                       # 4.68: Ex-post-Kostenausweis – reine Information, Kosten stecken in den Buchungen.
                                       ("user.comdirect-ertraege", "kostenreport_jahr"),
                                       ("user.ing-wertpapiere", "kostenaufstellung")})
@@ -120,6 +128,9 @@ V10_BOOKING_HANDLER_KINDS = {
     ("baader.pdf", "dividende"): frozenset({"DIVIDEND"}),
     # V10-143 (Nutzerentscheidung 14. November 2026): belegter einseitiger Depoteingang, nur ausdrücklich übernommen.
     ("baader.pdf", "depotuebertrag"): frozenset({"TRANSFER_IN"}),
+    # V10-140 (Nutzerentscheidung 12. Dezember 2026): Deka-Ausschüttung mit Wiederanlage aus dem Quartals-/Jahresbericht
+    # als Ertrag mit Stückzugang ohne Geldposition; Aufbereitung in _deka_v10_events, Einstand = Wiederanlagebetrag.
+    ("user.deka-quartalsbericht", "quartalsbericht"): frozenset({"DIVIDEND"}),
     # V10-170 (Nutzerentscheidungen 16. November 2026): FNZ-VL-Depot; Aufbereitung in _fnz_v10_events.
     ("fnz.finvesto", "umsatzabrechnung"): frozenset({"BUY", "SELL", "DIVIDEND"}),
     # Parserauftrag 4.80: Umsätze im Quartalsdepotauszug (Kauf, Fondsliquidation) gleich aufbereitet.
@@ -141,7 +152,7 @@ V10_ADDITIONAL_HANDLERS = frozenset({
     ("baader.pdf", handler_id) for handler_id in (
         "quartalsaufstellung", "jahresdepotauszug", "dividende", "vorabpauschale",
         "depotuebertrag", "wertpapierabrechnung", "periodenkontoauszug", "tageskontoauszug", "kapitalmassnahme", "steuerausgleich",
-        "zero_depotuebersicht", "kryptoabrechnung",
+        "zero_depotuebersicht", "kryptoabrechnung", "ertraegnisaufstellung", "steuerbescheinigung",
     )
 }) | frozenset({
     ("user.ing-wertpapiere", handler_id) for handler_id in (
@@ -149,11 +160,11 @@ V10_ADDITIONAL_HANDLERS = frozenset({
         "steuerverrechnung", "jahresdepotauszug", "girokontoauszug", "depotuebersicht", "bestandsveraenderung",
         "kostenaufstellung",
     )
-}) | frozenset({("user.deka-quartalsbericht", "quartalsbericht")}) | frozenset({
+}) | frozenset({("user.deka-quartalsbericht", "quartalsbericht"), ("user.deka-quartalsbericht", "steuerbescheinigung")}) | frozenset({
     ("fnz.finvesto", handler_id) for handler_id in ("umsatzabrechnung", "depotauszug", "kontoauszug")
 }) | frozenset({("user.pbb-direkt", handler_id) for handler_id in (
     "kontoauszug", "rechnungsabschluss", "steuerreport", "steuerbescheinigung", "steueroptimierung", "archiv",
-)}) | frozenset({("fnz.finvesto", "vorabpauschale")}) | frozenset({
+)}) | frozenset({("fnz.finvesto", "vorabpauschale"), ("fnz.finvesto", "steuerbescheinigung")}) | frozenset({
     ("renault.kontoauszug", handler_id) for handler_id in ("kontoauszug", "zinsmitteilung")
 }) | frozenset({("chase.kontoauszug", "kontoauszug")})
 # Parserauftrag 4.40/4.42 (Nutzerentscheidung 19. November 2026): Thesaurierung sowie ING-Umtausch und „Wertpapier
@@ -174,6 +185,28 @@ _TAX_STATE_FIELDS = (
     "stock_balance_before", "stock_balance_after", "other_balance_before", "other_balance_after",
     "creditable_foreign_tax_before", "creditable_foreign_tax_after", "exemption_available_before", "exemption_available_after",
 )
+
+
+# Baader B3: Teilfreistellungssätze für Privatanleger (§ 20 Abs. 1–3 InvStG) je belegter Fondsart (Rohtext des Belegs).
+PARTIAL_EXEMPTION_RATES_BY_FUND_TYPE = {"aktienfonds": Decimal("0.3"), "mischfonds": Decimal("0.15"),
+                                        "immobilienfonds": Decimal("0.6"), "auslands-immobilienfonds": Decimal("0.8")}
+
+
+def _advance_row_details(tax) -> dict:
+    """Baader B3 (Parser 0.52.0): aus den gedruckten Vorabpauschalenzeilen exakt summierte Vorabpauschale vor Teilfreistellung
+    und der Teilfreistellungssatz der belegten Fondsart. Nur Ergänzung fehlender Parserwerte; je Wert die Fundstellen der
+    Zeilen. Unbekannte Fondsart oder fehlende Zeilen ergeben nichts."""
+    details = {}
+    rows = tuple(getattr(tax, "advance_rows", ()) or ())
+    before = [row for row in rows if row.stage == "BEFORE_PARTIAL_EXEMPTION"]
+    if before:
+        details["advance_before_partial_exemption"] = (sum((row.gross for row in before), Decimal(0)),
+                                                       tuple(dict.fromkeys(i for row in before for i in row.evidence_ids)))
+    fund_type = _value(getattr(tax, "fund_type", None))
+    rate = PARTIAL_EXEMPTION_RATES_BY_FUND_TYPE.get(fund_type.strip().casefold()) if isinstance(fund_type, str) else None
+    if rate is not None:
+        details["partial_exemption_rate"] = (rate, tuple(getattr(tax, "fund_type_evidence_ids", ())))
+    return details
 
 
 def _missing_codes(messages: tuple[str, ...]) -> tuple[str, ...]:
@@ -248,6 +281,47 @@ def _handler_support(plugin_id: str, handler_id: str) -> tuple[bool, str | None]
 
 def _value(value: Any) -> Any:
     return None if isinstance(value, MissingValue) else value
+
+
+def _comdirect_interest_tax_values(event, tax) -> dict[str, tuple[Decimal, tuple[str, ...]]]:
+    """Ergänzt belegte Zins-Steuerwerte eines comdirect-Finanzreports, wenn der Parser sie getrennt liefert.
+
+    Bemessungsgrundlage ist der ausgewiesene Bruttozins, sofern der Parser-Steuerbetrag damit übereinstimmt. Die
+    abgeführte Steuer wird nur aus den einzeln ausgewiesenen Steuerarten übernommen, wenn deren Summe exakt der
+    Differenz zwischen Bruttozins und einzelner Zinsgutschrift entspricht.
+    """
+    if event.kind != "CASH_BOOKING":
+        return {}
+    movements = tuple(event.cash_movements)
+    if (len(movements) != 1 or getattr(movements[0].movement_type, "value", movements[0].movement_type) != "INTEREST_CREDIT"):
+        return {}
+    currency = _value(tax.currency)
+    gross = _value(getattr(tax, "gross_income", None))
+    taxable = _value(getattr(tax, "taxable_amount", None))
+    net = _value(movements[0].amount)
+    if (currency != "EUR" or not all(isinstance(value, Decimal) for value in (gross, taxable, net))
+            or gross != taxable or gross < net):
+        return {}
+
+    result = {"assessment_basis": (gross, tuple(getattr(tax, "gross_income_evidence_ids", ())
+                                                 or getattr(tax, "taxable_amount_evidence_ids", ())
+                                                 or tax.evidence_ids))}
+    tax_components = tuple(tax.components)
+    if not tax_components:
+        return result
+    tax_amounts = []
+    tax_evidence = []
+    for component in tax_components:
+        amount = _value(component.amount)
+        if not isinstance(amount, Decimal) or component.currency != currency:
+            return result
+        tax_amounts.append(amount)
+        tax_evidence.extend(component.evidence_ids)
+    withheld = gross - net
+    if withheld == sum(tax_amounts, Decimal("0")):
+        evidence = tax_evidence or tuple(getattr(tax, "evidence_ids", ())) or tuple(movements[0].evidence_ids)
+        result["actually_withheld_tax"] = (withheld, tuple(dict.fromkeys(evidence)))
+    return result
 
 
 # Parser-Kontoart → passende V10-Unterart für Kontovorschläge historischer Finanzreportabschnitte.
@@ -430,8 +504,12 @@ class PortmanParserAdapter:
         issues = tuple(dict.fromkeys((*result.issues, *validation_issues)))
         fnz_reinvestment_trades: dict[str, tuple] = {}
         fnz_transactions = handler_key in {("fnz.finvesto", "umsatzabrechnung"), ("fnz.finvesto", "depotauszug")}
+        deka_reinvestments: dict[str, Any] = {}
+        deka_report = handler_key == ("user.deka-quartalsbericht", "quartalsbericht")
         if fnz_transactions:
             result, fnz_reinvestment_trades = self._fnz_v10_events(result, issues)
+        elif deka_report:
+            result, deka_reinvestments = self._deka_v10_events(result)
         elif handler_key in V10_STATEMENT_AS_CASH_HANDLERS:
             result = self._statement_cash_events(result)
         evidence_by_id = {item.evidence_id: item for item in result.evidence}
@@ -500,6 +578,21 @@ class PortmanParserAdapter:
                                      "printed_detail", False, source_evidence_ids=tuple(trade.evidence_ids))
                     for trade in fnz_reinvestment_trades[event.event_id] for field_name in ("market_value", "settlement_amount"))))
                 item = self._fnz_reinvestment_ecb_rate(item, event, fnz_reinvestment_trades[event.event_id])
+            if deka_report and event.kind == "DIVIDEND":
+                reinvested = deka_reinvestments.get(event.event_id)
+                if reinvested is None:
+                    # Ausschüttung ohne belegte Wiederanlage: kein Geldkonto bekannt, keine Buchung.
+                    reason = "Deka-Ausschüttung ohne passende Wiederanlage im Bericht; keine Buchung ohne Geldkonto."
+                    missing_fields = tuple(dict.fromkeys((*item.missing_fields, reason)))
+                    item = replace(item, review_status="needs_review", missing_fields=missing_fields,
+                                   missing_codes=_missing_codes(missing_fields))
+                else:
+                    # Wiederangelegter Betrag laut Bericht: Einstand der neuen Stücke (Nutzerentscheidung 12.12.2026),
+                    # gespeichert als Betrag „laut Beleg“, kein Kontobestand.
+                    amount, currency, evidence_ids = reinvested
+                    item = replace(item, components=(*item.components, PreviewComponent(
+                        "trade_detail", "settlement_amount", _exact(amount), currency, "printed_detail", False,
+                        source_evidence_ids=evidence_ids)))
             tax_quantity_gap = bool(event.tax_events and event.security_movements and not event.cash_movements
                                     and not saldo_neutral_tax and not fnz_reinvested_income
                                     # 4.80: FNZ-Verkauf ohne Geldposition – Gutschrift bucht der Konto-flex-Auszug.
@@ -725,6 +818,11 @@ class PortmanParserAdapter:
         for statement in getattr(result, "loss_offsets", ()):
             candidate_items.append(self._loss_offset_item(statement, result, detection, document_id, name, preparation_version,
                                                           evidence_by_id))
+
+        # Baader B6: Jahressummen laut Bank als Informationskandidat (Übernahme speichert sie, keine Buchung).
+        for statement in getattr(result, "annual_tax_statements", ()):
+            candidate_items.append(self._annual_tax_item(statement, result, detection, document_id, name, preparation_version,
+                                                         evidence_by_id))
 
         # Parserauftrag 4.68: Ex-post-Kostenausweis als Informationskandidat (Übernahme speichert ihn, keine Buchung).
         for report in getattr(result, "cost_reports", ()):
@@ -1196,6 +1294,36 @@ class PortmanParserAdapter:
             review_status="information", parser_package_version=self.package_version, parser_api_version=self.api_version,
             extraction_preparation_version=preparation_version)
 
+    def _annual_tax_item(self, statement, result, detection, document_id, name, preparation_version, evidence_by_id):
+        """Baader B6: Informationskandidat mit den Jahressummen laut Bank (keine Buchung). Depot nur bei eindeutiger
+        Zuordnung über die belegte Depotnummer; ohne Depotnummer (Baader-Steuerbescheinigung) über die belegte
+        Stammnummer, wenn genau ein Depot dieser Bank mit ihr beginnt."""
+        from portman_v10.infrastructure.annual_tax import ANNUAL_TAX_REFERENCE, statement_payload
+
+        depot_number = None if isinstance(statement.depot_number, MissingValue) else statement.depot_number
+        matches = self.store.match_account_identifier("depot_number", None, depot_number) if depot_number else ()
+        depot_account_id = matches[0] if len(matches) == 1 else None
+        customer_number = getattr(statement, "customer_number", MissingValue.UNKNOWN)
+        context = {"baader": "baader bank"}.get(statement.bank_id)
+        if depot_account_id is None and not depot_number and context and not isinstance(customer_number, MissingValue):
+            by_customer = self.store.match_depots_by_customer_number(context, customer_number)
+            depot_account_id = by_customer[0] if len(by_customer) == 1 else None
+        evidence_ids = tuple(dict.fromkeys((*statement.evidence_ids, *(i for value in statement.values for i in value.evidence_ids))))
+        missing = () if depot_account_id else ("Depot nicht eindeutig zugeordnet",)
+        return PreviewItem(
+            candidate_id=f"{document_id}:annual-tax:{statement.statement_id}", kind="ANNUAL_TAX_STATEMENT", disposition="unclassified",
+            account_ids=(depot_account_id,) if depot_account_id else (), instrument_ids=(), amounts=(),
+            effective_dates=(statement.period_end,), description=f"Jahressummen laut Bank {statement.tax_year}",
+            document_id=document_id, document_name=name, document_type=detection.document_type,
+            plugin_id=result.plugin_id, plugin_version=result.plugin_version, handler_id=result.handler_id,
+            parser_schema_version=result.schema_version, suggested_kind="information",
+            references=((ANNUAL_TAX_REFERENCE, statement_payload(statement, depot_account_id)),),
+            source_evidence=tuple(PreviewEvidence(item.evidence_id, item.page_number, item.field, item.excerpt, item.source_ref)
+                                  for evidence_id in evidence_ids if (item := evidence_by_id.get(evidence_id)) is not None),
+            missing_fields=missing, missing_codes=_missing_codes(missing),
+            review_status="information", parser_package_version=self.package_version, parser_api_version=self.api_version,
+            extraction_preparation_version=preparation_version)
+
     def _cost_report_item(self, report, result, detection, document_id, name, preparation_version, evidence_by_id):
         """Parserauftrag 4.68: Informationskandidat mit den Belegangaben des Kostenausweises (keine Buchung).
 
@@ -1363,6 +1491,44 @@ class PortmanParserAdapter:
                 continue
             events.append(event)
         return replace(result, events=tuple(events)), reinvestment_trades
+
+    @staticmethod
+    def _deka_v10_events(result):
+        """V10-140 (Nutzerentscheidung 12. Dezember 2026): „Ausschüttung / Kauf aus Ertrag“ im Deka-Bericht.
+
+        Der Parser liefert je Wiederanlage eine Ausschüttung und direkt danach die Wiederanlage, beide mit nur erwarteter
+        Geldbewegung und ohne Bankreferenz. Ein Paar (gleiche ISIN, gleicher Tag, Beträge mit umgekehrtem Vorzeichen in
+        gleicher Währung, genau ein Stückzugang nur bei der Wiederanlage) wird ein Ertrag mit Stückzugang ohne
+        Geldposition. Liefert das bereinigte Ergebnis und je Ertrag (Wiederanlagebetrag, Währung, Fundstellen)."""
+        events, reinvested, index = [], {}, 0
+        source = tuple(result.events)
+        while index < len(source):
+            event = source[index]
+            partner = source[index + 1] if index + 1 < len(source) else None
+            isin = _value(event.security_isin)
+            if (event.kind == "DIVIDEND" and partner is not None and partner.kind == "REINVESTMENT"
+                    and isin and _value(partner.security_isin) == isin and event.event_date == partner.event_date
+                    and len(event.cash_movements) == len(partner.cash_movements) == 1
+                    and not event.security_movements and len(partner.security_movements) == 1
+                    and partner.security_movements[0].quantity > 0
+                    and event.cash_movements[0].amount > 0
+                    and event.cash_movements[0].amount == -partner.cash_movements[0].amount
+                    and event.cash_movements[0].currency == partner.cash_movements[0].currency):
+                cash = partner.cash_movements[0]
+                quantities = tuple(replace(movement, event_id=event.event_id) for movement in partner.security_movements)
+                events.append(replace(
+                    event, cash_movements=(), security_movements=quantities,
+                    evidence_ids=tuple(dict.fromkeys((*event.evidence_ids, *partner.evidence_ids))),
+                    security_identity_evidence_ids=tuple(dict.fromkeys((*event.security_identity_evidence_ids,
+                                                                        *partner.security_identity_evidence_ids))),
+                ))
+                reinvested[event.event_id] = (event.cash_movements[0].amount, cash.currency,
+                                              tuple(dict.fromkeys((*cash.evidence_ids, *event.cash_movements[0].evidence_ids))))
+                index += 2
+                continue
+            events.append(event)
+            index += 1
+        return replace(result, events=tuple(events)), reinvested
 
     def _event_preview(self, document_id, name, detection, result, event, evidence_by_id, warnings, account_hint,
                        preparation_version, check_exchange_rates=False):
@@ -1680,15 +1846,24 @@ class PortmanParserAdapter:
             tax_account_id = tax_identifiers[0] if tax_identifiers and len(set(tax_identifiers)) == 1 else None
             tax_accrual_date = _value(tax.accrual_date)
             tax_as_of = tax_accrual_date if isinstance(tax_accrual_date, date) else None
+            finanzreport_tax_values = (_comdirect_interest_tax_values(event, tax)
+                                       if (detection.plugin_id, detection.handler_id) == ("comdirect.finanzreport", "finanzreport") else {})
             for component in tax.components:
                 components.append(PreviewComponent("tax", component.kind, _exact(component.amount), component.currency, "explanatory", False,
                                                    source_evidence_ids=tuple(component.evidence_ids)))
             # 4.47: anrechenbare ausländische Quellensteuer (Parser ab 0.26.0) als Steuerdetail, nie als Zahlung.
             # V10-216: Teilfreistellungssatz als Anteil (0.3 = 30 %) ohne Währung; nie summiert (_TAX_RATE_KINDS).
-            for field_name in ("assessment_basis", "advance_before_partial_exemption", "taxable_amount", "stated_tax_liability", "actually_withheld_tax", "distributions", "exemption_order_used", "loss_offset_used", "gross_income", "creditable_foreign_tax", "partial_exemption_rate", "taxable_basis", "start_value", "end_value"):
+            # Baader B7 (Parser 0.52.0): Leistung aus dem steuerlichen Einlagekonto als eigenes Steuerdetail.
+            derived_details = _advance_row_details(tax)
+            for field_name in ("assessment_basis", "advance_before_partial_exemption", "taxable_amount", "stated_tax_liability", "actually_withheld_tax", "distributions", "exemption_order_used", "loss_offset_used", "gross_income", "creditable_foreign_tax", "partial_exemption_rate", "taxable_basis", "start_value", "end_value", "capital_repayment"):
                 if not hasattr(tax, field_name):
                     continue  # älterer Parser ohne dieses Feld
                 value = _value(getattr(tax, field_name))
+                if value is None and field_name in derived_details:
+                    value, derived_evidence = derived_details[field_name]
+                    components.append(PreviewComponent("tax_detail", field_name, _exact(value), None if field_name == "partial_exemption_rate" else tax.currency,
+                                                       "explanatory", False, tax.tax_event_id, tax.tax_year, tax_account_id, derived_evidence, tax_as_of))
+                    continue
                 evidence_attribute = f"{field_name}_evidence_ids"
                 has_field_evidence = hasattr(tax, evidence_attribute)
                 field_evidence_ids = tuple(getattr(tax, evidence_attribute, ()))
@@ -1698,6 +1873,10 @@ class PortmanParserAdapter:
                     field_evidence_ids += tuple(getattr(tax, "accrual_date_evidence_ids", ()))
                 if not has_field_evidence and not field_evidence_ids:
                     field_evidence_ids = tuple(tax.evidence_ids)
+                inferred = finanzreport_tax_values.get(field_name)
+                if value is None and inferred is not None:
+                    value, inferred_evidence_ids = inferred
+                    field_evidence_ids = tuple(inferred_evidence_ids)
                 currency = None if field_name == "partial_exemption_rate" else tax.currency
                 components.append(PreviewComponent("tax_detail", field_name, _exact(value), currency, "explanatory", False,
                                                    tax.tax_event_id, tax.tax_year, tax_account_id, field_evidence_ids, tax_as_of))
@@ -1794,6 +1973,7 @@ class PortmanParserAdapter:
         for field_ids in instrument_field_evidence_ids.values():
             evidence_ids.update(field_ids)
         evidence_ids.update(event.bank_reference_evidence_ids)
+        evidence_ids.update(getattr(event, "order_reference_evidence_ids", ()))  # Schema 1.29.0
         for field_name in ("counterparty", "purpose"):
             field_value = getattr(event, field_name, None)
             evidence_ids.update(getattr(field_value, "evidence_ids", ()))
@@ -1861,7 +2041,11 @@ class PortmanParserAdapter:
             missing.extend(instrument_issues or ([] if instrument_ids or instrument_resolution == "will_create"
                                                   else ["Keine eindeutige V10-Instrumentzuordnung möglich"]))
             missing.extend(depot_issues)
-        if movements and event.bank_reference_status != "RECOGNIZED":
+        # V10-140: Die Deka-Wiederanlage hat keine Bankreferenz; Dubletten erkennt der Import über Depot, Fonds, Tag und
+        # Stückzahl (_deka_reinvestment_targets).
+        deka_reinvestment = ((detection.plugin_id, detection.handler_id) == ("user.deka-quartalsbericht", "quartalsbericht")
+                             and event.kind == "DIVIDEND" and not event.cash_movements and bool(event.security_movements))
+        if movements and event.bank_reference_status != "RECOGNIZED" and not deka_reinvestment:
             missing.append("Bankreferenz fehlt oder ist nicht eindeutig; Dubletten können nicht sicher automatisch zugeordnet werden")
         if any(movement.status == "UNKNOWN" for movement in event.cash_movements):
             # Parser 0.11 (Auftrag 4.23): unbekannte Zahlungssemantik ist weder Buchung noch tolerierte Erwartung.
@@ -1903,6 +2087,10 @@ class PortmanParserAdapter:
             ("security_wkn", parsed_wkn),
             *_reversal_references(event), *_document_depot_references(result), *transfer_references,
         ]
+        order_reference = getattr(event, "order_reference", None)
+        if isinstance(order_reference, str) and order_reference.strip():
+            # Schema 1.29.0: Vorgangskennung des Belegs (Baader „Vorgangs-Nr.“), Textbeweis gegen die Auszugszeile.
+            references.append(("order_reference", order_reference.strip()))
         if crypto_trade and parsed_ticker:
             references.append(("security_ticker", parsed_ticker))
         if ((detection.plugin_id, detection.handler_id) == ("baader.pdf", "periodenkontoauszug")

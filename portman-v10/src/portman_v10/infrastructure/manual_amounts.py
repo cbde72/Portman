@@ -11,7 +11,8 @@ import json
 import re
 from datetime import datetime
 
-from portman_v10.application.contracts import (ApplicationError, ErrorCode, ManualTradeAmount, ManualTradeAmountInput)
+from portman_v10.application.contracts import (ApplicationError, ErrorCode, ManualTradeAmount, ManualTradeAmountInput,
+                                               PrintedTradeAmount)
 from portman_v10.domain.values import ExactValue, canonical_decimal, compare_decimal_text
 
 ENTITY = "manual_trade_amount"
@@ -72,6 +73,27 @@ def list_manual_trade_amounts(store) -> tuple[ManualTradeAmount, ...]:
     connection = store.connect()
     try:
         return tuple(_from_row(row) for row in connection.execute("SELECT * FROM manual_trade_amounts ORDER BY event_id"))
+    finally:
+        connection.close()
+
+
+def list_printed_trade_amounts(store) -> tuple[PrintedTradeAmount, ...]:
+    """12.12.2026: Käufe/Verkäufe ohne Geldbuchung mit genau einem gedruckten Abrechnungsbetrag (trade_value/
+    settlement_amount); dieselbe Regel wie Kapital und Rendite (Performance-Brücke). Mehrdeutig → nicht geliefert."""
+    connection = store.connect()
+    try:
+        found: dict[str, set] = {}
+        for row in connection.execute(
+                "SELECT c.event_id,c.amount_decimal,c.currency FROM event_components c JOIN events e ON e.event_id=c.event_id "
+                "WHERE e.kind IN ('BUY','SELL','REDEMPTION') AND c.component_type='trade_value' "
+                "AND c.component_subtype='settlement_amount' AND c.amount_decimal IS NOT NULL AND c.currency IS NOT NULL "
+                "AND NOT EXISTS (SELECT 1 FROM positions p JOIN accounts a ON a.account_id=p.account_id "
+                "WHERE p.event_id=e.event_id AND a.kind='cash')"):
+            amount = canonical_decimal(row["amount_decimal"]).lstrip("-")
+            found.setdefault(row["event_id"], set()).add((amount, row["currency"]))
+        return tuple(PrintedTradeAmount(event_id, ExactValue(amount), currency)
+                     for event_id, values in sorted(found.items()) if len(values) == 1
+                     for amount, currency in values)
     finally:
         connection.close()
 

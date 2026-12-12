@@ -10,7 +10,7 @@
     <table id="advance-tax-forecast-lines">
       <thead><tr><th>Fonds</th><th>Depot</th><th class="amount">Stück (gewichtet)</th><th class="amount">Kurs 1.1.</th><th class="amount">letzter Kurs</th><th class="amount">Teilfreistellung</th><th class="amount">Obergrenze</th><th class="amount">Schätzung</th><th class="amount">steuerpflichtig (Schätzung)</th><th>Hinweise</th></tr></thead>
       <tbody>{% for line in advance_tax.forecast.lines %}
-        <tr><td>{{ line.instrument }}</td><td>{{ line.depot }}</td><td class="amount">{{ line.units }} ({{ line.weighted_units }})</td><td class="amount">{{ line.price_start }}</td><td class="amount">{{ line.price_estimate }}</td><td class="amount">{{ line.quota }}</td><td class="amount">{{ line.upper }}</td><td class="amount">{{ line.estimated }}</td><td class="amount">{{ line.estimated_taxable }}</td>
+        <tr><td><a href="{{ line.instrument_url }}">{{ line.instrument }}</a></td><td>{{ line.depot }}</td><td class="amount">{{ line.units }} ({{ line.weighted_units }})</td><td class="amount">{{ line.price_start }}</td><td class="amount">{{ line.price_estimate }}</td><td class="amount">{{ line.quota }}</td><td class="amount">{{ line.upper }}</td><td class="amount">{{ line.estimated }}</td><td class="amount">{{ line.estimated_taxable }}</td>
           <td>{% for reason in line.reasons %}<span class="check-point">{{ reason }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</td></tr>
       {% endfor %}</tbody>
     </table>

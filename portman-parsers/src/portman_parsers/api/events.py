@@ -459,6 +459,33 @@ class TaxYearState:
 
 
 @dataclass(frozen=True, slots=True)
+class AdvanceTaxRow:
+    """Eine gedruckte Zeile „Vorabpauschale <Fondsart> vor/nach Teilfreistellung ab <Monat>“ (Schema 1.27.0).
+
+    ``stage`` ist ``BEFORE_PARTIAL_EXEMPTION`` oder ``AFTER_PARTIAL_EXEMPTION``; ``from_month`` der belegte Monat (1–12)
+    der zeitanteiligen Zeile, unbekannt ohne Monatsangabe. ``gross``/``net`` sind die Spalten „Steuerpflicht brutto“ und
+    „Steuerpflicht netto“. Der Parser summiert die Zeilen nicht."""
+
+    stage: str
+    fund_type: str
+    gross: Decimal
+    net: Decimal
+    from_month: int | MissingValue = MissingValue.UNKNOWN
+    evidence_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.stage not in {"BEFORE_PARTIAL_EXEMPTION", "AFTER_PARTIAL_EXEMPTION"}:
+            raise ValueError("unbekannte Stufe der Vorabpauschalenzeile")
+        if isinstance(self.from_month, int) and not 1 <= self.from_month <= 12:
+            raise ValueError("Monat der Vorabpauschalenzeile muss 1 bis 12 sein")
+        if not self.fund_type.strip():
+            raise ValueError("Fondsart der Vorabpauschalenzeile fehlt")
+        object.__setattr__(self, "gross", _decimal(self.gross))
+        object.__setattr__(self, "net", _decimal(self.net))
+        object.__setattr__(self, "evidence_ids", tuple(self.evidence_ids))
+
+
+@dataclass(frozen=True, slots=True)
 class TaxEvent:
     tax_event_id: str
     event_id: str
@@ -497,6 +524,16 @@ class TaxEvent:
     creditable_foreign_tax: Decimal | MissingValue = MissingValue.UNKNOWN
     creditable_foreign_tax_evidence_ids: tuple[str, ...] = ()
     year_state: TaxYearState | None = None
+    # Schema 1.27.0: Fundstellen der Bemessungsgrundlage vor (brutto) und nach (netto) Freistellung/Verlustverrechnung.
+    assessment_basis_evidence_ids: tuple[str, ...] = ()
+    taxable_amount_evidence_ids: tuple[str, ...] = ()
+    # Schema 1.27.0: Fondsart laut Beleg (Rohtext, z. B. „Aktienfonds“) und gedruckte Vorabpauschalenzeilen.
+    fund_type: str | MissingValue = MissingValue.UNKNOWN
+    fund_type_evidence_ids: tuple[str, ...] = ()
+    advance_rows: tuple[AdvanceTaxRow, ...] = ()
+    # Schema 1.27.0: steuerfreie Leistung aus dem steuerlichen Einlagekonto (§ 27 KStG) laut Beleg; kein Kapitalertrag.
+    capital_repayment: Decimal | MissingValue = MissingValue.UNKNOWN
+    capital_repayment_evidence_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.tax_event_id or not self.event_id or not self.kind:
@@ -505,14 +542,16 @@ class TaxEvent:
             object.__setattr__(self, "taxable_basis", _decimal(self.taxable_basis))
         object.__setattr__(self, "components", tuple(self.components))
         object.__setattr__(self, "evidence_ids", tuple(self.evidence_ids))
+        object.__setattr__(self, "advance_rows", tuple(self.advance_rows))
         for name in ("tax_year_evidence_ids", "accrual_date_evidence_ids", "exemption_order_used_evidence_ids",
-                     "creditable_foreign_tax_evidence_ids"):
+                     "creditable_foreign_tax_evidence_ids", "assessment_basis_evidence_ids", "taxable_amount_evidence_ids",
+                     "fund_type_evidence_ids", "capital_repayment_evidence_ids"):
             object.__setattr__(self, name, tuple(getattr(self, name)))
         object.__setattr__(self, "currency", _currency(self.currency))
         for name in ("assessment_basis", "advance_before_partial_exemption", "taxable_amount",
                      "stated_tax_liability", "actually_withheld_tax", "distributions", "start_value",
                      "end_value", "partial_exemption_rate", "exemption_order_used", "loss_offset_used", "gross_income",
-                     "creditable_foreign_tax"):
+                     "creditable_foreign_tax", "capital_repayment"):
             value = getattr(self, name)
             if isinstance(value, Decimal):
                 object.__setattr__(self, name, _decimal(value))
@@ -768,6 +807,10 @@ class FinancialEvent:
     corporate_action_details: CorporateActionDetails | None = None
     # 4.70: Kürzel eines Werts ohne ISIN/WKN (z. B. Kryptowert „BTC“); Fundstelle in security_identity_evidence_ids.
     security_ticker: str | MissingValue = MissingValue.UNKNOWN
+    # Schema 1.29.0: zweite Vorgangskennung des Belegs neben bank_reference (Baader: „Vorgangs-Nr.“, die auch im
+    # Kontoauszug steht), roh wie gedruckt.
+    order_reference: str | MissingValue = MissingValue.UNKNOWN
+    order_reference_evidence_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.event_id or not self.document_id or not self.kind:
@@ -793,7 +836,7 @@ class FinancialEvent:
             raise ValueError("unknown value date cannot carry evidence")
         if self.value_date is not MissingValue.UNKNOWN and not self.value_date_evidence_ids:
             raise ValueError("known value date requires evidence")
-        for name in ("counterparty", "purpose", "related_bank_reference"):
+        for name in ("counterparty", "purpose", "related_bank_reference", "order_reference"):
             value = getattr(self, name)
             evidence_name = f"{name}_evidence_ids"
             evidence_ids = tuple(getattr(self, evidence_name))

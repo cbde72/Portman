@@ -749,6 +749,103 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
 - **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
 
+## Parser 0.62.0 – FNZ-Steuerbescheinigung in Wort-für-Wort-Textlage (12. Dezember 2026, F3-Folge)
+
+- Handler `fnz.finvesto` / `steuerbescheinigung`: Liefert die Zeilenlage („Zeile n Bezeichnung … Betrag“) nichts, wird die Wort-für-Wort-Textlage gelesen: „Zeile n [oder m]“, darunter Euro-Teil und „,Cent“ je auf eigener Zeile, danach die Bezeichnung bis zur nächsten „Zeile“. Übernommen wird eine Angabe nur, wenn die zusammengefasste Bezeichnung mit einer bekannten Bezeichnung beginnt und genau einmal vorkommt; Fundstelle wörtlich aus dem Beleg. Bleibt nichts, weiter nur der Hinweis `FNZ_STEUERBESCHEINIGUNG_TEXTLAGE`.
+- **Korpus (lesend):** Bescheinigung 2025 liefert jetzt sechs Jahreswerte ohne Hinweis und Validierungsfehler; die Bescheinigung 2024 (Zeilenlage) unverändert. Auf einer Profilkopie übernommen: KapESt und Soli 2025 laut Bank gleich Portman.
+- **Prüfung:** `tests/unit/test_fnz_finvesto.py` (Wortlage mit Werten, Fußnote ohne Betrag, negativer Betrag; doppelte Bezeichnung → nur Hinweis). Parsersuite bestanden (außer Versionsabgleich gegen das installierte Paket in fremder Umgebung).
+- **Paket:** 0.62.0, Schema 1.29.0 (unverändert).
+
+## Parser 0.61.0 – Baader: Vorgangs-Nr. der Dividendenabrechnung (12. Dezember 2026, Schema 1.29.0)
+
+- Neues optionales Ereignisfeld `order_reference` (+ Fundstelle): zweite Vorgangskennung neben `bank_reference`, roh wie gedruckt. Ältere Nutzlasten werden mit „unbekannt“ ergänzt.
+- Baader-Dividendenabrechnung liefert die „Vorgangs-Nr.“ (mindestens sechs Ziffern), wenn genau eine im Beleg steht; mehrere verschiedene oder keine → unbekannt. Der Periodenkontoauszug nennt dieselbe Nummer in der Buchungszeile, auch wenn dort die ISIN fehlt (Ersatzabrechnung nach Storno).
+- **Korpus (Profilkopie):** 60 von 60 Baader-Dividendenbelegen mit Vorgangs-Nr., keine Validierungsfehler.
+- **Paket:** 0.61.0, Schema 1.29.0.
+
+## Parser 0.60.0 – comdirect: Steuerübersicht auch in Spalten- und Wechsellage (11. Dezember 2026, C1-Folge)
+
+- Die Steuerübersicht wird jetzt Zeile für Zeile gelesen: „Bezeichnung Betrag“ wie bisher; Bezeichnungen ohne Betrag warten der Reihe nach auf die folgenden reinen Betragszeilen (Wechsellage 1:1, Spaltenlage n:n). Eine einzelne an der Bezeichnung klebende Fußnotenziffer wird übergangen. Jede Unstimmigkeit (Betrag ohne wartende Bezeichnung, übrig bleibende oder doppelte Bezeichnung, fremde Zeile, während Bezeichnungen warten) liefert keinen Stand – nie verschoben zugeordnet.
+- **Korpus (Profilkopie, 239 Finanzreports):** 214 Stände statt 170 (212 mit Freibetrag); alle bisherigen Werte unverändert, zwei Reports gewinnen Werte hinzu; 1 Report mit Steuerübersicht bleibt ohne Stand. Keine neuen Validierungsfehler.
+- **Paket:** 0.60.0, Schema 1.28.0 (unverändert).
+
+## Parser 0.59.0 – comdirect: Steuerübersicht im Finanzreport (11. Dezember 2026, Prüfbefund C1)
+
+- **C1:** Die „Steuerübersicht / Steuerliche Daten“ des Finanzreports wird als `LossOffsetStatement` (Quelle `TAX_NOTICE_STATE`, Stichtag = Reportstichtag) geliefert: Salden Aktien/Sonstige (`STOCK_BALANCE`/`OTHER_BALANCE`), Verlustverrechnungstöpfe (`STOCK_LOSSES`/`OTHER_LOSSES`), anrechenbare und angerechnete Quellensteuer, abgeführte KapESt/Soli/KiSt (`taxes`, Spalte „nachher“), Freibetrag eingereicht → verbleibend (`EXEMPTION_REMAINING` vor/nach) nur, wenn eingereicht − in Anspruch genommen = verbleibend (sonst Hinweis `COMDIRECT_STEUERUEBERSICHT_FREIBETRAG`). Depot nur, wenn der Report genau ein Depot nennt. Kumulierter Kundenstand, nie summiert.
+- **Nur Zeilenlage:** Werte nur aus Zeilen „Bezeichnung Betrag“, jede Bezeichnung genau einmal. Reports, in denen Bezeichnungen und Beträge getrennt stehen (Spalten- oder Wechsellage), liefern keinen Stand.
+- **Korpus (Profilkopie, 239 Finanzreports):** 170 mit Stand (168 mit Freibetrag), 45 mit Steuerübersicht in Spalten-/Wechsellage ohne Stand, 24 ohne Steuerübersicht. Keine neuen Validierungsfehler.
+- **Paket:** 0.59.0, Schema 1.28.0 (unverändert).
+
+## Parser 0.58.0 – Baader-Jahressteuerbescheinigung als Jahressummen (11. Dezember 2026, Schema 1.28.0)
+
+- **Neuer Handler** `baader.pdf/steuerbescheinigung` (74 Handler). Textlage blockweise „Betrag / Bezeichnung / EUR / Zeile n Anlage KAP“; ein Block wird nur übernommen, wenn er genau einen Betrag und genau eine bekannte Bezeichnung enthält, sonst Hinweis `BAADER_STEUERBESCHEINIGUNG_ZEILE`. Werte: Kapitalerträge, davon Aktiengewinne, Sparer-Pauschbetrag, KapESt, Soli, KiSt, angerechnete Steuer (je soweit gedruckt).
+- **Schema 1.28.0:** `AnnualTaxStatement.customer_number` (Kunden-/Stammnummer laut Beleg, sonst unbekannt). Die Bescheinigung gilt für alle Konten/Depots und nennt keine Depotnummer, nur die „Stamm-Nr.“; der Parser leitet keine Depotnummer ab. Ältere Nutzlasten (1.27.0) erhalten `customer_number` = unbekannt.
+- **Korpus (Profilkopie):** 3 Bescheinigungen 2023–2025 mit Werten und Stamm-Nr.; dieselben Werte wie der Summennachweis der Erträgnisaufstellung (B6). Übrige Baader-Belege unverändert erkannt.
+- **Paket:** 0.58.0.
+
+## Parser 0.57.0 – Deka: eigenständige Jahressteuerbescheinigung (11. Dezember 2026, Prüfbefund D2)
+
+- **D2:** Neuer Handler `user.deka-quartalsbericht/steuerbescheinigung` (Plugin 1.1, 73 Handler) für die Steuerbescheinigung, die ohne Depotübersicht als eigenes Anschreiben kommt. Auswertung wie D1 (Zeilen „Bezeichnung Betrag KAP: Zeile n“), Depot über „DekaBank Depot Nr.“; nur `annual_tax_statements`, kein Depotstand, keine Buchung. Ohne eindeutige Zeilen nur Hinweis `DEKA_STEUERBESCHEINIGUNG_TEXTLAGE`.
+- **Abgrenzung:** Dokumente mit Berichtstitel und Depotübersicht bleiben `quartalsbericht` (dort liest D1 die eingebettete Bescheinigung).
+- **Korpus (Profilkopie):** 3 Bescheinigungen 2022–2024 mit Werten, 35 Quartalsberichte unverändert, keine Validierungsfehler.
+- **Paket:** 0.57.0, Schema 1.27.0 (unverändert).
+
+## Parser 0.56.0 – FNZ-Jahressteuerbescheinigung als Jahressummen (11. Dezember 2026, Prüfbefund F3)
+
+- **F3:** Neuer Handler `fnz.finvesto/steuerbescheinigung` (Plugin 2.5, 72 Handler). Die Bescheinigung („Steuerbescheinigung JJJJ … folgende Angaben bescheinigt“) wird zu `annual_tax_statements`: Höhe der Kapitalerträge, davon Gewinn aus Aktienveräußerungen, in Anspruch genommener Sparer-Pauschbetrag, Kapitalertragsteuer, Solidaritätszuschlag, Kirchensteuer (nur wenn gedruckt), angerechnete ausländische Steuer, jeweils mit Zeile der Anlage KAP. Depot über „Depot-/Konto-Nr“. Keine Buchung, kein Ereignis.
+- **Nur eindeutige Zeilen:** Werte nur aus Zeilen „Zeile n [oder m] Bezeichnung … Betrag“, jede Bezeichnung genau einmal. In der Wort-für-Wort-Textlage wird nichts geliefert, nur der Hinweis `FNZ_STEUERBESCHEINIGUNG_TEXTLAGE`.
+- **Zeitraum:** Kalenderjahr; stehen hinter „für den Zeitraum“ Daten, gilt dieser Teilzeitraum.
+- **Nicht geliefert:** nicht ausgeglichene Verluste und noch nicht angerechnete ausländische Steuer (kein Schlüssel im Schema; Schemaerweiterung wäre ein eigener Auftrag).
+- **Korpus (Profilkopie):** 5 FNZ-Bescheinigungen; 4 mit Werten (2021–2024, Depot zugeordnet, Soli = 5,5 % der KapESt), 1 (2025) in Wort-für-Wort-Lage ohne Werte. Keine Validierungsfehler.
+- **Paket:** 0.56.0, Schema 1.27.0 (unverändert).
+
+## Parser 0.55.0 – Deka: eingebettete Steuerbescheinigung als Jahressummen (11. Dezember 2026, Prüfbefund D1)
+
+- **D1:** Jahresdepotauszug bzw. Q4-Bericht enthalten die Steuerbescheinigung („werden für das Kalenderjahr … folgende Angaben bescheinigt“). Daraus werden `annual_tax_statements` (Jahressummen laut Bank, wie Baader B6): Höhe der Kapitalerträge, in Anspruch genommener Sparer-Pauschbetrag, Kapitalertragsteuer, Solidaritätszuschlag, angerechnete ausländische Steuer, jeweils mit Zeile der Anlage KAP.
+- **Nur eindeutige Zeilen:** Übernommen wird nur, wo Bezeichnung, Betrag und „KAP: Zeile n“ auf einer Zeile stehen und die Bezeichnung genau einmal vorkommt. In der Spalten-Textlage (Beträge getrennt von den Bezeichnungen) wird nichts geliefert, ebenso bei über mehrere Zeilen verteilter Kirchensteuer.
+- **Depot:** Die Bescheinigung kann mehrere Depots desselben Kunden zusammenfassen; zugeordnet wird das Depot des Berichts.
+- **Kapitalertragsteuer auf Vorabpauschalen:** steht in den Berichten nur als Erläuterungstext ohne Betrag, deshalb nichts geliefert.
+- **Korpus (Profilkopie, 35 Berichte):** 5 Bescheinigungen (2016, 2018–2021) mit Werten, 2 in Spalten-Textlage ohne Werte, keine Fehler.
+- **Paket:** 0.55.0, Schema 1.27.0 (unverändert).
+
+## Parser 0.54.0 – FNZ-Freistellungsstand: Umsatzabrechnung und Erträgnisaufstellung (11. Dezember 2026, Prüfbefund F1/F2)
+
+- **F1:** Die Umsatzabrechnung druckt „Ihr Freistellungsauftrag in Höhe von … ist vorgemerkt“ und „verbleibender Freistellungsbetrag …“. Daraus wird ein Bankstand in `loss_offsets` (`TAX_NOTICE_STATE`, `EXEMPTION_REMAINING`; „nach“ = verbleibend, „vor“ unbekannt). Stichtag ist das späteste Buchungsdatum. Den vorgemerkten Auftrag enthält das Attribut `exemption_order_amount`. Ohne beide Zeilen oder bei Buchungen in verschiedenen Jahren wird nichts geliefert. Der Parser leitet keinen Verbrauch je Umsatz ab.
+- **F2:** Die Tabelle „Freistellungsgründe“ der Erträgnisaufstellung (Handler `vorabpauschale`) wird als Jahresstand zum Ende des Zeitraums geliefert: Verlusttöpfe Aktien/Sonstige, Sparerpauschbetrag und ausländische Quellensteuer, jeweils vor = Gesamt und nach = Verfügbar. Jede Zeile muss Gesamt − Inanspruchnahme = Verfügbar erfüllen, sonst gibt es den Hinweis `FNZ_FREISTELLUNG_TABELLE_WIDERSPRUCH`. Je Vorabpauschale wird das Buchungsdatum als Zuflussdatum übernommen.
+- **Bewusst nicht geliefert:** „Inanspruchnahme Sparerpauschbetrag“ je Position. In V10 haben die Ausschüttungen derselben Aufstellung keine Steuermitteilung. Ein belegter Verbrauch nur der Vorabpauschalen ließ den Jahresverbrauch an der Profilkopie als vollständig erscheinen, obwohl er nur etwa 50–60 % des Bankwerts betrug.
+- **Korpus (Profilkopie):** 47/47 Umsatzabrechnungen mit Bankstand, 2/2 Erträgnisaufstellungen mit Tabelle, keine Fehler.
+- **Paket:** 0.54.0, Schema 1.27.0 (unverändert).
+
+## Parser 0.53.0 – ING-Steuerangaben: Pauschbetragsstand, Verkauf, Teilfreistellung, ältere Vorabpauschale (11. Dezember 2026, Prüfbefund I1–I4)
+
+- **I1:** Ertragsmitteilungen ohne Zeile „Mit Sparer-Pauschbetrag verrechnet“ (z. B. Gemeinschaftsdepot) liefern den Verbrauch als Stand „vor Ertrag“ − „nach Ertrag“, mit beiden Fundstellen. Gilt nur, wenn jeder Stand genau einmal gedruckt ist; sonst bleibt der Verbrauch unbekannt. Für Vorabpauschalen gilt dasselbe als Rückfall.
+- **I2:** Verkaufsabrechnungen liefern den steuerpflichtigen Kapitalertrag, den verrechneten Sparer-Pauschbetrag und die angerechnete ausländische Quellensteuer, je mit Fundstelle. Ein Gewinn ohne Steuerzeile ergibt eine Steuerinformation (`INCOME_TAX_STATUS`); den Verbrauch enthält sie nur, wenn er gedruckt ist. Verluste erzeugen kein Steuerereignis. Die Stände „vor/nach Geschäft“ stehen in `loss_offsets` (Sparer-Pauschbetrag nur „nach“, „vor“ unbekannt).
+- **I3:** Bei Fondsausschüttungen wird der Teilfreistellungssatz aus „abzgl. Teilfreistellungsbetrag xx %“ gelesen, nur bei genau einem gedruckten Satz.
+- **I4:** Vorabpauschale im älteren Format „… InvStG EUR x“ (Währung vor dem Betrag); Korrekturen behalten das Minus, auch beim Satz je Stück.
+- **Korpus (Profilkopie, 223 ING-Belege):**
+  - 44 Dividenden: Verbrauch jetzt belegt 0. Dort ist der Stand vor und nach Ertrag 0,00, KapSt wird einbehalten.
+  - 10 Ausschüttungen mit Teilfreistellungssatz.
+  - 2 Verkäufe mit Steuerdetails, 1 neue Steuerinformation, 9 Verkäufe mit Topfstand.
+  - 4 Vorabpauschalen mit Wert vor Teilfreistellung.
+  - Keine neuen Fehler.
+- **Paket:** 0.53.0, Schema 1.27.0 (unverändert).
+
+## Parser 0.52.0 – Baader-Steuerbelege: Bemessungsgrundlagen, Vorabpauschalzeilen, Erträgnisaufstellung (11. Dezember 2026, Prüfbefund B1–B3, B6, B7)
+
+- [x] **B1 Bemessungsgrundlagen brutto/netto:** Dividende, Vorabpauschale und Verkauf mit Steuerzeilen liefern „Steuerpflicht brutto“ als `assessment_basis` und „Steuerpflicht netto“ als `taxable_amount` (Vorzeichen wie belegt, Fundstellen je Feld). Erkannt werden „Bemessungsgrundlage zur Kapitalertragsteuer“ und „… zur KESt (…)“. Mehrere verschiedene Zeilen werden nicht summiert (beide bleiben `UNKNOWN`). Freistellung und Verlustverrechnung werden nie aus der Differenz berechnet.
+- [x] **B2 KapESt 0 und Quellensteuer:** Gedruckte Steuerbeträge von 0,00 bleiben erhalten. Fehlt bei einer Dividende die KapESt-Kopfzeile, ergibt eine einzige Belastungs- und Rückgabezeile gleichen Betrags im Berechnungsteil KapESt 0 (volle Anrechnung) mit beiden Fundstellen. `creditable_foreign_tax` = Spalte „Erhöhung“ des Merkpostens „angerechnete QueSt.“. Korrektur zum Prüfbefund: Die Zeile „Quellensteuer-Anrechnung“ unter den Bemessungsgrundlagen ist die Minderung der Bemessungsgrundlage, nicht der Anrechnungsbetrag.
+- [x] **B3 Vorabpauschale je Monatszeile:** Neues `TaxEvent.advance_rows` (`AdvanceTaxRow`: vor/nach Teilfreistellung, Fondsart, Monat, brutto, netto, Fundstelle), ohne Summe und ohne Satz im Parser. `fund_type` (Belegtext) nur bei einheitlicher Fondsart. Das Verhalten mit einer einzelnen Zeile „vor Teilfreistellung“ (4.48) bleibt.
+- [x] **B6 Neuer Handler `baader.pdf` / `ertraegnisaufstellung`:** Der Summennachweis wird als `AnnualTaxStatement` mit `AnnualTaxValue` (Schlüssel `ANNUAL_TAX_KEYS`, Verluste negativ, Zeile der Anlage KAP) gelesen. Nur ein volles Kalenderjahr wird akzeptiert. Unbekannte Summenzeilen erzeugen die Warnung `BAADER_SUMMARY_UNKNOWN_LINE`. Die Depotnummer wird nur übernommen, wenn sie eindeutig ist. Ein Sparer-Pauschbetrag wird nur als gedruckte Zeile übernommen. Es entsteht keine Buchung.
+- [x] **B7 Einlagenrückgewähr:** `TaxEvent.capital_repayment` = Leistung aus dem steuerlichen Einlagekonto (§ 27 KStG); `gross_income` bleibt der belegte Bruttobetrag.
+- **API/Schema:** API 0.19 unverändert, nur Ergänzungen: `AdvanceTaxRow`, `AnnualTaxStatement`, `AnnualTaxValue`, `ANNUAL_TAX_KEYS`, `ParsedDocument.annual_tax_statements`. Schema 1.27.0; Ergebnisse mit 1.26.0 erhalten leere bzw. `UNKNOWN`-Standardwerte. Baader-Plugin 2.2; 71 Handler.
+- **Korpus (lesend):**
+  - Alle 9 Vorabpauschalen: Monatszeilen vor/nach mit Monat, Fondsart einheitlich, brutto = netto.
+  - 60 Dividenden: 57 mit Grundlage (alle brutto = netto), 40 mit angerechneter Quellensteuer, 1 mit KapESt 0, 1 mit Einlagenrückgewähr.
+  - 3 Verkäufe mit Steuer: Grundlage belegt.
+  - 3 Erträgnisaufstellungen (2023–2025): ohne unbekannte Zeile und ohne Prüffehler.
+- **Prüfung:** 17 neue Baader-Tests. Parsersuite 655 bestanden; Ruff sauber.
+- **Paket:** 0.52.0.
+
 ## Parser 0.51.0 – ING-Depotübersicht (CSV): nachträglich gespeicherte Exporte (8. Dezember 2026, Auftrag 4.83)
 
 - [x] **Handler `ing` / `depotuebersicht` (Plugin 2.1):** Weicht der Aufbau ab, ist aber die verbundene Kopfzeile die bekannte Exportkopfzeile, liest der Handler jede Datenzeile über ISIN und genau eine Einheit `Stück`; die 13 bekannten Spalten folgen ab der Einheit, danach nur leere Zellen. Der zerfallene Name wird nicht übernommen (unbekannt), Fundstelle bleibt die Originalzeile. Titel- und Gesamtwertzeile analog. Hinweis `ING_CSV_SPALTEN_REKONSTRUIERT` (WARNING). Nicht eindeutig lesbare Zeile: weiter `ING_CSV_LAYOUT_UNBEKANNT`, keine Werte.

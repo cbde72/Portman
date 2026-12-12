@@ -20,6 +20,8 @@ SUBTYPE_LABELS = {
     "loss_offset_used": "Verlustverrechnung",
     "creditable_foreign_tax": "Anrechenbare ausländische Quellensteuer",
     "partial_exemption_rate": "Teilfreistellungssatz (Anteil, 0.3 = 30 %)",
+    "taxable_basis": "Steuerpflicht netto laut Bank",
+    "capital_repayment": "Leistung aus dem steuerlichen Einlagekonto (steuerfrei)",
 }
 CATEGORY_LABELS = {"tax": "Steuer", "fee": "Gebühr", "other": "Steuerdetail", "tax_detail": "Steuerdetail", "cost": "Kosten",
                    "gross": "Brutto"}

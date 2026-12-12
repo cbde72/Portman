@@ -1,0 +1,18 @@
+{% macro metric_card(chart, title_id, unit=none) -%}
+{% set display_unit = unit if unit is not none else chart.unit %}
+<figure class="opt-chart opt-metric-card" aria-labelledby="{{ title_id }}">
+<span class="opt-chart-kicker">Kennzahlenvergleich</span>
+<figcaption id="{{ title_id }}">{{ chart.title }}</figcaption>
+<p class="opt-chart-meta">Skala {{ chart.low }} bis {{ chart.high }} {{ display_unit }} · Linie = null</p>
+<div class="opt-chart-body" tabindex="0" role="region" aria-label="Werte: {{ chart.title }}">
+{% for row in chart.rows %}<div class="opt-risk-row">
+<span class="opt-series-name">{{ method_labels.get(row.label, row.label) }}</span>
+<div class="opt-loss-row"><svg viewBox="0 0 400 20" preserveAspectRatio="none" role="img" aria-label="{{ method_labels.get(row.label, row.label) }}: {{ row.value }} {{ display_unit }}">
+{% for x in [100, 200, 300] %}<line x1="{{ x }}" x2="{{ x }}" y1="0" y2="20" stroke="var(--border)"/>{% endfor %}
+<rect x="{{ row.x }}" y="4" width="{{ row.width }}" height="12" fill="var(--accent)" rx="4"/>
+<line x1="{{ chart.zero }}" x2="{{ chart.zero }}" y1="0" y2="20" stroke="var(--text-3)"/>
+</svg><strong>{{ row.value }}</strong></div></div>{% endfor %}
+</div>
+<p class="opt-explanation"><strong>Bilderklärung:</strong> {{ chart.explanation }} Die Skala gilt innerhalb dieser Grafik. Balkenlängen zwischen Grafiken mit verschiedenen Maßen oder Skalen sind nicht direkt vergleichbar.</p>
+</figure>
+{%- endmacro %}

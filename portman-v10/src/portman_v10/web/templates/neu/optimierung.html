@@ -1,0 +1,326 @@
+{% extends "neu/base.html" %}
+{% from "neu/_optimization_charts.html" import metric_card with context %}
+{% block title %}Portfoliooptimierung{% endblock %}
+{% block content %}
+<section class="holdings-view optimization-view">
+<div class="toolbar"><h1>Portfoliooptimierung</h1></div>
+<p class="notice">Modellrechnung auf Basis lokal gespeicherter bereinigter EUR-Kurse. Es werden nur gemeinsame Kurstage verwendet, ohne Daten aufzufüllen. Mindestens 60 gemeinsame Kurstage und zwei Wertpapiere sind erforderlich. <a href="{{ url_for('neu_market_cache') }}">Kurscache aktualisieren und prüfen</a></p>
+{% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+{% if excluded %}<p class="notice" role="status">Automatisch abgewählt (weniger als 60 gültige EUR-Kurstage): {% for row in excluded %}{{ row.name }} ({{ row.isin }}, {{ row.valid_days }} Tage){{ ', ' if not loop.last else '.' }}{% endfor %}</p>{% endif %}
+{% if result %}<p class="notice" role="status">Berechnung abgeschlossen. <a href="#optimization-result">Zum grafischen Ergebnis springen</a></p>{% endif %}
+<p id="opt-progress" class="opt-progress" role="status" aria-live="polite" tabindex="-1" hidden><span class="opt-spinner" aria-hidden="true"></span><span><strong>Berechnung läuft …</strong><br>Die lokale Portfolioanalyse wird berechnet. Das Ergebnis erscheint anschließend unterhalb des Formulars.</span></p>
+<form id="optimization-form" method="post" action="{{ url_for('neu_market_optimization') }}#optimization-result" class="toolbar toolbar-form">
+
+<input type="hidden" name="selection_loaded" value="1">
+<label>Depot <select name="depot"><option value="">Alle Depots</option>{% for depot in selection.depots %}<option value="{{ depot.id }}"{% if selected_depot == depot.id %} selected{% endif %}>{{ depot.name }}</option>{% endfor %}</select></label>
+<label>Depotstichtag (Istwerte) <input type="date" name="as_of" value="{{ as_of }}" required></label>
+<button type="submit" formmethod="get">Auswahl laden</button>
+<label>Von <input type="date" name="start" value="{{ start }}" required></label>
+<label>Bis <input type="date" name="end" value="{{ end }}" required></label>
+<label>Quelle <select name="provider">{% for key, name in providers %}<option value="{{ key }}"{% if provider == key %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+<fieldset id="opt-methods" class="opt-methods" data-active-group="{{ active_method_group }}">
+<legend>Methode auswählen</legend>
+<div class="tabs opt-method-tabs" aria-label="Methodengruppen" hidden>
+{% for group in method_groups %}<button type="button" class="tab" id="opt-method-tab-{{ group.id }}" data-method-tab="{{ group.id }}" aria-controls="opt-method-panel-{{ group.id }}">{{ group.title }} <span class="opt-method-count">{{ group.methods|length }}</span></button>{% endfor %}
+</div>
+{% for group in method_groups %}
+<section class="opt-method-panel" id="opt-method-panel-{{ group.id }}" data-method-panel="{{ group.id }}">
+<h3>{{ group.title }}</h3><p>{{ group.description }}</p>
+<div class="opt-method-grid">
+{% for key, label in group.methods %}<label class="opt-method-choice"><input type="radio" name="method" value="{{ key }}"{% if method == key %} checked{% endif %} required><span>{{ label }}</span></label>{% endfor %}
+</div>
+</section>
+{% endfor %}
+<p class="opt-method-current" aria-live="polite">Gewählte Methode: <strong id="opt-current-method">{{ method_labels.get(method, method) }}</strong></p>
+</fieldset>
+<label>Maximaler Anteil % (außer HRP) <input type="number" name="cap" value="{{ cap }}" min="1" max="100" step="0.1" required></label>
+<label>Risikofreier Zins % p. a. (Sharpe) <input type="number" name="risk_free_rate" value="{{ parameters.risk_free_rate }}" step="0.1" required></label>
+<label>Zielrendite % p. a. (Methoden mit Zielrendite) <input type="number" name="target_return" value="{{ parameters.target_return }}" min="0" step="0.1" required></label>
+<label>Risikolimit % p. a. (Methoden mit Risikolimit) <input type="number" name="target_risk" value="{{ parameters.target_risk }}" min="0.1" step="0.1" required></label>
+<label>Risikoaversion (Nutzenoptimierung) <input type="number" name="risk_aversion" value="{{ parameters.risk_aversion }}" min="0.1" step="0.1" required></label>
+<label>Konfidenzniveau % (CVaR / CDaR) <input type="number" name="beta" value="{{ parameters.beta }}" min="50.1" max="99.9" step="0.1" required></label>
+<label>L2-Streuungsstärke (0–1000) <input type="number" name="regularization" value="{{ parameters.regularization }}" min="0" max="1000" step="0.1" required></label>
+<label>Unsicherheitsfaktor (0–10, robuste Rendite) <input type="number" name="robustness" value="{{ parameters.robustness }}" min="0" max="10" step="0.1" required></label>
+<label>Mindestziel % p. a. (Sortino / Omega) <input type="number" name="ratio_target" value="{{ parameters.ratio_target }}" min="-100" max="100" step="0.1" required></label>
+<label>Umschichtungsbudget % (Methoden mit Budget) <input type="number" name="turnover_limit" value="{{ parameters.turnover_limit }}" min="0" max="100" step="0.1" required></label>
+<label>EWMA-Halbwertszeit in Kurstagen <input type="number" name="ewma_halflife" value="{{ parameters.ewma_halflife }}" min="1" max="5000" step="1" required></label>
+<label>CVaR-Tageslimit % (Kelly / Depotnähe) <input type="number" name="cvar_limit" value="{{ parameters.cvar_limit }}" min="0" max="100" step="0.01" required></label>
+<fieldset id="opt-selection" style="flex-basis:100%;max-height:360px;overflow:auto"><legend>Wertpapiere auswählen · <span id="opt-selected-count">{{ selected_symbols|length }}</span> gewählt</legend>
+<div><button type="button" data-opt-select="all" hidden>Alle auswählen</button> <button type="button" data-opt-select="held" hidden>Nur gehaltene</button> <button type="button" data-opt-select="none" hidden>Auswahl leeren</button></div>
+<p>Gehaltene Wertpapiere sind beim ersten Aufruf vorausgewählt. Weitere erfasste ISINs können als neue Zielpositionen gewählt werden. Rote Zeilen werden automatisch abgewählt und sind erst bei ausreichender Historie wieder wählbar. Sie haben weniger als 60 gültige bereinigte EUR-Kurstage im gewählten Zeitraum und bei der gewählten Quelle. Mit „Auswahl laden“ wird diese Prüfung nach Änderungen erneuert. Auch bei ausreichenden Einzelreihen kann die Zahl gemeinsamer Kurstage kleiner sein. Istwerte stammen aus der vorhandenen Depotbewertung zum gewählten Stichtag; zugrunde liegende Kurse können älter sein.</p>
+<table><thead><tr><th>Auswahl</th><th>Wertpapier</th><th>ISIN</th><th>Istwert EUR</th><th>Bereinigte EUR-Kurstage</th><th>Risikobudget · relativ</th></tr></thead><tbody>
+{% for row in selection['items'] %}<tr{% if row.valid_days is defined and row.valid_days < 60 %} class="opt-insufficient"{% endif %}><td><input type="checkbox" name="symbols" data-held="{{ '1' if row.held else '0' }}" value="{{ row.isin }}" id="opt-{{ loop.index }}"{% if row.isin in selected_symbols %} checked{% endif %}{% if row.valid_days is defined and row.valid_days < 60 %} disabled title="Mindestens 60 gültige EUR-Kurstage erforderlich"{% endif %}></td><td><label for="opt-{{ loop.index }}">{{ row.name }}</label>{% if not row.held %} · nicht gehalten{% endif %}</td><td>{{ row.isin }}</td><td>{{ row.value_text|replace('.', ',') if row.value_text is not none else 'Bewertung unbekannt' }}</td><td>{% if row.valid_days is defined %}{{ row.valid_days }}{% if row.valid_days < 60 %} · weniger als 60{% endif %}{% else %}unbekannt{% endif %}</td><td><input class="opt-risk-budget-input" type="number" name="risk_budget_{{ row.isin }}" value="{{ risk_budget_values.get(row.isin, '1') }}" min="0.01" max="10000" step="0.01" aria-label="Relatives Risikobudget für {{ row.name }}"></td></tr>{% else %}<tr><td colspan="6">Keine Wertpapiere mit ISIN erfasst.</td></tr>{% endfor %}
+</tbody></table>
+<p>Individuelle Risikobudgets: positive relative Werte nur für gewählte Wertpapiere (Standard 1). Beispielsweise ergeben 3 und 1 die Risikoziele 75 % und 25 %. Die Summe wird automatisch normiert; dies sind keine Kapitalgewichte. Positionsgrenzen können abweichende Risikobeiträge erzwingen.</p>
+</fieldset>
+<button id="opt-calculate" type="submit" name="_csrf_token" value="{{ csrf_token }}">Auswahl optimieren und vergleichen</button>
+<button id="opt-compare" type="submit" name="_csrf_token" value="{{ csrf_token }}" formaction="/neu/optimierung/vergleich#optimization-result">Alle Methoden vergleichen</button>
+</form>
+<p class="notice">Die Rechnung verändert keine Bestände. HRP verwendet keine Positionsobergrenze. Das Ergebnis basiert auf historischen Daten und ist keine Zusage künftiger Renditen oder Risiken.</p>
+<details><summary>Die neuen Ansätze verstehen</summary><ul>
+<li>Risikoparität verteilt die Risikobeiträge möglichst gleichmäßig. Eine bindende Positionsgrenze kann gleiche Beiträge verhindern.</li>
+<li>Maximale Diversifikation maximiert das Verhältnis aus gewichteten Einzelschwankungen und Portfolioschwankung.</li>
+<li>Minimum-Korrelation verteilt nach dem Korrelationsmodell, ohne die unterschiedlichen Einzelschwankungen in der Zielfunktion zu gewichten.</li>
+<li>Minimale Depotabweichung bei Zielrendite minimiert die geschätzte Schwankung der Renditedifferenz zum aktuellen Depot. Sie verwendet die eingegebene Zielrendite.</li>
+<li>Minimale Umschichtung bei Risikolimit verändert möglichst wenig Kapitalgewicht, bis das eingegebene Schwankungslimit und die Positionsgrenze erfüllt sind.</li>
+<li>Minimaler maximaler Rückgang begrenzt den größten historischen Rückgang in einer additiven Renditereihe, ohne Zinseszins.</li>
+<li>MAD minimiert die mittlere absolute Tagesabweichung vom historischen Renditemittelwert; positive und negative Abweichungen zählen gleichermaßen.</li>
+<li>Minimale durchschnittliche Tagesverluste minimiert negative Tagesrenditen, gemittelt über alle gemeinsamen Tage. Gewinntage zählen mit null.</li>
+<li>Minimum-Volatilität mit L2-Streuung kombiniert Schwankungsminimierung mit einer Strafe für konzentrierte Gewichte. Stärke null entspricht Minimum-Volatilität; höhere Werte fördern gleichmäßigere Kapitalanteile.</li>
+<li>Maximale Gewichtsentropie sucht eine möglichst gleichmäßige Verteilung unter der eingegebenen Zielrendite und Positionsgrenze. Dabei werden keine Korrelationen optimiert.</li>
+<li>Kelly optimiert das historische logarithmische Wachstum ohne Hebel und ohne Leerverkäufe. Auch dieses Verfahren kann konzentrierte Gewichte und hohe Verluste ergeben.</li>
+<li>Minimale quadratische Rückgangstiefe berücksichtigt die Tiefe und über die Beobachtungstage auch die Dauer additiver Rückgänge, ohne Zinseszins.</li>
+<li>Minimaler schlechtester Tagesverlust verbessert den ungünstigsten historischen Einzeltag. Nicht beobachtete Verluste können größer sein.</li>
+<li>Robuste Rendite zieht von der historischen Renditeschätzung einen einstellbaren Abschlag für Schätzunsicherheit ab. Faktor null entspricht Renditemaximierung; ein höherer Faktor gewichtet die Modellunsicherheit stärker.</li>
+<li>Maximale Gewichtsentropie bei Risikolimit sucht breite Kapitalgewichte unter dem eingegebenen Schwankungslimit und der Positionsgrenze.</li>
+<li>Maximale Sortino-Ratio verbindet positive Überschussrendite über dem Mindestziel mit möglichst wenig Abwärtsschwankung unter diesem Ziel.</li>
+<li>Maximale Omega-Ratio verbessert das Verhältnis der täglichen Überschreitungen zu den Unterschreitungen des Mindestziels. Die Optimierung setzt einen erreichbaren positiven erwarteten Überschuss voraus (Omega über 1).</li>
+<li>Minimaler maximaler Renditerückstand begrenzt den größten historischen Tagesabstand zum jeweils besten Wertpapier der Auswahl. Dieser rückblickend wechselnde Gewinner ist keine vorab handelbare Strategie.</li>
+<li>Minimum-Risiko über drei Zeitfenster minimiert die größte geschätzte jährliche Schwankung in drei aufeinanderfolgenden Teilen der Historie. Mindestens 61 gemeinsame Kurstage sind dafür erforderlich.</li>
+<li>Renditemaximum mit Umschichtungsbudget maximiert die historische Renditeschätzung, während höchstens der eingegebene Anteil der bewerteten Ist-Auswahl umgeschichtet wird. Auch die Positionsgrenze muss dabei erfüllt sein.</li>
+<li>EWMA-Minimum-Volatilität gewichtet jüngere Tagesrenditen stärker. Nach einer Halbwertszeit zählt eine Beobachtung halb so stark wie eine entsprechend jüngere. Kleine Werte machen die Schätzung empfindlicher für die jüngste Historie.</li>
+<li>Kelly mit CVaR-Tageslimit maximiert historisches logarithmisches Wachstum unter dem eingegebenen täglichen CVaR-Limit und Konfidenzniveau. Das Limit gilt auch für „Depotnähe mit CVaR-Limit“ und ist keine Garantie gegen zukünftige Verluste.</li>
+<li>Minimaler CVaR mit Umschichtungsbudget senkt den historischen CVaR bei begrenzter Änderung der Ist-Auswahl. Eine zusätzliche Kurve zeigt erreichbare CVaR-Werte für verschiedene Budgets.</li>
+<li>Individuelle Risikobudgets verwenden die relativen Vorgaben aus der Wertpapierauswahl. Erreichte Risikobeiträge, Zielbeiträge und Kapitalanteile werden getrennt dargestellt; eine Positionsgrenze kann die Zielerreichung verhindern.</li>
+<li>Depotnähe mit CVaR-Limit minimiert den geschätzten jährlichen Tracking Error zur Ist-Auswahl unter dem Tageslimit. Die Zusatzkurve zeigt den Umschichtungsanteil dieser Lösungen; minimale Umschichtung ist hier nicht die Zielfunktion.</li>
+<li>Robuster CVaR minimiert den höchsten täglichen CVaR aus drei aufeinanderfolgenden, nicht überlappenden Zeitfenstern. Mindestens 61 gemeinsame Kurstage sind erforderlich; kurze Extremverluststichproben werden im Diagramm ausgewiesen.</li>
+</ul><p>Die depotbezogenen Verfahren einschließlich CVaR mit Umschichtungsbudget und Depotnähe mit CVaR-Limit benötigen eine vollständig bewertete Ist-Auswahl mit positivem Depotwert. Die Verfahren rechnen innerhalb der gewählten Wertpapiere; Steuern, Gebühren und Mindesthandelsgrößen sind nicht enthalten.</p></details>
+{% if result %}<section id="optimization-result" class="card opt-result" aria-labelledby="optimization-result-title">
+<h2 id="optimization-result-title" tabindex="-1">{% if result.method_comparison is defined %}Methodenvergleich · Detailansicht{% else %}Ergebnis{% endif %} · {{ method_labels.get(result.method, result.method) }}</h2>
+<p>{{ result.observations }} gemeinsame Kurstage · {{ result.first }} bis {{ result.last }} · EUR · {{ result.provider }}</p>
+{% if result.comparison is defined %}
+<p>Istbewertung: {{ result.comparison.as_of }} · Datenrevision {{ result.comparison.revision }} · Vergleich ausschließlich innerhalb der Auswahl (100 %). {{ result.comparison.outside_count }} weitere gehaltene ISINs sind nicht Teil der Modellrechnung.</p>
+{% if result.comparison.unselectable_positions %}<p>{{ result.comparison.unselectable_positions }} gehaltene Wertpapiere ohne ISIN können nicht ausgewählt werden.</p>{% endif %}
+{% if result.comparison.error %}<p class="alert">{{ result.comparison.error }}</p>{% else %}<p>Verglichener Depotwert der Auswahl: {{ result.comparison.total_eur|replace('.', ',') }} EUR. Zielwerte verteilen dieses Budget neu; Geldkonten zählen nicht dazu. Anzeigewerte sind gerundet.</p>{% endif %}
+{% if result.comparison.unvalued_positions %}<p>{{ result.comparison.unvalued_positions }} Positionen im Depotumfang sind nicht eindeutig in EUR bewertet. Nicht gewählte Positionen werden nicht in die Auswahlgewichte eingerechnet.</p>{% endif %}
+{% endif %}
+<dl>{% if result.current_volatility_percent is defined and result.current_volatility_percent is not none %}<dt>Geschätzte jährliche Schwankung · Ist-Auswahl</dt><dd>{{ result.current_volatility_percent|replace('.', ',') }} %</dd>{% endif %}<dt>Geschätzte jährliche Schwankung · Ziel</dt><dd>{{ result.volatility_percent|replace('.', ',') }} %</dd><dt>Gleichgewichtete Auswahl zum Vergleich</dt><dd>{{ result.equal_weight_volatility_percent|replace('.', ',') }} %</dd></dl>
+<div class="opt-dashboard">
+{% include "neu/_optimization_budget_details.html" %}
+{% include "neu/_optimization_details.html" %}
+{% if charts.windows %}
+<figure class="opt-chart" aria-labelledby="opt-windows-title">
+<span class="opt-chart-kicker">Stabilität im Zeitvergleich</span>
+<figcaption id="opt-windows-title">Risiko in drei Zeitfenstern</figcaption>
+<p class="opt-chart-meta">Gemeinsame Skala 0–{{ charts.windows.scale }} % p. a.</p>
+<ul class="opt-window-legend">{% for period in charts.windows.periods %}<li><i style="background:{{ period.color }}"></i>{{ period.label }} · {{ period.first }} bis {{ period.last }} · {{ period.observations }} Tagesrenditen</li>{% endfor %}</ul>
+<div class="opt-chart-body" tabindex="0" role="region" aria-label="Risiken je Zeitfenster">
+{% for row in charts.windows.rows %}<div class="opt-risk-row"><span class="opt-series-name">{{ method_labels.get(row.label, row.label) }}</span>{% for cell in row.cells %}<div class="opt-window-bar"><span>{{ cell.label }}</span><div class="opt-track" aria-hidden="true"><span class="opt-fill" style="width:{{ cell.width }}%;background:{{ cell.color }}"></span></div><strong>{{ cell.value }} %</strong></div>{% endfor %}</div>{% endfor %}
+</div>
+<p class="opt-explanation"><strong>Bilderklärung:</strong> Jede Gruppe zeigt dieselbe Gewichtung in drei aufeinanderfolgenden, nach Beobachtungszahl möglichst gleich großen Zeitfenstern. Die Balken messen jährliche Schwankung anhand einer eigenen Ledoit-Wolf-Kovarianz je Fenster, annualisiert mit 252. Kürzere Balken bedeuten geringere geschätzte Schwankung. Die neue Methode minimiert den größten der drei Werte. Unterschiede zeigen Abhängigkeit vom historischen Zeitraum, keine Sicherheit für künftige Marktphasen. Die Gewichte wurden mit diesen Daten berechnet; dies ist kein unabhängiger Backtest.</p>
+</figure>
+{% endif %}
+{% if charts.turnover %}
+<figure class="opt-chart" aria-labelledby="opt-budget-title">
+<span class="opt-chart-kicker">Änderung der Ist-Auswahl</span>
+<figcaption id="opt-budget-title">Umschichtung und Budget</figcaption>
+<p class="opt-chart-meta">Skala 0–100 % · Markierung bei {{ charts.turnover.limit }} %</p>
+<div class="opt-chart-body" tabindex="0" role="region" aria-label="Umschichtungsanteile und Budgetmarkierung">
+{% for row in charts.turnover.rows %}<div class="opt-risk-row"><span class="opt-series-name">{{ method_labels.get(row.label, row.label) }}</span><div class="opt-loss-row"><div class="opt-track opt-budget-track" aria-hidden="true"><span class="opt-fill target" style="width:{{ row.width }}%"></span><i class="opt-budget-marker" style="left:{{ charts.turnover.marker }}%"></i></div><strong>{{ row.value }} %</strong></div></div>{% endfor %}
+</div>
+<p class="opt-explanation"><strong>Bilderklärung:</strong> Der Balken zeigt den einseitigen Umschichtungsanteil: die halbe Summe der absoluten Gewichtsänderungen innerhalb der Auswahl. Die senkrechte Markierung zeigt das eingestellte Budget. „Renditemaximum mit Umschichtungsbudget“ und „Minimaler CVaR mit Umschichtungsbudget“ müssen diese Grenze einhalten; andere Verfahren können sie überschreiten. Das Budget begrenzt verschobene Kapitalgewichte, keine Gebühren oder Steuern. Nicht ausgewählte Positionen und Geldkonten zählen nicht dazu. Ohne vollständige Istbewertung wird diese Grafik ausgelassen.</p>
+</figure>
+{% endif %}
+{% if result.method_comparison is defined %}
+<section class="opt-chart opt-frontier"><h3>Vergleich aller Verfahren</h3><p>Gleiche Kursmatrix und Renditeschätzung für alle Methoden. Die Detailbalken darunter zeigen {{ method_labels.get(result.method, result.method) }}.</p>
+<div style="overflow-x:auto"><table><thead><tr><th>Methode</th><th>Renditeschätzung %</th><th>Risiko %</th><th>Sharpe</th></tr></thead><tbody>{% for row in result.method_comparison %}<tr><td>{{ method_labels.get(row.method, row.method) }}</td><td>{{ row.metrics.return_percent|replace('.', ',') }}</td><td>{{ row.metrics.risk_percent|replace('.', ',') }}</td><td>{{ row.metrics.sharpe|replace('.', ',') if row.metrics.sharpe is not none else '–' }}</td></tr>{% endfor %}</tbody></table></div>
+{% if result.method_failures %}<details open><summary>Nicht berechenbare Methoden</summary><ul>{% for row in result.method_failures %}<li>{{ method_labels.get(row.method, row.method) }}: {{ row.error }}</li>{% endfor %}</ul></details>{% endif %}
+<h3>Gewichtungen je Methode</h3><div style="overflow-x:auto"><table class="opt-heatmap"><thead><tr><th>Methode</th>{% for row in result.weights %}<th>{{ row.isin }}</th>{% endfor %}</tr></thead><tbody>{% for row in charts.method_weights %}<tr><th>{{ method_labels.get(row.method, row.method) }}</th>{% for cell in row.cells %}<td><span class="opt-heat" aria-hidden="true" style="opacity:{{ cell.opacity }}"></span><span>{{ cell.percent }} %</span></td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
+<p class="opt-explanation"><strong>Bilderklärung:</strong> Jede Zeile ist eine Methode, jede Spalte ein Wertpapier. Je kräftiger die Zelle, desto größer dessen Zielanteil. Die Zahlen zeigen die Gewichte in Prozent; jede Zeile verteilt dieselbe Auswahl auf 100 %.</p>
+</section>
+{% endif %}
+{% if charts.frontier is defined and charts.frontier %}
+<figure class="opt-chart opt-frontier" aria-labelledby="opt-frontier-title">
+<span class="opt-chart-kicker">Portfoliovergleich</span>
+<figcaption id="opt-frontier-title">Rendite und Risiko · {{ method_labels.get(result.method, result.method) }}</figcaption>
+<p>Historische Renditeschätzung gegen jährliche Schwankung. Die Linie zeigt die unter der Positionsgrenze berechnete Effizienzkurve, keine Prognose.</p>
+<svg viewBox="0 0 640 330" role="img" aria-label="Effizienzkurve mit Ist-Auswahl, Ziel und Gleichgewichtung">
+{% for tick in charts.frontier.xticks %}<line x1="{{ tick.position }}" x2="{{ tick.position }}" y1="20" y2="270" stroke="var(--border)"/><text x="{{ tick.position }}" y="290" text-anchor="middle">{{ tick.label }}</text>{% endfor %}
+{% for tick in charts.frontier.yticks %}<line x1="60" x2="620" y1="{{ tick.position }}" y2="{{ tick.position }}" stroke="var(--border)"/><text x="52" y="{{ tick.position }}" text-anchor="end">{{ tick.label }}</text>{% endfor %}
+<polyline points="{{ charts.frontier.line }}" fill="none" stroke="var(--accent)" stroke-width="2"/>
+{% for point in charts.frontier.points %}<circle cx="{{ point.x }}" cy="{{ point.y }}" r="6" fill="{{ point.color }}" stroke="var(--surface)" stroke-width="2"><title>{{ method_labels.get(point.label, point.label) }} · Risiko {{ point.risk }} % · Renditeschätzung {{ point.return_text }} %</title></circle><text x="{{ point.x }}" y="{{ point.y }}" dy="-9" text-anchor="middle">{{ loop.index }}</text>{% endfor %}
+<text x="340" y="320" text-anchor="middle">Geschätzte jährliche Schwankung (%)</text><text x="65" y="12">Renditeschätzung (% p. a.)</text>
+</svg>
+<ul>{% for point in charts.frontier.points %}<li><span style="color:{{ point.color }}">●</span> {{ loop.index }}. {{ method_labels.get(point.label, point.label) }} · Risiko {{ point.risk }} % · Renditeschätzung {{ point.return_text }} %</li>{% endfor %}</ul>
+
+<table><thead><tr><th>Portfolio</th><th>Renditeschätzung % p. a.</th><th>Schwankung % p. a.</th><th>Sharpe-Ratio</th></tr></thead><tbody>{% for row in result.metrics %}<tr><td>{{ row.label }}</td><td>{{ row.return_percent|replace('.', ',') }}</td><td>{{ row.risk_percent|replace('.', ',') }}</td><td>{{ row.sharpe|replace('.', ',') if row.sharpe is not none else 'unbekannt' }}</td></tr>{% endfor %}</tbody></table>
+<p>{{ result.return_model }}. Die Rendite-Risiko-Grafik verwendet für alle Portfolios dieselbe Renditeschätzung und Kovarianz. Erreichbarkeit von Renditeziel oder Risikolimit wird geprüft.</p>
+<p class="opt-explanation"><strong>Bilderklärung:</strong> Weiter links bedeutet geringere geschätzte jährliche Schwankung, weiter oben höhere historische Renditeschätzung. Die Nummern ordnen die Punkte den Portfolios und Methoden in der Legende zu. Die Linie ist die Minimum-Varianz-Effizienzkurve; die neuen Verlustmethoden optimieren andere Risikomaße und müssen nicht auf dieser Linie liegen. Die Grafik zeigt keine künftige Wertentwicklung.</p>
+</figure>
+{% endif %}
+{% if charts.losses %}
+<h3>Verlust- und Abweichungsmaße im Vergleich</h3>
+<p>CVaR und CDaR: {{ result.tail_confidence_percent|replace('.', ',') }} % Konfidenzniveau. Der schlechteste Anteil umfasst rechnerisch {{ '%.2f'|format(result.tail_observations)|replace('.', ',') }} Tagesbeobachtungen, mit anteiliger Randbeobachtung. Bei wenigen Beobachtungen ist die Schätzung besonders unsicher.</p>
+<div class="opt-charts opt-loss-charts">
+{% for chart in charts.losses %}
+{{ metric_card(chart, 'opt-loss-' ~ chart.key) }}
+{% endfor %}
+</div>
+{% endif %}
+{% if charts.ratios %}
+<h3>Renditeverhältnisse und historischer Rückstand</h3>
+<p>Mindestziel für Sortino und Omega: {{ result.ratio_target_percent|replace('.', ',') }} % p. a., arithmetisch durch 252 in ein Tagesziel umgerechnet. Nicht endliche oder undefinierte Verhältnisse sind unbekannt und werden ausgelassen, nicht als null dargestellt.</p>
+<div class="opt-charts opt-loss-charts">
+{% for chart in charts.ratios %}
+{{ metric_card(chart, 'opt-ratio-' ~ chart.key) }}
+{% endfor %}
+</div>
+{% endif %}
+{% if charts.growth or charts.estimates %}
+<div class="opt-charts opt-structure-charts">
+{% if charts.growth %}
+{{ metric_card(charts.growth, 'opt-growth-title', 'Log-% p. a.') }}
+{% endif %}
+{% if charts.estimates %}
+<figure class="opt-chart" aria-labelledby="opt-estimates-title">
+<span class="opt-chart-kicker">Portfoliovergleich</span>
+<figcaption id="opt-estimates-title">Renditeschätzung und Unsicherheitsabschlag</figcaption>
+<p>Gemeinsame Skala {{ charts.estimates.low }} bis {{ charts.estimates.high }} % p. a. · Faktor {{ result.parameters.robustness|string|replace('.', ',') }}</p>
+{% for row in charts.estimates.rows %}<div class="opt-risk-row"><strong>{{ method_labels.get(row.label, row.label) }}</strong><svg class="opt-estimate-range" viewBox="0 0 400 24" role="img" aria-label="{{ method_labels.get(row.label, row.label) }}: nach Abschlag {{ row.adjusted }}, nominal {{ row.nominal }} Prozent pro Jahr"><line x1="{{ charts.estimates.zero }}" x2="{{ charts.estimates.zero }}" y1="0" y2="24" stroke="var(--border)"/><line x1="{{ row.adjusted_x }}" x2="{{ row.nominal_x }}" y1="12" y2="12" stroke="var(--accent)" stroke-width="3"/><circle cx="{{ row.adjusted_x }}" cy="12" r="5" fill="var(--surface)" stroke="var(--accent)" stroke-width="2"/><circle cx="{{ row.nominal_x }}" cy="12" r="5" fill="var(--accent)"/></svg><span>Nach Abschlag {{ row.adjusted }} % · nominal {{ row.nominal }} % · Modell-Standardfehler {{ row.uncertainty }} Prozentpunkte p. a.</span></div>{% endfor %}
+<p class="opt-explanation"><strong>Bilderklärung:</strong> Der gefüllte Punkt zeigt die arithmetische Jahresrenditeschätzung; der offene Punkt deren Wert nach Abzug von Unsicherheitsfaktor × Modell-Standardfehler. Eine längere Verbindung bedeutet einen größeren Abschlag. Die robuste Methode maximiert den Wert nach diesem Abschlag. Der Standardfehler wird aus derselben Kovarianz und der Zahl gemeinsamer Tagesrenditen geschätzt und setzt unabhängige, gleich verteilte Tagesrenditen voraus. Dies ist kein kalibriertes Konfidenzintervall, keine garantierte Mindestrendite und keine Prognose. Auch ein positiver Wert nach Abschlag kann späteren Verlusten vorausgehen.</p>
+</figure>
+{% endif %}
+</div>
+{% endif %}
+{% if charts.history %}
+<figure class="opt-chart opt-frontier" aria-labelledby="opt-drawdown-history-title">
+<span class="opt-chart-kicker">Portfoliovergleich</span>
+<figcaption id="opt-drawdown-history-title">Historische additive Rückgänge · {{ method_labels.get(result.method, result.method) }}</figcaption>
+<svg viewBox="0 0 640 330" role="img" aria-label="Additive Rückgänge der optimierten Auswahl, Gleichgewichtung und gegebenenfalls Ist-Auswahl im Zeitverlauf">
+{% for tick in charts.history.yticks %}<line x1="60" x2="620" y1="{{ tick.position }}" y2="{{ tick.position }}" stroke="var(--border)"/><text x="52" y="{{ tick.position }}" text-anchor="end">{{ tick.label }}</text>{% endfor %}
+{% for tick in charts.history.xticks %}<text x="{{ tick.position }}" y="292" text-anchor="{{ 'start' if loop.first else 'end' }}">{{ tick.label }}</text>{% endfor %}
+{% for row in charts.history.series %}<polyline points="{{ row.line }}" fill="none" stroke="{{ row.color }}" stroke-width="2"{% if not loop.first %} stroke-dasharray="{{ '7,4' if loop.index == 2 else '2,4' }}"{% endif %}><title>{{ row.label }} · größter additiver Rückgang {{ row.maximum }} %</title></polyline>{% endfor %}
+<text x="65" y="12">Additiver Rückgang (%)</text><text x="340" y="320" text-anchor="middle">Gemeinsame Kursbeobachtungen in zeitlicher Reihenfolge</text>
+</svg>
+<ul>{% for row in charts.history.series %}<li><span style="color:{{ row.color }}">●</span> {{ row.label }} · {{ 'durchgezogen' if loop.first else ('gestrichelt' if loop.index == 2 else 'gepunktet') }} · größter Rückgang {{ row.maximum }} %</li>{% endfor %}</ul>
+<p class="opt-explanation"><strong>Bilderklärung:</strong> Die Null-Linie oben bedeutet, dass die aufsummierten Tagesrenditen einen bisherigen Höchststand erreichen. Je weiter eine Kurve nach unten reicht, desto größer ist der Rückgang von diesem Höchststand. Die waagerechten Abstände entsprechen Kursbeobachtungen; Kalenderlücken werden nicht aufgefüllt. Alle Kurven verwenden über den gesamten Zeitraum dieselben jeweiligen Gewichte; es ist eine rückblickende Modellrechnung ohne Zinseszins, Kosten oder Steuern. Die Gewichte wurden mit denselben Daten berechnet, daher ist dies kein unabhängiger Backtest und kein Verlauf des tatsächlichen Depots. Die Anzeige wird bei langen Reihen verdichtet; die Extremwerte jedes Abschnitts bleiben erhalten.</p>
+</figure>
+{% endif %}
+{% if charts.concentration %}
+<figure class="opt-chart opt-frontier" aria-labelledby="opt-concentration-title">
+<span class="opt-chart-kicker">Portfoliovergleich</span>
+<figcaption id="opt-concentration-title">Gewichtsstreuung · Entropie und effektive Positionszahl</figcaption>
+<p>Gemeinsame Skala: 0–100 % der maximal möglichen Gewichtsentropie</p>
+{% for row in charts.concentration %}<div class="opt-risk-row"><span>{{ method_labels.get(row.label, row.label) }} · effektive Positionen: {{ row.effective }}</span><div class="opt-loss-row"><div class="opt-track" aria-hidden="true"><span class="opt-fill target" style="width:{{ row.width }}%"></span></div><strong>{{ row.value }} %</strong></div></div>{% endfor %}
+<p class="opt-explanation"><strong>Bilderklärung:</strong> Ein längerer Balken bedeutet gleichmäßiger verteilte Kapitalgewichte. 100 % Gewichtsentropie entspricht der Gleichgewichtung aller ausgewählten Wertpapiere; 0 % einer einzigen Position. Die daneben genannte effektive Positionszahl beträgt 1 / Summe der quadrierten Gewichte: Sie sinkt bei konzentrierter Verteilung. Beide Kennzahlen ignorieren Korrelationen und Einzelschwankungen und messen deshalb die Kapitalstreuung, keine Risikodiversifikation. Mehr Streuung garantiert weder höhere Rendite noch geringere Verluste.</p>
+</figure>
+{% endif %}
+{% if charts.contributions or charts.diversification %}
+<div class="opt-charts opt-structure-charts">
+{% if charts.contributions %}
+<figure class="opt-chart" aria-labelledby="opt-contributions-title">
+<span class="opt-chart-kicker">Portfoliovergleich</span>
+<figcaption id="opt-contributions-title">Kapitalanteil und Risikobeitrag · {{ method_labels.get(result.method, result.method) }}</figcaption>
+<p>Gemeinsame Skala {{ charts.contributions.low }} bis {{ charts.contributions.high }} % · Linie = null</p>
+{% for row in charts.contributions.rows %}<div class="opt-weight-row"><strong>{{ row.name }}</strong> · {{ row.isin }}
+{% for key, label, color in [('capital', 'Kapital', 'var(--text-3)'), ('risk', 'Risiko', 'var(--accent)')] %}
+<div class="opt-contribution-row"><span>{{ label }}</span>{% if row[key] %}<svg viewBox="0 0 400 20" preserveAspectRatio="none" role="img" aria-label="{{ row.name }} · {{ label }}: {{ row[key].label }} Prozent"><rect x="{{ row[key].x }}" y="3" width="{{ row[key].width }}" height="14" fill="{{ color }}"/><line x1="{{ charts.contributions.zero }}" x2="{{ charts.contributions.zero }}" y1="0" y2="20" stroke="var(--text)"/></svg><strong>{{ row[key].label }} %</strong>{% else %}<span>Unbekannt</span>{% endif %}</div>
+{% endfor %}</div>{% endfor %}
+<p class="opt-explanation"><strong>Bilderklärung:</strong> Grau zeigt den Kapitalanteil, die Akzentfarbe den relativen Beitrag zur geschätzten Portfolioschwankung. Beide Beitragssummen ergeben jeweils 100 %. Hoher Kapitalanteil bedeutet nicht automatisch hohen Risikobeitrag. Negative Risikobeiträge können bei gegenläufigen Bewegungen entstehen und die Schwankung mindern. Risikoparität strebt gleiche Risikobeiträge an; bindende Positionsgrenzen können das verhindern. Die Balken zeigen keine erwarteten Verluste.</p>
+</figure>
+{% endif %}
+{% if charts.diversification %}
+<figure class="opt-chart" aria-labelledby="opt-diversification-title">
+<span class="opt-chart-kicker">Portfoliovergleich</span>
+<figcaption id="opt-diversification-title">Diversifikationseffekt im Vergleich</figcaption>
+<p>Skala 0 bis {{ charts.diversification_scale }} · Verhältnis ohne Einheit</p>
+{% for row in charts.diversification %}<div class="opt-risk-row"><span>{{ method_labels.get(row.label, row.label) }}</span><div class="opt-loss-row"><div class="opt-track" aria-hidden="true"><span class="opt-fill target" style="width:{{ row.width }}%"></span></div><strong>{{ row.value }} ×</strong></div></div>{% endfor %}
+<p class="opt-explanation"><strong>Bilderklärung:</strong> Das Verhältnis teilt die gewichteten Einzelschwankungen durch die Schwankung des gesamten Portfolios. Ein Wert von 1 bedeutet keinen gemessenen Diversifikationseffekt; größere Werte zeigen einen stärkeren Effekt aus dem Zusammenspiel der Wertpapiere. Ein längerer Balken bedeutet mehr Diversifikation in diesem Modell, keine höhere Rendite und nicht zwingend weniger Gesamtrisiko. Alle Werte beruhen auf derselben historischen Kovarianz.</p>
+</figure>
+{% endif %}
+</div>
+{% endif %}
+{% if charts.rebalancing %}
+<figure class="opt-chart opt-frontier" aria-labelledby="opt-rebalancing-title">
+<span class="opt-chart-kicker">Portfoliovergleich</span>
+<figcaption id="opt-rebalancing-title">Umschichtung und Abweichung vom aktuellen Depot</figcaption>
+<svg viewBox="0 0 640 330" role="img" aria-label="Umschichtungsanteil und jährlicher Tracking Error zur Ist-Auswahl">
+{% for tick in charts.rebalancing.xticks %}<line x1="{{ tick.position }}" x2="{{ tick.position }}" y1="20" y2="270" stroke="var(--border)"/><text x="{{ tick.position }}" y="290" text-anchor="middle">{{ tick.label }}</text>{% endfor %}
+{% for tick in charts.rebalancing.yticks %}<line x1="60" x2="620" y1="{{ tick.position }}" y2="{{ tick.position }}" stroke="var(--border)"/><text x="52" y="{{ tick.position }}" text-anchor="end">{{ tick.label }}</text>{% endfor %}
+{% for point in charts.rebalancing.points %}<circle cx="{{ point.x }}" cy="{{ point.y }}" r="6" fill="var(--accent)" stroke="var(--surface)" stroke-width="2"><title>{{ method_labels.get(point.label, point.label) }} · Umschichtung {{ point.turnover }} % · Tracking Error {{ point.tracking_error }} % p. a.</title></circle><text x="{{ point.x }}" y="{{ point.y }}" dy="-9" text-anchor="middle">{{ loop.index }}</text>{% endfor %}
+<text x="340" y="320" text-anchor="middle">Einseitiger Umschichtungsanteil (%)</text><text x="65" y="12">Tracking Error (% p. a.)</text>
+</svg>
+<ul>{% for point in charts.rebalancing.points %}<li>{{ loop.index }}. {{ method_labels.get(point.label, point.label) }} · Umschichtung {{ point.turnover }} % · Tracking Error {{ point.tracking_error }} % p. a.</li>{% endfor %}</ul>
+<p class="opt-explanation"><strong>Bilderklärung:</strong> Weiter links bedeutet weniger umzuschichtendes Kapital. Berechnet wird die halbe Summe der absoluten Gewichtsänderungen; Verkäufe und anschließende Käufe werden so einmal gezählt. Weiter unten bedeutet geringere geschätzte jährliche Schwankung der Renditedifferenz zur Ist-Auswahl (Tracking Error). Der Ursprung entspricht dem unveränderten Depot. Punkte können übereinanderliegen. Das Diagramm beschreibt Modellabweichungen, keine Handelskosten, Steuern oder tatsächliche künftige Abweichungen. Die Basis ist ausschließlich der bewertete Teil innerhalb der Auswahl.</p>
+</figure>
+{% endif %}
+<div class="opt-charts">
+<figure class="opt-chart" aria-labelledby="opt-weights-title">
+<span class="opt-chart-kicker">Portfoliovergleich</span>
+<figcaption id="opt-weights-title">Ist- und Zielgewichtung der Auswahl</figcaption>
+<p class="opt-legend"><span><i class="opt-swatch current"></i> Ist</span><span><i class="opt-swatch target"></i> Ziel</span> · gemeinsame Skala 0–100 %</p>
+{% for row in charts.weights %}
+<div class="opt-weight-row">
+<div class="opt-weight-title"><strong>{{ row.name }}</strong> <span>{{ row.isin }}</span>{% if row.delta %}<span class="opt-delta">{{ row.delta }}</span>{% endif %}</div>
+{% for key, label in [('current', 'Ist'), ('target', 'Ziel')] %}
+<div class="opt-bar-row"><span>{{ label }}</span><div class="opt-track" aria-hidden="true">{% if row[key].width is not none %}<span class="opt-fill {{ key }}" style="width:{{ row[key].width }}%"></span>{% endif %}</div><strong>{{ row[key].label }}</strong></div>
+{% endfor %}
+</div>
+{% endfor %}
+<p class="opt-explanation"><strong>Bilderklärung:</strong> Pro Wertpapier zeigt der Ist-Balken dessen aktuellen Anteil innerhalb der Auswahl, der Ziel-Balken den berechneten Anteil. Beide verwenden dieselbe Skala von 0 bis 100 %. Die Differenz steht in Prozentpunkten. Unbekannte Istwerte erhalten keinen Balken; nicht ausgewählte Positionen bleiben außerhalb des Vergleichs.</p>
+</figure>
+<figure class="opt-chart" aria-labelledby="opt-risk-title">
+<span class="opt-chart-kicker">Portfoliovergleich</span>
+<figcaption id="opt-risk-title">Geschätzte jährliche Schwankung</figcaption>
+<p>Gleiches Risikomodell für alle Balken · Skala 0–{{ charts.risk_scale }}</p>
+{% for row in charts.risks %}<div class="opt-risk-row"><span>{{ row.name }}</span><div class="opt-bar-row"><div class="opt-track" aria-hidden="true">{% if row.width is not none %}<span class="opt-fill {{ row.kind }}" style="width:{{ row.width }}%"></span>{% endif %}</div><strong>{{ row.label }}</strong></div></div>{% endfor %}
+<p>Historische Schätzung für die Auswahl. Kleinere Balken bedeuten eine geringere geschätzte Schwankung, nicht automatisch eine höhere Rendite.</p>
+<p class="opt-explanation"><strong>Bilderklärung:</strong> Die Balken vergleichen Ist-Auswahl, optimierte Auswahl und Gleichgewichtung mit demselben Kovarianzmodell. Ein kürzerer Balken steht für geringere geschätzte jährliche Schwankung. Diese Kennzahl erfasst positive und negative Bewegungen und ist keine Verlustobergrenze.</p>
+</figure>
+</div>
+</div>
+<details class="opt-details"><summary>Vergleichswerte als Tabelle anzeigen</summary>
+{% if result.comparison is defined %}
+<div style="overflow-x:auto"><table><thead><tr><th>Wertpapier / ISIN</th><th>Ist % der Auswahl</th><th>Ziel % der Auswahl</th><th>Differenz Prozentpunkte</th><th>Ist EUR</th><th>Ziel EUR</th><th>Differenz EUR</th></tr></thead><tbody>
+{% for row in result.comparison.rows %}<tr><td>{{ row.name }}<br>{{ row.isin }}</td>{% for key in ['current_percent','target_percent','delta_pp','current_eur','target_eur','delta_eur'] %}<td>{{ row[key]|replace('.', ',') if row[key] is not none else '–' }}</td>{% endfor %}</tr>{% endfor %}
+</tbody></table></div>
+{% else %}<table><thead><tr><th>ISIN</th><th>Zielgewicht</th></tr></thead><tbody>{% for row in result.weights %}<tr><td>{{ row.isin }}</td><td>{{ row.percent|replace('.', ',') }} %</td></tr>{% endfor %}</tbody></table>{% endif %}
+</details>
+<details><summary>Datenabdeckung</summary><ul>{% for row in result.weights %}<li>{{ row.isin }}: {{ result.coverage[row.isin].valid_days }} verfügbare EUR-Tage, {{ result.coverage[row.isin].omitted_days }} außerhalb gemeinsamer Tage.</li>{% endfor %}</ul></details>
+<p>Die allgemeinen Schwankungskennzahlen verwenden Ledoit-Wolf-Kovarianz, annualisiert mit {{ result.annualisation }} Beobachtungen pro Jahr. EWMA-Schätzungen sind getrennt gekennzeichnet und verwenden die zeitgewichtete Kovarianz. Semivarianz, CVaR und CDaR verwenden direkt die historischen Tagesrenditen. Prozentwerte sind für die Anzeige gerundet.</p>
+<details><summary>Datenstand der Berechnung</summary><p style="overflow-wrap:anywhere">PyPortfolioOpt {{ result.library_version }} · Prüfsumme {{ result.fingerprint }}</p></details>
+</section>{% endif %}
+</section>
+<script src="{{ url_for('static', filename='js/optimization_methods.js') }}" defer></script>
+<script nonce="{{ csp_nonce() }}">
+(() => {
+  const area = document.getElementById('opt-selection'); if (!area) return;
+  const boxes = [...area.querySelectorAll('input[name="symbols"]')];
+  const update = () => { document.getElementById('opt-selected-count').textContent = boxes.filter(box => box.checked).length; };
+  area.querySelectorAll('[data-opt-select]').forEach(button => {
+    button.hidden = false;
+    button.addEventListener('click', () => { boxes.forEach(box => { box.checked = !box.disabled && (button.dataset.optSelect === 'all' || (button.dataset.optSelect === 'held' && box.dataset.held === '1')); }); update(); });
+  });
+  boxes.forEach(box => box.addEventListener('change', update));
+  const form = document.getElementById('optimization-form');
+  const calculate = document.getElementById('opt-calculate');
+  const compare = document.getElementById('opt-compare');
+  form.addEventListener('submit', event => {
+    if (event.submitter !== calculate && event.submitter !== compare) return;
+    if (form.dataset.calculating === '1') { event.preventDefault(); return; }
+    form.dataset.calculating = '1';
+    form.setAttribute('aria-busy', 'true');
+    calculate.setAttribute('aria-disabled', 'true');
+    calculate.textContent = 'Berechnung läuft …';
+    const progress = document.getElementById('opt-progress');
+    progress.hidden = false;
+    progress.scrollIntoView({block: 'nearest'});
+    progress.focus({preventScroll: true});
+  });
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted) return;
+    delete form.dataset.calculating;
+    form.removeAttribute('aria-busy');
+    calculate.removeAttribute('aria-disabled');
+    calculate.textContent = 'Auswahl optimieren und vergleichen';
+    document.getElementById('opt-progress').hidden = true;
+  });
+  const result = document.getElementById('optimization-result');
+  if (result) {
+    result.scrollIntoView({block: 'start'});
+    document.getElementById('optimization-result-title').focus({preventScroll: true});
+  }
+
+})();
+</script>
+{% endblock %}

@@ -283,6 +283,8 @@ NEU_NAV = (
                   ("neu_institutions_page", "Banken", "briefcase", True),
                   ("neu_depot_holdings_page", "Depotbestand", "layers", True),
                   ("neu_analysis_page", "Portfolioanalyse", "pie", True),
+                  ("neu_market_cache", "Kurscache", "download", True),
+                  ("neu_market_optimization", "Optimierung", "pie", True),
                   ("depots_page", "Depots", "briefcase", False), ("income_page", "Erträge", "wallet", False),
                   ("performance_page", "Performance", "chart", False), ("payments_page", "Zahlungen", "wallet", False),
                   ("realized_gains_page", "Realisierte Gewinne", "chart", False))),
@@ -493,3 +495,180 @@ def percent_area(points, *, width: int = 1000, height: int = 260) -> dict:
     last = values[-1]
     return {"line": line, "area": area, "ticks": tuple(ticks), "labels": labels, "hits": hits, "width": width,
             "height": height, "zero": f"{zero:.1f}", "negative": last is not None and last < 0}
+
+
+def optimization_charts(result):
+    """Nur Geometrie und Beschriftung bereits berechneter Modellwerte."""
+    from math import isfinite
+    from portman_v10.web.optimization_details import extended_charts
+
+    def number(value):
+        try:
+            parsed = float(value)
+            return parsed if isfinite(parsed) and parsed >= 0 else None
+        except (ValueError, TypeError):
+            return None
+
+    def bar(value, scale=100):
+        parsed = number(value)
+        return {"width": f"{min(100, parsed / scale * 100):.3f}" if parsed is not None else None,
+                "label": de_number(str(value), min_decimals=2) + " %" if parsed is not None else "unbekannt"}
+
+    rows = (result.get("comparison") or {}).get("rows")
+    if rows is None:
+        rows = [{"isin": row["isin"], "name": row["isin"], "target_percent": row["percent"], "current_percent": None}
+                for row in result.get("weights", [])]
+    weights = [{"name": row.get("name") or row["isin"], "isin": row["isin"],
+                "current": bar(row.get("current_percent")), "target": bar(row.get("target_percent")),
+                "delta": de_number(row["delta_pp"], signed=True) + " Prozentpunkte" if row.get("delta_pp") is not None else None}
+               for row in rows]
+    risks = [("Ist-Auswahl", result.get("current_volatility_percent"), "current"),
+             ("Optimierte Auswahl", result.get("volatility_percent"), "target"),
+             ("Gleichgewichtete Auswahl", result.get("equal_weight_volatility_percent"), "equal")]
+    scale = max([number(value) or 0 for _, value, _ in risks] + [1])
+    frontier = None
+    metrics = result.get("frontier_metrics", result.get("metrics", []))
+    windows = None
+    models = result.get("window_models", [])
+    window_rows = [row for row in metrics if len(row.get("window_risks", [])) == 3]
+    if models and window_rows:
+        window_scale = max([value for row in window_rows for value in row["window_risks"]] + [.01])
+        colors = ("var(--accent)", "var(--warn)", "var(--text-3)")
+        windows = {"scale": de_number(f"{window_scale:.2f}"),
+                   "periods": [{"label": f"Fenster {i+1}", "first": model["first"], "last": model["last"],
+                                "observations": model["observations"], "color": colors[i]} for i, model in enumerate(models)],
+                   "rows": [{"label": row["label"], "cells": [{"label": f"Fenster {i+1}", "value": de_number(f"{value:.2f}"),
+                              "width": f"{value/window_scale*100:.3f}", "color": colors[i]} for i, value in enumerate(row["window_risks"])]} for row in window_rows]}
+    turnover = None
+    turnover_rows = [row for row in metrics if row.get("turnover") is not None]
+    if turnover_rows:
+        limit = float(result.get("parameters", {}).get("turnover_limit", .1))*100
+        turnover = {"limit": de_number(f"{limit:.2f}"), "marker": f"{limit:.3f}",
+                    "rows": [{"label": row["label"], "value": de_number(f"{row['turnover']:.2f}"),
+                              "width": f"{min(100,max(0,row['turnover'])):.3f}"} for row in turnover_rows]}
+    curve = result.get("frontier", [])
+    if metrics and curve:
+        all_points = metrics + curve
+        xmax = max([float(row["risk"]) for row in all_points] + [1]) * 1.1
+        low = min([float(row["return"]) for row in all_points] + [0])
+        high = max([float(row["return"]) for row in all_points] + [1])
+        span = high - low or 1
+        low, high = low-span*.1, high+span*.1
+        def x(value):
+            return f"{60+float(value)/xmax*560:.2f}"
+        def y(value):
+            return f"{270-(float(value)-low)/(high-low)*250:.2f}"
+        colors = {"Optimierte Auswahl": "var(--accent)", "Ist-Auswahl": "var(--text-3)", "Gleichgewichtung": "var(--warn)"}
+        frontier = {"line": " ".join(x(row["risk"])+","+y(row["return"]) for row in curve),
+                    "points": [{"x": x(row["risk"]), "y": y(row["return"]), "label": row["label"],
+                                "risk": de_number(row["risk_percent"]), "return_text": de_number(row["return_percent"]),
+                                "color": colors.get(row["label"], "var(--accent)")} for row in metrics],
+                    "xticks": [{"position": x(xmax*i/4), "label": de_number(f"{xmax*i/4:.1f}")} for i in range(5)],
+                    "yticks": [{"position": y(low+(high-low)*i/4), "label": de_number(f"{low+(high-low)*i/4:.1f}")} for i in range(5)]}
+    method_weights = [{"method": entry["method"], "cells": [{"isin": row["isin"], "percent": de_number(row["percent"]),
+                      "opacity": f"{.08 + min(100, max(0, float(row['percent'])))/100*.8:.3f}"} for row in entry["weights"]]}
+                      for entry in result.get("method_comparison", [])]
+    def signed_chart(key, title, explanation, unit="%"):
+        entries = [(row["label"], float(row[key])) for row in metrics if row.get(key) is not None]
+        if not entries:
+            return None
+        low = min([value for _, value in entries] + [0.])
+        high = max([value for _, value in entries] + [0.])
+        span = high - low or 1
+        zero = -low / span * 400
+        return {"key": key, "title": title, "explanation": explanation, "unit": unit,
+                "low": de_number(f"{low:.2f}"), "high": de_number(f"{high:.2f}"), "zero": f"{zero:.2f}",
+                "rows": [{"label": label, "value": de_number(f"{value:.2f}"),
+                          "x": f"{min(zero, (value-low)/span*400):.2f}",
+                          "width": f"{abs(value)/span*400:.2f}"} for label, value in entries]}
+
+    losses = []
+    for key, title, explanation in (
+        ("downside", "Abwärtsschwankung · % p. a.", "Berücksichtigt nur negative Tagesrenditen gegenüber null. Die Semideviation ist mit 252 Kurstagen annualisiert. Ein kürzerer Balken bedeutet geringere historische Abwärtsschwankung."),
+        ("cvar", "CVaR · Tagesverlust in %", "Durchschnittlicher Verlust im schlechtesten Anteil der Tagesrenditen beim gewählten Konfidenzniveau. Kleinere Werte bedeuten geringere historische Tagesverluste. Negative Werte bedeuten, dass selbst dieser Anteil im Mittel Gewinne enthielt."),
+        ("cdar", "CDaR · additive Rückgänge in %", "Durchschnitt der größten historischen Rückgänge vom bisherigen Höchststand der aufsummierten Tagesrenditen beim gewählten Konfidenzniveau. Kleinere Werte bedeuten geringere Rückgänge. Ohne Zinseszins; kein maximaler Depotverlust und keine jährliche Kennzahl."),
+        ("max_drawdown", "Größter additiver Rückgang · %", "Größter Rückgang vom bisherigen Höchststand der aufsummierten Tagesrenditen im gewählten Zeitraum. Ein kürzerer Balken bedeutet einen kleineren historischen Extremrückgang. Ohne Zinseszins und ohne Annualisierung; kein geometrischer maximaler Depotverlust."),
+        ("mad", "MAD · mittlere Tagesabweichung in %", "Mittlerer absoluter Abstand der täglichen Portfoliorendite von ihrem historischen Mittelwert. Positive und negative Abweichungen zählen gleichermaßen. Kleinere Werte bedeuten geringere typische Abweichungen; kein maximaler Verlust und keine jährliche Kennzahl."),
+        ("average_loss", "Durchschnittlicher Tagesverlust · %", "Negative Tagesrenditen werden als Verluste gemittelt; Gewinn- und Nulltage zählen mit null und bleiben im Nenner enthalten. Ein kürzerer Balken bedeutet geringere durchschnittliche Tagesverluste über alle gemeinsamen Tage. Gewinne werden nicht gegengerechnet; keine Verlustobergrenze und keine jährliche Kennzahl."),
+        ("drawdown_rms", "Quadratische Rückgangstiefe · additiv in %", "Wurzel aus dem Mittel der quadrierten additiven Rückgänge. Tiefe Rückgänge werden stärker gewichtet; lange Rückgangsphasen fließen über mehr Beobachtungstage ein. Ein kürzerer Balken bedeutet eine geringere Rückgangsbelastung im Modell. Ohne Zinseszins, nicht annualisiert und kein maximaler Depotverlust."),
+        ("worst_day", "Schlechtester beobachteter Tag · Verlust in %", "Verlust am schlechtesten gemeinsamen Renditetag bei konstanten Gewichten. Ein kleinerer Wert bedeutet einen weniger ungünstigen historischen Einzeltag. Ein negativer Wert bedeutet, dass auch der schlechteste Tag einen Gewinn zeigte. Keine Obergrenze für künftige Verluste und keine jährliche Kennzahl."),
+    ):
+        chart = signed_chart(key, title, explanation)
+        if chart:
+            losses.append(chart)
+    growth = signed_chart("log_growth", "Logarithmisches Wachstum · Log-% p. a.",
+                          "Gezeigt wird das Mittel von log(1 + Tagesrendite), multipliziert mit 252 und 100. Höhere Werte bedeuten stärkeres historisches logarithmisches Wachstum bei konstanten Gewichten. Log-Prozent sind keine gewöhnlichen Renditeprozente. Die Kelly-Methode maximiert dieses Maß ohne Hebel, unter der Positionsgrenze. Berechnung mit denselben Daten wie die Optimierung, ohne Kosten und Steuern; keine Prognose und kein unabhängiger Backtest. Nicht berechenbare logarithmische Wachstumswerte werden ausgelassen.")
+    ratios = []
+    for key, title, explanation, unit in (
+        ("sortino", "Sortino-Ratio · annualisiert", "Jahresrenditeschätzung oberhalb des Mindestziels geteilt durch die jährliche Abwärtsschwankung unter diesem Ziel. Die quadrierten Unterschreitungen werden über alle gemeinsamen Tagesrenditen gemittelt; bessere Tage zählen mit null. Höhere Werte bedeuten mehr historischen Überschuss je Einheit Abwärtsrisiko. Bei fehlender Abwärtsschwankung ist das Verhältnis nicht endlich und wird ausgelassen. Die Optimierung setzt einen erreichbaren positiven Überschuss voraus. Keine Zusage künftiger Renditen oder Verluste.", "×"),
+        ("omega", "Omega-Ratio · Gewinne zu Unterschreitungen", "Summe der täglichen Überschreitungen des Mindestziels geteilt durch die Summe der Unterschreitungen. 1 bedeutet gleich große Summen, über 1 überwiegen Überschreitungen. Höhere Werte sind im historischen Modell günstiger. Ohne Unterschreitungen ist das Verhältnis nicht endlich und wird ausgelassen. Die konvexe Optimierung ist auf positive erwartete Überschüsse und damit Omega über 1 beschränkt; kleinere Kennzahlen anderer Vergleichsportfolios bleiben sichtbar. Kein jährlicher Prozentwert und keine Prognose.", "×"),
+        ("max_regret", "Größter täglicher Renditerückstand", "Größter Abstand der Portfoliorendite zur besten Einzelrendite innerhalb der Auswahl am selben Tag. Ein kürzerer Balken bedeutet einen geringeren maximalen historischen Rückstand. Die Referenz wechselt rückblickend täglich zum Gewinner und ist keine vorab handelbare Strategie. Das Maß ist weder ein Depotverlust noch ein Vergleich mit einem realen Index; es wird nicht annualisiert.", "Prozentpunkte"),
+    ):
+        chart = signed_chart(key, title, explanation, unit)
+        if chart:
+            ratios.append(chart)
+    estimates = None
+    estimate_rows = [row for row in metrics if row.get("cautious_return") is not None and row.get("mean_uncertainty") is not None]
+    if estimate_rows:
+        low = min([row["cautious_return"] for row in estimate_rows] + [0])
+        high = max([row["return"] for row in estimate_rows] + [0])
+        span = high - low or 1
+        def estimate_x(value):
+            return f"{10+(value-low)/span*380:.2f}"
+        estimates = {"low": de_number(f"{low:.2f}"), "high": de_number(f"{high:.2f}"), "zero": estimate_x(0),
+                     "rows": [{"label": row["label"], "nominal_x": estimate_x(row["return"]),
+                               "adjusted_x": estimate_x(row["cautious_return"]),
+                               "nominal": de_number(f"{row['return']:.2f}"), "adjusted": de_number(f"{row['cautious_return']:.2f}"),
+                               "uncertainty": de_number(f"{row['mean_uncertainty']:.2f}")} for row in estimate_rows]}
+    diversification = [(row["label"], row["diversification"]) for row in metrics if row.get("diversification") is not None]
+    diversification_scale = max([value for _, value in diversification] + [1])
+    diversification_bars = [{"label": label, "value": de_number(f"{value:.2f}"),
+                             "width": f"{value/diversification_scale*100:.3f}"} for label, value in diversification]
+    contributions = result.get("risk_contributions", [])
+    contribution_chart = None
+    if contributions:
+        low = min([row["risk_percent"] for row in contributions if row["risk_percent"] is not None] + [0])
+        high = max([row["risk_percent"] for row in contributions if row["risk_percent"] is not None] + [100])
+        span = high - low
+        def segment(value):
+            return {"x": f"{(min(value, 0)-low)/span*400:.2f}", "width": f"{abs(value)/span*400:.2f}",
+                    "label": de_number(f"{value:.2f}")} if value is not None else None
+        names = {row["isin"]: row["name"] for row in weights}
+        contribution_chart = {"low": de_number(f"{low:.2f}"), "high": de_number(f"{high:.2f}"),
+                              "zero": f"{-low/span*400:.2f}",
+                              "rows": [{"isin": row["isin"], "name": names.get(row["isin"], row["isin"]),
+                                        "capital": segment(row["weight"]), "risk": segment(row["risk_percent"])} for row in contributions]}
+    rebalancing = None
+    changes = [row for row in metrics if row.get("turnover") is not None and row.get("tracking_error") is not None]
+    if changes:
+        ymax = max([row["tracking_error"] for row in changes] + [1]) * 1.1
+        rebalancing = {"points": [{"label": row["label"], "x": f"{60+row['turnover']/100*560:.2f}",
+                                   "y": f"{270-row['tracking_error']/ymax*250:.2f}",
+                                   "turnover": de_number(f"{row['turnover']:.2f}"),
+                                   "tracking_error": de_number(f"{row['tracking_error']:.2f}")} for row in changes],
+                       "xticks": [{"position": 60+i*140, "label": str(i*25)} for i in range(5)],
+                       "yticks": [{"position": 270-i*62.5, "label": de_number(f"{ymax*i/4:.1f}")} for i in range(5)]}
+    concentration = [{"label": row["label"], "value": de_number(f"{row['weight_entropy']:.2f}"),
+                      "width": f"{min(100, max(0, row['weight_entropy'])):.3f}",
+                      "effective": de_number(f"{row['effective_positions']:.2f}")} for row in metrics
+                     if row.get("weight_entropy") is not None and row.get("effective_positions") is not None]
+    history = None
+    series = result.get("drawdown_history", [])
+    if series:
+        count = result["history_observations"]
+        ymax = max([point["value"] for row in series for point in row["points"]] + [.01]) * 1.05
+        colors = {"Optimierte Auswahl": "var(--accent)", "Gleichgewichtung": "var(--warn)", "Ist-Auswahl": "var(--text-3)"}
+        def history_x(index):
+            return f"{60+index/(count-1)*560:.2f}"
+        history = {"series": [{"label": row["label"], "color": colors.get(row["label"], "var(--accent)"),
+                                "line": " ".join(history_x(point["index"])+","+f"{20+point['value']/ymax*250:.2f}" for point in row["points"]),
+                                "maximum": de_number(f"{max(point['value'] for point in row['points']):.2f}")} for row in series],
+                   "xticks": [{"position": history_x(point["index"]), "label": point["date"]}
+                              for point in [series[0]["points"][0], series[0]["points"][-1]]],
+                   "yticks": [{"position": 20+i*62.5, "label": de_number(f"{-ymax*i/4:.2f}")} for i in range(5)]}
+    return {**extended_charts(result, metrics, de_number), "diversification": diversification_bars, "diversification_scale": de_number(f"{diversification_scale:.2f}"),
+            "concentration": concentration, "history": history, "growth": growth, "estimates": estimates, "ratios": ratios,
+            "windows": windows, "turnover": turnover,
+            "contributions": contribution_chart, "rebalancing": rebalancing,
+            "losses": losses, "method_weights": method_weights, "frontier": frontier, "weights": weights, "risks": [{"name": name, "kind": kind, **bar(value, scale)} for name, value, kind in risks],
+            "risk_scale": de_number(f"{scale:.2f}") + " %"}

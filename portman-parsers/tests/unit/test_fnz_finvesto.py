@@ -379,7 +379,7 @@ def test_new_fields_survive_json_and_legacy_payload_gets_unknown_defaults():
     import json
     from portman_parsers.api import normalize_result_payload
     payload = json.loads(parse_text((FIXTURES / "turnover.txt").read_text(encoding="utf-8")).to_json())
-    assert payload["schema_version"] == "1.26.0"
+    assert payload["schema_version"] == "1.29.0"
     assert payload["events"][0]["related_bank_reference"] == "10002/20002"
     assert payload["events"][0]["cash_movements"][0]["settlement_route"] == "REINVESTMENT"
     legacy = normalize_result_payload({"schema_version": "1.17.0", "events": [{"cash_movements": [{}]}]})
@@ -742,3 +742,179 @@ def test_without_total_several_positions_or_open_section_stay_incomplete():
     result = parse_text(unknown_row, "single-unknown-row.pdf")
     assert isinstance(result.depot_snapshots[0].completeness.value, MissingValue)
     assert {issue.code for issue in result.issues} == {"FNZ_DEPOT_POSITION_UNRECOGNIZED", "DEPOT_TOTAL_MISSING"}
+
+
+EXEMPTION_NOTICE = "1Ihr Freistellungsauftrag in Höhe von 1.000,00 EUR ist vorgemerkt.\n1Sie haben einen verbleibenden Freistellungsbetrag in Höhe von 912,34 EUR.\n"
+
+
+def test_turnover_exemption_order_and_remaining_amount_are_a_bank_state_fnz_f1():
+    """FNZ F1: vorgemerkter Auftrag und verbleibender Betrag als Bankstand nach den Umsätzen (Stichtag = letztes Buchungsdatum)."""
+    result = parse_text(VL_TURNOVER + EXEMPTION_NOTICE, "f1.pdf")
+    assert not validate_parsed_document(result)
+    state, = result.loss_offsets
+    assert (state.tax_year, state.as_of, state.depot_number) == (2023, date(2023, 12, 1), "12345678901")
+    pot, = state.pots
+    assert (pot.pot.value, pot.before, pot.after) == ("EXEMPTION_REMAINING", MissingValue.UNKNOWN, Decimal("912.34"))
+    assert result.attributes["exemption_order_amount"] == "1.000,00"
+    evidence = {item.evidence_id: item.excerpt for item in result.evidence}
+    assert all(evidence_id in evidence for evidence_id in state.evidence_ids)
+    assert all(not tax.exemption_order_used or tax.exemption_order_used is MissingValue.UNKNOWN
+               for event in result.events for tax in event.tax_events), "kein Verbrauch je Umsatz abgeleitet"
+
+
+def test_turnover_without_or_with_partial_exemption_notice_has_no_state_fnz_f1():
+    """FNZ F1: fehlt eine der beiden Zeilen oder liegen die Buchungen in verschiedenen Jahren, kein Bankstand."""
+    assert parse_text(VL_TURNOVER, "f1-ohne.pdf").loss_offsets == ()
+    half = EXEMPTION_NOTICE.split("\n")[1] + "\n"
+    assert parse_text(VL_TURNOVER + half, "f1-halb.pdf").loss_offsets == ()
+    years = VL_TURNOVER.replace("Buchungsdatum 01.12.2023", "Buchungsdatum 02.01.2024")
+    assert parse_text(years + EXEMPTION_NOTICE, "f1-jahre.pdf").loss_offsets == ()
+
+
+ANNUAL_STATEMENT = """FNZ Bank SE
+Erträgnisaufstellung
+für den Zeitraum 01.01.2025 - 31.12.2025
+Freistellungsgründe GesamtAnlage KAP Inanspruchnahme /
+Verrechnung
+Verfügbar
+EUR
+Verlusttopf Aktien Zeile 21 0,00 0,00 0,00
+Verlusttopf Sonstige Zeile 23 5,00 5,00 0,00
+Sparerpauschbetrag Zeile 16 oder 17 1.000,00 87,66 912,34
+Ausländische Quellensteuer Zeile 41 und 42 0,00 0,00 0,00
+Erträge Anlage KAP Betrag
+Vorabpauschale 12,50
+Vorabpauschale in Depotposition 12345678901.02
+DE0008474511 - Beispielfonds ETF
+Ref. Nr. 0000000001/02012025, Buchungsdatum 02.01.2025 EUR
+Ertrag KESt SolZ KiSt VVT Ausl. QueSt Betrag
+Vorabpauschale 12,50
+Summe Bruttoertrag 12,50
+Inanspruchnahme -12,50
+Sparerpauschbetrag
+Fondsertrag in Depotposition 12345678901.02
+DE0008474511 - Beispielfonds ETF
+Ref. Nr. 0000000002/15032025, Buchungsdatum 15.03.2025 EUR
+Ertrag KESt SolZ KiSt VVT Ausl. QueSt Betrag
+Ausschüttung 75,16
+Summe Bruttoertrag 75,16
+Inanspruchnahme -75,16
+Sparerpauschbetrag
+"""
+
+
+def test_annual_statement_exemption_table_and_advance_usage_fnz_f2():
+    """FNZ F2: Tabelle „Freistellungsgründe“ (vor = Gesamt, nach = Verfügbar) und Buchungsdatum je Vorabpauschale. Die
+    Inanspruchnahme je Position bleibt unbekannt (sonst wirkte der Jahresverbrauch ohne die Ausschüttungen vollständig)."""
+    result = parse_text(ANNUAL_STATEMENT, "f2.pdf")
+    assert not validate_parsed_document(result)
+    tax = result.events[0].tax_events[0]
+    assert (tax.exemption_order_used, tax.accrual_date) == (MissingValue.UNKNOWN, date(2025, 1, 2))
+    assert tax.accrual_date_evidence_ids
+    state, = result.loss_offsets
+    assert (state.tax_year, state.as_of) == (2025, date(2025, 12, 31))
+    pots = {pot.pot.value: (pot.before, pot.after) for pot in state.pots}
+    assert pots == {"STOCK_LOSSES": (Decimal("0.00"), Decimal("0.00")), "OTHER_LOSSES": (Decimal("5.00"), Decimal("0.00")),
+                    "EXEMPTION_REMAINING": (Decimal("1000.00"), Decimal("912.34")), "FOREIGN_TAX": (Decimal("0.00"), Decimal("0.00"))}
+
+
+def test_annual_statement_inconsistent_row_is_skipped_and_reported_fnz_f2():
+    """FNZ F2: Gesamt − Inanspruchnahme ≠ Verfügbar → Zeile nicht übernommen, Hinweis."""
+    text = ANNUAL_STATEMENT.replace("1.000,00 87,66 912,34", "1.000,00 87,66 900,00")
+    result = parse_text(text, "f2-widerspruch.pdf")
+    assert "EXEMPTION_REMAINING" not in {pot.pot.value for pot in result.loss_offsets[0].pots}
+    assert [issue.code for issue in result.issues] == ["FNZ_FREISTELLUNG_TABELLE_WIDERSPRUCH"]
+
+
+TAX_CERTIFICATE = """European Bank for Financial
+Services GmbH (ebase®) - Ein
+Unternehmen der FNZ Group
+Steuerbescheinigung 2023
+ca Bescheinigung für alle Privatkonten und / oder -depots
+c Verlustbescheinigung im Sinne des §43a Abs. 3 Satz 4 EStG für alle Privatkonten und / oder -depots
+Person A
+werden
+ca für das Kalenderjahr 2023 c für den Zeitraum
+folgende Angaben bescheinigt:
+Anlage KAP der Einkommensteuererklärung
+Steuerliche Bezeichnung EUR
+Zeile 7 Höhe der Kapitalerträge 1.234,56
+nach Berücksichtigung der teilweisen Steuerfreistellungen im Sinne des § 20 Abs. 1 Nr. 6 Satz 2 EStG
+Zeile 8 davon: Gewinn aus Aktienveräußerungen im Sinne des § 20 Abs. 2 Satz 1 Nr. 1 EStG 0,00
+Zeile 22 Höhe des nicht ausgeglichenen Verlustes ohne Verlust aus der Veräußerung von Aktien 0,00
+Zeile 16 oder 17 Höhe des in Anspruch genommenen Sparer-Pauschbetrages 801,00
+Zeile 37 Kapitalertragsteuer 108,39
+Zeile 38 Solidaritätszuschlag 5,96
+Zeile 41 Summe der angerechneten ausländischen Steuer 0,00
+Zeile 42 Summe der anrechenbaren noch nicht angerechneten ausländischen Steuer 0,00
+gilt als Original
+Depot-/Konto-Nr: 12345678901
+"""
+
+
+def certificate(text=TAX_CERTIFICATE):
+    return PdfDocument("doc-fnz-steuerbescheinigung", "a" * 64, (PdfPage(1, text),), "Steuerbescheinigung.pdf")
+
+
+def test_tax_certificate_is_an_annual_statement_fnz_f3():
+    """FNZ F3: Jahressteuerbescheinigung → Jahressummen laut Bank mit Zeile der Anlage KAP und Depot-/Kontonummer;
+    keine Buchung, kein Depot, kein Ereignis."""
+    plugin = FnzFinvestoPlugin(); source = certificate()
+    detection, = plugin.detect(source)
+    assert detection.handler_id == "steuerbescheinigung"
+    result = plugin.parse(source, detection)
+    assert not validate_parsed_document(result)
+    assert (result.events, result.depots, result.issues) == ((), (), ())
+    statement, = result.annual_tax_statements
+    assert (statement.bank_id, statement.tax_year, statement.period_start, statement.period_end, statement.depot_number) == (
+        "fnz", 2023, date(2023, 1, 1), date(2023, 12, 31), "12345678901")
+    values = {value.key: (value.amount, value.form_line) for value in statement.values}
+    assert values == {"income_after_loss_offset": (Decimal("1234.56"), 7), "stock_gains_reported": (Decimal("0.00"), 8),
+                      "exemption_used": (Decimal("801.00"), 16), "capital_gains_tax": (Decimal("108.39"), 37),
+                      "solidarity_surcharge": (Decimal("5.96"), 38), "credited_foreign_tax": (Decimal("0.00"), 41)}
+    assert "church_tax" not in values, "nicht gedruckt → unbekannt, nicht 0"
+
+
+WORD_CERTIFICATE = (
+    "European Bank for Financial Services GmbH\nSteuerbescheinigung\n2025\nwerden\nfür das Kalenderjahr 2025\n"
+    "für den Zeitraum\na\nfolgende Angaben bescheinigt:\nAnlage\nKAP\nSteuerliche\nBezeichnung\nEUR\n"
+    "Zeile 7\n1.234\n,56\nHöhe\nder\nKapitalerträge\nnach\nBerücksichtigung\n"
+    "Zeile 8\n0\n,00\ndavon:\nGewinn\naus\nAktienveräußerungen\nim\nSinne\n"
+    "Zeile 19\n0\n,00\nErsatzbemessungsgrundlage\nim\nSinne\n"
+    "Zeile 16 oder 17\n801\n,00\nHöhe\ndes\nin\nAnspruch\ngenommenen\nSparer-Pauschbetrages\n"
+    "Zeile 37\n-3\n,08\nKapitalertragsteuer\n"
+    "Zeile 38\n0\n,16\nSolidaritätszuschlag\n"
+    "Zeile 40\n0\n,00\nSumme\nder\nangerechneten\nausländischen\nSteuer\n"
+    "Zeile 41\n0\n,00\nSumme\nder\nanrechenbaren\nnoch\nnicht\nangerechneten\nausländischen\nSteuer\n"
+    "Wir weisen Sie darauf hin\nZeile\n19\nder\nAnlage\nKAP\nDepot-/Konto-Nr:\n12345678901\n")
+
+
+def test_tax_certificate_word_per_line_layout_fnz_2025():
+    """0.62.0: Wort-für-Wort-Textlage (Zeile, Euro-Teil, „,Cent“ und Bezeichnung je auf eigenen Zeilen) → Jahressummen;
+    Fundstellen wörtlich aus dem Beleg; nicht gedruckte Kirchensteuer bleibt unbekannt; Fußnote „Zeile 19 der Anlage KAP“
+    ohne Betrag wird nicht gelesen."""
+    plugin = FnzFinvestoPlugin(); source = certificate(WORD_CERTIFICATE)
+    result = plugin.parse(source, plugin.detect(source)[0])
+    assert not validate_parsed_document(result)
+    assert result.issues == ()
+    statement, = result.annual_tax_statements
+    assert (statement.tax_year, statement.period_start, statement.period_end) == (2025, date(2025, 1, 1), date(2025, 12, 31))
+    values = {value.key: (value.amount, value.form_line) for value in statement.values}
+    assert values == {"income_after_loss_offset": (Decimal("1234.56"), 7), "stock_gains_reported": (Decimal("0.00"), 8),
+                      "exemption_used": (Decimal("801.00"), 16), "capital_gains_tax": (Decimal("-3.08"), 37),
+                      "solidarity_surcharge": (Decimal("0.16"), 38), "credited_foreign_tax": (Decimal("0.00"), 40)}
+    evidence = {item.evidence_id: item.excerpt for item in result.evidence}
+    tax = next(value for value in statement.values if value.key == "capital_gains_tax")
+    assert evidence[tax.evidence_ids[0]] == "Zeile 37\n-3\n,08\nKapitalertragsteuer"
+
+
+def test_tax_certificate_word_layout_with_unknown_or_repeated_rows_yields_only_a_hint():
+    """Bezeichnung doppelt (abweichende Fundstellen) → nicht übernommen; bleibt nichts, nur der Hinweis."""
+    words = ("Steuerbescheinigung 2025\nwerden\nfür das Kalenderjahr 2025\nfolgende Angaben bescheinigt:\n"
+             "Zeile 37\n3\n,08\nKapitalertragsteuer\nZeile 37\n4\n,08\nKapitalertragsteuer\n"
+             "Zeile 99\n1\n,00\nUnbekannte\nAngabe\nDepot-/Konto-Nr: 12345678901\n")
+    plugin = FnzFinvestoPlugin(); source = certificate("European Bank for Financial Services GmbH\n" + words)
+    result = plugin.parse(source, plugin.detect(source)[0])
+    assert result.annual_tax_statements == ()
+    assert [issue.code for issue in result.issues] == ["FNZ_STEUERBESCHEINIGUNG_TEXTLAGE"]
+    assert not [issue for issue in validate_parsed_document(result) if issue.severity.value == "ERROR"]

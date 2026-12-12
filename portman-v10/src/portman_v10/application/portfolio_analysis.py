@@ -44,7 +44,7 @@ def _price_currency(item: DepotHolding) -> str:
 
 
 def portfolio_weighting(holdings: DepotHoldings, asset_types: dict[str, str | None], currency: str = "EUR",
-                        slots: int = 8) -> PortfolioWeighting:
+                        slots: int = 8, account_ids: tuple[str, ...] = ()) -> PortfolioWeighting:
     items = _open(holdings)
     keys = (("asset", lambda item: item.instrument_id), ("klasse", _asset_class(asset_types)),
             ("depot", lambda item: item.account_id), ("waehrung", _price_currency))
@@ -59,7 +59,8 @@ def portfolio_weighting(holdings: DepotHoldings, asset_types: dict[str, str | No
             sum((entry.ratio for entry in rest), ZERO) if rest else None, len(rest),
             sum(entry.calculated_count for entry in weights.entries), weights.unvalued_instrument_ids))
     classes = {asset_types.get(item.instrument_id) or UNKNOWN_CLASS for item in items}
-    return PortfolioWeighting(holdings.as_of, currency, holdings.data_revision, tuple(dimensions), len(classes))
+    return PortfolioWeighting(holdings.as_of, currency, holdings.data_revision, tuple(dimensions), len(classes),
+                              tuple(sorted(account_ids)))
 
 
 def performance_map(holdings: DepotHoldings, asset_types: dict[str, str | None], currency: str = "EUR") -> PerformanceMap:

@@ -37,6 +37,12 @@ def validate_parsed_document(result: ParsedDocument) -> tuple[Issue, ...]:
             evidence_issues(f"{owner} pot {state.pot.value}", None, state.evidence_ids)
         for tax in statement.taxes:
             evidence_issues(f"{owner} tax {tax.kind}/{tax.holder}", None, tax.evidence_ids)
+    # B6: Jahressummen – jede Angabe mit Fundstelle aus diesem Beleg.
+    for statement in getattr(result, "annual_tax_statements", ()):
+        owner = f"Annual tax statement {statement.statement_id}"
+        evidence_issues(owner, None, statement.evidence_ids)
+        for value in statement.values:
+            evidence_issues(f"{owner} value {value.key}", None, value.evidence_ids)
     # 4.68: Kostenausweis – jede Angabe mit Fundstelle aus diesem Beleg.
     for report in result.cost_reports:
         owner = f"Cost report {report.report_id}"
@@ -94,6 +100,11 @@ def validate_parsed_document(result: ParsedDocument) -> tuple[Issue, ...]:
                             tax.exemption_order_used_evidence_ids)
             evidence_issues(f"Tax event {tax.tax_event_id} creditable foreign tax", event.event_id,
                             getattr(tax, "creditable_foreign_tax_evidence_ids", ()))
+            for field_name in ("assessment_basis", "taxable_amount", "fund_type", "capital_repayment"):
+                evidence_issues(f"Tax event {tax.tax_event_id} {field_name.replace('_', ' ')}", event.event_id,
+                                getattr(tax, f"{field_name}_evidence_ids", ()))
+            for row in getattr(tax, "advance_rows", ()):
+                evidence_issues(f"Tax event {tax.tax_event_id} advance row", event.event_id, row.evidence_ids)
         for fee in event.fee_events:
             evidence_issues(f"Fee {fee.fee_id}", event.event_id, fee.evidence_ids)
             for allocation in fee.allocations:

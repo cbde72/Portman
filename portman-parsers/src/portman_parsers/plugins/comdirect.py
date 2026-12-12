@@ -1556,6 +1556,99 @@ def _parse_legacy_finanzreport(plugin, document, detection, lines, report_date, 
  return ParsedDocument(stable_id("result",document.document_id,plugin.metadata.version),document.document_id,plugin.metadata.plugin_id,plugin.metadata.version,detection.handler_id,events=tuple(events),evidence=tuple(evidence),issues=tuple(issues),attributes={"document_number":FR_REPORT_HEADER.search(text).group(1) if FR_REPORT_HEADER.search(text) else MissingValue.NOT_FOUND,"report_date":report_date or MissingValue.NOT_FOUND,"layout_path":"legacy"},accounts=tuple(accounts),account_balances=tuple(balances),depots=tuple(depots),depot_snapshots=tuple(snapshots))
 
 
+# comdirect C1 (11. Dezember 2026): „Steuerübersicht / Steuerliche Daten“ des Finanzreports – kumulierter Bankstand des
+# Kunden zum Reportstichtag (alle Konten und Depots). Jede Zeile „Bezeichnung Betrag“ genau einmal, sonst unbekannt.
+FR_TAX_OVERVIEW=re.compile(r"Steuer(?:ü|ue)bersicht\S*[ \t]*\n(?:[ \t]*\d[ \t]*\n)?[ \t]*Steuerliche\s+Daten\s+EUR",re.I)
+FR_TAX_AMOUNT=r"([+-]?\d{1,3}(?:\.\d{3})*,\d{2})"
+FR_TAX_ROWS=(
+ ("STOCK_BALANCE",r"Gewinne/Verluste\s+(?:aus\s+)?Aktien\s+\((?:Verrechnungs)?[Ss]aldo\)"),
+ ("STOCK_LOSSES",r"Verlustverrechnungstopf\s+Aktien"),
+ ("OTHER_BALANCE",r"Gewinne/Verluste\s+Sonstige\s+\((?:Verrechnungs)?[Ss]aldo\)"),
+ ("OTHER_LOSSES",r"Verlustverrechnungstopf\s+Sonstige"),
+ ("ORDER",r"Eingereichter\s+Freibetrag"),
+ ("USED",r"In\s+Anspruch\s+genommener\s+Freibetrag"),
+ ("REMAINING",r"Verbleibender\s+Freibetrag"),
+ ("FOREIGN_TAX",r"Anrechenbare\s+ausl(?:ä|ae)ndische\s+Quellensteuer"),
+ ("CAPITAL_GAINS_TAX",r"Abgef(?:ü|ue)hrte\s+Kapitalertragsteuer"),
+ ("SOLIDARITY_SURCHARGE",r"Abgef(?:ü|ue)hrter\s+Solidarit(?:ä|ae)tszuschlag"),
+ ("CHURCH_TAX",r"Abgef(?:ü|ue)hrte\s+Kirchensteuer"),
+ ("CREDITED_FOREIGN_TAX",r"Angerechnete\s+ausl(?:ä|ae)ndische\s+Quellensteuer"),
+)
+
+
+def _tax_overview_rows(section):
+ """C1-Folge (11.12.2026): Zeilen der Steuerübersicht in Zeilenlage („Bezeichnung Betrag“), Wechsellage (Bezeichnung,
+ darunter Betrag) oder Spaltenlage (alle Bezeichnungen, dann gleich viele Beträge in derselben Reihenfolge). Bezeichnungen
+ ohne Betrag warten in Reihenfolge auf die folgenden reinen Betragszeilen. Jede Unstimmigkeit (Betrag ohne wartende
+ Bezeichnung, Bezeichnung mit Betrag oder fremde Zeile während andere warten, doppelte oder übrig bleibende Bezeichnung)
+ liefert nichts – nie geraten. Fremde Zeilen ohne wartende Bezeichnung werden übergangen."""
+ pending=[]; found=[]; seen=set()
+ for raw_line in section.splitlines():
+  line=raw_line.strip()
+  if not line or line=="EUR" or re.fullmatch(r"\d",line): continue
+  amount=re.fullmatch(FR_TAX_AMOUNT,line)
+  if amount:
+   if not pending: return ()
+   key,label=pending.pop(0)
+   found.append((key,amount.group(1),label+" "+amount.group(1))); continue
+  # Eine Fußnotenziffer klebt mitunter an der Bezeichnung („(Saldo)1 12,34“); der Betrag steht immer mit Abstand.
+  pattern=r"({label})\d?(?:[ \t]+"+FR_TAX_AMOUNT+r")?"
+  match=next(((key,re.fullmatch(pattern.replace("{label}",label),line)) for key,label in FR_TAX_ROWS
+              if re.fullmatch(pattern.replace("{label}",label),line)),None)
+  if match is None:
+   if pending: return ()
+   continue  # fremde Zeile (z. B. „nicht anzeigbar“, andere Bezeichnung) wie in der Zeilenlage übergehen
+  if match[0] in seen: return ()
+  key,hit=match; seen.add(key)
+  if hit.group(2) is None: pending.append((key,hit.group(1)))
+  elif pending: return ()
+  else: found.append((key,hit.group(2),line))
+ if pending: return ()
+ return tuple((key,None,amount,excerpt) for key,amount,excerpt in found)
+
+
+def _with_tax_overview(plugin,doc,d,result):
+ """C1: Steuerübersicht als Jahresstand laut Bank (LossOffsetStatement, Quelle TAX_NOTICE_STATE) zum Reportstichtag;
+ nur angezeigt und als „Verfügbar laut Bank“ verwendet, nie summiert. Freibetrag nur, wenn eingereicht − in Anspruch
+ genommen = verbleibend; sonst Hinweis und kein Freibetragsstand."""
+ report_date=result.attributes.get("report_date") if result.attributes else None
+ if not isinstance(report_date,str): return result
+ page=next((p for p in doc.pages if FR_TAX_OVERVIEW.search(p.text)),None)
+ if page is None: return result
+ start=FR_TAX_OVERVIEW.search(page.text).end()
+ stop=re.search(r"(?m)^\s*\d?\s*Dies(?:es)?\s+ist\s+keine\s+Steuerbescheinigung",page.text[start:])
+ section=page.text[start:start+stop.start()] if stop else page.text[start:start+1500]
+ evidence=list(result.evidence); issues=list(result.issues)
+ def ev(field,excerpt):
+  eid=stable_id("evidence",doc.document_id,page.number,field,excerpt,"tax-overview")
+  if not any(item.evidence_id==eid for item in evidence):
+   evidence.append(Evidence(eid,doc.document_id,page.number,field,excerpt,f"page:{page.number}",doc.source_hash,plugin.metadata.plugin_id,d.handler_id,plugin.metadata.version))
+  return eid
+ rows={}
+ for key,label,amount,excerpt in _tax_overview_rows(section):
+  rows[key]=(Decimal(amount.replace("+","").replace(".","").replace(",",".")),ev("tax_overview",excerpt))
+ if not rows: return result
+ as_of=datetime.strptime(report_date,"%d.%m.%Y").date()
+ pots=[]
+ for key,pot in (("STOCK_BALANCE",LossOffsetPot.STOCK_BALANCE),("STOCK_LOSSES",LossOffsetPot.STOCK_LOSSES),("OTHER_BALANCE",LossOffsetPot.OTHER_BALANCE),
+                 ("OTHER_LOSSES",LossOffsetPot.OTHER_LOSSES),("FOREIGN_TAX",LossOffsetPot.FOREIGN_TAX),("CREDITED_FOREIGN_TAX",LossOffsetPot.CREDITED_FOREIGN_TAX)):
+  if key in rows: pots.append(LossOffsetPotState(pot,MissingValue.UNKNOWN,rows[key][0],(rows[key][1],)))
+ if all(key in rows for key in ("ORDER","USED","REMAINING")):
+  if rows["ORDER"][0]-rows["USED"][0]==rows["REMAINING"][0]:
+   pots.append(LossOffsetPotState(LossOffsetPot.EXEMPTION_REMAINING,rows["ORDER"][0],rows["REMAINING"][0],tuple(rows[k][1] for k in ("ORDER","USED","REMAINING"))))
+  else:
+   issues.append(Issue(stable_id("issue",doc.document_id,"tax-overview-exemption"),"COMDIRECT_STEUERUEBERSICHT_FREIBETRAG",IssueSeverity.WARNING,
+                       "Steuerübersicht: eingereichter − in Anspruch genommener ≠ verbleibender Freibetrag; Freibetragsstand nicht übernommen.",
+                       evidence_id=rows["REMAINING"][1],nature=IssueNature.MISSING_INFORMATION))
+ taxes=tuple(LossOffsetTax(key,0,MissingValue.UNKNOWN,MissingValue.UNKNOWN,rows[key][0],MissingValue.UNKNOWN,(rows[key][1],))
+             for key in ("CAPITAL_GAINS_TAX","SOLIDARITY_SURCHARGE","CHURCH_TAX") if key in rows)
+ depot_numbers={depot.depot_number.value for depot in result.depots if isinstance(getattr(depot.depot_number,"value",None),str)}
+ statement=LossOffsetStatement(stable_id("loss-offset","comdirect-tax-overview",doc.document_id),doc.document_id,"comdirect",LossOffsetSource.TAX_NOTICE_STATE,
+                               as_of.year,as_of,depot_number=depot_numbers.pop() if len(depot_numbers)==1 else MissingValue.UNKNOWN,
+                               pots=tuple(pots),taxes=taxes,evidence_ids=tuple(dict.fromkeys(eid for _value,eid in rows.values())))
+ return replace(result,evidence=tuple(evidence),issues=tuple(issues),loss_offsets=(*result.loss_offsets,statement))
+
+
 class ComdirectFinanzreportPlugin(ComdirectPlugin):
  metadata=next(x for x in APPROVED_PLUGINS if x.plugin_id=="comdirect.finanzreport")
  def detect(self,doc):
@@ -1564,6 +1657,8 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
   return (Detection(self.metadata.plugin_id,self.metadata.version,"finanzreport","comdirect Finanzreport",Decimal("0.99"),"Finanzreport header recognized"),) if re.search("comdirect",doc.text,re.I) and re.search(r"Finanzreport\s+Nr",doc.text,re.I) else ()
  def parse(self,doc,d):
   if d.handler_id==comdirect_depot_csv.HANDLER: return comdirect_depot_csv.parse(doc,self.metadata)
+  return _with_tax_overview(self,doc,d,self._parse_report(doc,d))
+ def _parse_report(self,doc,d):
   text=doc.text; ev,fv,evidence=evidence_recorder(doc,self.metadata.plugin_id,d.handler_id,self.metadata.version)
   deferred_evidence=[]
   header=re.search(r"Finanzreport\s+Nr\.?\s*(\S*)",text,re.I); ev("document_type",header)

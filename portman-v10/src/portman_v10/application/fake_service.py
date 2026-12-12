@@ -604,10 +604,11 @@ class FakeService:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Eröffnungsinstrument nicht gefunden")
         if value.opening_id in self.openings:
             raise ApplicationError(ErrorCode.POSSIBLE_DUPLICATE, "Eröffnungs-ID existiert bereits")
-        basis = "not_applicable" if money else "known" if value.acquisition_cost is not None else "unknown"
+        has_quantity = value.quantity is not None and compare_decimal_text(value.quantity.text, "0") > 0
+        basis = "not_applicable" if money or not has_quantity else "known" if value.acquisition_cost is not None else "unknown"
         saved = OpeningBalance(
             value.opening_id, f"opening-event-{value.opening_id}", f"opening-position-{value.opening_id}",
-            f"opening-lot-{value.opening_id}" if not money else None, value.account_id, value.effective_date,
+            f"opening-lot-{value.opening_id}" if not money and has_quantity else None, value.account_id, value.effective_date,
             value.amount, value.quantity, value.currency, value.instrument_id, basis, value.acquired_on,
             value.acquisition_cost, value.cost_currency, value.note,
         )
@@ -1212,6 +1213,9 @@ class FakeService:
     def list_loss_offsets(self, tax_year: int):
         return ()
 
+    def list_annual_tax_statements(self, tax_year: int, tax_subject_id: str | None = None):
+        return ()
+
     def list_cost_reports(self, depot_account_id: str | None = None, instrument_id: str | None = None):
         return ()
 
@@ -1245,6 +1249,9 @@ class FakeService:
         return tax_analysis(overview, summaries, self.get_tax_by_instrument(tax_year, tax_subject_id))
     def list_manual_trade_amounts(self):
         return tuple(sorted(getattr(self, "manual_trade_amounts", {}).values(), key=lambda item: item.event_id))
+
+    def list_printed_trade_amounts(self):
+        return tuple(sorted(getattr(self, "printed_trade_amounts", {}).values(), key=lambda item: item.event_id))
 
     def _manual_trade_write(self, event_id, state, operation):
         from portman_v10.application.contracts import ManualTradeAmount
@@ -1478,7 +1485,8 @@ class FakeService:
         raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kauf ist nicht mehr offen")
 
     def get_depot_holdings(self, as_of: date, account_ids: tuple[str, ...] = (), *, include_history: bool = True,
-                           include_closed: bool = True, include_combined: bool = False):
+                           include_closed: bool = True, include_combined: bool = False, include_costs: bool = True,
+                           include_evidence: bool = True):
         from portman_v10.application.contracts import DepotHolding, DepotHoldings
         from portman_v10.domain.rational import RationalAmount
         holdings = (DepotHolding("demo-depot", "demo-fund", as_of, None, None,
@@ -1701,22 +1709,29 @@ class FakeService:
         """Gewichtung der offenen Positionen je Wertpapier, Anlageklasse, Depot und Kurswährung (Reiter Gewichtung)."""
         from portman_v10.application.portfolio_analysis import asset_types, portfolio_weighting
 
-        holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False)
-        return portfolio_weighting(holdings, asset_types(self.list_instruments), currency, slots)
+        holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False,
+                                           include_costs=False, include_evidence=False)
+        return portfolio_weighting(holdings, asset_types(self.list_instruments), currency, slots, tuple(account_ids))
 
     def get_performance_map(self, as_of, account_ids=(), currency="EUR"):
         """Performance Map: Kurswert und Tagesveränderung je Wertpapier, gruppiert nach Anlageklasse."""
         from portman_v10.application.portfolio_analysis import asset_types, performance_map
 
-        holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False)
+        holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False,
+                                           include_costs=False, include_evidence=False)
         return performance_map(holdings, asset_types(self.list_instruments), currency)
 
-    def get_dashboard_returns(self, as_of, account_ids=(), currency="EUR", progress=None):
+    def get_dashboard_returns(self, as_of, account_ids=(), currency="EUR", progress=None, weighting=None):
         """Dashboard: Kapital, Wertzuwachs-Quote, kumulierte Rendite und Brücke seit dem ersten Kapitalmonat."""
         from portman_v10.application.portfolio_analysis import dashboard_returns
 
         returns = self.get_period_returns(as_of, tuple(account_ids), currency, progress)
-        total = self.get_portfolio_weighting(as_of, account_ids, currency).dimensions[0].total
+        scope = tuple(sorted(account_ids))
+        if (weighting is not None and weighting.as_of == as_of and weighting.currency == currency
+                and weighting.data_revision == returns.data_revision and weighting.account_ids == scope):
+            total = weighting.dimensions[0].total
+        else:
+            total = self.get_portfolio_weighting(as_of, account_ids, currency).dimensions[0].total
         return dashboard_returns(returns, total, lambda date_from: self.get_performance_bridge(
             date_from, as_of, returns.account_ids, currency).categories)
 
@@ -1770,6 +1785,17 @@ class FakeService:
         confirmations = getattr(self, "income_tax_confirmations", {})
         income = summary.kind in {"dividend", "interest"}
         return IncomeTaxStatus(event_id, income, False, event_id in confirmations, confirmations.get(event_id), self.data_revision)
+
+    def list_income_tax_candidates(self, year: int, account_ids: tuple[str, ...] = ()):
+        from portman_v10.application.contracts import IncomeTaxCandidate
+        confirmations = getattr(self, "income_tax_confirmations", {})
+        return tuple(IncomeTaxCandidate(item.event_id, item.booking_date,
+                                        RationalAmount.from_decimal(item.amount.text) if item.amount is not None else None,
+                                        item.currency, item.instrument_ids[0] if item.instrument_ids else None,
+                                        item.account_ids[0] if item.account_ids else None, item.event_id in confirmations)
+                     for item in sorted(self.transactions.values(), key=lambda value: (value.booking_date, value.event_id))
+                     if item.kind in {"dividend", "interest"} and item.booking_date.year == year
+                     and (not account_ids or set(account_ids) & set(item.account_ids)))
 
     def set_income_tax_confirmation(self, event_id: str, confirmed: bool, expected_data_revision: int):
         status = self.get_income_tax_status(event_id)
