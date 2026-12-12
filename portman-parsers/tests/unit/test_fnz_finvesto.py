@@ -875,12 +875,45 @@ def test_tax_certificate_is_an_annual_statement_fnz_f3():
     assert "church_tax" not in values, "nicht gedruckt → unbekannt, nicht 0"
 
 
-def test_tax_certificate_word_per_line_layout_yields_no_values_fnz_f3():
-    """FNZ F3: Wort-für-Wort-Textlage (Zeile, Betrag und Bezeichnung getrennt) → keine Jahressummen, nur Hinweis."""
-    words = ("European Bank for Financial Services GmbH\nSteuerbescheinigung 2025\nwerden\nfür das Kalenderjahr 2025\n"
-             "für den Zeitraum\na\nfolgende Angaben bescheinigt:\nZeile 7\n12\n,34\nHöhe\nder\nKapitalerträge\n"
-             "Zeile 37\n3\n,08\nKapitalertragsteuer\nDepot-/Konto-Nr: 12345678901\n")
-    plugin = FnzFinvestoPlugin(); source = certificate(words)
+WORD_CERTIFICATE = (
+    "European Bank for Financial Services GmbH\nSteuerbescheinigung\n2025\nwerden\nfür das Kalenderjahr 2025\n"
+    "für den Zeitraum\na\nfolgende Angaben bescheinigt:\nAnlage\nKAP\nSteuerliche\nBezeichnung\nEUR\n"
+    "Zeile 7\n1.234\n,56\nHöhe\nder\nKapitalerträge\nnach\nBerücksichtigung\n"
+    "Zeile 8\n0\n,00\ndavon:\nGewinn\naus\nAktienveräußerungen\nim\nSinne\n"
+    "Zeile 19\n0\n,00\nErsatzbemessungsgrundlage\nim\nSinne\n"
+    "Zeile 16 oder 17\n801\n,00\nHöhe\ndes\nin\nAnspruch\ngenommenen\nSparer-Pauschbetrages\n"
+    "Zeile 37\n-3\n,08\nKapitalertragsteuer\n"
+    "Zeile 38\n0\n,16\nSolidaritätszuschlag\n"
+    "Zeile 40\n0\n,00\nSumme\nder\nangerechneten\nausländischen\nSteuer\n"
+    "Zeile 41\n0\n,00\nSumme\nder\nanrechenbaren\nnoch\nnicht\nangerechneten\nausländischen\nSteuer\n"
+    "Wir weisen Sie darauf hin\nZeile\n19\nder\nAnlage\nKAP\nDepot-/Konto-Nr:\n12345678901\n")
+
+
+def test_tax_certificate_word_per_line_layout_fnz_2025():
+    """0.62.0: Wort-für-Wort-Textlage (Zeile, Euro-Teil, „,Cent“ und Bezeichnung je auf eigenen Zeilen) → Jahressummen;
+    Fundstellen wörtlich aus dem Beleg; nicht gedruckte Kirchensteuer bleibt unbekannt; Fußnote „Zeile 19 der Anlage KAP“
+    ohne Betrag wird nicht gelesen."""
+    plugin = FnzFinvestoPlugin(); source = certificate(WORD_CERTIFICATE)
+    result = plugin.parse(source, plugin.detect(source)[0])
+    assert not validate_parsed_document(result)
+    assert result.issues == ()
+    statement, = result.annual_tax_statements
+    assert (statement.tax_year, statement.period_start, statement.period_end) == (2025, date(2025, 1, 1), date(2025, 12, 31))
+    values = {value.key: (value.amount, value.form_line) for value in statement.values}
+    assert values == {"income_after_loss_offset": (Decimal("1234.56"), 7), "stock_gains_reported": (Decimal("0.00"), 8),
+                      "exemption_used": (Decimal("801.00"), 16), "capital_gains_tax": (Decimal("-3.08"), 37),
+                      "solidarity_surcharge": (Decimal("0.16"), 38), "credited_foreign_tax": (Decimal("0.00"), 40)}
+    evidence = {item.evidence_id: item.excerpt for item in result.evidence}
+    tax = next(value for value in statement.values if value.key == "capital_gains_tax")
+    assert evidence[tax.evidence_ids[0]] == "Zeile 37\n-3\n,08\nKapitalertragsteuer"
+
+
+def test_tax_certificate_word_layout_with_unknown_or_repeated_rows_yields_only_a_hint():
+    """Bezeichnung doppelt (abweichende Fundstellen) → nicht übernommen; bleibt nichts, nur der Hinweis."""
+    words = ("Steuerbescheinigung 2025\nwerden\nfür das Kalenderjahr 2025\nfolgende Angaben bescheinigt:\n"
+             "Zeile 37\n3\n,08\nKapitalertragsteuer\nZeile 37\n4\n,08\nKapitalertragsteuer\n"
+             "Zeile 99\n1\n,00\nUnbekannte\nAngabe\nDepot-/Konto-Nr: 12345678901\n")
+    plugin = FnzFinvestoPlugin(); source = certificate("European Bank for Financial Services GmbH\n" + words)
     result = plugin.parse(source, plugin.detect(source)[0])
     assert result.annual_tax_statements == ()
     assert [issue.code for issue in result.issues] == ["FNZ_STEUERBESCHEINIGUNG_TEXTLAGE"]

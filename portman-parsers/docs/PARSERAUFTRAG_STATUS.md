@@ -749,6 +749,13 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
 - **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
 
+## Parser 0.62.0 – FNZ-Steuerbescheinigung in Wort-für-Wort-Textlage (12. Dezember 2026, F3-Folge)
+
+- Handler `fnz.finvesto` / `steuerbescheinigung`: Liefert die Zeilenlage („Zeile n Bezeichnung … Betrag“) nichts, wird die Wort-für-Wort-Textlage gelesen: „Zeile n [oder m]“, darunter Euro-Teil und „,Cent“ je auf eigener Zeile, danach die Bezeichnung bis zur nächsten „Zeile“. Übernommen wird eine Angabe nur, wenn die zusammengefasste Bezeichnung mit einer bekannten Bezeichnung beginnt und genau einmal vorkommt; Fundstelle wörtlich aus dem Beleg. Bleibt nichts, weiter nur der Hinweis `FNZ_STEUERBESCHEINIGUNG_TEXTLAGE`.
+- **Korpus (lesend):** Bescheinigung 2025 liefert jetzt sechs Jahreswerte ohne Hinweis und Validierungsfehler; die Bescheinigung 2024 (Zeilenlage) unverändert. Auf einer Profilkopie übernommen: KapESt und Soli 2025 laut Bank gleich Portman.
+- **Prüfung:** `tests/unit/test_fnz_finvesto.py` (Wortlage mit Werten, Fußnote ohne Betrag, negativer Betrag; doppelte Bezeichnung → nur Hinweis). Parsersuite bestanden (außer Versionsabgleich gegen das installierte Paket in fremder Umgebung).
+- **Paket:** 0.62.0, Schema 1.29.0 (unverändert).
+
 ## Parser 0.61.0 – Baader: Vorgangs-Nr. der Dividendenabrechnung (12. Dezember 2026, Schema 1.29.0)
 
 - Neues optionales Ereignisfeld `order_reference` (+ Fundstelle): zweite Vorgangskennung neben `bank_reference`, roh wie gedruckt. Ältere Nutzlasten werden mit „unbekannt“ ergänzt.

@@ -130,6 +130,12 @@ FNZ_CERTIFICATE_LINES = (
     ("church_tax", r"Kirchensteuer", "Kirchensteuer"),
     ("credited_foreign_tax", r"Summe\s+der\s+angerechneten\s+ausländischen\s+Steuer", "Summe der angerechneten ausländischen Steuer"),
 )
+# Parser 0.62.0 (12. Dezember 2026): Wort-für-Wort-Textlage der Bescheinigung 2025 – „Zeile n [oder m]“, Euro-Teil und
+# „,Cent“ je auf eigener Zeile, danach die Bezeichnung Wort für Wort bis zur nächsten „Zeile“.
+FNZ_CERTIFICATE_WORD_ROW = re.compile(
+    r"(?m)^[ \t]*Zeile[ \t]+(?P<line>\d+)(?:[ \t]+oder[ \t]+\d+)?[ \t]*\n[ \t]*(?P<euro>-?\d{1,3}(?:\.\d{3})*)[ \t]*\n"
+    r"[ \t]*(?P<cent>,\d{2})[ \t]*$")
+FNZ_CERTIFICATE_NEXT_ROW = re.compile(r"(?m)^[ \t]*Zeile\b")
 FNZ_CERTIFICATE_PERIOD = re.compile(r"Zeitraum\s+(?:vom\s+)?(?P<start>" + DATE + r")\s*(?:-|bis)\s*(?P<end>" + DATE + r")", re.I)
 
 
@@ -269,7 +275,8 @@ class FnzFinvestoPlugin:
 
     def _annual_certificate(self, document, detection, ev, evidence):
         """FNZ F3: Jahressteuerbescheinigung als Jahressummen laut Bank (nur angezeigt und abgeglichen, nie gebucht).
-        Werte nur aus Zeilen „Zeile n Bezeichnung … Betrag“; die Wort-für-Wort-Textlage liefert nichts (Hinweis)."""
+        Werte aus Zeilen „Zeile n Bezeichnung … Betrag“, sonst aus der Wort-für-Wort-Textlage (0.62.0); bleibt beides leer,
+        nur ein Hinweis."""
         text = document.text
         header = FNZ_CERTIFICATE.search(text)
         year = int(header.group("year"))
@@ -289,6 +296,8 @@ class FnzFinvestoPlugin:
             amount = _number(row.group("amount").lstrip("-"))
             values.append(AnnualTaxValue(key, -amount if row.group("amount").startswith("-") else amount,
                                          label_text, int(row.group("line")), (row_ev,)))
+        if not values:
+            values = self._annual_certificate_words(block, header.end(), ev)
         issues = []
         statements = ()
         # Angekreuzter Teilzeitraum (Daten hinter „für den Zeitraum“) statt Kalenderjahr; ohne Daten das Kalenderjahr.
@@ -311,6 +320,31 @@ class FnzFinvestoPlugin:
                               document.document_id, self.metadata.plugin_id, self.metadata.version,
                               detection.handler_id, evidence=tuple(evidence), issues=tuple(issues),
                               annual_tax_statements=statements)
+
+    @staticmethod
+    def _annual_certificate_words(block, offset, ev):
+        """Wort-für-Wort-Textlage: Betrag = Euro-Teil + Cent-Zeile direkt unter „Zeile n“; die Bezeichnung (Leerraum
+        zusammengefasst) muss mit der bekannten Bezeichnung beginnen. Jede Bezeichnung genau einmal, sonst unbekannt."""
+        rows = list(FNZ_CERTIFICATE_WORD_ROW.finditer(block))
+        found: dict[str, list] = {}
+        for row in rows:
+            following = FNZ_CERTIFICATE_NEXT_ROW.search(block, row.end())
+            end = following.start() if following else len(block)
+            label = " ".join(block[row.end():end].split())
+            for key, pattern, label_text in FNZ_CERTIFICATE_LINES:
+                if re.match(pattern + r"\b", label):
+                    found.setdefault(key, []).append((row, label_text, block[row.start():end].strip()[:400]))
+        values = []
+        for key, _pattern, _label_text in FNZ_CERTIFICATE_LINES:
+            if len(found.get(key, ())) != 1:
+                continue
+            row, label_text, excerpt = found[key][0]  # Fundstelle wörtlich wie im Beleg
+            raw = row.group("euro") + row.group("cent")
+            row_ev = ev("annual_" + key, excerpt, offset + row.start())
+            amount = _number(raw.lstrip("-"))
+            values.append(AnnualTaxValue(key, -amount if raw.startswith("-") else amount, label_text, int(row.group("line")),
+                                         (row_ev,)))
+        return values
 
     def _advance_tax_certificate(self, document, detection, ev, field, evidence):
         text = document.text
