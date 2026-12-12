@@ -29,12 +29,14 @@ from portman_v10.application.contracts import (
     PortfolioReturns,
 )
 from portman_v10.infrastructure.cash_movement_types import cash_types_by_event
+from portman_v10.infrastructure.manual_amounts import unique_printed_settlement
 from portman_v10.domain.performance import (EventFacts, PeriodFifo, ZERO, classify_event, income_tax_documented, income_type,
                                             total_capital_gain)
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue
 
 _SALE_HANDLERS = ("einloesung", "einloesung_steuer", "wertpapierverkauf", "verkauf_investmentfonds_steuer")
+_NET_REPORT_PLUGIN = "user.deka-quartalsbericht"  # Prüfbefund 2: Bericht nennt nur den wiederangelegten Nettobetrag
 _PRICE_RANK = {"market": 0, "report": 1, "report_value": 2, "trade": 3}
 _CHUNK = 500
 _SAMPLE = 20
@@ -384,6 +386,7 @@ class _Builder:
         self.quantityless: dict[tuple[str | None, str], list[date]] = {}
         self.movement_types: dict[str, frozenset[str]] = {}
         self.tax_confirmed: set[str] = set()
+        self.net_reports: set[str] = set()
         self.date_from = date_from
         self.date_to = date_to
         self.perimeter = perimeter
@@ -553,6 +556,12 @@ class _Builder:
         self.movement_types = cash_types_by_event(self.c, event_ids)
         self.tax_confirmed = {row[0] for row in _rows_for(
             self.c, "SELECT event_id FROM income_tax_confirmations WHERE event_id IN ({marks})", event_ids)}
+        # Prüfbefund 2: Vorgänge, deren Belege ausschließlich Deka-Quartalsberichte sind (nur Nettobetrag gedruckt).
+        self.net_reports = {row[0] for row in _rows_for(
+            self.c, "SELECT ed.event_id FROM event_documents ed LEFT JOIN import_job_documents jd ON jd.document_id=ed.document_id "
+                    "WHERE ed.event_id IN ({marks}) GROUP BY ed.event_id "
+                    f"HAVING SUM(jd.plugin_id='{_NET_REPORT_PLUGIN}')>0 AND SUM(COALESCE(jd.plugin_id,'')<>'{_NET_REPORT_PLUGIN}')=0",
+            event_ids)}
         ordered = sorted(event_ids, key=lambda event_id: (events[event_id]["booking_date"], event_id))
         return ordered, events, positions, components, attributions, classifications, sale_documents, reversals
 
@@ -576,14 +585,10 @@ class _Builder:
         manual = self.manual_amounts.get(event_id)
         if manual is not None:
             return self.rates.convert(_rational(manual[0]), manual[1], self.currency, day)
-        printed = {(_rational(row["amount_decimal"]), row["currency"]) for row in event_components
-                   if row["component_type"] == "trade_value" and row["component_subtype"] == "settlement_amount"
-                   and row["amount_decimal"] is not None and row["currency"]}
-        if len(printed) != 1:
+        printed = unique_printed_settlement(event_components)
+        if printed is None:
             return None
-        amount, currency = next(iter(printed))
-        amount = amount if ZERO < amount else ZERO - amount
-        return self.rates.convert(amount, currency, self.currency, day)
+        return self.rates.convert(_rational(printed[0]), printed[1], self.currency, day)
 
     def _facts(self, event_id, event, rows, event_components, event_attributions, classifications, sale_documents, reversals):
         cash_all = [row for row in rows if row["currency"] is not None]
@@ -600,6 +605,7 @@ class _Builder:
             has_income_detail=any(row["component_type"] == "other" for row in event_components),
             classification=classifications.get(event_id),
             movement_types=self.movement_types.get(event_id, frozenset()),
+            net_report_only=event_id in self.net_reports,
         )
 
     def _process_events(self):
@@ -607,7 +613,7 @@ class _Builder:
             (ordered, events, positions, components, attributions, classifications,
              sale_documents, reversals) = self._load_events(self.preloaded_event_ids)
         else:
-            (bundle, movement_types, tax_confirmed) = self.preloaded_event_bundle
+            (bundle, movement_types, tax_confirmed, net_reports) = self.preloaded_event_bundle
             month_ids = set(self.preloaded_event_ids or ())
             all_ordered, all_events, all_positions, all_components, all_attributions, all_classifications, all_sales, all_reversals = bundle
             ordered = [event_id for event_id in all_ordered if event_id in month_ids]
@@ -622,6 +628,7 @@ class _Builder:
             self.movement_types = {event_id: movement_types[event_id] for event_id in ordered
                                    if event_id in movement_types}
             self.tax_confirmed = tax_confirmed & month_ids
+            self.net_reports = net_reports & month_ids
         for event_id in ordered:
             event = events[event_id]
             rows = positions.get(event_id, [])
@@ -650,11 +657,12 @@ class _Builder:
             elif not cash_all and category == "income" and stock_in:
                 # 12.12.2026: Ausschüttung mit Wiederanlage ohne Geldbuchung (Deka, FNZ): Ertrag = gedruckter Betrag,
                 # die neuen Anteile sind ein Kauf in dieser Höhe (sonst erschienen sie als Kursgewinn).
-                bought = {row["instrument_id"] for row in stock_in if ZERO < _rational(row["quantity_decimal"])}
+                # Prüfbefund 1 (12.12.2026): ohne eindeutigen Betrag (widersprüchlich, kein Kurs, mehrere Wertpapiere)
+                # bleiben Ertrag und Kauf unbekannt – nicht 0, sonst stünde die Wiederanlage still im Kursgewinn.
+                bought = tuple(sorted({row["instrument_id"] for row in stock_in if ZERO < _rational(row["quantity_decimal"])}))
                 substitute = self._cashless_amount(event_id, event_components, cash_day) if len(bought) == 1 else None
-                if substitute is not None:
-                    a_all = substitute
-                    reinvested = (next(iter(bought)), substitute)
+                a_all = substitute
+                reinvested = (bought, substitute) if bought else None
             if event["kind"] == "opening_balance" and (cash_in or stock_in):
                 self.notes.add("opening_in_period", event_id)
             for row in () if self.payments_only else cash_in:
@@ -769,12 +777,17 @@ class _Builder:
         if residual != ZERO:
             self._neutral(cash_key if cash_key[1] else key, residual, event_id)
 
-    def _reinvest(self, event_id, stock_in, instrument, amount):
-        """Wiederanlage: Kauf der neuen Anteile in Höhe des Ertrags (kein Geldfluss über ein Konto im Umfang)."""
-        quantity = sum((_rational(row["quantity_decimal"]) for row in stock_in if row["instrument_id"] == instrument), ZERO)
-        day = min(date.fromisoformat(row["effective_date"]) for row in stock_in if row["instrument_id"] == instrument)
-        self._flow(instrument, amount)
-        self.fifo_ops.append((day, event_id, "buy", instrument, quantity, amount))
+    def _reinvest(self, event_id, stock_in, instruments, amount):
+        """Wiederanlage: Kauf der neuen Anteile in Höhe des Ertrags (kein Geldfluss über ein Konto im Umfang).
+        amount None (Betrag unbekannt) → Fluss und Posten unbekannt."""
+        for instrument in instruments:
+            quantity = sum((_rational(row["quantity_decimal"]) for row in stock_in if row["instrument_id"] == instrument), ZERO)
+            day = min(date.fromisoformat(row["effective_date"]) for row in stock_in if row["instrument_id"] == instrument)
+            self._flow(instrument, amount)
+            if amount is None:
+                self.fifo_ops.append((day, event_id, "unknown", instrument, None, None))
+            else:
+                self.fifo_ops.append((day, event_id, "buy", instrument, quantity, amount))
 
     def _stock_movement(self, event_id, stock_in):
         quantities: dict[str, tuple[RationalAmount, date]] = {}
@@ -1013,6 +1026,10 @@ def list_income_tax_candidates(store, year: int, account_ids: tuple[str, ...] = 
             currencies = {row["currency"] for row in cash}
             amount = (sum((_rational(row["amount_decimal"]) for row in cash), ZERO)
                       if cash and len(currencies) == 1 and all(row["amount_decimal"] is not None for row in cash) else None)
+            printed = None if cash else unique_printed_settlement(components.get(event_id, []))
+            if printed is not None:
+                # Prüfbefund 6: Ertrag ohne Geldbuchung (Wiederanlage) – Betrag laut Beleg wie in Kapital/Rendite.
+                amount, currencies = _rational(printed[0]), {printed[1]}
             instruments = {instrument for _depot, instrument in attributions.get(event_id, set()) if instrument}
             result.append(IncomeTaxCandidate(
                 event_id, date.fromisoformat(events[event_id]["booking_date"]), amount,
@@ -1461,7 +1478,7 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
                     loader = _Builder(store, connection, boundaries[batch_start], boundaries[batch_end],
                                       set(depot_ids), False, currency)
                     loaded = loader._load_events(batch_ids)
-                    event_bundle = (loaded, loader.movement_types, loader.tax_confirmed)
+                    event_bundle = (loaded, loader.movement_types, loader.tax_confirmed, loader.net_reports)
             for index in range(batch_start, batch_end):
                 start, end = boundaries[index], boundaries[index + 1]
                 entry = known.get((start, end))

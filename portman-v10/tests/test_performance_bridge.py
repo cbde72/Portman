@@ -354,6 +354,19 @@ class PerformanceBridgeTest(unittest.TestCase):
         self.assertEqual((amounts["earnings"], amounts["capital_gains"]), (R(140), R(300)))  # 1540 − 1100 − 140
         self.assertEqual((bridge.neutral_inflows, bridge.neutral_outflows, bridge.difference), (R(0), R(0), R(0)))
 
+    def test_reinvestment_without_unique_amount_stays_unknown(self):
+        """Prüfbefund 1: widersprüchliche gedruckte Beträge → Ertrag und Kauf unbekannt, nicht Ertrag 0 und Kursgewinn."""
+        self._report("rep-start", "2026-01-31", ((self.fund, "10", "1100", "110"),))
+        self._event("reinvest", "DIVIDEND", date(2026, 5, 1), None, "1",
+                    (("trade_value", "140", "settlement_amount"), ("trade_value", "141", "settlement_amount")), attribute=self.fund)
+        self._report("rep-end", "2026-12-31", ((self.fund, "11", "1540", "140"),))
+        bridge = build_performance_bridge(self.store, date(2026, 1, 31), date(2026, 12, 31), (self.depot.account_id,))
+        amounts = {category.category: category.amount for category in bridge.categories}
+        self.assertIsNone(amounts["earnings"])
+        self.assertIsNone(amounts["capital_gains"], "Wiederanlage darf nicht still im Kursgewinn stehen")
+        self.assertIn("amount_unknown", {note.code for note in bridge.notes})
+        self.assertNotEqual(bridge.completeness, "complete")
+
     def test_validation_and_workflow_wiring(self):
         with self.assertRaises(ApplicationError) as error:
             build_performance_bridge(self.store, date(2026, 2, 1), date(2026, 1, 1))

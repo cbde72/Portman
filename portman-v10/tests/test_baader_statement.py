@@ -367,6 +367,13 @@ class BaaderStatementTest(unittest.TestCase):
         self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "nullverkauf"))
         self.assertEqual(self._holding(date(2026, 6, 4), self.instrument), "0.999")
         self.assertEqual(self._query("SELECT count(*) FROM positions p JOIN events e USING(event_id) WHERE e.kind='SELL' AND p.currency IS NOT NULL"), [(0,)])
+        # Prüfbefund 3: gedruckter Betrag 0 ist gespeichert; Kapital/Rendite kennt den Verkauf als belegt 0, nicht unbekannt.
+        self.assertEqual(self._query("SELECT c.amount_decimal,c.currency FROM event_components c JOIN events e USING(event_id) "
+                                     "WHERE e.kind='SELL' AND c.component_subtype='settlement_amount'"), [("0", "EUR")])
+        from portman_v10.infrastructure.performance_bridge import build_performance_bridge
+        bridge = build_performance_bridge(self.store, date(2026, 1, 1), date(2026, 12, 31), (self.depot.account_id,))
+        sale_id, = self._query("SELECT event_id FROM events WHERE kind='SELL'")[0]
+        self.assertNotIn(sale_id, {event for note in bridge.notes if note.code == "amount_unknown" for event in note.event_ids})
 
 
     def test_zero_total_sale_imported_twice_is_a_duplicate_and_flag_is_required_4_61(self, _link):

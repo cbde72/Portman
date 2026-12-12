@@ -78,6 +78,14 @@ class DekaReinvestmentTests(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertEqual((lines[0].net.amount, lines[0].net.completeness), (ExactValue("10"), "complete"))
         self.assertEqual(lines[0].gross.completeness, "unknown")
+        # Prüfbefund 2: der Bericht nennt nur den Nettobetrag – Steuer unbekannt, Ertrag bestätigbar unter „Daten nachtragen“.
+        from portman_v10.infrastructure.performance_bridge import build_performance_bridge, list_income_tax_candidates
+        bridge = build_performance_bridge(self.store, date(2026, 1, 1), date(2026, 12, 31))
+        categories = {category.category: category for category in bridge.categories}
+        self.assertEqual(categories["taxes"].completeness, "unknown")
+        self.assertIn("income_tax_unknown", {note.code for note in bridge.notes})
+        self.assertEqual([(item.instrument_id, item.amount, item.currency) for item in list_income_tax_candidates(self.store, 2026)],
+                         [(self.fund.instrument_id, RationalAmount.from_decimal("10"), "EUR")], "Prüfbefund 6: Betrag laut Beleg")
 
     def test_same_reinvestment_from_later_report_links_as_second_document(self, _link):
         job, preview, _income = self._start(report("31.03.2026"))

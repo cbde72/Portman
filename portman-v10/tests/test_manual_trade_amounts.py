@@ -122,6 +122,22 @@ class ManualTradeAmountTests(unittest.TestCase):
             connection.execute("DELETE FROM events WHERE event_id='plan'")
         self.assertEqual(self.workflow.list_manual_trade_amounts(), ())
         self.assertEqual([entry[0] for entry in self.history()], ["create"])
+        # Prüfbefund 5: Rückgängig ohne Wirkung wird abgelehnt, ohne Protokolleintrag und ohne neue Datenrevision.
+        revision = self.revision()
+        with self.assertRaises(ApplicationError) as error:
+            self.workflow.undo_manual_trade_amount("plan", revision)
+        self.assertEqual(error.exception.code, ErrorCode.NOT_FOUND)
+        self.assertEqual((self.revision(), [entry[0] for entry in self.history()]), (revision, ["create"]))
+
+    def test_contradicting_printed_amounts_stay_unknown_in_trades_and_bridge(self):
+        """Prüfbefund 4: +48,5 und −48,5 gedruckt → Reiter und Kapital/Rendite einheitlich unbekannt."""
+        with self.store.transaction() as connection:
+            connection.executemany("INSERT INTO event_components(component_id,event_id,component_type,component_subtype,"
+                                   "amount_decimal,currency) VALUES(?,'plan','trade_value','settlement_amount',?,'EUR')",
+                                   (("plan-a", "48.5"), ("plan-b", "-48.5")))
+        self.assertEqual(self.workflow.list_printed_trade_amounts(), ())
+        row = next(item for item in self.workflow.get_trade_analysis(2025).trades if item.event_id == "plan")
+        self.assertEqual((row.volume, row.printed), (None, False))
 
     def test_web_dialog_save_and_undo(self):
         client = create_app(self.workflow, profile="test-web").test_client()

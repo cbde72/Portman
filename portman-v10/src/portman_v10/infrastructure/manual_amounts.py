@@ -77,23 +77,38 @@ def list_manual_trade_amounts(store) -> tuple[ManualTradeAmount, ...]:
         connection.close()
 
 
+def unique_printed_settlement(rows) -> tuple[str, str] | None:
+    """Prüfbefunde 4/6 (12.12.2026): eine Regel für Trades-Reiter, Kapital/Rendite und Ertragsfenster – genau ein gedruckter
+    Abrechnungsbetrag (trade_value/settlement_amount) → (Betrag ohne Vorzeichen, Währung); widersprüchlich, auch nur im
+    Vorzeichen, oder fehlend → None (unbekannt)."""
+    values = {(canonical_decimal(row["amount_decimal"]), row["currency"]) for row in rows
+              if row["component_type"] == "trade_value" and row["component_subtype"] == "settlement_amount"
+              and row["amount_decimal"] is not None and row["currency"]}
+    if len(values) != 1:
+        return None
+    amount, currency = next(iter(values))
+    return amount.lstrip("-"), currency
+
+
 def list_printed_trade_amounts(store) -> tuple[PrintedTradeAmount, ...]:
     """12.12.2026: Käufe/Verkäufe ohne Geldbuchung mit genau einem gedruckten Abrechnungsbetrag (trade_value/
     settlement_amount); dieselbe Regel wie Kapital und Rendite (Performance-Brücke). Mehrdeutig → nicht geliefert."""
     connection = store.connect()
     try:
-        found: dict[str, set] = {}
+        found: dict[str, list] = {}
         for row in connection.execute(
-                "SELECT c.event_id,c.amount_decimal,c.currency FROM event_components c JOIN events e ON e.event_id=c.event_id "
-                "WHERE e.kind IN ('BUY','SELL','REDEMPTION') AND c.component_type='trade_value' "
-                "AND c.component_subtype='settlement_amount' AND c.amount_decimal IS NOT NULL AND c.currency IS NOT NULL "
-                "AND NOT EXISTS (SELECT 1 FROM positions p JOIN accounts a ON a.account_id=p.account_id "
-                "WHERE p.event_id=e.event_id AND a.kind='cash')"):
-            amount = canonical_decimal(row["amount_decimal"]).lstrip("-")
-            found.setdefault(row["event_id"], set()).add((amount, row["currency"]))
-        return tuple(PrintedTradeAmount(event_id, ExactValue(amount), currency)
-                     for event_id, values in sorted(found.items()) if len(values) == 1
-                     for amount, currency in values)
+                "SELECT c.event_id,c.component_type,c.component_subtype,c.amount_decimal,c.currency FROM event_components c "
+                "JOIN events e ON e.event_id=c.event_id WHERE e.kind IN ('BUY','SELL','REDEMPTION') "
+                "AND c.component_type='trade_value' AND c.component_subtype='settlement_amount' "
+                # wie die Brücke: „ohne Geldbuchung“ heißt keine Position mit Währung
+                "AND NOT EXISTS (SELECT 1 FROM positions p WHERE p.event_id=e.event_id AND p.currency IS NOT NULL)"):
+            found.setdefault(row["event_id"], []).append(row)
+        result = []
+        for event_id, rows in sorted(found.items()):
+            printed = unique_printed_settlement(rows)
+            if printed is not None:
+                result.append(PrintedTradeAmount(event_id, ExactValue(printed[0]), printed[1]))
+        return tuple(result)
     finally:
         connection.close()
 
@@ -138,6 +153,9 @@ def undo_manual_trade_amount(store, event_id: str, expected_data_revision: int) 
             _check_event(connection, event_id)
             previous = {key: previous[key] for key in ("amount", "currency", "note")}
         current = connection.execute("SELECT 1 FROM manual_trade_amounts WHERE event_id=?", (event_id,)).fetchone()
+        if previous is None and current is None:
+            # Prüfbefund 5 (12.12.2026): Eintrag schon weg (z. B. mit dem Vorgang zurückgenommen) – kein wirkungsloser Eintrag.
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Kein nachgetragener Betrag zum Rückgängigmachen")
         operation = "delete" if previous is None else ("create" if current is None else "update")
         _write(store, connection, event_id, previous, operation, {"undo_of": last["audit_id"]})
         row = connection.execute("SELECT * FROM manual_trade_amounts WHERE event_id=?", (event_id,)).fetchone()

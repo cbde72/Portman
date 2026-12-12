@@ -126,7 +126,10 @@ def _is_printed_settlement(item, component) -> bool:
     return (component.category == "trade_detail" and component.kind == "settlement_amount"
             and component.amount is not None and bool(component.currency)
             and ((item.plugin_id, item.handler_id) in _FNZ_TRANSACTION_HANDLERS
-                 or (item.plugin_id, item.handler_id, item.kind) == _DEKA_REINVESTMENT_KEY))
+                 or (item.plugin_id, item.handler_id, item.kind) == _DEKA_REINVESTMENT_KEY
+                 # Prüfbefund 3 (12.12.2026): Baader-Abrechnung mit Total 0,00 hat keine Geldposition; ohne den gedruckten
+                 # Betrag 0 wäre sie in Kapital/Rendite unbekannt statt belegt 0.
+                 or _is_zero_total_trade(item)))
 
 
 _INCOME_DOCUMENT_KEYS = frozenset({
