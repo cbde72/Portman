@@ -461,3 +461,33 @@ Insgesamt 41 Methoden in fünf Gruppen: Rendite & Risiko (10), Verluste (13), St
 - Robuster CVaR: Minimiert den höchsten empirischen Tages-CVaR aus drei chronologisch getrennten, nach Beobachtungszahl möglichst gleich großen Fenstern. Jedes Fenster besitzt eigene Schwellen- und Überschreitungsvariablen; negative CVaR-Werte bleiben zulässig. Mindestens 60 Tagesrenditen (61 Kurstage), maximal 5000. Die zurückgegebenen Gewichte werden zusätzlich gegen den empirischen höchsten Fenster-CVaR geprüft. Im Methodenvergleich werden alle Lösungen auf denselben Fenstern bewertet. Die neue Grafik konzentriert sich auf robusten und klassischen CVaR, Gleichgewichtung und gegebenenfalls Ist-Auswahl, im Einzelverfahren auf dessen Ziel. Zeiträume, Beobachtungszahlen und Umfang des schlechtesten Tagesanteils stehen über der Grafik.
 
 Die drei neuen Diagramme verwenden dasselbe Raster, denselben Kartenrahmen und Erklärungsbereich wie die bestehenden Grafiken. Lange Vergleichslisten scrollen innerhalb der Karte; die Erklärung steht darunter. Die neue Limitkurve bleibt auf schmalen Ansichten mit mindestens 640 Pixeln Diagrammbreite intern horizontal scrollbar. Modelle und Beschriftungen trennen tägliche CVaR-Prozente, jährlichen Tracking Error und Risikobeiträge. Alle Ergebnisse sind Berechnungen auf der Optimierungshistorie, keine unabhängigen Backtests, Verlustgarantien oder Kosten-/Steueroptimierung.
+
+
+### Separate Desktop-GUI zur Dokumentablage (12.12.2026)
+
+`start_dokument_sortierer.bat` startet eine unabhängige Tkinter-Oberfläche für lokale PDF-Archive. Die Anwendungsschicht `application/document_sorter.py` enthält Zuordnungsdaten, lesende Vorschau und nicht überschreibende, inhaltsgeprüfte Kopien. `infrastructure/document_classifier.py` kapselt ausschließlich die bestehende portman-parsers-Registry und PDF-Extraktion. Die Oberfläche `document_sorter_gui.py` enthält keine eigenen Bankparser oder Finanzregeln und öffnet keine Kontodatenbank. Quelle standardmäßig Desktop/history; Zielstruktur Bankdokumente/Bank/Dokumenttyp/Dokumentjahr. Originalerhalt, manuelle Korrekturen und unbekannte Zuordnungen sind Teil des Ablaufs. Bedienung und Datumsregeln stehen in `docs/DOKUMENT_SORTIERER.md`, Prüfstand separat in TASKS.
+
+
+### Wiederholte Dokumentablage (12.12.2026)
+
+Der Dokument-Sortierer verwendet den Anwendungsvertrag `CopyJournal` und den Adapter `infrastructure/document_sorter_journal.py` für abgeschlossene Kopien. Das getrennte Protokoll im Zielarchiv speichert Inhaltskennungen und relative Zielpfade, keine PDF-Texte. Beim nächsten Einlesen werden Quelle und tatsächliche Zielkopie inhaltlich geprüft und erledigte Originale vor dem Parser übersprungen. Ein lesender Archivindex berücksichtigt ältere Kopien ohne Protokoll. Unvollständige Kopien werden nicht als erledigt gespeichert; fehlende oder geänderte Ziele und Quellen bleiben bearbeitbar. Die Vorschau bleibt lesend und meldet den Überspringzähler; das echte Kontodatenbankschema bleibt unberührt.
+
+
+### Dokument-Sortierer: parallele Vorschau und reversible Ablage (12.12.2026)
+
+`inspect_many` bündelt Hash-/Journal-Prüfungen, analysiert gleiche Inhalte einmal und verwendet für größere neue Stapel bis zu vier isolierte PDF-Leseprozesse. Der Datenvertrag `DuplicateDocument` verknüpft identische Quelldateien beziehungsweise eine geprüfte Archivkopie. Bereits kopierte Originale werden ohne PDF-Neuanalyse als Duplikate angezeigt. Expliziter Duplikat-Knopf und Rechtsklick „Löschen“ verschieben nach dublikate beziehungsweise gelöscht unterhalb der Quelle; Metadatenzuordnung ist für das reine Verschieben nicht nötig. Duplikat-Verschieben verlangt eine erneut geprüfte verbleibende Kopie außerhalb beider Ablageordner. Verschiebungen überschreiben keine alten Zieldateien und berücksichtigen Dateisystemwechsel. Beide Ablageordner werden bei jedem Scan einschließlich Neustart ausgeschlossen. Es gibt keine endgültige Löschfunktion. Geänderte Quellen und ungültig gewordene Referenzen bleiben prüfpflichtig. Aktuelle Bedienung, Performancegrenzen und Erkennungsregeln stehen in DOKUMENT_SORTIERER, Prüfungen und gemessene Zeiten in TASKS.
+
+
+### Einstellungen der Dokumentablage (12.12.2026)
+
+Der eigenständige Sortierer speichert Quelle, Zielbasis und Rekursionsoption über den Anwendungsvertrag `SorterSettingsStore`. Ein JSON-Infrastrukturadapter schreibt benutzerbezogen und atomar außerhalb der Dokumentarchive. Die GUI lädt beim Start, speichert Änderungen verzögert und sichert den Zustand beim Schließen. Fehler führen zu sichtbaren Meldungen und erhalten bereits gespeicherte Werte; ein Programmstart startet keine Dateiaktion. Details und Pfad stehen in DOKUMENT_SORTIERER, Prüfungen in TASKS.
+
+
+### Aktuelle Vorschau-Regel für vorhandene Kopien (12.12.2026)
+
+Gemäß jüngster Nutzerentscheidung blendet die GUI bereits erfolgreich kopierte, weiterhin inhaltsgleiche Originale beim Einlesen vollständig aus und zählt sie nur im Status. Dies ersetzt die vorübergehende Anzeige als Archiv-Duplikate. Die Prüfung findet vor PDF-Analyse statt; neue und geänderte Inhalte bleiben sichtbar, ebenso Duplikate unter noch nicht kopierten Quellen. Die bisherigen Sicherheitsprüfungen, Einstellungen und Ausschlüsse für dublikate/gelöscht gelten weiter.
+
+
+### Kontextaktionen der Dokumentvorschau (12.12.2026)
+
+Das Rechtsklick-Menü enthält „Löschen“ für das bestehende reversible Verschieben nach gelöscht und „Zeile kopieren“ für tabulatorgetrennten Text aller Tabellenwerte in der Zwischenablage. Beide Aktionen beziehen sich auf die angeklickte Zeile, unabhängig von einer zuvor bestehenden Mehrfachauswahl. Das Kopieren der Zeile führt keine Dateiaktion aus.
