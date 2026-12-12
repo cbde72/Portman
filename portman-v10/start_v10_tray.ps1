@@ -1,0 +1,45 @@
+# Startet Portman V10 als Hintergrundanwendung (Tray-Symbol, ohne Konsole) – docs/Hintergrunddienst.md.
+# Ein zweiter Start desselben Profils öffnet nur den Browser.
+#   -Profil <Ordner>   Profilverzeichnis (Vorgabe: PORTMAN_V10_WEB_DATA bzw. data\web-test)
+#   -Port <Zahl>       Vorgabe 8765
+#   -Autostart         legt eine Verknüpfung im Autostart-Ordner an (nur auf ausdrücklichen Wunsch)
+#   -KeinAutostart     entfernt diese Verknüpfung wieder
+param(
+    [string]$Profil = $env:PORTMAN_V10_WEB_DATA,
+    [int]$Port = 8765,
+    [switch]$Autostart,
+    [switch]$KeinAutostart
+)
+$ErrorActionPreference = 'Stop'
+$pythonw = Join-Path $PSScriptRoot '.venv\Scripts\pythonw.exe'
+if (-not (Test-Path -LiteralPath $pythonw)) { throw "V10-.venv fehlt: $pythonw" }
+if (-not $Profil) { $Profil = Join-Path $PSScriptRoot 'data\web-test' }
+
+$shortcut = Join-Path ([Environment]::GetFolderPath('Startup')) 'Portman V10.lnk'
+if ($KeinAutostart) {
+    if (Test-Path -LiteralPath $shortcut) { Remove-Item -LiteralPath $shortcut; Write-Host "Autostart entfernt: $shortcut" }
+    else { Write-Host 'Kein Autostart eingetragen.' }
+    return
+}
+if ($Autostart) {
+    $shell = New-Object -ComObject WScript.Shell
+    $link = $shell.CreateShortcut($shortcut)
+    $link.TargetPath = (Get-Command powershell.exe).Source
+    $link.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Profil `"$Profil`" -Port $Port"
+    $link.WorkingDirectory = $PSScriptRoot
+    $link.Save()
+    Write-Host "Autostart eingetragen: $shortcut (entfernen mit -KeinAutostart)"
+    return
+}
+
+$python = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
+& $python -c "import waitress, pystray, PIL" 2>$null
+if ($LASTEXITCODE -ne 0) {
+    throw "Tray-Abhaengigkeiten fehlen. Installieren: .\.venv\Scripts\python.exe -m pip install -e '.[web,tray]'"
+}
+
+$env:PYTHONPATH = Join-Path $PSScriptRoot 'src'
+$env:PORTMAN_V10_BRANCH = (& git -C $PSScriptRoot rev-parse --abbrev-ref HEAD).Trim()
+$env:PORTMAN_V10_COMMIT = (& git -C $PSScriptRoot rev-parse --short HEAD).Trim()
+Start-Process -FilePath $pythonw -ArgumentList @('-m', 'portman_v10.tray', '--profil', "`"$Profil`"", '--port', $Port) -WorkingDirectory $PSScriptRoot
+Write-Host "Portman V10 startet im Hintergrund (Tray-Symbol). Protokoll: $Profil\hintergrund\tray.log"

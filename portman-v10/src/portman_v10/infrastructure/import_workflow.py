@@ -72,6 +72,13 @@ class ImportWorkflow:
                 self._document_passwords.pop(document.document_id, None)
         return DocumentUploadResult(document, duplicate)
 
+    def find_document_by_sha256(self, digest: str):
+        """Gespeichertes Dokument mit genau diesem Inhalt oder None (Ordnerlauf: bekannte Belege überspringen)."""
+        try:
+            return self.store.find_document_by_hash(digest)
+        except (sqlite3.Error, OSError) as error:
+            raise ApplicationError(ErrorCode.STORAGE_ERROR, "Dokumentmetadaten sind nicht lesbar") from error
+
     def get_document(self, document_id: str):
         return self.storage.open(document_id)
 

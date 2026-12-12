@@ -278,6 +278,11 @@ def totals_view(totals, money_view, returns=(), calculated=None) -> tuple[dict, 
 # Seitenleiste der neuen Oberfläche (Anwendungsrahmen, 4. Dezember 2026): gleiche Gliederung wie die bisherige
 # Oberfläche. ``True`` = Seite gibt es in der neuen Oberfläche; sonst führt der Eintrag in die bisherige („↗“).
 # Die bisherige Seite „Bestände“ fehlt, weil „Depotbestand“ sie hier ersetzt (erreichbar über „Bisherige Oberfläche“).
+BACKGROUND_OUTCOME = {"ok": "ok", "fehler": "Fehler", "nicht_eingerichtet": "nicht eingerichtet", "uebersprungen": "übersprungen"}
+BACKGROUND_TASK = {"kurse": "Kurse", "ordner": "Belegordner", "online": "Online-Abgleich"}
+BACKGROUND_JOB_STATE = {"queued": "wartet", "running": "liest ein", "needs_review": "zu prüfen", "completed": "übernommen",
+                        "cancelled": "verworfen", "failed": "fehlgeschlagen", None: "unbekannt"}
+
 NEU_NAV = (
     ("Vermögen", (("neu_dashboard_page", "Dashboard", "pie", True), ("overview_page", "Übersicht", "grid", False),
                   ("neu_institutions_page", "Banken", "briefcase", True),
@@ -290,7 +295,7 @@ NEU_NAV = (
                    ("unknown_quantities_page", "Offene Stückzahlen", "rows", False),
                    ("categories_page", "Kategorien", "list", False))),
     ("Import", (("index", "Import", "upload", False), ("imports_page", "Importe", "list", False),
-                ("assignments_page", "Belege", "doc", False))),
+                ("assignments_page", "Belege", "doc", False), ("neu_background_page", "Hintergrund", "list", True))),
     ("Steuern", (("tax_page", "Steuern", "doc", False),)),
     ("Stammdaten", (("accounts_page", "Konten & Depots", "wallet", False), ("instruments_page", "Wertpapiere", "tag", False))),
     ("Hilfe", (("docs_page", "Doku", "help", False),)),
