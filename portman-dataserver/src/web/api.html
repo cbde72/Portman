@@ -18,6 +18,8 @@
 <tr><td><code>GET /api/v1/fx?currency=USD</code></td><td>EZB-Referenzkurse</td></tr>
 <tr><td><code>GET /api/v1/dividends</code></td><td>Importierte DivvyDiary-Termine</td></tr>
 <tr><td><code>GET /api/v1/factsheets</code> · <code>GET /api/v1/factsheets/{isin}.pdf</code></td><td>Factsheet-Katalog oder lokales ETF-Factsheet als PDF</td></tr>
+<tr><td><code>GET /api/v1/factsheets/{isin}/ter</code></td><td>TER/laufende Kosten für eine ISIN; Antwort enthält Stichtag und Quelle</td></tr>
+<tr><td><code>GET /api/v1/factsheets/{isin}/distribution</code></td><td>Ausschüttungsart für eine ISIN; Antwort enthält Stichtag und Quelle</td></tr>
 <tr><td><code>GET /api/v1/factsheet-summary</code></td><td>Zusammenfassung (ISIN, WKN, Name, Index und Anlageweise) aller lokalen Factsheets</td></tr>
 <tr><td><code>GET /api/v1/holdings</code> · <code>GET /api/v1/holdings/{ISIN}.csv|xlsx</code></td><td>Datierten Katalog und ETF-Positionsliste als CSV oder Excel abrufen; ältere Stichtage bleiben gelistet.</td></tr>
 <tr><td><code>GET /api/v1/holdings/{ISIN}/positions</code></td><td>Einzelpositionen tabellarisch als JSON abrufen. Parameter: <code>as_of</code> (optional), <code>q</code> (Suche), <code>limit</code> (1–500, Standard 100), <code>offset</code> (Standard 0). Antwort enthält Spalten, Positionszeilen, Stichtag, Quelle und Gesamtzahl.</td></tr>

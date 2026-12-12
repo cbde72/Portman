@@ -1,0 +1,44 @@
+{% extends "neu/base.html" %}
+{% block title %}Kurscache{% endblock %}
+{% block content %}
+<section class="holdings-view">
+  <div class="toolbar"><h1>Kurscache</h1></div>
+  <p class="notice">Historische Kurse und Wechselkurse lokal halten. „Datenqualität prüfen“ liest nur den lokalen Bestand und funktioniert offline. „Aktualisieren“ lädt Daten vom Dataserver.</p>
+  {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+  <form method="get" action="{{ url_for('neu_market_cache') }}" class="toolbar toolbar-form">
+    <label>ISIN / Symbol <input name="isin" value="{{ symbol }}" maxlength="32" placeholder="z. B. US0378331005" required></label>
+    <label>Quelle <select name="provider">{% for key, name in providers %}<option value="{{ key }}"{% if provider == key %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+    <label>Von <input type="date" name="start" value="{{ start }}" required></label>
+    <label>Bis <input type="date" name="end" value="{{ end }}" required></label>
+    <button type="submit">Datenqualität prüfen</button>
+    <label><input type="checkbox" name="full" value="1"> Gesamten Zeitraum auf Korrekturen prüfen</label>
+    <button type="submit" name="_csrf_token" value="{{ csrf_token }}" formmethod="post" formaction="{{ url_for('neu_market_cache_refresh') }}"{% if job and not job.done %} disabled{% endif %}>Aktualisieren</button>
+    <button type="submit" name="_csrf_token" value="{{ csrf_token }}" formmethod="post" formaction="/neu/kurscache/alle" formnovalidate{% if job and not job.done %} disabled{% endif %}>Alle Wertpapiere aktualisieren</button>
+  </form>
+  <p class="notice">„Alle Wertpapiere aktualisieren“ lädt alle in V10 erfassten ISINs mit der gewählten Quelle und dem Zeitraum. Wertpapiere ohne ISIN werden mit Hinweis übersprungen.</p>
+  {% include "neu/_kurscache_status.html" %}
+  {% if quality %}
+  <section class="card" style="margin:16px;padding:16px" aria-label="Lokale Datenqualität">
+    <h2>Lokale Datenqualität · {{ quality.instrument }}</h2>
+    <dl>
+      <dt>Quelle</dt><dd>{{ quality.provider }}</dd>
+      <dt>Gespeicherte Kurstage im Zeitraum</dt><dd>{{ quality.count }}</dd>
+      <dt>Erster / letzter Kurstag</dt><dd>{{ quality.first or '–' }} / {{ quality.latest or '–' }}</dd>
+      <dt>Aktualität</dt><dd>{% if not quality.count %}Keine lokalen Kurse vorhanden{% elif quality.stale %}Kursstand prüfen: Abstand zum gewünschten Enddatum{% else %}Kursstand liegt nahe am gewünschten Enddatum{% endif %}</dd>
+      <dt>Letzter Abruf</dt><dd>{{ quality.last_refresh.checked_at if quality.last_refresh else 'Noch kein Abruf' }}</dd>
+    </dl>
+    {% if quality.last_refresh and quality.last_refresh.error %}<p class="alert">Letzter Abruf fehlgeschlagen: {{ quality.last_refresh.error }}. Vorhandene Daten sind weiter lokal verfügbar.</p>{% endif %}
+    <table><thead><tr><th>Prüfung</th><th>Anzahl</th></tr></thead><tbody>
+      <tr><td>Fehlende bereinigte Kurse</td><td>{{ quality.missing_adjusted_days|length }}</td></tr>
+      <tr><td>Fehlende Wechselkurse für EUR-Auswertung</td><td>{{ quality.missing_fx_days|length }}</td></tr>
+      <tr><td>Werktage ohne Kursbeobachtung</td><td>{{ quality.unobserved_weekdays|length }}</td></tr>
+    </tbody></table>
+    <p>{{ quality.calendar_note }}</p>
+    {% for label, days in [('Fehlende bereinigte Kurse', quality.missing_adjusted_days), ('Fehlende Wechselkurse', quality.missing_fx_days), ('Werktage ohne Kurs', quality.unobserved_weekdays)] %}
+    {% if days %}<details><summary>{{ label }} · {{ days|length }}</summary><p style="overflow-wrap:anywhere">{{ days|join(', ') }}</p></details>{% endif %}
+    {% endfor %}
+    <p>Fehlende Werte werden nicht aufgefüllt. Bereinigte Kurse und unbereinigte Schlusskurse bleiben getrennt. Für die EUR-Auswertung werden nur belegte Wechselkurse bis zu sieben Tage vor dem jeweiligen Kurstag verwendet.</p>
+  </section>
+  {% else %}<p class="notice">ISIN und Zeitraum wählen, um den lokalen Datenbestand zu prüfen oder erstmals zu laden.</p>{% endif %}
+</section>
+{% endblock %}

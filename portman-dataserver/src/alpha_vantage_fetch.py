@@ -19,7 +19,7 @@ from portfolio_config import config_section
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("PORTMAN_DATA_DIR", ROOT / "src" / "data"))
-YAHOO_FILE = DATA_DIR / "yahoo_initial_prices.json"
+YAHOO_FILE = Path(os.environ.get("PORTMAN_SECURITY_CATALOG", DATA_DIR / "yahoo_initial_prices.json"))
 OUTPUT = DATA_DIR / "alpha_vantage_prices.json"
 API_URL = "https://www.alphavantage.co/query"
 USER_AGENT = "PortmanNL-local-data-server/0.1"

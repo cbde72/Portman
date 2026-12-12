@@ -7,9 +7,13 @@ if (-not (Test-Path -LiteralPath $python)) {
 Push-Location $PSScriptRoot
 $previousPythonPath = $env:PYTHONPATH
 $previousDataDir = $env:PORTMAN_V10_WEB_DATA
+$previousFxApiUrl = $env:PORTMAN_V10_FX_API_URL
 $server = $null
 try {
     $env:PYTHONPATH = Join-Path $PSScriptRoot 'src'
+    if ([string]::IsNullOrWhiteSpace($env:PORTMAN_V10_FX_API_URL)) {
+        $env:PORTMAN_V10_FX_API_URL = 'http://gotify:8765/api/v1'
+    }
     & $python -c "from importlib.metadata import version; import flask, portman_parsers; print('Flask', version('Flask'), '| portman-parsers', version('portman-parsers'))"
     if ($LASTEXITCODE -ne 0) {
         throw "Web-Abhaengigkeit oder Parser fehlt in der V10-.venv. Web installieren: .\.venv\Scripts\python.exe -m pip install -e '.[web]'; Parser-Pin installieren: .\.venv\Scripts\python.exe -m pip install -r requirements-parser.txt"
@@ -56,5 +60,6 @@ try {
     if ($server -and -not $server.HasExited) { $server.Kill($true); $server.WaitForExit() }
     $env:PYTHONPATH = $previousPythonPath
     $env:PORTMAN_V10_WEB_DATA = $previousDataDir
+    $env:PORTMAN_V10_FX_API_URL = $previousFxApiUrl
     Pop-Location
 }

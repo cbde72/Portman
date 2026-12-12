@@ -709,3 +709,350 @@ Zu Gunsten Konto 1234567005 Valuta: 17.02.2026 EUR 6,44
     tax = event.tax_events[0]
     assert tax.gross_income == Decimal("6.44") and tax.components == ()
     assert tax.actually_withheld_tax is MissingValue.UNKNOWN
+
+
+# Parserauftrag B1/B2/B3/B7 (11. Dezember 2026): Bemessungsgrundlagen brutto/netto, Kapitalertragsteuer 0 und angerechnete
+# Quellensteuer, Vorabpauschalenzeilen je Monat mit Fondsart, Leistung aus dem steuerlichen Einlagekonto.
+
+DIVIDEND_BASES = """Baader Bank AG
+Depot-Nr.: 1234567001
+Referenz-Nr.: 960000010
+Dividendenabrechnung
+Nominale ISIN: DE0006766504 WKN: 676650 Ausschüttung
+STK 10 Muster Inc. USD 0,70 p.STK
+Zahltag: 08.05.2026
+Umrechnungskurs: EUR/USD 1,1800
+Bruttobetrag USD 6,96
+Bruttobetrag EUR 5,89
+{header}US-Quellensteuer EUR 0,88 -
+Zu Gunsten Konto 1234567005 Valuta: 08.05.2026 EUR {net}
+Darstellung der steuerlichen Berechnungsgrundlagen:
+Merkposten / Steuertöpfe vorher Erhöhung/Reduktion nachher
+angerechnete QueSt. allg. Erträge EUR 1,14 EUR 0,88 EUR 2,02
+Bemessungsgrundlagen Steuerpflicht brutto Steuerpflicht netto
+ausländische Dividende EUR 5,89 EUR {netto}
+Bemessungsgrundlage zur {label} EUR 5,89 EUR {netto}
+Quellensteuer-Anrechnung EUR 3,52 - EUR 3,52 -
+Steuerbeträge
+{computation}US-Quellensteuer 15,00 % EUR 0,88 - EUR 0,88 -
+"""
+
+
+def dividend_bases(header="Kapitalertragsteuer EUR 0,59 -\nSolidaritätszuschlag EUR 0,04 -\n", net="4,38", netto="5,89",
+                   label="Kapitalertragsteuer", computation="Kapitalertragsteuer 25,00 % EUR 1,47 - EUR 1,47 -\n"
+                   "Kapitalertragsteuer 25,00 % EUR 0,88 EUR 0,88\n"):
+    return DIVIDEND_BASES.format(header=header, net=net, netto=netto, label=label, computation=computation)
+
+
+def parse_result(text, identity):
+    plugin = BaaderPlugin()
+    source = document(text, identity)
+    return plugin.parse(source, plugin.detect(source)[0])
+
+
+def excerpt(result, evidence_id):
+    return next(item.excerpt for item in result.evidence if item.evidence_id == evidence_id)
+
+
+@pytest.mark.parametrize("label", ["Kapitalertragsteuer", "KESt (Inlandsdividenden)"])
+def test_dividend_delivers_gross_and_net_assessment_basis_with_evidence_b1(label):
+    result = parse_result(dividend_bases(label=label), "basis-" + label[:4])
+    tax = result.events[0].tax_events[0]
+    assert (tax.assessment_basis, tax.taxable_amount, tax.taxable_basis) == (Decimal("5.89"), Decimal("5.89"), Decimal("5.89"))
+    assert excerpt(result, tax.assessment_basis_evidence_ids[0]).startswith("Bemessungsgrundlage zur")
+    assert tax.taxable_amount_evidence_ids == tax.assessment_basis_evidence_ids
+    # Kein Freistellungsverbrauch ausgewiesen: bleibt unbekannt, auch wenn brutto = netto (keine Ableitung im Parser).
+    assert tax.exemption_order_used is MissingValue.UNKNOWN and tax.loss_offset_used is MissingValue.UNKNOWN
+    assert not [issue for issue in validate_parsed_document(result) if issue.severity.value == "ERROR"]
+
+
+def test_dividend_gross_and_net_differ_without_derived_exemption_b1():
+    tax = parse_result(dividend_bases(netto="2,00"), "basis-diff").events[0].tax_events[0]
+    assert (tax.assessment_basis, tax.taxable_amount) == (Decimal("5.89"), Decimal("2.00"))
+    assert tax.exemption_order_used is MissingValue.UNKNOWN
+
+
+def test_two_different_basis_rows_are_not_summed_b1():
+    text = dividend_bases().replace("Quellensteuer-Anrechnung EUR 3,52", "Bemessungsgrundlage zur KESt (Inlandsdividenden) EUR 1,00 EUR 1,00\n"
+                                    "Quellensteuer-Anrechnung EUR 3,52")
+    tax = parse_result(text, "basis-two").events[0].tax_events[0]
+    assert tax.assessment_basis is MissingValue.UNKNOWN and tax.taxable_amount is MissingValue.UNKNOWN
+
+
+def test_dividend_delivers_credited_foreign_tax_from_pot_increase_b2():
+    result = parse_result(dividend_bases(), "credited")
+    tax = result.events[0].tax_events[0]
+    assert tax.creditable_foreign_tax == Decimal("0.88")
+    assert excerpt(result, tax.creditable_foreign_tax_evidence_ids[0]).startswith("angerechnete QueSt.")
+
+
+def test_fully_credited_capital_gains_tax_is_delivered_as_zero_b2():
+    text = dividend_bases(header="", net="5,01", computation="Kapitalertragsteuer 25,00 % EUR 0,88 - EUR 0,88 -\n"
+                          "Kapitalertragsteuer 25,00 % EUR 0,88 EUR 0,88\n")
+    result = parse_result(text, "full-credit")
+    tax = result.events[0].tax_events[0]
+    capital = [item for item in tax.components if item.kind == "CAPITAL_GAINS_TAX"]
+    assert [item.amount for item in capital] == [Decimal("0")]
+    assert {excerpt(result, item).split(" EUR")[0] for item in capital[0].evidence_ids} == {"Kapitalertragsteuer 25,00 %"}
+    assert len(capital[0].evidence_ids) == 2
+
+
+def test_partially_credited_capital_gains_tax_is_not_claimed_zero_b2():
+    text = dividend_bases(header="", net="5,01", computation="Kapitalertragsteuer 25,00 % EUR 1,47 - EUR 1,47 -\n"
+                          "Kapitalertragsteuer 25,00 % EUR 0,88 EUR 0,88\n")
+    tax = parse_result(text, "partial-credit").events[0].tax_events[0]
+    assert not [item for item in tax.components if item.kind == "CAPITAL_GAINS_TAX"]
+
+
+def test_printed_zero_tax_line_is_kept_as_zero_component_b2():
+    text = dividend_bases(header="Kapitalertragsteuer EUR 0,00 -\n", net="5,01")
+    tax = parse_result(text, "printed-zero").events[0].tax_events[0]
+    assert [(item.kind, item.amount) for item in tax.components if item.kind == "CAPITAL_GAINS_TAX"] == [("CAPITAL_GAINS_TAX", Decimal("0.00"))]
+
+
+ADVANCE_ROWS = """Baader Bank AG
+Depot-Nr.: 1234567890
+Vorabpauschale
+Referenz-Nr.: 12345
+Nominale ISIN: DE000BASF111 WKN: BASF11
+STK 2,913 Muster ETF
+Zahlungszeitraum: 01.01.2024 - 31.12.2024
+Zahltag: 02.01.2025
+Kapitalertragsteuer EUR 0,06 -
+Zu Lasten Konto 1234567005 Valuta: 02.01.2025 EUR 0,06
+Darstellung der steuerlichen Berechnungsgrundlagen:
+Merkposten / Steuertöpfe vorher Erhöhung/Reduktion nachher
+Kapitalertragsteuer EUR 1,65 EUR 0,06 EUR 1,71
+Bemessungsgrundlagen Steuerpflicht brutto Steuerpflicht netto
+{rows}Bemessungsgrundlage zur Kapitalertragsteuer EUR 0,24 EUR 0,24
+Kapitalertragsteuer 25,00 % EUR 0,06 - EUR 0,06 -
+"""
+
+
+def test_advance_tax_rows_per_month_and_fund_type_are_delivered_unsummed_b3():
+    rows = ("Vorabpauschale Aktienfonds vor Teilfreistellung ab Nov EUR 0,22 EUR 0,22\n"
+            "Vorabpauschale Aktienfonds vor Teilfreistellung ab Dez EUR 0,11 EUR 0,11\n"
+            "Vorabpauschale Aktienfonds nach Teilfreistellung ab Nov EUR 0,16 EUR 0,16\n"
+            "Vorabpauschale Aktienfonds nach Teilfreistellung ab Dez EUR 0,08 EUR 0,08\n")
+    result = parse_result(ADVANCE_ROWS.format(rows=rows), "advance-rows")
+    tax = result.events[0].tax_events[0]
+    assert [(row.stage, row.from_month, row.gross, row.net) for row in tax.advance_rows] == [
+        ("BEFORE_PARTIAL_EXEMPTION", 11, Decimal("0.22"), Decimal("0.22")),
+        ("BEFORE_PARTIAL_EXEMPTION", 12, Decimal("0.11"), Decimal("0.11")),
+        ("AFTER_PARTIAL_EXEMPTION", 11, Decimal("0.16"), Decimal("0.16")),
+        ("AFTER_PARTIAL_EXEMPTION", 12, Decimal("0.08"), Decimal("0.08"))]
+    assert all(excerpt(result, row.evidence_ids[0]).startswith("Vorabpauschale Aktienfonds") for row in tax.advance_rows)
+    assert tax.fund_type == "Aktienfonds" and excerpt(result, tax.fund_type_evidence_ids[0]).startswith("Vorabpauschale Aktienfonds")
+    # 4.48 bleibt: mehrere Monatszeilen werden im Parser nicht summiert, kein Teilfreistellungssatz abgeleitet.
+    assert tax.advance_before_partial_exemption is MissingValue.UNKNOWN
+    assert tax.partial_exemption_rate is MissingValue.UNKNOWN
+    assert (tax.assessment_basis, tax.taxable_amount) == (Decimal("0.24"), Decimal("0.24"))
+    assert not [issue for issue in validate_parsed_document(result) if issue.severity.value == "ERROR"]
+
+
+def test_single_advance_row_keeps_previous_single_value_and_unknown_month_b3():
+    rows = "Vorabpauschale Mischfonds vor Teilfreistellung EUR 0,30 EUR 0,30\n"
+    tax = parse_result(ADVANCE_ROWS.format(rows=rows), "advance-single").events[0].tax_events[0]
+    assert tax.advance_before_partial_exemption == Decimal("0.30")
+    assert [(row.stage, row.from_month, row.fund_type) for row in tax.advance_rows] == [
+        ("BEFORE_PARTIAL_EXEMPTION", MissingValue.UNKNOWN, "Mischfonds")]
+
+
+def test_mixed_fund_types_leave_fund_type_unknown_b3():
+    rows = ("Vorabpauschale Aktienfonds vor Teilfreistellung ab Nov EUR 0,22 EUR 0,22\n"
+            "Vorabpauschale Mischfonds vor Teilfreistellung ab Dez EUR 0,11 EUR 0,11\n")
+    tax = parse_result(ADVANCE_ROWS.format(rows=rows), "advance-mixed").events[0].tax_events[0]
+    assert tax.fund_type is MissingValue.UNKNOWN and tax.fund_type_evidence_ids == ()
+    assert len(tax.advance_rows) == 2
+
+
+def test_capital_repayment_from_tax_deposit_account_is_delivered_b7():
+    text = """Baader Bank AG
+Depot-Nr.: 1234567001
+Referenz-Nr.: 960000011
+Dividendenabrechnung
+Nominale ISIN: DE0006766504 WKN: 676650 Ausschüttung
+STK 40 Muster SE EUR 1,22 p.STK
+Zahltag: 12.05.2026
+Bruttobetrag EUR 48,80
+Zu Gunsten Konto 1234567005 Valuta: 12.05.2026 EUR 48,80
+Darstellung der steuerlichen Berechnungsgrundlagen:
+Bemessungsgrundlagen Steuerpflicht brutto Steuerpflicht netto
+Leistungen steuerliches Einlagekonto § 27 Abs. 1 - 7 KStG EUR 48,80 EUR 48,80
+"""
+    result = parse_result(text, "einlagekonto")
+    tax = result.events[0].tax_events[0]
+    assert tax.capital_repayment == Decimal("48.80") and tax.gross_income == Decimal("48.80")
+    assert excerpt(result, tax.capital_repayment_evidence_ids[0]).startswith("Leistungen steuerliches Einlagekonto")
+    assert tax.assessment_basis is MissingValue.UNKNOWN
+
+
+SALE_BASES = trade(kind="Verkauf", costs="Kapitalertragsteuer EUR 2,50 -\nSolidaritätszuschlag EUR 0,13 -\n", net="117,37") + """
+Bemessungsgrundlagen Steuerpflicht brutto Steuerpflicht netto
+Gewinn / Verlust aus Aktienveräußerungen EUR 10,00 EUR 10,00
+Bemessungsgrundlage zur KESt (Aktiengewinne) EUR 10,00 EUR 10,00
+"""
+
+
+def test_sale_with_tax_delivers_stock_gain_basis_b1():
+    result = parse_result(SALE_BASES, "sale-basis")
+    tax = result.events[0].tax_events[0]
+    assert (tax.assessment_basis, tax.taxable_amount, tax.taxable_basis) == (Decimal("10.00"), Decimal("10.00"), Decimal("10.00"))
+    assert excerpt(result, tax.assessment_basis_evidence_ids[0]).startswith("Bemessungsgrundlage zur KESt (Aktiengewinne)")
+
+
+def test_sale_loss_basis_keeps_sign_but_creates_no_tax_event_without_tax_line_b1():
+    text = trade(kind="Verkauf") + """
+Bemessungsgrundlagen Steuerpflicht brutto Steuerpflicht netto
+Bemessungsgrundlage zur KESt (Aktiengewinne) EUR 0,04 - EUR 0,00
+"""
+    assert parse_result(text, "sale-loss").events[0].tax_events == ()
+
+
+ANNUAL = """Baader Bank Aktiengesellschaft
+Stamm-Nr.: 1234567
+Erträgnisaufstellung
+anbei erhalten Sie die Erträgnisaufstellung für den Zeitraum vom 01.01.2025 bis 31.12.2025 für Ihre Konten
+Summennachweis der Kapitalerträge für den Zeitraum vom {start} bis 31.12.2025
+Erträgnisaufstellung
+Fortsetzung:
+EUR
+120,00
+Positive laufende Erträge im Sinne des § 20 Abs. 1 EStG
+EUR
+10,00
+-
+Aktien-Veräußerungsverluste im Sinne des § 20 Abs. 2 Satz 1 Nr. 1 EStG
+EUR
+110,00
+Höhe der Kapitalerträge nach Verlustverrechnung
+(Zeile 7 Anlage KAP)
+EUR
+110,00
+Bemessungsgrundlage zur Kapitalertragsteuer
+EUR
+27,50
+25,00% Kapitalertragsteuer
+(Zeile 37 Anlage KAP)
+EUR
+1,51
+5,50% Solidaritätszuschlag
+(Zeile 38 Anlage KAP)
+{extra}Seite 5/15
+Einzelnachweis der Kapitalerträge für den Zeitraum vom 01.01.2025 bis 31.12.2025
+Depotnummer:
+1234567-001
+EUR
+9,99
+Dividendenzahlung
+"""
+
+
+def test_annual_statement_delivers_printed_year_sums_with_form_lines_b6():
+    result = parse_result(ANNUAL.format(start="01.01.2025", extra=""), "annual")
+    assert result.handler_id == "ertraegnisaufstellung" and result.events == ()
+    statement = result.annual_tax_statements[0]
+    assert (statement.tax_year, statement.depot_number) == (2025, "1234567001")
+    values = {value.key: (value.amount, value.form_line) for value in statement.values}
+    assert values == {
+        "positive_current_income": (Decimal("120.00"), MissingValue.UNKNOWN),
+        "stock_losses": (Decimal("-10.00"), MissingValue.UNKNOWN),
+        "income_after_loss_offset": (Decimal("110.00"), 7),
+        "capital_gains_tax_basis": (Decimal("110.00"), MissingValue.UNKNOWN),
+        "capital_gains_tax": (Decimal("27.50"), 37),
+        "solidarity_surcharge": (Decimal("1.51"), 38),
+    }
+    # Ohne gedruckten Sparer-Pauschbetrag kein Freistellungsverbrauch; Einzelnachweis gehört nicht zur Summe.
+    assert "exemption_used" not in values
+    assert all(value.evidence_ids for value in statement.values)
+    assert not [issue for issue in validate_parsed_document(result) if issue.severity.value == "ERROR"]
+
+
+def test_annual_statement_takes_printed_exemption_and_reports_unknown_lines_b6():
+    extra = "EUR\n801,00\nIn Anspruch genommener Sparer-Pauschbetrag\nEUR\n5,00\nNeue Zeile ohne Zuordnung\n"
+    result = parse_result(ANNUAL.format(start="01.01.2025", extra=extra), "annual-extra")
+    values = {value.key: value.amount for value in result.annual_tax_statements[0].values}
+    assert values["exemption_used"] == Decimal("801.00")
+    assert [issue.code for issue in result.issues] == ["BAADER_SUMMARY_UNKNOWN_LINE"]
+
+
+def test_annual_statement_requires_full_calendar_year_b6():
+    with pytest.raises(ValueError, match="volles Kalenderjahr"):
+        parse_result(ANNUAL.format(start="01.07.2025", extra=""), "annual-half")
+
+
+TAX_CERTIFICATE = """Baader Bank AG Weihenstephaner Straße 4 85716 Unterschleißheim
+Stamm-Nr.: 1234567
+Steuerbescheinigung
+T Bescheinigung für alle Privatkonten und / oder -depots
+Dem Kontoinhaber / Der Kontoinhaberin / Den Kontoinhabern werden
+T für das Kalenderjahr 2024
+folgende Angaben bescheinigt:
+512,34
+Höhe der Kapitalerträge
+EUR
+Zeile 7 Anlage KAP
+(ohne Kapitalerträge aus Lebensversicherungen
+im Sinne des § 20 Abs. 1 Nr. 6 Satz 2 EStG)
+100,00
+EUR
+davon: Gewinn aus Aktienveräußerungen
+§ 20 Abs. 2 Satz 1 Nr. 1 EStG
+Zeile 8 Anlage KAP
+45,67
+Kapitalertragsteuer
+EUR
+Zeile 37 Anlage KAP
+2,51
+Solidaritätszuschlag
+EUR
+Zeile 38 Anlage KAP
+0,00
+Summe der angerechneten ausländischen Steuer
+EUR
+Zeile 40 Anlage KAP
+Dieses Dokument wurde maschinell erstellt und wird nicht unterschrieben.
+"""
+
+
+def test_tax_certificate_blocks_are_annual_sums_with_customer_number():
+    """Jahressteuerbescheinigung (11.12.2026): Blöcke „Betrag / Bezeichnung / Zeile n Anlage KAP“ → Jahressummen laut Bank;
+    keine Depotnummer, nur die Stamm-Nr.; keine Buchung."""
+    source = PdfDocument("baader-stb", "a" * 64, (PdfPage(1, TAX_CERTIFICATE),), "Steuerbescheinigung.pdf")
+    plugin = BaaderPlugin()
+    detection, = plugin.detect(source)
+    assert detection.handler_id == "steuerbescheinigung"
+    result = plugin.parse(source, detection)
+    assert not validate_parsed_document(result)
+    assert (result.events, result.issues) == ((), ())
+    statement, = result.annual_tax_statements
+    assert (statement.tax_year, statement.customer_number, statement.depot_number) == (2024, "1234567", MissingValue.UNKNOWN)
+    assert {value.key: (value.amount, value.form_line) for value in statement.values} == {
+        "income_after_loss_offset": (Decimal("512.34"), 7), "stock_gains_reported": (Decimal("100.00"), 8),
+        "capital_gains_tax": (Decimal("45.67"), 37), "solidarity_surcharge": (Decimal("2.51"), 38),
+        "credited_foreign_tax": (Decimal("0.00"), 40)}
+
+
+def test_tax_certificate_ambiguous_block_is_skipped_with_issue():
+    """Ein Block mit zwei Beträgen ist nicht eindeutig: nicht übernommen, Hinweis; die übrigen Blöcke bleiben."""
+    text = TAX_CERTIFICATE.replace("45,67\nKapitalertragsteuer", "45,67\n1,00\nKapitalertragsteuer")
+    source = PdfDocument("baader-stb2", "a" * 64, (PdfPage(1, text),), "Steuerbescheinigung.pdf")
+    plugin = BaaderPlugin()
+    result = plugin.parse(source, plugin.detect(source)[0])
+    statement, = result.annual_tax_statements
+    assert "capital_gains_tax" not in {value.key for value in statement.values}
+    assert [issue.code for issue in result.issues] == ["BAADER_STEUERBESCHEINIGUNG_ZEILE"]
+
+
+def test_dividend_delivers_order_reference_once_printed_schema_1_29():
+    """Vorgangs-Nr. als zweite Vorgangskennung (steht auch in der Auszugszeile); fehlt oder mehrdeutig → unbekannt."""
+    text = DIVIDEND_FX.format(gross="1,57").replace("Referenz-Nr.: 960000002\n", "Vorgangs-Nr.: 53690318\nReferenz-Nr.: 960000002\n")
+    _detection, event = parse_action(text, "dividende-order")
+    assert event.order_reference == "53690318"
+    assert event.order_reference_evidence_ids
+    plugin = BaaderPlugin()
+    doc = document(text, "dividende-order-check")
+    assert not [issue for issue in validate_parsed_document(plugin.parse(doc, plugin.detect(doc)[0])) if issue.severity.name == "ERROR"]
+    assert parse_action(DIVIDEND_FX.format(gross="1,57"), "dividende-no-order")[1].order_reference is MissingValue.UNKNOWN
+    twice = text.replace("Dividendenabrechnung\n", "Dividendenabrechnung\nVorgangs-Nr.: 53690319\n")
+    assert parse_action(twice, "dividende-two-orders")[1].order_reference is MissingValue.UNKNOWN

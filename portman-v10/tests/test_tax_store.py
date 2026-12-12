@@ -36,6 +36,133 @@ class TaxStoreTests(unittest.TestCase):
     def _subject(self):
         return self.store.save_tax_subject(TaxSubjectInput("comdirect:owner-a", "Person A", ("giro-a", "depot-a"), None))
 
+    def test_bank_remaining_contradicting_individual_consumption_is_incomplete_fnz_followup(self):
+        """FNZ-Folge (11.12.2026): Bankstand „verbleibend“ (Verlustverrechnung) ist „Verfügbar laut Bank“; passt
+        Auftrag − Einzelverbräuche bis zu seinem Stichtag nicht dazu, fehlt ein Beleg und das Jahr ist nicht vollständig."""
+        import json
+
+        from portman_v10.infrastructure.sqlite_store import ComponentInput, EventInput, PersistedEventInput, PositionInput
+
+        subject = self._subject()
+        self.store.save_exemption_order(ExemptionOrderInput(subject.tax_subject_id, 2026, date(2026, 1, 1), None, ExactValue("1000"), None))
+        for event_id, day, used in (("use-1", date(2026, 3, 1), "100"), ("use-2", date(2026, 8, 1), "50")):
+            self.store.save_event(PersistedEventInput(
+                EventInput(event_id, "DIVIDEND", day),
+                (PositionInput(f"{event_id}-cash", "giro-a", day, currency="EUR", amount=ExactValue("10")),),
+                components=(ComponentInput(f"{event_id}-0", "other", ExactValue(used), "EUR", "exemption_order_used", ()),)))
+
+        def bank_state(record, as_of, remaining):
+            with self.store.transaction() as connection:
+                connection.execute("INSERT INTO imports(import_id,started_at,status,preview_revision) VALUES(?,?,'committed',1)",
+                                   (f"imp-{record}", "2026-01-01T00:00:00+00:00"))
+                connection.execute(
+                    "INSERT INTO loss_offset_statements(record_id,import_id,document_id,statement_id,bank,source,tax_year,as_of,"
+                    "depot_account_id,currency,pots_json,taxes_json,evidence_ids_json,created_at) VALUES(?,?,?,?,'fnz','LOSS_OFFSET',2026,?,"
+                    "'depot-a','EUR',?,'[]','[]','2026-01-01T00:00:00+00:00')",
+                    (record, f"imp-{record}", "tax-doc-1", record, as_of,
+                     json.dumps([{"pot": "EXEMPTION_REMAINING", "before": None, "after": remaining}])))
+
+        bank_state("state-1", "2026-06-30", "900")
+        summary = self.store.get_tax_summary(subject.tax_subject_id, 2026, date(2026, 12, 31))
+        self.assertEqual((summary.bank_available, summary.bank_as_of, summary.completeness),
+                         (ExactValue("900"), date(2026, 6, 30), "complete"), "1000 − 100 bis 30.06. = 900 wie laut Bank")
+        bank_state("state-2", "2026-09-30", "800")
+        summary = self.store.get_tax_summary(subject.tax_subject_id, 2026, date(2026, 12, 31))
+        self.assertEqual((summary.bank_available, summary.completeness), (ExactValue("800"), "incomplete"),
+                         "laut Bank 200 verbraucht, belegt nur 150")
+
+    def test_creditable_foreign_tax_is_derived_from_the_notice_state_c2(self):
+        """comdirect C2 (11.12.2026): ohne eigene Zeile aus dem Jahresstand der Mitteilung (Δangerechnet − ΔTopf, Topf negativ
+        geführt), als abgeleitet gekennzeichnet; ohne eindeutigen Stand bleibt sie unbekannt."""
+        import json
+
+        from portman_v10.infrastructure.sqlite_store import ComponentInput, EventInput, PersistedEventInput, PositionInput
+
+        subject = self._subject()
+        states = {"tax-doc-1": ("-1.00", "-3.50", "0.00", "0.00"),   # 2,50 neu im Topf
+                  "tax-doc-2": ("-3.50", "-1.50", "0.00", "2.75"),   # 2,00 aus dem Topf angerechnet, 0,75 neu angerechnet
+                  "tax-doc-3": None}                                  # kein Stand → unbekannt
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO imports(import_id,started_at,status,preview_revision) VALUES('imp-c2','2026-01-01T00:00:00+00:00','committed',1)")
+        for index, (document_id, state) in enumerate(states.items(), start=1):
+            event_id = f"div-{index}"
+            day = date(2026, index, 15)
+            self.store.save_event(PersistedEventInput(
+                EventInput(event_id, "DIVIDEND", day),
+                (PositionInput(f"{event_id}-cash", "giro-a", day, currency="EUR", amount=ExactValue("10")),),
+                components=(ComponentInput(f"{event_id}-0", "other", None, "EUR", "creditable_foreign_tax", ()),)))
+            with self.store.transaction() as connection:
+                connection.execute("INSERT INTO event_documents(event_id,document_id,source_role) VALUES(?,?,'primary')", (event_id, document_id))
+                if state:
+                    keys = ("creditable_foreign_tax_before", "creditable_foreign_tax_after", "credited_foreign_tax_before",
+                            "credited_foreign_tax_after")
+                    connection.execute(
+                        "INSERT INTO tax_year_states(state_id,import_id,document_id,source_event_key,tax_account_id,tax_year,as_of,currency,"
+                        "values_json,created_at) VALUES(?, 'imp-c2', ?, 'k', 'giro-a', 2026, ?, 'EUR', ?, '2026-01-01T00:00:00+00:00')",
+                        (f"state-{index}", document_id, day.isoformat(), json.dumps(dict(zip(keys, state)))))
+        overview = self.store.get_tax_year_overview(2026, subject.tax_subject_id)
+        by_event = {notice.event_id: {(value.subtype): value for value in notice.components} for notice in overview.notices}
+        self.assertEqual((by_event["div-1"]["creditable_foreign_tax"].amount, by_event["div-1"]["creditable_foreign_tax"].derived),
+                         (ExactValue("2.5"), True))
+        self.assertEqual(by_event["div-2"]["creditable_foreign_tax"].amount, ExactValue("0.75"))
+        self.assertIsNone(by_event["div-3"]["creditable_foreign_tax"].amount)
+        total, = [value for value in overview.totals if value.subtype == "creditable_foreign_tax"]
+        self.assertEqual((total.amount, total.completeness), (ExactValue("3.25"), "incomplete"))
+
+    def test_used_exemption_despite_zero_order_is_a_check_b5(self):
+        """Baader B5 (11.12.2026): ganzjähriger 0-€-Auftrag und ein Beleg mit Verbrauch > 0 → eigener Prüfhinweis."""
+        from portman_v10.infrastructure.sqlite_store import ComponentInput, EventInput, PersistedEventInput, PositionInput
+
+        subject = self._subject()
+        for event_id, used in (("zero-1", "0"), ("zero-2", "4.2")):
+            self.store.save_event(PersistedEventInput(
+                EventInput(event_id, "DIVIDEND", date(2026, 3, 1)),
+                (PositionInput(f"{event_id}-cash", "giro-a", date(2026, 3, 1), currency="EUR", amount=ExactValue("10")),),
+                components=(ComponentInput(f"{event_id}-0", "other", ExactValue(used), "EUR", "exemption_order_used", ()),)))
+        self.assertEqual([check for check in self.store.get_tax_year_overview(2026, subject.tax_subject_id).checks
+                          if check.kind == "zero_order_used"], [], "ohne Auftrag kein Hinweis")
+        self.store.save_exemption_order(ExemptionOrderInput(subject.tax_subject_id, 2026, date(2026, 1, 1), None, ExactValue("0"), None))
+        check, = [check for check in self.store.get_tax_year_overview(2026, subject.tax_subject_id).checks
+                  if check.kind == "zero_order_used"]
+        self.assertEqual((check.event_id, check.as_of), ("zero-2", date(2026, 3, 1)))
+        self.assertIn("4.2 €", check.message)
+        self.assertFalse([check for check in self.store.get_tax_year_overview(2026).checks if check.kind == "zero_order_used"],
+                         "nur mit gewähltem Steuerbezug")
+
+    def test_reversed_original_settlement_is_not_counted(self):
+        """Baader-Neuabrechnung (12.12.2026): Original und Neuabrechnung sind per Storno verknüpft aufgehoben, nur die
+        Endabrechnung zählt – Steuern und Ertrag nicht doppelt."""
+        from portman_v10.infrastructure.sqlite_store import ComponentInput, EventInput, PersistedEventInput, PositionInput
+
+        subject = self._subject()
+
+        def event(event_id, day, kind, amount, *components):
+            self.store.save_event(PersistedEventInput(
+                EventInput(event_id, kind, day),
+                (PositionInput(f"{event_id}-cash", "giro-a", day, currency="EUR", amount=ExactValue(amount)),),
+                components=tuple(ComponentInput(f"{event_id}-{index}", kind_, ExactValue(value), "EUR", subtype, ())
+                                 for index, (kind_, subtype, value) in enumerate(components))))
+
+        event("orig", date(2026, 2, 16), "DIVIDEND", "0.78", ("tax", "WITHHOLDING_TAX", "0.14"), ("other", "gross_income", "0.92"))
+        event("redo", date(2026, 2, 26), "DIVIDEND", "0.54", ("tax", "CAPITAL_GAINS_TAX", "0.23"), ("tax", "WITHHOLDING_TAX", "0.14"),
+              ("other", "gross_income", "0.92"))
+        event("final", date(2026, 4, 4), "DIVIDEND", "0.68", ("tax", "CAPITAL_GAINS_TAX", "0.09"), ("tax", "WITHHOLDING_TAX", "0.14"),
+              ("other", "gross_income", "0.92"))
+        event("storno-orig", date(2026, 2, 26), "CASH_BOOKING", "-0.78")
+        event("storno-redo", date(2026, 4, 4), "CASH_BOOKING", "-0.54")
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO imports(import_id,started_at,status,preview_revision) VALUES('rev-import','2026-01-01','committed',1)")
+            connection.execute("INSERT INTO documents(document_id,sha256,original_name,relative_path,media_type,imported_at) "
+                               "VALUES('rev-doc',?,'storno.pdf','documents/cc/storno.pdf','application/pdf','now')", ("c" * 64,))
+            for link, original, cash in (("l1", "orig", "storno-orig"), ("l2", "redo", "storno-redo")):
+                connection.execute("INSERT INTO dividend_reversal_links(link_id,import_id,candidate_id,document_id,original_event_id,"
+                                   "cash_event_id,source_evidence_ids_json,created_at) VALUES(?, 'rev-import', ?, 'rev-doc', ?, ?, '[]', 'now')",
+                                   (link, link, original, cash))
+        overview = self.store.get_tax_year_overview(2026, subject.tax_subject_id)
+        totals = {(value.component_type, value.subtype): value.amount for value in overview.totals}
+        self.assertEqual((totals[("tax", "CAPITAL_GAINS_TAX")], totals[("tax", "WITHHOLDING_TAX")], totals[("other", "gross_income")]),
+                         (ExactValue("0.09"), ExactValue("0.14"), ExactValue("0.92")))
+
     def test_tax_year_overview_sums_exactly_per_subject_and_keeps_missing_values_unknown(self):
         """V10-129: Summen je Steuerjahr und Steuerbezug; fehlende Einzelwerte machen die Summe unvollständig, nie 0."""
         from portman_v10.infrastructure.sqlite_store import ComponentInput, EventInput, PersistedEventInput, PositionInput

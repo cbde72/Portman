@@ -53,7 +53,7 @@
               <table class="tax-notices" id="tax-notices-{{ row.month }}">
                 <thead><tr><th>Datum</th><th>Wertpapier</th><th>Vorgang</th>{% for label in tax.columns %}<th class="amount">{{ label }}</th>{% endfor %}<th>Beleg</th></tr></thead>
                 <tbody>{% for notice in row.notices %}
-                  <tr><td><a href="{{ notice.url }}">{{ notice.date }}</a></td><td>{{ notice.instruments }}</td><td>{{ notice.kind }}</td>
+                  <tr><td><a href="{{ notice.url }}">{{ notice.date }}</a></td><td>{% for instrument in notice.instruments %}<a href="{{ instrument.url }}">{{ instrument.label }}</a>{% if not loop.last %}, {% endif %}{% else %}–{% endfor %}</td><td>{{ notice.kind }}</td>
                     {% for value in notice.cells %}<td class="amount">{% if value == "unbekannt" %}<span class="check-point">unbekannt</span>{% else %}{{ value }}{% endif %}</td>{% endfor %}
                     <td>{% for link in notice.documents %}<a href="{{ link }}">PDF</a>{% if not loop.last %} · {% endif %}{% endfor %}</td></tr>
                 {% endfor %}</tbody>
@@ -65,14 +65,15 @@
       </div>
       {% if tax.truncated %}<p class="warning">Es gibt weitere Mitteilungen; die Summen enthalten alle, die Monatslisten nur die ersten.</p>{% endif %}
       <p><small>Monat des Zuflusses (Vorabpauschale: Zuflussdatum); dieselben exakten Summen wie oben. Monat aufklappen für die einzelnen Steuermitteilungen.</small></p>
+      <p><small>„Abgeführt“ ist der Gesamtbetrag laut Beleg. KapESt, Soli und Quellensteuer werden einzeln gezeigt; Kirchensteuer bleibt im Gesamtbetrag enthalten. Ein fehlender Einzelposten bedeutet nicht automatisch 0 EUR.</small></p>
     {% endif %}
     {% if tax.advance %}
       <h3>Vorabpauschalen {{ tax.year }} ({{ tax.advance|length }})</h3>
-      <p><small>Steuerinformation ohne Buchung; Steuer wird bei Deckung durch den Freistellungsauftrag nicht abgeführt.</small></p>
+      <p><small>Steuerinformation ohne Buchung; „Freistellungsauftrag genutzt“ zeigt den Betrag, der die Vorabpauschale deckt.</small></p>
       <table id="tax-advance">
         <thead><tr><th>Zufluss</th><th>Wertpapier</th><th>Depot</th>{% for label in tax.advance_columns %}<th class="amount">{{ label }}</th>{% endfor %}<th>Beleg</th></tr></thead>
         <tbody>{% for row in tax.advance %}
-          <tr><td>{{ row.date }}</td><td>{{ row.instrument }}</td><td>{{ row.depot }}</td>
+          <tr><td>{{ row.date }}</td><td><a href="{{ row.instrument_url }}">{{ row.instrument }}</a></td><td>{{ row.depot }}</td>
             {% for value in row.cells %}<td class="amount">{% if value == "unbekannt" %}<span class="check-point">unbekannt</span>{% else %}{{ value }}{% endif %}</td>{% endfor %}
             <td>{% if row.document %}<a href="{{ row.document }}">PDF</a>{% endif %}</td></tr>
         {% endfor %}</tbody>

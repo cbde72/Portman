@@ -72,6 +72,22 @@ TAX_KINDS = ("CAPITAL_GAINS_TAX", "SOLIDARITY_SURCHARGE", "CHURCH_TAX")
 TAX_LINE = re.compile(
     r"(?m)^[ \t]*(KapSt|Kapitalertragsteuer|Solidaritätszuschlag|Kirchensteuer)\b(?!-)[^\n]*?EUR[ \t]*-?[ \t]*(" + AMOUNT + r")[ \t]*$"
 )
+# ING I1 (11. Dezember 2026): Stand des Sparer-Pauschbetrags vor/nach dem Ertrag (Gemeinschaftsdepot ohne Zeile
+# „Mit Sparer-Pauschbetrag verrechnet“). Verbrauch = vor − nach, nur wenn beide Stände genau einmal gedruckt sind.
+ALLOWANCE_BEFORE = re.compile(r"Sparer-Pauschbetrag\s+vor\s+Ertrag\s+(" + AMOUNT + r")\s+EUR")
+ALLOWANCE_AFTER = re.compile(r"Sparer-Pauschbetrag\s+nach\s+Ertrag\s+(" + AMOUNT + r")\s+EUR")
+
+
+def allowance_used(text, ev):
+    """Verbrauch des Sparer-Pauschbetrags aus den gedruckten Ständen vor/nach Ertrag (exakt) mit beiden Fundstellen."""
+    before, after = ALLOWANCE_BEFORE.findall(text), ALLOWANCE_AFTER.findall(text)
+    if len(before) != 1 or len(after) != 1:
+        return None, ()
+    first, second = ALLOWANCE_BEFORE.search(text), ALLOWANCE_AFTER.search(text)
+    return (number(first.group(1)) - number(second.group(1)),
+            (ev("exemption_order_used", first.group(0))[0], ev("exemption_order_used", second.group(0))[0]))
+
+
 DIVIDEND_TAX_LINE = re.compile(
     r"(?m)^[ \t]*(KapSt|Kapitalertragsteuer|Solidaritätszuschlag|Soli|Kirchensteuer|KiSt)\b(?!-)[^\n]*?EUR[ \t]+(" + AMOUNT + r")[ \t]*$"
 )
@@ -366,17 +382,20 @@ class IngPlugin:
     def _allowance_state(self, document, handler, events, depot_match, ev):
         """4.48/4.55: Quellenstand der Ertrags- bzw. Vorabpauschale-Mitteilung im Schema der Verlustverrechnung –
         Sparer-Pauschbetrag und Quellensteuertopf vor/nach Ertrag, soweit beide Werte ausgewiesen sind."""
-        if handler not in {"dividendengutschrift", "vorabpauschale"} or not events:
+        if handler not in {"dividendengutschrift", "vorabpauschale", "verkauf"} or not events:
             return ()
         text = document.text
         pots = []
+        # ING I2: Verkaufsabrechnungen nennen die Stände „vor/nach Geschäft“, den Sparer-Pauschbetrag nur „nach Geschäft“
+        # (vorher bleibt unbekannt). Ertragsmitteilungen weiter nur mit beiden Ständen.
+        anchor = r"Geschäft" if handler == "verkauf" else r"Ertrag"
         for kind, label in ((LossOffsetPot.EXEMPTION_REMAINING, r"Sparer-Pauschbetrag"),
-                            (LossOffsetPot.FOREIGN_TAX, r"Verrechnungstopf\s+ausländ\.\s+Quellenst\.")):
-            before = re.search(label + r"\s+vor\s+Ertrag\s+(" + AMOUNT + r")\s+EUR", text)
-            after = re.search(label + r"\s+nach\s+Ertrag\s+(" + AMOUNT + r")\s+EUR", text)
-            if before and after:
-                pots.append(LossOffsetPotState(kind, number(before.group(1)), number(after.group(1)),
-                                               (ev("loss_offset_pot_state", before.group(0))[0], ev("loss_offset_pot_state", after.group(0))[0])))
+                            (LossOffsetPot.FOREIGN_TAX, r"Verrechnungstopf\s+ausländ\.\s+Quellenst(?:euer|\.)")):
+            before = re.search(label + r"\s+vor\s+" + anchor + r"\s+(" + AMOUNT + r")\s+EUR", text)
+            after = re.search(label + r"\s+nach\s+" + anchor + r"\s+(" + AMOUNT + r")\s+EUR", text)
+            if after and (before or handler == "verkauf"):
+                pots.append(LossOffsetPotState(kind, number(before.group(1)) if before else MissingValue.UNKNOWN, number(after.group(1)),
+                                               tuple(ev("loss_offset_pot_state", match.group(0))[0] for match in (before, after) if match)))
         event = events[0]
         as_of = event.event_date if hasattr(event.event_date, "isoformat") else None
         if not pots or as_of is None:
@@ -604,6 +623,8 @@ class IngPlugin:
                     self._issue(document, event_id, "ING_STEUER_UEBERNOMMEN", "Endbetragsabweichung ist vollständig durch Steuern belegt", tax_evs[0])
                 )
         tax_events = self._tax_event(event_id, depot_id, isin, traded, valued, cash.movement_id, components, tax_evs, "TRADE_TAX")
+        if handler == "verkauf":
+            tax_events = self._sale_tax_details(text, event_id, depot_id, isin, traded, valued, tax_events, ev)
         trade = SecurityTrade(
             stable_id("trade", event_id),
             event_id,
@@ -646,6 +667,44 @@ class IngPlugin:
         if gross is None:
             issues.append(self._issue(document, event_id, "ING_KURSWERT_FEHLT", "Kurswert fehlt; Entgelt nicht prüfbar", total_ev))
         return event, tuple(issues)
+
+    def _sale_tax_details(self, text, event_id, depot_id, isin, traded, valued, tax_events, ev):
+        """ING I2 (11. Dezember 2026): Steuerangaben der Verkaufsabrechnung – steuerpflichtiger Kapitalertrag, mit dem
+        Sparer-Pauschbetrag verrechneter Betrag und angerechnete ausländische Quellensteuer, je mit Fundstelle. Ein Gewinn
+        ohne Steuerabzug ergibt eine Steuerinformation (Verbrauch nur, wenn gedruckt). Verluste bleiben ohne Steuerereignis."""
+        taxable = re.findall(r"KapSt-pflichtiger\s+Kapitalertrag\s+(-?" + AMOUNT + r")\s+EUR", text)
+        offset = re.findall(r"Mit\s+Sparer-Pauschbetrag\s+verrechnet\s+(-?" + AMOUNT + r")\s+EUR", text)
+        credited = re.findall(r"Auf\s+Kapitalertrag\s+angerechn\.\s+ausl\.\s+QuSt\s+(-?" + AMOUNT + r")\s+EUR", text)
+        if len(taxable) > 1 or len(offset) > 1 or len(credited) > 1:
+            return tax_events  # mehrdeutig: nichts übernehmen
+
+        def found(pattern, field):
+            match = re.search(pattern, text)
+            return ev(field, match.group(0))[0]
+
+        details = {}
+        if taxable:
+            details["taxable_amount"] = number(taxable[0])
+            details["taxable_basis"] = number(taxable[0])
+        if offset:
+            details["exemption_order_used"] = abs(number(offset[0]))
+            details["exemption_order_used_evidence_ids"] = (found(r"Mit\s+Sparer-Pauschbetrag\s+verrechnet[^\n]*", "exemption_order_used"),)
+        if credited:
+            details["creditable_foreign_tax"] = abs(number(credited[0]))
+            details["creditable_foreign_tax_evidence_ids"] = (found(r"Auf\s+Kapitalertrag\s+angerechn\.[^\n]*", "creditable_foreign_tax"),)
+        if not details:
+            return tax_events
+        taxable_ev = found(r"KapSt-pflichtiger\s+Kapitalertrag[^\n]*", "taxable_income") if taxable else None
+        if not tax_events:
+            if not taxable or number(taxable[0]) <= 0:
+                return tax_events
+            tax_events = (TaxEvent(stable_id("tax", event_id), event_id, "INCOME_TAX_STATUS", evidence_ids=(taxable_ev,),
+                                   depot_id=depot_id, isin=isin, tax_year=traded.year, booking_date=traded, value_date=valued,
+                                   bank_id="ing"),)
+        evidence = tuple(dict.fromkeys((*tax_events[0].evidence_ids, *(x for x in (taxable_ev,) if x),
+                                        *details.get("exemption_order_used_evidence_ids", ()),
+                                        *details.get("creditable_foreign_tax_evidence_ids", ()))))
+        return (replace(tax_events[0], evidence_ids=evidence, **details),)
 
     def _taxes(self, text, ev):
         found = []
@@ -704,6 +763,7 @@ class IngPlugin:
         # 4.43: Rückseite – mit dem Sparer-Pauschbetrag (Freistellungsauftrag) verrechneter Betrag.
         offset = re.search(r"Mit\s+Sparer-Pauschbetrag\s+verrechnet\s+-?\s*(" + AMOUNT + r")\s+EUR", text)
         offset_ev = ev("exemption_order_used", offset.group(0))[0] if offset else None
+        used, used_evs = (number(offset.group(1)), (offset_ev,)) if offset else allowance_used(text, ev)
         if (taxable and offset and not deducted and number(taxable.group(1)) > 0
                 and number(offset.group(1)) == number(taxable.group(1))):
             # 4.43 (Nutzerentscheidung 20.11.2026): voll mit dem Pauschbetrag verrechnet und kein Steuerabzug ausgewiesen
@@ -723,12 +783,13 @@ class IngPlugin:
             "WITHHOLDING_TAX" if components else "INCOME_TAX_STATUS",
             number(taxable.group(1)) if taxable else None,
         )
-        if taxes and (taxable or offset):
+        if taxes and (taxable or used is not None):
             # 4.43: Rückseite als Steuerdetails (Grundlage, verrechneter Freistellungsauftrag) mit eigener Fundstelle.
+            # ING I1: ohne Verrechnungszeile Verbrauch = Stand vor − nach Ertrag (beide Fundstellen).
             taxes = (replace(taxes[0],
                              taxable_amount=number(taxable.group(1)) if taxable else MissingValue.UNKNOWN,
-                             exemption_order_used=number(offset.group(1)) if offset else MissingValue.UNKNOWN,
-                             exemption_order_used_evidence_ids=(offset_ev,) if offset_ev else ()),)
+                             exemption_order_used=used if used is not None else MissingValue.UNKNOWN,
+                             exemption_order_used_evidence_ids=used_evs),)
         if taxes and amount > 0:
             # 4.44 (20.11.2026, Nutzer ohne Präferenz → empfohlene Variante): Ertrag in EUR vor deutschen Steuern =
             # Gesamtbetrag zu Ihren Gunsten + ausgewiesene KapSt/Soli/KiSt (wie comdirect „Zu Ihren Gunsten vor Steuern“,
@@ -742,9 +803,9 @@ class IngPlugin:
                     "INCOME_TAX_STATUS",
                     taxable_basis=number(taxable.group(1)),
                     taxable_amount=number(taxable.group(1)),
-                    exemption_order_used=number(offset.group(1)) if offset else MissingValue.UNKNOWN,
-                    exemption_order_used_evidence_ids=(offset_ev,) if offset_ev else (),
-                    evidence_ids=tuple(x for x in (taxable_ev, offset_ev) if x),
+                    exemption_order_used=used if used is not None else MissingValue.UNKNOWN,
+                    exemption_order_used_evidence_ids=used_evs,
+                    evidence_ids=tuple(x for x in (taxable_ev, *used_evs) if x),
                     depot_id=depot_id,
                     isin=isin,
                     tax_year=valued.year,
@@ -757,6 +818,12 @@ class IngPlugin:
             # 4.46 (Nachtrag): Zufluss = Valuta der Gutschrift, damit der Freistellungsverbrauch zeitlich einzuordnen ist.
             taxes = (replace(taxes[0], accrual_date=valued, accrual_date_evidence_ids=(value_ev,) if value_ev else (),
                              tax_year=valued.year, tax_year_evidence_ids=(value_ev,) if value_ev else ()),)
+            # ING I3: Teilfreistellungssatz einer Fondsausschüttung, nur wenn genau ein Satz gedruckt ist.
+            rates = set(re.findall(r"abzgl\.\s+Teilfreistellungsbetrag\s+(\d{1,3},\d{2})\s*%", text))
+            if len(rates) == 1:
+                rate_match = re.search(r"abzgl\.\s+Teilfreistellungsbetrag\s+\d{1,3},\d{2}\s*%[^\n]*", text)
+                taxes = (replace(taxes[0], partial_exemption_rate=number(rates.pop()) / Decimal(100),
+                                 evidence_ids=(*taxes[0].evidence_ids, ev("partial_exemption", rate_match.group(0).strip())[0])),)
             # 4.47: anrechenbare ausländische Quellensteuer der Rückseite (Steuerwert, keine Zahlung).
             creditable = re.search(r"Anrechenbare\s+ausländische\s+Quellensteuer\s+(" + AMOUNT + r")\s+EUR", text)
             if creditable:
@@ -805,7 +872,7 @@ class IngPlugin:
         text = document.text
         # 4.40: ältere Mitteilung ohne Belastung nennt keinen Satz je Stück, nur „Vorabpauschale gem. … EUR x“.
         per_unit = (re.search(r"Vorabpauschale\s+(?:pro|per)\s+Stück\s+(?:EUR\s+(" + AMOUNT + r")|(" + AMOUNT + r")\s+EUR)", text)
-                    or re.search(r"Vorabpauschale\s+gem\.[^\n]*?EUR\s+(" + AMOUNT + r")", text))
+                    or re.search(r"Vorabpauschale\s+gem\.[^\n]*?EUR\s+(-?" + AMOUNT + r")", text))
         if per_unit is None:
             raise ValueError("ING-Beleg: Vorabpauschale je Stück fehlt oder ist mehrdeutig")
         # Korrekturmitteilung: negative Vorabpauschale (Vorzeichen bleibt erhalten).
@@ -846,19 +913,21 @@ class IngPlugin:
         if offset is None and taxable_value == 0:
             # Vorabpauschale 0,00 („keine Steuerbelastung“): ohne steuerpflichtigen Ertrag wird nichts verrechnet.
             offset_ev = basis_ev
+        state_used, state_evs = allowance_used(text, ev) if offset is None and taxable_value != 0 else (None, ())
         # 4.48: Vorabpauschale vor Teilfreistellung und Teilfreistellungssatz, soweit ausgewiesen (keine Berechnung).
-        advance = re.search(r"Vorabpauschale\s+gem\.\s+§\s*18\s+InvStG\s+(" + AMOUNT + r")\s+EUR", text)
+        # ING I4: auch älteres Format „… InvStG EUR x“ und Korrekturen mit Minus (Vorzeichen bleibt).
+        advance = re.search(r"Vorabpauschale\s+gem\.\s+§\s*18\s+InvStG\s+(?:(-?" + AMOUNT + r")\s+EUR|EUR\s+(-?" + AMOUNT + r"))", text)
         partial = re.search(r"Teilfreistellungsbetrag\s+(\d{1,3},\d{2})\s*%", text)
         extra_evs = tuple(ev(field, match.group(0))[0] for field, match in (("advance_tax_base", advance), ("partial_exemption", partial)) if match)
         taxes = (replace(
             taxes[0],
-            advance_before_partial_exemption=number(advance.group(1)) if advance else MissingValue.UNKNOWN,
+            advance_before_partial_exemption=number(advance.group(1) or advance.group(2)) if advance else MissingValue.UNKNOWN,
             partial_exemption_rate=number(partial.group(1)) / Decimal(100) if partial else MissingValue.UNKNOWN,
             evidence_ids=(*taxes[0].evidence_ids, *extra_evs),
             taxable_amount=taxable_value,
             exemption_order_used=(-number(offset.group(1)) if offset else Decimal("0") if taxable_value == 0
-                                  else MissingValue.UNKNOWN),
-            exemption_order_used_evidence_ids=(offset_ev,) if offset_ev else (),
+                                  else state_used if state_used is not None else MissingValue.UNKNOWN),
+            exemption_order_used_evidence_ids=(offset_ev,) if offset_ev else state_evs,
             accrual_date=valued, accrual_date_evidence_ids=(value_ev,) if value_ev else (),
             tax_year=valued.year, tax_year_evidence_ids=(value_ev,) if value_ev else (),
         ),)

@@ -11,7 +11,8 @@ from portman_v10.application.advance_tax import (
     advance_per_unit, compare, month_factor, taxable_after_partial_exemption, weighted_units,
 )
 from portman_v10.application.contracts import (
-    BaseRateInput, ExemptionOrderInput, FundCharacteristicInput, MarketPriceInput, SecurityDeliveryInput, TaxSubjectInput,
+    BaseRateInput, ExchangeRateInput, ExemptionOrderInput, FundCharacteristicInput, MarketPriceInput, SecurityDeliveryInput,
+    TaxSubjectInput,
 )
 from portman_v10.domain.rational import RationalAmount as R
 from portman_v10.domain.values import ExactValue
@@ -138,6 +139,138 @@ class AdvanceTaxRecalculationTest(AdvanceTaxFixture):
         self.assertIn("Basiszins 2025 nicht gepflegt", check.reasons)
         self.assertIn("Teilfreistellungsquote nicht bestätigt", check.reasons)
         self.assertEqual(self.store.recalculate_advance_tax(2025).checks, ())
+
+
+class AdvanceTaxInputCorrectionTest(AdvanceTaxFixture):
+    """11.12.2026 (Profilprüfung): Fremdwährungskurs, Split und Tranchen, die erst nach dem Jahresende entstehen."""
+
+    def _end_price_in_usd(self, fund, *, with_rate=True):
+        with self.store.transaction() as connection:
+            connection.execute("DELETE FROM market_prices WHERE instrument_id=? AND as_of='2025-12-31'", (fund.instrument_id,))
+        fetched = datetime(2026, 1, 5, tzinfo=timezone.utc).isoformat()
+        self.store.save_market_price(MarketPriceInput(fund.instrument_id, date(2025, 12, 31), ExactValue("121"), "USD", "test",
+                                                      fetched, "complete"))
+        if with_rate:
+            self.store.save_exchange_rate(ExchangeRateInput("EUR", "USD", date(2025, 12, 30), ExactValue("1.1"), "ezb", fetched))
+
+    def test_foreign_currency_price_is_converted_with_ecb_rate(self):
+        fund = self._prepare()
+        self._end_price_in_usd(fund)
+        check, = self.store.recalculate_advance_tax(2026).checks
+        self.assertEqual(check.price_end, R(110), "121 USD ÷ 1,1 USD je EUR (EZB-Kurs bis 7 Tage vor dem Kurstag)")
+        self.assertEqual((check.status, check.reasons), ("match", ()))
+
+    def test_foreign_currency_price_without_ecb_rate_stays_unknown(self):
+        fund = self._prepare()
+        self._end_price_in_usd(fund, with_rate=False)
+        check, = self.store.recalculate_advance_tax(2026).checks
+        self.assertEqual((check.status, check.price_end), ("unknown", None))
+        self.assertIn("Kurs zum 2025-12-31 in USD: EZB-Kurs vom 2025-12-31 fehlt", check.reasons)
+
+    def test_price_before_a_split_is_scaled_to_year_end_units(self):
+        """Kurs Jahresanfang 100 vor einem Split 1:2 → 50 je heutigem Stück; Kurs Jahresende 110 gilt nach dem Split."""
+        from decimal import Decimal
+        self._prepare("12,40", "8,68")
+        self.store.instrument_split_steps = lambda instrument_id: ((date(2025, 6, 2), Decimal(2)),)
+        check, = self.store.recalculate_advance_tax(2026).checks
+        self.assertEqual((check.price_start, check.price_end), (R(50), R(110)))
+        self.assertEqual(check.advance_per_unit, R(50) * R(253, 10000) * R(7, 10))
+        self.store.instrument_split_steps = lambda instrument_id: ((date(2025, 6, 2), None),)
+        unknown, = self.store.recalculate_advance_tax(2026).checks
+        self.assertEqual((unknown.status, unknown.price_start), ("unknown", None))
+
+    def test_lot_created_after_year_end_is_not_weighted(self):
+        """Eine Tranche mit Anschaffungsdatum im Jahr, die erst nach dem Jahresende ins Depot kommt (z. B. Split-Tranche),
+        zählt nicht für die Zwölftelung des Jahres."""
+        fund = self._prepare()
+        depot_id = next(account.account_id for account in self.store.list_accounts().items if account.kind == "position")
+        connection = self.store.connect()
+        try:
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+        finally:
+            connection.close()
+        ImportWorkflow(self.store, self.root).record_security_delivery(SecurityDeliveryInput(
+            "late", "inbound", depot_id, fund.instrument_id, ExactValue("6"), date(2026, 2, 2), revision,
+            acquired_on=date(2025, 11, 3)))
+        check, = self.store.recalculate_advance_tax(2026).checks
+        self.assertEqual((check.units, check.weighted_units), (R(14), R(10) + R(4) * R(10, 12)))
+        self.assertEqual(check.status, "match")
+
+
+class AdvanceTaxConflictingPriceTest(AdvanceTaxFixture):
+    """12.12.2026 (Profilprüfung): Kursquellen widersprechen sich am Jahresanfang (z. B. zwei Banken, Rundung je
+    Unterdepot) → Kurs aus dem Depotauszug dieses Depots; ohne eindeutigen Auszugskurs bleibt er unbekannt."""
+
+    def _conflicting_start(self, fund, own_price: str | None):
+        fetched = datetime(2026, 1, 5, tzinfo=timezone.utc).isoformat()
+        self.store.save_market_price(MarketPriceInput(fund.instrument_id, date(2024, 12, 31), ExactValue("101"), "EUR", "andere",
+                                                      fetched, "complete"))
+        if own_price is None:
+            return
+        depot_id, document_id = next(iter(self._notice()))
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO depot_report_snapshots(report_id,parser_snapshot_id,document_id,depot_account_id,as_of,complete) "
+                               "VALUES('ultimo','ultimo',?,?,'2024-12-31',1)", (document_id, depot_id))
+            connection.execute("INSERT INTO depot_report_positions(report_id,instrument_id,source_position_id,quantity_decimal,"
+                               "price_decimal,price_currency,price_date,evidence_ids_json) "
+                               "VALUES('ultimo',?,'p1','10',?,'EUR','2024-12-30','[]')", (fund.instrument_id, own_price))
+            revision = self.store._bump_metadata_revision(connection, refresh_index_revision=False)
+            self.store._refresh_balance_index_assets(
+                connection, {(depot_id, f"INSTRUMENT:{fund.instrument_id}", None, fund.instrument_id)}, revision)
+
+    def _notice(self):
+        connection = self.store.connect()
+        try:
+            return [(row[0], row[1]) for row in connection.execute("SELECT depot_account_id,document_id FROM instrument_tax_notices")]
+        finally:
+            connection.close()
+
+    def test_own_depot_report_price_is_used_when_sources_conflict(self):
+        fund = self._prepare()
+        self._conflicting_start(fund, "100")
+        check, = self.store.recalculate_advance_tax(2026).checks
+        self.assertEqual(check.price_start, R(100))
+        self.assertIn("Kurs zum 2024-12-31 laut Depotauszug dieses Depots (Kursquellen widersprechen sich)", check.reasons)
+        self.assertEqual(check.advance_per_unit, R(1771, 1000))
+
+    def test_conflict_without_own_report_price_stays_unknown(self):
+        fund = self._prepare()
+        self._conflicting_start(fund, None)
+        check, = self.store.recalculate_advance_tax(2026).checks
+        self.assertEqual((check.status, check.price_start), ("unknown", None))
+        self.assertIn("Kurs zum 2024-12-31 unbekannt", check.reasons)
+
+
+class AdvanceTaxStatedGrossTest(AdvanceTaxFixture):
+    """12.12.2026 (Profilprüfung): Ausschüttung ohne Bruttokomponente → eindeutiger Ertrag brutto laut Steuermitteilung
+    (wie die Ertragsübersicht); abweichende Angaben bleiben unbekannt."""
+
+    def _distribution(self, fund, *amounts):
+        depot_id = next(account.account_id for account in self.store.list_accounts().items if account.kind == "position")
+        with self.store.transaction() as connection:
+            import_id = connection.execute("SELECT import_id FROM import_jobs LIMIT 1").fetchone()[0]
+            connection.execute("INSERT INTO events(event_id,kind,booking_date,completeness,revision) "
+                               "VALUES('dist','DIVIDEND','2025-06-02','complete',1)")
+            connection.execute("INSERT INTO event_instrument_attributions(event_id,import_id,instrument_id,depot_account_id) "
+                               "VALUES('dist',?,?,?)", (import_id, fund.instrument_id, depot_id))
+            for index, amount in enumerate(amounts):
+                connection.execute("INSERT INTO event_components(component_id,event_id,component_type,component_subtype,"
+                                   "amount_decimal,currency) VALUES(?,'dist','other','gross_income',?,'EUR')", (f"g{index}", amount))
+
+    def test_stated_gross_income_counts_as_distribution(self):
+        fund = self._prepare()
+        self._distribution(fund, "14", "14")  # zwei Mitteilungen, gleicher Wert → einmal
+        check, = self.store.recalculate_advance_tax(2026).checks
+        # 14 € auf 14 Stück = 1 € je Anteil: Basisertrag 1,771 − 1 = 0,771 je Anteil.
+        self.assertEqual(check.advance_per_unit, R(771, 1000))
+        self.assertFalse(any("Ausschüttung" in reason for reason in check.reasons), check.reasons)
+
+    def test_conflicting_stated_gross_income_stays_unknown(self):
+        fund = self._prepare()
+        self._distribution(fund, "14", "15")
+        check, = self.store.recalculate_advance_tax(2026).checks
+        self.assertEqual((check.status, check.advance_per_unit), ("unknown", None))
+        self.assertIn("Ausschüttung vom 2025-06-02 ohne eindeutigen Bruttobetrag oder Bestand", check.reasons)
 
 
 class AdvanceTaxForecastTest(AdvanceTaxFixture):

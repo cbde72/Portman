@@ -45,9 +45,10 @@
     .tooltip { position:absolute; display:none; pointer-events:none; z-index:2; padding:9px 11px; border:1px solid var(--line); border-radius:9px; background:white; box-shadow:0 5px 20px #17262018; font-size:12px; white-space:nowrap; }
     .footer { display:flex; justify-content:space-between; gap:12px; border-top:1px solid var(--line); padding:13px 27px; color:var(--muted); font-size:11px; }
     .notice { margin:18px 4px 0; color:var(--muted); font-size:12px; }
+    .app-version { max-width:1180px; margin:0 auto; padding:0 28px 22px; color:var(--muted); font-size:11px; text-align:right; }
     .empty { display:grid; min-height:270px; place-content:center; text-align:center; color:var(--muted); padding:30px; }
     .empty strong { color:var(--ink); font-size:16px; margin-bottom:5px; }
-    @media(max-width:760px) { .shell{padding:25px 15px 40px} header{margin-bottom:20px} .source{max-width:130px} .panel{grid-template-columns:1fr;gap:13px;padding:16px} .chart-head{padding:20px 18px 10px;flex-wrap:wrap} .chart-wrap{height:300px;padding:4px 8px 12px} .footer{padding:12px 18px;flex-wrap:wrap} .index-picker{width:100%;margin-left:0;order:3} .document-actions{gap:5px} }
+    @media(max-width:760px) { .shell{padding:25px 15px 40px} header{margin-bottom:20px} .source{max-width:130px} .panel{grid-template-columns:1fr;gap:13px;padding:16px} .chart-head{padding:20px 18px 10px;flex-wrap:wrap} .chart-wrap{height:300px;padding:4px 8px 12px} .footer{padding:12px 18px;flex-wrap:wrap} .index-picker{width:100%;margin-left:0;order:3} .document-actions{gap:5px} .app-version{padding:0 15px 16px} }
   </style>
 </head>
 <body>
@@ -70,6 +71,7 @@
     </section>
     <p class="notice">Historische Schlusskurse aus dem lokalen Abruf. Bei eingeblendetem Index werden beide Reihen im gewählten Zeitraum auf denselben Startwert von 0 % normiert; Vergleichsindizes können von der ETF-Benchmark abweichen.</p>
   </main>
+  <footer class="app-version">Portman Datenserver · Version 1.1.2 · Stand 10.12.2026</footer>
   <script>
     const select=document.querySelector("#security"), providerSelect=document.querySelector("#provider"), frequency=document.querySelector("#frequency"), period=document.querySelector("#period"), canvas=document.querySelector("#chart"), ctx=canvas.getContext("2d"), wrap=document.querySelector("#chartWrap"), tooltip=document.querySelector("#tooltip"), indexSelect=document.querySelector("#indexSelect");
     let activePrices=[], selected=null, priceMode="close", points=[], indexRows=[], selectedIndex=null, comparison=null, availableDocs={kids:new Set(),factsheets:new Set()};
@@ -124,7 +126,8 @@
       document.querySelectorAll("#priceType button").forEach(button=>button.classList.toggle("active",button.dataset.value===priceMode));
       document.querySelector("#name").textContent=data.name||data.isin;
       const identifierLabel=data.asset_type==="crypto"?"Krypto-Symbol":"ISIN";
-      document.querySelector("#meta").textContent=identifierLabel+" "+data.isin+" · "+(data.provider||"Yahoo Finance")+" · "+(data.symbol||"kein Symbol")+(data.currency?" · "+data.currency:"");
+      const sourceNote=data.automatic_fallback?" · automatisch aktuellere Quelle (angefordert: Yahoo Finance, letzter Yahoo-Stand "+(data.fallback_from_latest_date||"unbekannt")+")":"";
+      document.querySelector("#meta").textContent=identifierLabel+" "+data.isin+" · "+(data.provider||"Yahoo Finance")+" · "+(data.symbol||"kein Symbol")+(data.currency?" · "+data.currency:"")+sourceNote;
       const priceIndex=priceMode==="adjusted"?2:1, latest=[...activePrices].reverse().find(row=>row[priceIndex]!=null);
       const livePrice=data.asset_type==="crypto"?Number(data.live_quote?.price):NaN;
       const hasLivePrice=Number.isFinite(livePrice)&&livePrice>0;

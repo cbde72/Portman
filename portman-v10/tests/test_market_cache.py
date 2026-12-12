@@ -1,0 +1,133 @@
+from datetime import date
+from decimal import Decimal
+from io import BytesIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from urllib.parse import parse_qs, urlparse
+
+from portman_v10.infrastructure.market_cache import MarketDataCache
+
+
+class MarketCacheTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.calls = []
+        self.currency = "USD"
+        self.rows = [{"date": "2026-12-07", "close": "12", "adjusted_close": "10"},
+                     {"date": "2026-12-08", "close": "13", "adjusted_close": "11"}]
+        self.fx = [{"date": "2026-12-07", "currency": "USD", "rate": "2"}]
+        self.fail_offset = None
+        self.offline = False
+        self.cache = MarketDataCache(Path(self.tmp.name) / "cache.sqlite", "http://example.test", opener=self.open)
+        self.start, self.end = date(2026, 12, 7), date(2026, 12, 9)
+        self.today = date(2026, 12, 10)
+
+    def open(self, url, timeout):
+        self.calls.append(url)
+        if self.offline:
+            raise OSError("offline")
+        parsed = urlparse(url)
+        query = parse_qs(parsed.query)
+        offset = int(query["offset"][0])
+        if offset == self.fail_offset:
+            raise OSError("Seitenfehler")
+        is_fx = parsed.path.endswith("/fx")
+        rows = self.fx if is_fx else self.rows
+        data = rows[offset:offset + 1]
+        result = {"data": data, "meta": {"total": len(rows)}, "provider": "ecb" if is_fx else "yahoo"}
+        if is_fx:
+            result["base"] = "EUR"
+        else:
+            result.update(status="ok", isin="US0378331005", currency=self.currency, symbol="AAPL")
+        return BytesIO(json.dumps(result).encode())
+
+    def refresh(self, **kw):
+        return self.cache.refresh("US0378331005", self.start, self.end, today=self.today, **kw)
+
+    def test_pagination_corrections_and_no_duplicates(self):
+        self.assertIsNone(self.refresh()["error"])
+        self.rows[0]["adjusted_close"] = "9"
+        self.assertIsNone(self.refresh()["error"])
+        rows = self.cache.read("US0378331005", self.start, self.end)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["value"], Decimal(9))
+        self.assertTrue(any("offset=1" in call for call in self.calls))
+
+    def test_failed_page_preserves_previous_snapshot(self):
+        self.refresh()
+        self.rows[0]["adjusted_close"] = "99"
+        self.fail_offset = 1
+        self.assertIsNotNone(self.refresh()["error"])
+        self.assertEqual(self.cache.read("US0378331005", self.start, self.end)[0]["value"], Decimal(10))
+
+    def test_offline_reopen_and_fx_without_future_rate(self):
+        self.refresh()
+        self.cache.refresh("USD", self.start, self.end, kind="fx", today=self.today)
+        self.offline = True
+        cache = MarketDataCache(self.cache.path, opener=lambda *a, **k: self.fail("Netzabruf beim Lesen"))
+        rows = cache.eur_series("US0378331005", self.start, self.end)
+        self.assertEqual([r["value"] for r in rows], [Decimal(5), Decimal("5.5")])
+        self.assertIsNotNone(self.refresh()["error"])
+        self.assertEqual(len(cache.read("US0378331005", self.start, self.end)), 2)
+
+    def test_pence_and_missing_fx_are_explicit(self):
+        self.currency = "GBp"
+        self.refresh()
+        self.assertIsNone(self.cache.eur_series("US0378331005", self.start, self.end)[0]["value"])
+        self.fx = [{"date": "2026-12-08", "currency": "GBP", "rate": "0.5"}]
+        self.cache.refresh("GBP", self.start, self.end, kind="fx", today=self.today)
+        rows = self.cache.eur_series("US0378331005", self.start, self.end)
+        self.assertIsNone(rows[0]["value"])
+        self.assertEqual(rows[1]["value"], Decimal("0.22"))
+
+    def test_invalid_or_conflicting_values_are_rejected(self):
+        for value in ["NaN", "-1", "Infinity", "0"]:
+            self.rows[0]["close"] = value
+            self.assertIsNotNone(self.refresh()["error"])
+        self.rows = [dict(date="2026-12-07", close="1"), dict(date="2026-12-07", close="2")]
+        self.assertIsNotNone(self.refresh()["error"])
+        self.assertEqual(self.cache.read("US0378331005", self.start, self.end), ())
+
+    def test_currency_change_and_missing_adjusted(self):
+        self.refresh()
+        self.currency = "EUR"
+        self.assertIsNotNone(self.refresh()["error"])
+        self.currency = "USD"
+        self.rows[0]["adjusted_close"] = None
+        self.refresh()
+        quality = self.cache.quality("US0378331005", self.start, self.end, today=self.today)
+        self.assertEqual(quality["missing_adjusted_days"], ["2026-12-07"])
+        self.assertIn("2026-12-09", quality["unobserved_weekdays"])
+
+    def test_incremental_overlap_and_explicit_full_refresh(self):
+        self.rows = [{"date": "2026-12-09", "close": "1", "adjusted_close": "1"}]
+        self.cache.refresh("US0378331005", date(2020, 1, 1), self.end, today=self.today)
+        self.refresh()
+        self.assertEqual(parse_qs(urlparse(self.calls[-1]).query)["from"], ["2026-12-07"])
+        self.cache.refresh("US0378331005", date(2020, 1, 1), self.end, today=self.today)
+        self.assertEqual(parse_qs(urlparse(self.calls[-1]).query)["from"], ["2026-12-02"])
+        self.cache.refresh("US0378331005", date(2020, 1, 1), self.end, today=self.today, full=True)
+        self.assertEqual(parse_qs(urlparse(self.calls[-1]).query)["from"], ["2020-01-01"])
+
+    def test_matrix_requires_common_eur_days_without_filling(self):
+        self.currency = "EUR"
+        self.refresh()
+        matrix = self.cache.price_matrix(["US0378331005", "US0378331005"], self.start, self.end)
+        self.assertEqual(matrix["instruments"], ("US0378331005",))
+        self.assertEqual(matrix["values"], ((Decimal(10),), (Decimal(11),)))
+        missing = self.cache.price_matrix(["US0378331005", "IE00B4L5Y983"], self.start, self.end)
+        self.assertEqual(missing["dates"], ())
+        self.assertEqual(missing["coverage"]["US0378331005"]["omitted_days"], 2)
+
+    def test_valid_day_counts_require_adjusted_prices_and_fx(self):
+        self.refresh()
+        counts=self.cache.valid_day_counts(["US0378331005"],self.start,self.end)
+        self.assertEqual(counts["US0378331005"],0)
+        self.cache.refresh("USD",self.start,self.end,kind="fx",today=self.today)
+        self.assertEqual(self.cache.valid_day_counts(["US0378331005"],self.start,self.end)["US0378331005"],2)
+        self.rows[0]["adjusted_close"]=None
+        self.refresh()
+        self.assertEqual(self.cache.valid_day_counts(["US0378331005"],self.start,self.end)["US0378331005"],1)

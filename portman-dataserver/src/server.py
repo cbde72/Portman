@@ -14,6 +14,7 @@ import threading
 import time
 import re
 import zipfile
+from functools import lru_cache
 from datetime import datetime, time as datetime_time, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,6 +26,7 @@ from holdings_scheduler import ishares_rows, xlsx_to_rows
 from status_log import configure_logging, send_gotify, status
 
 from portfolio_config import config_section
+from openfigi_service import OpenFigiService
 
 
 ROOT = Path(__file__).resolve().parent
@@ -64,6 +66,68 @@ def _correct_yahoo_item(isin: str, provider: str, item: dict[str, Any]) -> dict[
     if isinstance(item.get("series"), dict):
         corrected["series"] = {key: _correct_yahoo_price_units(isin, provider, rows) if isinstance(rows, list) else rows for key, rows in item["series"].items()}
     return corrected
+
+
+@lru_cache(maxsize=32768)
+def _shared_date(value: str) -> str:
+    """Teilt wiederkehrende Handelstage zwischen Kursreihen; Cache bleibt begrenzt."""
+    return value
+
+
+class _QuoteRecord:
+    """CPython teilt Feldnamen zwischen gleich aufgebauten Kurs-Dictionaries."""
+
+
+class _RateRecord:
+    """Eigener Feldnamensatz für Wechselkurse."""
+
+
+_QUOTE_FIELDS = frozenset({"date", "datetime", "open", "high", "low", "close", "adjusted_close", "volume"})
+_RATE_FIELDS = frozenset({"date", "currency", "rate"})
+_FETCH_LOCK = threading.Lock()
+
+
+def _compact_record(record: dict[str, Any]) -> dict[str, Any]:
+    """Behält das JSON-Format bei und vermeidet mehrfach belegte Datumsstrings."""
+    for key in ("date", "datetime"):
+        value = record.get(key)
+        if isinstance(value, str) and len(value) <= 32:
+            record[key] = _shared_date(value)
+    # Das Ergebnis bleibt ein echtes dict, einschließlich unveränderter JSON-Ausgabe.
+    # Attribut-Dictionaries teilen ihre Schlüsselstruktur statt sie je Zeile zu halten.
+    record_type = (_QuoteRecord if "close" in record and record.keys() <= _QUOTE_FIELDS else
+                   _RateRecord if "rate" in record and record.keys() <= _RATE_FIELDS else None)
+    if record_type is not None:
+        compact = record_type()
+        for key, value in record.items():
+            setattr(compact, key, value)
+        return compact.__dict__
+    return record
+
+
+def _load_market_json(path: Path) -> dict[str, Any]:
+    with path.open(encoding="utf-8") as stream:
+        return json.load(stream, object_hook=_compact_record)
+
+
+def _latest_quote_date(item: dict[str, Any] | None) -> str | None:
+    if not item:
+        return None
+    dates = (str(row.get("date") or row.get("datetime") or "")[:10]
+             for row in item.get("quotes", []) if row.get("close") is not None)
+    return max((day for day in dates if day), default=None)
+
+
+def _freshest_daily_source(providers: dict[str, dict[str, Any]], isin: str, requested: str) -> tuple[str, str | None]:
+    """Use a newer stored daily history if the requested source is behind."""
+    if requested != "yahoo":
+        return requested, None
+    source_dates = {name: _latest_quote_date(rows.get(isin)) for name, rows in providers.items()}
+    best = max(source_dates, key=lambda name: source_dates[name] or "")
+    requested_date, best_date = source_dates.get(requested), source_dates.get(best)
+    if best_date and (not requested_date or best_date > requested_date):
+        return best, requested_date
+    return requested, None
 
 
 def _read_holdings_file(isin: str, snapshot: dict[str, Any]) -> tuple[list[str], list[dict[str, Any]]]:
@@ -200,32 +264,28 @@ def load_yahoo_data() -> dict[str, Any]:
         raise FileNotFoundError(
             f"Kursdatei fehlt: {DATA_FILE}. Zuerst python src/yahoo_initial_fetch.py ausführen."
         )
-    with DATA_FILE.open(encoding="utf-8") as stream:
-        data = json.load(stream)
+    data = _load_market_json(DATA_FILE)
     return {item["isin"]: item for item in data.get("securities", [])}
 
 
 def load_yahoo_bitcoin_data() -> dict[str, Any]:
     if not YAHOO_BITCOIN_FILE.is_file():
         return {}
-    with YAHOO_BITCOIN_FILE.open(encoding="utf-8") as stream:
-        data = json.load(stream)
+    data = _load_market_json(YAHOO_BITCOIN_FILE)
     return {item["isin"]: item for item in data.get("securities", []) if item.get("isin")}
 
 
 def load_alpha_data() -> dict[str, Any]:
     if not ALPHA_VANTAGE_FILE.is_file():
         return {}
-    with ALPHA_VANTAGE_FILE.open(encoding="utf-8") as stream:
-        data = json.load(stream)
+    data = _load_market_json(ALPHA_VANTAGE_FILE)
     return {item["isin"]: item for item in data.get("securities", [])}
 
 
 def load_eodhd_data() -> dict[str, Any]:
     if not EODHD_FILE.is_file():
         return {}
-    with EODHD_FILE.open(encoding="utf-8") as stream:
-        data = json.load(stream)
+    data = _load_market_json(EODHD_FILE)
     return {item["isin"]: item for item in data.get("securities", [])}
 
 
@@ -239,8 +299,7 @@ def load_eodhd_news() -> list[dict[str, Any]]:
 def load_provider_data(path: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
-    with path.open(encoding="utf-8") as stream:
-        data = json.load(stream)
+    data = _load_market_json(path)
     return {item["isin"]: item for item in data.get("securities", [])}
 
 
@@ -255,8 +314,9 @@ class DataStore:
         self._merge_yahoo_daily_updates()
         self.alpha_vantage = load_alpha_data()
         self.alpha_mtime = self._mtime(ALPHA_VANTAGE_FILE)
-        self.eodhd = load_eodhd_data()
-        self.eodhd_news = load_eodhd_news()
+        eodhd = _load_market_json(EODHD_FILE) if EODHD_FILE.is_file() else {}
+        self.eodhd = {item["isin"]: item for item in eodhd.get("securities", [])}
+        self.eodhd_news = eodhd.get("news", [])
         self.eodhd_mtime = self._mtime(EODHD_FILE)
         self.leeway = load_provider_data(LEEWAY_FILE)
         self.leeway_mtime = self._mtime(LEEWAY_FILE)
@@ -317,8 +377,7 @@ class DataStore:
     def _load_ecb() -> list[dict[str, Any]]:
         if not ECB_FILE.is_file():
             return []
-        with ECB_FILE.open(encoding="utf-8") as stream:
-            return json.load(stream).get("rates", [])
+        return _load_market_json(ECB_FILE).get("rates", [])
 
     @staticmethod
     def _mtime(path: Path) -> int | None:
@@ -358,8 +417,9 @@ class DataStore:
                 self.alpha_mtime = current_mtime
             current_mtime = self._mtime(EODHD_FILE)
             if current_mtime != self.eodhd_mtime:
-                self.eodhd = load_eodhd_data()
-                self.eodhd_news = load_eodhd_news()
+                eodhd = _load_market_json(EODHD_FILE) if EODHD_FILE.is_file() else {}
+                self.eodhd = {item["isin"]: item for item in eodhd.get("securities", [])}
+                self.eodhd_news = eodhd.get("news", [])
                 self.eodhd_mtime = current_mtime
             current_mtime = self._mtime(LEEWAY_FILE)
             if current_mtime != self.leeway_mtime:
@@ -453,30 +513,31 @@ def start_fetcher(interval_hours: float) -> None:
                 started = time.monotonic()
                 last_run[provider] = started
                 try:
-                    process = subprocess.Popen(
-                        [sys.executable, str(ROOT / script_name), *script_args],
-                        cwd=ROOT,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.STDOUT,
-                        text=True,
-                        bufsize=1,
-                    )
-                    assert process.stdout is not None
-                    provider_result = None
-                    for line in process.stdout:
-                        line = line.rstrip()
-                        if line:
-                            status(logging.INFO, f"[{provider}] {line}")
-                            if line.startswith("YAHOO_DAILY_RESULT "):
-                                provider_result = line.removeprefix("YAHOO_DAILY_RESULT ")
-                            elif any(marker in line.casefold() for marker in (
-                                "zyklus beendet", "-zyklus:", "abruf beendet", "abruf abgeschlossen",
-                                "positionsabruf beendet", "kalender aktualisiert", "wechselkurszeilen aktualisiert",
-                                "kennzahlabfrage", "ergebnis:", "tagesbudget", "kontingent", "wartet auf",
-                                "stoppt wegen limit", "keine überfällige",
-                            )):
-                                provider_result = line
-                    return_code = process.wait()
+                    with _FETCH_LOCK:
+                        process = subprocess.Popen(
+                            [sys.executable, str(ROOT / script_name), *script_args],
+                            cwd=ROOT,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT,
+                            text=True,
+                            bufsize=1,
+                        )
+                        assert process.stdout is not None
+                        provider_result = None
+                        for line in process.stdout:
+                            line = line.rstrip()
+                            if line:
+                                status(logging.INFO, f"[{provider}] {line}")
+                                if line.startswith("YAHOO_DAILY_RESULT "):
+                                    provider_result = line.removeprefix("YAHOO_DAILY_RESULT ")
+                                elif any(marker in line.casefold() for marker in (
+                                    "zyklus beendet", "-zyklus:", "abruf beendet", "abruf abgeschlossen",
+                                    "positionsabruf beendet", "kalender aktualisiert", "wechselkurszeilen aktualisiert",
+                                    "kennzahlabfrage", "ergebnis:", "tagesbudget", "kontingent", "wartet auf",
+                                    "stoppt wegen limit", "keine überfällige",
+                                )):
+                                    provider_result = line
+                        return_code = process.wait()
                     duration = time.monotonic() - started
                     if return_code == 0:
                         completed += 1
@@ -548,10 +609,11 @@ def start_previous_close_scheduler() -> None:
                     status(logging.INFO, "06-Uhr-Lauf: Yahoo-Schlusskurse werden auf fehlende Vortagswerte geprüft.")
                     started_at = datetime.now(BERLIN_TZ).isoformat()
                     try:
-                        result = subprocess.run(
-                            [sys.executable, str(ROOT / "yahoo_daily_scheduler.py")],
-                            cwd=ROOT, capture_output=True, text=True, check=False,
-                        )
+                        with _FETCH_LOCK:
+                            result = subprocess.run(
+                                [sys.executable, str(ROOT / "yahoo_daily_scheduler.py")],
+                                cwd=ROOT, capture_output=True, text=True, check=False,
+                            )
                         output = (result.stdout or "").strip()
                         if output:
                             status(logging.INFO, output[-4000:])
@@ -655,6 +717,8 @@ def api_openapi_spec() -> dict[str, Any]:
             "/api/v1/fx": {"get": {"summary": "EZB-Wechselkurse abrufen", "parameters": [query("currency", "ISO-Währungscode"), query("from", "Startdatum YYYY-MM-DD"), query("to", "Enddatum YYYY-MM-DD"), query("limit", "Maximal 5000 Zeilen"), query("offset", "Ergebnisoffset")], "responses": {"200": ok}}},
             "/api/v1/dividends": {"get": {"summary": "Importierte DivvyDiary-Termine abrufen", "parameters": [query("from", "Startdatum YYYY-MM-DD"), query("to", "Enddatum YYYY-MM-DD"), query("limit", "Maximal 5000 Zeilen"), query("offset", "Ergebnisoffset")], "responses": {"200": ok}}},
             "/api/v1/factsheet-summary": {"get": {"summary": "Zusammengefasste Daten aller lokalen ETF-Factsheets abrufen", "responses": {"200": ok}}},
+            "/api/v1/factsheets/{isin}/ter": {"get": {"summary": "TER eines ETF anhand der ISIN abrufen", "parameters": [{"name": "isin", "in": "path", "required": True, "schema": {"type": "string"}}], "responses": {"200": ok, "404": {"description": "ISIN nicht im Factsheet-Katalog"}}}},
+            "/api/v1/factsheets/{isin}/distribution": {"get": {"summary": "Ausschüttungsart eines ETF anhand der ISIN abrufen", "parameters": [{"name": "isin", "in": "path", "required": True, "schema": {"type": "string"}}], "responses": {"200": ok, "404": {"description": "ISIN nicht im Factsheet-Katalog"}}}},
             "/api/v1/holdings": {"get": {"summary": "Verfügbare ETF-Positionslisten und historische Snapshots auflisten", "responses": {"200": ok}}},
             "/api/v1/depotstand": {"get": {"summary": "Importierten Depotstand abrufen", "responses": {"200": ok}}, "post": {"summary": "Depotstand vollständig ersetzen", "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object", "required": ["rows"], "properties": {"rows": {"type": "array", "items": {"type": "object"}}}}}}}, "responses": {"200": ok, "400": {"description": "Ungültige Depotpositionen"}}}},
             "/api/v1/holdings/combined": {"get": {"summary": "ETF-Positionen und direkte Depotbestände nach Gesamtgewicht zusammenfassen", "parameters": [query("allocation", "ETF-Anteil: ISIN:Prozent; mehrfach angeben"), query("portfolio", "1: ETF-Anteile sind Prozent des Gesamtdepots und direkte Depotpositionen werden ergänzt"), query("q", "Positionssuche"), query("limit", "Zeilen pro Seite, maximal 500"), query("offset", "Ergebnisoffset")], "responses": {"200": ok}}},
@@ -670,6 +734,7 @@ def api_openapi_spec() -> dict[str, Any]:
 
 
 def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
+    figi_service = OpenFigiService(DATA_DIR / "openfigi")
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "PortmanKursserver/0.1"
@@ -692,6 +757,20 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
             self._send(status, "application/json; charset=utf-8", body)
 
         def do_POST(self) -> None:  # noqa: N802
+            if urlparse(self.path).path == "/api/v1/openfigi/mapping":
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= 32768:
+                        raise ValueError("Anfrage zu groß oder leer.")
+                    jobs = json.loads(self.rfile.read(length))
+                    code, answer = figi_service.mapping(jobs)
+                except (ValueError, TypeError, UnicodeDecodeError):
+                    code, answer = 400, {"error": "Ungültige Mapping-Anfrage."}
+                except OSError:
+                    code, answer = 503, {"error": "OpenFIGI-Cache nicht verfügbar."}
+                self._json(code, answer)
+                return
+
             if urlparse(self.path).path != "/api/v1/depotstand":
                 self._json(404, {"error": "Unbekannter Import-Endpunkt."})
                 return
@@ -810,6 +889,21 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                     self._send(500, "text/plain; charset=utf-8", b"Kennzahlen-Seite fehlt")
                     return
                 self._send(200, "text/html; charset=utf-8", body)
+                return
+
+            factsheet_attribute = re.fullmatch(r"/api/v1/factsheets/([A-Za-z0-9]{12})/(ter|distribution)", parsed.path)
+            if factsheet_attribute:
+                isin, attribute = factsheet_attribute.groups()
+                summary_path = DATA_DIR / "factsheet_summary.json"
+                try:
+                    payload = json.loads(summary_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    payload = {"as_of": None, "source": "", "data": []}
+                item = next((row for row in payload.get("data", []) if str(row.get("isin", "")).upper() == isin.upper()), None)
+                if item is None:
+                    self._json(404, {"error": "ISIN ist im lokalen Factsheet-Katalog nicht vorhanden.", "isin": isin.upper()})
+                    return
+                self._json(200, {"isin": isin.upper(), attribute: item.get(attribute), "as_of": payload.get("as_of"), "source": payload.get("source")})
                 return
 
             if parsed.path == "/api/v1/factsheet-summary":
@@ -1565,6 +1659,7 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                 query = parse_qs(parsed.query)
                 isin = query.get("isin", [""])[0]
                 provider = query.get("provider", ["yahoo"])[0]
+                requested_provider = provider
                 interval = query.get("interval", ["daily"])[0]
                 if interval not in {"daily", "hourly", "weekly", "monthly"}:
                     self._json(400, {"error": "Unbekannter Kursintervall"})
@@ -1575,6 +1670,9 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                 if provider not in providers:
                     self._json(400, {"error": "Unbekannter Kursanbieter"})
                     return
+                fallback_from_date = None
+                if interval == "daily":
+                    provider, fallback_from_date = _freshest_daily_source(providers, isin, provider)
                 item = providers[provider].get(isin)
                 base = base_securities.get(isin)
                 if item is None and base is None:
@@ -1610,6 +1708,9 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                         "currency": item.get("currency"),
                         "live_quote": item.get("live_quote"),
                         "provider": item.get("provider"),
+                        "requested_provider": requested_provider,
+                        "automatic_fallback": provider != requested_provider,
+                        "fallback_from_latest_date": fallback_from_date,
                         "fetched_at_utc": item.get("fetched_at_utc"),
                         "status": item.get("status"),
                         "quotes": [
@@ -1719,6 +1820,15 @@ def main() -> None:
     else:
         send_gotify("Portman-Datenserver gestartet", f"Webserver lauscht auf {args.host}:{args.port}.", priority=3)
     if args.auto_fetch:
+        # Anbieter brauchen Stammdaten statt der großen Yahoo-Kurshistorie.
+        catalog = DATA_DIR / "fetcher_security_catalog.json"
+        temporary = catalog.with_suffix(".json.tmp")
+        securities = [{key: value for key, value in item.items()
+                       if key not in {"quotes", "intraday_quotes", "events", "series"}}
+                      for item in store.yahoo.values()]
+        temporary.write_text(json.dumps({"securities": securities}, ensure_ascii=False), encoding="utf-8")
+        temporary.replace(catalog)
+        os.environ["PORTMAN_SECURITY_CATALOG"] = str(catalog)
         start_fetcher(args.fetch_interval_hours)
         start_previous_close_scheduler()
     try:

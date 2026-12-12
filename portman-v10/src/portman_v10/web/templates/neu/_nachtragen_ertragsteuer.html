@@ -1,0 +1,24 @@
+{# Fenster „Daten nachtragen“ (12. Dezember 2026): Erträge ohne Abrechnung oder Steuermitteilung. Bestätigung
+   „keine Steuer einbehalten“, Regeln und Protokoll im Kern (set_income_tax_confirmation); hier nur Formulare.
+   Wird per htmx in #nachtragen-body geladen. #}
+<header class="dialog-head">
+  <h2 id="nachtragen-title">Erträge ohne Steuerbeleg {{ year }}</h2>
+  <form method="dialog"><button class="btn" type="submit" aria-label="Fenster schließen">✕</button></form>
+</header>
+<p class="section-sub">Zu diesen Erträgen liegt weder Abrechnung noch Steuermitteilung vor; die Steuer gilt als unbekannt (nie 0). Wenn laut Kontoauszug oder Bank keine Steuer einbehalten wurde, hier bestätigen. Die Bestätigung wird protokolliert und lässt sich aufheben; ein später importierter Steuerbeleg hat Vorrang.</p>
+{% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+{% for row in rows %}
+<section class="fill-item" id="fill-{{ row.event_id }}" aria-label="Ertrag {{ row.name }} am {{ row.date }}">
+  <p class="fill-meta"><a href="{{ row.booking_url }}">{{ row.date }}</a> · <strong>{{ row.name }}</strong>{% if row.account %} · {{ row.account }}{% endif %}{% if row.amount %} · {{ row.amount.text }}&nbsp;{{ row.amount.currency }}{% else %} · Betrag unbekannt{% endif %}{% if row.confirmed %} <span class="chip">keine Steuer bestätigt</span>{% endif %}</p>
+  <form method="post" action="{{ url_for('neu_income_tax_fill_save') }}" class="fill-form">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="data_revision" value="{{ data_revision }}">
+    <input type="hidden" name="event_id" value="{{ row.event_id }}">
+    <input type="hidden" name="next" value="{{ next }}">
+    {% if row.confirmed %}<button class="btn" type="submit" name="confirm" value="0">Bestätigung aufheben</button>
+    {% else %}<button class="btn btn-primary" type="submit" name="confirm" value="1">Keine Steuer einbehalten</button>{% endif %}
+  </form>
+</section>
+{% else %}
+<p class="empty-title">Keine Erträge ohne Steuerbeleg in diesem Jahr.</p>
+{% endfor %}

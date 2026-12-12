@@ -27,7 +27,7 @@
 
   {% include "_tax_year.html" %}
 
-  <h2>Belegter Verbrauch {{ year }}</h2>
+  <h2>Zusätzliche Verbrauchsmitteilungen {{ year }}</h2>
   {% if summary.consumptions %}
     <table id="tax-consumptions">
       <thead><tr><th>Stand</th><th>Bedeutung</th><th class="amount">Betrag</th><th>Status</th><th>Belege</th></tr></thead>
@@ -45,7 +45,7 @@
     </table>
     <p><small>Ein kumulierter Stand der Bank ersetzt die Einzelwerte davor; sie werden nicht zusätzlich addiert.</small></p>
   {% else %}
-    <p id="tax-no-consumption">Für {{ year }} liegt kein Steuerbeleg mit Freistellungsverbrauch vor.</p>
+    <p id="tax-no-consumption">Für {{ year }} liegt keine separat importierte kumulierte Verbrauchsmitteilung vor. Der Verbrauch oben wird aus den einzelnen Steuerbelegen summiert.</p>
   {% endif %}
 
   <h2>Freistellungsauftrag {{ year }} {% if summary.order %}ändern{% else %}erfassen{% endif %}</h2>

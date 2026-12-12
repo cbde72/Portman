@@ -59,7 +59,13 @@ def atomic_write(document: dict[str, Any]) -> None:
 
 
 def main() -> None:
-    base = json.loads(BASE_FILE.read_text(encoding="utf-8"))
+    # Für den Ergänzungslauf werden nur bekannte Tage benötigt, keine OHLCV-Werte.
+    # Bereits während des Decodierens verwerfen, bevor die gesamte Historie im RAM liegt.
+    def dates_only(record):
+        return record["date"] if "date" in record and "close" in record else record
+
+    with BASE_FILE.open(encoding="utf-8") as stream:
+        base = json.load(stream, object_hook=dates_only)
     old = json.loads(UPDATES_FILE.read_text(encoding="utf-8")) if UPDATES_FILE.exists() else {"securities": []}
     old_by_isin = {item["isin"]: item for item in old.get("securities", [])}
     new_total = updated = unchanged = errors = 0
@@ -72,7 +78,7 @@ def main() -> None:
     for index, base_item in enumerate(securities, 1):
         isin, symbol = base_item["isin"], base_item["symbol"]
         overlay = old_by_isin.get(isin, {"isin": isin, "symbol": symbol, "quotes": [], "events": {}})
-        known = {row.get("date") for row in base_item.get("quotes", [])}
+        known = {row if isinstance(row, str) else row.get("date") for row in base_item.get("quotes", [])}
         known.update(row.get("date") for row in overlay.get("quotes", []))
         latest = max((d for d in known if d), default=(today - timedelta(days=14)).isoformat())
         # Überlappung fängt verspätet veröffentlichte/ korrigierte Tageswerte ab;

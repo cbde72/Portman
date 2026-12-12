@@ -29,6 +29,7 @@ class EventFacts:
     has_income_detail: bool  # Komponente „other“ (Steuermitteilung zu einem Ertrag)
     classification: str | None  # Zahlungsstrom-Einordnung (V10-61), manuell vor Import
     movement_types: frozenset[str] = frozenset()  # V10-208: belegte Parser-Buchungsarten der Geldpositionen
+    net_report_only: bool = False  # Prüfbefund 2 (12.12.2026): einziger Beleg nennt nur den Nettobetrag (Deka-Quartalsbericht)
 
 
 # V10-208: belegte Buchungsart → Brückenkategorie (REVERSAL bleibt bei den Ersatzregeln).
@@ -110,7 +111,10 @@ def income_tax_documented(facts: EventFacts) -> bool:
     """Steuer eines Ertrags ist belegt, wenn eine Abrechnung oder Steuermitteilung vorliegt (Ertragsvorgang,
     Dividendenstorno, Steuer- oder Steuermitteilungskomponente). Fehlende Steuer gilt dann als 0 laut Beleg;
     sonst ist sie unbekannt (Nutzerentscheidung 19. November 2026)."""
-    return facts.kind in INCOME_KINDS or facts.dividend_reversal or facts.has_tax or facts.has_income_detail
+    if facts.dividend_reversal or facts.has_tax or facts.has_income_detail:
+        return True
+    # Prüfbefund 2 (12.12.2026): ein Bericht, der nur den wiederangelegten Nettobetrag nennt (Deka), belegt keine Steuer.
+    return facts.kind in INCOME_KINDS and not facts.net_report_only
 
 def _min(left: RationalAmount, right: RationalAmount) -> RationalAmount:
     return left if left < right else right

@@ -1,2 +1,2 @@
-# Gemergter Parserstand mit Investment-Steuermitteilungs-Identität.
-portman-parsers @ git+https://github.com/cbde72/Portman.git@074c3404d08e082c5f9b2a987ed302cfcf929f13#subdirectory=portman-parsers
+# Parserstand 0.62.0 (Steuerbelege B/I/F/D, Jahressteuerbescheinigungen, comdirect-Steuerübersicht inkl. Spalten-/Wechsellage, Baader-Vorgangs-Nr., FNZ-Steuerbescheinigung in Wortlage, Schema 1.29.0).
+portman-parsers @ git+https://github.com/cbde72/Portman.git@e6a97367d6e7fae176126d7920eb5adabc131ee6#subdirectory=portman-parsers

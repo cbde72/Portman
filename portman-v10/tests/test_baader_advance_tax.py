@@ -73,6 +73,32 @@ class BaaderAdvanceTaxTest(unittest.TestCase):
         self.assertEqual(self._count("instrument_tax_notices"), 0)
         self.assertEqual(self._count("events"), 0)
 
+    def test_month_rows_fund_type_and_full_tax_give_exact_details_b3_b4(self):
+        """Baader B3/B4: Summe der Monatszeilen vor Teilfreistellung exakt, Satz aus belegter Fondsart, Verbrauch 0 abgeleitet."""
+        text = ("Baader Bank\nDepot-Nr.: 1234567\nVorabpauschale\nReferenz-Nr.: 987655\n"
+                "Nominale ISIN: IE00B4L5Y983 WKN: A0RPWH\nSTK 10,000 Muster Welt ETF\n"
+                "Kapitalertragsteuer EUR 2,50 -\nSolidaritätszuschlag EUR 0,13 -\nZahltag: 02.01.2026\n"
+                "Zu Lasten Konto 12345 Valuta: 02.01.2026 EUR 2,63\n"
+                "Bemessungsgrundlagen Steuerpflicht brutto Steuerpflicht netto\n"
+                "Vorabpauschale Aktienfonds vor Teilfreistellung ab Jan EUR 9,52 EUR 9,52\n"
+                "Vorabpauschale Aktienfonds vor Teilfreistellung ab Mrz EUR 4,77 EUR 4,77\n"
+                "Vorabpauschale Aktienfonds nach Teilfreistellung ab Jan EUR 6,66 EUR 6,66\n"
+                "Vorabpauschale Aktienfonds nach Teilfreistellung ab Mrz EUR 3,34 EUR 3,34\n"
+                "Bemessungsgrundlage zur Kapitalertragsteuer EUR 10,00 EUR 10,00\n")
+        self._import(text, "baader-vap-zeilen.pdf")
+        entry, = self.store.get_tax_year_overview(2026).advance_taxes
+        values = {value.subtype: value for value in entry.components}
+        self.assertEqual(values["advance_before_partial_exemption"].amount, ExactValue("14.29"))
+        self.assertEqual(values["partial_exemption_rate"].amount, ExactValue("0.3"))
+        self.assertEqual((values["exemption_order_used"].amount, values["exemption_order_used"].derived), (ExactValue("0"), True))
+
+    def test_net_basis_below_gross_basis_derives_no_zero_exemption_b4(self):
+        """Steuer passt zur Basis nach Freistellung (Netto 10,01 von Brutto 14,30): kein abgeleiteter Nullverbrauch."""
+        self._import(baader_advance())
+        entry, = self.store.get_tax_year_overview(2026).advance_taxes
+        used = next(value for value in entry.components if value.subtype == "exemption_order_used")
+        self.assertIsNone(used.amount)
+
 
 if __name__ == "__main__":
     unittest.main()

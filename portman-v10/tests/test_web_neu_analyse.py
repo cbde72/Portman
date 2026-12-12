@@ -369,7 +369,8 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
         self.assertIn("laut Bank frei 580,00\xa0€", orders)
         self.assertIn("weicht ab", orders)
         chart = html[html.index('id="an-tax-chart"'):html.index('id="an-tax-months"')]
-        self.assertIn("<title>Mär: KapESt 120,00 € · Soli 5,50 € · KiSt 0,00 €</title>", chart)
+        # Seit 11.12.2026 (1f489ad): Balken enthält KiSt, die Beschriftung nennt nur KapESt und Soli.
+        self.assertIn("<title>Mär: KapESt 120,00 € · Soli 5,50 €</title>", chart)
         self.assertIn('class="tax-refund is-partial"', chart, "Mai: Erstattung, Soli unbekannt")
         self.assertIn("Mai: KapESt −20,00 € · Soli unbekannt (unvollständig)", chart)
         self.assertEqual(chart.count("<rect "), 2)
@@ -378,7 +379,8 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
         self.assertIn("1 Steuermitteilung", table)
         self.assertIn('href="/transactions/ev-1"', table)
         self.assertIn("Fonds 1", table)
-        self.assertIn("abgeleitet", table)
+        # Seit 1f489ad: KiSt je Mitteilung nicht mehr einzeln gezeigt, daher auch kein Hinweis „abgeleitet“ zur KiSt.
+        self.assertNotIn("abgeleitet", table)
         kinds = html[html.index('id="an-tax-kinds"'):html.index('id="an-tax-forecast-title"')]
         for label in ("Kapitalertragsteuer", "Solidaritätszuschlag", "Kirchensteuer", "Kapitalertragsteuer auf Vorabpauschale",
                       "Anrechenbare ausländische Quellensteuer"):

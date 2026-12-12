@@ -6,6 +6,10 @@ import re
 
 from portman_parsers.api import (
     Account,
+    AnnualTaxStatement,
+    AnnualTaxValue,
+    IssueNature,
+    AdvanceTaxRow,
     AccountBalance,
     AccountFunction,
     AccountType,
@@ -50,13 +54,60 @@ from portman_parsers.utilities import stable_id, valid_isin
 NUM = r"\d[\d.]*(?:,\d+)?"
 DAY = r"\d{2}\.\d{2}\.\d{4}"
 DEPOT = re.compile(r"Depot-Nr\.:\s*(\d+)")
+# Jahressteuerbescheinigung (11. Dezember 2026).
+CERTIFICATE_TITLE = re.compile(r"(?m)^\s*Steuerbescheinigung\s*$")
+CERTIFICATE_YEAR = re.compile(r"für\s+das\s+Kalenderjahr\s+(20\d{2})\s*\n\s*folgende\s+Angaben\s+bescheinigt:?")
+CERTIFICATE_ROW_END = re.compile(r"(?m)^[ \t]*Zeile[ \t]+(\d+)(?:[ \t]+oder[ \t]+\d+)?[ \t]+Anlage[ \t]+KAP[ \t]*$")
+CERTIFICATE_AMOUNT = re.compile(r"(?m)^[ \t]*(-?\d{1,3}(?:\.\d{3})*,\d{2})[ \t]*$")
+CERTIFICATE_CUSTOMER = re.compile(r"Stamm-Nr\.:\s*(\d{5,})")
+CERTIFICATE_LABEL_TEXT = (
+    ("income_after_loss_offset", "Höhe der Kapitalerträge"),
+    ("stock_gains_reported", "davon: Gewinn aus Aktienveräußerungen"),
+    ("exemption_used", "Höhe des in Anspruch genommenen Sparer-Pauschbetrages"),
+    ("capital_gains_tax", "Kapitalertragsteuer"),
+    ("solidarity_surcharge", "Solidaritätszuschlag"),
+    ("church_tax", "Kirchensteuer zur Kapitalertragsteuer"),
+    ("credited_foreign_tax", "Summe der angerechneten ausländischen Steuer"),
+)
+CERTIFICATE_LABELS = (
+    ("income_after_loss_offset", re.compile(r"(?m)^[ \t]*Höhe\s+der\s+Kapitalerträge[ \t]*$")),
+    ("stock_gains_reported", re.compile(r"(?m)^[ \t]*davon:\s+Gewinn\s+aus\s+Aktienveräußerungen\b")),
+    ("exemption_used", re.compile(r"(?m)^[ \t]*Höhe\s+des\s+in\s+Anspruch\s+genommenen\s+Sparer-Pauschbetrages\b")),
+    ("capital_gains_tax", re.compile(r"(?m)^[ \t]*Kapitalertragsteuer[ \t]*$")),
+    ("solidarity_surcharge", re.compile(r"(?m)^[ \t]*Solidaritätszuschlag[ \t]*$")),
+    ("church_tax", re.compile(r"(?m)^[ \t]*Kirchensteuer\b")),
+    ("credited_foreign_tax", re.compile(r"(?m)^[ \t]*Summe\s+der\s+angerechneten\s+ausländischen\s+Steuer[ \t]*$")),
+)
 REF = re.compile(r"Referenz-Nr\.:\s*(\d+)")
+# Vorgangsnummer einer Dividendenabrechnung; der Kontoauszug nennt sie in der Buchungszeile (Schema 1.29.0).
+ORDER_REF = re.compile(r"Vorgangs-Nr\.:[ \t]*(\d{6,})[ \t]*$", re.M)
 # 4.26: "Zahltag" ist der steuerliche Zufluss (Vorabpauschale: erster Werktag nach dem Zahlungszeitraum).
 PAYDAY = re.compile(r"Zahltag:\s*(" + DAY + r")")
 # 4.82: Dividendenabrechnung druckt „Bruttobetrag EUR …“ (bei Fremdwährung zusätzlich „Bruttobetrag USD …“ und
 # „Umrechnungskurs: EUR/USD …“). Nur der EUR-Betrag wird Bruttoertrag; keine Umrechnung im Parser.
 GROSS_EUR = re.compile(r"(?m)^\s*Bruttobetrag\s+EUR\s+(" + NUM + r")\s*$")
 DIVIDEND_FX = re.compile(r"Umrechnungskurs:\s*EUR/([A-Z]{3})\s+(" + NUM + r")")
+# Parserauftrag B1 (11. Dezember 2026): „Bemessungsgrundlage zur Kapitalertragsteuer“ bzw. „… zur KESt (Inlandsdividenden)“
+# / „… zur KESt (Aktiengewinne)“ mit den Spalten „Steuerpflicht brutto“ und „Steuerpflicht netto“ (je mit Minus).
+SIGNED = r"(" + NUM + r")(\s*-)?"
+BASIS_ROW = re.compile(r"(?m)^[ \t]*Bemessungsgrundlage\s+zur\s+(?:Kapitalertragsteuer|KESt\s+\([^)\n]+\))[ \t]+EUR[ \t]+" + SIGNED
+                       + r"[ \t]+EUR[ \t]+" + SIGNED + r"[ \t]*$")
+# B2: anrechenbare Quellensteuer = Erhöhung des Merkpostens „angerechnete QueSt.“ (vorher, Erhöhung, nachher).
+CREDITED_POT_ROW = re.compile(r"(?m)^[ \t]*angerechnete\s+QueSt\.[^\n]*?EUR[ \t]+" + SIGNED + r"[ \t]+EUR[ \t]+" + SIGNED
+                              + r"[ \t]+EUR[ \t]+" + SIGNED + r"[ \t]*$")
+# B2: Steuerbeträge im Berechnungsteil: Belastung („… EUR x - EUR x -“) und Rückgabe durch Anrechnung („… EUR x EUR x“).
+CAPITAL_TAX_CHARGED = re.compile(r"(?m)^[ \t]*Kapitalertragsteuer[ \t]+[\d,]+[ \t]*%[ \t]+EUR[ \t]+(" + NUM + r")[ \t]*-[ \t]+EUR[ \t]+("
+                                 + NUM + r")[ \t]*-[ \t]*$")
+CAPITAL_TAX_CREDITED = re.compile(r"(?m)^[ \t]*Kapitalertragsteuer[ \t]+[\d,]+[ \t]*%[ \t]+EUR[ \t]+(" + NUM + r")[ \t]+EUR[ \t]+("
+                                  + NUM + r")[ \t]*$")
+# B3: Vorabpauschalenzeilen je Fondsart, Stufe und (zeitanteilig) Monat.
+ADVANCE_ROW = re.compile(r"(?m)^[ \t]*Vorabpauschale[ \t]+(\S+(?:[ \t]\S+)*?)[ \t]+(vor|nach)[ \t]+Teilfreistellung(?:[ \t]+ab[ \t]+(\S+))?"
+                         r"[ \t]+EUR[ \t]+" + SIGNED + r"[ \t]+EUR[ \t]+" + SIGNED + r"[ \t]*$")
+MONTHS = {"jan": 1, "feb": 2, "mär": 3, "märz": 3, "mrz": 3, "apr": 4, "mai": 5, "jun": 6, "juni": 6, "jul": 7, "juli": 7,
+          "aug": 8, "sep": 9, "sept": 9, "okt": 10, "nov": 11, "dez": 12}
+# B7: steuerfreie Leistung aus dem steuerlichen Einlagekonto (§ 27 KStG) in den Bemessungsgrundlagen.
+CAPITAL_REPAYMENT_ROW = re.compile(r"(?m)^[ \t]*Leistungen\s+steuerliches\s+Einlagekonto[^\n]*?EUR[ \t]+" + SIGNED
+                                   + r"[ \t]+EUR[ \t]+" + SIGNED + r"[ \t]*$")
 SEC = re.compile(r"Nominale\s+ISIN:\s*([A-Z0-9]{12})\s+WKN:\s*(\w{6})[^\n]*\n\s*STK\s+(" + NUM + r")\s+([^\n]+)")
 POS = re.compile(r"(?m)^\s*Stück\s+(" + NUM + r")\s+WKN:\s*(\w{6})\s+([A-Z]{3})\s+(" + NUM + r")\s+(" + NUM + r")\s+(?:([A-Z]{3})\s*)?$")
 TOTAL = re.compile(r"Depotwert\s+(" + NUM + r")\s+EUR")
@@ -95,8 +146,52 @@ STATEMENT_TYPES = (
 )
 
 
+# B6: Erträgnisaufstellung – Summennachweis „EUR / Betrag / [-] / Bezeichnung / [(Zeile n Anlage KAP)]“ je Zeile.
+SUMMARY_TITLE = re.compile(r"Summennachweis\s+der\s+Kapitalerträge\s+für\s+den\s+Zeitraum\s+vom\s+(" + DAY + r")\s+bis\s+(" + DAY + r")")
+SUMMARY_ROW = re.compile(r"(?m)^[ \t]*EUR[ \t]*\n[ \t]*(" + NUM + r")[ \t]*\n(?:[ \t]*(-)[ \t]*\n)?[ \t]*([^\n]*?\S)[ \t]*"
+                         r"(?:\n[ \t]*\(Zeile[ \t]+(\d+)[ \t]+Anlage[ \t]+KAP\))?[ \t]*$")
+SUMMARY_LABELS = (
+    (re.compile(r"^Positive laufende Erträge\b"), "positive_current_income"),
+    (re.compile(r"^Aktien-Veräußerungsgewinne\b.*\bNr\.\s*1\b"), "stock_gains"),
+    (re.compile(r"^Aktien-Veräußerungsgewinne\b"), "stock_gains_reported"),
+    (re.compile(r"^Aktien-Veräußerungsverluste\b"), "stock_losses"),
+    (re.compile(r"^Erhöhung Aktien-Verlustverrechnungstopf$"), "stock_loss_pot_increase"),
+    (re.compile(r"^Inanspruchnahme Aktien-Verlustverrechnungstopf$"), "stock_loss_pot_used"),
+    (re.compile(r"^Höhe der Kapitalerträge nach Verlustverrechnung$"), "income_after_loss_offset"),
+    (re.compile(r"^Reduzierung Bemessungsgrundlage aufgrund Quellensteueranrechnung$"), "basis_reduction_foreign_tax"),
+    (re.compile(r"^Bemessungsgrundlage zur Kapitalertragsteuer$"), "capital_gains_tax_basis"),
+    (re.compile(r"^(?:[\d,]+\s*%\s*)?Kapitalertragsteuer$"), "capital_gains_tax"),
+    (re.compile(r"^(?:[\d,]+\s*%\s*)?Solidaritätszuschlag$"), "solidarity_surcharge"),
+    (re.compile(r"^(?:[\d,]+\s*%\s*)?Kirchensteuer$"), "church_tax"),
+    (re.compile(r"^Quellensteuer-Abzug$"), "foreign_tax_withheld"),
+    (re.compile(r"^In Einzelerträgen entstandene anrechenbare Quellensteuer$"), "creditable_foreign_tax_arisen"),
+    (re.compile(r"^Angerechnete Quellensteuer$"), "credited_foreign_tax"),
+    (re.compile(r"^Erhöhung Quellensteuertopf$"), "foreign_tax_pot_increase"),
+    (re.compile(r"^Inanspruchnahme Quellensteuertopf$"), "foreign_tax_pot_used"),
+    (re.compile(r"Sparer-Pauschbetrag", re.I), "exemption_used"),
+)
+
+
 def money(value):
     return Decimal(value.replace(".", "").replace(",", "."))
+
+
+def signed_amount(match, index):
+    """Betrag aus Gruppe ``index`` mit nachgestelltem Minus aus Gruppe ``index + 1``."""
+    return money(match.group(index)) * (-1 if match.group(index + 1) else 1)
+
+
+def tax_bases(text, ev):
+    """B1: Bemessungsgrundlage brutto/netto. Genau eine Zeile → (brutto, netto, Fundstelle); sonst unbekannt (keine Summe).
+    Zusätzlich die netto-Spalte der letzten Zeile als bisheriges ``taxable_basis``."""
+    rows = list(BASIS_ROW.finditer(text))
+    if not rows:
+        return MissingValue.UNKNOWN, MissingValue.UNKNOWN, (), None, None
+    last = rows[-1]
+    last_ev = ev("taxable_basis", last.group(0).strip())[0]
+    if len({row.group(0).strip() for row in rows}) != 1:
+        return MissingValue.UNKNOWN, MissingValue.UNKNOWN, (), signed_amount(last, 3), last_ev
+    return signed_amount(last, 1), signed_amount(last, 3), (last_ev,), signed_amount(last, 3), last_ev
 
 
 def date(value):
@@ -130,6 +225,16 @@ class BaaderPlugin:
             label = next(item.document_type for item in self.metadata.handlers if item.handler_id == "steuerausgleich")
             return (Detection(self.metadata.plugin_id, self.metadata.version, "steuerausgleich", label, Decimal("0.99"),
                               "Baader Bank und Steuerausgleichsrechnung erkannt"),)
+        # Jahressteuerbescheinigung (11. Dezember 2026): für alle Konten/Depots eines Kunden, nur Stamm-Nr.
+        if "Baader Bank" in text and CERTIFICATE_TITLE.search(text) and CERTIFICATE_YEAR.search(text):
+            label = next(item.document_type for item in self.metadata.handlers if item.handler_id == "steuerbescheinigung")
+            return (Detection(self.metadata.plugin_id, self.metadata.version, "steuerbescheinigung", label, Decimal("0.99"),
+                              "Baader Bank und Jahressteuerbescheinigung erkannt"),)
+        # B6: Erträgnisaufstellung mit Summennachweis (Jahressummen der Bank, ohne Depot-Nr. im Kopf).
+        if "Baader Bank" in text and "Erträgnisaufstellung" in text and SUMMARY_TITLE.search(text):
+            label = next(item.document_type for item in self.metadata.handlers if item.handler_id == "ertraegnisaufstellung")
+            return (Detection(self.metadata.plugin_id, self.metadata.version, "ertraegnisaufstellung", label, Decimal("0.99"),
+                              "Baader Bank, Erträgnisaufstellung mit Summennachweis erkannt"),)
         if "Baader Bank" in text and CRYPTO_TITLE.search(text) and CRYPTO_REFERENCE.search(text) and "Kennung:" in text:
             label = next(item.document_type for item in self.metadata.handlers if item.handler_id == "kryptoabrechnung")
             return (Detection(self.metadata.plugin_id, self.metadata.version, "kryptoabrechnung", label, Decimal("0.99"),
@@ -166,6 +271,10 @@ class BaaderPlugin:
             return self._tax_adjustment(document, detection)
         if detection.handler_id == "kryptoabrechnung":
             return self._crypto_trade(document, detection)
+        if detection.handler_id == "ertraegnisaufstellung":
+            return self._annual_statement(document, detection)
+        if detection.handler_id == "steuerbescheinigung":
+            return self._tax_certificate(document, detection)
         depot_match = required(DEPOT, document.text, "Depotnummer")
         depot_no = depot_match.group(1)
         depot_id = stable_id("depot", "baader", depot_no)
@@ -420,10 +529,20 @@ class BaaderPlugin:
             ("WITHHOLDING_TAX", "Quellensteuer"),
         ):
             match = re.search(r"(?m)^\s*(?:US-)?" + label + r"\s+EUR\s+(" + NUM + r")\s*-?\s*$", text)
-            if match and money(match.group(1)):
+            # B2: eine gedruckte 0,00 ist ein belegter Betrag (bisher verworfen); eine fehlende Zeile bleibt unbekannt.
+            if match:
                 tax_ev = ev("tax", match.group(0).strip())[0]
                 components.append(TaxComponent(kind, money(match.group(1)), "EUR", (tax_ev,)))
                 tax_evs.append(tax_ev)
+        if handler == "dividende" and not any(item.kind == "CAPITAL_GAINS_TAX" for item in components):
+            # B2: Kopfzeile fehlt, weil die angerechnete Quellensteuer die KapESt vollständig deckt: belegt durch genau eine
+            # Belastungs- und genau eine Rückgabezeile mit gleichem Betrag (netto). Keine Rechnung über Sätze.
+            charged, credited = list(CAPITAL_TAX_CHARGED.finditer(text)), list(CAPITAL_TAX_CREDITED.finditer(text))
+            if (len(charged) == 1 and len(credited) == 1 and money(charged[0].group(2)) == money(credited[0].group(2))
+                    and not re.search(r"(?m)^\s*Kapitalertragsteuer\s+EUR\s+" + NUM + r"\s*-?\s*$", text)):
+                zero_evs = (ev("tax", charged[0].group(0).strip())[0], ev("tax", credited[0].group(0).strip())[0])
+                components.insert(0, TaxComponent("CAPITAL_GAINS_TAX", Decimal("0"), "EUR", zero_evs))
+                tax_evs.extend(zero_evs)
         tax_total = sum((item.amount for item in components), Decimal())
         if handler == "vorabpauschale" and abs(tax_total - amount) > Decimal("0.01"):
             raise ValueError("Baader-Steuerkomponenten passen nicht zur Vorabpauschalen-Belastung")
@@ -449,20 +568,42 @@ class BaaderPlugin:
             value_date_evidence_ids=(settle_ev,),
             movement_type=CashMovementType.REVERSAL if reversal else CashMovementType.DIVIDEND_CREDIT if handler == "dividende" else CashMovementType.TAX_DEBIT,
         )
+        orders = {match.group(1): match for match in ORDER_REF.finditer(text)}
+        order_match = next(iter(orders.values())) if len(orders) == 1 and handler == "dividende" else None
+        order_ev = ev("order_reference", order_match.group(0).strip())[0] if order_match else None
         payday = PAYDAY.search(text)
         payday_ev = ev("tax_accrual_date", payday.group(0))[0] if payday else None
         accrual = date(payday.group(1)) if payday else None
         # Steuerjahr = Jahr des belegten Zuflusses; ohne Zahltag bleibt es bei der Vorabpauschale unbekannt
         # (Dividenden behalten das bisherige Valutajahr ohne eigene Fundstelle).
         tax_year = accrual.year if accrual else (None if handler == "vorabpauschale" else when.year)
-        bases = list(re.finditer(r"Bemessungsgrundlage\s+zur\s+Kapitalertragsteuer\s+EUR\s+(" + NUM + r")\s+EUR\s+(" + NUM + r")", text))
+        assessment_basis, taxable_amount, basis_evs, taxable_basis, basis_ev = tax_bases(text, ev)
+        credited_rows = list(CREDITED_POT_ROW.finditer(text))
+        creditable, creditable_evs = MissingValue.UNKNOWN, ()
+        if handler == "dividende" and len(credited_rows) == 1:
+            creditable = signed_amount(credited_rows[0], 3)
+            creditable_evs = (ev("creditable_foreign_tax", credited_rows[0].group(0).strip())[0],)
+        repayment_rows = list(CAPITAL_REPAYMENT_ROW.finditer(text))
+        repayment, repayment_evs = MissingValue.UNKNOWN, ()
+        if handler == "dividende" and len(repayment_rows) == 1:
+            repayment = signed_amount(repayment_rows[0], 1)
+            repayment_evs = (ev("capital_repayment", repayment_rows[0].group(0).strip())[0],)
+        printed_rows, fund_types, fund_evs = [], set(), ()
+        if handler == "vorabpauschale":
+            for row in ADVANCE_ROW.finditer(text):
+                row_ev = ev("advance_row", row.group(0).strip())[0]
+                month = MONTHS.get((row.group(3) or "").rstrip(".").casefold(), MissingValue.UNKNOWN)
+                fund_types.add(row.group(1))
+                printed_rows.append(AdvanceTaxRow(
+                    "BEFORE_PARTIAL_EXEMPTION" if row.group(2) == "vor" else "AFTER_PARTIAL_EXEMPTION", row.group(1),
+                    signed_amount(row, 4), signed_amount(row, 6), month, (row_ev,)))
+                fund_evs = fund_evs or (row_ev,)
         # 4.48: Vorabpauschale vor Teilfreistellung nur als einzelne ausgewiesene Zeile; mehrere Monatszeilen (Zwölftelung)
         # werden nicht addiert (keine Berechnung im Parser).
         advance_rows = list(re.finditer(r"(?m)^\s*Vorabpauschale\s+[^\n]*?vor\s+Teilfreistellung[^\n]*?EUR\s+(" + NUM + r")\s+EUR\s+" + NUM, text))
         advance_base = money(advance_rows[0].group(1)) if handler == "vorabpauschale" and len(advance_rows) == 1 else MissingValue.UNKNOWN
         if advance_rows and len(advance_rows) == 1 and handler == "vorabpauschale":
             tax_evs.append(ev("advance_tax_base", advance_rows[0].group(0).strip())[0])
-        basis_ev = ev("taxable_basis", bases[-1].group(0))[0] if bases else None
         gross, gross_ev, exchange_rates = MissingValue.UNKNOWN, None, ()
         if handler == "dividende" and not reversal:
             printed = list(GROSS_EUR.finditer(text))
@@ -481,9 +622,9 @@ class BaaderPlugin:
                     event_id,
                     "WITHHOLDING_TAX" if handler == "dividende" else "ADVANCE_TAX",
                     tuple(components),
-                    taxable_basis=money(bases[-1].group(2)) if bases else None,
+                    taxable_basis=taxable_basis,
                     cash_movement_id=cash_id,
-                    evidence_ids=tuple(x for x in (*tax_evs, basis_ev, gross_ev) if x) or (settle_ev,),
+                    evidence_ids=tuple(dict.fromkeys(x for x in (*tax_evs, basis_ev, gross_ev) if x)) or (settle_ev,),
                     depot_id=depot_id,
                     isin=isin,
                     tax_year=tax_year,
@@ -498,9 +639,20 @@ class BaaderPlugin:
                     currency=currency,
                     actually_withheld_tax=tax_total if components or handler == "vorabpauschale" else MissingValue.UNKNOWN,
                     advance_before_partial_exemption=advance_base,
+                    assessment_basis=assessment_basis,
+                    assessment_basis_evidence_ids=basis_evs,
+                    taxable_amount=taxable_amount,
+                    taxable_amount_evidence_ids=basis_evs,
+                    creditable_foreign_tax=creditable,
+                    creditable_foreign_tax_evidence_ids=creditable_evs,
+                    fund_type=next(iter(fund_types)) if len(fund_types) == 1 else MissingValue.UNKNOWN,
+                    fund_type_evidence_ids=fund_evs if len(fund_types) == 1 else (),
+                    advance_rows=tuple(printed_rows),
+                    capital_repayment=repayment,
+                    capital_repayment_evidence_ids=repayment_evs,
                 ),
             )
-            if components or handler == "vorabpauschale" or gross_ev
+            if components or handler == "vorabpauschale" or gross_ev or basis_ev or creditable_evs or repayment_evs
             else ()
         )
         return FinancialEvent(
@@ -512,7 +664,10 @@ class BaaderPlugin:
             tax_events=taxes,
             reversal_details=reversal_details,
             exchange_rates=exchange_rates,
-            evidence_ids=tuple(x for x in (sec_ev, settle_ev, ref_ev, basis_ev, payday_ev, gross_ev, *tax_evs) if x),
+            order_reference=order_match.group(1) if order_match else MissingValue.UNKNOWN,
+            order_reference_evidence_ids=(order_ev,) if order_ev else (),
+            evidence_ids=tuple(dict.fromkeys(x for x in (sec_ev, settle_ev, ref_ev, basis_ev, payday_ev, gross_ev, *tax_evs, *creditable_evs,
+                                                         *repayment_evs, *(i for r in printed_rows for i in r.evidence_ids)) if x)),
             security_name=name,
             security_wkn=wkn,
             security_isin=isin,
@@ -573,6 +728,10 @@ class BaaderPlugin:
         settle_ev, _ = ev("settlement", settled.group(0))
         fee_evs = tuple(ev("fee", x.group(0).strip())[0] for x in fee_matches)
         tax_evs = tuple(ev("tax", x.group(0).strip())[0] for _, x in tax_matches)
+        # B1: Bemessungsgrundlage brutto/netto nur am vorhandenen Steuerereignis (Verkauf mit Steuerabzug); ohne Steuerzeile
+        # entsteht weiterhin kein Steuerereignis.
+        assessment_basis, taxable_amount, basis_evs, taxable_basis, basis_ev = (
+            tax_bases(text, ev) if tax_matches else (MissingValue.UNKNOWN, MissingValue.UNKNOWN, (), None, None))
         event_id = stable_id("event", "baader-trade", DEPOT.search(text).group(1), reference)
         cash_id = stable_id("cash", event_id)
         cash = CashMovement(
@@ -635,8 +794,9 @@ class BaaderPlugin:
                     event_id,
                     "TRADE_TAX",
                     tuple(TaxComponent(kind, money(x.group(1)), currency) for kind, x in tax_matches),
+                    taxable_basis=taxable_basis,
                     cash_movement_id=cash_id,
-                    evidence_ids=tax_evs,
+                    evidence_ids=tuple(dict.fromkeys((*tax_evs, *((basis_ev,) if basis_ev else ())))),
                     depot_id=depot_id,
                     isin=isin,
                     tax_year=traded.year,
@@ -645,6 +805,10 @@ class BaaderPlugin:
                     bank_id="baader",
                     currency=currency,
                     actually_withheld_tax=tax_total,
+                    assessment_basis=assessment_basis,
+                    assessment_basis_evidence_ids=basis_evs,
+                    taxable_amount=taxable_amount,
+                    taxable_amount_evidence_ids=basis_evs,
                 ),
             )
             if tax_matches
@@ -660,7 +824,7 @@ class BaaderPlugin:
             tax_events=tax_events,
             fee_events=fee_events,
             trades=(trade,),
-            evidence_ids=(row_ev, gross_ev, settle_ev, ref_ev, *fee_evs, *tax_evs),
+            evidence_ids=tuple(dict.fromkeys((row_ev, gross_ev, settle_ev, ref_ev, *fee_evs, *tax_evs, *((basis_ev,) if basis_ev else ())))),
             security_name=nominal.group(2).strip(),
             security_wkn=wkn_match.group(1),
             security_isin=isin,
@@ -669,6 +833,106 @@ class BaaderPlugin:
             bank_reference_status="RECOGNIZED",
             bank_reference_evidence_ids=(ref_ev,),
         )
+
+    def _annual_statement(self, document, detection):
+        """B6: Summennachweis der Erträgnisaufstellung als Jahressummen der Bank. Nur ein volles Kalenderjahr; jede Zeile mit
+        Fundstelle; eine unbekannte Zeile wird als Hinweis gemeldet und nicht übernommen. Keine Summen, keine Ableitung –
+        auch kein Freistellungsverbrauch, wenn der Beleg keinen Sparer-Pauschbetrag nennt."""
+        evidences, issues = [], []
+
+        def ev(field, excerpt, page):
+            identity = stable_id("evidence", document.document_id, page.number, field, excerpt)
+            if not any(item.evidence_id == identity for item in evidences):
+                evidences.append(Evidence(identity, document.document_id, page.number, field, excerpt, f"page:{page.number}",
+                                          document.source_hash, self.metadata.plugin_id, detection.handler_id, self.metadata.version))
+            return identity
+
+        pages = [page for page in document.pages if SUMMARY_TITLE.search(page.text)]
+        periods = {SUMMARY_TITLE.search(page.text).groups() for page in pages}
+        if len(periods) != 1:
+            raise ValueError("Baader-Erträgnisaufstellung: Zeitraum des Summennachweises fehlt oder ist widersprüchlich")
+        start, end = (date(value) for value in periods.pop())
+        if (start.month, start.day, end.month, end.day) != (1, 1, 12, 31) or start.year != end.year:
+            raise ValueError("Baader-Erträgnisaufstellung: nur ein volles Kalenderjahr wird unterstützt")
+        title_ev = ev("annual_period", SUMMARY_TITLE.search(pages[0].text).group(0), pages[0])
+        values = {}
+        for page in pages:
+            section = page.text[SUMMARY_TITLE.search(page.text).start():]
+            stop = section.find("Einzelnachweis")
+            section = section[: stop if stop >= 0 else len(section)]
+            for row in SUMMARY_ROW.finditer(section):
+                label = " ".join(row.group(3).split())
+                key = next((key for pattern, key in SUMMARY_LABELS if pattern.search(label)), None)
+                evidence_id = ev("annual_value", row.group(0).strip(), page)
+                if key is None:
+                    issues.append(Issue(stable_id("issue", document.document_id, "annual-unknown", label), "BAADER_SUMMARY_UNKNOWN_LINE",
+                                        IssueSeverity.WARNING, f"Unbekannte Zeile im Summennachweis nicht übernommen: {label}",
+                                        evidence_id=evidence_id))
+                    continue
+                amount = money(row.group(1)) * (-1 if row.group(2) else 1)
+                if key in values and values[key].amount != amount:
+                    raise ValueError("Baader-Erträgnisaufstellung: Summenzeile mehrfach mit abweichendem Betrag")
+                values.setdefault(key, AnnualTaxValue(key, amount, label, int(row.group(4)) if row.group(4) else MissingValue.UNKNOWN,
+                                                      (evidence_id,)))
+        if not values:
+            raise ValueError("Baader-Erträgnisaufstellung: Summennachweis ohne lesbare Zeile")
+        depots = {match.group(1).replace("-", "") for match in re.finditer(r"Depotnummer:\s*(\d+-\d+)", document.text)}
+        statement = AnnualTaxStatement(
+            stable_id("annual-tax", "baader", document.document_id, start.year), document.document_id, "baader", start.year, start, end,
+            tuple(values.values()), depots.pop() if len(depots) == 1 else MissingValue.UNKNOWN, "EUR", (title_ev,))
+        return ParsedDocument(
+            stable_id("result", document.document_id, self.metadata.version), document.document_id, self.metadata.plugin_id,
+            self.metadata.version, detection.handler_id, evidence=tuple(evidences), annual_tax_statements=(statement,),
+            issues=tuple(issues))
+
+    def _tax_certificate(self, document, detection):
+        """Jahressteuerbescheinigung (11. Dezember 2026) als Jahressummen laut Bank. Die Textlage ist blockweise:
+        „Betrag / Bezeichnung / EUR / Zeile n Anlage KAP“. Ein Block wird nur übernommen, wenn er genau einen Betrag und
+        genau eine bekannte Bezeichnung enthält; sonst Hinweis. Depot: nur die Stamm-Nr. des Kunden (keine Depotnummer)."""
+        evidences, issues, values = [], [], {}
+
+        def ev(field, excerpt, page):
+            identity = stable_id("evidence", document.document_id, page.number, field, excerpt)
+            if not any(item.evidence_id == identity for item in evidences):
+                evidences.append(Evidence(identity, document.document_id, page.number, field, excerpt, f"page:{page.number}",
+                                          document.source_hash, self.metadata.plugin_id, detection.handler_id, self.metadata.version))
+            return identity
+
+        page = next(page for page in document.pages if CERTIFICATE_YEAR.search(page.text))
+        header = CERTIFICATE_YEAR.search(page.text)
+        year = int(header.group(1))
+        header_ev = ev("tax_year", header.group(0), page)
+        start = header.end()
+        for close in CERTIFICATE_ROW_END.finditer(page.text, header.end()):
+            block = page.text[start:close.end()]
+            start = close.end()
+            amounts = CERTIFICATE_AMOUNT.findall(block)
+            keys = [key for key, pattern in CERTIFICATE_LABELS if pattern.search(block)]
+            excerpt = block.strip()
+            evidence_id = ev("annual_value", excerpt, page)
+            if len(amounts) != 1 or len(keys) != 1 or keys[0] in values:
+                issues.append(Issue(stable_id("issue", document.document_id, "certificate-row", close.group(1), excerpt),
+                                    "BAADER_STEUERBESCHEINIGUNG_ZEILE", IssueSeverity.WARNING,
+                                    f"Zeile {close.group(1)} der Steuerbescheinigung nicht eindeutig zuzuordnen; nicht übernommen.",
+                                    evidence_id=evidence_id, nature=IssueNature.MISSING_INFORMATION))
+                continue
+            label = next(text for key, text in CERTIFICATE_LABEL_TEXT if key == keys[0])
+            amount = money(amounts[0].lstrip("-")) * (-1 if amounts[0].startswith("-") else 1)
+            values[keys[0]] = AnnualTaxValue(keys[0], amount, label, int(close.group(1)), (evidence_id,))
+        customers = {match.group(1) for match in CERTIFICATE_CUSTOMER.finditer(document.text)}
+        first = CERTIFICATE_CUSTOMER.search(document.text)
+        customer_evs = ((ev("customer_number", first.group(0), next(p for p in document.pages if first.group(0) in p.text)),)
+                        if first and len(customers) == 1 else ())
+        statements = ()
+        if values:
+            statements = (AnnualTaxStatement(
+                stable_id("annual-tax", "baader-certificate", document.document_id, year), document.document_id, "baader", year,
+                datetime(year, 1, 1).date(), datetime(year, 12, 31).date(), tuple(values.values()), MissingValue.UNKNOWN, "EUR",
+                (header_ev, *customer_evs), customers.pop() if len(customers) == 1 else MissingValue.UNKNOWN),)
+        return ParsedDocument(
+            stable_id("result", document.document_id, self.metadata.version), document.document_id, self.metadata.plugin_id,
+            self.metadata.version, detection.handler_id, evidence=tuple(evidences), annual_tax_statements=statements,
+            issues=tuple(issues))
 
     def _crypto_trade(self, document, detection):
         """4.70: Kaufabrechnung eines Kryptowerts. Gedruckte Werte bleiben unverändert; geprüft wird Stück × Kurs ≈ Kurswert
