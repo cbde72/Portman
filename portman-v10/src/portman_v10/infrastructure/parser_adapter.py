@@ -128,6 +128,9 @@ V10_BOOKING_HANDLER_KINDS = {
     ("baader.pdf", "dividende"): frozenset({"DIVIDEND"}),
     # V10-143 (Nutzerentscheidung 14. November 2026): belegter einseitiger Depoteingang, nur ausdrücklich übernommen.
     ("baader.pdf", "depotuebertrag"): frozenset({"TRANSFER_IN"}),
+    # V10-140 (Nutzerentscheidung 12. Dezember 2026): Deka-Ausschüttung mit Wiederanlage aus dem Quartals-/Jahresbericht
+    # als Ertrag mit Stückzugang ohne Geldposition; Aufbereitung in _deka_v10_events, Einstand = Wiederanlagebetrag.
+    ("user.deka-quartalsbericht", "quartalsbericht"): frozenset({"DIVIDEND"}),
     # V10-170 (Nutzerentscheidungen 16. November 2026): FNZ-VL-Depot; Aufbereitung in _fnz_v10_events.
     ("fnz.finvesto", "umsatzabrechnung"): frozenset({"BUY", "SELL", "DIVIDEND"}),
     # Parserauftrag 4.80: Umsätze im Quartalsdepotauszug (Kauf, Fondsliquidation) gleich aufbereitet.
@@ -501,8 +504,12 @@ class PortmanParserAdapter:
         issues = tuple(dict.fromkeys((*result.issues, *validation_issues)))
         fnz_reinvestment_trades: dict[str, tuple] = {}
         fnz_transactions = handler_key in {("fnz.finvesto", "umsatzabrechnung"), ("fnz.finvesto", "depotauszug")}
+        deka_reinvestments: dict[str, Any] = {}
+        deka_report = handler_key == ("user.deka-quartalsbericht", "quartalsbericht")
         if fnz_transactions:
             result, fnz_reinvestment_trades = self._fnz_v10_events(result, issues)
+        elif deka_report:
+            result, deka_reinvestments = self._deka_v10_events(result)
         elif handler_key in V10_STATEMENT_AS_CASH_HANDLERS:
             result = self._statement_cash_events(result)
         evidence_by_id = {item.evidence_id: item for item in result.evidence}
@@ -571,6 +578,21 @@ class PortmanParserAdapter:
                                      "printed_detail", False, source_evidence_ids=tuple(trade.evidence_ids))
                     for trade in fnz_reinvestment_trades[event.event_id] for field_name in ("market_value", "settlement_amount"))))
                 item = self._fnz_reinvestment_ecb_rate(item, event, fnz_reinvestment_trades[event.event_id])
+            if deka_report and event.kind == "DIVIDEND":
+                reinvested = deka_reinvestments.get(event.event_id)
+                if reinvested is None:
+                    # Ausschüttung ohne belegte Wiederanlage: kein Geldkonto bekannt, keine Buchung.
+                    reason = "Deka-Ausschüttung ohne passende Wiederanlage im Bericht; keine Buchung ohne Geldkonto."
+                    missing_fields = tuple(dict.fromkeys((*item.missing_fields, reason)))
+                    item = replace(item, review_status="needs_review", missing_fields=missing_fields,
+                                   missing_codes=_missing_codes(missing_fields))
+                else:
+                    # Wiederangelegter Betrag laut Bericht: Einstand der neuen Stücke (Nutzerentscheidung 12.12.2026),
+                    # gespeichert als Betrag „laut Beleg“, kein Kontobestand.
+                    amount, currency, evidence_ids = reinvested
+                    item = replace(item, components=(*item.components, PreviewComponent(
+                        "trade_detail", "settlement_amount", _exact(amount), currency, "printed_detail", False,
+                        source_evidence_ids=evidence_ids)))
             tax_quantity_gap = bool(event.tax_events and event.security_movements and not event.cash_movements
                                     and not saldo_neutral_tax and not fnz_reinvested_income
                                     # 4.80: FNZ-Verkauf ohne Geldposition – Gutschrift bucht der Konto-flex-Auszug.
@@ -1470,6 +1492,44 @@ class PortmanParserAdapter:
             events.append(event)
         return replace(result, events=tuple(events)), reinvestment_trades
 
+    @staticmethod
+    def _deka_v10_events(result):
+        """V10-140 (Nutzerentscheidung 12. Dezember 2026): „Ausschüttung / Kauf aus Ertrag“ im Deka-Bericht.
+
+        Der Parser liefert je Wiederanlage eine Ausschüttung und direkt danach die Wiederanlage, beide mit nur erwarteter
+        Geldbewegung und ohne Bankreferenz. Ein Paar (gleiche ISIN, gleicher Tag, Beträge mit umgekehrtem Vorzeichen in
+        gleicher Währung, genau ein Stückzugang nur bei der Wiederanlage) wird ein Ertrag mit Stückzugang ohne
+        Geldposition. Liefert das bereinigte Ergebnis und je Ertrag (Wiederanlagebetrag, Währung, Fundstellen)."""
+        events, reinvested, index = [], {}, 0
+        source = tuple(result.events)
+        while index < len(source):
+            event = source[index]
+            partner = source[index + 1] if index + 1 < len(source) else None
+            isin = _value(event.security_isin)
+            if (event.kind == "DIVIDEND" and partner is not None and partner.kind == "REINVESTMENT"
+                    and isin and _value(partner.security_isin) == isin and event.event_date == partner.event_date
+                    and len(event.cash_movements) == len(partner.cash_movements) == 1
+                    and not event.security_movements and len(partner.security_movements) == 1
+                    and partner.security_movements[0].quantity > 0
+                    and event.cash_movements[0].amount > 0
+                    and event.cash_movements[0].amount == -partner.cash_movements[0].amount
+                    and event.cash_movements[0].currency == partner.cash_movements[0].currency):
+                cash = partner.cash_movements[0]
+                quantities = tuple(replace(movement, event_id=event.event_id) for movement in partner.security_movements)
+                events.append(replace(
+                    event, cash_movements=(), security_movements=quantities,
+                    evidence_ids=tuple(dict.fromkeys((*event.evidence_ids, *partner.evidence_ids))),
+                    security_identity_evidence_ids=tuple(dict.fromkeys((*event.security_identity_evidence_ids,
+                                                                        *partner.security_identity_evidence_ids))),
+                ))
+                reinvested[event.event_id] = (event.cash_movements[0].amount, cash.currency,
+                                              tuple(dict.fromkeys((*cash.evidence_ids, *event.cash_movements[0].evidence_ids))))
+                index += 2
+                continue
+            events.append(event)
+            index += 1
+        return replace(result, events=tuple(events)), reinvested
+
     def _event_preview(self, document_id, name, detection, result, event, evidence_by_id, warnings, account_hint,
                        preparation_version, check_exchange_rates=False):
         parsed_accounts = {account.account_id: account for account in result.accounts}
@@ -1981,7 +2041,11 @@ class PortmanParserAdapter:
             missing.extend(instrument_issues or ([] if instrument_ids or instrument_resolution == "will_create"
                                                   else ["Keine eindeutige V10-Instrumentzuordnung möglich"]))
             missing.extend(depot_issues)
-        if movements and event.bank_reference_status != "RECOGNIZED":
+        # V10-140: Die Deka-Wiederanlage hat keine Bankreferenz; Dubletten erkennt der Import über Depot, Fonds, Tag und
+        # Stückzahl (_deka_reinvestment_targets).
+        deka_reinvestment = ((detection.plugin_id, detection.handler_id) == ("user.deka-quartalsbericht", "quartalsbericht")
+                             and event.kind == "DIVIDEND" and not event.cash_movements and bool(event.security_movements))
+        if movements and event.bank_reference_status != "RECOGNIZED" and not deka_reinvestment:
             missing.append("Bankreferenz fehlt oder ist nicht eindeutig; Dubletten können nicht sicher automatisch zugeordnet werden")
         if any(movement.status == "UNKNOWN" for movement in event.cash_movements):
             # Parser 0.11 (Auftrag 4.23): unbekannte Zahlungssemantik ist weder Buchung noch tolerierte Erwartung.

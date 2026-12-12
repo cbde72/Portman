@@ -2037,6 +2037,7 @@ class ImportWorkflow:
         document_candidates: dict[str, set[str]] = {}
         for value in items:
             document_candidates.setdefault(value.document_id, set()).add(value.candidate_id)
+        deka_in_preview: dict[tuple, str] = {}
         for item in sorted(items, key=lambda value: (value.document_id, value.candidate_id)):
             linked_events = reader.execute("SELECT event_id,page_or_entry FROM event_documents WHERE document_id=? ORDER BY event_id", (item.document_id,)).fetchall()
             if linked_events:
@@ -2058,6 +2059,27 @@ class ImportWorkflow:
                     else:
                         result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, Conflict(ErrorCode.POSSIBLE_DUPLICATE, "Dieser Beleg ist mehreren Vorgängen zugeordnet; Zielentscheidung erforderlich", item.candidate_id))))
                     continue
+            deka_signature = self.store._deka_reinvestment_signature(item)
+            if deka_signature is not None:
+                # V10-140: Derselbe Deka-Wiederanlagevorgang steht in mehreren Berichten (ohne Bankreferenz). Gleiches
+                # Depot, Fonds, Tag und Stückzahl aus einem vorhandenen Deka-Ertrag → Zweitbeleg; im selben Import aus
+                # einem anderen Bericht → erst nach Übernahme des ersten zuordnen.
+                targets = self.store._deka_reinvestment_targets(reader, deka_signature)
+                if targets:
+                    result.append(replace(item, disposition="complement" if len(targets) == 1 else "conflict",
+                                          conflicts=(*item.conflicts, *(Conflict(
+                                              ErrorCode.POSSIBLE_DUPLICATE,
+                                              "Gleiche Deka-Wiederanlage (Depot, Fonds, Tag, Stück) aus einem anderen Bericht ist schon gebucht; als Zweitbeleg zuordnen",
+                                              item.candidate_id, target_id) for target_id in targets))))
+                    continue
+                earlier = deka_in_preview.get(deka_signature)
+                if earlier is not None and earlier != item.document_id:
+                    result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, Conflict(
+                        ErrorCode.POSSIBLE_DUPLICATE,
+                        "Gleiche Deka-Wiederanlage steht in einem anderen Bericht dieses Imports; diesen Posten ignorieren oder nach der Übernahme erneut einlesen",
+                        item.candidate_id))))
+                    continue
+                deka_in_preview.setdefault(deka_signature, item.document_id)
             if self.store._is_tax_information_candidate(item):
                 tax_targets = self.store.tax_information_targets(item)
                 if tax_targets:
