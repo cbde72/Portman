@@ -129,6 +129,40 @@ class TaxStoreTests(unittest.TestCase):
         self.assertFalse([check for check in self.store.get_tax_year_overview(2026).checks if check.kind == "zero_order_used"],
                          "nur mit gewähltem Steuerbezug")
 
+    def test_reversed_original_settlement_is_not_counted(self):
+        """Baader-Neuabrechnung (12.12.2026): Original und Neuabrechnung sind per Storno verknüpft aufgehoben, nur die
+        Endabrechnung zählt – Steuern und Ertrag nicht doppelt."""
+        from portman_v10.infrastructure.sqlite_store import ComponentInput, EventInput, PersistedEventInput, PositionInput
+
+        subject = self._subject()
+
+        def event(event_id, day, kind, amount, *components):
+            self.store.save_event(PersistedEventInput(
+                EventInput(event_id, kind, day),
+                (PositionInput(f"{event_id}-cash", "giro-a", day, currency="EUR", amount=ExactValue(amount)),),
+                components=tuple(ComponentInput(f"{event_id}-{index}", kind_, ExactValue(value), "EUR", subtype, ())
+                                 for index, (kind_, subtype, value) in enumerate(components))))
+
+        event("orig", date(2026, 2, 16), "DIVIDEND", "0.78", ("tax", "WITHHOLDING_TAX", "0.14"), ("other", "gross_income", "0.92"))
+        event("redo", date(2026, 2, 26), "DIVIDEND", "0.54", ("tax", "CAPITAL_GAINS_TAX", "0.23"), ("tax", "WITHHOLDING_TAX", "0.14"),
+              ("other", "gross_income", "0.92"))
+        event("final", date(2026, 4, 4), "DIVIDEND", "0.68", ("tax", "CAPITAL_GAINS_TAX", "0.09"), ("tax", "WITHHOLDING_TAX", "0.14"),
+              ("other", "gross_income", "0.92"))
+        event("storno-orig", date(2026, 2, 26), "CASH_BOOKING", "-0.78")
+        event("storno-redo", date(2026, 4, 4), "CASH_BOOKING", "-0.54")
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO imports(import_id,started_at,status,preview_revision) VALUES('rev-import','2026-01-01','committed',1)")
+            connection.execute("INSERT INTO documents(document_id,sha256,original_name,relative_path,media_type,imported_at) "
+                               "VALUES('rev-doc',?,'storno.pdf','documents/cc/storno.pdf','application/pdf','now')", ("c" * 64,))
+            for link, original, cash in (("l1", "orig", "storno-orig"), ("l2", "redo", "storno-redo")):
+                connection.execute("INSERT INTO dividend_reversal_links(link_id,import_id,candidate_id,document_id,original_event_id,"
+                                   "cash_event_id,source_evidence_ids_json,created_at) VALUES(?, 'rev-import', ?, 'rev-doc', ?, ?, '[]', 'now')",
+                                   (link, link, original, cash))
+        overview = self.store.get_tax_year_overview(2026, subject.tax_subject_id)
+        totals = {(value.component_type, value.subtype): value.amount for value in overview.totals}
+        self.assertEqual((totals[("tax", "CAPITAL_GAINS_TAX")], totals[("tax", "WITHHOLDING_TAX")], totals[("other", "gross_income")]),
+                         (ExactValue("0.09"), ExactValue("0.14"), ExactValue("0.92")))
+
     def test_tax_year_overview_sums_exactly_per_subject_and_keeps_missing_values_unknown(self):
         """V10-129: Summen je Steuerjahr und Steuerbezug; fehlende Einzelwerte machen die Summe unvollständig, nie 0."""
         from portman_v10.infrastructure.sqlite_store import ComponentInput, EventInput, PersistedEventInput, PositionInput

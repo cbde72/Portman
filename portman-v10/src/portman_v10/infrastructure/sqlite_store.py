@@ -5940,6 +5940,9 @@ class SQLiteStore:
             "SELECT e.event_id,COALESCE(e.value_date,e.booking_date) AS tax_day,e.kind,e.original_text FROM events e "
             "WHERE COALESCE(e.value_date,e.booking_date) BETWEEN ? AND ? "
             "AND EXISTS (SELECT 1 FROM event_components c WHERE c.event_id=e.event_id AND c.component_type IN ('tax','other'))"
+            # Baader-Neuabrechnung (12.12.2026): eine per Storno verknüpfte Originalabrechnung ist aufgehoben; ihre Steuern und
+            # Erträge zählen nicht mehr (die Stornobuchung selbst trägt keine Steuerbestandteile).
+            " AND NOT EXISTS (SELECT 1 FROM dividend_reversal_links r WHERE r.original_event_id=e.event_id)"
             + account_clause + " ORDER BY tax_day,e.event_id", params).fetchall()
         # Nutzerentscheidung 20.11.2026: Steuerbezug ohne Kirchensteuerpflicht → fehlende KiSt gilt als 0 (manuell).
         no_church_tax_accounts = {row[0] for row in connection.execute(
