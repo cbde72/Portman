@@ -21,7 +21,7 @@ deren Methoden (`upload_document`, `start_import`, `fetch_api_prices`).
 
 Alles liegt im Profilverzeichnis (`PORTMAN_V10_WEB_DATA`), damit Test- und Echtprofil getrennt bleiben:
 
-- `hintergrund.json` – Einstellungen (vom Nutzer gepflegt, fehlt sie, laufen keine Ordnerläufe):
+- `hintergrund.json` – Einstellungen (in `/neu/hintergrund` oder von Hand gepflegt; fehlt sie, laufen keine Ordnerläufe):
   ```json
   {"belegordner": ["D:/Belege/Eingang"], "ordner_minuten": 15, "kurse_minuten": 360, "kurse": true}
   ```
@@ -69,6 +69,9 @@ den letzten Läufen. Tray „Status“ zeigt dieselbe Zusammenfassung als Benach
 
 ## Stufen
 
-1. (dieser Auftrag) Tray, Einzelinstanz, Scheduler mit Kurs- und Ordnerlauf, Anzeige, Platzhalter Online.
-2. Einstellungen in `/neu/hintergrund` bearbeiten; Lauf jetzt starten; Benachrichtigung bei neuen Belegen.
+1. (umgesetzt) Tray, Einzelinstanz, Scheduler mit Kurs- und Ordnerlauf, Anzeige, Platzhalter Online.
+2. (umgesetzt) Einstellungen in `/neu/hintergrund` bearbeiten (`save_background_settings`, Revision = Prüfsumme der
+   Datei, unbekannte Schlüssel bleiben erhalten); „Ordner jetzt durchsuchen“ / „Kurse jetzt abrufen“
+   (`request_background_run`, weckt den Thread, unabhängig vom Intervall); Tray-Benachrichtigung „N neue Belege zu
+   prüfen“ nach einem Ordnerlauf mit neuen Belegen.
 3. Online-Abgleich an die Bankmodule anbinden (Tresor, SCA durch Nutzer, Ergebnis nur als Vorschau).

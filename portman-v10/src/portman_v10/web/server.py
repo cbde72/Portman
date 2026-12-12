@@ -21,7 +21,7 @@ from flask import Flask, Response, abort, current_app, flash, g, has_request_con
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from portman_v10.application.contracts import (
-    ApplicationError, BackgroundService, CashFlowClassificationInput, CommitImport, ConflictDecision, DepotCashAccountLinkInput, DocumentUpload, ErrorCode, ExecuteRollback, ImportStart, InstrumentInput,
+    ApplicationError, BackgroundService, BackgroundSettingsInput, CashFlowClassificationInput, CommitImport, ConflictDecision, DepotCashAccountLinkInput, DocumentUpload, ErrorCode, ExecuteRollback, ImportStart, InstrumentInput,
     ResolveUnknownQuantities, RollbackSelection, Search, TransactionPage, UnknownQuantityEntry,
 )
 from portman_v10.domain.values import ExactValue, canonical_decimal
@@ -1506,6 +1506,8 @@ def create_app(
                 "set_income_tax": "Buchungspflege",
                 "preview_rollback_route": "Rücknahme",
                 "execute_rollback_route": "Rücknahme",
+                "neu_background_settings_save": "Hintergrund",
+                "neu_background_run": "Hintergrund",
             }.get(request.endpoint, "Upload")
             app.logger.warning(
                 "V10-Schreibaktion abgelehnt (%s): Origin=%r Referer=%r Host=%r Vergleich=%r/%r Token=%s",
@@ -1525,6 +1527,7 @@ def create_app(
                 "Instrumentpflege": "Instrumentpflege abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig. "
                                     "Nach einem Neustart des Servers die Wertpapierseite neu laden und erneut speichern.",
                 "Rücknahme": "Rücknahme abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
+                "Hintergrund": "Hintergrund-Aktion abgelehnt: Bitte die Seite neu laden und erneut versuchen.",
                 "Importpflege": "Verwerfen abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
                 "Importlöschung": "Löschen abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
                 "Buchungspflege": "Übertrag nicht verknüpft: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
@@ -5010,19 +5013,66 @@ def create_app(
         except (ApplicationError, OSError, ValueError):
             return 0
 
-    @app.get("/neu/hintergrund")
-    def neu_background_page():
-        """Läufe und Ordnerimporte des Hintergrunddienstes; nur lesend. Übernommen wird in der Importprüfung."""
-        status, error = None, None
+    BACKGROUND_NOTICES = {
+        "gespeichert": "Einstellungen gespeichert. Sie gelten ab dem nächsten Takt (spätestens nach 30 Sekunden).",
+        "ordner": "Ordnerlauf angestoßen. Das Ergebnis erscheint gleich unter „Letzte Läufe“.",
+        "kurse": "Kursabruf angestoßen. Das Ergebnis erscheint gleich unter „Letzte Läufe“.",
+    }
+
+    def render_background_page(error: str | None = None, entered: dict | None = None, http_status: int = 200):
+        """Läufe, Ordnerimporte und Einstellungen des Hintergrunddienstes. Übernommen wird nur in der Importprüfung."""
+        status, settings = None, None
         if background is not None:
             try:
                 status = background.get_background_status(30)
+                settings = background.get_background_settings()
             except (ApplicationError, OSError, ValueError) as failure:
-                error = getattr(failure, "message", None) or str(failure)
-        return render_template("neu/hintergrund.html", status=status, error=error,
+                error = error or getattr(failure, "message", None) or str(failure)
+        if settings is not None and entered is None:
+            entered = {"folders": "\n".join(settings.folders), "folder_minutes": settings.folder_minutes,
+                       "prices_enabled": settings.prices_enabled, "price_minutes": settings.price_minutes,
+                       "revision": settings.revision}
+        return render_template("neu/hintergrund.html", status=status, settings=settings, entered=entered, error=error,
+                               notice=BACKGROUND_NOTICES.get(request.args.get("hinweis", "")),
+                               csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
                                outcome_text=neu_view.BACKGROUND_OUTCOME, task_text=neu_view.BACKGROUND_TASK,
                                state_text=neu_view.BACKGROUND_JOB_STATE,
-                               nav=neu_view.NEU_NAV, active="neu_background_page", branch=branch, commit=commit, profile=profile)
+                               nav=neu_view.NEU_NAV, active="neu_background_page", branch=branch, commit=commit,
+                               profile=profile), http_status
+
+    @app.get("/neu/hintergrund")
+    def neu_background_page():
+        return render_background_page()
+
+    @app.post("/neu/hintergrund/einstellungen")
+    def neu_background_settings_save():
+        if background is None:
+            abort(404)
+        entered = {"folders": request.form.get("folders", ""), "folder_minutes": request.form.get("folder_minutes", ""),
+                   "prices_enabled": request.form.get("prices_enabled") == "1",
+                   "price_minutes": request.form.get("price_minutes", ""), "revision": request.form.get("revision", "")}
+        try:
+            folder_minutes, price_minutes = int(entered["folder_minutes"]), int(entered["price_minutes"])
+        except ValueError:
+            return render_background_page("Intervalle bitte als ganze Minuten angeben.", entered, 400)
+        try:
+            background.save_background_settings(BackgroundSettingsInput(
+                tuple(line for line in entered["folders"].splitlines() if line.strip()), folder_minutes,
+                entered["prices_enabled"], price_minutes, entered["revision"]))
+        except ApplicationError as failure:
+            return render_background_page(failure.message, entered, 409 if failure.code == ErrorCode.STALE_REVISION else 400)
+        return redirect(url_for("neu_background_page", hinweis="gespeichert"))
+
+    @app.post("/neu/hintergrund/lauf")
+    def neu_background_run():
+        if background is None:
+            abort(404)
+        task = request.form.get("task", "")
+        try:
+            background.request_background_run(task)
+        except ApplicationError as failure:
+            return render_background_page(failure.message, None, 400)
+        return redirect(url_for("neu_background_page", hinweis=task))
 
     @app.get("/neu")
     def neu_dashboard_page():

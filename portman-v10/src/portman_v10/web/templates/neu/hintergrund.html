@@ -3,7 +3,8 @@
 {% block content %}
 <div class="analysis-view background-view" id="background-view">
   <h1>Hintergrunddienst</h1>
-  {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+  {% if error %}<p class="alert" role="alert" id="bg-error">{{ error }}</p>{% endif %}
+  {% if notice %}<p class="notice" role="status" id="bg-notice">{{ notice }}</p>{% endif %}
   {% if status is none %}
   <p class="notice" role="status" id="bg-off">Der Hintergrunddienst läuft nicht. Start mit <code>start_v10_tray.ps1</code>
     (Ordnerläufe und Kursabruf); diese Oberfläche funktioniert auch ohne ihn.</p>
@@ -11,10 +12,35 @@
   <p id="bg-summary">{{ "Läuft" if status.running else "Angehalten" }} ·
     {% if status.pending_review %}<strong id="bg-pending">{{ status.pending_review }} {{ "neuer Beleg" if status.pending_review == 1 else "neue Belege" }} zu prüfen</strong>{% else %}keine offenen Belege aus Ordnerläufen{% endif %}.
     Übernommen wird nur nach Ihrer Prüfung im jeweiligen Import.</p>
-  <h2>Belegordner</h2>
-  {% if status.folders %}
-  <ul id="bg-folders">{% for folder in status.folders %}<li><code>{{ folder }}</code></li>{% endfor %}</ul>
-  {% else %}<p id="bg-no-folders">Keine Belegordner eingerichtet. Eintrag <code>"belegordner"</code> in <code>hintergrund.json</code> im Profilverzeichnis.</p>{% endif %}
+  <div class="toolbar" id="bg-actions">
+    <form method="post" action="{{ url_for('neu_background_run') }}" class="inline-form" id="bg-run-folders">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="task" value="ordner">
+      <button type="submit" class="btn"{% if not status.running or not status.folders %} disabled{% endif %}>Ordner jetzt durchsuchen</button>
+    </form>
+    <form method="post" action="{{ url_for('neu_background_run') }}" class="inline-form" id="bg-run-prices">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="task" value="kurse">
+      <button type="submit" class="btn"{% if not status.running %} disabled{% endif %}>Kurse jetzt abrufen</button>
+    </form>
+  </div>
+  <h2>Einstellungen</h2>
+  {% if settings and settings.problem %}<p class="warning" id="bg-settings-problem">{{ settings.problem }} Speichern ersetzt die Datei.</p>{% endif %}
+  {% if entered is not none %}
+  <form method="post" action="{{ url_for('neu_background_settings_save') }}" class="fill-form background-settings" id="bg-settings">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="revision" value="{{ entered.revision }}">
+    <label>Belegordner (je Zeile ein vollständiger Pfad; nur PDFs direkt im Ordner)
+      <textarea name="folders" rows="3" spellcheck="false" id="bg-folders-input">{{ entered.folders }}</textarea></label>
+    <label>Ordnerlauf alle … Minuten
+      <input type="number" name="folder_minutes" min="1" max="1440" required value="{{ entered.folder_minutes }}"></label>
+    <label class="check"><span><input type="checkbox" name="prices_enabled" value="1"{% if entered.prices_enabled %} checked{% endif %}>
+      Kurse regelmäßig abrufen</span></label>
+    <label>Kursabruf alle … Minuten
+      <input type="number" name="price_minutes" min="15" max="10080" required value="{{ entered.price_minutes }}"></label>
+    <button type="submit" class="btn btn-primary">Speichern</button>
+  </form>
+  <p class="muted">Gespeichert in <code>hintergrund.json</code> im Profilverzeichnis. Neue Belege werden nur als Vorschau
+    angelegt; übernommen wird ausschließlich durch Sie.</p>
+  {% endif %}
+  {% if not status.folders %}<p id="bg-no-folders">Noch keine Belegordner eingerichtet – oben eintragen und speichern.</p>{% endif %}
   <h2>Importe aus Ordnerläufen</h2>
   {% if status.imports %}
   <table class="holdings" id="bg-imports" aria-label="Importe aus Ordnerläufen">

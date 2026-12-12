@@ -580,6 +580,9 @@ dialog.fill-dialog::backdrop { background: rgb(0 0 0 / .35); }
 .fill-form { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem .75rem; }
 .fill-form label { display: flex; flex-direction: column; font-size: .85em; gap: .2rem; }
 .fill-form input[name="amount"] { width: 9em; text-align: right; }
+.background-settings textarea { width: min(48em, 80vw); font-family: var(--mono, monospace); }
+.background-settings input[type="number"] { width: 7em; }
+.background-settings .check { flex-direction: row; align-items: center; }
 .fill-note input { width: 16em; }
 .fill-history ul { margin: .3rem 0 0; padding-left: 1.2rem; font-size: .85em; }
 .kpi dd .fill-link { font-size: .8rem; font-weight: 500; vertical-align: middle; }

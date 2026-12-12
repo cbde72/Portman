@@ -3491,9 +3491,34 @@ class BackgroundStatus:
     pending_review: int  # Belege in Ordnerimporten mit Status queued/running/needs_review
 
 
+@dataclass(frozen=True, slots=True)
+class BackgroundSettingsView:
+    """Einstellungen des Hintergrunddienstes (``hintergrund.json`` im Profil). ``revision`` schützt vor dem Überschreiben
+    einer zwischenzeitlich geänderten Datei; leer, solange keine Datei existiert."""
+    folders: tuple[str, ...]
+    folder_minutes: int
+    prices_enabled: bool
+    price_minutes: int
+    revision: str
+    problem: str | None = None  # Lesefehler der Datei; Speichern ersetzt sie dann
+
+
+@dataclass(frozen=True, slots=True)
+class BackgroundSettingsInput:
+    folders: tuple[str, ...]
+    folder_minutes: int
+    prices_enabled: bool
+    price_minutes: int
+    expected_revision: str
+
+
 class BackgroundService(Protocol):
-    """Lesender Blick der Oberflächen auf den Hintergrunddienst (docs/Hintergrunddienst.md)."""
+    """Blick der Oberflächen auf den Hintergrunddienst (docs/Hintergrunddienst.md). Schreibt nur seine eigenen
+    Einstellungen; Läufe legen höchstens Importvorschauen an, übernommen wird nur durch den Nutzer."""
     def get_background_status(self, limit: int = 20) -> BackgroundStatus: ...
+    def get_background_settings(self) -> BackgroundSettingsView: ...
+    def save_background_settings(self, value: BackgroundSettingsInput) -> BackgroundSettingsView: ...
+    def request_background_run(self, task: Literal["ordner", "kurse"]) -> None: ...
 
 
 class OnlineSyncSource(Protocol):

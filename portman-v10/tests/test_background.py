@@ -1,19 +1,24 @@
-"""Hintergrunddienst Stufe 1 (docs/Hintergrunddienst.md): Ordnerlauf, Sperr-Wiederholung, Anzeige, Tray-Start."""
+"""Hintergrunddienst Stufen 1–2 (docs/Hintergrunddienst.md): Ordnerlauf, Sperr-Wiederholung, Anzeige, Tray-Start,
+Einstellungen, Lauf auf Wunsch und Benachrichtigung."""
 import json
 import os
 import sqlite3
 import time
 import unittest
+import unittest.mock
 import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from portman_v10.application.contracts import ApplicationError, ErrorCode
+from portman_v10.application.contracts import ApplicationError, BackgroundSettingsInput, ErrorCode
 from portman_v10.infrastructure.background import BackgroundRunner, is_database_locked, with_lock_retry
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from portman_v10.web.server import create_app
 from synthetic_pdf import make_text_pdf
+
+
+BASE = "http://127.0.0.1:8765"
 
 
 def _old(path: Path) -> None:
@@ -134,6 +139,101 @@ class FolderRunTests(unittest.TestCase):
         now[0] += 15 * 60
         self.assertEqual([run.task for run in runner.run_due()], ["ordner"])
 
+    def test_new_documents_trigger_one_notification(self):
+        notices = []
+        self.runner.notify = notices.append
+        self._pdf("beleg-a.pdf", "Synthetischer Beleg A")
+        self._pdf("beleg-b.pdf", "Synthetischer Beleg B")
+        self.runner.run_folders()
+        self.runner.run_folders()  # nichts Neues: keine zweite Meldung
+        self.assertEqual(notices, ["2 neue Belege zu prüfen"])
+
+    def test_failing_notification_does_not_fail_the_run(self):
+        def broken(_text):
+            raise RuntimeError("kein Symbol")
+        self.runner.notify = broken
+        self._pdf("beleg-a.pdf", "Synthetischer Beleg A")
+        self.assertEqual(self.runner.run_folders().outcome, "ok")
+
+    def test_requested_run_ignores_interval_and_disabled_prices(self):
+        now = [0.0]
+        runner = BackgroundRunner(self.workflow, self.data_dir, sleep=lambda _: None, clock=lambda: now[0])
+        self.assertEqual([run.task for run in runner.run_due()], ["ordner"])  # Kurse sind ausgeschaltet
+        runner._requested.update({"ordner", "kurse"})
+        self.assertEqual(sorted(run.task for run in runner.run_due()), ["kurse", "ordner"])
+        self.assertEqual(runner.run_due(), [])  # Anforderung verbraucht, Intervall läuft neu
+
+    def test_request_run_wakes_the_running_thread(self):
+        runner = BackgroundRunner(self.workflow, self.data_dir, sleep=lambda _: None, start_delay=60, tick_seconds=60)
+        with self.assertRaises(ApplicationError):
+            runner.request_background_run("ordner")  # Dienst läuft noch nicht
+        runner.start()
+        self.addCleanup(runner.stop, 5)
+        with self.assertRaises(ApplicationError):
+            runner.request_background_run("unbekannt")
+        runner.request_background_run("kurse")
+        for _ in range(100):
+            if any(run.task == "kurse" for run in runner.get_background_status().runs):
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("Angeforderter Kursabruf lief nicht trotz langer Wartezeit")
+
+
+class SettingsTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.data_dir = self.root / "profil"
+        self.data_dir.mkdir()
+        self.inbox = self.root / "Eingang"
+        self.inbox.mkdir()
+        self.runner = BackgroundRunner(object(), self.data_dir, sleep=lambda _: None)
+
+    def _save(self, folders=None, folder_minutes=10, prices=True, price_minutes=120, revision=None):
+        revision = self.runner.get_background_settings().revision if revision is None else revision
+        return self.runner.save_background_settings(BackgroundSettingsInput(
+            tuple(folders if folders is not None else [str(self.inbox)]), folder_minutes, prices, price_minutes, revision))
+
+    def test_defaults_without_file(self):
+        settings = self.runner.get_background_settings()
+        self.assertEqual((settings.folders, settings.folder_minutes, settings.prices_enabled, settings.price_minutes, settings.revision),
+                         ((), 15, True, 360, ""))
+
+    def test_save_writes_file_keeps_unknown_keys_and_changes_revision(self):
+        (self.data_dir / "hintergrund.json").write_text(json.dumps({"belegordner": [], "eigener_schluessel": 1}), encoding="utf-8")
+        before = self.runner.get_background_settings().revision
+        saved = self._save(folders=[f'  "{self.inbox}"  ', str(self.inbox), ""], prices=False)
+        self.assertEqual(saved.folders, (str(self.inbox),))
+        self.assertEqual((saved.folder_minutes, saved.prices_enabled, saved.price_minutes), (10, False, 120))
+        self.assertNotEqual(saved.revision, before)
+        raw = json.loads((self.data_dir / "hintergrund.json").read_text(encoding="utf-8"))
+        self.assertEqual(raw["eigener_schluessel"], 1)
+        self.assertEqual(raw["belegordner"], [str(self.inbox)])
+
+    def test_stale_revision_is_rejected(self):
+        self._save()
+        with self.assertRaises(ApplicationError) as caught:
+            self._save(folder_minutes=20, revision="veraltet")
+        self.assertEqual(caught.exception.code, ErrorCode.STALE_REVISION)
+        self.assertEqual(self.runner.get_background_settings().folder_minutes, 10)
+
+    def test_invalid_input_is_rejected_without_writing(self):
+        for kwargs in ({"folders": [str(self.root / "fehlt")]}, {"folders": ["relativ/ordner"]},
+                       {"folder_minutes": 0}, {"price_minutes": 5}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ApplicationError) as caught:
+                self._save(**kwargs)
+            self.assertEqual(caught.exception.code, ErrorCode.VALIDATION_ERROR)
+        self.assertFalse((self.data_dir / "hintergrund.json").exists())
+
+    def test_broken_file_is_reported_and_can_be_replaced(self):
+        (self.data_dir / "hintergrund.json").write_text("{kaputt", encoding="utf-8")
+        settings = self.runner.get_background_settings()
+        self.assertIsNotNone(settings.problem)
+        self.assertNotEqual(settings.revision, "")
+        self.assertIsNone(self._save().problem)
+
 
 class LockRetryTests(unittest.TestCase):
     def test_locked_database_is_retried_then_succeeds(self):
@@ -173,7 +273,7 @@ class BackgroundWebTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
         self.data_dir = root / "profil"
-        inbox = root / "Eingang"
+        inbox = self.inbox = root / "Eingang"
         inbox.mkdir()
         path = inbox / "beleg.pdf"
         path.write_bytes(make_text_pdf("Synthetischer Beleg Web"))
@@ -195,6 +295,42 @@ class BackgroundWebTests(unittest.TestCase):
         self.assertEqual(status.pending_review, 1)
         self.assertIn("1 neuer Beleg zu prüfen", dashboard)
         self.assertIn('id="bg-pending"', page)
+
+    def _client(self):
+        client = create_app(self.workflow, background=self.runner).test_client()
+        client.get("/neu/hintergrund", base_url=BASE)
+        with client.session_transaction(base_url=BASE) as session:
+            token = session["v10_csrf_token"]
+        return client, token
+
+    def test_settings_form_saves_and_reports_errors(self):
+        client, token = self._client()
+        revision = self.runner.get_background_settings().revision
+        form = {"_csrf_token": token, "revision": revision, "folders": str(self.inbox), "folder_minutes": "5",
+                "price_minutes": "60", "prices_enabled": "1"}
+        self.assertEqual(client.post("/neu/hintergrund/einstellungen", base_url=BASE, data={**form, "_csrf_token": "falsch"}).status_code, 403)
+        response = client.post("/neu/hintergrund/einstellungen", base_url=BASE, data=form)
+        self.assertEqual(response.status_code, 302)
+        page = client.get(response.headers["Location"], base_url=BASE).get_data(as_text=True)
+        self.assertIn('id="bg-notice"', page)
+        self.assertEqual(self.runner.get_background_settings().folder_minutes, 5)
+        # Alte Revision: Konflikt, Eingaben bleiben im Formular stehen.
+        stale = client.post("/neu/hintergrund/einstellungen", base_url=BASE, data={**form, "folder_minutes": "7"})
+        self.assertEqual(stale.status_code, 409)
+        self.assertIn('value="7"', stale.get_data(as_text=True))
+        bad = client.post("/neu/hintergrund/einstellungen", base_url=BASE,
+                          data={**form, "revision": self.runner.get_background_settings().revision, "folder_minutes": "x"})
+        self.assertEqual(bad.status_code, 400)
+
+    def test_run_button_requires_running_service(self):
+        client, token = self._client()
+        response = client.post("/neu/hintergrund/lauf", base_url=BASE, data={"_csrf_token": token, "task": "ordner"})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("läuft nicht", response.get_data(as_text=True))
+        with unittest.mock.patch.object(self.runner, "request_background_run") as request_run:
+            response = client.post("/neu/hintergrund/lauf", base_url=BASE, data={"_csrf_token": token, "task": "kurse"})
+        self.assertEqual(response.status_code, 302)
+        request_run.assert_called_once_with("kurse")
 
     def test_without_background_service(self):
         client = create_app(self.workflow).test_client()
