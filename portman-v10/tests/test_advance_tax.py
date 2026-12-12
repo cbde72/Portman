@@ -241,6 +241,38 @@ class AdvanceTaxConflictingPriceTest(AdvanceTaxFixture):
         self.assertIn("Kurs zum 2024-12-31 unbekannt", check.reasons)
 
 
+class AdvanceTaxStatedGrossTest(AdvanceTaxFixture):
+    """12.12.2026 (Profilprüfung): Ausschüttung ohne Bruttokomponente → eindeutiger Ertrag brutto laut Steuermitteilung
+    (wie die Ertragsübersicht); abweichende Angaben bleiben unbekannt."""
+
+    def _distribution(self, fund, *amounts):
+        depot_id = next(account.account_id for account in self.store.list_accounts().items if account.kind == "position")
+        with self.store.transaction() as connection:
+            import_id = connection.execute("SELECT import_id FROM import_jobs LIMIT 1").fetchone()[0]
+            connection.execute("INSERT INTO events(event_id,kind,booking_date,completeness,revision) "
+                               "VALUES('dist','DIVIDEND','2025-06-02','complete',1)")
+            connection.execute("INSERT INTO event_instrument_attributions(event_id,import_id,instrument_id,depot_account_id) "
+                               "VALUES('dist',?,?,?)", (import_id, fund.instrument_id, depot_id))
+            for index, amount in enumerate(amounts):
+                connection.execute("INSERT INTO event_components(component_id,event_id,component_type,component_subtype,"
+                                   "amount_decimal,currency) VALUES(?,'dist','other','gross_income',?,'EUR')", (f"g{index}", amount))
+
+    def test_stated_gross_income_counts_as_distribution(self):
+        fund = self._prepare()
+        self._distribution(fund, "14", "14")  # zwei Mitteilungen, gleicher Wert → einmal
+        check, = self.store.recalculate_advance_tax(2026).checks
+        # 14 € auf 14 Stück = 1 € je Anteil: Basisertrag 1,771 − 1 = 0,771 je Anteil.
+        self.assertEqual(check.advance_per_unit, R(771, 1000))
+        self.assertFalse(any("Ausschüttung" in reason for reason in check.reasons), check.reasons)
+
+    def test_conflicting_stated_gross_income_stays_unknown(self):
+        fund = self._prepare()
+        self._distribution(fund, "14", "15")
+        check, = self.store.recalculate_advance_tax(2026).checks
+        self.assertEqual((check.status, check.advance_per_unit), ("unknown", None))
+        self.assertIn("Ausschüttung vom 2025-06-02 ohne eindeutigen Bruttobetrag oder Bestand", check.reasons)
+
+
 class AdvanceTaxForecastTest(AdvanceTaxFixture):
     """V10-220: gleiche Ausgangslage, Stichtag 30. November 2025 mit Kurs 108 vom 28. November."""
 

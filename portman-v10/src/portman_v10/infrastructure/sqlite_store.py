@@ -11557,6 +11557,15 @@ class SQLiteStore:
             gross = connection.execute(
                 "SELECT amount_decimal,currency FROM event_components WHERE event_id=? AND component_type='gross'",
                 (event["event_id"],)).fetchall()
+            if not gross:
+                # 12.12.2026: wie die Ertragsübersicht (V10-125) – ohne Bruttokomponente gilt der eindeutige Ertrag brutto
+                # laut Steuermitteilung (gleicher Wert aus mehreren Mitteilungen zählt einmal; abweichend bleibt unbekannt).
+                stated = {(canonical_decimal(row["amount_decimal"]), row["currency"]) for row in connection.execute(
+                    "SELECT amount_decimal,currency FROM event_components WHERE event_id=? AND component_type='other' "
+                    "AND component_subtype='gross_income'", (event["event_id"],)) if row["amount_decimal"] is not None}
+                if len(stated) == 1:
+                    amount_text, stated_currency = next(iter(stated))
+                    gross = [{"amount_decimal": amount_text, "currency": stated_currency}]
             booked = date.fromisoformat(event["booking_date"])
             held = holding(booked)
             amount = (in_currency(RationalAmount.from_decimal(gross[0]["amount_decimal"]), gross[0]["currency"], booked)
