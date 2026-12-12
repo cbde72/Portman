@@ -278,6 +278,26 @@ class TrayTests(unittest.TestCase):
             self.assertFalse(app.background.running)
             self.assertTrue(port_is_free(port))
 
+    def test_stop_closes_open_keep_alive_connections(self):
+        """Nutzerbefund 12. Dezember 2026: offene Browser-Verbindung hielt waitress am Leben, Beenden hing."""
+        import http.client
+        from portman_v10.tray import PortmanTray, port_is_free
+        port = 18770
+        with TemporaryDirectory() as temporary:
+            app = PortmanTray(Path(temporary), port, open_browser=False, start_delay=3600)
+            app.start()
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            try:
+                connection.request("GET", "/health")
+                self.assertEqual(connection.getresponse().read(), b"ok")  # Verbindung bleibt offen (HTTP/1.1)
+                started = time.monotonic()
+                self.assertTrue(app.server.stop(timeout=10))
+                self.assertLess(time.monotonic() - started, 8)
+            finally:
+                connection.close()
+                app.shutdown()
+            self.assertTrue(port_is_free(port))
+
 
 if __name__ == "__main__":
     unittest.main()
