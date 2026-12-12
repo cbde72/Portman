@@ -1,4 +1,5 @@
-"""Hintergrunddienst (docs/Hintergrunddienst.md, Stufe 1): Kurse abrufen und Belegordner nach neuen PDFs durchsuchen.
+"""Hintergrunddienst (docs/Hintergrunddienst.md, Stufen 1–2): Kurse abrufen und Belegordner nach neuen PDFs durchsuchen;
+Einstellungen pflegen, Läufe auf Wunsch sofort starten, bei neuen Belegen benachrichtigen.
 
 Grundsatz „prüfen vor buchen“: Der Ordnerlauf legt nur Importvorschauen an, übernommen wird ausschließlich durch den
 Nutzer. Alle Schreibzugriffe laufen über die Anwendungsschnittstelle (``ApplicationService``)."""
@@ -17,8 +18,8 @@ from threading import Event, Lock, Thread, current_thread
 from typing import Callable
 
 from portman_v10.application.contracts import (
-    ApplicationError, ApplicationService, BackgroundImport, BackgroundRun, BackgroundStatus, DocumentUpload, ErrorCode,
-    ImportStart, OnlineSyncSource, normalize_source_folder,
+    ApplicationError, ApplicationService, BackgroundImport, BackgroundRun, BackgroundSettingsInput, BackgroundSettingsView,
+    BackgroundStatus, DocumentUpload, ErrorCode, ImportStart, OnlineSyncSource, normalize_source_folder,
 )
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,9 @@ LEDGER_FILE = "belege.json"
 LOG_ROTATE_BYTES = 1024 * 1024
 OPEN_STATES = ("queued", "running", "needs_review")
 LOCK_RETRY_DELAYS = (2.0, 4.0, 8.0)
+FOLDER_MINUTES = (1, 1440)
+PRICE_MINUTES = (15, 10080)
+RUN_TASKS = ("ordner", "kurse")
 
 
 @dataclass(frozen=True)
@@ -39,25 +43,38 @@ class BackgroundSettings:
     prices_enabled: bool = True
     price_minutes: int = 360
     problem: str | None = None  # Lesefehler der Einstellungsdatei
+    revision: str = ""  # Prüfsumme der Datei; leer, solange keine existiert
 
     @classmethod
     def load(cls, data_dir: Path) -> "BackgroundSettings":
         path = data_dir / SETTINGS_FILE
         if not path.is_file():
             return cls()
+        revision = ""
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            content = path.read_bytes()
+            revision = _revision(content)
+            raw = json.loads(content.decode("utf-8"))
             if not isinstance(raw, dict):
                 raise ValueError("Objekt erwartet")
             folders = raw.get("belegordner", [])
             if not isinstance(folders, list) or not all(isinstance(item, str) and item.strip() for item in folders):
                 raise ValueError("„belegordner“ muss eine Liste von Pfaden sein")
             return cls(tuple(Path(item).expanduser() for item in folders),
-                       max(1, int(raw.get("ordner_minuten", 15))),
+                       max(FOLDER_MINUTES[0], int(raw.get("ordner_minuten", 15))),
                        bool(raw.get("kurse", True)),
-                       max(15, int(raw.get("kurse_minuten", 360))))
+                       max(PRICE_MINUTES[0], int(raw.get("kurse_minuten", 360))),
+                       revision=revision)
         except (OSError, ValueError, TypeError) as error:
-            return cls(problem=f"{SETTINGS_FILE} ist nicht lesbar: {error}")
+            return cls(problem=f"{SETTINGS_FILE} ist nicht lesbar: {error}", revision=revision)
+
+    def view(self) -> BackgroundSettingsView:
+        return BackgroundSettingsView(tuple(str(folder) for folder in self.folders), self.folder_minutes, self.prices_enabled,
+                                      self.price_minutes, self.revision, self.problem)
+
+
+def _revision(content: bytes) -> str:
+    return sha256(content).hexdigest()[:16]
 
 
 def is_database_locked(error: BaseException | None) -> bool:
@@ -100,7 +117,7 @@ class BackgroundRunner:
     def __init__(self, service: ApplicationService, data_dir: str | Path, *, online_sources: tuple[OnlineSyncSource, ...] = (),
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
                  today: Callable[[], date] = date.today, settle_seconds: float = 30.0, start_delay: float = 20.0,
-                 tick_seconds: float = 30.0):
+                 tick_seconds: float = 30.0, notify: Callable[[str], None] | None = None):
         self.service = service
         self.data_dir = Path(data_dir)
         self.state_dir = self.data_dir / STATE_DIR
@@ -110,19 +127,25 @@ class BackgroundRunner:
         self._lock = Lock()
         self._log_lock = Lock()
         self._stop = Event()
+        self._wake = Event()  # weckt die Schleife bei „jetzt ausführen“ und beim Beenden
+        self._requested: set[str] = set()
+        self._settings_lock = Lock()
         self._thread: Thread | None = None
         self._last: dict[str, float] = {}
+        self.notify = notify  # Tray: Benachrichtigung bei neuen Belegen
 
     # Lebenszyklus -------------------------------------------------------------------------------------------------
     def start(self) -> None:
         if self._thread is not None:
             return
         self._stop.clear()
+        self._wake.clear()
         self._thread = Thread(target=self._loop, name="portman-v10-hintergrund", daemon=True)
         self._thread.start()
 
     def stop(self, timeout: float = 30.0) -> None:
         self._stop.set()
+        self._wake.set()
         if self._thread is not None:
             self._thread.join(timeout)
             self._thread = None
@@ -138,8 +161,14 @@ class BackgroundRunner:
         else:
             self._sleep(seconds)
 
+    def _pause(self, seconds: float) -> None:
+        # Wartet bis zum nächsten Takt; „jetzt ausführen“ oder Beenden wecken früher.
+        self._wake.wait(seconds)
+        self._wake.clear()
+
     def _loop(self) -> None:
-        if self._stop.wait(self.start_delay):
+        self._pause(self.start_delay)
+        if self._stop.is_set():
             return
         self.run_online()
         while not self._stop.is_set():
@@ -147,23 +176,44 @@ class BackgroundRunner:
                 self.run_due()
             except Exception:  # der Thread darf nie still sterben
                 logger.exception("Hintergrundlauf fehlgeschlagen")
-            self._stop.wait(self.tick_seconds)
+            if not self._stop.is_set():
+                self._pause(self.tick_seconds)
+
+    def request_background_run(self, task: str) -> None:
+        """„Jetzt ausführen“ aus der Oberfläche: der Lauf startet im Hintergrund-Thread, unabhängig vom Intervall."""
+        if task not in RUN_TASKS:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, f"Unbekannter Auftrag: {task}")
+        if not self.running:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR,
+                                   "Der Hintergrunddienst läuft nicht. Start mit start_v10_tray.ps1.")
+        with self._settings_lock:
+            self._requested.add(task)
+        self._wake.set()
+
+    def _take_requests(self) -> set[str]:
+        with self._settings_lock:
+            requested, self._requested = self._requested, set()
+        return requested
 
     def run_due(self) -> list[BackgroundRun]:
         settings = BackgroundSettings.load(self.data_dir)
+        requested = self._take_requests()
         done = []
         if settings.problem and self._due("einstellungen", 60):
             done.append(self._record(BackgroundRun("ordner", _now(), _now(), "fehler", settings.problem)))
-        if settings.folders and self._due("ordner", settings.folder_minutes * 60):
+        if "ordner" in requested and not settings.folders:
+            done.append(self._record(BackgroundRun("ordner", _now(), _now(), "nicht_eingerichtet", "Keine Belegordner eingerichtet.")))
+        if settings.folders and self._due("ordner", settings.folder_minutes * 60, "ordner" in requested):
             done.append(self.run_folders(settings))
-        if settings.prices_enabled and self._due("kurse", settings.price_minutes * 60):
+        # Ein ausdrücklich angeforderter Kursabruf läuft auch, wenn der regelmäßige Abruf ausgeschaltet ist.
+        if self._due("kurse", settings.price_minutes * 60, "kurse" in requested, settings.prices_enabled):
             done.append(self.run_prices())
         return done
 
-    def _due(self, task: str, interval: float) -> bool:
+    def _due(self, task: str, interval: float, forced: bool = False, enabled: bool = True) -> bool:
         now = self._clock()
         last = self._last.get(task)
-        if last is not None and now - last < interval:
+        if not forced and (not enabled or (last is not None and now - last < interval)):
             return False
         self._last[task] = now
         return True
@@ -220,6 +270,8 @@ class BackgroundRunner:
                     self._save_ledger(ledger)
         except Exception as error:
             return self._record(BackgroundRun("ordner", started, _now(), "fehler", _error_text(error), tuple(counts.items())))
+        if fresh:
+            self._send_notice(f"{len(fresh)} {'neuer Beleg' if len(fresh) == 1 else 'neue Belege'} zu prüfen")
         message = f"{counts['neu']} neue Belege zur Prüfung, {counts['bekannt']} bekannt übersprungen."
         if counts["in_arbeit"]:
             message += f" {counts['in_arbeit']} Dateien werden noch geschrieben."
@@ -286,6 +338,55 @@ class BackgroundRunner:
             ledger.documents[digest].update(status="vorschau", import_id=job.import_id)
         ledger.imports.append({"import_id": job.import_id, "gestartet": started,
                                "dateien": [ledger.documents[digest]["datei"] for digest, _, _ in fresh]})
+
+    def _send_notice(self, text: str) -> None:
+        if self.notify is None:
+            return
+        try:
+            self.notify(text)
+        except Exception:  # eine fehlende Benachrichtigung darf den Lauf nicht scheitern lassen
+            logger.exception("Benachrichtigung fehlgeschlagen")
+
+    # Einstellungen ------------------------------------------------------------------------------------------------
+    def get_background_settings(self) -> BackgroundSettingsView:
+        return BackgroundSettings.load(self.data_dir).view()
+
+    def save_background_settings(self, value: BackgroundSettingsInput) -> BackgroundSettingsView:
+        """Prüft und schreibt ``hintergrund.json`` atomar; unbekannte Schlüssel der Datei bleiben erhalten."""
+        folders: list[str] = []
+        for entry in value.folders:
+            text = entry.strip().strip('"').strip()
+            if not text:
+                continue
+            path = Path(text).expanduser()
+            if not path.is_absolute():
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, f"Belegordner braucht einen vollständigen Pfad: {text}")
+            if not path.is_dir():
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, f"Belegordner nicht gefunden: {text}")
+            if str(path).casefold() not in (item.casefold() for item in folders):
+                folders.append(str(path))
+        for minutes, (low, high), name in ((value.folder_minutes, FOLDER_MINUTES, "Ordnerlauf"),
+                                           (value.price_minutes, PRICE_MINUTES, "Kursabruf")):
+            if not low <= minutes <= high:
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, f"Intervall {name}: {low} bis {high} Minuten.")
+        path = self.data_dir / SETTINGS_FILE
+        with self._settings_lock:
+            current = BackgroundSettings.load(self.data_dir)
+            if value.expected_revision != current.revision:
+                raise ApplicationError(ErrorCode.STALE_REVISION,
+                                       "Die Einstellungen wurden inzwischen geändert. Bitte die Seite neu laden.")
+            raw: dict = {}
+            if path.is_file() and current.problem is None:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                raw = loaded if isinstance(loaded, dict) else {}
+            raw.update({"belegordner": folders, "ordner_minuten": value.folder_minutes, "kurse": value.prices_enabled,
+                        "kurse_minuten": value.price_minutes})
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+            os.replace(temporary, path)
+        logger.info("Hintergrund-Einstellungen gespeichert: %d Belegordner", len(folders))
+        return self.get_background_settings()
 
     # Anzeige ------------------------------------------------------------------------------------------------------
     def get_background_status(self, limit: int = 20) -> BackgroundStatus:

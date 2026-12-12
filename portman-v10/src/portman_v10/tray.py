@@ -147,7 +147,7 @@ class PortmanTray:
         commit = os.environ.get("PORTMAN_V10_COMMIT", _git_value("rev-parse", "--short", "HEAD"))
         figi_lookup = FigiLookup(data_dir / "openfigi", enabled=lookup_enabled(), api_key=os.environ.get("PORTMAN_V10_OPENFIGI_KEY") or None)
         self.workflow = ImportWorkflow(SQLiteStore(data_dir / "v10.sqlite"), data_dir, figi_lookup=figi_lookup)
-        self.background = BackgroundRunner(self.workflow, data_dir, start_delay=start_delay)
+        self.background = BackgroundRunner(self.workflow, data_dir, start_delay=start_delay, notify=self.notify)
         app = create_app(self.workflow, branch=branch, commit=commit, profile=f"Hintergrundprofil · {data_dir / 'v10.sqlite'}",
                          background=self.background)
         self.server = WebServer(app, port)
@@ -162,6 +162,14 @@ class PortmanTray:
 
     def status(self) -> str:
         return status_text(self.background.get_background_status(10), self.url)
+
+    def notify(self, text: str) -> None:
+        """Benachrichtigung aus dem Hintergrund-Thread (z. B. neue Belege); ohne Symbol nur im Protokoll."""
+        icon = self._icon
+        if icon is None:
+            logger.info("Hinweis: %s", text)
+            return
+        icon.notify(f"{text}. Prüfen unter {self.url}hintergrund"[:250], "Portman V10")
 
     def restart(self) -> None:
         """Alles sauber beenden; main() startet danach einen neuen Prozess (lädt auch geänderten Code neu)."""
