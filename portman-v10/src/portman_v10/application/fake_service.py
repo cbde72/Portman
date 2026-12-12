@@ -1250,6 +1250,9 @@ class FakeService:
     def list_manual_trade_amounts(self):
         return tuple(sorted(getattr(self, "manual_trade_amounts", {}).values(), key=lambda item: item.event_id))
 
+    def list_printed_trade_amounts(self):
+        return tuple(sorted(getattr(self, "printed_trade_amounts", {}).values(), key=lambda item: item.event_id))
+
     def _manual_trade_write(self, event_id, state, operation):
         from portman_v10.application.contracts import ManualTradeAmount
 
@@ -1782,6 +1785,17 @@ class FakeService:
         confirmations = getattr(self, "income_tax_confirmations", {})
         income = summary.kind in {"dividend", "interest"}
         return IncomeTaxStatus(event_id, income, False, event_id in confirmations, confirmations.get(event_id), self.data_revision)
+
+    def list_income_tax_candidates(self, year: int, account_ids: tuple[str, ...] = ()):
+        from portman_v10.application.contracts import IncomeTaxCandidate
+        confirmations = getattr(self, "income_tax_confirmations", {})
+        return tuple(IncomeTaxCandidate(item.event_id, item.booking_date,
+                                        RationalAmount.from_decimal(item.amount.text) if item.amount is not None else None,
+                                        item.currency, item.instrument_ids[0] if item.instrument_ids else None,
+                                        item.account_ids[0] if item.account_ids else None, item.event_id in confirmations)
+                     for item in sorted(self.transactions.values(), key=lambda value: (value.booking_date, value.event_id))
+                     if item.kind in {"dividend", "interest"} and item.booking_date.year == year
+                     and (not account_ids or set(account_ids) & set(item.account_ids)))
 
     def set_income_tax_confirmation(self, event_id: str, confirmed: bool, expected_data_revision: int):
         status = self.get_income_tax_status(event_id)

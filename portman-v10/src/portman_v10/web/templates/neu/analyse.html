@@ -335,14 +335,14 @@
             <td><a href="{{ row.booking_url }}">{{ row.date }}</a></td><td>{{ row.kind }}</td>
             <td>{% if row.url %}<a href="{{ row.url }}">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}</td><td>{{ row.depot }}</td>
             <td class="num">{{ row.quantity or "–" }}</td>
-            <td class="num">{% if row.volume %}{{ row.volume.text }}&nbsp;{{ row.volume.currency }}{% if row.manual %} {{ fill_button(row.fill_url, "manuell", "manuell ergänzt" ~ (": " ~ row.manual_note if row.manual_note else "") ~ " – ändern oder rückgängig machen") }}{% endif %}{% elif row.fill_url %}{{ fill_button(row.fill_url, "unbekannt", "Betrag nicht als Geldbuchung erfasst – nachtragen") }}{% else %}<span title="Betrag nicht als Geldbuchung erfasst">unbekannt</span>{% endif %}</td>
+            <td class="num">{% if row.volume %}{{ row.volume.text }}&nbsp;{{ row.volume.currency }}{% if row.manual %} {{ fill_button(row.fill_url, "manuell", "manuell ergänzt" ~ (": " ~ row.manual_note if row.manual_note else "") ~ " – ändern oder rückgängig machen") }}{% elif row.printed %} {{ fill_button(row.fill_url, "Abrechnung", "laut Abrechnung, ohne Geldbuchung – bei Bedarf abweichend nachtragen") }}{% endif %}{% elif row.fill_url %}{{ fill_button(row.fill_url, "unbekannt", "Betrag nicht als Geldbuchung erfasst – nachtragen") }}{% else %}<span title="Betrag nicht als Geldbuchung erfasst">unbekannt</span>{% endif %}</td>
             <td class="num">{% if row.result %}{{ row.result.text }}&nbsp;{{ row.result.currency }}{% elif row.is_sell %}<span title="{{ row.result_reason or 'Ergebnis nicht berechenbar' }}">unbekannt</span>{% endif %}</td>
           </tr>{% endfor %}</tbody>
         </table>
       </div>
       {% else %}<div class="empty"><p class="empty-title">{{ "Kein Treffer" if query else "Keine Trades im Jahr " ~ t.year }}</p></div>{% endif %}
     </section>
-    <p class="note" id="an-trades-note">Käufe und Verkäufe = Beträge der Geldbuchungen ohne Vorzeichen, nur EUR. * unvollständig: mindestens ein Trade ohne Geldbuchung (z. B. Fondssparpläne ohne Kontobuchung); „unbekannt“: kein Betrag bekannt (nie 0). Ergebnis nur für Verkäufe mit vollständigem FIFO-Einstand; Gründe und Nachweise: <a href="{{ t.realized_url }}">Realisierte Gewinne</a>. Klick auf „unvollständig“, * oder „unbekannt“ öffnet das Fenster zum Nachtragen; „manuell“: vom Nutzer nachgetragener Betrag (protokolliert, änder- und rücknehmbar).</p>
+    <p class="note" id="an-trades-note">Käufe und Verkäufe = Beträge der Geldbuchungen ohne Vorzeichen, nur EUR. * unvollständig: mindestens ein Trade ohne Geldbuchung (z. B. Fondssparpläne ohne Kontobuchung); „unbekannt“: kein Betrag bekannt (nie 0). Ergebnis nur für Verkäufe mit vollständigem FIFO-Einstand; Gründe und Nachweise: <a href="{{ t.realized_url }}">Realisierte Gewinne</a>. Klick auf „unvollständig“, * oder „unbekannt“ öffnet das Fenster zum Nachtragen; „manuell“: vom Nutzer nachgetragener Betrag (protokolliert, änder- und rücknehmbar); „Abrechnung“: Trade ohne Geldbuchung, Betrag laut gedruckter Abrechnung (gilt auch für Kapital und Rendite).</p>
   {% elif tab == "steuern" and tax %}
     <div class="section-head">
       <div>
@@ -359,6 +359,7 @@
       <div class="kpi kpi-main"><dt>Erträge brutto</dt><dd>{{ tax_value(tax.gross) }}</dd></div>
       <div class="kpi kpi-main"><dt>Freistellung verbraucht</dt><dd>{% if tax.exemption_used %}{{ tax.exemption_used.text }}&nbsp;{{ tax.exemption_used.currency }}{% else %}<span title="Verbrauch bei mindestens einer Bank unbekannt">–</span>{% endif %}{% if tax.exemption_order %}<span class="pill">von {{ tax.exemption_order.text }}&nbsp;{{ tax.exemption_order.currency }}</span>{% endif %}</dd></div>
       <div class="kpi"><dt>Anrechenbare Quellensteuer</dt><dd>{{ tax_value(tax.creditable) }}</dd></div>
+      {% if tax.untaxed %}<div class="kpi" id="an-tax-untaxed"><dt>Erträge ohne Steuerbeleg</dt><dd>{{ fill_button(tax.untaxed.fill_url, (tax.untaxed.open ~ " offen") if tax.untaxed.open else "alle bestätigt", "Erträge ohne Abrechnung oder Steuermitteilung: „keine Steuer einbehalten“ bestätigen oder aufheben") }}{% if tax.untaxed.confirmed and tax.untaxed.open %}<span class="sub"> · {{ tax.untaxed.confirmed }} bestätigt</span>{% endif %}</dd></div>{% endif %}
       {% if tax.advance_tax.present %}<div class="kpi"><dt>Steuer auf Vorabpauschalen</dt><dd>{{ tax_value(tax.advance_tax) }}</dd></div>{% endif %}
     </dl>
     {% if tax.foreign_currencies %}<p class="chip chip-warn" id="an-tax-currencies">Werte in {{ tax.foreign_currencies|join(', ') }} nicht enthalten (nicht umgerechnet)</p>{% endif %}

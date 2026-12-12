@@ -17,7 +17,7 @@ import subprocess
 import threading
 from urllib.parse import urlencode, urlsplit
 
-from flask import Flask, Response, abort, current_app, flash, g, has_request_context, make_response, redirect, render_template, request, send_file, session, url_for
+from flask import Flask, Response, abort, current_app, flash, g, has_request_context, jsonify, make_response, redirect, render_template, request, send_file, session, url_for
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from portman_v10.application.contracts import (
@@ -37,6 +37,7 @@ from portman_v10.domain.identifiers import wkn_from_german_isin
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.infrastructure.openfigi import FigiLookup, lookup_enabled
 from portman_v10.infrastructure.factsheet_api import load_factsheet
+from portman_v10.infrastructure.online_banking import OnlineBankingError, OnlineBankingJobs
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from portman_v10.web.accounts import (
     CASH_FORM_TYPES, EXTRA_IDENTIFIER_TYPES, POSITION_FORM_TYPES, SUBTYPE_LABELS, AccountForm, AccountFormError, account_groups, account_input_from_form, account_rows, form_from_account, form_from_request, reference_options,
@@ -1344,6 +1345,7 @@ def create_app(
     # Ohne ausdrückliche Übergabe kein Online-Abruf; erst main() schaltet OpenFIGI nach Umgebung ein.
 
     bank_codes = BankCodeDirectory(workflow.storage.root / BANK_CODE_FILE)
+    online_banking_jobs = OnlineBankingJobs()
 
     def bank_suggestion(iban: str | None) -> dict:
         """V10-41: Bank/BIC zu einer deutschen IBAN – Prüfziffer lokal, Bankname wie bei vorhandenen Konten derselben BLZ,
@@ -4103,6 +4105,57 @@ def create_app(
             requested_depot = ""
         return today, as_of, error, step, depots, requested_depot
 
+    @app.get("/neu/onlineabruf")
+    def neu_onlineabruf_page():
+        job_id = session.get("v10_online_job")
+        status = None
+        error = request.args.get("error")
+        if job_id:
+            try:
+                status = online_banking_jobs.status(session.get("v10_online_owner", ""), job_id)
+            except OnlineBankingError:
+                session.pop("v10_online_job", None)
+                job_id = None
+        return render_template("neu/onlineabruf.html", nav=neu_view.NEU_NAV, active="neu_onlineabruf_page",
+            csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)), error=error,
+            job_id=job_id, initial_status=status, branch=branch, commit=commit, profile=profile)
+
+    @app.post("/neu/onlineabruf")
+    def neu_onlineabruf_start():
+        owner = session.setdefault("v10_online_owner", secrets.token_urlsafe(24))
+        try:
+            job_id = online_banking_jobs.start(owner, {key: request.form.get(key, "") for key in (
+                "provider", "username", "pin", "product_id", "client_id", "client_secret", "history_start", "history_end")})
+        except OnlineBankingError as error:
+            return redirect(url_for("neu_onlineabruf_page", error=str(error)), code=303)
+        session["v10_online_job"] = job_id
+        return redirect(url_for("neu_onlineabruf_page"), code=303)
+
+    @app.get("/neu/onlineabruf/status")
+    def neu_onlineabruf_status():
+        job_id = session.get("v10_online_job", "")
+        try:
+            return jsonify(online_banking_jobs.status(session.get("v10_online_owner", ""), job_id))
+        except OnlineBankingError:
+            return jsonify({"state": "expired", "error": "Der Abruf ist abgelaufen. Bitte erneut starten."}), 404
+
+    @app.post("/neu/onlineabruf/tan")
+    def neu_onlineabruf_tan():
+        try:
+            online_banking_jobs.submit_tan(session.get("v10_online_owner", ""), session.get("v10_online_job", ""),
+                                           request.form.get("tan", ""))
+        except OnlineBankingError as error:
+            return redirect(url_for("neu_onlineabruf_page", error=str(error)), code=303)
+        return redirect(url_for("neu_onlineabruf_page"), code=303)
+
+    @app.post("/neu/onlineabruf/abbrechen")
+    def neu_onlineabruf_cancel():
+        try:
+            online_banking_jobs.cancel(session.get("v10_online_owner", ""), session.get("v10_online_job", ""))
+        except OnlineBankingError:
+            pass
+        return redirect(url_for("neu_onlineabruf_page"), code=303)
+
     @app.get("/neu/bestand")
     def neu_depot_holdings_page():
         """Neue Oberfläche (1. Dezember 2026, parallel zur bisherigen): Depotbestand zum Stichtag im Anwendungsrahmen
@@ -4547,7 +4600,8 @@ def create_app(
                 "quantity": neu_view.de_number(_quantity_text(item.quantity)) if item.quantity is not None else None, "volume": volume,
                 "result": euro(item.result, True) if item.result is not None else None, "result_status": item.result_status,
                 "result_reason": item.result_reason, "manual": item.manual, "manual_note": item.manual_note,
-                "fill_url": fill_url(event=item.event_id) if item.volume is None or item.manual else None,
+                "printed": item.printed,
+                "fill_url": fill_url(event=item.event_id) if item.volume is None or item.manual or item.printed else None,
                 "booking_url": url_for("transaction_detail", event_id=item.event_id)})
         return {
             "year": year, "buys": cell(analysis.buys, kind="buy"), "sells": cell(analysis.sells, kind="sell"),
@@ -4667,6 +4721,66 @@ def create_app(
     TAX_TABLE_COLUMNS = (("other", "gross_income", "Ertrag brutto"), ("other", "exemption_order_used", "Freistellung"),
                          ("tax", "CAPITAL_GAINS_TAX", "KapESt"), ("tax", "SOLIDARITY_SURCHARGE", "Soli"),
                          ("advance_tax", "CAPITAL_GAINS_TAX", "KapESt Vorabp."))
+
+    def untaxed_income(year: int, subject) -> dict | None:
+        # Erträge ohne Steuerbeleg (12. Dezember 2026): Anzahl offen/bestätigt und Verweis auf das Fenster „Daten nachtragen“.
+        if not hasattr(workflow, "list_income_tax_candidates"):
+            return None
+        items = workflow.list_income_tax_candidates(year, tuple(subject.account_ids) if subject else ())
+        if not items:
+            return None
+        return {"open": sum(not item.confirmed_no_tax for item in items), "confirmed": sum(item.confirmed_no_tax for item in items),
+                "fill_url": url_for("neu_income_tax_fill", year=year, subject=subject.tax_subject_id if subject else None,
+                                    next=url_for("neu_analysis_page", tab="steuern", date=f"31.12.{year}" if year < date.today().year
+                                                 else date.today().strftime("%d.%m.%Y"),
+                                                 subject=subject.tax_subject_id if subject else None))}
+
+    @app.get("/neu/nachtragen/ertragsteuer")
+    def neu_income_tax_fill():
+        """Fenster „Daten nachtragen“ für Erträge ohne Abrechnung/Steuermitteilung (12. Dezember 2026): „keine Steuer
+        einbehalten“ je Ertrag bestätigen oder aufheben. Regeln, Speicherung und Protokoll im Kern."""
+        try:
+            year = int(request.args.get("year", ""))
+        except ValueError:
+            abort(400, description="Jahr fehlt")
+        subject_id = request.args.get("subject") or None
+        error, rows = None, []
+        try:
+            subject = next((item for item in all_pages(workflow.list_tax_subjects) if item.tax_subject_id == subject_id), None) \
+                if subject_id and tax_available() else None
+            items = workflow.list_income_tax_candidates(year, tuple(subject.account_ids) if subject else ())
+        except ApplicationError as failure:
+            items, error = (), failure.message
+        names = account_names()
+        masters = instrument_names()
+        for item in items:
+            amount = (neu_view.money(_cent_rational_view(item.amount, item.currency, signed=True), signed=True)
+                      if item.amount is not None and item.currency else None)
+            rows.append({"event_id": item.event_id, "date": item.booking_date.strftime("%d.%m.%Y"),
+                         "name": masters[item.instrument_id][0] if item.instrument_id in masters else
+                         (item.instrument_id[:8] if item.instrument_id else "ohne Wertpapier"),
+                         "account": names.get(item.account_id, "") if item.account_id else "", "amount": amount,
+                         "confirmed": item.confirmed_no_tax, "booking_url": url_for("transaction_detail", event_id=item.event_id)})
+        return render_template("neu/_nachtragen_ertragsteuer.html", rows=tuple(rows), error=error, year=year,
+                               data_revision=current_data_revision(-1), next=_fill_next(request.args.get("next")),
+                               csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)))
+
+    @app.post("/neu/nachtragen/ertragsteuer")
+    def neu_income_tax_fill_save():
+        target = _fill_next(request.form.get("next"))
+        separator = "&" if "?" in target else "?"
+        confirmed = request.form.get("confirm") == "1"
+        try:
+            workflow.set_income_tax_confirmation(request.form.get("event_id", ""), confirmed,
+                                                 int(request.form.get("data_revision", "")))
+        except ValueError:
+            return redirect(f"{target}{separator}{urlencode({'manual_error': 'Ungültiger Datenstand; bitte neu laden.'})}", code=303)
+        except ApplicationError as failure:
+            message = ("Die Daten haben sich inzwischen geändert; bitte neu laden." if failure.code == ErrorCode.STALE_REVISION
+                       else failure.message)
+            return redirect(f"{target}{separator}{urlencode({'manual_error': message})}", code=303)
+        message = "Bestätigt: keine Steuer einbehalten." if confirmed else "Bestätigung aufgehoben; die Steuer ist wieder unbekannt."
+        return redirect(f"{target}{separator}{urlencode({'manual_ok': message})}", code=303)
 
     def analysis_tax_view(as_of: date, subject_id: str | None) -> dict:
         """Reiter Steuern (V10-230). Alle Summen, Quoten und Reihenfolgen rechnet der Kern (get_tax_analysis); hier nur
@@ -4808,6 +4922,7 @@ def create_app(
             "prev_date": f"31.12.{year - 1}",
             "next_date": (today.strftime("%d.%m.%Y") if year + 1 == today.year else f"31.12.{year + 1}") if year < today.year else None,
             "manage_url": url_for("tax_page", year=year), "data_revision": analysis.data_revision,
+            "untaxed": untaxed_income(year, subject),
         }
 
     @app.get("/neu/analyse")

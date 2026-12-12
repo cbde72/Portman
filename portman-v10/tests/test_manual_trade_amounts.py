@@ -100,6 +100,21 @@ class ManualTradeAmountTests(unittest.TestCase):
         self.assertEqual((row.volume, row.manual, row.manual_note), (RationalAmount.from_decimal("49.9"), True, "laut Abrechnung"))
         self.assertEqual(after.months[2].buys.manual_count, 1)
 
+    def test_printed_settlement_counts_until_a_manual_amount_overrides_it(self):
+        """12.12.2026: ohne Geldbuchung gilt der gedruckte Abrechnungsbetrag (wie Kapital/Rendite), Nachtrag hat Vorrang."""
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO event_components(component_id,event_id,component_type,component_subtype,"
+                               "amount_decimal,currency) VALUES('plan-s','plan','trade_value','settlement_amount','-48.5','EUR')")
+        self.assertEqual([(item.event_id, item.amount.text, item.currency) for item in self.workflow.list_printed_trade_amounts()],
+                         [("plan", "48.5", "EUR")], "ohne Vorzeichen; Kauf mit Geldbuchung nicht dabei")
+        printed = self.workflow.get_trade_analysis(2025)
+        self.assertEqual((printed.buys.amount, printed.buys.status), (RationalAmount.from_decimal("148.5"), "complete"))
+        row = next(item for item in printed.trades if item.event_id == "plan")
+        self.assertEqual((row.volume, row.printed, row.manual), (RationalAmount.from_decimal("48.5"), True, False))
+        self.save("49.9")
+        row = next(item for item in self.workflow.get_trade_analysis(2025).trades if item.event_id == "plan")
+        self.assertEqual((row.volume, row.printed, row.manual), (RationalAmount.from_decimal("49.9"), False, True))
+
     def test_entry_disappears_with_its_event_and_stays_in_the_log(self):
         self.save("49.9")
         with self.store.transaction() as connection:

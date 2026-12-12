@@ -1,7 +1,8 @@
 """Reiter Trades der Portfolioanalyse (10. Dezember 2026): Käufe und Verkäufe eines Kalenderjahrs.
 
 Alle Summen, Status und Reihenfolgen entstehen hier; die Weboberfläche beschriftet und formatiert nur. Beträge kommen
-aus den Geldpositionen der Vorgänge (search_transactions), Ergebnisse aus der FIFO-Auswertung (get_realized_gains).
+aus den Geldpositionen der Vorgänge (search_transactions); ohne Geldbuchung gilt der nachgetragene, sonst der gedruckte
+Abrechnungsbetrag (12. Dezember 2026, wie Kapital/Rendite). Ergebnisse aus der FIFO-Auswertung (get_realized_gains).
 Summen nur in EUR; unbekannte Beträge machen eine Summe unvollständig, nie 0.
 """
 from __future__ import annotations
@@ -44,11 +45,13 @@ def _eur(row: TradeRow, value):
 
 
 def trade_analysis(year: int, account_ids: tuple[str, ...], data_revision: int, transactions, realized,
-                   depot_ids: set[str], manual_amounts=()) -> TradeAnalysis:
+                   depot_ids: set[str], manual_amounts=(), printed_amounts=()) -> TradeAnalysis:
     """manual_amounts: manuell nachgetragene Beträge (ManualTradeAmount); gelten nur für Trades ohne Geldbuchung und
-    zählen als bekannt, gekennzeichnet über TradeRow.manual und TradeAmount.manual_count."""
+    zählen als bekannt, gekennzeichnet über TradeRow.manual und TradeAmount.manual_count. printed_amounts: gedruckte
+    Abrechnungsbeträge (PrintedTradeAmount) ohne Geldbuchung; gelten, wenn nichts nachgetragen ist (TradeRow.printed)."""
     results = {item.event_id: item for item in realized.items}
     manual = {item.event_id: item for item in manual_amounts}
+    printed = {item.event_id: item for item in printed_amounts}
     rows: list[TradeRow] = []
     foreign: set[str] = set()
     for item in transactions:
@@ -60,13 +63,15 @@ def trade_analysis(year: int, account_ids: tuple[str, ...], data_revision: int, 
         quantity = RationalAmount.from_decimal(item.quantity.text) if item.quantity is not None else None
         gain = results.get(item.event_id) if item.kind in SELL_KINDS else None
         entry = manual.get(item.event_id) if item.amount is None else None
-        volume = RationalAmount.from_decimal(entry.amount.text) if entry is not None else _volume(item)
+        stated = printed.get(item.event_id) if item.amount is None and entry is None else None
+        source = entry or stated
+        volume = RationalAmount.from_decimal(source.amount.text) if source is not None else _volume(item)
         row = TradeRow(item.event_id, item.booking_date, item.kind, depot, instrument, quantity, volume,
-                       entry.currency if entry is not None else item.currency,
+                       source.currency if source is not None else item.currency,
                        gain.result if gain is not None and gain.status == "known" else None,
                        gain.status if gain is not None else ("unknown" if item.kind in SELL_KINDS else None),
                        gain.reason if gain is not None else None,
-                       entry is not None, entry.note if entry is not None else None)
+                       entry is not None, entry.note if entry is not None else None, stated is not None)
         if row.currency not in (None, CURRENCY) and row.volume is not None:
             foreign.add(row.currency)
         rows.append(row)
@@ -127,5 +132,6 @@ def build_trade_analysis(service, year: int, account_ids: tuple[str, ...] = ()) 
         if cursor is None:
             break
     realized = service.get_realized_gains(year, tuple(account_ids))
+    printed = service.list_printed_trade_amounts() if hasattr(service, "list_printed_trade_amounts") else ()
     return trade_analysis(year, tuple(account_ids), realized.data_revision, transactions, realized, depot_ids,
-                          service.list_manual_trade_amounts())
+                          service.list_manual_trade_amounts(), printed)

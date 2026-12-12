@@ -2831,6 +2831,16 @@ class ManualTradeAmount:
 
 
 @dataclass(frozen=True, slots=True)
+class PrintedTradeAmount:
+    """Gedruckter Abrechnungsbetrag (ohne Vorzeichen) eines Kaufs/Verkaufs ohne Geldbuchung (12. Dezember 2026), z. B.
+    FNZ-Sparplan mit Lastschrift außerhalb von Portman. Gilt, solange kein Betrag nachgetragen ist."""
+
+    event_id: str
+    amount: ExactValue
+    currency: str
+
+
+@dataclass(frozen=True, slots=True)
 class ManualTradeAmountInput:
     event_id: str
     amount: ExactValue
@@ -2871,6 +2881,7 @@ class TradeRow:
     result_reason: str | None = None
     manual: bool = False  # volume manuell nachgetragen (keine Geldbuchung)
     manual_note: str | None = None
+    printed: bool = False  # volume = gedruckter Abrechnungsbetrag (keine Geldbuchung, nichts nachgetragen)
 
 
 @dataclass(frozen=True, slots=True)
@@ -3013,6 +3024,20 @@ class IncomeTaxStatus:
     confirmed_no_tax: bool
     confirmed_at: str | None
     data_revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class IncomeTaxCandidate:
+    """Ertrag eines Jahres ohne Abrechnung oder Steuermitteilung (12. Dezember 2026): Steuer unbekannt, bis der Nutzer
+    „keine Steuer einbehalten“ bestätigt. amount = Gutschrift laut Geldbuchung (None = unbekannt)."""
+
+    event_id: str
+    booking_date: date
+    amount: RationalAmount | None
+    currency: str | None
+    instrument_id: str | None
+    account_id: str | None
+    confirmed_no_tax: bool
 
 
 PerformanceCompleteness = Literal["complete", "incomplete", "unknown"]
@@ -3566,6 +3591,7 @@ class ApplicationService(Protocol):
     def get_income_tax_status(self, event_id: str) -> IncomeTaxStatus: ...
     def get_realized_gains(self, year: int | None = None, account_ids: tuple[str, ...] = ()) -> RealizedGainsReport: ...
     def set_income_tax_confirmation(self, event_id: str, confirmed: bool, expected_data_revision: int) -> IncomeTaxStatus: ...
+    def list_income_tax_candidates(self, year: int, account_ids: tuple[str, ...] = ()) -> tuple[IncomeTaxCandidate, ...]: ...
     def record_security_delivery(self, value: SecurityDeliveryInput) -> SecurityDelivery: ...
     def list_security_deliveries(self, account_id: str | None = None) -> tuple[SecurityDelivery, ...]: ...
     def delete_security_delivery(self, delivery_id: str, expected_data_revision: int) -> int: ...
@@ -3583,6 +3609,7 @@ class ApplicationService(Protocol):
     def get_tax_analysis(self, tax_year: int, tax_subject_id: str | None = None) -> TaxAnalysis: ...
     def get_trade_analysis(self, year: int, account_ids: tuple[str, ...] = ()) -> TradeAnalysis: ...
     def list_manual_trade_amounts(self) -> tuple[ManualTradeAmount, ...]: ...
+    def list_printed_trade_amounts(self) -> tuple[PrintedTradeAmount, ...]: ...
     def save_manual_trade_amount(self, value: ManualTradeAmountInput) -> ManualTradeAmount: ...
     def delete_manual_trade_amount(self, event_id: str, expected_data_revision: int) -> int: ...
     def undo_manual_trade_amount(self, event_id: str, expected_data_revision: int) -> ManualTradeAmount | None: ...

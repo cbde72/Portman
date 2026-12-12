@@ -1443,6 +1443,12 @@ class ImportWorkflow:
 
         return list_manual_trade_amounts(self.store)
 
+    def list_printed_trade_amounts(self):
+        """Gedruckte Abrechnungsbeträge von Käufen/Verkäufen ohne Geldbuchung (12. Dezember 2026)."""
+        from portman_v10.infrastructure.manual_amounts import list_printed_trade_amounts
+
+        return list_printed_trade_amounts(self.store)
+
     def save_manual_trade_amount(self, value):
         """Betrag eines Kaufs/Verkaufs ohne Geldbuchung nachtragen oder ändern; protokolliert."""
         from portman_v10.infrastructure.manual_amounts import save_manual_trade_amount
@@ -1782,6 +1788,12 @@ class ImportWorkflow:
         from portman_v10.infrastructure.realized_gains import get_realized_gains
 
         return get_realized_gains(self.store, year, tuple(account_ids))
+
+    def list_income_tax_candidates(self, year, account_ids=()):
+        """Erträge eines Jahres ohne Steuerbeleg (bestätigt oder offen) für das Fenster „Daten nachtragen“."""
+        from portman_v10.infrastructure.performance_bridge import list_income_tax_candidates
+
+        return list_income_tax_candidates(self.store, year, tuple(account_ids))
 
     def set_income_tax_confirmation(self, event_id, confirmed, expected_data_revision):
         """„Keine Steuer einbehalten“ für einen Ertrag ohne Abrechnung bestätigen oder aufheben."""

@@ -291,8 +291,17 @@ class PerformanceBridgeTest(unittest.TestCase):
         with self.assertRaises(ApplicationError) as documented:
             set_income_tax_confirmation(self.store, "div", True, status.data_revision)
         self.assertEqual(documented.exception.code, ErrorCode.VALIDATION_ERROR)
+        from portman_v10.infrastructure.performance_bridge import list_income_tax_candidates
+
+        candidates = list_income_tax_candidates(self.store, 2026)
+        self.assertEqual([(item.event_id, item.amount, item.instrument_id, item.confirmed_no_tax) for item in candidates],
+                         [("coupon-line", R(30), self.fund.instrument_id, False)], "nur Erträge ohne Steuerbeleg")
+        self.assertEqual(list_income_tax_candidates(self.store, 2025), ())
+        self.assertEqual(list_income_tax_candidates(self.store, 2026, (self.depot.account_id,))[0].event_id, "coupon-line",
+                         "Depotfilter über die Wertpapierzuordnung")
         confirmed = set_income_tax_confirmation(self.store, "coupon-line", True, status.data_revision)
         self.assertTrue(confirmed.confirmed_no_tax)
+        self.assertTrue(list_income_tax_candidates(self.store, 2026)[0].confirmed_no_tax, "bestätigt bleibt sichtbar (aufhebbar)")
         bridge = build_performance_bridge(self.store, date(2026, 1, 31), date(2026, 12, 31))
         categories = {category.category: category for category in bridge.categories}
         self.assertEqual((categories["earnings"].amount, categories["earnings"].completeness), (R(146), "complete"))
@@ -303,6 +312,47 @@ class PerformanceBridgeTest(unittest.TestCase):
         self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
         cleared = set_income_tax_confirmation(self.store, "coupon-line", False, confirmed.data_revision)
         self.assertFalse(cleared.confirmed_no_tax)
+
+    def _cashless(self, components=(), manual=None):
+        """Kauf ohne Geldbuchung (z. B. FNZ, Lastschrift außerhalb): 10 Stück zu den 10 aus dem Anfangsreport."""
+        self._report("rep-start", "2026-01-31", ((self.fund, "10", "1100", "110"),))
+        self._event("buy-x", "BUY", date(2026, 4, 1), None, "10", components)
+        if manual is not None:
+            with self.store.transaction() as connection:
+                connection.execute("INSERT INTO manual_trade_amounts(event_id,amount_decimal,currency,note,revision,data_revision,"
+                                   "updated_at) VALUES('buy-x',?,'EUR',NULL,1,1,'2026-12-12T00:00:00+00:00')", (manual,))
+        self._report("rep-end", "2026-12-31", ((self.fund, "20", "2800", "140"),))
+        bridge = build_performance_bridge(self.store, date(2026, 1, 31), date(2026, 12, 31), (self.depot.account_id,))
+        return bridge, {category.category: category.amount for category in bridge.categories}
+
+    def test_purchase_without_cash_uses_printed_settlement_not_zero(self):
+        """12.12.2026: vorher zählte die leere Geldseite als 0 – der Kaufbetrag erschien als Kursgewinn."""
+        bridge, amounts = self._cashless((("trade_value", "1200", "settlement_amount"),))
+        self.assertEqual(amounts["capital_gains"], R(500))  # 2800 − 1100 − 1200
+        self.assertEqual(bridge.neutral_inflows, R(1200), "Kaufbetrag ist Einlage")
+        self.assertEqual((bridge.difference, bridge.completeness), (R(0), "complete"))
+
+    def test_manual_amount_takes_precedence_over_printed_settlement(self):
+        bridge, amounts = self._cashless((("trade_value", "1200", "settlement_amount"),), manual="1250")
+        self.assertEqual(amounts["capital_gains"], R(450))
+        self.assertEqual((bridge.neutral_inflows, bridge.difference), (R(1250), R(0)))
+
+    def test_purchase_without_cash_or_amount_stays_unknown(self):
+        bridge, amounts = self._cashless()
+        self.assertIsNone(amounts["capital_gains"])
+        self.assertIn("amount_unknown", {note.code for note in bridge.notes})
+        self.assertNotEqual(bridge.completeness, "complete")
+
+    def test_reinvested_distribution_is_income_and_purchase(self):
+        """Ausschüttung mit Wiederanlage ohne Geldbuchung (Deka/FNZ): Ertrag = Betrag, neue Anteile = Kauf (kein Kursgewinn)."""
+        self._report("rep-start", "2026-01-31", ((self.fund, "10", "1100", "110"),))
+        self._event("reinvest", "DIVIDEND", date(2026, 5, 1), None, "1", (("trade_value", "140", "settlement_amount"),),
+                    attribute=self.fund)
+        self._report("rep-end", "2026-12-31", ((self.fund, "11", "1540", "140"),))
+        bridge = build_performance_bridge(self.store, date(2026, 1, 31), date(2026, 12, 31), (self.depot.account_id,))
+        amounts = {category.category: category.amount for category in bridge.categories}
+        self.assertEqual((amounts["earnings"], amounts["capital_gains"]), (R(140), R(300)))  # 1540 − 1100 − 140
+        self.assertEqual((bridge.neutral_inflows, bridge.neutral_outflows, bridge.difference), (R(0), R(0), R(0)))
 
     def test_validation_and_workflow_wiring(self):
         with self.assertRaises(ApplicationError) as error:

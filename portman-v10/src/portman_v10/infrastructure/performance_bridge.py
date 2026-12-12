@@ -411,6 +411,9 @@ class _Builder:
         self.event_days: dict[str, date] = {}
         # V10-196: je Ertragsvorgang Art (dividend/interest/other) und Nettobetrag (Gutschrift in Berichtswährung).
         self.income_info: dict[str, tuple[str, RationalAmount | None]] = {}
+        # 12.12.2026: nachgetragene Beträge von Käufen/Verkäufen ohne Geldbuchung (manual_trade_amounts, klein).
+        self.manual_amounts = {row["event_id"]: (row["amount_decimal"], row["currency"]) for row in connection.execute(
+            "SELECT event_id,amount_decimal,currency FROM manual_trade_amounts")}
 
     # --- Kategorien -------------------------------------------------------------------------------------------------
     def _put(self, category: str, key: tuple[str | None, str | None, str | None], value, event_id=None, *, incomplete=False):
@@ -567,6 +570,21 @@ class _Builder:
                 total = _add(total, self.rates.convert(_rational(row["amount_decimal"]), row["currency"], self.currency, day))
         return total
 
+    def _cashless_amount(self, event_id, event_components, day) -> RationalAmount | None:
+        """12.12.2026: Betrag (ohne Vorzeichen) eines Vorgangs ohne Geldbuchung – nachgetragener Betrag, sonst der eindeutige
+        gedruckte Abrechnungsbetrag (trade_value/settlement_amount), sonst unbekannt (nicht 0)."""
+        manual = self.manual_amounts.get(event_id)
+        if manual is not None:
+            return self.rates.convert(_rational(manual[0]), manual[1], self.currency, day)
+        printed = {(_rational(row["amount_decimal"]), row["currency"]) for row in event_components
+                   if row["component_type"] == "trade_value" and row["component_subtype"] == "settlement_amount"
+                   and row["amount_decimal"] is not None and row["currency"]}
+        if len(printed) != 1:
+            return None
+        amount, currency = next(iter(printed))
+        amount = amount if ZERO < amount else ZERO - amount
+        return self.rates.convert(amount, currency, self.currency, day)
+
     def _facts(self, event_id, event, rows, event_components, event_attributions, classifications, sale_documents, reversals):
         cash_all = [row for row in rows if row["currency"] is not None]
         raw_cash = sum((_rational(row["amount_decimal"]) for row in cash_all), ZERO)
@@ -623,6 +641,20 @@ class _Builder:
             facts = self._facts(event_id, event, rows, event_components, event_attributions, classifications,
                                 sale_documents, reversals)
             category, note = classify_event(facts)
+            reinvested = None
+            if not cash_all and category in ("buy", "sell"):
+                # 12.12.2026: Kauf/Verkauf ohne Geldbuchung (z. B. FNZ, Lastschrift außerhalb): Betrag nachgetragen bzw.
+                # gedruckt; vorher zählte die leere Geldseite als 0 (Kauf ohne Kapitaleinsatz).
+                substitute = self._cashless_amount(event_id, event_components, cash_day)
+                a_all = None if substitute is None else (ZERO - substitute if category == "buy" else substitute)
+            elif not cash_all and category == "income" and stock_in:
+                # 12.12.2026: Ausschüttung mit Wiederanlage ohne Geldbuchung (Deka, FNZ): Ertrag = gedruckter Betrag,
+                # die neuen Anteile sind ein Kauf in dieser Höhe (sonst erschienen sie als Kursgewinn).
+                bought = {row["instrument_id"] for row in stock_in if ZERO < _rational(row["quantity_decimal"])}
+                substitute = self._cashless_amount(event_id, event_components, cash_day) if len(bought) == 1 else None
+                if substitute is not None:
+                    a_all = substitute
+                    reinvested = (next(iter(bought)), substitute)
             if event["kind"] == "opening_balance" and (cash_in or stock_in):
                 self.notes.add("opening_in_period", event_id)
             for row in () if self.payments_only else cash_in:
@@ -645,6 +677,8 @@ class _Builder:
                     self.notes.add("amount_unknown", event_id)
                 if category == "income":
                     self.income_info[event_id] = (income_type(facts), a_all)
+                    if reinvested is not None and not self.payments_only:
+                        self._reinvest(event_id, stock_in, *reinvested)
                     if fees is None or taxes is None:
                         self.notes.add("amount_unknown", event_id)
                     if income_tax_documented(facts) or event_id in self.tax_confirmed:
@@ -669,7 +703,8 @@ class _Builder:
                         self.notes.add("component_mismatch", event_id)
                     self._put("taxes", key, paid, event_id)
                     self._put("fees", key, fees, event_id)
-                residual = None if a_in is None or a_all is None else a_in - a_all
+                # Wiederangelegter Ertrag fließt in die Anteile (Kauf), nicht über ein Konto: kein neutraler Rest.
+                residual = ZERO if reinvested is not None else (None if a_in is None or a_all is None else a_in - a_all)
                 if residual != ZERO:
                     self._neutral(cash_key, residual, event_id)
             elif category == "stock_movement":
@@ -733,6 +768,13 @@ class _Builder:
         residual = _add(_add(_add(a_in, depot_effect), fees), taxes)
         if residual != ZERO:
             self._neutral(cash_key if cash_key[1] else key, residual, event_id)
+
+    def _reinvest(self, event_id, stock_in, instrument, amount):
+        """Wiederanlage: Kauf der neuen Anteile in Höhe des Ertrags (kein Geldfluss über ein Konto im Umfang)."""
+        quantity = sum((_rational(row["quantity_decimal"]) for row in stock_in if row["instrument_id"] == instrument), ZERO)
+        day = min(date.fromisoformat(row["effective_date"]) for row in stock_in if row["instrument_id"] == instrument)
+        self._flow(instrument, amount)
+        self.fifo_ops.append((day, event_id, "buy", instrument, quantity, amount))
 
     def _stock_movement(self, event_id, stock_in):
         quantities: dict[str, tuple[RationalAmount, date]] = {}
@@ -934,6 +976,50 @@ def get_income_tax_status(store, event_id: str):
                                           (event_id,)).fetchone()
         return IncomeTaxStatus(event_id, classify_event(facts)[0] == "income", income_tax_documented(facts),
                                confirmation is not None, confirmation[0] if confirmation else None, revision)
+    finally:
+        connection.close()
+
+
+def list_income_tax_candidates(store, year: int, account_ids: tuple[str, ...] = ()):
+    """12.12.2026: Erträge eines Kalenderjahres ohne Abrechnung/Steuermitteilung (Brückenregel), bestätigt oder offen –
+    Grundlage des Fensters „Daten nachtragen“ im Reiter Steuern. Mit account_ids nur Erträge mit Geldbuchung auf bzw.
+    Zuordnung zu diesen Konten/Depots."""
+    from portman_v10.application.contracts import IncomeTaxCandidate
+
+    if not 1900 <= year <= 9999:
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Jahr ungültig")
+    connection = store.connect()
+    try:
+        accounts = {row[0] for row in connection.execute("SELECT account_id FROM accounts")}
+        builder = _Builder(store, connection, date(year - 1, 12, 31), date(year, 12, 31), accounts, True, "EUR")
+        event_ids = [row[0] for row in connection.execute(
+            "SELECT event_id FROM events WHERE booking_date BETWEEN ? AND ?", (f"{year}-01-01", f"{year}-12-31"))]
+        (ordered, events, positions, components, attributions, classifications,
+         sale_documents, reversals) = builder._load_events(event_ids)
+        confirmed = {row[0] for row in _rows_for(
+            connection, "SELECT event_id FROM income_tax_confirmations WHERE event_id IN ({marks})", ordered)}
+        selected = set(account_ids)
+        result = []
+        for event_id in ordered:
+            rows = positions.get(event_id, [])
+            facts = builder._facts(event_id, events[event_id], rows, components.get(event_id, []),
+                                   attributions.get(event_id, set()), classifications, sale_documents, reversals)
+            if classify_event(facts)[0] != "income" or income_tax_documented(facts):
+                continue
+            cash = [row for row in rows if row["currency"] is not None]
+            linked = {row["account_id"] for row in rows} | {depot for depot, _instrument in attributions.get(event_id, set())}
+            if selected and not selected & linked:
+                continue
+            currencies = {row["currency"] for row in cash}
+            amount = (sum((_rational(row["amount_decimal"]) for row in cash), ZERO)
+                      if cash and len(currencies) == 1 and all(row["amount_decimal"] is not None for row in cash) else None)
+            instruments = {instrument for _depot, instrument in attributions.get(event_id, set()) if instrument}
+            result.append(IncomeTaxCandidate(
+                event_id, date.fromisoformat(events[event_id]["booking_date"]), amount,
+                next(iter(currencies)) if len(currencies) == 1 else None,
+                next(iter(instruments)) if len(instruments) == 1 else None,
+                cash[0]["account_id"] if cash else None, event_id in confirmed))
+        return tuple(sorted(result, key=lambda item: (item.booking_date, item.event_id)))
     finally:
         connection.close()
 
