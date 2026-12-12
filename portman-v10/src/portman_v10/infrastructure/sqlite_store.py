@@ -303,6 +303,11 @@ def _income_text_proves(original_text: str | None, item, booking_amount: str | N
             return False
     references = dict(item.references)
     identifiers = [value.upper() for value in (references.get("security_wkn"), references.get("security_isin")) if value]
+    # Baader-Ersatzabrechnung (12.12.2026): nennt die Auszugszeile keine ISIN, belegt die gedruckte Vorgangs-Nr. des
+    # Belegs (mindestens sechs Ziffern, als ganzes Wort) den Vorgang; Betrag und Konto bleiben Pflicht.
+    order_reference = references.get("order_reference")
+    if order_reference and re.fullmatch(r"\d{6,}", order_reference):
+        identifiers.append(order_reference)
     quantities = tuple(movement.amount.text for movement in item.movements
                        if movement.movement_type == "quantity" and movement.amount is not None)
     return _income_text_mentions(original_text, cash[0].amount.text, cash[0].currency, identifiers, quantities)

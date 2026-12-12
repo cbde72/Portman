@@ -262,6 +262,25 @@ class BaaderStatementTest(unittest.TestCase):
         self.assertEqual(line.value.text, "100")
 
 
+    def test_dividend_without_isin_in_statement_links_by_order_reference(self, _link):
+        """Baader-Ersatzabrechnung (12.12.2026): Die Auszugszeile nennt keine ISIN, aber die Vorgangs-Nr. des Belegs –
+        sie belegt den Vorgang (Betrag und Konto weiter Pflicht); ohne Vorgangs-Nr. im Beleg keine Zuordnung."""
+        self.store.save_instrument(InstrumentInput("Muster Inc.", "stock", isin="US0378331005"), None)
+        statement = (INCOME_STATEMENT.split("18.05.2026 Coupons/Dividende")[0]
+                     + "01.07.2026 Coupons/Dividende 15.05.2026 1,70\nMUS INC.\nISIN\nSTK 10\n53690318\nVorgangs-Nr.: WWEK 00000003\n"
+                     + "Kontostand in EUR am 30.06.2026\n101,70\nSeite 1/1\n")
+        job, preview, review = self._import("baader-periode-ersatz.pdf", statement)
+        self.assertEqual([item.automatic_action for item in review.items], ["create"])
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "periode-ersatz"))
+        _job, _preview, review = self._import("baader-ersatz-ohne-nr.pdf", baader_income())
+        self.assertNotEqual(review.items[0].automatic_action, "link", "ohne Vorgangs-Nr. kein Textbeweis")
+        with_order = baader_income().replace("Referenz-Nr.: 555111", "Vorgangs-Nr.: 53690318\nReferenz-Nr.: 555113")
+        job, preview, review = self._import("baader-ersatz.pdf", with_order)
+        self.assertEqual(review.items[0].automatic_action, "link", (review.items[0].blocker_code, review.items[0].blocker_message))
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "ersatz"))
+        self.assertEqual(self._query("SELECT e.kind,count(d.document_id) FROM events e JOIN event_documents d USING(event_id) GROUP BY e.event_id"),
+                         [("DIVIDEND", 2)], "eine Buchung mit Auszug und Ersatzabrechnung, keine zweite Gutschrift")
+
     def test_dividend_gross_in_eur_reaches_income_overview_and_reparse_fills_it_4_82(self, _link):
         """Parserauftrag 4.82: „Bruttobetrag EUR“ der Dividendenabrechnung ist der Bruttoertrag; ein älterer Stand ohne
         Bruttobetrag erhält ihn per Nachauswertung."""

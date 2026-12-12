@@ -1913,6 +1913,7 @@ class PortmanParserAdapter:
         for field_ids in instrument_field_evidence_ids.values():
             evidence_ids.update(field_ids)
         evidence_ids.update(event.bank_reference_evidence_ids)
+        evidence_ids.update(getattr(event, "order_reference_evidence_ids", ()))  # Schema 1.29.0
         for field_name in ("counterparty", "purpose"):
             field_value = getattr(event, field_name, None)
             evidence_ids.update(getattr(field_value, "evidence_ids", ()))
@@ -2022,6 +2023,10 @@ class PortmanParserAdapter:
             ("security_wkn", parsed_wkn),
             *_reversal_references(event), *_document_depot_references(result), *transfer_references,
         ]
+        order_reference = getattr(event, "order_reference", None)
+        if isinstance(order_reference, str) and order_reference.strip():
+            # Schema 1.29.0: Vorgangskennung des Belegs (Baader „Vorgangs-Nr.“), Textbeweis gegen die Auszugszeile.
+            references.append(("order_reference", order_reference.strip()))
         if crypto_trade and parsed_ticker:
             references.append(("security_ticker", parsed_ticker))
         if ((detection.plugin_id, detection.handler_id) == ("baader.pdf", "periodenkontoauszug")
