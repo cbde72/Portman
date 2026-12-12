@@ -1,2 +1,2 @@
-# Parserstand 0.60.0 (Steuerbelege B/I/F/D, Jahressteuerbescheinigungen, comdirect-Steuerübersicht inkl. Spalten-/Wechsellage, Schema 1.28.0).
-portman-parsers @ git+https://github.com/cbde72/Portman.git@3b715a14ba1cd472ea8fd46084ec37f8a6719239#subdirectory=portman-parsers
+# Parserstand 0.61.0 (Steuerbelege B/I/F/D, Jahressteuerbescheinigungen, comdirect-Steuerübersicht inkl. Spalten-/Wechsellage, Baader-Vorgangs-Nr., Schema 1.29.0).
+portman-parsers @ git+https://github.com/cbde72/Portman.git@b54ca834020ccb2be7567b1953fd76ab3b92d504#subdirectory=portman-parsers
