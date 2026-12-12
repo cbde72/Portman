@@ -87,6 +87,7 @@ class WebServer:
             self._server = create_server(app, host=HOST, port=port, threads=8, ident="Portman V10")
             self._run, self._close = self._server.run, self._close_waitress
         self._thread = Thread(target=self._serve, name="portman-v10-web", daemon=True)
+        self._stopping = False
 
     def _serve(self) -> None:
         try:
@@ -95,14 +96,20 @@ class WebServer:
             logger.exception("Webserver beendet mit Fehler")
 
     def _close_waitress(self) -> None:
-        self._server.close()
-        self._server.task_dispatcher.shutdown()
+        # server.close() schließt nur den Lauschsocket; offene Browser-Verbindungen (keep-alive) hielten die
+        # Ereignisschleife am Leben. Daher alle Kanäle im Schleifenthread schließen: leere Map beendet loop().
+        from waitress import wasyncore
+        socket_map = self._server._map
+        self._server.trigger.pull_trigger(lambda: wasyncore.close_all(socket_map))
+        self._server.task_dispatcher.shutdown(timeout=5)
 
     def start(self) -> None:
         self._thread.start()
 
     def stop(self, timeout: float = 10.0) -> bool:
-        self._close()
+        if not self._stopping:  # zweimal schließen wäre ein Fehler (Weckkanal bereits zu)
+            self._stopping = True
+            self._close()
         self._thread.join(timeout)
         return not self._thread.is_alive()
 
@@ -159,7 +166,15 @@ class PortmanTray:
     def restart(self) -> None:
         """Alles sauber beenden; main() startet danach einen neuen Prozess (lädt auch geänderten Code neu)."""
         self.restart_requested = True
-        self.shutdown()
+        self.request_stop()
+
+    def request_stop(self) -> None:
+        """Aus dem Tray-Menü: Symbol sofort entfernen; das eigentliche Beenden läuft danach im Hauptthread,
+        damit die Ereignisschleife des Symbols nicht blockiert."""
+        if self._icon is not None:
+            self._icon.stop()
+        else:
+            self.shutdown()
 
     def shutdown(self) -> None:
         if self.stopped.is_set():
@@ -169,9 +184,14 @@ class PortmanTray:
         self.background.stop()
         if not self.server.stop():
             logger.warning("Webserver hat sich nicht rechtzeitig beendet")
-        self.workflow.close()
-        if self._icon is not None:
-            self._icon.stop()
+        # Ein laufender Import darf das Beenden nicht unbegrenzt aufhalten; die Jobs sind dauerhaft gespeichert
+        # und werden beim nächsten Start als unterbrochen markiert.
+        closer = Thread(target=self.workflow.close, name="portman-v10-close", daemon=True)
+        closer.start()
+        closer.join(15.0)
+        if closer.is_alive():
+            logger.warning("Importverarbeitung läuft noch; Beenden wartet nicht länger")
+        logger.info("Portman V10 beendet")
 
     # Tray -------------------------------------------------------------------------------------------------------
     def run_with_icon(self) -> None:
@@ -180,10 +200,11 @@ class PortmanTray:
             pystray.MenuItem("Öffnen", lambda: webbrowser.open(self.url), default=True),
             pystray.MenuItem("Status", lambda icon: icon.notify(self.status()[:250], "Portman V10")),
             pystray.MenuItem("Neu starten", lambda: self.restart()),
-            pystray.MenuItem("Beenden", lambda: self.shutdown()),
+            pystray.MenuItem("Beenden", lambda: self.request_stop()),
         )
         self._icon = pystray.Icon("portman-v10", _icon_image(), "Portman V10", menu)
         self._icon.run()  # blockiert bis icon.stop()
+        self._icon = None
         self.shutdown()
 
     def run_headless(self) -> None:
@@ -284,5 +305,16 @@ def _gui_python() -> str:
     return str(windowless if executable.name.casefold() == "python.exe" and windowless.is_file() else executable)
 
 
+def _exit_process(code: int) -> None:
+    """Nach dem geordneten Beenden: verbliebene Vordergrund-Threads (z. B. eine laufende Rechnung der Oberfläche)
+    dürfen den Prozess nicht im Hintergrund weiterleben lassen; sie werden protokolliert."""
+    import threading
+    remaining = [thread.name for thread in threading.enumerate() if thread is not threading.main_thread() and not thread.daemon and thread.is_alive()]
+    if remaining:
+        logger.warning("Prozess wird trotz laufender Threads beendet: %s", ", ".join(remaining))
+    logging.shutdown()
+    os._exit(code)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    _exit_process(main())
