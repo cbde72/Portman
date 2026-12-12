@@ -749,6 +749,13 @@ Prüfung: Parsersuite 417 Tests (inkl. neuer Vertragstests) bestanden; Ruff saub
 - **Prüfung:** Baader-Tests 26. Neu: Zuschlag in beiden Formen bei Kauf und Verkauf, unbekannte Gebührenzeile bleibt Fehler; die neue Form ohne Korrektur rot geprüft. Parsersuite 598 bestanden; Ruff sauber.
 - **Paket:** 0.38.1, API 0.18, Schema 1.24.0 (unverändert). Wheel SHA-256 `bf3796f7de3f90c3d639b60ea88bdb28d466506488eb8c918695b205700184fd`.
 
+## Parser 0.61.0 – Baader: Vorgangs-Nr. der Dividendenabrechnung (12. Dezember 2026, Schema 1.29.0)
+
+- Neues optionales Ereignisfeld `order_reference` (+ Fundstelle): zweite Vorgangskennung neben `bank_reference`, roh wie gedruckt. Ältere Nutzlasten werden mit „unbekannt“ ergänzt.
+- Baader-Dividendenabrechnung liefert die „Vorgangs-Nr.“ (mindestens sechs Ziffern), wenn genau eine im Beleg steht; mehrere verschiedene oder keine → unbekannt. Der Periodenkontoauszug nennt dieselbe Nummer in der Buchungszeile, auch wenn dort die ISIN fehlt (Ersatzabrechnung nach Storno).
+- **Korpus (Profilkopie):** 60 von 60 Baader-Dividendenbelegen mit Vorgangs-Nr., keine Validierungsfehler.
+- **Paket:** 0.61.0, Schema 1.29.0.
+
 ## Parser 0.60.0 – comdirect: Steuerübersicht auch in Spalten- und Wechsellage (11. Dezember 2026, C1-Folge)
 
 - Die Steuerübersicht wird jetzt Zeile für Zeile gelesen: „Bezeichnung Betrag“ wie bisher; Bezeichnungen ohne Betrag warten der Reihe nach auf die folgenden reinen Betragszeilen (Wechsellage 1:1, Spaltenlage n:n). Eine einzelne an der Bezeichnung klebende Fußnotenziffer wird übergangen. Jede Unstimmigkeit (Betrag ohne wartende Bezeichnung, übrig bleibende oder doppelte Bezeichnung, fremde Zeile, während Bezeichnungen warten) liefert keinen Stand – nie verschoben zugeordnet.

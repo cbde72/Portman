@@ -79,6 +79,8 @@ CERTIFICATE_LABELS = (
     ("credited_foreign_tax", re.compile(r"(?m)^[ \t]*Summe\s+der\s+angerechneten\s+ausländischen\s+Steuer[ \t]*$")),
 )
 REF = re.compile(r"Referenz-Nr\.:\s*(\d+)")
+# Vorgangsnummer einer Dividendenabrechnung; der Kontoauszug nennt sie in der Buchungszeile (Schema 1.29.0).
+ORDER_REF = re.compile(r"Vorgangs-Nr\.:[ \t]*(\d{6,})[ \t]*$", re.M)
 # 4.26: "Zahltag" ist der steuerliche Zufluss (Vorabpauschale: erster Werktag nach dem Zahlungszeitraum).
 PAYDAY = re.compile(r"Zahltag:\s*(" + DAY + r")")
 # 4.82: Dividendenabrechnung druckt „Bruttobetrag EUR …“ (bei Fremdwährung zusätzlich „Bruttobetrag USD …“ und
@@ -566,6 +568,9 @@ class BaaderPlugin:
             value_date_evidence_ids=(settle_ev,),
             movement_type=CashMovementType.REVERSAL if reversal else CashMovementType.DIVIDEND_CREDIT if handler == "dividende" else CashMovementType.TAX_DEBIT,
         )
+        orders = {match.group(1): match for match in ORDER_REF.finditer(text)}
+        order_match = next(iter(orders.values())) if len(orders) == 1 and handler == "dividende" else None
+        order_ev = ev("order_reference", order_match.group(0).strip())[0] if order_match else None
         payday = PAYDAY.search(text)
         payday_ev = ev("tax_accrual_date", payday.group(0))[0] if payday else None
         accrual = date(payday.group(1)) if payday else None
@@ -659,6 +664,8 @@ class BaaderPlugin:
             tax_events=taxes,
             reversal_details=reversal_details,
             exchange_rates=exchange_rates,
+            order_reference=order_match.group(1) if order_match else MissingValue.UNKNOWN,
+            order_reference_evidence_ids=(order_ev,) if order_ev else (),
             evidence_ids=tuple(dict.fromkeys(x for x in (sec_ev, settle_ev, ref_ev, basis_ev, payday_ev, gross_ev, *tax_evs, *creditable_evs,
                                                          *repayment_evs, *(i for r in printed_rows for i in r.evidence_ids)) if x)),
             security_name=name,

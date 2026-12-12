@@ -21,7 +21,7 @@ from .issues import Issue, IssueNature, IssueSeverity
 from .values import FieldValue, MissingValue
 
 
-SCHEMA_VERSION = "1.28.0"
+SCHEMA_VERSION = "1.29.0"
 LEGACY_SCHEMA_VERSIONS = frozenset({"1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0",
                                     "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0",
                                     "1.23.0", "1.24.0", "1.25.0", "1.26.0", "1.27.0"})
@@ -161,6 +161,9 @@ def normalize_result_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
                 event["corporate_action_details"].setdefault("target_security_evidence_ids", [])
             event.setdefault("related_bank_reference", MissingValue.UNKNOWN.value)
             event.setdefault("related_bank_reference_evidence_ids", [])
+            # Schema 1.29.0: Vorgangskennung; ältere Nutzlasten kennen sie nicht (unbekannt).
+            event.setdefault("order_reference", MissingValue.UNKNOWN.value)
+            event.setdefault("order_reference_evidence_ids", [])
             for trade in event.get("trades", ()):
                 if isinstance(trade, dict):
                     trade.setdefault("booking_date", MissingValue.UNKNOWN.value)

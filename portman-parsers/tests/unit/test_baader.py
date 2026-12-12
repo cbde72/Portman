@@ -1042,3 +1042,17 @@ def test_tax_certificate_ambiguous_block_is_skipped_with_issue():
     statement, = result.annual_tax_statements
     assert "capital_gains_tax" not in {value.key for value in statement.values}
     assert [issue.code for issue in result.issues] == ["BAADER_STEUERBESCHEINIGUNG_ZEILE"]
+
+
+def test_dividend_delivers_order_reference_once_printed_schema_1_29():
+    """Vorgangs-Nr. als zweite Vorgangskennung (steht auch in der Auszugszeile); fehlt oder mehrdeutig → unbekannt."""
+    text = DIVIDEND_FX.format(gross="1,57").replace("Referenz-Nr.: 960000002\n", "Vorgangs-Nr.: 53690318\nReferenz-Nr.: 960000002\n")
+    _detection, event = parse_action(text, "dividende-order")
+    assert event.order_reference == "53690318"
+    assert event.order_reference_evidence_ids
+    plugin = BaaderPlugin()
+    doc = document(text, "dividende-order-check")
+    assert not [issue for issue in validate_parsed_document(plugin.parse(doc, plugin.detect(doc)[0])) if issue.severity.name == "ERROR"]
+    assert parse_action(DIVIDEND_FX.format(gross="1,57"), "dividende-no-order")[1].order_reference is MissingValue.UNKNOWN
+    twice = text.replace("Dividendenabrechnung\n", "Dividendenabrechnung\nVorgangs-Nr.: 53690319\n")
+    assert parse_action(twice, "dividende-two-orders")[1].order_reference is MissingValue.UNKNOWN

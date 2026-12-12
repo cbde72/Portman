@@ -807,6 +807,10 @@ class FinancialEvent:
     corporate_action_details: CorporateActionDetails | None = None
     # 4.70: Kürzel eines Werts ohne ISIN/WKN (z. B. Kryptowert „BTC“); Fundstelle in security_identity_evidence_ids.
     security_ticker: str | MissingValue = MissingValue.UNKNOWN
+    # Schema 1.29.0: zweite Vorgangskennung des Belegs neben bank_reference (Baader: „Vorgangs-Nr.“, die auch im
+    # Kontoauszug steht), roh wie gedruckt.
+    order_reference: str | MissingValue = MissingValue.UNKNOWN
+    order_reference_evidence_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.event_id or not self.document_id or not self.kind:
@@ -832,7 +836,7 @@ class FinancialEvent:
             raise ValueError("unknown value date cannot carry evidence")
         if self.value_date is not MissingValue.UNKNOWN and not self.value_date_evidence_ids:
             raise ValueError("known value date requires evidence")
-        for name in ("counterparty", "purpose", "related_bank_reference"):
+        for name in ("counterparty", "purpose", "related_bank_reference", "order_reference"):
             value = getattr(self, name)
             evidence_name = f"{name}_evidence_ids"
             evidence_ids = tuple(getattr(self, evidence_name))
