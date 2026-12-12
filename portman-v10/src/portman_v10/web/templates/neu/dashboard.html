@@ -16,6 +16,7 @@
     <a class="btn filter-reset" href="{{ url_for('neu_dashboard_page') }}" id="db-reset">↺ Zurücksetzen</a>
   </form>
   {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+  {% if background_pending %}<p class="notice" role="status" id="db-background"><a href="{{ url_for('neu_background_page') }}">{{ background_pending }} {{ "neuer Beleg" if background_pending == 1 else "neue Belege" }} zu prüfen</a></p>{% endif %}
   {% if head %}
   <section class="db-head" id="db-head" aria-label="Portfolio">
     <figure class="db-donut">
