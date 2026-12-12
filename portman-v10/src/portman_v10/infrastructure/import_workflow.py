@@ -1704,6 +1704,13 @@ class ImportWorkflow:
     def save_factsheet_cache(self, value):
         return self.store.save_factsheet_cache(value)
 
+    def load_factsheet(self, isin):
+        """TER und Ausschüttungsart einer ISIN vom Factsheet-Dienst holen (nicht gespeichert); RuntimeError bei Abruffehler.
+        Liegt hinter dem Workflow, damit die Weboberfläche keine Infrastruktur importiert (V10-101)."""
+        from portman_v10.infrastructure.factsheet_api import load_factsheet
+
+        return load_factsheet(isin)
+
     def get_depot_development(self, account_id, as_of):
         """V10-180: Entwicklung eines Depots je Jahr (Käufe, Verkäufe, Erträge, Steuern, Gebühren, TER-Schätzung)."""
         return self.store.get_depot_development(account_id, as_of)

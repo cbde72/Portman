@@ -83,7 +83,9 @@ class IngAdvanceTaxTest(unittest.TestCase):
         self._import()
         with self.store.transaction() as connection:
             connection.execute("UPDATE tax_consumption_statements SET as_of=NULL")
-        self.assertEqual(self.store.get_tax_summary(self.subject.tax_subject_id, 2026).completeness, "incomplete")
+        # Seit 11.12.2026 ist der Freibetragsstand laut Bank die Referenz der Übersicht (bleibt daher vollständig);
+        # geprüft wird hier, dass der undatierte Verbrauch selbst ersetzt wird.
+        self.assertEqual(self.store.get_tax_summary(self.subject.tax_subject_id, 2026).consumptions[0].as_of, None)
         self.workflow.start_reparse()
         self.workflow.wait_reparse(60)
         connection = self.store.connect()

@@ -17,7 +17,7 @@ import subprocess
 import threading
 from urllib.parse import urlencode, urlsplit
 
-from flask import Flask, Response, abort, current_app, flash, g, has_request_context, jsonify, make_response, redirect, render_template, request, send_file, session, url_for
+from flask import Flask, Response, abort, current_app, flash, g, has_request_context, make_response, redirect, render_template, request, send_file, session, url_for
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from portman_v10.application.contracts import (
@@ -36,8 +36,6 @@ from portman_v10.infrastructure.import_workflow import PENDING_REVERSAL_ORIGINAL
 from portman_v10.domain.identifiers import wkn_from_german_isin
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.infrastructure.openfigi import FigiLookup, lookup_enabled
-from portman_v10.infrastructure.factsheet_api import load_factsheet
-from portman_v10.infrastructure.online_banking import OnlineBankingError, OnlineBankingJobs
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from portman_v10.web.accounts import (
     CASH_FORM_TYPES, EXTRA_IDENTIFIER_TYPES, POSITION_FORM_TYPES, SUBTYPE_LABELS, AccountForm, AccountFormError, account_groups, account_input_from_form, account_rows, form_from_account, form_from_request, reference_options,
@@ -1345,7 +1343,6 @@ def create_app(
     # Ohne ausdrückliche Übergabe kein Online-Abruf; erst main() schaltet OpenFIGI nach Umgebung ein.
 
     bank_codes = BankCodeDirectory(workflow.storage.root / BANK_CODE_FILE)
-    online_banking_jobs = OnlineBankingJobs()
 
     def bank_suggestion(iban: str | None) -> dict:
         """V10-41: Bank/BIC zu einer deutschen IBAN – Prüfziffer lokal, Bankname wie bei vorhandenen Konten derselben BLZ,
@@ -3504,7 +3501,7 @@ def create_app(
         if not isin:
             return redirect(result_url("no_isin"), code=303)
         try:
-            workflow.save_factsheet_cache(load_factsheet(isin))
+            workflow.save_factsheet_cache(workflow.load_factsheet(isin))
         except RuntimeError as error:
             current_app.logger.warning("Factsheet-Abruf für %s fehlgeschlagen: %s", isin, error)
             return redirect(result_url("error"), code=303)
@@ -3524,7 +3521,7 @@ def create_app(
             value = None
             for attempt in range(2):
                 try:
-                    value = load_factsheet(isin)
+                    value = workflow.load_factsheet(isin)
                     break
                 except RuntimeError as error:
                     if attempt == 1:
@@ -4104,57 +4101,6 @@ def create_app(
             error = error or "Das ausgewählte Depot ist nicht verfügbar."
             requested_depot = ""
         return today, as_of, error, step, depots, requested_depot
-
-    @app.get("/neu/onlineabruf")
-    def neu_onlineabruf_page():
-        job_id = session.get("v10_online_job")
-        status = None
-        error = request.args.get("error")
-        if job_id:
-            try:
-                status = online_banking_jobs.status(session.get("v10_online_owner", ""), job_id)
-            except OnlineBankingError:
-                session.pop("v10_online_job", None)
-                job_id = None
-        return render_template("neu/onlineabruf.html", nav=neu_view.NEU_NAV, active="neu_onlineabruf_page",
-            csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)), error=error,
-            job_id=job_id, initial_status=status, branch=branch, commit=commit, profile=profile)
-
-    @app.post("/neu/onlineabruf")
-    def neu_onlineabruf_start():
-        owner = session.setdefault("v10_online_owner", secrets.token_urlsafe(24))
-        try:
-            job_id = online_banking_jobs.start(owner, {key: request.form.get(key, "") for key in (
-                "provider", "username", "pin", "product_id", "client_id", "client_secret", "history_start", "history_end")})
-        except OnlineBankingError as error:
-            return redirect(url_for("neu_onlineabruf_page", error=str(error)), code=303)
-        session["v10_online_job"] = job_id
-        return redirect(url_for("neu_onlineabruf_page"), code=303)
-
-    @app.get("/neu/onlineabruf/status")
-    def neu_onlineabruf_status():
-        job_id = session.get("v10_online_job", "")
-        try:
-            return jsonify(online_banking_jobs.status(session.get("v10_online_owner", ""), job_id))
-        except OnlineBankingError:
-            return jsonify({"state": "expired", "error": "Der Abruf ist abgelaufen. Bitte erneut starten."}), 404
-
-    @app.post("/neu/onlineabruf/tan")
-    def neu_onlineabruf_tan():
-        try:
-            online_banking_jobs.submit_tan(session.get("v10_online_owner", ""), session.get("v10_online_job", ""),
-                                           request.form.get("tan", ""))
-        except OnlineBankingError as error:
-            return redirect(url_for("neu_onlineabruf_page", error=str(error)), code=303)
-        return redirect(url_for("neu_onlineabruf_page"), code=303)
-
-    @app.post("/neu/onlineabruf/abbrechen")
-    def neu_onlineabruf_cancel():
-        try:
-            online_banking_jobs.cancel(session.get("v10_online_owner", ""), session.get("v10_online_job", ""))
-        except OnlineBankingError:
-            pass
-        return redirect(url_for("neu_onlineabruf_page"), code=303)
 
     @app.get("/neu/bestand")
     def neu_depot_holdings_page():
