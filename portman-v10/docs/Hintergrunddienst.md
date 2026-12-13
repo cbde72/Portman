@@ -144,6 +144,9 @@ gespeichertes Ergebnis, wird wie bisher gerechnet bzw. „wird berechnet“ ange
 - `infrastructure/result_store.py`: `ResultStore` (Tabelle `ergebnisse`: Schlüssel, Art, Stempel, Zeitpunkt,
   `vorberechnet`, Ergebnis). Ergebnisse sind die unveränderten Rückgaben des Kerns, abgelegt mit `pickle`; die Datei
   schreibt nur V10 selbst ins Profil, sie darf nicht aus fremder Quelle stammen. Nicht lesbare Einträge gelten als fehlend.
+  pickle bleibt (Nutzerentscheidung 13. Dezember 2026): Laden kostet je Ansicht 2–5 ms; eine JSON-Ablage wäre sicher
+  gegen fremde Dateien, aber aufwendiger und langsamer. Eine fremde `rechenstand.sqlite` nie ins Profil kopieren;
+  Löschen ist immer gefahrlos.
 - `ImportWorkflow(result_store=…)`: `get_period_returns`, `get_dashboard_returns`, `get_performance_bridge`,
   `get_fund_costs`, `get_tax_analysis`, `forecast_advance_tax` lesen zuerst die Ablage (gleicher Stempel → sofort) und
   legen frische Ergebnisse ab. Ein veraltetes Ergebnis wird nur gezeigt, wenn es vom Hintergrund gepflegt ist
