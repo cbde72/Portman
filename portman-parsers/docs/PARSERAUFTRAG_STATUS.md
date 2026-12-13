@@ -1,5 +1,18 @@
 # Parserauftrag – Bearbeitungsstand
 
+## Deka D4: Steuerbescheinigung im Jahresdepotauszug-Anschreiben (13.12.2026)
+
+- Seit dem Jahresdepotauszug 2025 liegt die Deka-Jahressteuerbescheinigung im Anschreiben „Jahresdepotauszug
+  <Jahr> und Allgemeine Geschäftsbedingungen“ (Bescheinigung, Hinweise, AGB in einer PDF). Die Depotnummer steht
+  dort nur im Betreff „Mitteilung zu Ihrem DekaBank Depot“; bisher wurde der Beleg deshalb nur als Kundeninformation
+  erkannt. `CERTIFICATE_DEPOT` akzeptiert jetzt beide Formen; Auswertung unverändert wie D1/D2 (nur Zeilen
+  „Bezeichnung Betrag KAP: Zeile n“, Steuerjahr aus der Bescheinigung). Deka-Plugin 1.4, Paket weiterhin 0.63.0,
+  API/Schema unverändert.
+- Prüfung: `test_certificate_in_annual_statement_letter_with_terms_deka_d4` (synthetisch, ohne Korrektur rot);
+  Parsersuite 815 bestanden, Ruff F sauber. Echte Deka-Belege lesend: 61 PDFs, nur das Anschreiben 2025 wechselt
+  von `kundeninformation` zu `steuerbescheinigung` (Steuerjahr 2025, fünf Werte, keine Hinweise); alle übrigen
+  unverändert.
+
 ## Offene Dokumentklassen und comdirect-Ausführungsbestätigung (13.12.2026)
 
 - Implementiert: 25 neue Informationshandler, Renault-Umsatzübersicht aktiviert;

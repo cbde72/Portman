@@ -219,6 +219,27 @@ def test_standalone_tax_certificate_is_annual_statement_deka_d2():
                                                          "solidarity_surcharge", "credited_foreign_tax"}
 
 
+def test_certificate_in_annual_statement_letter_with_terms_deka_d4():
+    """Deka D4: Anschreiben „Jahresdepotauszug <Jahr> und AGB“ mit eingebetteter Bescheinigung; Depotnummer nur im Betreff.
+    Steuerjahr aus der Bescheinigung, nicht aus dem Anschreiben; AGB-Seiten liefern nichts."""
+    letter = ("DekaBank\nDeutsche\nGirozentrale\nDepotservice\nJanuar 2022\nMitteilung zu Ihrem DekaBank Depot 1234567890\n"
+              "Jahresdepotauszug 2021 und Allgemeine Geschäftsbedingungen\n"
+              "Sie erhalten mit diesem Schreiben weitere Informationen zu Ihrem Jahresdepotauszug\n2021. In der Anlage erhalten Sie:\n"
+              "Jahressteuerbescheinigung 2021\n")
+    terms = "Allgemeine Geschäftsbedingungen für DekaBank Depots (AGB)\nKapitalertragsteuer auf eine Vorabpauschale 1,00 KAP: Zeile 37\n"
+    source = PdfDocument("deka-jda", "c" * 64, (PdfPage(1, letter), PdfPage(2, "DekaBank\n" + CERTIFICATE), PdfPage(3, terms)),
+                         "Deka-Jahresdepotauszug.pdf")
+    registry = default_registry()
+    detection = registry.select(source)
+    assert (detection.plugin_id, detection.handler_id) == ("user.deka-quartalsbericht", "steuerbescheinigung")
+    result = registry.parse(source, detection)
+    assert not validate_parsed_document(result)
+    assert (result.events, result.depots, result.depot_snapshots, result.issues) == ((), (), (), ())
+    statement, = result.annual_tax_statements
+    assert (statement.tax_year, statement.depot_number) == (2021, "1234567890")
+    assert next(value.amount for value in statement.values if value.key == "capital_gains_tax") == Decimal("8.11")
+
+
 def test_certificate_has_priority_over_customer_information_on_cover_letter():
     source = standalone_certificate()
     first = PdfPage(1, source.pages[0].text + '\nWeitere Informationen zu Ihrem Jahresdepotauszug\n')

@@ -19,7 +19,9 @@ OVERVIEW = re.compile(r"(?m)^\s*Depot(?:übersicht|�bersicht)\s*$")
 TURNOVER = re.compile(r"(?m)^\s*Umsatz(?:übersicht|�bersicht|[-\xad�]Jahres(?:übersicht|�bersicht))(?:\s+Seite\s+\d+)?\s*$")
 DEPOT = re.compile(r"Depot:\s*(\d{6,})")
 # Deka D2 (11. Dezember 2026): eigenständige Jahressteuerbescheinigung (Anschreiben zum Jahresdepotauszug).
-CERTIFICATE_DEPOT = re.compile(r"DekaBank\s+Depot\s+Nr\.\s*(\d{6,})")
+# Deka D4 (13. Dezember 2026): Seit dem Jahresdepotauszug 2025 kommt die Bescheinigung im Anschreiben „Jahresdepotauszug
+# <Jahr> und Allgemeine Geschäftsbedingungen“; die Depotnummer steht dort nur im Betreff „Mitteilung zu Ihrem DekaBank Depot“.
+CERTIFICATE_DEPOT = re.compile(r"(?:DekaBank\s+Depot\s+Nr\.|Mitteilung\s+zu\s+Ihrem\s+DekaBank\s+Depot)\s*(\d{6,})")
 ROW = re.compile(r"(?m)^\s*([A-Z]{2}[A-Z0-9]{9}\d)\s+(\d{2})\s+(\S.*?)\s+(" + AMOUNT + r")\s+[+-]" + AMOUNT + r"\s*$")
 TOTAL = re.compile(r"Gesamt\s+in\s+EUR\s+(" + AMOUNT + r")\s+[+-]" + AMOUNT)
 BLOCK = re.compile(r"ISIN:\s*([A-Z]{2}[A-Z0-9]{9}\d)\s+Unterdepot:\s*(\d+)")
