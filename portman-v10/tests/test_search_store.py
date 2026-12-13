@@ -275,6 +275,27 @@ class SearchStoreTests(unittest.TestCase):
             self.store.list_cash_flow_category_rules(cursor=first.next_cursor, limit=1)
         self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
 
+    def test_category_search_patterns_match_booking_text_and_allow_multiple_per_category(self):
+        category = self.store.save_cash_flow_category(CashFlowCategoryInput("Investition", None))
+        first = self.store.save_cash_flow_category_rule(CashFlowCategoryRuleInput(
+            "", category.category_id, search_pattern="Fund Purchase"))
+        second = self.store.save_cash_flow_category_rule(CashFlowCategoryRuleInput(
+            "", category.category_id, search_pattern="search-001"))
+        self.assertEqual(first.search_pattern, "Fund Purchase")
+        self.assertEqual(second.search_pattern, "search-001")
+        match = self.store.search_transactions(Search(category_id=category.category_id)).items
+        self.assertEqual([item.event_id for item in match], ["event-a"])
+        listed = self.store.list_cash_flow_category_rules(limit=10).items
+        self.assertEqual({item.search_pattern for item in listed if item.search_pattern}, {"Fund Purchase", "search-001"})
+
+    def test_longest_matching_category_pattern_wins(self):
+        longer = self.store.save_cash_flow_category(CashFlowCategoryInput("Investition", None))
+        shorter = self.store.save_cash_flow_category(CashFlowCategoryInput("Sonstiges", None))
+        self.store.save_cash_flow_category_rule(CashFlowCategoryRuleInput("", longer.category_id, search_pattern="Fund Purchase"))
+        self.store.save_cash_flow_category_rule(CashFlowCategoryRuleInput("", shorter.category_id, search_pattern="Fund"))
+        item = self.store.get_transaction("event-a").summary
+        self.assertEqual(item.category_id, longer.category_id)
+
     def test_transaction_export_pages_exact_position_values_and_revision(self):
         first = self.store.export_transactions(Search(limit=1), "json")
         self.assertEqual(first.row_count, 1)

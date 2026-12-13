@@ -52,12 +52,12 @@
       <p><small>Bestehende Regeln kann der Datenkern noch nicht auflisten (V10-73).</small></p>
     {% elif rules %}
       <table id="rule-list">
-        <thead><tr><th>Gegenpartei</th><th>Kategorie</th><th>Aktiv</th><th>Revision</th><th></th></tr></thead>
+        <thead><tr><th>Gegenpartei / Suchmuster</th><th>Kategorie</th><th>Aktiv</th><th>Revision</th><th></th></tr></thead>
         <tbody>
           {% for row in rules %}
             {% set rule = row.rule %}
             <tr id="rule-{{ rule.rule_id }}" data-enabled="{{ 1 if rule.enabled else 0 }}">
-              <td>{{ rule.counterparty }}</td>
+              <td>{% if rule.search_pattern %}<span class="badge badge-neutral">Muster</span> {{ rule.search_pattern }}{% else %}{{ rule.counterparty }}{% endif %}</td>
               <td>{{ row.category }}</td>
               <td>{{ "ja" if rule.enabled else "nein" }}</td>
               <td>{{ rule.revision }}</td>
@@ -66,8 +66,8 @@
                   <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
                   <input type="hidden" name="rule_id" value="{{ rule.rule_id }}">
                   <input type="hidden" name="expected_revision" value="{{ rule.revision }}">
-                  <input type="hidden" name="counterparty" value="{{ rule.counterparty }}">
-                  <label class="visually-hidden" for="rule-category-{{ rule.rule_id }}">Kategorie für {{ rule.counterparty }}</label>
+                  {% if rule.search_pattern %}<input type="hidden" name="search_pattern" value="{{ rule.search_pattern }}">{% else %}<input type="hidden" name="counterparty" value="{{ rule.counterparty }}">{% endif %}
+                  <label class="visually-hidden" for="rule-category-{{ rule.rule_id }}">Kategorie für {{ rule.search_pattern or rule.counterparty }}</label>
                   <select id="rule-category-{{ rule.rule_id }}" name="category_id" required>
                     {% for item in categories %}<option value="{{ item.category_id }}"{% if item.category_id == rule.category_id %} selected{% endif %}>{{ item.name }}</option>{% endfor %}
                   </select>
@@ -79,7 +79,7 @@
           {% endfor %}
         </tbody>
       </table>
-      <p><small>Eine deaktivierte Regel macht keine neuen Vorschläge; manuelle Zuordnungen bleiben unverändert.</small></p>
+      <p><small>Gegenparteien werden vollständig abgeglichen. Suchmuster suchen Teiltexte in Buchungstext, Gegenpartei und Verwendungszweck; mehrere Muster pro Kategorie sind möglich. Bei mehreren Treffern gilt das längste Muster.</small></p>
     {% else %}
       <p id="rule-empty">Noch keine Regeln.</p>
     {% endif %}
@@ -88,7 +88,8 @@
     {% if categories %}
       <form method="post" action="{{ url_for('save_category_rule') }}" id="rule-form" class="toolbar">
         <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
-        <label>Gegenpartei <input name="counterparty" value="{{ rule_counterparty }}" required placeholder="vollständiger Name wie im Beleg"></label>
+        <label>Gegenpartei <input name="counterparty" value="{{ rule_counterparty }}" placeholder="vollständiger Name wie im Beleg"></label>
+        <label>Oder Suchmuster <input name="search_pattern" value="{{ rule_pattern }}" maxlength="200" placeholder="Teiltext im Buchungstext"></label>
         <label>Kategorie
           <select name="category_id" required>
             <option value="">bitte wählen</option>
@@ -96,7 +97,7 @@
           </select></label>
         <button type="submit">Regel anlegen</button>
       </form>
-      <p><small>Je Gegenpartei ist eine Regel möglich; vorhandene Regeln oben ändern.</small></p>
+      <p><small>Gegenparteien werden vollständig abgeglichen. Suchmuster suchen Teiltexte in Buchungstext, Gegenpartei und Verwendungszweck; mehrere Muster pro Kategorie sind möglich.</small></p>
     {% else %}
       <p>Zuerst eine Kategorie anlegen.</p>
     {% endif %}

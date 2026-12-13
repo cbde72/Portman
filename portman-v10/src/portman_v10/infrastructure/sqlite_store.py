@@ -4827,16 +4827,30 @@ class SQLiteStore:
                            (status, event_id, status))
 
     @classmethod
+    def _matching_category_rule(cls, connection, row):
+        rule = None
+        if row["counterparty_key"]:
+            rule = connection.execute(
+                "SELECT rule_id,category_id FROM cash_flow_category_rules WHERE counterparty_key=? AND enabled=1 AND search_pattern IS NULL",
+                (row["counterparty_key"],),
+            ).fetchone()
+        if rule is None:
+            searchable = " ".join((row["original_text"] or "", row["counterparty"] or "", row["purpose"] or "")).casefold()
+            patterns = connection.execute(
+                "SELECT rule_id,category_id,search_pattern FROM cash_flow_category_rules "
+                "WHERE enabled=1 AND search_pattern IS NOT NULL ORDER BY length(search_pattern) DESC,rule_id"
+            ).fetchall()
+            rule = next((candidate for candidate in patterns if candidate["search_pattern"].casefold() in searchable), None)
+        return rule
+
+    @classmethod
     def _apply_category_rule_to_event(cls, connection, event_id: str, import_id: str | None) -> None:
-        row = connection.execute("SELECT counterparty_key FROM events WHERE event_id=?", (event_id,)).fetchone()
-        if row is None or not row["counterparty_key"]:
+        row = connection.execute("SELECT counterparty_key,original_text,counterparty,purpose FROM events WHERE event_id=?", (event_id,)).fetchone()
+        if row is None:
             return
         if connection.execute("SELECT 1 FROM positions WHERE event_id=? AND currency IS NOT NULL AND amount_decimal IS NOT NULL LIMIT 1", (event_id,)).fetchone() is None:
             return
-        rule = connection.execute(
-            "SELECT rule_id,category_id FROM cash_flow_category_rules WHERE counterparty_key=? AND enabled=1",
-            (row["counterparty_key"],),
-        ).fetchone()
+        rule = cls._matching_category_rule(connection, row)
         if rule is None:
             return
         revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
@@ -8821,11 +8835,11 @@ class SQLiteStore:
                 except ValueError as error:
                     raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Regelkursor ungültig") from error
             rows = connection.execute(
-                "SELECT rule_id,counterparty,category_id,enabled,revision FROM cash_flow_category_rules "
-                "ORDER BY counterparty_key,rule_id LIMIT ? OFFSET ?", (limit + 1, offset),
+                "SELECT rule_id,counterparty,category_id,enabled,revision,search_pattern FROM cash_flow_category_rules "
+                "ORDER BY COALESCE(search_pattern,counterparty),rule_id LIMIT ? OFFSET ?", (limit + 1, offset),
             ).fetchall()
             more = len(rows) > limit
-            items = tuple(CashFlowCategoryRule(row["rule_id"], row["counterparty"], row["category_id"], bool(row["enabled"]), row["revision"])
+            items = tuple(CashFlowCategoryRule(row["rule_id"], row["counterparty"], row["category_id"], bool(row["enabled"]), row["revision"], row["search_pattern"])
                           for row in rows[:limit])
             connection.commit()
             return CashFlowCategoryRulePage(items, f"{revision}:{offset + limit}" if more else None, revision)
@@ -8855,7 +8869,12 @@ class SQLiteStore:
 
     def save_cash_flow_category_rule(self, value: CashFlowCategoryRuleInput) -> CashFlowCategoryRule:
         rule_id = value.rule_id or uuid4().hex
-        counterparty = " ".join(value.counterparty.split())
+        search_pattern = " ".join((value.search_pattern or "").split()) or None
+        counterparty = " ".join((value.counterparty or "").split())
+        if search_pattern and len(search_pattern) > 200:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Suchmuster darf höchstens 200 Zeichen lang sein")
+        if not search_pattern and not counterparty:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Gegenpartei oder Suchmuster angeben")
         counterparty_key = self._counterparty_key(counterparty)
         with self.transaction() as connection:
             if connection.execute("SELECT 1 FROM cash_flow_categories WHERE category_id=?", (value.category_id,)).fetchone() is None:
@@ -8867,23 +8886,37 @@ class SQLiteStore:
             revision = 1 if row is None else row["revision"] + 1
             try:
                 if row:
-                    connection.execute("UPDATE cash_flow_category_rules SET counterparty=?,counterparty_key=?,category_id=?,enabled=?,revision=? WHERE rule_id=?",
-                                       (counterparty, counterparty_key, value.category_id, int(value.enabled), revision, rule_id))
+                    connection.execute("UPDATE cash_flow_category_rules SET counterparty=?,counterparty_key=?,category_id=?,enabled=?,revision=?,search_pattern=? WHERE rule_id=?",
+                                       (counterparty or search_pattern, ("pattern:" + search_pattern.casefold()) if search_pattern else counterparty_key,
+                                        value.category_id, int(value.enabled), revision, search_pattern, rule_id))
                 else:
-                    connection.execute("INSERT INTO cash_flow_category_rules(rule_id,counterparty,counterparty_key,category_id,enabled,revision) VALUES(?,?,?,?,?,?)",
-                                       (rule_id, counterparty, counterparty_key, value.category_id, int(value.enabled), revision))
+                    connection.execute("INSERT INTO cash_flow_category_rules(rule_id,counterparty,counterparty_key,category_id,enabled,revision,search_pattern) VALUES(?,?,?,?,?,?,?)",
+                                       (rule_id, counterparty or search_pattern,
+                                        ("pattern:" + search_pattern.casefold()) if search_pattern else counterparty_key,
+                                        value.category_id, int(value.enabled), revision, search_pattern))
             except sqlite3.IntegrityError as error:
-                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Für diese Gegenpartei besteht bereits eine Regel") from error
+                message = "Für dieses Suchmuster besteht bereits eine Regel" if search_pattern else "Für diese Gegenpartei besteht bereits eine Regel"
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, message) from error
             data_revision = self._bump_metadata_revision(connection)
             connection.execute("DELETE FROM event_category_assignments WHERE rule_id=?", (rule_id,))
             if value.enabled:
-                events = connection.execute(
-                    "SELECT e.event_id FROM events e WHERE e.counterparty_key=? AND EXISTS ("
+                candidate_events = connection.execute(
+                    "SELECT e.event_id,e.counterparty_key,e.original_text,e.counterparty,e.purpose FROM events e WHERE "
+                    + ("1=1" if search_pattern else "e.counterparty_key=?") + " AND EXISTS ("
                     "SELECT 1 FROM positions p WHERE p.event_id=e.event_id AND p.currency IS NOT NULL AND p.amount_decimal IS NOT NULL) "
                     "ORDER BY e.event_id",
-                    (counterparty_key,),
+                    (() if search_pattern else (counterparty_key,)),
                 ).fetchall()
+                if search_pattern:
+                    needle = search_pattern.casefold()
+                    events = [event for event in candidate_events if needle in " ".join(
+                        (event["original_text"] or "", event["counterparty"] or "", event["purpose"] or "")).casefold()]
+                else:
+                    events = candidate_events
                 for event in events:
+                    winning_rule = self._matching_category_rule(connection, event)
+                    if winning_rule is None:
+                        continue
                     imports = tuple(row[0] for row in connection.execute(
                         "SELECT DISTINCT c.import_id FROM import_contributions c JOIN imports i ON i.import_id=c.import_id "
                         "WHERE c.event_id=? AND c.field_name='counterparty' AND i.status='committed' ORDER BY c.import_id",
@@ -8892,13 +8925,14 @@ class SQLiteStore:
                     for import_id in sources:
                         connection.execute(
                             "INSERT OR IGNORE INTO event_category_assignments(assignment_id,event_id,category_id,source_kind,import_id,rule_id,revision,created_at) VALUES(?,?,?,'rule',?,?,?,?)",
-                            (uuid4().hex, event["event_id"], value.category_id, import_id, rule_id, data_revision, datetime.now().astimezone().isoformat()),
+                            (uuid4().hex, event["event_id"], winning_rule["category_id"], import_id,
+                             winning_rule["rule_id"], data_revision, datetime.now().astimezone().isoformat()),
                         )
-            after = {"rule_id": rule_id, "counterparty": counterparty, "counterparty_key": counterparty_key,
+            after = {"rule_id": rule_id, "counterparty": counterparty or search_pattern, "counterparty_key": counterparty_key,
                      "category_id": value.category_id, "enabled": value.enabled, "revision": revision}
             self._record_manual_change(connection, data_revision, "cash_flow_category_rule", rule_id,
                                        "update" if before else "create", before, after)
-            return CashFlowCategoryRule(rule_id, counterparty, value.category_id, value.enabled, revision)
+            return CashFlowCategoryRule(rule_id, counterparty or search_pattern, value.category_id, value.enabled, revision, search_pattern)
 
     def assign_cash_flow_category(self, value: AssignCashFlowCategory) -> int:
         with self.transaction() as connection:

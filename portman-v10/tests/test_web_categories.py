@@ -146,6 +146,19 @@ class WebCategoryTests(unittest.TestCase):
         self.assertIn("inzwischen geändert", stale.get_data(as_text=True))
         self.assertEqual(self.workflow.list_cash_flow_category_rules().items[0].category_id, water.category_id)
 
+    def test_multiple_search_patterns_can_be_saved_for_one_category(self):
+        category = self._category("Energie")
+        first = self._post("/categories/rules", search_pattern="Fund Purchase", category_id=category.category_id)
+        second = self._post("/categories/rules", search_pattern="SEARCH-001", category_id=category.category_id)
+        self.assertEqual((first.status_code, second.status_code), (303, 303))
+        patterns = {rule.search_pattern for rule in self.workflow.list_cash_flow_category_rules().items if rule.search_pattern}
+        self.assertEqual(patterns, {"Fund Purchase", "SEARCH-001"})
+        html = self._get("/categories")
+        self.assertIn("Gegenpartei / Suchmuster", html)
+        self.assertIn("Fund Purchase", html)
+        duplicate = self._post("/categories/rules", search_pattern="fund purchase", category_id=category.category_id)
+        self.assertEqual(duplicate.status_code, 400)
+
     def test_foreign_return_path_is_not_followed(self):
         category = self._category()
         response = self._post("/categories/rules", counterparty="Bäcker", category_id=category.category_id, return_to="https://example.com/x")
