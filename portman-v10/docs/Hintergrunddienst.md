@@ -74,4 +74,88 @@ den letzten Läufen. Tray „Status“ zeigt dieselbe Zusammenfassung als Benach
    Datei, unbekannte Schlüssel bleiben erhalten); „Ordner jetzt durchsuchen“ / „Kurse jetzt abrufen“
    (`request_background_run`, weckt den Thread, unabhängig vom Intervall); Tray-Benachrichtigung „N neue Belege zu
    prüfen“ nach einem Ordnerlauf mit neuen Belegen.
-3. Online-Abgleich an die Bankmodule anbinden (Tresor, SCA durch Nutzer, Ergebnis nur als Vorschau).
+3. (umgesetzt) Rechenergebnisse für die Ansichten vorberechnen und dauerhaft ablegen – siehe unten.
+4. (zurückgestellt, Nutzerentscheidung 13. Dezember 2026) Online-Abgleich an die Bankmodule anbinden (Tresor, SCA durch
+   Nutzer, Ergebnis nur als Vorschau).
+
+## Stufe 3: Vorberechnete Ansichten (13. Dezember 2026)
+
+Nutzerauftrag: Die Rechnungen, die beim Wechsel der Webansicht laufen, sollen zwischengespeichert werden. Die
+Hintergrundanwendung rechnet sie und beginnt neu, sobald sich Bestände oder Kurse ändern. Nach einem Neustart ist der
+letzte Stand sofort wieder da. SQL-Views sind dafür ungeeignet: SQLite-Views speichern nichts, und die Rechnung
+(exakte Brüche, FIFO, Brücke) liegt in Python.
+
+### Messung (Profilkopie per SQLite-Backup, 396 MB, Windows 11, 13. Dezember 2026)
+
+| Rechnung (Ansicht) | kalt | warm (gleicher Datenstand) | nach Datenänderung |
+|---|---|---|---|
+| Monatsrenditen `get_period_returns` (Dashboard, Reiter Rendite; läuft schon als Hintergrund-Thread der Seite) | 4,9 s | 0,0 s | 10,1 s |
+| Dashboard-Rendite `get_dashboard_returns` | 2,5 s | 0,1 s | 2,2 s |
+| Berechnungsbrücke seit Beginn `get_performance_bridge` (u. a. Reiter Gebühren beim ersten Aufruf 3,1 s) | 2,2 s | 0,0 s | 2,0 s |
+| Reiter Steuern (Seite): `forecast_advance_tax` 2,3 s + `get_tax_analysis` 1,0 s, **ohne Zwischenspeicher** | 3,6 s | 3,7 s | 3,6 s |
+| Optimierung (Kurscache `market_cache.sqlite`) | 1,9 s | 1,3 s | – |
+| Depotbestand, Gewichtung, Kapital, Trades, Performance-Karte | ≤ 0,5 s | ≤ 0,5 s | ≤ 0,5 s |
+
+Der vorhandene Zwischenspeicher (`performance_bridge.py`, je Store 8 Ergebnisse, Stempel = Datenrevision + Fingerabdruck
+`position_cash_types`) hilft nur im laufenden Prozess und ist nach jedem Neustart und jeder Datenänderung leer.
+
+### Was vorberechnet wird
+
+Die Rechnungen über 1 s aus der Tabelle: Monatsrenditen, Dashboard-Rendite (als Ganzes, damit ein alter Stand in sich
+stimmig bleibt; enthält die Brücke seit Beginn), ETF-/Fondsgebühren, Steuern (Vorabpauschalen-Prognose und
+Steueranalyse je Steuerjahr). Auswahl: Stichtag heute, „alle Depots“ und jedes Depot
+einzeln, Steuern für das laufende und das Vorjahr. Andere Auswahlen (älterer Stichtag, Filter) rechnen wie
+bisher bei Bedarf. Optimierung später, weil sie vom Kurscache statt von der Datenbank abhängt.
+
+### Ablage und Stempel
+
+- Dauerhafte Ergebnisablage, beschrieben nur vom Hintergrund, gelesen über die Anwendungsschnittstelle (die Oberfläche
+  rechnet weiterhin nichts selbst). Eigene Datei `rechenstand.sqlite` neben `v10.sqlite` (Nutzerentscheidung) – abgeleitete
+  Daten, jederzeit löschbar, keine Schemamigration der Fachdatenbank, nicht in Sicherungen nötig.
+- Je Ergebnis ein Stempel: Datenrevision, Fingerabdruck `position_cash_types`, Stichtag, Auswahl und Rechenversion
+  (Prüfsumme aller Module außer `web/`). Ein abweichender Stempel heißt veraltet. Kurse und
+  Wechselkurse in `market_prices`/`exchange_rates` erhöhen die Datenrevision bereits (geprüft); der Kurscache
+  `market_cache.sqlite` nicht – er braucht einen eigenen Stempel, falls die Optimierung dazukommt.
+- Gespeichert wird nur, wenn der Stempel nach der Rechnung unverändert ist (wie im vorhandenen Zwischenspeicher).
+- Fehlende Werte bleiben unbekannt (`None`), nie 0; die Ablage gibt Ergebnisse unverändert zurück.
+
+### Auslöser
+
+- Nach dem Start: gespeicherte Ergebnisse stehen sofort bereit; veraltete werden neu gerechnet.
+- Im Takt (30 s) Stempel prüfen; bei Änderung erst rechnen, wenn 60 s keine weitere Änderung kam (ein Import erhöht die
+  Revision oft mehrfach).
+- Datumswechsel (neuer Stichtag „heute“) und neue Rechenversion lösen ebenfalls eine Neuberechnung aus.
+- Läuft gerade eine Rechnung und ändern sich die Daten, wird sie nicht gespeichert und neu begonnen.
+
+### Anzeige während der Neuberechnung (Nutzerentscheidung 13. Dezember 2026)
+
+Ist das gespeicherte Ergebnis veraltet, zeigt die Ansicht den alten Stand mit deutlichem Hinweis („Stand vom …,
+wird neu berechnet“) statt zu warten. Sobald der Hintergrund fertig ist, gilt das neue Ergebnis. Gibt es noch gar kein
+gespeichertes Ergebnis, wird wie bisher gerechnet bzw. „wird berechnet“ angezeigt.
+
+### Umfang und Ablage (Nutzerentscheidung 13. Dezember 2026)
+
+- Vorberechnet wird „alle Depots“ und zusätzlich jedes Depot einzeln, jeweils zum Stichtag heute.
+- Ablage in einer eigenen Datei `rechenstand.sqlite` neben `v10.sqlite` (abgeleitete Daten, jederzeit löschbar, keine
+  Migration der Fachdatenbank, nicht Teil der Sicherung).
+
+### Umsetzung
+
+- `infrastructure/result_store.py`: `ResultStore` (Tabelle `ergebnisse`: Schlüssel, Art, Stempel, Zeitpunkt,
+  `vorberechnet`, Ergebnis). Ergebnisse sind die unveränderten Rückgaben des Kerns, abgelegt mit `pickle`; die Datei
+  schreibt nur V10 selbst ins Profil, sie darf nicht aus fremder Quelle stammen. Nicht lesbare Einträge gelten als fehlend.
+- `ImportWorkflow(result_store=…)`: `get_period_returns`, `get_dashboard_returns`, `get_performance_bridge`,
+  `get_fund_costs`, `get_tax_analysis`, `forecast_advance_tax` lesen zuerst die Ablage (gleicher Stempel → sofort) und
+  legen frische Ergebnisse ab. Ein veraltetes Ergebnis wird nur gezeigt, wenn es vom Hintergrund gepflegt ist
+  (`vorberechnet`), der Hintergrund läuft (`serve_stale_results`, nur im Tray) und es ein äußerer Aufruf ist – nie als
+  Baustein einer frischen Rechnung und nie im Vorberechnungslauf.
+- Schnittstelle: `get_result_stamp`, `get_precompute_status` (`PrecomputeStatus`), `precompute_views(as_of, should_stop)`
+  (`PrecomputeReport`). Der Lauf überspringt schon passende Ergebnisse (nach einem Neustart ohne Änderung wird nichts
+  gerechnet), bricht bei Beenden oder Datenänderung ab und räumt danach veraltete bzw. nicht mehr gepflegte Einträge
+  (z. B. gestriger Stichtag) auf.
+- Hintergrund: Auftrag `rechnen` im Takt nach Ordnerlauf und Kursabruf (erster Lauf nach dem Start ohne Wartezeit,
+  sonst 60 s Ruhe nach der letzten Änderung von Stempel oder Stichtag), protokolliert unter „Letzte Läufe“.
+- Oberfläche: Dashboard und Portfolioanalyse zeigen bei veraltetem Stand den Hinweis `#precompute-stale`
+  („… können noch den Stand vom … zeigen …“). Der Renditejob der Seite hält einen alten Stand nicht als fertig fest.
+- `start_v10_web.ps1` nutzt die Ablage ebenfalls (passende Ergebnisse überstehen den Neustart), zeigt aber nie einen
+  alten Stand.

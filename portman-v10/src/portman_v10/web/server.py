@@ -1,6 +1,6 @@
 """Serverseitige lokale Weboberfläche für den vorhandenen V10-Importworkflow."""
 from collections import Counter
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from io import BytesIO
 import json
 import hmac
@@ -4415,7 +4415,8 @@ def create_app(
         key = (as_of, depot_ids)
         with returns_lock:
             job = returns_jobs.get(key)
-            if job is not None and (not job["done"] or job["revision"] == revision):
+            # Ein alter Stand aus dem Rechenstand (Stufe 3) gilt nicht als fertig: beim nächsten Aufruf erneut fragen.
+            if job is not None and (not job["done"] or (job["revision"] == revision and not job.get("stale"))):
                 return dict(job)
             job = {"done": False, "count": 0, "total": 0, "result": None, "error": None, "revision": revision}
             returns_jobs[key] = job
@@ -4428,12 +4429,19 @@ def create_app(
         def run():
             try:
                 job["result"] = workflow.get_period_returns(as_of, depot_ids, "EUR", progress)
+                # Nur wo ein alter Stand überhaupt gezeigt wird (Tray mit Hintergrund), kann das Ergebnis veraltet sein.
+                status_getter = getattr(workflow, "get_precompute_status", None)
+                job["stale"] = (job["result"].data_revision != job["revision"] and status_getter is not None
+                                and status_getter().serves_stale)
             except ApplicationError as failure:
                 job["error"] = failure.message
             finally:
                 job["done"] = True
 
-        threading.Thread(target=run, name="portman-rendite", daemon=True).start()
+        worker = threading.Thread(target=run, name="portman-rendite", daemon=True)
+        worker.start()
+        # Liegt das Ergebnis im Rechenstand (Stufe 3), ist der Auftrag sofort fertig: kurz warten statt „wird berechnet“.
+        worker.join(0.5)
         return dict(job)
 
     def analysis_returns_view(as_of: date, depot_ids: tuple[str, ...], granularity: str) -> dict:
@@ -5111,7 +5119,7 @@ def create_app(
         dim_labels = {"sektor": "Sektor", "branche": "Branche", "region": "Region", "land": "Land", "groesse": "Unternehmensgröße"}
         link = ANALYSIS_LINKS.get(tab)
         return render_template(
-            "neu/analyse.html", tab=tab, tabs=ANALYSIS_TABS, sections=sections, summary=summary, unvalued=unvalued,
+            "neu/analyse.html", precompute_notice=precompute_notice(), tab=tab, tabs=ANALYSIS_TABS, sections=sections, summary=summary, unvalued=unvalued,
             dim=dim, dims=tuple((key, label or dim_labels[key], label is not None) for key, label in dims),
             asset_section=sections[0] if sections else None, further_section=further.get(dim),
             query=query, as_of_text=neu_view.german_date(as_of), as_of_input=as_of.strftime("%d.%m.%Y"),
@@ -5124,6 +5132,26 @@ def create_app(
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
             prices_url=url_for("neu_fetch_api_prices"),
             nav=neu_view.NEU_NAV, active="neu_analysis_page", branch=branch, commit=commit, profile=profile)
+
+    def precompute_notice() -> str | None:
+        """Stufe 3 (Nutzerentscheidung 13. Dezember 2026): Während der Neuberechnung zeigen Ansichten den alten Stand mit
+        deutlichem Hinweis. Ohne laufenden Hintergrund wird nie ein alter Stand gezeigt."""
+        getter = getattr(workflow, "get_precompute_status", None)
+        if getter is None:
+            return None
+        try:
+            status = getter()
+        except (ApplicationError, OSError, ValueError):
+            return None
+        if not (status.serves_stale and status.stale and status.computed_at):
+            return None
+        try:
+            when = datetime.fromisoformat(status.computed_at).strftime("%d.%m.%Y, %H:%M Uhr")
+        except ValueError:
+            when = status.computed_at
+        return (f"Rechenwerte (Rendite, Dashboard, Gebühren, Steuern) können noch den Stand vom {when} zeigen. "
+                "Nach der letzten Änderung wird im Hintergrund neu berechnet"
+                + (" (läuft gerade)" if status.running else "") + "; danach die Seite neu laden.")
 
     def background_pending() -> int:
         """Hintergrunddienst (docs/Hintergrunddienst.md): offene Vorschauen des Ordnerlaufs; ohne Dienst 0."""
@@ -5282,7 +5310,7 @@ def create_app(
                 dash["perf_since"] = label(cumulative.since)
                 dash["perf_partial"] = cumulative.partial_count
         return render_template(
-            "neu/dashboard.html", background_pending=background_pending(), head=head, donut=donut, dash=dash, error=error,
+            "neu/dashboard.html", background_pending=background_pending(), precompute_notice=precompute_notice(), head=head, donut=donut, dash=dash, error=error,
             as_of_text=neu_view.german_date(as_of), as_of_input=as_of.strftime("%d.%m.%Y"), step=step, depots=depots,
             selected_depot=requested_depot, data_revision=dash.get("data_revision", data_revision),
             analysis_url=url_for("neu_analysis_page", tab="kapital", date=as_of.strftime("%d.%m.%Y"),
@@ -7332,7 +7360,11 @@ def main() -> None:
     commit = os.environ.get("PORTMAN_V10_COMMIT", _git_value("rev-parse", "--short", "HEAD"))
     # Kompositionswurzel: OpenFIGI-Client je nach Umgebung aktivieren und dem Anwendungskern übergeben (V10-102).
     figi_lookup = FigiLookup(data_dir / "openfigi", enabled=lookup_enabled())
-    workflow = ImportWorkflow(SQLiteStore(data_dir / "v10.sqlite"), data_dir, figi_lookup=figi_lookup)
+    # Rechenstand (docs/Hintergrunddienst.md, Stufe 3): passende Ergebnisse überstehen den Neustart; alte Stände zeigt nur
+    # der Tray mit laufendem Hintergrund.
+    from portman_v10.infrastructure.result_store import FILE_NAME as RESULT_FILE, ResultStore
+    workflow = ImportWorkflow(SQLiteStore(data_dir / "v10.sqlite"), data_dir, figi_lookup=figi_lookup,
+                              result_store=ResultStore(data_dir / RESULT_FILE))
     app = create_app(workflow, branch=branch, commit=commit, profile=f"isoliertes Web-Testprofil · {data_dir / 'v10.sqlite'}")
     try:
         app.run(host="127.0.0.1", port=int(os.environ.get("PORTMAN_V10_WEB_PORT", "8765")), debug=False, use_reloader=False, threaded=True)

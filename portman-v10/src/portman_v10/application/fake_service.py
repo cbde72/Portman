@@ -1888,6 +1888,20 @@ class FakeService(OfflineOnlineService):
         """Fake: keine Kurs-API eingerichtet."""
         return {"saved": 0, "missing": 0, "rates": 0, "without_rate": 0, "api_url": None, "unreachable": False}
 
+    def get_result_stamp(self) -> str:
+        """Fake: fester Stempel, es gibt keine vorberechneten Ergebnisse."""
+        return "0"
+
+    def get_precompute_status(self):
+        """Fake: keine Ergebnisablage."""
+        from portman_v10.application.contracts import PrecomputeStatus
+        return PrecomputeStatus(False, 0, 0, None, False, False)
+
+    def precompute_views(self, as_of, should_stop=None):
+        """Fake: nichts vorzuberechnen."""
+        from portman_v10.application.contracts import PrecomputeReport
+        return PrecomputeReport(0, 0, 0.0, True)
+
     def list_unsupported_documents(self):
         """Fake: keine abgelehnten Belege."""
         return ()

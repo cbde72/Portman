@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Protocol, Literal
+from typing import TYPE_CHECKING, Callable, Protocol, Literal
 from .online_banking import OnlineBankingService
 from datetime import date as DateType
 
@@ -3473,7 +3473,7 @@ class FundCosts:
 @dataclass(frozen=True, slots=True)
 class BackgroundRun:
     """Ein protokollierter Lauf des Hintergrunddienstes (Kurse, Belegordner, Online-Abgleich)."""
-    task: Literal["kurse", "ordner", "online"]
+    task: Literal["kurse", "ordner", "online", "rechnen"]
     started_at: str
     finished_at: str | None
     outcome: Literal["ok", "fehler", "nicht_eingerichtet", "uebersprungen"]
@@ -3527,6 +3527,30 @@ class BackgroundService(Protocol):
     def get_background_settings(self) -> BackgroundSettingsView: ...
     def save_background_settings(self, value: BackgroundSettingsInput) -> BackgroundSettingsView: ...
     def request_background_run(self, task: Literal["ordner", "kurse"]) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class PrecomputeStatus:
+    """Stand der vorberechneten Ansichten (docs/Hintergrunddienst.md, Stufe 3)."""
+    enabled: bool  # Ergebnisablage eingerichtet
+    stored: int  # vorberechnete Ergebnisse in der Ablage
+    current: int  # davon passend zum aktuellen Datenstand
+    computed_at: str | None  # Berechnungszeitpunkt des ältesten veralteten (sonst des neuesten) Ergebnisses
+    running: bool  # Hintergrund rechnet gerade
+    serves_stale: bool  # Ansichten zeigen bis zur Neuberechnung den alten Stand (nur mit laufendem Hintergrund)
+
+    @property
+    def stale(self) -> bool:
+        return self.enabled and self.stored > self.current
+
+
+@dataclass(frozen=True, slots=True)
+class PrecomputeReport:
+    computed: int
+    failed: int
+    seconds: float
+    complete: bool  # False: Daten änderten sich während der Rechnung, Ergebnisse nicht gespeichert
+    messages: tuple[str, ...] = ()
 
 
 class OnlineSyncSource(Protocol):
@@ -3591,6 +3615,10 @@ class ApplicationService(OnlineBankingService, Protocol):
     def upload_document(self, upload: DocumentUpload) -> DocumentUploadResult: ...
     def find_document_by_sha256(self, digest: str) -> Document | None: ...
     def fetch_api_prices(self, as_of: date, account_ids: tuple[str, ...] = (), price_api=None) -> dict: ...
+    # Vorberechnete Ansichten (docs/Hintergrunddienst.md, Stufe 3)
+    def get_result_stamp(self) -> str: ...
+    def get_precompute_status(self) -> PrecomputeStatus: ...
+    def precompute_views(self, as_of: date, should_stop: Callable[[], bool] | None = None) -> PrecomputeReport: ...
     def start_import(self, value: ImportStart) -> ImportJob: ...
     def get_job(self, job_id: str) -> ImportJob: ...
     def get_import_document_results(self, job_id: str) -> tuple[ImportDocumentResult, ...]: ...

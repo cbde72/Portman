@@ -135,6 +135,7 @@ class PortmanTray:
         from portman_v10.infrastructure.background import BackgroundRunner
         from portman_v10.infrastructure.import_workflow import ImportWorkflow
         from portman_v10.infrastructure.openfigi import FigiLookup, lookup_enabled
+        from portman_v10.infrastructure.result_store import FILE_NAME as RESULT_FILE, ResultStore
         from portman_v10.infrastructure.sqlite_store import SQLiteStore
         from portman_v10.web.server import _git_value, create_app
 
@@ -146,8 +147,11 @@ class PortmanTray:
         branch = os.environ.get("PORTMAN_V10_BRANCH", _git_value("branch", "--show-current"))
         commit = os.environ.get("PORTMAN_V10_COMMIT", _git_value("rev-parse", "--short", "HEAD"))
         figi_lookup = FigiLookup(data_dir / "openfigi", enabled=lookup_enabled(), api_key=os.environ.get("PORTMAN_V10_OPENFIGI_KEY") or None)
-        self.workflow = ImportWorkflow(SQLiteStore(data_dir / "v10.sqlite"), data_dir, figi_lookup=figi_lookup)
-        self.background = BackgroundRunner(self.workflow, data_dir, start_delay=start_delay, notify=self.notify)
+        self.workflow = ImportWorkflow(SQLiteStore(data_dir / "v10.sqlite"), data_dir, figi_lookup=figi_lookup,
+                                       result_store=ResultStore(data_dir / RESULT_FILE))
+        # Stufe 3: Ansichten zeigen bis zur Neuberechnung den alten Stand mit Hinweis; der Hintergrund rechnet nach.
+        self.workflow.serve_stale_results = True
+        self.background = BackgroundRunner(self.workflow, data_dir, start_delay=start_delay, notify=self.notify, precompute=True)
         app = create_app(self.workflow, branch=branch, commit=commit, profile=f"Hintergrundprofil · {data_dir / 'v10.sqlite'}",
                          background=self.background)
         self.server = WebServer(app, port)

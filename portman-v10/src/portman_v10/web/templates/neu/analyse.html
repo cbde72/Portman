@@ -60,6 +60,7 @@
     <button type="submit" class="btn btn-primary">Anzeigen</button>
     <a class="btn filter-reset" href="{{ url_for('neu_analysis_page', tab=tab) }}" id="an-reset">↺ Zurücksetzen</a>
   </form>
+  {% if precompute_notice %}<p class="warning" role="status" id="precompute-stale">{{ precompute_notice }}</p>{% endif %}
 
   <header class="analysis-head">
     <h1 class="page-title">Portfolioanalyse</h1>

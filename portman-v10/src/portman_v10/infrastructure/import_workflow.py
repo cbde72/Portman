@@ -7,7 +7,8 @@ import re
 from decimal import Decimal
 from pathlib import Path
 import sqlite3
-from threading import Event, RLock
+from threading import Event, RLock, local
+import time
 from datetime import date, datetime, timedelta
 import unicodedata
 from uuid import uuid4
@@ -27,6 +28,7 @@ from portman_v10.infrastructure.parser_adapter import PortmanParserAdapter
 from portman_v10.infrastructure.openfigi import FigiLookup
 from portman_v10.infrastructure.preview_codec import decode_preview, encode_preview
 from portman_v10.infrastructure.sqlite_store import IN_DOCUMENT_DUPLICATE_MESSAGE, SQLiteStore
+from portman_v10.infrastructure.result_store import ResultStore, code_version
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +48,8 @@ from .online_service import OnlineServiceMixin
 class ImportWorkflow(OnlineServiceMixin):
     """Lokaler Adapter: Bytes ablegen, Hintergrundjob verarbeiten, Vorschau lesen."""
 
-    def __init__(self, store: SQLiteStore, data_dir: str | Path, *, max_workers: int = 1, figi_lookup=None):
+    def __init__(self, store: SQLiteStore, data_dir: str | Path, *, max_workers: int = 1, figi_lookup=None,
+                 result_store: ResultStore | None = None):
         if not 1 <= max_workers <= 2:
             raise ValueError("Importworkflow erlaubt ein oder zwei Worker")
         Path(data_dir).resolve().mkdir(parents=True, exist_ok=True)
@@ -59,6 +62,12 @@ class ImportWorkflow(OnlineServiceMixin):
         self.executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="portman-v10-import")
         self._reparse_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="portman-v10-reparse")
         self._lock = RLock()
+        # Vorberechnete Ansichten (docs/Hintergrunddienst.md, Stufe 3): ohne Ablage wird wie bisher gerechnet.
+        self.results = result_store
+        self.serve_stale_results = False  # nur mit laufendem Hintergrund, der veraltete Ergebnisse neu rechnet
+        self._result_code = code_version() if result_store is not None else ""
+        self._result_local = local()
+        self._precompute_running = False
         self._document_passwords: dict[str, str] = {}
         self._cancel: dict[str, Event] = {}
         self._futures: dict[str, Future] = {}
@@ -271,7 +280,7 @@ class ImportWorkflow(OnlineServiceMixin):
         return self.store.recalculate_advance_tax(tax_year)
 
     def forecast_advance_tax(self, as_of):
-        return self.store.forecast_advance_tax(as_of)
+        return self._stored("vorabpauschale", (as_of,), lambda: self.store.forecast_advance_tax(as_of))
 
     def apply_capital_action(self, value):
         # Die erwartete Datenrevision steckt in CapitalActionInput (vorher zweites Argument → TypeError im Store).
@@ -1427,6 +1436,9 @@ class ImportWorkflow(OnlineServiceMixin):
 
     def get_tax_analysis(self, tax_year, tax_subject_id=None):
         """Reiter Steuern: Kennzahlen, Freistellungsaufträge, Monate, Arten, Steuern je Wertpapier und Prüfhinweise."""
+        return self._stored("steuern", (tax_year, tax_subject_id), lambda: self._tax_analysis(tax_year, tax_subject_id))
+
+    def _tax_analysis(self, tax_year, tax_subject_id):
         from portman_v10.application.tax_analysis import tax_analysis
 
         overview = self.get_tax_year_overview(tax_year, tax_subject_id)
@@ -1737,13 +1749,15 @@ class ImportWorkflow(OnlineServiceMixin):
         """V10-192: Berechnungsbrücke Anfangswert → Endwert (Vorlage Portfolio Performance)."""
         from portman_v10.infrastructure.performance_bridge import build_performance_bridge
 
-        return build_performance_bridge(self.store, date_from, date_to, tuple(account_ids), currency)
+        return self._stored("bruecke", (date_from, date_to, tuple(account_ids), currency),
+                            lambda: build_performance_bridge(self.store, date_from, date_to, tuple(account_ids), currency))
 
     def get_period_returns(self, date_to, account_ids=(), currency="EUR", progress=None):
         """Monats-, Quartals- und Jahresrendite der Depots (Reiter Rendite, Nutzerentscheidung 9. Dezember 2026)."""
         from portman_v10.infrastructure.performance_bridge import build_period_returns
 
-        return build_period_returns(self.store, date_to, tuple(account_ids), currency, progress)
+        return self._stored("renditen", (date_to, tuple(account_ids), currency),
+                            lambda: build_period_returns(self.store, date_to, tuple(account_ids), currency, progress))
 
     def get_capital_overview(self, date_to, account_ids=(), currency="EUR", progress=None):
         """Reiter Kapital: Kennzahlen, Kapitalfluss und Jahreszeilen aus den Kapitalmonaten (None = kein Bestand)."""
@@ -1769,6 +1783,11 @@ class ImportWorkflow(OnlineServiceMixin):
 
     def get_dashboard_returns(self, as_of, account_ids=(), currency="EUR", progress=None, weighting=None):
         """Dashboard: Kapital, Wertzuwachs-Quote, kumulierte Rendite und Brücke seit dem ersten Kapitalmonat."""
+        # Als Ganzes abgelegt, damit ein alter Stand in sich stimmig bleibt (Rendite und Gesamtwert desselben Datenstands).
+        return self._stored("dashboard", (as_of, tuple(account_ids), currency),
+                            lambda: self._dashboard_returns(as_of, account_ids, currency, progress, weighting))
+
+    def _dashboard_returns(self, as_of, account_ids, currency, progress, weighting):
         from portman_v10.application.portfolio_analysis import dashboard_returns
 
         returns = self.get_period_returns(as_of, tuple(account_ids), currency, progress)
@@ -1781,11 +1800,108 @@ class ImportWorkflow(OnlineServiceMixin):
         return dashboard_returns(returns, total, lambda date_from: self.get_performance_bridge(
             date_from, as_of, returns.account_ids, currency).categories)
 
+    # Vorberechnete Ansichten (docs/Hintergrunddienst.md, Stufe 3) ------------------------------------------------
+    def get_result_stamp(self) -> str:
+        """Datenrevision + Fingerabdruck der Buchungsarten (die Nachauswertung ergänzt sie ohne neue Revision) +
+        Rechenversion. Kurse und Wechselkurse erhöhen die Datenrevision."""
+        connection = self.store.connect()
+        try:
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            count, last = connection.execute("SELECT COUNT(*),MAX(rowid) FROM position_cash_types").fetchone()
+        finally:
+            connection.close()
+        return f"{revision}:{count}:{last}:{self._result_code}"
+
+    def _stored(self, kind: str, params: tuple, compute):
+        """Gespeichertes Ergebnis gleichen Stempels sofort zurückgeben, sonst rechnen und ablegen.
+
+        Ein veraltetes, vom Hintergrund gepflegtes Ergebnis wird nur bei einem äußeren Aufruf gezeigt (Nutzerentscheidung:
+        alter Stand mit Hinweis), nie als Baustein einer frischen Rechnung und nie im Vorberechnungslauf. Gespeichert wird
+        nur, wenn sich der Datenstand während der Rechnung nicht geändert hat."""
+        results = self.results
+        if results is None:
+            return compute()
+        state = self._result_local
+        depth = getattr(state, "depth", 0)
+        refresh = getattr(state, "refresh", None)  # Vorberechnungslauf: Menge der dabei aktuellen Schlüssel
+        key = f"{kind}|{params!r}"
+        stamp = self.get_result_stamp()
+        hit = results.get(key)
+        if hit is not None and hit.stamp == stamp:
+            if refresh is not None and key not in refresh:
+                results.mark_precomputed(key)  # nach einem Neustart ohne Datenänderung nichts neu rechnen
+                refresh.add(key)
+            return hit.value
+        if hit is not None and depth == 0 and refresh is None and hit.precomputed and self.serve_stale_results:
+            return hit.value
+        state.depth = depth + 1
+        try:
+            value = compute()
+        finally:
+            state.depth = depth
+        if self.get_result_stamp() == stamp:
+            results.put(key, kind, stamp, value, refresh is not None)
+            if refresh is not None:
+                refresh.add(key)
+        return value
+
+    def precompute_views(self, as_of, should_stop=None):
+        """Rechnet die Ansichten des Stichtags vor: „alle Depots“ und jedes aktive Depot einzeln (Rendite, Dashboard,
+        Gebühren) sowie Steuern des laufenden und des Vorjahres und die Vorabpauschalen-Prognose."""
+        from portman_v10.application.contracts import PrecomputeReport
+
+        if self.results is None:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Für dieses Profil ist kein Rechenstand eingerichtet.")
+        begin, stamp = time.monotonic(), self.get_result_stamp()
+        depots, cursor = [], None
+        while True:
+            page = self.list_accounts(cursor, 500)
+            depots.extend(item.account_id for item in page.items if item.kind == "position" and item.active)
+            cursor = page.next_cursor
+            if cursor is None:
+                break
+        jobs = []
+        for scope in [()] + [(depot,) for depot in sorted(depots)]:
+            jobs += [(lambda scope=scope: self.get_period_returns(as_of, scope, "EUR")),
+                     (lambda scope=scope: self.get_dashboard_returns(as_of, scope, "EUR")),
+                     (lambda scope=scope: self.get_fund_costs(as_of, scope, "EUR", False))]
+        jobs += [lambda: self.get_tax_analysis(as_of.year, None), lambda: self.get_tax_analysis(as_of.year - 1, None),
+                 lambda: self.forecast_advance_tax(as_of)]
+        computed, failed, messages = 0, 0, []
+        self._result_local.refresh = done = set()
+        self._precompute_running = True
+        try:
+            for job in jobs:
+                if (should_stop is not None and should_stop()) or self.get_result_stamp() != stamp:
+                    break  # Beenden bzw. Daten geändert: Lauf abbrechen, der nächste Takt beginnt neu
+                try:
+                    job()
+                    computed += 1
+                except ApplicationError as failure:  # z. B. Depot ohne Bestand: Ansicht rechnet bei Bedarf selbst
+                    failed += 1
+                    messages.append(failure.message)
+        finally:
+            self._result_local.refresh = None
+            self._precompute_running = False
+        complete = computed + failed == len(jobs) and self.get_result_stamp() == stamp
+        if complete:
+            self.results.prune(done, stamp)
+        return PrecomputeReport(computed, failed, round(time.monotonic() - begin, 1), complete, tuple(messages[:5]))
+
+    def get_precompute_status(self):
+        from portman_v10.application.contracts import PrecomputeStatus
+
+        if self.results is None:
+            return PrecomputeStatus(False, 0, 0, None, False, False)
+        stored, current, computed_at = self.results.summary(self.get_result_stamp())
+        return PrecomputeStatus(True, stored, current, computed_at, self._precompute_running, self.serve_stale_results)
+
     def get_fund_costs(self, as_of, account_ids=(), currency="EUR", include_sold=False):
         """ETF- und Fondsgebühren der letzten 12 Monate (Reiter Gebühren, Nutzerauftrag 9. Dezember 2026)."""
         from portman_v10.infrastructure.performance_bridge import build_fund_costs
 
-        return build_fund_costs(self.store, as_of, tuple(account_ids), currency, include_sold)
+        return self._stored("gebuehren", (as_of, tuple(account_ids), currency, bool(include_sold)),
+                            lambda: build_fund_costs(self.store, as_of, tuple(account_ids), currency, include_sold))
 
     def get_payments(self, date_from, date_to, mode="earnings", granularity="year", account_ids=(), currency="EUR",
                      net=False):

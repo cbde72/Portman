@@ -1,5 +1,5 @@
-"""Hintergrunddienst (docs/Hintergrunddienst.md, Stufen 1–2): Kurse abrufen und Belegordner nach neuen PDFs durchsuchen;
-Einstellungen pflegen, Läufe auf Wunsch sofort starten, bei neuen Belegen benachrichtigen.
+"""Hintergrunddienst (docs/Hintergrunddienst.md, Stufen 1–3): Kurse abrufen und Belegordner nach neuen PDFs durchsuchen;
+Einstellungen pflegen, Läufe auf Wunsch sofort starten, bei neuen Belegen benachrichtigen; Ansichten vorberechnen.
 
 Grundsatz „prüfen vor buchen“: Der Ordnerlauf legt nur Importvorschauen an, übernommen wird ausschließlich durch den
 Nutzer. Alle Schreibzugriffe laufen über die Anwendungsschnittstelle (``ApplicationService``)."""
@@ -34,6 +34,7 @@ LOCK_RETRY_DELAYS = (2.0, 4.0, 8.0)
 FOLDER_MINUTES = (1, 1440)
 PRICE_MINUTES = (15, 10080)
 RUN_TASKS = ("ordner", "kurse")
+PRECOMPUTE_QUIET_SECONDS = 60.0  # nach einer Datenänderung so lange auf Ruhe warten (ein Import ändert oft mehrfach)
 
 
 @dataclass(frozen=True)
@@ -117,7 +118,8 @@ class BackgroundRunner:
     def __init__(self, service: ApplicationService, data_dir: str | Path, *, online_sources: tuple[OnlineSyncSource, ...] = (),
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
                  today: Callable[[], date] = date.today, settle_seconds: float = 30.0, start_delay: float = 20.0,
-                 tick_seconds: float = 30.0, notify: Callable[[str], None] | None = None):
+                 tick_seconds: float = 30.0, notify: Callable[[str], None] | None = None, precompute: bool = False,
+                 precompute_quiet: float = PRECOMPUTE_QUIET_SECONDS):
         self.service = service
         self.data_dir = Path(data_dir)
         self.state_dir = self.data_dir / STATE_DIR
@@ -133,6 +135,12 @@ class BackgroundRunner:
         self._thread: Thread | None = None
         self._last: dict[str, float] = {}
         self.notify = notify  # Tray: Benachrichtigung bei neuen Belegen
+        self.precompute = precompute  # Stufe 3: nur wenn der Dienst eine Ergebnisablage hat
+        self.precompute_quiet = precompute_quiet
+        self._computed_for: tuple | None = None  # (Stempel, Stichtag) des letzten vollständigen Laufs
+        self._seen: tuple | None = None
+        self._seen_at = 0.0
+        self._precompute_first = True  # der erste Lauf nach dem Start wartet nicht
 
     # Lebenszyklus -------------------------------------------------------------------------------------------------
     def start(self) -> None:
@@ -208,7 +216,23 @@ class BackgroundRunner:
         # Ein ausdrücklich angeforderter Kursabruf läuft auch, wenn der regelmäßige Abruf ausgeschaltet ist.
         if self._due("kurse", settings.price_minutes * 60, "kurse" in requested, settings.prices_enabled):
             done.append(self.run_prices())
+        # Nach Ordnerlauf und Kursabruf, damit deren Änderungen in dieselbe Vorberechnung eingehen.
+        if self.precompute and self._precompute_due():
+            done.append(self.run_precompute())
         return done
+
+    def _precompute_due(self) -> bool:
+        """Neu rechnen, wenn sich Datenstand oder Stichtag geändert haben und seitdem Ruhe ist; direkt nach dem Start
+        ohne Wartezeit (gespeicherte, noch passende Ergebnisse übernimmt der Kern ohne Rechnung)."""
+        current = (with_lock_retry(self.service.get_result_stamp, self._wait), self._today())
+        if current == self._computed_for:
+            return False
+        now = self._clock()
+        if current != self._seen:
+            self._seen, self._seen_at = current, now
+            if not self._precompute_first:
+                return False
+        return self._precompute_first or now - self._seen_at >= self.precompute_quiet
 
     def _due(self, task: str, interval: float, forced: bool = False, enabled: bool = True) -> bool:
         now = self._clock()
@@ -233,6 +257,26 @@ class BackgroundRunner:
         counts = tuple((key, int(result[key])) for key in ("saved", "missing", "rates", "without_rate") if key in result)
         return self._record(BackgroundRun("kurse", started, _now(), "ok",
                                           f"{result.get('saved', 0)} Kurse, {result.get('rates', 0)} Wechselkurse gespeichert.", counts))
+
+    def run_precompute(self) -> BackgroundRun:
+        started, today = _now(), self._today()
+        self._precompute_first = False
+        try:
+            report = with_lock_retry(lambda: self.service.precompute_views(today, self._stop.is_set), self._wait)
+        except Exception as error:
+            return self._record(BackgroundRun("rechnen", started, _now(), "fehler", _error_text(error)))
+        counts = (("gerechnet", report.computed), ("fehlgeschlagen", report.failed))
+        if not report.complete:
+            # Daten änderten sich während der Rechnung: nach der nächsten Ruhezeit neu beginnen.
+            self._seen = None
+            return self._record(BackgroundRun("rechnen", started, _now(), "uebersprungen",
+                                              "Daten haben sich während der Rechnung geändert; neuer Versuch nach kurzer Ruhe.",
+                                              counts))
+        self._computed_for = (with_lock_retry(self.service.get_result_stamp, self._wait), today)
+        message = f"{report.computed} Ansichten aktuell ({report.seconds:.1f} s)."
+        if report.failed:
+            message += f" {report.failed} nicht berechenbar: " + "; ".join(report.messages)
+        return self._record(BackgroundRun("rechnen", started, _now(), "ok", message, counts))
 
     def run_online(self) -> BackgroundRun:
         """Stufe 1: nur Platzhalter. Online-Abgleich läuft nie unbeaufsichtigt (TAN/SCA durch den Nutzer)."""
