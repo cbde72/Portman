@@ -96,6 +96,9 @@ class ComdirectPPPlugin:
         title_pattern = next(p for h, p in TITLES if h == detection.handler_id)
         title = re.search(title_pattern, document.text, re.I | re.S)
         title_evidence = add_evidence("document_type", title)
+        if detection.handler_id in {"wertpapierkauf", "wertpapierverkauf"}:
+            from .comdirect_documents import record_trade_document_date
+            record_trade_document_date(document, add_evidence)
         if detection.handler_id == "finanzreport":
             return self._financial_report(document, detection, evidence, add_evidence, title_evidence)
         if detection.handler_id in {"vorabpauschale", "investment_ausschuettung", "dividende_steuer_inland"}:

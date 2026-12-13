@@ -35,7 +35,10 @@ from portman_v10.application.exporting import BALANCE_FIELDS, TRANSACTION_FIELDS
 from portman_v10.application.recurring import CashOccurrence, detect_recurring
 
 
-class FakeService:
+from .online_banking import OfflineOnlineService
+
+
+class FakeService(OfflineOnlineService):
     """Synthetischer In-Memory-Service zum Entwickeln späterer Oberflächen."""
 
     def __init__(self):

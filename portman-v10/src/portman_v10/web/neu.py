@@ -286,6 +286,7 @@ BACKGROUND_JOB_STATE = {"queued": "wartet", "running": "liest ein", "needs_revie
 NEU_NAV = (
     ("Vermögen", (("neu_dashboard_page", "Dashboard", "pie", True), ("overview_page", "Übersicht", "grid", False),
                   ("neu_institutions_page", "Banken", "briefcase", True),
+                  ("neu_onlineabruf_page", "Onlineabruf", "download", True),
                   ("neu_depot_holdings_page", "Depotbestand", "layers", True),
                   ("neu_analysis_page", "Portfolioanalyse", "pie", True),
                   ("neu_market_cache", "Kurscache", "download", True),

@@ -623,6 +623,21 @@ def test_cost_adjustment_notice_and_storno_carry_no_shares_4_61():
         assert (event.kind, event.security_movements, event.cash_movements) == ("CORPORATE_ACTION_NOTICE", (), ())
 
 
+def test_cost_adjustment_notice_links_existing_date_with_and_without_booking_block():
+    for remove_booking in (False,True):
+        text = ACTION_BONUS.replace("KapitalveränderungBonusaktien","NeuabrechnungmitAnschaffungskosten")
+        if remove_booking:
+            text = text.replace("EinbuchunginDepot1234567001per10.06.2026","")
+        source = document(text,"notice-date")
+        plugin = BaaderPlugin()
+        result = plugin.parse(source,plugin.detect(source)[0])
+        event, = result.events
+        proof, = [e for e in result.evidence if e.evidence_id in event.event_date_evidence_ids]
+        assert proof.field == "event_date" and proof.excerpt == "10.06.2026"
+        assert event.event_date.isoformat() == "2026-06-10"
+        assert not event.security_movements and not event.cash_movements
+
+
 def test_inconsistent_split_quantities_are_rejected_4_61():
     source = document(ACTION_SPLIT.replace("STK 17,50", "STK 17,00"), "split-falsch")
     with pytest.raises(ValueError, match="Verhältnis"):

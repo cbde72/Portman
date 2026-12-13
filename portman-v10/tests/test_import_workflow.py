@@ -2611,7 +2611,7 @@ Referenz: A2HMANUALFIELD"""
         self.assertTrue(preview.documents[0].extraction_preparation_version)
         item = preview.items[0]
         self.assertEqual(item.document_name, "purchase.pdf")
-        self.assertEqual(item.plugin_version, "2.0")
+        self.assertEqual(item.plugin_version, self.workflow.parser.registry.plugin("user.comdirect-ertraege").metadata.version)
         self.assertEqual(item.parser_schema_version, self.workflow.parser.schema_version)
         self.assertEqual(item.parser_package_version, parser_version)
         self.assertEqual(item.parser_api_version, API_VERSION)
@@ -7716,7 +7716,9 @@ in
         # 0.30.0: geschaeftsvorgang_steuer (Steuermitteilung zur Neuabrechnung, Auftrag 4.58).
         # 0.34.0: steuerkorrektur (Steuerkorrektur Vorjahr mit Jahresstand, Auftrag 4.55).
         # 0.38.0: kostenreport_jahr (Ex-post-Kostenausweis, Information, Auftrag 4.68).
-        self.assertEqual(len(handlers), 28)
+        # Parser 0.63.0: Hauptversammlung als Informationsbeleg; neue PARTIAL-Handler zählen hier nicht mit.
+        self.assertEqual(len(handlers), 29)
+        self.assertIn(("user.comdirect-ertraege", "hauptversammlung"), handlers)
         self.assertIn(("user.comdirect-ertraege", "kostenreport_jahr"), handlers)
         self.assertIn(("user.comdirect-ertraege", "steuerkorrektur"), handlers)
         self.assertIn(("user.comdirect-ertraege", "freistellungsauftrag_aenderung"), handlers)

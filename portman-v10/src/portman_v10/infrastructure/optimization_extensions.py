@@ -40,7 +40,7 @@ def tail_allocation(returns, method, cap, beta, *, cvar_limit=.01, current=None,
 
     if len(returns) > 5000:
         raise ValueError("CVaR-Szenariooptimierung ist auf 5000 gemeinsame Tagesrenditen begrenzt. Zeitraum verkürzen.")
-    if method not in ("kelly_cvar", "cvar_turnover", "tracking_cvar", "robust_cvar"):
+    if method not in ("kelly_cvar", "cvar_turnover", "tracking_cvar", "robust_cvar", "return_cvar"):
         raise ValueError("Unbekannte CVaR-Methode")
     if method in ("cvar_turnover", "tracking_cvar") and current is None:
         raise ValueError("Diese Methode benötigt eine vollständig bewertete Ist-Auswahl mit positivem Depotwert.")
@@ -61,6 +61,9 @@ def tail_allocation(returns, method, cap, beta, *, cvar_limit=.01, current=None,
     elif method == "tracking_cvar":
         constraints += [cvar <= cvar_limit]
         objective = cp.quad_form(variable-current, covariance / np.mean(np.diag(covariance)))
+    elif method == "return_cvar":
+        constraints += [cvar <= cvar_limit]
+        objective = -(returns.values.mean(axis=0)*252) @ variable
     else:
         if len(returns) < 60:
             raise ValueError("Robuster CVaR benötigt mindestens 61 gemeinsame Kurstage (60 Tagesrenditen).")
@@ -79,7 +82,7 @@ def tail_allocation(returns, method, cap, beta, *, cvar_limit=.01, current=None,
     if problem.status != cp.OPTIMAL or variable.value is None:
         if method == "robust_cvar":
             raise ValueError("Für die drei CVaR-Zeitfenster wurde keine zulässige Lösung bestätigt. Auswahl und Positionsgrenze prüfen.")
-        raise ValueError("CVaR-Tageslimit und Positionsgrenze sind nicht erfüllbar." if method in ("kelly_cvar", "tracking_cvar") else
+        raise ValueError("CVaR-Tageslimit und Positionsgrenze sind nicht erfüllbar." if method in ("kelly_cvar", "tracking_cvar", "return_cvar") else
                          "Umschichtungsbudget und Positionsgrenze lassen keine zulässige Gewichtung zu.")
     weights = np.asarray(variable.value).ravel()
     if not np.isfinite(weights).all() or (weights < -1e-6).any() or abs(weights.sum()-1) > 1e-5:
@@ -88,7 +91,7 @@ def tail_allocation(returns, method, cap, beta, *, cvar_limit=.01, current=None,
     weights /= weights.sum()
     if (weights > cap+1e-6).any():
         raise ValueError("Die Positionsgrenze wurde nicht eingehalten.")
-    if method in ("kelly_cvar", "tracking_cvar"):
+    if method in ("kelly_cvar", "tracking_cvar", "return_cvar"):
         if method == "kelly_cvar" and (returns.values @ weights <= -1).any():
             raise ValueError("Kein endliches logarithmisches Wachstum berechenbar.")
         if empirical_cvar(returns, weights, beta) > cvar_limit+1e-6:

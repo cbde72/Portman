@@ -28,7 +28,7 @@ class DocumentStorage:
         except ValueError as error:
             raise ApplicationError(ErrorCode.STORAGE_ERROR, "Dokumentablage verweist aus dem konfigurierten Datenverzeichnis heraus") from error
 
-    def add(self, upload: DocumentUpload) -> tuple[Document, bool]:
+    def add(self, upload: DocumentUpload, *, online: bool = False) -> tuple[Document, bool]:
         if len(upload.content) > 50 * 1024 * 1024:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "PDF überschreitet die Uploadgrenze von 50 MiB")
         digest = sha256(upload.content).hexdigest()
@@ -44,7 +44,12 @@ class DocumentStorage:
         except ValueError as error:
             raise ApplicationError(ErrorCode.STORAGE_ERROR, "Interner Dokumentordner liegt außerhalb der Ablage") from error
         csv_document = is_csv_upload(upload.original_name, upload.content)
-        final = shard / f"{digest}.{'csv' if csv_document else 'pdf'}"
+        if online:
+            from .online_import import load_dataset
+            load_dataset(upload.content)
+        suffix = 'bank' if online else 'csv' if csv_document else 'pdf'
+        media_type = 'application/vnd.portman.online+json' if online else 'text/csv' if csv_document else 'application/pdf'
+        final = shard / f"{digest}.{suffix}"
         if final.is_symlink():
             raise ApplicationError(ErrorCode.STORAGE_ERROR, "Interner Dokumentpfad darf kein symbolischer Link sein")
         temporary = self.temporary_dir / f"{uuid4().hex}.tmp"
@@ -61,7 +66,7 @@ class DocumentStorage:
             relative = final.relative_to(self.root).as_posix()
             document, was_duplicate = self.store.register_document(
                 document_id=uuid4().hex, digest=digest, name=_safe_display_name(upload.original_name),
-                relative_path=relative, media_type="text/csv" if csv_document else "application/pdf", imported_at=datetime.now().astimezone().isoformat(),
+                relative_path=relative, media_type=media_type, imported_at=datetime.now().astimezone().isoformat(),
             )
             # Bei gleichzeitigem Upload derselben Bytes bleibt die gemeinsame Zieldatei erhalten.
             return document, was_duplicate

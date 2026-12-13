@@ -29,6 +29,14 @@ def test_turnover_detects_and_parses_dividend_reinvestment_and_buy():
     assert result.events[1].security_movements[0].quantity == Decimal("0.100")
     assert result.depot_snapshots == (), "Umsatzabrechnung enthält nur die betroffene Position, keinen vollständigen Depotbestand"
     assert not validate_parsed_document(result)
+    evidence = {item.evidence_id:item for item in result.evidence}
+    for event in result.events:
+        assert event.event_date_evidence_ids
+        proof = evidence[event.event_date_evidence_ids[0]]
+        assert proof.field == "event_date"
+        assert "Buchungsdatum" in proof.excerpt
+        assert event.event_date.strftime("%d.%m.%Y") in proof.excerpt
+        assert proof.excerpt in next(page.text for page in source.pages if page.number == proof.page_number)
 
 
 def test_advance_tax_certificate_is_per_security_and_keeps_source_evidence():
@@ -341,6 +349,32 @@ def test_konto_flex_statement_without_bookings_yields_account_and_balances():
     assert [(b.balance_type.value, b.amount.value) for b in result.account_balances] == [
         ("opening", Decimal("0.00")), ("closing", Decimal("0.00"))]
     assert not validate_parsed_document(result)
+
+
+def test_konto_flex_iban_groups_and_balance_cents_on_separate_lines():
+    text = KONTO_FLEX.replace("DE00 1234 5678 9012 3456 78", "DE00\n1234\n5678\n9012\n3456\n78")
+    text = text.replace("0,00 EUR", "0\n,00\nEUR")
+    source = PdfDocument("flex-wortlage", "a" * 64, (PdfPage(1, text),), "irrelevant_1999.pdf")
+    plugin = FnzFinvestoPlugin()
+    detection, = plugin.detect(source)
+    result = plugin.parse(source, detection)
+    assert result.accounts[0].iban.value == "DE00123456789012345678"
+    assert not result.events
+    assert result.account_sections[0].closing_date.value == date(2024,9,20)
+    assert [balance.amount.value for balance in result.account_balances] == [Decimal("0"), Decimal("0")]
+    assert not validate_parsed_document(result)
+    by_id = {item.evidence_id:item for item in result.evidence}
+    iban_evidence = by_id[result.accounts[0].iban.evidence_ids[0]]
+    assert "DE00\n1234" in iban_evidence.excerpt
+    assert iban_evidence.page_number == 1
+
+
+def test_konto_flex_does_not_accept_short_or_overlong_iban():
+    plugin = FnzFinvestoPlugin()
+    for iban in ("DE00 1234 5678 9012 3456 7", "DE00 1234 5678 9012 3456 789", "DE00 1234 5678 9012 3456 78\n9"):
+        text = KONTO_FLEX.replace("DE00 1234 5678 9012 3456 78",iban)
+        source = PdfDocument("flex-falsch", "a" * 64, (PdfPage(1,text),))
+        assert not plugin.detect(source)
 
 
 def test_konto_flex_statement_parses_booked_transfer_with_dates_and_evidence():

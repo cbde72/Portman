@@ -1,5 +1,90 @@
 # Parserauftrag – Bearbeitungsstand
 
+## Deka D7: Kirchensteuer der Steuerbescheinigung (13.12.2026)
+
+- Deka-Plugin 1.6: `church_tax` („Kirchensteuer zur Kapitalertragsteuer“, KAP Zeile 39) wird gelesen, wenn Bezeichnung,
+  Betrag und „KAP: Zeile n“ in einer Zeile oder unmittelbar untereinander stehen (Lage aller Bescheinigungen ab 2016).
+  Leerzeile oder fremder Text dazwischen → unbekannt. Andere Bezeichnungen bleiben einzeilig. Spaltenlage 2013/14
+  unverändert ohne Werte.
+- Prüfung: Suite 820 bestanden (neuer Test zur Dreizeilenlage). Echte Belege lesend: 9 Bescheinigungen/Jahresberichte,
+  14 Jahressummen 2016–2025 mit Kirchensteuer.
+
+## Deka D5: Ertragsabrechnung im Depot-Tagesauszug (13.12.2026)
+
+- Neuer Handler `ertragsabrechnung` (Deka-Plugin 1.5, 115 Handler, API/Schema unverändert). Erkennung: Deka,
+  „Depot-Tagesauszug“ und Blocktitel „ERTRAGSAUSSCHÜTTUNG“ (bis 2015 ohne, ab 2016 mit „/ KAUF AUS ERTRAG“); vor den
+  Informationshandlern. Je Block: `DIVIDEND` mit Bruttoausschüttung (EXPECTED) und Steuerereignis (`gross_income`,
+  `actually_withheld_tax`; bei gedruckter Zeile „- Verrechnete Steuern“ zusätzlich `TOTAL_WITHHOLDING`, Aufteilung
+  KapESt/Soli/KiSt nicht gedruckt) und `REINVESTMENT` mit Wiederanlagebetrag, Stückzugang und Handel (Kurs,
+  Auftragsnummer). Vorgangskennung wie im Quartalsbericht (Depot, Unterdepot, Fonds, Abrechnungstag,
+  Wiederanlagebetrag, Stück). Prüfungen: Ausschüttung − Steuern = Wiederanlage, Bestand alt + Umsatz = Bestand neu,
+  sonst Abbruch. Kein Steuerjahr am Steuerereignis (je Unterdepot ein Ereignis desselben Fonds; das Jahr folgt dem
+  Abrechnungstag), sonst `DUPLICATE_TAX_EVENT`.
+- Grenze: Zwei Unterdepots mit gleichem Bruttobetrag am selben Tag meldet die allgemeine Validierung als mögliche
+  Dublette (kein unterscheidender Text); in den echten Belegen nicht aufgetreten.
+- Prüfung: vier synthetische Tests (beide Textlagen, Steuer, Summenprüfung, gleiche Kennung wie Bericht); Suite 819
+  bestanden, Ruff F sauber. Echte Belege lesend: 14 Tagesauszüge 2014–2026, alle erkannt und ohne Validierungsbefund;
+  9 Blöcke mit verrechneten Steuern; alle Vorgänge außer Februar 2015 haben dieselbe Kennung wie im Jahresbericht.
+
+## Deka D4: Steuerbescheinigung im Jahresdepotauszug-Anschreiben (13.12.2026)
+
+- Seit dem Jahresdepotauszug 2025 liegt die Deka-Jahressteuerbescheinigung im Anschreiben „Jahresdepotauszug
+  <Jahr> und Allgemeine Geschäftsbedingungen“ (Bescheinigung, Hinweise, AGB in einer PDF). Die Depotnummer steht
+  dort nur im Betreff „Mitteilung zu Ihrem DekaBank Depot“; bisher wurde der Beleg deshalb nur als Kundeninformation
+  erkannt. `CERTIFICATE_DEPOT` akzeptiert jetzt beide Formen; Auswertung unverändert wie D1/D2 (nur Zeilen
+  „Bezeichnung Betrag KAP: Zeile n“, Steuerjahr aus der Bescheinigung). Deka-Plugin 1.4, Paket weiterhin 0.63.0,
+  API/Schema unverändert.
+- Prüfung: `test_certificate_in_annual_statement_letter_with_terms_deka_d4` (synthetisch, ohne Korrektur rot);
+  Parsersuite 815 bestanden, Ruff F sauber. Echte Deka-Belege lesend: 61 PDFs, nur das Anschreiben 2025 wechselt
+  von `kundeninformation` zu `steuerbescheinigung` (Steuerjahr 2025, fünf Werte, keine Hinweise); alle übrigen
+  unverändert.
+
+## Offene Dokumentklassen und comdirect-Ausführungsbestätigung (13.12.2026)
+
+- Implementiert: 25 neue Informationshandler, Renault-Umsatzübersicht aktiviert;
+  114 Handler insgesamt (91 IMPLEMENTED, 20 PARTIAL, drei METADATA_ONLY).
+  comdirect-Ausführungsbestätigung und Fondsfusion sind PARTIAL ohne Geld- oder
+  Stückbewegungen. Gedrucktes Briefjahr und deutsche Langdaten behalten ihre
+  Fundstellen; fehlende Tage werden nicht erfunden.
+- Automatisch geprüft: 813 Parser-Tests, Ruff F bestanden. Im V10-Sortierer
+  23 Tests bestanden, ein Windows-Symlinktest mangels Berechtigung übersprungen.
+  Die drei ausdrücklich benannten comdirect-Originale nur gelesen: Fondsfusion
+  zweimal 2020, Ausführungsbestätigung 2017.
+- Lesende Korpussichtung: Ausgangslauf 1.805 PDFs, davon 1.610 vollständig,
+  159 ohne Typ, sechs ohne Jahr und 30 Lesefehler. Die schnelle separate
+  PDFium-Sichtung fand 189 ohne Typ, darunter zwölf ohne Textebene. Diese beiden
+  Verfahren sind nicht dieselbe Qualitätsprüfung. Nachprüfung dieser 189:
+  100 vollständig, 17 Typ erkannt mit unvollständiger Zuordnung, 15 ohne Typ;
+  57 Quellpfade waren inzwischen nicht mehr vorhanden. Keine globale
+  Verbesserungsquote aus diesem veränderten Dateibestand ableiten.
+- Nutzerprüfung offen: Sortierer neu starten, Vorschau erstellen, die neuen
+  Typen und Zieljahre prüfen. Unveröffentlichter lokaler Arbeitsstand 0.63.0;
+  kein neuer Release oder Commit. Keine Originaldateien durch diese Prüfung
+  verändert, verschoben oder gelöscht.
+
+## Vier weitere erkannte Belege mit fehlendem Jahr (13.12.2026)
+
+Baader-Kapitalmaßnahmenhinweis erhält Datumsreferenz zum bestehenden Ereignistag. Bei jahresübergreifenden Informationsberichten bleiben Zeitraum und einzelner Endstichtag getrennt; dadurch kein falscher Dokumentjahreskonflikt. comdirect-Handelsbelege einschließlich PP-Variante erhalten eine eindeutige explizite Datum-Fundstelle; Handelstag und Valuta bleiben unverändert. Einfaches älteres Kosten-Kopfdatum ohne Uhrzeit wird nur mit übereinstimmendem datierten Seitenfuß akzeptiert. Vier benannte Originale ausschließlich lesend geprüft: Kapitalmaßnahme 2025, Zinsabschluss 2026, Buchungsanzeige 2020, Kosteninformation 2018. Gesamte Suite 749 Tests und Ruff F bestanden. Pluginversionen Baader 2.5, comdirect 2.3, PP pp-c08d5053.1; Paket weiterhin lokaler unveröffentlichter 0.63.0-Arbeitsstand.
+
+## Folgeprüfung ING und FNZ-Depotbestand (13.12.2026)
+
+FNZ-Plugin 2.8 erkennt gedruckte Depotbestandsübersichten mit ausdrücklichem Datum/Uhrzeitkopf. Typ und Berichtsdatum mit Originalfundstelle, PARTIAL ohne Bestandswerte oder Snapshot. Kursdatum einzelner Positionen ist kein Ersatz. Erneut benannte ING-Orderlöschung in frischem V10-Prozess bereits korrekt mit Jahr 2025 erkannt; keine neue ING-Codeänderung erforderlich. Beide Originale nur gelesen und nachgeprüft, FNZ jetzt mit Jahr 2026. Registry 89 Handler: 75 IMPLEMENTED, zehn PARTIAL, vier METADATA_ONLY. Synthetische Fälle für Kopfdatum neben abweichendem Kursdatum, falsche Bank, fehlenden Zeitstempel und ungültige Uhrzeit. Details/Prüfzahlen in V10 TASKS.
+
+## Dokument-Sortierer: Parser-Erweiterung 0.63.0 (12.12.2026)
+
+Aktuellster Folgeauftrag: Renault-Steuerbescheinigung, ING-Bargeld-Aktivierung, ING-Entgeltaufstellung, ING-Orderlöschung, Deka-Vertragsbedingungen und pbb-Dokumentdatum ergänzt. Renault-/ING-Entgeltbeträge bleiben ausdrücklich nicht ausgewertet. Textvorbereitung 7.3.4 korrigiert die pauschale Vererbung jeder Seitendiagnose auf jede Textzeile; lokale Beschädigungen und betroffene Glyphen bleiben markiert, die Seitenwarnung bleibt erhalten. Damit sind die benannten Renault-Auszüge mit sauberer Datumszeile jetzt automatisch zugeordnet. 88 Handler, gesamte Suite 738 Tests bestanden, Ruff F bestanden. Deka-Deckblätter ohne Datum liefern keinen erfundenen Jahreswert. Pluginversionen ING 2.3, Deka 1.3, Renault 2.2, pbb 1.2. Zusätzliche PDF-Leerzeichen im pbb-Kopfdatum werden mit unveränderter Kalenderprüfung gelesen; unsichere Anhänge verhindern keinen sauberen Datumsnachweis auf der ersten Seite.
+
+Weiterer Folgeauftrag: Wertpapier-Avise als Baader-Übernahme-/Abfindungsangebote, comdirect-Verwahrentgelt Xetra Gold und Deka-AGB-/Preisinformationen zuordnen. Belegte Kopf-/Wirksamkeitsdaten, keine aus Fristen oder Dateinamen erfundenen Dokumentdaten. comdirect-Titelvariante „Ordentliche Hauptversammlung“ und Verknüpfung des Thesaurierungs-Vorgangstags mit Zuflussbeleg ergänzt. Pluginversionen comdirect 2.2, Baader 2.4, Deka 1.2. 84 Handler, gesamte Suite 721 Tests bestanden, Ruff F bestanden. Drei benannte Krypto-PDFs unabhängig mit pypdf/PDFium ohne Textbefund: aktuell manuelle Zuordnung beziehungsweise spätere OCR nötig; keine Erkennung aus dem Namen behauptet.
+
+Letzter Folgeauftrag: fünf zusätzliche Titelvarianten für FNZ/ING/Baader, Zuordnung und benanntes Datum/Zeitraum; vier davon PARTIAL mit explizitem Hinweis auf fehlende Betrags-/Buchungsauswertung. ING-Hauptversammlungsmitteilung als reine Information. Pluginversionen: FNZ 2.7, ING 2.2, Baader 2.3. 81 Handler; Gesamtsuite 714 Tests bestanden, Ruff F bestanden. Neun weitere Originale ausschließlich lesend geprüft: acht vollständig zugeordnet, Renault weiterhin mit unsicherer Datumsfundstelle manuell zu prüfen. Der Sortierer kann zusätzlich den explizit verknüpften Jahresstand eines TaxEvent als Jahresnachweis verwenden, sofern Steuerjahr und zuverlässiger Beleg übereinstimmen. Keine Änderung von Finanzbeträgen oder Stornowirkung.
+
+Ergänzung nach weiteren Nutzerbelegen: comdirect-Kosteninformationen erhalten das belegte Ausstellungsdatum aus dem Datum-/Uhrzeitkopf mit Kontrolle vorhandener Seitenfußdaten. Finanzreport-Plugin 3.2 liefert die fehlende report_date-Evidence auch ohne Depot-Snapshot; die bestehende Auswahl des Berichtsstichtags bleibt erhalten. Acht weitere Originalbelege nur gelesen, alle vollständig zugeordnet. Abschließende Parser-Gesamtsuite: 698 Tests bestanden; Ruff F bestanden. Tests prüfen unter anderem ungültige Datums-/Uhrzeitangaben, widersprüchliche Seitenfußdaten, beliebige fachfremde Datumszeilen und Reportdatum ohne Depot-Snapshot. Nutzerprüfung weiterhin offen.
+
+- Umgesetzt: comdirect-Hauptversammlungseinladung als Information mit Veranstaltungstermin, comdirect-Jahressteuerbescheinigung mit separatem Dokumentdatum/Steuerjahr, FNZ-Konto-flex mit zeilenweise getrennten IBAN-/Saldoangaben sowie semantischer Buchungsdatumsbeleg der FNZ-Umsatzabrechnung. Schema bleibt 1.29.0, Pluginversionen comdirect 2.1 und FNZ 2.6. Steuerbescheinigung ist PARTIAL: keine Jahressummen und Steuerbeträge; entsprechender Hinweis wird geliefert. Keine erfundenen Geld-/Stückbewegungen.
+- Automatisch geprüft: gesamte Paket-Suite 691 Tests bestanden, Ruff F über die betroffenen Python-Dateien bestanden. Synthetische Tests prüfen Dokumenttypen, Kalender-/Dokumentdatum, abweichende Jahre, widersprüchliche Angaben, falsche Bank/irrelevante Titelwörter, ungültige Daten, mehrzeilige IBAN/Salden und verkürzte/überlange IBAN. Lokale veraltete Egg-Metadaten vor der erfolgreichen Gesamtsuite neu erzeugt; erste Installationsprobe am gesperrten Temp-Pfad anschließend mit einem Arbeitsverzeichnis als Temp korrigiert.
+- Originalprüfung: sechs ausdrücklich benannte Dokumente nur gelesen; Zuordnungen in V10 TASKS dokumentiert. Keine Kontodaten, Belegtexte oder echten Dateinamen in Tests/Berichte übernommen. Keine Originale kopiert, verschoben oder gelöscht.
+- Nutzung: Paket lokal editable in der V10-Umgebung installiert. V10-Git-Release-Pin unverändert, da dieser Arbeitsstand noch nicht veröffentlicht ist. Nutzerprüfung offen: Sortierer neu starten, Vorschau erstellen und Zuordnung kontrollieren. Für die Steuerbescheinigung bleibt eine Erweiterung um Jahressummen ein eigener fachlicher Schritt.
+
 Abgleich mit `PortmanV10/portman-v10/docs/Parserauftrag.md` vom 9. November 2026.
 Die Parserimplementierung liegt in `PortmanParserLab`; V10-Pin, Allowlist,
 Importregeln und Weboberfläche sind nicht geändert.

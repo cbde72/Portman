@@ -5,6 +5,63 @@ contains immutable DTOs, deterministic plugin selection, evidence tracking and
 bank-independent financial validation. It has no dependency on Portman V09,
 PDF Lab, GUI frameworks or persistence code.
 
+## Version 0.63.0
+
+Neue comdirect-Zuordnungen für Hauptversammlungseinladungen und Jahressteuerbescheinigungen.
+Einladungstermine sind `MEETING_INFORMATION` ohne Geld- oder Stückbewegung; sie sind
+kein nachgewiesenes Ausstellungsdatum. Bei Steuerbescheinigungen bleiben Dokumentdatum
+und Steuerjahr getrennt. Dieser Handler ist `PARTIAL`: Er ordnet den Beleg zu,
+liest aber noch keine Jahressummen oder Steuerbeträge und meldet das ausdrücklich.
+Unterschiedliche Datums-/Steuerjahresangaben bleiben unbekannt und erhalten einen Hinweis.
+
+FNZ-Konto-flex-Auszüge unterstützen zeilenweise getrennte IBAN-Gruppen und getrennte
+Euro-/Centteile der Salden. Originalfundstellen und Saldenabgleich bleiben erhalten.
+Umsatzabrechnungen liefern außerdem eine eigene semantische Buchungsdatumsfundstelle
+für die bereits gelesenen Vorgänge; Beträge und Buchungswirkung bleiben unverändert.
+comdirect-Kosteninformationen liefern das Ausstellungsdatum aus dem expliziten
+Datum-/Uhrzeitkopf, sofern vorhandene Seitenfußdaten damit übereinstimmen.
+Finanzreports liefern ihren Berichtsdatum-Beleg auch ohne Depot-Snapshot.
+Zusätzlich werden FNZ-Kosteninformationen (Ex-post aggregiert), FNZ-Erträgnisaufstellungen,
+ING-Verlustverrechnungs-Zusatzbelege und Baader-Rechnungsabschlüsse als Informationsbelege
+mit Datum beziehungsweise Zeitraum erkannt (`PARTIAL`, noch keine Betragsauswertung).
+ING-Hauptversammlungsmitteilungen liefern den Veranstaltungstermin ohne Buchungswirkung.
+Weitere Informationsbelege: Baader-Übernahme-/Abfindungsangebote (Wertpapier-Avise)
+und comdirect-Verwahrentgelt Xetra Gold (`PARTIAL`, keine Auswertung der Beträge),
+sowie Deka-AGB-/Preisinformationen mit ausdrücklich belegtem Wirksamkeitsdatum.
+comdirect-Hauptversammlungseinladungen unterstützen auch den Titel „Ordentliche
+Hauptversammlung“; Record Date und Anmeldefrist bleiben vom Veranstaltungstermin getrennt.
+Ertragsthesaurierungen verknüpfen ihren Vorgangstag explizit mit der Zuflussfundstelle.
+Renault-Jahressteuerbescheinigungen liefern zusätzlich Dokumentdatum und getrenntes
+Steuerjahr (`PARTIAL`, keine Beträge). Neue ING-Typen: Aktivierung ING Bargeld,
+Order-Löschungsmitteilung und Entgeltaufstellung (`PARTIAL` für die Beträge).
+Deka-Vertragsbedingungen ohne gedrucktes Datum bleiben beim Jahr offen. pbb-
+Einlagensicherungsanschreiben liefern ihr belegtes Ausstellungsdatum.
+
+Textvorbereitung 7.3.4 bewertet einzelne Textzeilen anhand ihrer eigenen Fehler.
+Seitenweite Warnungen bleiben erhalten; wiederholte Glyphen werden weiterhin an
+betroffenen Zeilen markiert. Saubere Datumszeilen erben keine fremden Glyphenwarnungen.
+FNZ-Depotbestandsübersichten mit datiertem Uhrzeitkopf werden ebenfalls zugeordnet
+(`PARTIAL`: Datum und Typ, noch keine Bestandswerte). Der Kopfstichtag wird vom
+Kursdatum einzelner Wertpapiere getrennt.
+115 Handler: 92 `IMPLEMENTED`, 20 `PARTIAL`, drei `METADATA_ONLY` (D5: + Deka-Ertragsabrechnung im Depot-Tagesauszug). Schema 1.29.0 unverändert.
+
+Weitere Informationsbelegklassen (13.12.2026): comdirect-Fondsfusion und
+Ausführungsbestätigung, Bank-of-Scotland-Zins-/Kundeninformationen und
+Festgelderöffnung/-schließung, Baader-Zins-/Service-/Kapitalmaßnahmenhinweise,
+ING-Orderbestätigungen, Deka-Depot-Tagesauszüge und Kundeninformationen,
+FNZ-Depotinformationen/-Fondsmitteilungen, pbb-Festgeldbestätigungen und Renault-
+Umsatzübersichten. Die neuen finanziellen Belegklassen sind `PARTIAL`: nur
+Klassifikation und belegtes Datum, ohne Beträge, Bestände oder Buchungen.
+Gedruckte Briefmonate liefern `document_year` mit Fundstelle; ein unbekannter Tag
+wird nicht ergänzt. Bestätigung einer Orderanlage ist keine ausgeführte Order.
+
+Weitere Datumsnachweise: Baader-Anschaffungskostenhinweise verknüpfen ihren vorhandenen
+Vorgangstag mit einer Fundstelle. Bei Informationsberichten bleiben vollständiger Zeitraum
+und einzelnes Berichtsende getrennte Belegrollen, auch über Jahresgrenzen. comdirect-
+Handelsbelege belegen ein eindeutiges beschriftetes Dokumentdatum unabhängig von Geschäftstag
+und Valuta (einschließlich PP-Variante). Ältere Kosteninformationen ohne Uhrzeitkopf brauchen
+einen übereinstimmenden datierten Seitenfuß als Bestätigung des einfachen Kopfdatums.
+
 ## Version 0.15.0
 
 Version `0.15.0` (order 4.34) makes FNZ/finvesto turnover statements bookable for consumers. Every turnover carries its

@@ -38,6 +38,8 @@ def test_accumulation_notice_is_information_without_movements():
     assert event.cash_movements == () and event.security_movements == ()
     assert (event.security_isin, event.security_wkn) == ("DE000A0D8QZ7", "A0D8QZ")
     assert event.event_date.isoformat() == "2017-12-31"
+    proof = next(item for item in result.evidence if item.evidence_id in event.event_date_evidence_ids)
+    assert proof.field == "accrual_date" and proof.excerpt == "Zufluß: 31.12.2017"
     assert result.attributes["accumulation_per_unit"] == "0,1234567"
     assert result.attributes["quantity"] == "58,958"
     assert result.attributes["tax_notice_reference"] == "12ID3DXRJ4A567I8"

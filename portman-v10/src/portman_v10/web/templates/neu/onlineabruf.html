@@ -1,0 +1,221 @@
+{% extends "neu/base.html" %}
+{% block title %}Onlineabruf{% endblock %}
+{% block content %}
+<section class="page-section" id="onlineabruf" data-status-url="{{ url_for('neu_onlineabruf_status') }}"
+         data-tan-url="{{ url_for('neu_onlineabruf_tan') }}" data-cancel-url="{{ url_for('neu_onlineabruf_cancel') }}"
+         data-credentials-url="{{ url_for('neu_onlineabruf_reveal_credentials') }}"
+         data-credential-status='{{ credential_status|tojson }}'>
+  <header class="toolbar"><h1 class="page-title">Onlineabruf</h1></header>
+  <div class="card" id="online-progress" aria-live="polite">
+    <h2>Abrufstatus <small id="online-state">{{ initial_status.state if initial_status else "Bereit" }}</small></h2>
+    <p id="online-progress-text">{{ initial_status.progress if initial_status else "Noch kein Abruf gestartet. Starte unten eine Abfrage; Status und Ergebnisse erscheinen hier." }}</p>
+    <form method="post" action="{{ url_for('neu_onlineabruf_cancel') }}" id="online-cancel-form"{% if not initial_status or initial_status.state != 'running' %} hidden{% endif %}>
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><button class="btn" type="submit">Abruf abbrechen</button>
+    </form>
+    <form method="post" action="{{ url_for('neu_onlineabruf_tan') }}" id="online-tan-form"{% if not initial_status or not initial_status.challenge %} hidden{% endif %}>
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><p id="online-tan-message">{{ initial_status.challenge if initial_status else "" }}</p>
+      <label for="online-tan">TAN</label><input id="online-tan" name="tan" inputmode="numeric" autocomplete="one-time-code" required>
+      <button class="btn btn-primary" type="submit">TAN senden</button>
+    </form>
+    <p id="online-error" class="notice notice-error" role="alert"{% if not initial_status or not initial_status.error %} hidden{% endif %}>{{ initial_status.error if initial_status else "" }}</p>
+  </div>
+  <div class="card">
+    <p>Kontostände, Umsätze und Depotpositionen direkt bei der Bank abfragen. Erst „Importvorschau erstellen“ legt die ausgewählten Quellen ab. Die endgültige Übernahme und Rücknahme erfolgen über die gewohnte Importkontrolle. PDF-Belege sind führend; Online-Umsätze überschreiben keine PDF-Buchungen.</p>
+    <p><small>Zugangsdaten können im Windows-Anmeldeinformationsspeicher für dein Windows-Benutzerkonto gespeichert werden. Windows verschlüsselt sie dort; Portman legt sie nicht in der Datenbank, in Konfigurationsdateien oder im Abrufprotokoll ab. TANs werden nie gespeichert. Für eine TAN-Freigabe bleibt der Abruf höchstens drei Minuten offen.</small></p>
+    {% if error %}<p class="notice notice-error" role="alert">{{ error }}</p>{% endif %}
+    {% if credentials_deleted %}<p class="notice notice-ok" role="status">Gespeicherte Zugangsdaten wurden aus Windows entfernt.</p>{% endif %}
+    {% if credential_error %}<p class="notice notice-error" role="alert">{{ credential_error }}</p>{% endif %}
+    {% if not credential_store_available %}<p class="notice" role="note">Dauerhaftes Speichern ist nur unter Windows verfügbar. Du kannst Zugangsdaten weiterhin für einen einzelnen Abruf eingeben.</p>{% endif %}
+    <form method="post" action="{{ url_for('neu_onlineabruf_start') }}" autocomplete="off" class="form-grid" id="onlineabruf-form">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <label for="online-provider">Bank</label>
+      <select id="online-provider" name="provider" required>
+        <option value="ing">ING</option><option value="baader">Baader / finanzen.net ZERO</option><option value="comdirect">comdirect</option><option value="renault">Renault Bank direkt</option><option value="all">Alle gespeicherten Banken synchronisieren</option>
+      </select>
+      <div class="form-help online-credential-controls"><span id="online-credential-hint" role="status"></span> <button type="button" class="btn" id="online-show-credentials" hidden>Gespeicherte Zugangsdaten anzeigen</button><span id="online-credential-message" role="status" aria-live="polite"></span></div>
+      <div class="online-fints-fields">
+        <label for="online-user">FinTS: Benutzername / Zugangsnummer</label><input id="online-user" name="fints_username" autocomplete="off">
+        <label for="online-pin">FinTS: PIN / Passwort</label><input id="online-pin" type="password" name="fints_pin" autocomplete="off">
+        <label for="online-product">FinTS-Produkt-ID</label><input id="online-product" name="product_id" autocomplete="off" placeholder="Registrierte Produkt-ID">
+      </div>
+      <div class="online-comdirect-fields">
+        <label for="online-cd-user">comdirect: Zugangsnummer</label><input id="online-cd-user" name="comdirect_username" autocomplete="off">
+        <label for="online-cd-pin">comdirect: Online-Banking-PIN</label><input id="online-cd-pin" type="password" name="comdirect_pin" autocomplete="off">
+        <label for="online-client-id">comdirect: API Client-ID</label><input id="online-client-id" name="client_id" autocomplete="off">
+        <label for="online-client-secret">comdirect: API Client-Secret</label><input id="online-client-secret" type="password" name="client_secret" autocomplete="off">
+        <p class="form-help"><a href="https://www.comdirect.de/cms/kontakt-zugaenge-api.html" target="_blank" rel="noopener noreferrer">comdirect REST-API einrichten ↗</a></p>
+      </div>
+      <label for="online-from">Umsätze ab</label><input id="online-from" type="date" name="history_start" value="{{ month_start }}">
+      <label for="online-to">Umsätze bis</label><input id="online-to" type="date" name="history_end" value="{{ today }}">
+      <p class="form-help">Ohne Startdatum werden Kontostände und Depotpositionen abgefragt, aber keine Umsatzhistorie.</p>
+      <label class="form-check"><input type="checkbox" name="fetch_documents" value="1"> Verfügbare ING-PDF-Kontoauszüge abrufen (kein vollständiger Postfachabruf)</label>
+      {% if credential_store_available %}<label class="form-check"><input type="checkbox" name="remember_credentials" value="1" checked> Zugangsdaten im Windows-Anmeldeinformationsspeicher speichern bzw. aktualisieren</label>{% endif %}
+      <div class="form-actions"><button class="btn btn-primary" type="submit"{% if initial_status and initial_status.state == 'running' %} disabled{% endif %}>Online abfragen</button></div>
+    </form>
+    {% if credential_store_available %}
+    <details><summary>Vorhandene Bankzugänge übernehmen</summary><p>Die Übernahme liest ausschließlich Windows-Zugangsdaten. Vorhandene Zugänge dieses V10-Profils bleiben erhalten. Für V09 das dort verwendete Banking-Verzeichnis angeben.</p><form method="post" action="{{ url_for('neu_onlineabruf_migrate_credentials') }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><label for="legacy-directory">V09-Banking-Verzeichnis</label><input id="legacy-directory" name="legacy_directory"><button class="btn" name="legacy_source" value="v09" type="submit">V09-Zugänge übernehmen</button><button class="btn" name="legacy_source" value="v10" type="submit">Bisherige V10-Zugänge diesem Profil zuordnen</button></form></details>
+    <form method="post" action="{{ url_for('neu_onlineabruf_delete_credentials') }}" class="form-actions" autocomplete="off">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <label for="credential-delete-provider">Gespeicherten Zugang löschen</label>
+      <select id="credential-delete-provider" name="credential_provider"><option value="ing">ING</option><option value="baader">Baader / ZERO</option><option value="comdirect">comdirect</option><option value="renault">Renault Bank direkt</option></select>
+      <button class="btn" type="submit">Aus Windows entfernen</button>
+    </form>
+    {% endif %}
+  </div>
+  <div id="online-results">
+    <p id="online-no-results" class="notice">Noch keine Ergebnisse. Nach dem Abruf werden Konten, Depotpositionen und Buchungen hier angezeigt.</p>
+    <div id="online-results-content" hidden>
+    <div class="card"><h2>Konten und Depots <small id="online-account-count"></small></h2><div class="table-scroll"><table><thead><tr><th>Konto / Depot</th><th>Art</th><th>Stand</th><th>Datum</th><th>Positionen</th></tr></thead><tbody id="online-accounts"></tbody></table></div><p id="online-accounts-empty" hidden>Die Bank hat keine Konten oder Depots geliefert.</p></div>
+    <div class="card"><h2>Depotpositionen <small id="online-position-count"></small></h2><div class="table-scroll"><table><thead><tr><th>Depot</th><th>Wertpapier</th><th>ISIN</th><th>Stück</th><th>Kurswert</th></tr></thead><tbody id="online-positions"></tbody></table></div><p id="online-positions-empty" hidden>Die Bank hat keine Depotpositionen geliefert.</p></div>
+    <div class="card"><h2>Umsätze <small id="online-transaction-count"></small></h2><label for="online-search">Buchungen durchsuchen</label><input id="online-search" type="search" placeholder="Konto, Empfänger, Text oder Betrag"><div class="table-scroll"><table><thead><tr><th>Buchungstag</th><th>Konto</th><th>Empfänger / Zahler</th><th>Buchungstext</th><th>Betrag</th></tr></thead><tbody id="online-transactions"></tbody></table></div><p id="online-transactions-empty" class="notice" hidden>Keine Buchungen für diese Auswahl gefunden.</p><div class="form-actions"><button class="btn" id="online-prev" type="button">Zurück</button><span id="online-page"></span><button class="btn" id="online-next" type="button">Weiter</button></div></div>
+    <div class="card"><h2>PDF-Kontoauszüge</h2><ul id="online-documents"></ul></div>
+    <div class="card"><h2>Quellen einem V10-Konto zuordnen</h2><p>Für neue Konten zuerst die Kontenpflege verwenden. Nicht zugeordnete Quellen werden übersprungen. Salden werden nur als Vergleichsinformation gespeichert, ohne Korrekturbuchung.</p><form method="post" action="{{ url_for('neu_onlineabruf_import') }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><div id="online-assignments" class="form-grid"></div><label><input type="checkbox" name="include_documents" value="1"> Abgerufene PDFs ebenfalls in die Importvorschau aufnehmen</label><div class="form-actions"><button class="btn btn-primary" type="submit">Importvorschau erstellen</button></div></form></div>
+    <div class="card"><h2>Hinweise</h2><ul id="online-warnings"></ul><ul id="online-errors" class="notice-error"></ul></div>
+    </div>
+  </div>
+</section>
+<script nonce="{{ csp_nonce() }}">
+(() => {
+  const root = document.getElementById('onlineabruf');
+  const provider = document.getElementById('online-provider');
+  const fints = root.querySelector('.online-fints-fields');
+  const direct = root.querySelector('.online-comdirect-fields');
+  const saved = JSON.parse(root.dataset.credentialStatus || '{}');
+  const credentialHint = document.getElementById('online-credential-hint');
+  const revealButton = document.getElementById('online-show-credentials');
+  const credentialMessage = document.getElementById('online-credential-message');
+  let revealedFieldIds = [];
+  const hideSavedCredentials = () => {
+    for (const id of revealedFieldIds) document.getElementById(id).value = '';
+    for (const id of ['online-pin','online-cd-pin']) document.getElementById(id).type = 'password';
+    document.getElementById('online-client-secret').type = 'password';
+    revealedFieldIds = [];
+    revealButton.textContent = 'Gespeicherte Zugangsdaten anzeigen';
+    credentialMessage.textContent = '';
+  };
+  const updateCredentialHint = () => {
+    const stored = Boolean(saved[provider.value]);
+    if (provider.value === 'all') { credentialHint.textContent = 'Gespeicherte Bankzugänge dieses Profils werden nacheinander abgefragt. TAN-Freigaben erscheinen oben.'; revealButton.hidden = true; return; }
+    credentialHint.textContent = stored
+      ? 'Für diese Bank sind Zugangsdaten in Windows gespeichert. Leere Felder verwenden sie automatisch; eingegebene Felder gelten für diesen Abruf.'
+      : 'Für diese Bank sind noch keine Zugangsdaten gespeichert.';
+    revealButton.hidden = !stored;
+  };
+  const switchFields = () => {
+    hideSavedCredentials();
+    const isDirect = provider.value === 'comdirect', all = provider.value === 'all'; direct.hidden = !isDirect; fints.hidden = isDirect || all;
+    for (const input of direct.querySelectorAll('input')) input.disabled = !isDirect;
+    for (const input of fints.querySelectorAll('input')) input.disabled = isDirect || all;
+  };
+  provider.addEventListener('change', () => { switchFields(); updateCredentialHint(); }); switchFields(); updateCredentialHint();
+  const state = {{ initial_status|tojson }};
+  const statusBox = document.getElementById('online-progress');
+  const text = document.getElementById('online-progress-text');
+  const stateLabel = document.getElementById('online-state');
+  const tanForm = document.getElementById('online-tan-form');
+  const cancelForm = document.getElementById('online-cancel-form');
+  const errorBox = document.getElementById('online-error');
+  const resultBox = document.getElementById('online-results');
+  const csrf = document.querySelector('#onlineabruf-form [name="_csrf_token"]').value;
+  const onlineForm = document.getElementById('onlineabruf-form');
+  const startButton = onlineForm.querySelector('button[type="submit"]');
+  const targets = {{ target_accounts|tojson }};
+  let pageNumber = 1, totalPages = 1, sourceKeys = '';
+  const fetchPage = async () => {
+    const url = new URL(root.dataset.statusUrl,window.location.href);
+    url.searchParams.set('page',pageNumber); url.searchParams.set('q',document.getElementById('online-search').value);
+    const response = await fetch(url,{credentials:'same-origin',cache:'no-store'});
+    update(await response.json());
+  };
+  document.getElementById('online-prev').addEventListener('click',() => { if (pageNumber > 1) { pageNumber--; fetchPage(); } });
+  document.getElementById('online-next').addEventListener('click',() => { if (pageNumber < totalPages) { pageNumber++; fetchPage(); } });
+  let searchTimer;
+  document.getElementById('online-search').addEventListener('input',() => { clearTimeout(searchTimer); searchTimer=setTimeout(() => {pageNumber=1;fetchPage();},250); });
+  revealButton.addEventListener('click', async () => {
+    if (revealedFieldIds.length) { hideSavedCredentials(); return; }
+    revealButton.disabled = true;
+    credentialMessage.textContent = 'Zugangsdaten werden aus Windows geladen …';
+    try {
+      const data = new FormData(); data.set('_csrf_token', csrf); data.set('provider', provider.value);
+      const response = await fetch(root.dataset.credentialsUrl, {method:'POST', body:data, credentials:'same-origin', cache:'no-store'});
+      const value = await response.json();
+      if (!response.ok) throw new Error(value.error || 'Zugangsdaten konnten nicht geladen werden.');
+      const fields = provider.value === 'comdirect'
+        ? [['username','online-cd-user'],['pin','online-cd-pin'],['client_id','online-client-id'],['client_secret','online-client-secret']]
+        : [['username','online-user'],['pin','online-pin'],['product_id','online-product']];
+      for (const [key,id] of fields) { document.getElementById(id).value = value[key] || ''; revealedFieldIds.push(id); }
+      document.getElementById(provider.value === 'comdirect' ? 'online-cd-pin' : 'online-pin').type = 'text';
+      if (provider.value === 'comdirect') document.getElementById('online-client-secret').type = 'text';
+      revealButton.textContent = 'Zugangsdaten verbergen';
+      credentialMessage.textContent = 'Zugangsdaten werden nur in diesem Browserfenster angezeigt. Zum Schließen erneut klicken.';
+    } catch (error) {
+      credentialMessage.textContent = error.message || 'Zugangsdaten konnten nicht geladen werden.';
+    } finally { revealButton.disabled = false; }
+  });
+  onlineForm.addEventListener('submit', () => {
+    statusBox.hidden = false;
+    text.textContent = 'Abruf wird gestartet …';
+    startButton.disabled = true;
+    startButton.textContent = 'Wird gestartet …';
+  });
+  const cell = (row, value) => { const td = document.createElement('td'); td.textContent = value == null || value === '' ? '–' : String(value); row.append(td); };
+  const drawRows = (target, values, fields) => { target.replaceChildren(); for (const item of values) { const tr=document.createElement('tr'); for (const field of fields) cell(tr, item[field]); target.append(tr); } };
+  const display = (result) => {
+    resultBox.hidden = false;
+    document.getElementById('online-no-results').hidden = true;
+    document.getElementById('online-results-content').hidden = false;
+    const accounts = result.accounts || [], positions = result.positions || [];
+    drawRows(document.getElementById('online-accounts'), accounts, ['name','type','balance','date','position_count']);
+    drawRows(document.getElementById('online-positions'), positions, ['account','name','isin','quantity','market_value']);
+    document.getElementById('online-account-count').textContent = '(' + accounts.length + ')';
+    document.getElementById('online-position-count').textContent = '(' + positions.length + ')';
+    document.getElementById('online-accounts-empty').hidden = accounts.length !== 0;
+    document.getElementById('online-positions-empty').hidden = positions.length !== 0;
+    const tx = result.transactions || []; drawRows(document.getElementById('online-transactions'), tx, ['date','account','counterparty','purpose','amount']);
+    document.getElementById('online-transaction-count').textContent = '(' + result.filtered_count + ' von ' + result.transaction_count + ')';
+    document.getElementById('online-transactions-empty').hidden = tx.length !== 0;
+    pageNumber=result.page; totalPages=result.pages;
+    document.getElementById('online-page').textContent='Seite '+pageNumber+' von '+totalPages;
+    document.getElementById('online-prev').disabled=pageNumber <= 1;
+    document.getElementById('online-next').disabled=pageNumber >= totalPages;
+    const docList=document.getElementById('online-documents'); docList.replaceChildren();
+    for (const doc of result.documents || []) { const li=document.createElement('li'), a=document.createElement('a'); a.textContent=doc.title+' · '+(doc.date || 'Datum unbekannt'); a.href={{ url_for('neu_onlineabruf_document',document_id='DOCUMENT_ID')|tojson }}.replace('DOCUMENT_ID',encodeURIComponent(doc.id)); li.append(a);docList.append(li); }
+    const sources=result.sources || [], keys=sources.map(s => s.key).join(',');
+    if (keys !== sourceKeys) { sourceKeys=keys; const container=document.getElementById('online-assignments');container.replaceChildren();
+      for (const source of sources) { const label=document.createElement('label'), select=document.createElement('select');select.name='account_'+source.key;select.id='target_'+source.key;label.htmlFor=select.id;label.textContent=source.name;
+        select.add(new Option('Nicht übernehmen','')); for (const target of targets) select.add(new Option(target.name+' · '+target.subtype+(target.currency ? ' / '+target.currency : ''),target.id));select.value=source.account_id || '';container.append(label,select); }
+    }
+    for (const [id, values] of [['online-warnings',result.warnings],['online-errors',result.errors]]) {
+      const list=document.getElementById(id); list.replaceChildren(); for (const value of (values || [])) { const li=document.createElement('li'); li.textContent=value; list.append(li); }
+    }
+  };
+  const update = (s) => {
+    statusBox.hidden = false; text.textContent = s.progress || '';
+    stateLabel.textContent = ({running:'Läuft', completed:'Abgeschlossen', failed:'Fehlgeschlagen', cancelled:'Abgebrochen', expired:'Abgelaufen'})[s.state] || s.state || '';
+    startButton.disabled = s.state === 'running';
+    startButton.textContent = s.state === 'running' ? 'Abruf läuft …' : 'Online abfragen';
+    cancelForm.hidden = s.state !== 'running'; tanForm.hidden = !s.challenge;
+    document.getElementById('online-tan-message').textContent = s.challenge || '';
+    if (s.error) { errorBox.textContent=s.error; errorBox.hidden=false; } else errorBox.hidden=true;
+    if (s.result) display(s.result);
+  };
+  if (state) update(state);
+  if (state && state.result) resultBox.scrollIntoView({behavior:'smooth', block:'start'});
+  if ({{ 'true' if job_id else 'false' }}) {
+    const poll = async () => {
+      try { const response=await fetch(root.dataset.statusUrl,{credentials:'same-origin',cache:'no-store'}); const value=await response.json(); update(value);
+        if (!response.ok && value.state !== 'expired') { errorBox.textContent='Abrufstatus konnte nicht geladen werden.'; errorBox.hidden=false; }
+        if (value.state === 'running') window.setTimeout(poll, 1200);
+      } catch (_) { text.textContent='Verbindung zum Abrufstatus unterbrochen; Portman versucht es erneut …'; window.setTimeout(poll, 2500); }
+    };
+    if (state && state.state === 'running') window.setTimeout(poll, 600);
+  }
+  tanForm.addEventListener('submit', async (event) => {
+    event.preventDefault(); const data=new FormData(tanForm); data.set('_csrf_token',csrf);
+    const response=await fetch(root.dataset.tanUrl,{method:'POST',body:data,credentials:'same-origin',redirect:'follow'});
+    if (response.ok) { tanForm.hidden=true; window.location.reload(); }
+  });
+})();
+</script>
+{% endblock %}
+{% block status %}<span class="hide-small">Onlineabfragen: nur lesend</span>{% endblock %}

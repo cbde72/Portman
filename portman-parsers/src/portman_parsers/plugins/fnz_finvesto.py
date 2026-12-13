@@ -57,9 +57,10 @@ FX_MARGIN = re.compile(r"gezahlte\s+Devisenkursmarge\s+(?P<amount>" + MONEY + r"
                        r"(?P<rate>" + NUM + r")\s*[A-Z]{3}/[A-Z]{3}\s*\(im\s+Devisenkurs\s+enthalten\)", re.I)
 # 4.34: Kontoauszug „finvesto Konto flex“ (Verrechnungskonto für Verkaufserlöse).
 ACCOUNT_STATEMENT = re.compile(r"Kontoauszug\s+f.r\s+Ihr\s+finvesto\s+Konto\s+flex", re.I)
-ACCOUNT_IBAN = re.compile(r"IBAN:\s*(?P<iban>DE\d{2}(?: ?\d{4}){4} ?\d{2})")
-BALANCE_OLD = re.compile(r"Kontostand\s+alt:\s*(?P<date>" + DATE + r")\s+(?P<amount>-?" + MONEY + r")\s*(?P<currency>[A-Z]{3})", re.I)
-BALANCE_NEW = re.compile(r"Kontostand\s+neu:\s*(?P<date>" + DATE + r")\s+(?P<amount>-?" + MONEY + r")\s*(?P<currency>[A-Z]{3})", re.I)
+ACCOUNT_IBAN = re.compile(r"IBAN:\s*(?P<iban>DE\d{2}(?:\s*\d{4}){4}\s*\d{2})(?!\s*\d)")
+BALANCE_AMOUNT = r"-?\d[\d.]*\s*,\s*\d{2}"
+BALANCE_OLD = re.compile(r"Kontostand\s+alt:\s*(?P<date>" + DATE + r")\s+(?P<amount>" + BALANCE_AMOUNT + r")\s*(?P<currency>[A-Z]{3})", re.I)
+BALANCE_NEW = re.compile(r"Kontostand\s+neu:\s*(?P<date>" + DATE + r")\s+(?P<amount>" + BALANCE_AMOUNT + r")\s*(?P<currency>[A-Z]{3})", re.I)
 BOOKING_HEADER = re.compile(r"Buchungstag\s+Belegnummer\s+Valuta\s+Buchungstext/Zahlungsinformation\s+Betrag\s+W.hrung", re.I)
 TAX = re.compile(r"abzgl\.\s*Steuern\s*(?P<amount>" + MONEY + r")\s*(?P<currency>[A-Z]{3})", re.I)
 TAX_COMPONENTS = re.compile(
@@ -159,6 +160,11 @@ class FnzFinvestoPlugin:
     metadata = next(item for item in APPROVED_PLUGINS if item.plugin_id == "fnz.finvesto")
 
     def detect(self, document: PdfDocument) -> tuple[Detection, ...]:
+        from .document_information import detect_information
+        excluded = ("ertraegnisaufstellung_information",) if FNZ_ADVANCE_POSITION.search(document.text) else ()
+        information = detect_information(document, self.metadata, excluded)
+        if information:
+            return information
         if BANK.search(document.text) and ACCOUNT_STATEMENT.search(document.text) and ACCOUNT_IBAN.search(document.text):
             label = next(item.document_type for item in self.metadata.handlers if item.handler_id == "kontoauszug")
             return (Detection(self.metadata.plugin_id, self.metadata.version, "kontoauszug", label,
@@ -178,6 +184,9 @@ class FnzFinvestoPlugin:
                           Decimal("0.99"), "FNZ-/finvesto-Titel und Depotnummer erkannt"),)
 
     def parse(self, document: PdfDocument, detection: Detection) -> ParsedDocument:
+        from .document_information import is_information, parse_information
+        if is_information(self.metadata, detection.handler_id):
+            return parse_information(document, detection, self.metadata)
         depot_match = DEPOT_NO.search(document.text)
         if not depot_match and detection.handler_id not in {"kontoauszug", "vorabpauschale", "steuerbescheinigung"}:
             raise FnzFinvestoParseError("FNZ-Depotnummer fehlt")
@@ -507,6 +516,9 @@ class FnzFinvestoPlugin:
             evidence_ids = tuple(ev("transaction", match.group(0).strip(), source_offset)
                                  for match, source_offset in evidence_matches if match)
             row_evidence, reference_evidence = evidence_ids[2], evidence_ids[1]
+            date_match = FNZ_BOOKING_DATE.search(reference.group(0))
+            date_evidence = ev("event_date", date_match.group(0), marker.start() + reference.start() + date_match.start())
+            evidence_ids = (*evidence_ids, date_evidence)
             payment_evidence = ev("transaction", payment.group(0).strip(), marker.start() + payment.start()) if payment else None
             fee_evidence = ev("transaction", fee.group(0).strip(), marker.start() + fee.start()) if fee else None
 
@@ -645,6 +657,7 @@ class FnzFinvestoPlugin:
                                         depot_id=depot_id, evidence_ids=evidence_ids),)
             events.append(FinancialEvent(event_id, document.document_id, kind, booked, cash, security,
                                          taxes, fee_events=fees, trades=trades, exchange_rates=exchange_rates, evidence_ids=evidence_ids,
+                                          event_date_evidence_ids=(date_evidence,),
                                          security_isin=row.group("isin"), security_identity_evidence_ids=(row_evidence,),
                                          bank_reference=reference.group("ref"), bank_reference_status="RECOGNIZED",
                                          bank_reference_evidence_ids=(reference_evidence,),
@@ -707,10 +720,10 @@ class FnzFinvestoPlugin:
                           currency=field(new.group("currency"), new_ev))
         balances = (
             AccountBalance(stable_id("balance", account_id, document.document_id, "opening"), account_id,
-                           field(_date(old.group("date")), old_ev), field(_number(old.group("amount")), old_ev),
+                           field(_date(old.group("date")), old_ev), field(_number(re.sub(r"\s", "", old.group("amount"))), old_ev),
                            field(old.group("currency"), old_ev), FieldValue.manual("opening")),
             AccountBalance(stable_id("balance", account_id, document.document_id, "closing"), account_id,
-                           field(_date(new.group("date")), new_ev), field(_number(new.group("amount")), new_ev),
+                           field(_date(new.group("date")), new_ev), field(_number(re.sub(r"\s", "", new.group("amount"))), new_ev),
                            field(new.group("currency"), new_ev), FieldValue.manual("closing")),
         )
         section_start, section_end = header.end(), new.start()
@@ -767,7 +780,7 @@ class FnzFinvestoPlugin:
                                          event_date_evidence_ids=(booking_ev,), value_date=value_date,
                                          value_date_evidence_ids=(value_ev,)))
 
-        opening, closing = _number(old.group("amount")), _number(new.group("amount"))
+        opening, closing = (_number(re.sub(r"\s", "", item.group("amount"))) for item in (old, new))
         movement_total = sum((event.cash_movements[0].amount for event in events), Decimal("0"))
         if section.strip() and not events:
             raise FnzFinvestoParseError("finvesto-Kontoauszug enthält keine unterstützte Buchungszeile")

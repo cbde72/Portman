@@ -153,6 +153,10 @@ class BankOfScotlandPlugin:
                     if item.plugin_id == "user.bank-of-scotland-kontoauszug")
 
     def detect(self, document: PdfDocument) -> tuple[Detection, ...]:
+        from .document_information import detect_information
+        information = detect_information(document,self.metadata)
+        if information:
+            return information
         text = document.text
         if re.search(r"Bank of Scotland|Lloyds Bank GmbH", text, re.I) and HEADER.search(text) \
                 and re.search(r"RECHNUNGSABSCHLUSS", text, re.I):
@@ -162,6 +166,9 @@ class BankOfScotlandPlugin:
         return ()
 
     def parse(self, document: PdfDocument, detection: Detection) -> ParsedDocument:
+        from .document_information import is_information, parse_information
+        if is_information(self.metadata,detection.handler_id):
+            return parse_information(document,detection,self.metadata)
         if detection.handler_id != "kontoauszug":
             raise BankOfScotlandParseError("unsupported handler")
         text = document.text

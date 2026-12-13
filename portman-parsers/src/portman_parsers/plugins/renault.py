@@ -117,6 +117,10 @@ class RenaultPlugin:
     metadata = next(item for item in APPROVED_PLUGINS if item.plugin_id == "renault.kontoauszug")
 
     def detect(self, document: PdfDocument) -> tuple[Detection, ...]:
+        from .document_information import detect_information
+        information = detect_information(document,self.metadata)
+        if information:
+            return information
         text = document.text
         if BANK not in text:
             return ()
@@ -130,6 +134,9 @@ class RenaultPlugin:
         return ()
 
     def parse(self, document: PdfDocument, detection: Detection) -> ParsedDocument:
+        from .document_information import is_information, parse_information
+        if is_information(self.metadata,detection.handler_id):
+            return parse_information(document,detection,self.metadata)
         if detection.handler_id not in {"kontoauszug", "zinsmitteilung"}:
             raise RenaultParseError("unsupported handler")
         evidence: list[Evidence] = []

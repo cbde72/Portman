@@ -2,6 +2,7 @@
 
 
 def extended_charts(result, metrics, number):
+    from portman_v10.web.optimization_constraint_charts import constraint_charts
     def label(value):
         return number(f"{value:.2f}")
 
@@ -84,7 +85,7 @@ def extended_charts(result, metrics, number):
                   "xticks": [{"position": x(i*25), "label": str(i*25)} for i in range(5)],
                   "yticks": [{"position": y(low+(high-low)*i/4), "label": label(low+(high-low)*i/4)} for i in range(5)]}
     return {"ewma_profile": profile, "ewma_risks": risks, "cvar_growth": growth, "cvar_budget": budget,
-            **budget_charts(result, metrics, number)}
+            **budget_charts(result, metrics, number), **constraint_charts(result, metrics, number)}
 
 
 def budget_charts(result, metrics, number):

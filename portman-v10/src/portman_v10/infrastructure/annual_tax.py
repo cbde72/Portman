@@ -58,6 +58,36 @@ def record_annual_tax_statements(connection, import_id: str, items) -> int:
     return count
 
 
+def complete_annual_tax_statements(connection, import_id: str, items) -> int:
+    """Deka D7 (13. Dezember 2026): Nachauswertung – Zeilen, die ein neuerer Parser in einer bereits gespeicherten
+    Jahressumme desselben Imports und Vorgangs zusätzlich findet (z. B. die Kirchensteuer der Deka-Bescheinigung), werden
+    ergänzt. Vorhandene Werte bleiben unverändert, auch wenn der Parser jetzt anders liest (kein stilles Überschreiben).
+    Liefert die Anzahl ergänzter Jahressummen."""
+    count = 0
+    for item in items:
+        payload = dict(item.references).get(ANNUAL_TAX_REFERENCE)
+        if not payload:
+            continue
+        data = json.loads(payload)
+        record_id = sha256(f"{import_id}:{data['statement_id']}".encode()).hexdigest()[:32]
+        row = connection.execute("SELECT values_json,evidence_ids_json FROM annual_tax_statements WHERE record_id=?",
+                                 (record_id,)).fetchone()
+        if row is None:
+            continue
+        stored = json.loads(row[0])
+        known = {value["key"] for value in stored}
+        added = [dict(value, amount=_canonical(value.get("amount"))) for value in data.get("values", [])
+                 if value["key"] not in known]
+        if not added:
+            continue
+        evidence = list(json.loads(row[1] or "[]"))
+        evidence += [eid for value in added for eid in value.get("evidence_ids", []) if eid not in evidence]
+        connection.execute("UPDATE annual_tax_statements SET values_json=?,evidence_ids_json=? WHERE record_id=?",
+                           (json.dumps([*stored, *added], sort_keys=True, ensure_ascii=False), json.dumps(evidence), record_id))
+        count += 1
+    return count
+
+
 def list_annual_tax_statements(connection, tax_year: int, account_ids: tuple[str, ...] | None = None):
     """Jahressummen eines Steuerjahres aus übernommenen Importen; derselbe Bankvorgang (statement_id) einmal, aus dem
     zuletzt übernommenen Import. Mit ``account_ids`` nur die Jahressummen dieser Depots (ohne Depotzuordnung keine)."""
