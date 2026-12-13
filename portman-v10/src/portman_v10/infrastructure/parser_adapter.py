@@ -131,6 +131,9 @@ V10_BOOKING_HANDLER_KINDS = {
     # V10-140 (Nutzerentscheidung 12. Dezember 2026): Deka-Ausschüttung mit Wiederanlage aus dem Quartals-/Jahresbericht
     # als Ertrag mit Stückzugang ohne Geldposition; Aufbereitung in _deka_v10_events, Einstand = Wiederanlagebetrag.
     ("user.deka-quartalsbericht", "quartalsbericht"): frozenset({"DIVIDEND"}),
+    # Deka D5 (13. Dezember 2026): derselbe Vorgang aus dem Depot-Tagesauszug, zusätzlich Bruttoausschüttung, verrechnete
+    # Steuern (Gesamtsteuer) und Kurs; ohne vorhandene Buchung (z. B. 2015 ohne Jahresbericht) Neuanlage wie aus dem Bericht.
+    ("user.deka-quartalsbericht", "ertragsabrechnung"): frozenset({"DIVIDEND"}),
     # V10-170 (Nutzerentscheidungen 16. November 2026): FNZ-VL-Depot; Aufbereitung in _fnz_v10_events.
     ("fnz.finvesto", "umsatzabrechnung"): frozenset({"BUY", "SELL", "DIVIDEND"}),
     # Parserauftrag 4.80: Umsätze im Quartalsdepotauszug (Kauf, Fondsliquidation) gleich aufbereitet.
@@ -139,6 +142,17 @@ V10_BOOKING_HANDLER_KINDS = {
     # Ausbuchung als reine Stückbewegung (keine Tranche, kein Verkauf). Übrige Bestandsveränderungen bleiben Information/Übertrag.
     ("user.ing-wertpapiere", "bestandsveraenderung"): frozenset({"RIGHTS_ALLOCATION", "RIGHTS_EXPIRY"}),
 }
+# V10-140 / Deka D5: Belege mit „Ausschüttung / Kauf aus Ertrag“ (Quartals-/Jahresbericht und Depot-Tagesauszug).
+DEKA_REINVESTMENT_HANDLERS = frozenset({("user.deka-quartalsbericht", "quartalsbericht"),
+                                        ("user.deka-quartalsbericht", "ertragsabrechnung")})
+
+
+def _deka_withheld(event, currency) -> Decimal:
+    """Deka D5: Summe der belegten Steuerkomponenten des Ertrags in dieser Währung (ohne Komponenten 0)."""
+    return sum((component.amount for tax in event.tax_events for component in tax.components
+                if component.currency == currency), Decimal(0))
+
+
 V10_UNREFERENCED_CASH_INCOME_HANDLERS = frozenset({
     ("user.comdirect-ertraege", "dividendengutschrift", "DIVIDEND"),
     ("user.comdirect-ertraege", "ertragsgutschrift", "DIVIDEND"),
@@ -160,7 +174,8 @@ V10_ADDITIONAL_HANDLERS = frozenset({
         "steuerverrechnung", "jahresdepotauszug", "girokontoauszug", "depotuebersicht", "bestandsveraenderung",
         "kostenaufstellung",
     )
-}) | frozenset({("user.deka-quartalsbericht", "quartalsbericht"), ("user.deka-quartalsbericht", "steuerbescheinigung")}) | frozenset({
+}) | frozenset({("user.deka-quartalsbericht", "quartalsbericht"), ("user.deka-quartalsbericht", "steuerbescheinigung"),
+               ("user.deka-quartalsbericht", "ertragsabrechnung")}) | frozenset({
     ("fnz.finvesto", handler_id) for handler_id in ("umsatzabrechnung", "depotauszug", "kontoauszug")
 }) | frozenset({("user.pbb-direkt", handler_id) for handler_id in (
     "kontoauszug", "rechnungsabschluss", "steuerreport", "steuerbescheinigung", "steueroptimierung", "archiv",
@@ -508,7 +523,7 @@ class PortmanParserAdapter:
         fnz_reinvestment_trades: dict[str, tuple] = {}
         fnz_transactions = handler_key in {("fnz.finvesto", "umsatzabrechnung"), ("fnz.finvesto", "depotauszug")}
         deka_reinvestments: dict[str, Any] = {}
-        deka_report = handler_key == ("user.deka-quartalsbericht", "quartalsbericht")
+        deka_report = handler_key in DEKA_REINVESTMENT_HANDLERS
         if fnz_transactions:
             result, fnz_reinvestment_trades = self._fnz_v10_events(result, issues)
         elif deka_report:
@@ -598,6 +613,8 @@ class PortmanParserAdapter:
                         source_evidence_ids=evidence_ids)))
             tax_quantity_gap = bool(event.tax_events and event.security_movements and not event.cash_movements
                                     and not saldo_neutral_tax and not fnz_reinvested_income
+                                    # Deka D5: Ertrag mit Wiederanlage trägt die verrechneten Steuern (keine Geldposition).
+                                    and not (deka_report and event.kind == "DIVIDEND")
                                     # 4.80: FNZ-Verkauf ohne Geldposition – Gutschrift bucht der Konto-flex-Auszug.
                                     and not (fnz_transactions and event.kind == "SELL"))
             if tax_quantity_gap:
@@ -1502,7 +1519,11 @@ class PortmanParserAdapter:
         Der Parser liefert je Wiederanlage eine Ausschüttung und direkt danach die Wiederanlage, beide mit nur erwarteter
         Geldbewegung und ohne Bankreferenz. Ein Paar (gleiche ISIN, gleicher Tag, Beträge mit umgekehrtem Vorzeichen in
         gleicher Währung, genau ein Stückzugang nur bei der Wiederanlage) wird ein Ertrag mit Stückzugang ohne
-        Geldposition. Liefert das bereinigte Ergebnis und je Ertrag (Wiederanlagebetrag, Währung, Fundstellen)."""
+        Geldposition. Liefert das bereinigte Ergebnis und je Ertrag (Wiederanlagebetrag, Währung, Fundstellen).
+
+        Deka D5 (13. Dezember 2026): Die Ertragsabrechnung im Depot-Tagesauszug nennt die Ausschüttung brutto; der
+        Wiederanlagebetrag ist um die verrechneten Steuern kleiner. Das Paar gilt dann nur, wenn die Differenz genau der
+        Summe der belegten Steuerkomponenten in derselben Währung entspricht; die Steuern bleiben am Ertrag."""
         events, reinvested, index = [], {}, 0
         source = tuple(result.events)
         while index < len(source):
@@ -1515,7 +1536,8 @@ class PortmanParserAdapter:
                     and not event.security_movements and len(partner.security_movements) == 1
                     and partner.security_movements[0].quantity > 0
                     and event.cash_movements[0].amount > 0
-                    and event.cash_movements[0].amount == -partner.cash_movements[0].amount
+                    and event.cash_movements[0].amount - _deka_withheld(event, event.cash_movements[0].currency)
+                    == -partner.cash_movements[0].amount
                     and event.cash_movements[0].currency == partner.cash_movements[0].currency):
                 cash = partner.cash_movements[0]
                 quantities = tuple(replace(movement, event_id=event.event_id) for movement in partner.security_movements)
@@ -1525,7 +1547,7 @@ class PortmanParserAdapter:
                     security_identity_evidence_ids=tuple(dict.fromkeys((*event.security_identity_evidence_ids,
                                                                         *partner.security_identity_evidence_ids))),
                 ))
-                reinvested[event.event_id] = (event.cash_movements[0].amount, cash.currency,
+                reinvested[event.event_id] = (-cash.amount, cash.currency,
                                               tuple(dict.fromkeys((*cash.evidence_ids, *event.cash_movements[0].evidence_ids))))
                 index += 2
                 continue
@@ -2046,7 +2068,7 @@ class PortmanParserAdapter:
             missing.extend(depot_issues)
         # V10-140: Die Deka-Wiederanlage hat keine Bankreferenz; Dubletten erkennt der Import über Depot, Fonds, Tag und
         # Stückzahl (_deka_reinvestment_targets).
-        deka_reinvestment = ((detection.plugin_id, detection.handler_id) == ("user.deka-quartalsbericht", "quartalsbericht")
+        deka_reinvestment = ((detection.plugin_id, detection.handler_id) in DEKA_REINVESTMENT_HANDLERS
                              and event.kind == "DIVIDEND" and not event.cash_movements and bool(event.security_movements))
         if movements and event.bank_reference_status != "RECOGNIZED" and not deka_reinvestment:
             missing.append("Bankreferenz fehlt oder ist nicht eindeutig; Dubletten können nicht sicher automatisch zugeordnet werden")

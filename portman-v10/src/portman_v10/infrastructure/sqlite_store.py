@@ -126,7 +126,7 @@ def _is_printed_settlement(item, component) -> bool:
     return (component.category == "trade_detail" and component.kind == "settlement_amount"
             and component.amount is not None and bool(component.currency)
             and ((item.plugin_id, item.handler_id) in _FNZ_TRANSACTION_HANDLERS
-                 or (item.plugin_id, item.handler_id, item.kind) == _DEKA_REINVESTMENT_KEY
+                 or (item.plugin_id, item.handler_id, item.kind) in _DEKA_REINVESTMENT_KEYS
                  # Prüfbefund 3 (12.12.2026): Baader-Abrechnung mit Total 0,00 hat keine Geldposition; ohne den gedruckten
                  # Betrag 0 wäre sie in Kapital/Rendite unbekannt statt belegt 0.
                  or _is_zero_total_trade(item)))
@@ -223,17 +223,22 @@ _PURCHASE_LOT_KEYS = frozenset({("user.comdirect-ertraege", "wertpapierkauf", "B
                                 ("fnz.finvesto", "umsatzabrechnung", "BUY"), ("fnz.finvesto", "umsatzabrechnung", "DIVIDEND"),
                                 ("fnz.finvesto", "depotauszug", "BUY"), ("fnz.finvesto", "depotauszug", "DIVIDEND"),
                                 # V10-140: Deka-Wiederanlage (Ertrag mit Stückzugang ohne Geldposition).
-                                ("user.deka-quartalsbericht", "quartalsbericht", "DIVIDEND")})
+                                ("user.deka-quartalsbericht", "quartalsbericht", "DIVIDEND"),
+                                # Deka D5: dieselbe Wiederanlage aus dem Depot-Tagesauszug (Ertragsabrechnung).
+                                ("user.deka-quartalsbericht", "ertragsabrechnung", "DIVIDEND")})
 # FNZ-Belege mit Umsätzen (Parserauftrag 4.80: auch der Quartalsdepotauszug).
 _FNZ_TRANSACTION_HANDLERS = frozenset({("fnz.finvesto", "umsatzabrechnung"), ("fnz.finvesto", "depotauszug")})
 # Käufe ohne V10-Geldposition: Der belegte Zahlungsbetrag der Abrechnung gilt als Belastung der Tranche.
 _PRINTED_SETTLEMENT_LOT_KEYS = frozenset({("fnz.finvesto", "umsatzabrechnung", "BUY"),
                                           ("fnz.finvesto", "umsatzabrechnung", "DIVIDEND"),
                                           ("fnz.finvesto", "depotauszug", "BUY"), ("fnz.finvesto", "depotauszug", "DIVIDEND"),
-                                          ("user.deka-quartalsbericht", "quartalsbericht", "DIVIDEND")})
+                                          ("user.deka-quartalsbericht", "quartalsbericht", "DIVIDEND"),
+                                          ("user.deka-quartalsbericht", "ertragsabrechnung", "DIVIDEND")})
 # V10-140 (Nutzerentscheidung 12. Dezember 2026): Deka „Ausschüttung / Kauf aus Ertrag“ – Einstand der neuen Stücke ist der
 # gedruckte Wiederanlagebetrag; eine Gebühr nennt der Bericht nicht, sie bleibt unbekannt.
-_DEKA_REINVESTMENT_KEY = ("user.deka-quartalsbericht", "quartalsbericht", "DIVIDEND")
+# Deka D5 (13. Dezember 2026): ebenso die Ertragsabrechnung im Depot-Tagesauszug (gleicher Vorgang, zusätzlich Steuern).
+_DEKA_REINVESTMENT_KEYS = frozenset({("user.deka-quartalsbericht", "quartalsbericht", "DIVIDEND"),
+                                     ("user.deka-quartalsbericht", "ertragsabrechnung", "DIVIDEND")})
 # Prüfbefund H1 (25. November 2026): Verkäufe, die Tranchen FIFO verbrauchen – auch als Zweitbeleg der Kontobuchung.
 _SALE_LOT_KEYS = frozenset({("user.comdirect-ertraege", "wertpapierverkauf", "SELL"), ("user.ing-wertpapiere", "verkauf", "SELL"),
                             ("baader.pdf", "wertpapierabrechnung", "SELL"),
@@ -3165,6 +3170,7 @@ class SQLiteStore:
             ("fnz.finvesto", "depotauszug"): {"BUY", "SELL", "DIVIDEND"},  # 4.80: Umsätze im Quartalsdepotauszug
             # V10-140 (Nutzerentscheidung 12.12.2026): Deka-Ausschüttung mit Wiederanlage als Ertrag mit Stückzugang.
             ("user.deka-quartalsbericht", "quartalsbericht"): {"DIVIDEND"},
+            ("user.deka-quartalsbericht", "ertragsabrechnung"): {"DIVIDEND"},  # D5: Tagesauszug, gleicher Vorgang
             # Parserauftrag 4.53: Bezugsrechte – Einbuchung und wertlose Ausbuchung als reine Stückbewegung.
             ("user.ing-wertpapiere", "bestandsveraenderung"): {"RIGHTS_ALLOCATION", "RIGHTS_EXPIRY"},
         }
@@ -4338,6 +4344,7 @@ class SQLiteStore:
                 ("fnz.finvesto", "depotauszug", "DIVIDEND"),
                 # V10-140: Deka-Wiederanlage – Fonds per ISIN (in der Regel schon über die Bestandsstände angelegt).
                 ("user.deka-quartalsbericht", "quartalsbericht", "DIVIDEND"),
+                ("user.deka-quartalsbericht", "ertragsabrechnung", "DIVIDEND"),
         }:
             raise ApplicationError(ErrorCode.UNSUPPORTED_DOCUMENT, "Automatische Instrumentanlage ist für diesen Parser-/Vorgangstyp nicht freigegeben")
         if (item.plugin_id, item.handler_id) == ("baader.pdf", "wertpapierabrechnung") and not _is_zero_total_trade(item):
@@ -5327,7 +5334,7 @@ class SQLiteStore:
     @staticmethod
     def _deka_reinvestment_signature(item):
         """V10-140: (Depot, Fonds, Tag, Stück) einer Deka-Wiederanlage mit genau einem belegten Stückzugang, sonst None."""
-        if (item.plugin_id, item.handler_id, item.kind) != _DEKA_REINVESTMENT_KEY:
+        if (item.plugin_id, item.handler_id, item.kind) not in _DEKA_REINVESTMENT_KEYS:
             return None
         quantities = [movement for movement in item.movements if movement.movement_type == "quantity"]
         if (len(quantities) != 1 or not quantities[0].account_id or not quantities[0].instrument_id
@@ -6875,7 +6882,7 @@ class SQLiteStore:
             )
             return
         cost, fee_total = self._purchase_lot_cost(item, cash_amount_text, cash_currency)
-        if (item.plugin_id, item.handler_id, item.kind) == _DEKA_REINVESTMENT_KEY and cash_amount_text.startswith("-"):
+        if (item.plugin_id, item.handler_id, item.kind) in _DEKA_REINVESTMENT_KEYS and cash_amount_text.startswith("-"):
             cost, fee_total = ExactValue(cash_amount_text[1:]), None
         if (item.plugin_id, item.handler_id) in _FNZ_TRANSACTION_HANDLERS and item.kind == "DIVIDEND":
             cost, fee_total, cash_currency = self._reinvestment_in_eur(item, cost, fee_total, cash_currency)
@@ -9293,7 +9300,7 @@ class SQLiteStore:
                 f"SELECT c.event_id,c.amount_decimal,c.currency FROM event_components c WHERE c.event_id IN ({marks}) "
                 "AND c.component_type='trade_value' AND c.component_subtype='settlement_amount' AND c.amount_decimal IS NOT NULL "
                 "AND EXISTS (SELECT 1 FROM event_documents d JOIN import_job_documents j ON j.document_id=d.document_id "
-                "WHERE d.event_id=c.event_id AND j.plugin_id='user.deka-quartalsbericht' AND j.handler_id='quartalsbericht')",
+                "WHERE d.event_id=c.event_id AND j.plugin_id='user.deka-quartalsbericht' AND j.handler_id IN ('quartalsbericht','ertragsabrechnung'))",
                 event_ids)}
 
             # Werte werden als kanonische Dezimalstrings summiert; unbekannte Einzelwerte

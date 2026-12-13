@@ -237,6 +237,7 @@ def _monthly_exemption(month_totals, notices, truncated: bool) -> TaxAmount:
 
 # Baader B6: Jahressummen laut Bank, die Portman aus denselben Steuerbezügen nachrechnen kann (Bank-KapESt usw. enthält
 # auch die Steuer auf Vorabpauschalen). Andere Summenzeilen werden nur angezeigt.
+UNSPLIT_TAX_KEY = ("tax", "TOTAL_WITHHOLDING")
 BANK_SUM_KEYS = {
     "capital_gains_tax": (("tax", "CAPITAL_GAINS_TAX"), ("advance_tax", "CAPITAL_GAINS_TAX")),
     "solidarity_surcharge": (("tax", "SOLIDARITY_SURCHARGE"), ("advance_tax", "SOLIDARITY_SURCHARGE")),
@@ -251,6 +252,10 @@ def bank_sums(overview: TaxYearOverview, statements, refunds=None) -> tuple[Annu
     B6-Folge (11.12.2026): ``refunds`` sind die Erstattungen belegter Steuerausgleichsrechnungen desselben Steuerbezugs und
     Jahres je Schlüssel (``None`` = Betrag unbekannt → nicht vergleichbar); die Bank weist ihre Jahressumme nach ihnen aus."""
     refunds = refunds or {}
+    # Deka D5 (13. Dezember 2026): Belege, die nur die Gesamtsteuer nennen (Deka „Verrechnete Steuern“), machen die
+    # Aufteilung in KapESt/Soli/KiSt unbekannt. Dann ist keine Einzelzeile vergleichbar (sonst zählte die fehlende
+    # Aufteilung als 0); verglichen wird die Summe, wenn die Bank alle drei Steuerarten nennt.
+    unsplit = bool(pick(overview.totals, UNSPLIT_TAX_KEY).count)
     # Mehrere Jahressummen (z. B. Erträgnisaufstellung und Jahressteuerbescheinigung) sind vergleichbar, solange sie
     # dasselbe Depot betreffen; jede wird für sich gegen die Portman-Summe gestellt.
     depots = {record.depot_account_id for record in statements}
@@ -261,13 +266,23 @@ def bank_sums(overview: TaxYearOverview, statements, refunds=None) -> tuple[Annu
         for value in record.values:
             bank = _rational(value.amount)
             portman = None
-            if comparable and record.currency == "EUR" and value.key in BANK_SUM_KEYS:
+            if comparable and record.currency == "EUR" and value.key in BANK_SUM_KEYS and not unsplit:
                 total = combine(overview.totals, BANK_SUM_KEYS[value.key])
                 portman = total.amount if total.status == "complete" else ZERO if total.status is None else None
                 if portman is not None and value.key in refunds:
                     portman = None if refunds[value.key] is None else portman - refunds[value.key]
             rows.append(AnnualTaxComparison(value.key, value.label, value.form_line, bank, portman,
                                             portman is not None and portman != bank))
+        by_key = {value.key: value for value in record.values}
+        if unsplit and set(BANK_SUM_KEYS) <= set(by_key):
+            bank = sum((_rational(by_key[key].amount) for key in BANK_SUM_KEYS), ZERO)
+            portman = None
+            if comparable and record.currency == "EUR" and None not in refunds.values():
+                total = combine(overview.totals, (*(part for key in BANK_SUM_KEYS for part in BANK_SUM_KEYS[key]), UNSPLIT_TAX_KEY))
+                if total.status == "complete":
+                    portman = total.amount - sum((refunds.get(key, ZERO) for key in BANK_SUM_KEYS), ZERO)
+            rows.append(AnnualTaxComparison("withheld_total", "Einbehaltene Steuern gesamt (KapESt + Soli + KiSt)", None,
+                                            bank, portman, portman is not None and portman != bank))
         result.append(AnnualTaxSummary(record, tuple(rows)))
     return tuple(result)
 
