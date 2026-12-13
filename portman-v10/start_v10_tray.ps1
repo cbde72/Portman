@@ -39,6 +39,10 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $env:PYTHONPATH = Join-Path $PSScriptRoot 'src'
+# Kurs-API wie in start_v10_web.ps1: ohne gesetzte Adresse der lokale Datenserver.
+if ([string]::IsNullOrWhiteSpace($env:PORTMAN_V10_FX_API_URL)) {
+    $env:PORTMAN_V10_FX_API_URL = 'http://gotify:8765/api/v1'
+}
 $env:PORTMAN_V10_BRANCH = (& git -C $PSScriptRoot rev-parse --abbrev-ref HEAD).Trim()
 $env:PORTMAN_V10_COMMIT = (& git -C $PSScriptRoot rev-parse --short HEAD).Trim()
 Start-Process -FilePath $pythonw -ArgumentList @('-m', 'portman_v10.tray', '--profil', "`"$Profil`"", '--port', $Port) -WorkingDirectory $PSScriptRoot
