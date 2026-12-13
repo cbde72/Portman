@@ -17,18 +17,19 @@ from portman_v10.domain.values import ExactValue, canonical_decimal, compare_dec
 
 ENTITY = "manual_trade_amount"
 TRADE_KINDS = ("BUY", "SELL", "REDEMPTION")
+PURPOSE_FEE = "fee"  # 13.12.2026: Verkauf zur Begleichung von Depotgebühren (Migration 0069)
 _CURRENCY = re.compile(r"[A-Z]{3}")
 
 
 def _state(row) -> dict | None:
     if row is None:
         return None
-    return {"amount": row["amount_decimal"], "currency": row["currency"], "note": row["note"]}
+    return {"amount": row["amount_decimal"], "currency": row["currency"], "note": row["note"], "purpose": row["purpose"]}
 
 
 def _from_row(row) -> ManualTradeAmount:
     return ManualTradeAmount(row["event_id"], ExactValue(row["amount_decimal"]), row["currency"], row["note"],
-                             row["revision"], row["data_revision"], row["updated_at"])
+                             row["revision"], row["data_revision"], row["updated_at"], row["purpose"])
 
 
 def _check_revision(connection, expected: int) -> None:
@@ -37,12 +38,14 @@ def _check_revision(connection, expected: int) -> None:
         raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; bitte neu laden")
 
 
-def _check_event(connection, event_id: str) -> None:
+def _check_event(connection, event_id: str, purpose: str | None = None) -> None:
     event = connection.execute("SELECT kind FROM events WHERE event_id=?", (event_id,)).fetchone()
     if event is None:
         raise ApplicationError(ErrorCode.NOT_FOUND, "Vorgang nicht gefunden")
     if event["kind"] not in TRADE_KINDS:
         raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Betrag nur für Käufe, Verkäufe und Rückzahlungen nachtragbar")
+    if purpose == PURPOSE_FEE and event["kind"] == "BUY":
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Gebührenzahlung nur bei Verkäufen und Rückzahlungen möglich")
     if connection.execute("SELECT 1 FROM positions p JOIN accounts a ON a.account_id=p.account_id "
                           "WHERE p.event_id=? AND a.kind='cash' LIMIT 1", (event_id,)).fetchone():
         raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Der Vorgang hat bereits eine Geldbuchung; deren Betrag gilt")
@@ -57,13 +60,13 @@ def _write(store, connection, event_id: str, state: dict | None, operation: str,
     if state is None:
         connection.execute("DELETE FROM manual_trade_amounts WHERE event_id=?", (event_id,))
     elif current is None:
-        connection.execute("INSERT INTO manual_trade_amounts(event_id,amount_decimal,currency,note,revision,data_revision,"
-                           "updated_at) VALUES(?,?,?,?,1,?,?)",
-                           (event_id, state["amount"], state["currency"], state["note"], revision, now))
+        connection.execute("INSERT INTO manual_trade_amounts(event_id,amount_decimal,currency,note,purpose,revision,"
+                           "data_revision,updated_at) VALUES(?,?,?,?,?,1,?,?)",
+                           (event_id, state["amount"], state["currency"], state["note"], state.get("purpose"), revision, now))
     else:
-        connection.execute("UPDATE manual_trade_amounts SET amount_decimal=?,currency=?,note=?,revision=revision+1,"
+        connection.execute("UPDATE manual_trade_amounts SET amount_decimal=?,currency=?,note=?,purpose=?,revision=revision+1,"
                            "data_revision=?,updated_at=? WHERE event_id=?",
-                           (state["amount"], state["currency"], state["note"], revision, now, event_id))
+                           (state["amount"], state["currency"], state["note"], state.get("purpose"), revision, now, event_id))
     after = dict(state, **(extra or {})) if state is not None else None
     store._record_manual_change(connection, revision, ENTITY, event_id, operation, before, after)
     return revision
@@ -121,11 +124,14 @@ def save_manual_trade_amount(store, value: ManualTradeAmountInput) -> ManualTrad
     if not _CURRENCY.fullmatch(currency):
         raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Währung als dreistelliger Code, z. B. EUR")
     note = (value.note or "").strip() or None
+    purpose = value.purpose or None
+    if purpose not in (None, PURPOSE_FEE):
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Unbekannte Art des Nachtrags")
     with store.transaction() as connection:
         _check_revision(connection, value.expected_data_revision)
-        _check_event(connection, value.event_id)
+        _check_event(connection, value.event_id, purpose)
         current = connection.execute("SELECT * FROM manual_trade_amounts WHERE event_id=?", (value.event_id,)).fetchone()
-        state = {"amount": amount, "currency": currency, "note": note}
+        state = {"amount": amount, "currency": currency, "note": note, "purpose": purpose}
         if _state(current) != state:
             _write(store, connection, value.event_id, state, "create" if current is None else "update")
         row = connection.execute("SELECT * FROM manual_trade_amounts WHERE event_id=?", (value.event_id,)).fetchone()
@@ -150,8 +156,9 @@ def undo_manual_trade_amount(store, event_id: str, expected_data_revision: int) 
             raise ApplicationError(ErrorCode.NOT_FOUND, "Keine Änderung zum Rückgängigmachen")
         previous = json.loads(last["before_json"]) if last["before_json"] else None
         if previous is not None:
-            _check_event(connection, event_id)
-            previous = {key: previous[key] for key in ("amount", "currency", "note")}
+            # Einträge vor 0069 kennen keine Art: gewöhnlicher Kauf/Verkauf.
+            previous = {key: previous.get(key) for key in ("amount", "currency", "note", "purpose")}
+            _check_event(connection, event_id, previous["purpose"])
         current = connection.execute("SELECT 1 FROM manual_trade_amounts WHERE event_id=?", (event_id,)).fetchone()
         if previous is None and current is None:
             # Prüfbefund 5 (12.12.2026): Eintrag schon weg (z. B. mit dem Vorgang zurückgenommen) – kein wirkungsloser Eintrag.

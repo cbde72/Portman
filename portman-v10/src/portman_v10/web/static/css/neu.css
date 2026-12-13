@@ -584,6 +584,7 @@ dialog.fill-dialog::backdrop { background: rgb(0 0 0 / .35); }
 .background-settings input[type="number"] { width: 7em; }
 .background-settings .check { flex-direction: row; align-items: center; }
 .fill-note input { width: 16em; }
+.fill-form label.fill-purpose { flex-direction: row; align-items: center; gap: .35rem; }
 .fill-history ul { margin: .3rem 0 0; padding-left: 1.2rem; font-size: .85em; }
 .kpi dd .fill-link { font-size: .8rem; font-weight: 500; vertical-align: middle; }
 

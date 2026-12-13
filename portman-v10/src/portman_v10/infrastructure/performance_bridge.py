@@ -417,6 +417,9 @@ class _Builder:
         # 12.12.2026: nachgetragene Beträge von Käufen/Verkäufen ohne Geldbuchung (manual_trade_amounts, klein).
         self.manual_amounts = {row["event_id"]: (row["amount_decimal"], row["currency"]) for row in connection.execute(
             "SELECT event_id,amount_decimal,currency FROM manual_trade_amounts")}
+        # 13.12.2026: Verkäufe, deren Erlös die Bank für Depotgebühren einbehalten hat (purpose 'fee', Migration 0069).
+        self.fee_sales = {row[0] for row in connection.execute(
+            "SELECT event_id FROM manual_trade_amounts WHERE purpose='fee'")}
 
     # --- Kategorien -------------------------------------------------------------------------------------------------
     def _put(self, category: str, key: tuple[str | None, str | None, str | None], value, event_id=None, *, incomplete=False):
@@ -654,6 +657,10 @@ class _Builder:
                 # gedruckt; vorher zählte die leere Geldseite als 0 (Kauf ohne Kapitaleinsatz).
                 substitute = self._cashless_amount(event_id, event_components, cash_day)
                 a_all = None if substitute is None else (ZERO - substitute if category == "buy" else substitute)
+                if category == "sell" and event_id in self.fee_sales and substitute is not None:
+                    # 13.12.2026: Erlös direkt für Depotgebühren verwendet (z. B. VL-Depot) – Gebühr, keine Entnahme:
+                    # Verkaufserlös = Gebühr, kein Geld verlässt den Umfang.
+                    a_all, fees = ZERO, _add(fees, substitute)
             elif not cash_all and category == "income" and stock_in:
                 # 12.12.2026: Ausschüttung mit Wiederanlage ohne Geldbuchung (Deka, FNZ): Ertrag = gedruckter Betrag,
                 # die neuen Anteile sind ein Kauf in dieser Höhe (sonst erschienen sie als Kursgewinn).

@@ -4598,7 +4598,7 @@ def create_app(
                 return None
             view = neu_view.money(_money_view(ExactValue(canonical_decimal(state["amount"])), state["currency"]))
             return {"amount": view["text"] if view else state["amount"], "currency": view["currency"] if view else state["currency"],
-                    "note": state.get("note"), "undo_of": state.get("undo_of")}
+                    "note": state.get("note"), "undo_of": state.get("undo_of"), "fee": state.get("purpose") == "fee"}
         for item in analysis.trades if analysis else ():
             if event_id and item.event_id != event_id:
                 continue
@@ -4619,6 +4619,7 @@ def create_app(
                 "depot": names.get(item.account_id, "") if item.account_id else "",
                 "quantity": neu_view.de_number(_quantity_text(item.quantity)) if item.quantity is not None else None,
                 "manual": item.manual, "note": item.manual_note or "",
+                "sale": item.kind != "BUY", "fee": item.manual_purpose == "fee",
                 "amount_input": neu_view.de_number(item.volume.display(2)) if item.manual and item.volume is not None else "",
                 "currency": item.currency or "EUR",
                 "history": tuple({"when": change.occurred_at[:16].replace("T", " "), "operation": change.operation,
@@ -4649,7 +4650,8 @@ def create_app(
                     raw = raw.replace(".", "").replace(",", ".")
                 amount = ExactValue(canonical_decimal(raw))
                 workflow.save_manual_trade_amount(ManualTradeAmountInput(
-                    event_id, amount, request.form.get("currency", "EUR"), request.form.get("note"), expected))
+                    event_id, amount, request.form.get("currency", "EUR"), request.form.get("note"), expected,
+                    "fee" if request.form.get("purpose") == "fee" else None))
                 message = "Betrag übernommen und dauerhaft gespeichert."
         except ValueError:
             return redirect(f"{target}{separator}{urlencode({'manual_error': 'Kein gültiger Betrag (z. B. 49,90).'})}", code=303)

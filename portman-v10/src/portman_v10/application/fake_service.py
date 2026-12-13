@@ -1258,14 +1258,15 @@ class FakeService:
 
         store = self.__dict__.setdefault("manual_trade_amounts", {})
         current = store.get(event_id)
-        before = {"amount": current.amount.text, "currency": current.currency, "note": current.note} if current else None
+        before = ({"amount": current.amount.text, "currency": current.currency, "note": current.note,
+                   "purpose": current.purpose} if current else None)
         self.data_revision += 1
         if state is None:
             store.pop(event_id, None)
         else:
             store[event_id] = ManualTradeAmount(event_id, ExactValue(state["amount"]), state["currency"], state["note"],
                                                 (current.revision + 1) if current else 1, self.data_revision,
-                                                datetime.now(timezone.utc).isoformat())
+                                                datetime.now(timezone.utc).isoformat(), state.get("purpose"))
         self._record_audit("manual_trade_amount", event_id, operation, before, state)
 
     def save_manual_trade_amount(self, value):
@@ -1273,9 +1274,12 @@ class FakeService:
             raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; bitte neu laden")
         if not value.amount.text or value.amount.text.startswith("-") or value.amount.text in ("0", "0.0"):
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Betrag muss größer als 0 sein (ohne Vorzeichen)")
+        if value.purpose not in (None, "", "fee"):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Unbekannte Art des Nachtrags")
         current = getattr(self, "manual_trade_amounts", {}).get(value.event_id)
         self._manual_trade_write(value.event_id, {"amount": value.amount.text, "currency": value.currency.upper(),
-                                                  "note": (value.note or "").strip() or None},
+                                                  "note": (value.note or "").strip() or None,
+                                                  "purpose": value.purpose or None},
                                  "create" if current is None else "update")
         return self.manual_trade_amounts[value.event_id]
 

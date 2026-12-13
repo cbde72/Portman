@@ -8,7 +8,7 @@
 {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
 {% for row in rows %}
 <section class="fill-item" id="fill-{{ row.event_id }}" aria-label="{{ row.kind }} {{ row.name }} am {{ row.date }}">
-  <p class="fill-meta"><a href="{{ row.booking_url }}">{{ row.date }}</a> · {{ row.kind }} · <strong>{{ row.name }}</strong>{% if row.depot %} · {{ row.depot }}{% endif %}{% if row.quantity %} · {{ row.quantity }} Stück{% endif %}{% if row.manual %} <span class="chip">manuell ergänzt</span>{% endif %}</p>
+  <p class="fill-meta"><a href="{{ row.booking_url }}">{{ row.date }}</a> · {{ row.kind }} · <strong>{{ row.name }}</strong>{% if row.depot %} · {{ row.depot }}{% endif %}{% if row.quantity %} · {{ row.quantity }} Stück{% endif %}{% if row.manual %} <span class="chip">manuell ergänzt</span>{% endif %}{% if row.fee %} <span class="chip">Gebührenzahlung</span>{% endif %}</p>
   <form method="post" action="{{ url_for('neu_trade_fill_save') }}" class="fill-form">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="data_revision" value="{{ data_revision }}">
@@ -16,6 +16,7 @@
     <input type="hidden" name="next" value="{{ next }}">
     <label>Betrag <input type="text" name="amount" value="{{ row.amount_input }}" inputmode="decimal" required placeholder="z. B. 49,90" autocomplete="off"></label>
     <label>Währung <input type="text" name="currency" value="{{ row.currency }}" maxlength="3" size="4" required autocomplete="off"></label>
+    {% if row.sale %}<label class="fill-purpose" title="Die Bank hat die Anteile verkauft und den Erlös für Depotgebühren einbehalten (z. B. VL-Depot): zählt als Gebühr, nicht als Entnahme"><input type="checkbox" name="purpose" value="fee"{% if row.fee %} checked{% endif %}> Erlös für Depotgebühren einbehalten</label>{% endif %}
     <label class="fill-note">Notiz <input type="text" name="note" value="{{ row.note }}" maxlength="200" placeholder="z. B. laut Abrechnung" autocomplete="off"></label>
     <button class="btn btn-primary" type="submit" name="action" value="save">Übernehmen</button>
     {% if row.manual %}<button class="btn" type="submit" name="action" value="delete" formnovalidate>Löschen</button>{% endif %}
@@ -24,7 +25,7 @@
   {% if row.history %}
   <details class="fill-history">
     <summary>Protokoll ({{ row.history|length }})</summary>
-    <ul>{% for change in row.history %}<li>{{ change.when }} · {{ {"create": "angelegt", "update": "geändert", "delete": "gelöscht"}.get(change.operation, change.operation) }}{% if change.before %} · vorher {{ change.before.amount }} {{ change.before.currency }}{% endif %}{% if change.after %} · nachher {{ change.after.amount }} {{ change.after.currency }}{% if change.after.undo_of %} (rückgängig){% endif %}{% endif %}</li>{% endfor %}</ul>
+    <ul>{% for change in row.history %}<li>{{ change.when }} · {{ {"create": "angelegt", "update": "geändert", "delete": "gelöscht"}.get(change.operation, change.operation) }}{% if change.before %} · vorher {{ change.before.amount }} {{ change.before.currency }}{% endif %}{% if change.after %} · nachher {{ change.after.amount }} {{ change.after.currency }}{% if change.after.fee %} (Gebühr){% endif %}{% if change.after.undo_of %} (rückgängig){% endif %}{% endif %}</li>{% endfor %}</ul>
   </details>
   {% endif %}
 </section>

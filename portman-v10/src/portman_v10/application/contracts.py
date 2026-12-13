@@ -2828,6 +2828,8 @@ class ManualTradeAmount:
     revision: int
     data_revision: int
     updated_at: str
+    # 13.12.2026: "fee" = Verkauf zur Begleichung von Depotgebühren (Erlös ist Gebühr, keine Entnahme); None = gewöhnlich.
+    purpose: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2847,6 +2849,7 @@ class ManualTradeAmountInput:
     currency: str
     note: str | None
     expected_data_revision: int
+    purpose: str | None = None  # None oder "fee" (nur Verkauf/Rückzahlung), siehe ManualTradeAmount
 
     def __post_init__(self):
         _decimal(self.amount, "amount")
@@ -2882,6 +2885,7 @@ class TradeRow:
     manual: bool = False  # volume manuell nachgetragen (keine Geldbuchung)
     manual_note: str | None = None
     printed: bool = False  # volume = gedruckter Abrechnungsbetrag (keine Geldbuchung, nichts nachgetragen)
+    manual_purpose: str | None = None  # 13.12.2026: "fee" = Verkauf zur Gebührenzahlung
 
 
 @dataclass(frozen=True, slots=True)

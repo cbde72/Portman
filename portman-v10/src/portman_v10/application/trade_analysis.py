@@ -71,7 +71,8 @@ def trade_analysis(year: int, account_ids: tuple[str, ...], data_revision: int, 
                        gain.result if gain is not None and gain.status == "known" else None,
                        gain.status if gain is not None else ("unknown" if item.kind in SELL_KINDS else None),
                        gain.reason if gain is not None else None,
-                       entry is not None, entry.note if entry is not None else None, stated is not None)
+                       entry is not None, entry.note if entry is not None else None, stated is not None,
+                       entry.purpose if entry is not None else None)
         if row.currency not in (None, CURRENCY) and row.volume is not None:
             foreign.add(row.currency)
         rows.append(row)

@@ -177,5 +177,50 @@ class ManualTradeAmountTests(unittest.TestCase):
         self.assertTrue(response.headers["Location"].startswith("/neu/analyse"), "nur Rücksprung innerhalb /neu")
 
 
+    def test_sale_for_depot_fees_is_stored_logged_and_set_in_the_dialog(self):
+        """13.12.2026: Bank verkauft Anteile ohne Geldbuchung für VL-Depotgebühren – Art „fee“ am Nachtrag."""
+        self.store.save_event(PersistedEventInput(EventInput("vl-fee", "SELL", DAY), (
+            PositionInput("vl-fee-q", self.depot, DAY, instrument_id=self.fund, quantity=ExactValue("-0.1")),)))
+        with self.assertRaises(ApplicationError) as buy:
+            self.workflow.save_manual_trade_amount(ManualTradeAmountInput("plan", ExactValue("10"), "EUR", None,
+                                                                          self.revision(), "fee"))
+        self.assertEqual(buy.exception.code, ErrorCode.VALIDATION_ERROR, "Gebührenzahlung nur bei Verkäufen")
+        with self.assertRaises(ApplicationError) as unknown:
+            self.workflow.save_manual_trade_amount(ManualTradeAmountInput("vl-fee", ExactValue("10"), "EUR", None,
+                                                                          self.revision(), "gift"))
+        self.assertEqual(unknown.exception.code, ErrorCode.VALIDATION_ERROR)
+        plain = self.save("10", event_id="vl-fee")
+        self.assertIsNone(plain.purpose)
+        fee = self.workflow.save_manual_trade_amount(ManualTradeAmountInput("vl-fee", ExactValue("10"), "EUR", None,
+                                                                            self.revision(), "fee"))
+        self.assertEqual((fee.purpose, fee.revision), ("fee", 2), "nur die Art geändert → eigene Änderung")
+        log = [json.loads(item.after_json or "null")
+               for item in reversed(self.workflow.list_audit_changes("manual_trade_amount", "vl-fee", None, 10).items)]
+        self.assertEqual([state["purpose"] for state in log], [None, "fee"])
+        undone = self.workflow.undo_manual_trade_amount("vl-fee", self.revision())
+        self.assertIsNone(undone.purpose, "Rückgängig stellt die Art mit her")
+        row = next(item for item in self.workflow.get_trade_analysis(2025, ()).trades if item.event_id == "vl-fee")
+        self.assertEqual((row.manual, row.manual_purpose), (True, None))
+
+        client = create_app(self.workflow, profile="test-web").test_client()
+        dialog = unescape(client.get("/neu/nachtragen/trades?year=2025&event=vl-fee", base_url=BASE_URL).get_data(as_text=True))
+        self.assertIn('name="purpose" value="fee"', dialog, "Verkauf: Häkchen Gebührenzahlung")
+        self.assertNotIn("checked", dialog)
+        fields = dict(re.findall(r'name="([^"]+)" value="([^"]*)"', dialog), amount="10,00", action="save")
+        response = client.post("/neu/nachtragen/trade-amount", base_url=BASE_URL, headers=HEADERS, data=fields)
+        self.assertIn("manual_ok=", response.headers["Location"])
+        self.assertEqual(self.workflow.list_manual_trade_amounts()[-1].purpose, "fee")
+        dialog = unescape(client.get("/neu/nachtragen/trades?year=2025&event=vl-fee", base_url=BASE_URL).get_data(as_text=True))
+        self.assertIn(" checked>", dialog)
+        self.assertIn("Gebührenzahlung", dialog)
+        self.assertIn("(Gebühr)", dialog, "Protokoll zeigt die Art")
+        fields.pop("purpose")
+        fields["data_revision"] = str(self.revision())
+        client.post("/neu/nachtragen/trade-amount", base_url=BASE_URL, headers=HEADERS, data=fields)
+        self.assertIsNone(self.workflow.list_manual_trade_amounts()[-1].purpose, "Häkchen entfernt → gewöhnlicher Verkauf")
+        buy = unescape(client.get("/neu/nachtragen/trades?year=2025&event=plan", base_url=BASE_URL).get_data(as_text=True))
+        self.assertNotIn('name="purpose"', buy, "kein Häkchen bei Käufen")
+
+
 if __name__ == "__main__":
     unittest.main()

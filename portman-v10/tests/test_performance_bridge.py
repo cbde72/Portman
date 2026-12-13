@@ -337,6 +337,31 @@ class PerformanceBridgeTest(unittest.TestCase):
         self.assertEqual(amounts["capital_gains"], R(450))
         self.assertEqual((bridge.neutral_inflows, bridge.difference), (R(1250), R(0)))
 
+    def _fee_sale(self, purpose):
+        """13.12.2026: Bank verkauft 1 Stück ohne Geldbuchung und behält den Erlös für Depotgebühren ein (VL-Depot)."""
+        self._report("rep-start", "2026-01-31", ((self.fund, "10", "1100", "110"),))
+        self._event("sell-fee", "SELL", date(2026, 4, 1), None, "-1", ())
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO manual_trade_amounts(event_id,amount_decimal,currency,note,purpose,revision,"
+                               "data_revision,updated_at) VALUES('sell-fee','110','EUR',NULL,?,1,1,'2026-12-13T00:00:00+00:00')",
+                               (purpose,))
+        self._report("rep-end", "2026-12-31", ((self.fund, "9", "990", "110"),))
+        bridge = build_performance_bridge(self.store, date(2026, 1, 31), date(2026, 12, 31), (self.depot.account_id,))
+        return bridge, {category.category: category.amount for category in bridge.categories}
+
+    def test_sale_for_depot_fees_is_fee_not_withdrawal(self):
+        bridge, amounts = self._fee_sale("fee")
+        self.assertEqual(amounts["fees"], R(110), "Erlös ist Depotgebühr")
+        self.assertEqual(amounts["capital_gains"], R(0), "Kurs unverändert")
+        self.assertEqual((bridge.neutral_inflows, bridge.neutral_outflows), (R(0), R(0)), "keine Entnahme")
+        self.assertEqual((bridge.difference, bridge.completeness), (R(0), "complete"))
+
+    def test_ordinary_cashless_sale_stays_withdrawal(self):
+        bridge, amounts = self._fee_sale(None)
+        self.assertEqual(amounts["fees"], R(0))
+        self.assertEqual(bridge.neutral_outflows, R(110), "gewöhnlicher Verkauf ohne Geldbuchung = Entnahme")
+        self.assertEqual(bridge.difference, R(0))
+
     def test_purchase_without_cash_or_amount_stays_unknown(self):
         bridge, amounts = self._cashless()
         self.assertIsNone(amounts["capital_gains"])
