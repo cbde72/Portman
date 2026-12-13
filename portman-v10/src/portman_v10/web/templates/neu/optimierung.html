@@ -44,7 +44,8 @@
 <label>Mindestziel % p. a. (Sortino / Omega) <input type="number" name="ratio_target" value="{{ parameters.ratio_target }}" min="-100" max="100" step="0.1" required></label>
 <label>Umschichtungsbudget % (Methoden mit Budget) <input type="number" name="turnover_limit" value="{{ parameters.turnover_limit }}" min="0" max="100" step="0.1" required></label>
 <label>EWMA-Halbwertszeit in Kurstagen <input type="number" name="ewma_halflife" value="{{ parameters.ewma_halflife }}" min="1" max="5000" step="1" required></label>
-<label>CVaR-Tageslimit % (Kelly / Depotnähe) <input type="number" name="cvar_limit" value="{{ parameters.cvar_limit }}" min="0" max="100" step="0.01" required></label>
+<label>CVaR-Tageslimit % (Kelly / Depotnähe / Renditemaximum) <input type="number" name="cvar_limit" value="{{ parameters.cvar_limit }}" min="0" max="100" step="0.01" required></label>
+<label>Mindestzahl effektiver Positionen (Mindeststreuung) <input type="number" name="minimum_effective" value="{{ parameters.minimum_effective }}" min="1" max="80" step="0.01" required></label>
 <fieldset id="opt-selection" style="flex-basis:100%;max-height:360px;overflow:auto"><legend>Wertpapiere auswählen · <span id="opt-selected-count">{{ selected_symbols|length }}</span> gewählt</legend>
 <div><button type="button" data-opt-select="all" hidden>Alle auswählen</button> <button type="button" data-opt-select="held" hidden>Nur gehaltene</button> <button type="button" data-opt-select="none" hidden>Auswahl leeren</button></div>
 <p>Gehaltene Wertpapiere sind beim ersten Aufruf vorausgewählt. Weitere erfasste ISINs können als neue Zielpositionen gewählt werden. Rote Zeilen werden automatisch abgewählt und sind erst bei ausreichender Historie wieder wählbar. Sie haben weniger als 60 gültige bereinigte EUR-Kurstage im gewählten Zeitraum und bei der gewählten Quelle. Mit „Auswahl laden“ wird diese Prüfung nach Änderungen erneuert. Auch bei ausreichenden Einzelreihen kann die Zahl gemeinsamer Kurstage kleiner sein. Istwerte stammen aus der vorhandenen Depotbewertung zum gewählten Stichtag; zugrunde liegende Kurse können älter sein.</p>
@@ -81,6 +82,9 @@
 <li>EWMA-Minimum-Volatilität gewichtet jüngere Tagesrenditen stärker. Nach einer Halbwertszeit zählt eine Beobachtung halb so stark wie eine entsprechend jüngere. Kleine Werte machen die Schätzung empfindlicher für die jüngste Historie.</li>
 <li>Kelly mit CVaR-Tageslimit maximiert historisches logarithmisches Wachstum unter dem eingegebenen täglichen CVaR-Limit und Konfidenzniveau. Das Limit gilt auch für „Depotnähe mit CVaR-Limit“ und ist keine Garantie gegen zukünftige Verluste.</li>
 <li>Minimaler CVaR mit Umschichtungsbudget senkt den historischen CVaR bei begrenzter Änderung der Ist-Auswahl. Eine zusätzliche Kurve zeigt erreichbare CVaR-Werte für verschiedene Budgets.</li>
+<li>Renditemaximum mit CVaR-Limit maximiert die historische arithmetische Renditeschätzung unter dem eingegebenen täglichen CVaR-Limit und der Positionsgrenze. Die Zusatzkurve vergleicht erreichbare Renditen für verschiedene Limits.</li>
+<li>Minimum-Volatilität mit Mindeststreuung begrenzt zusätzlich die Gewichtskonzentration. Die effektive Positionszahl ist 1 / Summe(Gewicht²). Sie muss zwischen 1 und der Zahl gewählter Wertpapiere liegen und garantiert keine Branchen- oder Emittentenstreuung.</li>
+<li>Robuste Rendite über drei Zeitfenster maximiert die niedrigste annualisierte arithmetische Mittelrendite aus drei getrennten historischen Fenstern. Mindestens 61 gemeinsame Kurstage sind erforderlich. Auch der optimierte niedrigste Wert kann negativ sein.</li>
 <li>Individuelle Risikobudgets verwenden die relativen Vorgaben aus der Wertpapierauswahl. Erreichte Risikobeiträge, Zielbeiträge und Kapitalanteile werden getrennt dargestellt; eine Positionsgrenze kann die Zielerreichung verhindern.</li>
 <li>Depotnähe mit CVaR-Limit minimiert den geschätzten jährlichen Tracking Error zur Ist-Auswahl unter dem Tageslimit. Die Zusatzkurve zeigt den Umschichtungsanteil dieser Lösungen; minimale Umschichtung ist hier nicht die Zielfunktion.</li>
 <li>Robuster CVaR minimiert den höchsten täglichen CVaR aus drei aufeinanderfolgenden, nicht überlappenden Zeitfenstern. Mindestens 61 gemeinsame Kurstage sind erforderlich; kurze Extremverluststichproben werden im Diagramm ausgewiesen.</li>
@@ -96,6 +100,7 @@
 {% endif %}
 <dl>{% if result.current_volatility_percent is defined and result.current_volatility_percent is not none %}<dt>Geschätzte jährliche Schwankung · Ist-Auswahl</dt><dd>{{ result.current_volatility_percent|replace('.', ',') }} %</dd>{% endif %}<dt>Geschätzte jährliche Schwankung · Ziel</dt><dd>{{ result.volatility_percent|replace('.', ',') }} %</dd><dt>Gleichgewichtete Auswahl zum Vergleich</dt><dd>{{ result.equal_weight_volatility_percent|replace('.', ',') }} %</dd></dl>
 <div class="opt-dashboard">
+{% include "neu/_optimization_constraints.html" %}
 {% include "neu/_optimization_budget_details.html" %}
 {% include "neu/_optimization_details.html" %}
 {% if charts.windows %}

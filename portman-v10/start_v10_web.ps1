@@ -14,9 +14,9 @@ try {
     if ([string]::IsNullOrWhiteSpace($env:PORTMAN_V10_FX_API_URL)) {
         $env:PORTMAN_V10_FX_API_URL = 'http://gotify:8765/api/v1'
     }
-    & $python -c "from importlib.metadata import version; import flask, portman_parsers; print('Flask', version('Flask'), '| portman-parsers', version('portman-parsers'))"
+    & $python -c "from importlib.metadata import version; import flask, portman_parsers, fints, requests; print('Flask', version('Flask'), '| fints', version('fints'), '| requests', version('requests'), '| portman-parsers', version('portman-parsers'))"
     if ($LASTEXITCODE -ne 0) {
-        throw "Web-Abhaengigkeit oder Parser fehlt in der V10-.venv. Web installieren: .\.venv\Scripts\python.exe -m pip install -e '.[web]'; Parser-Pin installieren: .\.venv\Scripts\python.exe -m pip install -r requirements-parser.txt"
+        throw "Web-/Online-Abhaengigkeit oder Parser fehlt in der V10-.venv. Web und Onlineabruf installieren: .\.venv\Scripts\python.exe -m pip install -e '.[web]'; Parser-Pin installieren: .\.venv\Scripts\python.exe -m pip install -r requirements-parser.txt"
     }
 
     $portProbe = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Parse('127.0.0.1'), 8765)

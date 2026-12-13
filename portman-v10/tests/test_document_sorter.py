@@ -150,6 +150,24 @@ class DocumentSorterTests(unittest.TestCase):
         self.assertFalse(self.target.exists())
         self.assertTrue(document.source.exists())
 
+    def test_printed_letter_year_and_german_date_keep_evidence_with_text_warnings(self):
+        from portman_parsers.api import PdfDocument, PdfPage
+        from portman_v10.infrastructure.document_classifier import PdfDocumentClassifier
+        classifier = PdfDocumentClassifier()
+        for text, expected_type, year in (
+            ("DekaBank\nDer Wechsel beim Design von deka.de\nDezember 2026", "Kundeninformation", "2026"),
+            ("comdirect\nQuickborn, den 02.Oktober2017\nEntsprechend Ihrem Auftrag haben wir für Sie folgendes Geschäft ausgeführt", "Ausführungsbestätigung", "2017"),
+        ):
+            with self.subTest(expected_type=expected_type):
+                document = PdfDocument("synthetic","a"*64,(PdfPage(1,text,extraction_method="text:ok"),),metadata={"text_quality":"suspicious"})
+                classifier.extract_pdf = lambda path: document
+                result = classifier.classify(Path("unpassend_1999.pdf"))
+                self.assertEqual((result.document_type,result.year),(expected_type,year))
+                self.assertIn("Datumsfundstelle geprüft",result.note)
+                document = PdfDocument("synthetic","a"*64,(PdfPage(1,text,extraction_method="text:unreliable"),),metadata={"text_quality":"unreliable"})
+                result = classifier.classify(Path("unpassend_1999.pdf"))
+                self.assertEqual(result.year,"")
+
     def test_document_year_prefers_parser_document_date_and_marks_conflicts(self):
         def result(**kwargs):
             return NS(attributes={},evidence=(),depot_snapshots=(),account_sections=(),annual_tax_statements=(),events=(),**kwargs)
@@ -259,6 +277,161 @@ class DocumentSorterTests(unittest.TestCase):
                                                PdfPage(2,"unsicherer Text",extraction_method="pdfium:unreliable")))
         self.assertTrue(clear_document_date_evidence(doc,NS(evidence=(evidence,)),"2023"))
         self.assertFalse(clear_document_date_evidence(doc,NS(evidence=(evidence,)),"2022"))
+
+    def test_quality_warning_accepts_only_matching_reliable_event_or_statement_date(self):
+        import json
+        from portman_parsers.api import PdfDocument, PdfPage
+        classifier = PdfDocumentClassifier()
+        metadata = NS(group="Testbank",handlers=(NS(handler_id="beleg",document_type="Testbank Beleg"),))
+        detection = NS(plugin_id="test",handler_id="beleg")
+        parsed = NS(attributes={},evidence=(),depot_snapshots=(),account_sections=(),annual_tax_statements=(),events=())
+        classifier.registry = NS(select=lambda doc:detection,plugin=lambda key:NS(metadata=metadata),parse=lambda *args:parsed)
+        for source in ("event", "statement"):
+            parsed.events = (NS(event_date=date(2026,2,4)),) if source == "event" else ()
+            parsed.account_sections = (NS(closing_date=NS(value=date(2026,2,4))),) if source == "statement" else ()
+            role = "economic_event" if source == "event" else "closing_date"
+            for field, stamp, quality, expected in (
+                (role,"04.02.2026","OK","2026"),
+                (role,"05.02.2026","OK",""),
+                (role,"04.02.2026","SUSPICIOUS",""),
+                ("purpose","04.02.2026","OK",""),
+                (role,"31.02.2026","OK",""),
+            ):
+                with self.subTest(source=source,field=field,stamp=stamp,quality=quality):
+                    evidence = NS(field=field,page_number=1,excerpt=f"Belegdatum {stamp}")
+                    parsed.evidence = (evidence,)
+                    prepared = {"pages":[{"page_number":1,"blocks":[{"quality":quality,"text":evidence.excerpt}]}]}
+                    doc = PdfDocument("synthetic","hash",(PdfPage(1,evidence.excerpt,extraction_method="pdfium:suspicious"),),
+                                      metadata={"text_quality":"suspicious","text_preparation_json":json.dumps(prepared)})
+                    classifier.extract_pdf = lambda path:doc
+                    assignment = classifier.classify(Path("falsches_jahr_1999.pdf"))
+                    self.assertEqual(assignment.year,expected)
+                    if not expected:
+                        self.assertIn("Parser schlägt Jahr 2026 vor",assignment.note)
+                    # Eine zuverlässige andere Rolle darf ein unsicheres Dokumentdatum nicht ersetzen.
+                    parsed.attributes = {"document_date":"04.01.2026"}
+                    self.assertFalse(classifier.classify(Path("test.pdf")).complete)
+                    parsed.attributes = {}
+
+    def test_parser_error_with_quality_warning_remains_manual(self):
+        from portman_parsers.api import PdfDocument, PdfPage
+        classifier = PdfDocumentClassifier()
+        metadata = NS(group="Testbank",handlers=(NS(handler_id="beleg",document_type="Testbank Beleg"),))
+        detection = NS(plugin_id="test",handler_id="beleg")
+        def fail(*args):
+            raise ValueError("Synthetischer Parserfehler")
+        classifier.registry = NS(select=lambda doc:detection,plugin=lambda key:NS(metadata=metadata),parse=fail)
+        doc = PdfDocument("synthetic","hash",(PdfPage(1,"Testbeleg"),),metadata={"text_quality":"suspicious"})
+        classifier.extract_pdf = lambda path:doc
+        self.assertFalse(classifier.classify(Path("test.pdf")).complete)
+
+    def test_statement_date_uses_explicit_parser_evidence_links(self):
+        from portman_parsers.api import PdfDocument, PdfPage
+        from portman_v10.infrastructure.document_classifier import clear_document_date_evidence
+        field = NS(value=date(2023,11,30),evidence_ids=("closing",))
+        result = NS(account_sections=(NS(closing_date=field),),depot_snapshots=(),
+                    evidence=(NS(evidence_id="closing",field="closing_balance",page_number=3,excerpt="Stand 30.11.2023"),))
+        doc = PdfDocument("synthetic","hash",(PdfPage(3,"Stand 30.11.2023",extraction_method="pypdf:ok"),))
+        self.assertTrue(clear_document_date_evidence(doc,result,"2023","statement"))
+        field.evidence_ids = ("unrelated",)
+        self.assertFalse(clear_document_date_evidence(doc,result,"2023","statement"))
+        field.evidence_ids = ("closing",)
+        field.value = date(2023,12,31)
+        self.assertFalse(clear_document_date_evidence(doc,result,"2023","statement"))
+
+    def test_tax_year_requires_reliable_unambiguous_semantic_period(self):
+        from portman_parsers.api import PdfDocument, PdfPage
+        from portman_v10.infrastructure.document_classifier import clear_document_date_evidence
+        result = NS(attributes={},evidence=(),depot_snapshots=(),account_sections=(),annual_tax_statements=(),events=())
+        doc = PdfDocument("synthetic","hash",(PdfPage(1,"Testdaten",extraction_method="pypdf:ok"),))
+        for field, excerpt, selected, clear in (
+            ("tax_year","Steuerjahr 2023","2023",True),
+            ("tax_year","Ertrag vom 10.07.2020","2020",True),
+            ("tax_year","Jahre 2022 und 2023","",False),
+        ):
+            with self.subTest(field=field,excerpt=excerpt):
+                result.evidence = (NS(field=field,excerpt=excerpt,page_number=1),)
+                self.assertEqual(document_year(result)[0],selected)
+                self.assertEqual(clear_document_date_evidence(doc,result,selected,"tax"),clear)
+        result.annual_tax_statements = (NS(tax_year=2023),)
+        result.evidence = (NS(field="annual_period",excerpt="01.01.2023 bis 31.12.2023",page_number=1),)
+        self.assertEqual(document_year(result)[0],"2023")
+        self.assertTrue(clear_document_date_evidence(doc,result,"2023","tax"))
+        from dataclasses import replace
+        unsafe = replace(doc,pages=(PdfPage(1,"unsicher",extraction_method="pypdf:suspicious"),))
+        self.assertFalse(clear_document_date_evidence(unsafe,result,"2023","tax"))
+        result.evidence = (NS(field="annual_period",excerpt="01.12.2022 bis 30.11.2023",page_number=1),)
+        self.assertFalse(clear_document_date_evidence(doc,result,"2023","tax"))
+
+    def test_cost_report_uses_period_end_without_claiming_issue_year(self):
+        from portman_parsers.api import PdfDocument, PdfPage
+        from portman_v10.infrastructure.document_classifier import clear_document_date_evidence
+        result = NS(attributes={},evidence=(NS(field="period",page_number=1,excerpt="01.01.2021 bis 31.12.2021"),),
+                    depot_snapshots=(),account_sections=(),annual_tax_statements=(),events=(),
+                    cost_reports=(NS(period_end=date(2021,12,31),evidence_ids=()),))
+        self.assertEqual(document_year(result)[0],"2021")
+        self.assertIn("kein nachgewiesenes Ausstellungsjahr",document_year(result)[1])
+        doc = PdfDocument("synthetic","hash",(PdfPage(1,result.evidence[0].excerpt,extraction_method="pypdf:ok"),))
+        self.assertTrue(clear_document_date_evidence(doc,result,"2021","cost"))
+        result.evidence = (NS(field="period",page_number=1,excerpt="01.01.2021 bis 30.12.2021"),)
+        self.assertFalse(clear_document_date_evidence(doc,result,"2021","cost"))
+        result.cost_reports += (NS(period_end=date(2022,12,31),evidence_ids=()),)
+        self.assertEqual(document_year(result)[0],"")
+
+    def test_tax_event_year_accepts_only_its_linked_reliable_evidence(self):
+        from portman_parsers.api import PdfDocument, PdfPage
+        from portman_v10.infrastructure.document_classifier import clear_document_date_evidence
+        tax = NS(tax_year=2017,tax_year_evidence_ids=("state",))
+        result = NS(attributes={},evidence=(NS(evidence_id="state",field="tax_year_state",page_number=2,excerpt="2017 vor\n2017 nach"),),
+                    depot_snapshots=(),account_sections=(),annual_tax_statements=(),events=(NS(event_date=None,tax_events=(tax,)),))
+        doc = PdfDocument("synthetic","hash",(PdfPage(2,result.evidence[0].excerpt,extraction_method="pypdf:ok"),))
+        self.assertEqual(document_year(result)[0],"2017")
+        self.assertTrue(clear_document_date_evidence(doc,result,"2017","tax"))
+        tax.tax_year_evidence_ids = ("unrelated",)
+        self.assertFalse(clear_document_date_evidence(doc,result,"2017","tax"))
+        tax.year_state = NS(tax_year=2017,evidence_ids=("state",))
+        self.assertTrue(clear_document_date_evidence(doc,result,"2017","tax"))
+        tax.year_state.tax_year = 2018
+        self.assertFalse(clear_document_date_evidence(doc,result,"2017","tax"))
+        tax.year_state = None
+        tax.tax_year_evidence_ids = ("state",)
+        result.evidence = (NS(evidence_id="state",field="tax_year_state",page_number=2,excerpt="2017 und 2018"),)
+        self.assertFalse(clear_document_date_evidence(doc,result,"2017","tax"))
+        tax.tax_year = 2018
+        result.events += (NS(event_date=None,tax_events=(NS(tax_year=2017),)),)
+        self.assertEqual(document_year(result)[0],"")
+
+    def test_effective_date_and_linked_event_date_require_explicit_reliable_proof(self):
+        from portman_parsers.api import PdfDocument, PdfPage, FieldValue
+        from portman_v10.infrastructure.document_classifier import clear_document_date_evidence
+        proof = NS(evidence_id="effective",field="effective_date",page_number=1,excerpt="zum 1. April 2015")
+        result = NS(attributes={"effective_date":FieldValue.from_pdf(date(2015,4,1),1,"effective")},evidence=(proof,),
+                    depot_snapshots=(),account_sections=(),annual_tax_statements=(),events=())
+        doc = PdfDocument("synthetic","hash",(PdfPage(1,proof.excerpt,extraction_method="pypdf:ok"),))
+        self.assertEqual(document_year(result)[0],"2015")
+        self.assertIn("Wirksamkeitsdatum",document_year(result)[1])
+        self.assertTrue(clear_document_date_evidence(doc,result,"2015","effective"))
+        result.attributes = {"effective_date":"2015-04-01"}
+        self.assertFalse(clear_document_date_evidence(doc,result,"2015","effective"))
+        result.attributes = {}
+        proof.field,proof.excerpt = "accrual_date","Zufluss: 31.03.2017"
+        result.events = (NS(event_date=date(2017,3,31),event_date_evidence_ids=("effective",)),)
+        self.assertTrue(clear_document_date_evidence(doc,result,"2017","event"))
+        result.events = (NS(event_date=date(2017,4,1),event_date_evidence_ids=("effective",)),)
+        self.assertFalse(clear_document_date_evidence(doc,result,"2017","event"))
+
+    def test_numeric_date_with_pdf_spaces_can_be_proved_on_clean_page(self):
+        from portman_parsers.api import PdfDocument, PdfPage
+        from portman_v10.infrastructure.document_classifier import clear_document_date_evidence
+        evidence = NS(field="document_date",page_number=1,excerpt="Garching, 25.07 .2026")
+        result = NS(attributes={},evidence=(evidence,),depot_snapshots=(),account_sections=(),annual_tax_statements=(),events=())
+        doc = PdfDocument("synthetic","hash",(PdfPage(1,evidence.excerpt,extraction_method="pypdf:ok"),
+                                               PdfPage(2,"",extraction_method="ocr_required")),metadata={"ocr_required":"true"})
+        self.assertEqual(document_year(result)[0],"2026")
+        self.assertTrue(clear_document_date_evidence(doc,result,"2026"))
+        evidence.excerpt = "Garching, 31.02 .2026"
+        self.assertEqual(document_year(result)[0],"")
+        self.assertFalse(clear_document_date_evidence(doc,result,"2026"))
 
 
 if __name__ == "__main__":

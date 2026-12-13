@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol, Literal
+from .online_banking import OnlineBankingService
 from datetime import date as DateType
 
 from portman_v10.domain.values import ExactValue, canonical_decimal, compare_decimal_text
@@ -14,7 +15,9 @@ if TYPE_CHECKING:  # nur Typangabe; institution_totals importiert contracts
 
 # Für die Stichtagsübernahme eines Depotreports freigegebene Parserhandler (plugin_id, handler_id).
 # V10-161: ING-Jahresdepotauszug ab Parser 0.12.2 (belegte Vollständigkeit der Depotliste).
-REPORT_SNAPSHOT_HANDLERS = frozenset({
+ONLINE_REPORT_HANDLERS = frozenset(('online.'+bank,'holdings') for bank in ('ing','baader','comdirect','renault'))
+ONLINE_CASH_HANDLERS = frozenset(('online.'+bank,'transactions') for bank in ('ing','baader','comdirect','renault'))
+REPORT_SNAPSHOT_HANDLERS = ONLINE_REPORT_HANDLERS | frozenset({
     ("comdirect.finanzreport", "finanzreport"),
     ("user.ing-wertpapiere", "jahresdepotauszug"),
     # V10-183: ING-Depotübersicht als CSV-Export (Parser 0.16.0: Depot-Gesamtwert = Positionssumme → COMPLETE).
@@ -36,7 +39,7 @@ REPORT_SNAPSHOT_HANDLERS = frozenset({
 
 # Kontoauszüge, deren Buchungszeilen tatsächliche Geldbewegungen sind (CASH_BOOKING, ACTUAL); gleiche Regeln für
 # Dubletten ohne Referenz, Kein-Treffer-Neuanlage, Zweitbelege und Saldenprüfung. V10-164: ING-Girokontoauszug.
-STATEMENT_CASH_HANDLERS = frozenset({
+STATEMENT_CASH_HANDLERS = ONLINE_CASH_HANDLERS | frozenset({
     ("comdirect.finanzreport", "finanzreport"),
     ("user.ing-wertpapiere", "girokontoauszug"),
     # Parserauftrag 4.60: Baader-Perioden-Kontoauszug (Verrechnungskonto); Tagesauszüge bleiben Information.
@@ -3528,7 +3531,7 @@ class OnlineSyncSource(Protocol):
     def collect(self) -> tuple[DocumentUpload, ...]: ...
 
 
-class ApplicationService(Protocol):
+class ApplicationService(OnlineBankingService, Protocol):
     def check_integrity(self) -> IntegrityReport: ...
     def list_audit_changes(self, entity_type: str | None = None, entity_id: str | None = None, cursor: str | None = None, limit: int = 100) -> AuditPage: ...
     def list_changes_since(self, since_revision: int, cursor: str | None = None, limit: int = 100) -> ChangeFeedPage: ...

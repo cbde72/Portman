@@ -58,13 +58,17 @@ def optimise(matrix, method="min_volatility", max_weight="1", current_ratios=Non
     cvar_limit = setting("cvar_limit", ".01")
     if not 0 <= cvar_limit <= 1:
         raise ValueError("CVaR-Tageslimit muss zwischen 0 und 100 Prozent liegen.")
+    minimum_effective = setting("minimum_effective", "2")
+    if not 1 <= minimum_effective <= 80:
+        raise ValueError("Die Mindestzahl effektiver Positionen muss zwischen 1 und 80 liegen.")
     from portman_v10.infrastructure.optimization_extensions import (
         ewma_model, tail_allocation, cvar_budget_curve, normalized_risk_budgets, tracking_cvar_curve, empirical_cvar,
     )
+    from portman_v10.infrastructure.optimization_constraints import constrained_allocation, return_cvar_curve, spread_curve
     risk_budgets = normalized_risk_budgets(symbols, options.get("risk_budgets")) if method == "risk_budget" else None
     ewma = ewma_model(returns, half_life) if include_frontier or method == "ewma_min_volatility" else None
     window_models = []
-    if (include_frontier or method in ("min_window_risk", "robust_cvar")) and len(returns) >= 60:
+    if (include_frontier or method in ("min_window_risk", "robust_cvar", "max_window_return")) and len(returns) >= 60:
         for indices in np.array_split(np.arange(len(returns)), 3):
             part = returns.iloc[indices]
             model = risk_models.CovarianceShrinkage(part, returns_data=True, frequency=252).ledoit_wolf()
@@ -94,7 +98,9 @@ def optimise(matrix, method="min_volatility", max_weight="1", current_ratios=Non
             model = EfficientFrontier(mu, np.array(ewma["covariance"]), weight_bounds=(0, cap), solver="CLARABEL",
                                       solver_options={"tol_gap_abs":1e-10,"tol_gap_rel":1e-10,"tol_feas":1e-10})
             weights = model.min_volatility()
-        elif method in ("kelly_cvar", "cvar_turnover", "tracking_cvar", "robust_cvar"):
+        elif method in ("min_volatility_spread", "max_window_return"):
+            weights = dict(zip(symbols, constrained_allocation(returns, covariance.values, method, cap, minimum_effective)))
+        elif method in ("kelly_cvar", "cvar_turnover", "tracking_cvar", "robust_cvar", "return_cvar"):
             allocation = tail_allocation(returns, method, cap, beta, cvar_limit=cvar_limit, current=current,
                                          budget=turnover_limit, covariance=covariance.values)
             weights = dict(zip(symbols, allocation))
@@ -341,6 +347,8 @@ def optimise(matrix, method="min_volatility", max_weight="1", current_ratios=Non
                 "window_risks": [float(np.sqrt(max(0, vector @ np.array(window["covariance"]) @ vector))*100) for window in window_models],
                 "window_cvars": [empirical_cvar(returns.iloc[indices], vector, beta)*100
                                  for indices in np.array_split(np.arange(len(returns)), 3)] if window_models else [],
+                "window_returns": [float(returns.iloc[indices].values.mean(axis=0) @ vector)*252*100
+                                   for indices in np.array_split(np.arange(len(returns)), 3)] if window_models else [],
                 "ewma_risk": float(np.sqrt(max(0, vector @ np.array(ewma["covariance"]) @ vector))*100) if ewma else None,
                 "return_percent": f"{ret*100:.2f}", "risk_percent": f"{risk*100:.2f}",
                 "sharpe": f"{(ret-rf)/risk:.2f}" if risk > 1e-12 else None}
@@ -351,8 +359,10 @@ def optimise(matrix, method="min_volatility", max_weight="1", current_ratios=Non
         raise ValueError("Kein endliches Verhältnis mit positiver Überschussrendite berechenbar. Mindestziel oder Methode ändern.")
     if method in ("kelly", "kelly_cvar") and target_metrics["log_growth"] is None:
         raise ValueError("Für diese Auswahl ist kein endliches logarithmisches Wachstum berechenbar.")
-    if method in ("kelly_cvar", "tracking_cvar") and target_metrics["cvar"] > cvar_limit*100 + 1e-4:
+    if method in ("kelly_cvar", "tracking_cvar", "return_cvar") and target_metrics["cvar"] > cvar_limit*100 + 1e-4:
         raise ValueError("Das CVaR-Tageslimit wurde nicht eingehalten.")
+    if method == "min_volatility_spread" and target_metrics["effective_positions"] < minimum_effective-1e-5:
+        raise ValueError("Die Mindeststreuung wurde nicht eingehalten.")
     if method in ("efficient_risk", "min_turnover", "max_entropy_risk") and target_metrics["risk"] > setting("target_risk", ".15")*100 + 1e-4:
         raise ValueError("Das Risikolimit ist mit der Auswahl nicht erreichbar.")
     if method in ("efficient_return", "semivariance_return", "cvar_return", "cdar_return", "tracking_return", "max_entropy_return") and target_metrics["return"] < setting("target_return", ".08")*100 - 1e-4:
@@ -378,6 +388,10 @@ def optimise(matrix, method="min_volatility", max_weight="1", current_ratios=Non
                     if method == "cvar_turnover" and (include_frontier or include_budget_curve) else [])
     tracking_curve = (tracking_cvar_curve(returns, cap, beta, current, covariance.values, cvar_limit, array)
                       if method == "tracking_cvar" and (include_frontier or include_budget_curve) else [])
+    return_curve = (return_cvar_curve(returns, cap, beta, cvar_limit, array)
+                    if method == "return_cvar" and (include_frontier or include_budget_curve) else [])
+    concentration_curve = (spread_curve(returns, covariance.values, cap, minimum_effective, array)
+                           if method == "min_volatility_spread" and (include_frontier or include_budget_curve) else [])
     history = []
     if include_frontier:
         history_vectors = [("Optimierte Auswahl", array), ("Gleichgewichtung", np.ones(len(symbols))/len(symbols))]
@@ -402,6 +416,10 @@ def optimise(matrix, method="min_volatility", max_weight="1", current_ratios=Non
             "window_models": window_models,
             "ewma_model": ewma, "cvar_budget_curve": budget_curve,
             "tracking_cvar_curve": tracking_curve,
+            "return_cvar_curve": return_curve, "spread_curve": concentration_curve,
+            "spread_reference_weights": [{"isin": symbol, "standard": float(minimum[i])*100, "spread": float(array[i])*100,
+                                           "current": float(current[i])*100 if current is not None else None}
+                                          for i, symbol in enumerate(symbols)] if method == "min_volatility_spread" else [],
             "risk_budget_targets": [{"isin": symbol, "target": value*100} for symbol, value in zip(symbols, risk_budgets)] if risk_budgets else [],
             "ewma_reference_weights": [{"isin": symbol, "standard": float(minimum[i])*100, "ewma": float(array[i])*100}
                                        for i, symbol in enumerate(symbols)] if method == "ewma_min_volatility" else [],
@@ -409,7 +427,7 @@ def optimise(matrix, method="min_volatility", max_weight="1", current_ratios=Non
                            "robustness": robustness,
                            "ratio_target": ratio_target,
                            "turnover_limit": turnover_limit,
-                           "ewma_halflife": half_life, "cvar_limit": cvar_limit,
+                           "ewma_halflife": half_life, "cvar_limit": cvar_limit, "minimum_effective": minimum_effective,
                            **({"regularization": strength} if method == "regularized_volatility" else {}), **options},
             "tail_confidence_percent": f"{beta*100:g}", "tail_observations": (1-beta)*len(returns),
             "ratio_target_percent": f"{ratio_target*100:g}",
@@ -424,7 +442,8 @@ SPREAD_METHODS = ("regularized_volatility", "max_entropy_return")
 GROWTH_METHODS = ("robust_return", "max_entropy_risk")
 RATIO_METHODS = ("max_sortino", "max_omega")
 CONSTRAINED_METHODS = ("min_window_risk", "return_turnover")
-EXTENDED_METHODS = ("ewma_min_volatility", "kelly_cvar", "cvar_turnover", "tracking_cvar", "robust_cvar")
+EXTENDED_METHODS = ("ewma_min_volatility", "kelly_cvar", "cvar_turnover", "tracking_cvar", "robust_cvar",
+                    "return_cvar", "min_volatility_spread", "max_window_return")
 METHODS = ("min_volatility", "hrp", "max_sharpe", "efficient_return", "efficient_risk", "max_utility", "equal_weight", "inverse_volatility", "max_return", *LOSS_METHODS, *ALLOCATION_METHODS, *SCENARIO_METHODS, *SPREAD_METHODS, *GROWTH_METHODS, *RATIO_METHODS, *CONSTRAINED_METHODS, *EXTENDED_METHODS)
 
 
@@ -448,6 +467,9 @@ def compare_methods(matrix, max_weight="1", current_ratios=None, options=None):
         if result["risk_budget_targets"]:
             base["risk_budget_targets"] = result["risk_budget_targets"]
             base["risk_budget_contributions"] = result["risk_contributions"]
+        for key in ("return_cvar_curve", "spread_curve", "spread_reference_weights"):
+            if result[key]:
+                base[key] = result[key]
         results.append({"method": method, "metrics": result["metrics"][0], "weights": result["weights"]})
     if base is None:
         raise ValueError(failures[0]["error"] if failures else "Keine Methode konnte berechnet werden.")
@@ -464,6 +486,8 @@ def compare_methods(matrix, max_weight="1", current_ratios=None, options=None):
                                                  for window in base["window_models"]]
             entry["metrics"]["window_cvars"] = [empirical_cvar(returns.iloc[indices], vector, float(base["parameters"]["beta"]))*100
                                                  for indices in np.array_split(np.arange(len(returns)), 3)]
+            entry["metrics"]["window_returns"] = [float(returns.iloc[indices].values.mean(axis=0) @ vector)*252*100
+                                                   for indices in np.array_split(np.arange(len(returns)), 3)]
     if base["ewma_model"]:
         import numpy as np
         ewma_covariance = np.array(base["ewma_model"]["covariance"])

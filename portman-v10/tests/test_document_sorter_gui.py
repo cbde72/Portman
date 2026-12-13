@@ -137,6 +137,7 @@ class DocumentSorterGuiTests(unittest.TestCase):
             make_pdf(source/'a.pdf','comdirect\nFinanzreport Nr. 1 per 31.12.2025\nSynthetische Testdaten ohne echte Kontodaten.')
             (source/'b.pdf').write_bytes((source/'a.pdf').read_bytes())
             make_pdf(source/'z.pdf','Synthetisches Schreiben ohne Bank und ohne Typ')
+            make_pdf(source/'s.pdf','Weiteres synthetisches Schreiben bleibt unmarkiert')
             try:
                 root = tk.Tk()
             except tk.TclError:
@@ -161,11 +162,17 @@ class DocumentSorterGuiTests(unittest.TestCase):
                 self.assertFalse((source/'b.pdf').exists())
                 self.assertTrue((source/'dublikate'/'b.pdf').exists())
                 clicked = next(key for key,document in gui.records.items() if document.source.name == 'z.pdf')
-                gui.table.selection_set(tuple(gui.records))
+                other = next(key for key,document in gui.records.items() if document.source.name == 'a.pdf')
+                outside = next(key for key,document in gui.records.items() if document.source.name == 's.pdf')
+                gui.table.selection_set((other,clicked))
+                with patch.object(gui.table,'identify_row',return_value=outside), patch.object(gui.context_menu,'tk_popup'):
+                    gui.show_context_menu(NS(y=10,x_root=20,y_root=30))
+                self.assertEqual(gui.table.selection(),(outside,),'Rechtsklick außerhalb der Auswahl wählt nur die angeklickte Zeile.')
+                gui.table.selection_set((other,clicked))
                 with patch.object(gui.table,'identify_row',return_value=clicked), patch.object(gui.context_menu,'tk_popup') as popup:
                     gui.show_context_menu(NS(y=10,x_root=20,y_root=30))
                     popup.assert_called_once_with(20,30)
-                self.assertEqual(gui.table.selection(),(clicked,))
+                self.assertEqual(set(gui.table.selection()),{other,clicked},'Rechtsklick auf markierte Zeile erhält die Mehrfachauswahl.')
                 self.assertEqual(gui.context_menu.entrycget(0,'label'),'Löschen')
                 self.assertEqual(gui.context_menu.entrycget(1,'label'),'Zeile kopieren')
                 before = (source/'z.pdf').read_bytes()
@@ -178,11 +185,14 @@ class DocumentSorterGuiTests(unittest.TestCase):
                 complete()
                 self.assertFalse((source/'z.pdf').exists())
                 self.assertTrue((source/'gelöscht'/'z.pdf').exists())
-                self.assertTrue((source/'a.pdf').exists())
+                self.assertFalse((source/'a.pdf').exists())
+                self.assertTrue((source/'gelöscht'/'a.pdf').exists())
+                self.assertTrue((source/'s.pdf').exists(),'Nicht markierte Quelldateien bleiben erhalten.')
+                self.assertTrue((source/'dublikate'/'b.pdf').exists(),'Nicht markierte vorher verschobene Dateien bleiben erhalten.')
                 gui.scan()
                 complete()
-                self.assertEqual([document.source.name for document in gui.records.values()],['a.pdf'])
-                self.assertEqual(len(list(source.rglob('*.pdf'))),3)
+                self.assertEqual([document.source.name for document in gui.records.values()],['s.pdf'])
+                self.assertEqual(len(list(source.rglob('*.pdf'))),4)
             finally:
                 root.destroy()
 

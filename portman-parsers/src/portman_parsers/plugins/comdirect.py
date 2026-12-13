@@ -685,6 +685,14 @@ class ComdirectPlugin:
  metadata=next(x for x in APPROVED_PLUGINS if x.plugin_id=="user.comdirect-ertraege")
  def detect(self,doc):
   if not re.search("comdirect",doc.text,re.I): return ()
+  from .document_information import detect_information
+  information=detect_information(doc,self.metadata)
+  if information: return information
+  from .comdirect_documents import INFORMATION_TITLES
+  for handler, pattern in INFORMATION_TITLES:
+   if re.search(pattern,doc.text,re.I):
+    label=next(item.document_type for item in self.metadata.handlers if item.handler_id==handler)
+    return (Detection(self.metadata.plugin_id,self.metadata.version,handler,label,Decimal("0.98"),"comdirect-Informationsdokument erkannt"),)
   # 0.32.1: Wertpapierabrechnungen (z. B. Gold-ETC) enthalten einen eigenen Steuerabschnitt „Geschäftsvorgang Nr.“;
   # sie bleiben Kauf/Verkauf. Nur eine eigenständige Steuermitteilung ist geschaeftsvorgang_steuer.
   trade_note=re.search(r"Wertpapier(?:kauf|verkauf)\b",doc.text)
@@ -695,7 +703,16 @@ class ComdirectPlugin:
   return ()
  def parse(self,doc,d):
   text=doc.text; ev,fv,evidence=evidence_recorder(doc,self.metadata.plugin_id,d.handler_id,self.metadata.version)
+  from .document_information import is_information, parse_information as parse_generic_information
+  if is_information(self.metadata,d.handler_id):
+   return parse_generic_information(doc,d,self.metadata)
+  from .comdirect_documents import INFORMATION_TITLES, parse_information
+  if d.handler_id in dict(INFORMATION_TITLES):
+   return parse_information(doc,d,self.metadata,ev,evidence)
   title=re.search(next(p for h,p in TITLES if h==d.handler_id),text,re.I|re.S); eid=ev("document_type",title)
+  if d.handler_id in {"wertpapierkauf","wertpapierverkauf"}:
+   from .comdirect_documents import record_trade_document_date
+   record_trade_document_date(doc,ev)
   if d.handler_id=="kostenreport_jahr":
    report,issues=_comdirect_cost_report(doc,text,ev,eid)
    return self.result(doc,d,evidence,(),issues=issues,cost_reports=(report,))
@@ -741,7 +758,10 @@ class ComdirectPlugin:
      ce=ev(kind.lower(),m); costs.append(CostEvent(stable_id("cost",event_id,kind),event_id,kind,dec(m.group(1)),"EUR",informational=True,evidence_ids=(ce,),information_type=info_type,document_id=doc.document_id,bank_id="comdirect",depot_id=depot_id,security_id=isin))
    if not costs:
     values=[dec(x) for x in re.findall(r"("+A+r")\s*EUR",text)]; costs=[CostEvent(stable_id("cost",event_id),event_id,"MIFID_DISCLOSURE",sum(values,Decimal()),"EUR",informational=True,evidence_ids=(eid,),information_type=info_type,document_id=doc.document_id,bank_id="comdirect",depot_id=depot_id,security_id=isin)]
-   return self.result(doc,d,evidence,(FinancialEvent(event_id,doc.document_id,"MIFID_COST_INFORMATION",cost_events=tuple(costs),evidence_ids=(eid,)),),depots)
+   from .comdirect_documents import cost_document_date
+   attributes,date_issues=cost_document_date(doc,ev)
+   result=self.result(doc,d,evidence,(FinancialEvent(event_id,doc.document_id,"MIFID_COST_INFORMATION",cost_events=tuple(costs),evidence_ids=(eid,)),),depots,issues=date_issues)
+   return replace(result,attributes=attributes)
   if d.handler_id=="depotausgang":
    # 4.42: Depotausgang (Übertrag an eine andere Bank). Belegt: eigenes Depot, Empfänger-BLZ/-Depot, Stück, WKN/ISIN, Valuta, Referenz.
    own=re.search(r"DEPOTNR\.?:\s*(\d{6,12})",text); target=re.search(r"Z\.G\.\s*BLZ\s*(\d{8})\s*,\s*NR\s*(\d{6,12})",text)
@@ -789,7 +809,7 @@ class ComdirectPlugin:
    event=FinancialEvent(event_id,doc.document_id,"ACCUMULATION_NOTICE",date(inflow.group(1)),evidence_ids=(eid,*evidence_ids),
                         security_name=" ".join(head.group(3).split()) if head else MissingValue.UNKNOWN,
                         security_wkn=head.group(2) if head else MissingValue.UNKNOWN,security_isin=isin_value,
-                        security_identity_evidence_ids=identity_evidence)
+                         security_identity_evidence_ids=identity_evidence,event_date_evidence_ids=(evidence_ids[2],))
    result=self.result(doc,d,evidence,(event,),depots)
    return replace(result,attributes=attributes)
   if d.handler_id in {"vorabpauschale","investment_ausschuettung","dividende_steuer_inland","verkauf_investmentfonds_steuer","einloesung_steuer","freistellungsauftrag_aenderung","geschaeftsvorgang_steuer","steuerkorrektur"}:
@@ -1674,6 +1694,9 @@ class ComdirectFinanzreportPlugin(ComdirectPlugin):
    total_dates={lines[at+1][2] for at in range(len(lines)-1) if lines[at][2]=="Gesamtsaldo" and FR_DATE_LINE.fullmatch(lines[at+1][2])}
    if len(cover_dates)==1 and cover_dates==total_dates:
     report_date=next(iter(cover_dates))
+  if report_date is not None:
+   report_match=next(hit for hit in FR_REPORT_DATE.finditer(text) if hit.group(1)==report_date)
+   ev("report_date",report_match)
   legacy_result=_parse_legacy_finanzreport(self,doc,d,lines,report_date,evidence,ev,fv) if (FR_ACCOUNT_NUMBER.search(text) or re.search(r"Kontonummer\s*:?\s*\d+\s*/\s*BLZ", text, re.I)) and not any(FR_ACCOUNT_LINE.match(line[2]) for line in lines) else None
   if legacy_result is not None: return legacy_result
   issues=[]; accounts=[]; by_iban={}; names={}; overview={}; overview_evidence={}; depot_expected=None

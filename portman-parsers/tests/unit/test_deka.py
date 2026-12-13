@@ -219,6 +219,20 @@ def test_standalone_tax_certificate_is_annual_statement_deka_d2():
                                                          "solidarity_surcharge", "credited_foreign_tax"}
 
 
+def test_certificate_has_priority_over_customer_information_on_cover_letter():
+    source = standalone_certificate()
+    first = PdfPage(1, source.pages[0].text + '\nWeitere Informationen zu Ihrem Jahresdepotauszug\n')
+    source = PdfDocument(source.document_id,source.source_hash,(first,*source.pages[1:]),source.filename)
+    registry = default_registry()
+    detection = registry.select(source)
+    assert detection.handler_id == 'steuerbescheinigung'
+    result = registry.parse(source,detection)
+    statement, = result.annual_tax_statements
+    assert statement.tax_year == 2021
+    assert next(value.amount for value in statement.values if value.key=='capital_gains_tax') == Decimal('8.11')
+    assert not result.events and not validate_parsed_document(result)
+
+
 def test_standalone_certificate_in_column_layout_only_reports_deka_d2():
     column = ("werden für das Kalenderjahr 2023 folgende Angaben bescheinigt:\nHöhe der Kapitalerträge\nKapitalertragsteuer\n"
               "KAP: Zeile 7\nKAP: Zeile 37\n9,99\n280,00\n")

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 
-PREPARATION_VERSION = "7.3.3"
+PREPARATION_VERSION = "7.3.4"
 # PDFium is a native library without thread synchronisation.  Parallel PDF Lab
 # workers that hit the PDFium fallback used to corrupt the process heap
 # (Windows 0xc0000374) while opening documents and reading text pages.  All
@@ -186,7 +186,17 @@ def _normalize(text: str) -> tuple[str, tuple[str, ...]]:
 def _blocks(text: str, diagnostics: tuple[str, ...]) -> tuple[TextBlock, ...]:
     result: list[TextBlock] = []
     for match in re.finditer(r"[^\n]+", text):
-        result.append(TextBlock(match.start(), match.end(), match.group(0), quality=_quality(match.group(0), diagnostics), diagnostics=diagnostics))
+        value = match.group(0)
+        local = list(_diagnose(value))
+        # Über mehrere Zeilen erkannte Glyphenfehler nur an betroffene Zeilen weitergeben.
+        if "REPEATED_ALPHANUMERIC_GLYPH_TOKEN" in diagnostics and _ARTIFACT_TOKEN.search(value):
+            local.append("REPEATED_ALPHANUMERIC_GLYPH_TOKEN")
+        if "REPEATED_LETTER_GLYPH_RUN" in diagnostics and any(token.isalpha() for token in _WORD_GLYPH_RUN.findall(value)):
+            local.append("REPEATED_LETTER_GLYPH_RUN")
+        if "LOW_CHARACTER_VARIETY" in diagnostics:
+            local.append("LOW_CHARACTER_VARIETY")
+        local = tuple(dict.fromkeys(local))
+        result.append(TextBlock(match.start(), match.end(), value, quality=_quality(value, local), diagnostics=local))
     return tuple(result)
 
 

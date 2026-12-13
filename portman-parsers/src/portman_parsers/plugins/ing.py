@@ -269,6 +269,10 @@ class IngPlugin:
 
     def detect(self, document):
         text = document.text
+        from .document_information import detect_information
+        information = detect_information(document, self.metadata)
+        if information:
+            return information
         if CSV_HEADER_START.search(text) and CSV_DEPOT.search(text):
             label = next(item.document_type for item in self.metadata.handlers if item.handler_id == "depotuebersicht")
             return (Detection(self.metadata.plugin_id, self.metadata.version, "depotuebersicht", label, Decimal("0.95"),
@@ -304,6 +308,9 @@ class IngPlugin:
 
     def parse(self, document, detection):
         handler = detection.handler_id
+        from .document_information import is_information, parse_information
+        if is_information(self.metadata, handler):
+            return parse_information(document, detection, self.metadata)
         text = document.text
         if handler == "girokontoauszug":
             return self._giro(document)

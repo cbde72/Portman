@@ -87,6 +87,10 @@ class PbbDirektPlugin:
     metadata = next(item for item in APPROVED_PLUGINS if item.plugin_id == "user.pbb-direkt")
 
     def detect(self, document: PdfDocument) -> tuple[Detection, ...]:
+        from .document_information import detect_information
+        information = detect_information(document,self.metadata)
+        if information:
+            return information
         text = document.text
         if not BANK.search(text):
             return ()
@@ -110,6 +114,9 @@ class PbbDirektPlugin:
                           Decimal("0.98"), f"pbb direkt {label.removeprefix('pbb direkt ')} erkannt"),)
 
     def parse(self, document: PdfDocument, detection: Detection) -> ParsedDocument:
+        from .document_information import is_information, parse_information
+        if is_information(self.metadata,detection.handler_id):
+            return parse_information(document,detection,self.metadata)
         if detection.handler_id == "steuerbescheinigung":
             return self._tax_certificate(document, detection)
         if detection.handler_id == "steuerreport":
@@ -442,7 +449,22 @@ class PbbDirektPlugin:
         phrase = re.search(r"Einlagensicherung|Informationsbogen für den Einleger", document.text, re.I)
         excerpt = " ".join(phrase[0].split()) if phrase else "pbb direkt Informationsdokument"
         item = self._evidence(document, detection, 1, "document_information_type", excerpt)
+        evidence, attributes, issues = [item], {"information_type":"deposit_protection"}, []
+        matches = list(re.finditer(r"Garching,\s*(\d{2}\s*\.\s*\d{2}\s*\.\s*\d{4})",document.pages[0].text))
+        dates = {}
+        for match in matches:
+            try:
+                value = datetime.strptime(re.sub(r"\s","",match.group(1)),"%d.%m.%Y").date()
+            except ValueError:
+                continue
+            dates.setdefault(value,match)
+        if len(dates) == 1:
+            value, match = next(iter(dates.items()))
+            attributes["document_date"] = value.isoformat()
+            evidence.append(self._evidence(document,detection,1,"document_date",match.group(0)))
+        elif len(dates) > 1:
+            issues.append(Issue(stable_id("issue",document.document_id,"dates"),"PBB_DOCUMENT_DATE_UNCLEAR",
+                                IssueSeverity.WARNING,"Widersprüchliche Ausstellungsdaten; Datum bitte prüfen.",item.evidence_id))
         return ParsedDocument(stable_id("result", document.document_id, self.metadata.version),
                               document.document_id, detection.plugin_id, self.metadata.version,
-                              detection.handler_id, evidence=(item,),
-                              attributes={"information_type": "deposit_protection"})
+                              detection.handler_id, evidence=tuple(evidence), issues=tuple(issues), attributes=attributes)

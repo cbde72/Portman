@@ -66,6 +66,30 @@ def test_prepare_pdf_keeps_original_and_page_blocks():
     assert prepared.preparation_version == PREPARATION_VERSION
 
 
+def test_block_quality_does_not_inherit_unrelated_page_glyph_warning():
+    from portman_parsers.extraction.preparation import _blocks
+    blocks = _blocks("27.02.2026 10:00\nReferenz KT12345678\nReferenz KT12345678",("REPEATED_ALPHANUMERIC_GLYPH_TOKEN",))
+    assert blocks[0].quality == "OK" and blocks[0].diagnostics == ()
+    assert all(block.quality == "SUSPICIOUS" for block in blocks[1:])
+    assert all("REPEATED_ALPHANUMERIC_GLYPH_TOKEN" in block.diagnostics for block in blocks[1:])
+
+
+def test_local_damage_is_preserved_and_page_warning_remains():
+    prepared = prepare_pdf("missing-synthetic.pdf",["27.02.2026 10:00\nDefekt \ufffd"],"a"*64)
+    page = prepared.pages[0]
+    assert page.quality == "UNRELIABLE"
+    assert "UNICODE_REPLACEMENT_CHARACTER" in page.diagnostics
+    assert page.blocks[0].quality == "OK"
+    assert page.blocks[1].quality == "UNRELIABLE"
+
+
+def test_repeated_letter_warning_stays_on_affected_lines():
+    from portman_parsers.extraction.preparation import _blocks
+    blocks = _blocks("27.02.2026\n" + "X"*20 + "\n" + "X"*20,("REPEATED_LETTER_GLYPH_RUN",))
+    assert blocks[0].quality == "OK"
+    assert all(block.quality == "UNRELIABLE" for block in blocks[1:])
+
+
 def test_extract_pdf_documents_preparation_version(tmp_path):
     path = tmp_path / "normal.pdf"
     path.write_bytes(simple_pdf("SAP DE0007164600 0,733 EUR 2,20"))

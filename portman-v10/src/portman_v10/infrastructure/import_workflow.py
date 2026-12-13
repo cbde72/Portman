@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from portman_v10.application.contracts import (
     AccountIdentifier, AccountInput, ApplicationError, CommitImport, Conflict, ConflictDecision, DocumentUpload, DocumentUploadResult,
-    CandidateReviewState, ErrorCode, REPORT_SNAPSHOT_HANDLERS, STATEMENT_CASH_HANDLERS, TRANSACTION_DOCUMENT_KINDS, BAADER_TRADE_KINDS, ImportDocumentResult, ImportJob, ImportPage, ImportPreview, ImportReviewState, ImportStart, LinkTarget,
+    CandidateReviewState, ErrorCode, ONLINE_REPORT_HANDLERS, REPORT_SNAPSHOT_HANDLERS, STATEMENT_CASH_HANDLERS, TRANSACTION_DOCUMENT_KINDS, BAADER_TRADE_KINDS, ImportDocumentResult, ImportJob, ImportPage, ImportPreview, ImportReviewState, ImportStart, LinkTarget,
     DocumentAssignmentPage, DocumentAssignmentSuggestion, OverwriteReport, PreviousImport,
     ClearCashFlowClassificationInput, ExecuteRollback, RollbackSelection,
     DividendReversalTarget,
@@ -40,7 +40,10 @@ INCOME_REPORT_MATCH_MESSAGE = ("Originalbuchungstext dieser Reportbuchung nennt 
 PENDING_REVERSAL_ORIGINAL_MESSAGE = ("Originalgutschrift liegt in diesem Import ({document}) und ist noch nicht übernommen – "
                                      "Storno jetzt ignorieren, Import übernehmen und den Storno-Beleg danach erneut einreichen")
 
-class ImportWorkflow:
+from .online_service import OnlineServiceMixin
+
+
+class ImportWorkflow(OnlineServiceMixin):
     """Lokaler Adapter: Bytes ablegen, Hintergrundjob verarbeiten, Vorschau lesen."""
 
     def __init__(self, store: SQLiteStore, data_dir: str | Path, *, max_workers: int = 1, figi_lookup=None):
@@ -497,7 +500,7 @@ class ImportWorkflow:
                 allowed.append("ignore")
                 # Übernahme verlangt einen vollständig belegten Depotbestand (commit_import); sonst nur „ignorieren“ anbieten.
                 snapshot_ready = (item.report_snapshot is not None and item.report_snapshot.complete
-                                  and bool(item.report_snapshot.depot_account_id and item.report_snapshot.as_of and item.report_snapshot.positions)
+                                  and bool(item.report_snapshot.depot_account_id and item.report_snapshot.as_of and (item.report_snapshot.positions or (item.plugin_id,item.handler_id) in ONLINE_REPORT_HANDLERS))
                                   and (item.plugin_id, item.handler_id) in REPORT_SNAPSHOT_HANDLERS
                                   and all((position.instrument_id or (position.security_id and position.security_identifier_type in {"ISIN", "WKN"}))
                                           and position.quantity and Decimal(position.quantity.text) >= 0
@@ -2065,6 +2068,11 @@ class ImportWorkflow:
             document_candidates.setdefault(value.document_id, set()).add(value.candidate_id)
         deka_in_preview: dict[tuple, str] = {}
         for item in sorted(items, key=lambda value: (value.document_id, value.candidate_id)):
+            from .online_precedence import classify as classify_online_priority
+            priority = classify_online_priority(reader,item,items)
+            if priority is not None:
+                result.append(priority)
+                continue
             linked_events = reader.execute("SELECT event_id,page_or_entry FROM event_documents WHERE document_id=? ORDER BY event_id", (item.document_id,)).fetchall()
             if linked_events:
                 matching = tuple(value[0] for value in linked_events if value[1] == item.candidate_id)
@@ -2545,5 +2553,7 @@ class ImportWorkflow:
         return self.get_job(job_id)
 
     def close(self, *, wait: bool = True) -> None:
+        if hasattr(self,'_online_jobs'):
+            self._online_jobs.close()
         self.executor.shutdown(wait=wait, cancel_futures=False)
         self._reparse_executor.shutdown(wait=wait, cancel_futures=False)

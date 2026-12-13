@@ -268,7 +268,9 @@ class DocumentSorterWindow:
         if key not in self.records:
             return
         self.context_key = key
-        self.table.selection_set(key)
+        if key not in self.table.selection():
+            self.table.selection_set(key)
+        self.table.focus(key)
         try:
             self.context_menu.tk_popup(event.x_root,event.y_root)
         finally:
@@ -276,7 +278,8 @@ class DocumentSorterWindow:
 
     def delete_context_source(self):
         if self.context_key in self.records:
-            self._move_items([self.context_key],"gelöscht")
+            keys = list(self.table.selection())
+            self._move_items(keys if self.context_key in keys else [self.context_key],"gelöscht")
 
     def copy_context_row(self):
         if self.context_key not in self.records or not self.table.exists(self.context_key):

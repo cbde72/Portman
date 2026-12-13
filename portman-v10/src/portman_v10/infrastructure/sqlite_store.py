@@ -40,7 +40,7 @@ from portman_v10.application.contracts import (
     BalanceLine, BalanceHistoryPoint, BalanceHistoryPage, Overview, DepotHolding, DepotHoldings, DepotReportBooking, DepotReportReconciliation, FieldEvidence, PreviewEvidence, ExemptionOrder, ExemptionOrderInput, TaxConsumption, TaxConsumptionInput,
     TaxSubject, TaxSubjectInput, TaxSubjectPage, TaxSummary,
     IntegrityFinding, IntegrityReport,
-    DuplicatePositionFact, ExportPage, REPORT_SNAPSHOT_HANDLERS, STATEMENT_CASH_HANDLERS, TRANSACTION_DOCUMENT_KINDS, BAADER_TRADE_KINDS, PossibleDuplicatePage, PossibleDuplicatePair, Search,
+    DuplicatePositionFact, ExportPage, ONLINE_REPORT_HANDLERS, ONLINE_CASH_HANDLERS, REPORT_SNAPSHOT_HANDLERS, STATEMENT_CASH_HANDLERS, TRANSACTION_DOCUMENT_KINDS, BAADER_TRADE_KINDS, PossibleDuplicatePage, PossibleDuplicatePair, Search,
     RecurringSuggestion,
     AuditChange, AuditPage, ChangeFeedItem, ChangeFeedPage,
 )
@@ -1703,7 +1703,7 @@ class SQLiteStore:
                         raise ApplicationError(ErrorCode.UNSUPPORTED_DOCUMENT, "Stichtagsübernahme ist für diesen Belegtyp nicht freigegeben")
                     if action != "accept" or not snapshot.complete:
                         raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Depotbestand benötigt eindeutige Zuordnungen und eine ausdrückliche Bestätigung")
-                    if not snapshot.depot_account_id or not snapshot.as_of or not snapshot.positions:
+                    if not snapshot.depot_account_id or not snapshot.as_of or (not snapshot.positions and (item.plugin_id,item.handler_id) not in ONLINE_REPORT_HANDLERS):
                         raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Depotbestand hat kein Depot, keinen Stichtag oder keine Positionen")
                     if any((not position.instrument_id and not (
                             position.security_id and position.security_identifier_type in {"ISIN", "WKN"}
@@ -3070,7 +3070,7 @@ class SQLiteStore:
         if warnings or item.conflicts or item.missing_fields or item.missing_codes:
             return False
         if snapshot is not None:
-            return bool(snapshot.depot_account_id and snapshot.as_of and snapshot.positions
+            return bool(snapshot.depot_account_id and snapshot.as_of and (snapshot.positions or (item.plugin_id,item.handler_id) in ONLINE_REPORT_HANDLERS)
                         and (item.plugin_id, item.handler_id) in REPORT_SNAPSHOT_HANDLERS
                         and all(position.instrument_id and position.quantity and not position.quantity.text.startswith("-")
                                 for position in snapshot.positions))
@@ -3136,6 +3136,8 @@ class SQLiteStore:
         """Eine gemeinsame Freigabeliste für Review und Commit; unbekannte Handler bleiben gesperrt."""
         if item.report_snapshot is not None or item.plugin_id is None:
             return True
+        if (item.plugin_id,item.handler_id) in ONLINE_CASH_HANDLERS:
+            return item.kind == 'CASH_BOOKING'
         booking_kinds = {
             ("user.comdirect-ertraege", "wertpapierkauf"): {"BUY"},
             ("user.comdirect-ertraege", "wertpapierverkauf"): {"SELL"},
@@ -4031,6 +4033,12 @@ class SQLiteStore:
                 affected_fields = {(row["event_id"], row["field_name"]) for row in contribution_rows if row["event_id"]}
                 placeholders = ",".join("?" for _ in import_ids)
                 for event_id, field in affected_fields:
+                    if field == 'online_pdf_priority':
+                        from .online_precedence import restore
+                        for contribution in contribution_rows:
+                            if contribution['event_id']==event_id and contribution['field_name']==field:
+                                restore(connection,contribution,import_ids)
+                        continue
                     if field.startswith("lot_cost:"):
                         self._restore_completed_lot(connection, field, [
                             row for row in contribution_rows if row["event_id"] == event_id and row["field_name"] == field])
@@ -4109,6 +4117,12 @@ class SQLiteStore:
                 # eine verbleibende aktive Quelle dasselbe Feld noch trägt.
                 retained_fields = []
                 for event_id, field in affected_fields:
+                    if field == 'online_pdf_priority':
+                        from .online_precedence import restore
+                        for contribution in contribution_rows:
+                            if contribution['event_id']==event_id and contribution['field_name']==field:
+                                restore(connection,contribution,import_ids)
+                        continue
                     has_active = connection.execute(
                         f"SELECT 1 FROM import_contributions c JOIN imports i ON i.import_id=c.import_id "
                         f"WHERE c.event_id=? AND c.field_name=? AND i.status='committed' AND c.import_id NOT IN ({placeholders}) LIMIT 1",
@@ -5592,6 +5606,10 @@ class SQLiteStore:
 
         for row in contributions:
             field = row["field_name"]
+            if field == 'online_pdf_priority':
+                from .online_precedence import restore
+                restore(connection,row,(import_id,))
+                continue
             if field.startswith("lot_cost:"):
                 # Prüfbefund P2: Jeder Beleg nimmt nur seine eigene Ergänzung zurück – nur solange die Tranche noch
                 # dessen Ergebnis trägt –, daher ohne ``carried_elsewhere``.
@@ -6876,6 +6894,10 @@ class SQLiteStore:
         if event is None or (event["kind"] != item.kind
                              and not self._can_link_finanzreport_evidence(connection, item, event_id, event["kind"])):
             raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Ergänzungsbeleg passt nicht zum vorhandenen Vorgang")
+        from .online_precedence import guard_online_link, pair as online_pdf_pair, has_pdf, capture, promote
+        guard_online_link(connection,item,event_id)
+        online_pair = online_pdf_pair(connection,item,event_id)
+        online_before = capture(connection,event_id) if online_pair and not has_pdf(connection,event_id) else None
         existing_documents = {row[0] for row in connection.execute("SELECT document_id FROM event_documents WHERE event_id=?", (event_id,))}
         existing_positions = connection.execute("SELECT position_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date FROM positions WHERE event_id=? ORDER BY position_id", (event_id,)).fetchall()
         by_signature = {}
@@ -6887,7 +6909,7 @@ class SQLiteStore:
             by_dimension.setdefault(dimension, []).append(signature)
         seen_incoming = set()
         event_changed = False
-        report_transaction_pair = (
+        report_transaction_pair = online_pair or (
             (event["kind"] == "CASH_BOOKING" and (item.plugin_id, item.handler_id, item.kind) in TRANSACTION_DOCUMENT_KINDS)
             or ((item.kind == "CASH_BOOKING" and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS)
                 and event["kind"] == "CASH_BOOKING"
@@ -7196,6 +7218,7 @@ class SQLiteStore:
             connection.execute("UPDATE events SET revision=revision+1 WHERE event_id=?", (event_id,))
         connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) VALUES (?,?,?,?,'import','event','evidence','link',?,?)",
                            (uuid4().hex, import_id, event_id, item.document_id, json.dumps({"candidate_id": item.candidate_id}), now))
+        promote(connection,item,event_id,import_id,now,online_before)
         listed = assignment_item or item
         if listed.plugin_id in _RELEASABLE_COMPLEMENT_PLUGINS:
             # V10-126: vorhandener Eintrag (offener Beleg) bleibt; der Aufrufer setzt ihn auf „zugeordnet“.
@@ -7253,6 +7276,9 @@ class SQLiteStore:
     @staticmethod
     def _can_link_finanzreport_evidence(connection, item, event_id, stored_kind):
         """Erlaubt Zweitbelege nur bei exakt gleicher Kontobewegung und passender Belegherkunft."""
+        from .online_precedence import pair as online_pdf_pair
+        if online_pdf_pair(connection,item,event_id):
+            return True
         report_candidate = (item.kind == "CASH_BOOKING" and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS)
         if report_candidate and stored_kind == "DIVIDEND" and SQLiteStore._income_report_targets(
                 connection, item, event_ids=(event_id,)):

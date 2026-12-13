@@ -209,6 +209,10 @@ class BaaderPlugin:
     metadata = next(item for item in APPROVED_PLUGINS if item.plugin_id == "baader.pdf")
 
     def detect(self, document):
+        from .document_information import detect_information
+        information = detect_information(document, self.metadata)
+        if information:
+            return information
         # 4.65: finanzen.net-zero-Depotübersicht (CSV) – erkannt allein an der vollständigen Kopfzeile.
         csv_detection = baader_zero_csv.detect(document, self.metadata)
         if csv_detection:
@@ -263,6 +267,9 @@ class BaaderPlugin:
         )
 
     def parse(self, document, detection):
+        from .document_information import is_information, parse_information
+        if is_information(self.metadata, detection.handler_id):
+            return parse_information(document, detection, self.metadata)
         if detection.handler_id == baader_zero_csv.HANDLER:
             return baader_zero_csv.parse(document, self.metadata)
         if detection.handler_id in {"tageskontoauszug", "periodenkontoauszug"}:
@@ -1185,10 +1192,12 @@ class BaaderPlugin:
                       bank_reference=reference, bank_reference_status="RECOGNIZED", bank_reference_evidence_ids=(ref_ev,))
         booked_in = re.search(r"Einbuchung\s*in\s*Depot\s*\d+\s*per\s*(" + DAY + r")[^\n]*\n\s*Nominale[^\n]*\n\s*STK\s+(" + NUM + r")", text)
         if word in {"NeuabrechnungmitAnschaffungskosten", "AnpassungsteuerlicherAnschaffungskosten"}:
-            when = date(booked_in.group(1)) if booked_in else date(required(r"Ex-Tag:\s*(" + DAY + r")", text, "Ex-Tag").group(1))
+            date_source = booked_in or required(r"Ex-Tag:\s*(" + DAY + r")", text, "Ex-Tag")
+            when = date(date_source.group(1))
+            date_ev, _ = ev("event_date", date_source.group(1))
             event_id = stable_id("event", "baader-action-notice", reference, wkn)
-            return FinancialEvent(event_id, document.document_id, "CORPORATE_ACTION_NOTICE", when, evidence_ids=(title_ev, ref_ev, security_ev),
-                                  **common)
+            return FinancialEvent(event_id, document.document_id, "CORPORATE_ACTION_NOTICE", when, evidence_ids=(title_ev, ref_ev, security_ev, date_ev),
+                                  event_date_evidence_ids=(date_ev,), **common)
         if storno:
             raise ValueError("Baader-Storno einer Stückeinbuchung muss mit der ursprünglichen Buchungsanzeige abgeglichen werden")
         if not booked_in:

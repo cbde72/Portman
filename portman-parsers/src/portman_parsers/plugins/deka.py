@@ -68,6 +68,10 @@ class DekaQuartalsberichtPlugin:
             return (Detection(self.metadata.plugin_id, self.metadata.version, "steuerbescheinigung",
                               "Deka Jahressteuerbescheinigung", Decimal("0.95"),
                               "Deka-Steuerbescheinigung mit Depotnummer erkannt"),)
+        from .document_information import detect_information
+        information = detect_information(document,self.metadata) if not (TITLE.search(document.text) and OVERVIEW.search(document.text)) else ()
+        if information:
+            return information
         if not (re.search(r"Deka", document.text, re.I)
                 and TITLE.search(document.text) and OVERVIEW.search(document.text)):
             return ()
@@ -76,6 +80,9 @@ class DekaQuartalsberichtPlugin:
                           "Deka-Berichtstitel und Depotübersicht erkannt"),)
 
     def parse(self, document, detection):
+        from .document_information import is_information, parse_information
+        if is_information(self.metadata,detection.handler_id):
+            return parse_information(document,detection,self.metadata)
         if detection.handler_id not in {"quartalsbericht", "steuerbescheinigung"}:
             raise DekaParseError("Nicht unterstützter Deka-Handler")
         evidence, issues, events, positions = [], [], [], []

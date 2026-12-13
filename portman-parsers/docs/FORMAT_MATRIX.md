@@ -1,5 +1,90 @@
 # Parser- und Formatmatrix
 
+## Ergänzung 0.63.0 – weitere Informationsbelege (13.12.2026)
+
+25 zusätzliche Handler sowie aktivierte Renault-Umsatzübersicht: zusammen
+114 Handler (91 IMPLEMENTED, 20 PARTIAL, drei METADATA_ONLY). Informationsbelege
+bei comdirect, Baader, ING, Deka, FNZ, Bank of Scotland und pbb werden anhand von
+Bankmerkmal und genauem Belegtext unterschieden. Fondsfusionen und
+Ausführungsbestätigungen erzeugen keine zusätzliche Handelsbuchung. Neue
+finanzielle Informationsklassen liefern noch keine Betrags-/Bestandsauswertung.
+Briefmonat und Jahr können als `document_year` mit Originalfundstelle geliefert
+werden. Deutsche Monatsnamen mit unmittelbar folgendem Jahr werden gelesen;
+FNZ-Briefdaten werden vor der Anrede gesucht, damit Fristen im Brieftext nicht
+zum Dokumentdatum werden. Vollständige Paket-Suite: 813 Tests bestanden.
+
+## Ergänzung 0.63.0 – Dokumentablage (12.12.2026)
+
+Ergänzung 13.12.2026, weitere Datumsvarianten: Baader-Anschaffungskostenhinweis verknüpft
+seinen vorhandenen Vorgangstag explizit mit Evidence; keine neue Stück-/Geldwirkung.
+Der vollständige Informationsberichtszeitraum liegt unter `period`, das einzelne Ende unter
+`report_date`; ein Jahreswechsel ist damit kein künstlicher Konflikt zweier Dokumentjahre.
+comdirect-Kauf-/Verkaufsbelege einschließlich PP-Variante liefern einen ausdrücklich
+beschrifteten und eindeutigen Dokumentdatumsbeleg. Er ersetzt weder fehlenden Handelstag
+noch Valuta. Älteres Kosten-Kopfdatum ohne Uhrzeit braucht passenden datierten Seitenfuß.
+Alle vier konkret benannten Originalbelege vollständig zugeordnet; 749 Parser-Tests bestanden.
+
+Ergänzung 13.12.2026: FNZ `depotbestand_information` erkennt die gedruckte
+Depotbestandsübersicht anhand Bank und datiertem Uhrzeitkopf. PARTIAL: keine
+Bestandswerte/Snapshots, ausdrücklich keine Ableitung des Stichtags aus einzelnen
+Kursdaten. Plugin FNZ 2.8, 89 Handler (75 IMPLEMENTED, zehn PARTIAL, vier METADATA_ONLY).
+ING-Order-Löschungsmitteilung am erneut genannten Original unverändert als 2025 erkannt.
+
+Aktuelle Ergänzung: Renault-Steuerbescheinigung mit getrenntem Dokumentdatum/Steuerjahr
+(PARTIAL, keine Beträge), ING-Bargeld-Aktivierung und Order-Löschungsmitteilung als
+reine Information, ING-Entgeltaufstellung (PARTIAL), Deka-Vertragsbedingungen sowie
+belegtes Kopfdatum beim pbb-Einlagensicherungsanschreiben. Kein erfundenes Jahr bei
+undatierten Vertragsbedingungen, keine Buchung einer Orderlöschung.
+Textvorbereitung 7.3.4 trennt Seiten- und Zeilendiagnosen: seitenweite Warnungen
+bleiben erhalten, werden jedoch nur an tatsächlich betroffene Textblöcke weitergegeben.
+Fehler in der konkreten Datumszeile bleiben prüfpflichtig. 88 Handler: 75 IMPLEMENTED,
+neun PARTIAL, vier METADATA_ONLY. Gesamte Paket-Suite 738 Tests bestanden.
+Zusätzliche PDF-Leerzeichen innerhalb des pbb-Kopfdatums sind abgedeckt; die
+Kalenderprüfung und Prüfung widersprüchlicher Datumsangaben bleiben erhalten.
+
+Letzter Stand: Baader-Wertpapier-Avis/Übernahmeangebot und comdirect-Verwahrentgelt
+Xetra Gold ergänzen die Informationszuordnung (`PARTIAL`, keine Betrags-/Buchungsableitung).
+Beim Avis wird nur der Kopfbereich vor dem Angebotstitel für das Dokumentdatum verwendet;
+Annahmefrist und jahresübergreifender Ausübungszeitraum ersetzen es nicht. Deka-AGB-/
+Preisinformationen liefern ein explizit verknüpftes Wirksamkeitsdatum statt eines erfundenen
+Ausstellungsdatums. comdirect „Ordentliche Hauptversammlung“ und semantischer Zuflussbeleg
+der Ertragsthesaurierung ergänzt. 84 Handler: 72 IMPLEMENTED, sieben PARTIAL, fünf
+METADATA_ONLY. Gesamte Paket-Suite: 721 Tests bestanden. Drei konkret benannte Krypto-PDFs
+haben weder mit pypdf noch mit PDFium auslesbaren Text; keine Parserzuordnung ohne OCR
+oder manuelle Eingabe. OCR bleibt außerhalb der implementierten Textparser.
+
+Weitere Ergänzung: FNZ-Kosteninformation (Ex-post aggregiert), FNZ-Erträgnisaufstellung,
+ING-Verlustverrechnungs-Zusatzbeleg und Baader-Rechnungsabschluss/Zinsstaffel liefern
+Zuordnung und benannten Stichtag/Zeitraum (`PARTIAL`, keine Auswertung von Beträgen oder
+Buchungswirkung). ING-Hauptversammlungsmitteilungen liefern ihren Veranstaltungstermin
+als MEETING_INFORMATION ohne Geld-/Stückbewegung (`IMPLEMENTED`). Erkennung verlangt
+jeweils Bank und konkrete Titelmerkmale; Datumsangaben werden nur aus den zugehörigen
+Datums-/Zeitraumrollen der ersten Seite übernommen. Ungültige, widersprüchliche oder
+fehlende Angaben bleiben unbekannt. Die bisherige FNZ-Vorabpauschalen-Verarbeitung
+innerhalb von Erträgnisaufstellungen hat Vorrang. Aktueller Stand: 81 Handler,
+71 IMPLEMENTED, fünf PARTIAL, fünf METADATA_ONLY; gesamte Suite 714 Tests bestanden.
+
+Diese Ergänzung beschreibt den neuen Arbeitsstand; ältere Versions-/Freigabeangaben weiter unten sind historisch.
+
+| Handler | Stand | Gelieferte Daten und Grenze |
+|---|---|---|
+| comdirect `hauptversammlung` | IMPLEMENTED | Eigener Dokumenttyp, expliziter Veranstaltungstermin als MEETING_INFORMATION und Evidence; keine Geld-/Stückbewegung, kein daraus abgeleitetes Ausstellungsdatum |
+| comdirect `jahressteuerbescheinigung` | PARTIAL | Dokumentdatum und Kalender-/Steuerjahr getrennt mit Evidence; keine Jahressummen oder Steuerbeträge, expliziter Warnhinweis |
+| FNZ `kontoauszug` | IMPLEMENTED, Layout erweitert | IBAN-Gruppen und Salden-Euro-/Centteile dürfen auf getrennten Zeilen stehen; Originalfundstellen und Saldenabgleich bleiben erhalten |
+| FNZ `umsatzabrechnung` | IMPLEMENTED, Evidence ergänzt | Eigene semantische Datumsfundstelle und event_date_evidence_ids für das bereits gelesene Buchungsdatum; keine Änderung an Buchungsbeträgen |
+| comdirect `kosteninformation_mifid_ii` | IMPLEMENTED, Dokumentdatum ergänzt | Datierter Uhrzeitkopf als Ausstellungsdatum; Seitenfußdaten auf Widersprüche prüfen; keine Änderung der bisherigen Kostenbeträge/Geldwirkung |
+| comdirect Finanzreport `finanzreport` | IMPLEMENTED, Evidence ergänzt | Explizite report_date-Evidence auch ohne Depot-Snapshot; vorhandene Stichtagswahl bleibt erhalten |
+
+Folgeprüfung derselben Version: 698 Parser-Tests bestanden. Acht weitere Originalbelege ausschließlich lesend geprüft:
+drei Steuermitteilungen einschließlich Storno mit Steuerjahr 2017, Finanzreport mit internem Berichtsdatum 2015
+sowie vier Kosteninformationen (zweimal 2019, zweimal 2026). Der Sortierer wertet dabei auch ausdrücklich verknüpfte
+Steuerjahresbelege eines TaxEvent aus. Jahres-/Datumszuordnung verändert keine Storno- oder Buchungswirkung.
+
+Synthetische positive/negative Tests und gesamte Paket-Suite (691 Tests) bestanden. Sechs ausdrücklich benannte
+Originalbelege ausschließlich lesend auf Erkennung/Jahreszuordnung geprüft. Dies ist keine Freigabe sämtlicher
+historischer Varianten. V10 verwendet lokal eine editable Installation 0.63.0; der bisherige Git-Release-Pin wird
+erst mit einem veröffentlichten Commit aktualisierbar.
+
 Stand: 9. November 2026
 Repository/Arbeitszweig/Ausgangscommit: `portman-parsers`, `codex/parser-pdf-lab`, `d12cc18`
 Paket/API/Ergebnisschema: `0.8.8` / `0.10` / `1.10.0`

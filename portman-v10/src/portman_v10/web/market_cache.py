@@ -35,17 +35,20 @@ METHODS = (("min_volatility", "Minimum-Volatilität"), ("hrp", "Hierarchical Ris
            ("ewma_min_volatility", "EWMA-Minimum-Volatilität"),
            ("kelly_cvar", "Kelly mit CVaR-Tageslimit"), ("cvar_turnover", "Minimaler CVaR mit Umschichtungsbudget"),
            ("risk_budget", "Individuelle Risikobudgets"), ("tracking_cvar", "Depotnähe mit CVaR-Limit"),
-           ("robust_cvar", "Robuster CVaR über drei Zeitfenster"))
+           ("robust_cvar", "Robuster CVaR über drei Zeitfenster"),
+           ("return_cvar", "Renditemaximum mit CVaR-Limit"),
+           ("min_volatility_spread", "Minimum-Volatilität mit Mindeststreuung"),
+           ("max_window_return", "Robuste Rendite über drei Zeitfenster"))
 
 METHOD_GROUPS = tuple({"id": key, "title": title, "description": description,
                        "methods": tuple((code, dict(METHODS)[code]) for code in codes)}
                       for key, title, description, codes in (
     ("rendite", "Rendite & Risiko", "Renditeziele, Schwankung und robuste Schätzungen.",
-     ("min_volatility", "max_sharpe", "efficient_return", "efficient_risk", "max_utility", "max_return", "regularized_volatility", "robust_return", "min_window_risk", "ewma_min_volatility")),
+     ("min_volatility", "max_sharpe", "efficient_return", "efficient_risk", "max_utility", "max_return", "regularized_volatility", "robust_return", "min_window_risk", "ewma_min_volatility", "return_cvar", "max_window_return")),
     ("verluste", "Verluste", "Verlusttage, Rückgänge und Abweichungen begrenzen.",
      ("min_semivariance", "semivariance_return", "min_cvar", "cvar_return", "min_cdar", "cdar_return", "min_max_drawdown", "min_mad", "min_average_loss", "min_drawdown_rms", "min_worst_day", "min_regret", "robust_cvar")),
     ("streuung", "Streuung", "Kapitalgewichte und Risikobeiträge verteilen.",
-     ("hrp", "equal_weight", "inverse_volatility", "risk_parity", "max_diversification", "min_correlation", "max_entropy_return", "max_entropy_risk", "risk_budget")),
+     ("hrp", "equal_weight", "inverse_volatility", "risk_parity", "max_diversification", "min_correlation", "max_entropy_return", "max_entropy_risk", "risk_budget", "min_volatility_spread")),
     ("depot", "Depot & Umschichtung", "Gewichte mit der bewerteten Ist-Auswahl vergleichen.",
      ("tracking_return", "min_turnover", "return_turnover", "cvar_turnover", "tracking_cvar")),
     ("kennzahlen", "Kennzahlen & Wachstum", "Wachstum und Renditeverhältnisse optimieren.",
@@ -173,7 +176,7 @@ def register_market_cache(app, workflow, *, branch, commit, profile):
         method = values.get("method", "min_volatility")
         cap = values.get("cap", "100")
         parameters = {key: values.get(key, default) for key, default in
-                      (("risk_free_rate", "2"), ("target_return", "8"), ("target_risk", "15"), ("risk_aversion", "1"), ("beta", "95"), ("regularization", "1"), ("robustness", "1"), ("ratio_target", "0"), ("turnover_limit", "10"), ("ewma_halflife", "63"), ("cvar_limit", "1"))}
+                      (("risk_free_rate", "2"), ("target_return", "8"), ("target_risk", "15"), ("risk_aversion", "1"), ("beta", "95"), ("regularization", "1"), ("robustness", "1"), ("ratio_target", "0"), ("turnover_limit", "10"), ("ewma_halflife", "63"), ("cvar_limit", "1"), ("minimum_effective", "2"))}
         start, end, provider = date.today() - timedelta(days=366), date.today() - timedelta(days=1), "yahoo"
         try:
             _, start, end, provider = parse(values)
@@ -189,7 +192,7 @@ def register_market_cache(app, workflow, *, branch, commit, profile):
             if request.method == "POST":
                 if len(selected_symbols) < 2:
                     raise ValueError("Bitte mindestens zwei Wertpapiere mit jeweils mindestens 60 gültigen EUR-Kurstagen auswählen.")
-                options = {key: str(Decimal(value) if key in ("risk_aversion", "regularization", "robustness", "ewma_halflife") else Decimal(value)/100) for key, value in parameters.items()}
+                options = {key: str(Decimal(value) if key in ("risk_aversion", "regularization", "robustness", "ewma_halflife", "minimum_effective") else Decimal(value)/100) for key, value in parameters.items()}
                 options["risk_budgets"] = {symbol: risk_budget_values.get(symbol, "1") for symbol in selected_symbols}
                 result = workflow.optimise_market_cache(selected_symbols, start, end, provider, method, str(Decimal(cap) / 100),
                                                        as_of=as_of, account_ids=(selected_depot,) if selected_depot else (), selection=selection, options=options, compare=request.path.endswith("/vergleich"))

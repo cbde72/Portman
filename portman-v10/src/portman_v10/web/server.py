@@ -17,7 +17,7 @@ import subprocess
 import threading
 from urllib.parse import urlencode, urlsplit
 
-from flask import Flask, Response, abort, current_app, flash, g, has_request_context, make_response, redirect, render_template, request, send_file, session, url_for
+from flask import Flask, Response, abort, current_app, flash, g, has_request_context, jsonify, make_response, redirect, render_template, request, send_file, session, url_for
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from portman_v10.application.contracts import (
@@ -36,6 +36,7 @@ from portman_v10.infrastructure.import_workflow import PENDING_REVERSAL_ORIGINAL
 from portman_v10.domain.identifiers import wkn_from_german_isin
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.infrastructure.openfigi import FigiLookup, lookup_enabled
+from portman_v10.application.online_banking import OnlineBankingError, PROVIDERS
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from portman_v10.web.accounts import (
     CASH_FORM_TYPES, EXTRA_IDENTIFIER_TYPES, POSITION_FORM_TYPES, SUBTYPE_LABELS, AccountForm, AccountFormError, account_groups, account_input_from_form, account_rows, form_from_account, form_from_request, reference_options,
@@ -1392,6 +1393,8 @@ def create_app(
         response.vary.add("HX-Request")
         response.vary.add("HX-Target")
         response.headers["X-Content-Type-Options"] = "nosniff"
+        if request.path.startswith("/neu/onlineabruf"):
+            response.headers["Cache-Control"] = "no-store"
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
         response.headers["Referrer-Policy"] = "no-referrer"
         if request.endpoint in ("instrument_logo", "doc_html"):
@@ -4105,6 +4108,122 @@ def create_app(
             error = error or "Das ausgewählte Depot ist nicht verfügbar."
             requested_depot = ""
         return today, as_of, error, step, depots, requested_depot
+
+    @app.get("/neu/onlineabruf")
+    def neu_onlineabruf_page():
+        job_id = session.get("v10_online_job")
+        status, credential_error = None, None
+        if job_id:
+            try:
+                status = workflow.online_status(session.get("v10_online_owner", ""), job_id)
+            except OnlineBankingError:
+                session.pop("v10_online_job", None)
+                job_id = None
+        try:
+            credentials = workflow.online_credentials_status()
+        except OnlineBankingError as error:
+            credentials = {"available":False,"providers":{}}
+            credential_error = str(error)
+        accounts, cursor = [], None
+        while True:
+            page = workflow.list_accounts(cursor=cursor,limit=100)
+            accounts.extend({"id":account.account_id,"name":account.name,"kind":account.kind,"subtype":account.subtype,"currency":account.currency}
+                            for account in page.items if account.active)
+            cursor = page.next_cursor
+            if not cursor:
+                break
+        return render_template("neu/onlineabruf.html", nav=neu_view.NEU_NAV, active="neu_onlineabruf_page",
+            csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)), error=request.args.get("error"),
+            credential_status=credentials["providers"], credential_store_available=credentials["available"],
+            credential_error=credential_error, credentials_deleted=request.args.get("credentials_deleted") == "1",
+            today=date.today().isoformat(), month_start=date.today().replace(day=1).isoformat(),job_id=job_id,
+            target_accounts=accounts,initial_status=status,branch=branch,commit=commit,profile=profile)
+
+    @app.post("/neu/onlineabruf")
+    def neu_onlineabruf_start():
+        owner = session.setdefault("v10_online_owner", secrets.token_urlsafe(24))
+        try:
+            values = {key:request.form.get(key,"") for key in ("provider","fints_username","fints_pin","product_id",
+                "comdirect_username","comdirect_pin","client_id","client_secret","history_start","history_end","remember_credentials","fetch_documents")}
+            job_id = workflow.start_online_fetch(owner,values)
+        except OnlineBankingError as error:
+            return redirect(url_for("neu_onlineabruf_page",error=str(error)),code=303)
+        session["v10_online_job"] = job_id
+        return redirect(url_for("neu_onlineabruf_page"),code=303)
+
+    @app.post("/neu/onlineabruf/credentials/delete")
+    def neu_onlineabruf_delete_credentials():
+        try:
+            workflow.delete_online_credentials(request.form.get("credential_provider",""))
+        except OnlineBankingError as error:
+            return redirect(url_for("neu_onlineabruf_page",error=str(error)),code=303)
+        return redirect(url_for("neu_onlineabruf_page",credentials_deleted="1"),code=303)
+
+    @app.post("/neu/onlineabruf/credentials/migrate")
+    def neu_onlineabruf_migrate_credentials():
+        try:
+            directory = request.form.get("legacy_directory","").strip() if request.form.get("legacy_source")=="v09" else None
+            if request.form.get("legacy_source")=="v09" and not directory:
+                raise OnlineBankingError("Bitte das V09-Banking-Verzeichnis angeben.")
+            workflow.migrate_online_credentials(directory)
+        except OnlineBankingError as error:
+            return redirect(url_for("neu_onlineabruf_page",error=str(error)),code=303)
+        return redirect(url_for("neu_onlineabruf_page"),code=303)
+
+    @app.post("/neu/onlineabruf/credentials/reveal")
+    def neu_onlineabruf_reveal_credentials():
+        try:
+            provider = request.form.get("provider","")
+            if provider not in PROVIDERS:
+                raise OnlineBankingError("Diese Bank wird nicht unterstützt.")
+            values = workflow.reveal_online_credentials(provider)
+            if not values:
+                return jsonify({"error":"Keine Zugangsdaten gespeichert."}),404
+            return jsonify(values)
+        except OnlineBankingError as error:
+            return jsonify({"error":str(error)}),400
+
+    @app.get("/neu/onlineabruf/status")
+    def neu_onlineabruf_status():
+        try:
+            return jsonify(workflow.online_status(session.get("v10_online_owner",""),session.get("v10_online_job",""),
+                page=request.args.get("page",1,type=int),query=request.args.get("q","")))
+        except OnlineBankingError:
+            return jsonify({"state":"expired","error":"Der Abruf ist abgelaufen. Bitte erneut starten."}),404
+
+    @app.post("/neu/onlineabruf/tan")
+    def neu_onlineabruf_tan():
+        try:
+            workflow.submit_online_tan(session.get("v10_online_owner",""),session.get("v10_online_job",""),request.form.get("tan",""))
+        except OnlineBankingError as error:
+            return redirect(url_for("neu_onlineabruf_page",error=str(error)),code=303)
+        return redirect(url_for("neu_onlineabruf_page"),code=303)
+
+    @app.post("/neu/onlineabruf/abbrechen")
+    def neu_onlineabruf_cancel():
+        try:
+            workflow.cancel_online_fetch(session.get("v10_online_owner",""),session.get("v10_online_job",""))
+        except OnlineBankingError:
+            pass
+        return redirect(url_for("neu_onlineabruf_page"),code=303)
+
+    @app.get("/neu/onlineabruf/dokument/<document_id>")
+    def neu_onlineabruf_document(document_id):
+        try:
+            title,content = workflow.get_online_document(session.get("v10_online_owner",""),session.get("v10_online_job",""),document_id)
+            return send_file(BytesIO(content),mimetype="application/pdf",as_attachment=True,download_name=title+".pdf")
+        except OnlineBankingError:
+            abort(404)
+
+    @app.post("/neu/onlineabruf/import")
+    def neu_onlineabruf_import():
+        try:
+            assignments = {key.removeprefix("account_"):value for key,value in request.form.items() if key.startswith("account_")}
+            job = workflow.start_online_import(session.get("v10_online_owner",""),session.get("v10_online_job",""),assignments,
+                include_documents=request.form.get("include_documents")=="1")
+        except (OnlineBankingError,ApplicationError,ValueError) as error:
+            return redirect(url_for("neu_onlineabruf_page",error=str(error)),code=303)
+        return redirect(url_for("job_page",job_id=job.job_id),code=303)
 
     @app.get("/neu/bestand")
     def neu_depot_holdings_page():
@@ -7181,7 +7300,7 @@ def create_app(
         except ApplicationError as error:
             abort(404, description=error.message)
         # V10-183: CSV-Belege als Text anzeigen, nie als ausführbaren Inhalt.
-        csv_document = document.metadata.media_type == "text/csv"
+        csv_document = document.metadata.media_type in {"text/csv","application/vnd.portman.online+json"}
         return send_file(
             BytesIO(document.content),
             mimetype="text/plain; charset=utf-8" if csv_document else "application/pdf",

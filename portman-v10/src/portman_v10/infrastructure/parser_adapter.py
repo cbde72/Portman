@@ -452,6 +452,9 @@ class PortmanParserAdapter:
 
     def parse_path(self, document_id: str, path: str, name: str, account_hint: str | None = None,
                    password: str | None = None):
+        if Path(path).suffix == '.bank':
+            from .online_import import parse_dataset
+            return parse_dataset(self.store,document_id,Path(path),name)
         try:
             # V10-183: CSV-Exporte liest der Parser als Textdokument; die Spaltenlogik liegt im Parserhandler.
             document = extract_csv(path) if Path(path).suffix.casefold() == ".csv" else extract_pdf(path, password=password)

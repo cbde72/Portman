@@ -31,6 +31,17 @@ def _field_pages(values):
     return values
 
 
+def test_report_date_keeps_original_header_evidence_without_depot_snapshot():
+    document = _document({1:"comdirect\nFinanzreport Nr. 12 per 31.12.2015",2:"Finanzreport Nr. 12 per 31.12.2015 - Seite 2"})
+    plugin = ComdirectFinanzreportPlugin()
+    result = plugin.parse(document,plugin.detect(document)[0])
+    assert result.attributes["report_date"] == "31.12.2015"
+    proof, = [item for item in result.evidence if item.field == "report_date"]
+    assert proof.page_number == 1
+    assert proof.excerpt == "Finanzreport Nr. 12 per 31.12.2015"
+    assert not result.depot_snapshots
+
+
 # --- Seitenzuordnung an der Entstehungsstelle -------------------------------
 
 def test_offset_mapping_is_one_based_and_boundary_correct():

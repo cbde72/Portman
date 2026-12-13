@@ -1,5 +1,17 @@
 # Portman V10 – Bauplan 3.2: Schritt für Schritt
 
+## Online-Kontoanbindung, 13.12.2026
+
+Onlinebanking ist über `application/online_banking.py` Teil der Anwendungsschnittstelle.
+Der Workflow bündelt Abrufjobs, profilbezogene Windows-Credentials und die ausdrücklich
+angeforderte Vorschauerstellung. Native API-Daten werden ohne V09-Abhängigkeit in
+inhaltsadressierte Abrufbelege und die vorhandenen Importkandidaten überführt.
+Geldpositionen durchlaufen den bestehenden Commit-/Dubletten-/Rücknahmekern;
+Salden bleiben Information, Depotbestände bestätigungspflichtige Stichtagsberichte.
+PDF ist gegenüber Online-Umsätzen führend. Der spätere Wechsel von Online zu PDF
+wird als rücknehmbarer Quellenbeitrag geführt, ohne zweite Geldbewegung.
+Bedienung, Grenzen und Prüfstand stehen in [ONLINE_KONTOANBINDUNG.md](ONLINE_KONTOANBINDUNG.md).
+
 Stand: 5. November 2026. Konsolidierter Architektur- und Umsetzungsentwurf; ersetzt die vorherigen Fassungen einschließlich abweichender Cache-Empfehlungen. Noch keine implementierte Anwendung.
 
 ## Ziel
@@ -463,6 +475,17 @@ Insgesamt 41 Methoden in fünf Gruppen: Rendite & Risiko (10), Verluste (13), St
 Die drei neuen Diagramme verwenden dasselbe Raster, denselben Kartenrahmen und Erklärungsbereich wie die bestehenden Grafiken. Lange Vergleichslisten scrollen innerhalb der Karte; die Erklärung steht darunter. Die neue Limitkurve bleibt auf schmalen Ansichten mit mindestens 640 Pixeln Diagrammbreite intern horizontal scrollbar. Modelle und Beschriftungen trennen tägliche CVaR-Prozente, jährlichen Tracking Error und Risikobeiträge. Alle Ergebnisse sind Berechnungen auf der Optimierungshistorie, keine unabhängigen Backtests, Verlustgarantien oder Kosten-/Steueroptimierung.
 
 
+### CVaR-Renditemaximum, Mindeststreuung und robuste Fensterrendite (12.12.2026)
+
+44 Verfahren in denselben fünf Gruppen: Rendite & Risiko (12), Verluste (13), Streuung (10), Depot & Umschichtung (5), Kennzahlen & Wachstum (4). Drei Ergänzungen verwenden ausschließlich die bestehende lokale EUR-Kursmatrix und vorhandene Analysebibliotheken:
+
+- Renditemaximum mit CVaR-Limit: Maximiert die arithmetische mittlere Tagesrendite × 252 unter dem gemeinsamen CVaR-Tageslimit, Konfidenzniveau, nicht negativen Gewichten, Vollinvestition und Positionsgrenze. Der vorhandene empirische CVaR verwendet einen anteiligen Randbeobachtungstag und kann negativ sein. Limit 0–100 %, Standard 1 %, Szenariogrenze 5000 Tagesrenditen. Das Limit gilt jetzt für Kelly, Depotnähe und Renditemaximum mit CVaR-Limit. Eine kleine Kurve löst verschiedene Limits um den gewählten Wert; Fehler werden als unbekannte Werte erhalten und Linien an diesen Punkten unterbrochen. Der gewählte Punkt verwendet die bereits berechnete Lösung. Referenzquadrate zeigen tatsächlichen CVaR und Renditeschätzung der Ist-Auswahl beziehungsweise Gleichgewichtung, während die Kreis-x-Koordinate das zulässige CVaR-Limit bezeichnet. Die Tabelle nennt den tatsächlich erreichten CVaR.
+- Minimum-Volatilität mit Mindeststreuung: Minimiert wᵀΣw mit der gemeinsamen Ledoit-Wolf-Kovarianz zusätzlich unter Summe(w²) ≤ 1 / minimum_effective. Neuer Parameter `minimum_effective`, Standard 2, Dezimalwerte zulässig, Bereich 1–80 und für diese Methode höchstens die Anzahl gewählter Wertpapiere. Fehlende Erfüllbarkeit wird ausdrücklich gemeldet; andere Methoden im Vergleich können bei einer für die Auswahl zu hohen Mindestzahl weiterlaufen. Bei Mindestzahl = Anzahl Wertpapiere ist nur die Gleichgewichtung möglich; sie wird analytisch berechnet. Die normierten Gewichte werden anschließend erneut auf Konzentration und Grenzen geprüft. Die effektive Positionszahl misst Kapitalgewichtskonzentration, keine Branchen-/Emittentenstreuung. Eine Kurve zeigt minimale Schwankung für sechs gleichmäßig verteilte Vorgaben zwischen 1 und der Auswahlgröße sowie die gewählte Vorgabe. Tatsächliche effektive Zahl zusätzlich in der Tabelle. Eine zweite Karte vergleicht Kapitalgewichte mit/ohne Mindeststreuung und gegebenenfalls Istgewichte.
+- Robuste Rendite über drei Zeitfenster: Die gemeinsamen Tagesrenditen werden chronologisch in drei nicht überlappende, nach Beobachtungszahl möglichst gleich große Abschnitte zerlegt. Ein lineares Modell maximiert z bei annualisiertem arithmetischem Renditemittel jedes Fensters ≥ z sowie den üblichen Gewichtsgrenzen. Mindestens 60 Tagesrenditen (61 gemeinsame Kurstage); mindestens 20 Tagesbeobachtungen je Fenster. Auch z darf negativ sein. Numerische Nachprüfung gegen die tatsächlichen Fenstermittel. Im Methodenvergleich werden alle Lösungen auf denselben Fenstern bewertet. Die Grafik stellt robuste Rendite, gewöhnliches Renditemaximum, Gleichgewichtung und gegebenenfalls Ist-Auswahl gegenüber; im Einzelverfahren dessen Ziel und verfügbare Referenzen.
+
+Vier zusätzliche Grafiken im vorhandenen Kartenlayout: CVaR-Limit gegen Renditeschätzung, Mindeststreuung gegen Schwankung, zugehörige Kapitalgewichte und Renditeschätzungen je Fenster. Hell-/Dunkel-Farben, fokussierbare interne Scrollbereiche, gemeinsame Skalen je Grafik, Zahlenwerte und Bilderklärungen unter jeder Figure bleiben erhalten. Nicht negative Schwankungsachsen beginnen bei null; negative Renditen und Referenz-CVaRs bleiben vorzeichenrichtig sichtbar. Kurven verbinden nur berechnete Nachbarpunkte. Annualisierte arithmetische Mittel werden ausdrücklich von tatsächlich erzielten Zeitfensterrenditen mit Zinseszins unterschieden. Keine neue Bibliothek, keine Bestandsänderung, Handelsausführung oder Kosten-/Steueroptimierung. Alle Ansichten sind Rechnungen auf der Optimierungshistorie, keine unabhängigen Backtests oder Prognosegarantien.
+
+
 ### Separate Desktop-GUI zur Dokumentablage (12.12.2026)
 
 `start_dokument_sortierer.bat` startet eine unabhängige Tkinter-Oberfläche für lokale PDF-Archive. Die Anwendungsschicht `application/document_sorter.py` enthält Zuordnungsdaten, lesende Vorschau und nicht überschreibende, inhaltsgeprüfte Kopien. `infrastructure/document_classifier.py` kapselt ausschließlich die bestehende portman-parsers-Registry und PDF-Extraktion. Die Oberfläche `document_sorter_gui.py` enthält keine eigenen Bankparser oder Finanzregeln und öffnet keine Kontodatenbank. Quelle standardmäßig Desktop/history; Zielstruktur Bankdokumente/Bank/Dokumenttyp/Dokumentjahr. Originalerhalt, manuelle Korrekturen und unbekannte Zuordnungen sind Teil des Ablaufs. Bedienung und Datumsregeln stehen in `docs/DOKUMENT_SORTIERER.md`, Prüfstand separat in TASKS.
@@ -490,4 +513,4 @@ Gemäß jüngster Nutzerentscheidung blendet die GUI bereits erfolgreich kopiert
 
 ### Kontextaktionen der Dokumentvorschau (12.12.2026)
 
-Das Rechtsklick-Menü enthält „Löschen“ für das bestehende reversible Verschieben nach gelöscht und „Zeile kopieren“ für tabulatorgetrennten Text aller Tabellenwerte in der Zwischenablage. Beide Aktionen beziehen sich auf die angeklickte Zeile, unabhängig von einer zuvor bestehenden Mehrfachauswahl. Das Kopieren der Zeile führt keine Dateiaktion aus.
+Das Rechtsklick-Menü enthält „Löschen“ für das bestehende reversible Verschieben nach gelöscht und „Zeile kopieren“ für tabulatorgetrennten Text aller Tabellenwerte in der Zwischenablage. Rechtsklick auf eine bereits ausgewählte Zeile erhält die Mehrfachauswahl; Löschen verarbeitet alle markierten Quellen. Rechtsklick außerhalb der Auswahl wählt nur die angeklickte Zeile aus. „Zeile kopieren“ bezieht sich weiterhin auf die angeklickte Zeile und führt keine Dateiaktion aus.

@@ -115,17 +115,21 @@ class PortfolioOptimizerTests(unittest.TestCase):
             with self.subTest(beta=beta), self.assertRaises(ValueError):
                 optimise(matrix(), "min_cvar", options={"beta": beta})
 
-    def test_comparison_contains_all_forty_one_methods(self):
+    def test_comparison_contains_all_forty_four_methods(self):
         from portman_v10.infrastructure.portfolio_optimizer import compare_methods, METHODS
         from portman_v10.domain.rational import RationalAmount as R
         result = compare_methods(matrix(), ".8", current_ratios={"A": R(1,2), "B": R(1,2)},
                                  options={"target_return": ".1", "target_risk": ".3", "risk_budgets":{"A":"3", "B":"1"}})
-        self.assertEqual(len(METHODS), 41)
+        self.assertEqual(len(METHODS), 44)
         self.assertFalse(result["method_failures"])
         self.assertEqual({row["method"] for row in result["method_comparison"]}, set(METHODS))
         self.assertEqual([row["target"] for row in result["risk_budget_targets"]], [75,25])
         self.assertAlmostEqual(result["risk_budget_contributions"][0]["risk_percent"], 75, delta=.01)
         self.assertTrue(all(len(row["metrics"]["window_cvars"]) == 3 for row in result["method_comparison"]))
+        self.assertTrue(all(len(row["metrics"]["window_returns"]) == 3 for row in result["method_comparison"]))
+        self.assertTrue(result["return_cvar_curve"])
+        self.assertTrue(result["spread_curve"])
+        self.assertTrue(result["spread_reference_weights"])
         tracking = next(row for row in result["method_comparison"] if row["method"] == "tracking_cvar")
         chosen = next(point for point in result["tracking_cvar_curve"] if point["selected"])
         self.assertAlmostEqual(chosen["turnover_percent"], tracking["metrics"]["turnover"])
