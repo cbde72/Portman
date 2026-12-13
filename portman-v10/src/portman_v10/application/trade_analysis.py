@@ -63,7 +63,8 @@ def trade_analysis(year: int, account_ids: tuple[str, ...], data_revision: int, 
         quantity = RationalAmount.from_decimal(item.quantity.text) if item.quantity is not None else None
         gain = results.get(item.event_id) if item.kind in SELL_KINDS else None
         entry = manual.get(item.event_id) if item.amount is None else None
-        stated = printed.get(item.event_id) if item.amount is None and entry is None else None
+        document = printed.get(item.event_id) if item.amount is None else None
+        stated = document if entry is None else None
         source = entry or stated
         volume = RationalAmount.from_decimal(source.amount.text) if source is not None else _volume(item)
         row = TradeRow(item.event_id, item.booking_date, item.kind, depot, instrument, quantity, volume,
@@ -72,7 +73,8 @@ def trade_analysis(year: int, account_ids: tuple[str, ...], data_revision: int, 
                        gain.status if gain is not None else ("unknown" if item.kind in SELL_KINDS else None),
                        gain.reason if gain is not None else None,
                        entry is not None, entry.note if entry is not None else None, stated is not None,
-                       entry.purpose if entry is not None else None)
+                       entry.purpose if entry is not None else None,
+                       document is not None and RationalAmount.from_decimal(document.amount.text) == ZERO)
         if row.currency not in (None, CURRENCY) and row.volume is not None:
             foreign.add(row.currency)
         rows.append(row)

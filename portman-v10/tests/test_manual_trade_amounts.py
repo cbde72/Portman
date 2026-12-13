@@ -222,5 +222,40 @@ class ManualTradeAmountTests(unittest.TestCase):
         self.assertNotIn('name="purpose"', buy, "kein Häkchen bei Käufen")
 
 
+    def test_document_with_zero_payment_blocks_manual_amount(self):
+        """13.12.2026 (Nutzerbefund): FNZ-Verkauf für VL-Entgelt/Vorabpauschale – Zahlungsbetrag 0, Gebühr belegt.
+        Ein Nachtrag zählte zusätzlich (Entnahme bzw. doppelte Gebühr); er wird abgelehnt, ein alter Eintrag gewarnt."""
+        self.store.save_event(PersistedEventInput(EventInput("vl-fee", "SELL", DAY), (
+            PositionInput("vl-fee-q", self.depot, DAY, instrument_id=self.fund, quantity=ExactValue("-0.1")),)))
+        with self.store.transaction() as connection:
+            connection.executemany("INSERT INTO event_components(component_id,event_id,component_type,component_subtype,"
+                                   "amount_decimal,currency) VALUES(?, 'vl-fee', ?, ?, ?, 'EUR')",
+                                   (("vl-s", "trade_value", "settlement_amount", "0"), ("vl-f", "fee", "vl_contract_fee", "10")))
+        with self.assertRaises(ApplicationError) as blocked:
+            self.save("10", event_id="vl-fee")
+        self.assertEqual(blocked.exception.code, ErrorCode.VALIDATION_ERROR)
+        self.assertIn("Zahlungsbetrag 0,00", blocked.exception.message)
+        row = next(item for item in self.workflow.get_trade_analysis(2025).trades if item.event_id == "vl-fee")
+        self.assertEqual((row.volume, row.printed, row.printed_zero, row.manual), (RationalAmount(0), True, True, False))
+
+        client = create_app(self.workflow, profile="test-web").test_client()
+        url = "/neu/nachtragen/trades?year=2025&event=vl-fee"
+        dialog = unescape(client.get(url, base_url=BASE_URL).get_data(as_text=True))
+        self.assertIn("Nichts nachzutragen", dialog)
+        self.assertNotIn('name="amount"', dialog, "kein Eingabefeld")
+        # Eintrag aus der Zeit vor der Sperre: Warnung und nur Löschen.
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO manual_trade_amounts(event_id,amount_decimal,currency,note,purpose,revision,"
+                               "data_revision,updated_at) VALUES('vl-fee','10','EUR',NULL,'fee',1,1,'2026-12-13T00:00:00+00:00')")
+        dialog = unescape(client.get(url, base_url=BASE_URL).get_data(as_text=True))
+        self.assertIn("zählt zusätzlich und sollte gelöscht werden", dialog)
+        self.assertNotIn('name="amount"', dialog)
+        fields = dict(re.findall(r'name="([^"]+)" value="([^"]*)"', dialog))
+        self.assertEqual(fields.get("action"), "delete")
+        response = client.post("/neu/nachtragen/trade-amount", base_url=BASE_URL, headers=HEADERS, data=fields)
+        self.assertIn("manual_ok=", response.headers["Location"])
+        self.assertEqual(self.workflow.list_manual_trade_amounts(), ())
+
+
 if __name__ == "__main__":
     unittest.main()
