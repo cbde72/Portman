@@ -6202,6 +6202,7 @@ def create_app(
         context["next_cursor"] = page.next_cursor
         # V10-71: Trefferzahl zum Filter aus dem Kern; ohne Feld keine Anzeige.
         context["total_count"] = getattr(page, "total_count", None)
+        context["amount_totals"] = tuple((amount.text, currency) for currency, amount in getattr(page, "amount_totals", ()))
         if not filters.active and context["total_count"] is not None:
             g.booking_count = context["total_count"]  # ungefiltert = Gesamtzahl für die Navigation, keine zweite Abfrage
         return render_template(template, **context)

@@ -11,6 +11,7 @@
 
   {% if error %}<p class="error" role="alert">{{ error }} <a href="{{ url_for('transactions_page') }}">Neu laden</a></p>{% endif %}
   {% if rows %}
+    {% if amount_totals %}<p id="transaction-amount-totals"><strong>Summe der Treffer:</strong> {% for amount, currency in amount_totals %}{{ amount }}&nbsp;{{ currency }}{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
     <p>Sortiert nach Buchungsdatum, neueste zuerst.{% if is_continuation %} Fortsetzung – <a href="{{ url_for('transactions_page', **filters.query_args) }}">zum Anfang</a>.{% endif %}</p>
     <table id="transaction-list">
       <thead><tr><th>Datum</th><th>Art</th><th>Beschreibung</th><th>Konto/Depot</th><th>Instrument</th><th class="amount">Betrag</th><th>Status</th><th></th></tr></thead>

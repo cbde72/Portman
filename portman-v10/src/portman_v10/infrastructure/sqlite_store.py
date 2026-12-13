@@ -8216,6 +8216,13 @@ class SQLiteStore:
             total_count = connection.execute(
                 "SELECT COUNT(*) FROM events e WHERE " + " AND ".join(clauses), tuple(params),
             ).fetchone()[0]
+            total_rows = connection.execute(
+                "SELECT p.currency,portman_sum_decimal(p.amount_decimal) AS amount FROM events e "
+                "JOIN positions p ON p.event_id=e.event_id AND p.instrument_id IS NULL "
+                "AND p.currency IS NOT NULL AND p.amount_decimal IS NOT NULL WHERE " + " AND ".join(clauses) +
+                " GROUP BY p.currency ORDER BY p.currency", tuple(params),
+            ).fetchall()
+            amount_totals = tuple((row["currency"], ExactValue(row["amount"])) for row in total_rows if row["amount"] is not None)
             rows = connection.execute(
                 "SELECT e.event_id,e.booking_date,e.kind,e.completeness,e.original_text,e.bank_reference,e.counterparty,e.purpose,e.counterparty_evidence_ids_json,e.purpose_evidence_ids_json "
                 "FROM events e WHERE " + " AND ".join(clauses) +
@@ -8283,7 +8290,7 @@ class SQLiteStore:
                     *self._completeness_values(connection, row["event_id"]),
                 ))
             cursor = f"{revision}:{offset + query.limit}" if has_more else None
-            return TransactionPage(tuple(summaries), cursor, revision, total_count)
+            return TransactionPage(tuple(summaries), cursor, revision, total_count, amount_totals)
         finally:
             if owns_connection:
                 connection.close()

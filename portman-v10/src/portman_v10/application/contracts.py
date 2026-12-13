@@ -1667,6 +1667,7 @@ class TransactionPage:
     next_cursor: str | None
     data_revision: int
     total_count: int | None = None
+    amount_totals: tuple[tuple[str, ExactValue], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
