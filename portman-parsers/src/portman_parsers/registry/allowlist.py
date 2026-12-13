@@ -117,7 +117,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("depotuebersicht", "ING Depotübersicht (CSV)", True),
         HandlerMetadata("bestandsveraenderung", "ING Bestandsveränderung (Übertrag, Umtausch, Wertpapier Eingang/Ausgang)", True),
     )),
-    PluginMetadata("user.deka-quartalsbericht", "Deka", "1.4", (
+    PluginMetadata("user.deka-quartalsbericht", "Deka", "1.5", (
         HandlerMetadata("depottagesauszug_information", "Deka Depot-Tagesauszug", True, "PARTIAL"),
         HandlerMetadata("marktinformation", "Deka Marktinformation", True),
         HandlerMetadata("kundeninformation", "Deka Kundeninformation", True),
@@ -125,6 +125,8 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("agb_information", "Deka Änderung der Geschäftsbedingungen / Preisverzeichnis", True),
         HandlerMetadata("quartalsbericht", "Deka Quartalsbericht/Jahresdepotauszug", True),
         HandlerMetadata("steuerbescheinigung", "Deka Jahressteuerbescheinigung", True),
+        # D5: Depot-Tagesauszug mit Ertragsausschüttung / Kauf aus Ertrag (Einzelabrechnung je Unterdepot).
+        HandlerMetadata("ertragsabrechnung", "Deka Ertragsabrechnung (Depot-Tagesauszug)", True),
     )),
     PluginMetadata("fnz.finvesto", "FNZ / Finvesto", "2.8", (
         HandlerMetadata("depotinformationen", "FNZ Ausführliche Depotinformationen", True, "PARTIAL"),
@@ -183,9 +185,9 @@ def validate_allowlist() -> None:
     ids = [plugin.plugin_id for plugin in APPROVED_PLUGINS]
     if len(ids) != len(set(ids)):
         raise RuntimeError("duplicate plugin id in allowlist")
-    # 4.70: + Baader-Kryptoabrechnung (Kauf); 4.76: + Chase Kontoauszug; B6: + Baader-Erträgnisaufstellung; F3: + FNZ-Steuerbescheinigung; D2: + Deka-Steuerbescheinigung; + Baader-Steuerbescheinigung
-    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 114:
-        raise RuntimeError("allowlist must contain exactly 114 handlers")
+    # 4.70: + Baader-Kryptoabrechnung (Kauf); 4.76: + Chase Kontoauszug; B6: + Baader-Erträgnisaufstellung; F3: + FNZ-Steuerbescheinigung; D2: + Deka-Steuerbescheinigung; + Baader-Steuerbescheinigung; D5: + Deka-Ertragsabrechnung
+    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 115:
+        raise RuntimeError("allowlist must contain exactly 115 handlers")
     if {plugin.group for plugin in APPROVED_PLUGINS} != {
         "comdirect", "Baader", "ING", "Deka", "FNZ / Finvesto", "Renault",
         "Bank of Scotland", "pbb direkt", "Chase", "Generischer Dokument-Fallback",

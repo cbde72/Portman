@@ -1,5 +1,22 @@
 # Parserauftrag – Bearbeitungsstand
 
+## Deka D5: Ertragsabrechnung im Depot-Tagesauszug (13.12.2026)
+
+- Neuer Handler `ertragsabrechnung` (Deka-Plugin 1.5, 115 Handler, API/Schema unverändert). Erkennung: Deka,
+  „Depot-Tagesauszug“ und Blocktitel „ERTRAGSAUSSCHÜTTUNG“ (bis 2015 ohne, ab 2016 mit „/ KAUF AUS ERTRAG“); vor den
+  Informationshandlern. Je Block: `DIVIDEND` mit Bruttoausschüttung (EXPECTED) und Steuerereignis (`gross_income`,
+  `actually_withheld_tax`; bei gedruckter Zeile „- Verrechnete Steuern“ zusätzlich `TOTAL_WITHHOLDING`, Aufteilung
+  KapESt/Soli/KiSt nicht gedruckt) und `REINVESTMENT` mit Wiederanlagebetrag, Stückzugang und Handel (Kurs,
+  Auftragsnummer). Vorgangskennung wie im Quartalsbericht (Depot, Unterdepot, Fonds, Abrechnungstag,
+  Wiederanlagebetrag, Stück). Prüfungen: Ausschüttung − Steuern = Wiederanlage, Bestand alt + Umsatz = Bestand neu,
+  sonst Abbruch. Kein Steuerjahr am Steuerereignis (je Unterdepot ein Ereignis desselben Fonds; das Jahr folgt dem
+  Abrechnungstag), sonst `DUPLICATE_TAX_EVENT`.
+- Grenze: Zwei Unterdepots mit gleichem Bruttobetrag am selben Tag meldet die allgemeine Validierung als mögliche
+  Dublette (kein unterscheidender Text); in den echten Belegen nicht aufgetreten.
+- Prüfung: vier synthetische Tests (beide Textlagen, Steuer, Summenprüfung, gleiche Kennung wie Bericht); Suite 819
+  bestanden, Ruff F sauber. Echte Belege lesend: 14 Tagesauszüge 2014–2026, alle erkannt und ohne Validierungsbefund;
+  9 Blöcke mit verrechneten Steuern; alle Vorgänge außer Februar 2015 haben dieselbe Kennung wie im Jahresbericht.
+
 ## Deka D4: Steuerbescheinigung im Jahresdepotauszug-Anschreiben (13.12.2026)
 
 - Seit dem Jahresdepotauszug 2025 liegt die Deka-Jahressteuerbescheinigung im Anschreiben „Jahresdepotauszug

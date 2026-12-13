@@ -31,10 +31,10 @@ def document():
     return PdfDocument("doc", "hash", (PdfPage(1, "synthetic"),))
 
 
-def test_allowlist_has_ten_groups_twelve_entry_points_and_114_handlers():
+def test_allowlist_has_ten_groups_twelve_entry_points_and_115_handlers():
     assert len({item.group for item in APPROVED_PLUGINS}) == 10  # 4.76: + Chase
     assert len(APPROVED_PLUGINS) == 12
-    assert sum(len(item.handlers) for item in APPROVED_PLUGINS) == 114
+    assert sum(len(item.handlers) for item in APPROVED_PLUGINS) == 115
 
 
 def test_comdirect_has_three_entry_points():

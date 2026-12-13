@@ -4,8 +4,8 @@ from portman_parsers.registry import default_registry
 
 def test_allowlist_exposes_explicit_handler_readiness():
     handlers = [handler for plugin in APPROVED_PLUGINS for handler in plugin.handlers]
-    assert len(handlers) == 114
-    assert sum(handler.readiness == "IMPLEMENTED" for handler in handlers) == 91
+    assert len(handlers) == 115
+    assert sum(handler.readiness == "IMPLEMENTED" for handler in handlers) == 92
     assert sum(handler.readiness == "PARTIAL" for handler in handlers) == 20
     assert sum(handler.readiness == "METADATA_ONLY" for handler in handlers) == 3
     assert {handler.readiness for handler in handlers} <= {"IMPLEMENTED", "PARTIAL", "METADATA_ONLY", "DISABLED"}

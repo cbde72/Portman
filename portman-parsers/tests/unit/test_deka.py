@@ -261,3 +261,116 @@ def test_standalone_certificate_in_column_layout_only_reports_deka_d2():
     result = plugin.parse(source, plugin.detect(source)[0])
     assert result.annual_tax_statements == ()
     assert [issue.code for issue in result.issues] == ["DEKA_STEUERBESCHEINIGUNG_TEXTLAGE"]
+
+
+# Deka D5: Depot-Tagesauszug mit Ertragsausschüttung / Kauf aus Ertrag (synthetische Werte).
+DAILY_HEAD = ("Wertpapierabrechnung\nDepot-Tagesauszug\nDepot: 12345678\nDekaBank\nDeutsche Girozentrale\n"
+              "folgende Buchungen haben wir für Ihr Depot durchgeführt:\n")
+DAILY_BLOCK_2016 = """ERTRAGSAUSSCHÜTTUNG / KAUF AUS ERTRAG
+Ertragstermin: 20.02.2026
+Anteilbestand am Ertragstermin: 50,000
+Ausschüttung (pro Anteil EUR 1,2000): EUR 60,00
+Bezeichnung: Musterfonds
+ISIN: DE000A0AAAA0
+Verwahrart: GiroSammel
+Unterdepot: {sub} Auftragsnummer: 1234 56{sub}
+Abrechnungstag: 20.02.2026
+Abrechnungsbetrag Betrag in Währung
+des Wertpapiers
+Wertpapierdaten
+je Anteil
+Bestandsdaten
+in Stück
+Ausschüttung EUR 60,00
+{tax}=Wiederanlagebetrag EUR {reinvested}
+EUR {reinvested}
+Kurs/Kaufpreis
+EUR 40,0000
+Bestand alt: 50,000
+Anteilumsatz: {turnover}
+Bestand neu: {new}
+"""
+DAILY_BLOCK_2014 = """ERTRAGSAUSSCHÜTTUNG
+Ertragstermin: 21.02.2014
+Anteilbestand am Ertragstermin: 50,000
+Ausschüttung (pro Anteil EUR 1,2000): EUR 60,00
+Bezeichnung: Musterfonds
+ISIN: DE000A0AAAA0 Unterdepot: 00 Auftragsnummer: 1111 2222
+Verwahrart: GiroSammel Abrechnungstag: 21.02.2014
+Abrechnungsbetrag Betrag in Währung Wertpapierdaten Bestandsdaten
+des Wertpapiers je Anteil in Stück
+Ausschüttung EUR 60,00 Kurs Bestand alt: 50,000
+= Wiederanlagebetrag EUR 60,00 EUR 60,00 EUR 40,0000 Anteilumsatz: 1,500
+Bestand neu: 51,500
+"""
+
+
+def daily(*blocks):
+    return PdfDocument("deka-tag", "d" * 64, (PdfPage(1, DAILY_HEAD + "".join(blocks)),), "Deka-Tagesauszug.pdf")
+
+
+def block_2016(sub="00", tax=None):
+    if tax is None:
+        return DAILY_BLOCK_2016.format(sub=sub, tax="", reinvested="60,00", turnover="1,500", new="51,500")
+    # Anderes Unterdepot mit anderem Ausschüttungsbetrag (gleicher Betrag am selben Tag wäre eine mögliche Dublette).
+    return DAILY_BLOCK_2016.replace("Ausschüttung EUR 60,00", "Ausschüttung EUR 70,00").format(
+        sub=sub, tax=f"- Verrechnete Steuern EUR {tax}\n", reinvested="57,40", turnover="1,435", new="51,435")
+
+
+def test_daily_statement_income_is_distribution_with_reinvestment_and_tax_deka_d5():
+    """Deka D5: je Unterdepot Ausschüttung brutto mit verrechneten Steuern als Gesamtsteuer (Aufteilung nicht gedruckt) und
+    Wiederanlage mit Stücken, Kurs und Auftragsnummer; Kennung wie im Quartalsbericht (Wiederanlagebetrag, Stück, Tag)."""
+    source = daily(block_2016("00"), block_2016("01", tax="12,60"))
+    registry = default_registry()
+    detection = registry.select(source)
+    assert (detection.plugin_id, detection.handler_id) == ("user.deka-quartalsbericht", "ertragsabrechnung")
+    result = registry.parse(source, detection)
+    assert not validate_parsed_document(result)
+    assert [event.kind for event in result.events] == ["DIVIDEND", "REINVESTMENT"] * 2
+    plain, _, taxed, buy = result.events
+    assert plain.cash_movements[0].amount == Decimal("60.00") and plain.tax_events[0].components == ()
+    assert plain.tax_events[0].actually_withheld_tax == Decimal("0")
+    component, = taxed.tax_events[0].components
+    assert (component.kind, component.amount) == ("TOTAL_WITHHOLDING", Decimal("12.60"))
+    assert taxed.cash_movements[0].amount == Decimal("70.00") and taxed.tax_events[0].gross_income == Decimal("70.00")
+    assert buy.cash_movements[0].amount == Decimal("-57.40")
+    assert buy.security_movements[0].quantity == Decimal("1.435")
+    trade, = buy.trades
+    assert (trade.price, trade.settlement_amount, trade.quantity) == (Decimal("40.0000"), Decimal("57.40"), Decimal("1.435"))
+    assert buy.order_reference == "12345601" and str(buy.event_date) == "2026-02-20"
+    assert result.depots[0].depot_number.value == "12345678"
+
+
+def test_daily_statement_single_line_layout_until_2015_deka_d5():
+    source = daily(DAILY_BLOCK_2014)
+    result = default_registry().parse(source, default_registry().select(source))
+    assert not validate_parsed_document(result)
+    dividend, buy = result.events
+    assert dividend.cash_movements[0].amount == Decimal("60.00")
+    assert buy.trades[0].price == Decimal("40.0000") and buy.security_movements[0].quantity == Decimal("1.500")
+
+
+def test_daily_statement_rejects_inconsistent_sums_deka_d5():
+    """Ausschüttung − Steuern ≠ Wiederanlage bzw. Bestand alt + Umsatz ≠ Bestand neu: nichts liefern statt raten."""
+    broken = daily(block_2016("00").replace("Bestand neu: 51,500", "Bestand neu: 51,600"))
+    with pytest.raises(ValueError):
+        default_registry().parse(broken, default_registry().select(broken))
+    broken = daily(block_2016("00", tax="12,50"))
+    with pytest.raises(ValueError):
+        default_registry().parse(broken, default_registry().select(broken))
+
+
+def test_daily_statement_shares_event_identity_with_quarterly_report_deka_d5():
+    """Gleicher Vorgang im Bericht und im Tagesauszug → gleiche Kennung (Grundlage der Zweitbeleg-Zuordnung in V10)."""
+    report_text = ("Deka\nQuartalsbericht per 31.03.2026\nDepot: 12345678\nDepotübersicht\n"
+                   f"{ISIN} 00 Musterfonds 2.060,00 +0,00\nGesamt in EUR 2.060,00 +0,00\n")
+    turnover = ("Umsatzübersicht\nPreis je Anteil EUR\n"
+                f"ISIN: {ISIN} Unterdepot: 00\n"
+                "Ausschüttung / Kauf aus Ertrag 60,00 40,0000 +1,500 20.02.2026 20.02.2026\n"
+                "Bestand am 31.03.2026 2.060,00 40,0000 51,500\n")
+    report = PdfDocument("deka-q", "e" * 64, (PdfPage(1, report_text), PdfPage(2, turnover)), "Deka-Q.pdf")
+    registry = default_registry()
+    report_ids = {event.event_id for event in registry.parse(report, registry.select(report)).events}
+    source = daily(block_2016("00"))
+    daily_ids = {event.event_id for event in registry.parse(source, registry.select(source)).events}
+    assert len(report_ids) == 2 and daily_ids == report_ids

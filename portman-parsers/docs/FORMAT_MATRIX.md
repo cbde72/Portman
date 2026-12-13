@@ -1,5 +1,13 @@
 # Parser- und Formatmatrix
 
+## Deka D5 – Ertragsabrechnung im Depot-Tagesauszug (13.12.2026)
+
+Neuer Handler `user.deka-quartalsbericht/ertragsabrechnung` (IMPLEMENTED, Deka-Plugin 1.5): 115 Handler
+(92 IMPLEMENTED, 20 PARTIAL, drei METADATA_ONLY). Depot-Tagesauszüge mit „Ertragsausschüttung / Kauf aus Ertrag“
+liefern je Unterdepot Ausschüttung (brutto, mit verrechneten Steuern als `TOTAL_WITHHOLDING`) und Wiederanlage
+(Stücke, Kurs, Wiederanlagebetrag, Auftragsnummer) mit derselben Vorgangskennung wie der Quartalsbericht.
+Tagesauszüge ohne Ertragsblock bleiben `depottagesauszug_information`.
+
 ## Ergänzung 0.63.0 – weitere Informationsbelege (13.12.2026)
 
 25 zusätzliche Handler sowie aktivierte Renault-Umsatzübersicht: zusammen

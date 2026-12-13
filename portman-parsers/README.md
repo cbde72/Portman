@@ -43,7 +43,7 @@ betroffenen Zeilen markiert. Saubere Datumszeilen erben keine fremden Glyphenwar
 FNZ-Depotbestandsübersichten mit datiertem Uhrzeitkopf werden ebenfalls zugeordnet
 (`PARTIAL`: Datum und Typ, noch keine Bestandswerte). Der Kopfstichtag wird vom
 Kursdatum einzelner Wertpapiere getrennt.
-114 Handler: 91 `IMPLEMENTED`, 20 `PARTIAL`, drei `METADATA_ONLY`. Schema 1.29.0 unverändert.
+115 Handler: 92 `IMPLEMENTED`, 20 `PARTIAL`, drei `METADATA_ONLY` (D5: + Deka-Ertragsabrechnung im Depot-Tagesauszug). Schema 1.29.0 unverändert.
 
 Weitere Informationsbelegklassen (13.12.2026): comdirect-Fondsfusion und
 Ausführungsbestätigung, Bank-of-Scotland-Zins-/Kundeninformationen und

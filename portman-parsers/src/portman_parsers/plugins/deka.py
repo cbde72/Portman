@@ -7,7 +7,8 @@ import re
 from portman_parsers.api import (
     AnnualTaxStatement, AnnualTaxValue, CashMovement, CashMovementType, CashStatus, Depot, DepotPosition,
     DepotSnapshot, DepotType, Detection, Evidence, FieldValue, FinancialEvent,
-    Issue, IssueNature, IssueSeverity, ParsedDocument, SecurityMovement, SnapshotCompleteness,
+    Issue, IssueNature, IssueSeverity, MissingValue, ParsedDocument, SecurityMovement, SecurityTrade, SnapshotCompleteness, TaxComponent,
+    TaxEvent,
 )
 from portman_parsers.registry.allowlist import APPROVED_PLUGINS
 from portman_parsers.utilities import stable_id
@@ -40,6 +41,29 @@ DISTRIBUTION = re.compile(
 # Bezeichnungen getrennt und nicht eindeutig zuzuordnen – dort wird nichts geliefert.
 CERTIFICATE = re.compile(r"werden\s+für\s+das\s+Kalenderjahr\s+(\d{4})\s+folgende\s+Angaben\s+bescheinigt", re.I)
 CERTIFICATE_END = re.compile(r"Vermerke\s+des\s+bescheinigenden\s+Institut", re.I)
+# Deka D5 (13. Dezember 2026): Depot-Tagesauszug „Ertragsausschüttung / Kauf aus Ertrag“ – Einzelabrechnung je Unterdepot.
+# Zwei Textlagen: bis 2015 Werte in einer Zeile („= Wiederanlagebetrag EUR a EUR b EUR Kurs Anteilumsatz: n“), ab 2016
+# untereinander („Kurs/Kaufpreis“ eigene Zeile); ab Ende 2017 ggf. „- Verrechnete Steuern EUR x“.
+DAILY_TITLE = re.compile(r"Depot-Tagesauszug")
+INCOME_BLOCK = re.compile(r"(?m)^[ \t]*ERTRAGSAUSSCHÜTTUNG(?:[ \t]*/[ \t]*KAUF[ \t]+AUS[ \t]+ERTRAG)?[ \t]*$")
+QTY = r"\d{1,3}(?:\.\d{3})*,\d+"
+INCOME_FIELDS = {
+    "record_date": re.compile(r"Ertragstermin:[ \t]*(" + DATE + r")"),
+    "record_quantity": re.compile(r"Anteilbestand[ \t]+am[ \t]+Ertragstermin:[ \t]*(" + QTY + r")"),
+    "isin": re.compile(r"ISIN:[ \t]*([A-Z]{2}[A-Z0-9]{9}\d)"),
+    "sub": re.compile(r"Unterdepot:[ \t]*(\d+)"),
+    "order": re.compile(r"Auftragsnummer:[ \t]*(\d+(?:[ \t]\d+)*)"),
+    "settlement_date": re.compile(r"Abrechnungstag:[ \t]*(" + DATE + r")"),
+    "gross": re.compile(r"(?m)^[ \t]*Ausschüttung[ \t]+EUR[ \t]+(" + AMOUNT + r")"),
+    "reinvested": re.compile(r"=[ \t]*Wiederanlagebetrag[ \t]+EUR[ \t]+(" + AMOUNT + r")"),
+    "old": re.compile(r"Bestand[ \t]+alt:[ \t]*(" + QTY + r")"),
+    "turnover": re.compile(r"Anteilumsatz:[ \t]*(" + QTY + r")"),
+    "new": re.compile(r"Bestand[ \t]+neu:[ \t]*(" + QTY + r")"),
+}
+INCOME_TAX = re.compile(r"-[ \t]*Verrechnete[ \t]+Steuern[ \t]+EUR[ \t]+(" + AMOUNT + r")")
+INCOME_PRICE = (re.compile(r"Kurs/Kaufpreis\s+EUR[ \t]+(\d{1,3}(?:\.\d{3})*,\d+)"),
+                re.compile(r"Wiederanlagebetrag[ \t]+EUR[ \t]+" + AMOUNT + r"[ \t]+EUR[ \t]+" + AMOUNT
+                           + r"[ \t]+EUR[ \t]+(\d{1,3}(?:\.\d{3})*,\d+)"))
 CERTIFICATE_LINES = (
     ("income_after_loss_offset", r"Höhe\s+der\s+Kapitalerträge"),
     ("exemption_used", r"Höhe\s+des\s+in\s+Anspruch\s+genommenen\s+Sparer-Pauschbetrages"),
@@ -70,6 +94,10 @@ class DekaQuartalsberichtPlugin:
             return (Detection(self.metadata.plugin_id, self.metadata.version, "steuerbescheinigung",
                               "Deka Jahressteuerbescheinigung", Decimal("0.95"),
                               "Deka-Steuerbescheinigung mit Depotnummer erkannt"),)
+        if re.search(r"Deka", document.text, re.I) and DAILY_TITLE.search(document.text) and INCOME_BLOCK.search(document.text):
+            return (Detection(self.metadata.plugin_id, self.metadata.version, "ertragsabrechnung",
+                              "Deka Ertragsabrechnung (Depot-Tagesauszug)", Decimal("0.97"),
+                              "Deka-Depot-Tagesauszug mit Ertragsausschüttung erkannt"),)
         from .document_information import detect_information
         information = detect_information(document,self.metadata) if not (TITLE.search(document.text) and OVERVIEW.search(document.text)) else ()
         if information:
@@ -85,7 +113,7 @@ class DekaQuartalsberichtPlugin:
         from .document_information import is_information, parse_information
         if is_information(self.metadata,detection.handler_id):
             return parse_information(document,detection,self.metadata)
-        if detection.handler_id not in {"quartalsbericht", "steuerbescheinigung"}:
+        if detection.handler_id not in {"quartalsbericht", "steuerbescheinigung", "ertragsabrechnung"}:
             raise DekaParseError("Nicht unterstützter Deka-Handler")
         evidence, issues, events, positions = [], [], [], []
 
@@ -106,6 +134,8 @@ class DekaQuartalsberichtPlugin:
 
         if detection.handler_id == "steuerbescheinigung":
             return self._certificate_document(document, detection, ev, evidence)
+        if detection.handler_id == "ertragsabrechnung":
+            return self._income_document(document, detection, ev, evidence)
         title, depot_match = TITLE.search(document.text), DEPOT.search(document.text)
         if not title or not depot_match:
             raise DekaParseError("Deka-Berichtsstichtag oder Depotnummer fehlt")
@@ -240,6 +270,86 @@ class DekaQuartalsberichtPlugin:
                               detection.handler_id, events=tuple(events), evidence=tuple(evidence),
                               issues=tuple(issues), depots=(depot,), depot_snapshots=(snapshot,),
                               annual_tax_statements=annual)
+
+    def _income_document(self, document, detection, ev, evidence):
+        """Deka D5: Ertragsabrechnung im Depot-Tagesauszug. Je Unterdepot Ausschüttung (brutto) und Wiederanlage wie im
+        Quartalsbericht (gleiche Vorgangskennung: Depot, Unterdepot, Fonds, Tag, Wiederanlagebetrag, Stück), zusätzlich
+        Kurs, Auftragsnummer und – falls gedruckt – die verrechneten Steuern als Gesamtsteuer (Aufteilung nicht gedruckt).
+        Gedruckte Summen werden geprüft: Ausschüttung − Steuern = Wiederanlage, Bestand alt + Umsatz = Bestand neu."""
+        depot_match = DEPOT.search(document.text)
+        if not depot_match:
+            raise DekaParseError("Deka-Depotnummer fehlt")
+        depot_number = depot_match.group(1)
+        depot_id = stable_id("depot", "deka", depot_number)
+        depot_page, depot_ev = ev("depot_number", depot_match.group(0))
+        depot = Depot(depot_id, bank_name=FieldValue.manual("Deka Investments"),
+                      depot_number=FieldValue.from_pdf(depot_number, depot_page, depot_ev), base_currency=FieldValue.manual("EUR"),
+                      depot_type=FieldValue.manual(DepotType.WERTPAPIER))
+        events = []
+        for page in document.pages:
+            heads = list(INCOME_BLOCK.finditer(page.text))
+            for index, head in enumerate(heads):
+                block = page.text[head.start():heads[index + 1].start() if index + 1 < len(heads) else len(page.text)]
+                found = {key: pattern.search(block) for key, pattern in INCOME_FIELDS.items()}
+                if any(match is None for match in found.values()):
+                    raise DekaParseError("Deka-Ertragsabrechnung unvollständig: " + ", ".join(k for k, m in found.items() if m is None))
+                price_match = next((m for m in (pattern.search(block) for pattern in INCOME_PRICE) if m), None)
+                tax_match = INCOME_TAX.search(block)
+
+                def ref(field, match):
+                    return ev(field, match.group(0).strip(), page.number)[1]
+
+                gross, reinvested = number(found["gross"].group(1)), number(found["reinvested"].group(1))
+                tax = number(tax_match.group(1)) if tax_match else Decimal(0)
+                old, turnover, new = (number(found[key].group(1)) for key in ("old", "turnover", "new"))
+                if gross - tax != reinvested or gross <= 0 or turnover <= 0 or old + turnover != new:
+                    raise DekaParseError("Deka-Ertragsabrechnung: gedruckte Summen stimmen nicht überein")
+                isin, sub = found["isin"].group(1), found["sub"].group(1)
+                when = date(found["settlement_date"].group(1))
+                gross_ev, reinvested_ev = ref("distribution", found["gross"]), ref("reinvestment", found["reinvested"])
+                isin_ev, date_ev = ref("security_id", found["isin"]), ref("settlement_date", found["settlement_date"])
+                turnover_ev, order_ev = ref("quantity", found["turnover"]), ref("order_reference", found["order"])
+                stock_ev = tuple(ref(key, found[key]) for key in ("old", "new"))
+                order = re.sub(r"\s+", "", found["order"].group(1))
+                basis = stable_id("deka-event", depot_id, sub, isin, when, reinvested, turnover)
+                dividend_id, buy_id = stable_id("event", basis, "dividend"), stable_id("event", basis, "reinvestment")
+                tax_evidence = (ref("withheld_tax", tax_match),) if tax_match else (gross_ev, reinvested_ev)
+                taxes = (TaxEvent(stable_id("tax", dividend_id), dividend_id, "WITHHOLDING_TAX",
+                                  (TaxComponent("TOTAL_WITHHOLDING", tax, "EUR", tax_evidence),) if tax_match else (),
+                                  evidence_ids=(gross_ev, *tax_evidence), depot_id=depot_id, isin=isin, bank_id="deka",
+                                  accrual_date=date(found["record_date"].group(1)), booking_date=when,
+                                  actually_withheld_tax=tax, gross_income=gross),)
+                # Ohne tax_year: je Unterdepot ein Steuerereignis desselben Fonds; das Steuerjahr folgt dem Abrechnungstag.
+                events.append(FinancialEvent(
+                    dividend_id, document.document_id, "DIVIDEND", when,
+                    cash_movements=(CashMovement(stable_id("cash", dividend_id), dividend_id, gross, "EUR", CashStatus.EXPECTED,
+                                                 evidence_ids=(gross_ev,), status_evidence_ids=(gross_ev,),
+                                                 movement_type=CashMovementType.DIVIDEND_CREDIT),),
+                    tax_events=taxes, evidence_ids=(gross_ev, date_ev, *tax_evidence), security_isin=isin,
+                    security_identity_evidence_ids=(isin_ev,), event_date_evidence_ids=(date_ev,),
+                    order_reference=order, order_reference_evidence_ids=(order_ev,)))
+                price = number(price_match.group(1)) if price_match else None
+                price_ev = (ref("price", price_match),) if price_match else ()
+                events.append(FinancialEvent(
+                    buy_id, document.document_id, "REINVESTMENT", when,
+                    cash_movements=(CashMovement(stable_id("cash", buy_id), buy_id, -reinvested, "EUR", CashStatus.EXPECTED,
+                                                 evidence_ids=(reinvested_ev,), status_evidence_ids=(reinvested_ev,),
+                                                 movement_type=CashMovementType.SECURITY_BUY),),
+                    security_movements=(SecurityMovement(stable_id("security", buy_id), buy_id, isin, turnover,
+                                                         (turnover_ev, *stock_ev), depot_id=depot_id),),
+                    trades=(SecurityTrade(stable_id("trade", buy_id), buy_id, "BUY", isin=isin, quantity=turnover, trade_date=when,
+                                          price=price if price is not None else MissingValue.UNKNOWN,
+                                          price_currency="EUR" if price is not None else MissingValue.UNKNOWN,
+                                          settlement_amount=reinvested, settlement_currency="EUR", depot_id=depot_id,
+                                          evidence_ids=(reinvested_ev, turnover_ev, *price_ev)),),
+                    evidence_ids=(reinvested_ev, turnover_ev, date_ev, *price_ev), security_isin=isin,
+                    security_identity_evidence_ids=(isin_ev,), event_date_evidence_ids=(date_ev,),
+                    order_reference=order, order_reference_evidence_ids=(order_ev,)))
+        if not events:
+            raise DekaParseError("Deka-Ertragsabrechnung ohne Ausschüttungsblock")
+        return ParsedDocument(stable_id("result", document.document_id, self.metadata.version),
+                              document.document_id, self.metadata.plugin_id, self.metadata.version,
+                              detection.handler_id, events=tuple(events), evidence=tuple(evidence), depots=(depot,))
 
     def _certificate_document(self, document, detection, ev, evidence):
         """Deka D2: eigenständige Jahressteuerbescheinigung → nur Jahressummen laut Bank (keine Buchung, kein Depotstand).
