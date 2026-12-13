@@ -165,7 +165,7 @@ def with_certificate(text):
 
 def test_embedded_tax_certificate_is_an_annual_statement_deka_d1():
     """Deka D1: Zeilen „Bezeichnung Betrag KAP: Zeile n“ der eingebetteten Steuerbescheinigung als Jahressummen laut Bank;
-    die über mehrere Zeilen verteilte Kirchensteuer bleibt unbekannt."""
+    Deka D7: die Kirchensteuer in ihrer Dreizeilenlage (Bezeichnung, Betrag, „KAP: Zeile n“) zählt mit."""
     source = with_certificate(CERTIFICATE)
     plugin = DekaQuartalsberichtPlugin()
     result = plugin.parse(source, plugin.detect(source)[0])
@@ -176,7 +176,7 @@ def test_embedded_tax_certificate_is_an_annual_statement_deka_d1():
     values = {value.key: (value.amount, value.form_line) for value in statement.values}
     assert values == {"income_after_loss_offset": (Decimal("312.45"), 7), "exemption_used": (Decimal("280.00"), 16),
                       "capital_gains_tax": (Decimal("8.11"), 37), "solidarity_surcharge": (Decimal("0.44"), 38),
-                      "credited_foreign_tax": (Decimal("0.00"), 41)}
+                      "credited_foreign_tax": (Decimal("0.00"), 41), "church_tax": (Decimal("0.00"), 39)}
     evidence = {item.evidence_id: item for item in result.evidence}
     assert all(evidence[eid].page_number == 3 for value in statement.values for eid in value.evidence_ids)
 
@@ -216,7 +216,29 @@ def test_standalone_tax_certificate_is_annual_statement_deka_d2():
     statement, = result.annual_tax_statements
     assert (statement.tax_year, statement.depot_number) == (2021, "1234567890")
     assert {value.key for value in statement.values} == {"income_after_loss_offset", "exemption_used", "capital_gains_tax",
-                                                         "solidarity_surcharge", "credited_foreign_tax"}
+                                                         "solidarity_surcharge", "credited_foreign_tax", "church_tax"}
+
+
+def test_church_tax_only_in_exact_three_line_layout_deka_d7():
+    """Deka D7: nur Bezeichnung, Betrag und „KAP: Zeile n“ unmittelbar untereinander (oder in einer Zeile); ein weiterer
+    Zeilenumbruch oder fremder Text dazwischen → unbekannt, nicht 0. Andere Bezeichnungen bleiben einzeilig."""
+    plugin = DekaQuartalsberichtPlugin()
+
+    def values(body):
+        source = with_certificate(body)
+        statement, = plugin.parse(source, plugin.detect(source)[0]).annual_tax_statements
+        return {value.key: value.amount for value in statement.values}
+
+    taxed = CERTIFICATE.replace("Kirchensteuer zur Kapitalertragsteuer\n0,00\n", "Kirchensteuer zur Kapitalertragsteuer\n1,23\n")
+    assert values(taxed)["church_tax"] == Decimal("1.23")
+    one_line = CERTIFICATE.replace("Kirchensteuer zur Kapitalertragsteuer\n0,00\nKAP", "Kirchensteuer zur Kapitalertragsteuer 0,00 KAP")
+    assert values(one_line)["church_tax"] == Decimal("0.00")
+    gap = CERTIFICATE.replace("Kirchensteuer zur Kapitalertragsteuer\n0,00\n", "Kirchensteuer zur Kapitalertragsteuer\n\n0,00\n")
+    assert "church_tax" not in values(gap)
+    foreign = CERTIFICATE.replace("Kirchensteuer zur Kapitalertragsteuer\n0,00\n", "Kirchensteuer zur Kapitalertragsteuer\nsiehe Anlage\n0,00\n")
+    assert "church_tax" not in values(foreign)
+    split_other = CERTIFICATE.replace("Solidaritätszuschlag 0,44 KAP", "Solidaritätszuschlag\n0,44\nKAP")
+    assert "solidarity_surcharge" not in values(split_other)
 
 
 def test_certificate_in_annual_statement_letter_with_terms_deka_d4():

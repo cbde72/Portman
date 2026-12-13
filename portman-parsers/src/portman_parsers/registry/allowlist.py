@@ -117,7 +117,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("depotuebersicht", "ING Depotübersicht (CSV)", True),
         HandlerMetadata("bestandsveraenderung", "ING Bestandsveränderung (Übertrag, Umtausch, Wertpapier Eingang/Ausgang)", True),
     )),
-    PluginMetadata("user.deka-quartalsbericht", "Deka", "1.5", (
+    PluginMetadata("user.deka-quartalsbericht", "Deka", "1.6", (
         HandlerMetadata("depottagesauszug_information", "Deka Depot-Tagesauszug", True, "PARTIAL"),
         HandlerMetadata("marktinformation", "Deka Marktinformation", True),
         HandlerMetadata("kundeninformation", "Deka Kundeninformation", True),

@@ -1,5 +1,14 @@
 # Parserauftrag – Bearbeitungsstand
 
+## Deka D7: Kirchensteuer der Steuerbescheinigung (13.12.2026)
+
+- Deka-Plugin 1.6: `church_tax` („Kirchensteuer zur Kapitalertragsteuer“, KAP Zeile 39) wird gelesen, wenn Bezeichnung,
+  Betrag und „KAP: Zeile n“ in einer Zeile oder unmittelbar untereinander stehen (Lage aller Bescheinigungen ab 2016).
+  Leerzeile oder fremder Text dazwischen → unbekannt. Andere Bezeichnungen bleiben einzeilig. Spaltenlage 2013/14
+  unverändert ohne Werte.
+- Prüfung: Suite 820 bestanden (neuer Test zur Dreizeilenlage). Echte Belege lesend: 9 Bescheinigungen/Jahresberichte,
+  14 Jahressummen 2016–2025 mit Kirchensteuer.
+
 ## Deka D5: Ertragsabrechnung im Depot-Tagesauszug (13.12.2026)
 
 - Neuer Handler `ertragsabrechnung` (Deka-Plugin 1.5, 115 Handler, API/Schema unverändert). Erkennung: Deka,

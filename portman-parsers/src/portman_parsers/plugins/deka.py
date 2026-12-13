@@ -70,7 +70,11 @@ CERTIFICATE_LINES = (
     ("capital_gains_tax", r"Kapitalertragsteuer"),
     ("solidarity_surcharge", r"Solidaritätszuschlag"),
     ("credited_foreign_tax", r"Summe\s+der\s+angerechneten\s+ausländischen\s+Steuer"),
+    # Deka D7 (13. Dezember 2026): Die Kirchensteuer steht in allen Bescheinigungen ab 2016 auf drei Zeilen
+    # (Bezeichnung, Betrag, „KAP: Zeile n“); nur für sie ist dieser Zeilenumbruch zugelassen.
+    ("church_tax", r"Kirchensteuer\s+zur\s+Kapitalertragsteuer"),
 )
+CERTIFICATE_SPLIT_LINES = frozenset({"church_tax"})
 
 
 def number(value):
@@ -382,7 +386,9 @@ class DekaQuartalsberichtPlugin:
             block = page.text[header.end():end.start() if end else len(page.text)]
             values = []
             for key, label in CERTIFICATE_LINES:
-                rows = list(re.finditer(r"(?m)^[ \t]*" + label + r"[ \t]+(" + AMOUNT + r")[ \t]+KAP:[ \t]*Zeile[ \t]+(\d+)", block))
+                gap = r"(?:[ \t]+|[ \t]*\n[ \t]*)" if key in CERTIFICATE_SPLIT_LINES else r"[ \t]+"
+                rows = list(re.finditer(r"(?m)^[ \t]*" + label + gap + r"(" + AMOUNT + r")" + gap + r"KAP:[ \t]*Zeile[ \t]+(\d+)",
+                                        block))
                 if len(rows) != 1:
                     continue
                 row = rows[0]
