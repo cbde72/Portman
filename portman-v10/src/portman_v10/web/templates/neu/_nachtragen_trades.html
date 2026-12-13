@@ -9,6 +9,18 @@
 {% for row in rows %}
 <section class="fill-item" id="fill-{{ row.event_id }}" aria-label="{{ row.kind }} {{ row.name }} am {{ row.date }}">
   <p class="fill-meta"><a href="{{ row.booking_url }}">{{ row.date }}</a> · {{ row.kind }} · <strong>{{ row.name }}</strong>{% if row.depot %} · {{ row.depot }}{% endif %}{% if row.quantity %} · {{ row.quantity }} Stück{% endif %}{% if row.manual %} <span class="chip">manuell ergänzt</span>{% endif %}{% if row.fee %} <span class="chip">Gebührenzahlung</span>{% endif %}</p>
+  {% if row.printed_zero %}
+  <p class="{{ 'alert' if row.manual else 'section-sub' }}"{% if row.manual %} role="alert"{% endif %}>Der Beleg weist den Zahlungsbetrag 0,00 € aus: Der Erlös ging vollständig in Gebühren bzw. Steuern, die aus dem Beleg erfasst sind. Nichts nachzutragen.{% if row.manual %} Der nachgetragene Betrag zählt zusätzlich und sollte gelöscht werden.{% endif %}</p>
+  {% if row.manual %}
+  <form method="post" action="{{ url_for('neu_trade_fill_save') }}" class="fill-form">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="data_revision" value="{{ data_revision }}">
+    <input type="hidden" name="event_id" value="{{ row.event_id }}">
+    <input type="hidden" name="next" value="{{ next }}">
+    <button class="btn btn-primary" type="submit" name="action" value="delete" formnovalidate>Nachtrag löschen</button>
+  </form>
+  {% endif %}
+  {% else %}
   <form method="post" action="{{ url_for('neu_trade_fill_save') }}" class="fill-form">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="data_revision" value="{{ data_revision }}">
@@ -22,6 +34,7 @@
     {% if row.manual %}<button class="btn" type="submit" name="action" value="delete" formnovalidate>Löschen</button>{% endif %}
     {% if row.history %}<button class="btn" type="submit" name="action" value="undo" formnovalidate title="Stand vor der letzten Änderung wiederherstellen">Rückgängig</button>{% endif %}
   </form>
+  {% endif %}
   {% if row.history %}
   <details class="fill-history">
     <summary>Protokoll ({{ row.history|length }})</summary>

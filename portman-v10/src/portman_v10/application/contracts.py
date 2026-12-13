@@ -2890,6 +2890,8 @@ class TradeRow:
     manual_note: str | None = None
     printed: bool = False  # volume = gedruckter Abrechnungsbetrag (keine Geldbuchung, nichts nachgetragen)
     manual_purpose: str | None = None  # 13.12.2026: "fee" = Verkauf zur Gebührenzahlung
+    # 13.12.2026: Beleg weist Zahlungsbetrag 0 aus (Erlös für Gebühren/Steuern einbehalten) – nichts nachzutragen.
+    printed_zero: bool = False
 
 
 @dataclass(frozen=True, slots=True)

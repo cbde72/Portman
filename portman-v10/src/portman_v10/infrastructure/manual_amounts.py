@@ -49,6 +49,14 @@ def _check_event(connection, event_id: str, purpose: str | None = None) -> None:
     if connection.execute("SELECT 1 FROM positions p JOIN accounts a ON a.account_id=p.account_id "
                           "WHERE p.event_id=? AND a.kind='cash' LIMIT 1", (event_id,)).fetchone():
         raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Der Vorgang hat bereits eine Geldbuchung; deren Betrag gilt")
+    # 13.12.2026 (Nutzerbefund): Beleg mit Zahlungsbetrag 0 – der Erlös ging vollständig in belegte Gebühren/Steuern
+    # (FNZ: VL-Entgelt, Verkauf wegen Vorabpauschale). Ein Nachtrag würde sie als Entnahme bzw. doppelt zählen.
+    printed = unique_printed_settlement(connection.execute(
+        "SELECT component_type,component_subtype,amount_decimal,currency FROM event_components WHERE event_id=?",
+        (event_id,)).fetchall())
+    if printed is not None and compare_decimal_text(printed[0], "0") == 0:
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Der Beleg weist den Zahlungsbetrag 0,00 aus; Gebühren und Steuern "
+                               "sind aus dem Beleg erfasst – nichts nachzutragen")
 
 
 def _write(store, connection, event_id: str, state: dict | None, operation: str, extra: dict | None = None) -> int:

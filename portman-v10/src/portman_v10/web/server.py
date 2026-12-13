@@ -4746,7 +4746,7 @@ def create_app(
                 "depot": names.get(item.account_id, "") if item.account_id else "",
                 "quantity": neu_view.de_number(_quantity_text(item.quantity)) if item.quantity is not None else None,
                 "manual": item.manual, "note": item.manual_note or "",
-                "sale": item.kind != "BUY", "fee": item.manual_purpose == "fee",
+                "sale": item.kind != "BUY", "fee": item.manual_purpose == "fee", "printed_zero": item.printed_zero,
                 "amount_input": neu_view.de_number(item.volume.display(2)) if item.manual and item.volume is not None else "",
                 "currency": item.currency or "EUR",
                 "history": tuple({"when": change.occurred_at[:16].replace("T", " "), "operation": change.operation,
