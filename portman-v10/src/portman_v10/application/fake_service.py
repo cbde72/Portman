@@ -1407,16 +1407,22 @@ class FakeService(OfflineOnlineService):
         current = self.cash_flow_category_rules.get(rule_id)
         if (current is None and value.expected_revision is not None) or (current and current.revision != value.expected_revision):
             raise ApplicationError(ErrorCode.STALE_REVISION, "Kategorienregel wurde geändert oder entfernt")
-        key = " ".join(value.counterparty.casefold().split())
-        if any(item.rule_id != rule_id and " ".join(item.counterparty.casefold().split()) == key
+        pattern = " ".join((value.search_pattern or "").split()) or None
+        counterparty = " ".join((value.counterparty or "").split())
+        key = pattern.casefold() if pattern else " ".join(counterparty.casefold().split())
+        if not pattern and not counterparty:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Gegenpartei oder Suchmuster angeben")
+        if any(item.rule_id != rule_id and (item.search_pattern.casefold() if item.search_pattern else " ".join(item.counterparty.casefold().split())) == key
                for item in self.cash_flow_category_rules.values()):
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Für diese Gegenpartei besteht bereits eine Regel")
         self.data_revision += 1
-        saved = CashFlowCategoryRule(rule_id, " ".join(value.counterparty.split()), value.category_id, value.enabled,
-                                     1 if current is None else current.revision + 1)
+        saved = CashFlowCategoryRule(rule_id, counterparty or pattern, value.category_id, value.enabled,
+                                     1 if current is None else current.revision + 1, pattern)
         self.cash_flow_category_rules[rule_id] = saved
         for event_id, summary in self.transactions.items():
-            if " ".join((summary.counterparty or "").casefold().split()) != key:
+            searchable = " ".join((summary.description or "", summary.counterparty or "", summary.purpose or "")).casefold()
+            matches = key in searchable if pattern else " ".join((summary.counterparty or "").casefold().split()) == key
+            if not matches:
                 continue
             if summary.currency is None:
                 continue

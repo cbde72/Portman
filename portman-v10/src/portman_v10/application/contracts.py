@@ -1607,6 +1607,7 @@ class CashFlowCategoryRule:
     category_id: str
     enabled: bool
     revision: int
+    search_pattern: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1623,9 +1624,13 @@ class CashFlowCategoryRuleInput:
     expected_revision: int | None = None
     rule_id: str | None = None
     enabled: bool = True
+    search_pattern: str | None = None
 
     def __post_init__(self):
-        _required(self.counterparty, "counterparty")
+        if self.search_pattern and self.search_pattern.strip():
+            object.__setattr__(self, "search_pattern", self.search_pattern.strip())
+        else:
+            _required(self.counterparty, "counterparty")
         _required(self.category_id, "category_id")
         if self.expected_revision is not None and self.expected_revision < 1:
             raise ValueError("expected_revision muss positiv sein")

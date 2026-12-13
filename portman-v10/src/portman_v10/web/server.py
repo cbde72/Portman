@@ -6398,7 +6398,7 @@ def create_app(
         allowed = value.startswith(("/transactions/", "/categories")) and "//" not in value and "\\" not in value and "?" not in value
         return value if allowed else fallback
 
-    def render_categories(*, error=None, status=200, form_name="", rule_counterparty="", rule_category=""):
+    def render_categories(*, error=None, status=200, form_name="", rule_counterparty="", rule_category="", rule_pattern=""):
         categories, revision, rules = (), None, None
         if categories_available():
             try:
@@ -6762,16 +6762,17 @@ def create_app(
         if not categories_available():
             return render_categories(error="Kategorien sind im Datenkern noch nicht verfügbar.", status=501)
         counterparty = request.form.get("counterparty", "").strip()
+        search_pattern = request.form.get("search_pattern", "").strip()
         category_id = request.form.get("category_id", "").strip()
         rule_id = request.form.get("rule_id", "").strip() or None
         back = safe_back(request.form.get("return_to", ""), url_for("categories_page"))
-        retry = {} if rule_id else {"rule_counterparty": counterparty, "rule_category": category_id}
+        retry = {} if rule_id else {"rule_counterparty": counterparty, "rule_category": category_id, "rule_pattern": search_pattern}
         try:
             expected = int(request.form["expected_revision"]) if rule_id else None
             enabled = request.form.get("enabled") == "1" if rule_id else True
-            workflow.save_cash_flow_category_rule(CashFlowCategoryRuleInput(counterparty, category_id, expected, rule_id, enabled))
+            workflow.save_cash_flow_category_rule(CashFlowCategoryRuleInput(counterparty, category_id, expected, rule_id, enabled, search_pattern or None))
         except (KeyError, ValueError):
-            return render_categories(error="Regel nicht gespeichert: Gegenpartei und Kategorie angeben.", status=400, **retry)
+            return render_categories(error="Regel nicht gespeichert: Gegenpartei oder Suchmuster und Kategorie angeben.", status=400, **retry)
         except ApplicationError as failure:
             stale = failure.code == ErrorCode.STALE_REVISION
             message = "Die Regel wurde inzwischen geändert; bitte neu laden." if stale else failure.message
