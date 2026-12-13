@@ -2776,7 +2776,12 @@ class SQLiteStore:
                 bump("WKN aus Beleg nachgetragen", added_wkns)
             # Deka D1 (11.12.2026): Jahressummen laut Bank, die ein neuerer Parser in einem bereits übernommenen Beleg findet
             # (z. B. eingebettete Steuerbescheinigung im Jahresdepotauszug); idempotent über Import und Vorgang.
-            from portman_v10.infrastructure.annual_tax import record_annual_tax_statements
+            from portman_v10.infrastructure.annual_tax import complete_annual_tax_statements, record_annual_tax_statements
+            # Deka D7 (13.12.2026): zuerst fehlende Zeilen vorhandener Jahressummen ergänzen, dann neue Jahressummen.
+            completed_annual = complete_annual_tax_statements(connection, import_id, tuple(items))
+            if completed_annual:
+                bump("Jahressummen laut Bank ergänzt", completed_annual)
+                added_wkns += completed_annual
             annual_before = connection.execute("SELECT count(*) FROM annual_tax_statements").fetchone()[0]
             record_annual_tax_statements(connection, import_id, tuple(items))
             added_annual = connection.execute("SELECT count(*) FROM annual_tax_statements").fetchone()[0] - annual_before

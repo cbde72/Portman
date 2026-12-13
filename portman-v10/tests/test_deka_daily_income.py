@@ -6,6 +6,7 @@ verrechneten Steuern (nur als Gesamtsteuer gedruckt). Vorhandene Buchung → Zwe
 """
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import json
 import sqlite3
 import unittest
 from unittest.mock import patch
@@ -129,6 +130,34 @@ class DekaDailyIncomeTests(unittest.TestCase):
         self.assertIsNotNone(total.portman)
         self.assertEqual(total.portman, total.bank)
         self.assertFalse(total.differs)
+
+    def test_reparse_completes_church_tax_of_stored_certificate_without_overwriting(self, _link):
+        """Deka D7: die Kirchensteuer (Dreizeilenlage) fehlte bisher; das Neueinlesen ergänzt nur fehlende Zeilen einer
+        gespeicherten Jahressumme und lässt vorhandene Werte unverändert."""
+        letter = "DekaBank\nDeutsche Girozentrale\nDepotservice\nDekaBank Depot Nr. 12345678\nIhr Jahresdepotauszug 2025\n"
+        certificate = ("DekaBank\nSteuerbescheinigung\nwerden für das Kalenderjahr 2025 folgende Angaben bescheinigt:\n"
+                       "Höhe der Kapitalerträge 100,00 KAP: Zeile 7\nKapitalertragsteuer 1,90 KAP: Zeile 37\n"
+                       "Solidaritätszuschlag 0,10 KAP: Zeile 38\nKirchensteuer zur Kapitalertragsteuer\n0,00\nKAP: Zeile 39\n"
+                       "Vermerke des bescheinigenden Institutes:\n")
+        uploaded = self.workflow.upload_document(DocumentUpload("stb.pdf", make_text_pdf(letter + certificate)))
+        job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 30)
+        preview = self.workflow.get_import_preview(job.import_id)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "stb"))
+        stored = {value.key: value.amount.text for value in self.store.list_annual_tax_statements(2025)[0].values}
+        self.assertEqual(stored["church_tax"], "0")
+        # Stand des alten Parsers: ohne Kirchensteuer; ein abweichender vorhandener Wert darf nicht überschrieben werden.
+        with self.store.transaction() as connection:
+            values = [dict(value, amount="9.99") if value["key"] == "capital_gains_tax" else value
+                      for value in json.loads(connection.execute("SELECT values_json FROM annual_tax_statements").fetchone()[0])
+                      if value["key"] != "church_tax"]
+            connection.execute("UPDATE annual_tax_statements SET values_json=?", (json.dumps(values),))
+        run = self.workflow.wait_reparse(None) if self.workflow.start_reparse() else None
+        self.assertEqual(dict(run.counts).get("Jahressummen laut Bank ergänzt"), 1)
+        stored = {value.key: value.amount.text for value in self.store.list_annual_tax_statements(2025)[0].values}
+        self.assertEqual((stored["church_tax"], stored["capital_gains_tax"]), ("0", "9.99"))
+        self.assertEqual(len(self._query("SELECT 1 FROM annual_tax_statements")), 1)
+        again = self.workflow.wait_reparse(None) if self.workflow.start_reparse() else None
+        self.assertNotIn("Jahressummen laut Bank ergänzt", dict(again.counts))
 
 
 if __name__ == "__main__":
