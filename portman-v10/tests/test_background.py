@@ -355,6 +355,14 @@ class TrayTests(unittest.TestCase):
             self.assertTrue(second.acquire())
             second.release()
 
+    def test_status_names_every_background_task(self):
+        """Statusmenü: jeder Auftrag aus dem Vertrag hat eine deutsche Bezeichnung, auch „rechnen“ (Stufe 3)."""
+        from typing import get_args
+        from portman_v10.application.contracts import BackgroundRun
+        from portman_v10.tray import TASK_TEXT
+        self.assertEqual(set(get_args(BackgroundRun.__annotations__["task"])), set(TASK_TEXT))
+        self.assertEqual(TASK_TEXT["rechnen"], "Ansichten vorberechnen")
+
     def test_second_start_only_opens_browser(self):
         from unittest import mock
         from portman_v10 import tray

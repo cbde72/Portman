@@ -26,7 +26,7 @@ HOST = "127.0.0.1"
 ERROR_ALREADY_EXISTS = 183
 RESTART_WAIT_SECONDS = 20.0
 OUTCOME_TEXT = {"ok": "ok", "fehler": "Fehler", "nicht_eingerichtet": "nicht eingerichtet", "uebersprungen": "übersprungen"}
-TASK_TEXT = {"kurse": "Kurse", "ordner": "Belegordner", "online": "Online-Abgleich"}
+TASK_TEXT = {"kurse": "Kurse", "ordner": "Belegordner", "online": "Online-Abgleich", "rechnen": "Ansichten vorberechnen"}
 
 
 class SingleInstance:
