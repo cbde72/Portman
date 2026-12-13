@@ -6,7 +6,8 @@ WEB = Path(__file__).resolve().parents[1] / "src" / "portman_v10" / "web"
 # Kompositionswurzel: nur main() in server.py baut Store und Workflow zusammen.
 ALLOWED_INFRASTRUCTURE = {("server.py", "portman_v10.infrastructure.import_workflow"),
                           ("server.py", "portman_v10.infrastructure.sqlite_store"),
-                          ("server.py", "portman_v10.infrastructure.openfigi")}
+                          ("server.py", "portman_v10.infrastructure.openfigi"),
+                          ("server.py", "portman_v10.infrastructure.result_store")}
 
 
 class WebArchitectureTests(unittest.TestCase):
