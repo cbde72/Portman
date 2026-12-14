@@ -110,7 +110,7 @@ def _kind(body: str) -> str | None:
 
 def _tax_kind(body: str) -> str:
     lower = body.casefold()
-    return "solidarity_surcharge" if re.search(r"solid|sol\.", lower) else "church_tax" if "kirchen" in lower else "capital_gains_tax"
+    return "SOLIDARITY_SURCHARGE" if re.search(r"solid|sol\.", lower) else "CHURCH_TAX" if "kirchen" in lower else "CAPITAL_GAINS_TAX"
 
 
 class RenaultPlugin:

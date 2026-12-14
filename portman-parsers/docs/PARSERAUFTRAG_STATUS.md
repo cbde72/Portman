@@ -1,5 +1,13 @@
 # Parserauftrag – Bearbeitungsstand
 
+## 0.65.1 (14. Dezember 2026) – Prüfbefund M4: gestapelte Beträge
+
+`tax_certificate_lines`: Steht ein Betrag allein auf seiner Zeile vor der Bezeichnung, darf die Zeile davor kein alleinstehender Betrag sein; gestapelte Beträge gelten als Spaltenlage und liefern keinen Wert (bisher wurde der letzte Betrag der ersten Bezeichnung zugeordnet). Renault 2.5, Bank of Scotland 1.2. Synthetischer Negativtest; ein aus einem echten Beleg stammender Testwert im Spaltentest durch einen synthetischen ersetzt. Korpusvergleich Renault (186) und Bank of Scotland (67) gegen 0.65.0/0.64.0: unverändert, weiter 8 bzw. 5 Bescheinigungen mit Jahressummen. Parser-Suite: 832 bestanden (ein Fehlschlag nur wegen der Versionsangabe des installierten Pakets).
+
+## 0.65.0 (14. Dezember 2026) – Renault-Steuerart in Großschreibung
+
+`renault.kontoauszug` (Plugin 2.4) liefert die Steuerart der Steuerzeilen im Rechnungsabschluss als `CAPITAL_GAINS_TAX`, `SOLIDARITY_SURCHARGE` und `CHURCH_TAX` wie alle übrigen Banken (bisher kleingeschrieben; V10 erkannte die Steuern nicht). Korpusvergleich Renault 0.64.0 → 0.65.0: 69 von 186 Belegen geändert, ausschließlich in der Schreibweise der Steuerart. Parser-Suite: 831 bestanden (ein Fehlschlag nur wegen der Versionsangabe des installierten Pakets).
+
 ## Bankdokumente-Ordnerprüfung: Steuerbescheinigungen Renault/Bank of Scotland, zwei Titelvarianten (14.12.2026)
 
 - Anlass: lesende Prüfung des Nutzerordners „Bankdokumente“ (3.375 PDFs, alle Inhalte verschieden, neun Banken) mit

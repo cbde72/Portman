@@ -3,6 +3,7 @@
 Die Bescheinigung gilt für alle Konten eines Kunden und nennt nur die Kundennummer; sie wird mit ihr gespeichert und keinem
 Konto zugeordnet. P5: Über die Kennung „Kundennummer“ an den Konten gehört sie zum Steuerbezug; abgeglichen wird nur, wenn
 alle Konten des Steuerbezugs die Kundennummer tragen. Synthetische Belege; keine echten Kunden- oder Kontodaten."""
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -129,6 +130,37 @@ class CustomerNumberTaxSubjectTest(CustomerLevelCertificateTest):
         self.assertEqual(sorted(record.customer_reference for record in records), ["1234567", "7654321"])
         self.assertTrue(all(row.portman is None for entry in self.workflow.get_tax_analysis(2024, subject).bank_sums
                             for row in entry.rows))
+
+    def test_same_customer_number_at_another_bank_is_not_assigned(self):
+        """Prüfbefund M1: Kundennummer gilt nur im Kontext derselben Bank."""
+        account = self.workflow.save_account(AccountInput(
+            "Tagesgeld", "cash", "savings", "Renault Bank direkt", "EUR",
+            identifiers=(AccountIdentifier("customer_number", "renault bank direkt", "0000123456"),))).account_id
+        subject = self._subject(account)
+        self._import("bos-steuerbescheinigung.pdf", SCOTLAND)
+        self.assertEqual(self.workflow.list_annual_tax_statements(2025, subject), ())
+
+    def test_same_customer_number_in_two_subjects_is_not_compared(self):
+        """Prüfbefund M2: Tragen Konten zweier Steuerbezüge die Kundennummer, deckt die Bescheinigung keinen ganz ab."""
+        first = self._subject(self._account("Tagesgeld", "1234567"))
+        second = self.workflow.save_tax_subject(TaxSubjectInput("renault", "Person B", (self._account("Festgeld", "1234567"),),
+                                                                None)).tax_subject_id
+        self._import("renault-steuerbescheinigung.pdf", RENAULT)
+        for subject in (first, second):
+            record, = self.workflow.list_annual_tax_statements(2024, subject)
+            self.assertFalse(record.covers_subject)
+
+    def test_reparse_counts_completed_statement_once(self):
+        """Prüfbefund N2: Kundennummer und fehlende Zeile derselben Jahressumme zählen einmal."""
+        self._import("renault-steuerbescheinigung.pdf", RENAULT)
+        with self.store.transaction() as connection:
+            row = connection.execute("SELECT record_id,values_json FROM annual_tax_statements").fetchone()
+            values = [value for value in json.loads(row[1]) if value["key"] != "solidarity_surcharge"]
+            connection.execute("UPDATE annual_tax_statements SET customer_reference=NULL,values_json=? WHERE record_id=?",
+                               (json.dumps(values), row[0]))
+        self.workflow.start_reparse()
+        run = self.workflow.wait_reparse(60)
+        self.assertEqual(dict(run.counts).get("Jahressummen laut Bank ergänzt"), 1)
 
     def test_reparse_fills_customer_number_of_older_import(self):
         subject = self._subject(self._account("Tagesgeld", "1234567"))

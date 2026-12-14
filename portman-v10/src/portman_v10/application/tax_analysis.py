@@ -260,16 +260,20 @@ def bank_sums(overview: TaxYearOverview, statements, refunds=None) -> tuple[Annu
     # dasselbe Depot betreffen; jede wird für sich gegen die Portman-Summe gestellt.
     # P5 (14.12.2026): Bescheinigungen je Kunde (ohne Depot) zählen über ihre Kundennummer, aber nur, wenn alle Konten des
     # Steuerbezugs sie tragen; sonst deckt die Bescheinigung nicht genau den Steuerbezug ab.
-    depots = {record.depot_account_id or (("customer", record.customer_reference) if record.covers_subject else None)
-              for record in statements}
-    comparable = overview.tax_subject_id is not None and len(depots) == 1 and None not in depots
+    # Prüfbefund M3: eine nur teilweise abdeckende Bescheinigung je Kunde bleibt selbst unvergleichbar, sperrt aber den
+    # Abgleich der übrigen Jahressummen nicht.
+    partial = {id(record) for record in statements
+               if getattr(record, "depot_account_id", None) is None and not getattr(record, "covers_subject", False)}
+    depots = {record.depot_account_id or ("customer", record.customer_reference)
+              for record in statements if id(record) not in partial}
+    comparable = overview.tax_subject_id is not None and len(depots) == 1
     result = []
     for record in statements:
         rows = []
         for value in record.values:
             bank = _rational(value.amount)
             portman = None
-            if comparable and record.currency == "EUR" and value.key in BANK_SUM_KEYS and not unsplit:
+            if comparable and id(record) not in partial and record.currency == "EUR" and value.key in BANK_SUM_KEYS and not unsplit:
                 total = combine(overview.totals, BANK_SUM_KEYS[value.key])
                 # P5: Ohne Steuerbuchung ist die Portman-Summe beim Depot 0; bei Bescheinigungen je Kunde (Geldkonten, z. B.
                 # Renault) unbekannt, weil der Steuerabzug dort als eigene Kontobuchung ohne Steuerkomponente stehen kann.
@@ -283,7 +287,7 @@ def bank_sums(overview: TaxYearOverview, statements, refunds=None) -> tuple[Annu
         if unsplit and set(BANK_SUM_KEYS) <= set(by_key):
             bank = sum((_rational(by_key[key].amount) for key in BANK_SUM_KEYS), ZERO)
             portman = None
-            if comparable and record.currency == "EUR" and None not in refunds.values():
+            if comparable and id(record) not in partial and record.currency == "EUR" and None not in refunds.values():
                 total = combine(overview.totals, (*(part for key in BANK_SUM_KEYS for part in BANK_SUM_KEYS[key]), UNSPLIT_TAX_KEY))
                 if total.status == "complete":
                     portman = total.amount - sum((refunds.get(key, ZERO) for key in BANK_SUM_KEYS), ZERO)

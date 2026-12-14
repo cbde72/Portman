@@ -146,8 +146,10 @@ def test_layout_b_tagesgeld_tax_preview_lines_are_not_booked_twice():
     assert amounts(result) == [Decimal("250.00"), Decimal("40.00"), Decimal("-0.55"), Decimal("-10.00")]
     assert [event.kind for event in result.events] == ["TRANSFER", "INTEREST_CREDIT", "TAX_DEBIT", "TAX_DEBIT"]
     soli, kapst = result.events[2].tax_events[0], result.events[3].tax_events[0]
-    assert (soli.kind, soli.taxable_basis) == ("solidarity_surcharge", Decimal("10.00"))
-    assert (kapst.kind, kapst.taxable_basis) == ("capital_gains_tax", Decimal("40.00"))
+    assert (soli.kind, soli.taxable_basis) == ("SOLIDARITY_SURCHARGE", Decimal("10.00"))
+    assert (kapst.kind, kapst.taxable_basis) == ("CAPITAL_GAINS_TAX", Decimal("40.00"))
+    # 0.65.0 (Bankdokumente P11): Steuerart in Großschreibung wie bei den übrigen Banken (CAPITAL_GAINS_TAX).
+    assert [component.kind for component in kapst.components] == ["CAPITAL_GAINS_TAX"]
     assert result.events[1].counterparty is MissingValue.UNKNOWN
     assert result.accounts[0].attributes["statement_number"].value == "3/2023"
     assert [item.amount.value for item in result.account_balances] == [Decimal("10000.00"), Decimal("10279.45")]

@@ -13,6 +13,9 @@ from hashlib import sha256
 from portman_v10.infrastructure.loss_offsets import _canonical, _text
 
 ANNUAL_TAX_REFERENCE = "annual_tax_json"
+# P5-Prüfbefund M1 (14.12.2026): Kennungskontext (Bankname der Kontenmaske, kleingeschrieben) je Bank der Bescheinigung.
+# Eine Kundennummer gilt nur bei Konten dieser Bank; Banken ohne Eintrag werden nicht über die Kundennummer zugeordnet.
+CUSTOMER_NUMBER_CONTEXTS = {"renault": ("renault bank direkt", "renault bank"), "bank_of_scotland": ("bank of scotland",)}
 
 
 def statement_payload(statement, depot_account_id: str | None) -> str:
@@ -78,14 +81,16 @@ def complete_annual_tax_statements(connection, import_id: str, items) -> int:
         if row is None:
             continue
         customer = data.get("customer_reference")
+        changed = False
         if customer and row[2] is None:
             connection.execute("UPDATE annual_tax_statements SET customer_reference=? WHERE record_id=?", (customer, record_id))
-            count += 1
+            changed = True
         stored = json.loads(row[0])
         known = {value["key"] for value in stored}
         added = [dict(value, amount=_canonical(value.get("amount"))) for value in data.get("values", [])
                  if value["key"] not in known]
         if not added:
+            count += changed  # Prüfbefund N2: je Jahressumme höchstens einmal zählen
             continue
         evidence = list(json.loads(row[1] or "[]"))
         evidence += [eid for value in added for eid in value.get("evidence_ids", []) if eid not in evidence]
@@ -100,8 +105,9 @@ def list_annual_tax_statements(connection, tax_year: int, account_ids: tuple[str
     zuletzt übernommenen Import. Mit ``account_ids`` nur die Jahressummen dieser Depots (ohne Depotzuordnung keine).
 
     P5 (14.12.2026): Eine Jahressumme ohne Depot, aber mit belegter Kundennummer gehört zu ``account_ids``, wenn eines
-    dieser Konten die Kennung ``customer_number`` mit diesem Wert trägt. ``covers_subject`` ist wahr, wenn alle Konten
-    sie tragen: Die Bescheinigung gilt dann genau für diesen Steuerbezug und ist abgleichbar."""
+    dieser Konten die Kennung ``customer_number`` mit diesem Wert im Kontext derselben Bank trägt (Prüfbefund M1).
+    ``covers_subject`` ist wahr, wenn alle Konten des Steuerbezugs sie tragen und kein Konto außerhalb des Steuerbezugs
+    (Prüfbefund M2): Die Bescheinigung gilt dann genau für diesen Steuerbezug und ist abgleichbar."""
     from portman_v10.application.contracts import AnnualTaxRecord, AnnualTaxValueRecord
     from portman_v10.domain.values import ExactValue
 
@@ -111,21 +117,23 @@ def list_annual_tax_statements(connection, tax_year: int, account_ids: tuple[str
     latest = {}
     for row in rows:
         latest.setdefault(row["statement_id"], row)
-    customers = {}
-    if account_ids is not None:
-        for account_id in account_ids:
-            customers[account_id] = {row[0] for row in connection.execute(
-                "SELECT value FROM account_identifiers WHERE account_id=? AND lower(identifier_type)='customer_number'",
-                (account_id,))}
+    def holders(bank, customer):
+        contexts = CUSTOMER_NUMBER_CONTEXTS.get(bank, ())
+        if not contexts or not customer:
+            return set()
+        return {item[0] for item in connection.execute(
+            "SELECT DISTINCT account_id FROM account_identifiers WHERE lower(identifier_type)='customer_number' AND value=? "
+            "AND lower(context) IN (" + ",".join("?" for _ in contexts) + ")", (customer, *contexts))}
     records = []
     for row in sorted(latest.values(), key=lambda value: (value["bank"], value["depot_reference"] or "", value["record_id"])):
         customer = row["customer_reference"]
         covers = False
         if account_ids is not None and row["depot_account_id"] not in account_ids:
-            holders = [account_id for account_id, values in customers.items() if customer in values]
-            if row["depot_account_id"] is not None or not customer or not holders:
+            owners = holders(row["bank"], customer) if row["depot_account_id"] is None else set()
+            inside = owners & set(account_ids)
+            if not inside:
                 continue
-            covers = len(holders) == len(account_ids)
+            covers = inside == set(account_ids) and owners <= set(account_ids)
         records.append(AnnualTaxRecord(
             row["record_id"], row["import_id"], row["document_id"], row["bank"], row["tax_year"],
             date.fromisoformat(row["period_start"]), date.fromisoformat(row["period_end"]), row["depot_account_id"],

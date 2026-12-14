@@ -105,6 +105,27 @@ class RenaultStatementImportTests(unittest.TestCase):
         self.assertEqual(again.created_event_ids, ())
         self.assertEqual(self._balance(), Decimal("1279.45"))
 
+    def test_tax_lines_carry_tax_component_for_tax_overview(self, _link):
+        """P11 (14.12.2026): KapESt/Soli-Zeilen bleiben Geldbuchungen, tragen aber ihre Steuerart als erläuternde Komponente;
+        die Steuerübersicht kennt sie, der Kontostand zählt sie nur einmal."""
+        job, preview, _review = self._import("renault-2026-06.pdf")
+        taxes = sorted((component.kind, component.amount.text, item.movements[0].amount.text)
+                       for item in preview.items for component in item.components if component.category == "tax")
+        self.assertEqual(taxes, [("CAPITAL_GAINS_TAX", "10", "-10"), ("SOLIDARITY_SURCHARGE", "0.55", "-0.55")])
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "renault-1"))
+        self.assertEqual(self._balance(), Decimal("1279.45"), "Steuerkomponente ändert den Kontostand nicht")
+        totals = {(total.component_type, total.subtype): total.amount.text
+                  for total in self.workflow.get_tax_year_overview(2026).totals if total.amount is not None}
+        self.assertEqual((totals.get(("tax", "CAPITAL_GAINS_TAX")), totals.get(("tax", "SOLIDARITY_SURCHARGE"))), ("10", "0.55"))
+
+    def test_tax_refund_line_is_negative_tax(self, _link):
+        refund = STATEMENT.replace("30.06. 30.06. Solid.-Zuschlag aus 0,55 S", "30.06. 30.06. Solid.-Zuschlag aus 0,55 H").replace(
+            "1.279,45 H", "1.280,55 H").replace("> Solidaritätszuschlag 0,55 S\n", "")
+        _job, preview, _review = self._import("renault-erstattung.pdf", refund)
+        taxes = {component.kind: component.amount.text for item in preview.items for component in item.components
+                 if component.category == "tax"}
+        self.assertEqual(taxes.get("SOLIDARITY_SURCHARGE"), "-0.55", "Erstattung mindert die einbehaltene Steuer")
+
     def test_interest_notice_is_information_only(self, _link):
         job, preview, _review = self._import("renault-zinsmitteilung.pdf", INTEREST_NOTICE)
         self.assertEqual([item.kind for item in preview.items], ["information_document"])

@@ -3,7 +3,8 @@
 Gelesen werden nur zwei streng begrenzte Lagen, in denen jeder Betrag eindeutig bei seiner Bezeichnung steht:
 
 * **Betrag vor Bezeichnung** (Renault ab Kalenderjahr 2020): „<Betrag> <Bezeichnung>“ oder „<Betrag>“ und darunter
-  „<Bezeichnung>“, danach höchstens zwei Erläuterungszeilen ohne Betrag und „Zeile n Anlage KAP“.
+  „<Bezeichnung>“, danach höchstens zwei Erläuterungszeilen ohne Betrag und „Zeile n Anlage KAP“. Steht der Betrag
+  allein auf seiner Zeile, darf die Zeile davor kein alleinstehender Betrag sein (gestapelte Beträge = Spaltenlage).
 * **Bezeichnung, Formularzeile, Betrag** (Bank of Scotland): „<Bezeichnung>“, „Zeile n Anlage KAP“, höchstens zwei
   Erläuterungszeilen ohne Betrag und „<Betrag> Euro“.
 
@@ -41,8 +42,17 @@ def _number(value: str) -> Decimal:
     return Decimal(value.replace(".", "").replace(",", "."))
 
 
+AMOUNT_LINE = re.compile(r"[ \t]*" + AMOUNT + r"[ \t]*")
+
+
+def _stacked(text: str, start: int) -> bool:
+    """Prüfbefund M4 (0.65.1): Die Zeile vor einem alleinstehenden Betrag ist ebenfalls ein alleinstehender Betrag."""
+    previous = text[:start].rstrip("\n").rsplit("\n", 1)[-1] if start else ""
+    return bool(AMOUNT_LINE.fullmatch(previous))
+
+
 def _patterns(label: str):
-    before = re.compile(r"(?m)^[ \t]*(?P<amount>" + AMOUNT + r")(?:[ \t]+|[ \t]*\n[ \t]*)" + label + r"[ \t]*\n"
+    before = re.compile(r"(?m)^[ \t]*(?P<amount>" + AMOUNT + r")(?:[ \t]+|(?P<alone>[ \t]*\n[ \t]*))" + label + r"[ \t]*\n"
                         + NOTE + r"[ \t]*" + FORM_LINE + r"$")
     after = re.compile(r"(?m)^[ \t]*" + label + r"[ \t]*\n[ \t]*" + FORM_LINE + r"\n" + NOTE
                        + r"[ \t]*(?P<amount>" + AMOUNT + r")[ \t]+Euro[ \t]*$")
@@ -59,7 +69,8 @@ def certificate_statement(document, page, bank_id: str, customer_number, record)
         return None
     values = []
     for key, label in LABELS:
-        rows = [row for pattern in _patterns(label) for row in pattern.finditer(page.text)]
+        rows = [row for pattern in _patterns(label) for row in pattern.finditer(page.text)
+                if not ("alone" in row.groupdict() and row.group("alone") is not None and _stacked(page.text, row.start()))]
         if len(rows) != 1:
             continue
         row = rows[0]
