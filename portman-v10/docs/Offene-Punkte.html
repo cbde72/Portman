@@ -62,73 +62,88 @@ code { font: .88em ui-monospace, "Cascadia Code", Consolas, monospace; backgroun
 ul { margin: 4px 0 10px; padding-left: 20px; }
 li { margin: 2px 0; }
 @media (max-width: 560px) { dl { grid-template-columns: 1fr; } dt { margin-top: 6px; } }
+table.check td.box { width: 28px; text-align: center; }
+table.check td.date, table.check th.date { white-space: nowrap; font-size: .88rem; color: var(--muted); }
+table.check input[type=checkbox] { width: 18px; height: 18px; }
+table.check tr.done td { color: var(--muted); }
+table.check tr.done td.what { text-decoration: line-through; }
 </style>
 </head>
 <body>
 <main>
 <h1>Portman V10 – Offene Punkte</h1>
-<p class="meta">Stand 14. Dezember 2026, abends · Branch <code>main</code>. Maßgeblich bleiben <code>docs/TASKS.md</code> und
-<code>docs/Parserauftrag.md</code>; diese Seite fasst nur zusammen. Abgeschlossene Punkte vom November (Baader-Depoteingang V10-143,
-Befunde H1–N3, Parseraufträge 4.24/4.25, Anbindung ING/FNZ/Deka/Baader V10-138 bis 144) stehen in <code>TASKS.md</code>.</p>
+<p class="meta">Stand 14. Dezember 2026, abends · Branch <code>main</code> (Parser 0.68.0). Maßgeblich bleiben <code>docs/TASKS.md</code>
+und <code>docs/Parserauftrag.md</code>; diese Seite fasst nur zusammen.</p>
+<div class="note">Die Kästchen lassen sich anklicken, werden aber <strong>nicht gespeichert</strong>: Die Doku-Ansicht läuft ohne Skripte und
+ohne Schreibzugriff. Melde Erledigtes zurück; dann wird der Punkt hier mit Datum abgehakt (Spalte „erledigt am“).
+Nutzerprüfungen gelten erst nach deiner Rückmeldung als bestanden.</div>
 
-<h2 id="du">1. Wartet auf dich</h2>
-<div class="table-wrap"><table>
-  <thead><tr><th>Punkt</th><th>Worum es geht</th></tr></thead>
+<h2 id="du">1. Deine Schritte (in dieser Reihenfolge)</h2>
+<div class="table-wrap"><table class="check">
+  <thead><tr><th>✓</th><th>Punkt</th><th>Was tun</th><th class="date">seit</th><th class="date">erledigt am</th></tr></thead>
   <tbody>
-    <tr><td>Teilfreistellung</td><td>Quote je Fonds auf der Wertpapierseite bestätigen. Fonds ohne bestätigte Quote zeigen in der Vorabpauschale „steuerpflichtig unbekannt“.</td></tr>
-    <tr><td>Freistellungsaufträge 2027</td><td>Auf der Seite „Steuern“ je Steuerbezug erfassen; sonst bleibt die erwartete Steuer der Vorabpauschalen-Prognose unbekannt.</td></tr>
-    <tr><td>Kirchensteuer</td><td>Ein Kirchensteuersatz wird nicht erfasst; für kirchensteuerpflichtige Steuerbezüge bleibt die erwartete Steuer unbekannt.</td></tr>
-    <tr><td>Basiszins 2027</td><td>Im Januar 2027 den BMF-Wert auf der Seite „Steuern“ eintragen.</td></tr>
-    <tr><td>Renault-Jahressummen</td><td>Server neu starten (Migration 0071), dann „Nachauswertung“ ausführen. In der Kontenmaske je Renault-Konto die
-      weitere Kennung „Kundennummer“ laut Steuerbescheinigung erfassen. Konten der gemeinsamen und der einzelnen Kundennummer in getrennte
-      Steuerbezüge legen; erst dann gleicht V10 die Jahressummen 2024/2025 ab (2022/2023 stimmen bereits).</td></tr>
-    <tr><td>Bank of Scotland / pbb direkt</td><td>Angebunden mit Parser 0.67.0 (P12, noch nicht gemergt). Konten anlegen: BoS-Tagesgeld mit IBAN, je
-      Festgeld-Unterkonto die Kontonummer laut Auszug, an allen BoS-Konten die Kundennummer der Steuerbescheinigung; pbb-Konten mit IBAN und
-      Kundennummer („Kunde:“ der Steuerbescheinigung). Dann einlesen: BoS „Kontoauszug“ und „Steuerbescheinigung“, pbb „Kontoauszug“ und
-      „Steuerbescheinigung“. Festgeldanlage/-schließung und Festgeldbestätigung nicht einlesen (Mitteilungen, gebucht über die Auszüge).</td></tr>
-    <tr><td>Erträge ohne Steuerbeleg</td><td>Portfolioanalyse → Steuern → „N offen“: je Ertrag „Keine Steuer einbehalten“ bestätigen oder den Steuerbeleg importieren.</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Parser neu installieren erledigt"></td><td class="what"><strong>Parser neu installieren</strong></td><td>In <code>portman-v10</code>: <code>.venv\Scripts\python.exe -m pip install -r requirements-parser.txt</code>. Die <code>.venv</code> meldet sonst eine alte Parserversion (aktuell 0.68.0).</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Start mit echtem Profil erledigt"></td><td class="what"><strong>Start mit echtem Profil</strong></td><td>Tray mit <code>.\start_v10_tray.ps1 -Profil data\web-test-neu-2026-11-25-v034</code> starten (ohne <code>-Profil</code> öffnet der Tray das leere Profil <code>data\web-test</code>) oder <code>.\start_v10_web.ps1</code>. Beim Start laufen die Migrationen bis 0071.</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Profil sichern erledigt"></td><td class="what"><strong>Profil sichern</strong></td><td>Vor allen folgenden Einlese-Schritten eine Sicherung des Profils anlegen.</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Renault-Jahressummen erledigt"></td><td class="what"><strong>Renault-Jahressummen</strong></td><td>„Nachauswertung“ ausführen. Je Renault-Konto die Kennung „Kundennummer“ laut Steuerbescheinigung erfassen; gemeinsame und einzelne Kundennummer in getrennte Steuerbezüge legen.</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Bank of Scotland anlegen und einlesen erledigt"></td><td class="what"><strong>Bank of Scotland anlegen und einlesen</strong></td><td>Konten: Tagesgeld mit IBAN, je Festgeld-Unterkonto die Kontonummer laut Auszug (Kontoart Festgeld selbst wählen), überall die Kundennummer der Steuerbescheinigung. Einlesen: Ordner „Kontoauszug“ und „Steuerbescheinigung“. Festgeldanlage/-schließung nicht einlesen.</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="BoS-Auszüge 2013/2014 und 2020/2021 erledigt"></td><td class="what"><strong>BoS-Auszüge 2013/2014 und 2020/2021</strong></td><td>In der Saldenkette des BoS-Tagesgelds fehlen diese Auszüge; nachsehen, ob sie noch vorhanden sind.</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="pbb direkt anlegen und einlesen erledigt"></td><td class="what"><strong>pbb direkt anlegen und einlesen</strong></td><td>Konten mit IBAN und Kundennummer („Kunde:“ der Steuerbescheinigung). Einlesen: „Kontoauszug“ und „Steuerbescheinigung“. Festgeldbestätigung nicht einlesen.</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Miles &amp; More Kreditkarte erledigt"></td><td class="what"><strong>Miles &amp; More Kreditkarte</strong></td><td>Kreditkartenkonto anlegen (Kartennummer nur als Kennung) und die Umsatzabrechnungen einlesen (Parser 0.68.0).</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="comdirect-Jahressteuerbescheinigungen erledigt"></td><td class="what"><strong>comdirect-Jahressteuerbescheinigungen</strong></td><td>Kundennummer an den comdirect-Konten erfassen, dann die 12 Bescheinigungen einlesen (P6).</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="FNZ-Bruttoertrag erledigt"></td><td class="what"><strong>FNZ-Bruttoertrag</strong></td><td>FNZ-Belege nachauswerten; danach haben Wiederanlagen einen Bruttoertrag (Parser 0.67.1), die Vorabpauschale dieser Fonds wird berechenbar.</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Baader-Krypto erledigt"></td><td class="what"><strong>Baader-Krypto</strong></td><td>Nichts manuell nachtragen: Die 10 Käufe ohne Textebene sind bereits über den Baader-Periodenauszug mit Stückzahl gebucht (P9).</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Teilfreistellung erledigt"></td><td class="what"><strong>Teilfreistellung</strong></td><td>Quote je Fonds auf der Wertpapierseite bestätigen; ohne Bestätigung bleibt „steuerpflichtig“ in der Vorabpauschale unbekannt.</td><td class="date">11.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Freistellungsaufträge 2027 erledigt"></td><td class="what"><strong>Freistellungsaufträge 2027</strong></td><td>Auf der Seite „Steuern“ je Steuerbezug erfassen; sonst bleibt die erwartete Steuer der Prognose unbekannt.</td><td class="date">11.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Basiszins 2027 erledigt"></td><td class="what"><strong>Basiszins 2027</strong></td><td>Im Januar 2027 den BMF-Wert auf der Seite „Steuern“ eintragen.</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Erträge ohne Steuerbeleg erledigt"></td><td class="what"><strong>Erträge ohne Steuerbeleg</strong></td><td>Portfolioanalyse → Steuern → „N offen“: je Ertrag „Keine Steuer einbehalten“ bestätigen oder den Steuerbeleg importieren.</td><td class="date">10.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="P8 comdirect DIV.CASH erledigt"></td><td class="what"><strong>P8 comdirect DIV.CASH</strong></td><td>Entscheiden, ob die vom Emittenten einbehaltenen Steuern übernommen werden (sonst Konflikt mit der Steuermitteilung).</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Deka D6 erledigt"></td><td class="what"><strong>Deka D6</strong></td><td>Entscheiden, ob die Sparplankäufe 2013/2014 als Buchungen übernommen werden (der Eröffnungsbestand gilt ab Ende 2014).</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
   </tbody>
 </table></div>
 
 <h2 id="nutzer">2. Nutzerprüfung im Browser</h2>
-<p>Ein Punkt gilt erst nach deiner Rückmeldung als bestanden (Prüfliste lokal in <code>data/Pruefliste-Browser.md</code>, nicht versioniert).</p>
-<ul>
-  <li>Portfolioanalyse: Kapital, Rendite und Dashboard (Stufe 2).</li>
-  <li>Kategorien mit Suchmustern für Gegenparteiregeln (<code>/categories</code>).</li>
-  <li>Deka-Kirchensteuer im Reiter Steuern.</li>
-  <li>Jahressummen laut Bank von Renault und Bank of Scotland im Reiter Steuern, Kennung „Kundennummer“ in der Kontenmaske.</li>
-  <li>Renault-Steuerzeilen (KapESt/Soli) in der Steuerübersicht nach der Nachauswertung.</li>
-  <li>Spalte „Letzte Änderung“ auf <code>/docs</code> (PR #103).</li>
-  <li>Restliche Teile der Prüfliste (Teile 3–7).</li>
-</ul>
-
-<h2 id="pruefung">3. Unabhängige Prüfung offen</h2>
-<p>Für Buchungslogik, Dubletten, Rücknahme, Schema und Bestandsindex ist vor dem Merge eine unabhängige Prüfung vorgesehen.
-Bereits gemergt, aber noch ohne unabhängige Prüfung:</p>
-<ul>
-  <li>PR #93 Verkauf zur Gebührenzahlung (Migration 0069)</li>
-  <li>PR #94 Deka-Belege und Dokument-Sortierer</li>
-  <li>PR #95 kein Nachtrag bei Zahlungsbetrag 0</li>
-  <li>PR #96 Vorberechnung im Hintergrund (<code>rechenstand.sqlite</code>)</li>
-  <li>PR #99 Kategorie-Suchmuster (Migration 0070)</li>
-  <li>PR #102 Bankdokumente-Ordnerprüfung: Renault-/BoS-Jahressummen, Kundennummer am Steuerbezug (Migration 0071); unabhängig geprüft, Befunde M1–M4 und N2 in PR #104 behoben</li>
-</ul>
-
-<h2 id="parser">4. Parser und Kern</h2>
-<div class="table-wrap"><table>
-  <thead><tr><th>Aufgabe</th><th>Inhalt</th></tr></thead>
+<div class="table-wrap"><table class="check">
+  <thead><tr><th>✓</th><th>Punkt</th><th>Was tun</th><th class="date">seit</th><th class="date">erledigt am</th></tr></thead>
   <tbody>
-    <tr><td>Deka D5</td><td>Depot-Tagesauszug „Ertragsausschüttung / Kauf aus Ertrag“: umgesetzt und im Profil übernommen; offen ist nur deine Prüfung im Steuer-Reiter (Deka 2024/2025).</td></tr>
-    <tr><td>Deka D6</td><td>Sparplan-Käufe 2013/2014: Parser liest sie (0.66.0); V10 bucht sie nicht, weil der Eröffnungsbestand Ende 2014 gilt. Übernahme als Buchungen nur nach deiner Entscheidung.</td></tr>
-    <tr><td>Deka Abgang 2015</td><td>Fehlender Anteilsabgang zwischen Jahresberichten (Kern).</td></tr>
-    <tr><td>Vorabpauschale</td><td>Wiederanlagen ohne belegten Bruttobetrag (Deka, FNZ) bleiben unbekannt; Verrechnung gezahlter Vorabpauschalen mit späteren Veräußerungsgewinnen fehlt noch (V10-125).</td></tr>
-    <tr><td>Parserlücken</td><td>Ordnerprüfung aller Bankbelege abgeschlossen (PR #102, Parser 0.64.0; Renault-Steuerzeilen P11 mit Parser 0.65.0).
-      Mit Parser 0.66.0 erledigt: P6 Werte der comdirect-Jahressteuerbescheinigung (über Textpositionen, Zuordnung zum Steuerbezug
-      über die Kundennummer), P7 comdirect-Fusionsspitze, P9 (die 10 Kryptokäufe ohne Textebene sind schon aus dem Baader-Periodenauszug mit Stückzahl gebucht;
-      bitte nicht manuell nachtragen). Offen laut <code>TASKS.md</code>, Abschnitt „Bankdokumente-Ordnerprüfung“:
-      P8 Steuern der comdirect-Dividende „DIV.CASH“ (deine Entscheidung, sonst Konflikt mit der Steuermitteilung), Steuerzeilen der pbb-, finvesto- und Chase-Auszüge
-      ungeprüft. Für P6: Kundennummer an den comdirect-Konten erfassen und Bescheinigungen nach Freigabe einlesen.</td></tr>
-    <tr><td>Später</td><td>Desktopoberfläche (V10-32), zentraler Betrieb/Handy (V10-33).</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Portfolioanalyse Stufe 2 erledigt"></td><td class="what"><strong>Portfolioanalyse Stufe 2</strong></td><td>Kapital, Rendite und Dashboard.</td><td class="date">09.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Kategorien-Suchmuster erledigt"></td><td class="what"><strong>Kategorien-Suchmuster</strong></td><td>Gegenparteiregeln mit Suchmustern unter <code>/categories</code>.</td><td class="date">13.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Deka-Kirchensteuer erledigt"></td><td class="what"><strong>Deka-Kirchensteuer</strong></td><td>Im Reiter Steuern.</td><td class="date">13.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Deka D5 erledigt"></td><td class="what"><strong>Deka D5</strong></td><td>Ertragsausschüttung/Kauf aus Ertrag im Steuer-Reiter (Deka 2024/2025).</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Jahressummen laut Bank erledigt"></td><td class="what"><strong>Jahressummen laut Bank</strong></td><td>Renault, Bank of Scotland, pbb und comdirect im Reiter Steuern; Kennung „Kundennummer“ in der Kontenmaske.</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Renault-Steuerzeilen erledigt"></td><td class="what"><strong>Renault-Steuerzeilen</strong></td><td>KapESt/Soli in der Steuerübersicht nach der Nachauswertung.</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Doku-Liste erledigt"></td><td class="what"><strong>Doku-Liste</strong></td><td>Spalte „Letzte Änderung“ auf <code>/docs</code>.</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Prüfliste Teile 3–7 erledigt"></td><td class="what"><strong>Prüfliste Teile 3–7</strong></td><td>Restliche Teile aus <code>data/Pruefliste-Browser.md</code>.</td><td class="date">14.11.2026</td><td class="date">–</td></tr>
+  </tbody>
+</table></div>
+
+<h2 id="pruefung">3. Unabhängige Prüfung</h2>
+<p>Für Buchungslogik, Dubletten, Rücknahme, Schema und Bestandsindex ist vor dem Merge eine unabhängige Prüfung vorgesehen.
+Diese PRs sind gemergt, die Prüfung steht noch aus:</p>
+<div class="table-wrap"><table class="check">
+  <thead><tr><th>✓</th><th>Punkt</th><th>Was tun</th><th class="date">seit</th><th class="date">erledigt am</th></tr></thead>
+  <tbody>
+    <tr><td class="box"><input type="checkbox" aria-label="PR #93 erledigt"></td><td class="what"><strong>PR #93</strong></td><td>Verkauf zur Gebührenzahlung (Migration 0069).</td><td class="date">13.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="PR #94 erledigt"></td><td class="what"><strong>PR #94</strong></td><td>Deka-Belege und Dokument-Sortierer.</td><td class="date">13.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="PR #95 erledigt"></td><td class="what"><strong>PR #95</strong></td><td>Kein Nachtrag bei Zahlungsbetrag 0.</td><td class="date">13.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="PR #96 erledigt"></td><td class="what"><strong>PR #96</strong></td><td>Vorberechnung im Hintergrund (<code>rechenstand.sqlite</code>).</td><td class="date">13.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="PR #99 erledigt"></td><td class="what"><strong>PR #99</strong></td><td>Kategorie-Suchmuster (Migration 0070).</td><td class="date">13.12.2026</td><td class="date">–</td></tr>
+    <tr class="done"><td class="box"><input type="checkbox" checked aria-label="PR #102 / #104 erledigt"></td><td class="what"><strong>PR #102 / #104</strong></td><td>Migration 0071 und Zuordnung über die Kundennummer: geprüft, Befunde M1–M4 und N2 behoben.</td><td class="date">14.12.2026</td><td class="date">14.12.2026</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="PR #104 erledigt"></td><td class="what"><strong>PR #104</strong></td><td>Korrekturen M1–M4/N2 selbst (unabhängiger Blick auf die Korrektur).</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="PR #106 / #107 erledigt"></td><td class="what"><strong>PR #106 / #107</strong></td><td>comdirect-Jahressummen, Fusionsspitze, Deka-Sparplan; Bank of Scotland und pbb direkt (Buchungslogik, Festgeld-Umbuchung).</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="PR #108 erledigt"></td><td class="what"><strong>PR #108</strong></td><td>Miles &amp; More Kreditkarte.</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="PR #109 erledigt"></td><td class="what"><strong>PR #109</strong></td><td>FNZ-Bruttoertrag als gross_income.</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+  </tbody>
+</table></div>
+
+<h2 id="kern">4. Offen in Parser und Kern</h2>
+<div class="table-wrap"><table class="check">
+  <thead><tr><th>✓</th><th>Punkt</th><th>Was tun</th><th class="date">seit</th><th class="date">erledigt am</th></tr></thead>
+  <tbody>
+    <tr><td class="box"><input type="checkbox" aria-label="Deka Abgang 2015 erledigt"></td><td class="what"><strong>Deka Abgang 2015</strong></td><td>Fehlender Anteilsabgang zwischen den Jahresberichten (Kern).</td><td class="date">13.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Vorabpauschale und Veräußerungsgewinn erledigt"></td><td class="what"><strong>Vorabpauschale und Veräußerungsgewinn</strong></td><td>Verrechnung gezahlter Vorabpauschalen mit späteren Veräußerungsgewinnen fehlt (V10-125). Deka-Wiederanlagen ohne Bruttobetrag bleiben unbekannt.</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Steuerzeilen ungeprüft erledigt"></td><td class="what"><strong>Steuerzeilen ungeprüft</strong></td><td>Steuerzeilen der pbb-, finvesto- und Chase-Auszüge.</td><td class="date">14.12.2026</td><td class="date">–</td></tr>
+    <tr><td class="box"><input type="checkbox" aria-label="Später erledigt"></td><td class="what"><strong>Später</strong></td><td>Desktopoberfläche (V10-32), zentraler Betrieb/Handy (V10-33).</td><td class="date">09.11.2026</td><td class="date">–</td></tr>
   </tbody>
 </table></div>
 
