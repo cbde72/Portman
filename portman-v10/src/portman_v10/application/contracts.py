@@ -52,6 +52,9 @@ STATEMENT_CASH_HANDLERS = ONLINE_CASH_HANDLERS | frozenset({
     ("renault.kontoauszug", "kontoauszug"),
     # Parserauftrag 4.76: Chase Tagesgeld (Saldenprüfung samt laufendem Kontostand im Parser; Zuordnung über IBAN).
     ("chase.kontoauszug", "kontoauszug"),
+    # Parser 0.67.0: Miles & More Kreditkarten-Umsatzabrechnung (Saldenprüfung im Parser; Zuordnung über die letzten
+    # vier Ziffern der Kartennummer an ein Kreditkarten-Geldkonto).
+    ("miles-and-more.kreditkarte", "umsatzabrechnung"),
 })
 # Abrechnungen und Ertragsbelege, die eine Kontoauszugsbuchung (STATEMENT_CASH_HANDLERS) als Zweitbeleg ergänzen.
 # V10-138: ING-Kauf/Verkauf/Dividende; ihre Geldbewegung ist nur erwartet und wird erst durch die Auszugsbuchung belegt.

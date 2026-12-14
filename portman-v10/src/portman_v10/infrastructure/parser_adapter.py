@@ -103,12 +103,17 @@ def _expected_cash_advance_tax(handler_key, event) -> bool:
 V10_STATEMENT_AS_CASH_HANDLERS = frozenset({
     ("user.pbb-direkt", "kontoauszug"), ("fnz.finvesto", "kontoauszug"), ("renault.kontoauszug", "kontoauszug"),
     ("chase.kontoauszug", "kontoauszug"),  # 4.76
+    ("miles-and-more.kreditkarte", "umsatzabrechnung"),  # Parser 0.67.0
 })
 # Bankdokumente-Ordnerprüfung P11 (14.12.2026): Renault bucht KapESt/Soli/KiSt im Rechnungsabschluss als eigene Auszugszeilen.
 # Sie bleiben Geldbuchungen; die Steuerart wird als erläuternde Steuerkomponente (Betrag = Belastung, Erstattung negativ)
 # übernommen, damit Steuerübersicht und Abgleich mit der Jahresbescheinigung sie kennen. Die Geldbewegung bleibt die einzige
 # Bestandsänderung (keine Doppelzählung).
-V10_STATEMENT_TAX_LINE_HANDLERS = frozenset({("renault.kontoauszug", "kontoauszug")})
+V10_STATEMENT_TAX_LINE_HANDLERS = frozenset({("renault.kontoauszug", "kontoauszug"), ("miles-and-more.kreditkarte", "umsatzabrechnung")})
+# Parser 0.67.0: Kreditkartenabrechnungen ohne IBAN; das Kartenkonto wird über die letzten vier Ziffern der Kartennummer
+# (Kennung „card_number“ eines Kreditkarten-Geldkontos) im festen Bankkontext gefunden. Der Kontext ist die Kartenmarke,
+# nicht die (wechselnde) kartenausgebende Bank. Der Verwendungszweck ist die Unternehmensangabe ohne Betrag und Daten.
+V10_CARD_STATEMENT_HANDLERS = frozenset({("miles-and-more.kreditkarte", "umsatzabrechnung")})
 V10_BOOKING_HANDLER_KINDS = {
     ("user.comdirect-ertraege", "wertpapierkauf"): frozenset({"BUY"}),
     ("user.comdirect-ertraege", "wertpapierverkauf"): frozenset({"SELL"}),
@@ -125,6 +130,7 @@ V10_BOOKING_HANDLER_KINDS = {
     ("fnz.finvesto", "kontoauszug"): frozenset({"CASH_BOOKING"}),
     ("renault.kontoauszug", "kontoauszug"): frozenset({"CASH_BOOKING"}),
     ("chase.kontoauszug", "kontoauszug"): frozenset({"CASH_BOOKING"}),  # 4.76
+    ("miles-and-more.kreditkarte", "umsatzabrechnung"): frozenset({"CASH_BOOKING"}),  # Parser 0.67.0
     # V10-138: ING-Abrechnungen nur als Zweitbeleg einer Auszugsbuchung (Geldbewegung bleibt bis dahin „erwartet“).
     ("user.ing-wertpapiere", "kauf"): frozenset({"BUY"}),
     ("user.ing-wertpapiere", "verkauf"): frozenset({"SELL"}),
@@ -190,7 +196,7 @@ V10_ADDITIONAL_HANDLERS = frozenset({
     "kontoauszug", "rechnungsabschluss", "steuerreport", "steuerbescheinigung", "steueroptimierung", "archiv",
 )}) | frozenset({("fnz.finvesto", "vorabpauschale"), ("fnz.finvesto", "steuerbescheinigung")}) | frozenset({
     ("renault.kontoauszug", handler_id) for handler_id in ("kontoauszug", "zinsmitteilung", "steuerbescheinigung")
-}) | frozenset({("user.bank-of-scotland-kontoauszug", "steuerbescheinigung_information")}) | frozenset({("chase.kontoauszug", "kontoauszug")})
+}) | frozenset({("user.bank-of-scotland-kontoauszug", "steuerbescheinigung_information")}) | frozenset({("chase.kontoauszug", "kontoauszug")}) | frozenset({("miles-and-more.kreditkarte", "umsatzabrechnung")})
 # Parserauftrag 4.40/4.42 (Nutzerentscheidung 19. November 2026): Thesaurierung sowie ING-Umtausch und „Wertpapier
 # Eingang“ sind reine Information ohne Bestandsbuchung.
 V10_INFORMATION_TYPES = frozenset({"ADVANCE_TAX", "TAX_NOTICE", "MIFID_COST_INFORMATION", "POSITION_SNAPSHOT", "ACCOUNT_SNAPSHOT",
@@ -279,6 +285,28 @@ def _iban_from_reference(reference: str | None) -> str | None:
     return None
 
 
+def _split_card_statement_event(event, excerpt_by_id):
+    """Parser 0.67.0: Ein Kartenumsatz mit Auslandseinsatzentgelt hat zwei Geldbewegungen; V10 bucht Auszugszeilen einzeln.
+
+    Die Entgeltzeile hat kein eigenes Datum. Sie wird eine eigene Geldbuchung desselben Vorgangsdatums (Buchungsdatum des
+    Fremdwährungsumsatzes, zu dem sie laut Beleg gehört); ihr eigenes Buchungsdatum bleibt unbekannt. Verwendungszweck:
+    Entgelttext laut Fundstelle und der Umsatz, zu dem es gehört. Wechselkurse gehören nur zum Umsatz."""
+    first, *others = event.cash_movements
+    split = [replace(event, cash_movements=(first,),
+                     evidence_ids=tuple(item for item in event.evidence_ids if item in first.evidence_ids) or event.evidence_ids[:1])]
+    for index, movement in enumerate(others, 1):
+        event_id = f"{event.event_id}:{index}"
+        excerpt = next((excerpt_by_id[item] for item in movement.evidence_ids if item in excerpt_by_id), "")
+        label = re.sub(r"^\s*[+-]?(?:\d{1,3}(?:\.\d{3})*|\d+),\d{2}\s*", "", excerpt.splitlines()[0] if excerpt else "").strip()
+        parent = event.purpose if isinstance(event.purpose, str) else ""
+        purpose = " – ".join(part for part in (label, parent) if part) or MissingValue.UNKNOWN
+        split.append(replace(event, event_id=event_id, cash_movements=(replace(movement, event_id=event_id),),
+                             evidence_ids=tuple(movement.evidence_ids), exchange_rates=(), tax_events=(), purpose=purpose,
+                             purpose_evidence_ids=tuple(dict.fromkeys((*movement.evidence_ids, *event.purpose_evidence_ids)))
+                             if purpose is not MissingValue.UNKNOWN else ()))
+    return split
+
+
 _PARSER_BANK_CONTEXT = {
     "baader.pdf": "Baader Bank",
     "user.ing-wertpapiere": "ING",
@@ -286,6 +314,7 @@ _PARSER_BANK_CONTEXT = {
     "fnz.finvesto": "FNZ",
     "renault.kontoauszug": "Renault Bank direkt",
     "chase.kontoauszug": "Chase",
+    "miles-and-more.kreditkarte": "Miles & More",
 }
 
 
@@ -538,7 +567,8 @@ class PortmanParserAdapter:
         elif deka_report:
             result, deka_reinvestments = self._deka_v10_events(result)
         elif handler_key in V10_STATEMENT_AS_CASH_HANDLERS:
-            result = self._statement_cash_events(result, keep_tax_lines=handler_key in V10_STATEMENT_TAX_LINE_HANDLERS)
+            result = self._statement_cash_events(result, keep_tax_lines=handler_key in V10_STATEMENT_TAX_LINE_HANDLERS,
+                                                 purpose_only=handler_key in V10_CARD_STATEMENT_HANDLERS)
         evidence_by_id = {item.evidence_id: item for item in result.evidence}
         known_event_ids = {event.event_id for event in result.events}
         document_issues = tuple(issue for issue in issues if issue.event_id is None or issue.event_id not in known_event_ids)
@@ -864,7 +894,8 @@ class PortmanParserAdapter:
 
         information = information_handler or (
             handler_key in {("user.pbb-direkt", "kontoauszug"), ("fnz.finvesto", "kontoauszug"),
-                            ("renault.kontoauszug", "kontoauszug"), ("chase.kontoauszug", "kontoauszug")} and not result.events
+                            ("renault.kontoauszug", "kontoauszug"), ("chase.kontoauszug", "kontoauszug"),
+                            ("miles-and-more.kreditkarte", "umsatzabrechnung")} and not result.events
         )
         status = "information" if information else "needs_review" if document_issues or not result.events or any(item.review_status == "needs_review" for item in candidate_items) else "parsed"
         document_result = ImportDocumentResult(document_id, name, status, detection.document_type, result.plugin_id,
@@ -1091,6 +1122,8 @@ class PortmanParserAdapter:
         for section in getattr(result, "account_sections", ()):
             account = accounts.get(section.account_id or "")
             bank_context = (_value(account.bank_name.value) if account else None) or _PARSER_BANK_CONTEXT.get(plugin_id)
+            if any(plugin_id == key[0] for key in V10_CARD_STATEMENT_HANDLERS):
+                bank_context = _PARSER_BANK_CONTEXT[plugin_id]
             bank_context = str(bank_context).casefold() if bank_context else None
             iban = _value(section.iban.value) or (_value(account.iban.value) if account else None)
             account_id = None
@@ -1423,13 +1456,14 @@ class PortmanParserAdapter:
                        disposition="unclassified", references=(*item.references, *references))
 
     @staticmethod
-    def _statement_cash_events(result, keep_tax_lines=False):
+    def _statement_cash_events(result, keep_tax_lines=False, purpose_only=False):
         """Auszugszeilen als Geldbuchung (4.66 Entscheidung c: Renault; 3. Dezember 2026 ebenso pbb und finvesto).
 
         Zinsgutschrift, Steuerbelastung und Überweisung werden als CASH_BOOKING übergeben, damit Kein-Treffer-,
         Dubletten- und Neuanlageprüfung der Kontoauszüge greifen. Die Art bleibt nur als Vorgangstext im
         Verwendungszweck erhalten; Steuer- und Entgeltdetails werden nicht übernommen (die Geldbewegung trägt sie).
         Ausnahme ``keep_tax_lines`` (P11): reine Steuerzeilen behalten ihre Steuerkomponente (Erstattung: negativ bei den Vorschaukomponenten).
+        ``purpose_only`` (Kreditkartenabrechnung): Betrag steht vor dem Text, der Parserzweck ist bereits die Vorgangsangabe.
         """
         excerpt_by_id = {item.evidence_id: item.excerpt for item in result.evidence}
         events = []
@@ -1438,7 +1472,7 @@ class PortmanParserAdapter:
             # Führende Datums-, Wertstellungs- und Belegnummernspalten (finvesto: Valuta und Belegnummer ohne
             # Leerzeichen) sowie den Betrag am Zeilenende abtrennen.
             # Chase (4.76) druckt das Datum als „06. Nov. 2026“.
-            line = re.sub(r"^\s*(?:(?:\d{2}\.\d{2}\.(?:\d{4}\d*)?|\d{1,2}\.\s*[A-Za-zÄÖÜäöü]+\.?\s+\d{4}|Wertstellung:|\d+)\s+)+", "",
+            line = "" if purpose_only else re.sub(r"^\s*(?:(?:\d{2}\.\d{2}\.(?:\d{4}\d*)?|\d{1,2}\.\s*[A-Za-zÄÖÜäöü]+\.?\s+\d{4}|Wertstellung:|\d+)\s+)+", "",
                           excerpt.splitlines()[0] if excerpt else "")
             operation = re.sub(r"\s+-?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}\s*[HS+-]?\s*(?:EUR)?\s*$", "", line).strip()
             purpose = _value(event.purpose)
@@ -1446,8 +1480,12 @@ class PortmanParserAdapter:
             parts = (purpose,) if operation and isinstance(purpose, str) and purpose.startswith(operation) else (operation, purpose)
             text = " – ".join(part for part in dict.fromkeys(parts) if part) or MissingValue.UNKNOWN
             taxes = event.tax_events if keep_tax_lines and event.kind in {"TAX_DEBIT", "TAX_REFUND"} else ()
-            events.append(replace(event, kind="CASH_BOOKING", tax_events=taxes, fee_events=(), purpose=text,
-                                  purpose_evidence_ids=tuple(dict.fromkeys((*event.evidence_ids[:1], *event.purpose_evidence_ids)))))
+            booking = replace(event, kind="CASH_BOOKING", tax_events=taxes, fee_events=(), purpose=text,
+                              purpose_evidence_ids=tuple(dict.fromkeys((*event.evidence_ids[:1], *event.purpose_evidence_ids))))
+            if purpose_only and len(event.cash_movements) > 1:
+                events.extend(_split_card_statement_event(booking, excerpt_by_id))
+            else:
+                events.append(booking)
         return replace(result, events=tuple(events))
 
     def _fnz_reinvestment_ecb_rate(self, item, event, trades):
@@ -1578,6 +1616,9 @@ class PortmanParserAdapter:
             source_account = parsed_accounts.get(movement.account_id or "")
             source_section = parsed_sections.get(getattr(movement, "account_section_id", None))
             bank_context = _value(source_account.bank_name.value) if source_account else _PARSER_BANK_CONTEXT.get(detection.plugin_id, "comdirect")
+            card_statement = (detection.plugin_id, detection.handler_id) in V10_CARD_STATEMENT_HANDLERS
+            if card_statement:
+                bank_context = _PARSER_BANK_CONTEXT[detection.plugin_id]
             is_credit_card = source_account is not None and _account_type(source_account) == "CREDIT_CARD"
             raw_card_last_four = _value(source_section.card_last_four.value) if source_section else None
             card_last_four = str(raw_card_last_four) if raw_card_last_four is not None else None
@@ -1590,7 +1631,7 @@ class PortmanParserAdapter:
                     matched = matches[0]
             account_number = _value(source_account.account_number.value) if source_account else None
             report_section, account_suggestions = None, ()
-            if not matched and not iban and source_account and detection.plugin_id == "comdirect.finanzreport":
+            if not matched and not iban and source_account and (detection.plugin_id == "comdirect.finanzreport" or card_statement):
                 report_section, section_match, account_suggestions = self._report_section(result, source_account, bank_context)
                 if section_match:
                     matched = section_match
