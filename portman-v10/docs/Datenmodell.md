@@ -23,6 +23,8 @@ Die versionierten SQLite-Migrationen 0001–0003 bilden einen Persistenzprototyp
 | Steuerbezug | Bank-/Inhaberbezug; n:m Konten, keine Gruppierung allein anhand Bankname |
 | Freistellungsauftrag | Steuerbezug, Steuerjahr, Gültigkeit, Betrag, Revision; historische Änderungen erhalten |
 | Verbrauchsbeleg | Einzeländerung oder kumulierter Stand, Stichtag, Steuerjahr, Betrag/Bedeutung, Importherkunft |
+| Fondsmerkmal | Instrument, Fondsart, Teilfreistellungsquote (0..1, ohne Währung), Gültigkeit, Quelldokument, Revision; nur vom Nutzer bestätigt (Migration 0056, V10-217) |
+| Basiszins | Steuerjahr, Basiszins als Anteil, Quelle, Veröffentlichungsdatum, Revision (Migration 0054, V10-218); Grundlage der Vorabpauschale, siehe [Vorabpauschale.md](Vorabpauschale.md) |
 | Festgeld | Konto-ID, Beginn, Fälligkeit, vereinbarter Zinssatz |
 
 CHECK: Geld-/Mengenfelder schließen sich gegenseitig aus. Fremdschlüssel aktiv. Keine Dokument-Löschkaskade auf gemeinsam belegte Vorgänge. Konten mit Historie deaktivieren. Keine JSON-Parserdumps oder Volltextarchive im Kern.

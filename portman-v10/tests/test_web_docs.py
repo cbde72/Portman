@@ -1,11 +1,14 @@
 """Dokumentation in der Web-Testoberfläche: Liste, Markdown-Ansicht, isolierte HTML-Dokumente, keine Pfade aus der URL."""
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import os
+import re
 import unittest
 
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
-from portman_v10.web.docs import render_markdown
+from portman_v10.web.docs import _modified, list_docs, render_markdown
 from portman_v10.web.server import create_app
 
 BASE_URL = "http://127.0.0.1:8765"
@@ -29,6 +32,17 @@ class MarkdownRendererTests(unittest.TestCase):
         self.assertIn("&lt;raw&gt;", html)
 
 
+class DocsModifiedTests(unittest.TestCase):
+    def test_list_shows_german_modification_date_or_unknown(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "Notiz.md"
+            path.write_text("# Notiz\n", encoding="utf-8")
+            stamp = datetime(2026, 3, 4, 5, 6).timestamp()
+            os.utime(path, (stamp, stamp))
+            self.assertEqual(list_docs(Path(folder))[0]["modified"], "04.03.2026 05:06")
+            self.assertEqual(_modified(Path(folder) / "Fehlt.md"), "unbekannt")
+
+
 class WebDocsTests(unittest.TestCase):
     def setUp(self):
         temporary = TemporaryDirectory()
@@ -45,6 +59,8 @@ class WebDocsTests(unittest.TestCase):
         text = listing.get_data(as_text=True)
         for name in ("TASKS.md", "Performance.md", "Schnittstelle.md", "Bedienungsanleitung.html"):
             self.assertIn(name, text)
+        self.assertIn("<th>Letzte Änderung</th>", text)
+        self.assertRegex(text, re.compile(r'TASKS\.md</small></td>.*?<td class="doc-modified">\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}</td>', re.S))
         self.assertIn('href="/docs"', self.client.get("/", base_url=BASE_URL).get_data(as_text=True), "Navigationseintrag")
         page = self.client.get("/docs/Performance.md", base_url=BASE_URL)
         self.assertEqual(page.status_code, 200)
