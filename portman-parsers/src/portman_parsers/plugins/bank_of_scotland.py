@@ -153,17 +153,16 @@ class BankOfScotlandPlugin:
                     if item.plugin_id == "user.bank-of-scotland-kontoauszug")
 
     def detect(self, document: PdfDocument) -> tuple[Detection, ...]:
-        from .document_information import detect_information
-        information = detect_information(document,self.metadata)
-        if information:
-            return information
+        # BoS-Anbindung (0.67.0): Der Kontoauszug zuerst – sein Fußtext „Weitere Informationen zur Einlagensicherung …“
+        # traf sonst das Muster der Einlagensicherungsinformation, und echte Auszüge blieben ohne Buchungen.
         text = document.text
         if re.search(r"Bank of Scotland|Lloyds Bank GmbH", text, re.I) and HEADER.search(text) \
                 and re.search(r"RECHNUNGSABSCHLUSS", text, re.I):
             return (Detection(self.metadata.plugin_id, self.metadata.version, "kontoauszug",
                               "Bank of Scotland Kontoauszug", Decimal("0.95"),
                               "Bank, Rechnungsabschluss und Buchungstabelle erkannt"),)
-        return ()
+        from .document_information import detect_information
+        return detect_information(document,self.metadata)
 
     def parse(self, document: PdfDocument, detection: Detection) -> ParsedDocument:
         from .document_information import is_information, parse_information

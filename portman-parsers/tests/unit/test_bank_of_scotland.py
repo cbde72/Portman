@@ -218,3 +218,13 @@ def test_long_statement_with_lost_columns_requires_review():
     result = parse(text.replace("907,36", "1.000,00"))
     assert [issue.code for issue in result.issues] == ["BOOKING_DIRECTION_LIMIT"]
     assert all(not event.cash_movements for event in result.events)
+
+
+def test_statement_with_deposit_protection_footer_is_a_statement_bos_anbindung():
+    """BoS-Anbindung (0.67.0): Der Fußtext „Weitere Informationen zur Einlagensicherung …“ machte echte Auszüge zur
+    Einlagensicherungsinformation (ohne Buchungen)."""
+    text = TEXT + "\nEINLAGENSICHERUNG:\nWeitere Informationen zur Einlagensicherung finden Sie auf der Website des EdB.\n"
+    plugin = BankOfScotlandPlugin()
+    detection, = plugin.detect(document(text))
+    assert detection.handler_id == "kontoauszug"
+    assert plugin.parse(document(text), detection).events

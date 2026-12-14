@@ -88,3 +88,23 @@ def certificate_statement(document, page, bank_id: str, customer_number, record)
     return AnnualTaxStatement(identity, document.document_id, bank_id, year, date(year, 1, 1), date(year, 12, 31),
                               tuple(values), evidence_ids=(year_id, *(i for value in values for i in value.evidence_ids)),
                               customer_number=customer_number)
+
+
+# pbb-Anbindung (0.67.0): dritte Lage „<Bezeichnung> <Betrag> EUR“, höchstens zwei Erläuterungszeilen ohne Betrag und ohne
+# Formularzeile, dann „-Zeile n Anlage KAP-“ (pbb direkt). Erläuterungszeilen dürfen weder mit „-Zeile“/„Zeile“ beginnen
+# noch einen Betrag mit „EUR“ tragen, damit keine fremde Formularzeile übernommen wird.
+INLINE_NOTE = r"(?:(?![ \t]*-?Zeile\b)(?![^\n]*" + AMOUNT + r"[ \t]+EUR)[^\n]*\n){0,2}"
+
+
+def inline_rows(text: str):
+    """Treffer der Lage „Bezeichnung Betrag EUR / -Zeile n Anlage KAP-“ je Schlüssel: [(Schlüssel, Bezeichnung, Match)]."""
+    found = []
+    for key, label in LABELS:
+        pattern = re.compile(r"(?m)^[ \t]*" + label + r"[ \t]+(?P<amount>" + AMOUNT + r")[ \t]+EUR[ \t]*\n" + INLINE_NOTE
+                             + r"[ \t]*-?" + FORM_LINE + r"-?[ \t]*$")
+        found.extend((key, re.sub(r"\\s\+", " ", label), match) for match in pattern.finditer(text))
+    return found
+
+
+def inline_value(key: str, label: str, match, evidence_id: str) -> AnnualTaxValue:
+    return AnnualTaxValue(key, _number(match.group("amount")), label, int(match.group("line")), (evidence_id,))
