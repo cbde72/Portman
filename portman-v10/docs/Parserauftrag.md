@@ -1300,6 +1300,15 @@ Eine Formatfreigabe ist jeweils auf die nachgewiesene Layoutvariante beschränkt
 
 ### 5.1 Folgeauftrag nach Abschluss der offenen V10-Kernaufgaben: ING, Baader, Deka und FNZ
 
+#### Nachprüfung am Ordner „Bankdokumente“ (14. Dezember 2026)
+
+Die Korpusbefunde vom 13. November 2026 (unten, Parser 0.10.7/0.10.8) sind mit Parser 0.63.0 neu geprüft. 3.375 PDFs aller
+Banken, keine Archive mehr, 0 Parse-Fehler, 3 ohne Erkennung (mit 0.64.0 erkannt). Ergebnis je Bank in `TASKS.md` bei
+V10-134 bis V10-137 und im Abschnitt „Bankdokumente-Ordnerprüfung (14.12.2026)“ (P1–P9). Umgesetzt in 0.64.0: Jahressummen
+der Renault- (ab 2020) und Bank-of-Scotland-Steuerbescheinigung, zwei Titelvarianten (ING, Baader). Offene Parserlücken:
+comdirect-Jahressteuerbescheinigung in Spaltenlage (P6, braucht Wortkoordinaten), comdirect-Fusionsspitzenverkauf (P7),
+Steuern der Wahldividende (P8), Kryptoabrechnungen ohne Textebene (P9, OCR).
+
 #### Abgeleitete V10-Aufträge für Buchungs-Handler
 
 Die Korpusbefunde sind noch keine Freigabe. Die V10-Implementierung ist in [TASKS.md](TASKS.md) auf einzelne Vorgänge aufgeteilt: **V10-138** ING-Kauf/Verkauf/Dividende; **V10-139** FNZ-Abrechnungen mit tatsächlichem Kontoumsatz; **V10-140** Deka-Quartalsberichte und Snapshots; **V10-141** Baader-Dividenden/Storno; **V10-142** Baader-Vorabpauschale; **V10-143** Baader-Depotübertrag; **V10-144** Baader-Bestands-Snapshots. Die erforderliche Parser-Vertragsprüfung ist separat in **4.23–4.26** beschrieben (Zahlungsstatus, Übertragsrichtung, Snapshotvollständigkeit und Steuerbelege). Jeder V10-Auftrag trennt Implementierung, automatische Prüfung und Nutzerprüfung. Erwartete Cashbeträge (`EXPECTED`) dürfen nie als tatsächlich gebuchte Geldbewegung übernommen werden. Parserlücken und fachliche Vorbedingungen sind Sperren; vor abgeschlossener Prüfung wird keine Allowlist erweitert. Parser-Aufgaben in diesem Dokument bleiben davon getrennt.

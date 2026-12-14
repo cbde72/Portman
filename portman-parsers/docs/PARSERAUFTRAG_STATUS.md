@@ -1,5 +1,30 @@
 # Parserauftrag – Bearbeitungsstand
 
+## Bankdokumente-Ordnerprüfung: Steuerbescheinigungen Renault/Bank of Scotland, zwei Titelvarianten (14.12.2026)
+
+- Anlass: lesende Prüfung des Nutzerordners „Bankdokumente“ (3.375 PDFs, alle Inhalte verschieden, neun Banken) mit
+  0.63.0. Befund: 3.351 erkannt, 3 ohne Erkennung, 21 mit mindestens einer Seite ohne Textebene (davon nur 10 ganz ohne
+  Text: Baader-Kryptoabrechnungen 2025 → OCR, nicht Parserumfang), 0 Parse-Fehler. Lücken und Priorität in V10
+  `docs/TASKS.md` („Bankdokumente-Ordnerprüfung“, P1–P9).
+- **Paket 0.64.0** (API/Schema unverändert, `AnnualTaxStatement` wie D1/F3):
+  - Renault-Jahressteuerbescheinigung ab Kalenderjahr 2020 und Bank-of-Scotland-Steuerbescheinigung liefern
+    `annual_tax_statements` (Kapitalerträge Zeile 7, Sparer-Pauschbetrag, KapESt, Soli, KiSt – nur gedruckte Zeilen).
+    Gelesen werden nur zwei strenge Zeilenlagen (`plugins/tax_certificate_lines.py`): „Betrag Bezeichnung … Zeile n
+    Anlage KAP“ (Renault) und „Bezeichnung / Zeile n Anlage KAP / Betrag Euro“ (Bank of Scotland); jede Bezeichnung genau
+    einmal, höchstens zwei Erläuterungszeilen ohne Betrag dazwischen, sonst unbekannt. Kundennummer als
+    `customer_number`, keine Konto-/Depotnummer (Bescheinigung gilt für alle Konten des Kunden). Kennung aus Bank,
+    Kundennummer und Jahr: eine Neuausstellung ersetzt die frühere. Spaltenlage (Renault bis 2019) → keine Werte, Hinweis
+    `TAX_CERTIFICATE_LAYOUT_UNSUPPORTED`. Beide Handler jetzt IMPLEMENTED (94 IMPLEMENTED, 18 PARTIAL).
+  - ING „Verlustverrechnung / Steuerverprobung – Zusatzbeleg“ (ältere Titelvariante) → `verlustverrechnung_zusatzbeleg`
+    (Information, Datum „Verlustverrechnung vom“).
+  - Baader „Verlängerung der Angebotsfrist zum Übernahmeangebot“ → `wertpapier_avis` (Information).
+  - Pluginversionen: Baader 2.6, ING 2.4, Renault 2.3, Bank of Scotland 1.1.
+- Prüfung: synthetische Tests in `tests/unit/test_document_information.py` (beide Zeilenlagen, Neuausstellung,
+  doppelte Bezeichnung, durch fremden Betrag getrennte Zeile, Spaltenlage, mehrdeutiges Steuerjahr, zwei Titelvarianten);
+  Suite 827 bestanden (ein Fehlschlag nur wegen der 0.63.0-Metadaten der editierbaren Installation im Haupt-Checkout),
+  Ruff F sauber. Korpusvergleich 0.63.0 gegen 0.64.0 über alle 3.375 PDFs: genau 21 Belege geändert (13 Bescheinigungen mit
+  Jahressummen, 5 Spaltenlage mit neuem Hinweis, 3 neu erkannt), alle übrigen unverändert.
+
 ## Deka D7: Kirchensteuer der Steuerbescheinigung (13.12.2026)
 
 - Deka-Plugin 1.6: `church_tax` („Kirchensteuer zur Kapitalertragsteuer“, KAP Zeile 39) wird gelesen, wenn Bezeichnung,

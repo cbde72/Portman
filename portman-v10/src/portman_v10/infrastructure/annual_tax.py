@@ -25,6 +25,8 @@ def statement_payload(statement, depot_account_id: str | None) -> str:
         "period_end": statement.period_end.isoformat(),
         "depot_reference": _text(statement.depot_number),
         "depot_account_id": depot_account_id,
+        # P5 (14.12.2026): belegte Kundennummer (Renault, Bank of Scotland: Bescheinigung je Kunde, ohne Depot).
+        "customer_reference": _text(getattr(statement, "customer_number", None)),
         "currency": statement.currency,
         "values": [{"key": value.key, "amount": _text(value.amount), "label": value.label,
                     "form_line": value.form_line if isinstance(value.form_line, int) else None,
@@ -48,12 +50,12 @@ def record_annual_tax_statements(connection, import_id: str, items) -> int:
         values = [dict(value, amount=_canonical(value.get("amount"))) for value in data.get("values", [])]
         connection.execute(
             "INSERT OR IGNORE INTO annual_tax_statements(record_id,import_id,document_id,statement_id,bank,tax_year,period_start,"
-            "period_end,depot_account_id,depot_reference,currency,values_json,evidence_ids_json,created_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "period_end,depot_account_id,depot_reference,currency,values_json,evidence_ids_json,created_at,customer_reference) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (sha256(f"{import_id}:{data['statement_id']}".encode()).hexdigest()[:32], import_id, item.document_id or None,
              data["statement_id"], data["bank"], int(data["tax_year"]), data["period_start"], data["period_end"], depot,
              data.get("depot_reference"), data.get("currency") or "EUR", json.dumps(values, sort_keys=True, ensure_ascii=False),
-             json.dumps(data.get("evidence_ids", [])), now))
+             json.dumps(data.get("evidence_ids", [])), now, data.get("customer_reference")))
         count += 1
     return count
 
@@ -62,6 +64,7 @@ def complete_annual_tax_statements(connection, import_id: str, items) -> int:
     """Deka D7 (13. Dezember 2026): Nachauswertung – Zeilen, die ein neuerer Parser in einer bereits gespeicherten
     Jahressumme desselben Imports und Vorgangs zusätzlich findet (z. B. die Kirchensteuer der Deka-Bescheinigung), werden
     ergänzt. Vorhandene Werte bleiben unverändert, auch wenn der Parser jetzt anders liest (kein stilles Überschreiben).
+    P5 (14.12.2026): eine noch fehlende belegte Kundennummer wird ebenso nachgetragen (nie überschrieben).
     Liefert die Anzahl ergänzter Jahressummen."""
     count = 0
     for item in items:
@@ -70,10 +73,14 @@ def complete_annual_tax_statements(connection, import_id: str, items) -> int:
             continue
         data = json.loads(payload)
         record_id = sha256(f"{import_id}:{data['statement_id']}".encode()).hexdigest()[:32]
-        row = connection.execute("SELECT values_json,evidence_ids_json FROM annual_tax_statements WHERE record_id=?",
-                                 (record_id,)).fetchone()
+        row = connection.execute("SELECT values_json,evidence_ids_json,customer_reference FROM annual_tax_statements "
+                                 "WHERE record_id=?", (record_id,)).fetchone()
         if row is None:
             continue
+        customer = data.get("customer_reference")
+        if customer and row[2] is None:
+            connection.execute("UPDATE annual_tax_statements SET customer_reference=? WHERE record_id=?", (customer, record_id))
+            count += 1
         stored = json.loads(row[0])
         known = {value["key"] for value in stored}
         added = [dict(value, amount=_canonical(value.get("amount"))) for value in data.get("values", [])
@@ -90,7 +97,11 @@ def complete_annual_tax_statements(connection, import_id: str, items) -> int:
 
 def list_annual_tax_statements(connection, tax_year: int, account_ids: tuple[str, ...] | None = None):
     """Jahressummen eines Steuerjahres aus übernommenen Importen; derselbe Bankvorgang (statement_id) einmal, aus dem
-    zuletzt übernommenen Import. Mit ``account_ids`` nur die Jahressummen dieser Depots (ohne Depotzuordnung keine)."""
+    zuletzt übernommenen Import. Mit ``account_ids`` nur die Jahressummen dieser Depots (ohne Depotzuordnung keine).
+
+    P5 (14.12.2026): Eine Jahressumme ohne Depot, aber mit belegter Kundennummer gehört zu ``account_ids``, wenn eines
+    dieser Konten die Kennung ``customer_number`` mit diesem Wert trägt. ``covers_subject`` ist wahr, wenn alle Konten
+    sie tragen: Die Bescheinigung gilt dann genau für diesen Steuerbezug und ist abgleichbar."""
     from portman_v10.application.contracts import AnnualTaxRecord, AnnualTaxValueRecord
     from portman_v10.domain.values import ExactValue
 
@@ -100,15 +111,27 @@ def list_annual_tax_statements(connection, tax_year: int, account_ids: tuple[str
     latest = {}
     for row in rows:
         latest.setdefault(row["statement_id"], row)
+    customers = {}
+    if account_ids is not None:
+        for account_id in account_ids:
+            customers[account_id] = {row[0] for row in connection.execute(
+                "SELECT value FROM account_identifiers WHERE account_id=? AND lower(identifier_type)='customer_number'",
+                (account_id,))}
     records = []
     for row in sorted(latest.values(), key=lambda value: (value["bank"], value["depot_reference"] or "", value["record_id"])):
+        customer = row["customer_reference"]
+        covers = False
         if account_ids is not None and row["depot_account_id"] not in account_ids:
-            continue
+            holders = [account_id for account_id, values in customers.items() if customer in values]
+            if row["depot_account_id"] is not None or not customer or not holders:
+                continue
+            covers = len(holders) == len(account_ids)
         records.append(AnnualTaxRecord(
             row["record_id"], row["import_id"], row["document_id"], row["bank"], row["tax_year"],
             date.fromisoformat(row["period_start"]), date.fromisoformat(row["period_end"]), row["depot_account_id"],
             row["depot_reference"], row["currency"],
             tuple(AnnualTaxValueRecord(value["key"], ExactValue(value["amount"]), value.get("label") or value["key"],
                                        value.get("form_line"))
-                  for value in json.loads(row["values_json"]) if value.get("amount") is not None)))
+                  for value in json.loads(row["values_json"]) if value.get("amount") is not None),
+            customer, covers))
     return tuple(records)

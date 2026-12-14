@@ -4,6 +4,7 @@ import pytest
 
 from portman_parsers.api import PdfDocument, PdfPage, to_json_compatible
 from portman_parsers.registry import default_registry
+from portman_parsers.utilities import stable_id
 from portman_parsers.validation import validate_parsed_document
 
 CASES = [
@@ -15,8 +16,6 @@ CASES = [
      "entgeltaufstellung_information", "document_date", "2022-12-31", "PARTIAL"),
     ("ing.de", "Datum 29.03.2025\nIhre Order vom 28.03.2025 wurde im Ordersystem gelöscht.\nGültig bis 20.03.2026",
      "order_loeschung_information", "document_date", "2025-03-29", "IMPLEMENTED"),
-    ("Renault Bank direkt", "Steuerbescheinigung\nwerden für das Kalenderjahr 2023 folgende Angaben bescheinigt:\nErstellt am: 12.01.2024",
-     "steuerbescheinigung", "document_date", "2024-01-12", "PARTIAL"),
     ("Baader Bank", "Person A     16.12.2024\nTerminsache: 27.12.2024, 10:00 Uhr\nÜbernahme-/Abfindungsangebot\nAusübungszeitraum 16.12.2024 bis 06.01.2025",
      "wertpapier_avis", "document_date", "2024-12-16", "PARTIAL"),
     ("comdirect", "Abrechnung Verwahrentgelt Xetra Gold\nFür die Verwahrung berechnen wir Entgelt.\n02.12.2026",
@@ -29,6 +28,10 @@ CASES = [
      "ertraegnisaufstellung_information", "tax_year", "2021", "PARTIAL"),
     ("ING-DiBa", "Verlustverrechnung / nachträgliche Verlustverrechnung\nZusatzbeleg\nVerlustverrechnung vom: 30.12.2022 / 1",
      "verlustverrechnung_zusatzbeleg", "report_date", "2022-12-30", "PARTIAL"),
+    ("ING-DiBa", "Verlustverrechnung / Steuerverprobung\nZusatzbeleg\nVerlustverrechnung vom: 30.12.2020 / 1",
+     "verlustverrechnung_zusatzbeleg", "report_date", "2020-12-30", "PARTIAL"),
+    ("Baader Bank", "Person A     23.07.2025\nTerminsache: 03.03.2026, 17:00 Uhr\nVerlängerung der Angebotsfrist zum Übernahmeangebot\nFrist: bis 09.03.2026",
+     "wertpapier_avis", "document_date", "2025-07-23", "PARTIAL"),
     ("ing.de", "-Besondere Umstände zur Hauptversammlung-\nTag der Hauptversammlung: 16.12.2022, 10.00 Uhr",
      "hauptversammlungsmitteilung", "meeting_date", "2022-12-16", "IMPLEMENTED"),
     ("Baader Bank", "Rechnungsabschluss: EUR\nfür den Zeitraum 01.04.2026 bis 30.06.2026 ergeben sich keine Zinsen",
@@ -71,8 +74,6 @@ CASES = [
      "zinsinformation", "document_date", "2026-01-02", "IMPLEMENTED"),
     ("Bank of Scotland", "Bereitstellung Jahreskontoauszug und Jahressteuerbescheinigung 2025\nBerlin\n02.01.2026",
      "bereitstellungsmitteilung", "document_date", "2026-01-02", "IMPLEMENTED"),
-    ("Bank of Scotland", "Steuerbescheinigung\nfür das Kalenderjahr 2025\nErstellt am 02.01.2026",
-     "steuerbescheinigung_information", "document_date", "2026-01-02", "PARTIAL"),
     ("Bank of Scotland", "Informationen zur Einlagensicherung\nBerlin\n02.01.2026",
      "einlagensicherung_information", "document_date", "2026-01-02", "IMPLEMENTED"),
     ("Bank of Scotland", "Information zur Kirchensteuerregelung\nBerlin\n02.01.2026",
@@ -224,3 +225,154 @@ def test_undated_renault_turnover_export_does_not_take_first_transaction_as_repo
     assert detection.handler_id == "umsatzuebersicht"
     result = registry.parse(source,detection)
     assert not result.attributes and not result.events
+
+
+# Steuerbescheinigungen in Zeilenlage (Renault ab 2020, Bank of Scotland): synthetische Werte, keine echten Kennungen.
+RENAULT_LINES = """Renault Bank direkt
+Steuerbescheinigung
+X Bescheinigung für alle Privatkonten und / oder -depots
+werden für das Kalenderjahr 2024 folgende Angaben bescheinigt:
+EUR / CT
+1.234,56
+Höhe der Kapitalerträge
+nach Berücksichtigung der teilweisen Steuerfreistellung
+(ohne Kapitalerträge aus Lebensversicherungen)
+Zeile 7 Anlage KAP
+100,00 Höhe des in Anspruch genommenen Sparer-Pauschbetrages
+Zeile 16 oder 17 Anlage KAP
+283,64 Kapitalertragsteuer
+Zeile 37 Anlage KAP
+15,60 Solidaritätszuschlag
+Zeile 38 Anlage KAP
+0,00
+Kirchensteuer zur Kapitalertragsteuer
+Zeile 39 Anlage KAP
+Erstellt am: 15.01.2025
+Kundennummer: 1234567"""
+
+SCOTLAND_LINES = """Bank of Scotland
+Kundenummer 0000123456
+Erstellt am 01.01.2026
+Steuerbescheinigung
+werden für das Kalenderjahr 2025 folgende Angaben bescheinigt:
+Höhe der Kapitalerträge
+Zeile 7 Anlage KAP
+(ohne Kapitalerträge aus Lebensversicherungen im Sinne des § 20 Abs. 1 Nr. 6
+Satz 2 EStG)
+200,00 Euro
+Höhe des in Anspruch genommenen Sparer-Pauschbetrages
+Zeile 16 oder 17 Anlage KAP
+0,00 Euro
+Kapitalertragsteuer
+Zeile 37 Anlage KAP
+50,00 Euro
+Solidaritätszuschlag
+Zeile 38 Anlage KAP
+2,75 Euro
+Diese Bescheinigung wurde mittels EDV erstellt."""
+
+
+def _annual(text):
+    registry = default_registry()
+    source = document(text)
+    result = registry.parse(source, registry.select(source))
+    assert not [issue for issue in validate_parsed_document(result) if issue.severity.value in {"ERROR", "CRITICAL"}]
+    assert to_json_compatible(result)
+    return result
+
+
+def test_renault_certificate_line_layout_yields_annual_sums_with_form_lines():
+    result = _annual(RENAULT_LINES)
+    statement, = result.annual_tax_statements
+    assert (statement.bank_id, statement.tax_year, statement.customer_number) == ("renault", 2024, "1234567")
+    assert {v.key: (str(v.amount), v.form_line) for v in statement.values} == {
+        "income_after_loss_offset": ("1234.56", 7), "exemption_used": ("100.00", 16), "capital_gains_tax": ("283.64", 37),
+        "solidarity_surcharge": ("15.60", 38), "church_tax": ("0.00", 39)}
+    assert "INFORMATION_VALUES_NOT_PARSED" not in {issue.code for issue in result.issues}
+    assert not result.events and not result.accounts and result.attributes["tax_year"] == "2024"
+    excerpts = {e.evidence_id: e.excerpt for e in result.evidence}
+    for value in statement.values:
+        assert all(excerpts[i] in RENAULT_LINES for i in value.evidence_ids)
+
+
+def test_bank_of_scotland_certificate_line_layout_yields_annual_sums():
+    result = _annual(SCOTLAND_LINES)
+    statement, = result.annual_tax_statements
+    assert (statement.bank_id, statement.tax_year, statement.customer_number) == ("bank_of_scotland", 2025, "0000123456")
+    assert {v.key: (str(v.amount), v.form_line) for v in statement.values} == {
+        "income_after_loss_offset": ("200.00", 7), "exemption_used": ("0.00", 16), "capital_gains_tax": ("50.00", 37),
+        "solidarity_surcharge": ("2.75", 38)}
+    assert not result.issues
+
+
+def test_same_certificate_reissued_keeps_statement_identity():
+    first = _annual(RENAULT_LINES).annual_tax_statements[0]
+    second = _annual(RENAULT_LINES.replace("Erstellt am: 15.01.2025", "Erstellt am: 20.02.2025")).annual_tax_statements[0]
+    assert first.statement_id == second.statement_id
+    other = _annual(RENAULT_LINES.replace("1234567", "7654321")).annual_tax_statements[0]
+    assert other.statement_id != first.statement_id
+
+
+def test_certificate_value_stays_unknown_when_ambiguous_or_separated():
+    doubled = RENAULT_LINES.replace("15,60 Solidaritätszuschlag\nZeile 38 Anlage KAP",
+                                    "15,60 Solidaritätszuschlag\nZeile 38 Anlage KAP\n9,99 Solidaritätszuschlag\nZeile 38 Anlage KAP")
+    keys = {v.key for v in _annual(doubled).annual_tax_statements[0].values}
+    assert "solidarity_surcharge" not in keys and "capital_gains_tax" in keys
+    # Betrag durch einen fremden Betrag von der Formularzeile getrennt → keine Zuordnung.
+    split = RENAULT_LINES.replace("283,64 Kapitalertragsteuer\nZeile 37", "283,64 Kapitalertragsteuer\n12,00\nZeile 37")
+    assert "capital_gains_tax" not in {v.key for v in _annual(split).annual_tax_statements[0].values}
+
+
+def test_column_layout_certificate_keeps_information_only():
+    column = """Renault Bank direkt
+Steuerbescheinigung
+werden für das Kalenderjahr 2018 folgende Angaben bescheinigt:
+0,00 0,00
+207,22 207,22
+Zeile 7 Anlage KAP
+Zeile 8 Anlage KAP
+Erstellt am: 01.03.2019
+Kundennummer: 1234567"""
+    result = _annual(column)
+    assert not result.annual_tax_statements
+    assert {issue.code for issue in result.issues} == {"TAX_CERTIFICATE_LAYOUT_UNSUPPORTED"}
+    assert default_registry().handler_status("renault.kontoauszug", "steuerbescheinigung") == "IMPLEMENTED"
+
+
+@pytest.mark.parametrize("text,handler,issued", [
+    ("Renault Bank direkt\nSteuerbescheinigung\nwerden für das Kalenderjahr 2023 folgende Angaben bescheinigt:\nErstellt am: 12.01.2024",
+     "steuerbescheinigung", "2024-01-12"),
+    ("Bank of Scotland\nSteuerbescheinigung\nfür das Kalenderjahr 2025\nErstellt am 02.01.2026", "steuerbescheinigung_information", "2026-01-02"),
+])
+def test_certificate_without_values_keeps_dates_and_warns(text, handler, issued):
+    registry = default_registry()
+    source = document(text)
+    detection = registry.select(source)
+    assert detection.handler_id == handler and registry.handler_status(detection.plugin_id, handler) == "IMPLEMENTED"
+    result = registry.parse(source, detection)
+    assert result.attributes == {"document_date": issued, "tax_year": text.split("Kalenderjahr ")[1][:4]}
+    assert not result.events and not result.annual_tax_statements
+    assert {issue.code for issue in result.issues} == {"TAX_CERTIFICATE_LAYOUT_UNSUPPORTED"}
+
+
+def test_certificate_without_unique_tax_year_yields_no_annual_sums():
+    result = _annual(RENAULT_LINES.replace("Angaben bescheinigt:", "Angaben bescheinigt:\nfür das Kalenderjahr 2023"))
+    assert not result.annual_tax_statements
+
+
+def test_certificates_without_customer_number_keep_separate_identities():
+    # Ohne Kundennummer bildet die Belegkennung die Jahressummenkennung (keine gemeinsame Kennung aller Belege).
+    result = _annual(SCOTLAND_LINES.replace("Kundenummer 0000123456\n", ""))
+    statement, = result.annual_tax_statements
+    assert str(statement.customer_number) == "UNKNOWN"
+    assert statement.statement_id == stable_id("annual-tax", "bank_of_scotland", result.document_id, 2025)
+    assert statement.statement_id != stable_id("annual-tax", "bank_of_scotland", "UNKNOWN", 2025)
+
+
+@pytest.mark.parametrize("indent", [" ", "\t", "   "])
+def test_indented_foreign_amount_is_not_skipped_as_note(indent):
+    scotland = SCOTLAND_LINES.replace("50,00 Euro", indent + "50,00 Euro\n99,00 Euro")
+    keys = {v.key: str(v.amount) for v in _annual(scotland).annual_tax_statements[0].values}
+    assert keys.get("capital_gains_tax") == "50.00"
+    renault = RENAULT_LINES.replace("283,64 Kapitalertragsteuer\nZeile 37", "283,64 Kapitalertragsteuer\n" + indent + "12,00\nZeile 37")
+    assert "capital_gains_tax" not in {v.key for v in _annual(renault).annual_tax_statements[0].values}

@@ -258,8 +258,11 @@ def bank_sums(overview: TaxYearOverview, statements, refunds=None) -> tuple[Annu
     unsplit = bool(pick(overview.totals, UNSPLIT_TAX_KEY).count)
     # Mehrere Jahressummen (z. B. Erträgnisaufstellung und Jahressteuerbescheinigung) sind vergleichbar, solange sie
     # dasselbe Depot betreffen; jede wird für sich gegen die Portman-Summe gestellt.
-    depots = {record.depot_account_id for record in statements}
-    comparable = overview.tax_subject_id is not None and (len(statements) == 1 or (len(depots) == 1 and None not in depots))
+    # P5 (14.12.2026): Bescheinigungen je Kunde (ohne Depot) zählen über ihre Kundennummer, aber nur, wenn alle Konten des
+    # Steuerbezugs sie tragen; sonst deckt die Bescheinigung nicht genau den Steuerbezug ab.
+    depots = {record.depot_account_id or (("customer", record.customer_reference) if record.covers_subject else None)
+              for record in statements}
+    comparable = overview.tax_subject_id is not None and len(depots) == 1 and None not in depots
     result = []
     for record in statements:
         rows = []
@@ -268,7 +271,10 @@ def bank_sums(overview: TaxYearOverview, statements, refunds=None) -> tuple[Annu
             portman = None
             if comparable and record.currency == "EUR" and value.key in BANK_SUM_KEYS and not unsplit:
                 total = combine(overview.totals, BANK_SUM_KEYS[value.key])
-                portman = total.amount if total.status == "complete" else ZERO if total.status is None else None
+                # P5: Ohne Steuerbuchung ist die Portman-Summe beim Depot 0; bei Bescheinigungen je Kunde (Geldkonten, z. B.
+                # Renault) unbekannt, weil der Steuerabzug dort als eigene Kontobuchung ohne Steuerkomponente stehen kann.
+                portman = (total.amount if total.status == "complete"
+                           else ZERO if total.status is None and record.depot_account_id is not None else None)
                 if portman is not None and value.key in refunds:
                     portman = None if refunds[value.key] is None else portman - refunds[value.key]
             rows.append(AnnualTaxComparison(value.key, value.label, value.form_line, bank, portman,

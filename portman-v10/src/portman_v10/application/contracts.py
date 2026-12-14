@@ -2617,6 +2617,10 @@ class AnnualTaxRecord:
     depot_reference: str | None
     currency: str
     values: tuple[AnnualTaxValueRecord, ...]
+    # P5 (14.12.2026): belegte Kundennummer (Bescheinigung je Kunde ohne Depot) und ob alle Konten des abgefragten
+    # Steuerbezugs sie als Kennung tragen (nur dann Abgleich gegen die Portman-Summe).
+    customer_reference: str | None = None
+    covers_subject: bool = False
 
 
 @dataclass(frozen=True, slots=True)
