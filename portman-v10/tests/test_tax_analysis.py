@@ -120,6 +120,17 @@ class CustomerLevelBankSumTests(unittest.TestCase):
         row, = self._rows((), self._record(True))
         self.assertIsNone(row.portman, "Steuer als eigene Kontobuchung möglich → keine Scheinabweichung")
 
+    def test_partial_customer_certificate_does_not_block_depot_comparison(self):
+        """Prüfbefund M3: teilabdeckende Bescheinigung je Kunde sperrt den Abgleich der Depot-Jahressumme nicht."""
+        from dataclasses import replace
+
+        depot = replace(self._record(False), record_id="depot", depot_account_id="d", customer_reference=None)
+        partial = replace(self._record(False), record_id="kunde")
+        taxes = (total("tax", "CAPITAL_GAINS_TAX", "25"),)
+        self.assertEqual(self._rows(taxes, depot)[0].portman, R(25))
+        rows = self._rows(taxes, depot, partial)
+        self.assertEqual([row.portman for row in rows], [R(25), None])
+
     def test_partial_cover_or_two_customers_are_not_compared(self):
         taxes = (total("tax", "CAPITAL_GAINS_TAX", "25"),)
         self.assertIsNone(self._rows(taxes, self._record(False))[0].portman)
