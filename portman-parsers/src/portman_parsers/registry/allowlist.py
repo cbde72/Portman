@@ -32,12 +32,12 @@ def _handlers(*items: tuple[str, str]) -> tuple[HandlerMetadata, ...]:
 
 
 APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
-    PluginMetadata("user.comdirect-ertraege", "comdirect", "2.3", (
+    PluginMetadata("user.comdirect-ertraege", "comdirect", "2.4", (
         HandlerMetadata("fondsfusion_information", "comdirect Fondsfusion", True, "PARTIAL"),
         HandlerMetadata("ausfuehrungsbestaetigung_information", "comdirect Ausführungsbestätigung", True, "PARTIAL"),
         HandlerMetadata("verwahrentgelt_information", "comdirect Verwahrentgelt Xetra Gold", True, "PARTIAL"),
         HandlerMetadata("hauptversammlung", "comdirect Hauptversammlungseinladung", True),
-        HandlerMetadata("jahressteuerbescheinigung", "comdirect Jahressteuerbescheinigung", True, "PARTIAL"),
+        HandlerMetadata("jahressteuerbescheinigung", "comdirect Jahressteuerbescheinigung", True, "IMPLEMENTED"),
         HandlerMetadata("dividendengutschrift", "comdirect Dividendengutschrift", True),
         HandlerMetadata("ertragsgutschrift", "comdirect Ertragsgutschrift", True),
         HandlerMetadata("einloesung", "comdirect Einlösung", True),
@@ -117,7 +117,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("depotuebersicht", "ING Depotübersicht (CSV)", True),
         HandlerMetadata("bestandsveraenderung", "ING Bestandsveränderung (Übertrag, Umtausch, Wertpapier Eingang/Ausgang)", True),
     )),
-    PluginMetadata("user.deka-quartalsbericht", "Deka", "1.6", (
+    PluginMetadata("user.deka-quartalsbericht", "Deka", "1.7", (
         HandlerMetadata("depottagesauszug_information", "Deka Depot-Tagesauszug", True, "PARTIAL"),
         HandlerMetadata("marktinformation", "Deka Marktinformation", True),
         HandlerMetadata("kundeninformation", "Deka Kundeninformation", True),
@@ -154,11 +154,11 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
     PluginMetadata("chase.kontoauszug", "Chase", "1.0", (
         HandlerMetadata("kontoauszug", "Chase Kontoauszug", True),
     )),
-    # 0.67.0: Miles & More Kreditkarte (Deutsche Bank) – monatliche Umsatzabrechnung des Kartenkontos.
+    # 0.68.0: Miles & More Kreditkarte (Deutsche Bank) – monatliche Umsatzabrechnung des Kartenkontos.
     PluginMetadata("miles-and-more.kreditkarte", "Miles & More", "1.0", (
         HandlerMetadata("umsatzabrechnung", "Miles & More Kreditkarten-Umsatzabrechnung", True),
     )),
-    PluginMetadata("user.bank-of-scotland-kontoauszug", "Bank of Scotland", "1.2", (
+    PluginMetadata("user.bank-of-scotland-kontoauszug", "Bank of Scotland", "1.3", (
         HandlerMetadata("festgeldanlage_information", "Bank of Scotland Festgeldanlage", True, "PARTIAL"),
         HandlerMetadata("festgeldschliessung_information", "Bank of Scotland Festgeldschließung", True, "PARTIAL"),
         HandlerMetadata("zinsinformation", "Bank of Scotland Zinsinformation", True),
@@ -168,7 +168,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("kundeninformation", "Bank of Scotland Kundeninformation", True),
         HandlerMetadata("kontoauszug", "Bank of Scotland Kontoauszug", True),
     )),
-    PluginMetadata("user.pbb-direkt", "pbb direkt", "1.2", (
+    PluginMetadata("user.pbb-direkt", "pbb direkt", "1.3", (
         HandlerMetadata("festgeldbestaetigung_information", "pbb direkt Festgeldbestätigung", True, "PARTIAL"),
         HandlerMetadata("kontoauszug", "pbb direkt Kontoauszug", True),
         HandlerMetadata("rechnungsabschluss", "pbb direkt Konto-Rechnungsabschluss", True),
@@ -189,7 +189,7 @@ def validate_allowlist() -> None:
     ids = [plugin.plugin_id for plugin in APPROVED_PLUGINS]
     if len(ids) != len(set(ids)):
         raise RuntimeError("duplicate plugin id in allowlist")
-    # 4.70: + Baader-Kryptoabrechnung (Kauf); 4.76: + Chase Kontoauszug; B6: + Baader-Erträgnisaufstellung; F3: + FNZ-Steuerbescheinigung; D2: + Deka-Steuerbescheinigung; + Baader-Steuerbescheinigung; D5: + Deka-Ertragsabrechnung; 0.67.0: + Miles & More Umsatzabrechnung
+    # 4.70: + Baader-Kryptoabrechnung (Kauf); 4.76: + Chase Kontoauszug; B6: + Baader-Erträgnisaufstellung; F3: + FNZ-Steuerbescheinigung; D2: + Deka-Steuerbescheinigung; + Baader-Steuerbescheinigung; D5: + Deka-Ertragsabrechnung; 0.68.0: + Miles & More Umsatzabrechnung
     if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 116:
         raise RuntimeError("allowlist must contain exactly 116 handlers")
     if {plugin.group for plugin in APPROVED_PLUGINS} != {

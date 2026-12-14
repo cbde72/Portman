@@ -15,7 +15,11 @@ from portman_v10.infrastructure.loss_offsets import _canonical, _text
 ANNUAL_TAX_REFERENCE = "annual_tax_json"
 # P5-Prüfbefund M1 (14.12.2026): Kennungskontext (Bankname der Kontenmaske, kleingeschrieben) je Bank der Bescheinigung.
 # Eine Kundennummer gilt nur bei Konten dieser Bank; Banken ohne Eintrag werden nicht über die Kundennummer zugeordnet.
-CUSTOMER_NUMBER_CONTEXTS = {"renault": ("renault bank direkt", "renault bank"), "bank_of_scotland": ("bank of scotland",)}
+CUSTOMER_NUMBER_CONTEXTS = {"renault": ("renault bank direkt", "renault bank"), "bank_of_scotland": ("bank of scotland",),
+                            # P6 (0.66.0): comdirect-Steuerbescheinigung gilt für alle Konten und Depots der Kundennummer.
+                            "comdirect": ("comdirect", "comdirect bank"),
+                            # pbb-Anbindung (0.67.0): Steuerbescheinigung „für alle Privatkonten und / oder -depots“ des Kunden.
+                            "pbb-direkt": ("pbb direkt", "pbb")}
 
 
 def statement_payload(statement, depot_account_id: str | None) -> str:

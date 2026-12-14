@@ -153,3 +153,51 @@ def test_transfer_continuation_gives_counterparty_and_keeps_iban_out_of_purpose_
     excerpts = {item.evidence_id: item.excerpt for item in result.evidence}
     assert "DE02 1203 0000 0000 2020 51" in excerpts[transfer.evidence_ids[0]]
     assert interest.purpose == "Zinsabschluss 01.10.2024 - 31.12.2024"
+
+
+def _certificate_pages():
+    first = """pbb direkt
+Garching, 20.02.2025
+STEUERBESCHEINIGUNG 2024 Seite 1 von 2
+Kunde: 1234567890
+werden für das Kalenderjahr 2024 folgende Angaben bescheinigt:
+Höhe der Kapitalerträge 120,00 EUR
+-Zeile 7 Anlage KAP-
+nach Berücksichtigung der teilweisen Steuerfreistellung
+"""
+    second = """STEUERBESCHEINIGUNG 2024 Seite 2 von 2
+Kunde: 1234567890
+Höhe des in Anspruch genommenen Sparer-Pauschbetrages 100,00 EUR
+-Zeile 16 oder 17 Anlage KAP-
+Kapitalertragsteuer 5,00 EUR
+-Zeile 37 Anlage KAP-
+Solidaritätszuschlag 0,27 EUR
+-Zeile 38 Anlage KAP-
+"""
+    return first, second
+
+
+def test_annual_tax_certificate_gives_annual_values_over_both_pages_pbb_anbindung():
+    """pbb-Anbindung (0.67.0): Jahressummen laut Bank je „Bezeichnung Betrag EUR / -Zeile n Anlage KAP-“, mit Kundennummer."""
+    first, second = _certificate_pages()
+    plugin = PbbDirektPlugin()
+    document = PdfDocument("pbb-cert", "pbb-hash", (PdfPage(1, first, "s#1"), PdfPage(2, second, "s#2")), "pbb.pdf")
+    result = plugin.parse(document, plugin.detect(document)[0])
+    statement, = result.annual_tax_statements
+    assert (statement.bank_id, statement.tax_year, statement.customer_number) == ("pbb-direkt", 2024, "1234567890")
+    assert {value.key: (value.amount, value.form_line) for value in statement.values} == {
+        "income_after_loss_offset": (Decimal("120.00"), 7), "exemption_used": (Decimal("100.00"), 16),
+        "capital_gains_tax": (Decimal("5.00"), 37), "solidarity_surcharge": (Decimal("0.27"), 38)}
+    excerpts = {item.evidence_id: (item.page_number, item.excerpt) for item in result.evidence}
+    tax_value = next(value for value in statement.values if value.key == "capital_gains_tax")
+    assert excerpts[tax_value.evidence_ids[0]][0] == 2
+
+
+def test_form_line_of_a_foreign_label_is_not_taken_pbb_anbindung():
+    """Steht zwischen Betrag und Formularzeile eine weitere Betragszeile, bleibt der Wert unbekannt (nie geraten)."""
+    first, second = _certificate_pages()
+    second = second.replace("Kapitalertragsteuer 5,00 EUR\n", "Kapitalertragsteuer 5,00 EUR\nHöhe des Verlustes 1,00 EUR\n")
+    plugin = PbbDirektPlugin()
+    document = PdfDocument("pbb-cert", "pbb-hash", (PdfPage(1, first, "s#1"), PdfPage(2, second, "s#2")), "pbb.pdf")
+    statement, = plugin.parse(document, plugin.detect(document)[0]).annual_tax_statements
+    assert "capital_gains_tax" not in {value.key for value in statement.values}

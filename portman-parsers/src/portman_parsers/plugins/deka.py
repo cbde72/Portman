@@ -36,6 +36,22 @@ DISTRIBUTION = re.compile(
     r"\s+(" + AMOUNT + r")\s+([0-9.]+,\d+)\s+([+-][0-9.]+,\d+)"
     r"\s+(" + DATE + r")\s+(" + DATE + r")"
 )
+# Deka D6 (0.66.0): Sparplan-Umsätze im Jahresbericht (2013/2014) – „Kauf“ bzw. „Lastschrifteinzug“ mit Betrag, Preis je
+# Anteil und Anteilzugang. Nur übernommen, wenn Anteile × Preis den Betrag auf einen Cent treffen.
+PURCHASE = re.compile(
+    r"^\s*(?:Kauf|Lastschrifteinzug)\s+(" + AMOUNT + r")\s+([0-9.]+,\d+)\s+\+([0-9.]+,\d+)"
+    r"\s+(" + DATE + r")\s+(" + DATE + r")\s*$"
+)
+
+
+def _purchase_consistent(match) -> bool:
+    """Anteile × Preis trifft den Betrag bis auf die Rundung der gedruckten Anteile (halber letzter Stellenwert × Preis)."""
+    shares_text = match.group(3)
+    step = Decimal(1).scaleb(-len(shares_text.split(",")[1]))
+    price, shares, amount = number(match.group(2)), number(shares_text), number(match.group(1))
+    return abs(price * shares - amount) <= price * step / 2 + Decimal("0.005")
+
+
 # Deka D1 (11. Dezember 2026): eingebettete Steuerbescheinigung im Jahresdepotauszug bzw. Q4-Bericht. Übernommen werden
 # nur Zeilen, in denen Bezeichnung, Betrag und „KAP: Zeile n“ zusammenstehen; in der Spalten-Textlage sind Beträge und
 # Bezeichnungen getrennt und nicht eindeutig zuzuordnen – dort wird nichts geliefert.
@@ -218,6 +234,21 @@ class DekaQuartalsberichtPlugin:
             for source_page, part in parts:
                 for line in DATED.finditer(part):
                     dist = DISTRIBUTION.search(line.group(1))
+                    purchase = PURCHASE.match(line.group(1)) if not dist else None
+                    if purchase and _purchase_consistent(purchase):
+                        amount, shares, when = number(purchase.group(1)), number(purchase.group(3)), date(purchase.group(4))
+                        _, eid = ev("purchase", line.group(1), source_page)
+                        buy_id = stable_id("event", stable_id("deka-event", depot_id, sub, isin, when, amount, shares), "purchase")
+                        if not any(e.event_id == buy_id for e in events):
+                            events.append(FinancialEvent(
+                                buy_id, document.document_id, "BUY", when,
+                                cash_movements=(CashMovement(stable_id("cash", buy_id), buy_id, -amount, "EUR", CashStatus.EXPECTED,
+                                                             evidence_ids=(eid,), status_evidence_ids=(eid,),
+                                                             movement_type=CashMovementType.SECURITY_BUY),),
+                                security_movements=(SecurityMovement(stable_id("security", buy_id), buy_id, isin, shares, (eid,),
+                                                                     depot_id=depot_id),),
+                                evidence_ids=(eid,), security_isin=isin, security_identity_evidence_ids=(eid,)))
+                        continue
                     if not dist:
                         issues.append(Issue(stable_id("issue", document.document_id, isin, sub, line.group(1)),
                                             "DEKA_TURNOVER_UNSUPPORTED", IssueSeverity.WARNING,

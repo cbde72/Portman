@@ -86,6 +86,11 @@ V10_INFORMATION_HANDLERS = frozenset({("user.comdirect-ertraege", "kosteninforma
                                       # laut Bank, nur Abgleich; gilt für alle Konten des Kunden (keine Konto-/Depotnummer).
                                       ("renault.kontoauszug", "steuerbescheinigung"),
                                       ("user.bank-of-scotland-kontoauszug", "steuerbescheinigung_information"),
+                                      # BoS-Anbindung (0.67.0): reine Mitteilungen ohne Buchungswirkung – gebucht wird über den
+                                      # Kontoauszug (Festgeldanlage/-schließung als Umbuchung zwischen Tagesgeld- und Festgeldkonto).
+                                      *(("user.bank-of-scotland-kontoauszug", handler) for handler in (
+                                          "zinsinformation", "bereitstellungsmitteilung", "einlagensicherung_information",
+                                          "kundeninformation")),
                                       # 4.68: Ex-post-Kostenausweis – reine Information, Kosten stecken in den Buchungen.
                                       ("user.comdirect-ertraege", "kostenreport_jahr"),
                                       ("user.ing-wertpapiere", "kostenaufstellung")})
@@ -103,14 +108,17 @@ def _expected_cash_advance_tax(handler_key, event) -> bool:
 V10_STATEMENT_AS_CASH_HANDLERS = frozenset({
     ("user.pbb-direkt", "kontoauszug"), ("fnz.finvesto", "kontoauszug"), ("renault.kontoauszug", "kontoauszug"),
     ("chase.kontoauszug", "kontoauszug"),  # 4.76
-    ("miles-and-more.kreditkarte", "umsatzabrechnung"),  # Parser 0.67.0
+    ("user.bank-of-scotland-kontoauszug", "kontoauszug"),  # BoS-Anbindung (0.67.0)
+    ("miles-and-more.kreditkarte", "umsatzabrechnung"),  # Parser 0.68.0
 })
 # Bankdokumente-Ordnerprüfung P11 (14.12.2026): Renault bucht KapESt/Soli/KiSt im Rechnungsabschluss als eigene Auszugszeilen.
 # Sie bleiben Geldbuchungen; die Steuerart wird als erläuternde Steuerkomponente (Betrag = Belastung, Erstattung negativ)
 # übernommen, damit Steuerübersicht und Abgleich mit der Jahresbescheinigung sie kennen. Die Geldbewegung bleibt die einzige
 # Bestandsänderung (keine Doppelzählung).
-V10_STATEMENT_TAX_LINE_HANDLERS = frozenset({("renault.kontoauszug", "kontoauszug"), ("miles-and-more.kreditkarte", "umsatzabrechnung")})
-# Parser 0.67.0: Kreditkartenabrechnungen ohne IBAN; das Kartenkonto wird über die letzten vier Ziffern der Kartennummer
+# BoS-Anbindung (0.67.0): Bank of Scotland bucht Kap.ertr.st. und SoliZuschl. ebenso als eigene Auszugszeilen.
+V10_STATEMENT_TAX_LINE_HANDLERS = frozenset({("renault.kontoauszug", "kontoauszug"), ("user.bank-of-scotland-kontoauszug", "kontoauszug"),
+                                             ("miles-and-more.kreditkarte", "umsatzabrechnung")})
+# Parser 0.68.0: Kreditkartenabrechnungen ohne IBAN; das Kartenkonto wird über die letzten vier Ziffern der Kartennummer
 # (Kennung „card_number“ eines Kreditkarten-Geldkontos) im festen Bankkontext gefunden. Der Kontext ist die Kartenmarke,
 # nicht die (wechselnde) kartenausgebende Bank. Der Verwendungszweck ist die Unternehmensangabe ohne Betrag und Daten.
 V10_CARD_STATEMENT_HANDLERS = frozenset({("miles-and-more.kreditkarte", "umsatzabrechnung")})
@@ -130,7 +138,8 @@ V10_BOOKING_HANDLER_KINDS = {
     ("fnz.finvesto", "kontoauszug"): frozenset({"CASH_BOOKING"}),
     ("renault.kontoauszug", "kontoauszug"): frozenset({"CASH_BOOKING"}),
     ("chase.kontoauszug", "kontoauszug"): frozenset({"CASH_BOOKING"}),  # 4.76
-    ("miles-and-more.kreditkarte", "umsatzabrechnung"): frozenset({"CASH_BOOKING"}),  # Parser 0.67.0
+    ("user.bank-of-scotland-kontoauszug", "kontoauszug"): frozenset({"CASH_BOOKING"}),  # BoS-Anbindung (0.67.0)
+    ("miles-and-more.kreditkarte", "umsatzabrechnung"): frozenset({"CASH_BOOKING"}),  # Parser 0.68.0
     # V10-138: ING-Abrechnungen nur als Zweitbeleg einer Auszugsbuchung (Geldbewegung bleibt bis dahin „erwartet“).
     ("user.ing-wertpapiere", "kauf"): frozenset({"BUY"}),
     ("user.ing-wertpapiere", "verkauf"): frozenset({"SELL"}),
@@ -196,7 +205,10 @@ V10_ADDITIONAL_HANDLERS = frozenset({
     "kontoauszug", "rechnungsabschluss", "steuerreport", "steuerbescheinigung", "steueroptimierung", "archiv",
 )}) | frozenset({("fnz.finvesto", "vorabpauschale"), ("fnz.finvesto", "steuerbescheinigung")}) | frozenset({
     ("renault.kontoauszug", handler_id) for handler_id in ("kontoauszug", "zinsmitteilung", "steuerbescheinigung")
-}) | frozenset({("user.bank-of-scotland-kontoauszug", "steuerbescheinigung_information")}) | frozenset({("chase.kontoauszug", "kontoauszug")}) | frozenset({("miles-and-more.kreditkarte", "umsatzabrechnung")})
+}) | frozenset({("user.bank-of-scotland-kontoauszug", handler_id) for handler_id in (
+    "steuerbescheinigung_information", "kontoauszug", "zinsinformation", "bereitstellungsmitteilung",
+    "einlagensicherung_information", "kundeninformation",
+)}) | frozenset({("chase.kontoauszug", "kontoauszug")}) | frozenset({("miles-and-more.kreditkarte", "umsatzabrechnung")})
 # Parserauftrag 4.40/4.42 (Nutzerentscheidung 19. November 2026): Thesaurierung sowie ING-Umtausch und „Wertpapier
 # Eingang“ sind reine Information ohne Bestandsbuchung.
 V10_INFORMATION_TYPES = frozenset({"ADVANCE_TAX", "TAX_NOTICE", "MIFID_COST_INFORMATION", "POSITION_SNAPSHOT", "ACCOUNT_SNAPSHOT",
@@ -286,7 +298,7 @@ def _iban_from_reference(reference: str | None) -> str | None:
 
 
 def _split_card_statement_event(event, excerpt_by_id):
-    """Parser 0.67.0: Ein Kartenumsatz mit Auslandseinsatzentgelt hat zwei Geldbewegungen; V10 bucht Auszugszeilen einzeln.
+    """Parser 0.68.0: Ein Kartenumsatz mit Auslandseinsatzentgelt hat zwei Geldbewegungen; V10 bucht Auszugszeilen einzeln.
 
     Die Entgeltzeile hat kein eigenes Datum. Sie wird eine eigene Geldbuchung desselben Vorgangsdatums (Buchungsdatum des
     Fremdwährungsumsatzes, zu dem sie laut Beleg gehört); ihr eigenes Buchungsdatum bleibt unbekannt. Verwendungszweck:
@@ -314,6 +326,7 @@ _PARSER_BANK_CONTEXT = {
     "fnz.finvesto": "FNZ",
     "renault.kontoauszug": "Renault Bank direkt",
     "chase.kontoauszug": "Chase",
+    "user.bank-of-scotland-kontoauszug": "Bank of Scotland",
     "miles-and-more.kreditkarte": "Miles & More",
 }
 
@@ -895,6 +908,7 @@ class PortmanParserAdapter:
         information = information_handler or (
             handler_key in {("user.pbb-direkt", "kontoauszug"), ("fnz.finvesto", "kontoauszug"),
                             ("renault.kontoauszug", "kontoauszug"), ("chase.kontoauszug", "kontoauszug"),
+                            ("user.bank-of-scotland-kontoauszug", "kontoauszug"),
                             ("miles-and-more.kreditkarte", "umsatzabrechnung")} and not result.events
         )
         status = "information" if information else "needs_review" if document_issues or not result.events or any(item.review_status == "needs_review" for item in candidate_items) else "parsed"
@@ -1577,6 +1591,12 @@ class PortmanParserAdapter:
         source = tuple(result.events)
         while index < len(source):
             event = source[index]
+            if event.kind == "BUY" and result.handler_id == "quartalsbericht":
+                # Deka D6 (Parser 0.66.0): Sparplan-Käufe im Jahresbericht (2013/2014) werden nicht übernommen – der
+                # Eröffnungsbestand Ende 2014 gilt; eine Übernahme als Buchung braucht eine Nutzerentscheidung (sonst
+                # doppelter Bestand). Kein Kandidat, damit der Berichtsimport nicht auf eine Entscheidung wartet.
+                index += 1
+                continue
             partner = source[index + 1] if index + 1 < len(source) else None
             isin = _value(event.security_isin)
             if (event.kind == "DIVIDEND" and partner is not None and partner.kind == "REINVESTMENT"

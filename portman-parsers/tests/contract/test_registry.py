@@ -32,7 +32,7 @@ def document():
 
 
 def test_allowlist_has_eleven_groups_thirteen_entry_points_and_116_handlers():
-    assert len({item.group for item in APPROVED_PLUGINS}) == 11  # 4.76: + Chase; 0.67.0: + Miles & More
+    assert len({item.group for item in APPROVED_PLUGINS}) == 11  # 4.76: + Chase; 0.68.0: + Miles & More
     assert len(APPROVED_PLUGINS) == 13
     assert sum(len(item.handlers) for item in APPROVED_PLUGINS) == 116
 

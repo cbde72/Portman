@@ -7717,7 +7717,9 @@ in
         # 0.34.0: steuerkorrektur (Steuerkorrektur Vorjahr mit Jahresstand, Auftrag 4.55).
         # 0.38.0: kostenreport_jahr (Ex-post-Kostenausweis, Information, Auftrag 4.68).
         # Parser 0.63.0: Hauptversammlung als Informationsbeleg; neue PARTIAL-Handler zählen hier nicht mit.
-        self.assertEqual(len(handlers), 29)
+        # Parser 0.66.0: jahressteuerbescheinigung (Jahressummen laut Bank, Information, P6).
+        self.assertEqual(len(handlers), 30)
+        self.assertIn(("user.comdirect-ertraege", "jahressteuerbescheinigung"), handlers)
         self.assertIn(("user.comdirect-ertraege", "hauptversammlung"), handlers)
         self.assertIn(("user.comdirect-ertraege", "kostenreport_jahr"), handlers)
         self.assertIn(("user.comdirect-ertraege", "steuerkorrektur"), handlers)

@@ -3160,7 +3160,8 @@ class SQLiteStore:
             # Auszugszeilen als Geldbuchung: Renault (4.66 Entscheidung c), pbb direkt und finvesto Konto flex (3. Dezember 2026).
             ("renault.kontoauszug", "kontoauszug"): {"CASH_BOOKING"},
             ("chase.kontoauszug", "kontoauszug"): {"CASH_BOOKING"},  # 4.76
-            ("miles-and-more.kreditkarte", "umsatzabrechnung"): {"CASH_BOOKING"},  # Parser 0.67.0
+            ("user.bank-of-scotland-kontoauszug", "kontoauszug"): {"CASH_BOOKING"},  # BoS-Anbindung (0.67.0)
+            ("miles-and-more.kreditkarte", "umsatzabrechnung"): {"CASH_BOOKING"},  # Parser 0.68.0
             ("user.pbb-direkt", "kontoauszug"): {"CASH_BOOKING"},
             ("fnz.finvesto", "kontoauszug"): {"CASH_BOOKING"},
             ("user.ing-wertpapiere", "kauf"): {"BUY"},

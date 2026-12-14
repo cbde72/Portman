@@ -1,4 +1,4 @@
-"""Miles & More Credit Card (Kreditkarte) – monatliche Umsatzabrechnung (Parser 0.67.0, 14.12.2026).
+"""Miles & More Credit Card (Kreditkarte) – monatliche Umsatzabrechnung (Parser 0.68.0, 14.12.2026).
 
 Die Umsatzabrechnung druckt je Umsatz den Betrag in EUR, bei Fremdwährung zusätzlich Kurs, Betrag und Währung,
 das Unternehmen bzw. den Verwendungszweck sowie Buchungs- und Belegdatum. Darunter stehen Meilenzeilen (keine

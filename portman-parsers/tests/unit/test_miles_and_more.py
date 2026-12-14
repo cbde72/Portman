@@ -1,4 +1,4 @@
-"""Miles & More Kreditkarten-Umsatzabrechnung (Parser 0.67.0): synthetische Belege, keine echten Daten.
+"""Miles & More Kreditkarten-Umsatzabrechnung (Parser 0.68.0): synthetische Belege, keine echten Daten.
 
 Die Kartennummer ist die öffentlich bekannte Mastercard-Testnummer; Namen, Händler und Beträge sind erfunden.
 """

@@ -1,10 +1,9 @@
 # Parserauftrag – Bearbeitungsstand
 
-## 0.67.0 (14. Dezember 2026) – Miles & More Kreditkarten-Umsatzabrechnung
+## 0.68.0 (14. Dezember 2026) – Miles & More Kreditkarten-Umsatzabrechnung
 
 Neues Plugin `miles-and-more.kreditkarte` (Gruppe „Miles & More“, Plugin 1.0, Handler `umsatzabrechnung`, IMPLEMENTED;
-116 Handler, 95 IMPLEMENTED; API/Schema unverändert). Versionssprung über 0.66.0, weil 0.66.0 auf einem parallelen
-Zweig (comdirect/Deka) vergeben ist.
+116 Handler, 96 IMPLEMENTED; API/Schema unverändert). Baut auf 0.67.0 (Bank of Scotland/pbb) auf.
 
 - Erkennung: „Miles & More … Credit Card (Kreditkarte)“, Titel „Umsatzabrechnung“ und Kopfzeile „Abrechnungsdatum …
   Kreditkartennummer Seite“.
@@ -32,6 +31,20 @@ Zweig (comdirect/Deka) vergeben ist.
   840 bestanden (ein Fehlschlag nur wegen der Versionsangabe des installierten Pakets), Ruff F sauber. Echte Belege
   lesend: 11 Umsatzabrechnungen Februar–Dezember 2026, alle erkannt, ohne Befund, Saldo jeweils stimmig, keine volle
   Kartennummer im Ergebnis.
+
+## 0.67.0 (14. Dezember 2026) – Bank of Scotland und pbb direkt für V10
+
+- **Bank of Scotland (Plugin 1.3):** `detect` prüft den Kontoauszug (Bankname, Buchungstabelle, „RECHNUNGSABSCHLUSS“) vor den Informationsbelegen. Der Fußtext „Weitere Informationen zur Einlagensicherung …“ traf sonst das Muster der Einlagensicherungsinformation; 8 echte Auszüge (Tagesgeld 2022, Festgeld 2024–2026) wurden so ohne Buchungen als Information erkannt.
+- **pbb direkt (Plugin 1.3):** Die Steuerbescheinigung liefert zusätzlich `annual_tax_statements` (Jahressummen laut Bank) mit Kundennummer („Kunde: n“, auf allen Seiten gleich). Gelesen wird nur die Lage „<Bezeichnung> <Betrag> EUR“, höchstens zwei Erläuterungszeilen ohne Betrag, dann „-Zeile n Anlage KAP-“ (`tax_certificate_lines.inline_rows`); jede Bezeichnung genau einmal über alle Seiten, sonst unbekannt. Das bisherige Ereignis `TAX_INFORMATION` bleibt unverändert.
+- Festgeldanlage/-schließung (BoS) und Festgeldbestätigung (pbb) bleiben Mitteilungen (`PARTIAL`): gebucht wird die Umbuchung über die Kontoauszüge beider Konten.
+- Korpusvergleich 0.66.0 → 0.67.0 über den ganzen Ordner „Bankdokumente“ (3.375 PDFs): geändert nur die 8 BoS-Auszüge (jetzt `kontoauszug` mit Buchungen) und die 2 pbb-Steuerbescheinigungen (Jahressummen); alle übrigen unverändert. Parser-Suite: 841 bestanden (ein Fehlschlag nur wegen der Versionsangabe des installierten Pakets).
+
+## 0.66.0 (14. Dezember 2026) – comdirect-Steuerbescheinigung, Fusionsspitze, Deka-Sparplan
+
+- **P6 comdirect-Steuerbescheinigung (Plugin 2.4, Handler jetzt `IMPLEMENTED`):** `extraction/pdf.py` baut die Bescheinigungsseite über die Textpositionen aus pypdf (`visitor_text`, keine neue Abhängigkeit) zeilenweise neu auf und hängt einen alleinstehenden Betrag an die geometrisch nächste Zeile „Zeile n Anlage KAP“ ohne eigenen Betrag (≤ 10 pt, zweitnächste ≥ 6 pt weiter, kein zweiter Betrag für dieselbe Zeile; sonst keine Zuordnung). `comdirect_documents.annual_tax_certificate` liest je Bezeichnung (Formularzeilen wechseln je Jahr) Kapitalerträge, Aktiengewinne, Sparer-Pauschbetrag, KapESt, Soli, KiSt (mehrere Felder nur, wenn alle 0; nie summiert) und angerechnete ausländische Steuer, dazu die Kundennummer. Nicht lesbar → `COMDIRECT_ANNUAL_TAX_VALUES_NOT_PARSED`, Wert unbekannt.
+- **P7 comdirect „Verkauf der Spitze resultierend aus FUSION“:** als `wertpapierverkauf` des alten Fonds (Name, WKN, Stück aus „unter Ausbuchung von:“, Kurs, Gutschrift vor Steuern, Geschäftstag, Valuta); keine Steuer (separate Steuermitteilung).
+- **D6 Deka-Sparplan (Plugin 1.7):** „Kauf“/„Lastschrifteinzug“ im Jahresbericht als `BUY` mit Stückzugang und erwarteter Belastung, nur wenn Anteile × Preis den Betrag bis auf die Rundung der Anteile treffen.
+- Korpusvergleich 0.65.1 → 0.66.0 über den ganzen Ordner „Bankdokumente“ (3.375 PDFs; 21 mit Seiten ohne Text gesondert voll geparst): geändert nur die 12 comdirect-Bescheinigungen (Jahressummen, Warnung entfällt), die Fusionsspitze und die Deka-Berichte 2013/2014 (je 24 Käufe, Umsatzwarnungen entfallen). Parser-Suite: 838 bestanden (ein Fehlschlag nur wegen der Versionsangabe des installierten Pakets).
 
 ## 0.65.1 (14. Dezember 2026) – Prüfbefund M4: gestapelte Beträge
 

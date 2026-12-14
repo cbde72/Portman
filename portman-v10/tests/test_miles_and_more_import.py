@@ -1,4 +1,4 @@
-"""Parser 0.67.0: Miles & More Kreditkarten-Umsatzabrechnung bucht auf das Kreditkarten-Geldkonto (synthetische Daten).
+"""Parser 0.68.0: Miles & More Kreditkarten-Umsatzabrechnung bucht auf das Kreditkarten-Geldkonto (synthetische Daten).
 
 Zuordnung über die letzten vier Ziffern der Kartennummer (Kennung „card_number“ im Kontext „miles & more“); die
 vollständige Kartennummer wird nie gespeichert oder angezeigt. Die Kartennummer ist die öffentliche Mastercard-Testnummer.

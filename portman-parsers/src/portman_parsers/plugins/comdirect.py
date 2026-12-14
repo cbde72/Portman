@@ -17,7 +17,7 @@ from portman_parsers.utilities import stable_id
 from portman_parsers.plugins import comdirect_depot_csv
 
 A=r"\d[\d.]*,\d+"; D=r"\d{2}\.\d{2}\.\d{4}"
-TITLES=(("kostenreport_jahr",r"Kosteninformation\s+zum\s+Wertpapiergesch\S*\s+Jahresreport.*?Gesamtkosten\s+auf\s+Einzelproduktebene"),("kosteninformation_mifid_ii",r"Kosteninformation\s+zum\s+Wertpapiergesch"),("ertragsthesaurierung",r"Gutschrift\s+f.lliger\s+Wertpapier-Ertr.ge.*?Ertragsthesaurierung"),("depotausgang",r"Nachstehende\s+Werte\s+haben\s+wir\s+Ihrem\s+Depot\s+entnommen"),("verkauf_investmentfonds_steuer",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?(?:Fiktiver\s+)?Verkauf\b"),("einloesung_steuer",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?Einl[öo]sung\b"),("freistellungsauftrag_aenderung",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?(?:Ä|Ae|A)nderung\s+Freistellungsauftrag"),("geschaeftsvorgang_steuer",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?Gesch(?:ä|ae|.)ftsvorgang\s+Nr\."),("steuerkorrektur",r"Ermittelte\s+Differenz\s+Steuerbemessungsgrundlage"),("vorabpauschale",r"Steuerliche\s+Behandlung:\s*Vorabpauschale"),("investment_ausschuettung",r"Steuerliche\s*Behandlung:.*Investment-Aussch"),("dividende_steuer_inland",r"Steuerliche\s*Behandlung:.*Dividende"),("dividendengutschrift",r"Abrechnung\s*Dividendengutschrift"),("ertragsgutschrift",r"Abrechnung\s*Ertragsgutschrift"),("einloesung",r"Abrechnung\s*Einl[öo]sung"),("wertpapierkauf",r"Wertpapierkauf"),("wertpapierverkauf",r"Wertpapierverkauf"))
+TITLES=(("kostenreport_jahr",r"Kosteninformation\s+zum\s+Wertpapiergesch\S*\s+Jahresreport.*?Gesamtkosten\s+auf\s+Einzelproduktebene"),("kosteninformation_mifid_ii",r"Kosteninformation\s+zum\s+Wertpapiergesch"),("ertragsthesaurierung",r"Gutschrift\s+f.lliger\s+Wertpapier-Ertr.ge.*?Ertragsthesaurierung"),("depotausgang",r"Nachstehende\s+Werte\s+haben\s+wir\s+Ihrem\s+Depot\s+entnommen"),("verkauf_investmentfonds_steuer",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?(?:Fiktiver\s+)?Verkauf\b"),("einloesung_steuer",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?Einl[öo]sung\b"),("freistellungsauftrag_aenderung",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?(?:Ä|Ae|A)nderung\s+Freistellungsauftrag"),("geschaeftsvorgang_steuer",r"Steuerliche\s*Behandlung:\s*(?:Storno\s*-\s*)?Gesch(?:ä|ae|.)ftsvorgang\s+Nr\."),("steuerkorrektur",r"Ermittelte\s+Differenz\s+Steuerbemessungsgrundlage"),("vorabpauschale",r"Steuerliche\s+Behandlung:\s*Vorabpauschale"),("investment_ausschuettung",r"Steuerliche\s*Behandlung:.*Investment-Aussch"),("dividende_steuer_inland",r"Steuerliche\s*Behandlung:.*Dividende"),("dividendengutschrift",r"Abrechnung\s*Dividendengutschrift"),("ertragsgutschrift",r"Abrechnung\s*Ertragsgutschrift"),("einloesung",r"Abrechnung\s*Einl[öo]sung"),("wertpapierkauf",r"Wertpapierkauf"),("wertpapierverkauf",r"Wertpapierverkauf|Verkauf\s+der\s+Spitze\s+resultierend\s+aus\s+FUSION"))
 ISIN=re.compile(r"\b[A-Z]{2}[A-Z0-9]{9}\d\b"); IBAN=re.compile(r"DE(?:\s*\d){20}"); DEPOT=re.compile(r"Depot(?:nummer|nr\.)\s*:?\s*(\d+(?:\s+\d+)?)",re.I)
 # comdirect klebt Kennungen und Namen ohne Trennzeichen aneinander, z. B.
 # "A0H074iSh.DJ ..." oder "DE0007164600Inhaber-Aktien".  Deshalb werden
@@ -53,6 +53,11 @@ TAX_PARTIAL=re.compile(r"Teilfreistellung\s*\(?\s*(\d+(?:,\d+)?)\s*%",re.I)
 TAX_STATE_TOKEN=re.compile(r"(?<![\d,.])((?:19|20)\d{2})(?![\d,.])|(-?\d{1,3}(?:\.\d{3})*,\d{2})(?!\d)")
 FSA_CONSUMPTION=re.compile(r"(?:Verbrauch(?:ter)?\s+(?:des\s+)?Freistellungsauftrags|Freistellungsauftrag\s+(?:verbraucht|genutzt))\s*:?\s*(?:EUR\s*)?("+A+r")",re.I)
 WKN=re.compile(r"\bWKN\s*:?[ \t]*([A-Z0-9]{6})\b",re.I)
+FUSION_FRACTION=re.compile(r"Verkauf\s+der\s+Spitze\s+resultierend\s+aus\s+FUSION\s+unter\s+Ausbuchung\s+von:\s*(?P<name>[^\n]+?)\s*\n\s*"
+                           r"Wertpapier-Kenn-Nr\.\s*(?P<wkn>[A-Z0-9]{6})\b[^\n]*(?:\n[^\n]*){0,3}?\n\s*STK\s*-\s*(?P<qty>"+A+r")",re.I)
+FUSION_TRADE_DATE=re.compile(r"Geschtag\s*:\s*("+D+r")",re.I)
+FUSION_VALUTA=re.compile(r"Valuta\s*:?\s*("+D+r")",re.I)
+FUSION_PRICE=re.compile(r"Kurs\s+pro\s+St(?:ü|ue)cke?\s*(?P<cur1>[A-Z]{3})\s*(?P<a>"+A+r")(?P<cur2>)",re.I)
 BANK_REFERENCE=re.compile(r"\bReferenz(?!\s+(?:der|zur)\s+ursprünglichen)(?:\s*[- ]?\s*(?:Nr\.?|nummer))?\s*:?\s*([A-Z0-9][A-Z0-9\s]*?)(?=\s*(?:Referenz|Depotnummer|Depotnr|Kundennummer|comdirect)|[^A-Z0-9\s]|\n\s*\n|$)",re.I)
 LIQUIDATION_ADJUSTMENT=re.compile(r"\bNachbesserung[ \t]+(?:Liquizlg\b\.?|Liquidationszahlung\b)(?:[ \t]+(ETF[0-9]{3})\b)?",re.I)
 SETTLEMENT_DATE=re.compile(r"\b("+D+r")\b")
@@ -923,13 +928,19 @@ class ComdirectPlugin:
   return self.transaction(doc,d,evidence,ev,fv,depots,depot_id,isin,eid,security_name,column_wkn,column_isin,identity)
  def transaction(self,doc,d,evidence,ev,fv,depots,depot_id,isin,eid,security_name=None,column_wkn=None,column_isin=None,identity=None):
   text=doc.text; h=d.handler_id; kind="BUY" if h=="wertpapierkauf" else "SELL" if h=="wertpapierverkauf" else "REDEMPTION" if h=="einloesung" else "DIVIDEND"
+  # P7 (0.66.0): Barabgeltung der Bruchteile nach Fondsfusion. Ausgebucht wird der alte Fonds unter „unter Ausbuchung
+  # von:“ (Name, „Wertpapier-Kenn-Nr.“, „STK -n“); der Kopf nennt den neuen Fonds. Steuern kommen per Steuermitteilung.
+  fraction=FUSION_FRACTION.search(text) if h=="wertpapierverkauf" else None
+  if fraction:
+   security_name=fraction.group("name").strip(); column_wkn=fraction.group("wkn").upper(); isin=None
+   identity=_SecurityIdentity(security_name,column_wkn,None,"PARTIAL",IDENTITY_REASON.get("PARTIAL",""),(security_name,),security_name)
   reversal=DIVIDEND_REVERSAL.search(text) if kind=="DIVIDEND" else None
   if reversal:
    kind="REVERSAL"
   # Werte aus der "Steuerlichen Behandlung" sind nur Ersatz, wenn die Abrechnung selbst keinen Wert liefert.
   tax_section=re.search(r"Steuerliche\s*Behandlung",text); head=text[:tax_section.start()] if tax_section else text
-  quantity_match=NENNWERT_QTY.search(head) or QTY.search(head) or QTY.search(text)
-  qty=dec(quantity_match.group(1)) if quantity_match and dec(quantity_match.group(1))>0 else None
+  quantity_match=fraction if fraction else NENNWERT_QTY.search(head) or QTY.search(head) or QTY.search(text)
+  qty=dec(fraction.group("qty")) if fraction else dec(quantity_match.group(1)) if quantity_match and dec(quantity_match.group(1))>0 else None
   line_match=TRADE_LINE.search(text)
   exec_match=TRADE_EXECUTION.search(head)
   cipher=None if exec_match else _cipher_trade(head,text[len(head):])
@@ -940,7 +951,7 @@ class ComdirectPlugin:
   if quantity_match is None and qty is None and exec_match is not None and exec_match.group("qty"):
    candidate=dec(exec_match.group("qty"))
    if candidate>0: qty=candidate
-  settlement=SETTLE.search(text,reversal.end() if reversal else 0); valuta=VALUTA.search(text)
+  settlement=SETTLE.search(text,reversal.end() if reversal else 0); valuta=(FUSION_VALUTA if fraction else VALUTA).search(text)
   column_date=_settlement_column_date(text) if valuta is None else None
   if reversal and settlement and (settlement.group("dir") or "").lower()!="lasten":
    settlement=None
@@ -1025,7 +1036,7 @@ class ComdirectPlugin:
   taxes=(TaxEvent(stable_id("tax",event_id),event_id,"REVERSAL_CORRECTION" if reversal else "WITHHOLDING",comps,evidence_ids=(event_ev,),depot_id=depot_id,isin=isin,bank_id="comdirect",account_id=account_id),) if comps else ()
   trades=()
   if not adjustment and kind in {"BUY","SELL","REDEMPTION"}:
-   pm=PRICE.search(head); mm=MARKET_VALUE.search(head); gm=GROSS.search(head); fx=FX.search(head); nm=NAME.search(text); tm=TRADE_DATE.search(text); xm=EXECUTION_DATE.search(text); dm=TRADE_DAY.search(text)
+   pm=(FUSION_PRICE if fraction else PRICE).search(head); mm=MARKET_VALUE.search(head); gm=GROSS.search(head); fx=FX.search(head); nm=NAME.search(text); tm=(FUSION_TRADE_DATE if fraction else TRADE_DATE).search(text); xm=EXECUTION_DATE.search(text); dm=TRADE_DAY.search(text)
    name_value=nm.group(1).strip() if nm else None
    if name_value and not re.sub(r"[/\s]|WPKNR|WKN|ISIN","",name_value,flags=re.I): name_value=None
    if not name_value: name_value=security_name
