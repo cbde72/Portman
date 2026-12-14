@@ -952,3 +952,18 @@ def test_tax_certificate_word_layout_with_unknown_or_repeated_rows_yields_only_a
     assert result.annual_tax_statements == ()
     assert [issue.code for issue in result.issues] == ["FNZ_STEUERBESCHEINIGUNG_TEXTLAGE"]
     assert not [issue for issue in validate_parsed_document(result) if issue.severity.value == "ERROR"]
+
+
+def test_dividend_keeps_gross_income_from_security_row_as_tax_detail():
+    """0.67.1: Die Wertpapierzeile einer FNZ-Ausschüttung nennt den Bruttoertrag; er bleibt als eigenes Steuerdetail
+    GROSS_INCOME (mit Währung) erhalten, ohne Steuerkomponenten und ohne die Geldbewegung zu ändern."""
+    plugin = FnzFinvestoPlugin(); source = document("turnover.txt")
+    result = plugin.parse(source, plugin.detect(source)[0])
+    dividend = next(event for event in result.events if event.kind == "DIVIDEND")
+    gross = [tax for tax in dividend.tax_events if tax.kind == "GROSS_INCOME"]
+    assert len(gross) == 1
+    assert gross[0].components == ()
+    assert gross[0].gross_income == Decimal("10.00")
+    assert gross[0].currency == "USD"
+    assert dividend.cash_movements[0].amount == 10
+    assert not [issue for issue in validate_parsed_document(result) if getattr(issue, "severity", "") == "ERROR"]

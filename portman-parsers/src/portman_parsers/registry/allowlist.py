@@ -128,7 +128,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         # D5: Depot-Tagesauszug mit Ertragsausschüttung / Kauf aus Ertrag (Einzelabrechnung je Unterdepot).
         HandlerMetadata("ertragsabrechnung", "Deka Ertragsabrechnung (Depot-Tagesauszug)", True),
     )),
-    PluginMetadata("fnz.finvesto", "FNZ / Finvesto", "2.8", (
+    PluginMetadata("fnz.finvesto", "FNZ / Finvesto", "2.9", (
         HandlerMetadata("depotinformationen", "FNZ Ausführliche Depotinformationen", True, "PARTIAL"),
         HandlerMetadata("fondsmitteilung", "FNZ Fondsmitteilung", True),
         HandlerMetadata("kundeninformation", "FNZ Kundeninformation", True),

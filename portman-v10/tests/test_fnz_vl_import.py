@@ -348,7 +348,10 @@ class FnzVlImportTests(unittest.TestCase):
         # Wiederangelegte Stücke: Tranche zum Wiederanlagebetrag in Belegwährung (Kurswert = Zahlungsbetrag, kein Entgelt);
         # der Betrag ist kein Ertragsbestandteil, nur der gedruckte Zahlungsbetrag (Anzeige „laut Beleg“, 8.12.2026).
         self.assertEqual(self._lots(), [(self.depot.account_id, "0.004193", "2025-12-23", "1.73", "USD", "0", "USD")])
-        self.assertEqual(self._components(), [("trade_value", "settlement_amount", "1.73")])
+        # Parser 0.67.1: Der Bruttoertrag der Wertpapierzeile kommt als Steuerdetail „gross_income“ hinzu (Ertrag brutto,
+        # Ausschüttung für die Vorabpauschale); unbekannte Detailfelder bleiben leer, nie 0.
+        self.assertEqual([row for row in self._components() if row[2] is not None],
+                         [("other", "gross_income", "1.73"), ("trade_value", "settlement_amount", "1.73")])
 
     def test_reinvestment_without_printed_rate_takes_ecb_reference_rate_of_course_date(self, _link):
         # Nutzerentscheidung 7. Dezember 2026: Kursdatum der Wiederanlage 22.12.2025, EZB 1,0816 USD je EUR.
@@ -361,7 +364,10 @@ class FnzVlImportTests(unittest.TestCase):
         self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "fnz-wiederanlage-ezb"))
         # 1,73 USD ÷ 1,0816 = 1,5995… → 1,60 EUR.
         self.assertEqual(self._lots(), [(self.depot.account_id, "0.004193", "2025-12-23", "1.6", "EUR", "0", "EUR")])
-        self.assertEqual(self._components(), [("trade_value", "settlement_amount", "1.73")])
+        # Parser 0.67.1: Der Bruttoertrag der Wertpapierzeile kommt als Steuerdetail „gross_income“ hinzu (Ertrag brutto,
+        # Ausschüttung für die Vorabpauschale); unbekannte Detailfelder bleiben leer, nie 0.
+        self.assertEqual([row for row in self._components() if row[2] is not None],
+                         [("other", "gross_income", "1.73"), ("trade_value", "settlement_amount", "1.73")])
 
     def test_reinvestment_with_printed_distribution_rate_gets_eur_lot(self, _link):
         job, preview, review = self._preview("wiederanlage-steuer.pdf", REINVESTED_TAXED)

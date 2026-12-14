@@ -3,7 +3,7 @@
 ## 0.68.0 (14. Dezember 2026) – Miles & More Kreditkarten-Umsatzabrechnung
 
 Neues Plugin `miles-and-more.kreditkarte` (Gruppe „Miles & More“, Plugin 1.0, Handler `umsatzabrechnung`, IMPLEMENTED;
-116 Handler, 96 IMPLEMENTED; API/Schema unverändert). Baut auf 0.67.0 (Bank of Scotland/pbb) auf.
+116 Handler, 96 IMPLEMENTED; API/Schema unverändert). Baut auf 0.67.1 (FNZ-Bruttoertrag) und 0.67.0 (Bank of Scotland/pbb) auf.
 
 - Erkennung: „Miles & More … Credit Card (Kreditkarte)“, Titel „Umsatzabrechnung“ und Kopfzeile „Abrechnungsdatum …
   Kreditkartennummer Seite“.
