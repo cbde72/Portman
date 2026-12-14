@@ -5,6 +5,13 @@ contains immutable DTOs, deterministic plugin selection, evidence tracking and
 bank-independent financial validation. It has no dependency on Portman V09,
 PDF Lab, GUI frameworks or persistence code.
 
+## Version 0.67.0
+
+Neues Plugin `miles-and-more.kreditkarte`: monatliche Umsatzabrechnung der Miles & More Credit Card. Liefert das
+Kartenkonto (`CREDIT_CARD`, nur maskierte Kartennummer), Umsätze als tatsächliche Geldbewegungen mit Buchungsdatum,
+EUR-Betrag, Fremdwährungsbetrag und Kurs, Auslandseinsatzentgelt als Teil des Fremdwährungsumsatzes, Saldoübertrag,
+Saldo und Abrechnungsbetrag (Einzug vom Referenzkonto bzw. Guthabenvortrag). 116 Handler, 95 `IMPLEMENTED`.
+
 ## Version 0.63.0
 
 Neue comdirect-Zuordnungen für Hauptversammlungseinladungen und Jahressteuerbescheinigungen.

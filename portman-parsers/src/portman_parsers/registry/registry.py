@@ -139,7 +139,7 @@ def metadata_registry() -> PluginRegistry:
 
 
 def default_registry() -> PluginRegistry:
-    from portman_parsers.plugins import BaaderPlugin, BankOfScotlandPlugin, ChasePlugin, ComdirectPlugin, ComdirectFinanzreportPlugin, ComdirectPPPlugin, FnzFinvestoPlugin, DekaQuartalsberichtPlugin, IngPlugin, PbbDirektPlugin, RenaultPlugin
+    from portman_parsers.plugins import BaaderPlugin, BankOfScotlandPlugin, ChasePlugin, ComdirectPlugin, ComdirectFinanzreportPlugin, ComdirectPPPlugin, FnzFinvestoPlugin, DekaQuartalsberichtPlugin, IngPlugin, MilesAndMorePlugin, PbbDirektPlugin, RenaultPlugin
     registry = PluginRegistry()
     for metadata in APPROVED_PLUGINS:
         if metadata.plugin_id == "baader.pdf":
@@ -148,6 +148,8 @@ def default_registry() -> PluginRegistry:
             plugin = BankOfScotlandPlugin()
         elif metadata.plugin_id == "chase.kontoauszug":
             plugin = ChasePlugin()
+        elif metadata.plugin_id == "miles-and-more.kreditkarte":
+            plugin = MilesAndMorePlugin()
         elif metadata.plugin_id == "renault.kontoauszug":
             plugin = RenaultPlugin()
         elif metadata.plugin_id == "user.pbb-direkt":
