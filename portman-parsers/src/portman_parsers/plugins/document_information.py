@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 import re
 
-from portman_parsers.api import Detection, Evidence, FieldValue, FinancialEvent, Issue, IssueSeverity, ParsedDocument
+from portman_parsers.api import Detection, Evidence, FieldValue, FinancialEvent, Issue, IssueSeverity, MissingValue, ParsedDocument
 from portman_parsers.utilities import stable_id
 
 DATE = r"\d{2}\.\d{2}\.\d{4}"
@@ -35,7 +35,7 @@ RULES = {
          r"\bDatum\s*:?\s*(?P<date>"+DATE+r")"),
         ("order_loeschung_information", r"Ihre\s+Order\s+vom\s+"+DATE+r"\s+wurde\s+(?:im\s+Ordersystem|auftragsgem..)\s+gel.scht", "document_date",
          r"\bDatum\s*:?\s*(?P<date>"+DATE+r")"),
-        ("verlustverrechnung_zusatzbeleg", r"Verlustverrechnung\s*/\s*nachtr.gliche\s+Verlustverrechnung\s+Zusatzbeleg", "report_date",
+        ("verlustverrechnung_zusatzbeleg", r"Verlustverrechnung\s*/\s*(?:nachtr.gliche\s+Verlustverrechnung|Steuerverprobung)\s+Zusatzbeleg", "report_date",
          r"Verlustverrechnung\s+vom:\s*(?P<date>"+DATE+r")"),
         ("hauptversammlungsmitteilung", r"Besondere\s+Umst.nde\s+zur\s+Hauptversammlung|Sie\s+k.nnen\s+an\s+der\s+Hauptversammlung\s+teilnehmen", "event_date",
          r"Tag\s+der\s+Hauptversammlung:\s*(?P<date>"+DATE+r")"),
@@ -46,7 +46,7 @@ RULES = {
         ("agb_information",r".nderung\s+der\s+Sonderkonditionen\s+zum\s+Preis-\s*und\s+Leistungsverzeichnis","document_date",BAADER_DATE),
         ("kapitalmassnahme_information",r"Informationen\s+zum\s+Umtausch|(?m:^\s*Kundenmitteilung\s*$)","document_date",BAADER_DATE),
         ("servicebestaetigung",r"Hinterlegung\s+Ihres\s+W8-BEN\s+Formulars|Freischaltung\s+f.r\s+den\s+Handel\s+von\s+Kryptowerten","document_date",BAADER_DATE),
-        ("wertpapier_avis", r"(?m)^\s*(?:Übernahme-/Abfindungsangebot|Übernahmeangebot(?:\s*-\s*Änderung\s+Angebotspreis)?|Fristverlängerung)\s*$", "document_date",
+        ("wertpapier_avis", r"(?m)^\s*(?:Übernahme-/Abfindungsangebot|Übernahmeangebot(?:\s*-\s*Änderung\s+Angebotspreis)?|Fristverlängerung|Verlängerung\s+der\s+Angebotsfrist\s+zum\s+Übernahmeangebot)\s*$", "document_date",
          r"(?m)^[^\n]*?(?P<date>"+DATE+r")[ \t]*$"),
         ("rechnungsabschluss_information", r"Rechnungsabschluss:\s*[A-Z]{3}\b", "report_date",
          r"f.r\s+den\s+Zeitraum\s+(?P<start>"+DATE+r")\s+bis\s+(?P<date>"+DATE+r")"),
@@ -83,6 +83,12 @@ RULES = {
     "user.pbb-direkt": (
         ("festgeldbestaetigung_information",r"Best.tigung\s+.ber\s+die\s+Anlage\s+eines\s+Festgeldes","document_date",r"Garching,\s*(?P<date>"+DATE+r")"),
     ),
+}
+# Steuerbescheinigungen mit Jahressummen in Zeilenlage: Bankkennung und belegte Kundennummer (Bescheinigung gilt für alle
+# Konten des Kunden, keine Depot-/Kontonummer gedruckt).
+CERTIFICATE_BANKS = {
+    ("renault.kontoauszug", "steuerbescheinigung"): ("renault", r"Kundennummer:\s*(\d{5,})\b"),
+    ("user.bank-of-scotland-kontoauszug", "steuerbescheinigung_information"): ("bank_of_scotland", r"Kunden?nummer:?\s*(\d{5,})\b"),
 }
 BANKS = {"fnz.finvesto": r"FNZ\s*Bank|European\s*Bank\s*for\s*Financial\s*Services|\bebase\b",
          "user.ing-wertpapiere": r"ING-DiBa|ing\.de", "baader.pdf": r"Baader\s+Bank",
@@ -123,6 +129,8 @@ def parse_information(document, detection, metadata):
 
     def record(field, page, excerpt):
         identity = stable_id("evidence", document.document_id, page.number, field, excerpt)
+        if any(item.evidence_id == identity for item in evidence):
+            return identity
         evidence.append(Evidence(identity, document.document_id, page.number, field, excerpt, f"page:{page.number}",
                                  document.source_hash, metadata.plugin_id, detection.handler_id, metadata.version))
         return identity
@@ -185,10 +193,26 @@ def parse_information(document, detection, metadata):
         elif len(years) > 1:
             issues.append(Issue(stable_id("issue",document.document_id,"tax-year"),"INFORMATION_TAX_YEAR_UNCLEAR",
                                 IssueSeverity.WARNING,"Mehrere Kalenderjahre; Steuerjahr bitte prüfen.",title_id))
+    annual = ()
+    if (metadata.plugin_id, detection.handler_id) in CERTIFICATE_BANKS:
+        # Renault ab 2020 / Bank of Scotland: Jahressummen nur aus eindeutiger Zeilenlage (Spaltenlage → keine Werte).
+        from .tax_certificate_lines import certificate_statement
+        bank_id, number_pattern = CERTIFICATE_BANKS[(metadata.plugin_id, detection.handler_id)]
+        numbers = {match.group(1) for match in re.finditer(number_pattern, page.text)}
+        customer = MissingValue.UNKNOWN
+        if len(numbers) == 1:
+            customer = next(iter(numbers))
+            record("customer_number", page, re.search(number_pattern, page.text).group(0))
+        statement = certificate_statement(document, page, bank_id, customer, record)
+        annual = (statement,) if statement else ()
+        if not annual:
+            issues.append(Issue(stable_id("issue", document.document_id, "certificate-layout"), "TAX_CERTIFICATE_LAYOUT_UNSUPPORTED",
+                                IssueSeverity.WARNING, "Steuerbescheinigung zugeordnet; Beträge stehen nicht eindeutig bei ihren "
+                                "Bezeichnungen (z. B. Spaltenlage), keine Jahressummen übernommen.", title_id))
     handler = next(item for item in metadata.handlers if item.handler_id == detection.handler_id)
-    if handler.readiness == "PARTIAL":
+    if handler.readiness == "PARTIAL" and not annual:
         issues.append(Issue(stable_id("issue", document.document_id, "information-only"), "INFORMATION_VALUES_NOT_PARSED",
                             IssueSeverity.WARNING, "Informationsbeleg zugeordnet; Beträge, Jahressummen und Buchungswirkung werden noch nicht ausgewertet.", title_id))
     return ParsedDocument(stable_id("result", document.document_id, metadata.version), document.document_id,
                           metadata.plugin_id, metadata.version, detection.handler_id, attributes=attributes,
-                          events=events, evidence=tuple(evidence), issues=tuple(issues))
+                          events=events, evidence=tuple(evidence), issues=tuple(issues), annual_tax_statements=annual)

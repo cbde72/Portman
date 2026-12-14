@@ -71,7 +71,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("wertpapierverkauf", "PP comdirect Wertpapierverkauf", True),
         HandlerMetadata("finanzreport", "PP comdirect Finanzreport", True),
     )),
-    PluginMetadata("baader.pdf", "Baader", "2.5", (
+    PluginMetadata("baader.pdf", "Baader", "2.6", (
         HandlerMetadata("zinsinformation", "Baader Zinsinformation", True),
         HandlerMetadata("hauptversammlung", "Baader Hauptversammlung", True),
         HandlerMetadata("agb_information", "Baader Geschäftsbedingungen", True),
@@ -97,7 +97,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
             ("steuerbescheinigung", "Baader Jahressteuerbescheinigung"),
         )
     )),
-    PluginMetadata("user.ing-wertpapiere", "ING", "2.3", (
+    PluginMetadata("user.ing-wertpapiere", "ING", "2.4", (
         HandlerMetadata("orderbestaetigung_information", "ING Orderbestätigung", True),
         HandlerMetadata("kapitalmassnahme_information", "ING Kapitalmaßnahmeninformation", True),
         HandlerMetadata("kundeninformation", "ING Kundeninformation", True),
@@ -142,11 +142,11 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("vorabpauschale", "FNZ Vorabpauschale je Depotposition", True),
         HandlerMetadata("steuerbescheinigung", "FNZ Jahressteuerbescheinigung", True),
     )),
-    PluginMetadata("renault.kontoauszug", "Renault", "2.2", (
+    PluginMetadata("renault.kontoauszug", "Renault", "2.3", (
         HandlerMetadata("umsatzuebersicht", "Renault Umsatzübersicht", True, "PARTIAL"),
         HandlerMetadata("kontoauszug", "Renault Kontoauszug", True),
         HandlerMetadata("zinsmitteilung", "Renault Zinsmitteilung", True),
-        HandlerMetadata("steuerbescheinigung", "Renault Jahressteuerbescheinigung", True, "PARTIAL"),
+        HandlerMetadata("steuerbescheinigung", "Renault Jahressteuerbescheinigung", True),
     ) + _handlers(
         ("freistellungsauftrag", "Renault Freistellungsauftrag"),
         ("archiv", "Renault Archivdokument"),
@@ -154,12 +154,12 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
     PluginMetadata("chase.kontoauszug", "Chase", "1.0", (
         HandlerMetadata("kontoauszug", "Chase Kontoauszug", True),
     )),
-    PluginMetadata("user.bank-of-scotland-kontoauszug", "Bank of Scotland", "1.0", (
+    PluginMetadata("user.bank-of-scotland-kontoauszug", "Bank of Scotland", "1.1", (
         HandlerMetadata("festgeldanlage_information", "Bank of Scotland Festgeldanlage", True, "PARTIAL"),
         HandlerMetadata("festgeldschliessung_information", "Bank of Scotland Festgeldschließung", True, "PARTIAL"),
         HandlerMetadata("zinsinformation", "Bank of Scotland Zinsinformation", True),
         HandlerMetadata("bereitstellungsmitteilung", "Bank of Scotland Bereitstellungsmitteilung", True),
-        HandlerMetadata("steuerbescheinigung_information", "Bank of Scotland Steuerbescheinigung", True, "PARTIAL"),
+        HandlerMetadata("steuerbescheinigung_information", "Bank of Scotland Steuerbescheinigung", True),
         HandlerMetadata("einlagensicherung_information", "Bank of Scotland Einlagensicherungsinformation", True),
         HandlerMetadata("kundeninformation", "Bank of Scotland Kundeninformation", True),
         HandlerMetadata("kontoauszug", "Bank of Scotland Kontoauszug", True),

@@ -38,7 +38,13 @@ Bestandswerte/Snapshots, ausdrücklich keine Ableitung des Stichtags aus einzeln
 Kursdaten. Plugin FNZ 2.8, 89 Handler (75 IMPLEMENTED, zehn PARTIAL, vier METADATA_ONLY).
 ING-Order-Löschungsmitteilung am erneut genannten Original unverändert als 2025 erkannt.
 
-Aktuelle Ergänzung: Renault-Steuerbescheinigung mit getrenntem Dokumentdatum/Steuerjahr
+Ergänzung 0.64.0 (14.12.2026): Renault-Steuerbescheinigung (ab Kalenderjahr 2020) und
+Bank-of-Scotland-Steuerbescheinigung sind IMPLEMENTED und liefern Jahressummen laut Bank aus eindeutiger
+Zeilenlage; Spaltenlage (Renault bis 2019) ohne Werte mit Hinweis `TAX_CERTIFICATE_LAYOUT_UNSUPPORTED`.
+Zusätzliche Titelvarianten: ING „Verlustverrechnung / Steuerverprobung“, Baader „Verlängerung der
+Angebotsfrist zum Übernahmeangebot“. Die Tabelle unten ist ein älterer Stand.
+
+Frühere Ergänzung: Renault-Steuerbescheinigung mit getrenntem Dokumentdatum/Steuerjahr
 (PARTIAL, keine Beträge), ING-Bargeld-Aktivierung und Order-Löschungsmitteilung als
 reine Information, ING-Entgeltaufstellung (PARTIAL), Deka-Vertragsbedingungen sowie
 belegtes Kopfdatum beim pbb-Einlagensicherungsanschreiben. Kein erfundenes Jahr bei
