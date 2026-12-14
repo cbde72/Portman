@@ -88,3 +88,11 @@
 - Branch/Commit und Datenbankprofil in der Testoberfläche sichtbar machen.
 - Pro Änderung eine knappe Prüfanleitung: Was, wo, erwartetes Ergebnis, geprüfter Commit, bekannte Grenzen.
 - In docs/TASKS.md Implementierung, automatische Prüfung und Nutzerprüfung getrennt dokumentieren; Nutzerprüfung nur nach tatsächlicher Rückmeldung als bestanden markieren.
+
+## Offene Punkte pflegen (docs/Offene-Punkte.html)
+- Die Seite ist die Checkliste des Nutzers: was er tun, entscheiden oder im Browser prüfen muss, offene unabhängige Prüfungen und offene Kernpunkte. Maßgeblich bleibt TASKS.md; keine Details doppeln, nur kurz und mit Verweis.
+- Zu Beginn jeder Aufgabe, die Punkte der Seite berührt, und vor jedem Abschluss: Haken des Nutzers auswerten. Quelle ist `data/doku-haken.json` im V10-Paket des Haupt-Checkouts (nicht versioniert; Schlüssel = Dokumentname, darin Kennung → `erledigt_am`), im Browser sichtbar unter `/docs/Offene-Punkte.html/haken`.
+- Ausgewertete Haken fest übernehmen: Zeile auf `class="done"`, Kästchen `checked`, Datum in `<td class="date erledigt">` (TT.MM.JJJJ). Nutzerprüfungen erst damit bzw. mit Rückmeldung in TASKS.md als bestanden markieren. Danach die übernommenen Kennungen aus der JSON-Datei entfernen. Erledigte Punkte nach 14 Tagen streichen.
+- Bei jeder Änderung, die einen Nutzerschritt, eine Entscheidung, eine Nutzerprüfung oder eine offene unabhängige Prüfung erzeugt oder erledigt, die Seite im selben PR nachführen; Stand-Datum oben aktualisieren.
+- Zeilenformat: `<tr data-punkt="kennung">` mit Kästchen `<input type="checkbox" disabled>`, `<strong>Titel</strong>`, Was tun, `<td class="date">seit</td>`, `<td class="date erledigt">–</td>`. Kennung klein, `a-z0-9-`, eindeutig und dauerhaft (nie umbenennen; neue Punkte neue Kennung). Deine Schritte in Ausführungsreihenfolge.
+- Keine echten Beträge, Namen, Konto-, Karten- oder Kundennummern; nur Platzhalter.

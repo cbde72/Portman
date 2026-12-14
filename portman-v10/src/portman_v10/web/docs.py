@@ -168,3 +168,82 @@ def render_markdown(text: str, doc_url) -> Markup:
         index += 1
     flush()
     return Markup("\n".join(html))
+
+
+# Abhakbare Checklisten (Nutzerauftrag 14. Dezember 2026): Ein HTML-Dokument markiert abhakbare Punkte als
+# <tr data-punkt="kennung">…</tr>. Die Haken des Nutzers liegen außerhalb des Repos in einer JSON-Datei
+# (data/doku-haken.json, gitignoriert) und werden beim Ausliefern in die Zeilen eingesetzt; Agenten lesen sie
+# dort aus und übernehmen sie mit Datum dauerhaft in das Dokument (AGENTS.md, „Offene Punkte pflegen“).
+_ROW = re.compile(r'<tr data-punkt="([a-z0-9][a-z0-9-]{0,63})"([^>]*)>(.*?)</tr>', re.S)
+_HEADING = re.compile(r"<h2[^>]*>(.*?)</h2>", re.S)
+
+
+def _plain(fragment: str) -> str:
+    from html import unescape
+    return re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", fragment))).strip()
+
+
+def checklist_items(text: str) -> list[dict]:
+    """Abhakbare Punkte eines HTML-Dokuments in Dokumentreihenfolge: Kennung, Abschnitt, Titel, seit, im Dokument erledigt."""
+    headings = [(match.start(), _plain(match.group(1))) for match in _HEADING.finditer(text)]
+    items = []
+    for match in _ROW.finditer(text):
+        section = next((title for start, title in reversed(headings) if start < match.start()), "")
+        cells = re.findall(r"<td[^>]*>(.*?)</td>", match.group(3), re.S)
+        title = re.search(r"<strong>(.*?)</strong>", match.group(3), re.S)
+        dates = re.findall(r'<td class="date[^"]*">(.*?)</td>', match.group(3), re.S)
+        items.append({"id": match.group(1), "section": section,
+                      "title": _plain(title.group(1)) if title else _plain(cells[1] if len(cells) > 1 else ""),
+                      "text": _plain(cells[2]) if len(cells) > 2 else "",
+                      "since": _plain(dates[0]) if dates else "",
+                      "done_in_document": 'class="done"' in match.group(2)})
+    return items
+
+
+def load_ticks(path: Path, name: str) -> dict[str, str]:
+    """Gespeicherte Haken eines Dokuments: Kennung → Datum (ISO). Fehlende oder kaputte Datei = keine Haken."""
+    import json
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    entries = data.get(name, {}) if isinstance(data, dict) else {}
+    return {key: str(value.get("erledigt_am", "")) for key, value in entries.items()
+            if isinstance(value, dict) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(value.get("erledigt_am", "")))}
+
+
+def save_ticks(path: Path, name: str, checked: set[str], valid_ids: set[str], today: str) -> dict[str, str]:
+    """Setzt die Haken eines Dokuments: neu gesetzte erhalten das heutige Datum, bestehende behalten ihres,
+    entfernte werden gelöscht. Unbekannte Kennungen werden ignoriert; andere Dokumente bleiben unverändert."""
+    import json
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data = data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        data = {}
+    before = load_ticks(path, name)
+    ticks = {key: before.get(key, today) for key in sorted(checked & valid_ids)}
+    data[name] = {key: {"erledigt_am": value} for key, value in ticks.items()}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(path)
+    return ticks
+
+
+def german_date(iso: str) -> str:
+    return f"{iso[8:10]}.{iso[5:7]}.{iso[0:4]}" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", iso) else iso
+
+
+def apply_ticks(text: str, ticks: dict[str, str]) -> str:
+    """Setzt gespeicherte Haken in die Zeilen ein (Kästchen, „erledigt am“ mit „(Haken)“-Vermerk). Zeilen, die im
+    Dokument selbst schon erledigt sind, bleiben unverändert."""
+    def row(match: re.Match) -> str:
+        key, attributes, inner = match.groups()
+        if key not in ticks or 'class="done"' in attributes:
+            return match.group(0)
+        inner = inner.replace('type="checkbox"', 'type="checkbox" checked', 1)
+        inner = re.sub(r'(<td class="date erledigt">)(.*?)(</td>)',
+                       lambda cell: f"{cell.group(1)}{german_date(ticks[key])} (Haken){cell.group(3)}", inner, count=1, flags=re.S)
+        return f'<tr data-punkt="{key}"{attributes} class="done">{inner}</tr>'
+    return _ROW.sub(row, text)
