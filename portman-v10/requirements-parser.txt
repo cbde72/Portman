@@ -1,2 +1,2 @@
-# Parserstand 0.64.0 (Steuerbelege B/I/F/D, Jahressteuerbescheinigungen inkl. Renault ab 2020 und Bank of Scotland, comdirect-Steuerübersicht inkl. Spalten-/Wechsellage, Deka D4–D7, Baader-Vorgangs-Nr., FNZ-Steuerbescheinigung in Wortlage, Schema 1.29.0).
-portman-parsers @ git+https://github.com/cbde72/Portman.git@b72eaaa5ffe77f7abcf37e22e94bf3e8dfffe8b9#subdirectory=portman-parsers
+# Parserstand 0.65.0 (Renault-Steuerzeilen mit großgeschriebener Steuerart, Steuerbelege B/I/F/D, Jahressteuerbescheinigungen inkl. Renault ab 2020 und Bank of Scotland, comdirect-Steuerübersicht inkl. Spalten-/Wechsellage, Deka D4–D7, Baader-Vorgangs-Nr., FNZ-Steuerbescheinigung in Wortlage, Schema 1.29.0).
+portman-parsers @ git+https://github.com/cbde72/Portman.git@c8734bed6970f2683bd8dc01370f7ab720e91521#subdirectory=portman-parsers

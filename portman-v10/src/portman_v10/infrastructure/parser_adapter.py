@@ -9,7 +9,7 @@ import json
 import re
 from typing import Any
 
-from portman_parsers.api import API_VERSION, SCHEMA_VERSION, MissingValue
+from portman_parsers.api import API_VERSION, SCHEMA_VERSION, CashMovementType, MissingValue
 from portman_parsers.extraction import CsvExtractionError, DamagedPdfError, PasswordProtectedPdfError, extract_csv, extract_pdf
 from portman_parsers.registry import AmbiguousDetectionError, default_registry
 from portman_parsers.validation import validate_parsed_document
@@ -104,6 +104,11 @@ V10_STATEMENT_AS_CASH_HANDLERS = frozenset({
     ("user.pbb-direkt", "kontoauszug"), ("fnz.finvesto", "kontoauszug"), ("renault.kontoauszug", "kontoauszug"),
     ("chase.kontoauszug", "kontoauszug"),  # 4.76
 })
+# Bankdokumente-Ordnerprüfung P11 (14.12.2026): Renault bucht KapESt/Soli/KiSt im Rechnungsabschluss als eigene Auszugszeilen.
+# Sie bleiben Geldbuchungen; die Steuerart wird als erläuternde Steuerkomponente (Betrag = Belastung, Erstattung negativ)
+# übernommen, damit Steuerübersicht und Abgleich mit der Jahresbescheinigung sie kennen. Die Geldbewegung bleibt die einzige
+# Bestandsänderung (keine Doppelzählung).
+V10_STATEMENT_TAX_LINE_HANDLERS = frozenset({("renault.kontoauszug", "kontoauszug")})
 V10_BOOKING_HANDLER_KINDS = {
     ("user.comdirect-ertraege", "wertpapierkauf"): frozenset({"BUY"}),
     ("user.comdirect-ertraege", "wertpapierverkauf"): frozenset({"SELL"}),
@@ -533,7 +538,7 @@ class PortmanParserAdapter:
         elif deka_report:
             result, deka_reinvestments = self._deka_v10_events(result)
         elif handler_key in V10_STATEMENT_AS_CASH_HANDLERS:
-            result = self._statement_cash_events(result)
+            result = self._statement_cash_events(result, keep_tax_lines=handler_key in V10_STATEMENT_TAX_LINE_HANDLERS)
         evidence_by_id = {item.evidence_id: item for item in result.evidence}
         known_event_ids = {event.event_id for event in result.events}
         document_issues = tuple(issue for issue in issues if issue.event_id is None or issue.event_id not in known_event_ids)
@@ -1418,12 +1423,13 @@ class PortmanParserAdapter:
                        disposition="unclassified", references=(*item.references, *references))
 
     @staticmethod
-    def _statement_cash_events(result):
+    def _statement_cash_events(result, keep_tax_lines=False):
         """Auszugszeilen als Geldbuchung (4.66 Entscheidung c: Renault; 3. Dezember 2026 ebenso pbb und finvesto).
 
         Zinsgutschrift, Steuerbelastung und Überweisung werden als CASH_BOOKING übergeben, damit Kein-Treffer-,
         Dubletten- und Neuanlageprüfung der Kontoauszüge greifen. Die Art bleibt nur als Vorgangstext im
         Verwendungszweck erhalten; Steuer- und Entgeltdetails werden nicht übernommen (die Geldbewegung trägt sie).
+        Ausnahme ``keep_tax_lines`` (P11): reine Steuerzeilen behalten ihre Steuerkomponente (Erstattung: negativ bei den Vorschaukomponenten).
         """
         excerpt_by_id = {item.evidence_id: item.excerpt for item in result.evidence}
         events = []
@@ -1439,7 +1445,8 @@ class PortmanParserAdapter:
             # pbb (4.77): ein über Folgezeilen fortgesetzter Zweck beginnt bereits mit dem Vorgangstext der ersten Zeile.
             parts = (purpose,) if operation and isinstance(purpose, str) and purpose.startswith(operation) else (operation, purpose)
             text = " – ".join(part for part in dict.fromkeys(parts) if part) or MissingValue.UNKNOWN
-            events.append(replace(event, kind="CASH_BOOKING", tax_events=(), fee_events=(), purpose=text,
+            taxes = event.tax_events if keep_tax_lines and event.kind in {"TAX_DEBIT", "TAX_REFUND"} else ()
+            events.append(replace(event, kind="CASH_BOOKING", tax_events=taxes, fee_events=(), purpose=text,
                                   purpose_evidence_ids=tuple(dict.fromkeys((*event.evidence_ids[:1], *event.purpose_evidence_ids)))))
         return replace(result, events=tuple(events))
 
@@ -1877,8 +1884,12 @@ class PortmanParserAdapter:
             tax_as_of = tax_accrual_date if isinstance(tax_accrual_date, date) else None
             finanzreport_tax_values = (_comdirect_interest_tax_values(event, tax)
                                        if (detection.plugin_id, detection.handler_id) == ("comdirect.finanzreport", "finanzreport") else {})
+            # P11: Steuererstattung einer Renault-Auszugszeile mindert die einbehaltene Steuer (Parserbeträge sind ohne Vorzeichen).
+            refund = ((detection.plugin_id, detection.handler_id) in V10_STATEMENT_TAX_LINE_HANDLERS
+                      and any(_value(movement.movement_type) == CashMovementType.TAX_REFUND for movement in event.cash_movements))
             for component in tax.components:
-                components.append(PreviewComponent("tax", component.kind, _exact(component.amount), component.currency, "explanatory", False,
+                amount = -component.amount if refund and isinstance(component.amount, Decimal) else component.amount
+                components.append(PreviewComponent("tax", component.kind, _exact(amount), component.currency, "explanatory", False,
                                                    source_evidence_ids=tuple(component.evidence_ids)))
             # 4.47: anrechenbare ausländische Quellensteuer (Parser ab 0.26.0) als Steuerdetail, nie als Zahlung.
             # V10-216: Teilfreistellungssatz als Anteil (0.3 = 30 %) ohne Währung; nie summiert (_TAX_RATE_KINDS).
