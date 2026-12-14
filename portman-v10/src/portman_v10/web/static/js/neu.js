@@ -245,7 +245,8 @@
     for (const link of $$('.rail a.nav-item')) {
       const label = link.querySelector('.label').textContent;
       if (!label.toLocaleLowerCase('de').includes(query)) continue;
-      items.push({ label, kind: link.hasAttribute('data-classic') ? 'Seite (bisherige Oberfläche)' : 'Seite', run: () => { location.href = link.href; } });
+      items.push({ label, kind: link.target === '_blank' ? 'Bisherige Oberfläche (neuer Tab)' : 'Seite',
+                   run: () => { if (link.target === '_blank') window.open(link.href, '_blank', 'noopener'); else location.href = link.href; } });
     }
     paletteItems = items.slice(0, 14);
     paletteIndex = Math.min(paletteIndex, Math.max(paletteItems.length - 1, 0));

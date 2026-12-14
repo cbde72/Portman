@@ -54,6 +54,9 @@ pre { white-space: pre-wrap; background: var(--surface-2); border: 1px solid var
 .app-nav a { display: flex; align-items: center; padding: .28rem .55rem; border-radius: var(--radius); color: var(--text); text-decoration: none; font-weight: 500; }
 .app-nav a:hover { background: var(--surface-2); }
 .app-nav a[aria-current="page"] { background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
+/* Wechsel zur neuen Oberfläche (14. Dezember 2026): deutlich abgesetzt, öffnet einen neuen Tab. */
+.ui-switch { display: block; margin: 0 .2rem .6rem; padding: .35rem .55rem; border-radius: var(--radius); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; text-decoration: none; text-align: center; }
+.ui-switch:hover { background: var(--accent); color: var(--on-accent); }
 .sidebar-foot { margin-top: auto; display: flex; align-items: center; gap: .4rem; padding: .75rem .55rem 0; }
 .profile-chip { font-size: .72rem; padding: .1rem .5rem; border-radius: 999px; background: var(--warn-soft); color: var(--warn); font-weight: 600; white-space: nowrap; }
 @media (max-width: 46rem) {

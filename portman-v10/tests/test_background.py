@@ -375,6 +375,36 @@ class TrayTests(unittest.TestCase):
             logging.shutdown()
             logging.getLogger().handlers.clear()
 
+    def test_menu_offers_both_web_interfaces(self):
+        """Nutzerauftrag 14. Dezember 2026: „Web-GUI öffnen“ (bisherige Oberfläche) und „Web-GUI Neu“; Doppelklick = neu."""
+        import sys
+        import types
+        from unittest import mock
+        from portman_v10 import tray
+        captured = {}
+
+        class FakeIcon:
+            def __init__(self, name, image, title, menu):
+                captured["menu"] = menu
+
+            def run(self):
+                pass
+
+        fake = types.SimpleNamespace(MenuItem=lambda text, action, default=False: (text, action, default),
+                                     Menu=lambda *items: items, Icon=FakeIcon)
+        app = tray.PortmanTray.__new__(tray.PortmanTray)
+        app.url, app.classic_url, app._icon = "http://127.0.0.1:18769/neu/", "http://127.0.0.1:18769/", None
+        with mock.patch.dict(sys.modules, {"pystray": fake}), mock.patch.object(tray, "_icon_image", return_value=None), \
+                mock.patch.object(tray.PortmanTray, "shutdown"), mock.patch.object(tray.webbrowser, "open") as opened:
+            app.run_with_icon()
+            items = {text: (action, default) for text, action, default in captured["menu"]}
+            self.assertEqual(list(items)[:2], ["Web-GUI öffnen", "Web-GUI Neu"])
+            self.assertNotIn("Öffnen", items)
+            self.assertEqual([text for text, (_, default) in items.items() if default], ["Web-GUI Neu"])
+            items["Web-GUI öffnen"][0]()
+            items["Web-GUI Neu"][0]()
+        self.assertEqual([call.args[0] for call in opened.call_args_list], ["http://127.0.0.1:18769/", "http://127.0.0.1:18769/neu/"])
+
     def test_restart_releases_lock_then_spawns_new_process(self):
         from unittest import mock
         from portman_v10 import tray
@@ -415,6 +445,9 @@ class TrayTests(unittest.TestCase):
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=10) as response:
                     self.assertEqual(response.read(), b"ok")
+                for path in ("/", "/neu/"):  # Ziele der beiden Menüeinträge
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=30) as response:
+                        self.assertEqual(response.status, 200, path)
                 self.assertTrue(app.background.running)
                 self.assertIn("Portman V10 läuft", app.status())
             finally:

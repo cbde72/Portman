@@ -8,7 +8,7 @@ Ziel: Portman V10 läuft ohne Konsolenfenster im Hintergrund, die Weboberfläche
 
 | Baustein | Ort | Aufgabe |
 |---|---|---|
-| Tray-Startpunkt | `src/portman_v10/tray.py`, `start_v10_tray.ps1` | Kompositionswurzel: Store, Workflow, Web-App, Scheduler; waitress auf 127.0.0.1; Tray-Symbol mit „Öffnen“, „Status“, „Neu starten“, „Beenden“ |
+| Tray-Startpunkt | `src/portman_v10/tray.py`, `start_v10_tray.ps1` | Kompositionswurzel: Store, Workflow, Web-App, Scheduler; waitress auf 127.0.0.1; Tray-Symbol mit „Web-GUI öffnen“ (bisherige Oberfläche, `/`), „Web-GUI Neu“ (`/neu/`, Doppelklick), „Status“, „Neu starten“, „Beenden“ |
 | Einzelinstanz | `tray.py` | benannter Windows-Mutex je Profil; zweiter Start öffnet nur den Browser und endet |
 | Scheduler | `src/portman_v10/infrastructure/background.py` | ein Daemon-Thread, Läufe je Auftrag mit eigenem Intervall, Protokoll als JSON-Zeilen im Profil |
 | Anzeige | `/neu` (Hinweisleiste), `/neu/hintergrund` (Läufe) | nur über `BackgroundService` aus `application/contracts.py` |

@@ -107,8 +107,10 @@ html:not(.nav-wide) .nav-group { height: 9px; padding: 0; overflow: hidden; colo
 .nav-item[aria-current="page"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .label { transition: opacity .15s; }
 html:not(.nav-wide) .rail .label { opacity: 0; pointer-events: none; }
-.nav-ext { margin-left: auto; font-size: 11px; color: var(--text-3); }
-html:not(.nav-wide) .nav-ext { display: none; }
+/* Wechsel zur bisherigen Oberfläche (14. Dezember 2026): deutlich abgesetzt, öffnet einen neuen Tab. */
+.nav-item.ui-switch { color: var(--accent); background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); margin: 2px 0 6px; font-weight: 600; }
+.nav-item.ui-switch:hover { background: var(--accent-soft); color: var(--accent); }
+html.nav-wide .nav-item.ui-switch { white-space: normal; height: auto; min-height: 38px; padding: 4px 10px; line-height: 1.2; }
 .nav-count { margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--warn); color: var(--surface); font-size: 11px; font-weight: 700; display: grid; place-items: center; }
 html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-width: 16px; height: 16px; font-size: 10px; }
 .rail-foot { margin-top: auto; padding-top: 8px; display: grid; gap: 1px; }
@@ -320,7 +322,7 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 @media (max-width: 760px) {
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto auto; }
   .rail, .nav-wide .rail { grid-row: 3; width: auto; flex-direction: row; justify-content: flex-start; gap: 2px; padding: 4px; overflow-x: auto; overflow-y: hidden; border-right: 0; border-top: 1px solid var(--border); }
-  .rail .brand, .rail .nav-group, .rail .label, .nav-ext, .rail-foot { display: none; }
+  .rail .brand, .rail .nav-group, .rail .label, .rail-foot { display: none; }
   .rail .nav-item { width: auto; flex: none; }
   .statusbar { grid-column: 1; grid-row: 2; }
   .hide-small { display: none; }

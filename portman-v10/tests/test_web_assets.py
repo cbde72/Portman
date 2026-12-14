@@ -60,6 +60,34 @@ class WebLayoutAndScriptPolicyTests(unittest.TestCase):
                 self.assertEqual(re.findall(r'aria-current="page">(?:<svg[^>]*>.*?</svg>)?([^<]+)<', html), [label])
                 self.assertIn("Datenbankprofil: test-web", html)
 
+    # Getrennte Oberflächen (Nutzerauftrag 14. Dezember 2026): jede Navigation nur mit eigenen Seiten, Wechsel per Knopf
+    # in einem neuen Tab, wo es eine gibt auf die passende Gegenseite.
+    SWITCH = re.compile(r'<a class="(?:nav-item )?ui-switch" id="ui-switch" href="([^"]+)" target="_blank" rel="noopener"')
+
+    def test_classic_navigation_has_no_new_pages_and_switches_in_new_tab(self):
+        for path, target in (("/", "/neu"), ("/overview", "/neu"), ("/performance", "/neu/analyse?tab=rendite"),
+                             ("/tax", "/neu/analyse?tab=steuern"), ("/depots", "/neu/banken")):
+            with self.subTest(path=path):
+                html = self.client.get(path, base_url=BASE_URL).get_data(as_text=True)
+                nav = html[html.index('<nav class="app-nav"'):html.index("</nav>")]
+                self.assertNotIn('href="/neu', nav)
+                self.assertEqual(self.SWITCH.findall(html), [target])
+                self.assertIn(">Zur neuen Oberfläche ↗</a>", html)
+
+    def test_new_navigation_has_only_new_pages_and_switches_in_new_tab(self):
+        for path in ("/neu/", "/neu", "/neu/hintergrund"):
+            with self.subTest(path=path):
+                response = self.client.get(path, base_url=BASE_URL)
+                self.assertEqual(response.status_code, 200)
+                html = response.get_data(as_text=True)
+                rail = html[html.index('<nav class="rail"'):html.index('<div class="rail-foot">')].replace(self.SWITCH.search(html).group(0), "")
+                links = re.findall(r'<a class="[^"]*" href="([^"]+)"', rail)
+                self.assertGreaterEqual(len(links), 8)
+                self.assertTrue(all(link.startswith("/neu") for link in links), links)
+                self.assertEqual(self.SWITCH.findall(html), ["/overview"])
+                self.assertIn('<span class="label">Zur bisherigen Oberfläche</span>', html)
+                self.assertNotIn("data-classic", html)
+
 
 if __name__ == "__main__":
     unittest.main()

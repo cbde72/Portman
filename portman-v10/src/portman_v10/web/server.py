@@ -5223,7 +5223,7 @@ def create_app(
             return render_background_page(failure.message, None, 400)
         return redirect(url_for("neu_background_page", hinweis=task))
 
-    @app.get("/neu")
+    @app.get("/neu", strict_slashes=False)  # auch /neu/ (Startadresse des Tray-Symbols)
     def neu_dashboard_page():
         """Dashboard (Nutzerauftrag 9. Dezember 2026, Vorlage des Nutzers): Gewichtung als Ring, Portfoliowert,
         investiertes Kapital (Reiter Kapital, Variante A), Kursgewinn/Dividenden/Realisiert aus der Berechnungsbrücke
