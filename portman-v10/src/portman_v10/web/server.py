@@ -55,7 +55,7 @@ from portman_v10.web.tax import TaxFormError, parse_year as parse_tax_year, summ
 from portman_v10.web.tax import order_input_from_form as exemption_order_input, subject_input_from_form as tax_subject_input
 from portman_v10.web.instruments import form_from_request as instrument_form_from_request
 from portman_v10.web.openings import OpeningFormError, opening_input_from_form
-from portman_v10.web.docs import find_doc, list_docs, render_markdown
+from portman_v10.web.docs import apply_ticks, checklist_items, find_doc, german_date, list_docs, load_ticks, render_markdown, save_ticks
 from portman_v10.web.performance import (BRIDGE_EXPORT_HEADER, GRANULARITIES as GRANULARITY_LABELS, INCOME_PAYMENT_MODES,
                                          PAYMENT_MODES as PAYMENT_MODE_LABELS, bridge_export_rows, bridge_view, payments_view,
                                          period_presets)
@@ -1314,6 +1314,7 @@ def create_app(
     profile: str = "isoliertes Web-Testprofil",
     logo_cache: LogoCache | None = None,
     background: BackgroundService | None = None,
+    checklist_file: Path | None = None,
 ) -> Flask:
     # Windows-Registry kann .js als text/plain melden; mit nosniff würde der Browser htmx dann nicht ausführen.
     mimetypes.add_type("text/javascript", ".js")
@@ -1574,7 +1575,44 @@ def create_app(
         path = find_doc(docs_root, name)
         if path is None or path.suffix.lower() != ".html":
             abort(404, description="Dokument nicht gefunden")
+        text = path.read_text(encoding="utf-8")
+        if 'data-punkt="' in text:
+            # Abhakbare Checkliste: gespeicherte Haken einsetzen (Abhaken selbst auf /docs/<name>/haken).
+            return Response(apply_ticks(text, load_ticks(ticks_file, name)), mimetype="text/html")
         return Response(path.read_bytes(), mimetype="text/html")
+
+    ticks_file = checklist_file or PACKAGE_ROOT / "data" / "doku-haken.json"
+
+    def checklist_or_404(name: str) -> list[dict]:
+        path = find_doc(docs_root, name)
+        items = checklist_items(path.read_text(encoding="utf-8")) if path is not None and path.suffix.lower() == ".html" else []
+        if not items:
+            abort(404, description="Keine abhakbare Checkliste")
+        return items
+
+    @app.get("/docs/<name>/haken")
+    def doc_checklist(name: str):
+        """Haken einer Checkliste setzen (normale Seite mit Formularschutz; die Dokumentansicht selbst ist ohne Formulare)."""
+        items = checklist_or_404(name)
+        ticks = load_ticks(ticks_file, name)
+        for item in items:
+            item["ticked"] = ticks.get(item["id"])
+            item["ticked_text"] = german_date(item["ticked"]) if item["ticked"] else ""
+        sections = []
+        for item in items:
+            if not sections or sections[-1][0] != item["section"]:
+                sections.append((item["section"], []))
+            sections[-1][1].append(item)
+        return render_template("docs_haken.html", name=name, sections=sections, saved=request.args.get("gespeichert") == "1",
+                               csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
+                               branch=branch, commit=commit, profile=profile)
+
+    @app.post("/docs/<name>/haken")
+    def doc_checklist_save(name: str):
+        items = checklist_or_404(name)
+        valid = {item["id"] for item in items if not item["done_in_document"]}
+        save_ticks(ticks_file, name, set(request.form.getlist("punkt")), valid, date.today().isoformat())
+        return redirect(url_for("doc_checklist", name=name, gespeichert=1), code=303)
 
     @app.get("/")
     def index():

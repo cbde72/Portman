@@ -8,7 +8,7 @@ import unittest
 
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
-from portman_v10.web.docs import _modified, list_docs, render_markdown
+from portman_v10.web.docs import _modified, apply_ticks, checklist_items, list_docs, load_ticks, render_markdown, save_ticks
 from portman_v10.web.server import create_app
 
 BASE_URL = "http://127.0.0.1:8765"
@@ -77,3 +77,78 @@ class WebDocsTests(unittest.TestCase):
         for name in ("Fehlt.md", "..%2FAGENTS.md", "../AGENTS.md", "AGENTS.md"):
             self.assertEqual(self.client.get(f"/docs/{name}", base_url=BASE_URL).status_code, 404, name)
         self.assertEqual(self.client.get("/docs/TASKS.md/ansicht", base_url=BASE_URL).status_code, 404, "Markdown nie roh")
+
+
+class ChecklistTests(unittest.TestCase):
+    """Abhakbare Checkliste (14. Dezember 2026): Haken werden außerhalb des Repos gespeichert, mit Datum in die
+    Dokumentansicht eingesetzt und von Agenten ausgewertet; im Dokument erledigte Punkte bleiben gesperrt."""
+
+    SAMPLE = ('<h2>1. Schritte</h2><table><tr data-punkt="eins"><td class="box"><input type="checkbox" disabled></td>'
+              '<td class="what"><strong>Eins</strong></td><td>Tun</td><td class="date">01.12.2026</td><td class="date erledigt">–</td></tr>'
+              '<tr data-punkt="zwei" class="done"><td class="box"><input type="checkbox" disabled checked></td>'
+              '<td class="what"><strong>Zwei</strong></td><td>Fertig</td><td class="date">01.12.2026</td><td class="date erledigt">02.12.2026</td></tr></table>')
+
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name)
+        store = SQLiteStore(self.folder / "v10.sqlite")
+        store.migrate()
+        workflow = ImportWorkflow(store, self.folder)
+        self.addCleanup(workflow.close)
+        self.ticks = self.folder / "haken" / "doku-haken.json"
+        self.client = create_app(workflow, profile="test-web", checklist_file=self.ticks).test_client()
+
+    def _token(self, url):
+        page = self.client.get(url, base_url=BASE_URL).get_data(as_text=True)
+        return re.search(r'name="_csrf_token" value="([^"]+)"', page).group(1)
+
+    def test_items_carry_section_since_and_document_state(self):
+        items = checklist_items(self.SAMPLE)
+        self.assertEqual([(i["id"], i["section"], i["title"], i["since"], i["done_in_document"]) for i in items],
+                         [("eins", "1. Schritte", "Eins", "01.12.2026", False), ("zwei", "1. Schritte", "Zwei", "01.12.2026", True)])
+
+    def test_apply_ticks_marks_row_with_date_and_leaves_document_done_rows(self):
+        html = apply_ticks(self.SAMPLE, {"eins": "2026-12-14", "zwei": "2026-12-14"})
+        self.assertIn('<tr data-punkt="eins" class="done">', html)
+        self.assertIn('type="checkbox" checked disabled', html)
+        self.assertIn("14.12.2026 (Haken)", html)
+        self.assertIn('<td class="date erledigt">02.12.2026</td>', html, "im Dokument erledigt bleibt unverändert")
+        self.assertEqual(apply_ticks(self.SAMPLE, {}), self.SAMPLE)
+
+    def test_save_keeps_first_date_ignores_unknown_and_document_done_ids(self):
+        valid = {"eins", "drei"}
+        self.assertEqual(save_ticks(self.ticks, "X.html", {"eins", "fremd"}, valid, "2026-12-14"), {"eins": "2026-12-14"})
+        self.assertEqual(save_ticks(self.ticks, "X.html", {"eins", "drei"}, valid, "2026-12-20"),
+                         {"drei": "2026-12-20", "eins": "2026-12-14"})
+        save_ticks(self.ticks, "Y.html", {"a"}, {"a"}, "2026-12-21")
+        self.assertEqual(save_ticks(self.ticks, "X.html", set(), valid, "2026-12-22"), {})
+        self.assertEqual(load_ticks(self.ticks, "Y.html"), {"a": "2026-12-21"}, "andere Dokumente bleiben")
+        self.ticks.write_text("kaputt", encoding="utf-8")
+        self.assertEqual(load_ticks(self.ticks, "X.html"), {})
+
+    def test_offene_punkte_can_be_ticked_and_shows_ticks_in_isolated_view(self):
+        url = "/docs/Offene-Punkte.html/haken"
+        page = self.client.get(url, base_url=BASE_URL)
+        self.assertEqual(page.status_code, 200)
+        items = checklist_items((Path(__file__).parents[1] / "docs" / "Offene-Punkte.html").read_text(encoding="utf-8"))
+        open_item = next(item for item in items if not item["done_in_document"])
+        done_item = next((item for item in items if item["done_in_document"]), None)
+        self.assertEqual(len({item["id"] for item in items}), len(items), "Kennungen eindeutig")
+        posted = [open_item["id"]] + ([done_item["id"]] if done_item else [])
+        response = self.client.post(url, base_url=BASE_URL, data={"_csrf_token": self._token(url), "punkt": posted})
+        self.assertEqual(response.status_code, 303)
+        stored = load_ticks(self.ticks, "Offene-Punkte.html")
+        self.assertEqual(set(stored), {open_item["id"]}, "im Dokument erledigte Punkte werden nicht gespeichert")
+        view = self.client.get("/docs/Offene-Punkte.html/ansicht", base_url=BASE_URL)
+        self.assertIn("sandbox", view.headers["Content-Security-Policy"])
+        self.assertIn(f'<tr data-punkt="{open_item["id"]}" class="done">', view.get_data(as_text=True))
+        self.assertIn("(Haken)", view.get_data(as_text=True))
+        self.assertIn('href="haken"', view.get_data(as_text=True))
+
+    def test_post_without_token_is_rejected_and_unknown_documents_have_no_checklist(self):
+        url = "/docs/Offene-Punkte.html/haken"
+        self.assertNotEqual(self.client.post(url, base_url=BASE_URL, data={"punkt": ["parser-neu-installieren"]}).status_code, 303)
+        self.assertFalse(self.ticks.exists())
+        for name in ("Bedienungsanleitung.html", "TASKS.md", "Fehlt.html"):
+            self.assertEqual(self.client.get(f"/docs/{name}/haken", base_url=BASE_URL).status_code, 404, name)
