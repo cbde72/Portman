@@ -636,6 +636,13 @@ class FnzFinvestoPlugin:
                                   components, evidence_ids=evidence_ids, depot_id=depot_id,
                                   isin=row.group("isin"), bank_id="fnz", currency=(tax_components or tax).group("currency"),
                                   actually_withheld_tax=tax_amount),)
+            if kind == "DIVIDEND":
+                # FNZ-Wiederanlage: Die Wertpapierzeile nennt den Bruttoertrag; der Zahlungsbetrag ist nach Steuern
+                # kleiner. Als eigenes Steuerdetail speichern, damit Brutto und Währung erhalten bleiben, ohne die
+                # EUR-Steuerkomponenten am WithholdingTax-Detail umzudeuten.
+                taxes += (TaxEvent(stable_id("tax", event_id, "gross-income"), event_id, "GROSS_INCOME", (),
+                                   evidence_ids=(row_evidence,), depot_id=depot_id, isin=row.group("isin"),
+                                   bank_id="fnz", currency=currency, gross_income=gross),)
             if advance_withheld:
                 # 4.81: Steuer auf die Vorabpauschale, aus dem Verkaufserlös einbehalten (Erläuterung, keine Geldbewegung).
                 advance_evidence = located(advance_withheld, "transaction")
