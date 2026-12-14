@@ -142,7 +142,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("vorabpauschale", "FNZ Vorabpauschale je Depotposition", True),
         HandlerMetadata("steuerbescheinigung", "FNZ Jahressteuerbescheinigung", True),
     )),
-    PluginMetadata("renault.kontoauszug", "Renault", "2.3", (
+    PluginMetadata("renault.kontoauszug", "Renault", "2.4", (
         HandlerMetadata("umsatzuebersicht", "Renault Umsatzübersicht", True, "PARTIAL"),
         HandlerMetadata("kontoauszug", "Renault Kontoauszug", True),
         HandlerMetadata("zinsmitteilung", "Renault Zinsmitteilung", True),
