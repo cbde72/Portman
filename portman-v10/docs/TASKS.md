@@ -25,7 +25,8 @@
   Abruf von `/` und `/neu/` in `test_background.py`; Ruff; Gesamtsuite ohne
   `test_document_sorter_gui.py`, dieses Modul einzeln. Browserprüfung an einer
   Profilkopie auf Port 8782 (beide Leisten, Ziel-URLs, breite und schmale Leiste).
-- Nutzerprüfung: ausstehend – Tray-Menü (beide Einträge), Wechsel in beiden
+- Nutzerprüfung: bestanden (14.12.2026, Prüf-Tray auf Port 8783 mit Profilkopie) –
+  Tray-Menü (beide Einträge), Wechsel in beiden
   Richtungen öffnet einen neuen Tab im echten Browser.
 
 ## Prüfung vor Commit: Deka-Steuerbescheinigung (13.12.2026)
