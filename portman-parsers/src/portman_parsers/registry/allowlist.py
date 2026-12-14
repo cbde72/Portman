@@ -154,6 +154,10 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
     PluginMetadata("chase.kontoauszug", "Chase", "1.0", (
         HandlerMetadata("kontoauszug", "Chase Kontoauszug", True),
     )),
+    # 0.68.0: Miles & More Kreditkarte (Deutsche Bank) – monatliche Umsatzabrechnung des Kartenkontos.
+    PluginMetadata("miles-and-more.kreditkarte", "Miles & More", "1.0", (
+        HandlerMetadata("umsatzabrechnung", "Miles & More Kreditkarten-Umsatzabrechnung", True),
+    )),
     PluginMetadata("user.bank-of-scotland-kontoauszug", "Bank of Scotland", "1.3", (
         HandlerMetadata("festgeldanlage_information", "Bank of Scotland Festgeldanlage", True, "PARTIAL"),
         HandlerMetadata("festgeldschliessung_information", "Bank of Scotland Festgeldschließung", True, "PARTIAL"),
@@ -185,12 +189,12 @@ def validate_allowlist() -> None:
     ids = [plugin.plugin_id for plugin in APPROVED_PLUGINS]
     if len(ids) != len(set(ids)):
         raise RuntimeError("duplicate plugin id in allowlist")
-    # 4.70: + Baader-Kryptoabrechnung (Kauf); 4.76: + Chase Kontoauszug; B6: + Baader-Erträgnisaufstellung; F3: + FNZ-Steuerbescheinigung; D2: + Deka-Steuerbescheinigung; + Baader-Steuerbescheinigung; D5: + Deka-Ertragsabrechnung
-    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 115:
-        raise RuntimeError("allowlist must contain exactly 115 handlers")
+    # 4.70: + Baader-Kryptoabrechnung (Kauf); 4.76: + Chase Kontoauszug; B6: + Baader-Erträgnisaufstellung; F3: + FNZ-Steuerbescheinigung; D2: + Deka-Steuerbescheinigung; + Baader-Steuerbescheinigung; D5: + Deka-Ertragsabrechnung; 0.68.0: + Miles & More Umsatzabrechnung
+    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 116:
+        raise RuntimeError("allowlist must contain exactly 116 handlers")
     if {plugin.group for plugin in APPROVED_PLUGINS} != {
         "comdirect", "Baader", "ING", "Deka", "FNZ / Finvesto", "Renault",
-        "Bank of Scotland", "pbb direkt", "Chase", "Generischer Dokument-Fallback",
+        "Bank of Scotland", "pbb direkt", "Chase", "Miles & More", "Generischer Dokument-Fallback",
     }:
         raise RuntimeError("allowlist must contain exactly the approved groups")
 

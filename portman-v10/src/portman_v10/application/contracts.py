@@ -54,6 +54,9 @@ STATEMENT_CASH_HANDLERS = ONLINE_CASH_HANDLERS | frozenset({
     ("chase.kontoauszug", "kontoauszug"),
     # BoS-Anbindung (Parser 0.67.0): Bank of Scotland Tagesgeld/Festgeld (Saldenprüfung im Parser; Zuordnung über IBAN).
     ("user.bank-of-scotland-kontoauszug", "kontoauszug"),
+    # Parser 0.68.0: Miles & More Kreditkarten-Umsatzabrechnung (Saldenprüfung im Parser; Zuordnung über die letzten
+    # vier Ziffern der Kartennummer an ein Kreditkarten-Geldkonto).
+    ("miles-and-more.kreditkarte", "umsatzabrechnung"),
 })
 # Abrechnungen und Ertragsbelege, die eine Kontoauszugsbuchung (STATEMENT_CASH_HANDLERS) als Zweitbeleg ergänzen.
 # V10-138: ING-Kauf/Verkauf/Dividende; ihre Geldbewegung ist nur erwartet und wird erst durch die Auszugsbuchung belegt.

@@ -1,5 +1,37 @@
 # Parserauftrag – Bearbeitungsstand
 
+## 0.68.0 (14. Dezember 2026) – Miles & More Kreditkarten-Umsatzabrechnung
+
+Neues Plugin `miles-and-more.kreditkarte` (Gruppe „Miles & More“, Plugin 1.0, Handler `umsatzabrechnung`, IMPLEMENTED;
+116 Handler, 96 IMPLEMENTED; API/Schema unverändert). Baut auf 0.67.1 (FNZ-Bruttoertrag) und 0.67.0 (Bank of Scotland/pbb) auf.
+
+- Erkennung: „Miles & More … Credit Card (Kreditkarte)“, Titel „Umsatzabrechnung“ und Kopfzeile „Abrechnungsdatum …
+  Kreditkartennummer Seite“.
+- Kartenkonto: `CREDIT_CARD`, Kontonummer nur maskiert (`XXXX XXXX XXXX 1234`, letzte vier Ziffern), Kennung aus der
+  maskierten Nummer; die Kartennummer muss auf allen Seiten gleich und Luhn-gültig sein, sonst bleibt sie unbekannt
+  (`MILESMORE_CARD_NUMBER_UNRECOGNIZED`). Volle Kartennummer, Servicekarten- und Kundennummer erscheinen in keinem Feld
+  und keiner Fundstelle (Kopffundstellen sind gekürzte Auszüge). Bank laut „Kartenausgebende Bank“, Produktname,
+  Währung EUR, Attribute `statement_date`, `monthly_limit` (Verfügungsrahmen).
+- Umsätze als tatsächliche Geldbewegungen (`ACTUAL`): Betrag in EUR, Buchungsdatum (erste Datumsspalte) als
+  `booking_date` und Vorgangsdatum. Das Belegdatum (Kaufdatum) steht nur in der Fundstelle; eine Wertstellung druckt der
+  Beleg nicht (bleibt unbekannt). Fremdwährung: Originalbetrag/-währung und Kurs (1 EUR = Kurs Fremdwährung), Prüfung
+  Fremdbetrag ÷ Kurs = EUR-Betrag (`MILESMORE_FX_MISMATCH`). Mehrzeilige Unternehmensangaben werden zusammengeführt,
+  Meilenzeilen sind keine Geldbewegung.
+- Arten: Kartenumsatz `CASH_BOOKING`/`CARD_PAYMENT` (auch Gutschriften des Händlers), „ÜBERWEISUNG“ `TRANSFER`,
+  Kartenpreis und Gutschrift `FEE_DEBIT`/`FEE_REFUND` mit Entgeltereignis, Zinsgutschrift, Kapitalertragsteuer/Soli/
+  KiSt mit Steuerereignis. Das Auslandseinsatzentgelt steht ohne eigene Datumsspalten unter dem Fremdwährungsumsatz:
+  zweite Geldbewegung desselben Vorgangs (`foreign_transaction_fee`), eigenes Buchungsdatum unbekannt. Ohne
+  vorstehenden Fremdwährungsumsatz → Vorgang ohne Datum, `MILESMORE_BOOKING_DATE_MISSING`.
+- Salden: „Saldoübertrag Vormonat“ (nur bei Guthaben gedruckt) als Anfangssaldo mit Datum, „Saldo“ als Endsaldo zum
+  Abrechnungsdatum. Prüfung Übertrag (sonst 0) + Umsätze = Saldo (`BALANCE_MISMATCH`). Ein Belastungssaldo wird zum
+  vereinbarten Zahlungstermin vom Referenzkonto eingezogen und erscheint auf der Folgeabrechnung nicht: Attribute
+  `settlement_amount` (Abrechnungsbetrag) und `settlement_kind` (`REFERENCE_ACCOUNT_DEBIT` bzw. `CARRIED_FORWARD`).
+  Der Einzug selbst ist nicht datiert und kein Vorgang dieses Belegs.
+- Prüfung: 8 synthetische Tests (`tests/unit/test_miles_and_more.py`, Mastercard-Testnummer, erfundene Daten); Steuerart großgeschrieben wie bei allen Banken; Suite
+  840 bestanden (ein Fehlschlag nur wegen der Versionsangabe des installierten Pakets), Ruff F sauber. Echte Belege
+  lesend: 11 Umsatzabrechnungen Februar–Dezember 2026, alle erkannt, ohne Befund, Saldo jeweils stimmig, keine volle
+  Kartennummer im Ergebnis.
+
 ## 0.67.0 (14. Dezember 2026) – Bank of Scotland und pbb direkt für V10
 
 - **Bank of Scotland (Plugin 1.3):** `detect` prüft den Kontoauszug (Bankname, Buchungstabelle, „RECHNUNGSABSCHLUSS“) vor den Informationsbelegen. Der Fußtext „Weitere Informationen zur Einlagensicherung …“ traf sonst das Muster der Einlagensicherungsinformation; 8 echte Auszüge (Tagesgeld 2022, Festgeld 2024–2026) wurden so ohne Buchungen als Information erkannt.
