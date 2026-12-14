@@ -1539,6 +1539,12 @@ class PortmanParserAdapter:
         source = tuple(result.events)
         while index < len(source):
             event = source[index]
+            if event.kind == "BUY" and result.handler_id == "quartalsbericht":
+                # Deka D6 (Parser 0.66.0): Sparplan-Käufe im Jahresbericht (2013/2014) werden nicht übernommen – der
+                # Eröffnungsbestand Ende 2014 gilt; eine Übernahme als Buchung braucht eine Nutzerentscheidung (sonst
+                # doppelter Bestand). Kein Kandidat, damit der Berichtsimport nicht auf eine Entscheidung wartet.
+                index += 1
+                continue
             partner = source[index + 1] if index + 1 < len(source) else None
             isin = _value(event.security_isin)
             if (event.kind == "DIVIDEND" and partner is not None and partner.kind == "REINVESTMENT"

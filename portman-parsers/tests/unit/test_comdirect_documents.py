@@ -48,7 +48,8 @@ def test_certificate_preserves_issue_date_and_prior_tax_year_without_inventing_t
     assert result.attributes == {"document_date": "2022-03-15", "tax_year": "2021"}
     assert result.events == ()
     assert {issue.code for issue in result.issues} == {"COMDIRECT_ANNUAL_TAX_VALUES_NOT_PARSED"}
-    assert default_registry().handler_status(result.plugin_id, result.handler_id) == "PARTIAL"
+    # P6 (0.66.0): ausführbar; ohne lesbare Werte (hier nur Fließtext ohne Formularzeile) bleibt die Warnung, kein Wert erfunden.
+    assert default_registry().handler_status(result.plugin_id, result.handler_id) == "IMPLEMENTED"
     assert {item.field for item in result.evidence} == {"document_type", "document_date", "tax_year"}
 
 

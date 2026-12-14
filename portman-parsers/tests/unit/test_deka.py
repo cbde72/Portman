@@ -396,3 +396,21 @@ def test_daily_statement_shares_event_identity_with_quarterly_report_deka_d5():
     source = daily(block_2016("00"))
     daily_ids = {event.event_id for event in registry.parse(source, registry.select(source)).events}
     assert len(report_ids) == 2 and daily_ids == report_ids
+
+
+def test_savings_plan_purchases_in_annual_report_deka_d6():
+    """D6 (0.66.0): „Kauf“/„Lastschrifteinzug“ (Sparplan) als Kauf mit Anteilzugang und erwarteter Belastung; Anteile ×
+    Preis muss den Betrag bis auf die Rundung der Anteile treffen, sonst bleibt die Zeile unbelegt."""
+    original = document()
+    turnover = original.pages[1].text + (
+        "Lastschrifteinzug 25,00 12,345678 +2,025 15.01.2026 16.01.2026\n"
+        "Kauf 50,00 20,000000 +2,500 15.02.2026 16.02.2026\n"
+        "Kauf 50,00 20,000000 +3,000 15.03.2026 16.03.2026\n")
+    source = PdfDocument("deka-d6", "c" * 64, (original.pages[0], PdfPage(2, turnover)), "Deka.pdf")
+    registry = default_registry()
+    result = registry.parse(source, registry.select(source))
+    buys = [event for event in result.events if event.kind == "BUY"]
+    assert [(event.cash_movements[0].amount, event.security_movements[0].quantity, event.cash_movements[0].status) for event in buys] == [
+        (Decimal("-25.00"), Decimal("2.025"), CashStatus.EXPECTED), (Decimal("-50.00"), Decimal("2.500"), CashStatus.EXPECTED)]
+    assert [issue.code for issue in result.issues] == ["DEKA_TURNOVER_UNSUPPORTED"]  # 3,000 × 20 ≠ 50
+    assert not [issue for issue in validate_parsed_document(result) if issue.severity.value in {"ERROR", "CRITICAL"}]

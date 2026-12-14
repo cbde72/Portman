@@ -1,5 +1,12 @@
 # Parserauftrag – Bearbeitungsstand
 
+## 0.66.0 (14. Dezember 2026) – comdirect-Steuerbescheinigung, Fusionsspitze, Deka-Sparplan
+
+- **P6 comdirect-Steuerbescheinigung (Plugin 2.4, Handler jetzt `IMPLEMENTED`):** `extraction/pdf.py` baut die Bescheinigungsseite über die Textpositionen aus pypdf (`visitor_text`, keine neue Abhängigkeit) zeilenweise neu auf und hängt einen alleinstehenden Betrag an die geometrisch nächste Zeile „Zeile n Anlage KAP“ ohne eigenen Betrag (≤ 10 pt, zweitnächste ≥ 6 pt weiter, kein zweiter Betrag für dieselbe Zeile; sonst keine Zuordnung). `comdirect_documents.annual_tax_certificate` liest je Bezeichnung (Formularzeilen wechseln je Jahr) Kapitalerträge, Aktiengewinne, Sparer-Pauschbetrag, KapESt, Soli, KiSt (mehrere Felder nur, wenn alle 0; nie summiert) und angerechnete ausländische Steuer, dazu die Kundennummer. Nicht lesbar → `COMDIRECT_ANNUAL_TAX_VALUES_NOT_PARSED`, Wert unbekannt.
+- **P7 comdirect „Verkauf der Spitze resultierend aus FUSION“:** als `wertpapierverkauf` des alten Fonds (Name, WKN, Stück aus „unter Ausbuchung von:“, Kurs, Gutschrift vor Steuern, Geschäftstag, Valuta); keine Steuer (separate Steuermitteilung).
+- **D6 Deka-Sparplan (Plugin 1.7):** „Kauf“/„Lastschrifteinzug“ im Jahresbericht als `BUY` mit Stückzugang und erwarteter Belastung, nur wenn Anteile × Preis den Betrag bis auf die Rundung der Anteile treffen.
+- Korpusvergleich 0.65.1 → 0.66.0 über den ganzen Ordner „Bankdokumente“ (3.375 PDFs; 21 mit Seiten ohne Text gesondert voll geparst): geändert nur die 12 comdirect-Bescheinigungen (Jahressummen, Warnung entfällt), die Fusionsspitze und die Deka-Berichte 2013/2014 (je 24 Käufe, Umsatzwarnungen entfallen). Parser-Suite: 838 bestanden (ein Fehlschlag nur wegen der Versionsangabe des installierten Pakets).
+
 ## 0.65.1 (14. Dezember 2026) – Prüfbefund M4: gestapelte Beträge
 
 `tax_certificate_lines`: Steht ein Betrag allein auf seiner Zeile vor der Bezeichnung, darf die Zeile davor kein alleinstehender Betrag sein; gestapelte Beträge gelten als Spaltenlage und liefern keinen Wert (bisher wurde der letzte Betrag der ersten Bezeichnung zugeordnet). Renault 2.5, Bank of Scotland 1.2. Synthetischer Negativtest; ein aus einem echten Beleg stammender Testwert im Spaltentest durch einen synthetischen ersetzt. Korpusvergleich Renault (186) und Bank of Scotland (67) gegen 0.65.0/0.64.0: unverändert, weiter 8 bzw. 5 Bescheinigungen mit Jahressummen. Parser-Suite: 832 bestanden (ein Fehlschlag nur wegen der Versionsangabe des installierten Pakets).

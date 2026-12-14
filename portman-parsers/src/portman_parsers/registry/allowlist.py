@@ -32,12 +32,12 @@ def _handlers(*items: tuple[str, str]) -> tuple[HandlerMetadata, ...]:
 
 
 APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
-    PluginMetadata("user.comdirect-ertraege", "comdirect", "2.3", (
+    PluginMetadata("user.comdirect-ertraege", "comdirect", "2.4", (
         HandlerMetadata("fondsfusion_information", "comdirect Fondsfusion", True, "PARTIAL"),
         HandlerMetadata("ausfuehrungsbestaetigung_information", "comdirect Ausführungsbestätigung", True, "PARTIAL"),
         HandlerMetadata("verwahrentgelt_information", "comdirect Verwahrentgelt Xetra Gold", True, "PARTIAL"),
         HandlerMetadata("hauptversammlung", "comdirect Hauptversammlungseinladung", True),
-        HandlerMetadata("jahressteuerbescheinigung", "comdirect Jahressteuerbescheinigung", True, "PARTIAL"),
+        HandlerMetadata("jahressteuerbescheinigung", "comdirect Jahressteuerbescheinigung", True, "IMPLEMENTED"),
         HandlerMetadata("dividendengutschrift", "comdirect Dividendengutschrift", True),
         HandlerMetadata("ertragsgutschrift", "comdirect Ertragsgutschrift", True),
         HandlerMetadata("einloesung", "comdirect Einlösung", True),
@@ -117,7 +117,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("depotuebersicht", "ING Depotübersicht (CSV)", True),
         HandlerMetadata("bestandsveraenderung", "ING Bestandsveränderung (Übertrag, Umtausch, Wertpapier Eingang/Ausgang)", True),
     )),
-    PluginMetadata("user.deka-quartalsbericht", "Deka", "1.6", (
+    PluginMetadata("user.deka-quartalsbericht", "Deka", "1.7", (
         HandlerMetadata("depottagesauszug_information", "Deka Depot-Tagesauszug", True, "PARTIAL"),
         HandlerMetadata("marktinformation", "Deka Marktinformation", True),
         HandlerMetadata("kundeninformation", "Deka Kundeninformation", True),
