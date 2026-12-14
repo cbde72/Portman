@@ -82,6 +82,10 @@ V10_INFORMATION_HANDLERS = frozenset({("user.comdirect-ertraege", "kosteninforma
                                       ("user.deka-quartalsbericht", "steuerbescheinigung"),
                                       # Baader-Jahressteuerbescheinigung – ebenso nur Abgleich.
                                       ("baader.pdf", "steuerbescheinigung"),
+                                      # Renault ab 2020 / Bank of Scotland (14.12.2026): Jahressteuerbescheinigung – Jahressummen
+                                      # laut Bank, nur Abgleich; gilt für alle Konten des Kunden (keine Konto-/Depotnummer).
+                                      ("renault.kontoauszug", "steuerbescheinigung"),
+                                      ("user.bank-of-scotland-kontoauszug", "steuerbescheinigung_information"),
                                       # 4.68: Ex-post-Kostenausweis – reine Information, Kosten stecken in den Buchungen.
                                       ("user.comdirect-ertraege", "kostenreport_jahr"),
                                       ("user.ing-wertpapiere", "kostenaufstellung")})
@@ -180,8 +184,8 @@ V10_ADDITIONAL_HANDLERS = frozenset({
 }) | frozenset({("user.pbb-direkt", handler_id) for handler_id in (
     "kontoauszug", "rechnungsabschluss", "steuerreport", "steuerbescheinigung", "steueroptimierung", "archiv",
 )}) | frozenset({("fnz.finvesto", "vorabpauschale"), ("fnz.finvesto", "steuerbescheinigung")}) | frozenset({
-    ("renault.kontoauszug", handler_id) for handler_id in ("kontoauszug", "zinsmitteilung")
-}) | frozenset({("chase.kontoauszug", "kontoauszug")})
+    ("renault.kontoauszug", handler_id) for handler_id in ("kontoauszug", "zinsmitteilung", "steuerbescheinigung")
+}) | frozenset({("user.bank-of-scotland-kontoauszug", "steuerbescheinigung_information")}) | frozenset({("chase.kontoauszug", "kontoauszug")})
 # Parserauftrag 4.40/4.42 (Nutzerentscheidung 19. November 2026): Thesaurierung sowie ING-Umtausch und „Wertpapier
 # Eingang“ sind reine Information ohne Bestandsbuchung.
 V10_INFORMATION_TYPES = frozenset({"ADVANCE_TAX", "TAX_NOTICE", "MIFID_COST_INFORMATION", "POSITION_SNAPSHOT", "ACCOUNT_SNAPSHOT",

@@ -22,7 +22,8 @@
 - Prüfung: synthetische Tests in `tests/unit/test_document_information.py` (beide Zeilenlagen, Neuausstellung,
   doppelte Bezeichnung, durch fremden Betrag getrennte Zeile, Spaltenlage, mehrdeutiges Steuerjahr, zwei Titelvarianten);
   Suite 827 bestanden (ein Fehlschlag nur wegen der 0.63.0-Metadaten der editierbaren Installation im Haupt-Checkout),
-  Ruff F sauber. Korpusvergleich 0.63.0 gegen 0.64.0 über alle 3.375 PDFs: siehe V10 `docs/TASKS.md`.
+  Ruff F sauber. Korpusvergleich 0.63.0 gegen 0.64.0 über alle 3.375 PDFs: genau 21 Belege geändert (13 Bescheinigungen mit
+  Jahressummen, 5 Spaltenlage mit neuem Hinweis, 3 neu erkannt), alle übrigen unverändert.
 
 ## Deka D7: Kirchensteuer der Steuerbescheinigung (13.12.2026)
 
