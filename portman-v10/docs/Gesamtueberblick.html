@@ -81,8 +81,7 @@ li { margin: 2px 0; }
 <body>
 <main>
 <h1>Portman V10 – Gesamtüberblick</h1>
-<p class="meta">Stand 14. November 2026 · Branch <code>codex/portman-v10-foundation</code> · lokal committet, weder gemergt
-noch veröffentlicht. Offene Einzelpunkte: <a href="Offene-Punkte.html">Offene-Punkte.html</a>.</p>
+<p class="meta">Stand 14. Dezember 2026 · Branch <code>main</code> (Meilenstein 9. Dezember 2026, seitdem laufend über PRs). Offene Einzelpunkte: <a href="../Offene-Punkte.html">Offene-Punkte.html</a>.</p>
 <nav>
   <a href="#ziel">Ziel</a><a href="#architektur">Architektur</a><a href="#regeln">Datenregeln</a>
   <a href="#import">Importablauf</a><a href="#banken">Banken &amp; Belege</a><a href="#web">Weboberfläche</a>
@@ -106,12 +105,14 @@ Eine kleine Web-Testoberfläche dient der Prüfung; Desktop und Fernzugriff nutz
     <li>PDF-Import mit Vorschau, Prüfung und Übernahme</li>
     <li>Vollständige Rücknahme einzelner, ausgewählter oder aller Importe</li>
     <li>Schnelles Stichtagsblättern über einen Bestandsindex</li>
-    <li>Depotbestände, FIFO-Einstand, Steuer- und Freistellungsübersicht</li></ul></div>
+    <li>Depotbestände, FIFO-Einstand, Steuer- und Freistellungsübersicht</li>
+    <li>Kapital, Rendite, Gebühren, Trades und Steuern je Depot (Portfolioanalyse), Vorabpauschale</li>
+    <li>Lokaler Kurscache, Onlineabruf (TAN durch dich), Hintergrundanwendung mit Tray</li></ul></div>
   <div class="card"><h3>Bewusst (noch) nicht</h3><ul>
     <li>V09 ändern oder importieren</li>
     <li>Eigene Parser oder bankspezifische Ausweichlogik</li>
-    <li>Charts, Renditebibliotheken, Fundamentaldaten (erst nach geprüften Geldflüssen)</li>
-    <li>Kursversorgung, FinTS/HBCI, Desktop- und Handyoberfläche (spätere Aufgaben)</li></ul></div>
+    <li>Fundamentaldaten und externe Renditebibliotheken</li>
+    <li>Desktop- und Handyoberfläche, Fernzugriff (V10-32/33)</li></ul></div>
 </div>
 
 <h2 id="architektur">2. Architektur</h2>
@@ -152,8 +153,10 @@ gepinnt). PDF Lab bleibt ein separates Prüfwerkzeug ohne Laufzeitabhängigkeit.
   Abweichung je Position gezeigt – ohne Korrekturbuchung.</p></div>
   <div class="card"><h3>Bestandsindex</h3><p>Salden nur an Änderungstagen, dauerhaft gespeichert und im Speicher,
   revisionsgleich mit den Buchungen. Stichtage werden über den Index geblättert, nicht durch erneutes Summieren.</p></div>
-  <div class="card"><h3>Steuern</h3><p>Freistellungsauftrag je Steuerjahr und Bank-/Inhaberbezug. Kumulierte
-  Verbrauchsstände werden nicht zu Einzelwerten addiert; der Quellenstand wird angezeigt.</p></div>
+  <div class="card"><h3>Steuern</h3><p>Freistellungsauftrag je Steuerjahr und Bank-/Inhaberbezug. „Verbraucht“ ist die
+  Summe der belegten Einzelverbräuche; kumulierte Bankstände („laut Bank“) werden nur angezeigt und verglichen, nie addiert.
+  Ertrag ohne Steuerbeleg: Steuer unbekannt, bis „keine Steuer“ bestätigt ist. Vorabpauschale: Rückrechnung und Prognose
+  nach § 18 InvStG mit Basiszins-Tabelle und bestätigter Teilfreistellungsquote (<a href="../Vorabpauschale.md">Vorabpauschale.md</a>).</p></div>
 </div>
 
 <h2 id="import">4. Importablauf</h2>
@@ -177,74 +180,53 @@ gepinnt). PDF Lab bleibt ein separates Prüfwerkzeug ohne Laufzeitabhängigkeit.
 </ol>
 
 <h2 id="banken">5. Banken und Belegtypen</h2>
+<p>Alle fünf Banken sind im Arbeitsprofil angebunden. Einzelheiten je Belegtyp und offene Parseraufträge stehen in
+<code>docs/TASKS.md</code> und <code>docs/Parserauftrag.md</code>.</p>
 <div class="table-wrap">
 <table>
-  <thead><tr><th>Bank</th><th>Belegtyp</th><th>Wirkung in V10</th></tr></thead>
+  <thead><tr><th>Bank</th><th>Belegtypen</th><th>Steuern und Vorabpauschale</th></tr></thead>
   <tbody>
-    <tr><td>comdirect</td><td>Finanzreport</td><td><span class="tag t-ok">bucht</span> Kontobuchungen, Depotbestand als Stichtag, Saldenkette</td></tr>
-    <tr><td>comdirect</td><td>Kauf, Verkauf, Einlösung</td><td><span class="tag t-ok">bucht</span> bzw. ergänzt die Reportbuchung; FIFO-Lot</td></tr>
-    <tr><td>comdirect</td><td>Dividenden-/Ertragsgutschrift, Steuermitteilung, Storno</td><td><span class="tag t-ok">bucht/ergänzt</span> über Reporttext und Zuordnung</td></tr>
-    <tr><td>Baader</td><td>Wertpapierabrechnung Kauf/Verkauf</td><td><span class="tag t-ok">bucht</span> bzw. Zweitbeleg</td></tr>
-    <tr><td>Baader</td><td>Depoteinlieferung</td><td><span class="tag t-warn">nur ausdrücklich</span> einseitiger Eingang mit Hinweis; Auslieferung gesperrt</td></tr>
-    <tr><td>Baader</td><td>Dividende, Vorabpauschale, Depotauszüge</td><td><span class="tag t-off">nur Vorschau</span> – V10-141, 142, 144</td></tr>
-    <tr><td>ING</td><td>Kauf, Verkauf, Dividende, Steuer, Depotauszug</td><td><span class="tag t-off">nur Vorschau</span> – V10-138</td></tr>
-    <tr><td>FNZ / finvesto</td><td>Umsatzabrechnung, Depotauszug</td><td><span class="tag t-off">nur Vorschau</span> – V10-139</td></tr>
-    <tr><td>Deka</td><td>Quartalsbericht</td><td><span class="tag t-off">nur Vorschau</span> – V10-140</td></tr>
+    <tr><td>comdirect</td><td>Finanzreport (Konto, Depotstand, Steuerübersicht), Kauf/Verkauf/Einlösung, Dividende/Ertrag, Storno, Kostenausweis</td><td>Steuermitteilungen, Vorabpauschale vollständig, Bankstand Freistellung/Verlusttöpfe aus dem Finanzreport</td></tr>
+    <tr><td>ING</td><td>Kontoauszug, Kauf/Verkauf, Dividende/Ausschüttung, Depotauszug, Kostenaufstellung</td><td>Vorabpauschale mit Wert vor Teilfreistellung und Satz, Teilfreistellungssatz bei Ausschüttungen, Verlustverrechnung</td></tr>
+    <tr><td>Baader (auch finanzen.net zero)</td><td>Wertpapierabrechnung, Dividende, Depotauszug, Depoteinlieferung, Steuerausgleichsrechnung</td><td>Vorabpauschale je Monatszeile und Fondsart, Bemessungsgrundlage brutto/netto, Jahressummen laut Bank</td></tr>
+    <tr><td>FNZ</td><td>Umsatzabrechnung (Sparplan, VL, VL-Entgelt, Verkauf wegen Vorabpauschale), Depotauszug, Konto-Flex</td><td>Vorabpauschale mit „Freistellungsgründen“, Steuerbescheinigung, Steuereinbehalt aus Anteilsverkauf</td></tr>
+    <tr><td>Deka</td><td>Quartalsbericht, Jahresdepotauszug; Depot-Tagesauszug (Ertrag/Wiederanlage) noch Parserauftrag D5</td><td>Steuerbescheinigung (Jahressummen inkl. Kirchensteuer); Vorabpauschale ausschüttender Fonds mit Wiederanlage bleibt unbekannt</td></tr>
   </tbody>
 </table>
 </div>
 
 <h2 id="web">6. Weboberfläche</h2>
-<p>Start mit <code>.\start_v10_web.ps1</code> aus dem Paketordner; der Browser öffnet sich nach der Health-Prüfung.
-Branch, Commit und Datenbankprofil stehen oben auf jeder Seite. Das Testprofil liegt unter <code>data/</code> und ist
-nicht versioniert.</p>
+<p>Start als Hintergrundanwendung mit <code>.\start_v10_tray.ps1</code> (Tray: „Web-GUI öffnen“, „Web-GUI Neu“, Status, Neu starten, Beenden)
+oder nur als Webserver mit <code>.\start_v10_web.ps1</code>. Es gibt zwei getrennte Oberflächen; ein Knopf oben in der Seitenleiste
+öffnet die jeweils andere in einem neuen Tab. Branch, Commit und Datenbankprofil stehen auf jeder Seite.</p>
 <div class="grid">
-  <div class="card"><h3>Import</h3><p>Start, Ordneransicht, Importvorschau mit Prüfung, Vergleich, Storno zuordnen,
-  Importliste, Rücknahme und Löschen, Reparse.</p></div>
-  <div class="card"><h3>Konten &amp; Depots</h3><p>Kontenliste nach Bank, Kontomaske (Giro, Verrechnung, Kreditkarte,
-  Depot), Eröffnungsbestände, Verrechnungskonten am Depot, Depotübersicht über alle Depots.</p></div>
-  <div class="card"><h3>Buchungen</h3><p>Durchsuchbar und filterbar, seitenweise nachgeladen, auch deaktivierte Konten.
-  Detailansicht mit Belegen, Übertragsvorschläge, Kategorien und Regeln.</p></div>
-  <div class="card"><h3>Auswertung</h3><p>Übersicht mit Stichtagsblättern, Instrumente mit Kosten und Gewinn je Depot,
-  Steuerübersicht je Jahr, Monat und Steuerbezug mit Abgleich zum Jahresstand der Bank.</p></div>
+  <div class="card"><h3>Neue Oberfläche <code>/neu/</code></h3><p>Dashboard, Banken, Onlineabruf, Depotbestand, Portfolioanalyse
+  (Gewichtung, Rendite, Kapital, Gebühren, Trades, Steuern, mit „Daten nachtragen“), Kurscache, Optimierung, Hintergrund.
+  Teure Auswertungen rechnet die Hintergrundanwendung vor (<code>rechenstand.sqlite</code>).</p></div>
+  <div class="card"><h3>Bisherige Oberfläche</h3><p>Import, Importe, Belege; Buchungen, Überträge, Offene Stückzahlen, Kategorien;
+  Übersicht, Depots, Bestände, Erträge, Performance, Zahlungen, Realisierte Gewinne; Steuern; Konten &amp; Depots, Wertpapiere; Doku.</p></div>
 </div>
 
 <h2 id="stand">7. Stand der Aufgaben</h2>
-<p>Gezählt sind die Aufgabenzeilen in <code>docs/TASKS.md</code>. „Teilweise“ heißt meist: umgesetzt und automatisch
+<p>Gezählt sind die Aufgabenzeilen in <code>docs/TASKS.md</code> (14. Dezember 2026). „Teilweise“ heißt meist: umgesetzt und automatisch
 geprüft, aber Browser-Nutzerprüfung oder unabhängige Prüfung stehen noch aus.</p>
-<div class="bar" role="img" aria-label="72 erledigt, 78 teilweise, 13 offen">
-  <i style="width:44.2%;background:var(--ok)"></i><i style="width:47.8%;background:var(--warn)"></i><i style="width:8%;background:var(--off)"></i>
+<div class="bar" role="img" aria-label="173 erledigt, 182 teilweise, 13 offen">
+  <i style="width:47%;background:var(--ok)"></i><i style="width:49.5%;background:var(--warn)"></i><i style="width:3.5%;background:var(--off)"></i>
 </div>
-<div class="legend"><span><i style="background:var(--ok)"></i>72 erledigt</span>
-  <span><i style="background:var(--warn)"></i>78 teilweise</span><span><i style="background:var(--off)"></i>13 offen</span></div>
-<div class="grid" style="margin-top:16px">
-  <div class="card"><h3>Fertig</h3><ul>
-    <li>Fundament: Verträge, Datenmodell, exakte Werte</li>
-    <li>Import, Dublettenabgleich, Rücknahme, Bestandsindex</li>
-    <li>Geschwindigkeitsmessung (p95 11,6 ms bei 100.000 Bewegungen)</li>
-    <li>comdirect vollständig angebunden, Baader Kauf/Verkauf und Depoteingang</li></ul></div>
-  <div class="card"><h3>In Arbeit</h3><ul>
-    <li>Nutzerprüfungen im Browser (Prüfliste A–C)</li>
-    <li>Unabhängige Prüfung für einzelne Korrekturen vor dem Merge</li>
-    <li>Depotübertrag: Warnung bei Doppelzählung (M2)</li>
-    <li>Parseraufträge 4.15, 4.23, 4.26</li></ul></div>
-  <div class="card"><h3>Später</h3><ul>
-    <li>ING, FNZ, Deka, Baader-Rest (V10-138 bis 144)</li>
-    <li>Kurse und Bewertung (V10-34/44), Charts (V10-35)</li>
-    <li>Desktopoberfläche (V10-32), zentraler Betrieb/Handy (V10-33)</li>
-    <li>Umsatzabruf per FinTS/HBCI (V10-45)</li></ul></div>
-</div>
+<div class="legend"><span><i style="background:var(--ok)"></i>173 erledigt</span>
+  <span><i style="background:var(--warn)"></i>182 teilweise</span><span><i style="background:var(--off)"></i>13 offen</span></div>
+<p>Was gerade offen ist, steht in <a href="../Offene-Punkte.html">Offene-Punkte.html</a>.</p>
 
 <h2 id="pruefung">8. Prüfung</h2>
 <div class="table-wrap">
 <table>
   <thead><tr><th>Prüfung</th><th>Befehl / Ort</th><th>Letztes Ergebnis</th></tr></thead>
   <tbody>
-    <tr><td>Gesamtsuite</td><td><code>$env:PYTHONPATH='src;tests'; .venv\Scripts\python.exe -m unittest discover -s tests</code></td><td>795 Tests OK, 4 übersprungen (14.11.)</td></tr>
-    <tr><td>Ruff</td><td><code>.venv\Scripts\python.exe -m ruff check src tests scripts</code></td><td>sauber (14.11.)</td></tr>
+    <tr><td>Gesamtsuite</td><td><code>$env:PYTHONPATH='src;tests'; .venv\Scripts\python.exe -m unittest discover -s tests</code></td><td>1605 Tests OK, 5 übersprungen (13.12.; ohne <code>test_document_sorter_gui</code>, das im gemeinsamen Lauf abstürzt und einzeln läuft)</td></tr>
+    <tr><td>Ruff</td><td><code>.venv\Scripts\python.exe -m ruff check src tests scripts</code></td><td>sauber (13.12.)</td></tr>
     <tr><td>Geschwindigkeit</td><td><code>scripts/benchmark_overview.py</code></td><td>p95 11,63 ms, 100 Konten, 100.000 Bewegungen (9.11.)</td></tr>
     <tr><td>Parserkorpus</td><td><code>scripts/parser_corpus.py</code> (lokal, nur Zählungen)</td><td>je Parserversion</td></tr>
-    <tr><td>Unabhängige Prüfung</td><td>Prüfagent auf ausdrücklichen Auftrag</td><td>V10-143 geprüft; V10-132-Korrektur offen</td></tr>
+    <tr><td>Unabhängige Prüfung</td><td>Prüfagent auf ausdrücklichen Auftrag</td><td>für mehrere jüngere Änderungen offen (siehe Offene Punkte)</td></tr>
     <tr><td>Nutzerprüfung</td><td>Browser, <code>data/Pruefliste-Browser.md</code></td><td>nur nach deiner Rückmeldung als bestanden markiert</td></tr>
   </tbody>
 </table>
@@ -262,6 +244,9 @@ geprüft, aber Browser-Nutzerprüfung oder unabhängige Prüfung stehen noch aus
     <tr><td><code>docs/Parserauftrag.md</code>, <code>Parserpruefung.md</code></td><td>Aufträge an portman-parsers und Prüfstand des Pins</td></tr>
     <tr><td><code>docs/Kernauslagerung.md</code></td><td>Verlagerung von Web-Logik in den Kern (A1–A5)</td></tr>
     <tr><td><code>docs/Sicherung.md</code></td><td>Sicherung und Wiederherstellung</td></tr>
+    <tr><td><code>docs/Vorabpauschale.md</code></td><td>Rechenregel, Eingangsgrößen, Belege je Bank, Anzeige der Vorabpauschale</td></tr>
+    <tr><td><code>docs/Hintergrunddienst.md</code></td><td>Tray, Ordnerlauf, Kursabruf, Vorberechnung</td></tr>
+    <tr><td><code>docs/ONLINE_KONTOANBINDUNG.md</code>, <code>DOKUMENT_SORTIERER.md</code></td><td>Onlineabruf, Dokument-Sortierer</td></tr>
     <tr><td><code>docs/Offene-Punkte.html</code></td><td>Offene Punkte und Prüfbefunde in Klartext</td></tr>
   </tbody>
 </table>

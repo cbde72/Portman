@@ -7,7 +7,7 @@
 <!--
   Bedienungsanleitung der lokalen Web-Testoberfläche. Enthält keine echten Beträge, Belegnamen,
   Konto-, Karten- oder Depotnummern. Beschriftungen entsprechen den Vorlagen unter
-  src/portman_v10/web/templates (Stand 14. November 2026).
+  src/portman_v10/web/templates (Stand 14. Dezember 2026).
 -->
 <style>
 :root {
@@ -66,9 +66,9 @@ dl.faq dd { margin: 4px 0 0; }
 <body>
 <main>
 <h1>Portman V10 – Bedienungsanleitung</h1>
-<p class="meta">Lokale Web-Testoberfläche · Stand 14. November 2026. Schaltflächen sind so
+<p class="meta">Lokale Weboberfläche · Stand 14. Dezember 2026. Schaltflächen sind so
 <span class="btn">hervorgehoben</span> wie sie in der Oberfläche heißen. Siehe auch
-<a href="Gesamtueberblick.html">Gesamtüberblick</a> und <a href="Offene-Punkte.html">Offene Punkte</a>.</p>
+<a href="../Gesamtueberblick.html">Gesamtüberblick</a> und <a href="../Offene-Punkte.html">Offene Punkte</a>.</p>
 
 <nav class="toc" aria-label="Inhalt"><ol>
   <li><a href="#start">Starten</a></li>
@@ -90,35 +90,57 @@ dl.faq dd { margin: 4px 0 0; }
 </ol></nav>
 
 <h2 id="start">1. Starten</h2>
+<p>Portman V10 läuft nur lokal auf <code>127.0.0.1:8765</code>. Zwei Wege, beide aus dem Paketordner <code>portman-v10</code>:</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Start</th><th>Wofür</th></tr></thead>
+  <tbody>
+    <tr><td><code>.\start_v10_tray.ps1</code></td><td><strong>Hintergrundanwendung</strong> ohne Konsolenfenster: Symbol im Infobereich der Taskleiste (ggf. hinter „^“). Rechtsklick:
+      <span class="btn">Web-GUI öffnen</span> (bisherige Oberfläche), <span class="btn">Web-GUI Neu</span> (neue Oberfläche, auch per Doppelklick),
+      <span class="btn">Status</span>, <span class="btn">Neu starten</span>, <span class="btn">Beenden</span>. Ein zweiter Start öffnet nur den Browser.
+      Im Hintergrund laufen Ordnerlauf, Kursabruf und die Vorberechnung der Auswertungen (Einstellungen unter <code>/neu/hintergrund</code>).
+      Autostart nur auf Wunsch: <code>.\start_v10_tray.ps1 -Autostart</code> (entfernen mit <code>-KeinAutostart</code>).</td></tr>
+    <tr><td><code>.\start_v10_web.ps1</code></td><td>Nur der Webserver im PowerShell-Fenster; beenden mit <kbd>Strg</kbd>+<kbd>C</kbd>.</td></tr>
+  </tbody>
+</table></div>
 <ol class="steps">
-  <li>PowerShell im Paketordner <code>portman-v10</code> öffnen.</li>
-  <li><code>.\start_v10_web.ps1</code> ausführen. Der Server läuft nur lokal auf <code>127.0.0.1:8765</code>;
-  der Browser öffnet sich, sobald der Server bereit ist.</li>
-  <li>Oben auf jeder Seite prüfen: Branch, Commit und Datenbankprofil. Das Profil liegt unter <code>data/</code>
-  und ist von echten Daten anderer Programme getrennt.</li>
-  <li>Beenden mit <kbd>Strg</kbd>+<kbd>C</kbd> im PowerShell-Fenster. Nach Code-Änderungen den Server neu starten.</li>
+  <li>Das Datenprofil wählt die Umgebungsvariable <code>PORTMAN_V10_WEB_DATA</code> (sonst <code>data/web-test</code>).</li>
+  <li>Unten auf jeder Seite prüfen: Branch, Commit und Datenbankprofil.</li>
+  <li>Nach Code-Änderungen neu starten (Tray: <span class="btn">Neu starten</span>). Beim ersten Start nach einem Update wird die Datenbank migriert.</li>
 </ol>
 <div class="note warn">Ein Neustart während eines laufenden Imports bricht diesen ab (Status „Fehlgeschlagen“, Fehlercode <code>JOB_INTERRUPTED</code>).
 Den Import danach einfach erneut starten.</div>
 
 <h2 id="navigation">2. Navigation</h2>
+<p>Es gibt zwei getrennte Oberflächen. Oben in der Seitenleiste wechselt ein farbig abgesetzter Knopf
+(<span class="btn">Zur neuen Oberfläche</span> bzw. <span class="btn">Zur bisherigen Oberfläche</span>) in einem <strong>neuen Tab</strong>
+zur jeweils anderen, wenn möglich zur passenden Seite.</p>
+<h3>Neue Oberfläche (<code>/neu/</code>)</h3>
 <div class="table-wrap"><table>
   <thead><tr><th>Menüpunkt</th><th>Wofür</th></tr></thead>
   <tbody>
-    <tr><td>Import</td><td>PDFs oder Ordner auswählen und Importvorschau starten</td></tr>
-    <tr><td>Importe</td><td>Alle Importe mit Status; Vorschauen öffnen, verwerfen, zurücknehmen, löschen, nachträglich auswerten</td></tr>
-    <tr><td>Übersicht</td><td>Kontostände an einem Stichtag, zuletzt importierte Belege</td></tr>
-    <tr><td>Buchungen</td><td>Alle Buchungen durchsuchen und filtern</td></tr>
-    <tr><td>Depots</td><td>Depotübersicht am Stichtag: Bank-, berechneter Bestand, Abweichung, Wert</td></tr>
-    <tr><td>Konten &amp; Depots</td><td>Konten anlegen, bearbeiten, umbenennen, deaktivieren, löschen</td></tr>
-    <tr><td>Instrumente</td><td>Wertpapiere pflegen, OpenFIGI-Vorschläge, Kosten und Ergebnis</td></tr>
-    <tr><td>Kategorien</td><td>Eigene Kategorien und Gegenparteiregeln</td></tr>
-    <tr><td>Überträge</td><td>Vorschläge für Umbuchungen zwischen eigenen Konten</td></tr>
-    <tr><td>Belege</td><td>Zweitbelege (Abrechnung, Steuermitteilung) Buchungen zuordnen</td></tr>
-    <tr><td>Freistellung</td><td>Steuerbezüge, Freistellungsaufträge, Steuerübersicht je Jahr</td></tr>
+    <tr><td>Dashboard</td><td>Vermögen, Rendite und Kapital auf einen Blick</td></tr>
+    <tr><td>Banken</td><td>Konten und Depots je Bank mit Ständen</td></tr>
+    <tr><td>Onlineabruf</td><td>Umsätze und Stände online von der Bank holen (TAN/Freigabe durch dich)</td></tr>
+    <tr><td>Depotbestand</td><td>Bestand je Depot und Wertpapier am Stichtag</td></tr>
+    <tr><td>Portfolioanalyse</td><td>Reiter Gewichtung, Rendite, Kapital, Gebühren, Trades, Steuern</td></tr>
+    <tr><td>Kurscache</td><td>Lokale Kursreihen und Wechselkurse abrufen und prüfen</td></tr>
+    <tr><td>Optimierung</td><td>Portfolio-Optimierung auf Basis der Kursreihen</td></tr>
+    <tr><td>Hintergrund</td><td>Einstellungen und Status der Hintergrundanwendung (Ordner, Intervalle, Lauf auf Wunsch)</td></tr>
   </tbody>
 </table></div>
-<p>Eine rote Zahl am Menüpunkt zeigt offene Arbeit an, etwa ungeprüfte Belege.</p>
+<h3>Bisherige Oberfläche</h3>
+<div class="table-wrap"><table>
+  <thead><tr><th>Bereich</th><th>Menüpunkte</th></tr></thead>
+  <tbody>
+    <tr><td>Vermögen</td><td>Übersicht, Depots, Bestände, Erträge, Performance, Zahlungen, Realisierte Gewinne</td></tr>
+    <tr><td>Buchungen</td><td>Buchungen, Überträge, Offene Stückzahlen, Kategorien</td></tr>
+    <tr><td>Import</td><td>Import, Importe, Belege</td></tr>
+    <tr><td>Steuern</td><td>Steuern (Steuerbezüge, Freistellungsaufträge, Jahresübersicht, Vorabpauschale, Basiszins)</td></tr>
+    <tr><td>Stammdaten</td><td>Konten &amp; Depots, Wertpapiere</td></tr>
+    <tr><td>Hilfe</td><td>Doku (diese Seite)</td></tr>
+  </tbody>
+</table></div>
+<p>Eine Zahl am Menüpunkt zeigt offene Arbeit an, etwa ungeprüfte Belege. Die Abschnitte 3–12 und 14–16 beschreiben die bisherige Oberfläche.</p>
 
 <h2 id="konten">3. Konten und Depots anlegen</h2>
 <p>Am besten vor dem ersten Import, damit Belege automatisch zugeordnet werden.</p>
@@ -239,12 +261,39 @@ Anschaffungskosten bzw. Verkaufsergebnis nach FIFO, Kategorie und Zahlungsstrom-
 </ul>
 
 <h2 id="steuern">13. Freistellung und Steuern</h2>
+<h3>Einrichten (bisherige Oberfläche, Seite „Steuern“)</h3>
 <ol class="steps">
-  <li><span class="btn">Steuerbezug anlegen</span> (Bank und Inhaber).</li>
-  <li>Je Steuerjahr den Freistellungsauftrag erfassen: <span class="btn">Auftrag speichern</span>.</li>
-  <li>Die Seite zeigt den belegten Verbrauch laut Bank, den Quellenstand und die Steuerübersicht je Jahr und Monat
-  mit Abgleich zum Jahresstand der Bank.</li>
+  <li><span class="btn">Steuerbezug anlegen</span>: Bank-/Inhaberbezug, Bezeichnung, zugehörige Konten und Depots; Haken „Keine Kirchensteuerpflicht“, wenn zutreffend
+  (fehlt im Beleg eine KiSt-Angabe, gilt sie dann als 0).</li>
+  <li>Je Steuerjahr den <strong>Freistellungsauftrag</strong> erfassen. Ohne Auftrag des Folgejahres bleibt die erwartete Steuer der Vorabpauschalen-Prognose unbekannt.</li>
+  <li>Abschnitt „Basiszins der Vorabpauschale“: einmal im Jahr den BMF-Wert eintragen (<span class="btn">Basiszins anlegen</span>, Jahr, Basiszins in %, Quelle, Veröffentlicht).</li>
+  <li>Teilfreistellungsquote je Fonds auf der Wertpapierseite bestätigen (Vorschlag aus den Belegen). Erst bestätigt fließt sie in die Rechnung.</li>
 </ol>
+<h3>Was die Seite „Steuern“ zeigt</h3>
+<ul>
+  <li><strong>Freistellungsaufträge</strong> je Bank-/Inhaberbezug: Auftrag, Verbraucht (Summe der belegten Einzelverbräuche), Verfügbar, Quellenstand, Status
+  („vollständig“ oder „unbekannt“, wenn ein Verbrauch nicht belegt ist). Der Bankstand („laut Bank“) steht getrennt und wird nie aufaddiert.</li>
+  <li>Je Steuerbezug und Monat die Steuerbelege (Bemessungsgrundlage, Freistellung genutzt, KapESt, Soli, Quellensteuer) und die Vorabpauschalen
+  (Bemessungsgrundlage vor Verlustverrechnung, Freistellung genutzt, steuerpflichtiger Rest).</li>
+  <li><strong>Abgleich mit dem Jahresstand der Bank</strong> und „Jahressummen laut Bank“ aus Jahressteuerbescheinigungen (Baader, comdirect, Deka, FNZ); Abweichungen werden markiert.</li>
+  <li><strong>Verlustverrechnung und Topfstände</strong> je Bank.</li>
+  <li><strong>Vorabpauschale:</strong> Prognose des laufenden Jahres (Obergrenze, Schätzung, steuerpflichtig, erwartete Steuer, Belastungskonto) und Rückrechnung
+  belegter Jahre gegen den Beleg. Details: <a href="../Vorabpauschale.md">Vorabpauschale.md</a>.</li>
+</ul>
+<h3>Neue Oberfläche: Portfolioanalyse → Reiter „Steuern“</h3>
+<ul>
+  <li>Filter Steuerbezug und Stichtag (Steuerjahr = Jahr des Stichtags).</li>
+  <li>Kacheln: Einbehaltene Steuern, Erträge brutto, Freistellung verbraucht, Anrechenbare Quellensteuer, Steuer auf Vorabpauschalen und
+  <strong>Erträge ohne Steuerbeleg</strong>: Ein Klick auf <span class="btn">N offen</span> öffnet „Daten nachtragen“; dort je Ertrag
+  „Keine Steuer einbehalten“ bestätigen oder aufheben. Bis dahin ist die Steuer dieses Ertrags unbekannt und der Ertrag zählt als unvollständig.</li>
+  <li>Tabellen: Freistellungsaufträge, Steuern nach Monaten, Aufteilung nach Steuerart, Steuern nach Wertpapier, Prognose der Vorabpauschale je Bank, Abgleich mit der Bank.</li>
+</ul>
+<h3>Trades ohne Geldbuchung (Reiter „Trades“)</h3>
+<p>Fehlt einem Kauf oder Verkauf die Geldbuchung (z. B. Sparplan bei FNZ), zeigt die Tabelle „unvollständig“, „unbekannt“ oder „Abrechnung“
+(gedruckter Betrag des Belegs). Ein Klick öffnet „Daten nachtragen“: Betrag ohne Vorzeichen übernehmen, ändern, löschen oder rückgängig machen;
+jede Änderung steht im Protokoll. Bei Verkäufen, deren Erlös die Bank für Depotgebühren einbehalten hat, das Häkchen
+„Erlös für Depotgebühren einbehalten“ setzen (zählt als Gebühr statt Entnahme). Weist der Beleg selbst den Zahlungsbetrag 0,00 € aus
+(z. B. FNZ „Verkauf wegen Vorabpauschale“ oder VL-Entgelt), ist nichts nachzutragen: Gebühr bzw. Steuer stehen schon im Beleg.</p>
 
 <h2 id="kategorien">14. Kategorien und Regeln</h2>
 <p><strong>Kategorien</strong>: eigene Kategorien anlegen und umbenennen. Eine <em>Gegenparteiregel</em> ordnet Buchungen
