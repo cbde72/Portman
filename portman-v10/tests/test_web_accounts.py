@@ -134,6 +134,19 @@ class WebAccountTests(unittest.TestCase):
         html = self.client.get(f"/accounts/{giro.account_id}/edit", base_url=BASE_URL).get_data(as_text=True)
         self.assertIn("Kontonummer 1234567890 (comdirect)", html)
 
+    def test_edit_adds_customer_number_for_customer_level_tax_certificates(self):
+        """P5 (14.12.2026): Kundennummer als weitere Kennung (Bescheinigung je Kunde, z. B. Renault) mit Bankkontext."""
+        giro, _depot = self._create_linked_pair()
+        self.assertIn('<option value="customer_number">Kundennummer</option>',
+                      self.client.get(f"/accounts/{giro.account_id}/edit", base_url=BASE_URL).get_data(as_text=True))
+        added = self._post(expected_revision=str(giro.revision), institution="comdirect", extra_identifier_type="customer_number",
+                           extra_identifier_value="1234567", account_id=giro.account_id, account_type="checking",
+                           name="comdirect Giro", currency="EUR", iban="DE00000000000000000001")
+        self.assertEqual(added.status_code, 303, added.get_data(as_text=True))
+        self.assertIn(AccountIdentifier("customer_number", "comdirect", "1234567"), self.store.get_account(giro.account_id).identifiers)
+        html = self.client.get(f"/accounts/{giro.account_id}/edit", base_url=BASE_URL).get_data(as_text=True)
+        self.assertIn("Kundennummer 1234567 (comdirect)", html)
+
     def test_edit_form_offers_deactivation_with_current_revision(self):
         """Wunsch 7. Dezember 2026: In „Konto bearbeiten“ lässt sich das Konto deaktivieren; danach bietet die Maske
         das nicht mehr an und nennt den Status."""

@@ -4975,8 +4975,10 @@ def create_app(
         } for check in analysis.checks)  # Kern: offene Hinweise zuerst
         # Baader B6: Jahressummen laut Bank (Erträgnisaufstellung); Abgleich und Abweichung rechnet der Kern.
         bank_sums = tuple({
-            "depot": names.get(entry.record.depot_account_id) or entry.record.depot_reference or "Depot nicht zugeordnet",
-            "bank": {"baader": "Baader Bank"}.get(entry.record.bank, entry.record.bank),
+            "depot": names.get(entry.record.depot_account_id) or entry.record.depot_reference
+            or (f"Kundennummer {entry.record.customer_reference}" if entry.record.customer_reference else "Depot nicht zugeordnet"),
+            "bank": {"baader": "Baader Bank", "renault": "Renault Bank direkt", "bank_of_scotland": "Bank of Scotland"}.get(
+                entry.record.bank, entry.record.bank),
             "period": f"{neu_view.german_date(entry.record.period_start)} – {neu_view.german_date(entry.record.period_end)}",
             "document": url_for("open_document", document_id=entry.record.document_id) if entry.record.document_id else None,
             "rows": tuple({"label": row.label, "line": row.form_line, "bank": euro(row.bank, signed=True),

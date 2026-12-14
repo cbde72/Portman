@@ -25,10 +25,12 @@ SUBTYPE_LABELS = {
     "crypto": "Kryptokonto",
 }
 IDENTIFIER_LABELS = {"iban": "IBAN", "depot_number": "Depotnummer", "account_number": "Kontonummer", "card_number": "Kartennummer",
-                     "report_section": "Finanzreport-Abschnitt"}
+                     "report_section": "Finanzreport-Abschnitt", "customer_number": "Kundennummer"}
 # Zusätzliche Kennungen, die die Maske neben der Hauptkennung anlegen kann (Kontext = Bank, wie im Importadapter).
-EXTRA_IDENTIFIER_TYPES = {"cash": (("account_number", "Kontonummer"), ("iban", "IBAN")),
-                          "position": (("depot_number", "Depotnummer"), ("account_number", "Kontonummer"))}
+# Kundennummer (P5, 14.12.2026): ordnet Bescheinigungen je Kunde (Renault, Bank of Scotland) dem Steuerbezug zu.
+EXTRA_IDENTIFIER_TYPES = {"cash": (("account_number", "Kontonummer"), ("iban", "IBAN"), ("customer_number", "Kundennummer")),
+                          "position": (("depot_number", "Depotnummer"), ("account_number", "Kontonummer"),
+                                       ("customer_number", "Kundennummer"))}
 
 
 class AccountFormError(Exception):

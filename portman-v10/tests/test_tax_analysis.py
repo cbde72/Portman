@@ -92,3 +92,35 @@ class TaxAnalysisTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CustomerLevelBankSumTests(unittest.TestCase):
+    """P5 (14.12.2026): Bescheinigung je Kunde (ohne Depot) im Abgleich des Steuerbezugs."""
+
+    @staticmethod
+    def _record(covers, customer="1234567"):
+        from portman_v10.application.contracts import AnnualTaxRecord, AnnualTaxValueRecord
+
+        return AnnualTaxRecord("r", "i", None, "renault", YEAR, date(YEAR, 1, 1), date(YEAR, 12, 31), None, None, "EUR",
+                               (AnnualTaxValueRecord("capital_gains_tax", ExactValue("25"), "Kapitalertragsteuer", 37),),
+                               customer, covers)
+
+    def _rows(self, totals, *records):
+        from dataclasses import replace
+
+        from portman_v10.application.tax_analysis import bank_sums
+
+        return [row for entry in bank_sums(replace(overview(totals), tax_subject_id="s"), records) for row in entry.rows]
+
+    def test_covering_certificate_is_compared_against_complete_sum(self):
+        row, = self._rows((total("tax", "CAPITAL_GAINS_TAX", "20"),), self._record(True))
+        self.assertEqual((row.portman, row.differs), (R(20), True))
+
+    def test_missing_tax_component_is_unknown_not_zero(self):
+        row, = self._rows((), self._record(True))
+        self.assertIsNone(row.portman, "Steuer als eigene Kontobuchung möglich → keine Scheinabweichung")
+
+    def test_partial_cover_or_two_customers_are_not_compared(self):
+        taxes = (total("tax", "CAPITAL_GAINS_TAX", "25"),)
+        self.assertIsNone(self._rows(taxes, self._record(False))[0].portman)
+        self.assertTrue(all(row.portman is None for row in self._rows(taxes, self._record(True), self._record(True, "7654321"))))
