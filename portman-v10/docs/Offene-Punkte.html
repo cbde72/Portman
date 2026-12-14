@@ -67,7 +67,7 @@ li { margin: 2px 0; }
 <body>
 <main>
 <h1>Portman V10 – Offene Punkte</h1>
-<p class="meta">Stand 14. Dezember 2026 · Branch <code>main</code>. Maßgeblich bleiben <code>docs/TASKS.md</code> und
+<p class="meta">Stand 14. Dezember 2026, abends · Branch <code>main</code>. Maßgeblich bleiben <code>docs/TASKS.md</code> und
 <code>docs/Parserauftrag.md</code>; diese Seite fasst nur zusammen. Abgeschlossene Punkte vom November (Baader-Depoteingang V10-143,
 Befunde H1–N3, Parseraufträge 4.24/4.25, Anbindung ING/FNZ/Deka/Baader V10-138 bis 144) stehen in <code>TASKS.md</code>.</p>
 
@@ -79,6 +79,10 @@ Befunde H1–N3, Parseraufträge 4.24/4.25, Anbindung ING/FNZ/Deka/Baader V10-13
     <tr><td>Freistellungsaufträge 2027</td><td>Auf der Seite „Steuern“ je Steuerbezug erfassen; sonst bleibt die erwartete Steuer der Vorabpauschalen-Prognose unbekannt.</td></tr>
     <tr><td>Kirchensteuer</td><td>Ein Kirchensteuersatz wird nicht erfasst; für kirchensteuerpflichtige Steuerbezüge bleibt die erwartete Steuer unbekannt.</td></tr>
     <tr><td>Basiszins 2027</td><td>Im Januar 2027 den BMF-Wert auf der Seite „Steuern“ eintragen.</td></tr>
+    <tr><td>Renault-Jahressummen</td><td>Server neu starten (Migration 0071), dann „Nachauswertung“ ausführen. In der Kontenmaske je Renault-Konto die
+      weitere Kennung „Kundennummer“ laut Steuerbescheinigung erfassen. Konten der gemeinsamen und der einzelnen Kundennummer in getrennte
+      Steuerbezüge legen; erst dann gleicht V10 die Jahressummen 2024/2025 ab (2022/2023 stimmen bereits).</td></tr>
+    <tr><td>Bank of Scotland</td><td>Konten sind im Profil noch nicht angelegt; die fünf Jahressummen erscheinen bis dahin nur ohne Steuerbezug.</td></tr>
     <tr><td>Erträge ohne Steuerbeleg</td><td>Portfolioanalyse → Steuern → „N offen“: je Ertrag „Keine Steuer einbehalten“ bestätigen oder den Steuerbeleg importieren.</td></tr>
   </tbody>
 </table></div>
@@ -89,6 +93,9 @@ Befunde H1–N3, Parseraufträge 4.24/4.25, Anbindung ING/FNZ/Deka/Baader V10-13
   <li>Portfolioanalyse: Kapital, Rendite und Dashboard (Stufe 2).</li>
   <li>Kategorien mit Suchmustern für Gegenparteiregeln (<code>/categories</code>).</li>
   <li>Deka-Kirchensteuer im Reiter Steuern.</li>
+  <li>Jahressummen laut Bank von Renault und Bank of Scotland im Reiter Steuern, Kennung „Kundennummer“ in der Kontenmaske.</li>
+  <li>Renault-Steuerzeilen (KapESt/Soli) in der Steuerübersicht nach der Nachauswertung.</li>
+  <li>Spalte „Letzte Änderung“ auf <code>/docs</code> (PR #103).</li>
   <li>Restliche Teile der Prüfliste (Teile 3–7).</li>
 </ul>
 
@@ -101,6 +108,7 @@ Bereits gemergt, aber noch ohne unabhängige Prüfung:</p>
   <li>PR #95 kein Nachtrag bei Zahlungsbetrag 0</li>
   <li>PR #96 Vorberechnung im Hintergrund (<code>rechenstand.sqlite</code>)</li>
   <li>PR #99 Kategorie-Suchmuster (Migration 0070)</li>
+  <li>PR #102 Bankdokumente-Ordnerprüfung: Renault-/BoS-Jahressummen, Kundennummer am Steuerbezug (Migration 0071); unabhängige Prüfung der Migration 0071 läuft, Ergebnis steht aus</li>
 </ul>
 
 <h2 id="parser">4. Parser und Kern</h2>
@@ -111,7 +119,10 @@ Bereits gemergt, aber noch ohne unabhängige Prüfung:</p>
     <tr><td>Deka D6</td><td>Sparplan-Käufe in den Jahresberichten 2013/2014 (Parser, niedrig).</td></tr>
     <tr><td>Deka Abgang 2015</td><td>Fehlender Anteilsabgang zwischen Jahresberichten (Kern).</td></tr>
     <tr><td>Vorabpauschale</td><td>Wiederanlagen ohne belegten Bruttobetrag (Deka, FNZ) bleiben unbekannt; Verrechnung gezahlter Vorabpauschalen mit späteren Veräußerungsgewinnen fehlt noch (V10-125).</td></tr>
-    <tr><td>Parserlücken</td><td>Prüfung aller Bankbelege auf Lücken läuft in einer eigenen Sitzung; Ergebnisse folgen in <code>Parserauftrag.md</code> bzw. <code>TASKS.md</code>.</td></tr>
+    <tr><td>Parserlücken</td><td>Ordnerprüfung aller Bankbelege abgeschlossen (PR #102, Parser 0.64.0; Renault-Steuerzeilen P11 mit Parser 0.65.0).
+      Offen laut <code>TASKS.md</code>, Abschnitt „Bankdokumente-Ordnerprüfung“: P6 Werte der comdirect-Jahressteuerbescheinigung
+      (Spaltenlayout), P7 comdirect-Fusionsspitze, P8 Steuern der comdirect-Dividende „DIV.CASH“, P9 OCR für 10 Baader-Kryptoabrechnungen
+      ohne Textebene; Steuerzeilen der pbb-, finvesto- und Chase-Auszüge ungeprüft.</td></tr>
     <tr><td>Später</td><td>Desktopoberfläche (V10-32), zentraler Betrieb/Handy (V10-33).</td></tr>
   </tbody>
 </table></div>
