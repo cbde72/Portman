@@ -568,14 +568,17 @@ class NeuAppShellTests(NeuBestandPageTests):
         with patch.object(ImportWorkflow, "search_transactions", side_effect=self._bookings):
             return super()._get(url, headers)
 
-    def test_shell_sidebar_lists_all_areas_and_marks_classic_pages(self):
+    def test_shell_sidebar_lists_only_new_pages_and_switches_to_matching_classic_page(self):
         response, _ = self._get("/neu/bestand?date=2026-03-31")
         html = unescape(response.get_data(as_text=True))
         rail = html[html.index('<nav class="rail"'):html.index("</nav>")]
-        self.assertRegex(rail, r'<a class="nav-item" href="/neu/bestand" aria-current="page"\s+title="Depotbestand">')
-        for label in ("Übersicht", "Buchungen", "Importe", "Steuern", "Wertpapiere", "Doku"):
-            self.assertRegex(rail, rf'title="{re.escape(label)} \(bisherige Oberfläche\)" data-classic>')
-        self.assertNotIn(">Bestände<", rail)  # „Depotbestand“ ersetzt die bisherige Seite in der Leiste
+        self.assertRegex(rail, r'<a class="nav-item" href="/neu/bestand" aria-current="page" title="Depotbestand">')
+        # Getrennte Oberflächen (14. Dezember 2026): keine Seiten der bisherigen Oberfläche mehr in der Leiste.
+        for label in ("Übersicht", "Buchungen", "Importe", "Steuern", "Wertpapiere", "Doku", "Bestände"):
+            self.assertNotIn(f">{label}<", rail)
+        self.assertNotIn("data-classic", rail)
+        switch = re.search(r'<a class="nav-item ui-switch" id="ui-switch" href="([^"]+)" target="_blank" rel="noopener"', rail)
+        self.assertTrue(switch.group(1).startswith("/depot-bestand?date=2026-03-31"), switch.group(1))  # passende Gegenseite „Bestände“
         self.assertIn('<script src="/static/js/neu.js" defer></script>', html)
         self.assertNotRegex(html, r"<script(?! (nonce|src))")  # Inline-Skript nur mit Nonce
         self.assertIn('id="data-revision">Datenrevision 4<', html)

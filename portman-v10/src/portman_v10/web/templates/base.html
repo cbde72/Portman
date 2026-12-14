@@ -51,6 +51,12 @@
   <div class="app-shell">
   <aside class="app-sidebar">
     <a class="brand" href="{{ url_for('overview_page') }}">Portman <span>V10</span></a>
+    {# Wechsel zur neuen Oberfläche (Nutzerauftrag 14. Dezember 2026): immer in einem neuen Tab, wenn möglich die passende Seite. #}
+    {% set neu_targets = {"depot_holdings_page": ("neu_depot_holdings_page", {}), "depots_page": ("neu_institutions_page", {}),
+                          "performance_page": ("neu_analysis_page", {"tab": "rendite"}), "realized_gains_page": ("neu_analysis_page", {"tab": "trades"}),
+                          "tax_page": ("neu_analysis_page", {"tab": "steuern"})} %}
+    {% set neu_endpoint, neu_args = neu_targets.get(active, ("neu_dashboard_page", {})) %}
+    <a class="ui-switch" id="ui-switch" href="{{ url_for(neu_endpoint, **neu_args) }}" target="_blank" rel="noopener" title="Zur neuen Oberfläche (öffnet einen neuen Tab)">Zur neuen Oberfläche ↗</a>
     <nav class="app-nav" aria-label="Hauptnavigation">
       {% for title, items in nav_groups %}<div class="nav-group-title">{{ title }}</div>
         {% for endpoint, label, icon_name in items %}<a href="{{ url_for(endpoint) }}"{% if endpoint == active %} aria-current="page"{% endif %}>{{ icon(icon_name) }}{{ label }}{% if endpoint == "imports_page" and nav_open_imports %} <span class="nav-count" id="nav-open-imports" title="laufende oder zu prüfende Importe">{{ nav_open_imports }} offen</span>{% endif %}{% if endpoint == "transactions_page" and nav_booking_count is not none %} <span class="nav-count nav-count-neutral" id="nav-booking-count" title="Anzahl aller Buchungen">{{ nav_booking_count }}</span>{% endif %}</a>{% endfor %}

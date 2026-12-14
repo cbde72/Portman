@@ -49,14 +49,16 @@
   <div class="app">
     <nav class="rail" aria-label="Hauptnavigation">
       <a class="brand" href="{{ url_for('neu_depot_holdings_page') }}" title="Portman"><span class="brand-mark" aria-hidden="true"></span><span class="label">Portman</span></a>
+      {# Wechsel zur bisherigen Oberfläche (Nutzerauftrag 14. Dezember 2026): immer in einem neuen Tab. #}
+      <a class="nav-item ui-switch" id="ui-switch" href="{{ classic_url or url_for('overview_page') }}" target="_blank" rel="noopener"
+         title="Zur bisherigen Oberfläche (öffnet einen neuen Tab)">
+        <svg class="i" aria-hidden="true"><use href="#i-ext"/></svg><span class="label">Zur bisherigen Oberfläche</span>
+      </a>
       {% for title, items in nav %}
         <div class="nav-group">{{ title }}</div>
-        {% for endpoint, label, icon_name, is_new in items %}
-          <a class="nav-item" href="{{ url_for(endpoint) }}"{% if endpoint == active %} aria-current="page"{% endif %}
-             title="{{ label }}{% if not is_new %} (bisherige Oberfläche){% endif %}"{% if not is_new %} data-classic{% endif %}>
+        {% for endpoint, label, icon_name in items %}
+          <a class="nav-item" href="{{ url_for(endpoint) }}"{% if endpoint == active %} aria-current="page"{% endif %} title="{{ label }}">
             <svg class="i" aria-hidden="true"><use href="#i-{{ icon_name }}"/></svg><span class="label">{{ label }}</span>
-            {%- if endpoint == "imports_page" and nav_open_imports %}<span class="nav-count" id="nav-open-imports" title="laufende oder zu prüfende Importe">{{ nav_open_imports }}</span>
-            {%- elif not is_new %}<span class="nav-ext" aria-hidden="true">↗</span>{% endif %}
           </a>
         {% endfor %}
       {% endfor %}
@@ -79,7 +81,7 @@
       <span>Datenbankprofil {{ profile }}</span>
       {% block status %}{% endblock %}
       <span class="hide-small">Branch {{ branch }} · Commit {{ commit }}</span>
-      <a class="classic-link" href="{{ classic_url or url_for('overview_page') }}" title="Dieselbe Ansicht in der bisherigen Oberfläche">Bisherige Oberfläche</a>
+      <a class="classic-link" href="{{ classic_url or url_for('overview_page') }}" target="_blank" rel="noopener" title="Dieselbe Ansicht in der bisherigen Oberfläche (neuer Tab)">Bisherige Oberfläche</a>
       <span class="load-state" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="load-text">aktuell</span></span>
     </footer>
   </div>

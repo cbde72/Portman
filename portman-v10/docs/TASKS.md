@@ -1,5 +1,34 @@
 # Portman V10 – Aufgabenliste
 
+## Web-UI getrennt: Wechselknopf und zwei Tray-Einträge (14.12.2026)
+
+- Auftrag (Nutzer): neue Oberfläche `/neu` und bisherige Oberfläche trennen,
+  in beiden einen Knopf zum Wechseln in einem neuen Tab, im Tray zwei Einträge.
+- Nutzerentscheidung: Für die meisten bisherigen Seiten (Erträge, Zahlungen,
+  Buchungen, Überträge, Offene Stückzahlen, Kategorien, Import, Importe, Belege,
+  Konten & Depots, Wertpapiere, Doku) gibt es unter `/neu` noch keinen Ersatz.
+  Sie fliegen trotzdem aus der Seitenleiste von `/neu`; erreichbar bleiben sie
+  über den Wechselknopf.
+- Implementiert: `NEU_NAV` (`web/neu.py`) nur noch mit `/neu`-Seiten. Knopf
+  „Zur bisherigen Oberfläche“ oben in der Leiste von `/neu` (passende Gegenseite
+  über `classic_url`, sonst Übersicht), Knopf „Zur neuen Oberfläche ↗“ unter dem
+  Logo der bisherigen Oberfläche (Bestände → Depotbestand, Depots → Banken,
+  Performance/Realisierte Gewinne/Steuern → passender Analyse-Reiter, sonst
+  Dashboard). Beide mit `target="_blank" rel="noopener"`; der Statusleisten-Link
+  „Bisherige Oberfläche“ öffnet ebenfalls einen neuen Tab. `/neu/` mit
+  Schrägstrich lieferte bisher die 404-Seite und zeigt jetzt das Dashboard.
+  Tray-Menü: „Web-GUI öffnen“ (`/`), „Web-GUI Neu“ (`/neu/`, Standardaktion
+  beim Doppelklick), „Status“, „Neu starten“, „Beenden“.
+- Automatisch geprüft: neue Tests in `test_web_assets.py` (getrennte
+  Navigationen, Wechselknopf mit neuem Tab, passende Gegenseite, `/neu/`),
+  angepasster Leistentest in `test_web_neu_bestand.py`, Tray-Menütest und
+  Abruf von `/` und `/neu/` in `test_background.py`; Ruff; Gesamtsuite ohne
+  `test_document_sorter_gui.py`, dieses Modul einzeln. Browserprüfung an einer
+  Profilkopie auf Port 8782 (beide Leisten, Ziel-URLs, breite und schmale Leiste).
+- Nutzerprüfung: bestanden (14.12.2026, Prüf-Tray auf Port 8783 mit Profilkopie) –
+  Tray-Menü (beide Einträge), Wechsel in beiden
+  Richtungen öffnet einen neuen Tab im echten Browser.
+
 ## Prüfung vor Commit: Deka-Steuerbescheinigung (13.12.2026)
 
 - Eigene Regression korrigiert: Die Informationserkennung darf einen vorhandenen

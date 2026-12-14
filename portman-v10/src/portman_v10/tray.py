@@ -1,7 +1,7 @@
 """Portman V10 als Windows-Hintergrundanwendung (docs/Hintergrunddienst.md, Stufe 1).
 
 Kompositionswurzel wie ``web.server.main``: Store, Workflow, Web-App und Hintergrunddienst. Webserver waitress auf
-127.0.0.1, Tray-Symbol (pystray) mit „Öffnen“, „Status“, „Beenden“. Ein zweiter Start desselben Profils öffnet nur
+127.0.0.1, Tray-Symbol (pystray) mit „Web-GUI öffnen“ (bisherige Oberfläche), „Web-GUI Neu“, „Status“, „Neu starten“, „Beenden“. Ein zweiter Start desselben Profils öffnet nur
 den Browser. Start ohne Konsole: ``pythonw -m portman_v10.tray`` (siehe ``start_v10_tray.ps1``)."""
 from __future__ import annotations
 
@@ -141,6 +141,7 @@ class PortmanTray:
 
         self.data_dir, self.port = data_dir, port
         self.url = f"http://{HOST}:{port}/neu/"
+        self.classic_url = f"http://{HOST}:{port}/"  # bisherige Oberfläche
         self.open_browser = open_browser
         self.stopped = Event()
         self.restart_requested = False
@@ -209,7 +210,9 @@ class PortmanTray:
     def run_with_icon(self) -> None:
         import pystray
         menu = pystray.Menu(
-            pystray.MenuItem("Öffnen", lambda: webbrowser.open(self.url), default=True),
+            # Beide Oberflächen (Nutzerauftrag 14. Dezember 2026); Doppelklick öffnet weiter die neue.
+            pystray.MenuItem("Web-GUI öffnen", lambda: webbrowser.open(self.classic_url)),
+            pystray.MenuItem("Web-GUI Neu", lambda: webbrowser.open(self.url), default=True),
             pystray.MenuItem("Status", lambda icon: icon.notify(self.status()[:250], "Portman V10")),
             pystray.MenuItem("Neu starten", lambda: self.restart()),
             pystray.MenuItem("Beenden", lambda: self.request_stop()),

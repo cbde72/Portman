@@ -275,33 +275,20 @@ def totals_view(totals, money_view, returns=(), calculated=None) -> tuple[dict, 
     return tuple(rows)
 
 
-# Seitenleiste der neuen Oberfläche (Anwendungsrahmen, 4. Dezember 2026): gleiche Gliederung wie die bisherige
-# Oberfläche. ``True`` = Seite gibt es in der neuen Oberfläche; sonst führt der Eintrag in die bisherige („↗“).
-# Die bisherige Seite „Bestände“ fehlt, weil „Depotbestand“ sie hier ersetzt (erreichbar über „Bisherige Oberfläche“).
+# Seitenleiste der neuen Oberfläche (Anwendungsrahmen, 4. Dezember 2026). Seit 14. Dezember 2026 getrennt
+# (Nutzerauftrag): nur Seiten der neuen Oberfläche; die bisherige ist über den Knopf „Zur bisherigen Oberfläche“
+# (neuer Tab) erreichbar, auch für Seiten, die es hier noch nicht gibt.
 BACKGROUND_OUTCOME = {"ok": "ok", "fehler": "Fehler", "nicht_eingerichtet": "nicht eingerichtet", "uebersprungen": "übersprungen"}
 BACKGROUND_TASK = {"kurse": "Kurse", "ordner": "Belegordner", "online": "Online-Abgleich", "rechnen": "Ansichten vorberechnen"}
 BACKGROUND_JOB_STATE = {"queued": "wartet", "running": "liest ein", "needs_review": "zu prüfen", "completed": "übernommen",
                         "cancelled": "verworfen", "failed": "fehlgeschlagen", None: "unbekannt"}
 
 NEU_NAV = (
-    ("Vermögen", (("neu_dashboard_page", "Dashboard", "pie", True), ("overview_page", "Übersicht", "grid", False),
-                  ("neu_institutions_page", "Banken", "briefcase", True),
-                  ("neu_onlineabruf_page", "Onlineabruf", "download", True),
-                  ("neu_depot_holdings_page", "Depotbestand", "layers", True),
-                  ("neu_analysis_page", "Portfolioanalyse", "pie", True),
-                  ("neu_market_cache", "Kurscache", "download", True),
-                  ("neu_market_optimization", "Optimierung", "pie", True),
-                  ("depots_page", "Depots", "briefcase", False), ("income_page", "Erträge", "wallet", False),
-                  ("performance_page", "Performance", "chart", False), ("payments_page", "Zahlungen", "wallet", False),
-                  ("realized_gains_page", "Realisierte Gewinne", "chart", False))),
-    ("Buchungen", (("transactions_page", "Buchungen", "rows", False), ("transfers_page", "Überträge", "rows", False),
-                   ("unknown_quantities_page", "Offene Stückzahlen", "rows", False),
-                   ("categories_page", "Kategorien", "list", False))),
-    ("Import", (("index", "Import", "upload", False), ("imports_page", "Importe", "list", False),
-                ("assignments_page", "Belege", "doc", False), ("neu_background_page", "Hintergrund", "list", True))),
-    ("Steuern", (("tax_page", "Steuern", "doc", False),)),
-    ("Stammdaten", (("accounts_page", "Konten & Depots", "wallet", False), ("instruments_page", "Wertpapiere", "tag", False))),
-    ("Hilfe", (("docs_page", "Doku", "help", False),)),
+    ("Vermögen", (("neu_dashboard_page", "Dashboard", "pie"), ("neu_institutions_page", "Banken", "briefcase"),
+                  ("neu_onlineabruf_page", "Onlineabruf", "download"), ("neu_depot_holdings_page", "Depotbestand", "layers"),
+                  ("neu_analysis_page", "Portfolioanalyse", "pie"), ("neu_market_cache", "Kurscache", "download"),
+                  ("neu_market_optimization", "Optimierung", "pie"))),
+    ("Import", (("neu_background_page", "Hintergrund", "list"),)),
 )
 
 
