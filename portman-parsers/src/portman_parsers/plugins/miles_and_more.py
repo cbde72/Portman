@@ -357,8 +357,8 @@ class _Statement:
                                  external_reference=text, evidence_ids=(row_ev,)),)
             if kind in {"TAX_DEBIT", "TAX_REFUND"}:
                 upper = text.upper()
-                tax_kind = "solidarity_surcharge" if upper.startswith("SOLIDAR") else \
-                    "church_tax" if upper.startswith("KIRCHEN") else "capital_gains_tax"
+                tax_kind = "SOLIDARITY_SURCHARGE" if upper.startswith("SOLIDAR") else \
+                    "CHURCH_TAX" if upper.startswith("KIRCHEN") else "CAPITAL_GAINS_TAX"
                 taxes = (TaxEvent(stable_id("tax", event_id), event_id, tax_kind,
                                   (TaxComponent(tax_kind, abs(amount), "EUR"),), cash_movement_id=cash_id,
                                   evidence_ids=(row_ev,)),)

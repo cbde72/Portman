@@ -158,6 +158,7 @@ def test_bookings_carry_booking_date_amount_and_foreign_currency():
         Decimal("0.39"), FeeEffect.ACTUAL_BOOKED, "foreign_transaction_fee")
     tax, = result.events[6].tax_events
     assert tax.cash_movement_id == result.events[6].cash_movements[0].movement_id
+    assert (tax.kind, tax.components[0].kind) == ("CAPITAL_GAINS_TAX", "CAPITAL_GAINS_TAX")
 
 
 def test_debit_balance_without_carry_forward_is_settled_from_reference_account():

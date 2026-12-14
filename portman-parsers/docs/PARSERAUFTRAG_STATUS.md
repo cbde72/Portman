@@ -28,7 +28,7 @@ Zweig (comdirect/Deka) vergeben ist.
   vereinbarten Zahlungstermin vom Referenzkonto eingezogen und erscheint auf der Folgeabrechnung nicht: Attribute
   `settlement_amount` (Abrechnungsbetrag) und `settlement_kind` (`REFERENCE_ACCOUNT_DEBIT` bzw. `CARRIED_FORWARD`).
   Der Einzug selbst ist nicht datiert und kein Vorgang dieses Belegs.
-- Prüfung: 8 synthetische Tests (`tests/unit/test_miles_and_more.py`, Mastercard-Testnummer, erfundene Daten); Suite
+- Prüfung: 8 synthetische Tests (`tests/unit/test_miles_and_more.py`, Mastercard-Testnummer, erfundene Daten); Steuerart großgeschrieben wie bei allen Banken; Suite
   840 bestanden (ein Fehlschlag nur wegen der Versionsangabe des installierten Pakets), Ruff F sauber. Echte Belege
   lesend: 11 Umsatzabrechnungen Februar–Dezember 2026, alle erkannt, ohne Befund, Saldo jeweils stimmig, keine volle
   Kartennummer im Ergebnis.
