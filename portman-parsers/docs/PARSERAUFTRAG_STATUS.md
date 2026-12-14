@@ -1,5 +1,12 @@
 # Parserauftrag – Bearbeitungsstand
 
+## 0.67.0 (14. Dezember 2026) – Bank of Scotland und pbb direkt für V10
+
+- **Bank of Scotland (Plugin 1.3):** `detect` prüft den Kontoauszug (Bankname, Buchungstabelle, „RECHNUNGSABSCHLUSS“) vor den Informationsbelegen. Der Fußtext „Weitere Informationen zur Einlagensicherung …“ traf sonst das Muster der Einlagensicherungsinformation; 8 echte Auszüge (Tagesgeld 2022, Festgeld 2024–2026) wurden so ohne Buchungen als Information erkannt.
+- **pbb direkt (Plugin 1.3):** Die Steuerbescheinigung liefert zusätzlich `annual_tax_statements` (Jahressummen laut Bank) mit Kundennummer („Kunde: n“, auf allen Seiten gleich). Gelesen wird nur die Lage „<Bezeichnung> <Betrag> EUR“, höchstens zwei Erläuterungszeilen ohne Betrag, dann „-Zeile n Anlage KAP-“ (`tax_certificate_lines.inline_rows`); jede Bezeichnung genau einmal über alle Seiten, sonst unbekannt. Das bisherige Ereignis `TAX_INFORMATION` bleibt unverändert.
+- Festgeldanlage/-schließung (BoS) und Festgeldbestätigung (pbb) bleiben Mitteilungen (`PARTIAL`): gebucht wird die Umbuchung über die Kontoauszüge beider Konten.
+- Korpusvergleich 0.66.0 → 0.67.0 über den ganzen Ordner „Bankdokumente“ (3.375 PDFs): geändert nur die 8 BoS-Auszüge (jetzt `kontoauszug` mit Buchungen) und die 2 pbb-Steuerbescheinigungen (Jahressummen); alle übrigen unverändert. Parser-Suite: 841 bestanden (ein Fehlschlag nur wegen der Versionsangabe des installierten Pakets).
+
 ## 0.66.0 (14. Dezember 2026) – comdirect-Steuerbescheinigung, Fusionsspitze, Deka-Sparplan
 
 - **P6 comdirect-Steuerbescheinigung (Plugin 2.4, Handler jetzt `IMPLEMENTED`):** `extraction/pdf.py` baut die Bescheinigungsseite über die Textpositionen aus pypdf (`visitor_text`, keine neue Abhängigkeit) zeilenweise neu auf und hängt einen alleinstehenden Betrag an die geometrisch nächste Zeile „Zeile n Anlage KAP“ ohne eigenen Betrag (≤ 10 pt, zweitnächste ≥ 6 pt weiter, kein zweiter Betrag für dieselbe Zeile; sonst keine Zuordnung). `comdirect_documents.annual_tax_certificate` liest je Bezeichnung (Formularzeilen wechseln je Jahr) Kapitalerträge, Aktiengewinne, Sparer-Pauschbetrag, KapESt, Soli, KiSt (mehrere Felder nur, wenn alle 0; nie summiert) und angerechnete ausländische Steuer, dazu die Kundennummer. Nicht lesbar → `COMDIRECT_ANNUAL_TAX_VALUES_NOT_PARSED`, Wert unbekannt.

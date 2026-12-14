@@ -82,7 +82,10 @@ Befunde H1–N3, Parseraufträge 4.24/4.25, Anbindung ING/FNZ/Deka/Baader V10-13
     <tr><td>Renault-Jahressummen</td><td>Server neu starten (Migration 0071), dann „Nachauswertung“ ausführen. In der Kontenmaske je Renault-Konto die
       weitere Kennung „Kundennummer“ laut Steuerbescheinigung erfassen. Konten der gemeinsamen und der einzelnen Kundennummer in getrennte
       Steuerbezüge legen; erst dann gleicht V10 die Jahressummen 2024/2025 ab (2022/2023 stimmen bereits).</td></tr>
-    <tr><td>Bank of Scotland</td><td>Konten sind im Profil noch nicht angelegt; die fünf Jahressummen erscheinen bis dahin nur ohne Steuerbezug.</td></tr>
+    <tr><td>Bank of Scotland / pbb direkt</td><td>Angebunden mit Parser 0.67.0 (P12, noch nicht gemergt). Konten anlegen: BoS-Tagesgeld mit IBAN, je
+      Festgeld-Unterkonto die Kontonummer laut Auszug, an allen BoS-Konten die Kundennummer der Steuerbescheinigung; pbb-Konten mit IBAN und
+      Kundennummer („Kunde:“ der Steuerbescheinigung). Dann einlesen: BoS „Kontoauszug“ und „Steuerbescheinigung“, pbb „Kontoauszug“ und
+      „Steuerbescheinigung“. Festgeldanlage/-schließung und Festgeldbestätigung nicht einlesen (Mitteilungen, gebucht über die Auszüge).</td></tr>
     <tr><td>Erträge ohne Steuerbeleg</td><td>Portfolioanalyse → Steuern → „N offen“: je Ertrag „Keine Steuer einbehalten“ bestätigen oder den Steuerbeleg importieren.</td></tr>
   </tbody>
 </table></div>

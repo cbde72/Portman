@@ -7,7 +7,7 @@ import re
 from portman_parsers.api import (
     Account, AccountBalance, AccountFunction, AccountType, Detection, Evidence, FieldValue,
     CashMovement, CashMovementType, CashStatus, FinancialEvent, Issue, IssueNature, IssueSeverity,
-    ParsedDocument, PdfDocument, TaxComponent, TaxEvent,
+    AnnualTaxStatement, MissingValue, ParsedDocument, PdfDocument, TaxComponent, TaxEvent,
 )
 from portman_parsers.registry.allowlist import APPROVED_PLUGINS
 from portman_parsers.utilities import stable_id
@@ -345,9 +345,45 @@ class PbbDirektPlugin:
                   "Steuerjahr oder Höhe der Kapitalerträge fehlt; nicht ausgewiesene Steuerwerte bleiben unbekannt.",
                   evidence_id=year_ev.evidence_id if year_ev else (evidence[0].evidence_id if evidence else None),
                   nature=IssueNature.MISSING_INFORMATION),)
+        annual = self._annual_statement(document, detection, year_value, evidence)
         return ParsedDocument(stable_id("result", document.document_id, self.metadata.version),
                               document.document_id, detection.plugin_id, self.metadata.version,
-                              detection.handler_id, events=(event,), evidence=tuple(evidence), issues=issues)
+                              detection.handler_id, events=(event,), evidence=tuple(evidence), issues=issues,
+                              annual_tax_statements=annual)
+
+    def _annual_statement(self, document, detection, year_value, evidence):
+        """pbb-Anbindung (0.67.0): Jahressummen laut Bank wie Renault/Bank of Scotland. Nur die Lage „<Bezeichnung>
+        <Betrag> EUR / -Zeile n Anlage KAP-“, jeder Schlüssel genau einmal über alle Seiten (sonst unbekannt, nie 0);
+        Kundennummer nur, wenn auf allen Seiten dieselbe „Kunde: n“ steht."""
+        from .tax_certificate_lines import inline_rows, inline_value
+
+        if year_value is None:
+            return ()
+        rows = {}
+        for page in document.pages:
+            for key, label, match in inline_rows(page.text):
+                rows.setdefault(key, []).append((page.number, label, match))
+        values = []
+        for key, found in rows.items():
+            if len(found) != 1:
+                continue
+            page_no, label, match = found[0]
+            item = self._evidence(document, detection, page_no, "annual_" + key, match.group(0).strip())
+            evidence.append(item)
+            values.append(inline_value(key, label, match, item.evidence_id))
+        if not values:
+            return ()
+        customers = {match.group(1) for page in document.pages for match in re.finditer(r"Kunde:\s*(\d{6,12})\b", page.text)}
+        customer = next(iter(customers)) if len(customers) == 1 else MissingValue.UNKNOWN
+        if len(customers) == 1:
+            first = next(page for page in document.pages if re.search(r"Kunde:\s*" + customer, page.text))
+            evidence.append(self._evidence(document, detection, first.number, "customer_number",
+                                           re.search(r"Kunde:\s*" + customer, first.text).group(0)))
+        identity = stable_id("annual-tax", "pbb-direkt", customer if len(customers) == 1 else document.document_id, year_value)
+        return (AnnualTaxStatement(identity, document.document_id, "pbb-direkt", year_value, date(year_value, 1, 1),
+                                   date(year_value, 12, 31), tuple(values),
+                                   evidence_ids=tuple(i for value in values for i in value.evidence_ids),
+                                   customer_number=customer),)
 
     def _tax_report(self, document, detection):
         text = document.text

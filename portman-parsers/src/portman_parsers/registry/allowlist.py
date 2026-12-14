@@ -154,7 +154,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
     PluginMetadata("chase.kontoauszug", "Chase", "1.0", (
         HandlerMetadata("kontoauszug", "Chase Kontoauszug", True),
     )),
-    PluginMetadata("user.bank-of-scotland-kontoauszug", "Bank of Scotland", "1.2", (
+    PluginMetadata("user.bank-of-scotland-kontoauszug", "Bank of Scotland", "1.3", (
         HandlerMetadata("festgeldanlage_information", "Bank of Scotland Festgeldanlage", True, "PARTIAL"),
         HandlerMetadata("festgeldschliessung_information", "Bank of Scotland Festgeldschließung", True, "PARTIAL"),
         HandlerMetadata("zinsinformation", "Bank of Scotland Zinsinformation", True),
@@ -164,7 +164,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("kundeninformation", "Bank of Scotland Kundeninformation", True),
         HandlerMetadata("kontoauszug", "Bank of Scotland Kontoauszug", True),
     )),
-    PluginMetadata("user.pbb-direkt", "pbb direkt", "1.2", (
+    PluginMetadata("user.pbb-direkt", "pbb direkt", "1.3", (
         HandlerMetadata("festgeldbestaetigung_information", "pbb direkt Festgeldbestätigung", True, "PARTIAL"),
         HandlerMetadata("kontoauszug", "pbb direkt Kontoauszug", True),
         HandlerMetadata("rechnungsabschluss", "pbb direkt Konto-Rechnungsabschluss", True),
