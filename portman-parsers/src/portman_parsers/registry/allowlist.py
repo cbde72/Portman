@@ -142,7 +142,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("vorabpauschale", "FNZ Vorabpauschale je Depotposition", True),
         HandlerMetadata("steuerbescheinigung", "FNZ Jahressteuerbescheinigung", True),
     )),
-    PluginMetadata("renault.kontoauszug", "Renault", "2.4", (
+    PluginMetadata("renault.kontoauszug", "Renault", "2.5", (
         HandlerMetadata("umsatzuebersicht", "Renault Umsatzübersicht", True, "PARTIAL"),
         HandlerMetadata("kontoauszug", "Renault Kontoauszug", True),
         HandlerMetadata("zinsmitteilung", "Renault Zinsmitteilung", True),
@@ -154,7 +154,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
     PluginMetadata("chase.kontoauszug", "Chase", "1.0", (
         HandlerMetadata("kontoauszug", "Chase Kontoauszug", True),
     )),
-    PluginMetadata("user.bank-of-scotland-kontoauszug", "Bank of Scotland", "1.1", (
+    PluginMetadata("user.bank-of-scotland-kontoauszug", "Bank of Scotland", "1.2", (
         HandlerMetadata("festgeldanlage_information", "Bank of Scotland Festgeldanlage", True, "PARTIAL"),
         HandlerMetadata("festgeldschliessung_information", "Bank of Scotland Festgeldschließung", True, "PARTIAL"),
         HandlerMetadata("zinsinformation", "Bank of Scotland Zinsinformation", True),

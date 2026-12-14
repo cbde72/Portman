@@ -328,7 +328,7 @@ def test_column_layout_certificate_keeps_information_only():
 Steuerbescheinigung
 werden für das Kalenderjahr 2018 folgende Angaben bescheinigt:
 0,00 0,00
-207,22 207,22
+123,45 123,45
 Zeile 7 Anlage KAP
 Zeile 8 Anlage KAP
 Erstellt am: 01.03.2019
@@ -337,6 +337,27 @@ Kundennummer: 1234567"""
     assert not result.annual_tax_statements
     assert {issue.code for issue in result.issues} == {"TAX_CERTIFICATE_LAYOUT_UNSUPPORTED"}
     assert default_registry().handler_status("renault.kontoauszug", "steuerbescheinigung") == "IMPLEMENTED"
+
+
+def test_stacked_amounts_before_labels_are_not_assigned_m4():
+    """Prüfbefund M4 (0.65.1): Mehrere untereinander stehende Beträge vor den Bezeichnungen sind Spaltenlage; der
+    letzte Betrag darf nicht als Wert der ersten Bezeichnung gelesen werden."""
+    stacked = """Renault Bank direkt
+Steuerbescheinigung
+werden für das Kalenderjahr 2024 folgende Angaben bescheinigt:
+0,00
+12,34
+56,78
+90,12
+Höhe der Kapitalerträge
+Zeile 7 Anlage KAP
+Kapitalertragsteuer
+Zeile 37 Anlage KAP
+Erstellt am: 15.01.2025
+Kundennummer: 1234567"""
+    result = _annual(stacked)
+    assert not result.annual_tax_statements
+    assert {issue.code for issue in result.issues} == {"TAX_CERTIFICATE_LAYOUT_UNSUPPORTED"}
 
 
 @pytest.mark.parametrize("text,handler,issued", [
