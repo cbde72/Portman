@@ -1286,6 +1286,26 @@ comdirect (`plugins/comdirect.py`, Depotpositionen des Finanzreports): Der Parse
 
 **Lieferung Parser 0.51.0 (8. Dezember 2026):** Fall 1 und 3 umgesetzt wie beschrieben; Parsersuite 638 bestanden. Korpus: geändert nur der Export von Ende Oktober 2021 und der von Anfang 2024 (beide vollständig). Der zweite Export von Ende 2021 bleibt abgelehnt: dort wurden zusätzlich Dezimalkommas zu Spaltentrennern, die Werte sind nicht eindeutig lesbar. **V10:** Pin 0.51.0; beide lesbaren Exporte im Arbeitsprofil übernommen, keine Abweichung je Position an den neuen Stichtagen und den Folgereports. **Fall 2 nicht übernehmbar:** V10 erlaubt für einen Bestandsstand mit unbelegter Vollständigkeit nur „Ignorieren“ (keine Übernahme als unvollständig); die Vorschau wurde verworfen, der Beleg bleibt gespeichert. Eine Übernahme unvollständiger Bestandsstände wäre eine eigene Kernänderung.
 
+### 4.84 Textvorbereitung: Anteil an Private-Use-Zeichen bewerten (spätere Aufgabe; Nutzerauftrag 14. Dezember 2026)
+
+**Status:** vorgemerkt, noch nicht beauftragt. Umsetzen erst auf ausdrücklichen Auftrag.
+
+**Anlass:** Manche eingebetteten Schriften legen ihre Glyphen im Unicode-Bereich für private Nutzung ab (U+E000–U+F8FF). Der Beleg sieht am Bildschirm normal aus, die Textebene liefert aber nur Platzhalterzeichen. `extraction/preparation.py` (Textvorbereitung 7.3.4) erfasst solche Zeichen heute nur pauschal über `UNPRINTABLE_CHARACTER_DENSITY` (bereits ein Zeichen → `SUSPICIOUS`) und unterscheidet nicht zwischen einem einzelnen Symbol und einer weitgehend unlesbaren Seite.
+
+**Änderung (`extraction/preparation.py`, `_diagnose` und `_quality`):**
+
+- Private-Use-Zeichen (U+E000–U+F8FF) je Seite bzw. Zeile zählen und ins Verhältnis zu den sichtbaren Zeichen (ohne Leerraum) setzen.
+- Anteil unter der Schwelle → Hinweis `PRIVATE_USE_GLYPH` (Stufe höchstens `SUSPICIOUS` wie bisher).
+- Anteil ab der Schwelle (Startwert 5 %, per Korpuslauf festlegen) → `PRIVATE_USE_GLYPH_DENSITY`; diese Meldung zählt zu den schweren Diagnosen → `UNRELIABLE`, damit greift der bestehende PDFium-Rückfall; V10 übernimmt aus unzuverlässigem Text nichts automatisch.
+- Keine Ersetzung oder Entfernung von Zeichen; Geschäftswerte bleiben unverändert (Grundsatz von `_normalize`).
+- Textvorbereitung 7.3.4 → 7.3.5.
+
+**Bewusst nicht Teil dieser Aufgabe:** `ftfy`-Reparatur (höchstens später als reine Diagnose), Vokal-/Wörterbuchprüfung (Fehlalarme bei IBAN/ISIN/WKN/Referenzen), OCR (P9: Nutzerentscheidung 14. Dezember 2026 „keine OCR“; nur mit eigener Entscheidung und dann als prüfpflichtige Quelle).
+
+**Tests synthetisch:** (a) Seite mit einem einzelnen Private-Use-Symbol → höchstens `SUSPICIOUS`, Hinweis `PRIVATE_USE_GLYPH`; (b) Seite überwiegend aus Private-Use-Zeichen → `UNRELIABLE`, Rückfall wird versucht; (c) saubere Seite → `OK`, unverändert.
+
+**Abnahme:** Korpusvergleich über alle Originalbelege ohne Verschlechterung; jede Seite, die neu `UNRELIABLE` wird, einzeln begründen (nur Kennzahlen und maskierte Muster). Umfang geschätzt: etwa 10 Zeilen Code, 25–30 Zeilen Tests. **V10:** Pin auf die neue Version, keine Kernänderung erwartet.
+
 ## 5. Arbeitsphase B: einzeln ausgewählte V10-31-Formate
 
 Nach Auswahl eines konkreten Kandidaten:
