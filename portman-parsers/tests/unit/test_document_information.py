@@ -4,6 +4,7 @@ import pytest
 
 from portman_parsers.api import PdfDocument, PdfPage, to_json_compatible
 from portman_parsers.registry import default_registry
+from portman_parsers.utilities import stable_id
 from portman_parsers.validation import validate_parsed_document
 
 CASES = [
@@ -357,3 +358,21 @@ def test_certificate_without_values_keeps_dates_and_warns(text, handler, issued)
 def test_certificate_without_unique_tax_year_yields_no_annual_sums():
     result = _annual(RENAULT_LINES.replace("Angaben bescheinigt:", "Angaben bescheinigt:\nfür das Kalenderjahr 2023"))
     assert not result.annual_tax_statements
+
+
+def test_certificates_without_customer_number_keep_separate_identities():
+    # Ohne Kundennummer bildet die Belegkennung die Jahressummenkennung (keine gemeinsame Kennung aller Belege).
+    result = _annual(SCOTLAND_LINES.replace("Kundenummer 0000123456\n", ""))
+    statement, = result.annual_tax_statements
+    assert str(statement.customer_number) == "UNKNOWN"
+    assert statement.statement_id == stable_id("annual-tax", "bank_of_scotland", result.document_id, 2025)
+    assert statement.statement_id != stable_id("annual-tax", "bank_of_scotland", "UNKNOWN", 2025)
+
+
+@pytest.mark.parametrize("indent", [" ", "\t", "   "])
+def test_indented_foreign_amount_is_not_skipped_as_note(indent):
+    scotland = SCOTLAND_LINES.replace("50,00 Euro", indent + "50,00 Euro\n99,00 Euro")
+    keys = {v.key: str(v.amount) for v in _annual(scotland).annual_tax_statements[0].values}
+    assert keys.get("capital_gains_tax") == "50.00"
+    renault = RENAULT_LINES.replace("283,64 Kapitalertragsteuer\nZeile 37", "283,64 Kapitalertragsteuer\n" + indent + "12,00\nZeile 37")
+    assert "capital_gains_tax" not in {v.key for v in _annual(renault).annual_tax_statements[0].values}

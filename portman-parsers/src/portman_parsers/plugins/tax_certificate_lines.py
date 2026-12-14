@@ -18,7 +18,7 @@ from datetime import date
 from decimal import Decimal
 import re
 
-from portman_parsers.api import AnnualTaxStatement, AnnualTaxValue
+from portman_parsers.api import AnnualTaxStatement, AnnualTaxValue, MissingValue
 from portman_parsers.utilities import stable_id
 
 AMOUNT = r"-?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}"
@@ -32,7 +32,8 @@ LABELS = (
 )
 FORM_LINE = r"Zeile[ \t]+(?P<line>\d+)(?:[ \t]+oder[ \t]+\d+)?[ \t]+Anlage[ \t]+KAP[ \t]*"
 # Erläuterungszeile: weder Betrag am Zeilenanfang noch Formularzeile.
-NOTE = r"(?:[ \t]*(?!" + AMOUNT + r"\b)(?!Zeile\b)[^\n]*\n){0,2}"
+# Die Ausschlussprüfung umfasst den ganzen eingerückten Zeilenanfang, damit Backtracking sie nicht umgeht.
+NOTE = r"(?:(?![ \t]*(?:" + AMOUNT + r"\b|Zeile\b))[^\n]*\n){0,2}"
 YEAR = re.compile(r"f.r\s+das\s+Kalenderjahr\s+(?P<year>(?:19|20|21)\d{2})\b", re.I)
 
 
@@ -70,7 +71,9 @@ def certificate_statement(document, page, bank_id: str, customer_number, record)
     year = int(next(iter(years)))
     year_match = YEAR.search(page.text)
     year_id = record("tax_year", page, year_match.group(0))
-    identity = stable_id("annual-tax", bank_id, customer_number if isinstance(customer_number, str) else document.document_id, year)
+    # MissingValue ist ein StrEnum: ausdrücklich ausschließen, sonst teilten sich Belege ohne Kundennummer eine Kennung.
+    known = isinstance(customer_number, str) and not isinstance(customer_number, MissingValue)
+    identity = stable_id("annual-tax", bank_id, customer_number if known else document.document_id, year)
     return AnnualTaxStatement(identity, document.document_id, bank_id, year, date(year, 1, 1), date(year, 12, 31),
                               tuple(values), evidence_ids=(year_id, *(i for value in values for i in value.evidence_ids)),
                               customer_number=customer_number)
