@@ -6,6 +6,7 @@ Tabellen, Codeblöcke, Inline-Code, Fett, Links). Keine neue Abhängigkeit, kein
 """
 from __future__ import annotations
 
+from datetime import datetime
 from html import escape
 from pathlib import Path
 import re
@@ -18,8 +19,17 @@ def list_docs(root: Path) -> list[dict]:
     if root.is_dir():
         for path in sorted(root.iterdir(), key=lambda item: item.name.casefold()):
             if path.is_file() and path.suffix.lower() in {".md", ".html"}:
-                items.append({"name": path.name, "kind": path.suffix.lower()[1:], "title": _title(path)})
+                items.append({"name": path.name, "kind": path.suffix.lower()[1:], "title": _title(path),
+                              "modified": _modified(path)})
     return items
+
+
+def _modified(path: Path) -> str:
+    """Letzte Änderung der Datei im Arbeitsverzeichnis, deutsch formatiert; ohne lesbaren Zeitstempel „unbekannt“."""
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime).strftime("%d.%m.%Y %H:%M")
+    except (OSError, OverflowError, ValueError):
+        return "unbekannt"
 
 
 def find_doc(root: Path, name: str) -> Path | None:
