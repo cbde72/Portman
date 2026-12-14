@@ -115,14 +115,16 @@ Bereits gemergt, aber noch ohne unabhängige Prüfung:</p>
 <div class="table-wrap"><table>
   <thead><tr><th>Aufgabe</th><th>Inhalt</th></tr></thead>
   <tbody>
-    <tr><td>Deka D5</td><td>Depot-Tagesauszug „Ertragsausschüttung / Kauf aus Ertrag“ als Buchungsbeleg (Parser).</td></tr>
-    <tr><td>Deka D6</td><td>Sparplan-Käufe in den Jahresberichten 2013/2014 (Parser, niedrig).</td></tr>
+    <tr><td>Deka D5</td><td>Depot-Tagesauszug „Ertragsausschüttung / Kauf aus Ertrag“: umgesetzt und im Profil übernommen; offen ist nur deine Prüfung im Steuer-Reiter (Deka 2024/2025).</td></tr>
+    <tr><td>Deka D6</td><td>Sparplan-Käufe 2013/2014: Parser liest sie (0.66.0); V10 bucht sie nicht, weil der Eröffnungsbestand Ende 2014 gilt. Übernahme als Buchungen nur nach deiner Entscheidung.</td></tr>
     <tr><td>Deka Abgang 2015</td><td>Fehlender Anteilsabgang zwischen Jahresberichten (Kern).</td></tr>
     <tr><td>Vorabpauschale</td><td>Wiederanlagen ohne belegten Bruttobetrag (Deka, FNZ) bleiben unbekannt; Verrechnung gezahlter Vorabpauschalen mit späteren Veräußerungsgewinnen fehlt noch (V10-125).</td></tr>
     <tr><td>Parserlücken</td><td>Ordnerprüfung aller Bankbelege abgeschlossen (PR #102, Parser 0.64.0; Renault-Steuerzeilen P11 mit Parser 0.65.0).
-      Offen laut <code>TASKS.md</code>, Abschnitt „Bankdokumente-Ordnerprüfung“: P6 Werte der comdirect-Jahressteuerbescheinigung
-      (Spaltenlayout), P7 comdirect-Fusionsspitze, P8 Steuern der comdirect-Dividende „DIV.CASH“, P9 OCR für 10 Baader-Kryptoabrechnungen
-      ohne Textebene; Steuerzeilen der pbb-, finvesto- und Chase-Auszüge ungeprüft.</td></tr>
+      Mit Parser 0.66.0 erledigt: P6 Werte der comdirect-Jahressteuerbescheinigung (über Textpositionen, Zuordnung zum Steuerbezug
+      über die Kundennummer), P7 comdirect-Fusionsspitze, P9 (die 10 Kryptokäufe ohne Textebene sind schon aus dem Baader-Periodenauszug mit Stückzahl gebucht;
+      bitte nicht manuell nachtragen). Offen laut <code>TASKS.md</code>, Abschnitt „Bankdokumente-Ordnerprüfung“:
+      P8 Steuern der comdirect-Dividende „DIV.CASH“ (deine Entscheidung, sonst Konflikt mit der Steuermitteilung), Steuerzeilen der pbb-, finvesto- und Chase-Auszüge
+      ungeprüft. Für P6: Kundennummer an den comdirect-Konten erfassen und Bescheinigungen nach Freigabe einlesen.</td></tr>
     <tr><td>Später</td><td>Desktopoberfläche (V10-32), zentraler Betrieb/Handy (V10-33).</td></tr>
   </tbody>
 </table></div>

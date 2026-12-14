@@ -123,3 +123,21 @@ class DekaReinvestmentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@patch("portman_v10.infrastructure.document_storage.os.link",
+       side_effect=lambda source, destination: Path(destination).write_bytes(Path(source).read_bytes()))
+class DekaSavingsPlanTests(unittest.TestCase):
+    """Deka D6 (Parser 0.66.0): Sparplan-Käufe im Jahresbericht liefert der Parser als BUY. V10 bucht aus dem Bericht nur die
+    Ausschüttung mit Wiederanlage; die Käufe bleiben ungebucht (der Eröffnungsbestand gilt, Übernahme nur nach Nutzerentscheidung)."""
+
+    setUp = DekaReinvestmentTests.setUp
+    _start = DekaReinvestmentTests._start
+    _query = DekaReinvestmentTests._query
+
+    def test_savings_plan_purchase_in_report_is_not_booked(self, _link):
+        text = report("31.03.2026") + "Kauf 50,00 20,000000 +2,500 15.02.2026 16.02.2026\n"
+        job, preview, income = self._start(text)
+        self.assertEqual([item.kind for item in preview.items if item.kind == "BUY"], [], "kein Kandidat aus dem Sparplan-Kauf")
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "deka-d6"))
+        self.assertEqual(self._query("SELECT kind FROM events WHERE kind<>'opening_balance' ORDER BY kind"), [("DIVIDEND",)])
