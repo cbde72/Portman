@@ -11,7 +11,11 @@ INSTRUMENT_TYPE_LABELS = {
     "etc": "ETC",
     "real_estate": "Immobilie",
     "commodity": "Rohstoff",
+    "crypto": "Krypto",
 }
+
+# Kryptowerte haben keine ISIN/WKN; der Import ordnet sie über Kürzel bzw. gedruckten Namen zu (Parserauftrag 4.70/4.71).
+TYPES_WITHOUT_STANDARD_CODES = frozenset({"crypto"})
 
 
 class InstrumentFormError(Exception):
@@ -66,7 +70,7 @@ def instrument_input_from_form(form, current: Instrument | None, service) -> tup
     if asset_type not in INSTRUMENT_TYPE_LABELS and not keeps_unlisted:
         raise InstrumentFormError("Bitte eine Art aus der Auswahlliste wählen.")
     isin, wkn = _normalize_code(form.get("isin", "")), _normalize_code(form.get("wkn", ""))
-    if not isin and not wkn:
+    if not isin and not wkn and asset_type not in TYPES_WITHOUT_STANDARD_CODES:
         raise InstrumentFormError("ISIN oder WKN ist erforderlich; der Import ordnet nur über diese Kennungen zu.")
     # Doppelte Standardkennungen machen die Importzuordnung mehrdeutig. Prüfung über die vorhandene Kennungssuche.
     for identifier_type, value in (("ISIN", isin), ("WKN", wkn)):

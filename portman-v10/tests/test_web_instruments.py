@@ -449,7 +449,7 @@ class WebInstrumentListTests(unittest.TestCase):
         html = self._page()
         self.assertIn('<option value="security" selected disabled>security (nicht festgelegt)</option>', html)
         self.assertIn('<option value="ETF">ETF</option>', html)
-        for value, label in (("stock", "Aktie"), ("certificate", "Zertifikat"), ("etc", "ETC"), ("real_estate", "Immobilie"), ("commodity", "Rohstoff")):
+        for value, label in (("stock", "Aktie"), ("certificate", "Zertifikat"), ("etc", "ETC"), ("real_estate", "Immobilie"), ("commodity", "Rohstoff"), ("crypto", "Krypto")):
             self.assertIn(f'<option value="{value}">{label}</option>', html)
 
         response = self._post_type(instrument, "ETF")
@@ -524,6 +524,29 @@ class WebInstrumentListTests(unittest.TestCase):
         self.assertEqual(stale.status_code, 409)
         self.assertIn("Instrument wurde inzwischen geändert", stale.get_data(as_text=True))
         self.assertEqual(self.store.get_instrument(instrument.instrument_id).name, "Neu")
+
+    def test_crypto_type_is_selectable_and_needs_no_isin_or_wkn(self):
+        # Nutzerwunsch 14. Dezember 2026: Anlageart „Krypto“ beim Anlegen und Bearbeiten wählbar.
+        form_html = self.client.get("/instruments/new", base_url="http://127.0.0.1:8765").get_data(as_text=True)
+        self.assertIn('<option value="crypto">Krypto</option>', form_html)
+        self.assertIn("Ausnahme Krypto: ohne ISIN/WKN", form_html)
+        created = self._save(name="Testcoin", asset_type="crypto")
+        self.assertEqual(created.status_code, 303, created.get_data(as_text=True))
+        instrument = self.store.list_instruments().items[0]
+        self.assertEqual((instrument.name, instrument.asset_type, instrument.isin, instrument.wkn), ("Testcoin", "crypto", None, None))
+        edit_html = self.client.get(f"/instruments/{instrument.instrument_id}/edit", base_url="http://127.0.0.1:8765").get_data(as_text=True)
+        self.assertIn('<option value="crypto" selected>Krypto</option>', edit_html)
+        self.assertNotIn("nicht festgelegt", edit_html)
+        # Andere Arten brauchen weiterhin ISIN oder WKN; Wechsel von Krypto zu Aktie ohne Kennung wird abgelehnt.
+        refused = self._save(name="Testcoin", asset_type="stock", instrument_id=instrument.instrument_id,
+                             expected_revision=str(instrument.revision))
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("ISIN oder WKN ist erforderlich", refused.get_data(as_text=True))
+        # Bestehendes Instrument per Auswahlliste der Übersicht auf Krypto umstellen.
+        other = self.store.save_instrument(InstrumentInput("Anderer Coin", "security", isin="XF000BTC0017"), None)
+        self.assertEqual(self._post_type(other, "crypto").status_code, 303)
+        self.assertEqual(self.store.get_instrument(other.instrument_id).asset_type, "crypto")
+        self.assertIn('<option value="crypto" selected>Krypto</option>', self._page())
 
     def test_german_isin_offers_derived_wkn_only_as_marked_suggestion(self):
         html = self.client.get("/instruments/new?name=BASF&isin=DE000BASF111", base_url="http://127.0.0.1:8765").get_data(as_text=True)
