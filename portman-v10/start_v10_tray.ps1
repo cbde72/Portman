@@ -1,6 +1,7 @@
 # Startet Portman V10 als Hintergrundanwendung (Tray-Symbol, ohne Konsole) – docs/Hintergrunddienst.md.
 # Ein zweiter Start desselben Profils öffnet nur den Browser.
-#   -Profil <Ordner>   Profilverzeichnis (Vorgabe: PORTMAN_V10_WEB_DATA bzw. data\web-test)
+#   -Profil <Ordner>   Profilverzeichnis (Vorgabe: PORTMAN_V10_WEB_DATA, sonst die im Tray-Menü "Datenbank"
+#                      gewaehlte, sonst data\web-test)
 #   -Port <Zahl>       Vorgabe 8765
 #   -Autostart         legt eine Verknüpfung im Autostart-Ordner an (nur auf ausdrücklichen Wunsch)
 #   -KeinAutostart     entfernt diese Verknüpfung wieder
@@ -13,7 +14,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $pythonw = Join-Path $PSScriptRoot '.venv\Scripts\pythonw.exe'
 if (-not (Test-Path -LiteralPath $pythonw)) { throw "V10-.venv fehlt: $pythonw" }
-if (-not $Profil) { $Profil = Join-Path $PSScriptRoot 'data\web-test' }
 
 $shortcut = Join-Path ([Environment]::GetFolderPath('Startup')) 'Portman V10.lnk'
 if ($KeinAutostart) {
@@ -25,7 +25,9 @@ if ($Autostart) {
     $shell = New-Object -ComObject WScript.Shell
     $link = $shell.CreateShortcut($shortcut)
     $link.TargetPath = (Get-Command powershell.exe).Source
-    $link.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Profil `"$Profil`" -Port $Port"
+    # Ohne -Profil folgt der Autostart der im Tray gewaehlten Datenbank.
+    $profilArg = if ($Profil) { " -Profil `"$Profil`"" } else { '' }
+    $link.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`"$profilArg -Port $Port"
     $link.WorkingDirectory = $PSScriptRoot
     $link.Save()
     Write-Host "Autostart eingetragen: $shortcut (entfernen mit -KeinAutostart)"
@@ -45,5 +47,8 @@ if ([string]::IsNullOrWhiteSpace($env:PORTMAN_V10_FX_API_URL)) {
 }
 $env:PORTMAN_V10_BRANCH = (& git -C $PSScriptRoot rev-parse --abbrev-ref HEAD).Trim()
 $env:PORTMAN_V10_COMMIT = (& git -C $PSScriptRoot rev-parse --short HEAD).Trim()
-Start-Process -FilePath $pythonw -ArgumentList @('-m', 'portman_v10.tray', '--profil', "`"$Profil`"", '--port', $Port) -WorkingDirectory $PSScriptRoot
-Write-Host "Portman V10 startet im Hintergrund (Tray-Symbol). Protokoll: $Profil\hintergrund\tray.log"
+$trayArgs = @('-m', 'portman_v10.tray', '--port', $Port)
+if ($Profil) { $trayArgs += @('--profil', "`"$Profil`"") }
+Start-Process -FilePath $pythonw -ArgumentList $trayArgs -WorkingDirectory $PSScriptRoot
+$shown = if ($Profil) { $Profil } else { 'gewaehltes Profil (Tray-Menü "Datenbank")' }
+Write-Host "Portman V10 startet im Hintergrund (Tray-Symbol). Profil: $shown; Protokoll: <Profil>\hintergrund\tray.log"

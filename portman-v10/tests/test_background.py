@@ -390,7 +390,7 @@ class TrayTests(unittest.TestCase):
             def run(self):
                 pass
 
-        fake = types.SimpleNamespace(MenuItem=lambda text, action, default=False: (text, action, default),
+        fake = types.SimpleNamespace(MenuItem=lambda text, action, default=False, **_: (text, action, default),
                                      Menu=lambda *items: items, Icon=FakeIcon)
         app = tray.PortmanTray.__new__(tray.PortmanTray)
         app.url, app.classic_url, app._icon = "http://127.0.0.1:18769/neu/", "http://127.0.0.1:18769/", None
@@ -400,6 +400,7 @@ class TrayTests(unittest.TestCase):
             items = {text: (action, default) for text, action, default in captured["menu"]}
             self.assertEqual(list(items)[:2], ["Web-GUI öffnen", "Web-GUI Neu"])
             self.assertNotIn("Öffnen", items)
+            self.assertIn("Datenbank", items, "Untermenü zur Profilwahl")
             self.assertEqual([text for text, (_, default) in items.items() if default], ["Web-GUI Neu"])
             items["Web-GUI öffnen"][0]()
             items["Web-GUI Neu"][0]()
@@ -478,3 +479,90 @@ class TrayTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TrayProfileChoiceTests(unittest.TestCase):
+    """Tray-Menü „Datenbank“ (Nutzerauftrag 15. Dezember 2026): Profilordner wählen, Wahl merken, mit ihr neu starten."""
+
+    def setUp(self):
+        import os
+        from unittest import mock
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        for name in ("web-test", "echt"):
+            (self.root / name).mkdir()
+            (self.root / name / "v10.sqlite").write_bytes(b"")
+        (self.root / "echt" / "v10.vor-sicherung.sqlite").write_bytes(b"")
+        (self.root / "ohne-datenbank").mkdir()
+        (self.root / "lose.sqlite").write_bytes(b"")
+        environment = mock.patch.dict(os.environ, {}, clear=False)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop("PORTMAN_V10_WEB_DATA", None)
+
+    def test_lists_only_profile_folders_with_database_and_current(self):
+        from portman_v10.tray import list_profiles
+        self.assertEqual([p.name for p in list_profiles(self.root)], ["echt", "web-test"])
+        elsewhere = self.root / "ohne-datenbank"
+        self.assertEqual([p.name for p in list_profiles(self.root, elsewhere)], ["echt", "ohne-datenbank", "web-test"])
+
+    def test_choice_is_remembered_and_used_without_explicit_profile(self):
+        import os
+        from portman_v10.tray import default_profile, load_choice, save_choice
+        self.assertEqual(default_profile(self.root), self.root / "web-test")
+        save_choice(self.root, self.root / "echt")
+        self.assertEqual(load_choice(self.root), (self.root / "echt").resolve())
+        self.assertEqual(default_profile(self.root), (self.root / "echt").resolve())
+        os.environ["PORTMAN_V10_WEB_DATA"] = str(self.root / "web-test")
+        self.assertEqual(default_profile(self.root), self.root / "web-test", "Umgebungsvariable geht vor")
+        del os.environ["PORTMAN_V10_WEB_DATA"]
+        (self.root / "echt" / "v10.sqlite").unlink()
+        self.assertIsNone(load_choice(self.root), "verschwundenes Profil gilt nicht mehr")
+        (self.root / "tray-profil.json").write_text("kaputt", encoding="utf-8")
+        self.assertIsNone(load_choice(self.root))
+
+    def test_switch_saves_choice_and_restarts_with_new_profile(self):
+        from unittest import mock
+        from portman_v10 import tray
+        app = tray.PortmanTray.__new__(tray.PortmanTray)
+        app.data_dir = self.root / "web-test"
+        app.next_profile, app.restart_requested = None, False
+        with mock.patch.object(tray, "DATA_ROOT", self.root), mock.patch.object(tray.PortmanTray, "request_stop") as stop:
+            app.switch_profile(self.root / "web-test")
+            stop.assert_not_called()
+            self.assertIsNone(tray.load_choice(self.root), "gleiches Profil: nichts tun")
+            app.switch_profile(self.root / "echt")
+            stop.assert_called_once()
+            items = list(app.profile_menu_items(mock.MagicMock(MenuItem=lambda text, action, **kw: (text, action, kw))))
+        self.assertTrue(app.restart_requested)
+        self.assertEqual(app.next_profile, (self.root / "echt").resolve())
+        self.assertEqual(tray.load_choice(self.root), (self.root / "echt").resolve())
+        self.assertEqual([text for text, _, _ in items], ["echt", "web-test"])
+        self.assertEqual([kw["checked"](None) for _, _, kw in items], [False, True])
+        self.assertTrue(all(kw["radio"] for _, _, kw in items))
+
+    def test_restart_after_switch_spawns_with_new_profile(self):
+        from unittest import mock
+        from portman_v10 import tray
+        commands = []
+        target = (self.root / "echt").resolve()
+
+        class FakeTray:
+            def __init__(self, *args, **kwargs):
+                self.restart_requested, self.next_profile = False, None
+
+            def start(self):
+                pass
+
+            def run_headless(self):
+                self.restart_requested, self.next_profile = True, target
+
+        with mock.patch.object(tray, "PortmanTray", FakeTray), mock.patch.object(tray, "port_is_free", return_value=True), \
+                mock.patch.object(tray.SingleInstance, "release", lambda self: None), \
+                mock.patch.object(tray.subprocess, "Popen", lambda command, **kwargs: commands.append(command)):
+            self.assertEqual(tray.main(["--profil", str(self.root / "web-test"), "--port", "18770", "--ohne-symbol"]), 0)
+            import logging
+            logging.shutdown()
+            logging.getLogger().handlers.clear()
+        self.assertEqual(commands[0][commands[0].index("--profil") + 1], str(target))

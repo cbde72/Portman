@@ -61,8 +61,12 @@ den letzten Läufen. Tray „Status“ zeigt dieselbe Zusammenfassung als Benach
 
 ## Start und Autostart
 
-- `start_v10_tray.ps1` startet `pythonw -m portman_v10.tray` mit dem Profil (Vorgabe wie
-  `start_v10_web.ps1`) und kehrt sofort zurück.
+- `start_v10_tray.ps1` startet `pythonw -m portman_v10.tray` und kehrt sofort zurück. Profil: `-Profil`, sonst
+  `PORTMAN_V10_WEB_DATA`, sonst die im Tray gewählte Datenbank, sonst `data\web-test`.
+- Tray-Menü **„Datenbank“** (15. Dezember 2026): listet die Profilordner unter `data\` mit `v10.sqlite`
+  (Sicherungsdateien `v10.vor-*.sqlite` nie), das laufende ist angehakt. Eine andere Wahl wird in
+  `data\tray-profil.json` gemerkt (nicht versioniert); der Tray startet sofort mit ihr neu und nimmt sie auch beim
+  nächsten Start ohne `-Profil`. Ein mit `-Profil` angelegter Autostart bleibt bei seinem Profil.
 - Autostart wird **nicht** automatisch eingetragen. Anleitung: Verknüpfung auf
   `powershell.exe -WindowStyle Hidden -File …\start_v10_tray.ps1` in `shell:startup` ablegen,
   oder `start_v10_tray.ps1 -Autostart` (optional, legt genau diese Verknüpfung an; `-KeinAutostart` entfernt sie).

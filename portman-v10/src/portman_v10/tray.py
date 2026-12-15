@@ -2,11 +2,16 @@
 
 Kompositionswurzel wie ``web.server.main``: Store, Workflow, Web-App und Hintergrunddienst. Webserver waitress auf
 127.0.0.1, Tray-Symbol (pystray) mit „Web-GUI öffnen“ (bisherige Oberfläche), „Web-GUI Neu“, „Status“, „Neu starten“, „Beenden“. Ein zweiter Start desselben Profils öffnet nur
-den Browser. Start ohne Konsole: ``pythonw -m portman_v10.tray`` (siehe ``start_v10_tray.ps1``)."""
+den Browser. Start ohne Konsole: ``pythonw -m portman_v10.tray`` (siehe ``start_v10_tray.ps1``).
+
+Menü „Datenbank“ (Nutzerauftrag 15. Dezember 2026): wählt unter den Profilordnern in ``data/`` (Ordner mit
+``v10.sqlite``) das zu benutzende; die Wahl wird in ``data/tray-profil.json`` gemerkt und der Tray startet mit dem
+neuen Profil neu. Ein ausdrückliches ``--profil`` bzw. ``PORTMAN_V10_WEB_DATA`` geht der gemerkten Wahl vor."""
 from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import logging
 import os
 import socket
@@ -27,6 +32,44 @@ ERROR_ALREADY_EXISTS = 183
 RESTART_WAIT_SECONDS = 20.0
 OUTCOME_TEXT = {"ok": "ok", "fehler": "Fehler", "nicht_eingerichtet": "nicht eingerichtet", "uebersprungen": "übersprungen"}
 TASK_TEXT = {"kurse": "Kurse", "ordner": "Belegordner", "online": "Online-Abgleich", "rechnen": "Ansichten vorberechnen"}
+DATA_ROOT = PACKAGE_ROOT / "data"
+CHOICE_FILE = "tray-profil.json"
+DATABASE_FILE = "v10.sqlite"
+
+
+def list_profiles(root: Path, current: Path | None = None) -> list[Path]:
+    """Profilordner direkt unter ``root`` mit einer V10-Datenbank, nach Name; das laufende Profil immer dabei.
+    Sicherungsdateien (``v10.vor-*.sqlite``) sind keine Profile und werden nie angeboten."""
+    found = []
+    if root.is_dir():
+        found = [path.resolve() for path in root.iterdir() if path.is_dir() and (path / DATABASE_FILE).is_file()]
+    if current is not None and current.resolve() not in found:
+        found.append(current.resolve())
+    return sorted(found, key=lambda path: path.name.casefold())
+
+
+def load_choice(root: Path) -> Path | None:
+    """Gemerkte Profilwahl; fehlende, kaputte oder nicht mehr vorhandene Wahl = keine."""
+    try:
+        value = json.loads((root / CHOICE_FILE).read_text(encoding="utf-8")).get("profil")
+    except (OSError, ValueError, AttributeError):
+        return None
+    path = Path(value) if isinstance(value, str) and value else None
+    return path.resolve() if path is not None and (path / DATABASE_FILE).is_file() else None
+
+
+def save_choice(root: Path, profile: Path) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    temporary = root / (CHOICE_FILE + ".tmp")
+    temporary.write_text(json.dumps({"profil": str(profile.resolve())}, ensure_ascii=False) + "\n", encoding="utf-8")
+    temporary.replace(root / CHOICE_FILE)
+
+
+def default_profile(root: Path = DATA_ROOT) -> Path:
+    """Ohne ausdrückliches Profil: Umgebungsvariable, sonst gemerkte Tray-Wahl, sonst ``data/web-test``."""
+    if os.environ.get("PORTMAN_V10_WEB_DATA"):
+        return Path(os.environ["PORTMAN_V10_WEB_DATA"])
+    return load_choice(root) or root / "web-test"
 
 
 class SingleInstance:
@@ -145,6 +188,7 @@ class PortmanTray:
         self.open_browser = open_browser
         self.stopped = Event()
         self.restart_requested = False
+        self.next_profile: Path | None = None  # vom Menü „Datenbank“ gewählt; main() startet damit neu
         branch = os.environ.get("PORTMAN_V10_BRANCH", _git_value("branch", "--show-current"))
         commit = os.environ.get("PORTMAN_V10_COMMIT", _git_value("rev-parse", "--short", "HEAD"))
         figi_lookup = FigiLookup(data_dir / "openfigi", enabled=lookup_enabled(), api_key=os.environ.get("PORTMAN_V10_OPENFIGI_KEY") or None)
@@ -181,6 +225,23 @@ class PortmanTray:
         self.restart_requested = True
         self.request_stop()
 
+    def switch_profile(self, profile: Path) -> None:
+        """Menü „Datenbank“: Wahl merken und mit dem neuen Profil neu starten; das laufende Profil ändert nichts."""
+        if profile.resolve() == self.data_dir.resolve():
+            return
+        save_choice(DATA_ROOT, profile)
+        logger.info("Datenbank gewechselt: %s", profile / DATABASE_FILE)
+        self.next_profile = profile.resolve()
+        self.restart()
+
+    def profile_menu_items(self, pystray):
+        """Untermenü „Datenbank“: je Profilordner ein Auswahlpunkt, das laufende Profil angehakt."""
+        def choose(profile):
+            return lambda icon, item: self.switch_profile(profile)
+        current = self.data_dir.resolve()
+        for profile in list_profiles(DATA_ROOT, current):
+            yield pystray.MenuItem(profile.name, choose(profile), checked=lambda item, profile=profile: profile == current, radio=True)
+
     def request_stop(self) -> None:
         """Aus dem Tray-Menü: Symbol sofort entfernen; das eigentliche Beenden läuft danach im Hauptthread,
         damit die Ereignisschleife des Symbols nicht blockiert."""
@@ -214,6 +275,7 @@ class PortmanTray:
             pystray.MenuItem("Web-GUI öffnen", lambda: webbrowser.open(self.classic_url)),
             pystray.MenuItem("Web-GUI Neu", lambda: webbrowser.open(self.url), default=True),
             pystray.MenuItem("Status", lambda icon: icon.notify(self.status()[:250], "Portman V10")),
+            pystray.MenuItem("Datenbank", pystray.Menu(lambda: self.profile_menu_items(pystray))),
             pystray.MenuItem("Neu starten", lambda: self.restart()),
             pystray.MenuItem("Beenden", lambda: self.request_stop()),
         )
@@ -256,11 +318,13 @@ def _configure_logging(data_dir: Path) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="portman_v10.tray", description="Portman V10 im Hintergrund (Tray)")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORTMAN_V10_WEB_PORT", "8765")))
-    parser.add_argument("--profil", default=os.environ.get("PORTMAN_V10_WEB_DATA", str(PACKAGE_ROOT / "data" / "web-test")))
+    parser.add_argument("--profil", default=None, help="Profilordner (Vorgabe: PORTMAN_V10_WEB_DATA, gemerkte Tray-Wahl, data/web-test)")
     parser.add_argument("--ohne-symbol", action="store_true", help="kein Tray-Symbol (Test/Entwicklung)")
     parser.add_argument("--kein-browser", action="store_true", help="beim Start keinen Browser öffnen")
     parser.add_argument("--neustart", action="store_true", help=argparse.SUPPRESS)  # vom Tray-Neustart gesetzt
     args = parser.parse_args(argv)
+    if not args.profil:
+        args.profil = str(default_profile())
     data_dir = Path(args.profil).resolve()
     data_dir.mkdir(parents=True, exist_ok=True)
     _configure_logging(data_dir)
@@ -292,6 +356,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             tray.run_with_icon()
         restart = tray.restart_requested
+        next_profile = getattr(tray, "next_profile", None)
+        if next_profile is not None:
+            args.profil = str(next_profile)
         return 0
     except Exception:
         logger.exception("Portman V10 konnte nicht gestartet werden")
