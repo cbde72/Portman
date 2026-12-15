@@ -89,6 +89,19 @@ class PrecomputeTests(unittest.TestCase):
             self.workflow.serve_stale_results = False
             self.assertEqual(self.workflow.get_period_returns(AS_OF, ()).call, calls + 2)
 
+    def test_stale_result_of_other_code_version_is_recomputed(self):
+        """15.12.2026: Ein mit älterem Code gespeicherter Stand kann andere Dataclass-Felder haben (pickle setzt sie
+        verschoben ein, /neu/analyse stürzte ab). Auch mit laufendem Hintergrund wird er nicht gezeigt."""
+        values = iter(range(100))
+        self.workflow._result_local.refresh = set()  # vorberechnet
+        try:
+            self.assertEqual(self.workflow._stored("prognose", (), lambda: next(values)), 0)
+        finally:
+            self.workflow._result_local.refresh = None
+        self.workflow.serve_stale_results = True
+        self.workflow._result_code = "neue-version"
+        self.assertEqual(self.workflow._stored("prognose", (), lambda: next(values)), 1)
+
     def test_stale_result_is_never_a_building_block_of_a_fresh_result(self):
         self.workflow.serve_stale_results = True
         values = iter(range(100))

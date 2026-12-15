@@ -1832,7 +1832,10 @@ class ImportWorkflow(OnlineServiceMixin):
                 results.mark_precomputed(key)  # nach einem Neustart ohne Datenänderung nichts neu rechnen
                 refresh.add(key)
             return hit.value
-        if hit is not None and depth == 0 and refresh is None and hit.precomputed and self.serve_stale_results:
+        # Nur einen Stand gleicher Rechenversion zeigen: Nach einer Codeänderung können gespeicherte Dataclasses andere
+        # Felder haben; pickle setzt die alten Werte dann feldweise verschoben ein (15.12.2026, /neu/analyse).
+        if (hit is not None and depth == 0 and refresh is None and hit.precomputed and self.serve_stale_results
+                and hit.stamp.rsplit(":", 1)[-1] == self._result_code):
             return hit.value
         state.depth = depth + 1
         try:

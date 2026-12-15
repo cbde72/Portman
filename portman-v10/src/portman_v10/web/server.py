@@ -5000,6 +5000,8 @@ def create_app(
                                 "exemption": euro(RationalAmount.from_decimal(item.exemption_available.text))
                                 if item.exemption_available is not None else None,
                                 "tax": euro(item.estimated_tax), "upper_tax": euro(item.upper_tax),
+                                "capital_gains_tax": euro(item.estimated_capital_gains_tax),
+                                "solidarity_surcharge": euro(item.estimated_solidarity_surcharge),
                                 "cash_accounts": ", ".join(names.get(value, value) for value in item.cash_account_ids) or None,
                                 "reasons": item.reasons,
                             } for item in result.subjects
