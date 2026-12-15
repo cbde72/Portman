@@ -470,6 +470,8 @@ class AdvanceTaxForecastSubject:
     exemption_available: ExactValue | None
     upper_tax: RationalAmount | None
     estimated_tax: RationalAmount | None
+    estimated_capital_gains_tax: RationalAmount | None
+    estimated_solidarity_surcharge: RationalAmount | None
     cash_account_ids: tuple[str, ...]
     reasons: tuple[str, ...]
 

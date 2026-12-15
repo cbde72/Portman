@@ -332,7 +332,8 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
                              bank_available=ExactValue("580"), bank_as_of=date(year, 4, 1))
         forecast = AdvanceTaxForecast(year, year + 1, date(year, 6, 30), (), (AdvanceTaxForecastSubject(
             self.subject_id, "Bank A · Inhaber 1", (self.depot.account_id,), RationalAmount(800), RationalAmount(700),
-            ExactValue("600"), RationalAmount(5275, 100), RationalAmount(2638, 100), (self.depot.account_id,),
+            ExactValue("600"), RationalAmount(5275, 100), RationalAmount(2638, 100), RationalAmount(25),
+            RationalAmount(11, 8), (self.depot.account_id,),
             ("Kurs geschätzt",)),), 7)
         from portman_v10.application.contracts import TaxByInstrument, TaxInstrumentRow
         first, second = self.instruments[0].instrument_id, self.instruments[1].instrument_id
@@ -399,6 +400,7 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
         self.assertIn("700,00\xa0€", forecast)
         self.assertIn("höchstens 800,00\xa0€", forecast)
         self.assertIn("26,38\xa0€", forecast)
+        self.assertRegex(forecast, r"KapESt 25,00\xa0€ · Soli (≈ )?1,38\xa0€", "erwartete Steuer nach Steuerart")
         self.assertIn("Depot A", forecast)
         self.assertIn("Kurs geschätzt", forecast)
         checks = html[html.index('id="an-tax-checks-title"'):html.index('id="an-tax-note"')]

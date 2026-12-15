@@ -11782,20 +11782,28 @@ class SQLiteStore:
                     reasons.append(f"Freistellungsauftrag {year + 1} ohne belegten Verbrauch – voller Auftrag angesetzt")
                 elif available is None:
                     reasons.append(f"Verfügbarer Freistellungsauftrag {year + 1} unbekannt")
-            upper_tax = estimated_tax = None
+            upper_tax = estimated_tax = estimated_capital_gains_tax = estimated_solidarity_surcharge = None
             if subject is not None and not subject.no_church_tax:
                 reasons.append("Kirchensteuerpflicht: Satz nicht erfasst, erwartete Steuer unbekannt")
             elif available is not None:
                 exemption = RationalAmount.from_decimal(available.text)
                 upper_tax = expected_tax_without_church_tax(upper_taxable, exemption) if upper_taxable is not None else None
                 estimated_tax = expected_tax_without_church_tax(estimated_taxable, exemption) if estimated_taxable is not None else None
+                if estimated_taxable is not None:
+                    taxable_after_exemption = estimated_taxable - exemption
+                    if RationalAmount(0) < taxable_after_exemption:
+                        estimated_capital_gains_tax = taxable_after_exemption * RationalAmount(1, 4)
+                        estimated_solidarity_surcharge = estimated_capital_gains_tax * RationalAmount(55, 1000)
+                    else:
+                        estimated_capital_gains_tax = estimated_solidarity_surcharge = RationalAmount(0)
             cash_accounts = tuple(sorted({accounts[depot].reference_account_id for depot in depot_ids
                                           if depot in accounts and accounts[depot].reference_account_id}))
             if not cash_accounts:
                 reasons.append("Kein Referenzkonto: Belastung unbekannt (bei FNZ Verkauf von Fondsanteilen)")
             subjects.append(AdvanceTaxForecastSubject(
                 subject_id, subject.bank_owner_context if subject else "ohne eindeutigen Steuerbezug", tuple(depot_ids),
-                upper_taxable, estimated_taxable, available, upper_tax, estimated_tax, cash_accounts, tuple(reasons)))
+                upper_taxable, estimated_taxable, available, upper_tax, estimated_tax, estimated_capital_gains_tax,
+                estimated_solidarity_surcharge, cash_accounts, tuple(reasons)))
         return AdvanceTaxForecast(year, year + 1, as_of, tuple(lines), tuple(subjects), revision)
 
     def recalculate_advance_tax(self, tax_year: int):
