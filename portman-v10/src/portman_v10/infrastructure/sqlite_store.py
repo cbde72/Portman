@@ -2646,7 +2646,7 @@ class SQLiteStore:
         Steuerdetails an verknüpften Buchungen (fehlende Beträge, neue Felder), gespeicherte Kandidaten offener/zugeordneter
         Belege, Vorabpauschalen, Jahresstand, Freistellungsverbrauch und im Zeilenumbruch abgeschnittene Bankreferenzen.
         Bekannte, abweichende Werte bleiben unverändert und werden gezählt."""
-        from portman_v10.infrastructure.preview_codec import encode_preview
+        from portman_v10.infrastructure.preview_codec import decode_preview, encode_preview
         from portman_v10.application.contracts import ImportPreview
 
         counts = {}
@@ -2847,6 +2847,30 @@ class SQLiteStore:
                 bump("Steuerbasen aus Einzelaufstellung ergänzt", itemized_count)
                 added_wkns += itemized_count
                 touched.update(tax_events)
+            from portman_v10.infrastructure.ing_loss_offset_addendum import ADDENDUM
+
+            for item in items:
+                if ADDENDUM not in dict(item.references):
+                    continue
+                saved = connection.execute(
+                    "SELECT normalized_preview_json FROM import_previews WHERE import_id=?", (import_id,),
+                ).fetchone()
+                if saved and (preview := decode_preview(saved[0])) and item.candidate_id not in {v.candidate_id for v in preview.items}:
+                    documents = tuple(replace(v, status="information", document_type=item.document_type, plugin_id=item.plugin_id,
+                                              plugin_version=item.plugin_version, handler_id=item.handler_id,
+                                              error_code=None, warning_messages=(), parser_issues=())
+                                      if v.document_id == document_id else v for v in preview.documents)
+                    connection.execute("UPDATE import_previews SET normalized_preview_json=?,updated_at=? WHERE import_id=?",
+                                       (encode_preview(replace(preview, items=(*preview.items, item), documents=documents)), now, import_id))
+                updated = connection.execute(
+                    "UPDATE import_job_documents SET status='information',document_type=?,plugin_id=?,plugin_version=?,handler_id=?,"
+                    "error_code=NULL,warning_messages_json='[]' WHERE document_id=? AND status='unsupported' "
+                    "AND job_id IN (SELECT job_id FROM import_jobs WHERE import_id=?)",
+                    (item.document_type, item.plugin_id, item.plugin_version, item.handler_id, document_id, import_id),
+                ).rowcount
+                if updated:
+                    bump("ING-Zusatzbelege nachträglich erkannt")
+                    added_wkns += 1
             report_prices = self._reparse_fill_report_price(connection, document_id, items)
             if report_prices:
                 bump("Kurs im Depotstand nachgetragen", report_prices)
@@ -5977,6 +6001,7 @@ class SQLiteStore:
         )
         from portman_v10.application.tax_analysis import (infer_zero_exemption_for_advance, infer_zero_exemption_if_full_tax,
                                                           taxable_gross_components)
+        from portman_v10.infrastructure.ing_loss_offset_addendum import advance_components_from_addenda
 
         if not 1900 <= tax_year <= 2100 or not 1 <= limit <= 2000:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ungültiges Steuerjahr oder ungültige Grenze")
@@ -6040,7 +6065,8 @@ class SQLiteStore:
                     "SELECT notice_id,instrument_id,depot_account_id,accrual_date,document_id,components_json FROM instrument_tax_notices "
                     "WHERE tax_year=?" + advance_clause + " ORDER BY accrual_date,notice_id", advance_params):
                 values = []
-                for item in infer_zero_exemption_for_advance(json.loads(row["components_json"])):
+                components = advance_components_from_addenda(connection, row["notice_id"], json.loads(row["components_json"]))
+                for item in infer_zero_exemption_for_advance(components):
                     component_type = "advance_tax" if item.get("category") == "tax" else "advance_detail"
                     amount = item.get("amount")
                     values.append(TaxComponentValue(component_type, item.get("kind"), item.get("currency"),
@@ -6411,6 +6437,8 @@ class SQLiteStore:
 
     def list_instrument_tax_notices(self, instrument_id: str | None = None):
         """Steuerinformationen je Instrument/Depot (V10-123); Grundlage der Auswertung V10-125."""
+        from portman_v10.infrastructure.ing_loss_offset_addendum import advance_components_from_addenda
+
         connection = self.connect()
         try:
             sql = ("SELECT notice_id,notice_kind,instrument_id,depot_account_id,tax_year,accrual_date,components_json,document_id,import_id "
@@ -6419,7 +6447,7 @@ class SQLiteStore:
             if instrument_id:
                 sql += " WHERE instrument_id=?"
                 params = (instrument_id,)
-            return tuple(dict(row, components=json.loads(row["components_json"]))
+            return tuple(dict(row, components=advance_components_from_addenda(connection, row["notice_id"], json.loads(row["components_json"])))
                          for row in connection.execute(sql + " ORDER BY accrual_date,notice_id", params))
         finally:
             connection.close()

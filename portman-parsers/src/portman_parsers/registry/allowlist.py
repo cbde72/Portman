@@ -104,7 +104,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("bargeld_aktivierung", "ING Bargeld Aktivierungsmitteilung", True),
         HandlerMetadata("entgeltaufstellung_information", "ING Entgeltaufstellung Girokonto", True, "PARTIAL"),
         HandlerMetadata("order_loeschung_information", "ING Order-Löschungsmitteilung", True),
-        HandlerMetadata("verlustverrechnung_zusatzbeleg", "ING Verlustverrechnung Zusatzbeleg", True, "PARTIAL"),
+        HandlerMetadata("verlustverrechnung_zusatzbeleg", "ING Verlustverrechnung Zusatzbeleg", True),
         HandlerMetadata("hauptversammlungsmitteilung", "ING Hauptversammlungsmitteilung", True),
         HandlerMetadata("dividendengutschrift", "ING Dividendengutschrift", True),
         HandlerMetadata("kauf", "ING Wertpapierkauf", True),

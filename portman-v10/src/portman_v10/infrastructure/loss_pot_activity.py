@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from portman_v10.application.contracts import LossPotActivity
 from portman_v10.domain.values import ExactValue, canonical_decimal
+from portman_v10.infrastructure.ing_loss_offset_addendum import ADDENDUM, advance_components_from_addenda, record_ing_addendum
 
 _KINDS = ("SELL", "REDEMPTION", "INTEREST", "DIVIDEND", "DISTRIBUTION", "INCOME", "ADVANCE_TAX")
 ITEMIZED_TAX_BASES = "itemized_tax_bases"
@@ -37,7 +38,12 @@ def record_itemized_tax_bases(connection, import_id, items, now):
     """Ergänzt belegte Steuervorgänge über Referenz, Depot und ISIN, unabhängig vom Geldbetrag."""
     events, changed = set(), 0
     for item in items:
-        raw = dict(item.references).get(ITEMIZED_TAX_BASES)
+        references = dict(item.references)
+        if ADDENDUM in references:
+            updates, event_ids = record_ing_addendum(connection, import_id, item, now)
+            changed += updates
+            events.update(event_ids)
+        raw = references.get(ITEMIZED_TAX_BASES)
         if not raw:
             continue
         data = json.loads(raw)
@@ -150,10 +156,10 @@ def list_loss_pot_activity(store, year: int) -> tuple[LossPotActivity, ...]:
                 kind = "SELL"
             result.append(LossPotActivity(date.fromisoformat(event["day"]), kind, accounts, instruments, documents, basis))
         for notice in connection.execute(
-            "SELECT depot_account_id,accrual_date,instrument_id,document_id,components_json "
+            "SELECT notice_id,depot_account_id,accrual_date,instrument_id,document_id,components_json "
             "FROM instrument_tax_notices WHERE tax_year=? ORDER BY accrual_date,notice_id", (year,),
         ):
-            components = json.loads(notice["components_json"])
+            components = advance_components_from_addenda(connection, notice["notice_id"], json.loads(notice["components_json"]))
             basis = _basis((row.get("currency"), row.get("amount")) for row in components if row.get("kind") == "assessment_basis")
             day = date.fromisoformat(notice["accrual_date"]) if notice["accrual_date"] else None
             result.append(LossPotActivity(day, "ADVANCE", (notice["depot_account_id"],) if notice["depot_account_id"] else (),

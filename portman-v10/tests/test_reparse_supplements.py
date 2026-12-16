@@ -6,9 +6,12 @@ import re
 from tempfile import TemporaryDirectory
 import unittest
 
-from portman_v10.application.contracts import AccountInput, DocumentUpload, ImportStart, PreviewComponent, PreviewDate, PreviewItem
+from portman_v10.application.contracts import (
+    AccountIdentifier, AccountInput, DocumentUpload, ExecuteRollback, ImportStart, PreviewComponent, PreviewDate, PreviewItem, RollbackSelection,
+)
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
+from portman_v10.infrastructure.parser_adapter import PortmanParserAdapter
 from portman_v10.infrastructure.sqlite_store import EventInput, PersistedEventInput, PositionInput, SQLiteStore
 from portman_v10.web.server import create_app
 from synthetic_pdf import make_text_pdf
@@ -39,6 +42,45 @@ class ReparseSupplementTests(unittest.TestCase):
 
     def _item(self, *components):
         return PreviewItem("cand-1", "DIVIDEND", "complement", (), (), (), (), None, components=components)
+
+    def test_ing_addendum_enriches_existing_dividend_without_another_booking(self):
+        cash = self.store.save_account(AccountInput("Abrechnungskonto", "cash", "settlement", "ING", "EUR"), None)
+        self.store.save_account(AccountInput("Depot", "position", "depot", "ING", reference_account_id=cash.account_id,
+                                             identifiers=(AccountIdentifier("depot_number", "ing", "1234567890"),)), None)
+        booked = date(2022, 8, 4)
+        self.store.save_event(PersistedEventInput(EventInput("ing-div", "DIVIDEND", booked), (
+            PositionInput("ing-div-cash", cash.account_id, booked, "EUR", ExactValue("6.17")),)))
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE events SET original_text='Dividende WKN A00001' WHERE event_id='ing-div'")
+            connection.execute("INSERT INTO imports(import_id,started_at,status,preview_revision) "
+                               "VALUES('ing-imp','2022-12-30T00:00:00+00:00','committed',1)")
+        doc = self.root / "zusatzbeleg.pdf"
+        doc.write_bytes(make_text_pdf(
+            "ING-DiBa\nVerlustverrechnung / Steuerverprobung\nZusatzbeleg\n"
+            "Verlustverrechnung vom: 30.12.2022 / 1\nVerrechnungstopfjahr 2022\n"
+            "Gewinn Aktien Verlust Aktien\nErtrag Allgemein Verlust Allgemein\n"
+            "Inländ. Dividende 0,00 0,00\nWKN A00001 7,35 0,00\n"
+            "Buchungsdatum 04.08.2022 0,00\nDepotnummer 1234567890 0,00 0,00"
+        ))
+        result, items, issues = PortmanParserAdapter(self.store).parse_path("doc", str(doc), doc.name)
+        self.assertEqual((result.status, result.handler_id, issues), ("information", "verlustverrechnung_zusatzbeleg", ()))
+        self.assertEqual(len(items), 1)
+        self.assertFalse(items[0].movements)
+        counts = self.store.enrich_document_from_reparse("ing-imp", "doc", items)
+        self.assertEqual(counts["Steuerbasen aus Einzelaufstellung ergänzt"], 1)
+        self.assertFalse(self.store.enrich_document_from_reparse("ing-imp", "doc", items))
+        with self.store.transaction() as connection:
+            row, = connection.execute("SELECT amount_decimal,source_evidence_ids_json FROM event_components "
+                                      "WHERE event_id='ing-div' AND component_subtype='assessment_basis'").fetchall()
+            self.assertEqual(row[0], "7.35")
+            self.assertTrue(set(json.loads(row[1])) <= {ev.evidence_id for ev in items[0].source_evidence})
+            saved, = connection.execute("SELECT amount_decimal FROM positions WHERE event_id='ing-div'").fetchall()
+            self.assertEqual(saved[0], "6.17")
+        plan = self.store.preview_rollback(RollbackSelection(("ing-imp",)))
+        self.store.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "ing-test-rollback"))
+        with self.store.transaction() as connection:
+            self.assertIsNone(connection.execute("SELECT 1 FROM event_components WHERE event_id='ing-div'").fetchone())
+            self.assertEqual(connection.execute("SELECT amount_decimal FROM positions WHERE event_id='ing-div'").fetchone()[0], "6.17")
 
     def test_reparse_fills_only_missing_sale_date_and_stock_pot(self):
         day = date(2022, 8, 4)

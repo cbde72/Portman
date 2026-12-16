@@ -1,10 +1,11 @@
 """ING-Wertpapierbelege ohne Abhängigkeit zur Desktopanwendung."""
 
 import csv
+import json
+import re
 from dataclasses import replace
 from datetime import datetime
 from decimal import ROUND_HALF_EVEN, Decimal
-import re
 
 from portman_parsers.api import (
     Account,
@@ -309,6 +310,8 @@ class IngPlugin:
     def parse(self, document, detection):
         handler = detection.handler_id
         from .document_information import is_information, parse_information
+        if handler == "verlustverrechnung_zusatzbeleg":
+            return self._loss_offset_addendum(document, parse_information(document, detection, self.metadata))
         if is_information(self.metadata, handler):
             return parse_information(document, detection, self.metadata)
         text = document.text
@@ -1060,6 +1063,58 @@ class IngPlugin:
         return ParsedDocument(stable_id("result", document.document_id, self.metadata.version), document.document_id,
                               self.metadata.plugin_id, self.metadata.version, handler, evidence=tuple(evidence),
                               issues=tuple(issues), cost_reports=(report,))
+
+    def _loss_offset_addendum(self, document, result):
+        """Liest Einzelvorgänge aus dem Zusatzbeleg. Summen und der fiktive Ausgleich sind keine Erträge."""
+        types = {
+            "Inländ. Dividende": "DIVIDEND", "Ausl.Divid./Gen.sch.": "DIVIDEND", "Investment Ausschütt": "DIVIDEND",
+            "Inv. Vorabpauschale": "ADVANCE", "Inv. Vorabpauschale Storno": "ADVANCE",
+            "Kursgewinn Aktien": "SELL", "Kursverlust Aktien": "SELL", "Zinsen Einlagen": "INTEREST",
+        }
+        amount = r"-?" + AMOUNT
+        pair = rf"({amount})[ \t]+({amount})"
+        row_start = rf"(?m)^[ \t]*({'|'.join(map(re.escape, types))})[ \t]+{pair}[ \t]*"
+        row = re.compile(
+            row_start + "\n"
+            rf"[ \t]*(WKN|Kontonummer)[ \t]+([A-Z\d]+)[ \t]+{pair}[ \t]*\n"
+            rf"[ \t]*Buchungsdatum[ \t]+({DAY})[ \t]+({amount})[ \t]*"
+            rf"(?:\n[ \t]*Depotnummer[ \t]+(\d+)[ \t]+{pair}[ \t]*"
+            rf"(?:\n[ \t]*Beleg-Nr\.[ \t]+(\d+)[ \t]+({amount})[ \t]*)?)?"
+        )
+        report_year = re.search(r"(?m)^\s*Verrechnungstopfjahr[ \t]+(\d{4})[ \t]*$", document.text)
+        if report_year is None:
+            raise ValueError("ING-Zusatzbeleg: Verrechnungstopfjahr fehlt")
+        tax_year = int(report_year.group(1))
+        rows, evidence, issues = [], list(result.evidence), list(result.issues)
+        for page in document.pages:
+            if not all(label in page.text for label in ("Gewinn Aktien Verlust Aktien", "Ertrag Allgemein Verlust Allgemein")):
+                continue
+            page_rows = list(row.finditer(page.text))
+            if len(page_rows) != len(re.findall(row_start + "$", page.text)):
+                issues.append(self._issue(document, None, f"ING_ZUSATZBELEG_ZEILE_{page.number}",
+                                          f"Einzelzeile auf Seite {page.number} nicht vollständig erkannt", result.evidence[0].evidence_id))
+            for matched in page_rows:
+                label, stock_gain, stock_loss, identifier_type, identifier, income, loss, booked, source_tax, depot, _, _, reference, _ = matched.groups()
+                kind = types[label]
+                identity_ok = (identifier_type == "Kontonummer" and identifier.isdigit()) if kind == "INTEREST" else (
+                    identifier_type == "WKN" and re.fullmatch(r"[A-Z0-9]{6}", identifier) and depot is not None)
+                ev = stable_id("evidence", document.document_id, page.number, matched.start(), "tax_offset_item")
+                evidence.append(Evidence(ev, document.document_id, page.number, "tax_offset_item", matched.group(),
+                                         f"page:{page.number}", document.source_hash, self.metadata.plugin_id,
+                                         result.handler_id, self.metadata.version))
+                # Die Aktien- und allgemeinen Spalten haben unterschiedliche Bedeutung und dürfen nicht addiert werden.
+                summed = number(stock_gain) - number(stock_loss) if kind == "SELL" else number(income) - number(loss)
+                if not identity_ok or (kind == "SELL" and not reference):
+                    issues.append(self._issue(document, None, f"ING_ZUSATZBELEG_IDENTITAET_{page.number}_{matched.start()}",
+                                              "Einzelvorgang im Zusatzbeleg ohne vollständige Kennung", ev))
+                    continue
+                rows.append(dict(kind=kind, label=label, date=day(booked).isoformat(), tax_year=tax_year,
+                                 wkn=identifier if depot else None, depot_number=depot, account_number=identifier if not depot else None,
+                                 reference=reference, amount=str(summed), source_tax=str(number(source_tax)), evidence_ids=[ev]))
+        if not rows:
+            raise ValueError("ING-Zusatzbeleg: keine vollständigen Einzelvorgänge erkannt")
+        return replace(result, evidence=tuple(evidence), issues=tuple(issues),
+                       attributes={**result.attributes, "ing_loss_offset_items": json.dumps(rows, ensure_ascii=False)})
 
     def _loss_offset(self, document, detection):
         """4.55: ING-Verlustverrechnung (Haupt-Beleg) – Topfstände vor/nach, Steuern je Inhaber und Erstattung.

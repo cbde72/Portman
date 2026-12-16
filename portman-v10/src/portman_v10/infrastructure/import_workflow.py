@@ -1575,7 +1575,11 @@ class ImportWorkflow(OnlineServiceMixin):
                 try:
                     metadata, internal_path = self.storage.internal_path(document_id)
                     _result, items, _warnings = self.parser.parse_path(document_id, str(internal_path), metadata.name, None)
-                    if document_id in unsupported and items:
+                    supported_addendum = (
+                        _result.status == "information" and _result.plugin_id == "user.ing-wertpapiere"
+                        and _result.handler_id == "verlustverrechnung_zusatzbeleg"
+                    )
+                    if document_id in unsupported and items and not supported_addendum:
                         # Bisher abgelehnt, jetzt erkannt: nicht automatisch buchen, sondern zum erneuten Einlesen melden.
                         counts["bisher abgelehnt, jetzt erkannt (erneut einlesen)"] = counts.get(
                             "bisher abgelehnt, jetzt erkannt (erneut einlesen)", 0) + 1

@@ -74,6 +74,7 @@ V10_INFORMATION_HANDLERS = frozenset({("user.comdirect-ertraege", "kosteninforma
                                       ("baader.pdf", "tageskontoauszug"),
                                       # 4.55: Verlustverrechnung/Steuerausgleich – nur Steuerinformation (Geld über den Auszug).
                                       ("baader.pdf", "steuerausgleich"), ("user.ing-wertpapiere", "steuerverrechnung"),
+                                      ("user.ing-wertpapiere", "verlustverrechnung_zusatzbeleg"),
                                       # Baader B6: Erträgnisaufstellung – Jahressummen laut Bank, nur Abgleich.
                                       ("baader.pdf", "ertraegnisaufstellung"),
                                       # FNZ F3: Jahressteuerbescheinigung – Jahressummen laut Bank, nur Abgleich.
@@ -195,7 +196,7 @@ V10_ADDITIONAL_HANDLERS = frozenset({
 }) | frozenset({
     ("user.ing-wertpapiere", handler_id) for handler_id in (
         "dividendengutschrift", "kauf", "verkauf", "vorabpauschale",
-        "steuerverrechnung", "jahresdepotauszug", "girokontoauszug", "depotuebersicht", "bestandsveraenderung",
+        "steuerverrechnung", "verlustverrechnung_zusatzbeleg", "jahresdepotauszug", "girokontoauszug", "depotuebersicht", "bestandsveraenderung",
         "kostenaufstellung",
     )
 }) | frozenset({("user.deka-quartalsbericht", "quartalsbericht"), ("user.deka-quartalsbericht", "steuerbescheinigung"),
@@ -896,6 +897,21 @@ class PortmanParserAdapter:
         for statement in getattr(result, "loss_offsets", ()):
             candidate_items.append(self._loss_offset_item(statement, result, detection, document_id, name, preparation_version,
                                                           evidence_by_id))
+        if handler_key == ("user.ing-wertpapiere", "verlustverrechnung_zusatzbeleg"):
+            from portman_v10.infrastructure.ing_loss_offset_addendum import ADDENDUM
+
+            rows = result.attributes[ADDENDUM]
+            candidate_items.append(PreviewItem(
+                candidate_id=f"{document_id}:ing-loss-offset-addendum", kind="information", disposition="unclassified",
+                account_ids=(), instrument_ids=(), amounts=(), effective_dates=(),
+                description=f"Verlustverrechnung Zusatzbeleg · {len(json.loads(rows))} Einzelvorgänge",
+                document_id=document_id, document_name=name, document_type=detection.document_type,
+                plugin_id=result.plugin_id, plugin_version=result.plugin_version, handler_id=result.handler_id,
+                parser_schema_version=result.schema_version, suggested_kind="information", references=((ADDENDUM, rows),),
+                source_evidence=tuple(PreviewEvidence(ev.evidence_id, ev.page_number, ev.field, ev.excerpt, ev.source_ref)
+                                      for ev in result.evidence),
+                review_status="information", parser_package_version=self.package_version, parser_api_version=self.api_version,
+                extraction_preparation_version=preparation_version))
 
         # Baader B6: Jahressummen laut Bank als Informationskandidat (Übernahme speichert sie, keine Buchung).
         for statement in getattr(result, "annual_tax_statements", ()):
