@@ -1551,29 +1551,36 @@ def create_app(
         return "ok", 200, {"Content-Type": "text/plain; charset=utf-8"}
 
     docs_root = PACKAGE_ROOT / "docs"
+    external_docs = {"Bankdokumente-Parserabdeckung.md": PACKAGE_ROOT.parent / "docs" / "Bankdokumente-Parserabdeckung.md"}
+
+    def documentation():
+        return list_docs(docs_root, external_docs)
+
+    def documentation_file(name):
+        return find_doc(docs_root, name, external_docs)
 
     @app.get("/docs")
     def docs_page():
         """Projektdokumentation (nur lesend, nur Dateien direkt in docs/)."""
-        return render_template("docs.html", docs=list_docs(docs_root), doc=None,
+        return render_template("docs.html", docs=documentation(), doc=None,
                                branch=branch, commit=commit, profile=profile)
 
     @app.get("/docs/<name>")
     def doc_page(name: str):
-        path = find_doc(docs_root, name)
+        path = documentation_file(name)
         if path is None:
             abort(404, description="Dokument nicht gefunden")
         if path.suffix.lower() == ".html":
             return redirect(url_for("doc_html", name=name), code=302)
         text = path.read_text(encoding="utf-8")
-        doc = {"name": name, "title": next((item["title"] for item in list_docs(docs_root) if item["name"] == name), name),
+        doc = {"name": name, "title": next((item["title"] for item in documentation() if item["name"] == name), name),
                "html": render_markdown(text, lambda target: url_for("doc_page", name=target))}
         return render_template("docs.html", docs=(), doc=doc, branch=branch, commit=commit, profile=profile)
 
     @app.get("/docs/<name>/ansicht")
     def doc_html(name: str):
         """HTML-Dokument isoliert ausliefern: Sandbox-CSP ohne Skripte und Nachladungen (wie Fremd-Logos)."""
-        path = find_doc(docs_root, name)
+        path = documentation_file(name)
         if path is None or path.suffix.lower() != ".html":
             abort(404, description="Dokument nicht gefunden")
         text = path.read_text(encoding="utf-8")
@@ -1585,7 +1592,7 @@ def create_app(
     ticks_file = checklist_file or PACKAGE_ROOT / "data" / "doku-haken.json"
 
     def checklist_or_404(name: str) -> list[dict]:
-        path = find_doc(docs_root, name)
+        path = documentation_file(name)
         items = checklist_items(path.read_text(encoding="utf-8")) if path is not None and path.suffix.lower() == ".html" else []
         if not items:
             abort(404, description="Keine abhakbare Checkliste")
@@ -2497,14 +2504,16 @@ def create_app(
     def reparse_view():
         getter = getattr(workflow, "get_latest_reparse", None)
         run = getter() if getter else None
+        lister = getattr(workflow, "list_reparse_documents", None)
+        documents = tuple(lister()) if lister else ()
         if run is None:
-            return {"available": getter is not None, "run": None, "unsupported": unsupported_count()}
+            return {"available": getter is not None, "run": None, "unsupported": unsupported_count(), "documents": documents}
         return {"available": True, "run": {
             "status": REPARSE_STATUS.get(run.status, run.status), "running": run.status == "running",
             "started": run.started_at.replace("T", " ")[:16], "finished": (run.finished_at or "").replace("T", " ")[:16],
             "processed": run.processed, "total": run.document_count, "parser": run.parser_version or "unbekannt",
             "counts": tuple(f"{key}: {value}" for key, value in run.counts if value), "message": run.message},
-            "unsupported": unsupported_count()}
+            "unsupported": unsupported_count(), "documents": documents}
 
     def unsupported_count():
         counter = getattr(workflow, "count_unsupported_documents", None)
@@ -2518,9 +2527,9 @@ def create_app(
 
     @app.post("/imports/reparse")
     def start_reparse_route():
-        """Gespeicherte Belege mit aktuellem Parser nachträglich auswerten (Hintergrund; nur Ergänzungen)."""
+        """Ausgewählte gespeicherte Belege ergänzend nachauswerten."""
         try:
-            workflow.start_reparse()
+            workflow.start_reparse(tuple(dict.fromkeys(request.form.getlist("document_id"))))
         except ApplicationError as error:
             flash(f"Nachträgliches Einlesen nicht gestartet: {error.message}")
         return redirect(url_for("imports_page", view=request.form.get("view") or None), code=303)

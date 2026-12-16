@@ -1532,9 +1532,22 @@ class ImportWorkflow(OnlineServiceMixin):
     def get_latest_reparse(self):
         return self.store.get_latest_reparse()
 
-    def start_reparse(self):
-        """Gespeicherte Belege übernommener Importe im Hintergrund mit dem aktuellen Parser nachträglich auswerten."""
-        documents = self.store.reparse_documents()
+    def list_reparse_documents(self):
+        """Übernommene, gespeicherte Belege als ausdrücklich auswählbare Nachauswertungskandidaten."""
+        names = self.store.reparse_document_names()
+        return tuple({"document_id": document_id, "name": names.get(document_id, "Beleg ohne Dateinamen")}
+                     for _import_id, document_id in self.store.reparse_documents())
+
+    def start_reparse(self, document_ids=None):
+        """Ausgewählte gespeicherte Belege ergänzend nachauswerten; ohne Auswahl startet kein Gesamtlauf."""
+        available = self.store.reparse_documents()
+        selected = tuple(dict.fromkeys(document_ids)) if document_ids is not None else tuple(document_id for _, document_id in available)
+        if not selected:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Bitte mindestens einen Beleg für die Nachauswertung auswählen")
+        import_by_document = {document_id: import_id for import_id, document_id in available}
+        if any(document_id not in import_by_document for document_id in selected):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ausgewählter Beleg gehört nicht zu einem übernommenen Import")
+        documents = tuple((import_by_document[document_id], document_id) for document_id in selected)
         run_id = uuid4().hex
         self.store.create_reparse_run(run_id, self.parser.package_version, len(documents))
         with self._lock:
@@ -1585,6 +1598,8 @@ class ImportWorkflow(OnlineServiceMixin):
             unsupported = set()
         try:
             for import_id, document_id in documents:
+                metadata = None
+                before_counts = counts.copy()
                 try:
                     metadata, internal_path = self.storage.internal_path(document_id)
                     _result, items, _warnings = self.parser.parse_path(document_id, str(internal_path), metadata.name, None)
@@ -1596,6 +1611,7 @@ class ImportWorkflow(OnlineServiceMixin):
                         # Bisher abgelehnt, jetzt erkannt: nicht automatisch buchen, sondern zum erneuten Einlesen melden.
                         counts["bisher abgelehnt, jetzt erkannt (erneut einlesen)"] = counts.get(
                             "bisher abgelehnt, jetzt erkannt (erneut einlesen)", 0) + 1
+                        counts[f"Beleg {metadata.name}: jetzt erkannt; normaler Import mit Vorschau erforderlich"] = 1
                         processed += 1
                         continue
                     for key, value in self.store.enrich_document_from_reparse(import_id, document_id, tuple(items)).items():
@@ -1621,10 +1637,19 @@ class ImportWorkflow(OnlineServiceMixin):
                         sales.append((document_id, tuple(items)))
                     for key, value in filled.items():
                         counts[key] = counts.get(key, 0) + value
+                    delta = tuple(f"{key} {counts[key] - before_counts.get(key, 0)}"
+                                  for key in sorted(counts) if not key.startswith("Beleg ")
+                                  and counts[key] > before_counts.get(key, 0))
+                    result = ", ".join(delta) if delta else "keine Ergänzung nötig"
+                    counts[f"Beleg {metadata.name}: {result}"] = 1
                 except ApplicationError:
                     counts["nicht lesbar"] = counts.get("nicht lesbar", 0) + 1
+                    if metadata is not None:
+                        counts[f"Beleg {metadata.name}: nicht lesbar; unverändert"] = 1
                 except (OSError, sqlite3.Error):
                     counts["Fehler"] = counts.get("Fehler", 0) + 1
+                    if metadata is not None:
+                        counts[f"Beleg {metadata.name}: technischer Fehler; unverändert"] = 1
                 processed += 1
                 if processed % 10 == 0:
                     self.store.update_reparse_run(run_id, processed, counts)

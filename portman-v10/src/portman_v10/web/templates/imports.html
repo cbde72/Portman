@@ -25,10 +25,13 @@
         {% if reparse.run.counts %}<ul>{% for line in reparse.run.counts %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
         {% if reparse.run.running %}<p><a href="{{ url_for('imports_page', view=view if view == 'imports' else None) }}">Stand aktualisieren</a></p>{% endif %}
       {% endif %}
-      <form method="post" action="{{ url_for('start_reparse_route') }}">
+      <form method="post" action="{{ url_for('start_reparse_route') }}" id="targeted-reparse-form">
         <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="view" value="{{ view if view == 'imports' else '' }}">
-        <button type="submit"{% if reparse.run and reparse.run.running %} disabled{% endif %}>Nachträglich auswerten starten</button>
+        {% if reparse.documents %}<fieldset><legend>Nur ausgewählte übernommene Belege prüfen</legend>
+          {% for document in reparse.documents %}<label class="reparse-document"><input type="checkbox" name="document_id" value="{{ document.document_id }}"> {{ document.name }}</label>{% endfor %}
+        </fieldset>{% else %}<p>Keine übernommenen Belege für eine gezielte Nachauswertung vorhanden.</p>{% endif %}
+        <button type="submit"{% if not reparse.documents or (reparse.run and reparse.run.running) %} disabled{% endif %}>Ausgewählte Belege ergänzend auswerten</button>
       </form>
       {% if reparse.unsupported %}
         <p id="unsupported-documents">{{ reparse.unsupported }} gespeicherte Beleg{% if reparse.unsupported != 1 %}e wurden{% else %} wurde{% endif %} bisher als „nicht unterstützt“ abgelehnt. Nach einem Parser-Update ohne neues Hochladen erneut einlesen; erkannte Belege erscheinen dann zur Prüfung.</p>

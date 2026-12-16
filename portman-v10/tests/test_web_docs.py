@@ -8,7 +8,7 @@ import unittest
 
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
-from portman_v10.web.docs import _modified, apply_ticks, checklist_items, list_docs, load_ticks, render_markdown, save_ticks
+from portman_v10.web.docs import _modified, apply_ticks, checklist_items, find_doc, list_docs, load_ticks, render_markdown, save_ticks
 from portman_v10.web.server import create_app
 
 BASE_URL = "http://127.0.0.1:8765"
@@ -41,6 +41,17 @@ class DocsModifiedTests(unittest.TestCase):
             os.utime(path, (stamp, stamp))
             self.assertEqual(list_docs(Path(folder))[0]["modified"], "04.03.2026 05:06")
             self.assertEqual(_modified(Path(folder) / "Fehlt.md"), "unbekannt")
+
+    def test_explicit_external_markdown_is_listed_and_resolved_by_name(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder) / "package-docs"
+            root.mkdir()
+            external = Path(folder) / "report.md"
+            external.write_text("# Parserabdeckung\n", encoding="utf-8")
+            docs = {"Bankdokumente-Parserabdeckung.md": external}
+            self.assertEqual(list_docs(root, docs)[0]["title"], "Parserabdeckung")
+            self.assertEqual(find_doc(root, "Bankdokumente-Parserabdeckung.md", docs), external)
+            self.assertIsNone(find_doc(root, "..\\secret.md", docs))
 
 
 class WebDocsTests(unittest.TestCase):

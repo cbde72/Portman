@@ -2431,6 +2431,18 @@ class SQLiteStore:
         finally:
             connection.close()
 
+    def reparse_document_names(self) -> dict[str, str]:
+        """Dateinamen der übernommenen Belege ohne Zugriff auf den Originalpfad (auch bei fehlender Datei)."""
+        connection = self.connect()
+        try:
+            rows = connection.execute(
+                "SELECT d.document_id,d.original_name FROM documents d WHERE EXISTS ("
+                "SELECT 1 FROM import_documents x JOIN imports i ON i.import_id=x.import_id "
+                "WHERE x.document_id=d.document_id AND i.status='committed') ORDER BY d.document_id").fetchall()
+            return {row["document_id"]: row["original_name"] for row in rows}
+        finally:
+            connection.close()
+
     def create_reparse_run(self, run_id: str, parser_version: str | None, document_count: int):
         from portman_v10.application.contracts import ApplicationError, ErrorCode
 
