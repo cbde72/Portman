@@ -986,6 +986,12 @@ class ImportWorkflow(OnlineServiceMixin):
         """Listet Importläufe über den Anwendungsadapter mit stabiler Seitennavigation."""
         return self.store.list_imports(cursor, limit)
 
+    def search_imports(self, *, cursor: str | None = None, limit: int = 50, status: str | None = None,
+                       query: str | None = None, bank: str | None = None, date_from: str | None = None,
+                       date_to: str | None = None) -> ImportPage:
+        return self.store.search_imports(cursor=cursor, limit=limit, status=status, query=query, bank=bank,
+                                        date_from=date_from, date_to=date_to)
+
     def discard_import(self, import_id: str, expected_revision: int) -> ImportJob:
         """Verwirft eine offene Vorschau über den Anwendungskern."""
         return self.store.discard_import(import_id, expected_revision)

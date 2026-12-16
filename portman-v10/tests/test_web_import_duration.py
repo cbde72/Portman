@@ -63,9 +63,9 @@ class ImportDurationTests(unittest.TestCase):
     def test_import_list_and_job_page_show_duration(self):
         job = self._import()
         client = create_app(self.workflow).test_client()
-        listing = client.get("/imports?view=imports").get_data(as_text=True)
-        self.assertIn("<th>Dauer</th>", listing)
-        self.assertIn(_duration_text(job.read_seconds), listing)
+        listing = client.get("/imports?view=imports&tab=pending").get_data(as_text=True)
+        self.assertIn("Prüfen", listing)
+        self.assertIn(f'href="/jobs/{job.job_id}"', listing)
         page = client.get(f"/jobs/{job.job_id}", follow_redirects=True).get_data(as_text=True)
         self.assertIn(f"Einlesedauer {_duration_text(job.read_seconds)}", page)
 

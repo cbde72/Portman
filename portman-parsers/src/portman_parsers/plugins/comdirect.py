@@ -76,6 +76,26 @@ EXPLICIT_FX_PAIR=re.compile(r"(?:Devisen|Umrechnungs)?kurs(?:\s+am\s+(?P<date>"+
 NAME=re.compile(r"(?:Wertpapierbezeichnung|Bezeichnung)\s*:?[ \t]*(.+)",re.I)
 SETTLE=re.compile(r"(?:Zu\s*Ihren\s*(?P<dir>Lasten|Gunsten)|(?:^|\n)Gutschrift|(?:^|\n)Zahlungsbetrag).{0,80}?(?P<cur>[A-Z]{3})\s*-?\s*(?P<a>"+A+r")",re.I|re.S)
 TAX=(("CAPITAL_GAINS_TAX",r"Kapitalertragsteuer\s*(?:EUR)?\s*-?("+A+r")"),("SOLIDARITY_SURCHARGE",r"Solidarit.tszuschlag\s*(?:EUR)?\s*-?("+A+r")"),("CHURCH_TAX",r"Kirchensteuer\s*(?:EUR)?\s*-?("+A+r")"),("WITHHOLDING_TAX",r"Quellensteuer\s*(?:[A-Z]{3})?\s*-?("+A+r")"))
+ISSUER_TAX_LABELS=(("ISSUER_WITHHELD_CAPITAL_GAINS_TAX",r"Kapitalertragsteuer"),("ISSUER_WITHHELD_SOLIDARITY_SURCHARGE",r"Solidarit.tszuschlag"))
+ISSUER_WITHHOLDING=re.compile(r"(?:bereits\s+)?(?:durch\s+den|vom)\s+Emittenten[\s\S]{0,100}?einbehalten",re.I)
+def issuer_withheld_components(text):
+ labels=tuple(re.compile(pattern,re.I) for _kind,pattern in ISSUER_TAX_LABELS)
+ matches=sorted((match for label in labels for match in label.finditer(text)),key=lambda match:match.start())
+ components=[]
+ for index,match in enumerate(matches):
+  previous=matches[index-1].end() if index else max(0,match.start()-100)
+  following=matches[index+1].start() if index+1<len(matches) else min(len(text),match.end()+160)
+  segment=text[previous:following]
+  if not ISSUER_WITHHOLDING.search(segment):
+   continue
+  amount_match=re.search(r"(?:EUR\s*)?(-?"+A+r")",text[match.end():following],re.I)
+  if amount_match is None:
+   amount_match=re.search(r"(?:EUR\s*)?(-?"+A+r")",text[previous:match.start()],re.I)
+  if amount_match is None:
+   continue
+  kind=next(kind for kind,pattern in ISSUER_TAX_LABELS if re.fullmatch(pattern,match.group(0),re.I))
+  components.append((kind,dec(amount_match.group(1)),segment.strip()))
+ return tuple(components)
 FEE=(("provision",r"Provision\s*:?\s*(?:EUR)?\s*-?("+A+r")"),("foreign_expenses",r"(?:Fremdspesen|fremde\s+Spesen)\s*:?\s*(?:EUR)?\s*-?("+A+r")"),("exchange_fee",r"(?:B.rsenplatz.*Entgelt|B.rsengeb.hr)\s*:?\s*(?:EUR)?\s*-?("+A+r")"),("clearing_fee",r"Abwickl\S*entgelt\s*Clearstream\s*:?\s*(?:EUR)?\s*-?("+A+r")"))
 # Gebührenzeilen in defekter Schrift: Bezeichnung lesbar (bzw. mit verschobenen Großbuchstaben), Doppelpunkt, "EUR" und Betrag verschlüsselt.
 CIPHER_FEE_LABELS=(("provision",r"P?rovision"),("clearing_fee",r"\Sbwickl\Sentgelt{sp}\Slearstream"),("exchange_fee",r"\S.rsenplatzabh.ng\S{sp}\Sntgelt"))
@@ -1031,9 +1051,21 @@ class ComdirectPlugin:
   # Nur Käufe: dort ist die Belastung vor Steuern genau Kurswert plus Entgelte; Klartextgebühren haben Vorrang.
   if kind=="BUY" and cipher and not fees:
    fees=tuple(FeeEvent(stable_id("fee",event_id,k),"trading",k,amount,"EUR",date(valuta.group(1)) if valuta else date("01.01.1970"),FeeEffect.INCLUDED_IN_SETTLEMENT,doc.document_id,"comdirect",depot_id=depot_id,account_id=account_id,security_id=isin,transaction_id=event_id,evidence_ids=(event_ev,)) for k,amount in _cipher_fees(head,text[len(head):],cipher))
+  # P8: ausdrücklich vom Emittenten einbehaltene Steuern sind Steuerdetails der Dividende, keine comdirect-Steuern.
+  issuer_components=issuer_withheld_components(text) if kind in {"DIVIDEND","REVERSAL"} else ()
+  issuer_by_tax_kind={special.removeprefix("ISSUER_WITHHELD_"):amount for special,amount,_excerpt in issuer_components}
   # Die "Steuerliche Behandlung" eines Kaufs wirkt nur auf den Verrechnungstopf; ihre 0,00-Zeilen sind keine einbehaltene Steuer.
-  comps=tuple(TaxComponent(k,dec(m.group(1)),"EUR") for k,p in TAX for m in [re.search(p,text,re.I)] if m and (kind!="BUY" or dec(m.group(1))>0))
-  taxes=(TaxEvent(stable_id("tax",event_id),event_id,"REVERSAL_CORRECTION" if reversal else "WITHHOLDING",comps,evidence_ids=(event_ev,),depot_id=depot_id,isin=isin,bank_id="comdirect",account_id=account_id),) if comps else ()
+  comps=tuple(TaxComponent(k,dec(m.group(1)),"EUR") for k,p in TAX for m in [re.search(p,text,re.I)]
+             if m and k not in issuer_by_tax_kind and (kind!="BUY" or dec(m.group(1))>0))
+  comps+=tuple(TaxComponent(special,amount,"EUR",(ev("issuer_withheld_tax",excerpt),))
+               for special,amount,excerpt in issuer_components)
+  gross_income=None
+  if issuer_components and settlement:
+   printed_gross=GROSS.search(text)
+   gross_amount=dec(printed_gross.group("a")) if printed_gross else dec(settlement.group("a"))+sum((amount for _special,amount,_excerpt in issuer_components),Decimal(0))
+   gross_income=-gross_amount if reversal else gross_amount
+  taxes=(TaxEvent(stable_id("tax",event_id),event_id,"REVERSAL_CORRECTION" if reversal else "WITHHOLDING",comps,evidence_ids=(event_ev,),depot_id=depot_id,isin=isin,bank_id="comdirect",account_id=account_id,
+                  gross_income=gross_income if gross_income is not None else MissingValue.UNKNOWN),) if comps or gross_income is not None else ()
   trades=()
   if not adjustment and kind in {"BUY","SELL","REDEMPTION"}:
    pm=(FUSION_PRICE if fraction else PRICE).search(head); mm=MARKET_VALUE.search(head); gm=GROSS.search(head); fx=FX.search(head); nm=NAME.search(text); tm=(FUSION_TRADE_DATE if fraction else TRADE_DATE).search(text); xm=EXECUTION_DATE.search(text); dm=TRADE_DAY.search(text)

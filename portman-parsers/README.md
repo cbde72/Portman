@@ -5,6 +5,12 @@ contains immutable DTOs, deterministic plugin selection, evidence tracking and
 bank-independent financial validation. It has no dependency on Portman V09,
 PDF Lab, GUI frameworks or persistence code.
 
+## Version 0.69.0
+
+comdirect P8: bei Dividendengutschriften und Stornos ausdrücklich als vom Emittenten einbehalten ausgewiesene KapESt
+und Soli bleiben getrennte Steuerdetails und zählen nicht als comdirect-Steuern. Die Bruttoeinnahme wird aus belegtem
+Brutto oder Nettogutschrift plus Emittentensteuer gebildet; Stornos erhalten das Gegenzeichen.
+
 ## Version 0.68.0
 
 Neues Plugin `miles-and-more.kreditkarte`: monatliche Umsatzabrechnung der Miles & More Credit Card. Liefert das

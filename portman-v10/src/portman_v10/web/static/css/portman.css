@@ -282,6 +282,53 @@ dd { margin: 0; }
 .holdings-toolbar > label { color: var(--muted); font-size: .82rem; }
 .holdings-toolbar > select, .holdings-toolbar > input { min-height: 1.8rem; padding: .12rem .35rem; }
 .small-button { font-size: .78rem; padding: .16rem .48rem; margin: 0; }
+.instrument-table-scroll { margin-bottom: 1.25rem; }
+.instrument-list-compact { min-width: 1120px; table-layout: fixed; font-size: .78rem; }
+.instrument-list-compact th, .instrument-list-compact td { padding: .2rem .32rem; vertical-align: middle; }
+.instrument-list-compact .instrument-name-col { width: 18rem; }
+#instrument-stock-list { min-width: 760px; }
+#instrument-stock-list .instrument-name-col { width: 25rem; }
+#instrument-stock-list th:nth-child(2) { width: 10rem; }
+#instrument-stock-list th:nth-child(3), #instrument-stock-list th:nth-child(4) { width: 8rem; }
+#instrument-stock-list th:nth-child(5) { width: 10rem; }
+#instrument-stock-list th:last-child { width: 6.5rem; }
+#instrument-fund-list { min-width: 920px; font-size: .73rem; }
+#instrument-fund-list .instrument-name-col { width: 12rem; }
+#instrument-fund-list th:nth-child(2) { width: 5.5rem; }
+#instrument-fund-list th:nth-child(3) { width: 8.5rem; }
+#instrument-fund-list th:nth-child(4) { width: 7rem; }
+#instrument-fund-list th:nth-child(5) { width: 2.8rem; }
+#instrument-fund-list th:nth-child(6) { width: 7rem; }
+#instrument-fund-list th:nth-child(7) { width: 4.8rem; }
+#instrument-fund-list th:nth-child(8) { width: 5rem; }
+#instrument-fund-list th:last-child { width: 4.8rem; }
+.instrument-name-cell { display: inline-flex; align-items: center; gap: .35rem; min-width: 0; }
+.instrument-name-cell > a { overflow-wrap: anywhere; }
+.instrument-list-compact .instrument-mark, .instrument-list-compact .instrument-logo { width: 22px; height: 22px; }
+.instrument-compact-select { max-width: 7.5rem; font-size: .76rem; padding: .12rem .25rem; }
+.instrument-list-compact input:not([type="hidden"]) { width: 4.2rem; padding: .12rem .25rem; font-size: .76rem; }
+.instrument-tfq-control { display: flex; align-items: center; gap: .18rem; white-space: nowrap; }
+.instrument-tfq-form { flex-wrap: nowrap; gap: .18rem; margin: 0; }
+.instrument-tfq-status { display: inline-block; font-size: .7rem; }
+.instrument-tfq-note { display: block; font-size: .7rem; }
+.instrument-ter-control { display: flex; align-items: center; gap: .18rem; white-space: nowrap; }
+.instrument-ter-form { flex-wrap: nowrap; gap: .18rem; }
+.instrument-factsheet-form { flex-wrap: nowrap; gap: 0; }
+#instrument-fund-list input:not([type="hidden"]) { width: 3.5rem; }
+#instrument-fund-list .instrument-compact-select { max-width: 4.5rem; }
+.instrument-distribution { text-align: center; font-weight: 600; }
+.instrument-inline-status td { padding-top: 0; }
+@media (max-width: 48rem) { .instrument-table-scroll { margin-left: -.5rem; margin-right: -.5rem; } }
+.import-tabs { margin: .4rem 0 1rem; border-bottom: 1px solid var(--line); }
+.import-tabs a[aria-current="page"] { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+.import-search { align-items: end; margin: .75rem 0; }
+.import-search label { display: grid; gap: .15rem; color: var(--muted); font-size: .82rem; }
+.import-row-menu { position: relative; }
+.import-row-menu summary { cursor: pointer; color: var(--accent); }
+.import-row-menu a { display: inline-block; padding: .3rem 0; }
+.reparse-document small { color: var(--muted); }
+#import-pending-list { width: 100%; }
+#selection-actions[hidden], #selection-tools[hidden] { display: none; }
 .upload-status { min-height: 1.5em; font-weight: 600; }
 .load-status { color: var(--muted); font-size: .9rem; }
 /* Nach einer Aktion an derselben Stelle weiterarbeiten: Ziel unter der festen Kopfleiste, kurz markiert. */

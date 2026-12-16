@@ -29,7 +29,7 @@ from portman_v10.application.contracts import AssignCashFlowCategory, CashFlowCa
 from portman_v10.application.contracts import ClearCashFlowClassificationInput
 from portman_v10.application.contracts import STATEMENT_CASH_HANDLERS, TRANSFER_PAIR_WINDOW_DAYS
 from portman_v10.application.contracts import AssignDocument, DismissDocumentAssignment, ReleaseDocumentAssignments
-from portman_v10.application.contracts import BaseRateInput, FundCharacteristicInput
+from portman_v10.application.contracts import BaseRateInput, FundCharacteristicInput, LEGAL_PARTIAL_EXEMPTION_RATES
 from portman_v10.application.contracts import ManualTradeAmountInput
 from portman_v10.application.contracts import TaxInstitutionSettingInput
 from decimal import Decimal
@@ -2532,7 +2532,8 @@ def create_app(
             workflow.start_reparse(tuple(dict.fromkeys(request.form.getlist("document_id"))))
         except ApplicationError as error:
             flash(f"Nachträgliches Einlesen nicht gestartet: {error.message}")
-        return redirect(url_for("imports_page", view=request.form.get("view") or None), code=303)
+        return redirect(url_for("imports_page", view=request.form.get("view") or None,
+                                tab=request.form.get("tab") or None), code=303)
 
     @app.post("/imports/reimport-unsupported")
     def reimport_unsupported_route():
@@ -2540,12 +2541,12 @@ def create_app(
         documents = workflow.list_unsupported_documents()
         if not documents:
             flash("Keine bisher abgelehnten Belege vorhanden.")
-            return redirect(url_for("imports_page"), code=303)
+            return redirect(url_for("imports_page", view="imports", tab="reparse"), code=303)
         try:
             job = workflow.start_import(ImportStart(tuple(item.document_id for item in documents)))
         except ApplicationError as error:
             flash(f"Erneutes Einlesen nicht gestartet: {error.message}")
-            return redirect(url_for("imports_page"), code=303)
+            return redirect(url_for("imports_page", view="imports", tab="reparse"), code=303)
         return redirect(url_for("job_page", job_id=job.job_id), code=303)
 
     @app.get("/imports/folder")
@@ -2572,10 +2573,13 @@ def create_app(
     def imports_page():
         cursor = request.args.get("cursor") or None
         view = "imports" if cursor or request.args.get("view") == "imports" else "folders"
+        tab = request.args.get("tab", "pending")
+        if tab not in {"pending", "history", "reparse"}:
+            tab = "pending"
         context = {"rows": (), "next_cursor": None, "error": None, "is_continuation": cursor is not None,
                    "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
                    "branch": branch, "commit": commit, "profile": profile, "view": view, "folders": (),
-                   "reparse": reparse_view()}
+                   "tab": tab}
         if view == "folders" and hasattr(workflow, "list_import_folders"):
             try:
                 context["folders"] = folder_view(request.args.get("open"))
@@ -2588,8 +2592,35 @@ def create_app(
                 context[key] = request.args.get(key, type=int)
             context["released"] = request.args.get("released") == "1"
             return render_template("imports.html", **context)
+        context.update({
+            "query": request.args.get("q", "").strip(), "bank_filter": request.args.get("bank", "").strip(),
+            "date_from": request.args.get("from", ""), "date_to": request.args.get("to", ""),
+            "status_filter": request.args.get("status", ""),
+        })
+        if tab == "reparse":
+            context["reparse"] = reparse_view()
+            document_status = request.args.get("document_status", "all")
+            context["document_status"] = document_status if document_status in {"all", "eligible", "unsupported"} else "all"
+            docs = context["reparse"]["documents"]
+            unsupported_ids = {item.document_id for item in workflow.list_unsupported_documents()} if hasattr(workflow, "list_unsupported_documents") else set()
+            docs = tuple({**item, "status": "unsupported" if item["document_id"] in unsupported_ids else "eligible"} for item in docs)
+            if context["document_status"] != "all":
+                docs = tuple(item for item in docs if item["status"] == context["document_status"])
+            if context["query"]:
+                needle = context["query"].casefold()
+                docs = tuple(item for item in docs if needle in item["name"].casefold())
+            context["reparse"] = {**context["reparse"], "documents": docs}
+            return render_template("imports.html", **context)
         try:
-            items, page = load_full_list(workflow.list_imports, cursor, 500)
+            tab_status = "pending" if tab == "pending" else (context["status_filter"] or "history")
+            page = workflow.search_imports(
+                cursor=cursor, limit=50, status=tab_status,
+                query=context["query"] if tab == "history" else None,
+                bank=context["bank_filter"] if tab == "history" else None,
+                date_from=context["date_from"] if tab == "history" else None,
+                date_to=context["date_to"] if tab == "history" else None,
+            )
+            items = page.items
             g.open_imports = getattr(page, "open_count", None)  # älterer Kern ohne Zähler: unbekannt, nicht 0
         except ApplicationError as error:
             context["error"] = "Importliste hat sich geändert; bitte von vorn laden." if error.code == ErrorCode.STALE_REVISION else error.message
@@ -2609,8 +2640,16 @@ def create_app(
             "candidates": item.candidate_count,
             "rolled_back": item.import_status == "rolled_back",
             "can_delete": item.import_status in DELETABLE_IMPORT_STATUSES,
+            "bank": item.bank,
+            "import_label": (f"{len(item.filenames)} Belege" if len(item.filenames) > 1 else item.filenames[0] if item.filenames else "keine Datei"),
+            "reason": item.error_code,
         } for item in items)
         context["next_cursor"] = page.next_cursor
+        if page.next_cursor:
+            context["next_url"] = url_for("imports_page", view="imports", tab=tab, cursor=page.next_cursor,
+                                           q=context["query"] or None, bank=context["bank_filter"] or None,
+                                           **{"from": context["date_from"] or None, "to": context["date_to"] or None,
+                                              "status": context["status_filter"] or None})
         context["data_revision"] = page.data_revision
         context["discard_available"] = discard_function() is not None
         context["discarded"] = request.args.get("discarded", type=int)
@@ -2704,6 +2743,8 @@ def create_app(
             "fund": item.asset_type in {"ETF", "fund"},
             "stock": item.asset_type == "stock",  # Aktien haben keine TER: kein Eingabefeld
             "factsheet": factsheets.get(item.isin or ""),
+            "partial_exemption": partial_exemption_view(item.instrument_id, date.today())
+            if item.asset_type in {"ETF", "fund"} else None,
         } for item in instruments)
         form = form or InstrumentForm()
         # Nur Vorschlag: WKN aus deutscher ISIN („DE000“ + WKN), wenn das Feld leer ist; übernommen erst per Knopf und Speichern.
@@ -3121,7 +3162,9 @@ def create_app(
         "contradicted": "Bestätigt, aber ein Beleg nennt einen anderen Satz – bitte prüfen.",
     }
     PARTIAL_EXEMPTION_NOTICE = {"saved": "Teilfreistellungsquote bestätigt.",
-                                "stale": "Nicht bestätigt: Die Daten haben sich geändert; bitte den Vorschlag erneut prüfen."}
+                                "changed": "Geänderte Teilfreistellungsquote gespeichert.",
+                                "stale": "Nicht bestätigt: Die Daten haben sich geändert; bitte den Vorschlag erneut prüfen.",
+                                "invalid": "Ungültige Quote. Bitte einen Prozentwert zwischen 0 und 100 eingeben."}
 
     def percent_text(value) -> str:
         """Anzeige eines Anteils als Prozent (0.3 → „30 %“); reine Formatierung."""
@@ -3140,7 +3183,11 @@ def create_app(
             "status": value.status, "status_text": PARTIAL_EXEMPTION_STATUS.get(value.status, value.status),
             "fund_type": FUND_TYPE_LABELS.get(value.fund_type, value.fund_type) if value.fund_type else None,
             "rate": percent_text(value.rate) if value.rate is not None else None,
+            "rate_input": format((Decimal(value.rate.text) * 100).normalize(), "f").replace(".", ",")
+            if value.rate is not None else "",
             "valid_from": value.valid_from.isoformat() if value.valid_from else None,
+            "editable": value.status in {"suggested", "confirmed", "contradicted"} and bool(
+                value.rate and value.fund_type and value.valid_from and value.source_document_id),
             "data_revision": value.data_revision, "as_of": as_of.isoformat(),
             "evidence": tuple({"date": item.as_of.isoformat() if item.as_of else "unbekannt", "rate": percent_text(item.rate),
                                "source": "ausgewiesen" if item.source == "stated" else "abgeleitet",
@@ -3150,7 +3197,7 @@ def create_app(
 
     @app.post("/instruments/<instrument_id>/partial-exemption")
     def confirm_partial_exemption(instrument_id: str):
-        """V10-217: bestätigt genau den aktuellen Kernvorschlag (gleiche Datenrevision); Werte kommen nicht aus dem Formular."""
+        """Bestätigt den aktuellen Vorschlag oder speichert die vom Nutzer geänderte Quote."""
         try:
             expected = int(request.form.get("expected_data_revision", ""))
             as_of = date.fromisoformat(request.form.get("as_of", ""))
@@ -3159,15 +3206,37 @@ def create_app(
         status = "saved"
         try:
             value = workflow.suggest_fund_characteristic(instrument_id, as_of)
-            if value.status != "suggested" or value.data_revision != expected:
+            if (value.status not in {"suggested", "confirmed", "contradicted"} or value.rate is None
+                    or value.fund_type is None or value.valid_from is None or value.source_document_id is None
+                    or value.data_revision != expected):
                 status = "stale"
             else:
-                workflow.save_fund_characteristic(FundCharacteristicInput(
-                    instrument_id, value.fund_type, value.rate, value.valid_from, None, value.source_document_id, None))
+                rate = value.rate
+                fund_type = value.fund_type
+                submitted_rate = request.form.get("rate_percent", "").strip()
+                if submitted_rate:
+                    try:
+                        percent = Decimal(submitted_rate.replace(",", "."))
+                        if not percent.is_finite() or percent < 0 or percent > 100:
+                            raise ValueError("ungültiger Prozentwert")
+                    except (ArithmeticError, ValueError):
+                        status = "invalid"
+                    else:
+                        rate = ExactValue(canonical_decimal(percent / Decimal(100)))
+                        if rate.text != value.rate.text:
+                            status = "changed"
+                        fund_type = LEGAL_PARTIAL_EXEMPTION_RATES.get(rate.text, fund_type)
+                if status in {"saved", "changed"}:
+                    confirmed = value.confirmed
+                    workflow.save_fund_characteristic(FundCharacteristicInput(
+                        instrument_id, fund_type, rate, value.valid_from, None, value.source_document_id,
+                        confirmed.revision if confirmed else None))
         except ApplicationError as error:
             if error.code == ErrorCode.NOT_FOUND:
                 abort(404, description=error.message)
             status = "stale"
+        if request.form.get("back") == "list":
+            return redirect(url_for("instruments_page", tfq=status, tfq_id=instrument_id), code=303)
         return redirect(url_for("instrument_detail", instrument_id=instrument_id, date=as_of.isoformat(), tfq=status)
                         + "#partial-exemption", code=303)
 
@@ -7068,6 +7137,8 @@ def create_app(
         ("other", "advance_before_partial_exemption"): "Vorabpauschale vor Teilfreistellung",
         ("other", "stated_tax_liability"): "Ausgewiesene Steuerschuld",
         ("other", "gross_income"): "Ertrag brutto laut Steuermitteilung",
+        ("other", "issuer_withheld_capital_gains_tax"): "Vom Emittenten einbehaltene KapESt",
+        ("other", "issuer_withheld_solidarity_surcharge"): "Vom Emittenten einbehaltener Solidaritätszuschlag",
     }
     TAX_STATE_COLUMNS = (("exemption_available_after", "Freistellungsauftrag verfügbar"),
                          ("capital_gains_tax_after", "KapESt bisher"), ("solidarity_surcharge_after", "Soli bisher"),
@@ -7084,7 +7155,8 @@ def create_app(
                   ("advance", "Vorabpauschale", ("advance_tax", "advance_detail")))
     TAX_COLUMNS = (("other", "taxable_amount"), ("other", "exemption_order_used"), ("tax", "CAPITAL_GAINS_TAX"),
                    ("tax", "SOLIDARITY_SURCHARGE"), ("tax", "WITHHOLDING_TAX"),
-                   ("other", "actually_withheld_tax"))
+                   ("other", "actually_withheld_tax"),
+                   ("other", "issuer_withheld_capital_gains_tax"), ("other", "issuer_withheld_solidarity_surcharge"))
     TAX_ADVANCE_COLUMNS = (("advance_detail", "advance_before_partial_exemption"),
                            ("advance_detail", "assessment_basis"), ("advance_detail", "exemption_order_used"),
                            ("advance_detail", "taxable_amount"),
@@ -7093,10 +7165,13 @@ def create_app(
                           ("advance_detail", "taxable_amount"): "Steuerpflichtig nach Freistellung/Verlustverrechnung"}
     TAX_SHORT = {"taxable_amount": "Steuerliche Bemessungsgrundlage", "exemption_order_used": "Freistellungsauftrag genutzt", "CAPITAL_GAINS_TAX": "KapESt",
                  "SOLIDARITY_SURCHARGE": "Soli", "CHURCH_TAX": "KiSt", "actually_withheld_tax": "abgeführt",
+                 "issuer_withheld_capital_gains_tax": "Emittenten-KapESt", "issuer_withheld_solidarity_surcharge": "Emittenten-Soli",
                  "WITHHOLDING_TAX": "Quellensteuer", "advance_before_partial_exemption": "Vorabpauschale"}
     TAX_MONTH_COLUMNS = (("other", "gross_income", "Ertrag brutto"), ("other", "exemption_order_used", "Freistellungsauftrag genutzt"),
                          ("tax", "CAPITAL_GAINS_TAX", "KapESt"), ("tax", "SOLIDARITY_SURCHARGE", "Soli"),
                          ("tax", "WITHHOLDING_TAX", "Quellensteuer"),
+                         ("other", "issuer_withheld_capital_gains_tax", "Emittenten-KapESt"),
+                         ("other", "issuer_withheld_solidarity_surcharge", "Emittenten-Soli"),
                          ("advance_tax", "CAPITAL_GAINS_TAX", "KapESt Vorabpauschale"))
     MONTH_NAMES = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember")
     TAX_KIND_LABELS = {"DIVIDEND": "Ertrag/Dividende", "INTEREST": "Zinsen", "SELL": "Verkauf", "BUY": "Kauf",

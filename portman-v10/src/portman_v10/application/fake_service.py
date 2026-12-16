@@ -249,6 +249,22 @@ class FakeService(OfflineOnlineService):
         open_count = sum(job.state in {"queued", "running", "needs_review"} for job in self.jobs.values())
         return ImportPage(summaries, next_cursor, self.data_revision, open_count)
 
+    def search_imports(self, *, cursor: str | None = None, limit: int = 50, status: str | None = None,
+                       query: str | None = None, bank: str | None = None, date_from: str | None = None,
+                       date_to: str | None = None) -> ImportPage:
+        page = self.list_imports(None, 500)
+        rows = [item for item in page.items
+                if (status not in {"pending", "history"} or
+                    (item.import_status in {"started", "preview", "failed"} if status == "pending" else
+                     item.import_status in {"committed", "cancelled", "rolled_back"}))
+                and (status not in {"started", "preview", "committed", "cancelled", "failed", "rolled_back"} or item.import_status == status)
+                and (not query or query.casefold() in " ".join(item.filenames).casefold() or query.casefold() in (item.bank or "").casefold())
+                and (not bank or bank.casefold() in (item.bank or "").casefold())
+                and (not date_from or item.started_at[:10] >= date_from)
+                and (not date_to or item.started_at[:10] <= date_to)]
+        offset, next_cursor = self._page(cursor, limit, len(rows))
+        return ImportPage(tuple(rows[offset:offset + limit]), next_cursor, page.data_revision, page.open_count)
+
     def get_account(self, account_id: str) -> Account:
         try:
             return self.accounts[account_id]

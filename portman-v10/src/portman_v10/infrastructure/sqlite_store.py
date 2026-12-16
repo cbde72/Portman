@@ -6263,7 +6263,9 @@ class SQLiteStore:
         finally:
             connection.close()
 
-    _TAX_MONTH_OTHER_KEYS = frozenset({("other", "gross_income"), ("other", "exemption_order_used")})
+    _TAX_MONTH_OTHER_KEYS = frozenset({("other", "gross_income"), ("other", "exemption_order_used"),
+                                       ("other", "issuer_withheld_capital_gains_tax"),
+                                       ("other", "issuer_withheld_solidarity_surcharge")})
 
     _STATE_CHAIN = (("exemption_available", "verfügbarer Freistellungsauftrag"), ("capital_gains_tax", "einbehaltene Kapitalertragsteuer"),
                     ("solidarity_surcharge", "einbehaltener Solidaritätszuschlag"), ("church_tax", "einbehaltene Kirchensteuer"),
@@ -11089,8 +11091,41 @@ class SQLiteStore:
             connection.close()
 
     def list_imports(self, cursor: str | None = None, limit: int = 100) -> ImportPage:
+        return self.search_imports(cursor=cursor, limit=limit)
+
+    def search_imports(self, *, cursor: str | None = None, limit: int = 50, status: str | None = None,
+                       query: str | None = None, bank: str | None = None, date_from: str | None = None,
+                       date_to: str | None = None) -> ImportPage:
+        """Importe datenbankseitig filtern und stabil seitenweise anzeigen."""
         if not 1 <= limit <= 500:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "limit muss zwischen 1 und 500 liegen")
+        allowed_statuses = {"started", "preview", "committed", "cancelled", "failed", "rolled_back"}
+        if status and status not in allowed_statuses | {"pending", "history"}:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Importstatus ungültig")
+        clauses, params = [], []
+        if status == "pending":
+            clauses.append("(i.status IN ('started','preview','failed') OR j.state IN ('queued','running','needs_review','failed'))")
+        elif status == "history":
+            clauses.append("i.status IN ('committed','cancelled','rolled_back')")
+        elif status:
+            clauses.append("i.status=?")
+            params.append(status)
+        if query and query.strip():
+            needle = query.strip().casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            clauses.append("(EXISTS (SELECT 1 FROM import_job_documents qd JOIN documents qdoc ON qdoc.document_id=qd.document_id "
+                           "WHERE qd.job_id=j.job_id AND lower(qdoc.original_name) LIKE ? ESCAPE '\\') "
+                           "OR EXISTS (SELECT 1 FROM import_job_documents qd WHERE qd.job_id=j.job_id AND lower(COALESCE(qd.plugin_id,'')) LIKE ? ESCAPE '\\'))")
+            params.extend((f"%{needle}%", f"%{needle}%"))
+        if bank and bank.strip():
+            needle = bank.strip().casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            clauses.append("EXISTS (SELECT 1 FROM import_job_documents bd WHERE bd.job_id=j.job_id AND lower(COALESCE(bd.plugin_id,'')) LIKE ? ESCAPE '\\')")
+            params.append(f"%{needle}%")
+        if date_from:
+            clauses.append("substr(i.started_at,1,10)>=?")
+            params.append(date_from)
+        if date_to:
+            clauses.append("substr(i.started_at,1,10)<=?")
+            params.append(date_to)
         connection = self.connect()
         try:
             connection.execute("BEGIN")
@@ -11107,20 +11142,24 @@ class SQLiteStore:
                         raise ValueError("negativer Cursor")
                 except ValueError as error:
                     raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Importcursor ungültig") from error
+            where_sql = " WHERE " + " AND ".join(clauses) if clauses else ""
             rows = connection.execute(
-                "SELECT i.import_id,j.job_id,i.started_at,j.read_finished_at,i.status AS import_status,j.state AS job_status,"
+                "SELECT i.import_id,j.job_id,i.started_at,j.read_finished_at,i.status AS import_status,j.state AS job_status,j.error_code,"
                 "COALESCE((SELECT json_array_length(p.normalized_preview_json,'$.items') FROM import_previews p WHERE p.import_id=i.import_id),0) AS candidate_count,"
                 "(SELECT json_group_array(files.original_name) FROM ("
                 "SELECT d.original_name FROM import_job_documents jd JOIN documents d ON d.document_id=jd.document_id "
-                "WHERE jd.job_id=j.job_id ORDER BY jd.ordinal) AS files) AS filenames "
-                "FROM imports i JOIN import_jobs j ON j.import_id=i.import_id "
-                "ORDER BY i.started_at DESC,i.import_id DESC LIMIT ? OFFSET ?", (limit + 1, offset)).fetchall()
+                "WHERE jd.job_id=j.job_id ORDER BY jd.ordinal) AS files) AS filenames,"
+                "(SELECT group_concat(DISTINCT bank.plugin_id) FROM import_job_documents bank WHERE bank.job_id=j.job_id AND bank.plugin_id IS NOT NULL) AS bank "
+                "FROM imports i JOIN import_jobs j ON j.import_id=i.import_id" + where_sql +
+                " ORDER BY i.started_at DESC,i.import_id DESC LIMIT ? OFFSET ?", (*params, limit + 1, offset)).fetchall()
             has_more = len(rows) > limit
             items = tuple(ImportSummary(
                 row["import_id"], row["job_id"], row["started_at"], row["import_status"], row["job_status"],
                 tuple(json.loads(row["filenames"] or "[]")), row["candidate_count"],
                 row["import_status"] in {"committed", "rolled_back"},
                 _elapsed_seconds(row["started_at"], row["read_finished_at"]),
+                row["bank"],
+                row["error_code"],
             ) for row in rows[:limit])
             next_cursor = f"{revision}:{offset + limit}" if has_more else None
             return ImportPage(items, next_cursor, revision, open_count)

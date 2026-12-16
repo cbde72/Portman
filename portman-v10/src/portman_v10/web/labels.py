@@ -9,6 +9,8 @@ SUBTYPE_LABELS = {
     "WITHHOLDING_TAX": "Ausländische Quellensteuer",
     "TOTAL_WITHHOLDING": "Einbehaltene Steuern gesamt",
     "TRANSACTION_TAX": "Finanztransaktionssteuer",
+    "issuer_withheld_capital_gains_tax": "Vom Emittenten einbehaltene KapESt",
+    "issuer_withheld_solidarity_surcharge": "Vom Emittenten einbehaltener Solidaritätszuschlag",
     "taxable_amount": "Steuerbemessungsgrundlage",
     "exemption_order_used": "Verbrauchter Freistellungsauftrag",
     "actually_withheld_tax": "Abgeführte Steuern laut Beleg",

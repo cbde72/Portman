@@ -2220,8 +2220,15 @@ class PortmanParserAdapter:
             refund = ((detection.plugin_id, detection.handler_id) in V10_STATEMENT_TAX_LINE_HANDLERS
                       and any(_value(movement.movement_type) == CashMovementType.TAX_REFUND for movement in event.cash_movements))
             for component in tax.components:
-                amount = -component.amount if refund and isinstance(component.amount, Decimal) else component.amount
-                components.append(PreviewComponent("tax", component.kind, _exact(amount), component.currency, "explanatory", False,
+                issuer_tax_kinds = {
+                    "ISSUER_WITHHELD_CAPITAL_GAINS_TAX": "issuer_withheld_capital_gains_tax",
+                    "ISSUER_WITHHELD_SOLIDARITY_SURCHARGE": "issuer_withheld_solidarity_surcharge",
+                }
+                category = "tax_detail" if component.kind in issuer_tax_kinds else "tax"
+                kind = issuer_tax_kinds.get(component.kind, component.kind)
+                issuer_reversal = category == "tax_detail" and event.kind == "REVERSAL"
+                amount = -component.amount if (refund or issuer_reversal) and isinstance(component.amount, Decimal) else component.amount
+                components.append(PreviewComponent(category, kind, _exact(amount), component.currency, "explanatory", False,
                                                    source_evidence_ids=tuple(component.evidence_ids or tax.evidence_ids)))
             # 4.47: anrechenbare ausländische Quellensteuer (Parser ab 0.26.0) als Steuerdetail, nie als Zahlung.
             # V10-216: Teilfreistellungssatz als Anteil (0.3 = 30 %) ohne Währung; nie summiert (_TAX_RATE_KINDS).

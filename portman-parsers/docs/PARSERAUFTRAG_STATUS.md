@@ -1,5 +1,12 @@
 # Parserauftrag – Bearbeitungsstand
 
+## 0.69.0 (16. Dezember 2026) – comdirect DIV.CASH: Emittentensteuern getrennt
+
+P8: Dividendengutschriften und Stornos lesen KapESt und Solidaritätszuschlag, wenn der Beleg sie ausdrücklich als
+„bereits durch den Emittenten einbehalten“ kennzeichnet, als eigene `ISSUER_WITHHELD_*`-Komponenten. Diese Werte werden
+nicht als comdirect-KapESt/Soli ausgegeben. Die Bruttoeinnahme wird aus belegtem Brutto oder aus Nettogutschrift plus
+Emittentensteuern abgeleitet; bei Stornos mit umgekehrtem Vorzeichen. API/Schema bleiben unverändert.
+
 ## 0.68.0 (14. Dezember 2026) – Miles & More Kreditkarten-Umsatzabrechnung
 
 Neues Plugin `miles-and-more.kreditkarte` (Gruppe „Miles & More“, Plugin 1.0, Handler `umsatzabrechnung`, IMPLEMENTED;
