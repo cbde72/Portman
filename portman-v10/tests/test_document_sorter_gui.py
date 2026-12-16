@@ -1,5 +1,6 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import time
 import unittest
 from unittest.mock import patch
@@ -20,6 +21,43 @@ if tk is not None:
 
 @unittest.skipIf(tk is None,"Tkinter ist in dieser Python-Umgebung nicht installiert.")
 class DocumentSorterGuiTests(unittest.TestCase):
+    def test_pdf_text_search_lists_hits_and_opens_clicked_file(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            nested = folder / "Unterordner"
+            nested.mkdir()
+            make_pdf(folder / "Datei.PDF", "ENTGELT\nMonat")
+            make_pdf(nested / "Datei.PDF", "Entgelt Monat")
+            make_pdf(folder / "Entgelt Monat.pdf", "Anderer Inhalt")
+            (folder / "defekt.pdf").write_bytes(b"Ungueltig")
+            try:
+                root = tk.Tk()
+            except tk.TclError:
+                self.skipTest("Keine grafische Anzeige verfügbar.")
+            root.withdraw()
+            try:
+                gui = DocumentSorterWindow(root, DocumentSorter(PdfDocumentClassifier()), folder)
+                gui.show_search()
+                gui.search_pattern.set("entgelt monat")
+                for recursive, expected_hits in ((False, 1), (True, 2)):
+                    gui.search_recursive.set(recursive)
+                    gui.search()
+                    deadline = time.monotonic() + 8
+                    while gui.busy and time.monotonic() < deadline:
+                        root.update()
+                        time.sleep(.01)
+                    self.assertFalse(gui.busy)
+                    self.assertEqual(len(gui.search_table.get_children()), expected_hits)
+                    self.assertIn("1 nicht lesbar", gui.search_status.get())
+                root.update()
+                key = next(key for key, path in gui.search_hits.items() if path.parent == nested)
+                x, y, _, _ = gui.search_table.bbox(key, "name")
+                with patch.object(gui, "open_path") as opened:
+                    gui.open_search_hit(SimpleNamespace(x=x + 5, y=y + 5))
+                    opened.assert_called_once_with(nested / "Datei.PDF")
+            finally:
+                root.destroy()
+
     def test_settings_are_saved_automatically_and_restored_in_new_window(self):
         from types import SimpleNamespace as NS
         from portman_v10.infrastructure.document_sorter_settings import JsonSorterSettingsStore

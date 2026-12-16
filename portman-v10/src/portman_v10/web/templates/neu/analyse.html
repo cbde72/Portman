@@ -471,7 +471,7 @@
       {% elif tax.forecast.subjects %}
       <div class="card fee-table-wrap">
         <table class="fee-table" id="an-tax-forecast">
-          <thead><tr><th scope="col">Bank</th><th scope="col" class="num">Steuerpflichtig<br>geschätzt</th><th scope="col" class="num">Freistellung<br>frei</th><th scope="col" class="num">Erwartete Steuer</th><th scope="col">Abbuchung von</th></tr></thead>
+          <thead><tr><th scope="col">Bank</th><th scope="col" class="num">Steuerpflichtig<br>geschätzt</th><th scope="col" class="num">Freistellung<br>frei</th><th scope="col" class="num">Erwartete Steuer</th><th scope="col" class="num">Neuer verfügbarer<br>Freistellungsbetrag</th><th scope="col">Abbuchung von</th></tr></thead>
           <tbody>
             {% for item in tax.forecast.subjects %}
             <tr>
@@ -479,6 +479,7 @@
               <td class="num">{% if item.taxable %}<strong>{{ item.taxable.text }}&nbsp;{{ item.taxable.currency }}</strong>{% else %}<strong>–</strong>{% endif %}{% if item.upper_taxable %}<span class="sub">höchstens {{ item.upper_taxable.text }}&nbsp;{{ item.upper_taxable.currency }}</span>{% endif %}</td>
               <td class="num">{% if item.exemption %}{{ item.exemption.text }}&nbsp;{{ item.exemption.currency }}{% else %}<span title="Kein Freistellungsauftrag für das Zuflussjahr erfasst">unbekannt</span>{% endif %}</td>
               <td class="num">{% if item.tax %}<strong>{{ item.tax.text }}&nbsp;{{ item.tax.currency }}</strong><span class="sub">KapESt {{ item.capital_gains_tax.text }}&nbsp;{{ item.capital_gains_tax.currency }} · Soli {{ item.solidarity_surcharge.text }}&nbsp;{{ item.solidarity_surcharge.currency }}</span>{% else %}<strong title="{{ item.reasons|join('; ') }}">–</strong>{% endif %}{% if item.upper_tax %}<span class="sub">höchstens {{ item.upper_tax.text }}&nbsp;{{ item.upper_tax.currency }}</span>{% endif %}</td>
+              <td class="num">{% if item.exemption_after_estimate %}<strong>{{ item.exemption_after_estimate.text }}&nbsp;{{ item.exemption_after_estimate.currency }}</strong>{% else %}–{% endif %}</td>
               <td>{{ item.cash_accounts or "–" }}{% if item.reasons %}<span class="sub tax-reasons">{{ item.reasons|join('; ') }}</span>{% endif %}</td>
             </tr>
             {% endfor %}

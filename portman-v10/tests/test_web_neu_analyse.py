@@ -333,7 +333,7 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
         forecast = AdvanceTaxForecast(year, year + 1, date(year, 6, 30), (), (AdvanceTaxForecastSubject(
             self.subject_id, "Bank A · Inhaber 1", (self.depot.account_id,), RationalAmount(800), RationalAmount(700),
             ExactValue("600"), RationalAmount(5275, 100), RationalAmount(2638, 100), RationalAmount(25),
-            RationalAmount(11, 8), (self.depot.account_id,),
+            RationalAmount(11, 8), RationalAmount(0), (self.depot.account_id,),
             ("Kurs geschätzt",)),), 7)
         from portman_v10.application.contracts import TaxByInstrument, TaxInstrumentRow
         first, second = self.instruments[0].instrument_id, self.instruments[1].instrument_id

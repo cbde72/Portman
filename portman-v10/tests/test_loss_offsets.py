@@ -150,6 +150,8 @@ class LossOffsetTest(unittest.TestCase):
         html = create_app(self.workflow, profile="test-web").test_client().get(
             "/tax?year=2025", base_url="http://127.0.0.1:8765").get_data(as_text=True)
         self.assertIn("Verlustverrechnung und Topfstände 2025", html)
+        self.assertIn('id="loss-pot-review"', html)
+        self.assertIn("Verluststand laut Bank", html)
         self.assertIn("Verluste Aktien: 100 → 0", html)
         self.assertIn("26.38 EUR", html)
         plan = self.workflow.preview_rollback(RollbackSelection((import_id,)))

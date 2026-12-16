@@ -111,12 +111,40 @@ class RenaultStatementImportTests(unittest.TestCase):
         job, preview, _review = self._import("renault-2026-06.pdf")
         taxes = sorted((component.kind, component.amount.text, item.movements[0].amount.text)
                        for item in preview.items for component in item.components if component.category == "tax")
-        self.assertEqual(taxes, [("CAPITAL_GAINS_TAX", "10", "-10"), ("SOLIDARITY_SURCHARGE", "0.55", "-0.55")])
+        self.assertEqual(taxes, [("CAPITAL_GAINS_TAX", "10", "40"), ("SOLIDARITY_SURCHARGE", "0.55", "40")])
+        interest = next(item for item in preview.items if item.movements and item.movements[0].amount.text == "40")
+        self.assertEqual({component.kind for component in interest.components if component.category == "tax"},
+                         {"CAPITAL_GAINS_TAX", "SOLIDARITY_SURCHARGE"})
+        self.assertFalse(any(component.category == "tax" for item in preview.items
+                             if item.movements and item.movements[0].amount.text in {"-10", "-0.55"}
+                             for component in item.components), "Steuern bleiben nur einmal erfasst")
         self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "renault-1"))
         self.assertEqual(self._balance(), Decimal("1279.45"), "Steuerkomponente ändert den Kontostand nicht")
+        self.assertEqual(self.workflow.list_income_tax_candidates(2026, (self.savings.account_id,)), ())
         totals = {(total.component_type, total.subtype): total.amount.text
                   for total in self.workflow.get_tax_year_overview(2026).totals if total.amount is not None}
         self.assertEqual((totals.get(("tax", "CAPITAL_GAINS_TAX")), totals.get(("tax", "SOLIDARITY_SURCHARGE"))), ("10", "0.55"))
+
+    def test_partial_exemption_basis_links_tax_to_gross_interest(self, _link):
+        text = (STATEMENT.replace("> Kapitalertragsteuer 10,00 S", "> Kapitalertragsteuer 7,50 S")
+                .replace("> aus 40,00 Habenzins", "> aus 30,00 Habenzins")
+                .replace("> Solidaritätszuschlag 0,55 S", "> Solidaritätszuschlag 0,41 S")
+                .replace("Solid.-Zuschlag aus 0,55 S", "Solid.-Zuschlag aus 0,41 S")
+                .replace("EUR 10,00-KapSt", "EUR 7,50-KapSt")
+                .replace("Kapitalertragsteuer aus 10,00 S", "Kapitalertragsteuer aus 7,50 S")
+                .replace("EUR 40,00 Habenzins", "EUR 30,00 Habenzins")
+                .replace("1.279,45 H", "1.282,09 H"))
+        _job, preview, _review = self._import("renault-teilfreistellung.pdf", text)
+        interest = next(item for item in preview.items if item.movements and item.movements[0].amount.text == "40")
+        self.assertEqual({(component.kind, component.amount.text) for component in interest.components if component.category == "tax"},
+                         {("CAPITAL_GAINS_TAX", "7.5"), ("SOLIDARITY_SURCHARGE", "0.41")})
+        interest_bases = {component.amount.text for component in interest.components
+                           if component.category == "tax_detail" and component.kind == "taxable_basis" and component.amount}
+        soli_line = next(item for item in preview.items if item.original_text and "Solid.-Zuschlag aus" in item.original_text)
+        soli_bases = {component.amount.text for component in soli_line.components
+                      if component.category == "tax_detail" and component.kind == "taxable_basis" and component.amount}
+        self.assertIn("30", interest_bases, "Zins bleibt mit der Bemessungsgrundlage der KapESt verknüpft")
+        self.assertIn("7.5", soli_bases, "Soli-Bemessungsgrundlage bleibt an der Steuerzeile")
 
     def test_tax_refund_line_is_negative_tax(self, _link):
         refund = STATEMENT.replace("30.06. 30.06. Solid.-Zuschlag aus 0,55 S", "30.06. 30.06. Solid.-Zuschlag aus 0,55 H").replace(

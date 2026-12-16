@@ -626,6 +626,20 @@ class FakeService(OfflineOnlineService):
         except KeyError as error:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Eröffnungsbestand nicht gefunden") from error
 
+    def delete_opening(self, opening_id: str, expected_data_revision: int) -> int:
+        if expected_data_revision != self.data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; Rücknahme neu prüfen")
+        try:
+            before = self.openings.pop(opening_id)
+        except KeyError as error:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Eröffnungsbestand nicht gefunden") from error
+        if before.source_kind != "manual":
+            self.openings[opening_id] = before
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Report-Eröffnungen werden über die Rücknahme des Reports entfernt")
+        self.data_revision += 1
+        self._record_audit("opening", opening_id, "delete", before, None)
+        return self.data_revision
+
     def start_import(self, value: ImportStart) -> ImportJob:
         unknown = [item for item in value.document_ids if item not in self.documents]
         if unknown:
@@ -1215,6 +1229,12 @@ class FakeService(OfflineOnlineService):
 
     def list_loss_offsets(self, tax_year: int):
         return ()
+
+    def list_loss_pot_activity(self, tax_year: int):
+        return ()
+
+    def first_loss_pot_reference_year(self, through_year: int):
+        return through_year
 
     def list_annual_tax_statements(self, tax_year: int, tax_subject_id: str | None = None):
         return ()

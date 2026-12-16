@@ -14,6 +14,30 @@ def document(name):
     return PdfDocument("doc-" + name, "a" * 64, (PdfPage(1, text),), name)
 
 
+def test_itemized_tax_bases_only_use_complete_dated_sections():
+    source = PdfDocument("bank", "a" * 64, (PdfPage(1, """Aufstellung der steuerrelevanten Umsätze
+Fondsertrag in Depotposition 12345678.02
+IE0032077012 - Beispiel-Fonds
+Ref. Nr. 12345/1, Buchungsdatum 19.12.2025 EUR
+1,47Ausschüttung
+Summe Bruttoertrag 1,47
+Korrektur Veräußerungsergebnis in Depotposition 12345678.02
+IE0032077012 - Beispiel-Fonds
+Ref. Nr. 12346/1, Buchungsdatum 22.01.2025 EUR
+Sonstige Veräußerungsgewinne -0,06
+Summe Bruttoertrag -0,06
+Fondsertrag in Depotposition 12345678.02
+IE0032077012 - Beispiel-Fonds
+Ref. Nr. 12347/1, Buchungsdatum 19.12.2025 EUR
+Ausschüttung 1,47
+Summe Bruttoertrag 1,48
+"""),))
+    rows = FnzFinvestoPlugin._itemized_tax_bases(source, 2025, lambda name, excerpt, offset: excerpt)
+    assert [(row["kind"], row["reference"], row["amount"]) for row in rows] == [
+        ("DIVIDEND", "12345/1", "1.47"), ("CORRECTION", "12346/1", "-0.06"),
+    ]
+
+
 def test_turnover_detects_and_parses_dividend_reinvestment_and_buy():
     plugin = FnzFinvestoPlugin(); source = document("turnover.txt")
     detection = plugin.detect(source)[0]

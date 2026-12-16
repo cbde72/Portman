@@ -1,11 +1,12 @@
 """Nachauswertung nach Parser-Update: fehlende Steuerbeträge ergänzen; bisher abgelehnte Belege erneut einlesen."""
 from datetime import date
+import json
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 import unittest
 
-from portman_v10.application.contracts import AccountInput, DocumentUpload, ImportStart, PreviewComponent, PreviewItem
+from portman_v10.application.contracts import AccountInput, DocumentUpload, ImportStart, PreviewComponent, PreviewDate, PreviewItem
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import EventInput, PersistedEventInput, PositionInput, SQLiteStore
@@ -38,6 +39,39 @@ class ReparseSupplementTests(unittest.TestCase):
 
     def _item(self, *components):
         return PreviewItem("cand-1", "DIVIDEND", "complement", (), (), (), (), None, components=components)
+
+    def test_reparse_fills_only_missing_sale_date_and_stock_pot(self):
+        day = date(2022, 8, 4)
+        self.store.save_event(PersistedEventInput(EventInput("sale", "SELL", day), ()))
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO event_documents(event_id,document_id,page_or_entry,source_role) "
+                               "VALUES('sale','doc','sale-entry','primary')")
+
+        def statement(*pots):
+            payload = json.dumps({"statement_id": "bank-state", "bank": "ing", "tax_year": 2022,
+                                  "as_of": day.isoformat(), "source": "TAX_NOTICE_STATE", "pots": pots})
+            return PreviewItem("bank-state", "LOSS_OFFSET", "unclassified", (), (), (), (), None,
+                               references=(("loss_offset_json", payload),), document_id="doc")
+
+        def sale(value_date):
+            return PreviewItem("sale-entry", "SELL", "complement", (), (), (), (), None,
+                               dates=(PreviewDate(value_date, "value_date"),), document_id="doc")
+
+        allowance = {"pot": "EXEMPTION_REMAINING", "after": "12"}
+        stock = {"pot": "STOCK_LOSSES", "before": "0", "after": "5"}
+        self.store.enrich_document_from_reparse("imp", "doc", (statement(allowance),))
+        value_date = date(2022, 8, 8)
+        update = (sale(value_date), statement({**allowance, "after": "99"}, stock))
+        counts = self.store.enrich_document_from_reparse("imp", "doc", update)
+        self.assertEqual(counts.get("Valuta von Wertpapierabrechnungen ergänzt"), 1)
+        self.assertEqual(counts.get("Bankstand Verlustverrechnung nachgetragen"), 1)
+        state, = self.store.list_loss_offsets(2022)
+        self.assertEqual({pot.pot: pot.after.text for pot in state.pots}, {"EXEMPTION_REMAINING": "12", "STOCK_LOSSES": "5"})
+        self.assertFalse(self.store.enrich_document_from_reparse("imp", "doc", update))
+        counts = self.store.enrich_document_from_reparse("imp", "doc", (sale(date(2022, 8, 9)),))
+        self.assertEqual(counts.get("abweichende bekannte Valuta (unverändert)"), 1)
+        with self.store.transaction() as connection:
+            self.assertEqual(connection.execute("SELECT value_date FROM events WHERE event_id='sale'").fetchone()[0], "2022-08-08")
 
     def _taxes(self):
         connection = self.store.connect()

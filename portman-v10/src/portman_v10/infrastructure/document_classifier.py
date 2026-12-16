@@ -1,5 +1,6 @@
 """PDF-Inhaltszuordnung über den vorhandenen Parser, ohne eigene Bankparser."""
 from datetime import date, datetime
+from pathlib import Path
 import json
 import re
 
@@ -178,6 +179,14 @@ class PdfDocumentClassifier:
             raise RuntimeError("Das Paket portman-parsers und seine PDF-Abhängigkeiten fehlen in der V10-Umgebung.") from failure
         self.registry = default_registry()
         self.extract_pdf = extract_pdf
+
+    def read_text(self, path: Path) -> str:
+        from portman_parsers.extraction import PdfExtractionError
+
+        try:
+            return self.extract_pdf(path).text
+        except PdfExtractionError as failure:
+            raise ValueError("PDF konnte nicht gelesen werden.") from failure
 
     def classify_many(self, paths, cancel=None):
         """Begrenzte Prozessparallelität: PDFium-Zustand bleibt je Prozess getrennt."""

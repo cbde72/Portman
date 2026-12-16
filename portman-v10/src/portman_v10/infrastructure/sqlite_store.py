@@ -2183,6 +2183,12 @@ class SQLiteStore:
             # Parserauftrag 4.55: Verlustverrechnung bzw. Jahresstand laut Bank atomar mit der Übernahme speichern.
             from portman_v10.infrastructure.loss_offsets import record_loss_offsets
             record_loss_offsets(connection, command.import_id, preview.items)
+            from portman_v10.infrastructure.loss_pot_activity import record_itemized_tax_bases
+            _, tax_events = record_itemized_tax_bases(connection, command.import_id, preview.items, now)
+            for event_id in sorted(tax_events):
+                connection.execute("UPDATE events SET revision=revision+1 WHERE event_id=?", (event_id,))
+                connection.execute("INSERT INTO change_feed(data_revision,entity_type,entity_id,source_import_id) VALUES(?, 'transaction', ?, ?)",
+                                   (revision, event_id, command.import_id))
             # Baader B6: Jahressummen laut Bank (Erträgnisaufstellung) atomar mit der Übernahme speichern.
             from portman_v10.infrastructure.annual_tax import record_annual_tax_statements
             record_annual_tax_statements(connection, command.import_id, preview.items)
@@ -2595,6 +2601,45 @@ class SQLiteStore:
                 touched.add(event_id)
                 assets.add((rows[0]["account_id"], f"INSTRUMENT:{rows[0]['instrument_id']}", None, rows[0]["instrument_id"]))
 
+    @staticmethod
+    def _reparse_add_trade_value_date(connection, import_id, document_id, item, now, bump, touched) -> None:
+        """Nur belegte Valuta eindeutig zugeordneter Wertpapierabrechnungen ergänzen."""
+        if item.kind not in {"BUY", "SELL", "REDEMPTION"}:
+            return
+        dates = {entry.value for entry in item.dates if entry.meaning == "value_date" and entry.value is not None}
+        dates.update(movement.value_date for movement in item.movements
+                     if movement.movement_type == "cash" and movement.value_date is not None)
+        if len(dates) != 1:
+            return
+        value_date = next(iter(dates))
+        value = value_date.isoformat()
+        references = dict(item.references)
+        reference = references.get("bank_reference") if references.get("bank_reference_status") == "RECOGNIZED" else None
+        rows = connection.execute(
+            "SELECT DISTINCT e.event_id,e.value_date FROM event_documents ed JOIN events e ON e.event_id=ed.event_id "
+            "WHERE ed.document_id=? AND e.kind=? AND (ed.page_or_entry=? OR e.bank_reference=?)",
+            (document_id, item.kind, item.candidate_id, reference),
+        ).fetchall()
+        if len(rows) != 1:
+            return
+        event_id, previous = rows[0]
+        if previous is not None:
+            if previous != value:
+                bump("abweichende bekannte Valuta (unverändert)")
+            return
+        sources = tuple(dict.fromkeys(
+            evidence_id for movement in item.movements if movement.value_date == value_date
+            for evidence_id in movement.value_date_evidence_ids
+        ))
+        connection.execute("UPDATE events SET value_date=? WHERE event_id=?", (value, event_id))
+        connection.execute(
+            "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,"
+            "field_name,action,value_text,created_at,source_evidence_ids_json) VALUES(?,?,?,?,'import','event','value_date','set',?,?,?)",
+            (uuid4().hex, import_id, event_id, document_id, value, now, json.dumps(sources)),
+        )
+        bump("Valuta von Wertpapierabrechnungen ergänzt")
+        touched.add(event_id)
+
     def enrich_document_from_reparse(self, import_id: str, document_id: str, items) -> dict:
         """Ergänzt aus einem neu geparsten Beleg nur, was bisher unbekannt war; Herkunft = ursprünglicher Import.
 
@@ -2620,6 +2665,7 @@ class SQLiteStore:
                 self._reparse_add_printed_settlement(connection, import_id, document_id, item, now, bump, touched)
                 self._reparse_add_printed_price(connection, import_id, document_id, item, now, bump, touched)
                 self._reparse_add_depot_booking_date(connection, document_id, item, bump, touched, booked_assets)
+                self._reparse_add_trade_value_date(connection, import_id, document_id, item, now, bump, touched)
                 # 4.46: Vorabpauschale, die beim ursprünglichen Import noch nicht als Steuerinformation gespeichert wurde
                 # (z. B. ING vor Parser 0.25.0), mit der Herkunft dieses Imports nachtragen.
                 if (self._is_advance_tax_notice(item) and self._advance_tax_notice_ready(item)
@@ -2791,12 +2837,16 @@ class SQLiteStore:
             # comdirect C1 (11.12.2026): ebenso Verlustverrechnungen/Jahresstände laut Bank (z. B. Steuerübersicht im
             # Finanzreport), die ein neuerer Parser in einem bereits übernommenen Beleg findet; idempotent.
             from portman_v10.infrastructure.loss_offsets import record_loss_offsets
-            offsets_before = connection.execute("SELECT count(*) FROM loss_offset_statements").fetchone()[0]
-            record_loss_offsets(connection, import_id, tuple(items))
-            added_offsets = connection.execute("SELECT count(*) FROM loss_offset_statements").fetchone()[0] - offsets_before
+            added_offsets = record_loss_offsets(connection, import_id, tuple(items), enrich=True)
             if added_offsets:
                 bump("Bankstand Verlustverrechnung nachgetragen", added_offsets)
                 added_wkns += added_offsets
+            from portman_v10.infrastructure.loss_pot_activity import record_itemized_tax_bases
+            itemized_count, tax_events = record_itemized_tax_bases(connection, import_id, items, now)
+            if itemized_count:
+                bump("Steuerbasen aus Einzelaufstellung ergänzt", itemized_count)
+                added_wkns += itemized_count
+                touched.update(tax_events)
             report_prices = self._reparse_fill_report_price(connection, document_id, items)
             if report_prices:
                 bump("Kurs im Depotstand nachgetragen", report_prices)
@@ -11775,14 +11825,30 @@ class SQLiteStore:
                 summary = self.get_tax_summary(subject.tax_subject_id, year + 1)
                 available = summary.available if summary.order is not None else None
                 if summary.order is None:
-                    reasons.append(f"Freistellungsauftrag {year + 1} nicht erfasst")
+                    # Aufträge gelten weiter, bis ein neuerer Betrag erfasst wird. Für eine Prognose im Folgejahr
+                    # daher den zuletzt erfassten, am Zufluss gültigen Auftrag fortschreiben.
+                    order_connection = self.connect()
+                    try:
+                        carried = order_connection.execute(
+                            "SELECT tax_year,valid_from,valid_to,amount_decimal FROM exemption_orders "
+                            "WHERE tax_subject_id=? AND tax_year<? AND valid_from<=? AND (valid_to IS NULL OR valid_to>=?) "
+                            "ORDER BY tax_year DESC,revision DESC LIMIT 1",
+                            (subject.tax_subject_id, year + 1, date(year + 1, 1, 1).isoformat(),
+                             date(year + 1, 1, 1).isoformat())).fetchone()
+                    finally:
+                        order_connection.close()
+                    if carried is not None:
+                        available = ExactValue(carried["amount_decimal"])
+                        reasons.append(f"Freistellungsauftrag {carried['tax_year']} mangels neuerer Angabe für {year + 1} fortgeschrieben")
+                    else:
+                        reasons.append(f"Freistellungsauftrag {year + 1} nicht erfasst")
                 elif available is None and not summary.consumptions:
                     # Vor dem Zufluss (erster Werktag des Folgejahres) ist der Auftrag des Zuflussjahres meist unberührt.
                     available = summary.order.amount
                     reasons.append(f"Freistellungsauftrag {year + 1} ohne belegten Verbrauch – voller Auftrag angesetzt")
                 elif available is None:
                     reasons.append(f"Verfügbarer Freistellungsauftrag {year + 1} unbekannt")
-            upper_tax = estimated_tax = estimated_capital_gains_tax = estimated_solidarity_surcharge = None
+            upper_tax = estimated_tax = estimated_capital_gains_tax = estimated_solidarity_surcharge = exemption_after_estimate = None
             if subject is not None and not subject.no_church_tax:
                 reasons.append("Kirchensteuerpflicht: Satz nicht erfasst, erwartete Steuer unbekannt")
             elif available is not None:
@@ -11790,6 +11856,8 @@ class SQLiteStore:
                 upper_tax = expected_tax_without_church_tax(upper_taxable, exemption) if upper_taxable is not None else None
                 estimated_tax = expected_tax_without_church_tax(estimated_taxable, exemption) if estimated_taxable is not None else None
                 if estimated_taxable is not None:
+                    remaining_exemption = exemption - estimated_taxable
+                    exemption_after_estimate = remaining_exemption if RationalAmount(0) < remaining_exemption else RationalAmount(0)
                     taxable_after_exemption = estimated_taxable - exemption
                     if RationalAmount(0) < taxable_after_exemption:
                         estimated_capital_gains_tax = taxable_after_exemption * RationalAmount(1, 4)
@@ -11803,7 +11871,7 @@ class SQLiteStore:
             subjects.append(AdvanceTaxForecastSubject(
                 subject_id, subject.bank_owner_context if subject else "ohne eindeutigen Steuerbezug", tuple(depot_ids),
                 upper_taxable, estimated_taxable, available, upper_tax, estimated_tax, estimated_capital_gains_tax,
-                estimated_solidarity_surcharge, cash_accounts, tuple(reasons)))
+                estimated_solidarity_surcharge, exemption_after_estimate, cash_accounts, tuple(reasons)))
         return AdvanceTaxForecast(year, year + 1, as_of, tuple(lines), tuple(subjects), revision)
 
     def recalculate_advance_tax(self, tax_year: int):
@@ -12770,6 +12838,41 @@ class SQLiteStore:
             return OpeningBalance(row["opening_id"], row["event_id"], row["position_id"], row["lot_id"], row["account_id"], date.fromisoformat(row["effective_date"]), ExactValue(row["amount_decimal"]) if row["amount_decimal"] is not None else None, ExactValue(row["quantity_decimal"]) if row["quantity_decimal"] is not None else None, row["currency"], row["instrument_id"], row["cost_basis_status"], date.fromisoformat(row["acquired_on"]) if row["acquired_on"] else None, ExactValue(row["original_cost_decimal"]) if row["original_cost_decimal"] is not None else None, row["cost_currency"], row["note"], row["source_kind"], row["history_scope"])
         finally:
             connection.close()
+
+    def delete_opening(self, opening_id: str, expected_data_revision: int) -> int:
+        """Nimmt einen manuellen Eröffnungsbestand revisionssicher zurück; Report-Eröffnungen folgen dem Import."""
+        with self.transaction() as connection:
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            if revision != expected_data_revision:
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; Rücknahme neu prüfen")
+            row = connection.execute(
+                "SELECT o.*,p.account_id,p.currency,p.instrument_id,p.amount_decimal,p.quantity_decimal,"
+                "l.acquired_on,l.original_cost_decimal,l.cost_currency "
+                "FROM opening_entries o JOIN positions p ON p.position_id=o.position_id "
+                "LEFT JOIN acquisition_lots l ON l.lot_id=o.lot_id WHERE o.opening_id=?",
+                (opening_id,)).fetchone()
+            if row is None:
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Eröffnungsbestand nicht gefunden")
+            if row["source_kind"] != "manual":
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Report-Eröffnungen werden über die Rücknahme des Reports entfernt")
+            if row["lot_id"] and any(connection.execute(sql, (row["lot_id"],)).fetchone() for sql in (
+                "SELECT 1 FROM lot_allocations WHERE lot_id=? LIMIT 1",
+                "SELECT 1 FROM sale_lot_allocations WHERE lot_id=? LIMIT 1",
+                "SELECT 1 FROM corporate_action_lot_sources WHERE lot_id=? LIMIT 1")):
+                raise ApplicationError(ErrorCode.DEPENDENCY_CONFLICT, "Eröffnungsbestand wird bereits in einer FIFO- oder Kapitalmaßnahme verwendet")
+            before = {key: row[key] for key in ("account_id", "effective_date", "currency", "amount_decimal", "instrument_id", "quantity_decimal", "acquired_on", "original_cost_decimal", "cost_currency", "note", "source_kind", "history_scope")}
+            connection.execute("DELETE FROM opening_entries WHERE opening_id=?", (opening_id,))
+            if row["lot_id"]:
+                connection.execute("DELETE FROM acquisition_lots WHERE lot_id=?", (row["lot_id"],))
+            connection.execute("DELETE FROM event_documents WHERE event_id=?", (row["event_id"],))
+            connection.execute("DELETE FROM event_components WHERE event_id=?", (row["event_id"],))
+            connection.execute("DELETE FROM positions WHERE event_id=?", (row["event_id"],))
+            connection.execute("DELETE FROM events WHERE event_id=?", (row["event_id"],))
+            new_revision = self._bump_metadata_revision(connection, refresh_index_revision=False)
+            asset_key = f"CURRENCY:{row['currency']}" if row["currency"] else f"INSTRUMENT:{row['instrument_id']}"
+            self._refresh_balance_index_assets(connection, ((row["account_id"], asset_key, row["currency"], row["instrument_id"]),), new_revision)
+            self._record_manual_change(connection, new_revision, "opening", opening_id, "delete", before, None)
+            return new_revision
 
     def save_event(self, record: PersistedEventInput) -> None:
         event = record.event

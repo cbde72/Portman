@@ -1,0 +1,178 @@
+from datetime import date
+from types import SimpleNamespace
+import unittest
+
+from portman_v10.application.contracts import Account, Instrument, LossOffsetPotRecord, LossPotActivity, TaxSubject
+from portman_v10.application.loss_pot_reconciliation import review_loss_pot_history, review_loss_pots
+from portman_v10.domain.rational import RationalAmount
+from portman_v10.domain.values import ExactValue
+
+
+class LossPotReviewTests(unittest.TestCase):
+    def test_orders_signed_bank_chain_and_compares_only_end_of_day(self):
+        account = Account("a", "Depot", "position", "depot", "comdirect", None, None, True, 1)
+        day = date(2025, 1, 2)
+
+        def proof(day, document, before, after):
+            return SimpleNamespace(account_id="a", depot_account_id=None, as_of=day, currency="EUR", document_id=document,
+                                   bank="comdirect", source="TAX_NOTICE_STATE",
+                                   pots=(LossOffsetPotRecord("OTHER_BALANCE", ExactValue(before), ExactValue(after)),))
+
+        prior = proof(date(2024, 12, 30), "prior", "0", "0")
+        statements = (proof(day, "second", "10", "15"), proof(day, "first", "0", "10"))
+        activity = (LossPotActivity(day, "DIVIDEND", ("a",), (), ("first",), ExactValue("10")),
+                    LossPotActivity(day, "DIVIDEND", ("a",), (), ("second",), ExactValue("5")))
+        inputs = (2025, (account,), (), (), (), statements, date(2025, 12, 31))
+        row = review_loss_pots(*inputs, activity=activity, previous_records=(prior,), previous_activity=())[1]
+        self.assertEqual(row.opening_date, date(2024, 12, 30))
+        first, second = row.comparisons
+        self.assertEqual((first.document_id, first.evidence_status, first.calculated), ("first", "Bankfolge belegt", None))
+        self.assertEqual((second.document_id, second.difference), ("second", RationalAmount(0)))
+        stale = LossPotActivity(date(2024, 12, 31), "DIVIDEND", ("a",), (), (), None)
+        row = review_loss_pots(*inputs, activity=activity, previous_records=(prior,), previous_activity=(stale,))[1]
+        self.assertIsNone(row.opening_date)
+        self.assertIsNone(row.comparisons[-1].difference)
+
+    def test_computed_year_end_is_carried_without_using_current_bank_reference_as_input(self):
+        account = Account("a", "Depot", "position", "depot", "Bank", None, None, True, 1)
+        stock = Instrument("s", "Aktie", "stock")
+        first = date(2024, 6, 1)
+        second = date(2025, 6, 1)
+
+        def proof(day, doc, before, after):
+            return SimpleNamespace(account_id=None, depot_account_id="a", as_of=day, currency="EUR", document_id=doc, bank="bank", source="TAX_NOTICE_STATE",
+                                   pots=(LossOffsetPotRecord("STOCK_LOSSES", ExactValue(before), ExactValue(after)),))
+
+        activity = {
+            2024: (LossPotActivity(first, "SELL", ("a",), ("s",), ("first",), ExactValue("-20")),),
+            2025: (LossPotActivity(second, "SELL", ("a",), ("s",), ("second",), ExactValue("6")),),
+        }
+        records = {2024: (proof(first, "first", "0", "23"),)}
+        rows = review_loss_pot_history(2025, 2024, (account,), (stock,), (), (),
+                                       (proof(second, "second", "23", "17"),), date(2026, 12, 15),
+                                       lambda year: records.get(year, ()), lambda year: activity.get(year, ()))
+        self.assertEqual(rows[0].current, RationalAmount(14))
+        self.assertEqual(rows[0].difference, RationalAmount(-3))
+
+    def test_rolls_both_pots_from_prior_year_and_matches_reference_date(self):
+        account = Account("a", "Depot", "position", "depot", "Bank", None, None, True, 1)
+        stock = Instrument("s", "Aktie", "stock")
+        fund = Instrument("f", "Fonds", "fund")
+
+        def movement(day, instrument, value, kind="SELL", doc=""):
+            return LossPotActivity(date(2025, 5, day), kind, ("a",), (instrument,) if instrument else (),
+                                   (doc,) if doc else (), ExactValue(value) if value is not None else None)
+
+        def reference(day, stock_loss, other_loss, doc):
+            return SimpleNamespace(account_id=None, depot_account_id="a", as_of=day, currency="EUR", document_id=doc, bank="bank", source="TAX_NOTICE_STATE",
+                                   pots=(LossOffsetPotRecord("STOCK_LOSSES", None, ExactValue(stock_loss)),
+                                         LossOffsetPotRecord("OTHER_LOSSES", None, ExactValue(other_loss))))
+
+        opening = reference(date(2024, 12, 31), "20", "100", "opening")
+        bank = reference(date(2025, 5, 2), "0", "66", "bank")
+        activity = (movement(1, "s", "50"), movement(2, None, "5", "INTEREST"),
+                    movement(3, "s", "-40"), movement(4, "f", "-10"))
+        rows = {row.pot: row for row in review_loss_pots(
+            2025, (account,), (stock, fund), (), (), (bank,), date(2026, 12, 15),
+            activity=activity, previous_records=(opening,))}
+        self.assertEqual(rows["STOCK_LOSSES"].current, RationalAmount(10))
+        general = rows["OTHER_LOSSES"]
+        self.assertEqual(general.current, RationalAmount(105), "Späterer Aktienverlust stellt den allgemeinen Topf wieder her")
+        self.assertEqual(general.calculated_at_reference, RationalAmount(65))
+        self.assertEqual(general.difference, RationalAmount(-1))
+        self.assertEqual(general.opening_date, date(2024, 12, 31))
+
+    def test_uses_before_value_of_first_proven_sale_and_keeps_unknown_subsequent_basis(self):
+        account = Account("a", "Depot", "position", "depot", "Bank", None, None, True, 1)
+        stock = Instrument("s", "Aktie", "stock")
+        first = date(2025, 10, 31)
+        bank = SimpleNamespace(account_id=None, depot_account_id="a", as_of=first, currency="EUR", document_id="proof", bank="bank", source="TAX_NOTICE_STATE",
+                               pots=(LossOffsetPotRecord("STOCK_LOSSES", ExactValue("0"), ExactValue("61")),))
+        entries = (
+            LossPotActivity(first, "SELL", ("a",), ("s",), ("proof",), ExactValue("-60.54")),
+            LossPotActivity(date(2025, 12, 1), "SELL", ("a",), ("s",), (), None),
+        )
+        row = review_loss_pots(2025, (account,), (stock,), (), (), (bank,), date(2026, 12, 15), activity=entries)[0]
+        self.assertIsNone(row.current)
+        self.assertEqual(row.calculated_at_reference, RationalAmount.from_decimal("60.54"))
+        self.assertEqual(row.difference, RationalAmount.from_decimal("-0.46"))
+        self.assertIn("Steuerbasis", row.reason)
+
+    def test_fifo_sales_and_bank_reference_are_separate_and_scoped(self):
+        accounts = (
+            Account("a", "Depot A", "position", "depot", "Bank", None, None, True, 1),
+            Account("b", "Depot B", "position", "depot", "Bank", None, None, True, 1),
+            Account("c", "Depot C", "position", "depot", "Andere Bank", None, None, True, 1),
+        )
+        subjects = (TaxSubject("owner-a", "Bank A", "A", ("a",), 1), TaxSubject("owner-b", "Bank B", "B", ("b",), 1))
+        instruments = (Instrument("stock", "Aktie", "stock"), Instrument("fund", "Fonds", "fund"))
+
+        def sale(account, instrument, day, result):
+            return SimpleNamespace(account_id=account, instrument_id=instrument, sale_date=date(2025, 5, day), currency="EUR",
+                                   status="unknown" if result is None else "known",
+                                   result=None if result is None else RationalAmount(result))
+
+        sales = (sale("a", "stock", 1, -60), sale("a", "stock", 2, 10), sale("a", "stock", 4, 100),
+                 sale("a", "fund", 1, -7), sale("b", "stock", 2, None))
+        reference = SimpleNamespace(account_id=None, depot_account_id="a", as_of=date(2025, 5, 3), currency="EUR", document_id="proof",
+                                    bank="bank", source="TAX_NOTICE_STATE",
+                                    pots=(LossOffsetPotRecord("STOCK_LOSSES", None, ExactValue("70")),))
+        unassigned = SimpleNamespace(account_id=None, depot_account_id=None, as_of=date(2025, 12, 31), currency="EUR", document_id="unassigned", bank="bank",
+                                     pots=(LossOffsetPotRecord("STOCK_LOSSES", None, ExactValue("999")),))
+        rows = {(row.owner, row.pot): row for row in review_loss_pots(
+            2025, accounts, instruments, subjects, sales, (reference, unassigned), date(2026, 12, 15))}
+        own = rows["A", "STOCK_LOSSES"]
+        self.assertEqual((own.gains, own.losses, own.sale_loss_surplus), tuple(map(RationalAmount, (10, 60, 50))))
+        self.assertEqual((own.bank_balance, own.document_id), (ExactValue("70"), "proof"))
+        self.assertEqual(rows["A", "OTHER_LOSSES"].sale_loss_surplus, RationalAmount(7))
+        other_owner = rows["B", "STOCK_LOSSES"]
+        self.assertEqual(other_owner.open_sales, 1)
+        self.assertIsNone(other_owner.sale_loss_surplus)
+        self.assertIsNone(other_owner.bank_balance)
+        self.assertIsNone(rows["Depot C", "STOCK_LOSSES"].sale_loss_surplus)
+
+    def test_timing_adjustment_requires_a_proven_full_offset_in_same_tax_subject(self):
+        depot = Account("a", "Depot", "position", "depot", "Bank", None, None, True, 1)
+        cash = Account("b", "Verrechnung", "cash", "settlement", "Bank", "EUR", None, True, 1)
+        subject = TaxSubject("owner", "Bank", "A", ("a", "b"), 1)
+        opening_day, sale_day, adjustment_day = date(2024, 12, 31), date(2025, 10, 30), date(2025, 11, 3)
+
+        def proof(day, document, before, after, *, pot, bank="bank", source="TAX_NOTICE_STATE", account="a"):
+            return SimpleNamespace(account_id=account, depot_account_id=None, as_of=day, currency="EUR", document_id=document,
+                                   bank=bank, source=source,
+                                   pots=(LossOffsetPotRecord(pot, ExactValue(before), ExactValue(after)),))
+
+        for pot, asset, source in (
+            ("STOCK_LOSSES", "stock", "TAX_ADJUSTMENT"), ("OTHER_LOSSES", "fund", "LOSS_OFFSET"),
+        ):
+            instrument = Instrument("security", "Titel", asset)
+            activities = (
+                LossPotActivity(date(2025, 10, 28), "SELL", ("a",), ("security",), (), ExactValue("100")),
+                LossPotActivity(sale_day, "SELL", ("a",), ("security",), ("trade",), ExactValue("-20")),
+            )
+            opening = proof(opening_day, "opening", "0", "0", pot=pot)
+            sale = proof(sale_day, "trade", "0", "20", pot=pot)
+
+            def comparisons(adjustment, subjects=(subject,), activity=activities):
+                rows = review_loss_pots(2025, (depot, cash), (instrument,), subjects, (), (sale, adjustment), date(2025, 12, 31),
+                                        activity=activity, previous_records=(opening,))
+                return next(row.comparisons for row in rows if row.pot == pot and any(point.document_id == "trade" for point in row.comparisons))
+
+            adjustment = proof(adjustment_day, "adjustment", "20", "0", pot=pot, source=source, account="b")
+            original, matched = comparisons(adjustment)
+            self.assertEqual(original.difference, RationalAmount(-20))
+            self.assertEqual(original.timing_adjustment.day, adjustment_day)
+            self.assertEqual(original.timing_adjustment.document_id, "adjustment")
+            self.assertEqual(matched.difference, RationalAmount(0))
+
+            for other in (
+                proof(adjustment_day, "wrong-before", "19", "0", pot=pot, source=source, account="b"),
+                proof(adjustment_day, "wrong-bank", "20", "0", pot=pot, source=source, account="b", bank="another-bank"),
+                proof(adjustment_day, "ordinary-reference", "20", "0", pot=pot, account="b"),
+                proof(adjustment_day, None, "20", "0", pot=pot, source=source, account="b"),
+                proof(adjustment_day, "partial", "20", "1", pot=pot, source=source, account="b"),
+            ):
+                self.assertIsNone(comparisons(other)[0].timing_adjustment)
+            self.assertIsNone(comparisons(adjustment, subjects=())[0].timing_adjustment)
+            intervening = LossPotActivity(date(2025, 10, 31), "SELL", ("a",), ("security",), (), ExactValue("1"))
+            self.assertIsNone(comparisons(adjustment, activity=(*activities, intervening))[0].timing_adjustment)

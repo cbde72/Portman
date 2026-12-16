@@ -48,7 +48,7 @@ def statement_payload(statement, account_id: str | None, depot_account_id: str |
     }, sort_keys=True, ensure_ascii=False)
 
 
-def record_loss_offsets(connection, import_id: str, items) -> int:
+def record_loss_offsets(connection, import_id: str, items, *, enrich: bool = False) -> int:
     """Speichert die Verlustverrechnungen übernommener Informationskandidaten (in der Übernahmetransaktion)."""
     now = datetime.now().astimezone().isoformat()
     count = 0
@@ -59,7 +59,7 @@ def record_loss_offsets(connection, import_id: str, items) -> int:
         data = json.loads(payload)
         accounts = {row[0] for row in connection.execute(
             "SELECT account_id FROM accounts WHERE account_id IN (?,?)", (data.get("account_id"), data.get("depot_account_id")))}
-        connection.execute(
+        inserted = connection.execute(
             "INSERT OR IGNORE INTO loss_offset_statements(record_id,import_id,document_id,statement_id,bank,source,tax_year,as_of,"
             "value_date,reference,account_id,depot_account_id,account_reference,refund_total_decimal,currency,pots_json,taxes_json,"
             "evidence_ids_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -70,8 +70,39 @@ def record_loss_offsets(connection, import_id: str, items) -> int:
              _canonical(data.get("refund_total")), data.get("currency") or "EUR",
              json.dumps(data.get("pots", []), sort_keys=True), json.dumps(data.get("taxes", []), sort_keys=True),
              json.dumps(data.get("evidence_ids", [])), now))
-        count += 1
+        count += inserted.rowcount
+        if enrich and not inserted.rowcount:
+            row = connection.execute(
+                "SELECT record_id,pots_json,value_date,evidence_ids_json FROM loss_offset_statements "
+                "WHERE import_id=? AND document_id=? AND statement_id=? AND bank=? AND source=? AND tax_year=? AND as_of=? AND currency=?",
+                (import_id, item.document_id, data["statement_id"], data["bank"], data["source"],
+                 int(data["tax_year"]), data["as_of"], data.get("currency") or "EUR"),
+            ).fetchone()
+            if row is not None and _enrich_loss_offset(connection, row, data):
+                count += 1
     return count
+
+
+def _enrich_loss_offset(connection, row, data) -> bool:
+    """Bewahrt bekannte Referenzwerte und ergänzt nur fehlende Felder desselben Bankstands."""
+    pots = {pot["pot"]: pot for pot in json.loads(row["pots_json"])}
+    original = json.dumps(list(pots.values()), sort_keys=True)
+    for incoming in data.get("pots", ()):
+        pot = pots.setdefault(incoming["pot"], {"pot": incoming["pot"], "before": None, "after": None})
+        if any(pot.get(field) is not None and incoming.get(field) is not None
+               and _canonical(pot[field]) != _canonical(incoming[field]) for field in ("before", "after")):
+            continue
+        for field in ("before", "after"):
+            if pot.get(field) is None:
+                pot[field] = incoming.get(field)
+    updated = json.dumps(list(pots.values()), sort_keys=True)
+    value_date = row["value_date"] or data.get("value_date")
+    if updated == original and value_date == row["value_date"]:
+        return False
+    sources = tuple(dict.fromkeys((*json.loads(row["evidence_ids_json"]), *data.get("evidence_ids", ()))))
+    connection.execute("UPDATE loss_offset_statements SET pots_json=?,value_date=?,evidence_ids_json=? WHERE record_id=?",
+                       (updated, value_date, json.dumps(sources), row["record_id"]))
+    return True
 
 
 def _canonical(value: str | None) -> str | None:

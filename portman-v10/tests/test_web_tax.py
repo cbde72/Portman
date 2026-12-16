@@ -7,6 +7,8 @@ import unittest
 from unittest.mock import patch
 
 from portman_v10.application.contracts import AccountInput, ExemptionOrder, TaxConsumption, TaxSummary
+from portman_v10.application.loss_pot_reconciliation import LossPotComparison, LossPotReview, LossPotTimingAdjustment
+from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
@@ -45,6 +47,20 @@ class WebTaxTests(unittest.TestCase):
                                        "account_ids": [self.giro.account_id, self.depot.account_id]})
         self.assertEqual(response.status_code, 303)
         return self.workflow.list_tax_subjects().items[0]
+
+    def test_loss_pot_timing_difference_links_adjustment_document(self):
+        gap_day, adjustment_day = date(2025, 10, 30), date(2025, 11, 3)
+        zero = RationalAmount(0)
+        adjustment = LossPotTimingAdjustment(adjustment_day, "adjustment", "TAX_ADJUSTMENT")
+        gap = LossPotComparison(gap_day, ExactValue("20"), zero, RationalAmount(-20), "sale", "", adjustment)
+        settled = LossPotComparison(adjustment_day, ExactValue("0"), zero, zero, "adjustment", "")
+        row = LossPotReview("Bank", "Test", "STOCK_LOSSES", adjustment_day, zero, zero, 0, 0,
+                            ExactValue("0"), "adjustment", current=zero, calculated_at_reference=zero, difference=zero,
+                            current_date=date(2025, 12, 31), comparisons=(gap, settled))
+        with patch("portman_v10.application.loss_pot_reconciliation.review_loss_pot_history", return_value=(row,)):
+            html = self._get("/tax?year=2025")
+        self.assertIn("<strong>Zeitversatz</strong> (-20.00 EUR)", html)
+        self.assertIn('href="/documents/adjustment">Steuerausgleich vom 03.11.2025</a>', html)
 
     def test_create_subject_and_order_then_change_with_revision(self):
         html = self._get("/tax")

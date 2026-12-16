@@ -9,7 +9,7 @@ import json
 import re
 from typing import Any
 
-from portman_parsers.api import API_VERSION, SCHEMA_VERSION, CashMovementType, MissingValue
+from portman_parsers.api import API_VERSION, SCHEMA_VERSION, CashMovementType, MissingValue, TaxComponent, TaxEvent
 from portman_parsers.extraction import CsvExtractionError, DamagedPdfError, PasswordProtectedPdfError, extract_csv, extract_pdf
 from portman_parsers.registry import AmbiguousDetectionError, default_registry
 from portman_parsers.validation import validate_parsed_document
@@ -579,6 +579,12 @@ class PortmanParserAdapter:
             result, fnz_reinvestment_trades = self._fnz_v10_events(result, issues)
         elif deka_report:
             result, deka_reinvestments = self._deka_v10_events(result)
+        elif handler_key == ("renault.kontoauszug", "kontoauszug"):
+            result = self._renault_statement_cash_events(result)
+        elif handler_key == ("user.bank-of-scotland-kontoauszug", "kontoauszug"):
+            result = self._bank_of_scotland_statement_cash_events(result)
+        elif handler_key == ("miles-and-more.kreditkarte", "umsatzabrechnung"):
+            result = self._miles_and_more_statement_cash_events(result)
         elif handler_key in V10_STATEMENT_AS_CASH_HANDLERS:
             result = self._statement_cash_events(result, keep_tax_lines=handler_key in V10_STATEMENT_TAX_LINE_HANDLERS,
                                                  purpose_only=handler_key in V10_CARD_STATEMENT_HANDLERS)
@@ -1355,6 +1361,13 @@ class PortmanParserAdapter:
         depot_account_id = unique("depot_number", statement.depot_number)
         evidence_ids = tuple(dict.fromkeys((*statement.evidence_ids, *(value for state in statement.pots for value in state.evidence_ids),
                                             *(value for tax in statement.taxes for value in tax.evidence_ids))))
+        references = [(LOSS_OFFSET_REFERENCE, statement_payload(statement, account_id, depot_account_id))]
+        if result.plugin_id == "fnz.finvesto" and depot_account_id and (raw := result.attributes.get("itemized_tax_bases")):
+            from portman_v10.infrastructure.loss_pot_activity import ITEMIZED_TAX_BASES
+
+            rows = json.loads(raw)
+            references.append((ITEMIZED_TAX_BASES, json.dumps({"depot": depot_account_id, "rows": rows})))
+            evidence_ids = tuple(dict.fromkeys((*evidence_ids, *(key for row in rows for key in row["evidence_ids"]))))
         labels = {"LOSS_OFFSET": "Verlustverrechnung", "TAX_ADJUSTMENT": "Steuerausgleichsrechnung",
                   "TAX_NOTICE_STATE": "Jahresstand laut Steuermitteilung"}
         return PreviewItem(
@@ -1364,7 +1377,7 @@ class PortmanParserAdapter:
             document_id=document_id, document_name=name, document_type=detection.document_type,
             plugin_id=result.plugin_id, plugin_version=result.plugin_version, handler_id=result.handler_id,
             parser_schema_version=result.schema_version, suggested_kind="information",
-            references=((LOSS_OFFSET_REFERENCE, statement_payload(statement, account_id, depot_account_id)),),
+            references=tuple(references),
             source_evidence=tuple(PreviewEvidence(item.evidence_id, item.page_number, item.field, item.excerpt, item.source_ref)
                                   for evidence_id in evidence_ids if (item := evidence_by_id.get(evidence_id)) is not None),
             review_status="information", parser_package_version=self.package_version, parser_api_version=self.api_version,
@@ -1501,6 +1514,236 @@ class PortmanParserAdapter:
             else:
                 events.append(booking)
         return replace(result, events=tuple(events))
+
+    @classmethod
+    def _renault_statement_cash_events(cls, result):
+        """Renault: Steuerbuchungen mit belegter Bemessungsgrundlage dem passenden Zins zuordnen.
+
+        Die Steuer bleibt als Steuerdetail am Ertrag; die separate Steuerzeile bleibt als reine Geldbewegung erhalten.
+        Zuordnung nur bei gleichem Konto/Tag und eindeutiger belegter Bemessungsgrundlage. Ein niedrigerer
+        KapESt-Betrag kann durch einen Freistellungsauftrag entstehen; dann muss genau ein Habenzins die Grundlage
+        abdecken. Soli/KiSt werden über den belegten KapESt-Betrag zugeordnet."""
+        parsed = cls._statement_cash_events(result, keep_tax_lines=True)
+        events = list(parsed.events)
+        interests = [event for event in events if event.kind == "CASH_BOOKING" and len(event.cash_movements) == 1
+                     and event.cash_movements[0].movement_type == CashMovementType.INTEREST_CREDIT
+                     and event.cash_movements[0].amount > 0]
+        assigned: dict[str, list] = {}
+        consumed: set[str] = set()
+
+        def tax_amount(tax):
+            return sum((component.amount for component in tax.components if component.currency == "EUR"), Decimal(0))
+
+        capital_by_interest: dict[str, list] = {}
+        for event in events:
+            if len(event.cash_movements) != 1:
+                continue
+            tax_movement = event.cash_movements[0]
+            if tax_movement.movement_type != CashMovementType.TAX_DEBIT:
+                continue
+            for tax in event.tax_events:
+                if tax.kind != "CAPITAL_GAINS_TAX" or tax.taxable_basis is None or tax.taxable_basis <= 0:
+                    continue
+                possible = [interest for interest in interests
+                            if interest.event_date == event.event_date and len(interest.cash_movements) == 1
+                            and interest.cash_movements[0].account_id == tax_movement.account_id
+                            and interest.cash_movements[0].currency == tax_movement.currency
+                            and tax.taxable_basis <= interest.cash_movements[0].amount]
+                exact = [interest for interest in possible if tax.taxable_basis == interest.cash_movements[0].amount]
+                matched = exact if exact else possible
+                if len(matched) == 1:
+                    capital_by_interest.setdefault(matched[0].event_id, []).append((event, tax))
+
+        for interest in interests:
+            candidates = capital_by_interest.get(interest.event_id, ())
+            if len(candidates) != 1:
+                continue
+            cap_event, cap_tax = candidates[0]
+            movement = interest.cash_movements[0]
+            related = [(cap_event, cap_tax)]
+            cap_amount = tax_amount(cap_tax)
+            for event in events:
+                if event.event_id in {interest.event_id, cap_event.event_id} or event.event_date != interest.event_date:
+                    continue
+                if len(event.cash_movements) != 1:
+                    continue
+                tax_movement = event.cash_movements[0]
+                if (tax_movement.movement_type != CashMovementType.TAX_DEBIT or tax_movement.account_id != movement.account_id
+                        or tax_movement.currency != movement.currency):
+                    continue
+                related_tax = [tax for tax in event.tax_events
+                               if tax.kind in {"SOLIDARITY_SURCHARGE", "CHURCH_TAX"} and tax.taxable_basis == cap_amount]
+                if len(related_tax) == 1:
+                    related.append((event, related_tax[0]))
+            for source, tax in related:
+                attached_tax = replace(tax, event_id=interest.event_id)
+                # Die Bemessungsgrundlage des Solidaritätszuschlags bezieht sich auf die KapESt-Zeile,
+                # nicht erneut auf den Zins. Auf dem Zins darf sie die dort bereits belegte Basis der
+                # Kapitalertragsteuer nicht widersprechen; die Detailbasis bleibt unten an der Steuerzeile.
+                if tax.kind in {"SOLIDARITY_SURCHARGE", "CHURCH_TAX"} and hasattr(tax, "taxable_basis"):
+                    evidence_field = {"taxable_basis_evidence_ids": ()} if hasattr(tax, "taxable_basis_evidence_ids") else {}
+                    attached_tax = replace(attached_tax, taxable_basis=None, **evidence_field)
+                assigned.setdefault(interest.event_id, []).append(attached_tax)
+                consumed.add(tax.tax_event_id)
+
+        if not assigned:
+            return parsed
+        updated = []
+        for event in events:
+            attached = assigned.get(event.event_id, ())
+            # Steuerart/-betrag wird an den Zins verschoben. Die übrigen Steuerdetails (z. B. die
+            # Soli-Bemessungsgrundlage) bleiben als Erläuterung bei ihrer tatsächlichen Steuerbuchung.
+            retained = tuple(replace(tax, components=()) if tax.tax_event_id in consumed else tax
+                             for tax in event.tax_events)
+            updated.append(replace(event, tax_events=(*retained, *attached)) if attached or retained != event.tax_events else event)
+        return replace(parsed, events=tuple(updated))
+
+    @classmethod
+    def _bank_of_scotland_statement_cash_events(cls, result):
+        """Ordnet BOS-KapSt/SolZ bei eindeutiger Cent-Rundung dem Zins zu.
+
+        Die Steuerzeilen bleiben als negative Kontobewegungen erhalten. Ihre Steuerdetails stehen zusätzlich am
+        Zinsereignis, sodass sie steuerlich zum Ertrag gehören, ohne den Kontostand doppelt zu verändern.
+        """
+        parsed = cls._statement_cash_events(result, keep_tax_lines=True)
+        events = list(parsed.events)
+        interests = [event for event in events if len(event.cash_movements) == 1
+                     and event.cash_movements[0].movement_type == CashMovementType.INTEREST_CREDIT
+                     and event.cash_movements[0].amount > 0]
+
+        def tax_kind(event):
+            text = str(_value(event.purpose) or "").casefold()
+            if any(label in text for label in ("kapst", "kap.ertr.st", "kapitalertragsteuer", "abgeltungssteuer")):
+                return "CAPITAL_GAINS_TAX"
+            if any(label in text for label in ("solz", "solidaritätszuschlag", "solidaritaetszuschlag")):
+                return "SOLIDARITY_SURCHARGE"
+            return None
+
+        rows = []
+        for event in events:
+            kind = tax_kind(event)
+            if kind is None or len(event.cash_movements) != 1:
+                continue
+            movement = event.cash_movements[0]
+            if movement.amount >= 0 or movement.currency != "EUR":
+                continue
+            amount = sum((component.amount for tax in event.tax_events for component in tax.components
+                          if component.currency == movement.currency), Decimal(0))
+            amount = amount or abs(movement.amount)
+            rows.append((event, movement, kind, amount))
+
+        def rounded_cents(amount):
+            return amount.quantize(Decimal("0.01"))
+
+        tax_for_interest: dict[str, list] = {}
+        source_tax_rows: set[str] = set()
+        capital_rows = [row for row in rows if row[2] == "CAPITAL_GAINS_TAX"]
+        for row in capital_rows:
+            event, movement, _kind, amount = row
+            matches = [interest for interest in interests
+                       if interest.event_date == event.event_date and len(interest.cash_movements) == 1
+                       and interest.cash_movements[0].account_id == movement.account_id
+                       and interest.cash_movements[0].currency == movement.currency
+                       and rounded_cents(interest.cash_movements[0].amount * Decimal("0.25")) == amount]
+            if len(matches) == 1:
+                tax_for_interest.setdefault(matches[0].event_id, []).append(row)
+
+        for row in (item for item in rows if item[2] == "SOLIDARITY_SURCHARGE"):
+            event, movement, _kind, amount = row
+            matches = []
+            for interest in interests:
+                if interest.event_date != event.event_date or len(interest.cash_movements) != 1:
+                    continue
+                interest_movement = interest.cash_movements[0]
+                if interest_movement.account_id != movement.account_id or interest_movement.currency != movement.currency:
+                    continue
+                linked_capital = [candidate for candidate in tax_for_interest.get(interest.event_id, ())
+                                  if candidate[2] == "CAPITAL_GAINS_TAX"
+                                  and rounded_cents(candidate[3] * Decimal("0.055")) == amount]
+                if len(linked_capital) == 1:
+                    matches.append(interest)
+            if len(matches) == 1:
+                tax_for_interest.setdefault(matches[0].event_id, []).append(row)
+
+        assigned: dict[str, list] = {}
+        for interest in interests:
+            for source, movement, kind, amount in tax_for_interest.get(interest.event_id, ()):
+                component = TaxComponent(kind, amount, movement.currency, tuple(movement.evidence_ids))
+                attached = (TaxEvent(f"{source.event_id}:{kind}", interest.event_id, kind, (component,),
+                                     cash_movement_id=movement.movement_id,
+                                     evidence_ids=tuple(movement.evidence_ids),
+                                     account_id=movement.account_id, bank_id="bank_of_scotland",
+                                     currency=movement.currency),)
+                assigned.setdefault(interest.event_id, []).extend(attached)
+                source_tax_rows.add(source.event_id)
+
+        if not assigned:
+            return parsed
+        updated = []
+        for event in events:
+            attached = assigned.get(event.event_id, ())
+            if event.event_id in source_tax_rows:
+                # Die Abbuchung bleibt erhalten; ihre Steuerkomponente wird nur am Zins gezählt.
+                retained = tuple(replace(tax, components=()) for tax in event.tax_events)
+                updated.append(replace(event, tax_events=retained))
+            elif attached:
+                updated.append(replace(event, tax_events=(*event.tax_events, *attached)))
+            else:
+                updated.append(event)
+        return replace(parsed, events=tuple(updated))
+
+    @classmethod
+    def _miles_and_more_statement_cash_events(cls, result):
+        """Ordnet explizite KapSt-/SolZ-Zeilen einer eindeutigen Zinsgutschrift zu.
+
+        Die Kartenabrechnung enthält beide als eigene Geldbewegungen. Steuerdetails stehen am Zinsertrag; die negativen
+        Steuerbewegungen bleiben bestehen. Die Zuordnung erfolgt nur bei gleichem Tag/Konto und genau einem Zins.
+        """
+        parsed = cls._statement_cash_events(result, keep_tax_lines=True, purpose_only=True)
+        events = list(parsed.events)
+        interests = [event for event in events if len(event.cash_movements) == 1
+                     and event.cash_movements[0].amount > 0
+                     and "zins" in str(_value(event.purpose) or "").casefold()]
+        assigned: dict[str, list] = {}
+        moved: set[str] = set()
+        for source in events:
+            label = str(_value(source.purpose) or "").casefold()
+            kind = ("CAPITAL_GAINS_TAX" if any(value in label for value in ("kapitalertragsteuer", "kapst", "kap.ertr.st"))
+                    else "SOLIDARITY_SURCHARGE" if any(value in label for value in ("solz", "solidaritätszuschlag", "solidaritaetszuschlag"))
+                    else None)
+            if kind is None or len(source.cash_movements) != 1:
+                continue
+            movement = source.cash_movements[0]
+            if movement.amount >= 0 or movement.currency != "EUR":
+                continue
+            matches = [interest for interest in interests if interest.event_date == source.event_date
+                       and len(interest.cash_movements) == 1
+                       and interest.cash_movements[0].account_id == movement.account_id
+                       and interest.cash_movements[0].currency == movement.currency]
+            if len(matches) != 1:
+                continue
+            interest = matches[0]
+            evidence_ids = tuple(movement.evidence_ids)
+            amount = sum((component.amount for tax in source.tax_events for component in tax.components
+                          if component.currency == movement.currency), Decimal(0)) or abs(movement.amount)
+            component = TaxComponent(kind, amount, movement.currency, evidence_ids)
+            tax = TaxEvent(f"{source.event_id}:{kind}", interest.event_id, kind, (component,),
+                           cash_movement_id=movement.movement_id, evidence_ids=evidence_ids,
+                           account_id=movement.account_id, bank_id="miles_and_more", currency=movement.currency)
+            assigned.setdefault(interest.event_id, []).append(tax)
+            moved.add(source.event_id)
+        if not assigned:
+            return parsed
+        updated = []
+        for event in events:
+            if event.event_id in moved:
+                retained = tuple(replace(tax, components=()) for tax in event.tax_events)
+                updated.append(replace(event, tax_events=retained))
+            elif event.event_id in assigned:
+                updated.append(replace(event, tax_events=(*event.tax_events, *assigned[event.event_id])))
+            else:
+                updated.append(event)
+        return replace(parsed, events=tuple(updated))
 
     def _fnz_reinvestment_ecb_rate(self, item, event, trades):
         """Nutzerentscheidung 7. Dezember 2026: Wiederanlage in Fremdwährung ohne gedruckten Devisenkurs der Ausschüttung
@@ -1951,7 +2194,7 @@ class PortmanParserAdapter:
             for component in tax.components:
                 amount = -component.amount if refund and isinstance(component.amount, Decimal) else component.amount
                 components.append(PreviewComponent("tax", component.kind, _exact(amount), component.currency, "explanatory", False,
-                                                   source_evidence_ids=tuple(component.evidence_ids)))
+                                                   source_evidence_ids=tuple(component.evidence_ids or tax.evidence_ids)))
             # 4.47: anrechenbare ausländische Quellensteuer (Parser ab 0.26.0) als Steuerdetail, nie als Zahlung.
             # V10-216: Teilfreistellungssatz als Anteil (0.3 = 30 %) ohne Währung; nie summiert (_TAX_RATE_KINDS).
             # Baader B7 (Parser 0.52.0): Leistung aus dem steuerlichen Einlagekonto als eigenes Steuerdetail.
@@ -2086,7 +2329,10 @@ class PortmanParserAdapter:
         for fee in event.fee_events:
             evidence_ids.update(fee.evidence_ids)
         for tax in event.tax_events:
-            evidence_ids.update(tax.evidence_ids)
+            attached_to_separate_cash_flow = (tax.cash_movement_id is not None
+                                              and tax.cash_movement_id not in {movement.movement_id for movement in event.cash_movements})
+            if not attached_to_separate_cash_flow:
+                evidence_ids.update(tax.evidence_ids)
             for field_name in ("tax_year", "accrual_date", "exemption_order_used"):
                 evidence_ids.update(getattr(tax, f"{field_name}_evidence_ids", ()))
         for cost in event.cost_events:

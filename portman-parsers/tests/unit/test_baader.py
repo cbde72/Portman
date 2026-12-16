@@ -52,6 +52,29 @@ def test_registry_trade_preserves_cash_security_fee_tax_and_idempotency():
     assert not validate_parsed_document(result)
 
 
+def test_sale_with_stock_loss_pot_keeps_tax_detail_and_settlement_date():
+    source = document(trade("Verkauf", net="120,00") + """
+Merkposten / Steuertöpfe vorher Erhöhung/Reduktion nachher
+Aktienverlusttopf (AVT) EUR 1,00 EUR 4,25 EUR 5,25
+Kapitalertragsteuer EUR 7,00 EUR 0,00 EUR 7,00
+Bemessungsgrundlagen Steuerpflicht brutto Steuerpflicht netto
+Bemessungsgrundlage zur KESt (Aktiengewinne) EUR 4,25 - EUR 0,00
+""")
+    registry = default_registry()
+    result = registry.parse(source, registry.select(source))
+    event, = result.events
+    tax, = event.tax_events
+    assert tax.components == ()
+    assert (tax.assessment_basis, tax.taxable_amount) == (Decimal("-4.25"), Decimal(0))
+    state, = result.loss_offsets
+    pot, = state.pots
+    assert (pot.pot, pot.before, pot.after) == ("STOCK_LOSSES", Decimal("1.00"), Decimal("5.25"))
+    assert state.value_date == event.cash_movements[0].value_date == event.trades[0].value_date
+    assert state.value_date.isoformat() == "2026-07-03"
+    assert pot.evidence_ids
+    assert not validate_parsed_document(result)
+
+
 @pytest.mark.parametrize("label", ["Mindermengenzuschlag", "Mindermengenzuschlag Finanzen.net"])
 def test_small_order_surcharge_with_and_without_platform_suffix_is_a_fee_4_69(label):
     plugin = BaaderPlugin()
@@ -916,12 +939,16 @@ def test_sale_with_tax_delivers_stock_gain_basis_b1():
     assert excerpt(result, tax.assessment_basis_evidence_ids[0]).startswith("Bemessungsgrundlage zur KESt (Aktiengewinne)")
 
 
-def test_sale_loss_basis_keeps_sign_but_creates_no_tax_event_without_tax_line_b1():
+def test_sale_loss_basis_is_informational_without_tax_deduction():
     text = trade(kind="Verkauf") + """
 Bemessungsgrundlagen Steuerpflicht brutto Steuerpflicht netto
 Bemessungsgrundlage zur KESt (Aktiengewinne) EUR 0,04 - EUR 0,00
 """
-    assert parse_result(text, "sale-loss").events[0].tax_events == ()
+    tax, = parse_result(text, "sale-loss").events[0].tax_events
+    assert tax.kind == "INCOME_TAX_STATUS"
+    assert tax.assessment_basis == Decimal("-0.04")
+    assert tax.taxable_amount == Decimal(0)
+    assert not tax.components
 
 
 ANNUAL = """Baader Bank Aktiengesellschaft

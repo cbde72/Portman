@@ -396,8 +396,12 @@ class IngPlugin:
         # ING I2: Verkaufsabrechnungen nennen die Stände „vor/nach Geschäft“, den Sparer-Pauschbetrag nur „nach Geschäft“
         # (vorher bleibt unbekannt). Ertragsmitteilungen weiter nur mit beiden Ständen.
         anchor = r"Geschäft" if handler == "verkauf" else r"Ertrag"
-        for kind, label in ((LossOffsetPot.EXEMPTION_REMAINING, r"Sparer-Pauschbetrag"),
-                            (LossOffsetPot.FOREIGN_TAX, r"Verrechnungstopf\s+ausländ\.\s+Quellenst(?:euer|\.)")):
+        labels = [(LossOffsetPot.EXEMPTION_REMAINING, r"Sparer-Pauschbetrag"),
+                  (LossOffsetPot.FOREIGN_TAX, r"Verrechnungstopf\s+ausländ\.\s+Quellenst(?:euer|\.)")]
+        if handler == "verkauf":
+            labels.extend(((LossOffsetPot.STOCK_LOSSES, r"Verrechnungstopf[ \t]+Aktien"),
+                           (LossOffsetPot.OTHER_LOSSES, r"Verrechnungstopf[ \t]+Allgemein")))
+        for kind, label in labels:
             before = re.search(label + r"\s+vor\s+" + anchor + r"\s+(" + AMOUNT + r")\s+EUR", text)
             after = re.search(label + r"\s+nach\s+" + anchor + r"\s+(" + AMOUNT + r")\s+EUR", text)
             if after and (before or handler == "verkauf"):
@@ -407,9 +411,10 @@ class IngPlugin:
         as_of = event.event_date if hasattr(event.event_date, "isoformat") else None
         if not pots or as_of is None:
             return ()
+        value_date = event.trades[0].value_date if len(event.trades) == 1 else MissingValue.UNKNOWN
         return (LossOffsetStatement(
             stable_id("loss-offset", "ing", event.event_id), document.document_id, "ing", LossOffsetSource.TAX_NOTICE_STATE,
-            as_of.year, as_of, depot_number=depot_match.group(1) if depot_match else MissingValue.UNKNOWN, pots=tuple(pots),
+            as_of.year, as_of, value_date=value_date, depot_number=depot_match.group(1) if depot_match else MissingValue.UNKNOWN, pots=tuple(pots),
             evidence_ids=tuple(evidence_id for state in pots for evidence_id in state.evidence_ids)),)
 
     def _attributes(self, document, handler, ev):
@@ -678,7 +683,8 @@ class IngPlugin:
     def _sale_tax_details(self, text, event_id, depot_id, isin, traded, valued, tax_events, ev):
         """ING I2 (11. Dezember 2026): Steuerangaben der Verkaufsabrechnung – steuerpflichtiger Kapitalertrag, mit dem
         Sparer-Pauschbetrag verrechneter Betrag und angerechnete ausländische Quellensteuer, je mit Fundstelle. Ein Gewinn
-        ohne Steuerabzug ergibt eine Steuerinformation (Verbrauch nur, wenn gedruckt). Verluste bleiben ohne Steuerereignis."""
+        ohne Steuerabzug ergibt eine Steuerinformation. Die Differenzmethode liefert bei belegten Aktiengeschäften
+        den Gewinn oder Verlust vor Verrechnung."""
         taxable = re.findall(r"KapSt-pflichtiger\s+Kapitalertrag\s+(-?" + AMOUNT + r")\s+EUR", text)
         offset = re.findall(r"Mit\s+Sparer-Pauschbetrag\s+verrechnet\s+(-?" + AMOUNT + r")\s+EUR", text)
         credited = re.findall(r"Auf\s+Kapitalertrag\s+angerechn\.\s+ausl\.\s+QuSt\s+(-?" + AMOUNT + r")\s+EUR", text)
@@ -690,6 +696,15 @@ class IngPlugin:
             return ev(field, match.group(0))[0]
 
         details = {}
+        stock_result = list(re.finditer(
+            r"(?m)^[ \t]*Veräußerungs(gewinn|verlust)[ \t]+nach[ \t]+Differenzmethode[ \t]+(-?"
+            + AMOUNT + r")[ \t]+EUR[ \t]*$", text))
+        if len(stock_result) == 1 and re.search(r"Mit[ \t]+Verrechnungstopf[ \t]+Aktien[ \t]+verrechnet", text):
+            proof = stock_result[0]
+            basis = number(proof.group(2))
+            if (proof.group(1) == "verlust") == (basis < 0):
+                details["assessment_basis"] = basis
+                details["assessment_basis_evidence_ids"] = (ev("assessment_basis", proof.group(0))[0],)
         if taxable:
             details["taxable_amount"] = number(taxable[0])
             details["taxable_basis"] = number(taxable[0])
@@ -703,12 +718,14 @@ class IngPlugin:
             return tax_events
         taxable_ev = found(r"KapSt-pflichtiger\s+Kapitalertrag[^\n]*", "taxable_income") if taxable else None
         if not tax_events:
-            if not taxable or number(taxable[0]) <= 0:
+            if "assessment_basis" not in details and (not taxable or number(taxable[0]) <= 0):
                 return tax_events
-            tax_events = (TaxEvent(stable_id("tax", event_id), event_id, "INCOME_TAX_STATUS", evidence_ids=(taxable_ev,),
+            tax_events = (TaxEvent(stable_id("tax", event_id), event_id, "INCOME_TAX_STATUS",
+                                   evidence_ids=(taxable_ev,) if taxable_ev else (),
                                    depot_id=depot_id, isin=isin, tax_year=traded.year, booking_date=traded, value_date=valued,
                                    bank_id="ing"),)
         evidence = tuple(dict.fromkeys((*tax_events[0].evidence_ids, *(x for x in (taxable_ev,) if x),
+                                        *details.get("assessment_basis_evidence_ids", ()),
                                         *details.get("exemption_order_used_evidence_ids", ()),
                                         *details.get("creditable_foreign_tax_evidence_ids", ()))))
         return (replace(tax_events[0], evidence_ids=evidence, **details),)
@@ -822,6 +839,9 @@ class IngPlugin:
                 ),
             )
         if taxes:
+            if taxable and len(re.findall(r"KapSt-pflichtiger[ 	]+Kapitalertrag", text)) == 1:
+                taxes = (replace(taxes[0], assessment_basis=number(taxable.group(1)),
+                                 assessment_basis_evidence_ids=(taxable_ev,)),)
             # 4.46 (Nachtrag): Zufluss = Valuta der Gutschrift, damit der Freistellungsverbrauch zeitlich einzuordnen ist.
             taxes = (replace(taxes[0], accrual_date=valued, accrual_date_evidence_ids=(value_ev,) if value_ev else (),
                              tax_year=valued.year, tax_year_evidence_ids=(value_ev,) if value_ev else ()),)
@@ -932,6 +952,8 @@ class IngPlugin:
             partial_exemption_rate=number(partial.group(1)) / Decimal(100) if partial else MissingValue.UNKNOWN,
             evidence_ids=(*taxes[0].evidence_ids, *extra_evs),
             taxable_amount=taxable_value,
+            assessment_basis=taxable_value if len(re.findall(r"KapSt-pflichtiger[ 	]+Kapitalertrag", text)) == 1 else MissingValue.UNKNOWN,
+            assessment_basis_evidence_ids=(basis_ev,) if len(re.findall(r"KapSt-pflichtiger[ 	]+Kapitalertrag", text)) == 1 else (),
             exemption_order_used=(-number(offset.group(1)) if offset else Decimal("0") if taxable_value == 0
                                   else state_used if state_used is not None else MissingValue.UNKNOWN),
             exemption_order_used_evidence_ids=(offset_ev,) if offset_ev else state_evs,
@@ -1696,8 +1718,18 @@ class IngPlugin:
                                         evidence_ids=(row_ev,), movement_type=movement_type, status_evidence_ids=(row_ev,),
                                         booking_date=booked, booking_date_evidence_ids=(row_ev,),
                                         value_date=valued, value_date_evidence_ids=(value_ev,))
+                taxes = ()
+                # Die eigene Zeile „Zinsertrag“ belegt den Bruttozins. Steuerabzüge stehen in separaten Buchungen.
+                if movement_type == CashMovementType.INTEREST_CREDIT and row.group(2).strip() == "Zinsertrag":
+                    taxes = (TaxEvent(
+                        stable_id("tax", event_id), event_id, "INCOME_TAX_STATUS", account_id=account_id, bank_id="ing",
+                        booking_date=booked, value_date=valued, accrual_date=valued, tax_year=valued.year,
+                        assessment_basis=amount, assessment_basis_evidence_ids=(row_ev,),
+                        evidence_ids=(row_ev, value_ev), accrual_date_evidence_ids=(value_ev,), tax_year_evidence_ids=(value_ev,),
+                    ),)
                 events.append(FinancialEvent(
-                    event_id, document.document_id, "CASH_BOOKING", booked, (movement,), evidence_ids=(row_ev, value_ev, purpose_ev),
+                    event_id, document.document_id, "CASH_BOOKING", booked, (movement,), tax_events=taxes,
+                    evidence_ids=(row_ev, value_ev, purpose_ev),
                     security_isin=security.group(1) if security else MissingValue.UNKNOWN,
                     security_identity_evidence_ids=(purpose_ev,) if security else (),
                     bank_reference=settlement.group(1) if settlement else MissingValue.UNKNOWN,

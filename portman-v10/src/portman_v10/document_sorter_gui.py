@@ -36,6 +36,7 @@ class DocumentSorterWindow:
         self.note = tk.StringVar(value="Ein Dokument auswählen, um seine Zuordnung zu prüfen oder zu korrigieren.")
         self.bank, self.kind, self.year = tk.StringVar(), tk.StringVar(), tk.StringVar()
         self.scan_source = None
+        self.search_window = None
         root.title("Bankdokumente sortieren")
         root.geometry("1280x800")
         root.minsize(940,620)
@@ -74,6 +75,9 @@ class DocumentSorterWindow:
         check = ttk.Checkbutton(outer,text="Auch Unterordner lesen · Archiv, dublikate, gelöscht und Verknüpfungen auslassen",variable=self.recursive)
         check.grid(row=4,column=0,sticky="w",pady=(0,8))
         self.controls.append(check)
+        search_button = ttk.Button(outer, text="PDF-Textsuche …", command=self.show_search)
+        search_button.grid(row=4, column=0, sticky="e", pady=(0, 8))
+        self.controls.append(search_button)
         frame = ttk.Frame(outer)
         frame.grid(row=5,column=0,sticky="nsew")
         frame.rowconfigure(0,weight=1)
@@ -155,8 +159,8 @@ class DocumentSorterWindow:
             self.status.set(f"Einstellungen konnten nicht gespeichert werden: {failure}")
             return False
 
-    def choose(self, variable):
-        path = filedialog.askdirectory(parent=self.root,initialdir=variable.get(),title="Ordner auswählen")
+    def choose(self, variable, parent=None):
+        path = filedialog.askdirectory(parent=parent or self.root,initialdir=variable.get(),title="Ordner auswählen")
         if path:
             variable.set(path)
 
@@ -164,6 +168,97 @@ class DocumentSorterWindow:
         if not self.target_base.get().strip():
             raise ValueError("Bitte eine Zielbasis auswählen.")
         return Path(self.target_base.get()).expanduser()/"Bankdokumente"
+
+    def show_search(self):
+        if self.search_window is not None:
+            self.search_window.deiconify()
+            self.search_window.lift()
+            return
+        window = self.search_window = tk.Toplevel(self.root)
+        window.title("PDF-Textsuche")
+        window.geometry("760x480")
+        window.minsize(530, 300)
+        window.protocol("WM_DELETE_WINDOW", window.withdraw)
+        self.search_folder = tk.StringVar(master=window, value=self.source.get())
+        self.search_pattern = tk.StringVar(master=window)
+        self.search_recursive = tk.BooleanVar(master=window, value=True)
+        self.search_status = tk.StringVar(master=window, value="Teiltext eingeben. Groß- und Kleinschreibung spielen keine Rolle.")
+        frame = ttk.Frame(window, padding=12)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(1, weight=1)
+        frame.rowconfigure(3, weight=1)
+        for row, (label, variable) in enumerate((("Suchordner", self.search_folder), ("Suchmuster", self.search_pattern))):
+            ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", padx=(0, 8))
+            entry = ttk.Entry(frame, textvariable=variable)
+            entry.grid(row=row, column=1, sticky="ew", pady=4)
+            self.controls.append(entry)
+        entry.bind("<Return>", lambda event: self.search())
+        entry.focus_set()
+        choose = ttk.Button(frame, text="Ordner wählen …", command=lambda: self.choose(self.search_folder, window))
+        choose.grid(row=0, column=2, padx=(8, 0), sticky="ew")
+        search = ttk.Button(frame, text="PDFs suchen", command=self.search)
+        search.grid(row=1, column=2, padx=(8, 0), sticky="ew")
+        recursive = ttk.Checkbutton(frame, text="Unterordner einbeziehen", variable=self.search_recursive)
+        recursive.grid(row=2, column=1, sticky="w", pady=(2, 8))
+        self.search_stop = ttk.Button(frame, text="Abbrechen", command=self.cancel.set, state="disabled")
+        self.search_stop.grid(row=2, column=2, padx=(8, 0), sticky="ew")
+        self.controls.extend((choose, search, recursive))
+        self.search_table = ttk.Treeview(frame, columns=("name", "folder"), show="headings", selectmode="browse")
+        self.search_table.heading("name", text="Datei")
+        self.search_table.heading("folder", text="Ordner relativ zum Suchordner")
+        self.search_table.grid(row=3, column=0, columnspan=3, sticky="nsew")
+        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=self.search_table.yview)
+        scrollbar.grid(row=3, column=3, sticky="ns")
+        self.search_table.configure(yscrollcommand=scrollbar.set)
+        self.search_table.bind("<Double-1>", self.open_search_hit)
+        ttk.Label(frame, textvariable=self.search_status).grid(row=4, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        ttk.Label(frame, text="Doppelklick öffnet das PDF im Standardprogramm.").grid(row=5, column=0, columnspan=4, sticky="w")
+        self.search_hits = {}
+
+    def search(self):
+        if self.busy:
+            return
+        pattern = self.search_pattern.get().strip()
+        raw_folder = self.search_folder.get().strip()
+        folder = Path(raw_folder).expanduser().absolute()
+        if not raw_folder or not folder.is_dir() or not pattern:
+            self.search_status.set("Bitte einen vorhandenen Ordner wählen und ein Suchmuster eingeben.")
+            return
+        recursive = self.search_recursive.get()
+        self.search_hits.clear()
+        self.search_table.delete(*self.search_table.get_children())
+        self.set_busy(True)
+        self.search_stop.configure(state="normal")
+        self.search_status.set("PDFs werden durchsucht …")
+
+        def run():
+            count = hits = unreadable = no_text = 0
+            outcome = "Suche abgeschlossen"
+            try:
+                for path, state in self.sorter.search_pdfs(folder, pattern, recursive, self.cancel):
+                    count += 1
+                    if state == "match":
+                        hits += 1
+                        self.queue.put(("search_hit", path, str(path.parent.relative_to(folder))))
+                    elif state == "error":
+                        unreadable += 1
+                    elif state == "no_text":
+                        no_text += 1
+                    if count % 25 == 0:
+                        self.queue.put(("search_progress", count, hits))
+            except SortCancelled:
+                outcome = "Suche abgebrochen"
+            except Exception:
+                outcome = "Suche konnte nicht abgeschlossen werden"
+            self.queue.put(("search_done", f"{outcome} · {count} PDFs · {hits} Treffer · "
+                                           f"{unreadable} nicht lesbar · {no_text} ohne Text"))
+
+        Thread(target=run, daemon=True).start()
+
+    def open_search_hit(self, event):
+        key = self.search_table.identify_row(event.y)
+        if self.search_table.identify_region(event.x, event.y) == "cell" and key in self.search_hits:
+            self.open_path(self.search_hits[key])
 
     def _values(self, document, status, duplicate=None):
         info = document.assignment
@@ -426,6 +521,16 @@ class DocumentSorterWindow:
                     self.table.set(args[0],"status","Kopierfehler")
                     self.table.set(args[0],"target",args[1])
                     self.table.item(args[0],tags=("error",))
+                elif kind == "search_hit":
+                    path, folder = args
+                    key = self.search_table.insert("", "end", values=(path.name, folder))
+                    self.search_hits[key] = path
+                elif kind == "search_progress":
+                    self.search_status.set(f"{args[0]} PDFs durchsucht · {args[1]} Treffer …")
+                elif kind == "search_done":
+                    self.set_busy(False)
+                    self.search_stop.configure(state="disabled")
+                    self.search_status.set(args[0])
                 elif kind == "done":
                     self.set_busy(False)
                     self.status.set(args[0])

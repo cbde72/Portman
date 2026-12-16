@@ -1,6 +1,12 @@
 {% extends "base.html" %}
 {% from "_ui.html" import empty_state %}
 {% set active = "tax_page" %}
+{% macro loss_pot_difference(difference, adjustment) %}
+  {% if adjustment %}
+  <strong>Zeitversatz</strong> ({{ difference.display(2) }} EUR)<br>
+  <a href="{{ url_for('open_document', document_id=adjustment.document_id) }}">{{ "Steuerausgleich" if adjustment.source == "TAX_ADJUSTMENT" else "Verlustverrechnung" }} vom {{ adjustment.day.strftime("%d.%m.%Y") }}</a>
+  {% else %}{{ difference.display(2) ~ " EUR" if difference is not none else "–" }}{% endif %}
+{% endmacro %}
 {% block title %}Steuern{% endblock %}
 {% block content %}
   <div class="page-head">
@@ -59,6 +65,55 @@
     {% if loss_offsets is not none %}
     <details class="section-fold" id="loss-offsets">
       <summary><h2>Verlustverrechnung und Topfstände {{ year }} <small>{{ loss_offsets.count }} Stand/Stände laut Bank</small></h2></summary>
+      {% if loss_offsets.review_error %}<p role="alert">{{ loss_offsets.review_error }}</p>{% endif %}
+      {% if loss_offsets.review %}
+      <h3>Fortgeschriebene Verlusttöpfe je Bank und Steuerbezug</h3>
+      <p>Abweichung = Portman minus Bank am selben Stichtag. Bei mehreren Belegen am Tag zeigt Portman die belegte Reihenfolge
+        und vergleicht den letzten Stand mit der Tagesberechnung.</p>
+      <details><summary>Grundlage der Berechnung</summary>
+        <p>Startwert ist der berechnete Vorjahresendstand, ein belegter Abschlussstand oder der Stand vor dem ersten erfassten Vorgang.
+          Bankbelege können einen Stand bestätigen, auch wenn Portman ihn wegen fehlender Steuerdaten noch nicht selbst berechnen kann.
+          Verlustüberträge, Verlustbescheinigungen und Verrechnungen zwischen Steuerbezügen werden nicht automatisch berücksichtigt.</p>
+      </details>
+      <table class="data-table" id="loss-pot-review">
+        <thead><tr><th>Bank / Steuerbezug</th><th>Topf</th><th>Fortgeschriebener Stand</th>
+          <th>Verluststand laut Bank</th><th>Portman am Bankstichtag</th><th>Ergebnis</th></tr></thead>
+        <tbody>
+        {% for row in loss_offsets.review %}
+          {% set latest = row.comparisons[-1] if row.comparisons else none %}
+          <tr><td>{{ row.bank }}<br><small>{{ row.owner }}</small></td><td>{{ "Aktien" if row.pot == "STOCK_LOSSES" else "Allgemein" }}</td>
+            <td>{{ row.current.display(2) ~ " EUR" if row.current is not none else "unbekannt" }}
+              <small>({{ row.current_date.strftime("%d.%m.%Y") }})</small>
+              {% if row.opening_date %}<br><small>Startwert vom {{ row.opening_date.strftime("%d.%m.%Y") }}</small>{% endif %}</td>
+            <td>{% if row.bank_balance is not none %}{{ row.bank_balance.text }} EUR
+              <br><small>{{ row.as_of.strftime("%d.%m.%Y") }}</small>
+              {% if row.document_id %}<a href="{{ url_for('open_document', document_id=row.document_id) }}">Beleg</a>{% endif %}
+              {% else %}–{% endif %}</td>
+            <td>{{ row.calculated_at_reference.display(2) ~ " EUR" if row.calculated_at_reference is not none else "–" }}</td>
+            <td>{% if row.difference is not none %}{{ loss_pot_difference(row.difference, latest.timing_adjustment if latest else none) }}
+              {% elif latest and latest.evidence_status %}{{ latest.evidence_status }}{% else %}{{ row.reason or "–" }}{% endif %}
+              {% if row.reason and (row.difference is not none or (latest and latest.evidence_status)) %}<br><small>{{ row.reason }}</small>{% endif %}</td></tr>
+          {% if row.comparisons | length > 1 %}
+          {% set timing_count = row.comparisons | selectattr("timing_adjustment") | list | length %}
+          <tr><td colspan="6"><details><summary>Bankstände für {{ row.bank }} · {{ row.owner }} · {{ "Aktien" if row.pot == "STOCK_LOSSES" else "Allgemein" }}{% if timing_count %} · {{ timing_count }} {{ "Zeitversatz" if timing_count == 1 else "Zeitversätze" }}{% endif %}</summary>
+            <table class="data-table">
+              <thead><tr><th>Stichtag</th><th>Bank vorher → nachher</th><th>Portman</th><th>Ergebnis</th><th>Beleg</th></tr></thead>
+              <tbody>{% for point in row.comparisons %}<tr>
+                <td>{{ point.day.strftime("%d.%m.%Y") }}</td>
+                <td>{% if point.before %}{{ point.before.text }} → {% endif %}{{ point.amount.text }} EUR</td>
+                <td>{{ point.calculated.display(2) ~ " EUR" if point.calculated is not none else "–" }}</td>
+                <td>{% if point.difference is not none %}{{ loss_pot_difference(point.difference, point.timing_adjustment) }}
+                  {% else %}{{ point.evidence_status or point.reason or "–" }}{% endif %}
+                  {% if point.evidence_status and point.reason %}<br><small>{{ point.reason }}</small>{% endif %}</td>
+                <td>{% if point.document_id %}<a href="{{ url_for('open_document', document_id=point.document_id) }}">Beleg</a>{% else %}–{% endif %}</td>
+              </tr>{% endfor %}</tbody>
+            </table>
+          </details></td></tr>
+          {% endif %}
+        {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
       {% if not loss_offsets.banks %}<p class="muted">Keine Verlustverrechnung und kein Jahresstand laut Bank für {{ year }}.</p>{% endif %}
       {% for bank in loss_offsets.banks %}
         <h3>{{ bank.bank }} <small>{{ bank.runs }} Verrechnungslauf/-läufe</small></h3>

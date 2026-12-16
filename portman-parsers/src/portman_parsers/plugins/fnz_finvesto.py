@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from decimal import Decimal
+import json
 import re
 
 from portman_parsers.api import (
@@ -361,6 +362,7 @@ class FnzFinvestoPlugin:
         if not year_match:
             raise FnzFinvestoParseError("FNZ-Steuerbescheinigung enthält kein Steuerjahr")
         year_evidence = ev("tax_year", year_match.group(0), year_match.start())
+        bases = self._itemized_tax_bases(document, int(year_match.group("year")), ev)
         rows = list(FNZ_ADVANCE_POSITION.finditer(text))
         events = []
         # An online tax certificate may repeat this section; each position remains separately evidenced.
@@ -388,6 +390,11 @@ class FnzFinvestoPlugin:
             if booked and _date(booked.group("date")).year == int(year_match.group("year")):
                 booked_ev = ev("accrual_date", booked.group(0), row.end() + booked.start())
                 details.update(accrual_date=_date(booked.group("date")), accrual_date_evidence_ids=(booked_ev,))
+                matching = [basis for basis in bases if basis["kind"] == "ADVANCE" and basis["isin"] == row.group("isin")
+                            and basis["date"] == details["accrual_date"].isoformat()]
+                if len(matching) == 1:
+                    details.update(assessment_basis=Decimal(matching[0]["amount"]),
+                                   assessment_basis_evidence_ids=tuple(matching[0]["evidence_ids"]))
             tax = TaxEvent(stable_id("tax", event_id), event_id, "ADVANCE_TAX",
                            evidence_ids=(year_evidence, row_ev, amount_ev),
                            depot_id=stable_id("depot", "fnz", row.group("position").rsplit(".", 1)[0]),
@@ -412,7 +419,42 @@ class FnzFinvestoPlugin:
         return ParsedDocument(stable_id("result", document.document_id, self.metadata.version),
                               document.document_id, self.metadata.plugin_id, self.metadata.version,
                               detection.handler_id, events=tuple(events), evidence=tuple(evidence), depots=depots,
-                              loss_offsets=loss_offsets, issues=issues)
+                              loss_offsets=loss_offsets, issues=issues,
+                              attributes={"itemized_tax_bases": json.dumps(bases)} if bases else {})
+
+    @staticmethod
+    def _itemized_tax_bases(document, tax_year, ev):
+        """Nur Einzelzeilen der steuerrelevanten Umsätze mit Referenz, ISIN und übereinstimmender Summe."""
+        text = document.text
+        start = text.find("Aufstellung der steuerrelevanten Umsätze")
+        if start < 0:
+            return ()
+        header = re.compile(r"(?m)^[ \t]*(Entgeltbelastung Verkauf|Fondsertrag|Vorabpauschale|Korrektur Veräußerungsergebnis)"
+                            r"[ \t]+in Depotposition[ \t]+\d+\.\d+[ \t]*$")
+        kinds = {"Entgeltbelastung Verkauf": ("SELL", "Sonstige Veräußerungsgewinne"),
+                 "Fondsertrag": ("DIVIDEND", "Ausschüttung"), "Vorabpauschale": ("ADVANCE", "Vorabpauschale"),
+                 "Korrektur Veräußerungsergebnis": ("CORRECTION", "Sonstige Veräußerungsgewinne")}
+        rows = list(header.finditer(text, start))
+        bases = []
+        for index, row in enumerate(rows):
+            body = text[row.end():rows[index + 1].start() if index + 1 < len(rows) else len(text)]
+            reference = REFERENCE.search(body)
+            identity = re.search(r"(?m)^[ \t]*([A-Z]{2}[A-Z0-9]{10})[ \t]+-", body)
+            subtotal = re.search(r"(?m)^[ \t]*Summe Bruttoertrag[ \t]+(-?" + MONEY + r")[ \t]*$", body)
+            kind, label = kinds[row.group(1)]
+            amount = re.search(r"(?m)^[ \t]*(?:" + label + r"[ \t]*(-?" + MONEY
+                               + r")|(-?" + MONEY + r")[ \t]*" + label + r")[ \t]*$", body)
+            if not (reference and identity and amount and subtotal and re.match(r"[ \t]+EUR\b", body[reference.end():])):
+                continue
+            day = _date(reference.group("date"))
+            value = _number(amount.group(1) or amount.group(2))
+            if day.year != tax_year or value != _number(subtotal.group(1)):
+                continue
+            bases.append({"kind": kind, "reference": reference.group("ref"), "date": day.isoformat(),
+                          "isin": identity.group(1), "amount": str(value),
+                          "evidence_ids": [ev("assessment_basis", part.group(0), row.end() + part.start())
+                                           for part in (reference, identity, amount, subtotal)]})
+        return tuple(bases)
 
     def _exemption_table(self, document, depot_number, tax_year, ev):
         """FNZ F2: Tabelle „Freistellungsgründe“ als Jahresstand laut Bank zum Ende des Zeitraums: vor = „Gesamt“,

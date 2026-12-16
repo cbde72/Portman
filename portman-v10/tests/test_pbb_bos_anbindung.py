@@ -80,6 +80,12 @@ class BankOfScotlandStatementTest(_Base):
         self.assertTrue(preview.items)
         self.assertTrue(all(item.kind == "CASH_BOOKING" for item in preview.items), [item.kind for item in preview.items])
         self.assertEqual({movement.account_id for item in preview.items for movement in item.movements}, {account})
+        interest = next(item for item in preview.items if any(movement.amount.text == "10" for movement in item.movements))
+        self.assertEqual({(component.kind, component.amount.text) for component in interest.components if component.category == "tax"},
+                         {("CAPITAL_GAINS_TAX", "2.5"), ("SOLIDARITY_SURCHARGE", "0.14")})
+        tax_lines = [item for item in preview.items if any(movement.amount.text in {"-2.5", "-0.14"} for movement in item.movements)]
+        self.assertEqual(len(tax_lines), 2)
+        self.assertFalse(any(component.category == "tax" for item in tax_lines for component in item.components))
 
 
 if __name__ == "__main__":

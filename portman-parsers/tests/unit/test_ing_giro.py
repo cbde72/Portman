@@ -144,6 +144,7 @@ def test_booking_types_for_fee_deposit_reversal_and_closing_4_38():
     assert [event.cash_movements[0].movement_type.value for event in result.events] == [row[2] for row in rows]
     assert [event.cash_movements[0].amount for event in result.events] == [
         Decimal(row[1].replace(".", "").replace(",", ".")) for row in rows], "Beträge unverändert"
+    assert all(not event.tax_events for event in result.events)
 
 
 EXTRA_PAGE_1 = """Extra-Konto Nummer 9876543210
@@ -202,6 +203,16 @@ def test_extra_account_annual_statement_is_a_savings_account_with_typed_bookings
         (Decimal("50.00"), CashMovementType.DEPOSIT), (Decimal("-20.00"), CashMovementType.TRANSFER),
         (Decimal("-0.25"), CashMovementType.TAX_DEBIT), (Decimal("-0.01"), CashMovementType.TAX_DEBIT),
         (Decimal("1.00"), CashMovementType.INTEREST_CREDIT)]
+    interest = result.events[-1]
+    tax, = interest.tax_events
+    assert tax.assessment_basis == Decimal("1.00")
+    assert (tax.account_id, tax.accrual_date, tax.tax_year) == (account.account_id, date(2026, 12, 30), 2026)
+    assert tax.taxable_amount == MissingValue.UNKNOWN
+    assert not tax.components
+    proof_id, = tax.assessment_basis_evidence_ids
+    proof = next(item for item in result.evidence if item.evidence_id == proof_id)
+    assert proof.page_number == 2 and proof.excerpt.splitlines()[0] == "30.12.2026 Zinsertrag 1,00"
+    assert all(not event.tax_events for event in result.events[:-1])
     # Zinsabschlusstabelle und Formularkennung gehören nicht zur Buchung
     assert "34EXMU" not in result.events[0].purpose and "Mandat: 9876543210.MUSTER.01" in result.events[0].purpose
     balances = {b.balance_type.value: b for b in result.account_balances}

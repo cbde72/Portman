@@ -108,6 +108,12 @@ class MilesAndMoreImportTests(unittest.TestCase):
         taxes = [(component.kind, component.amount.text) for item in rows for component in item.components
                  if component.category == "tax"]
         self.assertEqual(taxes, [("CAPITAL_GAINS_TAX", "0.01")])
+        interest = next(item for item in rows if item.purpose == "ZINSGUTSCHRIFT")
+        self.assertEqual([(component.kind, component.amount.text) for component in interest.components
+                          if component.category == "tax"], [("CAPITAL_GAINS_TAX", "0.01")])
+        tax_line = next(item for item in rows if item.purpose == "KAPITALERTRAGSTEUER")
+        self.assertEqual(tax_line.movements[0].amount.text, "-0.01")
+        self.assertFalse(any(component.category == "tax" for component in tax_line.components))
 
         # Gleicher Beleg erneut: nur verknüpfen, nicht doppelt buchen.
         job, preview, review = self._import("miles-and-more-2026-03-kopie.pdf", STATEMENT + "\n ")

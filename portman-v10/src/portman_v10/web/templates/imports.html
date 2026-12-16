@@ -19,7 +19,7 @@
     <details class="section-fold" id="reparse-box"{% if reparse.run and reparse.run.running %} open{% endif %}>
       <summary>Belege mit aktuellem Parser nachträglich auswerten
         {% if reparse.run %}<small> · letzter Lauf {{ reparse.run.started }}: {{ reparse.run.status }} ({{ reparse.run.processed }}/{{ reparse.run.total }})</small>{% endif %}</summary>
-      <p><small>Ergänzt nur bisher Unbekanntes (Steuerdetails, Jahresstand und Freistellungsverbrauch laut Bank, abgeschnittene Referenzen). Bekannte Werte und Buchungen bleiben; Ergänzungen gehören zum ursprünglichen Import.</small></p>
+      <p><small>Ergänzt fehlende Belegangaben wie Valuta bei Wertpapierabrechnungen, Steuerdetails, Verlusttopfstände und Freistellungsverbrauch laut Bank. Ergänzungen gehören zum ursprünglichen Import.</small></p>
       {% if reparse.run %}
         <p id="reparse-status">Parser {{ reparse.run.parser }} · {{ reparse.run.status }}{% if reparse.run.finished %} · beendet {{ reparse.run.finished }}{% endif %}{% if reparse.run.message %} · {{ reparse.run.message }}{% endif %}</p>
         {% if reparse.run.counts %}<ul>{% for line in reparse.run.counts %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}

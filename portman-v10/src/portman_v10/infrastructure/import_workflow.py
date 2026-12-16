@@ -307,6 +307,9 @@ class ImportWorkflow(OnlineServiceMixin):
     def record_opening(self, value):
         return self.store.record_opening(value)
 
+    def delete_opening(self, opening_id, expected_data_revision):
+        return self.store.delete_opening(opening_id, expected_data_revision)
+
     def get_import_document_results(self, job_id: str) -> tuple[ImportDocumentResult, ...]:
         try:
             stored = self.store.load_import_job(job_id)
@@ -1499,6 +1502,16 @@ class ImportWorkflow(OnlineServiceMixin):
 
     def list_loss_offsets(self, tax_year):
         return self.store.list_loss_offsets(tax_year)
+
+    def list_loss_pot_activity(self, tax_year):
+        from portman_v10.infrastructure.loss_pot_activity import list_loss_pot_activity
+
+        return list_loss_pot_activity(self.store, tax_year)
+
+    def first_loss_pot_reference_year(self, through_year):
+        from portman_v10.infrastructure.loss_pot_activity import first_loss_pot_reference_year
+
+        return first_loss_pot_reference_year(self.store, through_year)
 
     def list_cost_reports(self, depot_account_id=None, instrument_id=None):
         return self.store.list_cost_reports(depot_account_id, instrument_id)

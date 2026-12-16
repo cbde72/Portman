@@ -6,7 +6,7 @@ import errno
 from pathlib import Path
 import re
 from threading import Event
-from typing import Protocol
+from typing import Iterator, Protocol
 
 
 @dataclass(frozen=True)
@@ -53,6 +53,7 @@ class ScanResult:
 
 class DocumentClassifier(Protocol):
     def classify(self, path: Path) -> DocumentAssignment: ...
+    def read_text(self, path: Path) -> str: ...
 
 
 class CopyJournal(Protocol):
@@ -142,6 +143,36 @@ class DocumentSorter:
                 path = base/name
                 if path.suffix.casefold() == ".pdf" and not _linked(path) and not path.is_relative_to(target):
                     yield path
+
+    def search_pdfs(self, folder: Path, pattern: str, recursive: bool = True,
+                    cancel: Event | None = None) -> Iterator[tuple[Path, str]]:
+        """Liefert den Suchstatus jeder PDF im gewählten Ordner."""
+        needle = " ".join(pattern.casefold().split())
+        if not needle:
+            raise ValueError("Bitte ein Suchmuster eingeben.")
+        if not folder.is_dir():
+            raise ValueError("Der Suchordner existiert nicht.")
+
+        def on_error(error):
+            raise ValueError("Ein Suchordner ist nicht lesbar.") from error
+
+        for directory, dirs, names in os.walk(folder, followlinks=False, onerror=on_error):
+            if cancel and cancel.is_set():
+                raise SortCancelled()
+            base = Path(directory)
+            dirs[:] = sorted(name for name in dirs if recursive and not _linked(base / name))
+            for name in sorted(names):
+                if cancel and cancel.is_set():
+                    raise SortCancelled()
+                path = base / name
+                if path.suffix.casefold() != ".pdf" or _linked(path):
+                    continue
+                try:
+                    content = " ".join(self.classifier.read_text(path).casefold().split())
+                except (OSError, ValueError):
+                    yield path, "error"
+                    continue
+                yield path, "match" if needle in content else "miss" if content else "no_text"
 
     def _verified_copy(self, root, relative, digest, cancel):
         if relative.is_absolute() or ".." in relative.parts or len(relative.parts) < 4:

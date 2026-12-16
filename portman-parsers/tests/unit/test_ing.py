@@ -575,6 +575,8 @@ def test_sale_with_allowance_offset_reads_tax_details_ing_i2():
         "Bemessungsgrundlage für KapSt 40,00 EUR\n"
         "Verrechnungstopf ausländ. Quellensteuer vor Geschäft 2,00 EUR\n"
         "Verrechnungstopf ausländ. Quellensteuer nach Geschäft 0,00 EUR\n"
+        "Verrechnungstopf Aktien vor Geschäft 30,00 EUR\n"
+        "Verrechnungstopf Aktien nach Geschäft 12,00 EUR\n"
         "Sparer-Pauschbetrag nach Geschäft 0,00 EUR\n",
         total="90,47", taxes="Kapitalertragsteuer 25,00 % EUR 8,00\nSolidaritätszuschlag 5,50 % EUR 0,53\n"), "ing-i2")
     tax, = result.events[0].tax_events
@@ -585,6 +587,16 @@ def test_sale_with_allowance_offset_reads_tax_details_ing_i2():
     pots = {pot.pot.value: (pot.before, pot.after) for pot in state.pots}
     assert pots["EXEMPTION_REMAINING"] == (MissingValue.UNKNOWN, Decimal("0.00"))
     assert pots["FOREIGN_TAX"] == (Decimal("2.00"), Decimal("0.00"))
+    assert pots["STOCK_LOSSES"] == (Decimal("30.00"), Decimal("12.00"))
+    assert state.value_date == result.events[0].trades[0].value_date
+    with_stock_offset = parse_ing(sale_text(
+        "Veräußerungsgewinn nach Differenzmethode 60,00 EUR\n"
+        "Mit Verrechnungstopf Aktien verrechnet -20,00 EUR\n"
+        "KapSt-pflichtiger Kapitalertrag 40,00 EUR\n"), "ing-stock-gain")
+    booked, = with_stock_offset.events[0].tax_events
+    assert booked.assessment_basis == Decimal("60.00")
+    assert booked.taxable_amount == Decimal("40.00")
+    assert booked.assessment_basis_evidence_ids
 
 
 def test_sale_gain_without_tax_is_tax_information_and_loss_has_none_ing_i2():

@@ -5002,6 +5002,7 @@ def create_app(
                                 "tax": euro(item.estimated_tax), "upper_tax": euro(item.upper_tax),
                                 "capital_gains_tax": euro(item.estimated_capital_gains_tax),
                                 "solidarity_surcharge": euro(item.estimated_solidarity_surcharge),
+                                "exemption_after_estimate": euro(item.exemption_after_estimate),
                                 "cash_accounts": ", ".join(names.get(value, value) for value in item.cash_account_ids) or None,
                                 "reasons": item.reasons,
                             } for item in result.subjects
@@ -7157,7 +7158,7 @@ def create_app(
         return render_template(
             "tax.html", available=tax_available(), rows=tuple(rows), accounts=accounts, year=year, error=error,
             tax=overall, unassigned=unassigned, base_rates=base_rates, advance_tax=advance_tax_view(year) if tax_available() else None,
-            loss_offsets=loss_offset_view(year, {account.account_id: account.name for account in accounts}) if tax_available() else None,
+            loss_offsets=loss_offset_view(year, accounts, tuple(row["subject"] for row in rows)) if tax_available() else None,
             base_rate_notice={"saved": "Basiszins gespeichert."}.get(request.args.get("base_rate", "")),
             base_rate_error=base_rate_error,
             form=form or {}, saved=request.args.get("saved"), csrf_token=tax_csrf(),
@@ -7219,14 +7220,29 @@ def create_app(
                            "TAX_NOTICE_STATE": "Stand laut Mitteilung"}
     LOSS_OFFSET_TAXES = {"CAPITAL_GAINS_TAX": "KapESt", "SOLIDARITY_SURCHARGE": "Soli", "CHURCH_TAX": "KiSt"}
 
-    def loss_offset_view(year: int, names: dict) -> dict | None:
+    def loss_offset_view(year: int, accounts, tax_subjects) -> dict | None:
         """Parserauftrag 4.55: Topfstände und Verrechnungsläufe je Bank (kumulierte Bankwerte, nie summiert)."""
         lister = getattr(workflow, "list_loss_offsets", None)
         if lister is None:
             return None
         records = lister(year)
-        if not records:
-            return {"banks": (), "count": 0}
+        names = {account.account_id: account.name for account in accounts}
+        from portman_v10.application.loss_pot_reconciliation import review_loss_pot_history
+
+        get_sales = getattr(workflow, "get_realized_gains", None)
+        review = ()
+        review_error = None
+        if get_sales is not None and accounts:
+            try:
+                sales = get_sales(year)
+                load_activity = getattr(workflow, "list_loss_pot_activity", None)
+                first_reference_year = getattr(workflow, "first_loss_pot_reference_year", None)
+                first_year = first_reference_year(year) if first_reference_year is not None else year
+                instruments = tuple(all_pages(workflow.list_instruments))
+                review = review_loss_pot_history(year, first_year, tuple(accounts), instruments, tax_subjects,
+                                                 sales.items, records, date.today(), lister, load_activity or (lambda year: ()))
+            except ApplicationError as error:
+                review_error = error.message
 
         def amount(value):
             return value.text if value is not None else "unbekannt"
@@ -7261,7 +7277,7 @@ def create_app(
                                "latest": tuple({"label": label, "value": f"{latest[key][0].text} EUR", "as_of": latest[key][1].isoformat()}
                                                for key, label in LOSS_OFFSET_POTS if key in latest),
                                "rows": tuple(rows), "runs": sum(1 for entry in entries if entry.source != "TAX_NOTICE_STATE")})
-        return {"banks": tuple(view_banks), "count": len(records)}
+        return {"banks": tuple(view_banks), "count": len(records), "review": review, "review_error": review_error}
 
     def advance_tax_view(year: int) -> dict | None:
         """V10-221: Rückrechnung (Zufluss im Jahr) und Prognose (laufendes Jahr) nur aus dem Kern; reine Formatierung."""

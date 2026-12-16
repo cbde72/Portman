@@ -328,7 +328,7 @@ class BaaderPlugin:
         if detection.handler_id in {"dividende", "vorabpauschale"}:
             attributes["quantity"] = str(money(required(SEC, document.text, "Wertpapierkopf").group(3)))
         loss_offsets = (self._tax_pot_state(document, depot_no, events[0], evidence)
-                        if detection.handler_id in {"dividende", "vorabpauschale"} and events else ())
+                        if detection.handler_id in {"dividende", "vorabpauschale", "wertpapierabrechnung"} and events else ())
         return ParsedDocument(
             stable_id("result", document.document_id, self.metadata.version),
             document.document_id,
@@ -372,7 +372,8 @@ class BaaderPlugin:
             return ()
         end = text.find("Bemessungsgrundlagen", start)
         signed = r"(\d[\d.]*,\d{2})(\s*-)?"
-        row = re.compile(r"(?m)^\s*(Kapitalertragsteuer|Solidaritätszuschlag|Kirchensteuer|angerechnete QueSt\.[^\n]*?|Quellensteuertopf)"
+        row = re.compile(r"(?m)^\s*(Kapitalertragsteuer|Solidaritätszuschlag|Kirchensteuer|angerechnete QueSt\.[^\n]*?|Quellensteuertopf"
+                         r"|Aktienverlusttopf(?:[ \t]+\(AVT\))?|Allgemeiner Verlusttopf|Verlusttopf allgemein)"
                          r"\s+EUR\s+" + signed + r"\s+EUR\s+" + signed + r"\s+EUR\s+" + signed + r"\s*$")
         kinds = {"Kapitalertragsteuer": "CAPITAL_GAINS_TAX", "Solidaritätszuschlag": "SOLIDARITY_SURCHARGE", "Kirchensteuer": "CHURCH_TAX"}
         chains = {}
@@ -381,7 +382,12 @@ class BaaderPlugin:
             if values[0] + values[1] != values[2]:
                 raise ValueError("Baader-Steuertopf: vorher + Erhöhung/Reduktion ≠ nachher")
             label = found.group(1)
-            key = kinds.get(label) or (LossOffsetPot.CREDITED_FOREIGN_TAX if label.startswith("angerechnete") else LossOffsetPot.FOREIGN_TAX)
+            if label.startswith("Aktienverlusttopf"):
+                key = LossOffsetPot.STOCK_LOSSES
+            elif label.startswith(("Allgemeiner Verlusttopf", "Verlusttopf allgemein")):
+                key = LossOffsetPot.OTHER_LOSSES
+            else:
+                key = kinds.get(label) or (LossOffsetPot.CREDITED_FOREIGN_TAX if label.startswith("angerechnete") else LossOffsetPot.FOREIGN_TAX)
             evidence_id, _page = ev("loss_offset_pot_state", found.group(0).strip())
             chain = chains.setdefault(key, [])
             if chain and chain[-1][1] != values[0]:
@@ -396,9 +402,10 @@ class BaaderPlugin:
                 pots.append(LossOffsetPotState(key, chain[0][0], chain[-1][1], evs))
             else:
                 taxes.append(LossOffsetTax(key, 0, MissingValue.UNKNOWN, chain[0][0], chain[-1][1], evidence_ids=evs))
+        value_date = event.trades[0].value_date if len(event.trades) == 1 else MissingValue.UNKNOWN
         return (LossOffsetStatement(
             stable_id("loss-offset", "baader", event.event_id), document.document_id, "baader", LossOffsetSource.TAX_NOTICE_STATE,
-            event.event_date.year, event.event_date, depot_number=depot_no, pots=tuple(pots), taxes=tuple(taxes),
+            event.event_date.year, event.event_date, value_date=value_date, depot_number=depot_no, pots=tuple(pots), taxes=tuple(taxes),
             evidence_ids=tuple(item[2] for chain in chains.values() for item in chain)),)
 
     def _snapshot(self, document, handler, depot_id, ev):
@@ -721,7 +728,7 @@ class BaaderPlugin:
         tax_matches = [
             (kind, match)
             for kind, label in (("CAPITAL_GAINS_TAX", "Kapitalertragsteuer"), ("SOLIDARITY_SURCHARGE", "Solidaritätszuschlag"), ("CHURCH_TAX", "Kirchensteuer"))
-            for match in [re.search(r"(?m)^\s*" + label + r"\s+" + currency + r"\s+(" + NUM + r")", text)]
+            for match in [re.search(r"(?m)^[ \t]*" + label + r"[ \t]+" + currency + r"[ \t]+(" + NUM + r")[ \t]*-?[ \t]*$", text)]
             if match
         ]
         tax_total = sum((money(x.group(1)) for _, x in tax_matches), Decimal())
@@ -735,10 +742,9 @@ class BaaderPlugin:
         settle_ev, _ = ev("settlement", settled.group(0))
         fee_evs = tuple(ev("fee", x.group(0).strip())[0] for x in fee_matches)
         tax_evs = tuple(ev("tax", x.group(0).strip())[0] for _, x in tax_matches)
-        # B1: Bemessungsgrundlage brutto/netto nur am vorhandenen Steuerereignis (Verkauf mit Steuerabzug); ohne Steuerzeile
-        # entsteht weiterhin kein Steuerereignis.
+        # Auch eine Verlustabrechnung ohne Steuerabzug kann eine Bemessungsgrundlage ausweisen.
         assessment_basis, taxable_amount, basis_evs, taxable_basis, basis_ev = (
-            tax_bases(text, ev) if tax_matches else (MissingValue.UNKNOWN, MissingValue.UNKNOWN, (), None, None))
+            tax_bases(text, ev) if tax_matches or side == "SELL" else (MissingValue.UNKNOWN, MissingValue.UNKNOWN, (), None, None))
         event_id = stable_id("event", "baader-trade", DEPOT.search(text).group(1), reference)
         cash_id = stable_id("cash", event_id)
         cash = CashMovement(
@@ -799,7 +805,7 @@ class BaaderPlugin:
                 TaxEvent(
                     stable_id("tax", event_id),
                     event_id,
-                    "TRADE_TAX",
+                    "TRADE_TAX" if tax_matches else "INCOME_TAX_STATUS",
                     tuple(TaxComponent(kind, money(x.group(1)), currency) for kind, x in tax_matches),
                     taxable_basis=taxable_basis,
                     cash_movement_id=cash_id,
@@ -818,7 +824,7 @@ class BaaderPlugin:
                     taxable_amount_evidence_ids=basis_evs,
                 ),
             )
-            if tax_matches
+            if tax_matches or basis_ev
             else ()
         )
         return FinancialEvent(
