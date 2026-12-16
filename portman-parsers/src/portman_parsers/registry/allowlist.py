@@ -72,6 +72,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("finanzreport", "PP comdirect Finanzreport", True),
     )),
     PluginMetadata("baader.pdf", "Baader", "2.6", (
+        HandlerMetadata("ex_ante_kosteninformation", "Baader Ex-ante-Kosteninformation", True),
         HandlerMetadata("zinsinformation", "Baader Zinsinformation", True),
         HandlerMetadata("hauptversammlung", "Baader Hauptversammlung", True),
         HandlerMetadata("agb_information", "Baader Geschäftsbedingungen", True),
@@ -190,8 +191,8 @@ def validate_allowlist() -> None:
     if len(ids) != len(set(ids)):
         raise RuntimeError("duplicate plugin id in allowlist")
     # 4.70: + Baader-Kryptoabrechnung (Kauf); 4.76: + Chase Kontoauszug; B6: + Baader-Erträgnisaufstellung; F3: + FNZ-Steuerbescheinigung; D2: + Deka-Steuerbescheinigung; + Baader-Steuerbescheinigung; D5: + Deka-Ertragsabrechnung; 0.68.0: + Miles & More Umsatzabrechnung
-    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 116:
-        raise RuntimeError("allowlist must contain exactly 116 handlers")
+    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 117:
+        raise RuntimeError("allowlist must contain exactly 117 handlers")
     if {plugin.group for plugin in APPROVED_PLUGINS} != {
         "comdirect", "Baader", "ING", "Deka", "FNZ / Finvesto", "Renault",
         "Bank of Scotland", "pbb direkt", "Chase", "Miles & More", "Generischer Dokument-Fallback",

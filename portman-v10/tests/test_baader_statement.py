@@ -210,9 +210,37 @@ class BaaderStatementTest(unittest.TestCase):
     def test_daily_statement_is_information_without_bookings(self, _link):
         job, preview, _review = self._import("baader-tag.pdf", DAILY)
         self.assertEqual(preview.documents[0].handler_id, "tageskontoauszug")
-        self.assertFalse(any(item.movements for item in preview.items))
-        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "baader-tag"))
+        self.assertEqual(preview.documents[0].status, "information")
+        self.assertIsNone(preview.documents[0].error_code)
+        item, = preview.items
+        self.assertEqual(item.kind, "information_document")
+        self.assertFalse(item.movements)
+        self.assertIn("booking", {evidence.field for evidence in item.source_evidence})
+        report = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "baader-tag"))
+        self.assertEqual(report.created_event_ids, ())
         self.assertEqual(self._query("SELECT count(*) FROM events WHERE kind='CASH_BOOKING'"), [(0,)])
+
+        period, preview, _review = self._import("baader-periode.pdf", STATEMENT)
+        self.workflow.commit_import(CommitImport(period.import_id, preview.revision, "baader-periode"))
+        self.assertEqual(self._query("SELECT count(*) FROM events WHERE kind='CASH_BOOKING'"), [(2,)])
+
+    def test_ex_ante_cost_information_does_not_book_forecast_costs(self, _link):
+        events_before = self._query("SELECT event_id FROM events ORDER BY event_id")
+        job, preview, _review = self._import(
+            "kosteninformation.pdf",
+            "EX-ANTE KOSTENINFORMATION12.05.2024 | 11:34\nBaader Bank AG\n"
+            "Kostenaufstellung vor Ordererteilung\nGesamtkosten 8,25 EUR",
+        )
+        document, = preview.documents
+        self.assertEqual((document.status, document.handler_id, document.error_code), ("information", "ex_ante_kosteninformation", None))
+        item, = preview.items
+        self.assertEqual(item.kind, "information_document")
+        self.assertFalse(item.movements)
+        self.assertFalse(item.components)
+        self.assertIn("document_date", {evidence.field for evidence in item.source_evidence})
+        report = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "baader-ex-ante"))
+        self.assertEqual(report.created_event_ids, ())
+        self.assertEqual(self._query("SELECT event_id FROM events ORDER BY event_id"), events_before)
 
 
     def _holding(self, day, instrument):

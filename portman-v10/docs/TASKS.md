@@ -1740,3 +1740,15 @@ Lesende Prüfung aller 3.375 PDFs unter `history-sorted/Bankdokumente` (Baader 5
 - **Berechnung im Anwendungskern.** Dieselbe Berechnungsgrundlage wie unter „Banken“ verwenden und den gespeicherten Einbezug aus V10-342 berücksichtigen. Der Cash-Bestand umfasst die einbezogenen Geldkonten mit ihren vorzeichenbehafteten Salden. Das Gesamtvermögen umfasst diese Geldsalden und die Kurswerte der einbezogenen Depots. Geldsalden und Depotwerte gehen jeweils einmal ein.
 - **Stichtag, Währung und Vollständigkeit.** Stände, Kurse und Währungen nach denselben Regeln wie auf der Bankenseite ausweisen. Fehlende Werte kennzeichnen. Währungen nur mit der vorhandenen belegten Umrechnung zusammenführen. Ein ausgeschlossener Konto- oder Depotbestand trägt zu keiner der beiden Kennzahlen bei.
 - **Abnahme.** Mit 1.000 € einbezogenem Cash und 4.000 € einbezogenem Depotwert zeigt das Dashboard 1.000 € Cash-Bestand und 5.000 € Gesamtvermögen. Wird das Geldkonto aus dem Gesamtsaldo genommen, fällt sein Beitrag aus beiden Kennzahlen heraus. Bankenseite und Dashboard liefern für denselben Stichtag dieselben Gesamtwerte. Stichtagswechsel, Fremdwährungen, negative Geldsalden und fehlende Depotkurse prüfen. Automatische Prüfung ist umgesetzt; Nutzerprüfung steht aus.
+
+#### Baader-Tageskontoauszüge als Information anzeigen
+
+- [~] V10-345 `[Import]` **Tageskontoauszug mit Buchungszeilen ohne Sperrmeldung anzeigen.** Der Parser liest die Zeilen für den Saldoabgleich. V10 zeigt das Original und seine Fundstellen als Information. Geldbewegungen werden über den Periodenkontoauszug erfasst.
+- **Automatische Prüfung.** Das Baader-Auszugstestmodul besteht mit 30 Tests. Die Regression prüft die Anzeige als Information, den Import ohne neue Buchung und den anschließenden Import des Periodenauszugs. Der betroffene Originalbeleg wurde im aktiven Profil erneut zur Vorschau eingelesen. Die zugehörige Gutschrift ist bereits durch den Periodenauszug belegt.
+- **Nutzerprüfung.** Die neu erstellte Importvorschau öffnen. Erwartet wird „Information“ mit erreichbarem Originalbeleg und ohne Buchungsvorschlag.
+
+#### Baader-Ex-ante-Kosteninformation erkennen
+
+- [~] V10-346 `[Parser+Import]` **Ex-ante-Kosteninformationen vor Ordererteilung als Beleginformation anzeigen.** Der Baader-Handler erkennt den Titel und liest das gedruckte Belegdatum auch bei direkt angeschlossenem Zeitstempel. V10 zeigt das Original und die Fundstellen. Die geschätzten Kosten bleiben im Beleg und erzeugen keine Buchung, Stückposition oder Ist-Kosten für die Auswertung.
+- **Automatische Prüfung.** Synthetische Fälle decken Bankbezug, Titel und Datum ab. Die V10-Regression prüft Vorschau und Übernahme als Information ohne neue Buchung. Im aktiven Profil wurde der gemeldete Originalbeleg erneut zur Vorschau eingelesen. Im Browser erscheint „Information – keine Buchung“.
+- **Nutzerprüfung.** In der neuen Importvorschau Dokumenttyp, Datum am Beleg und Link zum Original prüfen.

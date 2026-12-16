@@ -71,7 +71,7 @@ V10_INFORMATION_HANDLERS = frozenset({("user.comdirect-ertraege", "kosteninforma
                                       ("user.pbb-direkt", "archiv"),
                                       # 4.66: Festgeld-Zinsmitteilung ist Zweitinformation; gebucht wird über den Auszug.
                                       ("renault.kontoauszug", "zinsmitteilung"),
-                                      ("baader.pdf", "tageskontoauszug"),
+                                      ("baader.pdf", "tageskontoauszug"), ("baader.pdf", "ex_ante_kosteninformation"),
                                       # 4.55: Verlustverrechnung/Steuerausgleich – nur Steuerinformation (Geld über den Auszug).
                                       ("baader.pdf", "steuerausgleich"), ("user.ing-wertpapiere", "steuerverrechnung"),
                                       ("user.ing-wertpapiere", "verlustverrechnung_zusatzbeleg"),
@@ -194,7 +194,7 @@ V10_ADDITIONAL_HANDLERS = frozenset({
     ("baader.pdf", handler_id) for handler_id in (
         "quartalsaufstellung", "jahresdepotauszug", "dividende", "vorabpauschale",
         "depotuebertrag", "wertpapierabrechnung", "periodenkontoauszug", "tageskontoauszug", "kapitalmassnahme", "steuerausgleich",
-        "zero_depotuebersicht", "kryptoabrechnung", "ertraegnisaufstellung", "steuerbescheinigung",
+        "zero_depotuebersicht", "kryptoabrechnung", "ertraegnisaufstellung", "steuerbescheinigung", "ex_ante_kosteninformation",
     )
 }) | frozenset({
     ("user.ing-wertpapiere", handler_id) for handler_id in (
@@ -592,6 +592,11 @@ class PortmanParserAdapter:
         elif handler_key in V10_STATEMENT_AS_CASH_HANDLERS:
             result = self._statement_cash_events(result, keep_tax_lines=handler_key in V10_STATEMENT_TAX_LINE_HANDLERS,
                                                  purpose_only=handler_key in V10_CARD_STATEMENT_HANDLERS)
+        if handler_key == ("baader.pdf", "tageskontoauszug"):
+            # Der Parser liest die Tageszeilen für den Saldoabgleich. V10 bucht aus dem Periodenauszug.
+            result = replace(result, events=tuple(
+                event for event in result.events if event.kind != "CASH_BOOKING" or event.security_movements
+            ))
         evidence_by_id = {item.evidence_id: item for item in result.evidence}
         known_event_ids = {event.event_id for event in result.events}
         document_issues = tuple(issue for issue in issues if issue.event_id is None or issue.event_id not in known_event_ids)
@@ -944,6 +949,9 @@ class PortmanParserAdapter:
                                                account_sections=self._preview_account_sections(result, result.plugin_id))
         if information and not candidate_items:
             # Snapshots and account/depot reports describe a state, never a purchase or cash booking.
+            information_evidence = tuple(
+                PreviewEvidence(ev.evidence_id, ev.page_number, ev.field, ev.excerpt, ev.source_ref) for ev in result.evidence
+            ) if handler_key in {("baader.pdf", "tageskontoauszug"), ("baader.pdf", "ex_ante_kosteninformation")} else ()
             candidate_items.append(PreviewItem(
                 candidate_id=f"{document_id}:information", kind="information_document", disposition="unclassified",
                 account_ids=(), instrument_ids=(), amounts=(), effective_dates=(), description=None,
@@ -952,6 +960,7 @@ class PortmanParserAdapter:
                 parser_schema_version=result.schema_version, suggested_kind="information",
                 review_status="information", warnings=(),
                 original_text="\n".join(page.text for page in document.pages)[:12000],
+                source_evidence=information_evidence,
                 parser_package_version=self.package_version, parser_api_version=self.api_version,
                 extraction_preparation_version=preparation_version,
             ))
