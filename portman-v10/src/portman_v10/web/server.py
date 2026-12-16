@@ -5143,6 +5143,52 @@ def create_app(
                           for row in entry.rows),
             "compared": any(row.portman is not None for row in entry.rows),
         } for entry in getattr(analysis, "bank_sums", ()))
+        # V10-231: dieselben Kernabgleiche wie auf der bisherigen Steuerseite auch in
+        # /neu/analyse?tab=steuern zeigen. Referenzstände bleiben getrennt von der
+        # Fortschreibung; mehrdeutige Kontenzuordnungen werden nicht zusammengeführt.
+        loss_offsets = None
+        if hasattr(workflow, "list_loss_offsets") and hasattr(workflow, "get_realized_gains"):
+            settings_getter = getattr(workflow, "get_tax_institution_setting", None)
+            try:
+                tax_accounts = all_accounts()
+                institutions = sorted({item.institution.strip() for item in tax_accounts
+                                       if item.institution and item.institution.strip()}, key=str.casefold)
+                settings = tuple(settings_getter(institution) for institution in institutions) if settings_getter else ()
+                review_data = loss_offset_view(year, tax_accounts, subjects, settings)
+            except ApplicationError:
+                review_data = None
+            if review_data is not None:
+                reviews = review_data["review"]
+                if subject is not None:
+                    reviews = tuple(row for row in reviews if row.scope_id == subject.tax_subject_id
+                                    or row.scope_id in subject.account_ids)
+                account_ids = {item.account_id for item in tax_accounts}
+                loss_offsets = {
+                    "error": review_data["review_error"],
+                    "rows": tuple({
+                        "bank": row.bank, "owner": row.owner,
+                        "unresolved": row.scope_id in account_ids,
+                        "pot": {"STOCK_LOSSES": "Aktienverlusttopf", "OTHER_LOSSES": "allgemeiner Verlusttopf",
+                                "FOREIGN_TAX": "Quellensteuertopf"}.get(row.pot, row.pot),
+                        "current": euro(row.current),
+                        "current_date": neu_view.german_date(row.current_date) if row.current_date else None,
+                        "opening_date": neu_view.german_date(row.opening_date) if row.opening_date else None,
+                        "paid": euro(row.foreign_tax_paid), "creditable": euro(row.foreign_tax_creditable),
+                        "credited": euro(row.foreign_tax_credited),
+                        "bank_balance": {"text": row.bank_balance.text, "currency": "EUR"} if row.bank_balance else None,
+                        "bank_date": neu_view.german_date(row.as_of),
+                        "bank_document": url_for("open_document", document_id=row.document_id) if row.document_id else None,
+                        "calculated_at_reference": euro(row.calculated_at_reference),
+                        "difference": euro(row.difference, signed=True), "reason": row.reason,
+                        "comparisons": tuple({
+                            "date": neu_view.german_date(point.day),
+                            "before": point.before.text if point.before else None, "amount": point.amount.text,
+                            "calculated": euro(point.calculated), "difference": euro(point.difference, signed=True),
+                            "status": point.evidence_status or point.reason,
+                            "document": url_for("open_document", document_id=point.document_id) if point.document_id else None,
+                        } for point in row.comparisons),
+                    } for row in reviews),
+                }
         return {
             "year": year, "subjects": tuple({"id": item.tax_subject_id, "label": f"{item.bank_owner_context} · {item.owner_label}"}
                                             for item in subjects),
@@ -5161,6 +5207,7 @@ def create_app(
             "next_date": (today.strftime("%d.%m.%Y") if year + 1 == today.year else f"31.12.{year + 1}") if year < today.year else None,
             "manage_url": url_for("tax_page", year=year), "data_revision": analysis.data_revision,
             "untaxed": untaxed_income(year, subject),
+            "loss_offsets": loss_offsets,
         }
 
     @app.get("/neu/analyse")

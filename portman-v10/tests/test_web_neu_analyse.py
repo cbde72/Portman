@@ -377,6 +377,9 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
         self.assertIn("15,00\xa0€", kpis)
         self.assertIn("12,50\xa0€", kpis)
         self.assertIn("Werte in USD nicht enthalten", html)
+        self.assertIn('id="an-tax-pots"', html)
+        self.assertIn("Verlust- und Quellensteuertöpfe", html)
+        self.assertIn("Belegter Bankstand", html)
         orders = html[html.index('id="an-tax-orders"'):html.index('id="an-tax-months-title"')]
         self.assertIn("Bank A", orders)
         self.assertIn("400,00\xa0€ / 1.000,00\xa0€", orders)

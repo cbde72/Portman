@@ -326,6 +326,7 @@ dd { margin: 0; }
 .import-row-menu { position: relative; }
 .import-row-menu summary { cursor: pointer; color: var(--accent); }
 .import-row-menu a { display: inline-block; padding: .3rem 0; }
+.reparse-document { display: block; }
 .reparse-document small { color: var(--muted); }
 #import-pending-list { width: 100%; }
 #selection-actions[hidden], #selection-tools[hidden] { display: none; }

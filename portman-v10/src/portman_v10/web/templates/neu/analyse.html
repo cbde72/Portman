@@ -385,6 +385,35 @@
       {% endif %}
     </section>
 
+    {% if tax.loss_offsets %}
+    <section class="weight-section" aria-labelledby="an-tax-pots-title">
+      <h3 id="an-tax-pots-title">Verlust- und Quellensteuertöpfe</h3>
+      <p class="section-sub">Bankstände sind belegte Referenzwerte. Die Fortschreibung aus erfassten Vorgängen wird getrennt angezeigt; fehlende Werte bleiben unbekannt.</p>
+      {% if tax.loss_offsets.error %}<p class="alert" role="alert">{{ tax.loss_offsets.error }}</p>{% endif %}
+      {% if tax.loss_offsets.rows %}
+      <div class="card fee-table-wrap">
+        <table class="fee-table" id="an-tax-pots">
+          <thead><tr><th scope="col">Bank / Steuerbezug</th><th scope="col">Topf</th><th scope="col" class="num">Fortgeschrieben</th><th scope="col" class="num">Belegter Bankstand</th><th scope="col" class="num">Portman am Stichtag</th><th scope="col">Abweichung</th></tr></thead>
+          <tbody>{% for row in tax.loss_offsets.rows %}
+            <tr>
+              <th scope="row">{{ row.bank }}<span class="sub">{{ row.owner }}{% if row.unresolved %} · Steuerbezug nicht eindeutig zugeordnet{% endif %}</span></th>
+              <td>{{ row.pot }}{% if row.pot == "Quellensteuertopf" %}<span class="sub">gezahlt {{ row.paid.text if row.paid else "unbekannt" }} · anrechenbar {{ row.creditable.text if row.creditable else "unbekannt" }} · bereits angerechnet {{ row.credited.text if row.credited else "unbekannt" }}</span>{% endif %}</td>
+              <td class="num">{% if row.current %}{{ row.current.text }}&nbsp;{{ row.current.currency }}{% else %}unbekannt{% endif %}{% if row.current_date %}<span class="sub">{{ row.current_date }}{% if row.opening_date %} · Start {{ row.opening_date }}{% endif %}</span>{% endif %}</td>
+              <td class="num">{% if row.bank_balance %}{{ row.bank_balance.text }}&nbsp;{{ row.bank_balance.currency }}<span class="sub">{{ row.bank_date }}{% if row.bank_document %} · <a href="{{ row.bank_document }}">Beleg</a>{% endif %}</span>{% else %}–{% endif %}</td>
+              <td class="num">{% if row.calculated_at_reference %}{{ row.calculated_at_reference.text }}&nbsp;{{ row.calculated_at_reference.currency }}{% else %}–{% endif %}</td>
+              <td>{% if row.difference %}{{ row.difference.text }}&nbsp;{{ row.difference.currency }}{% elif row.reason %}{{ row.reason }}{% else %}–{% endif %}</td>
+            </tr>
+            {% if row.reason and row.difference %}<tr><td colspan="6"><span class="sub">{{ row.reason }}</span></td></tr>{% endif %}
+            {% if row.comparisons|length > 1 %}<tr><td colspan="6"><details><summary>Belegte Bankstände und Abgleichsverlauf</summary><table class="fee-table"><thead><tr><th>Stichtag</th><th class="num">Bank vorher → nachher</th><th class="num">Portman</th><th class="num">Abweichung</th><th>Status / Beleg</th></tr></thead><tbody>
+              {% for point in row.comparisons %}<tr><td>{{ point.date }}</td><td class="num">{% if point.before %}{{ point.before }} → {% endif %}{{ point.amount }} EUR</td><td class="num">{% if point.calculated %}{{ point.calculated.text }}&nbsp;{{ point.calculated.currency }}{% else %}–{% endif %}</td><td class="num">{% if point.difference %}{{ point.difference.text }}&nbsp;{{ point.difference.currency }}{% else %}–{% endif %}</td><td>{{ point.status }}{% if point.document %} · <a href="{{ point.document }}">Beleg</a>{% endif %}</td></tr>{% endfor %}
+            </tbody></table></details></td></tr>{% endif %}
+          {% endfor %}</tbody>
+        </table>
+      </div>
+      {% else %}<p class="section-sub" id="an-tax-pots-empty">Keine belegten oder fortgeschriebenen Töpfe für diesen Steuerbezug im Jahr {{ tax.year }}.</p>{% endif %}
+    </section>
+    {% endif %}
+
     <section class="weight-section" aria-labelledby="an-tax-months-title">
       <h3 id="an-tax-months-title">Steuern nach Monaten</h3>
       <figure class="card return-chart" id="an-tax-chart">

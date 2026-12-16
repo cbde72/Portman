@@ -53,7 +53,84 @@ class LossPotReviewTests(unittest.TestCase):
                                ("creditable_foreign_tax_arisen", "10")))
         (unknown,) = review_foreign_tax_pots(2025, (account,), (subject,), (incomplete,), ())
         self.assertIsNone(unknown.current)
-        self.assertIn("nicht vollständig belegt", unknown.reason)
+        self.assertIn("unvollständige Quellensteuerwerte", unknown.reason)
+
+    def test_foreign_tax_repeated_cumulative_statement_for_same_depot_is_counted_once(self):
+        account = Account("depot", "Depot", "position", "depot", "Baader Bank", None, None, True, 1)
+        subject = TaxSubject("owner", "Baader", "Inhaber", ("depot",), 1)
+        values = tuple(SimpleNamespace(key=key, amount=ExactValue(value)) for key, value in (
+            ("foreign_tax_withheld", "15"), ("creditable_foreign_tax_arisen", "10"), ("credited_foreign_tax", "4")))
+
+        def statement(record_id):
+            return SimpleNamespace(record_id=record_id, bank="baader", tax_year=2025, currency="EUR",
+                                   period_end=date(2025, 12, 31), depot_account_id="depot", covers_subject=False,
+                                   document_id=record_id, values=values)
+
+        rows = review_foreign_tax_pots(2025, (account,), (subject,), (statement("one"), statement("copy")), ())
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0].foreign_tax_paid, rows[0].foreign_tax_creditable,
+                          rows[0].foreign_tax_credited, rows[0].current),
+                         tuple(map(RationalAmount, (15, 10, 4, 6))))
+
+    def test_foreign_tax_conflicting_repeated_statement_stays_unknown(self):
+        account = Account("depot", "Depot", "position", "depot", "Baader Bank", None, None, True, 1)
+        subject = TaxSubject("owner", "Baader", "Inhaber", ("depot",), 1)
+
+        def statement(record_id, paid):
+            values = tuple(SimpleNamespace(key=key, amount=ExactValue(value)) for key, value in (
+                ("foreign_tax_withheld", paid), ("creditable_foreign_tax_arisen", "10"), ("credited_foreign_tax", "4")))
+            return SimpleNamespace(record_id=record_id, bank="baader", tax_year=2025, currency="EUR",
+                                   period_end=date(2025, 12, 31), depot_account_id="depot", covers_subject=False,
+                                   document_id=record_id, values=values)
+
+        (row,) = review_foreign_tax_pots(2025, (account,), (subject,), (statement("one", "15"), statement("corrected", "16")), ())
+        self.assertIsNone(row.current)
+        self.assertIn("Widersprüchliche", row.reason)
+
+    def test_conflicting_equal_date_bank_references_are_not_selected_arbitrarily(self):
+        account = Account("depot", "Depot", "position", "depot", "Baader Bank", None, None, True, 1)
+        subject = TaxSubject("owner", "Baader", "Inhaber", ("depot",), 1)
+        end = date(2025, 12, 31)
+        annual = SimpleNamespace(record_id="annual", bank="baader", tax_year=2025, currency="EUR", period_end=end,
+                                 depot_account_id="depot", covers_subject=False, document_id="annual-doc",
+                                 values=tuple(SimpleNamespace(key=key, amount=ExactValue(value)) for key, value in (
+                                     ("foreign_tax_withheld", "15"), ("creditable_foreign_tax_arisen", "10"),
+                                     ("credited_foreign_tax", "4"))))
+        def bank(document, amount):
+            return SimpleNamespace(bank="baader", as_of=end, account_id=None, depot_account_id="depot", document_id=document,
+                                   pots=(LossOffsetPotRecord("FOREIGN_TAX", None, ExactValue(amount)),))
+        (row,) = review_foreign_tax_pots(2025, (account,), (subject,), (annual,), (bank("one", "6"), bank("two", "7")))
+        self.assertIsNone(row.bank_balance)
+        self.assertIsNone(row.difference)
+        self.assertIn("Widersprüchliche gleichdatierte", row.reason)
+
+    def test_foreign_tax_bank_reference_remains_visible_without_annual_statement(self):
+        account = Account("depot", "Depot", "position", "depot", "Baader Bank", None, None, True, 1)
+        subject = TaxSubject("owner", "Baader", "Inhaber", ("depot",), 1)
+        day = date(2025, 12, 31)
+        bank = SimpleNamespace(bank="baader", as_of=day, account_id=None, depot_account_id="depot", document_id="bank-doc",
+                               pots=(LossOffsetPotRecord("FOREIGN_TAX", None, ExactValue("12")),))
+        (row,) = review_foreign_tax_pots(2025, (account,), (subject,), (), (bank,))
+        self.assertEqual(row.bank_balance, ExactValue("12"))
+        self.assertIsNone(row.current)
+        self.assertIn("Jahresbelegen fehlen", row.reason)
+
+    def test_partial_foreign_tax_statements_across_depots_in_one_subject_add_once_each(self):
+        accounts = tuple(Account(key, f"Depot {key}", "position", "depot", "Baader Bank", None, None, True, 1)
+                         for key in ("one", "two"))
+        subject = TaxSubject("owner", "Baader", "Inhaber", ("one", "two"), 1)
+
+        def statement(account_id, record_id):
+            values = tuple(SimpleNamespace(key=key, amount=ExactValue(value)) for key, value in (
+                ("foreign_tax_withheld", "15"), ("creditable_foreign_tax_arisen", "10"), ("credited_foreign_tax", "4")))
+            return SimpleNamespace(record_id=record_id, bank="baader", tax_year=2025, currency="EUR",
+                                   period_end=date(2025, 12, 31), depot_account_id=account_id, covers_subject=False,
+                                   document_id=record_id, values=values)
+
+        (row,) = review_foreign_tax_pots(2025, accounts, (subject,),
+                                         (statement("one", "a"), statement("two", "b")), ())
+        self.assertEqual((row.foreign_tax_paid, row.foreign_tax_creditable, row.foreign_tax_credited, row.current),
+                         tuple(map(RationalAmount, (30, 20, 8, 12))))
 
     def test_orders_signed_bank_chain_and_compares_only_end_of_day(self):
         account = Account("a", "Depot", "position", "depot", "comdirect", None, None, True, 1)

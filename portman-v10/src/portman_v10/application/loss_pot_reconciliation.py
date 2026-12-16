@@ -270,6 +270,34 @@ def review_foreign_tax_pots(year, accounts, subjects, annual_records, bank_recor
             group["end"] = max(group["end"], record.period_end)
             group["account_ids"].add(account_id)
 
+    # Ein belegter Banktopf bleibt sichtbar, auch wenn zur Steuerbeziehung noch
+    # keine vollständige Jahresbescheinigung mit den Rechenbestandteilen vorliegt.
+    for record in bank_records:
+        if getattr(record, "currency", "EUR") != "EUR" or not any(pot.pot == "FOREIGN_TAX" for pot in record.pots):
+            continue
+        record_bank = aliases.get(record.bank.casefold(), record.bank.casefold())
+        linked_ids = {account_id for account_id in (record.account_id, record.depot_account_id) if account_id}
+        for account_id in linked_ids:
+            account = account_by_id.get(account_id)
+            if account is None:
+                continue
+            bank = (account.institution or "").strip() or "Bank nicht zugeordnet"
+            if bank.casefold() != record_bank:
+                continue
+            if institution_settings is not None and not institution_settings.get(bank.casefold(), True):
+                continue
+            assigned = subject_by_account.get(account_id, ())
+            owner_subject = assigned[0] if len(assigned) == 1 else None
+            scope_id = owner_subject.tax_subject_id if owner_subject else account_id
+            key = bank.casefold(), scope_id
+            if key not in grouped:
+                owner = (owner_subject.owner_label or owner_subject.bank_owner_context) if owner_subject else account.name
+                grouped[key] = {"bank": bank, "owner": owner, "records": [], "end": record.as_of,
+                                "account_ids": set()}
+            elif not grouped[key]["records"]:
+                grouped[key]["end"] = max(grouped[key]["end"], record.as_of)
+            grouped[key]["account_ids"].add(account_id)
+
     output = []
     keys = ("foreign_tax_withheld", "creditable_foreign_tax_arisen", "credited_foreign_tax")
     for (bank_key, scope_id), group in grouped.items():
@@ -277,8 +305,18 @@ def review_foreign_tax_pots(year, accounts, subjects, annual_records, bank_recor
         records = [record for record in group["records"] if record.covers_subject] or group["records"]
         amounts = {key: [] for key in keys}
         missing = False
+        seen_coverages = {}
         for record in records:
             values = {value.key: value.amount for value in record.values}
+            # Jahresbescheinigungen sind kumulative Stände. Wiederholte Belege desselben Depots
+            # zählen höchstens einmal; abweichende Wiederholungen machen den Wert ungeklärt.
+            coverage = "subject" if record.covers_subject else record.depot_account_id
+            signature = tuple((key, values[key].text if key in values else None) for key in keys)
+            if coverage in seen_coverages:
+                if seen_coverages[coverage] != signature:
+                    missing = True
+                continue
+            seen_coverages[coverage] = signature
             for key in keys:
                 if key not in values:
                     missing = True
@@ -287,7 +325,7 @@ def review_foreign_tax_pots(year, accounts, subjects, annual_records, bank_recor
         paid = creditable = credited = balance = None
         reason = ""
         if missing or any(not amounts[key] for key in keys):
-            reason = "Bezahlte, anrechenbare oder bereits angerechnete Quellensteuer ist nicht vollständig belegt"
+            reason = "Widersprüchliche oder unvollständige Quellensteuerwerte; keine Summe gebildet"
         else:
             paid, creditable, credited = (sum(amounts[key], ZERO) for key in keys)
             balance = max(ZERO, min(paid, creditable) - credited)
@@ -305,6 +343,10 @@ def review_foreign_tax_pots(year, accounts, subjects, annual_records, bank_recor
         document_id = state_matches[0][0].document_id if len(values) == 1 and state_matches else None
         calculated = balance if bank_balance is not None else None
         difference = calculated - RationalAmount.from_decimal(bank_balance.text) if calculated is not None else None
+        if len(values) > 1:
+            reason = "Widersprüchliche gleichdatierte Bankstände; Abweichung nicht berechnet"
+        elif not records and bank_balance is not None:
+            reason = "Bankstand belegt; Quellensteuerwerte aus Jahresbelegen fehlen"
         comparison = ()
         if bank_balance is not None:
             comparison = (LossPotComparison(group["end"], bank_balance, calculated, difference, document_id, reason),)
