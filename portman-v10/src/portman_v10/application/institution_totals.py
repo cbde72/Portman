@@ -111,8 +111,10 @@ def wealth_by_institution(accounts: tuple[Account, ...], overview: Overview,
     institutions = tuple(
         InstitutionTotal(name, tuple(sorted(members, key=lambda item: (item.account.kind != "cash",
                                                                          item.account.name.casefold()))),
-                         currency_totals(value for member in members for value in member.values))
+                         currency_totals(value for member in members if member.account.include_in_total
+                                         for value in member.values))
         for name, members in sorted(by_institution.items(), key=lambda item: (item[0] == NO_INSTITUTION, item[0].casefold())))
-    every_value = tuple(value for institution in institutions for member in institution.accounts for value in member.values)
+    every_value = tuple(value for institution in institutions for member in institution.accounts
+                        if member.account.include_in_total for value in member.values)
     return WealthByInstitution(institutions, currency_totals(every_value),
                                currency_totals(value for value in every_value if value.kind == "cash"))

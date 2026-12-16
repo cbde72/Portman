@@ -18,6 +18,23 @@
   {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
   {% if precompute_notice %}<p class="warning" role="status" id="precompute-stale">{{ precompute_notice }}</p>{% endif %}
   {% if background_pending %}<p class="notice" role="status" id="db-background"><a href="{{ url_for('neu_background_page') }}">{{ background_pending }} {{ "neuer Beleg" if background_pending == 1 else "neue Belege" }} zu prüfen</a></p>{% endif %}
+  {% if profile_totals is not none %}
+  <section class="db-profile-totals" id="db-profile-totals" aria-label="Gesamtwerte des Profils am {{ as_of_text }}">
+    <p class="db-profile-caption">Gesamtwerte des Profils · {{ as_of_text }}</p>
+    <dl class="db-profile-kpis">
+      {% for key, label in (("cash", "Cash-Bestand"), ("wealth", "Gesamtvermögen")) %}
+      <div class="db-profile-kpi" id="db-profile-{{ key }}"><dt>{{ label }}</dt><dd>
+        {% for total in profile_totals[key] %}<span class="db-profile-total">{% if total.amount %}{{ total.amount.text }}&nbsp;{{ total.amount.currency }}{% else %}–{% endif %}
+          {% if total.completeness == "incomplete" %}<sup title="{{ total.unavailable_count }} von {{ total.value_count }} Werten unbekannt; deshalb keine Summe">ohne {{ total.unavailable_count }} {{ "Wert" if total.unavailable_count == 1 else "Werte" }}</sup>
+          {% elif total.completeness in ("unknown", "not_reported") %}<sup title="Wert oder Währung nicht belegt">unbekannt</sup>{% endif %}
+          {% if total.calculated_count %}<sup title="Kurswert aus der letzten Abrechnung berechnet">davon {{ total.calculated_count }} berechnet</sup>{% endif %}</span>
+        {% else %}<span class="num unknown" title="keine Werte">–</span>{% endfor %}
+      </dd></div>
+      {% endfor %}
+    </dl>
+    <p class="db-profile-note">Depotfilter und Portfolioanalyse beziehen sich weiterhin auf die ausgewählten Depots.</p>
+  </section>
+  {% endif %}
   {% if head %}
   <section class="db-head" id="db-head" aria-label="Portfolio">
     <figure class="db-donut">

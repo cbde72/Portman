@@ -6,7 +6,7 @@ import re
 from tempfile import TemporaryDirectory
 import unittest
 
-from portman_v10.application.contracts import AccountIdentifier, AccountInput, InstrumentInput, OpeningBalanceInput
+from portman_v10.application.contracts import AccountIdentifier, AccountInput, InstrumentInput, OpeningBalanceInput, Search
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
@@ -89,6 +89,51 @@ class WebAccountTests(unittest.TestCase):
         self.assertEqual((movements["quantity"].account_id, movements["quantity"].account_assignment), (depot.account_id, "exact_identifier"))
         html = self.client.get(response.headers["Location"], base_url=BASE_URL).get_data(as_text=True)
         self.assertNotIn("nicht zugeordnet", html)
+
+    def test_account_total_checkbox_and_reactivation_save_independently(self):
+        giro, _depot = self._create_linked_pair()
+        html = self.client.get("/accounts", base_url=BASE_URL).get_data(as_text=True)
+        self.assertIn('name="active" value="1" checked aria-label="comdirect Giro aktiv"', html)
+        self.assertIn('name="include_in_total" value="1" checked aria-label="comdirect Giro im Gesamtsaldo enthalten"', html)
+
+        included = self.client.post(f"/accounts/{giro.account_id}/settings", data={
+            "_csrf_token": self._token(), "expected_revision": str(giro.revision), "setting": "include_in_total",
+            "include_in_total": "0",
+        }, base_url=BASE_URL, headers=SAME_ORIGIN)
+        self.assertEqual(included.status_code, 303)
+        excluded = self.store.get_account(giro.account_id)
+        self.assertEqual((excluded.active, excluded.include_in_total), (True, False))
+
+        inactive = self.store.deactivate_account(excluded.account_id, excluded.revision)
+        before_events = self.store.search_transactions(Search()).total_count
+        response = self.client.post(f"/accounts/{giro.account_id}/settings", data={
+            "_csrf_token": self._token(), "expected_revision": str(inactive.revision), "setting": "active", "active": "1",
+        }, base_url=BASE_URL, headers=SAME_ORIGIN)
+        self.assertEqual(response.status_code, 303)
+        reactivated = self.store.get_account(giro.account_id)
+        self.assertEqual((reactivated.active, reactivated.include_in_total), (True, False))
+        self.assertEqual(self.store.search_transactions(Search()).total_count, before_events,
+                         "Reaktivierung erzeugt keine neue Buchung")
+
+    def test_unchecking_active_opens_closing_summary_without_deactivating(self):
+        giro, _depot = self._create_linked_pair()
+        self.assertEqual(self._post(account_type="savings", name="Tagesgeld", institution="comdirect", currency="EUR").status_code, 303)
+        target = self._accounts()["Tagesgeld"]
+        self.store.record_opening(OpeningBalanceInput("closing-preview-opening", giro.account_id, date(2026, 1, 2),
+                                                      currency="EUR", amount=ExactValue("80.25")))
+        giro = self.store.get_account(giro.account_id)
+        response = self.client.post(f"/accounts/{giro.account_id}/settings", data={
+            "_csrf_token": self._token(), "expected_revision": str(giro.revision), "setting": "active", "active": "0",
+        }, base_url=BASE_URL, headers=SAME_ORIGIN)
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("deactivate=1#deactivate-form", response.headers["Location"])
+
+        html = self.client.get(response.headers["Location"].split("#", 1)[0], base_url=BASE_URL).get_data(as_text=True)
+        self.assertIn("Konto deaktivieren: comdirect Giro", html)
+        self.assertIn(date.today().isoformat(), html)
+        self.assertIn("80.25 EUR", unescape(html))
+        self.assertIn(f'<option value="{target.account_id}" selected>', html)
+        self.assertTrue(self.store.get_account(giro.account_id).active, "Erst die Bestätigung darf den Status ändern")
 
     def test_edit_passes_revision_and_keeps_only_checked_identifiers(self):
         giro, _depot = self._create_linked_pair()

@@ -147,6 +147,7 @@ class Account:
     active: bool
     revision: int
     identifiers: tuple[AccountIdentifier, ...] = ()
+    include_in_total: bool = True
 
     def __post_init__(self):
         _required(self.account_id, "account_id")
@@ -2415,6 +2416,25 @@ class TaxSubjectInput:
 
 
 @dataclass(frozen=True, slots=True)
+class TaxInstitutionSetting:
+    institution: str
+    track_loss_pots: bool
+    revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class TaxInstitutionSettingInput:
+    institution: str
+    track_loss_pots: bool
+    expected_revision: int
+
+    def __post_init__(self):
+        _required(self.institution, "institution")
+        if self.expected_revision < 0:
+            raise ValueError("erwartete Revision darf nicht negativ sein")
+
+
+@dataclass(frozen=True, slots=True)
 class TaxConsumptionInput:
     tax_subject_id: str
     tax_year: int
@@ -3618,6 +3638,8 @@ class ApplicationService(OnlineBankingService, Protocol):
     def close_depot_cash_account_link(self, link_id: str, valid_to: str, expected_revision: int) -> DepotCashAccountLink: ...
     def deactivate_account(self, account_id: str, expected_revision: int, closing_date: date | None = None,
                            target_account_id: str | None = None) -> Account: ...
+    def activate_account(self, account_id: str, expected_revision: int) -> Account: ...
+    def set_account_total_inclusion(self, account_id: str, expected_revision: int, include: bool) -> Account: ...
     def save_instrument(self, value: InstrumentInput, expected_revision: int | None) -> Instrument: ...
     def get_instrument(self, instrument_id: str) -> Instrument: ...
     def get_instruments(self, instrument_ids: tuple[str, ...]) -> tuple[Instrument, ...]: ...
@@ -3738,6 +3760,8 @@ class ApplicationService(OnlineBankingService, Protocol):
     def save_tax_subject(self, value: TaxSubjectInput) -> TaxSubject: ...
     def get_tax_subject(self, tax_subject_id: str) -> TaxSubject: ...
     def list_tax_subjects(self, cursor: str | None = None, limit: int = 100) -> TaxSubjectPage: ...
+    def get_tax_institution_setting(self, institution: str) -> TaxInstitutionSetting: ...
+    def save_tax_institution_setting(self, value: TaxInstitutionSettingInput) -> TaxInstitutionSetting: ...
     def save_tax_consumption(self, value: TaxConsumptionInput) -> None: ...
     def get_tax_summary(self, tax_subject_id: str, tax_year: int, as_of: date | None = None) -> TaxSummary: ...
     def get_tax_year_overview(self, tax_year: int, tax_subject_id: str | None = None, limit: int = 500) -> TaxYearOverview: ...

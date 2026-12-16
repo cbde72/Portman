@@ -13,6 +13,7 @@ from unittest.mock import patch
 from portman_v10.application.contracts import (
     AccountIdentifier, AccountInput, ApplicationError, CommitImport, ConflictDecision, DocumentUpload, ErrorCode, ImportStart,
     InstrumentInput, ResolveUnknownQuantities, UnknownQuantityEntry,
+    ExecuteRollback, RollbackSelection,
 )
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
@@ -127,6 +128,30 @@ class UnknownQuantityPurchaseTests(unittest.TestCase):
             SQLiteStore._rebuild_balance_index(connection, connection.execute("SELECT data_revision FROM app_state").fetchone()[0])
         self.assertEqual(self._index(), incremental)
         self.assertIn("incomplete", {row[4] for row in incremental if row[2] == "2026-11-02"})
+
+    def test_rollback_of_imported_purchase_restores_report_index(self, _link):
+        """Die Rücknahme entfernt Buchungsart und Zuordnung vor dem Indexneuaufbau."""
+        self._reports()
+        self._cash_purchase("kauf-november", date(2026, 11, 2), "-25", self.basf)
+        self.assertEqual(self._expected("2026-12-01"), {self.basf: None})
+        with self.store.transaction() as connection:
+            connection.execute("DELETE FROM import_contributions WHERE event_id='kauf-november'")
+            connection.execute(
+                "INSERT INTO import_contributions(contribution_id,import_id,event_id,source_kind,target_type,field_name,action,created_at) "
+                "VALUES('created-event','report-import','kauf-november','import','event','event','create','2026-01-01T00:00:00+00:00')")
+            connection.execute(
+                "INSERT INTO import_contributions(contribution_id,import_id,event_id,source_kind,target_type,field_name,action,created_at) "
+                "VALUES('created-position','report-import','kauf-november','import','event','position:kauf-november-cash','create','2026-01-01T00:00:00+00:00')")
+        plan = self.workflow.preview_rollback(RollbackSelection(("report-import",)))
+        self.assertEqual(plan.unresolved_dependencies, ())
+        result = self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "rollback-purchase"))
+        self.assertIn("kauf-november", result.removed_event_ids)
+        self.assertEqual(self._expected("2026-12-01"), {self.basf: "2.5"})
+        self.assertNotIn("incomplete", {row[4] for row in self._index() if row[2] == "2026-11-02"})
+        incremental = self._index()
+        with self.store.transaction() as connection:
+            SQLiteStore._rebuild_balance_index(connection, connection.execute("SELECT data_revision FROM app_state").fetchone()[0])
+        self.assertEqual(self._index(), incremental)
 
     def test_confirmed_quantity_books_purchase_lot_and_reconciles_next_report(self, _link):
         self._cash_purchase("kauf-november", date(2026, 11, 2), "-25", self.basf)

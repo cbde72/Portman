@@ -31,6 +31,7 @@ from portman_v10.application.contracts import STATEMENT_CASH_HANDLERS, TRANSFER_
 from portman_v10.application.contracts import AssignDocument, DismissDocumentAssignment, ReleaseDocumentAssignments
 from portman_v10.application.contracts import BaseRateInput, FundCharacteristicInput
 from portman_v10.application.contracts import ManualTradeAmountInput
+from portman_v10.application.contracts import TaxInstitutionSettingInput
 from decimal import Decimal
 from portman_v10.infrastructure.import_workflow import PENDING_REVERSAL_ORIGINAL_MESSAGE, ImportWorkflow, INCOME_TEXT_MATCH_MESSAGE
 from portman_v10.domain.identifiers import wkn_from_german_isin
@@ -3673,10 +3674,40 @@ def create_app(
         return tuple((item.account_id, f"{item.name} · {item.institution or 'ohne Bank'}") for item in accounts
                      if item.kind == "cash" and item.active and item.account_id != account_id and item.currency == source.currency)
 
-    def render_accounts(*, edit_form=None, cash_form=None, depot_form=None, error=None, saved=None, deleted=None, status=200):
+    def render_accounts(*, edit_form=None, cash_form=None, depot_form=None, error=None, saved=None, deleted=None,
+                        deactivation_prompt=False, closing_date=None, target_account_id=None, prompt_notice=None, status=200):
         accounts = all_accounts()
         exclude = edit_form.account_id if edit_form else None
         banks = sorted({account.institution for account in accounts if account.institution} | {"comdirect"}, key=str.casefold)
+        closing_day = closing_date or date.today()
+        if isinstance(closing_day, str):
+            try:
+                closing_day = date.fromisoformat(closing_day)
+            except ValueError:
+                closing_day = date.today()
+        closing_options = closing_targets(edit_form.account_id, accounts) if edit_form and deactivation_prompt else None
+        closing_balance = None
+        closing_currency = None
+        closing_zero = False
+        selected_target = None
+        if edit_form and deactivation_prompt and edit_form.active and not edit_form.is_cash:
+            closing_balance = "kein Geldübertrag (Bestandskonto)"
+        elif edit_form and deactivation_prompt and edit_form.active:
+            closing_currency = edit_form.currency
+            try:
+                overview = workflow.get_overview(closing_day, (edit_form.account_id,))
+                line = next((value for value in overview.lines if value.account_id == edit_form.account_id
+                             and value.instrument_id is None), None)
+                closing_balance = line.value.text if line and line.value is not None else "0"
+                closing_currency = line.currency if line and line.currency else edit_form.currency
+                closing_zero = Decimal(closing_balance) == 0
+            except ApplicationError:
+                closing_balance = None
+            permitted_targets = {value for value, _label in (closing_options or ())}
+            selected_target = target_account_id if target_account_id in permitted_targets else None
+            if (selected_target is None and closing_balance is not None and not closing_zero
+                    and len(permitted_targets) == 1):
+                selected_target = next(iter(permitted_targets))
         return render_template(
             "accounts.html",
             rows=account_rows(accounts),
@@ -3687,7 +3718,14 @@ def create_app(
             references=reference_options(accounts, exclude),
             banks=banks,
             edit_form=edit_form,
-            closing_targets=closing_targets(edit_form.account_id, accounts) if edit_form else None,
+            closing_targets=closing_options if edit_form and deactivation_prompt else closing_targets(edit_form.account_id, accounts) if edit_form else None,
+            closing_target_id=selected_target if edit_form and deactivation_prompt and edit_form.active else None,
+            closing_balance=closing_balance,
+            closing_currency=closing_currency,
+            closing_zero=closing_zero,
+            closing_date=closing_day.isoformat(),
+            deactivation_prompt=deactivation_prompt,
+            prompt_notice=prompt_notice,
             today=date.today().isoformat(),
             cash_form=cash_form or AccountForm("checking"),
             depot_form=depot_form or AccountForm("depot", currency=""),
@@ -5276,6 +5314,21 @@ def create_app(
         depot_ids = (requested_depot,) if requested_depot else ()
         ZERO_RATIONAL = RationalAmount(0)
         head, donut, data_revision, weighting = None, (), None, None
+        profile_totals = None
+        try:
+            totals = workflow.get_wealth_by_institution(as_of)
+
+            def total_views(values):
+                return tuple({"amount": neu_view.money(_cent_money_view(total.amount, total.currency)),
+                              "currency": total.currency, "completeness": total.completeness,
+                              "unavailable_count": total.unavailable_count, "value_count": total.value_count,
+                              "calculated_count": total.calculated_count}
+                             for total in values)
+
+            profile_totals = {"wealth": total_views(totals.wealth), "cash": total_views(totals.cash)}
+            data_revision = totals.data_revision
+        except ApplicationError as failure:
+            error = error or failure.message
         try:
             weighting = workflow.get_portfolio_weighting(as_of, depot_ids, "EUR", neu_view.DONUT_SLOTS)
             masters = {item.instrument_id: item for item in all_pages(workflow.list_instruments)}
@@ -5354,6 +5407,7 @@ def create_app(
                 dash["perf_partial"] = cumulative.partial_count
         return render_template(
             "neu/dashboard.html", background_pending=background_pending(), precompute_notice=precompute_notice(), head=head, donut=donut, dash=dash, error=error,
+            profile_totals=profile_totals,
             as_of_text=neu_view.german_date(as_of), as_of_input=as_of.strftime("%d.%m.%Y"), step=step, depots=depots,
             selected_depot=requested_depot, data_revision=dash.get("data_revision", data_revision),
             analysis_url=url_for("neu_analysis_page", tab="kapital", date=as_of.strftime("%d.%m.%Y"),
@@ -5987,6 +6041,20 @@ def create_app(
             closing_date = date.fromisoformat(request.form["closing_date"]) if request.form.get("closing_date") else None
         except ValueError:
             return render_account_detail(account_id, action_error="Abschlusstag ist kein gültiges Datum.", status=400)
+        previewed_date = request.form.get("previewed_closing_date")
+        submitted_date = (closing_date or date.today()).isoformat()
+        if previewed_date is not None and previewed_date != submitted_date:
+            try:
+                account = workflow.get_account(account_id)
+                return render_accounts(
+                    edit_form=form_from_account(account), deactivation_prompt=True, closing_date=submitted_date,
+                    target_account_id=request.form.get("target_account_id") or None,
+                    prompt_notice="Der Abschlusstag wurde geändert. Saldo und Zielauswahl wurden für dieses Datum aktualisiert; bitte vor der Bestätigung erneut prüfen.",
+                )
+            except ApplicationError as error:
+                if error.code == ErrorCode.NOT_FOUND:
+                    abort(404, description=error.message)
+                return render_account_detail(account_id, action_error=error.message, status=409)
         try:
             workflow.deactivate_account(account_id, int(request.form.get("expected_revision", "")), closing_date,
                                         request.form.get("target_account_id") or None)
@@ -6170,9 +6238,46 @@ def create_app(
         except ApplicationError as error:
             abort(404, description=error.message)
         try:
-            return render_accounts(edit_form=form_from_account(account))
+            return render_accounts(
+                edit_form=form_from_account(account),
+                deactivation_prompt=request.args.get("deactivate") == "1",
+                closing_date=request.args.get("closing_date"),
+                target_account_id=request.args.get("target_account_id"),
+            )
         except AccountFormError as error:
             return render_accounts(error=str(error), status=400)
+
+    @app.post("/accounts/<account_id>/settings")
+    def account_setting(account_id: str):
+        try:
+            account = workflow.get_account(account_id)
+            expected_revision = int(request.form.get("expected_revision", ""))
+            setting = request.form.get("setting")
+            if setting == "active":
+                values = request.form.getlist("active")
+                if not values or values[-1] not in {"0", "1"}:
+                    raise ValueError("Aktivstatus fehlt oder ist ungültig.")
+                active = values[-1] == "1"
+                if active:
+                    updated = workflow.activate_account(account_id, expected_revision)
+                    return redirect(url_for("accounts_page", saved=updated.account_id), code=303)
+                if account.active:
+                    return redirect(url_for("edit_account", account_id=account_id, deactivate="1") + "#deactivate-form", code=303)
+                return redirect(url_for("accounts_page"), code=303)
+            if setting == "include_in_total":
+                values = request.form.getlist("include_in_total")
+                if not values or values[-1] not in {"0", "1"}:
+                    raise ValueError("Einbezug in den Gesamtsaldo fehlt oder ist ungültig.")
+                updated = workflow.set_account_total_inclusion(account_id, expected_revision, values[-1] == "1")
+                return redirect(url_for("accounts_page", saved=updated.account_id), code=303)
+            raise ValueError("Unbekannte Kontoeinstellung.")
+        except ValueError as error:
+            return render_accounts(error=str(error), status=400)
+        except ApplicationError as error:
+            if error.code == ErrorCode.NOT_FOUND:
+                abort(404, description=error.message)
+            message = "Konto wurde inzwischen geändert; bitte erneut prüfen." if error.code == ErrorCode.STALE_REVISION else error.message
+            return render_accounts(error=message, status=409 if error.code == ErrorCode.STALE_REVISION else 400)
 
     @app.post("/accounts")
     def save_account():
@@ -7129,11 +7234,16 @@ def create_app(
 
     def render_tax_list(*, error=None, status=200, form=None, base_rate_error=None):
         year = parse_tax_year(request.args.get("year"), date.today())
-        rows, accounts = [], ()
+        rows, accounts, institution_settings = [], (), ()
         if tax_available():
             try:
                 accounts = all_accounts()
                 names = {account.account_id: account.name for account in accounts}
+                get_setting = getattr(workflow, "get_tax_institution_setting", None)
+                institutions = sorted({account.institution.strip() for account in accounts
+                                       if account.institution and account.institution.strip()}, key=str.casefold)
+                if get_setting is not None:
+                    institution_settings = tuple(get_setting(institution) for institution in institutions)
                 for subject in all_pages(workflow.list_tax_subjects):
                     # Nutzerauftrag 20.11.2026: Freistellung und Steuermitteilungen je Steuerbezug (Bank/Inhaber).
                     rows.append({"subject": subject, "accounts": tuple(names.get(item, item) for item in subject.account_ids),
@@ -7158,7 +7268,8 @@ def create_app(
         return render_template(
             "tax.html", available=tax_available(), rows=tuple(rows), accounts=accounts, year=year, error=error,
             tax=overall, unassigned=unassigned, base_rates=base_rates, advance_tax=advance_tax_view(year) if tax_available() else None,
-            loss_offsets=loss_offset_view(year, accounts, tuple(row["subject"] for row in rows)) if tax_available() else None,
+            loss_offsets=loss_offset_view(year, accounts, tuple(row["subject"] for row in rows), institution_settings) if tax_available() else None,
+            institution_settings=institution_settings,
             base_rate_notice={"saved": "Basiszins gespeichert."}.get(request.args.get("base_rate", "")),
             base_rate_error=base_rate_error,
             form=form or {}, saved=request.args.get("saved"), csrf_token=tax_csrf(),
@@ -7205,6 +7316,25 @@ def create_app(
             return retry(f"Steuerbezug nicht gespeichert: {message}", 409 if stale else 400)
         return redirect(url_for("tax_subject_page", tax_subject_id=saved.tax_subject_id, saved="subject"), code=303)
 
+    @app.post("/tax/loss-pot-setting")
+    def save_tax_institution_setting():
+        if not tax_available() or not hasattr(workflow, "save_tax_institution_setting"):
+            return render_tax_list(error="Einstellungen für Verlusttöpfe sind im Datenkern noch nicht verfügbar.", status=501)
+        try:
+            institution = request.form.get("institution", "").strip()
+            enabled = request.form.get("track_loss_pots")
+            expected_revision = int(request.form.get("expected_revision", ""))
+            if enabled not in {"0", "1"}:
+                raise ValueError("Einstellung fehlt")
+            saved_setting = workflow.save_tax_institution_setting(
+                TaxInstitutionSettingInput(institution, enabled == "1", expected_revision))
+        except (ValueError, ApplicationError) as failure:
+            stale = isinstance(failure, ApplicationError) and failure.code == ErrorCode.STALE_REVISION
+            message = "Die Einstellung wurde inzwischen geändert; bitte neu laden." if stale else str(failure)
+            return render_tax_list(error=f"Einstellung nicht gespeichert: {message}", status=409 if stale else 400)
+        return redirect(url_for("tax_page", year=parse_tax_year(request.form.get("year"), date.today()),
+                                saved="loss-pots", institution=saved_setting.institution), code=303)
+
     @app.get("/tax/<tax_subject_id>")
     def tax_subject_page(tax_subject_id: str):
         return render_tax_subject(tax_subject_id)
@@ -7220,14 +7350,14 @@ def create_app(
                            "TAX_NOTICE_STATE": "Stand laut Mitteilung"}
     LOSS_OFFSET_TAXES = {"CAPITAL_GAINS_TAX": "KapESt", "SOLIDARITY_SURCHARGE": "Soli", "CHURCH_TAX": "KiSt"}
 
-    def loss_offset_view(year: int, accounts, tax_subjects) -> dict | None:
+    def loss_offset_view(year: int, accounts, tax_subjects, institution_settings=()) -> dict | None:
         """Parserauftrag 4.55: Topfstände und Verrechnungsläufe je Bank (kumulierte Bankwerte, nie summiert)."""
         lister = getattr(workflow, "list_loss_offsets", None)
         if lister is None:
             return None
         records = lister(year)
         names = {account.account_id: account.name for account in accounts}
-        from portman_v10.application.loss_pot_reconciliation import review_loss_pot_history
+        from portman_v10.application.loss_pot_reconciliation import review_foreign_tax_pots, review_loss_pot_history
 
         get_sales = getattr(workflow, "get_realized_gains", None)
         review = ()
@@ -7239,8 +7369,21 @@ def create_app(
                 first_reference_year = getattr(workflow, "first_loss_pot_reference_year", None)
                 first_year = first_reference_year(year) if first_reference_year is not None else year
                 instruments = tuple(all_pages(workflow.list_instruments))
+                settings = {item.institution.casefold(): item.track_loss_pots for item in institution_settings}
                 review = review_loss_pot_history(year, first_year, tuple(accounts), instruments, tax_subjects,
-                                                 sales.items, records, date.today(), lister, load_activity or (lambda year: ()))
+                                                 sales.items, records, date.today(), lister, load_activity or (lambda year: ()),
+                                                 institution_settings=settings)
+                annual_lister = getattr(workflow, "list_annual_tax_statements", None)
+                if annual_lister is not None:
+                    annual_records = []
+                    if tax_subjects:
+                        for subject in tax_subjects:
+                            annual_records.extend(annual_lister(year, subject.tax_subject_id))
+                    else:
+                        annual_records.extend(annual_lister(year))
+                    annual_records = tuple({record.record_id: record for record in annual_records}.values())
+                    review += review_foreign_tax_pots(year, tuple(accounts), tax_subjects, annual_records, records,
+                                                      institution_settings=settings)
             except ApplicationError as error:
                 review_error = error.message
 

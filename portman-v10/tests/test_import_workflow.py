@@ -918,6 +918,23 @@ class ImportWorkflowTests(unittest.TestCase):
         committed = self.workflow.commit_import(CommitImport(job.import_id, accepted.revision, "review-warning-commit"))
         self.assertEqual(len(committed.created_event_ids), 1)
 
+    def test_review_skips_complement_simulation_for_automatic_link_target(self):
+        from portman_v10.infrastructure.preview_codec import encode_preview
+
+        _uploaded, job, preview = self._ready_preview(name="review-auto-link-fast-path.pdf")
+        item = preview.items[0]
+        conflict = Conflict(ErrorCode.POSSIBLE_DUPLICATE, "Gleicher Vorgang", item.candidate_id, "existing-event")
+        item = replace(item, plugin_id="comdirect.finanzreport", handler_id="finanzreport", kind="CASH_BOOKING",
+                       conflicts=(conflict,))
+        self.store.replace_import_preview_items(job.import_id, preview.revision,
+                                                encode_preview(replace(preview, items=(item,))))
+        with patch.object(self.store, "validate_import_candidate_targets"), \
+                patch.object(self.store, "preview_auto_action", return_value=("link", "existing-event")), \
+                patch.object(self.store, "can_link_candidate", side_effect=AssertionError("unnötiger Volltest")):
+            state = self.workflow.get_import_review_state(job.import_id).items[0]
+        self.assertIn("link", state.allowed_actions)
+        self.assertEqual((state.automatic_action, state.automatic_target_id), ("link", "existing-event"))
+
     def test_application_service_assigns_only_evidenced_depot_number_to_existing_depot(self):
         from dataclasses import replace
         from portman_v10.infrastructure.preview_codec import encode_preview

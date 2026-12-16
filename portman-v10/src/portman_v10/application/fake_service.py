@@ -19,7 +19,7 @@ from portman_v10.application.contracts import (
     ExemptionOrder, ExemptionOrderInput, ImportDocumentResult, ImportJob, ImportPage, ImportPreview, ImportReviewState, ImportStart, ImportSummary,
     Instrument, InstrumentIdentifier, InstrumentInput, InstrumentPage, OpenFigiLookupResult, OpenFigiSuggestion, OpeningBalance, OpeningBalanceInput, Overview, PossibleDuplicatePage, PreviewItem, RollbackPreview,
     RollbackReport, RollbackSelection, Search, TaxConsumption, TaxSubjectPage, TaxSummary,
-    TaxSubject, TaxSubjectInput, TaxConsumptionInput, TransactionDetail, TransactionPage, TransactionSummary,
+    TaxSubject, TaxSubjectInput, TaxConsumptionInput, TaxInstitutionSetting, TaxInstitutionSettingInput, TransactionDetail, TransactionPage, TransactionSummary,
     IntegrityReport,
     CapitalActionInput, CapitalActionReport,
     BaseRate, BaseRateInput, FundCharacteristic, FundCharacteristicInput,
@@ -94,6 +94,7 @@ class FakeService(OfflineOnlineService):
         self.tax_subjects: dict[str, TaxSubject] = {
             "demo-tax-subject": TaxSubject("demo-tax-subject", "Beispielbank:Demo", "Demo-Inhaber", ("demo-giro",), 1)
         }
+        self.tax_institution_settings: dict[str, TaxInstitutionSetting] = {}
         self.tax_consumptions: dict[tuple[str, int], list[TaxConsumptionInput]] = {}
         self.tax_summaries: dict[tuple[str, int], TaxSummary] = {
             ("demo-tax-subject", 2025): TaxSummary(
@@ -276,7 +277,9 @@ class FakeService(OfflineOnlineService):
             if reference.kind != "cash":
                 raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Referenzkonto muss ein Geldkonto sein")
         account_id = account_id or f"demo-account-{len(self.accounts) + 1}"
-        saved = Account(account_id, value.name, value.kind, value.subtype, value.institution, value.currency, value.reference_account_id, current.active if current else True, (current.revision + 1) if current else 1, value.identifiers)
+        saved = Account(account_id, value.name, value.kind, value.subtype, value.institution, value.currency,
+                        value.reference_account_id, current.active if current else True, (current.revision + 1) if current else 1,
+                        value.identifiers, current.include_in_total if current else True)
         self.accounts[account_id] = saved
         self.data_revision += 1
         self._record_audit("account", account_id, "update" if current else "create", current, saved)
@@ -359,6 +362,32 @@ class FakeService(OfflineOnlineService):
             self._record_audit("account", account_id, "deactivate", account, updated)
             return updated
         return account
+
+    def activate_account(self, account_id: str, expected_revision: int) -> Account:
+        account = self.get_account(account_id)
+        if account.revision != expected_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Konto-Revision ist veraltet")
+        if account.active:
+            return account
+        updated = replace(account, active=True, revision=account.revision + 1)
+        self.accounts[account_id] = updated
+        self.data_revision += 1
+        self._record_audit("account", account_id, "activate", account, updated)
+        return updated
+
+    def set_account_total_inclusion(self, account_id: str, expected_revision: int, include: bool) -> Account:
+        if not isinstance(include, bool):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Gesamtsaldo-Einstellung muss wahr oder falsch sein")
+        account = self.get_account(account_id)
+        if account.revision != expected_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Konto-Revision ist veraltet")
+        if account.include_in_total == include:
+            return account
+        updated = replace(account, include_in_total=include, revision=account.revision + 1)
+        self.accounts[account_id] = updated
+        self.data_revision += 1
+        self._record_audit("account", account_id, "update", account, updated)
+        return updated
 
     def get_instrument(self, instrument_id: str) -> Instrument:
         try:
@@ -1645,6 +1674,25 @@ class FakeService(OfflineOnlineService):
         self.tax_subjects[subject_id] = saved
         self.data_revision += 1
         self._record_audit("tax_subject", subject_id, "update" if current else "create", current, saved)
+        return saved
+
+    def get_tax_institution_setting(self, institution: str) -> TaxInstitutionSetting:
+        label = institution.strip()
+        if not label:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Geldinstitut fehlt")
+        return self.tax_institution_settings.get(label.casefold(), TaxInstitutionSetting(label, True, 0))
+
+    def save_tax_institution_setting(self, value: TaxInstitutionSettingInput) -> TaxInstitutionSetting:
+        label = value.institution.strip()
+        key = label.casefold()
+        current = self.tax_institution_settings.get(key)
+        revision = current.revision if current else 0
+        if revision != value.expected_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Einstellung wurde geändert; bitte neu laden")
+        saved = TaxInstitutionSetting(label, value.track_loss_pots, revision + 1)
+        self.tax_institution_settings[key] = saved
+        self.data_revision += 1
+        self._record_audit("tax_institution_setting", key, "update" if current else "create", current, saved)
         return saved
 
     def get_tax_subject(self, tax_subject_id: str) -> TaxSubject:

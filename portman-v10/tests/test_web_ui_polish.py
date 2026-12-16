@@ -75,9 +75,11 @@ class WebUiPolishTests(unittest.TestCase):
         job = self._get(job_url)
         self.assertIn('Jobstatus: <span class="badge badge-warn" data-status="needs_review">', job)
 
-    def test_account_status_badge(self):
+    def test_account_status_controls_show_saved_values(self):
         self.store.save_account(AccountInput("Giro", "cash", "checking", "comdirect", "EUR"), None)
-        self.assertIn('<span class="badge badge-ok" data-status="active">aktiv</span>', self._get("/accounts"))
+        accounts = self._get("/accounts")
+        self.assertIn('name="active" value="1" checked aria-label="Giro aktiv"', accounts)
+        self.assertIn('name="include_in_total" value="1" checked aria-label="Giro im Gesamtsaldo enthalten"', accounts)
 
 
 if __name__ == "__main__":

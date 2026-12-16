@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_ui.html" import status_badge, empty_state %}
+{% from "_ui.html" import empty_state %}
 {% set active = "accounts_page" %}
 {% block title %}Konten &amp; Depots{% endblock %}
 {% block content %}
@@ -15,7 +15,7 @@
     <details class="bank-group" id="{{ group.anchor }}" open>
       <summary><strong>{{ group.bank }}</strong> · {{ group.rows|length }} Konto{% if group.rows|length != 1 %}en{% endif %}{% if group.active != group.rows|length %} ({{ group.rows|length - group.active }} deaktiviert){% endif %}</summary>
     <table>
-      <thead><tr><th>Name</th><th>Typ</th><th>Bank</th><th>Währung</th><th>Kennungen</th><th>Referenzkonto</th><th>Status</th><th>Revision</th><th></th></tr></thead>
+      <thead><tr><th>Name</th><th>Typ</th><th>Bank</th><th>Währung</th><th>Kennungen</th><th>Referenzkonto</th><th>Aktiv</th><th>Im Gesamtsaldo</th><th>Revision</th><th></th></tr></thead>
       <tbody>
         {% for row in group.rows %}
           <tr{% if not row.active %} class="inactive"{% endif %}>
@@ -25,7 +25,26 @@
             <td>{{ row.currency }}</td>
             <td>{% for value in row.identifiers %}{{ value }}{% if not loop.last %}<br>{% endif %}{% else %}keine{% endfor %}</td>
             <td>{{ row.reference }}</td>
-            <td>{{ status_badge("active" if row.active else "inactive", "aktiv" if row.active else "deaktiviert") }}</td>
+            <td>
+              <form method="post" action="{{ url_for('account_setting', account_id=row.account_id) }}" data-submit-on-change>
+                <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="expected_revision" value="{{ row.revision }}">
+                <input type="hidden" name="setting" value="active">
+                <input type="hidden" name="active" value="0">
+                <label><input type="checkbox" name="active" value="1"{% if row.active %} checked{% endif %} aria-label="{{ row.name }} aktiv"></label>
+                <button type="submit">Speichern</button>
+              </form>
+            </td>
+            <td>
+              <form method="post" action="{{ url_for('account_setting', account_id=row.account_id) }}" data-submit-on-change>
+                <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="expected_revision" value="{{ row.revision }}">
+                <input type="hidden" name="setting" value="include_in_total">
+                <input type="hidden" name="include_in_total" value="0">
+                <label><input type="checkbox" name="include_in_total" value="1"{% if row.include_in_total %} checked{% endif %} aria-label="{{ row.name }} im Gesamtsaldo enthalten"></label>
+                <button type="submit">Speichern</button>
+              </form>
+            </td>
             <td>{{ row.revision }}</td>
             <td>{% if row.editable %}<a href="{{ url_for('edit_account', account_id=row.account_id) }}">Bearbeiten</a>{% else %}nicht in dieser Maske{% endif %}</td>
           </tr>
@@ -82,6 +101,14 @@
 
   <datalist id="known-banks">{% for bank in banks %}<option value="{{ bank }}">{% endfor %}</datalist>
   {% if edit_form %}
+    {% if deactivation_prompt %}
+      <h2 id="deactivation-prompt">Konto deaktivieren: {{ edit_form.name }}</h2>
+      <p role="status">Das Konto bleibt aktiv, bis du den Abschluss bestätigst. Du kannst den Vorgang abbrechen.</p>
+      {% if prompt_notice %}<p role="status">{{ prompt_notice }}</p>{% endif %}
+      <p><strong>Abschlusstag:</strong> {{ closing_date }} · <strong>Restsaldo:</strong>
+        {% if closing_balance is none %}unbekannt{% elif closing_currency %}{{ closing_balance }} {{ closing_currency }}{% else %}{{ closing_balance }}{% endif %}
+        {% if closing_zero %} (kein Übertrag erforderlich){% endif %}</p>
+    {% endif %}
     <h2>Konto bearbeiten</h2>
     <p>Revision {{ edit_form.expected_revision }} · Kennungen ohne Haken werden beim Speichern entfernt.</p>
     {{ account_form(edit_form, "Bestandskonto" if not edit_form.is_cash else "Geldkonto") }}
@@ -91,6 +118,7 @@
         <legend>Konto deaktivieren</legend>
         <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="expected_revision" value="{{ edit_form.expected_revision }}">
+        {% if deactivation_prompt %}<input type="hidden" name="previewed_closing_date" value="{{ closing_date }}">{% endif %}
         {% include "_account_closing_fields.html" %}
         <label><input type="checkbox" name="confirm" value="1" required> Konto deaktivieren – es wird nicht gelöscht, bleibt mit allen Buchungen lesbar und durchsuchbar.</label>
         <button type="submit">Deaktivieren</button>
@@ -143,5 +171,10 @@
       input.addEventListener("input", function () { clearTimeout(timer); timer = setTimeout(lookup, 300); });
     });
   })();
+  document.querySelectorAll("form[data-submit-on-change]").forEach(function (form) {
+    form.querySelectorAll('input[type="checkbox"]').forEach(function (input) {
+      input.addEventListener("change", function () { form.requestSubmit(); });
+    });
+  });
   </script>
 {% endblock %}

@@ -97,6 +97,25 @@ class WebTaxTests(unittest.TestCase):
         self.assertIn("Giro comdirect", row)
         self.assertIn("Depot comdirect", row)
 
+    def test_loss_pot_setting_is_saved_per_institution_with_revision(self):
+        default = self.workflow.get_tax_institution_setting("comdirect")
+        self.assertEqual((default.track_loss_pots, default.revision), (True, 0))
+        response = self._post("/tax/loss-pot-setting", {"institution": "comdirect", "track_loss_pots": "0",
+                                                         "expected_revision": "0", "year": "2025"})
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("saved=loss-pots", response.headers["Location"])
+        saved = self.workflow.get_tax_institution_setting("COMDIRECT")
+        self.assertEqual((saved.institution, saved.track_loss_pots, saved.revision), ("comdirect", False, 1))
+        stale = self._post("/tax/loss-pot-setting", {"institution": "comdirect", "track_loss_pots": "1",
+                                                      "expected_revision": "0", "year": "2025"})
+        self.assertEqual(stale.status_code, 409)
+        self.assertFalse(self.workflow.get_tax_institution_setting("comdirect").track_loss_pots)
+        self.store.save_account(AccountInput("ING Giro", "cash", "checking", "ING", "EUR"), None)
+        page = self._get("/tax?year=2025")
+        self.assertIn('id="loss-pot-settings"', page)
+        self.assertIn('value="0" selected', page)
+        self.assertIn('value="1" selected', page)
+
     def test_invalid_order_input_changes_nothing(self):
         subject = self._subject()
         cases = (

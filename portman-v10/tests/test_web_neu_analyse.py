@@ -245,6 +245,21 @@ class NeuDashboardTests(NeuAnalysePageTests):
         self.assertIn("<title>Mär 26: Portfoliowert 5.500,00 € · Zugeführtes Kapital 4.500,00 €</title>", html)
         self.assertIn('href="/neu"', html, "Dashboard in der Navigation")
 
+    def test_dashboard_shows_profile_wide_cash_and_wealth_independent_of_depot_filter(self):
+        from portman_v10.application.institution_totals import CurrencyTotal, WealthByInstitution
+        result = WealthByInstitution((), (CurrencyTotal("EUR", ExactValue("5000"), 2, 0),),
+                                    (CurrencyTotal("EUR", ExactValue("1000"), 1, 0),), 17)
+        with patch.object(ImportWorkflow, "get_wealth_by_institution", return_value=result) as totals_call:
+            html = self._get("/neu?date=2026-03-31&depot=" + self.depot.account_id)
+        self.assertEqual(totals_call.call_args.args, (date(2026, 3, 31),))
+        self.assertIn('id="db-profile-cash"', html)
+        self.assertIn("Cash-Bestand", html)
+        self.assertIn("1.000,00\xa0€", html)
+        self.assertIn('id="db-profile-wealth"', html)
+        self.assertIn("Gesamtvermögen", html)
+        self.assertIn("5.000,00\xa0€", html)
+        self.assertIn("Gesamtwerte des Profils", html)
+
 
 class NeuAnalyseFeesTests(NeuAnalysePageTests):
     """Reiter Gebühren (Nutzerauftrag 9. Dezember 2026): Werte nur aus get_fund_costs."""

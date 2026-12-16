@@ -58,6 +58,50 @@ class MasterDataTests(unittest.TestCase):
         self.assertFalse(reopened.get_account(savings.account_id).active)
         self.assertIn(savings.account_id, {item.account_id for item in reopened.list_accounts().items})
 
+    def test_account_total_inclusion_and_reactivation_are_revision_guarded_and_independent(self):
+        account = self._account("Gesamtsaldo-Konto")
+        self.assertTrue(account.include_in_total, "Neue Konten bleiben zunächst in der Gesamtsumme")
+        excluded = self.store.set_account_total_inclusion(account.account_id, account.revision, False)
+        self.assertEqual((excluded.include_in_total, excluded.active, excluded.revision), (False, True, account.revision + 1))
+        with self.assertRaises(ApplicationError) as stale_total:
+            self.store.set_account_total_inclusion(account.account_id, account.revision, True)
+        self.assertEqual(stale_total.exception.code, ErrorCode.STALE_REVISION)
+
+        inactive = self.store.deactivate_account(account.account_id, excluded.revision)
+        reactivated = self.store.activate_account(inactive.account_id, inactive.revision)
+        self.assertEqual((reactivated.active, reactivated.include_in_total), (True, False))
+        with self.assertRaises(ApplicationError) as stale_active:
+            self.store.activate_account(inactive.account_id, inactive.revision)
+        self.assertEqual(stale_active.exception.code, ErrorCode.STALE_REVISION)
+
+        updated = self.store.save_account(AccountInput(
+            "Gesamtsaldo umbenannt", "cash", "checking", currency="EUR", account_id=reactivated.account_id,
+        ), reactivated.revision)
+        self.assertFalse(updated.include_in_total, "Kontenbearbeitung darf die getrennte Einstellung nicht überschreiben")
+        reopened = SQLiteStore(self.database)
+        self.assertEqual(reopened.get_account(account.account_id), updated)
+
+    def test_existing_accounts_default_to_included_when_0073_is_applied(self):
+        migrations = Path(__file__).parents[1] / "src" / "portman_v10" / "infrastructure" / "migrations"
+        legacy_migrations = Path(self.temporary.name) / "legacy-account-migrations"
+        legacy_migrations.mkdir()
+        for migration in migrations.glob("*.sql"):
+            if migration.name != "0073_account_total_inclusion.sql":
+                shutil.copyfile(migration, legacy_migrations / migration.name)
+        database = Path(self.temporary.name) / "legacy-account.sqlite"
+        legacy = SQLiteStore(database, legacy_migrations)
+        legacy.migrate()
+        account_id = "legacy-account"
+        with legacy.transaction() as connection:
+            connection.execute(
+                "INSERT INTO accounts(account_id,name,kind,subtype,institution,currency,reference_account_id,active,revision) "
+                "VALUES(?,?,'cash','checking',NULL,'EUR',NULL,1,1)", (account_id, "Altbestand"))
+
+        upgraded = SQLiteStore(database)
+        self.assertEqual(upgraded.migrate(), ("0073_account_total_inclusion.sql",))
+        account = upgraded.get_account(account_id)
+        self.assertTrue(account.include_in_total)
+
     def test_depot_cash_links_preserve_multiple_accounts_and_revision_rules(self):
         giro = self._account("Verrechnung Giro")
         savings = self._account("Ertragskonto", subtype="savings")
@@ -129,7 +173,7 @@ class MasterDataTests(unittest.TestCase):
         finally:
             connection.close()
         upgraded = SQLiteStore(root / "old.sqlite")
-        self.assertEqual(upgraded.migrate(), ("0029_depot_cash_account_links.sql", "0030_credit_card_account_subtype.sql", "0031_account_hard_delete_audit.sql", "0032_capital_action_fee_provenance.sql", "0033_dividend_reversal_links.sql", "0034_import_preview_generation.sql", "0035_instrument_review_status.sql", "0036_document_assignments.sql", "0037_instrument_attribution_open_depot.sql", "0038_instrument_tax_notices.sql", "0039_release_document_assignments.sql", "0040_document_assignment_origin.sql", "0041_orphan_rollback_contributions.sql", "0042_report_opening_balances.sql", "0043_import_document_folder.sql", "0044_tax_year_states.sql", "0045_reparse_runs.sql", "0046_contribution_event_document_index.sql", "0047_import_read_finished_at.sql", "0048_instrument_ter.sql", "0049_position_cash_types.sql", "0050_income_tax_confirmations.sql", "0051_security_transfer_legs.sql", "0052_lot_rational_costs.sql", "0053_tax_subject_church_tax.sql", "0054_advance_tax_base_rates.sql", "0055_depot_report_reconciliation_per_instrument.sql", "0056_component_rate_without_currency.sql", "0057_document_corporate_actions.sql", "0058_document_exchange_actions.sql", "0059_loss_offset_statements.sql", "0060_depot_report_entry_price_and_wkn.sql", "0061_complement_quantity_report_booking_date.sql", "0062_cost_reports.sql", "0063_report_opening_undated.sql", "0064_position_depot_booking_date.sql", "0065_manual_trade_amounts.sql", "0066_factsheet_cache.sql", "0067_zero_quantity_opening.sql", "0068_annual_tax_statements.sql", "0069_manual_trade_amount_purpose.sql", "0070_category_search_patterns.sql", "0071_annual_tax_customer_reference.sql"))
+        self.assertEqual(upgraded.migrate(), ("0029_depot_cash_account_links.sql", "0030_credit_card_account_subtype.sql", "0031_account_hard_delete_audit.sql", "0032_capital_action_fee_provenance.sql", "0033_dividend_reversal_links.sql", "0034_import_preview_generation.sql", "0035_instrument_review_status.sql", "0036_document_assignments.sql", "0037_instrument_attribution_open_depot.sql", "0038_instrument_tax_notices.sql", "0039_release_document_assignments.sql", "0040_document_assignment_origin.sql", "0041_orphan_rollback_contributions.sql", "0042_report_opening_balances.sql", "0043_import_document_folder.sql", "0044_tax_year_states.sql", "0045_reparse_runs.sql", "0046_contribution_event_document_index.sql", "0047_import_read_finished_at.sql", "0048_instrument_ter.sql", "0049_position_cash_types.sql", "0050_income_tax_confirmations.sql", "0051_security_transfer_legs.sql", "0052_lot_rational_costs.sql", "0053_tax_subject_church_tax.sql", "0054_advance_tax_base_rates.sql", "0055_depot_report_reconciliation_per_instrument.sql", "0056_component_rate_without_currency.sql", "0057_document_corporate_actions.sql", "0058_document_exchange_actions.sql", "0059_loss_offset_statements.sql", "0060_depot_report_entry_price_and_wkn.sql", "0061_complement_quantity_report_booking_date.sql", "0062_cost_reports.sql", "0063_report_opening_undated.sql", "0064_position_depot_booking_date.sql", "0065_manual_trade_amounts.sql", "0066_factsheet_cache.sql", "0067_zero_quantity_opening.sql", "0068_annual_tax_statements.sql", "0069_manual_trade_amount_purpose.sql", "0070_category_search_patterns.sql", "0071_annual_tax_customer_reference.sql", "0072_tax_institution_settings.sql", "0073_account_total_inclusion.sql"))
         links = upgraded.list_depot_cash_account_links("legacy-depot")
         self.assertEqual(len(links), 1)
         self.assertEqual((links[0].cash_account_id, links[0].role, links[0].is_default, links[0].valid_from, links[0].valid_to),
@@ -267,7 +311,7 @@ class MasterDataTests(unittest.TestCase):
         finally:
             connection.close()
         upgraded = SQLiteStore(prior_database)
-        self.assertEqual(upgraded.migrate(), ("0003_master_data_context.sql", "0004_import_workflow.sql", "0005_import_commit.sql", "0006_rollback_plans.sql", "0007_import_deletion_outbox.sql", "0008_acquisition_lot_provenance.sql", "0009_tax_history.sql", "0010_cash_flow_classifications.sql", "0011_corporate_actions.sql", "0012_manual_change_log.sql", "0013_balance_index_series.sql", "0014_event_party_purpose.sql", "0015_cash_flow_categories.sql", "0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql", "0021_depot_report_index.sql", "0022_depot_report_financial_values.sql", "0023_depot_field_provenance.sql", "0024_depot_report_price.sql", "0025_depot_custody_price_currency.sql", "0026_event_instrument_attributions.sql", "0027_fifo_fee_allocations.sql", "0028_component_tax_detail.sql", "0029_depot_cash_account_links.sql", "0030_credit_card_account_subtype.sql", "0031_account_hard_delete_audit.sql", "0032_capital_action_fee_provenance.sql", "0033_dividend_reversal_links.sql", "0034_import_preview_generation.sql", "0035_instrument_review_status.sql", "0036_document_assignments.sql", "0037_instrument_attribution_open_depot.sql", "0038_instrument_tax_notices.sql", "0039_release_document_assignments.sql", "0040_document_assignment_origin.sql", "0041_orphan_rollback_contributions.sql", "0042_report_opening_balances.sql", "0043_import_document_folder.sql", "0044_tax_year_states.sql", "0045_reparse_runs.sql", "0046_contribution_event_document_index.sql", "0047_import_read_finished_at.sql", "0048_instrument_ter.sql", "0049_position_cash_types.sql", "0050_income_tax_confirmations.sql", "0051_security_transfer_legs.sql", "0052_lot_rational_costs.sql", "0053_tax_subject_church_tax.sql", "0054_advance_tax_base_rates.sql", "0055_depot_report_reconciliation_per_instrument.sql", "0056_component_rate_without_currency.sql", "0057_document_corporate_actions.sql", "0058_document_exchange_actions.sql", "0059_loss_offset_statements.sql", "0060_depot_report_entry_price_and_wkn.sql", "0061_complement_quantity_report_booking_date.sql", "0062_cost_reports.sql", "0063_report_opening_undated.sql", "0064_position_depot_booking_date.sql", "0065_manual_trade_amounts.sql", "0066_factsheet_cache.sql", "0067_zero_quantity_opening.sql", "0068_annual_tax_statements.sql", "0069_manual_trade_amount_purpose.sql", "0070_category_search_patterns.sql", "0071_annual_tax_customer_reference.sql"))
+        self.assertEqual(upgraded.migrate(), ("0003_master_data_context.sql", "0004_import_workflow.sql", "0005_import_commit.sql", "0006_rollback_plans.sql", "0007_import_deletion_outbox.sql", "0008_acquisition_lot_provenance.sql", "0009_tax_history.sql", "0010_cash_flow_classifications.sql", "0011_corporate_actions.sql", "0012_manual_change_log.sql", "0013_balance_index_series.sql", "0014_event_party_purpose.sql", "0015_cash_flow_categories.sql", "0016_event_completeness_reasons.sql", "0017_change_feed.sql", "0018_market_price_series.sql", "0019_exchange_rate_model.sql", "0020_depot_report_snapshots.sql", "0021_depot_report_index.sql", "0022_depot_report_financial_values.sql", "0023_depot_field_provenance.sql", "0024_depot_report_price.sql", "0025_depot_custody_price_currency.sql", "0026_event_instrument_attributions.sql", "0027_fifo_fee_allocations.sql", "0028_component_tax_detail.sql", "0029_depot_cash_account_links.sql", "0030_credit_card_account_subtype.sql", "0031_account_hard_delete_audit.sql", "0032_capital_action_fee_provenance.sql", "0033_dividend_reversal_links.sql", "0034_import_preview_generation.sql", "0035_instrument_review_status.sql", "0036_document_assignments.sql", "0037_instrument_attribution_open_depot.sql", "0038_instrument_tax_notices.sql", "0039_release_document_assignments.sql", "0040_document_assignment_origin.sql", "0041_orphan_rollback_contributions.sql", "0042_report_opening_balances.sql", "0043_import_document_folder.sql", "0044_tax_year_states.sql", "0045_reparse_runs.sql", "0046_contribution_event_document_index.sql", "0047_import_read_finished_at.sql", "0048_instrument_ter.sql", "0049_position_cash_types.sql", "0050_income_tax_confirmations.sql", "0051_security_transfer_legs.sql", "0052_lot_rational_costs.sql", "0053_tax_subject_church_tax.sql", "0054_advance_tax_base_rates.sql", "0055_depot_report_reconciliation_per_instrument.sql", "0056_component_rate_without_currency.sql", "0057_document_corporate_actions.sql", "0058_document_exchange_actions.sql", "0059_loss_offset_statements.sql", "0060_depot_report_entry_price_and_wkn.sql", "0061_complement_quantity_report_booking_date.sql", "0062_cost_reports.sql", "0063_report_opening_undated.sql", "0064_position_depot_booking_date.sql", "0065_manual_trade_amounts.sql", "0066_factsheet_cache.sql", "0067_zero_quantity_opening.sql", "0068_annual_tax_statements.sql", "0069_manual_trade_amount_purpose.sql", "0070_category_search_patterns.sql", "0071_annual_tax_customer_reference.sql", "0072_tax_institution_settings.sql", "0073_account_total_inclusion.sql"))
         migrated = upgraded.get_instrument("migration-instrument")
         self.assertEqual(migrated.identifiers, (InstrumentIdentifier("legacy-provider", "ticker", "unspecified", "ABC"),))
 

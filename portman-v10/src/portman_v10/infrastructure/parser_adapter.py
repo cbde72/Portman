@@ -112,12 +112,15 @@ V10_STATEMENT_AS_CASH_HANDLERS = frozenset({
     ("user.bank-of-scotland-kontoauszug", "kontoauszug"),  # BoS-Anbindung (0.67.0)
     ("miles-and-more.kreditkarte", "umsatzabrechnung"),  # Parser 0.68.0
 })
-# Bankdokumente-Ordnerprüfung P11 (14.12.2026): Renault bucht KapESt/Soli/KiSt im Rechnungsabschluss als eigene Auszugszeilen.
+# Bankdokumente-Ordnerprüfung P11 (14.12.2026): Steuerdetails reiner Steuer-Auszugszeilen bleiben als Erläuterung
+# an der Geldbuchung erhalten. Die Geldbewegung bleibt die einzige Bestandsänderung (keine Doppelzählung).
+# Renault bucht KapESt/Soli/KiSt im Rechnungsabschluss als eigene Auszugszeilen.
 # Sie bleiben Geldbuchungen; die Steuerart wird als erläuternde Steuerkomponente (Betrag = Belastung, Erstattung negativ)
-# übernommen, damit Steuerübersicht und Abgleich mit der Jahresbescheinigung sie kennen. Die Geldbewegung bleibt die einzige
-# Bestandsänderung (keine Doppelzählung).
-# BoS-Anbindung (0.67.0): Bank of Scotland bucht Kap.ertr.st. und SoliZuschl. ebenso als eigene Auszugszeilen.
+# übernommen, damit Steuerübersicht und Abgleich mit der Jahresbescheinigung sie kennen.
+# BoS, pbb, finvesto Konto flex und Chase führen Steuerbewegungen ebenfalls als eigene Zeilen.
 V10_STATEMENT_TAX_LINE_HANDLERS = frozenset({("renault.kontoauszug", "kontoauszug"), ("user.bank-of-scotland-kontoauszug", "kontoauszug"),
+                                             ("user.pbb-direkt", "kontoauszug"), ("fnz.finvesto", "kontoauszug"),
+                                             ("chase.kontoauszug", "kontoauszug"),
                                              ("miles-and-more.kreditkarte", "umsatzabrechnung")})
 # Parser 0.68.0: Kreditkartenabrechnungen ohne IBAN; das Kartenkonto wird über die letzten vier Ziffern der Kartennummer
 # (Kennung „card_number“ eines Kreditkarten-Geldkontos) im festen Bankkontext gefunden. Der Kontext ist die Kartenmarke,

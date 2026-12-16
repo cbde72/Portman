@@ -3,12 +3,58 @@ from types import SimpleNamespace
 import unittest
 
 from portman_v10.application.contracts import Account, Instrument, LossOffsetPotRecord, LossPotActivity, TaxSubject
-from portman_v10.application.loss_pot_reconciliation import review_loss_pot_history, review_loss_pots
+from portman_v10.application.loss_pot_reconciliation import review_foreign_tax_pots, review_loss_pot_history, review_loss_pots
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue
 
 
 class LossPotReviewTests(unittest.TestCase):
+    def test_institution_setting_pauses_all_loss_pot_calculation_for_only_that_bank(self):
+        account = Account("a", "Depot", "position", "depot", "Beispielbank", None, None, True, 1)
+        paused = review_loss_pots(2025, (account,), (), (), (), (), date(2025, 12, 31),
+                                  institution_settings={"beispielbank": False})
+        active = review_loss_pots(2025, (account,), (), (), (), (), date(2025, 12, 31),
+                                  institution_settings={"beispielbank": True})
+        self.assertEqual(paused, ())
+        self.assertEqual(tuple(row.pot for row in active), ("STOCK_LOSSES", "OTHER_LOSSES"))
+
+    def test_foreign_tax_pot_uses_paid_creditable_and_credited_amounts_and_matches_bank(self):
+        account = Account("depot", "Depot", "position", "depot", "Baader Bank", None, None, True, 1)
+        subject = TaxSubject("owner", "Baader", "Inhaber", ("depot",), 1)
+        end = date(2025, 12, 31)
+        annual = SimpleNamespace(record_id="annual", bank="baader", tax_year=2025, currency="EUR", period_end=end,
+                                 depot_account_id="depot", covers_subject=False, document_id="annual-doc",
+                                 values=tuple(SimpleNamespace(key=key, amount=ExactValue(value)) for key, value in (
+                                     ("foreign_tax_withheld", "15"), ("creditable_foreign_tax_arisen", "10"),
+                                     ("credited_foreign_tax", "4"))))
+        bank = SimpleNamespace(bank="baader", as_of=end, account_id=None, depot_account_id="depot", document_id="bank-doc",
+                               pots=(LossOffsetPotRecord("FOREIGN_TAX", None, ExactValue("5.50")),))
+        (row,) = review_foreign_tax_pots(2025, (account,), (subject,), (annual,), (bank,))
+        self.assertEqual((row.foreign_tax_paid, row.foreign_tax_creditable, row.foreign_tax_credited, row.current),
+                         tuple(map(RationalAmount, (15, 10, 4, 6))))
+        self.assertEqual((row.bank_balance, row.difference, row.document_id),
+                         (ExactValue("5.50"), RationalAmount.from_decimal("0.50"), "bank-doc"))
+
+    def test_foreign_tax_is_independent_by_year_and_unknown_inputs_do_not_become_zero(self):
+        account = Account("depot", "Depot", "position", "depot", "Baader Bank", None, None, True, 1)
+        subject = TaxSubject("owner", "Baader", "Inhaber", ("depot",), 1)
+        def statement(year, record_id, values):
+            return SimpleNamespace(record_id=record_id, bank="baader", tax_year=year, currency="EUR", period_end=date(year, 12, 31),
+                                   depot_account_id="depot", covers_subject=False, document_id=record_id,
+                                   values=tuple(SimpleNamespace(key=key, amount=ExactValue(value)) for key, value in values))
+        complete = statement(2025, "annual-2025", (("foreign_tax_withheld", "15"),
+                           ("creditable_foreign_tax_arisen", "10"), ("credited_foreign_tax", "4")))
+        later = statement(2026, "annual-2026", (("foreign_tax_withheld", "0"),
+                        ("creditable_foreign_tax_arisen", "0"), ("credited_foreign_tax", "0")))
+        rows = review_foreign_tax_pots(2026, (account,), (subject,), (complete, later), ())
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].current, RationalAmount(0), "Der Quellensteuertopf wird nicht aus dem Vorjahr vorgetragen")
+        incomplete = statement(2025, "annual-incomplete", (("foreign_tax_withheld", "15"),
+                               ("creditable_foreign_tax_arisen", "10")))
+        (unknown,) = review_foreign_tax_pots(2025, (account,), (subject,), (incomplete,), ())
+        self.assertIsNone(unknown.current)
+        self.assertIn("nicht vollständig belegt", unknown.reason)
+
     def test_orders_signed_bank_chain_and_compares_only_end_of_day(self):
         account = Account("a", "Depot", "position", "depot", "comdirect", None, None, True, 1)
         day = date(2025, 1, 2)

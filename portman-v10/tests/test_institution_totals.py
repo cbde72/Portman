@@ -10,12 +10,14 @@ from portman_v10.domain.values import ExactValue
 DAY = date(2026, 12, 31)
 
 
-def cash(account_id, name, institution, currency="EUR", subtype="checking", active=True):
-    return Account(account_id, name, "cash", subtype, institution, currency, None, active, 1)
+def cash(account_id, name, institution, currency="EUR", subtype="checking", active=True, include_in_total=True):
+    return Account(account_id, name, "cash", subtype, institution, currency, None, active, 1,
+                   include_in_total=include_in_total)
 
 
-def depot(account_id, name, institution, active=True):
-    return Account(account_id, name, "position", "depot", institution, None, None, active, 1)
+def depot(account_id, name, institution, active=True, include_in_total=True):
+    return Account(account_id, name, "position", "depot", institution, None, None, active, 1,
+                   include_in_total=include_in_total)
 
 
 def line(account_id, value, currency="EUR", instrument_id=None):
@@ -57,6 +59,18 @@ class WealthByInstitutionTests(unittest.TestCase):
         self.assertEqual(texts(result.institutions[1].totals), [("EUR", None, 1)], "Konto ohne Stand ist unbekannt, nicht 0")
         self.assertEqual(texts(result.wealth), [("EUR", None, 2)])
         self.assertEqual(texts(result.cash), [("EUR", None, 1)])
+
+    def test_excluded_cash_and_depot_remain_visible_but_do_not_contribute_to_totals(self):
+        accounts = (cash("included", "Giro", "Bank A"), cash("excluded", "Tagesgeld", "Bank A", include_in_total=False),
+                    depot("included-depot", "Depot", "Bank A"), depot("excluded-depot", "Depot ausgeblendet", "Bank A",
+                                                                            include_in_total=False))
+        overview = Overview(DAY, 1, (line("included", "1000"), line("excluded", "2000")))
+        result = wealth_by_institution(accounts, overview,
+                                       {"included-depot": market("4000"), "excluded-depot": market("8000")})
+        self.assertEqual(len(result.institutions[0].accounts), 4, "ausgeschlossene Konten bleiben einzeln sichtbar")
+        self.assertEqual(texts(result.institutions[0].totals), [("EUR", "5000", 0)])
+        self.assertEqual(texts(result.cash), [("EUR", "1000", 0)])
+        self.assertEqual(texts(result.wealth), [("EUR", "5000", 0)])
 
     def test_currencies_stay_separate_and_value_without_currency_is_unknown(self):
         accounts = (cash("g1", "Giro", "Bank A"), cash("u1", "Dollarkonto", "Bank A", currency="USD"),

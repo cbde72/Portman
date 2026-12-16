@@ -9,11 +9,13 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from portman_parsers.api import CashMovement, CashMovementType, CashStatus, FinancialEvent, ParsedDocument, TaxComponent, TaxEvent
 from portman_v10.application.contracts import (
     AccountIdentifier, AccountInput, CommitImport, DocumentUpload, ImportStart, OpeningBalanceInput,
 )
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
+from portman_v10.infrastructure.parser_adapter import PortmanParserAdapter, V10_STATEMENT_TAX_LINE_HANDLERS
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from synthetic_pdf import make_text_pdf
 
@@ -112,6 +114,21 @@ class StatementCashImportTests(unittest.TestCase):
     def _balance(self, account_id, as_of):
         line = next(line for line in self.workflow.get_overview(as_of, (account_id,)).lines if line.instrument_id is None)
         return Decimal(line.value.text)
+
+    def test_pbb_finvesto_and_chase_keep_tax_details_on_tax_cash_rows(self, _link):
+        tax_event = TaxEvent("tax-1", "event-1", "CAPITAL_GAINS_TAX",
+                             (TaxComponent("CAPITAL_GAINS_TAX", Decimal("0.19"), "EUR"),))
+        event = FinancialEvent("event-1", "doc-1", "TAX_DEBIT", cash_movements=(
+            CashMovement("cash-1", "event-1", Decimal("-0.19"), "EUR", CashStatus.ACTUAL,
+                         movement_type=CashMovementType.TAX_DEBIT),), tax_events=(tax_event,))
+        for plugin, handler in (("user.pbb-direkt", "kontoauszug"), ("fnz.finvesto", "kontoauszug"),
+                                ("chase.kontoauszug", "kontoauszug")):
+            with self.subTest(plugin=plugin):
+                result = ParsedDocument("result-1", "doc-1", plugin, "test", handler, events=(event,))
+                imported = PortmanParserAdapter._statement_cash_events(
+                    result, keep_tax_lines=(plugin, handler) in V10_STATEMENT_TAX_LINE_HANDLERS)
+                self.assertEqual(imported.events[0].kind, "CASH_BOOKING")
+                self.assertEqual(imported.events[0].tax_events, (tax_event,))
 
     def _book_and_reimport(self, text, account_id, as_of, expected_balance, purpose):
         job, preview, review = self._import("auszug.pdf", text)

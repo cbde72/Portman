@@ -38,7 +38,7 @@ from portman_v10.application.contracts import (
     ErrorCode, Instrument, InstrumentIdentifier, InstrumentInput, InstrumentPage,
     OpeningBalance, OpeningBalanceInput, Document, ImportJob, ImportPage, ImportSummary, ImportDocumentResult,
     BalanceLine, BalanceHistoryPoint, BalanceHistoryPage, Overview, DepotHolding, DepotHoldings, DepotReportBooking, DepotReportReconciliation, FieldEvidence, PreviewEvidence, ExemptionOrder, ExemptionOrderInput, TaxConsumption, TaxConsumptionInput,
-    TaxSubject, TaxSubjectInput, TaxSubjectPage, TaxSummary,
+    TaxSubject, TaxSubjectInput, TaxSubjectPage, TaxInstitutionSetting, TaxInstitutionSettingInput, TaxSummary,
     IntegrityFinding, IntegrityReport,
     DuplicatePositionFact, ExportPage, ONLINE_REPORT_HANDLERS, ONLINE_CASH_HANDLERS, REPORT_SNAPSHOT_HANDLERS, STATEMENT_CASH_HANDLERS, TRANSACTION_DOCUMENT_KINDS, BAADER_TRADE_KINDS, PossibleDuplicatePage, PossibleDuplicatePair, Search,
     RecurringSuggestion,
@@ -7744,6 +7744,44 @@ class SQLiteStore:
             return TaxSubject(requested_id, value.bank_owner_context.strip(), value.owner_label.strip(), account_ids, revision,
                               value.no_church_tax)
 
+    def get_tax_institution_setting(self, institution: str) -> TaxInstitutionSetting:
+        label = institution.strip()
+        if not label:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Geldinstitut fehlt")
+        key = label.casefold()
+        connection = self.connect()
+        try:
+            row = connection.execute("SELECT institution,track_loss_pots,revision FROM tax_institution_settings WHERE institution_key=?",
+                                     (key,)).fetchone()
+            return (TaxInstitutionSetting(row["institution"], bool(row["track_loss_pots"]), row["revision"])
+                    if row else TaxInstitutionSetting(label, True, 0))
+        finally:
+            connection.close()
+
+    def save_tax_institution_setting(self, value: TaxInstitutionSettingInput) -> TaxInstitutionSetting:
+        label = value.institution.strip()
+        key = label.casefold()
+        with self.transaction() as connection:
+            row = connection.execute("SELECT institution,track_loss_pots,revision FROM tax_institution_settings WHERE institution_key=?",
+                                     (key,)).fetchone()
+            revision = row["revision"] if row else 0
+            if revision != value.expected_revision:
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Einstellung wurde geändert; bitte neu laden")
+            before = ({"institution": row["institution"], "track_loss_pots": bool(row["track_loss_pots"]), "revision": revision}
+                      if row else None)
+            new_revision = revision + 1
+            connection.execute(
+                "INSERT INTO tax_institution_settings(institution_key,institution,track_loss_pots,revision) VALUES(?,?,?,?) "
+                "ON CONFLICT(institution_key) DO UPDATE SET institution=excluded.institution,"
+                "track_loss_pots=excluded.track_loss_pots,revision=excluded.revision",
+                (key, label, int(value.track_loss_pots), new_revision),
+            )
+            data_revision = self._bump_metadata_revision(connection)
+            self._record_manual_change(connection, data_revision, "tax_institution_setting", key,
+                                       "update" if before else "create", before,
+                                       {"institution": label, "track_loss_pots": value.track_loss_pots, "revision": new_revision})
+            return TaxInstitutionSetting(label, value.track_loss_pots, new_revision)
+
     def get_tax_subject(self, tax_subject_id: str) -> TaxSubject:
         connection = self.connect()
         try:
@@ -10878,7 +10916,10 @@ class SQLiteStore:
     def _account_from_row(cls, connection: sqlite3.Connection, row: sqlite3.Row) -> Account:
         extension = connection.execute("SELECT subtype FROM account_subtype_extensions WHERE account_id=?", (row["account_id"],)).fetchone()
         subtype = extension["subtype"] if extension is not None else row["subtype"]
-        return Account(row["account_id"], row["name"], row["kind"], subtype, row["institution"], row["currency"], row["reference_account_id"], bool(row["active"]), row["revision"], cls._account_identifiers(connection, row["account_id"]))
+        return Account(row["account_id"], row["name"], row["kind"], subtype, row["institution"], row["currency"],
+                       row["reference_account_id"], bool(row["active"]), row["revision"],
+                       cls._account_identifiers(connection, row["account_id"]),
+                       bool(row["include_in_total"]) if "include_in_total" in row.keys() else True)
 
     @staticmethod
     def _instrument_identifiers(connection: sqlite3.Connection, instrument_id: str) -> tuple[InstrumentIdentifier, ...]:
@@ -11337,6 +11378,45 @@ class SQLiteStore:
                                            {**after, "closing_transfer": closing} if closing is not None else after)
             updated = connection.execute("SELECT * FROM accounts WHERE account_id = ?", (account_id,)).fetchone()
             return self._account_from_row(connection, updated)
+
+    def activate_account(self, account_id: str, expected_revision: int) -> Account:
+        """Aktiviert ein Konto revisionsgeprüft, ohne frühere Abschlussüberträge zu verändern."""
+        with self.transaction() as connection:
+            row = connection.execute("SELECT * FROM accounts WHERE account_id=?", (account_id,)).fetchone()
+            if row is None:
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Konto nicht gefunden")
+            if expected_revision != row["revision"]:
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Konto-Revision ist veraltet")
+            if row["active"]:
+                return self._account_from_row(connection, row)
+            before = self._account_audit_state(connection, account_id)
+            connection.execute("UPDATE accounts SET active=1,revision=revision+1 WHERE account_id=?", (account_id,))
+            revision = self._bump_metadata_revision(connection)
+            after = self._account_audit_state(connection, account_id)
+            self._record_manual_change(connection, revision, "account", account_id, "update", before, after)
+            return self._account_from_row(connection, connection.execute(
+                "SELECT * FROM accounts WHERE account_id=?", (account_id,)).fetchone())
+
+    def set_account_total_inclusion(self, account_id: str, expected_revision: int, include: bool) -> Account:
+        """Speichert den unabhängigen Einbezug eines Kontos in Profilgesamtsummen."""
+        if not isinstance(include, bool):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Gesamtsaldo-Einstellung muss wahr oder falsch sein")
+        with self.transaction() as connection:
+            row = connection.execute("SELECT * FROM accounts WHERE account_id=?", (account_id,)).fetchone()
+            if row is None:
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Konto nicht gefunden")
+            if expected_revision != row["revision"]:
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Konto-Revision ist veraltet")
+            if bool(row["include_in_total"]) == include:
+                return self._account_from_row(connection, row)
+            before = self._account_audit_state(connection, account_id)
+            connection.execute("UPDATE accounts SET include_in_total=?,revision=revision+1 WHERE account_id=?",
+                               (int(include), account_id))
+            revision = self._bump_metadata_revision(connection)
+            after = self._account_audit_state(connection, account_id)
+            self._record_manual_change(connection, revision, "account", account_id, "update", before, after)
+            return self._account_from_row(connection, connection.execute(
+                "SELECT * FROM accounts WHERE account_id=?", (account_id,)).fetchone())
 
     def _account_closing_transfer(self, connection, account, day: date, target_account_id: str | None) -> dict | None:
         """Restsaldo eines Geldkontos beim Deaktivieren auf ein eigenes Konto übertragen (siehe ``deactivate_account``).

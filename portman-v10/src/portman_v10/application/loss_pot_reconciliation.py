@@ -52,6 +52,9 @@ class LossPotReview:
     current_date: date | None = None
     comparisons: tuple[LossPotComparison, ...] = ()
     scope_id: str = ""
+    foreign_tax_paid: RationalAmount | None = None
+    foreign_tax_creditable: RationalAmount | None = None
+    foreign_tax_credited: RationalAmount | None = None
 
     @property
     def sale_loss_surplus(self) -> RationalAmount | None:
@@ -61,7 +64,8 @@ class LossPotReview:
         return max(ZERO, self.losses - self.gains)
 
 
-def review_loss_pot_history(year, first_year, accounts, instruments, subjects, sales, records, today, load_records, load_activity):
+def review_loss_pot_history(year, first_year, accounts, instruments, subjects, sales, records, today, load_records, load_activity,
+                           *, institution_settings=None):
     """Führt berechenbare Endstände in das Folgejahr fort. Bei einer Lücke kann ein belegter Jahresendstand neu starten."""
     carry = {}
     previous = load_records(first_year - 1)
@@ -72,7 +76,8 @@ def review_loss_pot_history(year, first_year, accounts, instruments, subjects, s
         activity = load_activity(review_year)
         review = review_loss_pots(review_year, accounts, instruments, subjects,
                                   sales if review_year == year else (), bank_records, today,
-                                  activity=activity, previous_records=previous, carried=carry, previous_activity=previous_activity)
+                                  activity=activity, previous_records=previous, carried=carry, previous_activity=previous_activity,
+                                  institution_settings=institution_settings)
         carry = {(row.bank.casefold(), row.scope_id, row.pot): row.current for row in review
                  if row.current is not None and review_year < today.year}
         previous = bank_records
@@ -86,6 +91,7 @@ def review_loss_pots(
     *, activity: tuple[LossPotActivity, ...] = (), previous_records: tuple[LossOffsetRecord, ...] = (),
     carried: dict[tuple[str, str, str], RationalAmount] | None = None,
     previous_activity: tuple[LossPotActivity, ...] | None = None,
+    institution_settings: dict[str, bool] | None = None,
 ) -> tuple[LossPotReview, ...]:
     """Rechnet steuerliche Beträge je Bank und Steuerbezug bis Jahresende und bis zum Bankstichtag."""
     first_day = date(year, 1, 1)
@@ -99,6 +105,8 @@ def review_loss_pots(
     labels = {}
     for account in accounts:
         bank = (account.institution or "").strip() or "Bank nicht zugeordnet"
+        if institution_settings is not None and not institution_settings.get(bank.casefold(), True):
+            continue
         assigned = subject_by_account.get(account.account_id, ())
         subject = assigned[0] if len(assigned) == 1 else None
         # Konten ohne eindeutigen Steuerbezug separat ausweisen. Dieselbe Bank kann mehrere Inhaber haben.
@@ -208,6 +216,103 @@ def review_loss_pots(
                                       current, latest.calculated if latest else None, latest.difference if latest else None,
                                       reason, start[0] if start else None, last_day, comparisons, scope[1]))
     return tuple(rows)
+
+
+def review_foreign_tax_pots(year, accounts, subjects, annual_records, bank_records, institution_settings=None):
+    """Rechnet den jährlichen Quellensteuertopf aus Bankwerten und vergleicht belegte Stände am gleichen Stichtag.
+
+    Verfügbar ist höchstens die kleinere belegte Summe aus gezahlter und anrechenbarer Quellensteuer. Davon wird die
+    bereits angerechnete Quellensteuer abgezogen. Der Topf beginnt je Kalenderjahr bei null.
+    """
+    account_by_id = {account.account_id: account for account in accounts}
+    subject_by_account = {}
+    for subject in subjects:
+        for account_id in subject.account_ids:
+            subject_by_account.setdefault(account_id, []).append(subject)
+    aliases = {"baader": "baader bank", "ing": "ing", "comdirect": "comdirect", "fnz": "fnz", "pbb-direkt": "pbb direkt",
+               "renault": "renault bank direkt", "bank_of_scotland": "bank of scotland", "chase": "chase"}
+    grouped = {}
+    for record in annual_records:
+        if record.tax_year != year or record.currency != "EUR":
+            continue
+        record_accounts = ((record.depot_account_id,) if record.depot_account_id else ())
+        subject = None
+        if record.covers_subject:
+            subject = next((candidate for candidate in subjects
+                            if any(account_id in candidate.account_ids for account_id in record_accounts)), None)
+            if subject is None:
+                # Ohne Depotkennung kann die vom Listenaufruf aufgelöste Vollabdeckung über die Steuerbezüge gesucht werden.
+                subject = next((candidate for candidate in subjects if candidate.bank_owner_context and
+                                any(account_by_id.get(account_id) and (account_by_id[account_id].institution or "").casefold()
+                                    == aliases.get(record.bank.casefold(), record.bank.casefold())
+                                    for account_id in candidate.account_ids)), None)
+            if subject is not None:
+                record_accounts = tuple(subject.account_ids)
+        for account_id in record_accounts:
+            account = account_by_id.get(account_id)
+            if account is None:
+                continue
+            bank = (account.institution or "").strip() or "Bank nicht zugeordnet"
+            expected_bank = aliases.get(record.bank.casefold(), record.bank.casefold())
+            if bank.casefold() != expected_bank:
+                continue
+            if institution_settings is not None and not institution_settings.get(bank.casefold(), True):
+                continue
+            assigned = subject_by_account.get(account_id, ())
+            owner_subject = subject if subject in assigned else (assigned[0] if len(assigned) == 1 else None)
+            scope_id = owner_subject.tax_subject_id if owner_subject else account_id
+            owner = (owner_subject.owner_label or owner_subject.bank_owner_context) if owner_subject else account.name
+            grouped.setdefault((bank.casefold(), scope_id), {"bank": bank, "owner": owner, "records": [],
+                                                                "end": record.period_end, "account_ids": set()})
+            group = grouped[(bank.casefold(), scope_id)]
+            if not any(existing.record_id == record.record_id for existing in group["records"]):
+                group["records"].append(record)
+            group["end"] = max(group["end"], record.period_end)
+            group["account_ids"].add(account_id)
+
+    output = []
+    keys = ("foreign_tax_withheld", "creditable_foreign_tax_arisen", "credited_foreign_tax")
+    for (bank_key, scope_id), group in grouped.items():
+        # Eine Bescheinigung, die den Steuerbezug vollständig abdeckt, ersetzt etwaige Depot-Teilbescheinigungen.
+        records = [record for record in group["records"] if record.covers_subject] or group["records"]
+        amounts = {key: [] for key in keys}
+        missing = False
+        for record in records:
+            values = {value.key: value.amount for value in record.values}
+            for key in keys:
+                if key not in values:
+                    missing = True
+                else:
+                    amounts[key].append(RationalAmount.from_decimal(values[key].text))
+        paid = creditable = credited = balance = None
+        reason = ""
+        if missing or any(not amounts[key] for key in keys):
+            reason = "Bezahlte, anrechenbare oder bereits angerechnete Quellensteuer ist nicht vollständig belegt"
+        else:
+            paid, creditable, credited = (sum(amounts[key], ZERO) for key in keys)
+            balance = max(ZERO, min(paid, creditable) - credited)
+        state_matches = []
+        accounts_in_scope = group["account_ids"]
+        for record in bank_records:
+            linked = {account_id for account_id in (record.account_id, record.depot_account_id) if account_id}
+            record_bank = aliases.get(record.bank.casefold(), record.bank.casefold())
+            if (record_bank == bank_key and record.as_of == group["end"] and linked & accounts_in_scope):
+                state = next((pot for pot in record.pots if pot.pot == "FOREIGN_TAX"), None)
+                if state and state.after is not None:
+                    state_matches.append((record, state))
+        values = {state.after.text for _, state in state_matches}
+        bank_balance = ExactValue(next(iter(values))) if len(values) == 1 else None
+        document_id = state_matches[0][0].document_id if len(values) == 1 and state_matches else None
+        calculated = balance if bank_balance is not None else None
+        difference = calculated - RationalAmount.from_decimal(bank_balance.text) if calculated is not None else None
+        comparison = ()
+        if bank_balance is not None:
+            comparison = (LossPotComparison(group["end"], bank_balance, calculated, difference, document_id, reason),)
+        output.append(LossPotReview(group["bank"], group["owner"], "FOREIGN_TAX", group["end"],
+                                    paid if paid is not None else ZERO, credited if credited is not None else ZERO, 0, 0, bank_balance, document_id,
+                                    balance, calculated, difference, reason, None, group["end"], comparison, scope_id,
+                                    paid, creditable, credited))
+    return tuple(sorted(output, key=lambda row: (row.bank.casefold(), row.owner.casefold(), row.scope_id)))
 
 
 def _loss_values(record):

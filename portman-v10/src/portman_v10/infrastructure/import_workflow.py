@@ -179,6 +179,12 @@ class ImportWorkflow(OnlineServiceMixin):
     def deactivate_account(self, account_id: str, expected_revision: int, closing_date=None, target_account_id=None):
         return self.store.deactivate_account(account_id, expected_revision, closing_date, target_account_id)
 
+    def activate_account(self, account_id: str, expected_revision: int):
+        return self.store.activate_account(account_id, expected_revision)
+
+    def set_account_total_inclusion(self, account_id: str, expected_revision: int, include: bool):
+        return self.store.set_account_total_inclusion(account_id, expected_revision, include)
+
     def list_instruments(self, cursor=None, limit=100):
         return self.store.list_instruments(cursor, limit)
 
@@ -555,7 +561,8 @@ class ImportWorkflow(OnlineServiceMixin):
                                         for value in item.conflicts):
                     for target_id in link_targets:
                         complete_link_target = (item.report_snapshot is None and commit_complete_candidate
-                                                and self.store.can_link_candidate(item, target_id, import_id))
+                                                and (automatic_action == "link" and automatic_target == target_id
+                                                     or self.store.can_link_candidate(item, target_id, import_id)))
                         if complete_link_target or self.store.can_link_incomplete_candidate(item, target_id):
                             valid_link_targets.add(target_id)
                     if valid_link_targets:
@@ -996,6 +1003,12 @@ class ImportWorkflow(OnlineServiceMixin):
 
     def save_tax_subject(self, value):
         return self.store.save_tax_subject(value)
+
+    def get_tax_institution_setting(self, institution):
+        return self.store.get_tax_institution_setting(institution)
+
+    def save_tax_institution_setting(self, value):
+        return self.store.save_tax_institution_setting(value)
 
     def get_tax_subject(self, tax_subject_id: str):
         return self.store.get_tax_subject(tax_subject_id)

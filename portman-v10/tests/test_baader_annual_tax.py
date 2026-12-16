@@ -21,6 +21,15 @@ EUR
 120,00
 Positive laufende Erträge im Sinne des § 20 Abs. 1 EStG
 EUR
+15,00
+Quellensteuer-Abzug
+EUR
+10,00
+In Einzelerträgen entstandene anrechenbare Quellensteuer
+EUR
+4,00
+Angerechnete Quellensteuer
+EUR
 10,00
 -
 Aktien-Veräußerungsverluste im Sinne des § 20 Abs. 2 Satz 1 Nr. 1 EStG
@@ -76,11 +85,11 @@ class BaaderAnnualTaxTest(unittest.TestCase):
         self.workflow = ImportWorkflow(self.store, root)
         self.addCleanup(self.workflow.close)
 
-    def _import(self):
+    def _import(self, request_id="ea"):
         uploaded = self.workflow.upload_document(DocumentUpload("baader-ea.pdf", make_text_pdf(ANNUAL)))
         job = self.workflow.wait(self.workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 10)
         preview = self.workflow.get_import_preview(job.import_id)
-        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "ea"))
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, request_id))
         return preview
 
     def test_statement_is_information_and_stored_with_depot(self):
@@ -94,6 +103,22 @@ class BaaderAnnualTaxTest(unittest.TestCase):
         self.assertEqual(record.depot_account_id, self.depot.account_id)
         self.assertEqual(self.workflow.list_annual_tax_statements(2024), ())
         self.assertEqual(self._count("events"), 0, "keine Buchung aus der Erträgnisaufstellung")
+
+    def test_foreign_tax_pot_uses_statement_values_once_after_reimport_and_matches_bank(self):
+        self._import("ea-first")
+        self._import("ea-repeat")
+        records = self.workflow.list_annual_tax_statements(2025, self.subject.tax_subject_id)
+        self.assertEqual(len(records), 1, "Wiederimport derselben Jahressumme darf den Topf nicht verdoppeln")
+        from portman_v10.application.loss_pot_reconciliation import review_foreign_tax_pots
+        bank = type("BankState", (), {
+            "bank": "baader", "as_of": records[0].period_end, "account_id": None,
+            "depot_account_id": self.depot.account_id, "document_id": "bank-state",
+            "pots": (type("Pot", (), {"pot": "FOREIGN_TAX", "after": type("Value", (), {"text": "5.50"})()})(),),
+        })()
+        (row,) = review_foreign_tax_pots(2025, (self.depot,), (self.subject,), records, (bank,))
+        self.assertEqual((row.foreign_tax_paid, row.foreign_tax_creditable, row.foreign_tax_credited, row.current),
+                         tuple(map(RationalAmount, (15, 10, 4, 6))))
+        self.assertEqual((row.bank_balance.text, row.difference), ("5.50", RationalAmount.from_decimal("0.50")))
 
     def test_analysis_compares_bank_taxes_with_portman_sums_of_the_subject(self):
         self._import()
