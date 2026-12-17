@@ -21,6 +21,8 @@ from portman_v10.application.contracts import (
     RollbackReport, RollbackSelection, Search, TaxConsumption, TaxSubjectPage, TaxSummary,
     TaxSubject, TaxSubjectInput, TaxConsumptionInput, TaxInstitutionSetting, TaxInstitutionSettingInput, TransactionDetail, TransactionPage, TransactionSummary,
     IntegrityReport,
+    DerivedBalancesRebuildReport,
+    ReprocessingDocumentOptions, ReprocessingDocumentPage,
     CapitalActionInput, CapitalActionReport,
     BaseRate, BaseRateInput, FundCharacteristic, FundCharacteristicInput,
     ExportPage,
@@ -1268,6 +1270,20 @@ class FakeService(OfflineOnlineService):
 
     def start_reparse(self):
         raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Nachträgliches Einlesen ist im Testdienst nicht verfügbar")
+
+    def list_reprocessing_documents(self, **_filters):
+        return ReprocessingDocumentPage((), 0)
+
+    def reprocessing_document_options(self):
+        return ReprocessingDocumentOptions()
+
+    def start_reprocessing_import(self, document_ids):
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Wiederverarbeitung ist im Testdienst nicht verfügbar")
+
+    def rebuild_derived_balances(self, expected_data_revision):
+        if expected_data_revision != self.data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten haben sich geändert; bitte neu laden")
+        return DerivedBalancesRebuildReport(self.data_revision, 0, 0, 0, 0, 0)
 
     def get_latest_reparse(self):
         return None

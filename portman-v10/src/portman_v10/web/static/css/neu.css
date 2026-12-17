@@ -366,6 +366,19 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
   --slot-5: #e24d8b; --slot-6: #0aac23; --slot-7: #9887ef; --slot-8: #eb6263; --slot-other: #4a5363; }
 /* Rahmen ohne Seitenscrollen (body overflow: hidden): die Analyseseite scrollt in sich, Filterleiste bleibt oben. */
 .analysis-view { flex: 1; min-height: 0; overflow-y: auto; }
+.reconciliation-view { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: scroll; overflow-x: hidden; scrollbar-gutter: stable; }
+.reconciliation-view .table-wrap { max-width: 100%; min-width: 0; overflow-x: auto; }
+.reconciliation-table { width: 100%; min-width: 1080px; border-collapse: collapse; background: var(--surface); font-size: 12px; font-variant-numeric: tabular-nums; }
+.reconciliation-table th, .reconciliation-table td { padding: 9px 10px; border: 1px solid var(--border); text-align: center; vertical-align: middle; }
+.reconciliation-table thead th { position: sticky; top: 0; z-index: 3; background: var(--surface-2); color: var(--text-2); font-weight: 650; white-space: nowrap; }
+.reconciliation-table th.amount, .reconciliation-table td.amount { text-align: center; white-space: nowrap; }
+.reconciliation-table .sort-header { all: unset; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.reconciliation-table .sort-header:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.reconciliation-table .sort-header::after { content: "↕"; opacity: .4; font-size: 11px; }
+.reconciliation-table th[aria-sort="ascending"] .sort-header::after { content: "▲"; opacity: .85; }
+.reconciliation-table th[aria-sort="descending"] .sort-header::after { content: "▼"; opacity: .85; }
+.reconciliation-table tbody tr:hover { background: var(--surface-2); }
+.reconciliation-table details { text-align: center; white-space: normal; }
 .analysis-view > .filterbar { position: sticky; top: 0; z-index: 2; }
 .filterbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
 .filter-search { display: inline-flex; align-items: center; gap: 8px; flex: 1 1 220px; max-width: 320px; color: var(--text-3); }

@@ -131,14 +131,15 @@ class ImportFolderTests(unittest.TestCase):
     def test_imports_page_starts_background_reparse_and_shows_status(self):
         html = unescape(self.client.get("/imports?view=imports&tab=reparse", base_url=BASE_URL).get_data(as_text=True))
         self.assertIn('id="reparse-box"', html)
-        self.assertIn("Ausgewählte Belege ergänzend auswerten", html)
+        self.assertIn("Ausgewählte Belege in Importvorschau laden", html)
         refused = self.client.post("/imports/reparse", base_url=BASE_URL, headers=HEADERS, data={})
         self.assertEqual(refused.status_code, 403, "Formularschutz")
-        started = self.client.post("/imports/reparse", base_url=BASE_URL, headers=HEADERS, data={"_csrf_token": self.token, "view": "imports", "tab": "reparse"})
+        started = self.client.post("/imports/reparse", base_url=BASE_URL, headers=HEADERS,
+                                   data={"_csrf_token": self.token, "view": "imports", "tab": "reparse"})
         self.assertEqual(started.status_code, 303)
         self.assertIsNone(self.workflow.wait_reparse(30), "ohne ausgewählte Belege startet kein Lauf")
         html = unescape(self.client.get("/imports?view=imports&tab=reparse", base_url=BASE_URL).get_data(as_text=True))
-        self.assertIn("Nachträgliches Einlesen nicht gestartet", html)
+        self.assertIn("Wiederverarbeitung nicht gestartet", html)
 
     def test_delete_blocked_by_remaining_bookings_offers_rollback_of_the_rest(self):
         job = self._import({self._document(9, "9,00"): "Import/Finanzreports"}, commit=True)

@@ -37,7 +37,7 @@ from portman_v10.application.contracts import (
     ExchangeRate, ExchangeRateInput, CurrencyConversion, CurrencyConversionInput,
     ErrorCode, Instrument, InstrumentIdentifier, InstrumentInput, InstrumentPage,
     OpeningBalance, OpeningBalanceInput, Document, ImportJob, ImportPage, ImportSummary, ImportDocumentResult,
-    BalanceLine, BalanceHistoryPoint, BalanceHistoryPage, Overview, DepotHolding, DepotHoldings, DepotReportBooking, DepotReportReconciliation, FieldEvidence, PreviewEvidence, ExemptionOrder, ExemptionOrderInput, TaxConsumption, TaxConsumptionInput,
+    BalanceLine, BalanceHistoryPoint, BalanceHistoryPage, Overview, DepotHolding, DepotHoldings, DepotReportBooking, DepotReportReconciliation, DerivedBalancesRebuildReport, FieldEvidence, PreviewEvidence, ExemptionOrder, ExemptionOrderInput, TaxConsumption, TaxConsumptionInput,
     TaxSubject, TaxSubjectInput, TaxSubjectPage, TaxInstitutionSetting, TaxInstitutionSettingInput, TaxSummary,
     IntegrityFinding, IntegrityReport,
     DuplicatePositionFact, ExportPage, ONLINE_REPORT_HANDLERS, ONLINE_CASH_HANDLERS, REPORT_SNAPSHOT_HANDLERS, STATEMENT_CASH_HANDLERS, TRANSACTION_DOCUMENT_KINDS, BAADER_TRADE_KINDS, PossibleDuplicatePage, PossibleDuplicatePair, Search,
@@ -2443,6 +2443,92 @@ class SQLiteStore:
         finally:
             connection.close()
 
+    def reprocessing_document_options(self) -> dict[str, tuple[str, ...]]:
+        """Filterwerte aus dem jeweils letzten Parserlauf je gespeicherten Beleg."""
+        connection = self.connect()
+        try:
+            latest = (
+                "WITH latest AS (SELECT jd.document_id,jd.plugin_id,jd.handler_id,jd.document_type,jd.plugin_version,jd.parser_package_version,"
+                "ROW_NUMBER() OVER (PARTITION BY jd.document_id ORDER BY i.started_at DESC,i.import_id DESC) rn "
+                "FROM import_job_documents jd JOIN import_jobs j ON j.job_id=jd.job_id "
+                "JOIN imports i ON i.import_id=j.import_id) "
+            )
+            row = connection.execute(latest +
+                "SELECT (SELECT group_concat(plugin_id,'|') FROM (SELECT DISTINCT plugin_id FROM latest WHERE rn=1 AND plugin_id IS NOT NULL ORDER BY plugin_id)) banks,"
+                "(SELECT group_concat(document_type,'|') FROM (SELECT DISTINCT plugin_id||':'||handler_id document_type FROM latest WHERE rn=1 AND plugin_id IS NOT NULL AND handler_id IS NOT NULL ORDER BY document_type)) types,"
+                "(SELECT group_concat(parser_package_version,'|') FROM (SELECT DISTINCT parser_package_version FROM latest WHERE rn=1 AND parser_package_version IS NOT NULL ORDER BY parser_package_version)) versions").fetchone()
+            return {"banks": tuple(row["banks"].split("|")) if row["banks"] else (),
+                    "document_types": tuple(row["types"].split("|")) if row["types"] else (),
+                    "parser_versions": tuple(row["versions"].split("|")) if row["versions"] else ()}
+        finally:
+            connection.close()
+
+    def list_reprocessing_documents(self, *, query: str = "", bank: str = "", document_type: str = "",
+                                    parser_version: str = "", document_status: str = "all", page: int = 1,
+                                    page_size: int = 100) -> tuple[tuple[dict, ...], int]:
+        """Gespeicherte Quellen mit letzter Import-/Parserherkunft, gefiltert und seitenweise."""
+        page = max(1, int(page)); page_size = min(200, max(1, int(page_size)))
+        filters = ["1=1"]
+        parameters: list[object] = []
+        if query.strip():
+            filters.append("d.original_name LIKE ? ESCAPE '\\'")
+            escaped = query.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            parameters.append(f"%{escaped}%")
+        if bank:
+            filters.append("COALESCE(latest.plugin_id,'')=?"); parameters.append(bank)
+        if document_type:
+            filters.append("COALESCE(latest.plugin_id,'')||':'||COALESCE(latest.handler_id,'')=?"); parameters.append(document_type)
+        if parser_version:
+            filters.append("COALESCE(latest.parser_package_version,'')=?"); parameters.append(parser_version)
+        if document_status == "unsupported":
+            filters.append("latest.status='unsupported'")
+        elif document_status == "eligible":
+            filters.append("COALESCE(latest.status,'')<>'unsupported'")
+        where = " AND ".join(filters)
+        cte = (
+            "WITH ranked AS (SELECT jd.document_id,jd.plugin_id,jd.handler_id,jd.plugin_version,jd.document_type,jd.status,jd.parser_package_version,"
+            "jd.parser_api_version,jd.parser_schema_version,i.import_id,i.status import_status,i.parser_version,di.source_folder,"
+            "ROW_NUMBER() OVER (PARTITION BY jd.document_id ORDER BY i.started_at DESC,i.import_id DESC) rn "
+            "FROM import_job_documents jd JOIN import_jobs j ON j.job_id=jd.job_id JOIN imports i ON i.import_id=j.import_id "
+            "JOIN import_documents di ON di.import_id=i.import_id AND di.document_id=jd.document_id), "
+            "latest AS (SELECT * FROM ranked WHERE rn=1) "
+        )
+        connection = self.connect()
+        try:
+            total = connection.execute(cte + f"SELECT count(*) FROM documents d JOIN latest ON latest.document_id=d.document_id WHERE {where}", parameters).fetchone()[0]
+            rows = connection.execute(cte +
+                f"SELECT d.document_id,d.original_name,d.sha256,latest.plugin_id,latest.handler_id,latest.plugin_version,latest.document_type,latest.status document_status,"
+                f"latest.parser_package_version,latest.parser_api_version,latest.parser_schema_version,latest.parser_version,latest.import_id,latest.import_status,latest.source_folder "
+                f"FROM documents d JOIN latest ON latest.document_id=d.document_id WHERE {where} "
+                "ORDER BY d.original_name COLLATE NOCASE,d.document_id LIMIT ? OFFSET ?",
+                (*parameters, page_size, (page - 1) * page_size)).fetchall()
+            return tuple(dict(row) for row in rows), int(total)
+        finally:
+            connection.close()
+
+    def reprocessing_document_sources(self, document_ids: tuple[str, ...]) -> dict[str, dict]:
+        """Aktuelle Herkunft je gewähltem Beleg; auf höchstens 200 IDs begrenzt."""
+        document_ids = tuple(dict.fromkeys(value for value in document_ids if value))
+        if not document_ids or len(document_ids) > 200:
+            return {}
+        marks = ",".join("?" for _ in document_ids)
+        connection = self.connect()
+        try:
+            rows = connection.execute(
+                "SELECT d.document_id,d.original_name,d.sha256,src.source_folder,src.import_id,src.import_status,src.parser_version,"
+                "src.plugin_id,src.handler_id,src.plugin_version,src.document_type,src.status document_status,"
+                "src.parser_package_version,src.parser_api_version,src.parser_schema_version FROM documents d JOIN ("
+                "SELECT ranked.* FROM (SELECT jd.document_id,jd.plugin_id,jd.handler_id,jd.plugin_version,jd.document_type,jd.status,"
+                "jd.parser_package_version,jd.parser_api_version,jd.parser_schema_version,i.import_id,i.status import_status,i.parser_version,di.source_folder,"
+                "ROW_NUMBER() OVER (PARTITION BY jd.document_id ORDER BY i.started_at DESC,i.import_id DESC) rn "
+                "FROM import_job_documents jd JOIN import_jobs j ON j.job_id=jd.job_id JOIN imports i ON i.import_id=j.import_id "
+                "JOIN import_documents di ON di.import_id=i.import_id AND di.document_id=jd.document_id) ranked WHERE rn=1"
+                f") src ON src.document_id=d.document_id WHERE d.document_id IN ({marks})", document_ids
+            ).fetchall()
+            return {row["document_id"]: dict(row) for row in rows}
+        finally:
+            connection.close()
+
     def create_reparse_run(self, run_id: str, parser_version: str | None, document_count: int):
         from portman_v10.application.contracts import ApplicationError, ErrorCode
 
@@ -4396,6 +4482,44 @@ class SQLiteStore:
             self._rebuild_balance_index(connection, revision)
             return True
 
+    def rebuild_derived_balances(self, expected_data_revision: int) -> DerivedBalancesRebuildReport:
+        """Rechnet Bestandsindex und Reportabgleich aus gespeicherten Buchungen/Reports neu, ohne Fachrevision oder Buchungen zu ändern."""
+        from portman_v10.application.contracts import ApplicationError, ErrorCode
+
+        def capture(connection, sql, key_columns, value_columns):
+            return {tuple(row[index] for index in key_columns): tuple(row[index] for index in value_columns)
+                    for row in connection.execute(sql)}
+
+        with self.transaction() as connection:
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            if revision != expected_data_revision:
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Daten haben sich geändert; bitte Bestandsabgleich neu laden")
+            before_index = capture(connection,
+                "SELECT account_id,asset_key,as_of,value_decimal,value_rational,completeness,data_revision FROM balance_index",
+                (0, 1, 2), (3, 4, 5, 6))
+            has_reconciliations = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='depot_report_reconciliations'").fetchone()
+            before_reports = capture(connection,
+                "SELECT report_id,instrument_id,expected_quantity_decimal,data_revision FROM depot_report_reconciliations",
+                (0, 1), (2, 3)) if has_reconciliations else {}
+            tax_state_rows = connection.execute("SELECT count(*) FROM tax_year_states").fetchone()[0]
+
+            # Beide Tabellen sind abgeleitete Werte. Die Quellbuchungen, Reports, Steuerstände und data_revision bleiben stehen.
+            self._rebuild_balance_index(connection, revision)
+
+            after_index = capture(connection,
+                "SELECT account_id,asset_key,as_of,value_decimal,value_rational,completeness,data_revision FROM balance_index",
+                (0, 1, 2), (3, 4, 5, 6))
+            after_reports = capture(connection,
+                "SELECT report_id,instrument_id,expected_quantity_decimal,data_revision FROM depot_report_reconciliations",
+                (0, 1), (2, 3)) if has_reconciliations else {}
+            if connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0] != revision:
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Fachrevision änderte sich während des Neuaufbaus")
+            changed_index = sum(before_index.get(key) != after_index.get(key) for key in before_index.keys() | after_index.keys())
+            changed_reports = sum(before_reports.get(key) != after_reports.get(key) for key in before_reports.keys() | after_reports.keys())
+            return DerivedBalancesRebuildReport(revision, len(after_index), changed_index, len(after_reports), changed_reports,
+                                                tax_state_rows)
+
     @staticmethod
     def _rebuild_balance_index(connection, revision):
         """Rekonstruiert alle betroffenen Reihen aus den verbleibenden Positionen in derselben Transaktion."""
@@ -4405,6 +4529,8 @@ class SQLiteStore:
             "UNION SELECT DISTINCT s.depot_account_id,NULL,p.instrument_id FROM depot_report_snapshots s JOIN depot_report_positions p ON p.report_id=s.report_id "
             "UNION SELECT DISTINCT account_id,currency,instrument_id FROM balance_index").fetchall()
         connection.execute("DELETE FROM balance_index")
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='depot_report_reconciliations'").fetchone():
+            connection.execute("DELETE FROM depot_report_reconciliations")
         keys = {(row["account_id"], f"CURRENCY:{row['currency']}" if row["currency"] else f"INSTRUMENT:{row['instrument_id']}",
                  row["currency"], row["instrument_id"]) for row in touched}
         SQLiteStore._refresh_balance_index_assets(connection, keys, revision)

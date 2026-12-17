@@ -20,6 +20,7 @@ from portman_v10.application.contracts import (
     ClearCashFlowClassificationInput, ExecuteRollback, RollbackSelection,
     DividendReversalTarget,
     OpenFigiLookupResult, OpenFigiSuggestion, PreviewIssue, RecordedDecision, DepotCashAccountLinkInput, InstrumentInput, InstrumentIdentifier,
+    ReprocessingDocument, ReprocessingDocumentOptions, ReprocessingDocumentPage,
 )
 from portman_v10.infrastructure.cash_movement_types import fill_cash_movement_types
 from portman_v10.infrastructure.statement_crypto import book_statement_crypto_purchases
@@ -1544,6 +1545,83 @@ class ImportWorkflow(OnlineServiceMixin):
         return tuple({"document_id": document_id, "name": names.get(document_id, "Beleg ohne Dateinamen")}
                      for _import_id, document_id in self.store.reparse_documents())
 
+    def list_reprocessing_documents(self, **filters):
+        """Gespeicherte Quellen samt letzter Handler-/Parserherkunft für erneute Importvorschauen."""
+        rows, total = self.store.list_reprocessing_documents(**filters)
+        documents = []
+        for row in rows:
+            try:
+                _metadata, path = self.storage.internal_path(row["document_id"], verify_content=False)
+                available = path.is_file()
+            except (ApplicationError, OSError, sqlite3.Error, ValueError):
+                available = False
+            metadata = next((item for item in self.parser.registry.metadata() if item.plugin_id == row["plugin_id"]), None)
+            current_plugin_version = getattr(metadata, "version", None) if metadata else None
+            same_parser = (row["parser_package_version"] == self.parser.package_version
+                           and row["parser_api_version"] == self.parser.api_version
+                           and row["parser_schema_version"] == self.parser.schema_version
+                           and row["plugin_version"] == current_plugin_version)
+            documents.append(ReprocessingDocument(**{
+                **row, "source_available": available,
+                "needs_reprocessing": (not same_parser or row["document_status"] in {"unsupported", "failed", "cancelled"}
+                                       or row["import_status"] != "committed"),
+                "current_parser_version": self.parser.package_version,
+                "current_plugin_version": current_plugin_version,
+            }))
+        return ReprocessingDocumentPage(tuple(documents), total)
+
+    def reprocessing_document_options(self):
+        return ReprocessingDocumentOptions(**self.store.reprocessing_document_options())
+
+    def start_reprocessing_import(self, document_ids):
+        """Startet normale, revisionssichere Importvorschauen direkt aus der Originalablage.
+
+        Es wird nichts automatisch übernommen: jeder zurückgegebene Job verlangt die übliche
+        Kandidatenprüfung und den atomaren Commit der Importvorschau.
+        """
+        selected = tuple(dict.fromkeys(value for value in document_ids if isinstance(value, str) and value.strip()))
+        if not selected:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Bitte mindestens einen gespeicherten Beleg auswählen")
+        if len(selected) > 200:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Bitte höchstens 200 Belege je Vorschau auswählen")
+        sources = self.store.reprocessing_document_sources(selected)
+        if len(sources) != len(selected):
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Mindestens ein Beleg hat keine gespeicherte Importherkunft")
+        eligible = []
+        folders = []
+        skipped = []
+        for document_id in selected:
+            source = sources[document_id]
+            try:
+                # Verifiziert Pfad und SHA-256, bevor ein Importjob angelegt wird.
+                self.storage.internal_path(document_id)
+            except ApplicationError as error:
+                raise ApplicationError(ErrorCode.STORAGE_ERROR,
+                    f"Original für {source['original_name']} fehlt oder stimmt nicht mit dem gespeicherten Hash überein; bitte gezielt erneut hochladen") from error
+            if source["import_status"] in {"started", "preview"} and source["document_status"] != "unsupported":
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR,
+                    f"Für {source['original_name']} läuft bereits ein Import oder eine Vorschau")
+            same_parser = (source["parser_package_version"] == self.parser.package_version
+                           and source["parser_api_version"] == self.parser.api_version
+                           and source["parser_schema_version"] == self.parser.schema_version
+                           and source["plugin_version"] == self._current_plugin_version(source["plugin_id"]))
+            needs_retry = (source["document_status"] in {"unsupported", "failed", "cancelled"}
+                           or source["import_status"] != "committed")
+            if same_parser and not needs_retry:
+                skipped.append(source["original_name"])
+                continue
+            eligible.append(document_id)
+            if source["source_folder"]:
+                folders.append((document_id, source["source_folder"]))
+        if not eligible:
+            return None, tuple(skipped)
+        job = self.start_import(ImportStart(tuple(eligible), source_folders=tuple(folders)))
+        return job, tuple(skipped)
+
+    def _current_plugin_version(self, plugin_id):
+        metadata = next((item for item in self.parser.registry.metadata() if item.plugin_id == plugin_id), None)
+        return getattr(metadata, "version", None) if metadata else None
+
     def start_reparse(self, document_ids=None):
         """Ausgewählte gespeicherte Belege ergänzend nachauswerten; ohne Auswahl startet kein Gesamtlauf."""
         available = self.store.reparse_documents()
@@ -1715,6 +1793,10 @@ class ImportWorkflow(OnlineServiceMixin):
     def get_overview(self, as_of, account_ids=(), *, include_zero=True):
         """Liefert Bestände über den Anwendungsadapter aus dem persistenten Index."""
         return self.store.get_overview(as_of, account_ids, include_zero=include_zero)
+
+    def rebuild_derived_balances(self, expected_data_revision):
+        """Baut nur Bestandsindex und Reportabgleich aus gespeicherten Quellbuchungen neu auf."""
+        return self.store.rebuild_derived_balances(expected_data_revision)
 
     def get_depot_holdings(self, as_of, account_ids=(), *, include_history=True, include_closed=True,
                            include_combined=False, include_costs=True, include_evidence=True):

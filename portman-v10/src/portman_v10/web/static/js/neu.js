@@ -1,6 +1,6 @@
 // Neue Oberfläche Portman (Anwendungsrahmen, 4. Dezember 2026): nur Bedienkomfort. Ohne dieses Skript bleiben alle
-// Funktionen als normale Links und Formulare erreichbar. Keine Rechnung mit Beträgen: Sortierung vergleicht den exakten
-// Dezimaltext des Servers (data-sort-value) ohne Gleitkomma. Werte aus der Seite werden nur als Text eingesetzt.
+// Funktionen als normale Links und Formulare erreichbar. Keine Rechnung mit Beträgen: Sortierung vergleicht exakte
+// Dezimal- und Bruchwerte aus data-sort-value ohne Gleitkomma. Werte aus der Seite werden nur als Text eingesetzt.
 (() => {
   'use strict';
   const root = document.documentElement;
@@ -70,22 +70,26 @@
 
   // Spaltensortierung: exakter Dezimalvergleich, Gruppen (Aktien vor ETF/Sonstigen) bleiben, unbekannt am Ende.
   // Die gewählte Sortierung gilt beim Blättern weiter (Sitzungsspeicher).
-  const compareUnsigned = (a, b) => {
-    const [ai, af = ''] = a.split('.'); const [bi, bf = ''] = b.split('.');
-    const ax = ai.replace(/^0+(?=\d)/, ''), bx = bi.replace(/^0+(?=\d)/, '');
-    if (ax.length !== bx.length) return ax.length < bx.length ? -1 : 1;
-    if (ax !== bx) return ax < bx ? -1 : 1;
-    const width = Math.max(af.length, bf.length), ap = af.padEnd(width, '0'), bp = bf.padEnd(width, '0');
-    return ap === bp ? 0 : (ap < bp ? -1 : 1);
-  };
-  const compareDecimal = (a, b) => {
-    a = a.replace(/^\+/, ''); b = b.replace(/^\+/, '');
-    const an = a.startsWith('-'), bn = b.startsWith('-');
-    if (an !== bn) return an ? -1 : 1;
-    const result = compareUnsigned(an ? a.slice(1) : a, bn ? b.slice(1) : b);
-    return an ? -result : result;
-  };
   const isDecimal = (value) => /^[+-]?\d+(\.\d+)?$/.test(value);
+  const isRational = (value) => /^[+-]?\d+\/\d+$/.test(value);
+  const asFraction = (value) => {
+    if (value.includes('/')) {
+      const [numerator, denominator] = value.split('/');
+      return { numerator: BigInt(numerator), denominator: BigInt(denominator) };
+    }
+    const negative = value.startsWith('-');
+    const unsigned = value.replace(/^[+-]/, '');
+    const [whole, fraction = ''] = unsigned.split('.');
+    const denominator = 10n ** BigInt(fraction.length);
+    const numerator = BigInt(whole + fraction) * (negative ? -1n : 1n);
+    return { numerator, denominator };
+  };
+  const compareNumeric = (a, b) => {
+    const left = asFraction(a), right = asFraction(b);
+    const leftProduct = left.numerator * right.denominator;
+    const rightProduct = right.numerator * left.denominator;
+    return leftProduct === rightProduct ? 0 : (leftProduct < rightProduct ? -1 : 1);
+  };
   const SORT_KEY = 'v10-neu-sort';
   const sortTable = (table, column, direction) => {
     const body = table.tBodies[0];
@@ -94,14 +98,14 @@
     headers[column].setAttribute('aria-sort', direction);
     const rows = $$('tr.row', body).map((row) => ({ row, key: (row.cells[column].dataset.sortValue || '').trim() }));
     const known = rows.filter((item) => item.key !== '');
-    const numeric = known.length > 0 && known.every((item) => isDecimal(item.key));
+    const numeric = known.length > 0 && known.every((item) => isDecimal(item.key) || isRational(item.key));
     const sign = direction === 'ascending' ? 1 : -1;
     rows.sort((left, right) => {
       const group = (left.row.dataset.group || '').localeCompare(right.row.dataset.group || '');
       if (group) return group;
       const a = left.key, b = right.key;
       if ((a === '') !== (b === '')) return a === '' ? 1 : -1;
-      const result = a === '' ? 0 : (numeric ? compareDecimal(a, b) : a.localeCompare(b, 'de', { numeric: true, sensitivity: 'base' }));
+      const result = a === '' ? 0 : (numeric ? compareNumeric(a, b) : a.localeCompare(b, 'de', { numeric: true, sensitivity: 'base' }));
       return sign * result || (left.row.dataset.sortIndex - right.row.dataset.sortIndex);
     });
     for (const item of rows) {

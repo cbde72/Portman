@@ -1,0 +1,45 @@
+{% extends "neu/base.html" %}
+{% block title %}Belege wiederverarbeiten{% endblock %}
+{% block content %}
+<div class="analysis-view" id="neu-imports-reprocessing">
+  <h1>Gespeicherte Belege wiederverarbeiten</h1>
+  <p>Originale werden aus der Dokumentablage gelesen und anhand ihres SHA-256 geprüft. Ein neuer Parserlauf öffnet eine normale Importvorschau. Buchungen, Steuerwerte und Bestände ändern sich erst nach Prüfung und bestätigter Übernahme; der neue Import kann anschließend eigenständig zurückgenommen werden.</p>
+  {% if error %}<p class="alert" id="reprocessing-error" role="alert">{{ error }}</p>{% endif %}
+  {% if notice %}<p class="notice" id="reprocessing-notice" role="status">{{ notice }}{% if skipped %} {{ skipped }} unveränderte Belege übersprungen.{% endif %}</p>{% endif %}
+  <form method="get" action="{{ url_for('neu_imports_page') }}" class="toolbar" id="neu-reprocessing-filter">
+    <label>Belegname <input type="search" name="q" value="{{ filters.query }}" placeholder="Dateiname"></label>
+    <label>Status <select name="document_status"><option value="all"{% if filters.document_status == 'all' %} selected{% endif %}>Alle</option><option value="eligible"{% if filters.document_status == 'eligible' %} selected{% endif %}>Erkannt</option><option value="unsupported"{% if filters.document_status == 'unsupported' %} selected{% endif %}>Abgelehnt</option></select></label>
+    <label>Bank/Parser <select name="bank"><option value="">Alle</option>{% for value in options.banks %}<option value="{{ value }}"{% if filters.bank == value %} selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+    <label>Dokumenttyp <select name="document_type"><option value="">Alle</option>{% for value in options.document_types %}<option value="{{ value }}"{% if filters.document_type == value %} selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+    <label>Parser-Version <select name="parser_version"><option value="">Alle</option>{% for value in options.parser_versions %}<option value="{{ value }}"{% if filters.parser_version == value %} selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+    <button class="btn" type="submit">Filtern</button>
+  </form>
+  <form method="post" action="{{ url_for('neu_imports_reprocess') }}" id="neu-stored-reprocess-form">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="q" value="{{ filters.query }}"><input type="hidden" name="bank" value="{{ filters.bank }}">
+    <input type="hidden" name="document_type" value="{{ filters.document_type }}"><input type="hidden" name="parser_version" value="{{ filters.parser_version }}">
+    <input type="hidden" name="document_status" value="{{ filters.document_status }}"><input type="hidden" name="page" value="{{ filters.page }}">
+    {% if documents %}
+    <table class="holdings" aria-label="Gespeicherte Originale">
+      <thead><tr><th>Auswahl</th><th>Dokument</th><th>Bank / Handler</th><th>Versionen</th><th>Quelle</th></tr></thead>
+      <tbody>{% for item in documents %}
+        <tr>
+          <td><input type="checkbox" name="document_id" value="{{ item.document_id }}" aria-label="{{ item.original_name }} erneut prüfen"{% if not item.needs_reprocessing or not item.source_available or (item.import_status in ('started','preview') and item.document_status != 'unsupported') %} disabled{% endif %}></td>
+          <td>{{ item.original_name }}{% if item.source_folder %}<small>{{ item.source_folder }}</small>{% endif %}</td>
+          <td>{{ item.plugin_id or 'unbekannt' }} / {{ item.handler_id or 'unbekannt' }}<small>{{ item.document_type or item.document_status }}</small></td>
+          <td>Plugin {{ item.plugin_version or '–' }} → {{ item.current_plugin_version or '–' }}<small>Parser {{ item.parser_package_version or '–' }} → {{ item.current_parser_version or '–' }} · API {{ item.parser_api_version or '–' }} · Schema {{ item.parser_schema_version or '–' }}</small>
+            <small>{% if item.needs_reprocessing %}Neue Parserprüfung verfügbar{% else %}Unverändert; wird übersprungen{% endif %}</small></td>
+          <td>{% if item.source_available %}gespeichert{% else %}<strong>Original fehlt oder ist nicht auflösbar; bitte gezielt erneut hochladen</strong>{% endif %}</td>
+        </tr>
+      {% endfor %}</tbody>
+    </table>
+    <p>{{ total }} Treffer · Seite {{ filters.page }} · maximal 200 Dokumente je Vorschau.</p>
+    <div class="toolbar">
+      {% if has_previous %}<a class="btn" href="{{ url_for('neu_imports_page', q=filters.query, bank=filters.bank, document_type=filters.document_type, parser_version=filters.parser_version, document_status=filters.document_status, page=filters.page - 1) }}">Vorherige</a>{% endif %}
+      {% if has_next %}<a class="btn" href="{{ url_for('neu_imports_page', q=filters.query, bank=filters.bank, document_type=filters.document_type, parser_version=filters.parser_version, document_status=filters.document_status, page=filters.page + 1) }}">Nächste</a>{% endif %}
+      <button class="btn btn-primary" type="submit">Ausgewählte in Importvorschau laden</button>
+    </div>
+    {% else %}<p id="neu-reprocessing-empty">Keine gespeicherten Belege für diese Filter.</p>{% endif %}
+  </form>
+</div>
+{% endblock %}

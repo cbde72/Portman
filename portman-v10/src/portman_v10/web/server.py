@@ -1479,6 +1479,7 @@ def create_app(
         if not valid:
             action = {
                 "neu_market_cache_refresh": "Kurscache-Aktualisierung",
+                "neu_rebuild_derived_balances": "Bestandsneuaufbau",
                 "review_item": "Prüfentscheidung",
                 "assign_section": "Kontenpflege",
                 "commit_import": "Übernahme",
@@ -1533,6 +1534,7 @@ def create_app(
                                     "Nach einem Neustart des Servers die Wertpapierseite neu laden und erneut speichern.",
                 "Rücknahme": "Rücknahme abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
                 "Hintergrund": "Hintergrund-Aktion abgelehnt: Bitte die Seite neu laden und erneut versuchen.",
+                "Bestandsneuaufbau": "Bestandsneuaufbau abgelehnt: Bitte die lokale Seite neu laden und erneut versuchen.",
                 "Importpflege": "Verwerfen abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
                 "Importlöschung": "Löschen abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
                 "Buchungspflege": "Übertrag nicht verknüpft: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
@@ -2527,13 +2529,38 @@ def create_app(
 
     @app.post("/imports/reparse")
     def start_reparse_route():
-        """Ausgewählte gespeicherte Belege ergänzend nachauswerten."""
+        """Legacy-Auswahl: Belege erneut in eine normale, prüfbare Importvorschau laden."""
         try:
-            workflow.start_reparse(tuple(dict.fromkeys(request.form.getlist("document_id"))))
+            job, skipped = workflow.start_reprocessing_import(tuple(dict.fromkeys(request.form.getlist("document_id"))))
         except ApplicationError as error:
-            flash(f"Nachträgliches Einlesen nicht gestartet: {error.message}")
-        return redirect(url_for("imports_page", view=request.form.get("view") or None,
-                                tab=request.form.get("tab") or None), code=303)
+            flash(f"Wiederverarbeitung nicht gestartet: {error.message}")
+            return redirect(url_for("imports_page", view="imports", tab="reparse"), code=303)
+        if skipped:
+            flash(f"{len(skipped)} unveränderte Belege übersprungen.")
+        if job is None:
+            flash("Keine ausgewählten Belege benötigen eine neue Parserprüfung.")
+            return redirect(url_for("imports_page", view="imports", tab="reparse"), code=303)
+        return redirect(url_for("job_page", job_id=job.job_id), code=303)
+
+    @app.post("/imports/reprocess-stored")
+    def reprocess_stored_documents_route():
+        """Gespeicherte Quellen durch den regulären Importparser in eine prüfbare Vorschau geben."""
+        return_to_list = lambda: redirect(url_for(
+            "imports_page", view="imports", tab="reparse", q=request.form.get("q", ""),
+            document_status=request.form.get("document_status", "all"), parser_bank=request.form.get("parser_bank", ""),
+            document_type=request.form.get("document_type", ""), parser_version=request.form.get("parser_version", ""),
+            document_page=request.form.get("document_page", 1)), code=303)
+        try:
+            job, skipped = workflow.start_reprocessing_import(tuple(dict.fromkeys(request.form.getlist("document_id"))))
+        except ApplicationError as error:
+            flash(f"Wiederverarbeitung nicht gestartet: {error.message}")
+            return return_to_list()
+        if skipped:
+            flash(f"{len(skipped)} unveränderte Belege mit gleicher Parser-/API-/Schema-Version übersprungen.")
+        if job is None:
+            flash("Keine ausgewählten Belege benötigen eine neue Parserprüfung.")
+            return return_to_list()
+        return redirect(url_for("job_page", job_id=job.job_id), code=303)
 
     @app.post("/imports/reimport-unsupported")
     def reimport_unsupported_route():
@@ -2610,6 +2637,21 @@ def create_app(
                 needle = context["query"].casefold()
                 docs = tuple(item for item in docs if needle in item["name"].casefold())
             context["reparse"] = {**context["reparse"], "documents": docs}
+            if hasattr(workflow, "list_reprocessing_documents"):
+                filters = {
+                    "query": context["query"], "bank": request.args.get("parser_bank", "").strip(),
+                    "document_type": request.args.get("document_type", "").strip(),
+                    "parser_version": request.args.get("parser_version", "").strip(),
+                    "document_status": context["document_status"],
+                    "page": request.args.get("document_page", 1, type=int) or 1, "page_size": 100,
+                }
+                context["reprocessing_filters"] = filters
+                context["reprocessing_options"] = workflow.reprocessing_document_options()
+                reprocessing_page = workflow.list_reprocessing_documents(**filters)
+                context["reprocessing_documents"], context["reprocessing_total"] = reprocessing_page.documents, reprocessing_page.total
+                context["reprocessing_page"] = filters["page"]
+                context["reprocessing_previous"] = filters["page"] > 1
+                context["reprocessing_next"] = filters["page"] * filters["page_size"] < context["reprocessing_total"]
             return render_template("imports.html", **context)
         try:
             tab_status = "pending" if tab == "pending" else (context["status_filter"] or "history")
@@ -4293,6 +4335,46 @@ def create_app(
             today=date.today().isoformat(), month_start=date.today().replace(day=1).isoformat(),job_id=job_id,
             target_accounts=accounts,initial_status=status,branch=branch,commit=commit,profile=profile)
 
+    @app.get("/neu/imports")
+    def neu_imports_page():
+        filters = {
+            "query": request.args.get("q", "").strip(),
+            "bank": request.args.get("bank", "").strip(),
+            "document_type": request.args.get("document_type", "").strip(),
+            "parser_version": request.args.get("parser_version", "").strip(),
+            "document_status": request.args.get("document_status", "all"),
+            "page": max(1, request.args.get("page", 1, type=int) or 1),
+            "page_size": 100,
+        }
+        if filters["document_status"] not in {"all", "eligible", "unsupported"}:
+            filters["document_status"] = "all"
+        try:
+            documents = workflow.list_reprocessing_documents(**filters)
+            options = workflow.reprocessing_document_options()
+        except ApplicationError as error:
+            abort(409 if error.code == ErrorCode.STALE_REVISION else 400, description=error.message)
+        return render_template("neu/imports_reprocessing.html", nav=neu_view.NEU_NAV, active="neu_imports_page",
+            csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)), filters=filters,
+            options=options, documents=documents.documents, total=documents.total,
+            has_previous=filters["page"] > 1, has_next=filters["page"] * filters["page_size"] < documents.total,
+            error=request.args.get("error"), notice=request.args.get("notice"),
+            skipped=request.args.get("skipped", type=int), branch=branch, commit=commit, profile=profile)
+
+    @app.post("/neu/imports/reprocess")
+    def neu_imports_reprocess():
+        return_to_list = lambda **extra: redirect(url_for(
+            "neu_imports_page", q=request.form.get("q", ""), bank=request.form.get("bank", ""),
+            document_type=request.form.get("document_type", ""), parser_version=request.form.get("parser_version", ""),
+            document_status=request.form.get("document_status", "all"), page=request.form.get("page", 1), **extra), code=303)
+        try:
+            job, skipped = workflow.start_reprocessing_import(tuple(dict.fromkeys(request.form.getlist("document_id"))))
+        except ApplicationError as error:
+            return return_to_list(error=error.message)
+        if job is None:
+            return return_to_list(notice="Keine neuen Parseränderungen; unveränderte Belege wurden übersprungen.",
+                                  skipped=len(skipped))
+        return redirect(url_for("job_page", job_id=job.job_id), code=303)
+
     @app.post("/neu/onlineabruf")
     def neu_onlineabruf_start():
         owner = session.setdefault("v10_online_owner", secrets.token_urlsafe(24))
@@ -4416,6 +4498,92 @@ def create_app(
         if partial:
             response.headers["HX-Push-Url"] = url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, requested_depot, pos))
         return response
+
+    @app.get("/neu/abgleich")
+    def neu_depot_reconciliation_page():
+        """Reportstände gegen den Bestand aus Vorreport plus Buchungen prüfen; ausschließlich Kernwerte anzeigen."""
+        today, as_of, error, _step, depots, requested_depot = neu_request_state()
+        selected_ids = (requested_depot,) if requested_depot else ()
+        rows, revision = (), None
+        summary = {"reports": 0, "deviations": 0, "open": 0}
+        if not error:
+            try:
+                holdings = workflow.get_depot_holdings(as_of, selected_ids, include_history=True, include_closed=True,
+                                                       include_costs=False, include_evidence=True)
+                revision = holdings.data_revision
+                accounts = {item.account_id: item.name for item in depots}
+                history = tuple(holdings.report_history)
+                instrument_ids = tuple(dict.fromkeys(item.instrument_id for item in history))
+                instruments = {item.instrument_id: item.name for item in workflow.get_instruments(instrument_ids)} if instrument_ids else {}
+                def quantity_sort(value):
+                    if value is None:
+                        return ""
+                    if hasattr(value, "numerator") and hasattr(value, "denominator"):
+                        return f"{value.numerator}/{value.denominator}"
+                    return getattr(value, "text", str(value))
+
+                display = []
+                for item in history:
+                    difference = item.difference
+                    if difference is not None and difference.numerator == 0:
+                        state, reason = "Stimmig", None
+                    elif difference is not None:
+                        state, reason = "Abweichung", None
+                    else:
+                        state = "Offen"
+                        reason = ("Kein vorheriger eindeutiger Report als Anker." if item.previous_report_as_of is None else
+                                  "Mindestens eine Stückbewegung hat keine bekannte Menge; es wird keine Ausgleichsbuchung erzeugt."
+                                  if item.booked_quantity is None else
+                                  "Reportmenge ist nicht eindeutig.")
+                    display.append({
+                        "report_id": item.report_id, "account": accounts.get(item.account_id, "Depot unbekannt"),
+                        "account_id": item.account_id, "instrument": instruments.get(item.instrument_id, "Wertpapier unbekannt"),
+                        "instrument_id": item.instrument_id, "report_as_of": item.report_as_of.isoformat(),
+                        "reported": _quantity_text(item.reported_quantity), "expected": _quantity_text(item.expected_quantity),
+                        "difference": _quantity_text(difference), "state": state, "reason": reason,
+                        "reported_sort": quantity_sort(item.reported_quantity), "expected_sort": quantity_sort(item.expected_quantity),
+                        "difference_sort": quantity_sort(difference),
+                        "previous_as_of": item.previous_report_as_of.isoformat() if item.previous_report_as_of else None,
+                        "previous": _quantity_text(item.previous_reported_quantity), "booked": _quantity_text(item.booked_quantity),
+                        "booked_sort": quantity_sort(item.booked_quantity),
+                        "booking_count": item.booking_count,
+                        "document_url": url_for("open_document", document_id=item.source_document_id) if item.source_document_id else None,
+                        "transactions_url": url_for("transactions_page", account=item.account_id, instrument=item.instrument_id,
+                                                     to=item.report_as_of.isoformat(), **({"from": (item.previous_report_as_of + timedelta(days=1)).isoformat()}
+                                                      if item.previous_report_as_of else {})),
+                        "bookings": tuple({"date": booking.effective_date.isoformat(),
+                                           "kind": KIND_LABELS.get(booking.kind, booking.kind),
+                                           "quantity": _quantity_text(booking.quantity),
+                                           "url": url_for("transaction_detail", event_id=booking.event_id)}
+                                          for booking in item.bookings),
+                    })
+                rows = tuple(sorted(display, key=lambda row: (row["report_as_of"], row["account"].casefold(),
+                                                              row["instrument"].casefold()), reverse=True))
+                summary = {"reports": len(rows), "deviations": sum(row["state"] == "Abweichung" for row in rows),
+                           "open": sum(row["state"] == "Offen" for row in rows)}
+            except ApplicationError as failure:
+                error = failure.message
+        return render_template("neu/depot_abgleich.html", nav=neu_view.NEU_NAV, active="neu_depot_reconciliation_page",
+            as_of=as_of, as_of_text=neu_view.german_date(as_of), depots=depots, selected_depot=requested_depot,
+            rows=rows, revision=revision, summary=summary, error=error, notice=request.args.get("notice"),
+            rebuild_report=request.args.get("rebuild_report", ""), csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
+            branch=branch, commit=commit, profile=profile)
+
+    @app.post("/neu/abgleich/neu-berechnen")
+    def neu_rebuild_derived_balances():
+        as_of = request.form.get("as_of", "")
+        depot = request.form.get("depot", "")
+        try:
+            expected_revision = int(request.form.get("expected_data_revision", ""))
+            report = workflow.rebuild_derived_balances(expected_revision)
+        except (ValueError, ApplicationError) as failure:
+            message = getattr(failure, "message", "Datenrevision fehlt oder ist ungültig")
+            return redirect(url_for("neu_depot_reconciliation_page", date=as_of, depot=depot, error=message), code=303)
+        summary = (f"Neuaufbau bei Datenrevision {report.data_revision}: {report.index_points} Indexpunkte, "
+                   f"{report.changed_index_points} geändert; {report.report_rows} Report/Wertpapier-Stände, "
+                   f"{report.changed_report_rows} geändert. Buchungen und Steuerstände blieben unverändert "
+                   f"({report.tax_state_rows} Steuerreferenzen).")
+        return redirect(url_for("neu_depot_reconciliation_page", date=as_of, depot=depot, notice=summary), code=303)
 
     @app.post("/neu/bestand/kurse")
     def neu_fetch_api_prices():

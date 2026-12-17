@@ -56,7 +56,7 @@
     {% if reparse and reparse.available %}
     <section id="reparse-box" aria-labelledby="reparse-heading">
       <h2 id="reparse-heading">Belege gezielt nachauswerten</h2>
-      <p>Ergänzt fehlende Belegangaben wie Valuta, Steuerdetails, Verlusttopfstände und Freistellungsverbrauch. Die Ergänzungen gehören zum ursprünglichen Import.</p>
+      <p>Gespeicherte Belege werden erneut durch den aktuellen Parser geprüft. Die Prüfung erstellt eine normale Importvorschau; fehlende oder abweichende Angaben werden erst nach deiner Prüfung und Übernahme gespeichert.</p>
       {% if reparse.run %}
       <div id="reparse-latest-run"><strong>Letzter Lauf:</strong> {{ reparse.run.started }} · {{ reparse.run.status }} ({{ reparse.run.processed }}/{{ reparse.run.total }}){% if reparse.run.finished %} · beendet {{ reparse.run.finished }}{% endif %}{% if reparse.run.message %} · {{ reparse.run.message }}{% endif %}
         {% if reparse.run.counts %}<ul>{% for line in reparse.run.counts %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
@@ -66,6 +66,11 @@
         <input type="hidden" name="view" value="imports"><input type="hidden" name="tab" value="reparse">
         <label>Belegsuche <input type="search" name="q" value="{{ query }}" placeholder="Dateiname"></label>
         <label>Status <select name="document_status"><option value="all"{% if document_status == 'all' %} selected{% endif %}>Alle</option><option value="eligible"{% if document_status == 'eligible' %} selected{% endif %}>Für Nachauswertung</option><option value="unsupported"{% if document_status == 'unsupported' %} selected{% endif %}>Abgelehnt</option></select></label>
+        {% if reprocessing_options %}
+        <label>Bank/Parser <select name="parser_bank"><option value="">Alle</option>{% for value in reprocessing_options.banks %}<option value="{{ value }}"{% if reprocessing_filters.parser_bank == value %} selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+        <label>Dokumenttyp <select name="document_type"><option value="">Alle</option>{% for value in reprocessing_options.document_types %}<option value="{{ value }}"{% if reprocessing_filters.document_type == value %} selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+        <label>Parser-Version <select name="parser_version"><option value="">Alle</option>{% for value in reprocessing_options.parser_versions %}<option value="{{ value }}"{% if reprocessing_filters.parser_version == value %} selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+        {% endif %}
         <button type="submit">Filtern</button>
       </form>
       <form method="post" action="{{ url_for('start_reparse_route') }}" id="targeted-reparse-form">
@@ -73,8 +78,40 @@
         {% if reparse.documents %}<fieldset><legend>Nur ausgewählte übernommene Belege prüfen</legend>
           {% for document in reparse.documents %}<label class="reparse-document"><input type="checkbox" name="document_id" value="{{ document.document_id }}"{% if document.status == 'unsupported' %} disabled{% endif %}> {{ document.name }} <small>{% if document.status == 'unsupported' %}abgelehnt – erneut einlesen{% else %}für Nachauswertung{% endif %}</small></label>{% endfor %}
         </fieldset>{% else %}<p id="reparse-empty">Keine Belege für diese Suche und diesen Filter vorhanden.</p>{% endif %}
-        <button type="submit"{% if not reparse.documents or (reparse.run and reparse.run.running) or document_status == 'unsupported' %} disabled{% endif %}>Ausgewählte Belege ergänzend auswerten</button>
+        <button type="submit"{% if not reparse.documents or (reparse.run and reparse.run.running) or document_status == 'unsupported' %} disabled{% endif %}>Ausgewählte Belege in Importvorschau laden</button>
       </form>
+      {% if reprocessing_documents is defined %}
+      <section id="stored-reprocessing" aria-labelledby="stored-reprocessing-heading">
+        <h3 id="stored-reprocessing-heading">Gespeicherte Originale mit aktuellem Parser prüfen</h3>
+        <p>Der Originalinhalt wird anhand seines SHA-256 geprüft. Jeder ausgewählte Beleg erhält eine normale Importvorschau; Buchungen ändern sich erst nach Prüfung und Übernahme dieser Vorschau. Die ursprüngliche Ordnerzuordnung wird mitgeführt.</p>
+        <form method="post" action="{{ url_for('reprocess_stored_documents_route') }}" id="stored-reprocessing-form">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="view" value="imports"><input type="hidden" name="tab" value="reparse">
+        <input type="hidden" name="q" value="{{ query }}"><input type="hidden" name="document_status" value="{{ document_status }}">
+        <input type="hidden" name="parser_bank" value="{{ reprocessing_filters.parser_bank }}">
+        <input type="hidden" name="document_type" value="{{ reprocessing_filters.document_type }}">
+        <input type="hidden" name="parser_version" value="{{ reprocessing_filters.parser_version }}">
+        <input type="hidden" name="document_page" value="{{ reprocessing_page }}">
+          {% if reprocessing_documents %}
+          <table><thead><tr><th>Auswahl</th><th>Beleg</th><th>Bank / Handler</th><th>Versionen</th><th>Quelle</th></tr></thead><tbody>
+            {% for document in reprocessing_documents %}
+            <tr>
+              <td><input type="checkbox" name="document_id" value="{{ document.document_id }}"{% if not document.needs_reprocessing or not document.source_available or document.import_status in ('started','preview') %} disabled{% endif %} aria-label="{{ document.name }} erneut prüfen"></td>
+              <td>{{ document.name }}{% if document.source_folder %}<small> · {{ document.source_folder }}</small>{% endif %}</td>
+              <td>{{ document.plugin_id or 'unbekannt' }} / {{ document.handler_id or 'unbekannt' }}<small> · {{ document.document_type or document.document_status }}</small></td>
+              <td>Plugin {{ document.plugin_version or '–' }} → {{ document.current_plugin_version or '–' }}; Parser {{ document.parser_package_version or '–' }} → {{ document.current_parser_version or '–' }}; API {{ document.parser_api_version or '–' }}; Schema {{ document.parser_schema_version or '–' }}{% if document.needs_reprocessing %}<small> · aktuelle Parserprüfung nötig</small>{% else %}<small> · unverändert, wird übersprungen</small>{% endif %}</td>
+              <td>{% if document.source_available %}gespeichert{% else %}<strong>Original fehlt oder ist nicht auflösbar; gezielter Upload nötig</strong>{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody></table>
+          <p>Treffer: {{ reprocessing_total }} · Seite {{ reprocessing_page }}</p>
+          {% if reprocessing_previous %}<a id="reprocessing-previous-page" href="{{ url_for('imports_page', view='imports', tab='reparse', q=query, document_status=document_status, parser_bank=reprocessing_filters.parser_bank, document_type=reprocessing_filters.document_type, parser_version=reprocessing_filters.parser_version, document_page=reprocessing_page - 1) }}">Vorherige Belege</a>{% endif %}
+          {% if reprocessing_next %}<a id="reprocessing-next-page" href="{{ url_for('imports_page', view='imports', tab='reparse', q=query, document_status=document_status, parser_bank=reprocessing_filters.parser_bank, document_type=reprocessing_filters.document_type, parser_version=reprocessing_filters.parser_version, document_page=reprocessing_page + 1) }}">Nächste Belege</a>{% endif %}
+          {% else %}<p>Keine gespeicherten Belege für diese Filter.</p>{% endif %}
+          <button type="submit"{% if not reprocessing_documents %} disabled{% endif %}>Ausgewählte in neue Importvorschau laden</button>
+        </form>
+      </section>
+      {% endif %}
       {% if reparse.unsupported %}
         <p id="unsupported-documents">{{ reparse.unsupported }} gespeicherte Belege wurden bisher als „nicht unterstützt“ abgelehnt.</p>
         <form method="post" action="{{ url_for('reimport_unsupported_route') }}" id="reimport-unsupported-form">

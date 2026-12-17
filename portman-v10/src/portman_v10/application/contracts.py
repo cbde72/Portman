@@ -2187,6 +2187,18 @@ class DepotReportReconciliation:
 
 
 @dataclass(frozen=True, slots=True)
+class DerivedBalancesRebuildReport:
+    """Nachweis eines reinen Neuaufbaus abgeleiteter Bestandsdaten ohne Buchungsrevision."""
+
+    data_revision: int
+    index_points: int
+    changed_index_points: int
+    report_rows: int
+    changed_report_rows: int
+    tax_state_rows: int
+
+
+@dataclass(frozen=True, slots=True)
 class BalanceHistoryPoint:
     account_id: str
     as_of: date
@@ -2555,6 +2567,44 @@ class ReparseRun:
     processed: int
     counts: tuple[tuple[str, int], ...]
     message: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReprocessingDocument:
+    """Gespeichertes Original mit stabiler Hash- und letzter Parserherkunft."""
+
+    document_id: str
+    original_name: str
+    sha256: str
+    plugin_id: str | None
+    handler_id: str | None
+    plugin_version: str | None
+    document_type: str | None
+    document_status: str
+    parser_package_version: str | None
+    parser_api_version: str | None
+    parser_schema_version: str | None
+    parser_version: str | None
+    import_id: str
+    import_status: str
+    source_folder: str | None
+    source_available: bool
+    needs_reprocessing: bool
+    current_parser_version: str
+    current_plugin_version: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReprocessingDocumentPage:
+    documents: tuple[ReprocessingDocument, ...]
+    total: int
+
+
+@dataclass(frozen=True, slots=True)
+class ReprocessingDocumentOptions:
+    banks: tuple[str, ...] = ()
+    document_types: tuple[str, ...] = ()
+    parser_versions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -3731,6 +3781,7 @@ class ApplicationService(OnlineBankingService, Protocol):
                            include_history: bool = True, include_closed: bool = True,
                            include_combined: bool = False, include_costs: bool = True,
                            include_evidence: bool = True) -> DepotHoldings: ...
+    def rebuild_derived_balances(self, expected_data_revision: int) -> DerivedBalancesRebuildReport: ...
     def get_wealth_by_institution(self, as_of: date) -> "WealthByInstitution": ...
     def list_unknown_quantity_purchases(self, depot_account_id: str | None = None) -> UnknownQuantityPurchases: ...
     def resolve_unknown_quantities(self, command: ResolveUnknownQuantities) -> UnknownQuantityResolution: ...
@@ -3785,6 +3836,11 @@ class ApplicationService(OnlineBankingService, Protocol):
     def list_cost_reports(self, depot_account_id: str | None = None,
                           instrument_id: str | None = None) -> tuple[CostReportRecord, ...]: ...
     def start_reparse(self) -> ReparseRun: ...
+    def list_reprocessing_documents(self, *, query: str = "", bank: str = "", document_type: str = "",
+                                    parser_version: str = "", document_status: str = "all", page: int = 1,
+                                    page_size: int = 100) -> ReprocessingDocumentPage: ...
+    def reprocessing_document_options(self) -> ReprocessingDocumentOptions: ...
+    def start_reprocessing_import(self, document_ids: tuple[str, ...]) -> tuple[ImportJob | None, tuple[str, ...]]: ...
     def list_unsupported_documents(self) -> tuple[Document, ...]: ...
     def count_unsupported_documents(self) -> int: ...
     def get_latest_reparse(self) -> ReparseRun | None: ...

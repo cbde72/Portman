@@ -81,10 +81,61 @@ class WebImportListTests(unittest.TestCase):
         self.assertEqual(page.items[0].bank, "bank.alpha")
         self.assertEqual(self.store.search_imports(status="pending", bank="missing").items, ())
 
+    def test_saved_original_catalog_and_unsupported_reprocessing_use_normal_preview(self):
+        job_id = self._upload("unsupported-stored.pdf", "Unbekannter gespeicherter Beleg für gezielte Wiederverarbeitung")
+        connection = self.store.connect()
+        try:
+            document_id, = connection.execute("SELECT document_id FROM import_job_documents WHERE job_id=?", (job_id,)).fetchone()
+            connection.execute("UPDATE import_documents SET source_folder='Import/Alte Belege' WHERE document_id=?", (document_id,))
+            connection.execute("UPDATE import_job_documents SET plugin_id='bank.alpha',handler_id='unbekannt',document_type='test',"
+                               "plugin_version='1.0',parser_package_version='0.0.1',parser_api_version='old-api',parser_schema_version='old-schema' "
+                               "WHERE job_id=?", (job_id,))
+            connection.commit()
+            before_events = connection.execute("SELECT count(*) FROM events").fetchone()[0]
+        finally:
+            connection.close()
+
+        options = self.workflow.reprocessing_document_options()
+        self.assertIn("bank.alpha", options.banks)
+        rows = self.workflow.list_reprocessing_documents(query="unsupported-stored", bank="bank.alpha",
+                                                          document_type="bank.alpha:unbekannt", parser_version="0.0.1",
+                                                          document_status="unsupported")
+        self.assertEqual(rows.total, 1)
+        record, = rows.documents
+        self.assertEqual(record.document_id, document_id)
+        self.assertEqual(len(record.sha256), 64)
+        self.assertTrue(record.source_available)
+        self.assertTrue(record.needs_reprocessing)
+
+        retry, skipped = self.workflow.start_reprocessing_import((document_id,))
+        self.assertIsNotNone(retry)
+        self.assertEqual(skipped, ())
+        self.workflow.wait(retry.job_id, timeout=15)
+        connection = self.store.connect()
+        try:
+            self.assertEqual(connection.execute("SELECT count(*) FROM events").fetchone()[0], before_events,
+                             "Wiederverarbeitung erzeugt keine Buchung vor der Importvorschau")
+            self.assertEqual(connection.execute("SELECT count(*) FROM import_job_documents WHERE job_id=?", (retry.job_id,)).fetchone()[0], 1)
+            self.assertEqual(connection.execute("SELECT source_folder FROM import_documents WHERE import_id=?", (retry.import_id,)).fetchone()[0],
+                             "Import/Alte Belege")
+            connection.execute("UPDATE imports SET status='committed' WHERE import_id=?", (retry.import_id,))
+            connection.execute("UPDATE import_job_documents SET status='parsed',parser_package_version=?,parser_api_version=?,parser_schema_version=? "
+                               "WHERE job_id=?", (self.workflow.parser.package_version, self.workflow.parser.api_version,
+                                                   self.workflow.parser.schema_version, retry.job_id))
+            connection.commit()
+        finally:
+            connection.close()
+        no_job, unchanged = self.workflow.start_reprocessing_import((document_id,))
+        self.assertIsNone(no_job)
+        self.assertEqual(unchanged, ("unsupported-stored.pdf",))
+
     def test_import_tabs_keep_folder_links_and_reparse_controls(self):
         html = self._get("/imports?view=imports&tab=reparse").get_data(as_text=True)
         self.assertIn('aria-current="page">Nachauswertung</a>', html)
         self.assertIn('id="reparse-search"', html)
+        self.assertIn('id="stored-reprocessing"', html)
+        self.assertIn('name="parser_version"', html)
+        self.assertIn("Importvorschau", html)
         self.assertIn('href="/imports" id="view-folders"', html)
         self.assertIn('id="new-import"', html)
 
