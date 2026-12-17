@@ -2394,7 +2394,8 @@ class ImportWorkflow(OnlineServiceMixin):
                 connection = self.store.connect()
                 try:
                     rows = connection.execute("SELECT event_id,kind,booking_date,bank_reference,counterparty,purpose FROM events WHERE reference_context=? AND bank_reference=?", (key[0], key[1])).fetchall()
-                    rows = self.store._report_reference_rows_same_day(item, rows)
+                    rows = self.store._reference_rows_without_counter_booking(
+                        connection, item, self.store._report_reference_rows_same_day(item, rows))
                     if rows:
                         # Eine erkannte Referenz plus identische Kontobewegung identifiziert den Zweitbeleg; abweichender
                         # Reporttext ist zusätzliche Quelle. P7: Ist die Auszugszeile inzwischen Kauf/Verkauf geworden,

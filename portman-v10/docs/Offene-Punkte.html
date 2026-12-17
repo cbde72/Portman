@@ -72,7 +72,7 @@ table.check tr.done td.what { text-decoration: line-through; }
 <body>
 <main>
 <h1>Portman V10 – Offene Punkte</h1>
-<p class="meta">Stand 16. Dezember 2026 · Branch <code>main</code> (Parser-Quellstand 0.69.0). Maßgeblich bleiben <code>docs/TASKS.md</code>
+<p class="meta">Stand 17. Dezember 2026 · Branch <code>main</code> (Parser-Quellstand 0.69.0). Maßgeblich bleiben <code>docs/TASKS.md</code>
 und <code>docs/Parserauftrag.md</code>; diese Seite fasst nur zusammen.</p>
 <div class="note">Abhaken: <a href="haken"><strong>Punkte abhaken</strong></a> (eigene Seite mit Speichern). Gespeicherte Haken
 erscheinen hier mit Datum und „(Haken)“; sie liegen lokal in <code>data/doku-haken.json</code>, nicht im Repository. Agenten
@@ -102,6 +102,8 @@ erscheinen hier mit Datum und „(Haken)“; sie liegen lokal in <code>data/doku
     <tr data-punkt="ertraege-ohne-steuerbeleg" class="done"><td class="box"><input type="checkbox" disabled checked aria-label="Erträge ohne Steuerbeleg erledigt"></td><td class="what"><strong>Erträge ohne Steuerbeleg</strong></td><td>Portfolioanalyse → Steuern → „N offen“: je Ertrag „Keine Steuer einbehalten“ bestätigen oder den Steuerbeleg importieren.</td><td class="date">10.12.2026</td><td class="date erledigt">15.12.2026</td></tr>
     <tr data-punkt="p8-comdirect-div-cash"><td class="box"><input type="checkbox" disabled aria-label="P8 comdirect DIV.CASH in der Steueransicht geprüft"></td><td class="what"><strong>P8 comdirect DIV.CASH</strong></td><td>In der Steuerjahresansicht die getrennten Emittenten-KapESt/Soli prüfen und sicherstellen, dass sie nicht in die comdirect-Jahressummen für KapESt/Soli eingehen. Siehe P8 in <a href="TASKS.md#bankdokumente-ordnerprufung-14122026">TASKS.md</a>.</td><td class="date">16.12.2026</td><td class="date erledigt">–</td></tr>
     <tr data-punkt="deka-d6"><td class="box"><input type="checkbox" disabled aria-label="Deka D6 erledigt"></td><td class="what"><strong>Deka D6</strong></td><td>Entscheiden, ob die Sparplankäufe 2013/2014 als Buchungen übernommen werden (der Eröffnungsbestand gilt ab Ende 2014).</td><td class="date">14.12.2026</td><td class="date erledigt">–</td></tr>
+    <tr data-punkt="baader-monatsauszuege-storno-v10-349"><td class="box"><input type="checkbox" disabled aria-label="Baader-Monatsauszüge mit Storno erledigt"></td><td class="what"><strong>Baader-Monatsauszüge mit Storno</strong></td><td>Nach Neustart des Webservers die zwei gesperrten Monatsauszüge (April 2024, September 2025) erneut einlesen und übernehmen; danach dürfen unter „Belege“ keine offenen Baader-Abrechnungen bleiben. Siehe <a href="TASKS.md">V10-349</a>.</td><td class="date">17.12.2026</td><td class="date erledigt">–</td></tr>
+    <tr data-punkt="depotbestand-vor-erstem-report-v10-350"><td class="box"><input type="checkbox" disabled aria-label="Depotbestand vor erstem Report geprüft"></td><td class="what"><strong>Depotbestand vor dem ersten Report</strong></td><td>Nach Neustart „Bestandsneuaufbau“ ausführen, dann <code>/depot-bestand?date=2023-09-17</code>: BYD mit Stückzahl und Kaufkurs; Apple bleibt unbekannt (Kaufabrechnung fehlt). Danach die drei Baader-Stornobelege neu einlesen und je „Storno zuordnen“. Siehe <a href="TASKS.md">V10-350</a>.</td><td class="date">17.12.2026</td><td class="date erledigt">–</td></tr>
   </tbody>
 </table></div>
 
@@ -145,6 +147,8 @@ Diese PRs sind gemergt, die Prüfung steht noch aus:</p>
     <tr data-punkt="pr-106-107"><td class="box"><input type="checkbox" disabled aria-label="PR #106 / #107 erledigt"></td><td class="what"><strong>PR #106 / #107</strong></td><td>comdirect-Jahressummen, Fusionsspitze, Deka-Sparplan; Bank of Scotland und pbb direkt (Buchungslogik, Festgeld-Umbuchung).</td><td class="date">14.12.2026</td><td class="date erledigt">–</td></tr>
     <tr data-punkt="pr-108"><td class="box"><input type="checkbox" disabled aria-label="PR #108 erledigt"></td><td class="what"><strong>PR #108</strong></td><td>Miles &amp; More Kreditkarte.</td><td class="date">14.12.2026</td><td class="date erledigt">–</td></tr>
     <tr data-punkt="pr-109"><td class="box"><input type="checkbox" disabled aria-label="PR #109 erledigt"></td><td class="what"><strong>PR #109</strong></td><td>FNZ-Bruttoertrag als gross_income.</td><td class="date">14.12.2026</td><td class="date erledigt">–</td></tr>
+    <tr data-punkt="v10-349-storno-gegenbuchung"><td class="box"><input type="checkbox" disabled aria-label="V10-349 geprüft"></td><td class="what"><strong>V10-349 Storno-Gegenbuchung</strong></td><td>Ausnahme vom Referenzwiderspruch für Auszugsbuchungen mit Gegenbetrag an anderem Tag (Dublettenlogik). Siehe <a href="TASKS.md">V10-349</a>.</td><td class="date">17.12.2026</td><td class="date erledigt">–</td></tr>
+    <tr data-punkt="v10-350-anker-erster-report"><td class="box"><input type="checkbox" disabled aria-label="V10-350 geprüft"></td><td class="what"><strong>V10-350 Anker erster Report</strong></td><td>Bestandsindex vor dem ersten Report aus Buchungen, wenn sie den Report genau ergeben. Siehe <a href="TASKS.md">V10-350</a>.</td><td class="date">17.12.2026</td><td class="date erledigt">–</td></tr>
   </tbody>
 </table></div>
 

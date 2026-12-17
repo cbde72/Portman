@@ -290,6 +290,34 @@ class BaaderStatementTest(unittest.TestCase):
         self.assertEqual(line.value.text, "100")
 
 
+    def test_storno_row_with_reference_of_booked_dividend_is_booked_as_counter_entry(self, _link):
+        """Nutzerbefund 17.12.2026: Baader führt „Storno Coupons/Dividende“ unter der Vorgangs-Nr. der Originalgutschrift.
+        Gegenbetrag auf demselben Konto an einem anderen Tag ist kein Referenzwiderspruch; gleiches Vorzeichen bleibt einer."""
+        self.store.save_instrument(InstrumentInput("Muster Inc.", "stock", isin="US0378331005"), None)
+        may = INCOME_STATEMENT.split("26.05.2026 Storno")[0] + "Kontostand in EUR am 31.05.2026\n101,70\nSeite 1/1\n"
+        june_rows = ("Kontostand in EUR am 31.05.2026\n101,70\n"
+                     "{row}\nMUS INC.\nISIN US0378331005\nSTK 10\nVorgangs-Nr.: WWEK 00000001\n"
+                     "Kontostand in EUR am 30.06.2026\n{closing}\nSeite 1/1\n")
+        head = INCOME_STATEMENT.split("Kontostand in EUR am 30.04.2026")[0].replace("026002", "026003").replace("Gutschrift\n100,00", "Gutschrift\n101,70")
+        storno = head + june_rows.format(row="10.06.2026 Storno Coupons/Dividende 15.05.2026 1,70 -", closing="100,00")
+        same_sign = head + june_rows.format(row="10.06.2026 Coupons/Dividende 15.05.2026 1,70", closing="103,40")
+        for name, text in (("periode-mai.pdf", may), ("dividende.pdf", baader_income())):
+            job, preview, _review = self._import(name, text)
+            self.workflow.commit_import(CommitImport(job.import_id, preview.revision, name))
+        self.assertEqual(self._query("SELECT kind,bank_reference FROM events WHERE kind<>'opening_balance'"), [("DIVIDEND", "1")])
+
+        _job, _preview, review = self._import("periode-juni-gleiches-vorzeichen.pdf", same_sign)
+        self.assertEqual([state.blocker_code for state in review.items if state.blocker_code], ["SOURCE_CONFLICT"])
+
+        job, preview, review = self._import("periode-juni.pdf", storno)
+        self.assertTrue(review.commit_ready, [(s.blocker_code, s.blocker_message) for s in review.items])
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "periode-juni"))
+        self.assertEqual(self._query("SELECT kind,booking_date,reference_context IS NULL FROM events WHERE bank_reference='1' "
+                                     "ORDER BY booking_date"), [("DIVIDEND", "2026-05-18", 0), ("CASH_BOOKING", "2026-06-10", 1)])
+        line = next(line for line in self.workflow.get_overview(date(2026, 6, 30), (self.cash.account_id,)).lines if line.instrument_id is None)
+        # Eröffnungsbestand 100 am 31.05. enthält die Dividende vom 18.05.; danach nur das Storno.
+        self.assertEqual(line.value.text, "98.3")
+
     def test_dividend_without_isin_in_statement_links_by_order_reference(self, _link):
         """Baader-Ersatzabrechnung (12.12.2026): Die Auszugszeile nennt keine ISIN, aber die Vorgangs-Nr. des Belegs –
         sie belegt den Vorgang (Betrag und Konto weiter Pflicht); ohne Vorgangs-Nr. im Beleg keine Zuordnung."""

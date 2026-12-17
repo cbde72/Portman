@@ -942,7 +942,9 @@ class SQLiteStore:
             for row in reports:
                 by_date.setdefault(row["as_of"], {"openings": [], "positions": [], "reports": []})["reports"].append(row)
             # Wie _refresh_balance_index_assets: Kryptokonto ohne Report gilt ab der ersten Stückbuchung als bekannt.
-            running, known, complete = "0", SQLiteStore._bookings_anchor_bestand(connection, account_id, instrument_id, reports), True
+            running, complete = "0", True
+            known = (SQLiteStore._bookings_anchor_bestand(connection, account_id, instrument_id, reports)
+                     or SQLiteStore._bookings_match_first_report(positions, reports, openings, resets))
             for day in sorted(by_date):
                 opening_rows = by_date[day]["openings"]
                 position_rows = by_date[day]["positions"]
@@ -2080,7 +2082,8 @@ class SQLiteStore:
                 recurring_reference = item.candidate_id in ambiguous_references
                 if reference and context:
                     stored_rows = connection.execute("SELECT event_id,kind,booking_date FROM events WHERE reference_context=? AND bank_reference=? ORDER BY event_id", (context, reference.strip())).fetchall()
-                    rows = self._report_reference_rows_same_day(item, stored_rows)
+                    rows = self._reference_rows_without_counter_booking(
+                        connection, item, self._report_reference_rows_same_day(item, stored_rows))
                     if len(rows) > 1:
                         raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Bankreferenz ist im Kontokontext nicht eindeutig")
                     existing = rows[0][0] if rows else None
@@ -3558,6 +3561,34 @@ class SQLiteStore:
             return tuple(rows)
         days = {movement.date.isoformat() for movement in item.movements if movement.movement_type == "cash" and movement.date}
         return tuple(row for row in rows if row["kind"] != "CASH_BOOKING" or row["booking_date"] in days)
+
+    @staticmethod
+    def _reference_rows_without_counter_booking(connection, item, rows):
+        """Nutzerbefund 17.12.2026: Baader führt „Storno Coupons/Dividende“ im Periodenauszug unter der Vorgangs-Nr. der
+        Originalgutschrift. Eine Auszugsbuchung mit genau einer Geldbewegung ist nicht derselbe Vorgang wie eine
+        vorhandene Buchung mit gleicher Referenz, wenn diese an einem anderen Buchungstag gebucht ist und auf demselben
+        Konto in derselben Währung genau den Gegenbetrag trägt. Gleicher Tag oder anderer Betrag bleiben unverändert."""
+        cash = [movement for movement in item.movements if movement.movement_type == "cash"]
+        if not SQLiteStore._is_report_cash_booking(item) or len(cash) != 1:
+            return tuple(rows)
+        movement = cash[0]
+        if (movement.amount is None or movement.date is None or not movement.account_id or not movement.currency
+                or compare_decimal_text(movement.amount.text, "0") == 0):
+            return tuple(rows)
+        counter = canonical_decimal(format(-Decimal(movement.amount.text), "f"))
+        kept = []
+        for row in rows:
+            positions = connection.execute(
+                "SELECT account_id,currency,amount_decimal FROM positions WHERE event_id=? AND currency IS NOT NULL",
+                (row["event_id"],)).fetchall()
+            counter_booking = (
+                row["booking_date"] != movement.date.isoformat() and len(positions) == 1
+                and positions[0]["account_id"] == movement.account_id and positions[0]["currency"] == movement.currency
+                and positions[0]["amount_decimal"] is not None and compare_decimal_text(positions[0]["amount_decimal"], counter) == 0
+            )
+            if not counter_booking:
+                kept.append(row)
+        return tuple(kept)
 
     @staticmethod
     def _recurring_report_reference_candidates(items) -> frozenset[str]:
@@ -7759,7 +7790,8 @@ class SQLiteStore:
             # Nutzerauftrag 7. Dezember 2026: Ein Kryptokonto ohne Report gilt ab der ersten Stückbuchung als aus Buchungen
             # berechnet (Kryptokonten haben keine Depotauszüge). Depots bleiben ohne Anker (Eröffnung/Report) unbekannt
             # (V10-209: sonst fehlten nicht importierte frühere Käufe unbemerkt).
-            known = SQLiteStore._bookings_anchor_bestand(connection, account_id, instrument_id, reports)
+            known = (SQLiteStore._bookings_anchor_bestand(connection, account_id, instrument_id, reports)
+                     or SQLiteStore._bookings_match_first_report(rows, reports, opening_rows, resets, unknown_purchase_days))
             complete = True
             has_prior_report = False
             for day in dates:
@@ -9345,6 +9377,33 @@ class SQLiteStore:
             "LEFT JOIN account_subtype_extensions ase ON ase.account_id=a.account_id WHERE a.account_id=?",
             (account_id,)).fetchone()
         return row is not None and row[0] == "crypto"
+
+    @staticmethod
+    def _bookings_match_first_report(positions, reports, openings=(), resets=(), unknown_purchase_days=()) -> bool:
+        """V10-350 (Nutzerentscheidung 17. Dezember 2026): Stückbuchungen vor dem ersten Report gelten ab der ersten
+        Buchung als bekannt, wenn sie vom Nullbestand aus genau den Bestand dieses Reports ergeben.
+
+        Damit belegt der erste Report, dass vor den gebuchten Käufen kein Bestand bestand (V10-209 bleibt gewahrt:
+        fehlt ein früherer Kauf, stimmt die Summe nicht und der Bestand bleibt bis zum Report unbekannt). Ohne Report,
+        mit Eröffnung/Rücksetzung oder unbelegter Stückzahl bis zum Reportstichtag gilt die Regel nicht."""
+        if not reports:
+            return False
+        day = reports[0]["as_of"]
+        governing = [row for row in reports if row["as_of"] == day
+                     and not ("is_export" in row.keys() and row["is_export"])]
+        quantities = {row["quantity_decimal"] for row in governing}
+        if len(quantities) != 1 or None in quantities:
+            return False
+        if (any(row["effective_date"] <= day for row in (*openings, *resets))
+                or any(value <= day for value in unknown_purchase_days)):
+            return False
+        before = [row for row in positions if row["effective_date"] <= day]
+        if not before or any(row["quantity_decimal"] is None or row["completeness"] != "complete" for row in before):
+            return False
+        late = SQLiteStore._late_booked_values(SQLiteStore._late_booked_rows(positions), day)
+        booked = sum_decimal_text([*(row["quantity_decimal"] for row in before),
+                                   *(SQLiteStore._negated_decimal(value) for value in late)])
+        return compare_decimal_text(booked, next(iter(quantities))) == 0
 
     @staticmethod
     def _calculated_performance(connection, account_id: str, instrument_id: str, report_day: date,

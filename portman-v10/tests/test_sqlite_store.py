@@ -122,9 +122,29 @@ class SQLiteStoreTests(unittest.TestCase):
         self.assertEqual((holding.status, holding.current_quantity), ("calculated", RationalAmount.from_decimal("0.75")))
         self.assertIsNone(holding.purchase_value)
         self.assertEqual((holding.entry_price, holding.entry_price_source), (RationalAmount(200, 3), "calculated"))
-        # Mit Report bleibt der Bestand vor dem ersten Report unbekannt (unverändert).
+        # V10-350: Die Buchungen vor dem ersten Report ergeben genau dessen Bestand – ab dem ersten Kauf bekannt.
         early, = self.store.get_depot_holdings(date(2026, 1, 15), ("demo-depot",)).items
-        self.assertIsNone(early.current_quantity)
+        self.assertEqual((early.status, early.current_quantity, early.entry_price),
+                         ("bookings_only", RationalAmount.from_decimal("0.5"), RationalAmount(60)))
+        self.assertNotIn("balance_index", {item.code for item in self.store.check_integrity().findings})
+
+    def test_bookings_before_first_report_stay_unknown_when_report_shows_more_v10_350(self):
+        """V10-350: Fehlt vor dem ersten Report ein Kauf (Report zeigt mehr Stück), bleibt der Bestand bis dahin unbekannt."""
+        self._book_purchase("buy-1", date(2026, 1, 2), "0.5", "30")
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO documents(document_id,sha256,original_name,relative_path,media_type,imported_at) "
+                               "VALUES('rep-doc',?,'report.pdf','docs/report.pdf','application/pdf','2026-02-01')", ("a" * 64,))
+            connection.execute("INSERT INTO depot_report_snapshots(report_id,parser_snapshot_id,document_id,depot_account_id,"
+                               "as_of,complete) VALUES('rep-1','rep-1','rep-doc','demo-depot','2026-01-31',1)")
+            connection.execute("INSERT INTO depot_report_positions(report_id,instrument_id,source_position_id,quantity_decimal,"
+                               "evidence_ids_json) VALUES('rep-1','demo-fund','rep-1-p','0.75','[]')")
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            SQLiteStore._rebuild_balance_index(connection, revision)
+        early, = self.store.get_depot_holdings(date(2026, 1, 15), ("demo-depot",)).items
+        self.assertEqual((early.status, early.current_quantity, early.entry_price), ("unknown", None, None))
+        at_report, = self.store.get_depot_holdings(date(2026, 1, 31), ("demo-depot",)).items
+        self.assertEqual(at_report.current_quantity, RationalAmount.from_decimal("0.75"))
+        self.assertNotIn("balance_index", {item.code for item in self.store.check_integrity().findings})
 
     def test_split_and_reverse_split_preserve_cost_and_update_index(self):
         self.store.record_opening(OpeningBalanceInput(
