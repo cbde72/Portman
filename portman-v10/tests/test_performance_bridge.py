@@ -61,6 +61,14 @@ class PerformanceRulesTest(unittest.TestCase):
         oversold = PeriodFifo(R(1), R(10))
         oversold.sell(R(2), R(30))
         self.assertIsNone(oversold.realized)
+        split = PeriodFifo(R(10), R(1000))
+        split.split(R(10))
+        split.sell(R(5), R(300))
+        self.assertEqual(split.realized, R(300) - R(250), "Split 1:2: 20 Stück, Basis 1000 bleibt, 5 Stück = 250")
+        unknown_split = PeriodFifo(None, None)
+        unknown_split.split(R(10))
+        unknown_split.sell(R(1), R(10))
+        self.assertIsNone(unknown_split.realized, "Split ohne belegte Lotmenge bleibt unbekannt")
 
 
 class PerformanceBridgeTest(unittest.TestCase):

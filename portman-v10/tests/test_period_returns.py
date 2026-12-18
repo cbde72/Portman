@@ -149,6 +149,33 @@ class PeriodReturnsTest(unittest.TestCase):
                        if month.period_start == date(2026, 1, 1))
         self.assertEqual((january.status, january.ratio), ("unknown", None))
 
+    def _capital_action(self, event_id, kind, day, *rows):
+        self.store.save_event(PersistedEventInput(EventInput(event_id, kind, day), tuple(
+            PositionInput(f"{event_id}-{index}", self.depot.account_id, day, instrument_id=instrument.instrument_id,
+                          quantity=ExactValue(quantity)) for index, (instrument, quantity) in enumerate(rows))))
+
+    def test_pure_split_keeps_the_month_complete_without_capital_flow(self):
+        # Split 1:2 am 10.02.: 10 Stück zu 105 werden 20 Stück zu 55; reine Stückänderung, kein Kapitalfluss.
+        self._trade("buy-a", "BUY", date(2026, 1, 15), "-1000", "10", self.fund)
+        self._report("2026-01-31", (self.fund, "10", "1050", "105"))
+        self._capital_action("split", "capital_split", date(2026, 2, 10), (self.fund, "-10"), (self.fund, "20"))
+        self._prices(self.fund, (date(2026, 1, 30), "105"), (date(2026, 2, 27), "55"))
+        february = next(month for month in build_period_returns(self.store, date(2026, 2, 28)).months
+                        if month.period_start == date(2026, 2, 1))
+        self.assertEqual((february.status, february.ratio, february.excluded_instrument_ids),
+                         ("complete", R(1, 21), ()), "1100 − 1050 = 50 ÷ 1050")
+
+    def test_capital_action_with_second_instrument_stays_excluded(self):
+        # Abspaltung: neue Aktie B ohne Wert und Kurs – nicht wertneutral, beide Wertpapiere bleiben ausgeschlossen.
+        self._trade("buy-a", "BUY", date(2026, 1, 15), "-1000", "10", self.fund)
+        self._report("2026-01-31", (self.fund, "10", "1050", "105"))
+        self._capital_action("spin", "spin_off", date(2026, 2, 10), (self.fund, "-10"), (self.fund, "10"), (self.stock, "5"))
+        self._prices(self.fund, (date(2026, 1, 30), "105"), (date(2026, 2, 27), "100"))
+        february = next(month for month in build_period_returns(self.store, date(2026, 2, 28)).months
+                        if month.period_start == date(2026, 2, 1))
+        self.assertIn(self.fund.instrument_id, february.excluded_instrument_ids)
+        self.assertNotEqual(february.status, "complete")
+
     def test_depot_selection_rejects_cash_account(self):
         from portman_v10.application.contracts import ApplicationError
         with self.assertRaises(ApplicationError):

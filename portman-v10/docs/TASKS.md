@@ -1858,3 +1858,9 @@ Automatische Prüfung: neuer Test `test_foreign_tax_pot_chain_is_checked_like_ba
 Es gelten dieselben Regeln wie bei den Steuerzeilen: Abgleich nur mit gewähltem Steuerbezug und eindeutigem Depot. Fehlt bei einem Aktienverkauf die Bemessungsgrundlage, bleibt Zeile 8 unbekannt. Ein Verlustvortrag aus dem Vorjahr ist in Zeile 7 nicht enthalten; eine Bank mit Vortrag zeigt dort eine Abweichung.
 
 Automatische Prüfung: neue Tests in `tests/test_tax_analysis.py` (`IncomeAndStockGainBankSumTests`); die Jahressummen-Tests für Baader, FNZ, Renault, Deka sowie `tests.test_tax_store` bestanden (64 Tests), Ruff sauber. Seitenprobe gegen eine Kopie des Profils V10.1: Baader 2023–2025 laut Portman centgenau gleich der Bank (2025: Zeile 7, 8 und 40 jeweils gleich). Andere Banken ließen sich im Profil nicht prüfen, weil dort keine vergleichbare Jahressumme vorliegt. Nutzerprüfung steht aus.
+
+### Reiner Split in der Rendite (18. Dezember 2026)
+
+Bisher fiel jedes Wertpapier mit einer Kapitalmaßnahme im Monat aus der Monatsrendite heraus (Teilbestand), auch bei einem reinen Aktiensplit. Ein reiner Split ist jetzt wertneutral: alle Stückbuchungen betreffen dasselbe Wertpapier im selben Depot, es fließt kein Geld. Die Stückänderung zählt im Mengenabgleich mit und ist kein Kapitalfluss; die Perioden-FIFO skaliert die Stücke der Lots im Verhältnis neu/alt, die Basis bleibt. Abspaltung, Umtausch und Barausgleich bleiben wie bisher unbekannt.
+
+Automatische Prüfung: neue Tests in `tests/test_period_returns.py` (Split-Monat vollständig, Abspaltung bleibt ausgeschlossen) und `tests/test_performance_bridge.py` (FIFO mit Split); mit `test_capital_actions` und `test_realized_gains` 56 Tests bestanden, Ruff sauber. Gesamtsuite nicht ausgeführt. Probe auf einer Kopie des Profils V10.1, nur Baader-Depot: Juni 2024 (NVIDIA 1:10) und Juni 2025 (BYD) jetzt vollständig, vorher Teilbestand. Unabhängige Prüfung und Nutzerprüfung stehen aus.
