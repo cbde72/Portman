@@ -2477,11 +2477,15 @@ class PortmanParserAdapter:
             references.append(("security_ticker", parsed_ticker))
         if ((detection.plugin_id, detection.handler_id) == ("baader.pdf", "periodenkontoauszug")
                 and event.kind == "CASH_BOOKING" and len(event.trades) == 1 and event.trades[0].side == "BUY"):
-            # 4.71: Stück und Name laut Buchungstext „Krypto Kauf …“ (Parser prüft Stück × Kurs gegen die Belastung).
-            printed_quantity, printed_name = _value(event.trades[0].quantity), _value(event.trades[0].security_name)
-            if isinstance(printed_quantity, Decimal) and printed_name:
-                references.extend((("statement_crypto_quantity", format(printed_quantity, "f")),
-                                   ("statement_crypto_name", printed_name)))
+            trade = event.trades[0]
+            printed_quantity = _value(trade.quantity)
+            if isinstance(printed_quantity, Decimal) and printed_quantity > 0:
+                if _value(trade.isin):
+                    references.append(("statement_security_quantity", format(printed_quantity, "f")))
+                elif printed_name := _value(trade.security_name):
+                    # Der Parser prüft Stück × Kurs gegen die Belastung beim Kryptokauf.
+                    references.extend((("statement_crypto_quantity", format(printed_quantity, "f")),
+                                       ("statement_crypto_name", printed_name)))
         if zero_total_trade:
             references.append(("zero_total_trade", "true"))
             # Prüfbefund P8: Belegwährung des Totals 0,00 als Erlöswährung der FIFO-Zuteilung (Erlös 0).

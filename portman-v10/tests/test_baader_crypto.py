@@ -207,6 +207,19 @@ class BaaderCryptoTest(unittest.TestCase):
         self.assertNotEqual(review.items[0].automatic_action, "link")
         self.assertFalse(self.store.purchase_instrument_targets(preview.items[0]))
 
+    def test_statement_books_crypto_quantity_with_two_equal_debits_on_one_day(self, _link):
+        coin = self._coin()
+        text = STATEMENT.replace(
+            "Kontostand in EUR am 30.06.2026\n75,00",
+            "04.06.2026\n04.06.2026\nKauf\n25,00\n-\nMuster ETF\n"
+            "ISIN DE000BASF111\nSTK 1\nVorgangs-Nr.: WWUM 00000012346\n"
+            "Kontostand in EUR am 30.06.2026\n50,00",
+        )
+        booking = self._statement(text)
+        self.assertEqual(self._holdings(booking), (
+            [("BUY",)], [(self.crypto.account_id, coin.instrument_id, "0.0005")], [("0.0005", "25", "0")]))
+        self.assertEqual(self._query("SELECT count(*) FROM positions WHERE amount_decimal='-25'"), [(2,)])
+
     def test_reparse_books_quantity_once_instrument_exists(self, _link):
         booking = self._statement()
         self.assertEqual(self._holdings(booking), ([("CASH_BOOKING",)], [], []))

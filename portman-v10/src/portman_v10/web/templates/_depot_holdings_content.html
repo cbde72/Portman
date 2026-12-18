@@ -47,7 +47,7 @@
         </tbody>
       </table>
     </div>
-    <p><small>Kurswert und Wertentwicklung stammen aus dem verfügbaren Finanzreport zum Bestand. Fehlende Werte bleiben unbekannt. Kaufkurs ist der belegte oder aus Kaufwert und Stückzahl berechnete Einstandskurs. Kaufkurs aus Belegen: Restkosten der offenen Tranchen ohne Gebühren je Stück (FIFO) zum Stand des Bank-Einstands; Differenz = Bank minus Belege.</small></p>
+    <p><small>Kurswert = Stückzahl am Stichtag × letzter bekannter Kurs. Die Wertentwicklung ergibt sich aus dem Kurswert abzüglich FIFO-Einstand. Fehlende Werte bleiben unbekannt. Kaufkurs ist der belegte oder aus Kaufwert und Stückzahl berechnete Einstandskurs. Kaufkurs aus Belegen: Restkosten der offenen Tranchen ohne Gebühren je Stück (FIFO) zum Stand des Bank-Einstands; Differenz = Bank minus Belege.</small></p>
   {% elif not error %}
     <p id="depot-holdings-empty">Für dieses Depot ist am {{ as_of }} kein Bestand bekannt.</p>
   {% endif %}

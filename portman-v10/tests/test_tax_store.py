@@ -71,6 +71,35 @@ class TaxStoreTests(unittest.TestCase):
         self.assertEqual((summary.bank_available, summary.completeness), (ExactValue("800"), "incomplete"),
                          "laut Bank 200 verbraucht, belegt nur 150")
 
+    def test_manual_loss_pot_opening_persists_and_rejects_stale_revision(self):
+        from portman_v10.application.contracts import LossPotOpeningInput
+        subject = self._subject()
+        with self.store.transaction() as connection:
+            revision = connection.execute("SELECT data_revision FROM app_state").fetchone()[0]
+        value = LossPotOpeningInput("Bank A", subject.tax_subject_id, "OTHER_LOSSES", 2026,
+                                    date(2026, 1, 2), ExactValue("12.34"), "tax-doc-1", 0, revision)
+        saved = self.store.save_loss_pot_opening(value)
+        self.assertEqual(self.store.list_loss_pot_openings(2026), (saved,))
+        self.assertEqual(saved.amount, ExactValue("12.34"))
+        with self.assertRaises(ApplicationError) as stale:
+            self.store.save_loss_pot_opening(value)
+        self.assertEqual(stale.exception.code, ErrorCode.STALE_REVISION)
+
+    def test_unknown_gross_placeholder_on_sale_does_not_make_income_incomplete(self):
+        from portman_v10.infrastructure.sqlite_store import ComponentInput, EventInput, PersistedEventInput, PositionInput
+
+        day = date(2026, 3, 1)
+        for event_id, kind, gross in (("sale", "SELL", None), ("income", "DIVIDEND", "10")):
+            self.store.save_event(PersistedEventInput(
+                EventInput(event_id, kind, day),
+                (PositionInput(f"{event_id}-cash", "giro-a", day, currency="EUR", amount=ExactValue("9")),),
+                components=(ComponentInput(f"{event_id}-gross", "other", ExactValue(gross) if gross else None, "EUR", "gross_income", ()),
+                            ComponentInput(f"{event_id}-tax", "tax", ExactValue("1"), "EUR", "CAPITAL_GAINS_TAX", ()))))
+        total = next(item for item in self.store.get_tax_year_overview(2026).totals if item.subtype == "gross_income")
+        self.assertEqual((total.amount, total.count, total.completeness), (ExactValue("10"), 1, "complete"))
+        row = self.store.get_tax_by_instrument(2026).rows[0]
+        self.assertEqual(next(item.count for item in row.totals if item.subtype == "gross_income"), 1)
+
     def test_creditable_foreign_tax_is_derived_from_the_notice_state_c2(self):
         """comdirect C2 (11.12.2026): ohne eigene Zeile aus dem Jahresstand der Mitteilung (Δangerechnet − ΔTopf, Topf negativ
         geführt), als abgeleitet gekennzeichnet; ohne eindeutigen Stand bleibt sie unbekannt."""

@@ -71,7 +71,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("wertpapierverkauf", "PP comdirect Wertpapierverkauf", True),
         HandlerMetadata("finanzreport", "PP comdirect Finanzreport", True),
     )),
-    PluginMetadata("baader.pdf", "Baader", "2.6", (
+    PluginMetadata("baader.pdf", "Baader", "2.8", (
         HandlerMetadata("ex_ante_kosteninformation", "Baader Ex-ante-Kosteninformation", True),
         HandlerMetadata("zinsinformation", "Baader Zinsinformation", True),
         HandlerMetadata("hauptversammlung", "Baader Hauptversammlung", True),

@@ -8,8 +8,9 @@ import unittest
 import re
 
 import test_performance_bridge as bridge_tests
-from portman_v10.application.contracts import ApplicationError, ErrorCode
+from portman_v10.application.contracts import ApplicationError, ErrorCode, MarketPriceInput
 from portman_v10.domain.rational import RationalAmount
+from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 
 R = RationalAmount
@@ -58,6 +59,72 @@ class DepotReportReconciliationTests(unittest.TestCase):
                          (R(2), R(0), 0, ()))
         first = history[("rep-1", fund)]
         self.assertEqual((first.previous_report_as_of, first.booked_quantity, first.bookings), (None, None, ()))
+
+    def test_first_report_only_reconciles_exact_quantity_at_cutoff(self):
+        fund = self.fixture.fund.instrument_id
+        self.fixture._event("first-buy", "BUY", date(2026, 1, 15), "-800", "8")
+        self.fixture._event("first-sell", "SELL", date(2026, 1, 20), "100", "-1")
+        self.fixture._event("first-day", "BUY", date(2026, 1, 31), "-300", "3")
+        self.fixture._event("later-settlement", "BUY", date(2026, 1, 31), "-100", "1")
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE positions SET depot_booked_on='2026-02-02' WHERE position_id='later-settlement-qty'")
+
+        def first_report():
+            return next(item for item in self.store.get_depot_holdings(date(2026, 6, 30)).report_history
+                        if item.report_id == "rep-1" and item.instrument_id == fund)
+
+        first = first_report()
+        self.assertEqual((first.previous_report_as_of, first.booked_quantity, first.booking_count), (None, R(10), 3))
+        self.assertEqual([item.event_id for item in first.bookings], ["first-buy", "first-sell", "first-day"])
+        self.assertEqual((first.expected_quantity, first.difference), (R(10), R(0)))
+
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE depot_report_positions SET quantity_decimal='11' WHERE report_id='rep-1' AND instrument_id=?",
+                               (fund,))
+        first = first_report()
+        self.assertEqual((first.booked_quantity, first.expected_quantity, first.difference), (R(10), None, None))
+
+        self.fixture._report("rep-conflict", "2026-01-31", ((self.fixture.fund, "10", "1000", "100"),))
+        conflict = next(item for item in self.store.get_depot_holdings(date(2026, 1, 31)).report_history
+                        if item.report_id == "rep-conflict")
+        self.assertEqual((conflict.booked_quantity, conflict.expected_quantity, conflict.difference), (R(10), None, None))
+
+    def test_first_report_with_unknown_purchase_remains_open(self):
+        self.fixture._event("known-buy", "BUY", date(2026, 1, 15), "-1000", "10")
+        self.fixture._event("unknown-buy", "BUY", date(2026, 1, 20), "-100", attribute=self.fixture.fund)
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO position_cash_types(position_id,movement_type,import_id,source_kind,recorded_at) "
+                               "VALUES('unknown-buy-cash','SECURITY_BUY','perf-import','import','2026-01-20T00:00:00+00:00')")
+        first = next(item for item in self.store.get_depot_holdings(date(2026, 1, 31)).report_history
+                     if item.instrument_id == self.fixture.fund.instrument_id)
+        self.assertEqual([(item.event_id, item.quantity) for item in first.bookings], [("known-buy", R(10)), ("unknown-buy", None)])
+        self.assertEqual((first.booked_quantity, first.expected_quantity, first.difference), (None, None, None))
+
+    def test_current_valuation_uses_latest_price_and_current_quantity(self):
+        fund = self.fixture.fund.instrument_id
+        self.fixture._event("later-buy", "BUY", date(2026, 4, 1), "-240", "2",
+                            (("trade_value", "120", "price"),))
+        self.fixture._event("buy-without-price", "BUY", date(2026, 4, 2), "-120", "1")
+        self.fixture._event("future-buy", "BUY", date(2026, 5, 1), "-130", "1",
+                            (("trade_value", "130", "price"),))
+
+        def holding(day):
+            return next(item for item in self.store.get_depot_holdings(day).items if item.instrument_id == fund)
+
+        # Der Reportwert bleibt historischer Beleg; der angezeigte Bestand wächst durch die Buchungen.
+        report_based = holding(date(2026, 3, 5))
+        self.assertEqual((report_based.current_quantity, report_based.market_value, report_based.valuation.market_value),
+                         (R(15), ExactValue("1100"), R(1650)))
+        self.assertEqual(report_based.valuation.source, "report")
+        trade_based = holding(date(2026, 4, 3))
+        self.assertEqual((trade_based.current_quantity, trade_based.valuation.price, trade_based.valuation.market_value),
+                         (R(18), R(120), R(2160)))
+        self.assertEqual(trade_based.valuation.price_date, date(2026, 4, 1))
+
+        self.store.save_market_price(MarketPriceInput(fund, date(2026, 4, 2), ExactValue("125"), "EUR",
+                                                      "kurs-api:test", "2026-04-03T00:00:00+00:00", "complete"))
+        self.assertEqual((holding(date(2026, 4, 3)).valuation.source, holding(date(2026, 4, 3)).valuation.market_value),
+                         ("api", R(2250)))
 
     def test_booking_on_report_day_counts_to_report_and_unknown_quantity(self):
         """Stichtagsregel: Bewegung am Reporttag zählt zu diesem Report, nicht zum nächsten."""
@@ -159,6 +226,14 @@ class DepotReportReconciliationTests(unittest.TestCase):
         self.assertIn("2", html)
         self.assertIn("1 Vorgänge", html)
         self.assertIn("keine Ausgleichsbuchung", html)
+
+        self.fixture._event("first-page-buy", "BUY", date(2026, 1, 20), "-1000", "10")
+        first_html = client.get("/neu/abgleich", base_url="http://127.0.0.1:8765",
+                                query_string={"date": "2026-01-31", "depot": self.fixture.depot.account_id}).get_data(as_text=True)
+        self.assertIn('data-sort-value="Abgeglichen"', first_html)
+        self.assertIn("1 Vorgänge<br>10 Stück", first_html)
+        self.assertIn("2026-01-20 · Kauf · 10 Stück", first_html)
+        self.assertIn('data-sort-value="Offen"', first_html)
 
     def test_new_reconciliation_page_rebuild_is_csrf_guarded_and_revision_safe(self):
         from portman_v10.infrastructure.import_workflow import ImportWorkflow

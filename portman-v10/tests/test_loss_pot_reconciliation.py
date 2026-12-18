@@ -2,13 +2,64 @@ from datetime import date
 from types import SimpleNamespace
 import unittest
 
-from portman_v10.application.contracts import Account, Instrument, LossOffsetPotRecord, LossPotActivity, TaxSubject
+from portman_v10.application.contracts import (
+    Account, Instrument, LossOffsetPotRecord, LossPotActivity, LossPotOpening, TaxSubject,
+    TaxComponentTotal, TaxComponentValue, TaxNoticeEntry, TaxYearOverview,
+)
 from portman_v10.application.loss_pot_reconciliation import review_foreign_tax_pots, review_loss_pot_history, review_loss_pots
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue
 
 
 class LossPotReviewTests(unittest.TestCase):
+    def test_manual_opening_starts_at_first_document_and_is_superseded_by_earlier_bank_proof(self):
+        account = Account("a", "Depot", "position", "depot", "Baader Bank", None, None, True, 1)
+        subject = TaxSubject("owner", "Baader", "Inhaber", ("a",), 1)
+        first = date(2025, 3, 10)
+        earlier = date(2025, 2, 1)
+        manual = LossPotOpening("baader bank", "owner", "OTHER_LOSSES", 2025, first, ExactValue("50"), "first", 1)
+        activity = (LossPotActivity(first, "DIVIDEND", ("a",), (), ("first",), ExactValue("10")),)
+        def review(entries, statements=()):
+            return review_loss_pots(2025, (account,), (), (subject,), (), statements, date(2025, 12, 31),
+                                    activity=entries, manual_openings=(manual,))[1]
+        row = review(activity)
+        self.assertEqual((row.opening_date, row.opening_amount, row.opening_source, row.current),
+                         (first, RationalAmount(50), "manuell", RationalAmount(40)))
+        previous = LossPotActivity(earlier, "DIVIDEND", ("a",), (), ("earlier",), ExactValue("2"))
+        self.assertEqual(review((previous, *activity)).current, RationalAmount(40),
+                         "Ein nachträglicher Beleg vor dem manuell gesetzten Stand wird nicht doppelt berücksichtigt")
+        proof = SimpleNamespace(account_id="a", depot_account_id=None, as_of=earlier, currency="EUR", document_id="earlier",
+                                bank="baader", source="TAX_NOTICE_STATE",
+                                pots=(LossOffsetPotRecord("OTHER_LOSSES", ExactValue("20"), ExactValue("18")),))
+        row = review((previous, *activity), (proof,))
+        self.assertEqual((row.opening_date, row.opening_amount, row.opening_source, row.current),
+                         (earlier, RationalAmount(20), "Bankbeleg", RationalAmount(8)))
+        self.assertEqual(row.manual_opening, manual)
+
+    def test_transaction_tax_and_last_credited_bank_amount_supply_foreign_tax_pot(self):
+        account = Account("a", "Depot", "position", "depot", "Baader Bank", None, None, True, 1)
+        subject = TaxSubject("owner", "Baader", "Inhaber", ("a",), 1)
+        day = date(2025, 12, 20)
+        totals = (TaxComponentTotal("tax", "WITHHOLDING_TAX", "EUR", ExactValue("5"), 1, "complete"),
+                  TaxComponentTotal("other", "creditable_foreign_tax", "EUR", ExactValue("4"), 1, "complete"))
+        notice = TaxNoticeEntry("event", day, "DIVIDEND", "", (), ("a",), ("doc",),
+                                (TaxComponentValue("other", "creditable_foreign_tax", "EUR", ExactValue("4")),))
+        overview = TaxYearOverview(2025, "owner", totals, (notice,), (), False, 1)
+        record = SimpleNamespace(bank="baader", source="TAX_NOTICE_STATE", as_of=day, account_id="a", depot_account_id=None,
+                                 document_id="doc", currency="EUR", pots=(LossOffsetPotRecord("CREDITED_FOREIGN_TAX", None, ExactValue("4")),))
+        (row,) = review_foreign_tax_pots(2025, (account,), (subject,), (), (record,), transaction_overviews=(overview,))
+        self.assertEqual((row.foreign_tax_paid, row.foreign_tax_creditable, row.foreign_tax_credited, row.current),
+                         tuple(map(RationalAmount, (5, 4, 4, 0))))
+        self.assertIsNone(row.bank_balance)
+        annual = SimpleNamespace(record_id="annual", bank="baader", tax_year=2025, currency="EUR",
+                                 period_end=date(2025, 12, 31), depot_account_id="a", covers_subject=False,
+                                 document_id="annual-doc", values=(SimpleNamespace(key="credited_foreign_tax", amount=ExactValue("4")),))
+        (row,) = review_foreign_tax_pots(2025, (account,), (subject,), (annual,), (),
+                                         transaction_overviews=(overview,))
+        self.assertEqual((row.foreign_tax_paid, row.foreign_tax_creditable, row.foreign_tax_credited, row.current),
+                         tuple(map(RationalAmount, (5, 4, 4, 0))))
+        self.assertEqual(row.current_date, date(2025, 12, 31))
+
     def test_institution_setting_pauses_all_loss_pot_calculation_for_only_that_bank(self):
         account = Account("a", "Depot", "position", "depot", "Beispielbank", None, None, True, 1)
         paused = review_loss_pots(2025, (account,), (), (), (), (), date(2025, 12, 31),

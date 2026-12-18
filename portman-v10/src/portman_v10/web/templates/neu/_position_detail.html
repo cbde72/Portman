@@ -27,7 +27,7 @@
       <dd class="note">Kurs {{ amount(row.report_values.price) }}{% if row.report_values.price_date %} vom {{ row.report_values.price_date }}{% endif %}</dd>{% endif %}
       <dt>Kaufwert</dt><dd>{{ amount(row.purchase_value) }}</dd>
       <dd class="note">Kaufkurs {{ amount(row.entry_price) }}</dd>
-      <dt>Entwicklung</dt><dd>{{ amount(row.gain_loss) }}</dd><dd class="note">{{ amount(row.gain_loss_percent, "pill") }}{% if row.gain_from_bookings == "api" %} · berechnet, Kurs-API{% elif row.gain_from_bookings == "last_trade" %} · aus Buchungen, Kurs letzte Abrechnung{% elif row.gain_from_bookings %} · aus Buchungen, Stand Report{% endif %}</dd>
+      <dt>Entwicklung</dt><dd>{{ amount(row.gain_loss) }}</dd><dd class="note">{{ amount(row.gain_loss_percent, "pill") }}{% if row.gain_from_bookings == "api" %} · berechnet, Kurs-API{% elif row.gain_from_bookings == "last_trade" %} · aus Buchungen, Kurs letzte Abrechnung{% elif row.gain_from_bookings == "valuation" %} · aus Buchungen, Stand Stichtag{% elif row.gain_from_bookings %} · aus Buchungen, Stand Report{% endif %}</dd>
     </dl>
   </section>
 

@@ -19,7 +19,7 @@ from portman_v10.application.contracts import (
     ExemptionOrder, ExemptionOrderInput, ImportDocumentResult, ImportJob, ImportPage, ImportPreview, ImportReviewState, ImportStart, ImportSummary,
     Instrument, InstrumentIdentifier, InstrumentInput, InstrumentPage, OpenFigiLookupResult, OpenFigiSuggestion, OpeningBalance, OpeningBalanceInput, Overview, PossibleDuplicatePage, PreviewItem, RollbackPreview,
     RollbackReport, RollbackSelection, Search, TaxConsumption, TaxSubjectPage, TaxSummary,
-    TaxSubject, TaxSubjectInput, TaxConsumptionInput, TaxInstitutionSetting, TaxInstitutionSettingInput, TransactionDetail, TransactionPage, TransactionSummary,
+    TaxSubject, TaxSubjectInput, TaxConsumptionInput, TaxInstitutionSetting, TaxInstitutionSettingInput, LossPotOpening, LossPotOpeningInput, TransactionDetail, TransactionPage, TransactionSummary,
     IntegrityReport,
     DerivedBalancesRebuildReport,
     ReprocessingDocumentOptions, ReprocessingDocumentPage,
@@ -97,6 +97,7 @@ class FakeService(OfflineOnlineService):
             "demo-tax-subject": TaxSubject("demo-tax-subject", "Beispielbank:Demo", "Demo-Inhaber", ("demo-giro",), 1)
         }
         self.tax_institution_settings: dict[str, TaxInstitutionSetting] = {}
+        self.loss_pot_openings: dict[tuple, LossPotOpening] = {}
         self.tax_consumptions: dict[tuple[str, int], list[TaxConsumptionInput]] = {}
         self.tax_summaries: dict[tuple[str, int], TaxSummary] = {
             ("demo-tax-subject", 2025): TaxSummary(
@@ -1725,6 +1726,21 @@ class FakeService(OfflineOnlineService):
         self.tax_institution_settings[key] = saved
         self.data_revision += 1
         self._record_audit("tax_institution_setting", key, "update" if current else "create", current, saved)
+        return saved
+
+    def list_loss_pot_openings(self, through_year: int) -> tuple[LossPotOpening, ...]:
+        return tuple(opening for opening in self.loss_pot_openings.values() if opening.tax_year <= through_year)
+
+    def save_loss_pot_opening(self, value: LossPotOpeningInput) -> LossPotOpening:
+        key = (value.bank.casefold(), value.scope_id, value.pot, value.tax_year)
+        current = self.loss_pot_openings.get(key)
+        revision = current.revision if current else 0
+        if revision != value.expected_revision or self.data_revision != value.expected_data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Anfangsstand oder Daten wurden geändert")
+        saved = LossPotOpening(*key, value.day, value.amount, value.document_id, revision + 1)
+        self.loss_pot_openings[key] = saved
+        self.data_revision += 1
+        self._record_audit("loss_pot_opening", "|".join(map(str, key)), "update" if current else "create", current, saved)
         return saved
 
     def get_tax_subject(self, tax_subject_id: str) -> TaxSubject:

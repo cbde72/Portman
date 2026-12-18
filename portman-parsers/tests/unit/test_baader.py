@@ -75,6 +75,19 @@ Bemessungsgrundlage zur KESt (Aktiengewinne) EUR 4,25 - EUR 0,00
     assert not validate_parsed_document(result)
 
 
+def test_sale_with_complete_tax_calculation_has_zero_creditable_foreign_tax():
+    body = trade("Verkauf", costs="Kapitalertragsteuer EUR 5,00\n", net="115,00") + """
+Darstellung der steuerlichen Berechnungsgrundlagen:
+Bemessungsgrundlage zur KESt (Aktiengewinne) EUR 20,00 EUR 20,00
+"""
+    result = parse_result(body, "sale-no-foreign-tax")
+    tax = result.events[0].tax_events[0]
+    assert tax.creditable_foreign_tax == Decimal("0")
+    assert len(tax.creditable_foreign_tax_evidence_ids) >= 3
+    with_foreign = parse_result(body + "Quellensteuertopf EUR 1,00 EUR 1,00 - EUR 0,00\n", "sale-foreign-pot")
+    assert with_foreign.events[0].tax_events[0].creditable_foreign_tax is MissingValue.UNKNOWN
+
+
 @pytest.mark.parametrize("label", ["Mindermengenzuschlag", "Mindermengenzuschlag Finanzen.net"])
 def test_small_order_surcharge_with_and_without_platform_suffix_is_a_fee_4_69(label):
     plugin = BaaderPlugin()
@@ -554,7 +567,32 @@ def test_statement_crypto_purchase_carries_printed_quantity_and_price_4_71():
     assert (trade.side, trade.security_name, trade.quantity, trade.price, trade.price_currency, trade.settlement_amount) == (
         "BUY", "Bitcoin", Decimal("0.0004"), Decimal("62475.000"), "EUR", Decimal("24.99"))
     assert trade.evidence_ids == crypto[0].evidence_ids
-    assert all(not event.trades for event in result.events if event is not crypto[0])
+    assert all(not event.trades for event in result.events
+               if event is not crypto[0] and event.cash_movements[0].movement_type.value != "SECURITY_BUY")
+
+
+@pytest.mark.parametrize("printed, expected", [
+    ("STK 0,608", Decimal("0.608")),
+    ("STK 1.234,608", Decimal("1234.608")),
+    ("STK 0", None),
+    ("STK 0,608 STK 0,609", None),
+    ("STK 0,608oops", None),
+])
+def test_period_statement_only_carries_unambiguous_positive_stock_purchase_quantity(printed, expected):
+    text = STATEMENT_VERTICAL.replace("STK 2\nVorgangs-Nr.: WWUM", printed + "\nVorgangs-Nr.: WWUM")
+    source = PdfDocument("baader-konto", "b" * 64, (PdfPage(1, text), PdfPage(2, STATEMENT_ROWS)), "baader-konto.pdf")
+    registry = default_registry()
+    result = registry.parse(source, registry.select(source))
+    validate_parsed_document(result)
+    purchase, = [event for event in result.events if event.cash_movements[0].movement_type.value == "SECURITY_BUY"]
+    assert purchase.kind == "CASH_BOOKING"
+    assert purchase.cash_movements[0].amount == Decimal("-120.00")
+    if expected is None:
+        assert not purchase.trades
+    else:
+        trade, = purchase.trades
+        assert (trade.isin, trade.quantity, trade.price, trade.evidence_ids) == (
+            "DE000BASF111", expected, MissingValue.UNKNOWN, purchase.evidence_ids)
 
 
 def test_statement_crypto_purchase_without_matching_price_stays_cash_only_4_71():
@@ -578,6 +616,27 @@ def test_daily_statement_has_its_own_handler_and_detection_needs_title_4_60():
     validate_parsed_document(result)
     assert len(result.events) == 4
     assert BaaderPlugin().detect(document(text.replace("Tageskontoauszug: EUR-Konto", "Kontoübersicht"))) == ()
+
+
+def test_first_period_statement_uses_printed_undated_zero_balance():
+    text = STATEMENT_VERTICAL.replace("Gutschrift\n100,00\n", "Gutschrift\n0,00\n").replace(
+        "Kontostand in EUR am 31.05.2026\n", "Kontostand in EUR am\n").replace("205,40", "105,40")
+    following = STATEMENT_ROWS.replace("205,40", "105,40").replace("265,26", "165,26")
+    book = PdfDocument("baader-konto", "b" * 64, (PdfPage(1, text), PdfPage(2, following)), "baader-konto.pdf")
+    registry = default_registry()
+    result = registry.parse(book, registry.select(book))
+    validate_parsed_document(result)
+    opening, closing = result.account_balances
+    assert (opening.as_of.value.isoformat(), opening.as_of.source.value, opening.amount.value) == (
+        "2026-05-31", "DERIVED", Decimal("0.00"))
+    assert opening.amount.source.value == "PDF"
+    assert result.events[0].event_date.isoformat() == "2026-06-01"
+    assert sum(movement.amount for event in result.events for movement in event.cash_movements) == closing.amount.value
+
+    nonzero = PdfDocument("baader-konto", "b" * 64, (PdfPage(1, text.replace("Gutschrift\n0,00\n", "Gutschrift\n1,00\n")),
+                                                   PdfPage(2, following)), "baader-konto.pdf")
+    with pytest.raises(ValueError, match="Datum des Anfangssaldos fehlt"):
+        registry.parse(nonzero, registry.select(nonzero))
 
 
 def test_statement_without_closing_balance_is_rejected_4_60():
@@ -822,6 +881,65 @@ def test_dividend_delivers_credited_foreign_tax_from_pot_increase_b2():
     tax = result.events[0].tax_events[0]
     assert tax.creditable_foreign_tax == Decimal("0.88")
     assert excerpt(result, tax.creditable_foreign_tax_evidence_ids[0]).startswith("angerechnete QueSt.")
+
+
+SMALL_DIVIDEND = """Baader Bank AG
+Depot-Nr.: 1234567001
+Referenz-Nr.: 960000011
+Dividendenabrechnung
+Nominale ISIN: DE0006766504 WKN: 676650 Ausschüttung
+STK 0,701 Muster Inc. USD 0,04 p.STK
+Zahltag: 28.12.2023
+Umrechnungskurs: EUR/USD 1,1083
+Bruttobetrag USD 0,03
+Bruttobetrag EUR 0,03
+Kapitalertragsteuer EUR 0,01 -
+Zu Gunsten Konto 1234567005 Valuta: 28.12.2023 EUR 0,02
+Darstellung der steuerlichen Berechnungsgrundlagen:
+Merkposten / Steuertöpfe vorher Erhöhung/Reduktion nachher
+Kapitalertragsteuer EUR 0,08 EUR 0,01 EUR 0,09
+Bemessungsgrundlagen Steuerpflicht brutto Steuerpflicht netto
+ausländische Dividende EUR 0,03 EUR 0,03
+Bemessungsgrundlage zur Kapitalertragsteuer EUR 0,03 EUR 0,03
+Steuerbeträge
+Kapitalertragsteuer 25,00 % EUR 0,01 - EUR 0,01 -
+"""
+
+
+def test_small_dividend_without_foreign_tax_line_delivers_evidenced_zero():
+    result = parse_result(SMALL_DIVIDEND, "small-dividend")
+    tax = result.events[0].tax_events[0]
+    assert tax.creditable_foreign_tax == Decimal("0")
+    evidence = [excerpt(result, value) for value in tax.creditable_foreign_tax_evidence_ids]
+    assert any("Bruttobetrag EUR 0,03" in value for value in evidence)
+    assert any("Zu Gunsten Konto" in value for value in evidence)
+    assert any("Kapitalertragsteuer EUR 0,01" in value for value in evidence)
+    assert [item.amount for item in tax.components] == [Decimal("0.01")]
+    assert not [issue for issue in validate_parsed_document(result) if issue.severity.value == "ERROR"]
+
+
+def test_complete_capital_repayment_has_zero_creditable_foreign_tax():
+    text = SMALL_DIVIDEND.replace("Kapitalertragsteuer EUR 0,01 -\n", "").replace("Valuta: 28.12.2023 EUR 0,02", "Valuta: 28.12.2023 EUR 0,03")
+    text = text[:text.index("Merkposten / Steuertöpfe")] + (
+        "Bemessungsgrundlagen Steuerpflicht brutto Steuerpflicht netto\n"
+        "Leistungen steuerliches Einlagekonto § 27 KStG EUR 0,03 EUR 0,03\n")
+    tax = parse_result(text, "full-repayment").events[0].tax_events[0]
+    assert tax.creditable_foreign_tax == Decimal("0")
+    assert tax.capital_repayment == Decimal("0.03")
+    assert len(tax.creditable_foreign_tax_evidence_ids) == 3
+
+
+@pytest.mark.parametrize("old,new", [
+    ("EUR 0,02\nDarstellung", "EUR 0,01\nDarstellung"),
+    ("Darstellung der steuerlichen Berechnungsgrundlagen:", ""),
+    ("Bemessungsgrundlage zur Kapitalertragsteuer EUR 0,03 EUR 0,03", "Bemessungsgrundlage zur Kapitalertragsteuer EUR 0,03 EUR 0,02"),
+    ("Steuerbeträge", "Quellensteuer-Anrechnung EUR 0,04 - EUR 0,04 -\nSteuerbeträge"),
+    ("Kapitalertragsteuer 25,00 % EUR 0,01 - EUR 0,01 -", "Kapitalertragsteuer 25,00 % EUR 0,02 - EUR 0,02 -"),
+    ("Kapitalertragsteuer 25,00 % EUR 0,01 - EUR 0,01 -", "Kapitalertragsteuer 25,00 % EUR 0,01 - EUR 0,01 -\nKapitalertragsteuer 25,00 % EUR 0,01 EUR 0,01"),
+])
+def test_unproven_foreign_tax_zero_remains_unknown(old, new):
+    result = parse_result(SMALL_DIVIDEND.replace(old, new), "small-dividend-unclear")
+    assert result.events[0].tax_events[0].creditable_foreign_tax is MissingValue.UNKNOWN
 
 
 def test_fully_credited_capital_gains_tax_is_delivered_as_zero_b2():

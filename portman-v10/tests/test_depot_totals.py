@@ -115,6 +115,24 @@ class DepotReturnTotalsTests(unittest.TestCase):
 class CalculatedTotalsTests(unittest.TestCase):
     """Nutzerentscheidung 8. Dezember 2026: berechnete Werte zählen gekennzeichnet in den Summen; Reportsummen bleiben."""
 
+    def test_shared_latest_price_values_combined_quantity_and_totals(self):
+        from portman_v10.application.contracts import DepotValuation
+        from portman_v10.application.depot_totals import combine_holdings_by_instrument, holdings_totals, value_current_holdings
+
+        day = date(2026, 12, 31)
+        first = DepotHolding("d1", "i1", day, day, RationalAmount(2), RationalAmount(3), "calculated",
+                             valuation=DepotValuation(RationalAmount(10), "EUR", date(2026, 12, 1), "report",
+                                                      RationalAmount(10), "EUR"))
+        second = DepotHolding("d2", "i1", day, day, RationalAmount(2), RationalAmount(2), "reported",
+                              valuation=DepotValuation(RationalAmount(12), "EUR", date(2026, 12, 2), "trade",
+                                                       RationalAmount(12), "EUR"))
+        valued = tuple(value_current_holdings([first, second]))
+        self.assertEqual([item.valuation.market_value for item in valued], [RationalAmount(36), RationalAmount(24)])
+        combined = combine_holdings_by_instrument(valued)[0]
+        self.assertEqual((combined.valuation.market_value, combined.valuation.price), (RationalAmount(60), RationalAmount(12)))
+        market = next(total for total in holdings_totals(valued)["totals_with_calculated"] if total.metric == "market_value")
+        self.assertEqual(market.amount, ExactValue("60"))
+
     def test_calculated_values_fill_missing_report_values_and_are_counted(self):
         from portman_v10.application.depot_totals import holdings_totals
 

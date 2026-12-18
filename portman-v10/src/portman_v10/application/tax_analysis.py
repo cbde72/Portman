@@ -138,12 +138,24 @@ def _tax_matches_full_basis(notice) -> bool:
         return False
     capital_tax = _component_decimal(components, "tax", "CAPITAL_GAINS_TAX")
     solidarity = _component_decimal(components, "tax", "SOLIDARITY_SURCHARGE")
-    if capital_tax is None or solidarity is None:
+    if capital_tax is None:
         return False
     cent = Decimal("0.01")
     expected_capital_tax = basis * Decimal("0.25") - (credited or Decimal(0))
     if expected_capital_tax < 0:
         return False
+    if solidarity is None:
+        # Kleinstdividende: Soli rundet auf 0,00 EUR. Nur bei vollständigem, aufgegangenem Steuerabzug
+        # und exakt passender Kapitalertragsteuer ersetzt der belegte Nullabzug die fehlende Soli-Zeile.
+        withheld = _known_euro_detail(components, "actually_withheld_tax")
+        taxes = [value for value in components if value.component_type == "tax"]
+        if (withheld is None or withheld is _INVALID or any(value.amount is None or value.currency != "EUR" for value in taxes)
+                or sum((Decimal(value.amount.text) for value in taxes), Decimal(0)) != withheld
+                or capital_tax != expected_capital_tax.quantize(cent, rounding=ROUND_HALF_UP)
+                or (expected_capital_tax * Decimal("0.055")).quantize(cent, rounding=ROUND_HALF_UP) != 0
+                or any(value.subtype == "SOLIDARITY_SURCHARGE" for value in taxes)):
+            return False
+        solidarity = Decimal(0)
     # Der Beleg rundet Bemessungsgrundlage und Steuerbeträge auf Cent; ein Cent Toleranz deckt die Zwischenrundung ab.
     return (abs(capital_tax - expected_capital_tax.quantize(cent, rounding=ROUND_HALF_UP)) <= cent
             and abs(capital_tax + solidarity - (expected_capital_tax * Decimal("1.055")).quantize(cent, rounding=ROUND_HALF_UP)) <= cent)
@@ -243,8 +255,6 @@ BANK_SUM_KEYS = {
     "solidarity_surcharge": (("tax", "SOLIDARITY_SURCHARGE"), ("advance_tax", "SOLIDARITY_SURCHARGE")),
     "church_tax": (("tax", "CHURCH_TAX"), ("advance_tax", "CHURCH_TAX")),
 }
-
-
 # 18.12.2026: Zeile 7 = Bemessungsgrundlagen der Abrechnungen (Erträge, Veräußerungsergebnisse) und der Vorabpauschalen;
 # ein Verlustvortrag aus dem Vorjahr ist darin nicht enthalten. Zeile 40 = angerechnete ausländische Quellensteuer.
 INCOME_SUM_KEYS = {

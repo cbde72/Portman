@@ -31,7 +31,7 @@ from portman_v10.application.contracts import STATEMENT_CASH_HANDLERS, TRANSFER_
 from portman_v10.application.contracts import AssignDocument, DismissDocumentAssignment, ReleaseDocumentAssignments
 from portman_v10.application.contracts import BaseRateInput, FundCharacteristicInput, LEGAL_PARTIAL_EXEMPTION_RATES
 from portman_v10.application.contracts import ManualTradeAmountInput
-from portman_v10.application.contracts import TaxInstitutionSettingInput
+from portman_v10.application.contracts import TaxInstitutionSettingInput, LossPotOpeningInput
 from decimal import Decimal
 from portman_v10.infrastructure.import_workflow import PENDING_REVERSAL_ORIGINAL_MESSAGE, ImportWorkflow, INCOME_TEXT_MATCH_MESSAGE
 from portman_v10.domain.identifiers import wkn_from_german_isin
@@ -499,6 +499,21 @@ def _api_price_view(item) -> dict:
     }
 
 
+def _valuation_view(item) -> dict | None:
+    """Stichtagsbewertung aus dem Kern; historische Reportbeträge bleiben für den Belegvergleich erhalten."""
+    value = getattr(item, "valuation", None)
+    if value is None:
+        return None
+    return {"market_value": _cent_rational_view(value.market_value, value.currency),
+            "price": _rational_money_view(value.price, value.price_currency),
+            "price_date": value.price_date.isoformat() if value.price_date else None,
+            "source": value.source, "gain_loss": _cent_rational_view(value.gain_loss, value.currency, signed=True),
+            "fx_rate": (_quantity_text(value.price / value.unit_value)
+                        if value.price is not None and value.unit_value is not None and value.unit_value.numerator != 0
+                        and value.price_currency != value.currency else None),
+            "return_ratio": value.return_ratio}
+
+
 def _combined_holding_rows(rows, combined) -> tuple[dict, ...]:
     """Ersetzt die Zeilen eines Wertpapiers aus mehreren Depots durch eine Zeile mit den Kernwerten der Zusammenfassung.
 
@@ -522,6 +537,7 @@ def _combined_holding_rows(rows, combined) -> tuple[dict, ...]:
             "report_as_of": item.report_as_of.isoformat() if item.report_as_of else "verschiedene Reportstichtage",
             "market_value": _money_view(item.market_value, item.market_value_currency),
             "purchase_value": _money_view(item.purchase_value, item.purchase_value_currency),
+            "fifo_cost": _rational_money_view(item.fifo_cost_basis, item.fifo_cost_currency),
             "gain_loss": _money_view(item.gain_loss, item.gain_loss_currency, signed=True),
             "entry_price": _rational_money_view(item.entry_price, item.entry_price_currency),
             "entry_price_source": item.entry_price_source, "entry_basis": None, "entry_document_url": None,
@@ -532,6 +548,7 @@ def _combined_holding_rows(rows, combined) -> tuple[dict, ...]:
             "price_source": (names.get(item.price_account_id, f"Depot {item.price_account_id[:8]}")
                              if item.price_account_id else None),
             **_api_price_view(item),
+            "valuation": _valuation_view(item),
         })
     return tuple(result)
 
@@ -4110,12 +4127,13 @@ def create_app(
                 "depot": row["account"], "wkn": row["wkn"], "ticker": row["ticker"], "isin": row["isin"],
                 "name": row["instrument"],
                 "instrument_url": url_for("instrument_detail", instrument_id=row["instrument_id"], date=as_of.isoformat()),
-                "market_value": row["market_value"], "entry_price": row["entry_price"],
+                "market_value": row["valuation"]["market_value"] if row.get("valuation") else row["market_value"],
+                "entry_price": row["entry_price"],
                 "entry_price_source": row["entry_price_source"],
                 "entry_basis": row["entry_basis"], "entry_document_url": row["entry_document_url"],
                 "document_entry_price": row["document_entry_price"], "entry_price_difference": row["entry_price_difference"],
                 "quantity": None if quantity == "Unbekannt" else quantity,
-                "gain_loss": row["gain_loss"],
+                "gain_loss": row["valuation"]["gain_loss"] if row.get("valuation") else row["gain_loss"],
             })
         response = make_response(render_template(
             "_depot_holdings_content.html" if partial else "depot_holdings.html", active="depot_holdings_page", nav=(),
@@ -4169,9 +4187,9 @@ def create_app(
         for row in source_rows:
             instrument_id = row["instrument_id"]
             depots_of_row = tuple(account_ids.get(instrument_id, ())) or (row["account_id"],)
-            # Nutzerauftrag 7. Dezember 2026: ohne Kaufwert laut Report (z. B. Krypto ohne Report) gilt der FIFO-Einstand
-            # der gebuchten Tranchen aus dem Kern; nur bei einem Depot (zusammengefasste Zeilen haben keinen Gesamtwert).
-            purchase_value, purchase_from_bookings = row["purchase_value"], False
+            # Die Kaufwertspalte bezieht sich auf den angezeigten Bestand. Die Bewertung hat ihren eigenen Stichtag.
+            fifo = row.get("fifo_cost") if row["current"] != "Unbekannt" else None
+            purchase_value = {**fifo, "text": fifo["text"].removeprefix("≈ ")} if fifo else None
             gain_loss, return_ratio, gain_from_bookings = row["gain_loss"], row["return_ratio"], False
             single = len(row["accounts"]) == 1
             market_value, price, price_date = row["market_value"], row["price"], row["price_date"]
@@ -4183,19 +4201,9 @@ def create_app(
                                                    row["last_trade_price_date"])
             from_report = row["report_as_of"] not in (None, "Kein Report")
             if gain_loss is None and single and row.get("calculated_gain_loss"):
-                # Nutzerauftrag 8. Dezember 2026: Report ohne G/V → Wertentwicklung und Kaufwert aus Buchungen zum
-                # Reportstichtag (Kern), damit Kurswert, Kaufwert und Wertentwicklung dieselben Stücke betreffen;
-                # ohne Report gegen den FIFO-Einstand des aktuellen Bestands.
+                # Zur Bewertung am Reportstichtag bzw. zum letzten Abrechnungskurs berechnete Wertentwicklung.
                 gain_loss, return_ratio = row["calculated_gain_loss"], row["calculated_return_ratio"]
                 gain_from_bookings = "report_day" if from_report else "last_trade"
-                if purchase_value is None and from_report:
-                    calculated = row["calculated_purchase_value"]  # gerundeter Wert, exakter Wert im Tooltip
-                    purchase_value = {**calculated, "text": calculated["text"].removeprefix("≈ ")}
-                    purchase_from_bookings = "report_day"
-            if purchase_value is None and single and row.get("fifo_cost"):
-                fifo = row["fifo_cost"]  # nicht abbrechender Bruch: gerundeter Wert, exakter Wert im Tooltip
-                purchase_value = {**fifo, "text": fifo["text"].removeprefix("≈ ")}
-                purchase_from_bookings = True
             report_values = None
             if row.get("api_market_value"):
                 # Nutzerentscheidung 8. Dezember 2026: neuerer Schlusskurs der Kurs-API bewertet die Position (Kern);
@@ -4206,13 +4214,24 @@ def create_app(
                 market_value, price, price_date = row["api_market_value"], row["api_price"], row["api_price_date"]
                 last_trade = False
                 if row.get("api_gain_loss"):
-                    purchase_value, gain_loss, return_ratio = (row["api_purchase_value"], row["api_gain_loss"],
-                                                               row["api_return_ratio"])
-                    purchase_from_bookings = purchase_from_bookings if row["api_purchase_source"] == "reported" else "api"
+                    gain_loss, return_ratio = row["api_gain_loss"], row["api_return_ratio"]
                     gain_from_bookings = "api"
                 else:
                     gain_loss = return_ratio = None
                     gain_from_bookings = False
+            if (valuation := row.get("valuation")) is not None:
+                market_value, price, price_date = valuation["market_value"], valuation["price"], valuation["price_date"]
+                last_trade = valuation["source"] == "trade"
+                if valuation["source"] == "api" and report_values is None:
+                    report_values = {"market_value": neu_view.money(row["market_value"]), "price": neu_view.money(row["price"]),
+                                     "price_date": (date.fromisoformat(row["price_date"]).strftime("%d.%m.%Y")
+                                                    if row["price_date"] and row["price"] else None),
+                                     "by_last_trade": False}
+                elif valuation["source"] != "api":
+                    report_values = None
+                gain_loss, return_ratio = valuation["gain_loss"], valuation["return_ratio"]
+                gain_from_bookings = ("api" if valuation["source"] == "api" else
+                                      "last_trade" if last_trade else "valuation") if gain_loss else False
             rows.append({
                 "group": holding_group(instrument_id), "instrument_id": instrument_id,
                 "depots": row["accounts"], "name": row["instrument"], "wkn": row["wkn"], "isin": row["isin"],
@@ -4228,7 +4247,7 @@ def create_app(
                 "quantity_known": row["current"] != "Unbekannt",
                 "quantity_sort": neu_view.sort_value(None if row["current"] == "Unbekannt" else row["current"]),
                 "market_value": neu_view.money(market_value), "valued_by_last_trade": bool(last_trade),
-                "purchase_value": neu_view.money(purchase_value), "purchase_from_bookings": purchase_from_bookings,
+                "purchase_value": neu_view.money(purchase_value),
                 "entry_price": neu_view.money(row["entry_price"]), "entry_price_source": row["entry_price_source"],
                 "entry_basis": row["entry_basis"], "entry_document_url": row["entry_document_url"],
                 "gain_loss": neu_view.money(gain_loss, signed=True), "gain_from_bookings": gain_from_bookings,
@@ -4241,8 +4260,9 @@ def create_app(
                 "price_date_sort": price_date if price and price_date else "",
                 "price_source": row.get("api_source") if report_values else row.get("price_source"),
                 "valued_by_api": bool(report_values), "report_values": report_values,
-                "api_fx_rate": neu_view.de_number(row["api_fx_rate"]) if report_values and row.get("api_fx_rate") else None,
-                "api_price_currency": (row["api_price"] or {}).get("currency") if report_values else None,
+                "api_fx_rate": neu_view.de_number(valuation.get("fx_rate") if valuation is not None else row.get("api_fx_rate"))
+                               if report_values else None,
+                "api_price_currency": (price or {}).get("currency") if report_values else None,
                 "status_code": row["status_code"], "status": row["status"], "report_as_of": row["report_as_of"],
             })
         rows = tuple(sorted(rows, key=lambda row: row["group"]))  # stabil: Reihenfolge je Gruppe bleibt
@@ -4263,7 +4283,8 @@ def create_app(
             parts.append({
                 "name": part["account"], "quantity": neu_view.quantity_text(part["current"]),
                 "status_code": part["status_code"], "status": part["status"],
-                "market_value": neu_view.money(part["market_value"]), "price": neu_view.money(part["price"]),
+                "market_value": neu_view.money((part.get("valuation") or part)["market_value"]),
+                "price": neu_view.money((part.get("valuation") or part)["price"]),
                 "report_as_of": report_day.strftime("%d.%m.%Y") if report_day else None,
                 "document_url": part["document_url"],
                 "entry_price": neu_view.money(part["entry_price"]), "entry_price_source": part["entry_price_source"],
@@ -4526,15 +4547,17 @@ def create_app(
                 for item in history:
                     difference = item.difference
                     if difference is not None and difference.numerator == 0:
-                        state, reason = "Stimmig", None
+                        state, reason = "Abgeglichen", None
                     elif difference is not None:
                         state, reason = "Abweichung", None
                     else:
                         state = "Offen"
-                        reason = ("Kein vorheriger eindeutiger Report als Anker." if item.previous_report_as_of is None else
-                                  "Mindestens eine Stückbewegung hat keine bekannte Menge; es wird keine Ausgleichsbuchung erzeugt."
-                                  if item.booked_quantity is None else
-                                  "Reportmenge ist nicht eindeutig.")
+                        if item.booking_count and item.booked_quantity is None:
+                            reason = "Mindestens eine Bewegung hat keine bekannte Stückzahl."
+                        elif item.previous_report_as_of is None:
+                            reason = "Die verfügbaren Buchungen belegen die Reportmenge nicht eindeutig."
+                        else:
+                            reason = "Reportmenge ist nicht eindeutig."
                     display.append({
                         "report_id": item.report_id, "account": accounts.get(item.account_id, "Depot unbekannt"),
                         "account_id": item.account_id, "instrument": instruments.get(item.instrument_id, "Wertpapier unbekannt"),
@@ -5341,6 +5364,9 @@ def create_app(
                         "current": euro(row.current),
                         "current_date": neu_view.german_date(row.current_date) if row.current_date else None,
                         "opening_date": neu_view.german_date(row.opening_date) if row.opening_date else None,
+                        "opening_source": row.opening_source, "opening_amount": euro(row.opening_amount),
+                        "opening_superseded": row.manual_opening is not None and row.opening_source != "manuell",
+                        "opening_form": review_data["opening_forms"].get((row.bank.casefold(), row.scope_id, row.pot)),
                         "paid": euro(row.foreign_tax_paid), "creditable": euro(row.foreign_tax_creditable),
                         "credited": euro(row.foreign_tax_credited),
                         "bank_balance": {"text": row.bank_balance.text, "currency": "EUR"} if row.bank_balance else None,
@@ -6130,6 +6156,7 @@ def create_app(
                 "entry_price_difference": _rounded_rational_view(getattr(item, "entry_price_difference", None),
                                                                  getattr(item, "entry_price_currency", None), signed=True),
                 **_api_price_view(item),
+                "valuation": _valuation_view(item),
             })
         deviations = []
         for item in getattr(holdings, "report_history", ()):
@@ -7644,6 +7671,42 @@ def create_app(
         return redirect(url_for("tax_page", year=parse_tax_year(request.form.get("year"), date.today()),
                                 saved="loss-pots", institution=saved_setting.institution), code=303)
 
+    @app.post("/tax/loss-pot-opening")
+    def save_loss_pot_opening():
+        modern = request.form.get("origin") == "neu"
+        try:
+            year = int(request.form.get("year", ""))
+            if not 1900 <= year <= 2100:
+                raise ValueError("Steuerjahr ungültig")
+        except ValueError:
+            abort(400, description="Steuerjahr ungültig")
+        target = (url_for("neu_analysis_page", tab="steuern", date=f"31.12.{year}", expanded="an-tax-pots-section",
+                          subject=request.form.get("subject") or None) if modern else url_for("tax_page", year=year))
+        try:
+            expected_data_revision = int(request.form.get("data_revision", ""))
+            if current_data_revision(-1) != expected_data_revision:
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Belege oder Buchungen wurden geändert; bitte neu laden")
+            accounts = all_accounts()
+            subjects = tuple(all_pages(workflow.list_tax_subjects))
+            institutions = {account.institution.strip() for account in accounts if account.institution and account.institution.strip()}
+            settings = tuple(workflow.get_tax_institution_setting(institution) for institution in institutions)
+            data = loss_offset_view(year, accounts, subjects, settings)
+            key = (request.form.get("bank", "").casefold(), request.form.get("scope_id", ""), request.form.get("pot", ""))
+            form = data["opening_forms"].get(key) if data else None
+            if form is None or form["date"] != request.form.get("opening_date") or form["document_id"] != request.form.get("document_id"):
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Erster Beleg oder belegter Anfangsstand wurde geändert; bitte neu laden")
+            amount = request.form.get("amount", "").strip().replace(" ", "").replace("\xa0", "")
+            if "," in amount:
+                amount = amount.replace(".", "").replace(",", ".")
+            workflow.save_loss_pot_opening(LossPotOpeningInput(
+                key[0], key[1], key[2], year, date.fromisoformat(form["date"]), ExactValue(canonical_decimal(amount)),
+                form["document_id"], int(request.form.get("expected_revision", "")), expected_data_revision))
+        except (ValueError, ApplicationError) as failure:
+            message = failure.message if isinstance(failure, ApplicationError) else str(failure)
+            return redirect(f"{target}&{urlencode({'manual_error': message})}" + ("" if modern else "#loss-offsets"), code=303)
+        return redirect(f"{target}&{urlencode({'manual_ok': 'Anfangsstand gespeichert.'})}" +
+                        ("" if modern else "#loss-offsets"), code=303)
+
     @app.get("/tax/<tax_subject_id>")
     def tax_subject_page(tax_subject_id: str):
         return render_tax_subject(tax_subject_id)
@@ -7679,9 +7742,11 @@ def create_app(
                 first_year = first_reference_year(year) if first_reference_year is not None else year
                 instruments = tuple(all_pages(workflow.list_instruments))
                 settings = {item.institution.casefold(): item.track_loss_pots for item in institution_settings}
+                opening_lister = getattr(workflow, "list_loss_pot_openings", None)
+                manual_openings = opening_lister(year) if opening_lister is not None else ()
                 review = review_loss_pot_history(year, first_year, tuple(accounts), instruments, tax_subjects,
                                                  sales.items, records, date.today(), lister, load_activity or (lambda year: ()),
-                                                 institution_settings=settings)
+                                                 institution_settings=settings, manual_openings=manual_openings)
                 annual_lister = getattr(workflow, "list_annual_tax_statements", None)
                 if annual_lister is not None:
                     annual_records = []
@@ -7691,8 +7756,10 @@ def create_app(
                     else:
                         annual_records.extend(annual_lister(year))
                     annual_records = tuple({record.record_id: record for record in annual_records}.values())
+                    transaction_overviews = tuple(workflow.get_tax_year_overview(year, subject.tax_subject_id)
+                                                  for subject in tax_subjects) if hasattr(workflow, "get_tax_year_overview") else ()
                     review += review_foreign_tax_pots(year, tuple(accounts), tax_subjects, annual_records, records,
-                                                      institution_settings=settings)
+                                                      institution_settings=settings, transaction_overviews=transaction_overviews)
             except ApplicationError as error:
                 review_error = error.message
 
@@ -7729,7 +7796,23 @@ def create_app(
                                "latest": tuple({"label": label, "value": f"{latest[key][0].text} EUR", "as_of": latest[key][1].isoformat()}
                                                for key, label in LOSS_OFFSET_POTS if key in latest),
                                "rows": tuple(rows), "runs": sum(1 for entry in entries if entry.source != "TAX_NOTICE_STATE")})
-        return {"banks": tuple(view_banks), "count": len(records), "review": review, "review_error": review_error}
+        data_revision = current_data_revision(-1)
+        opening_forms = {}
+        if hasattr(workflow, "save_loss_pot_opening"):
+            for row in review:
+                if (row.pot not in {"STOCK_LOSSES", "OTHER_LOSSES"} or row.opening_candidate_date is None
+                        or row.opening_candidate_document_id is None or row.opening_source not in {"", "manuell"}):
+                    continue
+                manual = row.manual_opening
+                opening_forms[(row.bank.casefold(), row.scope_id, row.pot)] = {
+                    "bank": row.bank, "scope_id": row.scope_id, "pot": row.pot,
+                    "date": row.opening_candidate_date.isoformat(), "date_text": neu_view.german_date(row.opening_candidate_date),
+                    "document_id": row.opening_candidate_document_id, "revision": manual.revision if manual else 0,
+                    "amount": manual.amount.text.replace(".", ",") if manual and manual.day == row.opening_candidate_date else "",
+                    "data_revision": data_revision,
+                }
+        return {"banks": tuple(view_banks), "count": len(records), "review": review, "review_error": review_error,
+                "opening_forms": opening_forms}
 
     def advance_tax_view(year: int) -> dict | None:
         """V10-221: Rückrechnung (Zufluss im Jahr) und Prognose (laufendes Jahr) nur aus dem Kern; reine Formatierung."""

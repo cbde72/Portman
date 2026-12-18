@@ -23,7 +23,7 @@ from portman_v10.application.contracts import (
     ReprocessingDocument, ReprocessingDocumentOptions, ReprocessingDocumentPage,
 )
 from portman_v10.infrastructure.cash_movement_types import fill_cash_movement_types
-from portman_v10.infrastructure.statement_crypto import book_statement_crypto_purchases
+from portman_v10.infrastructure.statement_crypto import book_statement_purchases
 from portman_v10.infrastructure.document_storage import DocumentStorage
 from portman_v10.infrastructure.parser_adapter import PortmanParserAdapter
 from portman_v10.infrastructure.openfigi import FigiLookup
@@ -1020,6 +1020,12 @@ class ImportWorkflow(OnlineServiceMixin):
     def get_tax_subject(self, tax_subject_id: str):
         return self.store.get_tax_subject(tax_subject_id)
 
+    def list_loss_pot_openings(self, through_year):
+        return self.store.list_loss_pot_openings(through_year)
+
+    def save_loss_pot_opening(self, value):
+        return self.store.save_loss_pot_opening(value)
+
     def list_tax_subjects(self, cursor=None, limit=100):
         return self.store.list_tax_subjects(cursor, limit)
 
@@ -1708,12 +1714,14 @@ class ImportWorkflow(OnlineServiceMixin):
                         unknown_purchases_before = self.store._unknown_purchase_keys(connection)
                         filled = fill_cash_movement_types(connection, import_id, tuple(items), "reparse")
                         # Parserauftrag 4.71: Krypto-Kauf laut Baader-Auszug nachtragen (nur offene Geldbuchungen).
-                        crypto_counts, crypto_touched = book_statement_crypto_purchases(
-                            connection, import_id, tuple(items), datetime.now().astimezone().isoformat())
-                        if crypto_touched:
+                        now = datetime.now().astimezone().isoformat()
+                        crypto_counts, crypto_touched = book_statement_purchases(connection, import_id, tuple(items), now)
+                        security_counts, security_touched = book_statement_purchases(
+                            connection, import_id, tuple(items), now, securities=True)
+                        if security_touched or crypto_touched:
                             revision = self.store._bump_metadata_revision(connection)
-                            self.store._refresh_balance_index_assets(connection, crypto_touched, revision)
-                        filled = {**filled, **crypto_counts}
+                            self.store._refresh_balance_index_assets(connection, security_touched | crypto_touched, revision)
+                        filled = {**filled, **crypto_counts, **security_counts}
                         # FNZ-VL-Kauf und Wiederanlage (7. Dezember 2026): fehlende Tranchen nachtragen.
                         filled = {**filled, **self.store.backfill_printed_settlement_lots(connection, document_id, tuple(items))}
                         # Prüfbefund B1: neu erkannter Kauf ohne Stückzahl macht die Depotreihe unvollständig.

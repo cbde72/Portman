@@ -1749,6 +1749,22 @@ class Overview:
 
 
 @dataclass(frozen=True, slots=True)
+class DepotValuation:
+    """Bewertung der Stückzahl am gewählten Stichtag mit dem letzten bekannten Einheitskurs."""
+
+    price: RationalAmount | None = None
+    price_currency: str | None = None
+    price_date: date | None = None
+    source: Literal["report", "trade", "api"] | None = None
+    unit_value: RationalAmount | None = None  # Bewertungskurs in der Bewertungswährung (ggf. umgerechnet)
+    currency: str | None = None
+    market_value: RationalAmount | None = None
+    purchase_value: RationalAmount | None = None
+    gain_loss: RationalAmount | None = None
+    return_ratio: RationalAmount | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class DepotHolding:
     account_id: str
     instrument_id: str
@@ -1837,6 +1853,7 @@ class DepotHolding:
     # Wertentwicklung der Position (10. Dezember 2026: im Kern statt in der Oberfläche): G/V ÷ Kaufwert laut Report,
     # nur bei einer Währung; None = unbekannt. Gefüllt von der Anwendungsschnittstelle (get_depot_holdings).
     report_return_ratio: RationalAmount | None = None
+    valuation: DepotValuation | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1883,6 +1900,9 @@ class CombinedDepotHolding:
     price_date: date | None = None
     price_account_id: str | None = None
     return_ratio: RationalAmount | None = None  # G/V ÷ Kaufwert laut Report über die Teilpositionen, eine Währung
+    fifo_cost_basis: RationalAmount | None = None
+    fifo_cost_currency: str | None = None
+    valuation: DepotValuation | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2446,6 +2466,40 @@ class TaxInstitutionSettingInput:
         _required(self.institution, "institution")
         if self.expected_revision < 0:
             raise ValueError("erwartete Revision darf nicht negativ sein")
+
+
+@dataclass(frozen=True, slots=True)
+class LossPotOpening:
+    bank: str
+    scope_id: str
+    pot: Literal["STOCK_LOSSES", "OTHER_LOSSES"]
+    tax_year: int
+    day: date
+    amount: ExactValue
+    document_id: str | None
+    revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class LossPotOpeningInput:
+    bank: str
+    scope_id: str
+    pot: Literal["STOCK_LOSSES", "OTHER_LOSSES"]
+    tax_year: int
+    day: date
+    amount: ExactValue
+    document_id: str
+    expected_revision: int
+    expected_data_revision: int
+
+    def __post_init__(self):
+        _required(self.bank, "bank")
+        _required(self.scope_id, "scope_id")
+        _required(self.document_id, "document_id")
+        if self.pot not in {"STOCK_LOSSES", "OTHER_LOSSES"} or not 1900 <= self.tax_year <= 2100 or self.day.year != self.tax_year:
+            raise ValueError("Verlusttopf oder Anfangsdatum ungültig")
+        if compare_decimal_text(self.amount.text, "0") < 0 or self.expected_revision < 0 or self.expected_data_revision < 0:
+            raise ValueError("Anfangsstand und Revision müssen nichtnegativ sein")
 
 
 @dataclass(frozen=True, slots=True)
@@ -3818,6 +3872,8 @@ class ApplicationService(OnlineBankingService, Protocol):
     def list_tax_subjects(self, cursor: str | None = None, limit: int = 100) -> TaxSubjectPage: ...
     def get_tax_institution_setting(self, institution: str) -> TaxInstitutionSetting: ...
     def save_tax_institution_setting(self, value: TaxInstitutionSettingInput) -> TaxInstitutionSetting: ...
+    def list_loss_pot_openings(self, through_year: int) -> tuple[LossPotOpening, ...]: ...
+    def save_loss_pot_opening(self, value: LossPotOpeningInput) -> LossPotOpening: ...
     def save_tax_consumption(self, value: TaxConsumptionInput) -> None: ...
     def get_tax_summary(self, tax_subject_id: str, tax_year: int, as_of: date | None = None) -> TaxSummary: ...
     def get_tax_year_overview(self, tax_year: int, tax_subject_id: str | None = None, limit: int = 500) -> TaxYearOverview: ...

@@ -1,0 +1,25 @@
+{% macro opening_form(form, year, csrf_token, origin, subject="") %}
+{% if form %}
+<details class="loss-opening-form">
+  <summary>Anfangsstand {{ "bearbeiten" if form.revision else "setzen" }}</summary>
+  <form method="post" action="{{ url_for('save_loss_pot_opening') }}" class="inline-form">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="bank" value="{{ form.bank }}">
+    <input type="hidden" name="scope_id" value="{{ form.scope_id }}">
+    <input type="hidden" name="pot" value="{{ form.pot }}">
+    <input type="hidden" name="year" value="{{ year }}">
+    <input type="hidden" name="opening_date" value="{{ form.date }}">
+    <input type="hidden" name="document_id" value="{{ form.document_id }}">
+    <input type="hidden" name="expected_revision" value="{{ form.revision }}">
+    <input type="hidden" name="data_revision" value="{{ form.data_revision }}">
+    <input type="hidden" name="origin" value="{{ origin }}">
+    <input type="hidden" name="subject" value="{{ subject or '' }}">
+    <label>Stand vor dem <a href="{{ url_for('open_document', document_id=form.document_id) }}">{{ form.date_text }}</a>
+      <input name="amount" inputmode="decimal" value="{{ form.amount }}" placeholder="0,00" required aria-label="Anfangsstand in EUR"> EUR
+    </label>
+    <button type="submit" class="button secondary">Speichern</button>
+    <small>Wird durch einen belegten Anfangsstand automatisch ersetzt.</small>
+  </form>
+</details>
+{% endif %}
+{% endmacro %}

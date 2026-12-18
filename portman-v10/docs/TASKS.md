@@ -12,6 +12,10 @@ Nutzerauftrag: Steuerbestände bank-/kundenbezogen führen und vorhandene Belege
 - [~] V10-233 `[Kern+Web]` **Depot- und Steuerbestände nach Wiederverarbeitung kontrolliert neu aufbauen.** An V10-78/87 und vorhandenen Bestandsindex anschließen; V10-231/232 nutzen. Bestätigter Finanzreport bleibt führender belegter Depotbestand am Stichtag; die erfassten Stückbewegungen sind Kontrolle und Fortschreibung zwischen Reports. Bei geändertem Parser nur betroffene Reports und Belege neu auswerten, bei reiner Rechen-/Indexänderung vorhandene persistierte Daten neu berechnen (kein PDF-Reimport). Reportstände, berechnete Stände, erwartete Menge beim Folgereport und Abweichung je Depot/Wertpapier getrennt ausweisen; geltende Tagesend-Report-/CSV-Regel erhalten. Fehlende Stückbewegungen kennzeichnen, keine erfundenen Ausgleichsbuchungen. Steuerstände nach V10-231 sowie Bestandsindex revisionsgleich neu ableiten; keine künstlichen Geld-/Steuerbewegungen. **Fertigkriterien:** Tests Finanzreport → Käufe/Verkäufe/Überträge → Folgereport einschließlich Stichtag, fehlender Mengen, Korrektur, Mehrfachreport und Rücknahme; Salden, Lots, Steuerstände und Index vor/nach unverändert oder ausschließlich gemäß bestätigter Differenz; kein vollständiger Massenupload. Probe auf gesicherter Profilkopie nach V10-232; Ergebnis mit Zahl der geprüften/geänderten/konfliktbehafteten Belege und Abweichungen vor/nach dokumentieren. Unabhängige Prüfung der Buchungs-/Indexlogik, anschließend Nutzerprüfung und ausdrückliche Freigabe vor Änderungen am echten Profil.
   - **Umgesetzt:** Neue `/neu/abgleich`-Seite zeigt je Depot, Wertpapier und Report den belegten Bestand, Vorreport, enthaltene Stückbewegungen, erwarteten Bestand und Differenz; unbekannte Mengen/fehlender Anker bleiben „Offen“ und erzeugen keine Korrekturbuchung. Der CSRF-geschützte Neuaufbau rekonstruiert Index und Reportabgleich atomar aus persistierten Daten und verlangt die geladene Datenrevision; Quellbuchungen, Lots, Steuerreferenzstände und Fachrevision bleiben unverändert. Gezielte Tests für Mehrfachpositionen, Reporttag-Regel, Abweichung, beschädigte Indexwerte, stale revision, Rücknahme/fehlende Stückzahlen und neue Webansicht ergänzt bzw. geprüft. **Offen:** Profilkopie-Probe nach Abschluss V10-232, unabhängige Prüfung der Buchungs-/Indexlogik und Nutzerprüfung. Steuerstände sind belegte Referenzdaten und werden beim reinen Indexneuaufbau bewusst nicht umgeschrieben.
 
+  - **Erstreport (17.12.2026):** Im Bestandsabgleich werden belegte Bewegungen bis einschließlich Stichtag aufgelistet. Eine exakte, vollständige Stücksumme ergibt „Abgeglichen“. Bei ungeklärten Mengen oder widersprüchlichen Reports bleibt die Position „Offen“. Die Ansicht benötigt keinen Bestandsneuaufbau. Regressionen prüfen Stichtag, nachträgliche Depotbuchung, Mengendifferenz, Reportkonflikt und Kauf ohne Stückzahl. Profilkopie geprüft: 17 Baader-Erstpositionen mit 30 Stückbuchungen abgeglichen. Nutzerprüfung nach Tray-Neustart offen.
+
+  - **Stichtagsbewertung (18.12.2026):** Kurswert = aktuelle Stückzahl × letzter belegter Kurs bis zum Stichtag (Report, Abrechnung, gespeicherter API-Kurs). Historische Reportwerte bleiben im Kern als Beleg erhalten. Depotübergreifende Bewertung, Summen und Wertentwicklung verwenden dieselbe Stichtagsbewertung. Profilkopie zum 04.09.2025: alle 15 Positionen mit Kurs bewertet. 100 gezielte Regressionstests bestanden. Nutzerprüfung nach Neustart offen.
+
 **Umsetzungsreihenfolge:** 231 (vorhandene Steuerbezüge prüfen und erweitern), 232 (sichere Wiederverarbeitung), 233 (Bestandsabgleich und Profilprobe). Keine produktive Massenwiederverarbeitung vor bestandenen relevanten Prüfungen, Sicherung und Nutzerfreigabe. V09 unverändert; Parseränderungen nur als gesonderter Auftrag. Reine Darstellungsänderungen erfordern keine Wiederverarbeitung.
 
 ## Web-UI getrennt: Wechselknopf und zwei Tray-Einträge (14.12.2026)
@@ -1789,6 +1793,54 @@ Lesende Prüfung aller 3.375 PDFs unter `history-sorted/Bankdokumente` (Baader 5
   - **Umgesetzt:** `SQLiteStore._bookings_match_first_report` im Indexaufbau (`_refresh_balance_index_assets`) und im Prüfindex (`_expected_balance_index`): Ergeben die Stückbuchungen bis zum ersten Report vom Nullbestand aus genau dessen Stückzahl (ohne CSV-Export, ohne Eröffnung/Rücksetzung oder Kauf ohne Stückzahl bis dahin, nach dem Stichtag gebuchte Stücke wie 4.81 abgezogen), gilt der Bestand ab der ersten Buchung als bekannt („aus Buchungen“). Stimmt die Summe nicht – etwa weil ein früherer Kauf fehlt –, bleibt er bis zum Report unbekannt. Gilt für alle Depots, nicht nur Baader.
   - **Automatische Prüfung:** `tests/test_sqlite_store.py` (angepasst: passender Report → bekannt mit Kaufkurs; neu: Report mit mehr Stück → unbekannt). Probelauf an einer Kopie von V10.1 nach Bestandsneuaufbau: BYD am 17.09.2023 mit 7 Stück und Kaufkurs; Apple bleibt unbekannt, weil die Abrechnung des Kaufs vom 07.09.2023 (0,608 Stück) in keinem Profil vorliegt.
   - **Offen:** unabhängige Prüfung (Bestandsindex). Nutzerprüfung: nach Neustart „Bestandsneuaufbau“ ausführen und `/depot-bestand?date=2023-09-17` ansehen.
+
+### Baader-Käufe aus dem Perioden-Kontoauszug
+
+Portman übernimmt eine eindeutig gedruckte positive Kaufstückzahl bei belegter ISIN und eindeutigem Depot. Die Wertpapierabrechnung ergänzt Kurs und Kosten an derselben Buchung. Bei einem Widerspruch bleibt die Zuordnung offen. Die Nachauswertung kann ältere reine Geldbuchungen ergänzen.
+
+Automatisch geprüft mit synthetischen Fällen für beide Importreihenfolgen, Rücknahme, abweichende Mengen und die Nachauswertung. Die Parserausgabe wurde zusätzlich am Originalauszug lesend geprüft. Eine Nutzerprüfung steht aus.
+
+### Baader-Dividenden mit eindeutig belegter Quellensteuer von 0,00 EUR
+
+Der Parser (Baader-Plugin 2.7) ergänzt die anrechenbare ausländische Quellensteuer als Nullbetrag, wenn die Brutto- und Nettogutschrift mit den ausgewiesenen inländischen Steuerbeträgen exakt aufgehen, die steuerlichen Berechnungsgrundlagen vollständig passen und keine Quellensteuer- oder Anrechnungszeile vorliegt. Die Belegstellen werden dem Steuerdetail zugeordnet. Bei nicht eindeutiger Abrechnung bleibt die Angabe unbekannt.
+
+Automatische Prüfung: 73 Baader-Parsertests einschließlich positiver und negativer Fälle. NVIDIA-Dividendenabrechnung vom 28.12.2023 in einer Profilkopie nachausgewertet und anschließend im aktiven Profil aus dem gespeicherten Beleg ergänzt. Die Steuerübersicht 2023 auf Port 8765 zeigt die beiden Belege als „vollständig“. Nutzerprüfung steht aus.
+
+### Baader-Quellensteuer 2024–2026 und Bruttoertrag bei Verkäufen
+
+Baader-Plugin 2.8 ergänzt den belegten Nullbetrag auch bei vollständig abgestimmten Verkaufsabrechnungen ohne Quellensteuerbezug sowie vollständiger Einlagenrückgewähr. Eine gezielte Nachauswertung aktualisiert nur das ausgewählte Steuerdetail. In der Steuerübersicht werden leere Bruttoertrags-Platzhalter von Käufen und Verkäufen nicht als fehlender Ertrag gewertet; belegte Steuerbeträge und Bruttoerträge bleiben erhalten.
+
+Im aktiven Profil 20 eindeutig belegte Quellensteuer-Nullbeträge ergänzt und zwei bisher fehlende Apple-Stornoabrechnungen aus dem vorhandenen Belegordner mit den gebuchten Gutschriften und Gegenbuchungen verknüpft. Vorher/nachher geprüft: Stück- und Geldpositionen sowie Erwerbslots sind identisch; nur die 20 Steuerkomponenten wurden ergänzt. Port 8765 zeigt die drei geprüften Steuerjahre jeweils vollständig. Der D-Wave-Verkauf zeigt die belegten Steuern und Ertrag brutto „–“. 75 Baader-Parsertests und 58 gezielte Steuer-/Storno-/Nachauswertungstests bestanden. Nutzerprüfung offen.
+
+### Erster Baader-Perioden-Kontoauszug mit undatiertem Anfangssaldo
+
+Der Parser übernimmt den ausdrücklich gedruckten Nullsaldo aus dem Tabellenkopf. Er leitet den Stichtag als Vortag der ersten Buchung ab und kennzeichnet ihn als abgeleitet. Ein undatierter Anfangssaldo ungleich null bleibt ein Fehler.
+
+Automatisch geprüft mit 66 Baader-Parsertests. Die beiden Originalauszüge wurden in einer Profilkopie gegen die gedruckten Endsalden geprüft und danach regulär übernommen. Die vier Belegverknüpfungen sind im aktiven Profil bestätigt. Nutzerprüfung steht aus.
+
+### Realisierte Ergebnisse bei bereits zugeordneten Verkäufen
+
+Die FIFO-Auswertung berechnet Verkäufe chronologisch. Sie zieht bereits gespeicherte Stückzuordnungen dieser Verkäufe deshalb nicht ein zweites Mal ab. Ein eindeutiger Belegwert von null für tatsächlich einbehaltene Steuern gilt als bestätigter Nullabzug.
+
+Neun gezielte Tests zur FIFO- und Webauswertung bestanden. Die korrigierten Anschaffungstranchen wurden zusätzlich in der Profilkopie und im aktiven Profil gegen die Verkaufsabrechnung geprüft. Die Webansicht zeigt das belegte Ergebnis. Eine Nutzerprüfung steht aus.
+
+### Verkauf mit belegtem Nullerlös ohne Geldbewegung
+
+Ein eindeutig belegter Abrechnungsbetrag von null liefert die Erlöswährung und den Nullerlös in der Verkaufsübersicht. Eine separate Geldbuchung ist dafür nicht erforderlich. Fehlt der Abrechnungsbetrag, bleibt der Erlös unbekannt.
+
+Zehn gezielte Tests zur FIFO- und Webauswertung bestanden. Die korrigierten Verkäufe wurden gegen die Originalabrechnungen und auf einer Profilkopie geprüft. Im aktiven Profil sind die belegten Stücke und Kaufposten zugeordnet. Die laufende Oberfläche übernimmt die Änderung zum Nullerlös beim Neustart. Nutzerprüfung steht aus.
+
+### Kaufwert zum angezeigten Depotbestand
+
+Die Kaufwertspalte der neuen Bestandsübersicht und der CSV-Export verwenden den FIFO-Einstand der angezeigten Stückzahl. Über mehrere Depots wird der Wert nur bei vollständiger Deckung in derselben Währung summiert. Ein fehlender Einstand bleibt offen. Kurswert und Wertentwicklung behalten ihren Bewertungsstichtag. Neue Tranchen aus Kapitalmaßnahmen stehen erst ab ihrem Buchungstag für den FIFO-Einstand zur Verfügung.
+
+Geprüft mit Web- und FIFO-Regressionen sowie mit den Baader-Stichtagen in einer Profilkopie. Nutzerprüfung steht aus.
+
+### Anfangsstand der Verlusttöpfe und ergänzende Quellensteuerprüfung (18.12.2026)
+
+In beiden Steueransichten kann ein fehlender Anfangsstand für Aktien- oder allgemeinen Verlusttopf je Bank, Steuerbezug und Jahr als Wert vor dem ersten erfassten relevanten Beleg gesetzt und bearbeitet werden (Migration 0075). Eindeutige Bankanfangsstände oder belegte Überträge haben automatisch Vorrang; der manuelle Wert bleibt als protokollierte Ersatzangabe gespeichert. Das Formular und ein manueller allgemeiner Anfangsstand wurden in der Profilkopie und auf Port 8765 überprüft.
+
+Die Freistellungsprüfung erkennt einen belegten Soli-Nullbetrag bei Kleinstdividenden; NVIDIA im April 2025 zeigt 0,00 EUR. Der Quellensteuertopf kann aus vollständigen Einzelbelegen und dem Bank-Anrechnungsstand berechnet werden, auch wenn eine Jahresbescheinigung nur den bereits angerechneten Betrag enthält. Inzwischen ist das belegte BYD-Storno vom 15.09.2025 verknüpft; die Jahresübersicht 2025 ist vollständig. Ein berechneter Topf wird als solcher gekennzeichnet.
 
 ### Quellensteuertopf im Abgleich mit der Bank (18. Dezember 2026)
 

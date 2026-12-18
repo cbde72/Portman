@@ -61,6 +61,13 @@ class ReparseUnknownTaxDetailTest(unittest.TestCase):
             replace(component, amount=None) if component.kind == "exemption_order_used" else component
             for component in item.components)) for item in preview.items)
 
+        selected = self.store.enrich_document_from_reparse(job.import_id, uploaded.document.document_id, items,
+                                                           tax_detail_kinds=("creditable_foreign_tax",))
+        self.assertNotIn("unbekannte Steuerdetails angelegt", selected)
+        with self.store.transaction() as connection:
+            self.assertIsNone(connection.execute(
+                "SELECT 1 FROM event_components WHERE component_subtype='exemption_order_used'").fetchone())
+
         counts = self.store.enrich_document_from_reparse(job.import_id, uploaded.document.document_id, items)
         self.assertEqual(counts.get("unbekannte Steuerdetails angelegt"), 1, counts)
         self.assertNotEqual(self.store.get_tax_summary(self.subject.tax_subject_id, 2026).completeness, "complete")
