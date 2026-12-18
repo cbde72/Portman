@@ -358,6 +358,39 @@ class TaxStoreTests(unittest.TestCase):
         self.assertIn("(Differenz -20)", checks[0].message)
         self.assertEqual(checks[0].document_ids, ("tax-doc-3", "tax-doc-4"))
 
+    def test_foreign_tax_pot_chain_is_checked_like_bank_year_states(self):
+        """Banken ohne kumulierte Jahresstände (Baader): Kette des Quellensteuertopfs vor/nach je Mitteilung. Beginn bei null,
+        gleicher Tag in ungünstiger Reihenfolge ohne Fehlalarm, fehlende Mitteilung als Lücke mit beiden Belegen."""
+        import json
+
+        subject = self._subject()
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO imports(import_id,started_at,status,preview_revision) VALUES('pot-import','2026-01-01','committed',1)")
+
+        def pot(record, document, as_of, before, after):
+            with self.store.transaction() as connection:
+                connection.execute(
+                    "INSERT INTO loss_offset_statements(record_id,import_id,document_id,statement_id,bank,source,tax_year,as_of,"
+                    "depot_account_id,currency,pots_json,taxes_json,evidence_ids_json,created_at) VALUES(?,'pot-import',?,?,'bank-a',"
+                    "'TAX_NOTICE_STATE',2026,?,'depot-a','EUR',?,'[]','[]',?)",
+                    (record, document, record, as_of, json.dumps([{"pot": "CREDITED_FOREIGN_TAX", "before": before, "after": after}]),
+                     f"2026-11-13T00:00:0{record[-1]}"))
+
+        pot("p1", "tax-doc-1", "2026-02-09", "0.00", "0.87")
+        pot("p3", "tax-doc-3", "2026-03-15", "1.20", "1.50")
+        pot("p2", "tax-doc-2", "2026-03-15", "0.87", "1.20")
+        overview = self.store.get_tax_year_overview(2026, subject.tax_subject_id)
+        self.assertEqual((overview.checks, overview.checked_states), ((), 3))
+
+        pot("p4", "tax-doc-4", "2026-06-15", "1.90", "2.10")
+        checks = self.store.get_tax_year_overview(2026, subject.tax_subject_id).checks
+        self.assertEqual([check.kind for check in checks], ["gap"])
+        self.assertIn("Quellensteuertopf zwischen den Mitteilungen vom 2026-03-15 und 2026-06-15", checks[0].message)
+        self.assertIn("(Differenz 0.4)", checks[0].message)
+        self.assertEqual(checks[0].document_ids, ("tax-doc-3", "tax-doc-4"))
+        other = self.store.save_tax_subject(TaxSubjectInput("bank-b:owner-b", "Person B", ("giro-b",), None))
+        self.assertEqual(self.store.get_tax_year_overview(2026, other.tax_subject_id).checked_states, 0, "nur Mitteilungen des Steuerbezugs")
+
     def test_state_gap_explained_by_interest_closing_without_notice(self):
         """V10-148: Zinsabschluss steht nur im Finanzreport. Entspricht seine Kapitalertragsteuer genau der Veränderung zwischen zwei
         Mitteilungen, ist die Lücke erklärt (Hinweis „Erklärt“, keine Abweichung); ein anderer Steuerbetrag bleibt eine Lücke."""

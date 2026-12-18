@@ -5354,6 +5354,12 @@ def create_app(
                             "calculated": euro(point.calculated), "difference": euro(point.difference, signed=True),
                             "status": point.evidence_status or point.reason,
                             "document": url_for("open_document", document_id=point.document_id) if point.document_id else None,
+                            # V10-339 auch in /neu: belegter späterer Ausgleich erklärt die Stichtagsdifferenz.
+                            "timing": {
+                                "label": "Steuerausgleich" if point.timing_adjustment.source == "TAX_ADJUSTMENT" else "Verlustverrechnung",
+                                "date": neu_view.german_date(point.timing_adjustment.day),
+                                "document": url_for("open_document", document_id=point.timing_adjustment.document_id),
+                            } if point.timing_adjustment else None,
                         } for point in row.comparisons),
                     } for row in reviews),
                 }

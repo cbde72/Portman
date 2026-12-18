@@ -404,8 +404,8 @@
               <td>{% if row.difference %}{{ row.difference.text }}&nbsp;{{ row.difference.currency }}{% elif row.reason %}{{ row.reason }}{% else %}–{% endif %}</td>
             </tr>
             {% if row.reason and row.difference %}<tr><td colspan="6"><span class="sub">{{ row.reason }}</span></td></tr>{% endif %}
-            {% if row.comparisons|length > 1 %}<tr><td colspan="6"><details><summary>Belegte Bankstände und Abgleichsverlauf</summary><table class="fee-table"><thead><tr><th>Stichtag</th><th class="num">Bank vorher → nachher</th><th class="num">Portman</th><th class="num">Abweichung</th><th>Status / Beleg</th></tr></thead><tbody>
-              {% for point in row.comparisons %}<tr><td>{{ point.date }}</td><td class="num">{% if point.before %}{{ point.before }} → {% endif %}{{ point.amount }} EUR</td><td class="num">{% if point.calculated %}{{ point.calculated.text }}&nbsp;{{ point.calculated.currency }}{% else %}–{% endif %}</td><td class="num">{% if point.difference %}{{ point.difference.text }}&nbsp;{{ point.difference.currency }}{% else %}–{% endif %}</td><td>{{ point.status }}{% if point.document %} · <a href="{{ point.document }}">Beleg</a>{% endif %}</td></tr>{% endfor %}
+            {% if row.comparisons|length > 1 %}<tr><td colspan="6"><details><summary>Belegte Bankstände und Abgleichsverlauf{% set timing_count = row.comparisons|selectattr("timing")|list|length %}{% if timing_count %} · {{ timing_count }} {{ "Zeitversatz" if timing_count == 1 else "Zeitversätze" }}{% endif %}</summary><table class="fee-table"><thead><tr><th>Stichtag</th><th class="num">Bank vorher → nachher</th><th class="num">Portman</th><th class="num">Abweichung</th><th>Status / Beleg</th></tr></thead><tbody>
+              {% for point in row.comparisons %}<tr><td>{{ point.date }}</td><td class="num">{% if point.before %}{{ point.before }} → {% endif %}{{ point.amount }} EUR</td><td class="num">{% if point.calculated %}{{ point.calculated.text }}&nbsp;{{ point.calculated.currency }}{% else %}–{% endif %}</td><td class="num">{% if point.timing %}<strong>Zeitversatz</strong> ({{ point.difference.text }}&nbsp;{{ point.difference.currency }}){% elif point.difference %}{{ point.difference.text }}&nbsp;{{ point.difference.currency }}{% else %}–{% endif %}</td><td>{% if point.timing %}ausgeglichen durch <a href="{{ point.timing.document }}">{{ point.timing.label }} vom {{ point.timing.date }}</a>{% else %}{{ point.status }}{% endif %}{% if point.document %} · <a href="{{ point.document }}">Beleg</a>{% endif %}</td></tr>{% endfor %}
             </tbody></table></details></td></tr>{% endif %}
           {% endfor %}</tbody>
         </table>
@@ -523,16 +523,16 @@
     <section class="weight-section" aria-labelledby="an-tax-checks-title">
       <h3 id="an-tax-checks-title">Abgleich mit der Bank</h3>
       {% if tax.checks %}
-      <p class="section-sub">{{ tax.checked_states }} Jahresstände laut Bank geprüft · {{ tax.deviations }} {{ "Hinweis" if tax.deviations == 1 else "Hinweise" }} offen</p>
+      <p class="section-sub">{{ tax.checked_states }} Stände laut Bank geprüft (Jahresstände und Quellensteuertopf) · {{ tax.deviations }} {{ "Hinweis" if tax.deviations == 1 else "Hinweise" }} offen</p>
       <ul class="card tax-checks" id="an-tax-checks">
         {% for check in tax.checks %}
         <li class="{{ 'is-explained' if check.explained else 'is-open' }}"><span class="chip{% if not check.explained %} chip-warn{% endif %}">{{ check.kind }}</span>{% if check.as_of %} {{ check.as_of }}:{% endif %} {{ check.message }}{% for url in check.documents %} <a href="{{ url }}">Beleg</a>{% endfor %}{% if check.event_url %} <a href="{{ check.event_url }}">Buchung</a>{% endif %}</li>
         {% endfor %}
       </ul>
       {% elif tax.checked_states %}
-      <p class="section-sub" id="an-tax-checks">{{ tax.checked_states }} Jahresstände laut Bank geprüft, keine Abweichung.</p>
+      <p class="section-sub" id="an-tax-checks">{{ tax.checked_states }} Stände laut Bank geprüft (Jahresstände und Quellensteuertopf), keine Abweichung.</p>
       {% else %}
-      <p class="section-sub" id="an-tax-checks">Keine Jahresstände der Bank im Steuerjahr belegt.</p>
+      <p class="section-sub" id="an-tax-checks">Keine Jahresstände oder Quellensteuertopf-Stände der Bank im Steuerjahr belegt.</p>
       {% endif %}
     </section>
     {% if tax.bank_sums %}

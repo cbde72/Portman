@@ -6260,6 +6260,9 @@ class SQLiteStore:
                     "WHERE s.tax_year=?" + state_clause + " ORDER BY s.as_of,s.created_at,s.state_id", state_params):
                 latest_states[row["tax_account_id"]] = row
             checks, checked = self._tax_state_checks(connection, tax_year, account_ids)
+            pot_checks, pot_checked = self._foreign_tax_pot_checks(connection, tax_year, account_ids)
+            checks += pot_checks
+            checked += pot_checked
             checks += self._tax_booking_checks(connection, notices)
             if tax_subject_id is not None:
                 checks += self._zero_order_checks(connection, tax_subject_id, tax_year, notices, advance)
@@ -6495,6 +6498,51 @@ class SQLiteStore:
                 remaining.remove(chosen)
                 current = chosen
         return checks, len(rows)
+
+    @staticmethod
+    def _foreign_tax_pot_checks(connection, tax_year, account_ids):
+        """Kette des Quellensteuertopfs laut Bank (z. B. Baader, die keine kumulierten Jahresstände druckt): Stand „vor“ jeder
+        Mitteilung = Stand „nach“ der vorigen; der Topf beginnt jedes Jahr bei null. Abweichung → vermutlich fehlender Beleg."""
+        from portman_v10.application.contracts import TaxCheck
+
+        clause, params = "", [tax_year]
+        if account_ids is not None:
+            if not account_ids:
+                return [], 0
+            marks = ",".join("?" for _ in account_ids)
+            clause = " AND (l.account_id IN (" + marks + ") OR l.depot_account_id IN (" + marks + "))"
+            params.extend([*account_ids, *account_ids])
+        rows = connection.execute(
+            "SELECT l.bank,l.as_of,l.document_id,l.pots_json FROM loss_offset_statements l JOIN imports i ON i.import_id=l.import_id "
+            "AND i.status='committed' WHERE l.tax_year=? AND l.as_of IS NOT NULL" + clause + " ORDER BY l.as_of,l.created_at,l.record_id",
+            params).fetchall()
+        groups = {}
+        for row in rows:
+            pot = next((pot for pot in json.loads(row["pots_json"]) if pot.get("pot") == "CREDITED_FOREIGN_TAX"
+                        and pot.get("before") is not None and pot.get("after") is not None), None)
+            if pot is not None:
+                groups.setdefault(row["bank"], []).append((row, canonical_decimal(pot["before"]), canonical_decimal(pot["after"])))
+        checks, count = [], 0
+        for entries in groups.values():
+            count += len(entries)
+            remaining, current, previous = list(entries), canonical_decimal("0"), None
+            while remaining:
+                # Mitteilungen desselben Tages verarbeitet die Bank nicht zwingend in Belegreihenfolge: passende Fortsetzung zuerst.
+                chosen = next((entry for entry in remaining if compare_decimal_text(entry[1], current) == 0), None)
+                if chosen is None:
+                    chosen = remaining[0]
+                    delta = sum_decimal_text([chosen[1], current[1:] if current.startswith("-") else "-" + current])
+                    where = (f"zwischen den Mitteilungen vom {previous[0]['as_of']} und {chosen[0]['as_of']}" if previous
+                             else f"vor der ersten Mitteilung vom {chosen[0]['as_of']}")
+                    checks.append(TaxCheck(
+                        "gap", date.fromisoformat(chosen[0]["as_of"]),
+                        f"Quellensteuertopf {where}: fehlt vermutlich ein Beleg; Stand laut Kette {current}, "
+                        f"laut Mitteilung vorher {chosen[1]} (Differenz {delta}).",
+                        tuple(document for document in ((previous[0]["document_id"] if previous else None), chosen[0]["document_id"])
+                              if document)))
+                remaining.remove(chosen)
+                current, previous = chosen[2], chosen
+        return checks, count
 
     @staticmethod
     def _explain_state_gap(connection, account_ids, previous, following):
