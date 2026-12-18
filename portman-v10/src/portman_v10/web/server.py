@@ -5392,6 +5392,9 @@ def create_app(
         today, as_of, error, step, depots, requested_depot = neu_request_state()
         tab = request.args.get("tab", "gewichtung")
         tab = tab if tab in dict(ANALYSIS_TABS) else "gewichtung"
+        move = request.args.get("move")
+        if move in {"previous", "next", "today"}:
+            as_of = today if move == "today" else shift(as_of, step, -1 if move == "previous" else 1)
         query = (request.args.get("q") or "").strip()
         sections, summary, unvalued, data_revision = (), None, (), None
         returns_view = map_view = fees_view = capital_view = tax_view = trades_view = None
@@ -5500,10 +5503,11 @@ def create_app(
         link = ANALYSIS_LINKS.get(tab)
         return render_template(
             "neu/analyse.html", precompute_notice=precompute_notice(), tab=tab, tabs=ANALYSIS_TABS, sections=sections, summary=summary, unvalued=unvalued,
+            expanded_sections=frozenset(request.args.getlist("expanded")),
             dim=dim, dims=tuple((key, label or dim_labels[key], label is not None) for key, label in dims),
             asset_section=sections[0] if sections else None, further_section=further.get(dim),
             query=query, as_of_text=neu_view.german_date(as_of), as_of_input=as_of.strftime("%d.%m.%Y"),
-            is_today=as_of == today, step=step, depots=depots, selected_depot=requested_depot, error=error,
+            is_today=as_of == today, step=step, steps=STEPS, depots=depots, selected_depot=requested_depot, error=error,
             tab_link=(url_for(link[0]), link[1]) if link else None, data_revision=data_revision,
             returns=returns_view, perf_map=map_view, rp="q" if request.args.get("rp") == "q" else "m",
             fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view,

@@ -1,4 +1,5 @@
 {% extends "neu/base.html" %}
+{% from "_loss_pot_opening_form.html" import opening_form %}
 {% from "neu/_macros.html" import amount %}
 {% macro weight_block(section, query) -%}
       <div class="weight-grid">
@@ -36,7 +37,7 @@
 <div class="analysis-view" id="analysis-view">
   {# Filterleiste: Suche, Depotauswahl, Stichtag, Zurücksetzen (GET, ohne JavaScript nutzbar). #}
   <form method="get" action="{{ url_for('neu_analysis_page') }}" class="filterbar" id="an-filter">
-    <input type="hidden" name="tab" value="{{ tab }}"><input type="hidden" name="step" value="{{ step }}">
+    <input type="hidden" name="tab" value="{{ tab }}">
     {% if tab == "steuern" %}
     {# Steuern laufen je Bank und Inhaber (Steuerbezug), nicht je Depot; Steuerjahr = Jahr des Stichtags. #}
     <label class="visually-hidden" for="an-subject">Steuerbezug</label>
@@ -54,9 +55,18 @@
       {% for depot in depots %}<option value="{{ depot.account_id }}"{% if selected_depot == depot.account_id %} selected{% endif %}>{{ depot.name }}{% if not depot.active %} (deaktiviert){% endif %}</option>{% endfor %}
     </select>
     {% endif %}
-    <label class="visually-hidden" for="an-date">Stichtag (TT.MM.JJJJ)</label>
-    <input id="an-date" type="text" name="date" value="{{ as_of_input }}" class="date-input" inputmode="numeric"
-           pattern="\d{1,2}\.\d{1,2}\.(\d{2}|\d{4})|\d{4}-\d{2}-\d{2}" title="Stichtag als TT.MM.JJJJ" autocomplete="off">
+    <div class="date-nav">
+      <button type="submit" name="move" value="previous" class="icon-btn" aria-label="Einen {{ dict(steps)[step] }} zurück" title="Einen {{ dict(steps)[step] }} zurück"><svg class="i" aria-hidden="true"><use href="#i-left"/></svg></button>
+      <label class="visually-hidden" for="an-date">Stichtag (TT.MM.JJJJ)</label>
+      <input id="an-date" type="text" name="date" value="{{ as_of_input }}" class="date-input" inputmode="numeric"
+             pattern="\d{1,2}\.\d{1,2}\.(\d{2}|\d{4})|\d{4}-\d{2}-\d{2}" title="Stichtag als TT.MM.JJJJ" autocomplete="off">
+      <button type="submit" name="move" value="next" class="icon-btn" aria-label="Einen {{ dict(steps)[step] }} vor" title="Einen {{ dict(steps)[step] }} vor"><svg class="i" aria-hidden="true"><use href="#i-right"/></svg></button>
+    </div>
+    <fieldset class="segmented">
+      <legend class="visually-hidden">Schritt</legend>
+      {% for key, label in steps %}<label><input type="radio" name="step" value="{{ key }}"{% if step == key %} checked{% endif %}><span>{{ label }}</span></label>{% endfor %}
+    </fieldset>
+    <button type="submit" name="move" value="today" class="btn{% if is_today %} is-current{% endif %}">Heute</button>
     <button type="submit" class="btn btn-primary">Anzeigen</button>
     <a class="btn filter-reset" href="{{ url_for('neu_analysis_page', tab=tab) }}" id="an-reset">↺ Zurücksetzen</a>
   </form>
@@ -68,7 +78,7 @@
   </header>
 
   <nav class="tabs" aria-label="Analysebereiche">
-    {% for key, label in tabs %}<a class="tab{% if key == tab %} is-active{% endif %}" href="{{ url_for('neu_analysis_page', tab=key, date=as_of_input, depot=selected_depot or none) }}"{% if key == tab %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+    {% for key, label in tabs %}<a class="tab{% if key == tab %} is-active{% endif %}" href="{{ url_for('neu_analysis_page', tab=key, date=as_of_input, step=step, depot=selected_depot or none, subject=tax.subject if key == 'steuern' and tax else none) }}"{% if key == tab %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
   </nav>
 
   <div class="analysis-body">
@@ -351,8 +361,8 @@
         <p class="section-sub">Einbehaltene Steuern, Freistellung und Erträge laut Abrechnungen und Steuermitteilungen; Steuerjahr nach Valuta der Abrechnung.</p>
       </div>
       <nav class="seg-toggle" aria-label="Steuerjahr">
-        <a class="seg" id="an-tax-prev" href="{{ url_for('neu_analysis_page', tab='steuern', date=tax.prev_date, subject=tax.subject or none) }}" title="Steuerjahr {{ tax.year - 1 }}">‹ {{ tax.year - 1 }}</a>
-        {% if tax.next_date %}<a class="seg" id="an-tax-next" href="{{ url_for('neu_analysis_page', tab='steuern', date=tax.next_date, subject=tax.subject or none) }}" title="Steuerjahr {{ tax.year + 1 }}">{{ tax.year + 1 }} ›</a>{% else %}<span class="seg is-active" aria-current="true">{{ tax.year }}</span>{% endif %}
+        <a class="seg" id="an-tax-prev" href="{{ url_for('neu_analysis_page', tab='steuern', date=tax.prev_date, step=step, subject=tax.subject or none) }}" title="Steuerjahr {{ tax.year - 1 }}">‹ {{ tax.year - 1 }}</a>
+        {% if tax.next_date %}<a class="seg" id="an-tax-next" href="{{ url_for('neu_analysis_page', tab='steuern', date=tax.next_date, step=step, subject=tax.subject or none) }}" title="Steuerjahr {{ tax.year + 1 }}">{{ tax.year + 1 }} ›</a>{% else %}<span class="seg is-active" aria-current="true">{{ tax.year }}</span>{% endif %}
       </nav>
     </div>
     <dl class="kpis card tax-kpis" id="an-tax-kpis">
@@ -365,8 +375,9 @@
     </dl>
     {% if tax.foreign_currencies %}<p class="chip chip-warn" id="an-tax-currencies">Werte in {{ tax.foreign_currencies|join(', ') }} nicht enthalten (nicht umgerechnet)</p>{% endif %}
 
-    <section class="weight-section" aria-labelledby="an-tax-orders-title">
-      <h3 id="an-tax-orders-title">Freistellungsaufträge</h3>
+    <details id="an-tax-orders-section" class="tax-section"{% if "an-tax-orders-section" in expanded_sections %} open{% endif %}>
+      <summary><h3 id="an-tax-orders-title">Freistellungsaufträge</h3></summary>
+      <section class="weight-section" aria-labelledby="an-tax-orders-title">
       {% if tax.orders %}
       <div class="card weight-list tax-orders" role="list" id="an-tax-orders">
         {% for order in tax.orders %}
@@ -384,10 +395,12 @@
       <div class="empty"><p class="empty-title">Noch kein Steuerbezug angelegt</p><p><a href="{{ tax.manage_url }}">Steuerbezüge und Freistellungsaufträge pflegen</a></p></div>
       {% endif %}
     </section>
+    </details>
 
     {% if tax.loss_offsets %}
-    <section class="weight-section" aria-labelledby="an-tax-pots-title">
-      <h3 id="an-tax-pots-title">Verlust- und Quellensteuertöpfe</h3>
+    <details id="an-tax-pots-section" class="tax-section"{% if "an-tax-pots-section" in expanded_sections %} open{% endif %}>
+      <summary><h3 id="an-tax-pots-title">Verlust- und Quellensteuertöpfe</h3></summary>
+      <section class="weight-section" aria-labelledby="an-tax-pots-title">
       <p class="section-sub">Bankstände sind belegte Referenzwerte. Die Fortschreibung aus erfassten Vorgängen wird getrennt angezeigt; fehlende Werte bleiben unbekannt.</p>
       {% if tax.loss_offsets.error %}<p class="alert" role="alert">{{ tax.loss_offsets.error }}</p>{% endif %}
       {% if tax.loss_offsets.rows %}
@@ -398,7 +411,10 @@
             <tr>
               <th scope="row">{{ row.bank }}<span class="sub">{{ row.owner }}{% if row.unresolved %} · Steuerbezug nicht eindeutig zugeordnet{% endif %}</span></th>
               <td>{{ row.pot }}{% if row.pot == "Quellensteuertopf" %}<span class="sub">gezahlt {{ row.paid.text if row.paid else "unbekannt" }} · anrechenbar {{ row.creditable.text if row.creditable else "unbekannt" }} · bereits angerechnet {{ row.credited.text if row.credited else "unbekannt" }}</span>{% endif %}</td>
-              <td class="num">{% if row.current %}{{ row.current.text }}&nbsp;{{ row.current.currency }}{% else %}unbekannt{% endif %}{% if row.current_date %}<span class="sub">{{ row.current_date }}{% if row.opening_date %} · Start {{ row.opening_date }}{% endif %}</span>{% endif %}</td>
+              <td class="num">{% if row.current %}{{ row.current.text }}&nbsp;{{ row.current.currency }}{% else %}unbekannt{% endif %}{% if row.current_date %}<span class="sub">{{ row.current_date }}{% if row.opening_date %} · Start {{ row.opening_date }}{% if row.opening_amount %} · {{ row.opening_amount.text }} € ({{ row.opening_source }}){% endif %}{% endif %}</span>{% endif %}
+                {% if row.opening_superseded %}<span class="sub">Manueller Anfangsstand durch Beleg/Übertrag ersetzt</span>{% endif %}
+                {{ opening_form(row.opening_form, tax.year, csrf_token, "neu", request.args.get("subject")) }}
+              </td>
               <td class="num">{% if row.bank_balance %}{{ row.bank_balance.text }}&nbsp;{{ row.bank_balance.currency }}<span class="sub">{{ row.bank_date }}{% if row.bank_document %} · <a href="{{ row.bank_document }}">Beleg</a>{% endif %}</span>{% else %}–{% endif %}</td>
               <td class="num">{% if row.calculated_at_reference %}{{ row.calculated_at_reference.text }}&nbsp;{{ row.calculated_at_reference.currency }}{% else %}–{% endif %}</td>
               <td>{% if row.difference %}{{ row.difference.text }}&nbsp;{{ row.difference.currency }}{% elif row.reason %}{{ row.reason }}{% else %}–{% endif %}</td>
@@ -412,10 +428,12 @@
       </div>
       {% else %}<p class="section-sub" id="an-tax-pots-empty">Keine belegten oder fortgeschriebenen Töpfe für diesen Steuerbezug im Jahr {{ tax.year }}.</p>{% endif %}
     </section>
+    </details>
     {% endif %}
 
-    <section class="weight-section" aria-labelledby="an-tax-months-title">
-      <h3 id="an-tax-months-title">Steuern nach Monaten</h3>
+    <details id="an-tax-months-section" class="tax-section"{% if "an-tax-months-section" in expanded_sections %} open{% endif %}>
+      <summary><h3 id="an-tax-months-title">Steuern nach Monaten</h3></summary>
+      <section class="weight-section" aria-labelledby="an-tax-months-title">
       <figure class="card return-chart" id="an-tax-chart">
         <figcaption class="cap-legend"><span class="cap-key tax-key-paid" aria-hidden="true"></span>Einbehaltene Steuern <span class="cap-key tax-key-refund" aria-hidden="true"></span>Erstattung</figcaption>
         {% if tax.chart.bars %}
@@ -457,10 +475,12 @@
       {% if tax.truncated %}<p class="note">Einzelliste gekürzt; die Summen enthalten alle Belege.</p>{% endif %}
       {% endif %}
     </section>
+    </details>
 
     {% if tax.kinds %}
-    <section class="weight-section" aria-labelledby="an-tax-kinds-title">
-      <h3 id="an-tax-kinds-title">Aufteilung nach Steuerart</h3>
+    <details id="an-tax-kinds-section" class="tax-section"{% if "an-tax-kinds-section" in expanded_sections %} open{% endif %}>
+      <summary><h3 id="an-tax-kinds-title">Aufteilung nach Steuerart</h3></summary>
+      <section class="weight-section" aria-labelledby="an-tax-kinds-title">
       <div class="card fee-table-wrap">
         <table class="fee-table" id="an-tax-kinds">
           <thead><tr><th scope="col">Steuerart</th><th scope="col" class="num">Betrag</th><th scope="col" class="num">Belege</th></tr></thead>
@@ -468,11 +488,13 @@
         </table>
       </div>
     </section>
+    </details>
     {% endif %}
 
     {% if tax.by_instrument %}
-    <section class="weight-section" aria-labelledby="an-tax-instruments-title">
-      <h3 id="an-tax-instruments-title">Steuern nach Wertpapier</h3>
+    <details id="an-tax-instruments-section" class="tax-section"{% if "an-tax-instruments-section" in expanded_sections %} open{% endif %}>
+      <summary><h3 id="an-tax-instruments-title">Steuern nach Wertpapier</h3></summary>
+      <section class="weight-section" aria-labelledby="an-tax-instruments-title">
       <div class="card fee-table-wrap">
         <table class="fee-table" id="an-tax-instruments">
           <thead><tr><th scope="col">Wertpapier</th><th scope="col" class="num" aria-sort="descending">Einbehaltene Steuern&nbsp;▾</th><th scope="col" class="num">Steuer auf<br>Vorabpauschale</th><th scope="col" class="num">Ertrag brutto</th><th scope="col" class="num">Belege</th></tr></thead>
@@ -491,13 +513,32 @@
       </div>
       <p class="note" id="an-tax-instruments-note">Ein Vorgang zählt beim Wertpapier, wenn er genau eines nennt; Vorgänge mit mehreren Wertpapieren werden nicht geschätzt aufgeteilt. Negative Beträge sind Erstattungen.</p>
     </section>
+    </details>
     {% endif %}
 
     {% if tax.forecast %}
-    <section class="weight-section" aria-labelledby="an-tax-forecast-title">
-      <h3 id="an-tax-forecast-title">Vorabpauschale im Januar {{ tax.forecast.accrual_year }} <span class="chip">berechnet, nicht belegt</span></h3>
+    <details id="an-tax-forecast-section" class="tax-section"{% if "an-tax-forecast-section" in expanded_sections %} open{% endif %}>
+      <summary><h3 id="an-tax-forecast-title">Vorabpauschale im Januar {{ tax.forecast.accrual_year }} <span class="chip">berechnet, nicht belegt</span></h3></summary>
+      <section class="weight-section" aria-labelledby="an-tax-forecast-title">
       {% if tax.forecast.error %}<p class="alert" role="alert">{{ tax.forecast.error }}</p>
-      {% elif tax.forecast.subjects %}
+      {% else %}
+      {% if tax.forecast.details %}
+      <details class="tax-fold" id="an-tax-forecast-details"{% if "an-tax-forecast-details" in expanded_sections %} open{% endif %}>
+        <summary>Berechnung je Fonds und Depot · {{ tax.forecast.lines }} Positionen</summary>
+        <div class="card fee-table-wrap"><table class="fee-table">
+          <thead><tr><th>Fonds</th><th>Depot</th><th class="num">Bestand</th><th class="num">Kurs 1. Januar</th><th class="num">letzter Kurs</th><th class="num">Basiszins</th><th class="num">Vorabpauschale</th><th class="num">steuerpflichtig</th><th>Hinweise</th></tr></thead>
+          <tbody>{% for line in tax.forecast.details %}
+            <tr><th scope="row"><a href="{{ line.instrument_url }}">{{ line.instrument }}</a></th><td>{{ line.depot }}</td>
+              <td class="num">{{ line.units or "unbekannt" }}</td><td class="num">{{ line.price_start or "unbekannt" }}</td>
+              <td class="num">{{ line.price_estimate or "unbekannt" }}</td><td class="num">{{ line.rate or "unbekannt" }}</td>
+              <td class="num">{{ line.advance.text if line.advance else "unbekannt" }}{% if line.advance %}&nbsp;{{ line.advance.currency }}{% endif %}</td>
+              <td class="num">{{ line.taxable.text if line.taxable else "unbekannt" }}{% if line.taxable %}&nbsp;{{ line.taxable.currency }}{% endif %}{% if line.quota %}<span class="sub">Teilfreistellung {{ line.quota }}</span>{% endif %}</td>
+              <td>{% for reason in line.reasons %}<span class="check-point">{{ reason }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</td></tr>
+          {% endfor %}</tbody>
+        </table></div>
+      </details>
+      {% endif %}
+      {% if tax.forecast.subjects %}
       <div class="card fee-table-wrap">
         <table class="fee-table" id="an-tax-forecast">
           <thead><tr><th scope="col">Bank</th><th scope="col" class="num">Steuerpflichtig<br>geschätzt</th><th scope="col" class="num">Freistellung<br>frei</th><th scope="col" class="num">Erwartete Steuer</th><th scope="col" class="num">Neuer verfügbarer<br>Freistellungsbetrag</th><th scope="col">Abbuchung von</th></tr></thead>
@@ -516,12 +557,16 @@
         </table>
       </div>
       <p class="note" id="an-tax-forecast-note">Prognose zum {{ tax.forecast.as_of }} für das Kalenderjahr {{ tax.forecast.calendar_year }}: heutiger Bestand bis Jahresende, letzter belegter Kurs als Jahresendkurs; „höchstens“ ohne Kursdeckel. Steuer: KapESt 25 % und Soli 5,5 % auf den Betrag über der freien Freistellung; mit Kirchensteuerpflicht unbekannt. Details je Fonds auf der Seite <a href="{{ tax.manage_url }}">Steuern</a>.</p>
-      {% else %}<div class="empty"><p class="empty-title">Keine Fonds mit Vorabpauschale im Bestand</p></div>{% endif %}
+      {% endif %}
+      {% if not tax.forecast.subjects and not tax.forecast.details %}<div class="empty"><p class="empty-title">Keine Fonds mit Vorabpauschale im Bestand</p></div>{% endif %}
+      {% endif %}
     </section>
+    </details>
     {% endif %}
 
-    <section class="weight-section" aria-labelledby="an-tax-checks-title">
-      <h3 id="an-tax-checks-title">Abgleich mit der Bank</h3>
+    <details id="an-tax-checks-section" class="tax-section"{% if "an-tax-checks-section" in expanded_sections %} open{% endif %}>
+      <summary><h3 id="an-tax-checks-title">Abgleich mit der Bank</h3></summary>
+      <section class="weight-section" aria-labelledby="an-tax-checks-title">
       {% if tax.checks %}
       <p class="section-sub">{{ tax.checked_states }} Stände laut Bank geprüft (Jahresstände und Quellensteuertopf) · {{ tax.deviations }} {{ "Hinweis" if tax.deviations == 1 else "Hinweise" }} offen</p>
       <ul class="card tax-checks" id="an-tax-checks">
@@ -535,13 +580,20 @@
       <p class="section-sub" id="an-tax-checks">Keine Jahresstände oder Quellensteuertopf-Stände der Bank im Steuerjahr belegt.</p>
       {% endif %}
     </section>
+    </details>
     {% if tax.bank_sums %}
-    <section class="weight-section" aria-labelledby="an-tax-banksums-title">
-      <h3 id="an-tax-banksums-title">Jahressummen laut Bank</h3>
+    <details id="an-tax-banksums-section" class="tax-section"{% if "an-tax-banksums-section" in expanded_sections %} open{% endif %}>
+      <summary><h3 id="an-tax-banksums-title">Jahressummen laut Bank</h3></summary>
+      <section class="weight-section" aria-labelledby="an-tax-banksums-title">
       <p class="section-sub">Summennachweis der Bank (Erträgnisaufstellung bzw. Steuerbescheinigung); Bankwerte werden nur angezeigt, nie gebucht. Portman-Summe nur mit gewähltem Steuerbezug und vollständig belegten Steuern.</p>
       {% for statement in tax.bank_sums %}
       <div class="card tax-banksums">
-        <p><strong>{{ statement.bank }}</strong> · {{ statement.depot }} · {{ statement.period }}{% if statement.document %} · <a href="{{ statement.document }}">Beleg</a>{% endif %}</p>
+        <div class="tax-banksums-heading">
+          <strong>{{ statement.bank }}</strong>
+          <span>{{ statement.depot }}</span>
+          <span>{{ statement.period }}</span>
+          {% if statement.document %}<a href="{{ statement.document }}">Beleg öffnen</a>{% endif %}
+        </div>
         <table class="table">
           <thead><tr><th>Summenzeile</th><th>Anlage KAP</th><th class="num">laut Bank</th>{% if statement.compared %}<th class="num">laut Portman</th>{% endif %}</tr></thead>
           <tbody>
@@ -555,6 +607,7 @@
       </div>
       {% endfor %}
     </section>
+    </details>
     {% endif %}
     <p class="note" id="an-tax-note">Einbehaltene Steuern = Kapitalertragsteuer + Solidaritätszuschlag + Kirchensteuer der Abrechnungen; Steuern auf Vorabpauschalen getrennt. * unvollständig: mindestens ein Beleg ohne Betrag; „–“: kein Beleg, „unbekannt“: nicht ausgewiesen (nie 0). Steuerbezüge und Freistellungsaufträge pflegen: <a href="{{ tax.manage_url }}">Steuern</a>.</p>
   {% else %}
@@ -564,6 +617,20 @@
     </div>
   {% endif %}
   </div>
+  <script nonce="{{ csp_nonce() }}">
+    document.getElementById("an-filter")?.addEventListener("submit", function (event) {
+      if (!event.submitter || event.submitter.name !== "move") return;
+      this.querySelectorAll('input[name="expanded"]').forEach(input => input.remove());
+      document.querySelectorAll(".tax-section, #an-tax-forecast-details").forEach(section => {
+        if (!section.id || !section.open) return;
+        const input = document.createElement("input");
+        input.type = "hidden";
+        input.name = "expanded";
+        input.value = section.id;
+        this.append(input);
+      });
+    });
+  </script>
   <dialog id="nachtragen-dialog" class="fill-dialog" aria-labelledby="nachtragen-title"><div id="nachtragen-body"></div></dialog>
 </div>
 {% endblock %}

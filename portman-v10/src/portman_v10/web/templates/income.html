@@ -44,7 +44,7 @@
 
     <h2 id="income-by-instrument">Je Jahr und Wertpapier</h2>
     {% for year in years %}
-      <details class="income-year" id="income-year-{{ year.year }}"{% if loop.first %} open{% endif %}>
+      <details class="income-year" id="income-year-{{ year.year }}">
         <summary><strong>{{ year.year }}</strong> · {% for currency_row in year.rows %}{{ amount(currency_row.total.net) }} netto{% if not loop.last %}, {% endif %}{% endfor %} · {{ year.instruments|length }} Position{% if year.instruments|length != 1 %}en{% endif %}</summary>
         <table class="income-instruments" id="income-instruments-{{ year.year }}">
           <thead><tr><th>Depot</th><th>Wertpapier</th><th class="amount">Buchungen</th><th class="amount">Netto</th><th class="amount">Brutto</th></tr></thead>
