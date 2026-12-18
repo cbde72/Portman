@@ -90,6 +90,53 @@ class TaxAnalysisTests(unittest.TestCase):
         self.assertEqual(result.open_check_count, 2)
 
 
+class IncomeAndStockGainBankSumTests(unittest.TestCase):
+    """18.12.2026: Zeile 7 (Bemessungsgrundlagen inkl. Vorabpauschale), Zeile 8 (Aktienverkäufe) und Zeile 40 laut Portman."""
+
+    @staticmethod
+    def _record(*values):
+        from portman_v10.application.contracts import AnnualTaxRecord, AnnualTaxValueRecord
+
+        return AnnualTaxRecord("r", "i", None, "baader", YEAR, date(YEAR, 1, 1), date(YEAR, 12, 31), "d", None, "EUR",
+                               tuple(AnnualTaxValueRecord(key, ExactValue(amount), key, line) for key, amount, line in values))
+
+    @staticmethod
+    def _sale(event_id, instrument_id, basis):
+        from portman_v10.application.contracts import TaxComponentValue, TaxNoticeEntry
+
+        components = (TaxComponentValue("other", "assessment_basis", "EUR", ExactValue(basis)),) if basis is not None else ()
+        return TaxNoticeEntry(event_id, date(YEAR, 5, 1), "SELL", "", (instrument_id,), ("d",), (), components)
+
+    def _rows(self, totals, notices, stock_ids, record):
+        from dataclasses import replace
+
+        from portman_v10.application.tax_analysis import bank_sums
+
+        rows, = (entry.rows for entry in bank_sums(replace(overview(totals, notices), tax_subject_id="s"), (record,),
+                                                     stock_instrument_ids=stock_ids))
+        return {row.key: row for row in rows}
+
+    def test_income_stock_gains_and_credited_foreign_tax_are_compared(self):
+        totals = (total("other", "assessment_basis", "723.49", 3), total("advance_detail", "assessment_basis", "6.99", 2),
+                  total("other", "creditable_foreign_tax", "4.63", 3))
+        notices = (self._sale("gewinn", "aktie-a", "559.2"), self._sale("verlust", "aktie-b", "-60.58"),
+                   self._sale("fonds", "etf", "100"))
+        rows = self._rows(totals, notices, frozenset({"aktie-a", "aktie-b"}), self._record(
+            ("income_after_loss_offset", "730.48", 7), ("stock_gains_reported", "498.62", 8), ("credited_foreign_tax", "4.63", 40)))
+        self.assertEqual(rows["income_after_loss_offset"].portman, R.from_decimal("730.48"), "Abrechnungen + Vorabpauschalen")
+        self.assertEqual(rows["stock_gains_reported"].portman, R.from_decimal("498.62"), "Gewinne und Verluste, ohne Fondsverkauf")
+        self.assertEqual(rows["credited_foreign_tax"].portman, R.from_decimal("4.63"))
+        self.assertFalse(any(row.differs for row in rows.values()))
+
+    def test_stock_sale_without_basis_or_unknown_asset_classes_stay_unknown(self):
+        record = self._record(("stock_gains_reported", "10", 8))
+        notices = (self._sale("ohne", "aktie-a", None),)
+        self.assertIsNone(self._rows((), notices, frozenset({"aktie-a"}), record)["stock_gains_reported"].portman)
+        self.assertIsNone(self._rows((), notices, None, record)["stock_gains_reported"].portman)
+        row = self._rows((), (), frozenset(), record)["stock_gains_reported"]
+        self.assertEqual((row.portman, row.differs), (R(0), True), "kein Aktienverkauf im Depot → 0, Abweichung sichtbar")
+
+
 if __name__ == "__main__":
     unittest.main()
 

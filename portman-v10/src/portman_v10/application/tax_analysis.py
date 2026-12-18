@@ -245,7 +245,32 @@ BANK_SUM_KEYS = {
 }
 
 
-def bank_sums(overview: TaxYearOverview, statements, refunds=None) -> tuple[AnnualTaxSummary, ...]:
+# 18.12.2026: Zeile 7 = Bemessungsgrundlagen der Abrechnungen (Erträge, Veräußerungsergebnisse) und der Vorabpauschalen;
+# ein Verlustvortrag aus dem Vorjahr ist darin nicht enthalten. Zeile 40 = angerechnete ausländische Quellensteuer.
+INCOME_SUM_KEYS = {
+    "income_after_loss_offset": (("other", "assessment_basis"), ("advance_detail", "assessment_basis")),
+    "credited_foreign_tax": (("other", "creditable_foreign_tax"),),
+}
+STOCK_GAINS_KEY = "stock_gains_reported"
+
+
+def stock_gains(overview: TaxYearOverview, stock_instrument_ids) -> TaxAmount | None:
+    """Zeile 8: Summe der Bemessungsgrundlagen aller Aktienverkäufe (Gewinne und Verluste) des Steuerjahres. Unbekannt, wenn
+    die Anlageklassen fehlen oder ein Aktienverkauf keine Bemessungsgrundlage in Euro nennt."""
+    if stock_instrument_ids is None:
+        return None
+    total, count = ZERO, 0
+    for notice in overview.notices:
+        if notice.kind != "SELL" or not notice.instrument_ids or not set(notice.instrument_ids) <= set(stock_instrument_ids):
+            continue
+        basis = [value for value in notice.components if value.component_type == "other" and value.subtype == "assessment_basis"]
+        if len(basis) != 1 or basis[0].amount is None or (basis[0].currency or "EUR") != "EUR":
+            return TaxAmount(None, "incomplete", count + 1)
+        total, count = total + RationalAmount.from_decimal(basis[0].amount.text), count + 1
+    return TaxAmount(total, "complete" if count else None, count)
+
+
+def bank_sums(overview: TaxYearOverview, statements, refunds=None, stock_instrument_ids=None) -> tuple[AnnualTaxSummary, ...]:
     """Baader B6: Jahressummen laut Bank je Beleg; Abgleich nur, wenn ein Steuerbezug gewählt ist und genau eine
     Jahressumme zu ihm gehört (sonst mischt die Portman-Summe Depots) und die Portman-Summe vollständig belegt ist.
 
@@ -267,20 +292,26 @@ def bank_sums(overview: TaxYearOverview, statements, refunds=None) -> tuple[Annu
     depots = {record.depot_account_id or ("customer", record.customer_reference)
               for record in statements if id(record) not in partial}
     comparable = overview.tax_subject_id is not None and len(depots) == 1
+    stock = stock_gains(overview, stock_instrument_ids) if comparable and not overview.truncated else None
     result = []
     for record in statements:
         rows = []
         for value in record.values:
             bank = _rational(value.amount)
             portman = None
-            if comparable and id(record) not in partial and record.currency == "EUR" and value.key in BANK_SUM_KEYS and not unsplit:
-                total = combine(overview.totals, BANK_SUM_KEYS[value.key])
+            sum_keys = BANK_SUM_KEYS.get(value.key) or INCOME_SUM_KEYS.get(value.key)
+            if comparable and id(record) not in partial and record.currency == "EUR" and sum_keys and not unsplit:
+                total = combine(overview.totals, sum_keys)
                 # P5: Ohne Steuerbuchung ist die Portman-Summe beim Depot 0; bei Bescheinigungen je Kunde (Geldkonten, z. B.
                 # Renault) unbekannt, weil der Steuerabzug dort als eigene Kontobuchung ohne Steuerkomponente stehen kann.
                 portman = (total.amount if total.status == "complete"
                            else ZERO if total.status is None and record.depot_account_id is not None else None)
                 if portman is not None and value.key in refunds:
                     portman = None if refunds[value.key] is None else portman - refunds[value.key]
+            elif (comparable and id(record) not in partial and record.currency == "EUR" and value.key == STOCK_GAINS_KEY
+                  and stock is not None):
+                portman = (stock.amount if stock.status == "complete"
+                           else ZERO if stock.status is None and record.depot_account_id is not None else None)
             rows.append(AnnualTaxComparison(value.key, value.label, value.form_line, bank, portman,
                                             portman is not None and portman != bank))
         by_key = {value.key: value for value in record.values}
@@ -298,7 +329,7 @@ def bank_sums(overview: TaxYearOverview, statements, refunds=None) -> tuple[Annu
 
 
 def tax_analysis(overview: TaxYearOverview, summaries: tuple[TaxSummary, ...],
-                 by_instrument: TaxByInstrument | None, statements=(), refunds=None) -> TaxAnalysis:
+                 by_instrument: TaxByInstrument | None, statements=(), refunds=None, stock_instrument_ids=None) -> TaxAnalysis:
     totals = overview.totals
     orders = tuple(_order(summary) for summary in summaries)
     exemption_used = (sum((order.used for order in orders), ZERO)
@@ -338,7 +369,7 @@ def tax_analysis(overview: TaxYearOverview, summaries: tuple[TaxSummary, ...],
         tuple(sorted({total.currency for total in totals if total.currency and total.currency != "EUR"})),
         orders, exemption_used, exemption_order, months, kinds, tuple(rows), checks,
         sum(1 for check in checks if check.kind != "explained"), overview.truncated, getattr(overview, "checked_states", 0),
-        bank_sums(overview, tuple(statements), refunds))
+        bank_sums(overview, tuple(statements), refunds, stock_instrument_ids))
 
 
 REFUND_KEYS = {"CAPITAL_GAINS_TAX": "capital_gains_tax", "SOLIDARITY_SURCHARGE": "solidarity_surcharge", "CHURCH_TAX": "church_tax"}

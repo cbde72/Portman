@@ -1795,3 +1795,14 @@ Lesende Prüfung aller 3.375 PDFs unter `history-sorted/Bankdokumente` (Baader 5
 Banken ohne kumulierte Jahresstände (Baader) ließen „Abgleich mit der Bank“ leer. Der Abschnitt prüft jetzt zusätzlich die Kette des Quellensteuertopfs aus den übernommenen Topfmitteilungen je Bank: Stand „vor“ jeder Mitteilung = Stand „nach“ der vorigen, Jahresbeginn bei null, Mitteilungen desselben Tages in schließender Reihenfolge. Eine Lücke erscheint als Hinweis mit beiden Belegen. Die KapESt-Angaben dieser Mitteilungen bleiben außen vor, weil sie bei Baader keinen vollständigen Jahresstand bilden. Anzeige „N Stände laut Bank geprüft (Jahresstände und Quellensteuertopf)“.
 
 Automatische Prüfung: neuer Test `test_foreign_tax_pot_chain_is_checked_like_bank_year_states` (lückenlos, gleicher Tag, Lücke, anderer Steuerbezug); `tests.test_tax_store` und `tests.test_loss_pot_reconciliation` bestanden, Ruff und `git diff --check` sauber. Seitenprobe gegen eine Kopie des Profils V10.1: Baader 2023–2026 jeweils geprüft ohne Abweichung. Die zwei älteren Fehlschläge in `NeuAnalyseTaxTests` (Vorauswahl des Steuerbezugs) bestehen unabhängig davon und decken die geänderte Textzeile dort nicht ab. Nutzerprüfung steht aus.
+
+### Jahressummen laut Bank: Zeile 7, 8 und 40 laut Portman (18. Dezember 2026)
+
+„Jahressummen laut Bank“ stellt jetzt auch diese Zeilen einem Portman-Wert gegenüber:
+- Zeile 7 „Höhe der Kapitalerträge“: Summe der Bemessungsgrundlagen der Abrechnungen und der Vorabpauschalen.
+- Zeile 8 „davon: Gewinn aus Aktienveräußerungen“: Bemessungsgrundlagen aller Verkäufe von Wertpapieren der Anlageklasse Aktie, Gewinne und Verluste.
+- Zeile 40 „angerechnete ausländische Steuer“: anrechenbare Quellensteuer der Abrechnungen.
+
+Es gelten dieselben Regeln wie bei den Steuerzeilen: Abgleich nur mit gewähltem Steuerbezug und eindeutigem Depot. Fehlt bei einem Aktienverkauf die Bemessungsgrundlage, bleibt Zeile 8 unbekannt. Ein Verlustvortrag aus dem Vorjahr ist in Zeile 7 nicht enthalten; eine Bank mit Vortrag zeigt dort eine Abweichung.
+
+Automatische Prüfung: neue Tests in `tests/test_tax_analysis.py` (`IncomeAndStockGainBankSumTests`); die Jahressummen-Tests für Baader, FNZ, Renault, Deka sowie `tests.test_tax_store` bestanden (64 Tests), Ruff sauber. Seitenprobe gegen eine Kopie des Profils V10.1: Baader 2023–2025 laut Portman centgenau gleich der Bank (2025: Zeile 7, 8 und 40 jeweils gleich). Andere Banken ließen sich im Profil nicht prüfen, weil dort keine vergleichbare Jahressumme vorliegt. Nutzerprüfung steht aus.
