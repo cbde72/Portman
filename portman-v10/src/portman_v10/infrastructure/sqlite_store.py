@@ -2629,11 +2629,27 @@ class SQLiteStore:
                 if any(component.amount is None or not component.currency for component in components):
                     continue
                 stored = connection.execute(
-                    "SELECT amount_decimal FROM event_components WHERE event_id=? AND component_type='tax' AND component_subtype=?",
-                    (event_id, kind)).fetchall()
+                    "SELECT component_id,amount_decimal,currency FROM event_components WHERE event_id=? AND component_type='tax' "
+                    "AND component_subtype=?", (event_id, kind)).fetchall()
                 wanted = sorted(canonical_decimal(component.amount.text) for component in components)
                 if stored:
-                    if sorted(row["amount_decimal"] for row in stored if row["amount_decimal"] is not None) != wanted:
+                    # Parser 0.70.1 (Nutzerentscheidung 19.12.2026): FNZ-Steuern einer Fremdwährungsausschüttung standen bisher
+                    # in die Fondswährung umgerechnet; der Beleg druckt sie in EUR. Genau ein importierter Wert in anderer
+                    # Währung (ohne manuelle Änderung) wird durch den gedruckten Wert ersetzt; die Herkunft bleibt der Import.
+                    if (len(stored) == 1 and len(components) == 1 and stored[0]["currency"] != components[0].currency
+                            and connection.execute(
+                                "SELECT 1 FROM import_contributions c JOIN imports i USING(import_id) WHERE c.event_id=? "
+                                "AND c.field_name=? AND c.source_kind='import' AND i.status='committed'",
+                                (event_id, f"component:{stored[0]['component_id']}")).fetchone()
+                            and not connection.execute(
+                                "SELECT 1 FROM manual_change_log WHERE entity_id IN (?,?)", (stored[0]["component_id"], event_id)).fetchone()):
+                        connection.execute(
+                            "UPDATE event_components SET amount_decimal=?,currency=?,source_evidence_ids_json=? WHERE component_id=?",
+                            (wanted[0], components[0].currency, json.dumps(tuple(getattr(components[0], "source_evidence_ids", ()))),
+                             stored[0]["component_id"]))
+                        bump("Steuerwährung laut Beleg korrigiert")
+                        touched.add(event_id)
+                    elif sorted(row["amount_decimal"] for row in stored if row["amount_decimal"] is not None) != wanted:
                         bump("abweichende bekannte Steuerbeträge (unverändert)")
                     continue
                 for component in components:

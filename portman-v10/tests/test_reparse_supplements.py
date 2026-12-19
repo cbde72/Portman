@@ -151,6 +151,26 @@ class ReparseSupplementTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_reparse_replaces_imported_tax_in_other_currency_with_printed_eur_0_70_1(self):
+        """Parser 0.70.1: FNZ-Steuer stand in die Fondswährung umgerechnet; die Nachauswertung ersetzt genau einen importierten
+        Wert anderer Währung durch den gedruckten EUR-Wert. Manuell geänderte Werte bleiben unverändert."""
+        with self.store.transaction() as connection:
+            for component_id, kind, amount in (("kapst-usd", "CAPITAL_GAINS_TAX", "0.45"), ("soli-usd", "SOLIDARITY_SURCHARGE", "0.02")):
+                connection.execute("INSERT INTO event_components(component_id,event_id,component_type,amount_decimal,currency,component_subtype) "
+                                   "VALUES(?,'div','tax',?,'USD',?)", (component_id, amount, kind))
+                connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,"
+                                   "field_name,action,value_text,created_at) VALUES(?,'imp','div','doc','import','event',?,'create',?,"
+                                   "'2022-08-05T00:00:00+00:00')", ("c-" + component_id, "component:" + component_id, amount + "|USD"))
+            connection.execute("INSERT INTO manual_change_log(data_revision,actor_id,device_id,entity_type,entity_id,operation,before_json,after_json) "
+                               "VALUES(1,'nutzer','geraet','event_component','soli-usd','update','{}','{}')")
+        item = self._item(PreviewComponent("tax", "CAPITAL_GAINS_TAX", ExactValue("0.39"), "EUR", "explanatory"),
+                          PreviewComponent("tax", "SOLIDARITY_SURCHARGE", ExactValue("0.02"), "EUR", "explanatory"))
+        counts = self.store.enrich_document_from_reparse("imp", "doc", (item,))
+        self.assertEqual(counts.get("Steuerwährung laut Beleg korrigiert"), 1)
+        self.assertEqual(sorted(self._query("SELECT component_subtype,amount_decimal,currency FROM event_components WHERE event_id='div'")),
+                         [("CAPITAL_GAINS_TAX", "0.39", "EUR"), ("SOLIDARITY_SURCHARGE", "0.02", "USD")])
+        self.assertFalse(self.store.enrich_document_from_reparse("imp", "doc", (item,)).get("Steuerwährung laut Beleg korrigiert"))
+
     def test_reparse_fills_only_missing_sale_date_and_stock_pot(self):
         day = date(2022, 8, 4)
         self.store.save_event(PersistedEventInput(EventInput("sale", "SELL", day), ()))
