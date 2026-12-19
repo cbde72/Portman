@@ -1897,7 +1897,7 @@ Befund comdirect 2019: Portman lag 5,02 € über Zeile 7 der Bank. Zwei Steuerm
   - Die Belege nennen keine Depotnummer. Hat genau ein Depot das Wertpapier bis zum Stichtag gebucht oder im Report geführt, gilt dieses; sonst bleibt das Depot offen.
 - **Automatische Prüfung:** Parsertest `test_prior_year_tax_correction_delivers_difference_as_assessment_basis_0_69_1`; in `tests/test_tax_only_notices.py` zwei neue Tests (Zählung im Korrekturjahr, Depot ohne Depotnummer). Betroffene V10-Suiten: 520 Tests, 4 Fehlschläge, die schon vorher bestehen oder aus fremden Änderungen stammen.
 - **Profilkopie:** 2019 laut Portman 234,32 € statt 236,55 € (Bank 231,53 €; Rest = fehlender Beleg). Übrige comdirect-Jahre und Baader unverändert.
-- **Offen:** Nachauswertung im echten Profil; fehlende Mitteilung über −2,79 € aus der Postbox; unabhängige Prüfung (Migration 0077, Depotregel); Parser-Pin in `requirements-parser.txt` erst nach Push des Parserstands.
+- **Offen:** ~~Nachauswertung im echten Profil~~ erledigt 19.12.2026 (2019 jetzt 234,32 €); unabhängige Prüfung (Migration 0077, Depotregel); Parser-Pin in `requirements-parser.txt` erst nach Push des Parserstands.
 
 ### comdirect: Altbestand und Käufe ohne Beleg (19. Dezember 2026)
 
@@ -1908,4 +1908,5 @@ Befund: Im comdirect-Depot hatten 12 von 18 Positionen keinen FIFO-Kaufwert. Die
   - 9 Einlieferungen „Kauf ohne Beleg“ mit Kaufwert laut CSV (Dezember-Kaufwert = CSV 28.12.2015 minus Finanzreport 01.12.2015); Datum geschätzt (15.12.2015 bzw. 15.03.2016). Eine eigene Buchungsart „Kauf ohne Beleg“ gibt es noch nicht.
   - Die vier manuellen Fusionen (2016, 2018, 2020, 2023) wurden zurückgenommen und mit unveränderten Angaben neu gebucht, damit sie die neuen Tranchen übernehmen.
 - **Prüfung:** zuerst auf einer Profilkopie, danach live mit identischem Ergebnis: 18 von 18 Positionen mit FIFO-Kaufwert; Stückzahlen, Reportabweichungen und Steuerjahre unverändert. Kein Code geändert.
+- **Belege endgültig nicht verfügbar** (Nutzerangabe 19.12.2026): Weder im Belegordner, im Ordner „history“ noch im Bank-Postfach liegen die Kaufbelege Dez. 2015/März 2016, das Original der Storno-Mitteilung über 82,47 € (2018) oder die Mitteilung über −2,79 € (2019). Die Abweichungen comdirect 2018/2019 bleiben damit erklärt, aber unbelegt.
 - **Offen:** Nutzerprüfung; unabhängige Prüfung, ob Eröffnungen dieselbe FIFO-Sperre wie Einlieferungen brauchen; Import der comdirect-CSVs als Depotreports (Parser erkennt die alten Formate, den Export `depotuebersicht_…` noch nicht).
