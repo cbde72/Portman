@@ -14,6 +14,7 @@ SUBTYPE_LABELS = {
     "taxable_amount": "Steuerbemessungsgrundlage",
     "exemption_order_used": "Verbrauchter Freistellungsauftrag",
     "actually_withheld_tax": "Abgeführte Steuern laut Beleg",
+    "printed_exchange_rate": "Devisenkurs laut Beleg (Fremdwährung je EUR)",
     "gross_income": "Ertrag brutto",
     "assessment_basis": "Bemessungsgrundlage",
     "advance_before_partial_exemption": "Vorabpauschale vor Teilfreistellung",

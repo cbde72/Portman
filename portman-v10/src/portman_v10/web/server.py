@@ -7554,6 +7554,7 @@ def create_app(
         ("other", "exemption_order_used"): "In Anspruch genommener Freistellungsauftrag",
         ("other", "loss_offset_used"): "Verlustverrechnung", ("other", "distributions"): "Ausschüttungen",
         ("other", "advance_before_partial_exemption"): "Vorabpauschale vor Teilfreistellung",
+        ("other", "printed_exchange_rate"): "Devisenkurs laut Beleg (Fremdwährung je EUR)",
         ("other", "stated_tax_liability"): "Ausgewiesene Steuerschuld",
         ("other", "gross_income"): "Ertrag brutto laut Steuermitteilung",
         ("other", "issuer_withheld_capital_gains_tax"): "Vom Emittenten einbehaltene KapESt",

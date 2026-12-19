@@ -70,6 +70,37 @@ def _tax_total_rows(bucket) -> tuple:
     return tuple(rows)
 
 
+def _convert_with_printed_rate(components):
+    """Nutzerentscheidung 19.12.2026 („Kurs vom Beleg“): Steht an einer Buchung genau ein gedruckter Devisenkurs
+    (Steuerdetail ``printed_exchange_rate``: Kurseinheiten der Fremdwährung je EUR, z. B. FNZ-Ausschüttung), werden ihre
+    Steuerdetails und Bruttoerträge in dieser Währung in EUR umgerechnet (Betrag ÷ Kurs, kaufmännisch auf Cent, als
+    umgerechnet gekennzeichnet). Unbekannte Werte bleiben unbekannt. Der Kurs selbst ist kein Steuerwert und entfällt."""
+    from dataclasses import replace
+    from decimal import ROUND_HALF_UP, Decimal
+
+    rates = {(value.currency, value.amount.text) for value in components
+             if value.component_type == "other" and value.subtype == "printed_exchange_rate"
+             and value.amount is not None and value.currency}
+    if not rates:
+        return components
+    kept = tuple(value for value in components
+                 if not (value.component_type == "other" and value.subtype == "printed_exchange_rate"))
+    if len(rates) != 1:
+        return kept
+    (currency, rate_text), = rates
+    rate = Decimal(rate_text)
+    if rate <= 0 or currency == "EUR":
+        return kept
+    converted = []
+    for value in kept:
+        if value.component_type in {"other", "gross"} and value.currency == currency:
+            amount = None if value.amount is None else ExactValue(
+                canonical_decimal(format((Decimal(value.amount.text) / rate).quantize(Decimal("0.01"), ROUND_HALF_UP), "f")))
+            value = replace(value, currency="EUR", amount=amount, derived=value.amount is not None or value.derived)
+        converted.append(value)
+    return tuple(converted)
+
+
 def _infer_preview_exemption_zero(item):
     """Übernimmt den belegten Verbrauch von 0 EUR in Einzelbelegwerte, wenn volle Steuerlast ihn nachweist."""
     from portman_v10.application.contracts import TaxComponentValue
@@ -6546,6 +6577,7 @@ class SQLiteStore:
                                           derived=True)
                         if value.component_type == "other" and value.subtype == "creditable_foreign_tax" and value.amount is None
                         else value for value in components)
+            components = _convert_with_printed_rate(components)
             result.append((row, components))
         return result
 

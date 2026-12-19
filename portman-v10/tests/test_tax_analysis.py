@@ -182,3 +182,30 @@ class CustomerLevelBankSumTests(unittest.TestCase):
         taxes = (total("tax", "CAPITAL_GAINS_TAX", "25"),)
         self.assertIsNone(self._rows(taxes, self._record(False))[0].portman)
         self.assertTrue(all(row.portman is None for row in self._rows(taxes, self._record(True), self._record(True, "7654321"))))
+
+
+class PrintedRateConversionTests(unittest.TestCase):
+    """Nutzerentscheidung 19.12.2026 („Kurs vom Beleg“): Fremdwährungs-Steuerdetails einer Buchung mit gedrucktem Kurs."""
+
+    def test_gross_in_fund_currency_is_converted_with_the_printed_rate_and_rate_is_dropped(self):
+        from portman_v10.application.contracts import TaxComponentValue as V
+        from portman_v10.infrastructure.sqlite_store import _convert_with_printed_rate
+        result = _convert_with_printed_rate((
+            V("other", "printed_exchange_rate", "USD", ExactValue("1.25")),
+            V("other", "gross_income", "USD", ExactValue("10.01")),
+            V("other", "assessment_basis", "USD", None),
+            V("tax", "CAPITAL_GAINS_TAX", "EUR", ExactValue("1")),
+        ))
+        self.assertEqual([(v.subtype, v.currency, v.amount and v.amount.text, v.derived) for v in result], [
+            ("gross_income", "EUR", "8.01", True),  # 10,01 ÷ 1,25 = 8,008 → 8,01
+            ("assessment_basis", "EUR", None, False),  # unbekannt bleibt unbekannt
+            ("CAPITAL_GAINS_TAX", "EUR", "1", False)])
+
+    def test_without_or_with_two_rates_nothing_is_converted(self):
+        from portman_v10.application.contracts import TaxComponentValue as V
+        from portman_v10.infrastructure.sqlite_store import _convert_with_printed_rate
+        gross = V("other", "gross_income", "USD", ExactValue("10"))
+        self.assertEqual(_convert_with_printed_rate((gross,)), (gross,))
+        two = _convert_with_printed_rate((V("other", "printed_exchange_rate", "USD", ExactValue("1.2")),
+                                          V("other", "printed_exchange_rate", "USD", ExactValue("1.3")), gross))
+        self.assertEqual(two, (gross,))

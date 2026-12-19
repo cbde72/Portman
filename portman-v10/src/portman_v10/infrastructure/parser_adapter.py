@@ -2324,6 +2324,15 @@ class PortmanParserAdapter:
                 rate_as_of=rate_as_of if isinstance(rate_as_of, date) else None,
                 rate_type=rate_type if isinstance(rate_type, str) else None,
             ))
+            # Nutzerentscheidung 19.12.2026 („Kurs vom Beleg“): Der gedruckte Kurs einer FNZ-Ausschüttung (Steuertabelle bzw.
+            # Bestandsbewertung, Parser 0.70.2) wird als Steuerdetail gespeichert; die Steuerauswertung rechnet damit den
+            # Bruttoertrag in der Fondswährung in EUR um (EUR = Betrag ÷ Kurs, als umgerechnet gekennzeichnet).
+            if (detection.plugin_id == "fnz.finvesto" and event.kind == "DIVIDEND" and base_currency == "EUR"
+                    and isinstance(quote_currency, str) and quote_currency != "EUR" and isinstance(printed_rate, Decimal)
+                    and printed_rate > 0):
+                components.append(PreviewComponent("tax_detail", "printed_exchange_rate", _exact(printed_rate), quote_currency,
+                                                   "printed_detail", False,
+                                                   source_evidence_ids=tuple(exchange_rate.evidence_ids)))
             evidence_id = exchange_rate.evidence_ids[0] if exchange_rate.evidence_ids else None
             if not check_exchange_rates:
                 continue
