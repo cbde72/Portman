@@ -597,9 +597,9 @@
           <thead><tr><th>Summenzeile</th><th>Anlage KAP</th><th class="num">laut Bank</th>{% if statement.compared %}<th class="num">laut Portman</th>{% endif %}</tr></thead>
           <tbody>
           {% for row in statement.rows %}
-            <tr><td>{{ row.label }}</td><td>{% if row.line %}Zeile {{ row.line }}{% endif %}</td>
+            <tr><td>{{ row.label }}{% if row.note %}<br><small class="muted tax-banksum-note">{{ row.note }}</small>{% endif %}</td><td>{% if row.line %}Zeile {{ row.line }}{% endif %}</td>
               <td class="num">{{ row.bank.text }}&nbsp;{{ row.bank.currency }}</td>
-              {% if statement.compared %}<td class="num">{% if row.portman %}{{ row.portman.text }}&nbsp;{{ row.portman.currency }}{% if row.differs %} <span class="chip chip-warn">weicht ab</span>{% endif %}{% endif %}</td>{% endif %}</tr>
+              {% if statement.compared %}<td class="num">{% if row.portman %}{{ row.portman.text }}&nbsp;{{ row.portman.currency }}{% if row.differs and row.explained %} <span class="chip">erklärt</span>{% elif row.differs %} <span class="chip chip-warn">weicht ab</span>{% endif %}{% elif row.note %}–{% endif %}</td>{% endif %}</tr>
           {% endfor %}
           </tbody>
         </table>

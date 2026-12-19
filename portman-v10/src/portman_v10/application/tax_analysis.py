@@ -280,6 +280,73 @@ def stock_gains(overview: TaxYearOverview, stock_instrument_ids) -> TaxAmount | 
     return TaxAmount(total, "complete" if count else None, count)
 
 
+_STATE_KEYS = {"income_after_loss_offset": "income", "capital_gains_tax": "capital_gains_tax",
+               "solidarity_surcharge": "solidarity_surcharge", "church_tax": "church_tax",
+               "credited_foreign_tax": "credited_foreign_tax"}
+
+
+def _euro(amount: RationalAmount) -> str:
+    text = f"{Decimal(amount.display(2)):,.2f}"
+    return text.replace(",", "\u202f").replace(".", ",").replace("\u202f", ".") + "\u00a0€"
+
+
+def _explain(overview: TaxYearOverview, record, key: str, bank: RationalAmount, portman: RationalAmount | None):
+    """Jahressummen-Abgleich (19.12.2026): belegte Ursachen, warum Portman fehlt oder abweicht – nie ein erfundener Wert.
+
+    1. Ertrags- oder Verkaufsbuchungen ganz ohne Steuerangaben: Die Portman-Summe ist unvollständig (nicht vergleichbar).
+    2. Erfassungsbeginn nach Beginn des Bescheinigungszeitraums: Vorgänge davor fehlen in Portman.
+    3. Kette der Jahresstände (Verrechnungstopf laut Steuermitteilungen) endet beim Bankwert: Der Rest entstand ohne eigene
+       Steuermitteilung. Erklärt ist die Abweichung, wenn Portman genau die belegten Änderungen zählt."""
+    untaxed = getattr(overview, "untaxed_income_events", 0)
+    if untaxed:
+        return None, (f"{untaxed} Ertrags- oder Verkaufsbuchung{'en' if untaxed != 1 else ''} ohne Steuerangaben im Jahr "
+                      "(Steuermitteilung fehlt) – Portman-Summe unvollständig"), False
+    gap = next((item for item in getattr(overview, "state_gaps", ()) if item.key == _STATE_KEYS.get(key)), None)
+    if portman is None:
+        note = "Portman-Summe unvollständig: mindestens ein Vorgang des Jahres nennt diesen Wert nicht"
+        if gap is not None and gap.final == bank:
+            note += "; Endstand laut Steuermitteilungen = Bankwert"
+        return None, note, False
+    if portman == bank:
+        return portman, None, False
+    first = getattr(overview, "first_booking", None)
+    if first is not None and record.period_start is not None and first > record.period_start:
+        return portman, (f"Portman erfasst diesen Steuerbezug erst ab {first:%d.%m.%Y}; Vorgänge davor fehlen in der "
+                         "Portman-Summe"), False
+    if gap is None or gap.final != bank:
+        return portman, None, False
+    note = "Endstand des Verrechnungstopfs laut Steuermitteilungen = Bankwert"
+    if gap.final != gap.documented:
+        note += (f"; davon {_euro(gap.final - gap.documented)} ohne eigene Steuermitteilung ({gap.gaps} Stelle"
+                 f"{'n' if gap.gaps != 1 else ''}" + (f", erste vor {gap.first_gap_before:%d.%m.%Y}" if gap.first_gap_before else "") + ")")
+    unlinked = getattr(gap, "unlinked", ZERO)
+    if unlinked != ZERO:
+        note += f"; Portman zählt {_euro(unlinked)} aus Buchungen ohne Steuermitteilung, die die Bank in diesen Lücken führt"
+    residual = portman - gap.documented - unlinked
+    if residual != ZERO:
+        note += f"; Portman weicht von den belegten Änderungen um {_euro(residual)} ab"
+    return portman, note, residual == ZERO and gap.final != gap.documented
+
+
+def _not_compared(record, key, partial, comparable, unsplit, sum_keys, stock) -> str | None:
+    """Jahressummen-Abgleich (19.12.2026): Grund, warum eine Bankzeile bei gewähltem Steuerbezug keinen Portman-Wert hat."""
+    if partial:
+        return "Kein Abgleich: Die Bescheinigung gilt je Kunde und deckt nicht genau die Konten dieses Steuerbezugs ab"
+    if not comparable:
+        return "Kein Abgleich: Zum Steuerbezug gehören Jahressummen mehrerer Depots oder Kunden"
+    if record.currency != "EUR":
+        return "Kein Abgleich: Jahressumme nicht in Euro"
+    if key == "exemption_used":
+        return ("Kein Abgleich: Portman führt den genutzten Sparer-Pauschbetrag je Freistellungsauftrag, nicht als belegte "
+                "Summe je Bescheinigung")
+    if unsplit and sum_keys:
+        return "Kein Einzelabgleich: Belege nennen nur die Gesamtsteuer; abgeglichen wird die Summenzeile"
+    if key == STOCK_GAINS_KEY:
+        return ("Portman-Summe unvollständig: Anlageklassen fehlen oder ein Aktienverkauf nennt keine Bemessungsgrundlage in Euro"
+                if stock is None or stock.status == "incomplete" else None)
+    return None
+
+
 def bank_sums(overview: TaxYearOverview, statements, refunds=None, stock_instrument_ids=None) -> tuple[AnnualTaxSummary, ...]:
     """Baader B6: Jahressummen laut Bank je Beleg; Abgleich nur, wenn ein Steuerbezug gewählt ist und genau eine
     Jahressumme zu ihm gehört (sonst mischt die Portman-Summe Depots) und die Portman-Summe vollständig belegt ist.
@@ -327,10 +394,16 @@ def bank_sums(overview: TaxYearOverview, statements, refunds=None, stock_instrum
                     portman = None if refunds[value.key] is None else portman - refunds[value.key]
             elif (comparable and id(record) not in partial and record.currency == "EUR" and value.key == STOCK_GAINS_KEY
                   and stock is not None):
-                portman = (stock.amount if stock.status == "complete"
-                           else ZERO if stock.status is None and record.depot_account_id is not None else None)
+                # Jahressummen-Abgleich (19.12.2026): Aktienverkäufe sind immer Depotbuchungen mit Steuerangaben; ohne
+                # sie ist Zeile 8 auch bei einer Bescheinigung je Kunde, die den Steuerbezug ganz abdeckt, belegt 0.
+                portman = (stock.amount if stock.status == "complete" else ZERO if stock.status is None else None)
+            note, explained = None, False
+            if comparable and id(record) not in partial and record.currency == "EUR" and sum_keys and not unsplit:
+                portman, note, explained = _explain(overview, record, value.key, bank, portman)
+            elif portman is None and overview.tax_subject_id is not None:
+                note = _not_compared(record, value.key, id(record) in partial, comparable, unsplit, sum_keys, stock)
             rows.append(AnnualTaxComparison(value.key, value.label, value.form_line, bank, portman,
-                                            portman is not None and portman != bank))
+                                            portman is not None and portman != bank, note, explained))
         by_key = {value.key: value for value in record.values}
         if unsplit and set(BANK_SUM_KEYS) <= set(by_key):
             bank = sum((_rational(by_key[key].amount) for key in BANK_SUM_KEYS), ZERO)
