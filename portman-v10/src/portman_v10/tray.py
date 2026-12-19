@@ -35,6 +35,26 @@ TASK_TEXT = {"kurse": "Kurse", "ordner": "Belegordner", "online": "Online-Abglei
 DATA_ROOT = PACKAGE_ROOT / "data"
 CHOICE_FILE = "tray-profil.json"
 DATABASE_FILE = "v10.sqlite"
+COURSE_SERVER_URL = "http://192.168.22.81:8765"
+COURSE_API_URL = COURSE_SERVER_URL + "/api/v1"
+
+
+def configure_course_api_environment(environ=os.environ) -> None:
+    """Setzt den lokalen Dataserver, lässt aber eine eigene, ausdrücklich konfigurierte URL bestehen."""
+    defaults = {
+        "PORTMAN_V10_DATASERVER_URL": COURSE_SERVER_URL,
+        "PORTMAN_V10_FX_API_URL": COURSE_API_URL,
+        "PORTMAN_V10_FACTSHEET_API_URL": COURSE_SERVER_URL,
+    }
+    previous = {
+        "PORTMAN_V10_DATASERVER_URL": {"http://gotify:8765"},
+        "PORTMAN_V10_FX_API_URL": {"http://gotify:8765/api/v1", "http://gotify:8765"},
+        "PORTMAN_V10_FACTSHEET_API_URL": {"http://gotify:8765"},
+    }
+    for key, default in defaults.items():
+        current = environ.get(key, "").strip().rstrip("/")
+        if not current or current in previous[key]:
+            environ[key] = default
 
 
 def list_profiles(root: Path, current: Path | None = None) -> list[Path]:
@@ -212,6 +232,18 @@ class PortmanTray:
     def status(self) -> str:
         return status_text(self.background.get_background_status(10), self.url)
 
+    def open_log(self) -> None:
+        """Öffnet das Tray-Protokoll mit der unter Windows zugeordneten Textanwendung."""
+        path = self.data_dir / "hintergrund" / "tray.log"
+        if not path.is_file():
+            self.notify("Die Tray-Logdatei wurde noch nicht angelegt")
+            return
+        try:
+            os.startfile(str(path))
+        except (AttributeError, OSError):
+            logger.exception("Tray-Logdatei konnte nicht geöffnet werden")
+            self.notify("Die Tray-Logdatei konnte nicht geöffnet werden")
+
     def notify(self, text: str) -> None:
         """Benachrichtigung aus dem Hintergrund-Thread (z. B. neue Belege); ohne Symbol nur im Protokoll."""
         icon = self._icon
@@ -275,6 +307,7 @@ class PortmanTray:
             pystray.MenuItem("Web-GUI öffnen", lambda: webbrowser.open(self.classic_url)),
             pystray.MenuItem("Web-GUI Neu", lambda: webbrowser.open(self.url), default=True),
             pystray.MenuItem("Status", lambda icon: icon.notify(self.status()[:250], "Portman V10")),
+            pystray.MenuItem("Logdatei öffnen", lambda icon: self.open_log()),
             pystray.MenuItem("Datenbank", pystray.Menu(lambda: self.profile_menu_items(pystray))),
             pystray.MenuItem("Neu starten", lambda: self.restart()),
             pystray.MenuItem("Beenden", lambda: self.request_stop()),
@@ -327,6 +360,7 @@ def main(argv: list[str] | None = None) -> int:
         args.profil = str(default_profile())
     data_dir = Path(args.profil).resolve()
     data_dir.mkdir(parents=True, exist_ok=True)
+    configure_course_api_environment()
     _configure_logging(data_dir)
     url = f"http://{HOST}:{args.port}/neu/"
 

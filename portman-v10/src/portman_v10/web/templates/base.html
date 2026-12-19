@@ -39,9 +39,11 @@
   {# GUI-Aufräumen 21.11.2026: gegliederte Seitenleiste; jede Seite bleibt erreichbar, Namen einheitlich. #}
   {% set nav_groups = [
     ("Vermögen", [("overview_page", "Übersicht", "grid"), ("depots_page", "Depots", "grid"),
-                  ("depot_holdings_page", "Bestände", "grid"), ("income_page", "Erträge", "wallet"),
+                  ("depot_holdings_page", "Bestände", "grid"), ("neu_depot_reconciliation_page", "Bestandsabgleich", "rows"),
+                  ("neu_onlineabruf_page", "Onlineabruf", "upload"), ("neu_market_cache", "Kurscache", "grid"),
+                  ("income_page", "Erträge", "wallet"),
                   ("performance_page", "Performance", "grid"), ("payments_page", "Zahlungen", "wallet"),
-                  ("realized_gains_page", "Realisierte Gewinne", "wallet")]),
+                  ("realized_gains_page", "Realisierte Gewinne", "wallet"), ("neu_institutions_page", "Banken", "wallet")]),
     ("Buchungen", [("transactions_page", "Buchungen", "rows"), ("transfers_page", "Überträge", "rows"), ("unknown_quantities_page", "Offene Stückzahlen", "rows"), ("categories_page", "Kategorien", "list")]),
     ("Import", [("index", "Import", "upload"), ("imports_page", "Importe", "list"), ("assignments_page", "Belege", "list")]),
     ("Steuern", [("tax_page", "Steuern", "wallet")]),

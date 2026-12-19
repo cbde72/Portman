@@ -383,7 +383,6 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 .filterbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
 .filter-search { display: inline-flex; align-items: center; gap: 8px; flex: 1 1 220px; max-width: 320px; color: var(--text-3); }
 .filter-search input { flex: 1; height: 36px; border: 0; background: transparent; color: var(--text); font: inherit; outline: none; }
-.filter-reset { margin-left: auto; }
 .analysis-head { padding: 22px 20px 4px; background: var(--surface); }
 .analysis-head .page-title { font-size: 26px; white-space: normal; }
 .page-sub { margin: 6px 0 0; color: var(--text-2); }
@@ -546,12 +545,14 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 .db-pairs dt { color: var(--text-2); } .db-pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
 .db-pairs dd.tone-positive { color: var(--pos); } .db-pairs dd.tone-negative { color: var(--neg); }
 .db-head sup { color: var(--text-3); }
-.db-profile-totals { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 14px 28px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.db-profile-totals { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 14px; padding: 14px 14px; background: var(--surface-2); border-bottom: 1px solid var(--border); }
 .db-profile-caption, .db-profile-note { margin: 0; color: var(--text-2); font-size: 12px; }
-.db-profile-kpis { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; }
-.db-profile-kpi { display: flex; align-items: baseline; gap: 8px; }
-.db-profile-kpi dt { color: var(--text-2); font-size: 13px; }
-.db-profile-kpi dd { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.db-profile-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 24px; width: 100%; margin: 0; }
+.db-profile-kpi { display: flex; align-items: baseline; justify-content: flex-start; gap: 8px; font-size: 24px; font-weight: 600; letter-spacing: -.02em; }
+#db-profile-wealth { justify-content: flex-end; font-size: 24px; }
+.db-profile-kpi dt { color: var(--text); font-size: inherit; }
+.db-profile-kpi dd { display: flex; justify-content: flex-end; gap: 4px 12px; margin: 0; font-weight: 400; font-variant-numeric: tabular-nums; text-align: right; }
+.db-profile-total { color: var(--accent); font-size: inherit; white-space: nowrap; }
 .db-profile-total sup { margin-left: 4px; color: var(--text-3); font-size: 10px; font-weight: 400; }
 .db-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; padding: 20px 28px; }
 .db-card { padding: 0 16px 12px; }
@@ -569,6 +570,9 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 @media (max-width: 1100px) {
   .db-head, .db-figures, .db-cards { grid-template-columns: 1fr; }
   .db-donut { justify-self: center; }
+}
+@media (max-width: 680px) {
+  .db-profile-kpis { grid-template-columns: 1fr; }
 }
 
 /* Portfolioanalyse, Reiter Steuern (9. Dezember 2026) */

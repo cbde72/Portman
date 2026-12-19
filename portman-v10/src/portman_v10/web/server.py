@@ -4358,28 +4358,8 @@ def create_app(
 
     @app.get("/neu/imports")
     def neu_imports_page():
-        filters = {
-            "query": request.args.get("q", "").strip(),
-            "bank": request.args.get("bank", "").strip(),
-            "document_type": request.args.get("document_type", "").strip(),
-            "parser_version": request.args.get("parser_version", "").strip(),
-            "document_status": request.args.get("document_status", "all"),
-            "page": max(1, request.args.get("page", 1, type=int) or 1),
-            "page_size": 100,
-        }
-        if filters["document_status"] not in {"all", "eligible", "unsupported"}:
-            filters["document_status"] = "all"
-        try:
-            documents = workflow.list_reprocessing_documents(**filters)
-            options = workflow.reprocessing_document_options()
-        except ApplicationError as error:
-            abort(409 if error.code == ErrorCode.STALE_REVISION else 400, description=error.message)
-        return render_template("neu/imports_reprocessing.html", nav=neu_view.NEU_NAV, active="neu_imports_page",
-            csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)), filters=filters,
-            options=options, documents=documents.documents, total=documents.total,
-            has_previous=filters["page"] > 1, has_next=filters["page"] * filters["page_size"] < documents.total,
-            error=request.args.get("error"), notice=request.args.get("notice"),
-            skipped=request.args.get("skipped", type=int), branch=branch, commit=commit, profile=profile)
+        return redirect(url_for("imports_page", view="imports", tab="reparse", q=request.args.get("q", ""),
+                                document_status=request.args.get("document_status", "all")), code=303)
 
     @app.post("/neu/imports/reprocess")
     def neu_imports_reprocess():
@@ -5640,6 +5620,11 @@ def create_app(
         seit dem ersten Bestand, Wertentwicklung und kumulierte zeitgewichtete Rendite. Nur Kernwerte
         (get_portfolio_weighting, get_dashboard_returns); hier nur Beschriftung und Diagrammgeometrie."""
         today, as_of, error, step, depots, requested_depot = neu_request_state()
+        move = request.args.get("move")
+        if move in {"previous", "next", "today"}:
+            target = today if move == "today" else shift(as_of, step, -1 if move == "previous" else 1)
+            return redirect(url_for("neu_dashboard_page", date=target.isoformat(), step=step,
+                                    depot=requested_depot or None), code=303)
         depot_ids = (requested_depot,) if requested_depot else ()
         ZERO_RATIONAL = RationalAmount(0)
         head, donut, data_revision, weighting = None, (), None, None
@@ -5735,9 +5720,10 @@ def create_app(
                 dash["perf_since"] = label(cumulative.since)
                 dash["perf_partial"] = cumulative.partial_count
         return render_template(
-            "neu/dashboard.html", background_pending=background_pending(), precompute_notice=precompute_notice(), head=head, donut=donut, dash=dash, error=error,
+            "neu/dashboard.html", background_pending=background_pending(), head=head, donut=donut, dash=dash, error=error,
             profile_totals=profile_totals,
-            as_of_text=neu_view.german_date(as_of), as_of_input=as_of.strftime("%d.%m.%Y"), step=step, depots=depots,
+            as_of_text=neu_view.german_date(as_of), as_of_input=as_of.strftime("%d.%m.%Y"), step=step, steps=STEPS,
+            is_today=as_of == today, depots=depots,
             selected_depot=requested_depot, data_revision=dash.get("data_revision", data_revision),
             analysis_url=url_for("neu_analysis_page", tab="kapital", date=as_of.strftime("%d.%m.%Y"),
                                  depot=requested_depot or None),

@@ -2,8 +2,8 @@
 
 Geldkonten zählen mit ihrem Stand laut Bestandsindex (``Overview``), Depots mit dem Kurswert laut Finanzreport
 (``DepotMetricTotal`` „market_value“); ohne Report zählt der berechnete Kurswert der letzten Abrechnung und wird
-gezählt (``calculated_count``, Nutzerentscheidung 8. Dezember 2026). Es gilt die Regel der Depotsummen: Fehlt in einer Währung ein Wert, bekommt die
-Gruppe keinen Teilbetrag (unbekannt, nicht 0) und nennt die Anzahl der fehlenden Werte.
+gezählt (``calculated_count``, Nutzerentscheidung 8. Dezember 2026). Gesamtvermögen zeigt bei fehlenden Werten keinen
+Teilbetrag. Cash und Gesamtvermögen zeigen jeweils die Summe der bekannten Werte.
 """
 from dataclasses import dataclass
 from typing import Literal
@@ -38,7 +38,7 @@ class CurrencyTotal:
     def completeness(self) -> Literal["complete", "incomplete", "unknown", "not_reported"]:
         if self.currency is None:
             return "not_reported" if self.not_reported else "unknown"
-        return "complete" if self.amount is not None else "incomplete"
+        return "incomplete" if self.unavailable_count else "complete"
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,9 +62,9 @@ class WealthByInstitution:
     data_revision: int | None = None
 
 
-def currency_totals(values) -> tuple[CurrencyTotal, ...]:
-    """Summe je Währung; eine Währung mit unbekanntem Wert erhält keinen Teilbetrag. Werte ohne Währung bleiben eine
-    eigene, unbekannte Gruppe (nie in eine Währung gemischt)."""
+def currency_totals(values, *, allow_partial: bool = False) -> tuple[CurrencyTotal, ...]:
+    """Summe je Währung; unbekannte Werte sperren die Summe, außer `allow_partial` zeigt ausdrücklich eine Zwischensumme.
+    Werte ohne Währung bleiben eine eigene, unbekannte Gruppe (nie in eine Währung gemischt)."""
     groups: dict[str | None, list[AccountValue]] = {}
     for value in values:
         groups.setdefault(value.currency or None, []).append(value)
@@ -72,8 +72,9 @@ def currency_totals(values) -> tuple[CurrencyTotal, ...]:
     for currency in sorted(groups, key=lambda item: (item is None, item or "")):
         members = groups[currency]
         missing = sum(1 for value in members if value.amount is None or currency is None)
-        amount = (ExactValue(sum_decimal_text([value.amount.text for value in members]))
-                  if currency is not None and not missing else None)
+        known = [value for value in members if value.amount is not None]
+        amount = (ExactValue(sum_decimal_text([value.amount.text for value in known]))
+                  if currency is not None and known and (allow_partial or not missing) else None)
         totals.append(CurrencyTotal(currency, amount, len(members), missing,
                                     sum(value.calculated_count for value in members) if amount is not None else 0,
                                     currency is None and not any(value.reported for value in members)))
@@ -116,5 +117,6 @@ def wealth_by_institution(accounts: tuple[Account, ...], overview: Overview,
         for name, members in sorted(by_institution.items(), key=lambda item: (item[0] == NO_INSTITUTION, item[0].casefold())))
     every_value = tuple(value for institution in institutions for member in institution.accounts
                         if member.account.include_in_total for value in member.values)
-    return WealthByInstitution(institutions, currency_totals(every_value),
-                               currency_totals(value for value in every_value if value.kind == "cash"))
+    return WealthByInstitution(institutions, currency_totals(every_value, allow_partial=True),
+                               currency_totals((value for value in every_value if value.kind == "cash"),
+                                               allow_partial=True))

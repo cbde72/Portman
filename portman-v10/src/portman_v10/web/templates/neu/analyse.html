@@ -35,7 +35,7 @@
 {% block title %}Portfolioanalyse{% endblock %}
 {% block content %}
 <div class="analysis-view" id="analysis-view">
-  {# Filterleiste: Suche, Depotauswahl, Stichtag, Zurücksetzen (GET, ohne JavaScript nutzbar). #}
+  {# Filterleiste: Suche, Depotauswahl und Stichtag (GET, ohne JavaScript nutzbar). #}
   <form method="get" action="{{ url_for('neu_analysis_page') }}" class="filterbar" id="an-filter">
     <input type="hidden" name="tab" value="{{ tab }}">
     {% if tab == "steuern" %}
@@ -68,7 +68,6 @@
     </fieldset>
     <button type="submit" name="move" value="today" class="btn{% if is_today %} is-current{% endif %}">Heute</button>
     <button type="submit" class="btn btn-primary">Anzeigen</button>
-    <a class="btn filter-reset" href="{{ url_for('neu_analysis_page', tab=tab) }}" id="an-reset">↺ Zurücksetzen</a>
   </form>
   {% if precompute_notice %}<p class="warning" role="status" id="precompute-stale">{{ precompute_notice }}</p>{% endif %}
 

@@ -7,12 +7,20 @@ if (-not (Test-Path -LiteralPath $python)) {
 Push-Location $PSScriptRoot
 $previousPythonPath = $env:PYTHONPATH
 $previousDataDir = $env:PORTMAN_V10_WEB_DATA
+$previousDataServerUrl = $env:PORTMAN_V10_DATASERVER_URL
 $previousFxApiUrl = $env:PORTMAN_V10_FX_API_URL
+$previousFactsheetApiUrl = $env:PORTMAN_V10_FACTSHEET_API_URL
 $server = $null
 try {
     $env:PYTHONPATH = Join-Path $PSScriptRoot 'src'
-    if ([string]::IsNullOrWhiteSpace($env:PORTMAN_V10_FX_API_URL)) {
-        $env:PORTMAN_V10_FX_API_URL = 'http://gotify:8765/api/v1'
+    if ([string]::IsNullOrWhiteSpace($env:PORTMAN_V10_DATASERVER_URL) -or $env:PORTMAN_V10_DATASERVER_URL.TrimEnd('/') -eq 'http://gotify:8765') {
+        $env:PORTMAN_V10_DATASERVER_URL = 'http://192.168.22.81:8765'
+    }
+    if ([string]::IsNullOrWhiteSpace($env:PORTMAN_V10_FX_API_URL) -or $env:PORTMAN_V10_FX_API_URL.TrimEnd('/') -in @('http://gotify:8765', 'http://gotify:8765/api/v1')) {
+        $env:PORTMAN_V10_FX_API_URL = 'http://192.168.22.81:8765/api/v1'
+    }
+    if ([string]::IsNullOrWhiteSpace($env:PORTMAN_V10_FACTSHEET_API_URL) -or $env:PORTMAN_V10_FACTSHEET_API_URL.TrimEnd('/') -eq 'http://gotify:8765') {
+        $env:PORTMAN_V10_FACTSHEET_API_URL = 'http://192.168.22.81:8765'
     }
     & $python -c "from importlib.metadata import version; import flask, portman_parsers, fints, requests; print('Flask', version('Flask'), '| fints', version('fints'), '| requests', version('requests'), '| portman-parsers', version('portman-parsers'))"
     if ($LASTEXITCODE -ne 0) {
@@ -60,6 +68,8 @@ try {
     if ($server -and -not $server.HasExited) { $server.Kill($true); $server.WaitForExit() }
     $env:PYTHONPATH = $previousPythonPath
     $env:PORTMAN_V10_WEB_DATA = $previousDataDir
+    $env:PORTMAN_V10_DATASERVER_URL = $previousDataServerUrl
     $env:PORTMAN_V10_FX_API_URL = $previousFxApiUrl
+    $env:PORTMAN_V10_FACTSHEET_API_URL = $previousFactsheetApiUrl
     Pop-Location
 }

@@ -9,30 +9,32 @@
       <option value=""{% if not selected_depot %} selected{% endif %}>Alle Depots</option>
       {% for depot in depots %}<option value="{{ depot.account_id }}"{% if selected_depot == depot.account_id %} selected{% endif %}>{{ depot.name }}{% if not depot.active %} (deaktiviert){% endif %}</option>{% endfor %}
     </select>
-    <label class="visually-hidden" for="db-date">Stichtag (TT.MM.JJJJ)</label>
-    <input id="db-date" type="text" name="date" value="{{ as_of_input }}" class="date-input" inputmode="numeric"
-           pattern="\d{1,2}\.\d{1,2}\.(\d{2}|\d{4})|\d{4}-\d{2}-\d{2}" title="Stichtag als TT.MM.JJJJ" autocomplete="off">
+    <div class="date-nav">
+      <button type="submit" name="move" value="previous" class="icon-btn" aria-label="Einen {{ dict(steps)[step] }} zurück" title="Einen {{ dict(steps)[step] }} zurück"><svg class="i" aria-hidden="true"><use href="#i-left"/></svg></button>
+      <label class="visually-hidden" for="db-date">Stichtag (TT.MM.JJJJ)</label>
+      <input id="db-date" type="text" name="date" value="{{ as_of_input }}" class="date-input" inputmode="numeric"
+             pattern="\d{1,2}\.\d{1,2}\.(\d{2}|\d{4})|\d{4}-\d{2}-\d{2}" title="Stichtag als TT.MM.JJJJ" autocomplete="off">
+      <button type="submit" name="move" value="next" class="icon-btn" aria-label="Einen {{ dict(steps)[step] }} vor" title="Einen {{ dict(steps)[step] }} vor"><svg class="i" aria-hidden="true"><use href="#i-right"/></svg></button>
+    </div>
+    <fieldset class="segmented">
+      <legend class="visually-hidden">Schritt</legend>
+      {% for key, label in steps %}<label><input type="radio" name="step" value="{{ key }}"{% if key == step %} checked{% endif %}><span>{{ label }}</span></label>{% endfor %}
+    </fieldset>
+    <button type="submit" name="move" value="today" class="btn{% if is_today %} is-current{% endif %}">Heute</button>
     <button type="submit" class="btn btn-primary">Anzeigen</button>
-    <a class="btn filter-reset" href="{{ url_for('neu_dashboard_page') }}" id="db-reset">↺ Zurücksetzen</a>
   </form>
   {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
-  {% if precompute_notice %}<p class="warning" role="status" id="precompute-stale">{{ precompute_notice }}</p>{% endif %}
   {% if background_pending %}<p class="notice" role="status" id="db-background"><a href="{{ url_for('neu_background_page') }}">{{ background_pending }} {{ "neuer Beleg" if background_pending == 1 else "neue Belege" }} zu prüfen</a></p>{% endif %}
   {% if profile_totals is not none %}
-  <section class="db-profile-totals" id="db-profile-totals" aria-label="Gesamtwerte des Profils am {{ as_of_text }}">
-    <p class="db-profile-caption">Gesamtwerte des Profils · {{ as_of_text }}</p>
+  <section class="db-profile-totals" id="db-profile-totals" aria-label="Gesamtwerte">
     <dl class="db-profile-kpis">
       {% for key, label in (("cash", "Cash-Bestand"), ("wealth", "Gesamtvermögen")) %}
       <div class="db-profile-kpi" id="db-profile-{{ key }}"><dt>{{ label }}</dt><dd>
-        {% for total in profile_totals[key] %}<span class="db-profile-total">{% if total.amount %}{{ total.amount.text }}&nbsp;{{ total.amount.currency }}{% else %}–{% endif %}
-          {% if total.completeness == "incomplete" %}<sup title="{{ total.unavailable_count }} von {{ total.value_count }} Werten unbekannt; deshalb keine Summe">ohne {{ total.unavailable_count }} {{ "Wert" if total.unavailable_count == 1 else "Werte" }}</sup>
-          {% elif total.completeness in ("unknown", "not_reported") %}<sup title="Wert oder Währung nicht belegt">unbekannt</sup>{% endif %}
-          {% if total.calculated_count %}<sup title="Kurswert aus der letzten Abrechnung berechnet">davon {{ total.calculated_count }} berechnet</sup>{% endif %}</span>
+        {% for total in profile_totals[key] %}<span class="db-profile-total">{% if total.amount %}{{ total.amount.text }}&nbsp;{{ total.amount.currency }}{% else %}–{% endif %}</span>
         {% else %}<span class="num unknown" title="keine Werte">–</span>{% endfor %}
       </dd></div>
       {% endfor %}
     </dl>
-    <p class="db-profile-note">Depotfilter und Portfolioanalyse beziehen sich weiterhin auf die ausgewählten Depots.</p>
   </section>
   {% endif %}
   {% if head %}
