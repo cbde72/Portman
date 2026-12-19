@@ -129,7 +129,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         # D5: Depot-Tagesauszug mit Ertragsausschüttung / Kauf aus Ertrag (Einzelabrechnung je Unterdepot).
         HandlerMetadata("ertragsabrechnung", "Deka Ertragsabrechnung (Depot-Tagesauszug)", True),
     )),
-    PluginMetadata("fnz.finvesto", "FNZ / Finvesto", "2.9", (
+    PluginMetadata("fnz.finvesto", "FNZ / Finvesto", "2.10", (
         HandlerMetadata("depotinformationen", "FNZ Ausführliche Depotinformationen", True, "PARTIAL"),
         HandlerMetadata("fondsmitteilung", "FNZ Fondsmitteilung", True),
         HandlerMetadata("kundeninformation", "FNZ Kundeninformation", True),
@@ -137,6 +137,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("depotbestand_information", "FNZ Depotbestand (Bestandsübersicht)", True, "PARTIAL"),
         HandlerMetadata("kosteninformation_aggregiert", "FNZ Individuelle Kosteninformation (Ex-post aggregiert)", True, "PARTIAL"),
         HandlerMetadata("ertraegnisaufstellung_information", "FNZ Erträgnisaufstellung", True, "PARTIAL"),
+        HandlerMetadata("ertraegnisaufstellung", "FNZ Erträgnisaufstellung (steuerrelevante Umsätze)", True),
         HandlerMetadata("umsatzabrechnung", "FNZ Umsatzabrechnung", True),
         HandlerMetadata("depotauszug", "FNZ Depotauszug", True),
         HandlerMetadata("kontoauszug", "finvesto Konto flex Kontoauszug", True),
@@ -191,8 +192,8 @@ def validate_allowlist() -> None:
     if len(ids) != len(set(ids)):
         raise RuntimeError("duplicate plugin id in allowlist")
     # 4.70: + Baader-Kryptoabrechnung (Kauf); 4.76: + Chase Kontoauszug; B6: + Baader-Erträgnisaufstellung; F3: + FNZ-Steuerbescheinigung; D2: + Deka-Steuerbescheinigung; + Baader-Steuerbescheinigung; D5: + Deka-Ertragsabrechnung; 0.68.0: + Miles & More Umsatzabrechnung
-    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 117:
-        raise RuntimeError("allowlist must contain exactly 117 handlers")
+    if sum(len(plugin.handlers) for plugin in APPROVED_PLUGINS) != 118:
+        raise RuntimeError("allowlist must contain exactly 118 handlers")
     if {plugin.group for plugin in APPROVED_PLUGINS} != {
         "comdirect", "Baader", "ING", "Deka", "FNZ / Finvesto", "Renault",
         "Bank of Scotland", "pbb direkt", "Chase", "Miles & More", "Generischer Dokument-Fallback",

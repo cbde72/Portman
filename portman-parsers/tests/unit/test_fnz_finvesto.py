@@ -38,6 +38,83 @@ Summe Bruttoertrag 1,48
     ]
 
 
+INCOME_STATEMENT = """European Bank for Financial Services GmbH (ebase®)
+Erträgnisaufstellung
+für den Zeitraum 01.01.2022 - 31.12.2022
+Freistellungsgründe GesamtAnlage KAP Inanspruchnahme /
+Verrechnung
+Verfügbar
+EUR
+Verlusttopf Aktien Zeile 13 0,00 0,00 0,00
+Verlusttopf Sonstige Zeile 12 2,00 1,00 1,00
+Sparerpauschbetrag Zeile 16 oder 17 50,00 50,00 0,00
+Ausländische Quellensteuer Zeile 40 und 41 0,00 0,00 0,00
+Aufstellung der steuerrelevanten Umsätze
+Fondsertrag in Depotposition 12345678.02
+IE0032077012 - Beispiel-Fonds
+Ref. Nr. 0400000101/25032022, Buchungsdatum 25.03.2022 EUR
+Ertrag KESt SolZ KiSt VVT Ausl. QueSt Betrag
+Ausschüttung 0,22
+Summe Bruttoertrag 0,22
+Inanspruchnahme -0,22
+Sparerpauschbetrag
+Fondsertrag in Depotposition 12345678.02
+IE0032077012
+Ref. Nr. 0400000102/24062022, Buchungsdatum 24.06.2022 EUR
+Ertrag KESt SolZ KiSt VVT Ausl. QueSt Betrag
+Ausschüttung 0,77
+Summe Bruttoertrag 0,77
+Abbau VVT Sonstige -0,59
+-0,18Inanspruchnahme
+Sparerpauschbetrag
+Entgeltbelastung Verkauf in Depotposition 12345678.01
+LU0392495965 - Beispiel-ETF
+Ref. Nr. 0400000103/05012022, Buchungsdatum 07.01.2022 EUR
+Ertrag KESt SolZ KiSt VVT Ausl. QueSt Betrag
+Aufbau VVT Sonstige 1,25
+Fondsertrag in Depotposition 12345678.02
+IE0032077012 - Beispiel-Fonds
+Ref. Nr. 0400000104/23092022, Buchungsdatum 23.09.2022 EUR
+Ertrag KESt SolZ KiSt VVT Ausl. QueSt Betrag
+Ausschüttung 0,55
+Summe Bruttoertrag 0,55
+Inanspruchnahme -0,50
+Sparerpauschbetrag
+Fondsliquidation Verkauf in Depotposition 12345678.01
+LU0392495965 - Beispiel-ETF
+Ref. Nr. 0450000105/29122022, Buchungsdatum 30.12.2022 EUR
+Ertrag KESt SolZ KiSt VVT Ausl. QueSt Betrag
+Sonstige Veräußerungsgewinne 1.031,41
+Summe Bruttoertrag 1.031,41
+Inanspruchnahme -6,25
+Sparerpauschbetrag
+Seite 2 von 3
+Hinweise zu der Erträgnisaufstellung für Privatanleger
+Kapitalertragsteuer wird nur einbehalten, wenn …
+"""
+
+
+def test_income_statement_rows_prove_zero_tax_only_when_fully_covered_0_70_0():
+    """0.70.0: Erträgnisaufstellung ohne Vorabpauschale – eigener Handler, Freistellungstabelle und Einzelzeilen. „Steuer 0“
+    nur bei vollständiger Deckung durch Verlusttopf/Pauschbetrag bzw. reinem Verlust; Teildeckung und Liquidation nicht."""
+    plugin = FnzFinvestoPlugin()
+    source = PdfDocument("ea", "a" * 64, (PdfPage(1, INCOME_STATEMENT),), "ea.pdf")
+    detection, = plugin.detect(source)
+    assert detection.handler_id == "ertraegnisaufstellung"
+    result = plugin.parse(source, detection)
+    assert not [issue for issue in validate_parsed_document(result) if issue.severity.value == "ERROR"]
+    assert result.events == () and len(result.loss_offsets) == 1
+    import json
+    rows = {row["reference"]: row for row in json.loads(result.attributes["itemized_tax_bases"])}
+    assert set(rows) == {"0400000101/25032022", "0400000102/24062022", "0400000103/05012022", "0400000104/23092022"}
+    assert [ref for ref, row in rows.items() if row.get("zero_tax_evidence_ids")] == [
+        "0400000101/25032022", "0400000102/24062022", "0400000103/05012022"]
+    assert rows["0400000103/05012022"]["amount"] == "-1.25" and rows["0400000102/24062022"]["isin"] == "IE0032077012"
+    evidence = {item.evidence_id: item.excerpt for item in result.evidence}
+    assert [evidence[key] for key in rows["0400000102/24062022"]["zero_tax_evidence_ids"]] == [
+        "Abbau VVT Sonstige -0,59", "-0,18Inanspruchnahme"]
+
+
 def test_turnover_detects_and_parses_dividend_reinvestment_and_buy():
     plugin = FnzFinvestoPlugin(); source = document("turnover.txt")
     detection = plugin.detect(source)[0]
@@ -160,11 +237,15 @@ def test_foreign_currency_tax_components_reconcile_to_documented_total():
     dividend = result.events[0]
     assert dividend.cash_movements[0].amount == Decimal("2.44")
     assert dividend.tax_events[0].actually_withheld_tax == Decimal("0.54")
+    # 0.70.1: Steuerarten wie gedruckt in EUR (bisher × Devisenkurs in USD); der Gesamtabzug bleibt in USD.
     assert [(item.kind, item.amount, item.currency) for item in dividend.tax_events[0].components] == [
-        ("CAPITAL_GAINS_TAX", Decimal("0.52"), "USD"),
-        ("SOLIDARITY_SURCHARGE", Decimal("0.02"), "USD"),
-        ("CHURCH_TAX", Decimal("0.00"), "USD"),
+        ("CAPITAL_GAINS_TAX", Decimal("0.45"), "EUR"),
+        ("SOLIDARITY_SURCHARGE", Decimal("0.02"), "EUR"),
+        ("CHURCH_TAX", Decimal("0.00"), "EUR"),
     ]
+    assert dividend.tax_events[0].currency == "USD"
+    evidence_texts = {item.evidence_id: item.excerpt for item in result.evidence}
+    assert all("0,45 EUR" in evidence_texts[key] for item in dividend.tax_events[0].components for key in item.evidence_ids)
     # 4.79: Devisenkurs der Ausschüttung als gerichteter Kurs EUR/USD mit Fundstelle der Steuertabelle, ohne Kursdatum.
     (rate,) = dividend.exchange_rates
     assert (rate.base_currency, rate.quote_currency, rate.rate, rate.rate_date) == ("EUR", "USD", Decimal("1.153077"), MissingValue.UNKNOWN)
@@ -176,10 +257,22 @@ def test_foreign_currency_tax_components_reconcile_to_documented_total():
     assert {issue.code for issue in validate_parsed_document(result)} == {"FNZ_REINVESTMENT_LINK"}
 
 
-def test_dividend_without_tax_table_has_no_exchange_rate():
+def test_dividend_without_tax_table_uses_printed_valuation_rate_of_the_same_fund_0_70_2():
+    """0.70.2 (Nutzerentscheidung 19.12.2026, „Kurs vom Beleg“): Ohne Steuertabelle gilt der Devisenkurs der Bestandszeile
+    desselben Fonds im Auszug (mit Bewertungsdatum); bei zwei Zeilen dieses Fonds bleibt der Kurs unbekannt."""
     plugin = FnzFinvestoPlugin(); source = document("turnover.txt")
     result = plugin.parse(source, plugin.detect(source)[0])
-    assert all(not event.exchange_rates for event in result.events)
+    dividend = result.events[0]
+    (rate,) = dividend.exchange_rates
+    assert (rate.base_currency, rate.quote_currency, rate.rate, rate.rate_date, rate.rate_type) == (
+        "EUR", "USD", Decimal("1.0000"), date(2025, 12, 22), "DEPOT_VALUATION")
+    evidence = {item.evidence_id: item.excerpt for item in result.evidence}
+    assert evidence[rate.evidence_ids[0]].startswith("02 DE0008474511")
+    assert all(not event.exchange_rates for event in result.events[1:])
+    text = (FIXTURES / "turnover.txt").read_text(encoding="utf-8").replace(
+        "Depotgesamtwert", "03 DE0008474511 1,000 100,0000 USD 22.12.2025 1,0100 99,01 EUR\nDepotgesamtwert", 1)
+    ambiguous = PdfDocument("two-rows", "c" * 64, (PdfPage(1, text),), "two.pdf")
+    assert not plugin.parse(ambiguous, plugin.detect(ambiguous)[0]).events[0].exchange_rates
 
 
 def test_vertical_depot_position_and_evidence_page_are_preserved():

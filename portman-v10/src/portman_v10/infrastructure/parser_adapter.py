@@ -1,7 +1,7 @@
 """Einzige Grenze, an der portman-parsers-Objekte vorkommen."""
 from datetime import date, timedelta
 from dataclasses import replace
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
 from importlib.util import find_spec
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -79,6 +79,9 @@ V10_INFORMATION_HANDLERS = frozenset({("user.comdirect-ertraege", "kosteninforma
                                       ("baader.pdf", "ertraegnisaufstellung"),
                                       # FNZ F3: Jahressteuerbescheinigung – Jahressummen laut Bank, nur Abgleich.
                                       ("fnz.finvesto", "steuerbescheinigung"),
+                                      # Parser 0.70.0: FNZ-Erträgnisaufstellung – Freistellungsstand und Einzelzeilen je
+                                      # Vorgang (Zuordnung über die Referenz), keine Buchung.
+                                      ("fnz.finvesto", "ertraegnisaufstellung"),
                                       # Deka D2: eigenständige Jahressteuerbescheinigung – ebenso nur Abgleich.
                                       ("user.deka-quartalsbericht", "steuerbescheinigung"),
                                       # Baader-Jahressteuerbescheinigung – ebenso nur Abgleich.
@@ -209,7 +212,8 @@ V10_ADDITIONAL_HANDLERS = frozenset({
     ("fnz.finvesto", handler_id) for handler_id in ("umsatzabrechnung", "depotauszug", "kontoauszug")
 }) | frozenset({("user.pbb-direkt", handler_id) for handler_id in (
     "kontoauszug", "rechnungsabschluss", "steuerreport", "steuerbescheinigung", "steueroptimierung", "archiv",
-)}) | frozenset({("fnz.finvesto", "vorabpauschale"), ("fnz.finvesto", "steuerbescheinigung")}) | frozenset({
+)}) | frozenset({("fnz.finvesto", "vorabpauschale"), ("fnz.finvesto", "steuerbescheinigung"),
+                                    ("fnz.finvesto", "ertraegnisaufstellung")}) | frozenset({
     ("renault.kontoauszug", handler_id) for handler_id in ("kontoauszug", "zinsmitteilung", "steuerbescheinigung")
 }) | frozenset({("user.bank-of-scotland-kontoauszug", handler_id) for handler_id in (
     "steuerbescheinigung_information", "kontoauszug", "zinsinformation", "bereitstellungsmitteilung",
@@ -504,6 +508,15 @@ def _valid_isin(value: str | None) -> bool:
                    (digit * (2 if (len(expanded) - index) % 2 == 0 else 1)) % 10
                    for index, char in enumerate(expanded))
     return checksum % 10 == 0
+
+
+def _tax_in_cents(exact: Decimal, printed: Decimal) -> bool:
+    """Belegter Steuerbetrag passt zum exakten Satz-Betrag, kaufmännisch oder bankseitig gerundet.
+
+    Fehlerbericht 19.12.2026 (BoS-Festgeldzins): Bei einem halben Cent (z. B. 25 % von 10,02 = 2,505) druckt die Bank
+    aufgerundet 2,51; die frühere Prüfung rundete mit ROUND_HALF_EVEN auf 2,50 und ließ die Steuer am Zins fehlen."""
+    cent = Decimal("0.01")
+    return printed in {exact.quantize(cent, ROUND_HALF_UP), exact.quantize(cent, ROUND_HALF_EVEN)}
 
 
 class PortmanParserAdapter:
@@ -1411,7 +1424,7 @@ class PortmanParserAdapter:
 
             rows = json.loads(raw)
             references.append((ITEMIZED_TAX_BASES, json.dumps({"depot": depot_account_id, "rows": rows})))
-            evidence_ids = tuple(dict.fromkeys((*evidence_ids, *(key for row in rows for key in row["evidence_ids"]))))
+            evidence_ids = tuple(dict.fromkeys((*evidence_ids, *(key for row in rows for key in (*row["evidence_ids"], *row.get("zero_tax_evidence_ids", ()))))))
         labels = {"LOSS_OFFSET": "Verlustverrechnung", "TAX_ADJUSTMENT": "Steuerausgleichsrechnung",
                   "TAX_NOTICE_STATE": "Jahresstand laut Steuermitteilung"}
         return PreviewItem(
@@ -1676,9 +1689,6 @@ class PortmanParserAdapter:
             amount = amount or abs(movement.amount)
             rows.append((event, movement, kind, amount))
 
-        def rounded_cents(amount):
-            return amount.quantize(Decimal("0.01"))
-
         tax_for_interest: dict[str, list] = {}
         source_tax_rows: set[str] = set()
         capital_rows = [row for row in rows if row[2] == "CAPITAL_GAINS_TAX"]
@@ -1688,7 +1698,7 @@ class PortmanParserAdapter:
                        if interest.event_date == event.event_date and len(interest.cash_movements) == 1
                        and interest.cash_movements[0].account_id == movement.account_id
                        and interest.cash_movements[0].currency == movement.currency
-                       and rounded_cents(interest.cash_movements[0].amount * Decimal("0.25")) == amount]
+                       and _tax_in_cents(interest.cash_movements[0].amount * Decimal("0.25"), amount)]
             if len(matches) == 1:
                 tax_for_interest.setdefault(matches[0].event_id, []).append(row)
 
@@ -1703,7 +1713,7 @@ class PortmanParserAdapter:
                     continue
                 linked_capital = [candidate for candidate in tax_for_interest.get(interest.event_id, ())
                                   if candidate[2] == "CAPITAL_GAINS_TAX"
-                                  and rounded_cents(candidate[3] * Decimal("0.055")) == amount]
+                                  and _tax_in_cents(candidate[3] * Decimal("0.055"), amount)]
                 if len(linked_capital) == 1:
                     matches.append(interest)
             if len(matches) == 1:
@@ -2314,6 +2324,15 @@ class PortmanParserAdapter:
                 rate_as_of=rate_as_of if isinstance(rate_as_of, date) else None,
                 rate_type=rate_type if isinstance(rate_type, str) else None,
             ))
+            # Nutzerentscheidung 19.12.2026 („Kurs vom Beleg“): Der gedruckte Kurs einer FNZ-Ausschüttung (Steuertabelle bzw.
+            # Bestandsbewertung, Parser 0.70.2) wird als Steuerdetail gespeichert; die Steuerauswertung rechnet damit den
+            # Bruttoertrag in der Fondswährung in EUR um (EUR = Betrag ÷ Kurs, als umgerechnet gekennzeichnet).
+            if (detection.plugin_id == "fnz.finvesto" and event.kind == "DIVIDEND" and base_currency == "EUR"
+                    and isinstance(quote_currency, str) and quote_currency != "EUR" and isinstance(printed_rate, Decimal)
+                    and printed_rate > 0):
+                components.append(PreviewComponent("tax_detail", "printed_exchange_rate", _exact(printed_rate), quote_currency,
+                                                   "printed_detail", False,
+                                                   source_evidence_ids=tuple(exchange_rate.evidence_ids)))
             evidence_id = exchange_rate.evidence_ids[0] if exchange_rate.evidence_ids else None
             if not check_exchange_rates:
                 continue

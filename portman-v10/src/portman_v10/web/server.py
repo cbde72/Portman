@@ -4936,6 +4936,8 @@ def create_app(
         worker.join(0.5)
         return dict(job)
 
+    RETURNS_FIRST_YEAR = 2015  # Nutzerauftrag 19.12.2026: Reiter „Rendite“ erst ab 2015
+
     def analysis_returns_view(as_of: date, depot_ids: tuple[str, ...], granularity: str) -> dict:
         """Renditetabelle (Jahr × Monat bzw. Quartal) und Balken; Werte ausschließlich aus get_period_returns."""
         job = period_returns_job(as_of, depot_ids)
@@ -4951,18 +4953,21 @@ def create_app(
         headers = neu_view.MONTH_SHORT if monthly else ("Q1", "Q2", "Q3", "Q4")
         rows = []
         for year in sorted(result.years, key=lambda item: item.period_start.year, reverse=True):
-            if year.status == "empty":
+            # Nutzerauftrag 19.12.2026: Renditen erst ab 2015 zeigen (nur Anzeige; die Perioden rechnet der Kern unverändert).
+            if year.status == "empty" or year.period_start.year < RETURNS_FIRST_YEAR:
                 continue
             rows.append({"year": year.period_start.year, "total": neu_view.return_cell(year),
                          "cells": tuple(neu_view.return_cell(by_key.get((year.period_start.year, column)))
                                         for column in columns)})
-        periods = [item for item in (result.months if monthly else result.quarters) if item.status != "empty"]
+        periods = [item for item in (result.months if monthly else result.quarters)
+                   if item.status != "empty" and item.period_start.year >= RETURNS_FIRST_YEAR]
         if monthly:
             periods = periods[-60:]  # Balken: die letzten fünf Jahre Monate; Quartale über den ganzen Zeitraum
             labels = [f"{neu_view.MONTH_SHORT[item.period_start.month - 1]} {item.period_start.year % 100:02d}" for item in periods]
         else:
             labels = [f"Q{(item.period_start.month - 1) // 3 + 1} {item.period_start.year % 100:02d}" for item in periods]
-        statuses = Counter(item.status for item in result.months if item.status != "empty")
+        statuses = Counter(item.status for item in result.months
+                           if item.status != "empty" and item.period_start.year >= RETURNS_FIRST_YEAR)
         return {"pending": False, "error": None, "monthly": monthly, "headers": headers, "rows": tuple(rows),
                 "chart": neu_view.return_bars(periods, labels), "statuses": statuses,
                 "data_revision": result.data_revision, "first": periods[0].period_start if periods else None}
@@ -7549,6 +7554,7 @@ def create_app(
         ("tax", "TRANSACTION_TAX"): "Finanztransaktionssteuer",
         ("other", "creditable_foreign_tax"): "Anrechenbare ausländische Quellensteuer",
         ("other", "actually_withheld_tax"): "Abgeführte Steuern laut Beleg",
+        ("other", "printed_exchange_rate"): "Devisenkurs laut Beleg (Fremdwährung je EUR)",
         ("other", "taxable_amount"): "Steuerbemessungsgrundlage",
         ("other", "assessment_basis"): "Bemessungsgrundlage vor Verlustverrechnung",
         ("other", "exemption_order_used"): "In Anspruch genommener Freistellungsauftrag",

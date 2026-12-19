@@ -600,6 +600,13 @@ class IngPlugin:
         if gross is not None and price is not None and abs(price * quantity - gross) > Decimal("0.02"):
             issues.append(self._issue(document, event_id, "ING_KURS_ABWEICHUNG", "Kurs mal Stückzahl passt nicht zum Kurswert; Original prüfen", gross_ev))
         components, tax_evs = self._taxes(text, ev)
+        if not components and handler == "verkauf":
+            zero_evs = self._sale_zero_tax_evidence(text, ev)
+            if zero_evs:
+                # 0.70.0: kein Steuerabzug laut Beleg → KapSt und Soli belegt 0 (Kirchensteuer bleibt offen, nicht genannt).
+                components = (TaxComponent("CAPITAL_GAINS_TAX", Decimal("0"), "EUR", zero_evs),
+                              TaxComponent("SOLIDARITY_SURCHARGE", Decimal("0"), "EUR", zero_evs))
+                tax_evs = zero_evs
         tax_total = sum((item.amount for item in components), Decimal())
         fees = None
         fee_events = ()
@@ -682,6 +689,48 @@ class IngPlugin:
         if gross is None:
             issues.append(self._issue(document, event_id, "ING_KURSWERT_FEHLT", "Kurswert fehlt; Entgelt nicht prüfbar", total_ev))
         return event, tuple(issues)
+
+    @staticmethod
+    def _sale_zero_tax_evidence(text, ev):
+        """0.70.0 (Nutzerauftrag 19.12.2026): Verkauf ohne Steuerzeile, bei dem der Beleg belegt, dass nichts zu versteuern
+        war – Fundstellen oder ``None``:
+
+        * Veräußerungsverlust nach Differenzmethode (< 0), mit dem Verrechnungstopf Aktien verrechnet, ohne positiven
+          KapSt-pflichtigen Kapitalertrag und ohne Bemessungsgrundlage;
+        * KapSt-pflichtiger Kapitalertrag > 0, vollständig durch „Mit Verrechnungstopf Aktien/Allgemein verrechnet“ und
+          „Mit Sparer-Pauschbetrag verrechnet“ (je negativ) gedeckt, ohne Bemessungsgrundlage für KapSt.
+        Jede Angabe muss genau einmal vorkommen; sonst ``None`` (keine erfundene 0)."""
+        if re.search(r"Bemessungsgrundlage\s+für\s+KapSt", text):
+            return None
+        taxable = list(re.finditer(r"KapSt-pflichtiger\s+Kapitalertrag\s+(-?" + AMOUNT + r")\s+EUR", text))
+        if len(taxable) > 1:
+            return None
+        stock = list(re.finditer(r"(?m)^[ \t]*Veräußerungs(gewinn|verlust)[ \t]+nach[ \t]+Differenzmethode[ \t]+(-?"
+                                 + AMOUNT + r")[ \t]+EUR[ \t]*$", text))
+        if not taxable:
+            if (len(stock) == 1 and stock[0].group(1) == "verlust" and number(stock[0].group(2)) < 0
+                    and len(re.findall(r"Mit[ \t]+Verrechnungstopf[ \t]+Aktien[ \t]+verrechnet", text)) == 1):
+                return (ev("realized_loss", stock[0].group(0).strip())[0],)
+            return None
+        value = number(taxable[0].group(1))
+        if value <= 0:
+            return None
+        offsets, covered = [], Decimal()
+        for label, pot in ((r"Mit\s+Verrechnungstopf\s+Aktien\s+verrechnet", True), (r"Mit\s+Verrechnungstopf\s+Allgemein\s+verrechnet", True),
+                           (r"Mit\s+Sparer-Pauschbetrag\s+verrechnet", False)):
+            found = list(re.finditer(label + r"\s+(-?" + AMOUNT + r")\s+EUR", text))
+            if len(found) > 1:
+                return None
+            for item in found:
+                amount = number(item.group(1))
+                # Verlusttöpfe stehen negativ; der Pauschbetrag steht auf Verkaufsabrechnungen ohne Vorzeichen.
+                if amount == 0 or (pot and amount > 0):
+                    return None
+                covered += abs(amount)
+                offsets.append(item)
+        if not offsets or covered != value:
+            return None
+        return (ev("taxable_income", taxable[0].group(0))[0], *(ev("loss_offset", item.group(0))[0] for item in offsets))
 
     def _sale_tax_details(self, text, event_id, depot_id, isin, traded, valued, tax_events, ev):
         """ING I2 (11. Dezember 2026): Steuerangaben der Verkaufsabrechnung – steuerpflichtiger Kapitalertrag, mit dem
@@ -810,6 +859,16 @@ class IngPlugin:
                 components = components + (TaxComponent("CAPITAL_GAINS_TAX", Decimal("0"), "EUR", credit_evs),
                                            TaxComponent("SOLIDARITY_SURCHARGE", Decimal("0"), "EUR", credit_evs))
                 tax_ev = tax_ev or credit_evs[0]
+            else:
+                # 0.70.0 (Nutzerauftrag 19.12.2026): Die Gutschrift erfolgt laut Beleg ausdrücklich steuerfrei (z. B.
+                # verzinste Barabfindung, „tarifbesteuert“) und kein Steuerabzug ist ausgewiesen → KapSt und Soli belegt 0
+                # (Fundstelle: Hinweiszeile). Kirchensteuer bleibt offen (nicht genannt).
+                exempt = re.findall(r"Die\s+Gutschrift\s+erfolgt\s+steuerfrei", text)
+                if len(exempt) == 1:
+                    exempt_ev = (ev("tax_exempt_credit", re.search(r"Die\s+Gutschrift\s+erfolgt\s+steuerfrei[^\n]*", text).group(0))[0],)
+                    components = components + (TaxComponent("CAPITAL_GAINS_TAX", Decimal("0"), "EUR", exempt_ev),
+                                               TaxComponent("SOLIDARITY_SURCHARGE", Decimal("0"), "EUR", exempt_ev))
+                    tax_ev = tax_ev or exempt_ev[0]
         taxes = self._tax_event(
             event_id,
             depot_id,

@@ -1,5 +1,36 @@
 # Parserauftrag – Bearbeitungsstand
 
+## 0.70.2 (19. Dezember 2026) – FNZ: Devisenkurs einer Ausschüttung ohne Steuertabelle
+
+- Nutzerentscheidung „Kurs vom Beleg“: Ohne Steuertabelle druckt FNZ keinen Ausschüttungskurs. Dann liefert der Parser den
+  Devisenkurs der Bestandszeile desselben Fonds (Bewertung zum Kursdatum der Wiederanlage) als `ExchangeRate` mit
+  `rate_type="DEPOT_VALUATION"`; bei mehreren Zeilen des Fonds bleibt er unbekannt.
+- Test: `test_dividend_without_tax_table_uses_printed_valuation_rate_of_the_same_fund_0_70_2`.
+
+## 0.70.1 (19. Dezember 2026) – FNZ: Steuern einer Fremdwährungsausschüttung in EUR laut Beleg
+
+Plugin `fnz.finvesto`, Umsatzabrechnung mit Steuertabelle „Kapitalertragsteuer … Devisenkurs abzgl. Steuern“: Die
+Steuerarten stehen auf dem Beleg in EUR und werden jetzt so übernommen (bisher × Devisenkurs, auf Cent gerundet, in der
+Fondswährung). `actually_withheld_tax` und die Währung des Steuerereignisses bleiben in der Fondswährung; der Abgleich
+EUR × Devisenkurs gegen „abzgl. Steuern“ erlaubt je Steuerart einen Cent Rundung (Nutzerentscheidung 19.12.2026).
+Test `test_foreign_currency_tax_components_reconcile_to_documented_total` angepasst.
+
+## 0.70.0 (19. Dezember 2026) – Steuer 0 aus belegter Deckung (ING-Verkauf, ING steuerfrei, FNZ-Einzelzeilen)
+
+- `user.ing-wertpapiere`, Verkauf ohne Steuerzeile: KapSt und Soli belegt 0, wenn genau ein Veräußerungsverlust mit
+  Verrechnungstopf-Zeile ausgewiesen ist oder der steuerpflichtige Gewinn durch Verrechnungstöpfe und Sparer-Pauschbetrag
+  (ING druckt diesen beim Verkauf ohne Vorzeichen) genau gedeckt ist. Teildeckung, fehlende Topfzeile oder eine
+  Bemessungsgrundlage bleiben unbekannt.
+- `user.ing-wertpapiere`, Ertrag mit genau einem „Die Gutschrift erfolgt steuerfrei“: KapSt und Soli belegt 0.
+- `fnz.finvesto`: neuer Handler `ertraegnisaufstellung` (Erträgnisaufstellung mit „Aufstellung der steuerrelevanten
+  Umsätze“, ohne Vorabpauschalen-Position; bisher `ertraegnisaufstellung_information`), liefert Freistellungstabelle und
+  `itemized_tax_bases`. Die Steuerspalten einer Zeile gelten nicht als Nachweis (eine Fondsliquidation mit Steuerabzug
+  zeigt sie leer); `zero_tax_evidence_ids` nur bei vollständiger Deckung durch „Abbau VVT …“ und „Inanspruchnahme …
+  Sparerpauschbetrag“ (Betrag vor oder hinter der Bezeichnung) bzw. reinem „Aufbau VVT …“ eines Verkaufs.
+  „Fondsliquidation Verkauf“ begrenzt nur den Abschnitt; ISIN-Zeile auch ohne Wertpapiernamen; Hinweistext gehört zu
+  keiner Zeile. Allowlist 117 → 118.
+- Tests `…_0_70_0`; Probe an echten ING- und FNZ-Belegen nur lesend.
+
 ## 0.69.4 (19. Dezember 2026) – ING: Steuer 0 bei vollständig angerechneter Quellensteuer
 
 Plugin `user.ing-wertpapiere`, Dividenden-/Ertragsgutschrift: ING druckt keine Steuerzeile, wenn Sparer-Pauschbetrag und

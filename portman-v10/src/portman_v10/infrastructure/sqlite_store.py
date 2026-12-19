@@ -70,6 +70,37 @@ def _tax_total_rows(bucket) -> tuple:
     return tuple(rows)
 
 
+def _convert_with_printed_rate(components):
+    """Nutzerentscheidung 19.12.2026 („Kurs vom Beleg“): Steht an einer Buchung genau ein gedruckter Devisenkurs
+    (Steuerdetail ``printed_exchange_rate``: Kurseinheiten der Fremdwährung je EUR, z. B. FNZ-Ausschüttung), werden ihre
+    Steuerdetails und Bruttoerträge in dieser Währung in EUR umgerechnet (Betrag ÷ Kurs, kaufmännisch auf Cent, als
+    umgerechnet gekennzeichnet). Unbekannte Werte bleiben unbekannt. Der Kurs selbst ist kein Steuerwert und entfällt."""
+    from dataclasses import replace
+    from decimal import ROUND_HALF_UP, Decimal
+
+    rates = {(value.currency, value.amount.text) for value in components
+             if value.component_type == "other" and value.subtype == "printed_exchange_rate"
+             and value.amount is not None and value.currency}
+    if not rates:
+        return components
+    kept = tuple(value for value in components
+                 if not (value.component_type == "other" and value.subtype == "printed_exchange_rate"))
+    if len(rates) != 1:
+        return kept
+    (currency, rate_text), = rates
+    rate = Decimal(rate_text)
+    if rate <= 0 or currency == "EUR":
+        return kept
+    converted = []
+    for value in kept:
+        if value.component_type in {"other", "gross"} and value.currency == currency:
+            amount = None if value.amount is None else ExactValue(
+                canonical_decimal(format((Decimal(value.amount.text) / rate).quantize(Decimal("0.01"), ROUND_HALF_UP), "f")))
+            value = replace(value, currency="EUR", amount=amount, derived=value.amount is not None or value.derived)
+        converted.append(value)
+    return tuple(converted)
+
+
 def _infer_preview_exemption_zero(item):
     """Übernimmt den belegten Verbrauch von 0 EUR in Einzelbelegwerte, wenn volle Steuerlast ihn nachweist."""
     from portman_v10.application.contracts import TaxComponentValue
@@ -2629,11 +2660,27 @@ class SQLiteStore:
                 if any(component.amount is None or not component.currency for component in components):
                     continue
                 stored = connection.execute(
-                    "SELECT amount_decimal FROM event_components WHERE event_id=? AND component_type='tax' AND component_subtype=?",
-                    (event_id, kind)).fetchall()
+                    "SELECT component_id,amount_decimal,currency FROM event_components WHERE event_id=? AND component_type='tax' "
+                    "AND component_subtype=?", (event_id, kind)).fetchall()
                 wanted = sorted(canonical_decimal(component.amount.text) for component in components)
                 if stored:
-                    if sorted(row["amount_decimal"] for row in stored if row["amount_decimal"] is not None) != wanted:
+                    # Parser 0.70.1 (Nutzerentscheidung 19.12.2026): FNZ-Steuern einer Fremdwährungsausschüttung standen bisher
+                    # in die Fondswährung umgerechnet; der Beleg druckt sie in EUR. Genau ein importierter Wert in anderer
+                    # Währung (ohne manuelle Änderung) wird durch den gedruckten Wert ersetzt; die Herkunft bleibt der Import.
+                    if (len(stored) == 1 and len(components) == 1 and stored[0]["currency"] != components[0].currency
+                            and connection.execute(
+                                "SELECT 1 FROM import_contributions c JOIN imports i USING(import_id) WHERE c.event_id=? "
+                                "AND c.field_name=? AND c.source_kind='import' AND i.status='committed'",
+                                (event_id, f"component:{stored[0]['component_id']}")).fetchone()
+                            and not connection.execute(
+                                "SELECT 1 FROM manual_change_log WHERE entity_id IN (?,?)", (stored[0]["component_id"], event_id)).fetchone()):
+                        connection.execute(
+                            "UPDATE event_components SET amount_decimal=?,currency=?,source_evidence_ids_json=? WHERE component_id=?",
+                            (wanted[0], components[0].currency, json.dumps(tuple(getattr(components[0], "source_evidence_ids", ()))),
+                             stored[0]["component_id"]))
+                        bump("Steuerwährung laut Beleg korrigiert")
+                        touched.add(event_id)
+                    elif sorted(row["amount_decimal"] for row in stored if row["amount_decimal"] is not None) != wanted:
                         bump("abweichende bekannte Steuerbeträge (unverändert)")
                     continue
                 for component in components:
@@ -6530,6 +6577,7 @@ class SQLiteStore:
                                           derived=True)
                         if value.component_type == "other" and value.subtype == "creditable_foreign_tax" and value.amount is None
                         else value for value in components)
+            components = _convert_with_printed_rate(components)
             result.append((row, components))
         return result
 
@@ -10020,11 +10068,14 @@ class SQLiteStore:
             year_of = {event_id: int(row["booking_date"][:4]) if by_year else None for event_id, row in event_rows_by_id.items()}
             # V10-140 (Nutzerentscheidung 12.12.2026): Deka-Ausschüttung mit Wiederanlage hat keine Geldposition; Ertrag
             # netto = gedruckter Ausschüttungsbetrag, der wiederangelegt wurde (brutto bleibt unbekannt).
+            # Parser 0.70.0 (Nutzerauftrag 19.12.2026): ebenso FNZ – „Zahlungsbetrag“ der Ausschüttung, der wiederangelegt
+            # wird (Umsatzabrechnung bzw. Depotauszug, keine Geldposition).
             deka_net = {row["event_id"]: (row["amount_decimal"], row["currency"]) for row in connection.execute(
                 f"SELECT c.event_id,c.amount_decimal,c.currency FROM event_components c WHERE c.event_id IN ({marks}) "
                 "AND c.component_type='trade_value' AND c.component_subtype='settlement_amount' AND c.amount_decimal IS NOT NULL "
                 "AND EXISTS (SELECT 1 FROM event_documents d JOIN import_job_documents j ON j.document_id=d.document_id "
-                "WHERE d.event_id=c.event_id AND j.plugin_id='user.deka-quartalsbericht' AND j.handler_id IN ('quartalsbericht','ertragsabrechnung'))",
+                "WHERE d.event_id=c.event_id AND ((j.plugin_id='user.deka-quartalsbericht' AND j.handler_id IN ('quartalsbericht','ertragsabrechnung')) "
+                "OR (j.plugin_id='fnz.finvesto' AND j.handler_id IN ('umsatzabrechnung','depotauszug'))))",
                 event_ids)}
 
             # Werte werden als kanonische Dezimalstrings summiert; unbekannte Einzelwerte
@@ -12367,8 +12418,10 @@ class SQLiteStore:
                 # ursprüngliche Anschaffungsdatum, entsteht aber erst am Splittag) und nicht bis dahin durch eine
                 # Kapitalmaßnahme ersetzt (sonst zählten alte und neue Tranche doppelt).
                 "AND COALESCE(p.effective_date,o.effective_date,l.acquired_on)<=? "
+                # 19.12.2026 (Ladezeit /neu/analyse?tab=steuern): „+e.booking_date“ verhindert, dass SQLite je Tranche alle
+                # Buchungen über den Datumsindex durchsucht; so geht die Prüfung über die wenigen Kapitalmaßnahme-Quellen.
                 "AND NOT EXISTS (SELECT 1 FROM corporate_action_lot_sources s JOIN events e ON e.event_id=s.event_id "
-                "WHERE s.lot_id=l.lot_id AND e.booking_date<=?)",
+                "WHERE s.lot_id=l.lot_id AND +e.booking_date<=?)",
                 (depot_id, instrument_id, year_end.isoformat(), year_end.isoformat())):
             if row["basis_date"] is None:
                 undated = True

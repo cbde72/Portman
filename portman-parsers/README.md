@@ -5,6 +5,27 @@ contains immutable DTOs, deterministic plugin selection, evidence tracking and
 bank-independent financial validation. It has no dependency on Portman V09,
 PDF Lab, GUI frameworks or persistence code.
 
+## Version 0.70.2
+
+FNZ-Ausschüttung in Fremdwährung ohne Steuertabelle: Als belegter Kurs (`ExchangeRate`, `rate_type` `DEPOT_VALUATION`,
+mit Datum und Fundstelle) gilt der Devisenkurs der Bestandszeile desselben Fonds im selben Auszug – nur bei genau einer
+solchen Zeile, sonst bleibt der Kurs unbekannt.
+
+## Version 0.70.1
+
+FNZ-Ausschüttung in Fremdwährung: Kapitalertragsteuer, Solidaritätszuschlag und Kirchensteuer wie gedruckt in EUR (mit
+Fundstelle), nicht mehr mit dem Devisenkurs in die Fondswährung umgerechnet. Der Gesamtabzug „abzgl. Steuern“ bleibt in
+der Fondswährung; der Abgleich läuft über den gedruckten Devisenkurs.
+
+## Version 0.70.0
+
+Belegte Steuer 0, wenn der Beleg keinen Steuerabzug ausweist, die Deckung aber zeigt: ING-Verkauf mit Veräußerungsverlust
+(in den Verrechnungstopf) oder mit Gewinn, den Verrechnungstöpfe und Sparer-Pauschbetrag vollständig decken; ING-Ertrag
+„Die Gutschrift erfolgt steuerfrei“. Neuer Handler `fnz.finvesto/ertraegnisaufstellung` für die FNZ-Erträgnisaufstellung
+ohne Vorabpauschale; Einzelzeilen (`itemized_tax_bases`) tragen `zero_tax_evidence_ids`, wenn Verlusttopf-Abbau und
+Sparerpauschbetrag den Bruttoertrag vollständig decken oder ein Verkauf nur einen Verlust in den Topf stellt.
+Kirchensteuer bleibt offen. 118 Handler.
+
 ## Version 0.69.4
 
 ING-Dividenden-/Ertragsgutschrift: Deckt die angerechnete ausländische Quellensteuer („Auf Kapitalertrag angerechn. ausl.

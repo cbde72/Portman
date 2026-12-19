@@ -115,6 +115,7 @@ FNZ_EXEMPTION_POTS = (("verlusttopf aktien", LossOffsetPot.STOCK_LOSSES), ("verl
 FNZ_PERIOD = re.compile(r"Erträgnisaufstellung\s+für\s+den\s+Zeitraum\s+(?P<start>" + DATE + r")\s*-\s*(?P<end>" + DATE + r")", re.I)
 # FNZ F2: Beginn des Abschnitts einer Depotposition in der Erträgnisaufstellung.
 FNZ_POSITION_START = re.compile(r"\bin\s+Depotposition\s+[\d.]+", re.I)
+ITEMIZED_TITLE = "Aufstellung der steuerrelevanten Umsätze"
 FNZ_BOOKING_DATE = re.compile(r"Buchungsdatum\s+(?P<date>" + DATE + r")", re.I)
 
 # FNZ F3 (11. Dezember 2026): Jahressteuerbescheinigung („Steuerbescheinigung JJJJ … folgende Angaben bescheinigt“).
@@ -162,7 +163,9 @@ class FnzFinvestoPlugin:
 
     def detect(self, document: PdfDocument) -> tuple[Detection, ...]:
         from .document_information import detect_information
-        excluded = ("ertraegnisaufstellung_information",) if FNZ_ADVANCE_POSITION.search(document.text) else ()
+        itemized = (BANK.search(document.text) and FNZ_PERIOD.search(document.text)
+                    and ITEMIZED_TITLE in document.text and FNZ_EXEMPTION_TABLE.search(document.text))
+        excluded = ("ertraegnisaufstellung_information",) if FNZ_ADVANCE_POSITION.search(document.text) or itemized else ()
         information = detect_information(document, self.metadata, excluded)
         if information:
             return information
@@ -174,6 +177,9 @@ class FnzFinvestoPlugin:
             handler = "steuerbescheinigung"
         elif BANK.search(document.text) and FNZ_TAX_YEAR.search(document.text) and FNZ_ADVANCE_POSITION.search(document.text):
             handler = "vorabpauschale"
+        elif itemized:
+            # 0.70.0: Erträgnisaufstellung mit „Aufstellung der steuerrelevanten Umsätze“ ohne Vorabpauschale.
+            handler = "ertraegnisaufstellung"
         elif not BANK.search(document.text) or not DEPOT_NO.search(document.text):
             return ()
         else:
@@ -189,7 +195,7 @@ class FnzFinvestoPlugin:
         if is_information(self.metadata, detection.handler_id):
             return parse_information(document, detection, self.metadata)
         depot_match = DEPOT_NO.search(document.text)
-        if not depot_match and detection.handler_id not in {"kontoauszug", "vorabpauschale", "steuerbescheinigung"}:
+        if not depot_match and detection.handler_id not in {"kontoauszug", "vorabpauschale", "steuerbescheinigung", "ertraegnisaufstellung"}:
             raise FnzFinvestoParseError("FNZ-Depotnummer fehlt")
         evidence: list[Evidence] = []
         evidence_pages: dict[str, int] = {}
@@ -229,6 +235,8 @@ class FnzFinvestoPlugin:
             return self._advance_tax_certificate(document, detection, ev, field, evidence)
         if detection.handler_id == "steuerbescheinigung":
             return self._annual_certificate(document, detection, ev, evidence)
+        if detection.handler_id == "ertraegnisaufstellung":
+            return self._income_statement(document, detection, ev, field, evidence)
         depot_no = depot_match.group(1)
         depot_ev = ev("depot_number", depot_match.group(0))
         depot_id = stable_id("depot", "fnz", depot_no)
@@ -422,6 +430,31 @@ class FnzFinvestoPlugin:
                               loss_offsets=loss_offsets, issues=issues,
                               attributes={"itemized_tax_bases": json.dumps(bases)} if bases else {})
 
+    def _income_statement(self, document, detection, ev, field, evidence):
+        """0.70.0 (Nutzerauftrag 19.12.2026): FNZ-Erträgnisaufstellung ohne Vorabpauschale – Freistellungsstand laut Bank
+        und Einzelzeilen der steuerrelevanten Umsätze (Referenz, Buchungsdatum, Bruttoertrag, ggf. Nachweis „keine Steuer“).
+        Keine Buchung; V10 ordnet die Zeilen über die Referenz vorhandenen Vorgängen zu."""
+        text = document.text
+        period = FNZ_PERIOD.search(text)
+        year = _date(period.group("end")).year
+        position = FNZ_POSITION_START.search(text, text.find(ITEMIZED_TITLE))
+        if not position:
+            raise FnzFinvestoParseError("FNZ-Erträgnisaufstellung ohne Depotposition")
+        depot_number = re.search(r"([\d.]+)", position.group(0)).group(1).rsplit(".", 1)[0]
+        depot_ev = ev("depot_number", position.group(0), position.start())
+        depots = (Depot(stable_id("depot", "fnz", depot_number), bank_name=field("FNZ Bank", ev("bank", BANK.search(text).group(0))),
+                        depot_number=field(depot_number, depot_ev), base_currency=FieldValue.manual("EUR"),
+                        depot_type=FieldValue.manual(DepotType.WERTPAPIER)),)
+        bases = self._itemized_tax_bases(document, year, ev)
+        loss_offsets, issues = self._exemption_table(document, depot_number, year, ev)
+        if not loss_offsets:
+            raise FnzFinvestoParseError("FNZ-Erträgnisaufstellung ohne belegte Freistellungstabelle")
+        return ParsedDocument(stable_id("result", document.document_id, self.metadata.version),
+                              document.document_id, self.metadata.plugin_id, self.metadata.version,
+                              detection.handler_id, evidence=tuple(evidence), depots=depots,
+                              loss_offsets=loss_offsets, issues=issues,
+                              attributes={"itemized_tax_bases": json.dumps(bases)} if bases else {})
+
     @staticmethod
     def _itemized_tax_bases(document, tax_year, ev):
         """Nur Einzelzeilen der steuerrelevanten Umsätze mit Referenz, ISIN und übereinstimmender Summe."""
@@ -429,31 +462,71 @@ class FnzFinvestoPlugin:
         start = text.find("Aufstellung der steuerrelevanten Umsätze")
         if start < 0:
             return ()
-        header = re.compile(r"(?m)^[ \t]*(Entgeltbelastung Verkauf|Fondsertrag|Vorabpauschale|Korrektur Veräußerungsergebnis)"
-                            r"[ \t]+in Depotposition[ \t]+\d+\.\d+[ \t]*$")
+        # 0.70.0: „Fondsliquidation Verkauf“ begrenzt den vorigen Abschnitt, wird selbst aber nicht ausgewertet.
+        header = re.compile(r"(?m)^[ \t]*(Entgeltbelastung Verkauf|Fondsertrag|Vorabpauschale|Korrektur Veräußerungsergebnis|"
+                            r"Fondsliquidation Verkauf)[ \t]+in Depotposition[ \t]+\d+\.\d+[ \t]*$")
         kinds = {"Entgeltbelastung Verkauf": ("SELL", "Sonstige Veräußerungsgewinne"),
                  "Fondsertrag": ("DIVIDEND", "Ausschüttung"), "Vorabpauschale": ("ADVANCE", "Vorabpauschale"),
                  "Korrektur Veräußerungsergebnis": ("CORRECTION", "Sonstige Veräußerungsgewinne")}
         rows = list(header.finditer(text, start))
         bases = []
+        tax_word = re.compile(r"KESt|Kapitalertragsteuer|SolZ|Solidarit|KiSt|Kirchensteuer")
+        column_header = re.compile(r"[ \t]*Ertrag[ \t]+KESt[ \t]+SolZ[ \t]+KiSt\b")
         for index, row in enumerate(rows):
+            if row.group(1) not in kinds:
+                continue
             body = text[row.end():rows[index + 1].start() if index + 1 < len(rows) else len(text)]
+            notes = re.search(r"Hinweise\s+zu\s+der\s+Ertr.gnisaufstellung", body)
+            body = body[:notes.start()] if notes else body  # 0.70.0: Hinweistext gehört zu keiner Zeile
             reference = REFERENCE.search(body)
-            identity = re.search(r"(?m)^[ \t]*([A-Z]{2}[A-Z0-9]{10})[ \t]+-", body)
+            # 0.70.0: ältere Aufstellungen (2021) drucken die ISIN ohne Wertpapiernamen.
+            identity = re.search(r"(?m)^[ \t]*([A-Z]{2}[A-Z0-9]{10})(?:[ \t]+-|[ \t]*$)", body)
             subtotal = re.search(r"(?m)^[ \t]*Summe Bruttoertrag[ \t]+(-?" + MONEY + r")[ \t]*$", body)
             kind, label = kinds[row.group(1)]
             amount = re.search(r"(?m)^[ \t]*(?:" + label + r"[ \t]*(-?" + MONEY
                                + r")|(-?" + MONEY + r")[ \t]*" + label + r")[ \t]*$", body)
-            if not (reference and identity and amount and subtotal and re.match(r"[ \t]+EUR\b", body[reference.end():])):
+            # 0.70.0: Die Steuerspalten einer Zeile sind kein Nachweis (bei einer Liquidation mit Steuer blieben sie leer).
+            # „Keine Steuer“ ist nur belegt, wenn Verlusttopf-Abbau („Abbau VVT …“) und Sparerpauschbetrag
+            # („Inanspruchnahme … Sparerpauschbetrag“) den Bruttoertrag vollständig decken bzw. ein Verkauf nur einen
+            # Verlust in den Topf stellt („Aufbau VVT …“) – jeweils ohne weitere Steuerangabe in der Zeile.
+            other_tax = [line for line in body.splitlines() if tax_word.search(line) and not column_header.match(line)]
+            if not (reference and identity and re.match(r"[ \t]+EUR\b", body[reference.end():])):
                 continue
             day = _date(reference.group("date"))
-            value = _number(amount.group(1) or amount.group(2))
-            if day.year != tax_year or value != _number(subtotal.group(1)):
+            if day.year != tax_year:
                 continue
-            bases.append({"kind": kind, "reference": reference.group("ref"), "date": day.isoformat(),
-                          "isin": identity.group(1), "amount": str(value),
-                          "evidence_ids": [ev("assessment_basis", part.group(0), row.end() + part.start())
-                                           for part in (reference, identity, amount, subtotal)]})
+            build_ups = list(re.finditer(r"(?m)^[ \t]*(?:Aufbau[ \t]+VVT[ \t]+(?:Sonstige|Aktien)[ \t]+(" + MONEY + r")|(" + MONEY
+                                         + r")[ \t]*Aufbau[ \t]+VVT[ \t]+(?:Sonstige|Aktien))[ \t]*$", body))
+            if kind == "SELL" and not amount and not subtotal and len(build_ups) == 1 and not other_tax:
+                loss = _number(build_ups[0].group(1) or build_ups[0].group(2))
+                if loss > 0:
+                    loss_ev = ev("loss_pot_build_up", build_ups[0].group(0).strip(), row.end() + build_ups[0].start())
+                    bases.append({"kind": kind, "reference": reference.group("ref"), "date": day.isoformat(),
+                                  "isin": identity.group(1), "amount": str(-loss),
+                                  "evidence_ids": [ev("assessment_basis", part.group(0), row.end() + part.start())
+                                                   for part in (reference, identity)] + [loss_ev],
+                                  "zero_tax_evidence_ids": [loss_ev]})
+                continue
+            if not (amount and subtotal):
+                continue
+            value = _number(amount.group(1) or amount.group(2))
+            if value != _number(subtotal.group(1)):
+                continue
+            row_data = {"kind": kind, "reference": reference.group("ref"), "date": day.isoformat(),
+                        "isin": identity.group(1), "amount": str(value),
+                        "evidence_ids": [ev("assessment_basis", part.group(0), row.end() + part.start())
+                                         for part in (reference, identity, amount, subtotal)]}
+            # Betrag hinter oder (Textlage 2025) vor der Bezeichnung.
+            used = list(re.finditer(r"(?m)^[ \t]*(?:Inanspruchnahme[ \t]+(-" + MONEY + r")|(-" + MONEY + r")[ \t]*Inanspruchnahme)"
+                                    r"[ \t]*\n[ \t]*Sparerpauschbetrag[ \t]*$", body))
+            pots = list(re.finditer(r"(?m)^[ \t]*(?:Abbau[ \t]+VVT[ \t]+(?:Sonstige|Aktien)[ \t]+(-" + MONEY + r")|(-" + MONEY
+                                    + r")[ \t]*Abbau[ \t]+VVT[ \t]+(?:Sonstige|Aktien))[ \t]*$", body))
+            covered = -sum((_number(item.group(1) or item.group(2)) for item in (*used, *pots)), Decimal())
+            if len(used) <= 1 and (used or pots) and not other_tax and value > 0 and covered == value:
+                row_data["zero_tax_evidence_ids"] = [
+                    ev("exemption_used" if item in used else "loss_pot_used", item.group(0).strip().splitlines()[0].strip(),
+                       row.end() + item.start()) for item in (*pots, *used)]
+            bases.append(row_data)
         return tuple(bases)
 
     def _exemption_table(self, document, depot_number, tax_year, ev):
@@ -664,13 +737,17 @@ class FnzFinvestoPlugin:
                         exchange_rates = (ExchangeRate(stable_id("exchange-rate", event_id), event_id, exchange_rate, "EUR",
                                                        tax_components.group("currency"),
                                                        evidence_ids=(located(tax_components, "exchange_rate"),)),)
+                    # 0.70.1 (Nutzerentscheidung 19.12.2026): KapSt/Soli/KiSt so übernehmen, wie der Beleg sie druckt – in EUR,
+                    # nicht in die Fondswährung umgerechnet (bisher × Devisenkurs, gerundet). Der Gesamtabzug „abzgl. Steuern“
+                    # bleibt in der Fondswährung (actually_withheld_tax); Abgleich über den gedruckten Devisenkurs.
+                    tax_evidence = (located(tax_components, "tax_components"),)
                     components = tuple(
-                        TaxComponent(label, (_number(tax_components.group(group)) * exchange_rate).quantize(Decimal("0.01")),
-                                     tax_components.group("currency"))
+                        TaxComponent(label, _number(tax_components.group(group)), "EUR", tax_evidence)
                         for label, group in (("CAPITAL_GAINS_TAX", "capital"),
                                              ("SOLIDARITY_SURCHARGE", "solidarity"),
                                              ("CHURCH_TAX", "church")))
-                    if abs(sum((item.amount for item in components), Decimal()) - tax_amount) > Decimal("0.01"):
+                    converted = sum((item.amount * exchange_rate for item in components), Decimal())
+                    if abs(converted - tax_amount) > Decimal("0.01") * len(components):
                         raise FnzFinvestoParseError("FNZ-Steuerkomponenten stimmen nicht mit dem ausgewiesenen Gesamtbetrag überein")
                 else:
                     components = (TaxComponent("TOTAL_WITHHOLDING", tax_amount, tax.group("currency")),)
@@ -678,6 +755,22 @@ class FnzFinvestoPlugin:
                                   components, evidence_ids=evidence_ids, depot_id=depot_id,
                                   isin=row.group("isin"), bank_id="fnz", currency=(tax_components or tax).group("currency"),
                                   actually_withheld_tax=tax_amount),)
+            if kind == "DIVIDEND" and currency != "EUR" and not exchange_rates:
+                # 0.70.2 (Nutzerentscheidung 19.12.2026, „Kurs vom Beleg“): Ohne Steuertabelle druckt FNZ keinen Devisenkurs
+                # der Ausschüttung. Dann gilt der Devisenkurs der Bestandszeile desselben Fonds in diesem Auszug
+                # (Bewertung zum Kursdatum der Wiederanlage) – nur bei genau einer Zeile in der Fondswährung.
+                valuations = [match for pattern in (POSITION_ROW, POSITION_ROW_VERTICAL) for match in pattern.finditer(text)
+                              if match.group("isin") == row.group("isin") and match.group("price_currency") == currency]
+                if len(valuations) == 1:
+                    valuation = valuations[0]
+                    fx_text = (valuation.group("fx") if "fx" in valuation.groupdict() and valuation.groupdict().get("fx")
+                               else valuation.group("fx_int") + "," + valuation.group("fx_dec"))
+                    valuation_rate = _number(fx_text)
+                    if valuation_rate > 0:
+                        exchange_rates = (ExchangeRate(stable_id("exchange-rate", event_id, "valuation"), event_id, valuation_rate,
+                                                       "EUR", currency, rate_date=_date(valuation.group("date")),
+                                                       rate_type="DEPOT_VALUATION",
+                                                       evidence_ids=(ev("exchange_rate", valuation.group(0).strip(), valuation.start()),)),)
             if kind == "DIVIDEND":
                 # FNZ-Wiederanlage: Die Wertpapierzeile nennt den Bruttoertrag; der Zahlungsbetrag ist nach Steuern
                 # kleiner. Als eigenes Steuerdetail speichern, damit Brutto und Währung erhalten bleiben, ohne die
