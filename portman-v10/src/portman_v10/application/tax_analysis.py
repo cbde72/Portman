@@ -309,6 +309,15 @@ def _explain(overview: TaxYearOverview, record, key: str, bank: RationalAmount, 
         return None, note, False
     if portman == bank:
         return portman, None, False
+    # 4. Abgeleitete Bemessungsgrundlagen (Bruttoertrag × (1 − Teilfreistellung), exakt): Die Bank rundet je Vorgang oder
+    #    die Jahressumme. Erklärt ist eine Abweichung unter einem Cent je abgeleitetem Vorgang.
+    derived = sum(1 for notice in overview.notices for value in notice.components
+                  if value.subtype == "assessment_basis" and value.derived and value.amount is not None)
+    if key == "income_after_loss_offset" and derived:
+        tolerance = RationalAmount(derived, 100)
+        if portman - bank < tolerance and bank - portman < tolerance:
+            return portman, (f"Bemessungsgrundlage von {derived} Ausschüttung{'en' if derived != 1 else ''} abgeleitet "
+                             "(Bruttoertrag × (1 − Teilfreistellung)); Abweichung nur durch Rundung der Bank"), True
     first = getattr(overview, "first_booking", None)
     if first is not None and record.period_start is not None and first > record.period_start:
         return portman, (f"Portman erfasst diesen Steuerbezug erst ab {first:%d.%m.%Y}; Vorgänge davor fehlen in der "

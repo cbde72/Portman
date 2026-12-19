@@ -209,3 +209,53 @@ class PrintedRateConversionTests(unittest.TestCase):
         two = _convert_with_printed_rate((V("other", "printed_exchange_rate", "USD", ExactValue("1.2")),
                                           V("other", "printed_exchange_rate", "USD", ExactValue("1.3")), gross))
         self.assertEqual(two, (gross,))
+
+
+class DerivedBasesTests(unittest.TestCase):
+    """Jahressummen-Abgleich 19.12.2026: Inlandszins ohne ausländische Steuer, Fonds-Bemessungsgrundlage aus der Teilfreistellung."""
+
+    def _connection(self):
+        import sqlite3
+        connection = sqlite3.connect(":memory:")
+        connection.row_factory = sqlite3.Row
+        connection.executescript(
+            "CREATE TABLE positions(event_id, account_id, instrument_id);"
+            "CREATE TABLE event_instrument_attributions(event_id, instrument_id);"
+            "CREATE TABLE account_identifiers(account_id, identifier_type, value);"
+            "CREATE TABLE fund_characteristics(characteristic_id, instrument_id, fund_type, partial_exemption_rate, valid_from,"
+            " valid_to, source_document_id, revision);"
+            "INSERT INTO positions VALUES('zins','giro',NULL),('aus','depot','fonds'),('alt','depot','fonds');"
+            "INSERT INTO account_identifiers VALUES('giro','iban','DE00PLATZHALTER');"
+            "INSERT INTO fund_characteristics VALUES('c','fonds','equity','0.3','2018-01-01',NULL,NULL,1);")
+        return connection
+
+    def _derive(self, event_id, kind, day, components):
+        from portman_v10.infrastructure.sqlite_store import SQLiteStore
+        return SQLiteStore._derive_domestic_and_fund_bases(SQLiteStore.__new__(SQLiteStore), self._connection(),
+                                                           {"event_id": event_id, "kind": kind, "tax_day": day}, components)
+
+    def test_domestic_interest_has_no_creditable_foreign_tax(self):
+        from portman_v10.application.contracts import TaxComponentValue as V
+        (value,) = self._derive("zins", "CASH_BOOKING", "2024-12-31", (V("other", "creditable_foreign_tax", "EUR", None),))
+        self.assertEqual((value.amount.text, value.derived), ("0", True))
+
+    def test_fund_distribution_basis_is_gross_times_one_minus_partial_exemption(self):
+        from portman_v10.application.contracts import TaxComponentValue as V
+        components = (V("other", "gross_income", "EUR", ExactValue("10.01")), V("other", "assessment_basis", "EUR", None))
+        derived = self._derive("aus", "DIVIDEND", "2023-02-24", components)
+        self.assertEqual((derived[1].amount.text, derived[1].derived), ("7.007", True))  # exakt, ohne Rundung
+        # Vor 2018 (altes Investmentsteuerrecht) kein Satz hinterlegt → bleibt unbekannt.
+        self.assertIsNone(self._derive("alt", "DIVIDEND", "2016-02-19", components)[1].amount)
+
+    def test_rounding_of_derived_bases_is_explained_up_to_one_cent_per_distribution(self):
+        from types import SimpleNamespace
+        from portman_v10.application.contracts import TaxComponentValue as V
+        from portman_v10.application.tax_analysis import _explain
+        notices = tuple(SimpleNamespace(components=(V("other", "assessment_basis", "EUR", ExactValue("1"), derived=True),))
+                        for _ in range(2))
+        overview = SimpleNamespace(notices=notices)
+        record = SimpleNamespace(period_start=None)
+        _portman, note, explained = _explain(overview, record, "income_after_loss_offset", R(1000, 100), R(10015, 1000))
+        self.assertTrue(explained)
+        self.assertIn("Rundung", note)
+        self.assertFalse(_explain(overview, record, "income_after_loss_offset", R(1000, 100), R(1003, 100))[2])
