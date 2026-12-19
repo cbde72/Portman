@@ -1782,6 +1782,20 @@ class IngPlugin:
                         assessment_basis=amount, assessment_basis_evidence_ids=(row_ev,),
                         evidence_ids=(row_ev, value_ev), accrual_date_evidence_ids=(value_ev,), tax_year_evidence_ids=(value_ev,),
                     ),)
+                # 0.69.2: Steuerabzug auf den Zins (Extra-Konto, „… 2. Kontoinhaber“ je Inhaber) als Steuerbestandteil der
+                # Abbuchung. Nachträge der Verlustverrechnung bleiben reine Geldbuchungen: ihre Aufteilung in KapESt/Soli
+                # steht nur im Verlustverrechnungsbeleg.
+                tax_line = re.match(r"(Kapitalertragsteuer|Solidaritätszuschlag|Kirchensteuer)\b", row.group(2).strip())
+                if (movement_type == CashMovementType.TAX_DEBIT and tax_line and amount < 0
+                        and not re.search(r"Verlustverrechnung", purpose, re.I)):
+                    tax_kind = {"Kapitalertragsteuer": "CAPITAL_GAINS_TAX", "Solidaritätszuschlag": "SOLIDARITY_SURCHARGE",
+                                "Kirchensteuer": "CHURCH_TAX"}[tax_line.group(1)]
+                    taxes = (TaxEvent(
+                        stable_id("tax", event_id), event_id, "TAX_CHARGE", (TaxComponent(tax_kind, -amount, "EUR", (row_ev,)),),
+                        cash_movement_id=movement.movement_id, account_id=account_id, bank_id="ing",
+                        booking_date=booked, value_date=valued, tax_year=valued.year, evidence_ids=(row_ev, value_ev),
+                        actually_withheld_tax=-amount,
+                    ),)
                 events.append(FinancialEvent(
                     event_id, document.document_id, "CASH_BOOKING", booked, (movement,), tax_events=taxes,
                     evidence_ids=(row_ev, value_ev, purpose_ev),

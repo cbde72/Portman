@@ -1,5 +1,14 @@
 # Parserauftrag – Bearbeitungsstand
 
+## 0.69.2 (19. Dezember 2026) – ING-Kontoauszug: Zinssteuern als Steuerbestandteil
+
+Handler Girokontoauszug (auch Extra-Konto): Abbuchungen „Kapitalertragsteuer“, „Solidaritätszuschlag“,
+„Kirchensteuer“ (auch „… 2. Kontoinhaber“, je Inhaber eine Zeile) erhalten ein `TaxEvent` `TAX_CHARGE` mit dem
+Betrag als `CAPITAL_GAINS_TAX`/`SOLIDARITY_SURCHARGE`/`CHURCH_TAX` und `actually_withheld_tax`. Zeilen
+„… Nachtr. Verlustverrechnung“ bleiben ohne Steuerbestandteil (Aufteilung nur im Verlustverrechnungsbeleg). API/Schema
+unverändert. Tests in `test_ing_giro.py` (Extra-Konto-Jahresauszug, `…_0_69_2`); Probe an drei echten
+Extra-Konto-Jahresauszügen (nur lesend).
+
 ## 0.69.1 (19. Dezember 2026) – comdirect-Steuerkorrektur: ermittelte Differenz
 
 Handler `steuerkorrektur`: Die „Ermittelte Differenz Steuerbemessungsgrundlage“ ist die Änderung der
