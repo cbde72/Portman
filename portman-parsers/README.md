@@ -5,6 +5,12 @@ contains immutable DTOs, deterministic plugin selection, evidence tracking and
 bank-independent financial validation. It has no dependency on Portman V09,
 PDF Lab, GUI frameworks or persistence code.
 
+## Version 0.69.3
+
+Deka-Quartalsbericht/Jahresdepotauszug: Text vor dem ersten Unterdepotkopf einer Umsatzseite gehört zum vorigen
+Unterdepot. Im Jahresdepotauszug 2013 stand die Bestandszeile eines Unterdepots oben auf der Folgeseite; die Stückzahl
+blieb deshalb unbelegt.
+
 ## Version 0.69.2
 
 ING-Kontoauszug (Extra-Konto): Die Abbuchungen „Kapitalertragsteuer“, „Solidaritätszuschlag“ und „Kirchensteuer“

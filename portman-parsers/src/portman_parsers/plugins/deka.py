@@ -184,8 +184,11 @@ class DekaQuartalsberichtPlugin:
         current_key = None
         for page in (item for item in document.pages if TURNOVER.search(item.text)):
             blocks = list(BLOCK.finditer(page.text))
-            if not blocks and current_key:
-                turnovers.setdefault(current_key, []).append((page.number, page.text))
+            # 0.69.3: Text vor dem ersten Unterdepotkopf einer Seite setzt das vorige Unterdepot fort
+            # (Jahresdepotauszug 2013: Bestandszeile von Unterdepot 02 oben auf der Seite von 03 und 04).
+            head = page.text[:blocks[0].start()] if blocks else page.text
+            if current_key and head.strip():
+                turnovers.setdefault(current_key, []).append((page.number, head))
             for index, block in enumerate(blocks):
                 end = blocks[index + 1].start() if index + 1 < len(blocks) else len(page.text)
                 current_key = (block.group(1), block.group(2))

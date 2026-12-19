@@ -414,3 +414,28 @@ def test_savings_plan_purchases_in_annual_report_deka_d6():
         (Decimal("-25.00"), Decimal("2.025"), CashStatus.EXPECTED), (Decimal("-50.00"), Decimal("2.500"), CashStatus.EXPECTED)]
     assert [issue.code for issue in result.issues] == ["DEKA_TURNOVER_UNSUPPORTED"]  # 3,000 × 20 ≠ 50
     assert not [issue for issue in validate_parsed_document(result) if issue.severity.value in {"ERROR", "CRITICAL"}]
+
+
+def test_stock_line_before_next_subdepot_header_belongs_to_previous_subdepot_0_69_3():
+    """0.69.3: Die Bestandszeile eines Unterdepots kann auf der Folgeseite vor dem nächsten Unterdepotkopf stehen."""
+    overview = (
+        "Deka\nJahresdepotauszug per 31.12.2013\nDepot: 12345678\nDepotübersicht\n"
+        f"{ISIN} 01 Musterfonds 100,00 +0,00\n{ISIN} 02 Musterfonds 50,00 +0,00\nGesamt in EUR 150,00 +0,00\n"
+    )
+    first = (
+        "Umsatzübersicht\n"
+        f"ISIN: {ISIN} Unterdepot: 01\n"
+        "Bestand am 31.12.2012 90,00 9,000  10,000\n"
+    )
+    second = (
+        "Umsatzübersicht\n"
+        "Bestand am 31.12.2013 100,00  10,000000  10,000   \n"
+        f"ISIN: {ISIN} Unterdepot: 02\n"
+        "Bestand am 31.12.2013 50,00  10,000000  5,000   \n"
+    )
+    source = PdfDocument("deka-2013", "c" * 64, (PdfPage(1, overview), PdfPage(2, first), PdfPage(3, second)), "Deka.pdf")
+    registry = default_registry()
+    result = registry.parse(source, registry.select(source))
+    quantities = [position.quantity.value for position in result.depot_snapshots[0].positions]
+    assert quantities == [Decimal("10.000"), Decimal("5.000")]
+    assert not [issue for issue in result.issues if issue.code == "DEKA_QUANTITY_UNVERIFIED"]
