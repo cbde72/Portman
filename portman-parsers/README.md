@@ -5,6 +5,12 @@ contains immutable DTOs, deterministic plugin selection, evidence tracking and
 bank-independent financial validation. It has no dependency on Portman V09,
 PDF Lab, GUI frameworks or persistence code.
 
+## Version 0.70.1
+
+FNZ-Ausschüttung in Fremdwährung: Kapitalertragsteuer, Solidaritätszuschlag und Kirchensteuer wie gedruckt in EUR (mit
+Fundstelle), nicht mehr mit dem Devisenkurs in die Fondswährung umgerechnet. Der Gesamtabzug „abzgl. Steuern“ bleibt in
+der Fondswährung; der Abgleich läuft über den gedruckten Devisenkurs.
+
 ## Version 0.70.0
 
 Belegte Steuer 0, wenn der Beleg keinen Steuerabzug ausweist, die Deckung aber zeigt: ING-Verkauf mit Veräußerungsverlust

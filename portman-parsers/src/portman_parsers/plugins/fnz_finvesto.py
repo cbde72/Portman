@@ -737,13 +737,17 @@ class FnzFinvestoPlugin:
                         exchange_rates = (ExchangeRate(stable_id("exchange-rate", event_id), event_id, exchange_rate, "EUR",
                                                        tax_components.group("currency"),
                                                        evidence_ids=(located(tax_components, "exchange_rate"),)),)
+                    # 0.70.1 (Nutzerentscheidung 19.12.2026): KapSt/Soli/KiSt so übernehmen, wie der Beleg sie druckt – in EUR,
+                    # nicht in die Fondswährung umgerechnet (bisher × Devisenkurs, gerundet). Der Gesamtabzug „abzgl. Steuern“
+                    # bleibt in der Fondswährung (actually_withheld_tax); Abgleich über den gedruckten Devisenkurs.
+                    tax_evidence = (located(tax_components, "tax_components"),)
                     components = tuple(
-                        TaxComponent(label, (_number(tax_components.group(group)) * exchange_rate).quantize(Decimal("0.01")),
-                                     tax_components.group("currency"))
+                        TaxComponent(label, _number(tax_components.group(group)), "EUR", tax_evidence)
                         for label, group in (("CAPITAL_GAINS_TAX", "capital"),
                                              ("SOLIDARITY_SURCHARGE", "solidarity"),
                                              ("CHURCH_TAX", "church")))
-                    if abs(sum((item.amount for item in components), Decimal()) - tax_amount) > Decimal("0.01"):
+                    converted = sum((item.amount * exchange_rate for item in components), Decimal())
+                    if abs(converted - tax_amount) > Decimal("0.01") * len(components):
                         raise FnzFinvestoParseError("FNZ-Steuerkomponenten stimmen nicht mit dem ausgewiesenen Gesamtbetrag überein")
                 else:
                     components = (TaxComponent("TOTAL_WITHHOLDING", tax_amount, tax.group("currency")),)

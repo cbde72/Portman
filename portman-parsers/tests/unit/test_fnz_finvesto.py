@@ -237,11 +237,15 @@ def test_foreign_currency_tax_components_reconcile_to_documented_total():
     dividend = result.events[0]
     assert dividend.cash_movements[0].amount == Decimal("2.44")
     assert dividend.tax_events[0].actually_withheld_tax == Decimal("0.54")
+    # 0.70.1: Steuerarten wie gedruckt in EUR (bisher × Devisenkurs in USD); der Gesamtabzug bleibt in USD.
     assert [(item.kind, item.amount, item.currency) for item in dividend.tax_events[0].components] == [
-        ("CAPITAL_GAINS_TAX", Decimal("0.52"), "USD"),
-        ("SOLIDARITY_SURCHARGE", Decimal("0.02"), "USD"),
-        ("CHURCH_TAX", Decimal("0.00"), "USD"),
+        ("CAPITAL_GAINS_TAX", Decimal("0.45"), "EUR"),
+        ("SOLIDARITY_SURCHARGE", Decimal("0.02"), "EUR"),
+        ("CHURCH_TAX", Decimal("0.00"), "EUR"),
     ]
+    assert dividend.tax_events[0].currency == "USD"
+    evidence_texts = {item.evidence_id: item.excerpt for item in result.evidence}
+    assert all("0,45 EUR" in evidence_texts[key] for item in dividend.tax_events[0].components for key in item.evidence_ids)
     # 4.79: Devisenkurs der Ausschüttung als gerichteter Kurs EUR/USD mit Fundstelle der Steuertabelle, ohne Kursdatum.
     (rate,) = dividend.exchange_rates
     assert (rate.base_currency, rate.quote_currency, rate.rate, rate.rate_date) == ("EUR", "USD", Decimal("1.153077"), MissingValue.UNKNOWN)

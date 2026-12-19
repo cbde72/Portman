@@ -1,5 +1,13 @@
 # Parserauftrag – Bearbeitungsstand
 
+## 0.70.1 (19. Dezember 2026) – FNZ: Steuern einer Fremdwährungsausschüttung in EUR laut Beleg
+
+Plugin `fnz.finvesto`, Umsatzabrechnung mit Steuertabelle „Kapitalertragsteuer … Devisenkurs abzgl. Steuern“: Die
+Steuerarten stehen auf dem Beleg in EUR und werden jetzt so übernommen (bisher × Devisenkurs, auf Cent gerundet, in der
+Fondswährung). `actually_withheld_tax` und die Währung des Steuerereignisses bleiben in der Fondswährung; der Abgleich
+EUR × Devisenkurs gegen „abzgl. Steuern“ erlaubt je Steuerart einen Cent Rundung (Nutzerentscheidung 19.12.2026).
+Test `test_foreign_currency_tax_components_reconcile_to_documented_total` angepasst.
+
 ## 0.70.0 (19. Dezember 2026) – Steuer 0 aus belegter Deckung (ING-Verkauf, ING steuerfrei, FNZ-Einzelzeilen)
 
 - `user.ing-wertpapiere`, Verkauf ohne Steuerzeile: KapSt und Soli belegt 0, wenn genau ein Veräußerungsverlust mit
