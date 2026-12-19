@@ -72,7 +72,7 @@ class NeuAnalysePageTests(unittest.TestCase):
     def test_weighting_tab_shows_donut_with_eight_slots_and_full_list(self):
         html = self._get("/neu/analyse?date=2026-03-31")
         for text in ("Portfolioanalyse", "Gewichtungsanalyse", "Gewichtung", "Rendite", "Kapital", "Gebühren", "Trades",
-                     "Steuern", "Zurücksetzen", "Nach Wertpapier", "Weitere Gewichtungen", "Kurswährung",
+                     "Steuern", "Heute", "Nach Wertpapier", "Weitere Gewichtungen", "Kurswährung",
                      "10 Wertpapiere · 2 Anlageklassen · 1 Depot · 1 Kurswährung"):
             self.assertIn(text, html)
         asset = html[html.index('id="an-sec-asset"'):html.index('id="an-further"')]
@@ -275,7 +275,7 @@ class NeuDashboardTests(NeuAnalysePageTests):
         self.assertIn('id="db-profile-wealth"', html)
         self.assertIn("Gesamtvermögen", html)
         self.assertIn("5.000,00\xa0€", html)
-        self.assertIn("Gesamtwerte des Profils", html)
+        self.assertIn('aria-label="Gesamtwerte"', html)  # b39f48f: Überschrift „Gesamtwerte des Profils“ entfallen
 
 
 class NeuAnalyseFeesTests(NeuAnalysePageTests):
@@ -383,7 +383,8 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
 
     def test_tax_tab_shows_kpis_exemption_months_kinds_forecast_and_checks(self):
         html, getter, year = self._tax("/neu/analyse?tab=steuern&date={year}-06-30")
-        self.assertEqual(getter.call_args.args, (year, None))
+        # Erster Aufruf = Seite; der Kern fragt danach je Steuerbezug weitere Jahresübersichten ab.
+        self.assertEqual(getter.call_args_list[0].args, (year, None))
         self.assertNotIn("Analyse in Vorbereitung", html)
         kpis = html[html.index('id="an-tax-kpis"'):html.index('id="an-tax-orders-title"')]
         # 100 + 5,50 + 0; Soli unvollständig → Stern; Vorabpauschale getrennt, nicht hinzugezählt.
@@ -447,10 +448,10 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
 
     def test_tax_tab_filters_by_tax_subject(self):
         html, getter, year = self._tax("/neu/analyse?tab=steuern&date={year}-06-30&subject=unbekannt")
-        self.assertEqual(getter.call_args.args, (year, None), "unbekannter Steuerbezug → alle Banken")
+        self.assertEqual(getter.call_args_list[0].args, (year, None), "unbekannter Steuerbezug → alle Banken")
         with patch.object(ImportWorkflow, "get_tax_year_overview", wraps=self.workflow.get_tax_year_overview) as getter:
             filtered = self._get(f"/neu/analyse?tab=steuern&date={year}-06-30&subject={self.subject_id}")
-        self.assertEqual(getter.call_args.args, (year, self.subject_id))
+        self.assertEqual(getter.call_args_list[0].args, (year, self.subject_id))
         self.assertIn(f'value="{self.subject_id}" selected', filtered)
 
     def test_tax_tab_marks_loss_pot_timing_offset_with_adjustment_document(self):
