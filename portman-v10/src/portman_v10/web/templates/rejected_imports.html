@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Ablehnungsprotokoll · Portman V10</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f3f5f8; --surface: #fff; --surface-muted: #f8fafc; --text: #19212c;
+      --muted: #596579; --border: #d7dee8; --accent: #245c91; --accent-soft: #e8f1fb;
+      --danger: #b42318; --danger-soft: #fff0ee; --shadow: 0 8px 24px rgba(20, 33, 50, .07);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #141a22; --surface: #1d2632; --surface-muted: #222e3b; --text: #edf2f7;
+        --muted: #b2bfce; --border: #3a4858; --accent: #9dc9f4; --accent-soft: #253e57;
+        --danger: #ffb4a9; --danger-soft: #442c2e; --shadow: 0 8px 24px rgba(0, 0, 0, .2); }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 "Segoe UI", Arial, sans-serif; }
+    .page { width: min(1480px, calc(100% - 2.5rem)); margin: 2rem auto 3rem; }
+    .topline { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1.4rem; }
+    .eyebrow { margin: 0; color: var(--muted); font-size: .78rem; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; }
+    .back-link { display: inline-flex; align-items: center; gap: .45rem; padding: .55rem .85rem; border: 1px solid var(--border); border-radius: .65rem; background: var(--surface); color: var(--accent); font-weight: 650; text-decoration: none; }
+    .back-link:hover { border-color: var(--accent); background: var(--accent-soft); }
+    h1 { margin: .2rem 0 .45rem; font-size: clamp(1.7rem, 3vw, 2.25rem); letter-spacing: -.025em; }
+    .intro { max-width: 70ch; margin: 0; color: var(--muted); }
+    .summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .8rem; margin: 1.4rem 0 1.1rem; }
+    .metric { min-width: 0; padding: .9rem 1rem; border: 1px solid var(--border); border-radius: .8rem; background: var(--surface); box-shadow: var(--shadow); }
+    .metric-label { display: block; color: var(--muted); font-size: .78rem; font-weight: 650; }
+    .metric-value { display: block; margin-top: .15rem; overflow-wrap: anywhere; font-size: 1.2rem; font-weight: 750; font-variant-numeric: tabular-nums; }
+    .list-card { overflow: hidden; border: 1px solid var(--border); border-radius: .9rem; background: var(--surface); box-shadow: var(--shadow); }
+    .list-head { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; padding: .9rem 1rem .7rem; border-bottom: 1px solid var(--border); }
+    .list-head h2 { margin: 0; font-size: 1.05rem; }
+    .list-head p { margin: 0; color: var(--muted); font-size: .82rem; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; min-width: 760px; border-collapse: collapse; }
+    th, td { padding: .72rem .85rem; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+    th { position: sticky; top: 0; z-index: 1; background: var(--surface-muted); color: var(--muted); font-size: .72rem; font-weight: 750; letter-spacing: .055em; text-transform: uppercase; }
+    tbody tr:last-child td { border-bottom: 0; }
+    tbody tr:hover { background: var(--surface-muted); }
+    .date { min-width: 9.5rem; color: var(--muted); white-space: nowrap; font-size: .86rem; font-variant-numeric: tabular-nums; }
+    .filename { min-width: 18rem; font-weight: 700; overflow-wrap: anywhere; }
+    .source-path { display: block; margin-top: .28rem; color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
+    .reason { min-width: 19rem; padding: .55rem .65rem; border-left: 3px solid var(--danger); border-radius: .2rem .45rem .45rem .2rem; background: var(--danger-soft); color: var(--text); overflow-wrap: anywhere; white-space: pre-wrap; }
+    .parser-version { display: inline-block; padding: .22rem .5rem; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-muted); color: var(--muted); font-size: .78rem; white-space: nowrap; }
+    .empty { margin: 0; padding: 2.25rem 1rem; color: var(--muted); text-align: center; }
+    @media (max-width: 700px) {
+      .page { width: min(100% - 1.2rem, 1480px); margin-top: 1rem; }
+      .topline { align-items: flex-start; flex-direction: column-reverse; }
+      .summary { grid-template-columns: 1fr 1fr; }
+      .metric:last-child { grid-column: 1 / -1; }
+      .list-head { align-items: flex-start; flex-direction: column; gap: .2rem; }
+      th, td { padding: .62rem .7rem; }
+    }
+  </style>
+</head>
+<body>
+  {% set unique_names = rejections|map(attribute='original_name')|unique|list %}
+  {% set latest = rejections[0].rejected_at if rejections else none %}
+  <main class="page">
+    <div class="topline">
+      <p class="eyebrow">Portman V10 · Import</p>
+      <a class="back-link" href="/imports?view=imports&amp;tab=pending"><span aria-hidden="true">←</span> Zur Importübersicht</a>
+    </div>
+
+    <header>
+      <h1>Ablehnungsprotokoll</h1>
+      <p class="intro">Hier siehst du PDFs, die beim automatischen Verzeichnisimport abgelehnt wurden. Dateiname und relativer Pfad helfen, den Beleg im ursprünglichen Ordner wiederzufinden; der Grund zeigt, warum er nicht übernommen wurde.</p>
+    </header>
+
+    <section class="summary" aria-label="Zusammenfassung">
+      <div class="metric"><span class="metric-label">Protokolleinträge</span><strong class="metric-value">{{ rejections|length }}</strong></div>
+      <div class="metric"><span class="metric-label">Verschiedene Dateinamen</span><strong class="metric-value">{{ unique_names|length }}</strong></div>
+      <div class="metric"><span class="metric-label">Letzte Ablehnung</span><strong class="metric-value">{% if latest %}{{ latest[8:10] }}.{{ latest[5:7] }}.{{ latest[:4] }} · {{ latest[11:16] }}{% else %}–{% endif %}</strong></div>
+    </section>
+
+    <section class="list-card" aria-labelledby="rejection-list-heading">
+      <div class="list-head">
+        <h2 id="rejection-list-heading">Letzte Ablehnungen</h2>
+        <p>Bis zu 2.000 Einträge · neueste zuerst</p>
+      </div>
+      {% if rejections %}
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Zeitpunkt</th><th scope="col">PDF und Quellpfad</th><th scope="col">Ablehnungsgrund</th><th scope="col">Parser</th></tr></thead>
+          <tbody>
+            {% for item in rejections %}
+            <tr>
+              <td class="date"><time datetime="{{ item.rejected_at }}">{{ item.rejected_at[8:10] }}.{{ item.rejected_at[5:7] }}.{{ item.rejected_at[:4] }}<br>{{ item.rejected_at[11:16] }}</time></td>
+              <td class="filename">{{ item.original_name }}<span class="source-path">{{ item.source_path or "Pfad nicht verfügbar" }}</span></td>
+              <td><div class="reason">{{ item.reason }}</div></td>
+              <td>{% if item.parser_version %}<span class="parser-version">{{ item.parser_version }}</span>{% else %}<span class="source-path">–</span>{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p class="empty">Noch keine Belege abgelehnt. Neue Ablehnungen aus dem Verzeichnisimport erscheinen hier.</p>
+      {% endif %}
+    </section>
+  </main>
+</body>
+</html>

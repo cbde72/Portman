@@ -2551,6 +2551,35 @@ class SQLiteStore:
         finally:
             connection.close()
 
+    def record_import_rejection(self, original_name: str, source_path: str | None, reason: str,
+                                parser_version: str | None = None, digest: str | None = None):
+        from portman_v10.application.contracts import ImportRejection
+
+        rejection_id = uuid4().hex
+        rejected_at = datetime.now().astimezone().isoformat()
+        with self.transaction() as connection:
+            connection.execute(
+                "INSERT INTO import_rejections(rejection_id,original_name,source_path,reason,parser_version,sha256,rejected_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (rejection_id, original_name, source_path, reason, parser_version, digest, rejected_at),
+            )
+        return ImportRejection(rejection_id, original_name, source_path, reason, parser_version, rejected_at)
+
+    def list_import_rejections(self, limit: int = 500):
+        from portman_v10.application.contracts import ImportRejection
+
+        if not 1 <= limit <= 2000:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "limit muss zwischen 1 und 2000 liegen")
+        connection = self.connect()
+        try:
+            rows = connection.execute(
+                "SELECT rejection_id,original_name,source_path,reason,parser_version,rejected_at "
+                "FROM import_rejections ORDER BY rejected_at DESC,rejection_id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return tuple(ImportRejection(**dict(row)) for row in rows)
+        finally:
+            connection.close()
+
     def create_reparse_run(self, run_id: str, parser_version: str | None, document_count: int):
         from portman_v10.application.contracts import ApplicationError, ErrorCode
 
@@ -11653,13 +11682,15 @@ class SQLiteStore:
         if not 1 <= limit <= 500:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "limit muss zwischen 1 und 500 liegen")
         allowed_statuses = {"started", "preview", "committed", "cancelled", "failed", "rolled_back"}
-        if status and status not in allowed_statuses | {"pending", "history"}:
+        if status and status not in allowed_statuses | {"pending", "history", "failed_cancelled"}:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Importstatus ungültig")
         clauses, params = [], []
         if status == "pending":
             clauses.append("(i.status IN ('started','preview','failed') OR j.state IN ('queued','running','needs_review','failed'))")
         elif status == "history":
             clauses.append("i.status IN ('committed','cancelled','rolled_back')")
+        elif status == "failed_cancelled":
+            clauses.append("i.status IN ('failed','cancelled')")
         elif status:
             clauses.append("i.status=?")
             params.append(status)

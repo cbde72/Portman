@@ -22,7 +22,7 @@ from portman_v10.application.contracts import (
     TaxSubject, TaxSubjectInput, TaxConsumptionInput, TaxInstitutionSetting, TaxInstitutionSettingInput, LossPotOpening, LossPotOpeningInput, TransactionDetail, TransactionPage, TransactionSummary,
     IntegrityReport,
     DerivedBalancesRebuildReport,
-    ReprocessingDocumentOptions, ReprocessingDocumentPage,
+    ReprocessingDocumentOptions, ReprocessingDocumentPage, ImportRejection,
     CapitalActionInput, CapitalActionReport,
     BaseRate, BaseRateInput, FundCharacteristic, FundCharacteristicInput,
     ExportPage,
@@ -85,6 +85,7 @@ class FakeService(OfflineOnlineService):
         self.previews: dict[str, ImportPreview] = {}
         self.import_started_at: dict[str, str] = {}
         self.import_documents: dict[str, tuple[str, ...]] = {}
+        self.import_rejections: list[ImportRejection] = []
         self.committed: dict[str, CommitReport] = {}
         self.deleted_import_operations: dict[str, tuple[str, int]] = {}
         self.discarded: set[str] = set()
@@ -257,9 +258,10 @@ class FakeService(OfflineOnlineService):
                        date_to: str | None = None) -> ImportPage:
         page = self.list_imports(None, 500)
         rows = [item for item in page.items
-                if (status not in {"pending", "history"} or
+                if (status not in {"pending", "history", "failed_cancelled"} or
                     (item.import_status in {"started", "preview", "failed"} if status == "pending" else
-                     item.import_status in {"committed", "cancelled", "rolled_back"}))
+                     item.import_status in {"committed", "cancelled", "rolled_back"} if status == "history" else
+                     item.import_status in {"failed", "cancelled"}))
                 and (status not in {"started", "preview", "committed", "cancelled", "failed", "rolled_back"} or item.import_status == status)
                 and (not query or query.casefold() in " ".join(item.filenames).casefold() or query.casefold() in (item.bank or "").casefold())
                 and (not bank or bank.casefold() in (item.bank or "").casefold())
@@ -1226,6 +1228,19 @@ class FakeService(OfflineOnlineService):
 
     def find_previous_imports(self, document_ids: tuple[str, ...]) -> tuple[PreviousImport, ...]:
         return ()
+
+    def new_parser_version_available(self, document_id: str) -> bool | None:
+        return None
+
+    def record_import_rejection(self, original_name: str, source_path: str | None, reason: str,
+                                parser_version: str | None = None, sha256: str | None = None) -> ImportRejection:
+        entry = ImportRejection(uuid4().hex, original_name, source_path, reason, parser_version,
+                                datetime.now(timezone.utc).isoformat())
+        self.import_rejections.append(entry)
+        return entry
+
+    def list_import_rejections(self, limit: int = 500) -> tuple[ImportRejection, ...]:
+        return tuple(sorted(self.import_rejections, key=lambda value: (value.rejected_at, value.rejection_id), reverse=True)[:limit])
 
     def overwrite_previous_imports(self, document_ids: tuple[str, ...], expected_data_revision: int) -> OverwriteReport:
         if expected_data_revision != self.data_revision:

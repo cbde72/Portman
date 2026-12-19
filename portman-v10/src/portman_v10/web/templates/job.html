@@ -28,7 +28,7 @@
 {% block title %}Importvorschau{% endblock %}
 {% block content %}
   <h1>Importprüfung</h1>
-  <p class="banner">{% if commit_report %}Import übernommen – gebucht{% else %}Importvorschau – noch nicht gebucht{% endif %}</p>
+  <p class="banner">{% if commit_report %}Import übernommen – gebucht{% elif job.state == 'cancelled' %}Import abgebrochen – nichts gebucht{% elif job.state == 'failed' %}Import fehlgeschlagen – nichts gebucht{% else %}Importvorschau – noch nicht gebucht{% endif %}</p>
   {% for message in get_flashed_messages() %}<p id="review-feedback" class="notice" role="status">{{ message }}</p>{% endfor %}
   {% if action_error %}<p id="action-error" class="error" role="alert"><strong>{{ action_error }}</strong>{% if summary.pending %}<br>Noch {{ summary.pending }} Kandidat{% if summary.pending != 1 %}en{% endif %} ohne Entscheidung – unten rot markiert.{% endif %}</p>{% endif %}
   {% if stale_preview %}
@@ -51,10 +51,14 @@
     <p id="job-feedback" role="status" aria-live="polite">Vorschau bereit.</p>
   {% elif job.state == 'failed' %}
     <p id="job-feedback" class="error" role="alert">Vorschau für die oben angezeigte Datei fehlgeschlagen{% if job.error_code %}: {{ job.error_code.value }}{% endif %}. Bitte erneut versuchen.</p>
-    <p><a class="retry-upload" href="{{ url_for('index') }}">Erneut versuchen (PDF neu auswählen)</a></p>
+    <p><a class="retry-upload" href="{{ url_for('index', document_id=documents[0].document_id) if documents else url_for('index') }}">Erneut versuchen (PDF neu auswählen)</a></p>
   {% elif job.state == 'cancelled' %}
-    <p id="job-feedback" class="warning" role="status">Import abgebrochen bzw. Vorschau verworfen – es wurde nichts gebucht. Die Belege bleiben abgelegt und können erneut importiert werden.</p>
-    <p><a class="retry-upload" href="{{ url_for('index') }}">Erneut versuchen (PDF neu auswählen)</a></p>
+    {% if has_preview %}
+      <p id="job-feedback" class="warning" role="status"><strong>Begründung:</strong> Die Vorschau wurde verworfen. Es wurde nichts gebucht. Die gespeicherte PDF kann erneut geprüft werden.</p>
+    {% else %}
+      <p id="job-feedback" class="warning" role="status"><strong>Begründung:</strong> Der Importlauf wurde nach dem Parserlauf abgebrochen, bevor V10 eine Vorschau mit Positionen und Prüfpunkten gespeichert hat. Deshalb lässt sich aus diesem Lauf noch nicht erkennen, ob Depotzuordnung, Instrumente oder Vollständigkeit passen. Es wurde nichts gebucht.</p>
+    {% endif %}
+    <p><a class="retry-upload" href="{{ url_for('index', document_id=documents[0].document_id) if documents else url_for('index') }}">{{ "Jahresdepotauszug erneut prüfen" if documents and documents[0].handler_id == "jahresdepotauszug" else "Importvorschau erneut starten" }}</a> <small>Die gespeicherte PDF wird in Abschnitt 2 vorausgewählt.</small></p>
   {% endif %}
   {% if show_table_link %}<p id="table-link"><a href="{{ url_for('import_table', job_id=job.job_id) }}" target="portman-import-table">Tabellen-Vorschau öffnen</a> <small>(neues Fenster; öffnet sich automatisch, sofern der Browser es nicht blockiert)</small></p>{% endif %}
   <p>Jobstatus: {{ status_badge(job.state, status_labels.get(job.state, job.state)) }}</p>
@@ -71,8 +75,14 @@
       <p>Parser: {{ document.parser_package_version or "Unbekannt" }} · Handler: {{ document.handler_id or "Keiner" }} · Schema: {{ document.parser_schema_version or "Unbekannt" }}</p>
       <p><a href="{{ url_for('open_document', document_id=document.document_id) }}" target="_blank" rel="noopener">Originalbeleg öffnen</a></p>
       {% if document.status == "unsupported" %}<p class="warning">{% if "Parser noch nicht ausführbar" in document.warning_messages|join(" ") %}Parser noch nicht ausführbar; dieser Handler liefert nur Metadaten.{% else %}Dieser Dokumenttyp ist für die V10-Vorschau nicht freigegeben. Es wurde keine Bewegung erkannt oder erzeugt.{% endif %}</p>{% endif %}
-      {% if document.error_code %}<p class="error">{{ document.error_code.value }}: {{ document.warning_messages|join("; ") }}</p>{% endif %}
-      {% for warning in document.warning_messages %}<p class="warning">{{ warning }}</p>{% endfor %}
+      {% if document.error_code or document.warning_messages %}<div class="warning"><strong>Begründung / Parsermeldung</strong>{% if document.error_code %}<p>{{ document.error_code.value }}</p>{% endif %}{% for warning in document.warning_messages %}<p>{{ warning }}</p>{% endfor %}</div>
+      {% elif document.status in ("parsed", "information", "needs_review") %}
+        {% if document.handler_id == "jahresdepotauszug" %}
+          <p class="notice"><strong>Parsergebnis:</strong> Der Beleg wurde als Jahresdepotauszug erkannt. Dieser Belegtyp liefert einen Depotbestand zu einem Stichtag, keine einzelnen Kauf- oder Verkaufsbuchungen.{% if has_preview %} Die erkannten Positionen und konkreten Prüfpunkte stehen in der Vorschau.{% else %} Da für diesen Lauf keine Vorschau gespeichert wurde, sind die Positionen und Prüfpunkte hier noch nicht sichtbar. Starte die Vorschau über den Link oben erneut.{% endif %}</p>
+        {% else %}
+          <p class="notice"><strong>Parsergebnis:</strong> Der Parser hat den Beleg verarbeitet{% if document.document_type %} und als {{ document.document_type }} erkannt{% endif %}.{% if has_preview %} Die erkannte Vorschau und mögliche Prüfhinweise stehen weiter unten.{% else %} Für diesen abgebrochenen Lauf liegt keine gespeicherte Vorschau mit Prüfpunkten vor.{% endif %}</p>
+        {% endif %}
+      {% endif %}
     </section>
   {% else %}
     <p>Noch keine Dokumentergebnisse.</p>

@@ -538,7 +538,11 @@ class PortmanParserAdapter:
             hint = " Die optionale pypdfium2-Textextraktion ist nicht installiert; sie kann bei manchen beschädigten/textarmen PDFs helfen, ist aber keine OCR oder Reparatur." if find_spec("pypdfium2") is None else " Auch der optionale PDFium-Fallback konnte das PDF nicht lesbar aufbereiten."
             raise ApplicationError(ErrorCode.INVALID_DOCUMENT, "PDF ist ungültig, beschädigt oder nicht lesbar." + hint) from error
         except Exception as error:
-            raise ApplicationError(ErrorCode.PARSER_ERROR, "PDF-Textextraktion ist fehlgeschlagen") from error
+            detail = " ".join(str(error).split())[:600]
+            message = "PDF-Textextraktion ist fehlgeschlagen"
+            if detail:
+                message += f" ({type(error).__name__}: {detail})"
+            raise ApplicationError(ErrorCode.PARSER_ERROR, message) from error
 
         document = replace(document, document_id=document_id)
         if document.metadata.get("source_format") == "csv":
@@ -573,7 +577,11 @@ class PortmanParserAdapter:
             return ImportDocumentResult(document_id, name, "unsupported", detection.document_type, detection.plugin_id, detection.plugin_version, detection.handler_id, None, (), ErrorCode.UNSUPPORTED_DOCUMENT,
                                         self.package_version, self.api_version, preparation_version), (), ()
         except Exception as error:
-            raise ApplicationError(ErrorCode.PARSER_ERROR, "Ausgewählter Parserhandler ist fehlgeschlagen") from error
+            detail = " ".join(str(error).split())[:600]
+            message = "Ausgewählter Parserhandler ist fehlgeschlagen"
+            if detail:
+                message += f" ({type(error).__name__}: {detail})"
+            raise ApplicationError(ErrorCode.PARSER_ERROR, message) from error
 
         validation_issues = tuple(validate_parsed_document(result))
         issues = tuple(dict.fromkeys((*result.issues, *validation_issues)))
