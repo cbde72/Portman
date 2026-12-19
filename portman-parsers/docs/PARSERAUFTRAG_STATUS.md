@@ -1,5 +1,15 @@
 # Parserauftrag – Bearbeitungsstand
 
+## 0.69.1 (19. Dezember 2026) – comdirect-Steuerkorrektur: ermittelte Differenz
+
+Handler `steuerkorrektur`: Die „Ermittelte Differenz Steuerbemessungsgrundlage“ ist die Änderung der
+Bemessungsgrundlage, die comdirect in die Verrechnungstöpfe des laufenden Jahres bucht. Sie wird jetzt als
+`assessment_basis` geliefert (bisher die nachfolgende Steuerbemessungsgrundlage 0,00); `accrual_date` und Steuerjahr
+folgen dem Belegdatum, `taxable_amount` bleibt unbekannt. API/Schema unverändert. Test
+`test_prior_year_tax_correction_delivers_difference_as_assessment_basis_0_69_1`; Probe an zwei echten Belegen
+(−0,85 und −1,38, nur lesend). Bekannt: drei Fehlschläge in `test_comdirect_tax_certificate.py` bestehen schon vor
+dieser Änderung.
+
 ## 0.69.0 (16. Dezember 2026) – comdirect DIV.CASH: Emittentensteuern getrennt
 
 P8: Dividendengutschriften und Stornos lesen KapESt und Solidaritätszuschlag, wenn der Beleg sie ausdrücklich als

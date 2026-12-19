@@ -5,6 +5,12 @@ contains immutable DTOs, deterministic plugin selection, evidence tracking and
 bank-independent financial validation. It has no dependency on Portman V09,
 PDF Lab, GUI frameworks or persistence code.
 
+## Version 0.69.1
+
+comdirect-Steuerkorrektur Vorjahr („Ermittelte Differenz Steuerbemessungsgrundlage“): Die ermittelte Differenz wird
+als Bemessungsgrundlage geliefert, Stichtag und Steuerjahr folgen dem Belegdatum. Bisher stand dort die
+nachfolgende Bemessungsgrundlage 0,00.
+
 ## Version 0.69.0
 
 comdirect P8: bei Dividendengutschriften und Stornos ausdrücklich als vom Emittenten einbehalten ausgewiesene KapESt

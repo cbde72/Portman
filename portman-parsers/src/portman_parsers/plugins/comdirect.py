@@ -859,6 +859,15 @@ class ComdirectPlugin:
    taxable=basis_after or (basis_plain if not basis_before and not fsa and not loss else None)
    credit_valuta=re.search(r"(?:Gutschrift|Belastung)\s+erfolgt\s+mit\s+Valuta\s*("+D+r")",text,re.I)
    partial=TAX_PARTIAL.search(text); accrual=re.search(r"(?:steuerlicher Zufluss|Zuflussdatum)\s*("+D+r")",text,re.I) or TAX_TREATMENT_DATE.search(text); booking=re.search(r"Buchungstag\s*("+D+r")",text,re.I)
+   if d.handler_id=="steuerkorrektur":
+    # 0.69.1: Steuerkorrektur Vorjahr – die „Ermittelte Differenz Steuerbemessungsgrundlage“ ist die Änderung der
+    # Bemessungsgrundlage, die die Bank in die Verrechnungstöpfe des laufenden Jahres bucht (die darunter genannte
+    # Steuerbemessungsgrundlage 0,00 ist das Ergebnis nach Freistellung). Stichtag ist das Belegdatum.
+    difference=re.search(r"Ermittelte\s+Differenz\s+Steuerbemessungsgrundlage\s*(?:\(\d+\))?\s*(?:EUR)?\s*(-?"+A+r")",main,re.I)
+    basis=difference; taxable=None
+    if difference:
+     difference_date=re.search(r"Datum:\s*("+D+r")",text)
+     if difference_date and not accrual: accrual=difference_date
    if sale_notice:
     # Bemessungsgrundlage: bei fiktivem Verkauf meist gestundet; nur ein belegter Betrag wird übernommen.
     taxable=re.search(r"(?:Gestundete\s+)?Steuerbemessungsgrundlage(?:\s*\(\d+\))?\s*(?:EUR)?\s*(-?"+A+r")",text,re.I)
