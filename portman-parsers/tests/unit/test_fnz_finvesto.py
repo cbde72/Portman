@@ -96,7 +96,8 @@ Kapitalertragsteuer wird nur einbehalten, wenn …
 
 def test_income_statement_rows_prove_zero_tax_only_when_fully_covered_0_70_0():
     """0.70.0: Erträgnisaufstellung ohne Vorabpauschale – eigener Handler, Freistellungstabelle und Einzelzeilen. „Steuer 0“
-    nur bei vollständiger Deckung durch Verlusttopf/Pauschbetrag bzw. reinem Verlust; Teildeckung und Liquidation nicht."""
+    nur bei vollständiger Deckung durch Verlusttopf/Pauschbetrag bzw. reinem Verlust; Teildeckung und Liquidation nicht.
+    0.70.3: Die Liquidation liefert ihre Bemessungsgrundlage (ohne „Steuer 0“)."""
     plugin = FnzFinvestoPlugin()
     source = PdfDocument("ea", "a" * 64, (PdfPage(1, INCOME_STATEMENT),), "ea.pdf")
     detection, = plugin.detect(source)
@@ -106,7 +107,10 @@ def test_income_statement_rows_prove_zero_tax_only_when_fully_covered_0_70_0():
     assert result.events == () and len(result.loss_offsets) == 1
     import json
     rows = {row["reference"]: row for row in json.loads(result.attributes["itemized_tax_bases"])}
-    assert set(rows) == {"0400000101/25032022", "0400000102/24062022", "0400000103/05012022", "0400000104/23092022"}
+    # 0.70.3: Die Fondsliquidation zählt mit ihrer Bemessungsgrundlage (Zeile 7 der Bank), nie mit „Steuer 0“.
+    assert set(rows) == {"0400000101/25032022", "0400000102/24062022", "0400000103/05012022", "0400000104/23092022",
+                         "0450000105/29122022"}
+    assert (rows["0450000105/29122022"]["kind"], rows["0450000105/29122022"]["amount"]) == ("SELL", "1031.41")
     assert [ref for ref, row in rows.items() if row.get("zero_tax_evidence_ids")] == [
         "0400000101/25032022", "0400000102/24062022", "0400000103/05012022"]
     assert rows["0400000103/05012022"]["amount"] == "-1.25" and rows["0400000102/24062022"]["isin"] == "IE0032077012"
@@ -1084,3 +1088,21 @@ def test_dividend_keeps_gross_income_from_security_row_as_tax_detail():
     assert gross[0].currency == "USD"
     assert dividend.cash_movements[0].amount == 10
     assert not [issue for issue in validate_parsed_document(result) if getattr(issue, "severity", "") == "ERROR"]
+
+
+def test_fully_covered_liquidation_never_proves_zero_tax_0_70_3():
+    """0.70.3: Eine Liquidation zählt mit Bemessungsgrundlage; ihre leeren Steuerspalten belegen auch bei voller Deckung
+    durch den Sparerpauschbetrag keine Steuer 0."""
+    source = PdfDocument("liq", "a" * 64, (PdfPage(1, """Aufstellung der steuerrelevanten Umsätze
+Fondsliquidation Verkauf in Depotposition 12345678.01
+LU0392495965 - Beispiel-ETF
+Ref. Nr. 0450000105/29122022, Buchungsdatum 30.12.2022 EUR
+Ertrag KESt SolZ KiSt VVT Ausl. QueSt Betrag
+Sonstige Veräußerungsgewinne 5,00
+Summe Bruttoertrag 5,00
+Inanspruchnahme -5,00
+Sparerpauschbetrag
+"""),))
+    (row,) = FnzFinvestoPlugin._itemized_tax_bases(source, 2022, lambda name, excerpt, offset: excerpt)
+    assert (row["kind"], row["amount"]) == ("SELL", "5.00")
+    assert "zero_tax_evidence_ids" not in row

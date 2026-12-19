@@ -5496,9 +5496,11 @@ def create_app(
             "period": f"{neu_view.german_date(entry.record.period_start)} – {neu_view.german_date(entry.record.period_end)}",
             "document": url_for("open_document", document_id=entry.record.document_id) if entry.record.document_id else None,
             "rows": tuple({"label": row.label, "line": row.form_line, "bank": euro(row.bank, signed=True),
-                           "portman": euro(row.portman) if row.portman is not None else None, "differs": row.differs}
+                           "portman": euro(row.portman) if row.portman is not None else None, "differs": row.differs,
+                           # Jahressummen-Abgleich (19.12.2026): belegte Ursache aus dem Kern, „erklärt“ nur bei voller Erklärung.
+                           "note": getattr(row, "note", None), "explained": getattr(row, "explained", False)}
                           for row in entry.rows),
-            "compared": any(row.portman is not None for row in entry.rows),
+            "compared": any(row.portman is not None or getattr(row, "note", None) for row in entry.rows),
         } for entry in getattr(analysis, "bank_sums", ()))
         # V10-231: dieselben Kernabgleiche wie auf der bisherigen Steuerseite auch in
         # /neu/analyse?tab=steuern zeigen. Referenzstände bleiben getrennt von der

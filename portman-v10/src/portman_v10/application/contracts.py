@@ -2611,6 +2611,9 @@ class TaxOnlyNoticeEntry:
     document_id: str | None
     components: tuple[TaxComponentValue, ...]
     counted: bool = True
+    # Jahressummen-Abgleich (19.12.2026): Storno einer Ursprungsmitteilung, die Portman in keinem Jahr kennt. Beide heben sich
+    # auf (die Bank zählt beide); der Storno zählt dann nicht und macht die Jahressumme nicht unbekannt.
+    offsets_missing_original: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -2684,6 +2687,22 @@ class ImportRejection:
     reason: str
     parser_version: str | None
     rejected_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class TaxStateGap:
+    """Jahressummen-Abgleich (19.12.2026): Kette der Jahresstände (Verrechnungstopf vorher/nachher je Steuermitteilung) eines
+    Steuerjahres für eine Größe (``income`` = sonstige + Aktien-Salden, sonst Steuerart). ``final`` = Endstand der Kette,
+    ``documented`` = Summe der belegten Änderungen; die Differenz entstand ohne eigene Steuermitteilung (``gaps`` Stellen,
+    die erste unmittelbar vor ``first_gap_before``). ``unlinked``: Bemessungsgrundlagen von Buchungen des Jahres ohne
+    Steuermitteilung mit Jahresstand (z. B. Zinsen), die Portman zählt und die Bank in diesen Lücken führt (nur ``income``)."""
+
+    key: str
+    final: RationalAmount
+    documented: RationalAmount
+    gaps: int
+    first_gap_before: date | None
+    unlinked: RationalAmount = RationalAmount(0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2805,6 +2824,10 @@ class AnnualTaxComparison:
     bank: RationalAmount
     portman: RationalAmount | None
     differs: bool
+    # Jahressummen-Abgleich (19.12.2026): belegte Ursache einer Abweichung bzw. eines fehlenden Portman-Werts; ``explained``
+    # nur, wenn die Ursache die Abweichung vollständig erklärt.
+    note: str | None = None
+    explained: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -2874,6 +2897,11 @@ class TaxYearOverview:
     # comdirect-Steuerabgleich (19.12.2026): Steuermitteilungen ohne eigene Ertragsbuchung (fiktiver Verkauf, dessen Storno,
     # Thesaurierung, Steuerkorrektur Vorjahr); ihre Werte zählen in ``totals`` unter „tax“/„other“ wie die einer Buchung.
     tax_only_notices: tuple[TaxOnlyNoticeEntry, ...] = ()
+    # Jahressummen-Abgleich (19.12.2026): Kette der Jahresstände je Größe, Ertragsbuchungen ganz ohne Steuerangaben (zählen
+    # nicht in ``totals``) und erste Buchung des Steuerbezugs (Erfassungsbeginn).
+    state_gaps: tuple[TaxStateGap, ...] = ()
+    untaxed_income_events: int = 0
+    first_booking: date | None = None
 
 
 @dataclass(frozen=True, slots=True)

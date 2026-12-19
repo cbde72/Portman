@@ -113,14 +113,26 @@ class TaxOnlyNoticeImportTest(unittest.TestCase):
         self.assertEqual(totals_by_key(self.workflow.get_tax_year_overview(2022, None)), {}, "anderes Steuerjahr unberührt")
 
     def test_reversal_counts_only_with_its_original(self):
+        # Jahressummen-Abgleich (19.12.2026): Ein Storno, dessen Ursprungsmitteilung Portman in keinem Jahr kennt, hebt sich
+        # mit ihr auf (die Bank zählt beide); er zählt nicht und macht die Summe nicht unbekannt.
         self._import(sale_notice(REVERSAL, "-100,00"))
-        basis = totals_by_key(self.workflow.get_tax_year_overview(2023, None))[("other", "assessment_basis")]
-        self.assertIsNone(basis.amount, "Storno ohne Ursprungsmitteilung: Summe unbekannt statt falsch")
-        self.assertEqual(basis.completeness, "unknown")
+        overview = self.workflow.get_tax_year_overview(2023, None)
+        self.assertNotIn(("other", "assessment_basis"), totals_by_key(overview))
+        reversal, = overview.tax_only_notices
+        self.assertTrue(reversal.offsets_missing_original)
         self._import(sale_notice(SALE, "100,00"))
         overview = self.workflow.get_tax_year_overview(2023, None)
         self.assertEqual(totals_by_key(overview)[("other", "assessment_basis")].amount, ExactValue("0"))
         self.assertTrue(all(notice.counted for notice in overview.tax_only_notices))
+
+    def test_reversal_of_another_amount_does_not_cancel_a_known_notice(self):
+        """Der Storno passt zu keiner bekannten Mitteilung: Er hebt sich mit seiner fehlenden Ursprungsmitteilung auf, die
+        bekannte Mitteilung zählt weiter."""
+        self._import(sale_notice(REVERSAL, "-100,00"), sale_notice(SALE, "50,00", day="26.01.2023"))
+        overview = self.workflow.get_tax_year_overview(2023, None)
+        self.assertEqual(totals_by_key(overview)[("other", "assessment_basis")].amount, ExactValue("50"))
+        reversal = next(notice for notice in overview.tax_only_notices if notice.notice_kind == "FICTIONAL_SALE_REVERSAL")
+        self.assertTrue(reversal.offsets_missing_original)
 
     def test_accumulation_counts_and_deferred_sale_is_not_recorded(self):
         self._import(accumulation_notice("2,95"), deferred_notice())
@@ -159,6 +171,76 @@ class TaxOnlyNoticeImportTest(unittest.TestCase):
         overview = self.workflow.get_tax_year_overview(2023, None)
         self.assertEqual(totals_by_key(overview)[("other", "assessment_basis")].amount, ExactValue("100"))
         self.assertEqual(len(overview.tax_only_notices), 1)
+
+
+class StateGapExplanationTest(unittest.TestCase):
+    """Jahressummen-Abgleich (19.12.2026): Abweichung durch Topfänderungen ohne eigene Steuermitteilung."""
+
+    @staticmethod
+    def _row(portman, gap, first_booking=None, untaxed=0, key="income_after_loss_offset"):
+        from portman_v10.application.contracts import TaxComponentTotal
+
+        totals = (TaxComponentTotal("other", "assessment_basis", "EUR", ExactValue(portman), 1, "complete"),
+                  TaxComponentTotal("tax", "CAPITAL_GAINS_TAX", "EUR", ExactValue("1"), 1, "complete"))
+        overview = TaxYearOverview(2017, "s", totals, (), (), False, 1, state_gaps=gap, untaxed_income_events=untaxed,
+                                   first_booking=first_booking)
+        record = AnnualTaxRecord("r", "i", None, "comdirect", 2017, date(2017, 1, 1), date(2017, 12, 31), "d", None, "EUR",
+                                 (AnnualTaxValueRecord(key, ExactValue("110"), "Kapitalerträge", 7),))
+        row, = (row for entry in bank_sums(overview, (record,)) for row in entry.rows)
+        return row
+
+    @staticmethod
+    def _gap(final, documented, unlinked="0"):
+        from portman_v10.application.contracts import TaxStateGap
+
+        return (TaxStateGap("income", R.from_decimal(final), R.from_decimal(documented), 2, date(2017, 3, 1),
+                            R.from_decimal(unlinked)),)
+
+    def test_gap_without_notice_explains_the_difference(self):
+        row = self._row("100", self._gap("110", "100"))
+        self.assertEqual((row.portman, row.differs, row.explained), (R(100), True, True))
+        self.assertIn("ohne eigene Steuermitteilung", row.note)
+
+    def test_counted_booking_without_state_is_part_of_the_explanation(self):
+        row = self._row("100.5", self._gap("110", "100", "0.5"))
+        self.assertTrue(row.explained)
+
+    def test_residual_stays_a_deviation(self):
+        row = self._row("99", self._gap("110", "100"))
+        self.assertEqual((row.differs, row.explained), (True, False))
+        self.assertIn("weicht von den belegten Änderungen", row.note)
+
+    def test_final_state_other_than_bank_value_explains_nothing(self):
+        row = self._row("100", self._gap("105", "100"))
+        self.assertEqual((row.differs, row.explained, row.note), (True, False, None))
+
+    def test_bookings_without_tax_data_make_the_sum_unknown(self):
+        row = self._row("100", self._gap("110", "100"), untaxed=3)
+        self.assertEqual((row.portman, row.differs), (None, False))
+        self.assertIn("ohne Steuerangaben", row.note)
+
+    def test_late_first_booking_is_named(self):
+        row = self._row("100", (), first_booking=date(2017, 9, 30))
+        self.assertEqual((row.differs, row.explained), (True, False))
+        self.assertIn("erst ab 30.09.2017", row.note)
+
+    def test_exemption_line_says_why_it_is_not_compared(self):
+        row = self._row("100", (), key="exemption_used")
+        self.assertIsNone(row.portman)
+        self.assertIn("Sparer-Pauschbetrag", row.note)
+
+
+class PlaceholderTest(unittest.TestCase):
+    def test_placeholder_is_dropped_only_next_to_exactly_one_known_value(self):
+        from portman_v10.infrastructure.sqlite_store import _drop_placeholders_with_known_value
+        from types import SimpleNamespace as V
+
+        known, empty = V(component_type="other", subtype="assessment_basis", amount=1), V(component_type="other",
+                                                                                          subtype="assessment_basis", amount=None)
+        other_empty = V(component_type="other", subtype="gross_income", amount=None)
+        self.assertEqual(_drop_placeholders_with_known_value((empty, known, other_empty)), (known, other_empty))
+        self.assertEqual(_drop_placeholders_with_known_value((empty, known, known)), (empty, known, known))
+        self.assertEqual(_drop_placeholders_with_known_value((empty,)), (empty,))
 
 
 class CreditedForeignTaxTest(unittest.TestCase):

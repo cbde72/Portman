@@ -462,12 +462,14 @@ class FnzFinvestoPlugin:
         start = text.find("Aufstellung der steuerrelevanten Umsätze")
         if start < 0:
             return ()
-        # 0.70.0: „Fondsliquidation Verkauf“ begrenzt den vorigen Abschnitt, wird selbst aber nicht ausgewertet.
+        # 0.70.0: „Fondsliquidation Verkauf“ begrenzt den vorigen Abschnitt. 0.70.3: Ihre Bemessungsgrundlage zählt (die Bank
+        # rechnet sie in Zeile 7 ein); „Steuer 0“ wird aus ihr nie abgeleitet, weil die Steuerspalten leer bleiben.
         header = re.compile(r"(?m)^[ \t]*(Entgeltbelastung Verkauf|Fondsertrag|Vorabpauschale|Korrektur Veräußerungsergebnis|"
                             r"Fondsliquidation Verkauf)[ \t]+in Depotposition[ \t]+\d+\.\d+[ \t]*$")
         kinds = {"Entgeltbelastung Verkauf": ("SELL", "Sonstige Veräußerungsgewinne"),
                  "Fondsertrag": ("DIVIDEND", "Ausschüttung"), "Vorabpauschale": ("ADVANCE", "Vorabpauschale"),
-                 "Korrektur Veräußerungsergebnis": ("CORRECTION", "Sonstige Veräußerungsgewinne")}
+                 "Korrektur Veräußerungsergebnis": ("CORRECTION", "Sonstige Veräußerungsgewinne"),
+                 "Fondsliquidation Verkauf": ("SELL", "Sonstige Veräußerungsgewinne")}
         rows = list(header.finditer(text, start))
         bases = []
         tax_word = re.compile(r"KESt|Kapitalertragsteuer|SolZ|Solidarit|KiSt|Kirchensteuer")
@@ -522,7 +524,8 @@ class FnzFinvestoPlugin:
             pots = list(re.finditer(r"(?m)^[ \t]*(?:Abbau[ \t]+VVT[ \t]+(?:Sonstige|Aktien)[ \t]+(-" + MONEY + r")|(-" + MONEY
                                     + r")[ \t]*Abbau[ \t]+VVT[ \t]+(?:Sonstige|Aktien))[ \t]*$", body))
             covered = -sum((_number(item.group(1) or item.group(2)) for item in (*used, *pots)), Decimal())
-            if len(used) <= 1 and (used or pots) and not other_tax and value > 0 and covered == value:
+            liquidation = row.group(1) == "Fondsliquidation Verkauf"
+            if not liquidation and len(used) <= 1 and (used or pots) and not other_tax and value > 0 and covered == value:
                 row_data["zero_tax_evidence_ids"] = [
                     ev("exemption_used" if item in used else "loss_pot_used", item.group(0).strip().splitlines()[0].strip(),
                        row.end() + item.start()) for item in (*pots, *used)]

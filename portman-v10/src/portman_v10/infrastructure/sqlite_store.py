@@ -70,6 +70,19 @@ def _tax_total_rows(bucket) -> tuple:
     return tuple(rows)
 
 
+def _drop_placeholders_with_known_value(components):
+    """Jahressummen-Abgleich (19.12.2026): Ein Beleg ohne gedruckten Wert legt ein leeres Steuerdetail an (z. B. die
+    FNZ-Umsatzabrechnung ohne Bemessungsgrundlage), ein weiterer Beleg derselben Buchung nennt den Wert (FNZ-Steuer-
+    bescheinigung). Steht für ein Steuerdetail genau ein bekannter Wert neben leeren Platzhaltern, gilt der bekannte Wert;
+    sonst bleibt alles unverändert (mehrere bekannte Werte oder nur unbekannte bleiben, wie sie sind)."""
+    known = {}
+    for value in components:
+        if value.component_type == "other" and value.amount is not None:
+            known[value.subtype] = known.get(value.subtype, 0) + 1
+    return tuple(value for value in components
+                 if not (value.component_type == "other" and value.amount is None and known.get(value.subtype) == 1))
+
+
 def _convert_with_printed_rate(components):
     """Nutzerentscheidung 19.12.2026 („Kurs vom Beleg“): Steht an einer Buchung genau ein gedruckter Devisenkurs
     (Steuerdetail ``printed_exchange_rate``: Kurseinheiten der Fremdwährung je EUR, z. B. FNZ-Ausschüttung), werden ihre
@@ -6431,8 +6444,14 @@ class SQLiteStore:
                 advance.append(AdvanceTaxEntry(row["notice_id"], row["instrument_id"], row["depot_account_id"],
                                                date.fromisoformat(row["accrual_date"]) if row["accrual_date"] else None,
                                                row["document_id"], tuple(values)))
+            # Jahressummen-Abgleich (19.12.2026): belegte Einzelposten einer Erträgnisaufstellung ohne eigene Mitteilung
+            # (FNZ: Vorabpauschale und Korrektur eines Veräußerungsergebnisses) zählen zur Bemessungsgrundlage.
+            for kind, accrual, amount in self._itemized_tax_bases(connection, tax_year, account_ids):
+                add(("advance_detail" if kind == "ADVANCE" else "other", "assessment_basis", "EUR"), amount, accrual.month)
             tax_only = self._tax_only_notice_entries(connection, tax_year, account_ids)
             for entry in tax_only:
+                if entry.offsets_missing_original:
+                    continue
                 for value in entry.components:
                     if value.subtype in _TAX_RATE_KINDS:
                         continue
@@ -6461,18 +6480,129 @@ class SQLiteStore:
                 row["tax_account_id"], date.fromisoformat(row["as_of"]) if row["as_of"] else None, row["document_id"], row["currency"],
                 tuple((key, ExactValue(value)) for key, value in sorted(json.loads(row["values_json"]).items())))
                 for row in latest_states.values())
+            state_gaps, untaxed, first_booking = (), 0, None
+            if account_ids is not None:
+                state_gaps = self._tax_state_gaps(connection, tax_year, account_ids)
+                untaxed, first_booking = self._income_coverage(connection, tax_year, account_ids)
             return TaxYearOverview(tax_year, tax_subject_id, tuple(total_rows), tuple(notices), tuple(advance),
-                                   len(events) > limit, revision, bank_states, tuple(checks), checked, month_rows, tax_only)
+                                   len(events) > limit, revision, bank_states, tuple(checks), checked, month_rows, tax_only,
+                                   state_gaps, untaxed, first_booking)
 
         finally:
             connection.close()
+
+    @staticmethod
+    def _tax_state_gaps(connection, tax_year: int, account_ids):
+        """Jahressummen-Abgleich (19.12.2026): Jede Steuermitteilung druckt den Verrechnungstopf vor und nach dem Vorgang. Die
+        Stände eines Jahres bilden eine Kette ab 0; ein „vorher“, das kein Beleg als „nachher“ erzeugt, ist eine Änderung ohne
+        eigene Steuermitteilung (z. B. Zinsen, Erstattungen, Korrekturen der Bank). Endstand und Summe der belegten Änderungen
+        je Größe; Reihenfolge am selben Tag spielt keine Rolle. Stände ohne Steuerkonto zählen, wenn ihr Beleg zu einer
+        Buchung oder Mitteilung des Steuerbezugs gehört."""
+        from collections import Counter
+
+        from portman_v10.application.contracts import TaxStateGap
+
+        marks = ",".join("?" for _ in account_ids)
+        rows = connection.execute(
+            "SELECT s.as_of,s.values_json FROM tax_year_states s JOIN imports i ON i.import_id=s.import_id AND i.status='committed' "
+            "WHERE s.tax_year=? AND (s.tax_account_id IN (" + marks + ") OR (s.tax_account_id IS NULL AND ("
+            "EXISTS (SELECT 1 FROM event_documents d JOIN positions p ON p.event_id=d.event_id WHERE d.document_id=s.document_id "
+            "AND p.account_id IN (" + marks + ")) OR EXISTS (SELECT 1 FROM instrument_tax_notices n WHERE n.document_id=s.document_id "
+            "AND n.depot_account_id IN (" + marks + ")))))", (tax_year, *account_ids, *account_ids, *account_ids)).fetchall()
+        if not rows:
+            return ()
+        keys = ("income", "capital_gains_tax", "solidarity_surcharge", "church_tax", "credited_foreign_tax")
+
+        def state(values, side):
+            def number(name):
+                return Decimal(values.get(f"{name}_{side}") or "0")
+            return (number("other_balance") + number("stock_balance"), number("capital_gains_tax"),
+                    number("solidarity_surcharge"), number("church_tax"), number("credited_foreign_tax"))
+
+        chain = [(row[0], state(json.loads(row[1]), "before"), state(json.loads(row[1]), "after")) for row in rows]
+        befores, afters = Counter(item[1] for item in chain), Counter(item[2] for item in chain)
+        open_befores, open_afters = befores - afters, afters - befores
+        zero = (Decimal(0),) * len(keys)
+        if open_befores[zero]:
+            open_befores[zero] -= 1
+        ends = [item for item in chain if open_afters[item[2]]]
+        if not ends:
+            return ()
+        # Undatierte Stände (Korrekturen) liegen innerhalb des Jahres; der Endstand ist das späteste datierte offene Ende.
+        final = max(ends, key=lambda item: item[0] or "0000-00-00")[2]
+        unlinked = sum((Decimal(row[0]) for row in connection.execute(
+            "SELECT c.amount_decimal FROM events e JOIN event_components c ON c.event_id=e.event_id AND c.component_type='other' "
+            "AND c.component_subtype='assessment_basis' AND c.amount_decimal IS NOT NULL "
+            "WHERE COALESCE(e.value_date,e.booking_date) BETWEEN ? AND ? AND EXISTS (SELECT 1 FROM positions p WHERE "
+            "p.event_id=e.event_id AND p.account_id IN (" + marks + ")) AND NOT EXISTS (SELECT 1 FROM event_documents d JOIN "
+            "tax_year_states s ON s.document_id=d.document_id WHERE d.event_id=e.event_id) "
+            "AND NOT EXISTS (SELECT 1 FROM dividend_reversal_links r WHERE r.original_event_id=e.event_id)",
+            (f"{tax_year:04d}-01-01", f"{tax_year:04d}-12-31", *account_ids))), Decimal(0))
+        gap_days = sorted(item[0] for item in chain if open_befores[item[1]] and item[0])
+        gaps = sum(open_befores.values())
+        return tuple(TaxStateGap(key, RationalAmount.from_decimal(str(final[index])),
+                                 RationalAmount.from_decimal(str(sum((item[2][index] - item[1][index] for item in chain), Decimal(0)))),
+                                 gaps, date.fromisoformat(gap_days[0]) if gap_days else None,
+                                 RationalAmount.from_decimal(str(unlinked)) if key == "income" else RationalAmount(0))
+                     for index, key in enumerate(keys))
+
+    @staticmethod
+    def _income_coverage(connection, tax_year: int, account_ids):
+        """Jahressummen-Abgleich (19.12.2026): Ertrags- und Verkaufsbuchungen des Jahres ganz ohne Steuerangaben (zählen in
+        keiner Steuersumme) und erste Buchung des Steuerbezugs überhaupt (davor erfasst Portman nichts)."""
+        marks = ",".join("?" for _ in account_ids)
+        untaxed = connection.execute(
+            "SELECT COUNT(DISTINCT e.event_id) FROM events e JOIN positions p ON p.event_id=e.event_id AND p.account_id IN (" + marks + ") "
+            "WHERE e.kind IN ('DIVIDEND','INTEREST','REDEMPTION','SELL') AND COALESCE(e.value_date,e.booking_date) BETWEEN ? AND ? "
+            "AND NOT EXISTS (SELECT 1 FROM event_components c WHERE c.event_id=e.event_id AND c.component_type IN ('tax','other')) "
+            "AND NOT EXISTS (SELECT 1 FROM dividend_reversal_links r WHERE r.original_event_id=e.event_id OR r.cash_event_id=e.event_id)",
+            (*account_ids, f"{tax_year:04d}-01-01", f"{tax_year:04d}-12-31")).fetchone()[0]
+        first = connection.execute(
+            "SELECT MIN(COALESCE(e.value_date,e.booking_date)) FROM events e WHERE EXISTS (SELECT 1 FROM positions p "
+            "WHERE p.event_id=e.event_id AND p.account_id IN (" + marks + "))", account_ids).fetchone()[0]
+        return untaxed, date.fromisoformat(first) if first else None
+
+    @staticmethod
+    def _itemized_tax_bases(connection, tax_year: int, account_ids):
+        """Jahressummen-Abgleich (19.12.2026): Vorabpauschalen (ADVANCE) und Korrekturen (CORRECTION) laut Erträgnisaufstellung,
+        die ``record_itemized_tax_bases`` mangels eigener Mitteilung bzw. Buchung am Depot ablegt (übernommene Importe, je
+        Referenz einmal). Eine Vorabpauschale, die inzwischen als Mitteilung desselben Wertpapiers und Tages mit Bemessungs-
+        grundlage gespeichert ist, zählt dort und hier nicht."""
+        clause, params = "", [f"{tax_year:04d}"]
+        if account_ids is not None:
+            clause = " AND c.account_id IN (" + ",".join("?" for _ in account_ids) + ")"
+            params.extend(account_ids)
+        seen, result = set(), []
+        for account_id, field_name, value_text in connection.execute(
+                "SELECT c.account_id,c.field_name,c.value_text FROM import_contributions c JOIN imports i ON i.import_id=c.import_id "
+                "AND i.status='committed' WHERE c.target_type='account' AND c.event_id IS NULL "
+                "AND c.field_name LIKE 'itemized_tax_information:%' AND substr(json_extract(c.value_text,'$.date'),1,4)=?" + clause
+                + " ORDER BY c.created_at,c.contribution_id", params):
+            if (account_id, field_name) in seen:
+                continue
+            seen.add((account_id, field_name))
+            data = json.loads(value_text)
+            if data.get("kind") not in {"ADVANCE", "CORRECTION"} or data.get("amount") is None:
+                continue
+            if data["kind"] == "ADVANCE" and any(
+                    any(item.get("kind") == "assessment_basis" and item.get("amount") is not None for item in json.loads(stored))
+                    for (stored,) in connection.execute(
+                        "SELECT n.components_json FROM instrument_tax_notices n JOIN imports i ON i.import_id=n.import_id "
+                        "AND i.status='committed' WHERE n.notice_kind='ADVANCE_TAX' AND n.instrument_id=? AND n.accrual_date=?",
+                        (data.get("instrument_id"), data["date"]))):
+                continue
+            result.append((data["kind"], date.fromisoformat(data["date"]), canonical_decimal(data["amount"])))
+        return tuple(result)
 
     @staticmethod
     def _tax_only_notice_entries(connection, tax_year: int, account_ids):
         """Steuermitteilungen ohne eigene Ertragsbuchung des Steuerjahres (``_tax_only_notice_kind``). Mit Steuerbezug nur in
         dessen Depots. Ein Beleg, der inzwischen an einer Buchung hängt, zählt dort und nicht hier; inhaltsgleiche Mitteilungen
         aus mehreren Belegen zählen einmal. Ein Storno zählt nur mit gespeicherter Ursprungsmitteilung (gleiches Instrument,
-        gleicher Steuertag, entgegengesetzte Bemessungsgrundlage); sonst bleibt die Summe unbekannt statt falsch."""
+        gleicher Steuertag, entgegengesetzte Bemessungsgrundlage); sonst bleibt die Summe unbekannt statt falsch.
+        Jahressummen-Abgleich (19.12.2026): Kennt Portman in keinem Jahr eine Mitteilung bzw. Buchung mit dem entgegengesetzten
+        Betrag, hebt sich der Storno mit seiner nie erfassten Ursprungsmitteilung auf (``offsets_missing_original``) und
+        zählt nicht. Grenze: Lag das fehlende Original in einem Vorjahr, weicht dessen Jahressumme ab (erkennbar dort)."""
         from portman_v10.application.contracts import TaxComponentValue, TaxOnlyNoticeEntry
 
         clause, params = "", [tax_year]
@@ -6515,9 +6645,30 @@ class SQLiteStore:
                     original.instrument_id == entry.instrument_id and original.accrual_date == entry.accrual_date
                     and basis(original) == -amount for original in originals)
                 if not matched:
-                    entry = replace(entry, counted=False)
+                    entry = (replace(entry, offsets_missing_original=True)
+                             if amount is not None and not SQLiteStore._original_notice_known(connection, entry.instrument_id, -amount)
+                             else replace(entry, counted=False))
             result.append(entry)
         return tuple(result)
+
+    @staticmethod
+    def _original_notice_known(connection, instrument_id: str, amount: Decimal) -> bool:
+        """Jahressummen-Abgleich (19.12.2026): Kennt Portman in irgendeinem Jahr eine Mitteilung oder Buchung dieses Wertpapiers
+        mit der Bemessungsgrundlage ``amount`` (Ursprung eines Stornos)? Nur dann kann ein Storno ohne gleichtägige Ursprungs-
+        mitteilung eine bereits gezählte Mitteilung aufheben; sonst heben sich Storno und nicht erfasste Ursprungsmitteilung auf."""
+        for (stored,) in connection.execute(
+                "SELECT n.components_json FROM instrument_tax_notices n JOIN imports i ON i.import_id=n.import_id "
+                "AND i.status='committed' WHERE n.instrument_id=? AND n.notice_kind<>'FICTIONAL_SALE_REVERSAL'", (instrument_id,)):
+            if any(item.get("kind") == "assessment_basis" and item.get("amount") is not None
+                   and Decimal(item["amount"]) == amount for item in json.loads(stored)):
+                return True
+        for (value,) in connection.execute(
+                "SELECT c.amount_decimal FROM event_components c WHERE c.component_type='other' AND c.component_subtype='assessment_basis' "
+                "AND c.amount_decimal IS NOT NULL AND EXISTS (SELECT 1 FROM positions p WHERE p.event_id=c.event_id AND p.instrument_id=?)",
+                (instrument_id,)):
+            if Decimal(value) == amount:
+                return True
+        return False
 
     def _tax_year_events(self, connection, tax_year: int, account_ids):
         """Steuerbelege des Jahres (Valuta, sonst Buchungstag) mit ihren Steuerbestandteilen; gemeinsame Grundlage von
@@ -6578,6 +6729,7 @@ class SQLiteStore:
                         if value.component_type == "other" and value.subtype == "creditable_foreign_tax" and value.amount is None
                         else value for value in components)
             components = _convert_with_printed_rate(components)
+            components = _drop_placeholders_with_known_value(components)
             result.append((row, components))
         return result
 
