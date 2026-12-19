@@ -6742,7 +6742,9 @@ class SQLiteStore:
           Quellensteuer.
         - Bemessungsgrundlage einer Fondsausschüttung = Bruttoertrag in EUR × (1 − Teilfreistellung), wenn der Beleg sie
           nicht nennt und für den Fonds am Ertragstag genau ein Teilfreistellungssatz hinterlegt ist (ab 2018, InvStG);
-          exakt, ohne Rundung je Vorgang (die Bank rundet uneinheitlich, der Abgleich erklärt Centabweichungen)."""
+          exakt, ohne Rundung je Vorgang (die Bank rundet uneinheitlich, der Abgleich erklärt Centabweichungen).
+        - Anrechenbare ausländische Quellensteuer 0 an einer solchen Fondsausschüttung (InvStG ab 2018: keine Anrechnung
+          beim Anleger)."""
         from decimal import Decimal
 
         from portman_v10.application.contracts import TaxComponentValue
@@ -6764,19 +6766,25 @@ class SQLiteStore:
                     TaxComponentValue("other", "creditable_foreign_tax", value.currency or "EUR", ExactValue("0"), derived=True)
                     if value.component_type == "other" and value.subtype == "creditable_foreign_tax" and value.amount is None
                     else value for value in components)
-        if missing("assessment_basis") and row["kind"] == "DIVIDEND":
+        if (missing("assessment_basis") or missing("creditable_foreign_tax")) and row["kind"] == "DIVIDEND":
             gross = [value for value in components if value.component_type == "other" and value.subtype == "gross_income"
                      and value.amount is not None and value.currency == "EUR" and not value.derived]
             funds = instruments()
-            if len(gross) == 1 and len(funds) == 1:
-                characteristic = self._fund_characteristic(connection, funds[0], date.fromisoformat(row["tax_day"]))
-                if characteristic is not None:
-                    basis = Decimal(gross[0].amount.text) * (1 - Decimal(characteristic.partial_exemption_rate.text))
-                    components = tuple(
-                        TaxComponentValue("other", "assessment_basis", "EUR", ExactValue(canonical_decimal(format(basis, "f"))),
-                                          derived=True)
-                        if value.component_type == "other" and value.subtype == "assessment_basis" and value.amount is None
-                        else value for value in components)
+            characteristic = (self._fund_characteristic(connection, funds[0], date.fromisoformat(row["tax_day"]))
+                              if len(funds) == 1 else None)
+            if characteristic is not None:
+                # InvStG ab 2018: Ausländische Quellensteuer bleibt auf Fondsebene; Anleger rechnen keine an.
+                components = tuple(
+                    TaxComponentValue("other", "creditable_foreign_tax", value.currency or "EUR", ExactValue("0"), derived=True)
+                    if value.component_type == "other" and value.subtype == "creditable_foreign_tax" and value.amount is None
+                    else value for value in components)
+            if len(gross) == 1 and characteristic is not None and missing("assessment_basis"):
+                basis = Decimal(gross[0].amount.text) * (1 - Decimal(characteristic.partial_exemption_rate.text))
+                components = tuple(
+                    TaxComponentValue("other", "assessment_basis", "EUR", ExactValue(canonical_decimal(format(basis, "f"))),
+                                      derived=True)
+                    if value.component_type == "other" and value.subtype == "assessment_basis" and value.amount is None
+                    else value for value in components)
         return components
 
     @staticmethod

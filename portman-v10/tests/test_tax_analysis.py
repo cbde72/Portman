@@ -247,6 +247,27 @@ class DerivedBasesTests(unittest.TestCase):
         # Vor 2018 (altes Investmentsteuerrecht) kein Satz hinterlegt → bleibt unbekannt.
         self.assertIsNone(self._derive("alt", "DIVIDEND", "2016-02-19", components)[1].amount)
 
+    def test_fund_distribution_since_2018_has_no_creditable_foreign_tax(self):
+        from portman_v10.application.contracts import TaxComponentValue as V
+        (value,) = self._derive("aus", "DIVIDEND", "2023-02-24", (V("other", "creditable_foreign_tax", "EUR", None),))
+        self.assertEqual((value.amount.text, value.derived), ("0", True))
+        (old,) = self._derive("alt", "DIVIDEND", "2016-02-19", (V("other", "creditable_foreign_tax", "EUR", None),))
+        self.assertIsNone(old.amount)
+
+    def test_income_line_is_compared_even_if_documents_only_name_the_total_tax(self):
+        from types import SimpleNamespace
+        from portman_v10.application import tax_analysis as module
+        from portman_v10.application.contracts import TaxComponentTotal
+        totals = (TaxComponentTotal("other", "assessment_basis", "EUR", ExactValue("5"), 1, "complete"),
+                  TaxComponentTotal(*module.UNSPLIT_TAX_KEY, "EUR", ExactValue("1"), 1, "complete"))
+        overview = SimpleNamespace(totals=totals, notices=(), tax_subject_id="s", truncated=False)
+        record = SimpleNamespace(depot_account_id="d", customer_reference=None, currency="EUR", period_start=None, values=(
+            SimpleNamespace(key="income_after_loss_offset", amount=ExactValue("5"), label="Kapitalerträge", form_line=7),
+            SimpleNamespace(key="capital_gains_tax", amount=ExactValue("1"), label="KapESt", form_line=None)))
+        income, tax = module.bank_sums(overview, (record,))[0].rows
+        self.assertEqual(income.portman, R(5))
+        self.assertIsNone(tax.portman)
+
     def test_rounding_of_derived_bases_is_explained_up_to_one_cent_per_distribution(self):
         from types import SimpleNamespace
         from portman_v10.application.contracts import TaxComponentValue as V

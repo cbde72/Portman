@@ -348,7 +348,7 @@ def _not_compared(record, key, partial, comparable, unsplit, sum_keys, stock) ->
     if key == "exemption_used":
         return ("Kein Abgleich: Portman führt den genutzten Sparer-Pauschbetrag je Freistellungsauftrag, nicht als belegte "
                 "Summe je Bescheinigung")
-    if unsplit and sum_keys:
+    if unsplit and key in BANK_SUM_KEYS:
         return "Kein Einzelabgleich: Belege nennen nur die Gesamtsteuer; abgeglichen wird die Summenzeile"
     if key == STOCK_GAINS_KEY:
         return ("Portman-Summe unvollständig: Anlageklassen fehlen oder ein Aktienverkauf nennt keine Bemessungsgrundlage in Euro"
@@ -386,7 +386,10 @@ def bank_sums(overview: TaxYearOverview, statements, refunds=None, stock_instrum
             bank = _rational(value.amount)
             portman = None
             sum_keys = BANK_SUM_KEYS.get(value.key) or INCOME_SUM_KEYS.get(value.key)
-            if comparable and id(record) not in partial and record.currency == "EUR" and sum_keys and not unsplit:
+            # Jahressummen (19.12.2026): Nur die Steuerzeilen sind bei Belegen mit bloßer Gesamtsteuer unvergleichbar; Erträge
+            # (Zeile 7) und angerechnete Quellensteuer (Zeile 40) hängen nicht von der Aufteilung der Steuer ab.
+            if (comparable and id(record) not in partial and record.currency == "EUR" and sum_keys
+                    and (not unsplit or value.key in INCOME_SUM_KEYS)):
                 total = combine(overview.totals, sum_keys)
                 if value.key == "credited_foreign_tax":
                     # comdirect-Steuerabgleich (19.12.2026): Die Bank rechnet anrechenbare Quellensteuer nur auf einbehaltene
@@ -407,7 +410,8 @@ def bank_sums(overview: TaxYearOverview, statements, refunds=None, stock_instrum
                 # sie ist Zeile 8 auch bei einer Bescheinigung je Kunde, die den Steuerbezug ganz abdeckt, belegt 0.
                 portman = (stock.amount if stock.status == "complete" else ZERO if stock.status is None else None)
             note, explained = None, False
-            if comparable and id(record) not in partial and record.currency == "EUR" and sum_keys and not unsplit:
+            if (comparable and id(record) not in partial and record.currency == "EUR" and sum_keys
+                    and (not unsplit or value.key in INCOME_SUM_KEYS)):
                 portman, note, explained = _explain(overview, record, value.key, bank, portman)
             elif portman is None and overview.tax_subject_id is not None:
                 note = _not_compared(record, value.key, id(record) in partial, comparable, unsplit, sum_keys, stock)
