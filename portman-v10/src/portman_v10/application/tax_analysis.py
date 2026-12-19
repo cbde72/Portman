@@ -398,7 +398,10 @@ def adjustment_refunds(loss_offsets, account_ids) -> dict:
     accounts = set(account_ids)
     result: dict = {}
     for record in loss_offsets:
-        if record.source != "TAX_ADJUSTMENT" or not ({record.account_id, record.depot_account_id} & accounts):
+        # ING-Abgleich (19.12.2026): Die ING erstattet bzw. belastet nach jeder Verlustverrechnung; die Geldbuchung („Nachtr.
+        # Verlustverrechnung“) trägt keine Aufteilung, der Beleg schon. Sie mindert wie die Baader-Steuerausgleichsrechnung.
+        ing_offset = record.source == "LOSS_OFFSET" and record.bank == "ing"
+        if (record.source != "TAX_ADJUSTMENT" and not ing_offset) or not ({record.account_id, record.depot_account_id} & accounts):
             continue
         for tax in record.taxes:
             key = REFUND_KEYS.get(tax.kind)
@@ -407,3 +410,37 @@ def adjustment_refunds(loss_offsets, account_ids) -> dict:
             amount = _rational(tax.refund)
             result[key] = None if amount is None or (key in result and result[key] is None) else result.get(key, ZERO) + amount
     return result
+
+
+LOSS_OFFSET_YEAR_LABELS = (("capital_gains_tax", "CAPITAL_GAINS_TAX", "Kapitalertragsteuer laut Verlustverrechnung"),
+                           ("solidarity_surcharge", "SOLIDARITY_SURCHARGE", "Solidaritätszuschlag laut Verlustverrechnung"),
+                           ("church_tax", "CHURCH_TAX", "Kirchensteuer laut Verlustverrechnung"))
+
+
+def loss_offset_year_statements(loss_offsets, account_ids, tax_year) -> tuple:
+    """ING-Abgleich (19.12.2026): Die ING stellt keine Jahressteuerbescheinigung in die Postbox. Die letzte Verlustverrechnung
+    eines Steuerjahres nennt je Inhaber die nach Verrechnung geschuldete Steuer; deren Summe ist die Jahressumme laut Bank.
+    Nur ING-Verlustverrechnungen (nicht die Stände aus Einzelmitteilungen) der Konten des Steuerbezugs; ein unbekannter Betrag
+    lässt die Zeile weg (nichts raten)."""
+    from datetime import date
+
+    from portman_v10.application.contracts import AnnualTaxRecord, AnnualTaxValueRecord
+    from portman_v10.domain.values import sum_decimal_text
+
+    accounts = set(account_ids)
+    offsets = [record for record in loss_offsets if record.source == "LOSS_OFFSET" and record.bank == "ing"
+               and record.tax_year == tax_year and ({record.account_id, record.depot_account_id} & accounts)]
+    if not offsets:
+        return ()
+    last = max(offsets, key=lambda record: (record.as_of, record.reference or ""))
+    values = []
+    for key, kind, label in LOSS_OFFSET_YEAR_LABELS:
+        parts = [tax.after for tax in last.taxes if tax.kind == kind]
+        if not parts or any(part is None for part in parts):
+            continue
+        values.append(AnnualTaxValueRecord(key, ExactValue(sum_decimal_text([part.text for part in parts])), label, None))
+    if not values:
+        return ()
+    return (AnnualTaxRecord(f"loss-offset-year:{last.record_id}", last.import_id, last.document_id, "ING (Verlustverrechnung)",
+                            tax_year, date(tax_year, 1, 1), last.as_of, last.account_id or last.depot_account_id,
+                            last.reference, last.currency or "EUR", tuple(values)),)

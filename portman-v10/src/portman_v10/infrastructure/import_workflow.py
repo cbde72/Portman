@@ -1480,18 +1480,23 @@ class ImportWorkflow(OnlineServiceMixin):
                 break
         summaries = tuple(self.get_tax_summary(subject_id, tax_year) for subject_id in subject_ids)
         refunds = None
+        statements = self.store.list_annual_tax_statements(tax_year, tax_subject_id)
         if tax_subject_id:
             # Baader B6-Folge: Erstattungen aus Steuerausgleichsrechnungen desselben Steuerbezugs gehen in den Jahresabgleich ein.
-            from portman_v10.application.tax_analysis import adjustment_refunds
+            from portman_v10.application.tax_analysis import adjustment_refunds, loss_offset_year_statements
 
             subject = next((item for item in self.list_tax_subjects(None, 500).items if item.tax_subject_id == tax_subject_id), None)
             if subject is not None:
-                refunds = adjustment_refunds(self.store.list_loss_offsets(tax_year), subject.account_ids)
+                loss_offsets = self.store.list_loss_offsets(tax_year)
+                refunds = adjustment_refunds(loss_offsets, subject.account_ids)
+                if not statements:
+                    # ING-Abgleich (19.12.2026): ohne Jahressteuerbescheinigung gilt die letzte Verlustverrechnung des Jahres.
+                    statements = loss_offset_year_statements(loss_offsets, subject.account_ids, tax_year)
         # Zeile 8 (Aktiengewinne): Anlageklasse der verkauften Wertpapiere; nur Aktien zählen.
         sold = {instrument_id for notice in overview.notices if notice.kind == "SELL" for instrument_id in notice.instrument_ids}
         stock_ids = frozenset(instrument_id for instrument_id in sold if self.store.get_instrument(instrument_id).asset_type == "stock")
         return tax_analysis(overview, summaries, self.get_tax_by_instrument(tax_year, tax_subject_id),
-                            self.store.list_annual_tax_statements(tax_year, tax_subject_id), refunds, stock_ids)
+                            statements, refunds, stock_ids)
     def list_manual_trade_amounts(self):
         from portman_v10.infrastructure.manual_amounts import list_manual_trade_amounts
 

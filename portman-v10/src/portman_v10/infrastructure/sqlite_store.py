@@ -6811,6 +6811,13 @@ class SQLiteStore:
             if len(cash) != 1:
                 continue
             expected = sum_decimal_text([gross.text, "-" + withheld.text.lstrip("-")])
+            # ING-Abgleich (19.12.2026): Der Ertrag „brutto“ der ING ist bereits nach ausländischer Quellensteuer (Parser 4.44);
+            # dann zieht die Gutschrift nur die deutschen Steuern ab. Die Quellensteuer steckt aber im abgeführten Betrag.
+            source_tax = values.get(("tax", "WITHHOLDING_TAX"))
+            if compare_decimal_text(cash[0][0], expected) != 0 and source_tax is not None:
+                domestic = sum_decimal_text([gross.text, "-" + withheld.text.lstrip("-"), source_tax.text.lstrip("-")])
+                if compare_decimal_text(cash[0][0], domestic) == 0:
+                    continue
             if compare_decimal_text(cash[0][0], expected) != 0:
                 checks.append(TaxCheck(
                     "booking_mismatch", notice.booking_date,
