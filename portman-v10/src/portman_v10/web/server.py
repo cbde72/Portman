@@ -469,6 +469,18 @@ def _cent_money_view(value, currency, *, signed=False) -> dict | None:
     return view
 
 
+def _cent_view(view: dict | None) -> dict | None:
+    """Fertige Betragsansicht nur zur Anzeige auf Cent runden („≈“, exakter Wert im Tooltip). Nutzerauftrag 19.12.2026:
+    FIFO-Kaufwerte nach Abspaltungen (Daimler Truck, Mercedes-Benz) tragen den exakten Kostenanteil mit vielen Stellen."""
+    if not view or "/" in view["text"]:
+        return view
+    exact = view["text"].removeprefix("≈ ")
+    value = RationalAmount.from_decimal(exact)
+    if value.is_exact_at_scale(2):
+        return view
+    return {**view, "text": "≈ " + value.display(2), "title": view.get("title") or f"exakt {exact}"}
+
+
 def _cent_rational_view(value, currency, *, signed=False) -> dict | None:
     """Berechneter Kernwert (rational) auf Cent gerundet; „≈“ und exakter Wert im Tooltip, wenn nicht centgenau."""
     if value is None:
@@ -4247,7 +4259,7 @@ def create_app(
                 "quantity_known": row["current"] != "Unbekannt",
                 "quantity_sort": neu_view.sort_value(None if row["current"] == "Unbekannt" else row["current"]),
                 "market_value": neu_view.money(market_value), "valued_by_last_trade": bool(last_trade),
-                "purchase_value": neu_view.money(purchase_value),
+                "purchase_value": neu_view.money(_cent_view(purchase_value)),
                 "entry_price": neu_view.money(row["entry_price"]), "entry_price_source": row["entry_price_source"],
                 "entry_basis": row["entry_basis"], "entry_document_url": row["entry_document_url"],
                 "gain_loss": neu_view.money(gain_loss, signed=True), "gain_from_bookings": gain_from_bookings,
