@@ -1934,3 +1934,22 @@ Nutzerauftrag: Steuer, Vorabpauschale, Dividenden, Erträge, realisierte Gewinne
   - Kurse: Bewertung mit Monatsendkursen, Fremdwährung korrekt umgerechnet; Abweichung zur CSV nur durch Stichtagsversatz (Summe ±1 %). comdirect-Depot unverändert.
 - **Automatische Prüfung:** `tests/test_ing_loss_offset_tax.py` (4 neu), `tests/test_web_neu_ratio.py` (1 neu); Steuer-/Kapitalmaßnahmen-/Lieferungssuiten 109 Tests OK. `tests.test_web_neu_analyse`: 10 Fehlschläge, die auch ohne diese Änderung auftreten (fremde Vorlagen-/Teständerungen). Parser: 867 bestanden, 3 bestehende Fehlschläge in `test_comdirect_tax_certificate.py`. Ruff sauber.
 - **Offen:** Nutzerprüfung nach Neustart des Webservers; unabhängige Prüfung der Datenkorrektur. Diese nutzt interne Speicherfunktionen: Herausnehmen belegter Maßnahmen, FIFO-Neuzuordnung, Lot-Einstand per SQL, manuelle Sparvertragsbuchungen über `save_event`. Eigene Buchungsart „Kauf ohne Beleg“ und Oberfläche für Einstand nachtragen fehlen weiterhin.
+
+### Deka und FNZ: Belege vollständig eingelesen (19. Dezember 2026)
+
+Nutzerauftrag: Deka- und FNZ-Depot wie comdirect/Baader auf Vollständigkeit prüfen und fehlende Belege aus den Belegordnern einlesen. Abgleich je PDF über SHA-256 gegen die Dokumentablage des Profils.
+
+- **Deka:** 31 von 61 Belegen fehlten (Jahresberichte 2013–2019, Depot-Tagesauszüge 2014–2026, AGB/Kundeninformationen). Alle 31 übernommen: Wiederanlagen 2013–2019 neu, Tagesauszüge 2020–2026 als Zweitbeleg verknüpft.
+  - Parser 0.69.3: Im Jahresdepotauszug 2013 stand eine Bestandszeile oben auf der Folgeseite vor dem nächsten Unterdepotkopf. Der Bericht war deshalb gesperrt („belegte positive Stückzahl fehlt“).
+  - Ergebnis: Die Berichtskette 2013–2026 ist geschlossen, Endbestand = Bericht. Steuer laut Portman = laut Bank in allen Jahren mit Bescheinigung (2016, 2018–2021, 2023–2025), ohne Prüfhinweis.
+  - **Offen:** (1) Sparplankäufe 2014 stehen im Jahresbericht 2014, V10 übernimmt sie nach D6 bewusst nicht (Nutzerentscheidung, sonst Gefahr doppelten Bestands). Daraus folgt eine ungeklärte Zunahme 2013 → 2014. (2) Abgang 2015 ohne Beleg (bekannt). (3) Kein FIFO-Kaufwert: Der Bestand vor 2013 hat keinen belegten Einstand.
+- **FNZ:** 123 von 143 Belegen fehlten (Umsatzabrechnungen, finvesto-Kontoauszüge, Jahressteuerbescheinigungen, Erträgnisaufstellungen, Informationen). Alle 123 übernommen, 85 neue Buchungen, keine Doppelbuchung. Eine Vorabpauschale-Datei ist als PDF beschädigt; sie wird gelesen, enthält aber keine Daten.
+  - Bestand vor dem ersten vorliegenden Auszug (Auszüge Nr. 1–22 fehlen) aus dem Beleg „Ausführliche Depotinformationen“ (vollständige Umsatzliste seit Depotbeginn 2015). Daraus zwei Eröffnungen zum 30.09.2021: Stück = Depotauszug 31.12.2021 minus belegte Bewegungen des 4. Quartals; Einstand = Summe Käufe und Wiederanlagen. Die Anteilsverkäufe für Entgelte vor 2021 nennen keine Stückzahl; ihr Einstand bleibt in der zusammengefassten Tranche.
+  - Sieben Wiederanlagen trugen den Einstand in USD (Umsatzabrechnung). Sie sind laut Depotinformationen auf EUR umgestellt, mit Änderungsprotokoll; vorher war der FIFO-Wert wegen gemischter Währungen unbekannt.
+  - Verkäufe FIFO neu zugeordnet. Erlös = EUR-Abrechnungsbetrag + einbehaltene Steuer (Liquidation 2022). Anteilsverkäufe für Entgelte haben das Entgelt als Erlös.
+  - Ergebnis: Bestandskette 2021–2026 bis auf Stichtagsversatz geschlossen (Käufe am Berichtstag erscheinen erst im Folgebericht). FIFO-Kaufwert bekannt. KapESt/Soli 2021–2025 laut Portman = laut Bank, ohne Prüfhinweis.
+  - **Bekannt:** Zeile 7 („Höhe der Kapitalerträge“) weicht ab, weil Erträge nur in USD vorliegen. Den Veräußerungsgewinn rechnet die Bank steuerlich (fiktiver Verkauf 31.12.2017, Teilfreistellung); Portman zeigt den wirtschaftlichen Gewinn. Der Anteilsverkauf wegen Vorabpauschale 2026 hat keinen Erlös im Beleg.
+- **Sicherungen:** `v10.vor-deka-fnz-belege-20261219.sqlite`, `v10.vor-fnz-belege-20261219.sqlite`. Alles zuerst auf Profilkopien.
+- **Anzeige:** `/neu/bestand` zeigt den Kaufwert auf Cent gerundet („≈“, exakter Wert im Tooltip). Anlass waren die Abspaltungstranchen Daimler Truck/Mercedes-Benz. Test `tests/test_web_cent_view.py`.
+- **Automatische Prüfung:** Parser 868 bestanden (3 bekannte comdirect-Fehlschläge); V10 Deka/FNZ-Suiten 37 OK; Bestandsansicht 41 OK.
+- **Offen:** Nutzerprüfung; unabhängige Prüfung der Datenkorrektur FNZ. Sie nutzt interne Speicherfunktionen: Verkaufszuordnung lösen und neu bilden, Lot-Einstand per SQL.
