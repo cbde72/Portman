@@ -1898,3 +1898,14 @@ Befund comdirect 2019: Portman lag 5,02 € über Zeile 7 der Bank. Zwei Steuerm
 - **Automatische Prüfung:** Parsertest `test_prior_year_tax_correction_delivers_difference_as_assessment_basis_0_69_1`; in `tests/test_tax_only_notices.py` zwei neue Tests (Zählung im Korrekturjahr, Depot ohne Depotnummer). Betroffene V10-Suiten: 520 Tests, 4 Fehlschläge, die schon vorher bestehen oder aus fremden Änderungen stammen.
 - **Profilkopie:** 2019 laut Portman 234,32 € statt 236,55 € (Bank 231,53 €; Rest = fehlender Beleg). Übrige comdirect-Jahre und Baader unverändert.
 - **Offen:** Nachauswertung im echten Profil; fehlende Mitteilung über −2,79 € aus der Postbox; unabhängige Prüfung (Migration 0077, Depotregel); Parser-Pin in `requirements-parser.txt` erst nach Push des Parserstands.
+
+### comdirect: Altbestand und Käufe ohne Beleg (19. Dezember 2026)
+
+Befund: Im comdirect-Depot hatten 12 von 18 Positionen keinen FIFO-Kaufwert. Die Kaufbelege beginnen 2016; davor gekaufte Stücke, fünf Sparplankäufe vom Dezember 2015 und vier Einzelkäufe vom März 2016 hatten keine Tranche. Die Kaufwerte belegen die comdirect-Depotübersichten (CSV) vom 28.12.2015 und 05.04.2016 bzw. die Finanzreports.
+
+- **Datenkorrektur im echten Profil** (Nutzerauftrag; Sicherung `v10.vor-comdirect-altbestand-kaufwerte-20261219.sqlite`):
+  - 10 Eröffnungsbestände zum 01.12.2015 mit Stückzahl und Kaufwert laut Finanzreport.
+  - 9 Einlieferungen „Kauf ohne Beleg“ mit Kaufwert laut CSV (Dezember-Kaufwert = CSV 28.12.2015 minus Finanzreport 01.12.2015); Datum geschätzt (15.12.2015 bzw. 15.03.2016). Eine eigene Buchungsart „Kauf ohne Beleg“ gibt es noch nicht.
+  - Die vier manuellen Fusionen (2016, 2018, 2020, 2023) wurden zurückgenommen und mit unveränderten Angaben neu gebucht, damit sie die neuen Tranchen übernehmen.
+- **Prüfung:** zuerst auf einer Profilkopie, danach live mit identischem Ergebnis: 18 von 18 Positionen mit FIFO-Kaufwert; Stückzahlen, Reportabweichungen und Steuerjahre unverändert. Kein Code geändert.
+- **Offen:** Nutzerprüfung; unabhängige Prüfung, ob Eröffnungen dieselbe FIFO-Sperre wie Einlieferungen brauchen; Import der comdirect-CSVs als Depotreports (Parser erkennt die alten Formate, den Export `depotuebersicht_…` noch nicht).
