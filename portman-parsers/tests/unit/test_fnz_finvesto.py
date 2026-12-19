@@ -257,10 +257,22 @@ def test_foreign_currency_tax_components_reconcile_to_documented_total():
     assert {issue.code for issue in validate_parsed_document(result)} == {"FNZ_REINVESTMENT_LINK"}
 
 
-def test_dividend_without_tax_table_has_no_exchange_rate():
+def test_dividend_without_tax_table_uses_printed_valuation_rate_of_the_same_fund_0_70_2():
+    """0.70.2 (Nutzerentscheidung 19.12.2026, „Kurs vom Beleg“): Ohne Steuertabelle gilt der Devisenkurs der Bestandszeile
+    desselben Fonds im Auszug (mit Bewertungsdatum); bei zwei Zeilen dieses Fonds bleibt der Kurs unbekannt."""
     plugin = FnzFinvestoPlugin(); source = document("turnover.txt")
     result = plugin.parse(source, plugin.detect(source)[0])
-    assert all(not event.exchange_rates for event in result.events)
+    dividend = result.events[0]
+    (rate,) = dividend.exchange_rates
+    assert (rate.base_currency, rate.quote_currency, rate.rate, rate.rate_date, rate.rate_type) == (
+        "EUR", "USD", Decimal("1.0000"), date(2025, 12, 22), "DEPOT_VALUATION")
+    evidence = {item.evidence_id: item.excerpt for item in result.evidence}
+    assert evidence[rate.evidence_ids[0]].startswith("02 DE0008474511")
+    assert all(not event.exchange_rates for event in result.events[1:])
+    text = (FIXTURES / "turnover.txt").read_text(encoding="utf-8").replace(
+        "Depotgesamtwert", "03 DE0008474511 1,000 100,0000 USD 22.12.2025 1,0100 99,01 EUR\nDepotgesamtwert", 1)
+    ambiguous = PdfDocument("two-rows", "c" * 64, (PdfPage(1, text),), "two.pdf")
+    assert not plugin.parse(ambiguous, plugin.detect(ambiguous)[0]).events[0].exchange_rates
 
 
 def test_vertical_depot_position_and_evidence_page_are_preserved():

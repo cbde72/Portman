@@ -1,5 +1,12 @@
 # Parserauftrag – Bearbeitungsstand
 
+## 0.70.2 (19. Dezember 2026) – FNZ: Devisenkurs einer Ausschüttung ohne Steuertabelle
+
+- Nutzerentscheidung „Kurs vom Beleg“: Ohne Steuertabelle druckt FNZ keinen Ausschüttungskurs. Dann liefert der Parser den
+  Devisenkurs der Bestandszeile desselben Fonds (Bewertung zum Kursdatum der Wiederanlage) als `ExchangeRate` mit
+  `rate_type="DEPOT_VALUATION"`; bei mehreren Zeilen des Fonds bleibt er unbekannt.
+- Test: `test_dividend_without_tax_table_uses_printed_valuation_rate_of_the_same_fund_0_70_2`.
+
 ## 0.70.1 (19. Dezember 2026) – FNZ: Steuern einer Fremdwährungsausschüttung in EUR laut Beleg
 
 Plugin `fnz.finvesto`, Umsatzabrechnung mit Steuertabelle „Kapitalertragsteuer … Devisenkurs abzgl. Steuern“: Die

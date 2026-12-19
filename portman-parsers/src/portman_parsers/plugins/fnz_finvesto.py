@@ -755,6 +755,22 @@ class FnzFinvestoPlugin:
                                   components, evidence_ids=evidence_ids, depot_id=depot_id,
                                   isin=row.group("isin"), bank_id="fnz", currency=(tax_components or tax).group("currency"),
                                   actually_withheld_tax=tax_amount),)
+            if kind == "DIVIDEND" and currency != "EUR" and not exchange_rates:
+                # 0.70.2 (Nutzerentscheidung 19.12.2026, „Kurs vom Beleg“): Ohne Steuertabelle druckt FNZ keinen Devisenkurs
+                # der Ausschüttung. Dann gilt der Devisenkurs der Bestandszeile desselben Fonds in diesem Auszug
+                # (Bewertung zum Kursdatum der Wiederanlage) – nur bei genau einer Zeile in der Fondswährung.
+                valuations = [match for pattern in (POSITION_ROW, POSITION_ROW_VERTICAL) for match in pattern.finditer(text)
+                              if match.group("isin") == row.group("isin") and match.group("price_currency") == currency]
+                if len(valuations) == 1:
+                    valuation = valuations[0]
+                    fx_text = (valuation.group("fx") if "fx" in valuation.groupdict() and valuation.groupdict().get("fx")
+                               else valuation.group("fx_int") + "," + valuation.group("fx_dec"))
+                    valuation_rate = _number(fx_text)
+                    if valuation_rate > 0:
+                        exchange_rates = (ExchangeRate(stable_id("exchange-rate", event_id, "valuation"), event_id, valuation_rate,
+                                                       "EUR", currency, rate_date=_date(valuation.group("date")),
+                                                       rate_type="DEPOT_VALUATION",
+                                                       evidence_ids=(ev("exchange_rate", valuation.group(0).strip(), valuation.start()),)),)
             if kind == "DIVIDEND":
                 # FNZ-Wiederanlage: Die Wertpapierzeile nennt den Bruttoertrag; der Zahlungsbetrag ist nach Steuern
                 # kleiner. Als eigenes Steuerdetail speichern, damit Brutto und Währung erhalten bleiben, ohne die

@@ -5,6 +5,12 @@ contains immutable DTOs, deterministic plugin selection, evidence tracking and
 bank-independent financial validation. It has no dependency on Portman V09,
 PDF Lab, GUI frameworks or persistence code.
 
+## Version 0.70.2
+
+FNZ-Ausschüttung in Fremdwährung ohne Steuertabelle: Als belegter Kurs (`ExchangeRate`, `rate_type` `DEPOT_VALUATION`,
+mit Datum und Fundstelle) gilt der Devisenkurs der Bestandszeile desselben Fonds im selben Auszug – nur bei genau einer
+solchen Zeile, sonst bleibt der Kurs unbekannt.
+
 ## Version 0.70.1
 
 FNZ-Ausschüttung in Fremdwährung: Kapitalertragsteuer, Solidaritätszuschlag und Kirchensteuer wie gedruckt in EUR (mit
