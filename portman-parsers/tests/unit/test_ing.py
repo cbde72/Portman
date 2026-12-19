@@ -384,6 +384,63 @@ Mit Sparer-Pauschbetrag verrechnet -4,00 EUR
     assert (tax.taxable_amount, tax.exemption_order_used) == (Decimal("10.00"), Decimal("4.00"))
 
 
+def test_zero_tax_when_assessment_basis_fully_covered_by_foreign_tax_pot_0_69_4():
+    """0.69.4: Pauschbetrag und Verrechnungstopf ausländischer Quellensteuer decken die Bemessungsgrundlage vollständig;
+    ING druckt dann keine Steuerzeile → KapSt/Soli belegt 0 (Fundstelle: Rückseitenzeilen), Bruttoertrag = Gesamtbetrag."""
+    text = """ING-DiBa
+Dividendengutschrift
+ISIN (WKN) DE0007164600 (716460)
+Wertpapierbezeichnung Muster AG
+Nominale 10 Stück
+Dividende pro Stück 3,00 EUR
+Brutto EUR 30,00
+Gesamtbetrag zu Ihren Gunsten EUR 30,00
+Abrechnungs-IBAN DE11 1111 1111 1111 1111 11
+Valuta 22.05.2026
+Direkt-Depot Nr.: 1234567890
+KapSt-pflichtiger Kapitalertrag 30,00 EUR
+Mit Verrechnungstopf ausländ. Quellenst. verrechnet -1,50 EUR
+Mit Sparer-Pauschbetrag verrechnet -24,00 EUR
+Bemessungsgrundlage für KapSt vor QuSt 6,00 EUR
+Auf Kapitalertrag angerechn. ausl. QuSt 6,00 EUR
+"""
+    document = source(text, "ing-dividende-qust-topf")
+    registry = default_registry()
+    result = registry.parse(document, registry.select(document))
+    validate_parsed_document(result)
+    tax, = result.events[0].tax_events
+    assert [(item.kind, item.amount) for item in tax.components] == [
+        ("CAPITAL_GAINS_TAX", Decimal("0")), ("SOLIDARITY_SURCHARGE", Decimal("0"))]
+    assert all(len(item.evidence_ids) == 2 for item in tax.components)
+    assert tax.gross_income == Decimal("30.00")
+    assert (tax.taxable_amount, tax.exemption_order_used) == (Decimal("30.00"), Decimal("24.00"))
+
+
+def test_foreign_tax_credit_covering_only_part_of_basis_keeps_tax_unknown_0_69_4():
+    """0.69.4: angerechnete Quellensteuer kleiner als die Bemessungsgrundlage ohne Steuerzeile → keine erfundene 0."""
+    text = """ING-DiBa
+Dividendengutschrift
+ISIN (WKN) DE0007164600 (716460)
+Wertpapierbezeichnung Muster AG
+Nominale 10 Stück
+Dividende pro Stück 3,00 EUR
+Brutto EUR 30,00
+Gesamtbetrag zu Ihren Gunsten EUR 30,00
+Abrechnungs-IBAN DE11 1111 1111 1111 1111 11
+Valuta 22.05.2026
+Direkt-Depot Nr.: 1234567890
+KapSt-pflichtiger Kapitalertrag 30,00 EUR
+Bemessungsgrundlage für KapSt vor QuSt 30,00 EUR
+Auf Kapitalertrag angerechn. ausl. QuSt 6,00 EUR
+"""
+    document = source(text, "ing-dividende-qust-teil")
+    registry = default_registry()
+    result = registry.parse(document, registry.select(document))
+    validate_parsed_document(result)
+    tax, = result.events[0].tax_events
+    assert tax.components == ()
+
+
 def test_advance_tax_without_charge_is_tax_information_without_cash_4_40():
     """4.40: Vorabpauschale „zu Ihren Gunsten EUR 0,00“, Satz „per Stück … EUR“, ohne Valuta → Steuerinformation ohne Geld."""
     text = """ING-DiBa
