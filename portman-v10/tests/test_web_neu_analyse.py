@@ -134,6 +134,23 @@ class NeuAnalyseReturnsTests(NeuAnalysePageTests):
         self.assertEqual(returns.call_count, runs, "ein Hintergrundlauf je Stichtag und Datenstand")
         return html
 
+    def test_returns_tab_starts_in_2015(self):
+        """Nutzerauftrag 19.12.2026: Tabelle und Balken erst ab 2015; frühere Perioden des Kerns werden nicht gezeigt."""
+        from portman_v10.application.contracts import PeriodReturn, PortfolioReturns
+        old_month = PeriodReturn(date(2014, 12, 1), date(2014, 12, 31), RationalAmount(1, 50), "complete")
+        old_year = PeriodReturn(date(2014, 1, 1), date(2014, 12, 31), RationalAmount(1, 50), "complete")
+        new_month = PeriodReturn(date(2015, 1, 1), date(2015, 1, 31), RationalAmount(1, 100), "complete")
+        new_year = PeriodReturn(date(2015, 1, 1), date(2015, 12, 31), RationalAmount(1, 100), "complete")
+        returns = PortfolioReturns("EUR", (), 3, (old_month, new_month), (), (old_year, new_year))
+        with patch.object(self, "_returns", return_value=returns):
+            html = self._rendite("/neu/analyse?tab=rendite&date=2026-03-31")
+        table = html[html.index('id="an-return-table"'):html.index('id="an-return-note"')]
+        self.assertIn('<th scope="row">2015</th>', table)
+        self.assertNotIn("2014", table)
+        chart = html[html.index('id="an-return-chart"'):]
+        self.assertIn("Jan 15", chart)
+        self.assertNotIn("Dez 14", chart)
+
     def test_returns_tab_shows_heatmap_partial_marker_bars_and_performance_map(self):
         self.items = tuple(holding(self.depot.account_id, item.instrument_id, str(index * 100),
                                    api_day_change_ratio=RationalAmount(index - 5, 100) if index < 10 else None)
