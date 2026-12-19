@@ -123,6 +123,13 @@
     </section>
     {% endif %}
   {% elif view == "imports" and tab == "pending" %}
+    <form method="post" action="{{ url_for('delete_open_imports_route') }}" class="danger-zone" id="delete-all-open-form">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="expected_data_revision" value="{{ data_revision }}">
+      <label><input type="checkbox" name="confirm_delete_open" value="1" required> Ich möchte alle offenen Vorschauen und fehlgeschlagenen Importe endgültig löschen.</label>
+      <button type="submit">{{ icon("trash") }}Alle offenen Importe löschen</button>
+      <small>Wenn ein Import läuft, wird die Sammellöschung abgebrochen. Vorschauen werden verworfen; gebuchte Importe sind davon nicht betroffen.</small>
+    </form>
     {% if rows %}
     <form id="rollback-selection" method="post" action="{{ url_for('preview_rollback_route') }}">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_data_revision" value="{{ data_revision }}">
@@ -141,12 +148,23 @@
     {% elif not error %}<p id="pending-empty">Keine offenen Importe.</p>{% endif %}
     {% if next_url %}<p><a id="next-page" href="{{ next_url }}">Weitere offene Importe</a></p>{% endif %}
   {% elif view == "imports" and tab == "history" %}
+    <nav class="toolbar import-tabs" aria-label="Importstatus filtern" id="import-status-filters">
+      {% for code, label in [('committed','Übernommen'),('failed_cancelled','Fehlgeschlagen/abgebrochen'),('preview','Vorschau, nicht übernommen')] %}
+        <a href="{{ url_for('imports_page', view='imports', tab='history', status=code, q=query or None, bank=bank_filter or None, **{'from': date_from or None, 'to': date_to or None}) }}"{% if status_filter == code %} aria-current="page"{% endif %}>{{ label }}</a>
+      {% endfor %}
+    </nav>
+    <form method="post" action="{{ url_for('preview_rollback_route') }}" class="toolbar" id="rollback-all-imports-form">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="all_imports" value="1">
+      <button type="submit" title="Zeigt zuerst alle Auswirkungen und mögliche Rücknahmehindernisse.">{{ icon("undo") }}Alle übernommenen Importe zurücknehmen</button>
+      <small>Vor der Ausführung werden Auswirkungen und Abhängigkeiten angezeigt.</small>
+    </form>
     <form method="get" action="{{ url_for('imports_page') }}" class="toolbar import-search" id="import-history-search">
       <input type="hidden" name="view" value="imports"><input type="hidden" name="tab" value="history">
       <label>Suche <input type="search" name="q" value="{{ query }}" placeholder="Dateiname oder Parser/Bank"></label>
       <label>Bank <input type="search" name="bank" value="{{ bank_filter }}" placeholder="z. B. baader"></label>
       <label>Von <input type="date" name="from" value="{{ date_from }}"></label><label>Bis <input type="date" name="to" value="{{ date_to }}"></label>
-      <label>Status <select name="status"><option value=""{% if not status_filter %} selected{% endif %}>Alle</option>{% for code, label in [('committed','Übernommen'),('rolled_back','Zurückgenommen'),('cancelled','Verworfen'),('failed','Fehlgeschlagen')] %}<option value="{{ code }}"{% if status_filter == code %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+      <label>Status <select name="status"><option value=""{% if not status_filter %} selected{% endif %}>Alle im Verlauf</option>{% for code, label in [('committed','Übernommen'),('failed_cancelled','Fehlgeschlagen/abgebrochen'),('preview','Vorschau, nicht übernommen'),('rolled_back','Zurückgenommen')] %}<option value="{{ code }}"{% if status_filter == code %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
       <button type="submit">Filtern</button>
     </form>
     {% if rows %}
@@ -185,26 +203,20 @@
     </form>
     {% if next_url %}<p><a id="next-page" data-more-for="import-list" href="{{ next_url }}">Weitere Importe</a></p>{% endif %}
     {% endif %}
-    <details class="section-fold" id="bulk-import-actions">
-    <summary><h2>Verwalten</h2></summary>
-    {% if delete_available %}
-    <form method="post" action="{{ url_for('delete_imports_route') }}" class="danger-zone" id="delete-all-form">
-      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
-      <input type="hidden" name="expected_data_revision" value="{{ data_revision }}">
-      <input type="hidden" name="all_inactive" value="1">
-      <label><input type="checkbox" name="confirm_delete_all" value="1" required> Ich möchte <strong>alle</strong> zurückgenommenen, verworfenen und fehlgeschlagenen Importe endgültig löschen.</label>
-      <button type="submit">{{ icon("trash") }}Alle zurückgenommenen/abgebrochenen Importe löschen</button>
-    </form>
-    {% else %}
-    <p id="delete-unavailable">Importe löschen: noch nicht verfügbar (Datenkern bietet <code>delete_imports</code> noch nicht an).</p>
-    {% endif %}
-    <form method="post" action="{{ url_for('preview_rollback_route') }}" class="danger-zone">
-      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
-      <input type="hidden" name="all_imports" value="1">
-      <label><input type="checkbox" name="confirm_all" value="1" required> Ich möchte die Rücknahme <strong>aller</strong> übernommenen Importe prüfen.</label>
-      <button type="submit">Rücknahme aller Importe prüfen</button>
-    </form>
-    </details>
+    <section class="card" id="bulk-import-actions" aria-labelledby="bulk-import-actions-heading">
+      <h2 id="bulk-import-actions-heading">Alle Importe verwalten</h2>
+      {% if delete_available %}
+      <form method="post" action="{{ url_for('delete_imports_route') }}" class="danger-zone" id="delete-all-form">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="expected_data_revision" value="{{ data_revision }}">
+        <input type="hidden" name="all_inactive" value="1">
+        <label><input type="checkbox" name="confirm_delete_all" value="1" required> Ich möchte <strong>alle</strong> zurückgenommenen, verworfenen und fehlgeschlagenen Importe endgültig löschen.</label>
+        <button type="submit">{{ icon("trash") }}Alle inaktiven Importe löschen</button>
+      </form>
+      {% else %}
+      <p id="delete-unavailable">Importe löschen: noch nicht verfügbar (Datenkern bietet <code>delete_imports</code> noch nicht an).</p>
+      {% endif %}
+    </section>
     {% if not rows and not error %}<p id="history-empty">Keine Importe im Verlauf für diese Filter.</p>{% endif %}
   {% endif %}
 {% endblock %}

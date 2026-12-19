@@ -74,6 +74,7 @@ MAX_REQUEST_BYTES = MAX_UPLOAD_BYTES + 64 * 1024
 MAX_BATCH_FILES = 200
 MAX_FORM_FIELD_BYTES = 1024 * 1024
 PACKAGE_ROOT = Path(__file__).resolve().parents[3]
+REJECTED_IMPORT_DOC = "Abgelehnte-Belege-ohne-Parser.html"
 STATUS_LABELS = {
     "queued": "Wartet",
     "running": "Wird verarbeitet",
@@ -1614,6 +1615,12 @@ def create_app(
         path = documentation_file(name)
         if path is None or path.suffix.lower() != ".html":
             abort(404, description="Dokument nicht gefunden")
+        if name == REJECTED_IMPORT_DOC:
+            try:
+                rejections = workflow.list_import_rejections(2000)
+            except (ApplicationError, AttributeError):
+                rejections = ()
+            return render_template("rejected_imports.html", rejections=rejections)
         text = path.read_text(encoding="utf-8")
         if 'data-punkt="' in text:
             # Abhakbare Checkliste: gespeicherte Haken einsetzen (Abhaken selbst auf /docs/<name>/haken).
@@ -1656,11 +1663,21 @@ def create_app(
     @app.get("/")
     def index():
         token = session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))
-        return render_template("index.html", branch=branch, commit=commit, profile=profile, csrf_token=token, max_batch_files=MAX_BATCH_FILES)
+        retry_document_id = request.args.get("document_id", "").strip()
+        retry_document_name = None
+        if retry_document_id:
+            try:
+                retry_document_name = workflow.get_document_metadata(retry_document_id).name
+            except ApplicationError:
+                retry_document_id = ""
+        return render_template("index.html", branch=branch, commit=commit, profile=profile, csrf_token=token,
+                               max_batch_files=MAX_BATCH_FILES, retry_document_id=retry_document_id,
+                               retry_document_name=retry_document_name)
 
     def index_error(message: str, status: int):
         return render_template("index.html", error=message, branch=branch, commit=commit, profile=profile,
-                               csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))), status
+                               csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
+                               retry_document_id="", retry_document_name=None, max_batch_files=MAX_BATCH_FILES), status
 
     def read_pdf(uploaded_file, prefix: str = "") -> tuple[bytes | None, str | None, int]:
         """Prüft eine hochgeladene Datei; liefert Inhalt oder eine verständliche Meldung mit HTTP-Status."""
@@ -1794,6 +1811,97 @@ def create_app(
             return {"error": error.message}, upload_status(error)
         return {"document_id": stored.document.document_id, "name": uploaded_file.filename,
                 "already_stored": stored.identical_content_already_stored}, 201
+
+    @app.post("/imports/folder-file")
+    def folder_file_import():
+        """Verarbeitet eine Ordner-PDF als eigenen Import und übernimmt nur vollständig automatische Kandidaten."""
+        uploaded_file = request.files.get("pdf")
+        if uploaded_file is None or not uploaded_file.filename:
+            return jsonify(status="rejected", reason="Keine PDF-Datei empfangen."), 400
+        original_name = Path(uploaded_file.filename.replace("\\", "/")).name
+        if not original_name or Path(original_name).suffix.casefold() != ".pdf":
+            return jsonify(status="rejected", reason="Es werden nur PDF-Dateien verarbeitet."), 400
+
+        raw_path = request.form.get("relative_path", "").replace("\\", "/")
+        path_parts = [part for part in raw_path.split("/") if part and part not in {".", ".."}]
+        if not path_parts or path_parts[-1] != original_name:
+            path_parts = [*path_parts, original_name]
+        source_path = "/".join(path_parts)
+        source_folder = "/".join(path_parts[:-1]) or None
+        parser_version = getattr(getattr(workflow, "parser", None), "package_version", None)
+        digest = None
+        import_id = None
+
+        def reject(reason: str, *, status_code: int = 200):
+            if import_id:
+                try:
+                    if workflow.get_commit_report(import_id) is None:
+                        preview = workflow.get_import_preview(import_id)
+                        workflow.discard_import(import_id, preview.revision)
+                except ApplicationError:
+                    pass
+            entry = workflow.record_import_rejection(original_name, source_path, reason, parser_version, digest)
+            return jsonify(status="rejected", name=original_name, reason=reason, rejection_id=entry.rejection_id,
+                           rejection_url=url_for("doc_html", name=REJECTED_IMPORT_DOC)), status_code
+
+        content, message, status = read_pdf(uploaded_file)
+        if message:
+            return reject(message, status_code=status)
+
+        try:
+            stored = workflow.upload_document(DocumentUpload(
+                original_name, content, password=request.form.get("pdf_password") or None))
+            document_id = stored.document.document_id
+            digest = stored.document.sha256
+            previous = workflow.find_previous_imports((document_id,))
+            parser_update = workflow.new_parser_version_available(document_id)
+            if any(value.status == "preview" for value in previous):
+                return reject("Diese PDF ist bereits in einer offenen Importvorschau enthalten.")
+            if parser_update is False:
+                return reject("Diese PDF wurde bereits importiert; eine neuere Parser-Version ist nicht verfügbar.")
+
+            job = workflow.start_import(ImportStart((document_id,), source_folders=((document_id, source_folder),) if source_folder else ()))
+            import_id = job.import_id
+            job = workflow.wait(job.job_id)
+            documents = workflow.get_import_document_results(job.job_id)
+            if len(documents) != 1:
+                return reject("Der Parser hat kein eindeutiges Ergebnis für diese PDF geliefert.")
+            document_result = documents[0]
+            if document_result.status == "unsupported":
+                return reject("Kein verfügbarer Parser unterstützt diese PDF.")
+            # Geparste, prüfpflichtige und reine Informationsbelege sind gültige Parserergebnisse.
+            # Ob sie übernommen werden können, entscheidet dieselbe Vorschau-Freigabe wie beim Einzelimport.
+            if document_result.status not in {"parsed", "needs_review", "information"} or job.state != "needs_review":
+                code = document_result.error_code.value if document_result.error_code else job.error_code.value if job.error_code else "PARSER_ERROR"
+                details = "; ".join(dict.fromkeys(
+                    message.strip() for message in document_result.warning_messages if message and message.strip()
+                ))
+                if details:
+                    return reject(f"Die PDF konnte nicht fehlerfrei geparst werden ({code}): {details[:1000]}")
+                return reject(f"Die PDF konnte nicht fehlerfrei geparst werden ({code}).")
+
+            preview = workflow.get_import_preview(import_id)
+            review = _review_items(workflow, preview)
+            auto = _auto_actions(workflow, preview, review)
+            summary = _preview_summary(preview, auto, review)
+            stale_preview = preview.data_revision != current_data_revision(preview.data_revision)
+            # Entspricht dem aktivierten „Übernehmen“-Knopf auf der Importseite: automatische Aktionen und
+            # bereits vorhandene Einzelentscheidungen zählen mit; die normale Commit-Route ergänzt zulässige Autoannahmen.
+            if stale_preview or summary["unresolved"] or summary["pending"] or summary["events"] == 0:
+                return reject(
+                    "Der Import wurde nicht automatisch übernommen, weil „Übernehmen“ in der Vorschau deaktiviert wäre "
+                    f"(veraltet: {'ja' if stale_preview else 'nein'}, offene Sperren: {summary['unresolved']}, "
+                    f"ohne Entscheidung: {summary['pending']}, Kandidaten: {summary['events']})."
+                )
+            report = workflow.commit_import(CommitImport(import_id, preview.revision, secrets.token_hex(16)))
+            return jsonify(status="accepted", name=original_name, import_id=import_id,
+                           job_url=url_for("job_page", job_id=job.job_id), event_count=len(report.created_event_ids),
+                           parser_version=parser_version)
+        except ApplicationError as error:
+            return reject(f"Automatische Übernahme abgelehnt: {error.message}")
+        except Exception:
+            current_app.logger.exception("Automatischer Ordnerimport fehlgeschlagen (Datei=%s)", original_name)
+            return reject("Die automatische Verarbeitung ist fehlgeschlagen.")
 
     @app.post("/imports/batch")
     def start_batch_import():
@@ -2929,6 +3037,55 @@ def create_app(
             done += 1
         return redirect(url_for("imports_page", view="imports", discarded=done), code=303)
 
+    @app.post("/imports/delete-open")
+    def delete_open_imports_route():
+        """Löscht nach Bestätigung alle offenen Vorschauen und fehlgeschlagenen Importe, ohne laufende Jobs anzutasten."""
+        if request.form.get("confirm_delete_open") != "1":
+            return render_imports_error("Bitte bestätigen, dass alle offenen und fehlgeschlagenen Importe gelöscht werden sollen.", 400)
+        if delete_function() is None:
+            return render_imports_error("Importe löschen ist noch nicht verfügbar: Der Datenkern bietet delete_imports noch nicht an.", 501)
+        try:
+            expected = int(request.form.get("expected_data_revision", ""))
+            current = workflow.list_imports(None, 1).data_revision
+            if expected != current:
+                return render_imports_error("Die Importliste wurde geändert; bitte neu laden und die Löschung erneut prüfen.", 409)
+            page = workflow.search_imports(cursor=None, limit=500, status="pending")
+            pending = list(page.items)
+            while page.next_cursor:
+                page = workflow.search_imports(cursor=page.next_cursor, limit=500, status="pending")
+                pending.extend(page.items)
+        except ApplicationError as error:
+            return render_imports_error(error.message, 409 if error.code == ErrorCode.STALE_REVISION else 400)
+
+        if any(item.import_status == "started" or item.job_status in {"queued", "running"} for item in pending):
+            return render_imports_error("Mindestens ein Import läuft noch. Bitte warten, bis der Lauf beendet ist; es wurde nichts gelöscht.", 409)
+        targets = tuple(item for item in pending if item.import_status in {"preview", "failed"})
+        if not targets:
+            return render_imports_error("Es gibt keine offenen Vorschauen oder fehlgeschlagenen Importe zum Löschen.", 400)
+        if any(item.import_status == "preview" for item in targets) and discard_function() is None:
+            return render_imports_error("Offene Vorschauen lassen sich mit diesem Datenkern noch nicht löschen.", 501)
+
+        discarded = 0
+        try:
+            for item in targets:
+                if item.import_status == "preview":
+                    discard_one(item.import_id)
+                    discarded += 1
+            expected = workflow.list_imports(None, 1).data_revision
+            deleted = delete_function()(
+                tuple(item.import_id for item in targets), expected, request_id=secrets.token_hex(16)
+            )
+        except ApplicationError as error:
+            prefix = f"{discarded} offene Vorschau(en) verworfen, " if discarded else ""
+            return render_imports_error(f"{prefix}Löschen nicht abgeschlossen: {error.message}",
+                                        409 if error.code == ErrorCode.STALE_REVISION else 400)
+        except sqlite3.OperationalError:
+            current_app.logger.exception("Alle offenen Importe löschen: Datenbank belegt")
+            prefix = f"{discarded} offene Vorschau(en) verworfen, " if discarded else ""
+            return render_imports_error(prefix + "die Datenbank ist belegt; bitte neu laden und erneut prüfen.", 503)
+        return redirect(url_for("imports_page", view="imports", tab="pending", deleted=deleted,
+                                deleted_open=1), code=303)
+
     @app.post("/imports/delete")
     def delete_imports_route():
         """Zurückgenommene, verworfene oder fehlgeschlagene Importe endgültig löschen (über den Anwendungskern)."""
@@ -2998,8 +3155,6 @@ def create_app(
     def preview_rollback_route():
         all_imports = request.form.get("all_imports") == "1"
         import_ids = tuple(dict.fromkeys(value for value in request.form.getlist("import_id") if value.strip()))
-        if all_imports and request.form.get("confirm_all") != "1":
-            return render_imports_error("Für „alle Importe zurücknehmen“ bitte die Bestätigung anhaken.", 400)
         try:
             selection = RollbackSelection(all_imports=True) if all_imports else RollbackSelection(import_ids=import_ids)
         except ValueError:
@@ -5285,14 +5440,28 @@ def create_app(
         # Stufe 2: Prognose der Vorabpauschale (nur laufendes Jahr) und Abgleich mit der Bank.
         forecast = None
         forecast_getter = getattr(workflow, "forecast_advance_tax", None)
-        if forecast_getter is not None and year == today.year:
+        if forecast_getter is not None:
             try:
-                result = forecast_getter(as_of)
+                result = forecast_getter(as_of if year == today.year else date(year, 12, 31))
             except ApplicationError as failure:
                 forecast = {"error": failure.message}
             else:
+                masters = {item.instrument_id: item for item in all_pages(workflow.list_instruments)}
                 forecast = {"error": None, "accrual_year": result.accrual_year, "calendar_year": result.calendar_year,
                             "as_of": neu_view.german_date(result.as_of), "lines": len(result.lines),
+                            "details": tuple({
+                                "instrument": masters[line.instrument_id].name if line.instrument_id in masters else line.instrument_id[:8],
+                                "instrument_url": url_for("instrument_detail", instrument_id=line.instrument_id),
+                                "depot": names.get(line.depot_account_id, line.depot_account_id),
+                                "units": line.units.display(4) if line.units is not None else None,
+                                "price_start": line.price_start.display(4) if line.price_start is not None else None,
+                                "price_estimate": line.price_estimate.display(4) if line.price_estimate is not None else None,
+                                "rate": percent_text(line.base_rate) if line.base_rate is not None else None,
+                                "advance": euro(line.estimated_advance),
+                                "taxable": euro(line.estimated_taxable),
+                                "quota": percent_text(line.partial_exemption_rate) if line.partial_exemption_rate is not None else None,
+                                "reasons": line.reasons,
+                            } for line in result.lines),
                             "subjects": tuple({
                                 "label": item.label,
                                 "taxable": euro(item.estimated_taxable), "upper_taxable": euro(item.upper_taxable),

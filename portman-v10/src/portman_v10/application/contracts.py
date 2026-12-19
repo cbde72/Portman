@@ -2677,6 +2677,16 @@ class ReprocessingDocumentOptions:
 
 
 @dataclass(frozen=True, slots=True)
+class ImportRejection:
+    rejection_id: str
+    original_name: str
+    source_path: str | None
+    reason: str
+    parser_version: str | None
+    rejected_at: str
+
+
+@dataclass(frozen=True, slots=True)
 class TaxYearStateEntry:
     """Parser 0.10.8: letzter Jahresstand laut Steuermitteilung (kumulierte Bankwerte nach dem Vorgang) je Steuerkonto."""
 
@@ -3836,6 +3846,10 @@ class ApplicationService(OnlineBankingService, Protocol):
     def list_document_assignments(self, status: str = "open", limit: int = 200,
                                   assigned_by: str | None = None) -> DocumentAssignmentPage: ...
     def find_previous_imports(self, document_ids: tuple[str, ...]) -> tuple[PreviousImport, ...]: ...
+    def new_parser_version_available(self, document_id: str) -> bool | None: ...
+    def record_import_rejection(self, original_name: str, source_path: str | None, reason: str,
+                                parser_version: str | None = None, sha256: str | None = None) -> ImportRejection: ...
+    def list_import_rejections(self, limit: int = 500) -> tuple[ImportRejection, ...]: ...
     def overwrite_previous_imports(self, document_ids: tuple[str, ...], expected_data_revision: int) -> OverwriteReport: ...
     def assign_document(self, command: AssignDocument) -> DocumentAssignment: ...
     def dismiss_document_assignment(self, command: DismissDocumentAssignment) -> DocumentAssignment: ...

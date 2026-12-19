@@ -20,7 +20,7 @@ from portman_v10.application.contracts import (
     ClearCashFlowClassificationInput, ExecuteRollback, RollbackSelection,
     DividendReversalTarget,
     OpenFigiLookupResult, OpenFigiSuggestion, PreviewIssue, RecordedDecision, DepotCashAccountLinkInput, InstrumentInput, InstrumentIdentifier,
-    ReprocessingDocument, ReprocessingDocumentOptions, ReprocessingDocumentPage,
+    ReprocessingDocument, ReprocessingDocumentOptions, ReprocessingDocumentPage, ImportRejection,
 )
 from portman_v10.infrastructure.cash_movement_types import fill_cash_movement_types
 from portman_v10.infrastructure.statement_crypto import book_statement_purchases
@@ -1587,6 +1587,30 @@ class ImportWorkflow(OnlineServiceMixin):
     def reprocessing_document_options(self):
         return ReprocessingDocumentOptions(**self.store.reprocessing_document_options())
 
+    def new_parser_version_available(self, document_id: str) -> bool | None:
+        """None bedeutet keine erfolgreiche Importherkunft; sonst Versionen von Import/Zurücknahme mit dem Parser abgleichen."""
+        source = self.store.reprocessing_document_sources((document_id,)).get(document_id)
+        if source is None:
+            return None
+        # Abgebrochene/fehlgeschlagene Läufe sind kein bereits importierter Beleg und dürfen erneut versucht werden.
+        if source["import_status"] in {"cancelled", "failed"}:
+            return None
+        current_plugin_version = self._current_plugin_version(source["plugin_id"])
+        if source["plugin_id"] and current_plugin_version is None:
+            return False
+        same_parser = (source["parser_package_version"] == self.parser.package_version
+                       and source["parser_api_version"] == self.parser.api_version
+                       and source["parser_schema_version"] == self.parser.schema_version
+                       and source["plugin_version"] == current_plugin_version)
+        return not same_parser
+
+    def record_import_rejection(self, original_name: str, source_path: str | None, reason: str,
+                                parser_version: str | None = None, sha256: str | None = None) -> ImportRejection:
+        return self.store.record_import_rejection(original_name, source_path, reason, parser_version, sha256)
+
+    def list_import_rejections(self, limit: int = 500) -> tuple[ImportRejection, ...]:
+        return self.store.list_import_rejections(limit)
+
     def start_reprocessing_import(self, document_ids):
         """Startet normale, revisionssichere Importvorschauen direkt aus der Originalablage.
 
@@ -2202,7 +2226,11 @@ class ImportWorkflow(OnlineServiceMixin):
                 results.append(ImportDocumentResult(document_id, document_names.get(document_id, document_id), "failed", None, None, None, None, None, (error.message,), error.code))
             except Exception as error:
                 logger.exception("Unerwarteter Fehler bei der Dokumentverarbeitung (job_id=%s, document_id=%s)", job.job_id, document_id)
-                results.append(ImportDocumentResult(document_id, document_names.get(document_id, document_id), "failed", None, None, None, None, None, (f"Unerwarteter Fehler ({type(error).__name__}) bei der Dokumentverarbeitung",), ErrorCode.PARSER_ERROR))
+                detail = " ".join(str(error).split())[:600]
+                message = f"Unerwarteter Fehler ({type(error).__name__}) bei der Dokumentverarbeitung"
+                if detail:
+                    message += f": {detail}"
+                results.append(ImportDocumentResult(document_id, document_names.get(document_id, document_id), "failed", None, None, None, None, None, (message,), ErrorCode.PARSER_ERROR))
             with self._lock:
                 latest = self.store.load_import_job(job.job_id)
                 if latest is not None:

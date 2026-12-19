@@ -436,7 +436,6 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
         self.assertEqual(getter.call_args.args, (year, self.subject_id))
         self.assertIn(f'value="{self.subject_id}" selected', filtered)
 
-
     def test_tax_tab_marks_loss_pot_timing_offset_with_adjustment_document(self):
         """V10-339 in /neu: Verlust am Stichtag, Verrechnung erst durch den späteren Steuerausgleich der Bank."""
         from portman_v10.application.loss_pot_reconciliation import LossPotComparison, LossPotReview, LossPotTimingAdjustment

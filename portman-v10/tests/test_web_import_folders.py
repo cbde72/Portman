@@ -123,7 +123,10 @@ class ImportFolderTests(unittest.TestCase):
 
     def test_start_page_collects_several_folders_as_separate_imports(self):
         home = unescape(self.client.get("/", base_url=BASE_URL).get_data(as_text=True))
-        self.assertIn("Ordner hinzufügen (mehrfach möglich; jeder Ordner wird ein eigener Import)", home)
+        # V10-234: eigener Bereich „Verzeichnis automatisch importieren“ (jede PDF ein eigener Import).
+        self.assertIn("Verzeichnis automatisch importieren", home)
+        self.assertIn('id="pdf-folder"', home)
+        self.assertIn('id="folder-import-submit"', home)
         self.assertIn('id="clear-selection"', home)
         self.assertIn('id="import-results"', home)
         self.assertIn("function importGroups(maxFiles)", home, "Mehrere Gruppen werden nacheinander als eigene Importe gestartet")
