@@ -1,5 +1,12 @@
 # Parserauftrag – Bearbeitungsstand
 
+## 0.69.3 (19. Dezember 2026) – Deka: Bestandszeile vor dem nächsten Unterdepotkopf
+
+Plugin `user.deka-quartalsbericht`: Auf einer Umsatzseite mit Unterdepotköpfen wird der Text vor dem ersten Kopf dem
+vorigen Unterdepot zugeordnet (bisher nur bei Seiten ganz ohne Kopf). Damit ist die Stückzahl im Jahresdepotauszug
+2013 belegt (vorher `DEKA_QUANTITY_UNVERIFIED`). API/Schema unverändert. Test
+`test_stock_line_before_next_subdepot_header_belongs_to_previous_subdepot_0_69_3`; Probe am echten Beleg (nur lesend).
+
 ## 0.69.2 (19. Dezember 2026) – ING-Kontoauszug: Zinssteuern als Steuerbestandteil
 
 Handler Girokontoauszug (auch Extra-Konto): Abbuchungen „Kapitalertragsteuer“, „Solidaritätszuschlag“,
