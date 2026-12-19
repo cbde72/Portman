@@ -8110,7 +8110,9 @@ in
 
         for parse_path, detail, stored_message in (
             (handler_failure, "Handlerdetail 4711", "Ausgewählter Parserhandler ist fehlgeschlagen"),
-            (unexpected_failure, "Adapterdetail 0815", "Unerwarteter Fehler (TypeError) bei der Dokumentverarbeitung"),
+            # V10-234: Der Ausnahmetext ist Ablehnungsgrund im gespeicherten Ergebnis (Ablehnungsprotokoll); das Log bleibt ohne
+            # Dateinamen (unten geprüft).
+            (unexpected_failure, "Adapterdetail 0815", "Unerwarteter Fehler (TypeError) bei der Dokumentverarbeitung: Adapterdetail 0815"),
         ):
             with self.subTest(detail=detail):
                 FailingParser.parse_path = staticmethod(parse_path)
