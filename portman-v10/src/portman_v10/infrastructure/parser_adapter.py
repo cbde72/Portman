@@ -1,7 +1,7 @@
 """Einzige Grenze, an der portman-parsers-Objekte vorkommen."""
 from datetime import date, timedelta
 from dataclasses import replace
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
 from importlib.util import find_spec
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -508,6 +508,15 @@ def _valid_isin(value: str | None) -> bool:
                    (digit * (2 if (len(expanded) - index) % 2 == 0 else 1)) % 10
                    for index, char in enumerate(expanded))
     return checksum % 10 == 0
+
+
+def _tax_in_cents(exact: Decimal, printed: Decimal) -> bool:
+    """Belegter Steuerbetrag passt zum exakten Satz-Betrag, kaufmännisch oder bankseitig gerundet.
+
+    Fehlerbericht 19.12.2026 (BoS-Festgeldzins): Bei einem halben Cent (z. B. 25 % von 10,02 = 2,505) druckt die Bank
+    aufgerundet 2,51; die frühere Prüfung rundete mit ROUND_HALF_EVEN auf 2,50 und ließ die Steuer am Zins fehlen."""
+    cent = Decimal("0.01")
+    return printed in {exact.quantize(cent, ROUND_HALF_UP), exact.quantize(cent, ROUND_HALF_EVEN)}
 
 
 class PortmanParserAdapter:
@@ -1680,9 +1689,6 @@ class PortmanParserAdapter:
             amount = amount or abs(movement.amount)
             rows.append((event, movement, kind, amount))
 
-        def rounded_cents(amount):
-            return amount.quantize(Decimal("0.01"))
-
         tax_for_interest: dict[str, list] = {}
         source_tax_rows: set[str] = set()
         capital_rows = [row for row in rows if row[2] == "CAPITAL_GAINS_TAX"]
@@ -1692,7 +1698,7 @@ class PortmanParserAdapter:
                        if interest.event_date == event.event_date and len(interest.cash_movements) == 1
                        and interest.cash_movements[0].account_id == movement.account_id
                        and interest.cash_movements[0].currency == movement.currency
-                       and rounded_cents(interest.cash_movements[0].amount * Decimal("0.25")) == amount]
+                       and _tax_in_cents(interest.cash_movements[0].amount * Decimal("0.25"), amount)]
             if len(matches) == 1:
                 tax_for_interest.setdefault(matches[0].event_id, []).append(row)
 
@@ -1707,7 +1713,7 @@ class PortmanParserAdapter:
                     continue
                 linked_capital = [candidate for candidate in tax_for_interest.get(interest.event_id, ())
                                   if candidate[2] == "CAPITAL_GAINS_TAX"
-                                  and rounded_cents(candidate[3] * Decimal("0.055")) == amount]
+                                  and _tax_in_cents(candidate[3] * Decimal("0.055"), amount)]
                 if len(linked_capital) == 1:
                     matches.append(interest)
             if len(matches) == 1:

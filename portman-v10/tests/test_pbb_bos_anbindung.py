@@ -88,5 +88,18 @@ class BankOfScotlandStatementTest(_Base):
         self.assertFalse(any(component.category == "tax" for item in tax_lines for component in item.components))
 
 
+class BosTaxRoundingTests(unittest.TestCase):
+    def test_capital_gains_tax_on_half_cent_is_rounded_up_like_the_bank(self):
+        """Fehlerbericht 19.12.2026: 25 % auf einen Zins mit halbem Cent (Platzhalter 10,02 → 2,505) druckt die Bank
+        aufgerundet; bisher wurde mit ROUND_HALF_EVEN verglichen und die Steuer blieb ohne Zuordnung."""
+        from decimal import Decimal
+        from portman_v10.infrastructure.parser_adapter import _tax_in_cents
+        exact = Decimal("10.02") * Decimal("0.25")
+        self.assertTrue(_tax_in_cents(exact, Decimal("2.51")))
+        self.assertTrue(_tax_in_cents(exact, Decimal("2.50")))
+        self.assertFalse(_tax_in_cents(exact, Decimal("2.52")))
+        self.assertTrue(_tax_in_cents(Decimal("2.51") * Decimal("0.055"), Decimal("0.14")))
+        self.assertTrue(_tax_in_cents(Decimal("10") * Decimal("0.25"), Decimal("2.5")))
+
 if __name__ == "__main__":
     unittest.main()
