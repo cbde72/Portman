@@ -224,6 +224,8 @@ _PURCHASE_LOT_KEYS = frozenset({("user.comdirect-ertraege", "wertpapierkauf", "B
                                 ("fnz.finvesto", "depotauszug", "BUY"), ("fnz.finvesto", "depotauszug", "DIVIDEND"),
                                 # V10-140: Deka-Wiederanlage (Ertrag mit Stückzugang ohne Geldposition).
                                 ("user.deka-quartalsbericht", "quartalsbericht", "DIVIDEND"),
+                                # Deka D6 (19. Dezember 2026): Sparplankauf aus dem Jahresbericht.
+                                ("user.deka-quartalsbericht", "quartalsbericht", "BUY"),
                                 # Deka D5: dieselbe Wiederanlage aus dem Depot-Tagesauszug (Ertragsabrechnung).
                                 ("user.deka-quartalsbericht", "ertragsabrechnung", "DIVIDEND")})
 # FNZ-Belege mit Umsätzen (Parserauftrag 4.80: auch der Quartalsdepotauszug).
@@ -233,11 +235,15 @@ _PRINTED_SETTLEMENT_LOT_KEYS = frozenset({("fnz.finvesto", "umsatzabrechnung", "
                                           ("fnz.finvesto", "umsatzabrechnung", "DIVIDEND"),
                                           ("fnz.finvesto", "depotauszug", "BUY"), ("fnz.finvesto", "depotauszug", "DIVIDEND"),
                                           ("user.deka-quartalsbericht", "quartalsbericht", "DIVIDEND"),
+                                          ("user.deka-quartalsbericht", "quartalsbericht", "BUY"),
                                           ("user.deka-quartalsbericht", "ertragsabrechnung", "DIVIDEND")})
 # V10-140 (Nutzerentscheidung 12. Dezember 2026): Deka „Ausschüttung / Kauf aus Ertrag“ – Einstand der neuen Stücke ist der
 # gedruckte Wiederanlagebetrag; eine Gebühr nennt der Bericht nicht, sie bleibt unbekannt.
 # Deka D5 (13. Dezember 2026): ebenso die Ertragsabrechnung im Depot-Tagesauszug (gleicher Vorgang, zusätzlich Steuern).
+# Deka D6 (Nutzerentscheidung 19. Dezember 2026): Sparplankauf aus dem Jahresbericht gleich behandelt (Einstand = gedruckter
+# Betrag, Dublettenschutz über Depot, Fonds, Tag und Stück).
 _DEKA_REINVESTMENT_KEYS = frozenset({("user.deka-quartalsbericht", "quartalsbericht", "DIVIDEND"),
+                                     ("user.deka-quartalsbericht", "quartalsbericht", "BUY"),
                                      ("user.deka-quartalsbericht", "ertragsabrechnung", "DIVIDEND")})
 # Prüfbefund H1 (25. November 2026): Verkäufe, die Tranchen FIFO verbrauchen – auch als Zweitbeleg der Kontobuchung.
 _SALE_LOT_KEYS = frozenset({("user.comdirect-ertraege", "wertpapierverkauf", "SELL"), ("user.ing-wertpapiere", "verkauf", "SELL"),
@@ -3387,7 +3393,7 @@ class SQLiteStore:
             ("fnz.finvesto", "umsatzabrechnung"): {"BUY", "SELL", "DIVIDEND"},
             ("fnz.finvesto", "depotauszug"): {"BUY", "SELL", "DIVIDEND"},  # 4.80: Umsätze im Quartalsdepotauszug
             # V10-140 (Nutzerentscheidung 12.12.2026): Deka-Ausschüttung mit Wiederanlage als Ertrag mit Stückzugang.
-            ("user.deka-quartalsbericht", "quartalsbericht"): {"DIVIDEND"},
+            ("user.deka-quartalsbericht", "quartalsbericht"): {"DIVIDEND", "BUY"},  # BUY: D6 Sparplankauf (19.12.2026)
             ("user.deka-quartalsbericht", "ertragsabrechnung"): {"DIVIDEND"},  # D5: Tagesauszug, gleicher Vorgang
             # Parserauftrag 4.53: Bezugsrechte – Einbuchung und wertlose Ausbuchung als reine Stückbewegung.
             ("user.ing-wertpapiere", "bestandsveraenderung"): {"RIGHTS_ALLOCATION", "RIGHTS_EXPIRY"},
@@ -4633,6 +4639,7 @@ class SQLiteStore:
                 ("fnz.finvesto", "depotauszug", "DIVIDEND"),
                 # V10-140: Deka-Wiederanlage – Fonds per ISIN (in der Regel schon über die Bestandsstände angelegt).
                 ("user.deka-quartalsbericht", "quartalsbericht", "DIVIDEND"),
+                ("user.deka-quartalsbericht", "quartalsbericht", "BUY"),  # D6: Sparplankauf
                 ("user.deka-quartalsbericht", "ertragsabrechnung", "DIVIDEND"),
         }:
             raise ApplicationError(ErrorCode.UNSUPPORTED_DOCUMENT, "Automatische Instrumentanlage ist für diesen Parser-/Vorgangstyp nicht freigegeben")
@@ -5654,7 +5661,8 @@ class SQLiteStore:
 
     @staticmethod
     def _deka_reinvestment_signature(item):
-        """V10-140: (Depot, Fonds, Tag, Stück) einer Deka-Wiederanlage mit genau einem belegten Stückzugang, sonst None."""
+        """V10-140: (Depot, Fonds, Stück, Tag, Vorgangsart) einer Deka-Wiederanlage bzw. eines Sparplankaufs (D6) mit genau
+        einem belegten Stückzugang, sonst None."""
         if (item.plugin_id, item.handler_id, item.kind) not in _DEKA_REINVESTMENT_KEYS:
             return None
         quantities = [movement for movement in item.movements if movement.movement_type == "quantity"]
@@ -5662,7 +5670,8 @@ class SQLiteStore:
                 or quantities[0].amount is None or quantities[0].date is None):
             return None
         movement = quantities[0]
-        return (movement.account_id, movement.instrument_id, canonical_decimal(movement.amount.text), movement.date.isoformat())
+        return (movement.account_id, movement.instrument_id, canonical_decimal(movement.amount.text), movement.date.isoformat(),
+                item.kind)
 
     @classmethod
     def _deka_auto_link_target(cls, connection, item) -> str | None:
@@ -5677,14 +5686,14 @@ class SQLiteStore:
 
     @staticmethod
     def _deka_reinvestment_targets(connection, signature) -> tuple[str, ...]:
-        """Gebuchte Deka-Erträge mit genau diesem Stückzugang (Zweitbeleg eines weiteren Berichts)."""
-        account_id, instrument_id, quantity, day = signature
+        """Gebuchte Deka-Erträge bzw. -Käufe (D6) mit genau diesem Stückzugang (Zweitbeleg eines weiteren Berichts)."""
+        account_id, instrument_id, quantity, day, kind = signature
         return tuple(row[0] for row in connection.execute(
             "SELECT DISTINCT e.event_id FROM events e JOIN positions p ON p.event_id=e.event_id "
-            "WHERE e.kind='DIVIDEND' AND p.account_id=? AND p.instrument_id=? AND p.quantity_decimal=? COLLATE PORTMAN_DECIMAL "
+            "WHERE e.kind=? AND p.account_id=? AND p.instrument_id=? AND p.quantity_decimal=? COLLATE PORTMAN_DECIMAL "
             "AND p.effective_date=? AND EXISTS (SELECT 1 FROM event_documents d JOIN import_job_documents j ON j.document_id=d.document_id "
             "WHERE d.event_id=e.event_id AND j.plugin_id='user.deka-quartalsbericht') ORDER BY e.event_id",
-            (account_id, instrument_id, quantity, day)))
+            (kind, account_id, instrument_id, quantity, day)))
 
     def income_text_targets(self, item) -> tuple[str, ...]:
         connection = self.connect()

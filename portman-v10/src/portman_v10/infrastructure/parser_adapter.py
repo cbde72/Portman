@@ -158,7 +158,9 @@ V10_BOOKING_HANDLER_KINDS = {
     ("baader.pdf", "depotuebertrag"): frozenset({"TRANSFER_IN"}),
     # V10-140 (Nutzerentscheidung 12. Dezember 2026): Deka-Ausschüttung mit Wiederanlage aus dem Quartals-/Jahresbericht
     # als Ertrag mit Stückzugang ohne Geldposition; Aufbereitung in _deka_v10_events, Einstand = Wiederanlagebetrag.
-    ("user.deka-quartalsbericht", "quartalsbericht"): frozenset({"DIVIDEND"}),
+    # Deka D6 (Nutzerentscheidung 19. Dezember 2026): Sparplankäufe im Jahresbericht als Kauf mit Stückzugang ohne
+    # Geldposition, Einstand = gedruckter Betrag (Aufbereitung in _deka_v10_events).
+    ("user.deka-quartalsbericht", "quartalsbericht"): frozenset({"DIVIDEND", "BUY"}),
     # Deka D5 (13. Dezember 2026): derselbe Vorgang aus dem Depot-Tagesauszug, zusätzlich Bruttoausschüttung, verrechnete
     # Steuern (Gesamtsteuer) und Kurs; ohne vorhandene Buchung (z. B. 2015 ohne Jahresbericht) Neuanlage wie aus dem Bericht.
     ("user.deka-quartalsbericht", "ertragsabrechnung"): frozenset({"DIVIDEND"}),
@@ -663,6 +665,12 @@ class PortmanParserAdapter:
                                      "printed_detail", False, source_evidence_ids=tuple(trade.evidence_ids))
                     for trade in fnz_reinvestment_trades[event.event_id] for field_name in ("market_value", "settlement_amount"))))
                 item = self._fnz_reinvestment_ecb_rate(item, event, fnz_reinvestment_trades[event.event_id])
+            if deka_report and event.kind == "BUY" and event.event_id in deka_reinvestments:
+                # Deka D6: gedruckter Sparplanbetrag als Betrag „laut Beleg“ und Einstand der gekauften Anteile.
+                amount, currency, evidence_ids = deka_reinvestments[event.event_id]
+                item = replace(item, components=(*item.components, PreviewComponent(
+                    "trade_detail", "settlement_amount", _exact(amount), currency, "printed_detail", False,
+                    source_evidence_ids=evidence_ids)))
             if deka_report and event.kind == "DIVIDEND":
                 reinvested = deka_reinvestments.get(event.event_id)
                 if reinvested is None:
@@ -1863,9 +1871,16 @@ class PortmanParserAdapter:
         while index < len(source):
             event = source[index]
             if event.kind == "BUY" and result.handler_id == "quartalsbericht":
-                # Deka D6 (Parser 0.66.0): Sparplan-Käufe im Jahresbericht (2013/2014) werden nicht übernommen – der
-                # Eröffnungsbestand Ende 2014 gilt; eine Übernahme als Buchung braucht eine Nutzerentscheidung (sonst
-                # doppelter Bestand). Kein Kandidat, damit der Berichtsimport nicht auf eine Entscheidung wartet.
+                # Deka D6 (Nutzerentscheidung 19. Dezember 2026): Sparplankauf im Jahresbericht (2013/2014, Lastschrift
+                # oder Kauf) wird ein Kauf mit Stückzugang ohne Geldposition (kein Geldkonto belegt); der gedruckte
+                # Betrag ist Einstand und Betrag „laut Beleg“. Andere Formen bleiben gesperrt (erwartete Geldbewegung).
+                if (len(event.cash_movements) == 1 and event.cash_movements[0].amount < 0
+                        and len(event.security_movements) == 1 and event.security_movements[0].quantity > 0):
+                    cash = event.cash_movements[0]
+                    events.append(replace(event, cash_movements=()))
+                    reinvested[event.event_id] = (-cash.amount, cash.currency, tuple(cash.evidence_ids))
+                else:
+                    events.append(event)
                 index += 1
                 continue
             partner = source[index + 1] if index + 1 < len(source) else None
@@ -2426,7 +2441,7 @@ class PortmanParserAdapter:
         # V10-140: Die Deka-Wiederanlage hat keine Bankreferenz; Dubletten erkennt der Import über Depot, Fonds, Tag und
         # Stückzahl (_deka_reinvestment_targets).
         deka_reinvestment = ((detection.plugin_id, detection.handler_id) in DEKA_REINVESTMENT_HANDLERS
-                             and event.kind == "DIVIDEND" and not event.cash_movements and bool(event.security_movements))
+                             and event.kind in {"DIVIDEND", "BUY"} and not event.cash_movements and bool(event.security_movements))
         if movements and event.bank_reference_status != "RECOGNIZED" and not deka_reinvestment:
             missing.append("Bankreferenz fehlt oder ist nicht eindeutig; Dubletten können nicht sicher automatisch zugeordnet werden")
         if any(movement.status == "UNKNOWN" for movement in event.cash_movements):

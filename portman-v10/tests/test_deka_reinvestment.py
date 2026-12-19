@@ -128,16 +128,46 @@ if __name__ == "__main__":
 @patch("portman_v10.infrastructure.document_storage.os.link",
        side_effect=lambda source, destination: Path(destination).write_bytes(Path(source).read_bytes()))
 class DekaSavingsPlanTests(unittest.TestCase):
-    """Deka D6 (Parser 0.66.0): Sparplan-Käufe im Jahresbericht liefert der Parser als BUY. V10 bucht aus dem Bericht nur die
-    Ausschüttung mit Wiederanlage; die Käufe bleiben ungebucht (der Eröffnungsbestand gilt, Übernahme nur nach Nutzerentscheidung)."""
+    """Deka D6 (Nutzerentscheidung 19. Dezember 2026): Sparplan-Käufe im Jahresbericht (Parser: BUY mit erwarteter Belastung
+    ohne Konto) werden Käufe mit Stückzugang ohne Geldposition; Einstand = gedruckter Betrag, Gebühr unbekannt."""
 
     setUp = DekaReinvestmentTests.setUp
     _start = DekaReinvestmentTests._start
     _query = DekaReinvestmentTests._query
 
-    def test_savings_plan_purchase_in_report_is_not_booked(self, _link):
+    def test_savings_plan_purchase_in_report_is_booked_without_cash_position(self, _link):
         text = report("31.03.2026") + "Kauf 50,00 20,000000 +2,500 15.02.2026 16.02.2026\n"
-        job, preview, income = self._start(text)
-        self.assertEqual([item.kind for item in preview.items if item.kind == "BUY"], [], "kein Kandidat aus dem Sparplan-Kauf")
+        job, preview, _income = self._start(text)
+        states = {value.candidate_id: value for value in self.workflow.get_import_review_state(job.import_id).items}
+        buys = [item for item in preview.items if item.kind == "BUY"]
+        self.assertEqual([(states[item.candidate_id].automatic_action, item.missing_fields) for item in buys], [("accept", ())])
         self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "deka-d6"))
-        self.assertEqual(self._query("SELECT kind FROM events WHERE kind<>'opening_balance' ORDER BY kind"), [("DIVIDEND",)])
+
+        self.assertEqual(self._query("SELECT kind FROM events WHERE kind<>'opening_balance' ORDER BY kind"), [("BUY",), ("DIVIDEND",)])
+        self.assertEqual(self._query("SELECT a.kind,p.quantity_decimal,p.effective_date FROM positions p JOIN accounts a USING(account_id) "
+                                     "JOIN events e USING(event_id) WHERE e.kind='BUY'"), [("position", "2.5", "2026-02-15")])
+        self.assertEqual(self._query("SELECT original_quantity_decimal,original_cost_decimal,cost_currency,fee_decimal FROM acquisition_lots "
+                                     "WHERE acquired_on='2026-02-15'"), [("2.5", "50", "EUR", None)])
+        self.assertEqual(self._query("SELECT c.amount_decimal FROM event_components c JOIN events e USING(event_id) "
+                                     "WHERE e.kind='BUY' AND c.component_subtype='settlement_amount'"), [("50",)], "Betrag laut Beleg")
+
+    def test_same_savings_plan_purchase_from_later_report_links_and_rollback_removes_it(self, _link):
+        text = report("31.03.2026", with_distribution=False) + "Kauf 50,00 20,000000 +2,500 15.02.2026 16.02.2026\n"
+        first, preview, _income = self._start(text)
+        self.workflow.commit_import(CommitImport(first.import_id, preview.revision, "deka-d6-1"))
+        event_id = self._query("SELECT event_id FROM events WHERE kind='BUY'")[0][0]
+
+        job, preview, _income = self._start(report("30.06.2026", with_distribution=False)
+                                            + "Kauf 50,00 20,000000 +2,500 15.02.2026 16.02.2026\n")
+        buys = [item for item in preview.items if item.kind == "BUY"]
+        self.assertEqual([(item.disposition, {value.related_event_id for value in item.conflicts}) for item in buys],
+                         [("complement", {event_id})])
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "deka-d6-2"))
+        self.assertEqual(self._query("SELECT event_id FROM events WHERE kind='BUY'"), [(event_id,)])
+        self.assertEqual(len(self._query("SELECT 1 FROM acquisition_lots")), 1)
+
+        for import_id in (job.import_id, first.import_id):
+            plan = self.workflow.preview_rollback(RollbackSelection((import_id,)))
+            self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, f"rollback-{import_id}"))
+        self.assertEqual(self._query("SELECT kind FROM events WHERE kind='BUY'"), [])
+        self.assertEqual(self._query("SELECT 1 FROM acquisition_lots"), [])
