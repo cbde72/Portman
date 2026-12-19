@@ -1,5 +1,21 @@
 # Parserauftrag – Bearbeitungsstand
 
+## 0.70.0 (19. Dezember 2026) – Steuer 0 aus belegter Deckung (ING-Verkauf, ING steuerfrei, FNZ-Einzelzeilen)
+
+- `user.ing-wertpapiere`, Verkauf ohne Steuerzeile: KapSt und Soli belegt 0, wenn genau ein Veräußerungsverlust mit
+  Verrechnungstopf-Zeile ausgewiesen ist oder der steuerpflichtige Gewinn durch Verrechnungstöpfe und Sparer-Pauschbetrag
+  (ING druckt diesen beim Verkauf ohne Vorzeichen) genau gedeckt ist. Teildeckung, fehlende Topfzeile oder eine
+  Bemessungsgrundlage bleiben unbekannt.
+- `user.ing-wertpapiere`, Ertrag mit genau einem „Die Gutschrift erfolgt steuerfrei“: KapSt und Soli belegt 0.
+- `fnz.finvesto`: neuer Handler `ertraegnisaufstellung` (Erträgnisaufstellung mit „Aufstellung der steuerrelevanten
+  Umsätze“, ohne Vorabpauschalen-Position; bisher `ertraegnisaufstellung_information`), liefert Freistellungstabelle und
+  `itemized_tax_bases`. Die Steuerspalten einer Zeile gelten nicht als Nachweis (eine Fondsliquidation mit Steuerabzug
+  zeigt sie leer); `zero_tax_evidence_ids` nur bei vollständiger Deckung durch „Abbau VVT …“ und „Inanspruchnahme …
+  Sparerpauschbetrag“ (Betrag vor oder hinter der Bezeichnung) bzw. reinem „Aufbau VVT …“ eines Verkaufs.
+  „Fondsliquidation Verkauf“ begrenzt nur den Abschnitt; ISIN-Zeile auch ohne Wertpapiernamen; Hinweistext gehört zu
+  keiner Zeile. Allowlist 117 → 118.
+- Tests `…_0_70_0`; Probe an echten ING- und FNZ-Belegen nur lesend.
+
 ## 0.69.4 (19. Dezember 2026) – ING: Steuer 0 bei vollständig angerechneter Quellensteuer
 
 Plugin `user.ing-wertpapiere`, Dividenden-/Ertragsgutschrift: ING druckt keine Steuerzeile, wenn Sparer-Pauschbetrag und

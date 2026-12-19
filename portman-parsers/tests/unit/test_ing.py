@@ -666,6 +666,60 @@ def test_sale_gain_without_tax_is_tax_information_and_loss_has_none_ing_i2():
     assert loss.events[0].tax_events == ()
 
 
+def test_sale_loss_or_fully_offset_gain_without_tax_line_has_zero_tax_0_70_0():
+    """0.70.0: Verlust, der in den Aktientopf geht, bzw. Gewinn, den Verlusttopf und Pauschbetrag vollständig decken,
+    ohne Steuerzeile → KapSt/Soli belegt 0 (Fundstellen: Verlust- bzw. Ertrags- und Verrechnungszeilen)."""
+    loss = parse_ing(sale_text("Veräußerungsverlust nach Differenzmethode -5,00 EUR\n"
+                               "Mit Verrechnungstopf Aktien verrechnet 5,00 EUR\n"
+                               "Verrechnungstopf Aktien vor Geschäft 0,00 EUR\nVerrechnungstopf Aktien nach Geschäft 5,00 EUR\n"), "ing-070-verlust")
+    gain = parse_ing(sale_text("Veräußerungsgewinn nach Differenzmethode 8,00 EUR\n"
+                               "KapSt-pflichtiger Kapitalertrag 8,00 EUR\n"
+                               "Mit Verrechnungstopf Aktien verrechnet -6,00 EUR\n"
+                               "Mit Sparer-Pauschbetrag verrechnet 2,00 EUR\n"), "ing-070-gewinn")
+    for result, evidence in ((loss, 1), (gain, 3)):
+        validate_parsed_document(result)
+        tax, = result.events[0].tax_events
+        assert [(item.kind, item.amount) for item in tax.components] == [
+            ("CAPITAL_GAINS_TAX", Decimal("0")), ("SOLIDARITY_SURCHARGE", Decimal("0"))]
+        assert all(len(item.evidence_ids) == evidence for item in tax.components)
+
+
+def test_sale_gain_partly_offset_or_loss_without_pot_line_keeps_tax_unknown_0_70_0():
+    """0.70.0: Gewinn nur teilweise gedeckt bzw. Verlust ohne Verrechnungszeile → keine erfundene 0."""
+    partial = parse_ing(sale_text("KapSt-pflichtiger Kapitalertrag 8,00 EUR\nMit Verrechnungstopf Aktien verrechnet -6,00 EUR\n"), "ing-070-teil")
+    assert all(not tax.components for tax in partial.events[0].tax_events)
+    loss = parse_ing(sale_text("Veräußerungsverlust nach Differenzmethode -5,00 EUR\n"), "ing-070-ohne-topf")
+    assert loss.events[0].tax_events == ()
+
+
+def test_tax_exempt_credit_has_zero_tax_0_70_0():
+    """0.70.0: „Die Gutschrift erfolgt steuerfrei“ ohne Steuerzeile → KapSt/Soli belegt 0, Brutto = Gesamtbetrag."""
+    text = """ING-DiBa
+Ertragsgutschrift
+ISIN (WKN) DE0007164600 (716460)
+Wertpapierbezeichnung Muster AG
+Nominale 10,00 Stück
+Zins-/Dividendensatz 0,10 EUR
+Zahltag 07.09.2026
+Brutto EUR 1,00
+Gesamtbetrag zu Ihren Gunsten EUR 1,00
+Abrechnungs-IBAN DE11 1111 1111 1111 1111 11
+Valuta 07.09.2026
+Kapitalertrag i.S.d. §20 ESTG tarifbesteuert
+Die Barabfindung wurde verzinst. Die Gutschrift erfolgt
+steuerfrei, muss aber in Ihrer ESt-Erklärung angegeben werden.
+Direkt-Depot Nr.: 1234567890
+"""
+    result = parse_ing(text, "ing-070-steuerfrei")
+    validate_parsed_document(result)
+    tax, = result.events[0].tax_events
+    assert [(item.kind, item.amount) for item in tax.components] == [
+        ("CAPITAL_GAINS_TAX", Decimal("0")), ("SOLIDARITY_SURCHARGE", Decimal("0"))]
+    assert tax.gross_income == Decimal("1.00")
+    plain = parse_ing(text.replace("Die Gutschrift erfolgt\nsteuerfrei, muss", "Die Gutschrift muss"), "ing-070-ohne-hinweis")
+    assert all(not tax.components for tax in plain.events[0].tax_events)
+
+
 def test_fund_distribution_partial_exemption_rate_ing_i3():
     """ING I3: „abzgl. Teilfreistellungsbetrag 30,00 %“ einer Fondsausschüttung ergibt den Teilfreistellungssatz."""
     text = """ING-DiBa
