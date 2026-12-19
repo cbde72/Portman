@@ -1,5 +1,14 @@
 # Parserauftrag – Bearbeitungsstand
 
+## 0.69.4 (19. Dezember 2026) – ING: Steuer 0 bei vollständig angerechneter Quellensteuer
+
+Plugin `user.ing-wertpapiere`, Dividenden-/Ertragsgutschrift: ING druckt keine Steuerzeile, wenn Sparer-Pauschbetrag und
+Verrechnungstopf ausländischer Quellensteuer die Steuer vollständig decken. Ist „Bemessungsgrundlage für KapSt vor QuSt“
+gleich „Auf Kapitalertrag angerechn. ausl. QuSt“ (> 0) und kein Steuerabzug ausgewiesen, gelten KapSt und Soli als
+belegt 0 (Fundstellen: beide Zeilen); bisher blieben Steuer und Bruttoertrag unbekannt. Teilweise Anrechnung bleibt
+unbekannt (keine erfundene 0, wie 4.43). API/Schema unverändert. Tests `…_0_69_4` (Fall ohne Korrektur rot); Probe an
+drei echten Belegen (nur lesend).
+
 ## 0.69.3 (19. Dezember 2026) – Deka: Bestandszeile vor dem nächsten Unterdepotkopf
 
 Plugin `user.deka-quartalsbericht`: Auf einer Umsatzseite mit Unterdepotköpfen wird der Text vor dem ersten Kopf dem

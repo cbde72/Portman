@@ -798,6 +798,18 @@ class IngPlugin:
             components = components + (TaxComponent("CAPITAL_GAINS_TAX", Decimal("0"), "EUR", (offset_ev,)),
                                        TaxComponent("SOLIDARITY_SURCHARGE", Decimal("0"), "EUR", (offset_ev,)))
             tax_ev = tax_ev or offset_ev
+        elif not deducted and not withholding:
+            # 0.69.4 (Nutzerauftrag 19.12.2026): Bemessungsgrundlage vor QuSt vollständig mit angerechneter ausländischer
+            # Quellensteuer (Verrechnungstopf) gedeckt und kein Steuerabzug ausgewiesen → KapSt und Soli belegt 0
+            # (Fundstellen: beide Rückseitenzeilen). Kirchensteuer bleibt offen (nicht genannt).
+            basis = re.search(r"Bemessungsgrundlage\s+für\s+KapSt\s+vor\s+QuSt\s+(" + AMOUNT + r")\s+EUR", text)
+            credited = re.search(r"Auf\s+Kapitalertrag\s+angerechn\.\s+ausl\.\s+QuSt\s+(" + AMOUNT + r")\s+EUR", text)
+            if basis and credited and number(basis.group(1)) > 0 and number(basis.group(1)) == number(credited.group(1)):
+                credit_evs = (ev("assessment_basis_before_withholding", basis.group(0))[0],
+                              ev("credited_foreign_withholding", credited.group(0))[0])
+                components = components + (TaxComponent("CAPITAL_GAINS_TAX", Decimal("0"), "EUR", credit_evs),
+                                           TaxComponent("SOLIDARITY_SURCHARGE", Decimal("0"), "EUR", credit_evs))
+                tax_ev = tax_ev or credit_evs[0]
         taxes = self._tax_event(
             event_id,
             depot_id,

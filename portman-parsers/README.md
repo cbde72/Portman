@@ -5,6 +5,12 @@ contains immutable DTOs, deterministic plugin selection, evidence tracking and
 bank-independent financial validation. It has no dependency on Portman V09,
 PDF Lab, GUI frameworks or persistence code.
 
+## Version 0.69.4
+
+ING-Dividenden-/Ertragsgutschrift: Deckt die angerechnete ausländische Quellensteuer („Auf Kapitalertrag angerechn. ausl.
+QuSt“) die „Bemessungsgrundlage für KapSt vor QuSt“ vollständig und ist kein Steuerabzug ausgewiesen, sind KapSt und Soli
+belegt 0 (Fundstellen: beide Zeilen); der Bruttoertrag folgt wie bisher aus dem Gesamtbetrag. Kirchensteuer bleibt offen.
+
 ## Version 0.69.3
 
 Deka-Quartalsbericht/Jahresdepotauszug: Text vor dem ersten Unterdepotkopf einer Umsatzseite gehört zum vorigen
