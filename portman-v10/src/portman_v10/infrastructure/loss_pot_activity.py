@@ -176,8 +176,10 @@ def list_loss_pot_activity(store, year: int) -> tuple[LossPotActivity, ...]:
             result.append(LossPotActivity(day, "ADVANCE", (notice["depot_account_id"],) if notice["depot_account_id"] else (),
                                           (notice["instrument_id"],), (notice["document_id"],) if notice["document_id"] else (), basis))
         for row in connection.execute(
+            # 19.12.2026 (Ladezeit /neu/analyse?tab=steuern): Die Belegstellen schreibt nur record_itemized_tax_bases als
+            # Kontobeitrag ohne Buchung; die beiden Bedingungen nutzen den Index statt alle Beiträge je Jahr zu lesen.
             "SELECT c.account_id,c.document_id,c.value_text FROM import_contributions c JOIN imports i USING(import_id) "
-            "WHERE i.status='committed' AND c.field_name LIKE ? "
+            "WHERE c.target_type='account' AND c.event_id IS NULL AND i.status='committed' AND c.field_name LIKE ? "
             "AND substr(json_extract(CASE WHEN json_valid(c.value_text) THEN c.value_text END,'$.date'),1,4)=? "
             "ORDER BY c.created_at,c.contribution_id", (_TAX_INFORMATION + "%", f"{year:04d}"),
         ):

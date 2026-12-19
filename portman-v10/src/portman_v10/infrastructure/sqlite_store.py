@@ -12370,8 +12370,10 @@ class SQLiteStore:
                 # ursprüngliche Anschaffungsdatum, entsteht aber erst am Splittag) und nicht bis dahin durch eine
                 # Kapitalmaßnahme ersetzt (sonst zählten alte und neue Tranche doppelt).
                 "AND COALESCE(p.effective_date,o.effective_date,l.acquired_on)<=? "
+                # 19.12.2026 (Ladezeit /neu/analyse?tab=steuern): „+e.booking_date“ verhindert, dass SQLite je Tranche alle
+                # Buchungen über den Datumsindex durchsucht; so geht die Prüfung über die wenigen Kapitalmaßnahme-Quellen.
                 "AND NOT EXISTS (SELECT 1 FROM corporate_action_lot_sources s JOIN events e ON e.event_id=s.event_id "
-                "WHERE s.lot_id=l.lot_id AND e.booking_date<=?)",
+                "WHERE s.lot_id=l.lot_id AND +e.booking_date<=?)",
                 (depot_id, instrument_id, year_end.isoformat(), year_end.isoformat())):
             if row["basis_date"] is None:
                 undated = True
