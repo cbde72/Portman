@@ -1864,3 +1864,25 @@ Automatische Prüfung: neue Tests in `tests/test_tax_analysis.py` (`IncomeAndSto
 Bisher fiel jedes Wertpapier mit einer Kapitalmaßnahme im Monat aus der Monatsrendite heraus (Teilbestand), auch bei einem reinen Aktiensplit. Ein reiner Split ist jetzt wertneutral: alle Stückbuchungen betreffen dasselbe Wertpapier im selben Depot, es fließt kein Geld. Die Stückänderung zählt im Mengenabgleich mit und ist kein Kapitalfluss; die Perioden-FIFO skaliert die Stücke der Lots im Verhältnis neu/alt, die Basis bleibt. Abspaltung, Umtausch und Barausgleich bleiben wie bisher unbekannt.
 
 Automatische Prüfung: neue Tests in `tests/test_period_returns.py` (Split-Monat vollständig, Abspaltung bleibt ausgeschlossen) und `tests/test_performance_bridge.py` (FIFO mit Split); mit `test_capital_actions` und `test_realized_gains` 56 Tests bestanden, Ruff sauber. Gesamtsuite nicht ausgeführt. Probe auf einer Kopie des Profils V10.1, nur Baader-Depot: Juni 2024 (NVIDIA 1:10) und Juni 2025 (BYD) jetzt vollständig, vorher Teilbestand. Unabhängige Prüfung und Nutzerprüfung stehen aus.
+
+### Steuermitteilungen ohne eigene Ertragsbuchung (19. Dezember 2026)
+
+Befund im comdirect-Abgleich: Einige Steuermitteilungen belegen Kapitalerträge des Jahres, haben aber keine Ertragsbuchung, mit der sie verknüpft werden könnten. Betroffen sind ein fiktiver Verkauf ohne Stundung (z. B. bei einer Fondsumwandlung), dessen Storno und die Thesaurierung inländischer Fonds nach altem Investmentsteuerrecht. Bisher blieben sie als Information liegen; deshalb fehlten ihre Bemessungsgrundlage und Steuern in Zeile 7 und bei KapESt/Soli.
+
+- **Umgesetzt:** Migration 0076 erweitert `instrument_tax_notices.notice_kind` um `FICTIONAL_SALE`, `FICTIONAL_SALE_REVERSAL` und `ACCUMULATION`.
+  - Import und Nachauswertung speichern solche comdirect-Mitteilungen als Steuerinformation am Wertpapier, ohne Buchung. Voraussetzung: Bemessungsgrundlage, genau ein Wertpapier, ein Steuertag und keine Geldbewegung.
+  - Gestundete fiktive Verkäufe der Investmentsteuerreform (31.12.2017, ohne Bemessungsgrundlage) bleiben außen vor.
+  - `get_tax_year_overview` zählt die Mitteilungen in den Jahressummen und liefert sie als `tax_only_notices`. Ein Beleg, der an einer Buchung hängt, zählt dort; inhaltsgleiche Mitteilungen zählen einmal.
+  - Ein Storno zählt nur mit gespeicherter Ursprungsmitteilung. Fehlt sie, ist die Summe unbekannt statt falsch.
+  - Alle Abfragen für Vorabpauschalen (Rückrechnung, Verlusttopfverlauf, ING-Zusatzbeleg) filtern jetzt auf `ADVANCE_TAX`.
+  - Zeile 51/40 „angerechnete Quellensteuer“: Ist die KapESt des Jahres vollständig belegt und 0, ist laut Portman nichts angerechnet; sonst gilt weiter die Summe der anrechenbaren Quellensteuer.
+- **Automatische Prüfung:** `tests/test_tax_only_notices.py` mit 6 Tests: fiktiver Verkauf zählt, Storno ohne Ursprung ist unbekannt, Storno mit Ursprung gleicht aus, Thesaurierung zählt, gestundeter Verkauf wird nicht gespeichert, Dublette zählt einmal, Zeile 51 bei KapESt 0 ist 0. Dazu die betroffenen Steuer-, Import- und Migrationssuiten.
+- **Profilkopie (comdirect):**
+  - 2023 stimmt in allen Zeilen.
+  - 2017 Zeile 51 stimmt; Zeile 7 bleibt mit −1,06 € erklärt abweichend (Verlustvortrag aus 2016, Korrektur ohne Beleg, Rundung).
+  - 2018 ist unbekannt, weil die Ursprungsmitteilung zum Storno im Belegordner fehlt.
+- **Offen:**
+  - Nachauswertung im echten Profil (nach Sicherung).
+  - Anzeige der Mitteilungen in der Steueransicht.
+  - Unabhängige Prüfung (Schema, Steuersummen).
+  - Nutzerprüfung.

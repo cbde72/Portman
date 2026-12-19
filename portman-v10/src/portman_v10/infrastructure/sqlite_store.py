@@ -1625,6 +1625,13 @@ class SQLiteStore:
             automatically_decided = set()
             for candidate_id, item in sorted(preview_items.items()):
                 if item.review_status in {"information", "error", "duplicate_file"}:
+                    tax_only_kind = self._tax_only_notice_kind(item)
+                    if tax_only_kind is not None:
+                        decision_record = latest_decisions.get(candidate_id)
+                        if not decision_record or decision_record[2]["decision"] != "ignore":
+                            automatically_decided.add(candidate_id)
+                            candidates.append((item, "record_tax_only_notice", tax_only_kind))
+                        continue
                     if not self._is_tax_information_candidate(item):
                         continue
                     decision_record = latest_decisions.get(candidate_id)
@@ -1862,6 +1869,9 @@ class SQLiteStore:
                     continue
                 if action == "record_tax_notice":
                     self._record_instrument_tax_notice(connection, item, command.import_id, now)
+                    continue
+                if action == "record_tax_only_notice":
+                    self._record_instrument_tax_notice(connection, item, command.import_id, now, target_id)
                     continue
                 if action == "link_tax_details":
                     target = connection.execute("SELECT kind FROM events WHERE event_id=?", (target_id,)).fetchone()
@@ -2782,6 +2792,12 @@ class SQLiteStore:
                                                    (item.document_id,)).fetchone()):
                     self._record_instrument_tax_notice(connection, item, import_id, now)
                     bump("Vorabpauschalen als Steuerinformation angelegt")
+                tax_only_kind = self._tax_only_notice_kind(item) if tax_detail_kinds is None else None
+                if (tax_only_kind is not None
+                        and not connection.execute("SELECT 1 FROM instrument_tax_notices WHERE document_id=?",
+                                                   (item.document_id,)).fetchone()):
+                    self._record_instrument_tax_notice(connection, item, import_id, now, tax_only_kind)
+                    bump("Steuermitteilungen ohne Ertragsbuchung als Steuerinformation angelegt")
                 details = [component for component in item.components if component.category == "tax_detail"
                            and (tax_detail_kinds is None or component.kind in tax_detail_kinds)]
                 if details:
@@ -3198,6 +3214,8 @@ class SQLiteStore:
         if self._is_advance_tax_notice(item):
             # V10-123: Vorabpauschale ohne Geldbewegung wird Steuerinformation am Instrument (keine Buchung).
             return ("accept", None) if self._advance_tax_notice_ready(item) else ("park", None)
+        if self._tax_only_notice_kind(item) is not None:
+            return "accept", None
         if self._is_tax_information_candidate(item):
             # Steuermitteilung: mit passender Ertragsbuchung ausdrücklich zuordnen, sonst offener Beleg (V10-117).
             targets = self._tax_information_target_ids(connection, item)
@@ -6171,8 +6189,34 @@ class SQLiteStore:
         return self._is_advance_tax_notice(item) and self._advance_tax_notice_ready(item)
 
     @staticmethod
-    def _record_instrument_tax_notice(connection, item, import_id: str, now: str) -> None:
-        """Speichert die Vorabpauschale als Steuerinformation je Instrument/Depot – ohne Buchung (Nutzerentscheidung V10-123)."""
+    def _tax_only_notice_kind(item) -> str | None:
+        """comdirect-Steuerabgleich (19.12.2026): Steuermitteilung ohne eigene Ertragsbuchung, die trotzdem Kapitalerträge des
+        Steuerjahres belegt – fiktiver Verkauf ohne Stundung (z. B. Fondsumwandlung), dessen Storno und die Thesaurierung
+        inländischer Fonds (altes Investmentsteuerrecht). Nur mit Bemessungsgrundlage, genau einem Instrument und genau
+        einem Steuertag; ohne Geldbewegung (eine Steuerbelastung bucht die Bank getrennt). Gestundete fiktive Verkäufe der
+        Investmentsteuerreform (31.12.2017) nennen keine Bemessungsgrundlage und bleiben außen vor."""
+        if item.plugin_id != "user.comdirect-ertraege" or item.review_status != "information":
+            return None
+        if any(movement.movement_type == "cash" for movement in item.movements) or len(set(item.instrument_ids)) != 1:
+            return None
+        details = tuple(component for component in item.components if component.category == "tax_detail")
+        dates = {component.tax_as_of for component in details}
+        if (len(dates) != 1 or None in dates
+                or not any(component.kind == "assessment_basis" and component.amount is not None for component in details)):
+            return None
+        notice_kind = dict(item.references).get("tax_notice_kind")
+        if item.handler_id == "verkauf_investmentfonds_steuer" and notice_kind in {"FICTIONAL_SALE", "FICTIONAL_SALE_REVERSAL"}:
+            return notice_kind
+        if item.handler_id in {"dividende_steuer_inland", "dividende_steuer_ausland"} and any(
+                evidence.field == "tax_accrual_date" and "Thesaurierung" in (evidence.excerpt or "")
+                for evidence in item.source_evidence):
+            return "ACCUMULATION"
+        return None
+
+    @staticmethod
+    def _record_instrument_tax_notice(connection, item, import_id: str, now: str, notice_kind: str = "ADVANCE_TAX") -> None:
+        """Speichert die Vorabpauschale als Steuerinformation je Instrument/Depot – ohne Buchung (Nutzerentscheidung V10-123).
+        Ebenso Steuermitteilungen ohne eigene Ertragsbuchung (``_tax_only_notice_kind``) mit ihrer Art."""
         if connection.execute("SELECT 1 FROM instrument_tax_notices WHERE document_id=? AND candidate_id=? LIMIT 1",
                               (item.document_id, item.candidate_id)).fetchone():
             return  # V10-142: derselbe Beleg (gleicher Inhalt) in einem weiteren Import – Mitteilung schon gespeichert
@@ -6193,7 +6237,7 @@ class SQLiteStore:
         connection.execute(
             "INSERT INTO instrument_tax_notices(notice_id,import_id,candidate_id,document_id,notice_kind,instrument_id,depot_account_id,"
             "tax_year,accrual_date,components_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            (uuid4().hex, import_id, item.candidate_id, item.document_id, "ADVANCE_TAX", instrument_id,
+            (uuid4().hex, import_id, item.candidate_id, item.document_id, notice_kind, instrument_id,
              next(iter(depots)) if len(depots) == 1 else None,
              next(iter(tax_years)) if len(tax_years) == 1 else accrual.year, accrual.isoformat(),
              json.dumps(components, sort_keys=True), now))
@@ -6205,7 +6249,8 @@ class SQLiteStore:
         Mit Steuerbezug zählen nur Buchungen mit einer Position auf dessen Konten/Depots und Vorabpauschalen in dessen
         Depots. Summen laufen über alle Treffer; die Einzelliste ist auf `limit` begrenzt (truncated)."""
         from portman_v10.application.contracts import (
-            AdvanceTaxEntry, TaxComponentValue, TaxMonthTotal, TaxNoticeEntry, TaxYearOverview, TaxYearStateEntry,
+            AdvanceTaxEntry, TaxComponentValue, TaxMonthTotal, TaxNoticeEntry, TaxYearOverview,
+            TaxYearStateEntry,
         )
         from portman_v10.application.tax_analysis import (infer_zero_exemption_for_advance, infer_zero_exemption_if_full_tax,
                                                           taxable_gross_components)
@@ -6271,7 +6316,7 @@ class SQLiteStore:
             advance = []
             for row in connection.execute(
                     "SELECT notice_id,instrument_id,depot_account_id,accrual_date,document_id,components_json FROM instrument_tax_notices "
-                    "WHERE tax_year=?" + advance_clause + " ORDER BY accrual_date,notice_id", advance_params):
+                    "WHERE notice_kind='ADVANCE_TAX' AND tax_year=?" + advance_clause + " ORDER BY accrual_date,notice_id", advance_params):
                 values = []
                 components = advance_components_from_addenda(connection, row["notice_id"], json.loads(row["components_json"]))
                 for item in infer_zero_exemption_for_advance(components):
@@ -6286,6 +6331,13 @@ class SQLiteStore:
                 advance.append(AdvanceTaxEntry(row["notice_id"], row["instrument_id"], row["depot_account_id"],
                                                date.fromisoformat(row["accrual_date"]) if row["accrual_date"] else None,
                                                row["document_id"], tuple(values)))
+            tax_only = self._tax_only_notice_entries(connection, tax_year, account_ids)
+            for entry in tax_only:
+                for value in entry.components:
+                    if value.subtype in _TAX_RATE_KINDS:
+                        continue
+                    add((value.component_type, value.subtype, value.currency),
+                        value.amount.text if entry.counted and value.amount is not None else None, entry.accrual_date.month)
             total_rows = _tax_total_rows(totals)
             month_rows = tuple(TaxMonthTotal(month, _tax_total_rows(bucket)) for month, bucket in sorted(months.items()))
             # Letzter Jahresstand laut Bank je Steuerkonto (übernommene Importe; kumuliert, nie summiert).
@@ -6310,10 +6362,62 @@ class SQLiteStore:
                 tuple((key, ExactValue(value)) for key, value in sorted(json.loads(row["values_json"]).items())))
                 for row in latest_states.values())
             return TaxYearOverview(tax_year, tax_subject_id, tuple(total_rows), tuple(notices), tuple(advance),
-                                   len(events) > limit, revision, bank_states, tuple(checks), checked, month_rows)
+                                   len(events) > limit, revision, bank_states, tuple(checks), checked, month_rows, tax_only)
 
         finally:
             connection.close()
+
+    @staticmethod
+    def _tax_only_notice_entries(connection, tax_year: int, account_ids):
+        """Steuermitteilungen ohne eigene Ertragsbuchung des Steuerjahres (``_tax_only_notice_kind``). Mit Steuerbezug nur in
+        dessen Depots. Ein Beleg, der inzwischen an einer Buchung hängt, zählt dort und nicht hier; inhaltsgleiche Mitteilungen
+        aus mehreren Belegen zählen einmal. Ein Storno zählt nur mit gespeicherter Ursprungsmitteilung (gleiches Instrument,
+        gleicher Steuertag, entgegengesetzte Bemessungsgrundlage); sonst bleibt die Summe unbekannt statt falsch."""
+        from portman_v10.application.contracts import TaxComponentValue, TaxOnlyNoticeEntry
+
+        clause, params = "", [tax_year]
+        if account_ids is not None:
+            clause = " AND n.depot_account_id IN (" + ",".join("?" for _ in account_ids) + ")"
+            params.extend(account_ids)
+        rows = connection.execute(
+            "SELECT n.* FROM instrument_tax_notices n JOIN imports i ON i.import_id=n.import_id AND i.status='committed' "
+            "WHERE n.notice_kind<>'ADVANCE_TAX' AND n.tax_year=?" + clause
+            + " AND NOT EXISTS (SELECT 1 FROM event_documents d WHERE d.document_id=n.document_id)"
+            " ORDER BY n.accrual_date,n.notice_id", params).fetchall()
+        seen, entries = set(), []
+        for row in rows:
+            stored = json.loads(row["components_json"])
+            key = (row["notice_kind"], row["instrument_id"], row["depot_account_id"], row["accrual_date"],
+                   tuple(sorted((item.get("category"), item.get("kind"), item.get("currency"), item.get("amount")) for item in stored)))
+            if key in seen:
+                continue
+            seen.add(key)
+            components = []
+            for item in stored:
+                component_type = "tax" if item.get("category") == "tax" else "other"
+                amount = item.get("amount")
+                components.append(TaxComponentValue(component_type, item.get("kind"), item.get("currency"),
+                                                    ExactValue(amount) if amount is not None else None))
+            entries.append(TaxOnlyNoticeEntry(row["notice_id"], row["notice_kind"], row["instrument_id"], row["depot_account_id"],
+                                              date.fromisoformat(row["accrual_date"]), row["document_id"], tuple(components)))
+
+        def basis(entry):
+            values = [value.amount for value in entry.components
+                      if (value.component_type, value.subtype) == ("other", "assessment_basis") and value.amount is not None]
+            return Decimal(values[0].text) if len(values) == 1 else None
+
+        originals = [entry for entry in entries if entry.notice_kind != "FICTIONAL_SALE_REVERSAL"]
+        result = []
+        for entry in entries:
+            if entry.notice_kind == "FICTIONAL_SALE_REVERSAL":
+                amount = basis(entry)
+                matched = amount is not None and any(
+                    original.instrument_id == entry.instrument_id and original.accrual_date == entry.accrual_date
+                    and basis(original) == -amount for original in originals)
+                if not matched:
+                    entry = replace(entry, counted=False)
+            result.append(entry)
+        return tuple(result)
 
     def _tax_year_events(self, connection, tax_year: int, account_ids):
         """Steuerbelege des Jahres (Valuta, sonst Buchungstag) mit ihren Steuerbestandteilen; gemeinsame Grundlage von
@@ -6449,7 +6553,8 @@ class SQLiteStore:
                 advance_clause = " AND depot_account_id IN (" + ",".join("?" for _ in account_ids) + ")"
                 advance_params.extend(account_ids)
             for row in connection.execute(
-                    "SELECT instrument_id,components_json FROM instrument_tax_notices WHERE tax_year=?" + advance_clause,
+                    "SELECT instrument_id,components_json FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' AND tax_year=?"
+                    + advance_clause,
                     advance_params):
                 group_key = ("instrument", row["instrument_id"])
                 counts.setdefault(group_key, [0, 0])[1] += 1
@@ -8416,7 +8521,8 @@ class SQLiteStore:
                         detail_dates.append(date.fromisoformat(event["tax_day"]))
                         dated_details.append((detail_dates[-1], component.amount.text))
                 advance_rows = connection.execute(
-                    "SELECT accrual_date,components_json FROM instrument_tax_notices WHERE tax_year=? AND depot_account_id IN ("
+                    "SELECT accrual_date,components_json FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' AND tax_year=? "
+                    "AND depot_account_id IN ("
                     + ",".join("?" for _ in account_ids) + ")", (tax_year, *account_ids)).fetchall()
                 from portman_v10.application.tax_analysis import infer_zero_exemption_for_advance
 
@@ -9949,7 +10055,8 @@ class SQLiteStore:
                 "SELECT account_id FROM acquisition_lots WHERE instrument_id=? AND (acquired_on IS NULL OR acquired_on<=?) "
                 "UNION SELECT a.depot_account_id FROM event_instrument_attributions a JOIN events e ON e.event_id=a.event_id "
                 "WHERE a.instrument_id=? AND e.booking_date<=? "
-                "UNION SELECT depot_account_id FROM instrument_tax_notices WHERE instrument_id=? AND accrual_date<=?",
+                "UNION SELECT depot_account_id FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' AND instrument_id=? "
+                "AND accrual_date<=?",
                 (instrument_id, day, instrument_id, day, instrument_id, day))}
             buckets: dict[tuple, dict] = {}
 
@@ -9987,7 +10094,8 @@ class SQLiteStore:
                     if line.amount is not None:
                         bucket["values"].append(RationalAmount.from_decimal(line.amount.text))
             for notice in connection.execute(
-                    "SELECT notice_id,depot_account_id,components_json FROM instrument_tax_notices WHERE instrument_id=? AND accrual_date<=?",
+                    "SELECT notice_id,depot_account_id,components_json FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' "
+                    "AND instrument_id=? AND accrual_date<=?",
                     (instrument_id, day)):
                 for component in json.loads(notice["components_json"]):
                     if component["category"] != "tax_detail" or component["kind"] in _TAX_RATE_KINDS:
@@ -12464,7 +12572,8 @@ class SQLiteStore:
             overviews: dict = {}
             checks = []
             for row in connection.execute(
-                    "SELECT * FROM instrument_tax_notices WHERE tax_year=? ORDER BY accrual_date,notice_id", (tax_year,)).fetchall():
+                    "SELECT * FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' AND tax_year=? ORDER BY accrual_date,notice_id",
+                    (tax_year,)).fetchall():
                 accrual = date.fromisoformat(row["accrual_date"])
                 year = accrual.year - 1
                 details = {item.get("kind"): item for item in json.loads(row["components_json"]) if item.get("category") == "tax_detail"}
@@ -12532,8 +12641,8 @@ class SQLiteStore:
             kinds = ("partial_exemption_rate", "advance_before_partial_exemption", "assessment_basis")
             evidence = []
             for row in connection.execute(
-                    "SELECT document_id,accrual_date,components_json FROM instrument_tax_notices WHERE instrument_id=? "
-                    "AND accrual_date<=? ORDER BY accrual_date,notice_id", (instrument_id, as_of.isoformat())):
+                    "SELECT document_id,accrual_date,components_json FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' "
+                    "AND instrument_id=? AND accrual_date<=? ORDER BY accrual_date,notice_id", (instrument_id, as_of.isoformat())):
                 components = tuple((item.get("kind"), item.get("amount")) for item in json.loads(row["components_json"])
                                    if item.get("category") == "tax_detail" and item.get("kind") in kinds)
                 found = evidence_from_components(row["document_id"], date.fromisoformat(row["accrual_date"]), components)

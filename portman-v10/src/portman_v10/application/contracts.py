@@ -2599,6 +2599,21 @@ class TaxNoticeEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class TaxOnlyNoticeEntry:
+    """Steuermitteilung ohne eigene Ertragsbuchung; ``counted`` falsch bei einem Storno ohne gespeicherte Ursprungsmitteilung
+    (dann ist die Jahressumme unbekannt)."""
+
+    notice_id: str
+    notice_kind: str
+    instrument_id: str
+    depot_account_id: str | None
+    accrual_date: date
+    document_id: str | None
+    components: tuple[TaxComponentValue, ...]
+    counted: bool = True
+
+
+@dataclass(frozen=True, slots=True)
 class AdvanceTaxEntry:
     notice_id: str
     instrument_id: str
@@ -2846,6 +2861,9 @@ class TaxYearOverview:
     checks: tuple[TaxCheck, ...] = ()
     checked_states: int = 0
     months: tuple[TaxMonthTotal, ...] = ()
+    # comdirect-Steuerabgleich (19.12.2026): Steuermitteilungen ohne eigene Ertragsbuchung (fiktiver Verkauf, dessen Storno,
+    # Thesaurierung); ihre Werte zählen in ``totals`` unter „tax“/„other“ wie die einer Buchung.
+    tax_only_notices: tuple[TaxOnlyNoticeEntry, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

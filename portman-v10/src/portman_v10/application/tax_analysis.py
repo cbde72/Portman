@@ -312,6 +312,13 @@ def bank_sums(overview: TaxYearOverview, statements, refunds=None, stock_instrum
             sum_keys = BANK_SUM_KEYS.get(value.key) or INCOME_SUM_KEYS.get(value.key)
             if comparable and id(record) not in partial and record.currency == "EUR" and sum_keys and not unsplit:
                 total = combine(overview.totals, sum_keys)
+                if value.key == "credited_foreign_tax":
+                    # comdirect-Steuerabgleich (19.12.2026): Die Bank rechnet anrechenbare Quellensteuer nur auf einbehaltene
+                    # Kapitalertragsteuer an. Ist im Jahr belegt keine KapESt angefallen, ist nichts angerechnet worden
+                    # (die Belegsumme „anrechenbar“ bleibt im Topf „noch nicht angerechnet“).
+                    withheld = combine(overview.totals, BANK_SUM_KEYS["capital_gains_tax"])
+                    if withheld.status == "complete" and withheld.amount == ZERO:
+                        total = TaxAmount(ZERO, "complete", total.count or 1)
                 # P5: Ohne Steuerbuchung ist die Portman-Summe beim Depot 0; bei Bescheinigungen je Kunde (Geldkonten, z. B.
                 # Renault) unbekannt, weil der Steuerabzug dort als eigene Kontobuchung ohne Steuerkomponente stehen kann.
                 portman = (total.amount if total.status == "complete"
