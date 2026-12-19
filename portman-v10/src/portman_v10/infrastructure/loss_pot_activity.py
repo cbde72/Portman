@@ -92,32 +92,43 @@ def record_itemized_tax_bases(connection, import_id, items, now):
                 )
                 changed += 1
                 continue
+            # Parser 0.70.0: ältere FNZ-Buchungen tragen die Referenz ohne führende Null („400…/TTMMJJJJ“).
             matches = connection.execute(
                 "SELECT DISTINCT e.event_id FROM events e JOIN positions p USING(event_id) "
-                "JOIN instrument_identifiers i ON i.instrument_id=p.instrument_id WHERE e.kind=? AND e.bank_reference=? "
+                "JOIN instrument_identifiers i ON i.instrument_id=p.instrument_id WHERE e.kind=? AND ltrim(e.bank_reference,'0')=ltrim(?,'0') "
                 "AND p.account_id=? AND lower(i.identifier_type)='isin' AND i.value=? AND substr(e.booking_date,1,4)=?",
                 (kind, row["reference"], depot, row["isin"], row["date"][:4]),
             ).fetchall()
             if len(matches) != 1:
                 continue
             event_id = matches[0][0]
-            if connection.execute(
+            additions = []
+            if not connection.execute(
                 "SELECT 1 FROM event_components WHERE event_id=? AND component_type='other' "
                 "AND component_subtype='assessment_basis' AND amount_decimal IS NOT NULL", (event_id,)
             ).fetchone():
-                continue
-            component_id = uuid4().hex
-            connection.execute(
-                "INSERT INTO event_components(component_id,event_id,component_type,amount_decimal,currency,component_subtype,"
-                "source_evidence_ids_json) VALUES(?,?,'other',?,'EUR','assessment_basis',?)", (component_id, event_id, amount, evidence),
-            )
-            connection.execute(
-                "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,"
-                "field_name,action,value_text,created_at,source_evidence_ids_json) VALUES(?,?,?,?,'import','event',?,'create',?,?,?)",
-                (uuid4().hex, import_id, event_id, item.document_id, f"component:{component_id}", f"{amount}|EUR", now, evidence),
-            )
-            events.add(event_id)
-            changed += 1
+                additions.append(("other", "assessment_basis", amount, evidence))
+            # Parser 0.70.0 (Nutzerauftrag 19.12.2026): Die Zeile belegt, dass Verlusttopf und Sparerpauschbetrag den Ertrag
+            # vollständig decken → KapSt und Soli belegt 0, nur wenn der Vorgang noch keine Steuerbestandteile hat.
+            if row.get("zero_tax_evidence_ids") and not connection.execute(
+                "SELECT 1 FROM event_components WHERE event_id=? AND component_type='tax'", (event_id,)
+            ).fetchone():
+                zero_evidence = json.dumps(row["zero_tax_evidence_ids"])
+                additions += [("tax", "CAPITAL_GAINS_TAX", "0", zero_evidence), ("tax", "SOLIDARITY_SURCHARGE", "0", zero_evidence)]
+            for component_type, subtype, value, source in additions:
+                component_id = uuid4().hex
+                connection.execute(
+                    "INSERT INTO event_components(component_id,event_id,component_type,amount_decimal,currency,component_subtype,"
+                    "source_evidence_ids_json) VALUES(?,?,?,?,'EUR',?,?)", (component_id, event_id, component_type, value, subtype, source),
+                )
+                connection.execute(
+                    "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,"
+                    "field_name,action,value_text,created_at,source_evidence_ids_json) VALUES(?,?,?,?,'import','event',?,'create',?,?,?)",
+                    (uuid4().hex, import_id, event_id, item.document_id, f"component:{component_id}", f"{value}|EUR", now, source),
+                )
+            if additions:
+                events.add(event_id)
+                changed += 1
     return changed, events
 
 

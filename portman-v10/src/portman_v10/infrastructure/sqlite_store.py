@@ -10020,11 +10020,14 @@ class SQLiteStore:
             year_of = {event_id: int(row["booking_date"][:4]) if by_year else None for event_id, row in event_rows_by_id.items()}
             # V10-140 (Nutzerentscheidung 12.12.2026): Deka-Ausschüttung mit Wiederanlage hat keine Geldposition; Ertrag
             # netto = gedruckter Ausschüttungsbetrag, der wiederangelegt wurde (brutto bleibt unbekannt).
+            # Parser 0.70.0 (Nutzerauftrag 19.12.2026): ebenso FNZ – „Zahlungsbetrag“ der Ausschüttung, der wiederangelegt
+            # wird (Umsatzabrechnung bzw. Depotauszug, keine Geldposition).
             deka_net = {row["event_id"]: (row["amount_decimal"], row["currency"]) for row in connection.execute(
                 f"SELECT c.event_id,c.amount_decimal,c.currency FROM event_components c WHERE c.event_id IN ({marks}) "
                 "AND c.component_type='trade_value' AND c.component_subtype='settlement_amount' AND c.amount_decimal IS NOT NULL "
                 "AND EXISTS (SELECT 1 FROM event_documents d JOIN import_job_documents j ON j.document_id=d.document_id "
-                "WHERE d.event_id=c.event_id AND j.plugin_id='user.deka-quartalsbericht' AND j.handler_id IN ('quartalsbericht','ertragsabrechnung'))",
+                "WHERE d.event_id=c.event_id AND ((j.plugin_id='user.deka-quartalsbericht' AND j.handler_id IN ('quartalsbericht','ertragsabrechnung')) "
+                "OR (j.plugin_id='fnz.finvesto' AND j.handler_id IN ('umsatzabrechnung','depotauszug'))))",
                 event_ids)}
 
             # Werte werden als kanonische Dezimalstrings summiert; unbekannte Einzelwerte

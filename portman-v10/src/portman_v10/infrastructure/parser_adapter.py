@@ -79,6 +79,9 @@ V10_INFORMATION_HANDLERS = frozenset({("user.comdirect-ertraege", "kosteninforma
                                       ("baader.pdf", "ertraegnisaufstellung"),
                                       # FNZ F3: Jahressteuerbescheinigung – Jahressummen laut Bank, nur Abgleich.
                                       ("fnz.finvesto", "steuerbescheinigung"),
+                                      # Parser 0.70.0: FNZ-Erträgnisaufstellung – Freistellungsstand und Einzelzeilen je
+                                      # Vorgang (Zuordnung über die Referenz), keine Buchung.
+                                      ("fnz.finvesto", "ertraegnisaufstellung"),
                                       # Deka D2: eigenständige Jahressteuerbescheinigung – ebenso nur Abgleich.
                                       ("user.deka-quartalsbericht", "steuerbescheinigung"),
                                       # Baader-Jahressteuerbescheinigung – ebenso nur Abgleich.
@@ -209,7 +212,8 @@ V10_ADDITIONAL_HANDLERS = frozenset({
     ("fnz.finvesto", handler_id) for handler_id in ("umsatzabrechnung", "depotauszug", "kontoauszug")
 }) | frozenset({("user.pbb-direkt", handler_id) for handler_id in (
     "kontoauszug", "rechnungsabschluss", "steuerreport", "steuerbescheinigung", "steueroptimierung", "archiv",
-)}) | frozenset({("fnz.finvesto", "vorabpauschale"), ("fnz.finvesto", "steuerbescheinigung")}) | frozenset({
+)}) | frozenset({("fnz.finvesto", "vorabpauschale"), ("fnz.finvesto", "steuerbescheinigung"),
+                                    ("fnz.finvesto", "ertraegnisaufstellung")}) | frozenset({
     ("renault.kontoauszug", handler_id) for handler_id in ("kontoauszug", "zinsmitteilung", "steuerbescheinigung")
 }) | frozenset({("user.bank-of-scotland-kontoauszug", handler_id) for handler_id in (
     "steuerbescheinigung_information", "kontoauszug", "zinsinformation", "bereitstellungsmitteilung",
@@ -1411,7 +1415,7 @@ class PortmanParserAdapter:
 
             rows = json.loads(raw)
             references.append((ITEMIZED_TAX_BASES, json.dumps({"depot": depot_account_id, "rows": rows})))
-            evidence_ids = tuple(dict.fromkeys((*evidence_ids, *(key for row in rows for key in row["evidence_ids"]))))
+            evidence_ids = tuple(dict.fromkeys((*evidence_ids, *(key for row in rows for key in (*row["evidence_ids"], *row.get("zero_tax_evidence_ids", ()))))))
         labels = {"LOSS_OFFSET": "Verlustverrechnung", "TAX_ADJUSTMENT": "Steuerausgleichsrechnung",
                   "TAX_NOTICE_STATE": "Jahresstand laut Steuermitteilung"}
         return PreviewItem(

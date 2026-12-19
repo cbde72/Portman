@@ -101,6 +101,56 @@ class ReparseSupplementTests(unittest.TestCase):
             self.assertIsNone(connection.execute("SELECT 1 FROM event_components WHERE event_id='ing-div'").fetchone())
             self.assertEqual(connection.execute("SELECT amount_decimal FROM positions WHERE event_id='ing-div'").fetchone()[0], "6.17")
 
+    def test_fnz_itemized_row_with_full_exemption_sets_zero_tax_only_once_0_70_0(self):
+        """Parser 0.70.0: FNZ-Einzelzeile mit vollständiger Deckung → KapSt/Soli 0 am Vorgang (Referenz ohne führende Null),
+        nicht bei vorhandenen Steuern; Rücknahme entfernt die Bestandteile wieder."""
+        from portman_v10.application.contracts import InstrumentInput
+        from portman_v10.infrastructure.loss_pot_activity import ITEMIZED_TAX_BASES
+        depot = self.store.save_account(AccountInput("Depot", "position", "depot", "FNZ"), None)
+        fund = self.store.save_instrument(InstrumentInput("Beispiel-Fonds", "fund", isin="IE0000000001"), None)
+        day = date(2022, 3, 29)
+        for event_id, reference in (("fnz-div", "400000001/25032022"), ("fnz-div-taxed", "400000002/25032022")):
+            self.store.save_event(PersistedEventInput(EventInput(event_id, "DIVIDEND", day), (
+                PositionInput(event_id + "-pos", depot.account_id, day, instrument_id=fund.instrument_id, quantity=ExactValue("0.01")),)))
+            with self.store.transaction() as connection:
+                connection.execute("UPDATE events SET bank_reference=? WHERE event_id=?", (reference, event_id))
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO event_components(component_id,event_id,component_type,amount_decimal,currency,component_subtype) "
+                               "VALUES('given','fnz-div-taxed','tax','0.05','EUR','CAPITAL_GAINS_TAX')")
+            connection.execute("INSERT INTO imports(import_id,started_at,status,preview_revision) "
+                               "VALUES('fnz-imp','2023-04-16T00:00:00+00:00','committed',1)")
+
+        def row(reference, **extra):
+            return {"kind": "DIVIDEND", "reference": reference, "date": "2022-03-25", "isin": "IE0000000001",
+                    "amount": "0.22", "evidence_ids": ["ev-basis"], **extra}
+
+        payload = json.dumps({"depot": depot.account_id, "rows": [
+            row("0400000001/25032022", zero_tax_evidence_ids=["ev-exempt"]),
+            row("0400000002/25032022", zero_tax_evidence_ids=["ev-exempt-2"])]})
+        item = PreviewItem("ea", "LOSS_OFFSET", "unclassified", (), (), (), (), None,
+                           references=((ITEMIZED_TAX_BASES, payload),), document_id="doc")
+        counts = self.store.enrich_document_from_reparse("fnz-imp", "doc", (item,))
+        self.assertEqual(counts["Steuerbasen aus Einzelaufstellung ergänzt"], 2)
+        self.assertFalse(self.store.enrich_document_from_reparse("fnz-imp", "doc", (item,)))
+
+        def taxes(event_id):
+            return sorted(self._query("SELECT component_subtype,amount_decimal,source_evidence_ids_json FROM event_components "
+                                      "WHERE event_id=? AND component_type='tax'", event_id))
+
+        self.assertEqual(taxes("fnz-div"), [("CAPITAL_GAINS_TAX", "0", '["ev-exempt"]'), ("SOLIDARITY_SURCHARGE", "0", '["ev-exempt"]')])
+        self.assertEqual(taxes("fnz-div-taxed"), [("CAPITAL_GAINS_TAX", "0.05", "[]")])
+        plan = self.store.preview_rollback(RollbackSelection(("fnz-imp",)))
+        self.store.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "fnz-test-rollback"))
+        self.assertEqual(taxes("fnz-div"), [])
+        self.assertEqual(taxes("fnz-div-taxed"), [("CAPITAL_GAINS_TAX", "0.05", "[]")])
+
+    def _query(self, sql, *args):
+        connection = self.store.connect()
+        try:
+            return [tuple(row) for row in connection.execute(sql, args)]
+        finally:
+            connection.close()
+
     def test_reparse_fills_only_missing_sale_date_and_stock_pot(self):
         day = date(2022, 8, 4)
         self.store.save_event(PersistedEventInput(EventInput("sale", "SELL", day), ()))
