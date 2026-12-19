@@ -366,11 +366,23 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
   --slot-5: #e24d8b; --slot-6: #0aac23; --slot-7: #9887ef; --slot-8: #eb6263; --slot-other: #4a5363; }
 /* Rahmen ohne Seitenscrollen (body overflow: hidden): die Analyseseite scrollt in sich, Filterleiste bleibt oben. */
 .analysis-view { flex: 1; min-height: 0; overflow-y: auto; }
+.reconciliation-view { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: scroll; overflow-x: hidden; scrollbar-gutter: stable; }
+.reconciliation-view .table-wrap { max-width: 100%; min-width: 0; overflow-x: auto; }
+.reconciliation-table { width: 100%; min-width: 1080px; border-collapse: collapse; background: var(--surface); font-size: 12px; font-variant-numeric: tabular-nums; }
+.reconciliation-table th, .reconciliation-table td { padding: 9px 10px; border: 1px solid var(--border); text-align: center; vertical-align: middle; }
+.reconciliation-table thead th { position: sticky; top: 0; z-index: 3; background: var(--surface-2); color: var(--text-2); font-weight: 650; white-space: nowrap; }
+.reconciliation-table th.amount, .reconciliation-table td.amount { text-align: center; white-space: nowrap; }
+.reconciliation-table .sort-header { all: unset; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.reconciliation-table .sort-header:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.reconciliation-table .sort-header::after { content: "↕"; opacity: .4; font-size: 11px; }
+.reconciliation-table th[aria-sort="ascending"] .sort-header::after { content: "▲"; opacity: .85; }
+.reconciliation-table th[aria-sort="descending"] .sort-header::after { content: "▼"; opacity: .85; }
+.reconciliation-table tbody tr:hover { background: var(--surface-2); }
+.reconciliation-table details { text-align: center; white-space: normal; }
 .analysis-view > .filterbar { position: sticky; top: 0; z-index: 2; }
 .filterbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
 .filter-search { display: inline-flex; align-items: center; gap: 8px; flex: 1 1 220px; max-width: 320px; color: var(--text-3); }
 .filter-search input { flex: 1; height: 36px; border: 0; background: transparent; color: var(--text); font: inherit; outline: none; }
-.filter-reset { margin-left: auto; }
 .analysis-head { padding: 22px 20px 4px; background: var(--surface); }
 .analysis-head .page-title { font-size: 26px; white-space: normal; }
 .page-sub { margin: 6px 0 0; color: var(--text-2); }
@@ -533,12 +545,14 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 .db-pairs dt { color: var(--text-2); } .db-pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
 .db-pairs dd.tone-positive { color: var(--pos); } .db-pairs dd.tone-negative { color: var(--neg); }
 .db-head sup { color: var(--text-3); }
-.db-profile-totals { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 14px 28px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.db-profile-totals { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 14px; padding: 14px 14px; background: var(--surface-2); border-bottom: 1px solid var(--border); }
 .db-profile-caption, .db-profile-note { margin: 0; color: var(--text-2); font-size: 12px; }
-.db-profile-kpis { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; }
-.db-profile-kpi { display: flex; align-items: baseline; gap: 8px; }
-.db-profile-kpi dt { color: var(--text-2); font-size: 13px; }
-.db-profile-kpi dd { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.db-profile-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 24px; width: 100%; margin: 0; }
+.db-profile-kpi { display: flex; align-items: baseline; justify-content: flex-start; gap: 8px; font-size: 24px; font-weight: 600; letter-spacing: -.02em; }
+#db-profile-wealth { justify-content: flex-end; font-size: 24px; }
+.db-profile-kpi dt { color: var(--text); font-size: inherit; }
+.db-profile-kpi dd { display: flex; justify-content: flex-end; gap: 4px 12px; margin: 0; font-weight: 400; font-variant-numeric: tabular-nums; text-align: right; }
+.db-profile-total { color: var(--accent); font-size: inherit; white-space: nowrap; }
 .db-profile-total sup { margin-left: 4px; color: var(--text-3); font-size: 10px; font-weight: 400; }
 .db-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; padding: 20px 28px; }
 .db-card { padding: 0 16px 12px; }
@@ -557,6 +571,9 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
   .db-head, .db-figures, .db-cards { grid-template-columns: 1fr; }
   .db-donut { justify-self: center; }
 }
+@media (max-width: 680px) {
+  .db-profile-kpis { grid-template-columns: 1fr; }
+}
 
 /* Portfolioanalyse, Reiter Steuern (9. Dezember 2026) */
 .tax-key-paid { background: var(--accent); } .tax-key-refund { background: var(--gain); }
@@ -568,12 +585,17 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 .tax-table .tax-month th { font-weight: 600; }
 .tax-table td sup, .fee-table td sup { color: var(--warn); }
 .tax-notices td { padding-top: 0; }
+.tax-section > summary { cursor: pointer; }
+.tax-section > summary h3 { display: inline; margin: 0; font-size: 16px; font-weight: 600; }
 .tax-fold summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
 .tax-notice-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
 .tax-notice-date { color: var(--text-3); font-variant-numeric: tabular-nums; }
 .tax-notice-values { display: inline-flex; gap: 12px; margin-left: 8px; color: var(--text-2); }
 .tax-reasons { display: block; font-size: 12px; color: var(--text-3); white-space: normal; }
 .tax-checks { list-style: none; margin: 0; padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.tax-banksums-heading { display: flex; flex-direction: column; align-items: center; gap: 3px; margin-bottom: 12px; text-align: center; }
+.tax-banksums-heading strong { font-size: 16px; }
+.tax-banksums-heading span, .tax-banksums-heading a { color: var(--text-2); font-size: 13px; }
 .tax-checks .is-explained { color: var(--text-3); }
 .tax-group-row .fee-name { color: var(--text-2); }
 

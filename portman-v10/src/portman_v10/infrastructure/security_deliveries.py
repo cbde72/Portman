@@ -17,6 +17,26 @@ from portman_v10.domain.values import ExactValue
 KIND_EVENT = {"inbound": "DELIVERY_INBOUND", "outbound": "DELIVERY_OUTBOUND", "transfer": "DEPOT_TRANSFER"}
 EVENT_KIND = {value: key for key, value in KIND_EVENT.items()}
 _ZERO = RationalAmount(0)
+_SQL_EVENT_EXCLUSION_LIMIT = 900
+_ROLLBACK_EXCLUDED_EVENTS = "rollback_excluded_events"
+
+
+def _prepare_rollback_exclusions(connection, events):
+    """Große Rücknahmemengen temporär ablegen, statt SQLite-Parameterlimits zu überschreiten."""
+    connection.execute(f"CREATE TEMP TABLE IF NOT EXISTS {_ROLLBACK_EXCLUDED_EVENTS}(event_id TEXT PRIMARY KEY)")
+    connection.execute(f"DELETE FROM {_ROLLBACK_EXCLUDED_EVENTS}")
+    connection.executemany(f"INSERT OR IGNORE INTO {_ROLLBACK_EXCLUDED_EVENTS}(event_id) VALUES(?)",
+                           ((event_id,) for event_id in events))
+
+
+def _event_exclusion(connection, events, column):
+    if not events:
+        return "", ()
+    if len(events) > _SQL_EVENT_EXCLUSION_LIMIT:
+        # removal_conflicts bereitet die Tabelle einmal für die komplette Rücknahmevorschau vor.
+        return (f" AND NOT EXISTS (SELECT 1 FROM {_ROLLBACK_EXCLUDED_EVENTS} excluded "
+                f"WHERE excluded.event_id={column})"), ()
+    return f" AND {column} NOT IN ({','.join('?' for _ in events)})", tuple(events)
 
 
 def _event_id(delivery_id: str) -> str:
@@ -94,7 +114,7 @@ def _lots_used_after(connection, account_id: str, instrument_id: str, day: str, 
 
     ``exclude_events``: Vorgänge, die in derselben Rücknahme mit entfernt werden."""
     exclude = tuple(exclude_events)
-    marks = ",".join("?" for _ in exclude)
+    exclusion, exclusion_values = _event_exclusion(connection, exclude, "p.event_id")
     return connection.execute(
         "SELECT 1 FROM acquisition_lots l JOIN ("
         "SELECT lot_id,position_id FROM sale_lot_allocations UNION ALL "
@@ -103,8 +123,8 @@ def _lots_used_after(connection, account_id: str, instrument_id: str, day: str, 
         "SELECT lot_id,source_position_id FROM corporate_action_lot_sources) used ON used.lot_id=l.lot_id "
         "JOIN positions p ON p.position_id=used.position_id "
         "WHERE l.account_id=? AND l.instrument_id=? AND p.effective_date>?"
-        + (f" AND p.event_id NOT IN ({marks})" if exclude else "") + " LIMIT 1",
-        (account_id, instrument_id, day, *exclude)).fetchone() is not None
+        + exclusion + " LIMIT 1",
+        (account_id, instrument_id, day, *exclusion_values)).fetchone() is not None
 
 
 def _younger_lots_used_from(connection, account_id: str, instrument_id: str, day: str, acquired_on, lot_id: str) -> bool:
@@ -366,33 +386,49 @@ def delivery_lots_in_use(connection, delivery_id: str, exclude_events=()) -> boo
 
     ``exclude_events``: Vorgänge, die in derselben Rücknahme mit entfernt werden (Prüfbefund B5)."""
     exclude = tuple(exclude_events)
-    clause = f" AND event_id NOT IN ({','.join('?' for _ in exclude)})" if exclude else ""
+    predicates, parameters = [], []
     tables = ("sale_lot_allocations", "lot_quantity_consumptions", "lot_allocations", "corporate_action_lot_sources")
-    used = " OR ".join(f"EXISTS (SELECT 1 FROM {table} WHERE lot_id=l.lot_id{clause})" for table in tables)
+    for index, table in enumerate(tables):
+        alias = f"used_{index}"
+        clause, values = _event_exclusion(connection, exclude, f"{alias}.event_id")
+        predicates.append(f"EXISTS (SELECT 1 FROM {table} {alias} WHERE {alias}.lot_id=l.lot_id{clause})")
+        parameters.extend(values)
+    used = " OR ".join(predicates)
     return connection.execute(
         f"SELECT 1 FROM acquisition_lots l WHERE l.origin_position_id=? AND ({used}) LIMIT 1",
-        (f"{_event_id(delivery_id)}-in", *(exclude * len(tables)))).fetchone() is not None
+        (f"{_event_id(delivery_id)}-in", *parameters)).fetchone() is not None
 
 
-def removal_conflicts(connection, delivery_id: str, exclude_events=()) -> list[str]:
+def removal_conflicts(connection, delivery_id: str, exclude_events=(), *, exclusions_prepared=False) -> list[str]:
     """Sperrgründe einer Rücknahme; dieselben Prüfungen für Rücknahmevorschau und Ausführung (Prüfbefund B7).
 
     Mit ``exclude_events`` (Vorschau einer Importrücknahme) zählen deren Vorgänge nicht; berühren sie Depot und
     Wertpapier des Eingangs, entscheidet die Bestandsprüfung erst die Ausführung nach dem Neuaufbau des Index."""
     event_id = _event_id(delivery_id)
+    exclude = tuple(exclude_events)
+    if len(exclude) > _SQL_EVENT_EXCLUSION_LIMIT and not exclusions_prepared:
+        _prepare_rollback_exclusions(connection, exclude)
     conflicts = []
-    if delivery_lots_in_use(connection, delivery_id, exclude_events):
+    if delivery_lots_in_use(connection, delivery_id, exclude):
         conflicts.append("Die eingelieferte Tranche wird bereits von einem späteren Vorgang verwendet")
-    if lots_used_after_delivery(connection, delivery_id, exclude_events):
+    if lots_used_after_delivery(connection, delivery_id, exclude):
         conflicts.append("Nach diesem Tag wurden aus dem Depot weitere Tranchen verkauft oder ausgeliefert; "
                          "eine Rücknahme würde deren FIFO-Zuordnung verfälschen")
     incoming = connection.execute("SELECT account_id,instrument_id,quantity_decimal,effective_date FROM positions "
                                   "WHERE position_id=?", (f"{event_id}-in",)).fetchone()
-    exclude = tuple(exclude_events)
-    if incoming is not None and exclude and connection.execute(
-            f"SELECT 1 FROM positions WHERE account_id=? AND instrument_id=? AND event_id IN ({','.join('?' for _ in exclude)}) "
-            "LIMIT 1", (incoming["account_id"], incoming["instrument_id"], *exclude)).fetchone():
-        incoming = None
+    if incoming is not None and exclude:
+        if len(exclude) > _SQL_EVENT_EXCLUSION_LIMIT:
+            excluded = connection.execute(
+                f"SELECT 1 FROM {_ROLLBACK_EXCLUDED_EVENTS} excluded JOIN positions p ON p.event_id=excluded.event_id "
+                "WHERE p.account_id=? AND p.instrument_id=? LIMIT 1",
+                (incoming["account_id"], incoming["instrument_id"])).fetchone()
+        else:
+            excluded = connection.execute(
+                f"SELECT 1 FROM positions p WHERE p.account_id=? AND p.instrument_id=? "
+                f"AND p.event_id IN ({','.join('?' for _ in exclude)}) LIMIT 1",
+                (incoming["account_id"], incoming["instrument_id"], *exclude)).fetchone()
+        if excluded:
+            incoming = None
     if incoming is not None:
         quantity = RationalAmount.from_decimal(incoming["quantity_decimal"])
         points = _later_points(connection, incoming["account_id"], incoming["instrument_id"], incoming["effective_date"])

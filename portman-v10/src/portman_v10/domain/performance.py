@@ -167,6 +167,23 @@ class PeriodFifo:
                 self._lots.pop(0)
         self._realized = self._realized + proceeds - basis
 
+    def split(self, delta: RationalAmount | None) -> None:
+        """Reiner Split (gleiches Wertpapier, kein Geld): Stücke aller Lots im Verhältnis neu/alt, Basis unverändert.
+
+        ``delta`` ist die Stückänderung der Kapitalmaßnahme; ohne belegte Lotmengen bleibt die Zuordnung unbekannt."""
+        if delta is None or any(lot[0] is None for lot in self._lots):
+            self._known = False
+            return
+        total = ZERO
+        for lot in self._lots:
+            total = total + lot[0]
+        if not ZERO < total or not ZERO < total + delta:
+            self._known = False
+            return
+        factor = (total + delta) / total
+        for lot in self._lots:
+            lot[0] = lot[0] * factor
+
     def mark_unknown(self) -> None:
         self._known = False
 

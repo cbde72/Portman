@@ -720,6 +720,8 @@ class ImportSummary:
     committed: bool
     # Sekunden vom Start bis zum ersten Abschluss des Einlesens; None = noch laufend oder vor Migration 0047 unbekannt.
     read_seconds: int | None = None
+    bank: str | None = None
+    error_code: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1747,6 +1749,22 @@ class Overview:
 
 
 @dataclass(frozen=True, slots=True)
+class DepotValuation:
+    """Bewertung der Stückzahl am gewählten Stichtag mit dem letzten bekannten Einheitskurs."""
+
+    price: RationalAmount | None = None
+    price_currency: str | None = None
+    price_date: date | None = None
+    source: Literal["report", "trade", "api"] | None = None
+    unit_value: RationalAmount | None = None  # Bewertungskurs in der Bewertungswährung (ggf. umgerechnet)
+    currency: str | None = None
+    market_value: RationalAmount | None = None
+    purchase_value: RationalAmount | None = None
+    gain_loss: RationalAmount | None = None
+    return_ratio: RationalAmount | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class DepotHolding:
     account_id: str
     instrument_id: str
@@ -1835,6 +1853,7 @@ class DepotHolding:
     # Wertentwicklung der Position (10. Dezember 2026: im Kern statt in der Oberfläche): G/V ÷ Kaufwert laut Report,
     # nur bei einer Währung; None = unbekannt. Gefüllt von der Anwendungsschnittstelle (get_depot_holdings).
     report_return_ratio: RationalAmount | None = None
+    valuation: DepotValuation | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1881,6 +1900,9 @@ class CombinedDepotHolding:
     price_date: date | None = None
     price_account_id: str | None = None
     return_ratio: RationalAmount | None = None  # G/V ÷ Kaufwert laut Report über die Teilpositionen, eine Währung
+    fifo_cost_basis: RationalAmount | None = None
+    fifo_cost_currency: str | None = None
+    valuation: DepotValuation | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2185,6 +2207,18 @@ class DepotReportReconciliation:
 
 
 @dataclass(frozen=True, slots=True)
+class DerivedBalancesRebuildReport:
+    """Nachweis eines reinen Neuaufbaus abgeleiteter Bestandsdaten ohne Buchungsrevision."""
+
+    data_revision: int
+    index_points: int
+    changed_index_points: int
+    report_rows: int
+    changed_report_rows: int
+    tax_state_rows: int
+
+
+@dataclass(frozen=True, slots=True)
 class BalanceHistoryPoint:
     account_id: str
     as_of: date
@@ -2435,6 +2469,40 @@ class TaxInstitutionSettingInput:
 
 
 @dataclass(frozen=True, slots=True)
+class LossPotOpening:
+    bank: str
+    scope_id: str
+    pot: Literal["STOCK_LOSSES", "OTHER_LOSSES"]
+    tax_year: int
+    day: date
+    amount: ExactValue
+    document_id: str | None
+    revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class LossPotOpeningInput:
+    bank: str
+    scope_id: str
+    pot: Literal["STOCK_LOSSES", "OTHER_LOSSES"]
+    tax_year: int
+    day: date
+    amount: ExactValue
+    document_id: str
+    expected_revision: int
+    expected_data_revision: int
+
+    def __post_init__(self):
+        _required(self.bank, "bank")
+        _required(self.scope_id, "scope_id")
+        _required(self.document_id, "document_id")
+        if self.pot not in {"STOCK_LOSSES", "OTHER_LOSSES"} or not 1900 <= self.tax_year <= 2100 or self.day.year != self.tax_year:
+            raise ValueError("Verlusttopf oder Anfangsdatum ungültig")
+        if compare_decimal_text(self.amount.text, "0") < 0 or self.expected_revision < 0 or self.expected_data_revision < 0:
+            raise ValueError("Anfangsstand und Revision müssen nichtnegativ sein")
+
+
+@dataclass(frozen=True, slots=True)
 class TaxConsumptionInput:
     tax_subject_id: str
     tax_year: int
@@ -2531,6 +2599,21 @@ class TaxNoticeEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class TaxOnlyNoticeEntry:
+    """Steuermitteilung ohne eigene Ertragsbuchung; ``counted`` falsch bei einem Storno ohne gespeicherte Ursprungsmitteilung
+    (dann ist die Jahressumme unbekannt)."""
+
+    notice_id: str
+    notice_kind: str
+    instrument_id: str
+    depot_account_id: str | None
+    accrual_date: date
+    document_id: str | None
+    components: tuple[TaxComponentValue, ...]
+    counted: bool = True
+
+
+@dataclass(frozen=True, slots=True)
 class AdvanceTaxEntry:
     notice_id: str
     instrument_id: str
@@ -2553,6 +2636,44 @@ class ReparseRun:
     processed: int
     counts: tuple[tuple[str, int], ...]
     message: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReprocessingDocument:
+    """Gespeichertes Original mit stabiler Hash- und letzter Parserherkunft."""
+
+    document_id: str
+    original_name: str
+    sha256: str
+    plugin_id: str | None
+    handler_id: str | None
+    plugin_version: str | None
+    document_type: str | None
+    document_status: str
+    parser_package_version: str | None
+    parser_api_version: str | None
+    parser_schema_version: str | None
+    parser_version: str | None
+    import_id: str
+    import_status: str
+    source_folder: str | None
+    source_available: bool
+    needs_reprocessing: bool
+    current_parser_version: str
+    current_plugin_version: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReprocessingDocumentPage:
+    documents: tuple[ReprocessingDocument, ...]
+    total: int
+
+
+@dataclass(frozen=True, slots=True)
+class ReprocessingDocumentOptions:
+    banks: tuple[str, ...] = ()
+    document_types: tuple[str, ...] = ()
+    parser_versions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -2740,6 +2861,9 @@ class TaxYearOverview:
     checks: tuple[TaxCheck, ...] = ()
     checked_states: int = 0
     months: tuple[TaxMonthTotal, ...] = ()
+    # comdirect-Steuerabgleich (19.12.2026): Steuermitteilungen ohne eigene Ertragsbuchung (fiktiver Verkauf, dessen Storno,
+    # Thesaurierung, Steuerkorrektur Vorjahr); ihre Werte zählen in ``totals`` unter „tax“/„other“ wie die einer Buchung.
+    tax_only_notices: tuple[TaxOnlyNoticeEntry, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -3626,6 +3750,9 @@ class ApplicationService(OnlineBankingService, Protocol):
     def get_job_for_import(self, import_id: str) -> ImportJob: ...
     def get_commit_report(self, import_id: str) -> CommitReport | None: ...
     def list_imports(self, cursor: str | None = None, limit: int = 100) -> ImportPage: ...
+    def search_imports(self, *, cursor: str | None = None, limit: int = 50, status: str | None = None,
+                       query: str | None = None, bank: str | None = None, date_from: str | None = None,
+                       date_to: str | None = None) -> ImportPage: ...
     def list_import_folders(self) -> ImportFolderPage: ...
     def list_import_folder_files(self, folder: str | None, cursor: str | None = None, limit: int = 50) -> ImportFolderFilePage: ...
     def list_import_folder_first_files(self, limit: int = 50) -> tuple[ImportFolderFilePage, ...]: ...
@@ -3726,6 +3853,7 @@ class ApplicationService(OnlineBankingService, Protocol):
                            include_history: bool = True, include_closed: bool = True,
                            include_combined: bool = False, include_costs: bool = True,
                            include_evidence: bool = True) -> DepotHoldings: ...
+    def rebuild_derived_balances(self, expected_data_revision: int) -> DerivedBalancesRebuildReport: ...
     def get_wealth_by_institution(self, as_of: date) -> "WealthByInstitution": ...
     def list_unknown_quantity_purchases(self, depot_account_id: str | None = None) -> UnknownQuantityPurchases: ...
     def resolve_unknown_quantities(self, command: ResolveUnknownQuantities) -> UnknownQuantityResolution: ...
@@ -3762,6 +3890,8 @@ class ApplicationService(OnlineBankingService, Protocol):
     def list_tax_subjects(self, cursor: str | None = None, limit: int = 100) -> TaxSubjectPage: ...
     def get_tax_institution_setting(self, institution: str) -> TaxInstitutionSetting: ...
     def save_tax_institution_setting(self, value: TaxInstitutionSettingInput) -> TaxInstitutionSetting: ...
+    def list_loss_pot_openings(self, through_year: int) -> tuple[LossPotOpening, ...]: ...
+    def save_loss_pot_opening(self, value: LossPotOpeningInput) -> LossPotOpening: ...
     def save_tax_consumption(self, value: TaxConsumptionInput) -> None: ...
     def get_tax_summary(self, tax_subject_id: str, tax_year: int, as_of: date | None = None) -> TaxSummary: ...
     def get_tax_year_overview(self, tax_year: int, tax_subject_id: str | None = None, limit: int = 500) -> TaxYearOverview: ...
@@ -3780,6 +3910,11 @@ class ApplicationService(OnlineBankingService, Protocol):
     def list_cost_reports(self, depot_account_id: str | None = None,
                           instrument_id: str | None = None) -> tuple[CostReportRecord, ...]: ...
     def start_reparse(self) -> ReparseRun: ...
+    def list_reprocessing_documents(self, *, query: str = "", bank: str = "", document_type: str = "",
+                                    parser_version: str = "", document_status: str = "all", page: int = 1,
+                                    page_size: int = 100) -> ReprocessingDocumentPage: ...
+    def reprocessing_document_options(self) -> ReprocessingDocumentOptions: ...
+    def start_reprocessing_import(self, document_ids: tuple[str, ...]) -> tuple[ImportJob | None, tuple[str, ...]]: ...
     def list_unsupported_documents(self) -> tuple[Document, ...]: ...
     def count_unsupported_documents(self) -> int: ...
     def get_latest_reparse(self) -> ReparseRun | None: ...

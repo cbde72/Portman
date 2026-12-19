@@ -11,6 +11,7 @@ DATE = r"\d{2}\.\d{2}\.\d{4}"
 MONTHS = r"Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember"
 LETTER_DATE = r"(?m)^[ \t]*(?P<date>"+DATE+r"|\d{1,2}\.\s*(?:"+MONTHS+r")\s*\d{4})[ \t]*$"
 BAADER_DATE = r"(?:Karlsruhe|Unterschleißheim),?\s*(?P<date>"+DATE+r")"
+BAADER_EX_ANTE_TITLE = r"Ex[- \t]+ante[ \t]+Kosteninformation"
 # Pro Belegklasse: eigener Titel und ausdrücklich benannte Datumsrolle.
 RULES = {
     "fnz.finvesto": (
@@ -41,6 +42,8 @@ RULES = {
          r"Tag\s+der\s+Hauptversammlung:\s*(?P<date>"+DATE+r")"),
     ),
     "baader.pdf": (
+        ("ex_ante_kosteninformation", r"(?m)^[ \t]*" + BAADER_EX_ANTE_TITLE + r"(?=[ \t]*(?:\d{2}\.|$))", "document_date",
+         r"(?m)^[ \t]*" + BAADER_EX_ANTE_TITLE + r"\s*(?P<date>" + DATE + r")(?:[ \t]*\|[ \t]*\d{2}:\d{2})?[ \t]*$"),
         ("zinsinformation",r"Zins.nderungsmitteilung","document_date",BAADER_DATE),
         ("hauptversammlung",r"die\s+Gesellschaft\s+hat\s+eine\s+Hauptversammlung\s+einberufen","event_date",r"Datum/Uhrzeit\s+der\s+HV:\s*(?P<date>"+DATE+r")"),
         ("agb_information",r".nderung\s+der\s+Sonderkonditionen\s+zum\s+Preis-\s*und\s+Leistungsverzeichnis","document_date",BAADER_DATE),

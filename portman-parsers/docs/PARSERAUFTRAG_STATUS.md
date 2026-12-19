@@ -1,5 +1,31 @@
 # Parserauftrag – Bearbeitungsstand
 
+## 0.69.2 (19. Dezember 2026) – ING-Kontoauszug: Zinssteuern als Steuerbestandteil
+
+Handler Girokontoauszug (auch Extra-Konto): Abbuchungen „Kapitalertragsteuer“, „Solidaritätszuschlag“,
+„Kirchensteuer“ (auch „… 2. Kontoinhaber“, je Inhaber eine Zeile) erhalten ein `TaxEvent` `TAX_CHARGE` mit dem
+Betrag als `CAPITAL_GAINS_TAX`/`SOLIDARITY_SURCHARGE`/`CHURCH_TAX` und `actually_withheld_tax`. Zeilen
+„… Nachtr. Verlustverrechnung“ bleiben ohne Steuerbestandteil (Aufteilung nur im Verlustverrechnungsbeleg). API/Schema
+unverändert. Tests in `test_ing_giro.py` (Extra-Konto-Jahresauszug, `…_0_69_2`); Probe an drei echten
+Extra-Konto-Jahresauszügen (nur lesend).
+
+## 0.69.1 (19. Dezember 2026) – comdirect-Steuerkorrektur: ermittelte Differenz
+
+Handler `steuerkorrektur`: Die „Ermittelte Differenz Steuerbemessungsgrundlage“ ist die Änderung der
+Bemessungsgrundlage, die comdirect in die Verrechnungstöpfe des laufenden Jahres bucht. Sie wird jetzt als
+`assessment_basis` geliefert (bisher die nachfolgende Steuerbemessungsgrundlage 0,00); `accrual_date` und Steuerjahr
+folgen dem Belegdatum, `taxable_amount` bleibt unbekannt. API/Schema unverändert. Test
+`test_prior_year_tax_correction_delivers_difference_as_assessment_basis_0_69_1`; Probe an zwei echten Belegen
+(−0,85 und −1,38, nur lesend). Bekannt: drei Fehlschläge in `test_comdirect_tax_certificate.py` bestehen schon vor
+dieser Änderung.
+
+## 0.69.0 (16. Dezember 2026) – comdirect DIV.CASH: Emittentensteuern getrennt
+
+P8: Dividendengutschriften und Stornos lesen KapESt und Solidaritätszuschlag, wenn der Beleg sie ausdrücklich als
+„bereits durch den Emittenten einbehalten“ kennzeichnet, als eigene `ISSUER_WITHHELD_*`-Komponenten. Diese Werte werden
+nicht als comdirect-KapESt/Soli ausgegeben. Die Bruttoeinnahme wird aus belegtem Brutto oder aus Nettogutschrift plus
+Emittentensteuern abgeleitet; bei Stornos mit umgekehrtem Vorzeichen. API/Schema bleiben unverändert.
+
 ## 0.68.0 (14. Dezember 2026) – Miles & More Kreditkarten-Umsatzabrechnung
 
 Neues Plugin `miles-and-more.kreditkarte` (Gruppe „Miles & More“, Plugin 1.0, Handler `umsatzabrechnung`, IMPLEMENTED;

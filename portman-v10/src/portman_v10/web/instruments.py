@@ -6,6 +6,7 @@ from portman_v10.application.contracts import ApplicationError, ErrorCode, Instr
 # Gespeicherter asset_type-Wert → Anzeige. Andere vorhandene Werte (z. B. "security" aus dem Import) bleiben lesbar.
 INSTRUMENT_TYPE_LABELS = {
     "ETF": "ETF",
+    "fund": "Fonds",
     "stock": "Aktie",
     "certificate": "Zertifikat",
     "etc": "ETC",

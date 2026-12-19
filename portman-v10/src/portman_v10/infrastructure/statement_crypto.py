@@ -1,4 +1,7 @@
-"""Parserauftrag 4.71: Krypto-Kauf laut Baader-Perioden-Kontoauszug mit gedruckter Stückzahl buchen.
+"""Belegte Kaufstückzahlen aus dem Baader-Perioden-Kontoauszug buchen.
+
+Bei Wertpapierkäufen muss die Buchung genau einem Instrument und Depot zugeordnet sein.
+Die Kostenbasis bleibt bis zur Abrechnung offen.
 
 Der Parser liefert zur Auszugszeile „Krypto Kauf …“ Stück und Namen nur, wenn Stück × Kurs zur Belastung passt (±0,01)
 und Kurs- und Kontowährung gleich sind. Der Adapter legt beides als Referenz ``statement_crypto_quantity`` /
@@ -22,6 +25,7 @@ from portman_v10.domain.values import canonical_decimal
 
 QUANTITY_REFERENCE = "statement_crypto_quantity"
 NAME_REFERENCE = "statement_crypto_name"
+SECURITY_QUANTITY_REFERENCE = "statement_security_quantity"
 
 
 def _cash_movement(item):
@@ -34,7 +38,7 @@ def _cash_movement(item):
     return movement
 
 
-def _event_of(connection, import_id, item, movement):
+def _event_of(connection, import_id, item, movement, bank_reference=None):
     """Ereignis der Geldposition, die dieser Import für die Auszugszeile angelegt oder verknüpft hat."""
     amount = canonical_decimal(movement.amount.text)
     matches = set()
@@ -51,11 +55,37 @@ def _event_of(connection, import_id, item, movement):
                 and signature.get("effective_date") == movement.date.isoformat()
                 and canonical_decimal(signature["amount"]) == amount):
             matches.add(row["event_id"])
+    if bank_reference:
+        matches = {event_id for event_id in matches if connection.execute(
+            "SELECT 1 FROM events WHERE event_id=? AND bank_reference=? AND reference_context=?",
+            (event_id, bank_reference, movement.account_id)).fetchone() is not None}
+    if len(matches) > 1 and item.purpose:
+        # Am selben Tag können mehrere gleich hohe Lastschriften aus dem Auszug stammen.
+        # Der übereinstimmende Buchungstext muss genau eine davon identifizieren.
+        purpose = " ".join(item.purpose.split())
+        matches = {event_id for event_id in matches if purpose == " ".join((connection.execute(
+            "SELECT purpose FROM events WHERE event_id=?", (event_id,)).fetchone()[0] or "").split())}
     return next(iter(matches)) if len(matches) == 1 else None
 
 
-def book_statement_crypto_purchases(connection, import_id: str, items, now: str) -> tuple[dict[str, int], set]:
-    """Bucht die Stückzahl belegter Krypto-Käufe; Rückgabe: Zählung und berührte Bestandsreihen (Bestandsindex)."""
+def _record_quantity_source(connection, import_id, item, event_id, position, action, now):
+    field_name = f"position:{position['position_id']}"
+    if connection.execute(
+            "SELECT 1 FROM import_contributions WHERE import_id=? AND document_id=? AND event_id=? AND field_name=?",
+            (import_id, item.document_id, event_id, field_name)).fetchone() is not None:
+        return
+    signature = json.dumps({"account_id": position["account_id"], "currency": None, "amount": None,
+                            "instrument_id": position["instrument_id"], "quantity": position["quantity_decimal"],
+                            "effective_date": position["effective_date"]}, sort_keys=True)
+    connection.execute(
+        "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,"
+        "field_name,action,value_text,created_at,source_evidence_ids_json) VALUES(?,?,?,?,'import','event',?,?,?,?,?)",
+        (uuid4().hex, import_id, event_id, item.document_id, field_name, action, signature, now,
+         json.dumps(item.purpose_evidence_ids)))
+
+
+def book_statement_purchases(connection, import_id: str, items, now: str, *, securities=False) -> tuple[dict[str, int], set]:
+    """Bucht belegte Kaufstückzahlen und liefert die berührten Bestandsreihen."""
     counts: dict[str, int] = {}
     touched: set = set()
 
@@ -64,20 +94,32 @@ def book_statement_crypto_purchases(connection, import_id: str, items, now: str)
 
     for item in items:
         references = dict(item.references)
-        printed, name = references.get(QUANTITY_REFERENCE), references.get(NAME_REFERENCE)
-        if not printed or not name:
+        printed = references.get(SECURITY_QUANTITY_REFERENCE if securities else QUANTITY_REFERENCE)
+        name = references.get(NAME_REFERENCE)
+        if not printed or (not securities and not name):
             continue
+        label = "Wertpapierkauf" if securities else "Krypto-Kauf"
         movement = _cash_movement(item)
-        event_id = _event_of(connection, import_id, item, movement) if movement else None
+        bank_reference = references.get("bank_reference") if securities else None
+        event_id = _event_of(connection, import_id, item, movement, bank_reference) if movement else None
         if event_id is None or not movement.amount.text.startswith("-"):
-            bump("Krypto-Kauf: Buchung nicht eindeutig")
+            bump(f"{label}: Buchung nicht eindeutig")
             continue
         quantity = canonical_decimal(printed)
-        accounts = [row[0] for row in connection.execute(
-            "SELECT account_id FROM accounts WHERE kind='position' AND subtype='crypto' AND active=1 AND reference_account_id=?",
-            (movement.account_id,))]
-        instruments = [row[0] for row in connection.execute(
-            "SELECT instrument_id FROM instruments WHERE asset_type='crypto' AND name=?", (name,))]
+        if securities:
+            attributions = connection.execute(
+                "SELECT DISTINCT a.depot_account_id,a.instrument_id FROM event_instrument_attributions a "
+                "JOIN accounts d ON d.account_id=a.depot_account_id "
+                "LEFT JOIN account_subtype_extensions ext ON ext.account_id=d.account_id "
+                "WHERE a.event_id=? AND a.import_id=? AND COALESCE(ext.subtype,d.subtype)='depot'",
+                (event_id, import_id)).fetchall()
+            accounts, instruments = ([attributions[0][0]], [attributions[0][1]]) if len(attributions) == 1 else ([], [])
+        else:
+            accounts = [row[0] for row in connection.execute(
+                "SELECT account_id FROM accounts WHERE kind='position' AND subtype='crypto' AND active=1 AND reference_account_id=?",
+                (movement.account_id,))]
+            instruments = [row[0] for row in connection.execute(
+                "SELECT instrument_id FROM instruments WHERE asset_type='crypto' AND name=?", (name,))]
         event = connection.execute("SELECT kind FROM events WHERE event_id=?", (event_id,)).fetchone()
         positions = connection.execute(
             "SELECT position_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date "
@@ -85,17 +127,20 @@ def book_statement_crypto_purchases(connection, import_id: str, items, now: str)
         held = [row for row in positions if row["instrument_id"] is not None]
         if event["kind"] == "BUY" and held:
             same = (len(held) == 1 and len(accounts) == 1 and held[0]["account_id"] == accounts[0]
-                    and canonical_decimal(held[0]["quantity_decimal"]) == quantity)
-            bump("Krypto-Kauf: Stückzahl bereits gleich" if same else "Krypto-Kauf: Stückzahl abweichend")
+                    and canonical_decimal(held[0]["quantity_decimal"]) == quantity
+                    and (not securities or instruments == [held[0]["instrument_id"]]))
+            if same and securities:
+                _record_quantity_source(connection, import_id, item, event_id, held[0], "link", now)
+            bump(f"{label}: Stückzahl bereits gleich" if same else f"{label}: Stückzahl abweichend")
             continue
         if event["kind"] != "CASH_BOOKING" or len(positions) != 1:
-            bump("Krypto-Kauf: Buchung nicht eindeutig")
+            bump(f"{label}: Buchung nicht eindeutig")
             continue
         if len(accounts) != 1:
-            bump("Krypto-Kauf: kein eindeutiges Kryptokonto")
+            bump(f"{label}: kein eindeutiges Bestandskonto" if securities else "Krypto-Kauf: kein eindeutiges Kryptokonto")
             continue
         if len(instruments) != 1:
-            bump("Krypto-Kauf: kein eindeutiges Instrument")
+            bump(f"{label}: kein eindeutiges Instrument")
             continue
         cash = positions[0]
         account_id, instrument_id, day = accounts[0], instruments[0], cash["effective_date"]
@@ -103,17 +148,17 @@ def book_statement_crypto_purchases(connection, import_id: str, items, now: str)
         connection.execute(
             "INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date) "
             "VALUES(?,?,?,NULL,NULL,?,?,?)", (position_id, event_id, account_id, instrument_id, quantity, day))
-        signature = json.dumps({"account_id": account_id, "currency": None, "amount": None, "instrument_id": instrument_id,
-                                "quantity": quantity, "effective_date": day}, sort_keys=True)
-        connection.execute(
-            "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) "
-            "VALUES(?,?,?,?,'import','event',?,'create',?,?)",
-            (uuid4().hex, import_id, event_id, item.document_id, f"position:{position_id}", signature, now))
-        cost = cash["amount_decimal"][1:]
+        _record_quantity_source(connection, import_id, item, event_id, {
+            "position_id": position_id, "account_id": account_id, "instrument_id": instrument_id,
+            "quantity_decimal": quantity, "effective_date": day,
+        }, "create", now)
+        cost = None if securities else cash["amount_decimal"][1:]
+        fee = None if securities else "0"
+        cost_currency = None if securities else cash["currency"]
         connection.execute(
             "INSERT INTO acquisition_lots(lot_id,instrument_id,account_id,original_quantity_decimal,acquired_on,original_cost_decimal,"
             "cost_currency,origin_position_id,fee_decimal,fee_currency) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (uuid4().hex, instrument_id, account_id, quantity, day, cost, cash["currency"], position_id, "0", cash["currency"]))
+            (uuid4().hex, instrument_id, account_id, quantity, day, cost, cost_currency, position_id, fee, cost_currency))
         connection.execute("UPDATE events SET kind='BUY',revision=revision+1 WHERE event_id=?", (event_id,))
         connection.execute(
             "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,previous_value_text,value_text,created_at) "
@@ -122,5 +167,5 @@ def book_statement_crypto_purchases(connection, import_id: str, items, now: str)
             "INSERT OR IGNORE INTO event_instrument_attributions(event_id,import_id,depot_account_id,instrument_id) VALUES(?,?,?,?)",
             (event_id, import_id, account_id, instrument_id))
         touched.add((account_id, f"INSTRUMENT:{instrument_id}", None, instrument_id))
-        bump("Krypto-Kauf: Stückzahl aus Kontoauszug gebucht")
+        bump(f"{label}: Stückzahl aus Kontoauszug gebucht")
     return counts, touched

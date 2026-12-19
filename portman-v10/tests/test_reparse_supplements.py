@@ -5,9 +5,10 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from portman_v10.application.contracts import (
-    AccountIdentifier, AccountInput, DocumentUpload, ExecuteRollback, ImportStart, PreviewComponent, PreviewDate, PreviewItem, RollbackSelection,
+    AccountIdentifier, AccountInput, ApplicationError, DocumentUpload, ExecuteRollback, ImportStart, PreviewComponent, PreviewDate, PreviewItem, RollbackSelection,
 )
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
@@ -37,8 +38,26 @@ class ReparseSupplementTests(unittest.TestCase):
             connection.execute("INSERT INTO imports(import_id,started_at,status,preview_revision) VALUES('imp','2022-08-05T00:00:00+00:00','committed',1)")
             connection.execute("INSERT INTO documents(document_id,sha256,original_name,relative_path,imported_at) "
                                "VALUES('doc',?,'ertrag.pdf','ertrag.pdf','2022-08-05T00:00:00+00:00')", ("c" * 64,))
+            connection.execute("INSERT INTO import_documents(import_id,document_id) VALUES('imp','doc')")
             connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,value_text,created_at) "
                                "VALUES('ev','imp','div','doc','import','event','evidence','link','[\"cand-1\"]','2022-08-05T00:00:00+00:00')")
+
+    def test_targeted_reparse_runs_only_selected_committed_documents(self):
+        workflow = ImportWorkflow(self.store, self.root)
+        self.addCleanup(workflow.close)
+        second = workflow.upload_document(DocumentUpload("zweiter.pdf", make_text_pdf("Zweiter Beleg"))).document
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO imports(import_id,started_at,status,preview_revision) VALUES('imp-2','2022-08-06T00:00:00+00:00','committed',1)")
+            connection.execute("INSERT INTO import_documents(import_id,document_id) VALUES('imp-2',?)", (second.document_id,))
+        candidates = workflow.list_reparse_documents()
+        self.assertEqual({item["document_id"] for item in candidates}, {"doc", second.document_id})
+        captured = []
+        with patch.object(workflow, "_run_reparse", side_effect=lambda run_id, docs: captured.extend(docs)):
+            workflow.start_reparse((second.document_id,))
+            workflow.wait_reparse(10)
+        self.assertEqual(captured, [("imp-2", second.document_id)])
+        with self.assertRaises(ApplicationError):
+            workflow.start_reparse(("missing",))
 
     def _item(self, *components):
         return PreviewItem("cand-1", "DIVIDEND", "complement", (), (), (), (), None, components=components)
@@ -157,7 +176,13 @@ class ReparseSupplementTests(unittest.TestCase):
         client = create_app(workflow, profile="test-web").test_client()
         page = client.get("/imports", base_url=BASE_URL).get_data(as_text=True)
         self.assertIn("1 gespeicherte Beleg wurde bisher als „nicht unterstützt“ abgelehnt", page)
+        self.assertIn('name="document_id"', page, "Nachauswertung verlangt eine explizite Belegauswahl")
         token = re.search(r'name="_csrf_token" value="([^"]+)"', page).group(1)
+        previous_run = workflow.get_latest_reparse().run_id
+        empty = client.post("/imports/reparse", base_url=BASE_URL, headers={"Origin": BASE_URL},
+                            data={"_csrf_token": token})
+        self.assertEqual(empty.status_code, 303)
+        self.assertEqual(workflow.get_latest_reparse().run_id, previous_run, "leere Auswahl darf keinen neuen Gesamtlauf starten")
         response = client.post("/imports/reimport-unsupported", base_url=BASE_URL, headers={"Origin": BASE_URL},
                                data={"_csrf_token": token})
         self.assertEqual(response.status_code, 303)

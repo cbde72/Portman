@@ -36,6 +36,8 @@ CASES = [
      "fondsfusion_information", "document_date", "2020-09-23", "PARTIAL"),
     ("comdirect", "Quickborn, den 02.Oktober2017\nEntsprechend Ihrem Auftrag haben wir für Sie folgendes Geschäft ausgeführt\nValuta 04.10.2017",
      "ausfuehrungsbestaetigung_information", "document_date", "2017-10-02", "PARTIAL"),
+    ("Baader Bank", "Ex-ante Kosteninformation • Seite 1 von 2\nEX-ANTE KOSTENINFORMATION12.05.2024 | 11:34\nGesamtkosten 8,25 EUR",
+     "ex_ante_kosteninformation", "document_date", "2024-05-12", "IMPLEMENTED"),
     ("Baader Bank", "Zinsänderungsmitteilung\nKarlsruhe, 02.01.2026\nGültig ab 01.02.2026",
      "zinsinformation", "document_date", "2026-01-02", "IMPLEMENTED"),
     ("Baader Bank", "die Gesellschaft hat eine Hauptversammlung einberufen\nDatum/Uhrzeit der HV: 01.06.2026, 10:00",

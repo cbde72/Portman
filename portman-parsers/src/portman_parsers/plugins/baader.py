@@ -1,6 +1,6 @@
 """Baader-/finanzen.net-zero-Wertpapierbelege; Krypto nur als Kaufabrechnung (4.70), sonst ausgeschlossen."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 import re
 
@@ -11,6 +11,7 @@ from portman_parsers.api import (
     IssueNature,
     AdvanceTaxRow,
     AccountBalance,
+    ValueSource,
     AccountFunction,
     AccountType,
     CashMovement,
@@ -95,6 +96,7 @@ BASIS_ROW = re.compile(r"(?m)^[ \t]*Bemessungsgrundlage\s+zur\s+(?:Kapitalertrag
 # B2: anrechenbare Quellensteuer = Erhöhung des Merkpostens „angerechnete QueSt.“ (vorher, Erhöhung, nachher).
 CREDITED_POT_ROW = re.compile(r"(?m)^[ \t]*angerechnete\s+QueSt\.[^\n]*?EUR[ \t]+" + SIGNED + r"[ \t]+EUR[ \t]+" + SIGNED
                               + r"[ \t]+EUR[ \t]+" + SIGNED + r"[ \t]*$")
+FOREIGN_TAX_REFERENCE = re.compile(r"Quellensteuer|QueSt\.|ausländische\s+Steuer", re.I)
 # B2: Steuerbeträge im Berechnungsteil: Belastung („… EUR x - EUR x -“) und Rückgabe durch Anrechnung („… EUR x EUR x“).
 CAPITAL_TAX_CHARGED = re.compile(r"(?m)^[ \t]*Kapitalertragsteuer[ \t]+[\d,]+[ \t]*%[ \t]+EUR[ \t]+(" + NUM + r")[ \t]*-[ \t]+EUR[ \t]+("
                                  + NUM + r")[ \t]*-[ \t]*$")
@@ -134,6 +136,7 @@ STATEMENT_ROW = re.compile(r"^(" + DAY + r") (.+?) (" + DAY + r") (" + STATEMENT
 STATEMENT_BALANCE = re.compile(r"^Kontostand in ([A-Z]{3}) am (" + DAY + r")(?: (" + STATEMENT_AMOUNT + r")(?: (-))?)?$")
 STATEMENT_STOP = re.compile(r"^(?:Übertrag:|Kontostand in [A-Z]{3} am|Seite \d+/\d+|Dieses Dokument|KKTKK|Bitte beachten)")
 # 4.71: Buchungstext „Krypto Kauf KRY <Nr> <Name> STK <Stück> Kurs <Währung> <Kurs> …“ im Perioden-/Tageskontoauszug.
+STATEMENT_SHARE_QUANTITY = re.compile(r"(?<!\S)STK\s+(\d+(?:\.\d{3})*(?:,\d+)?)(?=\s|$)")
 STATEMENT_CRYPTO_BUY = re.compile(r"^Krypto Kauf\s+KRY\s*(\d+)\s+(.+?)\s+STK\s+(" + NUM + r")\s+Kurs\s+([A-Z]{3})\s+(" + NUM + r")(?=\s|$)")
 STATEMENT_TYPES = (
     (re.compile(r"^Kauf$"), CashMovementType.SECURITY_BUY, None),
@@ -624,6 +627,29 @@ class BaaderPlugin:
             if printed and len({money(match.group(1)) for match in printed}) == 1:
                 gross = money(printed[0].group(1))
                 gross_ev = ev("gross_income", printed[0].group(0).strip())[0]
+            # Mini-Dividenden (z. B. NVIDIA): Wenn die vollständige Steuerberechnung und der Geldbetrag
+            # exakt aufgehen, ist auch ohne eigene Quellensteuerzeile der Nullbetrag belegbar.
+            # Eine ausländische Steuer, Anrechnung oder Rückgabe kann sonst im Geldbetrag verborgen sein.
+            if (creditable is MissingValue.UNKNOWN and not credited_rows and currency == "EUR" and gross_ev
+                    and gross == assessment_basis == taxable_amount and gross - amount == tax_total
+                    and "Darstellung der steuerlichen Berechnungsgrundlagen" in text
+                    and not FOREIGN_TAX_REFERENCE.search(text)
+                    and not CAPITAL_TAX_CREDITED.search(text)):
+                charged = list(CAPITAL_TAX_CHARGED.finditer(text))
+                capital = [component for component in components if component.kind == "CAPITAL_GAINS_TAX"]
+                if (len(charged) == len(capital) == 1
+                        and money(charged[0].group(1)) == money(charged[0].group(2)) == capital[0].amount
+                        and all(component.kind in {"CAPITAL_GAINS_TAX", "SOLIDARITY_SURCHARGE", "CHURCH_TAX"}
+                                and component.amount >= 0 for component in components)):
+                    creditable = Decimal("0")
+                    creditable_evs = tuple(dict.fromkeys((gross_ev, settle_ev, *tax_evs, *basis_evs)))
+            # Vollständige Einlagenrückgewähr (Vonovia): Brutto = Auszahlung = Einlagenrückgewähr und keine Steuer.
+            if (creditable is MissingValue.UNKNOWN and currency == "EUR" and gross_ev and repayment_evs
+                    and gross == amount == repayment and tax_total == 0
+                    and "Darstellung der steuerlichen Berechnungsgrundlagen" in text
+                    and not FOREIGN_TAX_REFERENCE.search(text)):
+                creditable = Decimal("0")
+                creditable_evs = tuple(dict.fromkeys((gross_ev, settle_ev, *repayment_evs)))
             rates = list(DIVIDEND_FX.finditer(text))
             if len(rates) == 1 and money(rates[0].group(2)) > 0:
                 fx_ev = ev("exchange_rate", rates[0].group(0))[0]
@@ -745,6 +771,14 @@ class BaaderPlugin:
         # Auch eine Verlustabrechnung ohne Steuerabzug kann eine Bemessungsgrundlage ausweisen.
         assessment_basis, taxable_amount, basis_evs, taxable_basis, basis_ev = (
             tax_bases(text, ev) if tax_matches or side == "SELL" else (MissingValue.UNKNOWN, MissingValue.UNKNOWN, (), None, None))
+        # Bei einer vollständigen Verkaufsabrechnung ohne Quellensteuerbezug schließt die exakte Abrechnung
+        # (Kurswert − Gebühren − Steuern = Auszahlung) auch einen neu entstandenen Quellensteuerbetrag aus.
+        creditable, creditable_evs = MissingValue.UNKNOWN, ()
+        if (side == "SELL" and currency == "EUR" and basis_ev
+                and "Darstellung der steuerlichen Berechnungsgrundlagen" in text
+                and not FOREIGN_TAX_REFERENCE.search(text)):
+            creditable = Decimal("0")
+            creditable_evs = tuple(dict.fromkeys((gross_ev, settle_ev, *fee_evs, *tax_evs, *basis_evs)))
         event_id = stable_id("event", "baader-trade", DEPOT.search(text).group(1), reference)
         cash_id = stable_id("cash", event_id)
         cash = CashMovement(
@@ -822,6 +856,8 @@ class BaaderPlugin:
                     assessment_basis_evidence_ids=basis_evs,
                     taxable_amount=taxable_amount,
                     taxable_amount_evidence_ids=basis_evs,
+                    creditable_foreign_tax=creditable,
+                    creditable_foreign_tax_evidence_ids=creditable_evs,
                 ),
             )
             if tax_matches or basis_ev
@@ -1053,6 +1089,7 @@ class BaaderPlugin:
         )
         events, balances = [], []
         opening = closing = None
+        opening_date_derived = False
         for page in document.pages:
             raw = page.text.split("\n")
             # Normalform: (Angabe, Quellzeile); eine Buchungszeile wird in Buchungstag, Valuta, Erläuterung, Betrag, [-], Rest zerlegt.
@@ -1074,9 +1111,15 @@ class BaaderPlugin:
 
             for index, value in enumerate(values):
                 found = STATEMENT_BALANCE.match(value)
-                if not found or found.group(1) != currency:
+                undated_opening = (
+                    handler == "periodenkontoauszug" and page.number == 1 and opening is None and not events
+                    and value == f"Kontostand in {currency} am"
+                    and len(values[index + 1:index + 3]) == 2
+                    and all(re.fullmatch(DAY, day) for day in values[index + 1:index + 3])
+                )
+                if not undated_opening and (not found or found.group(1) != currency):
                     continue
-                if found.group(3):
+                if found and found.group(3):
                     amount = money(found.group(3)) * (-1 if found.group(4) else 1)
                     source = (index, index)
                 elif opening is None and not events:
@@ -1093,7 +1136,16 @@ class BaaderPlugin:
                         raise ValueError("Baader-Kontoauszug: Betrag zum Kontostand fehlt")
                     amount = money(values[index + 1]) * (-1 if index + 2 < len(values) and values[index + 2] == "-" else 1)
                     source = (index, index + 1)
-                as_of = date(found.group(2))
+                if undated_opening:
+                    # Der erste Auszug kann den gedruckten Nullsaldo ohne Datum nennen.
+                    # Der Index braucht den Stand vor der ersten Buchung. Das Datum ist abgeleitet.
+                    if amount != 0:
+                        raise ValueError("Baader-Kontoauszug: Datum des Anfangssaldos fehlt")
+                    as_of = date(values[index + 1]) - timedelta(days=1)
+                    opening_date_derived = True
+                    source = (source[0], index + 2)
+                else:
+                    as_of = date(found.group(2))
                 if opening is None and not events:
                     opening = (as_of, amount, ev("opening_balance", excerpt(*source), page.number), page.number)
                 else:
@@ -1148,6 +1200,15 @@ class BaaderPlugin:
                                         evidence_ids=(row_ev,), movement_type=movement_type, status_evidence_ids=(row_ev,),
                                         booking_date=booked, booking_date_evidence_ids=(row_ev,),
                                         value_date=valued, value_date_evidence_ids=(row_ev,))
+                if detection.handler_id == "periodenkontoauszug" and label == "Kauf" and debit and isin:
+                    quantities = STATEMENT_SHARE_QUANTITY.findall(purpose)
+                    if len(quantities) == 1 and len(re.findall(r"(?<!\S)STK(?=\s|$)", purpose)) == 1:
+                        quantity = money(quantities[0])
+                        if quantity > 0:
+                            name = purpose[len(label):security.start()].strip()
+                            trades = (SecurityTrade(stable_id("trade", event_id), event_id, "BUY",
+                                                    security_name=name or MissingValue.UNKNOWN,
+                                                    isin=isin, quantity=quantity, evidence_ids=(row_ev,)),)
                 events.append(FinancialEvent(
                     event_id, document.document_id, "CASH_BOOKING", booked, (movement,), evidence_ids=(row_ev,),
                     security_isin=isin or MissingValue.UNKNOWN, security_identity_evidence_ids=(row_ev,) if isin else (),
@@ -1161,9 +1222,11 @@ class BaaderPlugin:
         if opening is None or closing is None:
             raise ValueError("Baader-Kontoauszug: Anfangs- oder Endsaldo fehlt")
         for kind, (as_of, amount, balance_ev, page_number) in (("opening", opening), ("closing", closing)):
+            balance_date = (FieldValue(as_of, ValueSource.DERIVED, evidence_ids=(balance_ev,))
+                            if kind == "opening" and opening_date_derived else FieldValue.from_pdf(as_of, page_number, balance_ev))
             balances.append(AccountBalance(
                 stable_id("balance", account_id, document.document_id, kind), account_id,
-                FieldValue.from_pdf(as_of, page_number, balance_ev), FieldValue.from_pdf(amount, page_number, balance_ev),
+                balance_date, FieldValue.from_pdf(amount, page_number, balance_ev),
                 FieldValue.from_pdf(currency, page_number, balance_ev), FieldValue.manual(kind)))
         return ParsedDocument(stable_id("result", document.document_id, self.metadata.version), document.document_id, self.metadata.plugin_id,
                               self.metadata.version, handler, events=tuple(events), evidence=tuple(evidence),

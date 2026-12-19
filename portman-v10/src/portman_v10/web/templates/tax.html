@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_ui.html" import empty_state %}
+{% from "_loss_pot_opening_form.html" import opening_form %}
 {% set active = "tax_page" %}
 {% macro loss_pot_difference(difference, adjustment) %}
   {% if adjustment %}
@@ -17,6 +18,8 @@
     </nav>{% endif %}
   </div>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if request.args.get("manual_error") %}<p class="error" role="alert">{{ request.args.get("manual_error") }}</p>{% endif %}
+  {% if request.args.get("manual_ok") %}<p class="notice" role="status">{{ request.args.get("manual_ok") }}</p>{% endif %}
   {% if saved == "loss-pots" %}<p class="notice" role="status">Einstellung für {{ request.args.get('institution') }} gespeichert.</p>{% endif %}
   {% if not available %}
     <p class="warning" id="tax-unavailable">Steuerbezüge sind im Datenkern noch nicht verfügbar (V10-70).</p>
@@ -106,7 +109,9 @@
             <td>{{ row.current.display(2) ~ " EUR" if row.current is not none else "unbekannt" }}
               <small>({{ row.current_date.strftime("%d.%m.%Y") }})</small>
               {% if row.pot == "FOREIGN_TAX" %}<br><small>Gezahlt {{ row.foreign_tax_paid.display(2) ~ " EUR" if row.foreign_tax_paid is not none else "unbekannt" }} · anrechenbar {{ row.foreign_tax_creditable.display(2) ~ " EUR" if row.foreign_tax_creditable is not none else "unbekannt" }} · bereits angerechnet {{ row.foreign_tax_credited.display(2) ~ " EUR" if row.foreign_tax_credited is not none else "unbekannt" }}</small>{% endif %}
-              {% if row.opening_date %}<br><small>Startwert vom {{ row.opening_date.strftime("%d.%m.%Y") }}</small>{% endif %}</td>
+              {% if row.opening_date %}<br><small>Startwert vom {{ row.opening_date.strftime("%d.%m.%Y") }}{% if row.opening_amount is not none %} · {{ row.opening_amount.display(2) }} EUR ({{ row.opening_source }}){% endif %}</small>{% endif %}
+              {% if row.manual_opening and row.opening_source != "manuell" %}<br><small>Manueller Anfangsstand durch Beleg/Übertrag ersetzt</small>{% endif %}
+              {{ opening_form(loss_offsets.opening_forms.get((row.bank|lower, row.scope_id, row.pot)), year, csrf_token, "classic") }}</td>
             <td>{% if row.bank_balance is not none %}{{ row.bank_balance.text }} EUR
               <br><small>{{ row.as_of.strftime("%d.%m.%Y") }}</small>
               {% if row.document_id %}<a href="{{ url_for('open_document', document_id=row.document_id) }}">Beleg</a>{% endif %}

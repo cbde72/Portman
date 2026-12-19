@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Bestandsabgleich{% endblock %}
+{% block content %}
+<div class="analysis-view reconciliation-view">
+<header class="page-head">
+  <div><p class="eyebrow">Vermögen</p><h1>Bestandsabgleich</h1>
+    <p>Beim ersten Report zählen die Stückbewegungen bis zum Stichtag, danach die Bewegungen seit dem Vorreport. Abweichungen erzeugen keine Ausgleichsbuchung.</p></div>
+</header>
+{% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
+{% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+<section class="panel" aria-label="Abgleich auswählen">
+  <form method="get" action="{{ url_for('neu_depot_reconciliation_page') }}" class="toolbar">
+    <label>Stichtag <input type="date" name="date" value="{{ as_of.isoformat() }}"></label>
+    <label>Depot <select name="depot"><option value="">Alle Depots</option>{% for item in depots %}<option value="{{ item.account_id }}"{% if item.account_id == selected_depot %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
+    <button type="submit" class="button">Anzeigen</button>
+  </form>
+</section>
+<section class="metrics" aria-label="Zusammenfassung">
+  <article class="metric"><span>Reportpositionen</span><strong>{{ summary.reports }}</strong></article>
+  <article class="metric"><span>Abweichungen</span><strong>{{ summary.deviations }}</strong></article>
+  <article class="metric"><span>Offen</span><strong>{{ summary.open }}</strong></article>
+</section>
+{% if revision is not none %}
+<section class="panel">
+  <div class="section-head"><div><h2>Abgeleitete Bestände neu aufbauen</h2><p>Berechnet Bestandsindex und Reportabgleich aus gespeicherten Buchungen und Reports bei unveränderter Datenrevision {{ revision }}.</p></div>
+    <form method="post" action="{{ url_for('neu_rebuild_derived_balances') }}">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="expected_data_revision" value="{{ revision }}">
+      <input type="hidden" name="as_of" value="{{ as_of.isoformat() }}">
+      <input type="hidden" name="depot" value="{{ selected_depot }}">
+      <button type="submit" class="button" onclick="return confirm('Abgeleitete Depotbestände aus den gespeicherten Daten neu berechnen?');">Neu berechnen</button>
+    </form>
+  </div>
+</section>
+{% endif %}
+<section class="panel">
+  <h2>Reportpositionen</h2>
+  {% if rows %}
+  <div class="table-wrap"><table class="holdings reconciliation-table" data-sortable aria-label="Abgleich der Depotreportpositionen">
+    <thead><tr>
+      <th scope="col">Report</th><th scope="col">Depot</th><th scope="col">Wertpapier</th><th scope="col">Status</th>
+      <th scope="col" class="amount">Reportmenge</th><th scope="col" class="amount">Erwartet</th>
+      <th scope="col" class="amount">Abweichung</th><th scope="col">Vorreport</th>
+      <th scope="col" class="amount">Bewegungen</th><th scope="col">Beleg</th>
+    </tr></thead>
+    <tbody>{% for row in rows %}
+      <tr class="row">
+        <td data-sort-value="{{ row.report_as_of }}">{{ row.report_as_of }}</td>
+        <td data-sort-value="{{ row.account }}">{{ row.account }}</td>
+        <td data-sort-value="{{ row.instrument }}">{{ row.instrument }}</td>
+        <td data-sort-value="{{ row.state }}"><span class="status-pill{% if row.state == 'Abweichung' %} warning{% elif row.state == 'Offen' %} muted{% endif %}">{{ row.state }}</span>{% if row.reason %}<br><small>{{ row.reason }}</small>{% endif %}</td>
+        <td class="r amount" data-sort-value="{{ row.reported_sort }}">{{ row.reported }}</td>
+        <td class="r amount" data-sort-value="{{ row.expected_sort }}">{{ row.expected }}</td>
+        <td class="r amount" data-sort-value="{{ row.difference_sort }}">{{ row.difference }}</td>
+        <td data-sort-value="{{ row.previous_as_of or '' }}">{% if row.previous_as_of %}{{ row.previous_as_of }}<br>{{ row.previous }}{% else %}Kein Vorreport{% endif %}</td>
+        <td class="r amount" data-sort-value="{{ row.booking_count }}">{{ row.booking_count }} Vorgänge<br>{{ row.booked }} Stück
+          {% if row.bookings %}<details><summary>Einzelbewegungen</summary><ul>{% for booking in row.bookings %}<li><a href="{{ booking.url }}">{{ booking.date }} · {{ booking.kind }} · {{ booking.quantity }} Stück</a></li>{% endfor %}</ul></details>{% endif %}</td>
+        <td data-sort-value="{{ '1' if row.document_url else '0' }}">{% if row.document_url %}<a href="{{ row.document_url }}">Report öffnen</a>{% else %}–{% endif %}</td>
+      </tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% else %}<p>Für die Auswahl liegen keine Depotreportpositionen vor.</p>{% endif %}
+</section>
+</div>
+{% endblock %}
+{% block status %}{% if revision is not none %}<span class="hide-small" id="data-revision">Datenrevision {{ revision }}</span>{% endif %}{% endblock %}

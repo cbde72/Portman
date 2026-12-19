@@ -3,7 +3,7 @@ from dataclasses import replace
 from datetime import date
 
 from portman_v10.application.contracts import (CombinedDepotHolding, DepotHolding, DepotHoldings, DepotMetricTotal,
-                                               DepotReturnTotal)
+                                               DepotReturnTotal, DepotValuation)
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue, sum_decimal_text
 
@@ -57,11 +57,69 @@ def _exact_decimal_text(value: RationalAmount) -> str:
     return value.display(2)
 
 
+def _value_at_quantity(quote: DepotValuation, quantity, fifo_cost, fifo_currency) -> DepotValuation:
+    market = quantity * quote.unit_value if quantity is not None and quote.unit_value is not None else None
+    purchase = fifo_cost if fifo_currency == quote.currency and quote.currency else None
+    gain = market - purchase if market is not None and purchase is not None else None
+    return replace(quote, market_value=market, purchase_value=purchase, gain_loss=gain,
+                   return_ratio=gain / purchase if gain is not None and purchase.numerator else None)
+
+
+def value_current_holdings(holdings: list[DepotHolding]) -> list[DepotHolding]:
+    """Ein gemeinsamer letzter Kurs je Wertpapier für die Teildepots, Gesamtsumme und Bestandszeile."""
+    groups: dict[str, list[DepotHolding]] = {}
+    for holding in holdings:
+        groups.setdefault(holding.instrument_id, []).append(holding)
+    quotes = {}
+    for members in groups.values():
+        quoted = [holding for holding in members if holding.valuation and holding.valuation.unit_value is not None]
+        if quoted:
+            # Bei gleich datierten widersprüchlichen Kursen hat der Finanzreport Vorrang; danach die größere Teilposition.
+            best = max(quoted, key=lambda holding: (holding.valuation.price_date or date.min,
+                       holding.valuation.source == "report", holding.current_quantity or RationalAmount(0)))
+            quote = best.valuation
+            tied = [holding.valuation for holding in quoted
+                    if holding.valuation.price_date == quote.price_date
+                    and holding.valuation.source == quote.source and holding.current_quantity == best.current_quantity]
+            if len({(value.unit_value, value.currency) for value in tied}) > 1:
+                quote = DepotValuation()
+            quotes[best.instrument_id] = quote
+    return [replace(item, valuation=_value_at_quantity(
+        quotes[item.instrument_id], item.current_quantity, item.fifo_cost_basis, item.fifo_cost_currency))
+        if item.instrument_id in quotes else item for item in holdings]
+
+
+def _combined_valuation(members) -> DepotValuation | None:
+    if any(item.valuation is None for item in members):
+        return None
+    values = [item.valuation for item in members]
+    first = values[0]
+    if (not first.currency or any(value.currency != first.currency or value.market_value is None for value in values)):
+        return DepotValuation()
+    market = sum((value.market_value for value in values), RationalAmount(0))
+    purchase = (sum((value.purchase_value for value in values), RationalAmount(0))
+                if all(value.purchase_value is not None for value in values) else None)
+    gain = market - purchase if purchase is not None else None
+    return replace(first, market_value=market, purchase_value=purchase, gain_loss=gain,
+                   return_ratio=gain / purchase if gain is not None and purchase.numerator else None)
+
+
 def _with_calculated(holding: DepotHolding, calculated: dict[tuple[str, str], int]) -> DepotHolding:
     """Position mit berechneten Werten an Stelle fehlender Reportwerte (Nutzerentscheidung 8. Dezember 2026):
     Bewertung mit neuerem Kurs-API-Kurs (``api_*``) vor allem anderen; sonst Kurswert = Bestand × Kurs der letzten Abrechnung (ohne Report); Kaufwert und Wertentwicklung aus Buchungen
     (``calculated_*``, nur wenn der Report beide nicht nennt)."""
     changes = {}
+    if holding.valuation is not None:
+        valuation = holding.valuation
+        currency = valuation.currency
+        for metric, value, value_currency in (("market_value", valuation.market_value, currency),
+                ("purchase_value", holding.fifo_cost_basis, holding.fifo_cost_currency),
+                ("gain_loss", valuation.gain_loss, currency)):
+            changes[metric] = ExactValue(_exact_decimal_text(value)) if value is not None else None
+            changes[metric + "_currency"] = value_currency
+            if value is not None and value_currency:
+                calculated[(metric, value_currency)] = calculated.get((metric, value_currency), 0) + 1
+        return replace(holding, **changes)
     currency = holding.api_value_currency
     if holding.api_market_value is not None and currency:
         # Kurs-API (Nutzerentscheidung 8. Dezember 2026): ersetzt den älteren Report-Kurswert; Kaufwert laut Report zählt
@@ -236,6 +294,12 @@ def combine_holdings_by_instrument(holdings: tuple[DepotHolding, ...]) -> tuple[
         gain_loss, gain_currency = _combined_value(members, "gain_loss", "gain_loss_currency")
         entry_price, entry_currency, entry_source = _combined_entry_price(members)
         wkns = {holding.security_wkn for holding in members if holding.security_wkn}
+        fifo_currencies = {holding.fifo_cost_currency for holding in members}
+        fifo_cost = fifo_currency = None
+        if (quantity is not None and len(fifo_currencies) == 1 and None not in fifo_currencies
+                and all(holding.fifo_cost_basis is not None for holding in members)):
+            fifo_cost = sum((holding.fifo_cost_basis for holding in members), RationalAmount(0))
+            fifo_currency = fifo_currencies.pop()
         combined.append(replace(CombinedDepotHolding(
             instrument_id, tuple(dict.fromkeys(holding.account_id for holding in members)), tuple(members), quantity,
             min((holding.status for holding in members), key=_STATUS_CAUTION.index),
@@ -243,7 +307,8 @@ def combine_holdings_by_instrument(holdings: tuple[DepotHolding, ...]) -> tuple[
             market_value, market_currency, purchase_value, purchase_currency, gain_loss, gain_currency,
             entry_price, entry_currency, entry_source, wkns.pop() if len(wkns) == 1 else None), **_combined_api(members),
             **dict(zip(("price", "price_currency", "price_date", "price_account_id"), combined_price(members))),
-            return_ratio=position_return(members)))
+            return_ratio=position_return(members), fifo_cost_basis=fifo_cost, fifo_cost_currency=fifo_currency,
+            valuation=_combined_valuation(members)))
     return tuple(combined)
 
 

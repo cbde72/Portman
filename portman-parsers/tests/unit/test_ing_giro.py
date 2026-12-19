@@ -212,8 +212,26 @@ def test_extra_account_annual_statement_is_a_savings_account_with_typed_bookings
     proof_id, = tax.assessment_basis_evidence_ids
     proof = next(item for item in result.evidence if item.evidence_id == proof_id)
     assert proof.page_number == 2 and proof.excerpt.splitlines()[0] == "30.12.2026 Zinsertrag 1,00"
-    assert all(not event.tax_events for event in result.events[:-1])
+    assert all(not event.tax_events for event in result.events[:2])
+    # 0.69.2: Steuerabzug auf den Zins trägt seine Steuerart als Bestandteil der Abbuchung.
+    assert [(c.kind, c.amount) for e in result.events[2:4] for t in e.tax_events for c in t.components] == [
+        ("CAPITAL_GAINS_TAX", Decimal("0.25")), ("SOLIDARITY_SURCHARGE", Decimal("0.01"))]
     # Zinsabschlusstabelle und Formularkennung gehören nicht zur Buchung
     assert "34EXMU" not in result.events[0].purpose and "Mandat: 9876543210.MUSTER.01" in result.events[0].purpose
     balances = {b.balance_type.value: b for b in result.account_balances}
     assert (balances["closing"].amount.value, balances["closing"].as_of.value) == (Decimal("130.74"), date(2026, 12, 30))
+
+
+def test_loss_offset_follow_up_line_stays_plain_cash_booking_0_69_2():
+    """Nachtrag der Verlustverrechnung: Aufteilung KapESt/Soli steht nur im Verlustverrechnungsbeleg."""
+    page_2 = EXTRA_PAGE_2.replace(
+        "30.12.2026 Solidaritätszuschlag -0,01\n30.12.2026\n",
+        "30.12.2026 Solidaritätszuschlag -0,01\n30.12.2026\n"
+        "30.12.2026 Kapitalertragsteuer -0,02\n30.12.2026 Nachtr. Verlustverrechnung Nr. 00003 vom 31.12.2026.\n"
+        "30.12.2026 Kapitalertragsteuer 0,02\n30.12.2026 Nachtr. Verlustverrechnung Nr. 00004 vom 31.12.2026.\n")
+    _, result = parse((EXTRA_PAGE_1, page_2))
+    assert result.issues == ()
+    follow_ups = [e for e in result.events if "Verlustverrechnung" in e.purpose]
+    assert len(follow_ups) == 2 and all(not e.tax_events for e in follow_ups)
+    assert [c.kind for e in result.events for t in e.tax_events for c in t.components] == [
+        "CAPITAL_GAINS_TAX", "SOLIDARITY_SURCHARGE"]

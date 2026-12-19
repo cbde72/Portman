@@ -312,6 +312,22 @@ class TransferLegPairingTest(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_rollback_check_accepts_large_same_batch_event_exclusions(self):
+        """Gesamt-Rücknahmen mit vielen Events bleiben unter SQLite-Parameterlimits."""
+        from portman_v10.infrastructure.security_deliveries import removal_conflicts
+        self._import(COMDIRECT, "cd-ausgang.pdf", "cd-out")
+        self._import(ING, "ing-uebertrag.pdf", "ing-in")
+        delivery, = [item for item in self.workflow.list_security_deliveries() if item.kind == "transfer"]
+        self.workflow.record_security_delivery(SecurityDeliveryInput(
+            "ing-out", "outbound", self.ing.account_id, self.sap.instrument_id, ExactValue("5"), date(2024, 4, 2),
+            self._revision()))
+        excluded = tuple(f"unrelated-{index}" for index in range(1200)) + ("delivery-ing-out",)
+        connection = self.store.connect()
+        try:
+            self.assertEqual(removal_conflicts(connection, delivery.delivery_id, excluded), [])
+        finally:
+            connection.close()
+
     def test_paired_transfer_carries_both_documents_and_rollback_is_audited(self):
         """Prüfbefund B6: Belegherkunft am Übertrag; Entfernen durch Rücknahme im Änderungsprotokoll."""
         out_import, out_preview = self._import(COMDIRECT, "cd-ausgang.pdf", "cd-out")

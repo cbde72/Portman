@@ -12,7 +12,7 @@
   {% if rows %}
     <div id="account-list">
     {% for group in groups %}
-    <details class="bank-group" id="{{ group.anchor }}" open>
+    <details class="bank-group" id="{{ group.anchor }}">
       <summary><strong>{{ group.bank }}</strong> · {{ group.rows|length }} Konto{% if group.rows|length != 1 %}en{% endif %}{% if group.active != group.rows|length %} ({{ group.rows|length - group.active }} deaktiviert){% endif %}</summary>
     <table>
       <thead><tr><th>Name</th><th>Typ</th><th>Bank</th><th>Währung</th><th>Kennungen</th><th>Referenzkonto</th><th>Aktiv</th><th>Im Gesamtsaldo</th><th>Revision</th><th></th></tr></thead>

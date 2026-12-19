@@ -49,6 +49,15 @@ class FullTaxZeroExemptionTests(unittest.TestCase):
         partly_exempt = values[:3] + (tax("CAPITAL_GAINS_TAX", "5.00"), tax("SOLIDARITY_SURCHARGE", "0.27"))
         self.assertEqual(derived_zero(partly_exempt), [])
 
+    def test_small_dividend_without_printed_solidarity_derives_zero_exemption(self):
+        values = (other("assessment_basis", "0.16"), other("taxable_amount", "0.16"),
+                  other("creditable_foreign_tax", "0.03"), other("actually_withheld_tax", "0.04"),
+                  other("exemption_order_used", None), tax("CAPITAL_GAINS_TAX", "0.01"), tax("WITHHOLDING_TAX", "0.03"))
+        self.assertEqual(derived_zero(values)[0].amount, ExactValue("0"))
+        self.assertFalse(derived_zero(tuple(value for value in values if value.subtype != "actually_withheld_tax")))
+        self.assertFalse(derived_zero(tuple(other("actually_withheld_tax", "0.05") if value.subtype == "actually_withheld_tax" else value
+                                            for value in values)))
+
     def test_empty_details_do_not_block_and_taxable_amount_alone_still_counts(self):
         # (d) leer angelegte Details sind unbelegt; ohne Bemessungsgrundlage gilt wie bisher taxable_amount
         values = (other("assessment_basis", None), other("taxable_amount", "40.00"), other("creditable_foreign_tax", None),

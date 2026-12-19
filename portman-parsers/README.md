@@ -5,6 +5,24 @@ contains immutable DTOs, deterministic plugin selection, evidence tracking and
 bank-independent financial validation. It has no dependency on Portman V09,
 PDF Lab, GUI frameworks or persistence code.
 
+## Version 0.69.2
+
+ING-Kontoauszug (Extra-Konto): Die Abbuchungen „Kapitalertragsteuer“, „Solidaritätszuschlag“ und „Kirchensteuer“
+(auch „… 2. Kontoinhaber“) auf den Zins tragen ihre Steuer als Steuerbestandteil. Nachträge der Verlustverrechnung
+bleiben reine Geldbuchungen, weil ihre Aufteilung nur im Verlustverrechnungsbeleg steht.
+
+## Version 0.69.1
+
+comdirect-Steuerkorrektur Vorjahr („Ermittelte Differenz Steuerbemessungsgrundlage“): Die ermittelte Differenz wird
+als Bemessungsgrundlage geliefert, Stichtag und Steuerjahr folgen dem Belegdatum. Bisher stand dort die
+nachfolgende Bemessungsgrundlage 0,00.
+
+## Version 0.69.0
+
+comdirect P8: bei Dividendengutschriften und Stornos ausdrücklich als vom Emittenten einbehalten ausgewiesene KapESt
+und Soli bleiben getrennte Steuerdetails und zählen nicht als comdirect-Steuern. Die Bruttoeinnahme wird aus belegtem
+Brutto oder Nettogutschrift plus Emittentensteuer gebildet; Stornos erhalten das Gegenzeichen.
+
 ## Version 0.68.0
 
 Neues Plugin `miles-and-more.kreditkarte`: monatliche Umsatzabrechnung der Miles & More Credit Card. Liefert das

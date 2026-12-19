@@ -878,3 +878,15 @@ def test_prior_year_tax_correction_without_title_reads_year_state_as_loss_offset
     assert detection.handler_id == "steuerkorrektur" and result.events[0].kind == "TAX_NOTICE"
     offset, = result.loss_offsets
     assert offset.tax_year == 2026 and offset.source.value == "TAX_NOTICE_STATE"
+
+
+def test_prior_year_tax_correction_delivers_difference_as_assessment_basis_0_69_1():
+    """Die ermittelte Differenz ist die Änderung der Bemessungsgrundlage im laufenden Jahr; Stichtag = Belegdatum."""
+    text = (TAX_NOTICE_0108.replace("Steuerliche Behandlung: Ausländische Investment-Ausschüttung vom 18.02.2026",
+                                    "Datum: 21.08.2026\nAusländische Investment-Ausschüttung vom 21.08.2026\n"
+                                    "Ermittelte Differenz Steuerbemessungsgrundlage EUR -1,38"))
+    source = PdfDocument("korrektur-differenz", "8" * 64, (PdfPage(1, text),))
+    plugin = ComdirectPlugin()
+    result = plugin.parse(source, plugin.detect(source)[0])
+    tax, = result.events[0].tax_events
+    assert (tax.assessment_basis, tax.accrual_date, tax.tax_year) == (Decimal("-1.38"), date(2026, 8, 21), 2026)

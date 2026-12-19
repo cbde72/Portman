@@ -74,7 +74,8 @@ class NeuBestandPageTests(unittest.TestCase):
                          purchase_value=ExactValue("3500"), purchase_value_currency="EUR",
                          gain_loss=ExactValue("700.25"), gain_loss_currency="EUR",
                          entry_price=RationalAmount.from_decimal("1000"), entry_price_currency="EUR",
-                         entry_price_source="reported", security_wkn="847451"),
+                         entry_price_source="reported", security_wkn="847451",
+                         fifo_cost_basis=RationalAmount(3500), fifo_cost_currency="EUR", fifo_cost_status="known"),
             DepotHolding(self.depot_b.account_id, self.bond_fund.instrument_id, self.as_of, date(2026, 2, 28),
                          RationalAmount.from_decimal("2"), RationalAmount.from_decimal("2"), "calculated", "r2",
                          gain_loss=ExactValue("-40"), gain_loss_currency="EUR",
@@ -163,7 +164,7 @@ class NeuBestandPageTests(unittest.TestCase):
         self.items = self.items + (
             DepotHolding(self.depot_a.account_id, stock.instrument_id, self.as_of, self.as_of,
                          RationalAmount.from_decimal("10"), RationalAmount.from_decimal("10"), "reported", "r3",
-                         purchase_value=ExactValue("1234.5"), purchase_value_currency="EUR"),)
+                         fifo_cost_basis=RationalAmount(2469, 2), fifo_cost_currency="EUR", fifo_cost_status="known"),)
         response, _core = self._get("/neu/bestand?date=2026-03-31")
         table = unescape(response.get_data(as_text=True))
         table = table[table.index('id="nb-holdings-table"'):table.index("</table>")]
@@ -197,6 +198,7 @@ class NeuBestandPageTests(unittest.TestCase):
                               api_price_date=date(2026, 4, 1), api_price_source="kurs-api:yahoo",
                               api_fx_rate=RationalAmount.from_decimal("1.25"),
                               api_market_value=RationalAmount.from_decimal("3640"),
+                              fifo_cost_basis=RationalAmount(3510),
                               api_purchase_value=RationalAmount(3500), api_purchase_source="reported",
                               api_gain_loss=RationalAmount(140), api_return_ratio=RationalAmount(140, 3500),
                               api_value_currency="EUR"),)
@@ -206,6 +208,7 @@ class NeuBestandPageTests(unittest.TestCase):
         for text in ("3.640,00\xa0€", "1.300,00\xa0$", ">Kurs-API</span>", "01.04.2026", "+140,00\xa0€", "+4,00\xa0%",
                      "EZB-Kurs 1,25 USD je EUR"):
             self.assertIn(text, table)
+        self.assertIn('data-label="Kaufwert" data-sort-value="3510"', table)
         self.assertNotIn(">4.200,25", table)  # Reportwert nur noch im Tooltip und im Detailbereich
         self.assertIn("Kurse abrufen", html)
         instrument_id = self.instrument.instrument_id
@@ -275,8 +278,7 @@ class NeuBestandPageTests(unittest.TestCase):
         self.assertNotIn("0,00 %", html)
 
     def test_report_without_gain_loss_shows_performance_from_bookings_with_label(self):
-        """Nutzerauftrag 8. Dezember 2026: Report ohne G/V und Kaufwert (z. B. FNZ) → Wertentwicklung und Kaufwert aus
-        Buchungen zum Reportstichtag (Kernwerte), gekennzeichnet; ohne Kernwert bleibt es „–“."""
+        """Wertentwicklung bleibt am Bewertungsstichtag, Kaufwert folgt der fortgeschriebenen Stückzahl."""
         plain = DepotHolding(self.depot_b.account_id, self.bond_fund.instrument_id, self.as_of, self.as_of,
                              RationalAmount.from_decimal("2"), RationalAmount.from_decimal("2.5"), "calculated", "r2",
                              market_value=ExactValue("200"), market_value_currency="EUR",
@@ -291,9 +293,8 @@ class NeuBestandPageTests(unittest.TestCase):
         self.assertIn("+50,00 €", performance)
         self.assertIn(">aus Buchungen</span>", performance)
         (purchase,) = self._cells(html, "Kaufwert")
-        # Kaufwert zu denselben Stücken wie Kurswert und Wertentwicklung (Stand Report), nicht der heutige FIFO-Wert.
-        self.assertTrue(purchase.startswith('<span class="num ">150,00 €</span>'), purchase)
-        self.assertIn("aus Buchungen (FIFO, Stand Report)", purchase)
+        self.assertTrue(purchase.startswith('<span class="num ">190,00 €</span>'), purchase)
+        self.assertIn("aus Buchungen (FIFO)", purchase)
 
         self.items = (self.items[0], plain)  # ohne Kernwert: unbekannt, Kaufwert bleibt der FIFO-Einstand
         response, _ = self._get(f"/neu/bestand?date=2026-03-31&depot={self.depot_b.account_id}")
@@ -304,6 +305,14 @@ class NeuBestandPageTests(unittest.TestCase):
         (purchase,) = self._cells(html, "Kaufwert")
         self.assertTrue(purchase.startswith('<span class="num ">190,00 €</span>'), purchase)
         self.assertIn("aus Buchungen (FIFO)</span>", purchase)
+
+    def test_kaufwert_stays_unknown_when_only_the_older_report_has_a_cost(self):
+        self.items = (replace(self.items[0], current_quantity=RationalAmount(4), fifo_cost_basis=None,
+                              fifo_cost_currency=None, fifo_cost_status="unknown"),)
+        response, _core = self._get("/neu/bestand?date=2026-03-31")
+        (purchase,) = self._cells(unescape(response.get_data(as_text=True)), "Kaufwert")
+        self.assertTrue(purchase.startswith('<span class="num unknown" title="nicht belegt">–</span>'), purchase)
+        self.assertNotIn("3.500,00", purchase)
 
     def test_position_without_report_is_valued_at_last_trade_price_with_label(self):
         """Nutzerauftrag 8. Dezember 2026: ohne Report Kurswert zum Kurs der letzten Abrechnung (Kernwerte), Kursdatum =
@@ -426,14 +435,16 @@ class NeuBestandPageTests(unittest.TestCase):
                          purchase_value=ExactValue("1650"), purchase_value_currency="EUR",
                          gain_loss=ExactValue("150.75"), gain_loss_currency="EUR",
                          entry_price=RationalAmount.from_decimal("1100"), entry_price_currency="EUR",
-                         entry_price_source="reported", security_wkn="847451"),)
+                         entry_price_source="reported", security_wkn="847451",
+                         fifo_cost_basis=RationalAmount(1670), fifo_cost_currency="EUR", fifo_cost_status="known"),)
         response, _core = self._get("/neu/bestand?date=2026-03-31")
         html = unescape(response.get_data(as_text=True))
         table = html[html.index('id="nb-holdings-table"'):html.index("</table>")]
         self.assertEqual(table.count('data-sort-value="Indexfonds"'), 1)
         self.assertIn('<span class="tags"><span class="chip">Depot A</span><span class="chip">Depot B</span></span>', table)
-        # 3,5 + 1,5 Stück; Werte summiert; Kaufkurs (1000 × 3,5 + 1100 × 1,5) ÷ 5 = 1030, beide belegt.
-        for text in ('data-label="Stücke" data-sort-value="5"', 'data-sort-value="6001">', 'data-sort-value="5150">',
+        # 5 Stück, davon 3,5 aus Depot A. Der FIFO-Einstand beider Depots beträgt zusammen 5.170 EUR.
+        for text in ('data-label="Stücke" data-sort-value="5"', 'data-sort-value="6001">',
+                     'data-label="Kaufwert" data-sort-value="5170">',
                      'data-label="Wertentwicklung" data-sort-value="16.52"'):  # 851 ÷ 5150 = 16,524… %
             self.assertIn(text, table)
         self.assertIn("Kaufkurs <span class=\"num \">1.030,00 €</span>", table)

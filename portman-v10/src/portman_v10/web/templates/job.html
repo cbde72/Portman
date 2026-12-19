@@ -62,7 +62,7 @@
   <p>{{ job.completed_documents }} von {{ job.document_count }} Dokumenten · {{ job.progress }} %{% if job_duration %} · Einlesedauer {{ job_duration }}{% endif %}</p>
   {% if job.error_code %}<p class="error">{{ job.error_code.value }}</p>{% endif %}
 
-  <details id="document-list"{% if documents|length <= 3 %} open{% endif %}>
+  <details id="document-list">
   <summary><h2 style="display:inline">Belege ({{ documents|length }})</h2></summary>
   {% for document in documents %}
     <section>
@@ -176,7 +176,7 @@
               <button type="submit">Alle Bestätigungen aufheben ({{ retained.manual }})</button>
             </form>
           {% endif %}
-          <details{% if retained.events|length <= 10 %} open{% endif %}><summary>Verbliebene Buchungen</summary>
+          <details><summary>Verbliebene Buchungen</summary>
             <ul id="retained-events">{% for item in retained.events %}<li><a href="{{ url_for('transaction_detail', event_id=item.event_id) }}">{{ item.date }} · {{ item.description }}</a> – {{ item.classification }}{% if item.manual %} (manuell){% endif %}</li>{% endfor %}</ul>
           </details>
         {% else %}

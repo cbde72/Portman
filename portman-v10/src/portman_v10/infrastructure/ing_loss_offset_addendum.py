@@ -68,7 +68,7 @@ def _record_notice_basis(connection, item, import_id, now, row, account, instrum
         return False
     notices = connection.execute(
         "SELECT n.notice_id,n.components_json FROM instrument_tax_notices n JOIN imports i USING(import_id) "
-        "WHERE i.status='committed' AND n.depot_account_id=? AND n.instrument_id=? AND n.tax_year=?",
+        "WHERE i.status='committed' AND n.notice_kind='ADVANCE_TAX' AND n.depot_account_id=? AND n.instrument_id=? AND n.tax_year=?",
         (account, instrument, row["tax_year"]),
     ).fetchall()
     matching = []

@@ -71,7 +71,7 @@ V10_INFORMATION_HANDLERS = frozenset({("user.comdirect-ertraege", "kosteninforma
                                       ("user.pbb-direkt", "archiv"),
                                       # 4.66: Festgeld-Zinsmitteilung ist Zweitinformation; gebucht wird über den Auszug.
                                       ("renault.kontoauszug", "zinsmitteilung"),
-                                      ("baader.pdf", "tageskontoauszug"),
+                                      ("baader.pdf", "tageskontoauszug"), ("baader.pdf", "ex_ante_kosteninformation"),
                                       # 4.55: Verlustverrechnung/Steuerausgleich – nur Steuerinformation (Geld über den Auszug).
                                       ("baader.pdf", "steuerausgleich"), ("user.ing-wertpapiere", "steuerverrechnung"),
                                       ("user.ing-wertpapiere", "verlustverrechnung_zusatzbeleg"),
@@ -194,7 +194,7 @@ V10_ADDITIONAL_HANDLERS = frozenset({
     ("baader.pdf", handler_id) for handler_id in (
         "quartalsaufstellung", "jahresdepotauszug", "dividende", "vorabpauschale",
         "depotuebertrag", "wertpapierabrechnung", "periodenkontoauszug", "tageskontoauszug", "kapitalmassnahme", "steuerausgleich",
-        "zero_depotuebersicht", "kryptoabrechnung", "ertraegnisaufstellung", "steuerbescheinigung",
+        "zero_depotuebersicht", "kryptoabrechnung", "ertraegnisaufstellung", "steuerbescheinigung", "ex_ante_kosteninformation",
     )
 }) | frozenset({
     ("user.ing-wertpapiere", handler_id) for handler_id in (
@@ -592,6 +592,11 @@ class PortmanParserAdapter:
         elif handler_key in V10_STATEMENT_AS_CASH_HANDLERS:
             result = self._statement_cash_events(result, keep_tax_lines=handler_key in V10_STATEMENT_TAX_LINE_HANDLERS,
                                                  purpose_only=handler_key in V10_CARD_STATEMENT_HANDLERS)
+        if handler_key == ("baader.pdf", "tageskontoauszug"):
+            # Der Parser liest die Tageszeilen für den Saldoabgleich. V10 bucht aus dem Periodenauszug.
+            result = replace(result, events=tuple(
+                event for event in result.events if event.kind != "CASH_BOOKING" or event.security_movements
+            ))
         evidence_by_id = {item.evidence_id: item for item in result.evidence}
         known_event_ids = {event.event_id for event in result.events}
         document_issues = tuple(issue for issue in issues if issue.event_id is None or issue.event_id not in known_event_ids)
@@ -944,6 +949,9 @@ class PortmanParserAdapter:
                                                account_sections=self._preview_account_sections(result, result.plugin_id))
         if information and not candidate_items:
             # Snapshots and account/depot reports describe a state, never a purchase or cash booking.
+            information_evidence = tuple(
+                PreviewEvidence(ev.evidence_id, ev.page_number, ev.field, ev.excerpt, ev.source_ref) for ev in result.evidence
+            ) if handler_key in {("baader.pdf", "tageskontoauszug"), ("baader.pdf", "ex_ante_kosteninformation")} else ()
             candidate_items.append(PreviewItem(
                 candidate_id=f"{document_id}:information", kind="information_document", disposition="unclassified",
                 account_ids=(), instrument_ids=(), amounts=(), effective_dates=(), description=None,
@@ -952,6 +960,7 @@ class PortmanParserAdapter:
                 parser_schema_version=result.schema_version, suggested_kind="information",
                 review_status="information", warnings=(),
                 original_text="\n".join(page.text for page in document.pages)[:12000],
+                source_evidence=information_evidence,
                 parser_package_version=self.package_version, parser_api_version=self.api_version,
                 extraction_preparation_version=preparation_version,
             ))
@@ -2211,8 +2220,15 @@ class PortmanParserAdapter:
             refund = ((detection.plugin_id, detection.handler_id) in V10_STATEMENT_TAX_LINE_HANDLERS
                       and any(_value(movement.movement_type) == CashMovementType.TAX_REFUND for movement in event.cash_movements))
             for component in tax.components:
-                amount = -component.amount if refund and isinstance(component.amount, Decimal) else component.amount
-                components.append(PreviewComponent("tax", component.kind, _exact(amount), component.currency, "explanatory", False,
+                issuer_tax_kinds = {
+                    "ISSUER_WITHHELD_CAPITAL_GAINS_TAX": "issuer_withheld_capital_gains_tax",
+                    "ISSUER_WITHHELD_SOLIDARITY_SURCHARGE": "issuer_withheld_solidarity_surcharge",
+                }
+                category = "tax_detail" if component.kind in issuer_tax_kinds else "tax"
+                kind = issuer_tax_kinds.get(component.kind, component.kind)
+                issuer_reversal = category == "tax_detail" and event.kind == "REVERSAL"
+                amount = -component.amount if (refund or issuer_reversal) and isinstance(component.amount, Decimal) else component.amount
+                components.append(PreviewComponent(category, kind, _exact(amount), component.currency, "explanatory", False,
                                                    source_evidence_ids=tuple(component.evidence_ids or tax.evidence_ids)))
             # 4.47: anrechenbare ausländische Quellensteuer (Parser ab 0.26.0) als Steuerdetail, nie als Zahlung.
             # V10-216: Teilfreistellungssatz als Anteil (0.3 = 30 %) ohne Währung; nie summiert (_TAX_RATE_KINDS).
@@ -2461,11 +2477,15 @@ class PortmanParserAdapter:
             references.append(("security_ticker", parsed_ticker))
         if ((detection.plugin_id, detection.handler_id) == ("baader.pdf", "periodenkontoauszug")
                 and event.kind == "CASH_BOOKING" and len(event.trades) == 1 and event.trades[0].side == "BUY"):
-            # 4.71: Stück und Name laut Buchungstext „Krypto Kauf …“ (Parser prüft Stück × Kurs gegen die Belastung).
-            printed_quantity, printed_name = _value(event.trades[0].quantity), _value(event.trades[0].security_name)
-            if isinstance(printed_quantity, Decimal) and printed_name:
-                references.extend((("statement_crypto_quantity", format(printed_quantity, "f")),
-                                   ("statement_crypto_name", printed_name)))
+            trade = event.trades[0]
+            printed_quantity = _value(trade.quantity)
+            if isinstance(printed_quantity, Decimal) and printed_quantity > 0:
+                if _value(trade.isin):
+                    references.append(("statement_security_quantity", format(printed_quantity, "f")))
+                elif printed_name := _value(trade.security_name):
+                    # Der Parser prüft Stück × Kurs gegen die Belastung beim Kryptokauf.
+                    references.extend((("statement_crypto_quantity", format(printed_quantity, "f")),
+                                       ("statement_crypto_name", printed_name)))
         if zero_total_trade:
             references.append(("zero_total_trade", "true"))
             # Prüfbefund P8: Belegwährung des Totals 0,00 als Erlöswährung der FIFO-Zuteilung (Erlös 0).

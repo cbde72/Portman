@@ -19,8 +19,10 @@ from portman_v10.application.contracts import (
     ExemptionOrder, ExemptionOrderInput, ImportDocumentResult, ImportJob, ImportPage, ImportPreview, ImportReviewState, ImportStart, ImportSummary,
     Instrument, InstrumentIdentifier, InstrumentInput, InstrumentPage, OpenFigiLookupResult, OpenFigiSuggestion, OpeningBalance, OpeningBalanceInput, Overview, PossibleDuplicatePage, PreviewItem, RollbackPreview,
     RollbackReport, RollbackSelection, Search, TaxConsumption, TaxSubjectPage, TaxSummary,
-    TaxSubject, TaxSubjectInput, TaxConsumptionInput, TaxInstitutionSetting, TaxInstitutionSettingInput, TransactionDetail, TransactionPage, TransactionSummary,
+    TaxSubject, TaxSubjectInput, TaxConsumptionInput, TaxInstitutionSetting, TaxInstitutionSettingInput, LossPotOpening, LossPotOpeningInput, TransactionDetail, TransactionPage, TransactionSummary,
     IntegrityReport,
+    DerivedBalancesRebuildReport,
+    ReprocessingDocumentOptions, ReprocessingDocumentPage,
     CapitalActionInput, CapitalActionReport,
     BaseRate, BaseRateInput, FundCharacteristic, FundCharacteristicInput,
     ExportPage,
@@ -95,6 +97,7 @@ class FakeService(OfflineOnlineService):
             "demo-tax-subject": TaxSubject("demo-tax-subject", "Beispielbank:Demo", "Demo-Inhaber", ("demo-giro",), 1)
         }
         self.tax_institution_settings: dict[str, TaxInstitutionSetting] = {}
+        self.loss_pot_openings: dict[tuple, LossPotOpening] = {}
         self.tax_consumptions: dict[tuple[str, int], list[TaxConsumptionInput]] = {}
         self.tax_summaries: dict[tuple[str, int], TaxSummary] = {
             ("demo-tax-subject", 2025): TaxSummary(
@@ -248,6 +251,22 @@ class FakeService(OfflineOnlineService):
         ) for job in ordered_jobs[offset:offset + limit])
         open_count = sum(job.state in {"queued", "running", "needs_review"} for job in self.jobs.values())
         return ImportPage(summaries, next_cursor, self.data_revision, open_count)
+
+    def search_imports(self, *, cursor: str | None = None, limit: int = 50, status: str | None = None,
+                       query: str | None = None, bank: str | None = None, date_from: str | None = None,
+                       date_to: str | None = None) -> ImportPage:
+        page = self.list_imports(None, 500)
+        rows = [item for item in page.items
+                if (status not in {"pending", "history"} or
+                    (item.import_status in {"started", "preview", "failed"} if status == "pending" else
+                     item.import_status in {"committed", "cancelled", "rolled_back"}))
+                and (status not in {"started", "preview", "committed", "cancelled", "failed", "rolled_back"} or item.import_status == status)
+                and (not query or query.casefold() in " ".join(item.filenames).casefold() or query.casefold() in (item.bank or "").casefold())
+                and (not bank or bank.casefold() in (item.bank or "").casefold())
+                and (not date_from or item.started_at[:10] >= date_from)
+                and (not date_to or item.started_at[:10] <= date_to)]
+        offset, next_cursor = self._page(cursor, limit, len(rows))
+        return ImportPage(tuple(rows[offset:offset + limit]), next_cursor, page.data_revision, page.open_count)
 
     def get_account(self, account_id: str) -> Account:
         try:
@@ -1253,6 +1272,20 @@ class FakeService(OfflineOnlineService):
     def start_reparse(self):
         raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Nachträgliches Einlesen ist im Testdienst nicht verfügbar")
 
+    def list_reprocessing_documents(self, **_filters):
+        return ReprocessingDocumentPage((), 0)
+
+    def reprocessing_document_options(self):
+        return ReprocessingDocumentOptions()
+
+    def start_reprocessing_import(self, document_ids):
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Wiederverarbeitung ist im Testdienst nicht verfügbar")
+
+    def rebuild_derived_balances(self, expected_data_revision):
+        if expected_data_revision != self.data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten haben sich geändert; bitte neu laden")
+        return DerivedBalancesRebuildReport(self.data_revision, 0, 0, 0, 0, 0)
+
     def get_latest_reparse(self):
         return None
 
@@ -1693,6 +1726,21 @@ class FakeService(OfflineOnlineService):
         self.tax_institution_settings[key] = saved
         self.data_revision += 1
         self._record_audit("tax_institution_setting", key, "update" if current else "create", current, saved)
+        return saved
+
+    def list_loss_pot_openings(self, through_year: int) -> tuple[LossPotOpening, ...]:
+        return tuple(opening for opening in self.loss_pot_openings.values() if opening.tax_year <= through_year)
+
+    def save_loss_pot_opening(self, value: LossPotOpeningInput) -> LossPotOpening:
+        key = (value.bank.casefold(), value.scope_id, value.pot, value.tax_year)
+        current = self.loss_pot_openings.get(key)
+        revision = current.revision if current else 0
+        if revision != value.expected_revision or self.data_revision != value.expected_data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Anfangsstand oder Daten wurden geändert")
+        saved = LossPotOpening(*key, value.day, value.amount, value.document_id, revision + 1)
+        self.loss_pot_openings[key] = saved
+        self.data_revision += 1
+        self._record_audit("loss_pot_opening", "|".join(map(str, key)), "update" if current else "create", current, saved)
         return saved
 
     def get_tax_subject(self, tax_subject_id: str) -> TaxSubject:

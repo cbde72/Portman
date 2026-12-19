@@ -116,6 +116,39 @@ class RealizedGainsTests(RealizedGainsFixture):
         self.assertEqual((gain.status, gain.taxes, gain.proceeds, gain.result), ("uncertain", None, R(1195), R(195)))
         self.assertIn("Steuerabzug laut Beleg nicht erfasst", gain.reason)
 
+    def test_booked_sale_consumption_is_replayed_once_and_printed_zero_tax_is_known(self):
+        self._lot("lot-a", date(2025, 1, 10), "10", "100")
+        self._report("r1", "2025-12-31", "10")
+        self._sale("sell-1", date(2026, 6, 1), "90", "10", components=(("fee", "1"),))
+        with self.store.transaction() as connection:
+            connection.execute(
+                "INSERT INTO event_components(component_id,event_id,component_type,component_subtype,amount_decimal,currency) "
+                "VALUES('tax-total','sell-1','other','actually_withheld_tax','0','EUR')")
+            self.store._allocate_sale_lots(connection, "sell-1", "sell-1-qty", self.depot.account_id,
+                                           self.fund.instrument_id, "-10", "90", "EUR")
+        gain = self._gains()["sell-1"]
+        self.assertEqual((gain.status, gain.taxes, gain.cost, gain.result, gain.uncovered_quantity),
+                         ("known", R(0), R(100), R(-10), R(0)))
+        self.assertEqual(self.workflow.get_realized_gains().totals[0].losses, R(-10))
+
+    def test_zero_settlement_proves_proceeds_for_sale_without_cash_position(self):
+        self._lot("lot-a", date(2025, 1, 10), "1", "10")
+        self._report("r1", "2025-12-31", "1")
+        day = date(2026, 6, 1)
+        self.store.save_event(PersistedEventInput(
+            EventInput("sell-zero", "SELL", day),
+            (PositionInput("sell-zero-qty", self.depot.account_id, day,
+                           instrument_id=self.fund.instrument_id, quantity=ExactValue("-1")),),
+            (ComponentInput("sell-zero-fee", "fee", ExactValue("0.05"), "EUR", None),)))
+        self.assertIsNone(self._gains()["sell-zero"].proceeds)
+        with self.store.transaction() as connection:
+            connection.executemany(
+                "INSERT INTO event_components(component_id,event_id,component_type,component_subtype,amount_decimal,currency)"
+                " VALUES(?,'sell-zero',?,?,'0','EUR')",
+                (("basis", "other", "actually_withheld_tax"), ("total", "trade_value", "settlement_amount")))
+        gain = self._gains()["sell-zero"]
+        self.assertEqual((gain.status, gain.proceeds, gain.cost, gain.result), ("known", R(0), R(10), R(-10)))
+
     def test_year_and_depot_filter(self):
         self._lot("lot-a", date(2024, 1, 10), "10", "1000")
         self._sale("sell-2025", date(2025, 6, 1), "290", "2")

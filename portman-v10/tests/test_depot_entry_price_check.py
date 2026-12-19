@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from portman_v10.application.contracts import (
-    AccountIdentifier, AccountInput, CommitImport, ConflictDecision, DocumentUpload, ImportStart, InstrumentInput,
+    AccountIdentifier, AccountInput, CapitalActionInput, CommitImport, ConflictDecision, DocumentUpload, ImportStart, InstrumentInput,
     OpeningBalanceInput,
 )
 from portman_v10.domain.rational import RationalAmount
@@ -75,6 +75,18 @@ class DepotEntryPriceCheckTests(unittest.TestCase):
         self.assertEqual(basf.current_quantity, RationalAmount(3))
         self.assertEqual(basf.document_entry_price, RationalAmount.from_decimal("9.75"))
         self.assertEqual(basf.entry_price_difference, RationalAmount.from_decimal("0.25"))
+
+    def test_historical_fifo_excludes_lots_created_by_a_later_split(self, _link):
+        before, after = date(2026, 9, 15), date(2026, 9, 16)
+        revision = self.workflow.get_depot_holdings(before, (self.depot,), include_history=False).data_revision
+        self.workflow.apply_capital_action(CapitalActionInput(
+            "stock-split", "split", after, self.depot, self.basf, self.depot, self.basf,
+            ExactValue("2"), ExactValue("6"), "Split laut Beleg", revision))
+        for day, quantity in ((before, 2), (after, 6)):
+            with self.subTest(day=day):
+                holding = self._holdings(day)[self.basf]
+                self.assertEqual((holding.current_quantity, holding.fifo_cost_basis, holding.fifo_cost_status),
+                                 (RationalAmount(quantity), RationalAmount(39, 2), "known"))
 
     def test_quantity_mismatch_on_report_day_is_not_comparable(self, _link):
         """Weicht der belegte Bestand vom Reportbestand ab, gibt es keinen Vergleichswert (keine Teilrechnung)."""

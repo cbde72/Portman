@@ -65,7 +65,7 @@ def record_itemized_tax_bases(connection, import_id, items, now):
                 if kind == "ADVANCE":
                     notices = connection.execute(
                         "SELECT notice_id,components_json,accrual_date FROM instrument_tax_notices "
-                        "WHERE document_id=? AND instrument_id=? AND tax_year=? AND (depot_account_id=? OR depot_account_id IS NULL)",
+                        "WHERE notice_kind='ADVANCE_TAX' AND document_id=? AND instrument_id=? AND tax_year=? AND (depot_account_id=? OR depot_account_id IS NULL)",
                         (item.document_id, instrument_id, int(row["date"][:4]), depot)
                     ).fetchall()
                     if notices:
@@ -157,7 +157,7 @@ def list_loss_pot_activity(store, year: int) -> tuple[LossPotActivity, ...]:
             result.append(LossPotActivity(date.fromisoformat(event["day"]), kind, accounts, instruments, documents, basis))
         for notice in connection.execute(
             "SELECT notice_id,depot_account_id,accrual_date,instrument_id,document_id,components_json "
-            "FROM instrument_tax_notices WHERE tax_year=? ORDER BY accrual_date,notice_id", (year,),
+            "FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' AND tax_year=? ORDER BY accrual_date,notice_id", (year,),
         ):
             components = advance_components_from_addenda(connection, notice["notice_id"], json.loads(notice["components_json"]))
             basis = _basis((row.get("currency"), row.get("amount")) for row in components if row.get("kind") == "assessment_basis")

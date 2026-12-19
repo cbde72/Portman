@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from itertools import groupby
 
-from portman_v10.application.contracts import Account, Instrument, LossOffsetPotRecord, LossOffsetRecord, LossPotActivity, RealizedGain, TaxSubject
+from portman_v10.application.contracts import Account, Instrument, LossOffsetPotRecord, LossOffsetRecord, LossPotActivity, LossPotOpening, RealizedGain, TaxSubject
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue
 
@@ -55,6 +55,11 @@ class LossPotReview:
     foreign_tax_paid: RationalAmount | None = None
     foreign_tax_creditable: RationalAmount | None = None
     foreign_tax_credited: RationalAmount | None = None
+    opening_amount: RationalAmount | None = None
+    opening_source: str = ""
+    opening_candidate_date: date | None = None
+    opening_candidate_document_id: str | None = None
+    manual_opening: LossPotOpening | None = None
 
     @property
     def sale_loss_surplus(self) -> RationalAmount | None:
@@ -65,8 +70,9 @@ class LossPotReview:
 
 
 def review_loss_pot_history(year, first_year, accounts, instruments, subjects, sales, records, today, load_records, load_activity,
-                           *, institution_settings=None):
+                           *, institution_settings=None, manual_openings=()):
     """Führt berechenbare Endstände in das Folgejahr fort. Bei einer Lücke kann ein belegter Jahresendstand neu starten."""
+    first_year = min((first_year, *(opening.tax_year for opening in manual_openings if opening.tax_year <= year)))
     carry = {}
     previous = load_records(first_year - 1)
     previous_activity = load_activity(first_year - 1)
@@ -77,7 +83,7 @@ def review_loss_pot_history(year, first_year, accounts, instruments, subjects, s
         review = review_loss_pots(review_year, accounts, instruments, subjects,
                                   sales if review_year == year else (), bank_records, today,
                                   activity=activity, previous_records=previous, carried=carry, previous_activity=previous_activity,
-                                  institution_settings=institution_settings)
+                                  institution_settings=institution_settings, manual_openings=manual_openings)
         carry = {(row.bank.casefold(), row.scope_id, row.pot): row.current for row in review
                  if row.current is not None and review_year < today.year}
         previous = bank_records
@@ -92,6 +98,7 @@ def review_loss_pots(
     carried: dict[tuple[str, str, str], RationalAmount] | None = None,
     previous_activity: tuple[LossPotActivity, ...] | None = None,
     institution_settings: dict[str, bool] | None = None,
+    manual_openings: tuple[LossPotOpening, ...] = (),
 ) -> tuple[LossPotReview, ...]:
     """Rechnet steuerliche Beträge je Bank und Steuerbezug bis Jahresende und bis zum Bankstichtag."""
     first_day = date(year, 1, 1)
@@ -118,6 +125,9 @@ def review_loss_pots(
     references = {}
     checkpoints = {}
     closing = {}
+    scope_documents = {}
+    manual_by_key = {((opening.bank.casefold(), opening.scope_id), opening.pot): opening
+                     for opening in manual_openings if opening.tax_year == year and opening.day <= last_day}
     asset_types = {item.instrument_id: item.asset_type.casefold() for item in instruments}
     previous_day = first_day - timedelta(days=1)
     for record in (*previous_records, *bank_records):
@@ -125,6 +135,8 @@ def review_loss_pots(
         if record.currency != "EUR" or len(linked) != 1 or None in linked:
             continue
         scope = next(iter(linked))
+        if first_day <= record.as_of <= last_day and record.document_id:
+            scope_documents.setdefault(scope, []).append((record.as_of, record.document_id))
         for pot in _loss_values(record):
             key = scope, pot.pot
             after = _nonnegative(pot.after)
@@ -174,10 +186,20 @@ def review_loss_pots(
         entries = activity_by_scope[scope]
         stock_key = scope, "STOCK_LOSSES"
         general_key = scope, "OTHER_LOSSES"
-        stock_start = _opening(carried.get((*scope, "STOCK_LOSSES")), closing.get(stock_key, {}),
-                               checkpoints.get(stock_key, ()), entries, "STOCK_LOSSES", previous_day)
-        general_start = _opening(carried.get((*scope, "OTHER_LOSSES")), closing.get(general_key, {}),
-                                 checkpoints.get(general_key, ()), entries, "OTHER_LOSSES", previous_day)
+        starts = {}
+        for key in (stock_key, general_key):
+            pot = key[1]
+            prior = carried.get((*scope, pot))
+            automatic = _opening(prior, closing.get(key, {}), checkpoints.get(key, ()), entries, pot, previous_day)
+            manual = manual_by_key.get(key)
+            source = "Übertrag" if automatic is not None and prior is not None else "Bankbeleg" if automatic is not None else ""
+            start = automatic
+            # Eine nachträglich belegte Öffnung ersetzt den manuellen Ersatzwert bei jeder Berechnung.
+            if start is None and manual is not None:
+                start, source = (manual.day, RationalAmount.from_decimal(manual.amount.text)), "manuell"
+            candidate = _first_opening_document(checkpoints.get(key, ()), entries, pot, scope_documents.get(scope, ()))
+            starts[pot] = (start, source, candidate, manual)
+        stock_start, general_start = starts["STOCK_LOSSES"][0], starts["OTHER_LOSSES"][0]
         for pot in ("STOCK_LOSSES", "OTHER_LOSSES"):
             as_of, bank_balance, document_id = references.get((scope, pot), (last_day, None, None))
             gains = losses = ZERO
@@ -211,14 +233,18 @@ def review_loss_pots(
             if latest is not None:
                 as_of, bank_balance, document_id = latest.day, latest.amount, latest.document_id
                 reason = reason or latest.reason
-            start = stock_start if pot == "STOCK_LOSSES" else general_start
+            start, source, candidate, manual = starts[pot]
             rows.append(LossPotReview(bank, owner, pot, as_of, gains, losses, known, missing, bank_balance, document_id,
                                       current, latest.calculated if latest else None, latest.difference if latest else None,
-                                      reason, start[0] if start else None, last_day, comparisons, scope[1]))
+                                      reason, start[0] if start else None, last_day, comparisons, scope[1],
+                                      opening_amount=start[1] if start else None, opening_source=source,
+                                      opening_candidate_date=candidate[0] if candidate else None,
+                                      opening_candidate_document_id=candidate[1] if candidate else None, manual_opening=manual))
     return tuple(rows)
 
 
-def review_foreign_tax_pots(year, accounts, subjects, annual_records, bank_records, institution_settings=None):
+def review_foreign_tax_pots(year, accounts, subjects, annual_records, bank_records, institution_settings=None,
+                            *, transaction_overviews=()):
     """Rechnet den jährlichen Quellensteuertopf aus Bankwerten und vergleicht belegte Stände am gleichen Stichtag.
 
     Verfügbar ist höchstens die kleinere belegte Summe aus gezahlter und anrechenbarer Quellensteuer. Davon wird die
@@ -270,6 +296,34 @@ def review_foreign_tax_pots(year, accounts, subjects, annual_records, bank_recor
             group["end"] = max(group["end"], record.period_end)
             group["account_ids"].add(account_id)
 
+    # Ein belegter Banktopf bleibt sichtbar, auch wenn zur Steuerbeziehung noch
+    # keine vollständige Jahresbescheinigung mit den Rechenbestandteilen vorliegt.
+    for record in bank_records:
+        if getattr(record, "currency", "EUR") != "EUR" or not any(pot.pot == "FOREIGN_TAX" for pot in record.pots):
+            continue
+        record_bank = aliases.get(record.bank.casefold(), record.bank.casefold())
+        linked_ids = {account_id for account_id in (record.account_id, record.depot_account_id) if account_id}
+        for account_id in linked_ids:
+            account = account_by_id.get(account_id)
+            if account is None:
+                continue
+            bank = (account.institution or "").strip() or "Bank nicht zugeordnet"
+            if bank.casefold() != record_bank:
+                continue
+            if institution_settings is not None and not institution_settings.get(bank.casefold(), True):
+                continue
+            assigned = subject_by_account.get(account_id, ())
+            owner_subject = assigned[0] if len(assigned) == 1 else None
+            scope_id = owner_subject.tax_subject_id if owner_subject else account_id
+            key = bank.casefold(), scope_id
+            if key not in grouped:
+                owner = (owner_subject.owner_label or owner_subject.bank_owner_context) if owner_subject else account.name
+                grouped[key] = {"bank": bank, "owner": owner, "records": [], "end": record.as_of,
+                                "account_ids": set()}
+            elif not grouped[key]["records"]:
+                grouped[key]["end"] = max(grouped[key]["end"], record.as_of)
+            grouped[key]["account_ids"].add(account_id)
+
     output = []
     keys = ("foreign_tax_withheld", "creditable_foreign_tax_arisen", "credited_foreign_tax")
     for (bank_key, scope_id), group in grouped.items():
@@ -277,8 +331,18 @@ def review_foreign_tax_pots(year, accounts, subjects, annual_records, bank_recor
         records = [record for record in group["records"] if record.covers_subject] or group["records"]
         amounts = {key: [] for key in keys}
         missing = False
+        seen_coverages = {}
         for record in records:
             values = {value.key: value.amount for value in record.values}
+            # Jahresbescheinigungen sind kumulative Stände. Wiederholte Belege desselben Depots
+            # zählen höchstens einmal; abweichende Wiederholungen machen den Wert ungeklärt.
+            coverage = "subject" if record.covers_subject else record.depot_account_id
+            signature = tuple((key, values[key].text if key in values else None) for key in keys)
+            if coverage in seen_coverages:
+                if seen_coverages[coverage] != signature:
+                    missing = True
+                continue
+            seen_coverages[coverage] = signature
             for key in keys:
                 if key not in values:
                     missing = True
@@ -287,7 +351,7 @@ def review_foreign_tax_pots(year, accounts, subjects, annual_records, bank_recor
         paid = creditable = credited = balance = None
         reason = ""
         if missing or any(not amounts[key] for key in keys):
-            reason = "Bezahlte, anrechenbare oder bereits angerechnete Quellensteuer ist nicht vollständig belegt"
+            reason = "Widersprüchliche oder unvollständige Quellensteuerwerte; keine Summe gebildet"
         else:
             paid, creditable, credited = (sum(amounts[key], ZERO) for key in keys)
             balance = max(ZERO, min(paid, creditable) - credited)
@@ -305,6 +369,10 @@ def review_foreign_tax_pots(year, accounts, subjects, annual_records, bank_recor
         document_id = state_matches[0][0].document_id if len(values) == 1 and state_matches else None
         calculated = balance if bank_balance is not None else None
         difference = calculated - RationalAmount.from_decimal(bank_balance.text) if calculated is not None else None
+        if len(values) > 1:
+            reason = "Widersprüchliche gleichdatierte Bankstände; Abweichung nicht berechnet"
+        elif not records and bank_balance is not None:
+            reason = "Bankstand belegt; Quellensteuerwerte aus Jahresbelegen fehlen"
         comparison = ()
         if bank_balance is not None:
             comparison = (LossPotComparison(group["end"], bank_balance, calculated, difference, document_id, reason),)
@@ -312,7 +380,89 @@ def review_foreign_tax_pots(year, accounts, subjects, annual_records, bank_recor
                                     paid if paid is not None else ZERO, credited if credited is not None else ZERO, 0, 0, bank_balance, document_id,
                                     balance, calculated, difference, reason, None, group["end"], comparison, scope_id,
                                     paid, creditable, credited))
-    return tuple(sorted(output, key=lambda row: (row.bank.casefold(), row.owner.casefold(), row.scope_id)))
+    # Ohne Jahresbescheinigung kann ein bekannter kumulierter Anrechnungsstand zusammen mit den vollständigen
+    # Einzelbelegen den Quellensteuertopf berechnen. Ein expliziter Bankstand bleibt separat als Referenz.
+    references = {(row.bank.casefold(), row.scope_id): row for row in output}
+    by_subject = {subject.tax_subject_id: subject for subject in subjects}
+    for overview in transaction_overviews:
+        subject = by_subject.get(overview.tax_subject_id)
+        if subject is None or overview.tax_year != year:
+            continue
+        banks = {(account_by_id[account_id].institution or "").strip() for account_id in subject.account_ids if account_id in account_by_id}
+        if len(banks) != 1 or not (bank := next(iter(banks))):
+            continue
+        key = bank.casefold(), subject.tax_subject_id
+        if institution_settings is not None and not institution_settings.get(key[0], True):
+            continue
+        reference = references.get(key)
+        annual_group = grouped.get(key)
+        if annual_group and annual_group["records"] and reference is not None and reference.current is not None:
+            continue
+        annual_values = _partial_annual_foreign_tax(annual_group["records"]) if annual_group else {}
+        if annual_values is None:  # Widersprüchliche Jahresbescheinigungen bleiben offen.
+            continue
+        accounts_in_scope = set(subject.account_ids)
+        documents = {document for notice in overview.notices for document in notice.document_ids}
+        credits = [(record, state) for record in bank_records
+                   if record.currency == "EUR" and aliases.get(record.bank.casefold(), record.bank.casefold()) == key[0]
+                   and {record.account_id, record.depot_account_id} & accounts_in_scope
+                   and (record.source != "TAX_NOTICE_STATE" or record.document_id in documents)
+                   for state in record.pots if state.pot == "CREDITED_FOREIGN_TAX" and _nonnegative(state.after) is not None]
+        if "credited_foreign_tax" in annual_values:
+            credited = annual_values["credited_foreign_tax"]
+            credit_day = annual_group["end"]
+        elif credits:
+            credit_day = max(record.as_of for record, _state in credits)
+            credit_values = {_nonnegative(state.after) for record, state in credits if record.as_of == credit_day}
+            credited = next(iter(credit_values)) if len(credit_values) == 1 else None
+        else:
+            continue
+        paid = annual_values.get("foreign_tax_withheld", _complete_tax_total(overview, "tax", "WITHHOLDING_TAX"))
+        creditable = annual_values.get("creditable_foreign_tax_arisen", _complete_tax_total(overview, "other", "creditable_foreign_tax"))
+        relevant_days = [notice.booking_date for notice in overview.notices
+                         if any((value.component_type, value.subtype) in {("tax", "WITHHOLDING_TAX"), ("other", "creditable_foreign_tax")}
+                                and (value.amount is None or RationalAmount.from_decimal(value.amount.text) != ZERO)
+                                for value in notice.components)]
+        covered = not overview.truncated and (not relevant_days or max(relevant_days) <= credit_day)
+        balance = (max(ZERO, min(paid, creditable) - credited)
+                   if paid is not None and creditable is not None and credited is not None and covered else None)
+        reason = ("Aus vollständigen erfassten Einzelbelegen und dem belegten Anrechnungsstand berechnet"
+                  if balance is not None else "Einzelbelege oder Anrechnungsstand unvollständig")
+        bank_balance = reference.bank_balance if reference else None
+        bank_day = reference.as_of if reference else credit_day
+        bank_document = reference.document_id if reference else None
+        calculated = balance if bank_balance is not None and bank_day == credit_day else None
+        difference = calculated - RationalAmount.from_decimal(bank_balance.text) if calculated is not None else None
+        if reference is not None and bank_day != credit_day:
+            reason += "; Bankstand hat einen anderen Stichtag"
+        row = LossPotReview(bank, subject.owner_label or subject.bank_owner_context, "FOREIGN_TAX", bank_day,
+                            paid if paid is not None else ZERO, credited if credited is not None else ZERO, 0, 0,
+                            bank_balance, bank_document, balance, calculated, difference, reason,
+                            date(year, 1, 1), credit_day, (), subject.tax_subject_id, paid, creditable, credited)
+        references[key] = row
+    return tuple(sorted(references.values(), key=lambda row: (row.bank.casefold(), row.owner.casefold(), row.scope_id)))
+
+
+def _partial_annual_foreign_tax(records):
+    """Übernimmt einzeln vollständig belegte Jahreswerte, auch wenn andere Felder fehlen."""
+    keys = ("foreign_tax_withheld", "creditable_foreign_tax_arisen", "credited_foreign_tax")
+    selected = [record for record in records if record.covers_subject] or records
+    by_coverage = {}
+    for record in selected:
+        coverage = "subject" if record.covers_subject else record.depot_account_id
+        known = {value.key: _nonnegative(value.amount) for value in record.values if value.key in keys}
+        if coverage in by_coverage and by_coverage[coverage] != known:
+            return None
+        by_coverage[coverage] = known
+    return {key: sum((values[key] for values in by_coverage.values()), ZERO)
+            for key in keys if by_coverage and all(values.get(key) is not None for values in by_coverage.values())}
+
+
+def _complete_tax_total(overview, component_type, subtype):
+    values = [value for value in overview.totals if (value.component_type, value.subtype) == (component_type, subtype)]
+    if len(values) != 1 or values[0].currency != "EUR" or values[0].completeness != "complete" or values[0].amount is None:
+        return None
+    return RationalAmount.from_decimal(values[0].amount.text)
 
 
 def _loss_values(record):
@@ -348,6 +498,20 @@ def _activity_pot(entry, asset_types):
             return "OTHER_LOSSES"
         return "skip" if asset == "crypto" else None
     return "OTHER_LOSSES"
+
+
+def _first_opening_document(checkpoints, entries, pot, scope_documents):
+    """Erster für den jeweiligen Topf erfasster Beleg des Jahres, vor dessen Bewegungen der Startwert gilt."""
+    dated = [(entry.day, document) for entry, bucket in entries
+             if entry.day is not None and (bucket in (None, pot) or pot == "OTHER_LOSSES")
+             for document in entry.document_ids]
+    dated.extend((record.as_of, record.document_id) for record, _state in checkpoints if record.document_id)
+    if not dated:
+        return None
+    first = min(day for day, _document in dated)
+    linked = {document for day, document in dated if day == first}
+    bank = {document for day, document in scope_documents if day == first and document in linked}
+    return first, min(bank or linked)
 
 
 def _opening(carried, closing, checkpoints, entries, pot, previous_day):
@@ -469,13 +633,17 @@ def _balance(pot, day, entries, stock_start, general_start):
         return None, "Anfangsstand fehlt"
     stock_net = other_net = ZERO
     for entry, bucket in entries:
-        if entry.day is None or entry.day <= day:
+        if entry.day is None or start[0] <= entry.day <= day:
             if bucket == "OTHER_LOSSES" and pot == "STOCK_LOSSES":
                 continue
             if bucket is None or entry.basis is None or entry.day is None:
                 return None, "Steuerbasis, Datum oder Zuordnung fehlt"
             amount = RationalAmount.from_decimal(entry.basis.text)
             if bucket == "STOCK_LOSSES":
+                if pot == "OTHER_LOSSES" and stock_start is not None and entry.day < stock_start[0]:
+                    if amount > ZERO:
+                        return None, "Anfangsstand des Aktientopfs fehlt"
+                    continue
                 stock_net += amount
             else:
                 other_net += amount
@@ -483,5 +651,10 @@ def _balance(pot, day, entries, stock_start, general_start):
         return max(ZERO, start[1] - stock_net), ""
     if stock_net > ZERO and (stock_start is None or stock_start[0] > day):
         return None, "Anfangsstand des Aktientopfs fehlt"
-    remaining_stock_gain = max(ZERO, stock_net - stock_start[1]) if stock_start else ZERO
+    stock_at_opening = stock_start[1] if stock_start else ZERO
+    if stock_start and stock_start[0] < start[0] and stock_net > ZERO:
+        stock_at_opening, reason = _balance("STOCK_LOSSES", start[0] - timedelta(days=1), entries, stock_start, general_start)
+        if stock_at_opening is None:
+            return None, reason
+    remaining_stock_gain = max(ZERO, stock_net - stock_at_opening)
     return max(ZERO, start[1] - other_net - remaining_stock_gain), ""

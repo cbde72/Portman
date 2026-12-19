@@ -7,6 +7,7 @@ Keine eigenen Finanzregeln.
 from __future__ import annotations
 
 from datetime import date
+from fractions import Fraction
 
 MONTHS = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November",
           "Dezember")
@@ -90,7 +91,7 @@ def donut_segments(ratios, *, size: int = 240, width: int = 46) -> tuple[dict, .
 
     center, outer = size / 2, size / 2 - 2
     inner = outer - width
-    shares = [float(ratio.numerator) / float(ratio.denominator) for ratio in ratios]
+    shares = [_ratio_float(ratio) for ratio in ratios]
     result, start, placed = [], 0.0, []
     for share in shares:
         end = start + share
@@ -131,11 +132,17 @@ RETURN_LEVELS = (0.5, 2.0, 5.0, 10.0)
 DAY_CHANGE_LEVELS = (0.1, 0.5, 1.0, 2.0)
 
 
+def _ratio_float(ratio) -> float:
+    """Exakter Bruch als Gleitkommazahl nur für Farbe/Balken; Zähler und Nenner können jede float-Grenze sprengen
+    (OverflowError auf /neu/analyse, 19.12.2026) – Fraction dividiert erst exakt und rundet dann."""
+    return float(Fraction(ratio.numerator, ratio.denominator))
+
+
 def return_level(ratio, bounds=RETURN_LEVELS) -> int:
     """Stufe −4…4 einer Rendite (Bruchteil von 1) für die Farbe; 0 = nahe null oder unbekannt."""
     if ratio is None:
         return 0
-    percent = float(ratio.numerator) / float(ratio.denominator) * 100
+    percent = _ratio_float(ratio) * 100
     level = sum(1 for bound in bounds if abs(percent) >= bound)
     return level if percent > 0 else -level
 
@@ -166,7 +173,7 @@ def return_bars(periods, labels, *, width: int = 1000, height: int = 220) -> dic
     """Balken je Periode um die Nulllinie (SVG-Koordinaten), Achsenmarken in Prozent und höchstens 12 Beschriftungen."""
     from math import ceil, floor
 
-    values = [float(p.ratio.numerator) / float(p.ratio.denominator) * 100 if p.ratio is not None else None for p in periods]
+    values = [_ratio_float(p.ratio) * 100 if p.ratio is not None else None for p in periods]
     known = [value for value in values if value is not None]
     if not periods or not known:
         return {"bars": (), "ticks": (), "labels": (), "width": width, "height": height}
@@ -284,9 +291,9 @@ BACKGROUND_JOB_STATE = {"queued": "wartet", "running": "liest ein", "needs_revie
                         "cancelled": "verworfen", "failed": "fehlgeschlagen", None: "unbekannt"}
 
 NEU_NAV = (
-    ("Vermögen", (("neu_dashboard_page", "Dashboard", "pie"), ("neu_institutions_page", "Banken", "briefcase"),
-                  ("neu_onlineabruf_page", "Onlineabruf", "download"), ("neu_depot_holdings_page", "Depotbestand", "layers"),
-                  ("neu_analysis_page", "Portfolioanalyse", "pie"), ("neu_market_cache", "Kurscache", "download"),
+    ("Vermögen", (("neu_dashboard_page", "Dashboard", "pie"),
+                  ("neu_depot_holdings_page", "Depotbestand", "layers"),
+                  ("neu_analysis_page", "Portfolioanalyse", "pie"),
                   ("neu_market_optimization", "Optimierung", "pie"))),
     ("Import", (("neu_background_page", "Hintergrund", "list"),)),
 )

@@ -107,13 +107,12 @@ class ImportFolderTests(unittest.TestCase):
         self.assertNotIn("Import/Andere", html, "Ordner fremder Dokumente wird ignoriert")
         folder = html[html.index('data-folder="Import/Finanzreports"'):]
         self.assertIn("a.pdf", folder[:folder.index("</details>")])
-        self.assertIn('href="/imports?view=imports"', html)
+        self.assertIn('href="/imports?view=imports&tab=pending"', html)
         self.assertNotIn('id="rollback-selection"', html, "Aktionen nur in der Ansicht nach Import")
 
-        by_import = unescape(self.client.get("/imports?view=imports", base_url=BASE_URL).get_data(as_text=True))
-        self.assertIn('id="import-list"', by_import)
-        self.assertRegex(by_import, r'<details class="import-files"><summary>2 Dateien · a\.pdf …</summary>',
-                         "Dateien je Import eingeklappt")
+        by_import = unescape(self.client.get("/imports?view=imports&tab=pending", base_url=BASE_URL).get_data(as_text=True))
+        self.assertIn('id="import-pending-list"', by_import)
+        self.assertIn("2 Belege", by_import, "Sammelimporte zeigen die Beleganzahl")
         self.assertIn('id="view-folders"', by_import)
         opened = self.client.get("/imports?open=Import/Finanzreports", base_url=BASE_URL).get_data(as_text=True)
         self.assertRegex(opened, r'data-folder="Import/Finanzreports"[^>]*open')
@@ -130,18 +129,17 @@ class ImportFolderTests(unittest.TestCase):
         self.assertIn("function importGroups(maxFiles)", home, "Mehrere Gruppen werden nacheinander als eigene Importe gestartet")
 
     def test_imports_page_starts_background_reparse_and_shows_status(self):
-        html = unescape(self.client.get("/imports", base_url=BASE_URL).get_data(as_text=True))
+        html = unescape(self.client.get("/imports?view=imports&tab=reparse", base_url=BASE_URL).get_data(as_text=True))
         self.assertIn('id="reparse-box"', html)
-        self.assertIn("Nachträglich auswerten starten", html)
+        self.assertIn("Ausgewählte Belege in Importvorschau laden", html)
         refused = self.client.post("/imports/reparse", base_url=BASE_URL, headers=HEADERS, data={})
         self.assertEqual(refused.status_code, 403, "Formularschutz")
-        started = self.client.post("/imports/reparse", base_url=BASE_URL, headers=HEADERS, data={"_csrf_token": self.token})
+        started = self.client.post("/imports/reparse", base_url=BASE_URL, headers=HEADERS,
+                                   data={"_csrf_token": self.token, "view": "imports", "tab": "reparse"})
         self.assertEqual(started.status_code, 303)
-        run = self.workflow.wait_reparse(30)
-        self.assertEqual((run.status, run.document_count), ("completed", 0))
-        html = unescape(self.client.get("/imports", base_url=BASE_URL).get_data(as_text=True))
-        self.assertIn('id="reparse-status"', html)
-        self.assertIn("abgeschlossen", html)
+        self.assertIsNone(self.workflow.wait_reparse(30), "ohne ausgewählte Belege startet kein Lauf")
+        html = unescape(self.client.get("/imports?view=imports&tab=reparse", base_url=BASE_URL).get_data(as_text=True))
+        self.assertIn("Wiederverarbeitung nicht gestartet", html)
 
     def test_delete_blocked_by_remaining_bookings_offers_rollback_of_the_rest(self):
         job = self._import({self._document(9, "9,00"): "Import/Finanzreports"}, commit=True)

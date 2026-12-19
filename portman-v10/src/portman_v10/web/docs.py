@@ -14,13 +14,18 @@ import re
 from markupsafe import Markup
 
 
-def list_docs(root: Path) -> list[dict]:
+def list_docs(root: Path, external_docs: dict[str, Path] | None = None) -> list[dict]:
     items = []
     if root.is_dir():
         for path in sorted(root.iterdir(), key=lambda item: item.name.casefold()):
             if path.is_file() and path.suffix.lower() in {".md", ".html"}:
                 items.append({"name": path.name, "kind": path.suffix.lower()[1:], "title": _title(path),
                               "modified": _modified(path)})
+    for name, path in (external_docs or {}).items():
+        if path.is_file() and path.suffix.lower() in {".md", ".html"}:
+            items.append({"name": name, "kind": path.suffix.lower()[1:], "title": _title(path),
+                          "modified": _modified(path)})
+    items.sort(key=lambda item: item["name"].casefold())
     return items
 
 
@@ -32,7 +37,10 @@ def _modified(path: Path) -> str:
         return "unbekannt"
 
 
-def find_doc(root: Path, name: str) -> Path | None:
+def find_doc(root: Path, name: str, external_docs: dict[str, Path] | None = None) -> Path | None:
+    if name in (external_docs or {}):
+        path = external_docs[name]
+        return path if path.is_file() and path.suffix.lower() in {".md", ".html"} else None
     return next((root / item["name"] for item in list_docs(root) if item["name"] == name), None)
 
 

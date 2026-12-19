@@ -728,10 +728,16 @@ class _Builder:
                     self._neutral(cash_key, a_in, event_id)
             elif category == "capital_action":
                 self.capital_action_ids.add(event_id)
-                for row in stock_in:
-                    self.fifo_ops.append((date.fromisoformat(row["effective_date"]), event_id, "unknown",
-                                          row["instrument_id"], None, None))
-                    self.notes.add("capital_action", event_id, row["instrument_id"])
+                split = self._pure_split(stock_all, stock_in, cash_all)
+                if split is not None:
+                    # Reiner Split: Stückänderung ohne Wert; FIFO skaliert die Lots, Mengenabgleich zählt sie mit.
+                    day, instrument, delta = split
+                    self.fifo_ops.append((day, event_id, "split", instrument, delta, None))
+                else:
+                    for row in stock_in:
+                        self.fifo_ops.append((date.fromisoformat(row["effective_date"]), event_id, "unknown",
+                                              row["instrument_id"], None, None))
+                        self.notes.add("capital_action", event_id, row["instrument_id"])
                 if cash_in:
                     self._neutral(cash_key, a_in, event_id)
             else:
@@ -739,6 +745,23 @@ class _Builder:
                     self.notes.add(note, event_id)
                 if cash_in:
                     self._neutral(cash_key, a_in, event_id)
+
+    @staticmethod
+    def _pure_split(stock_all, stock_in, cash_all):
+        """(Tag, Wertpapier, Stückänderung) einer Kapitalmaßnahme, die nur Stücke eines Wertpapiers in einem Depot
+        ändert und kein Geld bewegt (Split, Gratisaktien); sonst None (z. B. Abspaltung, Umtausch, Barausgleich)."""
+        if cash_all or not stock_all or len(stock_in) != len(stock_all):
+            return None
+        if len({row["instrument_id"] for row in stock_all}) != 1 or len({row["account_id"] for row in stock_all}) != 1:
+            return None
+        delta = ZERO
+        for row in stock_all:
+            quantity = _rational(row["quantity_decimal"])
+            if quantity is None:
+                return None
+            delta = delta + quantity
+        day = min(date.fromisoformat(row["effective_date"]) for row in stock_all)
+        return day, stock_all[0]["instrument_id"], delta
 
     def _trade(self, event_id, category, stock_all, stock_in, scoped, cash_in_period, cash_day, a_all, a_in,
                fees, taxes, cash_key):
@@ -897,6 +920,8 @@ class _Builder:
                 fifo.buy(quantity, value)
             elif operation == "sell":
                 fifo.sell(quantity, value)
+            elif operation == "split":
+                fifo.split(quantity)
             else:
                 fifo.mark_unknown()
         for instrument in sorted(fifos):
@@ -1274,7 +1299,7 @@ def _instrument_results(builder, bridge, start: date, end: date) -> dict[str, di
         ops.setdefault(instrument, []).append((day, operation, value))
         before = moved_quantity.get(instrument, ZERO)
         moved_quantity[instrument] = (None if before is None or quantity is None
-                                      else before + (quantity if operation == "buy" else ZERO - quantity))
+                                      else before + (quantity if operation in ("buy", "split") else ZERO - quantity))
     entries: dict[object, list] = {}
     for category, key, value, _event_id, day, _incomplete in builder.entries:
         if category == "earnings":
@@ -1299,6 +1324,8 @@ def _instrument_results(builder, bridge, start: date, end: date) -> dict[str, di
             ok = False
         capital = start_value
         for day, operation, value in ops.get(instrument, ()):
+            if operation == "split":
+                continue  # reiner Split: kein Kapitalfluss, die Stücke zählt der Mengenabgleich
             if value is None or operation not in ("buy", "sell"):
                 ok = False
                 continue
@@ -1627,6 +1654,8 @@ def build_fund_costs(store, as_of: date, account_ids: tuple[str, ...] = (), curr
                 if start_value is not None and end_value is not None:
                     weighted = net = ZERO
                     for day, operation, value in flows.get(instrument, ()):
+                        if operation == "split":
+                            continue
                         if value is None or operation not in ("buy", "sell"):
                             weighted = None
                             break

@@ -377,6 +377,9 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
         self.assertIn("15,00\xa0€", kpis)
         self.assertIn("12,50\xa0€", kpis)
         self.assertIn("Werte in USD nicht enthalten", html)
+        self.assertIn('id="an-tax-pots"', html)
+        self.assertIn("Verlust- und Quellensteuertöpfe", html)
+        self.assertIn("Belegter Bankstand", html)
         orders = html[html.index('id="an-tax-orders"'):html.index('id="an-tax-months-title"')]
         self.assertIn("Bank A", orders)
         self.assertIn("400,00\xa0€ / 1.000,00\xa0€", orders)
@@ -419,7 +422,7 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
         self.assertIn("Depot A", forecast)
         self.assertIn("Kurs geschätzt", forecast)
         checks = html[html.index('id="an-tax-checks-title"'):html.index('id="an-tax-note"')]
-        self.assertIn("2 Jahresstände laut Bank geprüft · 1 Hinweis offen", checks)
+        self.assertIn("2 Stände laut Bank geprüft (Jahresstände und Quellensteuertopf) · 1 Hinweis offen", checks)
         self.assertIn("Jahresstand ohne passenden Beleg", checks)
         self.assertIn('id="an-subject"', html)
         self.assertNotIn('id="an-depot"', html)
@@ -432,6 +435,34 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
             filtered = self._get(f"/neu/analyse?tab=steuern&date={year}-06-30&subject={self.subject_id}")
         self.assertEqual(getter.call_args.args, (year, self.subject_id))
         self.assertIn(f'value="{self.subject_id}" selected', filtered)
+
+
+    def test_tax_tab_marks_loss_pot_timing_offset_with_adjustment_document(self):
+        """V10-339 in /neu: Verlust am Stichtag, Verrechnung erst durch den späteren Steuerausgleich der Bank."""
+        from portman_v10.application.loss_pot_reconciliation import LossPotComparison, LossPotReview, LossPotTimingAdjustment
+
+        year = date.today().year
+        sale, adjustment = date(year, 3, 31), date(year, 4, 1)
+        review = LossPotReview(
+            "Bank A", "Inhaber 1", "STOCK_LOSSES", adjustment, RationalAmount(100), RationalAmount(40), 2, 0,
+            ExactValue("0"), "doc-ausgleich", RationalAmount(0), RationalAmount(0), RationalAmount(0), "",
+            comparisons=(
+                LossPotComparison(sale, ExactValue("40"), RationalAmount(0), RationalAmount(-40), "doc-verkauf", "",
+                                  LossPotTimingAdjustment(adjustment, "doc-ausgleich", "TAX_ADJUSTMENT"), ExactValue("0")),
+                LossPotComparison(adjustment, ExactValue("0"), RationalAmount(0), RationalAmount(0), "doc-ausgleich", "",
+                                  before=ExactValue("40"), evidence_status="Bankausgleich belegt"),
+            ))
+        with patch("portman_v10.application.loss_pot_reconciliation.review_loss_pot_history", return_value=(review,)):
+            html, _getter, year = self._tax("/neu/analyse?tab=steuern&date={year}-06-30")
+        history = html[html.index("Belegte Bankstände und Abgleichsverlauf"):html.index("</details>", html.index("Belegte Bankstände"))]
+        self.assertIn("Abgleichsverlauf · 1 Zeitversatz</summary>", history)
+        offset_row = history[history.index(f"<td>31. März {year}</td>"):history.index(f"<td>1. April {year}</td>")]
+        self.assertIn("<strong>Zeitversatz</strong> (−40,00", offset_row, "ursprüngliche Differenz bleibt sichtbar")
+        self.assertIn(f'ausgeglichen durch <a href="/documents/doc-ausgleich">Steuerausgleich vom 1. April {year}</a>', offset_row)
+        self.assertIn('<a href="/documents/doc-verkauf">Beleg</a>', offset_row)
+        settled_row = history[history.index(f"<td>1. April {year}</td>"):]
+        self.assertNotIn("Zeitversatz", settled_row)
+        self.assertIn("Bankausgleich belegt", settled_row)
 
 
 if __name__ == "__main__":

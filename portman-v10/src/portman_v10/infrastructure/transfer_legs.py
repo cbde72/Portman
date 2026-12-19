@@ -233,13 +233,19 @@ def rollback_transfer_impact(connection, import_ids, removable_events=()) -> tup
     """Rücknahme-Vorschau: aus Belegpaaren dieser Importe erzeugte Überträge werden mit entfernt.
 
     Liefert (Sperrgründe, Bestandswirkungen als (Konto, Asset, entfernte Menge))."""
-    from portman_v10.infrastructure.security_deliveries import removal_conflicts
+    from portman_v10.infrastructure.security_deliveries import (_SQL_EVENT_EXCLUSION_LIMIT,
+                                                                _prepare_rollback_exclusions, removal_conflicts)
 
     dependencies, impacts = [], []
-    for delivery_id in _auto_deliveries(connection, import_ids):
+    deliveries = _auto_deliveries(connection, import_ids)
+    exclusions_prepared = len(removable_events) > _SQL_EVENT_EXCLUSION_LIMIT
+    if exclusions_prepared and deliveries:
+        _prepare_rollback_exclusions(connection, removable_events)
+    for delivery_id in deliveries:
         event_id = f"delivery-{delivery_id}"
         dependencies.extend(f"Übertrag {event_id} aus Belegpaar: {reason}; Rücknahme nicht möglich"
-                            for reason in removal_conflicts(connection, delivery_id, removable_events))
+                            for reason in removal_conflicts(connection, delivery_id, removable_events,
+                                                            exclusions_prepared=exclusions_prepared))
         for row in connection.execute("SELECT account_id,instrument_id,quantity_decimal FROM positions WHERE event_id=?",
                                       (event_id,)):
             impacts.append((row["account_id"], f"INSTRUMENT:{row['instrument_id']}", row["quantity_decimal"]))

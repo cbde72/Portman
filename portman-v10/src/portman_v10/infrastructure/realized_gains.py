@@ -40,19 +40,31 @@ def _proceeds(connection, event_id: str, sale_positions: int):
         return None, None, None, None, None, "unknown", "Mehrere Wertpapiere in einem Vorgang; Gutschrift nicht aufteilbar."
     cash = connection.execute("SELECT currency,amount_decimal FROM positions WHERE event_id=? AND currency IS NOT NULL",
                               (event_id,)).fetchall()
+    if not cash:
+        # Eine Abrechnung mit Total 0,00 kann einen Stückabgang ohne Geldbuchung belegen.
+        settlement = connection.execute(
+            "SELECT currency,amount_decimal FROM event_components WHERE event_id=? "
+            "AND component_type='trade_value' AND component_subtype='settlement_amount'", (event_id,)).fetchall()
+        if len(settlement) == 1 and settlement[0]["currency"] and _amount(settlement[0]["amount_decimal"]) == ZERO:
+            cash = settlement
     currencies = {row["currency"] for row in cash}
     if not cash or len(currencies) != 1 or any(row["amount_decimal"] is None for row in cash):
         return None, None, None, None, None, "unknown", "Gutschrift fehlt oder liegt in mehreren Währungen vor."
     currency = currencies.pop()
     credited = sum((RationalAmount.from_decimal(row["amount_decimal"]) for row in cash), ZERO)
-    components = connection.execute("SELECT component_type,amount_decimal,currency FROM event_components "
-                                    "WHERE event_id=? AND component_type IN ('tax','fee')", (event_id,)).fetchall()
+    components = connection.execute(
+        "SELECT component_type,component_subtype,amount_decimal,currency FROM event_components WHERE event_id=? "
+        "AND (component_type IN ('tax','fee') OR (component_type='other' AND component_subtype='actually_withheld_tax'))",
+        (event_id,)).fetchall()
     taxes = [row for row in components if row["component_type"] == "tax"]
     fees = [row for row in components if row["component_type"] == "fee"]
     sale_fees = None
     if fees and all(row["amount_decimal"] is not None and row["currency"] == currency for row in fees):
         sale_fees = sum((RationalAmount.from_decimal(row["amount_decimal"]) for row in fees), ZERO)
     if not taxes:
+        withheld = [row for row in components if row["component_type"] == "other"]
+        if len(withheld) == 1 and withheld[0]["currency"] == currency and _amount(withheld[0]["amount_decimal"]) == ZERO:
+            return credited, ZERO, sale_fees, credited, currency, "known", None
         return credited, None, sale_fees, credited, currency, "uncertain", \
             "Steuerabzug laut Beleg nicht erfasst; Erlös = Gutschrift."
     if any(row["amount_decimal"] is None or row["currency"] != currency for row in taxes):
@@ -90,10 +102,13 @@ def _pair_gains(connection, account_id: str, instrument_id: str, sales) -> list[
             operations.append((_day(row["booking_date"]), 0, "add", (row["lot_id"], row["quantity_decimal"])))
         elif row["source_account_id"] == account_id and row["destination_account_id"] not in (None, account_id):
             operations.append((_day(row["booking_date"]), 1, "remove", (row["lot_id"], row["quantity_decimal"])))
+    # Verkaufsverbrauch wird unten chronologisch neu berechnet. Nur sonstige belegte Stückabgänge werden hier übernommen.
+    sale_marks = ",".join("?" for _ in SALE_KINDS)
     for row in connection.execute(
             "SELECT c.lot_id,c.quantity_decimal,p.effective_date FROM lot_quantity_consumptions c "
-            "JOIN positions p ON p.position_id=c.position_id WHERE p.account_id=? AND p.instrument_id=?",
-            (account_id, instrument_id)):
+            "JOIN positions p ON p.position_id=c.position_id JOIN events e ON e.event_id=p.event_id "
+            f"WHERE p.account_id=? AND p.instrument_id=? AND e.kind NOT IN ({sale_marks})",
+            (account_id, instrument_id, *SALE_KINDS)):
         operations.append((_day(row["effective_date"]), 1, "remove", (row["lot_id"], row["quantity_decimal"])))
     marks = ",".join("?" for _ in _ACTION_KINDS)
     for row in connection.execute(

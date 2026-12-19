@@ -41,9 +41,15 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $env:PYTHONPATH = Join-Path $PSScriptRoot 'src'
-# Kurs-API wie in start_v10_web.ps1: ohne gesetzte Adresse der lokale Datenserver.
-if ([string]::IsNullOrWhiteSpace($env:PORTMAN_V10_FX_API_URL)) {
-    $env:PORTMAN_V10_FX_API_URL = 'http://gotify:8765/api/v1'
+# Lokaler Dataserver: bestehende explizite Einstellungen bleiben erhalten.
+if ([string]::IsNullOrWhiteSpace($env:PORTMAN_V10_DATASERVER_URL) -or $env:PORTMAN_V10_DATASERVER_URL.TrimEnd('/') -eq 'http://gotify:8765') {
+    $env:PORTMAN_V10_DATASERVER_URL = 'http://192.168.22.81:8765'
+}
+if ([string]::IsNullOrWhiteSpace($env:PORTMAN_V10_FX_API_URL) -or $env:PORTMAN_V10_FX_API_URL.TrimEnd('/') -in @('http://gotify:8765', 'http://gotify:8765/api/v1')) {
+    $env:PORTMAN_V10_FX_API_URL = 'http://192.168.22.81:8765/api/v1'
+}
+if ([string]::IsNullOrWhiteSpace($env:PORTMAN_V10_FACTSHEET_API_URL) -or $env:PORTMAN_V10_FACTSHEET_API_URL.TrimEnd('/') -eq 'http://gotify:8765') {
+    $env:PORTMAN_V10_FACTSHEET_API_URL = 'http://192.168.22.81:8765'
 }
 $env:PORTMAN_V10_BRANCH = (& git -C $PSScriptRoot rev-parse --abbrev-ref HEAD).Trim()
 $env:PORTMAN_V10_COMMIT = (& git -C $PSScriptRoot rev-parse --short HEAD).Trim()

@@ -85,18 +85,18 @@ class WebDiscardPreviewTests(unittest.TestCase):
         self.assertIn("Vorschau hat sich seit dem Laden der Seite geändert", html)
         self.assertEqual(self.calls, [])
 
-    def test_list_selects_only_open_previews_separately_from_rollback(self):
-        _, second = self._upload("report-2.pdf", "Nr. 125")
+    def test_open_preview_list_hides_bulk_actions_until_selection(self):
+        second_url, _second_import = self._upload("report-2.pdf", "Nr. 125")
         with self._with_core():
-            html = self.client.get("/imports?view=imports", base_url=BASE_URL).get_data(as_text=True)
-            self.assertEqual(html.count('name="discard_id"'), 2)
-            self.assertNotIn('name="import_id" value="', html.split('id="import-list"', 1)[1].split("</table>", 1)[0],
-                             "offene Vorschauen sind keine Rücknahmeauswahl")
-            self.assertIn('formaction="/imports/discard"', html)
-            response = self._post({"discard_id": [self.import_id, second]})
-        self.assertEqual(response.status_code, 303)
-        self.assertEqual({value[0] for value in self.calls}, {self.import_id, second})
-        self.assertIn("2 Vorschauen verworfen", self.client.get(response.headers["Location"], base_url=BASE_URL).get_data(as_text=True))
+            html = self.client.get("/imports?view=imports&tab=pending", base_url=BASE_URL).get_data(as_text=True)
+            self.assertIn(f'href="{self.job_url}"', html)
+            self.assertIn(f'href="{second_url}"', html)
+            self.assertIn("Prüfen", html)
+            self.assertIn('name="discard_id"', html)
+            self.assertIn('class="import-select-checkbox"', html)
+            self.assertIn('id="selection-actions" hidden', html)
+            history = self.client.get("/imports?view=imports&tab=history", base_url=BASE_URL).get_data(as_text=True)
+            self.assertIn('id="history-empty"', history, "nur offene Vorschauen werden im Reiter Verlauf nicht angezeigt")
 
     @unittest.skipUnless(HAS_CORE_DISCARD, "Datenkern bietet discard_import noch nicht an")
     def test_real_core_discard_marks_the_preview_and_keeps_documents(self):
@@ -112,7 +112,7 @@ class WebDiscardPreviewTests(unittest.TestCase):
 
         self.assertEqual(self.workflow.get_job(job_id).state, "cancelled")
         self.assertEqual({item.document_id for item in self.workflow.get_import_document_results(job_id)}, documents)
-        listing = self.client.get("/imports?view=imports", base_url=BASE_URL).get_data(as_text=True)
+        listing = self.client.get("/imports?view=imports&tab=history", base_url=BASE_URL).get_data(as_text=True)
         self.assertIn("Abgebrochen/verworfen", listing)
         self.assertNotIn(f'name="discard_id" value="{self.import_id}"', listing)
         job_page = self.client.get(self.job_url, base_url=BASE_URL).get_data(as_text=True)
@@ -133,17 +133,6 @@ class WebDiscardPreviewTests(unittest.TestCase):
         html = response.get_data(as_text=True)
         self.assertIn("Vorschau nicht verworfen: Die Datenbank ist gerade belegt", html)
         self.assertIn("erneut verwerfen", html)
-
-    def test_list_offers_select_all_buttons_only_with_javascript(self):
-        with self._with_core():
-            html = self.client.get("/imports?view=imports", base_url=BASE_URL).get_data(as_text=True)
-        tools = html[html.index('id="selection-tools"') - 10:html.index("</p>", html.index('id="selection-tools"'))]
-        self.assertIn("hidden", tools, "ohne JavaScript bleibt die Einzelauswahl")
-        self.assertIn('type="button" data-select="discard_id"', tools)
-        self.assertIn('type="button" data-select="import_id"', tools)
-        nonce = re.search(r"script-src 'self' 'nonce-([^']+)'", self.client.get("/imports?view=imports", base_url=BASE_URL).headers["Content-Security-Policy"])
-        self.assertIsNotNone(nonce)
-        self.assertEqual(len(re.findall(r'<script nonce="[^"]+">', html)), 3, "Farbschema-, Seiten- und Basisskript tragen die Nonce")
 
     def test_discard_requires_selection_and_session_token(self):
         with self._with_core():

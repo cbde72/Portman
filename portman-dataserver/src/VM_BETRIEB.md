@@ -56,6 +56,19 @@ Der Container läuft ohne Root-Rechte mit UID 10001. Erlaube diesem Konto den Sc
 
     chown -R 10001:10001 /opt/portman-dataserver/src/data
 
+## Früher gehaltene Wertpapiere ergänzen
+
+Die ISIN-Liste stammt aus dem Depotexport; bereits verkaufte Wertpapiere fehlen darin, Portman braucht ihre Kursverläufe aber für die Rendite der Haltezeit. `yahoo_add_securities.py` hängt sie an `yahoo_initial_prices.json` an (je Wertpapier `--add ISIN SYMBOL NAME`). Ohne `--apply` wird nur abgerufen und angezeigt; mit `--apply` entsteht vorher eine Sicherung `yahoo_initial_prices.vor-ergaenzung-<Zeit>.json`. Vorhandene ISINs bleiben unverändert. Der Server liest die Ausgangsdatei nur beim Start; den Container deshalb danach neu starten. Den Lauf bei gestopptem Container ausführen, weil die Kursdatei vollständig in den Speicher geladen wird und die VM nur 512 MiB hat:
+
+    cd /opt/portman-dataserver/src
+    docker compose build          # das Skript liegt im Image, nicht im Datenvolume
+    docker compose stop
+    docker compose run --rm portman-dataserver python yahoo_add_securities.py --add ISIN SYMBOL "NAME"
+    docker compose run --rm portman-dataserver python yahoo_add_securities.py --add ISIN SYMBOL "NAME" --apply
+    docker compose up -d
+
+Danach führt der Yahoo-Tagesabruf die neuen Wertpapiere wie die übrigen fort.
+
 ## API-Schlüssel auf der VM hinterlegen
 
 Erzeuge auf der VM in /opt/portman-dataserver/src/.env eine Datei mit dem neu erstellten Alpha-Vantage-Schlüssel:
