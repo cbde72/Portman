@@ -6194,7 +6194,8 @@ class SQLiteStore:
         Steuerjahres belegt – fiktiver Verkauf ohne Stundung (z. B. Fondsumwandlung), dessen Storno und die Thesaurierung
         inländischer Fonds (altes Investmentsteuerrecht). Nur mit Bemessungsgrundlage, genau einem Instrument und genau
         einem Steuertag; ohne Geldbewegung (eine Steuerbelastung bucht die Bank getrennt). Gestundete fiktive Verkäufe der
-        Investmentsteuerreform (31.12.2017) nennen keine Bemessungsgrundlage und bleiben außen vor."""
+        Investmentsteuerreform (31.12.2017) nennen keine Bemessungsgrundlage und bleiben außen vor. Ab Parser 0.69.1 auch die
+        Steuerkorrektur Vorjahr: ihre ermittelte Differenz zählt im Jahr der Korrektur (comdirect-Steuerabgleich 2019)."""
         if item.plugin_id != "user.comdirect-ertraege" or item.review_status != "information":
             return None
         if any(movement.movement_type == "cash" for movement in item.movements) or len(set(item.instrument_ids)) != 1:
@@ -6205,6 +6206,8 @@ class SQLiteStore:
                 or not any(component.kind == "assessment_basis" and component.amount is not None for component in details)):
             return None
         notice_kind = dict(item.references).get("tax_notice_kind")
+        if item.handler_id == "steuerkorrektur":
+            return "BASIS_CORRECTION"
         if item.handler_id == "verkauf_investmentfonds_steuer" and notice_kind in {"FICTIONAL_SALE", "FICTIONAL_SALE_REVERSAL"}:
             return notice_kind
         if item.handler_id in {"dividende_steuer_inland", "dividende_steuer_ausland"} and any(
@@ -6229,6 +6232,18 @@ class SQLiteStore:
             if len(tax_accounts) == 1:
                 depots = {row[0] for row in connection.execute(
                     "SELECT account_id FROM accounts WHERE kind='position' AND account_id=?", (next(iter(tax_accounts)),))}
+        if not depots and notice_kind == "BASIS_CORRECTION":
+            # Steuerkorrektur Vorjahr nennt keine Depotnummer: nur ein Depot, das das Wertpapier bis zum Stichtag
+            # bewegt oder im Report geführt hat, gilt als belegt; bei mehreren bleibt das Depot offen (nie geraten).
+            held = {row[0] for row in connection.execute(
+                "SELECT p.account_id FROM positions p JOIN events e ON e.event_id=p.event_id "
+                "JOIN accounts a ON a.account_id=p.account_id AND a.kind='position' "
+                "WHERE p.instrument_id=? AND p.quantity_decimal IS NOT NULL AND e.booking_date<=? "
+                "UNION SELECT s.depot_account_id FROM depot_report_positions r "
+                "JOIN depot_report_snapshots s ON s.report_id=r.report_id "
+                "WHERE r.instrument_id=? AND s.depot_account_id IS NOT NULL AND s.as_of<=?",
+                (instrument_id, accrual.isoformat(), instrument_id, accrual.isoformat()))}
+            depots = held if len(held) == 1 else set()
         tax_years = {component.tax_year for component in details if component.tax_year}
         components = [{"category": component.category, "kind": component.kind,
                        "amount": component.amount.text if component.amount is not None else None,

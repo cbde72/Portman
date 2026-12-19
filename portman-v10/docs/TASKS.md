@@ -1882,7 +1882,19 @@ Befund im comdirect-Abgleich: Einige Steuermitteilungen belegen Kapitalerträge 
   - 2017 Zeile 51 stimmt; Zeile 7 bleibt mit −1,06 € erklärt abweichend (Verlustvortrag aus 2016, Korrektur ohne Beleg, Rundung).
   - 2018 ist unbekannt, weil die Ursprungsmitteilung zum Storno im Belegordner fehlt.
 - **Offen:**
-  - Nachauswertung im echten Profil (nach Sicherung).
+  - ~~Nachauswertung im echten Profil~~ erledigt 19.12.2026 (Sicherung `v10.vor-steuermitteilungen-ohne-ertrag-20261219.sqlite`; 7 Mitteilungen angelegt, 2023 stimmt).
   - Anzeige der Mitteilungen in der Steueransicht.
   - Unabhängige Prüfung (Schema, Steuersummen).
   - Nutzerprüfung.
+
+### Steuerkorrektur Vorjahr im Buchungsjahr zählen (19. Dezember 2026)
+
+Befund comdirect 2019: Portman lag 5,02 € über Zeile 7 der Bank. Zwei Steuermitteilungen „Ermittelte Differenz Steuerbemessungsgrundlage“ (Vorjahreskorrektur, zusammen −2,23 €) bucht die Bank in die Verrechnungstöpfe des laufenden Jahres; Portman kannte den Betrag nicht. Für die übrigen −2,79 € fehlt eine Mitteilung vom 21./22.08.2019 im Belegordner.
+
+- **Umgesetzt:**
+  - Parser 0.69.1 liefert die ermittelte Differenz als Bemessungsgrundlage; Stichtag und Steuerjahr folgen dem Belegdatum.
+  - Migration 0077 ergänzt die Art `BASIS_CORRECTION`. Solche Mitteilungen werden wie die Steuermitteilungen ohne Ertragsbuchung gespeichert und im Jahr der Korrektur gezählt.
+  - Die Belege nennen keine Depotnummer. Hat genau ein Depot das Wertpapier bis zum Stichtag gebucht oder im Report geführt, gilt dieses; sonst bleibt das Depot offen.
+- **Automatische Prüfung:** Parsertest `test_prior_year_tax_correction_delivers_difference_as_assessment_basis_0_69_1`; in `tests/test_tax_only_notices.py` zwei neue Tests (Zählung im Korrekturjahr, Depot ohne Depotnummer). Betroffene V10-Suiten: 520 Tests, 4 Fehlschläge, die schon vorher bestehen oder aus fremden Änderungen stammen.
+- **Profilkopie:** 2019 laut Portman 234,32 € statt 236,55 € (Bank 231,53 €; Rest = fehlender Beleg). Übrige comdirect-Jahre und Baader unverändert.
+- **Offen:** Nachauswertung im echten Profil; fehlende Mitteilung über −2,79 € aus der Postbox; unabhängige Prüfung (Migration 0077, Depotregel); Parser-Pin in `requirements-parser.txt` erst nach Push des Parserstands.

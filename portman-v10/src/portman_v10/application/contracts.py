@@ -2862,7 +2862,7 @@ class TaxYearOverview:
     checked_states: int = 0
     months: tuple[TaxMonthTotal, ...] = ()
     # comdirect-Steuerabgleich (19.12.2026): Steuermitteilungen ohne eigene Ertragsbuchung (fiktiver Verkauf, dessen Storno,
-    # Thesaurierung); ihre Werte zählen in ``totals`` unter „tax“/„other“ wie die einer Buchung.
+    # Thesaurierung, Steuerkorrektur Vorjahr); ihre Werte zählen in ``totals`` unter „tax“/„other“ wie die einer Buchung.
     tax_only_notices: tuple[TaxOnlyNoticeEntry, ...] = ()
 
 

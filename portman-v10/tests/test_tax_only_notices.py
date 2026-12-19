@@ -55,6 +55,16 @@ def accumulation_notice(basis: str) -> str:
             "- inländischen Dividenden EUR 0,00\n")
 
 
+def basis_correction_notice(difference: str) -> str:
+    return ("comdirect\nDatum: 21.08.2019\nReferenz-Nr. alt: ALT0001\nReferenz-Nr. neu: NEU0001\nDepotnummer: 123456\n"
+            "Ausländische Investment-Ausschüttung vom 21.08.2019\n"
+            "Stk. 10 Muster Aktienfonds , WKN / ISIN: A1JX52 / LU0274208692\n"
+            f"Ermittelte Differenz Steuerbemessungsgrundlage EUR {difference}\n"
+            "Steuerbemessungsgrundlage (1) EUR 0,00\n"
+            "Kapitalertragsteuer EUR 0,00\nSolidaritätszuschlag EUR 0,00\nKirchensteuer EUR 0,00\n"
+            "Zu Ihren Gunsten nach Steuern: 0,00\n")
+
+
 def totals_by_key(overview):
     return {(total.component_type, total.subtype): total for total in overview.totals if (total.currency or "EUR") == "EUR"}
 
@@ -118,6 +128,31 @@ class TaxOnlyNoticeImportTest(unittest.TestCase):
         totals = totals_by_key(self.workflow.get_tax_year_overview(2017, None))
         self.assertEqual(totals[("other", "assessment_basis")].amount, ExactValue("2.95"))
         self.assertEqual(totals[("other", "exemption_order_used")].amount, ExactValue("2.95"))
+
+    def test_prior_year_basis_correction_counts_in_the_correction_year(self):
+        self._import(basis_correction_notice("-1,38"))
+        self.assertEqual(self._kinds(), ["BASIS_CORRECTION"])
+        overview = self.workflow.get_tax_year_overview(2019, None)
+        self.assertEqual(totals_by_key(overview)[("other", "assessment_basis")].amount, ExactValue("-1.38"))
+        notice, = overview.tax_only_notices
+        self.assertEqual((notice.notice_kind, notice.accrual_date), ("BASIS_CORRECTION", date(2019, 8, 21)))
+
+    def test_basis_correction_without_depot_number_uses_the_only_holding_depot(self):
+        from portman_v10.application.contracts import SecurityDeliveryInput
+
+        connection = self.store.connect()
+        try:
+            depot_id, fund_id = connection.execute(
+                "SELECT a.account_id, i.instrument_id FROM accounts a, instruments i "
+                "WHERE a.kind='position' AND i.name='Muster Aktienfonds'").fetchone()
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+        finally:
+            connection.close()
+        self.workflow.record_security_delivery(SecurityDeliveryInput(
+            "einlieferung", "inbound", depot_id, fund_id, ExactValue("10"), date(2018, 3, 1), revision))
+        self._import(basis_correction_notice("-0,85").replace("Depotnummer: 123456\n", ""))
+        notice, = self.workflow.get_tax_year_overview(2019, None).tax_only_notices
+        self.assertEqual(notice.depot_account_id, depot_id, "einziges Depot mit dem Wertpapier vor dem Stichtag")
 
     def test_identical_notice_from_a_second_document_counts_once(self):
         self._import(sale_notice(SALE, "100,00"), sale_notice(SALE, "100,00"))
