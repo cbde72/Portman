@@ -1910,3 +1910,27 @@ Befund: Im comdirect-Depot hatten 12 von 18 Positionen keinen FIFO-Kaufwert. Die
 - **Prüfung:** zuerst auf einer Profilkopie, danach live mit identischem Ergebnis: 18 von 18 Positionen mit FIFO-Kaufwert; Stückzahlen, Reportabweichungen und Steuerjahre unverändert. Kein Code geändert.
 - **Belege endgültig nicht verfügbar** (Nutzerangabe 19.12.2026): Weder im Belegordner, im Ordner „history“ noch im Bank-Postfach liegen die Kaufbelege Dez. 2015/März 2016, das Original der Storno-Mitteilung über 82,47 € (2018) oder die Mitteilung über −2,79 € (2019). Die Abweichungen comdirect 2018/2019 bleiben damit erklärt, aber unbelegt.
 - **Offen:** Nutzerprüfung; unabhängige Prüfung, ob Eröffnungen dieselbe FIFO-Sperre wie Einlieferungen brauchen; Import der comdirect-CSVs als Depotreports (Parser erkennt die alten Formate, den Export `depotuebersicht_…` noch nicht).
+
+### ING-Depot: Steuer, Kaufwerte, Gewinne und Kurse abgeglichen (19. Dezember 2026)
+
+Nutzerauftrag: Steuer, Vorabpauschale, Dividenden, Erträge, realisierte Gewinne, Kaufwerte und Kurse des ING-Depots vollständig abgleichen. Quellen: ING-Belegordner und 120 lesbare ING-Depotbewertungen (CSV, 2015–2026; eine Datei mit zerlegten Dezimalkommas verworfen).
+
+- **Code V10** (eigene Hunks):
+  - `application/tax_analysis.py`: Die ING stellt keine Jahressteuerbescheinigung bereit. Ersatzweise ist die letzte Verlustverrechnung eines Jahres (Summe beider Inhaber) der Vergleichswert laut Bank (`loss_offset_year_statements`). Dazu kommt `infrastructure/import_workflow.py` `_tax_analysis`, nur wenn keine Jahresbescheinigung vorliegt. ING-Erstattungen/Nachbelastungen aus Verlustverrechnungen zählen wie die Baader-Steuerausgleichsrechnung (`adjustment_refunds`).
+  - `infrastructure/sqlite_store.py` `_tax_booking_checks`: Das ING-„Brutto“ liegt schon nach ausländischer Quellensteuer. Eine Gutschrift = Brutto − abgeführt + Quellensteuer ist kein `booking_mismatch` mehr (vorher rund 78 Fehlalarme).
+  - `web/neu.py`: `return_level`/Balken rechnen exakte Brüche über `Fraction` in float um (OverflowError auf `/neu/analyse` bei sehr großen Zählern/Nennern, Nutzerbefund 19.12.2026).
+- **Parser 0.69.2** (`portman-parsers`): Zinssteuerzeilen der ING-Kontoauszüge (auch „2. Kontoinhaber“) tragen ihre Steuer als Steuerbestandteil; Nachträge der Verlustverrechnung bleiben reine Geldbuchungen.
+- **Datenkorrektur im echten Profil** (Sicherung `v10.vor-ing-steuer-kaufwerte-20261219.sqlite`, zuerst auf Profilkopie):
+  - 14 hängende Dividendenvorschauen 2026 verworfen, neu eingelesen und mit den Girobuchungen verknüpft; Extra-Konto-Auszüge mit 0.69.2 nachausgewertet.
+  - Altbestand 28.12.2015 (9 Eröffnungen) und 69 Einlieferungen „Kauf ohne Beleg“ 2016–2019 aus den Differenzen der Depotbewertungen (Stück und Einstandswert; Kaufdatum geschätzt). Linde AG → Linde AG z. Umt. (2017) → Linde plc 1:1,54 (2018) als Umtausch ohne Beleg. Vier ETFs im März 2016 als Auslieferung zum comdirect-Depot (dort Einlieferung 15.03.2016).
+  - Belegte Kapitalmaßnahmen (Apple-Split 2020, Daimler-Truck-Abspaltung 2021, Linde 2023, Invesco-Split 2025, Fresenius 2026) herausgenommen und mit Belegbezug neu gebucht. Die Abspaltung trägt den Kostenanteil laut ING-Depotbewertung (auf 15 Stellen gerundet). Paladin-Umtausch 2024 im Verhältnis 10:1 aus beiden Belegen gebucht (der Eingangsbeleg nennt abweichend 20:1).
+  - Verkäufe des Depots chronologisch FIFO neu zugeordnet (Erlös = Kurs × Stück − Provision). VW-Übertrag comdirect → ING 2016 mit Tranchenübernahme neu gebucht. Einstand eines Fresenius-Teilstücks aus der Depotbewertung (Gesamteinstand minus übrige Tranchen) nachgetragen.
+  - ING-Sparvertrag (02.11.2023–01.11.2024) fehlte. Er ist als Konto „ING Sparvertrag …“ mit Ein-/Rückzahlung, Zinsen und Steuern laut Verlustverrechnung-Zusatzbelegen nachgebildet (Kontoauszüge liegen nicht vor) und dem ING-Steuerbezug zugeordnet.
+- **Ergebnis (live wie Kopie):**
+  - KapESt/Soli 2020–2025 laut Portman = laut Bank, je Jahr ohne Prüfhinweis.
+  - 22 von 22 Positionen mit FIFO-Kaufwert. Stückzahlen = Depotbewertung 03.11.2026; Kaufwerte = ING-Einstandswert. Ausnahme VW mit kleiner Abweichung (comdirect-Kaufwert statt ING-Wert).
+  - Realisierte Ergebnisse je Verkaufstag = Bank. Bayer mit Centrundung; bei Apple verschiebt sich ein Kleinbetrag zwischen 2024 und 2025 wegen der geschätzten Kaufdaten 2016.
+  - Vorabpauschale 2023–2026 durch Freistellung gedeckt; Dividendenbelege vollständig zugeordnet.
+  - Kurse: Bewertung mit Monatsendkursen, Fremdwährung korrekt umgerechnet; Abweichung zur CSV nur durch Stichtagsversatz (Summe ±1 %). comdirect-Depot unverändert.
+- **Automatische Prüfung:** `tests/test_ing_loss_offset_tax.py` (4 neu), `tests/test_web_neu_ratio.py` (1 neu); Steuer-/Kapitalmaßnahmen-/Lieferungssuiten 109 Tests OK. `tests.test_web_neu_analyse`: 10 Fehlschläge, die auch ohne diese Änderung auftreten (fremde Vorlagen-/Teständerungen). Parser: 867 bestanden, 3 bestehende Fehlschläge in `test_comdirect_tax_certificate.py`. Ruff sauber.
+- **Offen:** Nutzerprüfung nach Neustart des Webservers; unabhängige Prüfung der Datenkorrektur. Diese nutzt interne Speicherfunktionen: Herausnehmen belegter Maßnahmen, FIFO-Neuzuordnung, Lot-Einstand per SQL, manuelle Sparvertragsbuchungen über `save_event`. Eigene Buchungsart „Kauf ohne Beleg“ und Oberfläche für Einstand nachtragen fehlen weiterhin.
