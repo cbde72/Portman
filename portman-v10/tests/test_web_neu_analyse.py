@@ -455,7 +455,7 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
         self.assertIn(f'value="{self.subject_id}" selected', filtered)
 
     def test_tax_tab_shows_portman_only_sums_without_bank_certificate(self):
-        """Jahressummen je Bank und Jahr (20.12.2026): ohne Bescheinigung nur die selbst berechnete Spalte „laut Portman“."""
+        """Jahressummen je Bank und Jahr (20.12.2026): ohne Bescheinigung nur die selbst berechnete Spalte „Portman“."""
         html, _getter, year = self._tax("/neu/analyse?tab=steuern&date={year}-06-30")
         section = html[html.index('id="an-tax-banksums-section"'):]
         section = section[:section.index("</details>")]
@@ -464,8 +464,8 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
         self.assertIn("<strong>Bank A</strong>", card)
         self.assertIn("<span>Inhaber 1</span>", card)
         self.assertIn("keine Bescheinigung der Bank", card)
-        self.assertIn('<th class="num">laut Portman</th>', card)
-        self.assertNotIn('<th class="num">laut Bank</th>', card)
+        self.assertIn('<th class="num">Portman</th>', card)
+        self.assertNotIn('<th class="num">Bank</th>', card)
         kapest = card[card.index("<td>Kapitalertragsteuer"):]
         self.assertIn("112,50", kapest[:kapest.index("</tr>")], "Abrechnungen und Vorabpauschalen")
 

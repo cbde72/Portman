@@ -596,6 +596,12 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 .tax-banksums-heading { display: flex; flex-direction: column; align-items: center; gap: 3px; margin-bottom: 12px; text-align: center; }
 .tax-banksums-heading strong { font-size: 16px; }
 .tax-banksums-heading span, .tax-banksums-heading a { color: var(--text-2); font-size: 13px; }
+.tax-banksums-table { border-collapse: collapse; }
+.tax-banksums-table th, .tax-banksums-table td { min-width: 7rem; padding-left: 18px; padding-right: 18px; border: 1px solid var(--border); text-align: center; vertical-align: middle; }
+.tax-banksums-table th:first-child, .tax-banksums-table td:first-child { min-width: 15rem; }
+.tax-banksums-table th { font-size: 15px; color: #000; }
+.tax-banksums-table td { color: #000; }
+.tax-banksums-table .num { text-align: center; }
 .tax-checks .is-explained { color: var(--text-3); }
 .tax-group-row .fee-name { color: var(--text-2); }
 

@@ -648,6 +648,17 @@ def _elapsed_seconds(started_at: str | None, finished_at: str | None) -> int | N
     return seconds if seconds >= 0 else None
 
 
+
+# Renault-Zinsen (20.12.2026): Eine Zinslastschrift zählt nur als Storno einer Zinsgutschrift (negativer Ertrag), wenn auf
+# demselben Konto höchstens 45 Tage vorher eine Gutschrift genau dieses Betrags steht; sonst (z. B. Sollzinsen,
+# Kontoführungsentgelt im comdirect-Kontoabschluss) ist sie kein Kapitalertrag.
+_INTEREST_REVERSAL_SQL = (
+    "EXISTS (SELECT 1 FROM positions cp JOIN position_cash_types ct ON ct.position_id=cp.position_id "
+    "JOIN events ce ON ce.event_id=cp.event_id JOIN events de ON de.event_id={position}.event_id "
+    "WHERE ct.movement_type='INTEREST_CREDIT' AND cp.account_id={position}.account_id AND cp.currency={position}.currency "
+    "AND cp.amount_decimal=ltrim({position}.amount_decimal,'-') AND CAST({position}.amount_decimal AS REAL)<0 "
+    "AND COALESCE(ce.value_date,ce.booking_date) BETWEEN date(COALESCE(de.value_date,de.booking_date),'-45 days') "
+    "AND COALESCE(de.value_date,de.booking_date))")
 class SQLiteStore:
     """Versionierte SQLite-Datei mit schmalen Schreib-/Lesebelegen."""
 
@@ -6695,7 +6706,8 @@ class SQLiteStore:
             # Freistellungsauftrag); ihre Bemessungsgrundlage leitet _derive_domestic_and_fund_bases ab.
             " OR EXISTS (SELECT 1 FROM positions ip JOIN position_cash_types it ON it.position_id=ip.position_id "
             "JOIN account_identifiers ia ON ia.account_id=ip.account_id AND ia.identifier_type='iban' AND upper(ia.value) LIKE 'DE%' "
-            "WHERE ip.event_id=e.event_id AND it.movement_type='INTEREST_CREDIT'))"
+            "WHERE ip.event_id=e.event_id AND (it.movement_type='INTEREST_CREDIT' OR (it.movement_type='INTEREST_DEBIT' AND "
+            + _INTEREST_REVERSAL_SQL.format(position="ip") + "))))"
             # Baader-Neuabrechnung (12.12.2026): eine per Storno verknüpfte Originalabrechnung ist aufgehoben; ihre Steuern und
             # Erträge zählen nicht mehr (die Stornobuchung selbst trägt keine Steuerbestandteile).
             " AND NOT EXISTS (SELECT 1 FROM dividend_reversal_links r WHERE r.original_event_id=e.event_id)"
@@ -6818,8 +6830,9 @@ class SQLiteStore:
             "SELECT p.account_id,p.currency,p.amount_decimal,p.instrument_id,t.movement_type FROM positions p "
             "LEFT JOIN position_cash_types t ON t.position_id=p.position_id WHERE p.event_id=?", (row["event_id"],)).fetchall()
         credits = [item for item in positions if item["movement_type"] == "INTEREST_CREDIT"]
-        if positions and all(item["movement_type"] == "TAX_DEBIT" and item["instrument_id"] is None for item in positions):
-            # Reine Steuerlastschrift: kein Ertrag, Bemessungsgrundlage 0.
+        if positions and all(item["movement_type"] in ("TAX_DEBIT", "TAX_REFUND") and item["instrument_id"] is None
+                             for item in positions):
+            # Reine Steuerlastschrift bzw. -erstattung: kein Ertrag, Bemessungsgrundlage 0.
             zero = TaxComponentValue("other", "assessment_basis", "EUR", ExactValue("0"), derived=True)
             result, replaced = [], False
             for value in components:
@@ -6830,7 +6843,21 @@ class SQLiteStore:
                     continue
                 result.append(value)
             return tuple(result)
-        if (not credits or any(item["movement_type"] not in ("INTEREST_CREDIT", "TAX_DEBIT") or item["instrument_id"] is not None
+        reversals = [item for item in positions if item["movement_type"] == "INTEREST_DEBIT"]
+        if reversals and len(reversals) == len(positions) and not any(value.component_type == "tax" for value in components):
+            # Storno einer Zinsgutschrift (siehe _INTEREST_REVERSAL_SQL): negativer Ertrag in Höhe der Lastschrift.
+            reversed_all = all(connection.execute(
+                "SELECT 1 FROM positions ip WHERE ip.position_id=(SELECT position_id FROM positions WHERE event_id=? AND "
+                "account_id=? AND amount_decimal=? LIMIT 1) AND " + _INTEREST_REVERSAL_SQL.format(position="ip"),
+                (row["event_id"], item["account_id"], item["amount_decimal"])).fetchone() for item in reversals)
+            domestic = all(connection.execute("SELECT 1 FROM account_identifiers WHERE account_id=? AND identifier_type='iban' "
+                                              "AND upper(value) LIKE 'DE%'", (item["account_id"],)).fetchone() for item in reversals)
+            if not reversed_all or not domestic or any(item["currency"] != "EUR" or item["instrument_id"] is not None
+                                                      for item in reversals):
+                return components
+            credits = reversals
+            positions = reversals
+        elif (not credits or any(item["movement_type"] not in ("INTEREST_CREDIT", "TAX_DEBIT") or item["instrument_id"] is not None
                                or item["currency"] != "EUR" or Decimal(item["amount_decimal"]) <= 0 for item in credits)
                 or any(item["movement_type"] not in ("INTEREST_CREDIT", "TAX_DEBIT") for item in positions)):
             return components
