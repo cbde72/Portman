@@ -415,7 +415,7 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
         self.assertLess(table.index(">März<"), table.index(">Mai<"))
         self.assertIn("1 Steuermitteilung", table)
         self.assertIn('href="/transactions/ev-1"', table)
-        self.assertIn("Fonds 1", table)
+        self.assertIn("Fonds 1 · Bank A", table, "Steuermitteilung nennt das Bankinstitut (20.12.2026)")
         # Seit 1f489ad: KiSt je Mitteilung nicht mehr einzeln gezeigt, daher auch kein Hinweis „abgeleitet“ zur KiSt.
         self.assertNotIn("abgeleitet", table)
         kinds = html[html.index('id="an-tax-kinds"'):html.index('id="an-tax-forecast-title"')]

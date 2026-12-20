@@ -2960,6 +2960,9 @@ class TaxNoticeRow:
     instrument_ids: tuple[str, ...]
     parts: tuple[TaxNoticePart, ...]  # je Eintrag in tax_analysis.WITHHELD_KEYS
     gross_income: TaxNoticePart  # Ausschüttung/Ertrag brutto, nur wenn als EUR-Betrag belegt
+    # Steuermitteilungen (20.12.2026): Konten des Vorgangs (für das Bankinstitut) und Hinweis bei einer Zeile ohne Werte.
+    account_ids: tuple[str, ...] = ()
+    note: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

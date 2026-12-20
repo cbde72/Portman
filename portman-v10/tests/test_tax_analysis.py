@@ -406,6 +406,22 @@ class GrossInterestBasisTests(unittest.TestCase):
         derived = self._derive(connection, "zins", ())
         self.assertEqual(self._basis(derived), [("50", True)])
         self.assertIn(("creditable_foreign_tax", "0"), [(value.subtype, value.amount.text) for value in derived])
+        self.assertIn(("gross_income", "50"), [(value.subtype, value.amount.text) for value in derived])
+
+    def test_tax_debit_row_has_note_and_account_ids(self):
+        """Steuermitteilungen (20.12.2026): reine Steuerlastschrift mit Hinweis statt leerer Zeile; Konten für das Institut."""
+        from datetime import date
+
+        from portman_v10.application.contracts import TaxComponentValue as V, TaxNoticeEntry
+        from portman_v10.application.tax_analysis import _notice
+
+        debit = TaxNoticeEntry("kest", date(2026, 2, 27), "CASH_BOOKING", "", (), ("tg",), (),
+                               (V("other", "assessment_basis", "EUR", ExactValue("0"), derived=True),))
+        row = _notice(debit)
+        self.assertEqual((row.account_ids, row.note), (("tg",), "Steuerlastschrift: Steuer beim Zinsabschluss desselben Tages gezählt"))
+        credit = TaxNoticeEntry("zins", date(2026, 2, 27), "CASH_BOOKING", "", (), ("tg",), (),
+                                (V("other", "assessment_basis", "EUR", ExactValue("0")),))
+        self.assertIsNone(_notice(credit).note, "nur bei abgeleiteter Grundlage 0")
 
     def test_fixed_deposit_debits_with_own_taxes_do_not_count_against_credit(self):
         connection = self._connection()

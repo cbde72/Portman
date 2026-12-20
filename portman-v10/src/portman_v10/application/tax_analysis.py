@@ -84,7 +84,14 @@ def _notice(notice) -> TaxNoticeRow:
         gross_part = TaxNoticePart(True, None, False)
     else:
         gross_part = TaxNoticePart(True, sum((_rational(value.amount) for value in gross), ZERO), False)
-    return TaxNoticeRow(notice.event_id, notice.booking_date, notice.kind, notice.instrument_ids, tuple(parts), gross_part)
+    note = None
+    if not gross_part.present and not any(part.present for part in parts) and any(
+            value.component_type == "other" and value.subtype == "assessment_basis" and getattr(value, "derived", False)
+            and value.amount is not None and Decimal(value.amount.text) == 0 for value in notice.components):
+        # Abgeleitet (siehe SQLiteStore._derive_gross_interest_basis): reine Steuerlastschrift ohne eigene Steuerangabe.
+        note = "Steuerlastschrift: Steuer beim Zinsabschluss desselben Tages gezählt"
+    return TaxNoticeRow(notice.event_id, notice.booking_date, notice.kind, notice.instrument_ids, tuple(parts), gross_part,
+                        tuple(notice.account_ids), note)
 
 
 def _component_decimal(components, component_type: str, subtype: str) -> Decimal | None:
