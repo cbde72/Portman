@@ -5490,7 +5490,9 @@ def create_app(
         # Baader B6: Jahressummen laut Bank (Erträgnisaufstellung); Abgleich und Abweichung rechnet der Kern.
         # Jahressummen je Bank und Jahr (20.12.2026): ohne Bescheinigung nur die selbst berechnete Portman-Summe.
         bank_sums = tuple({
-            "depot": (by_id[entry.tax_subject_id].owner_label if entry.tax_subject_id in by_id else "Steuerbezug")
+            # Portman-Karte je Kundennummer wie die Bescheinigung beschriften (20.12.2026), sonst mit den Inhabern.
+            "depot": (f"Kundennummer {entry.record.customer_reference}" if entry.record.customer_reference
+                      else by_id[entry.tax_subject_id].owner_label if entry.tax_subject_id in by_id else "Steuerbezug")
             if getattr(entry, "portman_only", False) else
             names.get(entry.record.depot_account_id) or entry.record.depot_reference
             or (f"Kundennummer {entry.record.customer_reference}" if entry.record.customer_reference else "Depot nicht zugeordnet"),
@@ -7902,6 +7904,8 @@ def create_app(
                            "TAX_NOTICE_STATE": "Stand laut Mitteilung"}
     LOSS_OFFSET_TAXES = {"CAPITAL_GAINS_TAX": "KapESt", "SOLIDARITY_SURCHARGE": "Soli", "CHURCH_TAX": "KiSt"}
 
+    loss_review_memo: dict = {}
+
     def loss_offset_view(year: int, accounts, tax_subjects, institution_settings=()) -> dict | None:
         """Parserauftrag 4.55: Topfstände und Verrechnungsläufe je Bank (kumulierte Bankwerte, nie summiert)."""
         lister = getattr(workflow, "list_loss_offsets", None)
@@ -7914,6 +7918,15 @@ def create_app(
         get_sales = getattr(workflow, "get_realized_gains", None)
         review = ()
         review_error = None
+        # Prüfung je Datenstand merken (20.12.2026): Sie liest alle Bezugsjahre und kostete jeden Aufbau des Reiters
+        # Steuern rund eine halbe Sekunde. Stempel wie Rechenstand; Tagesdatum, weil die Prüfung „heute“ verwendet.
+        stamp_of = getattr(workflow, "get_result_stamp", None)
+        memo_key = ((stamp_of(), year, date.today(), tuple(account.account_id for account in accounts),
+                     tuple(subject.tax_subject_id for subject in tax_subjects),
+                     tuple((item.institution, item.track_loss_pots) for item in institution_settings))
+                    if stamp_of is not None and getattr(workflow, "results", None) is not None else None)
+        if memo_key is not None and loss_review_memo.get("key") == memo_key:
+            review, review_error, get_sales = loss_review_memo["value"] + (None,)
         if get_sales is not None and accounts:
             try:
                 sales = get_sales(year)
@@ -7942,6 +7955,9 @@ def create_app(
                                                       institution_settings=settings, transaction_overviews=transaction_overviews)
             except ApplicationError as error:
                 review_error = error.message
+            if memo_key is not None:
+                loss_review_memo.clear()
+                loss_review_memo.update(key=memo_key, value=(review, review_error))
 
         def amount(value):
             return value.text if value is not None else "unbekannt"
