@@ -10172,6 +10172,39 @@ class SQLiteStore:
         return None
 
     @staticmethod
+    def _quote_in_euro(connection, price: RationalAmount, currency: str, day: date, source: str) -> DepotValuation:
+        """Beleg- oder Abrechnungskurs in Fremdwährung (Nutzerauftrag 20. Dezember 2026): Bewertungskurs in EUR mit dem
+        gespeicherten EZB-Referenzkurs des Kurstags (höchstens sieben Tage davor, wie bei Kurs-API-Kursen). Ohne
+        Wechselkurs bleibt die Bewertung in der Kurswährung und zählt in EUR-Summen als nicht bewertet."""
+        if currency != "EUR":
+            found = connection.execute(
+                "SELECT rate_decimal FROM exchange_rates WHERE base_currency='EUR' AND quote_currency=? AND as_of<=? "
+                "AND as_of>=date(?, '-7 days') ORDER BY as_of DESC, source LIMIT 1",
+                (currency, day.isoformat(), day.isoformat())).fetchone()
+            rate = RationalAmount.from_decimal(found[0]) if found else None
+            if rate is not None and rate.numerator > 0:
+                return DepotValuation(price, currency, day, source, price / rate, "EUR")
+        return DepotValuation(price, currency, day, source, price, currency)
+
+    def foreign_report_price_days(self) -> dict[str, set[date]]:
+        """Kurstage der Depotauszüge mit Kurs in Fremdwährung je Währung, für die noch kein EZB-Kurs gespeichert ist
+        (höchstens sieben Tage davor, wie in ``_quote_in_euro``); für den Abruf der Wechselkurse."""
+        connection = self.connect()
+        try:
+            result: dict[str, set[date]] = {}
+            for currency, day in connection.execute(
+                    "SELECT DISTINCT p.price_currency,COALESCE(p.price_date,s.as_of) FROM depot_report_snapshots s "
+                    "JOIN depot_report_positions p ON p.report_id=s.report_id WHERE p.price_decimal IS NOT NULL "
+                    "AND p.price_currency IS NOT NULL AND p.price_currency<>'EUR' AND NOT EXISTS (SELECT 1 FROM exchange_rates r "
+                    "WHERE r.base_currency='EUR' AND r.quote_currency=p.price_currency AND r.as_of<=COALESCE(p.price_date,s.as_of) "
+                    "AND r.as_of>=date(COALESCE(p.price_date,s.as_of), '-7 days'))"):
+                if len(currency) == 3 and currency.isalpha() and currency.isupper():
+                    result.setdefault(currency, set()).add(date.fromisoformat(day))
+            return result
+        finally:
+            connection.close()
+
+    @staticmethod
     def _current_valuation(connection, item: DepotHolding) -> DepotValuation:
         """Belegkurse bis zum Stichtag vergleichen. Auch ein älterer Report mit Kurs bleibt als Quelle verfügbar."""
         report = connection.execute(
@@ -10186,11 +10219,11 @@ class SQLiteStore:
         trade = SQLiteStore._last_known_trade_price(connection, item.account_id, item.instrument_id, item.as_of)
         if trade is not None and (report is None or trade[2].isoformat() > report["day"]):
             price, currency, day, _ = trade
-            return DepotValuation(price, currency, day, "trade", price, currency)
+            return SQLiteStore._quote_in_euro(connection, price, currency, day, "trade")
         if report is not None:
             price, currency = RationalAmount.from_decimal(report["price"]), report["currency"]
             if price.numerator >= 0:
-                return DepotValuation(price, currency, date.fromisoformat(report["day"]), "report", price, currency)
+                return SQLiteStore._quote_in_euro(connection, price, currency, date.fromisoformat(report["day"]), "report")
         # Belegter Gesamtwert ist weiterhin verwendbar, wenn die Stückzahl exakt dem Report entspricht.
         if (item.current_quantity is not None and item.current_quantity == item.report_quantity
                 and item.market_value is not None and item.market_value_currency):

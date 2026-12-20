@@ -5,8 +5,8 @@ from unittest.mock import patch
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from portman_v10.application.optimization_comparison import depot_selection, compare_weights
-from portman_v10.application.contracts import DepotHolding
+from portman_v10.application.optimization_comparison import depot_selection, compare_weights, market_symbol
+from portman_v10.application.contracts import DepotHolding, InstrumentIdentifier
 from portman_v10.domain.rational import RationalAmount as R
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
@@ -27,6 +27,17 @@ def selection(items):
 
 
 class ComparisonTests(unittest.TestCase):
+    def test_crypto_uses_manual_ticker_as_usd_pair_instead_of_pseudo_isin(self):
+        ticker = InstrumentIdentifier("manual","ticker","standard","btc")
+        coin = NS(instrument_id="k",isin="XC0000000001",name="Kryptowert",asset_type="crypto",identifiers=(ticker,))
+        self.assertEqual(market_symbol(coin),"BTC-USD")
+        self.assertEqual(market_symbol(NS(instrument_id="k",isin="XC0000000001",asset_type="crypto",identifiers=())),"XC0000000001")
+        stock = NS(instrument_id="s",isin="AAA",asset_type="stock",identifiers=(InstrumentIdentifier("openfigi","ticker","GR","AAA1"),))
+        self.assertEqual(market_symbol(stock),"AAA")
+        data = depot_selection(NS(items=(holding("k","50"),holding("a","150")),as_of=DAY,data_revision=1),[MASTERS[0],coin])
+        self.assertEqual({row["isin"] for row in data["items"]},{"AAA","BTC-USD"})
+        self.assertEqual(compare_weights(data,("AAA","BTC-USD"))["total_eur"],"200.00")
+
     def test_multiple_depots_aggregate_and_current_weights_use_full_selected_budget(self):
         data = selection([holding("a","100"),holding("a","200","second"),holding("b","100")])
         result = compare_weights(data,("AAA","BBB"),[{"isin":"AAA","weight":"0.5"},{"isin":"BBB","weight":"0.5"}])

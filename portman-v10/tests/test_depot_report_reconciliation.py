@@ -8,7 +8,7 @@ import unittest
 import re
 
 import test_performance_bridge as bridge_tests
-from portman_v10.application.contracts import ApplicationError, ErrorCode, MarketPriceInput
+from portman_v10.application.contracts import ApplicationError, ErrorCode, ExchangeRateInput, MarketPriceInput
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
@@ -125,6 +125,25 @@ class DepotReportReconciliationTests(unittest.TestCase):
                                                       "kurs-api:test", "2026-04-03T00:00:00+00:00", "complete"))
         self.assertEqual((holding(date(2026, 4, 3)).valuation.source, holding(date(2026, 4, 3)).valuation.market_value),
                          ("api", R(2250)))
+
+    def test_foreign_report_price_is_valued_in_euro_with_stored_reference_rate(self):
+        stock = self.fixture.stock.instrument_id
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE depot_report_positions SET price_currency='USD' WHERE report_id='rep-2' AND instrument_id=?", (stock,))
+
+        def valuation():
+            return next(item for item in self.store.get_depot_holdings(date(2026, 6, 30)).items if item.instrument_id == stock).valuation
+
+        self.assertEqual(self.store.foreign_report_price_days(), {"USD": {date(2026, 6, 30)}})
+        unconverted = valuation()
+        self.assertEqual((unconverted.currency, unconverted.market_value), ("USD", R(330)), "ohne Wechselkurs keine Schätzung")
+        self.store.save_exchange_rate(ExchangeRateInput("EUR", "USD", date(2026, 6, 22), ExactValue("1.1"), "ezb", "2026-06-30T00:00:00+00:00"))
+        self.assertEqual(valuation().currency, "USD", "Wechselkurs älter als sieben Tage zählt nicht")
+        self.store.save_exchange_rate(ExchangeRateInput("EUR", "USD", date(2026, 6, 29), ExactValue("1.25"), "ezb", "2026-06-30T00:00:00+00:00"))
+        self.assertEqual(self.store.foreign_report_price_days(), {}, "vorhandener Wechselkurs wird nicht erneut abgerufen")
+        converted = valuation()
+        self.assertEqual((converted.source, converted.price, converted.price_currency), ("report", R(110), "USD"))
+        self.assertEqual((converted.currency, converted.unit_value, converted.market_value), ("EUR", R(88), R(264)))
 
     def test_booking_on_report_day_counts_to_report_and_unknown_quantity(self):
         """Stichtagsregel: Bewegung am Reporttag zählt zu diesem Report, nicht zum nächsten."""

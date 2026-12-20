@@ -290,6 +290,22 @@ class PriceHistoryFetchTest(unittest.TestCase):
             rate = connection.execute("SELECT rate_decimal FROM exchange_rates WHERE quote_currency='USD'").fetchone()
         self.assertEqual(rate[0], "1.085")
 
+    def test_fetch_saves_reference_rate_for_foreign_report_price_day(self):
+        from unittest.mock import patch
+        self._trade("buy-a", "BUY", date(2026, 1, 15), "-1000", "10", self.fund)
+        self._report("2026-01-31", (self.fund, "10", "1050", "105"))
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE depot_report_positions SET price_currency='USD'")
+        workflow = ImportWorkflow(self.store, self.root)
+        self.addCleanup(workflow.close)
+        with patch.object(type(workflow.parser.ecb_rate_cache), "reference_rate_series",
+                          return_value={date(2026, 1, 30): Decimal("1.25")}) as series:
+            result = workflow.fetch_api_prices(date(2026, 2, 28), price_api=FakeHistoryApi({}))
+        self.assertEqual(result["report_rates"], 1)
+        self.assertEqual(series.call_args.args, ("USD", date(2026, 1, 24), date(2026, 1, 31)))
+        valuation = self.store.get_depot_holdings(date(2026, 2, 28), (self.depot.account_id,)).items[0].valuation
+        self.assertEqual((valuation.currency, valuation.unit_value), ("EUR", R(84)))
+
     def test_history_discards_close_far_from_report_price_and_stops_when_api_unreachable(self):
         self._trade("buy-a", "BUY", date(2026, 1, 15), "-1000", "10", self.fund)
         self._report("2026-01-30", (self.fund, "10", "1050", "105"))
