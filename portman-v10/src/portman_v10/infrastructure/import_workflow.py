@@ -1092,13 +1092,15 @@ class ImportWorkflow(OnlineServiceMixin):
 
     def refresh_all_market_cache(self, start, end, provider="yahoo", full=False, progress=None):
         """Alle erfassten ISINs einmal aktualisieren; Einzelprobleme stoppen den Sammellauf nicht."""
+        from portman_v10.application.optimization_comparison import market_symbol
         cache = self.market_data_cache()
         instruments, skipped, cursor = {}, [], None
         while True:
             page = self.list_instruments(cursor, 500)
             for item in page.items:
-                if item.isin:
-                    instruments.setdefault(item.isin, item.name)
+                symbol = market_symbol(item)
+                if symbol:
+                    instruments.setdefault(symbol, item.name)
                 else:
                     skipped.append({"instrument": item.name, "provider": provider, "updated": 0,
                                     "error": "Übersprungen: keine ISIN vorhanden."})
@@ -1178,6 +1180,13 @@ class ImportWorkflow(OnlineServiceMixin):
         result["excluded"] = prepared["excluded"]
         return result
 
+    @staticmethod
+    def _crypto_symbol(api, instrument):
+        """Kryptowert: Symbol aus dem gepflegten Kürzel (BTC → BTC-USD), sonst eindeutiger Namenstreffer der Kurs-API."""
+        from portman_v10.application.optimization_comparison import market_symbol
+        symbol = market_symbol(instrument)
+        return symbol if symbol and symbol != instrument.isin else api.crypto_symbol(instrument.name)
+
     def fetch_api_prices(self, as_of: date, account_ids=(), price_api=None) -> dict:
         """Nutzerentscheidung 8. Dezember 2026 („Kurse abrufen“): je gehaltenem Wertpapier den letzten Schlusskurs der
         lokalen Kurs-API bis ``as_of`` in ``market_prices`` speichern (Quelle ``kurs-api:<Anbieter>``); bei Fremdwährung
@@ -1202,7 +1211,7 @@ class ImportWorkflow(OnlineServiceMixin):
             symbol = instrument.isin
             close = api.latest_close(symbol, as_of) if symbol else None
             if close is None and instrument.asset_type == "crypto":
-                crypto = api.crypto_symbol(instrument.name)
+                crypto = self._crypto_symbol(api, instrument)
                 close = api.latest_close(crypto, as_of) if crypto else None
             if getattr(api, "unreachable", False):
                 result["unreachable"] = True
@@ -1224,6 +1233,8 @@ class ImportWorkflow(OnlineServiceMixin):
             result["saved"] += 1
         if hasattr(api, "history"):
             result.update(self._fetch_price_history(api, as_of, tuple(account_ids), fetched_at))
+        # Belegkurse in Fremdwährung (Depotauszüge) werden mit dem EZB-Kurs ihres Kurstags in EUR bewertet.
+        result["report_rates"] = self._save_reference_rates(self.store.foreign_report_price_days(), fetched_at)
         return result
 
     def _fetch_price_history(self, api, as_of: date, account_ids: tuple[str, ...], fetched_at: str) -> dict:
@@ -1235,8 +1246,8 @@ class ImportWorkflow(OnlineServiceMixin):
         gehandelten Stücke zurückgerechnet. Unbekanntes Splitverhältnis: frühere Kurse werden nicht gespeichert. Weicht
         ein Kurs um mehr als den Faktor 2 vom gedruckten Reportkurs derselben Währung (±5 Tage) ab, wird er verworfen
         (z. B. nicht gebuchter Split)."""
-        from portman_v10.application.contracts import ExchangeRateInput, MarketPriceInput
-        from portman_v10.domain.values import ExactValue, canonical_decimal
+        from portman_v10.application.contracts import MarketPriceInput
+        from portman_v10.domain.values import ExactValue
         from portman_v10.infrastructure.price_api import price_source
 
         counts = {"history": 0, "history_missing": 0, "implausible": 0, "split_unknown": 0, "history_rates": 0,
@@ -1251,7 +1262,7 @@ class ImportWorkflow(OnlineServiceMixin):
             symbol = instrument.isin
             closes = api.history(symbol, date_from, date_to) if symbol else ()
             if not closes and instrument.asset_type == "crypto" and not getattr(api, "unreachable", False):
-                crypto = api.crypto_symbol(instrument.name)
+                crypto = self._crypto_symbol(api, instrument)
                 closes = api.history(crypto, date_from, date_to) if crypto else ()
             if getattr(api, "unreachable", False):
                 counts["unreachable"] = True
@@ -1287,8 +1298,20 @@ class ImportWorkflow(OnlineServiceMixin):
                 if close.currency != "EUR":
                     needed_rates.setdefault(close.currency, set()).add(day)
         counts["history"] = self.store.save_market_prices(tuple(prices))
+        counts["history_rates"] = self._save_reference_rates(needed_rates, fetched_at)
+        return counts
+
+    def _save_reference_rates(self, needed_rates: dict[str, set[date]], fetched_at: str) -> int:
+        """EZB-Referenzkurs je benötigtem Kurstag (letzter Veröffentlichungstag höchstens sieben Tage davor) aus der
+        Kurs-API (``GET /api/v1/fx?currency=…``) in ``exchange_rates`` (Quelle ``ezb``) speichern; liefert die Anzahl."""
+        from portman_v10.application.contracts import ExchangeRateInput
+        from portman_v10.domain.values import ExactValue, canonical_decimal
+
         rate_cache = self.parser.ecb_rate_cache
+        count = 0
         for currency, days in sorted(needed_rates.items()):
+            if not days:
+                continue
             series = rate_cache.reference_rate_series(currency, min(days) - timedelta(days=7), max(days))
             published = sorted(series)
             saved: set[date] = set()
@@ -1301,8 +1324,8 @@ class ImportWorkflow(OnlineServiceMixin):
                 self.store.save_exchange_rate(ExchangeRateInput(
                     "EUR", currency, rate_day, ExactValue(canonical_decimal(format(series[rate_day], "f"))), "ezb", fetched_at))
                 saved.add(rate_day)
-                counts["history_rates"] += 1
-        return counts
+                count += 1
+        return count
 
     def save_exchange_rate(self, value):
         return self.store.save_exchange_rate(value)

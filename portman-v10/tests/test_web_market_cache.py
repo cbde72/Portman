@@ -128,6 +128,21 @@ class MarketCacheWebTests(unittest.TestCase):
         self.assertEqual(len(result["reports"]),4)
         self.assertTrue(any("2 von 2" in item for item in progress))
 
+    def test_bulk_workflow_loads_crypto_over_ticker_symbol(self):
+        from types import SimpleNamespace as NS
+        from portman_v10.application.contracts import InstrumentIdentifier
+        from portman_v10.infrastructure.market_cache import MarketDataCache
+        cache = MarketDataCache(Path(self.tmp.name) / "crypto.sqlite")
+        coin = NS(isin="XC0000000001",name="Kryptowert",asset_type="crypto",identifiers=(InstrumentIdentifier("manual","ticker","standard","BTC"),))
+        calls = []
+        def refresh(symbol, start, end, **kwargs):
+            calls.append(symbol)
+            return {"instrument":symbol,"provider":"yahoo","updated":1,"error":None}
+        with patch.object(self.workflow,"list_instruments",return_value=NS(items=[coin],next_cursor=None)), patch.object(self.workflow,"market_data_cache",return_value=cache), patch.object(cache,"refresh",side_effect=refresh), patch.object(cache,"read",return_value=()):
+            result = self.workflow.refresh_all_market_cache(date(2026,12,1),date(2026,12,9))
+        self.assertEqual(calls, ["BTC-USD"])
+        self.assertEqual(result["total"], 1)
+
     def test_optimization_get_is_offline_and_post_calls_application(self):
         page = self.client.get("/neu/optimierung", base_url=BASE)
         self.assertEqual(page.status_code, 200)
