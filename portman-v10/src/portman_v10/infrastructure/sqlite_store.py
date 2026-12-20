@@ -6355,12 +6355,16 @@ class SQLiteStore:
              next(iter(tax_years)) if len(tax_years) == 1 else accrual.year, accrual.isoformat(),
              json.dumps(components, sort_keys=True), now))
 
-    def get_tax_year_overview(self, tax_year: int, tax_subject_id: str | None = None, limit: int = 500):
+    def get_tax_year_overview(self, tax_year: int, tax_subject_id: str | None = None, limit: int = 500,
+                              only_account_ids: tuple[str, ...] | None = None):
         """V10-129: Steuerjahr nach Valuta der Abrechnung, ohne Valuta nach Buchungstag des Zuflusses (Nachprüfung N4,
         Nutzerentscheidung 7. Dezember 2026); Summen je Bestandteil exakt, fehlende Werte bleiben unbekannt.
 
         Mit Steuerbezug zählen nur Buchungen mit einer Position auf dessen Konten/Depots und Vorabpauschalen in dessen
-        Depots. Summen laufen über alle Treffer; die Einzelliste ist auf `limit` begrenzt (truncated)."""
+        Depots. Summen laufen über alle Treffer; die Einzelliste ist auf `limit` begrenzt (truncated).
+
+        Jahressummen je Bank und Jahr (20.12.2026): ``only_account_ids`` beschränkt einen Steuerbezug auf einen Teil seiner
+        Konten (Bescheinigung je Kundennummer, wenn der Steuerbezug Konten mehrerer Kundennummern derselben Bank umfasst)."""
         from portman_v10.application.contracts import (
             AdvanceTaxEntry, TaxComponentValue, TaxMonthTotal, TaxNoticeEntry, TaxYearOverview,
             TaxYearStateEntry,
@@ -6380,6 +6384,8 @@ class SQLiteStore:
                     raise ApplicationError(ErrorCode.NOT_FOUND, "Steuerbezug nicht gefunden")
                 account_ids = tuple(row[0] for row in connection.execute(
                     "SELECT account_id FROM tax_subject_accounts WHERE tax_subject_id=? ORDER BY account_id", (tax_subject_id,)))
+                if only_account_ids is not None:
+                    account_ids = tuple(item for item in account_ids if item in set(only_account_ids))
             if account_ids is not None and not account_ids:
                 return TaxYearOverview(tax_year, tax_subject_id, (), (), (), False, revision)
             events = self._tax_year_events(connection, tax_year, account_ids)
@@ -6684,7 +6690,12 @@ class SQLiteStore:
         events = connection.execute(
             "SELECT e.event_id,COALESCE(e.value_date,e.booking_date) AS tax_day,e.kind,e.original_text FROM events e "
             "WHERE COALESCE(e.value_date,e.booking_date) BETWEEN ? AND ? "
-            "AND EXISTS (SELECT 1 FROM event_components c WHERE c.event_id=e.event_id AND c.component_type IN ('tax','other'))"
+            "AND (EXISTS (SELECT 1 FROM event_components c WHERE c.event_id=e.event_id AND c.component_type IN ('tax','other'))"
+            # Renault-Zinsen (20.12.2026): Zinsgutschriften auf Konten mit deutscher IBAN zählen auch ohne Steuerangaben (im
+            # Freistellungsauftrag); ihre Bemessungsgrundlage leitet _derive_domestic_and_fund_bases ab.
+            " OR EXISTS (SELECT 1 FROM positions ip JOIN position_cash_types it ON it.position_id=ip.position_id "
+            "JOIN account_identifiers ia ON ia.account_id=ip.account_id AND ia.identifier_type='iban' AND upper(ia.value) LIKE 'DE%' "
+            "WHERE ip.event_id=e.event_id AND it.movement_type='INTEREST_CREDIT'))"
             # Baader-Neuabrechnung (12.12.2026): eine per Storno verknüpfte Originalabrechnung ist aufgehoben; ihre Steuern und
             # Erträge zählen nicht mehr (die Stornobuchung selbst trägt keine Steuerbestandteile).
             " AND NOT EXISTS (SELECT 1 FROM dividend_reversal_links r WHERE r.original_event_id=e.event_id)"
@@ -6744,7 +6755,12 @@ class SQLiteStore:
           nicht nennt und für den Fonds am Ertragstag genau ein Teilfreistellungssatz hinterlegt ist (ab 2018, InvStG);
           exakt, ohne Rundung je Vorgang (die Bank rundet uneinheitlich, der Abgleich erklärt Centabweichungen).
         - Anrechenbare ausländische Quellensteuer 0 an einer solchen Fondsausschüttung (InvStG ab 2018: keine Anrechnung
-          beim Anleger)."""
+          beim Anleger).
+        - Renault-Zinsen (20.12.2026): Bemessungsgrundlage einer Inlands-Zinsgutschrift = Betrag der Gutschrift, wenn sie
+          brutto gebucht ist: Ihre Steuern stehen genau als Steuerlastschriften desselben Tages auf denselben Konten (ohne
+          eigene Steuerangaben; solche mit eigenen Steuerangaben sind dort gezählt), bei einer Buchung ohne Steuer also keine
+          solche Lastschrift. Sonst (z. B. comdirect bucht den Zins netto) bleibt sie unbekannt. Eine reine
+          Steuerlastschrift ist kein Ertrag (Bemessungsgrundlage 0)."""
         from decimal import Decimal
 
         from portman_v10.application.contracts import TaxComponentValue
@@ -6766,6 +6782,7 @@ class SQLiteStore:
                     TaxComponentValue("other", "creditable_foreign_tax", value.currency or "EUR", ExactValue("0"), derived=True)
                     if value.component_type == "other" and value.subtype == "creditable_foreign_tax" and value.amount is None
                     else value for value in components)
+        components = self._derive_gross_interest_basis(connection, row, components)
         if (missing("assessment_basis") or missing("creditable_foreign_tax")) and row["kind"] == "DIVIDEND":
             gross = [value for value in components if value.component_type == "other" and value.subtype == "gross_income"
                      and value.amount is not None and value.currency == "EUR" and not value.derived]
@@ -6786,6 +6803,72 @@ class SQLiteStore:
                     if value.component_type == "other" and value.subtype == "assessment_basis" and value.amount is None
                     else value for value in components)
         return components
+
+    @staticmethod
+    def _derive_gross_interest_basis(connection, row, components):
+        """Renault-Zinsen (20.12.2026): siehe _derive_domestic_and_fund_bases; abgeleitet gekennzeichnet."""
+        from decimal import Decimal
+
+        from portman_v10.application.contracts import TaxComponentValue
+
+        if row["kind"] != "CASH_BOOKING" or any(value.component_type == "other" and value.subtype == "assessment_basis"
+                                                and value.amount is not None for value in components):
+            return components
+        positions = connection.execute(
+            "SELECT p.account_id,p.currency,p.amount_decimal,p.instrument_id,t.movement_type FROM positions p "
+            "LEFT JOIN position_cash_types t ON t.position_id=p.position_id WHERE p.event_id=?", (row["event_id"],)).fetchall()
+        credits = [item for item in positions if item["movement_type"] == "INTEREST_CREDIT"]
+        if positions and all(item["movement_type"] == "TAX_DEBIT" and item["instrument_id"] is None for item in positions):
+            # Reine Steuerlastschrift: kein Ertrag, Bemessungsgrundlage 0.
+            zero = TaxComponentValue("other", "assessment_basis", "EUR", ExactValue("0"), derived=True)
+            result, replaced = [], False
+            for value in components:
+                if value.component_type == "other" and value.subtype == "assessment_basis" and value.amount is None:
+                    if not replaced:
+                        result.append(zero)
+                        replaced = True
+                    continue
+                result.append(value)
+            return tuple(result)
+        if (not credits or any(item["movement_type"] not in ("INTEREST_CREDIT", "TAX_DEBIT") or item["instrument_id"] is not None
+                               or item["currency"] != "EUR" or Decimal(item["amount_decimal"]) <= 0 for item in credits)
+                or any(item["movement_type"] not in ("INTEREST_CREDIT", "TAX_DEBIT") for item in positions)):
+            return components
+        accounts = sorted({item["account_id"] for item in positions})
+        if not all(connection.execute("SELECT 1 FROM account_identifiers WHERE account_id=? AND identifier_type='iban' "
+                                      "AND upper(value) LIKE 'DE%'", (account,)).fetchone() for account in accounts):
+            return components
+        taxes = [value for value in components if value.component_type == "tax"
+                 and value.subtype in ("CAPITAL_GAINS_TAX", "SOLIDARITY_SURCHARGE", "CHURCH_TAX") and not value.derived]
+        if any(value.amount is None or (value.currency or "EUR") != "EUR" for value in taxes):
+            return components
+        marks = ",".join("?" for _ in accounts)
+        debits = connection.execute(
+            "SELECT p.amount_decimal FROM positions p JOIN position_cash_types t ON t.position_id=p.position_id "
+            "JOIN events e ON e.event_id=p.event_id WHERE t.movement_type='TAX_DEBIT' AND p.account_id IN (" + marks + ") "
+            "AND COALESCE(e.value_date,e.booking_date)=? AND p.event_id<>? "
+            # Lastschriften mit eigenen Steuerangaben (z. B. Renault-Festgeld) sind dort gezählt, nicht an der Zinsbuchung.
+            "AND NOT EXISTS (SELECT 1 FROM event_components c WHERE c.event_id=p.event_id AND c.component_type='tax')",
+            (*accounts, row["tax_day"], row["event_id"])).fetchall()
+        debits += [(item["amount_decimal"],) for item in positions if item["movement_type"] == "TAX_DEBIT"]
+        withheld = sum((Decimal(value.amount.text) for value in taxes), Decimal(0))
+        if sum((-Decimal(item[0]) for item in debits), Decimal(0)) != withheld:
+            return components  # Steuer nicht als eigene Lastschrift belegt → Gutschrift könnte netto sein
+        basis = ExactValue(canonical_decimal(format(sum((Decimal(item["amount_decimal"]) for item in credits), Decimal(0)), "f")))
+        derived = TaxComponentValue("other", "assessment_basis", "EUR", basis, derived=True)
+        result, replaced = [], False
+        for value in components:
+            if value.component_type == "other" and value.subtype == "assessment_basis" and value.amount is None:
+                if not replaced:
+                    result.append(derived)
+                    replaced = True
+                continue  # weitere Platzhalter derselben Größe (je Steuerzeile) entfallen
+            result.append(value)
+        if not replaced:
+            result.append(derived)
+        if not any(value.component_type == "other" and value.subtype == "creditable_foreign_tax" for value in result):
+            result.append(TaxComponentValue("other", "creditable_foreign_tax", "EUR", ExactValue("0"), derived=True))
+        return tuple(result)
 
     @staticmethod
     def _creditable_foreign_tax_from_state(connection, event_id: str) -> str | None:

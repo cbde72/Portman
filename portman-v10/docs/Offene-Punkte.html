@@ -72,7 +72,7 @@ table.check tr.done td.what { text-decoration: line-through; }
 <body>
 <main>
 <h1>Portman V10 – Offene Punkte</h1>
-<p class="meta">Stand 19. Dezember 2026 · Branch <code>main</code> (Parser-Quellstand 0.70.3). Maßgeblich bleiben <code>docs/TASKS.md</code>
+<p class="meta">Stand 20. Dezember 2026 · Branch <code>main</code> (Parser-Quellstand 0.70.3). Maßgeblich bleiben <code>docs/TASKS.md</code>
 und <code>docs/Parserauftrag.md</code>; diese Seite fasst nur zusammen.</p>
 <div class="note">Abhaken: <a href="haken"><strong>Punkte abhaken</strong></a> (eigene Seite mit Speichern). Gespeicherte Haken
 erscheinen hier mit Datum und „(Haken)“; sie liegen lokal in <code>data/doku-haken.json</code>, nicht im Repository. Agenten
@@ -140,6 +140,7 @@ erscheinen hier mit Datum und „(Haken)“; sie liegen lokal in <code>data/doku
     <tr data-punkt="pruefliste-teile-37"><td class="box"><input type="checkbox" disabled aria-label="Prüfliste Teile 3–7 erledigt"></td><td class="what"><strong>Prüfliste Teile 3–7</strong></td><td>Restliche Teile aus <code>data/Pruefliste-Browser.md</code>.</td><td class="date">14.11.2026</td><td class="date erledigt">–</td></tr>
     <tr data-punkt="steuern-fnz-eur-rendite-2015"><td class="box"><input type="checkbox" disabled aria-label="FNZ in EUR und Rendite ab 2015 geprüft"></td><td class="what"><strong>FNZ in EUR, Rendite ab 2015</strong></td><td>Webserver neu starten. <code>/neu/analyse?tab=steuern</code>: FNZ-Steuern und Bruttoertrag in EUR (umgerechnet mit dem Kurs vom Beleg), kein Hinweis „Werte in USD nicht enthalten“ für FNZ. <code>?tab=rendite</code>: Tabelle und Balken erst ab 2015. PR #121.</td><td class="date">19.12.2026</td><td class="date erledigt">–</td></tr>
     <tr data-punkt="jahressummen-je-bank-jahr"><td class="box"><input type="checkbox" disabled aria-label="Jahressummen je Bank und Jahr geprüft"></td><td class="what"><strong>Jahressummen je Bank und Jahr</strong></td><td>Je Steuerbezug und Jahr: Abschnitt „Jahressummen laut Bank“. Erwartet: Baader, ING, FNZ 2022–2025 ohne Abweichung; comdirect mit Chip „erklärt“ bei Topfänderungen ohne Steuermitteilung; jede „–“-Zeile mit Grund. PR #122.</td><td class="date">19.12.2026</td><td class="date erledigt">–</td></tr>
+    <tr data-punkt="jahressummen-laut-portman"><td class="box"><input type="checkbox" disabled aria-label="Jahressummen laut Portman geprüft"></td><td class="what"><strong>Jahressummen laut Portman</strong></td><td>Nach Neustart über das Tray: <code>/neu/analyse?tab=steuern</code> ohne gewählten Steuerbezug, mehrere Jahre durchblättern. Erwartet: jede Bankkarte hat die Spalte „laut Portman“; Jahre ohne Bescheinigung zeigen je Steuerbezug eine Karte „keine Bescheinigung der Bank“ nur mit Portman-Werten; Renault je Kundennummer abgeglichen; Kapitalerträge aus brutto gebuchten Zinsgutschriften abgeleitet (2020, 2021, 2023, 2024 ohne Abweichung; 2022 wegen Steuererstattung „–“, ein Kunde 2025 weicht ab).</td><td class="date">20.12.2026</td><td class="date erledigt">–</td></tr>
   </tbody>
 </table></div>
 

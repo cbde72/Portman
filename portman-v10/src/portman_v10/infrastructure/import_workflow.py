@@ -1479,13 +1479,25 @@ class ImportWorkflow(OnlineServiceMixin):
             if cursor is None:
                 break
         summaries = tuple(self.get_tax_summary(subject_id, tax_year) for subject_id in subject_ids)
+        statements, refunds, stock_ids = self._bank_sum_inputs(tax_year, tax_subject_id, overview)
+        analysis = tax_analysis(overview, summaries, self.get_tax_by_instrument(tax_year, tax_subject_id),
+                                statements, refunds, stock_ids)
+        # Jahressummen je Bank und Jahr (20.12.2026): Portman-Summe immer neben dem Bankwert, je Steuerbezug gerechnet;
+        # ohne Bescheinigung im Jahr nur die Portman-Summe.
+        return replace(analysis, bank_sums=self._bank_sums(tax_year, tax_subject_id, overview, analysis, summaries))
+
+    def _subject(self, tax_subject_id):
+        return next((item for item in self.list_tax_subjects(None, 500).items if item.tax_subject_id == tax_subject_id), None)
+
+    def _bank_sum_inputs(self, tax_year, tax_subject_id, overview):
+        """Jahressummen laut Bank eines Steuerbezugs (bzw. aller), Erstattungen aus Steuerausgleich und Aktien-IDs."""
         refunds = None
         statements = self.store.list_annual_tax_statements(tax_year, tax_subject_id)
         if tax_subject_id:
             # Baader B6-Folge: Erstattungen aus Steuerausgleichsrechnungen desselben Steuerbezugs gehen in den Jahresabgleich ein.
             from portman_v10.application.tax_analysis import adjustment_refunds, loss_offset_year_statements
 
-            subject = next((item for item in self.list_tax_subjects(None, 500).items if item.tax_subject_id == tax_subject_id), None)
+            subject = self._subject(tax_subject_id)
             if subject is not None:
                 loss_offsets = self.store.list_loss_offsets(tax_year)
                 refunds = adjustment_refunds(loss_offsets, subject.account_ids)
@@ -1495,8 +1507,76 @@ class ImportWorkflow(OnlineServiceMixin):
         # Zeile 8 (Aktiengewinne): Anlageklasse der verkauften Wertpapiere; nur Aktien zählen.
         sold = {instrument_id for notice in overview.notices if notice.kind == "SELL" for instrument_id in notice.instrument_ids}
         stock_ids = frozenset(instrument_id for instrument_id in sold if self.store.get_instrument(instrument_id).asset_type == "stock")
-        return tax_analysis(overview, summaries, self.get_tax_by_instrument(tax_year, tax_subject_id),
-                            statements, refunds, stock_ids)
+        return statements, refunds, stock_ids
+
+    def _portman_only(self, tax_year, subject, overview, refunds, stock_ids, summary):
+        """Selbst berechnete Jahressumme eines Steuerbezugs ohne Bescheinigung; leer, wenn im Jahr nichts belegt ist."""
+        from datetime import date
+
+        from portman_v10.application.contracts import AnnualTaxRecord
+        from portman_v10.application.tax_analysis import _rational, portman_sums
+
+        if not overview.notices and not overview.totals:
+            return ()
+        record = AnnualTaxRecord(f"portman:{subject.tax_subject_id}:{tax_year}", "", None, subject.bank_owner_context, tax_year,
+                                 date(tax_year, 1, 1), date(tax_year, 12, 31), None, None, "EUR", ())
+        used = _rational(summary.used) if summary is not None else None
+        return (replace(portman_sums(overview, record, refunds, stock_ids, used), tax_subject_id=subject.tax_subject_id),)
+
+    def _customer_sums(self, tax_year, tax_subject_id, entries):
+        """Bescheinigung je Kundennummer, wenn der Steuerbezug Konten mehrerer Kundennummern derselben Bank umfasst: die
+        Portman-Summe nur über die Konten dieser Kundennummer rechnen (statt keinen Abgleich zu zeigen)."""
+        from portman_v10.application.tax_analysis import adjustment_refunds, bank_sums
+
+        result = []
+        for entry in entries:
+            record = entry.record
+            holders = getattr(record, "subject_holder_ids", ())
+            if record.depot_account_id is not None or getattr(record, "covers_subject", False) or not holders:
+                result.append(entry)
+                continue
+            overview = self.store.get_tax_year_overview(tax_year, tax_subject_id, only_account_ids=holders)
+            refunds = adjustment_refunds(self.store.list_loss_offsets(tax_year), holders)
+            sold = {item for notice in overview.notices if notice.kind == "SELL" for item in notice.instrument_ids}
+            stock_ids = frozenset(item for item in sold if self.store.get_instrument(item).asset_type == "stock")
+            result.extend(bank_sums(overview, (replace(record, covers_subject=True),), refunds, stock_ids))
+        return tuple(result)
+
+    def _bank_sums(self, tax_year, tax_subject_id, overview, analysis, summaries):
+        by_subject = {summary.tax_subject_id: summary for summary in summaries}
+        if tax_subject_id:
+            if analysis.bank_sums:
+                return self._customer_sums(tax_year, tax_subject_id, analysis.bank_sums)
+            subject = self._subject(tax_subject_id)
+            if subject is None:
+                return ()
+            _statements, refunds, stock_ids = self._bank_sum_inputs(tax_year, tax_subject_id, overview)
+            return self._portman_only(tax_year, subject, overview, refunds, stock_ids, by_subject.get(tax_subject_id))
+        # Gesamtansicht: je Steuerbezug rechnen (sonst mischte die Portman-Summe Banken); eine Bescheinigung, die mehreren
+        # Bezügen zugeordnet ist, erscheint einmal – mit dem Bezug, der die meisten Portman-Werte liefert.
+        from portman_v10.application.tax_analysis import bank_sums
+
+        found: dict = {}
+        only = []
+        for subject in self.list_tax_subjects(None, 500).items:
+            sub_overview = self.get_tax_year_overview(tax_year, subject.tax_subject_id)
+            statements, refunds, stock_ids = self._bank_sum_inputs(tax_year, subject.tax_subject_id, sub_overview)
+            if not statements:
+                only.extend(self._portman_only(tax_year, subject, sub_overview, refunds, stock_ids,
+                                               by_subject.get(subject.tax_subject_id)))
+                continue
+            for entry in self._customer_sums(tax_year, subject.tax_subject_id,
+                                             bank_sums(sub_overview, tuple(statements), refunds, stock_ids)):
+                score = sum(1 for row in entry.rows if row.portman is not None)
+                key = entry.record.record_id
+                if key not in found or score > found[key][0]:
+                    found[key] = (score, entry)
+        # Bescheinigungen ohne Steuerbezug bleiben unverglichen sichtbar.
+        for entry in analysis.bank_sums:
+            found.setdefault(entry.record.record_id, (0, entry))
+        result = [entry for _score, entry in found.values()] + only
+        result.sort(key=lambda entry: (str(entry.record.bank).casefold(), entry.record.period_start, entry.portman_only))
+        return tuple(result)
     def list_manual_trade_amounts(self):
         from portman_v10.infrastructure.manual_amounts import list_manual_trade_amounts
 

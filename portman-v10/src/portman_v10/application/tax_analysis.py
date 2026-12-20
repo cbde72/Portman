@@ -427,8 +427,81 @@ def bank_sums(overview: TaxYearOverview, statements, refunds=None, stock_instrum
                     portman = total.amount - sum((refunds.get(key, ZERO) for key in BANK_SUM_KEYS), ZERO)
             rows.append(AnnualTaxComparison("withheld_total", "Einbehaltene Steuern gesamt (KapESt + Soli + KiSt)", None,
                                             bank, portman, portman is not None and portman != bank))
-        result.append(AnnualTaxSummary(record, tuple(rows)))
+        result.append(AnnualTaxSummary(record, tuple(rows), overview.tax_subject_id))
     return tuple(result)
+
+
+# Jahressummen je Bank und Jahr (20.12.2026): Zeilen der selbst berechneten Portman-Summe eines Steuerbezugs ohne
+# Bescheinigung. Die Zeilennummer der Anlage KAP wechselt mit dem Formularjahr; ohne Beleg wird sie nicht genannt.
+PORTMAN_ONLY_ROWS = (("income_after_loss_offset", "Höhe der Kapitalerträge"),
+                     (STOCK_GAINS_KEY, "Gewinn aus Aktienveräußerungen"),
+                     ("exemption_used", "Höhe des in Anspruch genommenen Sparer-Pauschbetrages"),
+                     ("capital_gains_tax", "Kapitalertragsteuer"),
+                     ("solidarity_surcharge", "Solidaritätszuschlag"),
+                     ("church_tax", "Kirchensteuer zur Kapitalertragsteuer"),
+                     ("credited_foreign_tax", "Summe der angerechneten ausländischen Steuer"))
+INCOMPLETE_NOTE = "Portman-Summe unvollständig: mindestens ein Vorgang des Jahres nennt diesen Wert nicht"
+
+
+def portman_sums(overview: TaxYearOverview, record, refunds=None, stock_instrument_ids=None,
+                 exemption_used: RationalAmount | None = None) -> AnnualTaxSummary:
+    """Jahressummen je Bank und Jahr (20.12.2026): selbst berechnete Summen eines Steuerbezugs, für den im Jahr keine
+    Jahressumme der Bank vorliegt. Gleiche Regeln wie der Abgleich (``bank_sums``): Bemessungsgrundlagen der Abrechnungen
+    und Vorabpauschalen, Erstattungen aus Steuerausgleich abgezogen; unvollständige Summen bleiben unbekannt (nie 0).
+    Ohne jeden Vorgang ist eine Summe 0; nennt kein Vorgang des Jahres den Bestandteil, bleibt sie unbekannt."""
+    refunds = refunds or {}
+    untaxed = getattr(overview, "untaxed_income_events", 0)
+    unsplit = bool(pick(overview.totals, UNSPLIT_TAX_KEY).count)
+
+    def amount(total: TaxAmount, key: str):
+        if untaxed:
+            return None, (f"{untaxed} Ertrags- oder Verkaufsbuchung{'en' if untaxed != 1 else ''} ohne Steuerangaben im Jahr "
+                          "(Steuermitteilung fehlt) – Portman-Summe unvollständig")
+        if overview.truncated or total.status in ("incomplete", "unknown"):
+            return None, INCOMPLETE_NOTE
+        if total.status is None and overview.notices:
+            return None, "Kein Vorgang des Jahres nennt diesen Wert"
+        value = total.amount if total.status == "complete" else ZERO
+        if key in refunds:
+            if refunds[key] is None:
+                return None, "Portman-Summe unvollständig: Erstattung einer Steuerausgleichsrechnung ohne Betrag"
+            value = value - refunds[key]
+        return value, None
+
+    rows = []
+    for key, label in PORTMAN_ONLY_ROWS:
+        value, note = None, None
+        if key == "exemption_used":
+            value = exemption_used
+            if value is None:
+                note = "Genutzter Sparer-Pauschbetrag des Steuerbezugs nicht belegt"
+        elif key == STOCK_GAINS_KEY:
+            stock = stock_gains(overview, stock_instrument_ids)
+            if stock is None or stock.status == "incomplete" or overview.truncated:
+                note = "Portman-Summe unvollständig: Anlageklassen fehlen oder ein Aktienverkauf nennt keine Bemessungsgrundlage in Euro"
+            else:
+                value = stock.amount if stock.status == "complete" else ZERO
+        elif key in BANK_SUM_KEYS and unsplit:
+            note = "Belege nennen nur die Gesamtsteuer; berechnet wird die Summenzeile"
+        else:
+            total = combine(overview.totals, BANK_SUM_KEYS.get(key) or INCOME_SUM_KEYS[key])
+            if key == "credited_foreign_tax":
+                withheld = combine(overview.totals, BANK_SUM_KEYS["capital_gains_tax"])
+                if withheld.status == "complete" and withheld.amount == ZERO:
+                    total = TaxAmount(ZERO, "complete", total.count or 1)
+            value, note = amount(total, key)
+        rows.append(AnnualTaxComparison(key, label, None, None, value, False, note))
+    if unsplit:
+        total = combine(overview.totals, (*(part for key in BANK_SUM_KEYS for part in BANK_SUM_KEYS[key]), UNSPLIT_TAX_KEY))
+        value, note = amount(total, "withheld_total")
+        if value is not None:
+            if any(refunds.get(key, ZERO) is None for key in BANK_SUM_KEYS):
+                value, note = None, "Portman-Summe unvollständig: Erstattung einer Steuerausgleichsrechnung ohne Betrag"
+            else:
+                value = value - sum((refunds.get(key, ZERO) for key in BANK_SUM_KEYS), ZERO)
+        rows.append(AnnualTaxComparison("withheld_total", "Einbehaltene Steuern gesamt (KapESt + Soli + KiSt)", None,
+                                        None, value, False, note))
+    return AnnualTaxSummary(record, tuple(rows), overview.tax_subject_id, True)
 
 
 def tax_analysis(overview: TaxYearOverview, summaries: tuple[TaxSummary, ...],

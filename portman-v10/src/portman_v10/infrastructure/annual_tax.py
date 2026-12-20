@@ -131,13 +131,15 @@ def list_annual_tax_statements(connection, tax_year: int, account_ids: tuple[str
     records = []
     for row in sorted(latest.values(), key=lambda value: (value["bank"], value["depot_reference"] or "", value["record_id"])):
         customer = row["customer_reference"]
-        covers = False
+        covers, inside = False, set()
         if account_ids is not None and row["depot_account_id"] not in account_ids:
             owners = holders(row["bank"], customer) if row["depot_account_id"] is None else set()
             inside = owners & set(account_ids)
             if not inside:
                 continue
             covers = inside == set(account_ids) and owners <= set(account_ids)
+            if not owners <= set(account_ids):
+                inside = set()
         records.append(AnnualTaxRecord(
             row["record_id"], row["import_id"], row["document_id"], row["bank"], row["tax_year"],
             date.fromisoformat(row["period_start"]), date.fromisoformat(row["period_end"]), row["depot_account_id"],
@@ -145,5 +147,5 @@ def list_annual_tax_statements(connection, tax_year: int, account_ids: tuple[str
             tuple(AnnualTaxValueRecord(value["key"], ExactValue(value["amount"]), value.get("label") or value["key"],
                                        value.get("form_line"))
                   for value in json.loads(row["values_json"]) if value.get("amount") is not None),
-            customer, covers))
+            customer, covers, tuple(sorted(inside))))
     return tuple(records)
