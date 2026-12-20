@@ -522,7 +522,9 @@ def tax_analysis(overview: TaxYearOverview, summaries: tuple[TaxSummary, ...],
     month_totals = {entry.month: entry.totals for entry in overview.months}
     notices: dict[int, list[TaxNoticeRow]] = {}
     for notice in overview.notices:
-        notices.setdefault(notice.booking_date.month, []).append(_notice(notice))
+        row = _notice(notice)
+        if row.note is None:  # Nutzerwunsch 20.12.2026: reine Steuerlastschriften ohne Betrag nicht als Mitteilung zeigen
+            notices.setdefault(notice.booking_date.month, []).append(row)
     notices_by_month: dict[int, list] = {}
     for notice in overview.notices:
         notices_by_month.setdefault(notice.booking_date.month, []).append(notice)

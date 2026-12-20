@@ -75,6 +75,16 @@ class TaxAnalysisTests(unittest.TestCase):
         self.assertEqual(result.foreign_currencies, ("USD",))
         self.assertEqual((result.withheld.amount, result.advance_tax.amount), (R(120), R(25, 2)))
 
+    def test_pure_tax_debit_is_not_listed_as_notice(self):
+        """Nutzerwunsch 20.12.2026: reine Steuerlastschrift (abgeleitete Grundlage 0) ohne Betrag nicht als Mitteilung."""
+        credit = TaxNoticeEntry("zins", date(YEAR, 2, 27), "CASH_BOOKING", "", (), ("tg",), (), (
+            TaxComponentValue("tax", "CAPITAL_GAINS_TAX", "EUR", ExactValue("20")),
+            TaxComponentValue("other", "gross_income", "EUR", ExactValue("100"), derived=True)))
+        debit = TaxNoticeEntry("kest", date(YEAR, 2, 27), "CASH_BOOKING", "", (), ("tg",), (), (
+            TaxComponentValue("other", "assessment_basis", "EUR", ExactValue("0"), derived=True),))
+        february = tax_analysis(overview((), (credit, debit)), (), None).months[1]
+        self.assertEqual([row.event_id for row in february.notices], ["zins"])
+
     def test_instruments_sorted_by_withheld_tax_and_open_checks_first(self):
         rows = (TaxInstrumentRow("none", None, (total("tax", "CAPITAL_GAINS_TAX", "500"),), 1, 0),
                 TaxInstrumentRow("instrument", "small", (total("tax", "CAPITAL_GAINS_TAX", "20"),), 1, 0),
@@ -407,6 +417,27 @@ class GrossInterestBasisTests(unittest.TestCase):
         self.assertEqual(self._basis(derived), [("50", True)])
         self.assertIn(("creditable_foreign_tax", "0"), [(value.subtype, value.amount.text) for value in derived])
         self.assertIn(("gross_income", "50"), [(value.subtype, value.amount.text) for value in derived])
+
+    def test_taxes_withdrawn_individually_from_account_without_iban_make_credit_gross(self):
+        """Bank of Scotland (20.12.2026): Festgeld ohne IBAN, Steuern als Abhebung genau ihres Betrags am selben Tag."""
+        connection = self._connection()
+        taxes = (("CAPITAL_GAINS_TAX", "25"), ("SOLIDARITY_SURCHARGE", "1.37"))
+        self._book(connection, "zins", "fest", "100", "INTEREST_CREDIT", taxes=taxes)
+        self._book(connection, "kest", "fest", "-25", "WITHDRAWAL")
+        self._book(connection, "soli", "fest", "-1.37", "WITHDRAWAL")
+        self._book(connection, "netto", "fest", "-73.63", "WITHDRAWAL")
+        self._book(connection, "kapital", "fest", "-5000", "WITHDRAWAL")
+        self.assertEqual(self._basis(self._derive(connection, "zins", self._components(*taxes))), [("100", True)])
+
+    def test_account_without_iban_needs_german_tax_and_each_tax_withdrawn(self):
+        connection = self._connection()
+        self._book(connection, "zins", "fest", "100", "INTEREST_CREDIT")  # keine KapESt: Inland nicht belegt
+        self.assertEqual(self._basis(self._derive(connection, "zins", self._components())), [(None, False), (None, False)])
+        connection = self._connection()
+        taxes = (("CAPITAL_GAINS_TAX", "25"), ("SOLIDARITY_SURCHARGE", "1.37"))
+        self._book(connection, "zins", "fest", "100", "INTEREST_CREDIT", taxes=taxes)
+        self._book(connection, "kest", "fest", "-25", "WITHDRAWAL")  # Soli nicht abgebucht → Gutschrift könnte netto sein
+        self.assertEqual(self._basis(self._derive(connection, "zins", self._components(*taxes))), [(None, False), (None, False)])
 
     def test_tax_debit_row_has_note_and_account_ids(self):
         """Steuermitteilungen (20.12.2026): reine Steuerlastschrift mit Hinweis statt leerer Zeile; Konten für das Institut."""
