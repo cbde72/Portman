@@ -11,6 +11,7 @@ from portman_v10.application.contracts import (ApplicationError, CumulativeRetur
                                                PerformanceMap, PerformanceMapGroup, PerformanceMapTile,
                                                PortfolioReturns, PortfolioWeighting, WeightDimension, WeightGroup)
 from portman_v10.application.portfolio_weights import portfolio_weights
+from portman_v10.application.return_metrics import return_metrics
 from portman_v10.domain.rational import RationalAmount
 
 ZERO = RationalAmount(0)
@@ -115,6 +116,9 @@ def dashboard_returns(returns: PortfolioReturns, holdings_total: RationalAmount 
             bridge = bridge_for(capital.months[0].period_start - timedelta(days=1))
         except ApplicationError as failure:
             bridge_error = failure.message
-    return DashboardReturns(returns.currency, returns.data_revision, capital, gain_ratio, cumulative_return(returns),
-                            bridge, bridge_error)
+    cumulative = cumulative_return(returns)
+    as_of = returns.capital[-1].period_end if returns.capital else None
+    metrics = return_metrics(returns, capital, cumulative, as_of) if as_of is not None else None
+    return DashboardReturns(returns.currency, returns.data_revision, capital, gain_ratio, cumulative, bridge, bridge_error,
+                            metrics)
 

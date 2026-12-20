@@ -776,3 +776,19 @@ dialog.fill-dialog::backdrop { background: rgb(0 0 0 / .35); }
   #onlineabruf .form-help { grid-column:1; margin:0 0 8px; }
   #onlineabruf .online-fints-fields, #onlineabruf .online-comdirect-fields { display:contents; }
 }
+
+/* Dashboard-Kachel Rendite (Nutzerauftrag 20.12.2026): IZF, TTWROR und Wertzuwachs je Jahr */
+.db-returns-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.db-returns-table th, .db-returns-table td { padding: 6px 4px; border-bottom: 1px solid var(--border); text-align: left; font-weight: 400; }
+.db-returns-table thead th { font-size: 12px; font-style: italic; color: var(--text-2); border-bottom: 0; }
+.db-returns-table .num { text-align: right; }
+.db-returns-table .pill-cell { text-align: right; width: 1%; white-space: nowrap; }
+.db-returns-table .tone-positive { color: var(--pos); } .db-returns-table .tone-negative { color: var(--neg); }
+.db-returns-table abbr { text-decoration: underline dotted; text-underline-offset: 3px; }
+.db-returns-sum th, .db-returns-sum td { font-weight: 600; }
+.db-returns-gap th, .db-returns-gap td { padding-top: 14px; }
+.db-returns-years { margin-top: 16px; }
+.db-pill { display: inline-block; min-width: 64px; padding: 1px 8px; border-radius: 6px; text-align: right; font-size: 12px;
+  background: color-mix(in srgb, var(--text-2) 12%, transparent); }
+.db-pill.tone-positive { color: var(--pos); background: var(--pos-soft); }
+.db-pill.tone-negative { color: var(--neg); background: var(--neg-soft); }

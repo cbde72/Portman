@@ -114,6 +114,34 @@
       </figure>
       {% else %}<p class="empty-title">Keine lückenlose Rendite bis zum Stichtag</p>{% endif %}
     </section>
+    <section class="card db-card db-returns" aria-labelledby="db-returns-title" id="db-returns">
+      <header class="db-card-head"><h2 id="db-returns-title" class="db-card-tab is-active">Rendite</h2><a class="db-more" href="{{ returns_url }}">Rendite ›</a></header>
+      {% set m = dash.metrics %}
+      {% if m %}
+      {% macro pill(view, note=None) %}{% if view %}<span class="db-pill tone-{{ view.tone }}">{% if view.tone == 'positive' %}↑ {% elif view.tone == 'negative' %}↓ {% endif %}{{ view.text.lstrip('+-−') }}&nbsp;%</span>{% else %}<span class="db-pill" title="{{ note or 'nicht bestimmbar' }}">–</span>{% endif %}{% endmacro %}
+      <table class="db-returns-table">
+        <thead><tr><th scope="col" class="db-returns-since">seit {{ m.since }}</th><th scope="col" class="num">in EUR</th><th scope="col"><span class="visually-hidden">Rendite</span></th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Portfoliowert</th><td class="num">{{ m.end_value.text if m.end_value else '–' }}</td><td></td></tr>
+          <tr><th scope="row">Anfangswert</th><td class="num">{{ m.start_value.text if m.start_value else '–' }}</td><td></td></tr>
+          <tr><th scope="row"><abbr title="Käufe − Verkäufe + Ein- − Auslieferungen im Zeitraum">Kapitalfluss</abbr></th><td class="num">{{ m.net_flow.text if m.net_flow else '–' }}</td><td></td></tr>
+          <tr class="db-returns-sum"><th scope="row">Wertzuwachs</th><td class="num tone-{{ m.gain_tone }}">{{ m.gain.text if m.gain else '–' }}</td><td></td></tr>
+          <tr class="db-returns-gap"><th scope="row"><abbr title="Interner Zinsfuß p. a., geldgewichtet; Kapitalfluss je Monat zur Monatsmitte">IZF</abbr></th><td></td><td class="pill-cell" id="db-irr">{{ pill(m.irr, m.irr_note) }}</td></tr>
+          <tr><th scope="row"><abbr title="Zeitgewichtete Rendite, Monatsrenditen verkettet (Kursgewinne, Erträge, nach Gebühren und Steuern)">TTWROR</abbr></th><td></td><td class="pill-cell" id="db-ttwr">{{ pill(m.ttwr) }}</td></tr>
+          <tr><th scope="row">TTWROR p.&nbsp;a.</th><td></td><td class="pill-cell" id="db-ttwr-annual">{{ pill(m.ttwr_annual) }}</td></tr>
+        </tbody>
+      </table>
+      {% if m.years %}
+      <table class="db-returns-table db-returns-years" id="db-returns-years">
+        <thead><tr><th scope="col">Jahr</th><th scope="col" class="num">Wertzuwachs</th><th scope="col" class="num">TTWROR</th></tr></thead>
+        <tbody>
+          {% for year in m.years %}<tr><th scope="row">{{ year.year }}</th><td class="num tone-{{ year.tone }}">{{ year.change.text if year.change else '–' }}</td><td class="pill-cell">{{ pill(year.ttwr) }}{% if year.partial %}<sup title="Teilweise: einzelne Monate nur über die bewerteten Wertpapiere">*</sup>{% endif %}</td></tr>{% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
+      <p class="db-hint">IZF und TTWROR über denselben Zeitraum bis {{ m.until }}{% if m.irr_note %}; IZF: {{ m.irr_note }}{% endif %}. Jahre: laufendes Jahr bis zum Stichtag; „–“ nicht bestimmbar (nie 0).</p>
+      {% else %}<p class="empty-title">Keine Rendite bis zum Stichtag</p>{% endif %}
+    </section>
     {% endif %}
   </div>
   <p class="note" id="db-note">Investiert = Käufe − Verkäufe (Erlös) + Ein- − Auslieferungen. Kursgewinn, Dividenden und Realisiert aus der Berechnungsbrücke seit dem ersten Bestand. „–“: nicht belegt (nie 0); *: unvollständig.</p>
