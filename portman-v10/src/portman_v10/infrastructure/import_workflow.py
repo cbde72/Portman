@@ -1518,12 +1518,78 @@ class ImportWorkflow(OnlineServiceMixin):
         from portman_v10.application.contracts import AnnualTaxRecord
         from portman_v10.application.tax_analysis import _rational, portman_sums
 
+        from portman_v10.application.tax_analysis import adjustment_refunds
+        from portman_v10.infrastructure.annual_tax import CUSTOMER_NUMBER_CONTEXTS
+
         if not overview.notices and not overview.totals:
             return ()
-        record = AnnualTaxRecord(f"portman:{subject.tax_subject_id}:{tax_year}", "", None, subject.bank_owner_context, tax_year,
-                                 date(tax_year, 1, 1), date(tax_year, 12, 31), None, None, "EUR", ())
+        context = subject.bank_owner_context.casefold()
+        bank = next((key for key, names in CUSTOMER_NUMBER_CONTEXTS.items() if context in names), subject.bank_owner_context)
         used = _rational(summary.used) if summary is not None else None
-        return (replace(portman_sums(overview, record, refunds, stock_ids, used), tax_subject_id=subject.tax_subject_id),)
+
+        def card(record_id, part, part_refunds, customer):
+            record = AnnualTaxRecord(record_id, "", None, bank, tax_year, date(tax_year, 1, 1), date(tax_year, 12, 31), None,
+                                     None, "EUR", (), customer)
+            summed = portman_sums(part, record, part_refunds, stock_ids, None if customer else used)
+            if customer:  # Sparer-Pauschbetrag führt Portman je Steuerbezug, nicht je Kundennummer
+                summed = replace(summed, rows=tuple(
+                    replace(row, note="Kein Wert: Portman führt den genutzten Sparer-Pauschbetrag je Steuerbezug, nicht je "
+                                      "Kundennummer") if row.key == "exemption_used" else row for row in summed.rows))
+            return replace(summed, tax_subject_id=subject.tax_subject_id)
+
+        # Wie die Bescheinigungen je Kundennummer (20.12.2026): Umfasst der Steuerbezug Konten mehrerer Kundennummern
+        # derselben Bank, eine Karte je Kundennummer; der Sparer-Pauschbetrag bleibt der des Steuerbezugs.
+        groups = self._customer_groups(subject, CUSTOMER_NUMBER_CONTEXTS.get(bank, ()))
+        if len(groups) < 2:
+            return (card(f"portman:{subject.tax_subject_id}:{tax_year}", overview, refunds, None),)
+        loss_offsets = self.store.list_loss_offsets(tax_year)
+        cards = []
+        for customer, account_ids in sorted(groups.items()):
+            part = self.store.get_tax_year_overview(tax_year, subject.tax_subject_id, only_account_ids=account_ids)
+            # Auch ohne Ertrag zeigen, solange die Konten der Kundennummer im Jahr bestehen (z. B. Festgeld mit Zins zum
+            # Jahresende): Portman-Summe dann 0.
+            if part.notices or part.totals or self._accounts_held_in_year(account_ids, tax_year):
+                cards.append(card(f"portman:{subject.tax_subject_id}:{tax_year}:{customer}", part,
+                                  adjustment_refunds(loss_offsets, account_ids), customer))
+        return tuple(cards)
+
+    def _accounts_held_in_year(self, account_ids, tax_year):
+        """Wahr, wenn eines der Geldkonten im Jahr bucht oder zu Jahresbeginn einen Bestand hat."""
+        from decimal import Decimal
+
+        connection = self.store.connect()
+        try:
+            marks = ",".join("?" for _ in account_ids)
+            if connection.execute("SELECT 1 FROM positions WHERE account_id IN (" + marks + ") AND effective_date BETWEEN ? AND ?",
+                                  (*account_ids, f"{tax_year}-01-01", f"{tax_year}-12-31")).fetchone():
+                return True
+            for account_id in account_ids:
+                amounts = connection.execute("SELECT amount_decimal FROM positions WHERE account_id=? AND effective_date<? "
+                                             "AND amount_decimal IS NOT NULL", (account_id, f"{tax_year}-01-01")).fetchall()
+                if sum((Decimal(row[0]) for row in amounts), Decimal(0)) != 0:
+                    return True
+            return False
+        finally:
+            connection.close()
+
+    def _customer_groups(self, subject, contexts):
+        """Konten des Steuerbezugs je Kundennummer der Bank; leer, wenn ein Konto keine oder mehrere Kundennummern trägt."""
+        if not contexts:
+            return {}
+        connection = self.store.connect()
+        try:
+            groups: dict[str, tuple[str, ...]] = {}
+            for account_id in subject.account_ids:
+                numbers = {row[0] for row in connection.execute(
+                    "SELECT value FROM account_identifiers WHERE account_id=? AND lower(identifier_type)='customer_number' "
+                    "AND lower(context) IN (" + ",".join("?" for _ in contexts) + ")", (account_id, *contexts))}
+                if len(numbers) != 1:
+                    return {}
+                number = numbers.pop()
+                groups[number] = groups.get(number, ()) + (account_id,)
+            return groups
+        finally:
+            connection.close()
 
     def _customer_sums(self, tax_year, tax_subject_id, entries):
         """Bescheinigung je Kundennummer, wenn der Steuerbezug Konten mehrerer Kundennummern derselben Bank umfasst: die

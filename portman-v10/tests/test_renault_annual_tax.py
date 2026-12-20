@@ -181,6 +181,39 @@ class CustomerNumberTaxSubjectTest(CustomerLevelCertificateTest):
             self.assertIsNone(rows["capital_gains_tax"].bank)
             self.assertEqual(rows["capital_gains_tax"].portman.display(2), "12.50")
 
+    def test_portman_only_sums_are_split_per_customer_number(self):
+        """Jahressummen (20.12.2026): Ohne Bescheinigung eine Portman-Karte je Kundennummer wie bei den Bescheinigungen;
+        eine Kundennummer ohne Ertrag, deren Konto im Jahr besteht, erscheint mit 0."""
+        from dataclasses import replace
+
+        from portman_v10.application.contracts import TaxComponentTotal
+        from portman_v10.domain.values import ExactValue
+
+        joint, single = self._account("Gemeinschaftskonto", "1234567"), self._account("Einzelkonto", "7654321")
+        subject = self._subject(joint, single)
+        original = self.store.get_tax_year_overview
+
+        def overview(tax_year, tax_subject_id=None, limit=500, only_account_ids=None):
+            result = original(tax_year, tax_subject_id, limit, only_account_ids)
+            if only_account_ids in (None, (joint,)):
+                result = replace(result, totals=(TaxComponentTotal("tax", "CAPITAL_GAINS_TAX", "EUR", ExactValue("12.5"), 1,
+                                                                   "complete"),))
+            return result
+
+        self.store.get_tax_year_overview = overview
+        self.workflow._accounts_held_in_year = lambda account_ids, tax_year: True
+        for tax_subject_id in (subject, None):
+            entries = {entry.record.customer_reference: {row.key: row for row in entry.rows}
+                       for entry in self.workflow.get_tax_analysis(2023, tax_subject_id).bank_sums}
+            self.assertEqual(sorted(entries), ["1234567", "7654321"])
+            self.assertEqual(entries["1234567"]["capital_gains_tax"].portman.display(2), "12.50")
+            self.assertEqual(entries["7654321"]["capital_gains_tax"].portman.display(2), "0.00")
+            self.assertIsNone(entries["1234567"]["exemption_used"].portman, "Pauschbetrag gilt je Steuerbezug")
+        self.workflow._accounts_held_in_year = lambda account_ids, tax_year: False
+        self.workflow.results = None
+        entries = [entry.record.customer_reference for entry in self.workflow.get_tax_analysis(2023, None).bank_sums]
+        self.assertEqual(entries, ["1234567"], "Kundennummer ohne Ertrag und ohne Konto im Jahr: keine Karte")
+
     def test_same_customer_number_at_another_bank_is_not_assigned(self):
         """Prüfbefund M1: Kundennummer gilt nur im Kontext derselben Bank."""
         account = self.workflow.save_account(AccountInput(

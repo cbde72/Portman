@@ -5490,7 +5490,9 @@ def create_app(
         # Baader B6: Jahressummen laut Bank (Erträgnisaufstellung); Abgleich und Abweichung rechnet der Kern.
         # Jahressummen je Bank und Jahr (20.12.2026): ohne Bescheinigung nur die selbst berechnete Portman-Summe.
         bank_sums = tuple({
-            "depot": (by_id[entry.tax_subject_id].owner_label if entry.tax_subject_id in by_id else "Steuerbezug")
+            # Portman-Karte je Kundennummer wie die Bescheinigung beschriften (20.12.2026), sonst mit den Inhabern.
+            "depot": (f"Kundennummer {entry.record.customer_reference}" if entry.record.customer_reference
+                      else by_id[entry.tax_subject_id].owner_label if entry.tax_subject_id in by_id else "Steuerbezug")
             if getattr(entry, "portman_only", False) else
             names.get(entry.record.depot_account_id) or entry.record.depot_reference
             or (f"Kundennummer {entry.record.customer_reference}" if entry.record.customer_reference else "Depot nicht zugeordnet"),
