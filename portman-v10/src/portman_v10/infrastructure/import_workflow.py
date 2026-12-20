@@ -2024,7 +2024,18 @@ class ImportWorkflow(OnlineServiceMixin):
 
     def get_wealth_by_institution(self, as_of):
         """Seite Banken (10. Dezember 2026: Rechnung im Kern): aktive Konten je Bank, Geldkonten aus der Übersicht,
-        Depots mit Kurswert inkl. berechneter Werte (Nutzerentscheidung 8. Dezember 2026), Summen je Währung."""
+        Depots mit Kurswert inkl. berechneter Werte (Nutzerentscheidung 8. Dezember 2026), Summen je Währung.
+        Im Rechenstand abgelegt (20.12.2026, Dashboard)."""
+        return self._stored("vermoegen-institut", (as_of,), lambda: self._wealth_by_institution(as_of))
+
+    def transaction_count(self):
+        """Gesamtzahl aller Buchungen (Navigationszähler), im Rechenstand je Datenstand abgelegt (20.12.2026)."""
+        from portman_v10.application.contracts import Search
+
+        return self._stored("buchungsanzahl", (),
+                            lambda: getattr(self.search_transactions(Search(limit=1)), "total_count", None))
+
+    def _wealth_by_institution(self, as_of):
         from dataclasses import replace
         from portman_v10.application.depot_totals import market_value_totals_with_calculated
         from portman_v10.application.institution_totals import wealth_by_institution
@@ -2120,7 +2131,12 @@ class ImportWorkflow(OnlineServiceMixin):
         return capital_overview(self.get_period_returns(date_to, account_ids, currency, progress))
 
     def get_portfolio_weighting(self, as_of, account_ids=(), currency="EUR", slots=8):
-        """Gewichtung der offenen Positionen je Wertpapier, Anlageklasse, Depot und Kurswährung (Reiter Gewichtung)."""
+        """Gewichtung der offenen Positionen je Wertpapier, Anlageklasse, Depot und Kurswährung (Reiter Gewichtung).
+        Im Rechenstand abgelegt (20.12.2026: Dashboard und Reiter Gewichtung rechneten den Bestand je Aufruf neu)."""
+        return self._stored("gewichtung", (as_of, tuple(account_ids), currency, slots),
+                            lambda: self._portfolio_weighting(as_of, account_ids, currency, slots))
+
+    def _portfolio_weighting(self, as_of, account_ids, currency, slots):
         from portman_v10.application.portfolio_analysis import asset_types, portfolio_weighting
 
         holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False,
@@ -2128,7 +2144,11 @@ class ImportWorkflow(OnlineServiceMixin):
         return portfolio_weighting(holdings, asset_types(self.list_instruments), currency, slots, tuple(account_ids))
 
     def get_performance_map(self, as_of, account_ids=(), currency="EUR"):
-        """Performance Map: Kurswert und Tagesveränderung je Wertpapier, gruppiert nach Anlageklasse."""
+        """Performance Map: Kurswert und Tagesveränderung je Wertpapier, gruppiert nach Anlageklasse (im Rechenstand)."""
+        return self._stored("performance-map", (as_of, tuple(account_ids), currency),
+                            lambda: self._performance_map(as_of, account_ids, currency))
+
+    def _performance_map(self, as_of, account_ids, currency):
         from portman_v10.application.portfolio_analysis import asset_types, performance_map
 
         holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False,
@@ -2223,9 +2243,12 @@ class ImportWorkflow(OnlineServiceMixin):
         jobs = []
         for scope in [()] + [(depot,) for depot in sorted(depots)]:
             jobs += [(lambda scope=scope: self.get_period_returns(as_of, scope, "EUR")),
+                     (lambda scope=scope: self.get_portfolio_weighting(as_of, scope, "EUR")),
+                     (lambda scope=scope: self.get_performance_map(as_of, scope, "EUR")),
                      (lambda scope=scope: self.get_dashboard_returns(as_of, scope, "EUR")),
                      (lambda scope=scope: self.get_fund_costs(as_of, scope, "EUR", False))]
-        jobs += [lambda: self.get_tax_analysis(as_of.year, None), lambda: self.get_tax_analysis(as_of.year - 1, None),
+        jobs += [lambda: self.get_wealth_by_institution(as_of), self.transaction_count,
+                 lambda: self.get_tax_analysis(as_of.year, None), lambda: self.get_tax_analysis(as_of.year - 1, None),
                  lambda: self.forecast_advance_tax(as_of)]
         # Verlustverrechnung im Reiter Steuern: Verrechnungsläufe und Topfbewegungen aller Bezugsjahre (20.12.2026).
         for year in range(self.first_loss_pot_reference_year(as_of.year), as_of.year + 1):

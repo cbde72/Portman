@@ -2580,7 +2580,10 @@ def create_app(
         if "booking_count" in g:
             return g.booking_count
         try:
-            g.booking_count = getattr(workflow.search_transactions(Search(limit=1)), "total_count", None)
+            # Im Rechenstand je Datenstand (20.12.2026: die Zählung kostete jede Seite spürbar Zeit).
+            counter = getattr(workflow, "transaction_count", None)
+            g.booking_count = (counter() if counter is not None
+                               else getattr(workflow.search_transactions(Search(limit=1)), "total_count", None))
         except Exception:  # noqa: BLE001 – ein Navigationszähler darf keine Seite abbrechen; ohne Wert keine Anzeige
             g.booking_count = None
         return g.booking_count
