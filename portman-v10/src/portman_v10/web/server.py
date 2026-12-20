@@ -5924,6 +5924,22 @@ def create_app(
                 dash["perf_ratio"] = neu_view.percent_view(cumulative.ratio)
                 dash["perf_since"] = label(cumulative.since)
                 dash["perf_partial"] = cumulative.partial_count
+            metrics = result.metrics
+            if metrics is not None:
+                # Kachel Rendite (Nutzerauftrag 20.12.2026): IZF, TTWR und Wertzuwachs je Jahr rechnet der Kern.
+                dash["metrics"] = {
+                    "since": neu_view.german_date(metrics.since), "until": neu_view.german_date(metrics.until),
+                    "start_value": euro(metrics.start_value), "end_value": euro(metrics.end_value),
+                    "net_flow": euro(metrics.net_flow, True), "gain": euro(metrics.gain, True),
+                    "gain_tone": "" if metrics.gain is None or metrics.gain == ZERO_RATIONAL
+                    else "positive" if ZERO_RATIONAL < metrics.gain else "negative",
+                    "irr": neu_view.percent_view(metrics.irr), "irr_note": metrics.irr_note,
+                    "ttwr": neu_view.percent_view(metrics.ttwr), "ttwr_annual": neu_view.percent_view(metrics.ttwr_annual),
+                    "years": tuple({"year": item.year, "ttwr": neu_view.percent_view(item.ttwr),
+                                    "partial": item.ttwr_status == "partial", "change": euro(item.change, True),
+                                    "tone": "" if item.change is None or item.change == ZERO_RATIONAL
+                                    else "positive" if ZERO_RATIONAL < item.change else "negative"}
+                                   for item in reversed(metrics.years) if item.year >= RETURNS_FIRST_YEAR)}
         return render_template(
             "neu/dashboard.html", background_pending=background_pending(), head=head, donut=donut, dash=dash, error=error,
             profile_totals=profile_totals,

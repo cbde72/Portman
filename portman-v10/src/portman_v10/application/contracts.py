@@ -3634,6 +3634,38 @@ class CumulativeReturn:
 
 
 @dataclass(frozen=True, slots=True)
+class ReturnYear:
+    """Kachel Rendite (20.12.2026): Kalenderjahr (laufendes Jahr bis zum Stichtag). ttwr = verkettete Monatsrenditen
+    (None = unbekannt, nie 0); change = Wertzuwachs in Berichtswährung (Depotwert Jahresende − Vorjahresende − Netto)."""
+
+    year: int
+    ttwr: RationalAmount | None
+    ttwr_status: Literal["complete", "partial", "unknown", "empty"]
+    change: RationalAmount | None
+
+
+@dataclass(frozen=True, slots=True)
+class ReturnMetrics:
+    """Kachel Rendite (Nutzerauftrag 20.12.2026) über den Zeitraum der kumulierten Rendite (since bis until).
+
+    irr = interner Zinsfuß p. a. (geldgewichtet): Anfangswert am Vortag von since, Netto-Kapitalfluss je Monat zur
+    Monatsmitte, Depotwert am Stichtag; None mit irr_note, wenn ein Wert fehlt oder keine Lösung existiert.
+    ttwr = kumulierte zeitgewichtete Rendite, ttwr_annual = auf ein Jahr umgerechnet (365 Tage)."""
+
+    since: date
+    until: date
+    start_value: RationalAmount | None
+    end_value: RationalAmount | None
+    net_flow: RationalAmount | None
+    gain: RationalAmount | None  # Wertzuwachs im Zeitraum = Depotwert am Stichtag − Anfangswert − Netto-Kapitalfluss
+    irr: RationalAmount | None
+    irr_note: str | None
+    ttwr: RationalAmount | None
+    ttwr_annual: RationalAmount | None
+    years: tuple[ReturnYear, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class DashboardReturns:
     """Dashboard-Werte, die die Monatsrechnung brauchen. gain_ratio = (Depotwert lt. Bestand − investiert) ÷ investiert.
 
@@ -3646,6 +3678,7 @@ class DashboardReturns:
     cumulative: CumulativeReturn | None
     bridge: tuple[PerformanceBridgeCategory, ...] | None
     bridge_error: str | None
+    metrics: ReturnMetrics | None = None
 
 
 @dataclass(frozen=True, slots=True)
