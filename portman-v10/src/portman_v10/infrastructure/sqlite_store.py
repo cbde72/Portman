@@ -6864,14 +6864,39 @@ class SQLiteStore:
                 or any(item["movement_type"] not in ("INTEREST_CREDIT", "TAX_DEBIT") for item in positions)):
             return components
         accounts = sorted({item["account_id"] for item in positions})
-        if not all(connection.execute("SELECT 1 FROM account_identifiers WHERE account_id=? AND identifier_type='iban' "
-                                      "AND upper(value) LIKE 'DE%'", (account,)).fetchone() for account in accounts):
-            return components
         taxes = [value for value in components if value.component_type == "tax"
                  and value.subtype in ("CAPITAL_GAINS_TAX", "SOLIDARITY_SURCHARGE", "CHURCH_TAX") and not value.derived]
         if any(value.amount is None or (value.currency or "EUR") != "EUR" for value in taxes):
             return components
+        german_tax = any(value.subtype == "CAPITAL_GAINS_TAX" and Decimal(value.amount.text) > 0 for value in taxes)
+
+        def domestic(account):
+            ibans = [row[0] for row in connection.execute(
+                "SELECT upper(value) FROM account_identifiers WHERE account_id=? AND identifier_type='iban'", (account,))]
+            # Bank of Scotland (20.12.2026): Festgeld ohne IBAN gilt als inländisch, wenn die Mitteilung deutsche KapESt nennt.
+            return all(value.startswith("DE") for value in ibans) and (bool(ibans) or german_tax)
+        if not all(domestic(account) for account in accounts):
+            return components
         marks = ",".join("?" for _ in accounts)
+
+        def self_withdrawn(values):
+            """Bank of Scotland (20.12.2026): Jede genannte Steuer steht als eigene Abbuchung genau dieses Betrags am
+            Steuertag auf dem Konto (Buchungsart Steuerlastschrift oder Abhebung); dann ist die Gutschrift brutto."""
+            amounts = [Decimal(value.amount.text) for value in values if Decimal(value.amount.text) > 0]
+            if not amounts:
+                return False
+            pool = [Decimal(row[0]) for row in connection.execute(
+                "SELECT p.amount_decimal FROM positions p JOIN position_cash_types t ON t.position_id=p.position_id "
+                "JOIN events e ON e.event_id=p.event_id WHERE t.movement_type IN ('TAX_DEBIT','WITHDRAWAL') "
+                "AND p.account_id IN (" + marks + ") AND COALESCE(e.value_date,e.booking_date)=? AND p.event_id<>? "
+                "AND p.amount_decimal IS NOT NULL AND p.instrument_id IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM event_components c WHERE c.event_id=p.event_id AND c.component_type='tax')",
+                (*accounts, row["tax_day"], row["event_id"]))]
+            for amount in amounts:
+                if -amount not in pool:
+                    return False
+                pool.remove(-amount)
+            return True
         debits = connection.execute(
             "SELECT p.amount_decimal FROM positions p JOIN position_cash_types t ON t.position_id=p.position_id "
             "JOIN events e ON e.event_id=p.event_id WHERE t.movement_type='TAX_DEBIT' AND p.account_id IN (" + marks + ") "
@@ -6881,7 +6906,7 @@ class SQLiteStore:
             (*accounts, row["tax_day"], row["event_id"])).fetchall()
         debits += [(item["amount_decimal"],) for item in positions if item["movement_type"] == "TAX_DEBIT"]
         withheld = sum((Decimal(value.amount.text) for value in taxes), Decimal(0))
-        if sum((-Decimal(item[0]) for item in debits), Decimal(0)) != withheld:
+        if sum((-Decimal(item[0]) for item in debits), Decimal(0)) != withheld and not self_withdrawn(taxes):
             return components  # Steuer nicht als eigene Lastschrift belegt → Gutschrift könnte netto sein
         basis = ExactValue(canonical_decimal(format(sum((Decimal(item["amount_decimal"]) for item in credits), Decimal(0)), "f")))
         derived = TaxComponentValue("other", "assessment_basis", "EUR", basis, derived=True)
