@@ -792,3 +792,11 @@ dialog.fill-dialog::backdrop { background: rgb(0 0 0 / .35); }
   background: color-mix(in srgb, var(--text-2) 12%, transparent); }
 .db-pill.tone-positive { color: var(--pos); background: var(--pos-soft); }
 .db-pill.tone-negative { color: var(--neg); background: var(--neg-soft); }
+.db-tip { position: relative; cursor: help; display: inline-flex; align-items: center; gap: 4px; }
+.db-tip-icon { display: inline-grid; place-items: center; width: 14px; height: 14px; border: 1px solid currentColor; border-radius: 50%;
+  font-size: 10px; font-style: normal; font-weight: 600; line-height: 1; opacity: .6; }
+.db-tip-text { display: none; position: absolute; left: 0; top: calc(100% + 6px); z-index: 30; width: 300px; padding: 8px 10px; border-radius: 6px;
+  background: var(--surface); color: var(--text); border: 1px solid var(--border); box-shadow: 0 4px 14px rgb(0 0 0 / .15);
+  font-size: 12px; font-style: normal; font-weight: 400; line-height: 1.45; text-align: left; white-space: normal; }
+.num .db-tip-text { left: auto; right: 0; }
+.db-tip:hover .db-tip-text, .db-tip:focus .db-tip-text, .db-tip:focus-within .db-tip-text { display: block; }
