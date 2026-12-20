@@ -5488,14 +5488,19 @@ def create_app(
             "event_url": url_for("transaction_detail", event_id=check.event_id) if check.event_id else None,
         } for check in analysis.checks)  # Kern: offene Hinweise zuerst
         # Baader B6: Jahressummen laut Bank (Erträgnisaufstellung); Abgleich und Abweichung rechnet der Kern.
+        # Jahressummen je Bank und Jahr (20.12.2026): ohne Bescheinigung nur die selbst berechnete Portman-Summe.
         bank_sums = tuple({
-            "depot": names.get(entry.record.depot_account_id) or entry.record.depot_reference
+            "depot": (by_id[entry.tax_subject_id].owner_label if entry.tax_subject_id in by_id else "Steuerbezug")
+            if getattr(entry, "portman_only", False) else
+            names.get(entry.record.depot_account_id) or entry.record.depot_reference
             or (f"Kundennummer {entry.record.customer_reference}" if entry.record.customer_reference else "Depot nicht zugeordnet"),
+            "portman_only": getattr(entry, "portman_only", False),
             "bank": {"baader": "Baader Bank", "renault": "Renault Bank direkt", "bank_of_scotland": "Bank of Scotland"}.get(
                 entry.record.bank, entry.record.bank),
             "period": f"{neu_view.german_date(entry.record.period_start)} – {neu_view.german_date(entry.record.period_end)}",
             "document": url_for("open_document", document_id=entry.record.document_id) if entry.record.document_id else None,
-            "rows": tuple({"label": row.label, "line": row.form_line, "bank": euro(row.bank, signed=True),
+            "rows": tuple({"label": row.label, "line": row.form_line,
+                           "bank": euro(row.bank, signed=True) if row.bank is not None else None,
                            "portman": euro(row.portman) if row.portman is not None else None, "differs": row.differs,
                            # Jahressummen-Abgleich (19.12.2026): belegte Ursache aus dem Kern, „erklärt“ nur bei voller Erklärung.
                            "note": getattr(row, "note", None), "explained": getattr(row, "explained", False)}

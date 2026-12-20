@@ -128,7 +128,10 @@ class BaaderAnnualTaxTest(unittest.TestCase):
         self.assertEqual((rows["capital_gains_tax"].portman, rows["capital_gains_tax"].differs), (RationalAmount(0), True))
         self.assertIsNone(rows["positive_current_income"].portman)
         without_subject, = self.workflow.get_tax_analysis(2025).bank_sums
-        self.assertTrue(all(row.portman is None for row in without_subject.rows), "ohne Steuerbezug kein Abgleich")
+        # Jahressummen je Bank und Jahr (20.12.2026): auch ohne gewählten Steuerbezug je Bezug gerechnet, gleiche Werte.
+        self.assertEqual([(row.key, row.portman, row.differs) for row in without_subject.rows],
+                         [(row.key, row.portman, row.differs) for row in entry.rows])
+        self.assertEqual(without_subject.tax_subject_id, self.subject.tax_subject_id)
 
     def test_adjustment_refunds_of_the_subject_reduce_the_portman_side_b6_followup(self):
         """B6-Folge (11.12.2026): Erstattungen aus Steuerausgleichsrechnungen desselben Steuerbezugs mindern die Portman-Seite;

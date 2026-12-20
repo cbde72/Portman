@@ -2811,6 +2811,9 @@ class AnnualTaxRecord:
     # Steuerbezugs sie als Kennung tragen (nur dann Abgleich gegen die Portman-Summe).
     customer_reference: str | None = None
     covers_subject: bool = False
+    # Jahressummen je Bank und Jahr (20.12.2026): Konten des abgefragten Steuerbezugs, die die Kundennummer tragen (nur
+    # bei Bescheinigungen je Kunde, wenn alle Träger der Kundennummer zum Steuerbezug gehören).
+    subject_holder_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -2821,7 +2824,7 @@ class AnnualTaxComparison:
     key: str
     label: str
     form_line: int | None
-    bank: RationalAmount
+    bank: RationalAmount | None  # Jahressummen je Bank und Jahr (20.12.2026): None = keine Bescheinigung, nur Portman
     portman: RationalAmount | None
     differs: bool
     # Jahressummen-Abgleich (19.12.2026): belegte Ursache einer Abweichung bzw. eines fehlenden Portman-Werts; ``explained``
@@ -2836,6 +2839,10 @@ class AnnualTaxSummary:
 
     record: AnnualTaxRecord
     rows: tuple[AnnualTaxComparison, ...]
+    # Jahressummen je Bank und Jahr (20.12.2026): Steuerbezug, gegen den gerechnet wurde, und ob für ihn im Jahr keine
+    # Jahressumme der Bank vorliegt (dann nur die selbst berechnete Portman-Summe).
+    tax_subject_id: str | None = None
+    portman_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)

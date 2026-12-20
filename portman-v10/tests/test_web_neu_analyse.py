@@ -454,6 +454,21 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
         self.assertEqual(getter.call_args_list[0].args, (year, self.subject_id))
         self.assertIn(f'value="{self.subject_id}" selected', filtered)
 
+    def test_tax_tab_shows_portman_only_sums_without_bank_certificate(self):
+        """Jahressummen je Bank und Jahr (20.12.2026): ohne Bescheinigung nur die selbst berechnete Spalte „laut Portman“."""
+        html, _getter, year = self._tax("/neu/analyse?tab=steuern&date={year}-06-30")
+        section = html[html.index('id="an-tax-banksums-section"'):]
+        section = section[:section.index("</details>")]
+        self.assertIn("Jahressummen laut Bank und Portman", section)
+        card = section[section.index('<div class="card tax-banksums">'):]
+        self.assertIn("<strong>Bank A</strong>", card)
+        self.assertIn("<span>Inhaber 1</span>", card)
+        self.assertIn("keine Bescheinigung der Bank", card)
+        self.assertIn('<th class="num">laut Portman</th>', card)
+        self.assertNotIn('<th class="num">laut Bank</th>', card)
+        kapest = card[card.index("<td>Kapitalertragsteuer"):]
+        self.assertIn("112,50", kapest[:kapest.index("</tr>")], "Abrechnungen und Vorabpauschalen")
+
     def test_tax_tab_marks_loss_pot_timing_offset_with_adjustment_document(self):
         """V10-339 in /neu: Verlust am Stichtag, Verrechnung erst durch den späteren Steuerausgleich der Bank."""
         from portman_v10.application.loss_pot_reconciliation import LossPotComparison, LossPotReview, LossPotTimingAdjustment

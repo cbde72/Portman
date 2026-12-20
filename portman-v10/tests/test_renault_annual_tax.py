@@ -122,14 +122,64 @@ class CustomerNumberTaxSubjectTest(CustomerLevelCertificateTest):
         self.assertEqual(self.workflow.list_annual_tax_statements(2024, without), ())
         self.assertEqual(len(self.workflow.list_annual_tax_statements(2024)), 1, "ohne Steuerbezug weiterhin sichtbar")
 
-    def test_two_customer_numbers_in_one_subject_are_not_compared(self):
-        subject = self._subject(self._account("Gemeinschaftskonto", "1234567"), self._account("Einzelkonto", "7654321"))
+    def test_two_customer_numbers_in_one_subject_are_compared_per_customer(self):
+        """Jahressummen je Bank und Jahr (20.12.2026): Umfasst der Steuerbezug Konten zweier Kundennummern, rechnet Portman
+        je Bescheinigung nur über die Konten ihrer Kundennummer."""
+        from dataclasses import replace
+
+        from portman_v10.application.contracts import TaxComponentTotal
+        from portman_v10.domain.values import ExactValue
+
+        joint, single = self._account("Gemeinschaftskonto", "1234567"), self._account("Einzelkonto", "7654321")
+        subject = self._subject(joint, single)
         self._import("renault-steuerbescheinigung.pdf", RENAULT)
         self._import("renault-einzel.pdf", RENAULT.replace("1234567", "7654321"))
         records = self.workflow.list_annual_tax_statements(2024, subject)
-        self.assertEqual(sorted(record.customer_reference for record in records), ["1234567", "7654321"])
-        self.assertTrue(all(row.portman is None for entry in self.workflow.get_tax_analysis(2024, subject).bank_sums
-                            for row in entry.rows))
+        self.assertEqual(sorted((record.customer_reference, record.subject_holder_ids) for record in records),
+                         [("1234567", (joint,)), ("7654321", (single,))])
+        original, calls = self.store.get_tax_year_overview, []
+
+        def overview(tax_year, tax_subject_id=None, limit=500, only_account_ids=None):
+            calls.append(only_account_ids)
+            result = original(tax_year, tax_subject_id, limit, only_account_ids)
+            if only_account_ids == (joint,):
+                result = replace(result, totals=(TaxComponentTotal("tax", "CAPITAL_GAINS_TAX", "EUR", ExactValue("283.64"), 1,
+                                                                   "complete"),))
+            return result
+
+        self.store.get_tax_year_overview = overview
+        entries = {entry.record.customer_reference: {row.key: row for row in entry.rows}
+                   for entry in self.workflow.get_tax_analysis(2024, subject).bank_sums}
+        self.assertIn((joint,), calls)
+        self.assertEqual(entries["1234567"]["capital_gains_tax"].portman.display(2), "283.64")
+        self.assertFalse(entries["1234567"]["capital_gains_tax"].differs)
+        self.assertIsNone(entries["7654321"]["capital_gains_tax"].portman, "ohne Steuerkomponente unbekannt, nicht 0")
+        # Gesamtansicht: dieselben Bescheinigungen je Kunde, je einmal, mit Portman-Spalte.
+        overall = [entry.record.customer_reference for entry in self.workflow.get_tax_analysis(2024, None).bank_sums]
+        self.assertEqual(sorted(overall), ["1234567", "7654321"])
+
+    def test_subject_without_certificate_gets_portman_only_sums(self):
+        """Jahressummen je Bank und Jahr (20.12.2026): ohne Bescheinigung im Jahr nur die Portman-Summe."""
+        from dataclasses import replace
+
+        from portman_v10.application.contracts import TaxComponentTotal
+        from portman_v10.domain.values import ExactValue
+
+        subject = self._subject(self._account("Tagesgeld", "1234567"))
+        original = self.store.get_tax_year_overview
+
+        def overview(tax_year, tax_subject_id=None, limit=500, only_account_ids=None):
+            result = original(tax_year, tax_subject_id, limit, only_account_ids)
+            return replace(result, totals=(TaxComponentTotal("tax", "CAPITAL_GAINS_TAX", "EUR", ExactValue("12.5"), 1, "complete"),))
+
+        self.store.get_tax_year_overview = overview
+        for tax_subject_id in (subject, None):
+            entry, = self.workflow.get_tax_analysis(2023, tax_subject_id).bank_sums
+            rows = {row.key: row for row in entry.rows}
+            self.assertTrue(entry.portman_only)
+            self.assertEqual((entry.tax_subject_id, entry.record.document_id), (subject, None))
+            self.assertIsNone(rows["capital_gains_tax"].bank)
+            self.assertEqual(rows["capital_gains_tax"].portman.display(2), "12.50")
 
     def test_same_customer_number_at_another_bank_is_not_assigned(self):
         """Prüfbefund M1: Kundennummer gilt nur im Kontext derselben Bank."""

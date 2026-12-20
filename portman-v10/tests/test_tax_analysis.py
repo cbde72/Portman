@@ -219,12 +219,13 @@ class DerivedBasesTests(unittest.TestCase):
         connection = sqlite3.connect(":memory:")
         connection.row_factory = sqlite3.Row
         connection.executescript(
-            "CREATE TABLE positions(event_id, account_id, instrument_id);"
+            "CREATE TABLE positions(event_id, account_id, instrument_id, position_id, currency, amount_decimal);"
+            "CREATE TABLE position_cash_types(position_id, movement_type);"
             "CREATE TABLE event_instrument_attributions(event_id, instrument_id);"
             "CREATE TABLE account_identifiers(account_id, identifier_type, value);"
             "CREATE TABLE fund_characteristics(characteristic_id, instrument_id, fund_type, partial_exemption_rate, valid_from,"
             " valid_to, source_document_id, revision);"
-            "INSERT INTO positions VALUES('zins','giro',NULL),('aus','depot','fonds'),('alt','depot','fonds');"
+            "INSERT INTO positions(event_id,account_id,instrument_id) VALUES('zins','giro',NULL),('aus','depot','fonds'),('alt','depot','fonds');"
             "INSERT INTO account_identifiers VALUES('giro','iban','DE00PLATZHALTER');"
             "INSERT INTO fund_characteristics VALUES('c','fonds','equity','0.3','2018-01-01',NULL,NULL,1);")
         return connection
@@ -280,3 +281,133 @@ class DerivedBasesTests(unittest.TestCase):
         self.assertTrue(explained)
         self.assertIn("Rundung", note)
         self.assertFalse(_explain(overview, record, "income_after_loss_offset", R(1000, 100), R(1003, 100))[2])
+
+
+class PortmanOnlySumTests(unittest.TestCase):
+    """Jahressummen je Bank und Jahr (20.12.2026): ohne Bescheinigung nur die selbst berechnete Portman-Summe."""
+
+    @staticmethod
+    def _record():
+        from portman_v10.application.contracts import AnnualTaxRecord
+
+        return AnnualTaxRecord("portman:s", "", None, "Bank", YEAR, date(YEAR, 1, 1), date(YEAR, 12, 31), None, None, "EUR", ())
+
+    def _rows(self, totals, refunds=None, used=None, **changes):
+        from dataclasses import replace
+
+        from portman_v10.application.tax_analysis import portman_sums
+
+        entry = portman_sums(replace(overview(totals), tax_subject_id="s", **changes), self._record(), refunds, frozenset(), used)
+        self.assertTrue(entry.portman_only)
+        self.assertTrue(all(row.bank is None and not row.differs for row in entry.rows))
+        return {row.key: row for row in entry.rows}
+
+    def test_sums_from_notices_with_refund_and_exemption(self):
+        rows = self._rows((total("other", "assessment_basis", "100"), total("advance_detail", "assessment_basis", "5"),
+                           total("tax", "CAPITAL_GAINS_TAX", "20"), total("advance_tax", "CAPITAL_GAINS_TAX", "1"),
+                           total("tax", "SOLIDARITY_SURCHARGE", "1.1")),
+                          refunds={"capital_gains_tax": R(3)}, used=R(50))
+        self.assertEqual(rows["income_after_loss_offset"].portman, R(105))
+        self.assertEqual(rows["capital_gains_tax"].portman, R(18), "Erstattung aus Steuerausgleich abgezogen")
+        self.assertEqual(rows["solidarity_surcharge"].portman, R(11, 10))
+        self.assertEqual(rows["church_tax"].portman, R(0), "ohne Kirchensteuer-Vorgang belegt 0")
+        self.assertEqual(rows["exemption_used"].portman, R(50))
+        self.assertEqual(rows["stock_gains_reported"].portman, R(0))
+        self.assertNotIn("withheld_total", rows)
+
+    def test_incomplete_or_untaxed_income_stays_unknown(self):
+        rows = self._rows((total("other", "assessment_basis", "100", count=2, completeness="incomplete"),
+                           total("tax", "CAPITAL_GAINS_TAX", "20")))
+        self.assertIsNone(rows["income_after_loss_offset"].portman)
+        self.assertIn("unvollständig", rows["income_after_loss_offset"].note)
+        self.assertIsNone(rows["exemption_used"].portman)
+        untaxed = self._rows((total("tax", "CAPITAL_GAINS_TAX", "20"),), untaxed_income_events=1)
+        self.assertIsNone(untaxed["capital_gains_tax"].portman)
+        self.assertIn("ohne Steuerangaben", untaxed["capital_gains_tax"].note)
+
+    def test_total_only_tax_gives_sum_row(self):
+        from portman_v10.application.tax_analysis import UNSPLIT_TAX_KEY
+
+        rows = self._rows((total(*UNSPLIT_TAX_KEY, "7"), total("tax", "CAPITAL_GAINS_TAX", "3")),
+                          refunds={"capital_gains_tax": R(1)})
+        self.assertIsNone(rows["capital_gains_tax"].portman)
+        self.assertEqual(rows["withheld_total"].portman, R(9))
+
+
+class GrossInterestBasisTests(unittest.TestCase):
+    """Renault-Zinsen (20.12.2026): Bemessungsgrundlage einer brutto gebuchten Inlands-Zinsgutschrift = Gutschrift."""
+
+    def _connection(self):
+        import sqlite3
+        connection = sqlite3.connect(":memory:")
+        connection.row_factory = sqlite3.Row
+        connection.executescript(
+            "CREATE TABLE events(event_id, value_date, booking_date);"
+            "CREATE TABLE positions(position_id, event_id, account_id, currency, amount_decimal, instrument_id);"
+            "CREATE TABLE position_cash_types(position_id, movement_type);"
+            "CREATE TABLE event_components(event_id, component_type, component_subtype, amount_decimal);"
+            "CREATE TABLE account_identifiers(account_id, identifier_type, value);"
+            "INSERT INTO account_identifiers VALUES('tg','iban','DE00PLATZHALTER1'),('fg','iban','DE00PLATZHALTER2'),"
+            "('aus','iban','GB00PLATZHALTER');")
+        return connection
+
+    @staticmethod
+    def _book(connection, event_id, account, amount, movement, day="2024-02-29", taxes=()):
+        connection.execute("INSERT INTO events VALUES(?,?,?)", (event_id, day, day))
+        connection.execute("INSERT INTO positions VALUES(?,?,?,'EUR',?,NULL)", (event_id, event_id, account, amount))
+        connection.execute("INSERT INTO position_cash_types VALUES(?,?)", (event_id, movement))
+        for subtype, value in taxes:
+            connection.execute("INSERT INTO event_components VALUES(?,'tax',?,?)", (event_id, subtype, value))
+
+    @staticmethod
+    def _derive(connection, event_id, components, day="2024-02-29"):
+        from portman_v10.infrastructure.sqlite_store import SQLiteStore
+        return SQLiteStore._derive_gross_interest_basis(connection, {"event_id": event_id, "kind": "CASH_BOOKING",
+                                                                     "tax_day": day}, components)
+
+    @staticmethod
+    def _components(*taxes):
+        from portman_v10.application.contracts import TaxComponentValue as V
+        return (*(V("tax", subtype, "EUR", ExactValue(value)) for subtype, value in taxes),
+                V("other", "assessment_basis", "EUR", None), V("other", "assessment_basis", "EUR", None))
+
+    @staticmethod
+    def _basis(components):
+        found = [value for value in components if value.subtype == "assessment_basis"]
+        return [(value.amount.text if value.amount else None, value.derived) for value in found]
+
+    def test_taxes_booked_as_separate_debits_make_credit_gross(self):
+        connection = self._connection()
+        taxes = (("CAPITAL_GAINS_TAX", "20"), ("SOLIDARITY_SURCHARGE", "1.1"))
+        self._book(connection, "zins", "tg", "100", "INTEREST_CREDIT", taxes=taxes)
+        self._book(connection, "kest", "tg", "-20", "TAX_DEBIT")
+        self._book(connection, "soli", "tg", "-1.1", "TAX_DEBIT")
+        self.assertEqual(self._basis(self._derive(connection, "zins", self._components(*taxes))), [("100", True)])
+        # Die Lastschriften selbst sind kein Ertrag.
+        self.assertEqual(self._basis(self._derive(connection, "kest", self._components())), [("0", True)])
+
+    def test_untaxed_credit_without_debit_is_gross_also_without_placeholders(self):
+        connection = self._connection()
+        self._book(connection, "zins", "tg", "50", "INTEREST_CREDIT")
+        derived = self._derive(connection, "zins", ())
+        self.assertEqual(self._basis(derived), [("50", True)])
+        self.assertIn(("creditable_foreign_tax", "0"), [(value.subtype, value.amount.text) for value in derived])
+
+    def test_fixed_deposit_debits_with_own_taxes_do_not_count_against_credit(self):
+        connection = self._connection()
+        self._book(connection, "zins", "fg", "300", "INTEREST_CREDIT", "2024-12-30")
+        self._book(connection, "kest", "fg", "-75", "TAX_DEBIT", "2024-12-30", (("CAPITAL_GAINS_TAX", "75"),))
+        self.assertEqual(self._basis(self._derive(connection, "zins", self._components(), "2024-12-30")), [("300", True)])
+
+    def test_net_credit_or_unexplained_debit_or_foreign_account_stays_unknown(self):
+        connection = self._connection()
+        taxes = (("CAPITAL_GAINS_TAX", "12"),)
+        self._book(connection, "netto", "tg", "80", "INTEREST_CREDIT", taxes=taxes)  # Steuer schon abgezogen
+        self.assertEqual(self._basis(self._derive(connection, "netto", self._components(*taxes))), [(None, False)] * 2)
+        connection = self._connection()
+        self._book(connection, "zins", "tg", "50", "INTEREST_CREDIT")
+        self._book(connection, "offen", "tg", "-5", "TAX_DEBIT")  # Steuer ohne Zuordnung → Gutschrift evtl. netto
+        self.assertEqual(self._basis(self._derive(connection, "zins", self._components())), [(None, False)] * 2)
+        connection = self._connection()
+        self._book(connection, "zins", "aus", "50", "INTEREST_CREDIT")
+        self.assertEqual(self._basis(self._derive(connection, "zins", self._components())), [(None, False)] * 2)
