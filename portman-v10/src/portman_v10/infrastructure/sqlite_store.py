@@ -6902,6 +6902,8 @@ class SQLiteStore:
             result.append(value)
         if not replaced:
             result.append(derived)
+        if not gross_replaced and basis.text != "0":
+            result.append(gross)  # auch ohne Platzhalter (z. B. Zinsgutschrift ohne Steuerabzug)
         if not any(value.component_type == "other" and value.subtype == "creditable_foreign_tax" for value in result):
             result.append(TaxComponentValue("other", "creditable_foreign_tax", "EUR", ExactValue("0"), derived=True))
         return tuple(result)

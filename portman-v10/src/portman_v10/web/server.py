@@ -5363,10 +5363,15 @@ def create_app(
         Beschriftung, Formatierung und Verweise."""
         year = as_of.year
         today = date.today()
-        names = account_names()
+        accounts_by_id = {account.account_id: account for account in all_accounts()}
+        names = {account_id: account.name for account_id, account in accounts_by_id.items()}
         subjects = tuple(all_pages(workflow.list_tax_subjects)) if tax_available() else ()
         subject = next((item for item in subjects if item.tax_subject_id == subject_id), None)
         analysis = workflow.get_tax_analysis(year, subject.tax_subject_id if subject else None)
+
+        def institutions(account_ids):
+            return ", ".join(dict.fromkeys(accounts_by_id[value].institution for value in account_ids
+                                           if value in accounts_by_id and accounts_by_id[value].institution))
         by_id = {item.tax_subject_id: item for item in subjects}
 
         def euro(value, signed=False):
@@ -5413,7 +5418,9 @@ def create_app(
                                "notices": tuple({
                                    "date": neu_view.german_date(notice.booking_date),
                                    "kind": TAX_KIND_LABELS.get(notice.kind, notice.kind),
-                                   "instruments": ", ".join(instrument_label(value, cache)[0] for value in notice.instrument_ids) or "–",
+                                   "instruments": ", ".join(instrument_label(value, cache)[0] for value in notice.instrument_ids),
+                                   "bank": institutions(getattr(notice, "account_ids", ())),
+                                   "note": getattr(notice, "note", None),
                                    "url": url_for("transaction_detail", event_id=notice.event_id),
                                    "gross_income": (None if not notice.gross_income.present else
                                                     {"text": "unbekannt", "currency": ""} if notice.gross_income.amount is None else
