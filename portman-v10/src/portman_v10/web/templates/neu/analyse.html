@@ -594,8 +594,8 @@
           {% if statement.document %}<a href="{{ statement.document }}">Beleg öffnen</a>{% endif %}
           {% if statement.portman_only %}<span class="chip">keine Bescheinigung der Bank</span>{% endif %}
         </div>
-        <table class="table">
-          <thead><tr><th>Summenzeile</th><th>Anlage KAP</th>{% if not statement.portman_only %}<th class="num">laut Bank</th>{% endif %}{% if statement.compared %}<th class="num">laut Portman</th>{% endif %}</tr></thead>
+        <table class="table tax-banksums-table">
+          <thead><tr><th>Summenzeile</th><th>Anlage KAP</th>{% if not statement.portman_only %}<th class="num">Bank</th>{% endif %}{% if statement.compared %}<th class="num">Portman</th>{% endif %}</tr></thead>
           <tbody>
           {% for row in statement.rows %}
             <tr><td>{{ row.label }}{% if row.note %}<br><small class="muted tax-banksum-note">{{ row.note }}</small>{% endif %}</td><td>{% if row.line %}Zeile {{ row.line }}{% endif %}</td>

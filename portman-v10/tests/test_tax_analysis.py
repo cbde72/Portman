@@ -399,6 +399,20 @@ class GrossInterestBasisTests(unittest.TestCase):
         self._book(connection, "kest", "fg", "-75", "TAX_DEBIT", "2024-12-30", (("CAPITAL_GAINS_TAX", "75"),))
         self.assertEqual(self._basis(self._derive(connection, "zins", self._components(), "2024-12-30")), [("300", True)])
 
+    def test_reversal_of_credit_is_negative_basis_but_other_interest_debit_is_not(self):
+        connection = self._connection()
+        self._book(connection, "zins", "tg", "5", "INTEREST_CREDIT", "2022-07-29")
+        self._book(connection, "storno", "tg", "-5", "INTEREST_DEBIT", "2022-08-05")
+        self.assertEqual(self._basis(self._derive(connection, "storno", (), "2022-08-05")), [("-5", True)])
+        self._book(connection, "soll", "tg", "-3", "INTEREST_DEBIT", "2022-08-31")  # kein passender Zins → kein Storno
+        self.assertEqual(self._derive(connection, "soll", (), "2022-08-31"), ())
+
+    def test_tax_refund_is_no_income(self):
+        connection = self._connection()
+        self._book(connection, "erstattung", "tg", "3", "TAX_REFUND", taxes=(("CAPITAL_GAINS_TAX", "-3"),))
+        self.assertEqual(self._basis(self._derive(connection, "erstattung", self._components(("CAPITAL_GAINS_TAX", "-3")))),
+                         [("0", True)])
+
     def test_net_credit_or_unexplained_debit_or_foreign_account_stays_unknown(self):
         connection = self._connection()
         taxes = (("CAPITAL_GAINS_TAX", "12"),)
