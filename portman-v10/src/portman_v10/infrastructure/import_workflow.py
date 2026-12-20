@@ -1458,7 +1458,9 @@ class ImportWorkflow(OnlineServiceMixin):
         return self.store.refresh_document_assignments()
 
     def get_tax_year_overview(self, tax_year, tax_subject_id=None, limit=500):
-        return self.store.get_tax_year_overview(tax_year, tax_subject_id, limit)
+        # Reiter Steuern (20.12.2026): Steueranalyse, Jahressummen und Verlustverrechnung lesen dieselben Jahresübersichten.
+        return self._stored("steuerjahr", (tax_year, tax_subject_id, limit),
+                            lambda: self.store.get_tax_year_overview(tax_year, tax_subject_id, limit))
 
     def get_tax_by_instrument(self, tax_year, tax_subject_id=None):
         return self.store.get_tax_by_instrument(tax_year, tax_subject_id)
@@ -1615,12 +1617,12 @@ class ImportWorkflow(OnlineServiceMixin):
         return self.store.list_annual_tax_statements(tax_year, tax_subject_id)
 
     def list_loss_offsets(self, tax_year):
-        return self.store.list_loss_offsets(tax_year)
+        return self._stored("verrechnungslaeufe", (tax_year,), lambda: self.store.list_loss_offsets(tax_year))
 
     def list_loss_pot_activity(self, tax_year):
         from portman_v10.infrastructure.loss_pot_activity import list_loss_pot_activity
 
-        return list_loss_pot_activity(self.store, tax_year)
+        return self._stored("verlusttopf-aktivitaet", (tax_year,), lambda: list_loss_pot_activity(self.store, tax_year))
 
     def first_loss_pot_reference_year(self, through_year):
         from portman_v10.infrastructure.loss_pot_activity import first_loss_pot_reference_year
@@ -2088,7 +2090,10 @@ class ImportWorkflow(OnlineServiceMixin):
         depth = getattr(state, "depth", 0)
         refresh = getattr(state, "refresh", None)  # Vorberechnungslauf: Menge der dabei aktuellen Schlüssel
         key = f"{kind}|{params!r}"
-        stamp = self.get_result_stamp()
+        # Innerhalb einer Rechnung gilt der Stempel des äußersten Aufrufs (20.12.2026: je Abfrage eine eigene Verbindung
+        # kostete den Reiter Steuern spürbar Zeit); ob die Daten gleich blieben, prüft der äußerste Aufruf nach der Rechnung.
+        outer = getattr(state, "stamp", None) if depth else None
+        stamp = outer if outer is not None else self.get_result_stamp()
         hit = results.get(key)
         if hit is not None and hit.stamp == stamp:
             if refresh is not None and key not in refresh:
@@ -2100,12 +2105,12 @@ class ImportWorkflow(OnlineServiceMixin):
         if (hit is not None and depth == 0 and refresh is None and hit.precomputed and self.serve_stale_results
                 and hit.stamp.rsplit(":", 1)[-1] == self._result_code):
             return hit.value
-        state.depth = depth + 1
+        state.depth, previous, state.stamp = depth + 1, getattr(state, "stamp", None), stamp
         try:
             value = compute()
         finally:
-            state.depth = depth
-        if self.get_result_stamp() == stamp:
+            state.depth, state.stamp = depth, previous
+        if outer is not None or self.get_result_stamp() == stamp:
             results.put(key, kind, stamp, value, refresh is not None)
             if refresh is not None:
                 refresh.add(key)
@@ -2133,6 +2138,9 @@ class ImportWorkflow(OnlineServiceMixin):
                      (lambda scope=scope: self.get_fund_costs(as_of, scope, "EUR", False))]
         jobs += [lambda: self.get_tax_analysis(as_of.year, None), lambda: self.get_tax_analysis(as_of.year - 1, None),
                  lambda: self.forecast_advance_tax(as_of)]
+        # Verlustverrechnung im Reiter Steuern: Verrechnungsläufe und Topfbewegungen aller Bezugsjahre (20.12.2026).
+        for year in range(self.first_loss_pot_reference_year(as_of.year), as_of.year + 1):
+            jobs += [lambda year=year: self.list_loss_offsets(year), lambda year=year: self.list_loss_pot_activity(year)]
         computed, failed, messages = 0, 0, []
         self._result_local.refresh = done = set()
         self._precompute_running = True

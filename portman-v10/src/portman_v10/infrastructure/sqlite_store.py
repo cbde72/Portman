@@ -6836,6 +6836,8 @@ class SQLiteStore:
             zero = TaxComponentValue("other", "assessment_basis", "EUR", ExactValue("0"), derived=True)
             result, replaced = [], False
             for value in components:
+                if value.component_type == "other" and value.subtype == "gross_income" and value.amount is None:
+                    continue  # kein Ertrag: Platzhalter „Ertrag brutto“ entfällt
                 if value.component_type == "other" and value.subtype == "assessment_basis" and value.amount is None:
                     if not replaced:
                         result.append(zero)
@@ -6883,8 +6885,15 @@ class SQLiteStore:
             return components  # Steuer nicht als eigene Lastschrift belegt → Gutschrift könnte netto sein
         basis = ExactValue(canonical_decimal(format(sum((Decimal(item["amount_decimal"]) for item in credits), Decimal(0)), "f")))
         derived = TaxComponentValue("other", "assessment_basis", "EUR", basis, derived=True)
-        result, replaced = [], False
+        gross = TaxComponentValue("other", "gross_income", "EUR", basis, derived=True)
+        result, replaced, gross_replaced = [], False, False
         for value in components:
+            if value.component_type == "other" and value.subtype == "gross_income" and value.amount is None:
+                # Ertrag brutto = Zinsgutschrift (Steuer als eigene Lastschrift belegt); Platzhalter je Steuerzeile entfallen.
+                if not gross_replaced:
+                    result.append(gross)
+                    gross_replaced = True
+                continue
             if value.component_type == "other" and value.subtype == "assessment_basis" and value.amount is None:
                 if not replaced:
                     result.append(derived)

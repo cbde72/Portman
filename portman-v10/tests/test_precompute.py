@@ -50,6 +50,29 @@ class PrecomputeTests(unittest.TestCase):
             connection.execute("UPDATE app_state SET data_revision = data_revision + 1 WHERE singleton = 1")
         connection.close()
 
+    def test_nested_results_reuse_outer_stamp_and_are_stored(self):
+        """Steuerreiter (20.12.2026): Innere Rechnungen prüfen den Datenstand nicht erneut, werden aber abgelegt."""
+        stamps = []
+        original = self.workflow.get_result_stamp
+
+        def counted():
+            stamps.append(1)
+            return original()
+        self.workflow.get_result_stamp = counted
+        inner_calls = []
+
+        def inner():
+            inner_calls.append(1)
+            return "innen"
+        outer = self.workflow._stored("aussen", (1,), lambda: [self.workflow._stored("innen", (n,), inner) for n in (1, 2)])
+        self.assertEqual(outer, ["innen", "innen"])
+        self.assertEqual(len(stamps), 2)  # vor und nach der äußeren Rechnung, nicht je innerem Aufruf
+        self.assertEqual(self.workflow._stored("innen", (1,), inner), "innen")
+        self.assertEqual(len(inner_calls), 2)  # gespeichert: der spätere äußere Aufruf rechnet nicht neu
+        self._change_data()
+        self.workflow._stored("innen", (1,), inner)
+        self.assertEqual(len(inner_calls), 3)  # neuer Datenstand: neu gerechnet
+
     def test_result_is_reused_until_data_changes(self):
         counter = _Counter(self.workflow)
         with patch(BRIDGE, counter):

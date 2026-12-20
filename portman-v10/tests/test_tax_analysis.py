@@ -386,6 +386,20 @@ class GrossInterestBasisTests(unittest.TestCase):
         # Die Lastschriften selbst sind kein Ertrag.
         self.assertEqual(self._basis(self._derive(connection, "kest", self._components())), [("0", True)])
 
+    def test_gross_income_placeholder_is_filled_for_credit_and_dropped_for_tax_debit(self):
+        from portman_v10.application.contracts import TaxComponentValue as V
+        connection = self._connection()
+        taxes = (("CAPITAL_GAINS_TAX", "20"),)
+        self._book(connection, "zins", "tg", "100", "INTEREST_CREDIT", taxes=taxes)
+        self._book(connection, "kest", "tg", "-20", "TAX_DEBIT")
+        placeholders = (V("other", "gross_income", "EUR", None), V("other", "gross_income", "EUR", None))
+
+        def gross(components):
+            return [(value.amount.text if value.amount else None, value.derived) for value in components
+                    if value.subtype == "gross_income"]
+        self.assertEqual(gross(self._derive(connection, "zins", self._components(*taxes) + placeholders)), [("100", True)])
+        self.assertEqual(gross(self._derive(connection, "kest", self._components() + placeholders)), [])
+
     def test_untaxed_credit_without_debit_is_gross_also_without_placeholders(self):
         connection = self._connection()
         self._book(connection, "zins", "tg", "50", "INTEREST_CREDIT")
