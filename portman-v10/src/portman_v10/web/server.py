@@ -5028,6 +5028,36 @@ def create_app(
         return {"tiles": tuple(tiles), "frames": tuple(frames), "width": int(width), "height": int(height),
                 "without_change": perf_map.without_change_count, "unvalued": perf_map.unvalued_count}
 
+    def capital_grid_rows(overview) -> list[dict]:
+        """Raster oben im Reiter Kapital (Nutzerauftrag 21.12.2026, Grautöne): Netto-Zufluss je Jahr und Monat aus dem
+        Kern (capital_net_grid); hier nur Text und Farbstufe nach Betrag (Vorzeichen steht im Text)."""
+        from portman_v10.application.capital_overview import capital_net_grid
+        from portman_v10.web.dividends import MONTHS, amount_text, level
+
+        zero = RationalAmount(0)
+
+        def size(value):
+            return zero - value if value < zero else value
+
+        def signed(value):
+            if value is None:
+                return "–"
+            return ("+" if zero < value else "−" if value < zero else "") + amount_text(size(value))
+        grid = capital_net_grid(overview)
+        months = [size(value) for _year, values, _total in grid for value in values if value is not None and value is not False]
+        totals = [size(total) for _year, _values, total in grid if total is not None]
+        top_month = max(months, default=None, key=lambda value: value.numerator / value.denominator)
+        top_total = max(totals, default=None, key=lambda value: value.numerator / value.denominator)
+        rows = []
+        for year, values, total in grid:
+            cells = [{"month": MONTHS[index], "none": value is False, "flag": value is None,
+                      "text": "" if value is False else signed(value),
+                      "level": 0 if value is None or value is False else level(size(value), top_month)}
+                     for index, value in enumerate(values)]
+            rows.append({"year": year, "cells": cells, "total": signed(total), "total_flag": total is None,
+                         "total_level": 0 if total is None else level(size(total), top_total)})
+        return rows
+
     def analysis_capital_view(as_of: date, depot_ids: tuple[str, ...], granularity: str) -> dict:
         """Reiter Kapital (Nutzerentscheidung 9. Dezember 2026, Variante A). Kennzahlen, Kapitalfluss und Jahreszeilen
         rechnet der Kern (get_capital_overview); hier nur Formatierung und Diagrammgeometrie. Der Hintergrundauftrag füllt
@@ -5071,6 +5101,7 @@ def create_app(
                                        "positive" if zero < row.change else "negative")}
                       for row in reversed(overview.years))
         return {"pending": False, "monthly": monthly, "data_revision": overview.data_revision,
+                "grid": capital_grid_rows(overview),
                 "value": euro(overview.value), "invested": euro(overview.invested), "unvalued": overview.unvalued_moves,
                 "gain": euro(overview.gain, True), "gain_ratio": neu_view.percent_view(overview.gain_ratio),
                 "net_12": euro(overview.net_12, True), "net_12_partial": overview.net_12_partial,
@@ -6419,6 +6450,14 @@ def create_app(
                        if getattr(item, "previous_report_as_of", None) else {})),
             })
         result["rows"] = tuple(sorted(visible, key=lambda row: (row["account"].casefold(), row["instrument"].casefold())))
+        # Nutzerauftrag 21.12.2026: Kurswert auch auf der Kontoseite; Summe je Währung aus dem Kern
+        # (DepotHoldings.totals_with_calculated, dieselbe Summe wie in /neu/bestand).
+        if instrument_id is None:
+            result["market_totals"] = tuple(
+                {"amount": _cent_money_view(total.amount, total.currency), "completeness": total.completeness,
+                 "holding_count": total.holding_count, "unavailable_count": total.unavailable_count}
+                for total in (getattr(holdings, "totals_with_calculated", None) or ())
+                if total.metric == "market_value" and total.currency)
         result["deviations"] = tuple(sorted(deviations, key=lambda row: (row["report_as_of"], row["account"].casefold(), row["instrument"].casefold()), reverse=True))
         return result
 
@@ -8188,6 +8227,8 @@ def create_app(
 
     from portman_v10.web.market_cache import register_market_cache
     register_market_cache(app, workflow, branch=branch, commit=commit, profile=profile)
+    from portman_v10.web.dividends import register_dividends
+    register_dividends(app, workflow, branch=branch, commit=commit, profile=profile)
     return app
 
 

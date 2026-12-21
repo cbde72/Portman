@@ -110,7 +110,7 @@
         </details>
       </section>
     {% endif %}
-    <p><small>Stände aus dem Bestandsindex; unbekannte Werte werden nicht als 0 angezeigt. Keine Kurse oder Marktwerte.</small></p>
+    <p><small>Stände aus dem Bestandsindex; unbekannte Werte werden nicht als 0 angezeigt. Kurswerte stehen in „Depotbestand laut Bank und Fortschreibung“.</small></p>
     {% set history = holdings.history %}
   {% if history and history.available %}
     <details class="table-fold" id="history-fold"><summary><h3 id="history">Bestandsverlauf bis {{ holdings.as_of }}{% if history.rows %} <small>({{ history.rows|length }})</small>{% endif %}</h3></summary>

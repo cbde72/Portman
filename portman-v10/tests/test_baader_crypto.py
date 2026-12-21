@@ -298,7 +298,7 @@ class BaaderCryptoTest(unittest.TestCase):
             def __init__(self, close):
                 self.close, self.calls = close, []
 
-            def latest_close(self, symbol, as_of):
+            def latest_close(self, symbol, as_of, include_today=False):
                 self.calls.append(symbol)
                 return self.close if symbol == "MCN-USD" else None
 
@@ -342,6 +342,46 @@ class BaaderCryptoTest(unittest.TestCase):
             SQLiteStore._bump_metadata_revision(connection)
         stale = holding()
         self.assertEqual((stale.api_price, stale.api_market_value), (RationalAmount(75000), None))
+
+    def test_crypto_with_ticker_is_valued_with_todays_euro_pair_first(self, _link):
+        """Nutzerauftrag 21.12.2026 (Wert „jetzt“ wie bei der Bank): gepflegtes Kürzel → zuerst das Euro-Paar mit dem
+        Tageswert des laufenden Tages, ohne Umrechnung über einen Dollarkurs; USD-Paar nur, wenn kein Euro-Paar da ist."""
+        from decimal import Decimal
+
+        from portman_v10.domain.rational import RationalAmount
+        from portman_v10.infrastructure.price_api import ApiClose
+
+        class FakeApi:
+            api_url = "http://kurs-api.test/api/v1"
+
+            def __init__(self, pairs):
+                self.pairs, self.calls = pairs, []
+
+            def latest_close(self, symbol, as_of, include_today=False):
+                self.calls.append((symbol, include_today))
+                return self.pairs.get(symbol)
+
+            def crypto_symbol(self, name):
+                return None
+
+        coin = self._coin()
+        self.store.save_instrument(InstrumentInput(
+            "Muster Coin", "crypto", instrument_id=coin.instrument_id,
+            identifiers=(InstrumentIdentifier("manual", "ticker", "standard", "MCN"),)), coin.revision)
+        self._statement()
+        api = FakeApi({"MCN-EUR": ApiClose(date(2026, 6, 30), Decimal("50000"), "EUR", "yahoo", "MCN-EUR"),
+                       "MCN-USD": ApiClose(date(2026, 6, 29), Decimal("62500"), "USD", "yahoo", "MCN-USD")})
+        result = self.workflow.fetch_api_prices(date(2026, 6, 30), price_api=api)
+        self.assertEqual((result["saved"], result["rates"]), (1, 0), "Euro-Kurs braucht keinen Wechselkurs")
+        self.assertEqual(api.calls[-1], ("MCN-EUR", True))
+        self.assertEqual(self._query("SELECT as_of,price_decimal,currency FROM market_prices"), [("2026-06-30", "50000", "EUR")])
+        valued = next(item for item in self.workflow.get_depot_holdings(date(2026, 6, 30), include_history=False).items
+                      if item.account_id == self.crypto.account_id)
+        self.assertEqual(valued.api_market_value, RationalAmount(25))  # 0,0005 × 50.000 EUR
+        api.pairs.pop("MCN-EUR")
+        api.calls.clear()
+        self.workflow.fetch_api_prices(date(2026, 6, 30), price_api=api)
+        self.assertEqual([symbol for symbol, _ in api.calls if symbol.startswith("MCN")], ["MCN-EUR", "MCN-USD"])
 
     def test_statement_rollback_keeps_purchase_proven_by_note_p3(self, _link):
         """Prüfbefund P3: Auszug (4.71) zurück, Kryptoabrechnung bleibt – der Vorgang bleibt ein Kauf mit Stück und

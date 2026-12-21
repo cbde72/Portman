@@ -38,6 +38,10 @@ class SecurityPriceApiTests(unittest.TestCase):
         self.assertIn("to=2026-12-07", calls[0])
         pence = api.latest_close("GB0000000002", date(2026, 12, 8), today=date(2026, 12, 9))
         self.assertEqual((pence.price, pence.currency), (Decimal("19"), "GBP"))
+        # Krypto (21.12.2026): mit include_today zählt der Tageswert des laufenden Tages als aktueller Kurs.
+        live = api.latest_close("US0000000001", date(2026, 12, 8), today=date(2026, 12, 8), include_today=True)
+        self.assertEqual((live.day, live.price), (date(2026, 12, 8), Decimal("120")))
+        self.assertIn("to=2026-12-08", calls[-1])
 
     def test_missing_unknown_or_unconfigured_api_gives_none(self):
         calls = []

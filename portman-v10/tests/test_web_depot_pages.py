@@ -164,6 +164,31 @@ class WebDepotPagesTests(unittest.TestCase):
         self.assertIn('/documents/report-document', deviations)
         self.assertNotIn('/documents/matching-report', deviations, "stimmige Reportpositionen gehören nicht in die Abweichungsliste")
 
+    def test_depot_page_shows_price_and_market_value_with_core_total(self):
+        """Nutzerauftrag 21.12.2026: Kontoseite zeigt Kurs, Kursdatum, Quelle und Kurswert aus der Kernbewertung
+        (DepotHolding.valuation) und die Kurswertsumme des Kerns (totals_with_calculated), auf Cent gerundet."""
+        from dataclasses import replace
+
+        from portman_v10.application.contracts import DepotMetricTotal, DepotValuation
+        valuation = DepotValuation(RationalAmount(50000), "USD", date(2026, 2, 1), "api", RationalAmount(40000), "EUR",
+                                   RationalAmount.from_decimal("5000.123"))
+        holding = DepotHolding(self.depot.account_id, self.fund.instrument_id, date(2026, 2, 1), None, None,
+                               RationalAmount.from_decimal("0.125"), "bookings_only", None, None, None)
+        holdings = DepotHoldings(date(2026, 2, 1), 10, (replace(holding, valuation=valuation),), (),
+                                 totals_with_calculated=(DepotMetricTotal("market_value", "EUR", ExactValue("5000.123"),
+                                                                          "complete", 1, 0),))
+        with patch.object(SQLiteStore, "get_depot_holdings", return_value=holdings):
+            report = self._section(self._get(f"/accounts/{self.depot.account_id}?date=2026-02-01"), 'id="depot-report-holdings"')
+        self.assertIn("Kurswert am 2026-02-01", report)
+        self.assertIn("50000", report)
+        self.assertIn("2026-02-01 · Kurs-API · Kurs 1.25", report)
+        self.assertIn("≈ 5000.12</span> EUR", report)
+        self.assertIn("Kurswert gesamt", report)
+        with patch.object(SQLiteStore, "get_depot_holdings", return_value=replace(holdings, items=(holding,), totals_with_calculated=())):
+            unknown = self._section(self._get(f"/accounts/{self.depot.account_id}?date=2026-02-01"), 'id="depot-report-holdings"')
+        self.assertIn("kein Kurs bekannt", unknown)
+        self.assertNotIn("Kurswert gesamt", unknown, "ohne Kernsumme keine selbst gerechnete Summe")
+
     def test_history_lists_change_days_up_to_the_as_of_date(self):
         """V10-69: Verlauf direkt aus list_balance_history, nur bis zum Stichtag."""
         html = self._get(f"/instruments/{self.fund.instrument_id}?date=2026-02-01")

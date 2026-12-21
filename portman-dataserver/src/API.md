@@ -19,6 +19,7 @@ Die API ist eine read-only REST-Schnittstelle. Sie gibt ausschließlich lokal ge
 | `GET /api/v1/prices?isin=US0378331005&provider=sifting&from=2020-01-01&to=2025-12-31` | OHLCV-Kurse mit Datum und optionalem Wochen-/Monatsintervall |
 | `GET /api/v1/prices?isin=US0378331005&provider=twelve_data&interval=hourly&limit=1000` | Gespeicherte Twelve-Data-Stundenkerzen (Zeitstempel in UTC; rollierender 30-Tage-Bestand) |
 | `GET /api/prices?isin=BTC-USD&provider=yahoo` | Bitcoin-Tageskurse samt aktuellem Yahoo-Preis, sofern verfügbar |
+| `GET /api/prices?isin=BTC-EUR&provider=yahoo` | Bitcoin in Euro (seit 21.12.2026); der Tageswert des laufenden Tages ist der aktuelle Kurs und wird bei jedem Lauf erneuert. Portman V10 bewertet Krypto zuerst damit |
 | `GET /api/prices?isin=BTC-USD&provider=twelve_data` | Bitcoin-Tageskurse und aktueller Twelve-Data-Preis |
 | `GET /api/prices?isin=BTC-USD&provider=coingecko` | Bitcoin-Tageskurse und aktuelle CoinGecko-Notierung |
 | `GET /api/v1/data?provider=eodhd&isin=US0378331005&dataset=all` | Alle lokal gespeicherten EODHD-Felder für eine ISIN |
@@ -29,6 +30,7 @@ Die API ist eine read-only REST-Schnittstelle. Sie gibt ausschließlich lokal ge
 | `GET /api/v1/data?provider=finnhub&isin=US0378331005&dataset=live` | Letzte gespeicherte Notierung |
 | `GET /api/v1/fx?currency=USD&from=2025-01-01` | EZB-Kurse (Einheiten Fremdwährung je EUR) |
 | `GET /api/v1/dividends?from=2025-01-01` | DivvyDiary-iCalendar-Ereignisse |
+| `GET /api/v1/dividends/outlook?isin=US7561091049` | DivvyDiary je ISIN (öffentliche Wertpapierseite, täglich): Forward-Dividende je Stück (`dividend_rate`, `dividend_currency`), Zahlweise und Termine der letzten 400 Tage samt angekündigter (`forecast` = false) bzw. geschätzter Zahlungen; Beträge als Dezimaltext |
 | `GET /api/v1/factsheets/{ISIN}/ter` | TER/Laufende Kosten für eine ISIN; Antwort enthält Stichtag und Quelle |
 | `GET /api/v1/factsheets/{ISIN}/distribution` | Ausschüttungsart für eine ISIN; Antwort enthält Stichtag und Quelle |
 | `GET /api/v1/holdings` | ETF-Positionslisten mit Quelle, Stichtag und historischer Snapshot-Liste |

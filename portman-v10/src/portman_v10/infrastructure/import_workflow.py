@@ -1181,11 +1181,15 @@ class ImportWorkflow(OnlineServiceMixin):
         return result
 
     @staticmethod
-    def _crypto_symbol(api, instrument):
-        """Kryptowert: Symbol aus dem gepflegten Kürzel (BTC → BTC-USD), sonst eindeutiger Namenstreffer der Kurs-API."""
+    def _crypto_symbols(api, instrument) -> tuple[str, ...]:
+        """Kryptowert: Symbole aus dem gepflegten Kürzel, zuerst das Euro-Paar (BTC → BTC-EUR, Nutzerauftrag 21.12.2026:
+        Bewertung in Euro ohne Umweg über den Dollarkurs), dann das USD-Paar; sonst eindeutiger Namenstreffer der API."""
         from portman_v10.application.optimization_comparison import market_symbol
         symbol = market_symbol(instrument)
-        return symbol if symbol and symbol != instrument.isin else api.crypto_symbol(instrument.name)
+        if symbol and symbol != instrument.isin:
+            return (symbol.rsplit("-", 1)[0] + "-EUR", symbol) if symbol.endswith("-USD") else (symbol,)
+        found = api.crypto_symbol(instrument.name)
+        return (found,) if found else ()
 
     def fetch_api_prices(self, as_of: date, account_ids=(), price_api=None) -> dict:
         """Nutzerentscheidung 8. Dezember 2026 („Kurse abrufen“): je gehaltenem Wertpapier den letzten Schlusskurs der
@@ -1211,8 +1215,10 @@ class ImportWorkflow(OnlineServiceMixin):
             symbol = instrument.isin
             close = api.latest_close(symbol, as_of) if symbol else None
             if close is None and instrument.asset_type == "crypto":
-                crypto = self._crypto_symbol(api, instrument)
-                close = api.latest_close(crypto, as_of) if crypto else None
+                for crypto in self._crypto_symbols(api, instrument):
+                    close = api.latest_close(crypto, as_of, include_today=True)
+                    if close is not None or getattr(api, "unreachable", False):
+                        break
             if getattr(api, "unreachable", False):
                 result["unreachable"] = True
                 return result
@@ -1262,8 +1268,10 @@ class ImportWorkflow(OnlineServiceMixin):
             symbol = instrument.isin
             closes = api.history(symbol, date_from, date_to) if symbol else ()
             if not closes and instrument.asset_type == "crypto" and not getattr(api, "unreachable", False):
-                crypto = self._crypto_symbol(api, instrument)
-                closes = api.history(crypto, date_from, date_to) if crypto else ()
+                for crypto in self._crypto_symbols(api, instrument):
+                    closes = api.history(crypto, date_from, date_to)
+                    if closes or getattr(api, "unreachable", False):
+                        break
             if getattr(api, "unreachable", False):
                 counts["unreachable"] = True
                 break
@@ -2267,6 +2275,7 @@ class ImportWorkflow(OnlineServiceMixin):
         jobs = holdings(()) + [lambda: self.get_wealth_by_institution(as_of), self.transaction_count]
         jobs += [lambda scope=scope: self.get_depot_holdings(as_of, scope, include_history=False) for scope in scopes]
         jobs += views(())
+        jobs.append(lambda: self.get_dividend_calendar(as_of))  # Seite Dividenden, alle Depots netto (21.12.2026)
         jobs += [lambda: self.get_tax_analysis(as_of.year, None), lambda: self.get_tax_analysis(as_of.year - 1, None),
                  lambda: self.forecast_advance_tax(as_of)]
         # Verlustverrechnung im Reiter Steuern: Verrechnungsläufe und Topfbewegungen aller Bezugsjahre (20.12.2026).
@@ -2309,6 +2318,18 @@ class ImportWorkflow(OnlineServiceMixin):
 
         return self._stored("gebuehren", (as_of, tuple(account_ids), currency, bool(include_sold)),
                             lambda: build_fund_costs(self.store, as_of, tuple(account_ids), currency, include_sold))
+
+    def get_dividend_calendar(self, as_of, account_ids=(), currency="EUR", net=True):
+        """Seite Dividenden (21.12.2026): Dividenden je Jahr und Monat und Schätzung für das Folgejahr."""
+        from portman_v10.infrastructure.dividend_outlook import fetch_outlook
+        from portman_v10.infrastructure.dividends import build_dividend_calendar
+
+        # Angekündigte Zahlungen (DivvyDiary über den Datenserver): ihr Stand gehört zum Schlüssel, damit ein neuer
+        # Abruf die Schätzung erneuert, ohne die Buchungsdaten zu berühren.
+        outlook_stamp, outlook = fetch_outlook()
+        return self._stored("dividenden", (as_of, tuple(account_ids), currency, bool(net), outlook_stamp),
+                            lambda: build_dividend_calendar(self.store, as_of, tuple(account_ids), currency, bool(net),
+                                                            outlook))
 
     def get_payments(self, date_from, date_to, mode="earnings", granularity="year", account_ids=(), currency="EUR",
                      net=False):

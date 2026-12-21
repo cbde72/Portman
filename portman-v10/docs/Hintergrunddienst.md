@@ -165,6 +165,10 @@ gespeichertes Ergebnis, wird wie bisher gerechnet bzw. „wird berechnet“ ange
 - Reihenfolge (21.12.2026): zuerst Depotbestände, Vermögen je Bank und Buchungszahl für „alle Depots“ sowie die
   Bestände je Depot (Dashboard, Bestand, Abgleich), dann Dashboard-Rendite und Analyse aller Depots, Steuern und
   Verlusttöpfe, zuletzt die Analyse je Einzeldepot.
+- Seite Dividenden (21.12.2026): das Dividendenraster samt Schätzung des Folgejahres für alle Depots (netto) wird nach
+  der Analyse aller Depots mit vorberechnet; Depotfilter und brutto rechnen beim ersten Aufruf. Angekündigte Zahlungen
+  holt die Seite vom Datenserver (`/api/v1/dividends/outlook`, nur mit `PORTMAN_V10_DATASERVER_URL`, Zeitgrenze 5 s,
+  je Prozess eine Stunde gemerkt); ihr Stand gehört zum Ergebnisschlüssel, ein neuer Abruf erneuert nur die Schätzung.
 - Oberfläche: Dashboard und Portfolioanalyse zeigen bei veraltetem Stand den Hinweis `#precompute-stale`
   („… können noch den Stand vom … zeigen …“). Der Renditejob der Seite hält einen alten Stand nicht als fertig fest.
 - `start_v10_web.ps1` nutzt die Ablage ebenfalls (passende Ergebnisse überstehen den Neustart), zeigt aber nie einen
