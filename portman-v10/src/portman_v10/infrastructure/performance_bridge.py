@@ -461,7 +461,7 @@ def _shared(store, stamp, key, compute):
             entry = _SHARED[store] = (stamp, {})
         entry[1][key] = value
         while len(entry[1]) > _SHARED_SIZE:  # beliebige Zeiträume der Oberfläche begrenzen; älteste zuerst
-            del entry[1][next(iter(entry[1]))]
+            del entry[1][next(old for old in entry[1] if old != ("events-all",))]  # Gesamtbündel bleibt
     return value
 
 
@@ -481,15 +481,23 @@ def _shared_holdings(store, stamp, day, depot_ids, all_depot_ids, include_costs)
 
 
 def _shared_events(store, connection, stamp, start, end, currency):
-    """(Vorgangskennungen, vorbereitetes Bündel) für ``_Builder.preloaded_*`` im Zeitraum (start, end]."""
-    def compute():
-        event_ids = [row[0] for row in connection.execute(
-            "SELECT DISTINCT event_id FROM positions WHERE effective_date>? AND effective_date<=?",
-            (start.isoformat(), end.isoformat()))]
+    """(Vorgangskennungen, vorbereitetes Bündel) für ``_Builder.preloaded_*`` im Zeitraum (start, end].
+
+    22.12.2026: Das Bündel hängt nur von den Kennungen ab (``_load_events``), nicht vom Zeitraum; es wird je Datenstand
+    einmal für alle Vorgänge geladen. ``_process_events`` liest daraus nur die Kennungen des Zeitraums (Dashboard-Brücke:
+    je Depotauswahl ein anderer Anfang)."""
+    def load_all():
+        event_ids = [row[0] for row in connection.execute("SELECT DISTINCT event_id FROM positions")]
         loader = _Builder(store, connection, start, end, set(), False, currency)
         loaded = loader._load_events(event_ids)
-        return event_ids, (loaded, loader.movement_types, loader.tax_confirmed, loader.net_reports)
-    return _shared(store, stamp, ("events", start, end), compute)
+        return loaded, loader.movement_types, loader.tax_confirmed, loader.net_reports
+
+    def compute():
+        return [row[0] for row in connection.execute(
+            "SELECT DISTINCT event_id FROM positions WHERE effective_date>? AND effective_date<=?",
+            (start.isoformat(), end.isoformat()))]
+    bundle = _shared(store, stamp, ("events-all",), load_all)
+    return _shared(store, stamp, ("events", start, end), compute), bundle
 
 
 def _chunks(values):
