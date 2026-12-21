@@ -86,9 +86,12 @@ def main() -> None:
         start = (datetime.strptime(latest, "%Y-%m-%d").date() - timedelta(days=7)).isoformat()
         try:
             fetched = fetch(symbol, start)
-            additions = [row for row in fetched if row["date"] not in known]
+            provisional = {row["date"] for row in overlay.get("quotes", []) if row.get("source") == "yahoo_previous_close"}
+            additions = [row for row in fetched if row["date"] not in known or row["date"] in provisional]
             if additions:
-                overlay["quotes"] = sorted(overlay.get("quotes", []) + additions, key=lambda row: row["date"])
+                by_date = {row["date"]: row for row in overlay.get("quotes", [])}
+                by_date.update((row["date"], row) for row in additions)
+                overlay["quotes"] = sorted(by_date.values(), key=lambda row: row["date"])
                 old_by_isin[isin] = overlay
                 count = len(additions)
                 new_total += count

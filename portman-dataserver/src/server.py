@@ -15,7 +15,7 @@ import time
 import re
 import zipfile
 from functools import lru_cache
-from datetime import datetime, time as datetime_time, timedelta
+from datetime import date, datetime, time as datetime_time, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -23,6 +23,8 @@ from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
 from holdings_scheduler import ishares_rows, xlsx_to_rows
+from yahoo_live_quotes import refresh as refresh_yahoo_live_quotes
+import market_cap_store
 from status_log import configure_logging, send_gotify, status
 
 from portfolio_config import config_section
@@ -85,6 +87,7 @@ class _RateRecord:
 _QUOTE_FIELDS = frozenset({"date", "datetime", "open", "high", "low", "close", "adjusted_close", "volume"})
 _RATE_FIELDS = frozenset({"date", "currency", "rate"})
 _FETCH_LOCK = threading.Lock()
+_YAHOO_LIVE_LOCK = threading.Lock()
 
 
 def _compact_record(record: dict[str, Any]) -> dict[str, Any]:
@@ -191,6 +194,8 @@ SIFTING_FILE = DATA_DIR / "sifting_prices.json"
 QUANDL_FILE = DATA_DIR / "quandl_prices.json"
 DIVVYDIARY_FILE = DATA_DIR / "divvydiary_calendar.ics"
 TIINGO_FILE = DATA_DIR / "tiingo_prices.json"
+FONDS_NAV_FILE = DATA_DIR / "fonds_nav_prices.json"
+YAHOO_LIVE_FILE = DATA_DIR / "yahoo_live_quotes.json"
 TWELVE_DATA_FILE = DATA_DIR / "twelve_data_prices.json"
 COINGECKO_FILE = DATA_DIR / "coingecko_prices.json"
 FMP_FILE = DATA_DIR / "fmp_prices.json"
@@ -239,7 +244,7 @@ def _normalize_depotstand(rows: Any) -> list[dict[str, Any]]:
         if key in result:
             raise ValueError(f"Zeile {number}: Wertpapier {isin or ticker} ist doppelt vorhanden.")
         result[key] = {"isin": isin or None, "ticker": ticker or None, "name": str(row["name"] or ticker or isin).strip(),
-                       "quantity": quantity, "price": price, "market_value": quantity * price,
+                       "quantity": quantity, "price": price, "market_value": quantity * price, "is_fund": values.get("is_fund") is True,
                        "currency": str(row["currency"] or "EUR").strip().upper()}
     return list(result.values())
 
@@ -310,6 +315,8 @@ class DataStore:
         self.yahoo = load_yahoo_data()
         self.yahoo.update(load_yahoo_bitcoin_data())
         self.yahoo_bitcoin_mtime = self._mtime(YAHOO_BITCOIN_FILE)
+        self.yahoo_live_mtime = None
+        self.yahoo_live_quotes = {}
         self.yahoo_daily_mtime = None
         self._merge_yahoo_daily_updates()
         self.alpha_vantage = load_alpha_data()
@@ -340,6 +347,8 @@ class DataStore:
         self.fmp_mtime = self._mtime(FMP_FILE)
         self.marketstack = load_provider_data(MARKETSTACK_FILE)
         self.marketstack_mtime = self._mtime(MARKETSTACK_FILE)
+        self.fonds_nav = load_provider_data(FONDS_NAV_FILE)
+        self.fonds_nav_mtime = self._mtime(FONDS_NAV_FILE)
         self.sec = load_provider_data(SEC_FILE)
         self.sec_mtime = self._mtime(SEC_FILE)
         self.lock = threading.RLock()
@@ -396,9 +405,12 @@ class DataStore:
             item = self.yahoo.get(update.get("isin"))
             if not item:
                 continue
-            existing = {row.get("date") for row in item.get("quotes", [])}
-            item.setdefault("quotes", []).extend(row for row in update.get("quotes", []) if row.get("date") not in existing)
-            item["quotes"].sort(key=lambda row: row.get("date", ""))
+            existing = {row.get("date"): row for row in item.get("quotes", [])}
+            for row in update.get("quotes", []):
+                previous = existing.get(row.get("date"))
+                if previous is None or (previous.get("source") == "yahoo_previous_close" and row.get("source") != "yahoo_previous_close"):
+                    existing[row.get("date")] = row
+            item["quotes"] = sorted(existing.values(), key=lambda row: row.get("date", ""))
         self.yahoo_daily_mtime = self._mtime(YAHOO_DAILY_UPDATES_FILE)
 
     def get(self) -> dict[str, dict[str, Any]]:
@@ -412,6 +424,14 @@ class DataStore:
             current_mtime = self._mtime(YAHOO_DAILY_UPDATES_FILE)
             if current_mtime != self.yahoo_daily_mtime:
                 self._merge_yahoo_daily_updates()
+            current_mtime = self._mtime(YAHOO_LIVE_FILE)
+            if current_mtime != self.yahoo_live_mtime:
+                self.yahoo_live_quotes = json.loads(YAHOO_LIVE_FILE.read_text(encoding="utf-8")).get("data", {}) if YAHOO_LIVE_FILE.is_file() else {}
+                self.yahoo_live_mtime = current_mtime
+            for isin, quote in self.yahoo_live_quotes.items():
+                item = self.yahoo.get(isin)
+                if item and quote.get("symbol") == item.get("symbol") and quote.get("timestamp", 0) >= (item.get("live_quote") or {}).get("timestamp", 0):
+                    item["live_quote"] = quote
             current_mtime = self._mtime(ALPHA_VANTAGE_FILE)
             if current_mtime != self.alpha_mtime:
                 self.alpha_vantage = load_alpha_data()
@@ -434,6 +454,7 @@ class DataStore:
                 ("finnhub", FINNHUB_FILE), ("sifting", SIFTING_FILE), ("quandl", QUANDL_FILE),
                 ("tiingo", TIINGO_FILE), ("twelve_data", TWELVE_DATA_FILE), ("fmp", FMP_FILE),
                 ("coingecko", COINGECKO_FILE), ("marketstack", MARKETSTACK_FILE), ("sec", SEC_FILE),
+                ("fonds_nav", FONDS_NAV_FILE),
             ):
                 current_mtime = self._mtime(file_path)
                 if current_mtime != getattr(self, f"{name}_mtime"):
@@ -457,6 +478,7 @@ class DataStore:
                 "fmp": self.fmp,
                 "marketstack": self.marketstack,
                 "sec": self.sec,
+                "fonds_nav": self.fonds_nav,
             }
 
 
@@ -481,6 +503,7 @@ def start_fetcher(interval_hours: float) -> None:
         ("SEC EDGAR", "sec_scheduler.py", "SEC_USER_AGENT"),
         ("Fundamentalkennzahlen", "fundamentals_scheduler.py", None),
         ("ETF-Positionslisten", "holdings_scheduler.py", None),
+        ("Marktkapitalisierungen", "market_cap_scheduler.py", None),
     )
     provider_intervals = {
         "Yahoo Finance täglich": 2.0,
@@ -490,6 +513,8 @@ def start_fetcher(interval_hours: float) -> None:
         "Twelve Data": 2.0,
         # CoinGecko Demo: 10.000 API-Aufrufe pro Monat; zwei Aufrufe je Lauf.
         "CoinGecko Bitcoin": 4.0,
+        # Nach erfolgreichem Tages-Snapshot werden weitere Prüfungen desselben Tages übersprungen.
+        "Marktkapitalisierungen": 2.0,
         # Öffentliche Seiten, je ISIN ein Abruf mit 3 s Abstand: einmal am Tag genügt (Termine ändern sich selten).
         "DivvyDiary Wertpapierseiten": 24.0,
     }
@@ -506,6 +531,10 @@ def start_fetcher(interval_hours: float) -> None:
                 now = time.monotonic()
                 previous_run = last_run.get(provider)
                 if previous_run is not None and now - previous_run < provider_interval * 3600:
+                    continue
+                if provider == "Marktkapitalisierungen" and market_cap_store.completed(
+                        DATA_DIR / market_cap_store.FILE_NAME, datetime.now(BERLIN_TZ).date().isoformat()):
+                    last_run[provider] = now
                     continue
                 if env_name and not os.environ.get(env_name):
                     waiting.append(provider)
@@ -715,6 +744,7 @@ def api_openapi_spec() -> dict[str, Any]:
             "/api/v1/status": {"get": {"summary": "Lokalen Datenbestand und Größen anzeigen", "responses": {"200": ok}}},
             "/api/v1/securities": {"get": {"summary": "Wertpapierliste abfragen", "parameters": [query("provider", "Anbieter-ID oder all"), query("q", "Suche nach ISIN, Name oder Symbol"), query("limit", "Maximal 5000 Zeilen"), query("offset", "Ergebnisoffset")], "responses": {"200": ok}}},
             "/api/v1/security/{isin}": {"get": {"summary": "Alle lokal gespeicherten Daten eines Wertpapiers abrufen", "parameters": [{"name": "isin", "in": "path", "required": True, "schema": {"type": "string"}}, query("provider", "Anbieter-ID")], "responses": {"200": ok, "404": {"description": "ISIN nicht gefunden"}}}},
+            "/api/v1/yahoo/refresh": {"post": {"summary": "Aktuelle Yahoo-Notierungen aller Wertpapiere abrufen", "responses": {"200": ok}}},
             "/api/v1/previous-close": {"get": {"summary": "Letzte Schlusskurse bis zu einem Stichtag abrufen", "parameters": [query("date", "Stichtag YYYY-MM-DD; Standard ist gestern"), query("isin", "Optionaler ISIN-Filter")], "responses": {"200": ok}}},
             "/api/v1/prices": {"get": {"summary": "Kurse mit Zeitraum und Intervall abfragen", "parameters": [query("isin", "ISIN", True), query("provider", "Anbieter-ID"), query("from", "Startdatum YYYY-MM-DD"), query("to", "Enddatum YYYY-MM-DD"), query("interval", "daily, hourly (Twelve Data), weekly oder monthly"), query("limit", "Maximal 5000 Zeilen"), query("offset", "Ergebnisoffset")], "responses": {"200": ok}}},
             "/api/v1/data": {"get": {"summary": "Datensatz eines Anbieters abfragen", "parameters": [query("provider", "Anbieter-ID, ecb, divvydiary oder all", True), query("dataset", "all, quotes, intraday_quotes, actions, dividends, splits, live, sentiment, news, news_word_weights, fx oder calendar"), query("isin", "Optionaler Wertpapierfilter"), query("currency", "Währungsfilter für EZB"), query("from", "Startdatum YYYY-MM-DD"), query("to", "Enddatum YYYY-MM-DD"), query("limit", "Maximal 5000 Zeilen"), query("offset", "Ergebnisoffset")], "responses": {"200": ok}}},
@@ -724,11 +754,12 @@ def api_openapi_spec() -> dict[str, Any]:
             "/api/v1/factsheet-summary": {"get": {"summary": "Zusammengefasste Daten aller lokalen ETF-Factsheets abrufen", "responses": {"200": ok}}},
             "/api/v1/factsheets/{isin}/ter": {"get": {"summary": "TER eines ETF anhand der ISIN abrufen", "parameters": [{"name": "isin", "in": "path", "required": True, "schema": {"type": "string"}}], "responses": {"200": ok, "404": {"description": "ISIN nicht im Factsheet-Katalog"}}}},
             "/api/v1/factsheets/{isin}/distribution": {"get": {"summary": "Ausschüttungsart eines ETF anhand der ISIN abrufen", "parameters": [{"name": "isin", "in": "path", "required": True, "schema": {"type": "string"}}], "responses": {"200": ok, "404": {"description": "ISIN nicht im Factsheet-Katalog"}}}},
-            "/api/v1/holdings": {"get": {"summary": "Verfügbare ETF-Positionslisten und historische Snapshots auflisten", "responses": {"200": ok}}},
+            "/api/v1/holdings": {"get": {"summary": "Verfügbare ETF-Positionslisten und historische Snapshots auflisten", "parameters": [query("as_of", "Letzte Positionsliste bis zum Stichtag YYYY-MM-DD")], "responses": {"200": ok}}},
             "/api/v1/depotstand": {"get": {"summary": "Importierten Depotstand abrufen", "responses": {"200": ok}}, "post": {"summary": "Depotstand vollständig ersetzen", "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object", "required": ["rows"], "properties": {"rows": {"type": "array", "items": {"type": "object"}}}}}}}, "responses": {"200": ok, "400": {"description": "Ungültige Depotpositionen"}}}},
-            "/api/v1/holdings/combined": {"get": {"summary": "ETF-Positionen und direkte Depotbestände nach Gesamtgewicht zusammenfassen", "parameters": [query("allocation", "ETF-Anteil: ISIN:Prozent; mehrfach angeben"), query("portfolio", "1: ETF-Anteile sind Prozent des Gesamtdepots und direkte Depotpositionen werden ergänzt"), query("q", "Positionssuche"), query("limit", "Zeilen pro Seite, maximal 500"), query("offset", "Ergebnisoffset")], "responses": {"200": ok}}},
+            "/api/v1/holdings/combined": {"get": {"summary": "ETF-Positionen und direkte Depotbestände nach Gesamtgewicht zusammenfassen", "parameters": [query("allocation", "ETF-Anteil: ISIN:Prozent; mehrfach angeben"), query("portfolio", "1: ETF-Anteile sind Prozent des Gesamtdepots und direkte Depotpositionen werden ergänzt"), query("as_of", "Letzte Positionsliste bis zum Stichtag YYYY-MM-DD"), query("q", "Positionssuche"), query("limit", "Zeilen pro Seite, maximal 500"), query("offset", "Ergebnisoffset")], "responses": {"200": ok}}},
             "/api/v1/holdings/{isin}/positions": {"get": {"summary": "Bestandteile eines ETF als tabellarische JSON-Zeilen abrufen", "parameters": [{"name": "isin", "in": "path", "required": True, "schema": {"type": "string"}}, query("as_of", "Optionaler Stichtag YYYY-MM-DD"), query("q", "Optionale Suche in den Positionsfeldern"), query("limit", "Zeilen pro Seite, maximal 500"), query("offset", "Ergebnisoffset")], "responses": {"200": ok, "404": {"description": "Keine Positionsliste gefunden"}}}},
             "/api/v1/holdings/{isin}.{format}": {"get": {"summary": "ETF-Positionsliste als CSV oder Excel herunterladen", "parameters": [{"name": "isin", "in": "path", "required": True, "schema": {"type": "string"}}, {"name": "format", "in": "path", "required": True, "schema": {"type": "string", "enum": ["csv", "xlsx", "json"]}}], "responses": {"200": {"description": "Positionsdatei"}, "404": {"description": "Positionsdatei nicht gefunden"}}}},
+            "/api/v1/market-capitalizations": {"get": {"summary": "Letzte Marktkapitalisierung je ISIN bis Stichtag (EUR)", "parameters": [query("as_of", "Stichtag YYYY-MM-DD"), query("isin", "Optionaler ISIN-Filter")], "responses": {"200": ok, "400": {"description": "Unzulässiges Datum"}}}},
             "/api/v1/fundamentals": {"get": {"summary": "Lokal gespeicherte Fundamentalkennzahlen abrufen", "parameters": [query("isin", "Optionaler ISIN-Filter")], "responses": {"200": ok}}},
             "/api/v1/indices": {"get": {"summary": "ETF-Benchmarks und Yahoo-Indexhistorien auflisten", "responses": {"200": ok}}},
             "/api/v1/indices/{id}": {"get": {"summary": "Yahoo-Indexhistorie abrufen", "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}, query("from", "Startdatum YYYY-MM-DD"), query("to", "Enddatum YYYY-MM-DD"), query("limit", "Maximal 5000 Zeilen"), query("offset", "Ergebnisoffset")], "responses": {"200": ok, "404": {"description": "Index nicht gefunden"}}}},
@@ -776,6 +807,22 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                 self._json(code, answer)
                 return
 
+            if urlparse(self.path).path == "/api/v1/yahoo/refresh":
+                if not _YAHOO_LIVE_LOCK.acquire(blocking=False):
+                    self._json(409, {"error": "Ein manueller Yahoo-Abruf läuft bereits."})
+                    return
+                try:
+                    instruments = {isin: {"symbol": item.get("symbol"), "currency": item.get("currency")}
+                                   for isin, item in store.get()["yahoo"].items()}
+                    result = refresh_yahoo_live_quotes(instruments, YAHOO_LIVE_FILE)
+                    store.get()
+                    self._json(200, result)
+                except (OSError, ValueError, KeyError) as error:
+                    LOG.warning("Manueller Yahoo-Abruf fehlgeschlagen: %s", error)
+                    self._json(502, {"error": "Yahoo-Abruf konnte nicht abgeschlossen werden."})
+                finally:
+                    _YAHOO_LIVE_LOCK.release()
+                return
             if urlparse(self.path).path != "/api/v1/depotstand":
                 self._json(404, {"error": "Unbekannter Import-Endpunkt."})
                 return
@@ -929,6 +976,19 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                 self._json(200, payload)
                 return
 
+            if parsed.path == "/api/v1/market-capitalizations":
+                params = parse_qs(parsed.query)
+                as_of = params.get("as_of", [datetime.now(BERLIN_TZ).date().isoformat()])[0]
+                isin = params.get("isin", [None])[0]
+                try:
+                    path = DATA_DIR / market_cap_store.FILE_NAME
+                    rows = market_cap_store.latest(path, as_of, isin.upper() if isin else None)
+                    self._json(200, {"as_of": as_of, "count": len(rows), "data": rows,
+                                     "last_run": market_cap_store.run_status(path)})
+                except ValueError:
+                    self._json(400, {"error": "as_of muss als Datum YYYY-MM-DD angegeben werden."})
+                return
+
             if parsed.path == "/api/v1/fundamentals":
                 fundamentals_path = DATA_DIR / "fundamentals.json"
                 try:
@@ -967,6 +1027,13 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                 return
 
             if parsed.path == "/api/v1/holdings":
+                requested_date = parse_qs(parsed.query).get("as_of", [None])[0]
+                try:
+                    if requested_date:
+                        requested_date = date.fromisoformat(requested_date).isoformat()
+                except ValueError:
+                    self._json(400, {"error": "Ungültiger Stichtag."})
+                    return
                 index_path = DATA_DIR / "etf_holdings.json"
                 try:
                     payload = json.loads(index_path.read_text(encoding="utf-8"))
@@ -980,9 +1047,9 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                 rows = []
                 for isin, item in payload.get("data", {}).items():
                     snapshots = sorted(item.get("snapshots", []), key=lambda row: str(row.get("as_of") or ""), reverse=True)
-                    latest = snapshots[0] if snapshots else {}
+                    latest = next((row for row in snapshots if not requested_date or row.get("as_of", "") <= requested_date), {})
                     rows.append({**item, "isin": isin, "name": item.get("name") or security_names.get(isin), "latest": latest or None, "snapshots": snapshots,
-                                 "download_url": f"/api/v1/holdings/{isin}.{latest.get('format')}" if latest else None})
+                                 "download_url": f"/api/v1/holdings/{isin}.{latest.get('format')}?as_of={latest['as_of']}" if latest else None})
                 rows.sort(key=lambda row: str(row.get("isin") or ""))
                 self._json(200, {"as_of": payload.get("as_of"), "data": rows, "count": len(rows), "available": sum(bool(row.get("latest")) for row in rows)})
                 return
@@ -990,6 +1057,13 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
             if parsed.path == "/api/v1/holdings/combined":
                 params = parse_qs(parsed.query)
                 portfolio_mode = params.get("portfolio", ["0"])[0].strip().lower() in {"1", "true", "yes"}
+                requested_date = params.get("as_of", [None])[0]
+                try:
+                    if requested_date:
+                        requested_date = date.fromisoformat(requested_date).isoformat()
+                except ValueError:
+                    self._json(400, {"error": "Ungültiger Stichtag."})
+                    return
                 try:
                     limit = min(500, max(1, int(params.get("limit", ["100"])[0])))
                     offset = max(0, int(params.get("offset", ["0"])[0]))
@@ -1005,7 +1079,7 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                 funds = []
                 for fund_isin, item in index.get("data", {}).items():
                     snapshots = sorted(item.get("snapshots", []), key=lambda row: str(row.get("as_of") or ""), reverse=True)
-                    snapshot = snapshots[0] if snapshots else None
+                    snapshot = next((row for row in snapshots if not requested_date or row.get("as_of", "") <= requested_date), None)
                     if not snapshot:
                         continue
                     try:
@@ -1044,8 +1118,8 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                         allocations = {fund["isin"]: allocation_values.get(fund["isin"], 0.0) * 100.0 / allocation_total for fund in funds}
                         allocation_basis = "user_defined"
                 else:
-                    allocations = {fund["isin"]: 100.0 / len(funds) for fund in funds} if funds else {}
-                    allocation_basis = "equal_weight"
+                    allocations = {fund["isin"]: 0.0 if portfolio_mode else 100.0 / len(funds) for fund in funds}
+                    allocation_basis = "depot_portfolio" if portfolio_mode else "equal_weight"
 
                 grouped: dict[str, dict[str, Any]] = {}
                 weighted_rows = unknown_weight_rows = 0
@@ -1078,6 +1152,7 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                         entry["fund_count"] += 1
 
                 direct_count = 0
+                unresolved_funds = []
                 if portfolio_mode:
                     try:
                         depot = json.loads(DEPOTSTAND_FILE.read_text(encoding="utf-8"))
@@ -1086,6 +1161,7 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                     depot_rows = depot.get("rows", []) if isinstance(depot, dict) else []
                     portfolio_value = sum(float(row.get("market_value") or 0) for row in depot_rows if isinstance(row, dict))
                     fund_isins = {fund["isin"].upper() for fund in funds}
+                    known_fund_isins = set(index.get("data", {}))
                     if portfolio_value > 0:
                         for held in depot_rows:
                             if not isinstance(held, dict):
@@ -1096,6 +1172,10 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                             if not isin and not ticker:
                                 continue
                             if isin in fund_isins:
+                                continue
+                            if isin in known_fund_isins or held.get("is_fund") is True:
+                                unresolved_funds.append({"isin": isin, "name": name,
+                                    "weight_pct": round(float(held.get("market_value") or 0) * 100.0 / portfolio_value, 8)})
                                 continue
                             key = f"isin:{isin}" if isin else f"ticker:{ticker.casefold()}"
                             contribution = float(held.get("market_value") or 0) * 100.0 / portfolio_value
@@ -1130,7 +1210,7 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                             fund["holding_weight_pct"] = round(fund["holding_weight_pct"], 8)
                             fund["allocation_pct"] = round(fund["allocation_pct"], 8)
                 allocation_rows = [{"isin": fund["isin"], "name": fund["name"], "allocation_pct": round(allocations[fund["isin"]], 6), "as_of": fund["as_of"], "provider": fund["provider"]} for fund in funds]
-                self._json(200, {"allocation_basis": allocation_basis, "allocation_total_pct": round(sum(allocations.values()), 6), "fund_count": len(funds), "direct_position_count": direct_count, "fund_allocations": allocation_rows, "positions_with_weight": weighted_rows, "positions_without_weight": unknown_weight_rows, "data_as_of": max((fund["as_of"] for fund in funds if fund.get("as_of")), default=None), "rows": page, "count": len(page), "total": total, "offset": offset, "limit": limit})
+                self._json(200, {"allocation_basis": allocation_basis, "allocation_total_pct": round(sum(allocations.values()), 6), "fund_count": len(funds), "direct_position_count": direct_count, "unresolved_funds": unresolved_funds, "fund_allocations": allocation_rows, "positions_with_weight": weighted_rows, "positions_without_weight": unknown_weight_rows, "data_as_of": max((fund["as_of"] for fund in funds if fund.get("as_of") and (not portfolio_mode or allocations[fund["isin"]] > 0)), default=None), "rows": page, "count": len(page), "total": total, "offset": offset, "limit": limit})
                 return
 
             holdings_positions_match = re.fullmatch(r"/api/v1/holdings/([A-Z0-9]{12})/positions", parsed.path)
@@ -1208,10 +1288,13 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                 try:
                     payload = json.loads(index_path.read_text(encoding="utf-8"))
                     item = payload.get("data", {}).get(isin, {})
-                    snapshot = next((row for row in item.get("snapshots", []) if row.get("format") == extension), None)
+                    requested_date = parse_qs(parsed.query).get("as_of", [None])[0]
+                    snapshots = sorted(item.get("snapshots", []), key=lambda row: row["as_of"], reverse=True)
+                    snapshots = [row for row in snapshots if not requested_date or row["as_of"] <= requested_date]
+                    snapshot = next((row for row in snapshots if row.get("format") == extension), None)
                     filename = (snapshot or {}).get("filename")
                     if extension == "json" and not filename:
-                        snapshot = next((row for row in item.get("snapshots", []) if row.get("json_filename")), None)
+                        snapshot = next((row for row in snapshots if row.get("json_filename")), None)
                         filename = (snapshot or {}).get("json_filename")
                     if not filename or Path(filename).name != filename:
                         raise FileNotFoundError
@@ -1319,6 +1402,7 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                     {"id": "coingecko", "name": "CoinGecko", "datasets": ["quotes", "live"]},
                     {"id": "fmp", "name": "Financial Modeling Prep", "datasets": ["quotes", "actions"]},
                     {"id": "marketstack", "name": "Marketstack", "datasets": ["quotes", "actions"]},
+                    {"id": "fonds_nav", "name": "Fonds-Rücknahmepreise", "datasets": ["quotes"]},
                     {"id": "sec", "name": "SEC EDGAR", "datasets": ["fundamentals"]},
                     {"id": "ecb", "name": "EZB", "datasets": ["fx"]},
                     {"id": "divvydiary", "name": "DivvyDiary", "datasets": ["calendar"]},
@@ -1332,7 +1416,7 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                     "leeway": LEEWAY_FILE, "sifting": SIFTING_FILE, "finnhub": FINNHUB_FILE,
                     "quandl": QUANDL_FILE, "ecb": ECB_FILE, "divvydiary": DIVVYDIARY_FILE,
                     "tiingo": TIINGO_FILE, "twelve_data": TWELVE_DATA_FILE, "coingecko": COINGECKO_FILE, "fmp": FMP_FILE,
-                    "marketstack": MARKETSTACK_FILE, "sec": SEC_FILE,
+                    "marketstack": MARKETSTACK_FILE, "sec": SEC_FILE, "fonds_nav": FONDS_NAV_FILE,
                 }
                 self._json(200, {
                     "status": "ok",
@@ -1342,7 +1426,7 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                             "quotes": sum(len(item.get("quotes", [])) for item in providers.get(name, {}).values()),
                             "intraday_quotes": sum(len(item.get("intraday_quotes", [])) for item in providers.get(name, {}).values()),
                             "file_bytes": path.stat().st_size if path.is_file() else 0,
-                            "updated_at": datetime.fromtimestamp(path.stat().st_mtime).astimezone().isoformat() if path.is_file() else None,
+                            "updated_at": datetime.fromtimestamp(max(path.stat().st_mtime, YAHOO_DAILY_UPDATES_FILE.stat().st_mtime) if name == "yahoo" and YAHOO_DAILY_UPDATES_FILE.is_file() else path.stat().st_mtime).astimezone().isoformat() if path.is_file() else None,
                         }
                         for name, path in files.items()
                     },
@@ -1719,7 +1803,7 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                         "asset_type": item.get("asset_type", "equity"),
                         "symbol": item.get("symbol"),
                         "currency": item.get("currency"),
-                        "live_quote": item.get("live_quote"),
+                        "live_quote": base.get("live_quote") if requested_provider == "yahoo" and base else item.get("live_quote"),
                         "provider": item.get("provider"),
                         "requested_provider": requested_provider,
                         "automatic_fallback": provider != requested_provider,

@@ -1351,6 +1351,7 @@ def create_app(
     logo_cache: LogoCache | None = None,
     background: BackgroundService | None = None,
     checklist_file: Path | None = None,
+    xray_prefetch: bool = False,
 ) -> Flask:
     # Windows-Registry kann .js als text/plain melden; mit nosniff würde der Browser htmx dann nicht ausführen.
     mimetypes.add_type("text/javascript", ".js")
@@ -5757,12 +5758,138 @@ def create_app(
                 summary = {"assets": sections[0]["group_count"], "classes": sections[1]["group_count"],
                            "depots": sections[2]["group_count"], "currencies": sections[3]["group_count"]}
         # „Weitere Gewichtungen“ unter dem Wertpapierdiagramm (Nutzerwunsch 8. Dezember 2026): eine Dimension je Reiter.
-        # Sektor, Branche, Region, Land und Unternehmensgröße brauchen Fundamentaldaten (nicht beauftragt): gesperrt.
+        # Sektor und X-Ray verwenden die aufgelösten Depotpositionen des Datenservers.
         dim = request.args.get("dim", "klasse")
         further = {section["key"]: section for section in sections[1:]}
+        if xray_prefetch and sections and tab == "gewichtung" and dim not in {"xray", "sektor", "branche", "region", "land", "groesse"}:
+            # Die Datenserverliste braucht beim ersten Abruf über 10 s: beim Öffnen vorladen, damit der Reiterwechsel
+            # den Zwischenspeicher trifft (Leistung „Weitere Gewichtungen“, 20.12.2026). Nur im echten Start (main), damit
+            # Tests den globalen Depotstand des Datenservers nicht überschreiben.
+            try:
+                from portman_v10.infrastructure.xray import warm_combined_positions
+                warm_holdings = workflow.get_depot_holdings(as_of, (requested_depot,) if requested_depot else (),
+                                                            include_history=False, include_closed=False,
+                                                            include_combined=True, include_costs=False, include_evidence=False)
+                warm_combined_positions(weighting, warm_holdings, masters, holdings_as_of=as_of)
+            except Exception:  # noqa: BLE001 - Vorladen ist optional
+                pass
+        if sections and dim in {"xray", "sektor", "branche", "region", "land", "groesse"}:
+            from portman_v10.infrastructure.xray import combined_positions
+            try:
+                holdings = workflow.get_depot_holdings(as_of, (requested_depot,) if requested_depot else (),
+                                                       include_history=False, include_closed=False,
+                                                       include_combined=True, include_costs=False, include_evidence=False)
+                result = combined_positions(weighting, holdings, masters, all_positions=dim != "xray",
+                                            industry_groups=dim == "branche", geography=dim in {"region", "land"}, market_caps=dim == "groesse", market_cap_as_of=as_of if dim == "groesse" else None, holdings_as_of=as_of)
+                if dim == "xray":
+                    entries, ratios = [], []
+                    for index, row in enumerate(result["rows"]):
+                        ratio = RationalAmount.from_decimal(format(Decimal(str(row["total_weight_pct"])), "f")) / RationalAmount(100)
+                        if ratio.numerator <= 0:
+                            continue
+                        ratios.append(ratio)
+
+                        def contribution_view(name, value, as_of=None):
+                            contribution = (RationalAmount.from_decimal(format(Decimal(str(value)), "f")) / RationalAmount(100)
+                                            if value is not None else None)
+                            return {"name": name, "as_of": as_of,
+                                    "depot_percent": percent_text(contribution) if contribution is not None else None,
+                                    "position_percent": percent_text(contribution / ratio) if contribution is not None else None}
+
+                        funds = [contribution_view(fund["name"], fund.get("contribution_pct"), fund.get("as_of"))
+                                 for fund in row.get("funds", ()) if fund.get("allocation_pct", 0) > 0]
+                        direct_holding = row.get("direct_holding")
+                        direct = contribution_view("Direkt gehalten", direct_holding.get("contribution_pct") if direct_holding else 0)
+                        entries.append({"label": row["name"], "slot": index + 1,
+                                        "percent": percent_text(ratio), "bar": (ratio * RationalAmount(100)).display(2),
+                                        "amount": neu_view.money(_cent_rational_view(weighting.dimensions[0].total * ratio, "EUR")),
+                                        "calculated": 0, "count": len(funds), "isin": row.get("isin"), "url": None,
+                                        "funds": funds, "direct": direct})
+                    shown = ratios
+                    remainder = RationalAmount(1) - sum(shown, RationalAmount(0))
+                    chart_ratios = shown + [remainder]
+                    segments = []
+                    for index, geometry in enumerate(neu_view.donut_segments(chart_ratios)):
+                        if geometry is None:
+                            continue
+                        other = index >= len(shown)
+                        segments.append({**geometry, "slot": None if other else index + 1,
+                                         "label": "Sonstige / nicht aufgelöst" if other else entries[index]["label"],
+                                         "percent": percent_text(chart_ratios[index])})
+                    further["xray"] = {"key": "xray", "title": "X-Ray – 25 größte Positionen",
+                                       "entries": entries, "segments": segments, "total": sections[0]["total"],
+                                       "calculated": 0, "as_of": result.get("data_as_of")}
+                else:
+                    from portman_v10.application.sector_analysis import sector_groups, UNCLASSIFIED
+                    if dim in {"region", "land"}:
+                        from portman_v10.application.region_analysis import region_groups, country_groups
+                        groups = (region_groups if dim == "region" else country_groups)(result["rows"])
+                    elif dim == "groesse":
+                        from portman_v10.application.company_size_analysis import size_groups
+                        groups = size_groups(result["rows"], as_of)
+                    else:
+                        groups = sector_groups(result["rows"], dimension="industry" if dim == "branche" else "sector")
+
+                    def member_views(positions):
+                        members = [{"name": position.name, "isin": position.isin,
+                                    "percent": neu_view.de_number((position.ratio * RationalAmount(100)).display(4), min_decimals=4),
+                                    "classification_source": position.classification_source}
+                                   for position in positions]
+                        if dim == "groesse":
+                            for member, position in zip(members, positions):
+                                value = position.market_cap_eur
+                                member["market_cap"] = None
+                                if value is not None:
+                                    divisor, unit = ((Decimal(10)**9, "Mrd.") if value >= Decimal(10)**9
+                                                     else (Decimal(10)**6, "Mio."))
+                                    member["market_cap"] = neu_view.de_number(format(value/divisor, ".2f"), min_decimals=2) + " " + unit + " EUR"
+                                    member["market_cap_as_of"] = position.market_cap_as_of
+                        return members
+
+                    entries = []
+                    color_slot = 0
+                    for group in groups:
+                        if group.name != UNCLASSIFIED:
+                            color_slot += 1
+                        slot = None if group.name == UNCLASSIFIED else min(color_slot, 26) if dim == "land" else color_slot
+                        entry = {"label": group.name, "slot": slot,
+                                 "percent": percent_text(group.ratio),
+                                 "bar": (max(group.ratio, RationalAmount(0)) * RationalAmount(100)).display(2),
+                                 "amount": neu_view.money(_cent_rational_view(weighting.dimensions[0].total * group.ratio, "EUR")),
+                                 "calculated": 0, "isin": None, "url": None}
+                        if dim == "region":
+                            entry["countries"] = [{"name": country.name, "percent": percent_text(country.ratio),
+                                                   "members": member_views(country.positions)}
+                                                  for country in group.countries]
+                            entry["count"] = len(group.countries)
+                            entry["position_count"] = sum(len(country.positions) for country in group.countries)
+                        else:
+                            entry["members"] = member_views(group.positions)
+                            entry["count"] = len(group.positions)
+                        entries.append(entry)
+                    chart = [(group.ratio, entry) for group, entry in zip(groups, entries)]
+                    if dim == "land":
+                        remainder = sum((ratio for ratio, entry in chart if entry["slot"] == 26), RationalAmount(0))
+                        chart = [(ratio, entry) for ratio, entry in chart if entry["slot"] != 26]
+                        if remainder.numerator:
+                            chart.append((remainder, {"slot": 26, "label": "Sonstige Länder", "percent": percent_text(remainder)}))
+                    segments = [{**geometry, "slot": entry["slot"], "label": entry["label"], "percent": entry["percent"]}
+                                for geometry, (_, entry) in zip(neu_view.donut_segments([ratio for ratio, _ in chart]), chart)
+                                if geometry is not None]
+                    further[dim] = {"key": dim, "title": {"branche": "Nach Branche", "sektor": "Nach Sektor", "region": "Nach Region", "land": "Nach Land", "groesse": "Nach Unternehmensgröße"}[dim], "entries": entries,
+                                         "segments": segments, "total": sections[0]["total"], "calculated": 0,
+                                         "as_of": result.get("data_as_of")}
+                further[dim]["unresolved_funds"] = [
+                    {"name": fund["name"], "percent": neu_view.de_number(format(Decimal(str(fund["weight_pct"])), ".2f"), min_decimals=2)}
+                    for fund in result.get("unresolved_funds", ()) if fund["weight_pct"] > 0
+                ]
+            except (OSError, ValueError, KeyError, TypeError, ApplicationError) as failure:
+                title = {"xray": "X-Ray", "sektor": "Sektor", "branche": "Branche", "region": "Region", "land": "Land", "groesse": "Unternehmensgröße"}[dim]
+                error = error or f"{title} konnte nicht geladen werden: {failure}"
+                further[dim] = {"key": dim, "title": title, "entries": (), "segments": ()}
         dim = dim if dim in further else "klasse"
-        dims = (("klasse", "Anlageklasse"), ("depot", "Depot"), ("waehrung", "Kurswährung"), ("sektor", None),
-                ("branche", None), ("region", None), ("land", None), ("groesse", None))
+        dims = (("klasse", "Anlageklasse"), ("depot", "Depot"), ("waehrung", "Kurswährung"), ("sektor", "Sektor"),
+                ("branche", "Branche"), ("region", "Region"), ("land", "Land"), ("groesse", "Unternehmensgröße"), ("xray", "X-Ray"))
         dim_labels = {"sektor": "Sektor", "branche": "Branche", "region": "Region", "land": "Land", "groesse": "Unternehmensgröße"}
         link = ANALYSIS_LINKS.get(tab)
         return render_template(
@@ -8244,7 +8371,8 @@ def main() -> None:
     from portman_v10.infrastructure.result_store import FILE_NAME as RESULT_FILE, ResultStore
     workflow = ImportWorkflow(SQLiteStore(data_dir / "v10.sqlite"), data_dir, figi_lookup=figi_lookup,
                               result_store=ResultStore(data_dir / RESULT_FILE))
-    app = create_app(workflow, branch=branch, commit=commit, profile=f"isoliertes Web-Testprofil · {data_dir / 'v10.sqlite'}")
+    app = create_app(workflow, branch=branch, commit=commit, profile=f"isoliertes Web-Testprofil · {data_dir / 'v10.sqlite'}",
+                     xray_prefetch=True)
     try:
         app.run(host="127.0.0.1", port=int(os.environ.get("PORTMAN_V10_WEB_PORT", "8765")), debug=False, use_reloader=False, threaded=True)
     finally:

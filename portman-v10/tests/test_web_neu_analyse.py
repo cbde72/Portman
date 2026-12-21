@@ -45,6 +45,21 @@ class PortfolioWeightsTests(unittest.TestCase):
         self.assertEqual([entry.key for entry in by_depot.entries], ["d1", "d2"])
 
 
+class RegionCountryTests(unittest.TestCase):
+    def test_explicit_risk_country_has_priority_and_isin_prefix_is_not_used(self):
+        from io import BytesIO
+        from portman_v10.infrastructure.xray import _enrich_countries
+
+        rows = [{"name": "A", "isin": "US0000000001", "total_weight_pct": 5, "country": "United States"},
+                {"name": "B", "isin": "DE0000000002", "total_weight_pct": 10, "country": None},
+                {"name": "C", "isin": "US0000000003", "total_weight_pct": 1, "country": None}]
+        funds = [{"isin": "IE0000000001", "latest": {"format": "csv", "as_of": "2026-03-30"}}]
+        csv_content = b"isin,countryOfRisk\nUS0000000001,United Kingdom\nDE0000000002,Germany\n"
+        with patch("portman_v10.infrastructure.xray.urlopen", return_value=BytesIO(csv_content)):
+            _enrich_countries(rows, funds, "http://example.test/api/v1", lambda path: {"data": []})
+        self.assertEqual([row["country_code"] for row in rows], ["GB", "DE", None])
+
+
 class NeuAnalysePageTests(unittest.TestCase):
     def setUp(self):
         temporary = TemporaryDirectory()
@@ -86,12 +101,181 @@ class NeuAnalysePageTests(unittest.TestCase):
         self.assertLess(asset.index("Fonds 10"), asset.index("Fonds 9<"))
         # Diagramme untereinander (Nutzerwunsch 8. Dezember 2026): Wertpapier oben, darunter eine weitere Gewichtung.
         self.assertLess(html.index('id="an-sec-asset"'), html.index('id="an-further"'))
-        self.assertIn('title="Braucht Fundamentaldaten der Wertpapiere (nicht angebunden)">Sektor</span>', html)
+        self.assertIn("dim=sektor", html)
         self.assertIn('>18,18&nbsp;%</text>'.replace("&nbsp;", " "), asset)  # Beschriftung ab 3 %
         self.assertNotIn('>1,82 %</text>', asset)
         klasse = html[html.index('id="an-sec-klasse"'):]
         self.assertIn("ETF", klasse)
         self.assertIn("Aktien", klasse)
+
+    def test_xray_shows_25_combined_positions_and_portfolio_weights(self):
+        rows = [{"name": f"Basiswert {number}", "isin": None, "total_weight_pct": 5 - number / 10,
+                 "fund_count": 2} for number in range(25)]
+        rows[0].update({"funds": [
+            {"name": "AriDeka CF", "allocation_pct": 15, "contribution_pct": 3, "as_of": "2026-03-30"},
+            {"name": "ETF mit unbekanntem Gewicht", "allocation_pct": 2, "contribution_pct": None},
+            {"name": "Nicht gehaltener ETF", "allocation_pct": 0, "contribution_pct": 0}],
+            "direct_holding": {"contribution_pct": 2}})
+        rows[1]["funds"] = [{"name": "Beispiel-ETF", "allocation_pct": 10, "contribution_pct": 4.9}]
+        with patch("portman_v10.infrastructure.xray.combined_positions",
+                   return_value={"rows": rows, "data_as_of": "2026-03-30",
+                                 "unresolved_funds": [{"name": "Historischer Fonds", "weight_pct": 5}]}) as combined:
+            html = self._get("/neu/analyse?date=2026-03-31&dim=xray")
+        combined.assert_called_once()
+        self.assertEqual(combined.call_args.kwargs["holdings_as_of"], DAY)
+        self.assertIn("Historischer Fonds (5,00 %)", html)
+        xray = html[html.index('id="an-sec-xray"'):]
+        self.assertIn('aria-current="page">X-Ray</a>', html)
+        self.assertEqual(xray.count('class="weight-row"'), 25)
+        self.assertIn("Basiswert 0: 5,00 %", xray)
+        self.assertIn("Sonstige / nicht aufgelöst: 5,00 %", xray)
+        self.assertEqual(xray.count('<path d="'), 26)
+        self.assertIn('class="slot-25"', xray)
+        self.assertIn("Basiswert 24", xray)
+        self.assertIn("AriDeka CF", xray)
+        self.assertIn("Stand 2026-03-30", xray)
+        self.assertIn("Direkt 2,00", xray)
+        self.assertIn("40,00", xray)
+        self.assertIn("60,00", xray)
+        self.assertIn("ETF mit unbekanntem Gewicht", xray)
+        self.assertNotIn("Nicht gehaltener ETF", xray)
+        self.assertIn("unbekannt", xray)
+        self.assertIn("Direkt 0,00", xray)
+
+    def test_sector_uses_all_positions_and_lists_companies(self):
+        rows = [{"name": f"IT-Unternehmen {index}", "isin": f"DE00000000{index:02d}",
+                 "total_weight_pct": 1, "sector": "IT" if index % 2 else "Information Technology"}
+                for index in range(30)]
+        rows.extend([{"name": "Gesundheitsfirma", "isin": "DE0000000030",
+                      "total_weight_pct": 20, "sector": "Health Care"},
+                     {"name": "Firma ohne Zuordnung", "isin": "DE0000000031",
+                      "total_weight_pct": 5, "sector": None}])
+        with patch("portman_v10.infrastructure.xray.combined_positions",
+                   return_value={"rows": rows, "data_as_of": "2026-03-30"}) as combined:
+            html = self._get("/neu/analyse?date=2026-03-31&dim=sektor")
+        self.assertTrue(combined.call_args.kwargs["all_positions"])
+        self.assertIn('aria-current="page">Sektor</a>', html)
+        sector = html[html.index('id="an-sec-sektor"'):]
+        self.assertIn("Informationstechnologie: 30,00 %", sector)
+        self.assertIn("Gesundheitswesen: 20,00 %", sector)
+        self.assertIn("Nicht zugeordnet: 50,00 %", sector)
+        self.assertIn("IT-Unternehmen 29", sector)
+        self.assertIn("Firma ohne Zuordnung", sector)
+        self.assertIn("Nicht aufgelöster Depotanteil", sector)
+        self.assertIn('30 Positionen anzeigen', sector)
+
+    def test_industry_uses_full_portfolio_and_shows_company_weights(self):
+        rows = [{"name": f"Softwareunternehmen {number}", "isin": f"DE00000000{number:02d}",
+                 "total_weight_pct": 1, "industry_classification": {"industry_group_code": "4510",
+                 "classification_system": "GICS"}} for number in range(35)]
+        rows.extend([{"name": "Chipunternehmen", "isin": "DE0000000035", "total_weight_pct": 15,
+                      "industry_classification": {"industry_group_code": "4530", "classification_system": "GICS"}},
+                     {"name": "Unbekanntes Unternehmen", "isin": "DE0000000036", "total_weight_pct": 10}])
+        with patch("portman_v10.infrastructure.xray.combined_positions",
+                   return_value={"rows": rows, "data_as_of": "2026-03-30"}) as combined:
+            html = self._get("/neu/analyse?date=2026-03-31&dim=branche")
+        self.assertTrue(combined.call_args.kwargs["all_positions"])
+        self.assertTrue(combined.call_args.kwargs["industry_groups"])
+        self.assertIn('aria-current="page">Branche</a>', html)
+        industry = html[html.index('id="an-sec-branche"'):]
+        self.assertIn("Software und Dienstleistungen: 35,00 %", industry)
+        self.assertIn("Halbleiter und Halbleiterausrüstung: 15,00 %", industry)
+        self.assertIn("Nicht zugeordnet: 50,00 %", industry)
+        self.assertIn("Softwareunternehmen 34", industry)
+        self.assertIn("Unbekanntes Unternehmen", industry)
+        self.assertIn("Nicht aufgelöster Depotanteil", industry)
+        self.assertIn("35 Positionen anzeigen", industry)
+        self.assertIn("1,0000", industry)
+        self.assertIn("GICS", industry)
+
+    def test_region_uses_nested_countries_and_company_weights(self):
+        rows = [{"name": f"US-Unternehmen {number}", "isin": f"US00000000{number:02d}",
+                 "total_weight_pct": 1, "country": "United States"} for number in range(32)]
+        rows.extend([
+            {"name": "Deutsches Unternehmen", "isin": "DE0000000032", "total_weight_pct": 20, "country": "Deutschland"},
+            {"name": "Japanisches Unternehmen", "isin": "JP0000000033", "total_weight_pct": 5, "country": "JP"},
+            {"name": "Mexikanisches Unternehmen", "isin": "MX0000000034", "total_weight_pct": 3, "country": "Mexico"},
+            {"name": "Taiwanisches Unternehmen", "isin": "TW0000000035", "total_weight_pct": 4, "country": "Taiwan"},
+            {"name": "Britisches Unternehmen", "isin": "IE0000000036", "total_weight_pct": 10, "country_code": "GB"},
+            {"name": "Arabisches Unternehmen", "isin": "AE0000000037", "total_weight_pct": 2, "country": "Ver. Arabische Emirate"},
+            {"name": "Unternehmen ohne Herkunftsland", "isin": "US0000000038", "total_weight_pct": 4}])
+        with patch("portman_v10.infrastructure.xray.combined_positions",
+                   return_value={"rows": rows, "data_as_of": "2026-03-30"}) as combined:
+            html = self._get("/neu/analyse?date=2026-03-31&dim=region")
+        self.assertTrue(combined.call_args.kwargs["all_positions"])
+        self.assertTrue(combined.call_args.kwargs["geography"])
+        self.assertIn('aria-current="page">Region</a>', html)
+        region = html[html.index('id="an-sec-region"'):]
+        self.assertIn("Nordamerika: 32,00 %", region)
+        self.assertIn("Europa: 30,00 %", region)
+        self.assertIn("Japan: 5,00 %", region)
+        self.assertIn("Asien-Pazifik ohne Japan: 4,00 %", region)
+        self.assertIn("Lateinamerika: 3,00 %", region)
+        self.assertIn("Naher Osten und Afrika: 2,00 %", region)
+        self.assertIn("Nicht zugeordnet: 24,00 %", region)
+        self.assertIn("Vereinigtes Königreich", region)
+        self.assertIn("Britisches Unternehmen", region)
+        self.assertIn("US-Unternehmen 31", region)
+        self.assertIn("Unternehmen ohne Herkunftsland", region)
+        self.assertIn("Nicht aufgelöster Depotanteil", region)
+        self.assertIn('class="region-country" open', region)
+        self.assertIn("10,0000", region)
+
+    def test_country_lists_all_countries_and_limits_ring_to_25(self):
+        codes = ("US", "DE", "GB", "FR", "CA", "JP", "CH", "NL", "SE", "DK", "NO", "FI", "IT", "ES",
+                 "BE", "AT", "AU", "NZ", "TW", "KR", "CN", "IN", "SG", "HK", "MX", "BR", "ZA", "IL", "AE", "PL")
+        rows = [{"name": f"Unternehmen {code}", "isin": f"{code}0000000001", "total_weight_pct": 3,
+                 "country_code": code, "country_basis": "Risikoland"} for code in codes]
+        rows.extend([{"name": "Weiteres US-Unternehmen", "isin": "US0000000002", "total_weight_pct": 2, "country": "USA"},
+                     {"name": "Unbekanntes Unternehmen", "isin": "US0000000003", "total_weight_pct": 3}])
+        with patch("portman_v10.infrastructure.xray.combined_positions",
+                   return_value={"rows": rows, "data_as_of": "2026-03-30"}) as combined:
+            html = self._get("/neu/analyse?date=2026-03-31&dim=land")
+        self.assertTrue(combined.call_args.kwargs["all_positions"])
+        self.assertTrue(combined.call_args.kwargs["geography"])
+        self.assertIn('aria-current="page">Land</a>', html)
+        country = html[html.index('id="an-sec-land"'):]
+        self.assertEqual(country.count('class="xray-details country-details"'), 31)
+        self.assertEqual(country.count('<path d="'), 27)
+        self.assertIn("Vereinigte Staaten: 5,00 %", country)
+        self.assertIn("Sonstige Länder: 15,00 %", country)
+        self.assertIn("Nicht zugeordnet: 8,00 %", country)
+        self.assertIn("Unternehmen PL", country)
+        self.assertIn("Weiteres US-Unternehmen", country)
+        self.assertIn("Unbekanntes Unternehmen", country)
+        self.assertIn("Nicht aufgelöster Depotanteil", country)
+        self.assertIn("2,0000", country)
+
+    def test_company_size_uses_eur_thresholds_and_stichtag(self):
+        values = [("Mega-Unternehmen", "200000000000"), ("Large-Unternehmen", "10000000000"),
+                  ("Mid-Unternehmen", "2000000000"), ("Small-Unternehmen", "300000000"),
+                  ("Micro-Unternehmen", "299000000")]
+        rows = [{"name": name, "isin": f"DE00000000{index:02d}", "total_weight_pct": 10,
+                 "market_cap_snapshots": [{"as_of": "2026-03-30", "market_cap_eur": cap, "source": "Test"}]}
+                for index, (name, cap) in enumerate(values)]
+        rows.append({"name": "Historisches Unternehmen", "isin": "DE0000000006", "total_weight_pct": 5,
+                     "market_cap_snapshots": [{"as_of": "2026-03-30", "market_cap_eur": "1000000000", "source": "Test"},
+                                              {"as_of": "2026-04-01", "market_cap_eur": "300000000000", "source": "Test"}]})
+        rows.append({"name": "Ohne Marktkapitalisierung", "isin": "DE0000000007", "total_weight_pct": 10})
+        with patch("portman_v10.infrastructure.xray.combined_positions",
+                   return_value={"rows": rows, "data_as_of": "2026-03-30"}) as combined:
+            html = self._get("/neu/analyse?date=2026-03-31&dim=groesse")
+        self.assertTrue(combined.call_args.kwargs["all_positions"])
+        self.assertTrue(combined.call_args.kwargs["market_caps"])
+        self.assertEqual(combined.call_args.kwargs["market_cap_as_of"], date(2026, 3, 31))
+        self.assertIn('aria-current="page">Unternehmensgröße</a>', html)
+        size = html[html.index('id="an-sec-groesse"'):]
+        for label in ("Mega Cap", "Large Cap", "Mid Cap", "Micro Cap"):
+            self.assertIn(f"{label}: 10,00 %", size)
+        self.assertIn("Small Cap: 15,00 %", size)
+        self.assertIn("Nicht zugeordnet: 45,00 %", size)
+        self.assertEqual(size.count('class="xray-details size-details"'), 6)
+        self.assertIn("200,00 Mrd. EUR", size)
+        self.assertIn("299,00 Mio. EUR", size)
+        self.assertIn("Historisches Unternehmen", size)
+        self.assertNotIn("300,00 Mrd. EUR", size)
+        self.assertIn("Ohne Marktkapitalisierung", size)
+        self.assertIn("unbekannt", size)
 
     def test_search_filters_list_and_other_tabs_link_existing_pages(self):
         html = self._get("/neu/analyse?date=2026-03-31&q=Fonds%201")

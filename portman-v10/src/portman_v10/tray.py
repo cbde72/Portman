@@ -218,7 +218,7 @@ class PortmanTray:
         self.workflow.serve_stale_results = True
         self.background = BackgroundRunner(self.workflow, data_dir, start_delay=start_delay, notify=self.notify, precompute=True)
         app = create_app(self.workflow, branch=branch, commit=commit, profile=f"Hintergrundprofil · {data_dir / 'v10.sqlite'}",
-                         background=self.background)
+                         background=self.background, xray_prefetch=True)
         self.server = WebServer(app, port)
         self._icon = None
 

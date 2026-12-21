@@ -1,0 +1,63 @@
+"""Gewichtung nach datierter Marktkapitalisierung in EUR."""
+from dataclasses import dataclass
+from decimal import Decimal
+from datetime import date
+
+from portman_v10.application.sector_analysis import UNCLASSIFIED
+from portman_v10.domain.rational import RationalAmount
+
+
+SIZE_CLASSES = (
+    (Decimal("200000000000"), "Mega Cap"),
+    (Decimal("10000000000"), "Large Cap"),
+    (Decimal("2000000000"), "Mid Cap"),
+    (Decimal("300000000"), "Small Cap"),
+    (Decimal(0), "Micro Cap"),
+)
+
+
+@dataclass(frozen=True)
+class SizePosition:
+    name: str
+    isin: str | None
+    ratio: RationalAmount
+    market_cap_eur: Decimal | None
+    market_cap_as_of: str | None
+    classification_source: str | None = None
+
+
+@dataclass(frozen=True)
+class SizeGroup:
+    name: str
+    ratio: RationalAmount
+    positions: tuple[SizePosition, ...]
+
+
+def size_groups(rows, as_of: date):
+    groups = {}
+    total = RationalAmount(0)
+    for row in rows:
+        ratio = RationalAmount.from_decimal(format(Decimal(str(row["total_weight_pct"])), "f")) / RationalAmount(100)
+        if not ratio.numerator:
+            continue
+        snapshots = [item for item in row.get("market_cap_snapshots", ()) if item.get("as_of", "") <= as_of.isoformat()
+                     and item.get("market_cap_eur") is not None]
+        snapshot = max(snapshots, key=lambda item: item["as_of"], default=None)
+        value = Decimal(str(snapshot["market_cap_eur"])) if snapshot else None
+        label = UNCLASSIFIED
+        if value is not None and value.is_finite() and value > 0:
+            label = next(name for threshold, name in SIZE_CLASSES if value >= threshold)
+        else:
+            value = None
+        position = SizePosition(row["name"], row.get("isin"), ratio, value, snapshot.get("as_of") if value is not None else None,
+                                snapshot.get("source") if value is not None else None)
+        groups.setdefault(label, []).append(position)
+        total += ratio
+    remainder = RationalAmount(1) - total
+    if remainder.numerator:
+        groups.setdefault(UNCLASSIFIED, []).append(SizePosition("Nicht aufgelöster Depotanteil", None, remainder, None, None))
+    result = []
+    for name, positions in groups.items():
+        ordered = tuple(sorted(positions, key=lambda position: position.ratio, reverse=True))
+        result.append(SizeGroup(name, sum((position.ratio for position in ordered), RationalAmount(0)), ordered))
+    return tuple(sorted(result, key=lambda group: group.ratio, reverse=True))

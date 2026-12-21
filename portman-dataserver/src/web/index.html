@@ -23,6 +23,10 @@
     .segmented button { flex:1; border:0; border-radius:7px; background:transparent; color:#64736a; font:650 12px "Segoe UI",sans-serif; cursor:pointer; }
     .segmented button.active { background:white; color:var(--ink); box-shadow:0 1px 5px #17262018; }
     .chart-card { margin-top:18px; overflow:hidden; }
+    #yahooRefresh { border:1px solid #dfe7e1; border-radius:10px; padding:11px 15px; color:var(--ink); background:white; font:650 13px "Segoe UI",sans-serif; cursor:pointer; }
+    #yahooRefresh:disabled { opacity:.65; cursor:wait; }
+    #yahooRefreshStatus { margin-top:5px; }
+    .yahoo-refresh { grid-column:1/-1; }
     .chart-head { display:flex; align-items:flex-start; justify-content:space-between; padding:25px 27px 12px; gap:16px; }
     .instrument-name { font-size:18px; font-weight:690; letter-spacing:-.02em; }
     .instrument-title { display:flex; align-items:baseline; flex-wrap:wrap; gap:0 9px; }
@@ -58,11 +62,12 @@
       <div class="source"><a href="/install">Installation</a> · <a href="/api/v1/docs">API</a> · <a href="/dividends">Dividenden</a> · <a href="/factsheets">Factsheets</a> · <a href="/holdings">ETF-Positionen</a> · <a href="/holdings/combined">Kombinierte Bestände</a> · <a href="/fundamentals">Kennzahlen</a><br>Kursquelle<br><strong>Hier auswählbar</strong></div>
     </header>
     <section class="panel" aria-label="Diagramm-Einstellungen">
-      <div><label for="provider">Kursanbieter</label><select id="provider"><option value="yahoo">Yahoo Finance</option><option value="alpha_vantage">Alpha Vantage</option><option value="eodhd">EODHD</option><option value="leeway">Leeway</option><option value="finnhub">Finnhub</option><option value="sifting">SiftingIO</option><option value="tiingo">Tiingo</option><option value="twelve_data">Twelve Data</option><option value="coingecko">CoinGecko</option><option value="fmp">Financial Modeling Prep</option><option value="marketstack">Marketstack</option><option value="quandl">Quandl / Nasdaq Data Link</option></select></div>
+      <div><label for="provider">Kursanbieter</label><select id="provider"><option value="yahoo">Yahoo Finance</option><option value="alpha_vantage">Alpha Vantage</option><option value="eodhd">EODHD</option><option value="leeway">Leeway</option><option value="finnhub">Finnhub</option><option value="sifting">SiftingIO</option><option value="tiingo">Tiingo</option><option value="twelve_data">Twelve Data</option><option value="coingecko">CoinGecko</option><option value="fmp">Financial Modeling Prep</option><option value="marketstack">Marketstack</option><option value="fonds_nav">Fonds-Rücknahmepreise</option><option value="quandl">Quandl / Nasdaq Data Link</option></select></div>
       <div><label for="security">Wertpapier auswählen</label><select id="security"><option value="">Wertpapiere werden geladen …</option></select></div>
       <div><label for="frequency">Kursintervall</label><select id="frequency"><option value="daily">Täglich</option><option value="hourly" disabled>Stündlich (Twelve Data)</option><option value="weekly">Wöchentlich</option><option value="monthly">Monatlich</option></select></div>
       <div><label>Kursdarstellung</label><div class="segmented" id="priceType"><button type="button" class="active" data-value="close">Schlusskurs</button><button type="button" data-value="adjusted">Bereinigt</button></div></div>
       <div><label for="period">Zeitraum</label><select id="period"><option value="all">Gesamte Historie</option><option value="5y">5 Jahre</option><option value="1y">1 Jahr</option><option value="6m">6 Monate</option><option value="1m">1 Monat</option></select></div>
+      <div class="yahoo-refresh"><button type="button" id="yahooRefresh">Aktuelle Yahoo-Kurse abrufen</button><div class="instrument-meta" id="yahooRefreshStatus" role="status" aria-live="polite"></div></div>
     </section>
     <section class="chart-card">
       <div class="chart-head"><div><div class="instrument-title"><div class="instrument-name" id="name">Wertpapier auswählen</div><span class="instrument-date" id="latestDate"></span></div><div class="instrument-meta" id="meta">ISIN · Yahoo-Symbol</div></div><div class="index-picker"><label for="indexSelect">Index im Diagramm einblenden</label><select id="indexSelect"><option value="">Kein Indexvergleich</option></select><div class="instrument-meta" id="indexMeta">Bei Auswahl werden beide Reihen ab 0 % verglichen.</div></div><div class="document-actions" aria-label="Wertpapierdokumente"><a class="document-link" id="kidLink" target="_blank" rel="noopener" title="Basisinformationsblatt (KID) öffnen" aria-label="Basisinformationsblatt (KID) öffnen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/><path d="M8 9h1"/></svg></a><a class="document-link" id="factsheetLink" target="_blank" rel="noopener" title="Factsheet öffnen" aria-label="Factsheet öffnen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/><path d="M8 9h1"/></svg></a><div class="last-price"><strong id="last">—</strong><span id="lastDate">Letzter verfügbarer Kurs</span></div></div></div>
@@ -75,7 +80,7 @@
   <script>
     const select=document.querySelector("#security"), providerSelect=document.querySelector("#provider"), frequency=document.querySelector("#frequency"), period=document.querySelector("#period"), canvas=document.querySelector("#chart"), ctx=canvas.getContext("2d"), wrap=document.querySelector("#chartWrap"), tooltip=document.querySelector("#tooltip"), indexSelect=document.querySelector("#indexSelect");
     let activePrices=[], selected=null, priceMode="close", points=[], indexRows=[], selectedIndex=null, comparison=null, availableDocs={kids:new Set(),factsheets:new Set()};
-    const formatPrice=(value,currency)=>new Intl.NumberFormat("de-DE",{style:"currency",currency:currency||"EUR",maximumFractionDigits:4}).format(value);
+    const formatPrice=(value,currency)=>currency==="GBp"||currency==="GBX"?new Intl.NumberFormat("de-DE",{maximumFractionDigits:4}).format(value)+" GBp":new Intl.NumberFormat("de-DE",{style:"currency",currency:currency||"EUR",maximumFractionDigits:4}).format(value);
     const formatDate=value=>new Intl.DateTimeFormat("de-DE",{day:"2-digit",month:"short",year:"numeric",timeZone:"UTC"}).format(new Date(value+"T00:00:00Z"));
     const pointTime=value=>frequency.value==="hourly"?Date.parse(String(value).replace(" ","T")+(String(value).endsWith("Z")?"":"Z")):Date.parse(String(value).slice(0,10)+"T00:00:00Z");
     const formatPointDate=value=>frequency.value==="hourly"?new Intl.DateTimeFormat("de-DE",{dateStyle:"short",timeStyle:"short",timeZone:"Europe/Berlin"}).format(new Date(pointTime(value))):formatDate(String(value).slice(0,10));
@@ -129,15 +134,26 @@
       const sourceNote=data.automatic_fallback?" · automatisch aktuellere Quelle (angefordert: Yahoo Finance, letzter Yahoo-Stand "+(data.fallback_from_latest_date||"unbekannt")+")":"";
       document.querySelector("#meta").textContent=identifierLabel+" "+data.isin+" · "+(data.provider||"Yahoo Finance")+" · "+(data.symbol||"kein Symbol")+(data.currency?" · "+data.currency:"")+sourceNote;
       const priceIndex=priceMode==="adjusted"?2:1, latest=[...activePrices].reverse().find(row=>row[priceIndex]!=null);
-      const livePrice=data.asset_type==="crypto"?Number(data.live_quote?.price):NaN;
-      const hasLivePrice=Number.isFinite(livePrice)&&livePrice>0;
+      const livePrice=(data.asset_type==="crypto"||providerSelect.value==="yahoo")?Number(data.live_quote?.price):NaN;
       const timestamp=data.live_quote?.timestamp, liveDate=timestamp?new Date(Number(timestamp)*1000):data.live_quote?.datetime?new Date(data.live_quote.datetime):null;
+      const validLiveDate=liveDate&&!Number.isNaN(liveDate.getTime());
+      const hasLivePrice=Number.isFinite(livePrice)&&livePrice>0&&validLiveDate&&(!latest||liveDate.toISOString().slice(0,10)>=String(latest[0]).slice(0,10));
       const liveLabel=hasLivePrice?"Onlinekurs"+(liveDate&&!Number.isNaN(liveDate.getTime())?" · "+new Intl.DateTimeFormat("de-DE",{dateStyle:"short",timeStyle:"short"}).format(liveDate):""):null;
       document.querySelector("#latestDate").textContent=latest?"Stand "+formatPointDate(latest[0]):"Kein Kursdatum";
-      document.querySelector("#last").textContent=hasLivePrice?formatPrice(livePrice,data.currency):latest?formatPrice(latest[priceIndex],data.currency):"—";
+      document.querySelector("#last").textContent=hasLivePrice?formatPrice(livePrice,data.live_quote?.currency||data.currency):latest?formatPrice(latest[priceIndex],data.currency):"—";
       document.querySelector("#lastDate").textContent=hasLivePrice?liveLabel:latest?"Stand "+formatPointDate(latest[0]):"Kein Kurs verfügbar";
       draw();
     }
+    document.querySelector("#yahooRefresh").addEventListener("click",async()=>{
+      const button=document.querySelector("#yahooRefresh"),status=document.querySelector("#yahooRefreshStatus");
+      button.disabled=true;status.textContent="Yahoo-Kurse werden abgerufen …";
+      try{
+        const response=await fetch("/api/v1/yahoo/refresh",{method:"POST"}),result=await response.json();
+        if(!response.ok)throw new Error(result.error||"Abruf fehlgeschlagen");
+        status.textContent=`${result.updated} von ${result.total} Notierungen abgerufen · ${result.current} vom heutigen Tag · ${result.updated-result.current} mit älterem Kursdatum · ${result.errors.length} ohne neuen Abruf`;
+        if(select.value)await loadPrices(select.value);
+      }catch(error){status.textContent=error.message;}finally{button.disabled=false;}
+    });
     function filteredPoints(){
       const priceIndex=priceMode==="adjusted"?2:1;
       let rows=activePrices.filter(row=>row[priceIndex]!=null).map(row=>({date:row[0],value:Number(row[priceIndex]),time:pointTime(row[0])}));
