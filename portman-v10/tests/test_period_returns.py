@@ -38,19 +38,19 @@ class PeriodReturnsTest(unittest.TestCase):
             PositionInput(f"{event_id}-qty", self.depot.account_id, day, instrument_id=instrument.instrument_id,
                           quantity=ExactValue(quantity)))))
 
-    def _report(self, day, *rows):
+    def _report(self, day, *rows, report_id="r1"):
         """Vollständiger Bankreport (Zeilen: Wertpapier, Stück, Kurswert, Kurs): ohne Report oder Eröffnung ist der
         Depotbestand unbekannt (Datenregel)."""
         with self.store.transaction() as connection:
             connection.execute("INSERT OR IGNORE INTO documents(document_id,sha256,original_name,relative_path,imported_at) "
                                "VALUES('rep',?,'r.pdf','r.pdf','2026-01-31T00:00:00+00:00')", ("b" * 64,))
             connection.execute("INSERT INTO depot_report_snapshots(report_id,parser_snapshot_id,document_id,depot_account_id,"
-                               "as_of,complete) VALUES('r1','r1','rep',?,?,1)", (self.depot.account_id, day))
+                               "as_of,complete) VALUES(?,?,'rep',?,?,1)", (report_id, report_id, self.depot.account_id, day))
             for index, (instrument, quantity, value, price) in enumerate(rows):
                 connection.execute(
                     "INSERT INTO depot_report_positions(report_id,instrument_id,source_position_id,quantity_decimal,"
                     "evidence_ids_json,market_value_decimal,market_value_currency,price_decimal,price_currency,price_date) "
-                    "VALUES('r1',?,?,?,'[]',?,'EUR',?,'EUR',?)", (instrument.instrument_id, f"p{index}", quantity, value, price, day))
+                    "VALUES(?,?,?,?,'[]',?,'EUR',?,'EUR',?)", (report_id, instrument.instrument_id, f"p{index}", quantity, value, price, day))
             revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
             SQLiteStore._rebuild_balance_index(connection, revision)
 
@@ -175,6 +175,113 @@ class PeriodReturnsTest(unittest.TestCase):
                         if month.period_start == date(2026, 2, 1))
         self.assertIn(self.fund.instrument_id, february.excluded_instrument_ids)
         self.assertNotEqual(february.status, "complete")
+
+    def _february(self, attribute="months"):
+        return next(month for month in getattr(build_period_returns(self.store, date(2026, 2, 28)), attribute)
+                    if month.period_start == date(2026, 2, 1))
+
+    def test_exchange_with_both_prices_is_value_neutral(self):
+        # Umtausch 10 A → 5 B am 10.02. (20.12.2026): kein Kapitalfluss; Erfolg = Endwert B − Anfangswert A.
+        self._trade("buy-a", "BUY", date(2026, 1, 15), "-1000", "10", self.fund)
+        self._report("2026-01-31", (self.fund, "10", "1050", "105"))
+        self._capital_action("exchange", "capital_exchange", date(2026, 2, 10), (self.fund, "-10"), (self.stock, "5"))
+        self._prices(self.fund, (date(2026, 1, 30), "105"))
+        self._prices(self.stock, (date(2026, 2, 27), "220"))
+        self._report("2026-03-31", (self.stock, "5", "1100", "220"), report_id="r2")  # belegt den Bestand des neuen Papiers
+        february = self._february()
+        self.assertEqual((february.status, february.ratio, february.excluded_instrument_ids),
+                         ("complete", R(1, 21), ()), "1100 − 1050 = 50 ÷ 1050")
+        capital = self._february("capital")
+        self.assertEqual((capital.transfers_in, capital.transfers_out, capital.unvalued_moves), (R(0), R(0), 0))
+
+    def test_exchange_without_price_of_new_paper_weighs_with_old_start_value(self):
+        # Umtausch A → B, B ohne Endkurs: Die Gruppe bleibt ausgeschlossen, zählt aber mit dem Anfangswert von A;
+        # Fonds C trägt den Monat (Anteil 2000 ÷ 3050), statt dass der Monat unbekannt wird.
+        third = self.store.save_instrument(InstrumentInput("Fonds C", "fund", isin="DE0005933931"), None)
+        self._trade("buy-a", "BUY", date(2026, 1, 15), "-1000", "10", self.fund)
+        self._trade("buy-c", "BUY", date(2026, 1, 15), "-2000", "20", third)
+        self._report("2026-01-31", (self.fund, "10", "1050", "105"), (third, "20", "2000", "100"))
+        self._capital_action("exchange", "capital_exchange", date(2026, 2, 10), (self.fund, "-10"), (self.stock, "5"))
+        self._prices(self.fund, (date(2026, 1, 30), "105"))
+        self._prices(third, (date(2026, 1, 30), "100"), (date(2026, 2, 27), "110"))
+        self._report("2026-03-31", (self.stock, "5", "1100", "220"), (third, "20", "2200", "110"), report_id="r2")
+        february = self._february()
+        self.assertEqual((february.status, february.ratio, february.coverage), ("partial", R(1, 10), R(2000, 3050)))
+
+    def test_stored_spin_off_kind_is_a_value_neutral_capital_action(self):
+        # Die Kapitalmaßnahme speichert Abspaltungen als „capital_spin_off“ (20.12.2026: zählte als Einlieferung ohne Wert).
+        self._trade("buy-a", "BUY", date(2026, 1, 15), "-1000", "10", self.fund)
+        self._report("2026-01-31", (self.fund, "10", "1050", "105"))
+        self._capital_action("spin", "capital_spin_off", date(2026, 2, 10), (self.fund, "-10"), (self.fund, "10"),
+                             (self.stock, "5"))
+        self._prices(self.fund, (date(2026, 1, 30), "105"), (date(2026, 2, 27), "100"))
+        self._prices(self.stock, (date(2026, 2, 27), "20"))
+        self._report("2026-03-31", (self.fund, "10", "1000", "100"), (self.stock, "5", "100", "20"), report_id="r2")
+        capital = self._february("capital")
+        self.assertEqual((capital.transfers_in, capital.unvalued_moves), (R(0), 0), "kein Zufluss, nichts ohne Wert")
+        february = self._february()
+        self.assertEqual((february.status, february.ratio), ("complete", R(1, 21)), "1000 + 100 − 1050 = 50 ÷ 1050")
+
+    def test_rights_allocation_and_expiry_are_no_capital_flow(self):
+        # Bezugsrechte (Nutzerentscheidung 20.12.2026): Zuteilung und Verfall ohne Zu- oder Abfluss, auch ohne Kurs.
+        self._trade("buy-a", "BUY", date(2026, 1, 15), "-1000", "10", self.fund)
+        self._report("2026-01-31", (self.fund, "10", "1050", "105"))
+        self._capital_action("rights-in", "RIGHTS_ALLOCATION", date(2026, 2, 5), (self.stock, "30"))
+        self._capital_action("rights-out", "RIGHTS_EXPIRY", date(2026, 2, 20), (self.stock, "-30"))
+        self._prices(self.fund, (date(2026, 1, 30), "105"), (date(2026, 2, 27), "110"))
+        capital = self._february("capital")
+        self.assertEqual((capital.transfers_in, capital.transfers_out, capital.unvalued_moves), (R(0), R(0), 0))
+        self.assertEqual(self._february().ratio, R(50, 1050))
+
+    def test_rights_held_without_price_do_not_make_the_month_unknown(self):
+        # Bezugsrechte über das Monatsende ohne Kurs: ausgeschlossen, aber ohne Gewicht – Fonds A trägt den Monat.
+        self._trade("buy-a", "BUY", date(2026, 1, 15), "-1000", "10", self.fund)
+        self._report("2026-01-31", (self.fund, "10", "1050", "105"))
+        self._capital_action("rights-in", "RIGHTS_ALLOCATION", date(2026, 2, 5), (self.stock, "30"))
+        self._prices(self.fund, (date(2026, 1, 30), "105"), (date(2026, 2, 27), "110"))
+        february = self._february()
+        self.assertEqual((february.status, february.ratio, february.excluded_instrument_ids),
+                         ("partial", R(50, 1050), (self.stock.instrument_id,)))
+
+    def test_month_end_uses_report_price_of_the_following_first_of_month(self):
+        # Auszüge zum Monatsersten (Nutzerentscheidung 20.12.2026): Liegt am/vor dem Monatsende kein Kurs der letzten
+        # 7 Tage, zählt der früheste Kurs bis 7 Tage danach – hier Report 01.02. (105) und 01.03. (110).
+        self._trade("buy-a", "BUY", date(2026, 1, 15), "-1000", "10", self.fund)
+        self._report("2026-02-01", (self.fund, "10", "1050", "105"))
+        self._report("2026-03-01", (self.fund, "10", "1100", "110"), report_id="r2")
+        months = build_period_returns(self.store, date(2026, 2, 28)).months
+        february = next(month for month in months if month.period_start == date(2026, 2, 1))
+        self.assertEqual((february.status, february.ratio), ("complete", R(50, 1050)))
+
+    def test_price_more_than_seven_days_after_month_end_is_not_used(self):
+        self._trade("buy-a", "BUY", date(2026, 1, 15), "-1000", "10", self.fund)
+        self._report("2026-02-01", (self.fund, "10", "1050", "105"))
+        self._report("2026-03-09", (self.fund, "10", "1100", "110"), report_id="r2")
+        february = next(month for month in build_period_returns(self.store, date(2026, 2, 28)).months
+                        if month.period_start == date(2026, 2, 1))
+        self.assertEqual(february.status, "unknown")
+
+    def test_new_purchase_without_end_value_weighs_with_its_purchase(self):
+        # B am 15.02. für 300 gekauft, Endwert unbekannt: ausgeschlossen mit Gewicht der Käufe statt „Anteil unbekannt“.
+        self._trade("buy-a", "BUY", date(2026, 1, 15), "-1000", "10", self.fund)
+        self._report("2026-01-31", (self.fund, "10", "1050", "105"))
+        self._prices(self.fund, (date(2026, 1, 30), "105"), (date(2026, 2, 27), "110"))
+        self._trade("buy-b", "BUY", date(2026, 2, 15), "-300", "3", self.stock)
+        february = self._february()
+        self.assertEqual((february.status, february.ratio, february.excluded_instrument_ids),
+                         ("partial", R(50, 1050), (self.stock.instrument_id,)))
+        self.assertLess(february.coverage, R(1))
+
+    def test_inbound_transfer_uses_first_price_up_to_seven_days_later(self):
+        # Einlieferung am 15.01. ohne Kurs davor; erste Depotbewertung am 19.01. (100) bewertet den Zufluss.
+        self.store.save_event(PersistedEventInput(EventInput("in-a", "TRANSFER", date(2026, 1, 15)), (
+            PositionInput("in-a-qty", self.depot.account_id, date(2026, 1, 15), instrument_id=self.fund.instrument_id,
+                          quantity=ExactValue("10")),)))
+        self._report("2026-01-19", (self.fund, "10", "1000", "100"))
+        self._prices(self.fund, (date(2026, 1, 30), "105"))
+        january = next(month for month in build_period_returns(self.store, date(2026, 1, 31)).capital
+                       if month.period_start == date(2026, 1, 1))
+        self.assertEqual((january.transfers_in, january.unvalued_moves), (R(1000), 0))
 
     def test_depot_selection_rejects_cash_account(self):
         from portman_v10.application.contracts import ApplicationError

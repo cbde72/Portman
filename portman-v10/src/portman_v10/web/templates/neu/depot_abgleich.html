@@ -12,6 +12,7 @@
   <form method="get" action="{{ url_for('neu_depot_reconciliation_page') }}" class="toolbar">
     <label>Stichtag <input type="date" name="date" value="{{ as_of.isoformat() }}"></label>
     <label>Depot <select name="depot"><option value="">Alle Depots</option>{% for item in depots %}<option value="{{ item.account_id }}"{% if item.account_id == selected_depot %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
+    <label>Status <select name="status"><option value="">Alle</option>{% for key, label in (("abweichung", "Abweichung"), ("offen", "Offen"), ("abgeglichen", "Abgeglichen")) %}<option value="{{ key }}"{% if key == status_filter %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
     <button type="submit" class="button">Anzeigen</button>
   </form>
 </section>
@@ -36,7 +37,8 @@
 <section class="panel">
   <h2>Reportpositionen</h2>
   {% if rows %}
-  <div class="table-wrap"><table class="holdings reconciliation-table" data-sortable aria-label="Abgleich der Depotreportpositionen">
+  <p><small>Neueste Reports zuerst; weitere Zeilen laden beim Scrollen nach. Die Sortierung per Spaltenkopf gilt für die geladenen Zeilen.{% if page > 1 %} Fortsetzung – <a href="{{ url_for('neu_depot_reconciliation_page', date=as_of.isoformat(), depot=selected_depot, status=status_filter) }}">zum Anfang</a>.{% endif %}</small></p>
+  <div class="table-wrap"><table id="reconciliation-list" class="holdings reconciliation-table" data-sortable aria-label="Abgleich der Depotreportpositionen">
     <thead><tr>
       <th scope="col">Report</th><th scope="col">Depot</th><th scope="col">Wertpapier</th><th scope="col">Status</th>
       <th scope="col" class="amount">Reportmenge</th><th scope="col" class="amount">Erwartet</th>
@@ -59,6 +61,7 @@
       </tr>
     {% endfor %}</tbody>
   </table></div>
+  {% if next_page %}<p><a id="next-page" data-more-for="reconciliation-list" href="{{ url_for('neu_depot_reconciliation_page', date=as_of.isoformat(), depot=selected_depot, status=status_filter, page=next_page) }}">Weitere Reportpositionen</a></p>{% endif %}
   {% else %}<p>Für die Auswahl liegen keine Depotreportpositionen vor.</p>{% endif %}
 </section>
 </div>

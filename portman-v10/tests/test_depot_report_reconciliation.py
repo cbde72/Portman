@@ -254,6 +254,46 @@ class DepotReportReconciliationTests(unittest.TestCase):
         self.assertIn("2026-01-20 · Kauf · 10 Stück", first_html)
         self.assertIn('data-sort-value="Offen"', first_html)
 
+    def test_new_reconciliation_page_loads_further_rows_page_by_page_and_filters_by_status(self):
+        """20.12.2026: rund 3.400 Reportpositionen ergaben fast 3 MB HTML; je Abruf eine Seite, der Rest lädt nach."""
+        from unittest.mock import patch
+
+        from portman_v10.infrastructure.import_workflow import ImportWorkflow
+        from portman_v10.web.server import create_app
+
+        self.fixture._event("first-page-buy", "BUY", date(2026, 1, 20), "-1000", "10")
+        workflow = ImportWorkflow(self.store, self.fixture.root)
+        self.addCleanup(workflow.close)
+        client = create_app(workflow, profile="test-web").test_client()
+        query = {"date": "2026-06-30", "depot": self.fixture.depot.account_id}
+
+        def rows(html):
+            return re.findall(r'<tr class="row">\s*<td data-sort-value="(\d{4}-\d{2}-\d{2})">[^<]*</td>\s*<td data-sort-value="([^"]*)">'
+                              r'[^<]*</td>\s*<td data-sort-value="([^"]*)">', html)
+
+        everything = rows(client.get("/neu/abgleich", base_url="http://127.0.0.1:8765", query_string=query).get_data(as_text=True))
+        self.assertGreaterEqual(len(everything), 2)
+        with patch("portman_v10.web.server.RECONCILIATION_PAGE_SIZE", 1):
+            first = client.get("/neu/abgleich", base_url="http://127.0.0.1:8765", query_string=query).get_data(as_text=True)
+            self.assertEqual(rows(first), everything[:1])
+            self.assertIn('id="next-page" data-more-for="reconciliation-list"', first)
+            self.assertIn(f"Reportpositionen</span><strong>{len(everything)}</strong>", first, "Summen über alle Zeilen")
+            collected, page = rows(first), 2
+            while True:
+                html = client.get("/neu/abgleich", base_url="http://127.0.0.1:8765",
+                                  query_string={**query, "page": page}).get_data(as_text=True)
+                collected += rows(html)
+                if 'id="next-page"' not in html:
+                    break
+                page += 1
+            self.assertEqual(collected, everything, "alle Seiten zusammen ergeben die vollständige Liste in derselben Reihenfolge")
+
+        deviations = client.get("/neu/abgleich", base_url="http://127.0.0.1:8765",
+                                query_string={**query, "status": "abweichung"}).get_data(as_text=True)
+        self.assertIn('data-sort-value="Abweichung"', deviations)
+        self.assertNotIn('data-sort-value="Abgeglichen"', deviations)
+        self.assertNotIn('data-sort-value="Offen"', deviations)
+
     def test_new_reconciliation_page_rebuild_is_csrf_guarded_and_revision_safe(self):
         from portman_v10.infrastructure.import_workflow import ImportWorkflow
         from portman_v10.web.server import create_app
