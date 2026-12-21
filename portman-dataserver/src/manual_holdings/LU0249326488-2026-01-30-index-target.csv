@@ -1,0 +1,39 @@
+﻿name,assetClass,commodity_group,weight_pct,weight_basis,as_of
+Rohstoff: Crude Oil,Rohstoff-Future,Energie,15.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Brent,Rohstoff-Future,Energie,13.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Natural Gas,Rohstoff-Future,Energie,6.00,Index-Zielgewicht,2026-01-30
+Rohstoff: RBOB Gasoline,Rohstoff-Future,Energie,3.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Heating Oil,Rohstoff-Future,Energie,1.80,Index-Zielgewicht,2026-01-30
+Rohstoff: Gas Oil,Rohstoff-Future,Energie,1.20,Index-Zielgewicht,2026-01-30
+Rohstoff: Gold,Rohstoff-Future,Metalle,5.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Aluminium,Rohstoff-Future,Metalle,4.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Copper,Rohstoff-Future,Metalle,4.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Silver,Rohstoff-Future,Metalle,4.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Lead,Rohstoff-Future,Metalle,2.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Zinc,Rohstoff-Future,Metalle,2.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Platinum,Rohstoff-Future,Metalle,1.80,Index-Zielgewicht,2026-01-30
+Rohstoff: Nickel,Rohstoff-Future,Metalle,1.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Tin,Rohstoff-Future,Metalle,1.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Palladium,Rohstoff-Future,Metalle,0.30,Index-Zielgewicht,2026-01-30
+Rohstoff: Corn,Rohstoff-Future,Agrarrohstoffe,4.75,Index-Zielgewicht,2026-01-30
+Rohstoff: Cotton,Rohstoff-Future,Agrarrohstoffe,4.20,Index-Zielgewicht,2026-01-30
+Rohstoff: Soybeans,Rohstoff-Future,Agrarrohstoffe,3.50,Index-Zielgewicht,2026-01-30
+Rohstoff: Wheat (CBOT),Rohstoff-Future,Agrarrohstoffe,2.75,Index-Zielgewicht,2026-01-30
+Rohstoff: Coffee,Rohstoff-Future,Agrarrohstoffe,2.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Live Cattle,Rohstoff-Future,Agrarrohstoffe,2.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Milling Wheat,Rohstoff-Future,Agrarrohstoffe,2.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Soybean Oil,Rohstoff-Future,Agrarrohstoffe,2.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Cocoa,Rohstoff-Future,Agrarrohstoffe,1.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Lean Hogs,Rohstoff-Future,Agrarrohstoffe,1.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Rapeseed,Rohstoff-Future,Agrarrohstoffe,1.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Rubber,Rohstoff-Future,Agrarrohstoffe,1.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Sugar,Rohstoff-Future,Agrarrohstoffe,1.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Wheat (CME),Rohstoff-Future,Agrarrohstoffe,1.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Wheat (MGEX),Rohstoff-Future,Agrarrohstoffe,1.00,Index-Zielgewicht,2026-01-30
+Rohstoff: White Sugar,Rohstoff-Future,Agrarrohstoffe,1.00,Index-Zielgewicht,2026-01-30
+Rohstoff: Lumber,Rohstoff-Future,Agrarrohstoffe,0.90,Index-Zielgewicht,2026-01-30
+Rohstoff: Rice,Rohstoff-Future,Agrarrohstoffe,0.75,Index-Zielgewicht,2026-01-30
+Rohstoff: Soybean Meal,Rohstoff-Future,Agrarrohstoffe,0.75,Index-Zielgewicht,2026-01-30
+Rohstoff: Orange Juice,Rohstoff-Future,Agrarrohstoffe,0.60,Index-Zielgewicht,2026-01-30
+Rohstoff: Oats,Rohstoff-Future,Agrarrohstoffe,0.50,Index-Zielgewicht,2026-01-30
+Rohstoff: Milk Class III,Rohstoff-Future,Agrarrohstoffe,0.20,Index-Zielgewicht,2026-01-30

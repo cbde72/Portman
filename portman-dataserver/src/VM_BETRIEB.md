@@ -124,3 +124,14 @@ Die Oberfläche kann Yahoo Finance, Alpha Vantage, EODHD, Leeway, Finnhub, Sifti
 - /api/actions?isin=US0378331005&provider=alpha_vantage
 
 Der lokale Standardstart bleibt ohne Fetcher. Für einen VM-Start außerhalb von Docker kann der tägliche Abruf mit python src/server.py --host 0.0.0.0 --port 8765 --auto-fetch aktiviert werden; ALPHA_VANTAGE_API_KEY und PORTMAN_DATA_DIR müssen in der Prozessumgebung gesetzt sein.
+
+
+## Tägliche Marktkapitalisierungen (20.12.2026)
+
+Der Datenserver prüft im bestehenden sequenziellen Anbieterabruf alle zwei Stunden, ob für den Berliner Kalendertag bereits ein erfolgreicher Snapshot vorliegt. Der erste fällige Lauf aktualisiert alle bisher zugeordneten Wertpapiere und neue identifizierbare Fondspositionen. Die öffentliche globale Unternehmensliste wird einmal je Lauf geladen; bestehende Einzelprofilquellen werden ebenfalls aktualisiert. Fremdwährungen werden mit dem jüngsten verfügbaren EZB-USD/EUR-Kurs umgerechnet. Fehlgeschlagene oder nicht verfügbare Einzelwerte behalten ihren letzten vorhandenen Snapshot; es wird kein künstlicher neuer Wert gespeichert. Nach einem Gesamtfehler wird der Lauf bei der nächsten Prüfung wieder versucht.
+
+Historie: `data/market_capitalizations.sqlite` im persistenten Docker-Volume. Je ISIN und Datum ein Datensatz, wiederholbare Aktualisierung desselben Tages und indexgestützte Stichtagsabfragen. Einmalige Migration: `docker compose exec portman-dataserver python market_cap_scheduler.py --migrate-only`. Manueller Tageslauf bei Bedarf: `docker compose exec portman-dataserver python market_cap_scheduler.py --force` (außerhalb laufender Anbieterabrufe).
+
+## Historische Jahresendwerte (20.12.2026)
+
+`docker exec portman-dataserver python market_cap_backfill.py` ergänzt eindeutig zugeordnete Jahresendwerte 2014–2025. Mit `--dry-run` lässt sich der Import ohne Speicherung prüfen. Das feste Archiv ist im Importskript verlinkt; Umrechnung mit dem zum historischen Jahresende verfügbaren EZB-Kurs. Vorhandene Stichtagswerte werden übersprungen; der automatische Tagesabruf bleibt bestehen.

@@ -392,6 +392,8 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 .analysis-body { padding: 18px 20px 28px; }
 .section-title { margin: 0; font-size: 20px; font-weight: 600; }
 .section-sub { margin: 6px 0 14px; color: var(--text-2); }
+.weight-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 18px; }
+.weight-heading .section-sub { margin: 0 0 14px; }
 .weight-section h3 { margin: 22px 0 10px; font-size: 16px; font-weight: 600; }
 .weight-grid { display: grid; grid-template-columns: minmax(260px, 2fr) minmax(280px, 1fr); gap: 16px; }
 @media (max-width: 860px) { .weight-grid { grid-template-columns: 1fr; } }
@@ -410,11 +412,41 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 .weight-row .bar { display: block; height: 8px; margin: 6px 0 4px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
 .weight-row .bar > span { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
 .weight-row .sub { font-size: 12px; color: var(--text-2); }
+.xray-details { margin-top: 6px; font-size: 12px; color: var(--text-2); }
+.xray-details summary { cursor: pointer; color: var(--text); overflow-wrap: anywhere; }
+.xray-sources { width: 100%; margin-top: 8px; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.xray-sources th, .xray-sources td { padding: 5px 4px; border-bottom: 1px solid var(--border); text-align: right; vertical-align: top; }
+.xray-sources th:first-child { font-weight: 500; text-align: left; overflow-wrap: anywhere; }
+.xray-sources td { white-space: nowrap; }
+.xray-sources small { display: block; color: var(--text-2); }
+.xray-source-note { margin: 6px 0 0; color: var(--text-2); }
+.region-country { margin: 8px 0 0; border-top: 1px solid var(--border); padding-top: 6px; }
+.region-country > summary strong { float: right; font-variant-numeric: tabular-nums; }
+.region-country > summary span { overflow-wrap: anywhere; }
+
 .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
 .analysis-view .slot-1 { fill: var(--slot-1); background: var(--slot-1); } .analysis-view .slot-2 { fill: var(--slot-2); background: var(--slot-2); }
 .analysis-view .slot-3 { fill: var(--slot-3); background: var(--slot-3); } .analysis-view .slot-4 { fill: var(--slot-4); background: var(--slot-4); }
 .analysis-view .slot-5 { fill: var(--slot-5); background: var(--slot-5); } .analysis-view .slot-6 { fill: var(--slot-6); background: var(--slot-6); }
 .analysis-view .slot-7 { fill: var(--slot-7); background: var(--slot-7); } .analysis-view .slot-8 { fill: var(--slot-8); background: var(--slot-8); }
+.analysis-view .slot-9 { fill: #bc75d3; background: #bc75d3; }
+.analysis-view .slot-10 { fill: #ed9b40; background: #ed9b40; }
+.analysis-view .slot-11 { fill: #59b8c5; background: #59b8c5; }
+.analysis-view .slot-12 { fill: #a1b84c; background: #a1b84c; }
+.analysis-view .slot-13 { fill: #da6f78; background: #da6f78; }
+.analysis-view .slot-14 { fill: #8a97db; background: #8a97db; }
+.analysis-view .slot-15 { fill: #be9862; background: #be9862; }
+.analysis-view .slot-16 { fill: #56af8c; background: #56af8c; }
+.analysis-view .slot-17 { fill: #dc7dac; background: #dc7dac; }
+.analysis-view .slot-18 { fill: #8091a6; background: #8091a6; }
+.analysis-view .slot-19 { fill: #bfaf51; background: #bfaf51; }
+.analysis-view .slot-20 { fill: #6ca6d4; background: #6ca6d4; }
+.analysis-view .slot-21 { fill: #a17bbe; background: #a17bbe; }
+.analysis-view .slot-22 { fill: #d57448; background: #d57448; }
+.analysis-view .slot-23 { fill: #82b0a2; background: #82b0a2; }
+.analysis-view .slot-24 { fill: #c18d9b; background: #c18d9b; }
+.analysis-view .slot-25 { fill: #9eb1e3; background: #9eb1e3; }
+.analysis-view .slot-26 { fill: #857862; background: #857862; }
 .analysis-view .slot-other { fill: var(--slot-other); background: var(--slot-other); }
 .analysis-body .note { margin-top: 18px; color: var(--text-3); font-size: 12px; }
 .donut-label rect { fill: var(--surface); stroke: var(--border); stroke-width: 1; }

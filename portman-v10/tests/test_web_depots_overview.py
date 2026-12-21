@@ -140,6 +140,33 @@ class WebDepotsOverviewTests(unittest.TestCase):
         self.assertIn("Währung bei 2 Positionen unbekannt", self._row(table, ">Stückzinsen<"))
         self.assertNotIn(f'id="depot-totals-{self.depot_b.account_id}"', html, "Depot ohne Bestand ohne Summen")
 
+    def test_position_without_report_shows_calculated_value_and_counts_in_totals(self):
+        """Nutzerauftrag 21.12.2026 (Baader Krypto ohne Finanzreport): Zeile zeigt die Kernbewertung als „berechnet“,
+        Summe und Kopfzeile kommen aus totals_with_calculated mit Hinweis auf die berechneten Werte."""
+        from dataclasses import replace
+
+        from portman_v10.application.contracts import DepotValuation
+        valuation = DepotValuation(RationalAmount(42000), "EUR", date(2026, 3, 31), "api", RationalAmount(42000), "EUR",
+                                   RationalAmount.from_decimal("693.0000"), RationalAmount(600), RationalAmount(93))
+        item = replace(self._holding(self.depot_a, self.etf, quantity="0.0165"), valuation=valuation)
+        holdings = DepotHoldings(
+            date(2026, 3, 31), 5, (item,),
+            totals=(DepotMetricTotal("market_value", None, None, "not_reported", 1, 1),),
+            totals_with_calculated=(DepotMetricTotal("market_value", "EUR", ExactValue("693.004"), "complete", 1, 0),),
+            calculated_counts=(("market_value", "EUR", 1),))
+        with patch.object(SQLiteStore, "get_depot_holdings", return_value=holdings):
+            html = unescape(self.client.get("/depots?date=2026-03-31", base_url=BASE_URL).get_data(as_text=True))
+        view = html[html.index(f'id="depot-view-{self.depot_a.account_id}"'):]
+        view = view[:view.index("</table>")]
+        self.assertIn("2026-03-31 · Kurs-API", view)
+        self.assertIn("693.00</span> EUR<br><small>berechnet", view)
+        self.assertIn("amount-positive\">93.00</span> EUR", view, "Gewinn/Verlust aus der Bewertung")
+        table = html[html.index(f'id="depot-totals-{self.depot_a.account_id}"'):]
+        row = self._row(table[:table.index("</table>")], ">Kurswert<")
+        self.assertIn("≈ 693.00", row)
+        self.assertIn("davon 1 berechnet", row)
+        self.assertIn('class="depot-figure-value">≈ 693.00', html, "Kopfzeile aus derselben Summe")
+
     def test_without_depots_shows_hint(self):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

@@ -71,3 +71,24 @@ Die älteren Routen unter `/api/` bleiben für bestehende Clients verfügbar. Ne
 `POST /api/v1/openfigi/mapping` erwartet eine Liste mit 1–100 Objekten, z. B. `[{"idType":"ID_ISIN","idValue":"US0378331005"}]`. Unterstützt werden `ID_ISIN` und `ID_WERTPAPIER` (WKN). Die Antwort ist die OpenFIGI-Liste in Eingabereihenfolge. Der Server cached Ergebnisse 30 Tage, Nichttreffer 7 Tage in `data/openfigi/`; HTTP 429 signalisiert die zentrale Abrufgrenze. Ein optionaler `OPENFIGI_API_KEY` liegt nur in der Serverumgebung. Diese Route ruft bei Cachemiss OpenFIGI auf.
 
 V10 verwendet `PORTMAN_V10_DATASERVER_URL` (Standard `http://gotify:8765`). Sein bisheriger lokaler Symbolcache bleibt erhalten; bei Serverausfall werden auch abgelaufene positive Cacheeinträge verwendet. Der bisherige lokale OpenFIGI-Schlüssel wird nicht an den Dataserver übertragen.
+
+
+## Marktkapitalisierungen und Stichtag
+
+- `GET /api/v1/market-capitalizations?as_of=2026-12-20` liefert je ISIN den jüngsten gespeicherten Wert in EUR bis einschließlich des Stichtags. Optional `&isin=US0378331005`.
+- Die Antwort enthält Quellenkennung, Datenstand, ggf. USD-Wert und EZB-Wechselkursdatum sowie `last_run` des Tagesabrufs. Vor der ersten gespeicherten Bewertung fehlen die betreffenden ISINs in der Antwort.
+- Historische Tages-Snapshots liegen in `data/market_capitalizations.sqlite`. Alte JSON-Snapshots werden bei der Ersteinrichtung übernommen. Die Fundamentaldaten-API enthält weiterhin den ursprünglichen Datenbestand zur Kompatibilität.
+
+- Historischer Import: Jahresendwerte 2014–2025 aus dem datierten CompaniesMarketCap-Archiv (Zuordnung über exaktes Börsenkürzel und normalisierten Firmennamen). Zwischen Jahresenden liefert die API den zuletzt verfügbaren Jahresendwert mit seinem ursprünglichen Datenstand. Die Abdeckung ist geringer als bei den täglichen Snapshots.
+
+## Historische Fondspositionen
+
+- `GET /api/v1/holdings?as_of=2025-12-31` und `GET /api/v1/holdings/combined?as_of=2025-12-31` verwenden je Fonds die letzte Positionsliste am oder vor dem gewählten Stichtag. Ein Bestand mit späterem Datum wird ausgeschlossen.
+- Beim Depotimport kann `is_fund: true` einen Fonds markieren, auch wenn seine ISIN noch im Positionskatalog fehlt. Fehlende Fondsbestände stehen in `unresolved_funds`; ihr Gewicht verbleibt in der nicht aufgelösten Restposition.
+- Berichte werden mit `install_historical_holdings.py` aus geprüften ISIN- und Gewichtslisten ergänzt. Bereits vorhandene Stichtage werden übersprungen.
+
+## Manueller Yahoo-Onlineabruf
+
+`POST /api/v1/yahoo/refresh` ruft alle hinterlegten Yahoo-Symbole ab. Der jeweils letzte tatsächliche Kurszeitpunkt und die Kurswährung werden mitgespeichert; abgeschlossene Tageshistorien bleiben separat. Die Antwort enthält Zahl der erfolgreichen Abrufe, aktueller Handelstage und Fehler. `GET /api/v1/prices` liefert die zuletzt abgerufene Yahoo-Notierung als `live_quote`.
+
+Für fehlende Fonds-Rücknahmepreise aus belegter separater Quelle steht der Provider `fonds_nav` zur Verfügung. Am 18.12.2026 fehlende Yahoo-Schlusskurse wurden aus dem verifizierten `previousClose`-Feld ergänzt und mit `source=yahoo_previous_close` gekennzeichnet. Bei späterer Lieferung des vollständigen Tagesdatensatzes wird dieser übernommen.

@@ -18,11 +18,56 @@
           {% for entry in section.entries %}
           <div class="weight-row" role="listitem">
             <div class="weight-line">
-              <span class="weight-name"><span class="dot {{ 'slot-' ~ entry.slot if entry.slot else 'slot-other' }}" aria-hidden="true"></span>{% if entry.url %}<a href="{{ entry.url }}">{{ entry.label }}</a>{% else %}{{ entry.label }}{% endif %}{% if section.key != "asset" %} <span class="count">({{ entry.count }})</span>{% endif %}</span>
+              <span class="weight-name"><span class="dot {{ 'slot-' ~ entry.slot if entry.slot else 'slot-other' }}" aria-hidden="true"></span>{% if entry.url %}<a href="{{ entry.url }}">{{ entry.label }}</a>{% else %}{{ entry.label }}{% endif %}{% if section.key not in ("asset", "xray") %} <span class="count">({{ entry.count }})</span>{% endif %}</span>
               <span class="num weight-pct" title="{{ entry.amount.text if entry.amount else '' }} {{ entry.amount.currency if entry.amount else '' }}{% if entry.calculated %} · {{ entry.calculated }} berechnet{% endif %}">{{ entry.percent }}&nbsp;%</span>
             </div>
             <span class="bar" aria-hidden="true"><span style="width: {{ entry.bar }}%"></span></span>
             <span class="sub">{{ amount(entry.amount) }}{% if entry.calculated %} · berechnet{% endif %}{% if section.key == "asset" and entry.count > 1 %} · {{ entry.count }} Positionen{% endif %}</span>
+            {% if section.key == "xray" %}
+            <details class="xray-details">
+              <summary>Direkt {% if entry.direct.depot_percent is not none %}{{ entry.direct.depot_percent }}&nbsp;% Depot{% else %}unbekannt{% endif %} · {{ entry.count }} Fonds</summary>
+              <table class="xray-sources" aria-label="Zusammensetzung von {{ entry.label }}">
+                <thead><tr><th scope="col">Quelle</th><th scope="col">Depot</th><th scope="col">Position</th></tr></thead>
+                <tbody>
+                  {% for source in [entry.direct] + entry.funds %}
+                  <tr><th scope="row">{{ source.name }}{% if source.as_of %}<small>Stand {{ source.as_of }}</small>{% endif %}</th>
+                    <td>{% if source.depot_percent is not none %}{{ source.depot_percent }}&nbsp;%{% else %}unbekannt{% endif %}</td>
+                    <td>{% if source.position_percent is not none %}{{ source.position_percent }}&nbsp;%{% else %}unbekannt{% endif %}</td></tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+              <p class="xray-source-note">Depot = Anteil am gesamten Depotwert, Position = Anteil am ausgewiesenen Gesamtgewicht dieses Wertpapiers.</p>
+            </details>
+            {% elif section.key == "region" %}
+            <details class="xray-details region-details">
+              <summary>{{ entry.position_count }} {{ "Position" if entry.position_count == 1 else "Positionen" }} anzeigen</summary>
+              {% for country in entry.countries %}
+              <details class="region-country" open>
+                <summary><span>{{ country.name }}</span><strong>{{ country.percent }}&nbsp;%</strong></summary>
+                <table class="xray-sources" aria-label="Unternehmen in {{ country.name }}">
+                  <thead><tr><th scope="col">Unternehmen / Position</th><th scope="col">Depotanteil</th></tr></thead>
+                  <tbody>
+                    {% for member in country.members %}
+                    <tr><th scope="row">{{ member.name }}{% if member.isin %}<small>{{ member.isin }}</small>{% endif %}{% if member.classification_source %}<small>{{ member.classification_source }}</small>{% endif %}</th><td>{{ member.percent }}&nbsp;%</td></tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </details>
+              {% endfor %}
+            </details>
+            {% elif section.key in ("sektor", "branche", "land", "groesse") %}
+            <details class="xray-details {{ {'branche': 'industry-details', 'land': 'country-details', 'sektor': 'sector-details', 'groesse': 'size-details'}[section.key] }}">
+              <summary>{{ entry.count }} {{ "Position" if entry.count == 1 else "Positionen" }} anzeigen</summary>
+              <table class="xray-sources" aria-label="Unternehmen in {{ entry.label }}">
+                <thead><tr><th scope="col">Unternehmen / Position</th>{% if section.key == "groesse" %}<th scope="col">Marktkapitalisierung</th>{% endif %}<th scope="col">Depotanteil</th></tr></thead>
+                <tbody>
+                {% for member in entry.members %}
+                  <tr><th scope="row">{{ member.name }}{% if member.isin %}<small>{{ member.isin }}</small>{% endif %}{% if member.classification_source and section.key != "groesse" %}<small>{{ member.classification_source }}</small>{% endif %}</th>{% if section.key == "groesse" %}<td title="{{ member.classification_source or '' }}">{{ member.market_cap or "unbekannt" }}{% if member.market_cap_as_of %}<small>{{ member.market_cap_as_of }}</small>{% endif %}</td>{% endif %}<td>{{ member.percent }}&nbsp;%</td></tr>
+                {% endfor %}
+                </tbody>
+              </table>
+            </details>
+            {% endif %}
           </div>
           {% else %}<p class="empty-title">{{ "Kein Treffer" if query else "Kein Bestand" }}</p>{% endfor %}
         </div>
@@ -38,6 +83,7 @@
   {# Filterleiste: Suche, Depotauswahl und Stichtag (GET, ohne JavaScript nutzbar). #}
   <form method="get" action="{{ url_for('neu_analysis_page') }}" class="filterbar" id="an-filter">
     <input type="hidden" name="tab" value="{{ tab }}">
+    {% if tab == "gewichtung" %}<input type="hidden" name="dim" value="{{ dim }}">{% endif %}
     {% if tab == "steuern" %}
     {# Steuern laufen je Bank und Inhaber (Steuerbezug), nicht je Depot; Steuerjahr = Jahr des Stichtags. #}
     <label class="visually-hidden" for="an-subject">Steuerbezug</label>
@@ -69,6 +115,7 @@
     <button type="submit" name="move" value="today" class="btn{% if is_today %} is-current{% endif %}">Heute</button>
     <button type="submit" class="btn btn-primary">Anzeigen</button>
   </form>
+
   {% if precompute_notice %}<p class="warning" role="status" id="precompute-stale">{{ precompute_notice }}</p>{% endif %}
 
   <header class="analysis-head">
@@ -85,8 +132,10 @@
   {% if manual_error %}<p class="alert" role="alert" id="manual-error">Nicht übernommen: {{ manual_error }}</p>{% endif %}
   {% if manual_ok %}<p class="chip" role="status" id="manual-ok">{{ manual_ok }}</p>{% endif %}
   {% if tab == "gewichtung" %}
-    <h2 class="section-title">Gewichtungsanalyse</h2>
-    {% if summary %}<p class="section-sub" id="an-summary">{{ summary.assets }} {{ "Wertpapier" if summary.assets == 1 else "Wertpapiere" }} · {{ summary.classes }} {{ "Anlageklasse" if summary.classes == 1 else "Anlageklassen" }} · {{ summary.depots }} {{ "Depot" if summary.depots == 1 else "Depots" }} · {{ summary.currencies }} {{ "Kurswährung" if summary.currencies == 1 else "Kurswährungen" }} · Anteil am Kurswert in EUR</p>{% endif %}
+    <div class="weight-heading">
+      <h2 class="section-title">Gewichtungsanalyse</h2>
+      {% if summary %}<p class="section-sub" id="an-summary">{{ summary.assets }} {{ "Wertpapier" if summary.assets == 1 else "Wertpapiere" }} · {{ summary.classes }} {{ "Anlageklasse" if summary.classes == 1 else "Anlageklassen" }} · {{ summary.depots }} {{ "Depot" if summary.depots == 1 else "Depots" }} · {{ summary.currencies }} {{ "Kurswährung" if summary.currencies == 1 else "Kurswährungen" }} · Anteil am Kurswert in EUR</p>{% endif %}
+    </div>
     {% if unvalued %}<p class="chip chip-warn" id="an-unvalued" title="{{ unvalued|join(', ') }}">ohne Kurswert in EUR, nicht gewichtet: {{ unvalued|length }}</p>{% endif %}
     {% if asset_section %}
     <section class="weight-section" aria-labelledby="an-sec-asset">
@@ -100,10 +149,12 @@
       <nav class="subtabs" aria-label="Weitere Gewichtungen">
         {% for key, label, available in dims %}{% if available %}<a class="subtab{% if key == dim %} is-active{% endif %}" href="{{ url_for('neu_analysis_page', tab='gewichtung', dim=key, date=as_of_input, depot=selected_depot or none, q=query or none) }}#an-further"{% if key == dim %} aria-current="page"{% endif %}>{{ label }}</a>{% else %}<span class="subtab is-disabled" title="Braucht Fundamentaldaten der Wertpapiere (nicht angebunden)">{{ label }}</span>{% endif %}{% endfor %}
       </nav>
+      {% if further_section.unresolved_funds %}<p class="note">Für diesen Stichtag fehlen Positionslisten: {% for fund in further_section.unresolved_funds %}{{ fund.name }} ({{ fund.percent }} %){% if not loop.last %}, {% endif %}{% endfor %}. Anteil bleibt nicht aufgelöst.</p>{% endif %}
+      {% if dim in ("xray", "sektor", "branche", "region", "land", "groesse") and further_section.as_of %}<p class="note">Fonds- und ETF-Positionslisten: letzter verfügbarer Stand bis {{ further_section.as_of }}. Gewichte bezogen auf den bewerteten Depotbestand.</p>{% endif %}
       <div id="an-sec-{{ further_section.key }}">{{ weight_block(further_section, "") }}</div>
     </section>
     {% endif %}
-    <p class="note">Anteil = Kurswert ÷ Summe der bewerteten Kurswerte (Report, sonst Kurs-API bzw. letzte Abrechnung; berechnete Werte gekennzeichnet). Die Grafik zeigt die 8 größten Gruppen, den Rest als „Sonstige“; die Liste zeigt alle.</p>
+    <p class="note">Anteil = Kurswert ÷ Summe der bewerteten Kurswerte (Report, sonst Kurs-API bzw. letzte Abrechnung; berechnete Werte gekennzeichnet). {% if dim == "xray" %}X-Ray zeigt die 25 größten Positionen im Ring; der Rest bleibt als „Sonstige / nicht aufgelöst“ sichtbar.{% elif dim == "sektor" %}Sektoren berücksichtigen alle aufgelösten Positionen, fehlende Zuordnungen und nicht aufgelöste Depotanteile unter „Nicht zugeordnet“.{% elif dim == "branche" %}Branchengruppen nach GICS und kompatiblen öffentlichen Klassifikationen. Fehlende Zuordnungen und nicht aufgelöste Depotanteile erscheinen unter „Nicht zugeordnet“.{% elif dim == "region" %}Regionen nach UN-Geoschema (Japan separat, Zypern in Europa). Länder und Unternehmen werden nach ihrem wirtschaftlichen Risikoland bzw. vorliegenden Unternehmensländerangaben gruppiert. Alle Gewichte beziehen sich auf das gesamte bewertete Depot. Fehlende Angaben erscheinen unter „Nicht zugeordnet“.{% elif dim == "land" %}Die Grafik zeigt die 25 größten Länder, sonstige Länder und nicht zugeordnete Anteile separat. Die Liste enthält sämtliche Länder und ihre Unternehmen mit Anteilen am gesamten bewerteten Depot.{% elif dim == "groesse" %}Marktkapitalisierung in EUR zum letzten verfügbaren Datenstand bis zum gewählten Stichtag. Mega Cap ab 200 Mrd., Large Cap ab 10 Mrd., Mid Cap ab 2 Mrd., Small Cap ab 300 Mio., darunter Micro Cap. Fehlende Werte und nicht anwendbare Positionen erscheinen unter „Nicht zugeordnet“.{% else %}Die Grafik zeigt die 8 größten Gruppen, den Rest als „Sonstige“; die Liste zeigt alle.{% endif %}</p>
   {% elif tab == "gebuehren" %}
     <h2 class="section-title">ETF- und Fonds-Gebühren</h2>
     <p class="section-sub">Gebührenanalyse aller gehaltenen ETFs und Fonds vom {{ fees.date_from if fees else "" }} bis {{ fees.date_to if fees else "" }} (letzte 12 Monate ab dem Monatsende).</p>
