@@ -166,6 +166,34 @@
     {% if fold %}</details>{% endif %}
   {% endif %}
 
+  {% if cash_booking_revision is defined %}
+  <section id="cash-bookings-section">
+  <h2 id="cash-bookings">Manuelle Geldbuchungen</h2>
+  <p>Ein- und Auszahlungen ohne Beleg; sie zählen im Saldo und in der Buchungsliste mit (Herkunft „manuell“).</p>
+  {% if cash_booked %}<p class="notice" role="status">Geldbuchung gespeichert.</p>{% endif %}
+  {% if cash_bookings %}
+  <table id="cash-booking-list">
+    <thead><tr><th>Datum</th><th class="amount">Betrag</th><th>Verwendungszweck</th><th>Gegenpartei</th><th></th></tr></thead>
+    <tbody>
+    {% for row in cash_bookings %}
+      <tr>
+        <td><a href="{{ url_for('transaction_detail', event_id=row.event_id) }}">{{ row.date }}</a></td>
+        <td class="amount"><span class="amount-{{ row.tone }}">{{ row.amount }}</span> {{ row.currency }}</td>
+        <td>{{ row.purpose or "–" }}</td><td>{{ row.counterparty or "–" }}</td>
+        <td><form method="post" action="{{ url_for('delete_cash_booking', account_id=account.account_id, booking_id=row.booking_id) }}"
+              data-confirm="Geldbuchung vom {{ row.date }} über {{ row.amount }} {{ row.currency }} zurücknehmen?">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="expected_data_revision" value="{{ cash_booking_revision }}">
+          <button type="submit">Zurücknehmen</button></form></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p id="cash-booking-empty">Noch keine manuellen Geldbuchungen für dieses Konto.</p>{% endif %}
+  <p><a id="cash-booking-new" href="{{ url_for('new_cash_booking', account_id=account.account_id) }}">Geldbuchung ohne Beleg erfassen</a></p>
+  </section>
+  {% endif %}
+
   {% if delivery_revision is defined %}
   {% if fold %}<details class="section-fold" id="fold-deliveries"{% if fold_open %} open{% endif %}><summary>{% endif %}<h2 id="deliveries">Ein-/Auslieferungen und Überträge</h2>{% if fold %}</summary>{% endif %}
   <p>Nachträglich gebuchte Stückbewegungen ohne Geld; in der Performance-Berechnung performanceneutral.</p>

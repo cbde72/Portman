@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% set active = "accounts_page" %}
+{% block title %}Geldbuchung erfassen · {{ account.name }}{% endblock %}
+{% block content %}
+  <p><a href="{{ url_for('account_detail', account_id=account.account_id) }}#cash-bookings">← {{ account.name }}</a></p>
+  <h1>Geldbuchung ohne Beleg erfassen</h1>
+  <p>Ein- oder Auszahlung auf dem Konto <strong>{{ account.name }}</strong> ({{ account.currency }}), die in keinem Beleg steht. Sie zählt ab dem Buchungsdatum im Saldo, erscheint in der Buchungsliste (Herkunft „manuell“) und lässt sich auf der Kontoseite zurücknehmen. Kommt der Umsatz später mit einem Kontoauszug, die manuelle Buchung vorher zurücknehmen, sonst zählt er doppelt.</p>
+  {% if action_error %}<p id="action-error" class="error" role="alert">{{ action_error }}</p>{% endif %}
+  <form id="cash-booking-form" method="post" action="{{ url_for('record_cash_booking', account_id=account.account_id) }}">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="booking_id" value="{{ booking.booking_id }}">
+    <input type="hidden" name="expected_data_revision" value="{{ booking_revision }}">
+    <div class="field"><label for="cash-booking-direction">Richtung</label>
+      <select id="cash-booking-direction" name="direction" required>
+        <option value="">bitte wählen</option>
+        {% for value, label in directions %}<option value="{{ value }}"{% if value == booking.direction %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></div>
+    <div class="field"><label for="cash-booking-amount">Betrag in {{ account.currency }}</label><input id="cash-booking-amount" name="amount" value="{{ booking.amount }}" inputmode="decimal" placeholder="z. B. 1234,56" required></div>
+    <div class="field"><label for="cash-booking-date">Buchungsdatum</label><input id="cash-booking-date" type="date" name="effective_date" value="{{ booking.effective_date }}" required></div>
+    <div class="field"><label for="cash-booking-purpose">Verwendungszweck (optional)</label><input id="cash-booking-purpose" name="purpose" value="{{ booking.purpose }}" maxlength="500"></div>
+    <div class="field"><label for="cash-booking-counterparty">Gegenpartei (optional)</label><input id="cash-booking-counterparty" name="counterparty" value="{{ booking.counterparty }}" maxlength="200"></div>
+    <button type="submit">Geldbuchung speichern</button>
+  </form>
+{% endblock %}

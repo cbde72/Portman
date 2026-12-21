@@ -65,6 +65,9 @@ from portman_v10.web import neu as neu_view
 from portman_v10.web.capital_actions import (CAPITAL_ACTION_FIELDS, KIND_LABELS as CAPITAL_ACTION_KIND_LABELS,
                                              capital_action_input_from_form, capital_action_rows, document_action_rows)
 from portman_v10.web.realized import realized_view
+from portman_v10.web.cash_bookings import (
+    CASH_BOOKING_FIELDS, DIRECTION_LABELS as CASH_DIRECTION_LABELS, cash_booking_input_from_form, cash_booking_rows,
+)
 from portman_v10.web.deliveries import DELIVERY_FIELDS, KIND_LABELS as DELIVERY_KIND_LABELS, delivery_input_from_form, delivery_rows
 from portman_v10.web.overview import STEPS, parse_anchor, shift
 from portman_v10.web.holdings import line_view, parse_as_of
@@ -6188,6 +6191,80 @@ def create_app(
             "delivered": request.args.get("delivered") if request.method == "GET" else None,
         }
 
+    def cash_booking_context(account):
+        """Nutzerauftrag 21.12.2026: manuelle Geldbuchungen eines Geldkontos; nur über den Anwendungsadapter."""
+        if account.kind != "cash" or not hasattr(workflow, "record_manual_cash_booking"):
+            return {}
+        try:
+            revision = workflow.get_overview(date.today(), (account.account_id,)).data_revision
+            bookings = workflow.list_manual_cash_bookings(account.account_id)
+        except ApplicationError:
+            return {}
+        return {"cash_booking_revision": revision, "cash_bookings": cash_booking_rows(bookings),
+                "cash_booked": request.args.get("cash_booked") if request.method == "GET" else None}
+
+    def render_cash_booking_form(account_id: str, *, action_error=None, values=None, status=200):
+        try:
+            account = workflow.get_account(account_id)
+        except ApplicationError as error:
+            abort(404, description=error.message)
+        if account.kind != "cash":
+            abort(404, description="Geldbuchungen nur für Geldkonten")
+        form = {key: "" for key in CASH_BOOKING_FIELDS} | {"effective_date": date.today().isoformat()} | dict(values or {})
+        form["booking_id"] = form.get("booking_id") or secrets.token_hex(16)  # Wiederholungsschutz für dieses Formular
+        try:
+            revision = workflow.get_overview(date.today(), (account_id,)).data_revision
+        except ApplicationError as error:
+            revision, action_error, status = "", action_error or f"Datenstand nicht lesbar: {error.message}", 409
+        return render_template(
+            "cash_booking.html", account=account, booking=form, directions=tuple(CASH_DIRECTION_LABELS.items()),
+            booking_revision=revision, action_error=action_error,
+            csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
+            branch=branch, commit=commit, profile=profile), status
+
+    @app.get("/accounts/<account_id>/cash-bookings/new")
+    def new_cash_booking(account_id: str):
+        return render_cash_booking_form(account_id)
+
+    @app.post("/accounts/<account_id>/cash-bookings")
+    def record_cash_booking(account_id: str):
+        """Erneutes Absenden derselben Formularkennung bucht nicht doppelt."""
+        try:
+            account = workflow.get_account(account_id)
+        except ApplicationError as error:
+            abort(404, description=error.message)
+        entered = {key: request.form.get(key, "") for key in CASH_BOOKING_FIELDS}
+        booking_id = entered["booking_id"].strip()
+        if booking_id and any(item.booking_id == booking_id for item in workflow.list_manual_cash_bookings(account.account_id)):
+            return redirect(url_for("account_detail", account_id=account_id, cash_booked=booking_id) + "#cash-bookings", code=303)
+        try:
+            expected = int(request.form.get("expected_data_revision", ""))
+            saved = workflow.record_manual_cash_booking(cash_booking_input_from_form(request.form, account, expected))
+        except (ValueError, OpeningFormError) as error:
+            return render_cash_booking_form(account_id, action_error=f"Geldbuchung nicht gespeichert: {error}",
+                                            values=entered, status=400)
+        except ApplicationError as error:
+            message = ("Daten wurden inzwischen geändert; bitte Eingaben prüfen und erneut speichern."
+                       if error.code == ErrorCode.STALE_REVISION else error.message)
+            return render_cash_booking_form(account_id, action_error=f"Geldbuchung nicht gespeichert: {message}",
+                                            values=entered, status=409 if error.code == ErrorCode.STALE_REVISION else 400)
+        return redirect(url_for("account_detail", account_id=account_id, cash_booked=saved.booking_id) + "#cash-bookings",
+                        code=303)
+
+    @app.post("/accounts/<account_id>/cash-bookings/<booking_id>/delete")
+    def delete_cash_booking(account_id: str, booking_id: str):
+        try:
+            workflow.get_account(account_id)
+            workflow.delete_manual_cash_booking(booking_id, int(request.form.get("expected_data_revision", "")))
+        except ValueError:
+            return render_account_detail(account_id, action_error="Rücknahme nicht möglich: Datenstand fehlt.", status=400)
+        except ApplicationError as error:
+            if error.code == ErrorCode.NOT_FOUND:
+                abort(404, description=error.message)
+            return render_account_detail(account_id, action_error=f"Geldbuchung nicht zurückgenommen: {error.message}",
+                                         status=409)
+        return redirect(url_for("account_detail", account_id=account_id) + "#cash-bookings", code=303)
+
     def capital_action_context(account):
         """Kapitalmaßnahmen des Depots mit Rücknahme; nur über den Anwendungsadapter."""
         if account.kind != "position" or not hasattr(workflow, "list_capital_actions"):
@@ -6313,6 +6390,7 @@ def create_app(
         context["holdings"] = depot_holdings(account) if account.kind == "position" else None
         context.update(delivery_context(account))
         context.update(capital_action_context(account))
+        context.update(cash_booking_context(account))
         if account.kind == "position" and hasattr(workflow, "get_depot_development"):
             as_of, _error, _navigation = as_of_navigation("account_detail", "#development", account_id=account_id)
             context["development"] = depot_development_view(account_id, as_of)

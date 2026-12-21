@@ -1999,6 +1999,45 @@ class FakeService(OfflineOnlineService):
         self._record_audit("security_delivery", delivery_id, "delete", before, None)
         return self.data_revision
 
+    def record_manual_cash_booking(self, value):
+        """Fake: Revision, Dublette, Geldkonto und Kontowährung werden geprüft (Nutzerauftrag 21.12.2026)."""
+        from portman_v10.application.contracts import ManualCashBooking, ManualCashBookingInput
+        if not isinstance(value, ManualCashBookingInput):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Geldbuchung hat den falschen Vertragstyp")
+        if value.expected_data_revision != self.data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; Geldbuchung neu prüfen")
+        bookings = self.__dict__.setdefault("manual_cash_bookings", {})
+        if value.booking_id in bookings:
+            raise ApplicationError(ErrorCode.POSSIBLE_DUPLICATE, "Diese Geldbuchung ist bereits gespeichert")
+        account = self.accounts.get(value.account_id)
+        if account is None:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Konto nicht gefunden")
+        if account.kind != "cash" or account.currency != value.currency:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Geldbuchungen nur auf Geldkonten in Kontowährung")
+        self.data_revision += 1
+        booking = ManualCashBooking(value.booking_id, f"manual-cash-{value.booking_id}", value.account_id,
+                                    value.effective_date, value.amount, value.currency, value.purpose, value.counterparty,
+                                    self.data_revision)
+        bookings[value.booking_id] = booking
+        self._record_audit("manual_cash_booking", value.booking_id, "create", None, booking)
+        return booking
+
+    def list_manual_cash_bookings(self, account_id: str | None = None):
+        bookings = getattr(self, "manual_cash_bookings", {}).values()
+        return tuple(sorted((item for item in bookings if account_id is None or item.account_id == account_id),
+                            key=lambda item: (item.effective_date, item.booking_id), reverse=True))
+
+    def delete_manual_cash_booking(self, booking_id: str, expected_data_revision: int) -> int:
+        bookings = getattr(self, "manual_cash_bookings", {})
+        if booking_id not in bookings:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Manuelle Geldbuchung nicht gefunden")
+        if expected_data_revision != self.data_revision:
+            raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; Rücknahme neu prüfen")
+        self.data_revision += 1
+        before = bookings.pop(booking_id)
+        self._record_audit("manual_cash_booking", booking_id, "delete", before, None)
+        return self.data_revision
+
     def list_transfer_legs(self, account_id: str | None = None):
         """4.42: Die Fake-Schnittstelle kennt keine Importe; Belegseiten nur, wenn ein Test sie setzt."""
         legs = getattr(self, "transfer_legs", ())
