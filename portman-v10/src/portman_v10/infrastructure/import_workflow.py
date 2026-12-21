@@ -2380,6 +2380,24 @@ class ImportWorkflow(OnlineServiceMixin):
 
         return delete_security_delivery(self.store, delivery_id, expected_data_revision)
 
+    def record_manual_cash_booking(self, value):
+        """Nutzerauftrag 21.12.2026: Geldbuchung ohne Beleg auf einem Geldkonto."""
+        from portman_v10.infrastructure.manual_cash_bookings import record_manual_cash_booking
+
+        return record_manual_cash_booking(self.store, value)
+
+    def list_manual_cash_bookings(self, account_id=None):
+        """Manuelle Geldbuchungen, neueste zuerst; optional je Konto."""
+        from portman_v10.infrastructure.manual_cash_bookings import list_manual_cash_bookings
+
+        return list_manual_cash_bookings(self.store, account_id)
+
+    def delete_manual_cash_booking(self, booking_id, expected_data_revision):
+        """Manuelle Geldbuchung zurücknehmen, solange keine Zuordnung daran hängt."""
+        from portman_v10.infrastructure.manual_cash_bookings import delete_manual_cash_booking
+
+        return delete_manual_cash_booking(self.store, booking_id, expected_data_revision)
+
     def list_transfer_legs(self, account_id=None):
         """Parserauftrag 4.42: belegte Übertragsseiten übernommener Importe."""
         from portman_v10.infrastructure.transfer_legs import list_transfer_legs

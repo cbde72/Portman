@@ -3216,6 +3216,48 @@ class SecurityDelivery:
     data_revision: int
 
 
+@dataclass(frozen=True, slots=True)
+class ManualCashBookingInput:
+    """Nutzerauftrag 21.12.2026: Geldbuchung ohne Beleg auf einem Geldkonto (Einzahlung positiv, Auszahlung negativ).
+
+    Wird ein gewöhnlicher Geldvorgang (CASH_BOOKING) mit Herkunft „manuell“; booking_id ist der Wiederholungsschutz
+    (zweite Einreichung → POSSIBLE_DUPLICATE). Die Währung muss die Kontowährung sein."""
+
+    booking_id: str
+    account_id: str
+    effective_date: date
+    amount: ExactValue
+    currency: str
+    expected_data_revision: int
+    purpose: str | None = None
+    counterparty: str | None = None
+
+    def __post_init__(self):
+        _required(self.booking_id, "booking_id")
+        _required(self.account_id, "account_id")
+        _required(self.currency, "currency")
+        _decimal(self.amount, "amount", required=True)
+        if compare_decimal_text(self.amount.text, "0") == 0:
+            raise ValueError("Betrag darf nicht 0 sein")
+        if not isinstance(self.effective_date, date):
+            raise ValueError("Buchungsdatum fehlt")
+
+
+@dataclass(frozen=True, slots=True)
+class ManualCashBooking:
+    """Gespeicherte manuelle Geldbuchung (Nutzerauftrag 21.12.2026)."""
+
+    booking_id: str
+    event_id: str
+    account_id: str
+    effective_date: date
+    amount: ExactValue
+    currency: str
+    purpose: str | None
+    counterparty: str | None
+    data_revision: int
+
+
 # Parserauftrag 4.42: höchster Abstand in Kalendertagen zwischen Ausgang und Eingang eines gepaarten Übertrags.
 TRANSFER_PAIR_WINDOW_DAYS = 14
 
@@ -3969,6 +4011,9 @@ class ApplicationService(OnlineBankingService, Protocol):
     def record_security_delivery(self, value: SecurityDeliveryInput) -> SecurityDelivery: ...
     def list_security_deliveries(self, account_id: str | None = None) -> tuple[SecurityDelivery, ...]: ...
     def delete_security_delivery(self, delivery_id: str, expected_data_revision: int) -> int: ...
+    def record_manual_cash_booking(self, value: ManualCashBookingInput) -> ManualCashBooking: ...
+    def list_manual_cash_bookings(self, account_id: str | None = None) -> tuple[ManualCashBooking, ...]: ...
+    def delete_manual_cash_booking(self, booking_id: str, expected_data_revision: int) -> int: ...
     def list_transfer_legs(self, account_id: str | None = None) -> tuple[SecurityTransferLeg, ...]: ...
     def pair_transfer_legs(self) -> int: ...
     def save_exemption_order(self, value: ExemptionOrderInput) -> ExemptionOrder: ...
