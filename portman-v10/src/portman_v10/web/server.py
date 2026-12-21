@@ -521,6 +521,7 @@ def _valuation_view(item) -> dict | None:
             "price": _rational_money_view(value.price, value.price_currency),
             "price_date": value.price_date.isoformat() if value.price_date else None,
             "source": value.source, "gain_loss": _cent_rational_view(value.gain_loss, value.currency, signed=True),
+            "purchase_value": _cent_rational_view(value.purchase_value, value.currency),
             "fx_rate": (_quantity_text(value.price / value.unit_value)
                         if value.price is not None and value.unit_value is not None and value.unit_value.numerator != 0
                         and value.price_currency != value.currency else None),
@@ -6422,7 +6423,11 @@ def create_app(
             holdings = cached_depot_holdings(as_of, (account_id,))
         except ApplicationError:
             return ()
-        totals = getattr(holdings, "totals", ())
+        # Nutzerauftrag 21.12.2026: fehlende Reportwerte durch berechnete Werte des Kerns ersetzt (wie /neu/bestand,
+        # DepotHoldings.totals_with_calculated); die Zahl berechneter Werte wird je Summe ausgewiesen.
+        with_calculated = getattr(holdings, "totals_with_calculated", None)
+        totals = with_calculated if with_calculated is not None else getattr(holdings, "totals", ())
+        calculated = {(metric, currency): count for metric, currency, count in (getattr(holdings, "calculated_counts", None) or ())}
         by_instrument = {item.instrument_id: item for item in getattr(holdings, "items", ())}
         names = instrument_names() if any(getattr(total, "unavailable_instrument_ids", ()) for total in totals) else {}
         rows = []
@@ -6450,7 +6455,9 @@ def create_app(
                 "metric": DEPOT_TOTAL_LABELS.get(total.metric, total.metric), "metric_code": total.metric,
                 "currency": total.currency or ("–" if total.completeness == "not_reported" else "Währung unbekannt"),
                 "completeness": total.completeness,
-                "amount": _money_view(total.amount, total.currency, signed=True),
+                "amount": (_cent_money_view if calculated.get((total.metric, total.currency)) else _money_view)(
+                    total.amount, total.currency, signed=True),
+                "calculated": calculated.get((total.metric, total.currency), 0),
                 "holding_count": total.holding_count, "unavailable_count": total.unavailable_count, "gaps": tuple(gaps),
             })
         return tuple(rows)

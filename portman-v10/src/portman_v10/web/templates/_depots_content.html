@@ -35,16 +35,16 @@
       {% if group.positions %}
         {{ depot_view(group.data, as_of, "depot-view-" ~ group.account.account_id, None, False) }}
         {% if group.totals %}
-          <details class="table-fold" id="depot-totals-fold-{{ group.account.account_id }}"><summary><span class="table-fold-title">Summen laut Report je Währung <small>({{ group.totals|length }})</small></span></summary>
+          <details class="table-fold" id="depot-totals-fold-{{ group.account.account_id }}"><summary><span class="table-fold-title">Summen je Währung <small>({{ group.totals|length }})</small></span></summary>
           <table class="depot-totals" id="depot-totals-{{ group.account.account_id }}">
-            <caption>Summen laut Report je Währung</caption>
+            <caption>Summen je Währung (laut Report; fehlende Werte berechnet)</caption>
             <thead><tr><th>Kennzahl</th><th>Währung</th><th class="amount">Summe</th></tr></thead>
             <tbody>
               {% for total in group.totals %}
                 <tr data-metric="{{ total.metric_code }}" data-completeness="{{ total.completeness }}">
                   <td>{{ total.metric }}</td>
                   <td>{{ total.currency }}</td>
-                  <td class="amount">{% if total.amount %}<span class="{% if total.amount.tone %}amount-{{ total.amount.tone }}{% endif %}">{{ total.amount.text }}</span>{% else %}{{ total_gaps(total) }}{% endif %}</td>
+                  <td class="amount">{% if total.amount %}<span class="{% if total.amount.tone %}amount-{{ total.amount.tone }}{% endif %}"{% if total.amount.title %} title="{{ total.amount.title }}"{% endif %}>{{ total.amount.text }}</span>{% if total.calculated %} <small class="check-point">(davon {{ total.calculated }} berechnet)</small>{% endif %}{% else %}{{ total_gaps(total) }}{% endif %}</td>
                 </tr>
               {% endfor %}
             </tbody>
@@ -57,5 +57,5 @@
       </details>
     </section>
   {% endfor %}
-  {% if groups %}<p><small>Werte wie im Finanzreport am jeweiligen Reportstichtag belegt; nach dem Stichtag gekaufte oder verkaufte Stücke sind hier nicht enthalten (Fortschreibung und Abweichungen auf der jeweiligen Depotseite). „–“: im Beleg nicht vorhanden oder noch nicht übernommen. Einstandskurs aus dem Kern (Kaufwert ÷ Reportstückzahl); „≈“ markiert eine nur zur Anzeige gerundete Zahl. Summen kommen aus dem Kern, getrennt je Währung; fehlt ein Wert oder die Währung, wird kein Teilbetrag gezeigt. Kopfzeile je Depot: Kurswert und Gewinn/Verlust aus denselben Summen.</small></p>{% endif %}
+  {% if groups %}<p><small>Werte wie im Finanzreport am jeweiligen Reportstichtag belegt; nach dem Stichtag gekaufte oder verkaufte Stücke sind hier nicht enthalten (Fortschreibung und Abweichungen auf der jeweiligen Depotseite). „–“: im Beleg nicht vorhanden oder noch nicht übernommen. Ohne Reportwert zeigt die Zeile den Kurswert aus dem letzten bekannten Kurs bis zum Stichtag (Report, Abrechnung oder Kurs-API), markiert als „berechnet“; er zählt in den Summen mit (wie unter „Depotbestand“ der neuen Oberfläche). Einstandskurs aus dem Kern (Kaufwert ÷ Reportstückzahl); „≈“ markiert eine nur zur Anzeige gerundete Zahl. Summen kommen aus dem Kern, getrennt je Währung; fehlt ein Wert oder die Währung, wird kein Teilbetrag gezeigt. Kopfzeile je Depot: Kurswert und Gewinn/Verlust aus denselben Summen.</small></p>{% endif %}
 </div>
