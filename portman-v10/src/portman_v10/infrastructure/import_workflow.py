@@ -2267,6 +2267,7 @@ class ImportWorkflow(OnlineServiceMixin):
         jobs = holdings(()) + [lambda: self.get_wealth_by_institution(as_of), self.transaction_count]
         jobs += [lambda scope=scope: self.get_depot_holdings(as_of, scope, include_history=False) for scope in scopes]
         jobs += views(())
+        jobs.append(lambda: self.get_dividend_calendar(as_of))  # Seite Dividenden, alle Depots netto (21.12.2026)
         jobs += [lambda: self.get_tax_analysis(as_of.year, None), lambda: self.get_tax_analysis(as_of.year - 1, None),
                  lambda: self.forecast_advance_tax(as_of)]
         # Verlustverrechnung im Reiter Steuern: Verrechnungsläufe und Topfbewegungen aller Bezugsjahre (20.12.2026).
@@ -2309,6 +2310,18 @@ class ImportWorkflow(OnlineServiceMixin):
 
         return self._stored("gebuehren", (as_of, tuple(account_ids), currency, bool(include_sold)),
                             lambda: build_fund_costs(self.store, as_of, tuple(account_ids), currency, include_sold))
+
+    def get_dividend_calendar(self, as_of, account_ids=(), currency="EUR", net=True):
+        """Seite Dividenden (21.12.2026): Dividenden je Jahr und Monat und Schätzung für das Folgejahr."""
+        from portman_v10.infrastructure.dividend_outlook import fetch_outlook
+        from portman_v10.infrastructure.dividends import build_dividend_calendar
+
+        # Angekündigte Zahlungen (DivvyDiary über den Datenserver): ihr Stand gehört zum Schlüssel, damit ein neuer
+        # Abruf die Schätzung erneuert, ohne die Buchungsdaten zu berühren.
+        outlook_stamp, outlook = fetch_outlook()
+        return self._stored("dividenden", (as_of, tuple(account_ids), currency, bool(net), outlook_stamp),
+                            lambda: build_dividend_calendar(self.store, as_of, tuple(account_ids), currency, bool(net),
+                                                            outlook))
 
     def get_payments(self, date_from, date_to, mode="earnings", granularity="year", account_ids=(), currency="EUR",
                      net=False):

@@ -2007,6 +2007,13 @@ class FakeService(OfflineOnlineService):
     def pair_transfer_legs(self) -> int:
         return 0
 
+    def get_dividend_calendar(self, as_of: date, account_ids: tuple[str, ...] = (), currency: str = "EUR", net: bool = True):
+        """Fake ohne Zahlungen: leeres Dividendenraster mit leerer Schätzung für das Folgejahr."""
+        from portman_v10.application.dividends import DividendCalendar, basis_period, forecast
+
+        estimate, _ = forecast((), {}, {}, as_of.year + 1)
+        return DividendCalendar(as_of, currency, tuple(sorted(account_ids)), None, net, (), estimate, *basis_period(as_of), ())
+
     def get_payments(self, date_from: date, date_to: date, mode: str = "earnings", granularity: str = "year",
                      account_ids: tuple[str, ...] = (), currency: str = "EUR", net: bool = False):
         """Fake ohne Einordnung: leere Zahlungsübersicht mit Vertragsform und Validierung."""

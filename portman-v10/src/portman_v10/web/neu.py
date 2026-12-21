@@ -294,6 +294,7 @@ NEU_NAV = (
     ("Vermögen", (("neu_dashboard_page", "Dashboard", "pie"),
                   ("neu_depot_holdings_page", "Depotbestand", "layers"),
                   ("neu_analysis_page", "Portfolioanalyse", "pie"),
+                  ("neu_dividends_page", "Dividenden", "grid"),
                   ("neu_market_optimization", "Optimierung", "pie"))),
     ("Import", (("neu_background_page", "Hintergrund", "list"),)),
 )

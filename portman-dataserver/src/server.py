@@ -473,6 +473,7 @@ def start_fetcher(interval_hours: float) -> None:
         ("Sifting", "sifting_scheduler.py", "SIFTING_API_KEY"),
         ("Nasdaq Data Link", "quandl_scheduler.py", "NASDAQ_DATA_LINK_API_KEY"),
         ("DivvyDiary", "divvydiary_scheduler.py", "DIVVYDIARY_ICAL_URL"),
+        ("DivvyDiary Wertpapierseiten", "divvydiary_symbols_scheduler.py", None),
         ("Tiingo", "marketdata_scheduler.py", "TIINGO_API_KEY", "tiingo"),
         ("Financial Modeling Prep", "marketdata_scheduler.py", "FMP_API_KEY", "fmp"),
         ("Marketstack", "marketdata_scheduler.py", "MARKETSTACK_API_KEY", "marketstack"),
@@ -488,6 +489,8 @@ def start_fetcher(interval_hours: float) -> None:
         "Twelve Data": 2.0,
         # CoinGecko Demo: 10.000 API-Aufrufe pro Monat; zwei Aufrufe je Lauf.
         "CoinGecko Bitcoin": 4.0,
+        # Öffentliche Seiten, je ISIN ein Abruf mit 3 s Abstand: einmal am Tag genügt (Termine ändern sich selten).
+        "DivvyDiary Wertpapierseiten": 24.0,
     }
 
     def loop() -> None:
@@ -715,6 +718,7 @@ def api_openapi_spec() -> dict[str, Any]:
             "/api/v1/prices": {"get": {"summary": "Kurse mit Zeitraum und Intervall abfragen", "parameters": [query("isin", "ISIN", True), query("provider", "Anbieter-ID"), query("from", "Startdatum YYYY-MM-DD"), query("to", "Enddatum YYYY-MM-DD"), query("interval", "daily, hourly (Twelve Data), weekly oder monthly"), query("limit", "Maximal 5000 Zeilen"), query("offset", "Ergebnisoffset")], "responses": {"200": ok}}},
             "/api/v1/data": {"get": {"summary": "Datensatz eines Anbieters abfragen", "parameters": [query("provider", "Anbieter-ID, ecb, divvydiary oder all", True), query("dataset", "all, quotes, intraday_quotes, actions, dividends, splits, live, sentiment, news, news_word_weights, fx oder calendar"), query("isin", "Optionaler Wertpapierfilter"), query("currency", "Währungsfilter für EZB"), query("from", "Startdatum YYYY-MM-DD"), query("to", "Enddatum YYYY-MM-DD"), query("limit", "Maximal 5000 Zeilen"), query("offset", "Ergebnisoffset")], "responses": {"200": ok}}},
             "/api/v1/fx": {"get": {"summary": "EZB-Wechselkurse abrufen", "parameters": [query("currency", "ISO-Währungscode"), query("from", "Startdatum YYYY-MM-DD"), query("to", "Enddatum YYYY-MM-DD"), query("limit", "Maximal 5000 Zeilen"), query("offset", "Ergebnisoffset")], "responses": {"200": ok}}},
+            "/api/v1/dividends/outlook": {"get": {"summary": "DivvyDiary je ISIN: Forward-Dividende, Zahlweise, Termine (forecast=False bestätigt)", "parameters": [query("isin", "ISIN, mehrfach oder kommagetrennt; leer = alle")], "responses": {"200": ok}}},
             "/api/v1/dividends": {"get": {"summary": "Importierte DivvyDiary-Termine abrufen", "parameters": [query("from", "Startdatum YYYY-MM-DD"), query("to", "Enddatum YYYY-MM-DD"), query("limit", "Maximal 5000 Zeilen"), query("offset", "Ergebnisoffset")], "responses": {"200": ok}}},
             "/api/v1/factsheet-summary": {"get": {"summary": "Zusammengefasste Daten aller lokalen ETF-Factsheets abrufen", "responses": {"200": ok}}},
             "/api/v1/factsheets/{isin}/ter": {"get": {"summary": "TER eines ETF anhand der ISIN abrufen", "parameters": [{"name": "isin", "in": "path", "required": True, "schema": {"type": "string"}}], "responses": {"200": ok, "404": {"description": "ISIN nicht im Factsheet-Katalog"}}}},
@@ -1492,6 +1496,14 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                     self._json(400, {"error": str(error)})
                     return
                 self._json(200, {"provider": "ecb", "base": "EUR", "unit": "Fremdwährung pro EUR", "data": rows, "meta": meta})
+                return
+
+            if parsed.path == "/api/v1/dividends/outlook":
+                import divvydiary_symbols_scheduler
+
+                query = parse_qs(parsed.query)
+                isins = [value.strip().upper() for item in query.get("isin", []) for value in item.split(",") if value.strip()]
+                self._json(200, {"provider": "divvydiary", **divvydiary_symbols_scheduler.load(isins or None)})
                 return
 
             if parsed.path == "/api/v1/dividends":

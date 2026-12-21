@@ -29,6 +29,7 @@ Die API ist eine read-only REST-Schnittstelle. Sie gibt ausschließlich lokal ge
 | `GET /api/v1/data?provider=finnhub&isin=US0378331005&dataset=live` | Letzte gespeicherte Notierung |
 | `GET /api/v1/fx?currency=USD&from=2025-01-01` | EZB-Kurse (Einheiten Fremdwährung je EUR) |
 | `GET /api/v1/dividends?from=2025-01-01` | DivvyDiary-iCalendar-Ereignisse |
+| `GET /api/v1/dividends/outlook?isin=US7561091049` | DivvyDiary je ISIN (öffentliche Wertpapierseite, täglich): Forward-Dividende je Stück (`dividend_rate`, `dividend_currency`), Zahlweise und Termine der letzten 400 Tage samt angekündigter (`forecast` = false) bzw. geschätzter Zahlungen; Beträge als Dezimaltext |
 | `GET /api/v1/factsheets/{ISIN}/ter` | TER/Laufende Kosten für eine ISIN; Antwort enthält Stichtag und Quelle |
 | `GET /api/v1/factsheets/{ISIN}/distribution` | Ausschüttungsart für eine ISIN; Antwort enthält Stichtag und Quelle |
 | `GET /api/v1/holdings` | ETF-Positionslisten mit Quelle, Stichtag und historischer Snapshot-Liste |

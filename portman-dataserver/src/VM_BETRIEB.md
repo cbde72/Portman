@@ -110,6 +110,9 @@ Die Oberfläche kann Yahoo Finance, Alpha Vantage, EODHD, Leeway, Finnhub, Sifti
 - /api/securities?provider=quandl
 - /api/fx?currency=USD   (tägliche EZB-Referenzkurse, EUR als Basis)
 - /api/dividends?provider=divvydiary
+- /api/v1/dividends/outlook?isin=…   (DivvyDiary-Wertpapierseiten, Abruf „DivvyDiary Wertpapierseiten“ einmal täglich für die
+  ISINs der Wertpapierliste, 3 s Abstand je Seite; Datei `data/divvydiary_symbols.json`; Portman V10 nutzt die bestätigten
+  Termine für die Dividendenschätzung)
 - /api/prices?isin=US0378331005&provider=alpha_vantage&interval=weekly
 - /api/prices?isin=US0378331005&provider=eodhd&interval=daily
 - /api/prices?isin=US0378331005&provider=leeway&interval=daily

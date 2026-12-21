@@ -178,6 +178,20 @@
     {% elif capital.empty %}
       <div class="empty"><p class="empty-title">Kein Bestand in den gewählten Depots</p></div>
     {% else %}
+    {% if capital.grid %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/heatgrid.css') }}">
+    <div class="card heat-panel" id="an-capital-grid">
+      <div class="table-wrap"><table class="heat-grid heat-grey" aria-label="Netto-Zufluss je Jahr und Monat">
+        <thead><tr><th scope="col"></th><th scope="col">Gesamt</th>{% for cell in capital.grid[0].cells %}<th scope="col">{{ cell.month }}</th>{% endfor %}</tr></thead>
+        <tbody>{% for row in capital.grid %}
+          <tr><th scope="row">{{ row.year }}</th>
+            <td class="total lv{{ row.total_level }}">{{ row.total }}{% if row.total_flag %}<sup title="Bewegung ohne Wert">*</sup>{% endif %}</td>
+            {% for cell in row.cells %}<td class="{{ 'none' if cell.none else 'lv' ~ cell.level }}" title="{{ cell.month }} {{ row.year }}">{{ cell.text }}{% if cell.flag %}<sup title="Bewegung ohne Wert">*</sup>{% endif %}</td>{% endfor %}
+          </tr>{% endfor %}</tbody>
+      </table></div>
+      <p class="heat-hint"><small>Netto-Zufluss in EUR = Käufe + Einlieferungen − Verkäufe (Erlös) − Auslieferungen je Monat; je dunkler, desto größer der Betrag. * = Bewegung ohne Wert.</small></p>
+    </div>
+    {% endif %}
     <dl class="kpis card cap-kpis" id="an-capital-kpis">
       <div class="kpi kpi-main"><dt>Depotwert {{ capital.as_of }}</dt><dd>{% if capital.value %}{{ capital.value.text }}&nbsp;{{ capital.value.currency }}{% else %}<span title="Mindestens eine Position ohne Kurs">–</span>{% endif %}</dd></div>
       <div class="kpi kpi-main"><dt>Investiert</dt><dd>{{ capital.invested.text }}&nbsp;{{ capital.invested.currency }}{% if capital.unvalued %}<sup title="{{ capital.unvalued }} Bewegungen ohne Wert nicht enthalten">*</sup>{% endif %}</dd></div>

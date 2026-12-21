@@ -63,3 +63,16 @@ def capital_overview(returns: PortfolioReturns) -> CapitalOverview | None:
     return CapitalOverview(returns.currency, returns.data_revision, tuple(months), last.value_end, last.invested,
                            last.unvalued_moves, gain, gain_ratio, net_12, net_12_partial, month_flows, tuple(year_flows),
                            tuple(years))
+
+
+def capital_net_grid(overview: CapitalOverview) -> tuple[tuple[int, tuple, RationalAmount | None], ...]:
+    """Raster des Reiters Kapital (Nutzerauftrag 21.12.2026): Netto-Zufluss (Zufluss − Abfluss) je Jahr und Monat, neuestes
+    Jahr zuerst. Je Jahr (Jahr, zwölf Monatswerte, Jahressumme); Monatswert False = Monat ohne Bestand (nicht angezeigt),
+    None = Bewegung ohne Wert (unvollständig, nie 0). Jahressumme wie die Jahreszeile (CapitalYear.net)."""
+    cells: dict[int, dict[int, RationalAmount | None]] = {}
+    for flow in overview.month_flows:
+        net = None if flow.inflow is None or flow.outflow is None else flow.inflow - flow.outflow
+        cells.setdefault(flow.label_start.year, {})[flow.label_start.month] = net
+    totals = {row.year: row.net for row in overview.years}
+    return tuple((year, tuple(cells[year].get(month, False) for month in range(1, 13)), totals.get(year))
+                 for year in sorted(cells, reverse=True))
