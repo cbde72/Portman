@@ -5,6 +5,8 @@ Sammelt belegte Fakten (Bestände, Kurse, Vorgänge, Komponenten, Zuordnungen) u
 """
 from __future__ import annotations
 
+import json
+
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
@@ -203,11 +205,33 @@ class _PriceBook:
                 break
         else:
             return None
+        return self._pick(points, latest)
+
+    def after(self, instrument_id: str, day: date, max_days: int) -> _Price | None:
+        """Frühester gültiger Kurspunkt nach ``day``, höchstens ``max_days`` Tage später (Monatswert der Rendite, wenn
+        vor dem Stichtag kein frischer Kurs liegt, z. B. Depotauszug zum Monatsersten)."""
+        self.conflict = False
+        loaded = self._raw.get(instrument_id)
+        if loaded is None:
+            loaded = self._raw[instrument_id] = self._load(instrument_id)
+        days, raw = loaded
+        for later in days[bisect_right(days, day):]:
+            if (later - day).days > max_days:
+                break
+            key = (instrument_id, later)
+            points = self._resolved.get(key)
+            if points is None:
+                points = self._resolved[key] = self._resolve(raw[later])
+            if points:
+                return self._pick(points, later)
+        return None
+
+    def _pick(self, points, day: date) -> _Price | None:
         for rank, values in sorted(points.items()):
             if len(values) == 1:
                 price, currency = next(iter(values))
                 source = next(name for name, value in _PRICE_RANK.items() if value == rank)
-                return _Price(price, currency, latest, source)
+                return _Price(price, currency, day, source)
         self.conflict = True
         return None
 
@@ -293,7 +317,105 @@ _CACHE_LOCK = Lock()
 # Monatsrendite und Kapital je Monat (Geschwindigkeit 9. Dezember 2026): abgeschlossene Monate hängen nicht vom Stichtag
 # ab; beim Blättern wird nur der Monat bis zum neuen Stichtag neu gerechnet. Je Store die letzten Datenstände/Depots.
 _MONTH_CACHE: "WeakKeyDictionary[object, OrderedDict]" = WeakKeyDictionary()
-_MONTH_CACHE_SIZE = 4
+_MONTH_CACHE_SIZE = 24  # 21.12.2026: alle Depotauswahlen der Vorberechnung über zwei Datenstände (Übernahme, s. u.)
+# Übernahme über Datenstände (21.12.2026): Monate, die vor dem frühesten Datum einer protokollierten Änderung enden, gelten
+# unverändert weiter. Abstand für Kurse bis 7 Tage nach Monatsende (Monatswert, Lieferungen) und einen Tag Reserve.
+_CHANGE_MARGIN = timedelta(days=8)  # = RETURN_PRICE_MAX_AGE_DAYS (7, weiter unten definiert) + 1
+# Protokollarten ohne Einfluss auf Bestände, Kurse, Vorgänge oder deren Einordnung (Steuer-/Kategorienpflege).
+_CHANGE_IRRELEVANT = frozenset({"exemption_order", "tax_subject", "loss_pot_opening", "import_review_decision",
+                                "tax_institution_setting", "tax_consumption", "cash_flow_category",
+                                "cash_flow_category_rule", "event_category", "base_rate"})
+# Protokollarten, deren Wirkung am Datum des Vorgangs bzw. Kurses beginnt; alle übrigen erzwingen eine volle Rechnung.
+_CHANGE_DATED = frozenset({"market_price", "exchange_rate", "opening", "security_delivery", "capital_action",
+                           "cash_flow_classification", "income_tax_confirmation", "event", "event_component", "correction",
+                           "document_assignment"})
+_CHANGE_DATE_KEYS = ("as_of", "effective_date", "booking_date", "trade_date", "value_date", "opening_date")
+_CHANGE_EVENT_KEYS = ("event_id", "linked_event_id", "related_event_id", "target_event_id", "cash_event_id")
+
+
+def _change_floor(connection, old_stamp: tuple, new_stamp: tuple) -> date | None:
+    """Frühester Tag, ab dem sich Monatsrenditen zwischen zwei Datenständen geändert haben können (abzüglich Abstand);
+    ``date.max`` = nichts Relevantes geändert; None = nicht sicher bestimmbar (dann alles neu rechnen).
+
+    Nur wenn jede Revision dazwischen protokolliert ist (change_feed oder manual_change_log) und jeder Eintrag auf ein
+    Datum zurückgeht. Nachgetragene Zahlungsarten (position_cash_types, ohne Revision) zählen über ihre Vorgänge."""
+    (old_revision, old_count, old_last), (new_revision, new_count, new_last) = old_stamp, new_stamp
+    if new_revision < old_revision or (old_last or 0) > (new_last or 0):
+        return None
+    days: list[date] = []
+    event_ids: set[str] = set()
+
+    def collect(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in _CHANGE_DATE_KEYS and isinstance(item, str):
+                    try:
+                        days.append(date.fromisoformat(item[:10]))
+                    except ValueError:
+                        pass
+                elif key in _CHANGE_EVENT_KEYS and isinstance(item, str):
+                    event_ids.add(item)
+                else:
+                    collect(item)
+        elif isinstance(value, list):
+            for item in value:
+                collect(item)
+
+    if new_revision > old_revision:
+        window = (old_revision, new_revision)
+        logged = {row[0] for row in connection.execute(
+            "SELECT data_revision FROM change_feed WHERE data_revision>? AND data_revision<=? UNION "
+            "SELECT data_revision FROM manual_change_log WHERE data_revision>? AND data_revision<=?", window + window)}
+        if len(logged) != new_revision - old_revision:
+            return None
+        for entity_type, entity_id in connection.execute(
+                "SELECT entity_type,entity_id FROM change_feed WHERE data_revision>? AND data_revision<=?", window):
+            if entity_type == "transaction":
+                event_ids.add(entity_id)
+            elif entity_type == "depot_report":
+                row = connection.execute("SELECT as_of FROM depot_report_snapshots WHERE report_id=?", (entity_id,)).fetchone()
+                if row is None:
+                    return None
+                days.append(date.fromisoformat(row[0]))
+            elif entity_type != "import":
+                return None
+        for entity_type, entity_id, before, after in connection.execute(
+                "SELECT entity_type,entity_id,before_json,after_json FROM manual_change_log "
+                "WHERE data_revision>? AND data_revision<=?", window):
+            if entity_type in _CHANGE_IRRELEVANT:
+                continue
+            if entity_type not in _CHANGE_DATED:
+                return None
+            found = len(days), len(event_ids)
+            for text in (before, after):
+                if text:
+                    try:
+                        collect(json.loads(text))
+                    except ValueError:
+                        return None
+            for candidate in (entity_id, f"delivery-{entity_id}"):
+                if connection.execute("SELECT 1 FROM events WHERE event_id=?", (candidate,)).fetchone() is not None:
+                    event_ids.add(candidate)
+            if (len(days), len(event_ids)) == found:
+                return None  # kein Datum und kein Vorgang zum Eintrag: Wirkung unbekannt
+    if (new_count, new_last) != (old_count, old_last):
+        added = connection.execute("SELECT COUNT(*) FROM position_cash_types WHERE rowid>?", (old_last or 0,)).fetchone()[0]
+        if new_count - old_count != added:
+            return None  # Zahlungsarten entfernt oder ersetzt
+        event_ids.update(row[0] for row in connection.execute(
+            "SELECT DISTINCT p.event_id FROM position_cash_types t JOIN positions p ON p.position_id=t.position_id "
+            "WHERE t.rowid>?", (old_last or 0,)))
+    for event_id in event_ids:
+        row = connection.execute(
+            "SELECT min(d) FROM (SELECT booking_date d FROM events WHERE event_id=?1 UNION ALL SELECT trade_date FROM events "
+            "WHERE event_id=?1 UNION ALL SELECT value_date FROM events WHERE event_id=?1 UNION ALL "
+            "SELECT effective_date FROM positions WHERE event_id=?1) WHERE d IS NOT NULL", (event_id,)).fetchone()
+        if row is None or row[0] is None:
+            return None  # Vorgang entfernt (Rücknahme): Datum nicht mehr lesbar
+        days.append(date.fromisoformat(row[0][:10]))
+    if not days:
+        return date.max
+    return min(days) - _CHANGE_MARGIN
 
 
 def _cache_stamp(connection) -> tuple:
@@ -318,6 +440,64 @@ def _cache_put(store, key, value) -> None:
         entries.move_to_end(key)
         while len(entries) > _CACHE_SIZE:
             entries.popitem(last=False)
+
+
+# Gemeinsame Bausteine je Datenstand (21.12.2026): Fondsgebühren und Brücke rechnen für „alle Depots“ und jedes Depot
+# einzeln über dieselben Zeiträume. Die Vorgänge eines Zeitraums hängen nicht von der Depotauswahl ab, die Positionen
+# eines Depots sind der Ausschnitt aus dem Abruf aller Depots. Je Store nur der jüngste Datenstand.
+_SHARED: "WeakKeyDictionary[object, tuple]" = WeakKeyDictionary()
+_SHARED_SIZE = 96  # Vorberechnung: rund 15 Stichtage, 14 Gebührenzeiträume und einige Brückenzeiträume
+
+
+def _shared(store, stamp, key, compute):
+    with _CACHE_LOCK:
+        entry = _SHARED.get(store)
+        if entry is not None and entry[0] == stamp and key in entry[1]:
+            return entry[1][key]
+    value = compute()
+    with _CACHE_LOCK:
+        entry = _SHARED.get(store)
+        if entry is None or entry[0] != stamp:
+            entry = _SHARED[store] = (stamp, {})
+        entry[1][key] = value
+        while len(entry[1]) > _SHARED_SIZE:  # beliebige Zeiträume der Oberfläche begrenzen; älteste zuerst
+            del entry[1][next(old for old in entry[1] if old != ("events-all",))]  # Gesamtbündel bleibt
+    return value
+
+
+def _shared_holdings(store, stamp, day, depot_ids, all_depot_ids, include_costs):
+    """Depotpositionen am Tag für ``depot_ids`` aus dem gemeinsamen Abruf aller Depots (ohne Reportverlauf)."""
+    if not depot_ids:
+        return ()
+    if not set(depot_ids) <= set(all_depot_ids):
+        return store.get_depot_holdings(day, depot_ids, include_history=False, include_costs=include_costs).items
+    items = _shared(store, stamp, ("holdings", day, tuple(all_depot_ids), include_costs),
+                    lambda: store.get_depot_holdings(day, tuple(all_depot_ids), include_history=False,
+                                                     include_costs=include_costs).items)
+    if set(depot_ids) == set(all_depot_ids):
+        return items
+    wanted = set(depot_ids)
+    return tuple(item for item in items if item.account_id in wanted)
+
+
+def _shared_events(store, connection, stamp, start, end, currency):
+    """(Vorgangskennungen, vorbereitetes Bündel) für ``_Builder.preloaded_*`` im Zeitraum (start, end].
+
+    22.12.2026: Das Bündel hängt nur von den Kennungen ab (``_load_events``), nicht vom Zeitraum; es wird je Datenstand
+    einmal für alle Vorgänge geladen. ``_process_events`` liest daraus nur die Kennungen des Zeitraums (Dashboard-Brücke:
+    je Depotauswahl ein anderer Anfang)."""
+    def load_all():
+        event_ids = [row[0] for row in connection.execute("SELECT DISTINCT event_id FROM positions")]
+        loader = _Builder(store, connection, start, end, set(), False, currency)
+        loaded = loader._load_events(event_ids)
+        return loaded, loader.movement_types, loader.tax_confirmed, loader.net_reports
+
+    def compute():
+        return [row[0] for row in connection.execute(
+            "SELECT DISTINCT event_id FROM positions WHERE effective_date>? AND effective_date<=?",
+            (start.isoformat(), end.isoformat()))]
+    bundle = _shared(store, stamp, ("events-all",), load_all)
+    return _shared(store, stamp, ("events", start, end), compute), bundle
 
 
 def _chunks(values):
@@ -360,8 +540,8 @@ def build_performance_bridge(store, date_from: date, date_to: date, account_ids:
     all_selected = not account_ids
     cash_ids = tuple(sorted(account_id for account_id in perimeter if accounts[account_id] == "cash"))
     depot_ids = tuple(sorted(account_id for account_id in perimeter if accounts[account_id] == "position"))
-    holdings = {day: store.get_depot_holdings(day, depot_ids, include_history=False).items if depot_ids else ()
-                for day in (date_from, date_to)}
+    all_depots = tuple(sorted(account_id for account_id, kind in accounts.items() if kind == "position"))
+    holdings = {day: _shared_holdings(store, stamp, day, depot_ids, all_depots, True) for day in (date_from, date_to)}
     overviews = {day: store.get_overview(day, cash_ids).lines if cash_ids else () for day in (date_from, date_to)}
 
     connection = store.connect()
@@ -369,6 +549,8 @@ def build_performance_bridge(store, date_from: date, date_to: date, account_ids:
         if connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0] != revision:
             raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden während der Berechnung geändert")
         builder = _Builder(store, connection, date_from, date_to, perimeter, all_selected, currency)
+        builder.preloaded_event_ids, builder.preloaded_event_bundle = _shared_events(
+            store, connection, stamp, date_from, date_to, currency)
         bridge = builder.build(revision, tuple(sorted(perimeter)), cash_ids, depot_ids, holdings, overviews)
         if _cache_stamp(connection) == stamp:  # nur speichern, wenn sich während der Berechnung nichts geändert hat
             _cache_put(store, cache_key, bridge)
@@ -398,14 +580,24 @@ class _Builder:
         # Monatsrendite (Geschwindigkeit 9. Dezember 2026): Vorgänge des Zeitraums vorab für alle Monate gelesen;
         # None = wie bisher je Brücke abfragen.
         self.preloaded_event_ids = None
+        # Monatsrendite (Nutzerentscheidung 20.12.2026): ohne frischen Kurs am/vor dem Stichtag zählt der früheste Kurs
+        # bis zu so vielen Tagen danach (0 = aus; die Performance-Brücke bleibt beim Kurs am/vor dem Stichtag).
+        self.forward_price_days = 0
         self.preloaded_event_bundle = None
         self.categories = {name: {} for name in ("capital_gains", "realized_capital_gains", "earnings", "fees",
                                                  "taxes", "currency_gains", "neutral_transfers")}
         self.flows: dict[str, RationalAmount | None] = {}
         # Reiter Kapital: Vorgänge, deren Stückbewegung eine Ein-/Auslieferung ist (ohne Geld, erster Report).
         self.transfer_event_ids: set[str] = set()
+        # Einlieferungen, die die Stücke zu bereits als Kauf gezählten Barkäufen ohne Stückzahl liefern (z. B. Sparplan
+        # nur auf dem Girokonto, Stücke erst mit Eröffnung/Depotauszug): im Reiter Kapital kein zweiter Zufluss.
+        self.buy_delivery_ids: set[tuple[str, str]] = set()
         # Kapitalmaßnahmen (Split, Fusion, Umtausch, Abspaltung, Bezugsrechte): Stücke ändern sich, Kapital fließt nicht.
         self.capital_action_ids: set[str] = set()
+        # Umtausch, Fusion und Abspaltung ohne Geld: Stückänderung je Wertpapier (Monatsrendite wertneutral, 20.12.2026)
+        self.capital_exchanges: dict[str, list[tuple[str, RationalAmount | None]]] = {}
+        # Bezugsrechte (Zuteilung/Verfall): eigene Papiere ohne Kurs, im Monat ohne Gewicht (Nutzerentscheidung 20.12.2026)
+        self.rights_event_ids: set[str] = set()
         self.fifo_ops: list[tuple[date, str, str, str, RationalAmount | None, RationalAmount | None]] = []
         self.neutral_in = _Sum()
         self.neutral_out = _Sum()
@@ -510,6 +702,10 @@ class _Builder:
             own = self._own_report_price(item)
             if own is not None and (price is None or price.day <= own.day):
                 price = own  # jedes Depot vorrangig mit dem Kurs seines eigenen, mindestens gleich aktuellen Reports
+            if self.forward_price_days and (price is None or (day - price.day).days > RETURN_PRICE_MAX_AGE_DAYS):
+                later = self.prices.after(item.instrument_id, day, self.forward_price_days)
+                if later is not None:
+                    price = later
             if price is None:
                 self.notes.add("price_conflict" if self.prices.conflict else "value_unknown", instrument_id=item.instrument_id)
                 result.append(PerformanceValuationLine(item.account_id, item.instrument_id, quantity, None, None, None, None,
@@ -728,6 +924,8 @@ class _Builder:
                     self._neutral(cash_key, a_in, event_id)
             elif category == "capital_action":
                 self.capital_action_ids.add(event_id)
+                if str(event["kind"]).startswith("RIGHTS_"):
+                    self.rights_event_ids.add(event_id)
                 split = self._pure_split(stock_all, stock_in, cash_all)
                 if split is not None:
                     # Reiner Split: Stückänderung ohne Wert; FIFO skaliert die Lots, Mengenabgleich zählt sie mit.
@@ -738,6 +936,9 @@ class _Builder:
                         self.fifo_ops.append((date.fromisoformat(row["effective_date"]), event_id, "unknown",
                                               row["instrument_id"], None, None))
                         self.notes.add("capital_action", event_id, row["instrument_id"])
+                    if not cash_all:
+                        self.capital_exchanges[event_id] = [(row["instrument_id"], _rational(row["quantity_decimal"]))
+                                                            for row in stock_in]
                 if cash_in:
                     self._neutral(cash_key, a_in, event_id)
             else:
@@ -819,16 +1020,34 @@ class _Builder:
             else:
                 self.fifo_ops.append((day, event_id, "buy", instrument, quantity, amount))
 
+    def _delivers_cash_buys(self, depot: str, instrument: str, day: date) -> bool:
+        """Liefert eine Einlieferung am ``day`` die Stücke zu Barkäufen ohne Stückzahl (Zuordnung Depot + Wertpapier) seit
+        der letzten Stückbuchung dieses Wertpapiers in diesem Depot? (Nutzerentscheidung 20.12.2026)"""
+        last = self.c.execute(
+            "SELECT MAX(effective_date) FROM positions WHERE account_id=? AND instrument_id=? AND effective_date<?",
+            (depot, instrument, day.isoformat())).fetchone()[0]
+        return self.c.execute(
+            "SELECT 1 FROM event_instrument_attributions a JOIN events e ON e.event_id=a.event_id "
+            "WHERE a.depot_account_id=? AND a.instrument_id=? AND e.booking_date>? AND e.booking_date<=? "
+            "AND NOT EXISTS(SELECT 1 FROM positions p WHERE p.event_id=e.event_id AND p.instrument_id IS NOT NULL) LIMIT 1",
+            (depot, instrument, last or "", day.isoformat())).fetchone() is not None
+
     def _stock_movement(self, event_id, stock_in):
         quantities: dict[str, tuple[RationalAmount, date]] = {}
+        depots: dict[str, set[str]] = {}
         for row in stock_in:
             day = date.fromisoformat(row["effective_date"])
             previous = quantities.get(row["instrument_id"], (ZERO, day))
             quantities[row["instrument_id"]] = (previous[0] + _rational(row["quantity_decimal"]), min(previous[1], day))
+            depots.setdefault(row["instrument_id"], set()).add(row["account_id"])
         for instrument, (quantity, day) in quantities.items():
             if quantity == ZERO:
                 continue
             price = self.prices.at(instrument, day)
+            if self.forward_price_days and (price is None or (day - price.day).days > RETURN_PRICE_MAX_AGE_DAYS):
+                # Monatsrendite: Ein-/Auslieferung ohne frischen Kurs mit dem frühesten Kurs bis 7 Tage danach (z. B.
+                # erste Depotbewertung nach dem Depotübertrag; Nutzerentscheidung 20.12.2026)
+                price = self.prices.after(instrument, day, self.forward_price_days) or price
             magnitude = quantity if ZERO < quantity else ZERO - quantity
             value = self.rates.convert(magnitude * price.price, price.currency, self.currency, day) if price else None
             if value is None:
@@ -837,6 +1056,8 @@ class _Builder:
             self._flow(instrument, value if inbound else _neg(value))
             self.fifo_ops.append((day, event_id, "buy" if inbound else "sell", instrument, magnitude, value))
             self.transfer_event_ids.add(event_id)
+            if inbound and len(depots[instrument]) == 1 and self._delivers_cash_buys(next(iter(depots[instrument])), instrument, day):
+                self.buy_delivery_ids.add((event_id, instrument))
             self._neutral((instrument, None, None), value if inbound else _neg(value), event_id)
 
     def _first_report_inflows(self, depot_ids):
@@ -1229,19 +1450,48 @@ def _month_end(year: int, month: int) -> date:
     return (date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)) - timedelta(days=1)
 
 
-def _month_end_holdings(store, depot_ids, days) -> dict:
+# Monatsend-Bestände aller Depots je Datenstand (21.12.2026): Die Vorberechnung rechnet die Monatsrendite für „alle
+# Depots“ und jedes Depot einzeln über dieselben Stichtage; die Positionen eines Depots sind genau der Ausschnitt aus
+# dem Abruf aller Depots. Je Store nur der jüngste Datenstand.
+_HOLDINGS_CACHE: "WeakKeyDictionary[object, tuple]" = WeakKeyDictionary()
+
+
+def _month_end_holdings(store, depot_ids, days, stamp=None, all_depot_ids=None) -> dict:
     """Stückbestände (ohne Kosten und Marktdaten) je Stichtag; Leselast der Monatsrendite beim ersten Aufruf.
 
     Repariert einen eventuell veralteten Bestandsindex einmal vor den parallelen, rein lesenden Abrufen. Jeder Abruf
-    nutzt danach eine eigene Verbindung und überspringt nur diese bereits erledigte Prüfung."""
-    def read(day):
-        return store.get_depot_holdings(day, depot_ids, include_history=False, include_costs=False,
-                                        include_market_data=False, repair_index=False, include_evidence=False).items
+    nutzt danach eine eigene Verbindung und überspringt nur diese bereits erledigte Prüfung. Mit ``stamp`` und
+    ``all_depot_ids`` werden die Bestände aller Depots gelesen, je Datenstand gemerkt und auf ``depot_ids`` gefiltert."""
     if not days:
         return {}
-    store.repair_stale_balance_index()
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        return dict(zip(days, pool.map(read, days)))
+    shared = stamp is not None and all_depot_ids is not None and set(depot_ids) <= set(all_depot_ids)
+    read_ids = tuple(all_depot_ids) if shared else tuple(depot_ids)
+
+    def read(day):
+        return store.get_depot_holdings(day, read_ids, include_history=False, include_costs=False,
+                                        include_market_data=False, repair_index=False, include_evidence=False).items
+    known: dict = {}
+    if shared:
+        with _CACHE_LOCK:
+            entry = _HOLDINGS_CACHE.get(store)
+            if entry is not None and entry[0] == (stamp, read_ids):
+                known = entry[1]
+    missing = [day for day in days if day not in known]
+    if missing:
+        store.repair_stale_balance_index()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            fresh = dict(zip(missing, pool.map(read, missing)))
+        if shared:
+            with _CACHE_LOCK:
+                entry = _HOLDINGS_CACHE.get(store)
+                merged = dict(entry[1]) if entry is not None and entry[0] == (stamp, read_ids) else {}
+                merged.update(fresh)
+                _HOLDINGS_CACHE[store] = ((stamp, read_ids), merged)
+        known = {**known, **fresh}
+    if not shared or set(depot_ids) == set(read_ids):
+        return {day: known[day] for day in days}
+    wanted = set(depot_ids)
+    return {day: tuple(item for item in known[day] if item.account_id in wanted) for day in days}
 
 
 def _return_boundaries(first_day: date, date_to: date) -> list[date]:
@@ -1340,7 +1590,102 @@ def _instrument_results(builder, bridge, start: date, end: date) -> dict[str, di
             continue
         results[instrument] = {"start_value": start_value, "end_value": end_value, "parts": parts, "capital": capital,
                                "ok": ok, "known": known.get(instrument, [True, True])}
+    _merge_capital_exchanges(builder, results, fresh, quantities, entries, weight)
+    # Bezugsrechte ohne Kurs: bleiben ausgeschlossen, zählen aber nicht als unbekannter Anteil des Monats. Gilt nur für
+    # Papiere, deren sämtliche Stückbewegungen Zuteilung oder Verfall von Bezugsrechten sind.
+    rights = {instrument for instrument in results if instrument in ops and all(
+        event_id in builder.rights_event_ids for _day, event_id, _op, op_instrument, _q, _v in builder.fifo_ops
+        if op_instrument == instrument)}
+    for instrument in rights:
+        result = results[instrument]
+        if not result["ok"]:
+            result.update(start_value=ZERO, end_value=ZERO, known=[True, True])
     return results
+
+
+def _merge_capital_exchanges(builder, results, fresh, quantities, entries, weight) -> None:
+    """Umtausch, Fusion und Abspaltung ohne Geld (Nutzerentscheidung 20.12.2026): Die beteiligten Wertpapiere gehen
+    wertneutral ineinander über. Sie zählen im Monat als eine Einheit aus Anfangswert (alte Papiere) und Endwert (neue),
+    wenn alle beteiligten Papiere an beiden Stichtagen frisch bewertet sind, die Stücke aufgehen und alle übrigen
+    Bewegungen bewertet sind. Erfolg = Endwert − Anfangswert − Netto-Käufe + Erträge − Gebühren − Steuern; sonst bleibt
+    es bei der Einzelbetrachtung (nicht bewertbar)."""
+    exchanges = {event_id: moves for event_id, moves in builder.capital_exchanges.items()
+                 if any(instrument in results for instrument, _quantity in moves)}
+    if not exchanges:
+        return
+    group_of: dict[str, set[str]] = {}
+    for moves in exchanges.values():
+        members = set().union(*(group_of.get(instrument, {instrument}) for instrument, _quantity in moves))
+        for instrument in members:
+            group_of[instrument] = members
+    moved: dict[str, RationalAmount | None] = {}
+    for moves in exchanges.values():
+        for instrument, quantity in moves:
+            before = moved.get(instrument, ZERO)
+            moved[instrument] = None if before is None or quantity is None else before + quantity
+    seen: set[int] = set()
+    for members in group_of.values():
+        if id(members) in seen:
+            continue
+        seen.add(id(members))
+        start_value = end_value = capital = flows = ZERO
+        parts = dict.fromkeys(("earnings", "fees", "taxes"), ZERO)
+        valid = True
+        for instrument in members:
+            result = results.get(instrument)
+            if result is None or not fresh.get(instrument, False) or not all(result["known"]):
+                valid = False
+                break
+            if any((part := builder.categories[name].get((instrument, None, None))) is not None
+                   and part.completeness != "complete" for name in parts):
+                valid = False
+                break
+            delta = moved.get(instrument, ZERO)
+            for day, event_id, operation, op_instrument, quantity, value in builder.fifo_ops:
+                if op_instrument != instrument or event_id in exchanges:
+                    continue  # die Kapitalmaßnahme selbst: wertneutral, Stücke über ``moved``
+                if quantity is None or delta is None or operation not in ("buy", "sell", "split"):
+                    valid = False
+                    break
+                delta = delta + (quantity if operation in ("buy", "split") else ZERO - quantity)
+                if operation == "split":
+                    continue
+                if value is None:
+                    valid = False
+                    break
+                signed = value if operation == "buy" else ZERO - value
+                flows = flows + signed
+                capital = capital + signed * weight(day)
+            start_count, end_count = quantities.get(instrument, (ZERO, ZERO))
+            if not valid or start_count is None or end_count is None or start_count + delta != end_count:
+                valid = False
+                break
+            for day, value in entries.get(instrument, ()):
+                if value is None:
+                    valid = False
+                    break
+                capital = capital - value * weight(day)
+            if not valid:
+                break
+            for name in parts:
+                parts[name] = parts[name] + result["parts"][name]
+            start_value = start_value + result["start_value"]
+            end_value = end_value + result["end_value"]
+        if not valid:
+            # Nicht bewertbar: Die Gruppe bleibt ausgeschlossen, ihr Gewicht ist der Anfangswert der alten Papiere. Neue
+            # Papiere ohne Endkurs machen den Anteil dann nicht mehr unbestimmt (sonst wäre der ganze Monat unbekannt).
+            group = [results.get(instrument) for instrument in members]
+            if all(result is not None for result in group) and all(
+                    result["known"][0] for result in group) and any(result["start_value"] != ZERO for result in group):
+                for result in group:
+                    if result["start_value"] == ZERO:
+                        result["known"] = [True, True]
+            continue
+        for instrument in members:
+            del results[instrument]
+        parts = {"capital_gains": end_value - start_value - flows, "realized_capital_gains": ZERO, **parts}
+        results["|".join(sorted(members))] = {"start_value": start_value, "end_value": end_value, "parts": parts,
+                                              "capital": start_value + capital, "ok": True, "known": [True, True]}
 
 
 def _month_return(builder, bridge, start: date, end: date) -> PeriodReturn:
@@ -1362,6 +1707,9 @@ def _month_return(builder, bridge, start: date, end: date) -> PeriodReturn:
                 excluded_capital = excluded_capital + (start_value if ZERO < start_value else ZERO - start_value)
             elif flags[1] and end_value != ZERO:
                 excluded_capital = excluded_capital + (end_value if ZERO < end_value else ZERO - end_value)
+            elif flags[0] and start_value == ZERO and ZERO < capital:
+                # Im Monat neu gekauft, Endwert unbekannt (z. B. kein Wechselkurs): Gewicht = bewertete Käufe (20.12.2026)
+                excluded_capital = excluded_capital + capital
             elif start_value != ZERO or end_value != ZERO or not (flags[0] and flags[1]):
                 coverage_known = False
             continue
@@ -1411,9 +1759,11 @@ def _capital_month(builder, bridge, period_start: date, end: date) -> tuple[Capi
             value = value + line.value
     sums: dict[str, RationalAmount] = {"buys": ZERO, "sells": ZERO, "transfers_in": ZERO, "transfers_out": ZERO}
     unvalued: dict[str, int] = dict.fromkeys(sums, 0)
-    for _day, event_id, operation, _instrument, _quantity, amount in builder.fifo_ops:
+    for _day, event_id, operation, instrument, _quantity, amount in builder.fifo_ops:
         if event_id in builder.capital_action_ids:
             continue  # Kapitalmaßnahme: kein Zu- oder Abfluss (Barausgleich bleibt Geldkonto)
+        if (event_id, instrument) in builder.buy_delivery_ids:
+            continue  # Stücke zu bereits gezählten Barkäufen: kein zweiter Zufluss
         transfer = event_id in builder.transfer_event_ids
         if operation == "sell":
             key = "transfers_out" if transfer else "sells"
@@ -1480,7 +1830,19 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
     capital_sums: list[dict] = []
     month_key = (depot_ids, currency, stamp)
     with _CACHE_LOCK:
-        known = dict(_MONTH_CACHE.get(store, {}).get(month_key, {}))
+        entries = _MONTH_CACHE.get(store, {})
+        known = dict(entries.get(month_key, {}))
+        previous = None if known else max(
+            ((key[2], value) for key, value in entries.items() if key[:2] == month_key[:2] and key[2][0] <= stamp[0]
+             and key[2] != stamp), key=lambda pair: pair[0], default=None)
+    if previous is not None:
+        connection = store.connect()
+        try:
+            floor = _change_floor(connection, previous[0], stamp)
+        finally:
+            connection.close()
+        if floor is not None:
+            known = {bounds: entry for bounds, entry in previous[1].items() if bounds[1] < floor}
     computed: dict = {}
     total = len(boundaries) - 1
     connection = store.connect()
@@ -1497,7 +1859,8 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
                 by_month[bisect_left(ends, day_text)].setdefault(event_id, None)
         holdings = _month_end_holdings(store, depot_ids, sorted({day for index in range(total)
                                                                  if (boundaries[index], boundaries[index + 1]) not in known
-                                                                 for day in (boundaries[index], boundaries[index + 1])}))
+                                                                 for day in (boundaries[index], boundaries[index + 1])}),
+                                       stamp, tuple(sorted(key for key, kind in accounts.items() if kind == "position")))
         # Monatliche Brücken benötigen dieselben Ereignisfelder. Eine Jahresgruppe begrenzt den Speicherbedarf und
         # reduziert die wiederholten SQL-Abfragen von je Monat auf je Block; die Monatszuordnung bleibt unverändert.
         batch_size = 12
@@ -1519,6 +1882,7 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
                 if entry is None:
                     builder = _Builder(store, connection, start, end, set(depot_ids), False, currency)
                     builder.prices, builder.rates = prices, rates
+                    builder.forward_price_days = RETURN_PRICE_MAX_AGE_DAYS
                     builder.preloaded_event_ids = list(by_month[index])
                     builder.preloaded_event_bundle = event_bundle
                     bridge = builder.build(stamp[0], depot_ids, (), depot_ids, {start: holdings[start], end: holdings[end]},
@@ -1536,10 +1900,11 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
             raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden während der Berechnung geändert")
     finally:
         connection.close()
-    if computed:
+    if computed or (previous is not None and known):
         with _CACHE_LOCK:
             entries = _MONTH_CACHE.setdefault(store, OrderedDict())
-            entries.setdefault(month_key, {}).update(computed)
+            # übernommene Monate gehören zum neuen Datenstand dazu, sonst rechnet die nächste Änderung sie neu
+            entries.setdefault(month_key, {}).update({**known, **computed})
             entries.move_to_end(month_key)
             while len(entries) > _MONTH_CACHE_SIZE:
                 entries.popitem(last=False)
@@ -1622,13 +1987,16 @@ def build_fund_costs(store, as_of: date, account_ids: tuple[str, ...] = (), curr
         prices, rates = _PriceBook(connection), _RateBook(connection)
         holdings: dict[date, tuple] = {}
 
+        all_depots = tuple(sorted(key for key, kind in accounts.items() if kind == "position"))
+
         def bridge_for(start: date, end: date):
             for day in (start, end):
                 if day not in holdings:
-                    holdings[day] = store.get_depot_holdings(day, depot_ids, include_history=False,
-                                                             include_costs=False).items if depot_ids else ()
+                    holdings[day] = _shared_holdings(store, stamp, day, depot_ids, all_depots, False)
             builder = _Builder(store, connection, start, end, set(depot_ids), False, currency)
             builder.prices, builder.rates = prices, rates
+            builder.preloaded_event_ids, builder.preloaded_event_bundle = _shared_events(
+                store, connection, stamp, start, end, currency)
             return builder, builder.build(stamp[0], depot_ids, (), depot_ids,
                                           {start: holdings[start], end: holdings[end]}, {start: (), end: ()})
 

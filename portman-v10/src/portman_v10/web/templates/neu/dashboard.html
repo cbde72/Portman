@@ -119,21 +119,22 @@
       {% set m = dash.metrics %}
       {% if m %}
       {% macro pill(view, note=None) %}{% if view %}<span class="db-pill tone-{{ view.tone }}">{% if view.tone == 'positive' %}↑ {% elif view.tone == 'negative' %}↓ {% endif %}{{ view.text.lstrip('+-−') }}&nbsp;%</span>{% else %}<span class="db-pill" title="{{ note or 'nicht bestimmbar' }}">–</span>{% endif %}{% endmacro %}
+      {% macro tip(label, text) %}<span class="db-tip" tabindex="0">{{ label }}<span class="db-tip-icon" aria-hidden="true">i</span><span class="db-tip-text" role="tooltip">{{ text }}</span></span>{% endmacro %}
       <table class="db-returns-table">
         <thead><tr><th scope="col" class="db-returns-since">seit {{ m.since }}</th><th scope="col" class="num">in EUR</th><th scope="col"><span class="visually-hidden">Rendite</span></th></tr></thead>
         <tbody>
-          <tr><th scope="row">Portfoliowert</th><td class="num">{{ m.end_value.text if m.end_value else '–' }}</td><td></td></tr>
-          <tr><th scope="row">Anfangswert</th><td class="num">{{ m.start_value.text if m.start_value else '–' }}</td><td></td></tr>
-          <tr><th scope="row"><abbr title="Käufe − Verkäufe + Ein- − Auslieferungen im Zeitraum">Kapitalfluss</abbr></th><td class="num">{{ m.net_flow.text if m.net_flow else '–' }}</td><td></td></tr>
-          <tr class="db-returns-sum"><th scope="row">Wertzuwachs</th><td class="num tone-{{ m.gain_tone }}">{{ m.gain.text if m.gain else '–' }}</td><td></td></tr>
-          <tr class="db-returns-gap"><th scope="row"><abbr title="Interner Zinsfuß p. a., geldgewichtet; Kapitalfluss je Monat zur Monatsmitte">IZF</abbr></th><td></td><td class="pill-cell" id="db-irr">{{ pill(m.irr, m.irr_note) }}</td></tr>
-          <tr><th scope="row"><abbr title="Zeitgewichtete Rendite, Monatsrenditen verkettet (Kursgewinne, Erträge, nach Gebühren und Steuern)">TTWROR</abbr></th><td></td><td class="pill-cell" id="db-ttwr">{{ pill(m.ttwr) }}</td></tr>
-          <tr><th scope="row">TTWROR p.&nbsp;a.</th><td></td><td class="pill-cell" id="db-ttwr-annual">{{ pill(m.ttwr_annual) }}</td></tr>
+          <tr><th scope="row">{{ tip("Portfoliowert", "Depotwert am Stichtag laut Monatsrechnung (Kurswerte aller bewerteten Positionen).") }}</th><td class="num">{{ m.end_value.text if m.end_value else '–' }}</td><td></td></tr>
+          <tr><th scope="row">{{ tip("Anfangswert", "Depotwert am Tag vor Beginn des Zeitraums. Der Zeitraum beginnt mit dem ersten Monat, ab dem Depotwert und alle Kapitalbewegungen bewertet sind.") }}</th><td class="num">{{ m.start_value.text if m.start_value else '–' }}</td><td></td></tr>
+          <tr><th scope="row">{{ tip("Kapitalfluss", "Netto eingesetztes Geld im Zeitraum: Käufe − Verkäufe + Einlieferungen − Auslieferungen.") }}</th><td class="num">{{ m.net_flow.text if m.net_flow else '–' }}</td><td></td></tr>
+          <tr class="db-returns-sum"><th scope="row">{{ tip("Wertzuwachs", "Gewinn im Zeitraum: Portfoliowert − Anfangswert − Kapitalfluss. Enthält Kursgewinne und Erträge nach Gebühren und Steuern.") }}</th><td class="num tone-{{ m.gain_tone }}">{{ m.gain.text if m.gain else '–' }}</td><td></td></tr>
+          <tr class="db-returns-gap"><th scope="row">{{ tip("IZF", "Interner Zinsfuß: geldgewichtete Rendite pro Jahr. Berücksichtigt, wann wie viel Geld investiert war – Ein- und Auszahlungen zu guten oder schlechten Zeitpunkten verändern das Ergebnis. Kapitalflüsse werden zur Monatsmitte angesetzt.") }}</th><td></td><td class="pill-cell" id="db-irr">{{ pill(m.irr, m.irr_note) }}</td></tr>
+          <tr><th scope="row">{{ tip("TTWROR", "True Time-Weighted Rate of Return: zeitgewichtete Rendite über den ganzen Zeitraum. Die Monatsrenditen werden verkettet, sodass Zeitpunkt und Höhe der Ein- und Auszahlungen keine Rolle spielen – sie misst die Wertentwicklung der Anlagen selbst.") }}</th><td></td><td class="pill-cell" id="db-ttwr">{{ pill(m.ttwr) }}</td></tr>
+          <tr><th scope="row">{{ tip("TTWROR p. a.", "TTWROR auf ein Jahr umgerechnet: (1 + TTWROR) hoch (365 ÷ Tage im Zeitraum) − 1. Vergleichbar mit dem IZF.") }}</th><td></td><td class="pill-cell" id="db-ttwr-annual">{{ pill(m.ttwr_annual) }}</td></tr>
         </tbody>
       </table>
       {% if m.years %}
       <table class="db-returns-table db-returns-years" id="db-returns-years">
-        <thead><tr><th scope="col">Jahr</th><th scope="col" class="num">Wertzuwachs</th><th scope="col" class="num">TTWROR</th></tr></thead>
+        <thead><tr><th scope="col">Jahr</th><th scope="col" class="num">{{ tip("Wertzuwachs", "Depotwert Jahresende − Depotwert Vorjahresende − Kapitalfluss des Jahres; laufendes Jahr bis zum Stichtag.") }}</th><th scope="col" class="num">{{ tip("TTWROR", "Zeitgewichtete Rendite des Kalenderjahres (Monatsrenditen verkettet). *: einzelne Monate nur über die bewerteten Wertpapiere.") }}</th></tr></thead>
         <tbody>
           {% for year in m.years %}<tr><th scope="row">{{ year.year }}</th><td class="num tone-{{ year.tone }}">{{ year.change.text if year.change else '–' }}</td><td class="pill-cell">{{ pill(year.ttwr) }}{% if year.partial %}<sup title="Teilweise: einzelne Monate nur über die bewerteten Wertpapiere">*</sup>{% endif %}</td></tr>{% endfor %}
         </tbody>

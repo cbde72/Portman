@@ -13180,6 +13180,13 @@ class SQLiteStore:
                 "SELECT * FROM market_prices WHERE instrument_id=? AND as_of=? AND source=?",
                 (value.instrument_id, value.as_of.isoformat(), value.source.strip()),
             ).fetchone()
+            # Unveränderter Kurs (20.12.2026): nichts schreiben und keine neue Datenrevision. Der regelmäßige Kursabruf
+            # machte sonst bei jedem Lauf alle vorberechneten Ergebnisse ungültig (wie save_market_prices).
+            if (existing is not None and existing["price_decimal"] == self._decimal(value.price)
+                    and existing["currency"] == value.currency.strip().upper() and existing["completeness"] == value.completeness):
+                return MarketPrice(existing["price_id"], value.instrument_id, value.as_of, ExactValue(existing["price_decimal"]),
+                                   existing["currency"], existing["source"], existing["fetched_at"], existing["completeness"],
+                                   existing["revision"])
             price_id = existing["price_id"] if existing else uuid4().hex
             before = dict(existing) if existing else None
             revision = existing["revision"] + 1 if existing else 1
@@ -13385,6 +13392,10 @@ class SQLiteStore:
                 "SELECT * FROM exchange_rates WHERE base_currency=? AND quote_currency=? AND as_of=? AND source=?",
                 (base,quote,value.as_of.isoformat(),source),
             ).fetchone()
+            # Unveränderter Wechselkurs (20.12.2026): keine neue Datenrevision, siehe save_market_price.
+            if (existing is not None and existing["rate_decimal"] == self._decimal(value.rate)
+                    and existing["completeness"] == value.completeness):
+                return self._exchange_rate_from_row(existing)
             rate_id = existing["rate_id"] if existing else uuid4().hex
             before = dict(existing) if existing else None
             revision = existing["revision"] + 1 if existing else 1

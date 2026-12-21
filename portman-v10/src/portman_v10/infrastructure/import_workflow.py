@@ -2017,10 +2017,16 @@ class ImportWorkflow(OnlineServiceMixin):
         include_closed=False lässt vollständig ausgebuchte Positionen (bekannter Bestand 0) samt ihren Summenanteilen weg."""
         from portman_v10.application.depot_totals import with_position_values
 
-        return with_position_values(self.store.get_depot_holdings(as_of, account_ids, include_history=include_history,
-                                                                  include_closed=include_closed, include_costs=include_costs,
-                                                                  include_evidence=include_evidence),
-                                    include_combined)
+        # Im Rechenstand je Datenstand (20.12.2026): Bestand, Abgleich und Dashboard riefen die Depotbestände bei jedem
+        # Seitenaufruf neu ab (0,5–1,5 s). Nie als veralteter Stand gezeigt: nach einem Import zählt der neue Bestand.
+        flags = (bool(include_history), bool(include_closed), bool(include_combined), bool(include_costs),
+                 bool(include_evidence))
+        return self._stored(
+            "depotbestand", (as_of, tuple(account_ids), flags),
+            lambda: with_position_values(self.store.get_depot_holdings(
+                as_of, account_ids, include_history=include_history, include_closed=include_closed,
+                include_costs=include_costs, include_evidence=include_evidence), include_combined),
+            allow_stale=False)
 
     def get_wealth_by_institution(self, as_of):
         """Seite Banken (10. Dezember 2026: Rechnung im Kern): aktive Konten je Bank, Geldkonten aus der Übersicht,
@@ -2186,7 +2192,7 @@ class ImportWorkflow(OnlineServiceMixin):
             connection.close()
         return f"{revision}:{count}:{last}:{self._result_code}"
 
-    def _stored(self, kind: str, params: tuple, compute):
+    def _stored(self, kind: str, params: tuple, compute, *, allow_stale: bool = True):
         """Gespeichertes Ergebnis gleichen Stempels sofort zurückgeben, sonst rechnen und ablegen.
 
         Ein veraltetes, vom Hintergrund gepflegtes Ergebnis wird nur bei einem äußeren Aufruf gezeigt (Nutzerentscheidung:
@@ -2211,7 +2217,7 @@ class ImportWorkflow(OnlineServiceMixin):
             return hit.value
         # Nur einen Stand gleicher Rechenversion zeigen: Nach einer Codeänderung können gespeicherte Dataclasses andere
         # Felder haben; pickle setzt die alten Werte dann feldweise verschoben ein (15.12.2026, /neu/analyse).
-        if (hit is not None and depth == 0 and refresh is None and hit.precomputed and self.serve_stale_results
+        if (allow_stale and hit is not None and depth == 0 and refresh is None and hit.precomputed and self.serve_stale_results
                 and hit.stamp.rsplit(":", 1)[-1] == self._result_code):
             return hit.value
         state.depth, previous, state.stamp = depth + 1, getattr(state, "stamp", None), stamp
@@ -2240,19 +2246,34 @@ class ImportWorkflow(OnlineServiceMixin):
             cursor = page.next_cursor
             if cursor is None:
                 break
-        jobs = []
-        for scope in [()] + [(depot,) for depot in sorted(depots)]:
-            jobs += [(lambda scope=scope: self.get_period_returns(as_of, scope, "EUR")),
-                     (lambda scope=scope: self.get_portfolio_weighting(as_of, scope, "EUR")),
-                     (lambda scope=scope: self.get_performance_map(as_of, scope, "EUR")),
-                     (lambda scope=scope: self.get_dashboard_returns(as_of, scope, "EUR")),
-                     (lambda scope=scope: self.get_fund_costs(as_of, scope, "EUR", False))]
-        jobs += [lambda: self.get_wealth_by_institution(as_of), self.transaction_count,
-                 lambda: self.get_tax_analysis(as_of.year, None), lambda: self.get_tax_analysis(as_of.year - 1, None),
+        def holdings(scope):
+            # Depotbestände wie von Bestand, Abgleich und Dashboard abgefragt (20.12.2026)
+            return [(lambda: self.get_depot_holdings(as_of, scope, include_history=False)),
+                    (lambda: self.get_depot_holdings(as_of, scope, include_history=False, include_closed=False,
+                                                     include_combined=True)),
+                    (lambda: self.get_depot_holdings(as_of, scope, include_history=True, include_closed=True,
+                                                     include_costs=False, include_evidence=True))]
+
+        def views(scope):
+            return [(lambda: self.get_dashboard_returns(as_of, scope, "EUR")),  # rechnet Renditen und Gewichtung mit
+                    (lambda: self.get_period_returns(as_of, scope, "EUR")),
+                    (lambda: self.get_portfolio_weighting(as_of, scope, "EUR")),
+                    (lambda: self.get_performance_map(as_of, scope, "EUR")),
+                    (lambda: self.get_fund_costs(as_of, scope, "EUR", False))]
+
+        # Reihenfolge nach Wichtigkeit (21.12.2026): zuerst, was Dashboard, Bestand und Abgleich für „alle Depots“
+        # brauchen (schnell), dann die Analyse aller Depots, die Steuern und zuletzt die Einzeldepots.
+        scopes = [(depot,) for depot in sorted(depots)]
+        jobs = holdings(()) + [lambda: self.get_wealth_by_institution(as_of), self.transaction_count]
+        jobs += [lambda scope=scope: self.get_depot_holdings(as_of, scope, include_history=False) for scope in scopes]
+        jobs += views(())
+        jobs += [lambda: self.get_tax_analysis(as_of.year, None), lambda: self.get_tax_analysis(as_of.year - 1, None),
                  lambda: self.forecast_advance_tax(as_of)]
         # Verlustverrechnung im Reiter Steuern: Verrechnungsläufe und Topfbewegungen aller Bezugsjahre (20.12.2026).
         for year in range(self.first_loss_pot_reference_year(as_of.year), as_of.year + 1):
             jobs += [lambda year=year: self.list_loss_offsets(year), lambda year=year: self.list_loss_pot_activity(year)]
+        for scope in scopes:
+            jobs += holdings(scope)[1:] + views(scope)
         computed, failed, messages = 0, 0, []
         self._result_local.refresh = done = set()
         self._precompute_running = True

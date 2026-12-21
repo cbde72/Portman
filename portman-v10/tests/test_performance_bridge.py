@@ -254,6 +254,33 @@ class PerformanceBridgeTest(unittest.TestCase):
         self.assertEqual(amounts["capital_gains"], R(220), "Kurserfolg unverändert wie ohne Depot 2")
         self.assertEqual(bridge.difference, R(0))
 
+    def test_delivery_of_cash_only_purchases_is_no_second_capital_inflow(self):
+        # Sparplan nur auf dem Girokonto (zugeordnet, ohne Stücke) im Februar; Stücke kommen mit der Eröffnung im März:
+        # Kapital zählt den Kauf, die Eröffnung ist kein zweiter Zufluss (Nutzerentscheidung 20.12.2026).
+        from portman_v10.application.contracts import MarketPriceInput
+        from portman_v10.infrastructure.performance_bridge import build_period_returns
+        self._event("buy-b", "BUY", date(2026, 1, 15), "-100", "1", instrument=self.stock)  # Bestand ab Januar
+        self._event("plan", "CASH_BOOKING", date(2026, 2, 10), "-500", None, attribute=self.fund)
+        self._event("open", "opening_balance", date(2026, 3, 2), None, "5")
+        self.store.save_market_prices(tuple(
+            MarketPriceInput(self.fund.instrument_id, day, ExactValue(price), "EUR", "kurs-api:test",
+                             "2026-04-01T00:00:00+00:00", "complete")
+            for day, price in ((date(2026, 3, 2), "100"), (date(2026, 3, 31), "110"))))
+        capital = {month.period_start: month for month in build_period_returns(self.store, date(2026, 3, 31)).capital}
+        self.assertEqual(capital[date(2026, 2, 1)].buys, R(500))
+        march = capital[date(2026, 3, 1)]
+        self.assertEqual(march.transfers_in, R(0))
+
+    def test_delivery_without_earlier_cash_purchase_stays_an_inflow(self):
+        from portman_v10.application.contracts import MarketPriceInput
+        from portman_v10.infrastructure.performance_bridge import build_period_returns
+        self._event("open", "opening_balance", date(2026, 3, 2), None, "5")
+        self.store.save_market_prices((MarketPriceInput(self.fund.instrument_id, date(2026, 3, 2), ExactValue("100"), "EUR",
+                                                        "kurs-api:test", "2026-04-01T00:00:00+00:00", "complete"),))
+        march = next(month for month in build_period_returns(self.store, date(2026, 3, 31)).capital
+                     if month.period_start == date(2026, 3, 1))
+        self.assertEqual(march.transfers_in, R(500))
+
     def test_first_report_after_purchase_without_quantity_is_not_guessed(self):
         self._golden()
         other = self.store.save_account(AccountInput(

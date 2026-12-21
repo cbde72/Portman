@@ -126,7 +126,7 @@ bisher bei Bedarf. Optimierung später, weil sie vom Kurscache statt von der Dat
 ### Auslöser
 
 - Nach dem Start: gespeicherte Ergebnisse stehen sofort bereit; veraltete werden neu gerechnet.
-- Im Takt (30 s) Stempel prüfen; bei Änderung erst rechnen, wenn 60 s keine weitere Änderung kam (ein Import erhöht die
+- Im Takt (30 s) Stempel prüfen; bei Änderung erst rechnen, wenn 20 s keine weitere Änderung kam (ein Import erhöht die
   Revision oft mehrfach).
 - Datumswechsel (neuer Stichtag „heute“) und neue Rechenversion lösen ebenfalls eine Neuberechnung aus.
 - Läuft gerade eine Rechnung und ändern sich die Daten, wird sie nicht gespeichert und neu begonnen.
@@ -161,7 +161,10 @@ gespeichertes Ergebnis, wird wie bisher gerechnet bzw. „wird berechnet“ ange
   gerechnet), bricht bei Beenden oder Datenänderung ab und räumt danach veraltete bzw. nicht mehr gepflegte Einträge
   (z. B. gestriger Stichtag) auf.
 - Hintergrund: Auftrag `rechnen` im Takt nach Ordnerlauf und Kursabruf (erster Lauf nach dem Start ohne Wartezeit,
-  sonst 60 s Ruhe nach der letzten Änderung von Stempel oder Stichtag), protokolliert unter „Letzte Läufe“.
+  sonst 20 s Ruhe nach der letzten Änderung von Stempel oder Stichtag), protokolliert unter „Letzte Läufe“.
+- Reihenfolge (21.12.2026): zuerst Depotbestände, Vermögen je Bank und Buchungszahl für „alle Depots“ sowie die
+  Bestände je Depot (Dashboard, Bestand, Abgleich), dann Dashboard-Rendite und Analyse aller Depots, Steuern und
+  Verlusttöpfe, zuletzt die Analyse je Einzeldepot.
 - Oberfläche: Dashboard und Portfolioanalyse zeigen bei veraltetem Stand den Hinweis `#precompute-stale`
   („… können noch den Stand vom … zeigen …“). Der Renditejob der Seite hält einen alten Stand nicht als fertig fest.
 - `start_v10_web.ps1` nutzt die Ablage ebenfalls (passende Ergebnisse überstehen den Neustart), zeigt aber nie einen

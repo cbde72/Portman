@@ -8,7 +8,11 @@ from portman_v10.domain.rational import RationalAmount
 
 ZERO = RationalAmount(0)
 
-CAPITAL_ACTION_KINDS = frozenset({"capital_split", "capital_reverse_split", "capital_exchange", "capital_merger", "spin_off"})
+# Abspaltungen speichert die Kapitalmaßnahme als „capital_spin_off“ (20.12.2026: bisher nur „spin_off“ geprüft, die
+# Abspaltung zählte als Einlieferung ohne Wert). Zuteilung und Verfall von Bezugsrechten sind ebenfalls Kapitalmaßnahmen
+# ohne Zu- oder Abfluss (Nutzerentscheidung 20.12.2026).
+CAPITAL_ACTION_KINDS = frozenset({"capital_split", "capital_reverse_split", "capital_exchange", "capital_merger", "capital_spin_off",
+                                  "spin_off", "RIGHTS_ALLOCATION", "RIGHTS_EXPIRY"})
 INCOME_KINDS = frozenset({"DIVIDEND", "INTEREST", "DISTRIBUTION", "INCOME"})
 SALE_KINDS = frozenset({"SELL", "REDEMPTION"})
 NEUTRAL_CLASSIFICATIONS = frozenset({"internal_transfer", "external_inflow", "external_outflow"})

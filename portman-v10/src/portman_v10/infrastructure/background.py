@@ -34,7 +34,7 @@ LOCK_RETRY_DELAYS = (2.0, 4.0, 8.0)
 FOLDER_MINUTES = (1, 1440)
 PRICE_MINUTES = (15, 10080)
 RUN_TASKS = ("ordner", "kurse")
-PRECOMPUTE_QUIET_SECONDS = 60.0  # nach einer Datenänderung so lange auf Ruhe warten (ein Import ändert oft mehrfach)
+PRECOMPUTE_QUIET_SECONDS = 20.0  # nach einer Datenänderung so lange auf Ruhe warten (ein Import ändert oft mehrfach; 21.12.2026: 60 → 20 s)
 
 
 @dataclass(frozen=True)

@@ -1337,6 +1337,11 @@ def _preview_summary(preview, auto=None, review=None):
             "auto_accept": auto_accept, "pending": undecided}
 
 
+# Bestandsabgleich (/neu/abgleich) seitenweise: Zeilen je Abruf und Statusfilter (20.12.2026).
+RECONCILIATION_PAGE_SIZE = 200
+RECONCILIATION_STATES = {"abweichung": "Abweichung", "offen": "Offen", "abgeglichen": "Abgeglichen"}
+
+
 def create_app(
     workflow: ImportWorkflow,
     *,
@@ -4675,8 +4680,16 @@ def create_app(
         """Reportstände gegen den Bestand aus Vorreport plus Buchungen prüfen; ausschließlich Kernwerte anzeigen."""
         today, as_of, error, _step, depots, requested_depot = neu_request_state()
         selected_ids = (requested_depot,) if requested_depot else ()
-        rows, revision = (), None
+        rows, revision, next_page = (), None, None
         summary = {"reports": 0, "deviations": 0, "open": 0}
+        # Seitenweise (20.12.2026): rund 3.400 Reportpositionen ergaben fast 3 MB HTML; die Seite liefert je Aufruf
+        # RECONCILIATION_PAGE_SIZE Zeilen, der Rest lädt beim Scrollen nach (base.html, data-more-for).
+        status_filter = request.args.get("status", "")
+        status_filter = status_filter if status_filter in RECONCILIATION_STATES else ""
+        try:
+            page = max(1, int(request.args.get("page", "1")))
+        except ValueError:
+            page = 1
         if not error:
             try:
                 holdings = workflow.get_depot_holdings(as_of, selected_ids, include_history=True, include_closed=True,
@@ -4693,21 +4706,32 @@ def create_app(
                         return f"{value.numerator}/{value.denominator}"
                     return getattr(value, "text", str(value))
 
-                display = []
-                for item in history:
+                def state_of(item):
                     difference = item.difference
                     if difference is not None and difference.numerator == 0:
-                        state, reason = "Abgeglichen", None
-                    elif difference is not None:
-                        state, reason = "Abweichung", None
-                    else:
-                        state = "Offen"
-                        if item.booking_count and item.booked_quantity is None:
-                            reason = "Mindestens eine Bewegung hat keine bekannte Stückzahl."
-                        elif item.previous_report_as_of is None:
-                            reason = "Die verfügbaren Buchungen belegen die Reportmenge nicht eindeutig."
-                        else:
-                            reason = "Reportmenge ist nicht eindeutig."
+                        return "Abgeglichen", None
+                    if difference is not None:
+                        return "Abweichung", None
+                    if item.booking_count and item.booked_quantity is None:
+                        return "Offen", "Mindestens eine Bewegung hat keine bekannte Stückzahl."
+                    if item.previous_report_as_of is None:
+                        return "Offen", "Die verfügbaren Buchungen belegen die Reportmenge nicht eindeutig."
+                    return "Offen", "Reportmenge ist nicht eindeutig."
+
+                states = [state_of(item)[0] for item in history]
+                summary = {"reports": len(history), "deviations": states.count("Abweichung"), "open": states.count("Offen")}
+                ordered = sorted(((item, state) for item, state in zip(history, states)
+                                  if not status_filter or state == RECONCILIATION_STATES[status_filter]),
+                                 key=lambda pair: (pair[0].report_as_of, accounts.get(pair[0].account_id, "Depot unbekannt").casefold(),
+                                                   instruments.get(pair[0].instrument_id, "Wertpapier unbekannt").casefold()),
+                                 reverse=True)
+                start = (page - 1) * RECONCILIATION_PAGE_SIZE
+                if start + RECONCILIATION_PAGE_SIZE < len(ordered):
+                    next_page = page + 1
+                display = []
+                for item, _state in ordered[start:start + RECONCILIATION_PAGE_SIZE]:
+                    difference = item.difference
+                    state, reason = state_of(item)
                     display.append({
                         "report_id": item.report_id, "account": accounts.get(item.account_id, "Depot unbekannt"),
                         "account_id": item.account_id, "instrument": instruments.get(item.instrument_id, "Wertpapier unbekannt"),
@@ -4730,15 +4754,13 @@ def create_app(
                                            "url": url_for("transaction_detail", event_id=booking.event_id)}
                                           for booking in item.bookings),
                     })
-                rows = tuple(sorted(display, key=lambda row: (row["report_as_of"], row["account"].casefold(),
-                                                              row["instrument"].casefold()), reverse=True))
-                summary = {"reports": len(rows), "deviations": sum(row["state"] == "Abweichung" for row in rows),
-                           "open": sum(row["state"] == "Offen" for row in rows)}
+                rows = tuple(display)
             except ApplicationError as failure:
                 error = failure.message
         return render_template("neu/depot_abgleich.html", nav=neu_view.NEU_NAV, active="neu_depot_reconciliation_page",
             as_of=as_of, as_of_text=neu_view.german_date(as_of), depots=depots, selected_depot=requested_depot,
             rows=rows, revision=revision, summary=summary, error=error, notice=request.args.get("notice"),
+            status_filter=status_filter, page=page, next_page=next_page,
             rebuild_report=request.args.get("rebuild_report", ""), csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
             branch=branch, commit=commit, profile=profile)
 
