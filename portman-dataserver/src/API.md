@@ -19,6 +19,7 @@ Die API ist eine read-only REST-Schnittstelle. Sie gibt ausschließlich lokal ge
 | `GET /api/v1/prices?isin=US0378331005&provider=sifting&from=2020-01-01&to=2025-12-31` | OHLCV-Kurse mit Datum und optionalem Wochen-/Monatsintervall |
 | `GET /api/v1/prices?isin=US0378331005&provider=twelve_data&interval=hourly&limit=1000` | Gespeicherte Twelve-Data-Stundenkerzen (Zeitstempel in UTC; rollierender 30-Tage-Bestand) |
 | `GET /api/prices?isin=BTC-USD&provider=yahoo` | Bitcoin-Tageskurse samt aktuellem Yahoo-Preis, sofern verfügbar |
+| `GET /api/prices?isin=BTC-EUR&provider=yahoo` | Bitcoin in Euro (seit 21.12.2026); der Tageswert des laufenden Tages ist der aktuelle Kurs und wird bei jedem Lauf erneuert. Portman V10 bewertet Krypto zuerst damit |
 | `GET /api/prices?isin=BTC-USD&provider=twelve_data` | Bitcoin-Tageskurse und aktueller Twelve-Data-Preis |
 | `GET /api/prices?isin=BTC-USD&provider=coingecko` | Bitcoin-Tageskurse und aktuelle CoinGecko-Notierung |
 | `GET /api/v1/data?provider=eodhd&isin=US0378331005&dataset=all` | Alle lokal gespeicherten EODHD-Felder für eine ISIN |

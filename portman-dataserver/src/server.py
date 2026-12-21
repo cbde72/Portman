@@ -405,7 +405,8 @@ class DataStore:
         with self.lock:
             current_mtime = self._mtime(YAHOO_BITCOIN_FILE)
             if current_mtime != self.yahoo_bitcoin_mtime:
-                self.yahoo.pop("BTC-USD", None)
+                for symbol in ("BTC-USD", "BTC-EUR"):  # Bitcoin-Paare aus bitcoin_yahoo_prices.json neu laden
+                    self.yahoo.pop(symbol, None)
                 self.yahoo.update(load_yahoo_bitcoin_data())
                 self.yahoo_bitcoin_mtime = current_mtime
             current_mtime = self._mtime(YAHOO_DAILY_UPDATES_FILE)

@@ -6450,6 +6450,14 @@ def create_app(
                        if getattr(item, "previous_report_as_of", None) else {})),
             })
         result["rows"] = tuple(sorted(visible, key=lambda row: (row["account"].casefold(), row["instrument"].casefold())))
+        # Nutzerauftrag 21.12.2026: Kurswert auch auf der Kontoseite; Summe je Währung aus dem Kern
+        # (DepotHoldings.totals_with_calculated, dieselbe Summe wie in /neu/bestand).
+        if instrument_id is None:
+            result["market_totals"] = tuple(
+                {"amount": _cent_money_view(total.amount, total.currency), "completeness": total.completeness,
+                 "holding_count": total.holding_count, "unavailable_count": total.unavailable_count}
+                for total in (getattr(holdings, "totals_with_calculated", None) or ())
+                if total.metric == "market_value" and total.currency)
         result["deviations"] = tuple(sorted(deviations, key=lambda row: (row["report_as_of"], row["account"].casefold(), row["instrument"].casefold()), reverse=True))
         return result
 

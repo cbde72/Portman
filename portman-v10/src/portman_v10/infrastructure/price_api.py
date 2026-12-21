@@ -67,10 +67,13 @@ class SecurityPriceApi:
         except ValueError:
             return None
 
-    def latest_close(self, symbol: str, as_of: date, today: date | None = None) -> ApiClose | None:
+    def latest_close(self, symbol: str, as_of: date, today: date | None = None,
+                     include_today: bool = False) -> ApiClose | None:
         """Letzter Schlusskurs mit Datum ≤ ``as_of`` (höchstens ``PRICE_LOOKBACK_DAYS`` Tage davor). Der laufende Tag
-        zählt nicht: sein Tageswert ist noch kein Schlusskurs (z. B. Krypto rund um die Uhr)."""
-        as_of = min(as_of, (today or date.today()) - timedelta(days=1))
+        zählt nicht: sein Tageswert ist noch kein Schlusskurs. Ausnahme ``include_today`` (Krypto, Nutzerauftrag
+        21.12.2026: Wert „jetzt“ wie bei der Bank): der Tageswert des laufenden Tages ist der aktuelle Kurs."""
+        today = today or date.today()
+        as_of = min(as_of, today if include_today else today - timedelta(days=1))
         payload = self._get("prices", {"isin": symbol, "from": (as_of - timedelta(days=PRICE_LOOKBACK_DAYS)).isoformat(),
                                        "to": as_of.isoformat(), "limit": 100})
         closes = self._closes(payload, symbol, as_of)

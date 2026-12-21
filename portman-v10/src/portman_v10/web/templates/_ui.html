@@ -84,26 +84,35 @@
 {% endif %}
 {%- endmacro %}
 
+{% set _valuation_sources = {"report": "Report", "trade": "Abrechnung", "api": "Kurs-API"} %}
 {% macro depot_report(data, per, as_of, table_id, deviations_id) -%}
 {% if data %}
   {% if data.error %}<p class="error" role="alert">Reportbestände: {{ data.error }}</p>{% endif %}
   {% if data.rows %}
     <details class="table-fold" id="{{ table_id }}-fold"><summary><h3>Depotbestand laut Bank und Fortschreibung <small>({{ data.rows|length }})</small></h3></summary>
     <table id="{{ table_id }}">
-      <thead><tr><th>{{ "Wertpapier" if per == "instrument" else "Depot" }}</th><th>Reportstichtag</th><th class="amount">Bankbestand</th><th class="amount">Bestand am {{ as_of }}</th><th>Status</th><th class="amount">Abweichung beim Report</th><th>Beleg</th><th></th></tr></thead>
+      <thead><tr><th>{{ "Wertpapier" if per == "instrument" else "Depot" }}</th><th>Reportstichtag</th><th class="amount">Bankbestand</th><th class="amount">Bestand am {{ as_of }}</th><th class="amount">Kurs<br><small>Kursdatum · Quelle</small></th><th class="amount">Kurswert am {{ as_of }}</th><th>Status</th><th class="amount">Abweichung beim Report</th><th>Beleg</th><th></th></tr></thead>
       <tbody>{% for row in data.rows %}
         <tr data-holding-status="{{ row.status_code }}">
           <td>{% if per == "instrument" %}<a href="{{ url_for('instrument_detail', instrument_id=row.instrument_id, date=as_of) }}#holdings">{{ row.instrument }}</a>{% else %}<a href="{{ url_for('account_detail', account_id=row.account_id, date=as_of) }}#holdings">{{ row.account }}</a>{% endif %}</td>
           <td>{{ row.report_as_of }}</td>
           <td class="amount">{{ _qty(row.reported) }}</td>
           <td class="amount">{{ _qty(row.current) }}</td>
+          {% set value = row.valuation %}
+          <td class="amount">{% if value and value.price %}{{ _money(value.price) }}<br><small>{{ value.price_date or "–" }} · {{ _valuation_sources.get(value.source, value.source or "–") }}{% if value.fx_rate %} · Kurs {{ value.fx_rate }}{% endif %}</small>{% else %}<span class="unknown" title="kein Kurs bekannt">–</span>{% endif %}</td>
+          <td class="amount">{{ _money(value.market_value if value else None) }}</td>
           <td><span class="badge badge-{{ _report_tones.get(row.status_code, 'muted') }}" data-status="{{ row.status_code }}">{{ row.status }}</span></td>
           <td class="amount">{{ _diff(row.difference) }}</td>
           <td>{% if row.document_url %}<a href="{{ row.document_url }}" target="_blank" rel="noopener">Reportbeleg</a>{% else %}kein Beleg{% endif %}</td>
           <td><a href="{{ row.transactions_url }}">Buchungen</a></td>
         </tr>
       {% endfor %}</tbody>
+      {% if data.market_totals %}<tfoot>{% for total in data.market_totals %}<tr class="depot-report-total">
+        <th scope="row" colspan="5">Kurswert gesamt{% if total.unavailable_count %} <small class="check-point">({{ total.unavailable_count }} ohne Kurs)</small>{% endif %}</th>
+        <td class="amount"><strong>{{ _money(total.amount) }}</strong></td><td colspan="4"></td>
+      </tr>{% endfor %}</tfoot>{% endif %}
     </table>
+    <p><small>Kurswert = Bestand am Stichtag × letzter bekannter Kurs bis zum Stichtag (Quelle: Report, Abrechnung oder Kurs-API; Fremdwährung mit EZB-Kurs in EUR), wie in „Depotbestand“ der neuen Oberfläche. „–“: kein Kurs bekannt.</small></p>
     <p><small>„Bankbestand (belegt)“: Stand laut Finanzreport am Reportstichtag. „berechnet“: letzter Bankbestand plus Stückbewegungen nach dem Reportstichtag. „nur Buchungen“: noch kein Finanzreport. Die Abweichung vergleicht den Report mit dem aus dem Vorreport fortgeschriebenen Bestand; sie erzeugt keine Korrekturbuchung.</small></p>
     </details>
   {% endif %}
