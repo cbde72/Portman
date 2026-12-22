@@ -22,6 +22,21 @@
       <button type="submit" class="btn"{% if not status.running %} disabled{% endif %}>Kurse jetzt abrufen</button>
     </form>
   </div>
+  {% if status.history is defined and status.history is not none %}
+  {% set history = status.history %}
+  <section class="bg-history" aria-labelledby="bg-history-title" id="bg-history">
+    <h2 id="bg-history-title">Historische Rechenstände</h2>
+    <div class="bg-history-overview">
+      <div><strong>{{ history.completed }} / {{ history.total }}</strong><span>Monatsenden vorbereitet</span></div>
+      <div><strong>{{ history.archived_results }}</strong><span>dauerhaft gespeicherte Ergebnisse</span></div>
+      <div><strong>{% if history.active_as_of %}{{ history.active_as_of[8:10] }}.{{ history.active_as_of[5:7] }}.{{ history.active_as_of[:4] }}{% elif history.next_as_of %}{{ history.next_as_of[8:10] }}.{{ history.next_as_of[5:7] }}.{{ history.next_as_of[:4] }}{% else %}Alle aktuell{% endif %}</strong><span>{{ "Wird gerade berechnet" if history.active_as_of else ("Nächster Monatsstichtag" if history.next_as_of else "Historie") }}</span></div>
+    </div>
+    {% if history.total %}<progress value="{{ history.completed }}" max="{{ history.total }}" aria-label="Historische Monatsenden"></progress>{% endif %}
+    <p class="muted">Alle abgeschlossenen Monate seit dem ersten belegten Bestand werden schrittweise vorbereitet. Laufende Kurse, Importe und der heutige Rechenstand haben Vorrang. Jahressteueranalysen werden an abgeschlossenen Jahresenden gespeichert. Historische Nachbuchungen oder Kursergänzungen können betroffene Stichtage erneut zur Berechnung vormerken.</p>
+    {% if history.failed_months %}<p class="notice">{{ history.failed_months }} vorbereitete Monatsenden enthalten nicht berechenbare Teilansichten. Details stehen im Laufprotokoll.</p>{% endif %}
+    {% if settings and not settings.history_enabled %}<p role="status" class="notice">Die historische Vorberechnung ist pausiert. Gespeicherte Ergebnisse stehen zur Verfügung.</p>{% endif %}
+  </section>
+  {% endif %}
   <h2>Einstellungen</h2>
   {% if settings and settings.problem %}<p class="warning" id="bg-settings-problem">{{ settings.problem }} Speichern ersetzt die Datei.</p>{% endif %}
   {% if entered is not none %}
@@ -35,6 +50,11 @@
       Kurse regelmäßig abrufen</span></label>
     <label>Kursabruf alle … Minuten
       <input type="number" name="price_minutes" min="15" max="10080" required value="{{ entered.price_minutes }}"></label>
+    {% if status.history is defined and status.history is not none %}
+    <input type="hidden" name="history_settings_present" value="1">
+    <label class="check"><span><input type="checkbox" name="history_enabled" value="1"{% if entered.history_enabled %} checked{% endif %}>
+      Historische Monatsenden im Hintergrund vorberechnen</span></label>
+    {% endif %}
     <button type="submit" class="btn btn-primary">Speichern</button>
   </form>
   <p class="muted">Gespeichert in <code>hintergrund.json</code> im Profilverzeichnis. Neue Belege werden nur als Vorschau
@@ -61,7 +81,21 @@
     <tbody>
     {% for run in status.runs %}
       <tr><td>{{ run.started_at[:16]|replace("T", " ") }}</td><td>{{ task_text.get(run.task, run.task) }}</td>
-        <td>{{ outcome_text.get(run.outcome, run.outcome) }}</td><td>{{ run.message }}</td></tr>
+        <td>{{ outcome_text.get(run.outcome, run.outcome) }}</td><td>{{ run.message }}
+        {% if run.details %}
+          <details class="bg-run-details">
+            <summary>{{ run.details|length }} neu berechnete {{ "Ansicht" if run.details|length == 1 else "Ansichten" }} · eigene Rechenzeit {{ "%.3f"|format(run.details|sum(attribute="own_seconds"))|replace(".", ",") }} s</summary>
+            <div class="bg-run-detail-scroll"><table aria-label="Einzelne neu berechnete Ansichten">
+              <thead><tr><th>Ansicht</th><th>Umfang</th><th>Stichtag / Zeitraum</th><th>Variante</th><th>Dauer (s)</th><th>Eigene Zeit (s)</th></tr></thead>
+              <tbody>{% for detail in run.details|sort(reverse=true, attribute="seconds") %}
+                <tr><td>{{ detail.view }}</td><td>{{ detail.scope }}</td><td>{{ detail.period or '–' }}</td>
+                  <td>{{ detail.variant or '–' }}</td><td class="bg-duration">{{ "%.3f"|format(detail.seconds)|replace(".", ",") }}</td>
+                  <td class="bg-duration">{{ "%.3f"|format(detail.own_seconds)|replace(".", ",") }}</td></tr>
+              {% endfor %}</tbody>
+            </table></div>
+            <p class="muted">Die Dauer umfasst enthaltene Teilrechnungen. Die eigene Zeit zieht deren Dauer ab; so werden sie beim Summieren einmal gezählt.</p>
+          </details>
+        {% endif %}</td></tr>
     {% endfor %}
     </tbody>
   </table>

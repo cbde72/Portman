@@ -286,7 +286,7 @@ def totals_view(totals, money_view, returns=(), calculated=None) -> tuple[dict, 
 # (Nutzerauftrag): nur Seiten der neuen Oberfläche; die bisherige ist über den Knopf „Zur bisherigen Oberfläche“
 # (neuer Tab) erreichbar, auch für Seiten, die es hier noch nicht gibt.
 BACKGROUND_OUTCOME = {"ok": "ok", "fehler": "Fehler", "nicht_eingerichtet": "nicht eingerichtet", "uebersprungen": "übersprungen"}
-BACKGROUND_TASK = {"kurse": "Kurse", "ordner": "Belegordner", "online": "Online-Abgleich", "rechnen": "Ansichten vorberechnen"}
+BACKGROUND_TASK = {"kurse": "Kurse", "ordner": "Belegordner", "online": "Online-Abgleich", "rechnen": "Ansichten vorberechnen", "historie": "Historische Ansichten"}
 BACKGROUND_JOB_STATE = {"queued": "wartet", "running": "liest ein", "needs_review": "zu prüfen", "completed": "übernommen",
                         "cancelled": "verworfen", "failed": "fehlgeschlagen", None: "unbekannt"}
 

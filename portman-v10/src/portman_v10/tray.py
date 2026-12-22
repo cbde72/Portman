@@ -31,7 +31,7 @@ HOST = "127.0.0.1"
 ERROR_ALREADY_EXISTS = 183
 RESTART_WAIT_SECONDS = 20.0
 OUTCOME_TEXT = {"ok": "ok", "fehler": "Fehler", "nicht_eingerichtet": "nicht eingerichtet", "uebersprungen": "übersprungen"}
-TASK_TEXT = {"kurse": "Kurse", "ordner": "Belegordner", "online": "Online-Abgleich", "rechnen": "Ansichten vorberechnen"}
+TASK_TEXT = {"kurse": "Kurse", "ordner": "Belegordner", "online": "Online-Abgleich", "rechnen": "Ansichten vorberechnen", "historie": "Historische Ansichten"}
 DATA_ROOT = PACKAGE_ROOT / "data"
 CHOICE_FILE = "tray-profil.json"
 DATABASE_FILE = "v10.sqlite"
@@ -216,7 +216,7 @@ class PortmanTray:
                                        result_store=ResultStore(data_dir / RESULT_FILE))
         # Stufe 3: Ansichten zeigen bis zur Neuberechnung den alten Stand mit Hinweis; der Hintergrund rechnet nach.
         self.workflow.serve_stale_results = True
-        self.background = BackgroundRunner(self.workflow, data_dir, start_delay=start_delay, notify=self.notify, precompute=True)
+        self.background = BackgroundRunner(self.workflow, data_dir, start_delay=start_delay, notify=self.notify, precompute=True, historical=True)
         app = create_app(self.workflow, branch=branch, commit=commit, profile=f"Hintergrundprofil · {data_dir / 'v10.sqlite'}",
                          background=self.background, xray_prefetch=True)
         self.server = WebServer(app, port)

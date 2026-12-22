@@ -886,3 +886,22 @@ dialog.fill-dialog::backdrop { background: rgb(0 0 0 / .35); }
   .opt-form-section, .opt-group-content { padding:12px; }
   .opt-result-group > summary { padding:12px; }
 }
+
+/* Detailprotokoll und historischer Rechenstand des Hintergrunddienstes */
+.bg-history { margin:16px 0; padding:16px; border:1px solid var(--border); border-radius:12px; background:var(--surface); }
+.bg-history h2 { margin:0 0 12px; }
+.bg-history-overview { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:12px; }
+.bg-history-overview > div { padding:12px; border-radius:8px; background:var(--surface-2); }
+.bg-history-overview strong, .bg-history-overview span { display:block; }
+.bg-history-overview strong { font-size:20px; font-variant-numeric:tabular-nums; }
+.bg-history-overview span { margin-top:4px; font-size:12px; color:var(--text-2); }
+.bg-history progress { width:100%; margin-top:12px; accent-color:var(--accent); height:12px; }
+.bg-run-details { margin-top:8px; }
+.bg-run-details summary { cursor:pointer; font-weight:600; color:var(--accent); }
+.bg-run-detail-scroll { max-height:380px; max-width:min(100%, 900px); overflow:auto; margin:10px 0; }
+.bg-run-detail-scroll table { width:100%; font-size:12px; }
+.bg-run-detail-scroll thead { display:table-header-group; }
+.bg-run-detail-scroll td::before { display:none; }
+.bg-run-detail-scroll th { position:sticky; top:0; background:var(--surface); }
+.bg-run-detail-scroll .bg-duration { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.bg-run-details > p { font-size:12px; margin:8px 0; }

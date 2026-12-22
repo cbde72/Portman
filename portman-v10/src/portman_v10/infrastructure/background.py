@@ -10,7 +10,7 @@ import logging
 import os
 import sqlite3
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime
 from hashlib import sha256
 from pathlib import Path
@@ -19,7 +19,7 @@ from typing import Callable
 
 from portman_v10.application.contracts import (
     ApplicationError, ApplicationService, BackgroundImport, BackgroundRun, BackgroundSettingsInput, BackgroundSettingsView,
-    BackgroundStatus, DocumentUpload, ErrorCode, ImportStart, OnlineSyncSource, normalize_source_folder,
+    BackgroundStatus, DocumentUpload, ErrorCode, ImportStart, OnlineSyncSource, PrecomputeDetail, normalize_source_folder,
 )
 
 logger = logging.getLogger(__name__)
@@ -28,7 +28,7 @@ SETTINGS_FILE = "hintergrund.json"
 STATE_DIR = "hintergrund"
 LOG_FILE = "protokoll.jsonl"
 LEDGER_FILE = "belege.json"
-LOG_ROTATE_BYTES = 1024 * 1024
+LOG_ROTATE_BYTES = 4 * 1024 * 1024
 OPEN_STATES = ("queued", "running", "needs_review")
 LOCK_RETRY_DELAYS = (2.0, 4.0, 8.0)
 FOLDER_MINUTES = (1, 1440)
@@ -45,6 +45,7 @@ class BackgroundSettings:
     price_minutes: int = 360
     problem: str | None = None  # Lesefehler der Einstellungsdatei
     revision: str = ""  # Prüfsumme der Datei; leer, solange keine existiert
+    history_enabled: bool = True
 
     @classmethod
     def load(cls, data_dir: Path) -> "BackgroundSettings":
@@ -65,13 +66,13 @@ class BackgroundSettings:
                        max(FOLDER_MINUTES[0], int(raw.get("ordner_minuten", 15))),
                        bool(raw.get("kurse", True)),
                        max(PRICE_MINUTES[0], int(raw.get("kurse_minuten", 360))),
-                       revision=revision)
+                       revision=revision, history_enabled=bool(raw.get("historie", True)))
         except (OSError, ValueError, TypeError) as error:
             return cls(problem=f"{SETTINGS_FILE} ist nicht lesbar: {error}", revision=revision)
 
     def view(self) -> BackgroundSettingsView:
         return BackgroundSettingsView(tuple(str(folder) for folder in self.folders), self.folder_minutes, self.prices_enabled,
-                                      self.price_minutes, self.revision, self.problem)
+                                      self.price_minutes, self.revision, self.problem, self.history_enabled)
 
 
 def _revision(content: bytes) -> str:
@@ -119,7 +120,7 @@ class BackgroundRunner:
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
                  today: Callable[[], date] = date.today, settle_seconds: float = 30.0, start_delay: float = 20.0,
                  tick_seconds: float = 30.0, notify: Callable[[str], None] | None = None, precompute: bool = False,
-                 precompute_quiet: float = PRECOMPUTE_QUIET_SECONDS):
+                 precompute_quiet: float = PRECOMPUTE_QUIET_SECONDS, historical: bool = False):
         self.service = service
         self.data_dir = Path(data_dir)
         self.state_dir = self.data_dir / STATE_DIR
@@ -137,6 +138,9 @@ class BackgroundRunner:
         self.notify = notify  # Tray: Benachrichtigung bei neuen Belegen
         self.precompute = precompute  # Stufe 3: nur wenn der Dienst eine Ergebnisablage hat
         self.precompute_quiet = precompute_quiet
+        self.historical = historical and precompute
+        self._active_historical: str | None = None
+        self._history_completed_for: tuple | None = None
         self._computed_for: tuple | None = None  # (Stempel, Stichtag) des letzten vollständigen Laufs
         self._seen: tuple | None = None
         self._seen_at = 0.0
@@ -219,6 +223,15 @@ class BackgroundRunner:
         # Nach Ordnerlauf und Kursabruf, damit deren Änderungen in dieselbe Vorberechnung eingehen.
         if self.precompute and self._precompute_due():
             done.append(self.run_precompute())
+        # Die Historie erhält ausschließlich Leerlauftakte nach dem aktuellen Rechenstand.
+        elif (self.historical and settings.history_enabled and not done and not self._stop.is_set()
+              and self._computed_for != self._history_completed_for
+              and self._computed_for == (with_lock_retry(self.service.get_result_stamp, self._wait), self._today())):
+            day = self.service.next_historical_date(self._today())
+            if day is not None:
+                done.append(self.run_historical(day))
+            elif self._computed_for == (with_lock_retry(self.service.get_result_stamp, self._wait), self._today()):
+                self._history_completed_for = self._computed_for
         return done
 
     def _precompute_due(self) -> bool:
@@ -272,13 +285,40 @@ class BackgroundRunner:
             self._seen = None
             return self._record(BackgroundRun("rechnen", started, _now(), "uebersprungen",
                                               "Daten haben sich während der Rechnung geändert; neuer Versuch nach kurzer Ruhe.",
-                                              counts))
+                                              counts, report.details))
         self._computed_for = (report.result_stamp or with_lock_retry(self.service.get_result_stamp, self._wait), today)
         message = (f"{report.computed} Ansichten aktuell ({report.seconds:.1f} s); "
                    f"{report.recomputed} Ergebnisse neu berechnet, {report.reused} wiederverwendet.")
         if report.failed:
             message += f" {report.failed} nicht berechenbar: " + "; ".join(report.messages)
-        return self._record(BackgroundRun("rechnen", started, _now(), "ok", message, counts))
+        return self._record(BackgroundRun("rechnen", started, _now(), "ok", message, counts, report.details))
+
+    def _history_should_stop(self) -> bool:
+        with self._settings_lock:
+            requested = bool(self._requested)
+        return self._stop.is_set() or requested or not BackgroundSettings.load(self.data_dir).history_enabled
+
+    def run_historical(self, day: date) -> BackgroundRun:
+        started = _now()
+        self._active_historical = day.isoformat()
+        try:
+            report = with_lock_retry(lambda: self.service.precompute_historical_views(day, self._history_should_stop),
+                                     self._wait)
+        except Exception as error:
+            return self._record(BackgroundRun("historie", started, _now(), "fehler",
+                                              f"{day:%d.%m.%Y}: {_error_text(error)}"))
+        finally:
+            self._active_historical = None
+        counts = (("gerechnet", report.computed), ("neu berechnet", report.recomputed),
+                  ("wiederverwendet", report.reused), ("fehlgeschlagen", report.failed))
+        message = (f"{day:%d.%m.%Y}: {report.recomputed} Ergebnisse neu berechnet, "
+                   f"{report.reused} wiederverwendet ({report.seconds:.1f} s).")
+        if not report.complete:
+            message += " Unterbrochen; vorhandene Teilergebnisse bleiben gespeichert."
+        if report.failed:
+            message += f" {report.failed} nicht berechenbar: " + "; ".join(report.messages)
+        return self._record(BackgroundRun("historie", started, _now(), "ok" if report.complete else "uebersprungen",
+                                          message, counts, report.details))
 
     def run_online(self) -> BackgroundRun:
         """Stufe 1: nur Platzhalter. Online-Abgleich läuft nie unbeaufsichtigt (TAN/SCA durch den Nutzer)."""
@@ -426,7 +466,7 @@ class BackgroundRunner:
                 loaded = json.loads(path.read_text(encoding="utf-8"))
                 raw = loaded if isinstance(loaded, dict) else {}
             raw.update({"belegordner": folders, "ordner_minuten": value.folder_minutes, "kurse": value.prices_enabled,
-                        "kurse_minuten": value.price_minutes})
+                        "kurse_minuten": value.price_minutes, "historie": value.history_enabled})
             self.data_dir.mkdir(parents=True, exist_ok=True)
             temporary = path.with_suffix(".tmp")
             temporary.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
@@ -451,15 +491,19 @@ class BackgroundRunner:
                 pending += len(files)
             if position < limit:
                 imports.append(BackgroundImport(entry["import_id"], entry["gestartet"], files, state))
+        history = self.service.get_historical_precompute_status(self._today()) if self.historical and limit > 1 else None
+        if history is not None:
+            history = replace(history, active_as_of=self._active_historical)
         return BackgroundStatus(self.running, tuple(str(folder) for folder in settings.folders), self._read_runs(limit),
-                                tuple(imports), pending)
+                                tuple(imports), pending, history)
 
     # Ablage -------------------------------------------------------------------------------------------------------
     def _record(self, run: BackgroundRun) -> BackgroundRun:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         path = self.state_dir / LOG_FILE
         line = json.dumps({"auftrag": run.task, "beginn": run.started_at, "ende": run.finished_at, "ergebnis": run.outcome,
-                           "meldung": run.message, "zaehler": dict(run.counts)}, ensure_ascii=False)
+                           "meldung": run.message, "zaehler": dict(run.counts),
+                            "details": [asdict(detail) for detail in run.details]}, ensure_ascii=False)
         with self._log_lock:
             if path.is_file() and path.stat().st_size > LOG_ROTATE_BYTES:
                 os.replace(path, path.with_suffix(".jsonl.1"))
@@ -470,16 +514,18 @@ class BackgroundRunner:
 
     def _read_runs(self, limit: int) -> tuple[BackgroundRun, ...]:
         path = self.state_dir / LOG_FILE
-        if not path.is_file():
-            return ()
         with self._log_lock:
-            lines = path.read_text(encoding="utf-8").splitlines()
+            lines = []
+            for logfile in (path.with_suffix(".jsonl.1"), path):
+                if logfile.is_file():
+                    lines.extend(logfile.read_text(encoding="utf-8").splitlines())
         runs = []
         for line in reversed(lines):
             try:
                 raw = json.loads(line)
                 runs.append(BackgroundRun(raw["auftrag"], raw["beginn"], raw.get("ende"), raw["ergebnis"], raw.get("meldung", ""),
-                                          tuple((str(key), int(value)) for key, value in (raw.get("zaehler") or {}).items())))
+                                          tuple((str(key), int(value)) for key, value in (raw.get("zaehler") or {}).items()),
+                                          tuple(PrecomputeDetail(**item) for item in raw.get("details", ()))))
             except (ValueError, KeyError, TypeError):
                 continue
             if len(runs) >= limit:

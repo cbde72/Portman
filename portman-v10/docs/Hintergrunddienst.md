@@ -189,3 +189,31 @@ Die Vergleichsmessung auf Profil v10.1 umfasst eine einzelne Kursänderung, eine
 Wertpapiereinlieferung und einen Basiszins. Zusammen sinkt die Laufzeit von 261,50 s auf 121,57 s und die CPU-Zeit
 von 299,19 s auf 141,90 s. Alle 127 Ergebnisse je Szenario stimmen mit der vollständigen Neuberechnung überein.
 Einzelwerte und Messbedingungen stehen in `docs/TASKS.md`.
+
+### Historische Rechenstände und Laufzeitprotokoll (22.12.2026)
+
+- Die Seite `/neu/hintergrund` zeigt bei jedem neuen Rechenlauf die frisch berechneten Ergebnisse mit Ansicht,
+  Depot/Steuerbezug, Stichtag, Variante, Dauer einschließlich Teilrechnungen sowie eigener Rechenzeit. Details werden
+  im bestehenden Laufprotokoll dauerhaft bis zur Logrotation gespeichert; für alte Läufe sind keine Einzellaufzeiten bekannt.
+- Historische Vorberechnung: alle abgeschlossenen Monatsenden ab dem ersten belegten Geld- oder Depotbestand,
+  beginnend mit dem jüngsten fehlenden Monat. Depotbestände (einschließlich historischer, ggf. deaktivierter Depots),
+  Vermögen je Bank, Rendite/Kapital, Gewichtung, Performance-Map, Dashboard-Rendite und Fondsgebühren werden archiviert.
+  An Dezemberenden kommen die abgeschlossenen Steuerjahre und Verlustverrechnungen hinzu. Zukunftsprognosen
+  (Dividenden-Ausblick und Vorabpauschale) werden dabei nicht historisch vorgerechnet.
+- Der normale Tageslauf und Ordner-/Kursaufträge haben Vorrang. Pro Leerlauftakt wird maximal ein Monatsende
+  verarbeitet; bei Unterbrechung werden bereits gespeicherte Teilergebnisse beim nächsten Versuch übernommen.
+  Historische Vorberechnung lässt sich in den Hintergrund-Einstellungen pausieren und fortsetzen. Ist die Historie
+  zum aktuellen Datenstand vollständig, wird der nächste Takt ohne erneute Archivprüfung übersprungen.
+- Die Zuordnung archivierter Ergebnisse zu Stichtagen und abgeschlossene Monatsläufe werden in den Tabellen
+  `historie_ergebnisse` und `historie` in `rechenstand.sqlite` gespeichert. Nachträglich aufgerufene Ansichten
+  abgeschlossener Monate außerhalb eines Monatsendes werden ebenfalls archiviert. Normale Cache-Bereinigung
+  löscht keine archivierten Werte. Die bestehende selektive Änderungserkennung prüft auch historische Stände;
+  spätere Tageskurse und belegte spätere Vorgänge ändern frühe Stichtage nicht, rückwirkende Änderungen können
+  sie erneut vormerken. Bei unklarer Änderung ist die Neuberechnung konservativ. Ist ein archivierter Wert überholt,
+  wird er bei direktem Aufruf frisch berechnet.
+- Profilprüfung v10.1 (SQLite-Kopie, 419 MiB): 239 abgeschlossene Monatsenden ab 31.01.2007.
+  30.11.2026 wurde in 39,57 s vollständig vorbereitet (72 Ergebnisse, 5,3 MiB abgeleitete Cache-Datei);
+  Hintergrundseite HTTP 200 mit Laufzeitdetails und Fortschritt. Der erste Monatsendstand 30.11.2026
+  wurde danach auch im produktiven, abgeleiteten Rechenstand von v10.1 gespeichert (72 Ergebnisse in 33,5 s).
+  Auch 31.10.2026 ist vorbereitet (72 Ergebnisse in 37,3 s). Stand bei Abschluss der Prüfung: 2 von 239 Monaten,
+  144 archivierte Ergebnisse. Die übrigen Monatsenden folgen beim Tray-Neustart automatisch nach dem heutigen Rechenstand.

@@ -6013,7 +6013,7 @@ def create_app(
         if settings is not None and entered is None:
             entered = {"folders": "\n".join(settings.folders), "folder_minutes": settings.folder_minutes,
                        "prices_enabled": settings.prices_enabled, "price_minutes": settings.price_minutes,
-                       "revision": settings.revision}
+                       "history_enabled": settings.history_enabled, "revision": settings.revision}
         return render_template("neu/hintergrund.html", status=status, settings=settings, entered=entered, error=error,
                                notice=BACKGROUND_NOTICES.get(request.args.get("hinweis", "")),
                                csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
@@ -6032,7 +6032,9 @@ def create_app(
             abort(404)
         entered = {"folders": request.form.get("folders", ""), "folder_minutes": request.form.get("folder_minutes", ""),
                    "prices_enabled": request.form.get("prices_enabled") == "1",
-                   "price_minutes": request.form.get("price_minutes", ""), "revision": request.form.get("revision", "")}
+                   "price_minutes": request.form.get("price_minutes", ""), "revision": request.form.get("revision", ""),
+                    "history_enabled": (request.form.get("history_enabled") == "1"
+                                        if request.form.get("history_settings_present") else background.get_background_settings().history_enabled)}
         try:
             folder_minutes, price_minutes = int(entered["folder_minutes"]), int(entered["price_minutes"])
         except ValueError:
@@ -6040,7 +6042,7 @@ def create_app(
         try:
             background.save_background_settings(BackgroundSettingsInput(
                 tuple(line for line in entered["folders"].splitlines() if line.strip()), folder_minutes,
-                entered["prices_enabled"], price_minutes, entered["revision"]))
+                entered["prices_enabled"], price_minutes, entered["revision"], entered["history_enabled"]))
         except ApplicationError as failure:
             return render_background_page(failure.message, entered, 409 if failure.code == ErrorCode.STALE_REVISION else 400)
         return redirect(url_for("neu_background_page", hinweis="gespeichert"))

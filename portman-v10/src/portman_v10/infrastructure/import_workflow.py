@@ -1,4 +1,5 @@
 """Persistenter, begrenzter Importjob ohne produktive Buchungsübernahme."""
+from calendar import monthrange
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import is_dataclass, replace
 import json
@@ -2255,6 +2256,45 @@ class ImportWorkflow(OnlineServiceMixin):
             state.dependencies = cached = ResultDependencies(self.store, stamp)
         return cached
 
+    def _result_detail(self, kind, params, dep, elapsed, own):
+        from portman_v10.application.contracts import PrecomputeDetail
+
+        labels = {"depotbestand": "Depotbestand", "vermoegen-institut": "Vermögen je Bank", "buchungsanzahl": "Buchungszahl",
+                  "bruecke": "Performance-Brücke", "renditen": "Rendite und Kapital", "gewichtung": "Gewichtungsanalyse",
+                  "performance-map": "Performance-Map", "dashboard": "Dashboard-Rendite", "gebuehren": "Fondsgebühren",
+                  "dividenden": "Dividenden", "steuerjahr": "Steuerjahresübersicht", "steuern": "Steueranalyse",
+                  "verrechnungslaeufe": "Verrechnungsläufe", "verlusttopf-aktivitaet": "Verlusttopfbewegungen",
+                  "vorabpauschale": "Vorabpauschalen-Prognose"}
+        names = getattr(self._result_local, "account_names", {})
+        scope, period, variant = "", "", ""
+        if dep is not None:
+            scope = ", ".join(names.get(account, account) for account in dep.accounts) or "Alle Depots"
+            if dep.end:
+                period = date.fromisoformat(dep.end).strftime("%d.%m.%Y")
+            if dep.tax_year is not None:
+                period = str(dep.tax_year)
+                subjects = getattr(self._result_local, "tax_names", {})
+                scope = subjects.get(dep.subject, dep.subject) if dep.subject else "Alle Steuerbezüge"
+        if kind in {"vermoegen-institut", "buchungsanzahl"}:
+            scope = "Alle Konten"
+        if kind == "vorabpauschale":
+            scope = "Alle Steuerbezüge"
+        if kind == "bruecke":
+            period = f"{params[0]:%d.%m.%Y} – {params[1]:%d.%m.%Y}"
+        if kind == "depotbestand":
+            history, closed, combined, costs, evidence = params[2]
+            variant = ", ".join(("mit Reportverlauf" if history else "Stichtagsbestand",
+                                 "alle Positionen" if closed else "offene Positionen",
+                                 "zusammengefasst" if combined else "je Depot",
+                                 "mit Kosten" if costs else "ohne Kosten",
+                                 "mit Belegen" if evidence else "ohne Belege"))
+        if kind == "gebuehren":
+            variant = "einschließlich verkaufter Positionen" if params[3] else "offene Positionen"
+        if kind == "dividenden":
+            variant = "Netto" if params[3] else "Brutto"
+        return PrecomputeDetail(labels.get(kind, kind), scope, period, variant,
+                                round(elapsed, 4), round(max(0.0, own), 4))
+
     def _stored(self, kind: str, params: tuple, compute, *, allow_stale: bool = True):
         """Gespeichertes Ergebnis gleicher oder nachgewiesen unveränderter Abhängigkeiten zurückgeben, sonst rechnen.
 
@@ -2267,6 +2307,8 @@ class ImportWorkflow(OnlineServiceMixin):
         state = self._result_local
         depth = getattr(state, "depth", 0)
         refresh = getattr(state, "refresh", None)  # Vorberechnungslauf: Menge der dabei aktuellen Schlüssel
+        historical_day = getattr(state, "historical_day", None)
+        current_run = refresh is not None and historical_day is None
         # Onlinekurse dürfen auch beim Wiederöffnen eines am Vortag berechneten Stichtags nur heute gelten.
         if kind in {"depotbestand", "vermoegen-institut", "bruecke", "renditen", "gewichtung", "performance-map", "dashboard"}:
             valuation_day = params[1] if kind == "bruecke" else params[0]
@@ -2280,14 +2322,23 @@ class ImportWorkflow(OnlineServiceMixin):
         outer = getattr(state, "stamp", None) if depth else None
         stamp = outer if outer is not None else self.get_result_stamp()
         dep = dependency(kind, params)
-        hit = results.get(key)
+        archive_day = historical_day
+        if refresh is None and dep is not None and kind not in {"dividenden", "vorabpauschale", "buchungsanzahl"}:
+            # Auch außerhalb der Monatsenden bereits aufgerufene historische Ansichten dauerhaft behalten.
+            if dep.end and date.fromisoformat(dep.end) < date.today().replace(day=1):
+                archive_day = dep.end
+            elif dep.tax_year is not None and dep.tax_year < date.today().year:
+                archive_day = f"{dep.tax_year:04d}-12-31"
+        hit = results.get(key, archive_day)
         if hit is not None:
             current = hit.stamp == stamp
             if not current and self._dependencies(stamp).can_reuse(dep, hit.stamp):
-                current = results.advance_stamp(key, hit.stamp, stamp, refresh is not None)
+                current = results.advance_stamp(key, hit.stamp, stamp, current_run)
             if current:
+                if archive_day and not hit.archived:
+                    results.mark_historical(archive_day, key)
                 if refresh is not None and key not in refresh:
-                    if not hit.precomputed:
+                    if not historical_day and not hit.precomputed:
                         results.mark_precomputed(key)
                     refresh.add(key)
                     if getattr(state, "reused", None) is not None:
@@ -2295,23 +2346,36 @@ class ImportWorkflow(OnlineServiceMixin):
                 return self._at_result_revision(hit.value, stamp)
         # Nur einen Stand gleicher Rechenversion zeigen: Nach einer Codeänderung können gespeicherte Dataclasses andere
         # Felder haben; pickle setzt die alten Werte dann feldweise verschoben ein (15.12.2026, /neu/analyse).
-        if (allow_stale and hit is not None and depth == 0 and refresh is None and hit.precomputed and self.serve_stale_results
+        if (allow_stale and not archive_day and hit is not None and depth == 0 and refresh is None and hit.precomputed and self.serve_stale_results
+
                 and hit.stamp.rsplit(":", 1)[-1] == self._result_code):
             return hit.value
         state.depth, previous, state.stamp = depth + 1, getattr(state, "stamp", None), stamp
+        timing = getattr(state, "timing_stack", None)
+        if timing is not None:
+            timing.append([time.perf_counter(), 0.0])
         try:
             value = compute()
         finally:
             state.depth, state.stamp = depth, previous
+            if timing is not None:
+                started, child_seconds = timing.pop()
+                elapsed = time.perf_counter() - started
+                if timing:
+                    timing[-1][1] += elapsed
         if outer is not None or self.get_result_stamp() == stamp:
-            results.put(key, kind, stamp, value, refresh is not None, dep.to_json() if dep else None)
+            results.put(key, kind, stamp, value, current_run, dep.to_json() if dep else None)
+            if archive_day:
+                results.mark_historical(archive_day, key)
             if refresh is not None:
                 refresh.add(key)
                 if getattr(state, "recomputed", None) is not None:
                     state.recomputed.add(key)
+                if timing is not None:
+                    state.details.append(self._result_detail(kind, params, dep, elapsed, elapsed - child_seconds))
         return value
 
-    def precompute_views(self, as_of, should_stop=None):
+    def precompute_views(self, as_of, should_stop=None, *, historical=False):
         """Rechnet die Ansichten des Stichtags vor: „alle Depots“ und jedes aktive Depot einzeln (Rendite, Dashboard,
         Gebühren) sowie Steuern des laufenden und des Vorjahres und die Vorabpauschalen-Prognose."""
         from portman_v10.application.contracts import PrecomputeReport
@@ -2319,13 +2383,24 @@ class ImportWorkflow(OnlineServiceMixin):
         if self.results is None:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Für dieses Profil ist kein Rechenstand eingerichtet.")
         begin, stamp = time.monotonic(), self.get_result_stamp()
-        depots, cursor = [], None
+        depots, account_names, cursor = [], {}, None
+        historic_depots = self._historical_depots(as_of) if historical else set()
         while True:
             page = self.list_accounts(cursor, 500)
-            depots.extend(item.account_id for item in page.items if item.kind == "position" and item.active)
+            account_names.update((item.account_id, item.name) for item in page.items)
+            depots.extend(item.account_id for item in page.items if item.kind == "position"
+                          and (item.account_id in historic_depots if historical else item.active))
             cursor = page.next_cursor
             if cursor is None:
                 break
+        tax_names, cursor = {}, None
+        while True:
+            page = self.list_tax_subjects(cursor, 500)
+            tax_names.update((item.tax_subject_id, item.owner_label) for item in page.items)
+            cursor = page.next_cursor
+            if cursor is None:
+                break
+
         def holdings(scope):
             # Depotbestände wie von Bestand, Abgleich und Dashboard abgefragt (20.12.2026)
             return [(lambda: self.get_depot_holdings(as_of, scope, include_history=False)),
@@ -2344,21 +2419,32 @@ class ImportWorkflow(OnlineServiceMixin):
         # Reihenfolge nach Wichtigkeit (21.12.2026): zuerst, was Dashboard, Bestand und Abgleich für „alle Depots“
         # brauchen (schnell), dann die Analyse aller Depots, die Steuern und zuletzt die Einzeldepots.
         scopes = [(depot,) for depot in sorted(depots)]
-        jobs = holdings(()) + [lambda: self.get_wealth_by_institution(as_of), self.transaction_count]
+        jobs = holdings(()) + [lambda: self.get_wealth_by_institution(as_of)]
+        if not historical:
+            jobs.append(self.transaction_count)
         jobs += [lambda scope=scope: self.get_depot_holdings(as_of, scope, include_history=False) for scope in scopes]
         jobs += views(())
-        jobs.append(lambda: self.get_dividend_calendar(as_of))  # Seite Dividenden, alle Depots netto (21.12.2026)
-        jobs += [lambda: self.get_tax_analysis(as_of.year, None), lambda: self.get_tax_analysis(as_of.year - 1, None),
-                 lambda: self.forecast_advance_tax(as_of)]
-        # Verlustverrechnung im Reiter Steuern: Verrechnungsläufe und Topfbewegungen aller Bezugsjahre (20.12.2026).
-        for year in range(self.first_loss_pot_reference_year(as_of.year), as_of.year + 1):
-            jobs += [lambda year=year: self.list_loss_offsets(year), lambda year=year: self.list_loss_pot_activity(year)]
+        if not historical:
+            jobs.append(lambda: self.get_dividend_calendar(as_of))
+            jobs += [lambda: self.get_tax_analysis(as_of.year, None), lambda: self.get_tax_analysis(as_of.year - 1, None),
+                     lambda: self.forecast_advance_tax(as_of)]
+            for year in range(self.first_loss_pot_reference_year(as_of.year), as_of.year + 1):
+                jobs += [lambda year=year: self.list_loss_offsets(year), lambda year=year: self.list_loss_pot_activity(year)]
+        elif as_of.month == 12:
+            # Abgeschlossene Steuerjahre einmal je Jahresende; keine historische Prognose mit heutigen Annahmen.
+            jobs += [lambda: self.get_tax_analysis(as_of.year, None), lambda: self.list_loss_offsets(as_of.year),
+                     lambda: self.list_loss_pot_activity(as_of.year)]
         for scope in scopes:
             jobs += holdings(scope)[1:] + views(scope)
         computed, failed, messages = 0, 0, []
         self._result_local.refresh = done = set()
         self._result_local.recomputed = recomputed = set()
         self._result_local.reused = reused = set()
+        self._result_local.details = details = []
+        self._result_local.timing_stack = []
+        self._result_local.account_names = account_names
+        self._result_local.tax_names = tax_names
+        self._result_local.historical_day = as_of.isoformat() if historical else None
         self._precompute_running = True
         try:
             for job in jobs:
@@ -2374,7 +2460,8 @@ class ImportWorkflow(OnlineServiceMixin):
             if complete:
                 # Innere, bereits vorberechnete Ergebnisse werden bei einem übernommenen äußeren Ergebnis nicht aufgerufen.
                 # Ihre Metadaten prüfen, damit sie auch bei späterer direkter Nutzung erhalten bleiben.
-                for key, old_stamp, encoded in self.results.dependencies():
+                members = (self.results.historical_members(as_of.isoformat()) if historical else self.results.dependencies())
+                for key, old_stamp, encoded in members:
                     if key in done:
                         continue
                     try:
@@ -2388,18 +2475,108 @@ class ImportWorkflow(OnlineServiceMixin):
                     if dep.accounts and not set(dep.accounts) <= set(depots):
                         continue
                     if self._dependencies(stamp).can_reuse(dep, old_stamp):
-                        if old_stamp == stamp or self.results.advance_stamp(key, old_stamp, stamp, True):
+                        if old_stamp == stamp or self.results.advance_stamp(key, old_stamp, stamp, not historical):
                             done.add(key)
                             reused.add(key)
                 complete = self.get_result_stamp() == stamp
                 if complete:
-                    self.results.prune(done)
+                    if historical:
+                        complete = self.results.complete_historical(as_of.isoformat(), stamp, done, failed)
+                    else:
+                        self.results.prune(done)
         finally:
             self._result_local.refresh = None
             self._result_local.recomputed = self._result_local.reused = None
+            self._result_local.details = self._result_local.timing_stack = None
+            self._result_local.historical_day = None
             self._precompute_running = False
         return PrecomputeReport(computed, failed, round(time.monotonic() - begin, 1), complete,
-                                tuple(messages[:5]), len(recomputed), len(reused), stamp if complete else None)
+                                tuple(messages[:5]), len(recomputed), len(reused), stamp if complete else None, tuple(details))
+
+    def _historical_dates(self, today: date) -> tuple[date, ...]:
+        """Abgeschlossene Kalendermonate seit dem ersten belegten Geld- oder Depotbestand."""
+        connection = self.store.connect()
+        try:
+            first = connection.execute(
+                "SELECT MIN(day) FROM (SELECT MIN(effective_date) day FROM positions "
+                "UNION ALL SELECT MIN(as_of) FROM balance_index UNION ALL SELECT MIN(as_of) FROM depot_report_snapshots)"
+            ).fetchone()[0]
+        finally:
+            connection.close()
+        if first is None:
+            return ()
+        start = date.fromisoformat(first)
+        month = today.replace(day=1) - timedelta(days=1)
+        dates = []
+        while month >= start:
+            dates.append(month)
+            month = month.replace(day=1) - timedelta(days=1)
+        return tuple(dates)
+
+    def _historical_depots(self, as_of: date) -> set[str]:
+        connection = self.store.connect()
+        try:
+            stichtag = as_of.isoformat()
+            return {row[0] for row in connection.execute(
+                "SELECT account_id FROM positions WHERE instrument_id IS NOT NULL AND effective_date<=? UNION "
+                "SELECT account_id FROM balance_index WHERE instrument_id IS NOT NULL AND as_of<=? UNION "
+                "SELECT depot_account_id FROM depot_report_snapshots WHERE as_of<=?", (stichtag,) * 3)}
+        finally:
+            connection.close()
+
+    def get_historical_precompute_status(self, today: date):
+        from portman_v10.application.contracts import HistoricalPrecomputeStatus
+
+        if self.results is None:
+            return HistoricalPrecomputeStatus(0, 0, None, 0)
+        dates, members, count = self.results.historical_index()
+        stamp = self.get_result_stamp()
+        planned = self._historical_dates(today)
+        pending = [day for day in planned if dates.get(day.isoformat(), (None,))[0] != stamp
+                   or any(row[1] != stamp for row in members.get(day.isoformat(), ()))
+                   or (not members.get(day.isoformat()) and not dates.get(day.isoformat(), (None, 0))[1])]
+        upcoming = next((day for day in pending if day.isoformat() not in dates), pending[0] if pending else None)
+        failures = sum(bool(marker[1]) for day, marker in dates.items() if marker[0] == stamp)
+        return HistoricalPrecomputeStatus(len(planned), len(planned) - len(pending),
+                                          upcoming.isoformat() if upcoming else None, count, failed_months=failures)
+
+    def next_historical_date(self, today: date) -> date | None:
+        if self.results is None:
+            return None
+        stamp = self.get_result_stamp()
+        dates, members, _count = self.results.historical_index()
+        validated = []
+        next_day = None
+        new_day = None
+        for day in self._historical_dates(today):
+            key = day.isoformat()
+            marker = dates.get(key)
+            rows = members.get(key, ())
+            if marker is not None and marker[0] == stamp and (rows or marker[1]) and all(row[1] == stamp for row in rows):
+                continue
+            if marker is None and new_day is None:
+                new_day = day
+            if marker is not None and marker[1] == 0 and rows:
+                try:
+                    valid = all(old_stamp is not None and self._dependencies(stamp).can_reuse(
+                        Dependency.from_json(encoded), old_stamp) for _key, old_stamp, encoded in rows)
+                except (ValueError, TypeError):
+                    valid = False
+                if valid:
+                    validated.append((key, marker[0], rows))
+                    continue
+            if next_day is None:
+                next_day = day
+        if self.get_result_stamp() != stamp:
+            return None
+        if validated:
+            self.results.advance_historical_dates(validated, stamp)
+        return new_day or next_day
+
+    def precompute_historical_views(self, as_of: date, should_stop=None):
+        if as_of >= date.today().replace(day=1) or as_of.day != monthrange(as_of.year, as_of.month)[1]:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Historische Vorberechnung erwartet ein abgeschlossenes Monatsende.")
+        return self.precompute_views(as_of, should_stop, historical=True)
 
     def get_precompute_status(self):
         from portman_v10.application.contracts import PrecomputeStatus

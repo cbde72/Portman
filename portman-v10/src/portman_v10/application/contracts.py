@@ -3772,14 +3772,36 @@ class FundCosts:
 
 
 @dataclass(frozen=True, slots=True)
+class PrecomputeDetail:
+    """Laufzeit eines frisch gerechneten und gespeicherten einzelnen Ergebnisses."""
+    view: str
+    scope: str
+    period: str
+    variant: str
+    seconds: float
+    own_seconds: float
+
+
+@dataclass(frozen=True, slots=True)
+class HistoricalPrecomputeStatus:
+    total: int
+    completed: int
+    next_as_of: str | None
+    archived_results: int
+    active_as_of: str | None = None
+    failed_months: int = 0
+
+
+@dataclass(frozen=True, slots=True)
 class BackgroundRun:
     """Ein protokollierter Lauf des Hintergrunddienstes (Kurse, Belegordner, Online-Abgleich)."""
-    task: Literal["kurse", "ordner", "online", "rechnen"]
+    task: Literal["kurse", "ordner", "online", "rechnen", "historie"]
     started_at: str
     finished_at: str | None
     outcome: Literal["ok", "fehler", "nicht_eingerichtet", "uebersprungen"]
     message: str
     counts: tuple[tuple[str, int], ...] = ()
+    details: tuple[PrecomputeDetail, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -3798,6 +3820,7 @@ class BackgroundStatus:
     runs: tuple[BackgroundRun, ...]  # neueste zuerst
     imports: tuple[BackgroundImport, ...]  # neueste zuerst
     pending_review: int  # Belege in Ordnerimporten mit Status queued/running/needs_review
+    history: HistoricalPrecomputeStatus | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -3810,6 +3833,7 @@ class BackgroundSettingsView:
     price_minutes: int
     revision: str
     problem: str | None = None  # Lesefehler der Datei; Speichern ersetzt sie dann
+    history_enabled: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -3819,6 +3843,7 @@ class BackgroundSettingsInput:
     prices_enabled: bool
     price_minutes: int
     expected_revision: str
+    history_enabled: bool = True
 
 
 class BackgroundService(Protocol):
@@ -3855,6 +3880,7 @@ class PrecomputeReport:
     recomputed: int = 0  # tatsächlich frisch gespeicherte Ergebnisse, einschließlich Teilrechnungen
     reused: int = 0  # aus der Ablage übernommene Ergebnisse
     result_stamp: str | None = None  # tatsächlich abgearbeiteter Datenstand
+    details: tuple[PrecomputeDetail, ...] = ()
 
 
 class OnlineSyncSource(Protocol):
@@ -3929,6 +3955,9 @@ class ApplicationService(OnlineBankingService, Protocol):
     def get_result_stamp(self) -> str: ...
     def get_precompute_status(self) -> PrecomputeStatus: ...
     def precompute_views(self, as_of: date, should_stop: Callable[[], bool] | None = None) -> PrecomputeReport: ...
+    def next_historical_date(self, today: date) -> date | None: ...
+    def precompute_historical_views(self, as_of: date, should_stop: Callable[[], bool] | None = None) -> PrecomputeReport: ...
+    def get_historical_precompute_status(self, today: date) -> HistoricalPrecomputeStatus: ...
     def start_import(self, value: ImportStart) -> ImportJob: ...
     def get_job(self, job_id: str) -> ImportJob: ...
     def get_import_document_results(self, job_id: str) -> tuple[ImportDocumentResult, ...]: ...

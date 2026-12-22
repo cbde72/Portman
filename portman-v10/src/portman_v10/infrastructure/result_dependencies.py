@@ -155,7 +155,7 @@ class ResultDependencies:
     @staticmethod
     def _event_change(con, event_id: str):
         # Auch Geldpositionen eines Wertpapierereignisses sowie seine belegten Depotzuordnungen berücksichtigen.
-        event = con.execute("SELECT kind FROM events WHERE event_id=?", (event_id,)).fetchone()
+        event = con.execute("SELECT kind,booking_date,trade_date,value_date FROM events WHERE event_id=?", (event_id,)).fetchone()
         if event is None:
             return None
         if event[0] not in {"CASH_BOOKING", "BUY", "SELL", "DIVIDEND", "INTEREST", "REDEMPTION",
@@ -176,9 +176,12 @@ class ResultDependencies:
         if con.execute("SELECT 1 FROM dividend_reversal_links WHERE cash_event_id=? OR original_event_id=? LIMIT 1",
                        (event_id, event_id)).fetchone():
             return None
+        days = [value for value in event[1:] if value]
+        days.extend(row[0] for row in con.execute("SELECT effective_date FROM positions WHERE event_id=?", (event_id,)) if row[0])
         return _Change("transaction", event_id, {}, {
             "accounts": sorted({row[0] for row in rows if row[0]}),
             "instruments": sorted({row[1] for row in rows if row[1]}),
+            "effective_date": min(days) if days else None,
         })
 
     def _import_changes(self, con, feed):
@@ -366,6 +369,20 @@ class ResultDependencies:
             return False
         return change.identity in self._scope_instruments(dep.accounts)
 
+    @staticmethod
+    def _after_stichtag(dep: Dependency, change: _Change) -> bool:
+        """Später zugegangene Buchungen dürfen einen abgeschlossenen Zeitraum nicht unnötig entwerten."""
+        if not dep.end or change.kind not in {"manual_cash_booking", "opening", "security_delivery", "transaction"}:
+            return False
+        end = date.fromisoformat(dep.end) + _PRICE_MARGIN
+        for state in change.states:
+            effective = state.get("effective_date")
+            if not effective or date.fromisoformat(effective) <= end:
+                return False
+            if state.get("acquired_on") and date.fromisoformat(state["acquired_on"]) <= end:
+                return False
+        return True
+
     def can_reuse(self, dep: Dependency | None, old: str) -> bool:
         if old == self.stamp:
             return True
@@ -376,6 +393,8 @@ class ResultDependencies:
             return False
         try:
             for change in changes:
+                if self._after_stichtag(dep, change):
+                    continue
                 if change.kind == "market_price" and self._price_affects(dep, change):
                     return False
                 if change.kind == "exchange_rate" and self._fx_affects(dep, change):

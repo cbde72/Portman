@@ -53,6 +53,7 @@ class StoredResult:
     computed_at: str
     precomputed: bool
     value: Any
+    archived: bool = False
 
 
 class ResultStore:
@@ -63,6 +64,11 @@ class ResultStore:
             connection.execute(_SCHEMA)
             if "abhaengigkeit" not in {row[1] for row in connection.execute("PRAGMA table_info(ergebnisse)")}:
                 connection.execute("ALTER TABLE ergebnisse ADD COLUMN abhaengigkeit TEXT")
+            connection.execute("CREATE TABLE IF NOT EXISTS historie (stichtag TEXT PRIMARY KEY, stempel TEXT NOT NULL, "
+                               "fehler INTEGER NOT NULL, abgeschlossen_am TEXT NOT NULL)")
+            connection.execute("CREATE TABLE IF NOT EXISTS historie_ergebnisse (stichtag TEXT NOT NULL, "
+                               "schluessel TEXT NOT NULL, PRIMARY KEY(stichtag,schluessel))")
+            connection.execute("CREATE INDEX IF NOT EXISTS historie_ergebnisse_schluessel ON historie_ergebnisse(schluessel)")
 
     @contextmanager
     def _connect(self):
@@ -75,11 +81,13 @@ class ResultStore:
         finally:
             connection.close()
 
-    def get(self, key: str) -> StoredResult | None:
+    def get(self, key: str, historical_day: str | None = None) -> StoredResult | None:
         try:
             with self._connect() as connection:
-                row = connection.execute("SELECT stempel,berechnet_am,vorberechnet,daten FROM ergebnisse WHERE schluessel=?",
-                                         (key,)).fetchone()
+                row = connection.execute(
+                    "SELECT stempel,berechnet_am,vorberechnet,daten,EXISTS(SELECT 1 FROM historie_ergebnisse h "
+                    "WHERE h.schluessel=ergebnisse.schluessel AND h.stichtag=?) FROM ergebnisse WHERE schluessel=?",
+                    (historical_day, key)).fetchone()
         except sqlite3.Error:
             logger.exception("Rechenstand nicht lesbar")
             return None
@@ -90,7 +98,7 @@ class ResultStore:
         except Exception:  # alte oder beschädigte Einträge: neu rechnen statt abbrechen
             logger.warning("Rechenstand-Eintrag nicht lesbar, wird neu gerechnet: %s", key)
             return None
-        return StoredResult(row[0], row[1], bool(row[2]), value)
+        return StoredResult(row[0], row[1], bool(row[2]), value, bool(row[4]))
 
     def put(self, key: str, kind: str, stamp: str, value: Any, precomputed: bool,
             dependency: str | None = None) -> None:
@@ -107,7 +115,8 @@ class ResultStore:
                 # Ungültige Einträge können bei einer späteren Abfrage selektiv noch übernommen werden.
                 # Auch ohne Tray bleibt die Ablage durch eine zeitliche Begrenzung klein.
                 limit = (datetime.now().astimezone() - timedelta(days=7)).isoformat(timespec="seconds")
-                connection.execute("DELETE FROM ergebnisse WHERE vorberechnet=0 AND berechnet_am<?", (limit,))
+                connection.execute("DELETE FROM ergebnisse WHERE vorberechnet=0 AND berechnet_am<? "
+                                   "AND NOT EXISTS (SELECT 1 FROM historie_ergebnisse h WHERE h.schluessel=ergebnisse.schluessel)", (limit,))
         except sqlite3.Error:
             logger.exception("Rechenstand nicht schreibbar")
 
@@ -132,6 +141,65 @@ class ResultStore:
         except sqlite3.Error:
             logger.exception("Rechenstand nicht schreibbar")
 
+    def mark_historical(self, day: str, key: str) -> None:
+        """Auch Teilergebnisse eines unterbrochenen historischen Laufs dauerhaft schützen."""
+        with self._connect() as connection:
+            connection.execute("INSERT OR IGNORE INTO historie_ergebnisse(stichtag,schluessel) "
+                               "SELECT ?,schluessel FROM ergebnisse WHERE schluessel=?", (day, key))
+
+    def historical_members(self, day: str) -> tuple[tuple[str, str, str | None], ...]:
+        with self._connect() as connection:
+            return tuple(connection.execute(
+                "SELECT e.schluessel,e.stempel,e.abhaengigkeit FROM historie_ergebnisse h "
+                "JOIN ergebnisse e USING(schluessel) WHERE h.stichtag=?", (day,)))
+
+    def historical_index(self) -> tuple[dict, dict, int]:
+        """Abgeschlossene Stichtage und Metadaten ihrer Ergebnisse; keine großen BLOBs laden."""
+        with self._connect() as connection:
+            dates = {row[0]: (row[1], row[2]) for row in connection.execute(
+                "SELECT stichtag,stempel,fehler FROM historie")}
+            members: dict[str, list] = {}
+            for day, key, stamp, dep in connection.execute(
+                    "SELECT h.stichtag,h.schluessel,e.stempel,e.abhaengigkeit FROM historie_ergebnisse h "
+                    "LEFT JOIN ergebnisse e USING(schluessel)"):
+                members.setdefault(day, []).append((key, stamp, dep))
+            count = connection.execute(
+                "SELECT COUNT(DISTINCT h.schluessel) FROM historie_ergebnisse h JOIN ergebnisse e USING(schluessel)").fetchone()[0]
+        return dates, members, count
+
+    def complete_historical(self, day: str, stamp: str, keep_keys: set[str], failed: int) -> bool:
+        with self._connect() as connection:
+            stored = {row[0] for row in connection.execute(
+                "SELECT e.schluessel FROM historie_ergebnisse h JOIN ergebnisse e USING(schluessel) "
+                "WHERE h.stichtag=? AND e.stempel=?", (day, stamp))}
+            if not keep_keys <= stored:
+                return False
+            for key, in connection.execute("SELECT schluessel FROM historie_ergebnisse WHERE stichtag=?", (day,)).fetchall():
+                if key not in keep_keys:
+                    connection.execute("DELETE FROM historie_ergebnisse WHERE stichtag=? AND schluessel=?", (day, key))
+            connection.execute(
+                "INSERT INTO historie(stichtag,stempel,fehler,abgeschlossen_am) VALUES(?,?,?,?) "
+                "ON CONFLICT(stichtag) DO UPDATE SET stempel=excluded.stempel,fehler=excluded.fehler,"
+                "abgeschlossen_am=excluded.abgeschlossen_am",
+                (day, stamp, failed, datetime.now().astimezone().isoformat(timespec="seconds")))
+            return True
+
+    def advance_historical_dates(self, validated: list[tuple[str, str, list]], stamp: str) -> None:
+        """Übernimmt nachgewiesen unveränderte Monatsenden einschließlich ihrer Ergebnisstempel.
+
+        Bei einer zwischenzeitlich geänderten Ergebniszeile bleibt der Monatsmarker vorsichtshalber offen.
+        """
+        with self._connect() as connection:
+            for day, previous, rows in validated:
+                connection.executemany("UPDATE ergebnisse SET stempel=? WHERE schluessel=? AND stempel=?",
+                                       ((stamp, key, old_stamp) for key, old_stamp, _dep in rows if old_stamp != stamp))
+                missing = connection.execute(
+                    "SELECT 1 FROM historie_ergebnisse h LEFT JOIN ergebnisse e USING(schluessel) "
+                    "WHERE h.stichtag=? AND (e.stempel IS NULL OR e.stempel<>?) LIMIT 1", (day, stamp)).fetchone()
+                if missing is None:
+                    connection.execute("UPDATE historie SET stempel=? WHERE stichtag=? AND stempel=?",
+                                       (stamp, day, previous))
+
     def summary(self, stamp: str) -> tuple[int, int, str | None]:
         """Vorberechnete Einträge: (Anzahl, davon aktuell, ältester Berechnungszeitpunkt der veralteten bzw. aller)."""
         try:
@@ -151,9 +219,13 @@ class ResultStore:
         try:
             with self._connect() as connection:
                 removed = 0
-                for key, precomputed, computed_at in connection.execute(
-                        "SELECT schluessel,vorberechnet,berechnet_am FROM ergebnisse").fetchall():
-                    if (precomputed and key not in keep_keys) or (not precomputed and computed_at < limit):
+                for key, precomputed, computed_at, archived in connection.execute(
+                        "SELECT schluessel,vorberechnet,berechnet_am,EXISTS(SELECT 1 FROM historie_ergebnisse h "
+                        "WHERE h.schluessel=ergebnisse.schluessel) FROM ergebnisse").fetchall():
+                    if archived:
+                        if precomputed and key not in keep_keys:
+                            connection.execute("UPDATE ergebnisse SET vorberechnet=0 WHERE schluessel=?", (key,))
+                    elif (precomputed and key not in keep_keys) or (not precomputed and computed_at < limit):
                         connection.execute("DELETE FROM ergebnisse WHERE schluessel=?", (key,))
                         removed += 1
                 return removed
