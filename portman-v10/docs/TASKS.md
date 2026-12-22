@@ -2052,3 +2052,15 @@ Nutzerauftrag: Deka- und FNZ-Depot wie comdirect/Baader auf Vollständigkeit pr�
 - **Umsetzung:** Acht Hauptbereiche mit gruppenbezogenen Reitern in der bisherigen Oberfläche. Fachseiten bleiben über ihre gewohnten URLs erreichbar. Gemeinsam genutzte Seiten Banken, Bestandsabgleich, Onlineabruf und Kurscache zeigen beim Öffnen aus der bisherigen Oberfläche die gleiche Hauptnavigation und Reiter. Stichtag und Schritt bleiben beim Wechsel vermögensbezogener Reiter erhalten. Übersicht zeigt Konten- und Importdetails einklappbar; Ordner- und Dateiimport sind auf breiten Bildschirmen nebeneinander angeordnet.
 - **Prüfung:** Navigation, Übersicht und Bankenseite getestet. Aktives Profil per Flask-Testclient: HTTP 200 für Import, Übersicht und gemeinsam genutzte Seiten; acht Hauptbereiche und zugehörige Reiter vorhanden.
 - **Nutzerprüfung offen:** Tray neu starten, bisherige Oberfläche öffnen, Hauptbereiche und Reiter wechseln, Stichtag und Importfunktionen prüfen.
+
+### Übersichtliche Portfoliooptimierung (22.12.2026)
+
+- Implementierung: Eingaben in Depot und Kurszeitraum, Wertpapierauswahl und Anlageziel gegliedert. Erweiterte Modellparameter aufklappbar. Ergebnis mit Kennzahlen zu Rendite, Schwankung, Sharpe-Ratio und ggf. Umschichtung, Einordnung gegenüber Ist und Gleichgewichtung, Zielwerttabelle und thematisch aufklappbaren Diagrammen.
+- Automatische Prüfung: 9 gezielte Webtests für Einzelrechnung, Eingabe, Methodenvergleich und Diagramme bestanden. Die breitere Kurscache-Websuite ergab 31 von 32 bestandene Tests; ein bestehender Navigationstest zu `/neu/kurscache` erwartet einen Direktlink der früheren Navigation. Modellberechnungen unverändert. Git-Diff-Prüfung bestanden.
+- Nutzerprüfung offen: Portman neu starten, `/neu/optimierung` öffnen und Einzel- sowie Vergleichsrechnung durchführen. Prüfen, ob Kennzahlen, Zielgewichtung, EUR-Differenzen und die jeweiligen Erläuterungen verständlich sind. Anschließend die weiteren Ergebnisbereiche aufklappen. Der laufende Server liefert noch die bisherige Vorlage; automatischer Tray-Neustart blockiert durch den Computer-Use-Startfehler (ungültiger Verzeichnisname).
+
+### Fehlerkorrektur Analyse-Reiter (22.12.2026)
+
+- Implementierung: Navigationsmakros in beiden Basisvorlagen mit eindeutigen Namen importiert. Die Liste der Analyse-Reiter bleibt im Jinja-Kontext verfügbar; der GET-Fehler `TypeError: 'Macro' object is not iterable` ist damit behoben.
+- Automatische Prüfung: 79 Webtests für Analyse, Layout und Banken sowie 3 gezielt wiederholte Tests nach der letzten Anpassung bestanden.
+- Nutzerprüfung offen: Tray-Neustart und `/neu/analyse` aufrufen; die Reiter müssen wieder erreichbar sein.

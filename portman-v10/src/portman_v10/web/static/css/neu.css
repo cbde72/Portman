@@ -845,3 +845,44 @@ dialog.fill-dialog::backdrop { background: rgb(0 0 0 / .35); }
   font-size: 12px; font-style: normal; font-weight: 400; line-height: 1.45; text-align: left; white-space: normal; }
 .num .db-tip-text { left: auto; right: 0; }
 .db-tip:hover .db-tip-text, .db-tip:focus .db-tip-text, .db-tip:focus-within .db-tip-text { display: block; }
+
+/* Portfoliooptimierung: Eingaben und Ergebnisbereiche */
+.optimization-view .opt-config-form { display:grid; gap:16px; padding:16px; }
+.opt-form-section { min-width:0; padding:20px; border:1px solid var(--border); border-radius:12px; background:var(--surface); }
+.opt-form-section h2 { margin:0 0 6px; font-size:17px; }
+.opt-form-section > p, .opt-parameter-group > p, .opt-actions > p { margin:0 0 14px; color:var(--text-2); font-size:13px; line-height:1.55; }
+.opt-input-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr)); gap:12px 18px; margin:12px 0; align-items:end; }
+.opt-input-grid label { display:grid; gap:6px; font-size:12px; color:var(--text-2); }
+.opt-input-grid :is(input,select) { width:100%; min-width:0; height:36px; border:1px solid var(--border); border-radius:var(--radius-sm); padding:0 10px; background:var(--surface); color:var(--text); font:inherit; }
+.opt-selection-list { margin:0; min-width:0; max-height:380px; overflow:auto; padding:12px; border:1px solid var(--border); border-radius:8px; }
+.opt-parameter-group, .opt-method-guide { border:1px solid var(--border); border-radius:8px; padding:12px 16px; }
+.opt-parameter-group summary, .opt-method-guide summary { cursor:pointer; font-weight:600; }
+.opt-parameter-group[open] summary { margin-bottom:12px; }
+.opt-method-guide { margin:12px 16px; background:var(--surface); line-height:1.65; }
+.opt-actions { display:flex; align-items:center; flex-wrap:wrap; gap:10px; padding:16px; border:1px solid var(--border); border-radius:12px; background:var(--surface-2); }
+.opt-actions > p { flex-basis:100%; margin:0; }
+.opt-summary { padding:18px 0 10px; }
+.opt-summary h3 { margin:20px 0 8px; font-size:17px; }
+.opt-summary p { line-height:1.65; color:var(--text-2); }
+.opt-kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:12px; }
+.opt-kpi { min-width:0; display:flex; flex-direction:column; gap:8px; padding:16px; border:1px solid var(--border); border-radius:10px; background:var(--surface-2); }
+.opt-kpi span { font-size:13px; font-weight:600; }
+.opt-kpi strong { font-size:26px; font-variant-numeric:tabular-nums; color:var(--accent); }
+.opt-kpi small { color:var(--text-2); font-size:12px; line-height:1.5; }
+.opt-result-group { margin:12px 0; border:1px solid var(--border); border-radius:10px; overflow:hidden; }
+.opt-result-group > summary { display:flex; align-items:center; gap:14px; cursor:pointer; padding:16px 20px; background:var(--surface-2); }
+.opt-result-group > summary::before { content:'›'; font-size:24px; color:var(--accent); line-height:1; }
+.opt-result-group[open] > summary::before { transform:rotate(90deg); }
+.opt-result-group > summary strong, .opt-result-group > summary small { display:block; }
+.opt-result-group > summary small { margin-top:4px; color:var(--text-2); font-size:12px; font-weight:400; }
+.opt-group-content { padding:16px; min-width:0; }
+.opt-group-content .opt-dashboard { margin-top:0; }
+.opt-table-scroll { max-height:440px; overflow:auto; }
+.opt-table-scroll th { position:sticky; top:0; background:var(--surface); z-index:1; }
+.opt-table-scroll td:not(:first-child) { white-space:nowrap; font-variant-numeric:tabular-nums; }
+.opt-result-group .opt-chart-kicker { display:none; }
+@media (max-width:600px) {
+  .optimization-view .opt-config-form { padding:8px; }
+  .opt-form-section, .opt-group-content { padding:12px; }
+  .opt-result-group > summary { padding:12px; }
+}

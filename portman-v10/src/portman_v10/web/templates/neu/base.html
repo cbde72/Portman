@@ -1,4 +1,4 @@
-{% from "classic_navigation.html" import primary, tabs with context -%}
+{% from "classic_navigation.html" import primary as classic_primary, tabs as classic_tabs with context -%}
 {% set classic_mode = request.args.get("oberflaeche") == "klassisch" and classic_shared_page(request.endpoint) -%}
 <!doctype html>
 {# Neue Oberfläche (1. Dezember 2026), parallel zur bisherigen unter /neu/…; Anwendungsrahmen seit 4. Dezember 2026:
@@ -54,7 +54,7 @@
       <a class="brand" href="{{ url_for('overview_page') if classic_mode else url_for('neu_depot_holdings_page') }}" title="Portman"><span class="brand-mark" aria-hidden="true"></span><span class="label">Portman</span></a>
       {% if classic_mode %}
         <a class="nav-item ui-switch" id="ui-switch" href="{{ url_for(request.endpoint, oberflaeche=None) }}" target="_blank" rel="noopener" title="Zur neuen Oberfläche (öffnet einen neuen Tab)"><svg class="i" aria-hidden="true"><use href="#i-ext"/></svg><span class="label">Zur neuen Oberfläche</span></a>
-        {{ primary(active, true) }}
+        {{ classic_primary(active, true) }}
       {% else %}
       {# Wechsel zur bisherigen Oberfläche (Nutzerauftrag 14. Dezember 2026): immer in einem neuen Tab. #}
       <a class="nav-item ui-switch" id="ui-switch" href="{{ classic_url or url_for('overview_page') }}" target="_blank" rel="noopener"
@@ -83,7 +83,7 @@
       </div>
     </nav>
     <main class="main" id="app-main">
-{% if classic_mode %}{{ tabs(active) }}{% endif %}
+{% if classic_mode %}{{ classic_tabs(active) }}{% endif %}
 {% block content %}{% endblock %}
     </main>
     <footer class="statusbar">

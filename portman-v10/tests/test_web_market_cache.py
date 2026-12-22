@@ -147,6 +147,8 @@ class MarketCacheWebTests(unittest.TestCase):
         page = self.client.get("/neu/optimierung", base_url=BASE)
         self.assertEqual(page.status_code, 200)
         self.assertIn("Minimum-Volatilität", page.get_data(as_text=True))
+        for heading in ("1. Depot und Kurszeitraum", "2. Wertpapiere und Risikobudgets", "3. Anlageziel und Methode", "Erweiterte Modellparameter"):
+            self.assertIn(heading, page.get_data(as_text=True))
         form = {**self.form, "symbols": "US0378331005\nIE00B4L5Y983", "method": "hrp", "cap": "100"}
         with patch.object(self.workflow,"optimise_market_cache",side_effect=ValueError("60 gemeinsame Kurstage erforderlich")) as optimize:
             response = self.client.post("/neu/optimierung",base_url=BASE,data=form)
@@ -428,7 +430,7 @@ class MarketCacheWebTests(unittest.TestCase):
         self.assertEqual(response.status_code,200)
         self.assertTrue(optimize.call_args.kwargs["compare"])
         text=response.get_data(as_text=True)
-        for expected in ["opt-heatmap","Effizienzkurve","Nicht berechenbare Methoden","Maximale Sharpe-Ratio",
+        for expected in ["opt-kpis", "Was bedeutet das Ergebnis für die Auswahl?", "Zielgewichtung und Umschichtung", "Datenbasis und Berechnungsdetails", "Prozentpunkte", "opt-heatmap","Effizienzkurve","Nicht berechenbare Methoden","Maximale Sharpe-Ratio",
                          "opt-loss-downside", "opt-loss-cvar", "opt-loss-cdar", "Bilderklärung:", "additive Rückgänge",
                          "opt-contributions-title", "opt-diversification-title", "opt-rebalancing-title",
                          "Minimum-Korrelation", "Minimale Umschichtung bei Risikolimit",
