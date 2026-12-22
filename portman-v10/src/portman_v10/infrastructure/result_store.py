@@ -2,7 +2,7 @@
 
 ``rechenstand.sqlite`` liegt neben ``v10.sqlite`` und enthält nur abgeleitete Daten: Sie darf jederzeit gelöscht werden
 und gehört nicht in die Sicherung. Jedes Ergebnis trägt einen Stempel aus Datenrevision, Fingerabdruck der
-Buchungsarten und Rechenversion; ein abweichender Stempel heißt veraltet.
+Buchungsarten und Rechenversion; ein abweichender Stempel muss vor einer Übernahme geprüft werden.
 
 Die Ergebnisse sind die unveränderten Rückgabewerte des Kerns (Dataclasses mit exakten Brüchen) und werden mit
 ``pickle`` abgelegt. Die Datei schreibt nur V10 selbst ins Profilverzeichnis des Nutzers; sie darf nicht aus fremder
@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS ergebnisse (
     stempel TEXT NOT NULL,
     berechnet_am TEXT NOT NULL,
     vorberechnet INTEGER NOT NULL,
-    daten BLOB NOT NULL
+    daten BLOB NOT NULL,
+    abhaengigkeit TEXT
 )"""
 
 
@@ -60,6 +61,8 @@ class ResultStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as connection:
             connection.execute(_SCHEMA)
+            if "abhaengigkeit" not in {row[1] for row in connection.execute("PRAGMA table_info(ergebnisse)")}:
+                connection.execute("ALTER TABLE ergebnisse ADD COLUMN abhaengigkeit TEXT")
 
     @contextmanager
     def _connect(self):
@@ -89,21 +92,37 @@ class ResultStore:
             return None
         return StoredResult(row[0], row[1], bool(row[2]), value)
 
-    def put(self, key: str, kind: str, stamp: str, value: Any, precomputed: bool) -> None:
+    def put(self, key: str, kind: str, stamp: str, value: Any, precomputed: bool,
+            dependency: str | None = None) -> None:
         data = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
         now = datetime.now().astimezone().isoformat(timespec="seconds")
         try:
             with self._connect() as connection:
                 # Ein vom Hintergrund gepflegter Eintrag bleibt vorberechnet, auch wenn die Oberfläche ihn frisch schreibt.
                 connection.execute(
-                    "INSERT INTO ergebnisse(schluessel,art,stempel,berechnet_am,vorberechnet,daten) VALUES (?,?,?,?,?,?) "
+                    "INSERT INTO ergebnisse(schluessel,art,stempel,berechnet_am,vorberechnet,daten,abhaengigkeit) VALUES (?,?,?,?,?,?,?) "
                     "ON CONFLICT(schluessel) DO UPDATE SET stempel=excluded.stempel,berechnet_am=excluded.berechnet_am,"
-                    "vorberechnet=MAX(vorberechnet,excluded.vorberechnet),daten=excluded.daten",
-                    (key, kind, stamp, now, int(precomputed), data))
-                # Einträge der Oberfläche aus älteren Datenständen zeigt niemand mehr: gleich entfernen.
-                connection.execute("DELETE FROM ergebnisse WHERE vorberechnet=0 AND stempel<>?", (stamp,))
+                    "vorberechnet=MAX(vorberechnet,excluded.vorberechnet),daten=excluded.daten,abhaengigkeit=excluded.abhaengigkeit",
+                    (key, kind, stamp, now, int(precomputed), data, dependency))
+                # Ungültige Einträge können bei einer späteren Abfrage selektiv noch übernommen werden.
+                # Auch ohne Tray bleibt die Ablage durch eine zeitliche Begrenzung klein.
+                limit = (datetime.now().astimezone() - timedelta(days=7)).isoformat(timespec="seconds")
+                connection.execute("DELETE FROM ergebnisse WHERE vorberechnet=0 AND berechnet_am<?", (limit,))
         except sqlite3.Error:
             logger.exception("Rechenstand nicht schreibbar")
+
+    def advance_stamp(self, key: str, previous: str, stamp: str, precomputed: bool = False) -> bool:
+        """Übernimmt einen nachgewiesen unveränderten Stand ohne erneutes Serialisieren der Ergebnisdaten."""
+        with self._connect() as connection:
+            changed = connection.execute(
+                "UPDATE ergebnisse SET stempel=?,vorberechnet=MAX(vorberechnet,?) WHERE schluessel=? AND stempel=?",
+                (stamp, int(precomputed), key, previous)).rowcount
+        return bool(changed)
+
+    def dependencies(self) -> tuple[tuple[str, str, str | None], ...]:
+        """Metadaten vorberechneter Ergebnisse, ohne die teilweise großen Ergebnisdaten zu laden."""
+        with self._connect() as connection:
+            return tuple(connection.execute("SELECT schluessel,stempel,abhaengigkeit FROM ergebnisse WHERE vorberechnet=1"))
 
     def mark_precomputed(self, key: str) -> None:
         """Ein von der Oberfläche schon passend gerechnetes Ergebnis übernimmt der Hintergrund ohne neue Rechnung."""
@@ -126,16 +145,15 @@ class ResultStore:
             return 0, 0, None
         return int(total), int(current), stale_at or newest
 
-    def prune(self, keep_keys: set[str], stamp: str, keep_days: int = 7) -> int:
-        """Entfernt veraltete Einträge der Oberfläche und nicht mehr vorberechnete Schlüssel (z. B. gestriger Stichtag)."""
+    def prune(self, keep_keys: set[str], keep_days: int = 7) -> int:
+        """Hält weiterhin gepflegte Ergebnisse auch bei langem unverändertem Datenstand; räumt andere auf."""
         limit = (datetime.now().astimezone() - timedelta(days=keep_days)).isoformat(timespec="seconds")
         try:
             with self._connect() as connection:
                 removed = 0
-                for key, precomputed, computed_at, entry_stamp in connection.execute(
-                        "SELECT schluessel,vorberechnet,berechnet_am,stempel FROM ergebnisse").fetchall():
-                    outdated = entry_stamp != stamp and not (precomputed and key in keep_keys)
-                    if outdated or (precomputed and key not in keep_keys) or computed_at < limit:
+                for key, precomputed, computed_at in connection.execute(
+                        "SELECT schluessel,vorberechnet,berechnet_am FROM ergebnisse").fetchall():
+                    if (precomputed and key not in keep_keys) or (not precomputed and computed_at < limit):
                         connection.execute("DELETE FROM ergebnisse WHERE schluessel=?", (key,))
                         removed += 1
                 return removed

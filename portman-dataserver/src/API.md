@@ -92,3 +92,9 @@ V10 verwendet `PORTMAN_V10_DATASERVER_URL` (Standard `http://gotify:8765`). Sein
 `POST /api/v1/yahoo/refresh` ruft alle hinterlegten Yahoo-Symbole ab. Der jeweils letzte tatsächliche Kurszeitpunkt und die Kurswährung werden mitgespeichert; abgeschlossene Tageshistorien bleiben separat. Die Antwort enthält Zahl der erfolgreichen Abrufe, aktueller Handelstage und Fehler. `GET /api/v1/prices` liefert die zuletzt abgerufene Yahoo-Notierung als `live_quote`.
 
 Für fehlende Fonds-Rücknahmepreise aus belegter separater Quelle steht der Provider `fonds_nav` zur Verfügung. Am 18.12.2026 fehlende Yahoo-Schlusskurse wurden aus dem verifizierten `previousClose`-Feld ergänzt und mit `source=yahoo_previous_close` gekennzeichnet. Bei späterer Lieferung des vollständigen Tagesdatensatzes wird dieser übernommen.
+
+### Fonds-Rücknahmepreise (fonds_nav)
+
+AriDeka CF (DE0008474511) wird täglich über den offiziellen Deka-Preisexport aktualisiert. Der erste Abruf lädt die veröffentlichten Tageswerte ab Fondsauflage (05.02.1962) in zeitlich begrenzten Blöcken; spätere Läufe importieren eine überlappende Historie und ergänzen die Werte nach Datum. Die Kurse stehen über `GET /api/v1/prices?isin=DE0008474511&provider=fonds_nav` zur Verfügung. Originalwährung und Originalpreis bleiben je Beobachtung erhalten. DEM-Preise werden mit dem amtlichen Festkurs 1 EUR = 1,95583 DEM in EUR umgerechnet. Es handelt sich um Anteilpreise ohne Anpassung um Ausschüttungen; `adjusted_close` bleibt unbekannt.
+
+Ein vollständiger Neuimport ist mit `python fonds_nav_scheduler.py --backfill` möglich. Quelle: https://www.deka.de/privatkunden-legacy/fondsprofil?fl=1&id=DE0008474511

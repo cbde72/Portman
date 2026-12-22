@@ -117,7 +117,7 @@ bisher bei Bedarf. Optimierung später, weil sie vom Kurscache statt von der Dat
   rechnet weiterhin nichts selbst). Eigene Datei `rechenstand.sqlite` neben `v10.sqlite` (Nutzerentscheidung) – abgeleitete
   Daten, jederzeit löschbar, keine Schemamigration der Fachdatenbank, nicht in Sicherungen nötig.
 - Je Ergebnis ein Stempel: Datenrevision, Fingerabdruck `position_cash_types`, Stichtag, Auswahl und Rechenversion
-  (Prüfsumme aller Module außer `web/`). Ein abweichender Stempel heißt veraltet. Kurse und
+  (Prüfsumme aller Module außer `web/`). Ein abweichender Stempel löst die Gültigkeitsprüfung aus. Kurse und
   Wechselkurse in `market_prices`/`exchange_rates` erhöhen die Datenrevision bereits (geprüft); der Kurscache
   `market_cache.sqlite` nicht – er braucht einen eigenen Stempel, falls die Optimierung dazukommt.
 - Gespeichert wird nur, wenn der Stempel nach der Rechnung unverändert ist (wie im vorhandenen Zwischenspeicher).
@@ -173,3 +173,19 @@ gespeichertes Ergebnis, wird wie bisher gerechnet bzw. „wird berechnet“ ange
   („… können noch den Stand vom … zeigen …“). Der Renditejob der Seite hält einen alten Stand nicht als fertig fest.
 - `start_v10_web.ps1` nutzt die Ablage ebenfalls (passende Ergebnisse überstehen den Neustart), zeigt aber nie einen
   alten Stand.
+
+
+### Selektive Neuberechnung (22.12.2026)
+
+Die globale Revision löst weiterhin den Hintergrundlauf aus und schützt laufende Berechnungen vor Datenänderungen. Die
+Ergebnisablage prüft zusätzlich die protokollierten Änderungen seit dem gespeicherten Stand gegen Typ, Kontenumfang,
+Wertpapier und Stichtag einer Ansicht. Bei nachgewiesener Unverändertheit wird nur der Gültigkeitsstempel fortgeschrieben.
+Der ursprüngliche Berechnungszeitpunkt bleibt erhalten. Fachliche Ergebnisobjekte werden beim Laden auf die gültige
+Datenrevision bezogen. Nicht eindeutig klassifizierte Änderungen, fehlende Revisionen, komplexe Importe und
+Rechenversionswechsel führen zur vollständigen Neuberechnung. Wiederverwendete Teilrechnungen bleiben als Cache-Einträge
+erhalten. Das Laufprotokoll unterscheidet frisch berechnete von übernommenen Ergebnissen.
+
+Die Vergleichsmessung auf Profil v10.1 umfasst eine einzelne Kursänderung, eine Geldbuchung, EUR/USD, eine
+Wertpapiereinlieferung und einen Basiszins. Zusammen sinkt die Laufzeit von 261,50 s auf 121,57 s und die CPU-Zeit
+von 299,19 s auf 141,90 s. Alle 127 Ergebnisse je Szenario stimmen mit der vollständigen Neuberechnung überein.
+Einzelwerte und Messbedingungen stehen in `docs/TASKS.md`.

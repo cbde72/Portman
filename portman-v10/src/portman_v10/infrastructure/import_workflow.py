@@ -1,6 +1,6 @@
 """Persistenter, begrenzter Importjob ohne produktive Buchungsübernahme."""
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import is_dataclass, replace
 import json
 import logging
 import re
@@ -30,6 +30,7 @@ from portman_v10.infrastructure.openfigi import FigiLookup
 from portman_v10.infrastructure.preview_codec import decode_preview, encode_preview
 from portman_v10.infrastructure.sqlite_store import IN_DOCUMENT_DUPLICATE_MESSAGE, SQLiteStore
 from portman_v10.infrastructure.result_store import ResultStore, code_version
+from portman_v10.infrastructure.result_dependencies import Dependency, ResultDependencies, dependency
 
 logger = logging.getLogger(__name__)
 
@@ -2228,14 +2229,34 @@ class ImportWorkflow(OnlineServiceMixin):
         Rechenversion. Kurse und Wechselkurse erhöhen die Datenrevision."""
         connection = self.store.connect()
         try:
+            connection.execute("BEGIN")
             revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
             count, last = connection.execute("SELECT COUNT(*),MAX(rowid) FROM position_cash_types").fetchone()
         finally:
             connection.close()
         return f"{revision}:{count}:{last}:{self._result_code}"
 
+    @staticmethod
+    def _at_result_revision(value, stamp: str):
+        """Validierte Werte bekommen bei Rückgabe den aktuellen Revisionsbezug für die Anwendungsoberfläche."""
+        revision = int(stamp.split(":", 1)[0])
+        if is_dataclass(value) and getattr(value, "data_revision", None) not in (None, revision):
+            updates = {"data_revision": revision}
+            capital = getattr(value, "capital", None)
+            if is_dataclass(capital) and getattr(capital, "data_revision", None) is not None:
+                updates["capital"] = replace(capital, data_revision=revision)
+            return replace(value, **updates)
+        return value
+
+    def _dependencies(self, stamp: str):
+        state = self._result_local
+        cached = getattr(state, "dependencies", None)
+        if cached is None or cached.stamp != stamp:
+            state.dependencies = cached = ResultDependencies(self.store, stamp)
+        return cached
+
     def _stored(self, kind: str, params: tuple, compute, *, allow_stale: bool = True):
-        """Gespeichertes Ergebnis gleichen Stempels sofort zurückgeben, sonst rechnen und ablegen.
+        """Gespeichertes Ergebnis gleicher oder nachgewiesen unveränderter Abhängigkeiten zurückgeben, sonst rechnen.
 
         Ein veraltetes, vom Hintergrund gepflegtes Ergebnis wird nur bei einem äußeren Aufruf gezeigt (Nutzerentscheidung:
         alter Stand mit Hinweis), nie als Baustein einer frischen Rechnung und nie im Vorberechnungslauf. Gespeichert wird
@@ -2258,12 +2279,20 @@ class ImportWorkflow(OnlineServiceMixin):
         # kostete den Reiter Steuern spürbar Zeit); ob die Daten gleich blieben, prüft der äußerste Aufruf nach der Rechnung.
         outer = getattr(state, "stamp", None) if depth else None
         stamp = outer if outer is not None else self.get_result_stamp()
+        dep = dependency(kind, params)
         hit = results.get(key)
-        if hit is not None and hit.stamp == stamp:
-            if refresh is not None and key not in refresh:
-                results.mark_precomputed(key)  # nach einem Neustart ohne Datenänderung nichts neu rechnen
-                refresh.add(key)
-            return hit.value
+        if hit is not None:
+            current = hit.stamp == stamp
+            if not current and self._dependencies(stamp).can_reuse(dep, hit.stamp):
+                current = results.advance_stamp(key, hit.stamp, stamp, refresh is not None)
+            if current:
+                if refresh is not None and key not in refresh:
+                    if not hit.precomputed:
+                        results.mark_precomputed(key)
+                    refresh.add(key)
+                    if getattr(state, "reused", None) is not None:
+                        state.reused.add(key)
+                return self._at_result_revision(hit.value, stamp)
         # Nur einen Stand gleicher Rechenversion zeigen: Nach einer Codeänderung können gespeicherte Dataclasses andere
         # Felder haben; pickle setzt die alten Werte dann feldweise verschoben ein (15.12.2026, /neu/analyse).
         if (allow_stale and hit is not None and depth == 0 and refresh is None and hit.precomputed and self.serve_stale_results
@@ -2275,9 +2304,11 @@ class ImportWorkflow(OnlineServiceMixin):
         finally:
             state.depth, state.stamp = depth, previous
         if outer is not None or self.get_result_stamp() == stamp:
-            results.put(key, kind, stamp, value, refresh is not None)
+            results.put(key, kind, stamp, value, refresh is not None, dep.to_json() if dep else None)
             if refresh is not None:
                 refresh.add(key)
+                if getattr(state, "recomputed", None) is not None:
+                    state.recomputed.add(key)
         return value
 
     def precompute_views(self, as_of, should_stop=None):
@@ -2326,6 +2357,8 @@ class ImportWorkflow(OnlineServiceMixin):
             jobs += holdings(scope)[1:] + views(scope)
         computed, failed, messages = 0, 0, []
         self._result_local.refresh = done = set()
+        self._result_local.recomputed = recomputed = set()
+        self._result_local.reused = reused = set()
         self._precompute_running = True
         try:
             for job in jobs:
@@ -2337,13 +2370,36 @@ class ImportWorkflow(OnlineServiceMixin):
                 except ApplicationError as failure:  # z. B. Depot ohne Bestand: Ansicht rechnet bei Bedarf selbst
                     failed += 1
                     messages.append(failure.message)
+            complete = computed + failed == len(jobs) and self.get_result_stamp() == stamp
+            if complete:
+                # Innere, bereits vorberechnete Ergebnisse werden bei einem übernommenen äußeren Ergebnis nicht aufgerufen.
+                # Ihre Metadaten prüfen, damit sie auch bei späterer direkter Nutzung erhalten bleiben.
+                for key, old_stamp, encoded in self.results.dependencies():
+                    if key in done:
+                        continue
+                    try:
+                        dep = Dependency.from_json(encoded)
+                    except (ValueError, TypeError):
+                        continue
+                    if dep is None or (dep.end is not None and dep.end != as_of.isoformat()):
+                        continue
+                    if dep.tax_year is not None and dep.tax_year > as_of.year + 1:
+                        continue
+                    if dep.accounts and not set(dep.accounts) <= set(depots):
+                        continue
+                    if self._dependencies(stamp).can_reuse(dep, old_stamp):
+                        if old_stamp == stamp or self.results.advance_stamp(key, old_stamp, stamp, True):
+                            done.add(key)
+                            reused.add(key)
+                complete = self.get_result_stamp() == stamp
+                if complete:
+                    self.results.prune(done)
         finally:
             self._result_local.refresh = None
+            self._result_local.recomputed = self._result_local.reused = None
             self._precompute_running = False
-        complete = computed + failed == len(jobs) and self.get_result_stamp() == stamp
-        if complete:
-            self.results.prune(done, stamp)
-        return PrecomputeReport(computed, failed, round(time.monotonic() - begin, 1), complete, tuple(messages[:5]))
+        return PrecomputeReport(computed, failed, round(time.monotonic() - begin, 1), complete,
+                                tuple(messages[:5]), len(recomputed), len(reused), stamp if complete else None)
 
     def get_precompute_status(self):
         from portman_v10.application.contracts import PrecomputeStatus

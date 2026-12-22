@@ -3852,6 +3852,9 @@ class PrecomputeReport:
     seconds: float
     complete: bool  # False: Daten änderten sich während der Rechnung, Ergebnisse nicht gespeichert
     messages: tuple[str, ...] = ()
+    recomputed: int = 0  # tatsächlich frisch gespeicherte Ergebnisse, einschließlich Teilrechnungen
+    reused: int = 0  # aus der Ablage übernommene Ergebnisse
+    result_stamp: str | None = None  # tatsächlich abgearbeiteter Datenstand
 
 
 class OnlineSyncSource(Protocol):

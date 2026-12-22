@@ -484,6 +484,7 @@ class DataStore:
 
 def start_fetcher(interval_hours: float) -> None:
     providers = (
+        ("Fonds-Rücknahmepreise", "fonds_nav_scheduler.py", None),
         ("Yahoo Finance täglich", "yahoo_daily_scheduler.py", None),
         ("Yahoo Bitcoin", "yahoo_bitcoin_scheduler.py", None),
         ("Twelve Data", "marketdata_scheduler.py", "TWELVE_DATA_API_KEY", "twelve_data"),
@@ -515,6 +516,7 @@ def start_fetcher(interval_hours: float) -> None:
         "CoinGecko Bitcoin": 4.0,
         # Nach erfolgreichem Tages-Snapshot werden weitere Prüfungen desselben Tages übersprungen.
         "Marktkapitalisierungen": 2.0,
+        "Fonds-Rücknahmepreise": 24.0,
         # Öffentliche Seiten, je ISIN ein Abruf mit 3 s Abstand: einmal am Tag genügt (Termine ändern sich selten).
         "DivvyDiary Wertpapierseiten": 24.0,
     }

@@ -265,15 +265,17 @@ class BackgroundRunner:
             report = with_lock_retry(lambda: self.service.precompute_views(today, self._stop.is_set), self._wait)
         except Exception as error:
             return self._record(BackgroundRun("rechnen", started, _now(), "fehler", _error_text(error)))
-        counts = (("gerechnet", report.computed), ("fehlgeschlagen", report.failed))
+        counts = (("gerechnet", report.computed), ("neu berechnet", report.recomputed),
+                  ("wiederverwendet", report.reused), ("fehlgeschlagen", report.failed))
         if not report.complete:
             # Daten änderten sich während der Rechnung: nach der nächsten Ruhezeit neu beginnen.
             self._seen = None
             return self._record(BackgroundRun("rechnen", started, _now(), "uebersprungen",
                                               "Daten haben sich während der Rechnung geändert; neuer Versuch nach kurzer Ruhe.",
                                               counts))
-        self._computed_for = (with_lock_retry(self.service.get_result_stamp, self._wait), today)
-        message = f"{report.computed} Ansichten aktuell ({report.seconds:.1f} s)."
+        self._computed_for = (report.result_stamp or with_lock_retry(self.service.get_result_stamp, self._wait), today)
+        message = (f"{report.computed} Ansichten aktuell ({report.seconds:.1f} s); "
+                   f"{report.recomputed} Ergebnisse neu berechnet, {report.reused} wiederverwendet.")
         if report.failed:
             message += f" {report.failed} nicht berechenbar: " + "; ".join(report.messages)
         return self._record(BackgroundRun("rechnen", started, _now(), "ok", message, counts))
