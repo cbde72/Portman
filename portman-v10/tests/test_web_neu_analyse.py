@@ -447,9 +447,18 @@ class NeuDashboardTests(NeuAnalysePageTests):
         self.assertIn('href="/neu"', html, "Dashboard in der Navigation")
 
     def test_dashboard_shows_profile_wide_cash_and_wealth_independent_of_depot_filter(self):
-        from portman_v10.application.institution_totals import CurrencyTotal, WealthByInstitution
-        result = WealthByInstitution((), (CurrencyTotal("EUR", ExactValue("5000"), 2, 0),),
-                                    (CurrencyTotal("EUR", ExactValue("1000"), 1, 0),), 17)
+        from portman_v10.application.contracts import Account, BalanceLine, Overview, DepotMetricTotal
+        from portman_v10.application.institution_totals import wealth_by_institution
+        cash_a = Account("a", "Giro", "cash", "checking", "Bank A", "EUR", None, True, 1)
+        cash_b = Account("b", "Tagesgeld", "cash", "savings", "Bank B", "EUR", None, True, 1)
+        missing = Account("c", "Unbekannt", "cash", "checking", "Bank C", "EUR", None, True, 1)
+        excluded = Account("e", "Ausgeschlossen", "cash", "checking", "Bank A", "EUR", None, True, 1, include_in_total=False)
+        depot = Account("d", "Depot", "position", "depot", "Bank A", None, None, True, 1)
+        overview = Overview(DAY, 17, (BalanceLine("a", ExactValue("700"), "EUR", None, "complete"),
+                                      BalanceLine("b", ExactValue("300"), "EUR", None, "complete"),
+                                      BalanceLine("e", ExactValue("999"), "EUR", None, "complete")))
+        result = wealth_by_institution((cash_a, cash_b, missing, excluded, depot), overview,
+                                       {"d": (DepotMetricTotal("market_value", "EUR", ExactValue("4000"), "complete", 1, 0),)})
         with patch.object(ImportWorkflow, "get_wealth_by_institution", return_value=result) as totals_call:
             html = self._get("/neu?date=2026-03-31&depot=" + self.depot.account_id)
         self.assertEqual(totals_call.call_args.args, (date(2026, 3, 31),))
@@ -460,6 +469,16 @@ class NeuDashboardTests(NeuAnalysePageTests):
         self.assertIn("Gesamtvermögen", html)
         self.assertIn("5.000,00\xa0€", html)
         self.assertIn('aria-label="Gesamtwerte"', html)  # b39f48f: Überschrift „Gesamtwerte des Profils“ entfallen
+        tooltip = html[html.index('id="db-cash-tooltip"'):html.index('id="db-profile-wealth"')]
+        self.assertIn('role="tooltip"', tooltip)
+        self.assertIn("Bank A", tooltip)
+        self.assertIn("700,00", tooltip)
+        self.assertIn("Bank B", tooltip)
+        self.assertIn("300,00", tooltip)
+        self.assertIn("Bank C", tooltip)
+        self.assertIn("Unbekannt", tooltip)
+        self.assertNotIn("999,00", tooltip)
+        self.assertNotIn("4.000,00", tooltip)
 
 
 class NeuAnalyseFeesTests(NeuAnalysePageTests):

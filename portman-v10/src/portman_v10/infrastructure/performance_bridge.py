@@ -39,7 +39,7 @@ from portman_v10.domain.values import ExactValue
 
 _SALE_HANDLERS = ("einloesung", "einloesung_steuer", "wertpapierverkauf", "verkauf_investmentfonds_steuer")
 _NET_REPORT_PLUGIN = "user.deka-quartalsbericht"  # Prüfbefund 2: Bericht nennt nur den wiederangelegten Nettobetrag
-_PRICE_RANK = {"market": 0, "report": 1, "report_value": 2, "trade": 3}
+_PRICE_RANK = {"live": -1, "market": 0, "report": 1, "report_value": 2, "trade": 3}
 _CHUNK = 500
 _SAMPLE = 20
 
@@ -222,8 +222,9 @@ class _PriceBook:
             points = self._resolved.get(key)
             if points is None:
                 points = self._resolved[key] = self._resolve(raw[later])
-            if points:
-                return self._pick(points, later)
+            historical_points = {rank: values for rank, values in points.items() if rank != _PRICE_RANK["live"]}
+            if historical_points:
+                return self._pick(historical_points, later)
         return None
 
     def _pick(self, points, day: date) -> _Price | None:
@@ -246,7 +247,7 @@ class _PriceBook:
 
         for entry in entries:
             source = entry[0]
-            if source in ("market", "report"):
+            if source in ("live", "market", "report"):
                 put(source, _rational(entry[1]), entry[2])
             elif source == "report_value":
                 quantity = _rational(entry[2])
@@ -275,9 +276,10 @@ class _PriceBook:
             raw.setdefault(date.fromisoformat(day_text), []).append(entry)
 
         for row in self._connection.execute(
-                "SELECT as_of,price_decimal,currency FROM market_prices WHERE instrument_id=? AND price_decimal IS NOT NULL "
-                "AND completeness<>'unknown'", (instrument_id,)):
-            add(row["as_of"], ("market", row["price_decimal"], row["currency"]))
+                "SELECT as_of,price_decimal,currency,source FROM market_prices WHERE instrument_id=? AND price_decimal IS NOT NULL "
+                "AND completeness<>'unknown' AND (source<>'kurs-api:yahoo-live' OR as_of=?)",
+                (instrument_id, date.today().isoformat())):
+            add(row["as_of"], ("live" if row["source"] == "kurs-api:yahoo-live" else "market", row["price_decimal"], row["currency"]))
         for row in self._connection.execute(
                 "SELECT s.as_of,p.price_decimal,p.price_currency,p.price_date,p.market_value_decimal,p.market_value_currency,"
                 "p.quantity_decimal FROM depot_report_positions p JOIN depot_report_snapshots s ON s.report_id=p.report_id "

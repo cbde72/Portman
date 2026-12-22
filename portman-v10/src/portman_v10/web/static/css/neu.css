@@ -586,6 +586,19 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 .db-profile-kpi dd { display: flex; justify-content: flex-end; gap: 4px 12px; margin: 0; font-weight: 400; font-variant-numeric: tabular-nums; text-align: right; }
 .db-profile-total { color: var(--accent); font-size: inherit; white-space: nowrap; }
 .db-profile-total sup { margin-left: 4px; color: var(--text-3); font-size: 10px; font-weight: 400; }
+#db-profile-cash { position: relative; }
+.db-cash-tooltip { display: none; position: absolute; z-index: 20; top: calc(100% + 6px); left: 0;
+  width: max-content; max-width: min(390px, 85vw); padding: 10px 12px; color: var(--text); background: var(--surface);
+  border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 20px #0002;
+  font-size: 12px; line-height: 1.4; font-weight: 400; letter-spacing: normal; pointer-events: none; }
+#db-profile-cash:hover .db-cash-tooltip, #db-profile-cash:focus-visible .db-cash-tooltip { display: block; }
+.db-cash-tooltip table { width: 100%; border-collapse: collapse; }
+.db-cash-tooltip th, .db-cash-tooltip td { padding: 4px 8px 4px 0; text-align: left; }
+.db-cash-tooltip thead th { border-bottom: 1px solid var(--border); font-weight: 650; color: var(--text-2); }
+.db-cash-tooltip tbody th { font-weight: 400; }
+.db-cash-tooltip td, .db-cash-tooltip thead th:last-child { padding-right: 0; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.db-cash-tooltip p { margin: 5px 0 0; font-size: 11px; color: var(--text-2); }
+
 .db-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; padding: 20px 28px; }
 .db-card { padding: 0 16px 12px; }
 .db-card-head { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); margin: 0 -16px 12px; padding: 0 16px; }

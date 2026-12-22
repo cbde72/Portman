@@ -11234,11 +11234,13 @@ class SQLiteStore:
         prices, previous = {}, {}
         # Letzter und vorletzter Kurstag je Wertpapier (je Tag eine Quelle); der vorletzte für die Tagesveränderung.
         for row in connection.execute(
-                "SELECT instrument_id,as_of,price_decimal,currency,source,rank FROM (SELECT m.*,ROW_NUMBER() OVER("
+                "SELECT instrument_id,as_of,price_decimal,currency,source,fetched_at,rank FROM (SELECT m.*,ROW_NUMBER() OVER("
                 "PARTITION BY instrument_id ORDER BY as_of DESC,fetched_at DESC,source) rank FROM (SELECT * FROM ("
-                "SELECT p.*,ROW_NUMBER() OVER(PARTITION BY instrument_id,as_of ORDER BY fetched_at DESC,source) day_rank "
-                "FROM market_prices p WHERE source LIKE 'kurs-api:%' AND price_decimal IS NOT NULL AND as_of<=?) "
-                "WHERE day_rank=1) m) WHERE rank<=2", (as_of.isoformat(),)):
+                "SELECT p.*,ROW_NUMBER() OVER(PARTITION BY instrument_id,as_of ORDER BY "
+                "CASE WHEN source='kurs-api:yahoo-live' THEN 0 ELSE 1 END,fetched_at DESC,source) day_rank "
+                "FROM market_prices p WHERE source LIKE 'kurs-api:%' AND price_decimal IS NOT NULL AND as_of<=? "
+                "AND (source<>'kurs-api:yahoo-live' OR as_of=?)) "
+                "WHERE day_rank=1) m) WHERE rank<=2", (as_of.isoformat(), as_of.isoformat() if as_of == date.today() else "")):
             (prices if row["rank"] == 1 else previous)[row["instrument_id"]] = row
         if not prices:
             return items
@@ -11261,7 +11263,8 @@ class SQLiteStore:
             day = date.fromisoformat(row["as_of"])
             price = RationalAmount.from_decimal(row["price_decimal"])
             changes = {"api_price": price, "api_price_currency": row["currency"], "api_price_date": day,
-                       "api_price_source": row["source"]}
+                       "api_price_source": row["source"],
+                       "api_price_timestamp": row["fetched_at"] if row["source"] == "kurs-api:yahoo-live" else None}
             before = previous.get(item.instrument_id)
             if (before is not None and before["currency"] == row["currency"]
                     and (day - date.fromisoformat(before["as_of"])).days <= 7):
@@ -11273,7 +11276,8 @@ class SQLiteStore:
             known_days = ([item.valuation.price_date] if item.valuation.price_date else []) if item.valuation is not None else [
                 value for value in (item.price_date, item.report_as_of, item.last_trade_price_date) if value]
             quantity = item.current_quantity
-            if (not known_days or day > max(known_days)) and quantity is not None and quantity.numerator >= 0:
+            live = row["source"] == "kurs-api:yahoo-live"
+            if (not known_days or day > max(known_days) or (live and day == max(known_days))) and quantity is not None and quantity.numerator >= 0:
                 rate = RationalAmount(1) if row["currency"] == "EUR" else euro_rate(row["currency"], row["as_of"])
                 if rate is not None and rate.numerator > 0:
                     value = quantity * price / rate
@@ -11578,7 +11582,9 @@ class SQLiteStore:
                     item.api_price / (item.api_fx_rate or RationalAmount(1)),
                     item.api_value_currency or item.api_price_currency))
                     if item.api_price is not None and item.api_price.numerator >= 0 and item.api_price_date is not None
-                    and (item.valuation.price_date is None or item.api_price_date > item.valuation.price_date)
+                    and (item.valuation.price_date is None or item.api_price_date > item.valuation.price_date
+                         or (item.api_price_source == "kurs-api:yahoo-live" and item.api_market_value is not None
+                             and item.api_price_date == item.valuation.price_date))
                     else item for item in items]
                 items = value_current_holdings(items)
             if not include_closed:
@@ -13183,7 +13189,12 @@ class SQLiteStore:
             # Unveränderter Kurs (20.12.2026): nichts schreiben und keine neue Datenrevision. Der regelmäßige Kursabruf
             # machte sonst bei jedem Lauf alle vorberechneten Ergebnisse ungültig (wie save_market_prices).
             if (existing is not None and existing["price_decimal"] == self._decimal(value.price)
-                    and existing["currency"] == value.currency.strip().upper() and existing["completeness"] == value.completeness):
+                    and existing["currency"] == value.currency.strip().upper() and existing["completeness"] == value.completeness
+                    and (value.source != "kurs-api:yahoo-live" or existing["fetched_at"] >= value.fetched_at)):
+                return MarketPrice(existing["price_id"], value.instrument_id, value.as_of, ExactValue(existing["price_decimal"]),
+                                   existing["currency"], existing["source"], existing["fetched_at"], existing["completeness"],
+                                   existing["revision"])
+            if existing is not None and value.source == "kurs-api:yahoo-live" and existing["fetched_at"] > value.fetched_at:
                 return MarketPrice(existing["price_id"], value.instrument_id, value.as_of, ExactValue(existing["price_decimal"]),
                                    existing["currency"], existing["source"], existing["fetched_at"], existing["completeness"],
                                    existing["revision"])
@@ -13226,7 +13237,10 @@ class SQLiteStore:
                     (value.instrument_id, value.as_of.isoformat(), source),
                 ).fetchone()
                 if (existing is not None and existing["price_decimal"] == price and existing["currency"] == currency
-                        and existing["completeness"] == value.completeness):
+                        and existing["completeness"] == value.completeness
+                        and (source != "kurs-api:yahoo-live" or existing["fetched_at"] >= value.fetched_at)):
+                    continue
+                if existing is not None and source == "kurs-api:yahoo-live" and existing["fetched_at"] > value.fetched_at:
                     continue
                 price_id = existing["price_id"] if existing else uuid4().hex
                 connection.execute(
@@ -13357,9 +13371,14 @@ class SQLiteStore:
                 quantity = ExactValue(sum_decimal_text([row["value_decimal"] for row in balance_rows])) if quantity_complete else None
                 price_rows = connection.execute(
                     "SELECT as_of,price_decimal,currency,source,completeness FROM market_prices "
-                    "WHERE instrument_id=? AND as_of=(SELECT MAX(as_of) FROM market_prices WHERE instrument_id=? AND as_of<=?) "
-                    "ORDER BY source", (instrument_id,instrument_id,as_of.isoformat()),
+                    "WHERE instrument_id=? AND (source<>'kurs-api:yahoo-live' OR as_of=?) "
+                    "AND as_of=(SELECT MAX(as_of) FROM market_prices WHERE instrument_id=? AND as_of<=? "
+                    "AND (source<>'kurs-api:yahoo-live' OR as_of=?)) "
+                    "ORDER BY source", (instrument_id,as_of.isoformat() if as_of == date.today() else "",instrument_id,as_of.isoformat(),as_of.isoformat() if as_of == date.today() else ""),
                 ).fetchall()
+                live_rows = [row for row in price_rows if row["source"] == "kurs-api:yahoo-live"]
+                if live_rows:
+                    price_rows = live_rows
                 price = None
                 price_as_of = None
                 currency = None

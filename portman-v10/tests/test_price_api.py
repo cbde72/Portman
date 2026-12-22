@@ -1,5 +1,5 @@
 """Kurs-API-Adapter (Nutzerentscheidung 8. Dezember 2026, „Kurse abrufen“): Schlusskurse exakt aus dem JSON-Text."""
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 import io
 import json
@@ -42,6 +42,19 @@ class SecurityPriceApiTests(unittest.TestCase):
         live = api.latest_close("US0000000001", date(2026, 12, 8), today=date(2026, 12, 8), include_today=True)
         self.assertEqual((live.day, live.price), (date(2026, 12, 8), Decimal("120")))
         self.assertIn("to=2026-12-08", calls[-1])
+
+    def test_online_refresh_uses_quote_date_currency_and_actual_time(self):
+        stamp = int(datetime(2026, 12, 21, 14, 30, tzinfo=timezone.utc).timestamp())
+        calls = []
+        quote = {"source": "Yahoo Finance", "timestamp": stamp, "price": 1900, "currency": "GBp", "symbol": "TEST.L"}
+        api = SecurityPriceApi("http://kurs-api.test/api/v1", opener=opener_for({"yahoo/refresh": {
+            "data": {"GB0000000002": quote, "OLD": {**quote, "timestamp": stamp - 86400}}}}, calls))
+        result = api.refresh_online(date(2026, 12, 21))
+        self.assertEqual(list(result), ["GB0000000002"])
+        self.assertEqual((result["GB0000000002"].price, result["GB0000000002"].currency,
+                          result["GB0000000002"].provider, result["GB0000000002"].quote_time),
+                         (Decimal("19"), "GBP", "yahoo-live", "2026-12-21T15:30:00+01:00"))
+        self.assertEqual(calls, ["http://kurs-api.test/api/v1/yahoo/refresh"])
 
     def test_missing_unknown_or_unconfigured_api_gives_none(self):
         calls = []

@@ -4,13 +4,12 @@
 {% block title %}Import{% endblock %}
 {% block content %}
   <h1>Import</h1>
-  <p>Wähle einen Ordner für den automatischen Import oder einzelne Dateien für eine manuelle Importvorschau.</p>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-  <form id="upload-form" action="{{ url_for('upload_import') }}" method="post" enctype="multipart/form-data"
+  <form id="upload-form" class="classic-import-grid" action="{{ url_for('upload_import') }}" method="post" enctype="multipart/form-data"
         data-documents-url="{{ url_for('stage_document') }}" data-batch-url="{{ url_for('start_batch_import') }}" data-max-files="{{ max_batch_files or 200 }}">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
     <section class="import-section" aria-labelledby="folder-import-heading">
-      <h2 id="folder-import-heading">1. Verzeichnis automatisch importieren</h2>
+      <h2 id="folder-import-heading">Ordnerimport</h2>
       <p>Jede PDF wird einzeln verarbeitet. Direkt übernahmefähige Ergebnisse werden übernommen; andere Dateien werden mit Grund protokolliert. Übernommene Importe lassen sich einzeln zurücknehmen.</p>
       <div class="field folder-choice" hidden>
         <label for="pdf-folder">Verzeichnis auswählen <small>(PDF-Dateien in Unterordnern werden mit erfasst)</small></label>
@@ -27,7 +26,7 @@
     </section>
 
     <section class="import-section" aria-labelledby="manual-import-heading">
-      <h2 id="manual-import-heading">2. Einzelne Dateien mit Importvorschau</h2>
+      <h2 id="manual-import-heading">Dateiimport mit Vorschau</h2>
       <p>Hier bleibt die Übernahme manuell prüfbar. Mehrere ausgewählte PDFs werden gemeinsam in einer Vorschau angezeigt.</p>
       <div id="drop-zone" class="drop-zone" role="button" tabindex="0" hidden aria-describedby="upload-status">
         {{ icon("upload") }}

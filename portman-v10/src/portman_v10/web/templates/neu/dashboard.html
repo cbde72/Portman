@@ -29,9 +29,19 @@
   <section class="db-profile-totals" id="db-profile-totals" aria-label="Gesamtwerte">
     <dl class="db-profile-kpis">
       {% for key, label in (("cash", "Cash-Bestand"), ("wealth", "Gesamtvermögen")) %}
-      <div class="db-profile-kpi" id="db-profile-{{ key }}"><dt>{{ label }}</dt><dd>
+      <div class="db-profile-kpi" id="db-profile-{{ key }}"{% if key == "cash" and profile_totals.cash_by_bank %} tabindex="0" aria-describedby="db-cash-tooltip"{% endif %}><dt>{{ label }}</dt><dd>
         {% for total in profile_totals[key] %}<span class="db-profile-total">{% if total.amount %}{{ total.amount.text }}&nbsp;{{ total.amount.currency }}{% else %}–{% endif %}</span>
         {% else %}<span class="num unknown" title="keine Werte">–</span>{% endfor %}
+        {% if key == "cash" and profile_totals.cash_by_bank %}
+        <div class="db-cash-tooltip" id="db-cash-tooltip" role="tooltip">
+          <table><thead><tr><th scope="col">Bank</th><th scope="col">Bestand in €</th></tr></thead>
+          <tbody>{% for bank in profile_totals.cash_by_bank %}
+            <tr><th scope="row">{{ bank.name }}</th><td>{% if bank.amount %}{{ bank.amount.text }}{% if bank.incomplete %}<sup title="Teilbetrag">*</sup>{% endif %}{% else %}Unbekannt{% endif %}</td></tr>
+          {% endfor %}</tbody></table>
+          {% if profile_totals.cash_by_bank|selectattr("incomplete")|list %}<p>* Teilbetrag, mindestens ein Kontostand fehlt.</p>{% endif %}
+          {% if profile_totals.cash_by_bank|selectattr("other_currency")|list %}<p>Guthaben anderer Währungen sind separat ausgewiesen.</p>{% endif %}
+        </div>
+        {% endif %}
       </dd></div>
       {% endfor %}
     </dl>

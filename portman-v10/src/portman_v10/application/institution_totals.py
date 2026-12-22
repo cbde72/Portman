@@ -53,6 +53,12 @@ class InstitutionTotal:
     accounts: tuple[InstitutionAccount, ...]
     totals: tuple[CurrencyTotal, ...]
 
+    @property
+    def cash(self) -> tuple[CurrencyTotal, ...]:
+        """Cash-Bestand der einbezogenen Geldkonten, mit derselben Teilsummenregel wie beim Gesamt-Cash."""
+        return currency_totals((value for member in self.accounts if member.account.include_in_total
+                                for value in member.values if value.kind == "cash"), allow_partial=True)
+
 
 @dataclass(frozen=True, slots=True)
 class WealthByInstitution:

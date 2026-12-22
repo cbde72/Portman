@@ -502,10 +502,13 @@ def _api_price_view(item) -> dict:
         return {"api_price": None, "api_market_value": None}
     currency = item.api_value_currency
     source = (item.api_price_source or "").removeprefix("kurs-api:")
+    timestamp = getattr(item, "api_price_timestamp", None)
+    online_time = datetime.fromisoformat(timestamp).astimezone().strftime("%H:%M:%S") if timestamp else None
     return {
         "api_price": _rational_money_view(item.api_price, item.api_price_currency),
         "api_price_date": item.api_price_date.isoformat() if item.api_price_date else None,
-        "api_source": f"Kurs-API ({source})" if source else "Kurs-API",
+        "api_source": ("Yahoo Finance · Onlinekurs" if source == "yahoo-live" else f"Kurs-API ({source})" if source else "Kurs-API"),
+        "api_online_time": online_time,
         "api_fx_rate": _quantity_text(item.api_fx_rate) if item.api_fx_rate is not None else None,
         "api_market_value": _cent_rational_view(item.api_market_value, currency),
         "api_purchase_value": _cent_rational_view(item.api_purchase_value, currency),
@@ -2504,11 +2507,14 @@ def create_app(
                 except ApplicationError:
                     instruments[line.instrument_id] = (f"Instrument {line.instrument_id[:8]}", None)
             account = accounts.get(line.account_id)
+            if account is not None and not account.active:
+                continue
             group = groups.setdefault(line.account_id, {
                 "account_id": line.account_id,
                 "name": account.name if account else f"Konto {line.account_id[:8]}",
                 "type": SUBTYPE_LABELS.get(account.subtype, account.subtype) if account else "",
                 "active": account.active if account else True,
+                "institution": account.institution if account else None,
                 "lines": [],
             })
             group["lines"].append({
@@ -2522,12 +2528,22 @@ def create_app(
                 "completeness": {"complete": "vollständig", "incomplete": "unvollständig", "unknown": "unbekannt"}.get(line.completeness, line.completeness),
                 "flag": line.completeness != "complete",
             })
+        # Auch aktive Konten ohne Eintrag im Bestandsindex anzeigen. Für Geldkonten bleibt der Stand unbekannt.
+        for account in accounts.values():
+            if not account.active or account.account_id in groups:
+                continue
+            lines = ([{"unit": account.currency or "", "logo_url": None, "is_quantity": False,
+                       "tone": "", "value": "Unbekannt", "completeness": "kein Stand erfasst", "flag": True}]
+                     if account.kind == "cash" else [])
+            groups[account.account_id] = {"account_id": account.account_id, "name": account.name,
+                                          "type": SUBTYPE_LABELS.get(account.subtype, account.subtype),
+                                          "active": True, "institution": account.institution, "lines": lines}
         context["groups"] = tuple(sorted(groups.values(), key=lambda value: (not value["active"], value["name"].casefold())))
         context["data_revision"] = overview.data_revision
         active_groups = [group for group in context["groups"] if group["active"]]
         # Kacheln zeigen vorhandene Stände je Konto; keine Summen über Konten (keine Finanzregel in der Oberfläche).
         context["cash_tiles"] = tuple(
-            {"account_id": group["account_id"], "name": group["name"], **line}
+            {"account_id": group["account_id"], "name": group["name"], "institution": group["institution"], **line}
             for group in active_groups for line in group["lines"] if not line["is_quantity"]
         )
         active_ids = {group["account_id"] for group in active_groups}
@@ -2563,6 +2579,39 @@ def create_app(
                     "flag": total.completeness != "complete", "unavailable": total.unavailable_count,
                 })
         return tuple(tiles)
+
+    def classic_shared_page(endpoint):
+        """Die vorhandenen Fachseiten, die auch aus der bisherigen Oberfläche aufrufbar sind."""
+        return endpoint in {"neu_institutions_page", "neu_depot_reconciliation_page",
+                            "neu_onlineabruf_page", "neu_market_cache"}
+
+    @app.template_global()
+    def classic_nav_url(endpoint):
+        args = {}
+        if classic_shared_page(endpoint):
+            args["oberflaeche"] = "klassisch"
+        if endpoint in {"overview_page", "depots_page", "depot_holdings_page", "income_page",
+                        "neu_institutions_page", "neu_depot_reconciliation_page"}:
+            raw_date = request.args.get("date")
+            if raw_date:
+                day, error = parse_as_of(raw_date, date.today())
+                if not error:
+                    args["date"] = day.isoformat()
+            step = request.args.get("step")
+            if step in dict(STEPS):
+                args["step"] = step
+            if endpoint in {"depot_holdings_page", "neu_depot_reconciliation_page"} and request.args.get("depot"):
+                args["depot"] = request.args["depot"]
+        return url_for(endpoint, **args)
+
+    app.jinja_env.globals["classic_shared_page"] = classic_shared_page
+
+    @app.url_defaults
+    def retain_classic_surface(endpoint, values):
+        if not has_request_context() or request.args.get("oberflaeche") != "klassisch":
+            return
+        if (classic_shared_page(endpoint) or endpoint.startswith(("neu_onlineabruf_", "neu_market_cache", "neu_rebuild_derived_balances"))):
+            values.setdefault("oberflaeche", "klassisch")
 
     @app.context_processor
     def navigation_counts():
@@ -4438,6 +4487,7 @@ def create_app(
                 # Datum des angezeigten Kurses laut Report (DepotHolding.price_date); eine Kurszeit liefert der Kern nicht.
                 "price_date": (date.fromisoformat(price_date).strftime("%d.%m.%Y") if price and price_date else None),
                 "price_date_sort": price_date if price and price_date else "",
+                "price_online_time": row.get("api_online_time") if report_values else None,
                 "price_source": row.get("api_source") if report_values else row.get("price_source"),
                 "valued_by_api": bool(report_values), "report_values": report_values,
                 "api_fx_rate": neu_view.de_number(valuation.get("fx_rate") if valuation is not None else row.get("api_fx_rate"))
@@ -4798,14 +4848,18 @@ def create_app(
             flash(error)
         else:
             try:
-                result = workflow.fetch_api_prices(as_of, (depot,) if depot else ())
+                if request.form.get("online") == "1" and as_of == today:
+                    result = workflow.fetch_api_prices(as_of, (depot,) if depot else (), online=True)
+                else:
+                    result = workflow.fetch_api_prices(as_of, (depot,) if depot else ())
             except (ApplicationError, ValueError) as failure:
                 flash(f"Kurse nicht abgerufen: {getattr(failure, 'message', failure)}")
             else:
                 if result["api_url"] is None:
                     flash("Keine Kurs-API eingerichtet (Umgebungsvariable PORTMAN_V10_FX_API_URL).")
                 else:
-                    message = f"{result['saved']} Kurse aus der Kurs-API gespeichert"
+                    message = (f"{result['online']} aktuelle Yahoo-Onlinekurse, {result['online_fallback']} Schlusskurse als Rückfall"
+                               if "online" in result else f"{result['saved']} Kurse aus der Kurs-API gespeichert")
                     if result["missing"]:
                         message += f", {result['missing']} Wertpapiere ohne Kurs"
                     if result["without_rate"]:
@@ -6028,7 +6082,18 @@ def create_app(
                               "calculated_count": total.calculated_count}
                              for total in values)
 
-            profile_totals = {"wealth": total_views(totals.wealth), "cash": total_views(totals.cash)}
+            cash_by_bank = []
+            for institution in totals.institutions:
+                cash_values = institution.cash
+                if not cash_values:
+                    continue
+                eur = next((total for total in cash_values if total.currency == "EUR"), None)
+                cash_by_bank.append({"name": institution.institution or "Ohne Bankangabe",
+                                     "amount": neu_view.money(_cent_money_view(eur.amount, "EUR")) if eur else None,
+                                     "incomplete": eur is not None and eur.unavailable_count > 0,
+                                     "other_currency": any(total.currency != "EUR" for total in cash_values)})
+            profile_totals = {"wealth": total_views(totals.wealth), "cash": total_views(totals.cash),
+                              "cash_by_bank": cash_by_bank}
             data_revision = totals.data_revision
         except ApplicationError as failure:
             error = error or failure.message

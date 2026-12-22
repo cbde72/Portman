@@ -10,6 +10,7 @@
 {% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
 <section class="panel" aria-label="Abgleich auswählen">
   <form method="get" action="{{ url_for('neu_depot_reconciliation_page') }}" class="toolbar">
+        {% if request.args.get("oberflaeche") == "klassisch" %}<input type="hidden" name="oberflaeche" value="klassisch">{% endif %}
     <label>Stichtag <input type="date" name="date" value="{{ as_of.isoformat() }}"></label>
     <label>Depot <select name="depot"><option value="">Alle Depots</option>{% for item in depots %}<option value="{{ item.account_id }}"{% if item.account_id == selected_depot %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
     <label>Status <select name="status"><option value="">Alle</option>{% for key, label in (("abweichung", "Abweichung"), ("offen", "Offen"), ("abgeglichen", "Abgeglichen")) %}<option value="{{ key }}"{% if key == status_filter %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>

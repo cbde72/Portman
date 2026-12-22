@@ -6,6 +6,7 @@
   <p class="notice">Historische Kurse und Wechselkurse lokal halten. „Datenqualität prüfen“ liest nur den lokalen Bestand und funktioniert offline. „Aktualisieren“ lädt Daten vom Dataserver.</p>
   {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
   <form method="get" action="{{ url_for('neu_market_cache') }}" class="toolbar toolbar-form">
+        {% if request.args.get("oberflaeche") == "klassisch" %}<input type="hidden" name="oberflaeche" value="klassisch">{% endif %}
     <label>ISIN / Symbol <input name="isin" value="{{ symbol }}" maxlength="32" placeholder="z. B. US0378331005" required></label>
     <label>Quelle <select name="provider">{% for key, name in providers %}<option value="{{ key }}"{% if provider == key %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
     <label>Von <input type="date" name="start" value="{{ start }}" required></label>

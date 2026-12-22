@@ -1840,6 +1840,7 @@ class DepotHolding:
     api_price_currency: str | None = None
     api_price_date: date | None = None
     api_price_source: str | None = None
+    api_price_timestamp: str | None = None
     api_fx_rate: RationalAmount | None = None
     api_market_value: RationalAmount | None = None
     api_purchase_value: RationalAmount | None = None
@@ -1886,6 +1887,7 @@ class CombinedDepotHolding:
     api_price_currency: str | None = None
     api_price_date: date | None = None
     api_price_source: str | None = None
+    api_price_timestamp: str | None = None
     api_fx_rate: RationalAmount | None = None
     api_market_value: RationalAmount | None = None
     api_purchase_value: RationalAmount | None = None
@@ -3919,7 +3921,7 @@ class ApplicationService(OnlineBankingService, Protocol):
     def delete_opening(self, opening_id: str, expected_data_revision: int) -> int: ...
     def upload_document(self, upload: DocumentUpload) -> DocumentUploadResult: ...
     def find_document_by_sha256(self, digest: str) -> Document | None: ...
-    def fetch_api_prices(self, as_of: date, account_ids: tuple[str, ...] = (), price_api=None) -> dict: ...
+    def fetch_api_prices(self, as_of: date, account_ids: tuple[str, ...] = (), price_api=None, *, online=False) -> dict: ...
     # Vorberechnete Ansichten (docs/Hintergrunddienst.md, Stufe 3)
     def get_result_stamp(self) -> str: ...
     def get_precompute_status(self) -> PrecomputeStatus: ...

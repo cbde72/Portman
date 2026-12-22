@@ -56,6 +56,7 @@ class WebOverviewTests(unittest.TestCase):
             calls.append((as_of, account_ids, include_zero))
             return Overview(as_of, 42, (
                 BalanceLine(self.giro.account_id, ExactValue("1234.56"), "EUR", None, "complete"),
+                BalanceLine(self.giro.account_id, None, "USD", None, "unknown"),
                 BalanceLine(self.depot.account_id, ExactValue("0.125"), None, self.fund.instrument_id, "incomplete"),
                 BalanceLine(self.depot.account_id, None, None, self.fund.instrument_id, "unknown"),
             ))
@@ -65,16 +66,28 @@ class WebOverviewTests(unittest.TestCase):
                          "Kacheln nutzen die Kernantwort ohne Nullbestände (V10-103)")
         self.assertIn("Stände am 2024-01-31", html)
         self.assertIn("1234.56", html)
-        self.assertIn("0.125 Stück", html)
-        self.assertIn("Indexfonds", html)
+        self.assertNotIn("0.125 Stück", html)
+        self.assertNotIn("Indexfonds", html)
         self.assertIn(">Unbekannt</td>", html)
         self.assertNotIn(">0</td>", html)
-        self.assertIn('class="check-point">unvollständig', html)
-        self.assertIn("deaktiviert", html)
-        self.assertLess(html.index("Giro"), html.index("Altdepot"))
+        self.assertIn('class="check-point">unbekannt', html)
+        self.assertNotIn("Altdepot", html)
         self.assertIn("Datenrevision 42", html)
         self.assertIn('href="/overview?date=2024-02-29&amp;step=month&amp;anchor=31"', html)
         self.assertIn('href="/overview?date=2023-12-31&amp;step=month&amp;anchor=31"', html)
+
+    def test_active_accounts_without_balance_show_bank_and_unknown_value(self):
+        new_account = self.store.save_account(AccountInput("Festgeld Test", "cash", "fixed_term", "Musterbank", "EUR"), None)
+        response = self._get("/overview")
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        tiles = html[html.index('id="overview-tiles"'):html.index("Stände je Konto")]
+        self.assertIn(f'href="/accounts/{new_account.account_id}"', tiles)
+        self.assertIn("Festgeld Test", tiles)
+        self.assertIn("Musterbank", tiles)
+        self.assertIn("Unbekannt", tiles)
+        self.assertIn("kein Stand erfasst", tiles)
+        self.assertNotIn("Altdepot", tiles)
 
     def test_anchor_survives_short_month_navigation(self):
         html = self._get("/overview?date=2024-02-29&step=month&anchor=31").get_data(as_text=True)

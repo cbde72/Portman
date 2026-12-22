@@ -1,6 +1,6 @@
 """Reiter Rendite (Nutzerentscheidung 9. Dezember 2026): Monatsrendite nach Modified Dietz über die Depots, Teilbestand,
 Verkettung zu Quartal und Jahr sowie Kursverlauf aus der Kurs-API (Monatsende, Split, Plausibilität)."""
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -70,6 +70,40 @@ class PeriodReturnsTest(unittest.TestCase):
         saved = self._prices(self.fund, (date(2026, 1, 30), "105"), (date(2026, 2, 27), "110"), (date(2026, 3, 31), "99"))
         self.assertEqual(saved, 3)
         self.assertEqual(self._prices(self.fund, (date(2026, 1, 30), "105")), 0, "unveränderter Kurs zählt nicht")
+
+    def test_online_yahoo_values_today_and_never_uses_old_online_as_close(self):
+        today = date.today()
+        yesterday = today - timedelta(days=1)
+        self._trade("buy-live", "BUY", yesterday - timedelta(days=2), "-1000", "10", self.fund)
+        self._report(yesterday.isoformat(), (self.fund, "10", "1000", "100"))
+        self.store.save_market_price(MarketPriceInput(self.fund.instrument_id, yesterday, ExactValue("999"),
+                                                     "EUR", "kurs-api:yahoo-live", yesterday.isoformat()+"T14:00:00+01:00", "complete"))
+        self._prices(self.fund, (yesterday, "100"))
+        workflow = ImportWorkflow(self.store, self.root)
+        self.addCleanup(workflow.close)
+        class OnlineApi:
+            api_url = "http://kurs-api.test/api/v1"
+            def refresh_online(self, day):
+                return {"DE0008474511": ApiClose(today, Decimal("1.3E+2"), "USD", "yahoo-live", "TEST",
+                                                 today.isoformat()+"T15:30:00+01:00")}
+            def latest_close(self, symbol, day):
+                return ApiClose(yesterday, Decimal("100"), "EUR", "yahoo", "TEST")
+        from unittest.mock import patch
+        with patch.object(type(workflow.parser.ecb_rate_cache), "latest_reference_rate", return_value=(Decimal("1.25"), today)):
+            result = workflow.fetch_api_prices(today, price_api=OnlineApi(), online=True)
+        self.assertEqual((result["online"], result["online_fallback"]), (1, 0))
+        holding = self.store.get_depot_holdings(today).items[0]
+        self.assertEqual((holding.api_price, holding.api_market_value, holding.api_price_timestamp),
+                         (R(130), R(1040), today.isoformat()+"T15:30:00+01:00"))
+        historical = self.store.get_depot_holdings(yesterday).items[0]
+        self.assertEqual(historical.api_price, R(100))
+        self.assertEqual(historical.api_price_source, "kurs-api:yahoo")
+        from portman_v10.web.server import create_app
+        client = create_app(workflow, profile="test-web").test_client()
+        html = client.get("/neu/bestand?date="+today.isoformat()).get_data(as_text=True)
+        self.assertIn("Aktuelle Kurse abrufen", html)
+        self.assertIn("15:30:00 Uhr", html)
+        self.assertIn("Yahoo", html)
 
     def test_month_return_weights_purchase_by_day_and_chains_to_quarter_and_year(self):
         self._fund_history()

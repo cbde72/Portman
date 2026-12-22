@@ -2023,3 +2023,32 @@ Nutzerauftrag: Deka- und FNZ-Depot wie comdirect/Baader auf Vollständigkeit pr�
 - **Datenbasis:** 33 historische Berichte (4.992 Positionen) von fünf Fonds aus dem Zeitraum 31.10.2021–31.05.2026 auf dem Datenserver gespeichert. Abgleich der Gewichte mit der jeweiligen Wertpapieraufstellung. Die vorherigen 25 Fondsbestände bleiben verfügbar; ältere und weitere vollständige Berichte fehlen. Finnhub-Historienabruf mit vorhandener Berechtigung verweigert.
 - **Automatische Prüfung:** 69 V10-Analysetests bestanden; Live-API liefert einen Fonds am 31.12.2021, drei am 31.12.2023, fünf am 31.12.2025 und 25 am 20.12.2026. Zweiter Import übersprang alle 33 vorhandenen Berichte.
 - **Nutzerprüfung offen:** Tray neu starten, X-Ray am 31.12.2025 und 31.12.2023 öffnen; historische Berichtsstände und Auflistung der Fonds ohne passende Liste prüfen.
+
+### Aktuelle Yahoo-Kurse im Depotbestand (21.12.2026)
+
+- **Umsetzung:** Der Knopf „Aktuelle Kurse abrufen“ ist am heutigen Stichtag verfügbar. Er aktualisiert Yahoo auf dem Datenserver und speichert heutige Onlinekurse mit ihrem Kurszeitpunkt als eigene Kursquelle. Bei fehlendem Onlinekurs gilt der letzte Schlusskurs bzw. belegte Fonds-Rücknahmepreis. Fremdwährung über den jüngsten verfügbaren EZB-Referenzkurs; Pence werden in GBP umgerechnet. Depotwert, Gewinn/Verlust, Rendite und Gewichtungen beziehen sich auf die neuen Bewertungen. Historische Stichtage schließen ehemalige Onlinekurse aus.
+- **Automatische Prüfung:** Kurs-API- und Depot-/Rendite-Tests bestanden. Aktives Profil: 51 Wertpapiere bewertet, 49 mit Yahoo-Onlinekurs, zwei mit Schlusskurs, fünf Wechselkursabrufe, keine fehlenden Kurse oder Wechselkurse; 55 Depotpositionen mit Onlinebewertung. Flask-Testclient HTTP 200, Knopf, Quelle und Kursuhrzeit vorhanden.
+- **Nutzerprüfung offen:** Webserver neu starten, den heutigen Depotbestand öffnen und „Aktuelle Kurse abrufen“ ausführen. Quelle und Uhrzeit der Yahoo-Kurse, Depotwert und Gewichtungen vergleichen; anschließend gestern öffnen und historische Kursstände prüfen.
+
+### Übersicht: Konten ohne erfassten Stand (21.12.2026)
+
+- **Umsetzung:** Die Stichtagsübersicht unter `/overview` zeigt auch aktive Konten ohne Bestandsindexzeile an. Geldkonten erhalten einen ausdrücklich unbekannten Stand mit Hinweis „kein Stand erfasst“; der Bankname erscheint bei Konto und Kachel. Deaktivierte Konten und deren Stände werden in dieser Übersicht ausgeblendet.
+- **Prüfung:** Flask-Testclient im aktiven Profil HTTP 200; alle aktiven Geldkonten ohne erfassten Stand werden als Kachel ausgegeben, darunter die beiden Konten bei pbb direkt und das Konto bei Sparkasse Paderborn.
+- **Nutzerprüfung offen:** Tray neu starten, Übersicht öffnen und die Banknamen sowie unbekannten Stände prüfen.
+
+### Dashboard: Cash-Bestand je Bank (21.12.2026)
+
+- **Umsetzung:** Bei Mauszeiger über dem Cash-Bestand erscheint eine kompakte Tabelle mit Bank und EUR-Cash-Bestand. Beim Verlassen des Bereichs verschwindet sie; per Tastaturfokus ist sie ebenfalls verfügbar. Bankbeträge folgen den einbezogenen aktiven Geldkonten und der Teilsummenregel des Gesamt-Cash. Unbekannte Werte bleiben unbekannt.
+- **Prüfung:** Dashboardtest und neun Übersichtstests bestanden (ein Test planmäßig übersprungen). Aktives Profil per Flask-Testclient: HTTP 200 für beide Seiten, pbb direkt zweimal, Sparkasse Paderborn einmal, deaktivierte Konten ausgeblendet; Cash-Tooltip mit acht Bankzeilen.
+- **Nutzerprüfung offen:** Tray neu starten, Dashboard öffnen, über Cash-Bestand fahren und die Tabelle beim Verlassen wieder ausblenden lassen.
+
+### Bankenseite: Layout-Reparatur (21.12.2026)
+
+- **Umsetzung:** `/neu/banken` erbt wieder die neue Basisvorlage mit `neu.css`, Icons und Seitennavigation. Banken ist wieder direkt in der Seitennavigation erreichbar.
+- **Nutzerprüfung offen:** Tray neu starten, Banken öffnen, Bankzeilen aufklappen und Stichtag wechseln.
+
+### Bisherige Oberfläche kompakter (22.12.2026)
+
+- **Umsetzung:** Acht Hauptbereiche mit gruppenbezogenen Reitern in der bisherigen Oberfläche. Fachseiten bleiben über ihre gewohnten URLs erreichbar. Gemeinsam genutzte Seiten Banken, Bestandsabgleich, Onlineabruf und Kurscache zeigen beim Öffnen aus der bisherigen Oberfläche die gleiche Hauptnavigation und Reiter. Stichtag und Schritt bleiben beim Wechsel vermögensbezogener Reiter erhalten. Übersicht zeigt Konten- und Importdetails einklappbar; Ordner- und Dateiimport sind auf breiten Bildschirmen nebeneinander angeordnet.
+- **Prüfung:** Navigation, Übersicht und Bankenseite getestet. Aktives Profil per Flask-Testclient: HTTP 200 für Import, Übersicht und gemeinsam genutzte Seiten; acht Hauptbereiche und zugehörige Reiter vorhanden.
+- **Nutzerprüfung offen:** Tray neu starten, bisherige Oberfläche öffnen, Hauptbereiche und Reiter wechseln, Stichtag und Importfunktionen prüfen.

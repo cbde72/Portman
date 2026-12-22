@@ -319,6 +319,7 @@ def _combined_api(members) -> dict:
         return {}
     result = {"api_price": first.api_price, "api_price_currency": first.api_price_currency,
               "api_price_date": first.api_price_date, "api_price_source": first.api_price_source,
+              "api_price_timestamp": first.api_price_timestamp,
               "api_fx_rate": first.api_fx_rate}
     if all(holding.api_market_value is not None and holding.api_value_currency == first.api_value_currency
            for holding in members):

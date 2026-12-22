@@ -1191,7 +1191,7 @@ class ImportWorkflow(OnlineServiceMixin):
         found = api.crypto_symbol(instrument.name)
         return (found,) if found else ()
 
-    def fetch_api_prices(self, as_of: date, account_ids=(), price_api=None) -> dict:
+    def fetch_api_prices(self, as_of: date, account_ids=(), price_api=None, *, online=False) -> dict:
         """Nutzerentscheidung 8. Dezember 2026 („Kurse abrufen“): je gehaltenem Wertpapier den letzten Schlusskurs der
         lokalen Kurs-API bis ``as_of`` in ``market_prices`` speichern (Quelle ``kurs-api:<Anbieter>``); bei Fremdwährung
         zusätzlich den EZB-Referenzkurs des Kurstags in ``exchange_rates`` (Quelle ``ezb``). Nur auf Knopfdruck.
@@ -1206,6 +1206,10 @@ class ImportWorkflow(OnlineServiceMixin):
         result = {"saved": 0, "missing": 0, "rates": 0, "without_rate": 0, "api_url": api.api_url, "unreachable": False}
         if api.api_url is None:
             return result
+        online = bool(online and as_of == date.today())
+        live_quotes = api.refresh_online(as_of) if online and hasattr(api, "refresh_online") else {}
+        if online:
+            result.update(online=0, online_fallback=0)
         holdings = self.store.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False)
         fetched_at = datetime.now().astimezone().isoformat(timespec="seconds")
         rate_cache = self.parser.ecb_rate_cache
@@ -1222,10 +1226,20 @@ class ImportWorkflow(OnlineServiceMixin):
             if getattr(api, "unreachable", False):
                 result["unreachable"] = True
                 return result
-            if close is None:
+            live = live_quotes.get(symbol)
+            if instrument.asset_type == "crypto" and live is None and online:
+                for crypto in self._crypto_symbols(api, instrument):
+                    live = live_quotes.get(crypto)
+                    if live is not None:
+                        break
+            if online and live is None and symbol and instrument.asset_type in {"fund", "ETF"} and hasattr(api, "fund_close"):
+                nav = api.fund_close(symbol, as_of - timedelta(days=1))
+                if nav is not None and (close is None or nav.day > close.day):
+                    close = nav
+            if close is None and live is None:
                 result["missing"] += 1
                 continue
-            if close.currency != "EUR" and (close.currency, close.day) not in saved_rates:
+            if close is not None and close.currency != "EUR" and (close.currency, close.day) not in saved_rates:
                 rate = rate_cache.latest_reference_rate(close.currency, close.day)
                 if rate is None:
                     result["without_rate"] += 1
@@ -1234,13 +1248,33 @@ class ImportWorkflow(OnlineServiceMixin):
                                                                     "ezb", fetched_at))
                     saved_rates.add((close.currency, close.day))
                     result["rates"] += 1
-            self.store.save_market_price(MarketPriceInput(instrument_id, close.day, ExactValue(str(close.price)),
-                                                          close.currency, price_source(close), fetched_at, "complete"))
-            result["saved"] += 1
-        if hasattr(api, "history"):
+            if close is not None:
+                self.store.save_market_price(MarketPriceInput(instrument_id, close.day, ExactValue(str(close.price)),
+                                                              close.currency, price_source(close), fetched_at, "complete"))
+            if online:
+                if live is not None and live.currency != "EUR" and (live.currency, live.day) not in saved_rates:
+                    rate = rate_cache.latest_reference_rate(live.currency, live.day)
+                    if rate is None:
+                        result["without_rate"] += 1
+                        live = None
+                    else:
+                        self.store.save_exchange_rate(ExchangeRateInput("EUR", live.currency, rate[1], ExactValue(str(rate[0])),
+                                                                        "ezb", fetched_at))
+                        saved_rates.add((live.currency, live.day))
+                        result["rates"] += 1
+                if live is not None:
+                    self.store.save_market_price(MarketPriceInput(instrument_id, live.day, ExactValue(format(live.price, "f")),
+                                                                  live.currency, price_source(live), live.quote_time, "complete"))
+                    result["online"] += 1
+                elif close is not None:
+                    result["online_fallback"] += 1
+            if close is not None or live is not None:
+                result["saved"] += 1
+        if not online and hasattr(api, "history"):
             result.update(self._fetch_price_history(api, as_of, tuple(account_ids), fetched_at))
         # Belegkurse in Fremdwährung (Depotauszüge) werden mit dem EZB-Kurs ihres Kurstags in EUR bewertet.
-        result["report_rates"] = self._save_reference_rates(self.store.foreign_report_price_days(), fetched_at)
+        if not online:
+            result["report_rates"] = self._save_reference_rates(self.store.foreign_report_price_days(), fetched_at)
         return result
 
     def _fetch_price_history(self, api, as_of: date, account_ids: tuple[str, ...], fetched_at: str) -> dict:
@@ -2212,6 +2246,13 @@ class ImportWorkflow(OnlineServiceMixin):
         state = self._result_local
         depth = getattr(state, "depth", 0)
         refresh = getattr(state, "refresh", None)  # Vorberechnungslauf: Menge der dabei aktuellen Schlüssel
+        # Onlinekurse dürfen auch beim Wiederöffnen eines am Vortag berechneten Stichtags nur heute gelten.
+        if kind in {"depotbestand", "vermoegen-institut", "bruecke", "renditen", "gewichtung", "performance-map", "dashboard"}:
+            valuation_day = params[1] if kind == "bruecke" else params[0]
+            current_valuation = valuation_day == date.today()
+            params = (*params, current_valuation)
+            if current_valuation:
+                allow_stale = False
         key = f"{kind}|{params!r}"
         # Innerhalb einer Rechnung gilt der Stempel des äußersten Aufrufs (20.12.2026: je Abfrage eine eigene Verbindung
         # kostete den Reiter Steuern spürbar Zeit); ob die Daten gleich blieben, prüft der äußerste Aufruf nach der Rechnung.

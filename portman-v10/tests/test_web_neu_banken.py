@@ -63,6 +63,8 @@ class NeuBankenPageTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         html = unescape(response.get_data(as_text=True))
         self.assertIn('Banken <span class="visually-hidden">am 31. Dezember 2026</span>', html)
+        self.assertIn("/static/css/neu.css", html)
+        self.assertNotIn("/static/css/portman.css", html)
         # Ein Kernabruf der Depotbestände für alle Depots, ohne Verlauf und ohne ausgebuchte Positionen.
         self.assertEqual(holdings.call_count, 1)
         self.assertEqual(holdings.call_args.args[1], ())

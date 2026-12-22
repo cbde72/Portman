@@ -10,7 +10,8 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 from typing import Callable
 from urllib.error import HTTPError, URLError
@@ -33,6 +34,7 @@ class ApiClose:
     currency: str
     provider: str
     symbol: str
+    quote_time: str | None = None
 
 
 def _decimal_text(value: Decimal) -> str:
@@ -67,6 +69,38 @@ class SecurityPriceApi:
         except ValueError:
             return None
 
+    def refresh_online(self, today: date | None = None) -> dict[str, ApiClose]:
+        """Löst einen Yahoo-Abruf auf dem Datenserver aus und liefert nur heutige tatsächlich notierte Kurse."""
+        if self.api_url is None:
+            return {}
+        today = today or date.today()
+        request = Request(f"{self.api_url}/yahoo/refresh", data=b"", method="POST",
+                          headers={"Accept": "application/json", "User-Agent": "PortmanV10/0.1"})
+        try:
+            with self._opener(request, timeout=150.0) as response:
+                payload = json.loads(response.read().decode("utf-8"), parse_float=Decimal, parse_int=Decimal)
+        except (OSError, URLError, ValueError):
+            return {}
+        quotes = {}
+        for isin, row in (payload.get("data") or {}).items():
+            try:
+                if row.get("source") != "Yahoo Finance":
+                    continue
+                stamp = datetime.fromtimestamp(int(row["timestamp"]), timezone.utc).astimezone(ZoneInfo("Europe/Berlin"))
+                if stamp.date() != today:
+                    continue
+                currency = row["currency"]
+                divisor = Decimal(100) if currency in {"GBp", "GBX"} else Decimal(1)
+                currency = "GBP" if divisor != 1 else currency.upper()
+                price = Decimal(row["price"]).quantize(_PRICE_SCALE, rounding=ROUND_HALF_EVEN) / divisor
+                if len(currency) != 3 or not currency.isalpha() or not price.is_finite() or price <= 0:
+                    continue
+                quotes[isin] = ApiClose(today, price.normalize(), currency, "yahoo-live", row["symbol"],
+                                        stamp.isoformat(timespec="seconds"))
+            except (KeyError, TypeError, ValueError, InvalidOperation, OverflowError, OSError):
+                continue
+        return quotes
+
     def latest_close(self, symbol: str, as_of: date, today: date | None = None,
                      include_today: bool = False) -> ApiClose | None:
         """Letzter Schlusskurs mit Datum ≤ ``as_of`` (höchstens ``PRICE_LOOKBACK_DAYS`` Tage davor). Der laufende Tag
@@ -75,6 +109,14 @@ class SecurityPriceApi:
         today = today or date.today()
         as_of = min(as_of, today if include_today else today - timedelta(days=1))
         payload = self._get("prices", {"isin": symbol, "from": (as_of - timedelta(days=PRICE_LOOKBACK_DAYS)).isoformat(),
+                                       "to": as_of.isoformat(), "limit": 100})
+        closes = self._closes(payload, symbol, as_of)
+        return closes[-1] if closes else None
+
+    def fund_close(self, symbol: str, as_of: date) -> ApiClose | None:
+        """Belegter Fonds-Rücknahmepreis des Datenservers, falls die Yahoo-Notierung älter ist."""
+        payload = self._get("prices", {"isin": symbol, "provider": "fonds_nav",
+                                       "from": (as_of - timedelta(days=PRICE_LOOKBACK_DAYS)).isoformat(),
                                        "to": as_of.isoformat(), "limit": 100})
         closes = self._closes(payload, symbol, as_of)
         return closes[-1] if closes else None

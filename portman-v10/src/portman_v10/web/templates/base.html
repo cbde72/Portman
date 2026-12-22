@@ -1,4 +1,5 @@
 {% from "_ui.html" import icon -%}
+{% from "classic_navigation.html" import primary, tabs with context %}
 <!doctype html>
 <html lang="de">
 <head>
@@ -14,6 +15,7 @@
   {# Designsystem als eigene Datei (29.11.2026); htmx lokal im Paket, ohne Eval/Skriptausführung und ohne Verlaufsspeicher
      im Browser (keine Kontodaten in localStorage). Ohne JavaScript bleiben alle Links und Formulare normale Seitenaufrufe. #}
   <link rel="stylesheet" href="{{ url_for('static', filename='css/portman.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/classic-navigation.css') }}">
   <meta name="htmx-config" content='{"allowEval": false, "allowScriptTags": false, "includeIndicatorStyles": false, "historyCacheSize": 0, "refreshOnHistoryMiss": true, "responseHandling": [{"code": "204", "swap": false}, {"code": "[23]..", "swap": true}, {"code": "4..", "swap": true, "error": true}, {"code": "...", "swap": false, "error": true}]}'>
   <script src="{{ url_for('static', filename='vendor/htmx-2.0.4.min.js') }}" defer></script>
 </head>
@@ -36,20 +38,6 @@
       <symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></symbol>
     </defs>
   </svg>
-  {# GUI-Aufräumen 21.11.2026: gegliederte Seitenleiste; jede Seite bleibt erreichbar, Namen einheitlich. #}
-  {% set nav_groups = [
-    ("Vermögen", [("overview_page", "Übersicht", "grid"), ("depots_page", "Depots", "grid"),
-                  ("depot_holdings_page", "Bestände", "grid"), ("neu_depot_reconciliation_page", "Bestandsabgleich", "rows"),
-                  ("neu_onlineabruf_page", "Onlineabruf", "upload"), ("neu_market_cache", "Kurscache", "grid"),
-                  ("income_page", "Erträge", "wallet"),
-                  ("performance_page", "Performance", "grid"), ("payments_page", "Zahlungen", "wallet"),
-                  ("realized_gains_page", "Realisierte Gewinne", "wallet"), ("neu_institutions_page", "Banken", "wallet")]),
-    ("Buchungen", [("transactions_page", "Buchungen", "rows"), ("transfers_page", "Überträge", "rows"), ("unknown_quantities_page", "Offene Stückzahlen", "rows"), ("categories_page", "Kategorien", "list")]),
-    ("Import", [("index", "Import", "upload"), ("imports_page", "Importe", "list"), ("assignments_page", "Belege", "list")]),
-    ("Steuern", [("tax_page", "Steuern", "wallet")]),
-    ("Stammdaten", [("accounts_page", "Konten & Depots", "wallet"), ("instruments_page", "Wertpapiere", "tag")]),
-    ("Hilfe", [("docs_page", "Doku", "list")]),
-  ] %}
   <div class="app-shell">
   <aside class="app-sidebar">
     <a class="brand" href="{{ url_for('overview_page') }}">Portman <span>V10</span></a>
@@ -60,9 +48,7 @@
     {% set neu_endpoint, neu_args = neu_targets.get(active, ("neu_dashboard_page", {})) %}
     <a class="ui-switch" id="ui-switch" href="{{ url_for(neu_endpoint, **neu_args) }}" target="_blank" rel="noopener" title="Zur neuen Oberfläche (öffnet einen neuen Tab)">Zur neuen Oberfläche ↗</a>
     <nav class="app-nav" aria-label="Hauptnavigation">
-      {% for title, items in nav_groups %}<div class="nav-group-title">{{ title }}</div>
-        {% for endpoint, label, icon_name in items %}<a href="{{ url_for(endpoint) }}"{% if endpoint == active %} aria-current="page"{% endif %}>{{ icon(icon_name) }}{{ label }}{% if endpoint == "imports_page" and nav_open_imports %} <span class="nav-count" id="nav-open-imports" title="laufende oder zu prüfende Importe">{{ nav_open_imports }} offen</span>{% endif %}{% if endpoint == "transactions_page" and nav_booking_count is not none %} <span class="nav-count nav-count-neutral" id="nav-booking-count" title="Anzahl aller Buchungen">{{ nav_booking_count }}</span>{% endif %}</a>{% endfor %}
-      {% endfor %}
+      {{ primary(active) }}
     </nav>
     <div class="sidebar-foot">
       <span class="profile-chip" title="{{ profile }}">Testprofil</span>
@@ -73,6 +59,7 @@
   </aside>
   <div class="app-main">
   <main>
+{{ tabs(active) }}
 {% block content %}{% endblock %}
   </main>
   <footer>Branch: {{ branch }} · Commit: {{ commit }} · Datenbankprofil: {{ profile }}</footer>

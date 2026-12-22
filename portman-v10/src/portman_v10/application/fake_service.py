@@ -2067,7 +2067,7 @@ class FakeService(OfflineOnlineService):
     def find_document_by_sha256(self, digest: str):
         return next((content.metadata for content in self.documents.values() if content.metadata.sha256 == digest), None)
 
-    def fetch_api_prices(self, as_of, account_ids=(), price_api=None) -> dict:
+    def fetch_api_prices(self, as_of, account_ids=(), price_api=None, *, online=False) -> dict:
         """Fake: keine Kurs-API eingerichtet."""
         return {"saved": 0, "missing": 0, "rates": 0, "without_rate": 0, "api_url": None, "unreachable": False}
 
