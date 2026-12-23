@@ -805,6 +805,13 @@ dialog.fill-dialog::backdrop { background: rgb(0 0 0 / .35); }
 #onlineabruf .online-fints-fields, #onlineabruf .online-comdirect-fields { display:contents; }
 #onlineabruf input:not([type="checkbox"]), #onlineabruf select { min-width:0; max-width:100%; min-height:36px; border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--surface); color:var(--text); font:inherit; padding:6px 10px; }
 #onlineabruf input[type="checkbox"] { accent-color:var(--accent); }
+#onlineabruf #onlineabruf-form { max-width:860px; }
+#onlineabruf #onlineabruf-form .form-actions { grid-column:1 / -1; }
+#onlineabruf .online-credential-controls { grid-column:1 / -1; padding:12px 14px; border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--surface-2); }
+#onlineabruf .credential-status { font-weight:600; }
+#onlineabruf .online-credential-controls .form-actions { margin:8px 0; }
+#onlineabruf .online-assignment-reason { display:block; font-size:12px; color:var(--text-3); margin-top:4px; }
+#onlineabruf #online-credential-message, #onlineabruf #online-assignment-message { font-size:12px; color:var(--text-2); }
 #onlineabruf .form-help { grid-column:2; margin:0; color:var(--text-3); font-size:12px; }
 #onlineabruf .form-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:10px 0 0; }
 #onlineabruf .form-check { grid-column:1 / -1; display:flex; align-items:center; gap:8px; }

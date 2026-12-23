@@ -6,7 +6,7 @@ from pathlib import Path
 import base64
 import re
 
-from .online_banking_models import Balance, ImportBatch, Position, Snapshot, digest, asset_type
+from .online_banking_models import Balance, ImportBatch, OnlineAccountSource, Position, Snapshot, digest, asset_type
 
 ENDPOINT = 'https://fints.ing.de/fints/'
 SOURCE = 'Online ING'
@@ -269,7 +269,11 @@ def fetch_ing(user, pin, product_id, *, source_root, cancelled=lambda: False,
                 # Full source identity, independent of the login used to retrieve it.
                 source = f'{bank} {kind} {number}' + (f'/{sub}' if sub else '')
                 path = str(Path(source_root) / f'{source_prefix}-{kind.lower()}-{number}-{sub or "0"}.bank')
-                batch = ImportBatch(path, '', account_names=[source], source_sheet=source_sheet)
+                identity = OnlineAccountSource('position' if depot else 'cash',
+                    getattr(account, 'iban', None) or details.get('iban') or '', str(number), str(sub),
+                    None if depot else 'EUR')
+                batch = ImportBatch(path, '', account_names=[source], source_sheet=source_sheet,
+                                    source_details={source: identity})
                 progress(f'{kind} …{number[-4:]} wird abgerufen …')
                 try:
                     phase = 'Depotbestand abrufen' if depot else 'Kontosaldo abrufen'
@@ -279,7 +283,7 @@ def fetch_ing(user, pin, product_id, *, source_root, cancelled=lambda: False,
                         check_bank_response(client)
                         batch.snapshots.append(Snapshot(source, today.strftime('%Y-%m'), today.isoformat(),
                             source_sheet, positions, complete=True, date_basis='retrieval'))
-                        batch.warnings.append('Das Datum entspricht dem Abruftag. Einstandswerte werden nicht aus Kursen geschätzt.')
+                        batch.notices.append('Das Datum entspricht dem Abruftag. Einstandswerte werden nicht aus Kursen geschätzt.')
                     elif ops.get(FinTSOperations.GET_BALANCE):
                         balance = checked(client.get_balance(account))
                         check_bank_response(client)
@@ -293,7 +297,7 @@ def fetch_ing(user, pin, product_id, *, source_root, cancelled=lambda: False,
                             raise BankingError('Kein gültiges Saldodatum von der Bank geliefert.')
                         batch.balances.append(Balance(bank_date.strftime('%Y-%m'), 'Liquidität', source,
                             str(amount), f'{source_sheet} · {bank_date.isoformat()}', 0))
-                        batch.warnings.append(f'Saldo vom {bank_date.isoformat()}; Portman führt importierte Salden als Monatswerte.')
+                        batch.notices.append(f'Saldo vom {bank_date.isoformat()}; Portman führt importierte Salden als Monatswerte.')
                     else:
                         batch.errors.append('Kein Saldo-/Depotabruf für dieses Konto freigegeben.')
                 except (Cancelled, FinTSClientPINError, FinTSSCARequiredError, FinTSClientTemporaryAuthError):
@@ -309,9 +313,12 @@ def fetch_ing(user, pin, product_id, *, source_root, cancelled=lambda: False,
                 if history_start is not None or fetch_documents:
                     phase = 'Kontohistorie abrufen'
                     from .online_ing_history import fetch_history
-                    batches.extend(fetch_history(client, account, ops, source, path, checked, progress,
+                    history_batches = fetch_history(client, account, ops, source, path, checked, progress,
                         start=history_start, end=history_end, documents=fetch_documents,
-                        source_sheet=source_sheet, source_prefix=source_prefix))
+                        source_sheet=source_sheet, source_prefix=source_prefix)
+                    for history_batch in history_batches:
+                        history_batch.source_details[source] = identity
+                    batches.extend(history_batches)
         checked(None)
         if not batches:
             raise BankingError(f'{bank} hat keine Konten mit freigegebenem Saldo- oder Depotabruf gemeldet. Bitte die FinTS-Freischaltung prüfen.')

@@ -361,6 +361,19 @@ class ImportWorkflow(OnlineServiceMixin):
             raise ApplicationError(ErrorCode.NOT_FOUND, "Importvorschau nicht gefunden")
         payload, revision, data_revision, stored_decisions = bundle
         preview = decode_preview(payload, revision=revision, data_revision=data_revision)
+        # Ältere Onlinevorschauen können die ING-Platzhalterreferenz 0 noch als sichere Referenz enthalten.
+        from portman_v10.application.online_banking import online_bank_reference
+        normalized_items = []
+        for item in preview.items:
+            references = dict(item.references)
+            reported = references.get("bank_reference")
+            if ((item.plugin_id or "").startswith("online.") and item.kind == "CASH_BOOKING"
+                    and reported and not online_bank_reference(reported)):
+                references.update(bank_reference=None, bank_reference_status="UNKNOWN",
+                                  online_reported_bank_reference=reported)
+                item = replace(item, references=tuple(references.items()))
+            normalized_items.append(item)
+        preview = replace(preview, items=tuple(normalized_items))
         decisions = []
         for candidate_id, candidate_revision, preview_revision, decision_json in stored_decisions:
             raw = json.loads(decision_json)
@@ -947,13 +960,13 @@ class ImportWorkflow(OnlineServiceMixin):
             raise ApplicationError(ErrorCode.STORAGE_ERROR, "Prüfentscheidungen konnten nicht gespeichert werden") from error
         return self.get_import_preview(import_id)
 
-    def commit_import(self, command: CommitImport):
+    def commit_import(self, command: CommitImport, *, automatic_ids=None):
         try:
             preview = self.get_import_preview(command.import_id)
             if preview.revision != command.preview_revision:
                 # Replay wird im Store vor der Revisionsprüfung aufgelöst.
-                return self.store.commit_import(command, preview, ())
-            report = self.store.commit_import(command, preview, preview.decisions)
+                return self.store.commit_import(command, preview, (), automatic_ids=automatic_ids)
+            report = self.store.commit_import(command, preview, preview.decisions, automatic_ids=automatic_ids)
         except ApplicationError:
             raise
         except Exception as error:

@@ -1645,11 +1645,14 @@ class SQLiteStore:
             connection.execute("UPDATE imports SET preview_revision=? WHERE import_id=?", (new_revision, import_id))
             return new_revision
 
-    def commit_import(self, command, preview, decisions):
+    def commit_import(self, command, preview, decisions, *, automatic_ids=None):
         """Revalidiert und übernimmt eine Vorschau atomar; BEGIN IMMEDIATE serialisiert Writer."""
         from portman_v10.application.contracts import ApplicationError, CommitReport, ErrorCode
 
-        command_text = json.dumps({"import_id": command.import_id, "preview_revision": command.preview_revision}, sort_keys=True, separators=(",", ":"))
+        command_payload = {"import_id": command.import_id, "preview_revision": command.preview_revision}
+        if automatic_ids is not None:
+            command_payload["automatic_ids"] = sorted(automatic_ids)
+        command_text = json.dumps(command_payload, sort_keys=True, separators=(",", ":"))
         input_hash = sha256(command_text.encode()).hexdigest()
         with self.transaction() as connection:
             unknown_purchases_before = self._unknown_purchase_keys(connection)
@@ -1681,6 +1684,23 @@ class SQLiteStore:
                 if row["candidate_id"] in latest_decisions:
                     continue
                 latest_decisions[row["candidate_id"]] = (row["candidate_revision"], row["preview_revision"], json.loads(row["decision_json"]))
+            remainder = None
+            if automatic_ids is not None:
+                from portman_v10.infrastructure.preview_codec import encode_preview
+                selected = tuple(item for item in preview.items if item.candidate_id in automatic_ids)
+                if not selected or len(selected) != len(automatic_ids):
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ungültige automatische Kandidatenauswahl")
+                if any(not (item.plugin_id or "").startswith("online.") for item in selected):
+                    raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Automatische Teilübernahme nur für Onlineabrufe")
+                pending = tuple(item for item in preview.items if item.candidate_id not in automatic_ids)
+                selected_documents = tuple(doc for doc in preview.documents if any(item.document_id == doc.document_id for item in selected))
+                pending_documents = tuple(doc for doc in preview.documents if any(item.document_id == doc.document_id for item in pending)
+                                          or doc not in selected_documents)
+                if pending or pending_documents:
+                    remainder = replace(preview, items=pending, documents=pending_documents, decisions=())
+                preview = replace(preview, items=selected, documents=selected_documents, decisions=())
+                connection.execute("UPDATE import_previews SET normalized_preview_json=? WHERE import_id=?",
+                                   (encode_preview(preview), command.import_id))
             preview_items = {item.candidate_id: item for item in preview.items}
             candidates = []
             reversal_cash_targets = {}
@@ -2273,7 +2293,61 @@ class SQLiteStore:
             # Parserauftrag 4.68: Ex-post-Kostenausweis atomar mit der Übernahme speichern (reine Information).
             from portman_v10.infrastructure.cost_reports import record_cost_reports
             record_cost_reports(connection, command.import_id, preview.items)
+            if any(item.report_snapshot is not None or item.kind == "DIVIDEND"
+                   or ((item.plugin_id or "").startswith("online.") and item.kind == "CASH_BOOKING")
+                   or any(movement.direction in {"SECURITY_BUY", "DIVIDEND_CREDIT"} for movement in item.movements)
+                   for item in preview.items):
+                from portman_v10.infrastructure.online_reinvestments import find_reinvestments, book_reinvestments
+                reinvestments = find_reinvestments(self, connection, trigger_import=command.import_id)
+                reinvestment_touched = book_reinvestments(connection, reinvestments, revision, now)
+                if reinvestment_touched:
+                    self._refresh_balance_index_assets(connection, reinvestment_touched, revision)
+            if remainder is not None:
+                self._create_online_review_remainder(connection, command.import_id, remainder, revision, now)
+                # Reine Restbelege gehören ausschließlich zur offenen Vorschau, nicht zur übernommenen Historie.
+                committed_documents = {doc.document_id for doc in preview.documents}
+                for doc in remainder.documents:
+                    if doc.document_id not in committed_documents:
+                        connection.execute("DELETE FROM import_documents WHERE import_id=? AND document_id=?",
+                                           (command.import_id, doc.document_id))
+                        connection.execute("DELETE FROM import_job_documents WHERE job_id=(SELECT job_id FROM import_jobs WHERE import_id=?) AND document_id=?",
+                                           (command.import_id, doc.document_id))
+                connection.execute("UPDATE import_jobs SET document_count=?,completed_documents=? WHERE import_id=?",
+                                   (len(committed_documents), len(committed_documents), command.import_id))
             return report
+
+    def _create_online_review_remainder(self, connection, original_id, remainder, revision, now):
+        """Offene Fälle bleiben atomar als eigene, rückverfolgbare Importvorschau erhalten."""
+        from portman_v10.infrastructure.preview_codec import encode_preview
+        import_id = uuid4().hex
+        job_id = uuid4().hex
+        connection.execute(
+            "INSERT INTO imports(import_id,started_at,status,preview_revision,parser_version,schema_version,parser_api_version) "
+            "SELECT ?,?,'preview',1,parser_version,schema_version,parser_api_version FROM imports WHERE import_id=?",
+            (import_id, now, original_id))
+        documents = tuple(doc.document_id for doc in remainder.documents)
+        connection.execute(
+            "INSERT INTO import_jobs(job_id,import_id,state,progress,revision,document_count,completed_documents,updated_at,read_finished_at) "
+            "VALUES (?,?,'needs_review',100,1,?,?,?,?)", (job_id, import_id, len(documents), len(documents), now, now))
+        for index, document_id in enumerate(documents):
+            connection.execute(
+                "INSERT INTO import_documents(import_id,document_id,source_folder) "
+                "SELECT ?,document_id,source_folder FROM import_documents WHERE import_id=? AND document_id=?",
+                (import_id, original_id, document_id))
+            connection.execute(
+                "INSERT INTO import_job_documents(job_id,document_id,ordinal,status,document_type,plugin_id,plugin_version,"
+                "parser_package_version,parser_api_version,handler_id,parser_schema_version,extraction_preparation_version,"
+                "warning_messages_json,error_code) SELECT ?,document_id,?,status,document_type,plugin_id,plugin_version,"
+                "parser_package_version,parser_api_version,handler_id,parser_schema_version,extraction_preparation_version,"
+                "warning_messages_json,error_code FROM import_job_documents WHERE job_id=(SELECT job_id FROM import_jobs WHERE import_id=?) AND document_id=?",
+                (job_id, index, original_id, document_id))
+        updated = replace(remainder, import_id=import_id, revision=1, data_revision=revision)
+        connection.execute("INSERT INTO import_previews(import_id,revision,data_revision,normalized_preview_json,updated_at) VALUES (?,1,?,?,?)",
+                           (import_id, revision, encode_preview(updated), now))
+        # Ergebnis der gleichen atomaren Übernahme, auch nach Doppelklick oder Neustart abrufbar.
+        connection.execute("UPDATE operations SET result_text=json_set(result_text,'$.review_job_id',?) "
+                           "WHERE command_type='commit_import' AND json_extract(result_text,'$.import_id')=?",
+                           (job_id, original_id))
 
     @staticmethod
     def _record_report_section_balances(connection, import_id, items, documents) -> set:
@@ -3309,6 +3383,16 @@ class SQLiteStore:
                 and bool(movement.currency) and bool(movement.account_id) and movement.date is not None
                 and movement.status == "ACTUAL")
 
+    def online_snapshot_auto_ready(self, item):
+        snapshot = item.report_snapshot
+        if not snapshot or not snapshot.complete:
+            return False
+        with self._review_reader() as connection:
+            return connection.execute(
+                "SELECT 1 FROM depot_report_snapshots WHERE depot_account_id=? AND as_of=? "
+                "AND NOT (document_id=? AND parser_snapshot_id=?) LIMIT 1",
+                (snapshot.depot_account_id, snapshot.as_of.isoformat(), item.document_id, snapshot.snapshot_id)).fetchone() is None
+
     def preview_auto_action(self, item) -> tuple[str | None, str | None]:
         """Gibt dieselbe automatische Aktion zurück, die commit_import ohne Nutzerwahl nutzt."""
         with self._review_reader() as connection:
@@ -4115,7 +4199,8 @@ class SQLiteStore:
         contributions = connection.execute(
             f"SELECT * FROM import_contributions WHERE import_id IN ({marks}) ORDER BY contribution_id", import_ids).fetchall()
         events = tuple(sorted({row["event_id"] for row in contributions if row["event_id"]}))
-        dependencies = []
+        from portman_v10.infrastructure.online_reinvestments import rollback_dependencies
+        dependencies = rollback_dependencies(connection, import_ids)
         removable_events = []
         retained_events = set()
         retained_reasons = []
@@ -5728,7 +5813,8 @@ class SQLiteStore:
                 (*params[:5], *([quantities[0]] * 2 if len(quantities) == 1 else [None, None]), *params[6:]))
             return tuple(row["event_id"] for row in rows
                          if pattern.search(" ".join(f"{row['original_text'] or ''} {row['purpose'] or ''}".split())))
-        statement_purchase = (item.plugin_id, item.handler_id, item.kind) == ("baader.pdf", "wertpapierabrechnung", "BUY")
+        from portman_v10.infrastructure.online_reinvestments import inferred_position
+        statement_purchase = item.kind == "BUY"
         rows = connection.execute(
             "SELECT DISTINCT e.event_id,e.kind FROM events e JOIN positions p ON p.event_id=e.event_id "
             "JOIN event_instrument_attributions a ON a.event_id=e.event_id "
@@ -5738,7 +5824,8 @@ class SQLiteStore:
             "OR (? AND e.kind='BUY'))"
             + restriction + " ORDER BY e.event_id", (*params[:6], statement_purchase, *params[6:])).fetchall()
         return tuple(row["event_id"] for row in rows if row["kind"] == "CASH_BOOKING"
-                     or SQLiteStore._baader_statement_purchase_position(connection, item, row["event_id"]) is not None)
+                     or SQLiteStore._baader_statement_purchase_position(connection, item, row["event_id"]) is not None
+                     or (item.kind == "BUY" and inferred_position(connection, row["event_id"]) is not None))
 
     @staticmethod
     def _baader_statement_purchase_position(connection, item, event_id):
@@ -7844,14 +7931,19 @@ class SQLiteStore:
             by_dimension.setdefault(dimension, []).append(signature)
         seen_incoming = set()
         event_changed = False
+        from portman_v10.infrastructure.online_reinvestments import inferred_position, matching_trade_document
         statement_purchase = self._baader_statement_purchase_position(connection, item, event_id)
+        if item.kind == "BUY" and inferred_position(connection, event_id) is not None:
+            statement_purchase = matching_trade_document(connection, item, event_id)
+            if statement_purchase is None:
+                raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Kaufabrechnung weicht von der vorhandenen Wiederanlage ab")
         if statement_purchase is not None:
             incoming = [movement for movement in item.movements if movement.movement_type == "quantity"]
             if (len(incoming) != 1 or incoming[0].amount is None
                     or incoming[0].account_id != statement_purchase["account_id"]
                     or incoming[0].instrument_id != statement_purchase["instrument_id"]
                     or self._decimal(incoming[0].amount) != statement_purchase["quantity_decimal"]):
-                raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Stückposition der Abrechnung weicht vom Baader-Kontoauszug ab")
+                raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Stückposition der Abrechnung weicht von der bereits gebuchten Stückzahl ab")
         report_transaction_pair = online_pair or statement_purchase is not None or (
             (event["kind"] == "CASH_BOOKING" and (item.plugin_id, item.handler_id, item.kind) in TRANSACTION_DOCUMENT_KINDS)
             or ((item.kind == "CASH_BOOKING" and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS)
@@ -8222,6 +8314,9 @@ class SQLiteStore:
         from .online_precedence import pair as online_pdf_pair
         if online_pdf_pair(connection,item,event_id):
             return True
+        from portman_v10.infrastructure.online_reinvestments import matching_trade_document
+        if stored_kind == "BUY" and matching_trade_document(connection, item, event_id) is not None:
+            return (item.plugin_id, item.handler_id, item.kind) in TRANSACTION_DOCUMENT_KINDS
         report_candidate = (item.kind == "CASH_BOOKING" and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS)
         if report_candidate and stored_kind == "DIVIDEND" and SQLiteStore._income_report_targets(
                 connection, item, event_ids=(event_id,)):
@@ -9451,6 +9546,26 @@ class SQLiteStore:
         negative = value.classification in {"external_outflow", "expense"}
         if (positive and comparison <= 0) or (negative and comparison >= 0):
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Einordnung passt nicht zum Vorzeichen der Geldbewegung")
+
+    def resolve_online_reinvestments(self, event_ids, expected_data_revision):
+        """Aus vorhandenen Quellen eindeutig belegte Wiederanlagen nachträglich zuordnen."""
+        from portman_v10.infrastructure.online_reinvestments import find_reinvestments, book_reinvestments
+        with self.transaction() as connection:
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            if revision != expected_data_revision:
+                raise ApplicationError(ErrorCode.STALE_REVISION, "Datenbestand geändert; Wiederanlage neu prüfen")
+            plans = find_reinvestments(self, connection, event_ids=set(event_ids))
+            if {plan["event_id"] for plan in plans} != set(event_ids):
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Wiederanlage ist nicht mehr eindeutig belegbar")
+            if not plans:
+                return ()
+            before = self._unknown_purchase_keys(connection)
+            revision = self._bump_metadata_revision(connection, refresh_index_revision=False)
+            touched = book_reinvestments(connection, plans, revision, datetime.now().astimezone().isoformat())
+            self._refresh_balance_index_assets(connection, touched, revision)
+            self._refresh_unknown_purchase_series(connection, before, revision)
+            return tuple({"event_id": plan["event_id"], "quantity": plan["quantity"],
+                          "cost": plan["amount_decimal"][1:], "basis": plan["basis"]} for plan in plans)
 
     def list_unknown_quantity_purchases(self, depot_account_id: str | None = None) -> UnknownQuantityPurchases:
         """Käufe laut Kontobuchung ohne belegte Stückzahl, mit Vorschlag aus zwei Reports, falls eindeutig."""

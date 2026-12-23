@@ -81,6 +81,16 @@ class BankDocument:
     media_type: str = "application/pdf"
 
 
+@dataclass(frozen=True)
+class OnlineAccountSource:
+    """Kennungen des eigenen Bankkontos aus der Bankantwort, unabhängig vom Empfänger."""
+    kind: str
+    iban: str = ""
+    number: str = ""
+    subaccount: str = ""
+    currency: str | None = None
+
+
 @dataclass
 class ImportBatch:
     path: str
@@ -94,6 +104,8 @@ class ImportBatch:
     account_names: list[str] = field(default_factory=list)
     documents: list[BankDocument] = field(default_factory=list)
     history_end: str = ""
+    source_details: dict[str, OnlineAccountSource] = field(default_factory=dict)
+    notices: list[str] = field(default_factory=list)
 
 
 ALL_HISTORY_START = date(1900, 1, 1)

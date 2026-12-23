@@ -1943,6 +1943,19 @@ def create_app(
     def job_page(job_id: str):
         return render_job(job_id)
 
+    @app.post("/jobs/<job_id>/auto-online")
+    def auto_online_job(job_id: str):
+        try:
+            job = workflow.get_job(job_id)
+            documents = workflow.get_import_document_results(job_id)
+            if job.state != "needs_review" or not any((doc.plugin_id or "").startswith("online.") for doc in documents):
+                return render_job(job_id, action_error="Keine offene Onlinevorschau vorhanden.", status=409)
+            result, message = workflow.automatically_commit_online_import(job)
+            flash(message)
+            return redirect(url_for("job_page", job_id=result.job_id), code=303)
+        except (ApplicationError, OnlineBankingError) as error:
+            return render_job(job_id, action_error=str(error), status=409)
+
     @app.get("/imports/<import_id>/compare")
     def compare_candidates(import_id: str):
         """Zwei Kandidaten derselben Vorschau nebeneinander; nur lesend, eigene Fensterseite."""
@@ -4598,7 +4611,8 @@ def create_app(
             credential_status=credentials["providers"], credential_store_available=credentials["available"],
             credential_error=credential_error, credentials_deleted=request.args.get("credentials_deleted") == "1",
             today=date.today().isoformat(), month_start=date.today().replace(day=1).isoformat(),job_id=job_id,
-            target_accounts=accounts,initial_status=status,branch=branch,commit=commit,profile=profile)
+            target_accounts=accounts,initial_status=status,selected_provider=session.get("v10_online_provider", "ing"),
+            branch=branch,commit=commit,profile=profile)
 
     @app.get("/neu/imports")
     def neu_imports_page():
@@ -4626,18 +4640,47 @@ def create_app(
         try:
             values = {key:request.form.get(key,"") for key in ("provider","fints_username","fints_pin","product_id",
                 "comdirect_username","comdirect_pin","client_id","client_secret","history_start","history_end","remember_credentials","fetch_documents")}
+            if values["provider"] in (*PROVIDERS, "all"):
+                session["v10_online_provider"] = values["provider"]
             job_id = workflow.start_online_fetch(owner,values)
         except OnlineBankingError as error:
             return redirect(url_for("neu_onlineabruf_page",error=str(error)),code=303)
         session["v10_online_job"] = job_id
         return redirect(url_for("neu_onlineabruf_page"),code=303)
 
+    @app.post("/neu/onlineabruf/credentials/metadata")
+    def neu_onlineabruf_credential_metadata():
+        try:
+            provider = request.form.get("provider", "")
+            if provider not in PROVIDERS:
+                raise OnlineBankingError("Bitte eine einzelne Bank auswählen.")
+            return jsonify(workflow.online_credential_metadata(provider))
+        except OnlineBankingError as error:
+            return jsonify(error=str(error)), 400
+
+    @app.post("/neu/onlineabruf/credentials/save")
+    def neu_onlineabruf_save_credentials():
+        try:
+            provider = request.form.get("provider", "")
+            if provider not in PROVIDERS:
+                raise OnlineBankingError("Bitte eine einzelne Bank auswählen.")
+            session["v10_online_provider"] = provider
+            return jsonify(workflow.save_online_credentials(provider, request.form.to_dict()))
+        except OnlineBankingError as error:
+            return jsonify(error=str(error)), 400
+
     @app.post("/neu/onlineabruf/credentials/delete")
     def neu_onlineabruf_delete_credentials():
         try:
-            workflow.delete_online_credentials(request.form.get("credential_provider",""))
+            provider = request.form.get("credential_provider", "")
+            workflow.delete_online_credentials(provider)
+            session["v10_online_provider"] = provider
         except OnlineBankingError as error:
+            if request.form.get("json") == "1":
+                return jsonify(error=str(error)), 400
             return redirect(url_for("neu_onlineabruf_page",error=str(error)),code=303)
+        if request.form.get("json") == "1":
+            return jsonify(stored=False)
         return redirect(url_for("neu_onlineabruf_page",credentials_deleted="1"),code=303)
 
     @app.post("/neu/onlineabruf/credentials/migrate")
@@ -4696,12 +4739,26 @@ def create_app(
         except OnlineBankingError:
             abort(404)
 
+    @app.post("/neu/onlineabruf/assignments/save")
+    def neu_onlineabruf_save_assignments():
+        try:
+            assignments = {key.removeprefix("account_"): value for key, value in request.form.items()
+                           if key.startswith("account_")}
+            workflow.save_online_assignments(session.get("v10_online_owner", ""), session.get("v10_online_job", ""), assignments)
+            return jsonify(saved=True)
+        except (OnlineBankingError, ApplicationError, ValueError) as error:
+            return jsonify(error=str(error)), 400
+
     @app.post("/neu/onlineabruf/import")
     def neu_onlineabruf_import():
         try:
             assignments = {key.removeprefix("account_"):value for key,value in request.form.items() if key.startswith("account_")}
             job = workflow.start_online_import(session.get("v10_online_owner",""),session.get("v10_online_job",""),assignments,
                 include_documents=request.form.get("include_documents")=="1")
+            job, message = workflow.automatically_commit_online_import(job)
+            flash(message)
+            if any(not target for target in assignments.values()):
+                flash("Bankquellen ohne Zuordnung wurden übersprungen. Für ihre Übernahme bitte beim nächsten Abruf ein Zielkonto auswählen.")
         except (OnlineBankingError,ApplicationError,ValueError) as error:
             return redirect(url_for("neu_onlineabruf_page",error=str(error)),code=303)
         return redirect(url_for("job_page",job_id=job.job_id),code=303)

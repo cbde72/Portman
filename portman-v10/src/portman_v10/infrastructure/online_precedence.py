@@ -4,6 +4,7 @@ import json
 from uuid import uuid4
 
 from portman_v10.application.contracts import ApplicationError, Conflict, ErrorCode, STATEMENT_CASH_HANDLERS
+from portman_v10.application.online_banking import online_bank_reference
 
 MEDIA = 'application/vnd.portman.online+json'
 FIELDS = ('counterparty','purpose','original_text','counterparty_evidence_ids_json','purpose_evidence_ids_json','value_date')
@@ -46,9 +47,10 @@ def matches(connection,item):
 
 
 def strong_match(item,row):
-    ref=dict(item.references).get('bank_reference')
-    if ref and row['bank_reference'] and ref==row['bank_reference']:
-        return True
+    ref=online_bank_reference(dict(item.references).get('bank_reference'))
+    other_ref=online_bank_reference(row['bank_reference'])
+    if ref and other_ref:
+        return ref == other_ref
     normalize=lambda value:' '.join((value or '').split()).casefold()
     return bool(normalize(item.purpose) and normalize(item.purpose)==normalize(row['purpose'])
                 and (not item.counterparty or not row['counterparty'] or normalize(item.counterparty)==normalize(row['counterparty'])))
@@ -58,12 +60,40 @@ def classify(connection,item,items=()):
     if online(item):
         targets=[row for row in matches(connection,item) if has_pdf(connection,row['event_id'])]
         if targets:
-            if len(targets)==1 and strong_match(item,targets[0]):
-                return replace(item,review_status='information',disposition='existing',conflicts=(),
-                    description='Online-Umsatz übersprungen: PDF-Buchung ist bereits vorhanden und bleibt unverändert.')
+            if len(targets) == 1 and strong_match(item, targets[0]):
+                movement = cash(item)
+                same_pdf_candidates = [other for other in items if online(other) and cash(other)
+                    and (cash(other).account_id, cash(other).currency, cash(other).amount.text, cash(other).date)
+                        == (movement.account_id, movement.currency, movement.amount.text, movement.date)
+                    and strong_match(other, targets[0])]
+                if len(same_pdf_candidates) <= 1:
+                    return replace(item, review_status='information', disposition='existing', conflicts=(),
+                        description='Online-Umsatz übersprungen: PDF-Buchung ist bereits vorhanden und bleibt unverändert.')
             return replace(item,disposition='conflict',conflicts=(Conflict(ErrorCode.SOURCE_CONFLICT,
                 'Mögliche PDF-Buchung vorhanden. PDF ist führend; Online-Umsatz prüfen und ignorieren.',item.candidate_id),),
                 missing_fields=('PDF-/Online-Zuordnung ist nicht eindeutig',),missing_codes=('SOURCE_CONFLICT',),review_status='needs_review')
+        online_targets = [row for row in matches(connection, item) if has_online(connection, row["event_id"])]
+        if online_targets:
+            reference = online_bank_reference(dict(item.references).get("bank_reference"))
+            external_id = dict(item.references).get("online_external_id")
+            exact_targets = []
+            for row in online_targets:
+                same_external_id = external_id and connection.execute(
+                    "SELECT 1 FROM event_documents ed JOIN documents d ON d.document_id=ed.document_id "
+                    "WHERE ed.event_id=? AND d.media_type=? AND d.original_name=? "
+                    "AND substr(ed.page_or_entry,instr(ed.page_or_entry,':')+1)=? LIMIT 1",
+                    (row["event_id"], MEDIA, item.document_name, external_id)).fetchone()
+                stored_reference = online_bank_reference(row["bank_reference"])
+                if (same_external_id and not (reference and stored_reference and reference != stored_reference)) or (reference and reference == stored_reference):
+                    exact_targets.append(row)
+            if len(exact_targets) == 1:
+                return replace(item, review_status="information", disposition="existing", conflicts=(),
+                               description="Online-Umsatz übersprungen: identische Bankbuchung bereits vorhanden.")
+            # Derselbe Betrag am selben Tag kann bei zwei tatsächlichen Zahlungen vorkommen.
+            return replace(item, disposition="conflict", review_status="needs_review",
+                           conflicts=tuple(Conflict(ErrorCode.POSSIBLE_DUPLICATE,
+                               "Ähnliche Online-Buchung vorhanden; Bankreferenz oder Buchungsidentität unklar.",
+                               item.candidate_id, row["event_id"]) for row in online_targets))
         # PDF und Onlineabruf können gemeinsam in derselben Vorschau liegen.
         movement=cash(item)
         for other in items:
@@ -94,8 +124,9 @@ def pair(connection,item,event_id):
     target=next((row for row in matches(connection,item) if row['event_id']==event_id and row['kind']=='CASH_BOOKING'),None)
     if target is None:
         return False
-    ref=dict(item.references).get('bank_reference')
-    return not (ref and target['bank_reference'] and ref!=target['bank_reference'])
+    ref=online_bank_reference(dict(item.references).get('bank_reference'))
+    online_ref=online_bank_reference(target['bank_reference'])
+    return not (ref and online_ref and ref!=online_ref)
 
 
 def guard_online_link(connection,item,event_id):

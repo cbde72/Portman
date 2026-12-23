@@ -10,7 +10,7 @@ from urllib.parse import quote, urlsplit
 
 import requests
 
-from .online_banking_models import Balance, BankTransaction, ImportBatch, Position, Snapshot, digest, asset_type
+from .online_banking_models import Balance, BankTransaction, ImportBatch, OnlineAccountSource, Position, Snapshot, digest, asset_type
 from .online_ing_banking import BankingError, Cancelled, decimal_value
 from .online_comdirect_requests import REQUEST_QUEUE, retry_delay
 from .online_comdirect_cache import FETCH_CACHE
@@ -268,7 +268,7 @@ def fetch_comdirect(user, pin, client_id, client_secret, *, source_root,
     if cached is not None:
         progress('comdirect: Erfolgreichen Abruf aus dem Arbeitsspeicher übernommen (höchstens 5 Minuten alt).')
         for batch in cached:
-            batch.warnings.append('Aus dem comdirect-Zwischenspeicher: Abruf höchstens 5 Minuten alt.')
+            batch.notices.append('Aus dem comdirect-Zwischenspeicher: Abruf höchstens 5 Minuten alt.')
         return cached
     client = client_factory(cancelled, progress)
     batches = []
@@ -306,16 +306,20 @@ def fetch_comdirect(user, pin, client_id, client_secret, *, source_root,
                 raise BankingError('Doppelte Konten in der Bankantwort.')
             identities.add(identity)
             source = 'comdirect Konto ' + identity
+            source_info = OnlineAccountSource('cash', account.get('iban') or '',
+                                              account.get('accountDisplayId') or '', currency='EUR')
             batch = batch_for('konto', identity, source)
+            batch.source_details[source] = source_info
 
             def balance():
                 value = amount(row.get('balance'))
                 batch.balances.append(Balance(today.strftime('%Y-%m'), 'Liquidität', source, str(value),
                     f'{SOURCE} · Abruf {today.isoformat()}', 0))
-                batch.warnings.append('Aktueller Saldo zum Abrufzeitpunkt; kein Saldodatum geliefert. Portman führt Salden als Monatswerte.')
+                batch.notices.append('Aktueller Saldo zum Abrufzeitpunkt; kein Saldodatum geliefert. Portman führt Salden als Monatswerte.')
             fill(batch, balance)
             if history_start is not None:
                 history = batch_for('umsaetze', identity, source)
+                history.source_details[source] = source_info
 
                 def transactions():
                     progress('Gebuchte comdirect-Kontoumsätze werden abgerufen …')
@@ -326,12 +330,12 @@ def fetch_comdirect(user, pin, client_id, client_secret, *, source_root,
                     history.history_end = history_end.isoformat()
                     from .online_banking_models import ALL_HISTORY_START
                     requested_start = 'gesamte verfügbare Historie' if history_start == ALL_HISTORY_START else str(history_start)
-                    history.warnings.append(f'Zeitraum: {requested_start} bis {history_end}. Nur von der Bank verfügbare Buchungen; keine Zusicherung einer lückenlosen Historie. Keine automatische Einstufung als Wertpapiergeschäft.')
+                    history.notices.append(f'Zeitraum: {requested_start} bis {history_end}. Nur von der Bank verfügbare Buchungen; keine Zusicherung einer lückenlosen Historie. Keine automatische Einstufung als Wertpapiergeschäft.')
                     if history.transactions:
                         dates = [tx.date for tx in history.transactions]
-                        history.warnings.append(f'Geliefert: {len(dates)} Buchungen, {min(dates)} bis {max(dates)}.')
+                        history.notices.append(f'Geliefert: {len(dates)} Buchungen, {min(dates)} bis {max(dates)}.')
                     if not history.transactions:
-                        history.warnings.append('Keine neuen gebuchten Umsätze im gewählten Zeitraum geliefert.')
+                        history.notices.append('Keine neuen gebuchten Umsätze im gewählten Zeitraum geliefert.')
                 fill(history, transactions)
         progress('comdirect-Depots werden abgerufen …')
         depots = client.collection('/api/brokerage/clients/user/v3/depots')
@@ -351,6 +355,7 @@ def fetch_comdirect(user, pin, client_id, client_secret, *, source_root,
             identities.add(identity)
             source = 'comdirect Depot ' + identity
             batch = batch_for('depot', identity, source)
+            batch.source_details[source] = OnlineAccountSource('position', number=identity)
 
             def holdings():
                 rows = client.collection('/api/brokerage/v3/depots/' + quote(depot_id, safe='') + '/positions',
@@ -358,7 +363,7 @@ def fetch_comdirect(user, pin, client_id, client_secret, *, source_root,
                 positions = parse_positions(rows, depot_id)
                 batch.snapshots.append(Snapshot(source, today.strftime('%Y-%m'), today.isoformat(), SOURCE,
                     positions, complete=True, date_basis='retrieval'))
-                batch.warnings.append('Bestand zum Abrufdatum; Einstandswerte werden nur übernommen, wenn comdirect sie in EUR liefert.')
+                batch.notices.append('Bestand zum Abrufdatum; Einstandswerte werden nur übernommen, wenn comdirect sie in EUR liefert.')
             fill(batch, holdings)
         client.check()
         if not batches:

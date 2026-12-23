@@ -8,7 +8,7 @@ from .online_jobs import OnlineBankingJobs, OnlineBankingError  # noqa: F401
 def _display_batches(batches: list[ImportBatch]) -> dict:
     result = {"accounts": [], "transactions": [], "warnings": [], "errors": [], "as_of": date.today().isoformat()}
     for batch in batches:
-        result["warnings"].extend(_mask_account(value) for value in batch.warnings)
+        result["warnings"].extend(_mask_account(value) for value in (*batch.notices, *batch.warnings))
         result["errors"].extend(_mask_account(value) for value in batch.errors)
         for balance in batch.balances:
             result["accounts"].append({"name": _mask_account(balance.account), "type": "Geldkonto", "date": balance.sheet.rsplit("·", 1)[-1].strip(),

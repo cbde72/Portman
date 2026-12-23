@@ -23,11 +23,14 @@ Die neue Oberfläche liegt unter `/neu/onlineabruf`.
    auswählen. Neue Konten zuerst in der Kontenpflege anlegen. Nicht ausgewählte
    Quellen bleiben außerhalb des Imports. Die bestätigte Zielauswahl wird im
    Profil gespeichert und beim nächsten Abruf vorgeschlagen.
-6. „Importvorschau erstellen“ legt normalisierte Abrufbelege ab und öffnet die
-   bestehende V10-Importkontrolle. Erst deren bestätigte Übernahme bucht Daten.
-   Dublettenprüfung, Revisionskontrolle und Rücknahme einzelner/mehrerer Importe
-   verwenden denselben Kern wie Dateiimporte. Wiederholtes Absenden desselben
-   Abrufs öffnet dieselbe Vorschau.
+6. Eindeutige gespeicherte Zuordnungen werden nach dem Abruf automatisch verwendet.
+   Bei neuen Zuordnungen löst „Eindeutige Buchungen übernehmen“ die Übernahme aus.
+   Der vorhandene Importkern übernimmt vollständige, eindeutige Online-Kandidaten,
+   überspringt sichere Dubletten und legt die verbleibenden Prüffälle atomar in
+   einer separaten Importvorschau ab. Die Zusammenfassung nennt Buchungen,
+   Dubletten, Depotbestände und offene Vorgänge. Rücknahme, Revisionsprüfung und
+   Originalbelege bleiben erhalten. Wiederholtes Absenden desselben Abrufs öffnet
+   das vorhandene Ergebnis.
 
 ## Vorrang der PDF-Quelle
 
@@ -51,9 +54,28 @@ Die neue Oberfläche liegt unter `/neu/onlineabruf`.
   die normale Import-Rücknahme behandeln.
 
 Salden sind Vergleichsinformationen und erzeugen keine künstlichen
-Korrekturbuchungen. Depotbestände sind gesonderte Stichtagsberichte mit
-ausdrücklicher Bestätigung. Sie erzeugen keine geschätzten Käufe. Ein von der
+Korrekturbuchungen. Depotbestände sind gesonderte Stichtagsberichte. Vollständige, eindeutig zugeordnete Berichte ohne Konflikt am selben Stichtag werden automatisch übernommen; sonst ist eine ausdrückliche Prüfung erforderlich. Sie erzeugen keine geschätzten Käufe. Ein von der
 Bank ausdrücklich vollständig bestätigtes leeres Depot ist ein gültiger Bericht.
+
+## Bankabhängige Zugangsdaten und Kontozuordnungen (23.12.2026)
+
+Die Auswahl einer Bank lädt ausschließlich die Metadaten ihres profilspezifischen Windows-Zugangs.
+PIN und Client-Secret bleiben verdeckt und werden nur bei ausdrücklich gewähltem Laden
+oder beim Bankabruf verwendet. Ein Bankwechsel leert alle Eingabefelder und verwirft
+verspätete Antworten der vorherigen Auswahl. Explizites Speichern und Löschen stehen ohne
+Banklogin zur Verfügung; die optionale Speicherung beim Abruf erfolgt erst nach einem erfolgreichen
+Abruf. Eine abgelehnte Anmeldung überschreibt keinen vorhandenen Zugang.
+
+Eigene IBAN, Konto- und Depotnummer werden aus den Bankantworten übernommen. Nur ein eindeutiger
+Treffer in aktiven, kompatiblen Portman-Konten wird vorausgewählt. Widersprüche oder mehrere
+mögliche Treffer bleiben offen. Bestätigte Zuordnungen und ausdrückliche Abwahlen werden atomar
+in der Profildatei als Bankquellen-Hash und Konto-ID gespeichert; beim nächsten Abruf werden sie
+erneut geprüft. Neu automatisch erkannte Zuordnungen müssen beim ersten Mal bestätigt werden.
+
+Profilkopie geprüft: 18 von 18 vorhandenen relevanten Konto-/Depotkennungen eindeutig erkannt;
+Kontozuordnungen nach Workflow-Neustart wieder geladen. Nativer Windows-Anmeldedatenspeicher mit
+vier synthetischen, isolierten Testzugängen erfolgreich gespeichert und geladen; Testzugänge entfernt.
+Keine echten Zugangsdaten geändert.
 
 ## Dokumente und gespeicherte Zugänge
 
@@ -86,6 +108,30 @@ Auch der comdirect-RAM-Cache entfernt abgelaufene Einträge ohne weiteren Zugrif
 Zugangsdaten sind pro Datenprofil getrennt. Ergebniszugriff, TAN, Dokumente und
 Vorschauerstellung sind an den Besitzer des Abrufs gebunden. Web-POSTs benötigen
 weiterhin lokale Herkunft und einen CSRF-Token; Online-Antworten sind `no-store`.
+
+## Eindeutige Wiederanlagen
+
+Eine belegte Kaufbelastung mit eindeutiger Wertpapier- und Depotzuordnung kann automatisch um ihre Stückzahl ergänzt werden,
+wenn eine passende Ausschüttung derselben Anlage und zwei vollständige Depotberichte die einzige offene Stückbewegung
+belegen. Bekannte zwischenzeitliche Bewegungen werden abgezogen. Bei mehreren möglichen Käufen, Verkäufen,
+widersprüchlichen Reports oder mehreren passenden Ausschüttungen bleibt die Zuordnung offen. Die tatsächliche
+Kaufbelastung ist der Gesamtanschaffungswert; nicht ausgewiesene Gebühren bleiben unbekannt.
+Die ursprüngliche Geldbuchung bleibt erhalten und wird um die Stückposition und deren Anschaffungstranche ergänzt.
+Der Nachweis enthält beide Report-IDs und die Ausschüttungsbuchung. Eine spätere passende Kaufabrechnung kann als
+Zweitbeleg zugeordnet werden. Die Rücknahme belegender Quellen wird geprüft, solange die abgeleitete Stückposition
+keine unabhängige Quelle hat.
+
+Mit Profilkopie und gezieltem regulären Import im Nutzerprofil geprüft: FIFO-Kaufwert wieder bekannt, keine zusätzliche
+Geldbuchung. Automatische Ergänzung bei späterem Depotbericht, Wiederholungsabruf und Rücknahme getestet.
+48 Tests und 13 Subtests bestanden.
+
+## Automatische Übernahme (23.12.2026)
+
+ING kann den Platzhalter 0 als Referenz für viele verschiedene Umsätze liefern. Der Platzhalter wird als Quelleninformation erhalten, aber nicht als eindeutige Bankreferenz verwendet. Auch ältere offene Vorschauen werden entsprechend normalisiert. Eindeutige, vom Kern zur Annahme freigegebene Online-Geldbewegungen werden automatisch gebucht; erkannte vorhandene Buchungen werden übersprungen. Eine offene Onlinevorschau lässt sich erneut automatisch übernehmen.
+
+Profilkopie mit simulierten Bankantworten geprüft: eine neue Buchung automatisch übernommen, eine bestehende PDF-Buchung übersprungen, einen widersprüchlichen Umsatz in der Restvorschau belassen. Wiederholungsabruf ohne zusätzliche Buchung.
+
+Automatische Onlineübernahme, allgemeiner Importkern und gezielte Webabläufe: 265 Tests und 45 Subtests bestanden. Die Rücknahme der Teilübernahme lässt die offene Vorschau bestehen. Gerendertes JavaScript auf Syntax geprüft.
 
 ## Prüfstand
 

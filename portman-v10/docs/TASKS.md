@@ -1,5 +1,21 @@
 # Portman V10 – Aufgabenliste
 
+## Automatische Wiederanlagen (23.12.2026)
+
+- Eine eindeutig belegte Ausschüttung und Kaufbelastung derselben Anlage werden bei zwei vollständigen Reportständen und genau einer offenen Stückbewegung als Wiederanlage zusammengeführt. Anschaffungswert aus der bestehenden Belastung; unbekannte Gebühren bleiben offen. Nachweis der Reportdifferenz, Dubletten- und Rücknahmeprüfung. Geprüft: 48 Tests und 13 Subtests; Profilkorrektur mit vollständiger FIFO-Kostenbasis und unveränderter Geldbuchung.
+
+## ING-Nullreferenz und automatische Übernahme (23.12.2026)
+
+- Referenz 0 als Platzhalter erkannt und in neuen sowie bestehenden Onlinevorschauen aus der Eindeutigkeitsprüfung entfernt. Freigegebene neue Umsätze automatisch annehmen, vorhandene Buchungen überspringen, Konflikte offen lassen. Mit Profilkopie und regulärer Importübernahme geprüft.
+
+## Onlineabruf – Zugangsdaten und Kontozuordnungen (23.12.2026)
+
+- Bankabhängige Eingabefelder, sichere Lade- und Speicherfunktionen, automatische IBAN-/Depotnummer-Vorauswahl und profilbezogene Wiederherstellung bestätigter Zuordnungen. Fehlgeschlagene Anmeldungen überschreiben beim Abruf keine gespeicherten Zugangsdaten. Profilkopie und nativen Windows-Anmeldeinformationsspeicher erfolgreich geprüft.
+
+## Automatische Online-Bankübernahme (23.12.2026)
+
+- Eindeutige Online-Umsätze und vollständige Depotberichte automatisch übernehmen. Sichere Dubletten überspringen, unklare Kandidaten atomar in separater Vorschau behalten. Profilkopie mit simulierten neuen, vorhandenen und widersprüchlichen Umsätzen geprüft; Wiederholungsabruf erzeugt keine zusätzliche Buchung. Details in ONLINE_KONTOANBINDUNG.md.
+
 ## Dashboard und Jahresvorschau
 
 - Cash- und Wertpapier-Anteil am bekannten EUR-Gesamtvermögen oben rechts in der Kachel „Alle Depots“.

@@ -1,5 +1,6 @@
 """Online-Anbindung ausschließlich mit synthetischen Antworten und ohne Banknetzwerk."""
 from datetime import date
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -266,6 +267,82 @@ class ImportTests(unittest.TestCase):
         self.workflow.execute_rollback(ExecuteRollback(plan.plan_id,plan.revision,'synthetic-undo'))
         self.assertEqual(len(self.workflow.search_transactions(Search()).items),0)
 
+    def test_automatic_online_import_mixed_and_repeat(self):
+        first, _ = self.preview(batch())
+        committed, message = self.workflow.automatically_commit_online_import(first)
+        self.assertEqual(committed.state, "completed")
+        self.assertIn("1 Buchungen automatisch übernommen", message)
+        value = batch(3)
+        value.transactions[1].amount = "1"
+        value.transactions[1].bank_reference = ""
+        job, _ = self.preview(value)
+        pending, message = self.workflow.automatically_commit_online_import(job)
+        self.assertEqual(pending.state, "needs_review")
+        self.assertIn("1 Buchungen automatisch übernommen", message)
+        self.assertIn("1 Dubletten übersprungen", message)
+        remaining = self.workflow.get_import_preview(pending.import_id)
+        self.assertEqual(len(remaining.items), 1)
+        self.assertEqual(len(self.workflow.search_transactions(Search()).items), 2)
+        again, _ = self.workflow.automatically_commit_online_import(job)
+        self.assertEqual(again.job_id, pending.job_id)
+        self.assertEqual(len(self.workflow.search_transactions(Search()).items), 2)
+        plan = self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "automatic-partial-undo"))
+        self.assertEqual(len(self.workflow.search_transactions(Search()).items), 1)
+        self.assertEqual(len(self.workflow.get_import_preview(pending.import_id).items), 1)
+
+    def test_ing_zero_reference_all_new_bookings_then_repeat(self):
+        value = batch(3)
+        for transaction in value.transactions:
+            transaction.bank_reference = "0"
+        job, preview = self.preview(value)
+        self.assertTrue(all(dict(item.references)["bank_reference_status"] == "UNKNOWN" for item in preview.items))
+        self.assertTrue(all(dict(item.references)["online_reported_bank_reference"] == "0" for item in preview.items))
+        result, message = self.workflow.automatically_commit_online_import(job)
+        self.assertEqual(result.state, "completed")
+        self.assertIn("3 Buchungen automatisch übernommen", message)
+        repeated, _ = self.preview(value)
+        result, message = self.workflow.automatically_commit_online_import(repeated)
+        self.assertEqual(result.state, "completed")
+        self.assertIn("3 Dubletten übersprungen", message)
+        self.assertEqual(len(self.workflow.search_transactions(Search()).items), 3)
+
+    def test_old_zero_reference_preview_can_be_automatically_recovered(self):
+        from portman_v10.infrastructure.preview_codec import encode_preview
+        value = batch(2)
+        job, preview = self.preview(value)
+        items = []
+        for item in preview.items:
+            references = dict(item.references)
+            references.update(bank_reference="0", bank_reference_status="RECOGNIZED")
+            items.append(replace(item, references=tuple(references.items())))
+        self.store.replace_import_preview_items(job.import_id, preview.revision,
+                                                encode_preview(replace(preview, items=tuple(items))))
+        result, message = self.workflow.automatically_commit_online_import(job)
+        self.assertEqual(result.state, "completed")
+        self.assertIn("2 Buchungen automatisch übernommen", message)
+
+    def test_automatic_repeat_without_bank_reference_uses_native_identity(self):
+        value = batch()
+        value.transactions[0].bank_reference = ""
+        job, _ = self.preview(value)
+        committed, _ = self.workflow.automatically_commit_online_import(job)
+        self.assertEqual(committed.state, "completed")
+        second, _ = self.preview(value)
+        completed, message = self.workflow.automatically_commit_online_import(second)
+        self.assertEqual(completed.state, "completed")
+        self.assertIn("1 Dubletten übersprungen", message)
+        self.assertEqual(len(self.workflow.search_transactions(Search()).items), 1)
+
+    def test_automatic_online_empty_snapshot(self):
+        self.account = self.workflow.save_account(AccountInput("Testdepot", "position", "depot", "ING", None))
+        value = ImportBatch("test.bank", "empty", account_names=["ING Depot Test"],
+                            snapshots=[Snapshot("ING Depot Test", "2026-01", "2026-01-02", "Online ING", [])])
+        job, _ = self.preview(value)
+        result, message = self.workflow.automatically_commit_online_import(job)
+        self.assertEqual(result.state, "completed")
+        self.assertIn("1 Depotbestände übernommen", message)
+
     def test_native_snapshot_requires_explicit_confirmation_and_accepts_explicit_empty(self):
         from portman_v10.application.contracts import ConflictDecision
         depot=self.workflow.save_account(AccountInput('Testdepot','position','depot','ING',None))
@@ -343,6 +420,73 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(self.event_row(event_id)['purpose'],old['purpose'])
         self.assertEqual(self.event_row(event_id)['original_text'],old['original_text'])
         self.assertEqual(self.event_row(event_id)['value_date'],old['value_date'])
+
+    def test_online_reinvestment_uses_report_difference_and_existing_debit(self):
+        from portman_v10.application.contracts import InstrumentInput
+        cash = self.account
+        depot = self.workflow.save_account(AccountInput("Testdepot", "position", "depot", "ING", None,
+                                                        reference_account_id=cash.account_id))
+        instrument = self.workflow.save_instrument(InstrumentInput("Testpapier", "stock", isin="DE000BASF111"))
+        self.account = depot
+        report = ImportBatch("test.bank", "before", account_names=["ING Depot Test"],
+            snapshots=[Snapshot("ING Depot Test", "2026-01", "2026-01-02", "Online ING",
+                [Position("security", "Testpapier", isin="DE000BASF111", quantity="2", value="100")])])
+        first, _ = self.preview(report)
+        self.workflow.automatically_commit_online_import(first)
+
+        self.account = cash
+        purpose = "WP.ABRECHNUNG 12345Kauf ISINDE000BASF111TESTPAPIER"
+        value = ImportBatch("test.bank", "reinvestment", account_names=["ING Konto Test"], transactions=[
+            BankTransaction("ING Konto Test", "dividend", "2026-01-03", "BANK_BOOKING", "5",
+                            purpose="Zins/DividendeISIN DE000BASF111 TESTPAPIER"),
+            BankTransaction("ING Konto Test", "purchase", "2026-01-04", "BANK_BOOKING", "-5", purpose=purpose)])
+        cash_job, cash_preview = self.preview(value)
+        purchase = next(item for item in cash_preview.items if item.description == purpose)
+        self.workflow.automatically_commit_online_import(cash_job)
+        with closing(self.store.connect()) as connection:
+            event = connection.execute("SELECT event_id,kind FROM events WHERE purpose=?", (purpose,)).fetchone()
+            self.assertEqual(event["kind"], "CASH_BOOKING")
+            event_id = event["event_id"]
+
+        self.account = depot
+        report.snapshots[0].as_of = "2026-01-04"
+        report.snapshots[0].positions[0].quantity = "2.05"
+        following, _ = self.preview(report)
+        self.workflow.automatically_commit_online_import(following)
+        with closing(self.store.connect()) as connection:
+            self.assertEqual(connection.execute("SELECT kind FROM events WHERE event_id=?", (event_id,)).fetchone()[0], "BUY")
+            quantity = connection.execute("SELECT quantity_decimal FROM positions WHERE event_id=? AND instrument_id=?",
+                                          (event_id, instrument.instrument_id)).fetchone()[0]
+            lot = connection.execute("SELECT original_cost_decimal,cost_currency,fee_decimal FROM acquisition_lots WHERE instrument_id=?",
+                                     (instrument.instrument_id,)).fetchone()
+            self.assertEqual(quantity, "0.05")
+            self.assertEqual(tuple(lot), ("5", "EUR", None))
+            self.assertEqual(connection.execute("SELECT count(*) FROM positions WHERE event_id=? AND currency IS NOT NULL", (event_id,)).fetchone()[0], 1)
+        self.account = cash
+        repeated, _ = self.preview(value)
+        _, message = self.workflow.automatically_commit_online_import(repeated)
+        self.assertIn("2 Dubletten übersprungen", message)
+        with closing(self.store.connect()) as connection:
+            self.assertEqual(connection.execute("SELECT count(*) FROM acquisition_lots WHERE instrument_id=?",
+                                                (instrument.instrument_id,)).fetchone()[0], 1)
+        from portman_v10.application.contracts import PreviewMovement
+        from portman_v10.domain.values import ExactValue
+        purchase_receipt = replace(purchase, plugin_id="user.ing-wertpapiere", handler_id="kauf", kind="BUY",
+            movements=(replace(purchase.movements[0], status="EXPECTED"),
+                       PreviewMovement("quantity", ExactValue("0.05"), None, account_id=depot.account_id,
+                                       instrument_id=instrument.instrument_id, date=date(2026,1,4))),
+            instrument_ids=(instrument.instrument_id,))
+        self.assertIn(event_id, self.store.purchase_instrument_targets(purchase_receipt))
+        with closing(self.store.connect()) as connection:
+            self.assertTrue(self.store._can_link_finanzreport_evidence(connection, purchase_receipt, event_id, "BUY"))
+        dependent = self.workflow.preview_rollback(RollbackSelection((following.import_id,)))
+        self.assertTrue(any("Wiederanlage" in reason for reason in dependent.unresolved_dependencies))
+        plan = self.workflow.preview_rollback(RollbackSelection((cash_job.import_id, following.import_id)))
+        self.assertFalse(plan.unresolved_dependencies)
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "reinvestment-rollback"))
+        with closing(self.store.connect()) as connection:
+            self.assertEqual(connection.execute("SELECT count(*) FROM acquisition_lots WHERE instrument_id=?",
+                                                (instrument.instrument_id,)).fetchone()[0], 0)
 
     def test_existing_pdf_is_never_changed_by_later_online(self):
         _job,preview=self.preview(batch())

@@ -86,7 +86,7 @@ def fetch_history(client, account, ops, source, path, checked, progress, *, star
     if start is not None:
         batch = batch_for('umsaetze')
         requested_start = 'gesamte verfügbare Historie' if start == ALL_HISTORY_START else start.isoformat()
-        batch.warnings.append(f'Angefordert: {requested_start} bis {end.isoformat()}. '
+        batch.notices.append(f'Angefordert: {requested_start} bis {end.isoformat()}. '
             'Die verfügbare Historie hängt von der Bank ab. Die Antwort bestätigt keine lückenlose Historie. '
             'Buchungen werden nicht automatisch als Wertpapierkäufe oder Dividenden eingestuft.')
         if not (ops.get(Op.GET_TRANSACTIONS) or ops.get(Op.GET_TRANSACTIONS_XML)):
@@ -104,10 +104,10 @@ def fetch_history(client, account, ops, source, path, checked, progress, *, star
                 batch.transactions = parse_transactions(rows, source, start, end, source_prefix=source_prefix)
                 batch.history_end = end.isoformat()
                 if not batch.transactions:
-                    batch.warnings.append('Keine neuen gebuchten Umsätze im angeforderten Zeitraum geliefert.')
+                    batch.notices.append('Keine neuen gebuchten Umsätze im angeforderten Zeitraum geliefert.')
                 else:
                     dates = [t.date for t in batch.transactions]
-                    batch.warnings.append(f'Geliefert: {len(dates)} Buchungen, {min(dates)} bis {max(dates)}. '
+                    batch.notices.append(f'Geliefert: {len(dates)} Buchungen, {min(dates)} bis {max(dates)}. '
                         'Bei nachträglich geändertem Buchungstext ohne stabile Bank-ID kann ein zusätzlicher Eintrag entstehen.')
             except fatal:
                 raise

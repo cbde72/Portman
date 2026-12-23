@@ -7,7 +7,7 @@ from portman_v10.application.contracts import (
     ApplicationError, ErrorCode, ImportDocumentResult, PreviewDate, PreviewEvidence, PreviewIssue,
     PreviewItem, PreviewMovement, PreviewReportPosition, PreviewReportSnapshot,
 )
-from portman_v10.application.online_banking import PROVIDERS
+from portman_v10.application.online_banking import PROVIDERS, online_bank_reference, ing_security_movement
 from portman_v10.domain.values import ExactValue
 from .sqlite_store import _valid_isin
 
@@ -60,16 +60,24 @@ def parse_dataset(store, document_id, path, name):
         value_date = date.fromisoformat(row['value_date']) if row.get('value_date') else None
         amount = exact(row['amount'])
         evidence_id = document_id+':'+row['external_id']
-        reference = row.get('bank_reference','').strip()
-        if reference.casefold() in {'nonref','notprovided','not provided','nicht angegeben'}:
-            reference = ''
+        reported_reference = str(row.get('bank_reference') or '').strip()
+        reference = online_bank_reference(reported_reference)
         refs = (('bank_reference',reference or None),('bank_reference_status','RECOGNIZED' if reference else 'UNKNOWN'),
                 ('online_external_id',row['external_id']),('online_source',source))
+        if reported_reference and not reference:
+            refs += (('online_reported_bank_reference', reported_reference),)
         original = row.get('raw_text') or row.get('purpose') or row.get('booking_text') or ''
-        items.append(PreviewItem(**common(row['external_id'],row),kind='CASH_BOOKING',effective_dates=(booked,),
+        common_values = common(row['external_id'], row)
+        direction, isin = ing_security_movement(original) if provider == 'ing' else (None, None)
+        if isin:
+            instruments = store.match_instrument_identifier('ISIN', 'standard', isin)
+            if len(instruments) == 1:
+                common_values['instrument_ids'] = instruments
+                refs += (('security_isin', isin),)
+        items.append(PreviewItem(**common_values,kind='CASH_BOOKING',effective_dates=(booked,),
             description=row.get('purpose') or row.get('operation') or 'Online-Kontobuchung',
             movements=(PreviewMovement('cash',amount,row['currency'],account_id=target,account_reference=source,
-                date=booked,date_meaning='booking_date',status='ACTUAL',status_evidence_ids=(evidence_id,),
+                date=booked,date_meaning='booking_date',status='ACTUAL',status_evidence_ids=(evidence_id,),direction=direction,
                 booking_date=booked,booking_date_evidence_ids=(evidence_id,),value_date=value_date,
                 value_date_evidence_ids=(evidence_id,) if value_date else (),account_assignment='user_hint',account_context=provider),),
             dates=(PreviewDate(booked,'booking_date'),)+((PreviewDate(value_date,'value_date'),) if value_date else ()),references=refs,
@@ -102,7 +110,8 @@ def parse_dataset(store, document_id, path, name):
         common_values.update(handler_id='holdings',review_status='needs_review')
         items.append(PreviewItem(**common_values,kind='DEPOT_REPORT_SNAPSHOT',effective_dates=(as_of,),
             description='Vollständiger Online-Depotbestand zum Abrufzeitpunkt',
-            warnings=(PreviewIssue('ONLINE_RETRIEVAL_DATE','WARNING','Stichtag ist der Abruftag. Bestand ausdrücklich bestätigen.'),),
+            warnings=(PreviewIssue('ONLINE_RETRIEVAL_DATE','WARNING','Stichtag ist der Abruftag. Bestand ausdrücklich bestätigen.'),)
+                     + tuple(PreviewIssue('ONLINE_SNAPSHOT_WARNING','WARNING',message) for message in row.get('warnings',[])),
             report_snapshot=PreviewReportSnapshot(document_id+':snapshot-'+str(index),target,None,as_of,tuple(positions),True)))
     # Salden sind Beobachtungen, keine zusätzlichen Geldbewegungen oder künstlichen Korrekturen.
     for index,row in enumerate(batch.get('balances',[])):

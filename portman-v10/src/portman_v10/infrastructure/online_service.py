@@ -3,9 +3,10 @@ import base64
 from dataclasses import asdict
 import json
 import os
+import re
 from uuid import uuid4
 
-from portman_v10.application.contracts import DocumentUpload, ImportStart
+from portman_v10.application.contracts import ApplicationError, CommitImport, ConflictDecision, DocumentUpload, ImportStart
 from portman_v10.application.online_banking import PROVIDERS, OnlineBankingError
 from .online_jobs import OnlineBankingJobs, source_key
 from .windows_credentials import WindowsBankCredentialStore, CredentialStoreError
@@ -17,6 +18,7 @@ class OnlineServiceMixin:
             if not hasattr(self,'_online_jobs'):
                 self._online_jobs = OnlineBankingJobs()
                 self._online_credentials = WindowsBankCredentialStore(self.storage.root)
+                self._online_credential_versions = {}
             return self._online_jobs,self._online_credentials
 
     def online_credentials_status(self):
@@ -36,63 +38,225 @@ class OnlineServiceMixin:
     def delete_online_credentials(self, provider):
         _,store = self._online_runtime()
         try:
-            store.delete(provider)
+            with self._lock:
+                store.delete(provider)
+                self._online_credential_versions[provider] = self._online_credential_versions.get(provider, 0) + 1
         except CredentialStoreError as error:
             raise OnlineBankingError(str(error)) from None
 
-    def start_online_fetch(self, owner, values):
-        jobs,store = self._online_runtime()
-        values = dict(values)
-        provider = values.get('provider','')
+    def _resolve_online_credentials(self, provider, values, store):
+        if provider not in PROVIDERS:
+            raise OnlineBankingError("Bitte eine einzelne Bank auswählen.")
+        fields = ("username", "pin", "client_id", "client_secret") if provider == "comdirect" else ("username", "pin", "product_id")
+        prefix = "comdirect_" if provider == "comdirect" else "fints_"
+        entered = {key: values.get(prefix + key if key in {"username", "pin"} else key, "") for key in fields}
+        entered = {key: value.strip() if key in {"username", "product_id", "client_id"} else value
+                   for key, value in entered.items() if isinstance(value, str) and value.strip()}
+        # Vollständig eingegebene Zugangsdaten funktionieren auch bei einem beschädigten alten Eintrag.
+        stored = store.load(provider) if store.available and len(entered) != len(fields) else {}
+        for identifier, secret in (("username", "pin"), ("client_id", "client_secret")):
+            if identifier in entered and stored.get(identifier) != entered[identifier] and secret not in entered:
+                raise OnlineBankingError("Bitte zum geänderten Benutzernamen oder zur Client-ID auch das zugehörige Passwort eingeben.")
+        resolved = {key: entered.get(key, stored.get(key, "")) for key in fields}
+        if not all(resolved.values()):
+            raise OnlineBankingError("Bitte alle Zugangsdaten für die ausgewählte Bank vollständig eingeben.")
+        return resolved
+
+    def online_credential_metadata(self, provider):
+        values = self.reveal_online_credentials(provider)
+        return {key: values[key] for key in ("username", "product_id", "client_id") if key in values} | {
+            "stored": bool(values), "pin_saved": bool(values.get("pin")), "secret_saved": bool(values.get("client_secret"))}
+
+    def save_online_credentials(self, provider, values):
+        _, store = self._online_runtime()
         try:
-            if provider == 'all':
-                values['_connections'] = [(bank,store.load(bank)) for bank in PROVIDERS if store.has(bank)]
+            resolved = self._resolve_online_credentials(provider, values, store)
+            with self._lock:
+                store.save(provider, resolved)
+                self._online_credential_versions[provider] = self._online_credential_versions.get(provider, 0) + 1
+        except CredentialStoreError as error:
+            raise OnlineBankingError(str(error)) from None
+        return self.online_credential_metadata(provider)
+
+    def start_online_fetch(self, owner, values):
+        jobs, store = self._online_runtime()
+        values = dict(values)
+        provider = values.get("provider", "")
+        try:
+            if provider == "all":
+                values["_connections"] = [(bank, store.load(bank)) for bank in PROVIDERS if store.has(bank)]
             elif provider in PROVIDERS:
-                resolved = store.load(provider) if store.available else {}
-                fields = ('username','pin','client_id','client_secret') if provider == 'comdirect' else ('username','pin','product_id')
-                for key in fields:
-                    typed_key = ('comdirect_' if provider == 'comdirect' else 'fints_')+key if key in {'username','pin'} else key
-                    value = values.get(typed_key,'')
-                    if value.strip():
-                        resolved[key] = value.strip() if key in {'username','product_id','client_id'} else value
-                if values.get('remember_credentials') == '1':
-                    store.save(provider,resolved)
+                resolved = self._resolve_online_credentials(provider, values, store)
                 values.update(resolved)
-            return jobs.start(owner,values)
+            else:
+                raise OnlineBankingError("Bitte eine unterstützte Bank auswählen.")
+            on_success = None
+            if provider in PROVIDERS and values.get("remember_credentials") == "1":
+                with self._lock:
+                    version = self._online_credential_versions.get(provider, 0)
+                def save_after_success(bank, credentials):
+                    with self._lock:
+                        if bank != provider or self._online_credential_versions.get(bank, 0) != version:
+                            return
+                        fields = ("username", "pin", "client_id", "client_secret") if bank == "comdirect" else ("username", "pin", "product_id")
+                        try:
+                            store.save(bank, {key: credentials[key] for key in fields})
+                            self._online_credential_versions[bank] = version + 1
+                        except CredentialStoreError:
+                            raise OnlineBankingError("Abruf erfolgreich, aber Zugangsdaten konnten nicht in Windows gespeichert werden.") from None
+                on_success = save_after_success
+            return jobs.start(owner, values, on_success=on_success)
         except CredentialStoreError as error:
             raise OnlineBankingError(str(error)) from None
         finally:
             values.clear()
 
-    def online_status(self, owner, identity, *, page=1, query=''):
-        status = self._online_runtime()[0].status(owner,identity,page=page,query=query)
-        if status['result']:
+    @staticmethod
+    def _normalized_iban(value):
+        return re.sub(r"\s+", "", str(value or "")).upper()
+
+    @staticmethod
+    def _normalized_number(value):
+        return re.sub(r"[\s-]+", "", str(value or "")).upper()
+
+    def _online_accounts(self):
+        accounts, cursor = {}, None
+        while True:
+            page = self.list_accounts(cursor=cursor, limit=100)
+            accounts.update((account.account_id, account) for account in page.items if account.active)
+            cursor = page.next_cursor
+            if not cursor:
+                return accounts
+
+    def _online_target_compatible(self, source, account):
+        if source.get("identity_conflict") or not account or (source.get("kind") and account.kind != source["kind"]):
+            return False
+        if account.kind == "position" and account.subtype != "depot":
+            return False
+        if account.kind == "cash" and source.get("currency") and account.currency != source["currency"]:
+            return False
+        iban = self._normalized_iban(source.get("iban"))
+        known_ibans = {self._normalized_iban(identifier.value) for identifier in account.identifiers
+                       if identifier.identifier_type.casefold() == "iban"}
+        if account.kind == "cash" and iban and known_ibans:
+            return iban in known_ibans
+        number = self._normalized_number(source.get("number"))
+        if number:
+            number += self._normalized_number(source.get("subaccount"))
+            context = {"ing": "ing", "baader": "baader bank", "comdirect": "comdirect",
+                       "renault": "renault bank direkt"}.get(source["provider"], "")
+            kind = "depot_number" if account.kind == "position" else "account_number"
+            known_numbers = {self._normalized_number(identifier.value) for identifier in account.identifiers
+                             if identifier.identifier_type.casefold() == kind and identifier.context.casefold() == context}
+            if known_numbers and number not in known_numbers:
+                return False
+        return True
+
+    def _online_identifier_targets(self, source, accounts):
+        compatible = [account for account in accounts.values() if self._online_target_compatible(source, account)]
+        iban = self._normalized_iban(source.get("iban"))
+        if source.get("kind") == "cash" and iban:
+            matches = [account.account_id for account in compatible
+                       if any(identifier.identifier_type.casefold() == "iban"
+                              and self._normalized_iban(identifier.value) == iban for identifier in account.identifiers)]
+            if matches:
+                return matches, "IBAN"
+        number = self._normalized_number(source.get("number"))
+        subaccount = self._normalized_number(source.get("subaccount"))
+        if not number or source.get("kind") not in {"position", "cash"}:
+            return [], ""
+        number += subaccount
+        context = {"ing": "ing", "baader": "baader bank", "comdirect": "comdirect", "renault": "renault bank direkt"}.get(source["provider"], "")
+        kind = "depot_number" if source["kind"] == "position" else "account_number"
+        matches = [account.account_id for account in compatible
+                   if any(identifier.identifier_type.casefold() == kind and identifier.context.casefold() == context
+                          and self._normalized_number(identifier.value) == number for identifier in account.identifiers)]
+        return matches, "Depotnummer" if kind == "depot_number" else "Kontonummer"
+
+    def online_status(self, owner, identity, *, page=1, query=""):
+        status = self._online_runtime()[0].status(owner, identity, page=page, query=query)
+        if status["result"]:
             bindings = self._online_bindings()
-            for source in status['result'].get('sources',[]):
-                source['account_id'] = bindings.get(source['key'],'')
+            accounts = self._online_accounts()
+            sources = status["result"].get("sources", [])
+            for source in sources:
+                saved = bindings.get(source["key"], "")
+                matches, criterion = self._online_identifier_targets(source, accounts)
+                source["eligible_account_ids"] = [account.account_id for account in accounts.values()
+                                                   if self._online_target_compatible(source, account)]
+                source["account_id"] = ""
+                source["assignment_reason"] = "Bitte Konto oder Depot auswählen"
+                if source.get("identity_conflict"):
+                    source["assignment_reason"] = "Widersprüchliche Kontokennung in der Bankantwort"
+                elif source["key"] in bindings and not saved:
+                    source["assignment_reason"] = "Gespeichert: nicht übernehmen"
+                elif saved and self._online_target_compatible(source, accounts.get(saved)) and (not matches or saved in matches):
+                    source["account_id"] = saved
+                    source["assignment_reason"] = "Gespeicherte Zuordnung"
+                elif len(matches) == 1:
+                    source["account_id"] = matches[0]
+                    source["assignment_reason"] = "Eindeutig anhand " + criterion
+                elif matches:
+                    source["assignment_reason"] = criterion + " mehrdeutig – bitte prüfen"
+                elif saved:
+                    source["assignment_reason"] = "Gespeicherte Zuordnung stimmt nicht mehr – bitte prüfen"
+            # Zwei Abrufquellen dürfen nie still demselben Portman-Konto zugeordnet werden.
+            for source in sources:
+                target = source["account_id"]
+                if target and sum(other["account_id"] == target for other in sources) > 1:
+                    for other in sources:
+                        if other["account_id"] == target:
+                            other["account_id"] = ""
+                            other["assignment_reason"] = "Mehrere Bankquellen passen auf dieses Konto – bitte prüfen"
         return status
 
     def _online_bindings(self, assignments=None):
-        path = self.storage.root/'online-account-assignments.json'
+        path = self.storage.root / "online-account-assignments.json"
         with self._lock:
             try:
-                values = json.loads(path.read_text(encoding='utf-8'))
-                if not isinstance(values,dict):
-                    values = {}
-            except (OSError,ValueError):
+                values = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(values, dict) or not all(isinstance(key, str) and isinstance(value, str)
+                                                          for key, value in values.items()):
+                    raise ValueError
+            except FileNotFoundError:
                 values = {}
+            except (OSError, ValueError):
+                raise OnlineBankingError("Gespeicherte Kontozuordnungen konnten nicht gelesen werden.") from None
             if assignments is not None:
+                # Ein ausdrücklich abgewähltes Konto soll auch beim nächsten Abruf abgewählt bleiben.
                 values.update(assignments)
-                temporary = path.with_name('.online-assignments-'+uuid4().hex+'.tmp')
+                temporary = path.with_name(".online-assignments-" + uuid4().hex + ".tmp")
                 try:
-                    with temporary.open('x',encoding='utf-8') as stream:
-                        json.dump(values,stream,sort_keys=True)
+                    with temporary.open("x", encoding="utf-8") as stream:
+                        json.dump(values, stream, sort_keys=True)
                         stream.flush()
                         os.fsync(stream.fileno())
-                    os.replace(temporary,path)
+                    os.replace(temporary, path)
+                except OSError:
+                    raise OnlineBankingError("Kontozuordnungen konnten nicht sicher gespeichert werden.") from None
                 finally:
                     temporary.unlink(missing_ok=True)
             return values
+
+    def _validate_online_assignments(self, owner, identity, assignments):
+        status = self._online_runtime()[0].status(owner, identity)
+        sources = {source["key"]: source for source in (status.get("result") or {}).get("sources", [])}
+        accounts = self._online_accounts()
+        seen = set()
+        for key, target in assignments.items():
+            if key not in sources:
+                raise OnlineBankingError("Unbekannte Bankquelle.")
+            if not target:
+                continue
+            if target in seen:
+                raise OnlineBankingError("Mehrere Bankquellen dürfen nicht demselben V10-Konto zugeordnet werden.")
+            if not self._online_target_compatible(sources[key], accounts.get(target)):
+                raise OnlineBankingError("Zielkonto, IBAN oder Kontotyp passt nicht zur Bankquelle.")
+            seen.add(target)
+
+    def save_online_assignments(self, owner, identity, assignments):
+        self._validate_online_assignments(owner, identity, assignments)
+        self._online_bindings(assignments)
 
     def migrate_online_credentials(self, legacy_directory=None):
         _,store = self._online_runtime()
@@ -103,7 +267,9 @@ class OnlineServiceMixin:
                     continue
                 values = store.load_v09(provider,legacy_directory) if legacy_directory else WindowsBankCredentialStore().load(provider)
                 if values:
-                    store.save(provider,values)
+                    with self._lock:
+                        store.save(provider,values)
+                        self._online_credential_versions[provider] = self._online_credential_versions.get(provider, 0) + 1
                     copied += 1
             return copied
         except CredentialStoreError as error:
@@ -132,6 +298,7 @@ class OnlineServiceMixin:
             job = jobs._owned(owner,identity)
             if job['import_job']:
                 return self.get_job(job['import_job'])
+            self._validate_online_assignments(owner, identity, assignments)
             entries = jobs.batches(owner,identity)
             documents = []
             targets = {}
@@ -149,24 +316,105 @@ class OnlineServiceMixin:
                     account = self.get_account(target)
                     if not account.active:
                         raise OnlineBankingError('Bitte ein aktives V10-Zielkonto wählen.')
-                    if batch.snapshots and (account.kind != 'position' or account.subtype != 'depot'):
+                    if any(row.account == source for row in batch.snapshots) and (account.kind != 'position' or account.subtype != 'depot'):
                         raise OnlineBankingError('Depotbestände benötigen ein V10-Depot.')
-                    if (batch.transactions or batch.balances) and account.kind != 'cash':
+                    if any(row.account == source for row in (*batch.transactions, *batch.balances)) and account.kind != 'cash':
                         raise OnlineBankingError('Kontoumsätze und Salden benötigen ein V10-Geldkonto.')
                     payload = {'format':'portman-online-1','provider':provider,'source':source,'account_id':target,
-                        'batch':{key:asdict(batch)[key] for key in ('transactions','balances','snapshots','warnings')}}
+                        'batch':{name:[asdict(row) for row in getattr(batch,name) if row.account == source]
+                                 for name in ('transactions','balances','snapshots')}}
+                    payload['batch']['warnings'] = batch.warnings
+                    payload['batch']['notices'] = batch.notices
                     content = json.dumps(payload,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode('utf-8')
-                    if batch.transactions or batch.balances or batch.snapshots:
+                    if any(payload['batch'][name] for name in ('transactions','balances','snapshots')):
                         document,_ = self.storage.add(DocumentUpload(PROVIDERS[provider]+'-Onlineabruf.bank.json',content),online=True)
                         documents.append(document.document_id)
                     if include_documents:
                         for item in batch.documents:
+                            if item.account != source:
+                                continue
                             _,content = self.get_online_document(owner,identity,source_key(provider,item.external_id+item.account))
                             result = self.upload_document(DocumentUpload(item.title+'.pdf',content))
                             documents.append(result.document.document_id)
             if not documents:
                 raise OnlineBankingError('Bitte mindestens eine fehlerfreie Bankquelle einem V10-Konto zuordnen.')
+            self._online_bindings(assignments)
             imported = self.start_import(ImportStart(tuple(dict.fromkeys(documents))))
             job['import_job'] = imported.job_id
-            self._online_bindings({key:target for target,key in targets.items()})
             return imported
+
+    def automatically_commit_online_import(self, job):
+        """Übernimmt eindeutige Online-Kandidaten; Rest bleibt in eigener Importvorschau."""
+        job = self.wait(job.job_id)
+        if job.state == "failed":
+            return job, "Onlineabruf konnte nicht eingelesen werden."
+        report = self.get_commit_report(job.import_id)
+        if report is None:
+            preview = self.get_import_preview(job.import_id)
+            review = self.get_import_review_state(job.import_id)
+            states = {state.candidate_id: state for state in review.items}
+            if review.commit_blocker_code:
+                return job, "Datenbestand geändert; Onlineabruf bitte in der Vorschau prüfen."
+            # Eine Warnung auf Dokumentebene kann die Vollständigkeit des gesamten Abrufs betreffen.
+            warned_documents = {doc.document_id for doc in preview.documents if doc.warning_messages or doc.status == "failed"}
+            repeated = (self.store._duplicate_import_bank_reference_candidates(preview.items)
+                        | self.store._ambiguous_document_reference_candidates(preview.items))
+            snapshots = [(item.report_snapshot.depot_account_id, item.report_snapshot.as_of)
+                         for item in preview.items if item.report_snapshot is not None]
+            selected = set()
+            confirmed_decisions = []
+            for item in preview.items:
+                if not (item.plugin_id or "").startswith("online."):
+                    continue
+                if item.report_snapshot is not None and item.document_id in warned_documents:
+                    continue
+                state = states[item.candidate_id]
+                if item.candidate_id in repeated:
+                    continue
+                elif item.review_status == "information":
+                    selected.add(item.candidate_id)
+                elif item.kind == "CASH_BOOKING" and state.automatic_action == "link":
+                    # Eine bereits identifizierte Buchung soll übersprungen werden.
+                    confirmed_decisions.append(ConflictDecision(item.candidate_id, "ignore", candidate_revision=item.revision))
+                    selected.add(item.candidate_id)
+                elif state.automatic_action in {"accept", "create"} and not item.conflicts:
+                    selected.add(item.candidate_id)
+                elif (item.kind == "CASH_BOOKING" and "accept" in state.allowed_actions
+                      and not item.conflicts and not item.missing_fields and not item.missing_codes
+                      and dict(item.references).get("online_external_id")
+                      and all(movement.status == "ACTUAL" for movement in item.movements)):
+                    # Ein vom Kern freigegebener, belegter neuer Umsatz wird angenommen.
+                    confirmed_decisions.append(ConflictDecision(item.candidate_id, "accept", candidate_revision=item.revision))
+                    selected.add(item.candidate_id)
+                elif (item.report_snapshot is not None and "accept" in state.allowed_actions
+                      and not item.conflicts and not item.missing_fields and not item.missing_codes
+                      and all(w.code == "ONLINE_RETRIEVAL_DATE" for w in item.warnings)
+                      and all(p.instrument_id for p in item.report_snapshot.positions)
+                      and snapshots.count((item.report_snapshot.depot_account_id, item.report_snapshot.as_of)) == 1
+                      and self.store.online_snapshot_auto_ready(item)):
+                    confirmed_decisions.append(ConflictDecision(item.candidate_id, "accept", candidate_revision=item.revision))
+                    selected.add(item.candidate_id)
+            if not selected:
+                return job, f"Keine eindeutige Buchung automatisch übernommen. {len(preview.items)} Vorgänge zur Prüfung."
+            try:
+                if confirmed_decisions:
+                    preview = self.resolve_import_items(job.import_id, tuple(confirmed_decisions), preview.revision)
+                self.commit_import(CommitImport(job.import_id, preview.revision, "online-auto-" + job.import_id),
+                                   automatic_ids=selected)
+            except ApplicationError:
+                # Der normale Importkern hat die atomare Übernahme verhindert; Vorschau bleibt bestehen.
+                report = self.get_commit_report(job.import_id)
+                if report is None:
+                    return self.get_job(job.job_id), "Automatische Übernahme nicht möglich; bitte Vorschau prüfen."
+            report = self.get_commit_report(job.import_id)
+        committed = self.get_import_preview(job.import_id)
+        ignored = {decision.candidate_id for decision in committed.decisions if decision.decision.decision == "ignore"}
+        skipped = sum(1 for item in committed.items if item.kind == "CASH_BOOKING"
+                      and (item.review_status == "information" or item.candidate_id in ignored))
+        skipped += len(set(report.get("linked_event_ids", ())) - set(report.get("created_event_ids", ())))
+        remaining_job = self.get_job(report["review_job_id"]) if report.get("review_job_id") else self.get_job(job.job_id)
+        pending = len(self.get_import_preview(remaining_job.import_id).items) if report.get("review_job_id") else 0
+        message = (f"{len(report.get('created_event_ids', ()))} Buchungen automatisch übernommen · "
+                   f"{skipped} Dubletten übersprungen · "
+                   f"{len(report.get('report_snapshot_ids', ()))} Depotbestände übernommen · {pending} Vorgänge zur Prüfung.")
+        return remaining_job, message

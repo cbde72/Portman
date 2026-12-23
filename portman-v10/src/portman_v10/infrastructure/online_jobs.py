@@ -19,7 +19,7 @@ class OnlineBankingJobs:
         self._closed = False
         self._maintenance_thread = None
 
-    def start(self, owner, values):
+    def start(self, owner, values, *, on_success=None):
         provider = values.get('provider','')
         connections = values.get('_connections') if provider == 'all' else [(provider,values)]
         if not connections:
@@ -59,7 +59,7 @@ class OnlineBankingJobs:
             if self._maintenance_thread is None or not self._maintenance_thread.is_alive():
                 self._maintenance_thread = Thread(target=self._maintain,daemon=True,name='portman-online-fristen')
                 self._maintenance_thread.start()
-        Thread(target=self._run,args=(identity,normalized,start,end,values.get('fetch_documents') in ('1',True)),
+        Thread(target=self._run,args=(identity,normalized,start,end,values.get('fetch_documents') in ('1',True),on_success),
                daemon=True,name='portman-onlineabruf').start()
         return identity
 
@@ -138,7 +138,7 @@ class OnlineBankingJobs:
                 job.update(cancelled=True,tan='',challenge=None,progress='Abbruch angefordert …')
                 self._condition.notify_all()
 
-    def _run(self, identity, connections, start, end, documents):
+    def _run(self, identity, connections, start, end, documents, on_success=None):
         from .online_banking import _display_batches
         with self._condition:
             job = self._jobs[identity]
@@ -180,6 +180,12 @@ class OnlineBankingJobs:
                     if caught:
                         for batch in batches:
                             batch.warnings.append('FinTS-Antwort mit Parserwarnung; Vollständigkeit bitte prüfen.')
+                    if on_success is not None and not cancelled() and any(not batch.errors for batch in batches):
+                        try:
+                            on_success(provider, values)
+                        except OnlineBankingError as error:
+                            for batch in batches:
+                                batch.notices.append(str(error))
                     entries.extend((provider,batch) for batch in batches)
                 except Exception as error:
                     if cancelled() or len(connections) == 1:
@@ -195,13 +201,28 @@ class OnlineBankingJobs:
             result['errors'].extend(errors)
             result['documents'] = []
             result['sources'] = []
-            seen = set()
+            seen = {}
+            identities = {}
             for provider,batch in entries:
                 for source in batch.account_names:
                     key = source_key(provider,source)
                     if key not in seen:
-                        seen.add(key)
-                        result['sources'].append({'key':key,'name':source,'provider':provider})
+                        seen[key] = {'key':key,'name':source,'provider':provider}
+                        result['sources'].append(seen[key])
+                    details = batch.source_details.get(source)
+                    if details is not None:
+                        from dataclasses import asdict
+                        previous = identities.get(key)
+                        if previous is not None and previous != details:
+                            seen[key]["identity_conflict"] = True
+                        else:
+                            identities[key] = details
+                            seen[key].update(asdict(details))
+                    elif "kind" not in seen[key]:
+                        if any(row.account == source for row in batch.snapshots):
+                            seen[key]["kind"] = "position"
+                        elif any(row.account == source for row in (*batch.balances, *batch.transactions)):
+                            seen[key].update(kind="cash", currency="EUR")
                 for document in batch.documents:
                     result['documents'].append({'id':source_key(provider,document.external_id+document.account),
                         'title':document.title,'date':document.date,'account':document.account})
@@ -236,8 +257,12 @@ def fetch_provider(provider, values, cancelled, progress, challenge, start, end,
     if provider == 'comdirect':
         from .online_comdirect_banking import fetch_comdirect
         return fetch_comdirect(values['username'],values['pin'],values['client_id'],values['client_secret'],**options)
-    from .online_ing_banking import fetch_ing
-    from .online_baader_banking import fetch_baader
-    from .online_renault_banking import fetch_renault
-    fetch = {'ing':fetch_ing,'baader':fetch_baader,'renault':fetch_renault}[provider]
+    if provider == 'ing':
+        from .online_ing_banking import fetch_ing as fetch
+    elif provider == 'baader':
+        from .online_baader_banking import fetch_baader as fetch
+    elif provider == 'renault':
+        from .online_renault_banking import fetch_renault as fetch
+    else:
+        raise OnlineBankingError('Bitte eine unterstützte Bank auswählen.')
     return fetch(values['username'],values['pin'],values['product_id'],fetch_documents=documents and provider=='ing',**options)

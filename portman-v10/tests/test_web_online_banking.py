@@ -8,10 +8,11 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from portman_v10.application.contracts import AccountInput
+from portman_v10.application.contracts import AccountIdentifier, AccountInput
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from portman_v10.infrastructure.online_jobs import source_key
+from portman_v10.infrastructure.online_banking_models import OnlineAccountSource
 from portman_v10.web.server import create_app
 from test_online_banking import batch
 
@@ -85,12 +86,15 @@ class OnlineWebTests(unittest.TestCase):
         self.assertEqual(response.headers['Cache-Control'],'no-store')
         html=response.get_data(as_text=True)
         self.assertNotIn('synthetic-pin',html)
-        self.assertIn('Importvorschau erstellen',html)
+        self.assertIn('Eindeutige Buchungen übernehmen',html)
         self.assertNotIn('tx.slice(0,250)',html)
         if shutil.which('node'):
             for script in re.findall(r'<script[^>]*>(.*?)</script>',html,re.S):
                 if script.strip():
-                    result=subprocess.run(['node','--check','-'],input=script,text=True,capture_output=True)
+                    with TemporaryDirectory() as directory:
+                        rendered = Path(directory) / "rendered.js"
+                        rendered.write_text(script, encoding="utf-8")
+                        result=subprocess.run(['node','--check',str(rendered)],text=True,capture_output=True,timeout=15)
                     self.assertEqual(result.returncode,0,result.stderr)
 
     def test_native_import_redirects_to_existing_review_and_remembers_assignment(self):
@@ -102,11 +106,104 @@ class OnlineWebTests(unittest.TestCase):
         self.assertIn('/jobs/',response.headers['Location'])
         job_id=response.headers['Location'].rsplit('/',1)[1]
         self.workflow.wait(job_id,5)
-        self.assertEqual(self.workflow.get_job(job_id).state,'needs_review')
+        self.assertEqual(self.workflow.get_job(job_id).state,'completed')
+        self.assertIn('1 Buchungen automatisch übernommen', self.client.get(response.headers['Location'],base_url=BASE).get_data(as_text=True))
         self.assertEqual(self.workflow.online_status(owner,identity)['result']['sources'][0]['account_id'],self.account.account_id)
         duplicate=self.client.post('/neu/onlineabruf/import',base_url=BASE,headers=HEADERS,
             data={'_csrf_token':token,'account_'+key:self.account.account_id})
         self.assertEqual(duplicate.headers['Location'],response.headers['Location'])
+
+    def test_credentials_save_metadata_load_bank_isolation_and_changed_username(self):
+        token = self.token()
+        base = {"_csrf_token":token}
+        for bank in ("ing", "renault"):
+            response = self.client.post("/neu/onlineabruf/credentials/save",base_url=BASE,headers=HEADERS,
+                data={**base,"provider":bank,"fints_username":bank+"-user","fints_pin":bank+"-pin","product_id":"test-product"})
+            self.assertEqual(response.status_code,200)
+            self.assertTrue(response.json["stored"])
+            self.assertNotIn("pin",response.json)
+        response = self.client.post("/neu/onlineabruf/credentials/save",base_url=BASE,headers=HEADERS,
+            data={**base,"provider":"comdirect","comdirect_username":"cd-user","comdirect_pin":"cd-pin",
+                  "client_id":"test-client","client_secret":"cd-secret","fints_pin":"wrong-bank"})
+        self.assertEqual(response.status_code,200)
+        for bank in ("ing","renault","comdirect"):
+            metadata=self.client.post("/neu/onlineabruf/credentials/metadata",base_url=BASE,headers=HEADERS,
+                data={**base,"provider":bank})
+            self.assertEqual(metadata.status_code,200)
+            self.assertEqual(metadata.headers["Cache-Control"],"no-store")
+            self.assertNotIn("pin",metadata.json)
+            loaded=self.client.post("/neu/onlineabruf/credentials/reveal",base_url=BASE,headers=HEADERS,
+                data={**base,"provider":bank})
+            self.assertEqual(loaded.json["pin"],{"ing":"ing-pin","renault":"renault-pin","comdirect":"cd-pin"}[bank])
+        self.assertEqual(self.client.post("/neu/onlineabruf/credentials/save",base_url=BASE,headers=HEADERS,
+            data={**base,"provider":"ing","fints_username":"other-user"}).status_code,400)
+        self.assertEqual(self.workflow._online_credentials.values["ing"]["username"],"ing-user")
+        self.assertEqual(self.client.post("/neu/onlineabruf/credentials/save",base_url=BASE,headers=HEADERS,
+            data={"provider":"ing"}).status_code,403)
+
+    def test_save_on_fetch_only_after_successful_bank_response(self):
+        token=self.token()
+        previous={"username":"test-user","pin":"old-pin","product_id":"test-product"}
+        self.workflow._online_credentials.values["ing"]=previous.copy()
+        incoming={"_csrf_token":token,"provider":"ing","fints_username":"test-user",
+                  "fints_pin":"new-pin","product_id":"test-product","remember_credentials":"1"}
+        from portman_v10.infrastructure.online_ing_banking import BankingError
+        with patch("portman_v10.infrastructure.online_jobs.fetch_provider",side_effect=BankingError("Anmeldung abgelehnt")):
+            response=self.client.post("/neu/onlineabruf",base_url=BASE,headers=HEADERS,data=incoming)
+            self.assertEqual(response.status_code,303)
+            with self.client.session_transaction(base_url=BASE) as session:
+                identity=session["v10_online_job"]
+            from time import monotonic
+            deadline=monotonic()+3
+            with self.jobs._condition:
+                while identity in self.jobs._active and monotonic()<deadline:
+                    self.jobs._condition.wait(.1)
+                self.assertNotIn(identity,self.jobs._active)
+            self.assertEqual(self.workflow._online_credentials.values["ing"],previous)
+        with patch("portman_v10.infrastructure.online_jobs.fetch_provider",return_value=[batch()]):
+            response=self.client.post("/neu/onlineabruf",base_url=BASE,headers=HEADERS,data=incoming)
+            self.assertEqual(response.status_code,303)
+            with self.client.session_transaction(base_url=BASE) as session:
+                identity=session["v10_online_job"]
+            deadline=monotonic()+3
+            with self.jobs._condition:
+                while identity in self.jobs._active and monotonic()<deadline:
+                    self.jobs._condition.wait(.1)
+                self.assertNotIn(identity,self.jobs._active)
+            self.assertEqual(self.workflow._online_credentials.values["ing"]["pin"],"new-pin")
+
+    def test_iban_suggestion_saved_assignment_and_wrong_iban_rejected(self):
+        iban="DE89370400440532013000"
+        cash=self.workflow.save_account(AccountInput("IBAN-Konto","cash","checking","ING","EUR",
+            identifiers=(AccountIdentifier("iban","ing",iban),)))
+        other=self.workflow.save_account(AccountInput("Anderes Konto","cash","checking","ING","EUR",
+            identifiers=(AccountIdentifier("iban","ing","DE12500105170648489890"),)))
+        source="ING Konto Test"
+        value=batch()
+        value.source_details[source]=OnlineAccountSource("cash","DE89 3704 0044 0532 0130 00",currency="EUR")
+        with patch("test_web_online_banking.batch",return_value=value):
+            identity,owner,token=self.start(count=1)
+        key=source_key("ing",source)
+        status=self.workflow.online_status(owner,identity)["result"]["sources"][0]
+        self.assertEqual(status["account_id"],cash.account_id)
+        self.assertIn("IBAN",status["assignment_reason"])
+        self.assertNotIn(other.account_id,status["eligible_account_ids"])
+        wrong=self.client.post("/neu/onlineabruf/assignments/save",base_url=BASE,headers=HEADERS,
+            data={"_csrf_token":token,"account_"+key:other.account_id})
+        self.assertEqual(wrong.status_code,400)
+        saved=self.client.post("/neu/onlineabruf/assignments/save",base_url=BASE,headers=HEADERS,
+            data={"_csrf_token":token,"account_"+key:cash.account_id})
+        self.assertEqual(saved.status_code,200)
+        self.assertEqual(self.workflow.online_status(owner,identity)["result"]["sources"][0]["assignment_reason"],"Gespeicherte Zuordnung")
+        with patch("test_web_online_banking.batch",return_value=value):
+            identity,owner,token=self.start(count=1)
+        self.assertEqual(self.workflow.online_status(owner,identity)["result"]["sources"][0]["account_id"],cash.account_id)
+        skipped=self.client.post("/neu/onlineabruf/assignments/save",base_url=BASE,headers=HEADERS,
+            data={"_csrf_token":token,"account_"+key:""})
+        self.assertEqual(skipped.status_code,200)
+        with patch("test_web_online_banking.batch",return_value=value):
+            identity,owner,token=self.start(count=1)
+        self.assertEqual(self.workflow.online_status(owner,identity)["result"]["sources"][0]["assignment_reason"],"Gespeichert: nicht übernehmen")
 
     def test_credentials_reveal_and_delete_require_csrf(self):
         token=self.token()

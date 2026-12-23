@@ -61,6 +61,16 @@
     {% endif %}
     <p><a class="retry-upload" href="{{ url_for('index', document_id=documents[0].document_id) if documents else url_for('index') }}">{{ "Jahresdepotauszug erneut prüfen" if documents and documents[0].handler_id == "jahresdepotauszug" else "Importvorschau erneut starten" }}</a> <small>Die gespeicherte PDF wird in Abschnitt 2 vorausgewählt.</small></p>
   {% endif %}
+  {% if job.state == 'needs_review' and documents %}
+    {% set online_documents = namespace(found=false) %}
+    {% for document in documents %}{% if document.plugin_id and document.plugin_id.startswith('online.') %}{% set online_documents.found = true %}{% endif %}{% endfor %}
+    {% if online_documents.found %}
+    <form method="post" action="{{ url_for('auto_online_job', job_id=job.job_id) }}" class="form-actions">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <button type="submit">Neue eindeutige Online-Buchungen übernehmen</button>
+    </form>
+    {% endif %}
+  {% endif %}
   {% if show_table_link %}<p id="table-link"><a href="{{ url_for('import_table', job_id=job.job_id) }}" target="portman-import-table">Tabellen-Vorschau öffnen</a> <small>(neues Fenster; öffnet sich automatisch, sofern der Browser es nicht blockiert)</small></p>{% endif %}
   <p>Jobstatus: {{ status_badge(job.state, status_labels.get(job.state, job.state)) }}</p>
   <progress max="100" value="{{ job.progress }}">{{ job.progress }}%</progress>
