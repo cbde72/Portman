@@ -89,7 +89,11 @@ V10 verwendet `PORTMAN_V10_DATASERVER_URL` (Standard `http://gotify:8765`). Sein
 
 ## Manueller Yahoo-Onlineabruf
 
-`POST /api/v1/yahoo/refresh` ruft alle hinterlegten Yahoo-Symbole ab. Der jeweils letzte tatsächliche Kurszeitpunkt und die Kurswährung werden mitgespeichert; abgeschlossene Tageshistorien bleiben separat. Die Antwort enthält Zahl der erfolgreichen Abrufe, aktueller Handelstage und Fehler. `GET /api/v1/prices` liefert die zuletzt abgerufene Yahoo-Notierung als `live_quote`.
+`POST /api/v1/yahoo/refresh` ruft alle hinterlegten Yahoo-Symbole sequenziell ab. Der jeweils letzte tatsächliche Kurszeitpunkt und die Kurswährung werden mitgespeichert; abgeschlossene Tageshistorien bleiben separat. Die Antwort enthält Gesamtzahl, erfolgreiche Abrufe, aktuelle Handelstage und Fehler. Während ein automatischer oder manueller Abruf läuft, lehnt ein weiterer Start mit HTTP `409` ab.
+
+Bei Serverstart mit `--auto-fetch` läuft dieser Abruf automatisch stündlich, jeweils eine Stunde nach dem Ende des vorherigen Laufs. Neue Notierungen werden dauerhaft und ohne doppelte Zeitstempel an `data/yahoo_hourly_quote_history.json` angehängt. Dieser Verlauf speichert je ISIN Kurs, Währung, Symbol, Kursdatum, UTC-Zeitpunkt und Quelle sowie den letzten Abrufstatus. Fehler werden beim nächsten Lauf erneut versucht. Es werden nur von Yahoo gelieferte Notierungen gespeichert; bei geschlossenem Markt entsteht nicht zwingend ein neuer Stundenwert.
+
+`GET /api/v1/quotes/overview` liefert die Daten für die Kachelansicht `/kurse`: `cards` enthält pro Wertpapier Stammdaten, letzte Notierung, Änderung zum vorherigen gespeicherten Wert, Anzahl der Historieneinträge und Status. `run` beschreibt Fortschritt und Zeitplanung; `last_run` fasst den letzten Lauf zusammen. `GET /api/v1/prices` liefert die zuletzt abgerufene Yahoo-Notierung weiterhin als `live_quote`.
 
 Für fehlende Fonds-Rücknahmepreise aus belegter separater Quelle steht der Provider `fonds_nav` zur Verfügung. Am 18.12.2026 fehlende Yahoo-Schlusskurse wurden aus dem verifizierten `previousClose`-Feld ergänzt und mit `source=yahoo_previous_close` gekennzeichnet. Bei späterer Lieferung des vollständigen Tagesdatensatzes wird dieser übernommen.
 

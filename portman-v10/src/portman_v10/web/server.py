@@ -1598,7 +1598,10 @@ def create_app(
         return "ok", 200, {"Content-Type": "text/plain; charset=utf-8"}
 
     docs_root = PACKAGE_ROOT / "docs"
-    external_docs = {"Bankdokumente-Parserabdeckung.md": PACKAGE_ROOT.parent / "docs" / "Bankdokumente-Parserabdeckung.md"}
+    external_docs = {
+        "Bankdokumente-Parserabdeckung.md": PACKAGE_ROOT.parent / "docs" / "Bankdokumente-Parserabdeckung.md",
+        "Dataserver-Kursabruf.md": PACKAGE_ROOT / "portman-dataserver" / "src" / "KURSABRUF.md",
+    }
 
     def documentation():
         return list_docs(docs_root, external_docs)

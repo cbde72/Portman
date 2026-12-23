@@ -111,7 +111,17 @@ docker compose -f compose.yaml logs -f --tail=100
 
 Statusmeldungen stehen zusätzlich persistent in `logs/portman-dataserver.log` (Rotation: fünf Sicherungen zu je 5 MB). Mit `GOTIFY_APP_TOKEN` werden Serverstart, erfolgreiche/fehlgeschlagene Fetcher-Zyklen und fehlende Zugangsdaten an Gotify gesendet. Ohne Token läuft der Server weiter und protokolliert den deaktivierten Push.
 
-Die Kursansicht ist unter `http://<server-ip>:8765/` erreichbar. Online-Dokumentation: `/howto` und `/api/v1/docs`. Die API ist read-only unter `/api/v1/`; Details und Beispiele stehen in [API.md](API.md).
+Die Kursansicht ist unter `http://<server-ip>:8765/` erreichbar. Die kompakte Kursübersicht mit Kacheln und Abrufkontrolle liegt unter `http://<server-ip>:8765/kurse`. Sie zeigt gespeicherte Yahoo-Notierungen und wird während eines Abrufs automatisch aktualisiert. Online-Dokumentation: `/howto` und `/api/v1/docs`. Die API ist unter `/api/v1/` erreichbar; Details und Beispiele stehen in [API.md](API.md).
+
+### Stündliche Yahoo-Kurse
+
+Beim Start mit `--auto-fetch` beginnt ein eigener Hintergrundlauf für die aktuellen Yahoo-Notierungen. Er fragt die Wertpapiere nacheinander ab und wartet 0,35 Sekunden zwischen den Symbolen. Nach dem Start wiederholt er den Lauf jeweils eine Stunde nach dessen Ende. Das hält die Anfragefolge kontrolliert; Yahoo kann Kurse verzögert bereitstellen.
+
+Jede erfolgreiche Notierung wird an `data/yahoo_hourly_quote_history.json` angehängt. Gespeichert werden ISIN, Symbol, Preis, Währung, Kursdatum, genauer UTC-Zeitpunkt und Quelle. Ein bereits gespeicherter Zeitstempel wird nicht doppelt angelegt. Die bisherige letzte Notierung bleibt außerdem in `data/yahoo_live_quotes.json`, die von bestehenden Kursabfragen verwendet wird. Historieneinträge werden nicht automatisch gelöscht.
+
+Fehler je Wertpapier bleiben in derselben Historiedatei unter `status` stehen und werden beim nächsten stündlichen Lauf erneut versucht. Ein Abruf ohne Symbol wird ebenfalls als Fehlerstatus geführt. Der laufende Abruf nutzt denselben Lock wie der manuelle Abruf, daher können beide nicht gleichzeitig Yahoo-Symbole abfragen. Die Seite `/kurse` zeigt den Fortschritt, die Erfolgs- und Fehlerzahlen, den letzten Abrufzeitpunkt und den geplanten nächsten Lauf. Mit **Kurse jetzt abrufen** lässt sich derselbe Abruf manuell starten.
+
+Der Abruf ergänzt die historische Reihe mit den von Yahoo gelieferten tatsächlichen Notierungszeitpunkten; er erzeugt keine künstlichen Stundenkerzen, wenn der Markt geschlossen ist oder Yahoo keinen neuen Kurs liefert. Prozentänderungen auf den Kacheln vergleichen den letzten Kurs mit dem vorherigen gespeicherten Abruf.
 
 Der Docker-Port wird auf den Netzwerkschnittstellen der VM veröffentlicht. Beschränke ihn auf das Heimnetz. Docker weist darauf hin, dass veröffentlichte Ports Firewallregeln von `ufw`/`firewalld` umgehen können; prüfe daher auch die Proxmox- und VM-Firewallregeln. Den Port nicht ins öffentliche Internet weiterleiten.
 

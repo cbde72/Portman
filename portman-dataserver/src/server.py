@@ -88,6 +88,8 @@ _QUOTE_FIELDS = frozenset({"date", "datetime", "open", "high", "low", "close", "
 _RATE_FIELDS = frozenset({"date", "currency", "rate"})
 _FETCH_LOCK = threading.Lock()
 _YAHOO_LIVE_LOCK = threading.Lock()
+_HOURLY_RUN: dict[str, Any] = {"running": False, "started_at": None, "finished_at": None, "next_at": None, "updated": 0, "errors": 0, "total": 0, "error_items": []}
+_HOURLY_RUN_LOCK = threading.Lock()
 
 
 def _compact_record(record: dict[str, Any]) -> dict[str, Any]:
@@ -679,6 +681,38 @@ def start_previous_close_scheduler() -> None:
     threading.Thread(target=loop, name="previous-close-scheduler", daemon=True).start()
 
 
+def start_hourly_quotes_scheduler(store) -> None:
+    """Holt Yahoo-Livekurse einmal pro Stunde; manueller Lauf nutzt denselben Lock."""
+    def run_once() -> None:
+        if not _YAHOO_LIVE_LOCK.acquire(blocking=False):
+            return
+        started = datetime.now(BERLIN_TZ).isoformat(timespec="seconds")
+        with _HOURLY_RUN_LOCK:
+            _HOURLY_RUN.update(running=True, started_at=started, total=len(store.get()["yahoo"]), updated=0, errors=0, error_items=[])
+        try:
+            instruments = {isin: {"symbol": item.get("symbol"), "currency": item.get("currency")}
+                           for isin, item in store.get()["yahoo"].items()}
+            result = refresh_yahoo_live_quotes(instruments, YAHOO_LIVE_FILE)
+            store.get()
+            with _HOURLY_RUN_LOCK:
+                _HOURLY_RUN.update(updated=result["updated"], errors=len(result["errors"]), error_items=result["errors"])
+        except (OSError, ValueError, KeyError) as error:
+            LOG.exception("Stündlicher Yahoo-Abruf fehlgeschlagen: %s", error)
+            with _HOURLY_RUN_LOCK:
+                _HOURLY_RUN.update(errors=_HOURLY_RUN["total"], error_items=[{"error": str(error)[:160]}])
+        finally:
+            finished = datetime.now(BERLIN_TZ)
+            with _HOURLY_RUN_LOCK:
+                _HOURLY_RUN.update(running=False, finished_at=finished.isoformat(timespec="seconds"), next_at=(finished + timedelta(hours=1)).isoformat(timespec="seconds"))
+            _YAHOO_LIVE_LOCK.release()
+
+    def loop() -> None:
+        while True:
+            run_once()
+            time.sleep(3600)
+    threading.Thread(target=loop, name="hourly-yahoo-quotes", daemon=True).start()
+
+
 def _aggregate_quotes(quotes: list[dict[str, Any]], interval: str) -> list[dict[str, Any]]:
     buckets: dict[str, list[dict[str, Any]]] = {}
     for quote in quotes:
@@ -816,13 +850,20 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                 try:
                     instruments = {isin: {"symbol": item.get("symbol"), "currency": item.get("currency")}
                                    for isin, item in store.get()["yahoo"].items()}
+                    with _HOURLY_RUN_LOCK:
+                        _HOURLY_RUN.update(running=True, started_at=datetime.now(BERLIN_TZ).isoformat(timespec="seconds"), total=len(instruments), updated=0, errors=0, error_items=[])
                     result = refresh_yahoo_live_quotes(instruments, YAHOO_LIVE_FILE)
                     store.get()
+                    with _HOURLY_RUN_LOCK:
+                        finished = datetime.now(BERLIN_TZ)
+                        _HOURLY_RUN.update(running=False, finished_at=finished.isoformat(timespec="seconds"), next_at=(finished + timedelta(hours=1)).isoformat(timespec="seconds"), updated=result["updated"], errors=len(result["errors"]), error_items=result["errors"])
                     self._json(200, result)
                 except (OSError, ValueError, KeyError) as error:
                     LOG.warning("Manueller Yahoo-Abruf fehlgeschlagen: %s", error)
                     self._json(502, {"error": "Yahoo-Abruf konnte nicht abgeschlossen werden."})
                 finally:
+                    with _HOURLY_RUN_LOCK:
+                        _HOURLY_RUN["running"] = False
                     _YAHOO_LIVE_LOCK.release()
                 return
             if urlparse(self.path).path != "/api/v1/depotstand":
@@ -863,6 +904,45 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                     self._send(500, "text/plain; charset=utf-8", b"Weboberflaeche fehlt")
                     return
                 self._send(200, "text/html; charset=utf-8", body)
+                return
+
+            if parsed.path == "/kurse":
+                try:
+                    body = (WEB_DIR / "quotes.html").read_bytes()
+                except OSError:
+                    self._send(500, "text/plain; charset=utf-8", b"Kursuebersicht fehlt")
+                    return
+                self._send(200, "text/html; charset=utf-8", body)
+                return
+
+            if parsed.path == "/api/v1/quotes/overview":
+                yahoo = store.get()["yahoo"]
+                try:
+                    history = json.loads((DATA_DIR / "yahoo_hourly_quote_history.json").read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    history = {"quotes": {}, "status": {}, "last_run": {}}
+                cards = []
+                for isin, item in yahoo.items():
+                    rows = history.get("quotes", {}).get(isin, [])
+                    latest = rows[-1] if rows else None
+                    prior = rows[-2] if len(rows) > 1 else None
+                    change = ((latest["price"] / prior["price"] - 1) * 100) if latest and prior and prior.get("price") else None
+                    cards.append({"isin": isin, "name": item.get("name") or isin, "symbol": item.get("symbol"), "currency": item.get("currency"), "icon": (item.get("logo_url") or item.get("logo")), "latest": latest, "change_percent": change, "status": history.get("status", {}).get(isin, {"status": "pending", "checked_at": None, "error": None}), "history_count": len(rows)})
+                with _HOURLY_RUN_LOCK:
+                    run = dict(_HOURLY_RUN)
+                if run.get("running") and run.get("started_at"):
+                    started_utc = datetime.fromisoformat(run["started_at"]).astimezone(BERLIN_TZ).astimezone(ZoneInfo("UTC"))
+                    checked = []
+                    for value in history.get("status", {}).values():
+                        try:
+                            if datetime.fromisoformat(value.get("checked_at", "")).astimezone(ZoneInfo("UTC")) >= started_utc:
+                                checked.append(value)
+                        except ValueError:
+                            continue
+                    run["processed"] = min(run.get("total", 0), len(checked))
+                else:
+                    run["processed"] = run.get("total", 0) if run.get("finished_at") else 0
+                self._json(200, {"cards": cards, "run": run, "last_run": history.get("last_run", {})})
                 return
 
             if parsed.path == "/howto":
@@ -1930,6 +2010,7 @@ def main() -> None:
         os.environ["PORTMAN_SECURITY_CATALOG"] = str(catalog)
         start_fetcher(args.fetch_interval_hours)
         start_previous_close_scheduler()
+        start_hourly_quotes_scheduler(store)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
