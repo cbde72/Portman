@@ -418,6 +418,8 @@
       {% else %}<div class="empty"><p class="empty-title">{{ "Kein Treffer" if query else "Keine Trades im Jahr " ~ t.year }}</p></div>{% endif %}
     </section>
     <p class="note" id="an-trades-note">Käufe und Verkäufe = Beträge der Geldbuchungen ohne Vorzeichen, nur EUR. * unvollständig: mindestens ein Trade ohne Geldbuchung (z. B. Fondssparpläne ohne Kontobuchung); „unbekannt“: kein Betrag bekannt (nie 0). Ergebnis nur für Verkäufe mit vollständigem FIFO-Einstand; Gründe und Nachweise: <a href="{{ t.realized_url }}">Realisierte Gewinne</a>. Klick auf „unvollständig“, * oder „unbekannt“ öffnet das Fenster zum Nachtragen; „manuell“: vom Nutzer nachgetragener Betrag (protokolliert, änder- und rücknehmbar); „Abrechnung“: Trade ohne Geldbuchung, Betrag laut gedruckter Abrechnung (gilt auch für Kapital und Rendite).</p>
+  {% elif tab == "vorschau" and forecast %}
+    {% include "neu/_annual_forecast.html" %}
   {% elif tab == "steuern" and tax %}
     <div class="section-head">
       <div>

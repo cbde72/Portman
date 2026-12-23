@@ -12,6 +12,20 @@ from test_web_neu_analyse import NeuAnalysePageTests
 
 
 class NeuDashboardReturnTileTests(NeuAnalysePageTests):
+    def test_profile_allocation_card_shows_cash_and_securities_shares(self):
+        from portman_v10.application.institution_totals import CurrencyTotal, WealthByInstitution
+        from portman_v10.domain.values import ExactValue
+        totals = WealthByInstitution((), (CurrencyTotal("EUR", ExactValue("1000"), 2, 0),),
+                                    (CurrencyTotal("EUR", ExactValue("250"), 1, 0),), 3)
+        with patch.object(ImportWorkflow, "get_wealth_by_institution", return_value=totals):
+            html = self._get("/neu?date=2026-03-31")
+        self.assertIn('id="db-wealth-allocation"', html)
+        self.assertIn('id="db-cash-share">25,00', html)
+        self.assertIn('id="db-securities-share">75,00', html)
+        self.assertLess(html.index('id="db-head"'), html.index('id="db-wealth-allocation"'))
+        self.assertNotIn("Bekannte EUR-Werte (Teilbestand)", html)
+
+
     def test_cash_and_wealth_value_tabs_keep_period_and_use_profile_points(self):
         from portman_v10.application.institution_totals import ProfileValuePoint
         start, end = date(2026, 3, 25), date(2026, 3, 31)

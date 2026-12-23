@@ -58,7 +58,7 @@
     </div>
   </aside>
   <div class="app-main">
-  <main>
+  <main{% if preview_tables %} class="preview-tables"{% endif %}>
 {{ classic_tabs(active) }}
 {% block content %}{% endblock %}
   </main>

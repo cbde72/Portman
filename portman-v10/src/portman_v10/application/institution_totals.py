@@ -71,6 +71,30 @@ class WealthByInstitution:
     data_revision: int | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ProfileAllocation:
+    cash_ratio: RationalAmount | None
+    securities_ratio: RationalAmount | None
+    incomplete: bool
+    other_currency: bool
+
+
+def profile_allocation(totals: WealthByInstitution, currency: str = "EUR") -> ProfileAllocation:
+    """Anteile am bekannten Gesamtvermögen derselben Währung wie die Profil-Kennzahlen."""
+    wealth = next((total for total in totals.wealth if total.currency == currency), None)
+    cash = next((total for total in totals.cash if total.currency == currency), None)
+    incomplete = any(total.unavailable_count for total in (*totals.wealth, *totals.cash)
+                     if total.currency in (None, currency))
+    other_currency = any(total.currency not in (None, currency) for total in totals.wealth)
+    total_value = RationalAmount.from_decimal(wealth.amount.text) if wealth and wealth.amount is not None else None
+    cash_value = (RationalAmount(0) if cash is None else
+                  RationalAmount.from_decimal(cash.amount.text) if cash.amount is not None else None)
+    if total_value is None or total_value.numerator <= 0 or cash_value is None:
+        return ProfileAllocation(None, None, incomplete, other_currency)
+    cash_ratio = cash_value / total_value
+    return ProfileAllocation(cash_ratio, RationalAmount(1) - cash_ratio, incomplete, other_currency)
+
+
 def currency_totals(values, *, allow_partial: bool = False) -> tuple[CurrencyTotal, ...]:
     """Summe je Währung; unbekannte Werte sperren die Summe, außer `allow_partial` zeigt ausdrücklich eine Zwischensumme.
     Werte ohne Währung bleiben eine eigene, unbekannte Gruppe (nie in eine Währung gemischt)."""

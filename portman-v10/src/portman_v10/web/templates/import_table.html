@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% set preview_tables = true %}
 {% from "_ui.html" import status_badge %}
 {% set active = "imports_page" %}
 {% block head %}{% if job.state in ('queued', 'running') %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}

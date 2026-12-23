@@ -251,6 +251,14 @@ section table { box-shadow: none; }
   text-align: center; vertical-align: middle; border-right: 1px solid var(--border);
 }
 .tax-notices th:last-child, .tax-notices td:last-child, #tax-advance th:last-child, #tax-advance td:last-child { border-right: 0; }
+/* Importvorschau: zentrierte Zellen mit durchgehenden, dünnen Gitterlinien. */
+.preview-tables table th, .preview-tables table td,
+.preview-tables .compare-table th[scope="row"] {
+  text-align: center; vertical-align: middle; border-right: 1px solid var(--border);
+}
+.preview-tables table th:last-child, .preview-tables table td:last-child,
+.preview-tables .compare-table th[scope="row"]:last-child { border-right: 0; }
+.preview-tables table td form { justify-content: center; }
 td form { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; margin: 0; }
 /* Schmale Fenster: Tabelle scrollt selbst seitlich; ein sticky Kopf würde sich dann an der Tabelle statt an der Seite ausrichten. */
 @media (max-width: 48rem) { table { display: block; overflow-x: auto; } thead th { position: static; } }

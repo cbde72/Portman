@@ -1,5 +1,11 @@
 # Portman V10 – Aufgabenliste
 
+## Dashboard und Jahresvorschau
+
+- Cash- und Wertpapier-Anteil am bekannten EUR-Gesamtvermögen oben rechts in der Kachel „Alle Depots“.
+- Analyse-Reiter „Vorschau“: Folgejahr des Stichtags, historische Dividenden und Zinsen, Vorabpauschalen sowie Steuerschätzung je Steuerbezug mit Freistellung und Teilfreistellung. Unbekannte bzw. unvollständige Beträge werden gekennzeichnet.
+- Geprüft: 32 gezielte Tests, davon 30 Dashboard/Vermögensübersicht und 2 Prognosetests. Profilkopie: Vorschau mit zwölf Monaten und Steuerbezügen, HTTP 200. Nutzerprüfung der Darstellung nach Tray-Neustart offen.
+
 ## P0 – Steuerbezüge und sichere Wiederverarbeitung (16.12.2026)
 
 Nutzerauftrag: Steuerbestände bank-/kundenbezogen führen und vorhandene Belege nach Änderungen weiterverwenden statt alle PDFs erneut manuell zu importieren. Bestehende Steuerbezüge, Nachauswertung und Reportlogik ausbauen, keine Parallelmodelle. Umsetzung, automatische Prüfung und Nutzerprüfung sind bei allen folgenden Aufgaben offen.

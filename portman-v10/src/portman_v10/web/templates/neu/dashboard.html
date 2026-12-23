@@ -54,6 +54,7 @@
   {% endif %}
   <div class="db-period-toolbar" id="db-period-toolbar">
     {% if period_start %}<span class="db-hint" id="db-selected-period">{{ period_start.strftime("%d.%m.%Y") }} – {{ as_of.strftime("%d.%m.%Y") }}{% if period == "today" %} · Vortageswert bis Stichtag{% endif %}</span>{% endif %}
+    <div class="db-period-stack">
     <details class="db-period-options" id="db-period-options">
       <summary class="db-performance-trigger" title="Zeitraum auswählen">{{ dict(periods)[period] }} <span aria-hidden="true">⌄</span></summary>
       <div class="db-period-menu">
@@ -71,6 +72,7 @@
         </details>
       </div>
     </details>
+    </div>
   </div>
   {% if head %}
   <section class="db-head" id="db-head" aria-label="Portfolio">
@@ -83,8 +85,21 @@
       {% else %}<p class="empty-title">Keine bewerteten Positionen</p>{% endif %}
     </figure>
     <div class="db-summary">
-      <h1 class="db-title">{{ head.title }}</h1>
-      <p class="db-meta">{{ head.institution }} · {{ head.classes }} Anlageklassen · {{ head.holdings }} Positionen · {{ head.currency }} · Stand {{ as_of_text }}</p>
+      <div class="db-summary-head">
+        <div>
+          <h1 class="db-title">{{ head.title }}</h1>
+          <p class="db-meta">{{ head.institution }} · {{ head.classes }} Anlageklassen · {{ head.holdings }} Positionen · {{ head.currency }} · Stand {{ as_of_text }}</p>
+        </div>
+    {% if profile_totals is not none %}
+    {% set allocation = profile_totals.allocation %}
+    <section class="db-wealth-allocation" id="db-wealth-allocation" aria-label="Anteile am Gesamtvermögen in EUR" title="Anteile am {% if allocation.incomplete %}bekannten {% endif %}EUR-Gesamtvermögen{% if allocation.other_currency %}; weitere Währungen separat{% endif %}">
+      <dl>
+        <div><dt>Cash-Anteil</dt><dd id="db-cash-share">{% if allocation.cash %}{{ allocation.cash.text.lstrip('+') }}&nbsp;%{% else %}–{% endif %}</dd></div>
+        <div><dt>Wertpapier-Anteil</dt><dd id="db-securities-share">{% if allocation.securities %}{{ allocation.securities.text.lstrip('+') }}&nbsp;%{% else %}–{% endif %}</dd></div>
+      </dl>
+    </section>
+    {% endif %}
+      </div>
       <div class="db-figures">
         <div class="db-main">
           <p class="db-label">Portfoliowert{% if dash.gain_ratio %} <span class="pill {{ dash.gain_ratio.tone }}" title="Wertzuwachs auf das investierte Kapital">{{ '↑' if dash.gain_ratio.tone == 'positive' else '↓' if dash.gain_ratio.tone == 'negative' else '' }} {{ dash.gain_ratio.text.lstrip('+−-') }}&nbsp;%</span>{% endif %}</p>

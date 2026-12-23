@@ -36,6 +36,24 @@ def texts(totals):
 
 
 class WealthByInstitutionTests(unittest.TestCase):
+    def test_profile_allocation_uses_known_eur_cash_and_total_wealth(self):
+        from portman_v10.application.institution_totals import profile_allocation
+        from portman_v10.domain.rational import RationalAmount
+        accounts = (cash("a", "Cash A", "Bank"), cash("unknown", "Unbekannt", "Bank"),
+                    cash("usd", "Dollar", "Bank", "USD"), depot("d", "Depot", "Bank"))
+        overview = Overview(DAY, 1, (line("a", "250"), line("usd", "100", "USD")))
+        result = wealth_by_institution(accounts, overview, {"d": market("750")})
+        allocation = profile_allocation(result)
+        self.assertEqual((allocation.cash_ratio, allocation.securities_ratio),
+                         (RationalAmount(1, 4), RationalAmount(3, 4)))
+        self.assertTrue(allocation.incomplete)
+        self.assertTrue(allocation.other_currency)
+        no_cash = wealth_by_institution((depot("d", "Depot", "Bank"),), Overview(DAY, 1, ()), {"d": market("750")})
+        self.assertEqual(profile_allocation(no_cash).securities_ratio, RationalAmount(1))
+        empty = wealth_by_institution((), Overview(DAY, 1, ()), {})
+        self.assertIsNone(profile_allocation(empty).cash_ratio)
+
+
     def test_profile_history_uses_exact_eur_totals_and_requested_boundaries(self):
         from portman_v10.application.institution_totals import profile_history_dates, profile_value_point
         from portman_v10.domain.rational import RationalAmount

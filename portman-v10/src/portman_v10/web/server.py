@@ -4988,7 +4988,7 @@ def create_app(
         return response
 
     ANALYSIS_TABS = (("gewichtung", "Gewichtung"), ("rendite", "Rendite"), ("kapital", "Kapital"),
-                     ("gebuehren", "Gebühren"), ("trades", "Trades"), ("steuern", "Steuern"))
+                     ("gebuehren", "Gebühren"), ("trades", "Trades"), ("steuern", "Steuern"), ("vorschau", "Vorschau"))
     # Noch nicht umgesetzte Reiter verweisen auf die vorhandene Seite (Nutzerauftrag 8. Dezember 2026: Seite vorbereiten).
     # Seit 10. Dezember 2026 sind alle Reiter umgesetzt; der Verweis bleibt für künftige Reiter.
     ANALYSIS_LINKS: dict = {}
@@ -5769,8 +5769,44 @@ def create_app(
             as_of = today if move == "today" else shift(as_of, step, -1 if move == "previous" else 1)
         query = (request.args.get("q") or "").strip()
         sections, summary, unvalued, data_revision = (), None, (), None
-        returns_view = map_view = fees_view = capital_view = tax_view = trades_view = None
+        returns_view = map_view = fees_view = capital_view = tax_view = trades_view = forecast_view = None
         include_sold = request.args.get("sold") == "1"
+        if tab == "vorschau":
+            from portman_v10.application.annual_forecast import ForecastAmount, build_annual_forecast
+            try:
+                forecast = build_annual_forecast(workflow, as_of, requested_depot)
+                data_revision = forecast.data_revision
+                def format_amount(value):
+                    return {"money": _cent_rational_view(value.amount, "EUR"), "incomplete": value.incomplete}
+                def plain(value):
+                    return {"money": _cent_rational_view(value, "EUR"), "incomplete": value is None}
+                fields = ("dividends", "interest", "income", "advance", "taxable_advance", "taxes",
+                          "advance_tax", "income_tax", "net_income")
+                forecast_view = {key: format_amount(getattr(forecast, key)) for key in fields}
+                forecast_view.update(year=forecast.year, basis_from=neu_view.german_date(forecast.basis_from),
+                                     basis_to=neu_view.german_date(forecast.basis_to))
+                forecast_view["months"] = [
+                    dict(month=row.month, dividends=format_amount(row.dividends), interest=format_amount(row.interest),
+                         income=format_amount(row.income), advance=format_amount(row.advance), announced=row.announced)
+                    for row in forecast.months]
+                forecast_view["subjects"] = [
+                    dict(label=row.label, income=format_amount(row.taxable_income), advance=format_amount(row.taxable_advance),
+                         exemption=plain(row.exemption), advance_tax=plain(row.advance_tax), income_tax=plain(row.income_tax),
+                         total=plain(row.total_tax), reasons=row.reasons) for row in forecast.tax_subjects]
+                ids = tuple({row.instrument_id for row in (*forecast.dividend_lines, *forecast.advance_lines) if row.instrument_id})
+                names = {item.instrument_id: item.name for item in (workflow.get_instruments(ids) if ids else ())}
+                depot_names = {item.account_id: item.name for item in depots}
+                forecast_view["dividend_lines"] = [
+                    dict(name=names.get(row.instrument_id, "Unbekanntes Wertpapier"),
+                         amount=format_amount(ForecastAmount(row.estimate, row.completeness != "complete")))
+                    for row in forecast.dividend_lines if row.estimate != RationalAmount(0)]
+                forecast_view["advance_lines"] = [
+                    dict(name=names.get(row.instrument_id, "Unbekanntes Wertpapier"),
+                         depot=depot_names.get(row.depot_account_id, row.depot_account_id),
+                         amount=plain(row.estimated_advance), taxable=plain(row.estimated_taxable), reasons=row.reasons)
+                    for row in forecast.advance_lines]
+            except ApplicationError as failure:
+                error = error or failure.message
         if tab == "steuern":
             try:
                 tax_view = analysis_tax_view(as_of, request.args.get("subject") or None)
@@ -6008,7 +6044,7 @@ def create_app(
             is_today=as_of == today, step=step, steps=STEPS, depots=depots, selected_depot=requested_depot, error=error,
             tab_link=(url_for(link[0]), link[1]) if link else None, data_revision=data_revision,
             returns=returns_view, perf_map=map_view, rp="q" if request.args.get("rp") == "q" else "m",
-            fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view,
+            fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view, forecast=forecast_view,
             manual_ok=request.args.get("manual_ok"), manual_error=request.args.get("manual_error"),
             cp="j" if request.args.get("cp") == "j" else "m",
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
@@ -6238,6 +6274,8 @@ def create_app(
         profile_totals = None
         try:
             totals = workflow.get_wealth_by_institution(as_of)
+            from portman_v10.application.institution_totals import profile_allocation
+            allocation = profile_allocation(totals)
 
             def total_views(values):
                 return tuple({"amount": neu_view.money(_cent_money_view(total.amount, total.currency)),
@@ -6257,7 +6295,11 @@ def create_app(
                                      "incomplete": eur is not None and eur.unavailable_count > 0,
                                      "other_currency": any(total.currency != "EUR" for total in cash_values)})
             profile_totals = {"wealth": total_views(totals.wealth), "cash": total_views(totals.cash),
-                              "cash_by_bank": cash_by_bank}
+                              "cash_by_bank": cash_by_bank,
+                              "allocation": {"cash": neu_view.percent_view(allocation.cash_ratio),
+                                             "securities": neu_view.percent_view(allocation.securities_ratio),
+                                             "incomplete": allocation.incomplete,
+                                             "other_currency": allocation.other_currency}}
             data_revision = totals.data_revision
         except ApplicationError as failure:
             error = error or failure.message

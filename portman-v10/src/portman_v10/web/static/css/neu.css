@@ -968,7 +968,7 @@ dialog.fill-dialog::backdrop { background: rgb(0 0 0 / .35); }
 .db-performance-menu .btn { justify-self: end; }
 
 /* Dashboard-Zeitraum unter den Profilwerten */
-.db-period-toolbar { display: flex; justify-content: flex-end; align-items: center; gap: 12px; padding: 8px 14px; }
+.db-period-toolbar { display: flex; justify-content: flex-end; align-items: flex-start; gap: 12px; padding: 8px 14px; }
 .db-period-options { position: relative; }
 .db-period-options > summary { background: var(--surface); min-width: 105px; display: flex; justify-content: space-between; gap: 12px; }
 .db-period-menu { position: absolute; z-index: 25; right: 0; top: calc(100% + 5px); min-width: 174px; padding: 5px 0; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); max-height: min(72vh, 570px); overflow-y: auto; }
@@ -983,3 +983,13 @@ dialog.fill-dialog::backdrop { background: rgb(0 0 0 / .35); }
 .db-value-tabs > a.is-selected { color: var(--pos); background: var(--pos-soft); font-weight: 600; }
 .db-value-tabs > a:hover { color: var(--pos); }
 #db-value-card { scroll-margin-top: 16px; }
+
+
+.db-period-stack { display: grid; justify-items: end; gap: 7px; max-width: 100%; }
+.db-summary-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+.db-summary-head .db-meta { border: 0; padding-bottom: 0; }
+.db-wealth-allocation { min-width: 206px; max-width: 100%; margin-left: auto; }
+.db-wealth-allocation dl { display: grid; gap: 6px; margin: 0; }
+.db-wealth-allocation dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 18px; }
+.db-wealth-allocation dt { color: var(--text-2); font-size: 12px; font-weight: 500; }
+.db-wealth-allocation dd { color: var(--text-3); font-weight: 700; font-size: 14px; margin: 0; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
