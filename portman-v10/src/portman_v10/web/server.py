@@ -528,6 +528,8 @@ def _valuation_view(item) -> dict | None:
             "price_date": value.price_date.isoformat() if value.price_date else None,
             "source": value.source, "gain_loss": _cent_rational_view(value.gain_loss, value.currency, signed=True),
             "purchase_value": _cent_rational_view(value.purchase_value, value.currency),
+            "purchase_source": getattr(value, "purchase_source", None),
+            "purchase_report_dates": tuple(day.strftime("%d.%m.%Y") for day in getattr(value, "purchase_report_dates", ())),
             "fx_rate": (_quantity_text(value.price / value.unit_value)
                         if value.price is not None and value.unit_value is not None and value.unit_value.numerator != 0
                         and value.price_currency != value.currency else None),
@@ -4394,8 +4396,14 @@ def create_app(
             # Nutzerentscheidung 8. Dezember 2026: berechnete Werte (letzte Abrechnung, aus Buchungen) zählen in den
             # Summen mit und werden gekennzeichnet (Kern: depot_totals_with_calculated).
             with_calculated = getattr(holdings, "totals_with_calculated", None)
+            report_fallback = {}
+            for item in holdings.items:
+                valuation = item.valuation
+                if valuation and getattr(valuation, "purchase_source", None) == "report":
+                    report_fallback[valuation.currency] = report_fallback.get(valuation.currency, 0) + 1
             totals = (neu_view.totals_view(with_calculated, _cent_money_view, holdings.returns_with_calculated,
-                                           {(metric, currency): count for metric, currency, count in holdings.calculated_counts})
+                                           {(metric, currency): count for metric, currency, count in holdings.calculated_counts},
+                                           report_fallback=report_fallback)
                       if with_calculated is not None else
                       neu_view.totals_view(holdings.totals, _money_view, getattr(holdings, "returns", ())))
             if not requested_depot:
@@ -4419,6 +4427,7 @@ def create_app(
             # Die Kaufwertspalte bezieht sich auf den angezeigten Bestand. Die Bewertung hat ihren eigenen Stichtag.
             fifo = row.get("fifo_cost") if row["current"] != "Unbekannt" else None
             purchase_value = {**fifo, "text": fifo["text"].removeprefix("≈ ")} if fifo else None
+            purchase_source, purchase_report_dates = ("fifo" if fifo else None), ()
             gain_loss, return_ratio, gain_from_bookings = row["gain_loss"], row["return_ratio"], False
             single = len(row["accounts"]) == 1
             market_value, price, price_date = row["market_value"], row["price"], row["price_date"]
@@ -4458,6 +4467,10 @@ def create_app(
                                      "by_last_trade": False}
                 elif valuation["source"] != "api":
                     report_values = None
+                if valuation.get("purchase_source") in {"report", "mixed"} and valuation.get("purchase_value"):
+                    purchase_value = valuation["purchase_value"]
+                    purchase_source = valuation["purchase_source"]
+                    purchase_report_dates = valuation["purchase_report_dates"]
                 gain_loss, return_ratio = valuation["gain_loss"], valuation["return_ratio"]
                 gain_from_bookings = ("api" if valuation["source"] == "api" else
                                       "last_trade" if last_trade else "valuation") if gain_loss else False
@@ -4477,6 +4490,7 @@ def create_app(
                 "quantity_sort": neu_view.sort_value(None if row["current"] == "Unbekannt" else row["current"]),
                 "market_value": neu_view.money(market_value), "valued_by_last_trade": bool(last_trade),
                 "purchase_value": neu_view.money(_cent_view(purchase_value)),
+                "purchase_source": purchase_source, "purchase_report_dates": purchase_report_dates,
                 "entry_price": neu_view.money(row["entry_price"]), "entry_price_source": row["entry_price_source"],
                 "entry_basis": row["entry_basis"], "entry_document_url": row["entry_document_url"],
                 "gain_loss": neu_view.money(gain_loss, signed=True), "gain_from_bookings": gain_from_bookings,
@@ -4986,9 +5000,9 @@ def create_app(
     returns_jobs: dict = {}
     returns_lock = threading.Lock()
 
-    def period_returns_job(as_of: date, depot_ids: tuple[str, ...]) -> dict:
+    def period_returns_job(as_of: date, depot_ids: tuple[str, ...], date_from: date | None = None) -> dict:
         revision = current_data_revision(-1)
-        key = (as_of, depot_ids)
+        key = (as_of, depot_ids, date_from)
         with returns_lock:
             job = returns_jobs.get(key)
             # Ein alter Stand aus dem Rechenstand (Stufe 3) gilt nicht als fertig: beim nächsten Aufruf erneut fragen.
@@ -5004,7 +5018,8 @@ def create_app(
 
         def run():
             try:
-                job["result"] = workflow.get_period_returns(as_of, depot_ids, "EUR", progress)
+                job["result"] = workflow.get_period_returns(as_of, depot_ids, "EUR", progress,
+                                                            **({"date_from": date_from} if date_from is not None else {}))
                 # Nur wo ein alter Stand überhaupt gezeigt wird (Tray mit Hintergrund), kann das Ergebnis veraltet sein.
                 status_getter = getattr(workflow, "get_precompute_status", None)
                 job["stale"] = (job["result"].data_revision != job["revision"] and status_getter is not None
@@ -5018,6 +5033,40 @@ def create_app(
         worker.start()
         # Liegt das Ergebnis im Rechenstand (Stufe 3), ist der Auftrag sofort fertig: kurz warten statt „wird berechnet“.
         worker.join(0.5)
+        return dict(job)
+
+    profile_history_jobs: dict = {}
+    profile_history_lock = threading.Lock()
+
+    def profile_history_job(as_of, date_from, kind):
+        revision = current_data_revision(-1)
+        key = (as_of, date_from, kind)
+        with profile_history_lock:
+            job = profile_history_jobs.get(key)
+            if job is not None and (not job["done"] or job["revision"] == revision):
+                return dict(job)
+            job = {"done": False, "result": (), "count": 0, "total": 0, "error": None, "revision": revision}
+            profile_history_jobs[key] = job
+            while len(profile_history_jobs) > 8:
+                profile_history_jobs.pop(next(iter(profile_history_jobs)))
+
+        def progress(count, total):
+            job["count"], job["total"] = count, total
+
+        def run():
+            try:
+                job["result"] = workflow.get_profile_value_history(as_of, date_from, kind, progress)
+            except ApplicationError as failure:
+                job["error"] = failure.message
+            except Exception:
+                app.logger.exception("Vermögensverlauf konnte nicht berechnet werden")
+                job["error"] = "Vermögensverlauf konnte nicht berechnet werden."
+            finally:
+                job["done"] = True
+
+        worker = threading.Thread(target=run, name="portman-vermoegensverlauf", daemon=True)
+        worker.start()
+        worker.join(0.25)
         return dict(job)
 
     RETURNS_FIRST_YEAR = 2015  # Nutzerauftrag 19.12.2026: Reiter „Rendite“ erst ab 2015
@@ -6058,6 +6107,94 @@ def create_app(
             return render_background_page(failure.message, None, 400)
         return redirect(url_for("neu_background_page", hinweis=task))
 
+    def dashboard_overview(as_of, step, requested_depot, depots, weighting, masters):
+        """Kompakte Stichtagsansichten aus den bestehenden Kernwerten."""
+        from portman_v10.application.depot_totals import holdings_totals
+
+        scoped = [depot for depot in depots if not requested_depot or depot.account_id == requested_depot]
+        names = {depot.account_id: depot.name for depot in scoped}
+        allocation = {"klasse": [], "depot": []}
+        movers, activities = [], []
+        overview = {"allocation": allocation, "winners": [], "losers": [], "activities": [],
+                    "missing_movers": 0, "unvalued": 0, "error": None}
+        if weighting is None:
+            return overview
+
+        def security(instrument_id):
+            master = masters.get(instrument_id)
+            isin = normalize_isin(master.isin) if master else None
+            return {"name": master.name if master else "Wertpapier",
+                    "logo": url_for("instrument_logo", isin=isin) if isin else None,
+                    "url": url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, requested_depot, instrument_id))}
+
+        try:
+            holdings = cached_depot_holdings(as_of, (requested_depot,) if requested_depot else (), False, False)
+            by_depot = {}
+            for item in holdings.items:
+                by_depot.setdefault(item.account_id, []).append(item)
+            for dimension in weighting.dimensions:
+                if dimension.key not in allocation:
+                    continue
+                overview["unvalued"] = max(overview["unvalued"], len(dimension.unvalued_instrument_ids))
+                for group in dimension.groups:
+                    portfolio = dimension.key == "depot"
+                    performance = None
+                    if portfolio:
+                        totals = holdings_totals(tuple(by_depot.get(group.key, ())))
+                        performance = next((item.ratio for item in totals["returns_with_calculated"]
+                                            if item.currency == weighting.currency), None)
+                    allocation[dimension.key].append({
+                        "name": names.get(group.key, "Depot") if portfolio else ASSET_CLASS_LABELS.get(group.key, group.key),
+                        "amount": neu_view.money(_cent_rational_view(group.amount, weighting.currency)),
+                        "ratio": neu_view.percent_view(group.ratio),
+                        "performance": neu_view.percent_view(performance),
+                        "url": url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, group.key)) if portfolio else None})
+            for item in holdings.combined:
+                value = item.valuation
+                if value is None or value.return_ratio is None or value.gain_loss is None or value.currency != weighting.currency:
+                    overview["missing_movers"] += 1
+                    continue
+                movers.append((value.return_ratio, {**security(item.instrument_id),
+                    "amount": neu_view.money(_cent_rational_view(value.market_value, value.currency)),
+                    "gain": neu_view.money(_cent_rational_view(value.gain_loss, value.currency, signed=True), signed=True),
+                    "ratio": neu_view.percent_view(value.return_ratio),
+                    "estimated": getattr(value, "purchase_source", None) in {"report", "mixed"}}))
+            movers.sort(key=lambda entry: entry[0], reverse=True)
+            overview["winners"] = [row for ratio, row in movers if RationalAmount(0) < ratio][:6]
+            overview["losers"] = [row for ratio, row in reversed(movers) if ratio < RationalAmount(0)][:6]
+            for depot in scoped:
+                page = workflow.list_depot_activities(depot.account_id, limit=6, as_of=as_of)
+                activities.extend(page.items)
+            unique = {item.event_id: item for item in activities}
+            recent = sorted(unique.values(), key=lambda item: (item.booking_date, item.event_id), reverse=True)[:6]
+            for item in recent:
+                view = activity_view(item, lambda account_id: names.get(account_id))
+                overview["activities"].append({**security(item.instrument_id), "kind": view["kind"],
+                    "date": neu_view.german_date(item.booking_date), "amount": neu_view.money(view["amount"]),
+                    "url": url_for("transaction_detail", event_id=item.event_id)})
+        except ApplicationError as failure:
+            overview["error"] = failure.message
+        return overview
+
+    DASHBOARD_PERIODS = (("today", "Heute"), ("1w", "1 Woche"), ("1m", "1 Monat"),
+                         ("3m", "3 Monate"), ("6m", "6 Monate"), ("1y", "1 Jahr"),
+                         ("3y", "3 Jahre"), ("5y", "5 Jahre"), ("mtd", "MTD"),
+                         ("ytd", "YTD"), ("all", "Seit Kauf"), ("custom", "Benutzerdefiniert"))
+
+    def dashboard_period_start(period, as_of):
+        if period == "today":
+            return as_of
+        if period == "1w":
+            return as_of - timedelta(days=6)
+        if period == "mtd":
+            return as_of.replace(day=1)
+        if period == "ytd":
+            return as_of.replace(month=1, day=1)
+        if period in {"1m", "3m", "6m", "1y", "3y", "5y"}:
+            amount = int(period[:-1])
+            return shift(as_of, "month" if period.endswith("m") else "year", -amount) + timedelta(days=1)
+        return None
+
     @app.get("/neu", strict_slashes=False)  # auch /neu/ (Startadresse des Tray-Symbols)
     def neu_dashboard_page():
         """Dashboard (Nutzerauftrag 9. Dezember 2026, Vorlage des Nutzers): Gewichtung als Ring, Portfoliowert,
@@ -6065,14 +6202,39 @@ def create_app(
         seit dem ersten Bestand, Wertentwicklung und kumulierte zeitgewichtete Rendite. Nur Kernwerte
         (get_portfolio_weighting, get_dashboard_returns); hier nur Beschriftung und Diagrammgeometrie."""
         today, as_of, error, step, depots, requested_depot = neu_request_state()
+        value_view = request.args.get("value_view", "portfolio")
+        if value_view not in {"portfolio", "cash", "wealth"}:
+            value_view = "portfolio"
+        performance_mode = "rendite" if request.args.get("performance") == "rendite" else "ttwror"
+        include_income = request.args.getlist("include_income")[-1:] != ["0"]
+        period = request.args.get("period", "all")
+        if period not in dict(DASHBOARD_PERIODS):
+            period = "all"
+        try:
+            period_start = dashboard_period_start(period, as_of)
+        except (ValueError, OverflowError):
+            period, period_start = "all", None
+            error = error or "Der Zeitraum liegt außerhalb des verfügbaren Datumsbereichs."
+        if period_start == date.min:
+            period, period_start = "all", None
+            error = error or "Der Zeitraum benötigt einen gültigen Anfangsstichtag."
+        if period == "custom":
+            period_start, date_error = parse_as_of(request.args.get("range_from"), as_of)
+            if date_error or not request.args.get("range_from") or period_start > as_of or period_start == date.min:
+                error = error or "Der Beginn des benutzerdefinierten Zeitraums muss vor oder am Stichtag liegen."
+                period, period_start = "all", None
         move = request.args.get("move")
         if move in {"previous", "next", "today"}:
             target = today if move == "today" else shift(as_of, step, -1 if move == "previous" else 1)
             return redirect(url_for("neu_dashboard_page", date=target.isoformat(), step=step,
-                                    depot=requested_depot or None), code=303)
+                                    depot=requested_depot or None, performance=performance_mode,
+                                    include_income=int(include_income), period=period,
+                                    range_from=period_start.isoformat() if period == "custom" else None,
+                                    value_view=value_view), code=303)
         depot_ids = (requested_depot,) if requested_depot else ()
         ZERO_RATIONAL = RationalAmount(0)
         head, donut, data_revision, weighting = None, (), None, None
+        masters = {}
         profile_totals = None
         try:
             totals = workflow.get_wealth_by_institution(as_of)
@@ -6126,13 +6288,28 @@ def create_app(
                     "value": neu_view.money(_cent_rational_view(assets.total, weighting.currency)),
                     "value_short": neu_view.de_number(assets.total.display(0)) if assets.total is not None else None,
                     "unvalued": len(assets.unvalued_instrument_ids), "total": assets.total}
-        job = period_returns_job(as_of, depot_ids)
+        job = period_returns_job(as_of, depot_ids, period_start)
         dash = {"pending": not job["done"], "count": job["count"], "total": job["total"], "error": job["error"]}
+        if value_view != "portfolio":
+            profile_job = profile_history_job(as_of, period_start, value_view)
+            dash["profile_pending"] = not profile_job["done"]
+            dash["profile_count"], dash["profile_total"] = profile_job["count"], profile_job["total"]
+            dash["profile_error"] = profile_job["error"]
+            if profile_job["done"] and not profile_job["error"]:
+                points = profile_job["result"]
+                chart = neu_view.capital_chart([(point.day.strftime("%d.%m.%y"), point.amount, None)
+                                                for point in points], width=560, height=300)
+                dash["profile_chart"] = {**chart, "hits": tuple(
+                    {**hit, "value": neu_view.money(_cent_rational_view(hit["value"], "EUR")),
+                     "partial": point.unavailable_count} for hit, point in zip(chart["hits"], points))}
+                dash["profile_partial"] = sum(bool(point.unavailable_count) for point in points)
+                dash["profile_other_currencies"] = any(point.other_currency for point in points)
         result = None
         if job["done"] and not job["error"] and head is not None:
             # Der Hintergrundauftrag hat die Monatsrechnung im Kern zwischengespeichert; get_dashboard_returns liest sie.
             try:
-                result = workflow.get_dashboard_returns(as_of, depot_ids, "EUR", weighting=weighting)
+                result = workflow.get_dashboard_returns(as_of, depot_ids, "EUR", weighting=weighting,
+                                                        **({"date_from": period_start} if period_start is not None else {}))
             except ApplicationError as failure:
                 dash["error"] = failure.message
         if result is not None:
@@ -6143,6 +6320,8 @@ def create_app(
                 return {**view, "text": view["text"].removeprefix("≈").strip()} if view else None
 
             def label(start):
+                if period_start is not None:
+                    return start.strftime("%d.%m.%y")
                 return f"{neu_view.MONTH_SHORT[start.month - 1]} {start.year % 100:02d}"
             capital = result.capital
             if capital is not None:
@@ -6151,8 +6330,15 @@ def create_app(
                     "first": label(capital.months[0].period_start),
                     "first_date": neu_view.german_date(capital.months[0].period_start),
                     "gain_ratio": neu_view.percent_view(result.gain_ratio)})
-                chart = neu_view.capital_chart([(label(m.period_start), m.value_end, m.invested) for m in capital.months],
-                                                width=560, height=300)
+                points = [(label(m.period_end if period_start is not None else m.period_start), m.value_end, m.invested)
+                          for m in capital.months]
+                if period_start is not None:
+                    opening = capital.months[0].value_start
+                    opening_day = capital.months[0].period_start - timedelta(days=1)
+                    dash["first_date"] = neu_view.german_date(opening_day)
+                    dash["opening_value"] = euro(opening)
+                    points.insert(0, (label(opening_day), opening, opening))
+                chart = neu_view.capital_chart(points, width=560, height=300)
                 dash["chart"] = {**chart, "hits": tuple({**hit, "value": euro(hit["value"]), "invested": euro(hit["invested"])}
                                                         for hit in chart["hits"])}
                 if result.bridge_error:
@@ -6168,10 +6354,14 @@ def create_app(
                                 "incomplete": item is not None and item.completeness != "complete"}
                     dash.update(gains=part("capital_gains"), earnings=part("earnings"),
                                 realized=part("realized_capital_gains"))
-            cumulative = result.cumulative
+            if performance_mode == "rendite":
+                cumulative = result.simple if include_income else result.simple_without_income
+            else:
+                cumulative = result.cumulative if include_income else result.cumulative_without_income
             if cumulative is not None:
-                dash["perf"] = neu_view.percent_area([(label(day), ratio) for day, ratio in cumulative.points],
-                                                     width=560, height=300)
+                dash["perf"] = neu_view.percent_area(
+                    [(label(day - timedelta(days=1) if period_start is not None else day), ratio)
+                     for day, ratio in cumulative.points], width=560, height=300)
                 dash["perf_ratio"] = neu_view.percent_view(cumulative.ratio)
                 dash["perf_since"] = label(cumulative.since)
                 dash["perf_partial"] = cumulative.partial_count
@@ -6193,7 +6383,21 @@ def create_app(
                                    for item in reversed(metrics.years) if item.year >= RETURNS_FIRST_YEAR)}
         return render_template(
             "neu/dashboard.html", background_pending=background_pending(), head=head, donut=donut, dash=dash, error=error,
-            profile_totals=profile_totals,
+            profile_totals=profile_totals, performance_mode=performance_mode, include_income=include_income,
+            periods=DASHBOARD_PERIODS, period=period, period_start=period_start, as_of=as_of,
+            value_view=value_view,
+            value_tabs=tuple((key, title, url_for("neu_dashboard_page", date=as_of.isoformat(), step=step,
+                                                  depot=requested_depot or None, performance=performance_mode,
+                                                  include_income=int(include_income), period=period,
+                                                  range_from=period_start.isoformat() if period == "custom" else None,
+                                                  value_view=key, _anchor="db-value-card"))
+                             for key, title in (("portfolio", "Depot"), ("cash", "Cash-Bestand"),
+                                                ("wealth", "Gesamtvermögen"))),
+            range_daily=period_start is not None and (as_of - period_start).days < 31,
+            overview=dashboard_overview(as_of, step, requested_depot, depots, weighting, masters),
+            allocation_url=url_for("neu_analysis_page", tab="gewichtung", dim="klasse", date=as_of.isoformat(),
+                                   depot=requested_depot or None, step=step),
+            activities_url=url_for("transactions_page", account=requested_depot or None, to=as_of.isoformat()),
             as_of_text=neu_view.german_date(as_of), as_of_input=as_of.strftime("%d.%m.%Y"), step=step, steps=STEPS,
             is_today=as_of == today, depots=depots,
             selected_depot=requested_depot, data_revision=dash.get("data_revision", data_revision),

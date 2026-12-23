@@ -36,6 +36,25 @@ def texts(totals):
 
 
 class WealthByInstitutionTests(unittest.TestCase):
+    def test_profile_history_uses_exact_eur_totals_and_requested_boundaries(self):
+        from portman_v10.application.institution_totals import profile_history_dates, profile_value_point
+        from portman_v10.domain.rational import RationalAmount
+        accounts = (cash("a", "Cash A", "Bank"), cash("b", "Cash B", "Bank"),
+                    cash("usd", "Dollar", "Bank", "USD"), cash("excluded", "Excluded", "Bank", include_in_total=False),
+                    depot("d", "Depot", "Bank"))
+        overview = Overview(DAY, 1, (line("a", "100"), line("b", None), line("usd", "25", "USD"), line("excluded", "99")))
+        totals = wealth_by_institution(accounts, overview, {"d": market("500")})
+        cash_point = profile_value_point(DAY, totals.cash)
+        wealth_point = profile_value_point(DAY, totals.wealth)
+        self.assertEqual((cash_point.amount, cash_point.unavailable_count, cash_point.other_currency),
+                         (RationalAmount(100), 1, True))
+        self.assertEqual(wealth_point.amount, RationalAmount(600))
+        self.assertEqual(profile_history_dates(None, DAY, date(2026, 12, 30)),
+                         (date(2026, 12, 29), date(2026, 12, 30), DAY))
+        self.assertEqual(profile_history_dates(date(2026, 10, 4), DAY),
+                         (date(2026, 10, 31), date(2026, 11, 30), DAY))
+
+
     def test_sums_cash_and_depot_market_values_per_bank_and_overall(self):
         accounts = (cash("g1", "Giro", "Bank A"), cash("k1", "Kreditkarte", "Bank A", subtype="credit_card"),
                     depot("d1", "Depot A", "Bank A"), cash("t1", "Tagesgeld", "Bank B"), depot("d2", "Depot B", "Bank B"))
@@ -50,15 +69,15 @@ class WealthByInstitutionTests(unittest.TestCase):
         self.assertEqual(texts(result.wealth), [("EUR", "18500.35", 0)])
         self.assertEqual(texts(result.cash), [("EUR", "6000.25", 0)])
 
-    def test_unknown_value_gives_no_partial_sum_and_counts_missing(self):
+    def test_bank_totals_require_complete_values_and_profile_totals_count_missing(self):
         accounts = (cash("g1", "Giro", "Bank A"), depot("d1", "Depot ohne Kurswert", "Bank A"),
                     cash("g2", "Giro ohne Stand", "Bank B"))
         overview = Overview(DAY, 1, (line("g1", "100"),))
         result = wealth_by_institution(accounts, overview, {"d1": market(None, completeness="incomplete")})
         self.assertEqual(texts(result.institutions[0].totals), [("EUR", None, 1)])
         self.assertEqual(texts(result.institutions[1].totals), [("EUR", None, 1)], "Konto ohne Stand ist unbekannt, nicht 0")
-        self.assertEqual(texts(result.wealth), [("EUR", None, 2)])
-        self.assertEqual(texts(result.cash), [("EUR", None, 1)])
+        self.assertEqual(texts(result.wealth), [("EUR", "100", 2)])
+        self.assertEqual(texts(result.cash), [("EUR", "100", 1)])
 
     def test_excluded_cash_and_depot_remain_visible_but_do_not_contribute_to_totals(self):
         accounts = (cash("included", "Giro", "Bank A"), cash("excluded", "Tagesgeld", "Bank A", include_in_total=False),

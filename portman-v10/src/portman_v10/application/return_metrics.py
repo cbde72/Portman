@@ -89,7 +89,7 @@ def _window_start(returns: PortfolioReturns, earliest: date, as_of: date) -> dat
         month = months[index]
         if month.period_start < earliest or _flow(month) is None:
             break
-        previous = months[index - 1].value_end if index else ZERO
+        previous = months[index - 1].value_end if index else returns.opening_value
         if previous is not None:
             start = month.period_start
     return start
@@ -111,7 +111,7 @@ def return_metrics(returns: PortfolioReturns, capital: CapitalOverview | None, c
         return ReturnMetrics(earliest, as_of, None, None, None, None, None,
                              "Kapitalbewegung oder Depotwert ohne Bewertung", None, None, years)
     before = [month for month in returns.capital if month.period_end < since]
-    start_value = before[-1].value_end if before else ZERO
+    start_value = before[-1].value_end if before else returns.opening_value
     window = [month for month in returns.capital if since <= month.period_start and month.period_end <= as_of]
     until, end_value = window[-1].period_end, window[-1].value_end
     flows = [(since - timedelta(days=1), start_value)] if start_value != ZERO else []

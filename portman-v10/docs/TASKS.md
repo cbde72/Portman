@@ -2100,4 +2100,49 @@ Nutzerauftrag: Deka- und FNZ-Depot wie comdirect/Baader auf Vollständigkeit pr�
 
 - Geprüft: Live-Seite `/neu/bestand` zeigte im betroffenen Depot sämtliche offenen Wertpapiere samt aktuellem Kurswert. Der Hinweis „ohne 6 Positionen“ bezieht sich auf die Wertentwicklung, nicht auf den Stückbestand.
 - Ursache: Bei sechs Wertpapieren fehlen Anschaffungskosten in der FIFO-Kostenbasis. Der letzte Depotreport enthält Kaufwerte derselben Stückzahlen; die aktuelle Bewertungslogik `value_current_holdings` verwendet jedoch ausschließlich die FIFO-Restkosten, sodass ohne vollständige Kostenbasis die daraus berechnete Wertentwicklung unbekannt bleibt.
-- Die Diagnose ist abgeschlossen. Eine fachliche Entscheidung über einen gekennzeichneten Report-Kaufwert als Ersatz für unvollständiges FIFO wurde noch nicht getroffen.
+- Nutzerentscheidung: Fehlt die FIFO-Kostenbasis, wird der Kaufwert des letzten Finanzreports bei übereinstimmender Stückzahl und Währung verwendet. Die Bestandsansicht kennzeichnet Herkunft und Reportdatum sowie die Anzahl der ersetzten Werte in den Summen.
+- Prüfung auf einer isolierten Profilkopie zum 22.12.2026: 18 offene Positionen, davon sechs mit Report-Kaufwert und vollständiger Wertentwicklung. Die Bestandsseite lieferte HTTP 200.
+
+
+### Dashboard-Kompaktübersicht (23.12.2026)
+
+- Implementiert: neben der Rendite Allokation mit Reitern Portfolios und Anlageklassen, sechs jüngste Depotaktivitäten sowie sechs Gewinner und Verlierer. Stichtag und Depotauswahl wirken auf alle Kacheln. Portfolio-Performance und Top-Mover verwenden die Wertentwicklung der offenen Positionen (Gewinn/Verlust im Verhältnis zum Kaufwert). Fehlende Werte bleiben unbekannt.
+- Automatisch geprüft: Dashboard-Renditetest; auf einer isolierten Profilkopie am aktuellen und einem historischen Stichtag je HTTP 200, sechs Aktivitäten und zwölf Top-Mover.
+- Nutzerprüfung offen: nach Neustart unter /neu zwischen den Reitern umschalten, Depot und Stichtag ändern und die Detailverweise prüfen.
+
+
+### Dashboard-Performance-Auswahl (23.12.2026)
+
+- Implementiert: Auswahlmenü der Performance-Kachel mit Rendite (kumulierter Erfolg geteilt durch Anfangswert plus Netto-Kapitalzuflüsse) und TTWROR (verkettete Monatsrenditen nach Modified Dietz). Der Schalter für Dividenden/Erträge und realisierte Kurserfolge verändert den Erfolg; Gebühren und Steuern bleiben einbezogen. Fehlende Werte und Teilmonate werden gekennzeichnet.
+- Alle vier Varianten werden aus derselben Monatsrechnung berechnet und im gemeinsamen Dashboard-Rechenstand gespeichert. Depotauswahl und Stichtagsnavigation übernehmen die Auswahl. Die bestehende TTWROR-Anzeige bleibt voreingestellt.
+- Automatisch geprüft: 24 Tests einschließlich exakter Gewinne mit/ohne Erträge und realisierte Kurserfolge, aller vier Diagrammvarianten und bestehender Monatsrenditen.
+- Nutzerprüfung offen: nach Tray-Neustart unter /neu in der Performance-Kachel die vier Kombinationen wählen und Verlauf sowie Kennzahl prüfen.
+
+
+### Dashboard-Zeitraumauswahl (23.12.2026)
+
+- Implementiert: Auswahl unter Gesamtvermögen (rechts) für Heute, Woche, 1/3/6 Monate, 1/3/5 Jahre, MTD, YTD, Seit Kauf und einen benutzerdefinierten Zeitraum von/bis. Stichtag und Depot sowie Performance-Methode und Ertragsschalter bleiben erhalten. Seit Kauf bleibt voreingestellt.
+- Der Rechenkern wertet den gewählten Zeitraum mit eigenem Anfangswert, Kapitalzuflüssen, Differenzen und Renditen aus. Bis 31 Tage Tagesintervalle, darüber Monatsintervalle mit genauem Beginn und Ende. Heute verwendet den Vortageswert bis zum Stichtag; verfügbare Tageskurse. Kapitalbasis und Jahreswerte beziehen sich bei Auswahl auf den Zeitraum.
+- Automatisch geprüft: 24 bisherige Rendite-/Dashboard-Tests und zwei neue Zeitraumtests; zusätzlich auf isolierter Profilkopie Heute, Woche, Monat, Jahr und benutzerdefinierte Spanne jeweils HTTP 200 mit Wertentwicklungs- und Performance-Diagramm.
+- Nutzerprüfung offen: nach Tray-Neustart unter /neu die Auswahl, die Darstellung für kurze und lange Zeiträume und die Datumsbereiche prüfen.
+
+
+### Splitbereinigte Stichtagsbewertung (23.12.2026)
+
+- Ursache eines zu hohen Dashboard-Anfangswerts festgestellt: Nach einem gebuchten Split war ein davor liegender Kurs mit der neuen Stückzahl multipliziert worden. Die Preisfortschreibung rechnet Report-, Handels- und API-Kurse nun anhand der belegten Splitverhältnisse exakt auf die Stückbasis des Bewertungsstichtags um. Reverse-Splits und mehrere Splits sind berücksichtigt; ein unklarer Split ergibt einen unbekannten Kurs. Ursprüngliche Report- und Kurswerte bleiben erhalten.
+- Automatisch geprüft: 32 Tests einschließlich Split zwischen Reportkurs und Stichtag, API-Kurs und Performance-Brücke. Die beanstandete Einjahresansicht wurde auf einer isolierten Profilkopie erneut gerendert; Anfangswert und Diagramm stimmen überein.
+- Nutzerprüfung offen: nach Neustart den Einjahres-Anfangswert sowie die Bestandsdarstellung vor und nach dem Split vergleichen.
+
+
+### Dashboard-Kopfzeilenreiter und Vermögensverlauf (23.12.2026)
+
+- Allokation und Top Mover: kompakte Optionsreiter direkt in der Kopfzeile. Die Fokusposition befindet sich innerhalb der jeweiligen Registerkarte; beide Inhalte belegen dieselbe Grid-Zelle, damit die Höhe beim Wechsel erhalten bleibt.
+- Wertentwicklung: zusätzliche Reiter Cash-Bestand und Gesamtvermögen. Historische EUR-Kennzahlen aller aktiven, einbezogenen Konten aus derselben Kernberechnung wie die Dashboard-Kopfwerte; Fremdwährungen bleiben separat, Teilbeträge sind gekennzeichnet. Die ausgewählte Zeitspanne und der Stichtag bleiben erhalten. Die zusätzlichen Verläufe werden erst beim Aufrufen im Hintergrund berechnet und gespeichert.
+- Automatisch geprüft: Chromium-Test der Reiter bei 1280 und 1920 Pixeln (Scrollposition und Kachelhöhe konstant); neue Kern- und Dashboard-Tests. Auf isolierter Profilkopie Tageswerte für eine Woche und jeweils 240 historische Stichtage für Cash und Gesamtvermögen erfolgreich berechnet. Der erste vollständige Vermögensverlauf benötigt auf dem Profil rund 42 Sekunden und bleibt im Rechenstand verfügbar.
+- Nutzerprüfung offen: nach Tray-Neustart unter /neu Allokations- und Top-Mover-Reiter umschalten und die beiden Verlaufsreiter im gewählten Zeitraum prüfen.
+
+
+### Historische Kurslücken (23.12.2026)
+
+- Auf dem Datenserver wurde ein historischer Schlusskurs mit tatsächlichem Handelsplatz und Quellenangabe ergänzt. Zusätzlich wurden fünf historische Jahresendkurse aus veröffentlichten Emittentendaten gespeichert und über die Datenserver-API verifiziert.
+- Die Übernahme in die lokale transaktionale Kursablage und die erneute historische Bewertung wurden geprüft. Acht zuvor unbekannte Monatsrenditen sind wieder berechenbar. Die verbleibende Kurswertlücke am ersten Bestandsmonat beruht auf einer unvollständigen Stückbuchung; fehlende Buchungsdaten und nicht eindeutig verifizierbare historische Kursreihen bleiben offen. Kursdaten und Depotprofile befinden sich ausschließlich in den Laufzeitverzeichnissen.

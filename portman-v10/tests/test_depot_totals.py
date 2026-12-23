@@ -155,3 +155,36 @@ class CalculatedTotalsTests(unittest.TestCase):
         self.assertEqual(result["calculated_counts"], (("gain_loss", "EUR", 1), ("market_value", "EUR", 1), ("purchase_value", "EUR", 1)))
         ratio = next(item.ratio for item in result["returns_with_calculated"] if item.currency == "EUR")
         self.assertEqual(ratio, RationalAmount.from_decimal("11.67") / RationalAmount.from_decimal("113.33"))
+
+
+    def test_report_purchase_value_fallback_requires_matching_quantity_and_currency(self):
+        from dataclasses import replace
+        from portman_v10.application.contracts import DepotValuation
+        from portman_v10.application.depot_totals import combine_holdings_by_instrument, holdings_totals, value_current_holdings
+
+        day, report_day = date(2026, 12, 31), date(2026, 12, 1)
+        report = DepotHolding("d1", "i1", day, report_day, RationalAmount(2), RationalAmount(2), "reported",
+                              purchase_value=ExactValue("80"), purchase_value_currency="EUR",
+                              valuation=DepotValuation(RationalAmount(50), "EUR", day, "api",
+                                                       RationalAmount(50), "EUR"))
+        valued = value_current_holdings([report])[0]
+        self.assertEqual(valued.valuation.purchase_source, "report")
+        self.assertEqual(valued.valuation.purchase_report_dates, (report_day,))
+        self.assertEqual(valued.valuation.gain_loss, RationalAmount(20))
+        self.assertEqual(valued.valuation.return_ratio, RationalAmount(1, 4))
+        totals = {total.metric: total.amount for total in holdings_totals((valued,))["totals_with_calculated"]}
+        self.assertEqual(totals["purchase_value"], ExactValue("80"))
+        self.assertEqual(totals["gain_loss"], ExactValue("20"))
+        fifo = replace(report, account_id="d2", fifo_cost_basis=RationalAmount(90), fifo_cost_currency="EUR")
+        valued = value_current_holdings([report, fifo])
+        self.assertEqual(valued[1].valuation.purchase_source, "fifo")
+        combined = combine_holdings_by_instrument(valued)[0].valuation
+        self.assertEqual((combined.purchase_value, combined.gain_loss, combined.purchase_source),
+                         (RationalAmount(170), RationalAmount(30), "mixed"))
+        for invalid in (replace(report, current_quantity=RationalAmount(3)),
+                        replace(report, purchase_value_currency="USD"), replace(report, status="conflict"),
+                        replace(report, purchase_value=None)):
+            with self.subTest(invalid=invalid):
+                valuation = value_current_holdings([invalid])[0].valuation
+                self.assertIsNone(valuation.purchase_source)
+                self.assertIsNone(valuation.gain_loss)

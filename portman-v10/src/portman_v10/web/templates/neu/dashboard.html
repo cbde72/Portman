@@ -4,6 +4,11 @@
 <div class="analysis-view dashboard-view" id="dashboard-view">
   {# Filterleiste: Depotauswahl und Stichtag (GET, ohne JavaScript nutzbar). #}
   <form method="get" action="{{ url_for('neu_dashboard_page') }}" class="filterbar" id="db-filter">
+    <input type="hidden" name="performance" value="{{ performance_mode }}">
+    <input type="hidden" name="value_view" value="{{ value_view }}">
+    <input type="hidden" name="include_income" value="{{ 1 if include_income else 0 }}">
+    <input type="hidden" name="period" value="{{ period }}">
+    {% if period == "custom" %}<input type="hidden" name="range_from" value="{{ period_start.isoformat() }}">{% endif %}
     <label class="visually-hidden" for="db-depot">Depot</label>
     <select id="db-depot" name="depot" class="select" title="Depot">
       <option value=""{% if not selected_depot %} selected{% endif %}>Alle Depots</option>
@@ -47,6 +52,26 @@
     </dl>
   </section>
   {% endif %}
+  <div class="db-period-toolbar" id="db-period-toolbar">
+    {% if period_start %}<span class="db-hint" id="db-selected-period">{{ period_start.strftime("%d.%m.%Y") }} – {{ as_of.strftime("%d.%m.%Y") }}{% if period == "today" %} · Vortageswert bis Stichtag{% endif %}</span>{% endif %}
+    <details class="db-period-options" id="db-period-options">
+      <summary class="db-performance-trigger" title="Zeitraum auswählen">{{ dict(periods)[period] }} <span aria-hidden="true">⌄</span></summary>
+      <div class="db-period-menu">
+        {% for key, label in periods if key != "custom" %}
+        <a{% if key == period %} class="is-selected" aria-current="true"{% endif %} href="{{ url_for('neu_dashboard_page', date=as_of.isoformat(), step=step, depot=selected_depot or none, performance=performance_mode, include_income=1 if include_income else 0, period=key, value_view=value_view) }}">{{ label }}</a>
+        {% endfor %}
+        <details class="db-period-custom"{% if period == "custom" %} open{% endif %}>
+          <summary>Benutzerdefiniert</summary>
+          <form method="get" action="{{ url_for('neu_dashboard_page') }}">
+            <input type="hidden" name="value_view" value="{{ value_view }}"><input type="hidden" name="period" value="custom"><input type="hidden" name="step" value="{{ step }}"><input type="hidden" name="depot" value="{{ selected_depot }}"><input type="hidden" name="performance" value="{{ performance_mode }}"><input type="hidden" name="include_income" value="{{ 1 if include_income else 0 }}">
+            <label for="db-range-from">Von</label><input required id="db-range-from" type="date" name="range_from" value="{{ period_start.isoformat() if period_start else as_of.replace(day=1).isoformat() }}">
+            <label for="db-range-to">Bis</label><input required id="db-range-to" type="date" name="date" value="{{ as_of.isoformat() }}">
+            <button type="submit" class="btn btn-primary">Anzeigen</button>
+          </form>
+        </details>
+      </div>
+    </details>
+  </div>
   {% if head %}
   <section class="db-head" id="db-head" aria-label="Portfolio">
     <figure class="db-donut">
@@ -65,8 +90,8 @@
           <p class="db-label">Portfoliowert{% if dash.gain_ratio %} <span class="pill {{ dash.gain_ratio.tone }}" title="Wertzuwachs auf das investierte Kapital">{{ '↑' if dash.gain_ratio.tone == 'positive' else '↓' if dash.gain_ratio.tone == 'negative' else '' }} {{ dash.gain_ratio.text.lstrip('+−-') }}&nbsp;%</span>{% endif %}</p>
           <p class="db-value" id="db-value">{% if head.value %}{{ head.value.text }}&nbsp;{{ head.value.currency }}{% else %}–{% endif %}{% if head.unvalued %}<sup title="{{ head.unvalued }} Positionen ohne Kurs nicht enthalten">*</sup>{% endif %}</p>
           <dl class="db-pairs">
-            {% if dash.first_date %}<div><dt>Wert am {{ dash.first_date }}</dt><dd>0,00&nbsp;€</dd></div>{% endif %}
-            <div><dt>Investiert</dt><dd id="db-invested">{% if dash.invested %}{{ dash.invested.text }}&nbsp;{{ dash.invested.currency }}{% if dash.unvalued %}<sup title="{{ dash.unvalued }} Bewegungen ohne Wert nicht enthalten">*</sup>{% endif %}{% elif dash.pending %}…{% else %}–{% endif %}</dd></div>
+            {% if dash.first_date %}<div><dt>Wert am {{ dash.first_date }}</dt><dd>{% if period_start %}{% if dash.opening_value %}{{ dash.opening_value.text }}&nbsp;{{ dash.opening_value.currency }}{% else %}–{% endif %}{% else %}0,00&nbsp;€{% endif %}</dd></div>{% endif %}
+            <div><dt>{{ "Kapitalbasis" if period_start else "Investiert" }}</dt><dd id="db-invested">{% if dash.invested %}{{ dash.invested.text }}&nbsp;{{ dash.invested.currency }}{% if dash.unvalued %}<sup title="{{ dash.unvalued }} Bewegungen ohne Wert nicht enthalten">*</sup>{% endif %}{% elif dash.pending %}…{% else %}–{% endif %}</dd></div>
           </dl>
         </div>
         <div class="db-side" id="db-side">
@@ -77,7 +102,7 @@
             </dl>
           </div>
           <div><p class="db-label">Rendite{% if dash.perf_since %} seit {{ dash.perf_since }}{% endif %}</p><p class="db-big tone-{{ dash.perf_ratio.tone if dash.perf_ratio else '' }}" id="db-perf-ratio">{% if dash.perf_ratio %}{{ dash.perf_ratio.text }}&nbsp;%{% elif dash.pending %}…{% else %}–{% endif %}</p>
-            <p class="db-hint">zeitgewichtet, verkettet</p></div>
+            <p class="db-hint">{{ "zeitgewichtet, verkettet" if performance_mode == "ttwror" else "einfach, bezogen auf eingesetztes Kapital" }}{% if not include_income %} · ohne Erträge und realisierte Kurserfolge{% endif %}</p></div>
         </div>
       </div>
     </div>
@@ -86,31 +111,64 @@
   <div class="db-cards">
     {% if dash.pending %}
     <div class="empty db-pending" id="db-pending" role="status" aria-live="polite">
-      <p class="empty-title">Verlauf wird berechnet …{% if dash.total %} {{ dash.count }} von {{ dash.total }} Monaten{% endif %}</p>
+      <p class="empty-title">Verlauf wird berechnet …{% if dash.total %} {{ dash.count }} von {{ dash.total }} {{ "Intervallen" if period_start else "Monaten" }}{% endif %}</p>
       <p>Die Seite lädt in wenigen Sekunden neu.</p>
     </div>
     <script nonce="{{ csp_nonce() }}">setTimeout(function () { location.reload(); }, 2500);</script>
     {% elif dash.error %}
     <p class="alert" role="alert">{{ dash.error }}</p>
     {% else %}
-    <section class="card db-card" aria-labelledby="db-chart-title">
-      <header class="db-card-head"><h2 id="db-chart-title" class="db-card-tab is-active">Wertentwicklung</h2><a class="db-more" href="{{ analysis_url }}">Kapital ›</a></header>
-      {% if dash.chart %}
+    <section class="card db-card" aria-labelledby="db-chart-title" id="db-value-card" data-value-view="{{ value_view }}">
+      <header class="db-card-head db-overview-head">
+        <div class="db-overview-heading"><h2 id="db-chart-title" class="db-card-tab is-active">Wertentwicklung</h2>
+          <nav class="db-value-tabs" aria-label="Wertentwicklung auswählen">{% for key, title, link in value_tabs %}<a href="{{ link }}"{% if key == value_view %} class="is-selected" aria-current="page"{% endif %}>{{ title }}</a>{% endfor %}</nav>
+        </div><a class="db-more" href="{{ analysis_url }}">Kapital ›</a>
+      </header>
+      {% set chart = dash.chart if value_view == "portfolio" else dash.profile_chart %}
+      {% if value_view != "portfolio" and dash.profile_pending %}
+        <p class="empty-title" role="status">Verlauf wird berechnet …{% if dash.profile_total %} {{ dash.profile_count }} von {{ dash.profile_total }} Stichtagen{% endif %}</p>
+        <script nonce="{{ csp_nonce() }}">setTimeout(function () { location.reload(); }, 2500);</script>
+      {% elif value_view != "portfolio" and dash.profile_error %}<p class="alert">{{ dash.profile_error }}</p>
+      {% elif chart and chart.value_path %}
       <figure class="return-chart cap-chart" id="db-value-chart">
-        <svg viewBox="-4 0 {{ dash.chart.width + 72 }} {{ dash.chart.height }}" role="img" aria-label="Portfoliowert und zugeführtes Kapital je Monat">
-          {% for tick in dash.chart.ticks %}<line x1="0" x2="{{ dash.chart.width }}" y1="{{ tick.y }}" y2="{{ tick.y }}" class="grid{% if tick.zero %} zero{% endif %}"/><text x="{{ dash.chart.width + 6 }}" y="{{ tick.y|float + 4 }}" class="tick">{{ tick.text }}</text>{% endfor %}
-          <path d="{{ dash.chart.area_path }}" class="cap-area"/>
-          <path d="{{ dash.chart.invested_path }}" class="cap-invested"/>
-          <path d="{{ dash.chart.value_path }}" class="cap-value"/>
-          {% for label in dash.chart.labels %}<text x="{{ label.x }}" y="{{ dash.chart.height - 6 }}" class="axis-label">{{ label.text }}</text>{% endfor %}
-          {% for hit in dash.chart.hits %}<rect x="{{ hit.x }}" y="0" width="{{ hit.w }}" height="{{ dash.chart.height - 24 }}" class="cap-hit"><title>{{ hit.label }}: Portfoliowert {{ hit.value.text ~ ' €' if hit.value else '–' }} · Zugeführtes Kapital {{ hit.invested.text ~ ' €' if hit.invested else '–' }}</title></rect>{% endfor %}
+        <svg viewBox="-4 0 {{ chart.width + 72 }} {{ chart.height }}" role="img" aria-label="{{ 'Portfoliowert und Kapitalbasis im Zeitraum' if value_view == 'portfolio' else ('Cash-Bestand im Zeitraum' if value_view == 'cash' else 'Gesamtvermögen im Zeitraum') }}">
+          {% for tick in chart.ticks %}<line x1="0" x2="{{ chart.width }}" y1="{{ tick.y }}" y2="{{ tick.y }}" class="grid{% if tick.zero %} zero{% endif %}"/><text x="{{ chart.width + 6 }}" y="{{ tick.y|float + 4 }}" class="tick">{{ tick.text }}</text>{% endfor %}
+          {% if value_view == "portfolio" %}<path d="{{ chart.area_path }}" class="cap-area"/>
+          <path d="{{ chart.invested_path }}" class="cap-invested"/>{% endif %}
+          <path d="{{ chart.value_path }}" class="cap-value"/>
+          {% for label in chart.labels %}<text x="{{ label.x }}" y="{{ chart.height - 6 }}" class="axis-label">{{ label.text }}</text>{% endfor %}
+          {% for hit in chart.hits %}<rect x="{{ hit.x }}" y="0" width="{{ hit.w }}" height="{{ chart.height - 24 }}" class="cap-hit"><title>{{ hit.label }}: {{ "Portfoliowert" if value_view == "portfolio" else ("Cash-Bestand" if value_view == "cash" else "Gesamtvermögen") }} {{ hit.value.text ~ ' €' if hit.value else '–' }}{% if value_view == "portfolio" %} · Zugeführtes Kapital {{ hit.invested.text ~ ' €' if hit.invested else '–' }}{% elif hit.partial %} · {{ hit.partial }} Werte fehlen{% endif %}</title></rect>{% endfor %}
         </svg>
-        <figcaption class="cap-legend"><span class="cap-key cap-key-value" aria-hidden="true"></span>Portfoliowert <span class="cap-key cap-key-invested" aria-hidden="true"></span>Zugeführtes Kapital</figcaption>
+        <figcaption class="cap-legend"><span class="cap-key cap-key-value" aria-hidden="true"></span>{% if value_view == "portfolio" %}Portfoliowert <span class="cap-key cap-key-invested" aria-hidden="true"></span>{{ "Kapitalbasis (Anfangswert + Netto-Zuflüsse)" if period_start else "Zugeführtes Kapital" }}{% else %}{{ "Cash-Bestand" if value_view == "cash" else "Gesamtvermögen" }} · gesamte einbezogene Konten in EUR{% if dash.profile_other_currencies %}; andere Währungen separat{% endif %}{% if dash.profile_partial %}; {{ dash.profile_partial }} Stichtage mit Teilbeträgen{% endif %}{% endif %}</figcaption>
       </figure>
       {% else %}<p class="empty-title">Kein Verlauf</p>{% endif %}
     </section>
     <section class="card db-card" aria-labelledby="db-perf-title">
-      <header class="db-card-head"><h2 id="db-perf-title" class="db-card-tab is-active">Performance</h2><a class="db-more" href="{{ returns_url }}">Rendite ›</a></header>
+      <header class="db-card-head db-perf-head"><h2 id="db-perf-title" class="db-card-tab is-active">Performance</h2>
+        <div class="db-perf-actions">
+          <details class="db-performance-options" id="db-performance-options">
+            <summary class="db-performance-trigger" title="Performanceberechnung auswählen">{{ "TTWROR" if performance_mode == "ttwror" else "Rendite" }} · {{ "inkl." if include_income else "ohne" }} Dividenden <span aria-hidden="true">⌄</span></summary>
+            <form method="get" action="{{ url_for('neu_dashboard_page') }}" class="db-performance-menu">
+              <input type="hidden" name="date" value="{{ as_of_input }}"><input type="hidden" name="step" value="{{ step }}"><input type="hidden" name="depot" value="{{ selected_depot }}">
+              <input type="hidden" name="value_view" value="{{ value_view }}"><input type="hidden" name="period" value="{{ period }}">
+              {% if period == "custom" %}<input type="hidden" name="range_from" value="{{ period_start.isoformat() }}">{% endif %}
+              <fieldset><legend>Performance</legend>
+                <label><input type="radio" name="performance" value="rendite"{% if performance_mode == "rendite" %} checked{% endif %}> Rendite</label>
+                <p>Erfolg geteilt durch (Anfangswert + Netto-Kapitalzuflüsse).</p>
+                <label><input type="radio" name="performance" value="ttwror"{% if performance_mode == "ttwror" %} checked{% endif %}> TTWROR</label>
+                <p>Zeitgewichtete, verkettete {{ "Tagesrenditen" if range_daily else "Monatsrenditen" }} (Modified Dietz).</p>
+              </fieldset>
+              <fieldset><legend>Einbeziehen</legend>
+                <input type="hidden" name="include_income" value="0">
+                <label><input type="checkbox" name="include_income" value="1"{% if include_income %} checked{% endif %}> Dividenden und realisierte Gewinne/Verluste</label>
+                <p>Gebühren und Steuern fließen in beide Varianten ein.</p>
+              </fieldset>
+              <button type="submit" class="btn btn-primary">Übernehmen</button>
+            </form>
+          </details>
+          <a class="db-more" href="{{ returns_url }}">Rendite ›</a>
+        </div>
+      </header>
       {% if dash.perf and dash.perf.line %}
       <figure class="return-chart db-perf{% if dash.perf.negative %} is-negative{% endif %}" id="db-perf-chart">
         <svg viewBox="-4 0 {{ dash.perf.width + 60 }} {{ dash.perf.height }}" role="img" aria-label="Kumulierte Rendite seit {{ dash.perf_since }}">
@@ -120,10 +178,12 @@
           {% for label in dash.perf.labels %}<text x="{{ label.x }}" y="{{ dash.perf.height - 6 }}" class="axis-label">{{ label.text }}</text>{% endfor %}
           {% for hit in dash.perf.hits %}<rect x="{{ hit.x }}" y="0" width="{{ hit.w }}" height="{{ dash.perf.height - 24 }}" class="cap-hit"><title>{{ hit.label }}: {{ hit.text }}</title></rect>{% endfor %}
         </svg>
-        <figcaption class="cap-legend">Kumulierte Rendite seit {{ dash.perf_since }}, zeitgewichtet (Kursgewinne, Erträge, nach Gebühren und Steuern){% if dash.perf_partial %}; {{ dash.perf_partial }} Monate nur über die bewerteten Wertpapiere{% endif %}. Davor fehlen Kurse für einzelne Monate.</figcaption>
+        <figcaption class="cap-legend">Kumulierte Rendite seit {{ dash.perf_since }}, {{ ("zeitgewichtet, verkettete Tagesrenditen (Modified Dietz)" if range_daily else "zeitgewichtet, verkettete Monatsrenditen (Modified Dietz)") if performance_mode == "ttwror" else "Erfolg ÷ (Anfangswert + Netto-Kapitalzuflüsse)" }}. {{ "Mit Dividenden und realisierten Kurserfolgen" if include_income else "Ohne Dividenden und realisierte Kurserfolge" }}, nach Gebühren und Steuern{% if dash.perf_partial %}; {{ dash.perf_partial }} {{ "Intervalle" if period_start else "Monate" }} nur über die bewerteten Wertpapiere{% if performance_mode == "rendite" %} (bekannte Kapitalbasis des Depots){% endif %}{% endif %}.</figcaption>
       </figure>
       {% else %}<p class="empty-title">Keine lückenlose Rendite bis zum Stichtag</p>{% endif %}
     </section>
+    {% endif %}
+    <div class="db-summary-grid">
     <section class="card db-card db-returns" aria-labelledby="db-returns-title" id="db-returns">
       <header class="db-card-head"><h2 id="db-returns-title" class="db-card-tab is-active">Rendite</h2><a class="db-more" href="{{ returns_url }}">Rendite ›</a></header>
       {% set m = dash.metrics %}
@@ -150,12 +210,13 @@
         </tbody>
       </table>
       {% endif %}
-      <p class="db-hint">IZF und TTWROR über denselben Zeitraum bis {{ m.until }}{% if m.irr_note %}; IZF: {{ m.irr_note }}{% endif %}. Jahre: laufendes Jahr bis zum Stichtag; „–“ nicht bestimmbar (nie 0).</p>
+      <p class="db-hint">IZF und TTWROR über denselben Zeitraum bis {{ m.until }}{% if m.irr_note %}; IZF: {{ m.irr_note }}{% endif %}. {{ "Jahreswerte innerhalb des gewählten Zeitraums;" if period_start else "Jahre: laufendes Jahr bis zum Stichtag;" }} „–“ nicht bestimmbar (nie 0).</p>
       {% else %}<p class="empty-title">Keine Rendite bis zum Stichtag</p>{% endif %}
     </section>
-    {% endif %}
+    {% include "neu/_dashboard_overview.html" %}
+    </div>
   </div>
-  <p class="note" id="db-note">Investiert = Käufe − Verkäufe (Erlös) + Ein- − Auslieferungen. Kursgewinn, Dividenden und Realisiert aus der Berechnungsbrücke seit dem ersten Bestand. „–“: nicht belegt (nie 0); *: unvollständig.</p>
+  <p class="note" id="db-note">{{ "Kapitalbasis = Anfangswert + Käufe − Verkäufe (Erlös) + Ein- − Auslieferungen; Kursgewinn, Dividenden und Realisiert im ausgewählten Zeitraum." if period_start else "Investiert = Käufe − Verkäufe (Erlös) + Ein- − Auslieferungen. Kursgewinn, Dividenden und Realisiert aus der Berechnungsbrücke seit dem ersten Bestand." }} „–“: nicht belegt (nie 0); *: unvollständig.</p>
 </div>
 {% endblock %}
 {% block status %}{% if data_revision is not none %}<span class="hide-small" id="data-revision">Datenrevision {{ data_revision }}</span>{% endif %}{% endblock %}

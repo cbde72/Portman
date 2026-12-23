@@ -85,22 +85,70 @@ def performance_map(holdings: DepotHoldings, asset_types: dict[str, str | None],
                           len(weights.unvalued_instrument_ids))
 
 
-def cumulative_return(returns: PortfolioReturns) -> CumulativeReturn | None:
+def _monthly_ratio(month, include_income: bool):
+    if include_income:
+        return month.ratio
+    gain = month.gain_without_income
+    return gain / month.capital if month.ratio is not None and gain is not None and month.capital is not None and ZERO < month.capital else None
+
+
+def cumulative_return(returns: PortfolioReturns, *, include_income: bool = True) -> CumulativeReturn | None:
     """Letzte lückenlose Folge bekannter Monate, verkettet: (1 + r1)(1 + r2)… − 1."""
     run = []
     for month in reversed([month for month in returns.months if month.status != "empty"]):
-        if month.ratio is None:
+        ratio = _monthly_ratio(month, include_income)
+        if ratio is None:
             break
-        run.append(month)
+        run.append((month, ratio))
     if not run:
         return None
     run.reverse()
-    growth, points = ONE, [(run[0].period_start, ZERO)]
-    for month in run:
-        growth = growth * (ONE + month.ratio)
+    since = run[0][0].period_start
+    growth, points = ONE, [(since, ZERO)]
+    for month, ratio in run:
+        growth = growth * (ONE + ratio)
         points.append((month.period_end + timedelta(days=1), growth - ONE))
-    return CumulativeReturn(run[0].period_start, tuple(points), growth - ONE,
-                            sum(1 for month in run if month.status == "partial"))
+    return CumulativeReturn(since, tuple(points), growth - ONE,
+                            sum(1 for month, _ratio in run if month.status == "partial"))
+
+
+def simple_cumulative_return(returns: PortfolioReturns, *, include_income: bool = True) -> CumulativeReturn | None:
+    """Kumulierter Erfolg geteilt durch Anfangswert plus Netto-Kapitalzuflüsse seit Beginn der lückenlosen Folge."""
+    capitals = {month.period_start: month for month in returns.capital}
+    run = []
+    for month in reversed(returns.months):
+        if month.status == "empty":
+            continue
+        capital = capitals.get(month.period_start)
+        gain = month.gain if include_income else month.gain_without_income
+        if month.ratio is None or gain is None or capital is None:
+            break
+        flows = (capital.buys, capital.sells, capital.transfers_in, capital.transfers_out)
+        if any(flow is None for flow in flows):
+            break
+        run.append((month, gain, capital.buys - capital.sells + capital.transfers_in - capital.transfers_out))
+    run.reverse()
+    values_before = {month.period_end + timedelta(days=1): month.value_end for month in returns.capital}
+    if returns.capital:
+        values_before[returns.capital[0].period_start] = returns.opening_value
+    points, since, gain_total, invested, partial = [], None, ZERO, ZERO, 0
+    for month, gain, flow in run:
+        if since is None:
+            beginning = values_before.get(month.period_start)
+            if beginning is None:
+                continue
+            since, invested = month.period_start, beginning
+            points = [(since, ZERO)]
+        invested = invested + flow
+        if not ZERO < invested:
+            points, since, gain_total, partial = [], None, ZERO, 0
+            continue
+        gain_total = gain_total + gain
+        points.append((month.period_end + timedelta(days=1), gain_total / invested))
+        partial += month.status == "partial"
+    if not points or len(points) < 2:
+        return None
+    return CumulativeReturn(since, tuple(points), points[-1][1], partial)
 
 
 def dashboard_returns(returns: PortfolioReturns, holdings_total: RationalAmount | None, bridge_for) -> DashboardReturns:
@@ -120,5 +168,7 @@ def dashboard_returns(returns: PortfolioReturns, holdings_total: RationalAmount 
     as_of = returns.capital[-1].period_end if returns.capital else None
     metrics = return_metrics(returns, capital, cumulative, as_of) if as_of is not None else None
     return DashboardReturns(returns.currency, returns.data_revision, capital, gain_ratio, cumulative, bridge, bridge_error,
-                            metrics)
+                            metrics, simple_cumulative_return(returns),
+                            simple_cumulative_return(returns, include_income=False),
+                            cumulative_return(returns, include_income=False))
 

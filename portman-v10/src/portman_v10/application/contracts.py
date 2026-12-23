@@ -10,7 +10,7 @@ from portman_v10.domain.values import ExactValue, canonical_decimal, compare_dec
 from portman_v10.domain.rational import RationalAmount
 
 if TYPE_CHECKING:  # nur Typangabe; institution_totals importiert contracts
-    from portman_v10.application.institution_totals import WealthByInstitution
+    from portman_v10.application.institution_totals import ProfileValuePoint, WealthByInstitution
     from portman_v10.application.dividends import DividendCalendar
 
 
@@ -1763,6 +1763,8 @@ class DepotValuation:
     purchase_value: RationalAmount | None = None
     gain_loss: RationalAmount | None = None
     return_ratio: RationalAmount | None = None
+    purchase_source: Literal["fifo", "report", "mixed"] | None = None
+    purchase_report_dates: tuple[date, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -3526,6 +3528,8 @@ class PeriodReturn:
     excluded_instrument_ids: tuple[str, ...] = ()
     # Anteil des bewerteten Kapitals (Teilbestand; unter 50 % wird der Monat unbekannt). None = nicht bestimmbar.
     coverage: RationalAmount | None = None
+    # Monatserfolg ohne Erträge und realisierte Kurserfolge; Gebühren und Steuern bleiben enthalten.
+    gain_without_income: RationalAmount | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -3547,6 +3551,7 @@ class CapitalMonth:
     transfers_out: RationalAmount | None
     invested: RationalAmount | None
     unvalued_moves: int = 0
+    value_start: RationalAmount | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -3668,7 +3673,7 @@ class PerformanceMap:
 
 @dataclass(frozen=True, slots=True)
 class CumulativeReturn:
-    """Kumulierte zeitgewichtete Rendite über die letzte lückenlose Folge bekannter Monate (unbekannt ist nie 0 %).
+    """Kumulierte Rendite über die letzte lückenlose Folge bekannter Monate (unbekannt ist nie 0 %).
 
     points: (Tag, kumulierte Rendite) – erster Punkt Monatsanfang mit 0, danach jeweils der Tag nach dem Monatsende."""
 
@@ -3724,6 +3729,9 @@ class DashboardReturns:
     bridge: tuple[PerformanceBridgeCategory, ...] | None
     bridge_error: str | None
     metrics: ReturnMetrics | None = None
+    simple: CumulativeReturn | None = None
+    simple_without_income: CumulativeReturn | None = None
+    cumulative_without_income: CumulativeReturn | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -3735,6 +3743,7 @@ class PortfolioReturns:
     quarters: tuple[PeriodReturn, ...]
     years: tuple[PeriodReturn, ...]
     capital: tuple[CapitalMonth, ...] = ()  # je Monat wie months (Reiter Kapital)
+    opening_value: RationalAmount | None = RationalAmount(0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -4017,6 +4026,8 @@ class ApplicationService(OnlineBankingService, Protocol):
                            include_evidence: bool = True) -> DepotHoldings: ...
     def rebuild_derived_balances(self, expected_data_revision: int) -> DerivedBalancesRebuildReport: ...
     def get_wealth_by_institution(self, as_of: date) -> "WealthByInstitution": ...
+    def get_profile_value_history(self, as_of: date, date_from: date | None = None, kind: str = "cash",
+                                  progress=None) -> tuple["ProfileValuePoint", ...]: ...
     def list_unknown_quantity_purchases(self, depot_account_id: str | None = None) -> UnknownQuantityPurchases: ...
     def resolve_unknown_quantities(self, command: ResolveUnknownQuantities) -> UnknownQuantityResolution: ...
     def get_depot_activity(self, account_id: str, instrument_id: str, as_of: date, date_from: date | None = None) -> DepotActivitySummary: ...
@@ -4024,14 +4035,14 @@ class ApplicationService(OnlineBankingService, Protocol):
     def get_performance_bridge(self, date_from: date, date_to: date, account_ids: tuple[str, ...] = (),
                                currency: str = "EUR") -> PerformanceBridge: ...
     def get_period_returns(self, date_to: date, account_ids: tuple[str, ...] = (), currency: str = "EUR",
-                           progress=None) -> PortfolioReturns: ...
+                           progress=None, *, date_from: date | None = None) -> PortfolioReturns: ...
     def get_capital_overview(self, date_to: date, account_ids: tuple[str, ...] = (), currency: str = "EUR",
                              progress=None) -> CapitalOverview | None: ...
     def get_portfolio_weighting(self, as_of: date, account_ids: tuple[str, ...] = (), currency: str = "EUR",
                                 slots: int = 8) -> PortfolioWeighting: ...
     def get_performance_map(self, as_of: date, account_ids: tuple[str, ...] = (), currency: str = "EUR") -> PerformanceMap: ...
     def get_dashboard_returns(self, as_of: date, account_ids: tuple[str, ...] = (), currency: str = "EUR",
-                              progress=None, weighting: PortfolioWeighting | None = None) -> DashboardReturns: ...
+                              progress=None, weighting: PortfolioWeighting | None = None, *, date_from: date | None = None) -> DashboardReturns: ...
     def get_fund_costs(self, as_of: date, account_ids: tuple[str, ...] = (), currency: str = "EUR",
                        include_sold: bool = False) -> FundCosts: ...
     def get_payments(self, date_from: date, date_to: date, mode: str = "earnings", granularity: str = "year",

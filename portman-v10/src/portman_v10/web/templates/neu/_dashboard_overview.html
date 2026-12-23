@@ -1,0 +1,55 @@
+{% macro value(amount) %}{% if amount %}{{ amount.text }}&nbsp;{{ amount.currency }}{% else %}–{% endif %}{% endmacro %}
+{% macro mark(row) %}<span class="db-mini-mark" aria-hidden="true"><span>{{ row.name[:2]|upper }}</span>{% if row.logo and logos_enabled %}<img src="{{ row.logo }}" alt="" loading="lazy" width="30" height="30">{% endif %}</span>{% endmacro %}
+{% macro performance(perf) %}{% if perf %}<span class="db-pill tone-{{ perf.tone }}">{{ perf.text }}&nbsp;%</span>{% else %}–{% endif %}{% endmacro %}
+<section class="card db-card db-overview-card" id="db-allocation" aria-labelledby="db-allocation-title">
+  <header class="db-card-head db-overview-head">
+    <div class="db-overview-heading"><h2 id="db-allocation-title" class="db-card-tab is-active">Allokation</h2>
+      <fieldset class="db-header-tabs">
+        <legend class="visually-hidden">Allokationsansicht</legend>
+        <label><input type="radio" name="db-allocation-tab" id="db-allocation-depots" checked aria-controls="db-allocation-depots-pane"><span>Portfolios</span></label>
+        <label><input type="radio" name="db-allocation-tab" id="db-allocation-classes" aria-controls="db-allocation-classes-pane"><span>Anlageklassen</span></label>
+      </fieldset>
+    </div>
+    <a class="db-more" href="{{ allocation_url }}">Alle Analysen ›</a>
+  </header>
+  <div class="db-switch">
+    <div class="db-switch-first" id="db-allocation-depots-pane">
+      <table class="db-overview-table">
+        <thead><tr><th>Depot</th><th>Wert</th><th title="Wertentwicklung der offenen Positionen (Gewinn/Verlust geteilt durch Kaufwert)">Performance</th><th>Anteil</th></tr></thead>
+        <tbody>{% for row in overview.allocation.depot %}<tr><th><a href="{{ row.url }}" title="{{ row.name }}">{{ row.name }}</a></th><td>{{ value(row.amount) }}</td><td>{{ performance(row.performance) }}</td><td>{{ row.ratio.text.lstrip('+') }}&nbsp;%</td></tr>{% else %}<tr><td colspan="4" class="db-hint">Keine bewerteten Depots</td></tr>{% endfor %}</tbody>
+      </table>
+      <p class="db-hint">Performance der offenen Positionen seit Kauf.</p>
+    </div>
+    <div class="db-switch-second" id="db-allocation-classes-pane">
+      <table class="db-overview-table"><thead><tr><th>Anlageklasse</th><th>Wert</th><th>Anteil</th></tr></thead>
+      <tbody>{% for row in overview.allocation.klasse %}<tr><th><span class="db-class-dot" aria-hidden="true"></span>{{ row.name }}</th><td>{{ value(row.amount) }}</td><td>{{ row.ratio.text.lstrip('+') }}&nbsp;%</td></tr>{% else %}<tr><td colspan="3" class="db-hint">Keine bewerteten Anlageklassen</td></tr>{% endfor %}</tbody></table>
+    </div>
+  </div>
+  {% if overview.unvalued %}<p class="db-hint">{{ overview.unvalued }} Positionen ohne Bewertung.</p>{% endif %}
+</section>
+<section class="card db-card db-overview-card" id="db-activities" aria-labelledby="db-activities-title">
+  <header class="db-card-head"><h2 id="db-activities-title" class="db-card-tab is-active">Letzte Aktivitäten</h2><a class="db-more" href="{{ activities_url }}">Alle Buchungen ›</a></header>
+  <ul class="db-mini-list">
+    {% for row in overview.activities %}<li><a href="{{ row.url }}" class="db-mini-row">{{ mark(row) }}<span class="db-mini-name"><strong title="{{ row.name }}">{{ row.name }}</strong><small>{{ row.date }}</small></span><span class="db-mini-value"><span class="db-activity-tag">{{ row.kind }}</span><strong>{{ value(row.amount) }}</strong></span></a></li>{% else %}<li class="db-hint">Keine Aktivitäten bis zum Stichtag.</li>{% endfor %}
+  </ul>
+</section>
+<section class="card db-card db-overview-card" id="db-movers" aria-labelledby="db-movers-title">
+  <header class="db-card-head db-overview-head">
+    <div class="db-overview-heading"><h2 id="db-movers-title" class="db-card-tab is-active">Top Mover</h2>
+      <fieldset class="db-header-tabs">
+        <legend class="visually-hidden">Top-Mover-Ansicht</legend>
+        <label><input type="radio" name="db-mover-tab" id="db-mover-winners" checked aria-controls="db-mover-first-pane"><span>↑ Gewinner</span></label>
+        <label><input type="radio" name="db-mover-tab" id="db-mover-losers" aria-controls="db-mover-second-pane"><span>↓ Verlierer</span></label>
+      </fieldset>
+    </div>
+    <a class="db-more" href="{{ url_for('neu_depot_holdings_page', date=as_of_input, depot=selected_depot or none) }}">Bestand ›</a>
+  </header>
+  <div class="db-switch">
+    {% for rows, pane in [(overview.winners, "first"), (overview.losers, "second")] %}
+    <div class="db-switch-{{ pane }}" id="db-mover-{{ pane }}-pane"><ul class="db-mini-list">
+      {% for row in rows %}<li><a href="{{ row.url }}" class="db-mini-row">{{ mark(row) }}<span class="db-mini-name"><strong title="{{ row.name }}">{{ row.name }}</strong><small>{{ value(row.amount) }}{% if row.estimated %} <span title="Kaufwert teilweise aus Finanzreport">*</span>{% endif %}</small></span><span class="db-mini-value">{{ performance(row.ratio) }}<strong class="tone-{{ row.ratio.tone }}">{{ value(row.gain) }}</strong></span></a></li>{% else %}<li class="db-hint">Keine {{ "Gewinner" if pane == "first" else "Verlierer" }} mit bekannter Wertentwicklung.</li>{% endfor %}
+    </ul></div>{% endfor %}
+  </div>
+  <p class="db-hint">Offene Positionen nach Wertentwicklung seit Kauf{% if overview.missing_movers %}; {{ overview.missing_movers }} ohne bekannte Rendite{% endif %}.</p>
+</section>
+{% if overview.error %}<p class="alert" role="alert">{{ overview.error }}</p>{% endif %}

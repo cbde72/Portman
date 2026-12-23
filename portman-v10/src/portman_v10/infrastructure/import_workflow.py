@@ -2078,6 +2078,42 @@ class ImportWorkflow(OnlineServiceMixin):
         Im Rechenstand abgelegt (20.12.2026, Dashboard)."""
         return self._stored("vermoegen-institut", (as_of,), lambda: self._wealth_by_institution(as_of))
 
+    def get_profile_value_history(self, as_of, date_from=None, kind="cash", progress=None):
+        """Historische EUR-Kennzahlen des gesamten Profils, nach derselben Logik wie im Dashboard-Kopf."""
+        if kind not in {"cash", "wealth"}:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Unbekannte Vermögensansicht")
+        if date_from is not None and (date_from > as_of or date_from == date.min):
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ungültiger Zeitraum")
+        return self._stored("vermoegen-institut", (as_of, "history", kind, date_from),
+                            lambda: self._profile_value_history(as_of, date_from, kind, progress),
+                            allow_stale=False)
+
+    def _profile_value_history(self, as_of, date_from, kind, progress):
+        from portman_v10.application.contracts import Overview
+        from portman_v10.application.institution_totals import profile_history_dates, profile_value_point, wealth_by_institution
+
+        first = self.store.profile_balance_start(as_of, cash_only=kind == "cash")
+        days = profile_history_dates(first, as_of, date_from)
+        accounts, cursor = [], None
+        while True:
+            page = self.list_accounts(cursor, 500)
+            accounts.extend(account for account in page.items if account.kind == "cash")
+            cursor = page.next_cursor
+            if cursor is None:
+                break
+        cash_ids = tuple(account.account_id for account in accounts if account.active and account.include_in_total)
+        points = []
+        for index, day in enumerate(days, 1):
+            if kind == "cash":
+                overview = self.get_overview(day, cash_ids) if cash_ids else Overview(day, 0, ())
+                totals = wealth_by_institution(tuple(accounts), overview, {}).cash
+            else:
+                totals = self.get_wealth_by_institution(day).wealth
+            points.append(profile_value_point(day, totals))
+            if progress is not None:
+                progress(index, len(days))
+        return tuple(points)
+
     def transaction_count(self):
         """Gesamtzahl aller Buchungen (Navigationszähler), im Rechenstand je Datenstand abgelegt (20.12.2026)."""
         from portman_v10.application.contracts import Search
@@ -2098,7 +2134,8 @@ class ImportWorkflow(OnlineServiceMixin):
             if cursor is None:
                 break
         overview = self.get_overview(as_of)
-        holdings = self.get_depot_holdings(as_of, (), include_history=False, include_closed=False)
+        holdings = self.get_depot_holdings(as_of, (), include_history=False, include_closed=False,
+                                           include_costs=False, include_evidence=False)
         by_depot: dict[str, list] = {}
         for item in holdings.items:
             by_depot.setdefault(item.account_id, []).append(item)
@@ -2152,9 +2189,9 @@ class ImportWorkflow(OnlineServiceMixin):
         """V10-180: Entwicklung eines Depots je Jahr (Käufe, Verkäufe, Erträge, Steuern, Gebühren, TER-Schätzung)."""
         return self.store.get_depot_development(account_id, as_of)
 
-    def list_depot_activities(self, account_id, kinds=(), cursor=None, limit=50):
+    def list_depot_activities(self, account_id, kinds=(), cursor=None, limit=50, *, as_of=None):
         """V10-180: Zeitleiste aller Vorgänge eines Depots, neueste zuerst."""
-        return self.store.list_depot_activities(account_id, kinds, cursor, limit)
+        return self.store.list_depot_activities(account_id, kinds, cursor, limit, as_of=as_of)
 
     def get_income_overview(self, as_of):
         """V10-179: Erträge brutto/netto je Jahr, Depot und Wertpapier samt Summen bis zum Stichtag."""
@@ -2167,12 +2204,14 @@ class ImportWorkflow(OnlineServiceMixin):
         return self._stored("bruecke", (date_from, date_to, tuple(account_ids), currency),
                             lambda: build_performance_bridge(self.store, date_from, date_to, tuple(account_ids), currency))
 
-    def get_period_returns(self, date_to, account_ids=(), currency="EUR", progress=None):
+    def get_period_returns(self, date_to, account_ids=(), currency="EUR", progress=None, *, date_from=None):
         """Monats-, Quartals- und Jahresrendite der Depots (Reiter Rendite, Nutzerentscheidung 9. Dezember 2026)."""
         from portman_v10.infrastructure.performance_bridge import build_period_returns
 
-        return self._stored("renditen", (date_to, tuple(account_ids), currency),
-                            lambda: build_period_returns(self.store, date_to, tuple(account_ids), currency, progress))
+        params = (date_to, tuple(account_ids), currency) if date_from is None else (date_to, tuple(account_ids), currency, date_from)
+        return self._stored("renditen", params,
+                            lambda: build_period_returns(self.store, date_to, tuple(account_ids), currency, progress,
+                                                         date_from=date_from))
 
     def get_capital_overview(self, date_to, account_ids=(), currency="EUR", progress=None):
         """Reiter Kapital: Kennzahlen, Kapitalfluss und Jahreszeilen aus den Kapitalmonaten (None = kein Bestand)."""
@@ -2205,16 +2244,18 @@ class ImportWorkflow(OnlineServiceMixin):
                                            include_costs=False, include_evidence=False)
         return performance_map(holdings, asset_types(self.list_instruments), currency)
 
-    def get_dashboard_returns(self, as_of, account_ids=(), currency="EUR", progress=None, weighting=None):
+    def get_dashboard_returns(self, as_of, account_ids=(), currency="EUR", progress=None, weighting=None, *, date_from=None):
         """Dashboard: Kapital, Wertzuwachs-Quote, kumulierte Rendite und Brücke seit dem ersten Kapitalmonat."""
         # Als Ganzes abgelegt, damit ein alter Stand in sich stimmig bleibt (Rendite und Gesamtwert desselben Datenstands).
-        return self._stored("dashboard", (as_of, tuple(account_ids), currency),
-                            lambda: self._dashboard_returns(as_of, account_ids, currency, progress, weighting))
+        params = (as_of, tuple(account_ids), currency) if date_from is None else (as_of, tuple(account_ids), currency, date_from)
+        return self._stored("dashboard", params,
+                            lambda: self._dashboard_returns(as_of, account_ids, currency, progress, weighting, date_from))
 
-    def _dashboard_returns(self, as_of, account_ids, currency, progress, weighting):
+    def _dashboard_returns(self, as_of, account_ids, currency, progress, weighting, date_from=None):
         from portman_v10.application.portfolio_analysis import dashboard_returns
 
-        returns = self.get_period_returns(as_of, tuple(account_ids), currency, progress)
+        returns = self.get_period_returns(as_of, tuple(account_ids), currency, progress,
+                                          **({"date_from": date_from} if date_from is not None else {}))
         scope = tuple(sorted(account_ids))
         if (weighting is not None and weighting.as_of == as_of and weighting.currency == currency
                 and weighting.data_revision == returns.data_revision and weighting.account_ids == scope):
@@ -2281,6 +2322,8 @@ class ImportWorkflow(OnlineServiceMixin):
             scope = "Alle Steuerbezüge"
         if kind == "bruecke":
             period = f"{params[0]:%d.%m.%Y} – {params[1]:%d.%m.%Y}"
+        if kind in {"dashboard", "renditen"} and len(params) > 4 and isinstance(params[3], date):
+            period = f"{params[3]:%d.%m.%Y} – {params[0]:%d.%m.%Y}"
         if kind == "depotbestand":
             history, closed, combined, costs, evidence = params[2]
             variant = ", ".join(("mit Reportverlauf" if history else "Stichtagsbestand",

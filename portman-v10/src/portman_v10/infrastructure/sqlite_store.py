@@ -20,6 +20,7 @@ from typing import Iterator
 from uuid import uuid4
 
 from portman_v10.domain.rational import RationalAmount
+from portman_v10.infrastructure.split_prices import SplitPriceAdjuster
 from portman_v10.domain.values import ExactValue, canonical_decimal, compare_decimal_text, sum_decimal_text
 from portman_v10.infrastructure.sqlite_decimal import register_decimal_collation, register_rational_collation
 from portman_v10.application.contracts import (
@@ -10205,7 +10206,7 @@ class SQLiteStore:
             connection.close()
 
     @staticmethod
-    def _current_valuation(connection, item: DepotHolding) -> DepotValuation:
+    def _current_valuation(connection, item: DepotHolding, splits) -> DepotValuation:
         """Belegkurse bis zum Stichtag vergleichen. Auch ein älterer Report mit Kurs bleibt als Quelle verfügbar."""
         report = connection.execute(
             "SELECT MIN(p.price_decimal) price,MIN(p.price_currency) currency,COALESCE(p.price_date,s.as_of) day "
@@ -10219,11 +10220,14 @@ class SQLiteStore:
         trade = SQLiteStore._last_known_trade_price(connection, item.account_id, item.instrument_id, item.as_of)
         if trade is not None and (report is None or trade[2].isoformat() > report["day"]):
             price, currency, day, _ = trade
-            return SQLiteStore._quote_in_euro(connection, price, currency, day, "trade")
+            price = splits.adjust(item.instrument_id, price, day, item.as_of)
+            return SQLiteStore._quote_in_euro(connection, price, currency, day, "trade") if price is not None else DepotValuation()
         if report is not None:
             price, currency = RationalAmount.from_decimal(report["price"]), report["currency"]
             if price.numerator >= 0:
-                return SQLiteStore._quote_in_euro(connection, price, currency, date.fromisoformat(report["day"]), "report")
+                day = date.fromisoformat(report["day"])
+                price = splits.adjust(item.instrument_id, price, day, item.as_of)
+                return SQLiteStore._quote_in_euro(connection, price, currency, day, "report") if price is not None else DepotValuation()
         # Belegter Gesamtwert ist weiterhin verwendbar, wenn die Stückzahl exakt dem Report entspricht.
         if (item.current_quantity is not None and item.current_quantity == item.report_quantity
                 and item.market_value is not None and item.market_value_currency):
@@ -10630,16 +10634,16 @@ class SQLiteStore:
             connection.close()
 
     def list_depot_activities(self, account_id: str, kinds: tuple[str, ...] = (), cursor: str | None = None,
-                              limit: int = 50):
+                              limit: int = 50, *, as_of: date | None = None):
         """V10-180: Zeitleiste eines Depots – Vorgänge mit Stückposition im Depot oder Wertpapierzuordnung zum Depot."""
-        return self._list_activities(None, account_id, kinds, cursor, limit)
+        return self._list_activities(None, account_id, kinds, cursor, limit, as_of=as_of)
 
     def list_instrument_activities(self, instrument_id: str, kinds: tuple[str, ...] = (), cursor: str | None = None,
                                    limit: int = 50):
         return self._list_activities(instrument_id, None, kinds, cursor, limit)
 
     def _list_activities(self, instrument_id: str | None, depot_id: str | None, kinds: tuple[str, ...] = (),
-                         cursor: str | None = None, limit: int = 50):
+                         cursor: str | None = None, limit: int = 50, *, as_of: date | None = None):
         """V10-177: Vorgänge zu einem Wertpapier (Position oder Wertpapierzuordnung), neueste zuerst, seitenweise.
 
         Je Vorgang Stück, Geldbetrag, belegte Gebühren/Steuern, Ertrag brutto und bei Kauf/Verkauf der Kurs je Stück:
@@ -10681,6 +10685,9 @@ class SQLiteStore:
             if kinds:
                 clauses.append("e.kind IN (" + ",".join("?" for _ in kinds) + ")")
                 params.extend(kinds)
+            if as_of is not None:
+                clauses.append("e.booking_date <= ?")
+                params.append(as_of.isoformat())
             where = " AND ".join(clauses)
             total = connection.execute(f"SELECT COUNT(*) FROM events e WHERE {where}", params).fetchone()[0]
             rows = connection.execute(
@@ -11228,7 +11235,7 @@ class SQLiteStore:
         return date.fromisoformat(export_day), export
 
     @staticmethod
-    def _with_api_prices(connection, items: list[DepotHolding], as_of: date) -> list[DepotHolding]:
+    def _with_api_prices(connection, items: list[DepotHolding], as_of: date, splits=None) -> list[DepotHolding]:
         """Bewertung mit dem letzten abgerufenen API-Schlusskurs (Nutzerentscheidung 8. Dezember 2026); siehe
         ``DepotHolding.api_*``. Ohne gespeicherte API-Kurse bleiben die Positionen unverändert."""
         prices, previous = {}, {}
@@ -11254,6 +11261,7 @@ class SQLiteStore:
                 rates[(currency, day)] = RationalAmount.from_decimal(found[0]) if found else None
             return rates[(currency, day)]
 
+        splits = splits or SplitPriceAdjuster(connection)
         result = []
         for item in items:
             row = prices.get(item.instrument_id)
@@ -11261,7 +11269,10 @@ class SQLiteStore:
                 result.append(item)
                 continue
             day = date.fromisoformat(row["as_of"])
-            price = RationalAmount.from_decimal(row["price_decimal"])
+            price = splits.adjust(item.instrument_id, RationalAmount.from_decimal(row["price_decimal"]), day, as_of)
+            if price is None:
+                result.append(item)
+                continue
             changes = {"api_price": price, "api_price_currency": row["currency"], "api_price_date": day,
                        "api_price_source": row["source"],
                        "api_price_timestamp": row["fetched_at"] if row["source"] == "kurs-api:yahoo-live" else None}
@@ -11269,8 +11280,9 @@ class SQLiteStore:
             if (before is not None and before["currency"] == row["currency"]
                     and (day - date.fromisoformat(before["as_of"])).days <= 7):
                 # Tagesveränderung (Performance Map): letzter ÷ vorletzter Schlusskurs − 1, nur bei höchstens 7 Tagen Abstand.
-                earlier = RationalAmount.from_decimal(before["price_decimal"])
-                if earlier.numerator > 0:
+                earlier = splits.adjust(item.instrument_id, RationalAmount.from_decimal(before["price_decimal"]),
+                                         date.fromisoformat(before["as_of"]), as_of)
+                if earlier is not None and earlier.numerator > 0:
                     changes.update(api_previous_price=earlier, api_previous_price_date=date.fromisoformat(before["as_of"]),
                                    api_day_change_ratio=price / earlier - RationalAmount(1))
             known_days = ([item.valuation.price_date] if item.valuation.price_date else []) if item.valuation is not None else [
@@ -11575,8 +11587,9 @@ class SQLiteStore:
                                           calculated_return_ratio=calculated[2] if calculated else None,
                                           calculated_value_currency=calculated[3] if calculated else None))
             if include_market_data:
-                items = [replace(item, valuation=self._current_valuation(connection, item)) for item in items]
-                items = self._with_api_prices(connection, items, as_of)
+                splits = SplitPriceAdjuster(connection)
+                items = [replace(item, valuation=self._current_valuation(connection, item, splits)) for item in items]
+                items = self._with_api_prices(connection, items, as_of, splits)
                 items = [replace(item, valuation=DepotValuation(
                     item.api_price, item.api_price_currency, item.api_price_date, "api",
                     item.api_price / (item.api_fx_rate or RationalAmount(1)),
@@ -11683,6 +11696,19 @@ class SQLiteStore:
                 ))
             holdings = tuple(items)
             return DepotHoldings(as_of, revision, holdings, tuple(report_history), **holdings_totals(holdings))
+        finally:
+            connection.close()
+
+    def profile_balance_start(self, as_of: date, *, cash_only: bool = False) -> date | None:
+        """Erster Indexstichtag der aktuell einbezogenen, aktiven Konten."""
+        connection = self.connect()
+        try:
+            cash_filter = " AND a.kind='cash'" if cash_only else ""
+            row = connection.execute(
+                "SELECT MIN(b.as_of) FROM balance_index b JOIN accounts a ON a.account_id=b.account_id "
+                "WHERE a.active=1 AND a.include_in_total=1 AND b.as_of<=?" + cash_filter,
+                (as_of.isoformat(),)).fetchone()
+            return date.fromisoformat(row[0]) if row and row[0] else None
         finally:
             connection.close()
 
@@ -13300,31 +13326,11 @@ class SQLiteStore:
         Vorgänge des Tages je Depot multipliziert). ``None``, wenn Depots am selben Tag Verschiedenes buchen."""
         connection = self.connect()
         try:
-            rows = connection.execute(
-                "SELECT e.event_id,e.booking_date,p.account_id,p.quantity_decimal FROM events e JOIN positions p ON p.event_id=e.event_id "
-                "WHERE e.kind IN ('capital_split','capital_reverse_split') AND p.instrument_id=? AND p.quantity_decimal IS NOT NULL",
-                (instrument_id,)).fetchall()
+            steps = SplitPriceAdjuster(connection).steps(instrument_id)
         finally:
             connection.close()
-        legs: dict[tuple[str, str, str], list[Decimal]] = {}
-        for row in rows:
-            legs.setdefault((row["booking_date"], row["account_id"], row["event_id"]), []).append(Decimal(row["quantity_decimal"]))
-        per_day: dict[date, dict[str, Decimal | None]] = {}
-        for (day_text, account_id, _event_id), quantities in legs.items():
-            old = -sum((value for value in quantities if value < 0), Decimal(0))
-            new = sum((value for value in quantities if value > 0), Decimal(0))
-            ratio = new / old if old > 0 and new > 0 else None
-            accounts = per_day.setdefault(date.fromisoformat(day_text), {})
-            if account_id in accounts:
-                previous = accounts[account_id]
-                accounts[account_id] = previous * ratio if previous is not None and ratio is not None else None
-            else:
-                accounts[account_id] = ratio
-        result = []
-        for day in sorted(per_day):
-            values = set(per_day[day].values())
-            result.append((day, values.pop() if len(values) == 1 else None))
-        return tuple(result)
+        return tuple((day, Decimal(ratio.numerator) / Decimal(ratio.denominator) if ratio is not None else None)
+                     for day, ratio in steps)
 
     def instrument_report_prices(self, instrument_id: str) -> tuple[tuple[date, Decimal, str], ...]:
         """Gedruckte Reportkurse eines Wertpapiers (Kursdatum, sonst Stichtag) zur Plausibilitätsprüfung abgerufener Kurse."""

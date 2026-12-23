@@ -1610,6 +1610,14 @@ class FakeService(OfflineOnlineService):
         return with_position_values(DepotHoldings(as_of, self.data_revision, holdings, **holdings_totals(holdings)),
                                     include_combined)
 
+    def get_profile_value_history(self, as_of, date_from=None, kind="cash", progress=None):
+        from portman_v10.application.institution_totals import profile_history_dates, profile_value_point
+        points = []
+        for day in profile_history_dates(date_from or as_of, as_of, date_from):
+            totals = self.get_wealth_by_institution(day)
+            points.append(profile_value_point(day, totals.cash if kind == "cash" else totals.wealth))
+        return tuple(points)
+
     def get_wealth_by_institution(self, as_of):
         """Seite Banken (10. Dezember 2026: Rechnung im Kern): aktive Konten je Bank, Geldkonten aus der Übersicht,
         Depots mit Kurswert inkl. berechneter Werte (Nutzerentscheidung 8. Dezember 2026), Summen je Währung."""
@@ -1865,11 +1873,11 @@ class FakeService(OfflineOnlineService):
                                            include_costs=False, include_evidence=False)
         return performance_map(holdings, asset_types(self.list_instruments), currency)
 
-    def get_dashboard_returns(self, as_of, account_ids=(), currency="EUR", progress=None, weighting=None):
+    def get_dashboard_returns(self, as_of, account_ids=(), currency="EUR", progress=None, weighting=None, *, date_from=None):
         """Dashboard: Kapital, Wertzuwachs-Quote, kumulierte Rendite und Brücke seit dem ersten Kapitalmonat."""
         from portman_v10.application.portfolio_analysis import dashboard_returns
 
-        returns = self.get_period_returns(as_of, tuple(account_ids), currency, progress)
+        returns = self.get_period_returns(as_of, tuple(account_ids), currency, progress, date_from=date_from)
         scope = tuple(sorted(account_ids))
         if (weighting is not None and weighting.as_of == as_of and weighting.currency == currency
                 and weighting.data_revision == returns.data_revision and weighting.account_ids == scope):
@@ -1879,7 +1887,7 @@ class FakeService(OfflineOnlineService):
         return dashboard_returns(returns, total, lambda date_from: self.get_performance_bridge(
             date_from, as_of, returns.account_ids, currency).categories)
 
-    def get_period_returns(self, date_to: date, account_ids: tuple[str, ...] = (), currency: str = "EUR", progress=None):
+    def get_period_returns(self, date_to: date, account_ids: tuple[str, ...] = (), currency: str = "EUR", progress=None, *, date_from=None):
         """Fake ohne Bewertung: keine Monate; nur Vertragsform und Validierung."""
         from portman_v10.application.contracts import PortfolioReturns
         missing = [account_id for account_id in account_ids if account_id not in self.accounts]

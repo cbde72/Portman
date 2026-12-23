@@ -57,12 +57,23 @@ def _exact_decimal_text(value: RationalAmount) -> str:
     return value.display(2)
 
 
-def _value_at_quantity(quote: DepotValuation, quantity, fifo_cost, fifo_currency) -> DepotValuation:
+def _value_at_quantity(quote: DepotValuation, holding: DepotHolding) -> DepotValuation:
+    quantity = holding.current_quantity
     market = quantity * quote.unit_value if quantity is not None and quote.unit_value is not None else None
-    purchase = fifo_cost if fifo_currency == quote.currency and quote.currency else None
+    purchase, source, report_dates = None, None, ()
+    if holding.fifo_cost_basis is not None and holding.fifo_cost_currency == quote.currency and quote.currency:
+        purchase, source = holding.fifo_cost_basis, "fifo"
+    elif (holding.fifo_cost_basis is None and quantity is not None and quantity.numerator > 0
+          and holding.status not in {"unknown", "conflict"} and holding.report_quantity == quantity
+          and holding.report_as_of is not None and holding.report_as_of <= holding.as_of
+          and holding.purchase_value is not None and holding.purchase_value_currency == quote.currency and quote.currency):
+        reported = RationalAmount.from_decimal(holding.purchase_value.text)
+        if reported.numerator >= 0:
+            purchase, source, report_dates = reported, "report", (holding.report_as_of,)
     gain = market - purchase if market is not None and purchase is not None else None
     return replace(quote, market_value=market, purchase_value=purchase, gain_loss=gain,
-                   return_ratio=gain / purchase if gain is not None and purchase.numerator else None)
+                   return_ratio=gain / purchase if gain is not None and purchase.numerator else None,
+                   purchase_source=source, purchase_report_dates=report_dates)
 
 
 def value_current_holdings(holdings: list[DepotHolding]) -> list[DepotHolding]:
@@ -85,7 +96,7 @@ def value_current_holdings(holdings: list[DepotHolding]) -> list[DepotHolding]:
                 quote = DepotValuation()
             quotes[best.instrument_id] = quote
     return [replace(item, valuation=_value_at_quantity(
-        quotes[item.instrument_id], item.current_quantity, item.fifo_cost_basis, item.fifo_cost_currency))
+        quotes[item.instrument_id], item))
         if item.instrument_id in quotes else item for item in holdings]
 
 
@@ -100,8 +111,12 @@ def _combined_valuation(members) -> DepotValuation | None:
     purchase = (sum((value.purchase_value for value in values), RationalAmount(0))
                 if all(value.purchase_value is not None for value in values) else None)
     gain = market - purchase if purchase is not None else None
+    sources = {value.purchase_source for value in values}
+    source = (sources.pop() if len(sources) == 1 else "mixed") if purchase is not None else None
+    dates = tuple(sorted({day for value in values for day in value.purchase_report_dates})) if purchase is not None else ()
     return replace(first, market_value=market, purchase_value=purchase, gain_loss=gain,
-                   return_ratio=gain / purchase if gain is not None and purchase.numerator else None)
+                   return_ratio=gain / purchase if gain is not None and purchase.numerator else None,
+                   purchase_source=source, purchase_report_dates=dates)
 
 
 def _with_calculated(holding: DepotHolding, calculated: dict[tuple[str, str], int]) -> DepotHolding:
@@ -112,12 +127,15 @@ def _with_calculated(holding: DepotHolding, calculated: dict[tuple[str, str], in
     if holding.valuation is not None:
         valuation = holding.valuation
         currency = valuation.currency
+        fallback = valuation.purchase_source == "report"
+        purchase = valuation.purchase_value if fallback else holding.fifo_cost_basis
+        purchase_currency = currency if fallback else holding.fifo_cost_currency
         for metric, value, value_currency in (("market_value", valuation.market_value, currency),
-                ("purchase_value", holding.fifo_cost_basis, holding.fifo_cost_currency),
+                ("purchase_value", purchase, purchase_currency),
                 ("gain_loss", valuation.gain_loss, currency)):
             changes[metric] = ExactValue(_exact_decimal_text(value)) if value is not None else None
             changes[metric + "_currency"] = value_currency
-            if value is not None and value_currency:
+            if value is not None and value_currency and not (metric == "purchase_value" and fallback):
                 calculated[(metric, value_currency)] = calculated.get((metric, value_currency), 0) + 1
         return replace(holding, **changes)
     currency = holding.api_value_currency

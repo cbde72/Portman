@@ -56,7 +56,7 @@ def capital_overview(returns: PortfolioReturns) -> CapitalOverview | None:
         net = None if inflow is None or outflow is None else inflow - outflow
         # Depotwert vor dem ersten Monat des Jahres: letzter Kapitalmonat davor (ohne Vormonat: kein Bestand = 0).
         before = [month for month in returns.capital if month.period_end < first.period_start]
-        start_value = before[-1].value_end if before else ZERO
+        start_value = before[-1].value_end if before else returns.opening_value
         change = (end.value_end - start_value - net
                   if end.value_end is not None and start_value is not None and net is not None else None)
         years.append(CapitalYear(year, buys, sells, transfers_in, transfers_out, net, end.value_end, change))

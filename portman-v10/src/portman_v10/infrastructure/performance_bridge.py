@@ -35,6 +35,7 @@ from portman_v10.infrastructure.manual_amounts import unique_printed_settlement
 from portman_v10.domain.performance import (EventFacts, PeriodFifo, ZERO, classify_event, income_tax_documented, income_type,
                                             total_capital_gain)
 from portman_v10.domain.rational import RationalAmount
+from portman_v10.infrastructure.split_prices import SplitPriceAdjuster
 from portman_v10.domain.values import ExactValue
 
 _SALE_HANDLERS = ("einloesung", "einloesung_steuer", "wertpapierverkauf", "verkauf_investmentfonds_steuer")
@@ -183,9 +184,18 @@ class _PriceBook:
 
     def __init__(self, connection):
         self._connection = connection
+        self._splits = None
         self._raw: dict[str, tuple[list[date], dict[date, list[tuple]]]] = {}
         self._resolved: dict[tuple[str, date], dict[int, set[tuple[RationalAmount, str]]]] = {}
         self.conflict = False
+
+    def adjust_for_date(self, instrument_id, price, day):
+        if price is None:
+            return None
+        if self._splits is None:
+            self._splits = SplitPriceAdjuster(self._connection)
+        adjusted = self._splits.adjust(instrument_id, price.price, price.day, day)
+        return replace(price, price=adjusted) if adjusted is not None else None
 
     def at(self, instrument_id: str, day: date) -> _Price | None:
         self.conflict = False
@@ -708,6 +718,7 @@ class _Builder:
                 later = self.prices.after(item.instrument_id, day, self.forward_price_days)
                 if later is not None:
                     price = later
+            price = self.prices.adjust_for_date(item.instrument_id, price, day)
             if price is None:
                 self.notes.add("price_conflict" if self.prices.conflict else "value_unknown", instrument_id=item.instrument_id)
                 result.append(PerformanceValuationLine(item.account_id, item.instrument_id, quantity, None, None, None, None,
@@ -1050,6 +1061,7 @@ class _Builder:
                 # Monatsrendite: Ein-/Auslieferung ohne frischen Kurs mit dem frühesten Kurs bis 7 Tage danach (z. B.
                 # erste Depotbewertung nach dem Depotübertrag; Nutzerentscheidung 20.12.2026)
                 price = self.prices.after(instrument, day, self.forward_price_days) or price
+            price = self.prices.adjust_for_date(instrument, price, day)
             magnitude = quantity if ZERO < quantity else ZERO - quantity
             value = self.rates.convert(magnitude * price.price, price.currency, self.currency, day) if price else None
             if value is None:
@@ -1102,7 +1114,7 @@ class _Builder:
                 if line is not None and line.value is not None and line.quantity:
                     unit = line.value / line.quantity
                 else:
-                    price = self.prices.at(instrument, day)
+                    price = self.prices.adjust_for_date(instrument, self.prices.at(instrument, day), day)
                     unit = self.rates.convert(price.price, price.currency, self.currency, day) if price else None
                 inbound = ZERO < unexplained
                 magnitude = unexplained if inbound else ZERO - unexplained
@@ -1697,6 +1709,7 @@ def _month_return(builder, bridge, start: date, end: date) -> PeriodReturn:
         return _weight(start, end, day)
 
     gain_total = capital_total = excluded_capital = ZERO
+    income_and_realized = ZERO
     coverage_known = True
     covered, excluded = 0, []
     for instrument, result in _instrument_results(builder, bridge, start, end).items():
@@ -1718,6 +1731,7 @@ def _month_return(builder, bridge, start: date, end: date) -> PeriodReturn:
         covered += 1
         gain_total = (gain_total + parts["capital_gains"] + parts["realized_capital_gains"] + parts["earnings"]
                       - parts["fees"] - parts["taxes"])
+        income_and_realized = income_and_realized + parts["realized_capital_gains"] + parts["earnings"]
         capital_total = capital_total + capital
     # Erträge, Gebühren und Steuern ohne einzelnes Wertpapier (z. B. Depotentgelt): Teil des Erfolgs, bezahlt von außen.
     loose_complete = True
@@ -1731,6 +1745,8 @@ def _month_return(builder, bridge, start: date, end: date) -> PeriodReturn:
                 loose_complete = False
                 continue
             gain_total = gain_total + part.amount if sign > 0 else gain_total - part.amount
+            if name == "earnings":
+                income_and_realized = income_and_realized + part.amount
     for category, key, value, _event_id, day, _incomplete in builder.entries:
         if key[0] is None and value is not None:
             capital_total = capital_total + (ZERO - value if category == "earnings" else value) * weight(day)
@@ -1743,22 +1759,26 @@ def _month_return(builder, bridge, start: date, end: date) -> PeriodReturn:
         return PeriodReturn(start, end, None, "unknown", None, None, covered, holding_count, tuple(excluded), coverage)
     status = "complete" if not excluded and loose_complete else "partial"
     return PeriodReturn(start, end, gain_total / capital_total, status, gain_total, capital_total, covered, holding_count,
-                        tuple(excluded), coverage)
+                        tuple(excluded), coverage, gain_total - income_and_realized)
 
 
 def _capital_month(builder, bridge, period_start: date, end: date) -> tuple[CapitalMonth, dict]:
     """Depotwert am Monatsende (Wertpapiere, Brückenbewertung) und Kapitalbewegungen des Monats (Variante A).
 
     Zweiter Wert: Summen der bewerteten Bewegungen je Art (für das kumulierte investierte Kapital)."""
-    value: RationalAmount | None = ZERO
-    for line in bridge.end_lines:
-        if line.instrument_id is None:
-            continue
-        if line.value is None:
-            if line.quantity != ZERO:
-                value = None
-        elif value is not None:
-            value = value + line.value
+    def total(lines):
+        value = ZERO
+        for line in lines:
+            if line.instrument_id is None:
+                continue
+            if line.value is None:
+                if line.quantity != ZERO:
+                    return None
+            else:
+                value = value + line.value
+        return value
+
+    value, value_start = total(bridge.end_lines), total(bridge.start_lines)
     sums: dict[str, RationalAmount] = {"buys": ZERO, "sells": ZERO, "transfers_in": ZERO, "transfers_out": ZERO}
     unvalued: dict[str, int] = dict.fromkeys(sums, 0)
     for _day, event_id, operation, instrument, _quantity, amount in builder.fifo_ops:
@@ -1777,7 +1797,7 @@ def _capital_month(builder, bridge, period_start: date, end: date) -> tuple[Capi
             sums[key] = sums[key] + amount
     values = {key: None if unvalued[key] else sums[key] for key in sums}
     return (CapitalMonth(period_start, end, value, values["buys"], values["sells"], values["transfers_in"],
-                         values["transfers_out"], None, sum(unvalued.values())), sums)
+                         values["transfers_out"], None, sum(unvalued.values()), value_start), sums)
 
 
 def _chain(months: list[PeriodReturn], start: date, end: date) -> PeriodReturn:
@@ -1800,7 +1820,7 @@ def _chain(months: list[PeriodReturn], start: date, end: date) -> PeriodReturn:
 
 
 def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = (), currency: str = "EUR",
-                         progress=None) -> PortfolioReturns:
+                         progress=None, *, date_from: date | None = None) -> PortfolioReturns:
     """Monats-, Quartals- und Jahresrendite der Depots (leer = alle Depots) bis ``date_to``.
 
     Je Monat eine Brücke über die Depots; Bestände je Monatsende einmal gelesen (ohne Einstandsrechnung), Kurse und
@@ -1819,23 +1839,33 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
         if accounts[account_id] != "position":
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Rendite nur für Depots")
     depot_ids = tuple(sorted(account_ids or (key for key, kind in accounts.items() if kind == "position")))
-    cache_key = ("returns", date_to, depot_ids, currency, stamp)
+    if date_from is not None and (date_from > date_to or date_from == date.min):
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ungültiger Renditezeitraum")
+    daily = date_from is not None and (date_to - date_from).days < 31
+    cache_key = ("returns", date_to, depot_ids, currency, stamp, date_from)
     cached = _cache_get(store, cache_key)
     if cached is not None:
         return cached
     spans = store.instrument_holding_spans(depot_ids) if depot_ids else {}
     if not spans:
         return PortfolioReturns(currency, depot_ids, stamp[0], (), (), ())
-    boundaries = _return_boundaries(min(first for first, _last in spans.values()), date_to)
+    if date_from is None:
+        boundaries = _return_boundaries(min(first for first, _last in spans.values()), date_to)
+    elif daily:
+        boundaries = [date_from - timedelta(days=1) + timedelta(days=index)
+                      for index in range((date_to - date_from).days + 2)]
+    else:
+        boundaries = _return_boundaries(date_from, date_to)
+        boundaries[0] = date_from - timedelta(days=1)
     months: list[PeriodReturn] = []
     capital: list[CapitalMonth] = []
     capital_sums: list[dict] = []
-    month_key = (depot_ids, currency, stamp)
+    month_key = (depot_ids, currency, stamp, daily)
     with _CACHE_LOCK:
         entries = _MONTH_CACHE.get(store, {})
         known = dict(entries.get(month_key, {}))
         previous = None if known else max(
-            ((key[2], value) for key, value in entries.items() if key[:2] == month_key[:2] and key[2][0] <= stamp[0]
+            ((key[2], value) for key, value in entries.items() if key[:2] == month_key[:2] and key[3:] == month_key[3:] and key[2][0] <= stamp[0]
              and key[2] != stamp), key=lambda pair: pair[0], default=None)
     if previous is not None:
         connection = store.connect()
@@ -1884,13 +1914,14 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
                 if entry is None:
                     builder = _Builder(store, connection, start, end, set(depot_ids), False, currency)
                     builder.prices, builder.rates = prices, rates
-                    builder.forward_price_days = RETURN_PRICE_MAX_AGE_DAYS
+                    builder.forward_price_days = 0 if daily else RETURN_PRICE_MAX_AGE_DAYS
                     builder.preloaded_event_ids = list(by_month[index])
                     builder.preloaded_event_bundle = event_bundle
                     bridge = builder.build(stamp[0], depot_ids, (), depot_ids, {start: holdings[start], end: holdings[end]},
                                            {start: (), end: ()})
-                    month = replace(_month_return(builder, bridge, start, end), period_start=date(end.year, end.month, 1))
-                    month_capital, month_sums = _capital_month(builder, bridge, date(end.year, end.month, 1), end)
+                    period_start = start + timedelta(days=1)
+                    month = replace(_month_return(builder, bridge, start, end), period_start=period_start)
+                    month_capital, month_sums = _capital_month(builder, bridge, period_start, end)
                     entry = computed[(start, end)] = (month, month_capital, dict(month_sums))
                 holdings.pop(start, None)
                 months.append(entry[0])
@@ -1919,13 +1950,16 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
             if part:
                 quarters.append(_chain(part, date(year, quarter * 3 + 1, 1), part[-1].period_end))
     # Investiertes Kapital über die bewerteten Bewegungen; Bewegungen ohne Wert werden gezählt und gekennzeichnet.
-    invested, missing = ZERO, 0
+    opening = capital[0].value_start if date_from is not None and capital else ZERO
+    invested, missing = opening, 0
     for index, (month, builder_sums) in enumerate(zip(capital, capital_sums)):
-        invested = invested + builder_sums["buys"] - builder_sums["sells"] + builder_sums["transfers_in"]             - builder_sums["transfers_out"]
+        if invested is not None:
+            invested = (invested + builder_sums["buys"] - builder_sums["sells"] + builder_sums["transfers_in"]
+                        - builder_sums["transfers_out"])
         missing += month.unvalued_moves
         capital[index] = replace(month, invested=invested, unvalued_moves=missing)
     result = PortfolioReturns(currency, depot_ids, stamp[0], tuple(months), tuple(quarters), tuple(years),
-                              tuple(capital))
+                              tuple(capital), opening)
     _cache_put(store, cache_key, result)
     return result
 

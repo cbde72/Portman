@@ -121,6 +121,49 @@ class PeriodReturnsTest(unittest.TestCase):
         self.assertEqual((quarter.ratio, quarter.status), (expected, "complete"))
         self.assertEqual((year.ratio, year.status), (expected, "complete"))
 
+    def test_bounded_daily_and_monthly_returns_keep_opening_value_and_exact_start(self):
+        from portman_v10.application.portfolio_analysis import cumulative_return, simple_cumulative_return
+        self._fund_history()
+        self._prices(self.fund, (date(2026, 1, 19), "100"), (date(2026, 2, 1), "106"),
+                     (date(2026, 2, 2), "108"), (date(2026, 2, 3), "109"))
+        start, end = date(2026, 2, 1), date(2026, 2, 3)
+        daily = build_period_returns(self.store, end, date_from=start)
+        self.assertEqual(daily.opening_value, R(1050))
+        self.assertEqual([month.period_start for month in daily.months],
+                         [start, date(2026, 2, 2), end])
+        self.assertEqual(daily.capital[-1].invested, R(1050))
+        self.assertEqual(cumulative_return(daily).ratio, R(4, 105))
+        self.assertEqual(simple_cumulative_return(daily).ratio, R(4, 105))
+        monthly = build_period_returns(self.store, date(2026, 3, 31), date_from=date(2026, 1, 20))
+        self.assertEqual(monthly.opening_value, R(1000))
+        self.assertEqual(monthly.months[0].period_start, date(2026, 1, 20))
+        self.assertEqual(monthly.months[0].period_end, date(2026, 1, 31))
+        self.assertEqual(len(monthly.months), 3)
+        self.assertEqual(monthly.capital[-1].invested, R(1000))
+
+    def test_performance_variants_use_monthly_gain_components_and_capital(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from portman_v10.application.contracts import CapitalMonth, PortfolioReturns
+        from portman_v10.application.portfolio_analysis import cumulative_return, simple_cumulative_return
+        from portman_v10.infrastructure.performance_bridge import _month_return
+
+        start, end = date(2026, 1, 1), date(2026, 1, 31)
+        builder = SimpleNamespace(categories={"earnings": {}, "fees": {}, "taxes": {}}, entries=())
+        parts = {"capital_gains": R(50), "realized_capital_gains": R(20), "earnings": R(10),
+                 "fees": R(3), "taxes": R(2)}
+        instrument = {"start_value": R(0), "end_value": R(1050), "parts": parts, "capital": R(500),
+                      "ok": True, "known": [True, True]}
+        with patch("portman_v10.infrastructure.performance_bridge._instrument_results", return_value={"i": instrument}):
+            month = _month_return(builder, None, start, end)
+        self.assertEqual((month.gain, month.gain_without_income), (R(75), R(45)))
+        capital = CapitalMonth(start, end, R(1050), R(1000), R(0), R(0), R(0), R(1000))
+        result = PortfolioReturns("EUR", (), 1, (month,), (), (), (capital,))
+        self.assertEqual(simple_cumulative_return(result).ratio, R(75, 1000))
+        self.assertEqual(simple_cumulative_return(result, include_income=False).ratio, R(45, 1000))
+        self.assertEqual(cumulative_return(result).ratio, R(75, 500))
+        self.assertEqual(cumulative_return(result, include_income=False).ratio, R(45, 500))
+
     def test_position_without_current_price_gives_partial_month(self):
         # Aktie B ohne Kurs nach dem 31.01.: ab Februar nicht bewertbar; kleiner Anteil → Teilbestand über Fonds A.
         self._fund_history(stock_quantity=1)
@@ -187,6 +230,25 @@ class PeriodReturnsTest(unittest.TestCase):
         self.store.save_event(PersistedEventInput(EventInput(event_id, kind, day), tuple(
             PositionInput(f"{event_id}-{index}", self.depot.account_id, day, instrument_id=instrument.instrument_id,
                           quantity=ExactValue(quantity)) for index, (instrument, quantity) in enumerate(rows))))
+
+    def test_split_adjusts_old_report_and_api_quotes_in_historical_valuation(self):
+        self._trade("buy-a", "BUY", date(2026, 1, 15), "-1000", "10", self.fund)
+        self._report("2026-01-31", (self.fund, "10", "1050", "105"))
+        self._capital_action("split", "capital_split", date(2026, 2, 10), (self.fund, "-10"), (self.fund, "1000"))
+        before, after = date(2026, 2, 9), date(2026, 2, 11)
+        workflow = ImportWorkflow(self.store, self.root)
+        self.addCleanup(workflow.close)
+        for day in (before, after):
+            holdings = workflow.get_depot_holdings(day, include_history=False, include_closed=False)
+            holding = holdings.items[0]
+            self.assertEqual(holding.valuation.market_value, R(1050))
+            self.assertEqual(holding.valuation.price, R(105) if day == before else R(105, 100))
+        bridge = workflow.get_performance_bridge(before, after)
+        self.assertEqual(next(line.value for line in bridge.start_lines if line.instrument_id == self.fund.instrument_id), R(1050))
+        self.assertEqual(next(line.value for line in bridge.end_lines if line.instrument_id == self.fund.instrument_id), R(1050))
+        self._prices(self.fund, (date(2026, 2, 5), "110"))
+        holding = workflow.get_depot_holdings(after, include_history=False, include_closed=False).items[0]
+        self.assertEqual((holding.valuation.price, holding.valuation.market_value), (R(110, 100), R(1100)))
 
     def test_pure_split_keeps_the_month_complete_without_capital_flow(self):
         # Split 1:2 am 10.02.: 10 Stück zu 105 werden 20 Stück zu 55; reine Stückänderung, kein Kapitalfluss.

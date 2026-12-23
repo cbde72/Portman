@@ -255,7 +255,7 @@ def treemap(items, x: float, y: float, width: float, height: float) -> list[tupl
     return result
 
 
-def totals_view(totals, money_view, returns=(), calculated=None) -> tuple[dict, ...]:
+def totals_view(totals, money_view, returns=(), calculated=None, report_fallback=None) -> tuple[dict, ...]:
     """Summen je Kennzahl und Währung, wie sie der Kern in ``DepotHoldings.totals`` liefert.
 
     Stückzinsen zeigt die neue Oberfläche nicht (Nutzerentscheidung 2. Dezember 2026); nicht ausgewiesene Summen
@@ -278,6 +278,8 @@ def totals_view(totals, money_view, returns=(), calculated=None) -> tuple[dict, 
             "unavailable_count": total.unavailable_count,
             # Anzahl berechneter Werte in der Summe (Nutzerentscheidung 8. Dezember 2026), nur bei bekannter Summe.
             "calculated_count": (calculated or {}).get((total.metric, total.currency), 0) if total.amount is not None else 0,
+            "report_fallback_count": ((report_fallback or {}).get(total.currency, 0)
+                                      if total.metric in {"purchase_value", "gain_loss"} else 0),
         })
     return tuple(rows)
 
@@ -377,6 +379,9 @@ def capital_chart(points, *, width: int = 1000, height: int = 260) -> dict:
     every = max(1, ceil(len(years) / 10))
     labels = tuple({"x": f"{x(index):.1f}", "text": "20" + points[index][0][-2:]} for n, index in enumerate(years)
                    if n % every == 0)
+    if points[0][0][:2].isdigit():
+        indices = sorted({round(index * (len(points) - 1) / 5) for index in range(6)})
+        labels = tuple({"x": f"{x(index):.1f}", "text": points[index][0]} for index in indices)
     half = slot / 2
     hits = tuple({"x": f"{max(0.0, x(index) - half):.1f}", "w": f"{slot:.1f}", "label": label, "value": value,
                   "invested": item} for index, (label, value, item) in enumerate(points))
@@ -490,6 +495,9 @@ def percent_area(points, *, width: int = 1000, height: int = 260) -> dict:
     every = max(1, ceil(len(years) / 10))
     labels = tuple({"x": f"{index * slot:.1f}", "text": "20" + points[index][0][-2:]}
                    for n, index in enumerate(years) if n % every == 0)
+    if points[0][0][:2].isdigit():
+        indices = sorted({round(index * (len(points) - 1) / 5) for index in range(6)})
+        labels = tuple({"x": f"{index * slot:.1f}", "text": points[index][0]} for index in indices)
     hits = tuple({"x": f"{max(0.0, index * slot - slot / 2):.1f}", "w": f"{slot:.1f}", "label": label,
                   "text": "–" if value is None else de_number(f"{value:.2f}", min_decimals=2, signed=True) + " %"}
                  for index, ((label, _ratio), value) in enumerate(zip(points, values)))

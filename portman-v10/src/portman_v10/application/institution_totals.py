@@ -2,14 +2,17 @@
 
 Geldkonten zählen mit ihrem Stand laut Bestandsindex (``Overview``), Depots mit dem Kurswert laut Finanzreport
 (``DepotMetricTotal`` „market_value“); ohne Report zählt der berechnete Kurswert der letzten Abrechnung und wird
-gezählt (``calculated_count``, Nutzerentscheidung 8. Dezember 2026). Gesamtvermögen zeigt bei fehlenden Werten keinen
-Teilbetrag. Cash und Gesamtvermögen zeigen jeweils die Summe der bekannten Werte.
+gezählt (``calculated_count``, Nutzerentscheidung 8. Dezember 2026). Banksummen erfordern vollständige Werte.
+Cash und Gesamtvermögen des Profils zeigen gekennzeichnet die Summe der bekannten Werte.
 """
 from dataclasses import dataclass
+from datetime import date, timedelta
+from calendar import monthrange
 from typing import Literal
 
 from portman_v10.application.contracts import Account, DepotMetricTotal, Overview
 from portman_v10.domain.values import ExactValue, sum_decimal_text
+from portman_v10.domain.rational import RationalAmount
 
 NO_INSTITUTION = ""
 
@@ -126,3 +129,41 @@ def wealth_by_institution(accounts: tuple[Account, ...], overview: Overview,
     return WealthByInstitution(institutions, currency_totals(every_value, allow_partial=True),
                                currency_totals((value for value in every_value if value.kind == "cash"),
                                                allow_partial=True))
+
+
+@dataclass(frozen=True, slots=True)
+class ProfileValuePoint:
+    day: date
+    amount: RationalAmount | None
+    unavailable_count: int
+    other_currency: bool
+
+
+def profile_history_dates(first: date | None, as_of: date, date_from: date | None = None) -> tuple[date, ...]:
+    """Tageswerte bis 31 Tage, sonst Monatsenden und der gewählte Stichtag."""
+    if date_from is not None:
+        opening = date_from - timedelta(days=1)
+        if (as_of - date_from).days < 31:
+            return tuple(opening + timedelta(days=index) for index in range((as_of - opening).days + 1))
+        first = date_from
+        days = [opening]
+    else:
+        days = []
+    if first is None or first > as_of:
+        return ()
+    cursor = first.replace(day=1)
+    while cursor <= as_of:
+        end = cursor.replace(day=monthrange(cursor.year, cursor.month)[1])
+        days.append(min(end, as_of))
+        if end >= as_of:
+            break
+        cursor = end + timedelta(days=1)
+    return tuple(days)
+
+
+def profile_value_point(day: date, totals: tuple[CurrencyTotal, ...]) -> ProfileValuePoint:
+    """Dieselbe EUR-Teilsumme wie die Kennzahl im Dashboard; andere Währungen nicht addieren."""
+    eur = next((total for total in totals if total.currency == "EUR"), None)
+    amount = RationalAmount.from_decimal(eur.amount.text) if eur and eur.amount is not None else None
+    return ProfileValuePoint(day, amount, eur.unavailable_count if eur else 0,
+                             any(total.currency not in (None, "EUR") for total in totals))
