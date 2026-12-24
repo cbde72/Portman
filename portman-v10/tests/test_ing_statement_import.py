@@ -7,7 +7,8 @@ import unittest
 from unittest.mock import patch
 
 from portman_v10.application.contracts import (
-    AccountIdentifier, AccountInput, ApplicationError, CommitImport, DocumentUpload, ImportStart, InstrumentInput, OpeningBalanceInput, Search,
+    AccountIdentifier, AccountInput, ApplicationError, CommitImport, ConflictDecision, DocumentUpload, ExecuteRollback, ImportStart, InstrumentInput,
+    OpeningBalanceInput, RollbackSelection, Search,
 )
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
@@ -275,6 +276,32 @@ class IngStatementImportTests(unittest.TestCase):
         report = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "ing-dividende-link"))
         self.assertEqual((report.created_event_ids, len(report.linked_event_ids)), ((), 1))
         self.assertEqual(self._balance(), Decimal("2113.00"))
+
+    def test_relinking_dividend_note_with_other_value_date_keeps_one_cash_position(self, _link):
+        """Nutzerbefund 24.12.2026: Der Beleg nennt die Valuta (08.06.), der Auszug den Buchungstag (10.06.). Wird der Beleg
+        ein zweites Mal mit der schon als Dividende geführten Buchung verknüpft, entsteht keine zweite Geldposition."""
+        self._depot()
+        job, preview, _review = self._import("ing-giro-2026-06.pdf", DIVIDEND_STATEMENT)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "statement"))
+        note, preview, _review = self._import("dividende.pdf", DIVIDEND)
+        event_id, = self.workflow.commit_import(CommitImport(note.import_id, preview.revision, "dividend")).linked_event_ids
+        balance = self._balance()
+        document_id = next(value for value in preview.documents).document_id
+        again = self.workflow.wait(self.workflow.start_import(ImportStart((document_id,))).job_id, 30)
+        preview = self.workflow.get_import_preview(again.import_id)
+        item = next(value for value in preview.items if value.kind == "DIVIDEND")
+        self.workflow.resolve_import_item(again.import_id, ConflictDecision(
+            item.candidate_id, "link", target_id=event_id, candidate_revision=item.revision), preview.revision)
+        self.workflow.commit_import(CommitImport(again.import_id, self.workflow.get_import_preview(again.import_id).revision, "again"))
+        event = self.store.load_event(event_id)
+        self.assertEqual([(value.amount.text, value.effective_date) for value in event.positions if value.amount is not None],
+                         [("1200", date(2026, 6, 10))])
+        self.assertEqual((event.event.booking_date, event.event.value_date), (date(2026, 6, 10), date(2026, 6, 8)))
+        self.assertEqual(self._balance(), balance)
+        plan = self.workflow.preview_rollback(RollbackSelection((again.import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "again-zurueck"))
+        self.assertEqual(len(self.store.load_event(event_id).positions), 1)
+        self.assertEqual(self._balance(), balance)
 
     def test_ing_sale_as_second_evidence_consumes_lot_fifo_and_rollback_restores_it(self, _link):
         """Prüfbefund H1 (25. November 2026): Verkauf als Zweitbeleg der Auszugsbuchung verbraucht die Tranche."""
