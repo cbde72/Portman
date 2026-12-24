@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 
 from holdings_scheduler import ishares_rows, xlsx_to_rows
 from yahoo_live_quotes import refresh as refresh_yahoo_live_quotes
+import api_budget
 import market_cap_store
 from status_log import configure_logging, send_gotify, status
 
@@ -34,6 +35,7 @@ from openfigi_service import OpenFigiService
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PORTMAN_DATA_DIR", ROOT / "data"))
 BERLIN_TZ = ZoneInfo("Europe/Berlin")
+FETCH_RUNS_FILE = DATA_DIR / "fetch_last_runs.json"
 PREVIOUS_CLOSE_STATE_FILE = DATA_DIR / "previous_close_run.json"
 YAHOO_PRICE_UNIT_FIXES = {isin: tuple(fix) for isin, fix in config_section("yahoo_price_unit_fixes", {}).items()}
 
@@ -484,6 +486,27 @@ class DataStore:
             }
 
 
+def load_last_runs() -> dict[str, float]:
+    """Letzte abgeschlossene Läufe als Unixzeit; Angaben aus der Zukunft gelten nicht."""
+    try:
+        stored = json.loads(FETCH_RUNS_FILE.read_text(encoding="utf-8"))
+        now = time.time()
+        return {str(name): float(stamp) for name, stamp in stored.items() if float(stamp) <= now}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def save_last_run(provider: str, stamp: float) -> None:
+    runs = {**load_last_runs(), provider: stamp}
+    try:
+        FETCH_RUNS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        temporary = FETCH_RUNS_FILE.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(runs, ensure_ascii=False), encoding="utf-8")
+        temporary.replace(FETCH_RUNS_FILE)
+    except OSError as error:
+        status(logging.WARNING, f"Zeitpunkt des Abrufs konnte nicht gespeichert werden ({type(error).__name__}).")
+
+
 def start_fetcher(interval_hours: float) -> None:
     providers = (
         ("Fonds-Rücknahmepreise", "fonds_nav_scheduler.py", None),
@@ -524,7 +547,8 @@ def start_fetcher(interval_hours: float) -> None:
     }
 
     def loop() -> None:
-        last_run: dict[str, float] = {}
+        # Nach einem Neustart nur nachholen, was wirklich fällig ist.
+        last_run = {name: time.monotonic() - (time.time() - stamp) for name, stamp in load_last_runs().items()}
         while True:
             cycle_started = time.monotonic()
             completed = failed = 0
@@ -548,6 +572,7 @@ def start_fetcher(interval_hours: float) -> None:
 
                 status(logging.INFO, f"{provider}: Abruf gestartet.")
                 started = time.monotonic()
+                started_at = time.time()
                 last_run[provider] = started
                 try:
                     with _FETCH_LOCK:
@@ -576,6 +601,7 @@ def start_fetcher(interval_hours: float) -> None:
                                     provider_result = line
                         return_code = process.wait()
                     duration = time.monotonic() - started
+                    save_last_run(provider, started_at)
                     if return_code == 0:
                         completed += 1
                         if provider == "Yahoo Finance täglich" and provider_result:
@@ -1502,6 +1528,7 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                 }
                 self._json(200, {
                     "status": "ok",
+                    "limits": api_budget.overview(),
                     "providers": {
                         name: {
                             "securities": len(providers.get(name, {})),

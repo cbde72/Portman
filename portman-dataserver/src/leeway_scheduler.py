@@ -13,6 +13,8 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import api_budget
+
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PORTMAN_DATA_DIR", ROOT / "data"))
 YAHOO_FILE = Path(os.environ.get("PORTMAN_SECURITY_CATALOG", DATA_DIR / "yahoo_initial_prices.json"))
@@ -20,6 +22,7 @@ OUTPUT = DATA_DIR / "leeway_prices.json"
 STATE = DATA_DIR / "leeway_scheduler_state.json"
 API = "https://api.leeway.tech/api/v1/public"
 MAX_UNITS = 50
+OVERLAP_DAYS = 10
 
 
 class LeewayError(RuntimeError):
@@ -27,6 +30,7 @@ class LeewayError(RuntimeError):
 
 
 def get_json(path: str, api_key: str, params: dict[str, str] | None = None) -> Any:
+    api_budget.reserve("leeway")
     query = {**(params or {}), "apitoken": api_key}
     url = f"{API}/{path}?{urllib.parse.urlencode(query)}"
     request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "PortmanNL/1.0"})
@@ -60,7 +64,7 @@ def _merge(existing: list[dict[str, Any]], incoming: list[dict[str, Any]], ident
     rows = {str(item.get(identity)): item for item in existing if item.get(identity)}
     for item in incoming:
         if item.get(identity):
-            rows.setdefault(str(item[identity]), item)
+            rows[str(item[identity])] = item
     return [rows[key] for key in sorted(rows)]
 
 
@@ -118,7 +122,7 @@ def run_cycle() -> dict[str, int]:
                         item.update({"status": "symbol_not_found"})
             elif step == "quotes":
                 checked = item.get("checked_through", {}).get("quotes")
-                start = (date.fromisoformat(checked) + timedelta(days=1)).isoformat() if checked else "1999-01-01"
+                start = (date.fromisoformat(checked) - timedelta(days=OVERLAP_DAYS)).isoformat() if checked else "1999-01-01"
                 rows = get_json(f"historicalquotes/{urllib.parse.quote(symbol, safe='.')}", api_key, {"from": start, "to": today.isoformat()})
                 calls += 1
                 if isinstance(rows, list):
@@ -150,6 +154,10 @@ def run_cycle() -> dict[str, int]:
             item["fetched_at_utc"] = datetime.now(UTC).isoformat()
             item["provider"] = "Leeway"
             item["dataset_errors"] = {}
+        except api_budget.BudgetExhausted as error:
+            print(f"Leeway: {error}", flush=True)
+            STATE.write_text(json.dumps({"cursor": cursor - 1, "updated_at_utc": datetime.now(UTC).isoformat()}), encoding="utf-8")
+            break
         except LeewayError as error:
             calls += 1
             item.setdefault("dataset_errors", {})[step] = str(error)

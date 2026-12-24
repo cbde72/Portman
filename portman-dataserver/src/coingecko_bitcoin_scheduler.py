@@ -12,6 +12,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import api_budget
+
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PORTMAN_DATA_DIR", ROOT / "data"))
@@ -22,6 +24,7 @@ SECURITY_ID = "BTC-USD"
 
 
 def _request_json(url: str) -> Any:
+    api_budget.reserve("coingecko")
     request = urllib.request.Request(url, headers={"x-cg-demo-api-key": API_KEY, "User-Agent": "Portman-Dataserver/1.0"})
     try:
         with urllib.request.urlopen(request, timeout=40) as response:

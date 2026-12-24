@@ -13,6 +13,8 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import api_budget
+
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PORTMAN_DATA_DIR", ROOT / "data"))
 YAHOO_FILE = Path(os.environ.get("PORTMAN_SECURITY_CATALOG", DATA_DIR / "yahoo_initial_prices.json"))
@@ -20,6 +22,7 @@ OUTPUT = DATA_DIR / "sifting_prices.json"
 STATE = DATA_DIR / "sifting_scheduler_state.json"
 API = "https://api.sifting.io/v1"
 MAX_CALLS = 300
+OVERLAP_DAYS = 10
 
 
 class SiftingError(RuntimeError):
@@ -27,6 +30,7 @@ class SiftingError(RuntimeError):
 
 
 def get_json(path: str, api_key: str, params: dict[str, str] | None = None, compressed: bool = False) -> Any:
+    api_budget.reserve("sifting")
     url = f"{API}/{path}"
     if params:
         url += "?" + urllib.parse.urlencode(params)
@@ -69,7 +73,7 @@ def _merge(existing: list[dict[str, Any]], incoming: list[dict[str, Any]]) -> li
     rows = {str(row.get("date")): row for row in existing if row.get("date")}
     for row in incoming:
         if row.get("date"):
-            rows.setdefault(str(row["date"]), row)
+            rows[str(row["date"])] = row
     return [rows[key] for key in sorted(rows)]
 
 
@@ -108,6 +112,9 @@ def run_cycle() -> dict[str, int]:
             continue
         if kind == "quotes" and item.get("history_complete") and item.get("checked_through") == today.isoformat():
             continue
+        if kind == "quotes" and not item.get("gaps_checked") and not item.get("history_cursor"):
+            # Einmalig die ganze Reihe neu lesen, damit frühere Lücken geschlossen werden.
+            item["history_complete"] = False
         params = {"interval": "1d", "limit": "1000", "end": today.isoformat()}
         if item.get("history_cursor"):
             params["start"] = str(item.get("history_start") or "1990-01-01")
@@ -116,7 +123,7 @@ def run_cycle() -> dict[str, int]:
             params["start"] = "1990-01-01"
             item["history_start"] = params["start"]
         else:
-            params["start"] = (date.fromisoformat(item["checked_through"]) + timedelta(days=1)).isoformat()
+            params["start"] = (date.fromisoformat(item["checked_through"]) + timedelta(days=OVERLAP_DAYS)).isoformat()
         try:
             if kind == "quotes":
                 payload = get_json(f"hist/stocks/{urllib.parse.quote(symbol, safe='')}/bars", api_key, params, compressed=True)
@@ -131,7 +138,7 @@ def run_cycle() -> dict[str, int]:
                 next_cursor = (payload.get("meta") or {}).get("next_cursor") if isinstance(payload, dict) else None
                 item["history_cursor"] = next_cursor
                 if next_cursor is None:
-                    item["history_complete"] = True
+                    item["history_complete"] = item["gaps_checked"] = True
                     item["checked_through"] = today.isoformat()
                     item.pop("history_start", None)
                 item["status"] = "ok" if item["quotes"] else "no_quotes"
@@ -142,6 +149,10 @@ def run_cycle() -> dict[str, int]:
                 item["live_checked_on"] = today.isoformat()
             item["fetched_at_utc"] = datetime.now(UTC).isoformat()
             item["dataset_errors"] = {}
+        except api_budget.BudgetExhausted as error:
+            print(f"Sifting: {error}", flush=True)
+            STATE.write_text(json.dumps({"cursor": cursor - 1, "updated_at_utc": datetime.now(UTC).isoformat()}), encoding="utf-8")
+            break
         except SiftingError as error:
             calls += 1
             item.setdefault("dataset_errors", {})[kind] = str(error)

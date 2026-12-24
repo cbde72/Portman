@@ -16,6 +16,8 @@ Die Kachelansicht ist unter `/kurse` verfügbar. Sie zeigt Kurs, Kurszeit, Währ
 
 Die API stellt die Übersicht über `GET /api/v1/quotes/overview` bereit. Ein manueller Lauf kann mit `POST /api/v1/yahoo/refresh` gestartet werden. Ein zweiter paralleler Start wird mit HTTP 409 abgewiesen. Die API selbst startet beim Lesen keine externen Abrufe.
 
+Kontingente aller Anbieter mit Schlüssel: [ABRUFLIMITS.md](ABRUFLIMITS.md).
+
 ## Betrieb
 
 Start und persistente Datenspeicherung sind in [INSTALLATION.md](INSTALLATION.md) beschrieben. Die API-Routen und Antwortfelder stehen in [API.md](API.md). Das Datenverzeichnis muss im Docker-Betrieb persistent eingebunden und für den Container beschreibbar sein.

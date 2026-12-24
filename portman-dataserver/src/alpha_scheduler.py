@@ -65,6 +65,12 @@ def _initial_entry(security: dict[str, Any], match: dict[str, Any]) -> dict[str,
     }
 
 
+def _merge_quotes(existing: list[dict[str, Any]], incoming: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Der kostenlose Abruf liefert nur rund 100 Tage; ältere, schon gespeicherte Kurse bleiben erhalten."""
+    rows = {str(row["date"]): row for row in [*existing, *incoming] if row.get("date")}
+    return [rows[day] for day in sorted(rows)]
+
+
 def _fetch_dataset(
     security: dict[str, Any],
     current: dict[str, Any] | None,
@@ -98,8 +104,8 @@ def _fetch_dataset(
             rows = provider.fetch_series(match["symbol"], api_key, dataset)
             entry["series"][dataset] = rows
             if dataset == "daily":
-                entry["quotes"] = rows
-                entry["status"] = "ok" if rows else "no_quotes"
+                entry["quotes"] = _merge_quotes(entry.get("quotes", []), rows)
+                entry["status"] = "ok" if entry["quotes"] else "no_quotes"
         else:
             rows = provider.fetch_actions(match["symbol"], api_key, dataset)
             entry["corporate_actions"][dataset] = rows
@@ -112,25 +118,30 @@ def _fetch_dataset(
         if "limit" in message or "frequency" in message or "requests per day" in message:
             raise
         # If the Yahoo-derived symbol is not valid at Alpha Vantage, use one provider search.
-        discovered = provider.find_symbol(security, api_key)
-        if discovered and discovered["symbol"] != match["symbol"]:
-            entry["symbol_match"] = discovered
-            entry["symbol"] = discovered["symbol"]
-            entry["exchange"] = discovered["region"]
-            entry["currency"] = discovered["currency"]
-            if dataset in provider.SERIES_FUNCTIONS:
-                rows = provider.fetch_series(discovered["symbol"], api_key, dataset)
-                entry["series"][dataset] = rows
-                if dataset == "daily":
-                    entry["quotes"] = rows
-                    entry["status"] = "ok" if rows else "no_quotes"
-            else:
-                rows = provider.fetch_actions(discovered["symbol"], api_key, dataset)
-                entry["corporate_actions"][dataset] = rows
-            entry["last_updated"][dataset] = datetime.now(UTC).isoformat()
-            entry["dataset_errors"].pop(dataset, None)
-            entry["fetched_at_utc"] = entry["last_updated"][dataset]
-            return entry, True
+        try:
+            discovered = provider.find_symbol(security, api_key)
+            if discovered and discovered["symbol"] != match["symbol"]:
+                entry["symbol_match"] = discovered
+                entry["symbol"] = discovered["symbol"]
+                entry["exchange"] = discovered["region"]
+                entry["currency"] = discovered["currency"]
+                if dataset in provider.SERIES_FUNCTIONS:
+                    rows = provider.fetch_series(discovered["symbol"], api_key, dataset)
+                    entry["series"][dataset] = rows
+                    if dataset == "daily":
+                        entry["quotes"] = _merge_quotes(entry.get("quotes", []), rows)
+                        entry["status"] = "ok" if entry["quotes"] else "no_quotes"
+                else:
+                    rows = provider.fetch_actions(discovered["symbol"], api_key, dataset)
+                    entry["corporate_actions"][dataset] = rows
+                entry["last_updated"][dataset] = datetime.now(UTC).isoformat()
+                entry["dataset_errors"].pop(dataset, None)
+                entry["fetched_at_utc"] = entry["last_updated"][dataset]
+                return entry, True
+        except provider.ProviderError as nested:
+            # Ein Limit beendet den Lauf; jeder andere Fehler betrifft nur dieses Papier und darf die Reihe nicht anhalten.
+            if any(term in str(nested).casefold() for term in ("limit", "frequency", "requests per day")):
+                raise
         entry["dataset_errors"][dataset] = str(error)
         entry["last_updated"][dataset] = datetime.now(UTC).isoformat()
         if dataset == "daily" and not entry.get("quotes"):

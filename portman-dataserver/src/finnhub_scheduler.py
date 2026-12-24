@@ -12,13 +12,18 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import api_budget
+
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PORTMAN_DATA_DIR", ROOT / "data"))
 YAHOO_FILE = Path(os.environ.get("PORTMAN_SECURITY_CATALOG", DATA_DIR / "yahoo_initial_prices.json"))
 OUTPUT = DATA_DIR / "finnhub_prices.json"
 STATE = DATA_DIR / "finnhub_scheduler_state.json"
 API = "https://finnhub.io/api/v1"
-MAX_CALLS = 45
+# Im kostenlosen Tarif gibt es nur eine Minutengrenze; 240 Schritte dauern gut vier Minuten.
+MAX_CALLS = 240
+DENIED_RETRY_DAYS = 30
+OVERLAP_DAYS = 10
 
 
 class FinnhubError(RuntimeError):
@@ -26,6 +31,7 @@ class FinnhubError(RuntimeError):
 
 
 def get_json(path: str, params: dict[str, str], api_key: str) -> Any:
+    api_budget.reserve("finnhub")
     query = urllib.parse.urlencode({**params, "token": api_key})
     request = urllib.request.Request(f"{API}/{path}?{query}", headers={"Accept": "application/json", "User-Agent": "PortmanNL/1.0"})
     try:
@@ -45,7 +51,7 @@ def _merge(existing: list[dict[str, Any]], incoming: list[dict[str, Any]], key: 
     rows = {str(row.get(key)): row for row in existing if row.get(key)}
     for row in incoming:
         if row.get(key):
-            rows.setdefault(str(row[key]), row)
+            rows[str(row[key])] = row
     return [rows[k] for k in sorted(rows)]
 
 
@@ -88,7 +94,9 @@ def run_cycle() -> dict[str, int]:
         checked = item.get("checked_through", {}).get(kind)
         if checked == today.isoformat():
             continue
-        from_date = (date.fromisoformat(checked) + timedelta(days=1)).isoformat() if checked else "1990-01-01"
+        if str((item.get("denied_until") or {}).get(kind) or "") > today.isoformat():
+            continue
+        from_date = (date.fromisoformat(checked) + timedelta(days=-OVERLAP_DAYS)).isoformat() if checked else "1990-01-01"
         start = int(datetime.combine(date.fromisoformat(from_date), datetime.min.time(), UTC).timestamp())
         end = int(datetime.combine(today, datetime.max.time(), UTC).timestamp())
         try:
@@ -120,7 +128,16 @@ def run_cycle() -> dict[str, int]:
                 item["checked_through"][kind] = today.isoformat()
             item["fetched_at_utc"] = datetime.now(UTC).isoformat()
             item["dataset_errors"] = {}
+        except api_budget.BudgetExhausted as error:
+            print(f"Finnhub: {error}", flush=True)
+            cursor = (cursor - 1) % len(tasks)
+            STATE.write_text(json.dumps({"cursor": cursor, "updated_at_utc": datetime.now(UTC).isoformat()}), encoding="utf-8")
+            break
         except FinnhubError as error:
+            if "http 403" in str(error).casefold():
+                item.setdefault("denied_until", {})[kind] = (today + timedelta(days=DENIED_RETRY_DAYS)).isoformat()
+            elif "http 429" in str(error).casefold():
+                api_budget.block("finnhub", 0.05)
             calls += 1
             item.setdefault("dataset_errors", {})[kind] = str(error)
             print(f"Finnhub {isin}/{symbol} ({kind}): {error}", flush=True)

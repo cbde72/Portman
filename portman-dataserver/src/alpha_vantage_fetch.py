@@ -14,6 +14,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
+import api_budget
 from portfolio_config import config_section
 
 
@@ -49,6 +50,10 @@ def request_json(params: dict[str, str], api_key: str) -> dict[str, Any]:
         elapsed = time.monotonic() - _LAST_REQUEST_AT
         if elapsed < REQUEST_DELAY_SECONDS:
             time.sleep(REQUEST_DELAY_SECONDS - elapsed)
+    try:
+        api_budget.reserve("alpha_vantage")
+    except api_budget.BudgetExhausted as error:
+        raise ProviderError(str(error)) from None
     _API_CALLS += 1
     _LAST_REQUEST_AT = time.monotonic()
     request_params = {**params, "apikey": api_key}
@@ -63,6 +68,8 @@ def request_json(params: dict[str, str], api_key: str) -> dict[str, Any]:
     message = data.get("Error Message") or data.get("Note") or data.get("Information")
     if message:
         safe_message = str(message).replace(api_key, "[API-Schlüssel ausgeblendet]")
+        if "requests per day" in safe_message.casefold():
+            api_budget.block("alpha_vantage", 6.0)
         raise ProviderError(safe_message)
     return data
 

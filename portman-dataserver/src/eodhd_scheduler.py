@@ -14,6 +14,8 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
+import api_budget
+
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PORTMAN_DATA_DIR", ROOT / "data"))
@@ -25,6 +27,11 @@ MAX_DAILY_CALLS = 20
 REQUEST_DELAY_SECONDS = 1
 DATASETS = ("eod", "dividends", "splits", "live")
 OTHER_DATASETS = ("sentiment", "news", "news_word_weights")
+# Kurse zuerst: Bei 20 Aufrufen am Tag kommt jedes Papier etwa alle fünf Tage dran, Ausschüttungen und Splits alle 30 Tage.
+# Nachrichten kosten je zehn Aufrufe und laufen nur, wenn sonst nichts fällig ist.
+REFRESH_DAYS = {"eod": 5, "dividends": 30, "splits": 30, "live": 30, "sentiment": 30, "news": 30, "news_word_weights": 30}
+SYMBOL_RETRY_DAYS = 30
+OVERLAP_DAYS = 10
 _API_CALLS = 0
 _RUN_BUDGET = MAX_DAILY_CALLS
 _LAST_REQUEST_AT: float | None = None
@@ -34,14 +41,23 @@ class ProviderError(RuntimeError):
     """Lesbare Fehlermeldung des EODHD-Dienstes."""
 
 
+class BudgetReached(ProviderError):
+    """Das Tageskontingent ist aufgebraucht; kein Fehler des einzelnen Wertpapiers."""
+
+
 def request_json(path: str, params: dict[str, str], api_key: str, call_cost: int = 1) -> Any:
     global _API_CALLS, _LAST_REQUEST_AT
     if _API_CALLS + call_cost > _RUN_BUDGET:
-        raise ProviderError("Tageslimit von 20 EODHD-Aufrufen erreicht.")
+        raise BudgetReached("Tageslimit von 20 EODHD-Aufrufen erreicht.")
     if _LAST_REQUEST_AT is not None:
         delay = REQUEST_DELAY_SECONDS - (time.monotonic() - _LAST_REQUEST_AT)
         if delay > 0:
             time.sleep(delay)
+    if call_cost:
+        try:
+            api_budget.reserve("eodhd", call_cost)
+        except api_budget.BudgetExhausted as error:
+            raise BudgetReached(str(error)) from None
     query = urllib.parse.urlencode({**params, "api_token": api_key})
     url = f"{API_URL}/{path}?{query}"
     request = urllib.request.Request(
@@ -208,7 +224,7 @@ def _merge_rows(existing: list[dict[str, Any]], incoming: list[dict[str, Any]], 
     for row in incoming:
         key = str(row.get("date") or row.get("dateTime") or row.get("publishedAt") or "")
         if key:
-            merged.setdefault(key, row)
+            merged[key] = row
     return [merged[key] for key in sorted(merged)]
 
 
@@ -282,6 +298,26 @@ def _save(results: dict[str, dict[str, Any]], news: dict[str, dict[str, Any]], f
     temporary.replace(OUTPUT)
 
 
+def due_tasks(securities: list[dict[str, Any]], results: dict[str, dict[str, Any]], datasets: tuple[str, ...],
+              today: date) -> list[tuple[dict[str, Any], str]]:
+    """Fällige Abrufe: Kurse vor Ausschüttungen und Splits vor dem Rest, darin die ältesten zuerst."""
+    rank = {"eod": 0, "dividends": 1, "splits": 1, "live": 2}
+    due: list[tuple[int, str, int, dict[str, Any], str]] = []
+    for position, security in enumerate(securities):
+        entry = results.get(security["isin"], {})
+        if entry.get("status") == "symbol_not_found":
+            checked = str(entry.get("symbol_checked_on") or "")
+            if checked and date.fromisoformat(checked) > today - timedelta(days=SYMBOL_RETRY_DAYS):
+                continue
+        for dataset in datasets:
+            last = max(str((entry.get("checked_through") or {}).get(dataset) or ""), str((entry.get("attempted_on") or {}).get(dataset) or ""))
+            if last and date.fromisoformat(last) > today - timedelta(days=REFRESH_DAYS[dataset]):
+                continue
+            due.append((rank.get(dataset, 3), last, position, security, dataset))
+    due.sort(key=lambda row: row[:3])
+    return [(security, dataset) for _rank, _last, _position, security, dataset in due]
+
+
 def run_cycle() -> dict[str, int]:
     global _API_CALLS, _RUN_BUDGET, _LAST_REQUEST_AT
     _API_CALLS = 0
@@ -314,16 +350,14 @@ def run_cycle() -> dict[str, int]:
         return {"api_calls": 0, "securities_visited": 0}
 
     datasets = (*DATASETS, *OTHER_DATASETS)
-    task_count = len(securities) * len(datasets)
-    cursor = _read_state() % task_count
+    today = date.today()
+    tasks = due_tasks(securities, results, datasets, today)
+    task_count = len(tasks)
+    cursor = 0
     fetched_at = datetime.now(UTC).isoformat()
     visited = 0
-    today = date.today()
     while visited < task_count and _API_CALLS < _RUN_BUDGET:
-        task_index = cursor % task_count
-        index, dataset_index = divmod(task_index, len(datasets))
-        dataset = datasets[dataset_index]
-        security = securities[index]
+        security, dataset = tasks[cursor]
         isin = security["isin"]
         entry = results.get(
             isin,
@@ -339,7 +373,7 @@ def run_cycle() -> dict[str, int]:
                 "checked_through": {},
             },
         )
-        if entry.get("status") == "symbol_not_found":
+        if entry.get("status") == "symbol_not_found" and entry.get("symbol_checked_on") == today.isoformat():
             cursor += 1
             visited += 1
             continue
@@ -348,7 +382,8 @@ def run_cycle() -> dict[str, int]:
             if not match:
                 match = find_symbol(security, api_key)
                 if match is None:
-                    entry.update({"status": "symbol_not_found", "error": "Kein eindeutiger EODHD-Ticker zur ISIN gefunden."})
+                    entry.update({"status": "symbol_not_found", "error": "Kein eindeutiger EODHD-Ticker zur ISIN gefunden.",
+                                  "symbol_checked_on": today.isoformat()})
                     results[isin] = entry
                     cursor += 1
                     visited += 1
@@ -366,8 +401,8 @@ def run_cycle() -> dict[str, int]:
             checked_through = dict(entry.get("checked_through") or {})
             last_checked = checked_through.get(dataset)
             from_date = (
-                (date.fromisoformat(last_checked) + timedelta(days=1)).isoformat()
-                if last_checked
+                (date.fromisoformat(last_checked) + timedelta(days=-OVERLAP_DAYS if dataset == "eod" else 1)).isoformat()
+                if last_checked and (dataset != "eod" or entry.get("gaps_checked"))
                 else (today - timedelta(days=370)).isoformat()
             )
             if from_date > today.isoformat():
@@ -380,6 +415,9 @@ def run_cycle() -> dict[str, int]:
                 entry["quotes"] = _merge_rows(entry.get("quotes", []), quotes, dataset)
                 entry["price_type"] = "EODHD adjusted close"
                 entry["status"] = "ok" if entry["quotes"] else "no_quotes"
+                entry.pop("error", None)
+                if quotes:
+                    entry["gaps_checked"] = True
             elif dataset in {"dividends", "splits"}:
                 actions = fetch_actions(str(match["symbol"]), api_key, dataset, from_date)
                 corporate_actions = dict(entry.get("corporate_actions") or {})
@@ -429,10 +467,16 @@ def run_cycle() -> dict[str, int]:
                     "dataset_errors": entry.get("dataset_errors") or {},
                 }
             )
+        except BudgetReached as error:
+            print(f"EODHD: {error}", flush=True)
+            break
         except ProviderError as error:
+            attempts = dict(entry.get("attempted_on") or {})
+            attempts[dataset] = today.isoformat()
+            entry["attempted_on"] = attempts
             safe_error = str(error).replace(api_key, "[API-Schlüssel ausgeblendet]")
             if dataset == "eod":
-                entry.update({"status": "error", "error": safe_error})
+                entry.update({"status": "ok" if entry.get("quotes") else "error", "error": safe_error})
             else:
                 errors = dict(entry.get("dataset_errors") or {})
                 errors[dataset] = safe_error
@@ -440,7 +484,10 @@ def run_cycle() -> dict[str, int]:
             print(f"EODHD {isin} ({dataset}): {safe_error}", flush=True)
             results[isin] = entry
             _save(results, news, fetched_at)
-            if any(term in str(error).casefold() for term in ("limit", "quota", "http 401", "http 403", "http 429")):
+            if any(term in str(error).casefold() for term in ("api limit", "requests limit", "quota", "http 402", "http 429")):
+                api_budget.block("eodhd", 6.0)
+                break
+            if "http 401" in str(error).casefold():
                 break
         results[isin] = entry
         _save(results, news, fetched_at)

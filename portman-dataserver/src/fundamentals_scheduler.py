@@ -12,6 +12,8 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import api_budget
+
 from status_log import send_gotify
 
 ROOT = Path(__file__).resolve().parent
@@ -145,6 +147,12 @@ def run() -> dict[str, int]:
         security = eligible[cursor % len(eligible)]
         isin = str(security["isin"])
         symbol = _symbol(provider, security, symbol_map, existing)
+        try:
+            # EODHD rechnet Fundamentaldaten mit zehn, FMP braucht hier zwei Anfragen.
+            api_budget.reserve(provider, {"eodhd": 10, "fmp": 2}.get(provider, 1))
+        except api_budget.BudgetExhausted as error:
+            print(f"{provider}: {error}", flush=True)
+            continue
         try:
             metrics = _fetch(provider, symbol, key)
             entry = existing[isin]
