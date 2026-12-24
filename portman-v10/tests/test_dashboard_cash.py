@@ -215,7 +215,13 @@ class CashTileWebTests(unittest.TestCase):
             tile = self.workflow.get_dashboard_cash(date.today())
         row = tile.rows[0]
         self.assertEqual((row.expected, tile.total_expected), (RationalAmount(20), RationalAmount(20)))
-        self.assertIn("Zinsen pro Jahr<br>berechnet", self._tile())
+        self.assertEqual((row.expected_month, tile.total_expected_month), (RationalAmount(5, 3), RationalAmount(5, 3)))
+        with patch.object(ImportWorkflow, "get_dashboard_cash", return_value=tile):
+            html = self._tile()
+        self.assertIn("Zinsen pro Jahr<br>berechnet", html)
+        self.assertIn("Zinsen pro Monat<br>berechnet", html)
+        self.assertIn("1,67", html)
+        self.assertNotIn("Gebuchte Zinsen", html)
         self.assertIn(">2,00 %</span>", self._tile())
 
     def test_all_accounts_or_none_and_broken_entries(self):

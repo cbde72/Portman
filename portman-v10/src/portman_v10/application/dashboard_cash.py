@@ -45,6 +45,11 @@ class CashRow:
     terms: CashTerms = CashTerms()
     expected: RationalAmount | None = None  # V10-373: Zinsen eines Jahres aus Stand und eingetragenem Satz, Kontowährung
 
+    @property
+    def expected_month(self) -> RationalAmount | None:
+        """Durchschnitt je Monat: ein Zwölftel der berechneten Jahreszinsen (V10-380)."""
+        return self.expected / RationalAmount(12) if self.expected is not None else None
+
 
 @dataclass(frozen=True, slots=True)
 class CashTile:
@@ -56,6 +61,11 @@ class CashTile:
     total_share: RationalAmount | None
     data_revision: int | None
     total_expected: RationalAmount | None = None  # nur EUR-Konten mit eingetragenem Satz
+
+    @property
+    def total_expected_month(self) -> RationalAmount | None:
+        """Durchschnitt je Monat: ein Zwölftel der berechneten Jahreszinsen (V10-380)."""
+        return self.total_expected / RationalAmount(12) if self.total_expected is not None else None
 
 
 def expected_interest(balance: RationalAmount | None, terms: CashTerms, as_of: date) -> RationalAmount | None:

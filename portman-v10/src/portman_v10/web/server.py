@@ -57,7 +57,9 @@ from portman_v10.web.tax import TaxFormError, parse_year as parse_tax_year, summ
 from portman_v10.web.tax import order_input_from_form as exemption_order_input, subject_input_from_form as tax_subject_input
 from portman_v10.web.instruments import form_from_request as instrument_form_from_request
 from portman_v10.web.openings import OpeningFormError, opening_input_from_form
-from portman_v10.web.docs import apply_ticks, checklist_items, find_doc, german_date, list_docs, load_ticks, render_markdown, save_ticks
+from portman_v10.web.docs import (
+    apply_ticks, checklist_items, find_doc, german_date, linked_doc, list_docs, load_ticks, render_markdown, save_ticks, sort_tasks,
+)
 from portman_v10.web.performance import (BRIDGE_EXPORT_HEADER, GRANULARITIES as GRANULARITY_LABELS, INCOME_PAYMENT_MODES,
                                          PAYMENT_MODES as PAYMENT_MODE_LABELS, bridge_export_rows, bridge_view, payments_view,
                                          period_presets)
@@ -1635,8 +1637,11 @@ def create_app(
     docs_root = PACKAGE_ROOT / "docs"
     external_docs = {
         "Bankdokumente-Parserabdeckung.md": PACKAGE_ROOT.parent / "docs" / "Bankdokumente-Parserabdeckung.md",
-        "Dataserver-Kursabruf.md": PACKAGE_ROOT / "portman-dataserver" / "src" / "KURSABRUF.md",
+        "Dataserver-Kursabruf.md": PACKAGE_ROOT.parent / "portman-dataserver" / "src" / "KURSABRUF.md",
     }
+    # Die Datenserver-Dokumente verlinken einander; ohne sie führten diese Links ins Leere.
+    external_docs.update({f"Dataserver-{'Kursabruf.md' if path.name == 'KURSABRUF.md' else path.name}": path
+                          for path in sorted((PACKAGE_ROOT.parent / "portman-dataserver" / "src").glob("*.md"))})
 
     def documentation():
         return list_docs(docs_root, external_docs)
@@ -1654,12 +1659,21 @@ def create_app(
     def doc_page(name: str):
         path = documentation_file(name)
         if path is None:
-            abort(404, description="Dokument nicht gefunden")
+            return render_template("docs.html", docs=documentation(), doc=None, missing=True,
+                                   branch=branch, commit=commit, profile=profile), 404
         if path.suffix.lower() == ".html":
             return redirect(url_for("doc_html", name=name), code=302)
         text = path.read_text(encoding="utf-8")
-        doc = {"name": name, "title": next((item["title"] for item in documentation() if item["name"] == name), name),
-               "html": render_markdown(text, lambda target: url_for("doc_page", name=target))}
+        sortable = name == "TASKS.md"
+        in_file_order = sortable and request.args.get("reihenfolge") == "datei"
+        if sortable and not in_file_order:
+            text = sort_tasks(text, date.today())
+
+        def doc_link(target):
+            linked = linked_doc(docs_root, name, target, external_docs)
+            return url_for("doc_page", name=linked) if linked else None
+        doc = {"name": name, "sortable": sortable, "in_file_order": in_file_order, "title": next((item["title"] for item in documentation() if item["name"] == name), name),
+               "html": render_markdown(text, doc_link)}
         return render_template("docs.html", docs=(), doc=doc, branch=branch, commit=commit, profile=profile)
 
     @app.get("/docs/<name>/ansicht")
@@ -6499,13 +6513,13 @@ def create_app(
             view = neu_view.percent_view(value)
             return f"{view['text'].lstrip('+')} %" if view else "–"
         return {
-            "error": None, "selected": tile.selected, "interest_from": neu_view.german_date(tile.interest_from),
-            "partial": any(not row.interest_complete for row in tile.rows), "other_currency": any(row.currency != "EUR" for row in tile.rows),
-            "total": amount(tile.total), "total_interest": amount(tile.total_interest), "total_share": percent(tile.total_share),
-            "total_expected": amount(tile.total_expected),
+            "error": None, "selected": tile.selected,
+            "other_currency": any(row.currency != "EUR" for row in tile.rows),
+            "total": amount(tile.total), "total_share": percent(tile.total_share),
+            "total_expected": amount(tile.total_expected), "total_expected_month": amount(tile.total_expected_month),
             "expected_partial": tile.total_expected is not None and any(row.expected is None and row.currency == "EUR" for row in tile.rows),
             "rows": [{"name": row.name, "institution": row.institution, "currency": row.currency or "", "balance": amount(row.balance, row.currency),
-                      "interest": amount(row.interest) + ("" if row.interest_complete else " *"), "rate": percent(row.interest_rate),
+                      "expected_month": amount(row.expected_month, row.currency),
                       "share": percent(row.share), "account_id": row.account_id, "expected": amount(row.expected, row.currency),
                       "terms": cash_terms_view(row.terms, as_of),
                       "share_part": f"{min(100, max(0, row.share.numerator * 100 / row.share.denominator)):.2f}" if row.share is not None else None,
@@ -6815,6 +6829,7 @@ def create_app(
                 master = None if other else masters.get(shown[index].key)
                 segments.append({**geometry, "slot": None if other else index + 1,
                                  "label": f"Sonstige ({assets.other_count})" if other else (master.name if master else "Wertpapier"),
+                                 "amount": neu_view.de_number((assets.other_amount if other else shown[index].amount).display(2), min_decimals=2),
                                  "percent": neu_view.de_number((ratios[index] * RationalAmount(100)).display(2), min_decimals=2)})
             donut = tuple(segments)
             selected = next((depot for depot in depots if depot.account_id == requested_depot), None)

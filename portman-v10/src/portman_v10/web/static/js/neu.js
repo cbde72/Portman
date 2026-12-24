@@ -417,17 +417,20 @@
   const initial = currentRow();
   if (initial) initial.scrollIntoView({ block: 'nearest' });
 
-  // Ring im Dashboard (V10-377): über einem Anteil steht dieser in der Mitte, sonst der Gesamtwert.
+  // Ring im Dashboard (V10-377): über einem Anteil steht dieser mit Betrag (V10-379) in der Mitte, sonst der Gesamtwert.
   const ring = document.querySelector('.db-donut .donut');
   const ringTotal = ring && ring.querySelector('.db-donut-total');
   if (ringTotal) {
     const ringName = ring.querySelector('.db-donut-name');
+    const ringAmount = ring.querySelector('.db-donut-amount');
     const total = ringTotal.textContent;
     const showPart = (part) => {
       ringTotal.textContent = part ? part.dataset.anteil : total;
+      ringTotal.setAttribute('y', part ? '122' : '128');
+      if (ringAmount) ringAmount.textContent = part ? part.dataset.betrag : '';
       let name = part ? part.dataset.name : '';
       ringName.textContent = name;
-      while (name.length > 3 && ringName.getComputedTextLength() > 128) {
+      while (name.length > 3 && ringName.getComputedTextLength() > 100) {
         name = name.slice(0, -1).trimEnd();
         ringName.textContent = `${name}…`;
       }

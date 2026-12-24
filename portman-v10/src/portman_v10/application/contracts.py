@@ -3628,6 +3628,11 @@ class WeightDimension:
     calculated_count: int
     unvalued_instrument_ids: tuple[str, ...]
 
+    @property
+    def other_amount(self) -> RationalAmount | None:
+        """Kurswert aller Gruppen, die im Ringdiagramm unter „Sonstige“ stehen."""
+        return None if self.total is None or self.other_ratio is None else self.total * self.other_ratio
+
 
 @dataclass(frozen=True, slots=True)
 class PortfolioWeighting:

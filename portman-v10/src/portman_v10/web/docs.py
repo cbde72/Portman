@@ -6,7 +6,7 @@ Tabellen, Codeblöcke, Inline-Code, Fett, Links). Keine neue Abhängigkeit, kein
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from html import escape
 from pathlib import Path
 import re
@@ -42,6 +42,97 @@ def find_doc(root: Path, name: str, external_docs: dict[str, Path] | None = None
         path = external_docs[name]
         return path if path.is_file() and path.suffix.lower() in {".md", ".html"} else None
     return next((root / item["name"] for item in list_docs(root) if item["name"] == name), None)
+
+
+def linked_doc(root: Path, source: str, target: str, external_docs: dict[str, Path] | None = None) -> str | None:
+    """Name, unter dem ein verlinktes Dokument hier erreichbar ist: zuerst neben der Quelldatei, dann in docs/."""
+    external = external_docs or {}
+    if source in external:
+        sibling = external[source].parent / target
+        name = next((name for name, path in external.items() if path == sibling and path.is_file()), None)
+        if name:
+            return name
+    return target if find_doc(root, target, external) is not None else None
+
+
+MONTHS = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember")
+_DATE = re.compile(r"\b(\d{1,2})\. ?(" + "|".join(MONTHS) + r") (20\d\d)\b|\b(\d{1,2})\.(\d{1,2})\.(20\d\d)\b")
+PROJECT_START = date(2026, 10, 1)
+
+
+def _task_date(text: str, today: date) -> date | None:
+    """Erstes Datum aus der Projektzeit; frühere (z. B. Belegtage) und künftige zählen nicht."""
+    for match in _DATE.finditer(text):
+        day, month, year = ((match[1], MONTHS.index(match[2]) + 1, match[3]) if match[1] else (match[4], match[5], match[6]))
+        try:
+            value = date(int(year), int(month), int(day))
+        except ValueError:
+            continue
+        if PROJECT_START <= value <= today:
+            return value
+    return None
+
+
+def sort_tasks(text: str, today: date) -> str:
+    """Aufgabenliste nur für die Ansicht ordnen: Offenes nach Datum (neueste zuerst), Abgeschlossenes darunter, dann Abschnitte mit Fließtext.
+
+    Das Datum steht in der Aufgabe, ersatzweise in der Überschrift ihres Abschnitts. Es geht keine Zeile verloren."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    title = lines.pop(0) if lines and lines[0].startswith("# ") else "# Aufgaben"
+    heading, heading_date, prose = None, None, []
+    tasks: list[tuple[bool, date | None, int, list[str]]] = []
+    sections: list[tuple[date | None, str | None, list[str]]] = []
+    fenced = False
+
+    def close_section():
+        if any(line.strip() for line in prose):
+            sections.append((heading_date, heading, list(prose)))
+        prose.clear()
+
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if line.strip().startswith("```"):
+            fenced = not fenced
+        match = None if fenced else re.match(r"- \[(.)\] ", line)
+        if match:
+            block = [line]
+            index += 1
+            while index < len(lines) and re.match(r"\s+\S", lines[index]):
+                block.append(lines[index])
+                index += 1
+            number = re.search(r"\bV10-(\d+)", line)
+            tasks.append((match[1].casefold() == "x", _task_date("\n".join(block), today) or heading_date, int(number[1]) if number else 0, block))
+            continue
+        if not fenced and re.match(r"#{2,6} ", line):
+            close_section()
+            heading, heading_date = line.lstrip("#").strip(), _task_date(line, today)
+        else:
+            prose.append(line)
+        index += 1
+    close_section()
+
+    def newest_first(day):
+        return -(day or date.min).toordinal()
+
+    out = [title, ""]
+    for done, caption in ((False, "Offen und in Arbeit"), (True, "Abgeschlossen")):
+        chosen = sorted((task for task in tasks if task[0] is done), key=lambda task: (newest_first(task[1]), -task[2]))
+        if not chosen:
+            continue
+        out += [f"## {caption} ({len(chosen)})", ""]
+        shown = object()
+        for _done, day, _number, block in chosen:
+            if day != shown:
+                out += ["", "### " + (f"{day.day}. {MONTHS[day.month - 1]} {day.year}" if day else "Ohne Datum"), ""]
+                shown = day
+            out += block
+        out.append("")
+    if sections:
+        out += ["## Beschreibungen und Nachweise", ""]
+        for _day, name, body in sorted(sections, key=lambda section: newest_first(section[0])):
+            out += [*([f"### {name}", ""] if name else []), *body, ""]
+    return "\n".join(out)
 
 
 def _title(path: Path) -> str:
@@ -83,7 +174,10 @@ def _inline(text: str, doc_url) -> str:
             elif not name and anchor:
                 href = "#" + anchor
             elif re.fullmatch(r"[\w.\-]+\.(?:md|html)", name):
-                href = doc_url(name) + (f"#{anchor}" if anchor else "")
+                page = doc_url(name)
+                if page is None:  # nicht freigegebenes oder fehlendes Dokument: Text statt totem Link
+                    return label
+                href = page + (f"#{anchor}" if anchor else "")
             else:
                 return label
             return f'<a href="{escape(href)}">{label}</a>'

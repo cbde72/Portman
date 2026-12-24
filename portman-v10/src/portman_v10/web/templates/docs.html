@@ -3,10 +3,11 @@
 {% block title %}{% if doc %}{{ doc.title }}{% else %}Dokumentation{% endif %}{% endblock %}
 {% block content %}
   {% if doc %}
-    <p><a href="{{ url_for('docs_page') }}">← Alle Dokumente</a> · <small>{{ doc.name }}</small></p>
+    <p><a href="{{ url_for('docs_page') }}">← Alle Dokumente</a> · <small>{{ doc.name }}</small>{% if doc.sortable %} · {% if doc.in_file_order %}<a href="{{ url_for('doc_page', name=doc.name) }}">Nach Datum sortieren</a>{% else %}<small>nach Datum sortiert, Abgeschlossenes unten</small> · <a href="{{ url_for('doc_page', name=doc.name, reihenfolge='datei') }}">Reihenfolge der Datei</a>{% endif %}{% endif %}</p>
     <article class="doc-body" id="doc-body">{{ doc.html }}</article>
   {% else %}
     <h1>Dokumentation</h1>
+    {% if missing %}<p class="alert" role="alert">Dieses Dokument gibt es hier nicht. Verfügbare Dokumente:</p>{% endif %}
     <p>Projektdokumente aus <code>docs/</code> im Stand dieses Arbeitsverzeichnisses (nur lesend).</p>
     {% if docs %}
       <table id="doc-list">

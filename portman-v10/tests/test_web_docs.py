@@ -1,5 +1,5 @@
 """Dokumentation in der Web-Testoberfläche: Liste, Markdown-Ansicht, isolierte HTML-Dokumente, keine Pfade aus der URL."""
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import os
@@ -8,7 +8,7 @@ import unittest
 
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
-from portman_v10.web.docs import _modified, apply_ticks, checklist_items, find_doc, list_docs, load_ticks, render_markdown, save_ticks
+from portman_v10.web.docs import _modified, apply_ticks, checklist_items, find_doc, list_docs, linked_doc, load_ticks, render_markdown, save_ticks, sort_tasks
 from portman_v10.web.server import create_app
 
 BASE_URL = "http://127.0.0.1:8765"
@@ -54,6 +54,55 @@ class DocsModifiedTests(unittest.TestCase):
             self.assertIsNone(find_doc(root, "..\\secret.md", docs))
 
 
+    def test_links_between_external_documents_use_their_published_names(self):
+        with TemporaryDirectory() as folder:
+            root, other = Path(folder) / "docs", Path(folder) / "server"
+            for path in (root / "Performance.md", other / "KURSE.md", other / "API.md"):
+                path.parent.mkdir(exist_ok=True)
+                path.write_text("# X\n", encoding="utf-8")
+            docs = {"Server-Kurse.md": other / "KURSE.md", "Server-API.md": other / "API.md"}
+            self.assertEqual(linked_doc(root, "Server-Kurse.md", "API.md", docs), "Server-API.md")
+            self.assertEqual(linked_doc(root, "Performance.md", "Performance.md", docs), "Performance.md")
+            self.assertIsNone(linked_doc(root, "Performance.md", "API.md", docs))
+            self.assertIsNone(linked_doc(root, "Server-Kurse.md", "../docs/Performance.md", docs))
+
+
+class SortTasksTests(unittest.TestCase):
+    TEXT = """# Aufgaben
+
+## Alt (3.11.2026)
+
+- [x] V10-1 **Fertig.** Beleg vom 1. März 2020
+- [~] V10-2 **In Arbeit.**
+  Fortsetzung der Aufgabe
+
+Ein Nachweis.
+
+## Liste
+
+- [ ] V10-3 **Ohne Tag.** Gilt ab 1. Januar 2027
+- [x] V10-9 **Neu und fertig (20. Dezember 2026).**
+- [~] V10-7 **Neu (21. Dezember 2026).**
+- [~] V10-8 **Auch neu (21. Dezember 2026).**
+
+```
+- [ ] kein Eintrag
+```
+"""
+
+    def test_open_newest_first_then_done_then_prose(self):
+        text = sort_tasks(self.TEXT, date(2026, 12, 24))
+        order = ["## Offen und in Arbeit (4)", "### 21. Dezember 2026", "V10-8", "V10-7", "### 3. November 2026", "V10-2", "  Fortsetzung der Aufgabe",
+                 "### Ohne Datum", "V10-3", "## Abgeschlossen (2)", "### 20. Dezember 2026", "V10-9", "### 3. November 2026", "V10-1 ",
+                 "## Beschreibungen und Nachweise", "Ein Nachweis.", "- [ ] kein Eintrag"]
+        position = 0
+        for part in order:
+            position = text.index(part, position) + 1
+        for line in self.TEXT.split("\n"):
+            if line.strip() and not line.startswith("#"):
+                self.assertEqual(text.split("\n").count(line), self.TEXT.split("\n").count(line), line)
+
+
 class WebDocsTests(unittest.TestCase):
     def setUp(self):
         temporary = TemporaryDirectory()
@@ -63,6 +112,23 @@ class WebDocsTests(unittest.TestCase):
         workflow = ImportWorkflow(store, Path(temporary.name))
         self.addCleanup(workflow.close)
         self.client = create_app(workflow, profile="test-web").test_client()
+
+    def test_links_in_server_documents_lead_to_documents(self):
+        page = self.client.get("/docs/Dataserver-Kursabruf.md", base_url=BASE_URL)
+        self.assertEqual(page.status_code, 200)
+        targets = re.findall(r'href="(/docs/Dataserver-[^"#]+)"', page.get_data(as_text=True))
+        self.assertGreaterEqual(len(targets), 3)
+        for target in targets:
+            self.assertEqual(self.client.get(target, base_url=BASE_URL).status_code, 200, target)
+        missing = self.client.get("/docs/API.md", base_url=BASE_URL)
+        self.assertEqual(missing.status_code, 404)
+        self.assertIn('id="doc-list"', missing.get_data(as_text=True))
+
+    def test_task_list_is_sorted_by_date_with_file_order_available(self):
+        html = self.client.get("/docs/TASKS.md", base_url=BASE_URL).get_data(as_text=True)
+        self.assertLess(html.index("Offen und in Arbeit ("), html.index("Abgeschlossen ("))
+        plain = self.client.get("/docs/TASKS.md?reihenfolge=datei", base_url=BASE_URL).get_data(as_text=True)
+        self.assertNotIn("Offen und in Arbeit (", plain)
 
     def test_list_markdown_and_isolated_html(self):
         listing = self.client.get("/docs", base_url=BASE_URL)

@@ -1,6 +1,8 @@
 """Portfolioanalyse (/neu/analyse, Nutzerauftrag 8. Dezember 2026): Gewichtung aus dem Kern, übrige Reiter vorbereitet."""
 from datetime import date
+from decimal import Decimal
 from html import unescape
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -107,6 +109,17 @@ class NeuAnalysePageTests(unittest.TestCase):
         klasse = html[html.index('id="an-sec-klasse"'):]
         self.assertIn("ETF", klasse)
         self.assertIn("Aktien", klasse)
+
+    def test_dashboard_ring_carries_amounts_that_add_up(self):
+        html = self._get("/neu?date=2026-03-31")
+        ring = html[html.index('<svg class="donut"'):]
+        ring = ring[:ring.index("</svg>")]
+        amounts = re.findall(r'data-betrag="([0-9.,]+) EUR|data-betrag="([0-9.,]+) €', ring)
+        values = [Decimal((a or b).replace(".", "").replace(",", ".")) for a, b in amounts]
+        self.assertEqual(len(values), 9)
+        self.assertEqual(values[0], Decimal("1000"))
+        self.assertEqual(values[-1], Decimal("300"))  # „Sonstige (2)“: 200 + 100
+        self.assertEqual(sum(values), Decimal("5500"))
 
     def test_xray_shows_25_combined_positions_and_portfolio_weights(self):
         rows = [{"name": f"Basiswert {number}", "isin": None, "total_weight_pct": 5 - number / 10,
