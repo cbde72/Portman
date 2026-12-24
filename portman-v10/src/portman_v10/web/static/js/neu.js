@@ -416,4 +416,23 @@
   enhanceTables(document);
   const initial = currentRow();
   if (initial) initial.scrollIntoView({ block: 'nearest' });
+
+  // Ring im Dashboard (V10-377): über einem Anteil steht dieser in der Mitte, sonst der Gesamtwert.
+  const ring = document.querySelector('.db-donut .donut');
+  const ringTotal = ring && ring.querySelector('.db-donut-total');
+  if (ringTotal) {
+    const ringName = ring.querySelector('.db-donut-name');
+    const total = ringTotal.textContent;
+    const showPart = (part) => {
+      ringTotal.textContent = part ? part.dataset.anteil : total;
+      let name = part ? part.dataset.name : '';
+      ringName.textContent = name;
+      while (name.length > 3 && ringName.getComputedTextLength() > 128) {
+        name = name.slice(0, -1).trimEnd();
+        ringName.textContent = `${name}…`;
+      }
+    };
+    ring.addEventListener('pointerover', (event) => showPart(event.target.closest('path[data-anteil]')));
+    ring.addEventListener('pointerleave', () => showPart(null));
+  }
 })();

@@ -12469,8 +12469,11 @@ class SQLiteStore:
                 "SELECT d.original_name FROM import_job_documents jd JOIN documents d ON d.document_id=jd.document_id "
                 "WHERE jd.job_id=j.job_id ORDER BY jd.ordinal) AS files) AS filenames,"
                 "(SELECT group_concat(DISTINCT bank.plugin_id) FROM import_job_documents bank WHERE bank.job_id=j.job_id AND bank.plugin_id IS NOT NULL) AS bank "
-                "FROM imports i JOIN import_jobs j ON j.import_id=i.import_id" + where_sql +
-                " ORDER BY i.started_at DESC,i.import_id DESC LIMIT ? OFFSET ?", (*params, limit + 1, offset)).fetchall()
+                # Erst die Seite bestimmen: sonst entstehen Dateinamen und Vorschauzahl für alle Importe (V10-378).
+                "FROM imports i JOIN import_jobs j ON j.import_id=i.import_id WHERE j.job_id IN ("
+                "SELECT j.job_id FROM imports i JOIN import_jobs j ON j.import_id=i.import_id" + where_sql +
+                " ORDER BY i.started_at DESC,i.import_id DESC,j.job_id LIMIT ? OFFSET ?) "
+                "ORDER BY i.started_at DESC,i.import_id DESC,j.job_id", (*params, limit + 1, offset)).fetchall()
             has_more = len(rows) > limit
             items = tuple(ImportSummary(
                 row["import_id"], row["job_id"], row["started_at"], row["import_status"], row["job_status"],

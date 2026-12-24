@@ -1,0 +1,12 @@
+{# Einzelne Ansichten eines Hintergrundlaufs; erwartet: details #}
+{% if details %}
+<div class="bg-run-detail-scroll"><table aria-label="Einzelne neu berechnete Ansichten">
+  <thead><tr><th>Ansicht</th><th>Umfang</th><th>Stichtag / Zeitraum</th><th>Variante</th><th>Dauer (s)</th><th>Eigene Zeit (s)</th></tr></thead>
+  <tbody>{% for detail in details|sort(reverse=true, attribute="seconds") %}
+    <tr><td>{{ detail.view }}</td><td>{{ detail.scope }}</td><td>{{ detail.period or '–' }}</td>
+      <td>{{ detail.variant or '–' }}</td><td class="bg-duration">{{ "%.3f"|format(detail.seconds)|replace(".", ",") }}</td>
+      <td class="bg-duration">{{ "%.3f"|format(detail.own_seconds)|replace(".", ",") }}</td></tr>
+  {% endfor %}</tbody>
+</table></div>
+<p class="muted">Die Dauer umfasst enthaltene Teilrechnungen. Die eigene Zeit zieht deren Dauer ab; so werden sie beim Summieren einmal gezählt.</p>
+{% else %}<p class="muted">Dieser Lauf steht nicht mehr im Protokoll.</p>{% endif %}

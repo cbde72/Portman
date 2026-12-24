@@ -68,7 +68,7 @@ class ImportWorkflow(OnlineServiceMixin):
         # Vorberechnete Ansichten (docs/Hintergrunddienst.md, Stufe 3): ohne Ablage wird wie bisher gerechnet.
         self.results = result_store
         self.serve_stale_results = False  # nur mit laufendem Hintergrund, der veraltete Ergebnisse neu rechnet
-        self._result_code = code_version() if result_store is not None else ""
+        self._result_code = code_version(result_store) if result_store is not None else ""
         self._result_local = local()
         self._precompute_running = False
         self._document_passwords: dict[str, str] = {}
@@ -2585,12 +2585,12 @@ class ImportWorkflow(OnlineServiceMixin):
 
         if self.results is None:
             return HistoricalPrecomputeStatus(0, 0, None, 0)
-        dates, members, count = self.results.historical_index()
         stamp = self.get_result_stamp()
+        dates, members, count = self.results.historical_overview(stamp)
         planned = self._historical_dates(today)
         pending = [day for day in planned if dates.get(day.isoformat(), (None,))[0] != stamp
-                   or any(row[1] != stamp for row in members.get(day.isoformat(), ()))
-                   or (not members.get(day.isoformat()) and not dates.get(day.isoformat(), (None, 0))[1])]
+                   or members.get(day.isoformat(), (0, 0))[1]
+                   or (day.isoformat() not in members and not dates.get(day.isoformat(), (None, 0))[1])]
         upcoming = next((day for day in pending if day.isoformat() not in dates), pending[0] if pending else None)
         failures = sum(bool(marker[1]) for day, marker in dates.items() if marker[0] == stamp)
         return HistoricalPrecomputeStatus(len(planned), len(planned) - len(pending),

@@ -1494,6 +1494,14 @@ def create_app(
         response.headers["Cache-Control"] = "private, max-age=86400"
         return response
 
+    note_activity = getattr(background, "note_user_activity", None)
+
+    @app.before_request
+    def pause_historical_computation():
+        # V10-375: solange Seiten geöffnet werden, ruht die historische Vorberechnung.
+        if note_activity is not None and request.endpoint not in (None, "static", "health"):
+            note_activity()
+
     @app.before_request
     def same_origin_uploads():
         if request.method != "POST":
@@ -2152,9 +2160,13 @@ def create_app(
     def current_data_revision(fallback: int) -> int:
         """Aktueller Datenstand über die Anwendungsschnittstelle; ohne Antwort keine Warnung."""
         try:
-            return workflow.list_imports(None, 1).data_revision
+            return import_head().data_revision
         except ApplicationError:
             return fallback
+
+    def import_head():
+        """Neueste Importzeile mit Datenstand und Anzahl offener Importe; je Seitenaufruf einmal gelesen."""
+        return _request_memo("import_head", None, lambda: workflow.list_imports(None, 1))
 
     def render_import_error(import_id: str, message: str, status: int):
         """Fehler einer Schreibaktion auf der Importseite selbst anzeigen statt als nackte Fehlerseite."""
@@ -2671,7 +2683,7 @@ def create_app(
             counts["nav_open_imports"] = g.open_imports  # Seite hat die Importliste bereits gelesen
         else:
             try:
-                counts["nav_open_imports"] = getattr(workflow.list_imports(None, 1), "open_count", None)
+                counts["nav_open_imports"] = getattr(import_head(), "open_count", None)
             except (ApplicationError, sqlite3.Error, AttributeError):
                 pass
         counts["nav_booking_count"] = booking_count()
@@ -6384,6 +6396,7 @@ def create_app(
         return render_template("neu/hintergrund.html", status=status, settings=settings, entered=entered, error=error,
                                notice=BACKGROUND_NOTICES.get(request.args.get("hinweis", "")),
                                csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
+                               opened_run=(request.args.get("lauf", ""), request.args.get("auftrag", "")),
                                outcome_text=neu_view.BACKGROUND_OUTCOME, task_text=neu_view.BACKGROUND_TASK,
                                state_text=neu_view.BACKGROUND_JOB_STATE,
                                nav=neu_view.NEU_NAV, active="neu_background_page", branch=branch, commit=commit,
@@ -6392,6 +6405,14 @@ def create_app(
     @app.get("/neu/hintergrund")
     def neu_background_page():
         return render_background_page()
+
+    @app.get("/neu/hintergrund/lauf-details")
+    def neu_background_run_details():
+        """Tabelle eines Laufs, erst beim Aufklappen geladen (V10-375)."""
+        if background is None:
+            abort(404)
+        return render_template("neu/_lauf_details.html",
+                               details=background.get_background_run_details(request.args.get("lauf", ""), request.args.get("auftrag", "")))
 
     @app.post("/neu/hintergrund/einstellungen")
     def neu_background_settings_save():
@@ -6481,9 +6502,12 @@ def create_app(
             "error": None, "selected": tile.selected, "interest_from": neu_view.german_date(tile.interest_from),
             "partial": any(not row.interest_complete for row in tile.rows), "other_currency": any(row.currency != "EUR" for row in tile.rows),
             "total": amount(tile.total), "total_interest": amount(tile.total_interest), "total_share": percent(tile.total_share),
+            "total_expected": amount(tile.total_expected),
+            "expected_partial": tile.total_expected is not None and any(row.expected is None and row.currency == "EUR" for row in tile.rows),
             "rows": [{"name": row.name, "institution": row.institution, "currency": row.currency or "", "balance": amount(row.balance, row.currency),
                       "interest": amount(row.interest) + ("" if row.interest_complete else " *"), "rate": percent(row.interest_rate),
-                      "share": percent(row.share), "account_id": row.account_id, "terms": cash_terms_view(row.terms, as_of),
+                      "share": percent(row.share), "account_id": row.account_id, "expected": amount(row.expected, row.currency),
+                      "terms": cash_terms_view(row.terms, as_of),
                       "share_part": f"{min(100, max(0, row.share.numerator * 100 / row.share.denominator)):.2f}" if row.share is not None else None,
                       "url": url_for("account_detail", account_id=row.account_id)} for row in tile.rows]}
 

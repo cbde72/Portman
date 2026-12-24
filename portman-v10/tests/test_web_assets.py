@@ -34,7 +34,7 @@ class WebLayoutAndScriptPolicyTests(unittest.TestCase):
         self.assertEqual(inline, [f' nonce="{nonce}"'] * 3, "jedes eingebettete Skript (Farbschema, Seite, Basis) braucht die Nonce, sonst blockiert die CSP es")
         # Dateiskripte nur vom eigenen Server (CSP 'self'): htmx liegt lokal im Paket, kein CDN.
         self.assertEqual([attributes for attributes in scripts if "src=" in attributes],
-                         [' src="/static/vendor/htmx-2.0.4.min.js" defer'])
+                         [' src="/static/js/position.js"', ' src="/static/vendor/htmx-2.0.4.min.js" defer'])
         self.assertIn("getElementById('upload-status')", html)
         self.assertIn("a[data-more-for]", html)
         self.assertNotIn("'unsafe-inline'", self.client.get("/", base_url=BASE_URL).headers["Content-Security-Policy"].split("style-src")[0])

@@ -137,16 +137,16 @@ class CashTileWebTests(unittest.TestCase):
         self.assertEqual(answer.status_code, 303)
         self.assertTrue(answer.location.endswith("/neu?date=2026-06-01#db-cash"), answer.location)
         tile = self._tile()
-        for text in ("3,875 % vereinbart", ">Laufzeit</th>", "bis 11.06.2026", "noch 10 Tage", "gespeichert", ">ändern</a>"):
+        for text in (">3,875 %</span>", ">Laufzeit</th>", "bis 11.06.2026", "noch 10 Tage", "gespeichert", ">ändern</a>"):
             self.assertIn(text, tile)
         self.assertIn("heute fällig", self._tile("2026-06-11"))
         self.assertIn("abgelaufen", self._tile("2026-06-12"))
         self.assertEqual(self.store.get_account(key).revision, self.cash.revision)
         self._select(key, "0")
         self._select(key, "1")
-        self.assertIn("3,875 % vereinbart", self._tile(), "die Auswahl lässt die Angaben stehen")
+        self.assertIn(">3,875 %</span>", self._tile(), "die Auswahl lässt die Angaben stehen")
         self._terms(key)
-        self.assertNotIn("vereinbart", self._tile())
+        self.assertNotIn("Eingetragener Zinssatz", self._tile())
         self.assertEqual(self.workflow.list_dashboard_cash_accounts(), (key,))
 
     def test_invalid_terms_change_nothing(self):
@@ -159,11 +159,11 @@ class CashTileWebTests(unittest.TestCase):
                 self._terms(key, *values)
                 tile = self._tile()
                 self.assertIn(message, tile)
-                self.assertIn("2,50 % vereinbart", tile)
+                self.assertIn(">2,50 %</span>", tile)
         self._terms(self.depot.account_id, "3")
         self.assertIn("nur für Geldkonten", self._tile())
         self.assertEqual(self._terms(key, "4", token="falsch").status_code, 403)
-        self.assertIn("2,50 % vereinbart", self._tile())
+        self.assertIn(">2,50 %</span>", self._tile())
 
     def test_terms_can_be_entered_in_the_account_list(self):
         """V10-368: Eingabe je Geldkonto unter „Konten & Depots“, unabhängig von der Dashboard-Auswahl."""
@@ -185,7 +185,7 @@ class CashTileWebTests(unittest.TestCase):
         self.assertRegex(html, r'<details class="bank-group" id="bank-1" open>')
         self.assertEqual(self.store.get_account(key).revision, self.cash.revision)
         self._select(key, "1")
-        self.assertIn("2,50 % vereinbart", self._tile(), "dieselbe Angabe wie im Dashboard")
+        self.assertIn(">2,50 %</span>", self._tile(), "dieselbe Angabe wie im Dashboard")
         for values, message in ((("abc",), "keine gültige Zahl"), (("3", "2026-06-02", "2026-06-01"), "vor dem Beginn")):
             answer = post(key, *values)
             self.assertEqual(answer.status_code, 400)
@@ -195,6 +195,28 @@ class CashTileWebTests(unittest.TestCase):
         self.assertEqual(self.workflow.list_cash_terms(), {key: CashTerms(Decimal("2.5"), date(2026, 1, 1), date(2099, 12, 31))})
         self.assertEqual(post(key).status_code, 303)
         self.assertEqual(self.workflow.list_cash_terms(), {})
+
+    def test_expected_interest_comes_from_balance_and_entered_rate(self):
+        """V10-373: berechnete Jahreszinsen stehen getrennt von gebuchten; ohne Satz, Stand oder nach Laufzeitende „–“."""
+        from portman_v10.application.dashboard_cash import expected_interest
+        from portman_v10.domain.rational import RationalAmount
+        day, stand = date(2026, 12, 24), RationalAmount(10000)
+        self.assertEqual(expected_interest(stand, CashTerms(Decimal("2.5")), day), RationalAmount(250))
+        self.assertEqual(expected_interest(stand, CashTerms(Decimal("2.5"), None, day), day), RationalAmount(250), "letzter Tag zählt")
+        self.assertIsNone(expected_interest(stand, CashTerms(Decimal("2.5"), None, date(2026, 12, 23)), day))
+        self.assertIsNone(expected_interest(stand, CashTerms(), day))
+        self.assertIsNone(expected_interest(None, CashTerms(Decimal("2.5")), day))
+        self.assertEqual(expected_interest(RationalAmount(-5), CashTerms(Decimal("2.5")), day), RationalAmount(0))
+        self._select(self.cash.account_id, "1")
+        self.assertIn("Zinssatz eintragen</a>", self._tile())
+        self.workflow.save_cash_terms({self.cash.account_id: CashTerms(Decimal("2"))})
+        line = SimpleNamespace(account_id=self.cash.account_id, instrument_id=None, currency="EUR", value=SimpleNamespace(text="1000"))
+        with patch.object(ImportWorkflow, "get_overview", return_value=SimpleNamespace(lines=(line,), data_revision=3)):
+            tile = self.workflow.get_dashboard_cash(date.today())
+        row = tile.rows[0]
+        self.assertEqual((row.expected, tile.total_expected), (RationalAmount(20), RationalAmount(20)))
+        self.assertIn("Zinsen pro Jahr<br>berechnet", self._tile())
+        self.assertIn(">2,00 %</span>", self._tile())
 
     def test_all_accounts_or_none_and_broken_entries(self):
         from portman_v10.infrastructure.dashboard_cash import load_terms

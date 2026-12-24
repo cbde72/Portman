@@ -15,9 +15,10 @@ from contextlib import contextmanager
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from hashlib import sha256
 from pathlib import Path
 from typing import Any
+
+from portman_v10.infrastructure.code_fingerprint import calculation_digest, raw_digest, source_files
 
 logger = logging.getLogger(__name__)
 
@@ -34,17 +35,27 @@ CREATE TABLE IF NOT EXISTS ergebnisse (
 )"""
 
 
-def code_version() -> str:
-    """Prüfsumme aller Rechenmodule (ohne Weboberfläche): jede Codeänderung macht gespeicherte Ergebnisse ungültig."""
-    root = Path(__file__).resolve().parent.parent
-    digest = sha256()
-    for path in sorted(root.rglob("*.py")):
-        relative = path.relative_to(root)
-        if relative.parts[0] in ("web", "__pycache__"):
-            continue
-        digest.update(str(relative).encode("utf-8"))
-        digest.update(path.read_bytes())
-    return digest.hexdigest()[:16]
+_fingerprints: dict[str, str] = {}  # Prüfsumme aller Dateien → Prüfsumme des Rechencodes, je Prozess
+
+
+def code_version(store: ResultStore | None = None) -> str:
+    """Prüfsumme des Rechencodes: seine Änderung macht gespeicherte Ergebnisse ungültig (V10-376, code_fingerprint).
+    Die Auswertung dauert Sekunden; mit Ablage wird sie je Codestand nur einmal ausgeführt."""
+    files = source_files(Path(__file__).resolve().parent.parent)
+    raw = raw_digest(files)
+    known = _fingerprints.get(raw) or (store.code_fingerprint(raw) if store is not None else None)
+    if known:
+        _fingerprints[raw] = known
+        return known
+    try:
+        value = calculation_digest(files)
+    except Exception:  # lieber alles neu rechnen als einen veralteten Stand zeigen
+        logger.exception("Rechencode nicht auswertbar; Prüfsumme über alle Module")
+        return raw
+    _fingerprints[raw] = value
+    if store is not None:
+        store.save_code_fingerprint(raw, value)
+    return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +75,7 @@ class ResultStore:
             connection.execute(_SCHEMA)
             if "abhaengigkeit" not in {row[1] for row in connection.execute("PRAGMA table_info(ergebnisse)")}:
                 connection.execute("ALTER TABLE ergebnisse ADD COLUMN abhaengigkeit TEXT")
+            connection.execute("CREATE TABLE IF NOT EXISTS codestand (dateien TEXT PRIMARY KEY, rechencode TEXT NOT NULL)")
             connection.execute("CREATE TABLE IF NOT EXISTS historie (stichtag TEXT PRIMARY KEY, stempel TEXT NOT NULL, "
                                "fehler INTEGER NOT NULL, abgeschlossen_am TEXT NOT NULL)")
             connection.execute("CREATE TABLE IF NOT EXISTS historie_ergebnisse (stichtag TEXT NOT NULL, "
@@ -80,6 +92,22 @@ class ResultStore:
                 yield connection
         finally:
             connection.close()
+
+    def code_fingerprint(self, raw: str) -> str | None:
+        try:
+            with self._connect() as connection:
+                row = connection.execute("SELECT rechencode FROM codestand WHERE dateien=?", (raw,)).fetchone()
+        except sqlite3.Error:
+            return None
+        return row[0] if row else None
+
+    def save_code_fingerprint(self, raw: str, value: str) -> None:
+        try:
+            with self._connect() as connection:
+                connection.execute("DELETE FROM codestand")
+                connection.execute("INSERT INTO codestand(dateien,rechencode) VALUES(?,?)", (raw, value))
+        except sqlite3.Error:
+            logger.exception("Codestand nicht schreibbar")
 
     def get(self, key: str, historical_day: str | None = None) -> StoredResult | None:
         try:
@@ -163,6 +191,18 @@ class ResultStore:
                     "SELECT h.stichtag,h.schluessel,e.stempel,e.abhaengigkeit FROM historie_ergebnisse h "
                     "LEFT JOIN ergebnisse e USING(schluessel)"):
                 members.setdefault(day, []).append((key, stamp, dep))
+            count = connection.execute(
+                "SELECT COUNT(DISTINCT h.schluessel) FROM historie_ergebnisse h JOIN ergebnisse e USING(schluessel)").fetchone()[0]
+        return dates, members, count
+
+    def historical_overview(self, stamp: str) -> tuple[dict, dict, int]:
+        """Wie historical_index für die reine Anzeige: je Stichtag (Ergebnisse, davon nicht aktuell). Die Abhängigkeiten
+        liegen hinter den BLOBs; sie zu lesen kostet ein Vielfaches."""
+        with self._connect() as connection:
+            dates = {row[0]: (row[1], row[2]) for row in connection.execute("SELECT stichtag,stempel,fehler FROM historie")}
+            members = {day: (total, outdated) for day, total, outdated in connection.execute(
+                "SELECT h.stichtag,COUNT(*),SUM(e.stempel IS NULL OR e.stempel<>?) FROM historie_ergebnisse h "
+                "LEFT JOIN ergebnisse e USING(schluessel) GROUP BY h.stichtag", (stamp,))}
             count = connection.execute(
                 "SELECT COUNT(DISTINCT h.schluessel) FROM historie_ergebnisse h JOIN ergebnisse e USING(schluessel)").fetchone()[0]
         return dates, members, count

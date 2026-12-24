@@ -83,17 +83,11 @@
       <tr><td>{{ run.started_at[:16]|replace("T", " ") }}</td><td>{{ task_text.get(run.task, run.task) }}</td>
         <td>{{ outcome_text.get(run.outcome, run.outcome) }}</td><td>{{ run.message }}
         {% if run.details %}
-          <details class="bg-run-details">
+          {% set opened = opened_run == (run.started_at, run.task) %}
+          <details class="bg-run-details"{% if opened %} open{% endif %}>
             <summary>{{ run.details|length }} neu berechnete {{ "Ansicht" if run.details|length == 1 else "Ansichten" }} · eigene Rechenzeit {{ "%.3f"|format(run.details|sum(attribute="own_seconds"))|replace(".", ",") }} s</summary>
-            <div class="bg-run-detail-scroll"><table aria-label="Einzelne neu berechnete Ansichten">
-              <thead><tr><th>Ansicht</th><th>Umfang</th><th>Stichtag / Zeitraum</th><th>Variante</th><th>Dauer (s)</th><th>Eigene Zeit (s)</th></tr></thead>
-              <tbody>{% for detail in run.details|sort(reverse=true, attribute="seconds") %}
-                <tr><td>{{ detail.view }}</td><td>{{ detail.scope }}</td><td>{{ detail.period or '–' }}</td>
-                  <td>{{ detail.variant or '–' }}</td><td class="bg-duration">{{ "%.3f"|format(detail.seconds)|replace(".", ",") }}</td>
-                  <td class="bg-duration">{{ "%.3f"|format(detail.own_seconds)|replace(".", ",") }}</td></tr>
-              {% endfor %}</tbody>
-            </table></div>
-            <p class="muted">Die Dauer umfasst enthaltene Teilrechnungen. Die eigene Zeit zieht deren Dauer ab; so werden sie beim Summieren einmal gezählt.</p>
+            {% if opened %}{% with details = run.details %}{% include "neu/_lauf_details.html" %}{% endwith %}
+            {% else %}<div hx-get="{{ url_for('neu_background_run_details', lauf=run.started_at, auftrag=run.task) }}" hx-trigger="toggle from:closest details once"><a href="{{ url_for('neu_background_page', lauf=run.started_at, auftrag=run.task) }}">Einzelne Ansichten laden</a></div>{% endif %}
           </details>
         {% endif %}</td></tr>
     {% endfor %}

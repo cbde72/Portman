@@ -572,6 +572,8 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 .db-head { display: grid; grid-template-columns: 260px 1fr; gap: 28px; align-items: center; padding: 24px 28px; background: var(--surface); border-bottom: 1px solid var(--border); }
 .db-donut { margin: 0; }
 .db-donut .donut { width: 240px; height: 240px; display: block; }
+.db-donut-name { font-size: var(--type-2); text-anchor: middle; fill: var(--text-2); }
+.db-donut text { pointer-events: none; }
 .db-donut-total { font-size: 24px; font-weight: 600; text-anchor: middle; fill: var(--text); letter-spacing: -.02em; }
 .db-title { margin: 0; font-size: 22px; font-weight: 600; }
 .db-meta { margin: 4px 0 0; color: var(--text-2); font-size: 13px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }

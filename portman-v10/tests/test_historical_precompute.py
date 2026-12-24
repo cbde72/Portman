@@ -84,9 +84,52 @@ class HistoricalPrecomputeTests(unittest.TestCase):
         response = client.get("/neu/hintergrund", base_url="http://127.0.0.1:8765")
         self.assertEqual(response.status_code, 200)
         html = response.get_data(as_text=True)
-        for text in ("Historische Rechenstände", "Einzelne neu berechnete Ansichten", "Eigene Zeit", "Historisches Depot",
-                     "Historische Monatsenden"):
+        for text in ("Historische Rechenstände", "neu berechnete Ansichten · eigene Rechenzeit", "Historische Monatsenden"):
             self.assertIn(text, html)
+        # V10-375: Die Tabelle kommt erst beim Aufklappen; ohne JavaScript über den Link.
+        self.assertNotIn("Eigene Zeit (s)", html)
+        query = {"lauf": run.started_at, "auftrag": "historie"}
+        fragment = client.get("/neu/hintergrund/lauf-details", query_string=query, base_url="http://127.0.0.1:8765").get_data(as_text=True)
+        page = client.get("/neu/hintergrund", query_string=query, base_url="http://127.0.0.1:8765").get_data(as_text=True)
+        for text in ("Einzelne neu berechnete Ansichten", "Eigene Zeit (s)", "Historisches Depot"):
+            self.assertIn(text, fragment)
+            self.assertIn(text, page)
+        self.assertNotIn("<html", fragment)
+        unknown = client.get("/neu/hintergrund/lauf-details", query_string={"lauf": "x", "auftrag": "historie"}, base_url="http://127.0.0.1:8765")
+        self.assertIn("nicht mehr im Protokoll", unknown.get_data(as_text=True))
+
+    def test_overview_counts_match_the_full_index(self):
+        self.workflow.precompute_historical_views(self.month)
+        self.workflow.precompute_historical_views(self.previous)
+        results = self.workflow.results
+        with results._connect() as connection:  # ein Stichtag mit veraltetem und fehlendem Ergebnis
+            keys = [row[0] for row in connection.execute("SELECT schluessel FROM historie_ergebnisse WHERE stichtag=? ORDER BY 1",
+                                                         (self.month.isoformat(),))]
+            connection.execute("UPDATE ergebnisse SET stempel='alt' WHERE schluessel=?", (keys[0],))
+            connection.execute("INSERT INTO historie_ergebnisse VALUES (?,'fehlt')", (self.month.isoformat(),))
+        stamp = self.workflow.get_result_stamp()
+        dates, members, count = results.historical_index()
+        self.assertEqual(results.historical_overview(stamp), (dates, {
+            day: (len(rows), sum(row[1] != stamp for row in rows)) for day, rows in members.items()}, count))
+        self.assertGreaterEqual(results.historical_overview(stamp)[1][self.month.isoformat()][1], 2)
+
+    def test_history_waits_while_pages_are_opened(self):
+        """V10-375: Seitenaufrufe halten die historische Rechnung an, nicht aber die aktuelle."""
+        now = [100.0]
+        runner = BackgroundRunner(self.workflow, self.root, clock=lambda: now[0], precompute=True, historical=True)
+        runner._last["kurse"] = now[0]
+        client = create_app(self.workflow, background=runner).test_client()
+        client.get("/health", base_url="http://127.0.0.1:8765")
+        client.get("/static/css/neu.css", base_url="http://127.0.0.1:8765").close()
+        self.assertFalse(runner._user_active(), "Stylesheets und Statusabfrage zählen nicht")
+        client.get("/neu/hintergrund", base_url="http://127.0.0.1:8765")
+        self.assertEqual([run.task for run in runner.run_due()], ["rechnen"])
+        self.assertEqual(runner.run_due(), [])
+        run = runner.run_historical(self.month)  # Aufruf mitten im Lauf
+        self.assertEqual(run.outcome, "uebersprungen")
+        self.assertIn("Pausiert, weil Seiten geöffnet wurden", run.message)
+        now[0] += 31
+        self.assertEqual([(run.task, run.outcome) for run in runner.run_due()], [("historie", "ok")])
 
     def test_historical_request_is_archived_even_off_month_end(self):
         day = self.previous + timedelta(days=4)

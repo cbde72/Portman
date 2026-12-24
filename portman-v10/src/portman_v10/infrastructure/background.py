@@ -35,6 +35,7 @@ FOLDER_MINUTES = (1, 1440)
 PRICE_MINUTES = (15, 10080)
 RUN_TASKS = ("ordner", "kurse")
 PRECOMPUTE_QUIET_SECONDS = 20.0  # nach einer Datenänderung so lange auf Ruhe warten (ein Import ändert oft mehrfach; 21.12.2026: 60 → 20 s)
+USER_PAUSE_SECONDS = 30.0  # so lange nach dem letzten Seitenaufruf ruht die historische Rechnung (V10-375)
 
 
 @dataclass(frozen=True)
@@ -140,6 +141,7 @@ class BackgroundRunner:
         self.precompute_quiet = precompute_quiet
         self.historical = historical and precompute
         self._active_historical: str | None = None
+        self._user_seen_at: float | None = None
         self._history_completed_for: tuple | None = None
         self._computed_for: tuple | None = None  # (Stempel, Stichtag) des letzten vollständigen Laufs
         self._seen: tuple | None = None
@@ -224,7 +226,7 @@ class BackgroundRunner:
         if self.precompute and self._precompute_due():
             done.append(self.run_precompute())
         # Die Historie erhält ausschließlich Leerlauftakte nach dem aktuellen Rechenstand.
-        elif (self.historical and settings.history_enabled and not done and not self._stop.is_set()
+        elif (self.historical and settings.history_enabled and not done and not self._stop.is_set() and not self._user_active()
               and self._computed_for != self._history_completed_for
               and self._computed_for == (with_lock_retry(self.service.get_result_stamp, self._wait), self._today())):
             day = self.service.next_historical_date(self._today())
@@ -293,10 +295,17 @@ class BackgroundRunner:
             message += f" {report.failed} nicht berechenbar: " + "; ".join(report.messages)
         return self._record(BackgroundRun("rechnen", started, _now(), "ok", message, counts, report.details))
 
+    def note_user_activity(self) -> None:
+        self._user_seen_at = self._clock()
+
+    def _user_active(self) -> bool:
+        seen = self._user_seen_at
+        return seen is not None and self._clock() - seen < USER_PAUSE_SECONDS
+
     def _history_should_stop(self) -> bool:
         with self._settings_lock:
             requested = bool(self._requested)
-        return self._stop.is_set() or requested or not BackgroundSettings.load(self.data_dir).history_enabled
+        return self._stop.is_set() or requested or self._user_active() or not BackgroundSettings.load(self.data_dir).history_enabled
 
     def run_historical(self, day: date) -> BackgroundRun:
         started = _now()
@@ -314,7 +323,8 @@ class BackgroundRunner:
         message = (f"{day:%d.%m.%Y}: {report.recomputed} Ergebnisse neu berechnet, "
                    f"{report.reused} wiederverwendet ({report.seconds:.1f} s).")
         if not report.complete:
-            message += " Unterbrochen; vorhandene Teilergebnisse bleiben gespeichert."
+            message += " Pausiert, weil Seiten geöffnet wurden;" if self._user_active() else " Unterbrochen;"
+            message += " vorhandene Teilergebnisse bleiben gespeichert."
         if report.failed:
             message += f" {report.failed} nicht berechenbar: " + "; ".join(report.messages)
         return self._record(BackgroundRun("historie", started, _now(), "ok" if report.complete else "uebersprungen",
@@ -497,6 +507,10 @@ class BackgroundRunner:
         return BackgroundStatus(self.running, tuple(str(folder) for folder in settings.folders), self._read_runs(limit),
                                 tuple(imports), pending, history)
 
+    def get_background_run_details(self, started_at: str, task: str) -> tuple[PrecomputeDetail, ...]:
+        """Einzelne Ansichten eines protokollierten Laufs; leer, wenn er nicht (mehr) im Protokoll steht."""
+        return next((run.details for run in self._read_runs(None) if (run.started_at, run.task) == (started_at, task)), ())
+
     # Ablage -------------------------------------------------------------------------------------------------------
     def _record(self, run: BackgroundRun) -> BackgroundRun:
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -512,13 +526,13 @@ class BackgroundRunner:
         logger.info("Hintergrundlauf %s: %s – %s", run.task, run.outcome, run.message)
         return run
 
-    def _read_runs(self, limit: int) -> tuple[BackgroundRun, ...]:
+    def _read_runs(self, limit: int | None) -> tuple[BackgroundRun, ...]:
         path = self.state_dir / LOG_FILE
         with self._log_lock:
-            lines = []
-            for logfile in (path.with_suffix(".jsonl.1"), path):
-                if logfile.is_file():
-                    lines.extend(logfile.read_text(encoding="utf-8").splitlines())
+            lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+            older = path.with_suffix(".jsonl.1")
+            if older.is_file() and (limit is None or len(lines) < limit):
+                lines = older.read_text(encoding="utf-8").splitlines() + lines
         runs = []
         for line in reversed(lines):
             try:
@@ -528,7 +542,7 @@ class BackgroundRunner:
                                           tuple(PrecomputeDetail(**item) for item in raw.get("details", ()))))
             except (ValueError, KeyError, TypeError):
                 continue
-            if len(runs) >= limit:
+            if limit is not None and len(runs) >= limit:
                 break
         return tuple(runs)
 

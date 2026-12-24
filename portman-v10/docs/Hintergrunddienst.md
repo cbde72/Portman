@@ -202,7 +202,8 @@ Einzelwerte und Messbedingungen stehen in `docs/TASKS.md`.
   (Dividenden-Ausblick und Vorabpauschale) werden dabei nicht historisch vorgerechnet.
 - Der normale Tageslauf und Ordner-/Kursaufträge haben Vorrang. Pro Leerlauftakt wird maximal ein Monatsende
   verarbeitet; bei Unterbrechung werden bereits gespeicherte Teilergebnisse beim nächsten Versuch übernommen.
-  Historische Vorberechnung lässt sich in den Hintergrund-Einstellungen pausieren und fortsetzen. Ist die Historie
+  Seit V10-375 ruht die historische Rechnung außerdem bis 30 s nach dem letzten Seitenaufruf; der aktuelle
+  Rechenstand rechnet weiter. Historische Vorberechnung lässt sich in den Hintergrund-Einstellungen pausieren und fortsetzen. Ist die Historie
   zum aktuellen Datenstand vollständig, wird der nächste Takt ohne erneute Archivprüfung übersprungen.
 - Die Zuordnung archivierter Ergebnisse zu Stichtagen und abgeschlossene Monatsläufe werden in den Tabellen
   `historie_ergebnisse` und `historie` in `rechenstand.sqlite` gespeichert. Nachträglich aufgerufene Ansichten
