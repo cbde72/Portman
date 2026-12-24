@@ -4,6 +4,7 @@ from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+import re
 import unittest
 from unittest.mock import patch
 
@@ -128,12 +129,15 @@ class CashTileWebTests(unittest.TestCase):
     def test_terms_are_saved_shown_and_removed(self):
         key = self.cash.account_id
         self._select(key, "1")
-        self.assertNotIn(">Laufzeit</th>", self._tile(), "ohne Angaben bleibt die Kachel unverändert")
+        tile = self._tile()
+        self.assertIn(">eintragen</a>", tile, "Eingabe ist auch ohne Angaben je Konto erreichbar (V10-367)")
+        for target in set(re.findall(r'href="#([^"]+)"', tile)):
+            self.assertEqual(tile.count(f'id="{target}"'), 1, target)
         answer = self._terms(key, "3,875", "2026-01-01", "2026-06-11")
         self.assertEqual(answer.status_code, 303)
         self.assertTrue(answer.location.endswith("/neu?date=2026-06-01#db-cash"), answer.location)
         tile = self._tile()
-        for text in ("3,875 % vereinbart", ">Laufzeit</th>", "bis 11.06.2026", "noch 10 Tage", "gespeichert"):
+        for text in ("3,875 % vereinbart", ">Laufzeit</th>", "bis 11.06.2026", "noch 10 Tage", "gespeichert", ">ändern</a>"):
             self.assertIn(text, tile)
         self.assertIn("heute fällig", self._tile("2026-06-11"))
         self.assertIn("abgelaufen", self._tile("2026-06-12"))

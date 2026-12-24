@@ -1131,3 +1131,19 @@ dialog.fill-dialog::backdrop { background: rgb(0 0 0 / .35); }
 #db-activities > .db-mini-list { overflow-y: auto; }
 #db-movers > .db-switch { grid-template-rows: minmax(0, 1fr); align-items: stretch; }
 #db-movers .db-switch-first, #db-movers .db-switch-second { overflow-y: auto; }
+
+/* V10-367: Zinssatz und Laufzeit in der Kachel „Cash“ gut auffindbar */
+.db-cash-links { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 14px; padding: 6px 0; }
+.db-cash-links .btn { font-size: var(--type-2); }
+.db-cash-edit { display: block; margin-top: 3px; font-size: var(--type-2); color: var(--accent); }
+#db-cash-terms > summary { padding: 6px 0; font-size: var(--type-2); font-weight: 600; color: var(--accent); }
+#db-cash-terms-form, .db-cash-terms { scroll-margin-top: 80px; }
+.db-cash-terms:target { background: var(--surface-2); }
+
+/* Schmale Bildlaufleisten in „Letzte Aktivitäten“ und „Top Mover“ (V10-365) */
+#db-activities > .db-mini-list::-webkit-scrollbar, #db-movers .db-switch-first::-webkit-scrollbar, #db-movers .db-switch-second::-webkit-scrollbar { width: 5px; }
+#db-activities > .db-mini-list::-webkit-scrollbar-button, #db-movers .db-switch-first::-webkit-scrollbar-button, #db-movers .db-switch-second::-webkit-scrollbar-button { display: none; }
+#db-activities > .db-mini-list::-webkit-scrollbar-track, #db-movers .db-switch-first::-webkit-scrollbar-track, #db-movers .db-switch-second::-webkit-scrollbar-track { background: transparent; }
+#db-activities > .db-mini-list::-webkit-scrollbar-thumb, #db-movers .db-switch-first::-webkit-scrollbar-thumb, #db-movers .db-switch-second::-webkit-scrollbar-thumb { border-radius: 3px; background: rgb(128 134 148 / 50%); }
+#db-activities > .db-mini-list, #db-movers .db-switch-first, #db-movers .db-switch-second { padding-right: 8px; }
+@supports not selector(::-webkit-scrollbar) { #db-activities > .db-mini-list, #db-movers .db-switch-first, #db-movers .db-switch-second { scrollbar-width: thin; } }

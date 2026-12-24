@@ -160,7 +160,7 @@ class NeuDashboardReturnTileTests(NeuAnalysePageTests):
                          "Zinsen (Brutto) i +5,00 ↑ 0,10 %", "Gewinn i +1.305,00 *", "Gebühren i −30,00", "Steuern i −75,00",
                          "Nettogewinn i +1.200,00 *"):
             self.assertIn(expected, texts)
-        self.assertRegex(html, r'id="db-profit-fold" open><summary>Gewinn seit [^<]+</summary>\s*<table class="db-returns-table db-returns-profit"')
+        self.assertRegex(html, r'id="db-profit-fold"><summary>Gewinn seit [^<]+</summary>\s*<table class="db-returns-table db-returns-profit"')
         self.assertEqual(html.count("<details"), html.count("</details>"))
         fold = html[html.index('id="db-returns-fold"'):]
         self.assertTrue(fold.startswith('id="db-returns-fold"><summary>Jahre 2026</summary>'), "eingeklappt")

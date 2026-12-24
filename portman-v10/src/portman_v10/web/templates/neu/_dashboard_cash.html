@@ -1,28 +1,28 @@
 {# Kachel „Cash“ (V10-362): Geldkonten nach Auswahl unter „Konten & Depots“; unabhängig vom Depotfilter. #}
 <section class="card db-card db-cash-card" id="db-cash" aria-labelledby="db-cash-title">
-  <header class="db-card-head"><h2 id="db-cash-title" class="db-card-tab is-active">Cash</h2><a class="db-more" href="{{ url_for('accounts_page') }}">Konten auswählen ›</a></header>
+  <header class="db-card-head"><h2 id="db-cash-title" class="db-card-tab is-active">Cash</h2><span class="db-cash-links">{% if cash.rows %}<a class="btn" href="#db-cash-terms-form">Zinssatz und Laufzeit eintragen</a>{% endif %}<a class="db-more" href="{{ url_for('accounts_page') }}">Konten auswählen ›</a></span></header>
   {% if cash.error %}<p class="alert" role="alert">{{ cash.error }}</p>
   {% elif cash.rows %}
   <div class="db-cash-wrap"><table class="db-cash-table">
-    <thead><tr><th scope="col">Name</th><th scope="col">Position</th><th scope="col" title="Zinsen brutto vom {{ cash.interest_from }} bis {{ as_of_text }}; darunter der Zinssatz p. a. auf den mittleren Kontostand des Zeitraums, für den sie gutgeschrieben wurden">Zinsen 12 Monate<br>in %</th>{% if cash.has_term %}<th scope="col">Laufzeit</th>{% endif %}<th scope="col" title="Anteil am bekannten EUR-Gesamtvermögen aller Banken">Allokation</th></tr></thead>
+    <thead><tr><th scope="col">Name</th><th scope="col">Position</th><th scope="col" title="Zinsen brutto vom {{ cash.interest_from }} bis {{ as_of_text }}; darunter der Zinssatz p. a. auf den mittleren Kontostand des Zeitraums, für den sie gutgeschrieben wurden">Zinsen 12 Monate<br>in %</th><th scope="col">Laufzeit</th><th scope="col" title="Anteil am bekannten EUR-Gesamtvermögen aller Banken">Allokation</th></tr></thead>
     <tbody>{% for row in cash.rows %}<tr>
       <th scope="row"><a href="{{ row.url }}">{% set bank_logo = bank_logo_url(row.institution) %}<span class="mark" aria-hidden="true"><span class="monogram">{{ initials(row.institution or row.name) }}</span>{% if bank_logo %}<img class="logo" src="{{ bank_logo }}" alt="" width="34" height="34" loading="lazy">{% endif %}</span><span class="db-cash-name"><small>{{ row.currency }}{% if row.institution %} · {{ row.institution }}{% endif %}</small><strong>{{ row.name }}</strong></span></a></th>
       <td><strong>{{ row.balance }}</strong></td>
       <td><strong>{{ row.interest }}</strong>{% if row.terms.rate %}<span class="db-cash-rate" title="Eingetragener Zinssatz p. a.; aus den Gutschriften errechnet: {{ row.rate }}">{{ row.terms.rate }} % vereinbart</span>{% else %}<span class="db-cash-rate">{{ row.rate }}</span>{% endif %}</td>
-      {% if cash.has_term %}<td>{% if row.terms.until %}<strong>bis {{ row.terms.until }}</strong><span class="db-cash-term{% if row.terms.expired %} is-expired{% endif %}">{{ row.terms.hint }}</span>{% elif row.terms.since %}<strong>seit {{ row.terms.since }}</strong><span class="db-cash-term">ohne Ende</span>{% else %}–{% endif %}</td>{% endif %}
+      <td>{% if row.terms.until %}<strong>bis {{ row.terms.until }}</strong><span class="db-cash-term{% if row.terms.expired %} is-expired{% endif %}">{{ row.terms.hint }}</span>{% elif row.terms.since %}<strong>seit {{ row.terms.since }}</strong><span class="db-cash-term">ohne Ende</span>{% endif %}<a class="db-cash-edit" href="#konditionen-{{ row.account_id }}" aria-label="Zinssatz und Laufzeit für {{ row.name }} {% if row.terms.rate or row.terms.until or row.terms.since %}ändern{% else %}eintragen{% endif %}">{% if row.terms.rate or row.terms.until or row.terms.since %}ändern{% else %}eintragen{% endif %}</a></td>
       <td><span class="db-cash-share"><svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><circle cx="10" cy="10" r="8" pathLength="100"/>{% if row.share_part %}<circle class="is-part" cx="10" cy="10" r="8" pathLength="100" stroke-dasharray="{{ row.share_part }} 100" transform="rotate(-90 10 10)"/>{% endif %}</svg>{{ row.share }}</span></td></tr>{% endfor %}</tbody>
-    {% if cash.rows|length > 1 %}<tfoot><tr><th scope="row">Summe{% if cash.other_currency %} (nur EUR){% endif %}</th><td><strong>{{ cash.total }}</strong></td><td><strong>{{ cash.total_interest }}</strong></td>{% if cash.has_term %}<td></td>{% endif %}<td>{{ cash.total_share }}</td></tr></tfoot>{% endif %}
+    {% if cash.rows|length > 1 %}<tfoot><tr><th scope="row">Summe{% if cash.other_currency %} (nur EUR){% endif %}</th><td><strong>{{ cash.total }}</strong></td><td><strong>{{ cash.total_interest }}</strong></td><td></td><td>{{ cash.total_share }}</td></tr></tfoot>{% endif %}
   </table></div>
   {% if cash.partial %}<p class="db-hint">* Zinsen unvollständig belegt.</p>{% endif %}
   {% set terms_ok = get_flashed_messages(category_filter=["cash-ok"]) %}{% set terms_problems = get_flashed_messages(category_filter=["cash-fehler"]) %}
   {% for text in terms_ok %}<p class="db-hint" role="status">{{ text }}</p>{% endfor %}
-  <details class="db-sharpe-settings" id="db-cash-terms"{% if terms_problems %} open{% endif %}><summary>Zinssatz und Laufzeit festlegen</summary>
+  <details class="db-sharpe-settings" id="db-cash-terms"{% if terms_problems %} open{% endif %}><summary>Zinssatz und Laufzeit der Konten</summary>
     {% for text in terms_problems %}<p class="note" role="alert">{{ text }} Es wurde nichts gespeichert.</p>{% endfor %}
-    <form method="post" action="{{ url_for('neu_cash_terms_save') }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="query" value="{{ query_text }}">
-      {% for row in cash.rows %}<fieldset class="db-cash-terms"><legend>{{ row.name }}</legend><input type="hidden" name="konto" value="{{ row.account_id }}">
+    <form id="db-cash-terms-form" method="post" action="{{ url_for('neu_cash_terms_save') }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="query" value="{{ query_text }}">
+      {% for row in cash.rows %}<fieldset class="db-cash-terms" id="konditionen-{{ row.account_id }}"><legend>{{ row.name }}</legend><input type="hidden" name="konto" value="{{ row.account_id }}">
         <label>Zinssatz in % p. a. <input class="drift-input" type="text" inputmode="decimal" name="zins_{{ row.account_id }}" value="{{ row.terms.rate or '' }}" autocomplete="off"></label>
         <label>Beginn <input class="date-input" type="date" name="beginn_{{ row.account_id }}" value="{{ row.terms.start }}"></label>
         <label>Ende <input class="date-input" type="date" name="ende_{{ row.account_id }}" value="{{ row.terms.end }}"></label></fieldset>{% endfor %}
-      <button type="submit" class="btn">Speichern</button></form></details>
+      <button type="submit" class="btn btn-primary">Speichern</button></form></details>
   {% else %}<p class="db-hint">{% if cash.selected %}Die ausgewählten Konten sind nicht mehr aktiv.{% else %}Noch kein Konto ausgewählt.{% endif %} Hake unter „Konten &amp; Depots“ in der Spalte „Im Dashboard“ die Geldkonten an, die hier stehen sollen.</p>{% endif %}
 </section>

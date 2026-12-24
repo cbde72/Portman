@@ -237,7 +237,7 @@
       </table>
       {% if dash.profit %}{% set p = dash.profit %}
       {% macro profit_row(label, text, item, strong=False) %}<tr{% if strong %} class="db-returns-sum"{% endif %}><th scope="row">{{ tip(label, text) }}</th><td class="num tone-{{ item.tone }}">{{ item.amount.text if item.amount else '–' }}{% if item.amount and not item.complete %}<sup title="Unvollständig: nicht alle Vorgänge bewertet">*</sup>{% endif %}</td><td class="pill-cell">{% if item.ratio %}{{ pill(item.ratio) }}{% endif %}</td></tr>{% endmacro %}
-      <details class="db-returns-fold" id="db-profit-fold" open><summary>Gewinn{% if p.since %} seit {{ p.since }}{% endif %}</summary>
+      <details class="db-returns-fold" id="db-profit-fold"><summary>Gewinn{% if p.since %} seit {{ p.since }}{% endif %}</summary>
       <table class="db-returns-table db-returns-profit" id="db-returns-profit">
         <thead><tr><th scope="col"><span class="visually-hidden">Bestandteil</span></th><th scope="col" class="num">in EUR</th><th scope="col"><span class="visually-hidden">Quote</span></th></tr></thead>
         <tbody>

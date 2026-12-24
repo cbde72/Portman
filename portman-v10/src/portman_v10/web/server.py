@@ -6471,7 +6471,6 @@ def create_app(
         return {
             "error": None, "selected": tile.selected, "interest_from": neu_view.german_date(tile.interest_from),
             "partial": any(not row.interest_complete for row in tile.rows), "other_currency": any(row.currency != "EUR" for row in tile.rows),
-            "has_term": any(row.terms.start or row.terms.end for row in tile.rows),
             "total": amount(tile.total), "total_interest": amount(tile.total_interest), "total_share": percent(tile.total_share),
             "rows": [{"name": row.name, "institution": row.institution, "currency": row.currency or "", "balance": amount(row.balance, row.currency),
                       "interest": amount(row.interest) + ("" if row.interest_complete else " *"), "rate": percent(row.interest_rate),

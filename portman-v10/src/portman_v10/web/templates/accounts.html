@@ -55,6 +55,7 @@
                 <label><input type="checkbox" name="dashboard_cash" value="1"{% if row.account_id in dashboard_cash_accounts %} checked{% endif %} aria-label="{{ row.name }} in der Dashboard-Kachel Cash zeigen"></label>
                 <button type="submit">Speichern</button>
               </form>
+              {% if row.account_id in dashboard_cash_accounts %}<a href="{{ url_for('neu_dashboard_page') }}#konditionen-{{ row.account_id }}">Zinssatz und Laufzeit</a>{% endif %}
               {% else %}<span title="Nur Geldkonten">–</span>{% endif %}
             </td>
             <td>{{ row.revision }}</td>

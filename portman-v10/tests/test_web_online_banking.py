@@ -129,6 +129,22 @@ class OnlineWebTests(unittest.TestCase):
         self.assertIn('Saldo weicht ab: Testkonto am 31.01.2026',review)
         self.assertIn('Geplante Startdaten',self.client.get('/neu/onlineabruf',base_url=BASE).get_data(as_text=True))
 
+    def test_page_styles_are_loaded_and_every_scripted_element_exists_once(self):
+        """V10-366: Formatierung im geladenen Stylesheet; Skript und Vorlage passen zusammen."""
+        html=self.client.get('/neu/onlineabruf?oberflaeche=klassisch',base_url=BASE).get_data(as_text=True)
+        sheets=[self.client.get(path,base_url=BASE) for path in re.findall(r'<link rel="stylesheet" href="([^"]+)"',html)]
+        css=''.join(sheet.get_data(as_text=True) for sheet in sheets)
+        for sheet in sheets:
+            sheet.close()
+        for selector in ('.online-steps {','.online-field {','#onlineabruf [hidden]'):
+            self.assertIn(selector,css)
+        for identity in set(re.findall(r"getElementById\('(online[^']*)'\)",html)):
+            self.assertEqual(html.count(f'id="{identity}"'),1,identity)
+        for name in ('provider','fints_username','fints_pin','product_id','comdirect_username','comdirect_pin','client_id','client_secret',
+                     'history_auto','history_start','history_end','fetch_documents','remember_credentials','include_documents'):
+            self.assertEqual(html.count(f'name="{name}"'),1 if name!='fetch_documents' and name!='remember_credentials' else 2,name)
+        self.assertLess(html.index('id="online-step-bank"'),html.index('id="online-step-range"'))
+
     def test_credentials_save_metadata_load_bank_isolation_and_changed_username(self):
         token = self.token()
         base = {"_csrf_token":token}
