@@ -2108,6 +2108,42 @@ class FakeService(OfflineOnlineService):
         """Fake: kein Datenserver; die Oberfläche zeigt den Ladefehler."""
         raise OSError("Datenserver ist in der Testanwendung nicht verbunden.")
 
+    def list_comparison_options(self):
+        """Fake: kein Datenserver."""
+        from portman_v10.application.comparison import ComparisonOptions
+        return ComparisonOptions(error="Datenserver ist in der Testanwendung nicht verbunden.")
+
+    def get_comparison_series(self, key, days):
+        from portman_v10.application.comparison import ComparisonSeries
+        return ComparisonSeries(key, key, error="Datenserver ist in der Testanwendung nicht verbunden.")
+
+    def get_analysis_settings(self):
+        from portman_v10.application.portfolio_health import AnalysisSettings
+        return getattr(self, "analysis_settings", AnalysisSettings())
+
+    def save_analysis_settings(self, value):
+        if value.problem():
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, value.problem())
+        self.analysis_settings = value
+        return value
+
+    def get_rebalancing(self, as_of, account_ids=()):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Rebalancing ist in der Testanwendung nicht verfügbar.")
+
+    def get_net_efficiency(self, as_of, account_ids=()):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Kosten und Steuern sind in der Testanwendung nicht verfügbar.")
+
+    def list_dashboard_cash_accounts(self):
+        return ()
+
+    def set_dashboard_cash_account(self, account_id, selected):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Die Kontenauswahl ist in der Testanwendung nicht verfügbar.")
+
+    def get_dashboard_cash(self, as_of):
+        from portman_v10.application.dashboard_cash import cash_tile
+
+        return cash_tile((), {}, {}, {}, None, 0, as_of, as_of, None)
+
     def warm_xray_positions(self, weighting, holdings, masters, *, holdings_as_of=None):
         return False
 

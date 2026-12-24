@@ -417,6 +417,29 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(len(self.workflow.search_transactions(Search()).items), 1)
         self.assertEqual(len(self.workflow.get_import_preview(pending.import_id).items), 1)
 
+    def test_similar_online_booking_is_ignored_but_second_real_payment_stays_open(self):
+        """V10-355: unklare Identität mit vorhandener Buchung wird ignoriert; eine zusätzliche gleiche Zeile nie."""
+        first, _ = self.preview(batch())
+        self.workflow.automatically_commit_online_import(first)
+        similar = batch()
+        similar.transactions[0].bank_reference = ""
+        similar.transactions[0].external_id = "synthetic-other"
+        job, preview = self.preview(similar)
+        self.assertIn("Ähnliche Online-Buchung", preview.items[0].conflicts[0].message)
+        done, message = self.workflow.automatically_commit_online_import(job)
+        self.assertEqual(done.state, "completed")
+        self.assertIn("1 Dubletten übersprungen", message)
+        self.assertEqual(len(self.workflow.search_transactions(Search()).items), 1)
+
+        both = batch(2)
+        both.transactions[1].amount = "1"
+        both.transactions[1].bank_reference = ""
+        job, _ = self.preview(both)
+        pending, _ = self.workflow.automatically_commit_online_import(job)
+        self.assertEqual(pending.state, "needs_review")
+        state, = self.workflow.get_import_review_state(pending.import_id).items
+        self.assertIsNone(state.automatic_action, "auch im Rest nach der Teilübernahme")
+
     def test_ing_zero_reference_all_new_bookings_then_repeat(self):
         value = batch(3)
         for transaction in value.transactions:

@@ -2,6 +2,16 @@
    Arbeitsfläche mit Detailbereich, Statusleiste. Nur Darstellung; Farben als Tokens, Dunkelmodus über System oder data-theme. */
 
 :root {
+  --type-1: 10px;
+  --type-2: 12px;
+  --type-3: 14px;
+  --type-4: 16px;
+  --type-5: 20px;
+  --type-6: 26px;
+  --base-font-size: var(--type-3);
+  --control-height: 36px;
+  --table-cell-y: 10px;
+  --layout-gap: 16px;
   --bg: #f4f5f7;
   --surface: #ffffff;
   --surface-2: #cadcf8;
@@ -1016,3 +1026,90 @@ dialog.fill-dialog::backdrop { background: rgb(0 0 0 / .35); }
 .opt-selection-table .opt-selection-check input { width:16px; height:16px; }
 .opt-selection-table td:nth-child(2) { min-width:260px; }
 .opt-selection-table td.num { white-space:nowrap; }
+
+/* Performance im Vergleich (V10-356): Linien, Kacheln und Auswahl über „+“. Farben an validate_palette geprüft. */
+#db-perf-card { scroll-margin-top: 16px; }
+.analysis-view .db-cmp-0 { --cmp: var(--text-3); } .analysis-view .db-cmp-1 { --cmp: var(--slot-2); } .analysis-view .db-cmp-2 { --cmp: var(--slot-1); }
+.analysis-view .db-cmp-3 { --cmp: var(--slot-3); } .analysis-view .db-cmp-4 { --cmp: var(--slot-7); }
+.db-compare-chart .db-cmp-line { fill: none; stroke: var(--cmp); stroke-width: 2; stroke-linejoin: round; }
+.db-compare-chart .cap-hit { fill: transparent; } .db-compare-chart .cap-hit:hover { fill: var(--text); fill-opacity: .06; }
+.db-cmp-tag rect { fill: var(--surface); stroke: var(--cmp); stroke-width: 1.5; }
+.db-cmp-tag text { font-size: var(--type-1); font-weight: 600; fill: var(--text-3); text-anchor: middle; }
+.db-compare-row { position: relative; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-top: 10px; } .db-compare-chips { display: contents; list-style: none; }
+.db-compare-chip { position: relative; display: grid; align-content: center; gap: 2px; width: 190px; max-width: 100%; min-height: 48px; padding: 7px 26px 7px 11px; border: 1px solid var(--border); border-left: 4px solid var(--cmp); border-radius: 6px; font-size: var(--type-2); }
+.db-compare-name { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-compare-chip small { color: var(--text-2); font-size: var(--type-1); }
+.db-compare-remove { position: absolute; right: 2px; top: 2px; width: 24px; height: 24px; display: grid; place-items: center; color: var(--text-2); text-decoration: none; font-size: var(--type-4); }
+.db-compare-remove:hover { color: var(--neg); }
+.db-compare-add { position: static; }
+.db-compare-add > summary { list-style: none; cursor: pointer; width: 48px; height: 48px; display: grid; place-items: center; border: 1px solid var(--border); border-radius: 6px; font-size: var(--type-5); color: var(--text-3); }
+.db-compare-add > summary::-webkit-details-marker { display: none; }
+.db-compare-add > summary:hover, .db-compare-add[open] > summary { border-color: var(--pos); }
+.db-compare-menu { position: absolute; z-index: 30; left: 0; bottom: calc(100% + 6px); width: min(320px, 80vw); max-height: 330px; overflow: auto; padding: 8px; background: var(--surface); color: var(--text-3); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 26px #0002; }
+.db-compare-search { width: 100%; height: var(--control-height); padding: 5px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text-3); font: inherit; }
+.db-compare-group > summary { cursor: pointer; padding: 9px 6px; font-size: var(--type-2); font-weight: 650; }
+.db-compare-group summary small { color: var(--text-2); font-weight: 400; }
+.db-compare-group ul { list-style: none; margin: 0; padding: 0; }
+.db-compare-group a { display: grid; gap: 1px; padding: 7px 10px; border-radius: 6px; color: inherit; text-decoration: none; font-size: var(--type-2); }
+.db-compare-group a:hover, .db-compare-group a:focus-visible { background: var(--accent-soft); }
+.db-compare-group a small { color: var(--text-2); font-size: var(--type-1); }
+.db-compare-menu [hidden] { display: none; }
+
+/* Reiter „Max. Drawdown“ (V10-357) */
+.db-drawdown-facts { display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 12px 0 0; }
+.db-drawdown-facts dt { color: var(--text-2); font-size: var(--type-1); }
+.db-drawdown-facts dd { margin: 2px 0 0; color: var(--text-3); font-size: var(--type-3); font-weight: 650; font-variant-numeric: tabular-nums; }
+
+/* Sharpe Ratio, Rebalancing, Kosten & Steuern (V10-358 bis V10-360) */
+.db-sharpe-settings { margin-top: 8px; font-size: var(--type-1); color: var(--text-2); }
+.db-sharpe-settings > summary { cursor: pointer; }
+.db-sharpe-settings form { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; font-size: var(--type-2); }
+.drift-input { width: 76px; height: 30px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text-3); font: inherit; text-align: right; font-variant-numeric: tabular-nums; }
+.drift-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 14px; margin: 12px 0; }
+.drift-bar { width: 120px; height: 14px; vertical-align: middle; margin-right: 8px; }
+.drift-band { fill: var(--border); } .drift-zero { stroke: var(--text-2); } .drift-in { fill: var(--accent); } .drift-out { fill: var(--warn); }
+.corr-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 16px; }
+.corr-table { width: 100%; border-collapse: separate; border-spacing: 2px; font-size: var(--type-2); font-variant-numeric: tabular-nums; }
+.corr-table caption { text-align: left; padding: 10px 8px; font-weight: 650; }
+.corr-table th { color: var(--text-3); font-weight: 500; text-align: left; padding: 6px 8px; } .corr-table thead th { text-align: center; }
+.corr-table tbody td { text-align: center; padding: 8px; border-radius: 4px; color: var(--text-3); }
+.corr-p1 { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); } .corr-p2 { background: color-mix(in srgb, var(--accent) 20%, var(--surface)); }
+.corr-p3 { background: color-mix(in srgb, var(--accent) 32%, var(--surface)); } .corr-p4 { background: color-mix(in srgb, var(--accent) 46%, var(--surface)); }
+.corr-n1 { background: color-mix(in srgb, var(--warn) 10%, var(--surface)); } .corr-n2 { background: color-mix(in srgb, var(--warn) 20%, var(--surface)); }
+.corr-n3 { background: color-mix(in srgb, var(--warn) 32%, var(--surface)); } .corr-n4 { background: color-mix(in srgb, var(--warn) 46%, var(--surface)); }
+.corr-details { margin: 14px 0; } .corr-details > summary { cursor: pointer; font-weight: 600; margin-bottom: 10px; }
+.sale-form { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 0 0 14px; scroll-margin-top: 16px; } .sale-form .select { max-width: min(420px, 80vw); }
+.lot-list { display: grid; gap: 8px; }
+.lot-card { padding: 0; } .lot-card > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 11px 16px; cursor: pointer; list-style: none; }
+.lot-card > summary::-webkit-details-marker { display: none; } .lot-card > summary::before { content: "›"; color: var(--text-2); } .lot-card[open] > summary::before { content: "⌄"; }
+.lot-name { flex: 1 1 220px; display: grid; gap: 2px; } .lot-value { display: grid; justify-items: end; min-width: 120px; font-variant-numeric: tabular-nums; }
+.lot-card small { color: var(--text-2); font-size: var(--type-1); font-weight: 400; } .lot-card > p { margin: 0 16px 10px; }
+
+/* V10-361: Banklogos neben Depotnamen */
+.logo.bank-logo-small, .logo.bank-logo-title { position: static; flex: none; border-radius: 5px; }
+.logo.bank-logo-small { width: 16px; height: 16px; border-radius: 4px; }
+.logo.bank-logo-title { width: 28px; height: 28px; vertical-align: -5px; }
+.logo.bank-logo-small[hidden], .logo.bank-logo-title[hidden] { display: none; }
+.db-bank-link { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; }
+#db-allocation .db-overview-table th, #db-allocation .db-overview-table td { padding-inline: 2px; }
+#db-allocation .db-overview-table th:first-child { max-width: 108px; }
+
+/* V10-362: Kachel Cash über die ganze Breite */
+.db-cash-card { grid-column: 1 / -1; min-width: 0; }
+.db-cash-wrap { overflow-x: auto; }
+.db-cash-table { width: 100%; border-collapse: collapse; font-size: var(--type-2); font-variant-numeric: tabular-nums; }
+.db-cash-table th, .db-cash-table td { padding: 10px 12px; text-align: right; border-top: 1px solid var(--border); font-weight: 400; white-space: nowrap; }
+.db-cash-table th:first-child { text-align: left; width: 46%; }
+.db-cash-table thead th { border-top: 0; color: var(--text-2); font-size: var(--type-1); vertical-align: top; }
+.db-cash-table tfoot th { font-weight: 600; }
+.db-cash-table th a { display: inline-flex; align-items: center; gap: 12px; text-decoration: none; }
+.db-cash-name small { display: block; color: var(--text-2); font-weight: 400; }
+.db-cash-rate { display: block; width: fit-content; margin: 3px 0 0 auto; padding: 1px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-2); font-size: var(--type-1); }
+.db-cash-share { display: inline-flex; align-items: center; gap: 6px; }
+.db-cash-share circle { fill: none; stroke: var(--border); stroke-width: 3; }
+.db-cash-share circle.is-part { stroke: var(--accent); }
+@media (max-width: 640px) {
+  .db-cash-table th, .db-cash-table td { padding-inline: 4px; }
+  .db-cash-table th:first-child { white-space: normal; width: auto; min-width: 112px; overflow-wrap: break-word; }
+  .db-cash-table .mark { display: none; }
+}

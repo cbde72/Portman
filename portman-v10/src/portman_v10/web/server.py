@@ -15,7 +15,7 @@ import io
 import sqlite3
 import subprocess
 import threading
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from flask import Flask, Response, abort, current_app, flash, g, has_request_context, jsonify, make_response, redirect, render_template, request, send_file, session, url_for
 from werkzeug.exceptions import RequestEntityTooLarge
@@ -46,7 +46,7 @@ from portman_v10.web.instruments import (
     INSTRUMENT_TYPE_LABELS, InstrumentForm, InstrumentFormError, form_from_instrument, instrument_input_from_form, safe_return_path,
 )
 from portman_v10.web.bank_codes import BANK_CODE_FILE, BankCodeDirectory, compact_iban, german_bank_code, iban_checksum_valid, import_bank_name
-from portman_v10.web.logos import LogoCache, logos_enabled, normalize_isin
+from portman_v10.web.logos import BankLogoCache, LogoCache, bank_logo_key, logos_enabled, normalize_isin
 from portman_v10.web.openings import OpeningFormError as FilterInputError
 from portman_v10.web.transactions import (
     COMPLETENESS_LABELS, COMPLETENESS_TONES, KIND_LABELS, filter_from_args, search_from_filter, short_description,
@@ -859,7 +859,7 @@ def _present_preview(workflow: ImportWorkflow, preview):
                       if not ((waived or finanzreport) and code == "BANK_REFERENCE_MISSING")
                       and not (baader_linked and code == "CASH_EXPECTED_ONLY"))
         linked = _link_resolves_conflicts(item, decisions.get(item.candidate_id))
-        if not linked and auto_action != "link":
+        if not linked and auto_action not in ("link", "ignore"):
             # Nach „Als Ergänzungsbeleg zuordnen“ ist der Dublettenhinweis geklärt; die Entscheidung steht darüber.
             checks.extend(f"Prüfen: {value.message}" for value in item.conflicts)
         # Der Kein-Treffer-Hinweis begründet die automatische Neuanlage; er steht dort statt als Prüfpunkt.
@@ -879,6 +879,8 @@ def _present_preview(workflow: ImportWorkflow, preview):
         notices = [value.message for value in relevant if core_resolved and value.severity == "WARNING"
                    and not (auto_action == "park" and value.code == "POSSIBLE_DUPLICATE")]
         checks.extend(f"Prüfen: {value.message}" for value in relevant if value.message not in notices)
+        if auto_action == "ignore":
+            notices = list(dict.fromkeys((*(value.message for value in item.conflicts), *notices)))
         if _core_blocked(core_state, item.candidate_id in decisions) and core_state.blocker_message and decisions.get(item.candidate_id) != "ignore" \
                 and not any(core_state.blocker_message in value for value in checks):
             # V10-99: Sperrgrund, den nur der Kern kennt (z. B. gleiche Bankreferenz in mehreren Belegen dieses Imports).
@@ -933,6 +935,11 @@ def _present_preview(workflow: ImportWorkflow, preview):
             target = link_targets[0]["label"] if link_targets else "vorhandene Buchung"
             auto_notice = (f"Einziger exakter Treffer: Diese Zeile wird beim Übernehmen automatisch als Zweitbeleg zugeordnet zu {target}. "
                            "Der Kern prüft die Zuordnung dabei erneut; keine neue Buchung.")
+        elif auto_action == "ignore":
+            auto_notice = ("Eine gleiche oder mehrdeutige Buchung ist bereits vorhanden: Diese Zeile wird beim Übernehmen automatisch ignoriert "
+                           "und nicht gebucht."
+                           + (" Soll sie als Beleg an der vorhandenen Buchung stehen, vorher zuordnen."
+                              if core_state is not None and "link" in core_state.allowed_actions else ""))
         elif auto_action == "accept":
             auto_notice = ("Ohne Warnung: Dieser Kandidat wird beim Übernehmen automatisch angenommen"
                            + (" (Depotbestand laut Report)." if _is_report_snapshot(item) else ".")
@@ -1139,7 +1146,9 @@ def _unmatched_blocker(item) -> str | None:
     Nur sichtbare Vorbedingungen aus der Vorschau; die verbindliche Prüfung macht commit_import (Schnittstelle.md).
     """
     if item.conflicts:
-        return "Eine gleiche oder mehrdeutige Buchung ist bereits vorhanden – nicht neu buchen, sondern zuordnen oder ignorieren."
+        # V10-355: Eindeutig vorhandene Buchungen ignoriert der Kern automatisch; hier bleiben nur die unklaren Fälle.
+        return ("Mögliche Dublette – nicht neu buchen, sondern prüfen und zuordnen oder ignorieren. Automatisch ignoriert V10 nur bei "
+                "gleichem Betrag und höchstens so vielen gleichen Zeilen im Beleg, wie Buchungen vorhanden sind.")
     if len(item.movements) != 1 or item.movements[0].movement_type != "cash":
         return "Die Zeile enthält nicht genau eine Geldbewegung."
     if not item.movements[0].account_id:
@@ -1238,7 +1247,9 @@ def _bulk_links(preview, review=None):
     found = []
     for item in preview.items:
         state = review.get(item.candidate_id)
-        if (item.candidate_id in decided or state is None or state.resolved or state.automatic_action
+        # V10-355: Was sonst automatisch ignoriert würde, darf weiter gesammelt zugeordnet werden.
+        if (item.candidate_id in decided or state is None
+                or ((state.resolved or state.automatic_action) and state.automatic_action != "ignore")
                 or "link" not in state.allowed_actions):
             continue
         targets = _link_target_ids(item)
@@ -1358,6 +1369,7 @@ def create_app(
     commit: str = "unbekannt",
     profile: str = "isoliertes Web-Testprofil",
     logo_cache: LogoCache | None = None,
+    bank_logo_cache: BankLogoCache | None = None,
     background: BackgroundService | None = None,
     checklist_file: Path | None = None,
     xray_prefetch: bool = False,
@@ -1389,6 +1401,13 @@ def create_app(
     # Logos liegen im selben Profilverzeichnis wie Datenbank und Belege.
     logos = logo_cache or LogoCache(workflow.storage.root / "logos", enabled=logos_enabled())
     app.jinja_env.globals["logos_enabled"] = logos.enabled
+    bank_logos = bank_logo_cache or BankLogoCache(workflow.storage.root / "logos" / "banken", enabled=logos.enabled)
+
+    def bank_logo_url(institution: str | None) -> str | None:
+        """V10-361: lokale Adresse des Banklogos; None ohne bekanntes Logo oder bei abgeschalteten Logos."""
+        key = bank_logo_key(institution) if bank_logos.enabled else None
+        return url_for("bank_logo", key=key) if key else None
+    app.jinja_env.globals["bank_logo_url"] = bank_logo_url
     # Ohne ausdrückliche Übergabe kein Online-Abruf; erst main() schaltet OpenFIGI nach Umgebung ein.
 
     bank_codes = BankCodeDirectory(workflow.storage.root / BANK_CODE_FILE)
@@ -1444,7 +1463,7 @@ def create_app(
             response.headers["Cache-Control"] = "no-store"
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
         response.headers["Referrer-Policy"] = "no-referrer"
-        if request.endpoint in ("instrument_logo", "doc_html"):
+        if request.endpoint in ("instrument_logo", "bank_logo", "doc_html"):
             # Fremdes SVG direkt geöffnet: keine Skripte, keine Nachladungen, isolierter Ursprung.
             response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
             return response
@@ -1459,7 +1478,14 @@ def create_app(
         """Logo aus dem lokalen Zwischenspeicher; nur beim ersten Abruf bzw. nach Ablauf fragt der Server Elbstream."""
         if normalize_isin(isin) != isin:
             abort(404)
-        found = logos.get(isin)
+        return logo_response(logos.get(isin))
+
+    @app.get("/banks/logos/<key>")
+    def bank_logo(key: str):
+        """V10-361: Banklogo aus dem lokalen Zwischenspeicher; Quelle ist die Webseite der Bank."""
+        return logo_response(bank_logos.get(key))
+
+    def logo_response(found):
         if found is None:
             abort(404)
         path, content_type = found
@@ -2637,7 +2663,7 @@ def create_app(
 
         Ohne Kernwert erscheint kein Zähler statt einer erfundenen 0.
         """
-        if request.endpoint in (None, "static", "health", "instrument_logo"):
+        if request.endpoint in (None, "static", "health", "instrument_logo", "bank_logo"):
             return {}
         counts = {}
         if "open_imports" in g:
@@ -4096,6 +4122,7 @@ def create_app(
             "accounts.html",
             rows=account_rows(accounts),
             groups=account_groups(account_rows(accounts)),
+            dashboard_cash_accounts=workflow.list_dashboard_cash_accounts(),
             cash_types=CASH_FORM_TYPES,
             position_types=POSITION_FORM_TYPES,
             extra_types=EXTRA_IDENTIFIER_TYPES,
@@ -5054,7 +5081,8 @@ def create_app(
         return response
 
     ANALYSIS_TABS = (("gewichtung", "Gewichtung"), ("rendite", "Rendite"), ("kapital", "Kapital"),
-                     ("gebuehren", "Gebühren"), ("trades", "Trades"), ("steuern", "Steuern"), ("vorschau", "Vorschau"))
+                     ("gebuehren", "Gebühren"), ("trades", "Trades"), ("steuern", "Steuern"), ("rebalancing", "Rebalancing"),
+                     ("netto", "Kosten & Steuern"), ("vorschau", "Vorschau"))
     # Noch nicht umgesetzte Reiter verweisen auf die vorhandene Seite (Nutzerauftrag 8. Dezember 2026: Seite vorbereiten).
     # Seit 10. Dezember 2026 sind alle Reiter umgesetzt; der Verweis bleibt für künftige Reiter.
     ANALYSIS_LINKS: dict = {}
@@ -5281,6 +5309,177 @@ def create_app(
                 "net_12": euro(overview.net_12, True), "net_12_partial": overview.net_12_partial,
                 "as_of": label(months[-1].period_start), "first": label(months[0].period_start), "chart": chart,
                 "flows": neu_view.flow_bars(periods), "years": years}
+
+    def plain_euro(value, signed=False):
+        """Berechneter Eurobetrag auf Cent ohne „≈“ (wie in den übrigen Analysetabellen)."""
+        view = neu_view.money(_cent_rational_view(value, "EUR", signed=signed), signed=signed)
+        return {**view, "text": view["text"].removeprefix("≈").strip()} if view else None
+
+    def percent_points(value, digits=2, signed=False):
+        return neu_view.de_number((value * RationalAmount(100)).display(digits), min_decimals=digits, signed=signed)
+
+    def share_count(value):
+        text = value.display(6)
+        return neu_view.de_number(text.rstrip("0").rstrip(".") if "." in text else text)
+
+    def analysis_rebalancing_view(as_of: date, depot_ids: tuple[str, ...]) -> dict:
+        """Reiter Rebalancing (V10-359); Werte nur aus get_rebalancing, hier Beschriftung und Balkengeometrie."""
+        from portman_v10.application.portfolio_health import joint_pairs
+        report = workflow.get_rebalancing(as_of, depot_ids)
+        masters = {item.instrument_id: item for item in all_pages(workflow.list_instruments)}
+        zero = RationalAmount(0)
+
+        def decimal_text(value):
+            return format(value.normalize(), "f").replace(".", ",")
+
+        def class_label(key):
+            return {**ASSET_CLASS_LABELS, "etc": "ETC", "unbekannt": "Ohne Anlageklasse"}.get(key, key)
+        targets = dict(report.settings.targets)
+        band = float(report.settings.band) / 100
+        reach = max([band * 2] + [abs(row.drift.numerator / row.drift.denominator) for row in report.rows if row.drift is not None])
+        rows = []
+        for row in report.rows:
+            bar = trade = None
+            if row.drift is not None:
+                size = row.drift.numerator / row.drift.denominator / reach * 58
+                bar = {"x": f"{60 + min(size, 0):.1f}", "w": f"{max(abs(size), 1):.1f}",
+                       "band_x": f"{60 - band / reach * 58:.1f}", "band_w": f"{band / reach * 116:.1f}"}
+                if row.outside:
+                    amount = plain_euro(row.trade if zero < row.trade else zero - row.trade)
+                    trade = {"action": "Kaufen" if zero < row.trade else "Verkaufen", "text": amount["text"]}
+            rows.append({"key": row.key, "label": class_label(row.key), "amount": plain_euro(row.amount),
+                         "weight": percent_points(row.weight), "target": decimal_text(targets[row.key]) if row.key in targets else "",
+                         "drift": percent_points(row.drift, signed=True) if row.drift is not None else None,
+                         "outside": row.outside, "bar": bar, "trade": trade})
+
+        def matrix_view(matrix, label):
+            if matrix is None:
+                return None
+
+            def cell(value):
+                if value is None:
+                    return {"text": "–", "tone": ""}
+                return {"text": neu_view.de_number(f"{value:.2f}", min_decimals=2),
+                        "tone": f"corr-{'n' if value < 0 else 'p'}{min(int(abs(value) * 5), 4)}"}
+            names = [label(key) for key in matrix.keys]
+            return {"names": [{"full": name, "short": name if len(name) <= 18 else name[:17] + "…"} for name in names],
+                    "normal": [[cell(value) for value in line] for line in matrix.normal],
+                    "stress": [[cell(value) for value in line] for line in matrix.stress]}
+
+        def instrument_name(key):
+            return masters[key].name if key in masters else "Wertpapier"
+        found = report.correlation
+        return {"rows": rows, "band": decimal_text(report.settings.band), "has_targets": bool(targets), "unvalued": report.unvalued,
+                "classes": matrix_view(found.classes, class_label), "positions": matrix_view(found.positions, instrument_name),
+                "joint": [(class_label(left), class_label(right)) for left, right in joint_pairs(found.classes)],
+                "weeks": found.weeks, "stress_weeks": found.stress_weeks,
+                "since": neu_view.german_date(found.since) if found.since else "", "until": neu_view.german_date(found.until) if found.until else "",
+                "covered": percent_points(found.covered, 1), "missing": [instrument_name(key) for key in found.missing],
+                "data_revision": report.data_revision}
+
+    def analysis_net_view(as_of: date, depot_ids: tuple[str, ...], query: str) -> dict:
+        """Reiter Kosten & Steuern (V10-360); Werte nur aus get_net_efficiency und simulate_sale."""
+        from portman_v10.application.portfolio_health import simulate_sale
+        job = period_returns_job(as_of, depot_ids)
+        if not job["done"]:
+            return {"pending": True, "count": job["count"], "total_steps": job["total"], "data_revision": None}
+        if job["error"]:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, job["error"])
+        report = workflow.get_net_efficiency(as_of, depot_ids)
+        masters = {item.instrument_id: item for item in all_pages(workflow.list_instruments)}
+        names = account_names()
+        zero = RationalAmount(0)
+
+        def name_of(key):
+            return masters[key].name if key in masters else "Wertpapier"
+
+        def tone(view, value):
+            return {**view, "tone": "positive" if zero < value else "negative" if value < zero else ""} if view else None
+
+        def lot_view(lot):
+            return {"date": neu_view.german_date(lot.acquired_on) if lot.acquired_on else None, "quantity": share_count(lot.quantity),
+                    "price": plain_euro(lot.cost / lot.quantity) if lot.cost is not None else None, "cost": plain_euro(lot.cost),
+                    "value": plain_euro(lot.value), "gain": tone(plain_euro(lot.gain, True), lot.gain), "taxable": plain_euro(lot.taxable, True)}
+        ordered = sorted(report.positions, reverse=True,
+                         key=lambda item: item.price * item.quantity if item.price is not None else zero)
+        by_key, positions = {}, []
+        for item in ordered:
+            master = masters.get(item.instrument_id)
+            if query and query.casefold() not in f"{name_of(item.instrument_id)} {master.isin if master else ''}".casefold():
+                continue
+            key = f"{item.account_id}:{item.instrument_id}"
+            by_key[key] = item
+            positions.append({"key": key, "name": name_of(item.instrument_id), "depot": names.get(item.account_id, "Depot"),
+                              "quantity": share_count(item.quantity), "gain": tone(plain_euro(item.gain, True), item.gain),
+                              "tax": plain_euro(item.tax), "tax_note": item.tax_note, "problem": item.problem,
+                              "lots": [lot_view(lot) for lot in item.lots]})
+        sale = sale_error = None
+        sale_key, sale_quantity = request.args.get("verkauf", ""), (request.args.get("stueck") or "").strip()
+        if sale_key in by_key:
+            chosen = by_key[sale_key]
+            try:
+                quantity = (RationalAmount.from_decimal(format(parse_german_decimal(sale_quantity), "f")) if sale_quantity
+                            else chosen.quantity)
+                result = simulate_sale(chosen, quantity)
+            except ValueError as failure:
+                sale_error = str(failure)
+            else:
+                days = [lot.acquired_on for lot in result.lots if lot.acquired_on]
+                sale = {"quantity": share_count(result.quantity), "proceeds": plain_euro(result.proceeds), "cost": plain_euro(result.cost),
+                        "gain": plain_euro(result.gain, True), "taxable": plain_euro(result.taxable, True), "tax": plain_euro(result.tax),
+                        "net": plain_euro(result.net), "lots": len(result.lots),
+                        "oldest": neu_view.german_date(min(days)) if days else None,
+                        "youngest": neu_view.german_date(max(days)) if days else None,
+                        "exemption": percent_points(chosen.exemption, 0) if chosen.exemption is not None and zero < chosen.exemption else None,
+                        "reason": chosen.problem or chosen.tax_note
+                        or ("Mindestens eine Tranche hat keinen Einstand oder der Kurs fehlt." if result.tax is None else None)}
+        cost = report.cost
+        return {"pending": False, "data_revision": report.data_revision, "ter": percent_points(cost.ratio),
+                "fund_ter": percent_points(cost.fund_ratio) if cost.fund_ratio is not None else None,
+                "ter_cost": plain_euro(cost.yearly), "fund_weight": percent_points(cost.fund_weight, 1),
+                "ter_missing": [name_of(key) for key in cost.missing],
+                "drag": [{"year": row.year, "gross": neu_view.percent_view(row.gross), "net": neu_view.percent_view(row.net),
+                          "drag": percent_points(row.drag) if row.drag is not None else None, "taxes": plain_euro(row.taxes),
+                          "advance": plain_euro(row.advance), "complete": row.taxes_complete, "partial": row.partial}
+                         for row in reversed(report.drag)],
+                "positions": positions, "sale": sale, "sale_error": sale_error, "sale_key": sale_key, "sale_quantity": sale_quantity}
+
+    def parse_german_decimal(text: str) -> Decimal:
+        """„1.234,5“ oder „1234.5“; wirft ValueError mit verständlichem Text."""
+        value = text.strip().replace(" ", "")
+        if "," in value:
+            value = value.replace(".", "").replace(",", ".")
+        if not re.fullmatch(r"-?\d{1,12}(\.\d{1,8})?", value):
+            raise ValueError(f"„{text}“ ist keine gültige Zahl.")
+        return Decimal(value)
+
+    @app.post("/neu/analyse/einstellungen")
+    def neu_analysis_settings_save():
+        """Zielgewichte und Band (Reiter Rebalancing) oder risikofreier Zins (Kachel Rendite) speichern."""
+        current = workflow.get_analysis_settings()
+        section = request.form.get("section")
+        problem = None
+        try:
+            if section == "ziele":
+                targets = tuple((name.removeprefix("ziel_"), parse_german_decimal(value)) for name, value in request.form.items()
+                                if name.startswith("ziel_") and value.strip())
+                workflow.save_analysis_settings(dataclass_replace(current, targets=targets, band=parse_german_decimal(request.form.get("band", ""))))
+            elif section == "zins":
+                workflow.save_analysis_settings(dataclass_replace(current, risk_free=parse_german_decimal(request.form.get("risk_free", ""))))
+            else:
+                abort(400)
+        except ValueError as failure:
+            problem = str(failure)
+        except ApplicationError as failure:
+            problem = failure.message
+        if section == "zins":
+            if problem:
+                flash(problem, "zins")
+            pairs = parse_qsl(request.form.get("query", ""), keep_blank_values=True)
+            return redirect(url_for("neu_dashboard_page") + ("?" + urlencode(pairs) if pairs else "") + "#db-returns", code=303)
+        return redirect(url_for("neu_analysis_page", tab="rebalancing", date=request.form.get("date") or None,
+                                step=request.form.get("step") or None, depot=request.form.get("depot") or None,
+                                manual_error=problem, manual_ok=None if problem else "Ziele gespeichert"), code=303)
 
     def analysis_fees_view(as_of: date, depot_ids: tuple[str, ...], include_sold: bool, query: str) -> dict:
         """ETF- und Fondsgebühren (Reiter Gebühren, Nutzerauftrag 9. Dezember 2026); Werte nur aus get_fund_costs."""
@@ -5836,6 +6035,17 @@ def create_app(
         query = (request.args.get("q") or "").strip()
         sections, summary, unvalued, data_revision = (), None, (), None
         returns_view = map_view = fees_view = capital_view = tax_view = trades_view = forecast_view = None
+        rebalancing_view = net_view = None
+        if tab in {"rebalancing", "netto"}:
+            scope = (requested_depot,) if requested_depot else ()
+            try:
+                if tab == "rebalancing":
+                    rebalancing_view = analysis_rebalancing_view(as_of, scope)
+                else:
+                    net_view = analysis_net_view(as_of, scope, query)
+                data_revision = (rebalancing_view or net_view)["data_revision"]
+            except ApplicationError as failure:
+                error = error or failure.message
         include_sold = request.args.get("sold") == "1"
         if tab == "vorschau":
             from portman_v10.application.annual_forecast import ForecastAmount, build_annual_forecast
@@ -6108,7 +6318,7 @@ def create_app(
             is_today=as_of == today, step=step, steps=STEPS, depots=depots, selected_depot=requested_depot, error=error,
             tab_link=(url_for(link[0]), link[1]) if link else None, data_revision=data_revision,
             returns=returns_view, perf_map=map_view, rp="q" if request.args.get("rp") == "q" else "m",
-            fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view, forecast=forecast_view,
+            rebalancing=rebalancing_view, netto=net_view, fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view, forecast=forecast_view,
             manual_ok=request.args.get("manual_ok"), manual_error=request.args.get("manual_error"),
             cp="j" if request.args.get("cp") == "j" else "m",
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
@@ -6207,12 +6417,38 @@ def create_app(
             return render_background_page(failure.message, None, 400)
         return redirect(url_for("neu_background_page", hinweis=task))
 
+    def dashboard_cash_view(as_of: date) -> dict:
+        """Kachel „Cash“ (V10-362); Werte nur aus get_dashboard_cash."""
+        try:
+            tile = workflow.get_dashboard_cash(as_of)
+        except ApplicationError as failure:
+            return {"error": failure.message, "rows": ()}
+
+        def amount(value, currency="EUR"):
+            view = neu_view.money(_cent_rational_view(value, currency)) if value is not None else None
+            symbol = "€" if currency == "EUR" else currency
+            return f"{view['text'].removeprefix('≈').strip()} {symbol}" if view else "–"
+
+        def percent(value):
+            view = neu_view.percent_view(value)
+            return f"{view['text'].lstrip('+')} %" if view else "–"
+        return {
+            "error": None, "selected": tile.selected, "interest_from": neu_view.german_date(tile.interest_from),
+            "partial": any(not row.interest_complete for row in tile.rows), "other_currency": any(row.currency != "EUR" for row in tile.rows),
+            "total": amount(tile.total), "total_interest": amount(tile.total_interest), "total_share": percent(tile.total_share),
+            "rows": [{"name": row.name, "institution": row.institution, "currency": row.currency or "", "balance": amount(row.balance, row.currency),
+                      "interest": amount(row.interest) + ("" if row.interest_complete else " *"), "rate": percent(row.interest_rate),
+                      "share": percent(row.share),
+                      "share_part": f"{min(100, max(0, row.share.numerator * 100 / row.share.denominator)):.2f}" if row.share is not None else None,
+                      "url": url_for("account_detail", account_id=row.account_id)} for row in tile.rows]}
+
     def dashboard_overview(as_of, step, requested_depot, depots, weighting, masters):
         """Kompakte Stichtagsansichten aus den bestehenden Kernwerten."""
         from portman_v10.application.depot_totals import holdings_totals
 
         scoped = [depot for depot in depots if not requested_depot or depot.account_id == requested_depot]
         names = {depot.account_id: depot.name for depot in scoped}
+        banks = {depot.account_id: depot.institution for depot in scoped}
         allocation = {"klasse": [], "depot": []}
         movers, activities = [], []
         overview = {"allocation": allocation, "winners": [], "losers": [], "activities": [],
@@ -6245,6 +6481,7 @@ def create_app(
                                             if item.currency == weighting.currency), None)
                     allocation[dimension.key].append({
                         "name": names.get(group.key, "Depot") if portfolio else ASSET_CLASS_LABELS.get(group.key, group.key),
+                        "institution": banks.get(group.key) if portfolio else None,
                         "amount": neu_view.money(_cent_rational_view(group.amount, weighting.currency)),
                         "ratio": neu_view.percent_view(group.ratio),
                         "performance": neu_view.percent_view(performance),
@@ -6295,6 +6532,126 @@ def create_app(
             return shift(as_of, "month" if period.endswith("m") else "year", -amount) + timedelta(days=1)
         return None
 
+    COMPARE_LIMIT = 4  # so viele geprüfte Linienfarben gibt es neben der Hauptreihe
+    COMPARE_PATTERN = re.compile(r"([1-4])\.(index:[a-z0-9_]{1,80}|wertpapier:[A-Z0-9]{12}|depot:[A-Za-z0-9_-]{1,80})")
+
+    def comparison_picks() -> tuple[tuple[int, str], ...]:
+        """Gewählte Vergleiche aus der Adresse: „<Farbplatz>.<Art>:<Kennung>“. Der Platz bleibt beim Entfernen anderer."""
+        picks: dict[int, str] = {}
+        for value in request.args.getlist("vergleich"):
+            match = COMPARE_PATTERN.fullmatch(value)
+            if match and int(match.group(1)) not in picks and match.group(2) not in picks.values():
+                picks[int(match.group(1))] = match.group(2)
+        return tuple(sorted(picks.items()))
+
+    def comparison_series(picks, cumulative, as_of, period_start, mode, include_income, depots):
+        """(Platz, Vergleichsreihe, wird noch berechnet) je Auswahl; Rechnung in application/comparison.py bzw. im Kern."""
+        from portman_v10.application.comparison import ComparisonSeries, series_from_cumulative
+        days = tuple(day for day, _ratio in cumulative.points)
+        names = {depot.account_id: depot.name for depot in depots}
+        field = ("simple" if mode == "rendite" else "cumulative") + ("" if include_income else "_without_income")
+        found = []
+        for slot, key in picks:
+            kind, _separator, identifier = key.partition(":")
+            if kind != "depot":
+                try:
+                    entry = workflow.get_comparison_series(key, days)
+                except ApplicationError as failure:
+                    entry = ComparisonSeries(key, identifier, error=failure.message)
+                found.append((slot, entry, False))
+                continue
+            name = "Alle Depots" if identifier == "alle" else names.get(identifier)
+            if name is None:
+                found.append((slot, ComparisonSeries(key, "Depot", error="Depot nicht gefunden."), False))
+                continue
+            scope = () if identifier == "alle" else (identifier,)
+            entry, pending, start = ComparisonSeries(key, name), False, period_start
+            for _attempt in range(2):
+                job = period_returns_job(as_of, scope, start)
+                if not job["done"]:
+                    pending = True
+                    break
+                if job["error"]:
+                    entry = ComparisonSeries(key, name, error=job["error"])
+                    break
+                try:
+                    returns = workflow.get_dashboard_returns(as_of, scope, "EUR", **({"date_from": start} if start is not None else {}))
+                except ApplicationError as failure:
+                    entry = ComparisonSeries(key, name, error=failure.message)
+                    break
+                own = getattr(returns, field)
+                if mode == "rendite" and start is None and own is not None and own.points[0][0] < days[0]:
+                    start = days[0]  # einfache Rendite braucht denselben Beginn; ab dort neu berechnen
+                    continue
+                entry = series_from_cumulative(key, name, own, days)
+                break
+            found.append((slot, entry, pending))
+        return tuple(found)
+
+    def comparison_options_view(picks, base, requested_depot, depots) -> dict:
+        """Auswahlliste hinter „+“: Indizes und Wertpapiere vom Datenserver, eigene Depots."""
+        chosen = {key for _slot, key in picks}
+        slot = next(value for value in range(1, COMPARE_LIMIT + 1) if value not in dict(picks))
+        current = [f"{number}.{key}" for number, key in picks]
+
+        def entry(key, name, detail):
+            return {"name": name, "detail": detail,
+                    "url": url_for("neu_dashboard_page", **base, vergleich=[*current, f"{slot}.{key}"], _anchor="db-perf-card")}
+        try:
+            options = workflow.list_comparison_options()
+            error, short = options.error, options.short_indices
+            indices, securities = options.indices, options.securities
+        except ApplicationError as failure:
+            error, short, indices, securities = failure.message, 0, (), ()
+        own = [] if not requested_depot else [("depot:alle", "Alle Depots", "")]
+        own += [(f"depot:{depot.account_id}", depot.name, depot.institution or "") for depot in depots
+                if depot.account_id != requested_depot]
+        return {"short_indices": short, "groups": (
+            ("Index", [entry(item.key, item.name, item.detail) for item in indices if item.key not in chosen],
+             error or "Keine Indizes verfügbar"),
+            ("Wertpapier", [entry(item.key, item.name, item.detail) for item in securities if item.key not in chosen],
+             error or "Keine Wertpapiere verfügbar"),
+            ("Eigenes Depot", [entry(*item) for item in own if item[0] not in chosen], "Kein weiteres Depot"))}
+
+    def comparison_view(picks, series, base, requested_depot, depots) -> dict:
+        current = [f"{slot}.{key}" for slot, key in picks]
+        items = []
+        for slot, entry, pending in series:
+            ratio = neu_view.percent_view(entry.ratio)
+            notes = []
+            if entry.since is not None:
+                notes.append(f"erst ab {(entry.since - timedelta(days=1)).strftime('%d.%m.%Y')}, dort 0 %")
+            if entry.until is not None and entry.until != entry.points[-1][0]:
+                notes.append(f"Linie bis {(entry.until - timedelta(days=1)).strftime('%d.%m.%Y')}")
+            quote_text = None
+            if entry.last_value is not None:
+                value = neu_view.de_number(f"{entry.last_value:.2f}", min_decimals=2)
+                quote_text = f"{value} {entry.unit} · {entry.last_day.strftime('%d.%m.%Y')}"
+            items.append({"slot": slot, "name": entry.name, "error": entry.error, "pending": pending,
+                          "text": f"{ratio['text']} %" if ratio else "–", "quote": quote_text, "note": ", ".join(notes),
+                          "remove_url": url_for("neu_dashboard_page", **base, _anchor="db-perf-card",
+                                                vergleich=[value for value in current if not value.startswith(f"{slot}.")])})
+        opened = request.args.get("vergleich_auswahl") == "1"
+        free = len(picks) < COMPARE_LIMIT
+        return {"chips": tuple(items), "free": free, "open": opened and free,
+                "options": comparison_options_view(picks, base, requested_depot, depots) if opened and free else None,
+                "pending": any(pending for _slot, _entry, pending in series),
+                "picker_url": url_for("neu_compare_options", **base, vergleich=current),
+                "open_url": url_for("neu_dashboard_page", **base, vergleich=current, vergleich_auswahl=1, _anchor="db-perf-card")}
+
+    @app.get("/neu/vergleich")
+    def neu_compare_options():
+        """Auswahlliste des Vergleichs als Teilantwort; erst dieser Aufruf fragt den Datenserver."""
+        _today, _as_of, _error, _step, depots, requested_depot = neu_request_state()
+        picks = comparison_picks()
+        if len(picks) >= COMPARE_LIMIT:
+            abort(400)
+        base = {name: request.args[name] for name in ("date", "step", "performance", "include_income", "period", "value_view",
+                                                     "range_from") if name in request.args}
+        base["depot"] = requested_depot or None
+        return render_template("neu/_performance_compare_options.html",
+                               options=comparison_options_view(picks, base, requested_depot, depots))
+
     @app.get("/neu", strict_slashes=False)  # auch /neu/ (Startadresse des Tray-Symbols)
     def neu_dashboard_page():
         """Dashboard (Nutzerauftrag 9. Dezember 2026, Vorlage des Nutzers): Gewichtung als Ring, Portfoliowert,
@@ -6302,8 +6659,10 @@ def create_app(
         seit dem ersten Bestand, Wertentwicklung und kumulierte zeitgewichtete Rendite. Nur Kernwerte
         (get_portfolio_weighting, get_dashboard_returns); hier nur Beschriftung und Diagrammgeometrie."""
         today, as_of, error, step, depots, requested_depot = neu_request_state()
+        compare_picks = comparison_picks()
+        compare_args = [f"{slot}.{key}" for slot, key in compare_picks]
         value_view = request.args.get("value_view", "portfolio")
-        if value_view not in {"portfolio", "cash", "wealth"}:
+        if value_view not in {"portfolio", "cash", "wealth", "drawdown"}:
             value_view = "portfolio"
         performance_mode = "rendite" if request.args.get("performance") == "rendite" else "ttwror"
         include_income = request.args.getlist("include_income")[-1:] != ["0"]
@@ -6330,7 +6689,7 @@ def create_app(
                                     depot=requested_depot or None, performance=performance_mode,
                                     include_income=int(include_income), period=period,
                                     range_from=period_start.isoformat() if period == "custom" else None,
-                                    value_view=value_view), code=303)
+                                    value_view=value_view, vergleich=compare_args), code=303)
         depot_ids = (requested_depot,) if requested_depot else ()
         ZERO_RATIONAL = RationalAmount(0)
         head, donut, data_revision, weighting = None, (), None, None
@@ -6396,7 +6755,7 @@ def create_app(
                     "unvalued": len(assets.unvalued_instrument_ids), "total": assets.total}
         job = period_returns_job(as_of, depot_ids, period_start)
         dash = {"pending": not job["done"], "count": job["count"], "total": job["total"], "error": job["error"]}
-        if value_view != "portfolio":
+        if value_view in {"cash", "wealth"}:
             profile_job = profile_history_job(as_of, period_start, value_view)
             dash["profile_pending"] = not profile_job["done"]
             dash["profile_count"], dash["profile_total"] = profile_job["count"], profile_job["total"]
@@ -6411,6 +6770,7 @@ def create_app(
                 dash["profile_partial"] = sum(bool(point.unavailable_count) for point in points)
                 dash["profile_other_currencies"] = any(point.other_currency for point in points)
         result = None
+        compare_series = ()
         if job["done"] and not job["error"] and head is not None:
             # Der Hintergrundauftrag hat die Monatsrechnung im Kern zwischengespeichert; get_dashboard_returns liest sie.
             try:
@@ -6465,12 +6825,42 @@ def create_app(
             else:
                 cumulative = result.cumulative if include_income else result.cumulative_without_income
             if cumulative is not None:
-                dash["perf"] = neu_view.percent_area(
-                    [(label(day - timedelta(days=1) if period_start is not None else day), ratio)
-                     for day, ratio in cumulative.points], width=560, height=300)
+                perf_points = [(label(day - timedelta(days=1) if period_start is not None else day), ratio)
+                               for day, ratio in cumulative.points]
+                dash["perf"] = neu_view.percent_area(perf_points, width=560, height=300)
+                if compare_picks:
+                    compare_series = comparison_series(compare_picks, cumulative, as_of, period_start, performance_mode,
+                                                       include_income, depots)
+                    drawn = [(slot, entry.name, [ratio for _day, ratio in entry.points])
+                             for slot, entry, pending in compare_series if entry.points and not pending]
+                    if drawn:
+                        dash["perf"] = neu_view.percent_lines(perf_points, drawn, width=560, height=300)
+                    base_ratio = neu_view.percent_view(cumulative.ratio)
+                    dash["perf"]["base_text"] = f"{base_ratio['text']} %" if base_ratio else "–"
                 dash["perf_ratio"] = neu_view.percent_view(cumulative.ratio)
                 dash["perf_since"] = label(cumulative.since)
                 dash["perf_partial"] = cumulative.partial_count
+            if value_view == "drawdown":
+                # Immer TTWROR mit Erträgen: nur diese Reihe ist frei von Ein- und Auszahlungen.
+                from portman_v10.application.portfolio_analysis import drawdown
+                fall = drawdown(result.cumulative)
+                if fall is not None:
+                    dash["drawdown"] = {
+                        "chart": neu_view.percent_area([(label(day - timedelta(days=1) if period_start is not None else day), ratio)
+                                                        for day, ratio in fall.points], width=560, height=300),
+                        "maximum": neu_view.percent_view(fall.maximum), "current": neu_view.percent_view(fall.current),
+                        "none": fall.maximum == ZERO_RATIONAL, "partial": result.cumulative.partial_count,
+                        "peak": neu_view.german_date(fall.peak - timedelta(days=1)),
+                        "trough": neu_view.german_date(fall.trough - timedelta(days=1)),
+                        "recovered": neu_view.german_date(fall.recovered - timedelta(days=1)) if fall.recovered else None}
+            from portman_v10.application.portfolio_health import sharpe_ratio
+            sharpe = sharpe_ratio(result.cumulative, workflow.get_analysis_settings().risk_free)
+            dash["sharpe"] = {
+                "ratio": neu_view.de_number(f"{sharpe.ratio:.2f}", min_decimals=2) if sharpe.ratio is not None else None,
+                "volatility": neu_view.de_number(f"{sharpe.volatility * 100:.2f}", min_decimals=2) if sharpe.volatility is not None else None,
+                "months": sharpe.months, "since": neu_view.german_date(sharpe.since) if sharpe.since else None,
+                "until": neu_view.german_date(sharpe.until) if sharpe.until else None,
+                "risk_free": format(sharpe.risk_free.normalize(), "f").replace(".", ",")}
             metrics = result.metrics
             if metrics is not None:
                 # Kachel Rendite (Nutzerauftrag 20.12.2026): IZF, TTWR und Wertzuwachs je Jahr rechnet der Kern.
@@ -6487,20 +6877,27 @@ def create_app(
                                     "tone": "" if item.change is None or item.change == ZERO_RATIONAL
                                     else "positive" if ZERO_RATIONAL < item.change else "negative"}
                                    for item in reversed(metrics.years) if item.year >= RETURNS_FIRST_YEAR)}
+        compare_base = dict(date=as_of.isoformat(), step=step, depot=requested_depot or None, performance=performance_mode,
+                            include_income=int(include_income), period=period, value_view=value_view,
+                            range_from=period_start.isoformat() if period == "custom" else None)
+        compare = comparison_view(compare_picks, compare_series, compare_base, requested_depot, depots)
         return render_template(
-            "neu/dashboard.html", background_pending=background_pending(), head=head, donut=donut, dash=dash, error=error,
+            "neu/dashboard.html", background_pending=background_pending(), compare=compare, compare_args=compare_args,
+            head=head, donut=donut, dash=dash, error=error,
             profile_totals=profile_totals, performance_mode=performance_mode, include_income=include_income,
+            csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)), query_text=request.query_string.decode("utf-8", "replace"),
             periods=DASHBOARD_PERIODS, period=period, period_start=period_start, as_of=as_of,
             value_view=value_view,
             value_tabs=tuple((key, title, url_for("neu_dashboard_page", date=as_of.isoformat(), step=step,
                                                   depot=requested_depot or None, performance=performance_mode,
                                                   include_income=int(include_income), period=period,
                                                   range_from=period_start.isoformat() if period == "custom" else None,
-                                                  value_view=key, _anchor="db-value-card"))
+                                                  value_view=key, vergleich=compare_args, _anchor="db-value-card"))
                              for key, title in (("portfolio", "Depot"), ("cash", "Cash-Bestand"),
-                                                ("wealth", "Gesamtvermögen"))),
+                                                ("wealth", "Gesamtvermögen"), ("drawdown", "Max. Drawdown"))),
             range_daily=period_start is not None and (as_of - period_start).days < 31,
             overview=dashboard_overview(as_of, step, requested_depot, depots, weighting, masters),
+            cash=dashboard_cash_view(as_of),
             allocation_url=url_for("neu_analysis_page", tab="gewichtung", dim="klasse", date=as_of.isoformat(),
                                    depot=requested_depot or None, step=step),
             activities_url=url_for("transactions_page", account=requested_depot or None, to=as_of.isoformat()),
@@ -7457,6 +7854,12 @@ def create_app(
                     raise ValueError("Einbezug in den Gesamtsaldo fehlt oder ist ungültig.")
                 updated = workflow.set_account_total_inclusion(account_id, expected_revision, values[-1] == "1")
                 return redirect(url_for("accounts_page", saved=updated.account_id), code=303)
+            if setting == "dashboard_cash":
+                values = request.form.getlist("dashboard_cash")
+                if not values or values[-1] not in {"0", "1"}:
+                    raise ValueError("Auswahl für das Dashboard fehlt oder ist ungültig.")
+                workflow.set_dashboard_cash_account(account_id, values[-1] == "1")
+                return redirect(url_for("accounts_page", saved=account_id), code=303)
             raise ValueError("Unbekannte Kontoeinstellung.")
         except ValueError as error:
             return render_accounts(error=str(error), status=400)

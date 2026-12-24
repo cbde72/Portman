@@ -504,7 +504,7 @@ class ImportWorkflow(OnlineServiceMixin):
             dividend_reversal = self.store._is_dividend_reversal_candidate(item)
             reversal_targets = self.store.dividend_reversal_targets(item) if dividend_reversal else ()
             tax_targets = self.store.tax_information_targets(item) if tax_information else ()
-            automatic_action, automatic_target = (self.store.preview_auto_action(item)
+            automatic_action, automatic_target = (self.store.preview_auto_action(item, preview.items)
                                                    if target_valid and not decision_stale and commit_blocker_code is None
                                                    else (None, None))
             terminal = (item.review_status in {"information", "error", "duplicate_file"} and not tax_information)
@@ -675,7 +675,7 @@ class ImportWorkflow(OnlineServiceMixin):
             if not state.resolved:
                 continue
             action = state.decision
-            if action is None and state.automatic_action is not None:
+            if action is None and state.automatic_action not in {None, "ignore"}:
                 action = "automatic"
             if action in {"accept", "accept_unmatched", "link", "automatic"}:
                 if not self.store._is_dividend_reversal_candidate(item):
@@ -2639,6 +2639,116 @@ class ImportWorkflow(OnlineServiceMixin):
         from portman_v10.infrastructure.xray import combined_positions
 
         return combined_positions(weighting, holdings, masters, **options)
+
+    def _comparison_data(self):
+        from portman_v10.infrastructure.comparison_data import ComparisonData
+
+        data = getattr(self, "_comparison_source", None)
+        if data is None:
+            data = self._comparison_source = ComparisonData()
+        return data
+
+    def _instrument_names_by_isin(self) -> dict[str, str]:
+        connection = self.store.connect()
+        try:
+            return {row[0]: row[1] for row in connection.execute(
+                "SELECT DISTINCT x.value,i.name FROM instrument_identifiers x JOIN instruments i USING(instrument_id) "
+                "WHERE lower(x.identifier_type)='isin'")}
+        finally:
+            connection.close()
+
+    def list_comparison_options(self):
+        """V10-356: Indizes und Wertpapiere mit Kurshistorie auf dem Datenserver."""
+        return self._comparison_data().options(self._instrument_names_by_isin())
+
+    def get_comparison_series(self, key, days):
+        """V10-356: Kursentwicklung (ohne Dividenden) eines Index oder Wertpapiers zu den Stichtagen der Hauptreihe."""
+        return self._comparison_data().series(key, tuple(days), self._instrument_names_by_isin())
+
+    def get_analysis_settings(self):
+        from portman_v10.infrastructure.portfolio_health import load_settings
+
+        return load_settings(self.store.path.parent)
+
+    def save_analysis_settings(self, value):
+        from portman_v10.infrastructure.portfolio_health import save_settings
+
+        return save_settings(self.store.path.parent, value)
+
+    def list_dashboard_cash_accounts(self):
+        """V10-362: Geldkonten, die in der Dashboard-Kachel „Cash“ stehen sollen."""
+        from portman_v10.infrastructure.dashboard_cash import load_selection
+
+        return load_selection(self.store.path.parent)
+
+    def set_dashboard_cash_account(self, account_id, selected):
+        from portman_v10.infrastructure.dashboard_cash import select_account
+
+        return select_account(self, account_id, selected)
+
+    def get_dashboard_cash(self, as_of):
+        """V10-362: Stand, Zinsen der letzten 12 Monate und Vermögensanteil der ausgewählten Geldkonten."""
+        from portman_v10.infrastructure.dashboard_cash import build_cash_tile
+
+        return build_cash_tile(self, as_of)
+
+    def _all_instruments(self) -> dict:
+        found, cursor = {}, None
+        while True:
+            page = self.list_instruments(cursor, 500)
+            found.update((item.instrument_id, item) for item in page.items)
+            cursor = page.next_cursor
+            if cursor is None:
+                return found
+
+    def get_rebalancing(self, as_of, account_ids=()):
+        """V10-359: Abweichung vom Zielgewicht je Anlageklasse und Korrelation aus dem lokalen Kurscache."""
+        from portman_v10.application.portfolio_health import RebalancingReport, allocation_drift, correlation_report
+        from portman_v10.infrastructure.portfolio_health import cached_prices
+
+        weighting = self.get_portfolio_weighting(as_of, tuple(account_ids), "EUR")
+        dimensions = {item.key: item for item in weighting.dimensions}
+        masters = self._all_instruments()
+        settings = self.get_analysis_settings()
+        weights = {group.key: group.ratio for group in dimensions["asset"].groups}
+        isins = {key: masters[key].isin for key in weights if key in masters and masters[key].isin}
+        prices = cached_prices(self.market_data_cache(), isins, as_of) if isins else {}
+        return RebalancingReport(
+            settings, dimensions["klasse"].total,
+            allocation_drift([(group.key, group.amount, group.ratio) for group in dimensions["klasse"].groups],
+                             dimensions["klasse"].total, settings),
+            correlation_report(prices, weights, {key: item.asset_type for key, item in masters.items()}, as_of),
+            len(dimensions["klasse"].unvalued_instrument_ids), weighting.data_revision)
+
+    def get_net_efficiency(self, as_of, account_ids=()):
+        """V10-360: gewichtete TER, Steuerbremse je Jahr und offene Tranchen (FIFO)."""
+        from portman_v10.application.portfolio_health import NetEfficiencyReport, tax_drag, weighted_cost
+        from portman_v10.domain.rational import RationalAmount
+        from portman_v10.infrastructure.portfolio_health import advance_tax_paid, open_positions
+
+        scope = tuple(account_ids)
+        weighting = self.get_portfolio_weighting(as_of, scope, "EUR")
+        assets = next(item for item in weighting.dimensions if item.key == "asset")
+        masters = self._all_instruments()
+        classes = {key: item.asset_type for key, item in masters.items()}
+        returns = self.get_period_returns(as_of, scope, "EUR")
+        taxes = {}
+        for period in returns.years:
+            if period.status == "empty" or period.period_start.year <= as_of.year - 10:
+                continue
+            bridge = self.get_performance_bridge(period.period_start - timedelta(days=1), min(period.period_end, as_of),
+                                                 returns.account_ids, "EUR")
+            row = next((item for item in bridge.categories if item.category == "taxes"), None)
+            advance, complete = advance_tax_paid(self.get_tax_year_overview(period.period_start.year), returns.account_ids, as_of)
+            taxes[period.period_start.year] = (row.amount if row else None, advance,
+                                               complete and row is not None and row.completeness == "complete")
+        holdings = self.get_depot_holdings(as_of, scope, include_history=False, include_closed=False)
+        return NetEfficiencyReport(
+            weighted_cost([(group.key, group.amount, group.ratio) for group in assets.groups], assets.total, classes,
+                          {key: RationalAmount.from_decimal(item.ter_percent.text) if item.ter_percent else None
+                           for key, item in masters.items()}),
+            assets.total, tax_drag(returns, taxes), open_positions(self.store, holdings, classes, as_of),
+            len(assets.unvalued_instrument_ids), weighting.data_revision)
 
     def warm_xray_positions(self, weighting, holdings, masters, *, holdings_as_of=None):
         """Lädt die ETF-Durchschau im Hintergrund vor; False, wenn bereits ein Vorgang läuft."""

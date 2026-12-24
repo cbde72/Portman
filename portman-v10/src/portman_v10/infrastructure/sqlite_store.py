@@ -1685,6 +1685,7 @@ class SQLiteStore:
                     continue
                 latest_decisions[row["candidate_id"]] = (row["candidate_revision"], row["preview_revision"], json.loads(row["decision_json"]))
             remainder = None
+            all_items = preview.items  # auch bei Teilübernahme zählen alle Zeilen des Belegs (V10-355)
             if automatic_ids is not None:
                 from portman_v10.infrastructure.preview_codec import encode_preview
                 selected = tuple(item for item in preview.items if item.candidate_id in automatic_ids)
@@ -1696,6 +1697,11 @@ class SQLiteStore:
                 selected_documents = tuple(doc for doc in preview.documents if any(item.document_id == doc.document_id for item in selected))
                 pending_documents = tuple(doc for doc in preview.documents if any(item.document_id == doc.document_id for item in pending)
                                           or doc not in selected_documents)
+                # V10-355: Im Rest fehlen die übernommenen Nachbarzeilen. Was nur ihretwegen eine Entscheidung braucht, bleibt vermerkt.
+                pending = tuple(
+                    replace(item, references=(*item.references, ("duplicate_rows_exceed_bookings", "1")))
+                    if self._can_auto_ignore_duplicate(connection, item)
+                    and not self._can_auto_ignore_duplicate(connection, item, all_items) else item for item in pending)
                 if pending or pending_documents:
                     remainder = replace(preview, items=pending, documents=pending_documents, decisions=())
                 preview = replace(preview, items=selected, documents=selected_documents, decisions=())
@@ -1703,6 +1709,7 @@ class SQLiteStore:
                                    (encode_preview(preview), command.import_id))
             preview_items = {item.candidate_id: item for item in preview.items}
             candidates = []
+            automatically_ignored = []
             reversal_cash_targets = {}
             automatically_decided = set()
             for candidate_id, item in sorted(preview_items.items()):
@@ -1766,6 +1773,9 @@ class SQLiteStore:
                           or self._can_accept_unreferenced_comdirect_income(item)
                           or self._can_auto_accept_with_store(connection, item)):
                         decision = {"decision": "accept"}
+                    elif self._can_auto_ignore_duplicate(connection, item, all_items):
+                        decision = {"decision": "ignore"}
+                        automatically_ignored.append(item)
                     else:
                         raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Jeder Buchungskandidat muss ausdrücklich angenommen oder ignoriert werden")
                     candidate_revision, decision_revision = item.revision, stored["revision"]
@@ -1936,6 +1946,13 @@ class SQLiteStore:
 
             created, linked, created_instruments, report_snapshot_ids, parked = [], [], [], [], []
             now = datetime.now().astimezone().isoformat()
+            # V10-355: automatisch ignorierte Dubletten festhalten, damit der Import sie weiter als „Ignoriert“ zeigt.
+            connection.executemany(
+                "INSERT INTO import_review_decisions(import_id,candidate_id,candidate_revision,preview_revision,decision_json,created_at) "
+                "VALUES (?,?,?,?,?,?)",
+                [(command.import_id, item.candidate_id, item.revision, stored["revision"],
+                  json.dumps({"candidate_id": item.candidate_id, "decision": "ignore", "candidate_revision": item.revision}), now)
+                 for item in automatically_ignored])
             for candidate_index, (item, action, target_id) in enumerate(candidates):
                 automatic_notice = None
                 if item.candidate_id in automatically_decided:
@@ -3443,12 +3460,14 @@ class SQLiteStore:
                 "AND NOT (document_id=? AND parser_snapshot_id=?) LIMIT 1",
                 (snapshot.depot_account_id, snapshot.as_of.isoformat(), item.document_id, snapshot.snapshot_id)).fetchone() is None
 
-    def preview_auto_action(self, item) -> tuple[str | None, str | None]:
-        """Gibt dieselbe automatische Aktion zurück, die commit_import ohne Nutzerwahl nutzt."""
-        with self._review_reader() as connection:
-            return self._preview_auto_action_with(connection, item)
+    def preview_auto_action(self, item, siblings=()) -> tuple[str | None, str | None]:
+        """Gibt dieselbe automatische Aktion zurück, die commit_import ohne Nutzerwahl nutzt.
 
-    def _preview_auto_action_with(self, connection, item) -> tuple[str | None, str | None]:
+        ``siblings``: alle Kandidaten der Vorschau (für den Dublettenabgleich je Beleg)."""
+        with self._review_reader() as connection:
+            return self._preview_auto_action_with(connection, item, siblings)
+
+    def _preview_auto_action_with(self, connection, item, siblings=()) -> tuple[str | None, str | None]:
         already = self._already_imported_action(connection, item)
         if already is not None:
             return already
@@ -3480,7 +3499,55 @@ class SQLiteStore:
             return "create", None
         if self._can_auto_accept_with_store(connection, item):
             return "accept", None
+        if self._can_auto_ignore_duplicate(connection, item, siblings):
+            return "ignore", None
         return None, None
+
+    @staticmethod
+    def _can_auto_ignore_duplicate(connection, item, siblings=()) -> bool:
+        """V10-355 (Nutzerauftrag 24. Dezember 2026): Kontozeile mit gleicher oder mehrdeutiger vorhandener Buchung ignorieren.
+
+        Nur wenn wirklich eine Buchung mit gleichem Konto, gleicher Währung und gleichem Betrag besteht (Dublettenhinweis
+        mit höchstens drei Tagen Abstand). Enthält derselbe Beleg mehr solche Zeilen, als Buchungen vorhanden sind, ist
+        mindestens eine Zeile eine eigene Zahlung: dann entscheidet weiter der Nutzer.
+        """
+        def cash_key(value):
+            if value.kind != "CASH_BOOKING" or len(value.movements) != 1:
+                return None
+            movement = value.movements[0]
+            if (movement.movement_type != "cash" or not movement.account_id or not movement.currency
+                    or movement.amount is None or movement.date is None):
+                return None
+            return movement.account_id, movement.currency, movement.amount.text
+
+        key = cash_key(item)
+        if (key is None or (item.plugin_id, item.handler_id) not in STATEMENT_CASH_HANDLERS
+                or item.review_status != "needs_review" or not item.conflicts
+                or dict(item.references).get("duplicate_rows_exceed_bookings")):
+            return False
+        day = item.movements[0].date
+        booked = {row["event_id"]: date.fromisoformat(row["booking_date"]) for row in connection.execute(
+            "SELECT DISTINCT e.event_id,e.booking_date FROM positions p JOIN events e ON e.event_id=p.event_id "
+            "WHERE p.account_id=? AND p.currency=? AND p.amount_decimal=? COLLATE PORTMAN_DECIMAL AND p.instrument_id IS NULL "
+            "AND e.booking_date BETWEEN ? AND ?",
+            (*key, (day - timedelta(days=3)).isoformat(), (day + timedelta(days=3)).isoformat()))}
+        named = {value.related_event_id for value in item.conflicts if value.related_event_id}
+        if named:
+            targets = {event_id: booked[event_id] for event_id in named if event_id in booked}
+        elif any(value.message != IN_DOCUMENT_DUPLICATE_MESSAGE for value in item.conflicts):
+            # Hinweis ohne genanntes Ziel (z. B. führende PDF-Buchung): nur derselbe Buchungstag zählt.
+            targets = {event_id: booked_day for event_id, booked_day in booked.items() if booked_day == day}
+        else:
+            targets = {}  # nur gleiche Zeilen im Beleg, keine vorhandene Buchung
+        if not targets:
+            return False
+        documents = set((item.document_id or "").split("|"))
+        days = {day, *targets.values()}
+        rows = {value.candidate_id for value in siblings
+                if documents & set((value.document_id or "").split("|")) and value.movements
+                and value.movements[0].date in days and (other := cash_key(value)) is not None and other[:2] == key[:2]
+                and compare_decimal_text(other[2], key[2]) == 0} | {item.candidate_id}
+        return len(rows) <= len(targets)
 
     @staticmethod
     def _already_imported_action(connection, item):

@@ -83,6 +83,12 @@ class DepotLotFifo:
     def remaining(self) -> RationalAmount:
         return sum((value for value in self._remaining.values() if ZERO < value), ZERO)
 
+    def open_parts(self) -> tuple[FifoPart, ...]:
+        """Offene Kaufposten in FIFO-Reihenfolge mit anteiligem Einstand; ändert die Restmengen nicht."""
+        copy = DepotLotFifo()
+        copy._lots, copy._remaining = dict(self._lots), dict(self._remaining)
+        return copy.sell(self.remaining()).parts
+
     def sell(self, quantity: RationalAmount) -> FifoSale:
         order = sorted((lot for lot_id, lot in self._lots.items() if ZERO < self._remaining[lot_id]),
                        key=lambda lot: (lot.acquired_on is None, lot.acquired_on or date.max, lot.lot_id))

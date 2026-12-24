@@ -3,11 +3,14 @@
 Jede ISIN wird höchstens einmal je Gültigkeitszeitraum bei Elbstream abgefragt; der Browser
 lädt Logos nur vom lokalen Server. Unbekannte ISINs (404) werden ebenfalls vermerkt.
 Netzwerk- oder Serverfehler werden nicht gespeichert und beim nächsten Aufruf erneut versucht.
+
+Banklogos (V10-361) nutzen denselben Speicher; Quelle ist je Bank das Symbol ihrer eigenen Webseite (feste Adressen).
 """
 from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+import ssl
 from tempfile import NamedTemporaryFile
 from threading import Lock
 import time
@@ -18,6 +21,7 @@ LOGO_SOURCE = "https://api.elbstream.com/logos/isin/"
 LOGO_TTL_SECONDS = 30 * 24 * 3600
 MISSING_TTL_SECONDS = 7 * 24 * 3600
 MAX_LOGO_BYTES = 512 * 1024
+BANK_RETRY_SECONDS = 300
 FETCH_TIMEOUT_SECONDS = 5
 # Endung je erlaubtem Bildtyp; andere Antworttypen werden verworfen.
 IMAGE_TYPES = {"image/svg+xml": ".svg", "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
@@ -58,7 +62,66 @@ def fetch_remote(isin: str) -> FetchResult:
         return FetchResult(0)
 
 
+# Offizielle Symbole von den Webseiten der Banken; Schlüssel = Dateiname im Profil. Die Bilder selbst (Marken der Banken)
+# liegen nur im Profil, nie im Repository.
+BANK_ICONS = {
+    "baader": "https://www.baaderbank.de/apple-icon.png",
+    "bankofscotland": "https://www.bankofscotland.de/.resources/bos-light-module/webresources/apple-touch-icon.png",
+    "chase": "https://www.chase.de/apple-icon.png",
+    "comdirect": "https://www.comdirect.de/apple-touch-icon.png",
+    "deka": "https://www.deka.de/apple-touch-icon.png",
+    "fnz": "https://fnz.de/fileadmin/templates/fnz/images/favicon/apple-touch-icon.png",
+    "ing": LOGO_SOURCE + "NL0011821202",  # ing.de beantwortet automatische Abrufe nicht zuverlässig
+    "milesandmore": "https://www.miles-and-more-kreditkarte.com/etc/designs/db-eccs-mm/assets/favicon-32x32.svg",
+    "pbb": "https://www.pbbdirekt.com/apple-touch-icon.png",
+    "renault": "https://www.renault-bank-direkt.de/images/favicon.svg",
+    "sparkasse": "https://www.sparkasse.de/apple-touch-icon.png",
+}
+_BANK_WORDS = {"baader": "baader", "comdirect": "comdirect", "chase": "chase", "deka": "deka", "dekabank": "deka", "fnz": "fnz",
+               "ing": "ing", "pbb": "pbb", "renault": "renault", "sparkasse": "sparkasse", "stadtsparkasse": "sparkasse",
+               "kreissparkasse": "sparkasse"}
+
+
+def bank_logo_key(institution: str | None) -> str | None:
+    """Schlüssel in BANK_ICONS zum Banknamen der Kontenpflege; nur ganze Wörter („ING“ passt nicht auf „Holding“)."""
+    words = re.findall(r"[a-zäöüß0-9]+", (institution or "").casefold())
+    if "bank of scotland" in " ".join(words):
+        return "bankofscotland"
+    if "miles" in words and "more" in words:
+        return "milesandmore"
+    return next((_BANK_WORDS[word] for word in words if word in _BANK_WORDS), None)
+
+
+def _known_bank_key(value: str | None) -> str | None:
+    return value if value in BANK_ICONS else None
+
+
+def _bank_ssl_context() -> ssl.SSLContext | None:
+    """Zertifikatsliste von certifi (kommt mit requests): Der Windows-Speicher kann abgelaufene Zwischenketten enthalten."""
+    try:
+        import certifi
+    except ImportError:
+        return None
+    return ssl.create_default_context(cafile=certifi.where())
+
+
+def fetch_bank_icon(key: str) -> FetchResult:
+    request = Request(BANK_ICONS[key], headers={"User-Agent": "portman-v10-web", "Accept": ", ".join(IMAGE_TYPES)})
+    try:
+        with urlopen(request, timeout=FETCH_TIMEOUT_SECONDS, context=_bank_ssl_context()) as response:  # noqa: S310 - feste https-Quellen
+            content_type, body = response.headers.get_content_type(), response.read(MAX_LOGO_BYTES + 1)
+    except HTTPError as error:
+        return FetchResult(error.code)
+    except (URLError, OSError, TimeoutError):
+        return FetchResult(0)
+    if body.startswith(b"\x89PNG\r\n\x1a\n"):
+        content_type = "image/png"  # comdirect liefert das Bild als text/plain
+    return FetchResult(response.status, content_type, body)
+
+
 class LogoCache:
+    _normalize = staticmethod(normalize_isin)
+
     def __init__(self, root: Path, fetcher=None, clock=time.time, enabled: bool = True):
         self.root = Path(root)
         self.enabled = enabled
@@ -87,7 +150,7 @@ class LogoCache:
 
     def get(self, isin: str) -> tuple[Path, str] | None:
         """Pfad und Bildtyp des Logos; None, wenn unbekannt oder gerade nicht abrufbar."""
-        isin = normalize_isin(isin)
+        isin = self._normalize(isin)
         if isin is None or not self.enabled:
             return None  # abgeschaltet: kein Abruf, Seiten zeigen nur Initialen
         missing = self.root / f"{isin}.missing"
@@ -111,3 +174,26 @@ class LogoCache:
                 return None
             # Vorübergehender Fehler: abgelaufenes Logo weiter zeigen, nichts vermerken.
             return self._cached(isin, float("inf"))
+
+
+class BankLogoCache(LogoCache):
+    """Banklogos unter logos/banken; Schlüssel aus BANK_ICONS statt ISIN."""
+
+    _normalize = staticmethod(_known_bank_key)
+
+    def __init__(self, root: Path, fetcher=None, clock=time.time, enabled: bool = True):
+        super().__init__(root, fetcher or fetch_bank_icon, clock, enabled)
+        self._failed: dict[str, float] = {}
+
+    def get(self, key: str) -> tuple[Path, str] | None:
+        """Vorhandene Logos ohne Warten auf laufende Abrufe; nach einem Fehler fünf Minuten kein neuer Versuch."""
+        key = self._normalize(key)
+        if key is None or not self.enabled:
+            return None
+        cached = self._cached(key)
+        if cached or self._clock() < self._failed.get(key, 0):
+            return cached or self._cached(key, float("inf"))
+        found = super().get(key)
+        if found is None:
+            self._failed[key] = self._clock() + BANK_RETRY_SECONDS
+        return found

@@ -376,6 +376,42 @@
     if (first) first.focus();
   });
 
+  // Vergleich im Diagramm Performance (24. Dezember 2026): Auswahl erst beim Öffnen laden, danach nur Zeilen filtern.
+  const compareAdd = $('#db-compare-add');
+  if (compareAdd) {
+    const menu = $('#db-compare-menu', compareAdd);
+    const load = async () => {
+      if (!compareAdd.open) return;
+      if (!$('.db-compare-search', menu)) {
+        try {
+          const response = await fetch(menu.dataset.load, { credentials: 'same-origin' });
+          if (!response.ok) throw new Error(String(response.status));
+          menu.innerHTML = await response.text();
+        } catch (_) { menu.textContent = 'Auswahl konnte nicht geladen werden.'; return; }
+      }
+      const search = $('.db-compare-search', menu);
+      if (search) search.focus({ preventScroll: true });
+    };
+    compareAdd.addEventListener('toggle', load);
+    load();
+    menu.addEventListener('input', (event) => {
+      if (!event.target.matches('.db-compare-search')) return;
+      const words = event.target.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      let hits = 0;
+      $$('.db-compare-group', menu).forEach((group, index) => {
+        const rows = $$('li[data-search]', group);
+        let shown = 0;
+        rows.forEach((row) => { row.hidden = !words.every((word) => row.dataset.search.includes(word)); if (!row.hidden) shown += 1; });
+        group.hidden = words.length > 0 && shown === 0;
+        group.open = words.length > 0 ? shown > 0 : index === 0;
+        hits += shown;
+      });
+      $('[data-no-hit]', menu).hidden = words.length === 0 || hits > 0;
+    });
+    document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && compareAdd.open) { compareAdd.open = false; $('summary', compareAdd).focus(); } });
+    document.addEventListener('click', (event) => { if (compareAdd.open && !compareAdd.contains(event.target)) compareAdd.open = false; });
+  }
+
   enhanceLogos(document);
   enhanceTables(document);
   const initial = currentRow();

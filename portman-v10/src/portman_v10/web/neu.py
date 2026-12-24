@@ -466,6 +466,59 @@ def amount_bars(periods, *, width: int = 1000, height: int = 200) -> dict:
     return {"bars": tuple(bars), "ticks": tuple(ticks), "labels": labels, "width": width, "height": height}
 
 
+def percent_lines(points, series, *, width: int = 1000, height: int = 260) -> dict:
+    """Performance mit Vergleich (V10-356): Hauptreihe und Vergleichsreihen als Linien auf einer Prozentachse.
+    points wie ``percent_area``; series: (Platz 1–4, Name, Brüche|None je Punkt). Nur Zeichnung, Werte aus dem Kern."""
+    base = percent_area(points, width=width, height=height)
+    if not base["line"]:
+        return base
+    rows = [(0, "Portfolio", [ratio for _label, ratio in points]), *series]
+    percents = [(slot, name, [None if ratio is None else _f(ratio) * 100 for ratio in values]) for slot, name, values in rows]
+    known = [value for _slot, _name, values in percents for value in values if value is not None]
+    bottom, top, step = _nice_axis(min(0.0, min(known)), max(0.0, max(known)))
+    if bottom < 0 and min(known) > -step / 10:
+        bottom = 0.0  # kaum sichtbare Werte unter null brauchen keinen eigenen Achsenabschnitt
+    plot_top, plot_bottom = 10.0, height - 24.0
+    slot_width = width / (len(points) - 1)
+
+    def y(value):
+        return plot_top + (top - value) / ((top - bottom) or step) * (plot_bottom - plot_top)
+
+    def text(value):
+        return "–" if value is None else de_number(f"{value:.2f}", min_decimals=2, signed=True) + " %"
+
+    lines, tags = [], []
+    for slot, name, values in percents:
+        path, pen_down, last = [], False, None
+        for index, value in enumerate(values):
+            if value is None:
+                pen_down = False
+                continue
+            path.append(f"{'L' if pen_down else 'M'}{index * slot_width:.1f},{y(value):.1f}")
+            pen_down, last = True, value
+        lines.append({"slot": slot, "name": name, "path": " ".join(path)})
+        if last is not None:
+            tags.append({"slot": slot, "at": y(last), "text": text(last)})
+    # Endwerte rechts: Mindestabstand 17, damit sich die Schilder nicht überdecken.
+    tags.sort(key=lambda tag: tag["at"])
+    for previous, tag in zip(tags, tags[1:]):
+        tag["at"] = max(tag["at"], previous["at"] + 17)
+    limit = plot_bottom
+    for tag in reversed(tags):
+        tag["at"] = min(tag["at"], limit)
+        limit = tag["at"] - 17
+    ticks, tick = [], bottom
+    while tick <= top + step / 2:
+        at = y(tick)
+        ticks.append({"y": f"{at:.1f}", "text": de_number(f"{tick:g}") + " %", "zero": abs(tick) < step / 1000,
+                      "covered": any(abs(at - tag["at"]) < 14 for tag in tags)})
+        tick += step
+    hits = tuple({**hit, "text": " · ".join(f"{name} {text(values[index])}" for _slot, name, values in percents)}
+                 for index, hit in enumerate(base["hits"]))
+    return {**base, "lines": tuple(lines), "tags": tuple({**tag, "y": f"{tag['at']:.1f}"} for tag in tags),
+            "ticks": tuple(ticks), "hits": hits}
+
+
 def percent_area(points, *, width: int = 1000, height: int = 260) -> dict:
     """Dashboard Performance (9. Dezember 2026): kumulierte Rendite je Monatsende als Fläche zur Nulllinie.
     points: (Beschriftung, Bruch|None); 0,1 = 10 %. Nur Zeichnung, Werte aus dem Kern."""

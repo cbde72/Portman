@@ -4936,14 +4936,14 @@ Depotgesamtwert 20,00 EUR"""
         self.assertIn("FINANZREPORT_NO_MATCH", {value.code for value in classified.warnings})
 
     def test_finanzreport_nearby_date_keeps_source_conflict_for_settlement_with_other_reference(self):
-        # Kaufabrechnung zwei Tage vor der Reportzeile, eigene Referenz: bleibt Prüffall, keine Neuanlage.
+        # Kaufabrechnung zwei Tage vor der Reportzeile, eigene Referenz: keine Neuanlage, automatisch ignoriert (V10-355).
         self._insert_duplicate_test_booking("nearby-buy", kind="BUY", reference="ORDER-REF", reference_context=self.cash.account_id,
                                             booking_date="2026-06-29")
         candidate = self._duplicate_test_candidate("nearby-report-row", reference="REPORT-REF", reference_status="RECOGNIZED")
         classified, = self.workflow._classify_candidates((candidate,))
         self.assertEqual([value.related_event_id for value in classified.conflicts
                           if value.code == ErrorCode.SOURCE_CONFLICT], ["nearby-buy"])
-        self.assertEqual(self.store.preview_auto_action(classified), (None, None))
+        self.assertEqual(self.store.preview_auto_action(classified), ("ignore", None))
 
     def test_finanzreport_nearby_date_keeps_source_conflict_when_a_reference_is_missing(self):
         # Unbekannt ist nicht verschieden: ohne sichere Referenz auf einer Seite bleibt der Konflikt.
@@ -5027,11 +5027,36 @@ Depotgesamtwert 20,00 EUR"""
         self.assertEqual((contribution["action"], contribution["value_text"]), ("link", "REPORT-REF-1"))
 
     def test_finanzreport_row_with_own_reference_does_not_auto_link_plain_cash_booking(self):
-        """Reine Geldbuchung ohne gleiche sichere Referenz bleibt eine Pruefentscheidung."""
+        """Reine Geldbuchung ohne gleiche sichere Referenz wird nie automatisch zugeordnet, sondern ignoriert (V10-355)."""
         self._insert_duplicate_test_booking("plain-cash-no-ref")
         candidate = self._duplicate_test_candidate("report-other-ref", reference="REF-B", reference_status="RECOGNIZED")
         classified, = self.workflow._classify_candidates((candidate,))
-        self.assertEqual(self.store.preview_auto_action(classified), (None, None))
+        self.assertEqual(self.store.preview_auto_action(classified), ("ignore", None))
+
+    def test_duplicate_rows_are_only_ignored_automatically_up_to_the_number_of_bookings(self):
+        """V10-355: zwei gleiche Zeilen im selben Beleg, eine Buchung vorhanden → eine Zeile ist eine eigene Zahlung."""
+        self._insert_duplicate_test_booking("first-payment")
+        base = self._duplicate_test_candidate("row-1", reference="REF-B", reference_status="RECOGNIZED")
+        rows = (base, replace(base, candidate_id="row-2", references=tuple(
+            (key, "REF-C" if key == "bank_reference" else value) for key, value in base.references)))
+        classified = self.workflow._classify_candidates(rows)
+        self.assertTrue(all(value.conflicts for value in classified))
+        self.assertEqual([self.store.preview_auto_action(value, classified) for value in classified], [(None, None)] * 2)
+
+        self._insert_duplicate_test_booking("second-payment")
+        classified = self.workflow._classify_candidates(rows)
+        self.assertEqual([self.store.preview_auto_action(value, classified) for value in classified], [("ignore", None)] * 2)
+
+    def test_conflict_without_equal_booking_is_not_ignored_automatically(self):
+        """V10-355: abweichender Betrag oder verschwundenes Ziel ist keine vorhandene gleiche Buchung."""
+        self._insert_duplicate_test_booking("equal-booking")
+        base = self._duplicate_test_candidate("row", reference="REF-B", reference_status="RECOGNIZED")
+        classified, = self.workflow._classify_candidates((base,))
+        movement = classified.movements[0]
+        other_amount = replace(classified, movements=(replace(movement, amount=ExactValue("999.99")),))
+        self.assertEqual(self.store.preview_auto_action(other_amount), (None, None))
+        missing = replace(classified, conflicts=(replace(classified.conflicts[0], related_event_id="missing"),))
+        self.assertEqual(self.store.preview_auto_action(missing), (None, None))
 
     def test_finanzreport_same_date_and_amount_but_different_purpose_is_not_duplicate(self):
         self._insert_duplicate_test_booking("old-purpose", purpose="Versicherung")
@@ -5367,14 +5392,9 @@ Depotgesamtwert 20,00 EUR"""
 
         review = self.workflow.get_import_review_state(report_job.import_id)
         state, = review.items
-        self.assertIsNone(state.automatic_action)
+        self.assertEqual(state.automatic_action, "ignore", "V10-355: vorhandene Buchung, nie automatisch zuordnen")
         self.assertNotIn("link", state.allowed_actions)
-        self.assertFalse(review.commit_ready)
-        self.assertEqual(state.blocker_code, item.conflicts[0].code.value)
-
-        with self.assertRaises(ApplicationError) as unresolved:
-            self.workflow.commit_import(CommitImport(report_job.import_id, report_preview.revision, "reject-auto-near-link"))
-        self.assertEqual(unresolved.exception.code, ErrorCode.VALIDATION_ERROR)
+        self.assertTrue(review.commit_ready)
 
         self.workflow.resolve_import_item(report_job.import_id,
             ConflictDecision(item.candidate_id, "link", target_id=target_id, candidate_revision=item.revision), report_preview.revision)
@@ -7709,17 +7729,24 @@ in
         targets = {conflict.related_event_id for conflict in report_item.conflicts if conflict.related_event_id}
         self.assertEqual(targets, {first.created_event_ids[0], second.created_event_ids[0]})
         self.assertEqual(report_item.disposition, "conflict")
-        self.assertEqual(self.store.preview_auto_action(report_item), (None, None))
+        self.assertEqual(self.store.preview_auto_action(report_item, preview.items), ("ignore", None))
         review = self.workflow.get_import_review_state(job.import_id)
         report_state = next(value for value in review.items if value.candidate_id == report_item.candidate_id)
-        self.assertFalse(review.commit_ready)
-        self.assertIsNone(report_state.automatic_action)
-        self.assertEqual(report_state.blocker_code, ErrorCode.POSSIBLE_DUPLICATE.value)
-        connection = self.store.connect()
-        try:
-            self.assertEqual(connection.execute("SELECT count(*) FROM events WHERE kind='BUY'").fetchone()[0], 2)
-        finally:
-            connection.close()
+        self.assertTrue(review.commit_ready)
+        self.assertEqual(report_state.automatic_action, "ignore")
+        def counts():
+            connection = self.store.connect()
+            try:
+                return dict(connection.execute("SELECT kind,count(*) FROM events GROUP BY kind").fetchall())
+            finally:
+                connection.close()
+        before = counts()
+        self.assertEqual(before["BUY"], 2)
+        report = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "identical-buys-report"))
+        self.assertEqual((report.created_event_ids, report.linked_event_ids), ((), ()))
+        recorded = {value.candidate_id: value.decision.decision for value in self.workflow.get_import_preview(job.import_id).decisions}
+        self.assertEqual(recorded[report_item.candidate_id], "ignore", "bleibt im Import als ignoriert sichtbar")
+        self.assertEqual(counts(), {**before, "opening_balance": 1}, "nur der Anfangsbestand aus „Alter Saldo“, keine Buchung")
 
     def test_executable_comdirect_handler_registry_is_fully_listed(self):
         from portman_parsers.registry import default_registry

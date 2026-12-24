@@ -133,6 +133,28 @@ class WebFinanzreportTests(unittest.TestCase):
         self.assertEqual(committed.status_code, 303, committed.get_data(as_text=True))
         self.assertEqual(self._events(), 1, "Reportzeile ergänzt den Kauf, keine zweite Buchung")
 
+    def test_ambiguous_existing_booking_is_ignored_automatically_and_stays_visible(self):
+        """V10-355: gleiche oder mehrdeutige vorhandene Buchung → automatisch ignoriert, ohne Rückfrage."""
+        self._book_purchase()
+        job_url, import_id = self._upload(PURCHASE_REPORT, "finanzreport-mehrdeutig.pdf")
+        preview = self.workflow.get_import_preview(import_id)
+        item, = preview.items
+        ambiguous = replace(item, disposition="conflict", conflicts=(replace(
+            item.conflicts[0], code=ErrorCode.SOURCE_CONFLICT, message="Möglicher Treffer; bitte fachlich prüfen."),))
+        self.store.replace_import_preview_items(import_id, preview.revision, encode_preview(replace(preview, items=(ambiguous,))))
+        html = self._page(job_url)
+        self.assertIn('data-auto-action="ignore"', html)
+        self.assertIn("Eine gleiche oder mehrdeutige Buchung ist bereits vorhanden", html)
+        self.assertIn("Hinweis: Möglicher Treffer; bitte fachlich prüfen.", html)
+        self.assertNotIn("Entscheidung fehlt", html)
+        self.assertNotIn(UNMATCHED_BUTTON, html)
+        self.assertIn('<button type="submit" >Übernehmen</button>', html)
+
+        committed = self._commit(import_id, "web-auto-ignore")
+        self.assertEqual(committed.status_code, 303, committed.get_data(as_text=True))
+        self.assertEqual(self._events(), 1)
+        self.assertIn("Ignoriert – nicht gebucht.", self._page(job_url))
+
     def test_baader_settlement_can_only_be_linked_as_second_document(self):
         """V10-31: Baader-Abrechnung (erwartetes Settlement) nur als Zweitbeleg; Vorschau wie vom Kern geliefert nachgestellt."""
         self._book_purchase()

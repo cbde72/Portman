@@ -1,0 +1,13 @@
+{# Auswahlliste des Vergleichs; wird erst beim Öffnen von „+“ geladen. #}
+<input type="search" class="db-compare-search" placeholder="Name, ISIN, …" aria-label="Vergleich suchen" autocomplete="off">
+{% for title, entries, empty in options.groups %}
+<details class="db-compare-group"{% if loop.first %} open{% endif %}>
+  <summary>{{ title }} <small>{{ entries|length }}</small></summary>
+  <ul>
+    {% for entry in entries %}<li data-search="{{ (entry.name ~ ' ' ~ entry.detail)|lower }}"><a href="{{ entry.url }}"><strong>{{ entry.name }}</strong><small>{{ entry.detail }}</small></a></li>
+    {% else %}<li class="db-hint">{{ empty }}</li>{% endfor %}
+  </ul>
+</details>
+{% endfor %}
+<p class="db-hint" data-no-hit hidden>Kein Treffer</p>
+{% if options.short_indices %}<p class="db-hint">{{ options.short_indices }} weitere Indizes haben auf dem Datenserver noch keine nutzbare Historie.</p>{% endif %}

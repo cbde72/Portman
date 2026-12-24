@@ -5,7 +5,7 @@
   {# Filterleiste: Depotauswahl und Stichtag (GET, ohne JavaScript nutzbar). #}
   <form method="get" action="{{ url_for('neu_dashboard_page') }}" class="filterbar" id="db-filter">
     <input type="hidden" name="performance" value="{{ performance_mode }}">
-    <input type="hidden" name="value_view" value="{{ value_view }}">
+    <input type="hidden" name="value_view" value="{{ value_view }}">{% for value in compare_args %}<input type="hidden" name="vergleich" value="{{ value }}">{% endfor %}
     <input type="hidden" name="include_income" value="{{ 1 if include_income else 0 }}">
     <input type="hidden" name="period" value="{{ period }}">
     {% if period == "custom" %}<input type="hidden" name="range_from" value="{{ period_start.isoformat() }}">{% endif %}
@@ -59,12 +59,12 @@
       <summary class="db-performance-trigger" title="Zeitraum auswählen">{{ dict(periods)[period] }} <span aria-hidden="true">⌄</span></summary>
       <div class="db-period-menu">
         {% for key, label in periods if key != "custom" %}
-        <a{% if key == period %} class="is-selected" aria-current="true"{% endif %} href="{{ url_for('neu_dashboard_page', date=as_of.isoformat(), step=step, depot=selected_depot or none, performance=performance_mode, include_income=1 if include_income else 0, period=key, value_view=value_view) }}">{{ label }}</a>
+        <a{% if key == period %} class="is-selected" aria-current="true"{% endif %} href="{{ url_for('neu_dashboard_page', date=as_of.isoformat(), step=step, depot=selected_depot or none, performance=performance_mode, include_income=1 if include_income else 0, period=key, value_view=value_view, vergleich=compare_args) }}">{{ label }}</a>
         {% endfor %}
         <details class="db-period-custom"{% if period == "custom" %} open{% endif %}>
           <summary>Benutzerdefiniert</summary>
           <form method="get" action="{{ url_for('neu_dashboard_page') }}">
-            <input type="hidden" name="value_view" value="{{ value_view }}"><input type="hidden" name="period" value="custom"><input type="hidden" name="step" value="{{ step }}"><input type="hidden" name="depot" value="{{ selected_depot }}"><input type="hidden" name="performance" value="{{ performance_mode }}"><input type="hidden" name="include_income" value="{{ 1 if include_income else 0 }}">
+            <input type="hidden" name="value_view" value="{{ value_view }}">{% for value in compare_args %}<input type="hidden" name="vergleich" value="{{ value }}">{% endfor %}<input type="hidden" name="period" value="custom"><input type="hidden" name="step" value="{{ step }}"><input type="hidden" name="depot" value="{{ selected_depot }}"><input type="hidden" name="performance" value="{{ performance_mode }}"><input type="hidden" name="include_income" value="{{ 1 if include_income else 0 }}">
             <label for="db-range-from">Von</label><input required id="db-range-from" type="date" name="range_from" value="{{ period_start.isoformat() if period_start else as_of.replace(day=1).isoformat() }}">
             <label for="db-range-to">Bis</label><input required id="db-range-to" type="date" name="date" value="{{ as_of.isoformat() }}">
             <button type="submit" class="btn btn-primary">Anzeigen</button>
@@ -87,7 +87,7 @@
     <div class="db-summary">
       <div class="db-summary-head">
         <div>
-          <h1 class="db-title">{{ head.title }}</h1>
+          {% set bank_logo = bank_logo_url(head.institution) if selected_depot else none %}<h1 class="db-title">{% if bank_logo %}<img class="logo bank-logo-title" src="{{ bank_logo }}" alt="" width="28" height="28"> {% endif %}{{ head.title }}</h1>
           <p class="db-meta">{{ head.institution }} · {{ head.classes }} Anlageklassen · {{ head.holdings }} Positionen · {{ head.currency }} · Stand {{ as_of_text }}</p>
         </div>
     {% if profile_totals is not none %}
@@ -140,7 +140,8 @@
         </div><a class="db-more" href="{{ analysis_url }}">Kapital ›</a>
       </header>
       {% set chart = dash.chart if value_view == "portfolio" else dash.profile_chart %}
-      {% if value_view != "portfolio" and dash.profile_pending %}
+      {% if value_view == "drawdown" %}{% include "neu/_drawdown.html" %}
+      {% elif value_view != "portfolio" and dash.profile_pending %}
         <p class="empty-title" role="status">Verlauf wird berechnet …{% if dash.profile_total %} {{ dash.profile_count }} von {{ dash.profile_total }} Stichtagen{% endif %}</p>
         <script nonce="{{ csp_nonce() }}">setTimeout(function () { location.reload(); }, 2500);</script>
       {% elif value_view != "portfolio" and dash.profile_error %}<p class="alert">{{ dash.profile_error }}</p>
@@ -158,14 +159,14 @@
       </figure>
       {% else %}<p class="empty-title">Kein Verlauf</p>{% endif %}
     </section>
-    <section class="card db-card" aria-labelledby="db-perf-title">
+    <section class="card db-card" aria-labelledby="db-perf-title" id="db-perf-card">
       <header class="db-card-head db-perf-head"><h2 id="db-perf-title" class="db-card-tab is-active">Performance</h2>
         <div class="db-perf-actions">
           <details class="db-performance-options" id="db-performance-options">
             <summary class="db-performance-trigger" title="Performanceberechnung auswählen">{{ "TTWROR" if performance_mode == "ttwror" else "Rendite" }} · {{ "inkl." if include_income else "ohne" }} Dividenden <span aria-hidden="true">⌄</span></summary>
             <form method="get" action="{{ url_for('neu_dashboard_page') }}" class="db-performance-menu">
               <input type="hidden" name="date" value="{{ as_of_input }}"><input type="hidden" name="step" value="{{ step }}"><input type="hidden" name="depot" value="{{ selected_depot }}">
-              <input type="hidden" name="value_view" value="{{ value_view }}"><input type="hidden" name="period" value="{{ period }}">
+              <input type="hidden" name="value_view" value="{{ value_view }}">{% for value in compare_args %}<input type="hidden" name="vergleich" value="{{ value }}">{% endfor %}<input type="hidden" name="period" value="{{ period }}">
               {% if period == "custom" %}<input type="hidden" name="range_from" value="{{ period_start.isoformat() }}">{% endif %}
               <fieldset><legend>Performance</legend>
                 <label><input type="radio" name="performance" value="rendite"{% if performance_mode == "rendite" %} checked{% endif %}> Rendite</label>
@@ -185,6 +186,18 @@
         </div>
       </header>
       {% if dash.perf and dash.perf.line %}
+      {% if dash.perf.lines %}
+      <figure class="return-chart db-compare-chart" id="db-perf-chart">
+        <svg viewBox="-4 0 {{ dash.perf.width + 72 }} {{ dash.perf.height }}" role="img" aria-label="Kumulierte Rendite seit {{ dash.perf_since }} im Vergleich">
+          {% for tick in dash.perf.ticks %}<line x1="0" x2="{{ dash.perf.width }}" y1="{{ tick.y }}" y2="{{ tick.y }}" class="grid{% if tick.zero %} zero{% endif %}"/>{% if not tick.covered %}<text x="{{ dash.perf.width + 8 }}" y="{{ tick.y|float + 4 }}" class="tick">{{ tick.text }}</text>{% endif %}{% endfor %}
+          {% for line in dash.perf.lines|reverse %}<path d="{{ line.path }}" class="db-cmp-line db-cmp-{{ line.slot }}"/>{% endfor %}
+          {% for tag in dash.perf.tags %}<g class="db-cmp-tag db-cmp-{{ tag.slot }}"><rect x="{{ dash.perf.width + 3 }}" y="{{ tag.y|float - 8 }}" width="62" height="16" rx="3"/><text x="{{ dash.perf.width + 34 }}" y="{{ tag.y|float + 4 }}">{{ tag.text }}</text></g>{% endfor %}
+          {% for label in dash.perf.labels %}<text x="{{ label.x }}" y="{{ dash.perf.height - 6 }}" class="axis-label">{{ label.text }}</text>{% endfor %}
+          {% for hit in dash.perf.hits %}<rect x="{{ hit.x }}" y="0" width="{{ hit.w }}" height="{{ dash.perf.height - 24 }}" class="cap-hit"><title>{{ hit.label }}: {{ hit.text }}</title></rect>{% endfor %}
+        </svg>
+        <figcaption class="cap-legend">Index und Wertpapier: reine Kursentwicklung ohne Ausschüttungen, Kosten und Steuern; Indizes in Punkten ohne Währungsumrechnung, Wertpapiere in EUR.</figcaption>
+      </figure>
+      {% else %}
       <figure class="return-chart db-perf{% if dash.perf.negative %} is-negative{% endif %}" id="db-perf-chart">
         <svg viewBox="-4 0 {{ dash.perf.width + 60 }} {{ dash.perf.height }}" role="img" aria-label="Kumulierte Rendite seit {{ dash.perf_since }}">
           {% for tick in dash.perf.ticks %}<line x1="0" x2="{{ dash.perf.width }}" y1="{{ tick.y }}" y2="{{ tick.y }}" class="grid{% if tick.zero %} zero{% endif %}"/><text x="{{ dash.perf.width + 6 }}" y="{{ tick.y|float + 4 }}" class="tick">{{ tick.text }}</text>{% endfor %}
@@ -195,6 +208,9 @@
         </svg>
         <figcaption class="cap-legend">Kumulierte Rendite seit {{ dash.perf_since }}, {{ ("zeitgewichtet, verkettete Tagesrenditen (Modified Dietz)" if range_daily else "zeitgewichtet, verkettete Monatsrenditen (Modified Dietz)") if performance_mode == "ttwror" else "Erfolg ÷ (Anfangswert + Netto-Kapitalzuflüsse)" }}. {{ "Mit Dividenden und realisierten Kurserfolgen" if include_income else "Ohne Dividenden und realisierte Kurserfolge" }}, nach Gebühren und Steuern{% if dash.perf_partial %}; {{ dash.perf_partial }} {{ "Intervalle" if period_start else "Monate" }} nur über die bewerteten Wertpapiere{% if performance_mode == "rendite" %} (bekannte Kapitalbasis des Depots){% endif %}{% endif %}.</figcaption>
       </figure>
+      {% endif %}
+      {% if compare.pending %}<script nonce="{{ csp_nonce() }}">setTimeout(function () { location.reload(); }, 2500);</script>{% endif %}
+      {% include "neu/_performance_compare.html" %}
       {% else %}<p class="empty-title">Keine lückenlose Rendite bis zum Stichtag</p>{% endif %}
     </section>
     {% endif %}
@@ -215,6 +231,8 @@
           <tr class="db-returns-gap"><th scope="row">{{ tip("IZF", "Interner Zinsfuß: geldgewichtete Rendite pro Jahr. Berücksichtigt, wann wie viel Geld investiert war – Ein- und Auszahlungen zu guten oder schlechten Zeitpunkten verändern das Ergebnis. Kapitalflüsse werden zur Monatsmitte angesetzt.") }}</th><td></td><td class="pill-cell" id="db-irr">{{ pill(m.irr, m.irr_note) }}</td></tr>
           <tr><th scope="row">{{ tip("TTWROR", "True Time-Weighted Rate of Return: zeitgewichtete Rendite über den ganzen Zeitraum. Die Monatsrenditen werden verkettet, sodass Zeitpunkt und Höhe der Ein- und Auszahlungen keine Rolle spielen – sie misst die Wertentwicklung der Anlagen selbst.") }}</th><td></td><td class="pill-cell" id="db-ttwr">{{ pill(m.ttwr) }}</td></tr>
           <tr><th scope="row">{{ tip("TTWROR p. a.", "TTWROR auf ein Jahr umgerechnet: (1 + TTWROR) hoch (365 ÷ Tage im Zeitraum) − 1. Vergleichbar mit dem IZF.") }}</th><td></td><td class="pill-cell" id="db-ttwr-annual">{{ pill(m.ttwr_annual) }}</td></tr>
+          {% if dash.sharpe %}<tr><th scope="row">{{ tip("Volatilität p. a.", "Schwankung der Monatsrenditen (Standardabweichung), auf ein Jahr hochgerechnet. Je höher, desto stärker schwankt das Depot.") }}</th><td></td><td class="pill-cell" id="db-volatility"><span class="db-pill">{% if dash.sharpe.volatility %}{{ dash.sharpe.volatility }}&nbsp;%{% else %}–{% endif %}</span></td></tr>
+          <tr><th scope="row">{{ tip("Sharpe Ratio", "Mehrrendite gegenüber einer sicheren Anlage je Einheit Schwankung: (mittlere Monatsrendite − risikofreier Zins) ÷ Schwankung, auf ein Jahr hochgerechnet. Über 1 gilt als gut, unter 0 war die sichere Anlage besser.") }}</th><td></td><td class="pill-cell" id="db-sharpe"><span class="db-pill">{{ dash.sharpe.ratio or "–" }}</span></td></tr>{% endif %}
         </tbody>
       </table>
       {% if m.years %}
@@ -226,9 +244,14 @@
       </table>
       {% endif %}
       <p class="db-hint">IZF und TTWROR über denselben Zeitraum bis {{ m.until }}{% if m.irr_note %}; IZF: {{ m.irr_note }}{% endif %}. {{ "Jahreswerte innerhalb des gewählten Zeitraums;" if period_start else "Jahre: laufendes Jahr bis zum Stichtag;" }} „–“ nicht bestimmbar (nie 0).</p>
+      {% if dash.sharpe %}{% set zins_problems = get_flashed_messages(category_filter=["zins"]) %}<details class="db-sharpe-settings" id="db-sharpe-settings"{% if zins_problems %} open{% endif %}><summary>Sharpe Ratio: {% if dash.sharpe.ratio %}{{ dash.sharpe.months }} volle Monate vom {{ dash.sharpe.since }} bis {{ dash.sharpe.until }}{% else %}erst ab 12 vollen Monaten, vorhanden {{ dash.sharpe.months }}{% endif %} · risikofreier Zins {{ dash.sharpe.risk_free }}&nbsp;% p. a. <span class="db-more">ändern</span></summary>
+        {% for text in zins_problems %}<p class="note" role="alert">{{ text }}</p>{% endfor %}
+        <form method="post" action="{{ url_for('neu_analysis_settings_save') }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="section" value="zins"><input type="hidden" name="query" value="{{ query_text }}">
+          <label>Risikofreier Zins in % p. a. <input class="drift-input" type="text" inputmode="decimal" name="risk_free" value="{{ dash.sharpe.risk_free }}" autocomplete="off"></label><button type="submit" class="btn">Speichern</button></form></details>{% endif %}
       {% else %}<p class="empty-title">Keine Rendite bis zum Stichtag</p>{% endif %}
     </section>
     {% include "neu/_dashboard_overview.html" %}
+    {% include "neu/_dashboard_cash.html" %}
     </div>
   </div>
   <p class="note" id="db-note">{{ "Kapitalbasis = Anfangswert + Käufe − Verkäufe (Erlös) + Ein- − Auslieferungen; Kursgewinn, Dividenden und Realisiert im ausgewählten Zeitraum." if period_start else "Investiert = Käufe − Verkäufe (Erlös) + Ein- − Auslieferungen. Kursgewinn, Dividenden und Realisiert aus der Berechnungsbrücke seit dem ersten Bestand." }} „–“: nicht belegt (nie 0); *: unvollständig.</p>

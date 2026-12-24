@@ -218,6 +218,7 @@ def account_rows(accounts: tuple[Account, ...]):
             "reference": names.get(account.reference_account_id, "Konto nicht verfügbar") if account.reference_account_id else "–",
             "active": account.active,
             "include_in_total": account.include_in_total,
+            "is_cash": account.kind == "cash",
             "revision": account.revision,
             "editable": form_type_of(account) is not None,
         })

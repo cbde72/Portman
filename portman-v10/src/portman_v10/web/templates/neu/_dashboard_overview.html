@@ -16,7 +16,7 @@
     <div class="db-switch-first" id="db-allocation-depots-pane">
       <table class="db-overview-table">
         <thead><tr><th>Depot</th><th>Wert</th><th title="Wertentwicklung der offenen Positionen (Gewinn/Verlust geteilt durch Kaufwert)">Performance</th><th>Anteil</th></tr></thead>
-        <tbody>{% for row in overview.allocation.depot %}<tr><th><a href="{{ row.url }}" title="{{ row.name }}">{{ row.name }}</a></th><td>{{ value(row.amount) }}</td><td>{{ performance(row.performance) }}</td><td>{{ row.ratio.text.lstrip('+') }}&nbsp;%</td></tr>{% else %}<tr><td colspan="4" class="db-hint">Keine bewerteten Depots</td></tr>{% endfor %}</tbody>
+        <tbody>{% for row in overview.allocation.depot %}<tr><th>{% set bank_logo = bank_logo_url(row.institution) %}<a href="{{ row.url }}" title="{{ row.name }}"{% if bank_logo %} class="db-bank-link"{% endif %}>{% if bank_logo %}<img class="logo bank-logo-small" src="{{ bank_logo }}" alt="" width="20" height="20" loading="lazy">{% endif %}{{ row.name }}</a></th><td>{{ value(row.amount) }}</td><td>{{ performance(row.performance) }}</td><td>{{ row.ratio.text.lstrip('+') }}&nbsp;%</td></tr>{% else %}<tr><td colspan="4" class="db-hint">Keine bewerteten Depots</td></tr>{% endfor %}</tbody>
       </table>
       <p class="db-hint">Performance der offenen Positionen seit Kauf.</p>
     </div>

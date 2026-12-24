@@ -494,6 +494,8 @@ class OnlineServiceMixin:
                     # Eine bereits identifizierte Buchung soll übersprungen werden.
                     confirmed_decisions.append(ConflictDecision(item.candidate_id, "ignore", candidate_revision=item.revision))
                     selected.add(item.candidate_id)
+                elif state.automatic_action == "ignore":
+                    selected.add(item.candidate_id)  # V10-355: der Kern ignoriert die vorhandene Buchung beim Übernehmen
                 elif state.automatic_action in {"accept", "create"} and not item.conflicts:
                     selected.add(item.candidate_id)
                 elif (item.kind == "CASH_BOOKING" and "accept" in state.allowed_actions

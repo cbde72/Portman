@@ -8,6 +8,7 @@ from datetime import timedelta
 
 from portman_v10.application.capital_overview import capital_overview
 from portman_v10.application.contracts import (ApplicationError, CumulativeReturn, DashboardReturns, DepotHolding, DepotHoldings,
+                                               Drawdown,
                                                PerformanceMap, PerformanceMapGroup, PerformanceMapTile,
                                                PortfolioReturns, PortfolioWeighting, WeightDimension, WeightGroup)
 from portman_v10.application.portfolio_weights import portfolio_weights
@@ -149,6 +150,30 @@ def simple_cumulative_return(returns: PortfolioReturns, *, include_income: bool 
     if not points or len(points) < 2:
         return None
     return CumulativeReturn(since, tuple(points), points[-1][1], partial)
+
+
+def drawdown(cumulative: CumulativeReturn | None) -> Drawdown | None:
+    """Rückgang vom bisherigen Höchststand je Punkt: (1 + r) ÷ (1 + r am Höchststand) − 1. Schwankungen zwischen den
+    Punkten (Monats- bzw. Tageswerte) sind nicht enthalten. None, wenn eine Rendite fehlt oder unter −100 % liegt."""
+    if cumulative is None or len(cumulative.points) < 2:
+        return None
+    one = RationalAmount(1)
+    wealth = [(day, one + ratio) for day, ratio in cumulative.points]
+    if not ZERO < wealth[0][1] or any(value < ZERO for _day, value in wealth):
+        return None
+    peak_day, peak = wealth[0]
+    points, deepest, top, trough, recovered = [], ZERO, peak_day, peak_day, peak_day
+    trough_peak = peak
+    for day, value in wealth:
+        if not value < peak:
+            peak_day, peak = day, value
+        fall = value / peak - one
+        points.append((day, fall))
+        if fall < deepest:
+            deepest, top, trough, trough_peak, recovered = fall, peak_day, day, peak, None
+        elif recovered is None and not value < trough_peak:
+            recovered = day
+    return Drawdown(tuple(points), deepest, points[-1][1], top, trough, recovered)
 
 
 def dashboard_returns(returns: PortfolioReturns, holdings_total: RationalAmount | None, bridge_for) -> DashboardReturns:

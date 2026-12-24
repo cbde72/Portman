@@ -82,7 +82,8 @@ def _index_quantity(connection, account_id: str, instrument_id: str, day: date):
     return _amount(row["value_decimal"]) if row["completeness"] != "unknown" else None
 
 
-def _pair_gains(connection, account_id: str, instrument_id: str, sales) -> list[RealizedGain]:
+def _pair_operations(connection, account_id: str, instrument_id: str, sales):
+    """Kaufposten und chronologische Zu- und Abgänge eines Wertpapiers in einem Depot."""
     lots = {row["lot_id"]: row for row in connection.execute(
         "SELECT l.*,COALESCE(p.effective_date,o.effective_date,l.acquired_on,e.booking_date) AS available_on "
         "FROM acquisition_lots l LEFT JOIN positions p ON p.position_id=l.origin_position_id "
@@ -119,7 +120,36 @@ def _pair_gains(connection, account_id: str, instrument_id: str, sales) -> list[
     for sale in sales:
         operations.append((sale["day"], 2, "sell", sale))
     operations.sort(key=lambda item: (item[0], item[1], item[3]["position_id"] if item[2] == "sell" else item[3][0]))
+    return lots, operations
 
+
+def open_lots(connection, account_id: str, instrument_id: str, as_of: date):
+    """Offene Kaufposten zum Stichtag (FIFO) und ob ein gezielter Abgang mehr verbrauchte, als vorhanden war."""
+    marks = ",".join("?" for _ in SALE_KINDS)
+    sales = []
+    for row in connection.execute(
+            "SELECT p.event_id,p.position_id,p.quantity_decimal,p.effective_date FROM positions p JOIN events e ON e.event_id=p.event_id "
+            f"WHERE e.kind IN ({marks}) AND p.account_id=? AND p.instrument_id=?", (*SALE_KINDS, account_id, instrument_id)):
+        quantity = _amount(row["quantity_decimal"])
+        if quantity is not None and quantity < ZERO:
+            sales.append({"event_id": row["event_id"], "position_id": row["position_id"], "day": _day(row["effective_date"]),
+                          "quantity": ZERO - quantity})
+    lots, operations = _pair_operations(connection, account_id, instrument_id, sales)
+    fifo, broken = DepotLotFifo(), False
+    for day, _rank, kind, data in operations:
+        if day > as_of:
+            break
+        if kind == "add":
+            fifo.add(_lot(lots[data[0]]), RationalAmount.from_decimal(data[1]))
+        elif kind == "sell":
+            broken = fifo.sell(data["quantity"]).uncovered != ZERO or broken
+        elif data[0] in lots:
+            broken = not fifo.remove(data[0], RationalAmount.from_decimal(data[1])) or broken
+    return fifo.open_parts(), broken
+
+
+def _pair_gains(connection, account_id: str, instrument_id: str, sales) -> list[RealizedGain]:
+    lots, operations = _pair_operations(connection, account_id, instrument_id, sales)
     fifo = DepotLotFifo()
     gains: list[RealizedGain] = []
     by_day: dict[date, list[int]] = defaultdict(list)

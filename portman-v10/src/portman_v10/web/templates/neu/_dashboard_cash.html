@@ -1,0 +1,17 @@
+{# Kachel „Cash“ (V10-362): Geldkonten nach Auswahl unter „Konten & Depots“; unabhängig vom Depotfilter. #}
+<section class="card db-card db-cash-card" id="db-cash" aria-labelledby="db-cash-title">
+  <header class="db-card-head"><h2 id="db-cash-title" class="db-card-tab is-active">Cash</h2><a class="db-more" href="{{ url_for('accounts_page') }}">Konten auswählen ›</a></header>
+  {% if cash.error %}<p class="alert" role="alert">{{ cash.error }}</p>
+  {% elif cash.rows %}
+  <div class="db-cash-wrap"><table class="db-cash-table">
+    <thead><tr><th scope="col">Name</th><th scope="col">Position</th><th scope="col" title="Zinsen brutto vom {{ cash.interest_from }} bis {{ as_of_text }}; darunter der Zinssatz p. a. auf den mittleren Kontostand des Zeitraums, für den sie gutgeschrieben wurden">Zinsen 12 Monate<br>in %</th><th scope="col" title="Anteil am bekannten EUR-Gesamtvermögen aller Banken">Allokation</th></tr></thead>
+    <tbody>{% for row in cash.rows %}<tr>
+      <th scope="row"><a href="{{ row.url }}">{% set bank_logo = bank_logo_url(row.institution) %}<span class="mark" aria-hidden="true"><span class="monogram">{{ initials(row.institution or row.name) }}</span>{% if bank_logo %}<img class="logo" src="{{ bank_logo }}" alt="" width="34" height="34" loading="lazy">{% endif %}</span><span class="db-cash-name"><small>{{ row.currency }}{% if row.institution %} · {{ row.institution }}{% endif %}</small><strong>{{ row.name }}</strong></span></a></th>
+      <td><strong>{{ row.balance }}</strong></td>
+      <td><strong>{{ row.interest }}</strong><span class="db-cash-rate">{{ row.rate }}</span></td>
+      <td><span class="db-cash-share"><svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><circle cx="10" cy="10" r="8" pathLength="100"/>{% if row.share_part %}<circle class="is-part" cx="10" cy="10" r="8" pathLength="100" stroke-dasharray="{{ row.share_part }} 100" transform="rotate(-90 10 10)"/>{% endif %}</svg>{{ row.share }}</span></td></tr>{% endfor %}</tbody>
+    {% if cash.rows|length > 1 %}<tfoot><tr><th scope="row">Summe{% if cash.other_currency %} (nur EUR){% endif %}</th><td><strong>{{ cash.total }}</strong></td><td><strong>{{ cash.total_interest }}</strong></td><td>{{ cash.total_share }}</td></tr></tfoot>{% endif %}
+  </table></div>
+  {% if cash.partial %}<p class="db-hint">* Zinsen unvollständig belegt.</p>{% endif %}
+  {% else %}<p class="db-hint">{% if cash.selected %}Die ausgewählten Konten sind nicht mehr aktiv.{% else %}Noch kein Konto ausgewählt.{% endif %} Hake unter „Konten &amp; Depots“ in der Spalte „Im Dashboard“ die Geldkonten an, die hier stehen sollen.</p>{% endif %}
+</section>

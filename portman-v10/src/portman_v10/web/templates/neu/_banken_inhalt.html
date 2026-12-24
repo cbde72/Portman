@@ -58,7 +58,7 @@
     <details class="bank" id="{{ bank.key }}"{% if open_bank == bank.key %} open{% endif %}>
       <summary class="bank-head">
         <span class="bank-chevron" aria-hidden="true"><svg class="i"><use href="#i-right"/></svg></span>
-        <span class="mark" aria-hidden="true"><span class="monogram">{{ initials(bank.name) }}</span></span>
+        <span class="mark" aria-hidden="true"><span class="monogram">{{ initials(bank.name) }}</span>{% set bank_logo = bank_logo_url(bank.name) %}{% if bank_logo %}<img class="logo" src="{{ bank_logo }}" alt="" width="34" height="34" loading="lazy">{% endif %}</span>
         <span class="bank-name">{{ bank.name }} <span class="chip">{{ bank.accounts|length }} {{ "Konto" if bank.accounts|length == 1 else "Konten" }}</span></span>
         <span class="bank-total">{{ totals_cell(bank.totals) }}</span>
       </summary>
