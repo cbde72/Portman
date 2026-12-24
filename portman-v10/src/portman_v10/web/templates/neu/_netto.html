@@ -23,6 +23,13 @@
 </section>
 <section class="weight-section" aria-labelledby="an-lots-title">
   <h3 id="an-lots-title">Unrealisierte Gewinne je Tranche (FIFO)</h3>
+  {% set u = n.unrealized %}<dl class="kpis card" id="an-unrealized">
+    <div class="kpi kpi-main"><dt>Unrealisierter Gewinn</dt><dd{% if u.gain %} class="tone-{{ u.gain.tone }}"{% endif %}>{{ eur(u.gain) }}</dd></div>
+    <div class="kpi"><dt>Steuer bei Verkauf heute</dt><dd>{{ eur(u.tax) }}</dd></div>
+    <div class="kpi"><dt>Gewinn nach Steuer</dt><dd>{{ eur(u.net) }}</dd></div>
+    <div class="kpi"><dt>Steuer berechnet für</dt><dd>{{ u.taxed }} von {{ u.taxed + u.open }}</dd></div>
+  </dl>
+  <p class="note">Steuer je Position einzeln, Verluste sind nicht verrechnet.{% if u.open %} „Gewinn nach Steuer“ enthält nur die {{ u.taxed }} Positionen mit berechneter Steuer.{% endif %}</p>
   <form method="get" action="{{ url_for('neu_analysis_page') }}#an-sale" class="sale-form" id="an-sale">
     <input type="hidden" name="tab" value="netto"><input type="hidden" name="date" value="{{ as_of_input }}"><input type="hidden" name="step" value="{{ step }}"><input type="hidden" name="depot" value="{{ selected_depot }}">
     <label>Verkauf simulieren <select name="verkauf" class="select">{% for row in n.positions %}<option value="{{ row.key }}"{% if row.key == n.sale_key %} selected{% endif %}>{{ row.name }} · {{ row.depot }} · {{ row.quantity }} Stück</option>{% endfor %}</select></label>
@@ -44,12 +51,12 @@
   {% if s.reason %}<p class="alert">{{ s.reason }}</p>{% endif %}
   {% endif %}
   <p class="note">Steuer: 25 % zuzüglich 5,5 % Soli auf den Gewinn nach Teilfreistellung, zum letzten Kurs. Belegte Vorabpauschalen der Haltedauer sind vorher abgezogen. Nicht berücksichtigt: Kirchensteuer, Verkaufskosten, Freistellungsauftrag und Verlusttöpfe. Die tatsächliche Steuer fällt deshalb meist niedriger aus.</p>
+  <p class="lot-sort"><label>Sortieren nach <select class="select" id="an-lot-sort"><option value="wert">Kurswert</option><option value="gewinn">Gewinn</option><option value="steuer">Steuer bei Verkauf</option></select></label></p>
   <div class="lot-list" id="an-lots">{% for row in n.positions %}
-    <details class="card lot-card"><summary><span class="lot-name"><strong>{{ row.name }}</strong><small>{{ row.depot }} · {{ row.quantity }} Stück · {{ row.lots|length }} Tranchen</small></span>
+    <details class="card lot-card" data-wert="{{ row.sort.wert }}" data-gewinn="{{ row.sort.gewinn }}" data-steuer="{{ row.sort.steuer }}"><summary><span class="lot-name"><strong>{{ row.name }}</strong><small>{{ row.depot }} · {{ row.quantity }} Stück · {{ row.lots }} {{ 'Tranche' if row.lots == 1 else 'Tranchen' }}</small></span>
       <span class="lot-value"><small>Gewinn</small><strong{% if row.gain %} class="tone-{{ row.gain.tone }}"{% endif %}>{{ eur(row.gain) }}</strong></span><span class="lot-value"><small>Steuer bei Verkauf</small><strong>{{ eur(row.tax) }}</strong></span></summary>
       {% if row.problem %}<p class="alert">{{ row.problem }}</p>{% endif %}{% if row.tax_note %}<p class="note">{{ row.tax_note }}</p>{% endif %}{% if row.advance_gaps %}<p class="note">Für {{ row.advance_gaps }} ist keine Vorabpauschale zuordenbar belegt. Falls eine angesetzt wurde, ist die Steuer niedriger.</p>{% endif %}
-      <div class="fee-table-wrap"><table class="fee-table"><thead><tr><th scope="col">Kaufdatum</th><th scope="col" class="num">Stück</th><th scope="col" class="num">Einstandskurs</th><th scope="col" class="num">Einstand</th><th scope="col" class="num">Kurswert</th><th scope="col" class="num">Gewinn</th><th scope="col" class="num" title="Belegte Vorabpauschalen der Haltedauer, vor Teilfreistellung">Vorabpauschalen</th><th scope="col" class="num">Steuerpflichtig</th></tr></thead>
-      <tbody>{% for lot in row.lots %}<tr><td>{{ lot.date or "unbekannt" }}</td><td class="num">{{ lot.quantity }}</td><td class="num">{{ eur(lot.price) }}</td><td class="num">{{ eur(lot.cost) }}</td><td class="num">{{ eur(lot.value) }}</td><td class="num{% if lot.gain %} tone-{{ lot.gain.tone }}{% endif %}">{{ eur(lot.gain) }}</td><td class="num">{{ eur(lot.advance) if lot.advance else "–" }}</td><td class="num">{{ eur(lot.taxable) }}</td></tr>{% endfor %}</tbody></table></div>
+      <div class="lot-body" hx-get="{{ url_for('neu_analysis_lots', position=row.key, date=as_of_input, depot=selected_depot or none) }}" hx-trigger="toggle from:closest details once"><a href="{{ url_for('neu_analysis_lots', position=row.key, date=as_of_input, depot=selected_depot or none) }}">Tranchen anzeigen</a></div>
     </details>{% endfor %}</div>
 </section>
 {% endif %}

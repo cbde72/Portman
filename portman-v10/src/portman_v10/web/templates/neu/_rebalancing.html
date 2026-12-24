@@ -21,7 +21,7 @@
         <th scope="row">{{ row.label }}</th>
         <td class="num">{{ row.amount.text }}&nbsp;{{ row.amount.currency }}</td>
         <td class="num">{{ row.weight }}&nbsp;%</td>
-        <td class="num"><input class="drift-input" type="text" inputmode="decimal" name="ziel_{{ row.key }}" value="{{ row.target }}" aria-label="Zielgewicht {{ row.label }} in Prozent" autocomplete="off"></td>
+        <td class="num"><input class="drift-input" type="text" inputmode="decimal" name="ziel_{{ row.key }}" value="{{ row.target }}" data-ist="{{ row.weight }}" aria-label="Zielgewicht {{ row.label }} in Prozent" autocomplete="off"></td>
         <td class="num">{% if row.drift %}<strong>{{ row.drift }}</strong>{% else %}–{% endif %}</td>
         <td>{% if row.bar %}<svg class="drift-bar" viewBox="0 0 120 14" aria-hidden="true"><rect x="{{ row.bar.band_x }}" y="1" width="{{ row.bar.band_w }}" height="12" rx="3" class="drift-band"/><line x1="60" x2="60" y1="0" y2="14" class="drift-zero"/><rect x="{{ row.bar.x }}" y="4" width="{{ row.bar.w }}" height="6" rx="2" class="{{ 'drift-out' if row.outside else 'drift-in' }}"/></svg>
           <span class="chip{% if row.outside %} chip-warn{% endif %}">{{ "Rebalancing" if row.outside else "im Band" }}</span>{% else %}–{% endif %}</td>
@@ -30,6 +30,8 @@
     </table>
   </div>
   <p class="drift-actions"><label>Band ± <input class="drift-input" type="text" inputmode="decimal" name="band" value="{{ r.band }}" autocomplete="off"> Prozentpunkte</label>
+    <output id="an-drift-sum" class="chip" aria-live="polite" hidden></output>
+    <button type="button" class="btn" id="an-drift-fill" hidden title="Trägt das heutige Gewicht als Ausgangspunkt ein; gespeichert wird erst mit „Ziele speichern“.">Ist-Gewichte eintragen</button>
     <button type="submit" class="btn btn-primary">Ziele speichern</button></p>
 </form>
 <p class="note">{% if not r.has_targets %}Noch keine Ziele gespeichert: Trage je Anlageklasse dein Zielgewicht ein, zusammen genau 100 %. {% endif %}Abweichung = Ist − Ziel. Außerhalb des Bands zeigt „Bis zum Ziel“, wie viel zu kaufen oder zu verkaufen wäre, ohne Kosten und Steuern. Die Ziele gelten für alle Depots zusammen und werden hier auf die Auswahl angewendet.{% if r.unvalued %} {{ r.unvalued }} Positionen ohne Bewertung sind nicht enthalten.{% endif %}</p>

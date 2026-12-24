@@ -42,6 +42,7 @@ class PrecomputeTests(unittest.TestCase):
         self.addCleanup(workflow.close)
         # Das Dashboard baut auf echten Renditen auf; hier zählt nur die Ablage, nicht seine Rechnung.
         workflow._dashboard_returns = lambda *args: "dashboard"
+        workflow.get_net_efficiency = lambda *args: None  # braucht echte Renditejahre
         return workflow
 
     def _change_data(self):
@@ -255,12 +256,11 @@ class PrecomputeNoticeWebTests(unittest.TestCase):
         with patch.object(self.workflow, "get_precompute_status", return_value=status):
             return self.client.get("/neu/analyse?tab=kapital", base_url="http://127.0.0.1:8765").get_data(as_text=True)
 
-    def test_notice_only_when_old_state_is_served(self):
+    def test_analysis_does_not_show_precompute_notice(self):
         stale = PrecomputeStatus(True, 4, 1, "2026-12-13T10:15:00+01:00", True, True)
         page = self._page(stale)
-        self.assertIn('id="precompute-stale"', page)
-        self.assertIn("13.12.2026, 10:15 Uhr", page)
-        self.assertIn("läuft gerade", page)
+        self.assertNotIn('id="precompute-stale"', page)
+        self.assertNotIn("Rechenwerte (Rendite, Dashboard, Gebühren, Steuern)", page)
         self.assertNotIn('id="precompute-stale"', self._page(PrecomputeStatus(True, 4, 4, "2026-12-13T10:15:00+01:00", False, True)))
         # Ohne laufenden Hintergrund wird nie ein alter Stand gezeigt, also auch kein Hinweis.
         self.assertNotIn('id="precompute-stale"', self._page(PrecomputeStatus(True, 4, 1, "2026-12-13T10:15:00+01:00", False, False)))

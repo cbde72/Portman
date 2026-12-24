@@ -116,11 +116,8 @@
     <button type="submit" class="btn btn-primary">Anzeigen</button>
   </form>
 
-  {% if precompute_notice %}<p class="warning" role="status" id="precompute-stale">{{ precompute_notice }}</p>{% endif %}
-
   <header class="analysis-head">
     <h1 class="page-title">Portfolioanalyse</h1>
-    <p class="page-sub">Gewichtung, Rendite, Kapital, Gebühren, Trades und Steuern deines Portfolios am {{ as_of_text }}.</p>
   </header>
 
   <nav class="tabs" aria-label="Analysebereiche">
@@ -136,6 +133,12 @@
       <h2 class="section-title">Gewichtungsanalyse</h2>
       {% if summary %}<p class="section-sub" id="an-summary">{{ summary.assets }} {{ "Wertpapier" if summary.assets == 1 else "Wertpapiere" }} · {{ summary.classes }} {{ "Anlageklasse" if summary.classes == 1 else "Anlageklassen" }} · {{ summary.depots }} {{ "Depot" if summary.depots == 1 else "Depots" }} · {{ summary.currencies }} {{ "Kurswährung" if summary.currencies == 1 else "Kurswährungen" }} · Anteil am Kurswert in EUR</p>{% endif %}
     </div>
+    {% if concentration %}<dl class="kpis card" id="an-concentration">
+      <div class="kpi"><dt>Größte Position</dt><dd>{{ concentration.largest }}&nbsp;%</dd></div>
+      <div class="kpi"><dt>Größte 5</dt><dd>{{ concentration.top5 }}&nbsp;%</dd></div>
+      <div class="kpi"><dt>Größte 10</dt><dd>{{ concentration.top10 }}&nbsp;%</dd></div>
+      <div class="kpi" title="1 ÷ Summe der quadrierten Anteile. Fonds und ETFs zählen als eine Position, ihre innere Streuung ist nicht enthalten."><dt>Streut wie gleich große Positionen</dt><dd>{{ concentration.effective }}</dd></div>
+    </dl>{% endif %}
     {% if unvalued %}<p class="chip chip-warn" id="an-unvalued" title="{{ unvalued|join(', ') }}">ohne Kurswert in EUR, nicht gewichtet: {{ unvalued|length }}</p>{% endif %}
     {% if asset_section %}
     <section class="weight-section" aria-labelledby="an-sec-asset">

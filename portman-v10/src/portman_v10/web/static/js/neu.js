@@ -417,6 +417,46 @@
   const initial = currentRow();
   if (initial) initial.scrollIntoView({ block: 'nearest' });
 
+  // Rebalancing (V10-387): Summe der Ziele beim Eingeben; Ist-Gewichte als Ausgangspunkt. Gerechnet in Hundertstelprozent.
+  const driftForm = document.getElementById('an-drift-form');
+  if (driftForm) {
+    const targets = [...driftForm.querySelectorAll('input[data-ist]')];
+    const sum = driftForm.querySelector('#an-drift-sum');
+    const fill = driftForm.querySelector('#an-drift-fill');
+    const hundredths = (text) => {
+      const value = text.trim();
+      return /^\d{1,3}([.,]\d+)?$/.test(value) ? Math.round(Number(value.replace(',', '.')) * 100) : NaN;
+    };
+    const showSum = () => {
+      const filled = targets.filter((input) => input.value.trim());
+      const total = filled.reduce((all, input) => all + hundredths(input.value), 0);
+      sum.hidden = filled.length === 0;
+      sum.classList.toggle('chip-warn', total !== 10000);
+      if (Number.isNaN(total)) { sum.textContent = 'Ungültige Zahl'; return; }
+      const text = (value) => (value / 100).toLocaleString('de-DE', { maximumFractionDigits: 2 });
+      sum.textContent = `Summe ${text(total)} %${total === 10000 ? '' : total < 10000 ? `, es fehlen ${text(10000 - total)}` : `, ${text(total - 10000)} zu viel`}`;
+    };
+    fill.hidden = targets.length === 0;
+    fill.addEventListener('click', () => {
+      const values = targets.map((input) => hundredths(input.dataset.ist) || 0);
+      values[values.indexOf(Math.max(...values))] += 10000 - values.reduce((all, value) => all + value, 0); // Rundungsrest
+      targets.forEach((input, index) => { input.value = (values[index] / 100).toFixed(2).replace('.', ','); });
+      showSum();
+    });
+    driftForm.addEventListener('input', showSum);
+    showSum();
+  }
+
+  // Tranchen (V10-387): Positionen nach Kurswert, Gewinn oder Steuer; ohne Wert ans Ende.
+  const lotSort = document.getElementById('an-lot-sort');
+  if (lotSort) {
+    lotSort.addEventListener('change', () => {
+      const list = document.getElementById('an-lots');
+      const value = (row) => (row.dataset[lotSort.value] === '' ? -Infinity : Number(row.dataset[lotSort.value]));
+      [...list.children].sort((left, right) => value(right) - value(left) || 0).forEach((row) => list.append(row));
+    });
+  }
+
   // Ring im Dashboard (V10-377): über einem Anteil steht dieser mit Betrag (V10-379) in der Mitte, sonst der Gesamtwert.
   const ring = document.querySelector('.db-donut .donut');
   const ringTotal = ring && ring.querySelector('.db-donut-total');

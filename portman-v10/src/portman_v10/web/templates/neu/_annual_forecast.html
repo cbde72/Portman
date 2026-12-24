@@ -11,6 +11,7 @@
     {% for label, amount in [('Kapitalerträge brutto', forecast.income), ('Dividenden', forecast.dividends), ('Zinsen', forecast.interest), ('Vorabpauschalen', forecast.advance), ('Voraussichtliche Steuern', forecast.taxes), ('Netto nach Steuern', forecast.net_income)] %}
     <div class="kpi"><dt>{{ label }}</dt><dd>{{ value(amount) }}</dd></div>
     {% endfor %}
+    <div class="kpi"><dt>Freistellungsbetrag für Vorabpauschale</dt><dd>{{ value(forecast.taxable_advance) }}<small>benötigt, nach Teilfreistellung</small></dd></div>
   </dl>
   <p class="note">Vorabpauschalen werden für den Januar {{ forecast.year }} geschätzt. Steuerpflichtiger Anteil {{ value(forecast.taxable_advance) }}. Geschätzte Steuer darauf {{ value(forecast.advance_tax) }}. Steuer auf übrige Erträge {{ value(forecast.income_tax) }}.</p>
   <h3 class="section-title">Monatliche Erträge</h3>
@@ -26,8 +27,8 @@
   <h3 class="section-title">Steuervorschau je Bank und Inhaber</h3>
   <div class="card table-wrap">
     <table class="data-table" id="an-forecast-taxes">
-      <thead><tr><th>Steuerbezug</th><th>Erträge steuerpflichtig</th><th>Vorab steuerpflichtig</th><th>Freistellung</th><th>Steuer Januar</th><th>Übrige Steuer</th><th>Gesamtsteuer</th></tr></thead>
-      <tbody>{% for row in forecast.subjects %}<tr><td>{{ row.label }}{% if row.reasons %}<br><small>{{ row.reasons|join(" · ") }}</small>{% endif %}</td><td class="num">{{ value(row.income) }}</td><td class="num">{{ value(row.advance) }}</td><td class="num">{{ value(row.exemption) }}</td><td class="num">{{ value(row.advance_tax) }}</td><td class="num">{{ value(row.income_tax) }}</td><td class="num">{{ value(row.total) }}</td></tr>{% else %}<tr><td colspan="7">Keine prognostizierten steuerpflichtigen Vorgänge.</td></tr>{% endfor %}</tbody>
+      <thead><tr><th>Steuerbezug</th><th>Erträge steuerpflichtig</th><th title="Steuerpflichtiger Anteil der geschätzten Vorabpauschale nach Teilfreistellung">Benötigte Freistellung<br>für Vorabpauschale</th><th>Freistellung verfügbar</th><th>Steuer Januar</th><th>Übrige Steuer</th><th>Gesamtsteuer</th></tr></thead>
+      <tbody>{% for row in forecast.subjects if row.label != "Ohne eindeutigen Steuerbezug" %}<tr><td>{{ row.label }}{% if row.reasons %}<br><small>{{ row.reasons|join(" · ") }}</small>{% endif %}</td><td class="num">{{ value(row.income) }}</td><td class="num">{{ value(row.advance) }}</td><td class="num">{{ value(row.exemption) }}</td><td class="num">{{ value(row.advance_tax) }}</td><td class="num">{{ value(row.income_tax) }}</td><td class="num">{{ value(row.total) }}</td></tr>{% else %}<tr><td colspan="7">Keine prognostizierten steuerpflichtigen Vorgänge.</td></tr>{% endfor %}</tbody>
     </table>
   </div>
   <details class="tax-section"><summary><h3>Dividenden nach Wertpapier</h3></summary>
@@ -52,5 +53,12 @@
 #an-forecast th,#an-forecast td {padding:.65rem .85rem;text-align:center;vertical-align:middle;border:1px solid var(--border)}
 #an-forecast td.num {white-space:nowrap}
 #an-forecast .an-forecast-explanation {padding:1rem;margin-top:1rem}
-#an-forecast .kpis {display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+#an-forecast .kpis {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.75rem;padding:1rem}
+#an-forecast .kpi {display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.45rem;min-height:112px;padding:1rem .75rem;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);text-align:center;white-space:normal}
+#an-forecast .kpi dt {color:var(--text-2);font-size:var(--type-2);font-weight:600;line-height:1.35}
+#an-forecast .kpi dd {display:flex;flex-direction:column;align-items:center;gap:.25rem;font-size:var(--type-4);font-weight:700;line-height:1.35;font-variant-numeric:tabular-nums}
+#an-forecast .kpi dd small {color:var(--text-2);font-size:var(--type-1);font-weight:500}
+#an-forecast .kpi dd > span[title="Unbekannt"] {color:var(--text-3)}
+@media (max-width: 1000px) { #an-forecast .kpis {grid-template-columns:repeat(2,minmax(0,1fr))} }
+@media (max-width: 560px) { #an-forecast .kpis {grid-template-columns:1fr;padding:.75rem} }
 </style>

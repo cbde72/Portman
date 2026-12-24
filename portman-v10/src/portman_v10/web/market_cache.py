@@ -201,9 +201,13 @@ def register_market_cache(app, workflow, *, branch, commit, profile):
         except Exception:
             logging.getLogger(__name__).exception("Portfoliooptimierung fehlgeschlagen")
             error, status = "Die Modellrechnung konnte nicht abgeschlossen werden. Bitte Daten und Einstellungen prüfen.", 400
+        instrument_names = {row["isin"]: row["name"] for row in selection["items"] if row.get("isin") and row.get("name")}
+        method_descriptions = {code: f"{group['title']}: {group['description']}"
+                               for group in METHOD_GROUPS for code, _ in group["methods"]}
         return render_template("neu/optimierung.html", nav=NEU_NAV, active="neu_market_optimization",
                                branch=branch, commit=commit, profile=profile, providers=PROVIDERS,
                                selection=selection, selected_symbols=selected_symbols, excluded=excluded, selected_depot=selected_depot,
+                               instrument_names=instrument_names, method_descriptions=method_descriptions,
                                as_of=as_of.isoformat(), start=start.isoformat(), end=end.isoformat(), provider=provider,
                                methods=METHODS, method_labels=dict(METHODS), method_groups=METHOD_GROUPS,
                                active_method_group=next((group["id"] for group in METHOD_GROUPS if method in dict(group["methods"])), METHOD_GROUPS[0]["id"]),

@@ -1554,8 +1554,9 @@ def _instrument_results(builder, bridge, start: date, end: date) -> dict[str, di
             if line.instrument_id is None:
                 continue
             slot = values.setdefault(line.instrument_id, [ZERO, ZERO])
-            ok = (line.value is not None and line.price_date is not None
-                  and (day - line.price_date).days <= RETURN_PRICE_MAX_AGE_DAYS)
+            # Ein am Stichtag ausdrücklich ausgewiesener Reportwert ist auch ohne separaten Stückkurs gültig.
+            ok = (line.value is not None and (line.status == "reported" or
+                  (line.price_date is not None and (day - line.price_date).days <= RETURN_PRICE_MAX_AGE_DAYS)))
             fresh[line.instrument_id] = fresh.get(line.instrument_id, True) and ok
             slot[index] = slot[index] + line.value if line.value is not None else slot[index]
             counts = quantities.setdefault(line.instrument_id, [ZERO, ZERO])

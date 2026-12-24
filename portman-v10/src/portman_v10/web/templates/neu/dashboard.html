@@ -3,7 +3,8 @@
 {% block content %}
 <div class="analysis-view dashboard-view" id="dashboard-view">
   {# Filterleiste: Depotauswahl und Stichtag (GET, ohne JavaScript nutzbar). #}
-  <form method="get" action="{{ url_for('neu_dashboard_page') }}" class="filterbar" id="db-filter">
+  <div class="filterbar dashboard-filterbar">
+  <form method="get" action="{{ url_for('neu_dashboard_page') }}" class="dashboard-filter-form" id="db-filter">
     <input type="hidden" name="performance" value="{{ performance_mode }}">
     <input type="hidden" name="value_view" value="{{ value_view }}">{% for value in compare_args %}<input type="hidden" name="vergleich" value="{{ value }}">{% endfor %}
     <input type="hidden" name="include_income" value="{{ 1 if include_income else 0 }}">
@@ -28,10 +29,34 @@
     <button type="submit" name="move" value="today" class="btn{% if is_today %} is-current{% endif %}">Heute</button>
     <button type="submit" class="btn btn-primary">Anzeigen</button>
   </form>
+  <div class="db-period-toolbar" id="db-period-toolbar">
+    {% if period_start %}<span class="db-hint" id="db-selected-period">{{ period_start.strftime("%d.%m.%Y") }} – {{ as_of.strftime("%d.%m.%Y") }}{% if period == "today" %} · Vortageswert bis Stichtag{% endif %}</span>{% endif %}
+    <div class="db-period-stack">
+      <details class="db-period-options" id="db-period-options">
+        <summary class="db-performance-trigger" title="Zeitraum auswählen">{{ dict(periods)[period] }} <span aria-hidden="true">⌄</span></summary>
+        <div class="db-period-menu">
+          {% for key, label in periods if key != "custom" %}
+          <a{% if key == period %} class="is-selected" aria-current="true"{% endif %} href="{{ url_for('neu_dashboard_page', date=as_of.isoformat(), step=step, depot=selected_depot or none, performance=performance_mode, include_income=1 if include_income else 0, period=key, value_view=value_view, vergleich=compare_args) }}">{{ label }}</a>
+          {% endfor %}
+          <details class="db-period-custom"{% if period == "custom" %} open{% endif %}>
+            <summary>Benutzerdefiniert</summary>
+            <form method="get" action="{{ url_for('neu_dashboard_page') }}">
+              <input type="hidden" name="value_view" value="{{ value_view }}">{% for value in compare_args %}<input type="hidden" name="vergleich" value="{{ value }}">{% endfor %}<input type="hidden" name="period" value="custom"><input type="hidden" name="step" value="{{ step }}"><input type="hidden" name="depot" value="{{ selected_depot }}"><input type="hidden" name="performance" value="{{ performance_mode }}"><input type="hidden" name="include_income" value="{{ 1 if include_income else 0 }}">
+              <label for="db-range-from">Von</label><input required id="db-range-from" type="date" name="range_from" value="{{ period_start.isoformat() if period_start else as_of.replace(day=1).isoformat() }}">
+              <label for="db-range-to">Bis</label><input required id="db-range-to" type="date" name="date" value="{{ as_of.isoformat() }}">
+              <button type="submit" class="btn btn-primary">Anzeigen</button>
+            </form>
+          </details>
+        </div>
+      </details>
+    </div>
+  </div>
+  </div>
   {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
   {% if background_pending %}<p class="notice" role="status" id="db-background"><a href="{{ url_for('neu_background_page') }}">{{ background_pending }} {{ "neuer Beleg" if background_pending == 1 else "neue Belege" }} zu prüfen</a></p>{% endif %}
   {% if profile_totals is not none %}
-  <section class="db-profile-totals" id="db-profile-totals" aria-label="Gesamtwerte">
+  <section class="card db-profile-totals" id="db-profile-totals" aria-labelledby="db-profile-title">
+    <header class="db-card-head"><h2 id="db-profile-title" class="db-card-tab is-active">Alle Depots</h2></header>
     <dl class="db-profile-kpis">
       {% for key, label in (("cash", "Cash-Bestand"), ("wealth", "Gesamtvermögen")) %}
       <div class="db-profile-kpi" id="db-profile-{{ key }}"{% if key == "cash" and profile_totals.cash_by_bank %} tabindex="0" aria-describedby="db-cash-tooltip"{% endif %}><dt>{{ label }}</dt><dd>
@@ -52,30 +77,8 @@
     </dl>
   </section>
   {% endif %}
-  <div class="db-period-toolbar" id="db-period-toolbar">
-    {% if period_start %}<span class="db-hint" id="db-selected-period">{{ period_start.strftime("%d.%m.%Y") }} – {{ as_of.strftime("%d.%m.%Y") }}{% if period == "today" %} · Vortageswert bis Stichtag{% endif %}</span>{% endif %}
-    <div class="db-period-stack">
-    <details class="db-period-options" id="db-period-options">
-      <summary class="db-performance-trigger" title="Zeitraum auswählen">{{ dict(periods)[period] }} <span aria-hidden="true">⌄</span></summary>
-      <div class="db-period-menu">
-        {% for key, label in periods if key != "custom" %}
-        <a{% if key == period %} class="is-selected" aria-current="true"{% endif %} href="{{ url_for('neu_dashboard_page', date=as_of.isoformat(), step=step, depot=selected_depot or none, performance=performance_mode, include_income=1 if include_income else 0, period=key, value_view=value_view, vergleich=compare_args) }}">{{ label }}</a>
-        {% endfor %}
-        <details class="db-period-custom"{% if period == "custom" %} open{% endif %}>
-          <summary>Benutzerdefiniert</summary>
-          <form method="get" action="{{ url_for('neu_dashboard_page') }}">
-            <input type="hidden" name="value_view" value="{{ value_view }}">{% for value in compare_args %}<input type="hidden" name="vergleich" value="{{ value }}">{% endfor %}<input type="hidden" name="period" value="custom"><input type="hidden" name="step" value="{{ step }}"><input type="hidden" name="depot" value="{{ selected_depot }}"><input type="hidden" name="performance" value="{{ performance_mode }}"><input type="hidden" name="include_income" value="{{ 1 if include_income else 0 }}">
-            <label for="db-range-from">Von</label><input required id="db-range-from" type="date" name="range_from" value="{{ period_start.isoformat() if period_start else as_of.replace(day=1).isoformat() }}">
-            <label for="db-range-to">Bis</label><input required id="db-range-to" type="date" name="date" value="{{ as_of.isoformat() }}">
-            <button type="submit" class="btn btn-primary">Anzeigen</button>
-          </form>
-        </details>
-      </div>
-    </details>
-    </div>
-  </div>
   {% if head %}
-  <section class="db-head" id="db-head" aria-label="Portfolio">
+  <section class="card db-head" id="db-head" aria-label="Portfolio">
     <figure class="db-donut">
       {% if donut %}
       <svg class="donut" viewBox="0 0 240 240" role="img" aria-label="Gewichtung nach Wertpapier">
@@ -162,7 +165,7 @@
       {% else %}<p class="empty-title">Kein Verlauf</p>{% endif %}
     </section>
     <section class="card db-card" aria-labelledby="db-perf-title" id="db-perf-card">
-      <header class="db-card-head db-perf-head"><h2 id="db-perf-title" class="db-card-tab is-active">Performance</h2>
+      <header class="db-card-head db-perf-head"><h2 id="db-perf-title" class="db-card-tab is-active"><span class="db-tip db-perf-title-tip" tabindex="0" aria-label="Performance – Erklärung anzeigen">Performance<span class="db-tip-icon" aria-hidden="true">i</span><span class="db-tip-text" role="tooltip">Kumulierte Rendite seit {{ dash.perf_since }}. {{ ("Zeitgewichtet, verkettete Tagesrenditen (Modified Dietz)." if range_daily else "Zeitgewichtet, verkettete Monatsrenditen (Modified Dietz).") if performance_mode == "ttwror" else "Erfolg geteilt durch Anfangswert plus Netto-Kapitalzuflüsse." }} {{ "Mit Dividenden und realisierten Kurserfolgen" if include_income else "Ohne Dividenden und realisierte Kurserfolge" }}, nach Gebühren und Steuern{% if dash.perf_partial %}. {{ dash.perf_partial }} {{ "Intervalle" if period_start else "Monate" }} nur über die bewerteten Wertpapiere{% if performance_mode == "rendite" %} (bekannte Kapitalbasis des Depots){% endif %}{% endif %}.</span></span></h2>
         <div class="db-perf-actions">
           <details class="db-performance-options" id="db-performance-options">
             <summary class="db-performance-trigger" title="Performanceberechnung auswählen">{{ "TTWROR" if performance_mode == "ttwror" else "Rendite" }} · {{ "inkl." if include_income else "ohne" }} Dividenden <span aria-hidden="true">⌄</span></summary>
@@ -208,7 +211,6 @@
           {% for label in dash.perf.labels %}<text x="{{ label.x }}" y="{{ dash.perf.height - 6 }}" class="axis-label">{{ label.text }}</text>{% endfor %}
           {% for hit in dash.perf.hits %}<rect x="{{ hit.x }}" y="0" width="{{ hit.w }}" height="{{ dash.perf.height - 24 }}" class="cap-hit"><title>{{ hit.label }}: {{ hit.text }}</title></rect>{% endfor %}
         </svg>
-        <figcaption class="cap-legend">Kumulierte Rendite seit {{ dash.perf_since }}, {{ ("zeitgewichtet, verkettete Tagesrenditen (Modified Dietz)" if range_daily else "zeitgewichtet, verkettete Monatsrenditen (Modified Dietz)") if performance_mode == "ttwror" else "Erfolg ÷ (Anfangswert + Netto-Kapitalzuflüsse)" }}. {{ "Mit Dividenden und realisierten Kurserfolgen" if include_income else "Ohne Dividenden und realisierte Kurserfolge" }}, nach Gebühren und Steuern{% if dash.perf_partial %}; {{ dash.perf_partial }} {{ "Intervalle" if period_start else "Monate" }} nur über die bewerteten Wertpapiere{% if performance_mode == "rendite" %} (bekannte Kapitalbasis des Depots){% endif %}{% endif %}.</figcaption>
       </figure>
       {% endif %}
       {% if compare.pending %}<script nonce="{{ csp_nonce() }}">setTimeout(function () { location.reload(); }, 2500);</script>{% endif %}

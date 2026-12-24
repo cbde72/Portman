@@ -1,0 +1,57 @@
+{% extends "neu/base.html" %}
+{% block title %}Darstellungseinstellungen{% endblock %}
+{% block content %}
+<section class="design-settings" aria-labelledby="design-title">
+  <header class="design-heading"><div><p class="eyebrow">Persönliche Oberfläche</p><h1 id="design-title">Darstellungseinstellungen</h1><p class="page-sub">Einheitliche Maße und Bedienelemente gelten überall. Hier passt du Lesbarkeit und Platzbedarf an.</p></div></header>
+  <div class="design-grid">
+    <section class="card design-card" aria-labelledby="font-title"><div><h2 id="font-title">Schriftgröße</h2><p>Passt die Grundschrift der Oberfläche an.</p></div><label for="design-font">Größe</label><select class="select" id="design-font"><option value="small">Klein</option><option value="normal">Standard</option><option value="large">Groß</option></select></section>
+    <section class="card design-type-card" aria-labelledby="type-scale-title"><div><h2 id="type-scale-title">Sechs Schriftgrößen</h2><p>Ändere die gemeinsame Größenstufe für Hinweise, Text, Tabellen und Überschriften.</p></div><div class="design-type-grid">
+      {% for number, label, value in ((1, "Kompakt", 10), (2, "Klein", 12), (3, "Standard", 14), (4, "Hervorgehoben", 16), (5, "Überschrift", 20), (6, "Seitentitel", 26)) %}
+      <label for="design-type-{{ number }}">{{ label }}<span><input id="design-type-{{ number }}" type="number" min="9" max="36" step="1" value="{{ value }}" inputmode="numeric"> px</span></label>
+      {% endfor %}
+    </div></section>
+    <section class="card design-card" aria-labelledby="density-title"><div><h2 id="density-title">Abstände und Tabellenzeilen</h2><p>Kompakt zeigt mehr Zeilen; komfortabel gibt Inhalten mehr Raum.</p></div><label for="design-density">Dichte</label><select class="select" id="design-density"><option value="comfortable">Komfortabel</option><option value="compact">Kompakt</option></select></section>
+    <section class="card design-card" aria-labelledby="nav-title"><div><h2 id="nav-title">Navigation</h2><p>Die breite Navigation zeigt zusätzlich alle Seitennamen.</p></div><label for="design-nav">Seitenleiste</label><select class="select" id="design-nav"><option value="narrow">Symbole</option><option value="wide">Symbole und Namen</option></select></section>
+    <section class="card design-card" aria-labelledby="theme-title"><div><h2 id="theme-title">Farbschema</h2><p>Automatisch folgt der Systemeinstellung.</p></div><label for="design-theme">Farbschema</label><select class="select" id="design-theme"><option value="auto">Automatisch</option><option value="light">Hell</option><option value="dark">Dunkel</option></select></section>
+    <section class="card design-card" aria-labelledby="skin-title"><div><h2 id="skin-title">Skin</h2><p>Ändert Flächen, Rahmen, Textfarben, Akzente und Kartenrundung.</p></div><label for="design-skin">Design</label><select class="select" id="design-skin"><option value="standard">Standard</option><option value="ocean">Ozean</option><option value="forest">Wald</option><option value="plum">Pflaume</option><option value="sunset">Abendrot</option><option value="rose">Rosé</option><option value="amber">Bernstein</option><option value="graphite">Graphit</option><option value="cobalt">Kobaltblau · kontrastreich</option><option value="emerald">Smaragd · kontrastreich</option><option value="ruby">Rubin · kontrastreich</option></select></section>
+  </div>
+  <div class="design-footer"><p class="design-saved" id="design-saved" role="status" aria-live="polite">Änderungen werden sofort in diesem Browser gespeichert.</p><button class="btn" type="button" id="design-reset">Standard wiederherstellen</button></div>
+</section>
+<script nonce="{{ csp_nonce() }}">
+(() => {
+  const root = document.documentElement;
+  const controls = {font: document.querySelector('#design-font'), density: document.querySelector('#design-density'), nav: document.querySelector('#design-nav'), theme: document.querySelector('#design-theme'), skin: document.querySelector('#design-skin')};
+  const read = (key, fallback) => { try { return localStorage.getItem(key) || fallback; } catch (_) { return fallback; } };
+  const write = (key, value, fallback) => { try { if (value === fallback) localStorage.removeItem(key); else localStorage.setItem(key, value); } catch (_) {} };
+  controls.font.value = read('v10-neu-font-size', 'normal');
+  controls.density.value = read('v10-neu-density', 'comfortable');
+  controls.nav.value = read('v10-neu-nav', 'narrow');
+  controls.theme.value = read('v10-theme', 'auto');
+  controls.skin.value = read('v10-skin', 'standard');
+  const typeSizes = [10, 12, 14, 16, 20, 26];
+  const typeInputs = typeSizes.map((fallback, index) => {
+    const input = document.querySelector(`#design-type-${index + 1}`);
+    const key = `v10-type-size-${index + 1}`;
+    const saved = Number(read(key, String(fallback)));
+    input.value = Number.isFinite(saved) && saved >= 9 && saved <= 36 ? saved : fallback;
+    root.style.setProperty(`--type-${index + 1}`, `${input.value}px`);
+    const applyTypeSize = () => {
+      const value = Number(input.value);
+      if (!Number.isFinite(value) || value < 9 || value > 36) return;
+      root.style.setProperty(`--type-${index + 1}`, `${value}px`);
+      write(key, String(value), String(fallback));
+      document.querySelector('#design-saved').textContent = 'Schriftgrößen gespeichert.';
+    };
+    input.addEventListener('input', applyTypeSize);
+    input.addEventListener('change', applyTypeSize);
+    return input;
+  });
+  controls.font.addEventListener('change', () => { const value = controls.font.value; if (value === 'normal') delete root.dataset.fontSize; else root.dataset.fontSize = value; write('v10-neu-font-size', value, 'normal'); });
+  controls.density.addEventListener('change', () => { const compact = controls.density.value === 'compact'; root.classList.toggle('dense', compact); write('v10-neu-density', controls.density.value, 'comfortable'); });
+  controls.nav.addEventListener('change', () => { const wide = controls.nav.value === 'wide'; root.classList.toggle('nav-wide', wide); write('v10-neu-nav', controls.nav.value, 'narrow'); });
+  controls.theme.addEventListener('change', () => { const value = controls.theme.value; if (value === 'auto') delete root.dataset.theme; else root.dataset.theme = value; write('v10-theme', value, 'auto'); });
+  controls.skin.addEventListener('change', () => { const value = controls.skin.value; if (value === 'standard') delete root.dataset.skin; else root.dataset.skin = value; write('v10-skin', value, 'standard'); });
+  document.querySelector('#design-reset').addEventListener('click', () => { controls.font.value = 'normal'; controls.density.value = 'comfortable'; controls.nav.value = 'narrow'; controls.theme.value = 'auto'; controls.skin.value = 'standard'; delete root.dataset.fontSize; delete root.dataset.theme; delete root.dataset.skin; root.classList.remove('dense', 'nav-wide'); typeSizes.forEach((value, index) => { typeInputs[index].value = value; root.style.setProperty(`--type-${index + 1}`, `${value}px`); }); for (const key of ['v10-neu-font-size', 'v10-neu-density', 'v10-neu-nav', 'v10-theme', 'v10-skin', ...typeSizes.map((_, index) => `v10-type-size-${index + 1}`)]) { try { localStorage.removeItem(key); } catch (_) {} } document.querySelector('#design-saved').textContent = 'Standarddarstellung wiederhergestellt.'; });
+})();
+</script>
+{% endblock %}

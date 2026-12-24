@@ -121,6 +121,19 @@ class PeriodReturnsTest(unittest.TestCase):
         self.assertEqual((quarter.ratio, quarter.status), (expected, "complete"))
         self.assertEqual((year.ratio, year.status), (expected, "complete"))
 
+    def test_reported_market_value_without_unit_price_counts_for_return(self):
+        self._report("2026-01-31", (self.fund, "10", "1000", "100"))
+        self._report("2026-02-28", (self.fund, "10", "1100", None), report_id="r2")
+        connection = self.store.connect()
+        try:
+            connection.execute("UPDATE depot_report_positions SET price_date=NULL, price_currency=NULL WHERE report_id='r2'")
+            connection.commit()
+        finally:
+            connection.close()
+        result = build_period_returns(self.store, date(2026, 2, 28))
+        february = next(month for month in result.months if month.period_start == date(2026, 2, 1))
+        self.assertEqual((february.status, february.ratio), ("complete", R(1, 10)))
+
     def test_bounded_daily_and_monthly_returns_keep_opening_value_and_exact_start(self):
         from portman_v10.application.portfolio_analysis import cumulative_return, simple_cumulative_return
         self._fund_history()

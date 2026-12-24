@@ -204,7 +204,7 @@ class MarketCacheWebTests(unittest.TestCase):
             response=self.client.post("/neu/optimierung",base_url=BASE,data=form)
         text=response.get_data(as_text=True)
         self.assertEqual(response.status_code,200)
-        for expected in ["Ist % der Auswahl","Differenz Prozentpunkte","75,00","-25,00","-100,00","14,00 %"]:
+        for expected in ["Istanteil","Zielanteil","Differenz<br>Prozentpunkte","75,00 %","50,00 %","-25,00 PP","-100,00 EUR","14,00 %"]:
             self.assertIn(expected,text)
 
     def test_short_histories_are_red_but_sixty_days_are_not(self):
@@ -430,7 +430,7 @@ class MarketCacheWebTests(unittest.TestCase):
         self.assertEqual(response.status_code,200)
         self.assertTrue(optimize.call_args.kwargs["compare"])
         text=response.get_data(as_text=True)
-        for expected in ["opt-kpis", "Was bedeutet das Ergebnis für die Auswahl?", "Zielgewichtung und Umschichtung", "Datenbasis und Berechnungsdetails", "Prozentpunkte", "opt-heatmap", "opt-comparison-table", "Rendite p. a.", "Gewählt", "Effizienzkurve","Nicht berechenbare Methoden","Maximale Sharpe-Ratio",
+        for expected in ["opt-kpis", "Was bedeutet das Ergebnis für die Auswahl?", "Zielgewichtung und Umschichtung", "Datenbasis und Berechnungsdetails", "Prozentpunkte", "opt-heatmap", "opt-comparison-table", "Rendite p. a.", "Gewählt", "Name nicht verfügbar", "Rendite &amp; Risiko: Renditeziele", "Effizienzkurve","Nicht berechenbare Methoden","Maximale Sharpe-Ratio",
                          "opt-loss-downside", "opt-loss-cvar", "opt-loss-cdar", "Bilderklärung:", "additive Rückgänge",
                          "opt-contributions-title", "opt-diversification-title", "opt-rebalancing-title",
                          "Minimum-Korrelation", "Minimale Umschichtung bei Risikolimit",

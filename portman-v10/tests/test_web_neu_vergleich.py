@@ -142,7 +142,12 @@ class ComparisonPageTests(unittest.TestCase):
             html = self._fetch(f"/neu/analyse?tab=netto&date=2026-03-31&verkauf={key}&stueck=12")
             wrong = self._fetch(f"/neu/analyse?tab=netto&date=2026-03-31&verkauf={key}&stueck=21")
             text = self._fetch(f"/neu/analyse?tab=netto&date=2026-03-31&verkauf={key}&stueck=abc")
-        self.assertIn("01.01.2020", plain.replace("1. Januar 2020", "01.01.2020"))
+            lots = self._fetch(f"/neu/analyse/tranchen?position={key}&date=2026-03-31")
+            foreign = self.client.get("/neu/analyse/tranchen?position=x:y&date=2026-03-31", base_url="http://127.0.0.1:8765")
+        self.assertEqual(foreign.status_code, 404)
+        self.assertIn("2020", lots)
+        self.assertNotIn("Kaufdatum", plain, "Tranchen laden erst beim Aufklappen")
+        self.assertIn("150,00", plain[plain.index('id="an-unrealized"'):plain.index('id="an-sale"')])
         result = html[html.index('id="an-sale-result"'):html.index('id="an-lots"')]
         for value in ("20,31", "110,00", "77,00", "240,00"):  # 77 € × 26,375 %
             self.assertIn(value, result)

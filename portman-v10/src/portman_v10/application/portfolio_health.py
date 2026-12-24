@@ -363,6 +363,40 @@ def lot_position(account_id, instrument_id, quantity, price, lots, asset_class, 
                        tuple(advance_gaps) if asset_class in FUND_CLASSES else ())
 
 
+@dataclass(frozen=True, slots=True)
+class UnrealizedSummary:
+    gain: RationalAmount            # Summe der bekannten Gewinne
+    tax: RationalAmount             # Summe der berechenbaren Steuer, je Position einzeln (ohne Verlustverrechnung)
+    net: RationalAmount             # Gewinn abzüglich Steuer, nur Positionen mit bekannter Steuer
+    taxed: int                      # Positionen mit berechneter Steuer
+    open: int                       # Positionen ohne berechenbare Steuer
+
+
+def unrealized_summary(positions) -> UnrealizedSummary:
+    known = [item for item in positions if item.gain is not None and item.tax is not None]
+    tax = sum((item.tax for item in known), ZERO)
+    return UnrealizedSummary(sum((item.gain for item in positions if item.gain is not None), ZERO), tax,
+                             sum((item.gain for item in known), ZERO) - tax, len(known), len(positions) - len(known))
+
+
+# Konzentration -------------------------------------------------------------------------------------------------------
+@dataclass(frozen=True, slots=True)
+class Concentration:
+    largest: RationalAmount
+    top5: RationalAmount
+    top10: RationalAmount
+    effective: Decimal              # 1 ÷ Summe der quadrierten Gewichte: so viele gleich große Positionen streuen ebenso
+
+
+def concentration(ratios) -> Concentration | None:
+    """Klumpenrisiko aus den Anteilen der Wertpapiere am bewerteten Kurswert; Fonds zählen als eine Position."""
+    ordered = sorted(ratios, reverse=True)
+    squares = sum((ratio * ratio for ratio in ordered), ZERO)
+    if not ZERO < squares:
+        return None
+    return Concentration(ordered[0], sum(ordered[:5], ZERO), sum(ordered[:10], ZERO), _decimal(ONE / squares))
+
+
 # Zusammengefasste Antworten der Anwendungsschnittstelle --------------------------------------------------------------
 @dataclass(frozen=True, slots=True)
 class RebalancingReport:

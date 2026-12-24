@@ -2483,7 +2483,8 @@ class ImportWorkflow(OnlineServiceMixin):
         if not historical:
             jobs.append(lambda: self.get_dividend_calendar(as_of))
             jobs += [lambda: self.get_tax_analysis(as_of.year, None), lambda: self.get_tax_analysis(as_of.year - 1, None),
-                     lambda: self.forecast_advance_tax(as_of)]
+                     lambda: self.forecast_advance_tax(as_of),
+                     lambda: self.get_net_efficiency(as_of)]  # füllt die Jahresbausteine des Reiters „Kosten & Steuern“ (V10-387)
             for year in range(self.first_loss_pot_reference_year(as_of.year), as_of.year + 1):
                 jobs += [lambda year=year: self.list_loss_offsets(year), lambda year=year: self.list_loss_pot_activity(year)]
         elif as_of.month == 12:

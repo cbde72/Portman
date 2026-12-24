@@ -13,7 +13,7 @@ from portman_v10.application.contracts import ApplicationError, CumulativeReturn
 from portman_v10.application.portfolio_analysis import drawdown
 from portman_v10.application.advance_tax import allocate_to_lots
 from portman_v10.application.portfolio_health import (
-    AnalysisSettings, OpenLot, allocation_drift, correlation_report, joint_pairs, lot_position, sharpe_ratio, simulate_sale,
+    AnalysisSettings, OpenLot, allocation_drift, concentration, correlation_report, joint_pairs, lot_position, sharpe_ratio, simulate_sale, unrealized_summary,
     tax_drag, weighted_cost)
 from portman_v10.domain.rational import RationalAmount as R
 from portman_v10.domain.realized import DepotLotFifo, FifoLot
@@ -210,6 +210,15 @@ class CostAndTaxTests(unittest.TestCase):
         lots = (("alt", date(2022, 5, 1), R(10)), ("neu", date(2024, 7, 15), R(10)))
         self.assertEqual(allocate_to_lots(R(30), lots, 2024), {"alt": R(2), "neu": R(1)})  # 7. Monat zählt 6/12
         self.assertEqual(allocate_to_lots(R(30), (("x", None, R(1)),), 2024), {})
+
+    def test_concentration_and_unrealized_summary(self):
+        spread = concentration([R(1, 10)] * 4 + [R(6, 10)])
+        self.assertEqual((spread.largest, spread.top5, spread.top10), (R(6, 10), R(1), R(1)))
+        self.assertEqual(spread.effective, Decimal("2.5"))  # 1 ÷ (0,36 + 4 × 0,01)
+        self.assertIsNone(concentration([]))
+        summary = unrealized_summary((self._position(), self._position("crypto"), self._position(second_cost=None)))
+        tax = R(105) * R(26375, 100000)
+        self.assertEqual((summary.gain, summary.tax, summary.net, summary.taxed, summary.open), (R(300), tax, R(150) - tax, 1, 2))
 
     def test_stated_advances_are_assigned_to_lots_held_at_year_end(self):
         import json

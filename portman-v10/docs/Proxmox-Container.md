@@ -1,6 +1,6 @@
 # Portman auf Proxmox betreiben
 
-Stand: 24. Dezember 2026. Die Skripte liegen in `scripts/lxc/`. Sie sind auf Syntax und mit Tests geprüft, **aber noch nicht auf einem echten Proxmox gelaufen**; die Einrichtung prüft sich am Ende selbst.
+Stand: 24. Dezember 2026. Die Skripte liegen in `scripts/lxc/`. Die Installation (`installieren.sh`) lief am 24. Dezember 2026 in einem von Hand angelegten LXC mit Debian 13; Anlage-Skript und Abgleich sind noch nicht auf einem echten Proxmox erprobt.
 
 ## Was entsteht
 

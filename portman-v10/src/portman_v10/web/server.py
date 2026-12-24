@@ -5411,15 +5411,54 @@ def create_app(
                 "covered": percent_points(found.covered, 1), "missing": [instrument_name(key) for key in found.missing],
                 "data_revision": report.data_revision}
 
+    net_report_memo: dict = {}
+
+    def net_efficiency_report(as_of: date, depot_ids: tuple[str, ...]):
+        """Letzten Bericht je Datenstand merken (V10-387): Tranchen laden beim Aufklappen einzeln nach."""
+        if getattr(workflow, "results", None) is None:
+            return workflow.get_net_efficiency(as_of, depot_ids)
+        key = (workflow.get_result_stamp(), date.today(), as_of, depot_ids)
+        if net_report_memo.get("key") == key:
+            return net_report_memo["value"]
+        value = workflow.get_net_efficiency(as_of, depot_ids)
+        if workflow.get_result_stamp() == key[0]:
+            net_report_memo.update(key=key, value=value)
+        return value
+
+    def lot_view(lot) -> dict:
+        zero = RationalAmount(0)
+        gain = plain_euro(lot.gain, True)
+        return {"date": neu_view.german_date(lot.acquired_on) if lot.acquired_on else None, "quantity": share_count(lot.quantity),
+                "price": plain_euro(lot.cost / lot.quantity) if lot.cost is not None else None, "cost": plain_euro(lot.cost),
+                "value": plain_euro(lot.value),
+                "gain": {**gain, "tone": "positive" if zero < lot.gain else "negative" if lot.gain < zero else ""} if gain else None,
+                "advance": plain_euro(lot.advance) if lot.advance != zero else None, "taxable": plain_euro(lot.taxable, True)}
+
+    @app.get("/neu/analyse/tranchen")
+    def neu_analysis_lots():
+        """Kauftranchen einer Position, erst beim Aufklappen geladen (V10-387)."""
+        _today, as_of, error, _step, _depots, requested_depot = neu_request_state()
+        if error:
+            abort(400)
+        account_id, _separator, instrument_id = request.args.get("position", "").partition(":")
+        try:
+            report = net_efficiency_report(as_of, (requested_depot,) if requested_depot else ())
+        except ApplicationError as failure:
+            return render_template("neu/_tranchen.html", lots=(), problem=failure.message)
+        position = next((item for item in report.positions if (item.account_id, item.instrument_id) == (account_id, instrument_id)), None)
+        if position is None:
+            abort(404)
+        return render_template("neu/_tranchen.html", lots=[lot_view(lot) for lot in position.lots], problem=None)
+
     def analysis_net_view(as_of: date, depot_ids: tuple[str, ...], query: str) -> dict:
         """Reiter Kosten & Steuern (V10-360); Werte nur aus get_net_efficiency und simulate_sale."""
-        from portman_v10.application.portfolio_health import simulate_sale
+        from portman_v10.application.portfolio_health import simulate_sale, unrealized_summary
         job = period_returns_job(as_of, depot_ids)
         if not job["done"]:
             return {"pending": True, "count": job["count"], "total_steps": job["total"], "data_revision": None}
         if job["error"]:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, job["error"])
-        report = workflow.get_net_efficiency(as_of, depot_ids)
+        report = net_efficiency_report(as_of, depot_ids)
         masters = {item.instrument_id: item for item in all_pages(workflow.list_instruments)}
         names = account_names()
         zero = RationalAmount(0)
@@ -5430,11 +5469,6 @@ def create_app(
         def tone(view, value):
             return {**view, "tone": "positive" if zero < value else "negative" if value < zero else ""} if view else None
 
-        def lot_view(lot):
-            return {"date": neu_view.german_date(lot.acquired_on) if lot.acquired_on else None, "quantity": share_count(lot.quantity),
-                    "price": plain_euro(lot.cost / lot.quantity) if lot.cost is not None else None, "cost": plain_euro(lot.cost),
-                    "value": plain_euro(lot.value), "gain": tone(plain_euro(lot.gain, True), lot.gain),
-                    "advance": plain_euro(lot.advance) if lot.advance != zero else None, "taxable": plain_euro(lot.taxable, True)}
         ordered = sorted(report.positions, reverse=True,
                          key=lambda item: item.price * item.quantity if item.price is not None else zero)
         by_key, positions = {}, []
@@ -5448,7 +5482,10 @@ def create_app(
                               "quantity": share_count(item.quantity), "gain": tone(plain_euro(item.gain, True), item.gain),
                               "tax": plain_euro(item.tax), "tax_note": item.tax_note,
                               "advance_gaps": ", ".join(map(str, item.advance_gaps)) if item.tax is not None else "", "problem": item.problem,
-                              "lots": [lot_view(lot) for lot in item.lots]})
+                              "lots": len(item.lots),
+                              "sort": {"wert": str((item.price * item.quantity).display(2)) if item.price is not None else "",
+                                       "gewinn": str(item.gain.display(2)) if item.gain is not None else "",
+                                       "steuer": str(item.tax.display(2)) if item.tax is not None else ""}})
         sale = sale_error = None
         sale_key, sale_quantity = request.args.get("verkauf", ""), (request.args.get("stueck") or "").strip()
         if sale_key in by_key:
@@ -5471,7 +5508,10 @@ def create_app(
                         "reason": chosen.problem or chosen.tax_note
                         or ("Mindestens eine Tranche hat keinen Einstand oder der Kurs fehlt." if result.tax is None else None)}
         cost = report.cost
-        return {"pending": False, "data_revision": report.data_revision, "ter": percent_points(cost.ratio),
+        summary = unrealized_summary(report.positions)
+        unrealized = {"gain": tone(plain_euro(summary.gain, True), summary.gain), "tax": plain_euro(summary.tax),
+                      "net": plain_euro(summary.net, True), "taxed": summary.taxed, "open": summary.open}
+        return {"pending": False, "unrealized": unrealized, "data_revision": report.data_revision, "ter": percent_points(cost.ratio),
                 "fund_ter": percent_points(cost.fund_ratio) if cost.fund_ratio is not None else None,
                 "ter_cost": plain_euro(cost.yearly), "fund_weight": percent_points(cost.fund_weight, 1),
                 "ter_missing": [name_of(key) for key in cost.missing],
@@ -6072,7 +6112,7 @@ def create_app(
         query = (request.args.get("q") or "").strip()
         sections, summary, unvalued, data_revision = (), None, (), None
         returns_view = map_view = fees_view = capital_view = tax_view = trades_view = forecast_view = None
-        rebalancing_view = net_view = None
+        rebalancing_view = net_view = concentration_view = None
         if tab in {"rebalancing", "netto"}:
             scope = (requested_depot,) if requested_depot else ()
             try:
@@ -6162,6 +6202,8 @@ def create_app(
             else:
                 # Gewichtung rechnet der Kern (get_portfolio_weighting); hier nur Beschriftung und Darstellung.
                 data_revision = weighting.data_revision
+                from portman_v10.application.portfolio_health import concentration
+                spread = concentration([entry.ratio for item in weighting.dimensions if item.key == "asset" for entry in item.groups])
                 names = {depot.account_id: depot.name for depot in depots}
 
                 def instrument_label(instrument_id):
@@ -6170,6 +6212,10 @@ def create_app(
 
                 def percent_text(ratio):
                     return neu_view.de_number((ratio * RationalAmount(100)).display(2), min_decimals=2)
+                if spread is not None:
+                    concentration_view = {"largest": percent_text(spread.largest), "top5": percent_text(spread.top5),
+                                          "top10": percent_text(spread.top10),
+                                          "effective": neu_view.de_number(format(spread.effective, ".1f"), min_decimals=1)}
                 titles = {"asset": ("Nach Wertpapier", instrument_label),
                           "klasse": ("Nach Anlageklasse", lambda key: ASSET_CLASS_LABELS.get(key, key.capitalize())),
                           "depot": ("Nach Depot", lambda key: names.get(key, f"Depot {key[:8]}")),
@@ -6347,7 +6393,7 @@ def create_app(
         dim_labels = {"sektor": "Sektor", "branche": "Branche", "region": "Region", "land": "Land", "groesse": "Unternehmensgröße"}
         link = ANALYSIS_LINKS.get(tab)
         return render_template(
-            "neu/analyse.html", precompute_notice=precompute_notice(), tab=tab, tabs=ANALYSIS_TABS, sections=sections, summary=summary, unvalued=unvalued,
+            "neu/analyse.html", tab=tab, tabs=ANALYSIS_TABS, sections=sections, summary=summary, unvalued=unvalued,
             expanded_sections=frozenset(request.args.getlist("expanded")),
             dim=dim, dims=tuple((key, label or dim_labels[key], label is not None) for key, label in dims),
             asset_section=sections[0] if sections else None, further_section=further.get(dim),
@@ -6355,32 +6401,12 @@ def create_app(
             is_today=as_of == today, step=step, steps=STEPS, depots=depots, selected_depot=requested_depot, error=error,
             tab_link=(url_for(link[0]), link[1]) if link else None, data_revision=data_revision,
             returns=returns_view, perf_map=map_view, rp="q" if request.args.get("rp") == "q" else "m",
-            rebalancing=rebalancing_view, netto=net_view, fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view, forecast=forecast_view,
+            concentration=concentration_view, rebalancing=rebalancing_view, netto=net_view, fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view, forecast=forecast_view,
             manual_ok=request.args.get("manual_ok"), manual_error=request.args.get("manual_error"),
             cp="j" if request.args.get("cp") == "j" else "m",
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
             prices_url=url_for("neu_fetch_api_prices"),
             nav=neu_view.NEU_NAV, active="neu_analysis_page", branch=branch, commit=commit, profile=profile)
-
-    def precompute_notice() -> str | None:
-        """Stufe 3 (Nutzerentscheidung 13. Dezember 2026): Während der Neuberechnung zeigen Ansichten den alten Stand mit
-        deutlichem Hinweis. Ohne laufenden Hintergrund wird nie ein alter Stand gezeigt."""
-        getter = getattr(workflow, "get_precompute_status", None)
-        if getter is None:
-            return None
-        try:
-            status = getter()
-        except (ApplicationError, OSError, ValueError):
-            return None
-        if not (status.serves_stale and status.stale and status.computed_at):
-            return None
-        try:
-            when = datetime.fromisoformat(status.computed_at).strftime("%d.%m.%Y, %H:%M Uhr")
-        except ValueError:
-            when = status.computed_at
-        return (f"Rechenwerte (Rendite, Dashboard, Gebühren, Steuern) können noch den Stand vom {when} zeigen. "
-                "Nach der letzten Änderung wird im Hintergrund neu berechnet"
-                + (" (läuft gerade)" if status.running else "") + "; danach die Seite neu laden.")
 
     def background_pending() -> int:
         """Hintergrunddienst (docs/Hintergrunddienst.md): offene Vorschauen des Ordnerlaufs; ohne Dienst 0."""
@@ -6430,6 +6456,11 @@ def create_app(
             abort(404)
         return render_template("neu/_lauf_details.html",
                                details=background.get_background_run_details(request.args.get("lauf", ""), request.args.get("auftrag", "")))
+
+    @app.get("/neu/einstellungen")
+    def neu_design_settings():
+        return render_template("neu/einstellungen.html", nav=neu_view.NEU_NAV, active="neu_design_settings",
+                               branch=branch, commit=commit, profile=profile)
 
     @app.post("/neu/hintergrund/einstellungen")
     def neu_background_settings_save():
