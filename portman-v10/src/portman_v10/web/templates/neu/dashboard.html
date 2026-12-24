@@ -227,7 +227,7 @@
           <tr><th scope="row">{{ tip("Portfoliowert", "Depotwert am Stichtag laut Monatsrechnung (Kurswerte aller bewerteten Positionen).") }}</th><td class="num">{{ m.end_value.text if m.end_value else '–' }}</td><td></td></tr>
           <tr><th scope="row">{{ tip("Anfangswert", "Depotwert am Tag vor Beginn des Zeitraums. Der Zeitraum beginnt mit dem ersten Monat, ab dem Depotwert und alle Kapitalbewegungen bewertet sind.") }}</th><td class="num">{{ m.start_value.text if m.start_value else '–' }}</td><td></td></tr>
           <tr><th scope="row">{{ tip("Kapitalfluss", "Netto eingesetztes Geld im Zeitraum: Käufe − Verkäufe + Einlieferungen − Auslieferungen.") }}</th><td class="num">{{ m.net_flow.text if m.net_flow else '–' }}</td><td></td></tr>
-          <tr class="db-returns-sum"><th scope="row">{{ tip("Wertzuwachs", "Gewinn im Zeitraum: Portfoliowert − Anfangswert − Kapitalfluss. Enthält Kursgewinne und Erträge nach Gebühren und Steuern.") }}</th><td class="num tone-{{ m.gain_tone }}">{{ m.gain.text if m.gain else '–' }}</td><td></td></tr>
+          <tr class="db-returns-sum"><th scope="row">{{ tip("Wertzuwachs", "Gewinn im Zeitraum: Portfoliowert − Anfangswert − Kapitalfluss. Enthält realisierte und nicht realisierte Kursgewinne; Dividenden, Gebühren und Steuern stehen in der Aufstellung darunter.") }}</th><td class="num tone-{{ m.gain_tone }}">{{ m.gain.text if m.gain else '–' }}</td><td></td></tr>
           <tr class="db-returns-gap"><th scope="row">{{ tip("IZF", "Interner Zinsfuß: geldgewichtete Rendite pro Jahr. Berücksichtigt, wann wie viel Geld investiert war – Ein- und Auszahlungen zu guten oder schlechten Zeitpunkten verändern das Ergebnis. Kapitalflüsse werden zur Monatsmitte angesetzt.") }}</th><td></td><td class="pill-cell" id="db-irr">{{ pill(m.irr, m.irr_note) }}</td></tr>
           <tr><th scope="row">{{ tip("TTWROR", "True Time-Weighted Rate of Return: zeitgewichtete Rendite über den ganzen Zeitraum. Die Monatsrenditen werden verkettet, sodass Zeitpunkt und Höhe der Ein- und Auszahlungen keine Rolle spielen – sie misst die Wertentwicklung der Anlagen selbst.") }}</th><td></td><td class="pill-cell" id="db-ttwr">{{ pill(m.ttwr) }}</td></tr>
           <tr><th scope="row">{{ tip("TTWROR p. a.", "TTWROR auf ein Jahr umgerechnet: (1 + TTWROR) hoch (365 ÷ Tage im Zeitraum) − 1. Vergleichbar mit dem IZF.") }}</th><td></td><td class="pill-cell" id="db-ttwr-annual">{{ pill(m.ttwr_annual) }}</td></tr>
@@ -235,13 +235,31 @@
           <tr><th scope="row">{{ tip("Sharpe Ratio", "Mehrrendite gegenüber einer sicheren Anlage je Einheit Schwankung: (mittlere Monatsrendite − risikofreier Zins) ÷ Schwankung, auf ein Jahr hochgerechnet. Über 1 gilt als gut, unter 0 war die sichere Anlage besser.") }}</th><td></td><td class="pill-cell" id="db-sharpe"><span class="db-pill">{{ dash.sharpe.ratio or "–" }}</span></td></tr>{% endif %}
         </tbody>
       </table>
+      {% if dash.profit %}{% set p = dash.profit %}
+      {% macro profit_row(label, text, item, strong=False) %}<tr{% if strong %} class="db-returns-sum"{% endif %}><th scope="row">{{ tip(label, text) }}</th><td class="num tone-{{ item.tone }}">{{ item.amount.text if item.amount else '–' }}{% if item.amount and not item.complete %}<sup title="Unvollständig: nicht alle Vorgänge bewertet">*</sup>{% endif %}</td><td class="pill-cell">{% if item.ratio %}{{ pill(item.ratio) }}{% endif %}</td></tr>{% endmacro %}
+      <details class="db-returns-fold" id="db-profit-fold" open><summary>Gewinn{% if p.since %} seit {{ p.since }}{% endif %}</summary>
+      <table class="db-returns-table db-returns-profit" id="db-returns-profit">
+        <thead><tr><th scope="col"><span class="visually-hidden">Bestandteil</span></th><th scope="col" class="num">in EUR</th><th scope="col"><span class="visually-hidden">Quote</span></th></tr></thead>
+        <tbody>
+          {{ profit_row("Kursgewinn", "Nicht realisierter Kursgewinn der gehaltenen Wertpapiere; Prozent auf deren Einstand" ~ (" (Wert zu Beginn des Zeitraums oder späterer Kaufwert)." if period_start else "."), p.capital_gains) }}
+          {{ profit_row("Realisiert (Brutto)", "Kursgewinn aus Verkäufen vor Gebühren und Steuern; Prozent auf den Einstand der verkauften Stücke.", p.realized) }}
+          {{ profit_row("Dividenden (Brutto)", "Dividenden und Ausschüttungen vor Steuern; Prozent auf den Einstand aller gehaltenen und verkauften Stücke.", p.dividends) }}
+          {{ profit_row("Zinsen (Brutto)", "Zinsen, die direkt auf dem Depot gebucht sind. Zinsen der Geldkonten stehen in der Kachel „Cash“.", p.interest) }}
+          {{ profit_row("Gewinn", "Kursgewinn + Realisiert + Dividenden + Zinsen, vor Gebühren und Steuern.", p.gain, True) }}
+          {{ profit_row("Gebühren", "Belegte Gebühren für Käufe, Verkäufe und Depot. Laufende Fondskosten (TER) stecken bereits im Kurs.", p.fees) }}
+          {{ profit_row("Steuern", "Belegte einbehaltene Steuern abzüglich Erstattungen. Künftige Steuern auf den Kursgewinn sind nicht enthalten.", p.taxes) }}
+          {{ profit_row("Nettogewinn", "Gewinn − Gebühren − Steuern. Weicht vom Wertzuwachs ab: Dieser enthält nur Kursgewinne und beginnt erst mit dem ersten vollständig bewerteten Monat.", p.net, True) }}
+        </tbody>
+      </table></details>
+      {% endif %}
       {% if m.years %}
+      <details class="db-returns-fold" id="db-returns-fold"><summary>Jahre {{ m.years[-1].year }}{% if m.years|length > 1 %} bis {{ m.years[0].year }}{% endif %}</summary>
       <table class="db-returns-table db-returns-years" id="db-returns-years">
         <thead><tr><th scope="col">Jahr</th><th scope="col" class="num">{{ tip("Wertzuwachs", "Depotwert Jahresende − Depotwert Vorjahresende − Kapitalfluss des Jahres; laufendes Jahr bis zum Stichtag.") }}</th><th scope="col" class="num">{{ tip("TTWROR", "Zeitgewichtete Rendite des Kalenderjahres (Monatsrenditen verkettet). *: einzelne Monate nur über die bewerteten Wertpapiere.") }}</th></tr></thead>
         <tbody>
           {% for year in m.years %}<tr><th scope="row">{{ year.year }}</th><td class="num tone-{{ year.tone }}">{{ year.change.text if year.change else '–' }}</td><td class="pill-cell">{{ pill(year.ttwr) }}{% if year.partial %}<sup title="Teilweise: einzelne Monate nur über die bewerteten Wertpapiere">*</sup>{% endif %}</td></tr>{% endfor %}
         </tbody>
-      </table>
+      </table></details>
       {% endif %}
       <p class="db-hint">IZF und TTWROR über denselben Zeitraum bis {{ m.until }}{% if m.irr_note %}; IZF: {{ m.irr_note }}{% endif %}. {{ "Jahreswerte innerhalb des gewählten Zeitraums;" if period_start else "Jahre: laufendes Jahr bis zum Stichtag;" }} „–“ nicht bestimmbar (nie 0).</p>
       {% if dash.sharpe %}{% set zins_problems = get_flashed_messages(category_filter=["zins"]) %}<details class="db-sharpe-settings" id="db-sharpe-settings"{% if zins_problems %} open{% endif %}><summary>Sharpe Ratio: {% if dash.sharpe.ratio %}{{ dash.sharpe.months }} volle Monate vom {{ dash.sharpe.since }} bis {{ dash.sharpe.until }}{% else %}erst ab 12 vollen Monaten, vorhanden {{ dash.sharpe.months }}{% endif %} · risikofreier Zins {{ dash.sharpe.risk_free }}&nbsp;% p. a. <span class="db-more">ändern</span></summary>

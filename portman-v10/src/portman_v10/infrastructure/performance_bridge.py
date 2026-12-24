@@ -1159,6 +1159,7 @@ class _Builder:
                 fifo.split(quantity)
             else:
                 fifo.mark_unknown()
+        held_basis = sold_basis = ZERO
         for instrument in sorted(fifos):
             key = (instrument, None, None)
             total = total_capital_gain(start_values.get(instrument, ZERO), end_values.get(instrument, ZERO),
@@ -1173,6 +1174,9 @@ class _Builder:
                 if realized != ZERO or fifos[instrument].has_sale:
                     self._put("realized_capital_gains", key, realized)
                 self._put("capital_gains", key, None if total is None else total - realized)
+                sold_basis = sold_basis + fifos[instrument].sold_basis
+                if total is not None:
+                    held_basis = held_basis + end_values.get(instrument, ZERO) - (total - realized)
 
         # Währungsgewinne Cash (PP): Endwert − Anfangswert − Bewegungen je Fremdwährung, jeweils in Berichtswährung.
         foreign_currencies = set(self.foreign_flows) | {
@@ -1208,7 +1212,8 @@ class _Builder:
                 positions.append(PerformanceBridgePosition(instrument, account, foreign, part.amount, part.completeness,
                                                            len(part.events)))
             return total, PerformanceBridgeCategory(name, total.amount if sums else ZERO,
-                                                    total.completeness if sums else "complete", tuple(positions))
+                                                    total.completeness if sums else "complete", tuple(positions),
+                                                    {"capital_gains": held_basis, "realized_capital_gains": sold_basis}.get(name))
 
         built = {name: category(name, sums) for name, sums in self.categories.items()}
         order = ("capital_gains", "realized_capital_gains", "earnings", "fees", "taxes", "currency_gains", "neutral_transfers")

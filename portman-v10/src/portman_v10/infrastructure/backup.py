@@ -8,11 +8,27 @@ import sqlite3
 from uuid import uuid4
 
 from portman_v10.application.contracts import ApplicationError, ErrorCode
+from portman_v10.infrastructure.dashboard_cash import SELECTION_NAME
+from portman_v10.infrastructure.portfolio_health import SETTINGS_NAME
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
+
+# V10-364: vom Nutzer eingetragene Angaben neben der Datenbank (Cash-Kachel, Zielgewichte, risikofreier Zins).
+SETTINGS_FILES = (SELECTION_NAME, SETTINGS_NAME)
+BUNDLE_DATABASE = "portman.sqlite3"                  # fester Name im Sicherungspaket
+DATABASE_NAMES = ("v10.sqlite", BUNDLE_DATABASE)     # Name im Profil: Web und Tray, sonst älteres Kernprofil
+
+
+def profile_database(folder: str | Path) -> Path:
+    """Vorhandene Datenbank eines Profils; legt nie eine leere an."""
+    for name in DATABASE_NAMES:
+        path = Path(folder) / name
+        if path.is_file() and path.stat().st_size:
+            return path
+    raise ApplicationError(ErrorCode.NOT_FOUND, f"Im Profil {folder} liegt keine Datenbank (v10.sqlite oder portman.sqlite3)")
 
 
 class ProfileBackup:
-    """Sichert SQLite per Online Backup API und die im Snapshot referenzierten Belege."""
+    """Sichert SQLite per Online Backup API, die im Snapshot referenzierten Belege und vorhandene Einstellungsdateien."""
 
     FORMAT_VERSION = 1
 
@@ -56,7 +72,16 @@ class ProfileBackup:
                 if _file_hash(target_path) != expected_hash:
                     raise ApplicationError(ErrorCode.STORAGE_ERROR, "Beleg konnte nicht unverändert gesichert werden")
                 files[Path(relative).as_posix()] = expected_hash
-            manifest = {"format_version": self.FORMAT_VERSION, "files": files}
+            for name in SETTINGS_FILES:
+                source_path = self.profile / name
+                if source_path.is_symlink():
+                    raise ApplicationError(ErrorCode.STORAGE_ERROR, f"Einstellungsdatei {name} ist eine Verknüpfung und wird nicht gesichert")
+                if source_path.is_file():
+                    content = source_path.read_bytes()
+                    (staging / name).write_bytes(content)
+                    files[name] = sha256(content).hexdigest()
+            manifest = {"format_version": self.FORMAT_VERSION, "files": files,
+                        "database_name": self.store.path.name if self.store.path.name in DATABASE_NAMES else BUNDLE_DATABASE}
             (staging / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2), encoding="utf-8")
             staging.replace(destination)
             return destination
@@ -76,13 +101,16 @@ class ProfileBackup:
             if manifest.get("format_version") != cls.FORMAT_VERSION or not isinstance(manifest.get("files"), dict):
                 raise ValueError("unbekanntes Sicherungsformat")
             database_relative = "portman.sqlite3"
+            database_name = manifest.get("database_name", BUNDLE_DATABASE)  # ältere Sicherungen ohne Angabe
+            if database_name not in DATABASE_NAMES:
+                raise ValueError("unbekannter Datenbankname im Manifest")
             if database_relative not in manifest["files"]:
                 raise ValueError("Datenbankhash fehlt im Manifest")
             for relative, expected in manifest["files"].items():
                 relative_path = Path(relative)
                 if relative_path.is_absolute() or ".." in relative_path.parts:
                     raise ValueError("ungültiger Bundle-Pfad")
-                if relative != database_relative and not relative.startswith("documents/"):
+                if relative != database_relative and relative not in SETTINGS_FILES and not relative.startswith("documents/"):
                     raise ValueError("unerwarteter Dateipfad im Manifest")
                 candidate = bundle / relative_path
                 try:
@@ -120,14 +148,14 @@ class ProfileBackup:
             raise ApplicationError(ErrorCode.STORAGE_ERROR, "Sicherung ist ungültig oder unvollständig") from error
         destination_profile.mkdir(parents=True, exist_ok=True)
         try:
-            shutil.copyfile(bundle / "portman.sqlite3", destination_profile / "portman.sqlite3")
+            shutil.copyfile(bundle / "portman.sqlite3", destination_profile / database_name)
             for relative in manifest["files"]:
-                if not relative.startswith("documents/"):
+                if relative == "portman.sqlite3":
                     continue
                 target = destination_profile / Path(relative)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(bundle / Path(relative), target)
-            restored = SQLiteStore(destination_profile / "portman.sqlite3")
+            restored = SQLiteStore(destination_profile / database_name)
             restored.migrate()
             return restored
         except (OSError, RuntimeError, sqlite3.Error) as error:

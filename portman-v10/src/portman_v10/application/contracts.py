@@ -3469,6 +3469,7 @@ class PerformanceBridgeCategory:
     amount: RationalAmount | None
     completeness: PerformanceCompleteness
     positions: tuple[PerformanceBridgePosition, ...] = ()
+    basis: RationalAmount | None = None  # nur Kurserfolge: Einstand der gehaltenen bzw. verkauften Stücke mit bekanntem Erfolg
 
 
 @dataclass(frozen=True, slots=True)

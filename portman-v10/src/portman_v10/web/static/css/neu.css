@@ -1120,3 +1120,14 @@ dialog.fill-dialog::backdrop { background: rgb(0 0 0 / .35); }
 .db-cash-terms { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; flex: 1 1 100%; min-width: 0; margin: 0; padding: 8px 0 0; border: 0; border-top: 1px solid var(--border); }
 .db-cash-terms legend { float: left; width: 220px; max-width: 100%; padding: 0; font-weight: 600; color: var(--text); }
 .db-cash-terms label { display: inline-flex; align-items: center; gap: 6px; }
+
+/* V10-365: Gewinnaufstellung, ausklappbare Jahre und gleich hohe Kacheln je Reihe */
+.db-summary-grid { align-items: stretch; }
+.db-returns-fold { margin-top: 14px; }
+.db-returns-fold > summary { cursor: pointer; padding: 6px 4px; font-size: var(--type-2); font-weight: 600; }
+.db-returns-fold > .db-returns-table { margin-top: 0; }
+#db-activities, #db-movers { display: flex; flex-direction: column; }
+#db-activities > .db-mini-list, #db-movers > .db-switch { flex: 1 1 0; min-height: 380px; }
+#db-activities > .db-mini-list { overflow-y: auto; }
+#db-movers > .db-switch { grid-template-rows: minmax(0, 1fr); align-items: stretch; }
+#db-movers .db-switch-first, #db-movers .db-switch-second { overflow-y: auto; }

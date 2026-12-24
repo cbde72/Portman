@@ -135,6 +135,7 @@ class PeriodFifo:
     def __init__(self, quantity: RationalAmount | None, value: RationalAmount | None):
         self._lots: list[list[RationalAmount | None]] = []
         self._realized = ZERO
+        self._sold_basis = ZERO
         self._known = True
         self._has_sale = False
         if quantity is None:
@@ -170,6 +171,7 @@ class PeriodFifo:
             if lot[0] == ZERO:
                 self._lots.pop(0)
         self._realized = self._realized + proceeds - basis
+        self._sold_basis = self._sold_basis + basis
 
     def split(self, delta: RationalAmount | None) -> None:
         """Reiner Split (gleiches Wertpapier, kein Geld): Stücke aller Lots im Verhältnis neu/alt, Basis unverändert.
@@ -201,6 +203,11 @@ class PeriodFifo:
         if not self._has_sale:
             return ZERO
         return self._realized if self._known else None
+
+    @property
+    def sold_basis(self) -> RationalAmount | None:
+        """Basis (Einstand) der verkauften Stücke; None, wenn die Zuordnung nicht belegt ist."""
+        return self._sold_basis if self._known or not self._has_sale else None
 
 
 def total_capital_gain(start_value: RationalAmount | None, end_value: RationalAmount | None,

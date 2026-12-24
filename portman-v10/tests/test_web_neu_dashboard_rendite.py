@@ -1,11 +1,13 @@
 """Dashboard-Kachel Rendite (Nutzerauftrag 20.12.2026): nur Kernwerte, formatiert."""
+import re
 import time
 import unittest
 from datetime import date
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from portman_v10.application.contracts import CapitalMonth, PeriodReturn, PortfolioReturns
+from portman_v10.application.contracts import CapitalMonth, PerformanceBridgeCategory, PerformanceBridgePosition, PeriodReturn, PortfolioReturns
+from portman_v10.application.profit_summary import profit_summary
 from portman_v10.domain.rational import RationalAmount as R
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from test_web_neu_analyse import NeuAnalysePageTests
@@ -137,6 +139,62 @@ class NeuDashboardReturnTileTests(NeuAnalysePageTests):
         self.assertIn("2026", years_part)
         self.assertIn("+1.000,00", years_part, "Wertzuwachs 2026: 5500 − 0 − 4500")
         self.assertNotIn("2014", years_part, "Renditen erst ab 2015 (Nutzerauftrag 19.12.2026)")
+
+    def test_tile_lists_profit_after_fees_and_taxes_and_folds_years(self):
+        """V10-365: Gewinnaufstellung aus der Brücke, Jahre eingeklappt."""
+        capital = (CapitalMonth(date(2026, 1, 1), date(2026, 1, 31), R(5000), R(4000), R(0), R(0), R(0), R(4000)),
+                   CapitalMonth(date(2026, 2, 1), date(2026, 2, 28), R(5200), R(0), R(0), R(0), R(0), R(4000)))
+        months = tuple(PeriodReturn(item.period_start, item.period_end, R(1, 10), "complete") for item in capital)
+        years = (PeriodReturn(date(2026, 1, 1), date(2026, 2, 28), R(21, 100), "complete"),)
+        with patch.object(ImportWorkflow, "get_period_returns",
+                          return_value=PortfolioReturns("EUR", (), 3, months, (), years, capital)), \
+                patch.object(ImportWorkflow, "get_performance_bridge", return_value=SimpleNamespace(categories=bridge_categories())):
+            html = self._get("/neu?date=2026-02-28")
+            deadline = time.monotonic() + 5
+            while "Verlauf wird berechnet" in html and time.monotonic() < deadline:
+                time.sleep(0.02)
+                html = self._get("/neu?date=2026-02-28")
+        profit = html[html.index('id="db-returns-profit"'):html.index('id="db-returns-fold"')]
+        texts = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", re.sub(r'<span class="db-tip-text".*?</span>', "", profit))).replace("&nbsp;", " ")
+        for expected in ("Kursgewinn i +1.000,00 ↑ 25,00 %", "Realisiert (Brutto) i +200,00 ↑ 20,00 %", "Dividenden (Brutto) i +100,00 * ↑ 2,00 %",
+                         "Zinsen (Brutto) i +5,00 ↑ 0,10 %", "Gewinn i +1.305,00 *", "Gebühren i −30,00", "Steuern i −75,00",
+                         "Nettogewinn i +1.200,00 *"):
+            self.assertIn(expected, texts)
+        self.assertRegex(html, r'id="db-profit-fold" open><summary>Gewinn seit [^<]+</summary>\s*<table class="db-returns-table db-returns-profit"')
+        self.assertEqual(html.count("<details"), html.count("</details>"))
+        fold = html[html.index('id="db-returns-fold"'):]
+        self.assertTrue(fold.startswith('id="db-returns-fold"><summary>Jahre 2026</summary>'), "eingeklappt")
+        self.assertIn('id="db-returns-years"', fold[:fold.index("</details>")])
+
+
+def bridge_categories():
+    def row(name, amount, *positions, basis=None, completeness="complete"):
+        return PerformanceBridgeCategory(name, amount, completeness, positions, basis)
+    return (row("capital_gains", R(1000), basis=R(4000)), row("realized_capital_gains", R(200), basis=R(1000)),
+            row("earnings", R(105), PerformanceBridgePosition("a", None, None, R(100), "complete", 1),
+                PerformanceBridgePosition("b", None, None, None, "unknown", 1),
+                PerformanceBridgePosition(None, "konto", None, R(5), "complete", 1), completeness="incomplete"),
+            row("fees", R(30)), row("taxes", R(75)))
+
+
+class ProfitSummaryTests(unittest.TestCase):
+    def test_unknown_parts_are_never_zero(self):
+        self.assertIsNone(profit_summary(()))
+        self.assertIsNone(profit_summary(None))
+        rows = {item.category: item for item in bridge_categories()}
+        rows["realized_capital_gains"] = PerformanceBridgeCategory("realized_capital_gains", None, "unknown", (), R(0))
+        value = profit_summary(rows.values())
+        self.assertEqual((value.realized.amount, value.realized.ratio, value.realized.complete), (None, None, False))
+        self.assertEqual((value.gain.amount, value.gain.complete), (R(1105), False), "bekannter Teilbetrag, gekennzeichnet")
+        unknown = profit_summary(PerformanceBridgeCategory(name, None, "unknown") for name in rows)
+        self.assertIsNone(unknown.net.amount)
+
+    def test_no_income_is_zero_without_ratio(self):
+        rows = {item.category: item for item in bridge_categories()}
+        rows["earnings"] = PerformanceBridgeCategory("earnings", R(0), "complete")
+        value = profit_summary(rows.values())
+        self.assertEqual((value.interest.amount, value.interest.ratio, value.interest.complete), (R(0), None, True))
+        self.assertEqual((value.net.amount, value.net.complete), (R(1095), True))
 
 
 if __name__ == "__main__":

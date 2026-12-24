@@ -6479,6 +6479,8 @@ def create_app(
                       "share_part": f"{min(100, max(0, row.share.numerator * 100 / row.share.denominator)):.2f}" if row.share is not None else None,
                       "url": url_for("account_detail", account_id=row.account_id)} for row in tile.rows]}
 
+    DASHBOARD_LIST_ROWS = 24  # Aktivitäten und Top Mover: füllen die Höhe der Kachel Rendite, der Rest ist scrollbar
+
     def dashboard_overview(as_of, step, requested_depot, depots, weighting, masters):
         """Kompakte Stichtagsansichten aus den bestehenden Kernwerten."""
         from portman_v10.application.depot_totals import holdings_totals
@@ -6534,13 +6536,13 @@ def create_app(
                     "ratio": neu_view.percent_view(value.return_ratio),
                     "estimated": getattr(value, "purchase_source", None) in {"report", "mixed"}}))
             movers.sort(key=lambda entry: entry[0], reverse=True)
-            overview["winners"] = [row for ratio, row in movers if RationalAmount(0) < ratio][:6]
-            overview["losers"] = [row for ratio, row in reversed(movers) if ratio < RationalAmount(0)][:6]
+            overview["winners"] = [row for ratio, row in movers if RationalAmount(0) < ratio][:DASHBOARD_LIST_ROWS]
+            overview["losers"] = [row for ratio, row in reversed(movers) if ratio < RationalAmount(0)][:DASHBOARD_LIST_ROWS]
             for depot in scoped:
-                page = workflow.list_depot_activities(depot.account_id, limit=6, as_of=as_of)
+                page = workflow.list_depot_activities(depot.account_id, limit=DASHBOARD_LIST_ROWS, as_of=as_of)
                 activities.extend(page.items)
             unique = {item.event_id: item for item in activities}
-            recent = sorted(unique.values(), key=lambda item: (item.booking_date, item.event_id), reverse=True)[:6]
+            recent = sorted(unique.values(), key=lambda item: (item.booking_date, item.event_id), reverse=True)[:DASHBOARD_LIST_ROWS]
             for item in recent:
                 view = activity_view(item, lambda account_id: names.get(account_id))
                 overview["activities"].append({**security(item.instrument_id), "kind": view["kind"],
@@ -6898,6 +6900,16 @@ def create_app(
                 "months": sharpe.months, "since": neu_view.german_date(sharpe.since) if sharpe.since else None,
                 "until": neu_view.german_date(sharpe.until) if sharpe.until else None,
                 "risk_free": format(sharpe.risk_free.normalize(), "f").replace(".", ",")}
+            from portman_v10.application.profit_summary import profit_summary
+            profit = profit_summary(result.bridge)
+            if profit is not None:
+                def profit_line(item, deducted=False):
+                    amount = ZERO_RATIONAL - item.amount if deducted and item.amount is not None else item.amount
+                    return {"amount": euro(amount, True), "complete": item.complete, "ratio": neu_view.percent_view(item.ratio),
+                            "tone": "" if amount is None or amount == ZERO_RATIONAL else "positive" if ZERO_RATIONAL < amount else "negative"}
+                dash["profit"] = {"since": dash.get("first_date"), **{
+                    name: profit_line(getattr(profit, name), name in {"fees", "taxes"})
+                    for name in ("capital_gains", "realized", "dividends", "interest", "gain", "fees", "taxes", "net")}}
             metrics = result.metrics
             if metrics is not None:
                 # Kachel Rendite (Nutzerauftrag 20.12.2026): IZF, TTWR und Wertzuwachs je Jahr rechnet der Kern.
