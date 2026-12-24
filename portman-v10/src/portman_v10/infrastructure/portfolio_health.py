@@ -1,6 +1,6 @@
 """Datenbeschaffung für Risiko, Rebalancing, Kosten und Steuern (V10-358 bis V10-360), nur lesend.
 
-Zielgewichte, Band und risikofreier Zins stehen als Anzeigeeinstellung in ``analyse-einstellungen.json`` im
+Zielgewichte, Band, risikofreier Zins und die Regeln des Ist-Stands stehen als Anzeigeeinstellung in ``analyse-einstellungen.json`` im
 Datenordner (kein Buchungsinhalt). Kurse für die Korrelation kommen ausschließlich aus dem lokalen Kurscache.
 """
 
@@ -14,6 +14,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from portman_v10.application.contracts import ApplicationError, ErrorCode
+from portman_v10.application.portfolio_check import PortfolioRules
 from portman_v10.application.portfolio_health import AnalysisSettings, OpenLot, lot_position
 from portman_v10.domain.rational import RationalAmount
 
@@ -22,12 +23,32 @@ ZERO = RationalAmount(0)
 ADVANCE_TAX_KINDS = frozenset({"CAPITAL_GAINS_TAX", "SOLIDARITY_SURCHARGE", "CHURCH_TAX"})
 
 
+RULE_VALUES = ("max_single", "max_fund", "min_position", "max_ter", "max_overlap", "tolerance")
+RULE_TARGETS = ("positions", "regions", "sectors")
+
+
+def _rules(raw) -> PortfolioRules:
+    """Unlesbare Regeln gelten als nicht gesetzt; die übrigen Einstellungen bleiben davon unberührt."""
+    try:
+        values = {key: Decimal(raw[key]) for key in RULE_VALUES if raw.get(key) is not None}
+        targets = {key: tuple((str(name), Decimal(value)) for name, value in raw.get(key, {}).items()) for key in RULE_TARGETS}
+        rules = PortfolioRules(**values, **targets)
+        return PortfolioRules() if rules.problem() else rules
+    except (ValueError, TypeError, AttributeError, InvalidOperation):
+        return PortfolioRules()
+
+
+def _rules_json(rules: PortfolioRules) -> dict:
+    values = {key: format(getattr(rules, key), "f") for key in RULE_VALUES if getattr(rules, key) is not None}
+    return {**values, **{key: {name: format(value, "f") for name, value in getattr(rules, key)} for key in RULE_TARGETS}}
+
+
 def load_settings(folder: Path) -> AnalysisSettings:
     """Fehlende oder beschädigte Datei: Vorgaben ohne Zielgewichte."""
     try:
         raw = json.loads((folder / SETTINGS_NAME).read_text(encoding="utf-8"))
         settings = AnalysisSettings(tuple((str(key), Decimal(value)) for key, value in raw["targets"].items()),
-                                    Decimal(raw["band"]), Decimal(raw["risk_free"]))
+                                    Decimal(raw["band"]), Decimal(raw["risk_free"]), _rules(raw.get("rules") or {}))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, InvalidOperation):
         return AnalysisSettings()
     return AnalysisSettings() if settings.problem() else settings
@@ -40,7 +61,8 @@ def save_settings(folder: Path, settings: AnalysisSettings) -> AnalysisSettings:
     target = folder / SETTINGS_NAME
     temporary = target.with_suffix(".tmp")
     temporary.write_text(json.dumps({"targets": {key: format(value, "f") for key, value in settings.targets},
-                                     "band": format(settings.band, "f"), "risk_free": format(settings.risk_free, "f")},
+                                     "band": format(settings.band, "f"), "risk_free": format(settings.risk_free, "f"),
+                                     "rules": _rules_json(settings.rules)},
                                     ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(temporary, target)
     return settings

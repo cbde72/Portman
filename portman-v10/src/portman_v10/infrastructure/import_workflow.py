@@ -2767,6 +2767,78 @@ class ImportWorkflow(OnlineServiceMixin):
         return allocation_drift([(group.key, group.amount, group.ratio) for group in classes.groups], classes.total,
                                 self.get_analysis_settings())
 
+    def get_portfolio_check(self, as_of, account_ids=(), look_through=False):
+        """V10-390: Einordnung je Wertpapier nach den gespeicherten Regeln; ``look_through`` ergänzt die Fondsdurchschau."""
+        from portman_v10.application.portfolio_check import check_portfolio
+        from portman_v10.application.portfolio_health import allocation_drift
+        from portman_v10.domain.rational import RationalAmount
+
+        weighting = self.get_portfolio_weighting(as_of, tuple(account_ids), "EUR")
+        dimensions = {item.key: item for item in weighting.dimensions}
+        masters, settings = self._all_instruments(), self.get_analysis_settings()
+        assets, classes = dimensions["asset"], dimensions["klasse"]
+        look, look_error = None, None
+        if look_through:
+            try:
+                look = self._look_through(weighting, masters, settings, as_of, account_ids)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                logging.getLogger(__name__).info("Fondsdurchschau nicht verfügbar: %s", error)
+                look_error = str(error) if type(error) is ValueError else "Der Datenserver ist nicht erreichbar oder antwortet unerwartet."
+        return check_portfolio(
+            [(group.key, group.amount, group.ratio) for group in assets.groups], assets.unvalued_instrument_ids, assets.total,
+            {key: item.asset_type for key, item in masters.items()},
+            {key: RationalAmount.from_decimal(item.ter_percent.text) for key, item in masters.items() if item.ter_percent},
+            {key: item.isin for key, item in masters.items()}, settings,
+            allocation_drift([(group.key, group.amount, group.ratio) for group in classes.groups], classes.total, settings),
+            look, look_error, weighting.data_revision)
+
+    def _look_through(self, weighting, masters, settings, as_of, account_ids):
+        from portman_v10.application.portfolio_check import LookThrough, company_exposure, fund_overlaps, share_gaps
+        from portman_v10.application.region_analysis import region_groups
+        from portman_v10.application.sector_analysis import UNCLASSIFIED, sector_groups
+
+        holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False,
+                                           include_combined=True, include_costs=False, include_evidence=False)
+        rules, options = settings.rules, {"all_positions": True, "holdings_as_of": as_of}
+        result = self.get_xray_positions(weighting, holdings, masters, **options)
+        pairs, covered = fund_overlaps(result["rows"])
+        sectors, sector_unknown = share_gaps(sector_groups(result["rows"]), rules.sectors, settings.band, UNCLASSIFIED)
+        located = self.get_xray_positions(weighting, holdings, masters, geography=True, **options)["rows"] if rules.regions else ()
+        regions, region_unknown = share_gaps(region_groups(located) if located else (), rules.regions, settings.band, UNCLASSIFIED)
+        return LookThrough(pairs, covered, company_exposure(result["rows"]), regions, sectors, region_unknown, sector_unknown,
+                           result.get("data_as_of"))
+
+    def get_sale_effects(self, as_of, instrument_id, account_ids=()):
+        """V10-390: Gewinn, geschätzte Steuer und neue Gewichtung beim Verkauf eines Wertpapiers; bucht nichts."""
+        from portman_v10.application.portfolio_check import sale_effects
+        from portman_v10.application.portfolio_health import simulate_sale
+        from portman_v10.infrastructure.portfolio_health import open_positions
+
+        report = self.get_portfolio_check(as_of, account_ids)
+        row = next((item for item in report.rows if item.instrument_id == instrument_id), None)
+        if row is None:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Das Wertpapier ist an diesem Stichtag nicht im Bestand")
+        if row.amount is None:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ohne Kurswert in EUR sind die Folgen eines Verkaufs nicht berechenbar")
+        holdings = self.get_depot_holdings(as_of, tuple(account_ids), include_history=False, include_closed=False)
+        chosen = replace(holdings, items=tuple(item for item in holdings.items if item.instrument_id == instrument_id))
+        positions = open_positions(self.store, chosen, {instrument_id: row.asset_class}, as_of)
+        class_amount = next(item.amount for item in report.classes if item.key == row.asset_class)
+        return sale_effects(positions, simulate_sale, row.amount, class_amount, report.total, row.limit)
+
+    def get_new_money_plan(self, as_of, amount, account_ids=()):
+        """V10-390: neues Geld nach den Zielgewichten auf die Anlageklassen verteilen, ohne Verkäufe."""
+        from portman_v10.application.portfolio_check import distribute_new_money
+        from portman_v10.domain.rational import RationalAmount
+
+        if not RationalAmount(0) < amount:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Der Betrag muss über 0 € liegen")
+        if not self.get_analysis_settings().targets:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Dafür fehlen die Zielgewichte je Anlageklasse (Reiter Rebalancing)")
+        weighting = self.get_portfolio_weighting(as_of, tuple(account_ids), "EUR")
+        total = next(item.total for item in weighting.dimensions if item.key == "klasse")
+        return distribute_new_money(amount, self.get_allocation_drift(as_of, account_ids), total)
+
     def get_everyday_settings(self):
         """V10-388: Sparer-Pauschbetrag und Sparziel."""
         from portman_v10.infrastructure.everyday import load_everyday

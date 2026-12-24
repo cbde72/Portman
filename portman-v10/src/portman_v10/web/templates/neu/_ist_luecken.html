@@ -1,0 +1,6 @@
+{% macro gaps(title, rows) %}
+<div class="card fee-table-wrap"><table class="fee-table">
+  <thead><tr><th scope="col">{{ title }}</th><th scope="col" class="num">Ist</th><th scope="col" class="num">Ziel</th><th scope="col" class="num">Abweichung<br>Prozentpunkte</th><th scope="col">Stand</th></tr></thead>
+  <tbody>{% for row in rows %}<tr><th scope="row">{{ row.label }}</th><td class="num">{{ row.weight }}</td><td class="num">{{ row.target }}</td><td class="num">{{ row.drift }}</td><td><span class="chip{% if row.state.warn %} chip-warn{% endif %}">{{ row.state.text }}</span></td></tr>{% endfor %}</tbody>
+</table></div>
+{% endmacro %}

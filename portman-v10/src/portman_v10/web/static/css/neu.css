@@ -1325,3 +1325,14 @@ html:not(.js) .import-view .js-only { display: none; }
 .clarify-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px; } .clarify-foot .note { margin: 0; }
 .import-search { margin-bottom: 12px; }
 @media (max-width: 640px) { .clarify-group .section-head { flex-direction: column; } .clarify-actions { justify-content: flex-start; } }
+
+/* Ist-Stand (V10-390) */
+.check-rules { padding: 0; margin: 0 0 16px; } .check-rules > summary { padding: 12px 16px; font-weight: 600; cursor: pointer; } .check-rules > form { padding: 0 16px 6px; }
+.check-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px 28px; margin: 10px 0; }
+.check-fields label { display: flex; align-items: center; justify-content: space-between; gap: 12px; } .check-fields label > span:last-child { white-space: nowrap; color: var(--text-2); }
+.check-targets { border-top: 1px solid var(--border); padding: 8px 0; } .check-targets > summary { cursor: pointer; }
+.check-counts { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; } .check-group { margin: 0 0 22px; } .check-group > .note { margin: 0 0 8px; }
+.check-ueber, .check-pruefen { background: var(--warn-soft); color: var(--warn); }
+.check-reasons { margin: 0 16px 10px; padding-left: 18px; } .check-sale { margin: 0 0 8px; } .check-sale caption { padding: 4px 16px; text-align: left; font-weight: 600; }
+#an-look { margin-top: 14px; } #an-look > h3 { margin: 22px 0 8px; } .lot-body > .note { margin: 0 16px 10px; }
+@media (max-width: 640px) { .check-fields { grid-template-columns: 1fr; } }

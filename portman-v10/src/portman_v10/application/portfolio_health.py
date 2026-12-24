@@ -14,6 +14,7 @@ from typing import Mapping
 
 from portman_v10.application.advance_tax import expected_tax_without_church_tax
 from portman_v10.application.contracts import CumulativeReturn, PortfolioReturns
+from portman_v10.application.portfolio_check import FUND_CLASSES, PortfolioRules
 from portman_v10.domain.rational import RationalAmount
 
 ZERO = RationalAmount(0)
@@ -25,7 +26,6 @@ CORRELATION_MIN_SHARE = 0.001  # kleinere Anlageklassen (unter 0,1 % des Depots)
 STRESS_SHARE = 5  # das schlechteste Fünftel der Wochen
 # Gewinne können nach einem Jahr Haltedauer steuerfrei sein (§ 23 EStG); die Abgeltungsteuer passt hier nicht sicher.
 PRIVATE_SALE_CLASSES = frozenset({"crypto", "etc"})
-FUND_CLASSES = frozenset({"ETF", "fund"})
 
 
 def _decimal(value: RationalAmount) -> Decimal:
@@ -40,6 +40,7 @@ class AnalysisSettings:
     targets: tuple[tuple[str, Decimal], ...] = ()
     band: Decimal = Decimal(5)
     risk_free: Decimal = Decimal(2)
+    rules: PortfolioRules = PortfolioRules()    # Reiter Ist-Stand (V10-390)
 
     def problem(self) -> str | None:
         if any(not value.is_finite() or value < 0 or value > 100 for _key, value in self.targets):
@@ -51,7 +52,7 @@ class AnalysisSettings:
             return "Das Band muss über 0 und höchstens bei 50 Prozentpunkten liegen."
         if not self.risk_free.is_finite() or not -5 <= self.risk_free <= 20:
             return "Der risikofreie Zins muss zwischen −5 und 20 % liegen."
-        return None
+        return self.rules.problem()
 
 
 # Sharpe Ratio --------------------------------------------------------------------------------------------------------

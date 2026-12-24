@@ -1,0 +1,9 @@
+{% if problem %}<p class="note">{{ problem }}</p>{% else %}
+<div class="fee-table-wrap"><table class="fee-table check-sale">
+  <caption>Falls du verkaufst</caption>
+  <thead><tr><th scope="col">Depot</th><th scope="col">Umfang</th><th scope="col" class="num">Stück</th><th scope="col" class="num">Erlös</th><th scope="col" class="num">Gewinn</th><th scope="col" class="num">Steuer</th><th scope="col" class="num">Nach Steuer</th><th scope="col" class="num">Anteil danach</th><th scope="col" class="num">Anlageklasse danach</th></tr></thead>
+  <tbody>{% for row in rows %}<tr><th scope="row">{{ row.depot }}</th><td>{{ row.kind }}</td><td class="num">{{ row.quantity }}</td><td class="num">{{ row.proceeds }}</td><td class="num">{{ row.gain }}</td><td class="num">{{ row.tax }}</td><td class="num">{{ row.net }}</td><td class="num">{{ row.weight }}</td><td class="num">{{ row.class_weight }}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% for note in notes %}<p class="note">{{ note }}</p>{% endfor %}
+<p class="note">Zum letzten Kurs, die ältesten Stücke zuerst. Anteile gelten, wenn der Erlös das Depot verlässt. Steuer: 25 % zuzüglich Soli, ohne Kirchensteuer, Verkaufskosten, Freistellungsauftrag und Verlusttöpfe.</p>
+{% endif %}

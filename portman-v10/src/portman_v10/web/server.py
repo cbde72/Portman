@@ -5117,7 +5117,7 @@ def create_app(
 
     ANALYSIS_TABS = (("gewichtung", "Gewichtung"), ("rendite", "Rendite"), ("kapital", "Kapital"),
                      ("gebuehren", "Gebühren"), ("trades", "Trades"), ("steuern", "Steuern"), ("rebalancing", "Rebalancing"),
-                     ("netto", "Kosten & Steuern"), ("vorschau", "Vorschau"))
+                     ("ist", "Ist-Stand"), ("netto", "Kosten & Steuern"), ("vorschau", "Vorschau"))
     # Noch nicht umgesetzte Reiter verweisen auf die vorhandene Seite (Nutzerauftrag 8. Dezember 2026: Seite vorbereiten).
     # Seit 10. Dezember 2026 sind alle Reiter umgesetzt; der Verweis bleibt für künftige Reiter.
     ANALYSIS_LINKS: dict = {}
@@ -6124,6 +6124,13 @@ def create_app(
                 data_revision = (rebalancing_view or net_view)["data_revision"]
             except ApplicationError as failure:
                 error = error or failure.message
+        check_view = None
+        if tab == "ist":
+            try:
+                check_view = portfolio_check_view(as_of, (requested_depot,) if requested_depot else (), query)
+                data_revision = check_view["data_revision"]
+            except ApplicationError as failure:
+                error = error or failure.message
         include_sold = request.args.get("sold") == "1"
         if tab == "vorschau":
             from portman_v10.application.annual_forecast import ForecastAmount, build_annual_forecast
@@ -6402,7 +6409,7 @@ def create_app(
             is_today=as_of == today, step=step, steps=STEPS, depots=depots, selected_depot=requested_depot, error=error,
             tab_link=(url_for(link[0]), link[1]) if link else None, data_revision=data_revision,
             returns=returns_view, perf_map=map_view, rp="q" if request.args.get("rp") == "q" else "m",
-            concentration=concentration_view, rebalancing=rebalancing_view, netto=net_view, fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view, forecast=forecast_view,
+            concentration=concentration_view, rebalancing=rebalancing_view, ist=check_view, netto=net_view, fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view, forecast=forecast_view,
             manual_ok=request.args.get("manual_ok"), manual_error=request.args.get("manual_error"),
             cp="j" if request.args.get("cp") == "j" else "m",
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
@@ -6462,6 +6469,11 @@ def create_app(
     def neu_design_settings():
         return render_template("neu/einstellungen.html", nav=neu_view.NEU_NAV, active="neu_design_settings",
                                branch=branch, commit=commit, profile=profile)
+
+    from portman_v10.web.portfolio_check import register_portfolio_check
+    portfolio_check_view = register_portfolio_check(
+        app, workflow, state=neu_request_state, all_pages=all_pages, euro=plain_euro, percent=percent_points, number=parse_german_decimal,
+        shares=share_count, account_names=lambda: account_names(), class_labels=ASSET_CLASS_LABELS)
 
     from portman_v10.web.everyday import register_everyday
     register_everyday(app, workflow, all_pages=all_pages, euro=plain_euro, number=parse_german_decimal, class_labels=ASSET_CLASS_LABELS,

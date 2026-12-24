@@ -1,0 +1,18 @@
+{% from "neu/_ist_luecken.html" import gaps %}
+{% if problem %}<p class="alert" role="status">Fondsdurchschau nicht verfügbar: {{ problem }}</p>
+{% else %}
+{% for part in look.gaps %}{% if part.rows %}{{ gaps(part.title, part.rows) }}<p class="note">Nicht zugeordnet: {{ part.unknown }}. „Unsicher“: Der nicht zugeordnete Anteil könnte die Lücke schließen.</p>{% endif %}{% endfor %}
+<h3>Doppelte Fonds</h3>
+{% if look.pairs %}<div class="card fee-table-wrap"><table class="fee-table" id="an-overlap">
+  <thead><tr><th scope="col">Fonds</th><th scope="col">Fonds</th><th scope="col" class="num">Mindestens gleich</th></tr></thead>
+  <tbody>{% for row in look.pairs %}<tr><td>{{ row.left }}</td><td>{{ row.right }}</td><td class="num">{% if row.warn %}<span class="chip chip-warn">{{ row.overlap }}</span>{% else %}{{ row.overlap }}{% endif %}</td></tr>{% endfor %}</tbody>
+</table></div>{% else %}<div class="empty"><p class="empty-title">Keine Überschneidungen gefunden</p></div>{% endif %}
+<p class="note">Summe der jeweils kleineren Gewichte gleicher Unternehmen, die höchsten zwölf Paare.{% if look.missing %} Ohne ausreichende Positionsliste: {{ look.missing|join(", ") }}.{% endif %}</p>
+<h3>Größte Unternehmen, Fonds und Aktien zusammen</h3>
+<div class="card fee-table-wrap"><table class="fee-table" id="an-companies">
+  <thead><tr><th scope="col">Unternehmen</th><th scope="col" class="num">Zusammen</th><th scope="col" class="num">Direkt</th><th scope="col" class="num">Über Fonds</th><th scope="col" class="num">Fonds</th></tr></thead>
+  <tbody>{% for row in look.companies %}<tr><th scope="row">{{ row.name }}</th><td class="num">{% if row.warn %}<span class="chip chip-warn" title="über deinem Höchstanteil je Aktie">{{ row.total }}</span>{% else %}{{ row.total }}{% endif %}</td><td class="num">{{ row.direct }}</td><td class="num">{{ row.funds }}</td><td class="num"{% if row.sources %} title="{{ row.sources }}"{% endif %}>{{ row.count }}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% if look.as_of %}<p class="note">Positionslisten der Fonds: letzter Stand {{ look.as_of }}.</p>{% endif %}
+{% if check %}{% set oob = true %}{% include "neu/_ist_liste.html" %}{% endif %}
+{% endif %}

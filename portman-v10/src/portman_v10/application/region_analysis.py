@@ -16,6 +16,10 @@ def country_code(value):
     return _ALIASES.get(" ".join(str(value or "").split()).casefold())
 
 
+def region_names() -> tuple[str, ...]:
+    return tuple(sorted({country["region"] for country in _COUNTRIES.values() if country.get("region")}))
+
+
 @dataclass(frozen=True)
 class CountryGroup:
     name: str

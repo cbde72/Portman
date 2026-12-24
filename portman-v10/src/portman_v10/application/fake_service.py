@@ -2139,6 +2139,15 @@ class FakeService(OfflineOnlineService):
     def get_allocation_drift(self, as_of, account_ids=()):
         raise ApplicationError(ErrorCode.NOT_FOUND, "Rebalancing ist in der Testanwendung nicht verfügbar.")
 
+    def get_portfolio_check(self, as_of, account_ids=(), look_through=False):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Der Ist-Stand ist in der Testanwendung nicht verfügbar.")
+
+    def get_sale_effects(self, as_of, instrument_id, account_ids=()):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Der Ist-Stand ist in der Testanwendung nicht verfügbar.")
+
+    def get_new_money_plan(self, as_of, amount, account_ids=()):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Der Ist-Stand ist in der Testanwendung nicht verfügbar.")
+
     def get_everyday_settings(self):
         from portman_v10.application.everyday import EverydaySettings
         return getattr(self, "everyday_settings", EverydaySettings())

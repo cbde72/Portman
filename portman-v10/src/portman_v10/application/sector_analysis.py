@@ -20,6 +20,7 @@ _SECTORS = {
 }
 _ALIASES = {alias.strip().casefold(): sector for sector, aliases in _SECTORS.items() for alias in (sector, *aliases)}
 UNCLASSIFIED = "Nicht zugeordnet"
+SECTOR_NAMES = tuple(_SECTORS)
 
 # GICS-Ebene 2: Branchengruppen. Codes sind stabiler als übersetzte Anlegertexte.
 INDUSTRY_GROUPS = {

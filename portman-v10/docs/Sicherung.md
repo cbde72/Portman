@@ -6,7 +6,7 @@ Sicherungspaket ist ein neues Verzeichnis und enthält
 `portman.sqlite3`, ein Hashmanifest sowie nur die in diesem SQLite-Snapshot
 referenzierten Belege und, falls vorhanden, die Einstellungsdateien
 `dashboard-konten.json` (Kontenauswahl, Zinssatz und Laufzeit der Cash-Kachel),
-`analyse-einstellungen.json` (Zielgewichte, Band, risikofreier Zins) und `ueberblick.json` (Pauschbetrag, Sparziel).
+`analyse-einstellungen.json` (Zielgewichte, Band, risikofreier Zins, Regeln des Ist-Stands) und `ueberblick.json` (Pauschbetrag, Sparziel).
 Sicherungen ohne diese Dateien bleiben wiederherstellbar. Nicht enthalten sind
 Rechenstand, Kurscache, Logos, `hintergrund.json` und die Angaben des
 Onlineabrufs (`online-*.json`). Eine Sicherung schlägt fehl, wenn ein referenzierter
