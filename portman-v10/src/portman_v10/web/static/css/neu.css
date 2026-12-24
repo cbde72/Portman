@@ -1113,3 +1113,10 @@ dialog.fill-dialog::backdrop { background: rgb(0 0 0 / .35); }
   .db-cash-table th:first-child { white-space: normal; width: auto; min-width: 112px; overflow-wrap: break-word; }
   .db-cash-table .mark { display: none; }
 }
+
+/* V10-363: Zinssatz und Laufzeit in der Kachel Cash */
+.db-cash-term { display: block; margin-top: 3px; font-size: var(--type-1); color: var(--text-2); }
+.db-cash-term.is-expired { color: var(--neg); }
+.db-cash-terms { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; flex: 1 1 100%; min-width: 0; margin: 0; padding: 8px 0 0; border: 0; border-top: 1px solid var(--border); }
+.db-cash-terms legend { float: left; width: 220px; max-width: 100%; padding: 0; font-weight: 600; color: var(--text); }
+.db-cash-terms label { display: inline-flex; align-items: center; gap: 6px; }

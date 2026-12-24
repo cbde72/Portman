@@ -2139,6 +2139,9 @@ class FakeService(OfflineOnlineService):
     def set_dashboard_cash_account(self, account_id, selected):
         raise ApplicationError(ErrorCode.NOT_FOUND, "Die Kontenauswahl ist in der Testanwendung nicht verfügbar.")
 
+    def save_cash_terms(self, values):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Zinssatz und Laufzeit sind in der Testanwendung nicht verfügbar.")
+
     def get_dashboard_cash(self, as_of):
         from portman_v10.application.dashboard_cash import cash_tile
 

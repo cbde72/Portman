@@ -37,6 +37,7 @@ from portman_v10.infrastructure.import_workflow import PENDING_REVERSAL_ORIGINAL
 from portman_v10.domain.identifiers import wkn_from_german_isin
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.infrastructure.openfigi import FigiLookup, lookup_enabled
+from portman_v10.application.dashboard_cash import CashTerms
 from portman_v10.application.online_banking import OnlineBankingError, PROVIDERS
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from portman_v10.web.accounts import (
@@ -6417,6 +6418,41 @@ def create_app(
             return render_background_page(failure.message, None, 400)
         return redirect(url_for("neu_background_page", hinweis=task))
 
+    @app.post("/neu/cash-konditionen")
+    def neu_cash_terms_save():
+        """V10-363: Zinssatz und Laufzeit der Konten in der Kachel „Cash“ speichern."""
+        problem, values = None, {}
+
+        def day(value):
+            try:
+                return date.fromisoformat(value) if value else None
+            except ValueError:
+                raise ValueError("Ungültiges Datum.") from None
+        try:
+            for account_id in dict.fromkeys(request.form.getlist("konto")):
+                rate, start, end = (request.form.get(f"{field}_{account_id}", "").strip() for field in ("zins", "beginn", "ende"))
+                values[account_id] = CashTerms(parse_german_decimal(rate) if rate else None, day(start), day(end))
+            workflow.save_cash_terms(values)
+        except ValueError as failure:
+            problem = str(failure)
+        except ApplicationError as failure:
+            problem = failure.message
+        flash(problem or "Zinssatz und Laufzeit gespeichert.", "cash-fehler" if problem else "cash-ok")
+        pairs = parse_qsl(request.form.get("query", ""), keep_blank_values=True)
+        return redirect(url_for("neu_dashboard_page") + ("?" + urlencode(pairs) if pairs else "") + "#db-cash", code=303)
+
+    def cash_terms_view(terms, as_of: date) -> dict:
+        left = terms.days_left(as_of)
+        hint = None
+        if left is not None:
+            hint = f"noch {left} Tag{'e' if left != 1 else ''}" if left > 0 else "heute fällig" if left == 0 else "abgelaufen"
+            if terms.start is not None and terms.start > as_of:
+                hint = f"ab {terms.start:%d.%m.%Y}"
+        return {"rate": neu_view.de_number(format(terms.rate, "f"), min_decimals=2) if terms.rate is not None else None,
+                "start": terms.start.isoformat() if terms.start else "", "end": terms.end.isoformat() if terms.end else "",
+                "until": terms.end.strftime("%d.%m.%Y") if terms.end else None, "since": terms.start.strftime("%d.%m.%Y") if terms.start else None,
+                "hint": hint, "expired": left is not None and left < 0}
+
     def dashboard_cash_view(as_of: date) -> dict:
         """Kachel „Cash“ (V10-362); Werte nur aus get_dashboard_cash."""
         try:
@@ -6435,10 +6471,11 @@ def create_app(
         return {
             "error": None, "selected": tile.selected, "interest_from": neu_view.german_date(tile.interest_from),
             "partial": any(not row.interest_complete for row in tile.rows), "other_currency": any(row.currency != "EUR" for row in tile.rows),
+            "has_term": any(row.terms.start or row.terms.end for row in tile.rows),
             "total": amount(tile.total), "total_interest": amount(tile.total_interest), "total_share": percent(tile.total_share),
             "rows": [{"name": row.name, "institution": row.institution, "currency": row.currency or "", "balance": amount(row.balance, row.currency),
                       "interest": amount(row.interest) + ("" if row.interest_complete else " *"), "rate": percent(row.interest_rate),
-                      "share": percent(row.share),
+                      "share": percent(row.share), "account_id": row.account_id, "terms": cash_terms_view(row.terms, as_of),
                       "share_part": f"{min(100, max(0, row.share.numerator * 100 / row.share.denominator)):.2f}" if row.share is not None else None,
                       "url": url_for("account_detail", account_id=row.account_id)} for row in tile.rows]}
 

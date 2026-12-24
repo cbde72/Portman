@@ -4,10 +4,30 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, timedelta
+from decimal import Decimal
 
 from portman_v10.domain.rational import RationalAmount
 
 ZERO = RationalAmount(0)
+
+
+@dataclass(frozen=True, slots=True)
+class CashTerms:
+    """V10-363: vom Nutzer eingetragene Kondition eines Geldkontos; reine Angabe, verändert keine Buchung und keine Zinsrechnung."""
+    rate: Decimal | None = None   # Prozent p. a.
+    start: date | None = None
+    end: date | None = None       # letzter Tag der Laufzeit
+
+    def problem(self) -> str | None:
+        if self.rate is not None and (not self.rate.is_finite() or not 0 <= self.rate <= 100 or self.rate.as_tuple().exponent < -4):
+            return "Der Zinssatz muss zwischen 0 und 100 % liegen und darf höchstens vier Nachkommastellen haben."
+        if self.start is not None and self.end is not None and self.end < self.start:
+            return "Das Laufzeitende liegt vor dem Beginn."
+        return None
+
+    def days_left(self, as_of: date) -> int | None:
+        """Tage bis zum Laufzeitende; negativ nach Ablauf."""
+        return (self.end - as_of).days if self.end is not None else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,6 +41,7 @@ class CashRow:
     interest_complete: bool
     interest_rate: RationalAmount | None  # p. a. auf den mittleren Kontostand im Verzinsungszeitraum
     share: RationalAmount | None          # Anteil am bekannten EUR-Gesamtvermögen
+    terms: CashTerms = CashTerms()
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,16 +89,18 @@ def yearly_rate(interest: RationalAmount | None, weighted: tuple[RationalAmount,
     return interest / weighted[0] * RationalAmount(365)
 
 
-def cash_tile(accounts, balances, interest, weighted, wealth, selected: int, start: date, as_of: date, data_revision) -> CashTile:
+def cash_tile(accounts, balances, interest, weighted, wealth, selected: int, start: date, as_of: date, data_revision,
+              terms=None) -> CashTile:
     """balances: Konto → (Währung, Stand); interest: Konto → (Betrag, vollständig); weighted: Konto → balance_days über den
-    Verzinsungszeitraum; wealth: EUR-Gesamtvermögen oder None."""
+    Verzinsungszeitraum; wealth: EUR-Gesamtvermögen oder None; terms: Konto → CashTerms."""
     rows = []
     for account in accounts:
         currency, balance = balances.get(account.account_id, (account.currency, None))
         paid, complete = interest.get(account.account_id, (ZERO, True)) if currency == "EUR" else (None, True)
         share = balance / wealth if balance is not None and currency == "EUR" and wealth is not None and wealth.numerator > 0 else None
         rate = yearly_rate(paid, weighted.get(account.account_id))
-        rows.append(CashRow(account.account_id, account.name, account.institution, currency, balance, paid, complete, rate, share))
+        rows.append(CashRow(account.account_id, account.name, account.institution, currency, balance, paid, complete, rate, share,
+                            (terms or {}).get(account.account_id, CashTerms())))
     rows.sort(key=lambda row: (row.balance is None, -(row.balance.numerator / row.balance.denominator) if row.balance is not None else 0, row.name))
 
     def total(values):

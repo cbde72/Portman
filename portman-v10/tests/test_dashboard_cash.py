@@ -1,5 +1,6 @@
 """V10-362: Kachel „Cash“ im Dashboard und Kontenauswahl in der Kontenpflege."""
 from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -7,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from portman_v10.application.contracts import AccountInput
-from portman_v10.application.dashboard_cash import accrual_period, balance_days, cash_tile, yearly_rate
+from portman_v10.application.dashboard_cash import CashTerms, accrual_period, balance_days, cash_tile, yearly_rate
 from portman_v10.domain.rational import RationalAmount as R
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
@@ -111,6 +112,64 @@ class CashTileWebTests(unittest.TestCase):
         self.assertEqual(payments.call_args.args[:3], (day - timedelta(days=764), day, "interest"))
         row, = tile.rows
         self.assertEqual((row.balance, row.interest, row.interest_rate, row.share), (R(1000), R(20), R(2, 100), R(1, 4)))
+
+    def _terms(self, account_id, rate="", start="", end="", token=None):
+        self._get("/accounts")
+        with self.client.session_transaction(base_url=BASE_URL) as session:
+            token = token or session["v10_csrf_token"]
+        return self.client.post("/neu/cash-konditionen", base_url=BASE_URL, headers={"Origin": BASE_URL}, data={
+            "_csrf_token": token, "query": "date=2026-06-01", "konto": account_id, f"zins_{account_id}": rate,
+            f"beginn_{account_id}": start, f"ende_{account_id}": end})
+
+    def _tile(self, day="2026-06-01"):
+        html = self._get(f"/neu?date={day}")
+        return html[html.index('id="db-cash"'):]
+
+    def test_terms_are_saved_shown_and_removed(self):
+        key = self.cash.account_id
+        self._select(key, "1")
+        self.assertNotIn(">Laufzeit</th>", self._tile(), "ohne Angaben bleibt die Kachel unverändert")
+        answer = self._terms(key, "3,875", "2026-01-01", "2026-06-11")
+        self.assertEqual(answer.status_code, 303)
+        self.assertTrue(answer.location.endswith("/neu?date=2026-06-01#db-cash"), answer.location)
+        tile = self._tile()
+        for text in ("3,875 % vereinbart", ">Laufzeit</th>", "bis 11.06.2026", "noch 10 Tage", "gespeichert"):
+            self.assertIn(text, tile)
+        self.assertIn("heute fällig", self._tile("2026-06-11"))
+        self.assertIn("abgelaufen", self._tile("2026-06-12"))
+        self.assertEqual(self.store.get_account(key).revision, self.cash.revision)
+        self._select(key, "0")
+        self._select(key, "1")
+        self.assertIn("3,875 % vereinbart", self._tile(), "die Auswahl lässt die Angaben stehen")
+        self._terms(key)
+        self.assertNotIn("vereinbart", self._tile())
+        self.assertEqual(self.workflow.list_dashboard_cash_accounts(), (key,))
+
+    def test_invalid_terms_change_nothing(self):
+        key = self.cash.account_id
+        self._select(key, "1")
+        self._terms(key, "2,5")
+        for values, message in ((("abc",), "keine gültige Zahl"), (("101",), "zwischen 0 und 100"), (("-1",), "zwischen 0 und 100"),
+                                (("3", "2026-06-02", "2026-06-01"), "vor dem Beginn"), (("3", "gestern"), "Ungültiges Datum")):
+            with self.subTest(values):
+                self._terms(key, *values)
+                tile = self._tile()
+                self.assertIn(message, tile)
+                self.assertIn("2,50 % vereinbart", tile)
+        self._terms(self.depot.account_id, "3")
+        self.assertIn("nur für Geldkonten", self._tile())
+        self.assertEqual(self._terms(key, "4", token="falsch").status_code, 403)
+        self.assertIn("2,50 % vereinbart", self._tile())
+
+    def test_all_accounts_or_none_and_broken_entries(self):
+        from portman_v10.infrastructure.dashboard_cash import load_terms
+        with self.assertRaises(Exception):
+            self.workflow.save_cash_terms({self.cash.account_id: CashTerms(Decimal(1)), self.depot.account_id: CashTerms(Decimal(1))})
+        self.assertEqual(load_terms(self.data_dir), {})
+        (self.data_dir / "dashboard-konten.json").write_text(
+            '{"cash": ["x"], "terms": {"a": {"rate": "2"}, "b": {"rate": "zwei"}, "c": 5, "d": {"end": "x"}}}', encoding="utf-8")
+        self.assertEqual(load_terms(self.data_dir), {"a": CashTerms(Decimal(2))})
+        self.assertEqual(self.workflow.list_dashboard_cash_accounts(), ("x",))
 
 
 if __name__ == "__main__":

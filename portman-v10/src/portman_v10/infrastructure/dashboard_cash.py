@@ -1,15 +1,16 @@
-"""Kachel „Cash“ im Dashboard (V10-362): Kontenauswahl (Datei neben der Datenbank) und Werte aus Bestandsindex und Zahlungen."""
+"""Kachel „Cash“ im Dashboard (V10-362): Kontenauswahl und Konditionen (Datei neben der Datenbank) und Werte aus Bestandsindex und Zahlungen."""
 
 from __future__ import annotations
 
 import json
 import os
 from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from threading import Lock
 
 from portman_v10.application.contracts import ApplicationError, ErrorCode
-from portman_v10.application.dashboard_cash import ZERO, CashTile, accrual_period, balance_days, cash_tile
+from portman_v10.application.dashboard_cash import ZERO, CashTerms, CashTile, accrual_period, balance_days, cash_tile
 from portman_v10.domain.rational import RationalAmount
 
 SELECTION_NAME = "dashboard-konten.json"
@@ -17,13 +18,54 @@ EARLIER_POSTING_DAYS = 400  # so weit zurück wird die vorherige Zinsgutschrift 
 _WRITE_LOCK = Lock()
 
 
+def _read(folder: Path) -> dict:
+    try:
+        raw = json.loads((folder / SELECTION_NAME).read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write(folder: Path, selection, terms: dict[str, CashTerms]) -> None:
+    target = folder / SELECTION_NAME
+    temporary = target.with_suffix(".tmp")
+    temporary.write_text(json.dumps({"cash": list(selection), "terms": {
+        key: {"rate": str(value.rate) if value.rate is not None else None, "start": value.start.isoformat() if value.start else None,
+              "end": value.end.isoformat() if value.end else None} for key, value in terms.items()}}, indent=2), encoding="utf-8")
+    os.replace(temporary, target)
+
+
 def load_selection(folder: Path) -> tuple[str, ...]:
     """Gewählte Konten; fehlende oder beschädigte Datei: keine Auswahl."""
-    try:
-        values = json.loads((folder / SELECTION_NAME).read_text(encoding="utf-8"))["cash"]
-        return tuple(dict.fromkeys(value for value in values if isinstance(value, str)))
-    except (OSError, ValueError, KeyError, TypeError):
-        return ()
+    values = _read(folder).get("cash")
+    return tuple(dict.fromkeys(value for value in values if isinstance(value, str))) if isinstance(values, list) else ()
+
+
+def load_terms(folder: Path) -> dict[str, CashTerms]:
+    """V10-363: Zinssatz und Laufzeit je Konto; unlesbare Einträge entfallen einzeln."""
+    values, found = _read(folder).get("terms"), {}
+    for key, raw in values.items() if isinstance(values, dict) else ():
+        try:
+            terms = CashTerms(Decimal(raw["rate"]) if raw.get("rate") else None, date.fromisoformat(raw["start"]) if raw.get("start") else None,
+                              date.fromisoformat(raw["end"]) if raw.get("end") else None)
+        except (AttributeError, TypeError, ValueError, InvalidOperation):
+            continue
+        if terms.problem() is None:
+            found[key] = terms
+    return found
+
+
+def save_terms(workflow, values: dict[str, CashTerms]) -> None:
+    """Nur die übergebenen Konten ändern, alle oder keines; leere Angaben löschen den Eintrag."""
+    for account_id, terms in values.items():
+        account = workflow.get_account(account_id)
+        problem = "Zinssatz und Laufzeit gibt es nur für Geldkonten." if account.kind != "cash" else terms.problem()
+        if problem:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, f"{account.name}: {problem}")
+    folder = workflow.store.path.parent
+    with _WRITE_LOCK:
+        merged = {key: value for key, value in (load_terms(folder) | values).items() if value != CashTerms()}
+        _write(folder, load_selection(folder), merged)
 
 
 def select_account(workflow, account_id: str, selected: bool) -> tuple[str, ...]:
@@ -33,10 +75,7 @@ def select_account(workflow, account_id: str, selected: bool) -> tuple[str, ...]
     folder = workflow.store.path.parent
     with _WRITE_LOCK:
         values = tuple(value for value in load_selection(folder) if value != account_id) + ((account_id,) if selected else ())
-        target = folder / SELECTION_NAME
-        temporary = target.with_suffix(".tmp")
-        temporary.write_text(json.dumps({"cash": values}, indent=2), encoding="utf-8")
-        os.replace(temporary, target)
+        _write(folder, values, load_terms(folder))
     return values
 
 
@@ -84,7 +123,7 @@ def build_cash_tile(workflow, as_of: date) -> CashTile:
     totals = workflow.get_wealth_by_institution(as_of)
     wealth = next((item.amount for item in totals.wealth if item.currency == "EUR"), None)
     return cash_tile(accounts, balances, interest, weighted, RationalAmount.from_decimal(wealth.text) if wealth is not None else None,
-                     len(chosen), start, as_of, overview.data_revision)
+                     len(chosen), start, as_of, overview.data_revision, load_terms(workflow.store.path.parent))
 
 
 def _history(workflow, account_id: str, currency: str, start: date, as_of: date) -> tuple[tuple[date, RationalAmount | None], ...]:
