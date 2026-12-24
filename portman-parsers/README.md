@@ -95,7 +95,7 @@ Order-Löschungsmitteilung und Entgeltaufstellung (`PARTIAL` für die Beträge).
 Deka-Vertragsbedingungen ohne gedrucktes Datum bleiben beim Jahr offen. pbb-
 Einlagensicherungsanschreiben liefern ihr belegtes Ausstellungsdatum.
 
-Textvorbereitung 7.3.4 bewertet einzelne Textzeilen anhand ihrer eigenen Fehler.
+Textvorbereitung 7.3.5 bewertet einzelne Textzeilen anhand ihrer eigenen Fehler.
 Seitenweite Warnungen bleiben erhalten; wiederholte Glyphen werden weiterhin an
 betroffenen Zeilen markiert. Saubere Datumszeilen erben keine fremden Glyphenwarnungen.
 FNZ-Depotbestandsübersichten mit datiertem Uhrzeitkopf werden ebenfalls zugeordnet

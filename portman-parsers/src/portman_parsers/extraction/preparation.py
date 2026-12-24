@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 
-PREPARATION_VERSION = "7.3.4"
+PREPARATION_VERSION = "7.3.5"
 # PDFium is a native library without thread synchronisation.  Parallel PDF Lab
 # workers that hit the PDFium fallback used to corrupt the process heap
 # (Windows 0xc0000374) while opening documents and reading text pages.  All
@@ -31,6 +31,11 @@ _ARTIFACT_TOKEN = re.compile(r"\b[A-Z]{1,4}\d{4,10}\b")
 _AT_RUN = re.compile(r"@{8,}")
 _WORD_GLYPH_RUN = re.compile(r"(\w)\1{15,}")
 _U_RUN_LINE = re.compile(r"(?m)^[ \\t]*U{16,}[ \\t]*$")
+_PRIVATE_USE = re.compile("[\ue000-\uf8ff]")
+# 4.84: ab diesem Anteil an den sichtbaren Zeichen gilt der Text als unlesbar, darunter als einzelnes Symbol.
+PRIVATE_USE_LIMIT = 0.05
+# Ein oder zwei Symbole machen auch eine kurze Zeile nicht unlesbar (Korpus: Kästchen und Pfeile mit bis zu 25 % der Zeile).
+PRIVATE_USE_MINIMUM = 3
 _NUMBER = re.compile(r"[-+]?\d+(?:[,.]\d+)?")
 
 
@@ -127,7 +132,12 @@ def _diagnose(text: str) -> tuple[str, ...]:
     repeated = {token for token in artifact_tokens if artifact_tokens.count(token) >= 2}
     if repeated:
         diagnostics.append("REPEATED_ALPHANUMERIC_GLYPH_TOKEN")
-    unusual = sum(1 for char in text if not char.isprintable() and char not in "\n\r\t")
+    private_use = len(_PRIVATE_USE.findall(text))
+    if private_use:
+        visible = sum(not char.isspace() for char in text)
+        dense = private_use >= PRIVATE_USE_MINIMUM and private_use >= visible * PRIVATE_USE_LIMIT
+        diagnostics.append("PRIVATE_USE_GLYPH_DENSITY" if dense else "PRIVATE_USE_GLYPH")
+    unusual = sum(1 for char in text if not char.isprintable() and char not in "\n\r\t" and not _PRIVATE_USE.match(char))
     if unusual:
         diagnostics.append("UNPRINTABLE_CHARACTER_DENSITY")
     if text and (len(text) > 2000 and len(set(text)) < 12):
@@ -141,7 +151,7 @@ def _quality(text: str, diagnostics: Iterable[str]) -> str:
     diagnostics = tuple(diagnostics)
     if not text.strip():
         return "NO_TEXT"
-    severe = {"UNICODE_REPLACEMENT_CHARACTER", "LOW_CHARACTER_VARIETY", "REPEATED_LETTER_GLYPH_RUN"}
+    severe = {"UNICODE_REPLACEMENT_CHARACTER", "LOW_CHARACTER_VARIETY", "REPEATED_LETTER_GLYPH_RUN", "PRIVATE_USE_GLYPH_DENSITY"}
     if severe.intersection(diagnostics):
         return "UNRELIABLE"
     if "REPEATED_U_GLYPH_RUN" in diagnostics:

@@ -83,6 +83,43 @@ def test_local_damage_is_preserved_and_page_warning_remains():
     assert page.blocks[1].quality == "UNRELIABLE"
 
 
+def test_single_private_use_symbol_is_only_a_hint():
+    text = "Kontoauszug 27.02.2026 \ue010 Betrag 10,00 EUR mit weiterem lesbarem Text"
+    page = prepare_pdf("missing-synthetic.pdf", [text], "a"*64).pages[0]
+    assert page.quality == "SUSPICIOUS"
+    assert page.diagnostics == ("PRIVATE_USE_GLYPH",)
+    assert page.normalized_text == text
+
+
+def test_short_line_with_one_symbol_stays_usable():
+    page = prepare_pdf("missing-synthetic.pdf", ["Kontoauszug mit lesbarem Text 27.02.2026\n\ue010 Zinsen 1,00\n"], "a"*64).pages[0]
+    assert [block.quality for block in page.blocks] == ["OK", "SUSPICIOUS"]
+
+
+def test_mostly_private_use_page_is_unreliable_and_tries_the_fallback(tmp_path, monkeypatch):
+    from portman_parsers.extraction import preparation
+    path = tmp_path / "synthetisch.pdf"
+    path.write_bytes(b"%PDF-synthetisch")
+    unreadable = "\ue001\ue002\ue003 \ue004\ue005 10,00"
+    calls = []
+
+    def readable(source, number):
+        calls.append(number)
+        return "Betrag 10,00 EUR", (), "test"
+    monkeypatch.setattr(preparation, "_pdfium_page", readable)
+    page = prepare_pdf(path, [unreadable], "a"*64).pages[0]
+    assert calls == [1] and page.fallback_used and page.normalized_text == "Betrag 10,00 EUR"
+    monkeypatch.setattr(preparation, "_pdfium_page", lambda source, number: None)
+    page = prepare_pdf(path, [unreadable], "a"*64).pages[0]
+    assert page.quality == "UNRELIABLE" and "PRIVATE_USE_GLYPH_DENSITY" in page.diagnostics
+    assert page.normalized_text == unreadable
+
+
+def test_clean_page_has_no_private_use_diagnostic():
+    page = prepare_pdf("missing-synthetic.pdf", ["Betrag 10,00 EUR"], "a"*64).pages[0]
+    assert (page.quality, page.diagnostics) == ("OK", ())
+
+
 def test_repeated_letter_warning_stays_on_affected_lines():
     from portman_parsers.extraction.preparation import _blocks
     blocks = _blocks("27.02.2026\n" + "X"*20 + "\n" + "X"*20,("REPEATED_LETTER_GLYPH_RUN",))

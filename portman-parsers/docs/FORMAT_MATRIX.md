@@ -49,7 +49,7 @@ Frühere Ergänzung: Renault-Steuerbescheinigung mit getrenntem Dokumentdatum/St
 reine Information, ING-Entgeltaufstellung (PARTIAL), Deka-Vertragsbedingungen sowie
 belegtes Kopfdatum beim pbb-Einlagensicherungsanschreiben. Kein erfundenes Jahr bei
 undatierten Vertragsbedingungen, keine Buchung einer Orderlöschung.
-Textvorbereitung 7.3.4 trennt Seiten- und Zeilendiagnosen: seitenweite Warnungen
+Textvorbereitung 7.3.5 trennt Seiten- und Zeilendiagnosen: seitenweite Warnungen
 bleiben erhalten, werden jedoch nur an tatsächlich betroffene Textblöcke weitergegeben.
 Fehler in der konkreten Datumszeile bleiben prüfpflichtig. 88 Handler: 75 IMPLEMENTED,
 neun PARTIAL, vier METADATA_ONLY. Gesamte Paket-Suite 738 Tests bestanden.
