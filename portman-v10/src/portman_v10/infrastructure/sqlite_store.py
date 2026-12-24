@@ -4193,6 +4193,14 @@ class SQLiteStore:
         except sqlite3.Error as error:
             raise ApplicationError(ErrorCode.STORAGE_ERROR, "Rücknahmevorschau konnte nicht erstellt werden") from error
 
+    def import_source_folders(self, import_id: str) -> tuple[tuple[str, str], ...]:
+        connection = self.connect()
+        try:
+            return tuple((row["document_id"], row["source_folder"]) for row in connection.execute(
+                "SELECT document_id,source_folder FROM import_documents WHERE import_id=? AND source_folder IS NOT NULL ORDER BY document_id", (import_id,)))
+        finally:
+            connection.close()
+
     def previous_imports_for_documents(self, document_ids):
         """Übernommene oder offene Importe, die einen dieser Belege enthalten (für Überspringen/Überschreiben)."""
         document_ids = tuple(dict.fromkeys(value for value in document_ids if value))

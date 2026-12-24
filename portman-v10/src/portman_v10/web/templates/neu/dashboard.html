@@ -53,6 +53,7 @@
   </div>
   </div>
   {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+  <div id="db-hints" hx-get="{{ url_for('neu_everyday_count') }}" hx-trigger="load"></div>
   {% if background_pending %}<p class="notice" role="status" id="db-background"><a href="{{ url_for('neu_background_page') }}">{{ background_pending }} {{ "neuer Beleg" if background_pending == 1 else "neue Belege" }} zu prüfen</a></p>{% endif %}
   {% if profile_totals is not none %}
   <section class="card db-profile-totals" id="db-profile-totals" aria-labelledby="db-profile-title">

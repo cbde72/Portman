@@ -797,7 +797,10 @@ class FakeService(OfflineOnlineService):
                              tuple(dict.fromkeys((*account.identifiers, identifier))))
         return self.save_account(value, expected_revision)
 
-    def get_import_review_state(self, import_id: str) -> ImportReviewState:
+    def renew_import_preview(self, import_id: str):
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Im Testdienst nicht verfügbar")
+
+    def get_import_review_state(self, import_id: str, *, include_stale: bool = False) -> ImportReviewState:
         preview = self.get_import_preview(import_id)
         commit_blocker_code = None
         commit_blocker_message = None
@@ -2132,6 +2135,31 @@ class FakeService(OfflineOnlineService):
 
     def get_net_efficiency(self, as_of, account_ids=()):
         raise ApplicationError(ErrorCode.NOT_FOUND, "Kosten und Steuern sind in der Testanwendung nicht verfügbar.")
+
+    def get_allocation_drift(self, as_of, account_ids=()):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Rebalancing ist in der Testanwendung nicht verfügbar.")
+
+    def get_everyday_settings(self):
+        from portman_v10.application.everyday import EverydaySettings
+        return getattr(self, "everyday_settings", EverydaySettings())
+
+    def save_everyday_settings(self, value):
+        if value.problem():
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, value.problem())
+        self.everyday_settings = value
+        return value
+
+    def get_hints(self, as_of):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Hinweise sind in der Testanwendung nicht verfügbar.")
+
+    def get_month_report(self, year, month, today):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Die Monatsübersicht ist in der Testanwendung nicht verfügbar.")
+
+    def get_exemption_plan(self, as_of):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Der Freistellungsvorschlag ist in der Testanwendung nicht verfügbar.")
+
+    def get_savings_projection(self, goal, today):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Das Sparziel ist in der Testanwendung nicht verfügbar.")
 
     def list_dashboard_cash_accounts(self):
         return ()

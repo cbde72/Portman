@@ -48,6 +48,9 @@ PENDING_REVERSAL_ORIGINAL_MESSAGE = ("Originalgutschrift liegt in diesem Import 
 from .online_service import OnlineServiceMixin
 
 
+CLOSING_BALANCE = re.compile(r'closing_balance"\s*:\s*\{')  # belegter Abschlusssaldo in einer gespeicherten Vorschau
+
+
 class ImportWorkflow(OnlineServiceMixin):
     """Lokaler Adapter: Bytes ablegen, Hintergrundjob verarbeiten, Vorschau lesen."""
 
@@ -382,6 +385,14 @@ class ImportWorkflow(OnlineServiceMixin):
 
     def _attach_report_balance_chain(self, items, documents, current_import_id):
         """Fügt Abschnittsreports den letzten früheren Abschluss desselben Kontos als reine Prüfung bei."""
+        # V10-389: Frühere Importe nur lesen, wenn dieser Beleg einen vergleichbaren Saldo hat, und davon nur die mit
+        # demselben Konto und einem Abschlusssaldo. Vorher wurden je Beleg alle früheren Importe vollständig eingelesen.
+        accounts = {movement.account_id for item in items for movement in item.movements
+                    if movement.movement_type == "cash" and movement.report_section_id and movement.section_opening_balance}
+        accounts |= {section.account_id for document in documents for section in document.account_sections if section.opening_balance}
+        accounts.discard(None)
+        if not accounts:
+            return tuple(items), tuple(documents)
         connection = self.store.connect()
         try:
             rows = connection.execute(
@@ -393,8 +404,11 @@ class ImportWorkflow(OnlineServiceMixin):
             connection.close()
         history = {}
         for row in rows:
+            payload = row["normalized_preview_json"]
+            if not any(account_id in payload for account_id in accounts) or not CLOSING_BALANCE.search(payload):
+                continue
             try:
-                prior = decode_preview(row["normalized_preview_json"])
+                prior = decode_preview(payload)
             except (KeyError, TypeError, ValueError):
                 continue
             for item in prior.items:
@@ -465,11 +479,17 @@ class ImportWorkflow(OnlineServiceMixin):
             updated_documents.append(replace(document, account_sections=tuple(sections)))
         return tuple(updated_items), tuple(updated_documents)
 
-    def get_import_review_state(self, import_id: str) -> ImportReviewState:
-        with self.store.complement_preview_session():
-            return self._get_import_review_state(import_id)
+    def renew_import_preview(self, import_id: str) -> ImportJob:
+        """V10-389: offene Vorschau mit aktuellem Datenstand neu einlesen; weiter gültige Entscheidungen bleiben."""
+        from portman_v10.infrastructure.import_renewal import renew_import_preview
+        return renew_import_preview(self, import_id)
 
-    def _get_import_review_state(self, import_id: str) -> ImportReviewState:
+    def get_import_review_state(self, import_id: str, *, include_stale: bool = False) -> ImportReviewState:
+        """``include_stale``: Einschätzung auch für eine veraltete Vorschau (nur Anzeige); übernehmbar wird sie dadurch nicht."""
+        with self.store.complement_preview_session():
+            return self._get_import_review_state(import_id, include_stale)
+
+    def _get_import_review_state(self, import_id: str, include_stale: bool = False) -> ImportReviewState:
         preview = self.get_import_preview(import_id)
         guard = self.store.load_import_review_guard(import_id)
         commit_blocker_code = None
@@ -482,6 +502,9 @@ class ImportWorkflow(OnlineServiceMixin):
               or self._stale_balance_check_documents(preview.items, guard["current_data_revision"])):
             commit_blocker_code = "STALE_REVISION"
             commit_blocker_message = "Vorschau oder Datenbestand hat sich geändert; Importvorschau bitte neu erstellen"
+        stale = (commit_blocker_code, commit_blocker_message) if include_stale and commit_blocker_code == "STALE_REVISION" else None
+        if stale:
+            commit_blocker_code = commit_blocker_message = None
         latest = {}
         for recorded in preview.decisions:
             if recorded.candidate_id in latest:
@@ -693,6 +716,8 @@ class ImportWorkflow(OnlineServiceMixin):
             if stale_candidate is not None:
                 commit_blocker_code = stale_candidate.blocker_code
                 commit_blocker_message = stale_candidate.blocker_message
+        if stale:
+            commit_blocker_code, commit_blocker_message = stale
         active = tuple(item for item in preview.items if item.review_status not in {"information", "error", "duplicate_file"})
         unresolved = sum(not state.resolved for state in states)
         undecided = sum(state.decision is None and state.automatic_action is None
@@ -2732,6 +2757,50 @@ class ImportWorkflow(OnlineServiceMixin):
                              dimensions["klasse"].total, settings),
             correlation_report(prices, weights, {key: item.asset_type for key, item in masters.items()}, as_of),
             len(dimensions["klasse"].unvalued_instrument_ids), weighting.data_revision)
+
+    def get_allocation_drift(self, as_of, account_ids=()):
+        """Abweichung vom Zielgewicht je Anlageklasse ohne die aufwendige Korrelation (Hinweise, V10-388)."""
+        from portman_v10.application.portfolio_health import allocation_drift
+
+        weighting = self.get_portfolio_weighting(as_of, tuple(account_ids), "EUR")
+        classes = next(item for item in weighting.dimensions if item.key == "klasse")
+        return allocation_drift([(group.key, group.amount, group.ratio) for group in classes.groups], classes.total,
+                                self.get_analysis_settings())
+
+    def get_everyday_settings(self):
+        """V10-388: Sparer-Pauschbetrag und Sparziel."""
+        from portman_v10.infrastructure.everyday import load_everyday
+
+        return load_everyday(self.store.path.parent)
+
+    def save_everyday_settings(self, value):
+        from portman_v10.infrastructure.everyday import save_everyday
+
+        return save_everyday(self.store.path.parent, value)
+
+    def get_hints(self, as_of):
+        """V10-388: Laufzeiten, Freistellung, Zielgewichte, ausgebliebene Dividenden und Konten ohne neue Buchungen."""
+        from portman_v10.infrastructure.everyday import build_hints
+
+        return build_hints(self, as_of)
+
+    def get_month_report(self, year, month, today):
+        """V10-388: Vermögensänderung, Erträge, Kosten und vermutlich fehlende Zahlungen eines Monats."""
+        from portman_v10.infrastructure.everyday import build_month_report
+
+        return build_month_report(self, year, month, today)
+
+    def get_exemption_plan(self, as_of):
+        """V10-388: Freistellungsaufträge des Jahres und Verteilung des Pauschbetrags für das Folgejahr."""
+        from portman_v10.infrastructure.everyday import build_exemption_plan
+
+        return build_exemption_plan(self, as_of)
+
+    def get_savings_projection(self, goal, today):
+        """V10-388: Hochrechnung vom heutigen Vermögen zum Sparziel."""
+        from portman_v10.infrastructure.everyday import build_savings_projection
+
+        return build_savings_projection(self, goal, today)
 
     def get_net_efficiency(self, as_of, account_ids=()):
         """V10-360: gewichtete TER, Steuerbremse je Jahr und offene Tranchen (FIFO)."""

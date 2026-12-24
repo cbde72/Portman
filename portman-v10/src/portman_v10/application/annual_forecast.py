@@ -45,6 +45,7 @@ class ForecastTaxSubject:
     income_tax: RationalAmount | None
     total_tax: RationalAmount | None
     reasons: tuple[str, ...]
+    tax_subject_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,7 +209,7 @@ def build_annual_forecast(service, as_of: date, requested_depot: str = "") -> An
                         current_tax = total_tax - (january_tax or ZERO)
         tax_rows.append(ForecastTaxSubject(subject.bank_owner_context if subject else "Ohne eindeutigen Steuerbezug",
                                            income_taxable, advance_taxable, exemption, january_tax, current_tax,
-                                           total_tax, tuple(sorted(reasons))))
+                                           total_tax, tuple(sorted(reasons)), subject_id if subject else None))
     tax_rows.sort(key=lambda row: row.label)
     total_tax = forecast_sum(ForecastAmount(row.total_tax, row.total_tax is None) for row in tax_rows)
     january_tax = forecast_sum(ForecastAmount(row.advance_tax, row.advance_tax is None) for row in tax_rows)

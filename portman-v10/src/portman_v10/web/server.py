@@ -7,6 +7,7 @@ import hmac
 import mimetypes
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import re
 import secrets
 from dataclasses import replace as dataclass_replace
@@ -6461,6 +6462,18 @@ def create_app(
     def neu_design_settings():
         return render_template("neu/einstellungen.html", nav=neu_view.NEU_NAV, active="neu_design_settings",
                                branch=branch, commit=commit, profile=profile)
+
+    from portman_v10.web.everyday import register_everyday
+    register_everyday(app, workflow, all_pages=all_pages, euro=plain_euro, number=parse_german_decimal, class_labels=ASSET_CLASS_LABELS,
+                      chrome=lambda: {"nav": neu_view.NEU_NAV, "branch": branch, "commit": commit, "profile": profile,
+                                      "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))})
+
+    from portman_v10.web.easy_import import register_easy_import
+    register_easy_import(app, workflow, read_upload=read_pdf, rules=SimpleNamespace(
+        auto_actions=_auto_actions, bulk_links=_bulk_links, resolved=_resolved, link_targets=_link_targets,
+        account_label=_account_label, no_decision=NO_DECISION_STATUSES),
+        chrome=lambda: {"nav": neu_view.NEU_NAV, "branch": branch, "commit": commit, "profile": profile,
+                        "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))})
 
     @app.post("/neu/hintergrund/einstellungen")
     def neu_background_settings_save():
