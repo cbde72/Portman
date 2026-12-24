@@ -5433,7 +5433,8 @@ def create_app(
         def lot_view(lot):
             return {"date": neu_view.german_date(lot.acquired_on) if lot.acquired_on else None, "quantity": share_count(lot.quantity),
                     "price": plain_euro(lot.cost / lot.quantity) if lot.cost is not None else None, "cost": plain_euro(lot.cost),
-                    "value": plain_euro(lot.value), "gain": tone(plain_euro(lot.gain, True), lot.gain), "taxable": plain_euro(lot.taxable, True)}
+                    "value": plain_euro(lot.value), "gain": tone(plain_euro(lot.gain, True), lot.gain),
+                    "advance": plain_euro(lot.advance) if lot.advance != zero else None, "taxable": plain_euro(lot.taxable, True)}
         ordered = sorted(report.positions, reverse=True,
                          key=lambda item: item.price * item.quantity if item.price is not None else zero)
         by_key, positions = {}, []
@@ -5445,7 +5446,8 @@ def create_app(
             by_key[key] = item
             positions.append({"key": key, "name": name_of(item.instrument_id), "depot": names.get(item.account_id, "Depot"),
                               "quantity": share_count(item.quantity), "gain": tone(plain_euro(item.gain, True), item.gain),
-                              "tax": plain_euro(item.tax), "tax_note": item.tax_note, "problem": item.problem,
+                              "tax": plain_euro(item.tax), "tax_note": item.tax_note,
+                              "advance_gaps": ", ".join(map(str, item.advance_gaps)) if item.tax is not None else "", "problem": item.problem,
                               "lots": [lot_view(lot) for lot in item.lots]})
         sale = sale_error = None
         sale_key, sale_quantity = request.args.get("verkauf", ""), (request.args.get("stueck") or "").strip()
@@ -5460,7 +5462,8 @@ def create_app(
             else:
                 days = [lot.acquired_on for lot in result.lots if lot.acquired_on]
                 sale = {"quantity": share_count(result.quantity), "proceeds": plain_euro(result.proceeds), "cost": plain_euro(result.cost),
-                        "gain": plain_euro(result.gain, True), "taxable": plain_euro(result.taxable, True), "tax": plain_euro(result.tax),
+                        "gain": plain_euro(result.gain, True), "taxable": plain_euro(result.taxable, True),
+                        "advance": plain_euro(result.advance) if result.advance != zero else None, "tax": plain_euro(result.tax),
                         "net": plain_euro(result.net), "lots": len(result.lots),
                         "oldest": neu_view.german_date(min(days)) if days else None,
                         "youngest": neu_view.german_date(max(days)) if days else None,

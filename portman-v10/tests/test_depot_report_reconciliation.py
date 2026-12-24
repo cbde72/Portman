@@ -99,6 +99,10 @@ class DepotReportReconciliationTests(unittest.TestCase):
                      if item.instrument_id == self.fixture.fund.instrument_id)
         self.assertEqual([(item.event_id, item.quantity) for item in first.bookings], [("known-buy", R(10)), ("unknown-buy", None)])
         self.assertEqual((first.booked_quantity, first.expected_quantity, first.difference), (None, None, None))
+        # V10-384: Die Integritätsprüfung nutzt dieselben Regeln wie der Index, auch für Käufe ohne Stückzahl.
+        with self.store.transaction() as connection:
+            SQLiteStore._rebuild_balance_index(connection, connection.execute("SELECT data_revision FROM app_state").fetchone()[0])
+        self.assertNotIn("balance_index", {finding.code for finding in self.store.check_integrity().findings})
 
     def test_current_valuation_uses_latest_price_and_current_quantity(self):
         fund = self.fixture.fund.instrument_id

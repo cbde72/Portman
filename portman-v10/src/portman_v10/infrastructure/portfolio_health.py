@@ -95,6 +95,45 @@ def advance_tax_paid(overview, account_ids, as_of: date) -> tuple[RationalAmount
     return total, complete
 
 
+def lot_advances(connection, account_id: str, instrument_id: str, parts, as_of: date):
+    """Belegte Vorabpauschalen je Stück der offenen Kaufposten und Kalenderjahre ohne zuordenbaren Betrag.
+
+    Eine Mitteilung gilt für die am Ende des Vorjahres vorhandenen Kaufposten; Korrekturen (auch negative) zählen mit.
+    Nichts wird geschätzt: Ein fehlendes Jahr bleibt genannt, denn die Steuer kann dann niedriger sein."""
+    from portman_v10.application.advance_tax import FIRST_ADVANCE_YEAR, NO_ADVANCE_YEARS, allocate_to_lots
+    from portman_v10.infrastructure.realized_gains import open_lots
+
+    totals: dict[int, RationalAmount | None] = {}
+    for row in connection.execute(
+            "SELECT accrual_date,components_json FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' "
+            "AND instrument_id=? AND depot_account_id=? AND accrual_date<=?", (instrument_id, account_id, as_of.isoformat())):
+        year = date.fromisoformat(row["accrual_date"]).year - 1
+        stated = [item for item in json.loads(row["components_json"])
+                  if item.get("category") == "tax_detail" and item.get("kind") == "advance_before_partial_exemption"]
+        if len(stated) != 1 or stated[0].get("amount") is None or stated[0].get("currency") != "EUR":
+            totals[year] = None
+        elif totals.get(year, ZERO) is not None:
+            totals[year] = totals.get(year, ZERO) + RationalAmount.from_decimal(stated[0]["amount"])
+    per_unit = {part.lot.lot_id: ZERO for part in parts}
+    gaps = set()
+    first = min((part.lot.acquired_on.year for part in parts if part.lot.acquired_on), default=as_of.year)
+    for year in range(max(FIRST_ADVANCE_YEAR, first), as_of.year):
+        held = [part.lot.lot_id for part in parts if part.lot.acquired_on is None or part.lot.acquired_on.year <= year]
+        if not held or (year not in totals and year in NO_ADVANCE_YEARS):
+            continue
+        shares = {}
+        if totals.get(year) is not None:
+            at_year_end, broken = open_lots(connection, account_id, instrument_id, date(year, 12, 31))
+            if not broken:
+                shares = allocate_to_lots(totals[year], [(part.lot.lot_id, part.lot.acquired_on, part.quantity) for part in at_year_end], year)
+        for lot_id in held:
+            if lot_id in shares:
+                per_unit[lot_id] = per_unit[lot_id] + shares[lot_id]
+            else:
+                gaps.add(year)
+    return per_unit, tuple(sorted(gaps))
+
+
 def open_positions(store, holdings, classes, as_of: date):
     """Offene Kaufposten je Depot und Wertpapier nach FIFO, bewertet mit dem Kurswert des Bestands."""
     from portman_v10.application.depot_totals import _with_calculated
@@ -113,21 +152,22 @@ def open_positions(store, holdings, classes, as_of: date):
             if valued.market_value is not None and valued.market_value_currency == "EUR":
                 price = RationalAmount.from_decimal(valued.market_value.text) / quantity
             parts, broken = open_lots(connection, item.account_id, item.instrument_id, as_of)
-            lots = tuple(OpenLot(part.lot.acquired_on, part.quantity, part.cost if part.lot.currency == "EUR" else None)
-                         for part in parts)
+            asset_class = classes.get(item.instrument_id)
+            advances, gaps = lot_advances(connection, item.account_id, item.instrument_id, parts, as_of) if asset_class in {"ETF", "fund"} else ({}, ())
+            lots = tuple(OpenLot(part.lot.acquired_on, part.quantity, part.cost if part.lot.currency == "EUR" else None,
+                                 advance=advances.get(part.lot.lot_id, ZERO) * part.quantity) for part in parts)
             covered = sum((lot.quantity for lot in lots), ZERO)
             problem = None
             if broken or covered != quantity:
                 shown = [value.display(6).rstrip("0").rstrip(".").replace(".", ",") for value in (covered, quantity)]
                 problem = (f"Die Kaufposten ergeben {shown[0]} Stück, der Bestand ist {shown[1]} Stück. "
                            "Die Zuordnung ist damit unsicher; Steuer nicht berechnet.")
-            asset_class = classes.get(item.instrument_id)
             exemption = None
             if asset_class in {"ETF", "fund"}:
                 characteristic = store.get_fund_characteristic(item.instrument_id, as_of)
                 if characteristic is not None:
                     exemption = RationalAmount.from_decimal(characteristic.partial_exemption_rate.text)
-            result.append(lot_position(item.account_id, item.instrument_id, quantity, price, lots, asset_class, exemption, problem))
+            result.append(lot_position(item.account_id, item.instrument_id, quantity, price, lots, asset_class, exemption, problem, gaps))
         return tuple(result)
     finally:
         connection.close()

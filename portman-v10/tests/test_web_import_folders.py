@@ -5,9 +5,11 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from portman_v10.application.contracts import (
-    AccountIdentifier, AccountInput, ApplicationError, CommitImport, DocumentUpload, ImportStart, normalize_source_folder,
+    AccountIdentifier, AccountInput, ApplicationError, CommitImport, DocumentUpload, ExecuteRollback, ImportStart, RollbackSelection,
+    normalize_source_folder,
 )
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
@@ -87,6 +89,69 @@ class ImportFolderTests(unittest.TestCase):
                 self.assertEqual(value, self.workflow.list_import_folder_files(folder, None, limit), (folder, limit))
         self.assertIsNotNone(self.workflow.list_import_folder_first_files(1)[0].next_cursor or
                              self.workflow.list_import_folder_first_files(1)[1].next_cursor, "Ordner mit zwei Dateien hat Folgeseite")
+
+    def _folder_file(self, name, content):
+        response = self.client.post("/imports/folder-file", base_url=BASE_URL, headers=HEADERS, content_type="multipart/form-data",
+                                    data={"_csrf_token": self.token, "relative_path": f"Belege/2026/{name}", "pdf": (BytesIO(content), name)})
+        return response.get_json()
+
+    def _rollback(self, import_id):
+        preview = self.workflow.preview_rollback(RollbackSelection((import_id,)))
+        return self.workflow.execute_rollback(ExecuteRollback(preview.plan_id, preview.revision, f"rollback-{import_id}"))
+
+    def _event_count(self):
+        connection = self.store.connect()
+        try:
+            return connection.execute("SELECT count(*) FROM events").fetchone()[0]
+        finally:
+            connection.close()
+
+    def test_folder_import_accepts_only_what_the_preview_would_commit(self):
+        """V10-234: jede PDF ein eigener Import; Ablehnungen stehen im Protokoll und dürfen erneut versucht werden."""
+        first = make_text_pdf(REPORT.format(number=5, amount="1,00"))
+        accepted = self._folder_file("a.pdf", first)
+        self.assertEqual((accepted["status"], accepted["event_count"]), ("accepted", 1), accepted)
+        other = self._folder_file("b.pdf", make_text_pdf(REPORT.format(number=6, amount="2,00")))
+        self.assertEqual(other["status"], "accepted", other)
+        self.assertNotEqual(accepted["import_id"], other["import_id"])
+        known = self._folder_file("a.pdf", first)
+        self.assertIn("bereits importiert", known["reason"])
+        unsupported = self._folder_file("fremd.pdf", make_text_pdf("Speisekarte\nTagessuppe"))
+        self.assertIn("Kein verfügbarer Parser", unsupported["reason"])
+        broken = self._folder_file("defekt.pdf", b"%PDF-1.4 abgeschnitten")
+        self.assertEqual(broken["status"], "rejected", broken)
+        self.assertEqual(self._event_count(), 2, "Ablehnungen buchen nichts")
+        log = {(item.original_name, item.reason) for item in self.workflow.list_import_rejections(50)}
+        self.assertEqual(log, {("a.pdf", known["reason"]), ("fremd.pdf", unsupported["reason"]), ("defekt.pdf", broken["reason"])})
+
+        # Neuere Parserversion: erneute Auswertung ist erlaubt, der vorhandene Vorgang wird nicht doppelt gebucht.
+        with patch.object(ImportWorkflow, "new_parser_version_available", return_value=True):
+            self._folder_file("a.pdf", first)
+        self.assertEqual(self._event_count(), 2)
+
+    def test_folder_import_leaves_open_decisions_to_the_user(self):
+        """Prüfpflichtig (Konto unbekannt) wird abgelehnt und hinterlässt keine offene Vorschau; Information bucht nichts."""
+        unknown = make_text_pdf(REPORT.format(number=5, amount="1,00").replace("DE00000000000000000001", "DE00000000000000000002"))
+        for _attempt in range(2):  # der abgelehnte Beleg blockiert keinen neuen Versuch
+            result = self._folder_file("offen.pdf", unknown)
+            self.assertEqual(result["status"], "rejected", result)
+            self.assertIn("„Übernehmen“ in der Vorschau deaktiviert", result["reason"])
+        information = self._folder_file("info.pdf", make_text_pdf(
+            "comdirect\nSteuerliche Behandlung: Vorabpauschale\nVorabpauschale EUR 5,00\nIBAN DE00000000000000000001\nDepotnummer: 123456"))
+        self.assertIn(information["status"], ("accepted", "rejected"))
+        self.assertEqual(self._event_count(), 0, information)
+
+    def test_folder_import_can_be_retried_after_abort_and_rolled_back_singly(self):
+        content = make_text_pdf(REPORT.format(number=5, amount="1,00"))
+        with patch.object(ImportWorkflow, "commit_import", side_effect=RuntimeError("Abbruch")):
+            aborted = self._folder_file("a.pdf", content)
+        self.assertEqual((aborted["status"], self._event_count()), ("rejected", 0))
+        accepted = self._folder_file("a.pdf", content)
+        self.assertEqual(accepted["status"], "accepted", accepted)
+        other = self._folder_file("b.pdf", make_text_pdf(REPORT.format(number=6, amount="2,00")))
+        self._rollback(accepted["import_id"])
+        self.assertEqual(self._event_count(), 1, "nur der gewählte Import ist zurückgenommen")
+        self.assertIsNotNone(self.workflow.get_commit_report(other["import_id"]))
 
     def test_batch_start_stores_folders_and_imports_page_shows_folders_by_default(self):
         ids = []

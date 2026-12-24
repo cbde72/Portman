@@ -62,5 +62,5 @@ Die Rückrechnung trifft fast alle berechenbaren Belege bis auf Rundung oder mit
 - Kirchensteuersatz je Steuerbezug ist nicht erfasst → erwartete Steuer bei Kirchensteuerpflicht unbekannt.
 - Freistellungsaufträge des Folgejahres (2027) müssen erfasst sein, sonst bleibt die erwartete Steuer unbekannt.
 - Wiederanlagen ohne belegten Bruttobetrag (Deka, FNZ) → Vorabpauschale dieser Fonds unbekannt.
-- Gezahlte Vorabpauschalen mindern einen späteren Veräußerungsgewinn; das ist in der Gewinnrechnung noch nicht berücksichtigt (V10-125).
+- Gezahlte Vorabpauschalen mindern einen späteren Veräußerungsgewinn; die Verkaufssimulation unter „Kosten & Steuern“ zieht belegte Beträge je Tranche ab (V10-385). Jahre ohne Beleg werden genannt.
 - Nicht Teil: Einkommensteuererklärung, Günstigerprüfung, Verlusttöpfe über die belegten Werte hinaus.

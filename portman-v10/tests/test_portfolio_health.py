@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 from portman_v10.application.comparison import series_from_closes, series_from_cumulative
 from portman_v10.application.contracts import ApplicationError, CumulativeReturn, PeriodReturn, PortfolioReturns
 from portman_v10.application.portfolio_analysis import drawdown
+from portman_v10.application.advance_tax import allocate_to_lots
 from portman_v10.application.portfolio_health import (
     AnalysisSettings, OpenLot, allocation_drift, correlation_report, joint_pairs, lot_position, sharpe_ratio, simulate_sale,
     tax_drag, weighted_cost)
@@ -197,6 +198,45 @@ class CostAndTaxTests(unittest.TestCase):
         for quantity in (R(0), R(21)):
             with self.assertRaises(ValueError):
                 simulate_sale(position, quantity)
+
+    def test_paid_advance_reduces_gain_before_partial_exemption(self):
+        lots = (OpenLot(date(2020, 1, 1), R(10), R(100), advance=R(20)), OpenLot(date(2021, 1, 1), R(10), R(150), advance=R(5)))
+        position = lot_position("d", "i", R(20), R(20), lots, "ETF", R(3, 10), None, (2023,))
+        self.assertEqual((position.gain, position.tax, position.advance_gaps), (R(150), R(125) * R(7, 10) * R(26375, 100000), (2023,)))
+        sale = simulate_sale(position, R(5))  # halbe erste Tranche: Gewinn 50, davon 10 schon als Vorabpauschale angesetzt
+        self.assertEqual((sale.gain, sale.advance, sale.taxable), (R(50), R(10), R(28)))
+
+    def test_advance_is_allocated_by_quantity_and_month_of_purchase(self):
+        lots = (("alt", date(2022, 5, 1), R(10)), ("neu", date(2024, 7, 15), R(10)))
+        self.assertEqual(allocate_to_lots(R(30), lots, 2024), {"alt": R(2), "neu": R(1)})  # 7. Monat zählt 6/12
+        self.assertEqual(allocate_to_lots(R(30), (("x", None, R(1)),), 2024), {})
+
+    def test_stated_advances_are_assigned_to_lots_held_at_year_end(self):
+        import json
+        import sqlite3
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from portman_v10.infrastructure.portfolio_health import lot_advances
+
+        connection = sqlite3.connect(":memory:")
+        self.addCleanup(connection.close)
+        connection.row_factory = sqlite3.Row
+        connection.execute("CREATE TABLE instrument_tax_notices(notice_kind,instrument_id,depot_account_id,accrual_date,components_json)")
+
+        def notice(day, amount, depot="d"):
+            connection.execute("INSERT INTO instrument_tax_notices VALUES('ADVANCE_TAX','i',?,?,?)", (depot, day, json.dumps(
+                [{"category": "tax_detail", "kind": "advance_before_partial_exemption", "amount": amount, "currency": "EUR"}])))
+        notice("2024-01-02", "30")   # für 2023; davon 10 Stück später verkauft
+        notice("2025-01-02", "12")   # für 2024 mit Korrektur
+        notice("2025-03-01", "-2")
+        notice("2025-01-02", "99", depot="anderes")
+        part = lambda key, day, units: SimpleNamespace(lot=SimpleNamespace(lot_id=key, acquired_on=day), quantity=R(units))
+        old, sold, new = part("alt", date(2021, 3, 1), 10), part("verkauft", date(2020, 1, 1), 10), part("neu", date(2025, 2, 1), 5)
+        held = {2023: ((sold, old), False), 2024: ((old,), False)}
+        with patch("portman_v10.infrastructure.realized_gains.open_lots", side_effect=lambda _c, _a, _i, day: held[day.year]):
+            per_unit, gaps = lot_advances(connection, "d", "i", (old, new), date(2026, 6, 1))
+        self.assertEqual(per_unit, {"alt": R(30, 20) + R(1), "neu": R(0)})
+        self.assertEqual(gaps, (2025,), "2021/2022 ohne Vorabpauschale, 2025 ohne Mitteilung")
 
     def test_tax_stays_unknown_when_basis_is_uncertain(self):
         for position in (self._position("crypto"), self._position("etc"), self._position(exemption=None), self._position(problem="passt nicht"),

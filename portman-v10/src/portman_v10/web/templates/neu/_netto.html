@@ -36,19 +36,20 @@
     <div class="kpi"><dt>Erlös ({{ s.quantity }} Stück)</dt><dd>{{ eur(s.proceeds) }}</dd></div>
     <div class="kpi"><dt>Einstand</dt><dd>{{ eur(s.cost) }}</dd></div>
     <div class="kpi"><dt>Gewinn</dt><dd>{{ eur(s.gain) }}</dd></div>
+    {% if s.advance %}<div class="kpi"><dt>Belegte Vorabpauschalen</dt><dd>{{ eur(s.advance) }}</dd></div>{% endif %}
     <div class="kpi"><dt>Steuerpflichtig{% if s.exemption %} nach {{ s.exemption }}&nbsp;% Teilfreistellung{% endif %}</dt><dd>{{ eur(s.taxable) }}</dd></div>
     <div class="kpi"><dt>Nach Steuer</dt><dd>{{ eur(s.net) }}</dd></div>
     <div class="kpi"><dt>Tranchen</dt><dd>{{ s.lots }}{% if s.oldest %} (Kauf {{ s.oldest }} bis {{ s.youngest }}){% endif %}</dd></div>
   </dl>
   {% if s.reason %}<p class="alert">{{ s.reason }}</p>{% endif %}
   {% endif %}
-  <p class="note">Steuer: 25 % zuzüglich 5,5 % Soli auf den Gewinn nach Teilfreistellung, zum letzten Kurs. Nicht berücksichtigt: Kirchensteuer, Verkaufskosten, Freistellungsauftrag, Verlusttöpfe und bereits versteuerte Vorabpauschalen. Die tatsächliche Steuer fällt deshalb meist niedriger aus.</p>
+  <p class="note">Steuer: 25 % zuzüglich 5,5 % Soli auf den Gewinn nach Teilfreistellung, zum letzten Kurs. Belegte Vorabpauschalen der Haltedauer sind vorher abgezogen. Nicht berücksichtigt: Kirchensteuer, Verkaufskosten, Freistellungsauftrag und Verlusttöpfe. Die tatsächliche Steuer fällt deshalb meist niedriger aus.</p>
   <div class="lot-list" id="an-lots">{% for row in n.positions %}
     <details class="card lot-card"><summary><span class="lot-name"><strong>{{ row.name }}</strong><small>{{ row.depot }} · {{ row.quantity }} Stück · {{ row.lots|length }} Tranchen</small></span>
       <span class="lot-value"><small>Gewinn</small><strong{% if row.gain %} class="tone-{{ row.gain.tone }}"{% endif %}>{{ eur(row.gain) }}</strong></span><span class="lot-value"><small>Steuer bei Verkauf</small><strong>{{ eur(row.tax) }}</strong></span></summary>
-      {% if row.problem %}<p class="alert">{{ row.problem }}</p>{% endif %}{% if row.tax_note %}<p class="note">{{ row.tax_note }}</p>{% endif %}
-      <div class="fee-table-wrap"><table class="fee-table"><thead><tr><th scope="col">Kaufdatum</th><th scope="col" class="num">Stück</th><th scope="col" class="num">Einstandskurs</th><th scope="col" class="num">Einstand</th><th scope="col" class="num">Kurswert</th><th scope="col" class="num">Gewinn</th><th scope="col" class="num">Steuerpflichtig</th></tr></thead>
-      <tbody>{% for lot in row.lots %}<tr><td>{{ lot.date or "unbekannt" }}</td><td class="num">{{ lot.quantity }}</td><td class="num">{{ eur(lot.price) }}</td><td class="num">{{ eur(lot.cost) }}</td><td class="num">{{ eur(lot.value) }}</td><td class="num{% if lot.gain %} tone-{{ lot.gain.tone }}{% endif %}">{{ eur(lot.gain) }}</td><td class="num">{{ eur(lot.taxable) }}</td></tr>{% endfor %}</tbody></table></div>
+      {% if row.problem %}<p class="alert">{{ row.problem }}</p>{% endif %}{% if row.tax_note %}<p class="note">{{ row.tax_note }}</p>{% endif %}{% if row.advance_gaps %}<p class="note">Für {{ row.advance_gaps }} ist keine Vorabpauschale zuordenbar belegt. Falls eine angesetzt wurde, ist die Steuer niedriger.</p>{% endif %}
+      <div class="fee-table-wrap"><table class="fee-table"><thead><tr><th scope="col">Kaufdatum</th><th scope="col" class="num">Stück</th><th scope="col" class="num">Einstandskurs</th><th scope="col" class="num">Einstand</th><th scope="col" class="num">Kurswert</th><th scope="col" class="num">Gewinn</th><th scope="col" class="num" title="Belegte Vorabpauschalen der Haltedauer, vor Teilfreistellung">Vorabpauschalen</th><th scope="col" class="num">Steuerpflichtig</th></tr></thead>
+      <tbody>{% for lot in row.lots %}<tr><td>{{ lot.date or "unbekannt" }}</td><td class="num">{{ lot.quantity }}</td><td class="num">{{ eur(lot.price) }}</td><td class="num">{{ eur(lot.cost) }}</td><td class="num">{{ eur(lot.value) }}</td><td class="num{% if lot.gain %} tone-{{ lot.gain.tone }}{% endif %}">{{ eur(lot.gain) }}</td><td class="num">{{ eur(lot.advance) if lot.advance else "–" }}</td><td class="num">{{ eur(lot.taxable) }}</td></tr>{% endfor %}</tbody></table></div>
     </details>{% endfor %}</div>
 </section>
 {% endif %}

@@ -44,6 +44,21 @@ def month_factor(acquired: date, year: int) -> RationalAmount:
     return RationalAmount(13 - acquired.month, 12)
 
 
+NO_ADVANCE_YEARS = frozenset({2021, 2022})  # negativer Basiszins laut BMF: keine Vorabpauschale
+FIRST_ADVANCE_YEAR = 2018
+
+
+def allocate_to_lots(total: RationalAmount, lots, year: int) -> dict[str, RationalAmount]:
+    """Belegte Vorabpauschale eines Kalenderjahres je Stück der am Jahresende offenen Kaufposten (Kennung, Kaufdatum, Stück).
+
+    Gewichtet wie bei der Berechnung nach § 18 Abs. 2 InvStG; ohne Kaufdatum ist keine Zuordnung möglich (leer)."""
+    if any(acquired is None for _key, acquired, _quantity in lots):
+        return {}
+    factors = {key: month_factor(acquired, year) for key, acquired, _quantity in lots}
+    weight = sum((quantity * factors[key] for key, _acquired, quantity in lots), ZERO)
+    return {key: total * factor / weight for key, factor in factors.items()} if ZERO < weight else {}
+
+
 def weighted_units(year_end_units: RationalAmount, lots_in_year, year: int) -> RationalAmount:
     """Stücke am Jahresende, gewichtet nach Erwerbsmonat. FIFO: verbleibend sind die jüngsten Tranchen, daher werden
     die im Jahr erworbenen Tranchen (Anschaffungsdatum, Stück) vom jüngsten her zugeordnet; der Rest gilt als vorher

@@ -1,0 +1,116 @@
+# Portman auf Proxmox betreiben
+
+Stand: 24. Dezember 2026. Die Skripte liegen in `scripts/lxc/`. Sie sind auf Syntax und mit Tests geprüft, **aber noch nicht auf einem echten Proxmox gelaufen**; die Einrichtung prüft sich am Ende selbst.
+
+## Was entsteht
+
+- Ein Debian-Container (LXC) mit 2 Kernen, höchstens 2 GB RAM und 20 GB Festplatte.
+- Portman läuft darin als Dienst und startet mit Proxmox. Er lauscht nur innerhalb des Containers.
+- Davor steht ein Webserver (Caddy) mit HTTPS und Kennwort. Erreichbar ist Portman damit **im Heimnetz**, auch vom Handy im WLAN. Aus dem Internet nicht, solange der Router keine Portfreigabe hat. Bitte keine einrichten.
+
+## Einrichten
+
+`<Proxmox-IP>` und `<Nr>` durch die eigenen Werte ersetzen.
+
+1. **PC:** Portman im Tray beenden. Ab jetzt nichts mehr auf dem PC buchen, sonst fehlt es im Container.
+2. **PC, PowerShell im Ordner `portman-v10`:** Datenpaket erstellen. Das Profil wird dabei nur gelesen.
+
+```
+.\.venv\Scripts\python.exe scripts\lxc\paket.py packen --profil data\v10.1 --ziel data\umzug
+```
+
+3. **PC:** Paket nach Proxmox kopieren. Es enthält alle Finanzdaten, also nur auf den eigenen Server.
+
+```
+scp -r data\umzug root@<Proxmox-IP>:/root/portman-umzug
+```
+
+4. **Proxmox, Knoten → Shell:** Container anlegen und einrichten (etwa 10 bis 20 Minuten). Vorhandene VMs und Container ändert das Skript nicht.
+
+```
+bash /root/portman-umzug/container-erstellen.sh
+```
+
+5. **Proxmox:** Adresse, Benutzer und Kennwort anzeigen. Das Kennwort nicht weitergeben.
+
+```
+pct exec <Nr> -- cat /root/portman-zugang.txt
+```
+
+6. **PC oder Handy:** Die Adresse öffnen. Der Browser warnt einmal, weil das Zertifikat selbst erstellt ist; die Ausnahme bestätigen. Danach anmelden.
+7. **Router:** Dem Gerät `portman` immer dieselbe IP-Adresse zuweisen.
+8. Wenn alles stimmt: das Paket in `/root/portman-umzug` auf Proxmox und in `data\umzug` auf dem PC löschen.
+
+**Nur an einer Stelle buchen:** PC und Container haben danach getrennte Datenbanken. Entweder Portman auf dem PC nicht mehr benutzen, oder weiter auf dem PC buchen und den Container abgleichen (siehe unten).
+
+Eigene Werte beim Anlegen, zum Beispiel eine feste Adresse:
+
+```
+IP=192.0.2.50/24 GATEWAY=192.0.2.1 bash /root/portman-umzug/container-erstellen.sh
+```
+
+Möglich sind auch `STORAGE`, `VORLAGEN`, `BRIDGE`, `KERNE`, `RAM`, `SWAP`, `PLATTE` und `NAME`.
+
+## Mit dem PC abgleichen
+
+Wer weiter auf dem PC bucht und den Container nur zum Ansehen nutzt, überträgt den aktuellen Stand so (PowerShell im Ordner `portman-v10`):
+
+```
+.\scripts\lxc\abgleichen.ps1 -Proxmox <Proxmox-IP> -Container <Nr>
+```
+
+- **Nur vom PC zum Container.** Der Container bekommt eine vollständige Kopie; zusammengeführt wird nichts.
+- Wurde im Container seit dem letzten Abgleich gebucht oder ein Beleg übernommen, bricht das Skript ab. Mit `-Ueberschreiben` gehen diese Änderungen im Container verloren.
+- Reine Einstellungen (z. B. die Kontenauswahl im Dashboard) erkennt diese Prüfung nicht; es gilt danach der Stand des PCs.
+- Startet Portman mit den neuen Daten nicht, werden die bisherigen wieder aktiviert. Die zwei letzten Stände bleiben im Container liegen.
+- Für diese Arbeitsweise im Container keinen Belegordner einbinden, sonst entstehen dort eigene Änderungen.
+
+## Belegordner
+
+Portman liest PDFs, die direkt in `/var/lib/portman/belege` liegen, und verändert sie nicht. Das Paket trägt diesen Ordner automatisch ein. Der bisherige Windows-Ordner ist für den Container nicht erreichbar.
+
+- **Einzelne Belege:** im Browser auf der Importseite hineinziehen.
+- **Laufend über eine Freigabe (z. B. OMV):** auf dem Proxmox-Host schreibgeschützt einbinden. In `/root/.smb-portman` stehen zwei Zeilen, `username=…` und `password=…`.
+
+```
+mkdir -p /mnt/portman-belege
+nano /root/.smb-portman
+chmod 600 /root/.smb-portman
+echo '//<OMV-IP>/<Freigabe> /mnt/portman-belege cifs credentials=/root/.smb-portman,ro,file_mode=0444,dir_mode=0555,_netdev,nofail 0 0' >> /etc/fstab
+systemctl daemon-reload
+mount /mnt/portman-belege
+pct set <Nr> -mp0 /mnt/portman-belege,mp=/var/lib/portman/belege,ro=1
+pct reboot <Nr>
+```
+
+Läuft OMV als VM auf demselben Proxmox, ist die Freigabe beim Hochfahren noch nicht da. Dann nach einem Neustart von Proxmox einmal `mount /mnt/portman-belege` und `pct reboot <Nr>` ausführen.
+
+## Stattdessen eine VM
+
+Eine VM belegt den RAM eher dauerhaft und braucht eine eigene Debian-Installation. Werte: Debian 13, 2 Kerne vom Typ `host`, 2048 MB RAM, 20 GB, VirtIO-Netzwerk an `vmbr0`. Danach das Paket in die VM kopieren und dort als root ausführen:
+
+```
+bash /root/portman-umzug/installieren.sh
+```
+
+Eine Freigabe bindet man in der VM direkt nach `/var/lib/portman/belege` ein.
+
+## Betrieb
+
+| Aufgabe | Befehl auf dem Proxmox-Host |
+|---|---|
+| Neue Portman-Version holen (sichert vorher die Datenbank) | `pct exec <Nr> -- portman-aktualisieren` |
+| Nach geänderter IP-Adresse | `pct exec <Nr> -- portman-adresse` |
+| Neues Kennwort | `pct exec <Nr> -- portman-adresse --neues-kennwort` |
+| Protokoll ansehen | `pct exec <Nr> -- journalctl -u portman -n 50` |
+| Installation nach einem Abbruch fortsetzen | `pct exec <Nr> -- bash /root/portman-setup/installieren.sh` |
+
+Neue Versionen kommen aus dem Zweig `main` auf GitHub. Nicht übernommene Änderungen vom PC sind dort nicht enthalten.
+
+**Sicherung:** Den Container in Proxmox unter „Rechenzentrum → Backup“ aufnehmen. Alte Sicherungen vom PC sind nicht im Paket.
+
+## Grenzen
+
+- Der Speicher für Bankzugangsdaten ist eine Windows-Funktion. Im Container müssen sie bei jedem Onlineabruf eingegeben werden.
+- Historische Ansichten rechnet der Container nach dem Umzug eventuell neu. Auf einem Celeron N4505 dauert das geschätzt mehrere Stunden im Hintergrund.
+- Es gibt ein gemeinsames Kennwort und volle Schreibrechte für jeden, der es kennt.

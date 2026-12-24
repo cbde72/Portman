@@ -851,11 +851,8 @@ class SQLiteStore:
     def check_integrity(self) -> IntegrityReport:
         """Vergleicht persistierte Kerndaten read-only; repariert oder schreibt nichts."""
         uri = self.path.resolve().as_uri() + "?mode=ro"
-        connection = sqlite3.connect(uri, uri=True, isolation_level=None)
-        connection.row_factory = sqlite3.Row
-        connection.create_aggregate("portman_sum_decimal", 1, _DecimalSum)
-        register_decimal_collation(connection)
-        register_rational_collation(connection)
+        connection = self._configure_connection(sqlite3.connect(uri, uri=True, isolation_level=None))
+        connection.execute("PRAGMA foreign_keys = OFF")  # temporäre Tabellen können nicht auf die Datenbank verweisen
         try:
             connection.execute("BEGIN")
             revision_row = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()
@@ -969,73 +966,23 @@ class SQLiteStore:
 
     @staticmethod
     def _expected_balance_index(connection: sqlite3.Connection):
-        keys = connection.execute(
-            "SELECT DISTINCT p.account_id,p.currency,p.instrument_id FROM positions p "
-            "UNION SELECT DISTINCT s.depot_account_id,NULL,p.instrument_id FROM depot_report_snapshots s "
-            "JOIN depot_report_positions p ON p.report_id=s.report_id"
-        ).fetchall()
-        expected = {}
-        for key in keys:
-            account_id, currency, instrument_id = key["account_id"], key["currency"], key["instrument_id"]
-            asset_key = f"CURRENCY:{currency}" if currency else f"INSTRUMENT:{instrument_id}"
-            params = (account_id, currency, currency, instrument_id, instrument_id)
-            openings = connection.execute(
-                "SELECT o.effective_date,p.amount_decimal,p.quantity_decimal FROM opening_entries o JOIN positions p ON p.position_id=o.position_id "
-                "WHERE p.account_id=? AND ((? IS NOT NULL AND p.currency=?) OR (? IS NOT NULL AND p.instrument_id=?)) ORDER BY o.effective_date", params).fetchall()
-            positions = connection.execute(
-                "SELECT p.effective_date,p.amount_decimal,p.quantity_decimal," + SQLiteStore._depot_booked_column(connection)
-                + ",e.completeness,e.event_id FROM positions p JOIN events e ON e.event_id=p.event_id "
-                "LEFT JOIN opening_entries o ON o.event_id=e.event_id WHERE p.account_id=? AND o.event_id IS NULL "
-                "AND ((? IS NOT NULL AND p.currency=?) OR (? IS NOT NULL AND p.instrument_id=?)) ORDER BY p.effective_date,p.position_id", params).fetchall()
-            resets = connection.execute("SELECT effective_date,residual_quantity FROM corporate_action_resets WHERE account_id=? AND instrument_id=? ORDER BY effective_date", (account_id,instrument_id)).fetchall() if instrument_id else ()
-            reports = connection.execute(
-                "SELECT s.report_id,s.as_of,portman_sum_decimal(p.quantity_decimal) quantity_decimal FROM depot_report_snapshots s "
-                "JOIN depot_report_positions p ON p.report_id=s.report_id "
-                "WHERE s.depot_account_id=? AND p.instrument_id=? GROUP BY s.report_id,s.as_of ORDER BY s.as_of,s.report_id",
-                (account_id, instrument_id),
-            ).fetchall() if instrument_id else ()
-            by_date = {}
-            for row in openings:
-                by_date.setdefault(row["effective_date"], {"openings": [], "positions": [], "reports": []})["openings"].append(row)
-            for row in positions:
-                by_date.setdefault(row["effective_date"], {"openings": [], "positions": [], "reports": []})["positions"].append(row)
-            for row in resets:
-                by_date.setdefault(row["effective_date"], {"openings": [], "positions": [], "reports": []})["openings"].append(row)
-            for row in reports:
-                by_date.setdefault(row["as_of"], {"openings": [], "positions": [], "reports": []})["reports"].append(row)
-            # Wie _refresh_balance_index_assets: Kryptokonto ohne Report gilt ab der ersten Stückbuchung als bekannt.
-            running, complete = "0", True
-            known = (SQLiteStore._bookings_anchor_bestand(connection, account_id, instrument_id, reports)
-                     or SQLiteStore._bookings_match_first_report(positions, reports, openings, resets))
-            for day in sorted(by_date):
-                opening_rows = by_date[day]["openings"]
-                position_rows = by_date[day]["positions"]
-                if opening_rows:
-                    known, running, complete = True, "0", True
-                    reset_rows = [row for row in opening_rows if "residual_quantity" in row.keys()]
-                    if reset_rows:
-                        running = reset_rows[-1]["residual_quantity"]
-                        opening_rows = [row for row in opening_rows if "residual_quantity" not in row.keys()]
-                if resets and day in {row["effective_date"] for row in resets}:
-                    reset_event_ids = {row[0] for row in connection.execute("SELECT event_id FROM corporate_action_resets WHERE account_id=? AND instrument_id=? AND effective_date=?", (account_id,instrument_id,day))}
-                    position_rows = [row for row in position_rows if row["event_id"] not in reset_event_ids]
-                day_rows = (*opening_rows, *position_rows)
-                values = [row["amount_decimal"] if currency else row["quantity_decimal"] for row in day_rows]
-                if known:
-                    running = sum_decimal_text((running, *(value for value in values if value is not None)))
-                    complete = complete and all(value is not None and ("completeness" not in row.keys() or row["completeness"] == "complete") for row, value in zip(day_rows, values))
-                report_rows = by_date[day]["reports"]
-                if report_rows:
-                    report_quantities = {row["quantity_decimal"] for row in report_rows}
-                    if len(report_quantities) == 1:
-                        # Wie _refresh_balance_index_assets (4.81): nach dem Stichtag gebuchte Stücke zählen zusätzlich.
-                        running = sum_decimal_text([next(iter(report_quantities)),
-                                                    *SQLiteStore._late_booked_values(SQLiteStore._late_booked_rows(positions), day)])
-                        known, complete = True, True
-                    else:
-                        running, known, complete = "0", False, False
-                expected[(account_id, asset_key, day)] = (running if known else None, None, ("complete" if complete else "incomplete") if known else "unknown")
-        return expected
+        """Sollwerte mit derselben Rechnung wie der Neuaufbau, in temporären Tabellen gleichen Namens.
+
+        Eine eigene Fassung der Regeln lief auseinander und meldete richtige Bestände als Abweichung (V10-384). SQLite löst
+        Namen ohne Schema zuerst in ``temp`` auf; die Datenbank selbst bleibt unberührt (Verbindung nur lesend)."""
+        shadowed = ("balance_index", "depot_report_reconciliations")
+        try:
+            for name in shadowed:
+                definition = connection.execute("SELECT sql FROM main.sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+                if definition is not None:
+                    columns = definition[0][definition[0].index("("):]
+                    connection.execute(f"CREATE TEMP TABLE {name} {columns}")
+            SQLiteStore._rebuild_balance_index(connection, 1)  # Revision wird nicht verglichen
+            return {(row["account_id"], row["asset_key"], row["as_of"]): (row["value_decimal"], row["value_rational"], row["completeness"])
+                    for row in connection.execute("SELECT * FROM temp.balance_index")}
+        finally:
+            for name in shadowed:
+                connection.execute(f"DROP TABLE IF EXISTS temp.{name}")
 
     def _stored_document_path(self, relative_path: str) -> Path:
         relative = Path(relative_path)

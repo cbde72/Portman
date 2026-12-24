@@ -1288,7 +1288,7 @@ comdirect (`plugins/comdirect.py`, Depotpositionen des Finanzreports): Der Parse
 
 ### 4.84 Textvorbereitung: Anteil an Private-Use-Zeichen bewerten (spätere Aufgabe; Nutzerauftrag 14. Dezember 2026)
 
-**Status:** vorgemerkt, noch nicht beauftragt. Umsetzen erst auf ausdrücklichen Auftrag.
+**Status:** umgesetzt mit Parser 0.70.4 (24. Dezember 2026). Schwelle 5 % und mindestens drei Zeichen, damit eine kurze Zeile mit einem Symbol nutzbar bleibt. Korpus: 2.987 PDFs, 52 Seiten mit solchen Zeichen, höchster Seitenanteil unter 1 %; keine Einstufung geändert. 115 AES-verschlüsselte PDFs waren im Messlauf nicht lesbar.
 
 **Anlass:** Manche eingebetteten Schriften legen ihre Glyphen im Unicode-Bereich für private Nutzung ab (U+E000–U+F8FF). Der Beleg sieht am Bildschirm normal aus, die Textebene liefert aber nur Platzhalterzeichen. `extraction/preparation.py` (Textvorbereitung 7.3.4) erfasst solche Zeichen heute nur pauschal über `UNPRINTABLE_CHARACTER_DENSITY` (bereits ein Zeichen → `SUSPICIOUS`) und unterscheidet nicht zwischen einem einzelnen Symbol und einer weitgehend unlesbaren Seite.
 

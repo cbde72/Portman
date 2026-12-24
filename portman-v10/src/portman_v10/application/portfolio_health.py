@@ -277,7 +277,8 @@ class OpenLot:
     cost: RationalAmount | None             # EUR einschließlich Kaufgebühren
     value: RationalAmount | None = None
     gain: RationalAmount | None = None
-    taxable: RationalAmount | None = None   # Gewinn nach Teilfreistellung
+    taxable: RationalAmount | None = None   # Gewinn abzüglich Vorabpauschalen, nach Teilfreistellung
+    advance: RationalAmount = ZERO          # belegte Vorabpauschalen der Haltedauer, vor Teilfreistellung (§ 19 InvStG)
 
 
 @dataclass(frozen=True, slots=True)
@@ -292,6 +293,7 @@ class LotPosition:
     problem: str | None                     # Tranchen passen nicht zum Bestand
     gain: RationalAmount | None = None
     tax: RationalAmount | None = None
+    advance_gaps: tuple[int, ...] = ()      # Kalenderjahre ohne zuordenbare Vorabpauschale
 
 
 @dataclass(frozen=True, slots=True)
@@ -304,6 +306,7 @@ class SaleSimulation:
     tax: RationalAmount | None
     net: RationalAmount | None
     lots: tuple[OpenLot, ...]
+    advance: RationalAmount = ZERO          # vom Gewinn abgezogene belegte Vorabpauschalen
 
 
 def _total(values) -> RationalAmount | None:
@@ -315,13 +318,15 @@ def _valued(quantity, lot: OpenLot, price, exemption) -> OpenLot:
     cost = lot.cost * (quantity / lot.quantity) if lot.cost is not None else None
     value = price * quantity if price is not None else None
     gain = value - cost if value is not None and cost is not None else None
+    advance = lot.advance * (quantity / lot.quantity)
     return OpenLot(lot.acquired_on, quantity, cost, value, gain,
-                   gain * (ONE - exemption) if gain is not None and exemption is not None else None)
+                   (gain - advance) * (ONE - exemption) if gain is not None and exemption is not None else None, advance)
 
 
 def simulate_sale(position: LotPosition, quantity: RationalAmount) -> SaleSimulation:
     """Verkauf nach FIFO zum letzten Kurs: Abgeltungsteuer 25 % zuzüglich Soli auf den Gewinn nach Teilfreistellung.
-    Ohne Kirchensteuer, Verkaufskosten, Freistellungsauftrag, Verlusttöpfe und bereits versteuerte Vorabpauschalen."""
+    Belegte Vorabpauschalen der Haltedauer mindern den Gewinn vorher in voller Höhe (§ 19 Abs. 1 InvStG).
+    Ohne Kirchensteuer, Verkaufskosten, Freistellungsauftrag und Verlusttöpfe."""
     if not ZERO < quantity or position.quantity < quantity:
         raise ValueError("Stückzahl muss über 0 und höchstens beim Bestand liegen.")
     open_quantity, used = quantity, []
@@ -335,13 +340,14 @@ def simulate_sale(position: LotPosition, quantity: RationalAmount) -> SaleSimula
     proceeds = position.price * quantity if position.price is not None else None
     cost = _total(lot.cost for lot in used) if covered else None
     gain = proceeds - cost if proceeds is not None and cost is not None else None
-    taxable = gain * (ONE - position.exemption) if gain is not None and position.exemption is not None else None
+    advance = sum((lot.advance for lot in used), ZERO)
+    taxable = (gain - advance) * (ONE - position.exemption) if gain is not None and position.exemption is not None else None
     tax = expected_tax_without_church_tax(taxable, ZERO) if taxable is not None else None
     return SaleSimulation(quantity, proceeds, cost, gain, taxable, tax,
-                          proceeds - tax if proceeds is not None and tax is not None else None, tuple(used))
+                          proceeds - tax if proceeds is not None and tax is not None else None, tuple(used), advance)
 
 
-def lot_position(account_id, instrument_id, quantity, price, lots, asset_class, exemption, problem) -> LotPosition:
+def lot_position(account_id, instrument_id, quantity, price, lots, asset_class, exemption, problem, advance_gaps=()) -> LotPosition:
     """Bewertet die offenen Tranchen; die Steuer gilt für den Verkauf der ganzen Position heute."""
     note = None
     if asset_class in PRIVATE_SALE_CLASSES:
@@ -353,7 +359,8 @@ def lot_position(account_id, instrument_id, quantity, price, lots, asset_class, 
     base = LotPosition(account_id, instrument_id, quantity, price,
                        tuple(_valued(lot.quantity, lot, price, exemption) for lot in lots), exemption, note, problem)
     sale = simulate_sale(base, quantity)
-    return LotPosition(account_id, instrument_id, quantity, price, base.lots, exemption, note, problem, sale.gain, sale.tax)
+    return LotPosition(account_id, instrument_id, quantity, price, base.lots, exemption, note, problem, sale.gain, sale.tax,
+                       tuple(advance_gaps) if asset_class in FUND_CLASSES else ())
 
 
 # Zusammengefasste Antworten der Anwendungsschnittstelle --------------------------------------------------------------
