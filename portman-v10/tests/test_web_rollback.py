@@ -106,17 +106,17 @@ class WebRollbackTests(unittest.TestCase):
         self.assertEqual(preview.status_code, 200)
         self.assertIn("Rücknahme ausführen", preview.get_data(as_text=True))
 
-    def test_invalid_selection_unconfirmed_all_and_missing_token_change_nothing(self):
+    def test_invalid_selection_all_preview_and_missing_token_change_nothing(self):
         self._committed_import()
         empty = self._post("/rollbacks/preview")
         self.assertEqual(empty.status_code, 400)
         self.assertIn("mindestens einen übernommenen Import", empty.get_data(as_text=True))
-        unconfirmed = self._post("/rollbacks/preview", all_imports="1")
-        self.assertEqual(unconfirmed.status_code, 400)
-        self.assertIn("Bestätigung anhaken", unconfirmed.get_data(as_text=True))
-        confirmed = self._post("/rollbacks/preview", all_imports="1", confirm_all="1")
-        self.assertEqual(confirmed.status_code, 200)
-        self.assertIn("<li>kauf.pdf</li>", confirmed.get_data(as_text=True))
+        # Seit 19.12.2026 ohne Häkchen: Die Sammelrücknahme zeigt zuerst nur die Vorschau und ändert nichts.
+        preview = self._post("/rollbacks/preview", all_imports="1")
+        self.assertEqual(preview.status_code, 200)
+        self.assertIn("Vorschau – noch nichts zurückgenommen", preview.get_data(as_text=True))
+        self.assertIn("<li>kauf.pdf</li>", preview.get_data(as_text=True))
+        self.assertEqual(self._count("events"), 1)
         forged = self.client.post("/rollbacks/execute", base_url=BASE_URL, headers=HEADERS, data={"plan_id": "x", "expected_revision": "1", "request_id": "r"})
         self.assertEqual(forged.status_code, 403)
         self.assertIn("Rücknahme abgelehnt", forged.get_data(as_text=True))

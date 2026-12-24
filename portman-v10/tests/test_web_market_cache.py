@@ -37,7 +37,7 @@ class MarketCacheWebTests(unittest.TestCase):
             response = self.get()
         self.assertEqual(response.status_code, 200)
         text = response.get_data(as_text=True)
-        self.assertIn('href="/neu/kurscache"', text)
+        self.assertIn('href="/neu/kurscache?oberflaeche=klassisch"', text)
         self.assertIn("Keine lokalen Kurse vorhanden", text)
         self.assertIn("Fehlende Wechselkurse", text)
         self.assertIn("Datenqualität prüfen", text)

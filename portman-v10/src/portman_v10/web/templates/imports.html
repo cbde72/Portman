@@ -96,8 +96,8 @@
           <table><thead><tr><th>Auswahl</th><th>Beleg</th><th>Bank / Handler</th><th>Versionen</th><th>Quelle</th></tr></thead><tbody>
             {% for document in reprocessing_documents %}
             <tr>
-              <td><input type="checkbox" name="document_id" value="{{ document.document_id }}"{% if not document.needs_reprocessing or not document.source_available or document.import_status in ('started','preview') %} disabled{% endif %} aria-label="{{ document.name }} erneut prüfen"></td>
-              <td>{{ document.name }}{% if document.source_folder %}<small> · {{ document.source_folder }}</small>{% endif %}</td>
+              <td><input type="checkbox" name="document_id" value="{{ document.document_id }}"{% if not document.needs_reprocessing or not document.source_available or document.import_status in ('started','preview') %} disabled{% endif %} aria-label="{{ document.original_name }} erneut prüfen"></td>
+              <td>{{ document.original_name }}{% if document.source_folder %}<small> · {{ document.source_folder }}</small>{% endif %}</td>
               <td>{{ document.plugin_id or 'unbekannt' }} / {{ document.handler_id or 'unbekannt' }}<small> · {{ document.document_type or document.document_status }}</small></td>
               <td>Plugin {{ document.plugin_version or '–' }} → {{ document.current_plugin_version or '–' }}; Parser {{ document.parser_package_version or '–' }} → {{ document.current_parser_version or '–' }}; API {{ document.parser_api_version or '–' }}; Schema {{ document.parser_schema_version or '–' }}{% if document.needs_reprocessing %}<small> · aktuelle Parserprüfung nötig</small>{% else %}<small> · unverändert, wird übersprungen</small>{% endif %}</td>
               <td>{% if document.source_available %}gespeichert{% else %}<strong>Original fehlt oder ist nicht auflösbar; gezielter Upload nötig</strong>{% endif %}</td>
@@ -113,7 +113,7 @@
       </section>
       {% endif %}
       {% if reparse.unsupported %}
-        <p id="unsupported-documents">{{ reparse.unsupported }} gespeicherte Belege wurden bisher als „nicht unterstützt“ abgelehnt.</p>
+        <p id="unsupported-documents">{{ reparse.unsupported }} gespeicherte{% if reparse.unsupported == 1 %}r Beleg wurde{% else %} Belege wurden{% endif %} bisher als „nicht unterstützt“ abgelehnt.</p>
         <form method="post" action="{{ url_for('reimport_unsupported_route') }}" id="reimport-unsupported-form">
           <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
           <button type="submit" class="secondary"{% if reparse.run and reparse.run.running %} disabled{% endif %}>Abgelehnte Belege erneut einlesen</button>

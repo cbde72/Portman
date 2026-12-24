@@ -5975,20 +5975,18 @@ def create_app(
             # den Zwischenspeicher trifft (Leistung „Weitere Gewichtungen“, 20.12.2026). Nur im echten Start (main), damit
             # Tests den globalen Depotstand des Datenservers nicht überschreiben.
             try:
-                from portman_v10.infrastructure.xray import warm_combined_positions
                 warm_holdings = workflow.get_depot_holdings(as_of, (requested_depot,) if requested_depot else (),
                                                             include_history=False, include_closed=False,
                                                             include_combined=True, include_costs=False, include_evidence=False)
-                warm_combined_positions(weighting, warm_holdings, masters, holdings_as_of=as_of)
+                workflow.warm_xray_positions(weighting, warm_holdings, masters, holdings_as_of=as_of)
             except Exception:  # noqa: BLE001 - Vorladen ist optional
                 pass
         if sections and dim in {"xray", "sektor", "branche", "region", "land", "groesse"}:
-            from portman_v10.infrastructure.xray import combined_positions
             try:
                 holdings = workflow.get_depot_holdings(as_of, (requested_depot,) if requested_depot else (),
                                                        include_history=False, include_closed=False,
                                                        include_combined=True, include_costs=False, include_evidence=False)
-                result = combined_positions(weighting, holdings, masters, all_positions=dim != "xray",
+                result = workflow.get_xray_positions(weighting, holdings, masters, all_positions=dim != "xray",
                                             industry_groups=dim == "branche", geography=dim in {"region", "land"}, market_caps=dim == "groesse", market_cap_as_of=as_of if dim == "groesse" else None, holdings_as_of=as_of)
                 if dim == "xray":
                     entries, ratios = [], []

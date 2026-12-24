@@ -70,7 +70,7 @@ class WebDepotsOverviewTests(unittest.TestCase):
         called = {account_id for call in getter.call_args_list for account_id in call.args[1]}
         self.assertEqual(called, {self.depot_a.account_id, self.depot_b.account_id}, "nur Depots, keine Geldkonten")
         self.assertEqual(len(getter.call_args_list), 2, "je Depot ein Abruf für Positionen und Summen")
-        self.assertIn('aria-current="page"', html[html.index('href="/depots"') - 40:html.index('href="/depots"') + 80])
+        self.assertIn('aria-current="page"', html[html.index('href="/depots?date=2026-03-31"'):html.index('href="/depots?date=2026-03-31"') + 80])
         self.assertIn("Depotübersicht am 2026-03-31", html)
 
         group_a = html[html.index(f'id="depot-{self.depot_a.account_id}"'):html.index(f'id="depot-{self.depot_b.account_id}"')]

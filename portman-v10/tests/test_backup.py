@@ -86,7 +86,8 @@ class ProfileBackupTests(unittest.TestCase):
             restored = ProfileBackup.restore(bundle, root / "restored")
             connection = restored.connect()
             try:
-                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 75)
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0],
+                                 max(int(path.name[:4]) for path in current.glob("[0-9]*.sql")))
             finally:
                 connection.close()
 

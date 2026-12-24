@@ -306,7 +306,7 @@ IBAN DE00000000000000000001"""
         response = self.client.get("/")
         html = response.get_data(as_text=True)
         self.assertEqual(response.status_code, 200)
-        self.assertIn("Importvorschau – noch nicht gebucht", html)
+        self.assertIn("Hier bleibt die Übernahme manuell prüfbar", html)
         self.assertIn("test-web", html)
         self.assertIn("multipart/form-data", html)
         self.assertIn("bereit zum Hochladen", html)
@@ -325,6 +325,7 @@ IBAN DE00000000000000000001"""
         job, job_url = self._submit(make_text_pdf("unbekannte Beispielbank\nMitteilung"), "unknown.pdf")
         self.assertEqual(job.state, "needs_review")
         html = self.client.get(job_url).get_data(as_text=True)
+        self.assertIn("Importvorschau – noch nicht gebucht", html)
         self.assertIn("unknown.pdf", html)
         self.assertIn("Importvorschau – noch nicht gebucht", html)
 

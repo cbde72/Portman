@@ -64,7 +64,7 @@ class WebDocumentAssignmentTests(unittest.TestCase):
         html = self._page()
         self.assertIn(f'id="assignment-{assignment_id}"', html)
         self.assertIn("Keine Buchung im Zeitraum gefunden", html)
-        self.assertIn('href="/transfers"', html)
+        self.assertIn('href="/transactions"', html, "Hauptbereich Buchungen mit dem Reiter Überträge")
         self.assertIn('href="/assignments"', html, "Navigation führt zur Belegzuordnung")
 
         twin_id, = self._import(TWIN_BUY, "kauf-zwilling.pdf").parked_assignment_ids

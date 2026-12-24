@@ -1,9 +1,11 @@
 from datetime import date
 from decimal import Decimal
+import os
 from urllib.error import URLError
 import unittest
+from unittest.mock import patch
 
-from portman_v10.infrastructure.ecb_rates import EcbReferenceRateCache
+from portman_v10.infrastructure.ecb_rates import FX_API_URL_ENV, EcbReferenceRateCache
 
 
 class _Response:
@@ -34,6 +36,13 @@ def _series(*observations: tuple[str, str], currency: str = "USD") -> str:
 
 
 class EcbReferenceRateTests(unittest.TestCase):
+    def setUp(self):
+        # Eine auf dem Rechner eingerichtete Kurs-API würde zuerst gefragt; hier zählt nur der EZB-Weg.
+        environment = patch.dict("os.environ")
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop(FX_API_URL_ENV, None)
+
     def test_exact_two_percent_boundary_is_within_tolerance_and_cached(self):
         requests = []
 

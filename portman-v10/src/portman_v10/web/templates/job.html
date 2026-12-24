@@ -54,7 +54,8 @@
     <p id="job-feedback" class="error" role="alert">Vorschau für die oben angezeigte Datei fehlgeschlagen{% if job.error_code %}: {{ job.error_code.value }}{% endif %}. Bitte erneut versuchen.</p>
     <p><a class="retry-upload" href="{{ url_for('index', document_id=documents[0].document_id) if documents else url_for('index') }}">Erneut versuchen (PDF neu auswählen)</a></p>
   {% elif job.state == 'cancelled' %}
-    {% if has_preview %}
+    {# Verwerfen löscht die Vorschau; der Lauf selbst war fertig und wurde nicht abgebrochen. #}
+    {% if has_preview or (job.completed_documents and not job.cancel_requested) %}
       <p id="job-feedback" class="warning" role="status"><strong>Begründung:</strong> Die Vorschau wurde verworfen. Es wurde nichts gebucht. Die gespeicherte PDF kann erneut geprüft werden.</p>
     {% else %}
       <p id="job-feedback" class="warning" role="status"><strong>Begründung:</strong> Der Importlauf wurde nach dem Parserlauf abgebrochen, bevor V10 eine Vorschau mit Positionen und Prüfpunkten gespeichert hat. Deshalb lässt sich aus diesem Lauf noch nicht erkennen, ob Depotzuordnung, Instrumente oder Vollständigkeit passen. Es wurde nichts gebucht.</p>

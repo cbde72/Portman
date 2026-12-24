@@ -288,7 +288,7 @@ class WebInstrumentListTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         getter.assert_called_once_with(date(2026, 12, 31))
         html = response.get_data(as_text=True)
-        self.assertIn('href="/income"', html, "Navigation")
+        self.assertIn('href="/income?date=2026-12-31"', html, "Navigation behält den Stichtag")
         years = html[html.index('id="income-years"'):html.index("</table>")]
         self.assertEqual(re.findall(r'<tr data-year="(\d+)"', years), ["2026", "2025"])
         self.assertIn("Depot Test", years)
@@ -299,7 +299,7 @@ class WebInstrumentListTests(unittest.TestCase):
         self.assertIn("15.5</span> EUR", footer)
         self.assertIn("unvollständig", footer)
         details = html[html.index('id="income-year-2026"'):html.index('id="income-year-2025"')]
-        self.assertIn(" open>", details[:details.index(">") + 6], "neuestes Jahr aufgeklappt")
+        self.assertNotIn(" open", details[:details.index(">")], "Jahre sind zunächst eingeklappt")
         self.assertIn(f"/instruments/{instrument.instrument_id}?date=2026-12-31#income-years", details)
         self.assertIn("Indexfonds", details)
         self.assertIn("from=2026-01-01", details)
@@ -341,11 +341,11 @@ class WebInstrumentListTests(unittest.TestCase):
         bond = self.store.save_instrument(InstrumentInput("Beispielzertifikat", "certificate", isin="DE000TEST0001"), None)
         base = "http://127.0.0.1:8765"
         page = self.client.get("/instruments", base_url=base).get_data(as_text=True)
-        self.assertIn("TER % p. a.", page)
-        self.assertIn(f'id="ter-{etf.instrument_id}" name="ter_percent" inputmode="decimal" size="5" value="" '
+        self.assertIn("<th>TER</th>", page)
+        self.assertIn(f'id="ter-{etf.instrument_id}" name="ter_percent" inputmode="decimal" size="4" value="" '
                       'placeholder="fehlt" class="check-point"', page)
         self.assertNotIn(f'id="ter-{share.instrument_id}"', page)  # Aktie: keine TER
-        self.assertIn(f'id="ter-{bond.instrument_id}" name="ter_percent" inputmode="decimal" size="5" value="" '
+        self.assertIn(f'id="ter-{bond.instrument_id}" name="ter_percent" inputmode="decimal" size="4" value="" '
                       'placeholder="–">', page)
         token = re.search(r'name="_csrf_token" value="([^"]+)"', page).group(1)
         headers = {"Origin": base, "Referer": f"{base}/instruments"}
@@ -359,7 +359,7 @@ class WebInstrumentListTests(unittest.TestCase):
         self.assertTrue(location.endswith(f"#instrument-{etf.instrument_id}"), location)
         self.assertEqual(self.workflow.get_instrument(etf.instrument_id).ter_percent.text, "0.2")
         after = self.client.get("/instruments?ter=saved&ter_id=" + etf.instrument_id, base_url=base).get_data(as_text=True)
-        self.assertIn(f'id="ter-{etf.instrument_id}" name="ter_percent" inputmode="decimal" size="5" value="0,2"', after)
+        self.assertIn(f'id="ter-{etf.instrument_id}" name="ter_percent" inputmode="decimal" size="4" value="0,2"', after)
         self.assertIn('<small role="status">TER gespeichert.</small>', after)
         stale = self.client.post(f"/instruments/{etf.instrument_id}/ter", base_url=base, headers=headers, data={
             "_csrf_token": token, "expected_revision": etf.revision, "ter_percent": "0,3", "back": "list"})
@@ -597,9 +597,10 @@ class WebInstrumentListTests(unittest.TestCase):
             self.assertIn(f"return_to=/jobs/{job_id}", html)
 
     def test_navigation_links_instruments_from_other_pages(self):
-        for path in ("/", "/accounts"):
+        """Hauptbereich „Stammdaten“ führt zu den Konten; dort liegen die Wertpapiere als Reiter."""
+        for path, link in (("/", "/accounts"), ("/accounts", "/instruments")):
             with self.subTest(path=path):
-                self.assertIn('href="/instruments"', self.client.get(path, base_url="http://127.0.0.1:8765").get_data(as_text=True))
+                self.assertIn(f'href="{link}"', self.client.get(path, base_url="http://127.0.0.1:8765").get_data(as_text=True))
 
 
 if __name__ == "__main__":

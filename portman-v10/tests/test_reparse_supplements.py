@@ -244,8 +244,8 @@ class ReparseSupplementTests(unittest.TestCase):
         run = workflow.wait_reparse(60)
         self.assertNotIn("bisher abgelehnt, jetzt erkannt (erneut einlesen)", dict(run.counts), "weiterhin unbekannt")
         client = create_app(workflow, profile="test-web").test_client()
-        page = client.get("/imports", base_url=BASE_URL).get_data(as_text=True)
-        self.assertIn("1 gespeicherte Beleg wurde bisher als „nicht unterstützt“ abgelehnt", page)
+        page = client.get("/imports?view=imports&tab=reparse", base_url=BASE_URL).get_data(as_text=True)
+        self.assertIn("1 gespeicherter Beleg wurde bisher als „nicht unterstützt“ abgelehnt", page)
         self.assertIn('name="document_id"', page, "Nachauswertung verlangt eine explizite Belegauswahl")
         token = re.search(r'name="_csrf_token" value="([^"]+)"', page).group(1)
         previous_run = workflow.get_latest_reparse().run_id

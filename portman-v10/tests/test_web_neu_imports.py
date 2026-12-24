@@ -1,4 +1,4 @@
-"""Neue Oberfläche für gezielte Wiederverarbeitung gespeicherter Originale."""
+"""Alte Adresse /neu/imports: leitet auf die Nachauswertung unter „Importe“ um; Wiederverarbeitung gespeicherter Originale."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import re
@@ -27,11 +27,13 @@ class NeuImportReprocessingTests(unittest.TestCase):
 
     def test_new_page_has_search_version_filters_and_empty_state(self):
         response = self.client.get("/neu/imports", base_url=BASE_URL)
+        self.assertEqual(response.status_code, 303)
+        response = self.client.get("/neu/imports", base_url=BASE_URL, follow_redirects=True)
         self.assertEqual(response.status_code, 200)
         html = response.get_data(as_text=True)
         self.assertIn('aria-current="page"', html)
-        self.assertIn('id="neu-reprocessing-filter"', html)
-        self.assertIn('name="bank"', html)
+        self.assertIn('id="reparse-search"', html)
+        self.assertIn('name="parser_bank"', html)
         self.assertIn('name="document_type"', html)
         self.assertIn('name="parser_version"', html)
         self.assertIn("Keine gespeicherten Belege", html)
@@ -42,7 +44,7 @@ class NeuImportReprocessingTests(unittest.TestCase):
         first = self.workflow.start_import(ImportStart((uploaded.document.document_id,)))
         self.workflow.wait(first.job_id, timeout=15)
 
-        page = self.client.get("/neu/imports?document_status=unsupported", base_url=BASE_URL)
+        page = self.client.get("/neu/imports?document_status=unsupported", base_url=BASE_URL, follow_redirects=True)
         self.assertEqual(page.status_code, 200)
         html = page.get_data(as_text=True)
         self.assertIn("unbekannt.pdf", html)
@@ -74,7 +76,7 @@ class NeuImportReprocessingTests(unittest.TestCase):
         _metadata, original = self.workflow.storage.internal_path(uploaded.document.document_id, verify_content=False)
         original.unlink()
 
-        page = self.client.get("/neu/imports?document_status=unsupported", base_url=BASE_URL)
+        page = self.client.get("/neu/imports?document_status=unsupported", base_url=BASE_URL, follow_redirects=True)
         self.assertIn("Original fehlt oder ist nicht auflösbar", page.get_data(as_text=True))
         with self.assertRaises(ApplicationError) as raised:
             self.workflow.start_reprocessing_import((uploaded.document.document_id,))

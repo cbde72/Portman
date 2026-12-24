@@ -2634,6 +2634,18 @@ class ImportWorkflow(OnlineServiceMixin):
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Historische Vorberechnung erwartet ein abgeschlossenes Monatsende.")
         return self.precompute_views(as_of, should_stop, historical=True)
 
+    def get_xray_positions(self, weighting, holdings, masters, **options):
+        """ETF-Durchschau: aufgelöste Depotpositionen vom Datenserver (zwischengespeichert)."""
+        from portman_v10.infrastructure.xray import combined_positions
+
+        return combined_positions(weighting, holdings, masters, **options)
+
+    def warm_xray_positions(self, weighting, holdings, masters, *, holdings_as_of=None):
+        """Lädt die ETF-Durchschau im Hintergrund vor; False, wenn bereits ein Vorgang läuft."""
+        from portman_v10.infrastructure.xray import warm_combined_positions
+
+        return warm_combined_positions(weighting, holdings, masters, holdings_as_of=holdings_as_of)
+
     def get_precompute_status(self):
         from portman_v10.application.contracts import PrecomputeStatus
 

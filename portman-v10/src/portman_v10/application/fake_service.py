@@ -2093,6 +2093,24 @@ class FakeService(OfflineOnlineService):
         from portman_v10.application.contracts import PrecomputeReport
         return PrecomputeReport(0, 0, 0.0, True)
 
+    def next_historical_date(self, today):
+        """Fake: keine historischen Monate vorzuberechnen."""
+        return None
+
+    def precompute_historical_views(self, as_of, should_stop=None):
+        return self.precompute_views(as_of, should_stop)
+
+    def get_historical_precompute_status(self, today):
+        from portman_v10.application.contracts import HistoricalPrecomputeStatus
+        return HistoricalPrecomputeStatus(0, 0, None, 0)
+
+    def get_xray_positions(self, weighting, holdings, masters, **options):
+        """Fake: kein Datenserver; die Oberfläche zeigt den Ladefehler."""
+        raise OSError("Datenserver ist in der Testanwendung nicht verbunden.")
+
+    def warm_xray_positions(self, weighting, holdings, masters, *, holdings_as_of=None):
+        return False
+
     def list_unsupported_documents(self):
         """Fake: keine abgelehnten Belege."""
         return ()

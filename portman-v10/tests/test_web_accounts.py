@@ -319,7 +319,7 @@ class WebAccountTests(unittest.TestCase):
         self.assertEqual(summaries, [("Bank B", "2"), ("comdirect", "2"), ("Ohne Bank", "1")],
                          "alphabetisch, Groß-/Kleinschreibung zusammengefasst, ohne Bank zuletzt")
         self.assertEqual(listing.count('<details class="bank-group"'), 3)
-        self.assertEqual(listing.count(" open>"), 3, "standardmäßig aufgeklappt")
+        self.assertEqual(listing.count(" open>"), 0, "standardmäßig eingeklappt")
         comdirect = listing[listing.index("<strong>comdirect</strong>"):listing.index("</details>", listing.index("<strong>comdirect</strong>"))]
         self.assertIn(">comdirect Giro</a>", comdirect)
         self.assertIn(">comdirect Depot</a>", comdirect)
