@@ -5891,6 +5891,40 @@ class SQLiteStore:
             connection.close()
 
     @staticmethod
+    def _align_income_to_booked_cash(connection, item, event):
+        """Nutzerbefund 24.12.2026: Ertragsbeleg (Valuta) erneut an einer schon als Ertrag geführten Buchung (Banktag).
+
+        ``_align_income_to_text_target`` kennt nur reine Kontobuchungen; ohne Angleichung entstand hier eine zweite
+        Geldposition und die Gutschrift zählte doppelt. Gilt für die einzige Geldposition des Kontos bei gleichem Betrag
+        bis zehn Tage Abstand oder wenn derselbe Beleg schon an der Buchung hängt; bei abweichendem Betrag lehnt die
+        Ergänzung danach mit Konflikt ab, statt zusätzlich zu buchen."""
+        if (item.plugin_id, item.handler_id, item.kind) not in _INCOME_DOCUMENT_KEYS or event["kind"] != item.kind:
+            return item
+        cash = [movement for movement in item.movements if movement.movement_type == "cash"]
+        if len(cash) != 1 or not cash[0].account_id or not cash[0].currency or cash[0].amount is None or cash[0].date is None:
+            return item
+        movement = cash[0]
+        booked = connection.execute(
+            "SELECT amount_decimal,effective_date FROM positions WHERE event_id=? AND account_id=? AND currency=? "
+            "AND instrument_id IS NULL", (event["event_id"], movement.account_id, movement.currency)).fetchall()
+        if len(booked) != 1 or booked[0]["amount_decimal"] is None:
+            return item
+        day = date.fromisoformat(booked[0]["effective_date"])
+        if day == movement.date:
+            return item
+        same_amount = compare_decimal_text(booked[0]["amount_decimal"], movement.amount.text) == 0
+        already_linked = connection.execute("SELECT 1 FROM event_documents WHERE event_id=? AND document_id=? LIMIT 1",
+                                            (event["event_id"], item.document_id)).fetchone() is not None
+        if not already_linked and not (same_amount and abs((day - movement.date).days) <= 10):
+            return item
+        from portman_v10.application.contracts import PreviewDate
+
+        dates = item.dates if any(value.meaning == "value_date" and value.value for value in item.dates) \
+            else (*item.dates, PreviewDate(movement.date, "value_date"))
+        return replace(item, dates=dates, movements=tuple(replace(value, date=day) if value is movement else value
+                                                          for value in item.movements))
+
+    @staticmethod
     def _align_cash_movement_to_target(connection, item, event_id):
         cash = next((movement for movement in item.movements if movement.movement_type == "cash" and movement.account_id
                      and movement.amount and movement.currency), None)
@@ -7918,6 +7952,7 @@ class SQLiteStore:
             raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Ergänzungsbeleg passt nicht zum vorhandenen Vorgang")
         from .online_precedence import guard_online_link, pair as online_pdf_pair, has_pdf, capture, promote
         guard_online_link(connection,item,event_id)
+        item = self._align_income_to_booked_cash(connection, item, event)
         online_pair = online_pdf_pair(connection,item,event_id)
         online_before = capture(connection,event_id) if online_pair and not has_pdf(connection,event_id) else None
         existing_documents = {row[0] for row in connection.execute("SELECT document_id FROM event_documents WHERE event_id=?", (event_id,))}
