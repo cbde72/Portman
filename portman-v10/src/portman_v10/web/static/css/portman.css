@@ -439,3 +439,25 @@ details.total-gaps li { white-space: normal; }
 #onlineabruf ul.error, #onlineabruf ul.warning { padding-left: 1.75rem; }
 @media (max-width: 68rem) { .online-steps { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 40rem) { .online-field { grid-template-columns: minmax(0, 1fr); } }
+
+/* Konten & Depots (V10-368) */
+.account-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.bank-group, .account-new { margin: 0 0 .6rem; padding: .65rem 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
+.bank-group > summary strong { color: var(--text); font-size: 1.05rem; }
+.account-new { margin-top: 1.25rem; }
+.account-new > summary h2 { display: inline; margin: 0; }
+.bank-group table { margin: .5rem 0 .25rem; box-shadow: none; }
+.bank-group td { vertical-align: top; } .bank-group .table-scroll { position: relative; contain: inline-size; }
+.bank-group td form { margin: 0; } .account-check form, .account-check label { display: block; text-align: center; }
+.bank-group td:first-child > a { font-weight: 600; }
+.account-check, .bank-group thead th:nth-child(n+6):nth-child(-n+9) { text-align: center; }
+.account-identifiers > span { display: block; white-space: nowrap; color: var(--muted); font-size: .9em; }
+.account-term { display: block; font-size: .9em; color: var(--muted); white-space: nowrap; }
+.account-term.is-expired { color: var(--danger); }
+.account-terms { margin: 0; font-size: .92em; }
+.account-terms form { display: grid; gap: .4rem; padding: .5rem 0 .25rem; }
+.account-terms label { display: grid; grid-template-columns: 8.5rem 9.5rem; align-items: center; gap: .5rem; color: var(--muted); }
+.account-terms button { justify-self: start; margin: 0; }
+.account-unused { margin: .6rem 0 .2rem; }
+.bank-group tr { scroll-margin-top: 4rem; }
+.bank-group tr:target > td { background: var(--accent-soft); }

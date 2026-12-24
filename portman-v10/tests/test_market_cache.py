@@ -73,6 +73,17 @@ class MarketCacheTests(unittest.TestCase):
         self.assertIsNotNone(self.refresh()["error"])
         self.assertEqual(len(cache.read("US0378331005", self.start, self.end)), 2)
 
+    def test_fx_rate_is_at_most_seven_days_old_and_may_precede_the_series(self):
+        """V10-370: gesammelt gelesene Kurse behalten die Sieben-Tage-Regel, auch vor dem Reihenbeginn."""
+        self.rows = [{"date": day, "close": "10", "adjusted_close": "10"} for day in ("2026-12-07", "2026-12-08", "2026-12-09")]
+        self.refresh()
+        self.fx = [{"date": "2026-12-01", "currency": "USD", "rate": "2"}]
+        self.cache.refresh("USD", date(2026, 11, 30), self.end, kind="fx", today=self.today)
+        rows = self.cache.eur_series("US0378331005", self.start, self.end)
+        self.assertEqual([(row["value"], row["fx_date"]) for row in rows],
+                         [(Decimal(5), "2026-12-01"), (Decimal(5), "2026-12-01"), (None, None)])
+        self.assertEqual(self.cache.valid_day_counts(("US0378331005",), self.start, self.end), {"US0378331005": 2})
+
     def test_pence_and_missing_fx_are_explicit(self):
         self.currency = "GBp"
         self.refresh()

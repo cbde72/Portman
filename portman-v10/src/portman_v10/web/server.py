@@ -4086,8 +4086,11 @@ def create_app(
                      if item.kind == "cash" and item.active and item.account_id != account_id and item.currency == source.currency)
 
     def render_accounts(*, edit_form=None, cash_form=None, depot_form=None, error=None, saved=None, deleted=None,
-                        deactivation_prompt=False, closing_date=None, target_account_id=None, prompt_notice=None, status=200):
+                        deactivation_prompt=False, closing_date=None, target_account_id=None, prompt_notice=None, open_id=None, status=200):
         accounts = all_accounts()
+        rows = account_rows(accounts)
+        new_open = not rows or cash_form is not None or depot_form is not None
+        entered_terms = workflow.list_cash_terms()
         exclude = edit_form.account_id if edit_form else None
         banks = sorted({account.institution for account in accounts if account.institution} | {"comdirect"}, key=str.casefold)
         closing_day = closing_date or date.today()
@@ -4121,8 +4124,12 @@ def create_app(
                 selected_target = next(iter(permitted_targets))
         return render_template(
             "accounts.html",
-            rows=account_rows(accounts),
-            groups=account_groups(account_rows(accounts)),
+            rows=rows,
+            groups=account_groups(rows),
+            open_id=open_id,
+            new_open=new_open,
+            cash_terms={row["account_id"]: cash_terms_view(entered_terms.get(row["account_id"], CashTerms()), date.today())
+                        for row in rows if row["is_cash"]},
             dashboard_cash_accounts=workflow.list_dashboard_cash_accounts(),
             cash_types=CASH_FORM_TYPES,
             position_types=POSITION_FORM_TYPES,
@@ -6418,20 +6425,22 @@ def create_app(
             return render_background_page(failure.message, None, 400)
         return redirect(url_for("neu_background_page", hinweis=task))
 
-    @app.post("/neu/cash-konditionen")
-    def neu_cash_terms_save():
-        """V10-363: Zinssatz und Laufzeit der Konten in der Kachel „Cash“ speichern."""
-        problem, values = None, {}
-
+    def cash_terms_from_form(account_id: str) -> CashTerms:
+        """Felder zins_, beginn_ und ende_<Konto>; ValueError bei ungültiger Eingabe."""
         def day(value):
             try:
                 return date.fromisoformat(value) if value else None
             except ValueError:
                 raise ValueError("Ungültiges Datum.") from None
+        rate, start, end = (request.form.get(f"{field}_{account_id}", "").strip() for field in ("zins", "beginn", "ende"))
+        return CashTerms(parse_german_decimal(rate) if rate else None, day(start), day(end))
+
+    @app.post("/neu/cash-konditionen")
+    def neu_cash_terms_save():
+        """V10-363: Zinssatz und Laufzeit der Konten in der Kachel „Cash“ speichern."""
+        problem = None
         try:
-            for account_id in dict.fromkeys(request.form.getlist("konto")):
-                rate, start, end = (request.form.get(f"{field}_{account_id}", "").strip() for field in ("zins", "beginn", "ende"))
-                values[account_id] = CashTerms(parse_german_decimal(rate) if rate else None, day(start), day(end))
+            values = {account_id: cash_terms_from_form(account_id) for account_id in dict.fromkeys(request.form.getlist("konto"))}
             workflow.save_cash_terms(values)
         except ValueError as failure:
             problem = str(failure)
@@ -6984,7 +6993,7 @@ def create_app(
                 saved = workflow.get_account(saved_id).name
             except ApplicationError:
                 saved = None
-        return render_accounts(saved=saved, deleted=request.args.get("deleted") or None)
+        return render_accounts(saved=saved, deleted=request.args.get("deleted") or None, open_id=saved_id if saved else None)
 
     @app.get("/accounts/<account_id>")
     def account_detail(account_id: str):
@@ -7892,7 +7901,7 @@ def create_app(
                 active = values[-1] == "1"
                 if active:
                     updated = workflow.activate_account(account_id, expected_revision)
-                    return redirect(url_for("accounts_page", saved=updated.account_id), code=303)
+                    return redirect(url_for("accounts_page", saved=updated.account_id, _anchor=f"konto-{account_id}"), code=303)
                 if account.active:
                     return redirect(url_for("edit_account", account_id=account_id, deactivate="1") + "#deactivate-form", code=303)
                 return redirect(url_for("accounts_page"), code=303)
@@ -7901,21 +7910,24 @@ def create_app(
                 if not values or values[-1] not in {"0", "1"}:
                     raise ValueError("Einbezug in den Gesamtsaldo fehlt oder ist ungültig.")
                 updated = workflow.set_account_total_inclusion(account_id, expected_revision, values[-1] == "1")
-                return redirect(url_for("accounts_page", saved=updated.account_id), code=303)
+                return redirect(url_for("accounts_page", saved=updated.account_id, _anchor=f"konto-{account_id}"), code=303)
             if setting == "dashboard_cash":
                 values = request.form.getlist("dashboard_cash")
                 if not values or values[-1] not in {"0", "1"}:
                     raise ValueError("Auswahl für das Dashboard fehlt oder ist ungültig.")
                 workflow.set_dashboard_cash_account(account_id, values[-1] == "1")
-                return redirect(url_for("accounts_page", saved=account_id), code=303)
+                return redirect(url_for("accounts_page", saved=account_id, _anchor=f"konto-{account_id}"), code=303)
+            if setting == "cash_terms":
+                workflow.save_cash_terms({account_id: cash_terms_from_form(account_id)})
+                return redirect(url_for("accounts_page", saved=account_id, _anchor=f"konto-{account_id}"), code=303)
             raise ValueError("Unbekannte Kontoeinstellung.")
         except ValueError as error:
-            return render_accounts(error=str(error), status=400)
+            return render_accounts(error=str(error), open_id=account_id, status=400)
         except ApplicationError as error:
             if error.code == ErrorCode.NOT_FOUND:
                 abort(404, description=error.message)
             message = "Konto wurde inzwischen geändert; bitte erneut prüfen." if error.code == ErrorCode.STALE_REVISION else error.message
-            return render_accounts(error=message, status=409 if error.code == ErrorCode.STALE_REVISION else 400)
+            return render_accounts(error=message, open_id=account_id, status=409 if error.code == ErrorCode.STALE_REVISION else 400)
 
     @app.post("/accounts")
     def save_account():

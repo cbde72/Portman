@@ -2139,6 +2139,9 @@ class FakeService(OfflineOnlineService):
     def set_dashboard_cash_account(self, account_id, selected):
         raise ApplicationError(ErrorCode.NOT_FOUND, "Die Kontenauswahl ist in der Testanwendung nicht verfügbar.")
 
+    def list_cash_terms(self):
+        return {}
+
     def save_cash_terms(self, values):
         raise ApplicationError(ErrorCode.NOT_FOUND, "Zinssatz und Laufzeit sind in der Testanwendung nicht verfügbar.")
 

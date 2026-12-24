@@ -2686,6 +2686,12 @@ class ImportWorkflow(OnlineServiceMixin):
 
         return select_account(self, account_id, selected)
 
+    def list_cash_terms(self):
+        """V10-368: eingetragene Zinssätze und Laufzeiten aller Geldkonten (Konto → CashTerms)."""
+        from portman_v10.infrastructure.dashboard_cash import load_terms
+
+        return load_terms(self.store.path.parent)
+
     def save_cash_terms(self, values):
         """V10-363: Zinssatz und Laufzeit (Konto → CashTerms) der übergebenen Geldkonten speichern."""
         from portman_v10.infrastructure.dashboard_cash import save_terms

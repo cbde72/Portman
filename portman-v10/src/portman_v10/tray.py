@@ -411,7 +411,9 @@ def spawn_restart(args) -> None:
         command.append("--ohne-symbol")
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     logger.info("Portman V10 wird neu gestartet")
-    subprocess.Popen(command, cwd=str(PACKAGE_ROOT), creationflags=flags, close_fds=True)
+    # Branch und Commit setzt das Startskript nur einmal; nach dem Neustart gilt der dann ausgecheckte Stand.
+    environment = {key: value for key, value in os.environ.items() if key not in ("PORTMAN_V10_BRANCH", "PORTMAN_V10_COMMIT")}
+    subprocess.Popen(command, cwd=str(PACKAGE_ROOT), env=environment, creationflags=flags, close_fds=True)
 
 
 def _gui_python() -> str:

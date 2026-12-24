@@ -715,12 +715,13 @@ class ImportTests(unittest.TestCase):
     def test_nonempty_online_snapshot_then_explicit_empty_resets_report_holdings(self):
         self.account=self.workflow.save_account(AccountInput('Testdepot','position','depot','ING',None))
         value=ImportBatch('test.bank','positions',account_names=['ING Depot Test'],snapshots=[Snapshot('ING Depot Test','2026-01','2026-01-02','Online ING',
-            [Position('security','Testpapier',isin='DE000BASF111',quantity='2',value='20')])])
+            [Position('security','Testpapier',isin='DE000BASF111',quantity='2.50',value='1234.50',cost='1000.00')])])
         job,preview=self.preview(value)
         item=preview.items[0]
         preview=self.workflow.resolve_import_item(job.import_id,ConflictDecision(item.candidate_id,'accept',candidate_revision=item.revision),preview.revision)
         self.workflow.commit_import(CommitImport(job.import_id,preview.revision,'position-snapshot'))
-        self.assertTrue(self.workflow.get_depot_holdings(date(2026,1,2)).items)
+        held=self.workflow.get_depot_holdings(date(2026,1,2)).items
+        self.assertEqual([(row.current_quantity.numerator,row.current_quantity.denominator) for row in held],[(5,2)])
         value.snapshots[0].as_of='2026-01-03'
         value.snapshots[0].positions=[]
         job,preview=self.preview(value)

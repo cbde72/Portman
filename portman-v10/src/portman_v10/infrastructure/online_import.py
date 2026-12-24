@@ -8,7 +8,7 @@ from portman_v10.application.contracts import (
     PreviewItem, PreviewMovement, PreviewReportPosition, PreviewReportSnapshot,
 )
 from portman_v10.application.online_banking import PROVIDERS, online_bank_reference, ing_security_movement
-from portman_v10.domain.values import ExactValue
+from portman_v10.domain.values import ExactValue, canonical_decimal
 from .sqlite_store import _valid_isin
 
 FORMAT = 'portman-online-1'
@@ -18,7 +18,8 @@ def exact(value):
     if not isinstance(value,str):
         raise ApplicationError(ErrorCode.INVALID_DOCUMENT,'Online-Beträge müssen exakte Dezimalstrings sein.')
     try:
-        return ExactValue(format(Decimal(value),'f'))
+        # Banken liefern „1234.50“; die Übernahme verlangt Dezimaltext ohne überflüssige Nullen (V10-05).
+        return ExactValue(canonical_decimal(format(Decimal(value),'f')))
     except (ValueError,ArithmeticError):
         raise ApplicationError(ErrorCode.INVALID_DOCUMENT,'Ungültiger Online-Zahlenwert.') from None
 

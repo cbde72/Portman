@@ -406,6 +406,19 @@ class TrayTests(unittest.TestCase):
             items["Web-GUI Neu"][0]()
         self.assertEqual([call.args[0] for call in opened.call_args_list], ["http://127.0.0.1:18769/", "http://127.0.0.1:18769/neu/"])
 
+    def test_restart_reads_branch_and_commit_again(self):
+        """V10-371: der neue Prozess erbt die vom Startskript einmal gesetzte Versionsangabe nicht."""
+        from types import SimpleNamespace
+        from unittest import mock
+        from portman_v10 import tray
+        with mock.patch.dict(os.environ, {"PORTMAN_V10_COMMIT": "alt", "PORTMAN_V10_BRANCH": "alt", "PORTMAN_V10_TESTWERT": "bleibt"}), \
+                mock.patch.object(tray.subprocess, "Popen") as started:
+            tray.spawn_restart(SimpleNamespace(profil="profil", port=18766, ohne_symbol=True))
+        environment = started.call_args.kwargs["env"]
+        self.assertNotIn("PORTMAN_V10_COMMIT", environment)
+        self.assertNotIn("PORTMAN_V10_BRANCH", environment)
+        self.assertEqual(environment["PORTMAN_V10_TESTWERT"], "bleibt")
+
     def test_restart_releases_lock_then_spawns_new_process(self):
         from unittest import mock
         from portman_v10 import tray

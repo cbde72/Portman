@@ -165,6 +165,37 @@ class CashTileWebTests(unittest.TestCase):
         self.assertEqual(self._terms(key, "4", token="falsch").status_code, 403)
         self.assertIn("2,50 % vereinbart", self._tile())
 
+    def test_terms_can_be_entered_in_the_account_list(self):
+        """V10-368: Eingabe je Geldkonto unter „Konten & Depots“, unabhängig von der Dashboard-Auswahl."""
+        key = self.cash.account_id
+        html = self._get("/accounts")
+        self.assertEqual(html.count('name="setting" value="cash_terms"'), 1, "nur Geldkonten")
+        with self.client.session_transaction(base_url=BASE_URL) as session:
+            token = session["v10_csrf_token"]
+
+        def post(account_id, rate="", start="", end="", token=token):
+            return self.client.post(f"/accounts/{account_id}/settings", base_url=BASE_URL, headers={"Origin": BASE_URL}, data={
+                "_csrf_token": token, "expected_revision": "1", "setting": "cash_terms", f"zins_{account_id}": rate,
+                f"beginn_{account_id}": start, f"ende_{account_id}": end})
+        answer = post(key, "2,5", "2026-01-01", "2099-12-31")
+        self.assertEqual((answer.status_code, answer.location.split("#")[1]), (303, f"konto-{key}"))
+        html = self._get(answer.location)
+        for text in ("2,50 % p. a.", "bis 31.12.2099", 'value="2099-12-31"', "gespeichert</span>", ">ändern</summary>"):
+            self.assertIn(text, html)
+        self.assertRegex(html, r'<details class="bank-group" id="bank-1" open>')
+        self.assertEqual(self.store.get_account(key).revision, self.cash.revision)
+        self._select(key, "1")
+        self.assertIn("2,50 % vereinbart", self._tile(), "dieselbe Angabe wie im Dashboard")
+        for values, message in ((("abc",), "keine gültige Zahl"), (("3", "2026-06-02", "2026-06-01"), "vor dem Beginn")):
+            answer = post(key, *values)
+            self.assertEqual(answer.status_code, 400)
+            self.assertIn(message, answer.get_data(as_text=True))
+        self.assertEqual(post(self.depot.account_id, "3").status_code, 400)
+        self.assertEqual(post(key, "4", token="falsch").status_code, 403)
+        self.assertEqual(self.workflow.list_cash_terms(), {key: CashTerms(Decimal("2.5"), date(2026, 1, 1), date(2099, 12, 31))})
+        self.assertEqual(post(key).status_code, 303)
+        self.assertEqual(self.workflow.list_cash_terms(), {})
+
     def test_all_accounts_or_none_and_broken_entries(self):
         from portman_v10.infrastructure.dashboard_cash import load_terms
         with self.assertRaises(Exception):

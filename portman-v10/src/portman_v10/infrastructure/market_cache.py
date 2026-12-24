@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager, nullcontext
+from bisect import bisect_right
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import json
@@ -194,8 +195,10 @@ class MarketDataCache:
             raise ValueError("Mehrere Währungen im Cache")
         return tuple({**dict(row), "value": Decimal(row["value"])} for row in rows if currency is None or row["currency"] == currency)
 
-    def eur_series(self, instrument, start, end, *, provider="yahoo", basis="adjusted", _db=None):
-        """Nur belegte Werte; EZB-Kurs höchstens sieben Tage alt, niemals aus der Zukunft."""
+    def eur_series(self, instrument, start, end, *, provider="yahoo", basis="adjusted", _db=None, _rates=None):
+        """Nur belegte Werte; EZB-Kurs höchstens sieben Tage alt, niemals aus der Zukunft.
+        Wechselkurse werden je Währung einmal gelesen; _rates teilt sie zwischen Reihen desselben Zeitraums."""
+        rates_by_currency = {} if _rates is None else _rates
         with (self.connection() if _db is None else nullcontext(_db)) as db:
             if _db is None:
                 db.execute("BEGIN")
@@ -209,12 +212,16 @@ class MarketDataCache:
                 rate_date = None
                 if currency != "EUR":
                     day = date.fromisoformat(row["day"])
-                    rates = self.read(currency, day - timedelta(days=7), day, provider="ecb", basis="per_eur", kind="fx", _db=db)
-                    if not rates:
+                    if currency not in rates_by_currency:
+                        found = self.read(currency, start - timedelta(days=7), end, provider="ecb", basis="per_eur", kind="fx", _db=db)
+                        rates_by_currency[currency] = tuple(rate["day"] for rate in found), found
+                    rate_days, rates = rates_by_currency[currency]
+                    position = bisect_right(rate_days, row["day"]) - 1
+                    if position < 0 or rate_days[position] < (day - timedelta(days=7)).isoformat():
                         result.append({**row, "value": None, "currency": "EUR", "fx_date": None})
                         continue
-                    rate_date = rates[-1]["day"]
-                    value /= rates[-1]["value"]
+                    rate_date = rate_days[position]
+                    value /= rates[position]["value"]
                 result.append({**row, "value": value, "currency": "EUR", "fx_date": rate_date})
             return tuple(result)
 
@@ -222,7 +229,9 @@ class MarketDataCache:
         """Gültige bereinigte EUR-Tage je Reihe, unabhängig von Schnittmengen anderer Wertpapiere."""
         with self.connection() as db:
             db.execute("BEGIN")
-            return {symbol: sum(row["value"] is not None for row in self.eur_series(symbol, start, end, provider=provider, _db=db))
+            rates = {}
+            return {symbol: sum(row["value"] is not None
+                                for row in self.eur_series(symbol, start, end, provider=provider, _db=db, _rates=rates))
                     for symbol in dict.fromkeys(instruments)}
 
     def price_matrix(self, instruments, start, end, *, provider="yahoo"):
@@ -232,7 +241,8 @@ class MarketDataCache:
             raise ValueError("Wertpapiere und gültiger Zeitraum erforderlich")
         with self.connection() as db:
             db.execute("BEGIN")
-            series = {symbol: self.eur_series(symbol, start, end, provider=provider, _db=db) for symbol in symbols}
+            rates = {}
+            series = {symbol: self.eur_series(symbol, start, end, provider=provider, _db=db, _rates=rates) for symbol in symbols}
         valid = {symbol: {row["day"]: row["value"] for row in rows if row["value"] is not None}
                  for symbol, rows in series.items()}
         common = sorted(set.intersection(*(set(rows) for rows in valid.values())))

@@ -8,62 +8,62 @@
   {% if saved %}<p class="notice" role="status">Gespeichert: {{ saved }}</p>{% endif %}
   {% if deleted %}<p class="notice" role="status">Gelöscht: {{ deleted }}</p>{% endif %}
 
-  <h2>Vorhandene Konten</h2>
-  {% if rows %}
-    <div id="account-list">
-    {% for group in groups %}
-    <details class="bank-group" id="{{ group.anchor }}">
-      <summary><strong>{{ group.bank }}</strong> · {{ group.rows|length }} Konto{% if group.rows|length != 1 %}en{% endif %}{% if group.active != group.rows|length %} ({{ group.rows|length - group.active }} deaktiviert){% endif %}</summary>
-    <table>
-      <thead><tr><th>Name</th><th>Typ</th><th>Bank</th><th>Währung</th><th>Kennungen</th><th>Referenzkonto</th><th>Aktiv</th><th>Im Gesamtsaldo</th><th>Im Dashboard</th><th>Revision</th><th></th></tr></thead>
+  {% macro setting_box(row, setting, checked, label) %}
+    <form method="post" action="{{ url_for('account_setting', account_id=row.account_id) }}" data-submit-on-change>
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="expected_revision" value="{{ row.revision }}">
+      <input type="hidden" name="setting" value="{{ setting }}">
+      <input type="hidden" name="{{ setting }}" value="0">
+      <label><input type="checkbox" name="{{ setting }}" value="1"{% if checked %} checked{% endif %} aria-label="{{ row.name }} {{ label }}"></label>
+      <noscript><button type="submit">Speichern</button></noscript>
+    </form>
+  {% endmacro %}
+  {% macro terms_cell(row, terms) %}{% set known = terms.rate or terms.start or terms.end %}
+    {% if terms.rate %}<strong>{{ terms.rate }} % p. a.</strong>{% endif %}
+    {% if terms.until %}<span class="account-term{% if terms.expired %} is-expired{% endif %}">bis {{ terms.until }} · {{ terms.hint }}</span>{% elif terms.since %}<span class="account-term">seit {{ terms.since }}</span>{% endif %}
+    <details class="account-terms"><summary aria-label="Zinssatz und Laufzeit für {{ row.name }} {{ "ändern" if known else "eintragen" }}">{{ "ändern" if known else "eintragen" }}</summary>
+      <form method="post" action="{{ url_for('account_setting', account_id=row.account_id) }}">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="expected_revision" value="{{ row.revision }}">
+        <input type="hidden" name="setting" value="cash_terms">
+        <label>Zinssatz in % p. a. <input type="text" inputmode="decimal" name="zins_{{ row.account_id }}" value="{{ terms.rate or "" }}" placeholder="z. B. 2,50" autocomplete="off"></label>
+        <label>Beginn <input type="date" name="beginn_{{ row.account_id }}" value="{{ terms.start }}"></label>
+        <label>Ende <input type="date" name="ende_{{ row.account_id }}" value="{{ terms.end }}"></label>
+        <button type="submit">Speichern</button>
+      </form></details>
+  {% endmacro %}
+  {% macro account_table(items) %}
+    <div class="table-scroll"><table>
+      <thead><tr><th>Konto</th><th>Typ</th><th>Kennungen</th><th>Referenzkonto</th><th>Zinssatz und Laufzeit</th><th>Aktiv</th><th>Im Gesamtsaldo</th><th>Im Dashboard</th><th>Revision</th><th><span class="visually-hidden">Bearbeiten</span></th></tr></thead>
       <tbody>
-        {% for row in group.rows %}
-          <tr{% if not row.active %} class="inactive"{% endif %}>
-            <td><a href="{{ url_for('account_detail', account_id=row.account_id) }}">{{ row.name }}</a></td>
+        {% for row in items %}
+          <tr id="konto-{{ row.account_id }}"{% if not row.active %} class="inactive"{% endif %}>
+            <td><a href="{{ url_for('account_detail', account_id=row.account_id) }}">{{ row.name }}</a>{% if row.is_cash %} <small class="muted">{{ row.currency }}</small>{% endif %}{% if saved and row.account_id == open_id %} <span class="badge badge-ok">gespeichert</span>{% endif %}</td>
             <td>{{ row.type }}</td>
-            <td>{{ row.institution }}</td>
-            <td>{{ row.currency }}</td>
-            <td>{% for value in row.identifiers %}{{ value }}{% if not loop.last %}<br>{% endif %}{% else %}keine{% endfor %}</td>
+            <td class="account-identifiers">{% for value in row.identifiers %}<span title="{{ value }}">{{ value.rsplit(" (", 1)[0] }}</span>{% else %}–{% endfor %}</td>
             <td>{{ row.reference }}</td>
-            <td>
-              <form method="post" action="{{ url_for('account_setting', account_id=row.account_id) }}" data-submit-on-change>
-                <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
-                <input type="hidden" name="expected_revision" value="{{ row.revision }}">
-                <input type="hidden" name="setting" value="active">
-                <input type="hidden" name="active" value="0">
-                <label><input type="checkbox" name="active" value="1"{% if row.active %} checked{% endif %} aria-label="{{ row.name }} aktiv"></label>
-                <button type="submit">Speichern</button>
-              </form>
-            </td>
-            <td>
-              <form method="post" action="{{ url_for('account_setting', account_id=row.account_id) }}" data-submit-on-change>
-                <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
-                <input type="hidden" name="expected_revision" value="{{ row.revision }}">
-                <input type="hidden" name="setting" value="include_in_total">
-                <input type="hidden" name="include_in_total" value="0">
-                <label><input type="checkbox" name="include_in_total" value="1"{% if row.include_in_total %} checked{% endif %} aria-label="{{ row.name }} im Gesamtsaldo enthalten"></label>
-                <button type="submit">Speichern</button>
-              </form>
-            </td>
-            <td>
-              {% if row.is_cash %}
-              <form method="post" action="{{ url_for('account_setting', account_id=row.account_id) }}" data-submit-on-change>
-                <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
-                <input type="hidden" name="expected_revision" value="{{ row.revision }}">
-                <input type="hidden" name="setting" value="dashboard_cash">
-                <input type="hidden" name="dashboard_cash" value="0">
-                <label><input type="checkbox" name="dashboard_cash" value="1"{% if row.account_id in dashboard_cash_accounts %} checked{% endif %} aria-label="{{ row.name }} in der Dashboard-Kachel Cash zeigen"></label>
-                <button type="submit">Speichern</button>
-              </form>
-              {% if row.account_id in dashboard_cash_accounts %}<a href="{{ url_for('neu_dashboard_page') }}#konditionen-{{ row.account_id }}">Zinssatz und Laufzeit</a>{% endif %}
-              {% else %}<span title="Nur Geldkonten">–</span>{% endif %}
-            </td>
-            <td>{{ row.revision }}</td>
-            <td>{% if row.editable %}<a href="{{ url_for('edit_account', account_id=row.account_id) }}">Bearbeiten</a>{% else %}nicht in dieser Maske{% endif %}</td>
+            <td>{% if row.is_cash %}{{ terms_cell(row, cash_terms[row.account_id]) }}{% else %}<span title="Nur Geldkonten">–</span>{% endif %}</td>
+            <td class="account-check">{{ setting_box(row, "active", row.active, "aktiv") }}</td>
+            <td class="account-check">{{ setting_box(row, "include_in_total", row.include_in_total, "im Gesamtsaldo enthalten") }}</td>
+            <td class="account-check">{% if row.is_cash %}{{ setting_box(row, "dashboard_cash", row.account_id in dashboard_cash_accounts, "in der Dashboard-Kachel Cash zeigen") }}{% else %}<span title="Nur Geldkonten">–</span>{% endif %}</td>
+            <td class="account-check muted">{{ row.revision }}</td>
+            <td>{% if row.editable %}<a href="{{ url_for('edit_account', account_id=row.account_id) }}#edit-account">Bearbeiten</a>{% else %}nicht in dieser Maske{% endif %}</td>
           </tr>
         {% endfor %}
       </tbody>
-    </table>
+    </table></div>
+  {% endmacro %}
+
+  <div class="account-head"><h2>Vorhandene Konten</h2>{% if rows %}<button type="button" class="secondary" id="account-toggle" hidden>Alle aufklappen</button>{% endif %}</div>
+  {% if rows %}
+    <p class="muted">Haken werden sofort gespeichert. Zinssatz und Laufzeit sind Angaben für dich: Sie erscheinen im Dashboard in der Kachel „Cash“, wenn „Im Dashboard“ angehakt ist, und ändern keine Buchung.</p>
+    <div id="account-list">
+    {% for group in groups %}{% set open_rows = group.rows|selectattr("account_id", "equalto", open_id or "")|list %}
+    {% set used = group.rows|selectattr("active")|list %}{% set unused = group.rows|rejectattr("active")|list %}
+    <details class="bank-group" id="{{ group.anchor }}"{% if open_rows %} open{% endif %}>
+      <summary><strong>{{ group.bank }}</strong> · {{ group.rows|length }} Kont{{ 'o' if group.rows|length == 1 else 'en' }}{% if group.active != group.rows|length %} ({{ group.rows|length - group.active }} deaktiviert){% endif %}</summary>
+      {% if used %}{{ account_table(used) }}{% endif %}
+      {% if unused %}<details class="account-unused"{% if not used or (open_rows and not open_rows[0].active) %} open{% endif %}><summary>Deaktivierte Konten ({{ unused|length }})</summary>{{ account_table(unused) }}</details>{% endif %}
     </details>
     {% endfor %}
     </div>
@@ -122,7 +122,7 @@
         {% if closing_balance is none %}unbekannt{% elif closing_currency %}{{ closing_balance }} {{ closing_currency }}{% else %}{{ closing_balance }}{% endif %}
         {% if closing_zero %} (kein Übertrag erforderlich){% endif %}</p>
     {% endif %}
-    <h2>Konto bearbeiten</h2>
+    <h2 id="edit-account">Konto bearbeiten</h2>
     <p>Revision {{ edit_form.expected_revision }} · Kennungen ohne Haken werden beim Speichern entfernt.</p>
     {{ account_form(edit_form, "Bestandskonto" if not edit_form.is_cash else "Geldkonto") }}
     {% if edit_form.active %}
@@ -142,10 +142,11 @@
     {% endif %}
     <p><a href="{{ url_for('accounts_page') }}">Abbrechen</a></p>
   {% else %}
-    <h2 id="new-account">Neues Konto anlegen</h2>
+    <details class="account-new" id="new-account"{% if new_open %} open{% endif %}><summary><h2>Neues Konto anlegen</h2></summary>
     <p>IBAN, Kartennummer und Depotnummer werden mit der Bank als Kontext gespeichert. Bei einem späteren Import werden sie nur bei exakt eindeutiger Kennung zugeordnet.</p>
     {{ account_form(cash_form, "Geldkonto (Giro, Tagesgeld, Festgeld, Verrechnung, Kreditkarte)") }}
     {{ account_form(depot_form, "Bestandskonto (Depot oder Krypto)") }}
+    </details>
   {% endif %}
   <script nonce="{{ csp_nonce() }}">
   // V10-41: Bank/BIC zur IBAN lokal nachschlagen; nur eine leere Bank wird vorausgefüllt, eigene Eingabe hat Vorrang.
@@ -183,6 +184,15 @@
       if (bank) bank.addEventListener("input", function () { delete bank.dataset.autofilled; });
       input.addEventListener("input", function () { clearTimeout(timer); timer = setTimeout(lookup, 300); });
     });
+  })();
+  (function () {
+    const button = document.getElementById("account-toggle"), groups = [...document.querySelectorAll("details.bank-group")];
+    if (!button) return;
+    const label = () => { button.textContent = groups.every((item) => item.open) ? "Alle zuklappen" : "Alle aufklappen"; };
+    button.hidden = false;
+    button.addEventListener("click", () => { const open = !groups.every((item) => item.open); groups.forEach((item) => { item.open = open; }); label(); });
+    groups.forEach((item) => item.addEventListener("toggle", label));
+    label();
   })();
   document.querySelectorAll("form[data-submit-on-change]").forEach(function (form) {
     form.querySelectorAll('input[type="checkbox"]').forEach(function (input) {

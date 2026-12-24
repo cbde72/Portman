@@ -65,7 +65,7 @@ class WebAccountTests(unittest.TestCase):
         html = self.client.get("/accounts", base_url=BASE_URL).get_data(as_text=True)
         self.assertIn("IBAN DE00000000000000000001 (comdirect)", html)
         self.assertIn("Depotnummer 123456 (comdirect)", html)
-        depot_row = re.search(r"<tr>\s*<td><a [^>]*>comdirect Depot</a></td>.*?</tr>", html, re.S).group(0)
+        depot_row = re.search(r"<tr id=[^>]*>\s*<td><a [^>]*>comdirect Depot</a></td>.*?</tr>", html, re.S).group(0)
         self.assertIn("<td>comdirect Giro</td>", depot_row)
         self.assertIn("test-web", html)
 
@@ -320,7 +320,7 @@ class WebAccountTests(unittest.TestCase):
                          "alphabetisch, Groß-/Kleinschreibung zusammengefasst, ohne Bank zuletzt")
         self.assertEqual(listing.count('<details class="bank-group"'), 3)
         self.assertEqual(listing.count(" open>"), 0, "standardmäßig eingeklappt")
-        comdirect = listing[listing.index("<strong>comdirect</strong>"):listing.index("</details>", listing.index("<strong>comdirect</strong>"))]
+        comdirect = listing[listing.index("<strong>comdirect</strong>"):listing.index("<strong>Ohne Bank</strong>")]
         self.assertIn(">comdirect Giro</a>", comdirect)
         self.assertIn(">comdirect Depot</a>", comdirect)
         self.assertNotIn("Tagesgeld B", comdirect)
