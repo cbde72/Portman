@@ -430,7 +430,7 @@ class MarketCacheWebTests(unittest.TestCase):
         self.assertEqual(response.status_code,200)
         self.assertTrue(optimize.call_args.kwargs["compare"])
         text=response.get_data(as_text=True)
-        for expected in ["opt-kpis", "Was bedeutet das Ergebnis für die Auswahl?", "Zielgewichtung und Umschichtung", "Datenbasis und Berechnungsdetails", "Prozentpunkte", "opt-heatmap","Effizienzkurve","Nicht berechenbare Methoden","Maximale Sharpe-Ratio",
+        for expected in ["opt-kpis", "Was bedeutet das Ergebnis für die Auswahl?", "Zielgewichtung und Umschichtung", "Datenbasis und Berechnungsdetails", "Prozentpunkte", "opt-heatmap", "opt-comparison-table", "Rendite p. a.", "Gewählt", "Effizienzkurve","Nicht berechenbare Methoden","Maximale Sharpe-Ratio",
                          "opt-loss-downside", "opt-loss-cvar", "opt-loss-cdar", "Bilderklärung:", "additive Rückgänge",
                          "opt-contributions-title", "opt-diversification-title", "opt-rebalancing-title",
                          "Minimum-Korrelation", "Minimale Umschichtung bei Risikolimit",

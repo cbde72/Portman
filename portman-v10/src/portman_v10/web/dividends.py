@@ -89,8 +89,10 @@ def register_dividends(app, workflow, *, branch, commit, profile):
             top_depot = max((item.total for item in calendar.depots if item.total is not None), default=None,
                             key=lambda value: value.numerator / value.denominator)
             for item in calendar.depots:
+                if item.account_id is None:
+                    continue
                 depot_tiles.append({
-                    "name": depot_names.get(item.account_id, "Depot") if item.account_id else "ohne eindeutiges Depot",
+                    "name": depot_names.get(item.account_id, "Depot"),
                     "estimate": amount_text(item.estimate), "estimate_flag": item.estimate_completeness != "complete",
                     "current": amount_text(item.current), "current_flag": item.current_completeness != "complete",
                     "previous": amount_text(item.previous), "previous_flag": item.previous_completeness != "complete",

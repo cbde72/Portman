@@ -179,6 +179,7 @@ class DividendCalendarStoreTest(unittest.TestCase):
         self.assertIn('id="dividend-grid"', page)
         self.assertLess(page.index('id="dividend-depots"'), page.index('id="dividend-grid"'), "Kachel je Depot oben")
         self.assertIn("Gesamt seit Beginn", page)
+        self.assertNotIn("ohne eindeutiges Depot", page)
         forecast_row = page.index('id="dividend-forecast"')
         self.assertLess(forecast_row, page.index(">2026<", page.index('id="dividend-grid"')))
         self.assertIn("Schätzung", page)

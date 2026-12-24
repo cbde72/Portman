@@ -3,16 +3,21 @@
 {% block content %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/heatgrid.css') }}">
 <div class="analysis-view dividends-view" id="dividends-view">
-  <h1>Dividenden</h1>
-  <form method="get" action="{{ url_for('neu_dividends_page') }}" class="toolbar" id="dividends-filter">
-    <label>Depot <select name="depot"><option value="">Alle Depots</option>{% for item in depots %}<option value="{{ item.account_id }}"{% if item.account_id == selected %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
-    <label>Betrag <select name="art"><option value="netto"{% if net %} selected{% endif %}>netto (Gutschrift)</option><option value="brutto"{% if not net %} selected{% endif %}>brutto</option></select></label>
-    <button type="submit" class="button">Anzeigen</button>
-  </form>
+  <div class="filterbar">
+    <h1 class="page-title">Dividenden</h1>
+    <form method="get" action="{{ url_for('neu_dividends_page') }}" class="toolbar-form" id="dividends-filter">
+      <label class="visually-hidden" for="dividends-depot">Depot</label>
+      <select class="select" id="dividends-depot" name="depot" title="Depot"><option value="">Alle Depots</option>{% for item in depots %}<option value="{{ item.account_id }}"{% if item.account_id == selected %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select>
+      <label class="visually-hidden" for="dividends-art">Betrag</label>
+      <select class="select" id="dividends-art" name="art" title="Betrag"><option value="netto"{% if net %} selected{% endif %}>netto (Gutschrift)</option><option value="brutto"{% if not net %} selected{% endif %}>brutto</option></select>
+      <button type="submit" class="btn btn-primary">Anzeigen</button>
+    </form>
+  </div>
+  <div class="analysis-body">
   {% if error %}<p class="alert" role="alert" id="dividends-error">{{ error }}</p>{% endif %}
   {% if calendar %}
   {% if depot_tiles %}
-  <section class="panel" id="dividend-depots">
+  <section class="card" id="dividend-depots">
     <h2>Gesamtdividenden je Depot <small>in EUR, {{ "netto" if net else "brutto" }}</small></h2>
     <div class="heat-tiles">{% for tile in depot_tiles %}
       <div class="heat-tile lv{{ tile.level }}">
@@ -27,7 +32,7 @@
     </div>
   </section>
   {% endif %}
-  <section class="panel">
+  <section class="card">
     <h2>Dividenden je Monat <small>in EUR, {{ "netto" if net else "brutto" }}</small></h2>
     {% if rows|length > 1 %}
     <div class="table-wrap"><table class="heat-grid" id="dividend-grid" aria-label="Dividenden je Jahr und Monat">
@@ -48,7 +53,7 @@
     {% else %}<p id="dividends-empty">Für die Auswahl liegen keine Dividenden vor.</p>{% endif %}
   </section>
   {% if lines %}
-  <section class="panel">
+  <section class="card">
     <h2>Schätzung {{ calendar.forecast.year }} je Wertpapier</h2>
     <div class="table-wrap"><table class="heat-grid heat-lines" id="dividend-lines" data-sortable aria-label="Schätzung je Wertpapier">
       <thead><tr><th scope="col">Wertpapier</th><th scope="col" class="amount">Gezahlt (Bezugszeitraum)</th><th scope="col" class="amount">Zahlungen</th>
@@ -63,6 +68,7 @@
   </section>
   {% endif %}
   {% endif %}
+  </div>
 </div>
 {% endblock %}
 {% block status %}{% if calendar and calendar.data_revision is not none %}<span class="hide-small" id="data-revision">Datenrevision {{ calendar.data_revision }}</span>{% endif %}{% endblock %}
