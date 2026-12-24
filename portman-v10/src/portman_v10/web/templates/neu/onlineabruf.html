@@ -21,14 +21,14 @@
       <label for="online-tan">TAN</label><input id="online-tan" name="tan" inputmode="numeric" autocomplete="one-time-code" required>
       <button class="btn btn-primary" type="submit">TAN senden</button>
     </form>
-    <p id="online-error" class="notice notice-error" role="alert"{% if not initial_status or not initial_status.error %} hidden{% endif %}>{{ initial_status.error if initial_status else "" }}</p>
+    <p id="online-error" class="error notice-error" role="alert"{% if not initial_status or not initial_status.error %} hidden{% endif %}>{{ initial_status.error if initial_status else "" }}</p>
   </div>
   <div class="card">
     <p>Kontostände, Umsätze und Depotpositionen direkt bei der Bank abfragen. „Eindeutige Buchungen übernehmen“ bucht eindeutig zugeordnete Umsätze und vollständige Depotbestände. Offene Fälle werden in der Importprüfung angezeigt. Übernahmen sind über die Importhistorie rücknehmbar. PDF-Belege sind führend; Online-Umsätze überschreiben keine PDF-Buchungen.</p>
     <p><small>Zugangsdaten können im Windows-Anmeldeinformationsspeicher für dein Windows-Benutzerkonto gespeichert werden. Windows verschlüsselt sie dort; Portman legt sie nicht in der Datenbank, in Konfigurationsdateien oder im Abrufprotokoll ab. TANs werden nie gespeichert. Für eine TAN-Freigabe bleibt der Abruf höchstens drei Minuten offen.</small></p>
-    {% if error %}<p class="notice notice-error" role="alert">{{ error }}</p>{% endif %}
+    {% if error %}<p class="error notice-error" role="alert">{{ error }}</p>{% endif %}
     {% if credentials_deleted %}<p class="notice notice-ok" role="status">Gespeicherte Zugangsdaten wurden aus Windows entfernt.</p>{% endif %}
-    {% if credential_error %}<p class="notice notice-error" role="alert">{{ credential_error }}</p>{% endif %}
+    {% if credential_error %}<p class="error notice-error" role="alert">{{ credential_error }}</p>{% endif %}
     {% if not credential_store_available %}<p class="notice" role="note">Dauerhaftes Speichern ist nur unter Windows verfügbar. Du kannst Zugangsdaten weiterhin für einen einzelnen Abruf eingeben.</p>{% endif %}
     <form method="post" action="{{ url_for('neu_onlineabruf_start') }}" autocomplete="off" class="form-grid" id="onlineabruf-form">
       <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
@@ -56,9 +56,12 @@
         <label for="online-client-secret">comdirect: API Client-Secret</label><input id="online-client-secret" type="password" name="client_secret" autocomplete="new-password">
         <p class="form-help"><a href="https://www.comdirect.de/cms/kontakt-zugaenge-api.html" target="_blank" rel="noopener noreferrer">comdirect REST-API einrichten ↗</a></p>
       </div>
+      <label class="form-check"><input type="checkbox" id="online-history-auto" name="history_auto" value="1" checked> Startdatum je Konto automatisch wählen</label>
+      <p class="form-help">Beginnt je Konto kurz vor dem letzten Tag, an dem der V10-Saldo nachweislich stimmt, sonst kurz vor der letzten Buchung aus einem Beleg; höchstens 400 Tage zurück. Bereits vorhandene Umsätze werden übersprungen. Für ältere Umsätze kann die Bank eine TAN verlangen.</p>
+      {% if history_plan %}<details><summary>Geplante Startdaten</summary><ul>{% for row in history_plan %}<li>{{ row.account }}: ab {{ row.start[8:10] }}.{{ row.start[5:7] }}.{{ row.start[:4] }} ({{ row.reason }})</li>{% endfor %}</ul></details>{% endif %}
       <label for="online-from">Umsätze ab</label><input id="online-from" type="date" name="history_start" value="{{ month_start }}">
       <label for="online-to">Umsätze bis</label><input id="online-to" type="date" name="history_end" value="{{ today }}">
-      <p class="form-help">Ohne Startdatum werden Kontostände und Depotpositionen abgefragt, aber keine Umsatzhistorie.</p>
+      <p class="form-help">Eigener Zeitraum: Haken oben entfernen. Ohne Startdatum werden Kontostände und Depotpositionen abgefragt, aber keine Umsatzhistorie.</p>
       <label class="form-check"><input type="checkbox" name="fetch_documents" value="1"> Verfügbare ING-PDF-Kontoauszüge abrufen (kein vollständiger Postfachabruf)</label>
       {% if credential_store_available %}<label class="form-check"><input type="checkbox" name="remember_credentials" value="1"> Zugangsdaten nach erfolgreichem Abruf in Windows speichern bzw. aktualisieren</label>{% endif %}
       <div class="form-actions"><button class="btn btn-primary" id="online-start" type="submit"{% if initial_status and initial_status.state == 'running' %} disabled{% endif %}>Online abfragen</button></div>
@@ -71,6 +74,7 @@
     <p id="online-no-results" class="notice">Noch keine Ergebnisse. Nach dem Abruf werden Konten, Depotpositionen und Buchungen hier angezeigt.</p>
     <div id="online-results-content" hidden>
     <div class="card"><h2>Konten und Depots <small id="online-account-count"></small></h2><div class="table-scroll"><table><thead><tr><th>Konto / Depot</th><th>Art</th><th>Stand</th><th>Datum</th><th>Positionen</th></tr></thead><tbody id="online-accounts"></tbody></table></div><p id="online-accounts-empty" hidden>Die Bank hat keine Konten oder Depots geliefert.</p></div>
+    <div class="card" id="online-balance-card" hidden><h2>Saldoabgleich</h2><p id="online-balance-warning" class="error notice-error" role="alert" hidden>Mindestens ein Kontosaldo weicht vom Banksaldo ab.</p><div class="table-scroll"><table><thead><tr><th>Konto</th><th>Stand</th><th>Bank</th><th>V10</th><th>Differenz</th><th>Ergebnis</th></tr></thead><tbody id="online-balance-checks"></tbody></table></div></div>
     <div class="card"><h2>Depotpositionen <small id="online-position-count"></small></h2><div class="table-scroll"><table><thead><tr><th>Depot</th><th>Wertpapier</th><th>ISIN</th><th>Stück</th><th>Kurswert</th></tr></thead><tbody id="online-positions"></tbody></table></div><p id="online-positions-empty" hidden>Die Bank hat keine Depotpositionen geliefert.</p></div>
     <div class="card"><h2>Umsätze <small id="online-transaction-count"></small></h2><label for="online-search">Buchungen durchsuchen</label><input id="online-search" type="search" placeholder="Konto, Empfänger, Text oder Betrag"><div class="table-scroll"><table><thead><tr><th>Buchungstag</th><th>Konto</th><th>Empfänger / Zahler</th><th>Buchungstext</th><th>Betrag</th></tr></thead><tbody id="online-transactions"></tbody></table></div><p id="online-transactions-empty" class="notice" hidden>Keine Buchungen für diese Auswahl gefunden.</p><div class="form-actions"><button class="btn" id="online-prev" type="button">Zurück</button><span id="online-page"></span><button class="btn" id="online-next" type="button">Weiter</button></div></div>
     <div class="card"><h2>PDF-Kontoauszüge</h2><ul id="online-documents"></ul></div>
@@ -149,6 +153,9 @@
   const resultBox = document.getElementById('online-results');
   const csrf = document.querySelector('#onlineabruf-form [name="_csrf_token"]').value;
   const onlineForm = document.getElementById('onlineabruf-form');
+  const historyAuto = document.getElementById('online-history-auto');
+  const switchHistory = () => { for (const id of ['online-from','online-to']) document.getElementById(id).disabled = historyAuto.checked; };
+  historyAuto.addEventListener('change', switchHistory); switchHistory();
   const startButton = document.getElementById('online-start');
   const targets = {{ target_accounts|tojson }};
   let pageNumber = 1, totalPages = 1, sourceKeys = '', autoImportStarted = false, credentialRefreshDone = false;
@@ -265,6 +272,10 @@
     document.getElementById('online-position-count').textContent = '(' + positions.length + ')';
     document.getElementById('online-accounts-empty').hidden = accounts.length !== 0;
     document.getElementById('online-positions-empty').hidden = positions.length !== 0;
+    const checks = result.balance_checks || [];
+    document.getElementById('online-balance-card').hidden = checks.length === 0;
+    document.getElementById('online-balance-warning').hidden = !checks.some(check => check.state === 'different');
+    drawRows(document.getElementById('online-balance-checks'), checks, ['account','day','bank','portman','difference','message']);
     const tx = result.transactions || []; drawRows(document.getElementById('online-transactions'), tx, ['date','account','counterparty','purpose','amount']);
     document.getElementById('online-transaction-count').textContent = '(' + result.filtered_count + ' von ' + result.transaction_count + ')';
     document.getElementById('online-transactions-empty').hidden = tx.length !== 0;

@@ -249,7 +249,8 @@ def parse_transactions(rows, source, start, end):
 def fetch_comdirect(user, pin, client_id, client_secret, *, source_root,
                     cancelled=lambda: False, progress=lambda message: None,
                     challenge=lambda auth: None, client_factory=ComdirectClient,
-                    today=None, history_start=None, history_end=None, cache=FETCH_CACHE, refresh=False):
+                    today=None, history_start=None, history_end=None, history_starts=None,
+                    cache=FETCH_CACHE, refresh=False):
     """Build import previews; never write bank responses or portfolio data."""
     today = today or date.today()
     history_end = history_end or today
@@ -260,7 +261,8 @@ def fetch_comdirect(user, pin, client_id, client_secret, *, source_root,
     if cancelled():
         raise Cancelled('Abruf abgebrochen.')
     cache_key = digest([str(Path(source_root).resolve()), user.strip(), pin, client_id.strip(),
-                        client_secret.strip(), str(today), str(history_start), str(history_end)])
+                        client_secret.strip(), str(today), str(history_start), str(history_end),
+                        *(f'{key}:{value}' for key, value in sorted((history_starts or {}).items()))])
     fetched_at = cache.clock() if cache is not None else None
     if cache is not None and refresh:
         cache.discard(cache_key)
@@ -318,18 +320,20 @@ def fetch_comdirect(user, pin, client_id, client_secret, *, source_root,
                 batch.notices.append('Aktueller Saldo zum Abrufzeitpunkt; kein Saldodatum geliefert. Portman führt Salden als Monatswerte.')
             fill(batch, balance)
             if history_start is not None:
+                from .online_jobs import source_key
+                account_start = (history_starts or {}).get(source_key('comdirect', source), history_start)
                 history = batch_for('umsaetze', identity, source)
                 history.source_details[source] = source_info
 
                 def transactions():
                     progress('Gebuchte comdirect-Kontoumsätze werden abgerufen …')
                     rows = client.collection('/api/banking/v1/accounts/' + quote(account_id, safe='') + '/transactions',
-                        params={'transactionState': 'BOOKED', 'min-bookingDate': history_start.isoformat(),
+                        params={'transactionState': 'BOOKED', 'min-bookingDate': account_start.isoformat(),
                                 'max-bookingDate': history_end.isoformat()})
-                    history.transactions = parse_transactions(rows, source, history_start, history_end)
+                    history.transactions = parse_transactions(rows, source, account_start, history_end)
                     history.history_end = history_end.isoformat()
                     from .online_banking_models import ALL_HISTORY_START
-                    requested_start = 'gesamte verfügbare Historie' if history_start == ALL_HISTORY_START else str(history_start)
+                    requested_start = 'gesamte verfügbare Historie' if account_start == ALL_HISTORY_START else str(account_start)
                     history.notices.append(f'Zeitraum: {requested_start} bis {history_end}. Nur von der Bank verfügbare Buchungen; keine Zusicherung einer lückenlosen Historie. Keine automatische Einstufung als Wertpapiergeschäft.')
                     if history.transactions:
                         dates = [tx.date for tx in history.transactions]

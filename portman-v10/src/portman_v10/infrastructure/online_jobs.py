@@ -10,6 +10,9 @@ import warnings
 from portman_v10.application.online_banking import PROVIDERS, OnlineBankingError
 
 
+DEFAULT_HISTORY_DAYS = 90
+
+
 class OnlineBankingJobs:
     def __init__(self, *, clock=monotonic, ttl=900, timeout=1800):
         self._condition = Condition()
@@ -39,6 +42,11 @@ class OnlineBankingJobs:
             if any(not entry.get(key,'').strip() for key in fields):
                 raise OnlineBankingError('Bitte alle Zugangsdaten für die ausgewählte Bank eingeben.')
             normalized.append((bank,entry))
+        automatic = values.get('history_auto') in ('1',True)
+        if automatic:
+            # V10-353: Startdatum je Bankkonto; Konten ohne Plan erhalten den Standardzeitraum.
+            values = {**values,'history_start':(date.today()-timedelta(days=DEFAULT_HISTORY_DAYS)).isoformat(),'history_end':''}
+        starts = dict(values.get('_history_starts') or {}) if automatic else {}
         try:
             start = date.fromisoformat(values['history_start']) if values.get('history_start') else None
             end = date.fromisoformat(values['history_end']) if values.get('history_end') else date.today()
@@ -59,7 +67,7 @@ class OnlineBankingJobs:
             if self._maintenance_thread is None or not self._maintenance_thread.is_alive():
                 self._maintenance_thread = Thread(target=self._maintain,daemon=True,name='portman-online-fristen')
                 self._maintenance_thread.start()
-        Thread(target=self._run,args=(identity,normalized,start,end,values.get('fetch_documents') in ('1',True),on_success),
+        Thread(target=self._run,args=(identity,normalized,start,end,values.get('fetch_documents') in ('1',True),on_success,starts),
                daemon=True,name='portman-onlineabruf').start()
         return identity
 
@@ -138,7 +146,7 @@ class OnlineBankingJobs:
                 job.update(cancelled=True,tan='',challenge=None,progress='Abbruch angefordert …')
                 self._condition.notify_all()
 
-    def _run(self, identity, connections, start, end, documents, on_success=None):
+    def _run(self, identity, connections, start, end, documents, on_success=None, starts=None):
         from .online_banking import _display_batches
         with self._condition:
             job = self._jobs[identity]
@@ -176,7 +184,7 @@ class OnlineBankingJobs:
                     from fints.parser import FinTSParserWarning
                     with warnings.catch_warnings(record=True) as caught:
                         warnings.simplefilter('always',FinTSParserWarning)
-                        batches = fetch_provider(provider,values,cancelled,progress,challenge,start,end,documents)
+                        batches = fetch_provider(provider,values,cancelled,progress,challenge,start,end,documents,**({'starts':starts} if starts else {}))
                     if caught:
                         for batch in batches:
                             batch.warnings.append('FinTS-Antwort mit Parserwarnung; Vollständigkeit bitte prüfen.')
@@ -223,6 +231,11 @@ class OnlineBankingJobs:
                             seen[key]["kind"] = "position"
                         elif any(row.account == source for row in (*batch.balances, *batch.transactions)):
                             seen[key].update(kind="cash", currency="EUR")
+                for balance in batch.balances:
+                    day = re.search(r'\d{4}-\d{2}-\d{2}',balance.sheet)
+                    key = source_key(provider,balance.account)
+                    if day and key in seen:
+                        seen[key].update(bank_balance=balance.value,balance_date=day.group())
                 for document in batch.documents:
                     result['documents'].append({'id':source_key(provider,document.external_id+document.account),
                         'title':document.title,'date':document.date,'account':document.account})
@@ -250,10 +263,10 @@ def source_key(provider, source):
     return sha256((provider+'\0'+source).encode('utf-8')).hexdigest()
 
 
-def fetch_provider(provider, values, cancelled, progress, challenge, start, end, documents):
+def fetch_provider(provider, values, cancelled, progress, challenge, start, end, documents, starts=None):
     from tempfile import gettempdir
     options = dict(source_root=gettempdir(),cancelled=cancelled,progress=progress,challenge=challenge,
-                   history_start=start,history_end=end)
+                   history_start=start,history_end=end,history_starts=starts)
     if provider == 'comdirect':
         from .online_comdirect_banking import fetch_comdirect
         return fetch_comdirect(values['username'],values['pin'],values['client_id'],values['client_secret'],**options)

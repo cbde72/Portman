@@ -4609,7 +4609,11 @@ def create_app(
             cursor = page.next_cursor
             if not cursor:
                 break
-        return render_template("neu/onlineabruf.html", nav=neu_view.NEU_NAV, active="neu_onlineabruf_page",
+        try:
+            history_plan = workflow.online_history_plan()
+        except (OnlineBankingError, ApplicationError):
+            history_plan = []
+        return render_template("neu/onlineabruf.html", history_plan=history_plan, nav=neu_view.NEU_NAV, active="neu_onlineabruf_page",
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)), error=request.args.get("error"),
             credential_status=credentials["providers"], credential_store_available=credentials["available"],
             credential_error=credential_error, credentials_deleted=request.args.get("credentials_deleted") == "1",
@@ -4642,7 +4646,7 @@ def create_app(
         owner = session.setdefault("v10_online_owner", secrets.token_urlsafe(24))
         try:
             values = {key:request.form.get(key,"") for key in ("provider","fints_username","fints_pin","product_id",
-                "comdirect_username","comdirect_pin","client_id","client_secret","history_start","history_end","remember_credentials","fetch_documents")}
+                "comdirect_username","comdirect_pin","client_id","client_secret","history_auto","history_start","history_end","remember_credentials","fetch_documents")}
             if values["provider"] in (*PROVIDERS, "all"):
                 session["v10_online_provider"] = values["provider"]
             job_id = workflow.start_online_fetch(owner,values)
@@ -4760,6 +4764,8 @@ def create_app(
                 include_documents=request.form.get("include_documents")=="1")
             job, message = workflow.automatically_commit_online_import(job)
             flash(message)
+            for warning in workflow.confirm_online_balances(session.get("v10_online_owner",""),session.get("v10_online_job","")):
+                flash(warning, "error")
             if any(not target for target in assignments.values()):
                 flash("Bankquellen ohne Zuordnung wurden übersprungen. Für ihre Übernahme bitte beim nächsten Abruf ein Zielkonto auswählen.")
         except (OnlineBankingError,ApplicationError,ValueError) as error:

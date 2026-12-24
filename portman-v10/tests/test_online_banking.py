@@ -1,5 +1,5 @@
 """Online-Anbindung ausschließlich mit synthetischen Antworten und ohne Banknetzwerk."""
-from datetime import date
+from datetime import date, timedelta
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
@@ -10,10 +10,11 @@ from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
 
-from portman_v10.application.contracts import AccountInput, CommitImport, ConflictDecision, DocumentUpload, ExecuteRollback, ImportDocumentResult, ImportStart, RollbackSelection, Search
+from portman_v10.application.contracts import AccountInput, CommitImport, ConflictDecision, DocumentUpload, ExecuteRollback, ImportDocumentResult, ImportStart, OpeningBalanceInput, RollbackSelection, Search
+from portman_v10.domain.values import ExactValue
 from portman_v10.application.online_banking import OnlineBankingError
 from portman_v10.infrastructure.online_jobs import OnlineBankingJobs, source_key
-from portman_v10.infrastructure.online_banking_models import ImportBatch, BankTransaction, Snapshot, Position, BankDocument
+from portman_v10.infrastructure.online_banking_models import Balance, ImportBatch, BankTransaction, Snapshot, Position, BankDocument
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from portman_v10.infrastructure.windows_credentials import WindowsBankCredentialStore
@@ -227,6 +228,72 @@ class AdapterTests(unittest.TestCase):
         self.assertFalse(any(value.errors for value in result))
 
 
+class HistoryStartTests(unittest.TestCase):
+    """V10-353: Startdatum je Bankkonto."""
+    def test_automatic_start_ignores_form_dates_and_passes_plan(self):
+        jobs=OnlineBankingJobs()
+        self.addCleanup(jobs.close)
+        plan={source_key('ing','ING Konto Test'):date(2026,1,5)}
+        with patch('portman_v10.infrastructure.online_jobs.fetch_provider',return_value=[batch()]) as fetch:
+            finished(jobs,jobs.start('owner',{**VALUES,'history_auto':'1','history_end':'2020-01-01','_history_starts':plan}))
+            self.assertEqual(fetch.call_args.args[5:7],(date.today()-timedelta(days=90),date.today()))
+            self.assertEqual(fetch.call_args.kwargs,{'starts':plan})
+            finished(jobs,jobs.start('owner',{**VALUES,'_history_starts':plan}))
+            self.assertEqual(fetch.call_args.args[5],date(2026,1,1))
+            self.assertEqual(fetch.call_args.kwargs,{})
+
+    def test_comdirect_requests_each_account_from_its_own_start(self):
+        from portman_v10.infrastructure.online_comdirect_banking import fetch_comdirect
+        requested={}
+        class Fake:
+            def __init__(self,*args):
+                pass
+            def login(self,*args):
+                pass
+            def check(self):
+                pass
+            def close(self):
+                pass
+            def collection(self,path,**options):
+                if path.endswith('/balances'):
+                    return [{'accountId':name,'account':{'iban':'DETEST'+name},'balance':{'value':'1','unit':'EUR'}} for name in ('A','B')]
+                if path.endswith('/transactions'):
+                    requested[path.split('/')[-2]]=options['params']['min-bookingDate']
+                return []
+        fetch_comdirect('u','pin','id','secret',source_root='synthetic',client_factory=Fake,cache=None,today=date(2026,6,30),
+            history_start=date(2026,4,1),history_starts={source_key('comdirect','comdirect Konto DETESTA'):date(2025,12,30)})
+        self.assertEqual(requested,{'A':'2025-12-30','B':'2026-04-01'})
+
+    def test_ing_requests_each_account_from_its_own_start(self):
+        from types import SimpleNamespace
+        from fints.client import FinTSOperations as Op
+        from fints.models import SEPAAccount
+        from mt940.models import Balance
+        from portman_v10.infrastructure.online_ing_banking import fetch_ing
+        requested={}
+        class Fake:
+            init_tan_response=None
+            pin='synthetic-pin'
+            connection=SimpleNamespace(session=SimpleNamespace(close=lambda:None))
+            def __enter__(self):
+                return self
+            def __exit__(self,*args):
+                pass
+            def get_sepa_accounts(self):
+                return [SEPAAccount('DETEST',None,number,'','50010517') for number in ('0000000001','0000000002')]
+            def get_information(self):
+                return {'accounts':[{'account_number':number,'supported_operations':{Op.GET_BALANCE:True,Op.GET_TRANSACTIONS:True}}
+                                    for number in ('0000000001','0000000002')]}
+            def get_balance(self,account):
+                return Balance('C','1',date(2026,6,1),currency='EUR')
+            def get_transactions(self,account,start_date=None,end_date=None,include_pending=False):
+                requested[account.accountnumber]=start_date
+                return []
+        fetch_ing('u','synthetic-pin','product',source_root='synthetic',client_factory=lambda *args:Fake(),today=date(2026,6,30),
+            history_start=date(2026,4,1),history_starts={source_key('ing','ING Konto 0000000001'):date(2025,12,30)})
+        self.assertEqual(requested,{'0000000001':date(2025,12,30),'0000000002':date(2026,4,1)})
+
+
 class ImportTests(unittest.TestCase):
     def setUp(self):
         self.temp=TemporaryDirectory()
@@ -266,6 +333,65 @@ class ImportTests(unittest.TestCase):
         plan=self.workflow.preview_rollback(RollbackSelection((second.import_id,job.import_id)))
         self.workflow.execute_rollback(ExecuteRollback(plan.plan_id,plan.revision,'synthetic-undo'))
         self.assertEqual(len(self.workflow.search_transactions(Search()).items),0)
+
+    def fetched(self, balance, count=1):
+        """Abruf mit Banksaldo zum heutigen Tag; Umsätze vom 02.01.2026."""
+        value=batch(count)
+        value.balances=[Balance(date.today().strftime('%Y-%m'),'Liquidität','ING Konto Test',balance,
+            f'Online ING · {date.today().isoformat()}',0)]
+        jobs,_=self.workflow._online_runtime()
+        with patch('portman_v10.infrastructure.online_jobs.fetch_provider',return_value=[value]):
+            identity=jobs.start('owner',VALUES)
+            finished(jobs,identity)
+        self.workflow._online_bindings({source_key('ing','ING Konto Test'):self.account.account_id})
+        return identity
+
+    def opening(self):
+        self.store.record_opening(OpeningBalanceInput('online-opening',self.account.account_id,date(2025,12,31),'EUR',ExactValue('100')))
+
+    def check(self, identity):
+        return self.workflow.online_status('owner',identity)['result']['balance_checks'][0]
+
+    def take_over(self, identity):
+        job=self.workflow.start_online_import('owner',identity,{source_key('ing','ING Konto Test'):self.account.account_id})
+        self.workflow.automatically_commit_online_import(job)
+        return job
+
+    def test_matching_bank_balance_is_confirmed_and_becomes_next_start(self):
+        self.assertEqual(self.workflow.online_history_plan(),[])
+        self.assertEqual(self.check(self.fetched('106',3))['state'],'unknown')
+        self.opening()
+        identity=self.fetched('106',3)
+        self.assertEqual(self.check(identity)['state'],'pending')
+        job=self.take_over(identity)
+        self.assertEqual((self.check(identity)['state'],self.check(identity)['difference']),('ok','0,00 €'))
+        self.assertEqual(self.workflow.online_history_plan()[0]['reason'],'letzter belegter Umsatz 31.12.2025, kein bestätigter Saldo')
+        self.assertEqual(self.workflow.confirm_online_balances('owner',identity),[])
+        plan=self.workflow.online_history_plan()[0]
+        self.assertEqual(plan['start'],(date.today()-timedelta(days=5)).isoformat())
+        self.assertIn('bestätigt',plan['reason'])
+        # Nach Rücknahme stimmt der bestätigte Saldo nicht mehr: der Ausgangstag gilt nicht weiter.
+        undo=self.workflow.preview_rollback(RollbackSelection((job.import_id,)))
+        self.workflow.execute_rollback(ExecuteRollback(undo.plan_id,undo.revision,'undo'))
+        self.assertEqual(self.workflow.online_history_plan()[0]['start'],'2025-12-26')
+
+    def test_different_bank_balance_warns_after_import_without_correction(self):
+        self.opening()
+        self.take_over(self.fetched('101'))
+        identity=self.fetched('110',3)
+        self.assertEqual(self.check(identity)['state'],'pending')
+        self.take_over(identity)
+        self.assertEqual((self.check(identity)['state'],self.check(identity)['difference']),('different','-4,00 €'))
+        warning,=self.workflow.confirm_online_balances('owner',identity)
+        self.assertIn('Saldo weicht ab: Testkonto',warning)
+        self.assertIn('Bank 110,00 €, V10 106,00 €, Differenz -4,00 €',warning)
+        self.assertEqual(self.store.online_cash_balance(self.account.account_id,'EUR',date.today()),'106')
+        self.assertIn('kein bestätigter Saldo',self.workflow.online_history_plan()[0]['reason'])
+
+    def test_unreadable_confirmations_do_not_block_the_fetch(self):
+        self.take_over(self.fetched('1'))
+        (self.workflow.storage.root/'online-balance-confirmations.json').write_text('[1]',encoding='utf-8')
+        self.assertEqual(self.workflow.online_history_plan()[0]['account'],'Testkonto')
 
     def test_automatic_online_import_mixed_and_repeat(self):
         first, _ = self.preview(batch())

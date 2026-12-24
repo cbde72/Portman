@@ -3383,6 +3383,56 @@ class SQLiteStore:
                 and bool(movement.currency) and bool(movement.account_id) and movement.date is not None
                 and movement.status == "ACTUAL")
 
+    @staticmethod
+    def _indexed_cash_balance(connection, account_id, currency, day):
+        """Gespeicherter Geldbestand am Tagesende; None ohne vollständigen exakten Wert."""
+        row = connection.execute(
+            "SELECT value_decimal,completeness FROM balance_index WHERE account_id=? AND currency=? AND instrument_id IS NULL "
+            "AND as_of<=? ORDER BY as_of DESC LIMIT 1", (account_id, currency, day.isoformat())).fetchone()
+        return row["value_decimal"] if row is not None and row["completeness"] == "complete" else None
+
+    def online_cash_balance(self, account_id: str, currency: str, day: date) -> str | None:
+        """V10-353: V10-Saldo für den Abgleich mit dem Banksaldo; None bei veraltetem oder unvollständigem Index."""
+        with self._review_reader() as connection:
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            if connection.execute("SELECT 1 FROM balance_index WHERE data_revision<>? LIMIT 1", (revision,)).fetchone():
+                return None
+            return self._indexed_cash_balance(connection, account_id, currency, day)
+
+    def online_cash_anchor(self, account_id: str, currency: str, confirmed: tuple[tuple[date, str], ...] = (),
+                           *, since: date, until: date) -> tuple[date | None, date | None]:
+        """V10-353: (letzter Tag mit nachweislich stimmendem Saldo, letzte Buchung) eines Geldkontos.
+
+        Als letzte Buchung zählt zuerst die letzte mit einer Quelle außerhalb des Onlineabrufs: Online-Umsätze belegen
+        nicht, dass davor nichts fehlt. Ohne solche Buchung gilt die letzte überhaupt.
+
+        Belege sind „Alter Saldo“-Angaben aus Kontoauszügen und frühere Bankabgleiche. Jeder Beleg wird gegen den
+        heutigen Bestand geprüft; nach einer Rücknahme zählt er deshalb nicht mehr."""
+        with self._review_reader() as connection:
+            rows = connection.execute(
+                "SELECT opening_date,opening_balance_decimal FROM report_section_balances WHERE account_id=? AND currency=? "
+                "AND opening_date BETWEEN ? AND ?", (account_id, currency, since.isoformat(), until.isoformat())).fetchall()
+            evidence = {(date.fromisoformat(row[0]), row[1]) for row in rows}
+            evidence.update((day, value) for day, value in confirmed if since <= day <= until)
+            verified = None
+            for day, value in sorted(evidence, reverse=True):
+                balance = self._indexed_cash_balance(connection, account_id, currency, day)
+                if balance is not None and compare_decimal_text(balance, value) == 0:
+                    verified = day
+                    break
+            if verified is not None:
+                return verified, None
+            from .online_precedence import MEDIA
+
+            booked = ("SELECT MAX(p.effective_date) FROM positions p WHERE p.account_id=? AND p.currency=? AND p.instrument_id IS NULL "
+                      "AND p.amount_decimal IS NOT NULL AND p.effective_date<=?")
+            arguments = (account_id, currency, until.isoformat())
+            online = "SELECT 1 FROM event_documents ed JOIN documents d ON d.document_id=ed.document_id WHERE ed.event_id=p.event_id AND d.media_type"
+            last = connection.execute(f"{booked} AND (NOT EXISTS({online}=?) OR EXISTS({online}<>?))",
+                                      (*arguments, MEDIA, MEDIA)).fetchone()[0]
+            last = last or connection.execute(booked, arguments).fetchone()[0]
+            return verified, date.fromisoformat(last) if last else None
+
     def online_snapshot_auto_ready(self, item):
         snapshot = item.report_snapshot
         if not snapshot or not snapshot.complete:

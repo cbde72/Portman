@@ -1,5 +1,6 @@
 """Webabläufe mit isolierter SQLite-Datei und synthetischen Bank-/Credential-Daten."""
 from copy import deepcopy
+from datetime import date
 from pathlib import Path
 import re
 import shutil
@@ -8,11 +9,12 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from portman_v10.application.contracts import AccountIdentifier, AccountInput
+from portman_v10.application.contracts import AccountIdentifier, AccountInput, OpeningBalanceInput
+from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from portman_v10.infrastructure.online_jobs import source_key
-from portman_v10.infrastructure.online_banking_models import OnlineAccountSource
+from portman_v10.infrastructure.online_banking_models import Balance, OnlineAccountSource
 from portman_v10.web.server import create_app
 from test_online_banking import batch
 
@@ -112,6 +114,20 @@ class OnlineWebTests(unittest.TestCase):
         duplicate=self.client.post('/neu/onlineabruf/import',base_url=BASE,headers=HEADERS,
             data={'_csrf_token':token,'account_'+key:self.account.account_id})
         self.assertEqual(duplicate.headers['Location'],response.headers['Location'])
+
+    def test_balance_difference_is_shown_on_review_page_and_form_offers_automatic_start(self):
+        self.workflow.store.record_opening(OpeningBalanceInput('online-opening',self.account.account_id,date(2025,12,31),'EUR',ExactValue('100')))
+        value=batch(1)
+        value.balances=[Balance('2026-01','Liquidität','ING Konto Test','5','Online ING · 2026-01-31',0)]
+        with patch(__name__+'.batch',return_value=value):
+            identity,owner,token=self.start(count=1)
+        html=self.client.get('/neu/onlineabruf',base_url=BASE).get_data(as_text=True)
+        self.assertRegex(html,r'name="history_auto" value="1" checked')
+        response=self.client.post('/neu/onlineabruf/import',base_url=BASE,headers=HEADERS,
+            data={'_csrf_token':token,'account_'+source_key('ing','ING Konto Test'):self.account.account_id})
+        review=self.client.get(response.headers['Location'],base_url=BASE).get_data(as_text=True)
+        self.assertIn('Saldo weicht ab: Testkonto am 31.01.2026',review)
+        self.assertIn('Geplante Startdaten',self.client.get('/neu/onlineabruf',base_url=BASE).get_data(as_text=True))
 
     def test_credentials_save_metadata_load_bank_isolation_and_changed_username(self):
         token = self.token()

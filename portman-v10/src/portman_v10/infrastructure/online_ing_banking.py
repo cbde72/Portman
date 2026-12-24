@@ -191,7 +191,7 @@ def create_client(user, pin, product_id, cancelled, *, endpoint=ENDPOINT, bank_c
 
 def fetch_ing(user, pin, product_id, *, source_root, cancelled=lambda: False,
               progress=lambda message: None, client_factory=create_client, today=None,
-              history_start=None, history_end=None, fetch_documents=False,
+              history_start=None, history_end=None, history_starts=None, fetch_documents=False,
               bank='ING', bank_code='50010517', source_prefix='ing', challenge=None,
               prefer_upd_accounts=False, bank_bic=None):
     """Return preview batches only. Never writes to the repository or a file."""
@@ -313,8 +313,10 @@ def fetch_ing(user, pin, product_id, *, source_root, cancelled=lambda: False,
                 if history_start is not None or fetch_documents:
                     phase = 'Kontohistorie abrufen'
                     from .online_ing_history import fetch_history
+                    from .online_jobs import source_key
+                    account_start = (history_starts or {}).get(source_key(source_prefix, source), history_start)
                     history_batches = fetch_history(client, account, ops, source, path, checked, progress,
-                        start=history_start, end=history_end, documents=fetch_documents,
+                        start=account_start, end=history_end, documents=fetch_documents,
                         source_sheet=source_sheet, source_prefix=source_prefix)
                     for history_batch in history_batches:
                         history_batch.source_details[source] = identity

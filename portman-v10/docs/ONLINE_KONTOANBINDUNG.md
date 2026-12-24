@@ -11,7 +11,7 @@ Die neue Oberfläche liegt unter `/neu/onlineabruf`.
    auswählen. FinTS benötigt Zugangsnummer, PIN und Produkt-ID; comdirect
    zusätzlich seine API-Clientdaten. Zugangsdaten lassen sich für das aktuelle
    V10-Profil im Windows-Anmeldeinformationsspeicher speichern.
-3. Zeitraum wählen und abrufen. Ohne Startdatum wird keine Umsatzhistorie
+3. Abrufen; das Startdatum wählt V10 je Konto, ein eigener Zeitraum ist möglich. Ohne Startdatum wird keine Umsatzhistorie
    geladen. „Alle gespeicherten Banken synchronisieren“ fragt die gespeicherten
    Zugänge nacheinander ab. Fehler einer einzelnen Bank verhindern die übrigen
    Abrufe nicht. TAN-Anfragen und Fortschritt erscheinen oben; Abbrechen wird
@@ -76,6 +76,20 @@ Profilkopie geprüft: 18 von 18 vorhandenen relevanten Konto-/Depotkennungen ein
 Kontozuordnungen nach Workflow-Neustart wieder geladen. Nativer Windows-Anmeldedatenspeicher mit
 vier synthetischen, isolierten Testzugängen erfolgreich gespeichert und geladen; Testzugänge entfernt.
 Keine echten Zugangsdaten geändert.
+
+## Startdatum je Konto und Saldoabgleich (24.12.2026)
+
+„Startdatum je Konto automatisch wählen“ ist vorausgewählt. Der Abruf beginnt je zugeordnetem Geldkonto
+fünf Tage vor dem letzten Tag, an dem der V10-Saldo mit einem Kontoauszug oder einem früheren
+Banksaldo übereinstimmt. Fehlt ein solcher Tag, gilt der letzte Umsatz mit einer Quelle außerhalb des
+Onlineabrufs: Online-Umsätze belegen nicht, dass davor nichts fehlt. Grenze sind 400 Tage; nicht
+zugeordnete Konten beginnen 90 Tage zurück. Für ältere Umsätze kann die Bank eine TAN verlangen.
+Ohne Haken gilt der eingegebene Zeitraum.
+
+Nach der Übernahme vergleicht V10 den Banksaldo mit dem V10-Saldo desselben Tages. Eine Abweichung
+erscheint als Warnung auf der Importseite und im „Saldoabgleich“ des Abrufs, ohne Korrekturbuchung.
+Übereinstimmende Salden werden in `online-balance-confirmations.json` im Profil vermerkt und vor jeder
+Verwendung erneut geprüft; nach einer Rücknahme gelten sie nicht weiter.
 
 ## Dokumente und gespeicherte Zugänge
 

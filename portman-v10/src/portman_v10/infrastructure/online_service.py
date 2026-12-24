@@ -1,6 +1,8 @@
 """Online-Anwendungsfälle; Weboberflächen greifen nur auf diese Workflow-Methoden zu."""
 import base64
 from dataclasses import asdict
+from datetime import date, timedelta
+from decimal import Decimal
 import json
 import os
 import re
@@ -8,8 +10,22 @@ from uuid import uuid4
 
 from portman_v10.application.contracts import ApplicationError, CommitImport, ConflictDecision, DocumentUpload, ImportStart
 from portman_v10.application.online_banking import PROVIDERS, OnlineBankingError
-from .online_jobs import OnlineBankingJobs, source_key
+from .online_jobs import DEFAULT_HISTORY_DAYS, OnlineBankingJobs, source_key
 from .windows_credentials import WindowsBankCredentialStore, CredentialStoreError
+
+
+# V10-353: Tage vor dem Ausgangstag für nachgereichte Buchungen; Dubletten überspringt der Import.
+HISTORY_OVERLAP_DAYS = 5
+HISTORY_LIMIT_DAYS = 400
+
+
+def _german_day(day):
+    return day.strftime("%d.%m.%Y")
+
+
+def _german_amount(value, currency):
+    text = f"{Decimal(value):,.2f}".replace(",", " ").replace(".", ",").replace(" ", ".")
+    return text + " " + ("€" if currency == "EUR" else currency)
 
 
 class OnlineServiceMixin:
@@ -90,6 +106,8 @@ class OnlineServiceMixin:
                 values.update(resolved)
             else:
                 raise OnlineBankingError("Bitte eine unterstützte Bank auswählen.")
+            if values.get("history_auto") == "1":
+                values["_history_starts"] = {row["key"]: row["start"] for row in self._online_history_rows()}
             on_success = None
             if provider in PROVIDERS and values.get("remember_credentials") == "1":
                 with self._lock:
@@ -127,6 +145,78 @@ class OnlineServiceMixin:
             cursor = page.next_cursor
             if not cursor:
                 return accounts
+
+    def _online_history_rows(self):
+        """Startdatum je zugeordnetem Geldkonto: ab dem letzten Tag mit stimmendem Saldo, sonst ab der letzten Buchung."""
+        today = date.today()
+        earliest = today - timedelta(days=HISTORY_LIMIT_DAYS)
+        accounts, confirmed, rows = self._online_accounts(), self._online_confirmations(), []
+        for key, account_id in self._online_bindings().items():
+            account = accounts.get(account_id)
+            if account is None or account.kind != "cash" or not account.currency:
+                continue
+            verified, last = self.store.online_cash_anchor(
+                account_id, account.currency, confirmed.get(account_id, ()), since=earliest, until=today)
+            if verified:
+                start, reason = verified, f"Saldo am {_german_day(verified)} bestätigt"
+            elif last:
+                start, reason = last, f"letzter belegter Umsatz {_german_day(last)}, kein bestätigter Saldo"
+            else:
+                start, reason = today - timedelta(days=DEFAULT_HISTORY_DAYS), "noch keine Buchungen"
+            start = max(earliest, start - timedelta(days=HISTORY_OVERLAP_DAYS if verified or last else 0))
+            rows.append({"key": key, "account": account.name, "start": start, "reason": reason})
+        return sorted(rows, key=lambda row: row["account"].casefold())
+
+    def online_history_plan(self):
+        return [{"account": row["account"], "start": row["start"].isoformat(), "reason": row["reason"]}
+                for row in self._online_history_rows()]
+
+    def _online_balance_checks(self, sources, accounts, *, imported):
+        """Vergleicht den gemeldeten Banksaldo mit dem V10-Saldo desselben Tages; bucht nie eine Korrektur."""
+        checks = []
+        for source in sources:
+            account = accounts.get(source.get("account_id") or "")
+            if account is None or account.kind != "cash" or not account.currency or source.get("bank_balance") is None:
+                continue
+            day = date.fromisoformat(source["balance_date"])
+            booked = self.store.online_cash_balance(account.account_id, account.currency, day)
+            bank = Decimal(source["bank_balance"])
+            check = {"account_id": account.account_id, "account": account.name, "date": day.isoformat(), "day": _german_day(day),
+                     "bank_value": source["bank_balance"], "bank": _german_amount(bank, account.currency),
+                     "portman": None, "difference": None, "state": "unknown",
+                     "message": "V10-Saldo unvollständig oder nicht vorhanden; kein Vergleich möglich."}
+            if booked is not None:
+                difference = Decimal(booked) - bank
+                check.update(portman=_german_amount(booked, account.currency),
+                             difference=_german_amount(difference, account.currency))
+                if difference == 0:
+                    check.update(state="ok", message="Saldo stimmt überein.")
+                elif not imported:
+                    check.update(state="pending", message="Umsätze dieses Abrufs sind noch nicht übernommen.")
+                else:
+                    today = date.today()
+                    verified, _last = self.store.online_cash_anchor(
+                        account.account_id, account.currency, self._online_confirmations().get(account.account_id, ()),
+                        since=today - timedelta(days=HISTORY_LIMIT_DAYS), until=day)
+                    hint = (f"Zuletzt bestätigter Saldo: {_german_day(verified)}. Umsätze ab dann prüfen."
+                            if verified else "In den letzten 400 Tagen gibt es keinen bestätigten Saldo; Umsätze und Auszüge prüfen.")
+                    check.update(state="different", message=hint)
+            checks.append(check)
+        return checks
+
+    def confirm_online_balances(self, owner, identity):
+        """Nach der Übernahme: stimmende Salden als Ausgangstag merken, Abweichungen als Warntexte liefern."""
+        result = self.online_status(owner, identity).get("result") or {}
+        checks = result.get("balance_checks", [])
+        matching = [check for check in checks if check["state"] == "ok"]
+        if matching:
+            try:
+                self._online_confirmations(matching)
+            except OnlineBankingError:
+                pass  # Der Import ist bereits gebucht; ohne Vermerk gilt weiter der ältere Ausgangstag.
+        return [f"Saldo weicht ab: {check['account']} am {_german_day(date.fromisoformat(check['date']))} – Bank {check['bank']}, "
+                f"V10 {check['portman']}, Differenz {check['difference']}. {check['message']}"
+                for check in checks if check["state"] == "different"]
 
     def _online_target_compatible(self, source, account):
         if source.get("identity_conflict") or not account or (source.get("kind") and account.kind != source["kind"]):
@@ -208,7 +298,44 @@ class OnlineServiceMixin:
                         if other["account_id"] == target:
                             other["account_id"] = ""
                             other["assignment_reason"] = "Mehrere Bankquellen passen auf dieses Konto – bitte prüfen"
+            status["result"]["balance_checks"] = self._online_balance_checks(
+                sources, accounts, imported=bool(status.get("import_job")))
         return status
+
+    def _online_confirmations(self, matching=None):
+        """Bestätigte Banksalden je Konto (höchstens zwölf), gespeichert neben den Kontozuordnungen im Profil."""
+        path = self.storage.root / "online-balance-confirmations.json"
+        with self._lock:
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                values = {account_id: tuple((date.fromisoformat(day), str(Decimal(value))) for day, value in rows)
+                          for account_id, rows in raw.items()}
+            except (OSError, ValueError, TypeError, AttributeError, ArithmeticError):
+                # Nur eine Abkürzung für das Startdatum: ohne lesbare Datei gelten die Kontoauszüge.
+                values = {}
+            if matching:
+                for check in matching:
+                    rows = dict(values.get(check["account_id"], ()))
+                    rows[date.fromisoformat(check["date"])] = check["bank_value"]
+                    values[check["account_id"]] = tuple(sorted(rows.items())[-12:])
+                self._write_online_json(path, {account_id: [[day.isoformat(), value] for day, value in rows]
+                                               for account_id, rows in values.items()},
+                                        "Bestätigte Salden konnten nicht sicher gespeichert werden.")
+            return values
+
+    @staticmethod
+    def _write_online_json(path, values, message):
+        temporary = path.with_name("." + path.stem + "-" + uuid4().hex + ".tmp")
+        try:
+            with temporary.open("x", encoding="utf-8") as stream:
+                json.dump(values, stream, sort_keys=True)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        except OSError:
+            raise OnlineBankingError(message) from None
+        finally:
+            temporary.unlink(missing_ok=True)
 
     def _online_bindings(self, assignments=None):
         path = self.storage.root / "online-account-assignments.json"
@@ -225,17 +352,7 @@ class OnlineServiceMixin:
             if assignments is not None:
                 # Ein ausdrücklich abgewähltes Konto soll auch beim nächsten Abruf abgewählt bleiben.
                 values.update(assignments)
-                temporary = path.with_name(".online-assignments-" + uuid4().hex + ".tmp")
-                try:
-                    with temporary.open("x", encoding="utf-8") as stream:
-                        json.dump(values, stream, sort_keys=True)
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                    os.replace(temporary, path)
-                except OSError:
-                    raise OnlineBankingError("Kontozuordnungen konnten nicht sicher gespeichert werden.") from None
-                finally:
-                    temporary.unlink(missing_ok=True)
+                self._write_online_json(path, values, "Kontozuordnungen konnten nicht sicher gespeichert werden.")
             return values
 
     def _validate_online_assignments(self, owner, identity, assignments):

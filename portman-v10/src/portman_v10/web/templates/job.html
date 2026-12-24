@@ -30,7 +30,7 @@
 {% block content %}
   <h1>Importprüfung</h1>
   <p class="banner">{% if commit_report %}Import übernommen – gebucht{% elif job.state == 'cancelled' %}Import abgebrochen – nichts gebucht{% elif job.state == 'failed' %}Import fehlgeschlagen – nichts gebucht{% else %}Importvorschau – noch nicht gebucht{% endif %}</p>
-  {% for message in get_flashed_messages() %}<p id="review-feedback" class="notice" role="status">{{ message }}</p>{% endfor %}
+  {% for category, message in get_flashed_messages(with_categories=true) %}<p{% if loop.first %} id="review-feedback"{% endif %} class="{{ 'error' if category == 'error' else 'notice' }}" role="{{ 'alert' if category == 'error' else 'status' }}">{{ message }}</p>{% endfor %}
   {% if action_error %}<p id="action-error" class="error" role="alert"><strong>{{ action_error }}</strong>{% if summary.pending %}<br>Noch {{ summary.pending }} Kandidat{% if summary.pending != 1 %}en{% endif %} ohne Entscheidung – unten rot markiert.{% endif %}</p>{% endif %}
   {% if stale_preview %}
     <div id="stale-preview" class="warning" role="status">
