@@ -103,6 +103,13 @@ class ComparisonData:
             return ComparisonSeries(key, name, error=UNREACHABLE)
         return series_from_closes(key, name, closes, days, "EUR")
 
+    def daily_closes(self, isin: str, today: date | None = None) -> tuple[tuple[tuple[date, Decimal], ...], str | None]:
+        """Alle Tagesschlusskurse in EUR (V10-401) und eine Fehlermeldung, falls der Datenserver nicht antwortet."""
+        end = (today or date.today()) - timedelta(days=1)
+        api = self._api()
+        closes = self._remember(("kurse", isin, end), lambda: self._security_closes(api, isin, date(1990, 1, 1), end))
+        return closes, UNREACHABLE if not closes and (api.unreachable or not self.api_url) else None
+
     def _index_closes(self, identifier: str, start: date, end: date) -> tuple[tuple[date, Decimal], ...]:
         closes: dict[date, Decimal] = {}
         offset = 0

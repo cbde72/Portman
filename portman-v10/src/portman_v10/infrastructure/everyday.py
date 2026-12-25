@@ -15,6 +15,7 @@ from portman_v10.application.contracts import ApplicationError, ErrorCode
 from portman_v10.application.everyday import (
     EverydaySettings, ExemptionNeed, HintReport, Hint, MonthAmount, MonthReport, SavingsGoal, drift_hints, exemption_hints,
     exemption_plan, missing_payments, savings_projection, stale_accounts, term_hints)
+from portman_v10.application.price_marks import mark_hints
 from portman_v10.domain.rational import RationalAmount
 
 EVERYDAY_NAME = "ueberblick.json"
@@ -107,6 +108,11 @@ def build_exemption_plan(service, as_of: date):
     return exemption_plan(sorted(needs, key=lambda row: row.label.casefold()), settings.allowance, as_of.year, forecast.data_revision)
 
 
+def _mark_hints(service, as_of: date):
+    marks = service.get_price_marks()
+    return mark_hints(marks, service.get_mark_quotes(tuple(marks), as_of), as_of) if marks else ()
+
+
 def build_hints(service, as_of: date) -> HintReport:
     """Alle Hinweise; scheitert eine Prüfung, laufen die übrigen weiter und die Lücke wird genannt."""
     accounts = _all_pages(service.list_accounts)
@@ -116,6 +122,7 @@ def build_hints(service, as_of: date) -> HintReport:
         ("Laufzeiten", lambda: term_hints(service.list_cash_terms(), active, as_of)),
         ("Freistellungsaufträge", lambda: exemption_hints(build_exemption_plan(service, as_of))),
         ("Zielgewichte", lambda: drift_hints(service.get_allocation_drift(as_of)) if settings.targets else ()),
+        ("Kursmarken", lambda: _mark_hints(service, as_of)),
         ("Dividenden", lambda: tuple(Hint("dividende", False, item.instrument_id, item.expected, item.previous_amount)
                                      for item in _missing(service, accounts, as_of))),
         ("Kontobewegungen", lambda: tuple(Hint("konto", False, item.account_id, item.last, days=(as_of - item.last).days)

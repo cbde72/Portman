@@ -689,7 +689,7 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
         self.assertIn("84,40\xa0€", instruments)
         self.assertIn("12,50\xa0€", instruments)
         self.assertIn("0,50\xa0€", instruments)
-        self.assertIn(f'href="/instruments/{self.instruments[1].instrument_id}"', instruments)
+        self.assertIn(f'href="/neu/wertpapier/{self.instruments[1].instrument_id}"', instruments)
         forecast = html[html.index('id="an-tax-forecast"'):html.index('id="an-tax-checks-title"')]
         self.assertIn(f"Vorabpauschale im Januar {year + 1}", html)
         self.assertIn("700,00\xa0€", forecast)

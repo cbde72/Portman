@@ -120,7 +120,7 @@ class NeuBestandPageTests(unittest.TestCase):
         self.assertRegex(table, r'<a class="security-name" href="/neu/bestand\?date=2026-03-31&step=month&pos=[0-9a-f]+" '
                                 r'hx-get="/neu/bestand/position\?instrument=[0-9a-f]+&date=2026-03-31&step=month" '
                                 r'hx-target="#detail-pane" hx-swap="outerHTML" data-pane-link>Indexfonds</a>')
-        self.assertRegex(table, r'data-instrument-url="/instruments/[^"]+\?date=2026-03-31"')
+        self.assertRegex(table, r'data-instrument-url="/neu/wertpapier/[^"]+\?date=2026-03-31"')
         for text in ("847451", "DE0008474511", "ETF1 (XETR)", "3,5", "4.200,25&nbsp;€", "1.000,00&nbsp;€",
                      "+700,25&nbsp;€", "−40,00&nbsp;€", "Depot A", "Depot B"):
             self.assertIn(text.replace("&nbsp;", "\xa0"), table)

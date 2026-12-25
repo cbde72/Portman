@@ -24,7 +24,7 @@ class _Counter:
     def __init__(self, workflow):
         self.workflow, self.calls = workflow, 0
 
-    def __call__(self, store, date_to, account_ids, currency, progress=None, date_from=None):
+    def __call__(self, store, date_to, account_ids, currency, progress=None, date_from=None, **_options):
         self.calls += 1
         revision = int(self.workflow.get_result_stamp().split(":")[0])
         return SimpleNamespace(call=self.calls, data_revision=revision, account_ids=account_ids)

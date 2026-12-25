@@ -118,14 +118,20 @@ class EcbReferenceRateCache:
 
     def reference_rate_series(self, quote_currency: str, start: date, end: date) -> dict[date, Decimal]:
         """EZB-Referenzkurse (``quote_currency`` je EUR) aller Veröffentlichungstage im Zeitraum, nur aus der lokalen
-        Kurs-API (ein Abruf je Zeitraum, für den Kursverlauf). Tage mit mehrdeutigem Wert fehlen; leer bei Ausfall."""
+        Kurs-API (für den Kursverlauf). Tage mit mehrdeutigem Wert fehlen; leer bei Ausfall. Die API liefert höchstens
+        5000 Zeilen je Abruf, deshalb ein Abruf je zehn Jahre (sonst endete die Reihe seit 1999 im Jahr 2018)."""
         quote = quote_currency.strip().upper()
         if len(quote) != 3 or not quote.isalpha() or quote == "EUR" or start > end:
             return {}
-        observations = self._api_observations({quote}, start, end)
-        if observations is None:
-            return {}
-        return {day: next(iter(values)) for day, values in observations[quote].items() if len(values) == 1}
+        found: dict[date, set[Decimal]] = {}
+        while start <= end:
+            until = min(end, start + timedelta(days=3650))
+            observations = self._api_observations({quote}, start, until)
+            if observations is None and found:
+                return {}  # Ausfall mitten in der Reihe: lieber keine als eine still verkürzte
+            found.update(observations[quote] if observations else {})
+            start = until + timedelta(days=1)
+        return {day: next(iter(values)) for day, values in found.items() if len(values) == 1}
 
     @staticmethod
     def _latest_of(by_day: dict[date, set[Decimal]]) -> tuple[Decimal, date] | None:

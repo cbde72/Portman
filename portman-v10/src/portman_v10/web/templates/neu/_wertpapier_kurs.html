@@ -1,0 +1,28 @@
+{# Kursbild der Wertpapierseite (V10-401), per htmx nachgeladen. #}
+<div id="sec-price">
+  <div class="sec-chart-head">
+    <h2 class="section-title">Kursverlauf</h2>
+    <div class="seg-toggle" role="group" aria-label="Zeitraum">{% for key, label, _days in ranges %}{% set target = url_for('neu_security_price', instrument_id=instrument_id, zeit=key, date=as_of, depot=depot or none) %}<a class="seg{% if key == zeit %} is-active{% endif %}" href="{{ target }}" hx-get="{{ target }}" hx-target="#sec-price" hx-swap="outerHTML"{% if key == zeit %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}</div>
+  </div>
+  {% if last %}<dl class="sec-facts">
+    <div><dt>Schlusskurs {{ last.day }}</dt><dd>{{ last.price }}&nbsp;€</dd></div>
+    <div title="Höchster Schlusskurs seit {{ high.since }}"><dt>Abstand zum Höchststand</dt><dd>{{ high.distance.text }}<small>{{ high.price }}&nbsp;€ am {{ high.day }}</small></dd></div>
+    {% for item in averages %}<div title="Durchschnitt der letzten {{ item.window }} Schlusskurse"><dt>Zum Ø {{ item.window }} Tage</dt><dd>{% if item.distance %}<span class="tone-{{ item.distance.tone }}">{{ item.distance.text }}</span><small>{{ item.value }}&nbsp;€</small>{% else %}–<small>zu wenige Kurse</small>{% endif %}</dd></div>{% endfor %}
+  </dl>{% endif %}
+  {% if chart %}
+  <figure class="return-chart sec-price-chart">
+    <svg viewBox="-4 0 {{ chart.width + 72 }} {{ chart.height }}" role="img" aria-label="Kurs in Euro mit gleitenden Durchschnitten über 50 und 200 Tage">
+      {% for tick in chart.ticks %}<line x1="0" x2="{{ chart.width }}" y1="{{ tick.y }}" y2="{{ tick.y }}" class="grid"/><text x="{{ chart.width + 6 }}" y="{{ tick.y|float + 4 }}" class="tick">{{ tick.text }}</text>{% endfor %}
+      {% for level in chart.levels %}<line x1="0" x2="{{ chart.width }}" y1="{{ level.y }}" y2="{{ level.y }}" class="sec-level sec-level-{{ level.kind }}"/><text x="4" y="{{ level.y|float - 5 }}" class="sec-level-text">{{ level.label }}&nbsp;€</text>{% endfor %}
+      {% for average in chart.averages %}<path d="{{ average.path }}" class="sec-average sec-average-{{ average.window }}"/>{% endfor %}
+      <path d="{{ chart.close }}" class="sec-close"/>
+      {% for label in chart.labels %}<text x="{{ label.x }}" y="{{ chart.height - 6 }}" class="axis-label">{{ label.text }}</text>{% endfor %}
+      {% for hit in chart.hits %}<rect x="{{ hit.x }}" y="0" width="{{ hit.w }}" height="{{ chart.height - 24 }}" class="cap-hit"><title>{{ hit.tip }}</title></rect>{% endfor %}
+      {% for marker in chart.markers %}<circle cx="{{ marker.x }}" cy="{{ marker.y }}" r="5" class="sec-trade {{ 'is-buy' if marker.buy else 'is-sell' }}"><title>{{ marker.tip }}</title></circle>{% endfor %}
+    </svg>
+    <figcaption class="cap-legend"><span class="sec-key sec-key-close"></span>Kurs <span class="sec-key sec-key-50"></span>Ø 50 Tage <span class="sec-key sec-key-200"></span>Ø 200 Tage {% if chart.markers %}<span class="sec-dot is-buy"></span>Kauf <span class="sec-dot is-sell"></span>Verkauf{% endif %}<span class="cap-range">Schlusskurse in Euro, Aktiensplits bereinigt, ohne Dividenden</span></figcaption>
+  </figure>
+  {% elif error %}<p class="empty-title">{{ error }}</p>
+  {% elif last %}<p class="empty-title">Im gewählten Zeitraum gibt es weniger als zwei Kurse.</p>
+  {% else %}<p class="empty-title">Der Datenserver hat für dieses Wertpapier keine Tageskurse.</p>{% endif %}
+</div>

@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 import os
 from urllib.error import URLError
@@ -58,6 +58,23 @@ class EcbReferenceRateTests(unittest.TestCase):
         self.assertIn("D.USD.EUR.SP00.A", requests[0][0])
         self.assertIn("startPeriod=2026-07-01", requests[0][0])
         self.assertEqual(requests[0][1], 6.0)
+
+    def test_long_series_is_fetched_in_parts_below_the_row_limit(self):
+        spans, broken = [], []
+
+        def observations(_currencies, start, end):
+            spans.append((start, end))
+            return None if broken and len(spans) > 1 else {"USD": {end: {Decimal("1.1")}}}
+        cache = EcbReferenceRateCache(opener=lambda *_args, **_kwargs: None)
+        with patch.object(cache, "_api_observations", side_effect=observations):
+            first, last = date(1999, 1, 4), date(2026, 12, 24)
+            found = cache.reference_rate_series("USD", first, last)
+            self.assertEqual((spans[0][0], spans[-1][1], max(found)), (first, last, last))
+            self.assertTrue(all((end - start).days < 5000 for start, end in spans))
+            self.assertTrue(all(after[0] == before[1] + timedelta(days=1) for before, after in zip(spans, spans[1:])))
+            spans.clear()
+            broken.append(True)
+            self.assertEqual(cache.reference_rate_series("USD", first, last), {}, "keine still verkürzte Reihe")
 
     def test_inverse_pair_uses_same_exact_euro_reference(self):
         cache = EcbReferenceRateCache(opener=lambda *_args, **_kwargs: _Response(_csv(("USD", "1.02"))))

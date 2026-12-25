@@ -116,3 +116,14 @@ Code: `domain/performance.py` (Einordnung, Perioden-FIFO), `infrastructure/perfo
 **Erster Depotreport im Zeitraum (D9):** Reportbestand − gebuchter Bestand am Reporttag = Ein-/Auslieferung zum Reportwert je Stück (neutral, FIFO-Zu-/Abgang, Hinweis `first_report_inflow`). Gab es bis dahin im Zeitraum Käufe ohne Stückzahl für dieses Depot und Wertpapier, bleibt der Wert unbekannt (`first_report_inflow_unknown`).
 
 **Bekannte Grenzen (Stand 19. November 2026):** Wertpapierkäufe aus Kontobuchungen haben keine Stückzahl; zwischen Kauf und nächstem Report fehlt der Bestand im Endwert. Die Parser-Buchungsart je Geldposition wird seit V10-208 gespeichert und in der Einordnung nach der manuellen Einordnung und vor den Ersatzregeln 5–9 genutzt; Finanzreport-Kupon- und Wertpapierzeilen sind seit Parser 0.18.0 typisiert (Auftrag 4.37). Mehrfach gleiche Buchungen (Betrag, Tag, Konto) bleiben ohne Buchungsart. Messung auf Profilkopie (19. November 2026, ca. 13.500 Kontobuchungen, Zeitraum zehn Monate): 1,6 s.
+
+## 7. Rendite je Wertpapier (V10-399)
+
+Code: `application/instrument_returns.py`, Monatswerte aus `performance_bridge.build_instrument_returns`; Tests `tests/test_instrument_returns.py`.
+
+- **Zeitraum:** der letzte Abschnitt, in dem jeder Monat bewertbar ist (Kurs, Stückzahl, Beträge und Kategorien belegt). Beginnt er nach dem ersten Kauf, zählt der damalige Kurswert als Einsatz und die Anzeige nennt „Zeitraum unvollständig“.
+- **Gewinn:** Kursgewinn + Dividenden − Gebühren − Steuern, auch aus verkauften Stücken. Depotentgelte ohne Wertpapierbezug fehlen.
+- **TTWROR:** Verkettung von Handel zu Handel; am Handelstag wird zum Handelskurs bewertet. Dividenden erhöhen, Gebühren und Steuern mindern. Monate mit Umtausch oder Fusion rechnen mit Modified Dietz über die gehaltenen Tage.
+- **IZF:** Zinssatz, bei dem Käufe, Verkäufe, Erträge und Kosten den Endwert ergeben.
+- **Jahreswerte:** erst ab 365 Tagen, sonst leer.
+- **Kette:** Umtausch, Fusion und Abspaltung verbinden Wertpapiere; der Wert geht ohne Geldfluss über.

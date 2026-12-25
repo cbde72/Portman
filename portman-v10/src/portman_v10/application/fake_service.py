@@ -2129,6 +2129,29 @@ class FakeService(OfflineOnlineService):
     def get_position_correlation(self, as_of, account_ids=(), years=3):
         raise ApplicationError(ErrorCode.NOT_FOUND, "Korrelation ist in der Testanwendung nicht verfügbar.")
 
+    def get_instrument_returns(self, as_of: date, account_ids: tuple[str, ...] = (), currency: str = "EUR"):
+        from portman_v10.application.instrument_returns import InstrumentReturns
+        return InstrumentReturns(as_of, currency, tuple(account_ids), self.data_revision, ())
+
+    def get_price_history(self, instrument_id):
+        from portman_v10.application.price_history import price_history
+        self.get_instrument(instrument_id)
+        return price_history(getattr(self, "daily_closes", {}).get(instrument_id, ()))
+
+    def get_price_marks(self):
+        return dict(getattr(self, "price_marks", {}))
+
+    def save_price_marks(self, instrument_id, value):
+        self.get_instrument(instrument_id)
+        if value.problem():
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, value.problem())
+        self.price_marks = {name: item for name, item in self.get_price_marks().items() if name != instrument_id}
+        if not value.is_empty():
+            self.price_marks[instrument_id] = value
+
+    def get_mark_quotes(self, instrument_ids, today=None):
+        return {key: value for key, value in getattr(self, "mark_quotes", {}).items() if key in instrument_ids}
+
     def get_security_details(self):
         return dict(getattr(self, "security_details", {}))
 

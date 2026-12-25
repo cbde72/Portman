@@ -16,7 +16,7 @@ _NO_MARKET_PRICE = frozenset({"buchungsanzahl", "steuerjahr", "steuern", "verrec
 _NO_EXCHANGE_RATE = _NO_MARKET_PRICE - {"dividenden"}
 _TAX_RESULTS = frozenset({"steuerjahr", "steuern", "verrechnungslaeufe", "verlusttopf-aktivitaet", "vorabpauschale"})
 _SCOPED_RESULTS = frozenset({"depotbestand", "bruecke", "renditen", "gewichtung", "performance-map",
-                             "dashboard", "gebuehren", "dividenden"})
+                             "dashboard", "gebuehren", "dividenden", "wertpapier-renditen"})
 _KNOWN_RESULTS = _SCOPED_RESULTS | _TAX_RESULTS | {"vermoegen-institut", "buchungsanzahl"}
 _TAX_METADATA = frozenset({"tax_subject", "tax_institution_setting", "exemption_order", "tax_consumption",
                             "loss_pot_opening", "base_rate"})
@@ -320,7 +320,8 @@ class ResultDependencies:
         if dep.kind in {"buchungsanzahl", "vermoegen-institut", "steuerjahr", "steuern", "dividenden"}:
             return True  # u.a. erste Buchung eines Steuerbezugs bzw. Beginn der Dividendenhistorie.
         if dep.kind in {"verrechnungslaeufe", "verlusttopf-aktivitaet", "vorabpauschale",
-                        "depotbestand", "gewichtung", "performance-map", "renditen", "gebuehren", "dashboard"}:
+                        "depotbestand", "gewichtung", "performance-map", "renditen", "gebuehren", "dashboard",
+                        "wertpapier-renditen"}:
             return False  # reine Geldbuchung ohne Zuordnung zu einem Wertpapier/Depot
         if dep.kind == "bruecke":
             return not dep.accounts or any(state.get("account_id") in dep.accounts for state in change.states)

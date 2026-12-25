@@ -60,6 +60,15 @@ def register_everyday(app, workflow, *, all_pages, euro, number, class_labels, c
                 title = f"{instruments.get(hint.subject, 'Wertpapier')}: Dividende noch nicht gebucht"
                 text = f"Erwartet um den {hint.day:%d.%m.%Y}" + (f", im Vorjahr {amount['text']} € brutto" if amount else "") + ". Beleg fehlt, wurde verschoben oder die Zahlung entfiel."
                 link, action = url_for("neu_dividends_page"), "Dividenden"
+            elif hint.kind == "kursmarke":
+                name = instruments.get(hint.subject, "Wertpapier")
+                if hint.note == "ohne-kurs":
+                    title = f"{name}: Kursmarke nicht prüfbar"
+                    text = f"Letzter Kurs vom {hint.day:%d.%m.%Y}, zu alt für die Prüfung." if hint.day else "Für dieses Wertpapier ist kein Kurs bekannt."
+                else:
+                    title = f"{name}: {'untere' if hint.note == 'unten' else 'obere'} Kursmarke erreicht"
+                    text = f"Letzter Kurs {amount['text']} € vom {hint.day:%d.%m.%Y}."
+                link, action = url_for("neu_security_page", instrument_id=hint.subject) + "#kursmarken", "Wertpapier"
             elif hint.kind == "konto":
                 title = f"{accounts.get(hint.subject, 'Konto')}: seit {hint.days} Tagen nichts Neues"
                 text = f"Letzte Buchung oder letzter Report am {hint.day:%d.%m.%Y}; das ist länger als sonst. Auszug importieren oder Umsätze abrufen."

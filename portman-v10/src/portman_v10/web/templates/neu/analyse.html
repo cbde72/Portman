@@ -174,6 +174,8 @@
   {% elif tab == "korrelation" %}{% include "neu/_korrelation.html" %}
   {% elif tab == "ist" %}{% include "neu/_ist_stand.html" %}
   {% elif tab == "netto" %}{% include "neu/_netto.html" %}
+  {% elif tab == "wertpapiere" %}
+    {% include "neu/_wertpapier_renditen.html" %}
   {% elif tab == "gebuehren" %}
     <h2 class="section-title">ETF- und Fonds-Gebühren</h2>
     <p class="section-sub">Gebührenanalyse aller gehaltenen ETFs und Fonds vom {{ fees.date_from if fees else "" }} bis {{ fees.date_to if fees else "" }} (letzte 12 Monate ab dem Monatsende).</p>

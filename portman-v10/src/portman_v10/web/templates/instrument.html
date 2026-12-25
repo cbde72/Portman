@@ -4,6 +4,7 @@
 {% block title %}{{ instrument.name }}{% endblock %}
 {% block content %}
   <h1><span class="with-mark">{{ instrument_mark(instrument.name, instrument.logo_url) }}{{ instrument.name }}</span></h1>
+  <p><a href="{{ url_for('neu_security_page', instrument_id=instrument.instrument_id) }}">Übersicht mit Performance-Charts</a></p>
   <dl id="instrument-master-data">
     <dt>Prüfstatus</dt><dd>{{ "Automatisch angelegt – bitte prüfen" if instrument.review_status == "auto_created" else "Geprüft" }}</dd>
     {% if instrument.created_by_import_id %}<dt>Erzeugender Import</dt><dd><a href="{{ url_for('job_by_import', import_id=instrument.created_by_import_id) }}">{{ instrument.created_by_import_id[:8] }}</a></dd>{% endif %}

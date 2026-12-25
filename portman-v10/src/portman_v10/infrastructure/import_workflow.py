@@ -2284,6 +2284,48 @@ class ImportWorkflow(OnlineServiceMixin):
                             lambda: build_period_returns(self.store, date_to, tuple(account_ids), currency, progress,
                                                          date_from=date_from))
 
+    def get_instrument_returns(self, as_of, account_ids=(), currency="EUR"):
+        """V10-399: TTWROR, IZF und Gewinn je Wertpapier seit dem ersten Kauf, auch für verkaufte."""
+        from portman_v10.infrastructure.performance_bridge import build_instrument_returns
+
+        return self._stored("wertpapier-renditen", (as_of, tuple(account_ids), currency),
+                            lambda: build_instrument_returns(self.store, as_of, tuple(account_ids), currency))
+
+    def get_price_history(self, instrument_id):
+        """V10-401: Tagesschlusskurse in EUR vom Datenserver mit gleitenden Durchschnitten und Höchststand."""
+        from portman_v10.application.price_history import price_history
+
+        return price_history(*self._daily_closes(self.store.get_instrument(instrument_id)))
+
+    def _daily_closes(self, instrument):
+        data = self._comparison_data()
+        closes, error = data.daily_closes(instrument.isin) if instrument.isin else ((), None)
+        if not closes and error is None and instrument.asset_type == "crypto":
+            for symbol in self._crypto_symbols(data._api(), instrument):
+                closes, error = data.daily_closes(symbol)
+                if closes or error:
+                    break
+        return closes, error
+
+    def get_price_marks(self):
+        """V10-400: Kursmarken von Hand (untere und obere Grenze in EUR) je Wertpapier."""
+        from portman_v10.infrastructure.price_marks import load_marks
+
+        return load_marks(self.store.path.parent)
+
+    def save_price_marks(self, instrument_id, value):
+        from portman_v10.infrastructure.price_marks import save_marks
+
+        self.store.get_instrument(instrument_id)
+        save_marks(self.store.path.parent, instrument_id, value)
+        self._setting_saved("Kursmarken")
+
+    def get_mark_quotes(self, instrument_ids, today=None):
+        """Letzter bekannter Kurs in EUR je Wertpapier; ist der gespeicherte alt, der Schlusskurs des Datenservers."""
+        from portman_v10.infrastructure.price_marks import latest_quotes
+
+        return latest_quotes(self, tuple(instrument_ids), today or date.today())
+
     def get_capital_overview(self, date_to, account_ids=(), currency="EUR", progress=None):
         """Reiter Kapital: Kennzahlen, Kapitalfluss und Jahreszeilen aus den Kapitalmonaten (None = kein Bestand)."""
         from portman_v10.application.capital_overview import capital_overview
@@ -2374,6 +2416,7 @@ class ImportWorkflow(OnlineServiceMixin):
         labels = {"depotbestand": "Depotbestand", "vermoegen-institut": "Vermögen je Bank", "buchungsanzahl": "Buchungszahl",
                   "bruecke": "Performance-Brücke", "renditen": "Rendite und Kapital", "gewichtung": "Gewichtungsanalyse",
                   "performance-map": "Performance-Map", "dashboard": "Dashboard-Rendite", "gebuehren": "Fondsgebühren",
+                  "wertpapier-renditen": "Rendite je Wertpapier",
                   "dividenden": "Dividenden", "steuerjahr": "Steuerjahresübersicht", "steuern": "Steueranalyse",
                   "verrechnungslaeufe": "Verrechnungsläufe", "verlusttopf-aktivitaet": "Verlusttopfbewegungen",
                   "vorabpauschale": "Vorabpauschalen-Prognose"}
@@ -2424,7 +2467,8 @@ class ImportWorkflow(OnlineServiceMixin):
         historical_day = getattr(state, "historical_day", None)
         current_run = refresh is not None and historical_day is None
         # Onlinekurse dürfen auch beim Wiederöffnen eines am Vortag berechneten Stichtags nur heute gelten.
-        if kind in {"depotbestand", "vermoegen-institut", "bruecke", "renditen", "gewichtung", "performance-map", "dashboard"}:
+        if kind in {"depotbestand", "vermoegen-institut", "bruecke", "renditen", "gewichtung", "performance-map", "dashboard",
+                    "wertpapier-renditen"}:
             valuation_day = params[1] if kind == "bruecke" else params[0]
             current_valuation = valuation_day == date.today()
             params = (*params, current_valuation)
@@ -2526,6 +2570,7 @@ class ImportWorkflow(OnlineServiceMixin):
         def views(scope):
             return [(lambda: self.get_dashboard_returns(as_of, scope, "EUR")),  # rechnet Renditen und Gewichtung mit
                     (lambda: self.get_period_returns(as_of, scope, "EUR")),
+                    (lambda: self.get_instrument_returns(as_of, scope, "EUR")),
                     (lambda: self.get_portfolio_weighting(as_of, scope, "EUR")),
                     (lambda: self.get_performance_map(as_of, scope, "EUR")),
                     (lambda: self.get_fund_costs(as_of, scope, "EUR", False))]

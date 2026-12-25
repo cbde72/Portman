@@ -1,0 +1,88 @@
+{% extends "neu/base.html" %}
+{% from "neu/_macros.html" import amount %}
+{% macro plain(value) %}{% if value %}<span{% if value.tone %} class="tone-{{ value.tone }}"{% endif %}>{{ value.text }}</span>{% else %}–{% endif %}{% endmacro %}
+{% macro grid(chart) %}{% for tick in chart.ticks %}<line x1="0" x2="{{ chart.width }}" y1="{{ tick.y }}" y2="{{ tick.y }}" class="grid{% if tick.zero %} zero{% endif %}"/><text x="{{ chart.width + 6 }}" y="{{ tick.y|float + 4 }}" class="tick">{{ tick.text }}</text>{% endfor %}{% for label in chart.labels %}<text x="{{ label.x }}" y="{{ chart.height - 6 }}" class="axis-label">{{ label.text }}</text>{% endfor %}{% endmacro %}
+{% block title %}{{ instrument.name }}{% endblock %}
+{% block content %}
+<div class="analysis-view security-view">
+  <header class="analysis-head sec-head">
+    <div class="sec-title"><span class="mark" aria-hidden="true"><span class="monogram">{{ initials(instrument.name) }}</span>{% if instrument.logo and logos_enabled %}<img class="logo" src="{{ instrument.logo }}" alt="" width="36" height="36">{% endif %}</span><div>
+      <h1 class="page-title">{{ instrument.name }}</h1>
+      <p class="section-sub">{{ instrument.asset }}{% if instrument.isin %} · {{ instrument.isin }}{% endif %}{% if instrument.wkn %} · WKN {{ instrument.wkn }}{% endif %} · Stand {{ as_of_text }}</p>
+    </div></div>
+    <div class="sec-actions">
+      {% if depots|length > 1 %}<form method="get" action="{{ url_for('neu_security_page', instrument_id=instrument.id) }}"><input type="hidden" name="date" value="{{ as_of }}"><label class="visually-hidden" for="sec-depot">Depot</label><select id="sec-depot" name="depot" class="select"><option value="">Alle Depots</option>{% for item in depots %}<option value="{{ item.account_id }}"{% if item.account_id == depot %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select><button class="btn" type="submit">Anzeigen</button></form>{% endif %}
+      <a class="btn" href="{{ url_for('transactions_page', instrument=instrument.id) }}">Buchungen</a>
+      <a class="btn" href="{{ url_for('instrument_detail', instrument_id=instrument.id) }}">Stammdaten und Belege</a>
+    </div>
+  </header>
+  <div class="analysis-body">
+  {% for problem in problems %}<p class="alert" role="alert">{{ problem }}</p>{% endfor %}
+  {% if manual_error %}<p class="alert" role="alert">Nicht gespeichert: {{ manual_error }}</p>{% endif %}
+  {% if manual_ok %}<p class="chip" role="status">{{ manual_ok }}</p>{% endif %}
+
+  <dl class="sec-tiles" id="sec-tiles">
+    {% if row %}
+    <div class="card"><dt>Kurswert</dt><dd>{{ amount(row.market_value) }}</dd><dd class="sub">{{ row.quantity if row.quantity_known else "unbekannt viele" }} Stück{% if share %} · {{ share.text }} des Depots{% endif %}</dd></div>
+    <div class="card"><dt>Seit Kauf</dt><dd>{{ amount(row.gain_loss) }}</dd><dd class="sub">{% if row.gain_loss_percent %}{{ amount(row.gain_loss_percent) }} · {% endif %}Kaufkurs {% if entry %}{{ entry }}&nbsp;€{% else %}{{ amount(row.entry_price) }}{% endif %}</dd></div>
+    {% else %}
+    <div class="card"><dt>Kurswert</dt><dd>–</dd><dd class="sub">am {{ as_of_text }} nicht im Bestand</dd></div>
+    {% endif %}
+    {% if line %}
+    <div class="card" title="Kursgewinn und Dividenden abzüglich Gebühren und Steuern, auch aus bereits verkauften Stücken"><dt>Gewinn insgesamt</dt><dd>{{ plain(line.gain) }}</dd><dd class="sub">mit Dividenden und Kosten</dd></div>
+    <div class="card" title="Zeitgewichtete Rendite: misst das Wertpapier selbst, unabhängig von Zeitpunkt und Höhe deiner Käufe"><dt>TTWROR</dt><dd>{{ plain(line.ttwror) }}</dd><dd class="sub">{% if line.annual %}{{ plain(line.annual) }} pro Jahr{% else %}unter einem Jahr oder nicht bestimmbar{% endif %}</dd></div>
+    <div class="card" title="Interner Zinsfuß: misst dein eingesetztes Geld, also auch, wann du gekauft hast"><dt>IZF pro Jahr</dt><dd>{{ plain(line.irr) }}</dd><dd class="sub">{% if line.irr %}dein Geld, mit Kaufzeitpunkten{% else %}erst ab einem Jahr Haltedauer{% endif %}</dd></div>
+    <div class="card"><dt>Dividenden</dt><dd>{{ plain(line.earnings) }}</dd><dd class="sub">vor Steuern</dd></div>
+    {% endif %}
+  </dl>
+  {% if line %}<p class="note sec-period">Gewinn und Rendite für {{ line.period }}.{% if not line.complete %} Der übrige Zeitraum ist nicht lückenlos bewertbar ({{ line.problem }}).{% endif %}{% if chain %} Gemeinsam gerechnet mit {{ chain|join(", ") }}, weil die Stücke durch Umtausch, Fusion oder Abspaltung zusammenhängen.{% endif %}</p>
+  {% else %}<p class="note sec-period">Für dieses Wertpapier gibt es keine bewertbare Haltedauer, deshalb keine Rendite.</p>{% endif %}
+
+  <section class="card sec-block" id="kursverlauf">
+    {% set price_url = url_for('neu_security_price', instrument_id=instrument.id, zeit=zeit, date=as_of, depot=depot or none) %}
+    <div id="sec-price" hx-get="{{ price_url }}" hx-trigger="load" hx-swap="outerHTML"><h2 class="section-title">Kursverlauf</h2><p class="empty-title">Kurse werden geladen …</p></div>
+  </section>
+
+  {% if charts %}
+  <div class="sec-grid">
+    <section class="card"><h2 class="section-title">Rendite (TTWROR)</h2>
+      {% set c = charts.ttwror %}{% if c.line %}<figure class="return-chart db-perf{% if c.negative %} is-negative{% endif %}" id="sec-ttwror"><svg viewBox="-4 0 {{ c.width + 60 }} {{ c.height }}" role="img" aria-label="Aufgelaufene zeitgewichtete Rendite je Monat">{{ grid(c) }}<path d="{{ c.area }}" class="db-perf-area"/><path d="{{ c.line }}" class="db-perf-line"/>{% for hit in c.hits %}<rect x="{{ hit.x }}" y="0" width="{{ hit.w }}" height="{{ c.height - 24 }}" class="cap-hit"><title>{{ hit.label }}: {{ hit.text }}</title></rect>{% endfor %}</svg></figure>{% else %}<p class="empty-title">Nicht bestimmbar</p>{% endif %}</section>
+    <section class="card"><h2 class="section-title">Wert und eingesetztes Geld</h2>
+      {% set c = charts.value %}<figure class="return-chart cap-chart" id="sec-value"><svg viewBox="-4 0 {{ c.width + 72 }} {{ c.height }}" role="img" aria-label="Kurswert und eingesetztes Geld je Monat">{{ grid(c) }}<path d="{{ c.area_path }}" class="cap-area"/><path d="{{ c.invested_path }}" class="cap-invested"/><path d="{{ c.value_path }}" class="cap-value"/>{% for hit in c.hits %}<rect x="{{ hit.x }}" y="0" width="{{ hit.w }}" height="{{ c.height - 24 }}" class="cap-hit"><title>{{ hit.label }}: Kurswert {{ hit.value.text if hit.value else "–" }} · eingesetzt {{ hit.invested.text if hit.invested else "–" }}</title></rect>{% endfor %}</svg>
+      <figcaption class="cap-legend"><span class="cap-key cap-key-value"></span>Kurswert <span class="cap-key cap-key-invested"></span>Käufe minus Verkäufe</figcaption></figure></section>
+    <section class="card"><h2 class="section-title">Rendite pro Jahr</h2>
+      {% set c = charts.years %}{% if c.bars %}<figure class="return-chart" id="sec-years"><svg viewBox="-4 0 {{ c.width + 60 }} {{ c.height }}" role="img" aria-label="Rendite je Kalenderjahr">{{ grid(c) }}{% for bar in c.bars %}<rect x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.w }}" height="{{ bar.h }}" rx="2" class="sec-bar {{ 'is-up' if bar.level > 0 else 'is-down' if bar.level < 0 else 'is-none' }}"><title>{{ bar.tip }}</title></rect>{% endfor %}</svg></figure>{% else %}<p class="empty-title">Nicht bestimmbar</p>{% endif %}</section>
+    <section class="card"><h2 class="section-title">Dividenden pro Jahr</h2>
+      {% set c = charts.income %}{% if c.bars %}<figure class="return-chart" id="sec-income"><svg viewBox="-4 0 {{ c.width + 60 }} {{ c.height }}" role="img" aria-label="Dividenden vor Steuern je Kalenderjahr">{{ grid(c) }}{% for bar in c.bars %}<rect x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.w }}" height="{{ bar.h }}" rx="2" class="sec-bar is-income"><title>{{ bar.tip }}</title></rect>{% endfor %}</svg></figure>{% else %}<p class="empty-title">Keine Dividenden in diesem Zeitraum</p>{% endif %}</section>
+  </div>
+  <details class="card sec-block"><summary>Jahre als Tabelle</summary><table class="fee-table" id="sec-year-table"><thead><tr><th scope="col">Jahr</th><th scope="col" class="num">Rendite</th><th scope="col" class="num">Gewinn</th><th scope="col" class="num">Dividenden</th></tr></thead><tbody>{% for item in charts.year_rows %}<tr><th scope="row">{{ item.year }}</th><td class="num">{{ plain(item.ratio) }}</td><td class="num">{{ plain(item.gain) }}</td><td class="num">{{ plain(item.earnings) }}</td></tr>{% endfor %}</tbody></table></details>
+  {% endif %}
+
+  <div class="sec-grid">
+    {% if line and line.gain %}
+    <section class="card"><h2 class="section-title">So entsteht der Gewinn</h2>
+      <dl class="sec-sum" id="sec-sum"><dt>Kursgewinn</dt><dd>{{ plain(line.price_gain) }}</dd><dt>+ Dividenden</dt><dd>{{ line.earnings.text }}</dd><dt>− Gebühren</dt><dd>{{ line.fees.text }}</dd><dt>− Steuern</dt><dd>{{ line.taxes.text }}</dd><dt class="total">= Gewinn</dt><dd class="total">{{ plain(line.gain) }}</dd></dl>
+      <p class="note">{% if line.has_start %}Anfangswert {{ line.start_value.text }}, {% endif %}gekauft für {{ line.buys.text }}, verkauft für {{ line.sells.text }}, {{ "Endwert" }} {{ line.end_value.text }}.</p></section>
+    {% endif %}
+    {% if marks %}
+    <section class="card" id="kursmarken"><h2 class="section-title">Kursmarken</h2>
+      {% if marks.reached %}<p class="chip chip-warn" role="status">{{ "Untere" if marks.reached == "unten" else "Obere" }} Marke erreicht</p>{% endif %}
+      <p class="section-sub">{% if marks.quote %}Letzter Kurs {{ marks.quote.price }} vom {{ marks.quote.day }}.{% else %}Kein aktueller Kurs bekannt.{% endif %} Ist eine Marke erreicht, steht das im Überblick und im Dashboard.</p>
+      <form method="post" action="{{ url_for('neu_security_marks_save', instrument_id=instrument.id) }}">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="depot" value="{{ depot }}">
+        <div class="details-fields"><label>Melden bei höchstens (€) <input class="drift-input details-isin" name="lower" inputmode="decimal" autocomplete="off" value="{{ marks.lower }}"></label>
+        <label>Melden bei mindestens (€) <input class="drift-input details-isin" name="upper" inputmode="decimal" autocomplete="off" value="{{ marks.upper }}"></label>
+        <label>Notiz <input class="drift-input details-isin" name="note" maxlength="200" autocomplete="off" value="{{ marks.note }}"></label></div>
+        <button type="submit" class="btn btn-primary">Kursmarken speichern</button>{% if marks.set %} <span class="note">Felder leeren und speichern löscht die Marken.</span>{% endif %}
+      </form></section>
+    {% endif %}
+    {% if parts|length > 1 %}
+    <section class="card"><h2 class="section-title">Je Depot</h2><table class="fee-table" id="sec-depots"><thead><tr><th scope="col">Depot</th><th scope="col" class="num">Stück</th><th scope="col" class="num">Kaufkurs</th><th scope="col" class="num">Kurswert</th></tr></thead><tbody>{% for part in parts %}<tr><th scope="row">{{ part.name }}</th><td class="num">{{ part.quantity }}</td><td class="num">{{ amount(part.entry) }}</td><td class="num">{{ amount(part.value) }}</td></tr>{% endfor %}</tbody></table></section>
+    {% endif %}
+    <section class="card"><h2 class="section-title">Letzte Buchungen</h2>
+      {% if bookings.rows %}<table class="fee-table" id="sec-bookings"><thead><tr><th scope="col">Datum</th><th scope="col">Vorgang</th><th scope="col" class="num">Stück</th><th scope="col" class="num">Betrag</th></tr></thead><tbody>{% for item in bookings.rows %}<tr><td><a href="{{ item.url }}">{{ item.day }}</a></td><td>{{ item.kind }}<span class="sub">{{ item.depot }}</span></td><td class="num">{{ item.quantity }}</td><td class="num">{{ item.amount.text if item.amount else "–" }}</td></tr>{% endfor %}</tbody></table>
+      <p class="note"><a href="{{ url_for('transactions_page', instrument=instrument.id) }}">Alle {{ bookings.total }} Buchungen</a></p>{% else %}<p class="empty-title">Keine Buchungen</p>{% endif %}</section>
+  </div>
+  </div>
+</div>
+{% endblock %}

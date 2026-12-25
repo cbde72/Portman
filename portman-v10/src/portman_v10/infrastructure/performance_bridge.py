@@ -30,6 +30,7 @@ from portman_v10.application.contracts import (
     PeriodReturn,
     PortfolioReturns,
 )
+from portman_v10.application.instrument_returns import InstrumentEvent, InstrumentMonth, InstrumentReturns, instrument_returns
 from portman_v10.infrastructure.cash_movement_types import cash_types_by_event
 from portman_v10.infrastructure.manual_amounts import unique_printed_settlement
 from portman_v10.domain.performance import (EventFacts, PeriodFifo, ZERO, classify_event, income_tax_documented, income_type,
@@ -1570,8 +1571,14 @@ def _instrument_results(builder, bridge, start: date, end: date) -> dict[str, di
         before = moved_quantity.get(instrument, ZERO)
         moved_quantity[instrument] = (None if before is None or quantity is None
                                       else before + (quantity if operation in ("buy", "split") else ZERO - quantity))
+    # Rendite je Wertpapier (V10-399): die einzelnen Bewegungen (Vorgang, Tag, Art, Stück, Wert) zu denselben Ergebnissen.
+    events: dict[str, list] = {}
+    for day, event_id, operation, instrument, quantity, value in builder.fifo_ops:
+        events.setdefault(instrument, []).append((event_id, day, operation, quantity, value))
     entries: dict[object, list] = {}
-    for category, key, value, _event_id, day, _incomplete in builder.entries:
+    for category, key, value, event_id, day, _incomplete in builder.entries:
+        if key[0] is not None:
+            events.setdefault(key[0], []).append((event_id, day, category, None, value))
         if category == "earnings":
             entries.setdefault(key[0], []).append((day, value))
     instruments = set(values) | set(builder.flows) | set(ops) | {
@@ -1580,36 +1587,38 @@ def _instrument_results(builder, bridge, start: date, end: date) -> dict[str, di
     for instrument in sorted(instruments):
         start_value, end_value = values.get(instrument, (ZERO, ZERO))
         ok = fresh.get(instrument, True)
+        problem = None if ok else "price"
         parts = {}
         for name in ("capital_gains", "realized_capital_gains", "earnings", "fees", "taxes"):
             part = builder.categories[name].get((instrument, None, None))
             if part is not None and part.completeness != "complete":
-                ok = False
+                ok, problem = False, problem or "category"
             parts[name] = part.amount if part is not None and part.amount is not None else ZERO
         # Mengenabgleich: Anfangsstücke + Zu-/Abgänge = Endstücke; sonst fehlt eine Bewegung (z. B. gebuchte Stücke vor
         # dem ersten Report ohne Anfangsbestand) und der Monat würde einen Scheinerfolg zeigen.
         start_count, end_count = quantities.get(instrument, (ZERO, ZERO))
         delta = moved_quantity.get(instrument, ZERO)
         if start_count is None or end_count is None or delta is None or start_count + delta != end_count:
-            ok = False
+            ok, problem = False, problem or "quantity"
         capital = start_value
         for day, operation, value in ops.get(instrument, ()):
             if operation == "split":
                 continue  # reiner Split: kein Kapitalfluss, die Stücke zählt der Mengenabgleich
             if value is None or operation not in ("buy", "sell"):
-                ok = False
+                ok, problem = False, problem or "movement"
                 continue
             capital = capital + (value if operation == "buy" else ZERO - value) * weight(day)
         for day, value in entries.get(instrument, ()):
             if value is None:
-                ok = False
+                ok, problem = False, problem or "movement"
                 continue
             capital = capital - value * weight(day)
         moved = start_value != ZERO or end_value != ZERO or ops.get(instrument) or any(parts.values())
         if not moved:
             continue
         results[instrument] = {"start_value": start_value, "end_value": end_value, "parts": parts, "capital": capital,
-                               "ok": ok, "known": known.get(instrument, [True, True])}
+                               "ok": ok, "known": known.get(instrument, [True, True]), "problem": problem,
+                               "units": (start_count, end_count), "events": events.get(instrument, [])}
     _merge_capital_exchanges(builder, results, fresh, quantities, entries, weight)
     # Bezugsrechte ohne Kurs: bleiben ausgeschlossen, zählen aber nicht als unbekannter Anteil des Monats. Gilt nur für
     # Papiere, deren sämtliche Stückbewegungen Zuteilung oder Verfall von Bezugsrechten sind.
@@ -1701,14 +1710,31 @@ def _merge_capital_exchanges(builder, results, fresh, quantities, entries, weigh
                     if result["start_value"] == ZERO:
                         result["known"] = [True, True]
             continue
+        group_events = [event for instrument in sorted(members) for event in results[instrument]["events"]
+                        if event[0] not in exchanges]
         for instrument in members:
             del results[instrument]
         parts = {"capital_gains": end_value - start_value - flows, "realized_capital_gains": ZERO, **parts}
         results["|".join(sorted(members))] = {"start_value": start_value, "end_value": end_value, "parts": parts,
-                                              "capital": start_value + capital, "ok": True, "known": [True, True]}
+                                              "capital": start_value + capital, "ok": True, "known": [True, True],
+                                              "problem": None, "units": (None, None), "events": group_events}
 
 
-def _month_return(builder, bridge, start: date, end: date) -> PeriodReturn:
+def _instrument_months(results: dict[str, dict], period_start: date, end: date) -> tuple[InstrumentMonth, ...]:
+    """Monatsergebnisse je Wertpapier in der Form der Anwendungsschicht (Rendite je Wertpapier, V10-399)."""
+    months = []
+    for key, result in results.items():
+        parts = result["parts"]
+        events = tuple(InstrumentEvent(day, kind, quantity, value) for _event, day, kind, quantity, value in result["events"])
+        usable = result["ok"] and all(event.value is not None or event.kind == "split" for event in events)
+        months.append(InstrumentMonth(
+            tuple(key.split("|")), period_start, end, result["start_value"], result["end_value"], *result["units"],
+            parts["capital_gains"] + parts["realized_capital_gains"], parts["earnings"], parts["fees"], parts["taxes"],
+            None if usable else result["problem"] or "movement", events if usable else ()))
+    return tuple(months)
+
+
+def _month_return(builder, bridge, start: date, end: date, results: dict[str, dict] | None = None) -> PeriodReturn:
     """Modified Dietz über die bewertbaren Wertpapiere eines Monats (Brückenregeln für Erfolg und Bewegungen)."""
 
     def weight(day: date | None) -> RationalAmount:
@@ -1718,7 +1744,9 @@ def _month_return(builder, bridge, start: date, end: date) -> PeriodReturn:
     income_and_realized = ZERO
     coverage_known = True
     covered, excluded = 0, []
-    for instrument, result in _instrument_results(builder, bridge, start, end).items():
+    if results is None:
+        results = _instrument_results(builder, bridge, start, end)
+    for instrument, result in results.items():
         start_value, end_value, parts, capital = (result["start_value"], result["end_value"], result["parts"],
                                                   result["capital"])
         if not result["ok"]:
@@ -1826,11 +1854,12 @@ def _chain(months: list[PeriodReturn], start: date, end: date) -> PeriodReturn:
 
 
 def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = (), currency: str = "EUR",
-                         progress=None, *, date_from: date | None = None) -> PortfolioReturns:
+                         progress=None, *, date_from: date | None = None, collect: list | None = None) -> PortfolioReturns:
     """Monats-, Quartals- und Jahresrendite der Depots (leer = alle Depots) bis ``date_to``.
 
     Je Monat eine Brücke über die Depots; Bestände je Monatsende einmal gelesen (ohne Einstandsrechnung), Kurse und
-    Wechselkurse über alle Monate gemeinsam. ``progress(erledigt, gesamt)`` meldet den Fortschritt."""
+    Wechselkurse über alle Monate gemeinsam. ``progress(erledigt, gesamt)`` meldet den Fortschritt. ``collect`` nimmt
+    die Monatsergebnisse je Wertpapier auf (V10-399)."""
     if not isinstance(currency, str) or len(currency) != 3 or currency != currency.upper():
         raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Berichtswährung muss ein dreistelliger Währungscode sein")
     connection = store.connect()
@@ -1849,7 +1878,7 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
         raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ungültiger Renditezeitraum")
     daily = date_from is not None and (date_to - date_from).days < 31
     cache_key = ("returns", date_to, depot_ids, currency, stamp, date_from)
-    cached = _cache_get(store, cache_key)
+    cached = _cache_get(store, cache_key) if collect is None else None
     if cached is not None:
         return cached
     spans = store.instrument_holding_spans(depot_ids) if depot_ids else {}
@@ -1926,13 +1955,17 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
                     bridge = builder.build(stamp[0], depot_ids, (), depot_ids, {start: holdings[start], end: holdings[end]},
                                            {start: (), end: ()})
                     period_start = start + timedelta(days=1)
-                    month = replace(_month_return(builder, bridge, start, end), period_start=period_start)
+                    results = _instrument_results(builder, bridge, start, end)
+                    month = replace(_month_return(builder, bridge, start, end, results), period_start=period_start)
                     month_capital, month_sums = _capital_month(builder, bridge, period_start, end)
-                    entry = computed[(start, end)] = (month, month_capital, dict(month_sums))
+                    entry = computed[(start, end)] = (
+                        month, month_capital, dict(month_sums), _instrument_months(results, period_start, end))
                 holdings.pop(start, None)
                 months.append(entry[0])
                 capital.append(entry[1])
                 capital_sums.append(dict(entry[2]))
+                if collect is not None:
+                    collect.extend(entry[3])
                 if progress is not None:
                     progress(index + 1, total)
         if _cache_stamp(connection) != stamp:
@@ -1968,6 +2001,13 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
                               tuple(capital), opening)
     _cache_put(store, cache_key, result)
     return result
+
+
+def build_instrument_returns(store, as_of: date, account_ids: tuple[str, ...] = (), currency: str = "EUR") -> InstrumentReturns:
+    """Rendite je Wertpapier seit dem ersten Kauf (V10-399) aus denselben Monaten wie ``build_period_returns``."""
+    pieces: list[InstrumentMonth] = []
+    returns = build_period_returns(store, as_of, account_ids, currency, collect=pieces)
+    return InstrumentReturns(as_of, currency, returns.account_ids, returns.data_revision, instrument_returns(pieces, as_of))
 
 
 FUND_ASSET_TYPES = frozenset({"etf", "fund", "fonds"})

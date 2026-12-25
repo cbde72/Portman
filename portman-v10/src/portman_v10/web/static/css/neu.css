@@ -1376,3 +1376,53 @@ html:not(.js) .import-view .js-only { display: none; }
 .hb-checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 10px 16px; } .hb-checks .sub { color: var(--text-3); font-size: var(--type-2); }
 .hb-gap { margin-top: 16px; } .hb-group th { padding-top: 20px; } #hb-entries { scroll-margin-top: 16px; }
 #db-household:empty { display: none; }
+
+/* Wertpapierseite (V10-402) */
+.sec-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 24px; }
+.sec-title { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.sec-title h1, .sec-title p { margin: 0; }
+.sec-actions, .sec-actions form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
+.sec-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(158px, 1fr)); gap: 12px; margin: 0; }
+.sec-tiles .card { padding: 12px 14px; }
+.sec-tiles dt { color: var(--text-3); font-size: var(--type-2); }
+.sec-tiles dd { margin: 4px 0 0; font-size: var(--type-5); font-weight: 600; letter-spacing: -.01em; }
+.sec-tiles dd.sub, .sec-tiles dd.sub .num { white-space: normal; }
+.sec-tiles dd.sub { font-size: var(--type-2); font-weight: 400; letter-spacing: 0; color: var(--text-3); }
+.analysis-body .sec-period { margin: 10px 0 0; }
+.sec-block { margin-top: 16px; }
+.sec-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 16px; align-items: start; }
+.sec-grid > .card { min-width: 0; overflow-x: auto; }
+.sec-grid figure { margin: 0; }
+.sec-chart-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.sec-facts { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 8px 0 12px; }
+.sec-facts dt { color: var(--text-3); font-size: var(--type-2); }
+.sec-facts dd { margin: 0; font-weight: 600; }
+.sec-facts small { margin-left: 6px; font-weight: 400; color: var(--text-3); }
+.sec-price-chart { --avg-50: #257de0; --avg-200: #d95f1c; margin: 0; }
+.sec-price-chart path { fill: none; stroke-linejoin: round; }
+.sec-close { stroke: var(--text-3); stroke-width: 2; }
+.sec-average { stroke-width: 1.5; }
+.sec-average-50 { stroke: var(--avg-50); } .sec-average-200 { stroke: var(--avg-200); }
+.sec-level { stroke: var(--text-3); stroke-width: 1; stroke-dasharray: 2 4; }
+.sec-level-lower, .sec-level-upper { stroke: var(--warn); stroke-width: 1.5; stroke-dasharray: 7 4; }
+.return-chart .sec-level-text { font-size: 11px; fill: var(--text-3); stroke: var(--surface); stroke-width: 4; paint-order: stroke; }
+.sec-trade { stroke: var(--surface); stroke-width: 2; }
+.sec-trade.is-buy, .sec-dot.is-buy { fill: var(--pos); background: var(--pos); } .sec-trade.is-sell, .sec-dot.is-sell { fill: var(--neg); background: var(--neg); }
+.sec-price-chart .cap-hit { fill: transparent; } .sec-price-chart .cap-hit:hover { fill: var(--text); fill-opacity: .1; }
+.sec-key { display: inline-block; width: 16px; height: 2px; background: var(--text-3); } .sec-key-50 { background: var(--avg-50); } .sec-key-200 { background: var(--avg-200); }
+.sec-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; }
+.sec-bar.is-up { fill: var(--pos); } .sec-bar.is-down { fill: var(--neg); } .sec-bar.is-none { fill: var(--border); } .sec-bar.is-income { fill: var(--accent); }
+.sec-sum { display: grid; grid-template-columns: 1fr auto; gap: 6px 16px; margin: 8px 0 0; font-variant-numeric: tabular-nums; }
+.sec-sum dd { margin: 0; text-align: right; }
+.sec-sum .total { padding-top: 6px; border-top: 1px solid var(--border); font-weight: 600; }
+.security-returns .chip { margin-top: 4px; }
+.security-returns th, .security-returns td { padding-left: 10px; padding-right: 10px; }
+.security-returns th, .security-returns td:first-child { white-space: normal; }
+.security-returns .sort-header { all: unset; cursor: pointer; }
+.security-returns .sort-header:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.security-returns .sort-header::after { content: " ↕"; opacity: .35; }
+.security-returns th[aria-sort="ascending"] .sort-header::after { content: " ▲"; opacity: .8; }
+.security-returns th[aria-sort="descending"] .sort-header::after { content: " ▼"; opacity: .8; }
+@media (max-width: 900px) { .sec-grid { grid-template-columns: minmax(0, 1fr); } }
+/* Handy: lesbare Größe statt Verkleinerung; das Bild rollt seitlich und beginnt am neuesten Kurs. */
+@media (max-width: 600px) { .sec-price-chart { overflow-x: auto; direction: rtl; } .sec-price-chart > * { direction: ltr; } .sec-price-chart > svg { min-width: 760px; } }

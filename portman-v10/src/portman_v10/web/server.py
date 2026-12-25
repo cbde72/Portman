@@ -4573,7 +4573,7 @@ def create_app(
                 "group": holding_group(instrument_id), "instrument_id": instrument_id,
                 "depots": row["accounts"], "name": row["instrument"], "wkn": row["wkn"], "isin": row["isin"],
                 "ticker": row["ticker"],
-                "instrument_url": url_for("instrument_detail", instrument_id=instrument_id, date=as_of.isoformat()),
+                "instrument_url": url_for("neu_security_page", instrument_id=instrument_id, date=as_of.isoformat()),
                 "page_url": url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, requested_depot, instrument_id)),
                 "pane_url": url_for("neu_position_detail", instrument=instrument_id, **neu_page_args(as_of, step, requested_depot)),
                 "transactions_url": url_for("transactions_page", account=list(depots_of_row), instrument=instrument_id,
@@ -5132,7 +5132,7 @@ def create_app(
             response.headers["HX-Push-Url"] = url_for("neu_institutions_page", date=as_of.isoformat(), step=step)
         return response
 
-    ANALYSIS_TABS = (("gewichtung", "Gewichtung"), ("rendite", "Rendite"), ("kapital", "Kapital"),
+    ANALYSIS_TABS = (("gewichtung", "Gewichtung"), ("rendite", "Rendite"), ("wertpapiere", "Wertpapiere"), ("kapital", "Kapital"),
                      ("gebuehren", "Gebühren"), ("trades", "Trades"), ("steuern", "Steuern"), ("rebalancing", "Rebalancing"),
                      ("korrelation", "Korrelation"),
                      ("ist", "Ist-Stand"), ("netto", "Kosten & Steuern"), ("vorschau", "Vorschau"))
@@ -5603,7 +5603,7 @@ def create_app(
                 "earnings_ratio": neu_view.percent_view(line.earnings_ratio),
                 "cost": amount(line.cost),
                 "ter": neu_view.de_number(line.ter_percent.text, min_decimals=2) if line.ter_percent is not None else None,
-                "sold": line.sold, "url": url_for("instrument_detail", instrument_id=line.instrument_id),
+                "sold": line.sold, "url": url_for("neu_security_page", instrument_id=line.instrument_id),
                 "edit_url": url_for("edit_instrument", instrument_id=line.instrument_id),
             })
         booked = workflow.get_payments(date(as_of.year, 1, 1), as_of, "fees", "month", depot_ids)
@@ -5616,7 +5616,7 @@ def create_app(
             if row.instrument_id is not None:
                 master = masters.get(row.instrument_id)
                 return (master.name if master is not None else row.instrument_id[:8],
-                        url_for("instrument_detail", instrument_id=row.instrument_id))
+                        url_for("neu_security_page", instrument_id=row.instrument_id))
             if row.account_id is not None:
                 return names.get(row.account_id, row.account_id[:8]), url_for("account_detail", account_id=row.account_id)
             return "ohne Zuordnung", None
@@ -5673,7 +5673,7 @@ def create_app(
             if master is None:
                 return {"name": instrument_id[:8] if instrument_id else "ohne Wertpapier", "isin": None, "url": None}
             return {"name": master.name, "isin": master.isin,
-                    "url": url_for("instrument_detail", instrument_id=instrument_id)}
+                    "url": url_for("neu_security_page", instrument_id=instrument_id)}
 
         def matches(info):
             folded = query.casefold()
@@ -5967,7 +5967,7 @@ def create_app(
         for row in analysis.by_instrument:
             if row.group == "instrument":
                 label = instrument_label(row.instrument_id, cache)[0]
-                url, hint = url_for("instrument_detail", instrument_id=row.instrument_id), None
+                url, hint = url_for("neu_security_page", instrument_id=row.instrument_id), None
             else:
                 (label, hint), url = special[row.group], None
             by_instrument.append({"label": label, "url": url, "hint": hint, "group": row.group,
@@ -5988,7 +5988,7 @@ def create_app(
                             "as_of": neu_view.german_date(result.as_of), "lines": len(result.lines),
                             "details": tuple({
                                 "instrument": masters[line.instrument_id].name if line.instrument_id in masters else line.instrument_id[:8],
-                                "instrument_url": url_for("instrument_detail", instrument_id=line.instrument_id),
+                                "instrument_url": url_for("neu_security_page", instrument_id=line.instrument_id),
                                 "depot": names.get(line.depot_account_id, line.depot_account_id),
                                 "units": line.units.display(4) if line.units is not None else None,
                                 "price_start": line.price_start.display(4) if line.price_start is not None else None,
@@ -6131,7 +6131,7 @@ def create_app(
         query = (request.args.get("q") or "").strip()
         sections, summary, unvalued, data_revision = (), None, (), None
         returns_view = map_view = fees_view = capital_view = tax_view = trades_view = forecast_view = None
-        rebalancing_view = net_view = concentration_view = corr_view = None
+        rebalancing_view = net_view = concentration_view = corr_view = returns_table = None
         corr_years = 1 if request.args.get("jahre") == "1" else 3
         if tab == "korrelation":
             from portman_v10.web.correlation import correlation_view
@@ -6215,6 +6215,12 @@ def create_app(
             try:
                 fees_view = analysis_fees_view(as_of, (requested_depot,) if requested_depot else (), include_sold, query)
                 data_revision = fees_view["data_revision"]
+            except ApplicationError as failure:
+                error = error or failure.message
+        if tab == "wertpapiere":
+            try:
+                returns_table = security_returns_view(as_of, requested_depot, include_sold, query)
+                data_revision = returns_table["data_revision"]
             except ApplicationError as failure:
                 error = error or failure.message
         if tab == "rendite":
@@ -6470,7 +6476,7 @@ def create_app(
             is_today=as_of == today, step=step, steps=STEPS, depots=depots, selected_depot=requested_depot, error=error,
             tab_link=(url_for(link[0]), link[1]) if link else None, data_revision=data_revision,
             returns=returns_view, perf_map=map_view, rp="q" if request.args.get("rp") == "q" else "m",
-            concentration=concentration_view, rebalancing=rebalancing_view, corr=corr_view, corr_years=corr_years, ist=check_view, netto=net_view, fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view, forecast=forecast_view,
+            returns_table=returns_table, concentration=concentration_view, rebalancing=rebalancing_view, corr=corr_view, corr_years=corr_years, ist=check_view, netto=net_view, fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view, forecast=forecast_view,
             manual_ok=request.args.get("manual_ok"), manual_error=request.args.get("manual_error"),
             cp="j" if request.args.get("cp") == "j" else "m",
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
@@ -6536,11 +6542,18 @@ def create_app(
                                branch=branch, commit=commit, profile=profile)
 
     from portman_v10.web.portfolio_check import register_portfolio_check
+    from portman_v10.web.security_page import register_security_page
     from portman_v10.web.security_details import register_security_details
 
     register_security_details(app, workflow, all_pages=all_pages, page_args=lambda: dict(
         csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)), nav=neu_view.NEU_NAV, active="neu_analysis_page",
         branch=branch, commit=commit, profile=profile))
+    security_returns_view = register_security_page(
+        app, workflow, state=neu_request_state, all_pages=all_pages, euro=plain_euro, percent=percent_points, number=parse_german_decimal,
+        shares=share_count, holdings=neu_holdings_view, account_names=lambda: account_names(), class_labels=ASSET_CLASS_LABELS,
+        kind_labels=KIND_LABELS, logo=lambda isin: url_for("instrument_logo", isin=normalize_isin(isin)) if normalize_isin(isin) else None,
+        chrome=lambda: {"nav": neu_view.NEU_NAV, "branch": branch, "commit": commit, "profile": profile,
+                        "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))})
     portfolio_check_view = register_portfolio_check(
         app, workflow, state=neu_request_state, all_pages=all_pages, euro=plain_euro, percent=percent_points, number=parse_german_decimal,
         shares=share_count, account_names=lambda: account_names(), class_labels=ASSET_CLASS_LABELS)
