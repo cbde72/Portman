@@ -2181,6 +2181,19 @@ class FakeService(OfflineOnlineService):
     def get_allocation_drift(self, as_of, account_ids=()):
         raise ApplicationError(ErrorCode.NOT_FOUND, "Rebalancing ist in der Testanwendung nicht verfügbar.")
 
+    def get_scheme_settings(self):
+        from portman_v10.application.target_scheme import SchemeSettings
+        return getattr(self, "scheme_settings", SchemeSettings())
+
+    def save_scheme_settings(self, value):
+        if value.problem():
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, value.problem())
+        self.scheme_settings = value
+        return value
+
+    def get_scheme_report(self, as_of, account_ids=(), *, include_stocks=True, new_money=None):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Das Zielschema ist in der Testanwendung nicht verfügbar.")
+
     def get_portfolio_check(self, as_of, account_ids=(), look_through=False):
         raise ApplicationError(ErrorCode.NOT_FOUND, "Der Ist-Stand ist in der Testanwendung nicht verfügbar.")
 

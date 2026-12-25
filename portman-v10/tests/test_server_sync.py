@@ -1,0 +1,346 @@
+"""V10-404: Abgleich vom PC zum Portman-Server mit erfundenen Daten und einem echten lokalen Webserver."""
+from contextlib import closing
+import hashlib
+import json
+from pathlib import Path
+from shutil import copytree
+from tempfile import TemporaryDirectory
+from threading import Thread
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import zlib
+
+from werkzeug.serving import make_server
+
+from portman_v10 import tray
+from portman_v10.application.server_sync import SyncError, checked_manifest, foreign_changes, is_local
+from portman_v10.infrastructure import server_sync_client as client_module, server_sync_receiver as receiver_module
+from portman_v10.infrastructure.import_workflow import ImportWorkflow
+from portman_v10.infrastructure.server_sync_client import ServerConnection, ServerSyncClient, checked_address
+from portman_v10.infrastructure.server_sync_receiver import SyncReceiver, apply_pending, confirm, read_state, work_folder
+from portman_v10.infrastructure.sqlite_store import SQLiteStore
+from portman_v10.web.server import create_app
+
+BASE = "http://127.0.0.1:8765"
+
+
+def add_document(folder: Path, name: str, content: bytes) -> None:
+    path = folder / "documents" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    with closing(SQLiteStore(folder / "v10.sqlite").connect()) as connection:
+        connection.execute("INSERT INTO documents VALUES(?,?,?,?,?,?)", (name, hashlib.sha256(content).hexdigest(), name, f"documents/{name}",
+                                                                         "application/pdf", "2026-12-20T10:00:00+01:00"))
+
+
+def log_change(folder: Path, kind: str, entity: str, source: str | None = None) -> None:
+    with closing(SQLiteStore(folder / "v10.sqlite").connect()) as connection:
+        connection.execute("INSERT INTO manual_change_log(data_revision,occurred_at,entity_type,entity_id,operation,after_json) VALUES(5,?,?,?,'create',?)",
+                           ("2026-12-21 10:00:00", kind, entity, json.dumps({"source": source})))
+
+
+class RulesTests(unittest.TestCase):
+    def test_manifest_rejects_paths_outside_the_profile(self):
+        good = ["0" * 64, 1]
+        self.assertEqual(set(checked_manifest({"v10.sqlite": good, "documents/00/a.pdf": good})), {"v10.sqlite", "documents/00/a.pdf"})
+        for name in ("../a", "/etc/a", "a/../b", "a\\b", "C:/a", "a//b", "backups/x", "hintergrund.json", "server-abgleich.json", "v10.sqlite-wal",
+                     "V10.SQLITE", "a\x00", "", " a"):
+            with self.subTest(name=name), self.assertRaises(SyncError):
+                checked_manifest({"v10.sqlite": good, name: good})
+        for raw in ({}, [], {"a.pdf": good}, {"v10.sqlite": ["kurz", 1]}, {"v10.sqlite": ["0" * 64, -1]}, {"v10.sqlite": ["0" * 64, True]}):
+            with self.subTest(raw=raw), self.assertRaises(SyncError):
+                checked_manifest(raw)
+
+    def test_local_files_and_foreign_changes(self):
+        self.assertTrue(is_local("v10.vor-test.sqlite"))
+        self.assertFalse(is_local("documents/a.pdf"))
+        self.assertEqual(foreign_changes([["event", "1"], ["event", "2"], ["account", "3"]], [("event", "1")]), (("account", 1), ("event", 1)))
+
+    def test_address_must_be_https_in_the_home_network(self):
+        self.assertEqual(checked_address(" 192.168.1.50/ "), "https://192.168.1.50")
+        self.assertEqual(checked_address("https://portman.local:8443"), "https://portman.local:8443")
+        for text in ("", "http://192.168.1.50", "https://u:p@192.168.1.50", "https://192.168.1.50/x", "ftp://192.168.1.50"):
+            with self.subTest(text=text), self.assertRaises(SyncError):
+                checked_address(text)
+        with self.assertRaisesRegex(SyncError, "Heimnetz"):
+            ServerConnection("https://8.8.8.8", "x")
+
+    def test_only_the_server_service_receives(self):
+        with patch.dict(tray.os.environ, {}, clear=True):
+            self.assertFalse(tray.receives_sync(SimpleNamespace(ohne_symbol=True)))
+        with patch.dict(tray.os.environ, {"PORTMAN_V10_EMPFANG": "1"}, clear=True):
+            self.assertTrue(tray.receives_sync(SimpleNamespace(ohne_symbol=True)))
+            self.assertFalse(tray.receives_sync(SimpleNamespace(ohne_symbol=False)))
+
+
+class ServerSyncTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        self.pc, self.server = Path(folder.name) / "pc" / "profil", Path(folder.name) / "server" / "profil"
+        self.pc.mkdir(parents=True)
+        self.server.parent.mkdir()
+        SQLiteStore(self.pc / "v10.sqlite").migrate()
+        add_document(self.pc, "alt.pdf", b"%PDF-alt")
+        log_change(self.pc, "account", "k1")
+        copytree(self.pc, self.server)
+        add_document(self.pc, "neu.pdf", b"%PDF-neu" * 1000)
+        (self.pc / "kursmarken.json").write_text("{}", encoding="utf-8")
+        (self.pc / "rechenstand.sqlite").write_bytes(b"")
+        (self.pc / "backups").mkdir()
+        (self.pc / "backups" / "x.sqlite").write_bytes(b"x")
+        (self.server / "hintergrund.json").write_text('{"belegordner": ["/srv/belege"]}', encoding="utf-8")
+        self.httpd = self.workflow = None
+        self.addCleanup(self.stop)
+        for target, value in ((client_module.time, "sleep"),):
+            patcher = patch.object(target, value, lambda _seconds: self._real_sleep(0.05))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    _real_sleep = staticmethod(time.sleep)
+
+    def start(self, port=0, broken=False):
+        """Wie tray.main auf dem Server: erst tauschen, dann öffnen, dann bestätigen."""
+        self.applied = apply_pending(self.server)
+        if broken:
+            return
+        self.workflow = ImportWorkflow(SQLiteStore(self.server / "v10.sqlite"), self.server)
+        self.receiver = SyncReceiver(self.server, "abc", lambda: self.restarts.append(1))
+        self.restarts = []
+        self.httpd = make_server("127.0.0.1", port, create_app(self.workflow, sync_receiver=self.receiver), threaded=True)
+        self.port = self.httpd.server_port
+        self.address = f"http://127.0.0.1:{self.port}"
+        Thread(target=self.httpd.serve_forever, daemon=True).start()
+        confirm(self.server)
+
+    def stop(self):
+        if self.httpd is not None:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+            self.workflow.close()
+            self.httpd = None
+
+    def wait(self, client, *phases, seconds=20):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if client.job().phase in phases:
+                return client.job()
+            self._real_sleep(0.02)
+        self.fail(f"Phase {client.job().phase}: {client.job().text}")
+
+    def until(self, condition):
+        end = time.monotonic() + 20
+        while not condition() and time.monotonic() < end:
+            self._real_sleep(0.02)
+        self.assertTrue(condition())
+
+    def compared(self):
+        client = ServerSyncClient(self.pc, "abc")
+        client.compare(self.address, "geheim-123")
+        return client, self.wait(client, "bereit", "fehler")
+
+    def count(self, folder):
+        with closing(SQLiteStore(folder / "v10.sqlite").connect()) as connection:
+            return connection.execute("SELECT count(*) FROM documents").fetchone()[0]
+
+    def test_full_transfer_swaps_on_restart_and_keeps_the_old_profile(self):
+        self.start()
+        client, job = self.compared()
+        self.assertEqual((job.phase, job.comparison.foreign), ("bereit", ()))
+        self.assertEqual((job.comparison.pc.documents, job.comparison.server.documents), (2, 1))
+        client.transfer(job.id, False)
+        self.until(lambda: self.restarts)
+        self.assertEqual(self.count(self.server), 1)   # bis zum Neustart gilt der alte Stand
+        self.stop()
+        self.start(self.port)
+        self.assertEqual(self.wait(client, "fertig", "fehler").phase, "fertig")
+        self.assertEqual(self.count(self.server), 2)
+        self.assertEqual((self.server / "documents" / "neu.pdf").read_bytes(), b"%PDF-neu" * 1000)
+        self.assertTrue((self.server / "kursmarken.json").is_file())
+        self.assertFalse((self.server / "backups").exists())
+        self.assertFalse((self.server / "server-abgleich.json").exists())
+        self.assertIn("/srv/belege", (self.server / "hintergrund.json").read_text(encoding="utf-8"))
+        old, = self.server.parent.glob("profil-bis-*")
+        self.assertEqual(self.count(old), 1)
+        self.assertTrue((self.server.parent / "letzter-abgleich").read_text().strip().isdigit())
+        # Kennwort nirgends abgelegt, Arbeitskopie entfernt
+        saved = (self.pc / "server-abgleich.json").read_text(encoding="utf-8")
+        self.assertIn(self.address, saved)
+        self.assertNotIn("geheim-123", saved + repr(client.job()))
+        self.assertEqual([path.name for path in self.pc.parent.iterdir()], ["profil"])
+        # zweiter Vergleich: nichts Fremdes, unveränderte Belege werden nicht erneut gesendet
+        client, job = self.compared()
+        self.assertEqual(job.comparison.foreign, ())
+        client.transfer(job.id, False)
+        self.until(lambda: self.restarts)
+        self.assertNotIn("documents/neu.pdf", self.receiver._missing)
+        self.assertIn("v10.sqlite", self.receiver._missing)
+        # von der Datenbank gehen nur geänderte Blöcke über die Leitung
+        self.assertIn("v10.sqlite", self.receiver._based)
+        self.assertLess(client.job().total_bytes, (self.pc / "v10.sqlite").stat().st_size)
+
+    def test_own_server_changes_need_confirmation_but_prices_do_not(self):
+        log_change(self.server, "market_price", "p1", "kurs-api:yahoo")
+        self.start()
+        self.assertEqual(self.compared()[1].comparison.foreign, ())
+        log_change(self.server, "event", "e1")
+        client, job = self.compared()
+        self.assertEqual(job.comparison.foreign, (("event", 1),))
+        with self.assertRaisesRegex(SyncError, "verworfen"):
+            client.transfer(job.id, False)
+        log_change(self.server, "event", "e2")   # nach dem Vergleich: der Server lehnt ab
+        client.transfer(job.id, True)
+        job = self.wait(client, "fehler")
+        self.assertIn("neu vergleichen", job.text)
+        self.assertEqual((self.restarts, read_state(self.server)), ([], {}))
+        self.assertFalse((work_folder(self.server) / "neu").exists())
+
+    def test_unselected_parts_stay_as_they_are_on_the_server(self):
+        (self.server / "kursmarken.json").write_text('{"server": 1}', encoding="utf-8")
+        (self.server / "logos").mkdir()
+        (self.server / "logos" / "s.png").write_bytes(b"s")
+        self.start()
+        client, job = self.compared()
+        self.assertEqual({name for name, _size in job.comparison.sizes}, {"belege", "einstellungen", "kursdaten", "auswertungen"})
+        with self.assertRaises(SyncError):
+            client.transfer(job.id, False, ["datenbank"])
+        client.transfer(job.id, False, ["kursdaten"])
+        self.until(lambda: self.restarts)
+        self.stop()
+        self.start(self.port)
+        self.assertEqual(self.wait(client, "fertig", "fehler").phase, "fertig")
+        self.assertEqual(self.count(self.server), 2)                                  # Datenbank immer
+        self.assertFalse((self.server / "documents" / "neu.pdf").exists())            # nicht gewählt
+        self.assertEqual((self.server / "documents" / "alt.pdf").read_bytes(), b"%PDF-alt")
+        self.assertIn("server", (self.server / "kursmarken.json").read_text(encoding="utf-8"))
+        self.assertFalse((self.server / "logos").exists())                            # gewählt: wie auf dem PC
+        self.assertEqual(ServerSyncClient(self.pc, "abc").groups(), {"kursdaten"})   # Auswahl gemerkt
+        client, job = self.compared()                                                # später doch mit Belegen
+        client.transfer(job.id, False)
+        self.until(lambda: self.restarts)
+        self.stop()
+        self.start(self.port)
+        self.assertEqual(self.wait(client, "fertig", "fehler").phase, "fertig")
+        self.assertTrue((self.server / "documents" / "neu.pdf").exists())
+        with self.assertRaises(SyncError):
+            self.receiver.begin({"v10.sqlite": ["0" * 64, 1], "a.json": ["0" * 64, 1]}, "", [])
+
+    def test_failed_start_takes_the_old_profile_back(self):
+        self.start()
+        client, job = self.compared()
+        client.transfer(job.id, False)
+        self.until(lambda: self.restarts)
+        self.stop()
+        self.start(broken=True)                  # eingesetzt, aber nie bestätigt
+        self.assertEqual(self.count(self.server), 2)
+        self.start(self.port)
+        self.assertIn("bisherigen", self.applied)
+        self.assertEqual(self.count(self.server), 1)
+        self.assertIn("nicht", self.wait(client, "fehler").text)
+        self.assertEqual(len(list(self.server.parent.glob("profil-fehlerhaft-*"))), 1)
+
+    def test_interrupted_swap_is_completed(self):
+        new = work_folder(self.server) / "neu"
+        copytree(self.pc, new)
+        receiver_module.write_state(self.server, phase="wechsel", id="x", alt="profil-bis-20260101-000000")
+        self.server.rename(self.server.parent / "profil-bis-20260101-000000")
+        apply_pending(self.server)
+        self.assertEqual((self.count(self.server), read_state(self.server)["phase"]), (2, "eingesetzt"))
+        confirm(self.server)
+        self.assertIsNone(apply_pending(self.server))
+
+    def test_only_two_old_profiles_are_kept(self):
+        for stamp in ("20260101-000000", "20260102-000000", "20260103-000000"):
+            (self.server.parent / f"profil-bis-{stamp}").mkdir()
+        (self.server.parent / "anderes").mkdir()
+        work_folder(self.server).mkdir()
+        receiver_module.write_state(self.server, phase="eingesetzt", id="x", alt="profil-bis-20260103-000000")
+        confirm(self.server)
+        self.assertEqual(sorted(path.name for path in self.server.parent.iterdir()),
+                         ["abgleich", "anderes", "letzter-abgleich", "profil", "profil-bis-20260102-000000", "profil-bis-20260103-000000"])
+
+    def test_receiver_rejects_damaged_or_foreign_parts(self):
+        receiver = SyncReceiver(self.server, "abc", lambda: self.fail("kein Neustart"))
+        content = b"kein sqlite"
+        entry = [hashlib.sha256(content).hexdigest(), len(content)]
+        started = receiver.begin({"v10.sqlite": entry, "neu.json": entry}, receiver.status()["stand"])
+        self.assertEqual(started["fehlt"], ["v10.sqlite", "neu.json"])
+        receiver.receive(started["id"], [["neu.json", 0, 11]], zlib.compress(content))
+        packed = zlib.compress(content)
+        for segments, payload in (([["hintergrund.json", 0, 11]], packed), ([["v10.sqlite", 0, 12]], packed), ([["v10.sqlite", 0, 5]], packed),
+                                  ([["v10.sqlite", 0, 11]], packed[:-3]), ([["v10.sqlite", 0, 11]], b"x"), ([], packed), ([["v10.sqlite", -1, 11]], packed)):
+            with self.subTest(segments=segments), self.assertRaises(SyncError):
+                receiver.receive(started["id"], segments, payload)
+        with self.assertRaises(SyncError):
+            receiver.receive("fremd", [["v10.sqlite", 0, 11]], packed)
+        receiver.receive(started["id"], [["v10.sqlite", 0, 11]], packed)
+        with self.assertRaises(SyncError):       # doppelt gesendeter Teil
+            receiver.receive(started["id"], [["neu.json", 0, 11]], packed)
+        receiver.finish(started["id"])
+        self.until(lambda: receiver.progress()["phase"] == "fehler")
+        self.assertIn("Datenbank", receiver.progress()["text"])
+        self.assertEqual(self.count(self.server), 1)
+
+    def test_changed_blocks_cover_growth_and_shrinking(self):
+        folder = self.pc.parent
+        for old, new in ((b"a" * 200_000, b"a" * 70_000 + b"b" + b"a" * 300_000), (b"a" * 200_000, b"a" * 70_000), (b"", b"x")):
+            with self.subTest(old=len(old), new=len(new)):
+                (folder / "alt").write_bytes(old[:len(new)])
+                (folder / "neu").write_bytes(new)
+                parts = ServerSyncClient._changed(folder / "neu", len(new), client_module.profile.block_hashes(folder / "alt"))
+                result = bytearray(old[:len(new)].ljust(len(new), b"\0"))
+                for segments, data in ServerSyncClient._batches([("n", folder / "neu", *part) for part in parts]):
+                    position = 0
+                    for _name, offset, length in segments:
+                        result[offset:offset + length] = data[position:position + length]
+                        position += length
+                self.assertEqual(bytes(result), new)
+
+    def test_newer_database_and_missing_document_are_refused(self):
+        self.start()
+        (self.pc / "documents" / "neu.pdf").unlink()
+        client, job = self.compared()
+        client.transfer(job.id, False)
+        self.assertIn("Beleg", self.wait(client, "fehler").text)
+        with closing(SQLiteStore(self.pc / "v10.sqlite").connect()) as connection:
+            connection.execute("PRAGMA user_version=9999")
+        self.assertIn("portman-aktualisieren", self.compared()[1].text)
+
+    def test_page_on_pc_and_server(self):
+        self.start()
+        workflow = ImportWorkflow(SQLiteStore(self.pc / "v10.sqlite"), self.pc)
+        self.addCleanup(workflow.close)
+        sync = ServerSyncClient(self.pc, "abc")
+        browser = create_app(workflow, server_sync=sync).test_client()
+        self.assertEqual(browser.get("/neu/server-abgleich/empfang/status", base_url=BASE).status_code, 404)   # der PC nimmt nie Daten an
+        text = browser.get("/neu/server-abgleich", base_url=BASE).get_data(as_text=True)
+        self.assertIn("Stände vergleichen", text)
+        with browser.session_transaction(base_url=BASE) as session:
+            token = session["v10_csrf_token"]
+
+        def post(path, **fields):
+            return browser.post(path, base_url=BASE, headers={"Origin": BASE}, data={"_csrf_token": token, **fields})
+        self.assertEqual(browser.post("/neu/server-abgleich/vergleich", base_url=BASE, data={}).status_code, 403)
+        self.assertEqual(post("/neu/server-abgleich/vergleich", adresse="http://192.168.1.50", kennwort="x").status_code, 400)
+        log_change(self.server, "event", "e1")
+        self.assertEqual(post("/neu/server-abgleich/vergleich", adresse=self.address, kennwort="geheim-123").status_code, 303)
+        job = self.wait(sync, "bereit", "fehler")
+        text = browser.get("/neu/server-abgleich", base_url=BASE).get_data(as_text=True)
+        self.assertIn("1 Buchungen", text)
+        self.assertIn("Was soll übertragen werden?", text)
+        self.assertEqual(text.count('name="teil"'), 4)
+        self.assertIn("Diese Änderungen auf dem Server verwerfen", text)
+        self.assertNotIn("geheim-123", text)
+        self.assertEqual(post("/neu/server-abgleich/uebertragen", vorgang=job.id).status_code, 400)
+        self.assertEqual(post("/neu/server-abgleich/uebertragen", vorgang="falsch", verwerfen="1").status_code, 400)
+        fragment = browser.get("/neu/server-abgleich/lauf", base_url=BASE, headers={"HX-Request": "true"}).get_data(as_text=True)
+        self.assertNotIn("<html", fragment)
+        server_page = create_app(self.workflow, sync_receiver=self.receiver).test_client().get("/neu/server-abgleich", base_url=BASE).get_data(as_text=True)
+        self.assertIn("Dieser Portman ist der Server", server_page)
+        self.assertNotIn('name="kennwort"', server_page)
+
+
+if __name__ == "__main__":
+    unittest.main()

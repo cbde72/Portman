@@ -53,7 +53,22 @@ Möglich sind auch `STORAGE`, `VORLAGEN`, `BRIDGE`, `KERNE`, `RAM`, `SWAP`, `PLA
 
 ## Mit dem PC abgleichen
 
-Wer weiter auf dem PC bucht und den Container nur zum Ansehen nutzt, überträgt den aktuellen Stand so (PowerShell im Ordner `portman-v10`):
+Wer weiter auf dem PC bucht und den Container nur zum Ansehen nutzt, überträgt den aktuellen Stand in Portman selbst (V10-404):
+
+1. Einmalig im Container `portman-aktualisieren` ausführen, damit der Server den Abgleich kennt. Danach das Tray-Programm auf dem PC neu starten.
+2. Auf dem PC links „Zum Server“ öffnen, Adresse und Portman-Kennwort des Servers eingeben und „Stände vergleichen“ wählen. Dabei wird noch nichts übertragen.
+3. Die Gegenüberstellung prüfen und „Jetzt zum Server übertragen“ wählen. Der Server prüft die Daten, startet neu und meldet sich mit dem neuen Stand.
+
+- **Nur vom PC zum Server**, zusammengeführt wird nichts. Buchungen, Importe und andere Änderungen, die es nur auf dem Server gibt, zeigt Portman vorher an; sie müssen ausdrücklich verworfen werden. Abgerufene Kurse zählen nicht.
+- **Nur Geändertes:** Unveränderte Belege werden übersprungen, von den Datenbanken gehen nur geänderte Blöcke über die Leitung.
+- Auf dem Server bleiben die zwei letzten Stände als `/var/lib/portman/profil-bis-…` liegen. Startet Portman mit den neuen Daten nicht, nimmt der nächste Start die bisherigen zurück.
+- **Auswahl:** Buchungen, Konten und Kurse gehen immer mit. Belege, Einstellungen, Kurscache mit Logos und vorberechnete Auswertungen lassen sich abwählen; davon behält der Server seine eigene Fassung. Ohne Belege fehlen dort die PDFs neuer Buchungen.
+- Belegordner-Einstellung und Sicherungen des Servers bleiben immer, wie sie sind.
+- Das Kennwort wird nicht gespeichert. Mit hinterlegtem Zertifikat (`cat /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt`) prüft Portman außerdem, ob wirklich der eigene Server antwortet.
+
+### Ersatzweg über Proxmox
+
+Falls der Weg in Portman nicht geht (PowerShell im Ordner `portman-v10`):
 
 ```
 .\scripts\lxc\abgleichen.ps1 -Proxmox <Proxmox-IP> -Container <Nr>

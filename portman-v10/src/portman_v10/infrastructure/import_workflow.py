@@ -2887,6 +2887,33 @@ class ImportWorkflow(OnlineServiceMixin):
         return allocation_drift([(group.key, group.amount, group.ratio) for group in classes.groups], classes.total,
                                 self.get_analysis_settings())
 
+    def get_scheme_settings(self):
+        """V10-405: Zielprozente und eigene Zuordnungen des Zielschemas."""
+        from portman_v10.infrastructure.target_scheme import load_scheme
+
+        return load_scheme(self.store.path.parent)
+
+    def save_scheme_settings(self, value):
+        from portman_v10.infrastructure.target_scheme import save_scheme
+
+        save_scheme(self.store.path.parent, value)
+        self._setting_saved("Zielschema")
+        return value
+
+    def get_scheme_report(self, as_of, account_ids=(), *, include_stocks=True, new_money=None):
+        """V10-405: Ist und Soll je Baustein; ``new_money`` verteilt einen Betrag rechnerisch auf die Bausteine."""
+        from portman_v10.application.target_scheme import scheme_report
+
+        weighting = self.get_portfolio_weighting(as_of, tuple(account_ids), "EUR")
+        assets, masters = next(item for item in weighting.dimensions if item.key == "asset"), self._all_instruments()
+        held = {group.key: group.amount for group in assets.groups}
+
+        def row(key):
+            item = masters.get(key)
+            return key, item.name if item else "Wertpapier", item.asset_type if item else None, item.isin if item else None, held.get(key)
+        return scheme_report([row(key) for key in dict.fromkeys([*held, *assets.unvalued_instrument_ids])], self.get_scheme_settings(),
+                             include_stocks=include_stocks, new_money=new_money, data_revision=weighting.data_revision)
+
     def get_portfolio_check(self, as_of, account_ids=(), look_through=False):
         """V10-390: Einordnung je Wertpapier nach den gespeicherten Regeln; ``look_through`` ergänzt die Fondsdurchschau."""
         from portman_v10.application.portfolio_check import check_portfolio

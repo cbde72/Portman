@@ -1,0 +1,27 @@
+<section id="abgleich-lauf" aria-live="polite"{% if job and job.running %} hx-get="{{ url_for('neu_server_sync_progress') }}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+{% if job %}<div class="card sync-card">
+  <h2>{{ {"vergleich": "Vergleich läuft", "bereit": "Vergleich", "uebertragen": "Übertragung läuft", "warten": "Server übernimmt die Daten", "fertig": "Übertragung fertig", "fehler": "Nicht übertragen"}[job.phase] }}</h2>
+  <p class="muted">{{ job.address }}</p>
+  {% if job.phase == "fehler" %}<p class="alert" role="alert">{{ job.text }}</p>
+  {% elif job.phase != "bereit" %}<p role="status">{{ job.text }}{% if job.phase == "uebertragen" and job.size %} ({{ job.percent }}&nbsp;% von {{ job.size }}&nbsp;MB){% endif %}</p>
+  {% if job.phase == "uebertragen" and job.size %}<progress value="{{ job.percent }}" max="100" aria-label="Übertragung"></progress>{% endif %}{% endif %}
+  {% if job.rows and job.phase == "bereit" %}
+  <table class="fee-table sync-table"><thead><tr><th scope="col"></th><th scope="col">Dieser PC</th><th scope="col">Server</th></tr></thead>
+    <tbody>{% for label, pc, server in job.rows %}<tr><th scope="row">{{ label }}</th><td>{{ pc }}</td><td>{{ server }}</td></tr>{% endfor %}</tbody></table>
+  {% if not job.same_program %}<p class="muted">Die Programmstände sind verschieden. Der Server berechnet die Auswertungen nach der Übertragung deshalb neu.</p>{% endif %}
+  {% if not job.verified %}<p class="muted">Die Identität des Servers ist nicht geprüft, weil kein Zertifikat hinterlegt ist.</p>{% endif %}
+  <form method="post" action="{{ url_for('neu_server_sync_transfer') }}">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="vorgang" value="{{ job.id }}">
+    <fieldset class="sync-groups"><legend>Was soll übertragen werden?</legend>
+      <label><input type="checkbox" checked disabled> <span><strong>Buchungen, Konten und Kurse</strong> <small>Immer dabei, gesendet wird nur Geändertes.</small></span></label>
+      {% for key, label, hint, size, checked in job.groups %}<label><input type="checkbox" name="teil" value="{{ key }}"{% if checked %} checked{% endif %}> <span><strong>{{ label }}</strong> ({{ size }}&nbsp;MB) <small>{{ hint }}</small></span></label>
+      {% endfor %}<p class="muted">Was du abwählst, bleibt auf dem Server unverändert.</p></fieldset>
+    {% if job.foreign %}<div class="notice notice-urgent"><p><strong>Auf dem Server gibt es Änderungen, die dieser PC nicht hat:</strong> {% for label, count in job.foreign %}{{ count }} {{ label }}{% if not loop.last %}, {% endif %}{% endfor %}.</p>
+      <label><input type="checkbox" name="verwerfen" value="1" required> Diese Änderungen auf dem Server verwerfen</label></div>
+    {% else %}<p>Auf dem Server gibt es keine eigenen Buchungen, Importe oder Zuordnungen.</p>{% endif %}
+    <p>Der bisherige Stand bleibt auf dem Server als Kopie liegen. Der Server startet dabei neu.</p>
+    <button type="submit" class="btn btn-primary">Jetzt zum Server übertragen</button>
+  </form>
+  {% endif %}
+</div>{% endif %}
+</section>

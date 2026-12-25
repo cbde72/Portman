@@ -300,7 +300,8 @@ NEU_NAV = (
                   ("neu_dividends_page", "Dividenden", "grid"),
                   ("neu_market_optimization", "Optimierung", "pie"))),
     ("Import", (("neu_import_page", "Import", "upload"),
-                ("neu_background_page", "Hintergrund", "list"),)),
+                ("neu_background_page", "Hintergrund", "list"),
+                ("neu_server_sync_page", "Zum Server", "upload"),)),
 )
 
 

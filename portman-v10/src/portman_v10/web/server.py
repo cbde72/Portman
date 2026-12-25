@@ -1377,6 +1377,8 @@ def create_app(
     background: BackgroundService | None = None,
     checklist_file: Path | None = None,
     xray_prefetch: bool = False,
+    server_sync=None,      # V10-404: Übertragung zum Server (PC) bzw. Empfang (Server); nur der Tray-Start richtet sie ein
+    sync_receiver=None,
 ) -> Flask:
     # Windows-Registry kann .js als text/plain melden; mit nosniff würde der Browser htmx dann nicht ausführen.
     mimetypes.add_type("text/javascript", ".js")
@@ -5134,6 +5136,7 @@ def create_app(
 
     ANALYSIS_TABS = (("gewichtung", "Gewichtung"), ("rendite", "Rendite"), ("wertpapiere", "Wertpapiere"), ("kapital", "Kapital"),
                      ("gebuehren", "Gebühren"), ("trades", "Trades"), ("steuern", "Steuern"), ("rebalancing", "Rebalancing"),
+                     ("schema", "Zielschema"),
                      ("korrelation", "Korrelation"),
                      ("ist", "Ist-Stand"), ("netto", "Kosten & Steuern"), ("vorschau", "Vorschau"))
     # Noch nicht umgesetzte Reiter verweisen auf die vorhandene Seite (Nutzerauftrag 8. Dezember 2026: Seite vorbereiten).
@@ -6151,6 +6154,13 @@ def create_app(
                 data_revision = (rebalancing_view or net_view)["data_revision"]
             except ApplicationError as failure:
                 error = error or failure.message
+        scheme_view = None
+        if tab == "schema":
+            try:
+                scheme_view = target_scheme_view(as_of, (requested_depot,) if requested_depot else (), query)
+                data_revision = scheme_view["data_revision"]
+            except ApplicationError as failure:
+                error = error or failure.message
         check_view = None
         if tab == "ist":
             try:
@@ -6476,7 +6486,7 @@ def create_app(
             is_today=as_of == today, step=step, steps=STEPS, depots=depots, selected_depot=requested_depot, error=error,
             tab_link=(url_for(link[0]), link[1]) if link else None, data_revision=data_revision,
             returns=returns_view, perf_map=map_view, rp="q" if request.args.get("rp") == "q" else "m",
-            returns_table=returns_table, concentration=concentration_view, rebalancing=rebalancing_view, corr=corr_view, corr_years=corr_years, ist=check_view, netto=net_view, fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view, forecast=forecast_view,
+            returns_table=returns_table, concentration=concentration_view, rebalancing=rebalancing_view, corr=corr_view, corr_years=corr_years, ist=check_view, schema=scheme_view, netto=net_view, fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view, forecast=forecast_view,
             manual_ok=request.args.get("manual_ok"), manual_error=request.args.get("manual_error"),
             cp="j" if request.args.get("cp") == "j" else "m",
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
@@ -6554,6 +6564,9 @@ def create_app(
         kind_labels=KIND_LABELS, logo=lambda isin: url_for("instrument_logo", isin=normalize_isin(isin)) if normalize_isin(isin) else None,
         chrome=lambda: {"nav": neu_view.NEU_NAV, "branch": branch, "commit": commit, "profile": profile,
                         "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))})
+    from portman_v10.web.target_scheme import register_target_scheme
+    target_scheme_view = register_target_scheme(app, workflow, euro=plain_euro, percent=percent_points, number=parse_german_decimal,
+                                                class_labels=ASSET_CLASS_LABELS)
     portfolio_check_view = register_portfolio_check(
         app, workflow, state=neu_request_state, all_pages=all_pages, euro=plain_euro, percent=percent_points, number=parse_german_decimal,
         shares=share_count, account_names=lambda: account_names(), class_labels=ASSET_CLASS_LABELS)
@@ -6563,6 +6576,10 @@ def create_app(
                       chrome=lambda: {"nav": neu_view.NEU_NAV, "branch": branch, "commit": commit, "profile": profile,
                                       "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))})
 
+    from portman_v10.web.server_sync import register_server_sync
+    register_server_sync(app, server_sync, sync_receiver, chrome=lambda: {
+        "nav": neu_view.NEU_NAV, "branch": branch, "commit": commit, "profile": profile,
+        "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))})
     from portman_v10.web.household import register_household
     register_household(app, workflow, all_pages=all_pages, euro=plain_euro, number=parse_german_decimal,
                        chrome=lambda: {"nav": neu_view.NEU_NAV, "branch": branch, "commit": commit, "profile": profile,

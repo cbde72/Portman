@@ -30,6 +30,7 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 HOST = "127.0.0.1"
 ERROR_ALREADY_EXISTS = 183
 RESTART_WAIT_SECONDS = 20.0
+EXIT_RESTART = 75
 OUTCOME_TEXT = {"ok": "ok", "fehler": "Fehler", "nicht_eingerichtet": "nicht eingerichtet", "uebersprungen": "übersprungen"}
 TASK_TEXT = {"kurse": "Kurse", "ordner": "Belegordner", "online": "Online-Abgleich", "rechnen": "Ansichten vorberechnen", "historie": "Historische Ansichten"}
 DATA_ROOT = PACKAGE_ROOT / "data"
@@ -194,7 +195,7 @@ def status_text(status: BackgroundStatus, url: str) -> str:
 class PortmanTray:
     """Hält Webserver, Hintergrunddienst und Workflow zusammen und beendet sie in umgekehrter Reihenfolge."""
 
-    def __init__(self, data_dir: Path, port: int, *, open_browser: bool = True, start_delay: float = 20.0):
+    def __init__(self, data_dir: Path, port: int, *, open_browser: bool = True, start_delay: float = 20.0, receive: bool = False):
         from portman_v10.infrastructure.background import BackgroundRunner
         from portman_v10.infrastructure.import_workflow import ImportWorkflow
         from portman_v10.infrastructure.openfigi import FigiLookup, lookup_enabled
@@ -207,6 +208,7 @@ class PortmanTray:
         self.classic_url = f"http://{HOST}:{port}/"  # bisherige Oberfläche
         self.open_browser = open_browser
         self.stopped = Event()
+        self._stop_wanted = Event()   # Beenden aus einem anderen Thread; heruntergefahren wird im Hauptthread
         self.restart_requested = False
         self.next_profile: Path | None = None  # vom Menü „Datenbank“ gewählt; main() startet damit neu
         branch = os.environ.get("PORTMAN_V10_BRANCH", _git_value("branch", "--show-current"))
@@ -217,8 +219,11 @@ class PortmanTray:
         # Stufe 3: Ansichten zeigen bis zur Neuberechnung den alten Stand mit Hinweis; der Hintergrund rechnet nach.
         self.workflow.serve_stale_results = True
         self.background = BackgroundRunner(self.workflow, data_dir, start_delay=start_delay, notify=self.notify, precompute=True, historical=True)
+        from portman_v10.infrastructure.server_sync_client import ServerSyncClient
+        from portman_v10.infrastructure.server_sync_receiver import SyncReceiver
+        sync = {"sync_receiver": SyncReceiver(data_dir, commit, self.restart_with_new_data)} if receive else {"server_sync": ServerSyncClient(data_dir, commit)}
         app = create_app(self.workflow, branch=branch, commit=commit, profile=f"Hintergrundprofil · {data_dir / 'v10.sqlite'}",
-                         background=self.background, xray_prefetch=True)
+                         background=self.background, xray_prefetch=True, **sync)
         self.server = WebServer(app, port)
         self._icon = None
 
@@ -256,6 +261,12 @@ class PortmanTray:
         """Alles sauber beenden; main() startet danach einen neuen Prozess (lädt auch geänderten Code neu)."""
         self.restart_requested = True
         self.request_stop()
+
+    def restart_with_new_data(self) -> None:
+        """Vom Empfang des Server-Abgleichs: Hauptthread beendet geordnet, der nächste Start setzt die Daten ein."""
+        time.sleep(3)   # der PC soll den Stand „startet neu“ noch abholen können
+        self.restart_requested = True
+        self._stop_wanted.set()
 
     def switch_profile(self, profile: Path) -> None:
         """Menü „Datenbank“: Wahl merken und mit dem neuen Profil neu starten; das laufende Profil ändert nichts."""
@@ -320,7 +331,7 @@ class PortmanTray:
     def run_headless(self) -> None:
         """Ohne Tray-Symbol (Test, Server ohne Desktop): bis Strg+C bzw. shutdown()."""
         try:
-            while not self.stopped.wait(1.0):
+            while not self.stopped.wait(1.0) and not self._stop_wanted.is_set():
                 pass
         except KeyboardInterrupt:
             pass
@@ -337,6 +348,28 @@ def _icon_image():
     except TypeError:  # Pillow < 10.1 kennt font_size nicht
         draw.text((28, 26), "P", fill=(255, 255, 255, 255))
     return image
+
+
+def receives_sync(args) -> bool:
+    """Nur der Portman-Server (systemd-Dienst ohne Symbol) nimmt Daten an, nie der PC; Test über Umgebungsvariable."""
+    return args.ohne_symbol and (os.environ.get("PORTMAN_V10_EMPFANG") == "1" or (os.name == "posix" and bool(os.environ.get("INVOCATION_ID"))))
+
+
+def _confirm_sync(data_dir: Path, port: int) -> None:
+    """Neue Daten vom PC gelten erst, wenn Portman damit wirklich antwortet; sonst nimmt der nächste Start sie zurück."""
+    from portman_v10.infrastructure.server_sync_receiver import confirm, read_state
+    if read_state(data_dir).get("phase") != "eingesetzt":
+        return
+    from urllib.request import urlopen
+    for _ in range(60):
+        try:
+            with urlopen(f"http://{HOST}:{port}/neu/import", timeout=60) as answer:
+                if answer.status == 200:
+                    return confirm(data_dir)
+        except OSError:
+            pass
+        time.sleep(1)
+    raise RuntimeError("Portman antwortet mit den neuen Daten nicht")
 
 
 def _configure_logging(data_dir: Path) -> None:
@@ -359,9 +392,15 @@ def main(argv: list[str] | None = None) -> int:
     if not args.profil:
         args.profil = str(default_profile())
     data_dir = Path(args.profil).resolve()
+    receive, applied = receives_sync(args), None
+    if receive:
+        from portman_v10.infrastructure.server_sync_receiver import apply_pending
+        applied = apply_pending(data_dir)   # vor dem ersten Öffnen einer Datei des Profils
     data_dir.mkdir(parents=True, exist_ok=True)
     configure_course_api_environment()
     _configure_logging(data_dir)
+    if applied:
+        logger.info("Server-Abgleich: %s", applied)
     url = f"http://{HOST}:{args.port}/neu/"
 
     instance = SingleInstance(data_dir, args.port)
@@ -383,8 +422,10 @@ def main(argv: list[str] | None = None) -> int:
         if not port_is_free(args.port):
             logger.error("Port %s ist belegt (z. B. durch start_v10_web.ps1); Hintergrundanwendung startet nicht", args.port)
             return 2
-        tray = PortmanTray(data_dir, args.port, open_browser=not args.kein_browser)
+        tray = PortmanTray(data_dir, args.port, open_browser=not args.kein_browser, receive=receive)
         tray.start()
+        if receive:
+            _confirm_sync(data_dir, args.port)
         if args.ohne_symbol:
             tray.run_headless()
         else:
@@ -393,6 +434,9 @@ def main(argv: list[str] | None = None) -> int:
         next_profile = getattr(tray, "next_profile", None)
         if next_profile is not None:
             args.profil = str(next_profile)
+        if restart and receive:
+            restart = False   # systemd startet den Dienst nach diesem Rückgabewert selbst neu (Restart=on-failure)
+            return EXIT_RESTART
         return 0
     except Exception:
         logger.exception("Portman V10 konnte nicht gestartet werden")

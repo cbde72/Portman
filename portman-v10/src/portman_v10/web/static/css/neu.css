@@ -1377,6 +1377,25 @@ html:not(.js) .import-view .js-only { display: none; }
 .hb-gap { margin-top: 16px; } .hb-group th { padding-top: 20px; } #hb-entries { scroll-margin-top: 16px; }
 #db-household:empty { display: none; }
 
+/* Zielschema (V10-405) */
+.scheme-table thead th { white-space: normal; } .scheme-table th, .scheme-table td { padding-left: 10px; padding-right: 10px; }
+.scheme-table small, .scheme-assign small { display: block; font-weight: 400; color: var(--text-3); white-space: normal; }
+.scheme-table th[scope="row"], .scheme-assign th[scope="row"] { white-space: normal; min-width: 180px; }
+.scheme-table th[scope="row"], .scheme-assign th[scope="row"] { text-transform: none; letter-spacing: normal; font-size: var(--type-2); color: inherit; }
+.scheme-table details summary { cursor: pointer; font-size: var(--type-1); color: var(--text-3); }
+.scheme-group th[scope="row"] { font-weight: 600; } .scheme-table tr:not(.scheme-group) th[scope="row"] { font-weight: 400; }
+.scheme-table .scheme-level-1 th[scope="row"] { padding-left: 32px; } .scheme-table .scheme-level-2 th[scope="row"] { padding-left: 52px; }
+.scheme-table .scheme-level-3 th[scope="row"] { padding-left: 72px; }
+.scheme-part { display: flex; align-items: center; gap: 6px; margin: 4px 0; } .scheme-part select { max-width: 320px; }
+/* Server-Abgleich (V10-404) */
+.sync-card { padding: 16px; margin-top: 16px; }
+.sync-table { margin: 8px 0; } .sync-table th[scope="row"] { text-align: left; font-weight: 400; } .sync-table td { white-space: normal; }
+.sync-view { padding: 16px 24px; } .sync-view > * { max-width: 860px; } .sync-view pre { overflow-x: auto; }
+.sync-groups { display: grid; gap: 8px; border: 1px solid var(--line, #d5dae2); border-radius: 8px; padding: 12px; margin: 12px 0; }
+.sync-groups label { display: flex; gap: 8px; align-items: start; } .sync-groups small { display: block; }
+.sync-view #abgleich-form { display: grid; gap: 12px; justify-items: start; margin: 16px 0 8px; } .sync-view #abgleich-form details { width: 100%; }
+.sync-view #abgleich-form label { display: grid; gap: 4px; width: 100%; max-width: 420px; } .sync-view #abgleich-form details label { max-width: none; }
+.sync-view input[type="text"], .sync-view input[type="password"], .sync-view textarea { width: 100%; box-sizing: border-box; }
 /* Wertpapierseite (V10-402) */
 .sec-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 24px; }
 .sec-title { display: flex; align-items: center; gap: 12px; min-width: 0; }
