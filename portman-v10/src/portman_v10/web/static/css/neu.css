@@ -1386,11 +1386,15 @@ html:not(.js) .import-view .js-only { display: none; }
 .scheme-group th[scope="row"] { font-weight: 600; } .scheme-table tr:not(.scheme-group) th[scope="row"] { font-weight: 400; }
 .scheme-table .scheme-level-1 th[scope="row"] { padding-left: 32px; } .scheme-table .scheme-level-2 th[scope="row"] { padding-left: 52px; }
 .scheme-table .scheme-level-3 th[scope="row"] { padding-left: 72px; }
+.scheme-toggle { border: 0; background: none; color: inherit; font: inherit; font-size: 16px; line-height: 1; min-width: 24px; cursor: pointer; padding: 4px; } .scheme-toggle::before { content: "▾"; } .scheme-toggle[aria-expanded="false"]::before { content: "▸"; }
+.scheme-fold > summary { cursor: pointer; } .scheme-fold > summary h3 { display: inline; }
 .scheme-part { display: flex; align-items: center; gap: 6px; margin: 4px 0; } .scheme-part select { max-width: 320px; }
 /* Server-Abgleich (V10-404) */
 .sync-card { padding: 16px; margin-top: 16px; }
 .sync-table { margin: 8px 0; } .sync-table th[scope="row"] { text-align: left; font-weight: 400; } .sync-table td { white-space: normal; }
 .sync-view { padding: 16px 24px; } .sync-view > * { max-width: 860px; } .sync-view pre { overflow-x: auto; }
+.sync-view #abgleich-form .sync-check { display: flex; flex-direction: row; justify-content: flex-start; align-items: center; gap: 8px; max-width: none; }
+.sync-view #abgleich-form .sync-check input { width: auto; flex: none; margin: 0; }
 .sync-groups { display: grid; gap: 8px; border: 1px solid var(--line, #d5dae2); border-radius: 8px; padding: 12px; margin: 12px 0; }
 .sync-groups label { display: flex; gap: 8px; align-items: start; } .sync-groups small { display: block; }
 .sync-view #abgleich-form { display: grid; gap: 12px; justify-items: start; margin: 16px 0 8px; } .sync-view #abgleich-form details { width: 100%; }

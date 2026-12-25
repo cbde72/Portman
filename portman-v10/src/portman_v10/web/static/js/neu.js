@@ -457,6 +457,53 @@
     });
   }
 
+  // Zielschema (V10-405): Gruppen und Abschnitte auf- und zuklappen; der Zustand bleibt je Gerät erhalten.
+  const scheme = document.getElementById('an-scheme');
+  if (scheme) {
+    const read = () => { try { return JSON.parse(localStorage.getItem('v10-scheme')) || {}; } catch { return {}; } };
+    const state = read();
+    const closed = new Set(Array.isArray(state.closed) ? state.closed : []);
+    const folds = state.folds && typeof state.folds === 'object' ? state.folds : {};
+    const rows = [...scheme.querySelectorAll('tr[data-key]')];
+    const parents = Object.fromEntries(rows.map((row) => [row.dataset.key, row.dataset.parent]));
+    const toggles = rows.filter((row) => row.querySelector('.scheme-toggle'));
+    const all = document.getElementById('an-scheme-all');
+    const save = () => store(localStorage, 'v10-scheme', JSON.stringify({ closed: [...closed], folds }));
+    const show = () => {
+      rows.forEach((row) => {
+        let parent = row.dataset.parent;
+        while (parent && !closed.has(parent)) parent = parents[parent];
+        row.hidden = Boolean(parent);
+      });
+      toggles.forEach((row) => row.querySelector('.scheme-toggle').setAttribute('aria-expanded', String(!closed.has(row.dataset.key))));
+      all.textContent = closed.size ? 'Alle aufklappen' : 'Alle zuklappen';
+    };
+    toggles.forEach((row) => {
+      const button = row.querySelector('.scheme-toggle');
+      button.hidden = false;
+      button.addEventListener('click', () => {
+        if (!closed.delete(row.dataset.key)) closed.add(row.dataset.key);
+        show(); save();
+      });
+    });
+    all.hidden = false;
+    all.addEventListener('click', () => {
+      if (closed.size) closed.clear(); else toggles.forEach((row) => closed.add(row.dataset.key));
+      show(); save();
+    });
+    show();
+    const openTarget = () => {
+      const target = location.hash && document.getElementById(location.hash.slice(1));
+      if (target && target.matches('.scheme-fold')) { target.open = true; target.scrollIntoView(); }
+    };
+    document.querySelectorAll('.scheme-fold').forEach((fold) => {
+      if (typeof folds[fold.dataset.merken] === 'boolean') fold.open = folds[fold.dataset.merken];
+      fold.querySelector('summary').addEventListener('click', () => { folds[fold.dataset.merken] = !fold.open; save(); });
+    });
+    openTarget();
+    window.addEventListener('hashchange', openTarget);
+  }
+
   // Ring im Dashboard (V10-377): über einem Anteil steht dieser mit Betrag (V10-379) in der Mitte, sonst der Gesamtwert.
   const ring = document.querySelector('.db-donut .donut');
   const ringTotal = ring && ring.querySelector('.db-donut-total');

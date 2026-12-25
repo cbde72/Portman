@@ -52,7 +52,7 @@ def register_target_scheme(app, workflow, *, euro, percent, number, class_labels
                 error = str(failure)
         stocks = request.args.get("aktien") != "0"
         report = workflow.get_scheme_report(as_of, scope, include_stocks=stocks, new_money=amount)
-        rows = [{"key": row.key, "label": BY_KEY[row.key].label, "level": row.level, "leaf": row.leaf, "input": plain(row.percent),
+        rows = [{"key": row.key, "label": BY_KEY[row.key].label, "level": row.level, "parent": BY_KEY[row.key].parent or "", "leaf": row.leaf, "input": plain(row.percent),
                  "amount": money(row.amount), "weight": share(row.weight), "target": share(row.target), "drift": share(row.drift, True),
                  "difference": money(row.difference, True),
                  "state": "" if row.drift is None or row.drift == ZERO else "unter" if row.drift < ZERO else "ueber"} for row in report.rows]

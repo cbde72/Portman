@@ -1,7 +1,8 @@
 """Übertragung des Profils vom PC zum Portman-Server (V10-404).
 
 Gesendet werden nur Dateien, die dem Server fehlen, und von Datenbanken nur die geänderten Blöcke. Das eigene Profil wird nur gelesen. Verbunden wird ausschließlich mit
-Adressen im Heimnetz. Das Kennwort gibt der Nutzer je Vorgang ein; es liegt nur im Arbeitsspeicher."""
+Adressen im Heimnetz. Das Kennwort liegt nur im Arbeitsspeicher, auf Wunsch zusätzlich im
+geschützten Windows-Speicher; dort gilt es nur für die Adresse, mit der es gespeichert wurde."""
 from __future__ import annotations
 
 import base64
@@ -25,6 +26,7 @@ from portman_v10.application.server_sync import (BATCH_BYTES, BLOCK_BYTES, DATAB
                                                  SyncJob, SyncSide, checked_groups, foreign_changes, group_of, is_local)
 from portman_v10.infrastructure import server_sync_profile as profile
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
+from portman_v10.infrastructure.windows_credentials import CredentialStoreError, WindowsServerCredentialStore
 
 logger = logging.getLogger("portman_v10.server_sync")
 USER = "portman"
@@ -138,8 +140,9 @@ class ServerConnection:
 
 
 class ServerSyncClient:
-    def __init__(self, data_dir: Path, commit: str):
-        self.data_dir, self.commit = data_dir, commit
+    def __init__(self, data_dir: Path, commit: str, code: str = "", credentials=None):
+        self.credentials = credentials or WindowsServerCredentialStore(data_dir)
+        self.data_dir, self.commit, self.code = data_dir, commit, code
         self.store = SQLiteStore(data_dir / DATABASE)
         self._lock = Lock()
         self._job: SyncJob | None = None
@@ -154,6 +157,32 @@ class ServerSyncClient:
             return {name: str(raw.get(name) or "") for name in ("adresse", "zertifikat")}
         except (OSError, ValueError, AttributeError):
             return {"adresse": "", "zertifikat": ""}
+
+    @property
+    def can_remember(self) -> bool:
+        return self.credentials.available
+
+    def _saved_password(self, address: str) -> str:
+        try:
+            saved = self.credentials.load("server") if self.can_remember else {}
+        except CredentialStoreError:
+            return ""
+        return saved.get("pin", "") if saved.get("address") == address else ""
+
+    def remembers_password(self) -> bool:
+        address = self.settings()["adresse"]
+        return bool(address and self._saved_password(address))
+
+    def _keep_password(self, address: str, password: str, remember: bool) -> None:
+        if not self.can_remember:
+            return
+        try:
+            if remember:
+                self.credentials.save("server", {"username": USER, "pin": password, "address": address})
+            else:
+                self.credentials.delete("server")
+        except CredentialStoreError as error:
+            raise SyncError(str(error)) from None
 
     def groups(self) -> frozenset[str]:
         """Zuletzt gewählte Teile; ohne gespeicherte Auswahl alle."""
@@ -175,8 +204,10 @@ class ServerSyncClient:
                 job.phase, job.text, self._connection = "fehler", "Der Vergleich ist abgelaufen. Bitte neu vergleichen.", None
             return job if job is None or job_id in (None, job.id) else None
 
-    def compare(self, address: str, password: str, certificate: str = "") -> SyncJob:
+    def compare(self, address: str, password: str, certificate: str = "", remember: bool = False) -> SyncJob:
+        """Ohne eingegebenes Kennwort gilt das gemerkte; ``remember=False`` entfernt es aus dem Windows-Speicher."""
         address = checked_address(address)
+        password = password or self._saved_password(address)
         if not password:
             raise SyncError("Bitte das Kennwort des Servers eingeben.")
         with self._lock:
@@ -184,7 +215,8 @@ class ServerSyncClient:
                 raise SyncError("Es läuft schon ein Abgleich.")
             job = self._job = SyncJob(uuid4().hex, address, verified=bool(certificate.strip()))
             self._started, self._connection = time.monotonic(), None
-        Thread(target=self._guard, args=(job, lambda: self._compare(job, password, certificate.strip())), name="portman-v10-abgleich", daemon=True).start()
+        self._save_settings(address, certificate.strip(), self.groups())   # Eingaben bleiben auch nach einem Fehlversuch
+        Thread(target=self._guard, args=(job, lambda: self._compare(job, password, certificate.strip(), remember)), name="portman-v10-abgleich", daemon=True).start()
         return job
 
     def transfer(self, job_id: str, discard: bool, groups=GROUPS) -> SyncJob:
@@ -212,7 +244,7 @@ class ServerSyncClient:
             if job.phase != "bereit":
                 self._connection = None
 
-    def _compare(self, job: SyncJob, password: str, certificate: str) -> None:
+    def _compare(self, job: SyncJob, password: str, certificate: str, remember: bool) -> None:
         connection = ServerConnection(job.address, password, certificate)
         answer = connection.get("status")
         try:
@@ -223,8 +255,9 @@ class ServerSyncClient:
         own = profile.side(self.store, self.commit)
         if own.schema > supported:
             raise SyncError("Das Programm auf dem Server ist älter als deine Daten. Bitte dort zuerst portman-aktualisieren ausführen.")
-        self._save_settings(job.address, certificate, self.groups())
-        job.comparison = SyncComparison(own, server, foreign, self._sizes(), last.get("phase"))
+        self._keep_password(job.address, password, remember)   # erst jetzt steht fest, dass es stimmt
+        job.comparison = SyncComparison(own, server, foreign, self._sizes(),
+                                        bool(self.code) and answer.get("rechencode") == self.code, last.get("phase"))
         self._connection, self._key = connection, key
         job.phase, job.text = "bereit", "Vergleich fertig"
 
@@ -233,7 +266,7 @@ class ServerSyncClient:
         for rest in self.data_dir.parent.glob(f"{TEMP_PREFIX}*"):   # nur eigene Reste eines abgebrochenen Abgleichs
             shutil.rmtree(rest, ignore_errors=True)
         with tempfile.TemporaryDirectory(dir=self.data_dir.parent, prefix=TEMP_PREFIX, ignore_cleanup_errors=True) as work:
-            files = self._files(Path(work), groups, same_program=job.comparison.server.commit == self.commit)
+            files = self._files(Path(work), groups, same_program=job.comparison.same_code)
             manifest = {name: [profile.file_hash(path), path.stat().st_size] for name, path in files.items()}
             answer = connection.post("beginn", {"stand": self._key, "auswahl": json.dumps(sorted(groups))}, json.dumps(manifest).encode())
             missing = [name for name in answer.get("fehlt", ()) if name in files]
@@ -263,7 +296,7 @@ class ServerSyncClient:
         files[DATABASE] = work / DATABASE
         for path in sorted(path for path in self.data_dir.rglob("*") if path.is_file() and not path.is_symlink()):
             name = path.relative_to(self.data_dir).as_posix()
-            # Vorberechnete Ergebnisse gelten nur für denselben Programmstand; sonst rechnet der Server selbst.
+            # Vorberechnete Ergebnisse gelten nur für denselben Rechencode; sonst rechnet der Server selbst.
             if name == DATABASE or is_local(name) or group_of(name) not in groups or (name == RESULTS and not same_program):
                 continue
             if path.suffix == ".sqlite":

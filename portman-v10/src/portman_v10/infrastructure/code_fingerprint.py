@@ -21,8 +21,10 @@ PERIPHERY = (
     "tray.py", "document_sorter_gui.py", "application/fake_service.py", "application/document_sorter.py",
     "infrastructure/background.py", "infrastructure/http_api.py", "infrastructure/backup.py", "infrastructure/document_",
     "infrastructure/parser_adapter.py", "infrastructure/online_", "infrastructure/windows_credentials.py",
+    "infrastructure/file_credentials.py",
     "infrastructure/statement_crypto.py", "infrastructure/openfigi.py", "infrastructure/gleif.py",
-    "infrastructure/preview_codec.py", "infrastructure/result_store.py",
+    "infrastructure/preview_codec.py", "infrastructure/result_store.py", "infrastructure/server_sync_",
+    "application/server_sync.py",
 )
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 

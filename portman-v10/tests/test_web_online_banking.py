@@ -23,7 +23,7 @@ HEADERS={'Origin':BASE,'Referer':BASE+'/neu/onlineabruf'}
 
 
 class Credentials:
-    available=True
+    available=can_reveal=True
     def __init__(self):
         self.values={}
     def has(self,provider):
@@ -236,6 +236,21 @@ class OnlineWebTests(unittest.TestCase):
         with patch("test_web_online_banking.batch",return_value=value):
             identity,owner,token=self.start(count=1)
         self.assertEqual(self.workflow.online_status(owner,identity)["result"]["sources"][0]["assignment_reason"],"Gespeichert: nicht übernehmen")
+
+    def test_server_store_is_offered_but_never_shows_the_pin(self):
+        self.workflow._online_credentials.can_reveal=False
+        self.workflow._online_credentials.save('ing',dict(username='test-user',pin='test-pin-77',product_id='test-id'))
+        token=self.token()
+        page=self.client.get('/neu/onlineabruf',base_url=BASE).get_data(as_text=True)
+        self.assertIn('auf diesem Server speichern',page)
+        self.assertIn('nicht verschlüsselt',page)
+        for absent in ('test-pin-77','in Windows speichern','id="online-migrate"','nicht verfügbar'):
+            self.assertNotIn(absent,page)
+        data={'_csrf_token':token,'provider':'ing'}
+        for path,status in (('reveal',400),('metadata',200)):
+            response=self.client.post('/neu/onlineabruf/credentials/'+path,base_url=BASE,headers=HEADERS,data=data)
+            self.assertEqual(response.status_code,status)
+            self.assertNotIn('test-pin-77',response.get_data(as_text=True))
 
     def test_credentials_reveal_and_delete_require_csrf(self):
         token=self.token()

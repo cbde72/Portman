@@ -39,19 +39,20 @@ def register_server_sync(app, client, receiver, *, chrome):
             ("Buchungen", found.pc.events, found.server.events), ("Belege", found.pc.documents, found.server.documents),
             ("Letzter Import", _when(found.pc.last_import), _when(found.server.last_import)),
             ("Letzte Änderung", _when(found.pc.last_change), _when(found.server.last_change)),
-            ("Programmstand", found.pc.commit, found.server.commit)]
+            ("Rechencode", *(("gleich", "gleich") if found.same_code else (found.pc.commit, found.server.commit)))]
         percent = min(100, job.done_bytes * 100 // job.total_bytes) if job.total_bytes else None
         return {"id": job.id, "address": job.address, "phase": job.phase, "text": job.text, "running": job.running, "rows": rows,
                 "foreign": [(LABELS.get(kind, "weitere Änderungen"), count) for kind, count in found.foreign] if found else [],
                 "groups": [(key, *GROUP_TEXT[key], f"{size / 1e6:.0f}" if size >= 5e5 else "unter 1", key in chosen)
-                           for key, size in found.sizes if key != "auswertungen" or found.pc.commit == found.server.commit] if found else [],
+                           for key, size in found.sizes if key != "auswertungen" or found.same_code] if found else [],
                 "verified": job.verified, "percent": percent, "size": f"{job.total_bytes / 1e6:.0f}" if job.total_bytes else None,
-                "same_program": found is None or found.pc.commit == found.server.commit}
+                "same_program": found is None or found.same_code}
 
-    def page(error: str | None = None, status: int = 200, address: str | None = None):
+    def page(error: str | None = None, status: int = 200, address: str | None = None, entered: str | None = None):
         saved = client.settings() if client is not None else {"adresse": "", "zertifikat": ""}
         return render_template("neu/server_abgleich.html", active="neu_server_sync_page", sending=client is not None, receiving=receiver is not None,
-                               address=address if address is not None else saved["adresse"], certificate=saved["zertifikat"],
+                               address=address if address is not None else saved["adresse"], certificate=saved["zertifikat"] if entered is None else entered,
+                               can_remember=client is not None and client.can_remember, remembered=client is not None and client.remembers_password(),
                                job=job_view(client.job()) if client is not None else None, error=error, **chrome()), status
 
     @app.get("/neu/server-abgleich")
@@ -71,9 +72,10 @@ def register_server_sync(app, client, receiver, *, chrome):
         if client is None:
             abort(404)
         try:
-            client.compare(request.form.get("adresse", ""), request.form.get("kennwort", ""), request.form.get("zertifikat", ""))
+            client.compare(request.form.get("adresse", ""), request.form.get("kennwort", ""), request.form.get("zertifikat", ""),
+                           request.form.get("merken") == "1")
         except SyncError as failure:
-            return page(str(failure), 400, request.form.get("adresse", ""))
+            return page(str(failure), 400, request.form.get("adresse", ""), request.form.get("zertifikat", ""))
         return redirect(url_for("neu_server_sync_page") + "#abgleich-lauf", code=303)
 
     @app.post("/neu/server-abgleich/uebertragen")

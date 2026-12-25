@@ -64,7 +64,7 @@ Wer weiter auf dem PC bucht und den Container nur zum Ansehen nutzt, überträgt
 - Auf dem Server bleiben die zwei letzten Stände als `/var/lib/portman/profil-bis-…` liegen. Startet Portman mit den neuen Daten nicht, nimmt der nächste Start die bisherigen zurück.
 - **Auswahl:** Buchungen, Konten und Kurse gehen immer mit. Belege, Einstellungen, Kurscache mit Logos und vorberechnete Auswertungen lassen sich abwählen; davon behält der Server seine eigene Fassung. Ohne Belege fehlen dort die PDFs neuer Buchungen.
 - Belegordner-Einstellung und Sicherungen des Servers bleiben immer, wie sie sind.
-- Das Kennwort wird nicht gespeichert. Mit hinterlegtem Zertifikat (`cat /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt`) prüft Portman außerdem, ob wirklich der eigene Server antwortet.
+- Adresse, Zertifikat und Auswahl bleiben gespeichert (`server-abgleich.json`, geht nie zum Server). Das Kennwort merkt sich Portman nur auf Wunsch, im geschützten Windows-Speicher und nur für diese Adresse. Mit hinterlegtem Zertifikat (`cat /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt`) prüft Portman außerdem, ob wirklich der eigene Server antwortet.
 
 ### Ersatzweg über Proxmox
 
@@ -126,6 +126,6 @@ Neue Versionen kommen aus dem Zweig `main` auf GitHub. Nicht übernommene Änder
 
 ## Grenzen
 
-- Der Speicher für Bankzugangsdaten ist eine Windows-Funktion. Im Container müssen sie bei jedem Onlineabruf eingegeben werden.
+- Bankzugänge lassen sich im Onlineabruf auch auf dem Server speichern (`/var/lib/portman/zugangsdaten`, Rechte 0600, nur für den Portman-Dienst). Die Datei ist nicht verschlüsselt und steckt damit auch in Proxmox-Sicherungen des Containers. Portman-Sicherung und Server-Abgleich enthalten sie nicht; die Zugänge des PCs werden nicht übertragen und sind einmal auf dem Server einzugeben. Gespeicherte PINs zeigt der Server nicht an. TANs werden nie gespeichert.
 - Historische Ansichten rechnet der Container nach dem Umzug eventuell neu. Auf einem Celeron N4505 dauert das geschätzt mehrere Stunden im Hintergrund.
 - Es gibt ein gemeinsames Kennwort und volle Schreibrechte für jeden, der es kennt.

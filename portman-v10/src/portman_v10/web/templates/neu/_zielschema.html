@@ -9,10 +9,11 @@
 </div>
 {% if s.open %}<p class="notice">Noch ohne Baustein: {% for name, amount in s.open %}{{ name }} ({{ amount }}){% if not loop.last %}, {% endif %}{% endfor %}. <a href="#an-scheme-assign">Zuordnen</a></p>{% endif %}
 <form method="post" action="{{ url_for('neu_scheme_targets_save') }}">{{ hidden() }}
+  <p class="drift-actions"><button type="button" class="btn" id="an-scheme-all" hidden>Alle zuklappen</button></p>
   <div class="card fee-table-wrap"><table class="fee-table scheme-table" id="an-scheme">
     <thead><tr><th scope="col">Baustein</th><th scope="col" class="num">Ziel in der Gruppe</th><th scope="col" class="num">Soll gesamt</th><th scope="col" class="num">Ist gesamt</th><th scope="col" class="num">Abweichung in %-Pkt.</th><th scope="col" class="num">Ist in €</th><th scope="col" class="num">Über / unter Soll</th></tr></thead>
-    <tbody>{% for row in s.rows %}<tr class="scheme-level-{{ row.level }}{% if not row.leaf %} scheme-group{% endif %}">
-      <th scope="row">{{ row.label }}{% if row.names %}<details><summary>{{ row.names | length }} {{ "Wertpapier" if row.names | length == 1 else "Wertpapiere" }}</summary><small>{{ row.names | join(", ") }}</small></details>{% endif %}</th>
+    <tbody>{% for row in s.rows %}<tr class="scheme-level-{{ row.level }}{% if not row.leaf %} scheme-group{% endif %}" data-key="{{ row.key }}" data-parent="{{ row.parent }}">
+      <th scope="row">{% if not row.leaf %}<button type="button" class="scheme-toggle" aria-expanded="true" aria-label="{{ row.label }} auf- oder zuklappen" hidden></button>{% endif %}{{ row.label }}{% if row.names %}<details><summary>{{ row.names | length }} {{ "Wertpapier" if row.names | length == 1 else "Wertpapiere" }}</summary><small>{{ row.names | join(", ") }}</small></details>{% endif %}</th>
       <td class="num"><input class="drift-input" type="text" inputmode="decimal" name="ziel_{{ row.key }}" value="{{ row.input }}" aria-label="Ziel {{ row.label }} in Prozent" autocomplete="off"> %</td>
       <td class="num">{{ row.target }}</td><td class="num">{{ row.weight }}</td><td class="num">{{ row.drift | replace("%", "") | trim }}</td><td class="num">{{ row.amount }}</td>
       <td class="num">{{ row.difference }}{% if row.state %}<small>{{ "über Soll" if row.state == "ueber" else "unter Soll" }}</small>{% endif %}</td></tr>{% endfor %}</tbody>
@@ -20,9 +21,9 @@
   <p class="drift-actions"><button type="submit" class="btn" name="vorgabe" value="1">Vorgabe wiederherstellen</button><button type="submit" class="btn btn-primary">Ziele speichern</button></p>
   <p class="note">Die Ziele einer Gruppe müssen zusammen 100 % ergeben. Das Ist bezieht sich auf alle zugeordneten Wertpapiere; Konten, Fest- und Tagesgeld zählen nicht mit.</p>
 </form>
-<section class="weight-section" aria-labelledby="an-scheme-money-title">
-  <h3 id="an-scheme-money-title">Betrag verteilen</h3>
-  <form method="get" action="{{ url_for('neu_analysis_page') }}#an-scheme-money" class="sale-form" id="an-scheme-money">
+<section class="weight-section" aria-label="Betrag verteilen"><details class="scheme-fold" id="an-scheme-money" data-merken="geld" open>
+  <summary><h3>Betrag verteilen</h3></summary>
+  <form method="get" action="{{ url_for('neu_analysis_page') }}#an-scheme-money" class="sale-form">
     <input type="hidden" name="tab" value="schema"><input type="hidden" name="date" value="{{ as_of_input }}"><input type="hidden" name="step" value="{{ step }}"><input type="hidden" name="depot" value="{{ selected_depot }}"><input type="hidden" name="aktien" value="{{ '1' if s.stocks else '0' }}">
     <label>Betrag in € <input class="drift-input" type="text" inputmode="decimal" name="neu" value="{{ s.money.text }}" autocomplete="off"></label><button type="submit" class="btn btn-primary">Verteilen</button>
   </form>
@@ -32,9 +33,9 @@
     <tbody>{% for row in s.money.rows %}<tr><th scope="row">{{ row.label }}</th><td class="num">{{ row.before }}</td><td class="num"><strong>{{ row.share }}</strong></td><td class="num">{{ row.after }}</td><td class="num">{{ row.target }}</td></tr>{% endfor %}</tbody>
   </table></div>{% endif %}
   <p class="note">Rechnerische Aufteilung, die deinem Soll ohne Verkäufe am nächsten kommt. Es wird nichts gebucht.</p>
-</section>
-<section class="weight-section" aria-labelledby="an-scheme-assign">
-  <h3 id="an-scheme-assign">Wertpapiere zuordnen</h3>
+</details></section>
+<section class="weight-section" aria-label="Wertpapiere zuordnen"><details class="scheme-fold" id="an-scheme-assign" data-merken="zuordnung"{% if s.open %} open{% endif %}>
+  <summary><h3>Wertpapiere zuordnen</h3></summary>
   <p class="note">{% if s.suggested %}{{ s.suggested }} Zuordnungen sind nur Vorschläge aus Name, Anlageklasse und Land der ISIN; bitte prüfen. {% endif %}Ein Papier lässt sich auf bis zu drei Bausteine aufteilen. Ein nicht verteilter Rest zählt nicht mit.</p>
   <form method="post" action="{{ url_for('neu_scheme_assignment_save') }}">{{ hidden() }}
     <div class="card fee-table-wrap"><table class="fee-table scheme-assign"><thead><tr><th scope="col">Wertpapier</th><th scope="col" class="num">Kurswert</th><th scope="col">Baustein</th></tr></thead>
@@ -46,5 +47,5 @@
       {{ choice(0) }}<details{% if item.split %} open{% endif %}><summary>Aufteilen</summary>{{ choice(1) }}{{ choice(2) }}</details></td></tr>{% endfor %}</tbody></table></div>
     <p class="drift-actions"><button type="submit" class="btn btn-primary">Zuordnung speichern</button></p>
   </form>
-</section>
+</details></section>
 {% endif %}

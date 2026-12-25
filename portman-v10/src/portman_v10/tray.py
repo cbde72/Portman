@@ -221,7 +221,8 @@ class PortmanTray:
         self.background = BackgroundRunner(self.workflow, data_dir, start_delay=start_delay, notify=self.notify, precompute=True, historical=True)
         from portman_v10.infrastructure.server_sync_client import ServerSyncClient
         from portman_v10.infrastructure.server_sync_receiver import SyncReceiver
-        sync = {"sync_receiver": SyncReceiver(data_dir, commit, self.restart_with_new_data)} if receive else {"server_sync": ServerSyncClient(data_dir, commit)}
+        code = self.workflow._result_code   # Commits unterscheiden sich nach jedem Merge, der Rechencode nicht
+        sync = {"sync_receiver": SyncReceiver(data_dir, commit, self.restart_with_new_data, code)} if receive else {"server_sync": ServerSyncClient(data_dir, commit, code)}
         app = create_app(self.workflow, branch=branch, commit=commit, profile=f"Hintergrundprofil · {data_dir / 'v10.sqlite'}",
                          background=self.background, xray_prefetch=True, **sync)
         self.server = WebServer(app, port)

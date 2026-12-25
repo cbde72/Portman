@@ -9,7 +9,8 @@
   <form method="post" action="{{ url_for('neu_server_sync_compare') }}" class="fill-form background-settings" id="abgleich-form" autocomplete="off">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
     <label>Adresse des Servers <input type="text" name="adresse" required value="{{ address }}" placeholder="https://192.168.1.50" spellcheck="false"></label>
-    <label>Portman-Kennwort des Servers <input type="password" name="kennwort" required autocomplete="off"></label>
+    <label>Portman-Kennwort des Servers <input type="password" name="kennwort"{% if remembered %} placeholder="gespeichert"{% else %} required{% endif %} autocomplete="off"></label>
+    {% if can_remember %}<label class="sync-check"><input type="checkbox" name="merken" value="1"{% if remembered %} checked{% endif %}> Kennwort auf diesem PC merken (geschützter Windows-Speicher)</label>{% endif %}
     <details{% if certificate %} open{% endif %}><summary>Zertifikat des Servers prüfen (empfohlen)</summary>
       <p class="muted">Ohne Zertifikat ist die Verbindung verschlüsselt, aber Portman kann nicht prüfen, ob wirklich dein Server antwortet. Den Text einmal in der Konsole des Servers anzeigen und hier einfügen:</p>
       <pre><code>cat /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt</code></pre>
@@ -17,7 +18,7 @@
     </details>
     <button type="submit" class="btn btn-primary"{% if job and job.running %} disabled{% endif %}>Stände vergleichen</button>
   </form>
-  <p class="muted">Dabei wird noch nichts übertragen. Das Kennwort wird nicht gespeichert.</p>
+  <p class="muted">Dabei wird noch nichts übertragen. Adresse, Zertifikat und Auswahl merkt sich Portman; das Kennwort nur, wenn du es ankreuzt.</p>
   {% include "neu/_server_abgleich_lauf.html" %}
   {% elif receiving %}
   <p class="notice">Dieser Portman ist der Server. Den Abgleich startest du auf dem PC unter „Zum Server“.</p>

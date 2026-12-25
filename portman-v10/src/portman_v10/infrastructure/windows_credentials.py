@@ -29,6 +29,7 @@ class WindowsBankCredentialStore:
     nie auf Datenbank, Projektdateien oder Umgebungsvariablen zu.
     """
 
+    can_reveal = True
     PROVIDERS = {
         "ing": ("PortmanV10/Onlinebanking/ING", ("username", "pin", "product_id")),
         "baader": ("PortmanV10/Onlinebanking/Baader", ("username", "pin", "product_id")),
@@ -144,3 +145,9 @@ class WindowsBankCredentialStore:
         api = self._api()
         if not api.CredDeleteW(target, self._CRED_TYPE_GENERIC, 0) and ctypes.get_last_error() != self._ERROR_NOT_FOUND:
             raise CredentialStoreError("Windows konnte die gespeicherten Zugangsdaten nicht löschen.")
+
+
+class WindowsServerCredentialStore(WindowsBankCredentialStore):
+    """Kennwort des Portman-Servers (V10-404), zusammen mit der Adresse, für die es gilt."""
+
+    PROVIDERS = {"server": ("PortmanV10/Server", ("username", "pin", "address"))}

@@ -4680,7 +4680,7 @@ def create_app(
         try:
             credentials = workflow.online_credentials_status()
         except OnlineBankingError as error:
-            credentials = {"available":False,"providers":{}}
+            credentials = {"available":False,"windows":False,"providers":{}}
             credential_error = str(error)
         accounts, cursor = [], None
         while True:
@@ -4696,7 +4696,7 @@ def create_app(
             history_plan = []
         return render_template("neu/onlineabruf.html", history_plan=history_plan, nav=neu_view.NEU_NAV, active="neu_onlineabruf_page",
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)), error=request.args.get("error"),
-            credential_status=credentials["providers"], credential_store_available=credentials["available"],
+            credential_status=credentials["providers"], credential_store_available=credentials["available"], credential_windows=credentials["windows"],
             credential_error=credential_error, credentials_deleted=request.args.get("credentials_deleted") == "1",
             today=date.today().isoformat(), month_start=date.today().replace(day=1).isoformat(),job_id=job_id,
             target_accounts=accounts,initial_status=status,selected_provider=session.get("v10_online_provider", "ing"),

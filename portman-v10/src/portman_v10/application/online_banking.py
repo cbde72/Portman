@@ -49,7 +49,7 @@ class OnlineBankingService(Protocol):
 class OfflineOnlineService:
     """Explizit offline bleibender Ersatz für die synthetische Testanwendung."""
     def online_credentials_status(self):
-        return {'available':False,'providers':{}}
+        return {'available':False,'windows':False,'providers':{}}
 
     def _online_disabled(self, *args, **kwargs):
         raise OnlineBankingError('Onlinebanking ist in dieser Testanwendung nicht aktiviert.')

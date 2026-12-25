@@ -97,8 +97,8 @@ def confirm(data_dir: Path) -> None:
 
 
 class SyncReceiver:
-    def __init__(self, data_dir: Path, commit: str, restart):
-        self.data_dir, self.commit, self._restart = data_dir, commit, restart
+    def __init__(self, data_dir: Path, commit: str, restart, code: str = ""):
+        self.data_dir, self.commit, self._restart, self.code = data_dir, commit, restart, code
         self.store = SQLiteStore(data_dir / DATABASE)
         self._lock = Lock()
         self._id: str | None = None
@@ -119,7 +119,7 @@ class SyncReceiver:
             base = int((self.data_dir.parent / MARKER).read_text(encoding="utf-8").strip())
         except (OSError, ValueError):
             base = 0
-        return {"seite": asdict(profile.side(self.store, self.commit)), "schema": profile.supported_schema(self.store),
+        return {"seite": asdict(profile.side(self.store, self.commit)), "schema": profile.supported_schema(self.store), "rechencode": self.code,
                 "stand": profile.change_key(self.store), "aenderungen": profile.change_rows(self.store, base),
                 "letzter": {"id": state.get("id"), "phase": state.get("phase"), "am": state.get("am")}}
 

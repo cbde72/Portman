@@ -43,6 +43,7 @@ class SyncComparison:
     server: SyncSide
     foreign: tuple[tuple[str, int], ...]   # Änderungen, die es nur auf dem Server gibt: (Art, Anzahl)
     sizes: tuple[tuple[str, int], ...] = ()   # Größe je wählbarem Teil auf dem PC
+    same_code: bool = False                   # gleicher Rechencode: vorberechnete Ergebnisse gelten auch auf dem Server
     server_result: str | None = None       # Ergebnis des letzten Abgleichs laut Server
 
 

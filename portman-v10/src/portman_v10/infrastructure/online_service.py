@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from portman_v10.application.contracts import ApplicationError, CommitImport, ConflictDecision, DocumentUpload, ImportStart
 from portman_v10.application.online_banking import PROVIDERS, OnlineBankingError
+from .file_credentials import FileBankCredentialStore
 from .online_jobs import DEFAULT_HISTORY_DAYS, OnlineBankingJobs, source_key
 from .windows_credentials import WindowsBankCredentialStore, CredentialStoreError
 
@@ -33,21 +34,26 @@ class OnlineServiceMixin:
         with self._lock:
             if not hasattr(self,'_online_jobs'):
                 self._online_jobs = OnlineBankingJobs()
-                self._online_credentials = WindowsBankCredentialStore(self.storage.root)
+                self._online_credentials = (WindowsBankCredentialStore if os.name == "nt" else FileBankCredentialStore)(self.storage.root)
                 self._online_credential_versions = {}
             return self._online_jobs,self._online_credentials
 
     def online_credentials_status(self):
         _,store = self._online_runtime()
         try:
-            return {'available':store.available,'providers':{provider:store.has(provider) for provider in PROVIDERS}}
+            return {'available':store.available,'windows':store.can_reveal,'providers':{provider:store.has(provider) for provider in PROVIDERS}}
         except CredentialStoreError as error:
             raise OnlineBankingError(str(error)) from None
 
     def reveal_online_credentials(self, provider):
         _,store = self._online_runtime()
+        if not store.can_reveal:
+            raise OnlineBankingError("Gespeicherte Zugangsdaten werden auf dem Server nicht angezeigt. Zum Ändern bitte neu eingeben.")
+        return self._stored_online_credentials(provider)
+
+    def _stored_online_credentials(self, provider):
         try:
-            return store.load(provider)
+            return self._online_runtime()[1].load(provider)
         except CredentialStoreError as error:
             raise OnlineBankingError(str(error)) from None
 
@@ -79,7 +85,7 @@ class OnlineServiceMixin:
         return resolved
 
     def online_credential_metadata(self, provider):
-        values = self.reveal_online_credentials(provider)
+        values = self._stored_online_credentials(provider)
         return {key: values[key] for key in ("username", "product_id", "client_id") if key in values} | {
             "stored": bool(values), "pin_saved": bool(values.get("pin")), "secret_saved": bool(values.get("client_secret"))}
 
@@ -121,7 +127,7 @@ class OnlineServiceMixin:
                             store.save(bank, {key: credentials[key] for key in fields})
                             self._online_credential_versions[bank] = version + 1
                         except CredentialStoreError:
-                            raise OnlineBankingError("Abruf erfolgreich, aber Zugangsdaten konnten nicht in Windows gespeichert werden.") from None
+                            raise OnlineBankingError("Abruf erfolgreich, aber Zugangsdaten konnten nicht gespeichert werden.") from None
                 on_success = save_after_success
             return jobs.start(owner, values, on_success=on_success)
         except CredentialStoreError as error:

@@ -25,9 +25,9 @@
   </div>
   <div class="card" id="online-request">
     {% if error %}<p class="error notice-error" role="alert">{{ error }}</p>{% endif %}
-    {% if credentials_deleted %}<p class="notice notice-ok" role="status">Gespeicherte Zugangsdaten wurden aus Windows entfernt.</p>{% endif %}
+    {% if credentials_deleted %}<p class="notice notice-ok" role="status">Gespeicherte Zugangsdaten wurden entfernt.</p>{% endif %}
     {% if credential_error %}<p class="error notice-error" role="alert">{{ credential_error }}</p>{% endif %}
-    {% if not credential_store_available %}<p class="warning" role="note">Dauerhaftes Speichern ist nur unter Windows verfügbar. Du kannst Zugangsdaten weiterhin für einen einzelnen Abruf eingeben.</p>{% endif %}
+    {% if not credential_store_available %}<p class="warning" role="note">Dauerhaftes Speichern ist hier nicht verfügbar. Du kannst Zugangsdaten weiterhin für einen einzelnen Abruf eingeben.</p>{% endif %}
     <form method="post" action="{{ url_for('neu_onlineabruf_start') }}" autocomplete="off" id="onlineabruf-form">
       <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
       <div class="online-steps">
@@ -55,7 +55,7 @@
             <button type="button" class="secondary" id="online-show-credentials" hidden>Zugangsdaten laden</button>
             <button type="button" class="secondary" id="online-toggle-secrets" hidden>Passwort anzeigen</button>
             <button type="button" class="secondary online-delete" id="online-delete-credentials" hidden>Gespeicherten Zugang löschen</button></div>
-          {% if credential_store_available %}<label class="form-check"><input type="checkbox" name="remember_credentials" value="1"> Nach erfolgreichem Abruf in Windows speichern bzw. aktualisieren</label>{% endif %}
+          {% if credential_store_available %}<label class="form-check"><input type="checkbox" name="remember_credentials" value="1"> Nach erfolgreichem Abruf {{ "in Windows" if credential_windows else "auf diesem Server" }} speichern bzw. aktualisieren</label>{% endif %}
         </details>
         <p id="online-credential-message" role="status" aria-live="polite"></p>
       </div>
@@ -99,10 +99,10 @@
       <li>„Eindeutige Buchungen übernehmen“ bucht eindeutig zugeordnete Umsätze und vollständige Depotbestände. Offene Fälle stehen in der Importprüfung.</li>
       <li>Übernahmen sind über die Importhistorie rücknehmbar.</li>
       <li>PDF-Belege sind führend; Online-Umsätze überschreiben keine PDF-Buchungen.</li>
-      <li>Zugangsdaten können im Windows-Anmeldeinformationsspeicher für dein Windows-Benutzerkonto gespeichert werden. Windows verschlüsselt sie dort; Portman legt sie nicht in der Datenbank, in Konfigurationsdateien oder im Abrufprotokoll ab. TANs werden nie gespeichert.</li>
+      {% if credential_windows or not credential_store_available %}<li>Zugangsdaten können im Windows-Anmeldeinformationsspeicher für dein Windows-Benutzerkonto gespeichert werden. Windows verschlüsselt sie dort; Portman legt sie nicht in der Datenbank, in Konfigurationsdateien oder im Abrufprotokoll ab. TANs werden nie gespeichert.</li>{% else %}<li>Zugangsdaten können auf diesem Server gespeichert werden, getrennt von Datenbank, Portman-Sicherung und Server-Abgleich. Die Datei ist nur für den Portman-Dienst lesbar, aber nicht verschlüsselt: Wer den Server verwaltet oder eine Proxmox-Sicherung davon hat, kann sie lesen. Portman zeigt PIN und Client-Secret nicht wieder an. TANs werden nie gespeichert.</li>{% endif %}
     </ul>
   </details>
-  {% if credential_store_available %}
+  {% if credential_windows %}
   <details class="card" id="online-migrate"><summary>Vorhandene Bankzugänge übernehmen</summary><p class="form-help">Die Übernahme liest ausschließlich Windows-Zugangsdaten. Vorhandene Zugänge dieses V10-Profils bleiben erhalten. Für V09 das dort verwendete Banking-Verzeichnis angeben.</p><form method="post" action="{{ url_for('neu_onlineabruf_migrate_credentials') }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><div class="online-field"><label for="legacy-directory">V09-Banking-Verzeichnis</label><input id="legacy-directory" name="legacy_directory"></div><div class="form-actions"><button class="secondary" name="legacy_source" value="v09" type="submit">V09-Zugänge übernehmen</button><button class="secondary" name="legacy_source" value="v10" type="submit">Bisherige V10-Zugänge diesem Profil zuordnen</button></div></form></details>
   {% endif %}
 </section>
@@ -125,6 +125,7 @@
   };
   const secretIds = ['online-pin','online-cd-pin','online-client-secret'];
   const canStore = {{ credential_store_available|tojson }};
+  const canReveal = {{ credential_windows|tojson }};
   let credentialGeneration = 0;
   let secretsVisible = false;
   const fieldsFor = bank => credentialFields[bank === 'comdirect' ? 'comdirect' : 'fints'];
@@ -144,7 +145,7 @@
     credentialHint.textContent = all ? 'Gespeicherte Zugänge aller Banken werden nacheinander abgefragt.'
         : stored ? 'Zugang ist gespeichert.'
         : 'Für diese Bank sind keine Zugangsdaten gespeichert.';
-    loadButton.hidden = all || !stored;
+    loadButton.hidden = all || !stored || !canReveal;
     deleteButton.hidden = all || !stored;
     saveButton.hidden = all || !canStore;
     toggleButton.hidden = all;
@@ -209,7 +210,7 @@
     for (const [key,id] of Object.entries(fieldsFor(bank))) {
       const field = document.getElementById(id);
       if (key === 'pin' || key === 'client_secret') {
-        field.placeholder = value[key === 'pin' ? 'pin_saved' : 'secret_saved'] ? 'In Windows gespeichert' : '';
+        field.placeholder = value[key === 'pin' ? 'pin_saved' : 'secret_saved'] ? 'Gespeichert' : '';
       } else if (!field.value && value[key]) field.value = value[key];
     }
     updateCredentialHint();

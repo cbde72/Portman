@@ -41,6 +41,21 @@ def log_change(folder: Path, kind: str, entity: str, source: str | None = None) 
                            ("2026-12-21 10:00:00", kind, entity, json.dumps({"source": source})))
 
 
+class Vault:
+    """Ersatz für den Windows-Speicher; die Tests berühren den echten nie."""
+    def __init__(self, available=True):
+        self.available, self.values = available, {}
+
+    def load(self, _provider):
+        return dict(self.values)
+
+    def save(self, _provider, values):
+        self.values = dict(values)
+
+    def delete(self, _provider):
+        self.values = {}
+
+
 class RulesTests(unittest.TestCase):
     def test_manifest_rejects_paths_outside_the_profile(self):
         good = ["0" * 64, 1]
@@ -93,6 +108,7 @@ class ServerSyncTests(unittest.TestCase):
         (self.pc / "backups" / "x.sqlite").write_bytes(b"x")
         (self.server / "hintergrund.json").write_text('{"belegordner": ["/srv/belege"]}', encoding="utf-8")
         self.httpd = self.workflow = None
+        self.vault = Vault()
         self.addCleanup(self.stop)
         for target, value in ((client_module.time, "sleep"),):
             patcher = patch.object(target, value, lambda _seconds: self._real_sleep(0.05))
@@ -100,6 +116,7 @@ class ServerSyncTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     _real_sleep = staticmethod(time.sleep)
+    code = "code-1"
 
     def start(self, port=0, broken=False):
         """Wie tray.main auf dem Server: erst tauschen, dann öffnen, dann bestätigen."""
@@ -107,7 +124,7 @@ class ServerSyncTests(unittest.TestCase):
         if broken:
             return
         self.workflow = ImportWorkflow(SQLiteStore(self.server / "v10.sqlite"), self.server)
-        self.receiver = SyncReceiver(self.server, "abc", lambda: self.restarts.append(1))
+        self.receiver = SyncReceiver(self.server, "srv", lambda: self.restarts.append(1), "code-1")
         self.restarts = []
         self.httpd = make_server("127.0.0.1", port, create_app(self.workflow, sync_receiver=self.receiver), threaded=True)
         self.port = self.httpd.server_port
@@ -137,7 +154,7 @@ class ServerSyncTests(unittest.TestCase):
         self.assertTrue(condition())
 
     def compared(self):
-        client = ServerSyncClient(self.pc, "abc")
+        client = ServerSyncClient(self.pc, "pc1", self.code, self.vault)
         client.compare(self.address, "geheim-123")
         return client, self.wait(client, "bereit", "fehler")
 
@@ -216,7 +233,7 @@ class ServerSyncTests(unittest.TestCase):
         self.assertEqual((self.server / "documents" / "alt.pdf").read_bytes(), b"%PDF-alt")
         self.assertIn("server", (self.server / "kursmarken.json").read_text(encoding="utf-8"))
         self.assertFalse((self.server / "logos").exists())                            # gewählt: wie auf dem PC
-        self.assertEqual(ServerSyncClient(self.pc, "abc").groups(), {"kursdaten"})   # Auswahl gemerkt
+        self.assertEqual(ServerSyncClient(self.pc, "pc1", self.code, self.vault).groups(), {"kursdaten"})   # Auswahl gemerkt
         client, job = self.compared()                                                # später doch mit Belegen
         client.transfer(job.id, False)
         self.until(lambda: self.restarts)
@@ -226,6 +243,43 @@ class ServerSyncTests(unittest.TestCase):
         self.assertTrue((self.server / "documents" / "neu.pdf").exists())
         with self.assertRaises(SyncError):
             self.receiver.begin({"v10.sqlite": ["0" * 64, 1], "a.json": ["0" * 64, 1]}, "", [])
+
+    def test_precomputed_results_depend_on_the_calculation_code_not_on_the_commit(self):
+        self.start()
+        client, job = self.compared()
+        self.assertTrue(job.comparison.same_code, "verschiedene Commits, gleicher Rechencode")
+        client.transfer(job.id, False)
+        self.until(lambda: self.restarts)
+        self.assertIn("rechenstand.sqlite", self.receiver._manifest)
+        for code in ("code-2", ""):
+            self.receiver._phase, self.code = "", code
+            client, job = self.compared()
+            self.assertFalse(job.comparison.same_code)
+        self.restarts.clear()
+        client.transfer(job.id, False)
+        self.until(lambda: self.restarts)
+        self.assertNotIn("rechenstand.sqlite", self.receiver._manifest)
+
+    def test_inputs_are_kept_and_the_password_only_on_request_and_for_its_address(self):
+        self.start()
+        client = ServerSyncClient(self.pc, "pc1", self.code, self.vault)
+        client.compare(self.address, "geheim-123", "", True)
+        self.assertEqual(self.wait(client, "bereit", "fehler").phase, "bereit")
+        self.assertEqual(self.vault.values, {"username": "portman", "pin": "geheim-123", "address": self.address})
+        self.assertNotIn("geheim-123", (self.pc / "server-abgleich.json").read_text(encoding="utf-8"))
+        client = ServerSyncClient(self.pc, "pc1", self.code, self.vault)     # nach einem Neustart
+        self.assertTrue(client.remembers_password())
+        with self.assertRaisesRegex(SyncError, "Kennwort"):
+            client.compare("https://192.168.1.50", "", "", True)              # gemerktes Kennwort nie an eine andere Adresse
+        client.compare(self.address, "", "", False)                          # einmal noch benutzt, dann vergessen
+        self.assertEqual(self.wait(client, "bereit", "fehler").phase, "bereit")
+        self.assertEqual(self.vault.values, {})
+        self.stop()
+        client.compare(self.address, "falsch-1", "", True)                   # Server aus: Eingaben bleiben, Kennwort nicht
+        self.assertEqual(self.wait(client, "bereit", "fehler").phase, "fehler")
+        self.assertEqual((client.settings()["adresse"], self.vault.values), (self.address, {}))
+        self.vault.available = False
+        self.assertFalse(client.can_remember)
 
     def test_failed_start_takes_the_old_profile_back(self):
         self.start()
@@ -312,7 +366,7 @@ class ServerSyncTests(unittest.TestCase):
         self.start()
         workflow = ImportWorkflow(SQLiteStore(self.pc / "v10.sqlite"), self.pc)
         self.addCleanup(workflow.close)
-        sync = ServerSyncClient(self.pc, "abc")
+        sync = ServerSyncClient(self.pc, "pc1", self.code, self.vault)
         browser = create_app(workflow, server_sync=sync).test_client()
         self.assertEqual(browser.get("/neu/server-abgleich/empfang/status", base_url=BASE).status_code, 404)   # der PC nimmt nie Daten an
         text = browser.get("/neu/server-abgleich", base_url=BASE).get_data(as_text=True)
