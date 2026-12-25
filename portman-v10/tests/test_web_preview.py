@@ -421,7 +421,7 @@ IBAN DE00000000000000000001"""
             content_type="multipart/form-data", headers={"Host": "127.0.0.1:8765", "Origin": "http://127.0.0.1:8765"},
         )
         self.assertEqual(origin_only.status_code, 303, origin_only.get_data(as_text=True))
-        fallback = self.client.post("/imports", data={"_csrf_token": self._csrf_token(), "pdf": (BytesIO(make_text_pdf(PURCHASE_TEXT)), "referer.pdf")},
+        fallback = self.client.post("/imports", data={"_csrf_token": self._csrf_token(), "pdf": (BytesIO(make_text_pdf(PURCHASE_TEXT) + b"\n% referer.pdf"), "referer.pdf")},
                                     content_type="multipart/form-data", headers={"Host": "127.0.0.1:8765", "Referer": "http://127.0.0.1:8765/source/page?tab=import"})
         self.assertEqual(fallback.status_code, 303, fallback.get_data(as_text=True))
         missing = self.client.post("/imports", data={"pdf": (BytesIO(make_text_pdf(PURCHASE_TEXT)), "no-origin.pdf")}, content_type="multipart/form-data", headers={"Host": "127.0.0.1:8765", "Origin": "", "Referer": ""})
@@ -431,7 +431,7 @@ IBAN DE00000000000000000001"""
         self.assertEqual(mismatch.status_code, 403)
         no_headers_with_page_token = self.client.post(
             "/imports",
-            data={"_csrf_token": self._csrf_token(), "pdf": (BytesIO(make_text_pdf(PURCHASE_TEXT)), "no-referrer.pdf")},
+            data={"_csrf_token": self._csrf_token(), "pdf": (BytesIO(make_text_pdf(PURCHASE_TEXT) + b"\n% no-referrer.pdf"), "no-referrer.pdf")},
             content_type="multipart/form-data",
             base_url=self.base_url,
         )

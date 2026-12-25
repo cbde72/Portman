@@ -7,7 +7,7 @@ Sicherungspaket ist ein neues Verzeichnis und enthält
 referenzierten Belege und, falls vorhanden, die Einstellungsdateien
 `dashboard-konten.json` (Kontenauswahl, Zinssatz und Laufzeit der Cash-Kachel),
 `analyse-einstellungen.json` (Zielgewichte, Band, risikofreier Zins, Regeln des Ist-Stands),
-`wertpapier-angaben.json` (von Hand eingetragene Sektoren, Branchen, Länder und Größen), `optimierung.json` (zuletzt genutzte Eingaben der Portfoliooptimierung)
+`wertpapier-angaben.json` (von Hand eingetragene Sektoren, Branchen, Länder und Größen), `letzte-aenderung.json` (Zeitpunkt der letzten Einstellung), `haushalt.json` (Konten, Kategoriearten und Budgets des Haushaltsbuchs), `optimierung.json` (zuletzt genutzte Eingaben der Portfoliooptimierung)
 und `ueberblick.json` (Pauschbetrag, Sparziel).
 Sicherungen ohne diese Dateien bleiben wiederherstellbar. Nicht enthalten sind
 Rechenstand, Kurscache, Logos, `hintergrund.json` und die Angaben des

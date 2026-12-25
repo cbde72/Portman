@@ -1,0 +1,9 @@
+<section class="card db-card" aria-labelledby="db-household-title">
+  <header class="db-card-head"><h2 id="db-household-title" class="db-card-tab is-active">Haushalt {{ title }}</h2><a class="db-more" href="{{ url_for('neu_household_page') }}">Haushaltsbuch</a></header>
+  <dl class="everyday-lines">
+    <div><dt>Einnahmen</dt><dd>{{ income.text }}</dd></div><div><dt>Ausgaben</dt><dd>{{ expense.text }}</dd></div>
+    <div><dt>Überschuss</dt><dd class="{{ surplus.tone }}">{{ surplus.text }}</dd></div><div><dt>Sparquote</dt><dd>{{ rate }}</dd></div>
+    {% for row in top %}<div class="hb-top"><dt><a href="{{ row.url }}">{{ row.name }}</a></dt><dd>{{ row.amount.text }}</dd></div>{% endfor %}
+  </dl>
+  {% if over %}<p class="db-hint"><span class="chip chip-warn">Budget überschritten</span> {{ over|join(", ") }}</p>{% elif close %}<p class="db-hint">Budget knapp: {{ close|join(", ") }}</p>{% elif planned %}<p class="db-hint">Alle Budgets im Rahmen.</p>{% endif %}
+</section>

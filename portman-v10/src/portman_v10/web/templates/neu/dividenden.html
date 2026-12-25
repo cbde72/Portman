@@ -71,4 +71,4 @@
   </div>
 </div>
 {% endblock %}
-{% block status %}{% if calendar and calendar.data_revision is not none %}<span class="hide-small" id="data-revision">Datenrevision {{ calendar.data_revision }}</span>{% endif %}{% endblock %}
+{% block status %}{% if calendar and calendar.data_revision is not none %}<span class="hide-small" id="data-revision" title="Datenrevision">Rev. {{ calendar.data_revision }}</span>{% endif %}{% endblock %}

@@ -1023,6 +1023,20 @@ class ImportWorkflow(OnlineServiceMixin):
     def list_import_folder_first_files(self, limit=50):
         return self.store.list_import_folder_first_files(limit)
 
+    def get_last_import_at(self) -> str | None:
+        return self.store.get_last_import_at()
+
+    def get_last_change(self) -> tuple[datetime, str] | None:
+        """V10-396: letzte eigene Änderung an Daten oder Einstellungen, ohne automatische Kursabrufe."""
+        from portman_v10.infrastructure.last_change import last_change
+
+        return last_change(self.store, self.store.path.parent)
+
+    def _setting_saved(self, label: str) -> None:
+        from portman_v10.infrastructure.last_change import record_setting
+
+        record_setting(self.store.path.parent, label)
+
     def list_imports(self, cursor: str | None = None, limit: int = 100) -> ImportPage:
         """Listet Importläufe über den Anwendungsadapter mit stabiler Seitennavigation."""
         return self.store.list_imports(cursor, limit)
@@ -2698,6 +2712,7 @@ class ImportWorkflow(OnlineServiceMixin):
         from portman_v10.infrastructure.security_details import save_details
 
         save_details(self.store.path.parent, key, value)
+        self._setting_saved("Angaben von Hand")
 
     def _comparison_data(self):
         from portman_v10.infrastructure.comparison_data import ComparisonData
@@ -2732,7 +2747,9 @@ class ImportWorkflow(OnlineServiceMixin):
     def save_analysis_settings(self, value):
         from portman_v10.infrastructure.portfolio_health import save_settings
 
-        return save_settings(self.store.path.parent, value)
+        result = save_settings(self.store.path.parent, value)
+        self._setting_saved("Analyse-Vorgaben")
+        return result
 
     def list_dashboard_cash_accounts(self):
         """V10-362: Geldkonten, die in der Dashboard-Kachel „Cash“ stehen sollen."""
@@ -2743,7 +2760,9 @@ class ImportWorkflow(OnlineServiceMixin):
     def set_dashboard_cash_account(self, account_id, selected):
         from portman_v10.infrastructure.dashboard_cash import select_account
 
-        return select_account(self, account_id, selected)
+        result = select_account(self, account_id, selected)
+        self._setting_saved("Cash-Kachel")
+        return result
 
     def list_cash_terms(self):
         """V10-368: eingetragene Zinssätze und Laufzeiten aller Geldkonten (Konto → CashTerms)."""
@@ -2755,7 +2774,9 @@ class ImportWorkflow(OnlineServiceMixin):
         """V10-363: Zinssatz und Laufzeit (Konto → CashTerms) der übergebenen Geldkonten speichern."""
         from portman_v10.infrastructure.dashboard_cash import save_terms
 
-        return save_terms(self, values)
+        result = save_terms(self, values)
+        self._setting_saved("Zinsen und Laufzeiten")
+        return result
 
     def get_dashboard_cash(self, as_of):
         """V10-362: Stand, Zinsen der letzten 12 Monate und Vermögensanteil der ausgewählten Geldkonten."""
@@ -2884,6 +2905,47 @@ class ImportWorkflow(OnlineServiceMixin):
         total = next(item.total for item in weighting.dimensions if item.key == "klasse")
         return distribute_new_money(amount, self.get_allocation_drift(as_of, account_ids), total)
 
+    def get_household_settings(self):
+        """V10-397: Haushaltskonten, Kategoriearten und Budgets."""
+        from portman_v10.infrastructure.household import load_household
+
+        return load_household(self.store.path.parent)
+
+    def save_household_settings(self, value):
+        from portman_v10.infrastructure.household import save_household
+
+        result = save_household(self.store.path.parent, value)
+        self._setting_saved("Haushaltsbuch")
+        return result
+
+    def get_household_book(self):
+        """V10-397: Buchungen der Haushaltskonten; gemerkt, bis sich Daten, Kontenauswahl oder der Tag ändern."""
+        from portman_v10.infrastructure.household import build_book
+
+        settings = self.get_household_settings()
+        connection = self.store.connect()
+        try:
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+        finally:
+            connection.close()
+        key = (revision, settings.accounts, date.today())
+        cached = getattr(self, "_household_book", None)
+        if cached is None or cached[0] != key:
+            cached = (key, build_book(self))
+            if cached[1].data_revision == revision:
+                self._household_book = cached
+        return replace(cached[1], settings=settings)
+
+    def add_household_categories(self):
+        from portman_v10.infrastructure.household import add_default_categories
+
+        return add_default_categories(self)
+
+    def save_household_rules(self, values):
+        from portman_v10.infrastructure.household import save_rules
+
+        return save_rules(self, values)
+
     def get_everyday_settings(self):
         """V10-388: Sparer-Pauschbetrag und Sparziel."""
         from portman_v10.infrastructure.everyday import load_everyday
@@ -2893,7 +2955,9 @@ class ImportWorkflow(OnlineServiceMixin):
     def save_everyday_settings(self, value):
         from portman_v10.infrastructure.everyday import save_everyday
 
-        return save_everyday(self.store.path.parent, value)
+        result = save_everyday(self.store.path.parent, value)
+        self._setting_saved("Pauschbetrag und Sparziel")
+        return result
 
     def get_hints(self, as_of):
         """V10-388: Laufzeiten, Freistellung, Zielgewichte, ausgebliebene Dividenden und Konten ohne neue Buchungen."""

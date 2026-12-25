@@ -239,6 +239,12 @@ class FakeService(OfflineOnlineService):
     def list_import_folder_first_files(self, limit=50):
         return ()
 
+    def get_last_change(self):
+        return None
+
+    def get_last_import_at(self) -> str | None:
+        return max((self.import_started_at[import_id] for import_id in self.committed), default=None)
+
     def list_imports(self, cursor: str | None = None, limit: int = 100) -> ImportPage:
         ordered_jobs = tuple(sorted(self.jobs.values(), key=lambda job: (self.import_started_at[job.import_id], job.import_id), reverse=True))
         offset, next_cursor = self._page(cursor, limit, len(ordered_jobs))
@@ -2170,6 +2176,25 @@ class FakeService(OfflineOnlineService):
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, value.problem())
         self.everyday_settings = value
         return value
+
+    def get_household_settings(self):
+        from portman_v10.application.household import HouseholdSettings
+        return getattr(self, "household_settings", HouseholdSettings())
+
+    def save_household_settings(self, value):
+        if value.problem():
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, value.problem())
+        self.household_settings = value
+        return value
+
+    def get_household_book(self):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Das Haushaltsbuch ist in der Testanwendung nicht verfügbar.")
+
+    def add_household_categories(self):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Das Haushaltsbuch ist in der Testanwendung nicht verfügbar.")
+
+    def save_household_rules(self, values):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Das Haushaltsbuch ist in der Testanwendung nicht verfügbar.")
 
     def get_hints(self, as_of):
         raise ApplicationError(ErrorCode.NOT_FOUND, "Hinweise sind in der Testanwendung nicht verfügbar.")

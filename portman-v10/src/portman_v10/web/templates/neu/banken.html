@@ -3,4 +3,4 @@
 {% block content %}
   {% include "neu/_banken_inhalt.html" %}
 {% endblock %}
-{% block status %}{% if data_revision is not none %}<span class="hide-small" id="data-revision">Datenrevision {{ data_revision }}</span>{% endif %}{% endblock %}
+{% block status %}{% if data_revision is not none %}<span class="hide-small" id="data-revision" title="Datenrevision">Rev. {{ data_revision }}</span>{% endif %}{% endblock %}

@@ -720,4 +720,4 @@
   <dialog id="nachtragen-dialog" class="fill-dialog" aria-labelledby="nachtragen-title"><div id="nachtragen-body"></div></dialog>
 </div>
 {% endblock %}
-{% block status %}{% if data_revision is not none %}<span class="hide-small" id="data-revision">Datenrevision {{ data_revision }}</span>{% endif %}{% endblock %}
+{% block status %}{% if data_revision is not none %}<span class="hide-small" id="data-revision" title="Datenrevision">Rev. {{ data_revision }}</span>{% endif %}{% endblock %}

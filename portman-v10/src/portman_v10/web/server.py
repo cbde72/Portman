@@ -2702,7 +2702,24 @@ def create_app(
             except (ApplicationError, sqlite3.Error, AttributeError):
                 pass
         counts["nav_booking_count"] = booking_count()
+        counts["status_dates"] = status_dates                # erst die Statuszeile von /neu/ liest die Datenbank
         return counts
+
+    def status_dates() -> dict:
+        """V10-396: letzter Import und letzte eigene Änderung als Text; ohne lesbaren Wert fehlt der Eintrag."""
+        found = {}
+        try:
+            last_import = workflow.get_last_import_at()
+            found["imported"] = datetime.fromisoformat(last_import).strftime("%d.%m.%y, %H:%M") if last_import else "noch keiner"
+        except (ApplicationError, sqlite3.Error, AttributeError, TypeError, ValueError):
+            pass
+        try:
+            change = workflow.get_last_change()
+            if change:
+                found["changed"], found["changed_what"] = f"{change[0]:%d.%m.%y, %H:%M}", change[1]
+        except (ApplicationError, sqlite3.Error, AttributeError, TypeError, ValueError):
+            pass
+        return found
 
     def booking_count():
         """Gesamtzahl aller Buchungen; nur wenn der Kern total_count liefert (V10-71), sonst keine Abfrage."""
@@ -6532,6 +6549,11 @@ def create_app(
     register_everyday(app, workflow, all_pages=all_pages, euro=plain_euro, number=parse_german_decimal, class_labels=ASSET_CLASS_LABELS,
                       chrome=lambda: {"nav": neu_view.NEU_NAV, "branch": branch, "commit": commit, "profile": profile,
                                       "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))})
+
+    from portman_v10.web.household import register_household
+    register_household(app, workflow, all_pages=all_pages, euro=plain_euro, number=parse_german_decimal,
+                       chrome=lambda: {"nav": neu_view.NEU_NAV, "branch": branch, "commit": commit, "profile": profile,
+                                       "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))})
 
     from portman_v10.web.easy_import import register_easy_import
     register_easy_import(app, workflow, read_upload=read_pdf, rules=SimpleNamespace(

@@ -1,6 +1,6 @@
 """Kleine SQLite-Migrations- und Persistenzbasis; kein vollständiger Importservice."""
 from bisect import bisect_right
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import date, timedelta
 from datetime import datetime
@@ -5375,6 +5375,11 @@ class SQLiteStore:
         connection.execute("UPDATE events SET completeness=?,revision=revision+1 WHERE event_id=? AND completeness<>?",
                            (status, event_id, status))
 
+    @staticmethod
+    def _rule_text(row) -> str:
+        """V10-397: Text für Suchmuster. Auszüge trennen Wörter durch Zeilenumbrüche; Muster sind mit einfachen Leerzeichen gespeichert."""
+        return " ".join(" ".join((row["original_text"] or "", row["counterparty"] or "", row["purpose"] or "")).split()).casefold()
+
     @classmethod
     def _matching_category_rule(cls, connection, row):
         rule = None
@@ -5384,7 +5389,7 @@ class SQLiteStore:
                 (row["counterparty_key"],),
             ).fetchone()
         if rule is None:
-            searchable = " ".join((row["original_text"] or "", row["counterparty"] or "", row["purpose"] or "")).casefold()
+            searchable = cls._rule_text(row)
             patterns = connection.execute(
                 "SELECT rule_id,category_id,search_pattern FROM cash_flow_category_rules "
                 "WHERE enabled=1 AND search_pattern IS NOT NULL ORDER BY length(search_pattern) DESC,rule_id"
@@ -10133,8 +10138,7 @@ class SQLiteStore:
                 ).fetchall()
                 if search_pattern:
                     needle = search_pattern.casefold()
-                    events = [event for event in candidate_events if needle in " ".join(
-                        (event["original_text"] or "", event["counterparty"] or "", event["purpose"] or "")).casefold()]
+                    events = [event for event in candidate_events if needle in self._rule_text(event)]
                 else:
                     events = candidate_events
                 for event in events:
@@ -12361,6 +12365,11 @@ class SQLiteStore:
             ) for folder, values in grouped.items())
         finally:
             connection.close()
+
+    def get_last_import_at(self) -> str | None:
+        """V10-396: Beginn des letzten übernommenen Imports; zurückgenommene und verworfene zählen nicht."""
+        with closing(self.connect()) as connection:
+            return connection.execute("SELECT max(started_at) FROM imports WHERE status='committed'").fetchone()[0]
 
     def list_imports(self, cursor: str | None = None, limit: int = 100) -> ImportPage:
         return self.search_imports(cursor=cursor, limit=limit)

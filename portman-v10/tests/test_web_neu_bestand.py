@@ -553,7 +553,7 @@ class NeuBestandPageTests(unittest.TestCase):
     def test_page_shows_branch_commit_and_profile_and_link_to_classic_view(self):
         response, _ = self._get("/neu/bestand?date=2026-03-31&step=week")
         html = unescape(response.get_data(as_text=True))
-        self.assertIn("Datenbankprofil test-web", html)
+        self.assertIn('title="Datenbankprofil test-web">test-web<', html)
         self.assertIn('href="/depot-bestand?date=2026-03-31&step=week"', html)
         classic, _ = self._get("/depot-bestand?date=2026-03-31&step=week")
         self.assertIn('href="/neu/bestand?date=2026-03-31&step=week"', unescape(classic.get_data(as_text=True)))
@@ -592,7 +592,7 @@ class NeuAppShellTests(NeuBestandPageTests):
         self.assertTrue(switch.group(1).startswith("/depot-bestand?date=2026-03-31"), switch.group(1))  # passende Gegenseite „Bestände“
         self.assertIn('<script src="/static/js/neu.js" defer></script>', html)
         self.assertNotRegex(html, r"<script(?! (nonce|src))")  # Inline-Skript nur mit Nonce
-        self.assertIn('id="data-revision">Datenrevision 4<', html)
+        self.assertIn('id="data-revision" title="Datenrevision">Rev. 4<', html)
 
     def test_shell_german_date_input_is_accepted(self):
         for text in ("31.03.2026", "31.3.26"):

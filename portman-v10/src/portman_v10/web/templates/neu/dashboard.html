@@ -275,9 +275,10 @@
     </section>
     {% include "neu/_dashboard_overview.html" %}
     {% include "neu/_dashboard_cash.html" %}
+    <div id="db-household" hx-get="{{ url_for('neu_household_tile') }}" hx-trigger="load"></div>
     </div>
   </div>
   <p class="note" id="db-note">{{ "Kapitalbasis = Anfangswert + Käufe − Verkäufe (Erlös) + Ein- − Auslieferungen; Kursgewinn, Dividenden und Realisiert im ausgewählten Zeitraum." if period_start else "Investiert = Käufe − Verkäufe (Erlös) + Ein- − Auslieferungen. Kursgewinn, Dividenden und Realisiert aus der Berechnungsbrücke seit dem ersten Bestand." }} „–“: nicht belegt (nie 0); *: unvollständig.</p>
 </div>
 {% endblock %}
-{% block status %}{% if data_revision is not none %}<span class="hide-small" id="data-revision">Datenrevision {{ data_revision }}</span>{% endif %}{% endblock %}
+{% block status %}{% if data_revision is not none %}<span class="hide-small" id="data-revision" title="Datenrevision">Rev. {{ data_revision }}</span>{% endif %}{% endblock %}
