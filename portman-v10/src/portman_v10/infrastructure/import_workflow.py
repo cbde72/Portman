@@ -1270,13 +1270,15 @@ class ImportWorkflow(OnlineServiceMixin):
         zusätzlich den EZB-Referenzkurs des Kurstags in ``exchange_rates`` (Quelle ``ezb``). Nur auf Knopfdruck.
 
         Liefert Zähler: ``saved`` (gespeicherte Kurse), ``missing`` (Wertpapiere ohne Kurs), ``rates`` (Wechselkurse),
-        ``without_rate`` (Fremdwährungskurse ohne EZB-Kurs) und ``api_url`` (None: keine API eingerichtet)."""
+        ``without_rate`` (Fremdwährungskurse ohne EZB-Kurs), ``implausible`` (weit neben dem Reportkurs, nicht
+        gespeichert) und ``api_url`` (None: keine API eingerichtet)."""
         from portman_v10.application.contracts import ExchangeRateInput, MarketPriceInput
         from portman_v10.domain.values import ExactValue
         from portman_v10.infrastructure.price_api import SecurityPriceApi, price_source
+        from portman_v10.infrastructure.price_plausibility import plausible
 
         api = price_api or SecurityPriceApi(timeout_seconds=30.0)
-        result = {"saved": 0, "missing": 0, "rates": 0, "without_rate": 0, "api_url": api.api_url, "unreachable": False}
+        result = {"saved": 0, "missing": 0, "rates": 0, "without_rate": 0, "implausible": 0, "api_url": api.api_url, "unreachable": False}
         if api.api_url is None:
             return result
         online = bool(online and as_of == date.today())
@@ -1312,6 +1314,15 @@ class ImportWorkflow(OnlineServiceMixin):
             if close is None and live is None:
                 result["missing"] += 1
                 continue
+            found = [quote for quote in (close, live) if quote is not None]
+            reports, steps = self.store.instrument_report_prices(instrument_id), self.store.instrument_split_steps(instrument_id)
+            wrong = [quote for quote in found if not plausible(quote.price, quote.currency, quote.day, reports, steps)]
+            if wrong:
+                result["implausible"] += 1
+                close = None if any(quote is close for quote in wrong) else close
+                live = None if any(quote is live for quote in wrong) else live
+                if close is None and live is None:
+                    continue
             if close is not None and close.currency != "EUR" and (close.currency, close.day) not in saved_rates:
                 rate = rate_cache.latest_reference_rate(close.currency, close.day)
                 if rate is None:
@@ -1344,7 +1355,9 @@ class ImportWorkflow(OnlineServiceMixin):
             if close is not None or live is not None:
                 result["saved"] += 1
         if not online and hasattr(api, "history"):
+            current = result["implausible"]
             result.update(self._fetch_price_history(api, as_of, tuple(account_ids), fetched_at))
+            result["implausible"] += current
         # Belegkurse in Fremdwährung (Depotauszüge) werden mit dem EZB-Kurs ihres Kurstags in EUR bewertet.
         if not online:
             result["report_rates"] = self._save_reference_rates(self.store.foreign_report_price_days(), fetched_at)
@@ -1356,12 +1369,12 @@ class ImportWorkflow(OnlineServiceMixin):
         die letzten zwei Schlusskurse (Tagesveränderung). Fremdwährung: EZB-Referenzkurs je Kurstag (Quelle ``ezb``).
 
         Die API liefert splitbereinigte Kurse; vor einem in V10 gebuchten Split wird mit dessen Verhältnis auf die damals
-        gehandelten Stücke zurückgerechnet. Unbekanntes Splitverhältnis: frühere Kurse werden nicht gespeichert. Weicht
-        ein Kurs um mehr als den Faktor 2 vom gedruckten Reportkurs derselben Währung (±5 Tage) ab, wird er verworfen
-        (z. B. nicht gebuchter Split)."""
+        gehandelten Stücke zurückgerechnet. Unbekanntes Splitverhältnis: frühere Kurse werden nicht gespeichert. Liegt
+        ein Kurs weit neben dem gedruckten Reportkurs, wird er verworfen (``price_plausibility``)."""
         from portman_v10.application.contracts import MarketPriceInput
         from portman_v10.domain.values import ExactValue
         from portman_v10.infrastructure.price_api import price_source
+        from portman_v10.infrastructure.price_plausibility import plausible
 
         counts = {"history": 0, "history_missing": 0, "implausible": 0, "split_unknown": 0, "history_rates": 0,
                   "unreachable": False}
@@ -1401,13 +1414,9 @@ class ImportWorkflow(OnlineServiceMixin):
                     counts["split_unknown"] += 1
                     continue
                 price = (close.price * factor).normalize()
-                nearby = [(abs((report_day - day).days), report_price) for report_day, report_price, currency in reports
-                          if currency == close.currency and abs((report_day - day).days) <= 5]
-                if nearby:
-                    reference = min(nearby, key=lambda entry: entry[0])[1]
-                    if not reference / 2 <= price <= reference * 2:
-                        counts["implausible"] += 1
-                        continue
+                if not plausible(price, close.currency, day, reports, steps):
+                    counts["implausible"] += 1
+                    continue
                 prices.append(MarketPriceInput(instrument_id, day, ExactValue(format(price, "f")), close.currency,
                                                price_source(close), fetched_at, "complete"))
                 if close.currency != "EUR":

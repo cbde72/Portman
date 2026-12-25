@@ -5023,13 +5023,13 @@ def create_app(
                         message += f", {result['missing']} Wertpapiere ohne Kurs"
                     if result["without_rate"]:
                         message += f", {result['without_rate']} Fremdwährungskurse ohne EZB-Kurs (nicht bewertet)"
+                    if result.get("implausible"):
+                        message += f", {result['implausible']} Kurse weichen stark vom Reportkurs ab (verworfen)"
                     if "history" in result:
                         # Kursverlauf (Nutzerentscheidung 9. Dezember 2026): Monatsendkurse für den Reiter Rendite.
                         message += f"; Kursverlauf: {result['history']} Monatsend- und Tageskurse gespeichert"
                         if result["history_missing"]:
                             message += f", {result['history_missing']} Wertpapiere ohne Verlauf"
-                        if result["implausible"]:
-                            message += f", {result['implausible']} Kurse weichen vom Reportkurs ab (verworfen)"
                         if result["split_unknown"]:
                             message += f", {result['split_unknown']} Kurse vor einem Split mit unklarem Verhältnis (verworfen)"
                     if result.get("unreachable"):

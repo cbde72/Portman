@@ -12,6 +12,7 @@ from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.performance_bridge import build_period_returns
 from portman_v10.infrastructure.price_api import ApiClose
+from portman_v10.infrastructure.price_plausibility import plausible
 from portman_v10.infrastructure.sqlite_store import EventInput, PersistedEventInput, PositionInput, SQLiteStore
 
 R = RationalAmount
@@ -530,9 +531,49 @@ class PriceHistoryFetchTest(unittest.TestCase):
         self.addCleanup(workflow.close)
         result = workflow.fetch_api_prices(date(2026, 2, 28), price_api=api)
         self.assertEqual((result["history"], result["implausible"]), (1, 1), "Faktor 2 zum Reportkurs: verworfen")
+        self.assertEqual(self._stored(), ["110"])
         down = FakeHistoryApi({})
         down.unreachable = True
         self.assertTrue(workflow.fetch_api_prices(date(2026, 2, 28), price_api=down)["unreachable"])
+
+    def _stored(self):
+        with self.store.transaction() as connection:
+            return [row[0] for row in connection.execute("SELECT price_decimal FROM market_prices ORDER BY as_of,source")]
+
+    def test_latest_and_live_price_of_a_wrong_security_are_not_saved(self):
+        """V10-403: Die Kurs-API ordnet die ISIN dem falschen Papier zu; Report 105, geliefert werden rund 0,40."""
+        today = date.today()
+        self._trade("buy-a", "BUY", today - timedelta(days=60), "-1000", "10", self.fund)
+        self._report((today - timedelta(days=30)).isoformat(), (self.fund, "10", "1050", "105"))
+
+        class Api(FakeHistoryApi):
+            def latest_close(self, symbol, day):
+                return close(day - timedelta(days=1), self.price)
+
+            def refresh_online(self, day):
+                return {"DE0008474511": ApiClose(day, Decimal(self.live), "EUR", "yahoo-live", "TEST", day.isoformat() + "T15:30:00+01:00")}
+        workflow = ImportWorkflow(self.store, self.root)
+        self.addCleanup(workflow.close)
+        api = Api({})
+        api.price = api.live = "0.4"
+        result = workflow.fetch_api_prices(today, price_api=api)
+        self.assertEqual((result["saved"], result["implausible"], self._stored()), (0, 1, []))
+        result = workflow.fetch_api_prices(today, price_api=api, online=True)
+        self.assertEqual((result["saved"], result["online"], result["implausible"], self._stored()), (0, 0, 1, []))
+        api.price = "60"   # starker, aber möglicher Kursrückgang; nur der Onlinekurs ist falsch
+        result = workflow.fetch_api_prices(today, price_api=api, online=True)
+        self.assertEqual((result["saved"], result["online_fallback"], result["implausible"], self._stored()), (1, 1, 1, ["60"]))
+
+    def test_plausibility_uses_nearest_report_currency_and_booked_splits(self):
+        day, reports = date(2026, 6, 30), ((date(2026, 5, 31), Decimal(1000), "EUR"), (date(2026, 1, 31), Decimal(5), "EUR"))
+        for price, expected in (("100", True), ("99", False), ("10000", True), ("10001", False)):
+            self.assertIs(plausible(Decimal(price), "EUR", day, reports), expected, price)
+        self.assertTrue(plausible(Decimal(5), "USD", day, reports), "andere Währung: kein Vergleich")
+        self.assertTrue(plausible(Decimal(5), "EUR", date(2028, 6, 30), reports), "Report zu alt: kein Vergleich")
+        split = ((date(2026, 6, 10), Decimal(20)),)
+        self.assertTrue(plausible(Decimal(50), "EUR", day, reports, split))
+        self.assertFalse(plausible(Decimal(1000), "EUR", day, reports, split))
+        self.assertTrue(plausible(Decimal(1), "EUR", day, reports, ((date(2026, 6, 10), None),)))
 
 
 if __name__ == "__main__":

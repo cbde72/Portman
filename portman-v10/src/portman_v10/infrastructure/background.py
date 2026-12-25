@@ -269,9 +269,11 @@ class BackgroundRunner:
                                               "Keine Kurs-API eingerichtet (PORTMAN_V10_FX_API_URL)."))
         if result.get("unreachable"):
             return self._record(BackgroundRun("kurse", started, _now(), "fehler", "Kurs-API nicht erreichbar."))
-        counts = tuple((key, int(result[key])) for key in ("saved", "missing", "rates", "without_rate") if key in result)
+        counts = tuple((key, int(result[key])) for key in ("saved", "missing", "rates", "without_rate", "implausible") if key in result)
         return self._record(BackgroundRun("kurse", started, _now(), "ok",
-                                          f"{result.get('saved', 0)} Kurse, {result.get('rates', 0)} Wechselkurse gespeichert.", counts))
+                                          f"{result.get('saved', 0)} Kurse, {result.get('rates', 0)} Wechselkurse gespeichert."
+                                          + (f" {result['implausible']} Kurse verworfen (weit neben dem Reportkurs)." if result.get("implausible") else ""),
+                                          counts))
 
     def run_precompute(self) -> BackgroundRun:
         started, today = _now(), self._today()
