@@ -43,6 +43,7 @@
   <p class="note" id="an-corr-joint">{% if r.joint %}In Stressphasen fallen weitgehend gemeinsam (ab 0,70): {% for pair in r.joint %}{{ pair[0] }} und {{ pair[1] }}{% if not loop.last %}; {% endif %}{% endfor %}.{% else %}Keine zwei Anlageklassen laufen in Stressphasen weitgehend gemeinsam (ab 0,70).{% endif %}</p>{% endif %}
   {% if r.positions %}<details class="corr-details"><summary>Größte Einzelpositionen</summary><div class="corr-grid" id="an-corr-positions">{{ matrix(r.positions, "normal", "Positionen · alle Wochen") }}{{ matrix(r.positions, "stress", "Positionen · Stressphasen") }}</div></details>{% endif %}
   {% else %}<div class="empty"><p class="empty-title">Zu wenige gespeicherte Kurse für eine Korrelation</p></div>{% endif %}
+  <p><a href="{{ url_for('neu_analysis_page', tab='korrelation', date=as_of_input, step=step, depot=selected_depot or none) }}">Alle Positionen im Reiter „Korrelation“</a></p>
   <p class="note">Gerechnet mit den heutigen Gewichten aus dem <a href="{{ url_for('neu_market_cache') }}">lokalen Kurscache</a>, bereinigte Kurse. Einbezogen: {{ r.covered }}&nbsp;% des Depots.{% if r.missing %} Ohne durchgehende Kurse über drei Jahre: {{ r.missing|join(", ") }}.{% endif %} Wenige Stresswochen machen die rechte Matrix ungenauer als die linke.</p>
 </section>
 {% endif %}

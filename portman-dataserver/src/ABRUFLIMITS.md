@@ -19,6 +19,8 @@ Tages- und Stundengrenzen gelten gleitend über 24 Stunden bzw. 60 Minuten. Minu
 
 Der Verbrauch steht unter `GET /api/v1/status` im Feld `limits`.
 
+Yahoo nennt keine Grenze. Der Kennzahlenabruf (`key_figures_scheduler.py`) stellt je Wertpapier zwei Anfragen alle sieben Tage mit 1,5 Sekunden Pause und endet bei HTTP 429.
+
 ## Vollständigkeit
 
 - **Überlappung:** Tageskurse werden immer für die letzten zehn Tage mitgelesen und ersetzt. Früher begann der Abruf am Tag nach der letzten Prüfung; ein Lauf vor Börsenschluss ließ den Schlusskurs dieses Tages dauerhaft aus oder behielt einen Zwischenstand.

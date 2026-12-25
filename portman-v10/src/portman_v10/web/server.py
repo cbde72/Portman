@@ -5117,6 +5117,7 @@ def create_app(
 
     ANALYSIS_TABS = (("gewichtung", "Gewichtung"), ("rendite", "Rendite"), ("kapital", "Kapital"),
                      ("gebuehren", "Gebühren"), ("trades", "Trades"), ("steuern", "Steuern"), ("rebalancing", "Rebalancing"),
+                     ("korrelation", "Korrelation"),
                      ("ist", "Ist-Stand"), ("netto", "Kosten & Steuern"), ("vorschau", "Vorschau"))
     # Noch nicht umgesetzte Reiter verweisen auf die vorhandene Seite (Nutzerauftrag 8. Dezember 2026: Seite vorbereiten).
     # Seit 10. Dezember 2026 sind alle Reiter umgesetzt; der Verweis bleibt für künftige Reiter.
@@ -6113,7 +6114,16 @@ def create_app(
         query = (request.args.get("q") or "").strip()
         sections, summary, unvalued, data_revision = (), None, (), None
         returns_view = map_view = fees_view = capital_view = tax_view = trades_view = forecast_view = None
-        rebalancing_view = net_view = concentration_view = None
+        rebalancing_view = net_view = concentration_view = corr_view = None
+        corr_years = 1 if request.args.get("jahre") == "1" else 3
+        if tab == "korrelation":
+            from portman_v10.web.correlation import correlation_view
+            try:
+                corr_view = correlation_view(workflow.get_position_correlation(as_of, (requested_depot,) if requested_depot else (), corr_years),
+                                             {item.instrument_id: item.name for item in all_pages(workflow.list_instruments)}, percent_points, query)
+                data_revision = corr_view["data_revision"]
+            except ApplicationError as failure:
+                error = error or failure.message
         if tab in {"rebalancing", "netto"}:
             scope = (requested_depot,) if requested_depot else ()
             try:
@@ -6269,9 +6279,18 @@ def create_app(
                            "depots": sections[2]["group_count"], "currencies": sections[3]["group_count"]}
         # „Weitere Gewichtungen“ unter dem Wertpapierdiagramm (Nutzerwunsch 8. Dezember 2026): eine Dimension je Reiter.
         # Sektor und X-Ray verwenden die aufgelösten Depotpositionen des Datenservers.
+        # Schalter X-Ray (V10-391): an = Fonds in ihre Unternehmen zerlegt, aus = jeder Fonds zählt als eine Position.
+        look_dims = {"sektor": "Sektor", "branche": "Branche", "region": "Region", "land": "Land", "groesse": "Unternehmensgröße"}
         dim = request.args.get("dim", "klasse")
+        old_link = dim == "xray"  # früherer Reiter X-Ray
+        dim = "klasse" if old_link else dim
+        xray_choice = request.args.get("xray") if request.args.get("xray") in {"0", "1"} else None
+        xray_on = old_link or (xray_choice or request.cookies.get("v10_xray")) != "0"
+        # Der erste Abruf beim Datenserver dauert: ohne Bedarf der gewählten Gewichtung lädt die Wertpapierliste nach.
+        xray_load = xray_on and (old_link or dim in look_dims or request.args.get("laden") == "1")
+        asset_section, xray_error = sections[0] if sections else None, None
         further = {section["key"]: section for section in sections[1:]}
-        if xray_prefetch and sections and tab == "gewichtung" and dim not in {"xray", "sektor", "branche", "region", "land", "groesse"}:
+        if xray_prefetch and sections and tab == "gewichtung" and not xray_on and dim not in look_dims:
             # Die Datenserverliste braucht beim ersten Abruf über 10 s: beim Öffnen vorladen, damit der Reiterwechsel
             # den Zwischenspeicher trifft (Leistung „Weitere Gewichtungen“, 20.12.2026). Nur im echten Start (main), damit
             # Tests den globalen Depotstand des Datenservers nicht überschreiben.
@@ -6282,19 +6301,23 @@ def create_app(
                 workflow.warm_xray_positions(weighting, warm_holdings, masters, holdings_as_of=as_of)
             except Exception:  # noqa: BLE001 - Vorladen ist optional
                 pass
-        if sections and dim in {"xray", "sektor", "branche", "region", "land", "groesse"}:
+        if sections and (xray_load or dim in look_dims):
             try:
                 holdings = workflow.get_depot_holdings(as_of, (requested_depot,) if requested_depot else (),
                                                        include_history=False, include_closed=False,
                                                        include_combined=True, include_costs=False, include_evidence=False)
-                result = workflow.get_xray_positions(weighting, holdings, masters, all_positions=dim != "xray",
+                result = workflow.get_xray_positions(weighting, holdings, masters, all_positions=True,
                                             industry_groups=dim == "branche", geography=dim in {"region", "land"}, market_caps=dim == "groesse", market_cap_as_of=as_of if dim == "groesse" else None, holdings_as_of=as_of)
-                if dim == "xray":
+                from portman_v10.application.sector_analysis import UNCLASSIFIED, row_ratio, sector_groups, undissolved_rows
+                unresolved_funds = [
+                    {"name": fund["name"], "percent": neu_view.de_number(format(Decimal(str(fund["weight_pct"])), ".2f"), min_decimals=2)}
+                    for fund in result.get("unresolved_funds", ()) if fund["weight_pct"] > 0
+                ]
+                if xray_load:
                     entries, ratios = [], []
-                    for index, row in enumerate(result["rows"]):
-                        ratio = RationalAmount.from_decimal(format(Decimal(str(row["total_weight_pct"])), "f")) / RationalAmount(100)
-                        if ratio.numerator <= 0:
-                            continue
+                    resolved = sorted(((row_ratio(row), row) for row in result["rows"]), key=lambda item: item[0], reverse=True)
+                    resolved = [(ratio, row) for ratio, row in resolved if ratio.numerator > 0]
+                    for index, (ratio, row) in enumerate(resolved[:25]):
                         ratios.append(ratio)
 
                         def contribution_view(name, value, as_of=None):
@@ -6324,11 +6347,24 @@ def create_app(
                         segments.append({**geometry, "slot": None if other else index + 1,
                                          "label": "Sonstige / nicht aufgelöst" if other else entries[index]["label"],
                                          "percent": percent_text(chart_ratios[index])})
-                    further["xray"] = {"key": "xray", "title": "X-Ray – 25 größte Positionen",
-                                       "entries": entries, "segments": segments, "total": sections[0]["total"],
-                                       "calculated": 0, "as_of": result.get("data_as_of")}
-                else:
-                    from portman_v10.application.sector_analysis import sector_groups, UNCLASSIFIED
+                    found = [entry for entry in entries if not query or query.casefold() in entry["label"].casefold()
+                             or (entry["isin"] and query.casefold() in entry["isin"].casefold())]
+                    asset_section = {"key": "xray", "title": "Nach Unternehmen (25 größte)", "entries": found, "segments": segments,
+                                     "total": sections[0]["total"], "calculated": 0, "as_of": result.get("data_as_of"),
+                                     "unresolved_funds": unresolved_funds}
+                    spread = concentration([ratio for ratio, _row in resolved])
+                    if spread is not None:
+                        concentration_view = {"largest": percent_text(spread.largest), "top5": percent_text(spread.top5),
+                                              "top10": percent_text(spread.top10), "resolved": True,
+                                              "effective": neu_view.de_number(format(spread.effective, ".1f"), min_decimals=1)}
+                if dim in look_dims:
+                    if not xray_on:
+                        from portman_v10.application.portfolio_check import FUND_CLASSES
+                        from portman_v10.application.security_details import apply_details
+                        held = ((masters[group.key], group.ratio) for group in weighting.dimensions[0].groups)
+                        result = {**result, "rows": undissolved_rows(
+                            [(master.name, master.isin, ratio, master.asset_type in FUND_CLASSES) for master, ratio in held], result["rows"])}
+                        result["rows"] = apply_details(result["rows"], workflow.get_security_details())
                     if dim in {"region", "land"}:
                         from portman_v10.application.region_analysis import region_groups, country_groups
                         groups = (region_groups if dim == "region" else country_groups)(result["rows"])
@@ -6338,11 +6374,20 @@ def create_app(
                     else:
                         groups = sector_groups(result["rows"], dimension="industry" if dim == "branche" else "sector")
 
-                    def member_views(positions):
+                    from portman_v10.application.sector_analysis import MANUAL
+                    from portman_v10.application.security_details import details_key
+
+                    def member_views(positions, unassigned=False):
                         members = [{"name": position.name, "isin": position.isin,
                                     "percent": neu_view.de_number((position.ratio * RationalAmount(100)).display(4), min_decimals=4),
                                     "classification_source": position.classification_source}
                                    for position in positions]
+                        # Eingabe von Hand: bei eigenen Angaben und den 50 größten nicht zugeordneten Unternehmen (Seitengröße).
+                        for index, member in enumerate(members):
+                            if member["classification_source"] == MANUAL or (
+                                    unassigned and index < 50 and member["name"] != "Nicht aufgelöster Depotanteil"):
+                                member["edit_url"] = url_for("neu_security_details", wertpapier=details_key(member["isin"], member["name"]),
+                                                             name=member["name"], dim=dim)
                         if dim == "groesse":
                             for member, position in zip(members, positions):
                                 value = position.market_cap_eur
@@ -6367,12 +6412,12 @@ def create_app(
                                  "calculated": 0, "isin": None, "url": None}
                         if dim == "region":
                             entry["countries"] = [{"name": country.name, "percent": percent_text(country.ratio),
-                                                   "members": member_views(country.positions)}
+                                                   "members": member_views(country.positions, country.name == UNCLASSIFIED)}
                                                   for country in group.countries]
                             entry["count"] = len(group.countries)
                             entry["position_count"] = sum(len(country.positions) for country in group.countries)
                         else:
-                            entry["members"] = member_views(group.positions)
+                            entry["members"] = member_views(group.positions, group.name == UNCLASSIFIED)
                             entry["count"] = len(group.positions)
                         entries.append(entry)
                     chart = [(group.ratio, entry) for group, entry in zip(groups, entries)]
@@ -6387,34 +6432,37 @@ def create_app(
                     further[dim] = {"key": dim, "title": {"branche": "Nach Branche", "sektor": "Nach Sektor", "region": "Nach Region", "land": "Nach Land", "groesse": "Nach Unternehmensgröße"}[dim], "entries": entries,
                                          "segments": segments, "total": sections[0]["total"], "calculated": 0,
                                          "as_of": result.get("data_as_of")}
-                further[dim]["unresolved_funds"] = [
-                    {"name": fund["name"], "percent": neu_view.de_number(format(Decimal(str(fund["weight_pct"])), ".2f"), min_decimals=2)}
-                    for fund in result.get("unresolved_funds", ()) if fund["weight_pct"] > 0
-                ]
             except (OSError, ValueError, KeyError, TypeError, ApplicationError) as failure:
-                title = {"xray": "X-Ray", "sektor": "Sektor", "branche": "Branche", "region": "Region", "land": "Land", "groesse": "Unternehmensgröße"}[dim]
-                error = error or f"{title} konnte nicht geladen werden: {failure}"
-                further[dim] = {"key": dim, "title": title, "entries": (), "segments": ()}
+                if xray_load:
+                    xray_error = f"Fonds konnten nicht aufgelöst werden, sie zählen hier als eine Position: {failure}"
+                    asset_section = sections[0]
+                if dim in look_dims:
+                    title = look_dims[dim]
+                    error = error or f"{title} konnte nicht geladen werden: {failure}"
+                    further[dim] = {"key": dim, "title": title, "entries": (), "segments": ()}
         dim = dim if dim in further else "klasse"
         dims = (("klasse", "Anlageklasse"), ("depot", "Depot"), ("waehrung", "Kurswährung"), ("sektor", "Sektor"),
-                ("branche", "Branche"), ("region", "Region"), ("land", "Land"), ("groesse", "Unternehmensgröße"), ("xray", "X-Ray"))
-        dim_labels = {"sektor": "Sektor", "branche": "Branche", "region": "Region", "land": "Land", "groesse": "Unternehmensgröße"}
+                ("branche", "Branche"), ("region", "Region"), ("land", "Land"), ("groesse", "Unternehmensgröße"))
         link = ANALYSIS_LINKS.get(tab)
-        return render_template(
-            "neu/analyse.html", tab=tab, tabs=ANALYSIS_TABS, sections=sections, summary=summary, unvalued=unvalued,
+        response = app.make_response(render_template(
+            "neu/analyse.html", xray_on=xray_on, xray_error=xray_error, xray_pending=xray_on and not xray_load, look_dims=look_dims, tab=tab, tabs=ANALYSIS_TABS, sections=sections, summary=summary, unvalued=unvalued,
             expanded_sections=frozenset(request.args.getlist("expanded")),
-            dim=dim, dims=tuple((key, label or dim_labels[key], label is not None) for key, label in dims),
-            asset_section=sections[0] if sections else None, further_section=further.get(dim),
+            dim=dim, dims=tuple((key, label, True) for key, label in dims),
+            asset_section=asset_section, further_section=further.get(dim),
             query=query, as_of_text=neu_view.german_date(as_of), as_of_input=as_of.strftime("%d.%m.%Y"),
             is_today=as_of == today, step=step, steps=STEPS, depots=depots, selected_depot=requested_depot, error=error,
             tab_link=(url_for(link[0]), link[1]) if link else None, data_revision=data_revision,
             returns=returns_view, perf_map=map_view, rp="q" if request.args.get("rp") == "q" else "m",
-            concentration=concentration_view, rebalancing=rebalancing_view, ist=check_view, netto=net_view, fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view, forecast=forecast_view,
+            concentration=concentration_view, rebalancing=rebalancing_view, corr=corr_view, corr_years=corr_years, ist=check_view, netto=net_view, fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view, forecast=forecast_view,
             manual_ok=request.args.get("manual_ok"), manual_error=request.args.get("manual_error"),
             cp="j" if request.args.get("cp") == "j" else "m",
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
             prices_url=url_for("neu_fetch_api_prices"),
-            nav=neu_view.NEU_NAV, active="neu_analysis_page", branch=branch, commit=commit, profile=profile)
+            nav=neu_view.NEU_NAV, active="neu_analysis_page", branch=branch, commit=commit, profile=profile))
+        if xray_choice is not None:
+            # Reine Anzeigeauswahl je Gerät; übersteht im Gegensatz zur Sitzung einen Neustart des Servers.
+            response.set_cookie("v10_xray", xray_choice, max_age=365 * 86400, httponly=True, samesite="Lax", secure=request.is_secure)
+        return response
 
     def background_pending() -> int:
         """Hintergrunddienst (docs/Hintergrunddienst.md): offene Vorschauen des Ordnerlaufs; ohne Dienst 0."""
@@ -6471,6 +6519,11 @@ def create_app(
                                branch=branch, commit=commit, profile=profile)
 
     from portman_v10.web.portfolio_check import register_portfolio_check
+    from portman_v10.web.security_details import register_security_details
+
+    register_security_details(app, workflow, all_pages=all_pages, page_args=lambda: dict(
+        csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)), nav=neu_view.NEU_NAV, active="neu_analysis_page",
+        branch=branch, commit=commit, profile=profile))
     portfolio_check_view = register_portfolio_check(
         app, workflow, state=neu_request_state, all_pages=all_pages, euro=plain_euro, percent=percent_points, number=parse_german_decimal,
         shares=share_count, account_names=lambda: account_names(), class_labels=ASSET_CLASS_LABELS)

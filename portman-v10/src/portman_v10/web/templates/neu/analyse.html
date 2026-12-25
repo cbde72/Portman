@@ -48,7 +48,7 @@
                   <thead><tr><th scope="col">Unternehmen / Position</th><th scope="col">Depotanteil</th></tr></thead>
                   <tbody>
                     {% for member in country.members %}
-                    <tr><th scope="row">{{ member.name }}{% if member.isin %}<small>{{ member.isin }}</small>{% endif %}{% if member.classification_source %}<small>{{ member.classification_source }}</small>{% endif %}</th><td>{{ member.percent }}&nbsp;%</td></tr>
+                    <tr><th scope="row">{{ member.name }}{% if member.isin %}<small>{{ member.isin }}</small>{% endif %}{% if member.classification_source %}<small>{{ member.classification_source }}</small>{% endif %}{% if member.edit_url %}<small><a href="{{ member.edit_url }}">Angaben eintragen</a></small>{% endif %}</th><td>{{ member.percent }}&nbsp;%</td></tr>
                     {% endfor %}
                   </tbody>
                 </table>
@@ -62,7 +62,7 @@
                 <thead><tr><th scope="col">Unternehmen / Position</th>{% if section.key == "groesse" %}<th scope="col">Marktkapitalisierung</th>{% endif %}<th scope="col">Depotanteil</th></tr></thead>
                 <tbody>
                 {% for member in entry.members %}
-                  <tr><th scope="row">{{ member.name }}{% if member.isin %}<small>{{ member.isin }}</small>{% endif %}{% if member.classification_source and section.key != "groesse" %}<small>{{ member.classification_source }}</small>{% endif %}</th>{% if section.key == "groesse" %}<td title="{{ member.classification_source or '' }}">{{ member.market_cap or "unbekannt" }}{% if member.market_cap_as_of %}<small>{{ member.market_cap_as_of }}</small>{% endif %}</td>{% endif %}<td>{{ member.percent }}&nbsp;%</td></tr>
+                  <tr><th scope="row">{{ member.name }}{% if member.isin %}<small>{{ member.isin }}</small>{% endif %}{% if member.classification_source and section.key != "groesse" %}<small>{{ member.classification_source }}</small>{% endif %}{% if member.edit_url %}<small><a href="{{ member.edit_url }}">Angaben eintragen</a></small>{% endif %}</th>{% if section.key == "groesse" %}<td title="{{ member.classification_source or '' }}">{{ member.market_cap or "unbekannt" }}{% if member.market_cap_as_of %}<small>{{ member.market_cap_as_of }}</small>{% endif %}</td>{% endif %}<td>{{ member.percent }}&nbsp;%</td></tr>
                 {% endfor %}
                 </tbody>
               </table>
@@ -133,32 +133,45 @@
       <h2 class="section-title">Gewichtungsanalyse</h2>
       {% if summary %}<p class="section-sub" id="an-summary">{{ summary.assets }} {{ "Wertpapier" if summary.assets == 1 else "Wertpapiere" }} · {{ summary.classes }} {{ "Anlageklasse" if summary.classes == 1 else "Anlageklassen" }} · {{ summary.depots }} {{ "Depot" if summary.depots == 1 else "Depots" }} · {{ summary.currencies }} {{ "Kurswährung" if summary.currencies == 1 else "Kurswährungen" }} · Anteil am Kurswert in EUR</p>{% endif %}
     </div>
+    <div class="fee-bar">
+      <a class="switch{% if xray_on %} is-on{% endif %}" role="switch" aria-checked="{{ 'true' if xray_on else 'false' }}" id="an-xray"
+         href="{{ url_for('neu_analysis_page', tab='gewichtung', dim=dim, date=as_of_input, step=step, depot=selected_depot or none, q=query or none, xray='0' if xray_on else '1') }}"><span class="switch-knob" aria-hidden="true"></span>X-Ray: in Fonds und ETFs hineinschauen</a>
+    </div>
+    {% if unvalued %}<p class="chip chip-warn" id="an-unvalued" title="{{ unvalued|join(', ') }}">ohne Kurswert in EUR, nicht gewichtet: {{ unvalued|length }}</p>{% endif %}
+    {% set load_url = url_for('neu_analysis_page', tab='gewichtung', dim=dim, date=as_of_input, step=step, depot=selected_depot or none, q=query or none, laden='1') %}
+    <div id="an-weights"{% if xray_pending and asset_section %} hx-get="{{ load_url }}" hx-trigger="load" hx-select="#an-weights" hx-swap="outerHTML"{% endif %}>
+    {% if xray_pending and asset_section %}<p class="note" role="status">Fonds werden aufgelöst … <a href="{{ load_url }}">Direkt öffnen</a></p>{% endif %}
+    {% if xray_error %}<p class="alert" role="alert">{{ xray_error }}</p>{% endif %}
     {% if concentration %}<dl class="kpis card" id="an-concentration">
       <div class="kpi"><dt>Größte Position</dt><dd>{{ concentration.largest }}&nbsp;%</dd></div>
       <div class="kpi"><dt>Größte 5</dt><dd>{{ concentration.top5 }}&nbsp;%</dd></div>
       <div class="kpi"><dt>Größte 10</dt><dd>{{ concentration.top10 }}&nbsp;%</dd></div>
-      <div class="kpi" title="1 ÷ Summe der quadrierten Anteile. Fonds und ETFs zählen als eine Position, ihre innere Streuung ist nicht enthalten."><dt>Streut wie gleich große Positionen</dt><dd>{{ concentration.effective }}</dd></div>
+      <div class="kpi" title="1 ÷ Summe der quadrierten Anteile. {% if concentration.resolved %}Fonds und ETFs sind in ihre Unternehmen zerlegt; der nicht aufgelöste Rest ist nicht enthalten, der Wert ist daher eine Obergrenze.{% else %}Fonds und ETFs zählen als eine Position, ihre innere Streuung ist nicht enthalten.{% endif %}"><dt>Streut wie gleich große Positionen</dt><dd>{{ concentration.effective }}</dd></div>
     </dl>{% endif %}
-    {% if unvalued %}<p class="chip chip-warn" id="an-unvalued" title="{{ unvalued|join(', ') }}">ohne Kurswert in EUR, nicht gewichtet: {{ unvalued|length }}</p>{% endif %}
     {% if asset_section %}
     <section class="weight-section" aria-labelledby="an-sec-asset">
       <h3 id="an-sec-asset">{{ asset_section.title }}</h3>
+      {% if asset_section.unresolved_funds %}<p class="note">Für diesen Stichtag fehlen Positionslisten: {% for fund in asset_section.unresolved_funds %}{{ fund.name }} ({{ fund.percent }} %){% if not loop.last %}, {% endif %}{% endfor %}. Anteil bleibt nicht aufgelöst.</p>{% endif %}
+      {% if asset_section.as_of %}<p class="note">Fonds- und ETF-Positionslisten: letzter verfügbarer Stand bis {{ asset_section.as_of }}. Der Rest erscheint im Ring als „Sonstige / nicht aufgelöst“.</p>{% endif %}
       {{ weight_block(asset_section, query) }}
     </section>
     {% endif %}
+    </div>
     {% if further_section %}
     <section class="weight-section" aria-labelledby="an-further">
       <h3 id="an-further">Weitere Gewichtungen</h3>
       <nav class="subtabs" aria-label="Weitere Gewichtungen">
         {% for key, label, available in dims %}{% if available %}<a class="subtab{% if key == dim %} is-active{% endif %}" href="{{ url_for('neu_analysis_page', tab='gewichtung', dim=key, date=as_of_input, depot=selected_depot or none, q=query or none) }}#an-further"{% if key == dim %} aria-current="page"{% endif %}>{{ label }}</a>{% else %}<span class="subtab is-disabled" title="Braucht Fundamentaldaten der Wertpapiere (nicht angebunden)">{{ label }}</span>{% endif %}{% endfor %}
       </nav>
-      {% if further_section.unresolved_funds %}<p class="note">Für diesen Stichtag fehlen Positionslisten: {% for fund in further_section.unresolved_funds %}{{ fund.name }} ({{ fund.percent }} %){% if not loop.last %}, {% endif %}{% endfor %}. Anteil bleibt nicht aufgelöst.</p>{% endif %}
-      {% if dim in ("xray", "sektor", "branche", "region", "land", "groesse") and further_section.as_of %}<p class="note">Fonds- und ETF-Positionslisten: letzter verfügbarer Stand bis {{ further_section.as_of }}. Gewichte bezogen auf den bewerteten Depotbestand.</p>{% endif %}
+      {% if dim not in look_dims %}<p class="note">Diese Gewichtung gilt für die gehaltenen Wertpapiere; der Schalter X-Ray ändert sie nicht.</p>
+      {% elif not xray_on %}<p class="note">X-Ray ist aus: Fonds und ETFs stehen ungeteilt in einer eigenen Gruppe, zugeordnet sind nur direkt gehaltene Wertpapiere.</p>{% endif %}
+      {% if dim in look_dims %}<p class="note"><a href="{{ url_for('neu_security_details', dim=dim) }}">Sektor, Branche, Land oder Größe von Hand eintragen</a></p>{% endif %}
       <div id="an-sec-{{ further_section.key }}">{{ weight_block(further_section, "") }}</div>
     </section>
     {% endif %}
-    <p class="note">Anteil = Kurswert ÷ Summe der bewerteten Kurswerte (Report, sonst Kurs-API bzw. letzte Abrechnung; berechnete Werte gekennzeichnet). {% if dim == "xray" %}X-Ray zeigt die 25 größten Positionen im Ring; der Rest bleibt als „Sonstige / nicht aufgelöst“ sichtbar.{% elif dim == "sektor" %}Sektoren berücksichtigen alle aufgelösten Positionen, fehlende Zuordnungen und nicht aufgelöste Depotanteile unter „Nicht zugeordnet“.{% elif dim == "branche" %}Branchengruppen nach GICS und kompatiblen öffentlichen Klassifikationen. Fehlende Zuordnungen und nicht aufgelöste Depotanteile erscheinen unter „Nicht zugeordnet“.{% elif dim == "region" %}Regionen nach UN-Geoschema (Japan separat, Zypern in Europa). Länder und Unternehmen werden nach ihrem wirtschaftlichen Risikoland bzw. vorliegenden Unternehmensländerangaben gruppiert. Alle Gewichte beziehen sich auf das gesamte bewertete Depot. Fehlende Angaben erscheinen unter „Nicht zugeordnet“.{% elif dim == "land" %}Die Grafik zeigt die 25 größten Länder, sonstige Länder und nicht zugeordnete Anteile separat. Die Liste enthält sämtliche Länder und ihre Unternehmen mit Anteilen am gesamten bewerteten Depot.{% elif dim == "groesse" %}Marktkapitalisierung in EUR zum letzten verfügbaren Datenstand bis zum gewählten Stichtag. Mega Cap ab 200 Mrd., Large Cap ab 10 Mrd., Mid Cap ab 2 Mrd., Small Cap ab 300 Mio., darunter Micro Cap. Fehlende Werte und nicht anwendbare Positionen erscheinen unter „Nicht zugeordnet“.{% else %}Die Grafik zeigt die 8 größten Gruppen, den Rest als „Sonstige“; die Liste zeigt alle.{% endif %}</p>
+    <p class="note">Anteil = Kurswert ÷ Summe der bewerteten Kurswerte (Report, sonst Kurs-API bzw. letzte Abrechnung; berechnete Werte gekennzeichnet). {% if dim == "sektor" %}Sektoren berücksichtigen alle aufgelösten Positionen, fehlende Zuordnungen und nicht aufgelöste Depotanteile unter „Nicht zugeordnet“.{% elif dim == "branche" %}Branchengruppen nach GICS und kompatiblen öffentlichen Klassifikationen. Fehlende Zuordnungen und nicht aufgelöste Depotanteile erscheinen unter „Nicht zugeordnet“.{% elif dim == "region" %}Regionen nach UN-Geoschema (Japan separat, Zypern in Europa). Länder und Unternehmen werden nach ihrem wirtschaftlichen Risikoland bzw. vorliegenden Unternehmensländerangaben gruppiert. Alle Gewichte beziehen sich auf das gesamte bewertete Depot. Fehlende Angaben erscheinen unter „Nicht zugeordnet“.{% elif dim == "land" %}Die Grafik zeigt die 25 größten Länder, sonstige Länder und nicht zugeordnete Anteile separat. Die Liste enthält sämtliche Länder und ihre Unternehmen mit Anteilen am gesamten bewerteten Depot.{% elif dim == "groesse" %}Marktkapitalisierung in EUR zum letzten verfügbaren Datenstand bis zum gewählten Stichtag. Mega Cap ab 200 Mrd., Large Cap ab 10 Mrd., Mid Cap ab 2 Mrd., Small Cap ab 300 Mio., darunter Micro Cap. Fehlende Werte und nicht anwendbare Positionen erscheinen unter „Nicht zugeordnet“.{% else %}Die Grafik zeigt die 8 größten Gruppen, den Rest als „Sonstige“; die Liste zeigt alle.{% endif %}</p>
   {% elif tab == "rebalancing" %}{% include "neu/_rebalancing.html" %}
+  {% elif tab == "korrelation" %}{% include "neu/_korrelation.html" %}
   {% elif tab == "ist" %}{% include "neu/_ist_stand.html" %}
   {% elif tab == "netto" %}{% include "neu/_netto.html" %}
   {% elif tab == "gebuehren" %}

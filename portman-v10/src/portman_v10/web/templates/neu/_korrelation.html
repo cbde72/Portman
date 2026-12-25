@@ -1,0 +1,19 @@
+{# Reiter Korrelation (V10-393): Matrix aller Positionen der Depotauswahl. #}
+<h2 class="section-title">Korrelation</h2>
+<p class="section-sub">Alle Positionen, {% for depot in depots if depot.account_id == selected_depot %}{{ depot.name }}{% else %}alle Depots{% endfor %}. 1 = immer gleich, 0 = unabhängig, −1 = gegenläufig.</p>
+<nav class="subtabs" aria-label="Zeitraum">{% for value in (1, 3) %}<a class="subtab{% if value == corr_years %} is-active{% endif %}" href="{{ url_for('neu_analysis_page', tab='korrelation', jahre=value, date=as_of_input, step=step, depot=selected_depot or none, q=query or none) }}"{% if value == corr_years %} aria-current="page"{% endif %}>{{ value }} {{ "Jahr" if value == 1 else "Jahre" }}</a>{% endfor %}</nav>
+{% if corr %}
+{% if corr.heads|length < 2 %}<div class="empty"><p class="empty-title">Zu wenige Positionen mit gespeicherten Kursen</p></div>
+{% else %}
+{% macro pairs(title, items) %}<div class="card fee-table-wrap"><table class="fee-table"><caption>{{ title }}</caption>
+  <tbody>{% for item in items %}<tr><th scope="row">{{ item.left }}<span class="sub">{{ item.right }}</span></th><td class="num" title="{{ item.weeks }} gemeinsame Wochen">{{ item.value }}</td></tr>{% endfor %}</tbody></table></div>{% endmacro %}
+<div class="card corr-all" tabindex="0" role="region" aria-label="Korrelationsmatrix aller Positionen">
+  <table class="corr-table" id="an-corr-all">
+    <thead><tr><th scope="col">Position</th>{% for head in corr.heads %}<th scope="col" title="{{ head.name }}"><abbr title="{{ head.name }}">{{ head.number }}</abbr></th>{% endfor %}</tr></thead>
+    <tbody>{% for row in corr.rows %}<tr><th scope="row" title="{{ row.name }} · {{ row.weight }} %"><span>{{ row.number }}</span> {{ row.name }}</th>{% for cell in row.cells %}<td class="{{ cell.tone }}" title="{{ row.name }} und {{ corr.heads[loop.index0].name }}: {% if cell.text == '–' %}zu wenige gemeinsame Wochen{% else %}{{ cell.text }}{% if cell.weeks %} · {{ cell.weeks }} Wochen{% endif %}{% endif %}">{{ cell.text }}</td>{% endfor %}</tr>{% else %}<tr><td colspan="{{ corr.heads|length + 1 }}">Kein Treffer</td></tr>{% endfor %}</tbody>
+  </table>
+</div>
+<div class="corr-grid corr-pairs">{{ pairs("Laufen am stärksten gleich", corr.highest) }}{{ pairs("Laufen am wenigsten gleich", corr.lowest) }}</div>
+{% endif %}
+<p class="note">Wochenrenditen in EUR vom {{ corr.since }} bis {{ corr.until }} aus dem <a href="{{ url_for('neu_market_cache') }}">lokalen Kurscache</a>, bereinigte Kurse. Jedes Paar vergleicht seine gemeinsamen Wochen, mindestens {{ corr.min_weeks }}. Sortiert nach Depotanteil, einbezogen: {{ corr.covered }}&nbsp;% des Depots.{% if corr.missing %} Ohne ausreichende Kurse: {{ corr.missing|join(", ") }}.{% endif %}</p>
+{% endif %}

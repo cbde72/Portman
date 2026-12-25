@@ -21,6 +21,8 @@ _SECTORS = {
 _ALIASES = {alias.strip().casefold(): sector for sector, aliases in _SECTORS.items() for alias in (sector, *aliases)}
 UNCLASSIFIED = "Nicht zugeordnet"
 SECTOR_NAMES = tuple(_SECTORS)
+MANUAL = "von Hand"
+FUNDS = "Fonds und ETFs"      # eigene Gruppe, wenn die Fonds nicht aufgelöst werden (X-Ray aus)
 
 # GICS-Ebene 2: Branchengruppen. Codes sind stabiler als übersetzte Anlegertexte.
 INDUSTRY_GROUPS = {
@@ -60,19 +62,37 @@ class SectorGroup:
     positions: tuple[SectorPosition, ...]
 
 
+def row_ratio(row) -> RationalAmount:
+    """Depotanteil einer Zeile: genau aus der Gewichtung oder als Prozentwert des Datenservers."""
+    if "ratio" in row:
+        return row["ratio"]
+    return RationalAmount.from_decimal(format(Decimal(str(row["total_weight_pct"])), "f")) / RationalAmount(100)
+
+
+def undissolved_rows(positions, resolved):
+    """X-Ray aus: je gehaltenem Wertpapier (Name, ISIN, Anteil, ist Fonds) eine Zeile.
+
+    Die Zuordnung direkt gehaltener Papiere kommt aus den aufgelösten Zeilen mit gleicher ISIN; Fonds bleiben ungeteilt."""
+    known = {row["isin"]: row for row in resolved if row.get("isin")}
+    return [{**({} if is_fund else known.get(isin, {})), "name": name, "isin": isin, "ratio": ratio, "is_fund": is_fund}
+            for name, isin, ratio, is_fund in positions]
+
+
 def sector_groups(rows, *, dimension="sector"):
     groups = {}
     for row in rows:
-        ratio = RationalAmount.from_decimal(format(Decimal(str(row["total_weight_pct"])), "f")) / RationalAmount(100)
+        ratio = row_ratio(row)
         if ratio.numerator == 0:
             continue
         classification = row.get("industry_classification") or {}
-        if dimension == "industry":
+        if row.get("is_fund"):
+            key, source = FUNDS, None
+        elif dimension == "industry":
             key = INDUSTRY_GROUPS.get(str(classification.get("industry_group_code", ""))) or UNCLASSIFIED
             source = classification.get("classification_system") if key != UNCLASSIFIED else None
         else:
             key = sector_label(row.get("sector")) or UNCLASSIFIED
-            source = None
+            source = row.get("sector_basis") if key != UNCLASSIFIED else None
         groups.setdefault(key, []).append(SectorPosition(row["name"], row.get("isin"), ratio, source))
 
     # Unaufgelöste Anteile, etwa nicht enthaltene Fondsbestandteile, gehören zum

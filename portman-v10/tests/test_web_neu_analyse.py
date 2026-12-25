@@ -137,8 +137,8 @@ class NeuAnalysePageTests(unittest.TestCase):
         combined.assert_called_once()
         self.assertEqual(combined.call_args.kwargs["holdings_as_of"], DAY)
         self.assertIn("Historischer Fonds (5,00 %)", html)
-        xray = html[html.index('id="an-sec-xray"'):]
-        self.assertIn('aria-current="page">X-Ray</a>', html)
+        xray = html[html.index('id="an-sec-asset"'):html.index('id="an-further"')]
+        self.assertIn('aria-checked="true" id="an-xray"', html)
         self.assertEqual(xray.count('class="weight-row"'), 25)
         self.assertIn("Basiswert 0: 5,00 %", xray)
         self.assertIn("Sonstige / nicht aufgelöst: 5,00 %", xray)
@@ -154,6 +154,49 @@ class NeuAnalysePageTests(unittest.TestCase):
         self.assertNotIn("Nicht gehaltener ETF", xray)
         self.assertIn("unbekannt", xray)
         self.assertIn("Direkt 0,00", xray)
+
+    def _resolved(self):
+        stock = self.instruments[1]
+        return {"data_as_of": "2026-03-30", "rows": [
+            {"name": stock.name, "isin": stock.isin, "total_weight_pct": 40, "sector": "Energy", "country_code": "DE",
+             "direct_holding": {"contribution_pct": 10}, "funds": []},
+            {"name": "Nur im Fonds", "isin": "US0000000001", "total_weight_pct": 50, "sector": "Utilities", "country_code": "US", "funds": []}]}
+
+    def test_switch_loads_later_and_is_remembered(self):
+        with patch("portman_v10.infrastructure.xray.combined_positions", return_value=self._resolved()) as combined:
+            html = self._get("/neu/analyse?date=2026-03-31")
+            self.assertIn('hx-select="#an-weights"', html)
+            combined.assert_not_called()
+            loaded = self._get("/neu/analyse?date=2026-03-31&laden=1")
+            self.assertNotIn('hx-select="#an-weights"', loaded)
+            self.assertIn("Nur im Fonds", loaded)
+            self.assertIn("Fonds und ETFs sind in ihre Unternehmen zerlegt", loaded)
+            combined.reset_mock()
+            off = self._get("/neu/analyse?date=2026-03-31&xray=0")
+            self.assertIn('aria-checked="false" id="an-xray"', off)
+            again = self._get("/neu/analyse?date=2026-03-31")
+            self.assertIn('aria-checked="false" id="an-xray"', again)
+            self.assertNotIn('hx-select="#an-weights"', again)
+            self.assertIn("Fonds und ETFs zählen als eine Position", again)
+            combined.assert_not_called()
+            self.assertIn('aria-checked="true" id="an-xray"', self._get("/neu/analyse?date=2026-03-31&xray=1"))
+
+    def test_switched_off_funds_stay_one_group_in_every_weighting(self):
+        for dim in ("sektor", "branche", "region", "land", "groesse"):
+            with self.subTest(dim), patch("portman_v10.infrastructure.xray.combined_positions", return_value=self._resolved()):
+                html = self._get(f"/neu/analyse?date=2026-03-31&dim={dim}&xray=0")
+                part = html[html.index(f'id="an-sec-{dim}"'):]
+                self.assertIn("Fonds und ETFs: ", part)
+                self.assertNotIn("Nur im Fonds", part)
+                self.assertNotIn("Nicht aufgelöster Depotanteil", part, "die Anteile ergeben genau 100 %")
+                self.assertIn("X-Ray ist aus", html)
+
+    def test_failing_data_server_keeps_the_securities(self):
+        with patch("portman_v10.infrastructure.xray.combined_positions", side_effect=OSError("aus")):
+            html = self._get("/neu/analyse?date=2026-03-31&laden=1")
+        self.assertIn("Fonds konnten nicht aufgelöst werden", html)
+        self.assertNotIn('hx-select="#an-weights"', html)
+        self.assertIn("Fonds 1", html)
 
     def test_sector_uses_all_positions_and_lists_companies(self):
         rows = [{"name": f"IT-Unternehmen {index}", "isin": f"DE00000000{index:02d}",

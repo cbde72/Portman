@@ -2120,6 +2120,19 @@ class FakeService(OfflineOnlineService):
         from portman_v10.application.comparison import ComparisonSeries
         return ComparisonSeries(key, key, error="Datenserver ist in der Testanwendung nicht verbunden.")
 
+    def get_position_correlation(self, as_of, account_ids=(), years=3):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Korrelation ist in der Testanwendung nicht verfügbar.")
+
+    def get_security_details(self):
+        return dict(getattr(self, "security_details", {}))
+
+    def save_security_details(self, key, value):
+        if value.problem() or not key:
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, value.problem() or "ISIN oder Name fehlt.")
+        self.security_details = {name: item for name, item in self.get_security_details().items() if name != key}
+        if not value.is_empty():
+            self.security_details[key] = value
+
     def get_analysis_settings(self):
         from portman_v10.application.portfolio_health import AnalysisSettings
         return getattr(self, "analysis_settings", AnalysisSettings())

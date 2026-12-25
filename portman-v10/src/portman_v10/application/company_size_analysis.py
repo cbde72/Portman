@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from datetime import date
 
-from portman_v10.application.sector_analysis import UNCLASSIFIED
+from portman_v10.application.sector_analysis import FUNDS, MANUAL, UNCLASSIFIED, row_ratio
 from portman_v10.domain.rational import RationalAmount
 
 
@@ -37,7 +37,7 @@ def size_groups(rows, as_of: date):
     groups = {}
     total = RationalAmount(0)
     for row in rows:
-        ratio = RationalAmount.from_decimal(format(Decimal(str(row["total_weight_pct"])), "f")) / RationalAmount(100)
+        ratio = row_ratio(row)
         if not ratio.numerator:
             continue
         snapshots = [item for item in row.get("market_cap_snapshots", ()) if item.get("as_of", "") <= as_of.isoformat()
@@ -49,8 +49,12 @@ def size_groups(rows, as_of: date):
             label = next(name for threshold, name in SIZE_CLASSES if value >= threshold)
         else:
             value = None
-        position = SizePosition(row["name"], row.get("isin"), ratio, value, snapshot.get("as_of") if value is not None else None,
-                                snapshot.get("source") if value is not None else None)
+            if row.get("is_fund"):
+                label = FUNDS
+        source = snapshot.get("source") if value is not None else None
+        if row.get("size_class"):       # Angabe von Hand
+            label, source = row["size_class"], MANUAL
+        position = SizePosition(row["name"], row.get("isin"), ratio, value, snapshot.get("as_of") if value is not None else None, source)
         groups.setdefault(label, []).append(position)
         total += ratio
     remainder = RationalAmount(1) - total

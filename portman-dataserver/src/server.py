@@ -33,6 +33,7 @@ from openfigi_service import OpenFigiService
 
 
 ROOT = Path(__file__).resolve().parent
+LOG = logging.getLogger("portman")
 DATA_DIR = Path(os.environ.get("PORTMAN_DATA_DIR", ROOT / "data"))
 BERLIN_TZ = ZoneInfo("Europe/Berlin")
 FETCH_RUNS_FILE = DATA_DIR / "fetch_last_runs.json"
@@ -528,6 +529,7 @@ def start_fetcher(interval_hours: float) -> None:
         ("Marketstack", "marketdata_scheduler.py", "MARKETSTACK_API_KEY", "marketstack"),
         ("SEC EDGAR", "sec_scheduler.py", "SEC_USER_AGENT"),
         ("Fundamentalkennzahlen", "fundamentals_scheduler.py", None),
+        ("Kennzahlen", "key_figures_scheduler.py", None),
         ("ETF-Positionslisten", "holdings_scheduler.py", None),
         ("Marktkapitalisierungen", "market_cap_scheduler.py", None),
     )
@@ -542,6 +544,8 @@ def start_fetcher(interval_hours: float) -> None:
         # Nach erfolgreichem Tages-Snapshot werden weitere Prüfungen desselben Tages übersprungen.
         "Marktkapitalisierungen": 2.0,
         "Fonds-Rücknahmepreise": 24.0,
+        # Je Wertpapier zwei Yahoo-Abrufe alle sieben Tage; Risiko und Entwicklung täglich aus gespeicherten Kursen.
+        "Kennzahlen": 24.0,
         # Öffentliche Seiten, je ISIN ein Abruf mit 3 s Abstand: einmal am Tag genügt (Termine ändern sich selten).
         "DivvyDiary Wertpapierseiten": 24.0,
     }
@@ -822,6 +826,7 @@ def api_openapi_spec() -> dict[str, Any]:
             "/api/v1/holdings/{isin}/positions": {"get": {"summary": "Bestandteile eines ETF als tabellarische JSON-Zeilen abrufen", "parameters": [{"name": "isin", "in": "path", "required": True, "schema": {"type": "string"}}, query("as_of", "Optionaler Stichtag YYYY-MM-DD"), query("q", "Optionale Suche in den Positionsfeldern"), query("limit", "Zeilen pro Seite, maximal 500"), query("offset", "Ergebnisoffset")], "responses": {"200": ok, "404": {"description": "Keine Positionsliste gefunden"}}}},
             "/api/v1/holdings/{isin}.{format}": {"get": {"summary": "ETF-Positionsliste als CSV oder Excel herunterladen", "parameters": [{"name": "isin", "in": "path", "required": True, "schema": {"type": "string"}}, {"name": "format", "in": "path", "required": True, "schema": {"type": "string", "enum": ["csv", "xlsx", "json"]}}], "responses": {"200": {"description": "Positionsdatei"}, "404": {"description": "Positionsdatei nicht gefunden"}}}},
             "/api/v1/market-capitalizations": {"get": {"summary": "Letzte Marktkapitalisierung je ISIN bis Stichtag (EUR)", "parameters": [query("as_of", "Stichtag YYYY-MM-DD"), query("isin", "Optionaler ISIN-Filter")], "responses": {"200": ok, "400": {"description": "Unzulässiges Datum"}}}},
+            "/api/v1/key-figures": {"get": {"summary": "Einheitliche Kennzahlen je Wertpapier (Bewertung, Ertragskraft, Bilanz, Wachstum, Risiko)", "parameters": [query("isin", "Optionaler ISIN-Filter")], "responses": {"200": ok}}},
             "/api/v1/fundamentals": {"get": {"summary": "Lokal gespeicherte Fundamentalkennzahlen abrufen", "parameters": [query("isin", "Optionaler ISIN-Filter")], "responses": {"200": ok}}},
             "/api/v1/indices": {"get": {"summary": "ETF-Benchmarks und Yahoo-Indexhistorien auflisten", "responses": {"200": ok}}},
             "/api/v1/indices/{id}": {"get": {"summary": "Yahoo-Indexhistorie abrufen", "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}, query("from", "Startdatum YYYY-MM-DD"), query("to", "Enddatum YYYY-MM-DD"), query("limit", "Maximal 5000 Zeilen"), query("offset", "Ergebnisoffset")], "responses": {"200": ok, "404": {"description": "Index nicht gefunden"}}}},
@@ -1095,6 +1100,19 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                                      "last_run": market_cap_store.run_status(path)})
                 except ValueError:
                     self._json(400, {"error": "as_of muss als Datum YYYY-MM-DD angegeben werden."})
+                return
+
+            if parsed.path == "/api/v1/key-figures":
+                try:
+                    payload = json.loads((DATA_DIR / "key_figures.json").read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    payload = {}
+                wanted = parse_qs(parsed.query).get("isin", [""])[0].upper()
+                rows = [{"isin": item["isin"], "name": item.get("name"), "symbol": item.get("symbol"), "currency": item.get("currency"),
+                         "checked_on": item.get("checked_on"), "error": item.get("error"), "figures": item.get("figures") or {},
+                         "financials": (item.get("yahoo") or {}).get("financials") or {}}
+                        for item in payload.get("securities", []) if not wanted or item["isin"].upper() == wanted]
+                self._json(200, {"fetched_at_utc": payload.get("fetched_at_utc"), "count": len(rows), "data": rows})
                 return
 
             if parsed.path == "/api/v1/fundamentals":
@@ -1489,7 +1507,7 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                 return
 
             if parsed.path in {"/api/v1", "/api/v1/"}:
-                self._json(200, {"name": "Portman Datenserver API", "version": "1.0.0", "openapi": "/api/v1/openapi.json", "docs": "/api/v1/docs", "status": "/api/v1/status", "providers": "/api/v1/providers", "data": "/api/v1/data", "indices": "/api/v1/indices", "factsheets": "/api/v1/factsheets", "factsheet_summary": "/api/v1/factsheet-summary", "fundamentals": "/api/v1/fundamentals", "holdings": "/api/v1/holdings", "kids": "/api/v1/kids", "prospectuses": "/api/v1/prospectuses"})
+                self._json(200, {"name": "Portman Datenserver API", "version": "1.0.0", "openapi": "/api/v1/openapi.json", "docs": "/api/v1/docs", "status": "/api/v1/status", "providers": "/api/v1/providers", "data": "/api/v1/data", "indices": "/api/v1/indices", "factsheets": "/api/v1/factsheets", "factsheet_summary": "/api/v1/factsheet-summary", "fundamentals": "/api/v1/fundamentals", "key_figures": "/api/v1/key-figures", "holdings": "/api/v1/holdings", "kids": "/api/v1/kids", "prospectuses": "/api/v1/prospectuses"})
                 return
 
             if parsed.path == "/api/v1/openapi.json":

@@ -1,10 +1,9 @@
 """Regionen, Länder und Unternehmensgewichte aus aufgelösten Depotpositionen."""
 from dataclasses import dataclass
-from decimal import Decimal
 import json
 from pathlib import Path
 
-from portman_v10.application.sector_analysis import SectorPosition, UNCLASSIFIED
+from portman_v10.application.sector_analysis import FUNDS, SectorPosition, UNCLASSIFIED, row_ratio
 from portman_v10.domain.rational import RationalAmount
 
 _COUNTRIES = json.loads(Path(__file__).with_name("country_regions.json").read_text(encoding="utf-8"))["countries"]
@@ -14,6 +13,10 @@ _ALIASES = {alias.strip().casefold(): code for code, country in _COUNTRIES.items
 def country_code(value):
     """Normalisiert ISO-Codes sowie englische und deutsche Ländernamen."""
     return _ALIASES.get(" ".join(str(value or "").split()).casefold())
+
+
+def country_names() -> dict[str, str]:
+    return {code: country["name"] for code, country in _COUNTRIES.items()}
 
 
 def region_names() -> tuple[str, ...]:
@@ -38,13 +41,15 @@ def region_groups(rows):
     grouped = {}
     total = RationalAmount(0)
     for row in rows:
-        ratio = RationalAmount.from_decimal(format(Decimal(str(row["total_weight_pct"])), "f")) / RationalAmount(100)
+        ratio = row_ratio(row)
         if not ratio.numerator:
             continue
         code = country_code(row.get("country_code") or row.get("country"))
         country = _COUNTRIES.get(code, {})
         region_name = country.get("region", UNCLASSIFIED)
         country_name = country.get("name", UNCLASSIFIED)
+        if row.get("is_fund"):
+            region_name = country_name = FUNDS
         position = SectorPosition(row["name"], row.get("isin"), ratio, row.get("country_basis") if code else None)
         grouped.setdefault(region_name, {}).setdefault(country_name, []).append(position)
         total += ratio

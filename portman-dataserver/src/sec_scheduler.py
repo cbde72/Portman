@@ -15,7 +15,9 @@ ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PORTMAN_DATA_DIR", ROOT / "data"))
 YAHOO_FILE = Path(os.environ.get("PORTMAN_SECURITY_CATALOG", DATA_DIR / "yahoo_initial_prices.json"))
 OUTPUT = DATA_DIR / "sec_fundamentals.json"
-TAGS = ("Assets", "Liabilities", "StockholdersEquity", "Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "NetIncomeLoss", "EarningsPerShareBasic", "CashAndCashEquivalentsAtCarryingValue")
+TAGS = ("Assets", "Liabilities", "StockholdersEquity", "Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "NetIncomeLoss", "EarningsPerShareBasic", "CashAndCashEquivalentsAtCarryingValue",
+        "GrossProfit", "OperatingIncomeLoss", "EarningsPerShareDiluted", "NetCashProvidedByUsedInOperatingActivities", "PaymentsToAcquirePropertyPlantAndEquipment",
+        "LongTermDebt", "InterestExpense", "CommonStockDividendsPerShareDeclared", "PaymentsOfDividends", "WeightedAverageNumberOfDilutedSharesOutstanding")
 
 
 def _json(url: str, user_agent: str) -> Any:

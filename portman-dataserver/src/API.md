@@ -28,6 +28,7 @@ Die API ist eine read-only REST-Schnittstelle. Sie gibt ausschließlich lokal ge
 | `GET /api/v1/data?provider=eodhd&isin=US0378331005&dataset=news_word_weights` | News-Wortgewichte |
 | `GET /api/v1/data?provider=eodhd&isin=US0378331005&dataset=actions` | Dividenden und Splits |
 | `GET /api/v1/data?provider=finnhub&isin=US0378331005&dataset=live` | Letzte gespeicherte Notierung |
+| `GET /api/v1/key-figures?isin=DE0008404005` | Einheitliche Kennzahlen je Wertpapier mit Stichtag: KGV, KBV, KUV, EV/EBITDA, Dividendenrendite, Margen, Eigenkapitalrendite, Verschuldung, Ausschüttungsquote, Wachstum, Entwicklung, Schwankung und größter Rückgang; dazu bis zu fünf Jahresabschlüsse |
 | `GET /api/v1/fx?currency=USD&from=2025-01-01` | EZB-Kurse (Einheiten Fremdwährung je EUR) |
 | `GET /api/v1/dividends?from=2025-01-01` | DivvyDiary-iCalendar-Ereignisse |
 | `GET /api/v1/dividends/outlook?isin=US7561091049` | DivvyDiary je ISIN (öffentliche Wertpapierseite, täglich): Forward-Dividende je Stück (`dividend_rate`, `dividend_currency`), Zahlweise und Termine der letzten 400 Tage samt angekündigter (`forecast` = false) bzw. geschätzter Zahlungen; Beträge als Dezimaltext |

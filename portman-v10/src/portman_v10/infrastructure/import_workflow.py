@@ -2664,7 +2664,21 @@ class ImportWorkflow(OnlineServiceMixin):
         """ETF-Durchschau: aufgelöste Depotpositionen vom Datenserver (zwischengespeichert)."""
         from portman_v10.infrastructure.xray import combined_positions
 
-        return combined_positions(weighting, holdings, masters, **options)
+        from portman_v10.application.security_details import apply_details
+
+        result = combined_positions(weighting, holdings, masters, **options)
+        return {**result, "rows": apply_details(result["rows"], self.get_security_details())}
+
+    def get_security_details(self):
+        """V10-392: Angaben von Hand (Sektor, Branche, Land, Unternehmensgröße) je ISIN bzw. Name."""
+        from portman_v10.infrastructure.security_details import load_details
+
+        return load_details(self.store.path.parent)
+
+    def save_security_details(self, key, value):
+        from portman_v10.infrastructure.security_details import save_details
+
+        save_details(self.store.path.parent, key, value)
 
     def _comparison_data(self):
         from portman_v10.infrastructure.comparison_data import ComparisonData
@@ -2757,6 +2771,18 @@ class ImportWorkflow(OnlineServiceMixin):
                              dimensions["klasse"].total, settings),
             correlation_report(prices, weights, {key: item.asset_type for key, item in masters.items()}, as_of),
             len(dimensions["klasse"].unvalued_instrument_ids), weighting.data_revision)
+
+    def get_position_correlation(self, as_of, account_ids=(), years=3):
+        """V10-393: Korrelation aller bewerteten Positionen der Depotauswahl aus dem lokalen Kurscache."""
+        from portman_v10.application.portfolio_health import position_correlation
+        from portman_v10.infrastructure.portfolio_health import cached_prices
+
+        weighting = self.get_portfolio_weighting(as_of, tuple(account_ids), "EUR")
+        weights = {group.key: group.ratio for item in weighting.dimensions if item.key == "asset" for group in item.groups}
+        masters = self._all_instruments()
+        isins = {key: masters[key].isin for key in weights if key in masters and masters[key].isin}
+        prices = cached_prices(self.market_data_cache(), isins, as_of) if isins else {}
+        return position_correlation(prices, weights, as_of, years, weighting.data_revision)
 
     def get_allocation_drift(self, as_of, account_ids=()):
         """Abweichung vom Zielgewicht je Anlageklasse ohne die aufwendige Korrelation (Hinweise, V10-388)."""

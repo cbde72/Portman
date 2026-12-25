@@ -22,6 +22,7 @@ ONE = RationalAmount(1)
 SHARPE_MIN_MONTHS = 12
 CORRELATION_YEARS = 3
 CORRELATION_MIN_WEEKS = 52
+PAIR_MIN_WEEKS = 26
 CORRELATION_MIN_SHARE = 0.001  # kleinere Anlageklassen (unter 0,1 % des Depots) sagen nichts über das Depot
 STRESS_SHARE = 5  # das schlechteste Fünftel der Wochen
 # Gewinne können nach einem Jahr Haltedauer steuerfrei sein (§ 23 EStG); die Abgeltungsteuer passt hier nicht sicher.
@@ -160,6 +161,68 @@ def _matrix(series: Mapping[str, list[float]], stress: list[int]) -> Correlation
         chosen = {key: pick(values) for key, values in series.items()}
         return tuple(tuple(1.0 if a == b else _pearson(chosen[a], chosen[b]) for b in keys) for a in keys)
     return CorrelationMatrix(keys, table(list), table(lambda values: [values[index] for index in stress]))
+
+
+@dataclass(frozen=True, slots=True)
+class CorrelationPair:
+    left: str
+    right: str
+    value: float
+    weeks: int
+
+
+@dataclass(frozen=True, slots=True)
+class PositionCorrelation:
+    """Alle Positionen, sortiert nach Gewicht; ``values`` und ``weeks`` (gemeinsame Wochen) zeilenweise wie ``keys``."""
+
+    keys: tuple[str, ...]
+    weights: tuple[RationalAmount, ...]
+    values: tuple[tuple[float | None, ...], ...]
+    weeks: tuple[tuple[int, ...], ...]
+    highest: tuple[CorrelationPair, ...]
+    lowest: tuple[CorrelationPair, ...]
+    since: date
+    until: date
+    covered: RationalAmount
+    missing: tuple[str, ...]
+    data_revision: int = 0
+    min_weeks: int = PAIR_MIN_WEEKS
+
+
+def position_correlation(prices: Mapping[str, Mapping[date, float]], weights: Mapping[str, RationalAmount], as_of: date,
+                         years: int = CORRELATION_YEARS, data_revision: int = 0, top: int = 10) -> PositionCorrelation:
+    """Wochenrenditen je Paar über dessen gemeinsame Wochen (mindestens ``PAIR_MIN_WEEKS``).
+
+    Anders als ``correlation_report`` entfällt ein jüngeres Wertpapier dadurch nicht. Fehlt genau eine Woche, gilt der
+    Kurs der Vorwoche; bei längeren Lücken bleiben die betroffenen Wochen leer."""
+    friday = as_of - timedelta(days=(as_of.weekday() - 4) % 7)
+    ends = [friday - timedelta(weeks=index) for index in range(years * 52, -1, -1)]
+    returns: dict[str, list[float | None]] = {}
+    for key in sorted(weights, key=lambda item: weights[item], reverse=True):
+        rows = prices.get(key) or {}
+        found = [next((rows[day] for day in (end - timedelta(days=back) for back in range(7)) if day in rows), None) for end in ends]
+        filled = [value if value is not None else found[index - 1] if index else None for index, value in enumerate(found)]
+        series = [after / before - 1 if before and after is not None else None for before, after in zip(filled, filled[1:])]
+        if sum(value is not None for value in series) >= PAIR_MIN_WEEKS:
+            returns[key] = series
+    keys = tuple(returns)
+    values: list[list[float | None]] = [[1.0 if a == b else None for b in keys] for a in keys]
+    weeks = [[0] * len(keys) for _ in keys]
+    pairs = []
+    for row, left in enumerate(keys):
+        for column in range(row):
+            common = [(a, b) for a, b in zip(returns[left], returns[keys[column]]) if a is not None and b is not None]
+            weeks[row][column] = weeks[column][row] = len(common)
+            value = _pearson(*zip(*common)) if len(common) >= PAIR_MIN_WEEKS else None
+            values[row][column] = values[column][row] = value
+            if value is not None:
+                pairs.append(CorrelationPair(keys[column], left, value, len(common)))
+    pairs.sort(key=lambda item: item.value, reverse=True)
+    half = min(top, (len(pairs) + 1) // 2)
+    return PositionCorrelation(
+        keys, tuple(weights[key] for key in keys), tuple(map(tuple, values)), tuple(map(tuple, weeks)), tuple(pairs[:half]),
+        tuple(reversed(pairs[max(half, len(pairs) - top):])), ends[0], ends[-1], sum((weights[key] for key in keys), ZERO),
+        tuple(key for key in weights if key not in returns), data_revision)
 
 
 def correlation_report(prices: Mapping[str, Mapping[date, float]], weights: Mapping[str, RationalAmount],
