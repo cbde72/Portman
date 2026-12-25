@@ -73,7 +73,7 @@ class ComparisonTests(unittest.TestCase):
             workflow = ImportWorkflow(SQLiteStore(Path(tmp)/"v10.sqlite"),Path(tmp))
             try:
                 data=selection([holding("a","300"),holding("b","100")])
-                cache=NS(price_matrix=lambda *a,**k: {"provider":"synthetic"})
+                cache=NS(price_matrix=lambda *a,**k: {"provider":"synthetic","dates":()})
                 answer={"weights":[{"isin":"AAA","weight":"0.5"},{"isin":"BBB","weight":"0.5"}]}
                 with patch.object(workflow,"market_data_cache",return_value=cache), patch("portman_v10.infrastructure.portfolio_optimizer.optimise",return_value=answer) as optimize:
                     result=workflow.optimise_market_cache(("AAA","BBB"),DAY,DAY,selection=data)

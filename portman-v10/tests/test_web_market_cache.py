@@ -214,7 +214,7 @@ class MarketCacheWebTests(unittest.TestCase):
             {"isin":"BBB","name":"Genug","held":True,"value_text":"1.00","valid_days":60},
             {"isin":"CCC","name":"Leer","held":False,"value_text":"0.00","valid_days":0}],"depots":[]}
         with patch.object(self.workflow,"optimization_selection",return_value=options) as selection:
-            response=self.client.get("/neu/optimierung?start=2026-01-01&end=2026-12-09&provider=eodhd",base_url=BASE)
+            response=self.client.get("/neu/optimierung?start=2026-01-01&end=2026-12-09&provider=eodhd&show_all=1",base_url=BASE)
         text=response.get_data(as_text=True)
         rows=re.findall(r'<tr([^>]*)>(.*?)</tr>',text,re.S)
         self.assertIn('opt-insufficient',next(attrs for attrs,body in rows if 'Kurz' in body))

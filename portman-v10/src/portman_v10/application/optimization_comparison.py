@@ -92,3 +92,50 @@ def eligible_selection(selection, symbols):
         else:
             accepted.append(symbol)
     return {"symbols": tuple(accepted), "excluded": excluded}
+
+
+def trade_plan(selection, target_weights, *, fresh="0", minimum="0", allow_sales=True):
+    """Umschichtungsplan zu den Modellgewichten (V10-395), exakt gerechnet, ohne Kosten und Steuern.
+
+    ``fresh``: zusätzliches Geld; ``minimum``: kleinere Beträge entfallen; ohne Verkäufe wird nur ``fresh`` auf die
+    Lücken verteilt. Reicht das Geld durch entfallene Verkäufe nicht, werden alle Käufe im gleichen Verhältnis gekürzt.
+    None: Die Auswahl ist nicht vollständig bewertet."""
+    fresh, minimum = (RationalAmount.from_decimal(str(value)) for value in (fresh, minimum))
+    if fresh < ZERO or minimum < ZERO:
+        raise ValueError("Neues Geld und Mindestbetrag dürfen nicht negativ sein.")
+    if not allow_sales and not ZERO < fresh:
+        raise ValueError("Ohne Verkäufe braucht der Umschichtungsplan neues Geld. Bitte einen Betrag eintragen.")
+    masters = {row["isin"]: row for row in selection["items"]}
+    if any(masters[row["isin"]]["value"] is None for row in target_weights):
+        return None
+    values = {row["isin"]: RationalAmount.from_storage_text(masters[row["isin"]]["value"]) for row in target_weights}
+    weights = {row["isin"]: RationalAmount.from_decimal(row["weight"]) for row in target_weights}
+    budget, weight_sum = sum(values.values(), fresh), sum(weights.values(), ZERO)
+    if not ZERO < budget or not ZERO < weight_sum:
+        return None
+    gaps = {isin: budget * weights[isin] / weight_sum - value for isin, value in values.items()}
+    buys = {isin: gap for isin, gap in gaps.items() if ZERO < gap}
+    sells = {isin: ZERO - gap for isin, gap in gaps.items() if gap < ZERO and allow_sales}
+
+    def large(amounts):
+        return {isin: amount for isin, amount in amounts.items() if not amount < minimum}
+
+    skipped = sum(1 for amounts in (buys, sells) for amount in amounts.values() if amount < minimum)
+    buys, sells = large(buys), large(sells)
+    cash = sum(sells.values(), fresh)
+    needed = sum(buys.values(), ZERO)
+    if cash < needed:
+        scaled = {isin: amount * cash / needed for isin, amount in buys.items()}
+        buys = {isin: amount for isin, amount in large(scaled).items() if ZERO < amount}
+        skipped += len(scaled) - len(buys)
+    bought, sold = sum(buys.values(), ZERO), sum(sells.values(), ZERO)
+    after = {isin: value + buys.get(isin, ZERO) - sells.get(isin, ZERO) for isin, value in values.items()}
+    invested = sum(after.values(), ZERO)
+    order = sorted(values, key=lambda isin: (isin not in sells, isin not in buys, masters[isin]["name"].casefold()))
+    return {"rows": [{"isin": isin, "name": masters[isin]["name"], "action": "Verringern" if isin in sells else "Erhöhen",
+                      "amount": (sells.get(isin) or buys[isin]).display(2), "after_eur": after[isin].display(2),
+                      "after_percent": (after[isin] / invested * HUNDRED).display(2) if ZERO < invested else None,
+                      "target_percent": (weights[isin] / weight_sum * HUNDRED).display(2)}
+                     for isin in order if isin in sells or isin in buys],
+            "fresh": fresh.display(2), "minimum": minimum.display(2), "bought": bought.display(2), "sold": sold.display(2),
+            "rest": (cash - bought).display(2), "skipped": skipped, "allow_sales": allow_sales}

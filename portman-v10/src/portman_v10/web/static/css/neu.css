@@ -754,6 +754,13 @@ dialog.fill-dialog::backdrop { background: rgb(0 0 0 / .35); }
 .fill-history ul { margin: .3rem 0 0; padding-left: 1.2rem; font-size: var(--type-2); }
 .kpi dd .fill-link { font-size: var(--type-2); font-weight: 500; vertical-align: middle; }
 
+/* Depotauswahl der Optimierung (V10-395) */
+.opt-depots { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 0 0 14px; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.opt-depots label, .opt-input-grid label.opt-check, .opt-check { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; }
+.opt-check { margin: 10px 0; }
+.opt-day { white-space: nowrap; }
+.opt-input-grid .opt-check input, .opt-check input, .opt-depots input { width: auto; height: auto; }
+
 /* Unzureichende Historie für die Portfoliooptimierung; Farbe plus Klartext. */
 #opt-selection tr.opt-insufficient td { color: var(--neg); background: var(--neg-soft); }
 #opt-selection tr.opt-insufficient label { color: inherit; }

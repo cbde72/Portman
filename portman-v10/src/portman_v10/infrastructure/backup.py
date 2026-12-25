@@ -12,10 +12,11 @@ from portman_v10.infrastructure.dashboard_cash import SELECTION_NAME
 from portman_v10.infrastructure.everyday import EVERYDAY_NAME
 from portman_v10.infrastructure.portfolio_health import SETTINGS_NAME
 from portman_v10.infrastructure.security_details import DETAILS_NAME
+from portman_v10.infrastructure.optimization_settings import OPTIMIZATION_NAME
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 
 # V10-364: vom Nutzer eingetragene Angaben neben der Datenbank (Cash-Kachel, Zielgewichte, risikofreier Zins, Sparziel).
-SETTINGS_FILES = (SELECTION_NAME, SETTINGS_NAME, EVERYDAY_NAME, DETAILS_NAME)
+SETTINGS_FILES = (SELECTION_NAME, SETTINGS_NAME, EVERYDAY_NAME, DETAILS_NAME, OPTIMIZATION_NAME)
 BUNDLE_DATABASE = "portman.sqlite3"                  # fester Name im Sicherungspaket
 DATABASE_NAMES = ("v10.sqlite", BUNDLE_DATABASE)     # Name im Profil: Web und Tray, sonst älteres Kernprofil
 

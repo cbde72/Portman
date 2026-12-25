@@ -1,0 +1,37 @@
+{% macro number(value) %}{{ '%.2f'|format(value)|replace('.', ',')|replace('-', '−') }}{% endmacro %}
+{% if result.plan is defined %}
+<details class="opt-result-group" open><summary><span><strong>Umschichtungsplan</strong><small>Welche Beträge führen von der Ist-Auswahl zu den Modellgewichten?</small></span></summary>
+<div class="opt-group-content">
+{% if result.plan is none %}<p class="alert">Nicht verfügbar: Die Auswahl ist nicht vollständig in EUR bewertet.</p>
+{% else %}
+<p>Methode: {{ method_labels.get(result.method, result.method) }} · {% if result.plan.allow_sales %}Verringern {{ result.plan.sold|replace('.', ',') }} EUR · {% else %}Ohne Verkäufe · {% endif %}Erhöhen {{ result.plan.bought|replace('.', ',') }} EUR · neues Geld {{ result.plan.fresh|replace('.', ',') }} EUR · nicht verteilt {{ result.plan.rest|replace('.', ',') }} EUR{% if result.plan.skipped %} · {{ result.plan.skipped }} Beträge unter {{ result.plan.minimum|replace('.', ',') }} EUR weggelassen{% endif %}</p>
+{% if result.plan.rows %}
+<div class="card fee-table-wrap opt-table-scroll"><table class="fee-table" id="opt-plan"><thead><tr><th scope="col">Wertpapier</th><th scope="col">ISIN</th><th scope="col">Änderung</th><th scope="col" class="num">Betrag EUR</th><th scope="col" class="num">Danach EUR</th><th scope="col" class="num">Danach %</th><th scope="col" class="num">Modell %</th></tr></thead><tbody>
+{% for row in result.plan.rows %}<tr><th scope="row">{{ row.name }}</th><td>{{ row.isin }}</td><td>{{ row.action }}</td>{% for key in ['amount', 'after_eur', 'after_percent', 'target_percent'] %}<td class="num">{{ row[key]|replace('.', ',') if row[key] is not none else '–' }}</td>{% endfor %}</tr>{% endfor %}
+</tbody></table></div>
+<p><button class="btn" type="button" id="opt-plan-csv" hidden>Als CSV speichern</button></p>
+{% else %}<p>Keine Änderung ab dem Mindestbetrag nötig.</p>{% endif %}
+<p class="opt-explanation">Rechnet nur die Modellgewichte in Beträge um. Gebühren, Steuern und ganze Stücke sind nicht enthalten, gebucht oder gehandelt wird nichts. Das ist keine Kauf- oder Verkaufsempfehlung.</p>
+{% endif %}
+</div></details>
+{% endif %}
+{% if result.practice is defined %}
+<details class="opt-result-group" open><summary><span><strong>Praxistest</strong><small>Hätte die Methode mit Kursen funktioniert, die sie nicht kannte?</small></span></summary>
+<div class="opt-group-content">
+{% if result.practice.error %}<p class="notice">{{ result.practice.error }}</p>
+{% else %}
+<p>Gewichte berechnet aus {{ result.practice.train_days }} Kurstagen ({{ result.practice.train_first }} bis {{ result.practice.train_last }}), danach unverändert gehalten über {{ result.practice.test_days }} Kurstage ({{ result.practice.test_first }} bis {{ result.practice.test_last }}).</p>
+<div class="card fee-table-wrap opt-table-scroll"><table class="fee-table"><thead><tr><th scope="col">Portfolio</th><th scope="col" class="num">Rendite im Testzeitraum</th><th scope="col" class="num">Schwankung p. a.</th><th scope="col" class="num">Größter Rückgang</th></tr></thead><tbody>
+{% for row in result.practice.rows %}<tr><th scope="row">{{ row.label }}</th><td class="num">{{ number(row.return) }} %</td><td class="num">{{ number(row.risk) }} %</td><td class="num">{{ number(row.max_drawdown) }} %</td></tr>{% endfor %}
+</tbody></table></div>
+{% if practice_chart %}<figure class="opt-chart opt-frontier"><figcaption>Entwicklung im Testzeitraum (%)</figcaption>
+<svg viewBox="0 0 640 290" role="img" aria-label="Entwicklung der Portfolios im Testzeitraum in Prozent; Endwerte stehen in der Tabelle">
+{% for tick in practice_chart.ticks %}<line x1="60" x2="620" y1="{{ tick.position }}" y2="{{ tick.position }}" stroke="var(--border)"/><text x="52" y="{{ tick.position }}" dy="4" text-anchor="end">{{ tick.label }}</text>{% endfor %}
+<line x1="60" x2="620" y1="{{ practice_chart.zero }}" y2="{{ practice_chart.zero }}" stroke="var(--text-3)"/>
+{% for row in practice_chart.lines|reverse %}<polyline points="{{ row.line }}" fill="none" stroke="{{ row.color }}" stroke-width="2"><title>{{ row.label }}</title></polyline>{% endfor %}
+</svg>
+<p class="opt-legend">{% for row in practice_chart.lines %}<span><i class="opt-swatch" style="background:{{ row.color }}"></i> {{ row.label }}</span>{% endfor %}</p></figure>{% endif %}
+<p class="opt-explanation">Schneidet die optimierte Auswahl hier schlechter ab als die Gleichgewichtung, passt die Methode vermutlich zu stark auf die Vergangenheit. Die Ist-Auswahl nutzt deine heutigen Gewichte und die Wertpapiere kennst du heute schon; beides macht den Test etwas zu günstig. Ohne Kosten und Steuern, keine Prognose.</p>
+{% endif %}
+</div></details>
+{% endif %}

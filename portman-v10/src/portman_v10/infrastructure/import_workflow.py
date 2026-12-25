@@ -1191,18 +1191,31 @@ class ImportWorkflow(OnlineServiceMixin):
         selection["depots"] = tuple({"id": account.account_id, "name": account.name} for account in accounts)
         if start is not None and end is not None:
             counts = self.market_data_cache().valid_day_counts((row["isin"] for row in selection["items"]), start, end, provider=provider)
+            first_days = self.market_data_cache().first_days(counts, provider=provider)
             for row in selection["items"]:
-                row["valid_days"] = counts[row["isin"]]
+                row["valid_days"], row["first_day"] = counts[row["isin"]], first_days[row["isin"]]
         return selection
+
+    def get_optimization_settings(self) -> dict:
+        """V10-395: zuletzt genutzte Einstellungen der Portfoliooptimierung."""
+        from portman_v10.infrastructure.optimization_settings import load_optimization
+
+        return load_optimization(self.store.path.parent)
+
+    def save_optimization_settings(self, value: dict) -> None:
+        from portman_v10.infrastructure.optimization_settings import save_optimization
+
+        save_optimization(self.store.path.parent, value)
 
     def prepare_optimization_selection(self, selection, symbols):
         from portman_v10.application.optimization_comparison import eligible_selection
         return eligible_selection(selection, symbols)
 
     def optimise_market_cache(self, symbols, start, end, provider="yahoo", method="min_volatility", max_weight="1",
-                              as_of=None, account_ids=(), selection=None, options=None, compare=False):
+                              as_of=None, account_ids=(), selection=None, options=None, compare=False, plan=None):
+        """``plan``: Angaben für ``trade_plan`` (neues Geld, Mindestbetrag, Verkäufe erlaubt)."""
         from portman_v10.infrastructure.portfolio_optimizer import optimise, compare_methods
-        from portman_v10.application.optimization_comparison import compare_weights
+        from portman_v10.application.optimization_comparison import compare_weights, trade_plan
         from portman_v10.domain.rational import RationalAmount
         symbols = tuple(dict.fromkeys(symbols))
         selection = selection or self.optimization_selection(as_of or date.today(), account_ids, start=start, end=end, provider=provider)
@@ -1218,6 +1231,12 @@ class ImportWorkflow(OnlineServiceMixin):
                   optimise(matrix, method, max_weight, ratios, options))
         result["comparison"] = compare_weights(selection, symbols, result["weights"])
         result["excluded"] = prepared["excluded"]
+        if plan is not None:
+            result["plan"] = trade_plan(selection, result["weights"], **plan)
+        if not compare:
+            from portman_v10.infrastructure.optimization_practice import practice_test
+
+            result["practice"] = practice_test(matrix, method, max_weight, ratios, options)
         return result
 
     @staticmethod

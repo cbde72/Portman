@@ -234,6 +234,12 @@ class MarketDataCache:
                                 for row in self.eur_series(symbol, start, end, provider=provider, _db=db, _rates=rates))
                     for symbol in dict.fromkeys(instruments)}
 
+    def first_days(self, instruments, *, provider="yahoo"):
+        """Erster gespeicherter bereinigter Kurstag je Reihe; None ohne Kurse."""
+        with self.connection() as db:
+            return {symbol: db.execute("SELECT MIN(day) FROM observations WHERE kind='price' AND instrument=? AND provider=? AND basis='adjusted'",
+                                       (symbol, provider)).fetchone()[0] for symbol in dict.fromkeys(instruments)}
+
     def price_matrix(self, instruments, start, end, *, provider="yahoo"):
         """Gemeinsame bereinigte EUR-Kurstage aus einem Snapshot, ohne Auffüllung oder Quellenwechsel."""
         symbols = tuple(dict.fromkeys(self.identifier(value) for value in instruments))
