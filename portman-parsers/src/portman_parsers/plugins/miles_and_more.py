@@ -29,7 +29,7 @@ MONTHS = {"januar": 1, "februar": 2, "märz": 3, "april": 4, "mai": 5, "juni": 6
 PRODUCT = re.compile(r"^(?P<product>Miles\s*&\s*More\s+[A-Za-z ]*?Credit\s+Card)\s*\(Kreditkarte\)\s*$", re.M)
 TITLE = re.compile(r"^Umsatzabrechnung\s*$", re.M)
 HEAD_LABELS = re.compile(r"Abrechnungsdatum\s*Miles\s*&\s*More\s*Servicekartennummer.*Kreditkartennummer\s*Seite")
-# „03. Februar 2026<Servicekartennr.><Filial-/Kundennr.>5426 5201 0471 19831/2“: Spalten ohne Trenner.
+# „03. Februar 2026<Servicekartennr.><Filial-/Kundennr.>1234 5678 9012 34567/8“: Spalten ohne Trenner.
 HEAD_VALUES = re.compile(
     r"^(?P<day>\d{1,2})\.\s*(?P<month>[A-Za-zÄÖÜäöü]+)\s*(?P<year>\d{4})(?P<middle>.*?)"
     r"(?P<card>\d{4}\s\d{4}\s\d{4}\s\d{4})\s*(?P<page>\d{1,2})/(?P<pages>\d{1,2})\s*$")

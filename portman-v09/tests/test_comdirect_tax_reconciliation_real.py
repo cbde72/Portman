@@ -11,22 +11,22 @@ from portman.tax_annual_summary import tax_annual_summaries
 
 
 REAL_EXPORT = Path(
-    r'C:\Users\chris\Desktop\history\comdirect\steuerlichedetailansichtexport_1024764924_20261023-0845 (1).csv')
+    r'C:\Users\chris\Desktop\history\comdirect\steuerlichedetailansichtexport_1027755913_20261023-0845 (1).csv')
 
 
 @pytest.mark.skipif(not REAL_EXPORT.exists(), reason='private comdirect reference export is not available')
 def test_real_2026_tax_export_is_lossless_and_authoritative(tmp_path):
     repo = RepositoryV09(tmp_path / 'reference.sqlite', backups=False)
     try:
-        repo.save_account('Depot 4764924', {'kind': 'Depot', 'institution': 'comdirect'})
-        batch = parse_comdirect_tax_detail(REAL_EXPORT, account='Depot 4764924')
+        repo.save_account('Depot 7755913', {'kind': 'Depot', 'institution': 'comdirect'})
+        batch = parse_comdirect_tax_detail(REAL_EXPORT, account='Depot 7755913')
         assert len(batch.tax_details) == 39
         assert batch.transactions == [] and batch.tax_events == []
         assert repo.commit_batches([batch])[0]['status'] == 'imported'
 
         rows = repo.tax_detail_records(tax_year=2026)
         assert len(rows) == 39
-        values = automatic_tax_values(repo, 2026)['depot 4764924']
+        values = automatic_tax_values(repo, 2026)['depot 7755913']
         assert values['capital_income'] == Decimal('523.07')
         assert values['used_exemption'] == Decimal('411.00')
         assert values['taxable_after_fsa'] == Decimal('112.07')
@@ -47,7 +47,7 @@ def test_real_2026_tax_export_is_lossless_and_authoritative(tmp_path):
 
         before = (len(repo.transactions()), len(repo.tax_events()), len(rows))
         assert repo.commit_batches([parse_comdirect_tax_detail(
-            REAL_EXPORT, account='Depot 4764924')])[0]['status'] == 'duplicate'
+            REAL_EXPORT, account='Depot 7755913')])[0]['status'] == 'duplicate'
         assert before == (len(repo.transactions()), len(repo.tax_events()),
                           len(repo.tax_detail_records(tax_year=2026)))
     finally:

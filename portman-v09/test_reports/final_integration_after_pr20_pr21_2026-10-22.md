@@ -76,7 +76,7 @@ Finanzreport, LS9AVX, A2H57N, LYX05A sowie fünf Steuermitteilungen.
 Die GUI-Route wurde nachgebildet:
 
 1. `portfolio_v5.pdf_importer.parse_pdf()` mit OCR und registrierten Plugins;
-2. Kontozuordnung der Vorschau auf `Depot 4764924`;
+2. Kontozuordnung der Vorschau auf `Depot 7755913`;
 3. `RepositoryV09.commit_batches()`;
 4. erneuter Import derselben Quellen.
 
@@ -214,6 +214,6 @@ Gebührenpersistenz, Importvorschau und SQLite-Atomarität gemeinsam abgedeckt.
 Der Stand ist für einen kontrollierten GUI-Neuimport freigabefähig. Vorher
 sollte eine Sicherung der produktiven Datenbank erstellt werden. Der Import
 sollte mit Vorschau erfolgen; insbesondere ist die Zuordnung
-`Kosteninformation Sparplan 38 → Depot 4764924` bewusst zu bestätigen. Eine
+`Kosteninformation Sparplan 38 → Depot 7755913` bewusst zu bestätigen. Eine
 automatische Änderung der produktiven Datenbank ist nicht erforderlich und
 wurde nicht durchgeführt.

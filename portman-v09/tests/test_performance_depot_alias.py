@@ -9,17 +9,17 @@ def test_transferred_and_online_depot_alias_are_one_depot(tmp_path):
     try:
         repo.save_account('comdirect Depot', {'kind': 'Depot'})
         target = account_key('comdirect Depot')
-        transferred = 'comdirect Depot / comdirect Depot / Depot 4764924'
+        transferred = 'comdirect Depot / comdirect Depot / Depot 7755913'
         repo.commit_batches([ImportBatch('transfer', 'transfer',
             snapshots=[Snapshot(transferred, '2025-10', '2025-10-01', 'Transfer',
                 [Position('TEST', 'Test', quantity='1', value='100')])],
             account_assignments={account_key(transferred): target})])
         repo.commit_batches([ImportBatch('online', 'online', source_sheet='Online comdirect',
-            snapshots=[Snapshot('Depot 4764924', '2025-11', '2025-11-01', 'Online comdirect',
+            snapshots=[Snapshot('Depot 7755913', '2025-11', '2025-11-01', 'Online comdirect',
                 [Position('TEST', 'Test', quantity='1', value='110')])],
-            account_assignments={account_key('Depot 4764924'): target})])
+            account_assignments={account_key('Depot 7755913'): target})])
         series = PerformanceService(repo).valuation_series('comdirect Depot')
-        assert [row['depots'] for row in series] == [('Depot 4764924',), ('Depot 4764924',)]
+        assert [row['depots'] for row in series] == [('Depot 7755913',), ('Depot 7755913',)]
         result = PerformanceService(repo).analyze('comdirect Depot', '2025-10-01', '2025-11-01')
         assert not result.get('error')
         assert result['valuation_confirmed']

@@ -24,9 +24,9 @@ def test_account_aliases_do_not_add_historical_balances(tmp_path):
         observation(repo,'IBAN Giro','Girokonto','2026-10-01','4325.17')
         observation(repo,'IBAN Tagesgeld','Tagesgeld','2026-10-01','2002.52')
         # Old reports imported afterwards must neither add to nor replace the latest observation.
-        observation(repo,'Konto 0476492400','Girokonto','2009-12-31','2447.22')
+        observation(repo,'Konto 0775591300','Girokonto','2009-12-31','2447.22')
         observation(repo,'Giro Stammkonto','Girokonto','2013-07-01','485.25')
-        observation(repo,'Konto 0476492405','Tagesgeld','2009-12-31','1025.45')
+        observation(repo,'Konto 0775591305','Tagesgeld','2009-12-31','1025.45')
         observation(repo,'Tagesgeld Stammkonto','Tagesgeld','2013-07-01','7016.31')
         observation(repo,'Online Giro','Girokonto','2026-10-03','4325.17',True)
         observation(repo,'Online Tagesgeld','Tagesgeld','2026-10-03','2002.52',True)

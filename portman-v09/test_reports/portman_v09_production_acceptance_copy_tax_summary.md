@@ -88,7 +88,7 @@ Persistenzseitig bleiben zwei Abweichungen:
    `affects_cash=false`; dadurch entsteht keine doppelte Cash- oder Steuerwirkung.
 2. `booking_details` werden zur Laufzeit zu 37 Käufen abgeleitet. Diese 37
    Käufe haben jedoch weiterhin keinen `performance_depot_key`; nur 35 andere
-   Ertrags-/Gebührenbuchungen sind `Depot 4764924` zugeordnet. Damit ist die
+   Ertrags-/Gebührenbuchungen sind `Depot 7755913` zugeordnet. Damit ist die
    gebühreninklusive Depotperformance produktiv noch nicht abschließend
    abnehmbar.
 
@@ -101,7 +101,7 @@ Schlusssaldo - Anfangssaldo - Summe Cashbuchungen = 0,00 EUR
 
 Empfohlene Reparatur bleibt ein separater, kontrollierter Vorschauprozess auf
 einer Datenbankkopie: ausschließlich eindeutige `booking_details` auf das
-gemappte `Depot 4764924` nachziehen und vier besteuerte Ereignisse verlinken.
+gemappte `Depot 7755913` nachziehen und vier besteuerte Ereignisse verlinken.
 Keine automatische produktive Ausführung.
 
 ## Kauf vom 07.10.2026

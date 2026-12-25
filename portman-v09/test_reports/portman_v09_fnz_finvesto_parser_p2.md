@@ -59,7 +59,7 @@ Alle 13 verfügbaren eindeutigen PDFs wurden automatisiert verarbeitet und auf d
 - Auszug Nr. 81 speichert Brutto, Netto, Gesamtsteuer und die drei Komponenten. Umrechnung erfolgt ausschließlich mit dem Belegkurs. Es wird kein separates, doppelt wirkendes Steuerereignis erzeugt.
 - Freistellungsangaben werden nicht neu interpretiert und die globale FSA-Logik bleibt unverändert.
 - Umsatzabrechnungen zeigen ausdrücklich nur Positionen mit Umsatz und werden deshalb als unvollständige Snapshots importiert. Es erfolgt keine erfundene Gesamtbestandsfortschreibung.
-- Im vorhandenen Bestand gibt es nur ein Depot (`99129663176`) und einen Fonds (`IE0032077012`). Eine kontenübergreifende Saldenaddition findet nicht statt.
+- Im vorhandenen Bestand gibt es nur ein Depot (`55276420918`) und einen Fonds (`IE0032077012`). Eine kontenübergreifende Saldenaddition findet nicht statt.
 - Die drei Konto-flex-Auszüge enthalten keine Buchungen und jeweils 0,00 EUR Anfangs-/Endstand; es gibt daher keine zu importierende Saldenkette.
 
 ## 6. Implementierte Änderungen

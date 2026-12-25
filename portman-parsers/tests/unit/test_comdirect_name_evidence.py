@@ -11,7 +11,7 @@ from portman_parsers.plugins.comdirect import ComdirectPlugin
 
 HEAD = "Gutschrift fälliger Wertpapier-Erträge\n{title}\nDepotbestand Wertpapier-Bezeichnung WKN/ISIN\n"
 TAIL = chr(10).join(("comdirect bank", "Abrechnung Ertragsgutschrift", "Emissionsland: DEUTSCHLAND", "Bruttobetrag: EUR 4,81",
-                  "DE71 2004 1133 0476 4924 40 EUR 15.06.2016 EUR 4,81", ""))
+                  "DE72 2004 1133 0775 5913 40 EUR 15.06.2016 EUR 4,81", ""))
 
 
 def _doc(pages, layout=None, title="Ertragsgutschrift"):
@@ -78,7 +78,7 @@ def test_unlocatable_name_yields_issue_and_empty_field_not_substitute():
 
 
 def test_multipage_name_evidence_points_to_the_page_that_contains_it():
-    page1 = "Seite eins ohne Wertpapier\nDepotnr.: 476492400\n"
+    page1 = "Seite eins ohne Wertpapier\nDepotnr.: 775591300\n"
     page2 = HEAD.format(title="Ertragsgutschrift") + "per 14.06.2016 A0H074 iSh.DJ Asia Pa.S.D.30 U.ETF DE\nSTK 11,333 DE000A0H0744 Inhaber-Anteile\n" + TAIL
     layout = HEAD.format(title="Ertragsgutschrift") + "p er 14.06.2016 iSh.DJ Asia Pa.S.D.30 U.ETF DE A0H074\nS TK 11,333 Inhaber-Anteile DE000A0H0744\n" + TAIL
     doc = _doc({1: page1, 2: page2}, layout)

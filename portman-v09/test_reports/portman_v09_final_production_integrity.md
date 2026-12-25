@@ -15,7 +15,7 @@ jedoch nicht persistiert:
 - `fee_links`: **0 statt 4**;
 - die 23 Steuerereignisse besitzen keine fachliche Verbindung zur jeweiligen
   Finanzreport-Dividende;
-- die Performance-Sicht für `Depot 4764924` enthält deshalb keine zugeordneten
+- die Performance-Sicht für `Depot 7755913` enthält deshalb keine zugeordneten
   Wertpapier-Cashflows.
 
 Es gibt keine doppelte Cashbelastung. Die Cashkonten und Depot-Snapshots sind
@@ -241,7 +241,7 @@ gebühreninklusive Einstandskostenfortschreibung jedoch nicht bestätigen.
 
 ## 7. Performanceprüfung
 
-Die produktive Performance-Sicht für `Depot 4764924` liefert aus den
+Die produktive Performance-Sicht für `Depot 7755913` liefert aus den
 gespeicherten Transaktionen **0 zugeordnete Depot-Cashflows**. Es existieren 58
 relevante Finanzreportbuchungen mit Wertpapier- oder Ertragsbezug, deren
 `performance_depot_key` leer ist. Ohne `booking_details` bleiben auch die

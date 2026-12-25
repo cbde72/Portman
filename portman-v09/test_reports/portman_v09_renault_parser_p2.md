@@ -26,7 +26,7 @@ Handler-, Zeitraum-, Salden- und Buchungsübersicht steht in
 | Baader-Handler im Renault-Verzeichnis | 2 | bewusst nicht Renault zugeordnet |
 
 Die einzige identische physische Kopie ist der Kontoauszug
-`130765700_2016_Nr.001_Kontoauszug` mit SHA-256 `93fb50399d6c…` an zwei Pfaden. Daneben existieren
+`828955600_2016_Nr.001_Kontoauszug` mit SHA-256 `93fb50399d6c…` an zwei Pfaden. Daneben existieren
 wirtschaftlich gleiche Kontoauszüge mit unterschiedlicher PDF-Metadatenstruktur; ihre stabilen
 Buchungs-IDs verhindern doppelte wirtschaftliche Zeilen.
 

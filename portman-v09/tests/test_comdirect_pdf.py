@@ -7,7 +7,7 @@ from pdf_plugins._comdirect_finanzreport_core import parse_finanzreport, is_fina
 from portman.repository import PortfolioRepository
 
 
-@pytest.mark.parametrize('value', (':', 'Belastung', 'ntgelt', 'Konto 476492405'))
+@pytest.mark.parametrize('value', (':', 'Belastung', 'ntgelt', 'Konto 775591305'))
 def test_comdirect_finanzreport_rejects_unstable_booking_references(value):
     from pdf_plugins._comdirect_finanzreport_core import _stable_booking_reference
     assert _stable_booking_reference(value) == ''
@@ -120,7 +120,7 @@ Tagesgeldkonto
 Buchungstag Vorgang Auftraggeber/Empfänger Buchungstext Ausgang
 Valuta Referenz IBAN/BIC Eingang
 Alter Saldo 30.06.2026 +2.000,00
-30.09.2026 Kontoabschluss Abschluss Zinsen Kto 476492405EUR +2,52
+30.09.2026 Kontoabschluss Abschluss Zinsen Kto 775591305EUR +2,52
 30.09.2026 4K5C29FM4LJ8 von 30.06.2026 bis 30.09.2026
 4I6C/4160 Habenzinsen
 0,750% ab 30.06. 3,42 EUR
@@ -145,14 +145,14 @@ Neuer Saldo 30.09.2026 +2.002,52
         '2026-06-30', '2026-09-30', '2026-09-30')
     assert [(item.kind, item.amount) for item in tx.tax_items] == [
         ('kapitalertragsteuer', '0.86'), ('solidaritaetszuschlag', '0.04')]
-    assert 'Konto 476492405' in tx.purpose
+    assert 'Konto 775591305' in tx.purpose
     assert 'Habenzinsen 0,750 %' in tx.purpose
     assert 'Kapitalertragsteuer 0,86 EUR' in tx.purpose
     assert 'Solidaritätszuschlag 0,04 EUR' in tx.purpose
     assert 'Saldo nach Abschluss 2.002,52 EUR' in tx.purpose
     assert tx.operation == 'Zinsgutschrift'
     assert tx.counterparty == 'comdirect'
-    assert tx.document_reference == 'Zinsabschluss Konto 476492405 · 30.09.2026'
+    assert tx.document_reference == 'Zinsabschluss Konto 775591305 · 30.09.2026'
 
     repo = PortfolioRepository(tmp_path / 'interest.sqlite')
     try:
@@ -174,7 +174,7 @@ def test_inconsistent_interest_closing_is_importable_but_requires_review():
     from pdf_plugins._comdirect_finanzreport_core import enrich_interest_closing
     tx = BankTransaction('Konto', '', '2026-09-30', 'BANK_BOOKING', '2.52', 'EUR',
         purpose='Abschluss Zinsen', raw_text=(
-            'Abschluss Zinsen Kto 476492405 EUR XREF von 30.06.2026 bis 30.09.2026 Habenzinsen '
+            'Abschluss Zinsen Kto 775591305 EUR XREF von 30.06.2026 bis 30.09.2026 Habenzinsen '
             '0,750% ab 30.06. 3,42 EUR vom 30.06.2026 bis 30.09.2026 '
             'Kapitalertragsteuer 0,80- EUR Abschlussrechnung 2,52 EUR'))
     batch = ImportBatch('report.pdf', 'hash')
@@ -192,7 +192,7 @@ def test_interest_closing_supports_multiple_rate_components():
     from pdf_plugins._comdirect_finanzreport_core import enrich_interest_closing
     tx = BankTransaction('Konto', '', '2010-12-31', 'BANK_BOOKING', '21.23', 'EUR',
         purpose='Kontoabschluss', raw_text=(
-            'Kontoabschluss Abschluss Zinsen Kto 476492405EUR 62E1100123427517/7126 '
+            'Kontoabschluss Abschluss Zinsen Kto 775591305EUR 62E1100123427517/7126 '
             'von 30.09.2010 bis 31.12.2010 Habenzinsen '
             '2,000% ab 30.09. 3,06 EUR 1,000% ab 30.09. 1,23 EUR '
             '1,750% ab 11.10. 13,27 EUR 1,000% ab 11.10. 3,67 EUR '

@@ -145,7 +145,7 @@ def test_default_table_context_menu_contains_copy_and_select_all():
 def test_tabular_tree_uses_the_same_global_copy_support():
     tree = QTreeWidget()
     tree.setColumnCount(2)
-    tree.addTopLevelItem(QTreeWidgetItem(['Depot', '4764924']))
+    tree.addTopLevelItem(QTreeWidgetItem(['Depot', '7755913']))
     tree.show(); app().processEvents(); tree.setFocus(); tree.selectAll()
-    assert copy_shortcut(tree) == 'Depot\t4764924\n'
+    assert copy_shortcut(tree) == 'Depot\t7755913\n'
     tree.close()

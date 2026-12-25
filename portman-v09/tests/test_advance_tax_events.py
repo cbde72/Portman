@@ -141,7 +141,7 @@ def test_depot_bookings_classifies_each_tax_event_by_its_actual_type(tmp_path):
     from portman.account_bookings_dialog import AccountBookingsDialog
 
     QApplication.instance() or QApplication([])
-    depot = 'Depot 4764924'
+    depot = 'Depot 7755913'
     events = [
         TaxEvent(f'advance-{index}', depot, 'vorabpauschale_ausland', '2026-01-02',
                  income_year='2025', security_ref=security, advance_tax_base='10.00',
@@ -240,15 +240,15 @@ def test_same_advance_tax_with_new_source_identity_is_idempotent(tmp_path):
 def test_comdirect_tax_subaccount_is_suggested_only_for_unique_depot(tmp_path):
     repo = RepositoryV09(tmp_path / 'portfolio.sqlite', backups=False)
     try:
-        repo.save_account('Depot 4764924', {'kind': 'Depot', 'institution': 'comdirect'})
-        repo.save_account('Giro 476492400', {'kind': 'Girokonto', 'number': '0476492400'})
+        repo.save_account('Depot 7755913', {'kind': 'Depot', 'institution': 'comdirect'})
+        repo.save_account('Giro 775591300', {'kind': 'Girokonto', 'number': '0775591300'})
         batch = parse(notice())
-        batch.account_names = ['Depot 476492400']
-        batch.tax_events[0].account = 'Depot 476492400'
-        batch.documents[0].account = 'Depot 476492400'
+        batch.account_names = ['Depot 775591300']
+        batch.tax_events[0].account = 'Depot 775591300'
+        batch.documents[0].account = 'Depot 775591300'
         batch.pdf_text = 'comdirect bank AG'
         suggestion = repo.import_account_suggestions(batch)[0]
-        assert suggestion['target_key'] == 'depot 4764924'
+        assert suggestion['target_key'] == 'depot 7755913'
         assert suggestion['required_kind'] == 'Depot'
         assert 'Unterkontokennung' in suggestion['reason']
     finally:
@@ -259,18 +259,18 @@ def test_import_preview_shows_detected_and_assigned_tax_depot(tmp_path, qapp):
     from portman.import_preview import ImportPreviewDialog
     repo = RepositoryV09(tmp_path / 'portfolio.sqlite', backups=False)
     try:
-        repo.save_account('Depot 4764924', {'kind': 'Depot'})
+        repo.save_account('Depot 7755913', {'kind': 'Depot'})
         batch = parse(notice())
-        batch.account_names = ['Depot 476492400']
-        batch.tax_events[0].account = 'Depot 476492400'
-        batch.documents[0].account = 'Depot 476492400'
+        batch.account_names = ['Depot 775591300']
+        batch.tax_events[0].account = 'Depot 775591300'
+        batch.documents[0].account = 'Depot 775591300'
         batch.pdf_text = 'comdirect bank AG'
         dialog = ImportPreviewDialog(repo, [batch])
         source, combo = dialog.mapping_rows[0][1], dialog.mapping_rows[0][2]
-        assert source['name'] == 'Depot 476492400'
-        assert combo.currentText().startswith('Depot 4764924')
+        assert source['name'] == 'Depot 775591300'
+        assert combo.currentText().startswith('Depot 7755913')
         selected = dialog.selected_batches()[0]
-        assert selected.account_assignments == {'depot 476492400': 'depot 4764924'}
+        assert selected.account_assignments == {'depot 775591300': 'depot 7755913'}
         dialog.close()
     finally:
         repo.close()
@@ -279,11 +279,11 @@ def test_import_preview_shows_detected_and_assigned_tax_depot(tmp_path, qapp):
 def test_tax_event_cannot_be_assigned_to_cash_account(tmp_path):
     repo = RepositoryV09(tmp_path / 'portfolio.sqlite', backups=False)
     try:
-        repo.save_account('Depot 4764924', {'kind': 'Depot'})
-        repo.save_account('Giro 476492400', {'kind': 'Girokonto', 'number': '0476492400'})
+        repo.save_account('Depot 7755913', {'kind': 'Depot'})
+        repo.save_account('Giro 775591300', {'kind': 'Girokonto', 'number': '0775591300'})
         batch = parse(notice())
         batch.documents = []
-        batch.account_assignments = {'depot 12345678900': 'giro 476492400'}
+        batch.account_assignments = {'depot 12345678900': 'giro 775591300'}
         with pytest.raises(ValueError, match='nur einem aktiven Depot'):
             repo.store.import_batch(batch)
     finally:
@@ -293,21 +293,21 @@ def test_tax_event_cannot_be_assigned_to_cash_account(tmp_path):
 def test_legacy_wrong_tax_assignment_has_safe_repair_preview(tmp_path):
     repo = RepositoryV09(tmp_path / 'portfolio.sqlite', backups=False)
     try:
-        repo.save_account('Depot 4764924', {'kind': 'Depot'})
-        repo.save_account('Giro 476492400', {'kind': 'Girokonto', 'number': '0476492400'})
+        repo.save_account('Depot 7755913', {'kind': 'Depot'})
+        repo.save_account('Giro 775591300', {'kind': 'Girokonto', 'number': '0775591300'})
         batch = parse(notice())
         batch.path = 'comdirect-tax.pdf'
         batch.documents = []
-        batch.account_assignments = {'depot 12345678900': 'depot 4764924'}
+        batch.account_assignments = {'depot 12345678900': 'depot 7755913'}
         iid = repo.commit_batches([batch])[0]['id']
         with repo.db:
             repo.db.execute('UPDATE import_account_links SET account_key=? WHERE import_id=?',
-                            ('giro 476492400', iid))
+                            ('giro 775591300', iid))
         issue = repo.tax_assignment_issues()[0]
-        assert issue['target_name'] == 'Giro 476492400'
+        assert issue['target_name'] == 'Giro 775591300'
         assert issue['suggested_target_key'] is None  # source number is unrelated; never guess
         repo.reassign_imports([{'import_id': iid, 'source_key': issue['source_key'],
-                                'target_key': 'depot 4764924'}])
+                                'target_key': 'depot 7755913'}])
         assert repo.tax_assignment_issues() == []
         assert repo.transactions() == [] and repo.holdings() == []
     finally:

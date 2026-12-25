@@ -109,9 +109,9 @@ Transaktions-Nr. 123456
 
     def test_fnz_advance_tax_keeps_year_isin_amount_and_evidence(self):
         document, items, _warnings = self._parse("""FNZ Bank
-Depot-Nr. 99129663176
+Depot-Nr. 55276420918
 Steuerbescheinigung 2025
-Vorabpauschale in Depotposition 99129663176.02
+Vorabpauschale in Depotposition 55276420918.02
 IE0032077012 - Invesco Nasdaq ETF
 Ref. Nr. 0400139766/22012025, Buchungsdatum 22.01.2025 EUR
 Ertrag KESt SolZ KiSt VVT Ausl. QueSt Betrag

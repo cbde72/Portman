@@ -55,7 +55,7 @@ def test_exact_iban_beats_number_and_conflicting_iban_is_rejected(repo):
     repo.save_account('Nur Nummer', {'number': '532013000'})
     assert repo.import_account_suggestions(batch('IBAN ' + IBAN))[0]['target_key'] == 'exakt'
     repo.set_account_active('Exakt', False)
-    repo.save_account('Nur Nummer', {'number': '532013000', 'iban': 'DE81305200375884205500'}, original='Nur Nummer')
+    repo.save_account('Nur Nummer', {'number': '532013000', 'iban': 'DE36305200371680116700'}, original='Nur Nummer')
     assert repo.import_account_suggestions(batch('IBAN ' + IBAN))[0]['target_key'] is None
 
 
@@ -74,26 +74,26 @@ def test_saved_rule_has_priority(repo):
     assert repo.import_account_suggestions(b)[0]['target_key'] == 'b'
 
 
-@pytest.mark.parametrize('source', ['Konto 5884205500', 'IBAN DE81305200375884205500'])
+@pytest.mark.parametrize('source', ['Konto 1680116700', 'IBAN DE36305200371680116700'])
 def test_number_in_account_name(repo, source):
-    repo.save_account('Renault Tagesgeld 5884205500', {})
+    repo.save_account('Renault Tagesgeld 1680116700', {})
     suggestion = repo.import_account_suggestions(batch(source))[0]
-    assert suggestion['target_key'] == 'renault tagesgeld 5884205500'
+    assert suggestion['target_key'] == 'renault tagesgeld 1680116700'
     assert suggestion['reason'] == 'Kontonummer im Kontonamen gefunden'
 
 
 def test_name_matches_only_whole_numbers_and_active_accounts(repo):
-    repo.save_account('Andere 15884205500', {})
-    repo.save_account('Andere 58842055001', {})
-    repo.save_account('Geloescht 5884205500', {})
-    repo.set_account_active('Geloescht 5884205500', False)
-    assert repo.import_account_suggestions(batch('Konto 5884205500'))[0]['target_key'] is None
+    repo.save_account('Andere 11680116700', {})
+    repo.save_account('Andere 16801167001', {})
+    repo.save_account('Geloescht 1680116700', {})
+    repo.set_account_active('Geloescht 1680116700', False)
+    assert repo.import_account_suggestions(batch('Konto 1680116700'))[0]['target_key'] is None
 
 
 def test_detail_and_name_matches_on_different_accounts_are_ambiguous(repo):
-    repo.save_account('Tagesgeld', {'number': '5884205500'})
-    repo.save_account('Renault 5884205500', {})
-    suggestion = repo.import_account_suggestions(batch('Konto 5884205500'))[0]
+    repo.save_account('Tagesgeld', {'number': '1680116700'})
+    repo.save_account('Renault 1680116700', {})
+    suggestion = repo.import_account_suggestions(batch('Konto 1680116700'))[0]
     assert suggestion['target_key'] is None
     assert 'mehreren' in suggestion['reason']
 
@@ -102,9 +102,9 @@ def test_number_in_name_preselected_in_dialog(repo):
     from PySide6.QtWidgets import QApplication
     from portman.import_preview import ImportPreviewDialog
     QApplication.instance() or QApplication([])
-    repo.save_account('Renault 5884205500', {})
-    dialog = ImportPreviewDialog(repo, [batch('Konto 5884205500')])
-    assert dialog.mapping_rows[0][2].currentData() == 'renault 5884205500'
+    repo.save_account('Renault 1680116700', {})
+    dialog = ImportPreviewDialog(repo, [batch('Konto 1680116700')])
+    assert dialog.mapping_rows[0][2].currentData() == 'renault 1680116700'
     dialog.reject()
     assert not repo.imports()
     dialog.close()

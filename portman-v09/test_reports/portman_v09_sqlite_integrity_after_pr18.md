@@ -91,9 +91,9 @@ Transaktionen je Konto:
 
 | Konto | Transaktionen |
 |---|---:|
-| `IBAN DE84200411330476492400` | 320 |
-| `IBAN DE71200411330476492440` | 37 |
-| `IBAN DE46200411330476492405` | 9 |
+| `IBAN DE85200411330775591300` | 320 |
+| `IBAN DE72200411330775591340` | 37 |
+| `IBAN DE47200411330775591305` | 9 |
 
 Arten: 359 `BANK_BOOKING`, vier `TAX`, drei `INTEREST`. Die Tabellen
 `transactions`, `bank_documents` und `import_model_records` enthalten keine
@@ -172,10 +172,10 @@ EUR und die Steuer 6,38 EUR sind eindeutig.
 Alle vier TAX-Transaktionen besitzen:
 
 - `affects_cash=false`;
-- `performance_depot_key='depot 4764924'`;
-- Cashkonto `IBAN DE71200411330476492440`;
-- ein korrektes Mapping des Quellschlüssels `depot 476492400` auf
-  `depot 4764924`.
+- `performance_depot_key='depot 7755913'`;
+- Cashkonto `IBAN DE72200411330775591340`;
+- ein korrektes Mapping des Quellschlüssels `depot 775591300` auf
+  `depot 7755913`.
 
 Damit entsteht kein zweiter Cash- oder Performanceabfluss. Der Fehler liegt in
 der fachlichen Verbindung: `fee_links=0`, und `related_transaction_id` zeigt
@@ -342,11 +342,11 @@ sind plausibel; sie ersetzen keinen transaktionsbezogenen Gebührennachweis.
 
 ### P2-01 – Uneinheitlicher Quell-Depotname
 
-- Kauf- und Steuerbelege verwenden `Depot 476492400`, Finanzreports und
-  Stammdaten `Depot 4764924`.
-- Steuerimporte 48–70 mappen den Quellschlüssel korrekt auf `depot 4764924`.
+- Kauf- und Steuerbelege verwenden `Depot 775591300`, Finanzreports und
+  Stammdaten `Depot 7755913`.
+- Steuerimporte 48–70 mappen den Quellschlüssel korrekt auf `depot 7755913`.
 - Kaufimporte 10–47 mappen den Quell-Depotschlüssel dagegen auf das Girokonto
-  `iban de84200411330476492400`; das erklärt den Dokument-/Cashabgleich, ist
+  `iban DE85200411330775591300`; das erklärt den Dokument-/Cashabgleich, ist
   semantisch aber missverständlich und sollte in einer Vorschau geprüft
   werden. Es wurde keine automatische Korrektur vorgenommen.
 
@@ -424,7 +424,7 @@ WHERE json_extract(payload,'$.kind')='TAX';
 
 SELECT import_id, source_key, account_key
 FROM import_account_links
-WHERE source_key LIKE '%4764924%';
+WHERE source_key LIKE '%7755913%';
 ```
 
 Saldoabgleich wurde je Import und Konto mit den beiden `balances.value` und

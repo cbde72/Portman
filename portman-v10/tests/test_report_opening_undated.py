@@ -21,8 +21,8 @@ from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from synthetic_pdf import make_text_pdf
 
-IBAN = "DE42200411330765432100"  # aus der erfundenen Kontonummer 7654321 und der comdirect-BLZ berechnet
-REPORT = ("comdirect\nIhre Kontonummer: 7654321\nBLZ 200 411 33\nFinanzreport Nr. 1 per 01.02.2007\nKontoübersicht\n"
+IBAN = "DE91200411330123456700"  # aus der erfundenen Kontonummer 1234567 und der comdirect-BLZ berechnet
+REPORT = ("comdirect\nIhre Kontonummer: 1234567\nBLZ 200 411 33\nFinanzreport Nr. 1 per 01.02.2007\nKontoübersicht\n"
           "Girokonto +75,00\nGirokonto ec Tages-/Wochenlimit\nEUR 1.000,-/EUR 2.000,-\nUmsätze EUR\n"
           "Buchungstag Valuta Soll / Haben\nAlter Saldo +100,00\n"
           "Auszahlung GAA 23.01.2007 23.01.2007 -10,00\nGA NR00001234\n"

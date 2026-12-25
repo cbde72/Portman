@@ -19,13 +19,13 @@
 | Kauf | `Zu Lasten` als positiver Druckwert | positiv | negativ | `-(Kurswert + Gebühren + Steuern)` |
 | Verkauf | `Zu Gunsten` als positiver Druckwert | positiv | positiv | `Kurswert - Gebühren - Steuern` |
 
-`gross_amount`, `fees`, `taxes`, Stückzahl, ISIN, Referenzen, Depotkonto und Verrechnungskonto bleiben unverändert. `affects_cash=False` bleibt ebenfalls unverändert: Der Wertpapierumsatz liefert Einstand/Veräußerung und Performancefluss, erzeugt aber keine zusätzliche Kontobuchung. Das Verrechnungskonto wird weiterhin als `cash_account` dokumentiert (`Baader Konto 3128164005` in den vorhandenen Originalen).
+`gross_amount`, `fees`, `taxes`, Stückzahl, ISIN, Referenzen, Depotkonto und Verrechnungskonto bleiben unverändert. `affects_cash=False` bleibt ebenfalls unverändert: Der Wertpapierumsatz liefert Einstand/Veräußerung und Performancefluss, erzeugt aber keine zusätzliche Kontobuchung. Das Verrechnungskonto wird weiterhin als `cash_account` dokumentiert (`Baader Konto 8133829100` in den vorhandenen Originalen).
 
 ## Originalbelege
 
 Es wurden 24 eindeutige Wertpapierabrechnungen manuell anhand des Originaltexts geprüft; vier repräsentative Layouts (Kauf mit Gebühr, steuerpflichtiger Verkauf, Nullerlös-Verkauf, Kauf ohne Gebühr) zusätzlich visuell gerendert. Der vollständige automatisierte Abgleich umfasste anschließend alle 181 eindeutigen Handels-SHA (176 Käufe, 5 Verkäufe) beziehungsweise alle 547 archivierten Handelsdateien.
 
-Alle vorhandenen Handelsbelege betreffen `Baader Depot 3128164001` mit `Baader Konto 3128164005`. Ein zweites echtes Depot ist im Datenbestand nicht vorhanden; die Depotisolation ist deshalb zusätzlich synthetisch mit zwei Depotnummern getestet.
+Alle vorhandenen Handelsbelege betreffen `Baader Depot 8133829109` mit `Baader Konto 8133829100`. Ein zweites echtes Depot ist im Datenbestand nicht vorhanden; die Depotisolation ist deshalb zusätzlich synthetisch mit zwei Depotnummern getestet.
 
 In der Tabelle bedeutet `Betrag` jeweils `PDF → Parser vorher → Soll/nachher`; Gebühren und Steuern sind in EUR und wurden am Original abgeglichen. Pfade sind relativ zum Scanroot `C:/Users/chris/Desktop/history`.
 

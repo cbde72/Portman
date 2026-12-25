@@ -24,8 +24,8 @@ def document(body, file_hash='renault-p2'):
 
 
 @pytest.mark.parametrize(('body', 'handler', 'kind'), [
-    ('Zinsmitteilung\nZinsmitteilung Festgeld 130765701 - keine Steuerbescheinigung -\n'
-     'IBAN: DE56 3052 0037 0130 7657 01\nZinsen: EUR 391,87\nEinbehaltene KapSt: EUR 97,97',
+    ('Zinsmitteilung\nZinsmitteilung Festgeld 828955601 - keine Steuerbescheinigung -\n'
+     'IBAN: DE02 3052 0037 0828 9556 01\nZinsen: EUR 391,87\nEinbehaltene KapSt: EUR 97,97',
      'zinsmitteilung', 'Renault Zinsmitteilung'),
     ('Steuerbescheinigung\nwerden für das Kalenderjahr 2025 folgende Angaben bescheinigt:',
      'steuerbescheinigung', 'Renault Jahressteuerbescheinigung'),

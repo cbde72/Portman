@@ -17,7 +17,7 @@ from portman.import_v09 import ImportSession, transaction
 from portman.import_preview import ImportPreviewDialog
 from portman.repository_v09 import RepositoryV09
 
-CASH = "IBAN DE71200411330476492440"
+CASH = "IBAN DE72200411330775591340"
 REAL_NOTICES = {
     "593399": Path(r"C:\Users\chris\Desktop\history\comdirect\Steuermitteilungen\Steuermitteilung_WKN_593399(ISH.S.EUROP.MID_200_U.ETF)_vom_27.04.2017_B8A274.pdf"),
     "A0D8QZ": Path(r"C:\Users\chris\Desktop\history\comdirect\Steuermitteilungen\Steuermitteilung_WKN_A0D8QZ(ISH.S.EUR.SMALL_200_U.ETF)_vom_27.04.2017_89EA7C.pdf"),
@@ -111,11 +111,11 @@ def test_missing_cash_or_depot_link_requires_manual_choice(tmp_path, setup, expe
 def test_explicit_depot_number_keeps_existing_matching_path(tmp_path):
     repo = RepositoryV09(tmp_path / "explicit.sqlite", backups=False)
     try:
-        repo.save_account("Depot 4764924", {"kind": "Depot", "institution": "comdirect",
-                                             "number": "4764924"})
-        batch = tax_batch(account="Depot 476492400")
+        repo.save_account("Depot 7755913", {"kind": "Depot", "institution": "comdirect",
+                                             "number": "7755913"})
+        batch = tax_batch(account="Depot 775591300")
         item = repo.import_account_suggestions(batch)[0]
-        assert item["target_key"] == "depot 4764924"
+        assert item["target_key"] == "depot 7755913"
         assert "Unterkontokennung" in item["reason"]
     finally:
         repo.close()

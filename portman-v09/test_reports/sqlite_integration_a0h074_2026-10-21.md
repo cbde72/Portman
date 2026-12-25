@@ -32,7 +32,7 @@ vollständige Kontobuchung einschließlich Brutto- und Steuerinformation.
 | Externe ID | `comdirect-pdf-c26c90418f8b25277672e85284f0bc7b8ce4ee1f799efc6ec5368496d987733e-1` |
 | Bankreferenz | `0S5C29F709I0G` |
 | Datum / Valuta | 15.09.2026 / 15.09.2026 |
-| Konto | `IBAN DE71200411330476492440` |
+| Konto | `IBAN DE72200411330775591340` |
 | Erkannte Art | `DIVIDEND` (Rohimport: `BANK_BOOKING`) |
 | Wertpapier | `WKN:A0H074` |
 | Stückzahl | 27,051 |
@@ -63,14 +63,14 @@ vollständige Kontobuchung einschließlich Brutto- und Steuerinformation.
 In jeder Datenbank wurden vor dem Import ausschließlich folgende isolierte
 Konten angelegt:
 
-- `Depot 4764924` als comdirect-Depot,
-- `IBAN DE71200411330476492440` als verknüpftes Verrechnungskonto,
+- `Depot 7755913` als comdirect-Depot,
+- `IBAN DE72200411330775591340` als verknüpftes Verrechnungskonto,
 - die beiden weiteren im Finanzreport vorkommenden comdirect-Konten.
 
 Die Importvorschau schlug für das Steuerdokument korrekt vor:
 
 ```text
-Depot 476492400 -> Depot 4764924
+Depot 775591300 -> Depot 7755913
 Grund: comdirect-Depotnummer mit Unterkontokennung stimmt eindeutig überein
 ```
 
@@ -153,10 +153,10 @@ SQL unmittelbar danach:
 | Steuerereignisse A0H074 | 0 |
 | Dokumente | 0 |
 
-Ursache: Das Steuerereignis wird auf `Depot 476492400` gemappt, die erzeugte
-Steuerbuchung behält jedoch `performance_depot_key='depot 476492400'`. Die
+Ursache: Das Steuerereignis wird auf `Depot 775591300` gemappt, die erzeugte
+Steuerbuchung behält jedoch `performance_depot_key='depot 775591300'`. Die
 Validierung prüft diesen nicht gemappten Quellschlüssel gegen das vorhandene
-Zieldepot `depot 4764924` und lehnt den gesamten Import atomar ab.
+Zieldepot `depot 7755913` und lehnt den gesamten Import atomar ab.
 
 Der anschließende Finanzreport wurde korrekt importiert:
 
@@ -184,7 +184,7 @@ auch keine vollständige Verarbeitung.
 ## Diagnoselauf mit separat registriertem Quell-Depot
 
 Um die nachgelagerten Berechnungen trotz des Mappingfehlers zu prüfen, wurde in
-zwei weiteren temporären Datenbanken zusätzlich `Depot 476492400` als eigenes
+zwei weiteren temporären Datenbanken zusätzlich `Depot 775591300` als eigenes
 Depot registriert. Das ist **kein gültiger Reparaturweg**, sondern isoliert nur
 die Logik nach der Speicherprüfung.
 
@@ -192,8 +192,8 @@ Beide Importreihenfolgen führten zum gleichen Endzustand:
 
 | Datensatz | Betrag | Steuerfeld | Performance-Depot |
 |---|---:|---:|---|
-| Finanzreport-Dividende | +7,43 EUR | 1,67 EUR | `depot 4764924` |
-| separate Steuerbuchung | -1,67 EUR | 1,67 EUR | `depot 476492400` |
+| Finanzreport-Dividende | +7,43 EUR | 1,67 EUR | `depot 7755913` |
+| separate Steuerbuchung | -1,67 EUR | 1,67 EUR | `depot 775591300` |
 
 Damit liegt zwar nur eine Nettoauszahlung vor, die bereits in ihr enthaltene
 Steuer wird aber zusätzlich als echter Cash- und Performanceabfluss gebucht.

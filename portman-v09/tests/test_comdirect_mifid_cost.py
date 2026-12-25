@@ -173,14 +173,14 @@ def test_mifid_cost_uses_isin_when_printed_but_never_guesses_one():
     assert any('keine ISIN geraten' in warning for warning in batch.warnings)
 
 
-def _assign_to_depot(batch, depot='Depot 4764924'):
+def _assign_to_depot(batch, depot='Depot 7755913'):
     batch.account_assignments = {account_key(batch.cost_reports[0].account): account_key(depot)}
 
 
 def test_mifid_cost_import_is_cash_neutral_and_duplicate_safe(tmp_path):
     repo = RepositoryV09(tmp_path / 'portfolio.sqlite', backups=False)
     try:
-        repo.save_account('Depot 4764924', {'kind': 'Depot', 'institution': 'comdirect'})
+        repo.save_account('Depot 7755913', {'kind': 'Depot', 'institution': 'comdirect'})
         batch = parse(file_hash='mifid-hash-storage')
         _assign_to_depot(batch)
         result = repo.commit_batches([batch])
@@ -194,7 +194,7 @@ def test_mifid_cost_import_is_cash_neutral_and_duplicate_safe(tmp_path):
         reports = repo.store.model_records(kind='cost_reports')
         assert len(reports) == 1
         payload = reports[0]['payload']
-        assert payload['account'] == 'Depot 4764924'
+        assert payload['account'] == 'Depot 7755913'
         assert payload['total_costs'] == '60.81'
         assert payload['items'][0]['label'] == 'Orderprovision [E]'
 
@@ -222,7 +222,7 @@ def test_mifid_cost_import_order_does_not_change_economic_state(tmp_path):
                           ('reverse.sqlite', [second, first])]:
         repo = RepositoryV09(tmp_path / name, backups=False)
         try:
-            repo.save_account('Depot 4764924', {'kind': 'Depot'})
+            repo.save_account('Depot 7755913', {'kind': 'Depot'})
             repo.commit_batches(batches)
             reports = sorted((r['payload']['wkn'], r['payload']['total_costs'])
                              for r in repo.store.model_records(kind='cost_reports'))
@@ -238,7 +238,7 @@ def test_mifid_cost_preview_tab_shows_components_and_original_document(tmp_path,
     from portman.import_preview import ImportPreviewDialog
     repo = RepositoryV09(tmp_path / 'preview.sqlite', backups=False)
     try:
-        repo.save_account('Depot 4764924', {'kind': 'Depot'})
+        repo.save_account('Depot 7755913', {'kind': 'Depot'})
         batch = parse(file_hash='mifid-preview')
         dialog = ImportPreviewDialog(repo, [batch])
         assert dialog.cost_table.rowCount() == 1

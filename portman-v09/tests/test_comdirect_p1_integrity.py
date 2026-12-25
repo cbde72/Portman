@@ -15,15 +15,15 @@ from portman.tax_matching import match_tax_events
 from portman.tax_overview import automatic_tax_values
 
 
-CASH = 'IBAN DE84200411330476492400'
-DEPOT = 'Depot 4764924'
+CASH = 'IBAN DE85200411330775591300'
+DEPOT = 'Depot 7755913'
 
 
 def repository(path):
     repo = RepositoryV09(path, backups=False)
     cash_details = {'kind': 'Girokonto', 'institution': 'comdirect'}
     repo.save_account(CASH, cash_details)
-    repo.save_account('Giro DE84200411330476492400', cash_details, original=CASH)
+    repo.save_account('Giro DE85200411330775591300', cash_details, original=CASH)
     repo.save_account(DEPOT, {
         'kind': 'Depot', 'institution': 'comdirect',
         'cash_account_key': account_key(CASH),
@@ -61,16 +61,16 @@ def trade_batches():
     for index, (wkn, isin, day, valuta, qty, price, gross, fee, total) in enumerate(TRADES):
         text = f'Wertpapiere WPKNR: {wkn} ISIN: {isin}'
         evidence = BankTransaction(
-            'Depot 476492400', f'notice-{wkn}', day, Kind.BUY, '-' + total, 'EUR',
+            'Depot 775591300', f'notice-{wkn}', day, Kind.BUY, '-' + total, 'EUR',
             security=isin, security_ref=isin, quantity=qty, price=price,
             gross_amount=gross, fees=fee, taxes='0.00', value_date=valuta,
-            cash_account=CASH, depot_account='Depot 476492400', booking_text=text,
+            cash_account=CASH, depot_account='Depot 775591300', booking_text=text,
             purpose=text, document_reference=f'NOTICE-{index}',
             fee_items=[FeeItem('provision', fee)], affects_cash=False)
         result.append(ImportBatch(
             f'{wkn}.pdf', f'notice-p1-{wkn}', source_sheet='PDF', transactions=[evidence],
             plugin_id='user.comdirect-ertraege', plugin_handler='wertpapierkauf',
-            account_assignments={'depot 476492400': account_key(CASH)},
+            account_assignments={'depot 775591300': account_key(CASH)},
             securities=[SecurityInfo(isin, identifier_type='isin', isin=isin, wkn=wkn, name=wkn)]))
     return result
 
@@ -130,14 +130,14 @@ def test_zero_tax_regular_dividend_links_to_statement_without_fee_link(tmp_path)
             securities=[SecurityInfo('WKN:716460', identifier_type='wkn', wkn='716460',
                                      isin='DE0007164600', name='SAP SE')])
         event = TaxEvent(
-            'sap-tax-event', 'Depot 476492400', 'dividende_inland', '2026-05-08',
+            'sap-tax-event', 'Depot 775591300', 'dividende_inland', '2026-05-08',
             security_ref='DE0007164600', quantity='1.794', currency='EUR',
             taxable_income='4.49', paid_taxes='0.00', capital_gains_tax='0.00',
             solidarity_surcharge='0.00', church_tax='0.00', reference_no='SAP-TAX',
             cash_account=CASH)
         notice = ImportBatch(
             'sap-tax.pdf', 'sap-tax', source_sheet='PDF', tax_events=[event],
-            account_assignments={'depot 476492400': account_key(DEPOT)})
+            account_assignments={'depot 775591300': account_key(DEPOT)})
         repo.commit_batches([notice])
         repo.commit_batches([finance])
         linked = next(item for item in repo.tax_events() if item['external_id'] == 'sap-tax-event')
@@ -252,7 +252,7 @@ def test_guided_gui_apply_persists_trade_details_in_both_orders(tmp_path, order)
     finance = finance_batch()
     notices = trade_batches()
     for notice in notices:
-        notice.account_assignments = {'depot 476492400': account_key(DEPOT)}
+        notice.account_assignments = {'depot 775591300': account_key(DEPOT)}
 
     def apply_notices(batches):
         current = RepositoryV09(str(path), backups=False)

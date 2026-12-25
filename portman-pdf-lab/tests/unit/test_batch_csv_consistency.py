@@ -17,7 +17,7 @@ from portman_pdf_lab.application.batch_csv import BASE_FIELDS, export_batch_csv,
 
 FINANZREPORT_TEXT = """comdirect
 Finanzreport Nr. 7 per 31.01.2026
-Kundennummer: 102 4764924
+Kundennummer: 102 7755913
 Girokonto DE00 0000 0000 0000 0000 01 +105,00
 Tagesgeld PLUS-Konto DE11 0000 0000 0000 0000 11 +51,00
 Girokonto Dispositionskredit 1.500 EUR

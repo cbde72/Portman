@@ -67,14 +67,14 @@ A0H074 ist fachlich vollständig extrahiert:
 | Teilfreistellung | 2,73 EUR |
 | Steuer | 1,67 EUR |
 | Netto-Finanzreportbuchung | 7,43 EUR |
-| Zieldepot der Steuerbuchung | `depot 4764924` |
+| Zieldepot der Steuerbuchung | `depot 7755913` |
 
 Die wirtschaftliche Cash-Neutralisierung funktioniert, die fachliche
 Verknüpfung ist jedoch noch nicht vollständig hergestellt:
 
 - `fee_links` enthält 0 Zeilen.
 - Die Steuerbuchung aus Import 70 hat korrekt `affects_cash=false`.
-- Ihr `performance_depot_key` ist korrekt auf `depot 4764924` gemappt.
+- Ihr `performance_depot_key` ist korrekt auf `depot 7755913` gemappt.
 - Die Finanzreportbuchung mit Bankreferenz `0S5C29F709I0G` enthält bereits den
   Nettozufluss 7,43 EUR und im Buchungstext Brutto 9,10 EUR / Steuer 1,67 EUR.
 - Die Steuerbuchung erzeugt damit keinen zweiten Cash- oder Performanceabfluss;

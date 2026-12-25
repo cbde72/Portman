@@ -19,30 +19,30 @@ from portman.tax_annual_summary import aggregate_tax_annual_rows, tax_annual_sum
 
 
 DOCUMENT_ROOT = Path(r"C:\Users\chris\Desktop\history\comdirect\2026")
-DEPOT = "Depot 4764924"
-PRIMARY_CASH = "Verrechnungskonto DE71200411330476492440"
-ADDITIONAL_CASH = "Giro DE84200411330476492400"
-SAVINGS = "Tagesgeld DE46200411330476492405"
+DEPOT = "Depot 7755913"
+PRIMARY_CASH = "Verrechnungskonto DE72200411330775591340"
+ADDITIONAL_CASH = "Giro DE85200411330775591300"
+SAVINGS = "Tagesgeld DE47200411330775591305"
 
 
 def _seed(path):
     repo = RepositoryV09(path, backups=False)
     for source, name, details in (
-            ("IBAN DE71200411330476492440", PRIMARY_CASH, {
+            ("IBAN DE72200411330775591340", PRIMARY_CASH, {
         "kind": "Verrechnungskonto", "institution": "Comdirect",
-        "iban": "DE71200411330476492440"}),
-            ("IBAN DE84200411330476492400", ADDITIONAL_CASH, {
+        "iban": "DE72200411330775591340"}),
+            ("IBAN DE85200411330775591300", ADDITIONAL_CASH, {
         "kind": "Girokonto", "institution": "Comdirect",
-        "iban": "DE84200411330476492400"}),
-            ("IBAN DE46200411330476492405", SAVINGS, {
+        "iban": "DE85200411330775591300"}),
+            ("IBAN DE47200411330775591305", SAVINGS, {
         "kind": "Sonstiges", "institution": "Comdirect",
-        "iban": "DE46200411330476492405"})):
+        "iban": "DE47200411330775591305"})):
         repo.save_account(source, details)
         repo.save_account(name, details, original=source)
     repo.save_account(DEPOT, {
         "kind": "Depot", "institution": "Comdirect",
-        "cash_account_key": "iban de71200411330476492440",
-        "cash_account_keys": ["iban de84200411330476492400"]})
+        "cash_account_key": "iban DE72200411330775591340",
+        "cash_account_keys": ["iban DE85200411330775591300"]})
     repo.save_institution_tax_record("Comdirect", 2026, exemption="411.00")
     manual = ImportBatch("Manuell: Akzeptanz-Platzhalter", "acceptance-manual-seed",
                          transactions=[BankTransaction(
@@ -65,7 +65,7 @@ def _assign_accounts(batches):
                 batch.account_assignments[source["key"]] = account_key(DEPOT)
         for source in list(batch.account_names):
             key = account_key(source)
-            if key == "depot 476492400":
+            if key == "depot 775591300":
                 batch.account_assignments[key] = account_key(DEPOT)
 
 

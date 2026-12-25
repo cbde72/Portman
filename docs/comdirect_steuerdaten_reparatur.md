@@ -3,8 +3,8 @@
 ## Fehlerursache
 
 comdirect druckt auf Steuermitteilungen die Depotnummer zusammen mit einer
-zweistelligen Unterkontokennung. Im Referenzfall stand deshalb `476492400` im
-PDF, während das Portman-Depot `4764924` heißt. Die frühere allgemeine
+zweistelligen Unterkontokennung. Im Referenzfall stand deshalb `775591300` im
+PDF, während das Portman-Depot `7755913` heißt. Die frühere allgemeine
 Kontonummernsuche fand die vollständige Ziffernfolge im Girokonto und schlug
 dieses als Ziel vor. Dabei wurde der fachliche Quelltyp „Depot-Steuerereignis“
 nicht gegen den Kontotyp des Ziels geprüft.

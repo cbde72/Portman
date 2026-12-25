@@ -8,7 +8,7 @@ from portman.repository_v09 import RepositoryV09
 
 
 TEMPLATE = '''Baader Bank AG
-Depot-Nr.: 3128164001
+Depot-Nr.: 8133829109
 Vorgangs-Nr.: 26172813
 Referenz-Nr.: {reference}
 Dividendenabrechnung {storno}
@@ -19,7 +19,7 @@ Zahltag: 15.02.2024
 Umrechnungskurs: EUR/USD 1,07733
 Bruttobetrag EUR 0,92
 US-Quellensteuer EUR 0,14 -
-Zu Gunsten Konto 3128164005 Valuta: 15.02.2024 EUR 0,78
+Zu Gunsten Konto 8133829100 Valuta: 15.02.2024 EUR 0,78
 '''
 
 
@@ -50,7 +50,7 @@ def test_verified_dividend_reversal_cancels_original_exactly(tmp_path):
         assert [result['status'] for result in repo.commit_batches([original, reversal])] == [
             'imported', 'imported']
         assert repo.commit_batches([original, reversal])[0]['status'] == 'duplicate'
-        rows = repo.transactions(account='Baader Depot 3128164001')
+        rows = repo.transactions(account='Baader Depot 8133829109')
         assert sum(Decimal(row['amount']) for row in rows) == 0
     finally:
         repo.close()

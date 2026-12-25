@@ -90,7 +90,7 @@ def pdf_account_match(name, records, *, required_kind='', bank=''):
             stored_numbers.add(german_number(stored_iban))
         if source_number and source_number in stored_numbers:
             numbers.add(key)
-        # Compare entire digit runs, so 5884205500 does not match 15884205500.
+        # Compare entire digit runs, so 1680116700 does not match 11680116700.
         name_numbers = {number(token) for token in re.findall(r'\d+', record['name'])}
         if source_number and source_number in name_numbers:
             names.add(key)

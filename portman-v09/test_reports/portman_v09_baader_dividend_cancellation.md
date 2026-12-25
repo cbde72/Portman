@@ -13,7 +13,7 @@ gefunden (SHA-256 `3647e345abf1…`) und vollständig gegen das Storno geprüft.
 | Belegdatum | 17.02.2024 | 27.02.2024 | Folgedokument |
 | Vorgangsnummer | 26172813 | 26172813 | identisch |
 | Referenznummer | 524443206 | 526758625 | dokumentindividuell |
-| Depot | 3128164001 | 3128164001 | identisch |
+| Depot | 8133829109 | 8133829109 | identisch |
 | ISIN / WKN | US0378331005 / 865985 | US0378331005 / 865985 | identisch |
 | Wertpapier | Apple Inc. | Apple Inc. | identisch |
 | Stückzahl | 4,125 | 4,125 | identisch |

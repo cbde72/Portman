@@ -37,7 +37,7 @@ def test_needs_ocr_only_for_damaged_or_image_backed_pages():
     assert needs_ocr('Text \ufffd\ufffd\ufffd\ufffd' * 10)
     assert not needs_ocr('Kurzer Text')
     appendix = ('comdirect Finanzreport Nr. 1 Übersicht Ihrer Kontodaten '
-                'IBAN DE84 2004 1133 0476 4924 00')
+                'IBAN DE85 2004 1133 0775 5913 00')
     assert not needs_ocr(appendix, has_images=True)
 
 

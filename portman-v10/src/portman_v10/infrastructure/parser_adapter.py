@@ -1266,7 +1266,7 @@ class PortmanParserAdapter:
         """Vorschläge für eine nicht eindeutig zugeordnete comdirect-Depotnummer (nur Vorschlag, keine Zuordnung).
 
         comdirect führt Depot und Konten unter einer Stammnummer; die Depotnummer erscheint mit oder ohne zweistellige
-        Unterkontonummer (4764924 bzw. 476492400). Vorgeschlagen werden Depots mit derselben Nummer in einer dieser
+        Unterkontonummer (7755913 bzw. 775591300). Vorgeschlagen werden Depots mit derselben Nummer in einer dieser
         beiden Schreibweisen oder – ohne gepflegte Depotnummer – mit einem Referenzkonto, dessen IBAN die Stammnummer enthält.
         """
         context = str(bank_context or "").casefold()

@@ -31,7 +31,7 @@ def notice(*, origin='Inländische', day='15.09.2026', value_day=None, reference
     value_day = value_day or day
     text = f'''comdirect bank AG
 Datum: {day}
-Depotnummer: 476492400
+Depotnummer: 775591300
 Referenz-Nummer: {reference}
 Steuerliche Behandlung: {origin} Investment-Ausschüttung vom {day}
 Stk. 27,051 IS.DJ AS.PAC.S.D.50 U.ETF, WKN/ISIN: A0H074/DE000A0H0744
@@ -42,7 +42,7 @@ Solidaritätszuschlag EUR -{soli}
 Kirchensteuer EUR {church}
 abgeführte Steuern EUR -{paid}
 Zu Ihren Gunsten nach Steuern: EUR {net}
-Die Gutschrift erfolgt mit Valuta {value_day} auf Konto EUR mit der IBAN DE71200411330476492440
+Die Gutschrift erfolgt mit Valuta {value_day} auf Konto EUR mit der IBAN DE72200411330775591340
 Investment-Ausschüttung EUR {gross}
 Teilfreistellung (30%) EUR -{partial}
 Steuerbemessungsgrundlage vor Verlustverrechnung EUR {taxable}
@@ -60,7 +60,7 @@ def parse(source):
 
 def dividend_notice(*, gross='4,07', taxable='4,07', used='4,07', after='0,00',
                     kapst='0,00', soli='0,00', church='0,00', paid='0,00', net='4,07'):
-    text = f'''comdirect bank AG Datum: 27.05.2026 Depotnummer:476492400
+    text = f'''comdirect bank AG Datum: 27.05.2026 Depotnummer:775591300
 Referenz-Nummer:1SINHRMXMUV005VO
 SteuerlicheBehandlung:InländischeDividendevom27.05.2026
 Stk.3,878FRESENIUSSE+CO.KGAAO.N.,WKN/ISIN:578560/DE0005785604
@@ -70,7 +70,7 @@ SteuerbemessungsgrundlagevorVerlustverrechnungEUR{taxable}
 {f'SteuerbemessungsgrundlagenachVerlustverrechnungEUR{after}' if after is not None else ''}
 KapitalertragsteuerEUR{kapst} SolidaritätszuschlagEUR{soli} KirchensteuerEUR{church}
 abgeführteSteuernEUR{paid} ZuIhrenGunstennachSteuern:EUR{net}
-DieGutschrifterfolgtmitValuta27.05.2026aufKontoEURmitderIBANDE71200411330476492440'''
+DieGutschrifterfolgtmitValuta27.05.2026aufKontoEURmitderIBANDE72200411330775591340'''
     return PdfDocument(Path('dividend-tax.pdf'), b'%PDF-test\n%%EOF', 'dividend-tax',
                        (PdfPage(1, text),))
 
@@ -87,7 +87,7 @@ def test_reference_notice_is_structured_without_second_distribution():
     assert (event.capital_gains_tax, event.solidarity_surcharge,
             event.church_tax, event.paid_taxes) == ('1.59', '0.08', '0.00', '1.67')
     assert (tax.kind, tax.amount, tax.taxes, tax.account) == (
-        Kind.TAX, '-1.67', '1.67', 'IBAN DE71200411330476492440')
+        Kind.TAX, '-1.67', '1.67', 'IBAN DE72200411330775591340')
     assert tax.affects_cash is False
     assert not any(tx.kind in (Kind.DIVIDEND, Kind.DISTRIBUTION) for tx in batch.transactions)
     assert batch.securities[0].wkn == 'A0H074'
@@ -98,7 +98,7 @@ def test_pre_2018_notice_without_partial_exemption_keeps_field_missing():
     source = notice(gross='9,10', partial='0,00', taxable='9,10', kapst='0,00',
                     soli='0,00', paid='0,00', net='9,10')
     text = source.pages[0].text.replace('Teilfreistellung (30%) EUR -0,00\n', '')
-    text = text.replace('Depotnummer: 476492400\n', '')
+    text = text.replace('Depotnummer: 775591300\n', '')
     source = PdfDocument(source.path, source.content, 'old-distribution', (PdfPage(1, text),))
     _detection, batch = parse(source)
     event = batch.tax_events[0]
@@ -173,12 +173,12 @@ def test_domestic_dividend_does_not_balance_original_document_contradiction():
 def test_existing_distribution_is_not_duplicated_and_reimport_is_idempotent(tmp_path):
     repo = RepositoryV09(tmp_path / 'portfolio.sqlite', backups=False)
     try:
-        repo.save_account('Depot 476492400', {'kind': 'Depot', 'institution': 'comdirect'})
-        repo.save_account('IBAN DE71200411330476492440', {'kind': 'Verrechnungskonto'})
+        repo.save_account('Depot 775591300', {'kind': 'Depot', 'institution': 'comdirect'})
+        repo.save_account('IBAN DE72200411330775591340', {'kind': 'Verrechnungskonto'})
         income = BankTransaction(
-            'Depot 476492400', 'income-existing', '2026-09-15', Kind.DIVIDEND, '9.10', 'EUR',
+            'Depot 775591300', 'income-existing', '2026-09-15', Kind.DIVIDEND, '9.10', 'EUR',
             security='DE000A0H0744', quantity='27.051', gross_amount='9.10', income_basis='gross',
-            cash_account='IBAN DE71200411330476492440', document_reference='INCOME-REF')
+            cash_account='IBAN DE72200411330775591340', document_reference='INCOME-REF')
         repo.commit_batches([ImportBatch('income.pdf', 'income', source_sheet='PDF', transactions=[income])])
         _, first = parse(notice())
         first.documents = []
@@ -199,8 +199,8 @@ def test_existing_distribution_is_not_duplicated_and_reimport_is_idempotent(tmp_
 def test_multiple_distributions_in_one_tax_year_remain_distinct(tmp_path):
     repo = RepositoryV09(tmp_path / 'portfolio.sqlite', backups=False)
     try:
-        repo.save_account('Depot 476492400', {'kind': 'Depot', 'institution': 'comdirect'})
-        repo.save_account('IBAN DE71200411330476492440', {'kind': 'Verrechnungskonto'})
+        repo.save_account('Depot 775591300', {'kind': 'Depot', 'institution': 'comdirect'})
+        repo.save_account('IBAN DE72200411330775591340', {'kind': 'Verrechnungskonto'})
         _, first = parse(notice(day='15.06.2026', reference='1OINIWDRSH0002OL'))
         _, second = parse(notice(day='15.09.2026', reference='1IINP4025ZX000SB'))
         first.documents = second.documents = []
@@ -214,30 +214,30 @@ def test_multiple_distributions_in_one_tax_year_remain_distinct(tmp_path):
 
 def _integration_repo(path):
     repo = RepositoryV09(path, backups=False)
-    for name in ('IBAN DE71200411330476492440',):
+    for name in ('IBAN DE72200411330775591340',):
         repo.save_account(name, {'kind': 'Verrechnungskonto', 'institution': 'comdirect'})
-    repo.save_account('Depot 4764924', {
+    repo.save_account('Depot 7755913', {
         'kind': 'Depot', 'institution': 'comdirect',
-        'cash_account_key': account_key('IBAN DE71200411330476492440')})
+        'cash_account_key': account_key('IBAN DE72200411330775591340')})
     return repo
 
 
 def _tax_batch():
     _, batch = parse(notice())
-    batch.account_assignments = {'depot 476492400': 'depot 4764924'}
+    batch.account_assignments = {'depot 775591300': 'depot 7755913'}
     return batch
 
 
 def _finance_batch():
     dividend = BankTransaction(
-        'IBAN DE71200411330476492440', 'statement-a0h074', '2026-09-15', Kind.BANK_BOOKING,
+        'IBAN DE72200411330775591340', 'statement-a0h074', '2026-09-15', Kind.BANK_BOOKING,
         '7.43', 'EUR', bank_reference='0S5C29F709I0G', affects_cash=True,
         booking_text=('ERTRAEGNISGUTSCHRIFT VOM 15.09.26\nDEPOTBESTAND: 27,051\n'
                       'IS.DJ AS.PAC.S.D.50 U.ETF\nA0H074 EUR 0,336248\n'
                       'Abr.Betrag Brutto 9,10 EUR\nSteuerabzug 1,67- EUR'))
     return ImportBatch(
         'finance.pdf', 'finance-a0h074', source_sheet='PDF', transactions=[dividend],
-        snapshots=[Snapshot('Depot 4764924', '2026-09', '2026-09-30', 'Finanzreport', [
+        snapshots=[Snapshot('Depot 7755913', '2026-09', '2026-09-30', 'Finanzreport', [
             Position('WKN:A0H074', 'IS.DJ AS.PAC.S.D.50 U.ETF', wkn='A0H074',
                      isin='DE000A0H0744', quantity='27.051', value='900.00')])],
         securities=[SecurityInfo('WKN:A0H074', identifier_type='wkn', wkn='A0H074',
@@ -254,14 +254,14 @@ def test_sqlite_integration_maps_links_and_is_idempotent_in_both_orders(tmp_path
 
         tax = next(tx for tx in repo.transactions() if tx['kind'] == Kind.TAX)
         dividend = next(tx for tx in repo.transactions() if tx['kind'] == Kind.DIVIDEND)
-        assert tax['performance_depot_key'] == dividend['performance_depot_key'] == 'depot 4764924'
+        assert tax['performance_depot_key'] == dividend['performance_depot_key'] == 'depot 7755913'
         assert tax['affects_cash'] is False
         assert len(repo.fee_links()) == 1
 
         economic = [tx for tx in performance_transactions(repo.store, repo.transactions())
                     if tx['date'] == '2026-09-15']
         assert [(tx['kind'], tx['amount']) for tx in economic] == [(Kind.DIVIDEND, '7.43')]
-        values = automatic_tax_values(repo, 2026)['depot 4764924']
+        values = automatic_tax_values(repo, 2026)['depot 7755913']
         assert (values['capital_income'], values['dividends'], values['taxes'],
                 values['partial_exemption']) == (
                     Decimal('6.37'), Decimal('7.43'), Decimal('1.67'), Decimal('2.73'))
@@ -303,7 +303,7 @@ def test_tax_detail_and_overview_match_without_persisted_fee_link(tmp_path):
         repo.db.execute('DELETE FROM fee_links')
         repo.db.commit()
 
-        values = automatic_tax_values(repo, 2026)['depot 4764924']
+        values = automatic_tax_values(repo, 2026)['depot 7755913']
         assert (values['capital_income'], values['taxes']) == (Decimal('6.37'), Decimal('1.67'))
         relevant = [row for row in repo.tax_detail_records()
                     if row.get('linked_tax_event_id')]
@@ -330,7 +330,7 @@ def test_guided_gui_apply_maps_tax_notice_in_both_orders(tmp_path, order):
                      if item['security_ref'] == 'DE000A0H0744')
         dividend = next(tx for tx in repo.transactions() if tx['kind'] == Kind.DIVIDEND)
         assert event['related_transaction_id'] == dividend['external_id']
-        assert dividend['performance_depot_key'] == 'depot 4764924'
+        assert dividend['performance_depot_key'] == 'depot 7755913'
         assert len(repo.fee_links()) == 1
         assert [(tx['kind'], tx['amount']) for tx in
                 performance_transactions(repo.store, repo.transactions())

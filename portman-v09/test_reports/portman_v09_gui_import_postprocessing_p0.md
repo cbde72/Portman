@@ -115,7 +115,7 @@ Referenzgebühren in `booking_details`:
 
 Die 37 angereicherten Käufe besitzen bei der produktiv konfigurierten
 Kontobeziehung (`IBAN ...2400` als zusätzliches Verrechnungskonto) den
-`performance_depot_key = 'depot 4764924'`. Insgesamt werden in der
+`performance_depot_key = 'depot 7755913'`. Insgesamt werden in der
 Repository-/Performance-Sicht alle 38 erkannten Käufe sowie 20 Dividenden, neun
 Gebührenbuchungen und vier Steuerbuchungen diesem Depot zugeordnet. Gebühren
 und Steuern bleiben Bestandteil des vorhandenen Cashflows und werden nicht als

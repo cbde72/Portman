@@ -57,7 +57,7 @@ Rekursiv geprüft wurde
 | Steuerereignisse | 24 | 24 |
 | `booking_evidence` | 38 | 38 |
 | `booking_details` | 37 | 37 |
-| Details mit `performance_depot_key = depot 4764924` | 37 | 37 |
+| Details mit `performance_depot_key = depot 7755913` | 37 | 37 |
 | `fee_links` | 4 | 4 |
 | verknüpfte Ausschüttungs-/Dividendenereignisse | 7 | 7 |
 | Finanzreport-Saldointervalle | 27/27 | 27/27 |
@@ -85,7 +85,7 @@ SAP und Fresenius bleiben korrekte Nullsteuerfälle ohne künstlichen
 eine persistente `related_transaction_id`.
 
 Alle 37 eindeutig zuordenbaren Käufe besitzen in `booking_details` den
-`performance_depot_key = depot 4764924`. Der Import berücksichtigt das primäre
+`performance_depot_key = depot 7755913`. Der Import berücksichtigt das primäre
 Verrechnungskonto `IBAN …2440` und das zusätzliche Girokonto `IBAN …2400`.
 Gebühren und Steuerbelastungen werden nur an vorhandene Cashflows angehängt;
 der Wiederholungsimport erzeugt keine weiteren Transaktionen, Gebühren oder

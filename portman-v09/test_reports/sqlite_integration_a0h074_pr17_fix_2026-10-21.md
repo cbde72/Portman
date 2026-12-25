@@ -26,7 +26,7 @@ Beide Folgen liefern denselben wirtschaftlichen Endzustand:
 2. Finanzreport-Ausschüttung, danach Steuermitteilung
 
 Die Steuerbuchung übernimmt in beiden Fällen das gemappte Zieldepot
-`depot 4764924`. Die separate Steuermitteilung bleibt als Originalbeleg und
+`depot 7755913`. Die separate Steuermitteilung bleibt als Originalbeleg und
 Steuerereignis erhalten, wird aber über den bestehenden `fee_links`-Mechanismus
 mit der Dividende verknüpft und nicht als zusätzlicher Cash- oder
 Performanceabfluss gezählt. ISIN `DE000A0H0744` und WKN `A0H074` werden dabei

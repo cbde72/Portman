@@ -39,8 +39,8 @@ def test_summary_uses_documented_balances_and_distinguishes_unknown(tmp_path):
     source = tmp_path / 'steuerdetails_20261023-0845.csv'; _write(source)
     repo = RepositoryV09(tmp_path / 'portfolio.sqlite', backups=False)
     try:
-        repo.save_account('Depot 4764924', {'kind': 'Depot', 'institution': 'comdirect'})
-        batch = parse_comdirect_tax_detail(source, account='Depot 4764924')
+        repo.save_account('Depot 7755913', {'kind': 'Depot', 'institution': 'comdirect'})
+        batch = parse_comdirect_tax_detail(source, account='Depot 7755913')
         assert batch.tax_details[0].source_date == '2026-10-23'
         repo.commit_batches([batch])
         row = tax_annual_summaries(repo, 2026)[0]
@@ -63,8 +63,8 @@ def test_dialog_shows_source_date_unknown_and_proven_zero(qapp, tmp_path):
     source = tmp_path / 'steuerdetails_20261023-0845.csv'; _write(source)
     repo = RepositoryV09(tmp_path / 'dialog.sqlite', backups=False)
     try:
-        repo.save_account('Depot 4764924', {'kind': 'Depot', 'institution': 'comdirect'})
-        repo.commit_batches([parse_comdirect_tax_detail(source, account='Depot 4764924')])
+        repo.save_account('Depot 7755913', {'kind': 'Depot', 'institution': 'comdirect'})
+        repo.commit_batches([parse_comdirect_tax_detail(source, account='Depot 7755913')])
         dialog = TaxAnnualSummaryDialog(repo)
         dialog.year.setValue(2026)
         assert '23.10.2026' in dialog.heading.text()
@@ -103,12 +103,12 @@ def test_complete_csv_consumption_wins_for_shared_fsa_without_duplication(tmp_pa
     source = tmp_path / 'steuerdetails_20261023-0845.csv'; _write(source)
     repo = RepositoryV09(tmp_path / 'csv-shared.sqlite', backups=False)
     try:
-        repo.save_account('Depot 4764924', {'kind': 'Depot', 'institution': 'comdirect'})
+        repo.save_account('Depot 7755913', {'kind': 'Depot', 'institution': 'comdirect'})
         repo.save_account('Tagesgeld', {'kind': 'Tagesgeld', 'institution': 'comdirect'})
         repo.save_institution_tax_record('comdirect', 2026, exemption='411')
         repo.commit_batches([ImportBatch('interest', 'interest', transactions=[
             BankTransaction('Tagesgeld', 'interest', '2026-09-30', 'INTEREST', '0.00', 'EUR')])])
-        repo.commit_batches([parse_comdirect_tax_detail(source, account='Depot 4764924')])
+        repo.commit_batches([parse_comdirect_tax_detail(source, account='Depot 7755913')])
 
         bank, portman = aggregate_tax_annual_rows(tax_annual_summaries(repo, 2026))
         assert bank['used_exemption'] == portman['used_exemption'] == Decimal('411.00')

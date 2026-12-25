@@ -52,13 +52,13 @@ def test_inactive_import_stays_inactive_and_rule_unchanged(repo):
 def test_tax_event_reassignment_is_previewed_and_restricted_to_depots(repo):
     repo.save_account('Steuerdepot', {'kind': 'Depot'})
     repo.save_account('Girokonto', {'kind': 'Girokonto'})
-    batch = ImportBatch('tax.pdf', 'tax-source', account_names=['Depot 476492400'],
-        tax_events=[TaxEvent('tax-1', 'Depot 476492400', 'vorabpauschale_ausland',
+    batch = ImportBatch('tax.pdf', 'tax-source', account_names=['Depot 775591300'],
+        tax_events=[TaxEvent('tax-1', 'Depot 775591300', 'vorabpauschale_ausland',
             '2026-01-02', income_year='2025', security_ref='IE00BKM4GZ66')], source_sheet='PDF')
-    batch.account_assignments = {'depot 476492400': 'steuerdepot'}
+    batch.account_assignments = {'depot 775591300': 'steuerdepot'}
     iid = repo.commit_batches([batch])[0]['id']
     row = repo.import_assignment_rows([iid])[0]
-    assert row['source_name'] == 'Depot 476492400'
+    assert row['source_name'] == 'Depot 775591300'
     assert row['required_kind'] == 'Depot'
     with pytest.raises(ValueError, match='nur einem aktiven Depot'):
         repo.reassign_imports([{'import_id': iid, 'source_key': row['source_key'],

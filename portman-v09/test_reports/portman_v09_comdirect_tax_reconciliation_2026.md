@@ -42,7 +42,7 @@ nochmals um die Teilfreistellung reduziert werden.
 - GUI-nahe Prüfungen: ausschließlich auf einem per SQLite-Backup-API erzeugten
   temporären Snapshot; Snapshot anschließend gelöscht
 - Referenz-CSV:
-  `C:\Users\chris\Desktop\history\comdirect\steuerlichedetailansichtexport_1024764924_20261023-0845 (1).csv`
+  `C:\Users\chris\Desktop\history\comdirect\steuerlichedetailansichtexport_1027755913_20261023-0845 (1).csv`
 - PDF-Steuerordner: 24 PDFs, 24 strukturierte Steuerereignisse, 0 Parserfehler,
   Plugin jeweils `user.comdirect-ertraege`
 - Im gesamten angegebenen PDF-Verzeichnis befinden sich zum Prüfzeitpunkt 126
@@ -196,7 +196,7 @@ ausgelesen:
   `Zinsertrag`.
 - `TaxOverviewDialog`: comdirect-Zeile mit 680,04 € Kapitalerträgen, 54,42 €
   Steuern, 274,65 € Vorabpauschalen-Basis und 192,24 € steuerpflichtigem Anteil.
-- `AccountBookingsDialog` für `Depot 4764924`: 59 Zeilen, darunter genau drei
+- `AccountBookingsDialog` für `Depot 7755913`: 59 Zeilen, darunter genau drei
   virtuelle `VORABPAUSCHALE`-, 19 `DISTRIBUTION`- und zwei `DIVIDEND`-
   Steuerereignisse. Damit ist die Klassifizierung nach PR #23 korrekt; die
   wirtschaftliche Doppelzählung entsteht nicht in dieser Depotansicht, sondern

@@ -68,7 +68,7 @@ Es wurden **9 Gruppen / 18 Dateien** mit identischem SHA-256-Inhalt gefunden:
 9. `C:\Users\chris\Desktop\history\comdirect\2026\Januar\Steuermitteilung_A2H57N_(AIS-AM.E.H.D.F.EOC)_vom_02.01.2026_63460F.pdf`  
    `C:\Users\chris\Desktop\history\comdirect\2026\Steuerinformationen\Steuermitteilung_A2H57N_(AIS-AM.E.H.D.F.EOC)_vom_02.01.2026_63460F.pdf`
 
-Zusätzlich zeigen die Finanzreports mehrere unbrauchbare extrahierte `transaction_reference`-Werte (`:`, `belastung`, `ntgelt`, `konto 476492405`). Diese sind keine stabilen Geschäftsreferenzen und dürfen nicht zur fachlichen Dublettenerkennung verwendet werden. Belastbare alphanumerische Referenzen und externe IDs der identischen Kopien stimmen dagegen überein.
+Zusätzlich zeigen die Finanzreports mehrere unbrauchbare extrahierte `transaction_reference`-Werte (`:`, `belastung`, `ntgelt`, `konto 775591305`). Diese sind keine stabilen Geschäftsreferenzen und dürfen nicht zur fachlichen Dublettenerkennung verwendet werden. Belastbare alphanumerische Referenzen und externe IDs der identischen Kopien stimmen dagegen überein.
 
 ## Fachliche Prüfungen
 

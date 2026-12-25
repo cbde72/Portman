@@ -121,7 +121,7 @@ def test_parsed_document_rejects_unknown_evidence_reference():
 
 FINANZREPORT_SEITE1 = """comdirect
 Finanzreport Nr. 5 per 31.03.2026
-Kundennummer: 102 4764924
+Kundennummer: 102 7755913
 Kontoübersicht
 Girokonto DE00 0000 0000 0000 0000 01 +105,00
 Tagesgeld PLUS-Konto DE11 0000 0000 0000 0000 11 +51,00
@@ -264,7 +264,7 @@ def test_finanzreport_depot_position_mismatch_is_reported():
 def test_finanzreport_zinsabschluss_mit_steuern_als_tax_event():
     text = (FINANZREPORT_SEITE1 + "\n02.01.2026 02.01.2026 Gutschrift +5,00\nNeuer Saldo 31.01.2026 105,00\n"
             "Tagesgeld\nPLUS-Konto\nBuchungstag\nAlter Saldo 01.01.2026 +50,00\n"
-            "31.03.2026\n31.03.2026\nKontoabschluss\nAbschluss Zinsen Kto 476492405EUR\n"
+            "31.03.2026\n31.03.2026\nKontoabschluss\nAbschluss Zinsen Kto 775591305EUR\n"
             "von 01.01.2026 bis 31.03.2026\nHabenzinsen\n1,000% ab 01.01. 2,00 EUR\n"
             "Kapitalertragsteuer 0,30 EUR\nSolidaritätszuschlag 0,02 EUR\n"
             "Abschlussrechnung 1,68 EUR\nSaldo nach Abschluss\n51,68 EUR\n+1,68\n"
@@ -296,7 +296,7 @@ Alter Saldo 01.01.2026 +50,00
 31.03.2026
 31.03.2026
 Kontoabschluss
-Abschluss Zinsen Kto 476492405EUR
+Abschluss Zinsen Kto 775591305EUR
 von 01.01.2026 bis 31.03.2026
 Habenzinsen
 1,000% ab 01.01. 2,00 EUR

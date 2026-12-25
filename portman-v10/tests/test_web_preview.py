@@ -234,7 +234,7 @@ IBAN DE00000000000000000001"""
             self.assertEqual(item.movements[1].instrument_id, None)
 
             updated_item = replace(item, movements=tuple(
-                replace(movement, account_reference="V476492400") if movement.movement_type == "quantity" else movement
+                replace(movement, account_reference="V775591300") if movement.movement_type == "quantity" else movement
                 for movement in item.movements
             ))
             store.replace_import_preview_items(job.import_id, preview.revision, encode_preview(replace(preview, items=(updated_item,))))
@@ -245,8 +245,8 @@ IBAN DE00000000000000000001"""
             self.assertIn("comdirect Depot", html)
             self.assertNotIn("<td>Unbekannt</td>", html)
             table = re.search(r"<table>.*?</table>", html, re.S).group(0)
-            self.assertNotIn("V476492400", table)
-            self.assertIn("Mengenbewegung: V476492400", html)
+            self.assertNotIn("V775591300", table)
+            self.assertIn("Mengenbewegung: V775591300", html)
 
             wkn_item = replace(updated_item, references=tuple(
                 (key, "LS9AVX" if key == "security_wkn" else None if key == "security_isin" else value)
